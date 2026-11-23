@@ -46,8 +46,9 @@ func TestRunnerWallsStore_VersionConflict_PG(t *testing.T) {
 		t.Fatalf("put at the replaced version: err = %v, want ErrConflict", err)
 	}
 	got, found, err := st.GetRunnerWalls(ctx, rn.ID)
-	if err != nil || !found || got.DeniedDomains == nil || len(*got.DeniedDomains) != 1 || (*got.DeniedDomains)[0] != "b.example" {
-		t.Fatalf("stored walls = %+v found=%v err=%v; want only the second write", got, found, err)
+	if err != nil || !found || got.Version != v2 || got.UpdatedAt.IsZero() ||
+		got.Spec.DeniedDomains == nil || len(*got.Spec.DeniedDomains) != 1 || (*got.Spec.DeniedDomains)[0] != "b.example" {
+		t.Fatalf("stored walls = %+v found=%v err=%v; want only the second write at version %d", got, found, err, v2)
 	}
 	if err := st.DeleteRunnerWalls(ctx, rn.ID, v1); !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("delete at the replaced version: err = %v, want ErrConflict", err)

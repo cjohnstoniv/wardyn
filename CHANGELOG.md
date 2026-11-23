@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- Migration `0400_runner_walls` adds the `runner_walls` table: one narrow-only walls document per registered runner, for the runs placed on it (#3860). It is additive and changes no run until a runner's walls are saved.
+
 ## [0.10.2] — 2026-11-22
 
 ### Added

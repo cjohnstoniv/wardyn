@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -17,13 +18,20 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
+// RunnerWalls is a runner's stored walls with the version a write must name to replace them.
+type RunnerWalls struct {
+	Spec      types.PersonalWallsSpec
+	Version   int64
+	UpdatedAt time.Time
+}
+
 // RunnerWallsStore persists one narrow-only walls document per registered runner. Like PrincipalPrefStore it is
 // not part of Store, so the api test doubles need not grow it; the api type-asserts and treats its absence as
 // "no runner walls".
 type RunnerWallsStore interface {
 	// GetRunnerWalls returns the runner's walls and true, or false when none were saved. A stored document
 	// that does not decode is an error, never no walls.
-	GetRunnerWalls(ctx context.Context, runnerID uuid.UUID) (types.PersonalWallsSpec, bool, error)
+	GetRunnerWalls(ctx context.Context, runnerID uuid.UUID) (RunnerWalls, bool, error)
 	// PutRunnerWalls saves the runner's walls, written by `by`, and returns the new version. version is the
 	// stored version being replaced, or 0 when nothing is stored yet; any other value is ErrConflict.
 	PutRunnerWalls(ctx context.Context, runnerID uuid.UUID, spec types.PersonalWallsSpec, by string, version int64) (int64, error)
@@ -34,22 +42,24 @@ type RunnerWallsStore interface {
 
 var _ RunnerWallsStore = PG{}
 
-func (s PG) GetRunnerWalls(ctx context.Context, runnerID uuid.UUID) (types.PersonalWallsSpec, bool, error) {
-	var raw []byte
-	err := s.Pool.QueryRow(ctx, `SELECT spec FROM runner_walls WHERE runner_id = $1`, runnerID).Scan(&raw)
+func (s PG) GetRunnerWalls(ctx context.Context, runnerID uuid.UUID) (RunnerWalls, bool, error) {
+	var (
+		raw []byte
+		out RunnerWalls
+	)
+	err := s.Pool.QueryRow(ctx, `SELECT spec, version, updated_at FROM runner_walls WHERE runner_id = $1`, runnerID).Scan(&raw, &out.Version, &out.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return types.PersonalWallsSpec{}, false, nil
+		return RunnerWalls{}, false, nil
 	}
 	if err != nil {
-		return types.PersonalWallsSpec{}, false, fmt.Errorf("store: read runner walls: %w", err)
+		return RunnerWalls{}, false, fmt.Errorf("store: read runner walls: %w", err)
 	}
-	var spec types.PersonalWallsSpec
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&spec); err != nil {
-		return types.PersonalWallsSpec{}, false, fmt.Errorf("store: read runner walls: %w", err)
+	if err := dec.Decode(&out.Spec); err != nil {
+		return RunnerWalls{}, false, fmt.Errorf("store: read runner walls: %w", err)
 	}
-	return spec, true, nil
+	return out, true, nil
 }
 
 func (s PG) PutRunnerWalls(ctx context.Context, runnerID uuid.UUID, spec types.PersonalWallsSpec, by string, version int64) (int64, error) {
