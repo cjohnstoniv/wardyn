@@ -192,6 +192,7 @@ var namespaceCensusExempt = map[string]string{
 	"runner_inventory_observations.containment": "runner, run-containment and sweep telemetry; not an authority source",
 	"runner_pending_actions.proof":              "runner, run-containment and sweep telemetry; not an authority source",
 	"runner_pools.limits":                       "limits, contact details and boundary settings; no person list (a boundary spec has no ui_apps field)",
+	"runner_walls.spec":                         "component and wall definitions; no person list",
 	"runner_spool_cursors.recent_hashes":        "runner, run-containment and sweep telemetry; not an authority source",
 	"runners.posture":                           "runner, run-containment and sweep telemetry; not an authority source",
 	"sources.profile":                           "workspace, source and image content; the owner is a TEXT column the census reads",
