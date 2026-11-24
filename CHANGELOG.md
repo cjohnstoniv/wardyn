@@ -20,6 +20,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - The Kubernetes runner chart, `wardyn-runnerd`, is now published as an OCI artifact beside the control-plane chart (`oci://ghcr.io/cjohnstoniv/charts/wardyn-runnerd`), signed by digest the same way, so each cluster can pin it with `--version`. `scripts/verify-release.sh` verifies both charts from 0.11.0-rc.8 and still verifies earlier releases, which carry one. The `WardynWorkload` CRD is still applied by hand on an upgrade.
 - A unit's or the boundary's allowed or denied hosts can be kept from a file: an https URL, a GitHub repository or an Azure DevOps repository, refreshed on an interval. A field kept this way is read-only, a failed refresh keeps the last good list, and the console row and the `wardyn_egress_list_sources_failing` gauge show it. Scheduled refreshes and the clean-up of retired list credentials run on the elected sweep leader. A repository URL that carries credentials is refused. Fetches through a proxy and GitHub fetches honour the boundary's host rules and the ten-second bound, and the console keeps the fields a list keeps read-only ([docs/operations/egress-list-sources.md](docs/operations/egress-list-sources.md)).
 - An Azure DevOps list credential is masked in every form it is sent or stored in (the token, its encoded credential and its Basic header) before its first use, including on a replica that has just restarted, and a retired one stays masked through its grace. The clean-up never retires a staged credential that a pending change names, and a failed secret write logs its kind, never the store's text. A run or runner never reads a list credential: a runner-resident grant or SSH known-hosts file that names one is refused before the secret is read.
+- Runners carry labels: proposed by the runner at registration (`wardyn-runnerd register --label key=value`, the runner chart's `labels`), confirmed by a security operator (`wardyn runner label`, `PUT /runners/{id}/labels`, audited as `runner.label.write`). `run.create` and `run.queue.start` record the confirmed ones as `runner_labels`, the run read shows them, and the OTLP export carries them as `wardyn.runner_label.<key>`. A runner's proposed labels are shown, never recorded. Labels choose and restrict no placement in this release.
 
 ### Changed
 
@@ -185,11 +186,17 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same as soon as the
   migration has run. Until then the `/governance/list-sources` routes fail, `GET /governance` answers 500, a warning is
   logged each minute, and the `wardyn_egress_list_sources_failing` gauge is absent.
+- Set the runner chart's `labels` only after the control plane runs this release: an older one refuses the registration.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0450_runner_labels` grants `SELECT, INSERT, UPDATE, DELETE` on
+  `runner_labels` to every role that was granted `UPDATE` on `runners`, other than that table's owner. If the app role is
+  not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step
+  in Operations, grant it the same on the table as soon as the migration has run. Until then the runner list and a
+  label write fail with a server error; runs are not affected.
 
 ### Known issues
 
 - A registered runner cannot be drained in this release. Until draining comes in 0.11.1, remove the runner from its pools before maintenance, as the Many clusters page describes.
-- Runners and pools have no labels in this release, so a pool cannot be chosen or required by a label. Labels come in 0.11.1.
+- A runner's labels do not choose or restrict where a run is placed in this release, and pools have none, so a pool cannot be chosen or required by a label.
 - An organisation's own cluster runner cannot mount a drive that is a persistent volume claim (PVC) in this release; it takes only runs whose drives are bound to it. Drives of that kind for organisation runners come in 0.11.1.
 - With more than one replica, each replica masks a list token staged on another at its next mask pass that reads the token. A pass that cannot read the token retries at the next pass, which runs every minute. List tokens never enter runs or runners. Masking on every replica at once is planned for 0.11.1.
 
