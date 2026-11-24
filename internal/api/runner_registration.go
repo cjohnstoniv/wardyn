@@ -49,6 +49,7 @@ func (s *Server) mountOrgRunnerRoutes(securityOps chi.Router) {
 	securityOps.Get("/runners/{id}/walls", s.handleGetOrgRunnerWalls)
 	securityOps.Put("/runners/{id}/walls", s.handlePutOrgRunnerWalls)
 	securityOps.Delete("/runners/{id}/walls", s.handleDeleteOrgRunnerWalls)
+	securityOps.Put("/runners/{id}/labels", s.handlePutRunnerLabels)
 	securityOps.Post("/runs/{id}/node-record", s.handlePostRunNodeRecord)
 }
 
