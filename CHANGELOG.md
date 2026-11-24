@@ -26,6 +26,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step
   in Operations, grant it the same on the table as soon as the migration has run. Until then saving or reading a
   runner's walls fails.
+- Walls for a runner: a runner's owner can deny sites, block desktop directions, keep credentials out, refuse pushes and raise recording for every run on it (#3860).
+- A policy can hold a review push on an unattended run for an approver's decision with `push_rules.hold_unattended: hold`; an organisation or unit can refuse that in its ceiling (#3926).
 
 ## [0.10.4] — 2026-11-24
 
