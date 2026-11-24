@@ -1,7 +1,7 @@
 // Copyright 2026 The Wardyn Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Integration tests for migration 0400_runner_walls. Guarded by WARDYN_TEST_PG; skipped cleanly when unset.
+// Integration tests for migration 0401_runner_walls. Guarded by WARDYN_TEST_PG; skipped cleanly when unset.
 package store_test
 
 import (
