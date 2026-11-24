@@ -13,6 +13,13 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Added
 
+- Agent rules (#2949): an admin or security admin sets rules for an agent harness (sites it may reach or not, desktop directions, withheld credentials, tool rules, pushes, recording, idle stop, and the harness's own sandbox and approvals). Every run that includes that agent is narrowed by them on any runner, a person's own laptop included. A run without the agent is not. The run's policy names the layer. Writes are held for a second security admin when the second-person switch is on.
+- Migration `0400_agent_rules` creates `agent_rules`: one row per harness holding its walls and inner walls, with a version.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on `agent_rules`
+  to every role that was granted `UPDATE` on `delegates`, other than that table's owner. If the app role is not one of those
+  roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations,
+  grant it the same on the table as soon as the migration has run. Until then agent rules cannot be read or written, and a
+  run that includes a harness is refused.
 - Migration `0400_runner_walls` adds the `runner_walls` table: one narrow-only walls document per registered runner, for the runs placed on it (#3860). It is additive and changes no run until a runner's walls are saved.
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on
   `runner_walls` to every role that was granted `UPDATE` on `runners`, other than that table's owner. If the app role is
