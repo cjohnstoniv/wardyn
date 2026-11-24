@@ -21,6 +21,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/adoscope"
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/ghscope"
+	"github.com/cjohnstoniv/wardyn/internal/identity"
 	"github.com/cjohnstoniv/wardyn/internal/policyref"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -301,8 +302,29 @@ func TestRunnerWallsRecordingFloor_UnreadRefusesDispatch(t *testing.T) {
 	}
 }
 
+// mintDoorStore is a runner walls store that also holds one run and its grant, for the mint door's reads.
+type mintDoorStore struct {
+	*runnerWallsTestStore
+	run   types.AgentRun
+	grant types.CredentialGrant
+}
+
+func (s *mintDoorStore) GetRun(_ context.Context, id uuid.UUID) (types.AgentRun, error) {
+	if id != s.run.ID {
+		return types.AgentRun{}, store.ErrNotFound
+	}
+	return s.run, nil
+}
+
+func (s *mintDoorStore) ListGrantsByRun(_ context.Context, id uuid.UUID) ([]types.CredentialGrant, error) {
+	if id != s.run.ID {
+		return nil, nil
+	}
+	return []types.CredentialGrant{s.grant}, nil
+}
+
 // TestRunnerWallsLiveMint_UnreadIs503: at a live credential mint unreadable runner walls are an error the door
-// retries (503), never the shut layer whose 403 would say the credential is withheld.
+// retries (503 credential_withheld_unread), never the shut layer whose 403 would say the credential is withheld.
 func TestRunnerWallsLiveMint_UnreadIs503(t *testing.T) {
 	srv, st := runnerWallsServer(t)
 	id := st.wall("sub-runner-owner", types.RunnerOwnerPerson, types.PersonalWallsSpec{DeniedDomains: wallsList("evil.example.com")})
@@ -311,9 +333,33 @@ func TestRunnerWallsLiveMint_UnreadIs503(t *testing.T) {
 	if err != nil || !live.withheldAny([]string{"evil.example.com"}) {
 		t.Fatalf("readable walls: %v, evil.example.com withheld %v; want nil, true", err, live.withheldAny([]string{"evil.example.com"}))
 	}
+	door := &mintDoorStore{runnerWallsTestStore: st, run: run, grant: types.CredentialGrant{ID: uuid.New(), RunID: run.ID}}
+	srv.cfg.Store = door
 	st.wallsErr = errors.New("the store is down")
-	if _, err := srv.liveWithholding(context.Background(), run); err == nil {
-		t.Error("unreadable runner walls answered the mint door as no walls")
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/internal/mint", nil)
+	if _, done := srv.refuseWithheldGrant(w, r, &identity.Claims{RunID: run.ID}, door.grant.ID, mintWithheldUnread(w, r)); !done {
+		t.Fatal("the mint door went on to mint though the runner's walls could not be read")
+	}
+	if w.Code != http.StatusServiceUnavailable || wireReason(t, w) != reasonGrantWithheldUnread {
+		t.Errorf("mint door = %d %s, want 503 %s", w.Code, w.Body, reasonGrantWithheldUnread)
+	}
+}
+
+// TestRecordingFloorReadFailure_NamesTheRunnersWalls: a recording floor that failed on the runner's walls is
+// named as theirs, in the audit operation and in the sentence the run fails with, never as the owner's walls.
+func TestRecordingFloorReadFailure_NamesTheRunnersWalls(t *testing.T) {
+	srv, st := runnerWallsServer(t)
+	id := st.wall("sub-runner-owner", types.RunnerOwnerPerson, types.PersonalWallsSpec{})
+	st.wallsErr = errors.New("the store is down")
+	_, err := srv.wallsRecordingFloor(context.Background(), runOnRunner(&id), nil)
+	if !errors.As(err, new(*runnerWallsReadError)) {
+		t.Fatalf("floor error %v, want a runnerWallsReadError", err)
+	}
+	op, sentence := recordingFloorReadFailure(err)
+	if op != "read the runner's walls" || !strings.Contains(sentence, "the walls of the runner this run is on could not be read") ||
+		strings.Contains(sentence, "your walls") {
+		t.Errorf("failure = %q, %q; want the runner's walls named", op, sentence)
 	}
 }
 
@@ -349,37 +395,53 @@ func TestRunnerWallsSeal_OnlyTheRunsRunner(t *testing.T) {
 	}
 }
 
-// TestRunnerWallsSeal_ProvenanceNamesTheLayer: the seal records a knob the runner's walls decide as theirs,
-// named by the runner id, after the run owner's walls and before the wall preset.
+// TestRunnerWallsSeal_ProvenanceNamesTheLayer: each knob the seal records that the runner's walls decide is
+// recorded as theirs, named by the runner id: denied_domains and desktop. The layers apply in order (the owner's
+// walls, the runner's, the wall preset), and the seal records the last layer that changed a knob: a layer whose
+// list adds nothing to what an earlier one denied records nothing (sealPolicy), so a list both deny keeps the
+// earlier layer.
 func TestRunnerWallsSeal_ProvenanceNamesTheLayer(t *testing.T) {
 	ctx := context.Background()
+	blocked := types.DesktopControls{PasteIn: types.TransferBlocked}
+	allowed := types.DesktopControls{PasteIn: types.TransferAllowed}
+	preset := func(spec types.PersonalWallsSpec) *types.WallPresetOnRun {
+		return &types.WallPresetOnRun{ID: uuid.NewString(), Name: "Locked down", Scope: types.WallPresetScopeOrg, Version: 1, Spec: spec}
+	}
 	for _, c := range []struct {
 		name      string
-		own       *[]string
-		runner    []string
-		preset    *[]string
+		own       *types.PersonalWallsSpec
+		runner    types.PersonalWallsSpec
+		preset    *types.WallPresetOnRun
+		knob      string
 		wantLayer string
 	}{
-		{"the runner's walls alone", nil, []string{"evil.example.com"}, nil, policyref.LayerRunnerWalls},
-		{"the owner's walls, then the runner's", wallsList("evil.example.com"), []string{"evil.example.com", "runner.example.com"}, nil, policyref.LayerRunnerWalls},
-		{"the runner's walls, then the wall preset", nil, []string{"evil.example.com"}, wallsList("evil.example.com", "preset.example.com"), policyref.LayerWallPreset},
+		{"denied_domains, the runner's walls alone", nil, types.PersonalWallsSpec{DeniedDomains: wallsList("evil.example.com")}, nil,
+			"denied_domains", policyref.LayerRunnerWalls},
+		{"desktop, the runner's walls alone", nil, types.PersonalWallsSpec{Desktop: &blocked}, nil, "desktop", policyref.LayerRunnerWalls},
+		{"denied_domains, the runner's after the owner's", &types.PersonalWallsSpec{DeniedDomains: wallsList("own.example.com")},
+			types.PersonalWallsSpec{DeniedDomains: wallsList("evil.example.com")}, nil, "denied_domains", policyref.LayerRunnerWalls},
+		{"desktop, the runner's after the owner's, which leave it open", &types.PersonalWallsSpec{DeniedDomains: wallsList("own.example.com")},
+			types.PersonalWallsSpec{Desktop: &blocked}, nil, "desktop", policyref.LayerRunnerWalls},
+		{"denied_domains, the owner's and the runner's the same list", &types.PersonalWallsSpec{DeniedDomains: wallsList("evil.example.com")},
+			types.PersonalWallsSpec{DeniedDomains: wallsList("evil.example.com")}, nil, "denied_domains", policyref.LayerPersonal},
+		{"denied_domains, the runner's and the preset the same list", nil, types.PersonalWallsSpec{DeniedDomains: wallsList("evil.example.com")},
+			preset(types.PersonalWallsSpec{DeniedDomains: wallsList("evil.example.com")}), "denied_domains", policyref.LayerRunnerWalls},
+		{"denied_domains, the preset adds a host after the runner's", nil, types.PersonalWallsSpec{DeniedDomains: wallsList("evil.example.com")},
+			preset(types.PersonalWallsSpec{DeniedDomains: wallsList("preset.example.com")}), "denied_domains", policyref.LayerWallPreset},
 	} {
 		srv, st := runnerWallsServer(t)
-		id := st.wall("sub-runner-owner", types.RunnerOwnerPerson, types.PersonalWallsSpec{DeniedDomains: &c.runner})
+		id := st.wall("sub-runner-owner", types.RunnerOwnerPerson, c.runner)
 		run := runOnRunner(&id)
 		if c.own != nil {
-			saveWalls(t, st, run.CreatedBy, types.PersonalWallsSpec{DeniedDomains: c.own})
+			saveWalls(t, st, run.CreatedBy, *c.own)
 		}
-		if c.preset != nil {
-			run.WallPreset = &types.WallPresetOnRun{ID: uuid.NewString(), Name: "Locked down", Scope: types.WallPresetScopeOrg, Version: 1,
-				Spec: types.PersonalWallsSpec{DeniedDomains: c.preset}}
-		}
+		run.WallPreset = c.preset
 		prov := knobProvenance{}
-		spec := types.RunPolicySpec{AllowedDomains: []string{"api.anthropic.com"}}
+		spec := types.RunPolicySpec{AllowedDomains: []string{"api.anthropic.com"}, Desktop: &allowed}
 		srv.sealRunPolicy(ctx, run, &spec, prov)
-		got := prov["denied_domains"]
+		got := prov[c.knob]
 		if got.Layer != c.wantLayer || (c.wantLayer == policyref.LayerRunnerWalls && got.Name != id.String()) {
-			t.Errorf("%s: denied_domains provenance %+v, want layer %s", c.name, got, c.wantLayer)
+			t.Errorf("%s: %s provenance %+v, want layer %s", c.name, c.knob, got, c.wantLayer)
 		}
 	}
 }

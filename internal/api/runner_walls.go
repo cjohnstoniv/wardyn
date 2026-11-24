@@ -233,6 +233,13 @@ func (s *Server) runnerWalls(ctx context.Context, run types.AgentRun) (types.Per
 	return doc.Spec, found, nil
 }
 
+// runnerWallsReadError is a read of the walls of the run's runner that failed, kept apart from a failed read
+// of the person's walls so the refusal names what could not be read (recordingFloorReadFailure).
+type runnerWallsReadError struct{ err error }
+
+func (e *runnerWallsReadError) Error() string { return "read the runner's walls: " + e.err.Error() }
+func (e *runnerWallsReadError) Unwrap() error { return e.err }
+
 func runnerWallsProvenance(id uuid.UUID) policyref.Provenance {
 	return policyref.Provenance{Layer: policyref.LayerRunnerWalls, Name: id.String()}
 }

@@ -64,8 +64,9 @@ type sealDecision struct {
 
 // outerLayers is the ordered outer layers a run is sealed against, outermost
 // first: the Wardyn boundary, then the restrictions the run captured (restrictionSealLayers),
-// then the run owner's own walls (personalWallsSealLayer), then the run's wall preset
-// (wallPresetSealLayer), then the rules of each agent the run includes (agentRulesSealLayers).
+// then the run owner's own walls (personalWallsSealLayer), then the walls of the runner the run is on
+// (runnerWallsSealLayer), then the run's wall preset (wallPresetSealLayer), then the rules of each
+// agent the run includes (agentRulesSealLayers).
 // Unit walls are inner layers, applied at resolve, never here. In no_limits there
 // is no layer, so the seal is the identity. A boundary that cannot be read seals
 // the run to no egress, no credential and no desktop direction at all: an unread

@@ -26,8 +26,9 @@ func (s *Server) mountRunnerRegistrationRoutes(r chi.Router) {
 		r.Post("/me/runners/tokens", s.handleRunnerTokenSelf)
 		r.Post("/me/runners/{id}/claim", s.handleRunnerClaim)
 		r.Get("/me/runners/{id}/walls", s.handleGetMyRunnerWalls)
-		r.Put("/me/runners/{id}/walls", s.handlePutMyRunnerWalls)
-		r.Delete("/me/runners/{id}/walls", s.handleDeleteMyRunnerWalls)
+		// A runner's walls carry policy: strict audit's intent row, as on the authenticated group (audit_strict.go).
+		r.With(s.auditStrictIntent).Put("/me/runners/{id}/walls", s.handlePutMyRunnerWalls)
+		r.With(s.auditStrictIntent).Delete("/me/runners/{id}/walls", s.handleDeleteMyRunnerWalls)
 	})
 }
 

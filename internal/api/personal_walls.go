@@ -774,7 +774,7 @@ func (s *Server) wallsRecordingFloor(ctx context.Context, run types.AgentRun, ha
 	}
 	onRunner, _, err := s.runnerWalls(ctx, run)
 	if err != nil {
-		return "", err
+		return "", &runnerWallsReadError{err}
 	}
 	var floor types.RecordingLevel
 	rules := []*types.RecordingLevel{walls.Recording, wallPresetRecording(run.WallPreset), onRunner.Recording}
