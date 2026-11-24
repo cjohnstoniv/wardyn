@@ -113,3 +113,20 @@ func TestClampHoldUnattended_CeilingRefuses(t *testing.T) {
 		}
 	})
 }
+
+func TestMeetPush_HoldUnattendedRefusesAnUnknownValue(t *testing.T) {
+	for _, v := range []string{"", types.HoldUnattendedHold, types.HoldUnattendedRefuse, "maybe", "Hold"} {
+		ov := overlayOf(types.CeilingOverlay{PushRules: &types.PushRulesOverlay{HoldUnattended: &v}})
+		err := ValidateOverlay(Authority{}, ov)
+		if v == "maybe" || v == "Hold" {
+			wantOverlayErr(t, err, ReasonOverlayInvalid, "push_rules.hold_unattended")
+			if _, _, applyErr := ApplyOverlay(Authority{}, ov); applyErr == nil {
+				t.Errorf("overlay hold_unattended %q applied, want refused", v)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("overlay hold_unattended %q: %v, want accepted", v, err)
+		}
+	}
+}
