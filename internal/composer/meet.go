@@ -250,10 +250,7 @@ func (m *meeter) validatePresence(ov Overlay) {
 	if d := c.DataOut; d != nil && !types.ValidDataOut(*d) {
 		m.fail(ReasonOverlayInvalid, "data_out", "data_out: %q is not a rule; want allowed, review or blocked", *d)
 	}
-	if p := c.PushRules; p != nil && p.HoldUnattended != nil && *p.HoldUnattended != "" &&
-		*p.HoldUnattended != types.HoldUnattendedHold && *p.HoldUnattended != types.HoldUnattendedRefuse {
-		m.fail(ReasonOverlayInvalid, "push_rules.hold_unattended", "%q is not a value; want hold or refuse", *p.HoldUnattended)
-	}
+	m.validateHoldUnattended(c.PushRules)
 	m.validateNonNegative(ov)
 	if d := ov.Limits.DenyPlacements; d != nil {
 		for _, p := range *d {

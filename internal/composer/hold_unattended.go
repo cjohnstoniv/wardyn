@@ -17,3 +17,16 @@ func clampHoldUnattended(out *types.RunPolicySpec, ceilingRefuses bool, warns []
 	out.PushRules = &pr
 	return append(warns, "push_rules.hold_unattended refused by the operator's policy")
 }
+
+// validateHoldUnattended refuses an overlay's push_rules.hold_unattended that is not "hold" or "refuse" (unset and
+// "" pass): the meet would ignore it, so a mistyped value would save a rule that does nothing.
+func (m *meeter) validateHoldUnattended(p *types.PushRulesOverlay) {
+	if p == nil || p.HoldUnattended == nil {
+		return
+	}
+	switch *p.HoldUnattended {
+	case "", types.HoldUnattendedHold, types.HoldUnattendedRefuse:
+		return
+	}
+	m.fail(ReasonOverlayInvalid, "push_rules.hold_unattended", "%q is not a value; want hold or refuse", *p.HoldUnattended)
+}
