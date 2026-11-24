@@ -36,7 +36,7 @@ const (
 // runnerWallsEnforced is every walls knob a runner's walls may name: the ones the seal re-asserts
 // (wallsSealLayer) and the recording floor dispatch reads. runnerWallsRefused is every other walls knob,
 // refused at the write because nothing enforces it for a runner yet. Together they are every json name of
-// PersonalWallsSpec and PersonalWallsPushRules (types/personal_walls.go:26-56, :61-65).
+// PersonalWallsSpec and PersonalWallsPushRules (types.PersonalWallsSpec, types.PersonalWallsPushRules).
 var (
 	runnerWallsEnforced = []string{"denied_domains", "desktop", "withheld_grants", "push_rules.deny_all", "recording"}
 	runnerWallsRefused  = []string{"allowed_domains", "allow_all_egress", "first_use_approval", "min_confinement_class",
