@@ -58,6 +58,7 @@ var clampRules = map[string]string{
 	"push_rules.deny_new_executables":  "set where the ceiling sets it (clampPushRules)",
 	"push_rules.max_file_size_mib":     "capped at the ceiling's (clampPushRules)",
 	"push_rules.deny_all":              "set where the ceiling sets it (clampPushRules)",
+	"push_rules.hold_unattended":       "refused where the ceiling refuses it (clampHoldUnattended, before IsSet)",
 	"github_capabilities":              "kept only where the ceiling lists it; none named, or none kept, takes the ceiling's list (clampGitHubCapabilities)",
 }
 

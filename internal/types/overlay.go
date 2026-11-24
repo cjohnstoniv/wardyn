@@ -70,6 +70,7 @@ type PushRulesOverlay struct {
 	DenyNewExecutables *bool     `json:"deny_new_executables,omitempty"`
 	MaxFileSizeMiB     *int      `json:"max_file_size_mib,omitempty"`
 	DenyAll            *bool     `json:"deny_all,omitempty"`
+	HoldUnattended     *string   `json:"hold_unattended,omitempty"`
 }
 
 // LimitsOverlay is CeilingOverlay's counterpart for GovernanceLimits. The

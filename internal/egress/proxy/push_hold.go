@@ -29,10 +29,13 @@ package proxy
 //   - a row EXPIRED or CANCELLED without a decision is forgotten, so the
 //     next push of those commits asks afresh.
 //
-// UNATTENDED RUNS DO NOT HOLD. A non-interactive run has nobody to ask, so a
-// review match is refused at once (brokered:git:push-held-unattended) and no
-// row is raised; the control plane refuses such a raise too
-// (internal/api's admitPushContentRaise).
+// UNATTENDED RUNS DO NOT HOLD unless the policy says so. A non-interactive run
+// has nobody to ask, so a review match is refused at once
+// (brokered:git:push-held-unattended) and no row is raised; the control plane
+// refuses such a raise too (internal/api's admitPushContentRaise). With
+// push_rules.hold_unattended "hold" the push is held as on an interactive run
+// (#3926), and a hold that runs out leaves the row pending for a later push of
+// the same commits; its refusals still reach the agent in git's own terms.
 //
 // BOUNDED. At most maxPushHoldsActive pushes are parked at once, and at most
 // maxPushHoldKeys distinct pushes are remembered per run; past either, the
@@ -296,7 +299,7 @@ func (p *Proxy) holdPush(w http.ResponseWriter, r *http.Request, rules *pushRule
 		http.Error(w, pathsBody("wardyn: "+headline, paths, noun, rv.why, remedy), http.StatusForbidden)
 		return false
 	}
-	if p.pushHolds.unattended {
+	if p.pushHolds.unattended && !rules.holdUnattended {
 		remedy := rv.fix() + ", or run the task interactively so an admin can approve it"
 		if rv.unresolved && tipRemedy(rv.why) == "" {
 			remedy = "retry the push, build it directly on the branch it updates or on the default branch, or run the task interactively so an admin can approve it"
@@ -430,9 +433,13 @@ func (p *Proxy) awaitPushDecision(w http.ResponseWriter, r *http.Request, hold t
 		}
 		select {
 		case <-ctx.Done():
+			remedy := "the request is still in the console; push the same commits again once it is approved"
+			if p.pushHolds.unattended {
+				remedy = "the request stays open in the console; this run pushes the same commits again to go through once it is approved"
+			}
 			return refuse(ruleSourceGitPushHeld,
 				fmt.Sprintf("%s, and nobody decided within %s", headline, hold.Round(time.Millisecond)), // a capped hold is not a whole second
-				"the request is still in the console; push the same commits again once it is approved")
+				remedy)
 		case <-tick.C:
 		}
 	}

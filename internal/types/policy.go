@@ -290,6 +290,12 @@ type PushRulesSpec struct {
 	// HoldSeconds is how long a held push waits for that decision before it
 	// is refused. 0/absent means 120; bounded 0..600 by validatePolicySpec.
 	HoldSeconds int `json:"hold_seconds,omitempty"`
+	// HoldUnattended says what a push that require_review_paths matches does on an unattended run. "hold"
+	// holds it for an approver's decision, up to hold_seconds, instead of refusing it at once; a hold that
+	// runs out leaves the request pending, so the same commits go through once it is approved (#3926). ""
+	// and "refuse" refuse it, as before. In a ceiling, "refuse" forbids "hold" below it. A push rule set
+	// carries the policy's value, since each set is a copy of the policy's push_rules.
+	HoldUnattended string `json:"hold_unattended,omitempty"`
 	// DenyNewExecutables refuses a push that adds an executable file or makes an existing file
 	// executable; an edit to a file that was executable already passes. Where the pack does not
 	// show the base, the forge must (GitHub lanes only), or the push is refused. false/absent is off.
@@ -302,6 +308,12 @@ type PushRulesSpec struct {
 	// refusal, so a meet ORs it and a ceiling's true is kept. false/absent is off.
 	DenyAll bool `json:"deny_all,omitempty"`
 }
+
+// The values of PushRulesSpec.HoldUnattended.
+const (
+	HoldUnattendedHold   = "hold"
+	HoldUnattendedRefuse = "refuse"
+)
 
 // IsSet reports whether this spec carries an actual rule — NOT a bare != nil. An all-zero-but-non-nil
 // *PushRulesSpec (a literal `push_rules: {}`) says nothing about what a push may touch and must

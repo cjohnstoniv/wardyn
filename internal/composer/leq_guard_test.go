@@ -55,6 +55,7 @@ var leqRules = map[string]string{
 	"push_rules.deny_new_executables":  "b implies a",
 	"push_rules.max_file_size_mib":     "a is no looser bound than b",
 	"push_rules.deny_all":              "b implies a",
+	"push_rules.hold_unattended":       "refuse below unset below hold: a is at most b when a refuses, a equals b, or a is unset and b holds",
 	"azure_devops_capabilities":        "b empty: only an empty a; else a non-empty subset of b",
 	"github_capabilities":              "b empty: only an empty a; else a non-empty subset of b",
 
