@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/policyref"
 )
 
 // ConfinementClass declares how strongly a sandbox substrate confines an agent; policy may refuse
@@ -574,10 +576,22 @@ type ApprovalRequest struct {
 	// response time and never stored. The console and the CLI show and copy it as it is, never through a JSON
 	// number. Nil on every other row.
 	CallText *MCPCallText `json:"call_text,omitempty"`
-	// WallsBlock is true on a PENDING egress_domain row whose host the requesting run owner's own walls deny: no
-	// approver can admit it (personal_walls_host), so the console draws Approve disabled. Projected at response time
-	// and never stored; absent when the host is not denied or the walls could not be read.
+	// WallsBlock is true on a PENDING egress_domain row whose host a walls layer of the run denies (WallsBlockLayer
+	// says which): no approver can admit it, so the console draws Approve disabled. Projected at response time and
+	// never stored; absent when no layer denies the host or a layer could not be read.
 	WallsBlock bool `json:"walls_block,omitempty"`
+	// WallsBlockLayer names the layer whose deny set WallsBlock: the first one, in the approve gate's order, that
+	// would refuse the approve, so it agrees with the refusal's reason. One of the WallsBlock* consts; empty
+	// without WallsBlock.
+	WallsBlockLayer string `json:"walls_block_layer,omitempty"`
+	// WallsBlockPolicy is the policy the refusal names when WallsBlockLayer is "unit" or "boundary": the
+	// restriction's name and contact, or the boundary's contact, re-validated by policyref.Project and stamped
+	// by policyref.Layered, so the card names the contact the refusal names. Nil otherwise.
+	WallsBlockPolicy *policyref.Ref `json:"walls_block_policy,omitempty"`
+	// WallsBlockName is the agent's display name when WallsBlockLayer is "agent_rules"; empty otherwise.
+	WallsBlockName string `json:"walls_block_name,omitempty"`
+	// WallsBlockRunner is the runner whose walls deny the host, when WallsBlockLayer is "runner".
+	WallsBlockRunner *WallsBlockRunner `json:"walls_block_runner,omitempty"`
 	// LastRejoinedAt is when a held request last re-entered the hold on this PENDING row (nil until
 	// then); approval.Hold measures a bounded hold from it when it is later than RequestedAt. Not on the wire.
 	LastRejoinedAt *time.Time `json:"-"`
@@ -590,6 +604,25 @@ type ApprovalRequest struct {
 	// to take over), and HandedBackAt is when they handed control back. Empty/nil on every other kind.
 	TakeoverHolder string     `json:"takeover_holder,omitempty"`
 	HandedBackAt   *time.Time `json:"handed_back_at,omitempty"`
+}
+
+// The layers ApprovalRequest.WallsBlockLayer names, each with the reason an approve it blocks answers.
+const (
+	WallsBlockBoundary    = "boundary"    // boundary_host: the Wardyn boundary
+	WallsBlockUnit        = "unit"        // restriction_host: a restriction on the run's owner
+	WallsBlockPreset      = "preset"      // wall_preset_host: the run's wall preset
+	WallsBlockAgentRules  = "agent_rules" // agent_rules_host: an organisation's rules for an agent the run includes
+	WallsBlockRunnerLayer = "runner"      // runner_walls_host: the walls of the runner the run is placed on
+	WallsBlockOwn         = "own"         // personal_walls_host: the run owner's own walls
+)
+
+// WallsBlockRunner names the runner whose walls deny an approval's host. Owner is the person who owns a
+// person's runner, empty for an organisation's (OwnerKind says which).
+type WallsBlockRunner struct {
+	ID        uuid.UUID       `json:"id"`
+	Name      string          `json:"name"`
+	OwnerKind RunnerOwnerKind `json:"owner_kind"`
+	Owner     string          `json:"owner,omitempty"`
 }
 
 // TakeoverScope is the requested_scope of an ApprovalHumanTakeover row: the agent's own words, shown

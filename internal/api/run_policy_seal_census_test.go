@@ -613,6 +613,7 @@ var sealLayerCensus = map[string]int{
 	"personal_walls.go wallPresetSealLayer":            1,
 	"personal_walls.go wallsSealLayer":                 1,
 	"run_agent_rules.go agentRulesSealLayers":          1,
+	"runner_walls.go runnerWallsSealLayer":             1,
 }
 
 // sealLayersIn is each sealLayer literal in f's functions, as "file function": a typed one, or an

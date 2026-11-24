@@ -25,6 +25,9 @@ func (s *Server) mountRunnerRegistrationRoutes(r chi.Router) {
 		r.With(s.requireOperator).Post("/runners/tokens", s.handleRunnerTokenAdmin)
 		r.Post("/me/runners/tokens", s.handleRunnerTokenSelf)
 		r.Post("/me/runners/{id}/claim", s.handleRunnerClaim)
+		r.Get("/me/runners/{id}/walls", s.handleGetMyRunnerWalls)
+		r.Put("/me/runners/{id}/walls", s.handlePutMyRunnerWalls)
+		r.Delete("/me/runners/{id}/walls", s.handleDeleteMyRunnerWalls)
 	})
 }
 
@@ -34,12 +37,16 @@ func (s *Server) mountRunnerRegistrationRoutes(r chi.Router) {
 //	POST /runners/{id}/claim-org   claim it, under a human session
 //	PUT  /runners/{id}             set an org runner's limits (runner_limits.go)
 //	PUT  /runners/{id}/trust       change a runner's trust class (runner_registration_trust.go)
+//	GET, PUT, DELETE /runners/{id}/walls  an org runner's walls (runner_walls.go)
 //	POST /runs/{id}/node-record    release a run its Kubernetes runner holds as containment pending (run_containment.go)
 func (s *Server) mountOrgRunnerRoutes(securityOps chi.Router) {
 	securityOps.Post("/runners/org-tokens", s.handleRunnerOrgToken)
 	securityOps.Post("/runners/{id}/claim-org", s.handleRunnerClaimOrg)
 	securityOps.Put("/runners/{id}", s.handleUpdateOrgRunner)
 	securityOps.Put("/runners/{id}/trust", s.handlePutRunnerTrust)
+	securityOps.Get("/runners/{id}/walls", s.handleGetOrgRunnerWalls)
+	securityOps.Put("/runners/{id}/walls", s.handlePutOrgRunnerWalls)
+	securityOps.Delete("/runners/{id}/walls", s.handleDeleteOrgRunnerWalls)
 	securityOps.Post("/runs/{id}/node-record", s.handlePostRunNodeRecord)
 }
 

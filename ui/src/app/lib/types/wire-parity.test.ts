@@ -205,6 +205,12 @@ describe("source parity — Go DTOs vs their TS mirrors (T-69)", () => {
     expect(new Set(tsKeys)).toEqual(new Set(goTags));
   });
 
+  it("WallsBlockRunner (nested in ApprovalRequest as `walls_block_runner`): full parity with the TS mirror", () => {
+    const goTags = goJSONTags(typesGo, "WallsBlockRunner");
+    expect(goTags.length).toBeGreaterThanOrEqual(4);
+    expect(new Set(tsInterfaceTopKeys(approvalsTs, "WallsBlockRunner"))).toEqual(new Set(goTags));
+  });
+
   it("attachHolderView (nested in AttachModeFrame as `holder`): full parity with the TS AttachHolder mirror", () => {
     const goTags = goJSONTags(attachGo, "attachHolderView");
     expect(goTags.length).toBeGreaterThanOrEqual(6);

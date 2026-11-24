@@ -90,6 +90,7 @@ func (s *Server) outerLayers(ctx context.Context, run types.AgentRun) []sealLaye
 	}
 	layers = append(layers, s.restrictionSealLayers(ctx, run)...)
 	layers = append(layers, s.personalWallsSealLayer(ctx, run)...)
+	layers = append(layers, s.runnerWallsSealLayer(ctx, run)...)
 	layers = append(layers, wallPresetSealLayer(run)...)
 	return append(layers, s.agentRulesSealLayers(ctx, run)...)
 }

@@ -51,6 +51,9 @@ const (
 	// LayerAgentRules is an organisation's rules for an agent harness (types.AgentRules): a narrow-only
 	// document that binds every run including that harness; Provenance.Name is the harness id.
 	LayerAgentRules = "agent_rules"
+	// LayerRunnerWalls is the walls of the registered runner a run is placed on (store.RunnerWalls): a
+	// narrow-only document its owner sets for every run on it; Provenance.Name is the runner id.
+	LayerRunnerWalls = "runner_walls"
 
 	mailtoScheme = "mailto:"
 )
