@@ -1631,11 +1631,11 @@ So an entry a pattern matches is judged one of two ways:
   - Git prints the refusal as a remote rejection that names the paths and how to land them.
   - The control plane refuses such a raise as well.
   - **It can wait, if the policy says so.** `push_rules.hold_unattended` takes three values:
-    - not set: the push is refused, as above, unless the policy inherits `hold` from its ceiling. It inherits the ceiling's value only when the policy sets no `push_rules` at all and the ceiling sets some other push rule beside `hold_unattended`; a policy with push rules of its own keeps its own value;
+    - not set: the push is refused, as above, unless the policy inherits `hold` from its ceiling. It inherits the ceiling's value only when the policy sets no `push_rules` and the ceiling sets a push rule other than `hold_unattended` and `hold_seconds`; a policy with push rules of its own keeps its own value;
     - `hold`: a review match raises a `push_content` approval and the push waits for an approver's decision, up to `hold_seconds` (at most 600 s), as on an interactive run;
     - `refuse`: the push is refused, as above.
   - An organisation or a unit can refuse it in its ceiling, and then no policy below can hold. A policy whose ceiling says nothing may hold.
-  - A hold that runs out stays pending while the run is running. The push is refused, and once an approver approves the request, pushing the same commits again goes through.
+  - A hold that runs out stays pending until the request expires or the run ends. The push is refused, and once an approver approves the request, pushing the same commits again goes through.
   - The control plane admits the raise only when the run's effective policy says `hold`; otherwise it is refused `403` `push_content_unattended`.
   - The macOS VM refusal of holding tool rules is unchanged.
   - Without the knob, land such a push by removing those paths from it or by running the task interactively so an approver can decide it.
