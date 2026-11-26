@@ -1,0 +1,394 @@
+/**
+ * Copyright 2026 The Wardyn Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// The Walls view's store against a mocked fetch and a fake EventSource: which routes each projection calls, the
+// floors and Retry-After between calls, the stream's reconnect and reopen, the stop after a refused read, the
+// impact queue's cap and the viewer's starting picks.
+
+import * as React from "react";
+import { act, cleanup, render, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { queryClient } from "../../../lib/query-client";
+import type { RunWalls, WallsCounters, WallsFrame, WallsRunItem, WallsTopology, WallsUnitCounters } from "../../../lib/api/walls-view";
+import { useWallsList, useWallsPrefs, useWallsRun, type WallsListStore, type WallsRunStore } from "./walls-store";
+
+const who = vi.hoisted(() => ({ security: true, adminOf: [] as { unit_id: string; unit_name: string }[] }));
+vi.mock("../../wardyn/operator-context", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../wardyn/operator-context")>()),
+  useSecurityOperator: () => who.security,
+  useUnitAdminOf: () => who.adminOf,
+}));
+
+class FakeSource {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSED = 2;
+  static all: FakeSource[] = [];
+  readyState = FakeSource.CONNECTING;
+  closed = false;
+  onopen: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  private handlers = new Map<string, ((m: { data: string }) => void)[]>();
+  constructor(public url: string) {
+    FakeSource.all.push(this);
+  }
+  addEventListener(kind: string, fn: (m: { data: string }) => void) {
+    this.handlers.set(kind, [...(this.handlers.get(kind) ?? []), fn]);
+  }
+  close() {
+    this.closed = true;
+    this.readyState = FakeSource.CLOSED;
+  }
+  emit(kind: string, data: unknown) {
+    act(() => {
+      for (const fn of this.handlers.get(kind) ?? []) fn({ data: JSON.stringify(data) });
+    });
+  }
+  open() {
+    act(() => {
+      this.readyState = FakeSource.OPEN;
+      this.onopen?.();
+    });
+  }
+  fail(state: number) {
+    act(() => {
+      this.readyState = state;
+      this.onerror?.();
+    });
+  }
+}
+
+const RUN = "r1";
+const ROUTE_B = /\/runs\/[^/]+\/walls$/;
+const isTopology = (u: string) => /\/walls\/topology(\?|$)/.test(u) && !u.includes("cursor=");
+const isPage = (u: string) => /\/walls\/topology\?/.test(u) && u.includes("cursor=");
+
+const fullCounters = (o: Partial<WallsCounters> = {}): WallsCounters => ({
+  allowed: 7,
+  refused: 2,
+  guest: 0,
+  held: 1,
+  fault: 0,
+  fidelity: 0,
+  tool_rule: 0,
+  unclassified: 0,
+  control: 0,
+  config: 0,
+  late: 0,
+  ...o,
+});
+const unitCounters = (o: Partial<WallsUnitCounters> = {}): WallsUnitCounters => ({
+  allowed: 5,
+  refused: 1,
+  guest: 0,
+  held: 0,
+  fault: 0,
+  fidelity: 0,
+  unclassified: 0,
+  ...o,
+});
+const item = (o: Partial<WallsRunItem> = {}): WallsRunItem => ({
+  id: RUN,
+  unit_id: "u1",
+  state: "RUNNING",
+  confinement_class: "CC2",
+  placement: "remote",
+  created_by: "dev@example.com",
+  created_at: "2026-11-26T10:00:00Z",
+  ...o,
+});
+const runBody = (): RunWalls => ({
+  run: item({ egress: "allowlist" }),
+  projection: "security",
+  layers: [],
+  paths: [],
+  struck: [],
+  grants: [],
+  holds: [],
+  doors: [],
+  counters: fullCounters(),
+});
+const topology = (o: Partial<WallsTopology> = {}): WallsTopology => ({
+  as_of: new Date().toISOString(),
+  scope: "unit_subtree",
+  window_sec: 900,
+  units: [{ id: "u1", name: "Payments", depth: 0, egress_mode: "allowlist" }],
+  runs: { items: [item({ counters: unitCounters() })] },
+  hosts: [],
+  edges: { run_host: [{ run_id: RUN, host: "a.example", port: 443, counters: unitCounters() }] },
+  ...o,
+});
+const frame = (o: Partial<WallsFrame["runs"][number]> = {}): WallsFrame => ({
+  t: new Date().toISOString(),
+  window_ms: 1000,
+  runs: [{ run_id: RUN, counters: unitCounters({ allowed: 3 }), hosts: [], samples: [], ...o }],
+});
+
+const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
+
+let calls: string[] = [];
+let respond: (url: string) => Response;
+const defaultRespond = (url: string): Response => (ROUTE_B.test(url) ? json(runBody()) : json(topology()));
+const count = (pred: (u: string) => boolean) => calls.filter(pred).length;
+const tick = (ms: number) =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+const source = (n = 0) => FakeSource.all[n];
+
+// Each test starts a day after the last, so the store's module-wide call floors and holds are long past.
+let clock = Date.UTC(2026, 10, 26, 12);
+beforeEach(() => {
+  vi.useFakeTimers();
+  clock += 86_400_000;
+  vi.setSystemTime(clock);
+  queryClient.clear();
+  FakeSource.all = [];
+  calls = [];
+  respond = defaultRespond;
+  who.security = true;
+  who.adminOf = [];
+  vi.stubGlobal("EventSource", FakeSource);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      calls.push(String(url));
+      return respond(String(url));
+    }),
+  );
+});
+afterEach(() => {
+  cleanup();
+  queryClient.clear();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+const asUnitAdmin = () => {
+  who.security = false;
+  who.adminOf = [{ unit_id: "u1", unit_name: "Payments" }];
+};
+
+describe("walls store: what each projection calls", () => {
+  it("a unit admin never calls GET /runs/{id}/walls, after notice, gap and reopen too", async () => {
+    asUnitAdmin();
+    const { result } = renderHook(() => useWallsRun(RUN));
+    await tick(0);
+    expect(result.current.status).toEqual({ kind: "ready" });
+    expect(result.current.projection).toBe("unit");
+    source().open();
+    source().emit("notice", { action: "approval.decided", run_id: RUN });
+    await tick(25_000);
+    source().emit("gap", {});
+    await tick(25_000);
+    source().fail(FakeSource.CLOSED);
+    await tick(31_000);
+    expect(FakeSource.all).toHaveLength(2);
+    source(1).open();
+    await tick(25_000);
+    expect(count(isTopology)).toBeGreaterThanOrEqual(4);
+    expect(calls.filter((u) => ROUTE_B.test(u))).toEqual([]);
+  });
+
+  it("the unit list and the unit run make one topology request between them", async () => {
+    asUnitAdmin();
+    const seen: { list?: WallsListStore; run?: WallsRunStore } = {};
+    const ListProbe = () => {
+      seen.list = useWallsList();
+      return null;
+    };
+    const RunProbe = ({ id }: { id: string }) => {
+      seen.run = useWallsRun(id);
+      return null;
+    };
+    const Probe = ({ id }: { id?: string }) => (id ? React.createElement(RunProbe, { id }) : React.createElement(ListProbe));
+    const view = render(React.createElement(Probe));
+    await tick(0);
+    expect(seen.list?.status).toEqual({ kind: "ready" });
+    view.rerender(React.createElement(Probe, { id: RUN }));
+    await tick(5_000);
+    expect(seen.run?.status).toEqual({ kind: "ready" });
+    expect(seen.run?.scene?.paths.map((p) => p.id)).toEqual(["path:a.example:443"]);
+    expect(calls).toHaveLength(1);
+    expect(count(isTopology)).toBe(1);
+  });
+
+  it("a unit admin's run on a later page is found with continuation pages only", async () => {
+    asUnitAdmin();
+    respond = (url) =>
+      isPage(url)
+        ? json({ as_of: "x", scope: "unit_subtree", window_sec: 900, runs: { items: [item()] }, edges: { run_host: [] } })
+        : json(topology({ runs: { items: [item({ id: "r0" })], next_cursor: "c2" } }));
+    const { result } = renderHook(() => useWallsRun(RUN));
+    await tick(0);
+    expect(result.current.status).toEqual({ kind: "ready" });
+    expect(result.current.scene?.run.id).toBe(RUN);
+    expect([count(isTopology), count(isPage), calls.filter((u) => ROUTE_B.test(u)).length]).toEqual([1, 1, 0]);
+  });
+});
+
+describe("walls store: refetches and floors", () => {
+  it("notice, gap and open after an error refetch route B, one at a time and 2 s apart", async () => {
+    const { result } = renderHook(() => useWallsRun(RUN));
+    await tick(0);
+    expect(count((u) => ROUTE_B.test(u))).toBe(1);
+    source().open();
+    source().emit("notice", { action: "approval.decided", run_id: RUN });
+    source().emit("notice", { action: "approval.decided", run_id: RUN });
+    await tick(1_900);
+    expect(count((u) => ROUTE_B.test(u))).toBe(1);
+    await tick(200);
+    expect(count((u) => ROUTE_B.test(u))).toBe(2);
+    source().emit("gap", {});
+    await tick(1_800);
+    expect(count((u) => ROUTE_B.test(u))).toBe(2);
+    await tick(300);
+    expect(count((u) => ROUTE_B.test(u))).toBe(3);
+    source().fail(FakeSource.CONNECTING);
+    expect(result.current.live).toBe("reconnecting");
+    source().open();
+    expect(result.current.live).toBe("open");
+    await tick(2_100);
+    expect(count((u) => ROUTE_B.test(u))).toBe(4);
+  });
+
+  it("a unit admin's notice refetches the topology no sooner than 20 s after the last", async () => {
+    asUnitAdmin();
+    renderHook(() => useWallsRun(RUN));
+    await tick(0);
+    source().open();
+    source().emit("notice", { action: "approval.decided", run_id: RUN });
+    await tick(19_000);
+    expect(count(isTopology)).toBe(1);
+    await tick(1_100);
+    expect(count(isTopology)).toBe(2);
+  });
+
+  it("a 429 with Retry-After 10 holds the next call for 10 s", async () => {
+    renderHook(() => useWallsRun(RUN));
+    await tick(0);
+    respond = (url) => (ROUTE_B.test(url) ? json({ error: "Too many requests", reason: "walls_rate_limited" }, 429, { "Retry-After": "10" }) : defaultRespond(url));
+    source().emit("notice", { action: "approval.decided", run_id: RUN });
+    await tick(2_100);
+    expect(count((u) => ROUTE_B.test(u))).toBe(2);
+    respond = defaultRespond;
+    source().emit("gap", {});
+    await tick(9_700);
+    expect(count((u) => ROUTE_B.test(u))).toBe(2);
+    await tick(300);
+    expect(count((u) => ROUTE_B.test(u))).toBe(3);
+  });
+});
+
+describe("walls store: the run stream", () => {
+  it("an error while CONNECTING neither closes the stream nor marks it unavailable", async () => {
+    const { result } = renderHook(() => useWallsRun(RUN));
+    await tick(0);
+    source().fail(FakeSource.CONNECTING);
+    expect(source().closed).toBe(false);
+    expect(result.current.live).toBe("reconnecting");
+    await tick(60_000);
+    expect(FakeSource.all).toHaveLength(1);
+  });
+
+  it("an error at CLOSED marks it unavailable, refetches once and reopens after 30 s", async () => {
+    const { result } = renderHook(() => useWallsRun(RUN));
+    await tick(3_000);
+    source().fail(FakeSource.CLOSED);
+    expect(result.current.live).toBe("unavailable");
+    await tick(10);
+    expect(count((u) => ROUTE_B.test(u))).toBe(2);
+    await tick(26_000);
+    expect(count((u) => ROUTE_B.test(u))).toBe(2);
+    expect(FakeSource.all).toHaveLength(1);
+    await tick(4_100);
+    expect(FakeSource.all).toHaveLength(2);
+    expect(source(1).closed).toBe(false);
+  });
+
+  it("a frame never changes the base counters", async () => {
+    const { result } = renderHook(() => useWallsRun(RUN));
+    await tick(0);
+    const before = result.current.scene!.counters;
+    source().open();
+    source().emit("frame", frame({ counters: fullCounters({ allowed: 99, refused: 40 }) }));
+    expect(result.current.scene!.live?.allowedPerSec).toBe(99);
+    expect(result.current.scene!.counters).toEqual(before);
+  });
+
+  it("a unit admin's frame-added host and live survive the 30 s rebuild", async () => {
+    asUnitAdmin();
+    const { result } = renderHook(() => useWallsRun(RUN));
+    await tick(0);
+    source().open();
+    source().emit("frame", frame({ hosts: [{ host: "x.example", port: 443, count: 2 }] }));
+    const ids = () => result.current.scene!.paths.map((p) => p.id);
+    expect(ids()).toContain("path:x.example:443");
+    const liveBefore = result.current.scene!.live;
+    respond = () => json(topology({ runs: { items: [item({ counters: unitCounters({ allowed: 6 }) })] } }));
+    await tick(30_100);
+    expect(count(isTopology)).toBe(2);
+    expect(result.current.scene!.counters.find((c) => c.key === "allowed")?.value).toBe(6);
+    expect(ids()).toEqual(["path:a.example:443", "path:x.example:443"]);
+    expect(result.current.scene!.live).toEqual(liveBefore);
+    expect(result.current.live).toBe("open");
+  });
+});
+
+describe("walls store: the stop after a refused read", () => {
+  it("a 404 on the CLOSED-branch refetch stops every call and stream open for 10 minutes", async () => {
+    const { result } = renderHook(() => useWallsRun(RUN));
+    await tick(3_000);
+    respond = () => json({ error: "Not found", reason: "not_found" }, 404);
+    source().fail(FakeSource.CLOSED);
+    await tick(100);
+    expect(result.current.status).toEqual({ kind: "notFound" });
+    const [n, opens] = [calls.length, FakeSource.all.length];
+    await tick(600_000);
+    expect([calls.length, FakeSource.all.length]).toEqual([n, opens]);
+  });
+
+  it("a unit admin's run gone from the topology stops every call and stream open for 10 minutes", async () => {
+    asUnitAdmin();
+    const { result } = renderHook(() => useWallsRun(RUN));
+    await tick(25_000);
+    respond = () => json(topology({ runs: { items: [] } }));
+    source().fail(FakeSource.CLOSED);
+    await tick(100);
+    expect(result.current.status).toEqual({ kind: "notFound" });
+    const [n, opens] = [calls.length, FakeSource.all.length];
+    await tick(600_000);
+    expect([calls.length, FakeSource.all.length]).toEqual([n, opens]);
+    expect(calls.filter((u) => ROUTE_B.test(u))).toEqual([]);
+  });
+});
+
+describe("walls store: impacts and picks", () => {
+  it("100 refused impacts with no consumer leave at most 64 entries whose counts sum to 100", async () => {
+    const { result } = renderHook(() => useWallsRun(RUN));
+    await tick(0);
+    source().open();
+    const samples = Array.from({ length: 100 }, (_, i) => ({ id: `s${i}`, class: "refused", host: "evil.example" }));
+    source().emit("frame", frame({ counters: fullCounters(), samples }));
+    const queued = result.current.impactsRef.current.drain().filter((i) => i.class === "refused");
+    expect(queued.length).toBeLessThanOrEqual(64);
+    expect(queued.reduce((n, i) => n + i.count, 0)).toBe(100);
+    expect(new Set(queued.map((i) => i.tone))).toEqual(new Set(["danger"]));
+  });
+
+  it("reduced motion starts from prefers-reduced-motion; a quality pick is the viewer's", () => {
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((q: string) => ({ matches: q === "(prefers-reduced-motion: reduce)", media: q, addEventListener() {}, removeEventListener() {} })),
+    );
+    const { result } = renderHook(() => useWallsPrefs());
+    expect([result.current.reducedMotion, result.current.quality, result.current.manualQuality]).toEqual([true, "high", false]);
+    act(() => result.current.setQuality("low", "auto"));
+    expect([result.current.quality, result.current.manualQuality]).toEqual(["low", false]);
+    act(() => result.current.setQuality("high"));
+    expect([result.current.quality, result.current.manualQuality]).toEqual(["high", true]);
+  });
+});

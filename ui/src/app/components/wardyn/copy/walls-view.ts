@@ -75,6 +75,15 @@ export const WALLS_VIEW = {
   PARTIAL: "Partial: some rows were not read", // PROPOSED
   MORE_STRUCK: "More struck entries not shown", // PROPOSED
   COUNTS_STALE: "Counts may be out of date", // PROPOSED
+  LIVE_RECONNECTING: "Live traffic reconnecting", // PROPOSED
+
+  // The screen's states before there is a scene to draw.
+  LOADING: "Loading the walls", // PROPOSED
+  NOT_FOUND: "This run is not there, or its walls are not yours to see", // PROPOSED
+  VIEW_UNAVAILABLE: "This server cannot show the Walls view", // PROPOSED
+  SNAPSHOT_GONE: "The list changed while it was read; reading it again", // PROPOSED
+  QUERY_INVALID: "The Walls view refused this request", // PROPOSED
+  READ_FAILED: "The walls could not be read", // PROPOSED
 
   // The list view's Runs table.
   COL_RUN: "Run", // PROPOSED
