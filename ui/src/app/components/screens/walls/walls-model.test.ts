@@ -122,8 +122,9 @@ const fullBody = (): RunWalls =>
       { id: "g3", kind: "api_key" },
     ],
     holds: [
-      { id: "h1", kind: "egress", requested_at: "2026-11-26T10:05:00Z" },
-      { id: "h2", kind: "egress", requested_at: "2026-11-26T10:01:00Z" },
+      // Newest first, minutes against days apart, relative to the clock.
+      { id: "h1", kind: "egress", requested_at: new Date(Date.now() - 5 * 60_000).toISOString() },
+      { id: "h2", kind: "egress", requested_at: new Date(Date.now() - 3 * 86_400_000).toISOString() },
     ],
     doors: [
       { kind: "ui_app", name: "notebook", port: 8888, inbound: true },
@@ -272,6 +273,23 @@ describe("walls model", () => {
     expect(s.moreStruck).toBe(false);
     expect(buildRunModel(emptyBody({ next_cursor: "256" })).moreStruck).toBe(true);
     expect(buildRunModel(emptyBody()).strata.some((n) => n.id === SEAM_ID)).toBe(false);
+    // A named remover with no band of its own goes to the seam, never into another unit's band.
+    const parent = buildRunModel(
+      emptyBody({
+        layers: [{ layer: "unit", name: "Payments", knobs: ["allowed_domains"] }],
+        struck: [{ entry: "evil.example", field: "allowed_domains", cause: "c", removed_by: { layer: "unit", name: "Finance", verified: true } }],
+      }),
+    );
+    expect(parent.struck[0].to).toBe(SEAM_ID);
+    expect(parent.struck[0].detail).toContain(C.REMOVED_BY(`${C.LAYER.UNIT} · Finance`));
+    // A nameless kind matches its band by kind alone.
+    const nameless = buildRunModel(
+      emptyBody({
+        layers: [{ layer: "deployment", knobs: ["allowed_domains"] }],
+        struck: [{ entry: "x.example", field: "allowed_domains", cause: "c", removed_by: { layer: "deployment", name: "deployment", verified: true } }],
+      }),
+    );
+    expect(nameless.struck[0].to).toBe(nameless.strata[0].id);
   });
 
   it("rule 8: exits land on their gate or inner node; no route draws to the door; a hairpin goes out and back; discovered is tagged", () => {
@@ -314,9 +332,11 @@ describe("walls model", () => {
     const h = buildRunModel(fullBody()).holds;
     expect(h).toHaveLength(1);
     expect(h[0]).toMatchObject({ kind: "hold", tone: "warning", count: 2, to: DOOR_ID, href: `/admin/runs/${RUN}?tab=approvals` });
-    expect(h[0].detail).toEqual([C.HELD_SINCE(relativeTime("2026-11-26T10:01:00Z"))]);
+    expect(h[0].detail).toEqual([C.HELD_SINCE("3d ago")]);
     expect(strings(h).some((t) => /\bin \d/.test(t))).toBe(false);
     expect(buildRunModel(emptyBody()).holds).toEqual([]);
+    const ahead = buildRunModel(emptyBody({ holds: [{ id: "h3", kind: "egress", requested_at: new Date(Date.now() + 10 * 60_000).toISOString() }] })).holds;
+    expect(ahead[0].detail).toEqual([C.HELD_SINCE(relativeTime(new Date().toISOString()))]);
   });
 
   it("rule 12: doors in are only ui_app, through the floor in info", () => {
@@ -419,6 +439,15 @@ describe("walls model", () => {
     expect(rebuilt.live).toEqual({ allowedPerSec: 2, at: 20 });
     expect(allowed(rebuilt)).toBe(410);
     expect(carryLive(null, unit)).toBe(unit);
+    // The security tier keeps live and its own paths.
+    const secRebuilt = carryLive(one, base);
+    expect([secRebuilt.live, secRebuilt.paths]).toEqual([one.live, base.paths]);
+    // Another projection of the same run carries nothing.
+    const secOfSameRun = buildRunModel(emptyBody({ run: item({ id: RUN }) }));
+    expect(carryLive(framed, secOfSameRun)).toBe(secOfSameRun);
+    // Only frame-added hosts carry: a topology path the next read no longer has is gone.
+    const before = buildUnitRunModel(item(), units, [edge("a.example"), edge("gone.example")], [UNIT_A]);
+    expect(carryLive(before, buildUnitRunModel(item(), units, [edge("a.example")], [UNIT_A])).paths.map((p) => p.label)).toEqual(["a.example"]);
   });
 
   it("rule 17: applyFrame reads only this run's entry; samples become impacts, refused first; the reason labels them outside the unit projection", () => {
@@ -439,6 +468,8 @@ describe("walls model", () => {
     expect(rlo).toEqual({ text: "eviltxt.example", idn: true });
     expect(safeLabel("a\u0000b\u001Fc\u007Fd\u009Fe‎f‏g⁦h⁩i")).toEqual({ text: "abcdefghi", idn: true });
     expect(safeLabel("xn--bcher-kva.example")).toEqual({ text: "xn--bcher-kva.example", idn: true });
+    expect(safeLabel("XN--BCHER-KVA.EXAMPLE").idn).toBe(true);
+    expect(safeLabel("a\u0001b")).toEqual({ text: "ab", idn: true });
     expect(safeLabel("bücher.example").idn).toBe(true);
     expect(safeLabel("api.github.com")).toEqual({ text: "api.github.com", idn: false });
     const long = safeLabel("a".repeat(80));
@@ -491,9 +522,11 @@ describe("walls model", () => {
     expect(u[0].cells.map((c) => c.key)).toEqual([...LIST_COLUMNS.unit]);
     expect(u[0].cells.map((c) => c.text)).toEqual(["11111111", "Payments", "Running", "1", "2", "3", "4", "5"]);
     expect(u[0].cells.filter((c) => c.tone).map((c) => c.tone)).toEqual(["cyan", "muted", "muted", "muted", "muted"]);
-    expect(u[1]).toMatchObject({ kind: "elsewhere", href: null, note: C.ELSEWHERE_NOT_TOLD_APART("<5") });
+    expect(u[1]).toMatchObject({ kind: "elsewhere", href: null, note: `${C.ELSEWHERE_NOT_ALLOWED("<5")} · ${C.ELSEWHERE_ALLOWED("<5")}` });
     expect(u[1].cells.map((c) => c.key)).toEqual([...LIST_COLUMNS.unit]);
-    expect(u[1].cells.find((c) => c.key === "allowed")!.text).toBe("<5");
+    expect(u[1].cells.find((c) => c.key === "allowed")!.text).toBe(C.NO_VALUE);
+    expect(u[1].cells.find((c) => c.key === "held")!.text).toBe(C.ELSEWHERE_HELD_RUNS("<5"));
+    expect(listRows(topo, "unit")[0].cells.map((c) => c.key)).toEqual([...LIST_COLUMNS.unit]);
     expect(listRows(unitTopo, "security").every((r) => !r.cells.some((c) => c.key === "runner"))).toBe(true);
     expect(strings(u)).not.toContain("danger");
   });

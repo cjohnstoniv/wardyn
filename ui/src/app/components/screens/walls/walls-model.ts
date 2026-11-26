@@ -220,10 +220,10 @@ export function safeLabel(s: string): { text: string; idn: boolean } {
   return { text, idn };
 }
 
-/** The projection a topology caller reads: the security tier's only for a security operator on the org scope.
- *  Anything else, an unknown scope included, is a unit admin's. */
+/** The projection a topology caller reads: the security tier's only for a security operator whose scope is "org"
+ *  or not yet known. Anything else, a scope this console predates included, is a unit admin's. */
 export function projectionFor(securityOperator: boolean, scope?: "org" | "unit_subtree"): "security" | "unit" {
-  return securityOperator && scope !== "unit_subtree" ? "security" : "unit";
+  return securityOperator && (scope === undefined || scope === "org") ? "security" : "unit";
 }
 
 /** The words a run's plinth carries: a macOS VM's shows both. */
@@ -302,6 +302,9 @@ const LAYER_LABEL: Record<string, string> = {
   policy: C.LAYER.POLICY,
 };
 
+// The layer kinds the refold names without a name of their own.
+const NAMELESS_LAYERS = new Set(["deployment", "boundary"]);
+
 // The owner reads a restriction as "policy", with no name; the server already sends it so, and this holds it.
 function ownerLayer(projection: Projection, layer: string, name: string | undefined): { layer: string; name: string | undefined } {
   return projection === "owner" && layer === "restriction" ? { layer: "policy", name: undefined } : { layer, name };
@@ -360,9 +363,12 @@ export function buildRunModel(body: RunWalls): RunScene {
     const { layer, name } = ownerLayer(projection, l.layer, l.name);
     return stratumNode(projection, l, id(`stratum:${layer}:${name ?? ""}`));
   });
+  // A remover's band: the exact layer and name. Only a nameless kind matches by kind alone. layers[] holds each knob's
+  // last setter only, so a named remover (a parent unit, an earlier restriction) can have no band: it goes to the seam.
   const stratumOf = (layer: string, name: string | undefined): string | undefined => {
-    const exact = `stratum:${layer}:${name ?? ""}`;
-    return strata.find((s) => s.id === exact)?.id ?? strata.find((s) => s.id.startsWith(`stratum:${layer}:`))?.id;
+    const exact = strata.find((s) => s.id === `stratum:${layer}:${name ?? ""}`)?.id;
+    if (exact || !NAMELESS_LAYERS.has(layer)) return exact;
+    return strata.find((s) => s.id.startsWith(`stratum:${layer}:`))?.id;
   };
   let seam = false;
   const struck = body.struck.map((r): SceneNode => {
@@ -439,7 +445,8 @@ export function buildRunModel(body: RunWalls): RunScene {
       idn: false,
       source: SRC.holds,
       count: body.holds.length,
-      detail: [C.HELD_SINCE(relativeTime(oldest.requested_at))],
+      // A wait stamped ahead of this clock reads "just now", never as a time still to come.
+      detail: [C.HELD_SINCE(relativeTime(Date.parse(oldest.requested_at) > Date.now() ? new Date().toISOString() : oldest.requested_at))],
       to: DOOR_ID,
       href: `${runPath("admin", body.run.id)}?tab=approvals`,
     });
@@ -564,6 +571,8 @@ export function carryLive(prev: RunScene | null, next: RunScene): RunScene {
 
 // ---- frames
 
+// control and config make no impact, path or count here, and tool_rule only its Tool counter row: the door's control
+// leg pulse and the tool glyph in the room have no model output yet.
 const IMPACT_CLASSES = new Set(["refused", "held", "fault", "unclassified"]);
 const CLASS_LABEL: Record<Impact["class"], string> = { refused: C.REFUSED, held: C.HELD, fault: C.FAILED, unclassified: C.UNCLASSIFIED };
 
@@ -667,6 +676,9 @@ export function listRows(topo: WallsTopology, projection: Projection): ListRow[]
     }
     return { kind: "run", id: item.id, href: `/admin/walls/runs/${encodeURIComponent(item.id)}`, cells };
   });
+  // The elsewhere totals count differently from the caller's own rows (wallsTopoElsewhere, walls_topology.go:969-971):
+  // held counts runs, not_allowed every deny row of any class, and allowed keeps rows the caller's counters leave
+  // out. So no figure sits under a column of the unit's own counts.
   const e = topo.elsewhere;
   if (unit && e) {
     rows.push({
@@ -677,13 +689,13 @@ export function listRows(topo: WallsTopology, projection: Projection): ListRow[]
         { key: "run", text: C.ELSEWHERE },
         { key: "unit", text: C.ELSEWHERE_RUNS(e.runs) },
         { key: "state", text: C.ELSEWHERE_LIVE(e.live) },
-        { key: "allowed", text: String(e.allowed), tone: "cyan" },
+        { key: "allowed", text: C.NO_VALUE, tone: "muted" },
         { key: "refused", text: C.NO_VALUE, tone: "muted" },
         { key: "fault", text: C.NO_VALUE, tone: "muted" },
         { key: "unclassified", text: C.NO_VALUE, tone: "muted" },
-        { key: "held", text: String(e.held), tone: "muted" },
+        { key: "held", text: C.ELSEWHERE_HELD_RUNS(e.held), tone: "muted" },
       ],
-      note: C.ELSEWHERE_NOT_TOLD_APART(e.not_allowed),
+      note: [C.ELSEWHERE_NOT_ALLOWED(e.not_allowed), C.ELSEWHERE_ALLOWED(e.allowed)].join(" · "),
     });
   }
   return rows;

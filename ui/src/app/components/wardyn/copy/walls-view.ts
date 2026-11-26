@@ -86,7 +86,9 @@ export const WALLS_VIEW = {
   ELSEWHERE: "Outside your units", // PROPOSED
   ELSEWHERE_RUNS: (n: number | string) => `${n} runs`, // PROPOSED
   ELSEWHERE_LIVE: (n: number | string) => `${n} live`, // PROPOSED
-  ELSEWHERE_NOT_TOLD_APART: (n: number | string) => `${n} refused, failed or unclassified, not told apart`, // PROPOSED
+  ELSEWHERE_HELD_RUNS: (n: number | string) => `${n} runs held`, // PROPOSED
+  ELSEWHERE_NOT_ALLOWED: (n: number | string) => `${n} not allowed, not told apart`, // PROPOSED
+  ELSEWHERE_ALLOWED: (n: number | string) => `${n} allowed, not comparable with your runs`, // PROPOSED
 
   // Where a node's data came from, for the inspector's "Source" line.
   SOURCE_RUN: (field: string) => `GET /api/v1/runs/{id}/walls · ${field}`, // PROPOSED
