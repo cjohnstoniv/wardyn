@@ -87,7 +87,7 @@ export const WALLS_VIEW = {
   ELSEWHERE_RUNS: (n: number | string) => `${n} runs`, // PROPOSED
   ELSEWHERE_LIVE: (n: number | string) => `${n} live`, // PROPOSED
   ELSEWHERE_HELD_RUNS: (n: number | string) => `${n} runs held`, // PROPOSED
-  ELSEWHERE_NOT_ALLOWED: (n: number | string) => `${n} not allowed, not told apart`, // PROPOSED
+  ELSEWHERE_NOT_ALLOWED: (n: number | string) => `${n} denied, kinds not told apart`, // PROPOSED
   ELSEWHERE_ALLOWED: (n: number | string) => `${n} allowed, not comparable with your runs`, // PROPOSED
 
   // Where a node's data came from, for the inspector's "Source" line.

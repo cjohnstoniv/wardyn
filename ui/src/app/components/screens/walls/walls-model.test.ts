@@ -169,6 +169,7 @@ describe("walls model", () => {
       [false, "org", "unit"],
       [false, "unit_subtree", "unit"],
     ]);
+    expect(projectionFor(true, "site" as never)).toBe("unit");
   });
 
   it("rule 2: shape by class, and a VM is a vault on a plinth whatever its class", () => {
@@ -522,7 +523,7 @@ describe("walls model", () => {
     expect(u[0].cells.map((c) => c.key)).toEqual([...LIST_COLUMNS.unit]);
     expect(u[0].cells.map((c) => c.text)).toEqual(["11111111", "Payments", "Running", "1", "2", "3", "4", "5"]);
     expect(u[0].cells.filter((c) => c.tone).map((c) => c.tone)).toEqual(["cyan", "muted", "muted", "muted", "muted"]);
-    expect(u[1]).toMatchObject({ kind: "elsewhere", href: null, note: `${C.ELSEWHERE_NOT_ALLOWED("<5")} · ${C.ELSEWHERE_ALLOWED("<5")}` });
+    expect(u[1]).toMatchObject({ kind: "elsewhere", href: null, note: "<5 denied, kinds not told apart · <5 allowed, not comparable with your runs" });
     expect(u[1].cells.map((c) => c.key)).toEqual([...LIST_COLUMNS.unit]);
     expect(u[1].cells.find((c) => c.key === "allowed")!.text).toBe(C.NO_VALUE);
     expect(u[1].cells.find((c) => c.key === "held")!.text).toBe(C.ELSEWHERE_HELD_RUNS("<5"));
