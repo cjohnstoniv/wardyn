@@ -131,6 +131,10 @@ func (s *Server) keepRebootedRun(ctx context.Context, run types.AgentRun, st run
 	if !run.Interactive && run.Placement == types.PlacementLocal && run.RunnerID != nil {
 		return true
 	}
+	// A person's stop owns a run whose agent it stopped: its exit is the pause, not a reboot.
+	if s.stoppedPauseHolds(ctx, run) {
+		return true
+	}
 	// A revive already in flight owns this run — a watcher
 	// sweep that lands mid-revive (its claim cleared lost_at, but the new proxy
 	// or agent is not up yet) must leave it alone, never lose it again.
@@ -144,6 +148,10 @@ func (s *Server) keepRebootedRun(ctx context.Context, run types.AgentRun, st run
 		return true
 	}
 	defer unlock()
+	// The row above was read without the lock: a stop that landed since owns the run too.
+	if fresh, err := s.getRunHeld(ctx, run.ID); err != nil || s.stoppedPauseHolds(ctx, fresh) {
+		return true
+	}
 	// The lock must not outlive a wedged daemon: the stop below is bounded as
 	// the lapsed-token sweep's is, or a revive of this run would wait for it.
 	ctx, cancel := context.WithTimeout(ctx, keepRebootedRunTimeout)

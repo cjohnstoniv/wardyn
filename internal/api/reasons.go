@@ -864,6 +864,21 @@ const (
 	reasonRunResumeFailed     = "run_resume_failed"      // thawForExec failed
 )
 
+// POST /runs/{id}/pause and the Resume of a person's pause (run_pause_person.go, run_pause_stop.go).
+const (
+	reasonRunPauseUnsupported     = "run_pause_unsupported"      // neither method keeps this run; the sentence says why
+	reasonRunPauseNotRunning      = "run_pause_not_running"      // the run is not RUNNING, is kept, or has no sandbox
+	reasonRunPauseInSignin        = "run_pause_in_signin"        // a desktop sign-in is in progress in the run
+	reasonRunPauseAlreadyStopped  = "run_pause_already_stopped"  // the run is already paused with its agent stopped
+	reasonRunPausedByPerson       = "run_paused_by_person"       // a person paused the run; only Resume resumes it
+	reasonRunPauseFailed          = "run_pause_failed"           // a freeze, flush, end or store call failed
+	reasonRunPauseChanged         = "run_pause_changed"          // the run's pause changed while Resume was starting
+	reasonResumeMoveInFlight      = "resume_move_in_flight"      // a move holds the run; it resumes at its destination
+	reasonRunResumeMoveUnreadable = "run_resume_move_unreadable" // whether a move holds the run could not be read
+	reasonRunResumeInProgress     = "run_resume_in_progress"     // another Resume of this stopped pause is starting it
+	reasonRunResumeLocalContained = "run_resume_local_contained" // a local operator contained the run on its runner
+)
+
 // Workloads and their namespace bindings (workloads.go, workload_bindings.go).
 const (
 	reasonWorkloadsUnavailable       = "workloads_unavailable"         // 501: this store keeps no workloads

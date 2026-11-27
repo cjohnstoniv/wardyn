@@ -60,6 +60,7 @@ const (
 	reasonReviveAdminRestartCountInvalid    = "revive_admin_restart_count_invalid"    // run_ids named none, or more than the bulk maximum
 	reasonReviveProxyWindowStoreUnavailable = "revive_proxy_window_store_unavailable" // this store cannot list run proxy releases
 	reasonRunCapacityStoreUnavailable       = "run_capacity_store_unavailable"        // this store cannot report fleet capacity
+	reasonRevivePausedByPerson              = "revive_run_paused"                     // a person paused the run with its agent stopped; only Resume starts it
 )
 
 // reasonReviveRunnerUpdateNeeded: a container run on a connected Docker runner older than 0.10.0-rc.20

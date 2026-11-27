@@ -393,6 +393,12 @@ func (s *Server) settlePauseHeld(ctx, lctx context.Context, f runner.Freezer, id
 	}
 	mctx, cancel := context.WithTimeout(lctx, pauseRuntimeCallTimeout)
 	defer cancel()
+	switch cur.PausedReason {
+	case types.PauseStopped: // its sandbox moves to its row by an end, never by a freeze
+		return s.settleStopped(ctx, lctx, mctx, cur)
+	case types.PauseResuming: // its sandbox is the Resume's in flight, which settled before its claim
+		return db.LockHeld(lctx) == nil
+	}
 	if err := moveSandbox(mctx, f, cur.SandboxRef, cur.PausedAt != nil); err != nil {
 		slog.WarnContext(ctx, "wardynd: settling a pause could not move the sandbox to its row",
 			slog.String("run_id", id.String()), slog.Bool("paused", cur.PausedAt != nil), slog.Any("err", err))
