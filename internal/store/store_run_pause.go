@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -245,7 +246,7 @@ func (s PG) StampRunActive(ctx context.Context, id uuid.UUID) (bool, error) {
 
 // MarkRunPaused — see RunPauser.
 func (s PG) MarkRunPaused(ctx context.Context, id uuid.UUID, reason types.PauseReason, activeAt *time.Time) (bool, error) {
-	if reason != types.PauseWaiting && reason != types.PauseIdle {
+	if !slices.Contains(types.PauseReasons, reason) || !reason.Automatic() {
 		return false, fmt.Errorf("store: mark run paused: unknown reason %q", reason)
 	}
 	tag, err := s.execRunWrite(ctx, `
@@ -270,6 +271,123 @@ func (s PG) ClearRunPaused(ctx context.Context, id uuid.UUID) (bool, error) {
 		return false, fmt.Errorf("store: clear run paused: %w", err)
 	}
 	return tag.RowsAffected() > 0, nil
+}
+
+// RunStopPauser is the store half of a person's pause (POST /runs/{id}/pause) and of the Resume of a stopped one.
+// Optional like RunPauser, and kept apart from it so a store that only pauses for the sweep still does; production is
+// always PG.
+type RunStopPauser interface {
+	// MarkRunPausedBy marks run id paused by a person for reason (manual or stopped), while it is RUNNING, not kept,
+	// and its pause still reads fromPausedAt: nil pauses a live run, a value converts that exact pause. A stopped
+	// pause also sets agent_stopped_at, so a revive of the live row starts the agent again.
+	MarkRunPausedBy(ctx context.Context, id uuid.UUID, reason types.PauseReason, fromPausedAt *time.Time) (bool, error)
+	// ClearRunPausedAt is ClearRunPaused fenced on the pause generation pausedAt.
+	ClearRunPausedAt(ctx context.Context, id uuid.UUID, pausedAt time.Time) (bool, error)
+	// MarkRunResuming claims a stopped pause at fromPausedAt for a Resume: the row reads resuming at a strictly later
+	// paused_at, which it returns. A resuming row is taken again only once its claim is older than claimTTL on the
+	// database's clock, so a second Resume never revives a run another is reviving. agent_stopped_at is kept.
+	MarkRunResuming(ctx context.Context, id uuid.UUID, fromPausedAt time.Time, claimTTL time.Duration) (time.Time, bool, error)
+	// ReleaseRunResuming gives a Resume's claim at resumeAt back: the row reads stopped again at the same paused_at.
+	ReleaseRunResuming(ctx context.Context, id uuid.UUID, resumeAt time.Time) (bool, error)
+	// ListStaleResumingRuns lists the live runs whose Resume claim is older than claimTTL with the agent's start landed.
+	ListStaleResumingRuns(ctx context.Context, claimTTL time.Duration) ([]StaleResuming, error)
+	// RunAgentStartOwedAt is run id's agent_stopped_at: the mark ClearRunAgentStartOwed takes, nil when no start is owed.
+	RunAgentStartOwedAt(ctx context.Context, id uuid.UUID) (*time.Time, error)
+}
+
+var _ RunStopPauser = PG{}
+
+// StaleResuming is one run ListStaleResumingRuns found, with the paused_at its claim holds.
+type StaleResuming struct {
+	ID       uuid.UUID
+	PausedAt time.Time
+}
+
+// stoppedPauseIdleSQL holds a stopped pause whose agent is stopped out of the watcher and lapse sweeps: it has no agent
+// to exit and no proxy to renew until a Resume's start lands, which clears agent_stopped_at.
+const stoppedPauseIdleSQL = "NOT (paused_reason IN ('" + string(types.PauseStopped) + "','" + string(types.PauseResuming) +
+	"') AND agent_stopped_at IS NOT NULL)"
+
+// MarkRunPausedBy — see RunStopPauser.
+func (s PG) MarkRunPausedBy(ctx context.Context, id uuid.UUID, reason types.PauseReason, fromPausedAt *time.Time) (bool, error) {
+	if reason != types.PauseManual && reason != types.PauseStopped {
+		return false, fmt.Errorf("store: mark run paused by a person: unknown reason %q", reason)
+	}
+	tag, err := s.execRunWrite(ctx, `
+		UPDATE agent_runs SET paused_at=now(), paused_reason=$2,
+			agent_stopped_at=CASE WHEN $2='`+string(types.PauseStopped)+`' THEN now() ELSE agent_stopped_at END
+		WHERE id=$1 AND state=$4 AND lost_at IS NULL AND paused_at IS NOT DISTINCT FROM $3`,
+		id, string(reason), fromPausedAt, string(types.RunRunning))
+	if err != nil {
+		return false, fmt.Errorf("store: mark run paused by a person: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// ClearRunPausedAt — see RunStopPauser.
+func (s PG) ClearRunPausedAt(ctx context.Context, id uuid.UUID, pausedAt time.Time) (bool, error) {
+	tag, err := s.execRunWrite(ctx, `
+		UPDATE agent_runs SET paused_at=NULL, paused_reason='', active_at=now()
+		WHERE id=$1 AND paused_at IS NOT NULL AND paused_at=$2`, id, pausedAt)
+	if err != nil {
+		return false, fmt.Errorf("store: clear run paused at: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// MarkRunResuming — see RunStopPauser.
+func (s PG) MarkRunResuming(ctx context.Context, id uuid.UUID, fromPausedAt time.Time, claimTTL time.Duration) (time.Time, bool, error) {
+	var at time.Time
+	err := s.inRunWriteTx(ctx, func(q Querier) error {
+		return q.QueryRow(ctx, `
+		UPDATE agent_runs SET paused_reason='`+string(types.PauseResuming)+`',
+			paused_at=GREATEST(now(), $2::timestamptz + interval '1 microsecond')
+		WHERE id=$1 AND state=$3 AND lost_at IS NULL AND paused_at=$2
+		  AND (paused_reason='`+string(types.PauseStopped)+`'
+		       OR (paused_reason='`+string(types.PauseResuming)+`' AND paused_at < now() - $4::interval))
+		RETURNING paused_at`, id, fromPausedAt, string(types.RunRunning), claimTTL.String()).Scan(&at)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("store: mark run resuming: %w", err)
+	}
+	return at, true, nil
+}
+
+// ReleaseRunResuming — see RunStopPauser.
+func (s PG) ReleaseRunResuming(ctx context.Context, id uuid.UUID, resumeAt time.Time) (bool, error) {
+	tag, err := s.execRunWrite(ctx, `
+		UPDATE agent_runs SET paused_reason='`+string(types.PauseStopped)+`'
+		WHERE id=$1 AND state=$3 AND lost_at IS NULL AND paused_reason='`+string(types.PauseResuming)+`' AND paused_at=$2`,
+		id, resumeAt, string(types.RunRunning))
+	if err != nil {
+		return false, fmt.Errorf("store: release run resuming: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// ListStaleResumingRuns — see RunStopPauser.
+func (s PG) ListStaleResumingRuns(ctx context.Context, claimTTL time.Duration) ([]StaleResuming, error) {
+	return collect(ctx, s.Pool, "list", "stale resuming runs", `
+		SELECT id, paused_at FROM agent_runs
+		WHERE state=$1 AND lost_at IS NULL AND paused_reason='`+string(types.PauseResuming)+`'
+		  AND agent_stopped_at IS NULL AND paused_at < now() - $2::interval
+		ORDER BY paused_at LIMIT 100`,
+		[]any{string(types.RunRunning), claimTTL.String()}, func(row pgx.Row) (StaleResuming, error) {
+			var r StaleResuming
+			return r, row.Scan(&r.ID, &r.PausedAt)
+		})
+}
+
+// RunAgentStartOwedAt — see RunStopPauser.
+func (s PG) RunAgentStartOwedAt(ctx context.Context, id uuid.UUID) (*time.Time, error) {
+	var at *time.Time
+	if err := s.Pool.QueryRow(ctx, `SELECT agent_stopped_at FROM agent_runs WHERE id=$1`, id).Scan(&at); err != nil {
+		return nil, fmt.Errorf("store: read run agent start owed: %w", err)
+	}
+	return at, nil
 }
 
 // RunHasOpenRequest — see RunPauser.

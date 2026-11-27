@@ -43,7 +43,7 @@ func (s PG) reconcileRunnerStateRowTx(ctx context.Context, tx pgx.Tx, runnerID u
 		return nil, false, ErrRunnerExecutionRefused
 	}
 	var lapsed, held bool
-	if err = tx.QueryRow(ctx, `SELECT a.token_renewed_at < clock_timestamp()-$2::interval, `+recoveryHeldExpr("false")+`
+	if err = tx.QueryRow(ctx, `SELECT a.token_renewed_at < clock_timestamp()-$2::interval AND `+stoppedPauseIdleSQL+`, `+recoveryHeldExpr("false")+`
 		FROM agent_runs a LEFT JOIN run_outage_terms t ON t.run_id = a.id WHERE a.id=$1`, row.RunID, identity.RunTokenLapseAfter.String()).Scan(&lapsed, &held); err != nil {
 		return nil, false, err
 	}
@@ -65,7 +65,7 @@ func (s PG) reconcileRunnerStateRowTx(ctx context.Context, tx pgx.Tx, runnerID u
 // claim rechecks all authority and DB lapse in MarkRunnerRunLost; this list is
 // only a candidate scan and grants no authority to mutate a run.
 func (s PG) ListRunnerLapsedRuns(ctx context.Context, runnerID, after uuid.UUID) ([]types.AgentRun, error) {
-	return collect(ctx, s.Pool, "list", "runner lapsed runs", `SELECT `+runCols+` FROM agent_runs WHERE runner_id=$1 AND id>$2 AND placement='local' AND state='RUNNING' AND lost_at IS NULL AND token_renewed_at<clock_timestamp()-$3::interval ORDER BY id LIMIT 100`, []any{runnerID, after, identity.RunTokenLapseAfter.String()}, scanRun)
+	return collect(ctx, s.Pool, "list", "runner lapsed runs", `SELECT `+runCols+` FROM agent_runs WHERE runner_id=$1 AND id>$2 AND placement='local' AND state='RUNNING' AND lost_at IS NULL AND `+stoppedPauseIdleSQL+` AND token_renewed_at<clock_timestamp()-$3::interval ORDER BY id LIMIT 100`, []any{runnerID, after, identity.RunTokenLapseAfter.String()}, scanRun)
 }
 
 // MarkRunnerRunLost uses the existing loss CAS, with authenticated ownership

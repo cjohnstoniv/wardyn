@@ -98,6 +98,7 @@ func (s PG) ClaimStaleRunWatchers(ctx context.Context, owner string, staleAfter 
 		  AND sandbox_ref <> ''
 		  AND watcher_heartbeat < now() - $2::interval
 		  AND lost_at IS NULL
+		  AND ` + stoppedPauseIdleSQL + `
 		  AND (sandbox_ref NOT LIKE 'runner:%'
 		       OR split_part(sandbox_ref, '/', 1) = ANY($3::text[])
 		       OR (NOT interactive AND task <> '' AND agent_exec_id = '')
