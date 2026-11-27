@@ -131,7 +131,7 @@ export interface AssistantChecksRequest {
 
 /**
  * One host of the replay: the runs that reached it and what the host list decides for it, today and under the draft.
- * The replay's result carries no JSON tags, so the server writes these under their Go names.
+ * The replay's result carries no JSON tags, so the server writes these under their Go names; only `computed` and `basis` are tagged.
  */
 export interface AssistantReplayHost {
   readonly Host: string;
@@ -161,9 +161,9 @@ export interface AssistantReplay {
   readonly NotComparable: number;
   readonly Hosts: readonly AssistantReplayHost[] | null;
   readonly Runs: readonly AssistantReplayRun[] | null;
-  /** False when the draft has no host rules to compare. */
-  readonly Computed: boolean;
-  readonly Basis: string;
+  /** False when the draft has no host rules to compare. The wrapper's own fields are tagged, so these two are lowercase. */
+  readonly computed: boolean;
+  readonly basis: string;
 }
 
 /** The session's own answer to "Send files": the session, and the digest of the records now sent. */

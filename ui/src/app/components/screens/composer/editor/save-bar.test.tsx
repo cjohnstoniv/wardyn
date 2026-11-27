@@ -7,7 +7,7 @@
 // session, the change note after a held change, and the server's own sentence when it refuses. Requests are read off
 // the wire, so the header and the body are what really goes out.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { setExpectedPrincipal } from "../../../../lib/api/core";
 import { CHANGES } from "../../../../lib/governance-copy";
@@ -69,15 +69,11 @@ describe("a unit change", () => {
     expect(call.headers.get("X-Wardyn-Expected-Principal")).toBe(encodeURIComponent("alice@example.com"));
   });
 
-  it("creates a unit that has no id, and sends no session header when there is no session", async () => {
-    fetchMock.mockResolvedValue(json(201, { unit: { id: "u2" }, warnings: [] }));
-    bar({ target: { kind: "unit" }, sessionId: undefined });
+  it("refuses a save with no session, says why, and sends nothing", () => {
+    bar({ sessionId: undefined });
     propose();
-    await screen.findByText(T.SAVED);
-    const [call] = sent();
-    expect(call.method).toBe("POST");
-    expect(call.url).toMatch(/\/governance\/units$/);
-    expect(call.headers.has("X-Wardyn-Assistant-Session")).toBe(false);
+    expect(screen.getByRole("alert")).toHaveTextContent(T.NO_SESSION);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("offers nothing to press until the checks have judged this draft, and sends nothing", () => {
@@ -98,6 +94,28 @@ describe("a unit change", () => {
     again({ draft: { ...UNIT, name: "Payments 2" } });
     await waitFor(() => expect(screen.getByRole("button", { name: T.PROPOSE_CHANGE })).toBeEnabled());
     expect(screen.queryByText(T.SAVED)).toBeNull();
+  });
+
+  it("does not mark a draft that changed while the save was out as saved", async () => {
+    let answer: (r: Response) => void = () => undefined;
+    fetchMock.mockImplementation(() => new Promise<Response>((ok) => (answer = ok)));
+    const { again } = bar();
+    propose();
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    again({ draft: { ...UNIT, name: "Payments 2" } });
+    await act(async () => answer(json(200, { unit: { id: "u1" }, warnings: ["Warning of the first save."] })));
+    expect(screen.queryByText(T.SAVED)).toBeNull();
+    expect(screen.queryByText("Warning of the first save.")).toBeNull();
+    await waitFor(() => expect(screen.getByRole("button", { name: T.PROPOSE_CHANGE })).toBeEnabled());
+  });
+
+  it("says a note typed before a direct apply was not attached, rather than dropping it unseen", async () => {
+    fetchMock.mockResolvedValue(json(200, { unit: { id: "u1" }, warnings: [] }));
+    bar();
+    fireEvent.change(screen.getByLabelText(CHANGE_NOTE.WHY_LABEL), { target: { value: "Fix the proxy" } });
+    propose();
+    await screen.findByText(T.NOTE_NOT_NEEDED);
+    expect(sent()).toHaveLength(1);
   });
 
   it("says the change is held, and writes the Why and Ticket the person typed onto that change", async () => {
@@ -150,30 +168,22 @@ describe("a unit change", () => {
 
 describe("a template", () => {
   const DOC = { api_version: "wardyn/v1", kind: "RunTemplate", intent: {} };
-  const TEMPLATE = { name: "Frontend", document: DOC };
+  const TEMPLATE = { scope: "person", name: "Frontend", document: DOC };
   const press = () => fireEvent.click(screen.getByRole("button", { name: NR_SAVE.CONFIRM_TEMPLATE }));
 
-  it("saves a new one on today's route as the person's own, naming the session", async () => {
+  it("saves a new one on today's route as the draft says, naming the session", async () => {
     fetchMock.mockResolvedValue(json(201, { id: "t1" }));
     bar({ kind: "template", target: { kind: "template" }, draft: TEMPLATE });
     press();
     await screen.findByText(T.SAVED);
     const [call] = sent();
-    expect(call).toMatchObject({ method: "POST", body: { scope: "person", ...TEMPLATE } });
+    expect(call).toMatchObject({ method: "POST", body: TEMPLATE });
     expect(call.url).toMatch(/\/templates$/);
     expect(call.headers.get("X-Wardyn-Assistant-Session")).toBe("s-1");
     expect(screen.queryByLabelText(CHANGE_NOTE.WHY_LABEL)).toBeNull();
   });
 
-  it("keeps the audience the draft names", async () => {
-    fetchMock.mockResolvedValue(json(201, { id: "t1" }));
-    bar({ kind: "template", target: { kind: "template" }, draft: { ...TEMPLATE, scope: "org" } });
-    press();
-    await screen.findByText(T.SAVED);
-    expect(sent()[0].body).toMatchObject({ scope: "org" });
-  });
-
-  it("updates one with the revision that was read, and waits for it", async () => {
+  it("updates an edit of the template named, with the revision the draft started from, and waits for it", async () => {
     fetchMock.mockResolvedValue(json(200, { id: "t1" }));
     const { again } = bar({ kind: "template", target: { kind: "template", id: "t1" }, draft: TEMPLATE, revision: null });
     expect(screen.getByRole("button", { name: NR_SAVE.CONFIRM_TEMPLATE })).toBeDisabled();
@@ -184,6 +194,18 @@ describe("a template", () => {
     expect(call).toMatchObject({ method: "PUT", body: { expected_revision: 4, name: "Frontend" } });
     expect(call.url).toMatch(/\/templates\/t1$/);
     expect(call.headers.get("X-Wardyn-Assistant-Session")).toBe("s-1");
+  });
+
+  it("saves a copy of a named template as a new one, never onto its source", async () => {
+    fetchMock.mockResolvedValue(json(201, { id: "t2" }));
+    bar({ kind: "template", target: { kind: "template", id: "t1" }, draft: TEMPLATE, revision: 4, copy: true });
+    press();
+    await screen.findByText(T.SAVED);
+    const [call] = sent();
+    expect(sent()).toHaveLength(1);
+    expect(call.method).toBe("POST");
+    expect(call.url).toMatch(/\/templates$/);
+    expect(call.body).toEqual(TEMPLATE);
   });
 
   it("names a policy by its own button", () => {

@@ -340,7 +340,7 @@ export function ComposerScreen() {
             </>
           ) : null}
           <div className="grid min-w-0 gap-4 min-[760px]:grid-cols-[minmax(0,420px)_minmax(0,1fr)]">
-            <ComposerChat items={fold.items} letters={letters} turns={fold.turns} canSend={ready && ending === null && !fold.providerError} onSend={send}>
+            <ComposerChat items={fold.items} letters={letters} turns={fold.turns} canSend={ready && ending === null && !fold.providerError} onSend={send} sessionId={session.id}>
               {fold.providerError && ending !== "tools" && ending !== "reason" && ending !== "note" && (
                 <AssistantAvailability state="provider_error" providerName={session.provider} onRetry={() => again(true)} />
               )}

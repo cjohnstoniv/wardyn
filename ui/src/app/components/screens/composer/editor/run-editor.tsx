@@ -22,6 +22,8 @@ import { ChecksStrip } from "./checks-strip";
 import { flushEdits, onEditFailure, postEdit } from "./edit-queue";
 import { DroppedHosts, type DroppedItem } from "./dropped-hosts";
 import { PartCard, sectionLabel, valueLines } from "./part-card";
+import { setChecked } from "./checked-edits";
+import { draftSets, heldEntries } from "./review-hold";
 import { ReplayPanel } from "./replay-panel";
 
 /** A part as the server proposes it; `from_build_file` is the server's mark, never read from the assistant's text. */
@@ -94,7 +96,7 @@ export function carryKept(from: string, to: string): void {
 
 export { flushEdits };
 
-/** The left-out entries of the proposal, each with the count the server's checks gave for that unit when they did. */
+/** The left-out entries of the proposal, each with the count the server's latest checks gave for that unit. */
 export function mergeDropped(proposed: readonly DroppedItem[], fromChecks: readonly AssistantDropped[] | null | undefined): DroppedItem[] {
   const checked = fromChecks ?? [];
   const key = (d: { host?: string; field?: string; unit?: string }) => `${d.host ?? ""}|${d.field ?? ""}|${d.unit ?? ""}`;
@@ -103,8 +105,8 @@ export function mergeDropped(proposed: readonly DroppedItem[], fromChecks: reado
   for (const d of proposed) {
     const match = checked.find((c) => key(c) === key(d));
     seen.add(key(d));
-    // The current check's code is the one that counts, and its count fills in a proposal that carried none.
-    out.push(match ? { ...d, code: match.code, ...(d.admin_change_approvals === undefined ? { admin_change_approvals: match.admin_change_approvals } : {}) } : d);
+    // The current check's code and its count of approvals are the ones that count; the proposal's are from when it was made.
+    out.push(match ? { ...d, code: match.code, admin_change_approvals: match.admin_change_approvals } : d);
   }
   for (const c of checked) if (!seen.has(key(c))) out.push(c);
   return out;
@@ -127,11 +129,13 @@ export interface RunEditorProps {
   debounceMs?: number;
   /** What follows the checks in place of the way on to New run: a unit or template draft saves on its own route. */
   footer?: (state: EditorState) => React.ReactNode;
+  /** The stored body the draft is laid over, for a unit or a template: what the person did not touch keeps its stored value, in the checks and in the save. */
+  base?: Record<string, unknown>;
   /** What the checks strip's sentence says the change is about, as the target's own name. */
   subject?: string | ((draft: Record<string, unknown>) => string);
 }
 
-export function RunEditor({ proposal, sessionId, target = { kind: "run" }, debounceMs = 400, footer, subject = "" }: RunEditorProps) {
+export function RunEditor({ proposal, sessionId, target = { kind: "run" }, debounceMs = 400, footer, base, subject = "" }: RunEditorProps) {
   const navigate = useNavigate();
   const [parts, setParts] = React.useState<PartState[]>(() => mergeProposal((sessionId && kept.get(sessionId)) || [], proposal));
   const [checks, setChecks] = React.useState<AssistantChecks | null>(null);
@@ -147,6 +151,17 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, debou
   const latest = React.useRef(parts);
   latest.current = parts;
   const proposed = React.useRef("");
+  // The body the server judges and a save sends: the accepted parts over the stored body, when there is one.
+  const baseRef = React.useRef(base);
+  baseRef.current = base;
+  const whole = (accepted: Record<string, unknown>) => (baseRef.current ? { ...baseRef.current, ...accepted } : accepted);
+  // The change each field last had and the change the last answer was for, so the chat says "Checked again" only once
+  // the check for a field's latest change has answered.
+  const changedAt = React.useRef<Record<string, number>>({});
+  const answeredAt = React.useRef(0);
+  const publishChecked = () => {
+    if (sessionId) setChecked(sessionId, Object.keys(changedAt.current).filter((f) => changedAt.current[f] <= answeredAt.current));
+  };
 
   React.useEffect(() => {
     setParts((cur) => mergeProposal(cur, proposal));
@@ -175,6 +190,8 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, debou
     const stamp = (changed.current += 1);
     setChanges(stamp);
     setChecks(null);
+    changedAt.current[section] = stamp;
+    publishChecked();
     if (sessionId) {
       const after = next.find((p) => p.section === section);
       postEdit(sessionId, draftOf(next), new Map([[section, JSON.stringify(after ? after.value : null)]]));
@@ -195,12 +212,14 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, debou
     setBusy(true);
     const timer = setTimeout(() => {
       assistant
-        .postChecks({ target_kind: target.kind, ...(target.id ? { target: target.id } : {}), draft: draftOf(latest.current) }, controller.signal)
+        .postChecks({ target_kind: target.kind, ...(target.id ? { target: target.id } : {}), draft: whole(draftOf(latest.current)) }, controller.signal)
         .then((c) => {
           if (controller.signal.aborted) return;
           setChecks(c);
           setFailed(null);
           setAnswered(stamp);
+          answeredAt.current = stamp;
+          publishChecked();
           setBusy(false);
         })
         .catch((e: unknown) => {
@@ -218,15 +237,16 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, debou
   }, [changes]);
 
   const edited = parts.filter((p) => p.status === "accepted" && p.edited && !same(p.value, p.proposed));
-  // A clamped field the draft does not set is the server filling in a default: shown as that.
-  const setBy = (field?: string) => !!field && draft[field] !== undefined && draft[field] !== null;
-  const left = mergeDropped(proposal?.dropped ?? [], checks?.dropped).map((d) => (d.code === "clamped" && !setBy(d.field) ? { ...d, filled: true } : d));
+  // The body a save sends. A clamped field it does not set is the server filling in a default: shown as that.
+  const full = whole(draft);
+  const setBy = (field?: string) => draftSets(full, field);
+  const left = mergeDropped(proposal?.dropped ?? [], checks?.dropped).map((d) => (d.code === "clamped" && !d.host && !setBy(d.field) ? { ...d, filled: true } : d));
 
-  // New run gets only what the person saw checked: the checks of this very draft answered valid and left nothing out.
-  // The answer carries no clamped policy to hand on instead, so a draft with a left-out host waits for the person.
-  // Everything the checks dropped holds Review but one thing: a clamped field the draft does not set, which is the
-  // server filling in a default, shown and never held. A code this does not know holds too. (Codes: internal/assistant/dropped.go.)
-  const heldBy = (checks?.dropped ?? []).filter((d) => !(d.code === "clamped" && !setBy(d.field)));
+  // New run gets only what the person saw checked: the checks of this very draft answered valid and left nothing the
+  // person must act on. The answer carries no clamped policy to hand on instead, so such a draft waits for the person.
+  // Everything dropped holds but a clamped field the draft does not set (the server filling in a default); a code this
+  // does not know holds too. (Codes: internal/assistant/dropped.go.)
+  const heldBy = heldEntries(checks?.dropped, full);
   const checkedLeftOut = heldBy.some((d) => !!d.host);
   const heldFields = [...new Set(heldBy.filter((d) => !d.host).map((d) => sectionLabel(d.field ?? d.code)))];
   const reviewable = checks?.valid === true && heldBy.length === 0;
@@ -257,7 +277,7 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, debou
           changedSince={p.changedSince === true}
           onAccept={() => act(p.section, (c) => ({ ...c, status: "accepted" }))}
           onDiscard={() => act(p.section, () => null)}
-          onEdit={(value) => act(p.section, (c) => ({ ...c, value, status: "accepted", edited: !same(value, c.proposed) }))}
+          onEdit={(value) => act(p.section, (c) => ({ ...c, value, status: "accepted", edited: !same(value, c.proposed), fromBuildFile: same(value, c.value) ? c.fromBuildFile : false }))}
         />
       ))}
       <DroppedHosts items={left} />
@@ -290,7 +310,7 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, debou
           {RAIL_CHECK.BUTTON}
         </Button>
       )}
-      {accepted > 0 && <ReplayPanel draft={draft} target={target} />}
+      {accepted > 0 && <ReplayPanel draft={full} target={target} />}
       {accepted > 0 && !footer && (
         <>
           <Button type="button" disabled={!reviewable} onClick={review}>
@@ -301,7 +321,7 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, debou
           {!reviewable && heldBy.length === 0 && <p className="text-meta text-muted-foreground">{T.REVIEW_HELD_CHECKING}</p>}
         </>
       )}
-      {accepted > 0 && footer?.({ draft, checks, current })}
+      {accepted > 0 && footer?.({ draft: full, checks, current })}
     </div>
   );
 }

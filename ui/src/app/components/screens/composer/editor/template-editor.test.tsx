@@ -3,8 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// The template editor: the same cards and checks, today's template save, and the revision an update names read when the
-// draft opened, so a template saved since is not overwritten. Timers are fully fake.
+// The template editor: the same cards and checks, today's template save, the accepted parts laid over the stored
+// template, and the revision an update names kept from when the draft began, so a template saved since is not overwritten
+// however often the draft sheet is reopened. Timers are fully fake.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -14,15 +15,18 @@ import { ASSISTANT as T } from "../../../wardyn/copy/assistant";
 import { NR_SAVE } from "../../../wardyn/copy/new-run/save";
 import { templatesApi } from "../../templates/templates-api";
 import type { EditorProposal } from "./run-editor";
-import { TemplateEditor } from "./template-editor";
+import { TemplateEditor, type TemplateEditorProps } from "./template-editor";
 
-const DOC = { api_version: "wardyn/v1", kind: "RunTemplate", intent: {} };
-const PROPOSAL: EditorProposal = { parts: [{ section: "name", value: "Frontend" }, { section: "document", value: DOC }], dropped: [] };
+const DOC = { api_version: "wardyn/v1", kind: "RunTemplate", intent: { image: "stored" } };
+const NEW_DOC = { api_version: "wardyn/v1", kind: "RunTemplate", intent: {} };
+const PROPOSAL: EditorProposal = { parts: [{ section: "name", value: "Frontend 2" }, { section: "document", value: NEW_DOC }], dropped: [] };
 const VALID: AssistantChecks = { valid: true, errors: [], review: { verdict: "not_checked" }, risk: null, approvals_needed: 0, dropped: [] };
 const edits = vi.spyOn(assistant, "postEdits");
 const checks = vi.spyOn(assistant, "postChecks");
 const list = vi.spyOn(templatesApi, "list");
+const revision = vi.spyOn(templatesApi, "getRevision");
 const fetchMock = vi.fn();
+const summary = (rev: number) => ({ templates: [{ id: "t1", revision: rev, scope: "group", group_id: "g1", name: "Frontend", kind: "template" }], publish: {} }) as never;
 let next = 0;
 
 beforeEach(() => {
@@ -30,8 +34,9 @@ beforeEach(() => {
   vi.useFakeTimers();
   edits.mockReset().mockResolvedValue({ seq: 1 });
   checks.mockReset().mockResolvedValue(VALID);
-  list.mockReset().mockResolvedValue({ templates: [{ id: "t1", revision: 7 }], publish: {} } as never);
-  fetchMock.mockReset().mockResolvedValue(new Response(JSON.stringify({ id: "t1" }), { status: 200 }));
+  list.mockReset().mockResolvedValue(summary(7));
+  revision.mockReset().mockResolvedValue({ document: DOC } as never);
+  fetchMock.mockReset().mockImplementation(async () => new Response(JSON.stringify({ id: "t1" }), { status: 200 }));
   vi.stubGlobal("fetch", fetchMock);
   setExpectedPrincipal("alice@example.com");
 });
@@ -43,62 +48,123 @@ afterEach(() => {
 });
 
 const SESSION = () => `s-template-${next}`;
-const editor = (target: { kind: "template"; id?: string }) =>
-  render(
-    <MemoryRouter>
-      <TemplateEditor proposal={PROPOSAL} sessionId={SESSION()} target={target} />
-    </MemoryRouter>,
-  );
-const accept = (section: string) => fireEvent.click(Array.from(document.querySelector(`[data-section=${section}]`)!.querySelectorAll("button")).find((b) => b.textContent === T.PART_ACCEPT) as HTMLButtonElement);
+const tree = (props: Partial<TemplateEditorProps>) => (
+  <MemoryRouter>
+    <TemplateEditor proposal={PROPOSAL} sessionId={SESSION()} {...props} />
+  </MemoryRouter>
+);
 const settle = async (ms = 0) => {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
   });
 };
+const editor = async (props: Partial<TemplateEditorProps>) => {
+  const view = render(tree(props));
+  await settle();
+  return view;
+};
+const accept = (section: string) => fireEvent.click(Array.from(document.querySelector(`[data-section=${section}]`)!.querySelectorAll("button")).find((b) => b.textContent === T.PART_ACCEPT) as HTMLButtonElement);
 const save = () => screen.getByRole("button", { name: NR_SAVE.CONFIRM_TEMPLATE });
-const body = () => JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string) as Record<string, unknown>;
+const call = (i = 0) => {
+  const [url, init] = fetchMock.mock.calls[i] as [string, RequestInit];
+  return { url, method: init.method, body: JSON.parse(init.body as string) as Record<string, unknown>, headers: new Headers(init.headers) };
+};
 
-describe("the template editor", () => {
-  it("updates with the revision read when the draft opened, the accepted parts only, and the session", async () => {
-    editor({ kind: "template", id: "t1" });
-    await settle();
+describe("an edit of a stored template", () => {
+  it("lays the accepted parts over the stored template and names the revision it began on", async () => {
+    await editor({ target: { kind: "template", id: "t1" } });
     accept("name");
     await settle(400);
-    expect(checks).toHaveBeenCalledWith({ target_kind: "template", target: "t1", draft: { name: "Frontend" } }, expect.anything());
+    const whole = { scope: "group", group_id: "g1", name: "Frontend 2", kind: "template", document: DOC };
+    expect(checks).toHaveBeenCalledWith({ target_kind: "template", target: "t1", draft: whole }, expect.anything());
     fireEvent.click(save());
     await settle();
-    expect(body()).toEqual({ scope: "person", name: "Frontend", expected_revision: 7 });
-    expect(new Headers((fetchMock.mock.calls[0][1] as RequestInit).headers).get("X-Wardyn-Assistant-Session")).toBe(SESSION());
-    expect((fetchMock.mock.calls[0][1] as RequestInit).method).toBe("PUT");
+    expect(call()).toMatchObject({ method: "PUT", body: { ...whole, expected_revision: 7 } });
+    expect(call().headers.get("X-Wardyn-Assistant-Session")).toBe(SESSION());
     expect(screen.getByText(T.SAVED)).toBeInTheDocument();
   });
 
-  it("keeps Save off while the revision is not read, and says why when the read fails", async () => {
-    list.mockRejectedValue(new Error("Could not read the templates."));
-    editor({ kind: "template", id: "t1" });
+  it("keeps the revision it began on when the draft sheet is closed and opened again", async () => {
+    const view = await editor({ target: { kind: "template", id: "t1" } });
     accept("name");
     await settle(400);
-    expect(screen.getByRole("alert")).toHaveTextContent("Could not read the templates.");
-    expect(save()).toBeDisabled();
+    view.unmount();
+    // Somebody saved revision 8 meanwhile.
+    list.mockResolvedValue(summary(8));
+    await editor({ target: { kind: "template", id: "t1" } });
+    await settle(400);
+    fireEvent.click(save());
+    await settle();
+    expect(call().body.expected_revision).toBe(7);
+    expect(list).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps Save off for a template the list does not hold", async () => {
+  it("keeps Save off, with the server's sentence, while the stored template cannot be read", async () => {
+    list.mockRejectedValue(new Error("Could not read the templates."));
+    await editor({ target: { kind: "template", id: "t1" } });
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not read the templates.");
+    expect(screen.queryByRole("button", { name: NR_SAVE.CONFIRM_TEMPLATE })).toBeNull();
+  });
+
+  it("says why Save is off for a template the list does not hold", async () => {
     list.mockResolvedValue({ templates: [], publish: {} } as never);
-    editor({ kind: "template", id: "t1" });
-    accept("name");
-    await settle(400);
-    expect(save()).toBeDisabled();
+    await editor({ target: { kind: "template", id: "t1" } });
+    expect(screen.getByRole("alert")).toHaveTextContent(T.TEMPLATE_MISSING);
     expect(fetchMock).not.toHaveBeenCalled();
   });
+});
 
-  it("creates a new template with no read of the list and no revision", async () => {
-    editor({ kind: "template" });
+describe("a new template and a copy", () => {
+  it("starts as the person's own, so the checks see the scope, and posts a new one", async () => {
+    await editor({ target: { kind: "template" } });
+    accept("name");
+    await settle(400);
+    expect(checks).toHaveBeenCalledWith({ target_kind: "template", draft: { scope: "person", name: "Frontend 2" } }, expect.anything());
+    fireEvent.click(save());
+    await settle();
+    expect(list).not.toHaveBeenCalled();
+    expect(call()).toMatchObject({ method: "POST", body: { scope: "person", name: "Frontend 2" } });
+    expect(call().body).not.toHaveProperty("expected_revision");
+  });
+
+  it("saves a copy of a named template as a new one and never writes onto the source", async () => {
+    await editor({ target: { kind: "template", id: "t1" }, copy: true });
     accept("name");
     await settle(400);
     fireEvent.click(save());
     await settle();
     expect(list).not.toHaveBeenCalled();
-    expect((fetchMock.mock.calls[0][1] as RequestInit).method).toBe("POST");
-    expect(body()).toEqual({ scope: "person", name: "Frontend" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(call().method).toBe("POST");
+    expect(call().url).toMatch(/\/templates$/);
+  });
+});
+
+describe("what holds a template's Save back", () => {
+  const HELD: [string, Record<string, unknown>][] = [
+    ["a host the ceiling refused", { host: "x.example", code: "outside_ceiling", unit: "Payments", admin_change_approvals: 2 }],
+    ["a field their grants leave out", { field: "document", code: "not_granted" }],
+    ["a field the server refuses", { field: "document", code: "invalid" }],
+    ["a section the server does not know", { field: "bogus", code: "unknown_section" }],
+    ["a field the draft sets that the server narrowed", { field: "name", code: "clamped" }],
+    ["a field left out with a code this list has not heard of", { field: "document", code: "something_new" }],
+  ];
+  it.each(HELD)("%s", async (_name, entry) => {
+    checks.mockResolvedValue({ ...VALID, dropped: [entry as never] });
+    await editor({ target: { kind: "template" } });
+    accept("name");
+    await settle(400);
+    expect(save()).toBeDisabled();
+    fireEvent.click(save());
+    await settle();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("does not hold for a default the server filled in on a field the draft does not set", async () => {
+    checks.mockResolvedValue({ ...VALID, dropped: [{ field: "description", code: "clamped" } as never] });
+    await editor({ target: { kind: "template" } });
+    accept("name");
+    await settle(400);
+    expect(save()).toBeEnabled();
   });
 });

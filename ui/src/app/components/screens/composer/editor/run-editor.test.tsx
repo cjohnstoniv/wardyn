@@ -4,7 +4,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { assistant, type AssistantChecks } from "../../../../lib/api/assistant";
 import { CHANGES } from "../../../../lib/governance-copy";
@@ -13,6 +13,7 @@ import { NR_SHARED } from "../../../wardyn/copy/new-run/shared";
 import { RAIL_CHECK } from "../../../wardyn/copy/new-run-rail";
 import { NEW_RUN_PATH } from "../../new-run-flow/draft/new-run-url";
 import { SUMMARY } from "../../run-detail/policy-tab-copy";
+import { useChecked } from "./checked-edits";
 import { sectionLabel } from "./part-card";
 import { carryKept, draftOf, flushEdits, mergeDropped, mergeProposal, RunEditor, type EditorProposal, type PartState } from "./run-editor";
 
@@ -561,6 +562,35 @@ describe("build-file parts and left-out hosts", () => {
   it("prefers the current check's code over the proposal's row for the same field", () => {
     const merged = mergeDropped([{ field: "first_use_approval", unit: "Payments" }], [{ field: "first_use_approval", unit: "Payments", code: "clamped", admin_change_approvals: 2 }]);
     expect(merged).toEqual([{ field: "first_use_approval", unit: "Payments", code: "clamped", admin_change_approvals: 2 }]);
+  });
+
+  it("tells the chat which edited fields the checks have answered for, and only after they have", async () => {
+    let answer: (c: AssistantChecks) => void = () => undefined;
+    checks.mockImplementation(() => new Promise((ok) => (answer = ok)));
+    const view = editor();
+    accept("allowed_domains");
+    await settle(400);
+    edit("allowed_domains", '["github.com"]');
+    await settle(400);
+    const session = `s-run-${next}`;
+    const watcher = renderHook(() => useChecked(session));
+    expect([...watcher.result.current]).toEqual([]);
+    await act(async () => answer(CHECKS));
+    expect([...watcher.result.current]).toContain("allowed_domains");
+    view.unmount();
+  });
+
+  it("takes the latest check's count of approvals over the one the proposal was made with", () => {
+    const merged = mergeDropped([{ host: "x.example", unit: "Payments", admin_change_approvals: 1 }], [{ host: "x.example", unit: "Payments", code: "outside_ceiling", admin_change_approvals: 3 }]);
+    expect(merged).toEqual([{ host: "x.example", unit: "Payments", code: "outside_ceiling", admin_change_approvals: 3 }]);
+  });
+
+  it("stops saying a part is from a build file once the person has changed its value", () => {
+    editor({ proposal: { parts: [{ ...HOSTS, from_build_file: true }], dropped: [] } });
+    accept("allowed_domains");
+    expect(screen.getByText(T.PART_FROM_BUILD_FILE)).toBeInTheDocument();
+    edit("allowed_domains", '["github.com"]');
+    expect(screen.queryByText(T.PART_FROM_BUILD_FILE)).toBeNull();
   });
 
   it("uses the checks' count for a left-out host when the proposal carried none", () => {

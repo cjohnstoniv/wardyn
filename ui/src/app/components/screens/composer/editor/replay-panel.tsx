@@ -15,8 +15,10 @@ import { Button } from "../../../ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../../ui/table";
 import { ASSISTANT as T } from "../../../wardyn/copy/assistant";
 
-// A host this draft refuses where the host list does not refuse it today: the only kind the sentence speaks of.
-const refuses = (h: { Under: string; Today: string; RunsChanged: number }) => h.Under === "deny" && h.Today !== "deny" && h.RunsChanged > 0;
+// A host whose changed runs can only be refusals: allowed today and refused on some or every port under the draft, or
+// refused today in part and on every port under it. A host the draft changes in both directions is left to the overall count.
+const refuses = (h: { Under: string; Today: string; RunsChanged: number }) =>
+  h.RunsChanged > 0 && ((h.Today === "allow" && (h.Under === "deny" || h.Under === "mixed")) || (h.Today === "mixed" && h.Under === "deny"));
 
 export interface ReplayPanelProps {
   /** The accepted draft; a change to it drops the answer. */
@@ -79,14 +81,15 @@ export function ReplayPanel({ draft, target }: ReplayPanelProps) {
           {answer.failed}
         </p>
       )}
-      {result && !result.Computed && <p className="text-body text-foreground">{T.REPLAY_NO_RULES}</p>}
-      {result && result.Computed && (
+      {result && !result.computed && <p className="text-body text-foreground">{T.REPLAY_NO_RULES}</p>}
+      {result && result.computed && (
         <div className="space-y-2">
           {refused.map((h) => (
             <p key={h.Host} className="text-body font-medium text-foreground">
               {T.REPLAY_REFUSED(h.RunsChanged, result.RunsCounted, h.Host)}
             </p>
           ))}
+          {refused.length === 0 && result.WouldRefuse > 0 && <p className="text-body font-medium text-foreground">{T.REPLAY_REFUSED_ANY(result.WouldRefuse, result.RunsCounted)}</p>}
           {result.WouldRefuse === 0 && <p className="text-body text-foreground">{T.REPLAY_NONE(result.RunsCounted)}</p>}
           {result.Truncated && <p className="text-meta text-muted-foreground">{T.REPLAY_TRUNCATED(result.RunsCounted, result.RunsInScope)}</p>}
           {runs.length > 0 && (

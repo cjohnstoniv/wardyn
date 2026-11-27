@@ -106,7 +106,7 @@ describe("assistant client: the editor's calls", () => {
   });
 
   it("postReplay posts the draft to /assistant/replay as the person and reads the answer by the server's own field names", async () => {
-    const answer = { RunsInScope: 5, RunsCounted: 4, Truncated: false, WouldRefuse: 1, WouldAllow: 0, NotComparable: 0, Hosts: null, Runs: null, Computed: true, Basis: "proposed_rules_only" };
+    const answer = { RunsInScope: 5, RunsCounted: 4, Truncated: false, WouldRefuse: 1, WouldAllow: 0, NotComparable: 0, Hosts: null, Runs: null, computed: true, basis: "proposed_rules_only" };
     setExpectedPrincipal("alice@example.com");
     const f = stubFetch(200, answer);
     await expect(assistant.postReplay({ target_kind: "unit", target: "u1", draft: { name: "n" } })).resolves.toEqual(answer);

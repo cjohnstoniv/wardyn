@@ -3,13 +3,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+import { governance } from "../../../lib/api/governance";
 import { ASSISTANT as T } from "../../wardyn/copy/assistant";
 import { SUMMARY } from "../run-detail/policy-tab-copy";
 import { ComposerDraftPanel, draftLines, valueLines } from "./composer-draft-panel";
 
+const stored = vi.spyOn(governance, "getGovernance");
+beforeEach(() => stored.mockReset().mockResolvedValue({ profiles: [{ id: "u-1", name: "Payments", ceiling: {}, limits: {} }], assignments: [] } as never));
 afterEach(cleanup);
 
 describe("valueLines", () => {
@@ -64,15 +67,30 @@ describe("ComposerDraftPanel by target", () => {
     expect(screen.getByRole("button", { name: T.PART_ACCEPT })).toBeInTheDocument();
   });
 
-  it("reads the target from the address when the screen names none: a unit draft gets the unit editor", () => {
+  it("reads the target from the address when the screen names none: a unit draft gets the unit editor on the stored unit", async () => {
     render(
       <MemoryRouter initialEntries={["/compose?kind=unit&id=u-1"]}>
         <ComposerDraftPanel proposal={parts} sessionId="s-panel-unit" />
       </MemoryRouter>,
     );
+    await act(async () => undefined);
+    expect(stored).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId("composer-run-editor")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: T.PART_ACCEPT })).toBeInTheDocument();
     expect(screen.queryByTestId("composer-save")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: T.PART_ACCEPT }));
+    expect(screen.getByTestId("composer-save")).toBeInTheDocument();
+  });
+
+  it("gives a unit with no id nothing to save onto: the read-only proposal, and no read of any unit", () => {
+    render(
+      <MemoryRouter initialEntries={["/compose?kind=unit"]}>
+        <ComposerDraftPanel proposal={parts} sessionId="s-panel-unit-new" />
+      </MemoryRouter>,
+    );
+    expect(stored).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("composer-run-editor")).toBeNull();
+    expect(screen.queryByTestId("composer-save")).toBeNull();
+    expect(screen.getByText(T.PART_PROPOSED)).toBeInTheDocument();
   });
 
   it("gives a template draft the editor too, and a change under review the read-only proposal", () => {

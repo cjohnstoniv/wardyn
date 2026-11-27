@@ -25,19 +25,21 @@ import { Note } from "../../governance/display";
 import { SubmittedNote } from "../../governance/submitted-note";
 import { saveTemplate, TemplateSaveError } from "../../new-run-flow/review/save-as-dialog.api";
 import { templatesApi } from "../../templates/templates-api";
-import { flushEdits } from "./edit-queue";
+import { afterEdits } from "./edit-queue";
 
 export interface SaveBarProps {
   kind: "unit" | "template";
   target: AssistantTarget;
   /** The assistant session the draft came from; the save names it. Without one, no header goes out. */
   sessionId?: string;
-  /** The accepted draft, as the save route takes it. */
+  /** The body the save route takes: the accepted parts over the stored body, so a field the person left alone keeps its stored value. */
   draft: Record<string, unknown>;
   /** The server's checks found the draft valid, and they are for this draft. */
   ready: boolean;
-  /** An update of a template names the revision the person read. */
+  /** An update of a template names the revision the person's draft started from. */
   revision?: number | null;
+  /** The template is a copy: it is saved as a new one, never as a new revision of its source. */
+  copy?: boolean;
 }
 
 type Outcome =
@@ -45,59 +47,66 @@ type Outcome =
   | { done: "held"; change: GovernanceChange; noteFailed?: string }
   | { failed: string; details?: readonly string[] };
 
-export function SaveBar({ kind, target, sessionId, draft, ready, revision }: SaveBarProps) {
+export function SaveBar({ kind, target, sessionId, draft, ready, revision, copy = false }: SaveBarProps) {
   const id = React.useId();
   const key = JSON.stringify(draft);
   const [why, setWhy] = React.useState("");
   const [ticket, setTicket] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [outcome, setOutcome] = React.useState<Outcome | null>(null);
-  // What was sent is what the draft was; a changed draft is a new save.
-  const sent = React.useRef(key);
+  // A save's answer belongs to the draft it sent: a draft that changed meanwhile is a new save, and the old answer is dropped.
+  const generation = React.useRef(0);
   React.useEffect(() => {
-    if (sent.current !== key) setOutcome(null);
+    generation.current += 1;
+    setOutcome(null);
   }, [key]);
 
   const headers = sessionId ? assistantSessionHeader(sessionId) : undefined;
-  const updating = !!target.id;
+  // A unit is always an existing one. A template is an update only when it is an edit of the one named, never a copy.
+  const updating = kind === "unit" || (!!target.id && !copy);
   const waitingForRevision = kind === "template" && updating && typeof revision !== "number";
 
-  const saveUnit = async () => {
+  const saveUnit = async (answer: (o: Outcome) => void) => {
     const input = draft as unknown as GovernanceUnitInput;
     try {
-      const res = target.id ? await governance.updateProfile(target.id, input, headers) : await governance.createProfile(input, headers);
-      setOutcome({ done: "saved", warnings: res.warnings });
+      const res = await governance.updateProfile(target.id ?? "", input, headers);
+      answer({ done: "saved", warnings: res.warnings });
     } catch (e) {
       if (!(e instanceof PendingChangeError)) throw e;
       // The note is the change's own, written once the change exists.
-      if (!why.trim() && !ticket.trim()) return setOutcome({ done: "held", change: e.change });
+      if (!why.trim() && !ticket.trim()) return answer({ done: "held", change: e.change });
       try {
-        setOutcome({ done: "held", change: await governance.noteChange(e.change.id, { reason: why.trim(), ticket: ticket.trim() }) });
+        answer({ done: "held", change: await governance.noteChange(e.change.id, { reason: why.trim(), ticket: ticket.trim() }) });
       } catch (noteError) {
-        setOutcome({ done: "held", change: e.change, noteFailed: getErrorMessage(noteError) });
+        answer({ done: "held", change: e.change, noteFailed: getErrorMessage(noteError) });
       }
     }
   };
 
-  const saveTemplateDraft = async () => {
-    // A new template is the person's own unless the draft names its audience; an update names the revision read.
-    const req = { scope: "person", ...draft, ...(updating ? { expected_revision: revision } : {}) } as unknown as TemplateSaveRequest;
-    await (target.id ? templatesApi.update(target.id, req, undefined, headers) : saveTemplate(req, undefined, headers));
-    setOutcome({ done: "saved", warnings: [] });
+  const saveTemplateDraft = async (answer: (o: Outcome) => void) => {
+    // An update names the revision the draft started from; a new template or a copy names none.
+    const req = { ...draft, ...(updating ? { expected_revision: revision } : {}) } as unknown as TemplateSaveRequest;
+    await (updating && target.id ? templatesApi.update(target.id, req, undefined, headers) : saveTemplate(req, undefined, headers));
+    answer({ done: "saved", warnings: [] });
   };
 
   const save = async () => {
     if (busy || !ready || waitingForRevision) return;
+    // A save with no session would go out without the mark that says the assistant drafted it.
+    if (!sessionId) return setOutcome({ failed: T.NO_SESSION });
+    const mine = generation.current;
+    const answer = (o: Outcome) => {
+      if (generation.current === mine) setOutcome(o);
+    };
     setBusy(true);
     setOutcome(null);
-    sent.current = key;
     try {
       // The server holds the draft the assistant reads; a save goes out only once every edit is posted and none failed.
-      const unsaved = sessionId ? await flushEdits(sessionId) : null;
-      if (unsaved) return setOutcome({ failed: unsaved });
-      await (kind === "unit" ? saveUnit() : saveTemplateDraft());
+      // The save runs in the turn the queue is found idle, so no edit slips in between; a post that failed is sent again once.
+      const sent = await afterEdits(sessionId, () => (kind === "unit" ? saveUnit(answer) : saveTemplateDraft(answer)));
+      if ("failure" in sent) answer({ failed: sent.failure });
     } catch (e) {
-      setOutcome({ failed: getErrorMessage(e), details: e instanceof TemplateSaveError ? e.diagnostics.map((d) => d.message) : undefined });
+      answer({ failed: getErrorMessage(e), details: e instanceof TemplateSaveError ? e.diagnostics.map((d) => d.message) : undefined });
     } finally {
       setBusy(false);
     }
@@ -132,6 +141,7 @@ export function SaveBar({ kind, target, sessionId, draft, ready, revision }: Sav
       {outcome && "done" in outcome && outcome.done === "saved" && (
         <Note tone="plain" role="status">
           <span>{T.SAVED}</span>
+          {kind === "unit" && (why.trim() || ticket.trim()) && <span>{T.NOTE_NOT_NEEDED}</span>}
           {outcome.warnings.map((w, i) => (
             <span key={i}>{w}</span>
           ))}

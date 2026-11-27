@@ -25,8 +25,8 @@ const REPLAY: AssistantReplay = {
     { RunID: "11111111-aaaa-4000-8000-000000000001", Owner: "alice", CreatedAt: "2026-11-18T10:00:00Z", Hosts: ["registry.npmjs.org"] },
     { RunID: "22222222-aaaa-4000-8000-000000000002", Owner: "alice", CreatedAt: "2026-11-17T10:00:00Z", Hosts: ["cdn.example"] },
   ],
-  Computed: true,
-  Basis: "proposed_rules_only",
+  computed: true,
+  basis: "proposed_rules_only",
 };
 const replay = vi.spyOn(assistant, "postReplay");
 const DRAFT = { allowed_domains: ["github.com"] };
@@ -73,17 +73,27 @@ describe("the replay", () => {
     expect(screen.queryByRole("table")).toBeNull();
   });
 
-  it("does not say none would be refused when a count is there but no host line speaks of it", async () => {
-    replay.mockResolvedValue({ ...REPLAY, Hosts: [{ Host: "mixed.example", Runs: 3, Today: "allow", Under: "mixed", RunsChanged: 3 }], Runs: [] });
+  it("shows a host refused on one port only, as the server counts it for two ports", async () => {
+    const two = { Host: "reg.example", Runs: 1, Today: "allow", Under: "mixed", RunsChanged: 1 };
+    replay.mockResolvedValue({ ...REPLAY, RunsInScope: 2, RunsCounted: 2, WouldRefuse: 1, WouldAllow: 0, Hosts: [two], Runs: [{ RunID: "33333333-aaaa-4000-8000-000000000003", Owner: "o", CreatedAt: "2026-11-18T10:00:00Z", Hosts: ["reg.example"] }] });
     render(panel());
     simulate();
-    await screen.findByText(T.SIMULATE_LEAD);
-    await act(async () => undefined);
+    await screen.findByText(T.REPLAY_REFUSED(1, 2, "reg.example"));
+    expect(screen.queryByText(T.REPLAY_NONE(2))).toBeNull();
+    expect(screen.getByRole("link", { name: "33333333" })).toBeInTheDocument();
+  });
+
+  it("gives the server's overall count when no host line can say which way a host changed", async () => {
+    const both = { Host: "both.example", Runs: 3, Today: "mixed", Under: "mixed", RunsChanged: 3 };
+    replay.mockResolvedValue({ ...REPLAY, WouldRefuse: 2, Hosts: [both], Runs: [] });
+    render(panel());
+    simulate();
+    await screen.findByText(T.REPLAY_REFUSED_ANY(2, 412));
     expect(screen.queryByText(T.REPLAY_NONE(412))).toBeNull();
   });
 
   it("says the draft has no host rules to compare, and how many runs were counted when the read was cut", async () => {
-    replay.mockResolvedValue({ ...REPLAY, Computed: false });
+    replay.mockResolvedValue({ ...REPLAY, computed: false });
     const view = render(panel());
     simulate();
     await screen.findByText(T.REPLAY_NO_RULES);

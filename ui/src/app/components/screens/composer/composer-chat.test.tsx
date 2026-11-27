@@ -5,12 +5,13 @@
 
 // The conversation on its own: text is characters, a tool call is one collapsed line, and what is posted is what was typed.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { ASSISTANT as T } from "../../wardyn/copy/assistant";
 import { SUMMARY } from "../run-detail/policy-tab-copy";
 import { ComposerChat } from "./composer-chat";
+import { setChecked } from "./editor/checked-edits";
 import type { ChatItem } from "./composer-stream";
 
 afterEach(cleanup);
@@ -73,9 +74,23 @@ describe("ComposerChat", () => {
   });
 
   it("writes one line for the fields the person changed, in the Summary's words, and none of their values", () => {
-    chat([{ kind: "system", gen: 0, seq: 3, fields: ["allowed_domains", "eligible_grants"] }]);
+    chat([{ kind: "system", gen: 0, seq: 3, fields: ["allowed_domains", "eligible_grants"] }], { sessionId: "s-chat-pending" });
     const line = screen.getByTestId("composer-message-system");
-    expect(line).toHaveTextContent(T.YOU_CHANGED(`${SUMMARY.allowedHosts}, ${SUMMARY.credentials}`));
+    // Not on the board yet: the line says the change was made, and nothing about a check.
+    expect(line).toHaveTextContent(T.YOU_CHANGED_PENDING(`${SUMMARY.allowedHosts}, ${SUMMARY.credentials}`));
+    expect(line.textContent).not.toContain(T.YOU_CHANGED("x").replace("x", "").trim());
     expect(line.textContent).not.toContain("allowed_domains");
+  });
+
+  it("says the change was checked again only once the checks have answered for every field it names", () => {
+    chat([{ kind: "system", gen: 0, seq: 3, fields: ["allowed_domains", "eligible_grants"] }], { sessionId: "s-chat-checked" });
+    const line = screen.getByTestId("composer-message-system");
+    act(() => setChecked("s-chat-checked", ["allowed_domains"]));
+    expect(line).toHaveTextContent(T.YOU_CHANGED_PENDING(`${SUMMARY.allowedHosts}, ${SUMMARY.credentials}`));
+    act(() => setChecked("s-chat-checked", ["allowed_domains", "eligible_grants"]));
+    expect(line).toHaveTextContent(T.YOU_CHANGED(`${SUMMARY.allowedHosts}, ${SUMMARY.credentials}`));
+    // Another session's answers are not this one's.
+    act(() => setChecked("s-chat-checked", []));
+    expect(line).toHaveTextContent(T.YOU_CHANGED_PENDING(`${SUMMARY.allowedHosts}, ${SUMMARY.credentials}`));
   });
 });

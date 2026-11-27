@@ -35,7 +35,7 @@ export function ComposerDraftPanel({ proposal, sessionId, target: named }: { pro
       <p className="text-body text-muted-foreground">{T.DRAFT_LEAD}</p>
       {target.kind === "run" ? (
         <RunEditor proposal={proposal} sessionId={sessionId} target={target} />
-      ) : target.kind === "unit" ? (
+      ) : target.kind === "unit" && target.id ? (
         <UnitEditor proposal={proposal} sessionId={sessionId} target={target} />
       ) : target.kind === "template" ? (
         <TemplateEditor proposal={proposal} sessionId={sessionId} target={target} />

@@ -11,6 +11,7 @@ import { SendHorizontal } from "lucide-react";
 import { Button } from "../../ui/button";
 import { cn } from "../../ui/utils";
 import { ASSISTANT as T } from "../../wardyn/copy/assistant";
+import { useChecked } from "./editor/checked-edits";
 import { sectionLabel } from "./editor/part-card";
 import { restoreLetters, type ChatItem, type TurnUsage } from "./composer-stream";
 import { ToolLine, usageAfter } from "./composer-trail";
@@ -22,11 +23,14 @@ export interface ComposerChatProps {
   /** False while the assistant is not ready, or the chat has ended: nothing can be sent. */
   canSend: boolean;
   onSend: (text: string) => Promise<void>;
+  /** The session the chat is of: which edits have been checked again is known per session. */
+  sessionId?: string;
   /** Lines under the messages: the provider notice, the ended wording, an error. */
   children?: React.ReactNode;
 }
 
-export function ComposerChat({ items, letters, turns, canSend, onSend, children }: ComposerChatProps) {
+export function ComposerChat({ items, letters, turns, canSend, onSend, sessionId, children }: ComposerChatProps) {
+  const checked = useChecked(sessionId);
   const [text, setText] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const send = async () => {
@@ -51,7 +55,7 @@ export function ComposerChat({ items, letters, turns, canSend, onSend, children 
               <ToolLine item={it} usage={usageAfter(turns, it)} />
             ) : it.kind === "system" ? (
               <p data-testid="composer-message-system" role="status" className="text-meta text-muted-foreground">
-                {T.YOU_CHANGED(it.fields.map(sectionLabel).join(", "))}
+                {(it.fields.every((f) => checked.has(f)) ? T.YOU_CHANGED : T.YOU_CHANGED_PENDING)(it.fields.map(sectionLabel).join(", "))}
               </p>
             ) : (
               <p

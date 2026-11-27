@@ -162,6 +162,7 @@ export const ASSISTANT = {
   REVIEW_HELD_CHECKING: "Review opens once the checks have answered valid for this draft.", // PROPOSED
   CHANGED_SINCE: "Changed since the assistant's proposal", // PROPOSED
   YOU_CHANGED: (field: string) => `You changed ${field}. Checked again.`, // PROPOSED
+  YOU_CHANGED_PENDING: (field: string) => `You changed ${field}.`, // PROPOSED: not on the board
   CHECKS: "Checks", // PROPOSED
   VALID: "Valid", // PROPOSED
   WITHIN_CEILING: "Within your ceiling", // PROPOSED
@@ -184,13 +185,18 @@ export const ASSISTANT = {
   // Saving a unit change or a template: the person's own button, on today's route.
   DRAFTED_WITH_AI: "Drafted with AI", // PROPOSED
   PROPOSE_CHANGE: "Propose change", // PROPOSED
-  CANT_SAVE: "The assistant can't propose, save or approve. Its token is read-only and those routes refuse it.", // PROPOSED
+  CANT_SAVE: "The assistant can't propose, save or approve. Only you can, from here, through this linked chat.", // PROPOSED: reworded from the board
   SAVED: "Saved.", // PROPOSED: not on the board
   // Replaying the last 30 days of runs under the draft's host rules.
   SIMULATE: "Simulate", // PROPOSED
   SIMULATE_LEAD: "The last 30 days of runs in units you can read, from their recorded egress decisions, as counts. Nothing runs again.", // PROPOSED
   SIMULATE_SLOW: "This can take a while.", // PROPOSED: not on the board
   REPLAY_REFUSED: (n: number, runs: number, host: string) => `${n} of ${runs} runs would be refused at ${host} by this draft.`, // PROPOSED
+  REPLAY_REFUSED_ANY: (n: number, runs: number) => `${n} of ${runs} runs would be refused by this draft.`, // PROPOSED: not on the board
+  UNIT_MISSING: "This profile isn't in your list, so it can't be saved here.", // PROPOSED: not on the board
+  TEMPLATE_MISSING: "This template isn't in your list, so it can't be saved here.", // PROPOSED: not on the board
+  NOTE_NOT_NEEDED: "It applied at once, so your note was not attached to a change.", // PROPOSED: not on the board
+  NO_SESSION: "This draft isn't tied to an assistant session, so it can't be saved from here.", // PROPOSED: not on the board
   REPLAY_NONE: (runs: number) => `None of the ${runs} runs counted would be refused by this draft.`, // PROPOSED: not on the board
   REPLAY_NO_RULES: "This draft has no host rules to compare.", // PROPOSED: not on the board
   REPLAY_TRUNCATED: (counted: number, inScope: number) => `Only ${counted} of ${inScope} runs were counted.`, // PROPOSED: not on the board
