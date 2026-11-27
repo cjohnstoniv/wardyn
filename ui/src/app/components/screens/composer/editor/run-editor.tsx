@@ -20,6 +20,7 @@ import { NEW_RUN_PATH } from "../../new-run-flow/draft/new-run-url";
 import { ChecksStrip } from "./checks-strip";
 import { DroppedHosts, type DroppedItem } from "./dropped-hosts";
 import { PartCard, sectionLabel, valueLines } from "./part-card";
+import { ReplayPanel } from "./replay-panel";
 
 /** A part as the server proposes it; `from_build_file` is the server's mark, never read from the assistant's text. */
 export interface EditorPart {
@@ -94,6 +95,14 @@ export function mergeDropped(proposed: readonly DroppedItem[], fromChecks: reado
   return out;
 }
 
+/** What a save sees of the editor: the accepted draft, the server's answer, and whether that answer is for this draft. */
+export interface EditorState {
+  readonly draft: Record<string, unknown>;
+  readonly checks: AssistantChecks | null;
+  /** The checks answered for the draft as it stands now: no change is waiting for its answer, and the last one did not fail. */
+  readonly current: boolean;
+}
+
 export interface RunEditorProps {
   proposal: EditorProposal | null;
   /** The assistant session the draft is for; edits are posted to it and the launch names it. */
@@ -101,9 +110,13 @@ export interface RunEditorProps {
   target?: AssistantTarget;
   /** Milliseconds between the last change and the server's checks. */
   debounceMs?: number;
+  /** What follows the checks in place of the way on to New run: a unit or template draft saves on its own route. */
+  footer?: (state: EditorState) => React.ReactNode;
+  /** What the checks strip's sentence says the change is about, as the target's own name. */
+  subject?: string | ((draft: Record<string, unknown>) => string);
 }
 
-export function RunEditor({ proposal, sessionId, target = { kind: "run" }, debounceMs = 400 }: RunEditorProps) {
+export function RunEditor({ proposal, sessionId, target = { kind: "run" }, debounceMs = 400, footer, subject = "" }: RunEditorProps) {
   const navigate = useNavigate();
   const [parts, setParts] = React.useState<PartState[]>(() => mergeProposal((sessionId && kept.get(sessionId)) || [], proposal));
   const [checks, setChecks] = React.useState<AssistantChecks | null>(null);
@@ -112,10 +125,9 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, debou
   const [failed, setFailed] = React.useState<string | null>(null);
   const [editFailed, setEditFailed] = React.useState<string | null>(null);
   // Bumped by a change the person made or a new proposal: the checks run after it. `answered` is the change the last
-  // answer was for, and `editedAt` the change each edit was, so "Checked again" is only said once its check answered.
+  // answer was for, so a save is offered only for a draft the server has judged.
   const [changes, setChanges] = React.useState(0);
   const [answered, setAnswered] = React.useState(0);
-  const [editedAt, setEditedAt] = React.useState<Record<string, number>>({});
   const changed = React.useRef(0);
   // The change whose post of the edit was answered last: an older answer arriving late never overrides a newer one.
   const editAnswered = React.useRef(0);
@@ -140,7 +152,7 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, debou
     setEditFailed(failure);
   };
 
-  const act = (section: string, change: (p: PartState) => PartState | null, edit = false) => {
+  const act = (section: string, change: (p: PartState) => PartState | null) => {
     const next = latest.current.flatMap((p) => {
       if (p.section !== section) return [p];
       const changed = change(p);
@@ -150,7 +162,6 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, debou
     setParts(next);
     const stamp = (changed.current += 1);
     setChanges(stamp);
-    if (edit) setEditedAt((m) => ({ ...m, [section]: stamp }));
     if (sessionId) {
       const after = next.find((p) => p.section === section);
       assistant
@@ -197,7 +208,7 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, debou
   }, [changes]);
 
   const edited = parts.filter((p) => p.status === "accepted" && p.edited && !same(p.value, p.proposed));
-  const checkedAgain = edited.filter((p) => (editedAt[p.section] ?? Infinity) <= answered);
+  const current = checks !== null && !busy && !failed && answered === changes;
   const left = mergeDropped(proposal?.dropped ?? [], checks?.dropped);
 
   const review = () =>
@@ -218,7 +229,7 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, debou
           changedSince={p.changedSince === true}
           onAccept={() => act(p.section, (c) => ({ ...c, status: "accepted" }))}
           onDiscard={() => act(p.section, () => null)}
-          onEdit={(value) => act(p.section, (c) => ({ ...c, value, status: "accepted", edited: !same(value, c.proposed) }), true)}
+          onEdit={(value) => act(p.section, (c) => ({ ...c, value, status: "accepted", edited: !same(value, c.proposed) }))}
         />
       ))}
       <DroppedHosts items={left} />
@@ -243,19 +254,16 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, debou
               ))}
             </TableBody>
           </Table>
-          {checkedAgain.map((p) => (
-            <p key={p.section} role="status" className="text-meta text-muted-foreground">
-              {T.YOU_CHANGED(sectionLabel(p.section))}
-            </p>
-          ))}
         </div>
       )}
-      {(accepted > 0 || checks || failed || editFailed) && <ChecksStrip checks={checks} subject="" kind={target.kind} busy={busy} failed={[editFailed, failed]} leftOut={left.length > 0} />}
-      {accepted > 0 && (
+      {(accepted > 0 || checks || failed || editFailed) && <ChecksStrip checks={checks} subject={typeof subject === "function" ? subject(draft) : subject} kind={target.kind} busy={busy} failed={[editFailed, failed]} leftOut={left.length > 0} />}
+      {accepted > 0 && <ReplayPanel draft={draft} target={target} />}
+      {accepted > 0 && !footer && (
         <Button type="button" disabled={checks?.valid === false} onClick={review}>
           {NR_SHARED.REVIEW_RUN}
         </Button>
       )}
+      {accepted > 0 && footer?.({ draft, checks, current })}
     </div>
   );
 }

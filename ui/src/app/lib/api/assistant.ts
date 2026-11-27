@@ -129,6 +129,43 @@ export interface AssistantChecksRequest {
   readonly draft: Record<string, unknown>;
 }
 
+/**
+ * One host of the replay: the runs that reached it and what the host list decides for it, today and under the draft.
+ * The replay's result carries no JSON tags, so the server writes these under their Go names.
+ */
+export interface AssistantReplayHost {
+  readonly Host: string;
+  readonly Runs: number;
+  /** "allow", "deny" or "mixed". */
+  readonly Today: string;
+  /** "allow", "deny", "mixed" or "unknown". */
+  readonly Under: string;
+  readonly RunsChanged: number;
+}
+
+/** A run the draft would answer differently at some host; only runs the caller may read are listed. */
+export interface AssistantReplayRun {
+  readonly RunID: string;
+  readonly Owner: string;
+  readonly CreatedAt: string;
+  readonly Hosts: readonly string[] | null;
+}
+
+// POST /assistant/replay answer (assistantReplayAnswer): the last 30 days of runs under the draft's host rules.
+export interface AssistantReplay {
+  readonly RunsInScope: number;
+  readonly RunsCounted: number;
+  readonly Truncated: boolean;
+  readonly WouldRefuse: number;
+  readonly WouldAllow: number;
+  readonly NotComparable: number;
+  readonly Hosts: readonly AssistantReplayHost[] | null;
+  readonly Runs: readonly AssistantReplayRun[] | null;
+  /** False when the draft has no host rules to compare. */
+  readonly Computed: boolean;
+  readonly Basis: string;
+}
+
 /** The session's own answer to "Send files": the session, and the digest of the records now sent. */
 export type AssistantConfirmedView = AssistantSessionView & { readonly preview_digest: string };
 
@@ -192,6 +229,11 @@ export const assistant = {
   // POST /api/v1/assistant/checks: the checks strip. No model runs and nothing is written.
   postChecks: (body: AssistantChecksRequest, signal?: AbortSignal): Promise<AssistantChecks> =>
     wfetch("/assistant/checks", { method: "POST", asPerson: true, body: JSON.stringify(body), signal }).then((r) => asJson<AssistantChecks>(r)),
+
+  // POST /api/v1/assistant/replay: the last 30 days of runs the person can read, judged under the draft's host rules. No
+  // model runs and nothing is written; it can take a while on a large history.
+  postReplay: (body: AssistantChecksRequest, signal?: AbortSignal): Promise<AssistantReplay> =>
+    wfetch("/assistant/replay", { method: "POST", asPerson: true, body: JSON.stringify(body), signal }).then((r) => asJson<AssistantReplay>(r)),
 
   // POST /api/v1/assistant/sessions/{id}/build-files/confirm: "Send files". 409 assistant_preview_stale when what is
   // sent changed since the preview the digest names.

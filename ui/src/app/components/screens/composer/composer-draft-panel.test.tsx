@@ -64,9 +64,27 @@ describe("ComposerDraftPanel by target", () => {
     expect(screen.getByRole("button", { name: T.PART_ACCEPT })).toBeInTheDocument();
   });
 
-  it("reads the target from the address when the screen names none, so a unit draft stays read-only", () => {
+  it("reads the target from the address when the screen names none: a unit draft gets the unit editor", () => {
     render(
       <MemoryRouter initialEntries={["/compose?kind=unit&id=u-1"]}>
+        <ComposerDraftPanel proposal={parts} sessionId="s-panel-unit" />
+      </MemoryRouter>,
+    );
+    expect(screen.getByTestId("composer-run-editor")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: T.PART_ACCEPT })).toBeInTheDocument();
+    expect(screen.queryByTestId("composer-save")).toBeNull();
+  });
+
+  it("gives a template draft the editor too, and a change under review the read-only proposal", () => {
+    const { unmount } = render(
+      <MemoryRouter initialEntries={["/compose?kind=template"]}>
+        <ComposerDraftPanel proposal={parts} sessionId="s-panel-template" />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole("button", { name: T.PART_ACCEPT })).toBeInTheDocument();
+    unmount();
+    render(
+      <MemoryRouter initialEntries={["/compose?kind=change&id=c-1"]}>
         <ComposerDraftPanel proposal={parts} />
       </MemoryRouter>,
     );

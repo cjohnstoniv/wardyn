@@ -234,3 +234,47 @@ describe("foldEvents", () => {
     expect(foldEvents(s, [ev(2, "text", { text: "a" }), ev(1, "text", { text: "z" })]).items).toHaveLength(1);
   });
 });
+
+describe("what the fold carries for the editors", () => {
+  it("keeps the server's from_build_file mark on a part, only when it is true", () => {
+    const s = foldEvents(EMPTY_COMPOSER, [
+      ev(1, "proposal", {
+        parts: [
+          { section: "image", value: "node", from_build_file: true },
+          { section: "tools", value: ["git"], from_build_file: "true" },
+          { section: "barrier", value: "vm", note: "from a build file" },
+        ],
+        dropped: [],
+      }),
+    ]);
+    expect(s.proposal?.parts.map((p) => p.from_build_file)).toEqual([true, undefined, undefined]);
+  });
+
+  it("keeps the approvals count a left-out entry carries, and no other value for it", () => {
+    const s = foldEvents(EMPTY_COMPOSER, [
+      ev(1, "proposal", { parts: [], dropped: [{ host: "a.example", code: "outside_ceiling", unit: "Payments", admin_change_approvals: 2 }, { host: "b.example", admin_change_approvals: "2" }] }),
+    ]);
+    expect(s.proposal?.dropped.map((d) => d.admin_change_approvals)).toEqual([2, undefined]);
+  });
+
+  it("holds the build files an event names, names and sizes only, until the session moves on", () => {
+    let s = foldEvents(EMPTY_COMPOSER, [ev(1, "state", { state: "fetching" }), ev(2, "build_files", { files: [{ name: "Dockerfile", bytes: 812, text: "FROM x" }], skipped: ["Makefile"], held_back: [".npmrc"] })]);
+    expect(s.buildFiles).toEqual({ files: [{ name: "Dockerfile", bytes: 812 }], skipped: ["Makefile"], held_back: [".npmrc"] });
+    s = foldEvents(s, [ev(3, "state", { state: "ready" })]);
+    expect(s.buildFiles).toBeNull();
+  });
+
+  it("turns a person_edit into one system line naming each field once, with no value", () => {
+    const s = foldEvents(EMPTY_COMPOSER, [
+      ev(1, "person_edit", { changed: [{ field: "allowed_domains", value: '["secret.example"]' }, { field: "allowed_domains", value: "x" }, { field: "image", value: "y" }] }),
+      ev(2, "person_edit", { changed: [] }),
+    ]);
+    expect(s.items).toEqual([{ kind: "system", gen: 0, seq: 1, fields: ["allowed_domains", "image"] }]);
+    expect(JSON.stringify(s.items)).not.toContain("secret.example");
+  });
+
+  it("writes the line once when the same event arrives again", () => {
+    const e = ev(1, "person_edit", { changed: [{ field: "image", value: "y" }] });
+    expect(foldEvents(foldEvents(EMPTY_COMPOSER, [e]), [e]).items).toHaveLength(1);
+  });
+});

@@ -24,5 +24,9 @@ describe("Composer components render no copy of their own", () => {
     "editor/part-card.tsx",
     "editor/repo-confirm.tsx",
     "editor/run-editor.tsx",
+    "editor/unit-editor.tsx",
+    "editor/template-editor.tsx",
+    "editor/save-bar.tsx",
+    "editor/replay-panel.tsx",
   ]);
 });

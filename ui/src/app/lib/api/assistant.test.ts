@@ -7,7 +7,7 @@
 // carrying a pending_change is held (never an applied save), and a stale save is an HttpError.
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { assistant, assistantSessionHeader } from "./assistant";
-import { HttpError } from "./core";
+import { HttpError, setExpectedPrincipal } from "./core";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -76,6 +76,7 @@ describe("assistant client: the editor's calls", () => {
 
   it("postChecks posts the target and the draft, and returns the server's answer as it is", async () => {
     const answer = { valid: true, errors: [], review: null, risk: null, approvals_needed: 2, dropped: [] };
+    setExpectedPrincipal("alice@example.com");
     const f = stubFetch(200, answer);
     await expect(assistant.postChecks({ target_kind: "unit", target: "u-1", draft: { name: "Payments" } })).resolves.toEqual(answer);
     const { url, init } = sent(f);
@@ -102,5 +103,18 @@ describe("assistant client: the editor's calls", () => {
     const body = JSON.parse(sent(f).init.body as string) as Record<string, unknown>;
     expect(body).toMatchObject({ workspace_id: "w-1", repo: "github.com/example-org/payments-ledger" });
     expect(Object.keys(body)).not.toContain("url");
+  });
+
+  it("postReplay posts the draft to /assistant/replay as the person and reads the answer by the server's own field names", async () => {
+    const answer = { RunsInScope: 5, RunsCounted: 4, Truncated: false, WouldRefuse: 1, WouldAllow: 0, NotComparable: 0, Hosts: null, Runs: null, Computed: true, Basis: "proposed_rules_only" };
+    setExpectedPrincipal("alice@example.com");
+    const f = stubFetch(200, answer);
+    await expect(assistant.postReplay({ target_kind: "unit", target: "u1", draft: { name: "n" } })).resolves.toEqual(answer);
+    const { url, init, headers } = sent(f);
+    expect(url).toMatch(/\/assistant\/replay$/);
+    expect(init.method).toBe("POST");
+    expect(headers.get("X-Wardyn-Expected-Principal")).toBe(encodeURIComponent("alice@example.com"));
+    setExpectedPrincipal("");
+    expect(JSON.parse(init.body as string)).toEqual({ target_kind: "unit", target: "u1", draft: { name: "n" } });
   });
 });

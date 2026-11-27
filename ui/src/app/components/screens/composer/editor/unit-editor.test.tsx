@@ -1,0 +1,137 @@
+/**
+ * Copyright 2026 The Wardyn Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// The unit editor: A's part cards and checks, and a propose button that is offered only for a draft the server has
+// judged valid, that carries the accepted parts and nothing else, and that names the session. Timers are fully fake.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { assistant, type AssistantChecks } from "../../../../lib/api/assistant";
+import { setExpectedPrincipal } from "../../../../lib/api/core";
+import { CHANGES } from "../../../../lib/governance-copy";
+import { ASSISTANT as T } from "../../../wardyn/copy/assistant";
+import type { EditorProposal } from "./run-editor";
+import { UnitEditor } from "./unit-editor";
+
+const NAME = { section: "name", value: "Payments" };
+const CEILING = { section: "ceiling", value: { allowed_domains: ["github.com"] } };
+const PROPOSAL: EditorProposal = { parts: [NAME, CEILING], dropped: [] };
+const VALID: AssistantChecks = { valid: true, errors: [], review: { verdict: "narrows_held" }, risk: null, approvals_needed: 2, dropped: [] };
+const edits = vi.spyOn(assistant, "postEdits");
+const checks = vi.spyOn(assistant, "postChecks");
+const fetchMock = vi.fn();
+let next = 0;
+
+beforeEach(() => {
+  next++;
+  vi.useFakeTimers();
+  edits.mockReset().mockResolvedValue({ seq: 1 });
+  checks.mockReset().mockResolvedValue(VALID);
+  fetchMock.mockReset().mockResolvedValue(new Response(JSON.stringify({ unit: { id: "u1" }, warnings: [] }), { status: 200 }));
+  vi.stubGlobal("fetch", fetchMock);
+  setExpectedPrincipal("alice@example.com");
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  setExpectedPrincipal("");
+});
+
+const SESSION = () => `s-unit-${next}`;
+const tree = (proposal: EditorProposal) => (
+  <MemoryRouter>
+    <UnitEditor proposal={proposal} sessionId={SESSION()} target={{ kind: "unit", id: "u1" }} />
+  </MemoryRouter>
+);
+const card = (section: string) => document.querySelector(`[data-testid=composer-part][data-section=${section}]`) as HTMLElement;
+const press = (section: string, name: string) => fireEvent.click(Array.from(card(section).querySelectorAll("button")).find((b) => b.textContent === name) as HTMLButtonElement);
+const settle = async (ms = 0) => {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+};
+const proposeButton = () => screen.getByRole("button", { name: T.PROPOSE_CHANGE });
+const sentBody = () => JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string) as Record<string, unknown>;
+
+describe("the unit editor's save", () => {
+  it("proposes only the parts the person accepted, never a proposed one", async () => {
+    render(tree(PROPOSAL));
+    press("name", T.PART_ACCEPT);
+    await settle(400);
+    fireEvent.click(proposeButton());
+    await settle();
+    expect(sentBody()).toEqual({ name: "Payments" });
+    expect(card("ceiling")).toHaveAttribute("data-status", "proposed");
+  });
+
+  it("asks the server's checks about this unit, and shows the hold line with the server's count", async () => {
+    render(tree(PROPOSAL));
+    press("name", T.PART_ACCEPT);
+    await settle(400);
+    expect(checks).toHaveBeenCalledWith({ target_kind: "unit", target: "u1", draft: { name: "Payments" } }, expect.anything());
+    expect(screen.getByText(T.HELD_FOR(2))).toBeInTheDocument();
+  });
+
+  it("names the session on the save", async () => {
+    render(tree(PROPOSAL));
+    press("name", T.PART_ACCEPT);
+    await settle(400);
+    fireEvent.click(proposeButton());
+    await settle();
+    expect(new Headers((fetchMock.mock.calls[0][1] as RequestInit).headers).get("X-Wardyn-Assistant-Session")).toBe(SESSION());
+  });
+
+  it("offers nothing to press before the checks answer, and again after a change until they answer for it", async () => {
+    render(tree(PROPOSAL));
+    press("name", T.PART_ACCEPT);
+    expect(proposeButton()).toBeDisabled();
+    await settle(200);
+    expect(proposeButton()).toBeDisabled();
+    await settle(200);
+    expect(proposeButton()).toBeEnabled();
+    let answer: (c: AssistantChecks) => void = () => undefined;
+    checks.mockImplementationOnce(() => new Promise<AssistantChecks>((ok) => (answer = ok)));
+    press("ceiling", T.PART_ACCEPT);
+    expect(proposeButton()).toBeDisabled();
+    await settle(400);
+    expect(proposeButton()).toBeDisabled();
+    await act(async () => answer(VALID));
+    expect(proposeButton()).toBeEnabled();
+  });
+
+  it("offers nothing when the server found the draft invalid, or could not check it", async () => {
+    checks.mockResolvedValueOnce({ ...VALID, valid: false, errors: [{ field: "name", message: "A unit needs a name." }] });
+    render(tree(PROPOSAL));
+    press("name", T.PART_ACCEPT);
+    await settle(400);
+    expect(screen.getByTestId("composer-check-errors")).toHaveTextContent("A unit needs a name.");
+    expect(proposeButton()).toBeDisabled();
+    checks.mockRejectedValueOnce(new Error("Could not run the checks."));
+    press("ceiling", T.PART_ACCEPT);
+    await settle(400);
+    expect(proposeButton()).toBeDisabled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("shows today's submitted note when the change is held", async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ pending_change: { id: "c1", target_kind: "governance_unit", op: "update", target_key: "u1", state: "pending" } }), { status: 202 }));
+    render(tree(PROPOSAL));
+    press("name", T.PART_ACCEPT);
+    await settle(400);
+    fireEvent.click(proposeButton());
+    await settle();
+    expect(screen.getByText(CHANGES.SUBMITTED_TITLE)).toBeInTheDocument();
+  });
+
+  it("keeps what the person accepted when a newer proposal arrives", async () => {
+    const view = render(tree(PROPOSAL));
+    press("name", T.PART_ACCEPT);
+    view.rerender(tree({ parts: [NAME, { section: "limits", value: {} }], dropped: [] }));
+    expect(card("name")).toHaveAttribute("data-status", "accepted");
+    expect(card("limits")).toHaveAttribute("data-status", "proposed");
+    expect(card("ceiling")).toBeNull();
+  });
+});

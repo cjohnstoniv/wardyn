@@ -171,4 +171,19 @@ export const ASSISTANT = {
   FILES_SKIPPED: "Skipped", // PROPOSED: not on the board
   FILES_HELD_BACK: "Held back", // PROPOSED: not on the board
   FILE_BYTES: (n: number) => `${n} bytes`, // PROPOSED: not on the board
+  // Saving a unit change or a template: the person's own button, on today's route.
+  DRAFTED_WITH_AI: "Drafted with AI", // PROPOSED
+  PROPOSE_CHANGE: "Propose change", // PROPOSED
+  CANT_SAVE: "The assistant can't propose, save or approve. Its token is read-only and those routes refuse it.", // PROPOSED
+  SAVED: "Saved.", // PROPOSED: not on the board
+  // Replaying the last 30 days of runs under the draft's host rules.
+  SIMULATE: "Simulate", // PROPOSED
+  SIMULATE_LEAD: "The last 30 days of runs in units you can read, from their recorded egress decisions, as counts. Nothing runs again.", // PROPOSED
+  SIMULATE_SLOW: "This can take a while.", // PROPOSED: not on the board
+  REPLAY_REFUSED: (n: number, runs: number, host: string) => `${n} of ${runs} runs would be refused at ${host} by this draft.`, // PROPOSED
+  REPLAY_NONE: (runs: number) => `None of the ${runs} runs counted would be refused by this draft.`, // PROPOSED: not on the board
+  REPLAY_NO_RULES: "This draft has no host rules to compare.", // PROPOSED: not on the board
+  REPLAY_TRUNCATED: (counted: number, inScope: number) => `Only ${counted} of ${inScope} runs were counted.`, // PROPOSED: not on the board
+  REPLAY_RUN: "Run", // PROPOSED
+  REPLAY_OUTCOME: "Would have been refused", // PROPOSED
 } as const;

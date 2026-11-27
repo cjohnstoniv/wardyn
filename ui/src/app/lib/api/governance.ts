@@ -581,16 +581,17 @@ export const governance = {
   // message opens "invalid ceiling: eligible grant " is the monotone-⊆ bound
   // refusing a profile that would MINT credential eligibility; every 4xx
   // surfaces as an HttpError carrying the server's own message.
-  async createProfile(input: GovernanceUnitInput): Promise<GovernanceUnitWrite> {
-    return writeProfile(await wfetch("/governance/units", { method: "POST", asPerson: true, body: JSON.stringify(input) }));
+  // `headers`: a save of a draft an assistant session made names that session (assistantSessionHeader).
+  async createProfile(input: GovernanceUnitInput, headers?: Record<string, string>): Promise<GovernanceUnitWrite> {
+    return writeProfile(await wfetch("/governance/units", { method: "POST", asPerson: true, body: JSON.stringify(input), ...(headers ? { headers } : {}) }));
   },
 
   // PUT /api/v1/governance/units/{id} -> 200 {profile, warnings}. Rename
   // included: ON DELETE RESTRICT makes delete-and-recreate impossible for an
   // assigned profile, so the update path has to carry the name.
-  async updateProfile(id: string, input: GovernanceUnitInput): Promise<GovernanceUnitWrite> {
+  async updateProfile(id: string, input: GovernanceUnitInput, headers?: Record<string, string>): Promise<GovernanceUnitWrite> {
     return writeProfile(
-      await wfetch(`/governance/units/${encodeURIComponent(id)}`, { method: "PUT", asPerson: true, body: JSON.stringify(input) }),
+      await wfetch(`/governance/units/${encodeURIComponent(id)}`, { method: "PUT", asPerson: true, body: JSON.stringify(input), ...(headers ? { headers } : {}) }),
     );
   },
 

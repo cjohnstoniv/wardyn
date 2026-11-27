@@ -3,9 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// The draft beside the chat. A run draft is the person's own editor: the assistant proposes parts, and a part is in the
-// draft once the person accepts it. Any other target still shows the proposal read-only, grouped under the run policy
-// Summary's own section names, with what the ceiling refused listed under the parts. Every value is text.
+// The draft beside the chat. A run, unit or template draft is the person's own editor: the assistant proposes parts, and
+// a part is in the draft once the person accepts it. A change under review still shows the proposal read-only, grouped
+// under the run policy Summary's own section names, with what the ceiling refused listed under the parts. Every value
+// is text.
 import { useLocation } from "react-router-dom";
 import { composerTarget } from "../../../lib/composer-url";
 import { Chip } from "../../wardyn/primitives";
@@ -14,6 +15,8 @@ import type { AssistantTarget } from "../../../lib/api/assistant";
 import { DroppedHosts } from "./editor/dropped-hosts";
 import { sectionLabel, valueLines } from "./editor/part-card";
 import { RunEditor } from "./editor/run-editor";
+import { TemplateEditor } from "./editor/template-editor";
+import { UnitEditor } from "./editor/unit-editor";
 import type { Proposal } from "./composer-stream";
 
 export { valueLines };
@@ -27,12 +30,15 @@ export function draftLines(proposal: Proposal | null): number {
 export function ComposerDraftPanel({ proposal, sessionId, target: named }: { proposal: Proposal | null; sessionId?: string; target?: AssistantTarget }) {
   const { search } = useLocation();
   const target = named ?? composerTarget(search);
-  const runDraft = target.kind === "run";
   return (
     <section data-testid="composer-draft-panel" className="min-w-0 space-y-3">
       <p className="text-body text-muted-foreground">{T.DRAFT_LEAD}</p>
-      {runDraft ? (
+      {target.kind === "run" ? (
         <RunEditor proposal={proposal} sessionId={sessionId} target={target} />
+      ) : target.kind === "unit" ? (
+        <UnitEditor proposal={proposal} sessionId={sessionId} target={target} />
+      ) : target.kind === "template" ? (
+        <TemplateEditor proposal={proposal} sessionId={sessionId} target={target} />
       ) : (
         <>
           {proposal?.parts.map((part, i) => (

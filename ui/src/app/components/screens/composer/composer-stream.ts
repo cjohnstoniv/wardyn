@@ -8,6 +8,7 @@
 // shows. Event text is carried as text and never interpreted.
 import { HttpError } from "../../../lib/api/core";
 import { assistant, type AssistantEvent } from "../../../lib/api/assistant";
+import { buildFilesOf, type BuildFilesEvent } from "./editor/repo-confirm";
 
 // The kinds the server stores, which an EventSource names as the event type of each message.
 const EVENT_KINDS = [
@@ -172,16 +173,27 @@ export interface TextItem {
   readonly seq: number;
   readonly text: string;
 }
-export type ChatItem = ToolItem | TextItem;
+/** A line the screen writes about what the person did: the fields they changed in the draft, named by the server. */
+export interface SystemItem {
+  readonly kind: "system";
+  readonly gen: number;
+  readonly seq: number;
+  readonly fields: readonly string[];
+}
+export type ChatItem = ToolItem | TextItem | SystemItem;
 
 export interface ProposalPart {
   readonly section: string;
   readonly value: unknown;
+  /** The server's mark that every value of the part is in a confirmed build file; set only when true, never from the assistant's text. */
+  readonly from_build_file?: boolean;
 }
 export interface DroppedEntry {
   readonly host?: string;
   readonly field?: string;
   readonly unit?: string;
+  /** How many approvals a change to that unit's limits waits for, as the server counted. */
+  readonly admin_change_approvals?: number;
 }
 export interface Proposal {
   readonly parts: readonly ProposalPart[];
@@ -213,6 +225,8 @@ export interface ComposerState {
   /** The relay could not offer the model its tools. */
   readonly toolsUnavailable: boolean;
   readonly proposal: Proposal | null;
+  /** The files a repository draft would send, until the session moves on; names and sizes only. */
+  readonly buildFiles: BuildFilesEvent | null;
   readonly turns: readonly TurnUsage[];
   readonly suggestion: Suggestion | null;
 }
@@ -226,6 +240,7 @@ export const EMPTY_COMPOSER: ComposerState = {
   providerError: false,
   toolsUnavailable: false,
   proposal: null,
+  buildFiles: null,
   turns: [],
   suggestion: null,
 };
@@ -246,14 +261,27 @@ function numbers(v: unknown): Record<string, number> {
   return out;
 }
 
+// The field names of a person_edit's `changed` list, each once. Their values are never read.
+function fieldsOf(changed: unknown): string[] {
+  const named = (Array.isArray(changed) ? changed : []).map((c) => (c && typeof c === "object" ? str(c as { field?: unknown }, "field") : ""));
+  return named.filter((f, i) => f !== "" && named.indexOf(f) === i);
+}
+
 function proposalOf(p: Record<string, unknown>): Proposal {
   const parts = Array.isArray(p.parts) ? p.parts : [];
   const dropped = Array.isArray(p.dropped) ? p.dropped : [];
   return {
-    parts: parts.filter((x): x is Record<string, unknown> => !!x && typeof x === "object").map((x) => ({ section: str(x, "section"), value: x.value })),
+    parts: parts
+      .filter((x): x is Record<string, unknown> => !!x && typeof x === "object")
+      .map((x) => ({ section: str(x, "section"), value: x.value, ...(x.from_build_file === true ? { from_build_file: true } : {}) })),
     dropped: dropped
       .filter((x): x is Record<string, unknown> => !!x && typeof x === "object")
-      .map((x) => ({ host: str(x, "host") || undefined, field: str(x, "field") || undefined, unit: str(x, "unit") || undefined })),
+      .map((x) => ({
+        host: str(x, "host") || undefined,
+        field: str(x, "field") || undefined,
+        unit: str(x, "unit") || undefined,
+        ...(typeof x.admin_change_approvals === "number" ? { admin_change_approvals: x.admin_change_approvals } : {}),
+      })),
   };
 }
 
@@ -313,6 +341,8 @@ export function foldEvents(state: ComposerState, events: readonly AssistantEvent
       }
       case "state": {
         const st = str(p, "state");
+        // The files wait while the session is fetching; any other state is the session moving on from them.
+        if (st !== "fetching" && s.buildFiles) s = { ...s, buildFiles: null };
         if (st === "ready") s = { ...s, ready: true, providerError: false };
         else if (st === "idle" || st === "ended") s = { ...s, ended: true };
         break;
@@ -329,6 +359,14 @@ export function foldEvents(state: ComposerState, events: readonly AssistantEvent
       case "proposal":
         s = { ...s, proposal: proposalOf(p) };
         break;
+      case "build_files":
+        s = { ...s, buildFiles: buildFilesOf(p) };
+        break;
+      case "person_edit": {
+        const fields = fieldsOf(p.changed);
+        if (fields.length > 0) s = { ...s, items: [...s.items, { kind: "system", gen: s.gen, seq: ev.seq, fields }] };
+        break;
+      }
       case "turn_end":
         s = { ...s, turns: [...s.turns, { gen: s.gen, seq: ev.seq, usage: numbers(p.usage ?? p) }] };
         break;

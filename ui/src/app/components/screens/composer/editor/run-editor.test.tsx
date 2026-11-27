@@ -140,31 +140,14 @@ describe("accepting, discarding and editing", () => {
     expect(diff).toHaveTextContent("github.com, api.github.com");
   });
 
-  it("says \"Checked again\" for a change only after the check for that change answers", async () => {
+  it("does not word the person's edit itself: the line about it is the chat's, from the server's event", async () => {
     editor();
     accept("allowed_domains");
     await settle(400);
-    let answer: (c: AssistantChecks) => void = () => undefined;
-    checks.mockImplementationOnce(() => new Promise<AssistantChecks>((ok) => (answer = ok)));
-    edit("allowed_domains", '["github.com"]');
-    expect(screen.queryByText(T.YOU_CHANGED(SUMMARY.allowedHosts))).toBeNull();
-    // The check is out but has not answered.
-    await settle(400);
-    expect(checks).toHaveBeenCalledTimes(2);
-    expect(screen.queryByText(T.YOU_CHANGED(SUMMARY.allowedHosts))).toBeNull();
-    await act(async () => answer(CHECKS));
-    expect(screen.getByRole("status")).toHaveTextContent(T.YOU_CHANGED(SUMMARY.allowedHosts));
-  });
-
-  it("does not say \"Checked again\" when the check for the change failed", async () => {
-    editor();
-    accept("allowed_domains");
-    await settle(400);
-    checks.mockRejectedValue(new Error("Could not run the checks."));
     edit("allowed_domains", '["github.com"]');
     await settle(400);
-    expect(screen.getByRole("alert")).toHaveTextContent("Could not run the checks.");
     expect(screen.queryByText(T.YOU_CHANGED(SUMMARY.allowedHosts))).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
   });
 
   it("keeps a failed post of an edit on screen when the next check succeeds", async () => {

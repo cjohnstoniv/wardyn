@@ -9,6 +9,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { ASSISTANT as T } from "../../wardyn/copy/assistant";
+import { SUMMARY } from "../run-detail/policy-tab-copy";
 import { ComposerChat } from "./composer-chat";
 import type { ChatItem } from "./composer-stream";
 
@@ -69,5 +70,12 @@ describe("ComposerChat", () => {
   it("shows a tool call as one collapsed line", () => {
     chat([{ kind: "tool", gen: 0, seq: 1, name: "read", args: "unit Payments", result: "1 ceiling", ok: true, dryRun: true }]);
     expect(screen.getByRole("button", { name: /read.*1 ceiling/ })).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("writes one line for the fields the person changed, in the Summary's words, and none of their values", () => {
+    chat([{ kind: "system", gen: 0, seq: 3, fields: ["allowed_domains", "eligible_grants"] }]);
+    const line = screen.getByTestId("composer-message-system");
+    expect(line).toHaveTextContent(T.YOU_CHANGED(`${SUMMARY.allowedHosts}, ${SUMMARY.credentials}`));
+    expect(line.textContent).not.toContain("allowed_domains");
   });
 });

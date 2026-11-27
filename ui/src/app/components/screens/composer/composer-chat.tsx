@@ -11,6 +11,7 @@ import { SendHorizontal } from "lucide-react";
 import { Button } from "../../ui/button";
 import { cn } from "../../ui/utils";
 import { ASSISTANT as T } from "../../wardyn/copy/assistant";
+import { sectionLabel } from "./editor/part-card";
 import { restoreLetters, type ChatItem, type TurnUsage } from "./composer-stream";
 import { ToolLine, usageAfter } from "./composer-trail";
 
@@ -48,6 +49,10 @@ export function ComposerChat({ items, letters, turns, canSend, onSend, children 
           <li key={`${it.gen}-${it.kind}-${it.seq}`} className={cn(it.kind === "user" && "self-end")}>
             {it.kind === "tool" ? (
               <ToolLine item={it} usage={usageAfter(turns, it)} />
+            ) : it.kind === "system" ? (
+              <p data-testid="composer-message-system" role="status" className="text-meta text-muted-foreground">
+                {T.YOU_CHANGED(it.fields.map(sectionLabel).join(", "))}
+              </p>
             ) : (
               <p
                 data-testid={`composer-message-${it.kind}`}
