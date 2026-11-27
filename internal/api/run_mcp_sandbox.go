@@ -645,6 +645,25 @@ func (s *Server) keepFinalWithMCPSandboxes(ctx, createCtx context.Context, run t
 		s.keepFinalRunProxyConfig(ctx, run, spec.ProxyConfig, stopCreateLease)
 }
 
+// completeSpecKeepFinal is dispatch's last spec steps before the stored spec: the file_secret files and the
+// masking manifest (completeMaskManifestWithFileSecrets), then the run's MCP sandboxes and the final proxy
+// config (keepFinalWithMCPSandboxes), in that order. false: the run failed, with its audit row.
+func (s *Server) completeSpecKeepFinal(ctx, createCtx context.Context, run types.AgentRun, policy types.RunPolicySpec,
+	rows []types.CredentialGrant, patBroker bool, spec *runner.SandboxSpec, resident *[]residentValue, d *mcpSandboxDispatch,
+	layers []sealLayer, ceiling dispatchCeiling, site types.SiteConfig, siteErr error, stopCreateLease func()) bool {
+	return s.completeMaskManifestWithFileSecrets(ctx, run, policy, rows, patBroker, spec, resident) &&
+		s.keepFinalWithMCPSandboxes(ctx, createCtx, run, spec, d, layers, ceiling, site, siteErr, stopCreateLease)
+}
+
+// startRecordingThenMCPSandboxes is dispatch's recording step (startRunRecording), then the start of the
+// run's MCP sandboxes (startRunMCPSandboxes) on the run as that step left it. false: the run failed.
+func (s *Server) startRecordingThenMCPSandboxes(ctx, createCtx context.Context, run *types.AgentRun, spec *runner.SandboxSpec,
+	policy types.RunPolicySpec, ceiling dispatchCeiling, site types.SiteConfig, siteErr error, interactive bool,
+	d *mcpSandboxDispatch, stopCreateLease func()) bool {
+	return s.startRunRecording(ctx, run, spec, policy, ceiling, site, siteErr, interactive) &&
+		s.startRunMCPSandboxes(ctx, createCtx, *run, d, stopCreateLease)
+}
+
 // createRunMCPSandboxesAt is createRunMCPSandboxes on the base mcpPolicyBaseAt reads: P_run is the agent's
 // proxy policy as dispatch rendered it (spec.ProxyConfig.Policy, the sealed policy's sidecar copy), which
 // this step reads and never writes.

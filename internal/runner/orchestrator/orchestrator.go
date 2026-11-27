@@ -624,19 +624,6 @@ func (o *Orchestrator) substrateFor(ctx context.Context, class types.Confinement
 	return nil, fmt.Errorf("orchestrator: no confinement substrate can enforce class %q on this host", class)
 }
 
-// remoteNameOfRef extracts "runner:<id>" from a ref "runner:<id>/<local ref>".
-func remoteNameOfRef(ref string) (string, bool) {
-	rest, ok := strings.CutPrefix(ref, substrate.RemotePrefix)
-	if !ok {
-		return "", false
-	}
-	id, _, ok := strings.Cut(rest, "/")
-	if !ok || id == "" {
-		return "", false
-	}
-	return substrate.RemotePrefix + id, true
-}
-
 func (o *Orchestrator) Exec(ctx context.Context, ref string, argv []string) (string, error) {
 	s, err := o.subForRef(ctx, ref)
 	if err != nil {

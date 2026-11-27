@@ -374,6 +374,14 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 			return reviveResult{}, rerr
 		}
 	}
+	s.reviveSucceeded(ctx, lockCtx, reviver, run, gen, rebooted, len(edits) > 0, data, actorType, actor)
+	return reviveResult{RunID: run.ID, DeniedAdded: nonNilStrings(re.added), ProxyRelease: version.Version, AgentStarted: rebooted, generation: gen}, nil
+}
+
+// reviveSucceeded is a successful revive's last steps, in this order: this replica's lease-ended mark and
+// lost cut cleared, the proxy release recorded, the run.revive success row, then the run's MCP servers.
+func (s *Server) reviveSucceeded(ctx, lockCtx context.Context, reviver store.RunReviver, run types.AgentRun, gen int,
+	rebooted, edit bool, data map[string]any, actorType types.ActorType, actor string) {
 	s.leaseEnded.Delete(run.ID)
 	s.lostCuts.Delete(run.ID) // only a revive that succeeded clears this replica's cut
 	if err := reviver.SetRunProxyRelease(ctx, run.ID, version.Version); err != nil {
@@ -385,9 +393,8 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 	s.recordAudit(ctx, s.auditEvent(&run.ID, actorType, actor, "run.revive", run.ID.String(), "success", mustJSON(data)))
 	// The run's MCP servers last, on a bound of their own: nothing of theirs changes the revive's answer.
 	mcpCtx, endMCP := reviveMCPContext(ctx, lockCtx)
-	s.reviveMCPSandboxes(mcpCtx, run, gen, rebooted, len(edits) > 0)
+	s.reviveMCPSandboxes(mcpCtx, run, gen, rebooted, edit)
 	endMCP()
-	return reviveResult{RunID: run.ID, DeniedAdded: nonNilStrings(re.added), ProxyRelease: version.Version, AgentStarted: rebooted, generation: gen}, nil
 }
 
 // claimRevive is reviveRunProxy's claim (store.RunReviver.MarkRunRevived). A
