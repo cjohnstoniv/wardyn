@@ -115,6 +115,29 @@ func (c *Client) KillRun(ctx context.Context, id uuid.UUID) (KillRunResponse, er
 	return out, err
 }
 
+// PauseResult is the body returned by POST /api/v1/runs/{id}/pause.
+type PauseResult struct {
+	ID     uuid.UUID `json:"id"`
+	Paused bool      `json:"paused"`
+	// Method is "freeze" (the agent frozen in place) or "stop" (the agent stopped, its files kept).
+	Method string `json:"method"`
+	// Flush is how the pause's write of the sandbox's files went: ok, timeout, failed or unsupported.
+	Flush string `json:"flush"`
+}
+
+// PauseRun pauses a run (#2992): frozen in place where the runtime can freeze it, else, or with stop, its agent
+// stopped and its files kept. Only ResumeRun resumes it.
+func (c *Client) PauseRun(ctx context.Context, id uuid.UUID, stop bool) (PauseResult, error) {
+	var out PauseResult
+	err := c.do(ctx, http.MethodPost, "/api/v1/runs/"+id.String()+"/pause", map[string]bool{"stop": stop}, &out)
+	return out, err
+}
+
+// ResumeRun resumes a paused run.
+func (c *Client) ResumeRun(ctx context.Context, id uuid.UUID) error {
+	return c.do(ctx, http.MethodPost, "/api/v1/runs/"+id.String()+"/resume", nil, nil)
+}
+
 // EditRunEgressRequest is PATCH /api/v1/runs/{id}/egress's body: allowlist entries to remove and
 // hosts to deny. It has no field that adds a host; widening a live run stays an approval.
 type EditRunEgressRequest struct {
