@@ -4,12 +4,18 @@
  */
 
 // The Walls view's screen: /admin/walls (the list) and /admin/walls/runs/:id (one run). The scene is dark in both
-// themes, so the root carries the `dark` class and its subtree resolves the dark tokens. This shell shows the data
-// states; the slot is where the list, the run's tables and its canvas render.
+// themes, so the root carries the `dark` class and its subtree resolves the dark tokens. Before the data is read it
+// shows the data states; then the slot holds the list's Runs table, or the run's 2D tables under its HUD.
 
+import * as React from "react";
 import { useParams } from "react-router-dom";
 import { WALLS_VIEW as C } from "../../wardyn/copy/walls-view";
-import { useWallsList, useWallsRun, type WallsLive, type WallsStatus } from "./walls-store";
+import { CountersPanel, HudBar, Inspector, useHudKeys } from "./hud";
+import { Legend, sceneNodes } from "./legend";
+import { Minimap } from "./minimap";
+import { listRows, type RunScene } from "./walls-model";
+import { useWallsList, useWallsPrefs, useWallsRun, type WallsLive, type WallsStatus } from "./walls-store";
+import { RunTables, RunsTable } from "./walls-table";
 
 export function WallsScreen() {
   const { id } = useParams();
@@ -17,13 +23,65 @@ export function WallsScreen() {
 }
 
 function ListStop() {
-  const { status } = useWallsList();
-  return <States status={status} live={null} />;
+  const { status, projection, topology } = useWallsList();
+  if (status.kind !== "ready" || !topology) return <States status={status} />;
+  const rows = listRows(topology, projection);
+  const elsewhere = rows.some((r) => r.kind === "elsewhere") ? topology.elsewhere?.runs : undefined;
+  return (
+    <div className="space-y-3 px-4 py-3">
+      {topology.partial && <p className="text-body text-info">{C.PARTIAL}</p>}
+      <div data-testid="walls-slot" className="min-w-0">
+        <RunsTable rows={rows} projection={projection} elsewhereRuns={elsewhere} />
+      </div>
+    </div>
+  );
 }
 
 function RunStop({ id }: { id: string }) {
-  const { status, live } = useWallsRun(id);
-  return <States status={status} live={live} />;
+  const { status, scene, live } = useWallsRun(id);
+  if (status.kind !== "ready" || !scene) return <States status={status} />;
+  return <RunView scene={scene} live={live} />;
+}
+
+function RunView({ scene, live }: { scene: RunScene; live: WallsLive }) {
+  const prefs = useWallsPrefs();
+  const [selectedId, setSelectedId] = React.useState<string | null>(null);
+  const [folded, setFolded] = React.useState(true);
+  const [homeSignal, setHomeSignal] = React.useState(0);
+  const [listView, setListView] = React.useState(false);
+  const sceneRef = React.useRef<HTMLDivElement>(null);
+  const toggleFold = React.useCallback(() => setFolded((f) => !f), []);
+  const home = React.useCallback(() => setHomeSignal((n) => n + 1), []);
+  useHudKeys({ scene, folded, selectedId, setSelectedId, toggleFold, home, sceneRef });
+  const selected = selectedId ? (sceneNodes(scene).find((n) => n.id === selectedId) ?? null) : null;
+
+  return (
+    <>
+      <LiveBanner live={live} />
+      <HudBar scene={scene} prefs={prefs} listView={listView} setListView={setListView} />
+      <div className="grid gap-4 px-4 py-3 lg:grid-cols-[minmax(0,1fr)_18rem]">
+        <div
+          ref={sceneRef}
+          data-testid="walls-slot"
+          role="region"
+          aria-label={C.SCENE_REGION}
+          tabIndex={0}
+          data-home={homeSignal}
+          data-folded={folded}
+          data-list-view={listView}
+          className="min-w-0 bg-background focus-visible:outline-2 focus-visible:outline-primary"
+        >
+          <RunTables scene={scene} selectedId={selectedId} onSelect={setSelectedId} />
+        </div>
+        <aside className="min-w-0 space-y-4">
+          <CountersPanel scene={scene} />
+          <Inspector node={selected} />
+          <Minimap scene={scene} folded={folded} selectedId={selectedId} onSelect={setSelectedId} />
+          <Legend scene={scene} />
+        </aside>
+      </div>
+    </>
+  );
 }
 
 // A route error by its reason. A snapshot that expired is read again by the store, from page 1.
@@ -34,15 +92,14 @@ function errorText(reason: string): string {
   return C.READ_FAILED;
 }
 
-function States({ status, live }: { status: WallsStatus; live: WallsLive | null }) {
-  if (status.kind === "loading") return <p className="p-4 text-body text-muted-foreground">{C.LOADING}</p>;
+function States({ status }: { status: WallsStatus }) {
   if (status.kind === "notFound") return <p className="p-4 text-body text-muted-foreground">{C.NOT_FOUND}</p>;
   if (status.kind === "error") return <p className="p-4 text-body text-info">{errorText(status.reason)}</p>;
-  return (
-    <>
-      {live === "unavailable" && <p className="px-4 pt-4 text-body text-muted-foreground">{C.LIVE_UNAVAILABLE}</p>}
-      {live === "reconnecting" && <p className="px-4 pt-4 text-body text-muted-foreground">{C.LIVE_RECONNECTING}</p>}
-      <div data-testid="walls-slot" />
-    </>
-  );
+  return <p className="p-4 text-body text-muted-foreground">{C.LOADING}</p>;
+}
+
+function LiveBanner({ live }: { live: WallsLive }) {
+  if (live === "unavailable") return <p className="px-4 pt-3 text-body text-muted-foreground">{C.LIVE_UNAVAILABLE}</p>;
+  if (live === "reconnecting") return <p className="px-4 pt-3 text-body text-muted-foreground">{C.LIVE_RECONNECTING}</p>;
+  return null;
 }

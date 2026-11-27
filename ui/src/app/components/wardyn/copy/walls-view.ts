@@ -103,4 +103,92 @@ export const WALLS_VIEW = {
   SOURCE_RUN: (field: string) => `GET /api/v1/runs/{id}/walls · ${field}`, // PROPOSED
   SOURCE_TOPOLOGY: (field: string) => `GET /api/v1/walls/topology · ${field}`, // PROPOSED
   SOURCE_STREAM: (field: string) => `GET /api/v1/runs/{id}/walls/stream · ${field}`, // PROPOSED
+
+  // The list view.
+  TABLE_RUNS: "Runs", // PROPOSED
+  LIST_EMPTY: "No runs in this window", // PROPOSED
+  NOT_SHOWN_ELSEWHERE: (n: number | string) => `Not shown: ${n} runs elsewhere`, // PROPOSED
+
+  // The run's HUD: breadcrumb, panels, switches and keys.
+  BREADCRUMB_ROOT: "Walls", // PROPOSED
+  LAST_15_MIN: "Last 15 min", // PROPOSED
+  COUNTERS: "Counters", // PROPOSED
+  INSPECTOR: "Inspector", // PROPOSED
+  INSPECTOR_EMPTY: "Pick a node, or focus the scene and press Tab", // PROPOSED
+  SOURCE: (source: string) => `Source: ${source}`, // PROPOSED
+  IDN_NOTE: "Name not verified: it holds punycode, non-ASCII or stripped characters", // PROPOSED
+  APPROVALS_LINK: "Open approvals", // PROPOSED
+  REDUCED_MOTION: "Reduced motion", // PROPOSED
+  QUALITY: "Quality", // PROPOSED
+  QUALITY_HIGH: "High", // PROPOSED
+  QUALITY_LOW: "Low", // PROPOSED
+  QUALITY_2D: "2D", // PROPOSED
+  LIST_VIEW: "List view", // PROPOSED
+  KEYS_HINT: "Tab next node · H home · G fold or unfold proxies · Esc back to the list", // PROPOSED
+  SCENE_REGION: "Run scene", // PROPOSED
+  MAP: "Map", // PROPOSED
+  MAP_ROOM: "Agent room", // PROPOSED
+
+  // The run's 2D tables.
+  TABLE_PATHS: "Paths", // PROPOSED
+  TABLE_GATES: "Gates and inner hosts", // PROPOSED
+  TABLE_STRUCK: "Struck", // PROPOSED
+  TABLE_HOLDS: "Holds", // PROPOSED
+  TABLE_CREDENTIALS: "Credentials", // PROPOSED
+  TABLE_DOORS: "Doors in", // PROPOSED
+  TABLE_STRATA: "Wall layers", // PROPOSED
+  COL_HOST: "Host or entry", // PROPOSED
+  COL_KIND: "Kind", // PROPOSED
+  COL_ROUTE: "Route", // PROPOSED
+  COL_GATE: "Gate or inner", // PROPOSED
+  COL_DISCOVERED: "Discovered", // PROPOSED
+  COL_NAME: "Name", // PROPOSED
+  COL_DETAIL: "Detail", // PROPOSED
+  COL_STRUCK_AT: "Struck at", // PROPOSED
+  COL_COUNT: "Count", // PROPOSED
+  COL_WHERE: "Where", // PROPOSED
+  COL_COUNTER: "Counter", // PROPOSED
+  KIND: {
+    HOST: "Host", // PROPOSED
+    WILDCARD: "Wildcard", // PROPOSED
+    ALLOW_ALL: "Allow all", // PROPOSED
+    EXIT: "Exit", // PROPOSED
+    GATE: "Gate", // PROPOSED
+    GATE_CLUSTER: "Proxy cluster", // PROPOSED
+    INTERNAL_HOST: "Internal host", // PROPOSED
+    REDIRECT: "Redirect", // PROPOSED
+    CONTROL_PLANE: "Wardyn control plane", // PROPOSED
+    SECRET_STORE: "Secret store", // PROPOSED
+  },
+
+  // The legend: one row per kind and tone the scene holds, then the traffic.
+  LEGEND_TITLE: "Legend", // PROPOSED
+  LEGEND: {
+    STRATUM: "Wall layer · a policy layer that set this run's walls", // PROPOSED
+    RESTRICTION: "Restriction · a layer that narrows the walls", // PROPOSED
+    STRATUM_UNIT: "Unit · the run's unit, up to the units you administer", // PROPOSED
+    SEAM: "Seam · narrowed by policy, by a layer not shown", // PROPOSED
+    STRUCK: "Grey mark · a struck entry, removed by a wall layer", // PROPOSED
+    PATH: "Egress · room → exit door → one line per proxy path", // PROPOSED
+    PATH_UNIT: "Egress · a host the run reached, out through the org exit", // PROPOSED
+    FAN: "Faint fan · may go here (wildcard or allow-all)", // PROPOSED
+    EXIT: "Path end · where one line stops: Direct, a corporate proxy, or an inner node", // PROPOSED
+    HAIRPIN: "Hairpin · a path via a proxy that comes back in to an inner node, drawn on the proxy's line", // PROPOSED
+    ORG_EXIT: "Org exit · one exit; the route past it is not shown to unit admins", // PROPOSED
+    GATE: "Gate · Direct, or one corporate proxy", // PROPOSED
+    GATE_CLUSTER: "Proxy cluster · the corporate proxies, folded; G unfolds them", // PROPOSED
+    INNER: "Inner node · a host inside the organisation", // PROPOSED
+    CREDENTIAL: "Credential · added at the door; the agent holds none", // PROPOSED
+    COPIED_IN: "Copied in · a secret placed at dispatch", // PROPOSED
+    GRANT_UNKNOWN: "Credential · where it is held cannot be said", // PROPOSED
+    HOLD: "Held for approval · at the door, with the oldest wait", // PROPOSED
+    DOOR_IN: "Doors in · an app the run serves, through the floor, never the exit door", // PROPOSED
+    ALLOWED: "Moving light · allowed traffic, out through the exit door", // PROPOSED
+    REFUSED: "Red spark on the exit door · refused by Wardyn", // PROPOSED
+    HELD: "Amber spark on the exit door · held for approval", // PROPOSED
+    FAULT: "Broken ring · failed, drawn where the line ends", // PROPOSED
+    UNCLASSIFIED: "Grey spark on the exit door · unclassified", // PROPOSED
+    UNIT_REFUSED: "Grey spark on the exit door · refused", // PROPOSED
+    UNIT_HELD: "Grey at the door · held for approval", // PROPOSED
+  },
 } as const;
