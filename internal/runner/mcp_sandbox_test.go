@@ -237,3 +237,18 @@ func TestCapabilitiesMCPSandboxKindsFailClosed(t *testing.T) {
 		t.Errorf("tag %q", f.Tag.Get("json"))
 	}
 }
+
+// TestMCPSandboxSpecValidateOrdinal: a negative ordinal is refused. The ordinal is the server's run_components
+// ordinal, so Validate sets no upper bound: 0, MCPSandboxMax-1 and MCPSandboxMax all pass.
+func TestMCPSandboxSpecValidateOrdinal(t *testing.T) {
+	for _, tc := range []struct {
+		ordinal int
+		ok      bool
+	}{{-1, false}, {0, true}, {MCPSandboxMax - 1, true}, {MCPSandboxMax, true}} {
+		s := validMCPSandboxSpec()
+		s.ID.Ordinal = tc.ordinal
+		if err := s.Validate(); (err == nil) != tc.ok {
+			t.Errorf("ordinal %d: Validate = %v, want ok=%v", tc.ordinal, err, tc.ok)
+		}
+	}
+}
