@@ -57,7 +57,7 @@ export const WALLS_CITADEL = {
   // Gates in the org wall.
   DIRECT: WALLS_VIEW.DIRECT,
   CORPORATE_PROXY: WALLS_VIEW.CORPORATE_PROXY,
-  MORE_PROXIES: (n: number) => `+${n} corporate proxies`, // PROPOSED
+  MORE_PROXIES: (n: number) => `+${n} ${n === 1 ? "corporate proxy" : "corporate proxies"}`, // PROPOSED
   ORG_EXIT: WALLS_VIEW.ORG_EXIT,
   ROUTE_NOT_REPORTED: WALLS_VIEW.ROUTE_NOT_REPORTED,
 

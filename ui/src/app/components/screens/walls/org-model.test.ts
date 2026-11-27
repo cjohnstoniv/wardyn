@@ -39,6 +39,8 @@ import {
 const R_A = "aaaaaaaa-1111-0000-0000-000000000001"; // an org runner, online, with its own upstream
 const R_B = "bbbbbbbb-1111-0000-0000-000000000002"; // an org runner, offline, no served gate
 const R_IDLE = "cccccccc-1111-0000-0000-000000000003"; // an org runner with no runs
+const R_IDLE0 = "c0000000-1111-0000-0000-000000000004"; // a second idle runner, sorting before R_IDLE
+const R_Q = "f0000000-1111-0000-0000-000000000005"; // an org runner whose only run is queued
 const D_1 = "dddddddd-2222-0000-0000-000000000001"; // a person's runner
 const U_1 = "eeeeeeee-3333-0000-0000-000000000001"; // a runner not listed
 const P_1 = "p1111111-0000-0000-0000-000000000001";
@@ -315,9 +317,11 @@ describe("org model", () => {
   });
 
   it("org rule 7: past FOLD_K the newest rooms are drawn and the oldest fold into one chip with their ticks", () => {
+    expect(CITADEL.FOLD_K).toBe(12);
     const f = foldFixture(CITADEL.FOLD_K + 3);
-    // Shuffled input, and two runs with the same time: order is created_at, then id.
-    f.items[0].created_at = f.items[1].created_at;
+    // Shuffled input, and two runs with the same time across the fold: order is created_at, then id, so the
+    // smaller id folds.
+    f.items[3].created_at = f.items[2].created_at;
     const m = buildOrgModel(f.topo, shuffled(f.items, seeded(7)), "security", "machine");
     const fl = flr(m, `runner:${R_A}`, `pool:${P_1}`);
     expect(fl.rooms.map((r) => r.runId)).toEqual(f.items.slice(3).map((i) => i.id));
@@ -352,6 +356,13 @@ describe("org model", () => {
     expect(describeNode(m, queueNodeId(q1))).toBe(C.DESCRIBE(C.KIND_QUEUE, C.QUEUE(1)));
     const f = fixture();
     expect(buildOrgModel(f.topo, f.items.filter((i) => i.state !== "QUEUED" || !!i.runner_id), "security", "machine").unplacedQueue).toBe(0);
+
+    // A runner whose only run is queued gets its building and floor, and is not idle.
+    const g = fixture();
+    g.topo.runners = [...g.topo.runners!, runner(R_Q, "queued-only", true)];
+    const qm = buildOrgModel(g.topo, [...g.items, run({ runner_id: R_Q, runner_pool_id: P_2, state: "QUEUED" })], "security", "machine");
+    expect(bld(qm, `runner:${R_Q}`).floors.map((x) => [x.key, x.rooms.length, x.queued])).toEqual([[`pool:${P_2}`, 0, 1]]);
+    expect(qm.idle!.machines.map((x) => x.id)).toEqual([R_IDLE]);
   });
 
   it("org rule 9: idle machines and devices are listed for the security tier only", () => {
@@ -359,6 +370,8 @@ describe("org model", () => {
     const f = fixture();
     f.topo.devices = { count: 0, online: 0, runs: 0 };
     expect(security(f).idle!.devices).toBe(0);
+    f.topo.runners = [...f.topo.runners!, runner(R_IDLE0, "idle-zero", false)];
+    expect(security(f).idle!.machines.map((x) => x.id)).toEqual([R_IDLE0, R_IDLE]);
     expect(unit().idle).toBeNull();
   });
 
@@ -377,6 +390,10 @@ describe("org model", () => {
     expect(wide.gates.length).toBe(1 + 7 + 1);
     expect(wide.gates[8]).toEqual({ nodeId: `gate:${MORE_GATE_ID}`, id: MORE_GATE_ID, label: C.MORE_PROXIES(3) });
     expect(bld(wide, `runner:${R_A}`).gates).toEqual([MORE_GATE_ID]);
+    // Exactly 8 upstream gates: one folds, and its label is singular.
+    f.topo.gates = [GATES[0], GATES[1], ...extra.slice(0, 7)];
+    expect(security(f).gates[8]).toEqual({ nodeId: `gate:${MORE_GATE_ID}`, id: MORE_GATE_ID, label: C.MORE_PROXIES(1) });
+    expect(C.MORE_PROXIES(1)).not.toBe(C.MORE_PROXIES(2).replace("+2", "+1"));
     expect(unit().gates).toEqual([{ nodeId: ORG_EXIT_ID, id: ORG_EXIT_ID, label: V.ORG_EXIT }]);
   });
 
@@ -563,7 +580,8 @@ describe("org model", () => {
     expect(walked.filter((t) => t === "danger" || t === "warning")).toEqual([]);
     const banned = [...Object.values(PLANT), "PLANTED-RUNNER-B"];
     expect(walked.filter((t) => banned.some((p) => t.includes(p)))).toEqual([]);
-    const words = ["Personal device", "Runner not listed", "Online", "Offline", "Corporate proxy", "Devices with no runs", "Machines with no runs"];
+    const words = [C.DEVICE(""), C.UNLISTED(""), C.ONLINE, C.OFFLINE, V.CORPORATE_PROXY(0).replace(/\s*0$/, ""), C.F_IDLE_DEVICES, C.F_IDLE_MACHINES];
+    expect(words.every((w) => w.trim().length > 0 && !/\d/.test(w))).toBe(true);
     expect(walked.filter((t) => words.some((w) => t.includes(w)))).toEqual([]);
     const actions = outs.flatMap((o) => (typeof o === "string" ? [] : o.actions));
     expect(actions.filter((a) => a.kind === "open_run")).toEqual([]);
@@ -607,6 +625,7 @@ describe("org model", () => {
     const over = applyOrgFrame(m, frame({ runs: [entry(f.ids.h1, 1)], overflow: { runs: 3, counters: full() } }), 7);
     expect(over.live).toEqual({ [HOME_KEY]: 1, [`device:${D_1}`]: null, [`runner:${R_A}`]: null, [`runner:${R_B}`]: null, [`unlisted:${U_1}`]: null });
 
+    expect(MAX_MARKS).toBe(64);
     const flood = (cls: string, n: number) => Array.from({ length: n }, (_, i) => ({ id: `${cls}${i}`, class: cls }));
     const capped = applyOrgFrame(m, frame({ runs: [entry(f.ids.a1, 0, [...flood("refused", MAX_MARKS + 6), ...flood("held", MAX_MARKS + 2)])] }), 9);
     const refused = capped.marks.filter((x) => x.tone === "danger");
@@ -619,6 +638,11 @@ describe("org model", () => {
     const unitCapped = applyOrgFrame(u, frame({ runs: [entry(f.ids.a1, 0, [...flood("refused", MAX_MARKS), ...flood("held", 5)])] }), 9);
     expect(unitCapped.marks.length).toBe(MAX_MARKS);
     expect(unitCapped.marks.every((x) => x.tone === "muted")).toBe(true);
+    // One grey tone, two counts: the dropped held samples never count on a refused mark.
+    expect(unitCapped.marks.map((x) => x.label)).toEqual(Array.from({ length: MAX_MARKS }, () => V.REFUSED));
+    const mixed = applyOrgFrame(u, frame({ runs: [entry(f.ids.a1, 0, [...flood("refused", MAX_MARKS - 4), ...flood("held", 10)])] }), 9).marks;
+    expect(mixed.filter((x) => x.class === "refused").every((x) => x.label === V.REFUSED)).toBe(true);
+    expect(mixed.filter((x) => x.class === "held").map((x) => x.label)).toEqual([V.HELD, V.HELD, V.HELD, C.MARK_MORE(V.HELD, 7)]);
 
     const fold = foldFixture(CITADEL.FOLD_K + 2);
     const fm = buildOrgModel(fold.topo, fold.items, "security", "machine");
@@ -628,6 +652,7 @@ describe("org model", () => {
 
   it("org rule 20: shuffling items, runners and pools gives the same model", () => {
     const f = fixture();
+    f.topo.runners = [...f.topo.runners!, runner(R_IDLE0, "idle-zero", false)];
     const base = JSON.stringify(security(f));
     const baseUnit = JSON.stringify(unit(f));
     for (let s = 1; s <= 10; s++) {

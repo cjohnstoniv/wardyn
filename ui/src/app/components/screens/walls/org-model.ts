@@ -303,9 +303,11 @@ export function buildOrgModel(topo: WallsTopology, items: WallsRunItem[], projec
   }
   const keys = [...drafts.keys()].sort(buildingOrder);
   let unplacedQueue = 0;
+  const firstWith = new Map<string, string | null>();
   for (const fk of runnerless) {
-    const home = keys.find((k) => drafts.get(k)!.has(fk));
-    if (home) drafts.get(home)!.get(fk)!.queued++;
+    let home = firstWith.get(fk);
+    if (home === undefined) firstWith.set(fk, (home = keys.find((k) => drafts.get(k)!.has(fk)) ?? null));
+    if (home !== null) drafts.get(home)!.get(fk)!.queued++;
     else unplacedQueue++;
   }
 
@@ -425,7 +427,8 @@ export function applyOrgFrame(model: OrgModel, frame: WallsFrame, nowMs: number)
   const sums = new Map<string, number>();
   const marks: OrgBeat["marks"] = [];
   const kept = new Map<Tone, number>();
-  const over = new Map<Tone, number>();
+  // Dropped samples per tone and class: a unit admin's refused and held share one tone, never one count.
+  const over = new Map<string, { tone: Tone; cls: "refused" | "held"; n: number }>();
   for (const entry of frame.runs ?? []) {
     if (!has(model.runIndex, entry.run_id)) continue;
     const at = model.runIndex[entry.run_id];
@@ -435,7 +438,10 @@ export function applyOrgFrame(model: OrgModel, frame: WallsFrame, nowMs: number)
       const tone = tickTone(model.projection, s.class);
       const n = kept.get(tone) ?? 0;
       if (n >= MAX_MARKS) {
-        over.set(tone, (over.get(tone) ?? 0) + 1);
+        const k = `${tone}/${s.class}`;
+        const o = over.get(k);
+        if (o) o.n++;
+        else over.set(k, { tone, cls: s.class, n: 1 });
         continue;
       }
       kept.set(tone, n + 1);
@@ -443,10 +449,11 @@ export function applyOrgFrame(model: OrgModel, frame: WallsFrame, nowMs: number)
       marks.push({ nodeId: at.nodeId, class: s.class, tone, label: s.class === "refused" ? V.REFUSED : V.HELD, at: nowMs });
     }
   }
-  // A tone's overflow goes into its newest mark, which then counts itself and every dropped one.
-  for (const [tone, n] of over) {
+  // A class's overflow goes into its newest mark of that tone, which then counts itself and every dropped one. With
+  // no kept mark of that class, it is drawn nowhere: a label never counts the other class.
+  for (const { tone, cls, n } of over.values()) {
     for (let i = marks.length - 1; i >= 0; i--) {
-      if (marks[i].tone !== tone) continue;
+      if (marks[i].tone !== tone || marks[i].class !== cls) continue;
       marks[i] = { ...marks[i], label: C.MARK_MORE(marks[i].label, n + 1) };
       break;
     }
@@ -496,9 +503,16 @@ export function searchOrg(model: OrgModel, query: string): string[] {
   };
   const label = (s: string): boolean => s.toLowerCase().includes(q);
   const runHit = (id: string): boolean => id.toLowerCase().startsWith(q);
-  // A folded run is found on its chip.
+  // A folded run is found on its chip, by a run id search only.
   const chipRuns = new Map<string, string[]>();
-  for (const [runId, at] of Object.entries(model.runIndex)) if (at.nodeId.startsWith("chip:")) chipRuns.set(at.nodeId, [...(chipRuns.get(at.nodeId) ?? []), runId]);
+  if (prefix === null || prefix === "run") {
+    for (const [runId, at] of Object.entries(model.runIndex)) {
+      if (!at.nodeId.startsWith("chip:")) continue;
+      let list = chipRuns.get(at.nodeId);
+      if (!list) chipRuns.set(at.nodeId, (list = []));
+      list.push(runId);
+    }
+  }
 
   if (prefix === "runner" && model.projection !== "security") return [];
   for (const b of model.buildings) {
@@ -665,14 +679,14 @@ export function inspectNode(model: OrgModel, nodeId: string): OrgInspect {
     case "floor": {
       const f = n.f;
       const span = poolSpan(model, f.key);
-      const names = span.buildings.map((k) => model.buildings.find((b) => b.key === k)!.label);
-      const shown = names.slice(0, MAX_SPAN_NAMES);
-      if (names.length > MAX_SPAN_NAMES) shown.push(C.MORE_NAMES(names.length - MAX_SPAN_NAMES));
+      const spans = span.buildings.length;
+      const shown = span.buildings.slice(0, MAX_SPAN_NAMES).map((k) => model.buildings.find((b) => b.key === k)!.label);
+      if (spans > MAX_SPAN_NAMES) shown.push(C.MORE_NAMES(spans - MAX_SPAN_NAMES));
       let queued = 0;
       for (const b of model.buildings) for (const x of b.floors) if (x.key === f.key) queued += x.queued;
       const facts: OrgInspect["facts"] = [
         { label: C.F_POOL, value: f.label },
-        { label: C.F_SPANS, value: C.F_SPANS_VALUE(names.length, shown.join(" · ")) },
+        { label: C.F_SPANS, value: C.F_SPANS_VALUE(spans, shown.join(" · ")) },
         { label: C.F_RUNS, value: runsValue(span.live, span.ended) },
         { label: C.F_QUEUED, value: String(queued) },
       ];
