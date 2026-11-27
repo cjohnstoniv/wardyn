@@ -25,6 +25,7 @@ import { Note } from "../../governance/display";
 import { SubmittedNote } from "../../governance/submitted-note";
 import { saveTemplate, TemplateSaveError } from "../../new-run-flow/review/save-as-dialog.api";
 import { templatesApi } from "../../templates/templates-api";
+import { flushEdits } from "./edit-queue";
 
 export interface SaveBarProps {
   kind: "unit" | "template";
@@ -91,6 +92,9 @@ export function SaveBar({ kind, target, sessionId, draft, ready, revision }: Sav
     setOutcome(null);
     sent.current = key;
     try {
+      // The server holds the draft the assistant reads; a save goes out only once every edit is posted and none failed.
+      const unsaved = sessionId ? await flushEdits(sessionId) : null;
+      if (unsaved) return setOutcome({ failed: unsaved });
       await (kind === "unit" ? saveUnit() : saveTemplateDraft());
     } catch (e) {
       setOutcome({ failed: getErrorMessage(e), details: e instanceof TemplateSaveError ? e.diagnostics.map((d) => d.message) : undefined });

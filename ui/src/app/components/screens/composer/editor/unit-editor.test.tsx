@@ -129,6 +129,44 @@ describe("the unit editor's save", () => {
     expect(proposeButton()).toBeEnabled();
   });
 
+  it("offers nothing while the checks say a field the draft sets was narrowed, and allows a default the server filled in", async () => {
+    checks.mockResolvedValue({ ...VALID, dropped: [{ field: "name", code: "clamped", unit: "Payments", admin_change_approvals: 0 }] });
+    render(tree(PROPOSAL));
+    press("name", T.PART_ACCEPT);
+    await settle(400);
+    expect(proposeButton()).toBeDisabled();
+    checks.mockResolvedValue({ ...VALID, dropped: [{ field: "limits", code: "clamped", unit: "Payments", admin_change_approvals: 0 }] });
+    press("ceiling", T.PART_ACCEPT);
+    await settle(400);
+    expect(proposeButton()).toBeEnabled();
+  });
+
+  it("goes out with nothing after an edit post failed, and says why in the server's words", async () => {
+    edits.mockRejectedValue(new Error("The session could not take that edit."));
+    render(tree(PROPOSAL));
+    press("name", T.PART_ACCEPT);
+    await settle(400);
+    expect(proposeButton()).toBeEnabled();
+    fireEvent.click(proposeButton());
+    await settle();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.getAllByRole("alert").map((a) => a.textContent)).toContain("The session could not take that edit.");
+    expect(proposeButton()).toBeEnabled();
+  });
+
+  it("waits for an edit still in flight, then goes out with the draft it posted", async () => {
+    let taken: (v: { seq: number }) => void = () => undefined;
+    edits.mockImplementation(() => new Promise((ok) => (taken = ok)));
+    render(tree(PROPOSAL));
+    press("name", T.PART_ACCEPT);
+    await settle(400);
+    fireEvent.click(proposeButton());
+    await settle();
+    expect(fetchMock).not.toHaveBeenCalled();
+    await act(async () => taken({ seq: 1 }));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("offers Check again after a failed check, and the save once that check answers", async () => {
     checks.mockRejectedValueOnce(new Error("Could not run the checks."));
     render(tree(PROPOSAL));
