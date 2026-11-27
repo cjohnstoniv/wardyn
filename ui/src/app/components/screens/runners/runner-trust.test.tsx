@@ -146,8 +146,8 @@ describe("Admin -> Runners trust class: a person's runner, a security admin", ()
     setField(screen.getByLabelText(/^Reason/), "Enrolled");
     await user.click(screen.getByRole("button", { name: "Change trust class" }));
     const held = await screen.findByRole("status");
-    expect(held).toHaveTextContent("Held for a second person.");
-    expect(held).toHaveTextContent("Nothing changes until they approve it in Governance.");
+    expect(held).toHaveTextContent("Held for approval.");
+    expect(held).toHaveTextContent("Nothing changes until it is approved in Governance.");
     expect(toast.success).not.toHaveBeenCalled();
     expect(onChanged).not.toHaveBeenCalled();
     expect(screen.queryByRole("alert")).toBeNull();
@@ -167,7 +167,7 @@ describe("Admin -> Runners trust class: a person's runner, a security admin", ()
       setField(screen.getByLabelText(/^Reason/), "Enrolled");
       const save = () => screen.getByRole("button", { name: "Change trust class" });
       await user.click(save());
-      await screen.findByText("Held for a second person.");
+      await screen.findByText("Held for approval.");
       await act(() => vi.advanceTimersByTimeAsync(16_000));
       expect(getChangeMock).toHaveBeenCalledWith("chg-1");
       expect(save()).toBeDisabled();
@@ -176,7 +176,7 @@ describe("Admin -> Runners trust class: a person's runner, a security admin", ()
       await act(() => vi.advanceTimersByTimeAsync(16_000));
       expect(save()).toBeEnabled();
       expect(onChanged).toHaveBeenCalledTimes(1);
-      expect(screen.queryByText("Held for a second person.")).toBeNull();
+      expect(screen.queryByText("Held for approval.")).toBeNull();
     } finally {
       vi.useRealTimers();
     }
