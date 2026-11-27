@@ -416,6 +416,8 @@ export function toLayoutInput(model: OrgModel): CitadelInput {
 
 // ---- frames
 
+const MARK_WORD: Record<"refused" | "held", string> = { refused: V.REFUSED, held: V.HELD };
+
 /** One beat of the org stream: each building's live traffic and the refused and held marks. It never changes a
  *  count or a tick. */
 export function applyOrgFrame(model: OrgModel, frame: WallsFrame, nowMs: number): OrgBeat {
@@ -428,7 +430,7 @@ export function applyOrgFrame(model: OrgModel, frame: WallsFrame, nowMs: number)
   const marks: OrgBeat["marks"] = [];
   const kept = new Map<Tone, number>();
   // Dropped samples per tone and class: a unit admin's refused and held share one tone, never one count.
-  const over = new Map<string, { tone: Tone; cls: "refused" | "held"; n: number }>();
+  const over = new Map<string, { tone: Tone; cls: "refused" | "held"; n: number; last: string }>();
   for (const entry of frame.runs ?? []) {
     if (!has(model.runIndex, entry.run_id)) continue;
     const at = model.runIndex[entry.run_id];
@@ -440,24 +442,43 @@ export function applyOrgFrame(model: OrgModel, frame: WallsFrame, nowMs: number)
       if (n >= MAX_MARKS) {
         const k = `${tone}/${s.class}`;
         const o = over.get(k);
-        if (o) o.n++;
-        else over.set(k, { tone, cls: s.class, n: 1 });
+        if (o) {
+          o.n++;
+          o.last = at.nodeId;
+        } else over.set(k, { tone, cls: s.class, n: 1, last: at.nodeId });
         continue;
       }
       kept.set(tone, n + 1);
       // The label is the class word only, whatever else the sample carries.
-      marks.push({ nodeId: at.nodeId, class: s.class, tone, label: s.class === "refused" ? V.REFUSED : V.HELD, at: nowMs });
+      marks.push({ nodeId: at.nodeId, class: s.class, tone, label: MARK_WORD[s.class], at: nowMs });
     }
   }
-  // A class's overflow goes into its newest mark of that tone, which then counts itself and every dropped one. With
-  // no kept mark of that class, it is drawn nowhere: a label never counts the other class.
-  for (const { tone, cls, n } of over.values()) {
-    for (let i = marks.length - 1; i >= 0; i--) {
-      if (marks[i].tone !== tone || marks[i].class !== cls) continue;
-      marks[i] = { ...marks[i], label: C.MARK_MORE(marks[i].label, n + 1) };
-      break;
+  // How many samples each mark stands for. A class's dropped samples go to its newest mark in that tone. A class with
+  // dropped samples and no kept mark (a unit admin's one grey tone, full of the other class) takes the place of the
+  // other class's oldest mark, as its own newest sample carrying every dropped one; the evicted mark's count moves to
+  // its class's newest mark. So neither class hides the other, and the counts still sum to the samples.
+  const counts = marks.map(() => 1);
+  const newestOf = (tone: Tone, cls: string): number => {
+    for (let i = marks.length - 1; i >= 0; i--) if (marks[i].tone === tone && marks[i].class === cls) return i;
+    return -1;
+  };
+  for (const o of over.values()) {
+    const i = newestOf(o.tone, o.cls);
+    if (i >= 0) {
+      counts[i] += o.n;
+      continue;
     }
+    const other = o.cls === "refused" ? "held" : "refused";
+    const j = marks.findIndex((m) => m.tone === o.tone && m.class === other);
+    const k = newestOf(o.tone, other);
+    if (j < 0 || k === j) continue;
+    counts[k] += counts[j];
+    marks[j] = { nodeId: o.last, class: o.cls, tone: o.tone, label: MARK_WORD[o.cls], at: nowMs };
+    counts[j] = o.n;
   }
+  marks.forEach((m, i) => {
+    if (counts[i] > 1) marks[i] = { ...m, label: C.MARK_MORE(m.label, counts[i]) };
+  });
   for (const b of model.buildings) live[b.key] = sums.has(b.key) ? sums.get(b.key)! : frame.overflow ? null : 0;
   return { live, marks, baseCurrent: true };
 }

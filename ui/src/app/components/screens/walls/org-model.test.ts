@@ -638,11 +638,31 @@ describe("org model", () => {
     const unitCapped = applyOrgFrame(u, frame({ runs: [entry(f.ids.a1, 0, [...flood("refused", MAX_MARKS), ...flood("held", 5)])] }), 9);
     expect(unitCapped.marks.length).toBe(MAX_MARKS);
     expect(unitCapped.marks.every((x) => x.tone === "muted")).toBe(true);
-    // One grey tone, two counts: the dropped held samples never count on a refused mark.
-    expect(unitCapped.marks.map((x) => x.label)).toEqual(Array.from({ length: MAX_MARKS }, () => V.REFUSED));
+    // One grey tone, two classes: a full tone of either class never hides the other. The oldest mark of the full
+    // class gives way to the starved class's newest sample, carrying its dropped count; the evicted mark counts on
+    // its class's newest mark.
+    const word = { refused: V.REFUSED, held: V.HELD };
+    const stands = (x: { class: "refused" | "held"; label: string }): number => {
+      if (x.label === word[x.class]) return 1;
+      for (let k = 2; k <= 1000; k++) if (x.label === C.MARK_MORE(word[x.class], k)) return k;
+      return NaN;
+    };
+    expect(unitCapped.marks.filter((x) => x.class === "refused").length).toBe(MAX_MARKS - 1);
+    expect(unitCapped.marks[0]).toEqual({ nodeId: `run:${f.ids.a1}`, class: "held", tone: "muted", label: C.MARK_MORE(V.HELD, 5), at: 9 });
+    expect(unitCapped.marks[MAX_MARKS - 1].label).toBe(C.MARK_MORE(V.REFUSED, 2));
+    expect(unitCapped.marks.slice(1, MAX_MARKS - 1).every((x) => x.label === V.REFUSED)).toBe(true);
+    expect(unitCapped.marks.reduce((t, x) => t + stands(x), 0)).toBe(MAX_MARKS + 5);
+    const mirror = applyOrgFrame(u, frame({ runs: [entry(f.ids.a1, 0, flood("held", MAX_MARKS)), entry(f.ids.a4, 0, flood("refused", 3))] }), 9).marks;
+    expect(mirror.length).toBe(MAX_MARKS);
+    expect(mirror.filter((x) => x.class === "held").length).toBe(MAX_MARKS - 1);
+    expect(mirror[0]).toEqual({ nodeId: `run:${f.ids.a4}`, class: "refused", tone: "muted", label: C.MARK_MORE(V.REFUSED, 3), at: 9 });
+    expect(mirror[MAX_MARKS - 1].label).toBe(C.MARK_MORE(V.HELD, 2));
+    expect(mirror.reduce((t, x) => t + stands(x), 0)).toBe(MAX_MARKS + 3);
+    expect(capped.marks.reduce((t, x) => t + stands(x), 0)).toBe(2 * MAX_MARKS + 8);
     const mixed = applyOrgFrame(u, frame({ runs: [entry(f.ids.a1, 0, [...flood("refused", MAX_MARKS - 4), ...flood("held", 10)])] }), 9).marks;
     expect(mixed.filter((x) => x.class === "refused").every((x) => x.label === V.REFUSED)).toBe(true);
     expect(mixed.filter((x) => x.class === "held").map((x) => x.label)).toEqual([V.HELD, V.HELD, V.HELD, C.MARK_MORE(V.HELD, 7)]);
+    expect(mixed.reduce((t, x) => t + stands(x), 0)).toBe(MAX_MARKS - 4 + 10);
 
     const fold = foldFixture(CITADEL.FOLD_K + 2);
     const fm = buildOrgModel(fold.topo, fold.items, "security", "machine");
