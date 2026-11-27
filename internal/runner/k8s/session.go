@@ -121,6 +121,9 @@ func sharedWithMain(pod *corev1.Pod, dir string) bool {
 // confinement — no new network path opens; the stream flows apiserver ->
 // kubelet -> pod.
 func (d *Driver) Attach(ctx context.Context, ref string, opts runner.AttachOptions) (runner.Session, error) {
+	if strings.HasPrefix(ref, mcpNamePrefix) {
+		return nil, errMCPNoShell
+	}
 	if ref == "" {
 		return nil, errors.New("k8s: attach: empty sandbox ref")
 	}
@@ -185,6 +188,9 @@ func (s *k8sSession) Close() error { return s.stream.close() }
 // Attach uses only when spec.Env is non-empty, so the common case runs argv
 // directly with no shell dependency in the target image.
 func (d *Driver) ExecStream(ctx context.Context, ref string, spec runner.ExecSpec) (*runner.ExecSession, error) {
+	if strings.HasPrefix(ref, mcpNamePrefix) {
+		return nil, errMCPNoShell
+	}
 	if len(spec.Argv) == 0 {
 		return nil, errors.New("k8s: exec stream: empty argv")
 	}

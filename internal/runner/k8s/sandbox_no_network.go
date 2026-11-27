@@ -47,7 +47,13 @@ const noNetworkLookupTimeout = 5 * time.Second
 // cluster DNS pods as a second peer (peers are OR'd, so the ipBlock and its Except are unchanged): a CNI
 // that selects pods by identity does not match a pod IP against an ipBlock.
 func (d *Driver) proxyEgressPlan(ctx context.Context, spec runner.SandboxSpec) (egress []networkingv1.NetworkPolicyEgressRule, pin *corev1.HostAlias, err error) {
-	if !spec.ProxyConfig.NoNetwork {
+	return d.proxyEgressPlanFor(ctx, spec.ProxyConfig.NoNetwork, spec.ProxyConfig.ControlPlaneURL)
+}
+
+// proxyEgressPlanFor is proxyEgressPlan from the two fields it reads: whether the run is No network, and the
+// control-plane URL its proxy reaches. An MCP server's proxy is planned by it too.
+func (d *Driver) proxyEgressPlanFor(ctx context.Context, noNetwork bool, controlPlaneURL string) (egress []networkingv1.NetworkPolicyEgressRule, pin *corev1.HostAlias, err error) {
+	if !noNetwork {
 		return append([]networkingv1.NetworkPolicyEgressRule{
 			{ // DNS
 				Ports: []networkingv1.NetworkPolicyPort{
@@ -72,9 +78,9 @@ func (d *Driver) proxyEgressPlan(ctx context.Context, spec runner.SandboxSpec) (
 	if peer == nil {
 		return nil, nil, errors.New("k8s: a No network run needs WARDYN_K8S_CONTROL_PLANE_NAMESPACE and WARDYN_K8S_CONTROL_PLANE_POD_LABELS set, so its proxy can reach only Wardyn; the run was not started")
 	}
-	u, err := url.Parse(spec.ProxyConfig.ControlPlaneURL)
+	u, err := url.Parse(controlPlaneURL)
 	if err != nil || u.Hostname() == "" {
-		return nil, nil, fmt.Errorf("k8s: a No network run needs a control-plane URL it can read, and %q is not one; the run was not started", spec.ProxyConfig.ControlPlaneURL)
+		return nil, nil, fmt.Errorf("k8s: a No network run needs a control-plane URL it can read, and %q is not one; the run was not started", controlPlaneURL)
 	}
 	port, err := controlPlanePort(u)
 	if err != nil {

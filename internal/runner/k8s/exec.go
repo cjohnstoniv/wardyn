@@ -65,6 +65,9 @@ const notFoundExitCode = -1
 // containers inherit nothing), read from the live pod object, so this is
 // restart-safe (no in-memory state).
 func (d *Driver) Exec(ctx context.Context, ref string, argv []string) (string, error) {
+	if strings.HasPrefix(ref, mcpNamePrefix) {
+		return "", errMCPNoShell
+	}
 	if len(argv) == 0 {
 		return "", errors.New("k8s: exec: empty argv")
 	}

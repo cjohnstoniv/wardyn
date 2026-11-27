@@ -26,8 +26,10 @@ const driverName = "k8s"
 // a run identically on either substrate.
 const (
 	labelRun       = "wardyn.run-id"
-	labelComponent = "wardyn.component" // "agent" | "proxy" | "canary" | "imagecheck"
+	labelComponent = "wardyn.component" // "agent" | "proxy" | "canary" | "imagecheck" | "mcp" | "mcp-proxy" | "mcp-relay" | "mcp-deny"
 	labelManaged   = "wardyn.managed"   // "true"
+	// labelMCPOrdinal is the ordinal of the MCP server an object of an MCP sandbox belongs to.
+	labelMCPOrdinal = "wardyn.mcp-ordinal"
 
 	componentAgent  = "agent"
 	componentProxy  = "proxy"
@@ -35,6 +37,12 @@ const (
 	// componentImageCheck is a prewrapped image's registration check pod (imagecheck.go); its labelRun is the
 	// check attempt's ID, which the orphan sweep asks the control plane about like a run's.
 	componentImageCheck = "imagecheck"
+	// An MCP server's sandbox (mcp_sandbox.go): its pod and its host Service; its proxy pod, its Secret and its
+	// proxy Service; and the run's one relay NetworkPolicy and one deny-all NetworkPolicy over its MCP pods.
+	componentMCP      = "mcp"
+	componentMCPProxy = "mcp-proxy"
+	componentMCPRelay = "mcp-relay"
+	componentMCPDeny  = "mcp-deny"
 )
 
 // In-pod container names (static; distinct from the pod-level names below, which embed the run id
@@ -294,10 +302,15 @@ func envVars(env map[string]string) []corev1.EnvVar {
 // what internal/api's validEnvVarName admits, so an illegal name fails the Secret create closed.
 func secretEnvDataKey(name string) string { return "env." + name }
 
-// secretEnvVars converts a CREDENTIAL-BEARING env map (SecretEnv) into EnvVars that carry only a
-// REFERENCE to the per-run Secret. SECURITY: a secretKeyRef resolves in the kubelet, so the value
-// never enters the Pod spec that pods/get returns. Sorted by key like envVars.
+// secretEnvVars is secretEnvVarsFrom the per-run Secret.
 func secretEnvVars(runID uuid.UUID, secretEnv map[string]string) []corev1.EnvVar {
+	return secretEnvVarsFrom(secretName(runID), secretEnv)
+}
+
+// secretEnvVarsFrom converts a CREDENTIAL-BEARING env map (SecretEnv) into EnvVars that carry only a
+// REFERENCE to the Secret named secret. SECURITY: a secretKeyRef resolves in the kubelet, so the value
+// never enters the Pod spec that pods/get returns. Sorted by key like envVars.
+func secretEnvVarsFrom(secret string, secretEnv map[string]string) []corev1.EnvVar {
 	if len(secretEnv) == 0 {
 		return nil
 	}
@@ -306,7 +319,7 @@ func secretEnvVars(runID uuid.UUID, secretEnv map[string]string) []corev1.EnvVar
 	for _, k := range keys {
 		out = append(out, corev1.EnvVar{Name: k, ValueFrom: &corev1.EnvVarSource{
 			SecretKeyRef: &corev1.SecretKeySelector{
-				LocalObjectReference: corev1.LocalObjectReference{Name: secretName(runID)},
+				LocalObjectReference: corev1.LocalObjectReference{Name: secret},
 				Key:                  secretEnvDataKey(k),
 			},
 		}})
