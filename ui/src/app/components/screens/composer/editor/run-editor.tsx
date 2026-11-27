@@ -16,8 +16,10 @@ import { Button } from "../../../ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../../ui/table";
 import { ASSISTANT as T } from "../../../wardyn/copy/assistant";
 import { NR_SHARED } from "../../../wardyn/copy/new-run/shared";
+import { RAIL_CHECK } from "../../../wardyn/copy/new-run-rail";
 import { NEW_RUN_PATH } from "../../new-run-flow/draft/new-run-url";
 import { ChecksStrip } from "./checks-strip";
+import { flushEdits, postEdit } from "./edit-queue";
 import { DroppedHosts, type DroppedItem } from "./dropped-hosts";
 import { PartCard, sectionLabel, valueLines } from "./part-card";
 import { ReplayPanel } from "./replay-panel";
@@ -80,6 +82,18 @@ export function mergeProposal(current: readonly PartState[], proposal: EditorPro
 // phone does not lose it.
 const kept = new Map<string, PartState[]>();
 
+/** A new session takes over from another (Try again): what the person accepted and edited goes with it. */
+export function carryKept(from: string, to: string): void {
+  const parts = kept.get(from);
+  if (!parts) return;
+  kept.set(to, parts);
+  // The new session has never seen the draft: it is told once, through the session's own queue, so its next turn does.
+  const draft = draftOf(parts);
+  if (Object.keys(draft).length > 0) postEdit(to, draft, new Map(Object.entries(draft).map(([k, v]) => [k, JSON.stringify(v)])), () => undefined);
+}
+
+export { flushEdits };
+
 /** The left-out entries of the proposal, each with the count the server's checks gave for that unit when they did. */
 export function mergeDropped(proposed: readonly DroppedItem[], fromChecks: readonly AssistantDropped[] | null | undefined): DroppedItem[] {
   const checked = fromChecks ?? [];
@@ -99,7 +113,7 @@ export function mergeDropped(proposed: readonly DroppedItem[], fromChecks: reado
 export interface EditorState {
   readonly draft: Record<string, unknown>;
   readonly checks: AssistantChecks | null;
-  /** The checks answered for the draft as it stands now: no change is waiting for its answer, and the last one did not fail. */
+  /** The checks judged the draft as it stands now valid: no change waits for its answer, the last check did not fail, and no host was left out. */
   readonly current: boolean;
 }
 
@@ -129,8 +143,6 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, debou
   const [changes, setChanges] = React.useState(0);
   const [answered, setAnswered] = React.useState(0);
   const changed = React.useRef(0);
-  // The change whose post of the edit was answered last: an older answer arriving late never overrides a newer one.
-  const editAnswered = React.useRef(0);
   const latest = React.useRef(parts);
   latest.current = parts;
   const proposed = React.useRef("");
@@ -139,18 +151,15 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, debou
     setParts((cur) => mergeProposal(cur, proposal));
     // A proposal that says something new asks again, so the strip is never the answer for an older draft.
     const said = JSON.stringify(proposal);
-    if (proposal && said !== proposed.current) setChanges((changed.current += 1));
+    if (proposal && said !== proposed.current) {
+      setChecks(null);
+      setChanges((changed.current += 1));
+    }
     proposed.current = said;
   }, [proposal]);
   React.useEffect(() => {
     if (sessionId) kept.set(sessionId, parts);
   }, [sessionId, parts]);
-
-  const answerEdit = (stamp: number, failure: string | null) => {
-    if (stamp < editAnswered.current) return;
-    editAnswered.current = stamp;
-    setEditFailed(failure);
-  };
 
   const act = (section: string, change: (p: PartState) => PartState | null) => {
     const next = latest.current.flatMap((p) => {
@@ -162,12 +171,10 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, debou
     setParts(next);
     const stamp = (changed.current += 1);
     setChanges(stamp);
+    setChecks(null);
     if (sessionId) {
       const after = next.find((p) => p.section === section);
-      assistant
-        .postEdits(sessionId, { draft: draftOf(next), changed: [{ field: section, value: JSON.stringify(after ? after.value : null) }] })
-        .then(() => answerEdit(stamp, null))
-        .catch((e: unknown) => answerEdit(stamp, getErrorMessage(e)));
+      postEdit(sessionId, draftOf(next), new Map([[section, JSON.stringify(after ? after.value : null)]]), setEditFailed);
     }
   };
 
@@ -208,8 +215,22 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, debou
   }, [changes]);
 
   const edited = parts.filter((p) => p.status === "accepted" && p.edited && !same(p.value, p.proposed));
-  const current = checks !== null && !busy && !failed && answered === changes;
   const left = mergeDropped(proposal?.dropped ?? [], checks?.dropped);
+
+  // New run gets only what the person saw checked: the checks of this very draft answered valid and left nothing out.
+  // The answer carries no clamped policy to hand on instead, so a draft with a left-out host waits for the person.
+  // A host the ceiling refused is the person's to take out; any other entry (a field the server set itself) is shown and
+  // changes nothing they can do.
+  const checkedLeftOut = (checks?.dropped ?? []).some((d) => !!d.host);
+  const reviewable = checks?.valid === true && !checkedLeftOut;
+  // A save is offered on the same terms: the answer is for this very change, nothing is in flight, the last check did not fail.
+  const current = reviewable && !busy && !failed && answered === changes;
+
+  const checkAgain = () => {
+    setChecks(null);
+    setFailed(null);
+    setChanges((changed.current += 1));
+  };
 
   const review = () =>
     navigate(NEW_RUN_PATH, {
@@ -257,11 +278,21 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, debou
         </div>
       )}
       {(accepted > 0 || checks || failed || editFailed) && <ChecksStrip checks={checks} subject={typeof subject === "function" ? subject(draft) : subject} kind={target.kind} busy={busy} failed={[editFailed, failed]} leftOut={left.length > 0} />}
+      {accepted > 0 && failed && (
+        <Button type="button" variant="outline" size="sm" onClick={checkAgain}>
+          {RAIL_CHECK.BUTTON}
+        </Button>
+      )}
       {accepted > 0 && <ReplayPanel draft={draft} target={target} />}
       {accepted > 0 && !footer && (
-        <Button type="button" disabled={checks?.valid === false} onClick={review}>
-          {NR_SHARED.REVIEW_RUN}
-        </Button>
+        <>
+          <Button type="button" disabled={!reviewable} onClick={review}>
+            {NR_SHARED.REVIEW_RUN}
+          </Button>
+          {!reviewable && (
+            <p className="text-meta text-muted-foreground">{checkedLeftOut ? T.REVIEW_HELD_LEFT_OUT : T.REVIEW_HELD_CHECKING}</p>
+          )}
+        </>
       )}
       {accepted > 0 && footer?.({ draft, checks, current })}
     </div>

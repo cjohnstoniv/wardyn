@@ -25,7 +25,7 @@ export function UnitEditor({ proposal, sessionId, target = { kind: "unit" }, deb
       target={target}
       debounceMs={debounceMs}
       subject={(draft) => (typeof draft.name === "string" ? draft.name : "")}
-      footer={({ draft, checks, current }) => <SaveBar kind="unit" target={target} sessionId={sessionId} draft={draft} ready={current && checks?.valid === true} />}
+      footer={({ draft, current }) => <SaveBar kind="unit" target={target} sessionId={sessionId} draft={draft} ready={current} />}
     />
   );
 }

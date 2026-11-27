@@ -52,7 +52,7 @@ export function TemplateEditor({ proposal, sessionId, target = { kind: "template
         target={target}
         debounceMs={debounceMs}
         subject={(draft) => (typeof draft.name === "string" ? draft.name : "")}
-        footer={({ draft, checks, current }) => <SaveBar kind="template" target={target} sessionId={sessionId} draft={draft} ready={current && checks?.valid === true} revision={revision} />}
+        footer={({ draft, current }) => <SaveBar kind="template" target={target} sessionId={sessionId} draft={draft} ready={current} revision={revision} />}
       />
     </>
   );

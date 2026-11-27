@@ -12,6 +12,7 @@ import { assistant, type AssistantChecks } from "../../../../lib/api/assistant";
 import { setExpectedPrincipal } from "../../../../lib/api/core";
 import { CHANGES } from "../../../../lib/governance-copy";
 import { ASSISTANT as T } from "../../../wardyn/copy/assistant";
+import { RAIL_CHECK } from "../../../wardyn/copy/new-run-rail";
 import type { EditorProposal } from "./run-editor";
 import { UnitEditor } from "./unit-editor";
 
@@ -114,6 +115,29 @@ describe("the unit editor's save", () => {
     await settle(400);
     expect(proposeButton()).toBeDisabled();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("offers nothing while the checks say a host was left out, as New run's review is not offered either", async () => {
+    checks.mockResolvedValue({ ...VALID, dropped: [{ host: "x.example", code: "outside_ceiling", unit: "Payments", admin_change_approvals: 2 }] });
+    render(tree(PROPOSAL));
+    press("name", T.PART_ACCEPT);
+    await settle(400);
+    expect(proposeButton()).toBeDisabled();
+    checks.mockResolvedValue({ ...VALID, dropped: [{ field: "image", code: "outside_ceiling", unit: "Payments", admin_change_approvals: 0 }] });
+    press("ceiling", T.PART_ACCEPT);
+    await settle(400);
+    expect(proposeButton()).toBeEnabled();
+  });
+
+  it("offers Check again after a failed check, and the save once that check answers", async () => {
+    checks.mockRejectedValueOnce(new Error("Could not run the checks."));
+    render(tree(PROPOSAL));
+    press("name", T.PART_ACCEPT);
+    await settle(400);
+    expect(proposeButton()).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: RAIL_CHECK.BUTTON }));
+    await settle(400);
+    expect(proposeButton()).toBeEnabled();
   });
 
   it("shows today's submitted note when the change is held", async () => {
