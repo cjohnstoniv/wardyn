@@ -336,16 +336,14 @@ func TestUserTypeRestrictions_NoEmailAuditAlerts(t *testing.T) {
 	}
 }
 
-// The read-error and portal-grant pins below need no database: utFakeStore stands in for the restrictions
-// and portal grants, and the authenticator's role mappings can fail.
+// The read-error and portal-person pins below need no database: utFakeStore stands in for the
+// restrictions, and the authenticator's role mappings can fail.
 
 type utFakeStore struct {
 	store.Store
-	store.PortalGrantStore
 	named             []string
 	namedErr, listErr error
 	byType            map[string][]types.Restriction
-	portalGrant       *types.PortalGrant
 }
 
 var _ store.RestrictionStore = (*utFakeStore)(nil)
@@ -374,12 +372,6 @@ func (f *utFakeStore) GetRestrictionsByID(context.Context, []uuid.UUID) ([]types
 }
 func (f *utFakeStore) RestrictionUserTypes(context.Context) ([]string, error) {
 	return slices.Clone(f.named), f.namedErr
-}
-func (f *utFakeStore) GetPortalGrantByID(_ context.Context, id uuid.UUID, _ time.Time) (types.PortalGrant, error) {
-	if f.portalGrant == nil || f.portalGrant.ID != id {
-		return types.PortalGrant{}, store.ErrNotFound
-	}
-	return *f.portalGrant, nil
 }
 
 type failingRoleMappings struct{ err error }
@@ -468,49 +460,44 @@ func TestUserTypeRestrictions_ReadErrors(t *testing.T) {
 	}
 }
 
-// TestUserTypeRestrictions_PortalGrantUnresolvable: a portal grant's request carries no sign-in to derive,
-// so it is treated as an unusable snapshot: enforce refuses as stale, audit alerts as unresolvable.
-func TestUserTypeRestrictions_PortalGrantUnresolvable(t *testing.T) {
-	g := types.PortalGrant{ID: uuid.New(), DelegateID: uuid.New(), Principal: utSub, UserType: "engineer"}
-	ctx := func() context.Context {
-		base := withHumanIdentity(context.Background(), utSub, "", oidc.RoleUser, "engineer", []string{}, false)
-		return audit.WithDelegation(base, types.DelegationVia{Delegate: g.DelegateID, Grant: g.ID})
+// TestUserTypeRestrictions_PortalPersonSkipped: a portal person's type is their portal row's, not a
+// sign-in's, so there is nothing to derive: both modes leave the stamped set as it is, with no alert and no
+// refusal row. A delegated token's request, which carries its sign-in, is still derived.
+func TestUserTypeRestrictions_PortalPersonSkipped(t *testing.T) {
+	const person = types.PortalPersonPrefix + "ut-issuer-key:ut-person-1"
+	via := types.DelegationVia{Delegate: uuid.New(), Grant: uuid.New()}
+	ctx := func(sub string) context.Context {
+		base := withHumanIdentity(context.Background(), sub, "", oidc.RoleUser, "engineer", []string{}, false)
+		return audit.WithDelegation(base, via)
 	}
-	q := contextQuery{users: []string{types.CanonicalUserSubject(utSub)}, groups: []string{}, userType: "engineer", own: true}
 	r := types.Restriction{ID: uuid.New(), Name: "ut-contractor-floor"}
-	t.Run("enforce", func(t *testing.T) {
-		srv, h := newUTFake(t, identityNarrowingEnforce, &utFakeStore{named: []string{"contractor"}, portalGrant: &g,
-			byType: map[string][]types.Restriction{"contractor": {r}}}, nil)
-		if _, err := srv.userTypeRestrictions(ctx(), q, nil); !errors.Is(err, errGroupsSnapshotStale) {
-			t.Errorf("portal grant, enforce: %v, want %v", err, errGroupsSnapshotStale)
-		}
-		n := 0
-		for _, ev := range h.audit.snapshot() {
-			if ev.Action == authz.AuditAction && strings.Contains(string(ev.Data), string(authz.ReasonGroupsSnapshotStale)) {
-				n++
+	have := []types.Restriction{{ID: uuid.New(), Name: "ut-today"}}
+	// The groups would match contractor if the person's sign-in were derived.
+	q := contextQuery{users: []string{types.CanonicalUserSubject(person)}, groups: []string{"ut-contractors"}, userType: "engineer", own: true}
+	for _, mode := range []string{identityNarrowingEnforce, identityNarrowingAudit} {
+		t.Run(mode, func(t *testing.T) {
+			srv, h := newUTFake(t, mode, &utFakeStore{named: []string{"contractor"},
+				byType: map[string][]types.Restriction{"contractor": {r}}}, nil)
+			got, err := srv.userTypeRestrictions(ctx(person), q, have)
+			if err != nil || len(got) != 1 || got[0].ID != have[0].ID {
+				t.Errorf("portal person, %s: %v %v, want the stamped set unchanged", mode, got, err)
 			}
-		}
-		if n != 1 {
-			t.Errorf("portal grant, enforce: %d refusal rows, want 1", n)
-		}
-	})
-	t.Run("audit", func(t *testing.T) {
-		srv, h := newUTFake(t, identityNarrowingAudit, &utFakeStore{named: []string{"contractor"}, portalGrant: &g,
-			byType: map[string][]types.Restriction{"contractor": {r}}}, nil)
-		if got, err := srv.userTypeRestrictions(ctx(), q, nil); err != nil || len(got) != 0 {
-			t.Errorf("portal grant, audit: %v %v, want today's set", got, err)
-		}
-		if a := utFakeAlerts(t, h); len(a) != 1 || !a[0].Unresolvable {
-			t.Errorf("portal grant, audit: alerts %+v, want one unresolvable", a)
-		}
-	})
-	t.Run("not a portal grant", func(t *testing.T) {
-		// The same delegation id naming no portal grant (a delegated token, which carries its sign-in) is derived.
+			if a := utFakeAlerts(t, h); len(a) != 0 {
+				t.Errorf("portal person, %s: %d alert rows, want none", mode, len(a))
+			}
+			for _, ev := range h.audit.snapshot() {
+				if ev.Action == authz.AuditAction {
+					t.Errorf("portal person, %s: refusal row %s, want none", mode, ev.Data)
+				}
+			}
+		})
+	}
+	t.Run("delegated token", func(t *testing.T) {
 		srv, _ := newUTFake(t, identityNarrowingEnforce, &utFakeStore{named: []string{"contractor"},
 			byType: map[string][]types.Restriction{"contractor": {r}}}, nil)
 		dq := q
-		dq.groups = []string{"ut-contractors"}
-		if got, err := srv.userTypeRestrictions(ctx(), dq, nil); err != nil || len(got) != 1 || got[0].ID != r.ID {
+		dq.users = []string{types.CanonicalUserSubject(utSub)}
+		if got, err := srv.userTypeRestrictions(ctx(utSub), dq, nil); err != nil || len(got) != 1 || got[0].ID != r.ID {
 			t.Errorf("delegated token, enforce: %v %v, want R", got, err)
 		}
 	})
