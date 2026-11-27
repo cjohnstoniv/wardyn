@@ -55,6 +55,9 @@ func TestStaleSnapshotIsDecidedOnlyWhereItIsRecorded(t *testing.T) {
 		// restrictionsFor decides it for a group-keyed restriction the unit tiers know nothing of, and
 		// records it the same way (governance_restrictions.go).
 		"restrictionsFor": true,
+		// userTypeRestrictions decides it under WARDYN_IDENTITY_NARROWING=enforce when a restriction names a user
+		// type other than the stamped one, and records it the same way (restriction_user_types.go).
+		"userTypeRestrictions": true,
 	}
 
 	raisers, records := staleSentinelSites(t)
