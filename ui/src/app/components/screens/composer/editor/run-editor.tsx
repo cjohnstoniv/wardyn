@@ -114,11 +114,13 @@ export interface RunEditorProps {
   /** The assistant session the draft is for; edits are posted to it and the launch names it. */
   sessionId?: string;
   target?: AssistantTarget;
+  /** A sentence the screen already says elsewhere (the chat's): the draft's own failure line leaves it out. */
+  shownElsewhere?: string | null;
   /** Milliseconds between the last change and the server's checks. */
   debounceMs?: number;
 }
 
-export function RunEditor({ proposal, sessionId, target = { kind: "run" }, debounceMs = 400 }: RunEditorProps) {
+export function RunEditor({ proposal, sessionId, target = { kind: "run" }, shownElsewhere = null, debounceMs = 400 }: RunEditorProps) {
   const navigate = useNavigate();
   const [parts, setParts] = React.useState<PartState[]>(() => mergeProposal((sessionId && kept.get(sessionId)) || [], proposal));
   const [checks, setChecks] = React.useState<AssistantChecks | null>(null);
@@ -206,6 +208,7 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, debou
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [changes]);
 
+  const editShown = editFailed !== null && editFailed === shownElsewhere ? null : editFailed;
   const edited = parts.filter((p) => p.status === "accepted" && p.edited && !same(p.value, p.proposed));
   const checkedAgain = edited.filter((p) => (editedAt[p.section] ?? Infinity) <= answered);
   // A clamped field the draft does not set is the server filling in a default: shown as that.
@@ -278,7 +281,7 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, debou
           ))}
         </div>
       )}
-      {(accepted > 0 || checks || failed || editFailed) && <ChecksStrip checks={checks} subject="" kind={target.kind} busy={busy} failed={[editFailed, failed]} leftOut={left.length > 0} />}
+      {(accepted > 0 || checks || failed || editShown) && <ChecksStrip checks={checks} subject="" kind={target.kind} busy={busy} failed={[editShown, failed]} leftOut={left.length > 0} />}
       {accepted > 0 && failed && (
         <Button type="button" variant="outline" size="sm" onClick={checkAgain}>
           {RAIL_CHECK.BUTTON}

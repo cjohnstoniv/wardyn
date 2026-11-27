@@ -24,7 +24,18 @@ export function draftLines(proposal: Proposal | null): number {
 }
 
 /** `target` is what the draft is for; it is the address's own target when the screen names none. */
-export function ComposerDraftPanel({ proposal, sessionId, target: named }: { proposal: Proposal | null; sessionId?: string; target?: AssistantTarget }) {
+export function ComposerDraftPanel({
+  proposal,
+  sessionId,
+  target: named,
+  shownElsewhere,
+}: {
+  proposal: Proposal | null;
+  sessionId?: string;
+  target?: AssistantTarget;
+  /** A sentence the screen already says (the chat's), which the editor does not say a second time. */
+  shownElsewhere?: string | null;
+}) {
   const { search } = useLocation();
   const target = named ?? composerTarget(search);
   const runDraft = target.kind === "run";
@@ -32,7 +43,7 @@ export function ComposerDraftPanel({ proposal, sessionId, target: named }: { pro
     <section data-testid="composer-draft-panel" className="min-w-0 space-y-3">
       <p className="text-body text-muted-foreground">{T.DRAFT_LEAD}</p>
       {runDraft ? (
-        <RunEditor proposal={proposal} sessionId={sessionId} target={target} />
+        <RunEditor proposal={proposal} sessionId={sessionId} target={target} shownElsewhere={shownElsewhere} />
       ) : (
         <>
           {proposal?.parts.map((part, i) => (

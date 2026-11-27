@@ -476,6 +476,72 @@ describe("when the assistant stops", () => {
     expect(message).not.toHaveBeenCalled();
   });
 
+  // Every way a session ends or becomes unusable: nothing is sent to it afterwards, not a waiting message and not a
+  // later edit. (composer-screen.tsx lists them where `sessionOver` is defined.)
+  describe.each([
+    [1, "state ended", () => [ev("state", { state: "ended" })]],
+    [2, "state idle", () => [ev("state", { state: "idle" })]],
+    [3, "notice idle", () => [ev("notice", { notice: "idle" })]],
+    [4, "notice provider_error", () => [ev("notice", { notice: "provider_error" })]],
+    [5, "error tools_unavailable", () => [ev("error", { code: "tools_unavailable" })]],
+  ])("when the stream says (%i) %s", (n, _name, events) => {
+    it("sends neither the waiting message nor a later edit", async () => {
+      const answer = await waitingMessage(`5b1d2f3a-0000-4000-8000-0000000099${n}0`);
+      await inOneTurn(events(), answer);
+      expect(message).not.toHaveBeenCalled();
+      const before = edits.mock.calls.length;
+      const panel = screen.getByTestId("composer-draft-panel");
+      const buttons = within(panel).queryAllByRole("button", { name: T.PART_DISCARD });
+      for (const b of buttons) await userEvent.click(b);
+      expect(edits.mock.calls.length).toBe(before);
+    });
+  });
+
+  it("ends the chat the same way when the poll finds the session erased", async () => {
+    vi.stubGlobal("EventSource", undefined);
+    vi.spyOn(assistant, "pollEvents").mockRejectedValue(new HttpError(404, "No such session.", "assistant_session_not_found"));
+    create.mockResolvedValue({ ...SESSION, id: "5b1d2f3a-0000-4000-8000-0000000000a9" });
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: T.START }));
+    expect(await screen.findByText(T.ENDED)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: T.END })).toBeNull();
+  });
+
+  it("ends the chat when an edit is answered as for a session that is gone, and does not send the edit or the message again", async () => {
+    edits.mockReset().mockRejectedValue(new HttpError(409, "The session has ended."));
+    create.mockResolvedValue({ ...SESSION, id: "5b1d2f3a-0000-4000-8000-0000000000a8" });
+    await ready();
+    await push(ev("proposal", { parts: [{ section: "allowed_domains", value: ["github.com"] }], dropped: [] }));
+    await userEvent.click(within(await screen.findByTestId("composer-draft-panel")).getByRole("button", { name: T.PART_ACCEPT }));
+    expect(await screen.findByText(T.ENDED)).toBeInTheDocument();
+    expect(edits).toHaveBeenCalledTimes(1);
+    expect(message).not.toHaveBeenCalled();
+  });
+
+  it("says a persistent edit refusal once: in the chat when Send hit it", async () => {
+    edits.mockReset().mockRejectedValue(new Error("The session could not take that edit."));
+    create.mockResolvedValue({ ...SESSION, id: "5b1d2f3a-0000-4000-8000-0000000000a7" });
+    await ready();
+    await push(ev("proposal", { parts: [{ section: "allowed_domains", value: ["github.com"] }], dropped: [] }));
+    await userEvent.click(within(await screen.findByTestId("composer-draft-panel")).getByRole("button", { name: T.PART_ACCEPT }));
+    await waitFor(() => expect(within(screen.getByTestId("composer-draft-panel")).getAllByRole("alert").length).toBe(1));
+    await userEvent.type(screen.getByRole("textbox", { name: T.CHAT_PLACEHOLDER }), "now allow it");
+    await userEvent.click(screen.getByRole("button", { name: T.SEND }));
+    await waitFor(() => expect(within(screen.getByTestId("composer-chat")).getAllByRole("alert").map((a) => a.textContent)).toContain("The session could not take that edit."));
+    expect(screen.getAllByRole("alert").filter((a) => a.textContent === "The session could not take that edit.")).toHaveLength(1);
+  });
+
+  it("carries a message that was typed and not sent into the chat a Try again starts", async () => {
+    create.mockReset().mockResolvedValueOnce({ ...SESSION, id: "5b1d2f3a-0000-4000-8000-0000000000a5" }).mockResolvedValueOnce({ ...SESSION, id: "5b1d2f3a-0000-4000-8000-0000000000a6" });
+    await ready();
+    await userEvent.type(screen.getByRole("textbox", { name: T.CHAT_PLACEHOLDER }), "not sent yet");
+    await push(ev("notice", { notice: "provider_error" }));
+    await userEvent.click(await screen.findByRole("button", { name: T.TRY_AGAIN }));
+    await userEvent.click(await screen.findByRole("button", { name: T.START }));
+    await push(ev("state", { state: "ready" }));
+    expect(await screen.findByRole("textbox", { name: T.CHAT_PLACEHOLDER })).toHaveValue("not sent yet");
+  });
+
   it("drops a chat message that waited for an edit while its session ended", async () => {
     let answer: () => void = () => undefined;
     edits.mockReset().mockImplementation(() => new Promise((ok) => (answer = () => ok({ seq: 1 }))));
@@ -573,6 +639,32 @@ describe("ending", () => {
     expect(await screen.findByText(T.ENDED)).toBeInTheDocument();
     cleanup();
     expect(end).toHaveBeenCalledTimes(1);
+  });
+
+  it("says End's failure when the poll found the session ended first, since the same chat is still on screen", async () => {
+    let fail: (e: Error) => void = () => undefined;
+    end.mockImplementationOnce(() => new Promise<void>((_ok, no) => (fail = no)));
+    create.mockResolvedValue({ ...SESSION, id: "5b1d2f3a-0000-4000-8000-0000000000f1" });
+    await ready();
+    await userEvent.click(screen.getByRole("button", { name: T.END }));
+    await push(ev("state", { state: "ended" }));
+    await act(async () => fail(new HttpError(500, "The run could not be stopped. Try again.")));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The run could not be stopped. Try again.");
+  });
+
+  it("stays silent about a late End failure for a session that is no longer on screen", async () => {
+    let fail: (e: Error) => void = () => undefined;
+    end.mockImplementationOnce(() => new Promise<void>((_ok, no) => (fail = no)));
+    create.mockResolvedValue({ ...SESSION, id: "5b1d2f3a-0000-4000-8000-0000000000f2" });
+    await ready();
+    await userEvent.click(screen.getByRole("button", { name: T.END }));
+    await push(ev("state", { state: "ended" }));
+    create.mockResolvedValue({ ...SESSION, id: "5b1d2f3a-0000-4000-8000-0000000000f3" });
+    await userEvent.click(await screen.findByRole("button", { name: T.START_AGAIN }));
+    await userEvent.click(await screen.findByRole("button", { name: T.START }));
+    await screen.findByTestId("composer-starting");
+    await act(async () => fail(new HttpError(500, "The run could not be stopped. Try again.")));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("leaves a replacement chat alone when the old session's End answers late", async () => {

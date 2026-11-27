@@ -33,6 +33,8 @@ const STREAM_FAILURES = 2;
 const HELD_OPEN_MS = 60_000;
 // A long-poll that fails this many times in a row stops, and the screen says so.
 const POLL_FAILURES = 5;
+// The server answers at most this many events a page (internal/api/assistant_session_events.go): a full page may have more behind it.
+const POLL_PAGE = 48;
 
 export interface ComposerStreamOptions {
   sessionId: string;
@@ -76,9 +78,11 @@ export function openComposerStream(opts: ComposerStreamOptions): () => void {
         const page = await assistant.pollEvents(opts.sessionId, after);
         if (closed) return;
         failures = 0;
+        const before = after;
         deliver(page.events);
         opts.onLetters?.(page.letters ?? {});
-        if (page.state === "ended") {
+        // An ended session still has its last events to read: a full page that moved on is followed by the next.
+        if (page.state === "ended" && !(page.events.length >= POLL_PAGE && after > before)) {
           opts.onEnded?.();
           return;
         }

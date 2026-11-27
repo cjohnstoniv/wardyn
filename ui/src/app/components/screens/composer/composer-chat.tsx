@@ -21,12 +21,20 @@ export interface ComposerChatProps {
   /** False while the assistant is not ready, or the chat has ended: nothing can be sent. */
   canSend: boolean;
   onSend: (text: string) => Promise<void>;
+  /** What the box holds when it first shows, for a chat that takes over from one with an unsent message. */
+  initialText?: string;
+  /** Told what the box holds each time it changes, so the screen can keep it across a new chat. */
+  onTextChange?: (text: string) => void;
   /** Lines under the messages: the provider notice, the ended wording, an error. */
   children?: React.ReactNode;
 }
 
-export function ComposerChat({ items, letters, turns, canSend, onSend, children }: ComposerChatProps) {
-  const [text, setText] = React.useState("");
+export function ComposerChat({ items, letters, turns, canSend, onSend, initialText = "", onTextChange, children }: ComposerChatProps) {
+  const [text, setTextState] = React.useState(initialText);
+  const setText = (t: string) => {
+    setTextState(t);
+    onTextChange?.(t);
+  };
   const [busy, setBusy] = React.useState(false);
   const send = async () => {
     const typed = text;

@@ -21,7 +21,7 @@ import { Chip } from "../../wardyn/primitives";
 import { usePrincipal } from "../../wardyn/operator-context";
 import { ComposerChat } from "./composer-chat";
 import { ComposerDraftPanel, draftLines } from "./composer-draft-panel";
-import { afterEdits, releaseEdits } from "./editor/edit-queue";
+import { afterEdits, isSessionGone, onEditsEnded, releaseEdits } from "./editor/edit-queue";
 import { carryKept } from "./editor/run-editor";
 import { PhoneDraftBar, PhoneDraftSheet, useIsPhone } from "./composer-phone";
 import { ComposerPreview, kindLabel } from "./composer-preview";
@@ -90,13 +90,36 @@ export function ComposerScreen() {
     gen.current++;
   };
 
-  // The session is over on the server (the stream or the poll said so, or the provider failed): nothing more is sent
-  // to it. Done here, in the handler, and not in an effect, so a message waiting for its edits sees it at once.
-  const sessionOver = (id: string) => {
+  // The session on screen, kept after it is over so a late answer for it (End) can still be said.
+  const shown = React.useRef<string | null>(null);
+  // What was typed and not sent, which a Try again carries into the new chat.
+  const typed = React.useRef("");
+
+  // Every way a session ends or becomes unusable goes through here, and nothing is sent to it afterwards: it clears
+  // the live id and lets the edit queue go, in the handler and not in an effect, so a message waiting for its edits
+  // sees it at once. The ways:
+  //   - state ended or idle, notice idle or provider_error (the stream's events)  -> onEvents
+  //   - the error event tools_unavailable (the relay exits)                        -> onEvents
+  //   - the long-poll answers ended                                               -> onEnded
+  //   - the long-poll answers 404 assistant_session_not_found (an erased session)  -> onFailed
+  //   - an edit post answered 409, role denied or not found (edit-queue)           -> onEditsEnded
+  //   - a chat post answered 409 or role denied                                    -> send
+  //   - the person's End, and leaving the screen                                   -> end, the cleanup
+  const sessionOver = React.useCallback((id: string) => {
     if (live.current !== id) return;
     live.current = null;
     releaseEdits(id);
-  };
+  }, []);
+  // A session found gone by an answer rather than an event: the chat ends as it does for an ended one.
+  const gone = React.useCallback(
+    (id: string) => {
+      if (live.current === id) closeStream.current?.();
+      sessionOver(id);
+      setPhase((p) => (p.name === "session" && p.session.id === id && !p.closed ? { ...p, closed: true } : p));
+    },
+    [sessionOver],
+  );
+  React.useEffect(() => onEditsEnded(gone), [gone]);
 
   const stopStream = React.useCallback(() => {
     closeStream.current?.();
@@ -128,6 +151,7 @@ export function ComposerScreen() {
       // A session that ended is not ended again by leaving; the next Start makes its own.
       if (live.current) releaseEdits(live.current);
       live.current = null;
+      shown.current = null;
       setFold(carry);
       setPollEnded(false);
       setStreamFailed(null);
@@ -156,6 +180,7 @@ export function ComposerScreen() {
 
   React.useEffect(() => {
     takesOver.current = null;
+    typed.current = "";
     void begin(EMPTY_COMPOSER);
     return () => {
       supersede();
@@ -186,6 +211,7 @@ export function ComposerScreen() {
         return;
       }
       live.current = session.id;
+      shown.current = session.id;
       // A session that took over from another (Try again) keeps what the person accepted and edited.
       if (takesOver.current) carryKept(takesOver.current, session.id);
       takesOver.current = null;
@@ -195,7 +221,7 @@ export function ComposerScreen() {
         sessionId: session.id,
         onEvents: (events) => {
           const seen = foldEvents(EMPTY_COMPOSER, events);
-          if (seen.ended || seen.providerError) sessionOver(session.id);
+          if (seen.ended || seen.providerError || seen.toolsUnavailable) sessionOver(session.id);
           setFold((f) => foldEvents(f, events));
         },
         onEnded: () => {
@@ -203,7 +229,7 @@ export function ComposerScreen() {
           setPollEnded(true);
         },
         onLetters: (l) => Object.keys(l ?? {}).length > 0 && setLetters(l),
-        onFailed: (e) => setStreamFailed(getErrorMessage(e)),
+        onFailed: (e) => (isSessionGone(e) ? gone(session.id) : setStreamFailed(getErrorMessage(e))),
       });
     } catch (e) {
       if (gen.current !== mine) return;
@@ -259,7 +285,8 @@ export function ComposerScreen() {
       await assistant.endSession(id);
     } catch (e) {
       // The run may still be running: say what the server said and keep End, which asks again.
-      if (live.current === id) setChatError(getErrorMessage(e));
+      // The session may have been found ended meanwhile; it is still the one on screen, and the run may still run.
+      if (shown.current === id) setChatError(getErrorMessage(e));
       return;
     }
     // The answer can come late: a session that was replaced meanwhile is not this one, and is left as it is.
@@ -274,6 +301,7 @@ export function ComposerScreen() {
   // The new session's seqs start at 1 again, so what is carried over keeps its own generation.
   const again = (keepChat: boolean) => {
     if (phase.name === "session") takesOver.current = phase.session.id;
+    if (!keepChat) typed.current = "";
     void begin({ ...EMPTY_COMPOSER, gen: fold.gen + 1, proposal: fold.proposal, items: keepChat ? fold.items : [] });
   };
 
@@ -338,7 +366,7 @@ export function ComposerScreen() {
     if (!ready && ending === null && !fold.providerError && !fold.items.length) {
       body = <ComposerStarting provider={session.provider} runId={session.run_id} fetching={session.state === "fetching"} />;
     } else {
-      const draft = <ComposerDraftPanel proposal={fold.proposal} sessionId={session.id} />;
+      const draft = <ComposerDraftPanel proposal={fold.proposal} sessionId={session.id} shownElsewhere={chatError} />;
       const sideBySide = (
         <>
           {phone ? (
@@ -350,7 +378,15 @@ export function ComposerScreen() {
             </>
           ) : null}
           <div className="grid min-w-0 gap-4 min-[760px]:grid-cols-[minmax(0,420px)_minmax(0,1fr)]">
-            <ComposerChat items={fold.items} letters={letters} turns={fold.turns} canSend={ready && ending === null && !fold.providerError} onSend={send}>
+            <ComposerChat
+              items={fold.items}
+              letters={letters}
+              turns={fold.turns}
+              canSend={ready && ending === null && !fold.providerError}
+              onSend={send}
+              initialText={typed.current}
+              onTextChange={(t) => (typed.current = t)}
+            >
               {fold.providerError && ending !== "tools" && ending !== "reason" && ending !== "note" && (
                 <AssistantAvailability state="provider_error" providerName={session.provider} onRetry={() => again(true)} />
               )}
