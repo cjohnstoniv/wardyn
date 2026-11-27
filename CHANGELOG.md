@@ -19,7 +19,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Changed
 
-- A run on the server's own Kubernetes cluster that loses its control plane for longer than its allowance, on a namespace whose network policy check passed, is kept with its network stopped, and its owner can revive it. Deleting such a run's proxy pod by hand no longer removes its agent (#4085).
+- A run on the server's own Kubernetes cluster that is lost in an outage is now kept, with its proxy stopped and no network, on a namespace whose network policy check passed, and its owner can revive it. Deleting such a run's proxy pod by hand no longer removes its agent (#4085).
 - A governance limit set after a session opened now closes an open UI-app socket, noVNC or sign-in display, or inbound app socket within about a minute, and ends a desktop sign-in as an expired one ends; an open SSH connection made with a registered key still runs until it ends (#3943).
 - The console says a change waits for approval, not for a second person, where a change may need more than one approval.
 
