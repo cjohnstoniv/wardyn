@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/authz"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -57,18 +58,23 @@ func (s *Server) reviveIdentityRestrictions(ctx context.Context, run types.Agent
 		return list, nil
 	}
 	return s.userTypeRestrictions(ctx, contextQuery{users: subj.users, groups: subj.groups,
-		userType: subj.userType, email: oidcEmailFromContext(ctx)}, list)
+		userType: subj.userType, own: true, email: oidcEmailFromContext(ctx)}, list)
 }
 
 // userTypeRestrictions adds to have the restrictions keyed on a user type q's sign-in matches other than
 // its stamped one, under enforce; under audit it returns have and records what enforce would add. A
-// deployment without single sign-on, a store without restrictions, or a query that is not the caller's
-// own (no email) returns have. With no restriction naming a type other than the stamped one, nothing is
-// derived. Groups that cannot be evaluated hide the types they would match: enforce refuses, as
-// restrictionsFor does for a group-keyed restriction, and audit records the alert as unresolvable.
+// deployment without single sign-on, a store without restrictions, a query that is not the caller's own,
+// or a service identity's request (its type is its row's, not a sign-in's) returns have. With no
+// restriction naming a type other than the stamped one, nothing is derived. Groups that cannot be
+// evaluated hide the types they would match, and so does a portal grant, whose request carries the
+// person's sub and type but not their sign-in: enforce refuses, as restrictionsFor does for a group-keyed
+// restriction, and audit records the alert as unresolvable.
 func (s *Server) userTypeRestrictions(ctx context.Context, q contextQuery, have []types.Restriction) ([]types.Restriction, error) {
 	rs, ok := s.restrictionStore()
-	if !ok || s.cfg.OIDC == nil || q.email == "" {
+	if !ok || s.cfg.OIDC == nil || !q.own {
+		return have, nil
+	}
+	if _, _, isService := serviceIdentityFromContext(ctx); isService {
 		return have, nil
 	}
 	enforce := identityNarrowingEnforced()
@@ -80,7 +86,7 @@ func (s *Server) userTypeRestrictions(ctx context.Context, q contextQuery, have 
 	if len(others) == 0 {
 		return have, nil
 	}
-	if q.unusable {
+	if q.unusable || s.viaPortalGrant(ctx) {
 		if enforce {
 			// Decided and recorded here, as restrictionsFor does: a display read writes no row.
 			if !isDisplayRead(ctx) {
@@ -122,6 +128,18 @@ func (s *Server) userTypeRestrictions(ctx context.Context, q contextQuery, have 
 	}
 	s.recordUserTypeRestrictionAlert(ctx, q.userType, matched, extra, false)
 	return have, nil
+}
+
+// viaPortalGrant reports whether ctx's request came through a portal grant. Its identity is the grant's
+// principal and stamped type with an empty group list and no email (delegation_portal.go), so their
+// sign-in cannot be derived. A grant whose lookup fails counts as one.
+func (s *Server) viaPortalGrant(ctx context.Context) bool {
+	via, ok := audit.DelegationFrom(ctx)
+	if !ok {
+		return false
+	}
+	_, _, found := s.portalGrantLive(ctx, via)
+	return found
 }
 
 // userTypesUnreadable is a failed read of the user types q's sign-in matches or of their restrictions:

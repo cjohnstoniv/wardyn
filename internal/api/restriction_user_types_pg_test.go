@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/authz"
 	"github.com/cjohnstoniv/wardyn/internal/policyref"
@@ -189,6 +191,11 @@ func TestUserTypeRestrictions_DisplayReadWritesNoAlert(t *testing.T) {
 	if a := e.alerts(t); len(a) != 0 {
 		t.Errorf("display read: %d alert rows, want none", len(a))
 	}
+	// The display read took no place in the day's set: the person's next real request writes the row.
+	treeCeiling(t, e.govEnv, utPersonCtx())
+	if a := e.alerts(t); len(a) != 1 {
+		t.Errorf("a real request after the display read: %d alert rows, want 1", len(a))
+	}
 }
 
 func TestUserTypeRestrictions_DisplayReadEnforceStaleWritesNoRow(t *testing.T) {
@@ -260,11 +267,15 @@ func TestUserTypeRestrictions_NilOIDCChangesNothing(t *testing.T) {
 	for _, mode := range []string{identityNarrowingAudit, identityNarrowingEnforce} {
 		t.Run(mode, func(t *testing.T) {
 			e, r := newUTEnv(t, mode, true, func(c *Config) { c.OIDC = nil })
-			if c, err := e.srv.effectiveCeiling(utPersonCtx()); err == nil && (deniesX(c) || slices.Contains(c.RestrictionIDs, r.ID)) {
+			c, err := e.srv.effectiveCeiling(utPersonCtx())
+			if err != nil {
+				t.Fatalf("no sign-in: %v, want the ceiling resolved", err)
+			}
+			if deniesX(c) || slices.Contains(c.RestrictionIDs, r.ID) {
 				t.Errorf("no sign-in: denied %v ids %v, want R not applied", c.Spec.DeniedDomains, c.RestrictionIDs)
 			}
 			q := contextQuery{users: []string{types.CanonicalUserSubject(utSub)}, groups: []string{"ut-contractors"}, userType: "engineer",
-				email: utSub + "@corp.example"}
+				own: true, email: utSub + "@corp.example"}
 			if got, err := e.srv.userTypeRestrictions(utPersonCtx(), q, nil); err != nil || len(got) != 0 {
 				t.Errorf("no sign-in: userTypeRestrictions = %v %v, want nothing added", got, err)
 			}
@@ -302,4 +313,205 @@ func TestUserTypeRestrictions_AlertOncePerPersonSetAndDay(t *testing.T) {
 	if n := len(e.alerts(t)); n != 3 {
 		t.Errorf("the next UTC day: %d alert rows, want 3", n)
 	}
+}
+
+// utNoEmailCtx is the person's own request from a sign-in that carried no email claim.
+func utNoEmailCtx() context.Context { return withOIDCEmail(utPersonCtx(), "") }
+
+func TestUserTypeRestrictions_NoEmailEnforced(t *testing.T) {
+	e, r := newUTEnv(t, identityNarrowingEnforce, true)
+	c := treeCeiling(t, e.govEnv, utNoEmailCtx())
+	if !deniesX(c) || !slices.Contains(c.RestrictionIDs, r.ID) {
+		t.Errorf("no email, enforce: denied %v ids %v, want R from the groups", c.Spec.DeniedDomains, c.RestrictionIDs)
+	}
+}
+
+func TestUserTypeRestrictions_NoEmailAuditAlerts(t *testing.T) {
+	e, r := newUTEnv(t, identityNarrowingAudit, true)
+	if c := treeCeiling(t, e.govEnv, utNoEmailCtx()); deniesX(c) {
+		t.Errorf("no email, audit: denied %v, want R not applied", c.Spec.DeniedDomains)
+	}
+	if a := e.alerts(t); len(a) != 1 || len(a[0].Restrictions) != 1 || a[0].Restrictions[0].ID != r.ID {
+		t.Errorf("no email, audit: alerts %+v, want one naming R", a)
+	}
+}
+
+// The read-error and portal-grant pins below need no database: utFakeStore stands in for the restrictions
+// and portal grants, and the authenticator's role mappings can fail.
+
+type utFakeStore struct {
+	store.Store
+	store.PortalGrantStore
+	named             []string
+	namedErr, listErr error
+	byType            map[string][]types.Restriction
+	portalGrant       *types.PortalGrant
+}
+
+var _ store.RestrictionStore = (*utFakeStore)(nil)
+
+func (f *utFakeStore) ListUserTypes(context.Context) ([]types.UserType, error) {
+	return []types.UserType{{ID: types.UserTypeStandard, BuiltIn: true}, {ID: "contractor", Priority: 1},
+		{ID: "intern", Priority: 2}, {ID: "engineer", Priority: 10}}, nil
+}
+func (f *utFakeStore) ListRestrictions(context.Context) ([]types.Restriction, error) { return nil, nil }
+func (f *utFakeStore) GetRestriction(context.Context, uuid.UUID) (types.Restriction, error) {
+	return types.Restriction{}, store.ErrNotFound
+}
+func (f *utFakeStore) PutRestriction(context.Context, types.Restriction, string) (types.Restriction, error) {
+	return types.Restriction{}, store.ErrNotFound
+}
+func (f *utFakeStore) DeleteRestriction(context.Context, uuid.UUID) (types.Restriction, error) {
+	return types.Restriction{}, store.ErrNotFound
+}
+func (f *utFakeStore) ListRestrictionsFor(_ context.Context, _, _ []string, userType string) ([]types.Restriction, error) {
+	return f.byType[userType], f.listErr
+}
+func (f *utFakeStore) HasGroupTierRestrictions(context.Context) (bool, error) { return false, nil }
+func (f *utFakeStore) CountRestrictions(context.Context) (int, error)         { return 0, nil }
+func (f *utFakeStore) GetRestrictionsByID(context.Context, []uuid.UUID) ([]types.Restriction, error) {
+	return nil, nil
+}
+func (f *utFakeStore) RestrictionUserTypes(context.Context) ([]string, error) {
+	return slices.Clone(f.named), f.namedErr
+}
+func (f *utFakeStore) GetPortalGrantByID(_ context.Context, id uuid.UUID, _ time.Time) (types.PortalGrant, error) {
+	if f.portalGrant == nil || f.portalGrant.ID != id {
+		return types.PortalGrant{}, store.ErrNotFound
+	}
+	return *f.portalGrant, nil
+}
+
+type failingRoleMappings struct{ err error }
+
+func (f failingRoleMappings) ListRoleMappings(context.Context) ([]oidc.RoleMapping, error) {
+	return nil, f.err
+}
+
+// newUTFake is a server over f whose authenticator derives over the role mappings newUTEnv uses, or fails
+// with mappingsErr when it is set.
+func newUTFake(t *testing.T, mode string, f *utFakeStore, mappingsErr error) (*Server, *harness) {
+	t.Helper()
+	t.Setenv(envIdentityNarrowing, mode)
+	var mappings oidc.RoleMappingSource = countingRoleMappings{reads: &atomic.Int32{}, rows: []oidc.RoleMapping{
+		{Value: "ut-contractors", Role: oidc.RoleUser, UserType: "contractor"},
+		{Value: "ut-engineers", Role: oidc.RoleUser, UserType: "engineer"},
+	}}
+	if mappingsErr != nil {
+		mappings = failingRoleMappings{err: mappingsErr}
+	}
+	auth := newAccessAuth(t, nil, "", nil, nil, func(c *oidc.Config) { c.RoleMappings, c.UserTypes = mappings, f })
+	h := newHarness(t)
+	cfg := baseTestConfig(h, f)
+	cfg.OIDC = auth
+	return New(cfg), h
+}
+
+func utFakeQuery() contextQuery {
+	return contextQuery{users: []string{types.CanonicalUserSubject(utSub)}, groups: []string{"ut-contractors", "ut-engineers"},
+		userType: "engineer", own: true, email: utSub + "@corp.example"}
+}
+
+func utFakeAlerts(t *testing.T, h *harness) []utAlert {
+	t.Helper()
+	var out []utAlert
+	for _, ev := range h.audit.snapshot() {
+		if ev.Action == "governance.restriction.alert" {
+			var a utAlert
+			if err := json.Unmarshal(ev.Data, &a); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// TestUserTypeRestrictions_ReadErrors: each read the union makes, failing. enforce returns the error, so the
+// ceiling fails as a store error does; audit keeps today's set and writes one unresolvable alert.
+func TestUserTypeRestrictions_ReadErrors(t *testing.T) {
+	boom := errors.New("store down")
+	r := types.Restriction{ID: uuid.New(), Name: "ut-contractor-floor"}
+	have := []types.Restriction{{ID: uuid.New(), Name: "ut-today"}}
+	cases := map[string]struct {
+		f           utFakeStore
+		mappingsErr error
+	}{
+		"restriction user types": {f: utFakeStore{namedErr: boom}},
+		"role mappings":          {f: utFakeStore{named: []string{"contractor"}}, mappingsErr: boom},
+		"restrictions on a type": {f: utFakeStore{named: []string{"contractor"}, listErr: boom}},
+	}
+	for _, name := range slices.Sorted(maps.Keys(cases)) {
+		tc := cases[name]
+		t.Run(name+"/enforce", func(t *testing.T) {
+			f := tc.f
+			srv, h := newUTFake(t, identityNarrowingEnforce, &f, tc.mappingsErr)
+			if _, err := srv.userTypeRestrictions(utPersonCtx(), utFakeQuery(), have); !errors.Is(err, boom) {
+				t.Errorf("enforce: %v, want the read error", err)
+			}
+			if a := utFakeAlerts(t, h); len(a) != 0 {
+				t.Errorf("enforce: %d alert rows, want none", len(a))
+			}
+		})
+		t.Run(name+"/audit", func(t *testing.T) {
+			f := tc.f
+			f.byType = map[string][]types.Restriction{"contractor": {r}}
+			srv, h := newUTFake(t, identityNarrowingAudit, &f, tc.mappingsErr)
+			got, err := srv.userTypeRestrictions(utPersonCtx(), utFakeQuery(), have)
+			if err != nil || len(got) != 1 || got[0].ID != have[0].ID {
+				t.Errorf("audit: %v %v, want today's set", got, err)
+			}
+			if a := utFakeAlerts(t, h); len(a) != 1 || !a[0].Unresolvable || a[0].UserType != "engineer" || len(a[0].Restrictions) != 0 {
+				t.Errorf("audit: alerts %+v, want one unresolvable", a)
+			}
+		})
+	}
+}
+
+// TestUserTypeRestrictions_PortalGrantUnresolvable: a portal grant's request carries no sign-in to derive,
+// so it is treated as an unusable snapshot: enforce refuses as stale, audit alerts as unresolvable.
+func TestUserTypeRestrictions_PortalGrantUnresolvable(t *testing.T) {
+	g := types.PortalGrant{ID: uuid.New(), DelegateID: uuid.New(), Principal: utSub, UserType: "engineer"}
+	ctx := func() context.Context {
+		base := withHumanIdentity(context.Background(), utSub, "", oidc.RoleUser, "engineer", []string{}, false)
+		return audit.WithDelegation(base, types.DelegationVia{Delegate: g.DelegateID, Grant: g.ID})
+	}
+	q := contextQuery{users: []string{types.CanonicalUserSubject(utSub)}, groups: []string{}, userType: "engineer", own: true}
+	r := types.Restriction{ID: uuid.New(), Name: "ut-contractor-floor"}
+	t.Run("enforce", func(t *testing.T) {
+		srv, h := newUTFake(t, identityNarrowingEnforce, &utFakeStore{named: []string{"contractor"}, portalGrant: &g,
+			byType: map[string][]types.Restriction{"contractor": {r}}}, nil)
+		if _, err := srv.userTypeRestrictions(ctx(), q, nil); !errors.Is(err, errGroupsSnapshotStale) {
+			t.Errorf("portal grant, enforce: %v, want %v", err, errGroupsSnapshotStale)
+		}
+		n := 0
+		for _, ev := range h.audit.snapshot() {
+			if ev.Action == authz.AuditAction && strings.Contains(string(ev.Data), string(authz.ReasonGroupsSnapshotStale)) {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Errorf("portal grant, enforce: %d refusal rows, want 1", n)
+		}
+	})
+	t.Run("audit", func(t *testing.T) {
+		srv, h := newUTFake(t, identityNarrowingAudit, &utFakeStore{named: []string{"contractor"}, portalGrant: &g,
+			byType: map[string][]types.Restriction{"contractor": {r}}}, nil)
+		if got, err := srv.userTypeRestrictions(ctx(), q, nil); err != nil || len(got) != 0 {
+			t.Errorf("portal grant, audit: %v %v, want today's set", got, err)
+		}
+		if a := utFakeAlerts(t, h); len(a) != 1 || !a[0].Unresolvable {
+			t.Errorf("portal grant, audit: alerts %+v, want one unresolvable", a)
+		}
+	})
+	t.Run("not a portal grant", func(t *testing.T) {
+		// The same delegation id naming no portal grant (a delegated token, which carries its sign-in) is derived.
+		srv, _ := newUTFake(t, identityNarrowingEnforce, &utFakeStore{named: []string{"contractor"},
+			byType: map[string][]types.Restriction{"contractor": {r}}}, nil)
+		dq := q
+		dq.groups = []string{"ut-contractors"}
+		if got, err := srv.userTypeRestrictions(ctx(), dq, nil); err != nil || len(got) != 1 || got[0].ID != r.ID {
+			t.Errorf("delegated token, enforce: %v %v, want R", got, err)
+		}
+	})
 }

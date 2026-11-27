@@ -282,8 +282,9 @@ type contextQuery struct {
 	users, groups []string
 	userType      string
 	unusable      bool
-	// email is the caller's own email when the query is theirs: the restrictions then cover every user
-	// type their sign-in matches.
+	// own says the query is the caller's own: the restrictions then cover every user type their sign-in
+	// matches, derived from their groups and email (which may be empty).
+	own   bool
 	email string
 }
 
@@ -313,7 +314,7 @@ func (s *Server) resolveContext(ctx context.Context, deployment governanceCeilin
 	// snapshot that is present, non-nil and INCOMPLETE, and the group whose membership walls them
 	// is exactly as likely to be missing as any other.
 	q := contextQuery{users: subj.users, groups: subj.groups, userType: subj.userType,
-		unusable: subj.stale || oidcGroupsTruncatedFromContext(ctx), email: oidcEmailFromContext(ctx)}
+		unusable: subj.stale || oidcGroupsTruncatedFromContext(ctx), own: true, email: oidcEmailFromContext(ctx)}
 	return s.contextCeiling(ctx, q, contextChoiceFrom(ctx), deployment)
 }
 
