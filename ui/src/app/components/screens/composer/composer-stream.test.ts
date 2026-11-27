@@ -141,6 +141,23 @@ describe("the long-poll fallback", () => {
     vi.useRealTimers();
   });
 
+  it("keeps reading while an ended session's pages are full, and says it ended on the short one", async () => {
+    vi.stubGlobal("EventSource", undefined);
+    const full = Array.from({ length: 48 }, (_, i) => ev(i + 1, "text", { text: `m${i + 1}` }));
+    const last = [ev(49, "text", { text: "the last message" })];
+    const poll = vi
+      .spyOn(assistant, "pollEvents")
+      .mockResolvedValueOnce({ events: full, state: "ended", letters: {} })
+      .mockResolvedValueOnce({ events: last, state: "ended", letters: {} });
+    const seen: number[] = [];
+    const ended = vi.fn(() => expect(seen).toContain(49));
+    const stop = openComposerStream({ sessionId: ID, onEvents: (e) => seen.push(...e.map((x) => x.seq)), onEnded: ended, delayMs: () => 0 });
+    await vi.waitFor(() => expect(ended).toHaveBeenCalledTimes(1));
+    expect(poll.mock.calls.map((c) => c[1])).toEqual([0, 48]);
+    expect(seen).toHaveLength(49);
+    stop();
+  });
+
   it("polls straight away when the browser has no EventSource", async () => {
     vi.stubGlobal("EventSource", undefined);
     const poll = vi.spyOn(assistant, "pollEvents").mockResolvedValue({ events: [], state: "ended", letters: {} });

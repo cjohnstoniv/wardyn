@@ -8,7 +8,9 @@
 // every field that changed since the last one sent. The queue belongs to the session, never to the editor on screen,
 // so closing and opening the draft sheet cannot start a second line, and a caller (the chat) can wait for it to drain.
 import { assistant } from "../../../../lib/api/assistant";
+import { HttpError } from "../../../../lib/api/core";
 import { getErrorMessage } from "../../../../lib/format";
+import { ASSISTANT as T } from "../../../wardyn/copy/assistant";
 
 interface Pending {
   draft: Record<string, unknown>;
@@ -22,16 +24,53 @@ interface Line {
   /** The draft of the post that failed, sent again when a caller waits for the session's edits. */
   retry: Pending | null;
   listeners: Set<(failure: string | null) => void>;
+  /** How many times a waiting caller has sent the failed draft again: callers waiting together share one send. */
+  retries: number;
   /** Settles when nothing is in flight and nothing waits. */
   drained: Promise<void>;
   drain: () => void;
 }
 
 const lines = new Map<string, Line>();
+// Sessions that are over. An edit or a wait for one of them never makes its line again: a post still in flight when the
+// session ended may fail afterwards, and nothing here may bring the queue back to retry against a session that is gone.
+const released = new Set<string>();
 
-/** The session is over: its queue, with any failure it holds, goes with it. */
+// Told when a post is answered as one for a session that is gone, so the screen can end the chat the same way as
+// for any other way a session ends.
+const endings = new Set<(id: string) => void>();
+export function onEditsEnded(listener: (id: string) => void): () => void {
+  endings.add(listener);
+  return () => endings.delete(listener);
+}
+
+/**
+ * The server's answer to a post for a session that can take none: it ended (409), the person's role no longer allows
+ * the assistant, or the session was erased. Sending again cannot succeed, so it is not a failure to retry.
+ */
+export function isSessionGone(e: unknown): boolean {
+  return e instanceof HttpError && (e.status === 409 || e.reason === "assistant_role_denied" || e.reason === "assistant_session_not_found");
+}
+
+/**
+ * The session is over: its queue, with any failure it holds, goes with it, an editor still showing that failure
+ * clears it (the chat says the session ended), and a caller already waiting is answered at once.
+ */
 export function releaseEdits(id: string): void {
+  const line = lines.get(id);
+  released.add(id);
   lines.delete(id);
+  if (line) {
+    settle(line, null);
+    line.drain();
+  }
+}
+
+/** For tests: every line and every released mark gone, as in a new page. */
+export function resetEdits(): void {
+  lines.clear();
+  released.clear();
+  endings.clear();
 }
 
 /** Whether the session has a line: one that is posting, waiting, holding a failure or watched. */
@@ -49,7 +88,7 @@ function settle(line: Line, failure: string | null): void {
 function lineOf(id: string): Line {
   let line = lines.get(id);
   if (!line) {
-    line = { busy: false, next: null, failure: null, retry: null, listeners: new Set(), drained: Promise.resolve(), drain: () => undefined };
+    line = { busy: false, next: null, failure: null, retry: null, retries: 0, listeners: new Set(), drained: Promise.resolve(), drain: () => undefined };
     lines.set(id, line);
   }
   return line;
@@ -63,17 +102,24 @@ function send(id: string, line: Line, queued: Pending): void {
   assistant
     .postEdits(id, { draft: p.draft, changed: [...p.changed].map(([field, value]) => ({ field, value })) })
     .then(() => {
+      if (released.has(id)) return;
       line.retry = null;
       settle(line, null);
     })
     .catch((e: unknown) => {
+      if (released.has(id)) return;
+      if (isSessionGone(e)) {
+        releaseEdits(id);
+        endings.forEach((l) => l(id));
+        return;
+      }
       line.retry = p;
       settle(line, getErrorMessage(e));
     })
     .finally(() => {
       const next = line.next;
       line.next = null;
-      if (next) {
+      if (next && !released.has(id)) {
         send(id, line, next);
         return;
       }
@@ -85,6 +131,7 @@ function send(id: string, line: Line, queued: Pending): void {
 
 /** Posts the draft and the fields that changed. A failure is kept on the session's line, see `onEditFailure`. */
 export function postEdit(id: string, draft: Record<string, unknown>, changed: Map<string, string>): void {
+  if (released.has(id)) return;
   const line = lineOf(id);
   if (line.busy) {
     line.next = { draft, changed: new Map([...(line.next?.changed ?? []), ...changed]) };
@@ -96,6 +143,10 @@ export function postEdit(id: string, draft: Record<string, unknown>, changed: Ma
 
 /** Tells `listener` the session's last edit failure now and whenever it changes, whichever editor posted it. Returns the way to stop. */
 export function onEditFailure(id: string, listener: (failure: string | null) => void): () => void {
+  if (released.has(id)) {
+    listener(null);
+    return () => undefined;
+  }
   const line = lineOf(id);
   line.listeners.add(listener);
   listener(line.failure);
@@ -111,15 +162,24 @@ export function onEditFailure(id: string, listener: (failure: string | null) => 
  * attempt's: a refusal that has passed does not stop the caller, and one that has not is said.
  */
 export async function flushEdits(id: string): Promise<string | null> {
+  if (released.has(id)) return T.ENDED;
   const line = lines.get(id);
   if (!line) return null;
-  await line.drained;
-  if (line.failure && line.retry) {
-    const again = line.retry;
-    postEdit(id, again.draft, again.changed);
+  // Callers that wait together (Save and Send) share the one send again: a retry made since this one began waiting is theirs.
+  const round = line.retries;
+  for (;;) {
     await line.drained;
+    if (released.has(id)) return T.ENDED;
+    // An edit made while this waited is newer than the one that failed, and carries the whole draft and the failed
+    // fields itself: the old draft is never sent after it.
+    if (line.busy) continue;
+    if (line.retries === round && line.failure && line.retry) {
+      line.retries++;
+      postEdit(id, line.retry.draft, line.retry.changed);
+      continue;
+    }
+    return line.failure;
   }
-  return line.failure;
 }
 
 /**

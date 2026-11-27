@@ -24,6 +24,8 @@ export interface TemplateEditorProps {
   /** The draft is a copy of the template the target names: it is saved as a new one and never as a revision of its source. */
   copy?: boolean;
   debounceMs?: number;
+  /** A sentence the screen already says elsewhere (the chat's): the draft's own failure line leaves it out. */
+  shownElsewhere?: string | null;
 }
 
 interface Started {
@@ -45,7 +47,7 @@ async function readStored(id: string): Promise<Started | null> {
   return { revision: found.revision, base };
 }
 
-export function TemplateEditor({ proposal, sessionId, target = { kind: "template" }, copy = false, debounceMs }: TemplateEditorProps) {
+export function TemplateEditor({ proposal, sessionId, target = { kind: "template" }, copy = false, debounceMs, shownElsewhere }: TemplateEditorProps) {
   const editing = !!target.id && !copy;
   const memo = sessionId && target.id ? `${sessionId}:${target.id}` : "";
   const [from, setFrom] = React.useState<Started | null>(() => (memo ? started.get(memo) ?? null : null));
@@ -78,6 +80,7 @@ export function TemplateEditor({ proposal, sessionId, target = { kind: "template
       sessionId={sessionId}
       target={target}
       debounceMs={debounceMs}
+      shownElsewhere={shownElsewhere}
       base={editing ? from?.base : NEW_TEMPLATE}
       subject={(draft) => (typeof draft.name === "string" ? draft.name : "")}
       footer={({ draft, current }) => <SaveBar kind="template" target={target} sessionId={sessionId} draft={draft} ready={current} revision={from?.revision ?? null} copy={copy} />}

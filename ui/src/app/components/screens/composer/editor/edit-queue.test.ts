@@ -5,7 +5,9 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { assistant } from "../../../../lib/api/assistant";
-import { afterEdits, flushEdits, hasLine, onEditFailure, postEdit, releaseEdits } from "./edit-queue";
+import { ASSISTANT as T } from "../../../wardyn/copy/assistant";
+import { HttpError } from "../../../../lib/api/core";
+import { afterEdits, flushEdits, hasLine, onEditFailure, onEditsEnded, postEdit, releaseEdits } from "./edit-queue";
 
 const edits = vi.spyOn(assistant, "postEdits");
 afterEach(() => edits.mockReset());
@@ -97,6 +99,105 @@ describe("the edit queue", () => {
     expect(hasLine("q-end")).toBe(true);
     releaseEdits("q-end");
     expect(hasLine("q-end")).toBe(false);
-    await expect(flushEdits("q-end")).resolves.toBeNull();
+    await expect(flushEdits("q-end")).resolves.toBe(T.ENDED);
+  });
+
+  it("never sends an older draft after a newer edit made while a caller waited on a failed line", async () => {
+    edits.mockRejectedValueOnce(new Error("refused")).mockResolvedValue({ seq: 1 });
+    postEdit("q-stale", { v: 1 }, new Map([["a", "1"]]));
+    await new Promise((r) => setTimeout(r, 0));
+    const waiting = flushEdits("q-stale");
+    postEdit("q-stale", { v: 2 }, new Map([["b", "2"]]));
+    await expect(waiting).resolves.toBeNull();
+    expect(edits.mock.calls.map((c) => c[1].draft)).toEqual([{ v: 1 }, { v: 2 }]);
+    // The newer post carries the field that failed as well as its own.
+    expect(edits.mock.calls[1][1].changed.map((c) => c.field).sort()).toEqual(["a", "b"]);
+  });
+
+  it("does not bring a released session's line back: an edit makes none, a wait is answered session ended and a watcher is told nothing", async () => {
+    releaseEdits("q-gone");
+    postEdit("q-gone", { a: 1 }, new Map([["a", "1"]]));
+    expect(edits).not.toHaveBeenCalled();
+    expect(hasLine("q-gone")).toBe(false);
+    await expect(flushEdits("q-gone")).resolves.toBe(T.ENDED);
+    const seen: (string | null)[] = [];
+    const stop = onEditFailure("q-gone", (f) => seen.push(f));
+    expect(seen).toEqual([null]);
+    stop();
+    expect(hasLine("q-gone")).toBe(false);
+  });
+
+  it("does not retry against a session that ended while its post was in flight, and answers a waiting caller session ended", async () => {
+    let fail: (e: Error) => void = () => undefined;
+    edits.mockImplementation(() => new Promise((_ok, no) => (fail = no)));
+    one("q-late");
+    const waiting = flushEdits("q-late");
+    releaseEdits("q-late");
+    fail(new Error("refused"));
+    await expect(waiting).resolves.toBe(T.ENDED);
+    expect(edits).toHaveBeenCalledTimes(1);
+    expect(hasLine("q-late")).toBe(false);
+  });
+
+  it("sends nothing queued behind a post when the session ended meanwhile", async () => {
+    let answer: () => void = () => undefined;
+    edits.mockImplementation(() => new Promise((ok) => (answer = () => ok({ seq: 1 }))));
+    one("q-behind");
+    postEdit("q-behind", { a: 2 }, new Map([["a", "2"]]));
+    releaseEdits("q-behind");
+    answer();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(edits).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends a failed draft again once for callers that wait together, whether the retry is taken or not", async () => {
+    edits.mockRejectedValueOnce(new Error("refused")).mockResolvedValue({ seq: 1 });
+    one("q-share");
+    await new Promise((r) => setTimeout(r, 0));
+    await expect(Promise.all([flushEdits("q-share"), flushEdits("q-share")])).resolves.toEqual([null, null]);
+    expect(edits).toHaveBeenCalledTimes(2);
+
+    edits.mockReset().mockRejectedValue(new Error("still refused"));
+    one("q-share-2");
+    await new Promise((r) => setTimeout(r, 0));
+    await expect(Promise.all([flushEdits("q-share-2"), flushEdits("q-share-2")])).resolves.toEqual(["still refused", "still refused"]);
+    expect(edits).toHaveBeenCalledTimes(2);
+  });
+
+  it("answers a caller already waiting when the session is released, without waiting for the request", async () => {
+    edits.mockImplementation(() => new Promise(() => undefined));
+    one("q-wait");
+    const waiting = flushEdits("q-wait");
+    releaseEdits("q-wait");
+    await expect(waiting).resolves.toBe(T.ENDED);
+  });
+
+  it("does not tell an editor of a failure that comes in after the session was released", async () => {
+    let fail: (e: Error) => void = () => undefined;
+    edits.mockImplementation(() => new Promise((_ok, no) => (fail = no)));
+    one("q-quiet");
+    const seen: (string | null)[] = [];
+    onEditFailure("q-quiet", (f) => seen.push(f));
+    releaseEdits("q-quiet");
+    const before = seen.length;
+    fail(new Error("refused"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(seen).toHaveLength(before);
+  });
+
+  it.each([
+    [1, "a 409", new HttpError(409, "The session has ended.")],
+    [2, "an erased session", new HttpError(404, "No such session.", "assistant_session_not_found")],
+    [3, "a role that no longer allows the assistant", new HttpError(403, "Not allowed.", "assistant_role_denied")],
+  ])("(%i) takes %s answering an edit as the session ending: not retried, the queue released and the screen told", async (n, _name, refusal) => {
+    const told = vi.fn();
+    const stop = onEditsEnded(told);
+    edits.mockRejectedValue(refusal);
+    one(`q-gone-${n}`);
+    await expect(flushEdits(`q-gone-${n}`)).resolves.toBe(T.ENDED);
+    expect(edits).toHaveBeenCalledTimes(1);
+    expect(told).toHaveBeenCalledWith(`q-gone-${n}`);
+    expect(hasLine(`q-gone-${n}`)).toBe(false);
+    stop();
   });
 });

@@ -21,9 +21,11 @@ export interface UnitEditorProps {
   /** The unit being changed. A unit with no id is a new one, which the checks cannot judge yet, so nothing here saves it. */
   target: AssistantTarget;
   debounceMs?: number;
+  /** A sentence the screen already says elsewhere (the chat's): the draft's own failure line leaves it out. */
+  shownElsewhere?: string | null;
 }
 
-export function UnitEditor({ proposal, sessionId, target, debounceMs }: UnitEditorProps) {
+export function UnitEditor({ proposal, sessionId, target, debounceMs, shownElsewhere }: UnitEditorProps) {
   const [stored, setStored] = React.useState<Record<string, unknown> | null>(null);
   const [failed, setFailed] = React.useState<string | null>(null);
   React.useEffect(() => {
@@ -55,6 +57,7 @@ export function UnitEditor({ proposal, sessionId, target, debounceMs }: UnitEdit
       sessionId={sessionId}
       target={target}
       debounceMs={debounceMs}
+      shownElsewhere={shownElsewhere}
       base={stored}
       subject={(draft) => (typeof draft.name === "string" ? draft.name : "")}
       footer={({ draft, current }) => <SaveBar kind="unit" target={target} sessionId={sessionId} draft={draft} ready={current} />}

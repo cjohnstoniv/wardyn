@@ -364,6 +364,15 @@ describe("accepting, discarding and editing", () => {
       expect(screen.queryByText(T.REVIEW_HELD_FIELD(sectionLabel("first_use_approval")))).toBeNull();
     });
 
+    it.each([
+      ["a host and a field the draft does not set", { host: "x.example", field: "first_use_approval" }],
+      ["a host and no field", { host: "x.example" }],
+      ["no field and no host", {}],
+    ])("holds Review for a clamped entry with %s, as only a field-only default is let through", async (_name, who) => {
+      await answered([{ ...who, code: "clamped", admin_change_approvals: 0 }]);
+      expect(review()).toBeDisabled();
+    });
+
     it("lets Review go ahead when the field the server clamped holds no value in the draft", async () => {
       await answered([{ field: "allow_all_egress", code: "clamped", admin_change_approvals: 0 }], { parts: [{ section: "allow_all_egress", value: null }, HOSTS], dropped: [] }, false);
       expect(review()).toBeEnabled();

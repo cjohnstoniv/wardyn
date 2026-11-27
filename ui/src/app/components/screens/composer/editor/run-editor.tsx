@@ -23,7 +23,7 @@ import { flushEdits, onEditFailure, postEdit } from "./edit-queue";
 import { DroppedHosts, type DroppedItem } from "./dropped-hosts";
 import { PartCard, sectionLabel, valueLines } from "./part-card";
 import { setChecked } from "./checked-edits";
-import { draftSets, heldEntries } from "./review-hold";
+import { filledDefault, heldEntries } from "./review-hold";
 import { ReplayPanel } from "./replay-panel";
 
 /** A part as the server proposes it; `from_build_file` is the server's mark, never read from the assistant's text. */
@@ -125,6 +125,8 @@ export interface RunEditorProps {
   /** The assistant session the draft is for; edits are posted to it and the launch names it. */
   sessionId?: string;
   target?: AssistantTarget;
+  /** A sentence the screen already says elsewhere (the chat's): the draft's own failure line leaves it out. */
+  shownElsewhere?: string | null;
   /** Milliseconds between the last change and the server's checks. */
   debounceMs?: number;
   /** What follows the checks in place of the way on to New run: a unit or template draft saves on its own route. */
@@ -135,7 +137,7 @@ export interface RunEditorProps {
   subject?: string | ((draft: Record<string, unknown>) => string);
 }
 
-export function RunEditor({ proposal, sessionId, target = { kind: "run" }, debounceMs = 400, footer, base, subject = "" }: RunEditorProps) {
+export function RunEditor({ proposal, sessionId, target = { kind: "run" }, shownElsewhere = null, debounceMs = 400, footer, base, subject = "" }: RunEditorProps) {
   const navigate = useNavigate();
   const [parts, setParts] = React.useState<PartState[]>(() => mergeProposal((sessionId && kept.get(sessionId)) || [], proposal));
   const [checks, setChecks] = React.useState<AssistantChecks | null>(null);
@@ -236,11 +238,11 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, debou
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [changes]);
 
+  const editShown = editFailed !== null && editFailed === shownElsewhere ? null : editFailed;
   const edited = parts.filter((p) => p.status === "accepted" && p.edited && !same(p.value, p.proposed));
   // The body a save sends. A clamped field it does not set is the server filling in a default: shown as that.
   const full = whole(draft);
-  const setBy = (field?: string) => draftSets(full, field);
-  const left = mergeDropped(proposal?.dropped ?? [], checks?.dropped).map((d) => (d.code === "clamped" && !d.host && !setBy(d.field) ? { ...d, filled: true } : d));
+  const left = mergeDropped(proposal?.dropped ?? [], checks?.dropped).map((d) => (filledDefault(d, full) ? { ...d, filled: true } : d));
 
   // New run gets only what the person saw checked: the checks of this very draft answered valid and left nothing the
   // person must act on. The answer carries no clamped policy to hand on instead, so such a draft waits for the person.
@@ -304,7 +306,7 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, debou
           </Table>
         </div>
       )}
-      {(accepted > 0 || checks || failed || editFailed) && <ChecksStrip checks={checks} subject={typeof subject === "function" ? subject(draft) : subject} kind={target.kind} busy={busy} failed={[editFailed, failed]} leftOut={left.length > 0} />}
+      {(accepted > 0 || checks || failed || editShown) && <ChecksStrip checks={checks} subject={typeof subject === "function" ? subject(draft) : subject} kind={target.kind} busy={busy} failed={[editShown, failed]} leftOut={left.length > 0} />}
       {accepted > 0 && failed && (
         <Button type="button" variant="outline" size="sm" onClick={checkAgain}>
           {RAIL_CHECK.BUTTON}

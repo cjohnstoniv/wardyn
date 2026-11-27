@@ -25,13 +25,21 @@ export interface ComposerChatProps {
   onSend: (text: string) => Promise<void>;
   /** The session the chat is of: which edits have been checked again is known per session. */
   sessionId?: string;
+  /** What the box holds when it first shows, for a chat that takes over from one with an unsent message. */
+  initialText?: string;
+  /** Told what the box holds each time it changes, so the screen can keep it across a new chat. */
+  onTextChange?: (text: string) => void;
   /** Lines under the messages: the provider notice, the ended wording, an error. */
   children?: React.ReactNode;
 }
 
-export function ComposerChat({ items, letters, turns, canSend, onSend, sessionId, children }: ComposerChatProps) {
+export function ComposerChat({ items, letters, turns, canSend, onSend, sessionId, initialText = "", onTextChange, children }: ComposerChatProps) {
   const checked = useChecked(sessionId);
-  const [text, setText] = React.useState("");
+  const [text, setTextState] = React.useState(initialText);
+  const setText = (t: string) => {
+    setTextState(t);
+    onTextChange?.(t);
+  };
   const [busy, setBusy] = React.useState(false);
   const send = async () => {
     const typed = text;
