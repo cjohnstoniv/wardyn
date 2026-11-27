@@ -25,6 +25,7 @@
 | The proxy's DNS rule covers only `kube-dns` pods in `kube-system` | Partial | The per-run proxy NetworkPolicy admits DNS to its address range (cloud-metadata address excluded) and to pods labelled `k8s-app=kube-dns` in `kube-system` ([`internal/runner/k8s/sandbox.go`](../../internal/runner/k8s/sandbox.go)). | GKE Cloud DNS, NodeLocal DNSCache on the host network and DNS outside `kube-system` (OpenShift) need an operator-supplied NetworkPolicy. A No network run's proxy has no DNS rule. |
 | `replicas` stays 1 unless `ha.enabled` is set | Partial | HA is supported on Kubernetes only. | See [High availability](../OPERATIONS.md#high-availability) for what the replicas share, what stays per replica (caps multiply by the replica count) and the residual risks. With registered runners keep one replica: [what a second replica still hits](high-availability.md). |
 | NetworkPolicy inside an isolated pool | Not proven | The canary runs on the general nodes, not on a Kata pool. | Check egress from a CC3 run on the pool yourself. |
+| A Service address an MCP relay cannot use | Refused | A server's sandbox is not created when the cluster gives its Services a loopback, link-local, multicast or unspecified ClusterIP. | The relay refuses those addresses. The Services stay until the run ends. |
 
 - In place of a revive, a run whose proxy is out of date is stopped and a new run started ([run lifetime](run-lifetime.md)).
 
@@ -142,6 +143,14 @@ User drives and `disk_mib` report the same `enforcement` values, `types.StorageE
 
 > [!NOTE]
 > Wardyn never enforces a drive's size itself. On Kubernetes the size is the volume request and the storage class decides whether it binds — block disks do, network-share provisioners do not. On Docker a managed drive has no byte cap, the same gap disk_mib has. A share is bounded by its own quota. The size you see is the allocation, not a guarantee.
+
+## MCP servers in their own sandbox
+
+- Each MCP server that starts from a command gets two pods, the server and its own proxy, two Services, a Secret and two NetworkPolicies. Each run with one also gets two NetworkPolicies: one lets the run's proxy reach the relay, and one denies all traffic to the run's MCP pods.
+- It needs a server deployment, not a runner, and a NetworkPolicy canary that proves enforcement. An acknowledged or unenforced namespace refuses it, whatever `WARDYN_K8S_ALLOW_UNENFORCED_NETPOL` says.
+- The runs namespace's ResourceQuota counts each MCP pod and its proxy pod.
+- When that quota is full, the server's start fails, and the server shows that failure.
+- The Services' ClusterIPs must not be loopback, link-local, multicast or unspecified addresses, the ones the relay refuses.
 
 ## The egress canary
 
