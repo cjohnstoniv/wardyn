@@ -18,6 +18,7 @@ import { ASSISTANT as T } from "../../wardyn/copy/assistant";
 import { NR_SAVE } from "../../wardyn/copy/new-run/save";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { ComposerScreen } from "./composer-screen";
+import { resetEdits } from "./editor/edit-queue";
 
 class FakeSource {
   static all: FakeSource[] = [];
@@ -95,6 +96,7 @@ function phone(on: boolean) {
 }
 
 beforeEach(() => {
+  resetEdits();
   seq = 0;
   FakeSource.all = [];
   vi.stubGlobal("EventSource", FakeSource);
@@ -443,6 +445,37 @@ describe("when the assistant stops", () => {
     expect(message).not.toHaveBeenCalled();
   });
 
+  // The end arrives and the edit settles before React has run its effects: the message must not reach the session.
+  const waitingMessage = async (id: string) => {
+    let answer: () => void = () => undefined;
+    edits.mockReset().mockImplementation(() => new Promise((ok) => (answer = () => ok({ seq: 1 }))));
+    create.mockResolvedValue({ ...SESSION, id });
+    await ready();
+    await push(ev("proposal", { parts: [{ section: "allowed_domains", value: ["github.com"] }], dropped: [] }));
+    await userEvent.click(within(await screen.findByTestId("composer-draft-panel")).getByRole("button", { name: T.PART_ACCEPT }));
+    await userEvent.type(screen.getByRole("textbox", { name: T.CHAT_PLACEHOLDER }), "now allow it");
+    await userEvent.click(screen.getByRole("button", { name: T.SEND }));
+    return () => answer();
+  };
+  const inOneTurn = (events: AssistantEvent[], answer: () => void) =>
+    act(async () => {
+      for (const e of events) FakeSource.all[FakeSource.all.length - 1].emit(e);
+      answer();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+
+  it("drops a waiting message when the end event and the edit's answer come in the same turn", async () => {
+    const answer = await waitingMessage("5b1d2f3a-0000-4000-8000-0000000000d1");
+    await inOneTurn([ev("state", { state: "ended" })], answer);
+    expect(message).not.toHaveBeenCalled();
+  });
+
+  it("drops a waiting message when the provider failed, which ends the session on the server", async () => {
+    const answer = await waitingMessage("5b1d2f3a-0000-4000-8000-0000000000d2");
+    await inOneTurn([ev("notice", { notice: "provider_error" })], answer);
+    expect(message).not.toHaveBeenCalled();
+  });
+
   it("drops a chat message that waited for an edit while its session ended", async () => {
     let answer: () => void = () => undefined;
     edits.mockReset().mockImplementation(() => new Promise((ok) => (answer = () => ok({ seq: 1 }))));
@@ -540,6 +573,26 @@ describe("ending", () => {
     expect(await screen.findByText(T.ENDED)).toBeInTheDocument();
     cleanup();
     expect(end).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves a replacement chat alone when the old session's End answers late", async () => {
+    let endAnswers: () => void = () => undefined;
+    end.mockImplementationOnce(() => new Promise<void>((ok) => (endAnswers = () => ok())));
+    create.mockResolvedValue({ ...SESSION, id: "5b1d2f3a-0000-4000-8000-0000000000e1" });
+    await ready();
+    await userEvent.click(screen.getByRole("button", { name: T.END }));
+    await push(ev("state", { state: "ended" }));
+    create.mockResolvedValue({ ...SESSION, id: "5b1d2f3a-0000-4000-8000-0000000000e2" });
+    await userEvent.click(await screen.findByRole("button", { name: T.START_AGAIN }));
+    await userEvent.click(await screen.findByRole("button", { name: T.START }));
+    await screen.findByTestId("composer-starting");
+    await push(ev("state", { state: "ready" }));
+    await userEvent.type(await screen.findByRole("textbox", { name: T.CHAT_PLACEHOLDER }), "still here");
+    await act(async () => endAnswers());
+    expect(FakeSource.all[FakeSource.all.length - 1].closed).toBe(false);
+    expect(screen.queryByText(T.ENDED)).toBeNull();
+    expect(screen.getByRole("textbox", { name: T.CHAT_PLACEHOLDER })).toBeEnabled();
+    expect(screen.getByRole("textbox", { name: T.CHAT_PLACEHOLDER })).toHaveValue("still here");
   });
 
   it("ends a live session when the person leaves the screen", async () => {

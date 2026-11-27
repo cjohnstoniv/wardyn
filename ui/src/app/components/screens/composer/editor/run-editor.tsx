@@ -210,13 +210,14 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, debou
   const checkedAgain = edited.filter((p) => (editedAt[p.section] ?? Infinity) <= answered);
   // A clamped field the draft does not set is the server filling in a default: shown as that.
   const setBy = (field?: string) => !!field && draft[field] !== undefined && draft[field] !== null;
-  const left = mergeDropped(proposal?.dropped ?? [], checks?.dropped).map((d) => (d.code === "clamped" && !setBy(d.field) ? { ...d, filled: true } : d));
+  const filledDefault = (d: { code?: string; host?: string; field?: string }) => d.code === "clamped" && !d.host && !!d.field && !setBy(d.field);
+  const left = mergeDropped(proposal?.dropped ?? [], checks?.dropped).map((d) => (filledDefault(d) ? { ...d, filled: true } : d));
 
   // New run gets only what the person saw checked: the checks of this very draft answered valid and left nothing out.
   // The answer carries no clamped policy to hand on instead, so a draft with a left-out host waits for the person.
-  // Everything the checks dropped holds Review but one thing: a clamped field the draft does not set, which is the
-  // server filling in a default, shown and never held. A code this does not know holds too. (Codes: internal/assistant/dropped.go.)
-  const heldBy = (checks?.dropped ?? []).filter((d) => !(d.code === "clamped" && !setBy(d.field)));
+  // Everything the checks dropped holds Review but one thing: a clamped entry that names a field and no host, for a
+  // field the draft does not set, which is the server filling in a default, shown and never held. A code this does not know holds too. (Codes: internal/assistant/dropped.go.)
+  const heldBy = (checks?.dropped ?? []).filter((d) => !filledDefault(d));
   const checkedLeftOut = heldBy.some((d) => !!d.host);
   const heldFields = [...new Set(heldBy.filter((d) => !d.host).map((d) => sectionLabel(d.field ?? d.code)))];
   const reviewable = checks?.valid === true && heldBy.length === 0;

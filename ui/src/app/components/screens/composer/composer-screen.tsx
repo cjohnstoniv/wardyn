@@ -90,6 +90,14 @@ export function ComposerScreen() {
     gen.current++;
   };
 
+  // The session is over on the server (the stream or the poll said so, or the provider failed): nothing more is sent
+  // to it. Done here, in the handler, and not in an effect, so a message waiting for its edits sees it at once.
+  const sessionOver = (id: string) => {
+    if (live.current !== id) return;
+    live.current = null;
+    releaseEdits(id);
+  };
+
   const stopStream = React.useCallback(() => {
     closeStream.current?.();
     closeStream.current = null;
@@ -185,8 +193,15 @@ export function ComposerScreen() {
       setPhase({ name: "session", session, endedBy: null, note: null, closed: false });
       closeStream.current = openComposerStream({
         sessionId: session.id,
-        onEvents: (events) => setFold((f) => foldEvents(f, events)),
-        onEnded: () => setPollEnded(true),
+        onEvents: (events) => {
+          const seen = foldEvents(EMPTY_COMPOSER, events);
+          if (seen.ended || seen.providerError) sessionOver(session.id);
+          setFold((f) => foldEvents(f, events));
+        },
+        onEnded: () => {
+          sessionOver(session.id);
+          setPollEnded(true);
+        },
         onLetters: (l) => Object.keys(l ?? {}).length > 0 && setLetters(l),
         onFailed: (e) => setStreamFailed(getErrorMessage(e)),
       });
@@ -244,13 +259,16 @@ export function ComposerScreen() {
       await assistant.endSession(id);
     } catch (e) {
       // The run may still be running: say what the server said and keep End, which asks again.
-      setChatError(getErrorMessage(e));
+      if (live.current === id) setChatError(getErrorMessage(e));
       return;
     }
-    stopStream();
-    live.current = null;
-    releaseEdits(id);
-    setPhase((p) => (p.name === "session" ? { ...p, closed: true } : p));
+    // The answer can come late: a session that was replaced meanwhile is not this one, and is left as it is.
+    if (live.current === id) {
+      stopStream();
+      live.current = null;
+      releaseEdits(id);
+    }
+    setPhase((p) => (p.name === "session" && p.session.id === id ? { ...p, closed: true } : p));
   };
 
   // The new session's seqs start at 1 again, so what is carried over keeps its own generation.
@@ -264,14 +282,6 @@ export function ComposerScreen() {
   React.useEffect(() => {
     if (stopped) stopStream();
   }, [stopped, stopStream]);
-  // A session the stream or the poll reports as ended is over: a message still waiting for its edits is not sent to it.
-  const endedId = phase.name === "session" && (fold.ended || pollEnded) ? phase.session.id : null;
-  React.useEffect(() => {
-    if (!endedId || live.current !== endedId) return;
-    live.current = null;
-    releaseEdits(endedId);
-  }, [endedId]);
-
   const over = phase.name === "session" && (phase.closed || phase.endedBy !== null || fold.ended || pollEnded || fold.toolsUnavailable || fold.providerError);
   const title = (
     <header className="flex flex-wrap items-center justify-between gap-2.5">

@@ -9,6 +9,7 @@
 // so closing and opening the draft sheet cannot start a second line, and a caller (the chat) can wait for it to drain.
 import { assistant } from "../../../../lib/api/assistant";
 import { getErrorMessage } from "../../../../lib/format";
+import { ASSISTANT as T } from "../../../wardyn/copy/assistant";
 
 interface Pending {
   draft: Record<string, unknown>;
@@ -28,10 +29,22 @@ interface Line {
 }
 
 const lines = new Map<string, Line>();
+// Sessions that are over. An edit or a wait for one of them never makes its line again: a post still in flight when the
+// session ended may fail afterwards, and nothing here may bring the queue back to retry against a session that is gone.
+const released = new Set<string>();
 
-/** The session is over: its queue, with any failure it holds, goes with it. */
+/** The session is over: its queue, with any failure it holds, goes with it, and an editor still showing that failure clears it (the chat says the session ended). */
 export function releaseEdits(id: string): void {
+  const line = lines.get(id);
+  released.add(id);
   lines.delete(id);
+  if (line) settle(line, null);
+}
+
+/** For tests: every line and every released mark gone, as in a new page. */
+export function resetEdits(): void {
+  lines.clear();
+  released.clear();
 }
 
 /** Whether the session has a line: one that is posting, waiting, holding a failure or watched. */
@@ -73,7 +86,7 @@ function send(id: string, line: Line, queued: Pending): void {
     .finally(() => {
       const next = line.next;
       line.next = null;
-      if (next) {
+      if (next && !released.has(id)) {
         send(id, line, next);
         return;
       }
@@ -85,6 +98,7 @@ function send(id: string, line: Line, queued: Pending): void {
 
 /** Posts the draft and the fields that changed. A failure is kept on the session's line, see `onEditFailure`. */
 export function postEdit(id: string, draft: Record<string, unknown>, changed: Map<string, string>): void {
+  if (released.has(id)) return;
   const line = lineOf(id);
   if (line.busy) {
     line.next = { draft, changed: new Map([...(line.next?.changed ?? []), ...changed]) };
@@ -96,6 +110,10 @@ export function postEdit(id: string, draft: Record<string, unknown>, changed: Ma
 
 /** Tells `listener` the session's last edit failure now and whenever it changes, whichever editor posted it. Returns the way to stop. */
 export function onEditFailure(id: string, listener: (failure: string | null) => void): () => void {
+  if (released.has(id)) {
+    listener(null);
+    return () => undefined;
+  }
   const line = lineOf(id);
   line.listeners.add(listener);
   listener(line.failure);
@@ -111,15 +129,23 @@ export function onEditFailure(id: string, listener: (failure: string | null) => 
  * attempt's: a refusal that has passed does not stop the caller, and one that has not is said.
  */
 export async function flushEdits(id: string): Promise<string | null> {
+  if (released.has(id)) return T.ENDED;
   const line = lines.get(id);
   if (!line) return null;
-  await line.drained;
-  if (line.failure && line.retry) {
-    const again = line.retry;
-    postEdit(id, again.draft, again.changed);
+  let retried = false;
+  for (;;) {
     await line.drained;
+    if (released.has(id)) return T.ENDED;
+    // An edit made while this waited is newer than the one that failed, and carries the whole draft and the failed
+    // fields itself: the old draft is never sent after it.
+    if (line.busy) continue;
+    if (!retried && line.failure && line.retry) {
+      retried = true;
+      postEdit(id, line.retry.draft, line.retry.changed);
+      continue;
+    }
+    return line.failure;
   }
-  return line.failure;
 }
 
 /**

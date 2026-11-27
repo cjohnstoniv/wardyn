@@ -5,6 +5,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { assistant } from "../../../../lib/api/assistant";
+import { ASSISTANT as T } from "../../../wardyn/copy/assistant";
 import { afterEdits, flushEdits, hasLine, onEditFailure, postEdit, releaseEdits } from "./edit-queue";
 
 const edits = vi.spyOn(assistant, "postEdits");
@@ -97,6 +98,54 @@ describe("the edit queue", () => {
     expect(hasLine("q-end")).toBe(true);
     releaseEdits("q-end");
     expect(hasLine("q-end")).toBe(false);
-    await expect(flushEdits("q-end")).resolves.toBeNull();
+    await expect(flushEdits("q-end")).resolves.toBe(T.ENDED);
+  });
+
+  it("never sends an older draft after a newer edit made while a caller waited on a failed line", async () => {
+    edits.mockRejectedValueOnce(new Error("refused")).mockResolvedValue({ seq: 1 });
+    postEdit("q-stale", { v: 1 }, new Map([["a", "1"]]));
+    await new Promise((r) => setTimeout(r, 0));
+    const waiting = flushEdits("q-stale");
+    postEdit("q-stale", { v: 2 }, new Map([["b", "2"]]));
+    await expect(waiting).resolves.toBeNull();
+    expect(edits.mock.calls.map((c) => c[1].draft)).toEqual([{ v: 1 }, { v: 2 }]);
+    // The newer post carries the field that failed as well as its own.
+    expect(edits.mock.calls[1][1].changed.map((c) => c.field).sort()).toEqual(["a", "b"]);
+  });
+
+  it("does not bring a released session's line back: an edit makes none, a wait is answered session ended and a watcher is told nothing", async () => {
+    releaseEdits("q-gone");
+    postEdit("q-gone", { a: 1 }, new Map([["a", "1"]]));
+    expect(edits).not.toHaveBeenCalled();
+    expect(hasLine("q-gone")).toBe(false);
+    await expect(flushEdits("q-gone")).resolves.toBe(T.ENDED);
+    const seen: (string | null)[] = [];
+    const stop = onEditFailure("q-gone", (f) => seen.push(f));
+    expect(seen).toEqual([null]);
+    stop();
+    expect(hasLine("q-gone")).toBe(false);
+  });
+
+  it("does not retry against a session that ended while its post was in flight, and answers a waiting caller session ended", async () => {
+    let fail: (e: Error) => void = () => undefined;
+    edits.mockImplementation(() => new Promise((_ok, no) => (fail = no)));
+    one("q-late");
+    const waiting = flushEdits("q-late");
+    releaseEdits("q-late");
+    fail(new Error("refused"));
+    await expect(waiting).resolves.toBe(T.ENDED);
+    expect(edits).toHaveBeenCalledTimes(1);
+    expect(hasLine("q-late")).toBe(false);
+  });
+
+  it("sends nothing queued behind a post when the session ended meanwhile", async () => {
+    let answer: () => void = () => undefined;
+    edits.mockImplementation(() => new Promise((ok) => (answer = () => ok({ seq: 1 }))));
+    one("q-behind");
+    postEdit("q-behind", { a: 2 }, new Map([["a", "2"]]));
+    releaseEdits("q-behind");
+    answer();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(edits).toHaveBeenCalledTimes(1);
   });
 });
