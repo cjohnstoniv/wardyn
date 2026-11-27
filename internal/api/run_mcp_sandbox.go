@@ -560,7 +560,8 @@ func (s *Server) buildMCPSandbox(ctx context.Context, run types.AgentRun, image 
 	platform := map[string]string{"WARDYN_MITM_CA_PEM": string(caCert), "WARDYN_MCP_LAUNCH_JSON": string(mustJSON(srv.def.MCP.Launch))}
 	runner.SetSandboxCATrustVars(platform, false)
 	return mcpBuilt{sealed: sealed, jti: tok.JTI, spec: runner.MCPSandboxSpec{
-		ID: mcpSandboxIDAt(run, srv.ordinal), ServerKey: srv.key, Image: image, Launch: *srv.def.MCP.Launch,
+		ID: mcpSandboxIDAt(run, srv.ordinal), ServerKey: srv.key, Image: image, ImageArches: run.ImageArches,
+		NoNetwork: noNetworkPreset(run.WallPreset), Launch: *srv.def.MCP.Launch,
 		Env: own.env, SecretEnv: own.secretEnv, ManagedFiles: own.files, PlatformEnv: platform, ProxyConfig: cfgJSON,
 		RelayTokenSHA256: relaySHA, Resources: resourceLimitsToRunner(pol.spec.Resources), RelayRank: srv.rank,
 	}}, nil
@@ -572,9 +573,10 @@ func mcpSandboxRef(run types.AgentRun, ordinal int) string {
 	return run.ID.String() + "/mcp/" + strconv.Itoa(ordinal)
 }
 
-// mcpSandboxIDAt is the runner's name for the run's sandbox at ordinal.
+// mcpSandboxIDAt is the runner's name for the run's sandbox at ordinal, and the one place an id is built: a
+// pooled run's carries its pool executor, so the sandbox goes where the agent went.
 func mcpSandboxIDAt(run types.AgentRun, ordinal int) runner.MCPSandboxID {
-	return runner.MCPSandboxID{RunID: run.ID, Ordinal: ordinal, Class: run.ConfinementClass}
+	return runner.MCPSandboxID{RunID: run.ID, Ordinal: ordinal, Class: run.ConfinementClass, Executor: run.RunnerPoolExecutor}
 }
 
 // mcpReserved is what a sandbox's row records it reserves.

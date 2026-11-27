@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -22,8 +23,8 @@ import (
 // setting when it is off.
 const envMCPOwnSandbox = "WARDYN_MCP_OWN_SANDBOX"
 
-// mcpSandboxMax is the most MCP servers that start from a command one run may have.
-const mcpSandboxMax = 4
+// mcpSandboxMax is the most MCP servers that start from a command one run may have: the runner's own bound.
+const mcpSandboxMax = runner.MCPSandboxMax
 
 // mcpOwnSandboxOff is the gate's second step: the switch or the organisation's setting is off, or the site
 // config could not be read (readErr), which reads as off.
