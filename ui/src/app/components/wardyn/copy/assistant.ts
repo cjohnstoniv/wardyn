@@ -195,6 +195,9 @@ export const ASSISTANT = {
   REPLAY_REFUSED_ANY: (n: number, runs: number) => `${n} of ${runs} runs would be refused by this draft.`, // PROPOSED: not on the board
   UNIT_MISSING: "This profile isn't in your list, so it can't be saved here.", // PROPOSED: not on the board
   TEMPLATE_MISSING: "This template isn't in your list, so it can't be saved here.", // PROPOSED: not on the board
+  TEMPLATE_AUDIENCE: "An update cannot move a template to another audience. Copy the template to publish it elsewhere.", // PROPOSED: not on the board
+  UNIT_CHANGED: "This unit changed since the draft began. The draft is checked again against it, and nothing was saved. Save again once it has.", // PROPOSED: not on the board
+  DRAFT_CHANGED: "The draft changed while it was waiting to be saved. Nothing was saved. Check it and save again.", // PROPOSED: not on the board
   NOTE_NOT_NEEDED: "It applied at once, so your note was not attached to a change.", // PROPOSED: not on the board
   NO_SESSION: "This draft isn't tied to an assistant session, so it can't be saved from here.", // PROPOSED: not on the board
   REPLAY_NONE: (runs: number) => `None of the ${runs} runs counted would be refused by this draft.`, // PROPOSED: not on the board

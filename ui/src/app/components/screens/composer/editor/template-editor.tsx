@@ -15,25 +15,17 @@ import { ASSISTANT as T } from "../../../wardyn/copy/assistant";
 import { templatesApi } from "../../templates/templates-api";
 import { RunEditor, type EditorProposal } from "./run-editor";
 import { SaveBar } from "./save-bar";
+import { keepStarted, startedFor, type Started } from "./stored-base";
 
 export interface TemplateEditorProps {
   proposal: EditorProposal | null;
   sessionId?: string;
   /** A template being edited names its id; a new template names none. */
   target?: AssistantTarget;
-  /** The draft is a copy of the template the target names: it is saved as a new one and never as a revision of its source. */
-  copy?: boolean;
   debounceMs?: number;
   /** A sentence the screen already says elsewhere (the chat's): the draft's own failure line leaves it out. */
   shownElsewhere?: string | null;
 }
-
-interface Started {
-  readonly revision: number;
-  readonly base: Record<string, unknown>;
-}
-// What each session's draft started from, kept beside the accepted parts the editor keeps.
-const started = new Map<string, Started>();
 
 const NEW_TEMPLATE: Record<string, unknown> = { scope: "person" };
 
@@ -47,10 +39,20 @@ async function readStored(id: string): Promise<Started | null> {
   return { revision: found.revision, base };
 }
 
-export function TemplateEditor({ proposal, sessionId, target = { kind: "template" }, copy = false, debounceMs, shownElsewhere }: TemplateEditorProps) {
-  const editing = !!target.id && !copy;
-  const memo = sessionId && target.id ? `${sessionId}:${target.id}` : "";
-  const [from, setFrom] = React.useState<Started | null>(() => (memo ? started.get(memo) ?? null : null));
+const AUDIENCE = ["scope", "group_id"];
+
+// The name and description live in the document too, and the server refuses a body whose two copies differ.
+function inSync(body: Record<string, unknown>): Record<string, unknown> {
+  const doc = body.document;
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) return body;
+  const next: Record<string, unknown> = { ...(doc as Record<string, unknown>) };
+  for (const f of ["name", "description"]) if (typeof next[f] === "string" && typeof body[f] === "string") next[f] = body[f];
+  return { ...body, document: next };
+}
+
+export function TemplateEditor({ proposal, sessionId, target = { kind: "template" }, debounceMs, shownElsewhere }: TemplateEditorProps) {
+  const editing = !!target.id;
+  const [from, setFrom] = React.useState<Started | null>(() => (sessionId && target.id ? startedFor(sessionId, target.id) ?? null : null));
   const [failed, setFailed] = React.useState<string | null>(null);
   React.useEffect(() => {
     if (!editing || from) return;
@@ -59,14 +61,14 @@ export function TemplateEditor({ proposal, sessionId, target = { kind: "template
       .then((read) => {
         if (!live) return;
         if (!read) return setFailed(T.TEMPLATE_MISSING);
-        if (memo) started.set(memo, read);
+        if (sessionId) keepStarted(sessionId, target.id as string, read);
         setFrom(read);
       })
       .catch((e: unknown) => live && setFailed(getErrorMessage(e)));
     return () => {
       live = false;
     };
-  }, [editing, from, memo, target.id]);
+  }, [editing, from, sessionId, target.id]);
   if (editing && !from) {
     return failed ? (
       <p role="alert" className="text-body text-danger">
@@ -83,7 +85,21 @@ export function TemplateEditor({ proposal, sessionId, target = { kind: "template
       shownElsewhere={shownElsewhere}
       base={editing ? from?.base : NEW_TEMPLATE}
       subject={(draft) => (typeof draft.name === "string" ? draft.name : "")}
-      footer={({ draft, current }) => <SaveBar kind="template" target={target} sessionId={sessionId} draft={draft} ready={current} revision={from?.revision ?? null} copy={copy} />}
+      shape={inSync}
+      footer={({ draft, accepted, current }) => {
+        // An update cannot move a template to another audience: the person copies it to publish it elsewhere.
+        const moved = editing && AUDIENCE.some((f) => f in accepted && accepted[f] !== from?.base[f]);
+        return (
+          <>
+            {moved && (
+              <p role="alert" className="text-body text-danger">
+                {T.TEMPLATE_AUDIENCE}
+              </p>
+            )}
+            <SaveBar kind="template" target={target} sessionId={sessionId} draft={draft} ready={current && !moved} revision={from?.revision ?? null} />
+          </>
+        );
+      }}
     />
   );
 }

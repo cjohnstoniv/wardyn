@@ -589,6 +589,19 @@ describe("build-file parts and left-out hosts", () => {
     view.unmount();
   });
 
+  it("keeps a field checked when the draft is closed and opened again and a later change is checked", async () => {
+    const first = editor();
+    accept("allowed_domains");
+    await settle(400);
+    const watcher = renderHook(() => useChecked(`s-run-${next}`));
+    expect([...watcher.result.current]).toEqual(["allowed_domains"]);
+    first.unmount();
+    editor();
+    accept("eligible_grants");
+    await settle(400);
+    expect([...watcher.result.current].sort()).toEqual(["allowed_domains", "eligible_grants"]);
+  });
+
   it("takes the latest check's count of approvals over the one the proposal was made with", () => {
     const merged = mergeDropped([{ host: "x.example", unit: "Payments", admin_change_approvals: 1 }], [{ host: "x.example", unit: "Payments", code: "outside_ceiling", admin_change_approvals: 3 }]);
     expect(merged).toEqual([{ host: "x.example", unit: "Payments", code: "outside_ceiling", admin_change_approvals: 3 }]);

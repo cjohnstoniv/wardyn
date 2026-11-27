@@ -244,6 +244,41 @@ describe("the unit editor lays the draft over the stored unit", () => {
   });
 });
 
+describe("a unit that moved after the draft read it", () => {
+  const TIGHTER = { ...STORED, limits: { max_concurrent_runs: 1 } };
+
+  it("sends nothing for a name-only save, says the unit changed, and saves once the checks have run on the new limits", async () => {
+    await open();
+    press("name", T.PART_ACCEPT);
+    await settle(400);
+    // Another administrator tightened the quota after the draft read the unit.
+    read.mockResolvedValue({ profiles: [TIGHTER], assignments: [] } as never);
+    fireEvent.click(proposeButton());
+    await settle();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.getAllByRole("alert").map((a) => a.textContent)).toContain(T.UNIT_CHANGED);
+    // The draft is judged again on the unit as it is now, and only then is a save offered.
+    expect(proposeButton()).toBeDisabled();
+    await settle(400);
+    expect(checks).toHaveBeenLastCalledWith({ target_kind: "unit", target: "u1", draft: { name: "Payments", ceiling: STORED.ceiling, limits: TIGHTER.limits } }, expect.anything());
+    expect(proposeButton()).toBeEnabled();
+    fireEvent.click(proposeButton());
+    await settle();
+    expect(sentBody()).toEqual({ name: "Payments", ceiling: STORED.ceiling, limits: TIGHTER.limits });
+  });
+
+  it("does not mind a change to a field the person accepted, which the save replaces anyway", async () => {
+    await open();
+    press("ceiling", T.PART_ACCEPT);
+    await settle(400);
+    read.mockResolvedValue({ profiles: [{ ...STORED, ceiling: { allowed_domains: ["elsewhere.example"] } }], assignments: [] } as never);
+    fireEvent.click(proposeButton());
+    await settle();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(T.UNIT_CHANGED)).toBeNull();
+  });
+});
+
 describe("what holds a unit's Propose back", () => {
   const HELD: [string, Record<string, unknown>][] = [
     ["a host the ceiling refused", { host: "x.example", code: "outside_ceiling", unit: "Payments", admin_change_approvals: 2 }],

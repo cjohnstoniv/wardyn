@@ -38,8 +38,11 @@ export interface SaveBarProps {
   ready: boolean;
   /** An update of a template names the revision the person's draft started from. */
   revision?: number | null;
-  /** The template is a copy: it is saved as a new one, never as a new revision of its source. */
-  copy?: boolean;
+  /**
+   * Run once the session's edits are posted and just before the write, with nothing yet sent. False keeps the write
+   * back: the editor has something to say first (the stored unit moved under the draft).
+   */
+  guard?: () => Promise<boolean>;
 }
 
 type Outcome =
@@ -47,7 +50,7 @@ type Outcome =
   | { done: "held"; change: GovernanceChange; noteFailed?: string }
   | { failed: string; details?: readonly string[] };
 
-export function SaveBar({ kind, target, sessionId, draft, ready, revision, copy = false }: SaveBarProps) {
+export function SaveBar({ kind, target, sessionId, draft, ready, revision, guard }: SaveBarProps) {
   const id = React.useId();
   const key = JSON.stringify(draft);
   const [why, setWhy] = React.useState("");
@@ -61,13 +64,17 @@ export function SaveBar({ kind, target, sessionId, draft, ready, revision, copy 
     setOutcome(null);
   }, [key]);
 
+  // The write reads the draft when the session's edits are in, not when the button was pressed.
+  const latest = React.useRef(draft);
+  latest.current = draft;
+
   const headers = sessionId ? assistantSessionHeader(sessionId) : undefined;
-  // A unit is always an existing one. A template is an update only when it is an edit of the one named, never a copy.
-  const updating = kind === "unit" || (!!target.id && !copy);
+  // A unit is always an existing one; a template is an update when it names the one it edits, else a new one.
+  const updating = kind === "unit" || !!target.id;
   const waitingForRevision = kind === "template" && updating && typeof revision !== "number";
 
   const saveUnit = async (answer: (o: Outcome) => void) => {
-    const input = draft as unknown as GovernanceUnitInput;
+    const input = latest.current as unknown as GovernanceUnitInput;
     try {
       const res = await governance.updateProfile(target.id ?? "", input, headers);
       answer({ done: "saved", warnings: res.warnings });
@@ -84,8 +91,8 @@ export function SaveBar({ kind, target, sessionId, draft, ready, revision, copy 
   };
 
   const saveTemplateDraft = async (answer: (o: Outcome) => void) => {
-    // An update names the revision the draft started from; a new template or a copy names none.
-    const req = { ...draft, ...(updating ? { expected_revision: revision } : {}) } as unknown as TemplateSaveRequest;
+    // An update names the revision the draft started from; a new template names none.
+    const req = { ...latest.current, ...(updating ? { expected_revision: revision } : {}) } as unknown as TemplateSaveRequest;
     await (updating && target.id ? templatesApi.update(target.id, req, undefined, headers) : saveTemplate(req, undefined, headers));
     answer({ done: "saved", warnings: [] });
   };
@@ -103,7 +110,12 @@ export function SaveBar({ kind, target, sessionId, draft, ready, revision, copy 
     try {
       // The server holds the draft the assistant reads; a save goes out only once every edit is posted and none failed.
       // The save runs in the turn the queue is found idle, so no edit slips in between; a post that failed is sent again once.
-      const sent = await afterEdits(sessionId, () => (kind === "unit" ? saveUnit(answer) : saveTemplateDraft(answer)));
+      const sent = await afterEdits(sessionId, async () => {
+        // The draft moved while the edits were posting: what was checked is not what would be sent.
+        if (generation.current !== mine) return setOutcome({ failed: T.DRAFT_CHANGED });
+        if (guard && !(await guard())) return;
+        await (kind === "unit" ? saveUnit(answer) : saveTemplateDraft(answer));
+      });
       if ("failure" in sent) answer({ failed: sent.failure });
     } catch (e) {
       answer({ failed: getErrorMessage(e), details: e instanceof TemplateSaveError ? e.diagnostics.map((d) => d.message) : undefined });

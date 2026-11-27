@@ -78,7 +78,8 @@ describe("the replay", () => {
     replay.mockResolvedValue({ ...REPLAY, RunsInScope: 2, RunsCounted: 2, WouldRefuse: 1, WouldAllow: 0, Hosts: [two], Runs: [{ RunID: "33333333-aaaa-4000-8000-000000000003", Owner: "o", CreatedAt: "2026-11-18T10:00:00Z", Hosts: ["reg.example"] }] });
     render(panel());
     simulate();
-    await screen.findByText(T.REPLAY_REFUSED(1, 2, "reg.example"));
+    await screen.findByText(T.REPLAY_REFUSED_ANY(1, 2));
+    expect(screen.getByText(T.REPLAY_REFUSED(1, 2, "reg.example"))).toBeInTheDocument();
     expect(screen.queryByText(T.REPLAY_NONE(2))).toBeNull();
     expect(screen.getByRole("link", { name: "33333333" })).toBeInTheDocument();
   });
@@ -90,6 +91,17 @@ describe("the replay", () => {
     simulate();
     await screen.findByText(T.REPLAY_REFUSED_ANY(2, 412));
     expect(screen.queryByText(T.REPLAY_NONE(412))).toBeNull();
+  });
+
+  it("heads with the server's total when one host is clear and another changes both ways, so no refusal is hidden", async () => {
+    const clear = { Host: "reg.example", Runs: 1, Today: "allow", Under: "deny", RunsChanged: 1 };
+    const both = { Host: "both.example", Runs: 1, Today: "mixed", Under: "mixed", RunsChanged: 1 };
+    replay.mockResolvedValue({ ...REPLAY, WouldRefuse: 2, Hosts: [clear, both], Runs: [] });
+    render(panel());
+    simulate();
+    await screen.findByText(T.REPLAY_REFUSED_ANY(2, 412));
+    expect(screen.getByText(T.REPLAY_REFUSED(1, 412, "reg.example"))).toBeInTheDocument();
+    expect(screen.queryByText(T.REPLAY_REFUSED(1, 412, "both.example"))).toBeNull();
   });
 
   it("says the draft has no host rules to compare, and how many runs were counted when the read was cut", async () => {

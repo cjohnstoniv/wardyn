@@ -84,12 +84,12 @@ export function ReplayPanel({ draft, target }: ReplayPanelProps) {
       {result && !result.computed && <p className="text-body text-foreground">{T.REPLAY_NO_RULES}</p>}
       {result && result.computed && (
         <div className="space-y-2">
+          {result.WouldRefuse > 0 && <p className="text-body font-medium text-foreground">{T.REPLAY_REFUSED_ANY(result.WouldRefuse, result.RunsCounted)}</p>}
           {refused.map((h) => (
-            <p key={h.Host} className="text-body font-medium text-foreground">
+            <p key={h.Host} className="text-body text-foreground">
               {T.REPLAY_REFUSED(h.RunsChanged, result.RunsCounted, h.Host)}
             </p>
           ))}
-          {refused.length === 0 && result.WouldRefuse > 0 && <p className="text-body font-medium text-foreground">{T.REPLAY_REFUSED_ANY(result.WouldRefuse, result.RunsCounted)}</p>}
           {result.WouldRefuse === 0 && <p className="text-body text-foreground">{T.REPLAY_NONE(result.RunsCounted)}</p>}
           {result.Truncated && <p className="text-meta text-muted-foreground">{T.REPLAY_TRUNCATED(result.RunsCounted, result.RunsInScope)}</p>}
           {runs.length > 0 && (

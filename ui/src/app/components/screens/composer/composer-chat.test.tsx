@@ -77,8 +77,7 @@ describe("ComposerChat", () => {
     chat([{ kind: "system", gen: 0, seq: 3, fields: ["allowed_domains", "eligible_grants"] }], { sessionId: "s-chat-pending" });
     const line = screen.getByTestId("composer-message-system");
     // Not on the board yet: the line says the change was made, and nothing about a check.
-    expect(line).toHaveTextContent(T.YOU_CHANGED_PENDING(`${SUMMARY.allowedHosts}, ${SUMMARY.credentials}`));
-    expect(line.textContent).not.toContain(T.YOU_CHANGED("x").replace("x", "").trim());
+    expect(line.textContent).toBe(T.YOU_CHANGED_PENDING(`${SUMMARY.allowedHosts}, ${SUMMARY.credentials}`));
     expect(line.textContent).not.toContain("allowed_domains");
   });
 
@@ -86,11 +85,11 @@ describe("ComposerChat", () => {
     chat([{ kind: "system", gen: 0, seq: 3, fields: ["allowed_domains", "eligible_grants"] }], { sessionId: "s-chat-checked" });
     const line = screen.getByTestId("composer-message-system");
     act(() => setChecked("s-chat-checked", ["allowed_domains"]));
-    expect(line).toHaveTextContent(T.YOU_CHANGED_PENDING(`${SUMMARY.allowedHosts}, ${SUMMARY.credentials}`));
+    expect(line.textContent).toBe(T.YOU_CHANGED_PENDING(`${SUMMARY.allowedHosts}, ${SUMMARY.credentials}`));
     act(() => setChecked("s-chat-checked", ["allowed_domains", "eligible_grants"]));
-    expect(line).toHaveTextContent(T.YOU_CHANGED(`${SUMMARY.allowedHosts}, ${SUMMARY.credentials}`));
+    expect(line.textContent).toBe(T.YOU_CHANGED(`${SUMMARY.allowedHosts}, ${SUMMARY.credentials}`));
     // Another session's answers are not this one's.
     act(() => setChecked("s-chat-checked", []));
-    expect(line).toHaveTextContent(T.YOU_CHANGED_PENDING(`${SUMMARY.allowedHosts}, ${SUMMARY.credentials}`));
+    expect(line.textContent).toBe(T.YOU_CHANGED_PENDING(`${SUMMARY.allowedHosts}, ${SUMMARY.credentials}`));
   });
 });

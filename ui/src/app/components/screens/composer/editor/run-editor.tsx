@@ -22,8 +22,9 @@ import { ChecksStrip } from "./checks-strip";
 import { flushEdits, onEditFailure, postEdit } from "./edit-queue";
 import { DroppedHosts, type DroppedItem } from "./dropped-hosts";
 import { PartCard, sectionLabel, valueLines } from "./part-card";
-import { setChecked } from "./checked-edits";
+import { noteAnswer, noteChange, tickOf } from "./checked-edits";
 import { filledDefault, heldEntries } from "./review-hold";
+import { carryStarted } from "./stored-base";
 import { ReplayPanel } from "./replay-panel";
 
 /** A part as the server proposes it; `from_build_file` is the server's mark, never read from the assistant's text. */
@@ -86,6 +87,7 @@ const kept = new Map<string, PartState[]>();
 
 /** A new session takes over from another (Try again): what the person accepted and edited goes with it. */
 export function carryKept(from: string, to: string): void {
+  carryStarted(from, to);
   const parts = kept.get(from);
   if (!parts) return;
   kept.set(to, parts);
@@ -115,6 +117,8 @@ export function mergeDropped(proposed: readonly DroppedItem[], fromChecks: reado
 /** What a save sees of the editor: the accepted draft, the server's answer, and whether that answer is for this draft. */
 export interface EditorState {
   readonly draft: Record<string, unknown>;
+  /** The parts the person accepted, alone: what a save replaces, as against what it keeps from the stored body. */
+  readonly accepted: Record<string, unknown>;
   readonly checks: AssistantChecks | null;
   /** The checks judged the draft as it stands now valid: no change waits for its answer, the last check did not fail, and no host was left out. */
   readonly current: boolean;
@@ -133,11 +137,15 @@ export interface RunEditorProps {
   footer?: (state: EditorState) => React.ReactNode;
   /** The stored body the draft is laid over, for a unit or a template: what the person did not touch keeps its stored value, in the checks and in the save. */
   base?: Record<string, unknown>;
+  /** Shapes the stored body and the accepted parts into the body the server takes, in the checks and in the save. */
+  shape?: (body: Record<string, unknown>) => Record<string, unknown>;
+  /** A new value asks the checks again, for a draft whose stored body moved under it. */
+  recheck?: number;
   /** What the checks strip's sentence says the change is about, as the target's own name. */
   subject?: string | ((draft: Record<string, unknown>) => string);
 }
 
-export function RunEditor({ proposal, sessionId, target = { kind: "run" }, shownElsewhere = null, debounceMs = 400, footer, base, subject = "" }: RunEditorProps) {
+export function RunEditor({ proposal, sessionId, target = { kind: "run" }, shownElsewhere = null, debounceMs = 400, footer, base, shape, recheck = 0, subject = "" }: RunEditorProps) {
   const navigate = useNavigate();
   const [parts, setParts] = React.useState<PartState[]>(() => mergeProposal((sessionId && kept.get(sessionId)) || [], proposal));
   const [checks, setChecks] = React.useState<AssistantChecks | null>(null);
@@ -156,15 +164,12 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, shown
   // The body the server judges and a save sends: the accepted parts over the stored body, when there is one.
   const baseRef = React.useRef(base);
   baseRef.current = base;
-  const whole = (accepted: Record<string, unknown>) => (baseRef.current ? { ...baseRef.current, ...accepted } : accepted);
-  // The change each field last had and the change the last answer was for, so the chat says "Checked again" only once
-  // the check for a field's latest change has answered.
-  const changedAt = React.useRef<Record<string, number>>({});
-  const answeredAt = React.useRef(0);
-  const publishChecked = () => {
-    if (sessionId) setChecked(sessionId, Object.keys(changedAt.current).filter((f) => changedAt.current[f] <= answeredAt.current));
+  const shapeRef = React.useRef(shape);
+  shapeRef.current = shape;
+  const whole = (accepted: Record<string, unknown>) => {
+    const merged = baseRef.current ? { ...baseRef.current, ...accepted } : accepted;
+    return shapeRef.current ? shapeRef.current(merged) : merged;
   };
-
   React.useEffect(() => {
     setParts((cur) => mergeProposal(cur, proposal));
     // A proposal that says something new asks again, so the strip is never the answer for an older draft.
@@ -192,8 +197,7 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, shown
     const stamp = (changed.current += 1);
     setChanges(stamp);
     setChecks(null);
-    changedAt.current[section] = stamp;
-    publishChecked();
+    if (sessionId) noteChange(sessionId, section);
     if (sessionId) {
       const after = next.find((p) => p.section === section);
       postEdit(sessionId, draftOf(next), new Map([[section, JSON.stringify(after ? after.value : null)]]));
@@ -211,6 +215,8 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, shown
     }
     const controller = new AbortController();
     const stamp = changes;
+    // The change this check is for: what the person had changed by the time it was asked.
+    const asked = sessionId ? tickOf(sessionId) : 0;
     setBusy(true);
     const timer = setTimeout(() => {
       assistant
@@ -220,8 +226,7 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, shown
           setChecks(c);
           setFailed(null);
           setAnswered(stamp);
-          answeredAt.current = stamp;
-          publishChecked();
+          if (sessionId) noteAnswer(sessionId, asked);
           setBusy(false);
         })
         .catch((e: unknown) => {
@@ -260,6 +265,13 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, shown
     setFailed(null);
     setChanges((changed.current += 1));
   };
+  const rechecked = React.useRef(recheck);
+  React.useEffect(() => {
+    if (recheck === rechecked.current) return;
+    rechecked.current = recheck;
+    checkAgain();
+    // Only a new token asks again.
+  }, [recheck]);
 
   const review = () =>
     navigate(NEW_RUN_PATH, {
@@ -323,7 +335,7 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, shown
           {!reviewable && heldBy.length === 0 && <p className="text-meta text-muted-foreground">{T.REVIEW_HELD_CHECKING}</p>}
         </>
       )}
-      {accepted > 0 && footer?.({ draft: full, checks, current })}
+      {accepted > 0 && footer?.({ draft: full, accepted: draft, checks, current })}
     </div>
   );
 }

@@ -9,11 +9,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+import { assistant } from "../../../../lib/api/assistant";
 import { setExpectedPrincipal } from "../../../../lib/api/core";
 import { CHANGES } from "../../../../lib/governance-copy";
 import { ASSISTANT as T } from "../../../wardyn/copy/assistant";
 import { CHANGE_NOTE } from "../../../wardyn/copy/change-note";
 import { NR_SAVE } from "../../../wardyn/copy/new-run/save";
+import { postEdit, releaseEdits } from "./edit-queue";
 import { SaveBar, type SaveBarProps } from "./save-bar";
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -109,6 +111,30 @@ describe("a unit change", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: T.PROPOSE_CHANGE })).toBeEnabled());
   });
 
+  it("sends nothing, and says so, when the draft changes while the session's edits are still posting", async () => {
+    let taken: (v: { seq: number }) => void = () => undefined;
+    const edits = vi.spyOn(assistant, "postEdits").mockImplementation(() => new Promise((ok) => (taken = ok)));
+    postEdit("s-race", { name: "Payments" }, new Map([["name", '"Payments"']]));
+    const { again } = bar({ sessionId: "s-race" });
+    propose();
+    // The person changes the draft while the first edit is still being posted; the save was pressed for the old one.
+    again({ draft: { ...UNIT, name: "Payments 2" } });
+    await act(async () => taken({ seq: 1 }));
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.getByText(T.DRAFT_CHANGED)).toBeInTheDocument();
+    expect(screen.queryByText(T.SAVED)).toBeNull();
+    edits.mockRestore();
+    releaseEdits("s-race");
+  });
+
+  it("keeps the write back when the editor's guard says the stored body moved", async () => {
+    const guard = vi.fn().mockResolvedValue(false);
+    bar({ guard });
+    propose();
+    await waitFor(() => expect(guard).toHaveBeenCalledTimes(1));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("says a note typed before a direct apply was not attached, rather than dropping it unseen", async () => {
     fetchMock.mockResolvedValue(json(200, { unit: { id: "u1" }, warnings: [] }));
     bar();
@@ -194,18 +220,6 @@ describe("a template", () => {
     expect(call).toMatchObject({ method: "PUT", body: { expected_revision: 4, name: "Frontend" } });
     expect(call.url).toMatch(/\/templates\/t1$/);
     expect(call.headers.get("X-Wardyn-Assistant-Session")).toBe("s-1");
-  });
-
-  it("saves a copy of a named template as a new one, never onto its source", async () => {
-    fetchMock.mockResolvedValue(json(201, { id: "t2" }));
-    bar({ kind: "template", target: { kind: "template", id: "t1" }, draft: TEMPLATE, revision: 4, copy: true });
-    press();
-    await screen.findByText(T.SAVED);
-    const [call] = sent();
-    expect(sent()).toHaveLength(1);
-    expect(call.method).toBe("POST");
-    expect(call.url).toMatch(/\/templates$/);
-    expect(call.body).toEqual(TEMPLATE);
   });
 
   it("names a policy by its own button", () => {

@@ -14,11 +14,12 @@ import { setExpectedPrincipal } from "../../../../lib/api/core";
 import { ASSISTANT as T } from "../../../wardyn/copy/assistant";
 import { NR_SAVE } from "../../../wardyn/copy/new-run/save";
 import { templatesApi } from "../../templates/templates-api";
-import type { EditorProposal } from "./run-editor";
+import { carryKept, type EditorProposal } from "./run-editor";
 import { TemplateEditor, type TemplateEditorProps } from "./template-editor";
 
-const DOC = { api_version: "wardyn/v1", kind: "RunTemplate", intent: { image: "stored" } };
-const NEW_DOC = { api_version: "wardyn/v1", kind: "RunTemplate", intent: {} };
+// The document as the server stores it: its own name, a coverage, and the policy the clamp names by its leaf.
+const DOC = { api_version: "wardyn/v1", kind: "RunTemplate", name: "Frontend", coverage: "full", intent: { image: "stored", inline_policy: { first_use_approval: "wait_for_review" } } };
+const NEW_DOC = { api_version: "wardyn/v1", kind: "RunTemplate", name: "Frontend 2", coverage: "full", intent: {} };
 const PROPOSAL: EditorProposal = { parts: [{ section: "name", value: "Frontend 2" }, { section: "document", value: NEW_DOC }], dropped: [] };
 const VALID: AssistantChecks = { valid: true, errors: [], review: { verdict: "not_checked" }, risk: null, approvals_needed: 0, dropped: [] };
 const edits = vi.spyOn(assistant, "postEdits");
@@ -75,7 +76,8 @@ describe("an edit of a stored template", () => {
     await editor({ target: { kind: "template", id: "t1" } });
     accept("name");
     await settle(400);
-    const whole = { scope: "group", group_id: "g1", name: "Frontend 2", kind: "template", document: DOC };
+    // A rename is in the document too: the server refuses a body whose two names differ.
+    const whole = { scope: "group", group_id: "g1", name: "Frontend 2", kind: "template", document: { ...DOC, name: "Frontend 2" } };
     expect(checks).toHaveBeenCalledWith({ target_kind: "template", target: "t1", draft: whole }, expect.anything());
     fireEvent.click(save());
     await settle();
@@ -97,6 +99,35 @@ describe("an edit of a stored template", () => {
     await settle();
     expect(call().body.expected_revision).toBe(7);
     expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the revision it began on when Try again carries the draft into a new session", async () => {
+    const first = `${SESSION()}-first`;
+    const second = `${SESSION()}-second`;
+    const view = await editor({ target: { kind: "template", id: "t1" }, sessionId: first });
+    accept("name");
+    await settle(400);
+    view.unmount();
+    // Somebody saved revision 8 meanwhile; the new session carries what the person accepted on revision 7.
+    list.mockResolvedValue(summary(8));
+    carryKept(first, second);
+    await editor({ target: { kind: "template", id: "t1" }, sessionId: second });
+    await settle(400);
+    fireEvent.click(save());
+    await settle();
+    expect(call().body.expected_revision).toBe(7);
+    expect(call().headers.get("X-Wardyn-Assistant-Session")).toBe(second);
+  });
+
+  it("holds Save, with the reason, for an accepted audience change on an update", async () => {
+    await editor({ target: { kind: "template", id: "t1" }, proposal: { parts: [{ section: "scope", value: "person" }], dropped: [] } });
+    accept("scope");
+    await settle(400);
+    expect(screen.getByRole("alert")).toHaveTextContent(T.TEMPLATE_AUDIENCE);
+    expect(save()).toBeDisabled();
+    fireEvent.click(save());
+    await settle();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("keeps Save off, with the server's sentence, while the stored template cannot be read", async () => {
@@ -126,18 +157,6 @@ describe("a new template and a copy", () => {
     expect(call()).toMatchObject({ method: "POST", body: { scope: "person", name: "Frontend 2" } });
     expect(call().body).not.toHaveProperty("expected_revision");
   });
-
-  it("saves a copy of a named template as a new one and never writes onto the source", async () => {
-    await editor({ target: { kind: "template", id: "t1" }, copy: true });
-    accept("name");
-    await settle(400);
-    fireEvent.click(save());
-    await settle();
-    expect(list).not.toHaveBeenCalled();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(call().method).toBe("POST");
-    expect(call().url).toMatch(/\/templates$/);
-  });
 });
 
 describe("what holds a template's Save back", () => {
@@ -158,6 +177,26 @@ describe("what holds a template's Save back", () => {
     fireEvent.click(save());
     await settle();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("holds for a clamped field the server names by its leaf when the saved document sets it deeper down", async () => {
+    // Go says `first_use_approval`; the template carries it at document.intent.inline_policy.first_use_approval.
+    checks.mockResolvedValue({ ...VALID, dropped: [{ field: "first_use_approval", code: "clamped", unit: "Payments" } as never] });
+    await editor({ target: { kind: "template", id: "t1" } });
+    accept("name");
+    await settle(400);
+    expect(save()).toBeDisabled();
+    fireEvent.click(save());
+    await settle();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("does not hold for that leaf when nothing in the saved body sets it", async () => {
+    checks.mockResolvedValue({ ...VALID, dropped: [{ field: "first_use_approval", code: "clamped", unit: "Payments" } as never] });
+    await editor({ target: { kind: "template" } });
+    accept("name");
+    await settle(400);
+    expect(save()).toBeEnabled();
   });
 
   it("does not hold for a default the server filled in on a field the draft does not set", async () => {

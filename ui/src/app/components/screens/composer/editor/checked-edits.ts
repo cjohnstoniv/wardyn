@@ -29,6 +29,41 @@ const subscribe = (l: () => void) => {
   };
 };
 
+// Which change each field last had and which change the last answer was for, kept here so a reopened draft sheet does
+// not reset them: a field is "checked again" once an answer for a change at or after its latest one has come.
+interface Clock {
+  tick: number;
+  changedAt: Record<string, number>;
+  answeredAt: number;
+}
+const clocks = new Map<string, Clock>();
+const clockOf = (session: string): Clock => {
+  let c = clocks.get(session);
+  if (!c) {
+    c = { tick: 0, changedAt: {}, answeredAt: 0 };
+    clocks.set(session, c);
+  }
+  return c;
+};
+const publish = (session: string, c: Clock) => setChecked(session, Object.keys(c.changedAt).filter((f) => c.changedAt[f] <= c.answeredAt));
+
+/** The person changed the field: it is not checked again until an answer for this change or a later one comes. */
+export function noteChange(session: string, field: string): void {
+  const c = clockOf(session);
+  c.changedAt[field] = c.tick += 1;
+  publish(session, c);
+}
+
+/** The session's clock now: the change a check asked for at this moment will be answering for. */
+export const tickOf = (session: string): number => clockOf(session).tick;
+
+/** The checks answered for every change up to `tick`. */
+export function noteAnswer(session: string, tick: number): void {
+  const c = clockOf(session);
+  c.answeredAt = Math.max(c.answeredAt, tick);
+  publish(session, c);
+}
+
 /** The session's fields whose latest change has been checked again. */
 export function useChecked(session?: string): ReadonlySet<string> {
   return React.useSyncExternalStore(subscribe, () => (session ? checked.get(session) ?? NONE : NONE));

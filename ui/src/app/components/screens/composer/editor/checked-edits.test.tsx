@@ -6,7 +6,7 @@
 // Which edits the checks have answered for, per session: the chat's line says "checked again" only after this.
 import { afterEach, describe, expect, it } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
-import { setChecked, useChecked } from "./checked-edits";
+import { noteAnswer, noteChange, setChecked, tickOf, useChecked } from "./checked-edits";
 
 afterEach(cleanup);
 
@@ -32,5 +32,30 @@ describe("the fields checked again", () => {
     const first = view.result.current;
     act(() => setChecked("s-ce-c", ["name"]));
     expect(view.result.current).toBe(first);
+  });
+
+  it("marks a field checked once an answer for its latest change has come, and not before", () => {
+    const view = renderHook(() => useChecked("s-ce-d"));
+    act(() => noteChange("s-ce-d", "ceiling"));
+    expect([...view.result.current]).toEqual([]);
+    const asked = tickOf("s-ce-d");
+    act(() => noteChange("s-ce-d", "ceiling"));
+    // An answer for the earlier ask does not cover the later change.
+    act(() => noteAnswer("s-ce-d", asked));
+    expect([...view.result.current]).toEqual([]);
+    act(() => noteAnswer("s-ce-d", tickOf("s-ce-d")));
+    expect([...view.result.current]).toEqual(["ceiling"]);
+  });
+
+  it("keeps what was checked when the sheet that reads it is closed and opened again", () => {
+    const first = renderHook(() => useChecked("s-ce-e"));
+    act(() => noteChange("s-ce-e", "name"));
+    act(() => noteAnswer("s-ce-e", tickOf("s-ce-e")));
+    first.unmount();
+    const again = renderHook(() => useChecked("s-ce-e"));
+    expect([...again.result.current]).toEqual(["name"]);
+    // A later answer for an older ask must not take the mark back.
+    act(() => noteAnswer("s-ce-e", 0));
+    expect([...again.result.current]).toEqual(["name"]);
   });
 });
