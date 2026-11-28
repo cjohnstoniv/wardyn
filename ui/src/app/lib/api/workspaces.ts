@@ -40,6 +40,8 @@ export interface WorkspaceBuildState {
   // ran on THIS control-plane process; absent for a cache-hit "done" (nothing
   // was streamed this process) or a state with nothing built yet.
   log?: string[];
+  // Present on done while the build record is current (workspace_image_record.go withBuildRecord).
+  record?: { built_at: string };
 }
 
 export type {
