@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -61,7 +62,7 @@ func TestRecordingChain_ReceiptMustBeDurable(t *testing.T) {
 				srv.cfg.Audit = nil
 			}
 			key := run.ID.String() + "~desktop-" + uuid.NewString()
-			path := "/api/v1/runs/" + run.ID.String() + "/recording-chain?key=" + url.QueryEscape(key) + "&from=2026-10-20T10:40:00Z"
+			path := "/api/v1/runs/" + run.ID.String() + "/recording-chain?key=" + url.QueryEscape(key) + "&from=" + url.QueryEscape(time.Now().UTC().Add(-time.Hour).Format(time.RFC3339))
 
 			w := doSSO(t, srv, http.MethodGet, path, ses[tc.who], "")
 			if w.Code != tc.wantCode {
