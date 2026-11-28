@@ -119,7 +119,8 @@ func TestPG_GovernanceUnitPut_ExpectedUpdatedAt(t *testing.T) {
 // TestPG_GovernanceUnitExpectedUpdatedAt_PutAndDryRun holds the PUT and the dry run that previews it to the same
 // precondition: a version the unit has moved past, or a version of a unit deleted since, is the 409; the unit's
 // current version, or no version, goes through. A PUT may create at its id here (WARDYN_GOVERNANCE_UNIT_PUT_EXISTING_ONLY
-// off), so the dry run must not preview a deleted unit as created again either.
+// off), so the dry run must not preview a deleted unit as created again either. A deleted unit's id is retired, so no
+// version there is the 404 too, while an id never used still takes a create.
 //
 // Guarded by WARDYN_TEST_PG: skipped cleanly when unset, must PASS when set.
 func TestPG_GovernanceUnitExpectedUpdatedAt_PutAndDryRun(t *testing.T) {
@@ -192,7 +193,8 @@ func TestPG_GovernanceUnitExpectedUpdatedAt_PutAndDryRun(t *testing.T) {
 		want(rt.name, "the unit's current version", rt.send(id, unit, &now), http.StatusOK)
 		want(rt.name, "no version", rt.send(id, unit, nil), http.StatusOK)
 
-		// A unit deleted after the read: refused with a version, and not created again; created without one.
+		// A unit deleted after the read: refused with a version, and not created again; refused without one too, as
+		// its id is retired. A create by PUT at an id never used still goes through.
 		gone, goneRead := create(unit + "-gone")
 		if w := do(t, srv, http.MethodDelete, "/api/v1/governance/units/"+gone.String(), adminToken, ""); w.Code != http.StatusNoContent {
 			t.Fatalf("DELETE = %d %s", w.Code, w.Body.String())
@@ -201,6 +203,12 @@ func TestPG_GovernanceUnitExpectedUpdatedAt_PutAndDryRun(t *testing.T) {
 		if _, err := pg.GetGovernanceUnit(ctx, gone); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("%s: after the refusal the deleted unit reads err=%v, want it still absent", rt.name, err)
 		}
-		want(rt.name, "no version, at a deleted unit's id", rt.send(gone, unit+"-gone", nil), http.StatusOK)
+		if w := rt.send(gone, unit+"-gone", nil); w.Code != http.StatusNotFound || wireReason(t, w) != reasonGovernanceUnitNotFoundByID {
+			t.Fatalf("%s naming no version, at a deleted unit's id = %d %s, want 404 %s", rt.name, w.Code, w.Body.String(), reasonGovernanceUnitNotFoundByID)
+		}
+		if _, err := pg.GetGovernanceUnit(ctx, gone); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("%s: after the 404 the deleted unit reads err=%v, want it still absent", rt.name, err)
+		}
+		want(rt.name, "no version, at an id never used", rt.send(uuid.New(), unit+"-fresh", nil), http.StatusOK)
 	}
 }
