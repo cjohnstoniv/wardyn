@@ -385,8 +385,8 @@ func TestRevokeAtPause_ReturnsJTIRevokeError(t *testing.T) {
 
 	g := newRevokeFixture(t)
 	g.idp.setRevokeErr(errors.New("revocation store down"))
-	at := microNow()
-	g.ss.setRow(&at, types.PauseStopped, true)
+	gAt := microNow()
+	g.ss.setRow(&gAt, types.PauseStopped, true)
 	if rc, err := g.revokeHeld(t); err == nil || rc.JTIRevoke != "failed" {
 		t.Fatalf("revokeAtPause = %+v, %v; want the revoke error and jti_revoke failed", rc, err)
 	}
