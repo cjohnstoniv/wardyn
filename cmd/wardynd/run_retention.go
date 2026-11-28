@@ -5,17 +5,16 @@ package main
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/db"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/sweephealth"
-	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // runRetentionSweepInterval is how often the leader deletes expired run history.
@@ -44,13 +43,19 @@ func validateRunHistoryRetentionDays(n int) error {
 // runRetentionStore is what the sweep needs from the store.
 type runRetentionStore interface {
 	DeleteExpiredRuns(ctx context.Context, olderThan time.Duration, limit int) (int, error)
+	RecordRunRetentionReceipt(ctx context.Context) (int, error)
 }
 
 // startRunRetention starts the leader's run-history retention sweep when days is above 0. Unset keeps every
 // run forever: a run's row is the record its approvals, usage and audit trail hang from, so deleting one is
-// the operator's decision, not a default.
-func startRunRetention(rootCtx context.Context, leader *db.SweeperLeader, rs runRetentionStore, rec audit.Recorder, days int, ticks *sweephealth.Tracker) {
+// the operator's decision, not a default. With days at 0 it still starts a receipt-only worker for the leader term,
+// which never deletes: a count owed from a sweep that ran before the window was turned off, or from the previous
+// leader's last batch, still gets its audit row.
+func startRunRetention(rootCtx context.Context, leader *db.SweeperLeader, rs runRetentionStore, days int, ticks *sweephealth.Tracker) {
 	if days <= 0 {
+		leaderGo(rootCtx, leader, "run.retention", func(ctx context.Context) {
+			runRetentionReceiptOnly(ctx, rs, runRetentionSweepInterval)
+		})
 		return
 	}
 	after := time.Duration(days) * 24 * time.Hour
@@ -63,7 +68,7 @@ func startRunRetention(rootCtx context.Context, leader *db.SweeperLeader, rs run
 				return
 			case <-ticker.C:
 				_ = ticks.Tick(ctx, sweephealth.RunRetention, func(ctx context.Context) error {
-					return runRetentionSweepTick(ctx, rs, rec, after)
+					return runRetentionSweepTick(ctx, rs, after)
 				})
 			}
 		}
@@ -71,15 +76,53 @@ func startRunRetention(rootCtx context.Context, leader *db.SweeperLeader, rs run
 	slog.Info("wardynd: run history retention sweeper started", slog.Duration("after", after))
 }
 
-// runRetentionSweepTick deletes expired runs in batches and, when it deleted any, records one
-// run.retention.sweep audit row, so the disappearance of run history is itself evidence.
-func runRetentionSweepTick(ctx context.Context, rs runRetentionStore, rec audit.Recorder, after time.Duration) error {
-	total := 0
+// runRetentionReceiptOnly writes the audit row owed for earlier deletions while the window is off: it asks at once
+// and then every `every` until the leader term ends, a failure retried at the next poll. It does not stop after
+// one answer: a batch of the previous leader that was still running at the handover can commit its delete and its
+// count after this worker's first drain, and a later poll finds it. It never deletes.
+func runRetentionReceiptOnly(ctx context.Context, rs runRetentionStore, every time.Duration) {
+	for {
+		_, _ = recordRunRetentionReceipt(ctx, rs)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(every):
+		}
+	}
+}
+
+// recordRunRetentionReceipt has the store write the audit row owed for earlier deletions, on a context that
+// outlives the leader term, and logs what happened.
+func recordRunRetentionReceipt(ctx context.Context, rs runRetentionStore) (int, error) {
+	rctx := context.WithoutCancel(ctx)
+	owed, err := rs.RecordRunRetentionReceipt(rctx)
+	if err != nil {
+		slog.ErrorContext(rctx, "wardynd: run history retention audit row not written; the next sweep tries again", slog.Any("err", err))
+	} else if owed > 0 {
+		slog.InfoContext(rctx, "wardynd: run history retention sweep deleted expired runs", slog.Int("deleted", owed))
+	}
+	return owed, err
+}
+
+// runRetentionSweepTick first writes the audit row owed for an earlier tick's deletions and, only if that
+// succeeded, deletes expired runs in batches and writes the row for them, so the disappearance of run history is
+// itself evidence. The count is kept in the database with each batch, and the row and the cursor that retires it
+// commit together (store.RecordRunRetentionReceipt), so an interrupted or failed receipt is owed again and written
+// once, with the window of the tick that owed it: a failed receipt skips this tick's deletes, so the next tick
+// pays it before it deletes anything under its own window. A tick with nothing deleted and nothing owed writes no
+// row.
+func runRetentionSweepTick(ctx context.Context, rs runRetentionStore, after time.Duration) error {
+	if _, err := recordRunRetentionReceipt(ctx, rs); err != nil {
+		return err
+	}
+	// The batches and the closing receipt are this tick's: a closing receipt that runs after a successor leader's
+	// tick has begun finds that tick's count, not this one's, and leaves it. The opening receipt names no tick, since
+	// it pays whatever an earlier tick left.
+	ctx = store.WithRunRetentionTick(ctx, uuid.New())
 	var err error
 	for i := 0; i < runRetentionMaxBatches; i++ {
 		var n int
 		n, err = rs.DeleteExpiredRuns(ctx, after, runRetentionBatch)
-		total += n
 		if err != nil || n < runRetentionBatch {
 			break
 		}
@@ -87,25 +130,7 @@ func runRetentionSweepTick(ctx context.Context, rs runRetentionStore, rec audit.
 	if err != nil {
 		slog.ErrorContext(ctx, "wardynd: run history retention sweep error", slog.Any("err", err))
 	}
-	if total == 0 {
-		return err
-	}
-	slog.InfoContext(ctx, "wardynd: run history retention sweep deleted expired runs", slog.Int("deleted", total))
-	data, _ := json.Marshal(map[string]any{"deleted": total, "retention_sec": int64(after.Seconds())})
-	ev := types.AuditEvent{
-		ID:        uuid.New(),
-		Time:      time.Now().UTC(),
-		ActorType: types.ActorSystem,
-		Actor:     "wardyn/run-retention-sweeper",
-		Action:    "run.retention.sweep",
-		Target:    "runs",
-		Outcome:   "success",
-		Data:      json.RawMessage(data),
-	}
 	// The runs are already gone: the row is written even when the leader term ended during the tick.
-	rctx := context.WithoutCancel(ctx)
-	if rerr := rec.Record(rctx, ev); rerr != nil {
-		audit.LogWriteFailure(rctx, ev, rerr)
-	}
-	return err
+	_, rerr := recordRunRetentionReceipt(ctx, rs)
+	return errors.Join(err, rerr)
 }

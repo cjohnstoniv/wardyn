@@ -225,7 +225,7 @@ func startBackgroundWorkers(rootCtx context.Context, f *bootFlags, srv *api.Serv
 		slog.Info("wardynd: recording retention sweeper started", slog.Duration("after", after))
 	}
 	if pool != nil {
-		startRunRetention(rootCtx, leader, store.NewPG(pool), maskedRec, orZero(f.runHistoryRetention), ticks)
+		startRunRetention(rootCtx, leader, st, orZero(f.runHistoryRetention), ticks)
 	}
 
 	// Run-secret eviction lane: drop the in-memory plaintext masking corpus of
