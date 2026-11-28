@@ -219,11 +219,12 @@ func TestPG_DriveObjectHolds_CountWhileTheRunLives(t *testing.T) {
 	}
 }
 
-// TestPG_DriveObjectHeld_RunLiveBeforeTheFenceDefersEveryObject is a run already live when migration 0418 was applied: it
-// has a mount and no hold row, and nothing records which objects it mounted. Every object is held while it lives, the
-// one it names and any other (a missing hold never proves an object unused); once it ends reclaim goes back to the
-// per-object check; a run created after the fence changes nothing.
-func TestPG_DriveObjectHeld_RunLiveBeforeTheFenceDefersEveryObject(t *testing.T) {
+// TestPG_DriveObjectHeld_RunLiveAtTheUpgradeDefersEveryObject is a run already live when migration 0433 snapshotted the
+// live runs: it has a mount and no hold row, and nothing records which objects it mounted. Every object is held while
+// it lives, the one it names and any other (a missing hold never proves an object unused), whatever its created_at;
+// once it ends reclaim goes back to the per-object check; a run the upgraded writer created is never listed and keeps
+// that check.
+func TestPG_DriveObjectHeld_RunLiveAtTheUpgradeDefersEveryObject(t *testing.T) {
 	pool := runsPGPoolIsolated(t)
 	s := store.NewPG(pool)
 	ctx := context.Background()
@@ -236,13 +237,17 @@ func TestPG_DriveObjectHeld_RunLiveBeforeTheFenceDefersEveryObject(t *testing.T)
 		}
 		return got
 	}
-	// legacy places a run before the moment the journal says holds began to be recorded.
-	legacy := func(state types.RunState) types.AgentRun {
+	// snapshotted is a run the migration's snapshot listed. The test database was migrated while empty, so the row the
+	// migration would have written is written here, with created_at LATER than the journal's time for the migration:
+	// the case a clock moved backwards makes.
+	snapshotted := func(state types.RunState) types.AgentRun {
 		t.Helper()
 		run := persistRun(t, ctx, pool, newRun(state))
-		if _, err := pool.Exec(ctx, `UPDATE agent_runs SET created_at = (SELECT applied_at FROM schema_migrations WHERE filename = $2) - interval '1 hour'
-			WHERE id = $1`, run.ID, "0418_drive_reclaim_fence.sql"); err != nil {
-			t.Fatalf("age run: %v", err)
+		if _, err := pool.Exec(ctx, `UPDATE agent_runs SET created_at = (SELECT max(applied_at) FROM schema_migrations) + interval '1 hour' WHERE id = $1`, run.ID); err != nil {
+			t.Fatalf("date run: %v", err)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO drive_reclaim_unknown_holders (run_id) VALUES ($1)`, run.ID); err != nil {
+			t.Fatalf("snapshot run: %v", err)
 		}
 		return run
 	}
@@ -255,48 +260,54 @@ func TestPG_DriveObjectHeld_RunLiveBeforeTheFenceDefersEveryObject(t *testing.T)
 
 	post := persistRun(t, ctx, pool, newRun(types.RunRunning))
 	if held(vol, "named") || held(vol, "unknown") {
-		t.Fatal("a run created after the fence, with no hold, defers a reclaim")
+		t.Fatal("a run created by the upgraded writer, with no hold, defers a reclaim")
 	}
 	if err := s.HoldDriveObject(ctx, vol, "named", post.ID); err != nil {
 		t.Fatalf("Hold: %v", err)
 	}
 	if !held(vol, "named") || held(vol, "unknown") {
-		t.Fatal("a post-fence run's hold must count for its object alone")
+		t.Fatal("an upgraded writer's run hold must count for its object alone")
 	}
 	end(post)
 
-	old := legacy(types.RunRunning) // the run's mount "named" has no hold row
+	old := snapshotted(types.RunRunning) // the run's mount "named" has no hold row
 	if !held(vol, "named") {
-		t.Fatal("an object a pre-fence run may have mounted is not held while it lives")
+		t.Fatal("an object a snapshotted run may have mounted is not held while it lives")
 	}
 	if !held(vol, "unknown") || !held(types.DriveBackendK8sPVC, "unknown") {
-		t.Fatal("an object no record names is not held while a pre-fence run lives: a missing record proved it unused")
+		t.Fatal("an object no record names is not held while a snapshotted run lives: a missing record proved it unused")
 	}
-	oldStarting := legacy(types.RunStarting)
+	oldStarting := snapshotted(types.RunStarting)
 	end(old)
 	if !held(vol, "named") {
-		t.Fatal("reclaim resumed while a second pre-fence run still lives")
+		t.Fatal("reclaim resumed while a second snapshotted run still lives")
 	}
 	end(oldStarting)
-	if held(vol, "named") || held(vol, "unknown") {
-		t.Fatal("reclaim still deferred after every pre-fence run ended")
+	if held(vol, "named") || held(vol, "unknown") || held(types.DriveBackendK8sPVC, "unknown") {
+		t.Fatal("reclaim still deferred after every snapshotted run ended")
 	}
 
-	// A post-fence run still holds only what it recorded, even beside an ended pre-fence run.
+	// An upgraded writer's run still holds only what it recorded, even beside the ended snapshotted runs.
 	post2 := persistRun(t, ctx, pool, newRun(types.RunRunning))
 	if err := s.HoldDriveObject(ctx, vol, "named", post2.ID); err != nil {
 		t.Fatalf("Hold: %v", err)
 	}
 	if !held(vol, "named") || held(vol, "unknown") {
-		t.Fatal("post-fence holds changed after the pre-fence runs ended")
+		t.Fatal("holds changed after the snapshotted runs ended")
 	}
+}
 
-	// A journal with no row for the fence cannot say which runs are older: defer.
-	if _, err := pool.Exec(ctx, `DELETE FROM schema_migrations WHERE filename = $1`, "0418_drive_reclaim_fence.sql"); err != nil {
-		t.Fatalf("drop journal row: %v", err)
+// TestPG_DriveObjectHeld_UnreadableSnapshotRefuses: a missing snapshot table makes the read fail, and the reclaim
+// refuses a store that cannot answer, so the check never passes for want of the table.
+func TestPG_DriveObjectHeld_UnreadableSnapshotRefuses(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	s := store.NewPG(pool)
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, `DROP TABLE drive_reclaim_unknown_holders`); err != nil {
+		t.Fatalf("drop snapshot table: %v", err)
 	}
-	if !held(vol, "unknown") {
-		t.Fatal("a journal without the fence's row did not defer the reclaim")
+	if got, err := s.DriveObjectHeld(ctx, types.DriveBackendDockerVolume, "unknown"); err == nil {
+		t.Fatalf("DriveObjectHeld with no snapshot table = %v, nil; want an error", got)
 	}
 }
 

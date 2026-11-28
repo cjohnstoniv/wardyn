@@ -43,8 +43,8 @@ type DriveReclaimFenceStore interface {
 	DriveReclaimFenced(ctx context.Context, backend types.DriveBackend, object string) (bool, error)
 	// HoldDriveObject records that run was dispatched with object. Idempotent.
 	HoldDriveObject(ctx context.Context, backend types.DriveBackend, object string, run uuid.UUID) error
-	// DriveObjectHeld reports whether a run that has not ended holds object, or may (a run created before holds were
-	// recorded: nothing says which objects it mounted).
+	// DriveObjectHeld reports whether a run that has not ended holds object, or may (a run live at the upgrade that
+	// began recording holds: nothing says which objects it mounted).
 	DriveObjectHeld(ctx context.Context, backend types.DriveBackend, object string) (bool, error)
 }
 
@@ -123,21 +123,19 @@ func (s PG) HoldDriveObject(ctx context.Context, backend types.DriveBackend, obj
 	return nil
 }
 
-// driveHoldsFenceMigration is the schema_migrations row that says when this database began recording holds.
-const driveHoldsFenceMigration = "0418_drive_reclaim_fence.sql"
-
 // DriveObjectHeld implements DriveReclaimFenceStore. An object is held when a run that has not ended recorded a hold on
-// it, and ALSO when any run that has not ended was created before the holds were first recorded (the migration journal's
-// applied_at for 0418): such a run was dispatched with objects nothing recorded, and no table says which, so a missing
-// hold never proves an object unused. Every reclaim waits for those runs to end; a database whose journal has no such
-// row, or that cannot read it, defers too. Runs created after the fence keep the per-object check alone.
+// it, and ALSO when a run that has not ended is listed in drive_reclaim_unknown_holders: migration 0433 listed every run
+// live at the upgrade, runs that were dispatched with objects nothing recorded, so a missing hold never proves an
+// object unused and every reclaim waits for them to end. The list is of run ids, never a comparison of timestamps, so a
+// moved clock cannot hide a run. A run created after the upgrade is not listed and keeps the per-object check alone. A
+// table that is missing or cannot be read makes the query fail, and the reclaim is refused.
 func (s PG) DriveObjectHeld(ctx context.Context, backend types.DriveBackend, object string) (bool, error) {
 	var held bool
 	if err := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM drive_object_holds h JOIN agent_runs k ON k.id = h.run_id
 		WHERE h.backend = $1 AND h.object_name = $2 AND k.state IN (`+nonTerminalRunStates+`))
-		OR EXISTS (SELECT 1 FROM agent_runs k WHERE k.state IN (`+nonTerminalRunStates+`)
-		AND k.created_at < COALESCE((SELECT applied_at FROM schema_migrations WHERE filename = $3), 'infinity'::timestamptz))`,
-		string(backend), object, driveHoldsFenceMigration).Scan(&held); err != nil {
+		OR EXISTS (SELECT 1 FROM drive_reclaim_unknown_holders u JOIN agent_runs k ON k.id = u.run_id
+		WHERE k.state IN (`+nonTerminalRunStates+`))`,
+		string(backend), object).Scan(&held); err != nil {
 		return false, fmt.Errorf("store: read held drive reclaim: %w", err)
 	}
 	return held, nil

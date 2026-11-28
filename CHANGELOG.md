@@ -13,7 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
-- A reclaim of a drive's storage now waits while any run that was already live before the upgrade that began recording which runs hold which drive storage is still running, because nothing says what that run mounted. Once those runs end, reclaim works as before.
+- A reclaim of a drive's storage now waits while any run that was live when this upgrade ran is still running, because nothing says what that run mounted. Migration `0433_drive_reclaim_unknown_holders` lists those runs by id when it runs, so the check does not depend on clock readings; run the upgrade with the old wardynd stopped. Once those runs end, reclaim works as before. In a split-role install the app role needs `SELECT` on `drive_reclaim_unknown_holders`; until it has it, every drive reclaim is refused.
 
 ## [0.11.0-rc.5] — 2026-11-27
 
