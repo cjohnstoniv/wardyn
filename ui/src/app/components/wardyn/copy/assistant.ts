@@ -139,6 +139,9 @@ export const ASSISTANT = {
   START_AGAIN: "Start again",
   // The relay could not offer the model its tools.
   TOOLS_UNAVAILABLE: "The assistant can't use its tools on this server yet, so it stopped.",
+  // The chat could not read the session's updates and stopped trying; Reconnect reads on from where it was.
+  UPDATES_STOPPED: (why: string) => `Updates from the assistant stopped. ${why}`, // PROPOSED
+  RECONNECT: "Reconnect", // PROPOSED
 
   // ---- the composer editor: parts, checks, left-out hosts and the repository step ----
   // Each string below is marked PROPOSED until the mock check records its decision.
@@ -149,9 +152,20 @@ export const ASSISTANT = {
   PART_FROM_BUILD_FILE: "From a build file (unverified)", // PROPOSED
   PART_EDIT_DONE: "Done", // PROPOSED: not on the board
   PART_EDIT_INVALID: "That isn't valid JSON.", // PROPOSED: not on the board
+  PART_EDIT_LIST: "That must be a list.", // PROPOSED: not on the board
+  PART_EDIT_OBJECT: "That must be an object.", // PROPOSED: not on the board
+  PART_EDIT_VALUE: "That must be one value: text, a number, or true or false.", // PROPOSED: not on the board
+  DOMAIN_ENTRY_BAD: (h: string) =>
+    `"${h}" is not a host the proxy can match. Write a name like example.com, *.example.com, or an IP address, each with an optional :port.`, // PROPOSED: not on the board
   RULE_HOST_WILDCARD: (h: string) => `"${h}": a rule names one exact host, never a wildcard.`, // PROPOSED: not on the board
+  RULE_HOST_BAD: (h: string) => `"${h}": a rule's host is a lower-case host name or an IPv4 address, with no port, path or trailing dot.`, // PROPOSED: not on the board
+  DEFAULT_FILLED: (field: string) => `The server filled in its own default for ${field}, which your draft does not set.`, // PROPOSED
+  REVIEW_HELD_LEFT_OUT: "A host in your draft is left out by your ceiling. Take it out of the draft before you review the run.", // PROPOSED
+  REVIEW_HELD_FIELD: (field: string) => `The server narrowed or refused ${field} in your draft. Change it or take it out before you review the run.`, // PROPOSED
+  REVIEW_HELD_CHECKING: "Review opens once the checks have answered valid for this draft.", // PROPOSED
   CHANGED_SINCE: "Changed since the assistant's proposal", // PROPOSED
   YOU_CHANGED: (field: string) => `You changed ${field}. Checked again.`, // PROPOSED
+  YOU_CHANGED_PENDING: (field: string) => `You changed ${field}.`, // PROPOSED: not on the board
   CHECKS: "Checks", // PROPOSED
   VALID: "Valid", // PROPOSED
   WITHIN_CEILING: "Within your ceiling", // PROPOSED
@@ -171,4 +185,29 @@ export const ASSISTANT = {
   FILES_SKIPPED: "Skipped", // PROPOSED: not on the board
   FILES_HELD_BACK: "Held back", // PROPOSED: not on the board
   FILE_BYTES: (n: number) => `${n} bytes`, // PROPOSED: not on the board
+  // Saving a unit change or a template: the person's own button, on today's route.
+  DRAFTED_WITH_AI: "Drafted with AI", // PROPOSED
+  PROPOSE_CHANGE: "Propose change", // PROPOSED
+  CANT_SAVE: "The assistant can't propose, save or approve. Only you can, from here, through this linked chat.", // PROPOSED: reworded from the board
+  SAVED: "Saved.", // PROPOSED: not on the board
+  // Replaying the last 30 days of runs under the draft's host rules.
+  SIMULATE: "Simulate", // PROPOSED
+  SIMULATE_LEAD: "The last 30 days of runs in units you can read, from their recorded egress decisions, as counts. Nothing runs again.", // PROPOSED
+  SIMULATE_SLOW: "This can take a while.", // PROPOSED: not on the board
+  REPLAY_REFUSED: (n: number, runs: number, host: string) => `${n} of ${runs} runs would be refused at ${host} by this draft.`, // PROPOSED
+  REPLAY_REFUSED_ANY: (n: number, runs: number) => `${n} of ${runs} runs would be refused by this draft.`, // PROPOSED: not on the board
+  UNIT_MISSING: "This profile isn't in your list, so it can't be saved here.", // PROPOSED: not on the board
+  UNIT_DELETED: "This unit was deleted since the draft began, so nothing was saved.", // PROPOSED: not on the board
+  TEMPLATE_MISSING: "This template isn't in your list, so it can't be saved here.", // PROPOSED: not on the board
+  TEMPLATE_AUDIENCE: "An update cannot move a template to another audience. Copy the template to publish it elsewhere.", // PROPOSED: not on the board
+  TEMPLATE_KIND: "An update cannot make a template another kind. Save it as a new one instead.", // PROPOSED: not on the board
+  UNIT_CHANGED: "This unit changed since the draft began. The draft is checked again against it, and nothing was saved. Save again once it has.", // PROPOSED: not on the board
+  DRAFT_CHANGED: "The draft changed while it was waiting to be saved. Nothing was saved. Check it and save again.", // PROPOSED: not on the board
+  NOTE_NOT_NEEDED: "It applied at once, so your note was not attached to a change.", // PROPOSED: not on the board
+  NO_SESSION: "This draft isn't tied to an assistant session, so it can't be saved from here.", // PROPOSED: not on the board
+  REPLAY_NONE: (runs: number) => `None of the ${runs} runs counted would be refused by this draft.`, // PROPOSED: not on the board
+  REPLAY_NO_RULES: "This draft has no host rules to compare.", // PROPOSED: not on the board
+  REPLAY_TRUNCATED: (counted: number, inScope: number) => `Only ${counted} of ${inScope} runs were counted.`, // PROPOSED: not on the board
+  REPLAY_RUN: "Run", // PROPOSED
+  REPLAY_OUTCOME: "Would have been refused", // PROPOSED
 } as const;

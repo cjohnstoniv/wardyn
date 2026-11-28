@@ -357,6 +357,8 @@ export interface GovernanceUnitInput {
   mode?: "own_walls" | "pass_through";
   // Absent keeps the stored locks on a PUT; [] clears them.
   locked_knobs?: string[];
+  // A PUT naming the updated_at it read is refused (409 governance_unit_stale) when the unit was saved since; absent, it is not compared.
+  expected_updated_at?: string;
 }
 
 // governanceUnitResponse: the saved row plus the OMISSION warnings the
@@ -581,16 +583,17 @@ export const governance = {
   // message opens "invalid ceiling: eligible grant " is the monotone-⊆ bound
   // refusing a profile that would MINT credential eligibility; every 4xx
   // surfaces as an HttpError carrying the server's own message.
-  async createProfile(input: GovernanceUnitInput): Promise<GovernanceUnitWrite> {
-    return writeProfile(await wfetch("/governance/units", { method: "POST", asPerson: true, body: JSON.stringify(input) }));
+  // `headers`: a save of a draft an assistant session made names that session (assistantSessionHeader).
+  async createProfile(input: GovernanceUnitInput, headers?: Record<string, string>): Promise<GovernanceUnitWrite> {
+    return writeProfile(await wfetch("/governance/units", { method: "POST", asPerson: true, body: JSON.stringify(input), ...(headers ? { headers } : {}) }));
   },
 
   // PUT /api/v1/governance/units/{id} -> 200 {profile, warnings}. Rename
   // included: ON DELETE RESTRICT makes delete-and-recreate impossible for an
   // assigned profile, so the update path has to carry the name.
-  async updateProfile(id: string, input: GovernanceUnitInput): Promise<GovernanceUnitWrite> {
+  async updateProfile(id: string, input: GovernanceUnitInput, headers?: Record<string, string>): Promise<GovernanceUnitWrite> {
     return writeProfile(
-      await wfetch(`/governance/units/${encodeURIComponent(id)}`, { method: "PUT", asPerson: true, body: JSON.stringify(input) }),
+      await wfetch(`/governance/units/${encodeURIComponent(id)}`, { method: "PUT", asPerson: true, body: JSON.stringify(input), ...(headers ? { headers } : {}) }),
     );
   },
 

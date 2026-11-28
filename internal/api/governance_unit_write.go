@@ -19,6 +19,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -51,6 +52,11 @@ type governanceUnitRequest struct {
 	// LockedKnobs replaces the unit's locks (governance_locks.go) when present; absent or null keeps
 	// them, so a client that does not know the field never unlocks a knob.
 	LockedKnobs *[]string `json:"locked_knobs,omitempty"`
+	// ExpectedUpdatedAt is the unit's updated_at as the caller read it. A PUT naming one is refused (409
+	// governance_unit_stale) when the stored unit was saved since, so a save from an older read cannot put back what a
+	// later save changed. Absent, nothing is compared: an older client keeps today's last-write-wins PUT. The echoed
+	// updated_at below is not this: a client that GETs a unit and PUTs it back sends that one without meaning it.
+	ExpectedUpdatedAt *time.Time `json:"expected_updated_at,omitempty"`
 	// unitReadOnly takes the fields GET /governance returns that a write never sets, so a client can GET a
 	// unit, change one field and PUT the rest back. The path names the unit and the server stamps the
 	// rest, so each is ignored.
@@ -375,6 +381,10 @@ func (s *Server) writeGovernanceUnit(w http.ResponseWriter, r *http.Request, id 
 	heldReq := req
 	saved, err := write(r.Context(), id, func(q store.Querier) store.GovernanceUnitBuild {
 		return func(all []types.GovernanceUnit, assignments []types.GovernanceMembership) (types.GovernanceUnit, error) {
+			// A PUT naming the version it read needs the unit at that version, before anything else may create it.
+			if refusal := unitStaleRefusal(req.ExpectedUpdatedAt, status == http.StatusOK, all, id); refusal != nil {
+				return types.GovernanceUnit{}, refusal
+			}
 			putCreates = unitPutCreatesAtID(id, status, all)
 			if refusal := s.unitPutCreateRefusal(putCreates); refusal != nil {
 				return types.GovernanceUnit{}, refusal
@@ -484,6 +494,31 @@ func (s *Server) unitWriteWarnings(ctx context.Context, saved types.GovernanceUn
 // profile at the id it named.
 func unitPutCreatesAtID(id uuid.UUID, status int, all []types.GovernanceUnit) bool {
 	return status == http.StatusOK && !slices.ContainsFunc(all, func(p types.GovernanceUnit) bool { return p.ID == id })
+}
+
+// unitStaleMsg and unitGoneMsg are the 409 governance_unit_stale sentences: the unit was saved, or deleted, since the
+// read the PUT names.
+const (
+	unitStaleMsg = "Someone saved this unit since you read it. Read it again, then make your change on what is there now."
+	unitGoneMsg  = "Someone deleted this unit since you read it, so nothing was saved. Create it again if it is still needed."
+)
+
+// unitStaleRefusal refuses a PUT naming the updated_at it read unless the unit, as this transaction reads it under the
+// graph lock, is stored at that version. A unit deleted since is refused too, so the compatible create at a PUT's id
+// (Config.GovernanceUnitPutCreates) never brings back a unit someone deleted after the read; a PUT naming no version
+// keeps that path. A POST is never compared: its id is new.
+func unitStaleRefusal(expected *time.Time, put bool, all []types.GovernanceUnit, id uuid.UUID) *unitWriteError {
+	if expected == nil || !put {
+		return nil
+	}
+	i := slices.IndexFunc(all, func(u types.GovernanceUnit) bool { return u.ID == id })
+	switch {
+	case i < 0:
+		return writeRefusal(http.StatusConflict, reasonGovernanceUnitStale, unitGoneMsg)
+	case !all[i].UpdatedAt.Equal(*expected):
+		return writeRefusal(http.StatusConflict, reasonGovernanceUnitStale, unitStaleMsg)
+	}
+	return nil
 }
 
 // unitPutCreateRefusal answers a PUT that would create at the id it named. A run keeps the id of the

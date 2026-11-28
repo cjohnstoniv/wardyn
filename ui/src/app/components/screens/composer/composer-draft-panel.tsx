@@ -3,9 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// The draft beside the chat. A run draft is the person's own editor: the assistant proposes parts, and a part is in the
-// draft once the person accepts it. Any other target still shows the proposal read-only, grouped under the run policy
-// Summary's own section names, with what the ceiling refused listed under the parts. Every value is text.
+// The draft beside the chat. A run, unit or template draft is the person's own editor: the assistant proposes parts, and
+// a part is in the draft once the person accepts it. A change under review still shows the proposal read-only, grouped
+// under the run policy Summary's own section names, with what the ceiling refused listed under the parts. Every value
+// is text.
 import { useLocation } from "react-router-dom";
 import { composerTarget } from "../../../lib/composer-url";
 import { Chip } from "../../wardyn/primitives";
@@ -14,6 +15,8 @@ import type { AssistantTarget } from "../../../lib/api/assistant";
 import { DroppedHosts } from "./editor/dropped-hosts";
 import { sectionLabel, valueLines } from "./editor/part-card";
 import { RunEditor } from "./editor/run-editor";
+import { TemplateEditor } from "./editor/template-editor";
+import { UnitEditor } from "./editor/unit-editor";
 import type { Proposal } from "./composer-stream";
 
 export { valueLines };
@@ -24,15 +27,29 @@ export function draftLines(proposal: Proposal | null): number {
 }
 
 /** `target` is what the draft is for; it is the address's own target when the screen names none. */
-export function ComposerDraftPanel({ proposal, sessionId, target: named }: { proposal: Proposal | null; sessionId?: string; target?: AssistantTarget }) {
+export function ComposerDraftPanel({
+  proposal,
+  sessionId,
+  target: named,
+  shownElsewhere,
+}: {
+  proposal: Proposal | null;
+  sessionId?: string;
+  target?: AssistantTarget;
+  /** A sentence the screen already says (the chat's), which the editor does not say a second time. */
+  shownElsewhere?: string | null;
+}) {
   const { search } = useLocation();
   const target = named ?? composerTarget(search);
-  const runDraft = target.kind === "run";
   return (
     <section data-testid="composer-draft-panel" className="min-w-0 space-y-3">
       <p className="text-body text-muted-foreground">{T.DRAFT_LEAD}</p>
-      {runDraft ? (
-        <RunEditor proposal={proposal} sessionId={sessionId} target={target} />
+      {target.kind === "run" ? (
+        <RunEditor proposal={proposal} sessionId={sessionId} target={target} shownElsewhere={shownElsewhere} />
+      ) : target.kind === "unit" && target.id ? (
+        <UnitEditor proposal={proposal} sessionId={sessionId} target={target} shownElsewhere={shownElsewhere} />
+      ) : target.kind === "template" ? (
+        <TemplateEditor proposal={proposal} sessionId={sessionId} target={target} shownElsewhere={shownElsewhere} />
       ) : (
         <>
           {proposal?.parts.map((part, i) => (

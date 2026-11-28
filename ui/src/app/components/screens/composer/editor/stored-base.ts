@@ -1,0 +1,24 @@
+/**
+ * Copyright 2026 The Wardyn Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// What a template draft started from: the revision it read and the body it is laid over. Kept per session and template,
+// so a reopened draft sheet sends the revision the draft began on, and carried into the session that takes over (Try
+// again), so a template saved since still answers with today's conflict instead of being overwritten.
+export interface Started {
+  readonly revision: number;
+  readonly base: Record<string, unknown>;
+}
+
+const started = new Map<string, Started>();
+const keyOf = (session: string, id: string) => `${session}:${id}`;
+
+export const startedFor = (session: string, id: string): Started | undefined => started.get(keyOf(session, id));
+export const keepStarted = (session: string, id: string, value: Started): void => void started.set(keyOf(session, id), value);
+
+/** A session takes over from another: it starts from what the first one read, not from what is stored now. */
+export function carryStarted(from: string, to: string): void {
+  const prefix = `${from}:`;
+  for (const [key, value] of [...started]) if (key.startsWith(prefix)) started.set(keyOf(to, key.slice(prefix.length)), value);
+}

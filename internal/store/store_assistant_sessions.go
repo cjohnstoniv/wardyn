@@ -87,9 +87,13 @@ type AssistantSessionStore interface {
 	// AppendAssistantRunEvent is AppendAssistantEvent for an event the run posts: ErrAssistantSessionFull once
 	// the session holds AssistantSessionEventsMax events, and nothing is written.
 	AppendAssistantRunEvent(ctx context.Context, session uuid.UUID, kind string, payload []byte) (types.AssistantEvent, error)
-	// ListAssistantEvents is up to limit events with seq above after, oldest first, at most
-	// AssistantEventsReadMax.
-	ListAssistantEvents(ctx context.Context, session uuid.UUID, after int64, limit int) ([]types.AssistantEvent, error)
+	// ReadAssistantEvents is what the session's reader is handed, from one snapshot and only while principal owns
+	// the session: its state, its letters, and up to limit of its events with seq above after, oldest first, at
+	// most AssistantEventsReadMax. ErrNotFound when principal does not own it (an empty principal owns nothing); an
+	// owned session with nothing new has an empty page. From one snapshot, an ended state's page holds every event
+	// stored before the end (an append is refused once the session ended, under its row's lock), and nothing an
+	// erasure took or redacted before the read is in it.
+	ReadAssistantEvents(ctx context.Context, session uuid.UUID, principal string, after int64, limit int) (AssistantEventsPage, error)
 	// FindAssistantEvents is the events f picks, oldest first.
 	FindAssistantEvents(ctx context.Context, session uuid.UUID, f AssistantEventFilter) ([]types.AssistantEvent, error)
 	// NextAssistantTurn is the first event above after that the relay must act on: a person's message or a
@@ -117,6 +121,13 @@ type AssistantSessionStore interface {
 }
 
 var _ AssistantSessionStore = PG{}
+
+// AssistantEventsPage is one read of a session for its reader (ReadAssistantEvents).
+type AssistantEventsPage struct {
+	State   string
+	Letters map[string]string
+	Events  []types.AssistantEvent
+}
 
 const assistantSessionCols = `id, run_id, principal, email, role, user_type, groups, groups_truncated, purpose, target_kind,
 	target_key, workspace_id, repo, provider_id, provider_uid, model, state, draft, person_letters, preview_digest,
@@ -361,8 +372,26 @@ func (s PG) appendAssistantEvent(ctx context.Context, session uuid.UUID, kind st
 	return ev, err
 }
 
-func (s PG) ListAssistantEvents(ctx context.Context, session uuid.UUID, after int64, limit int) ([]types.AssistantEvent, error) {
-	return s.FindAssistantEvents(ctx, session, AssistantEventFilter{After: after, Limit: limit})
+func (s PG) ReadAssistantEvents(ctx context.Context, session uuid.UUID, principal string, after int64, limit int) (AssistantEventsPage, error) {
+	if principal == "" {
+		return AssistantEventsPage{}, ErrNotFound
+	}
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return AssistantEventsPage{}, fmt.Errorf("store: begin assistant events read: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // read-only: nothing to undo
+	sess, err := scanAssistantSession(tx.QueryRow(ctx, `SELECT `+assistantSessionCols+` FROM assistant_sessions WHERE id = $1 AND principal = $2`, session, principal))
+	if err != nil {
+		return AssistantEventsPage{}, err
+	}
+	evs, err := collect(ctx, tx, "read", "assistant events", `SELECT session_id, seq, kind, payload, created_at
+		FROM assistant_session_events WHERE session_id = $1 AND seq > $2 ORDER BY seq LIMIT $3`,
+		[]any{session, after, AssistantEventsLimit(limit)}, scanAssistantEvent)
+	if err != nil {
+		return AssistantEventsPage{}, err
+	}
+	return AssistantEventsPage{State: sess.State, Letters: sess.PersonLetters, Events: evs}, nil
 }
 
 // AssistantEventsLimit is limit within [1, AssistantEventsReadMax].

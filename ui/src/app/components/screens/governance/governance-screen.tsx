@@ -237,14 +237,17 @@ export function GovernanceScreen() {
   // co-occur (CONSOLE-RULES §6, prompt §4).
   const teal: "save" | "new" | "assign" = editorOpen ? "save" : noProfiles ? "new" : "assign";
 
-  // The unit being viewed is the profile in the editor; with none open, the door starts a new profile draft.
+  // The unit being viewed is the profile in the editor. With none open there is no door: a new profile is made in today's
+  // editor, since the assistant's checks need a unit to judge the draft against.
   const unitKind = "governance_unit";
   const keptAway = door?.state === "ready" && !!door.never_sent_kinds?.includes(unitKind);
   const doorOpen = door?.state === "ready" && !keptAway;
   const draftWithAi = doorOpen ? (
-    <Button asChild variant="outline">
-      <Link to={composerHref(editing?.profile ? { kind: "unit", id: editing.profile.id } : { kind: "unit" })}>{ASSISTANT_COPY.DRAFT_WITH_AI}</Link>
-    </Button>
+    editing?.profile ? (
+      <Button asChild variant="outline">
+        <Link to={composerHref({ kind: "unit", id: editing.profile.id })}>{ASSISTANT_COPY.DRAFT_WITH_AI}</Link>
+      </Button>
+    ) : null
   ) : (
     <Button type="button" variant="outline" disabled>
       {ASSISTANT_COPY.DRAFT_WITH_AI}

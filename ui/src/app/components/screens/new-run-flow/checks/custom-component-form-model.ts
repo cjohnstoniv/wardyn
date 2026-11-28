@@ -124,10 +124,14 @@ export function hostError(entry: string): string | null {
   return entry.trim() === canon ? null : T.ERR.HOST_SPELLING(entry, canon);
 }
 
-/** The sentence for the first host of a list a person may not write, or one listed twice; null when the list is fine. */
-export function hostListError(hosts: readonly string[]): string | null {
+/**
+ * The sentence for the first host of a list a person may not write, or one listed twice; null when the list is fine.
+ * `judge` is the rule for one entry: Guided setup's own unless a list has its own (a policy's domain lists).
+ */
+export function hostListError(hosts: readonly string[], judge: (entry: string) => string | null = hostError): string | null {
   for (let i = 0; i < hosts.length; i++) {
-    const e = hostError(hosts[i]) ?? (hosts.indexOf(hosts[i]) < i ? T.ERR.HOST_TWICE(hosts[i]) : null);
+    // Entries are read trimmed and lower-cased (the proxy lowercases them), so " A.example" and "a.example" are one host.
+    const e = judge(hosts[i]) ?? (hosts.findIndex((h) => h.trim().toLowerCase() === hosts[i].trim().toLowerCase()) < i ? T.ERR.HOST_TWICE(hosts[i].trim()) : null);
     if (e) return e;
   }
   return null;
