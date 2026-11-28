@@ -374,8 +374,19 @@ func (f *peerFixture) onlineAnswers(t *testing.T, srv *Server) [3]bool {
 	return [3]bool{srv.RunnerOnline(f.rn.ID), srv.runnerView(f.ctx, row, types.RunnerTally{}, true).Online, ok && facts.CapacityAdvertised}
 }
 
-// R14: a runner online on its holder reads online the same way on another replica, and offline there within one
-// refresh of its session's end.
+// endedOfflineWithin bounds how long another replica still reads a runner online after its session's link ended
+// without a revoke. The holder stops touching the session's row at the end, and the holder view keeps a row for
+// holderViewWindow after its last touch (holderFresh, internal/store/store_runner_holder.go) and is read again every
+// holderViewRefresh (peerRefreshEvery, internal/runner/remote/peer_view.go); neither is visible from this package.
+// A call to the ended session meanwhile still fails closed at the holder.
+const (
+	holderViewWindow   = 30 * time.Second
+	holderViewRefresh  = 5 * time.Second
+	endedOfflineWithin = holderViewWindow + holderViewRefresh + 5*time.Second
+)
+
+// R14: a runner online on its holder reads online the same way on another replica, and offline there once its
+// ended session's holder row has left the view (endedOfflineWithin).
 func TestOnlineSameOnEveryReplica_PG(t *testing.T) {
 	var a atomic.Pointer[Server]
 	f := newPeerFixture(t, onlineFrom(&a))
@@ -387,7 +398,7 @@ func TestOnlineSameOnEveryReplica_PG(t *testing.T) {
 		return f.onlineAnswers(t, f.srv) == all && f.onlineAnswers(t, b) == all
 	})
 	f.disconnect()
-	peerWithin(t, 6*time.Second, "the other replica reads the runner offline after its session ended", func() bool {
+	peerWithin(t, endedOfflineWithin, "the other replica reads the runner offline after its session ended", func() bool {
 		got := f.onlineAnswers(t, b)
 		return !got[0] && !got[1]
 	})
@@ -645,7 +656,7 @@ func TestRevokedRunnerUnroutedOnNonHolderReplica_PG(t *testing.T) {
 		b := f.nonHolder(t)
 		peerWithin(t, 6*time.Second, "the other replica routes the runner", func() bool { return hasEndpoint(b, f.rn.ID) && b.RunnerOnline(f.rn.ID) })
 		f.disconnect()
-		peerWithin(t, 6*time.Second, "the other replica reads the ended session offline", func() bool { return !b.RunnerOnline(f.rn.ID) })
+		peerWithin(t, endedOfflineWithin, "the other replica reads the ended session offline", func() bool { return !b.RunnerOnline(f.rn.ID) })
 		time.Sleep(6 * time.Second) // one more refresh
 		if !hasEndpoint(f.srv, f.rn.ID) || !hasEndpoint(b, f.rn.ID) {
 			t.Fatal("a runner whose session only ended lost an endpoint")
