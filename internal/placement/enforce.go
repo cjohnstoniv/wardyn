@@ -340,6 +340,14 @@ var gates = map[string]func(LocalPlan) *Refusal{
 		}
 		return nil
 	},
+	// A GPU is handed in only by the organisation's own executor (stepGPU binds a GPU run to one), so dispatch
+	// never sets it on a local run.
+	"SandboxSpec.Resources": func(p LocalPlan) *Refusal {
+		if p.Spec.Resources.GPU != types.GPUNone {
+			return refuse(ReasonPlacementCapability, "SandboxSpec.Resources.GPU", "a GPU is given only on the organisation's own executor")
+		}
+		return nil
+	},
 	"ProxyConfig.DesktopSignins": func(p LocalPlan) *Refusal {
 		if p.Spec.ProxyConfig.DesktopSignins {
 			return refuse(ReasonPlacementCredential, "ProxyConfig.DesktopSignins", "the sign-in listener's credential is checked by the organisation's control plane")

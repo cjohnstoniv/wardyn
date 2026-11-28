@@ -305,7 +305,8 @@ type Resources struct {
 	// fails closed only for a size a policy wrote, and runs a soft one uncapped.
 	// The JSON member keeps its old name, DiskMiBFilled, so a runner and a
 	// control plane of different versions still agree on the bit.
-	DiskMiBSoft bool `json:"DiskMiBFilled"`
+	DiskMiBSoft bool          `json:"DiskMiBFilled"`
+	GPU         types.GPUKind `json:",omitempty"` // the GPU to hand in (#2958); a driver that cannot gives none and refuses the create
 	// LifetimeCap is how much longer the run may live, counted from the sandbox
 	// create: the run's own lifetime cap (lifetime_cap_at) less now. Zero means the
 	// run has no cap. The k8s substrate reads it as the run pods'

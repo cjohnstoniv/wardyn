@@ -279,8 +279,8 @@ func moveHeldRefusal(ctx context.Context, ms store.RunMoveStore, runID uuid.UUID
 }
 
 // moveRunRefusal is step 1's terms on the run itself: RUNNING and not claimed by a Resume, interactive, keeping no
-// machine, not a provider sign-in, and a container with no extra containers. The destination's sandbox spec does not
-// carry extras, so a run with any would lose them; a read of them that fails refuses the move.
+// machine, not a provider sign-in, and a container with no GPU and no extra containers. The destination's sandbox
+// spec does not carry extras, so a run with any would lose them; a read of them that fails refuses the move.
 func (s *Server) moveRunRefusal(ctx context.Context, run types.AgentRun) (*moveRefusal, error) {
 	switch {
 	case run.State != types.RunRunning || run.PausedReason == movePauseResuming:
@@ -291,6 +291,8 @@ func (s *Server) moveRunRefusal(ctx context.Context, run types.AgentRun) (*moveR
 		return refuseMove(http.StatusConflict, reasonMoveHarnessLogin, "A provider sign-in run is never moved."), nil
 	case run.MachineKind != "" && run.MachineKind != types.MachineContainer:
 		return refuseMove(http.StatusConflict, reasonMoveMachineKindUnsupported, "Only a container run can be moved; a VM run cannot."), nil
+	case run.GPU != types.GPUNone:
+		return refuseMove(http.StatusConflict, reasonMoveGPU, "A run with a GPU cannot be moved; start a new run."), nil
 	}
 	if extras, err := s.dispatchContainers(ctx, run.ID); err != nil {
 		return nil, err

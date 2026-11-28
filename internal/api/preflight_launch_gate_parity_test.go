@@ -157,6 +157,7 @@ var wantRunFoldSteps = []pinnedStep{
 	{"stepLocalEligibility", foldCreate | foldPreflight | foldPreview},
 	{"stepConfinement", foldCreate | foldPreflight | foldPreview},
 	{"stepPlacementCapability", foldCreate | foldPreflight | foldPreview},
+	{"stepGPU", foldCreate | foldPreflight | foldPreview},
 	{"stepContainersPlacement", foldCreate | foldPreflight | foldPreview},
 	{"stepMCPSandbox", foldCreate | foldPreflight | foldPreview},
 	{"stepWindowsPlacement", foldCreate | foldPreflight | foldPreview},
