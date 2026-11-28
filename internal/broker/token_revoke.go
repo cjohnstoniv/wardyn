@@ -35,10 +35,7 @@ const (
 // The target_revoke a credential.revoke row gives a github_token jti.
 const (
 	targetRevokeQueued = "queued"
-	// targetRevokePending is a stopped pause's claim on a github_token whose hand-back it asks for; queueForPause
-	// replaces it with what happened, in the transaction that asks. It never reaches an audit row.
-	targetRevokePending = "pending"
-	targetRevokeNone    = "none"
+	targetRevokeNone   = "none"
 )
 
 // The target_outcome of a github_token.revoke row.
@@ -90,16 +87,11 @@ func (b *Broker) queueGitHubRevokes(ctx context.Context, runID uuid.UUID, jtis [
 	if err := b.tokenSeal.queue(ctx, runID, jtis); err != nil {
 		return err
 	}
-	b.kickGitHubRevokes()
-	return nil
-}
-
-// kickGitHubRevokes wakes the hand-back worker, or leaves a wake already pending.
-func (b *Broker) kickGitHubRevokes() {
 	select {
 	case b.revokeKick <- struct{}{}:
 	default:
 	}
+	return nil
 }
 
 // RunGitHubTokenRevokes hands queued GitHub installation tokens back to GitHub until ctx ends: one pass at start, on

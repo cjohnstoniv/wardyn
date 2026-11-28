@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
+	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -129,7 +131,10 @@ func (b *Broker) RevokeEpoch(ctx context.Context, runID uuid.UUID, gen int64) (E
 	if err != nil {
 		return out, fmt.Errorf("broker: queue github token revokes: %w", err)
 	}
-	b.kickGitHubRevokes()
+	select { // wake the hand-back worker, or leave a wake already pending
+	case b.revokeKick <- struct{}{}:
+	default:
+	}
 	for _, a := range asked {
 		if a.claim.Target = got[a.mc.JTI]; a.claim.Target == "" || a.claim.Target == targetRevokePending {
 			return out, fmt.Errorf("broker: no hand-back outcome stored for a pause's github token %s", a.mc.JTI)
@@ -201,4 +206,56 @@ func (b *Broker) epochGitHubStates(ctx context.Context, runID uuid.UUID, minted 
 		return nil, fmt.Errorf("broker: read sealed github tokens: %w", err)
 	}
 	return states, nil
+}
+
+// targetRevokePending is a stopped pause's claim on a github_token whose hand-back it asks for; queueForPause replaces
+// it with what happened, in the transaction that asks. It never reaches an audit row.
+const targetRevokePending = "pending"
+
+// queueForPause asks for the hand-back of runID's jtis for a stopped pause and, in the same transaction, writes what
+// happened onto each one's pause revoke claim still at targetRevokePending: queued, when the token is now due (this
+// call or the run's end asked); expired, when it ran out before anyone asked; or the outcome a row already ended
+// with. It answers every jti's stored target_revoke, so a retry replays what its first pass recorded, whatever the
+// worker has done since.
+func (s *TokenSeal) queueForPause(ctx context.Context, runID uuid.UUID, jtis []string) (map[string]string, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return nil, err
+	}
+	defer db.Rollback(ctx, tx)
+	if _, err := tx.Exec(ctx, `UPDATE run_github_token_seals SET ended_at = now(), ended_outcome = 'expired', sealed = '\x'::bytea,
+		revoke_due_at = NULL, next_attempt_at = NULL
+		WHERE run_id = $1 AND jti = ANY($2) AND ended_at IS NULL AND revoke_due_at IS NULL AND expires_at <= now()`,
+		runID, jtis); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE run_github_token_seals SET revoke_due_at = now(), next_attempt_at = now()
+		WHERE run_id = $1 AND jti = ANY($2) AND ended_at IS NULL AND revoke_due_at IS NULL`, runID, jtis); err != nil {
+		return nil, err
+	}
+	// A seal row gone by now was swept, which only happens past its expiry.
+	if _, err := tx.Exec(ctx, `UPDATE run_pause_revoked_jtis p SET target_revoke = COALESCE(
+			(SELECT COALESCE(s.ended_outcome, CASE WHEN s.revoke_due_at IS NOT NULL THEN 'queued' END)
+			   FROM run_github_token_seals s WHERE s.run_id = p.run_id AND s.jti = p.jti), 'expired')
+		WHERE p.run_id = $1 AND p.jti = ANY($2) AND p.target_revoke = $3`, runID, jtis, targetRevokePending); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `SELECT jti, target_revoke FROM run_pause_revoked_jtis WHERE run_id = $1 AND jti = ANY($2)`, runID, jtis)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(jtis))
+	for rows.Next() {
+		var jti, target string
+		if err := rows.Scan(&jti, &target); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out[jti] = target
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, tx.Commit(ctx)
 }
