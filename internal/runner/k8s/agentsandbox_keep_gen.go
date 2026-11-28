@@ -263,12 +263,17 @@ func markReplacement(pod *corev1.Pod, gen int) {
 }
 
 // createReplacementPod creates pod, the run's new proxy pod, and answers it as created. A proxy pod that took the name
-// after the replace read it is read again, once, under the same generation rule, and removed with its config Secret
-// before the create is tried again.
+// after the replace read it is, for a replace acting for gen > 0, read again, once, under the same generation rule, and
+// removed with its config Secret before the create is tried again: only a pod provably older than gen is removed. A
+// replace with no generation (gen 0) cannot tell an older pod from another replace's, which may already have published
+// it, so it fails and leaves that pod as it is.
 func (d *Driver) createReplacementPod(ctx context.Context, ns string, runID uuid.UUID, pod *corev1.Pod, gen int) (*corev1.Pod, error) {
 	made, err := d.createPod(ctx, runID, componentProxy, pod)
 	if !apierrors.IsAlreadyExists(err) {
 		return made, err
+	}
+	if gen <= 0 {
+		return nil, fmt.Errorf("k8s: keep: another proxy pod took the name after this replace removed the old one, so it is left: %w", err)
 	}
 	taken, err := d.proxyNotNewer(ctx, ns, runID, gen, true)
 	if err != nil {

@@ -254,15 +254,19 @@ func TestReplaceProxyAtRefusesAnOlderOrSameGeneration(t *testing.T) {
 	}
 }
 
-// Another replace's proxy pod takes the name after this generation 3 replace removed the old pod, and before its create.
-// A pod of an older generation is removed with the config Secret it mounted, and the create is tried again. One of
-// generation 3 is the same-generation race: that replace won the name, so this one answers ErrProxyReplaceFailed and
-// leaves its pod and Secret; it deletes its own Secret, which no pod mounts. A newer one is left too.
+// Another replace's proxy pod takes the name after this replace removed the old pod, and before its create. For a
+// generation 3 replace, a pod of an older generation is removed with the config Secret it mounted, and the create is
+// tried again. One of generation 3 is the same-generation race: that replace won the name, so this one answers
+// ErrProxyReplaceFailed and leaves its pod and Secret; it deletes its own Secret, which no pod mounts. A newer one is
+// left too. A replace with no generation (0) removes no pod that took the name, versioned or not: that pod may be
+// another revive's, already published with its claim, and both stay.
 func TestReplaceProxyAtLooksAgainWhenTheNameIsTaken(t *testing.T) {
+	const winnerIP, winnerClaim = "10.244.0.42", "revive 0 winner"
 	for _, tc := range []struct {
+		gen   int
 		taken string
 		fails bool
-	}{{"1", false}, {"3", true}, {"5", true}} {
+	}{{3, "1", false}, {3, "3", true}, {3, "5", true}, {0, "", true}, {0, "1", true}} {
 		k, cs, _, ref := keptRun(t)
 		theirs := secretName(asRunID) + "-r9"
 		addCfgSecret(t, cs, theirs, tc.taken)
@@ -274,21 +278,37 @@ func TestReplaceProxyAtLooksAgainWhenTheNameIsTaken(t *testing.T) {
 			}
 			// Another replace makes its proxy pod after this one removed the old pod, before this create.
 			took = true
-			other := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: pod.Name, Namespace: testNamespace, UID: "proxy-uid-9",
-				Labels: map[string]string{labelRun: asRunID.String(), labelComponent: componentProxy, labelProxyGeneration: tc.taken}},
+			labels := map[string]string{labelRun: asRunID.String(), labelComponent: componentProxy}
+			if tc.taken != "" {
+				labels[labelProxyGeneration] = tc.taken
+			}
+			other := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: pod.Name, Namespace: testNamespace, UID: "proxy-uid-9", Labels: labels},
 				Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: proxyConfigSecretVolumeName,
 					VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: theirs}}}}}}
+			if tc.gen == 0 {
+				// the other revive took the claim from this one and published its pod first
+				setSliceClaim(t, cs, asRunID, winnerClaim, []string{winnerIP})
+			}
 			return false, nil, cs.Tracker().Create(podsGVR, other, testNamespace)
 		})
-		_, err := k.ReplaceProxyHashedAt(context.Background(), ref, replaceCfg, 3)
+		_, err := k.ReplaceProxyHashedAt(context.Background(), ref, replaceCfg, tc.gen)
 		pod := storedProxyPod(t, cs)
 		kept := secretStored(t, cs, theirs)
 		if tc.fails {
 			if !errors.Is(err, runner.ErrProxyReplaceFailed) || pod.UID != "proxy-uid-9" || !kept {
-				t.Errorf("over a generation %s pod that took the name: err %v, pod %s, its Secret kept %v; want ErrProxyReplaceFailed, and that pod and its Secret left", tc.taken, err, pod.UID, kept)
+				t.Errorf("gen %d over a generation %q pod that took the name: err %v, pod %s, its Secret kept %v; want ErrProxyReplaceFailed, and that pod and its Secret left", tc.gen, tc.taken, err, pod.UID, kept)
 			}
 			if names := cfgSecretNames(t, cs); !slices.Equal(names, []string{theirs}) {
-				t.Errorf("over a generation %s pod that took the name: replacement config Secrets %v, want only %s: the failed replace deletes its own", tc.taken, names, theirs)
+				t.Errorf("gen %d over a generation %q pod that took the name: replacement config Secrets %v, want only %s: the failed replace deletes its own", tc.gen, tc.taken, names, theirs)
+			}
+			if tc.gen == 0 {
+				slice := keepSlice(t, cs, asRunID)
+				if got := sliceIPs(slice); !slices.Equal(got, []string{winnerIP}) {
+					t.Errorf("gen 0 over a pod that took the name: endpoints %v, want the winner's %s", got, winnerIP)
+				}
+				if got := sliceClaim(slice).raw; got != winnerClaim {
+					t.Errorf("gen 0 over a pod that took the name: claim %q, want the winner's %q", got, winnerClaim)
+				}
 			}
 			continue
 		}
