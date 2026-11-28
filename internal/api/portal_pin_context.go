@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -77,29 +79,51 @@ func (s *Server) portalPinHoldsOwner(ctx context.Context, run types.AgentRun, pa
 	return !protected, nil
 }
 
-// runHasStrictResource is whether the run's stored attachments include a workspace whose pin is now strict or an
-// organisation component now pinned to a unit, read as they stand. One that is gone counts as protected: what
-// it was cannot be shown to be ordinary.
-func (s *Server) runHasStrictResource(ctx context.Context, run types.AgentRun) (bool, error) {
-	ids := run.WorkspaceIDs
-	if run.WorkspaceID != nil {
-		ids = append(append([]uuid.UUID(nil), ids...), *run.WorkspaceID)
+// runWorkspaceIDs is the workspaces a run records: every one its policy referenced at create, the attached ones
+// first (AgentRun.WorkspaceIDs), and the workspace a governed scan run is linked to (AgentRun.WorkspaceID). Every
+// check of a live run that reads its workspaces reads this set.
+func runWorkspaceIDs(run types.AgentRun) []uuid.UUID {
+	ids := slices.Clone(run.WorkspaceIDs)
+	if run.WorkspaceID != nil && !slices.Contains(ids, *run.WorkspaceID) {
+		ids = append(ids, *run.WorkspaceID)
 	}
-	for _, id := range ids {
+	return ids
+}
+
+// strictResourceGone answers a run whose recorded workspace or organisation component no longer exists: what its
+// pin was cannot be read, so every run is refused rather than judged as if it had none. A component answers as
+// componentGoneRefusal does.
+func strictResourceGone(component bool) *ownerRefusal {
+	if component {
+		return &ownerRefusal{status: http.StatusConflict, reason: reasonOwnerComponentGone,
+			msg: "a component this run was launched with no longer exists; start a new run"}
+	}
+	return &ownerRefusal{status: http.StatusConflict, reason: reasonUnitMembershipGone, arm: "workspace_gone",
+		msg: "a workspace this run was launched with no longer exists, so the unit it needs cannot be checked; start a new run without that workspace"}
+}
+
+// runStrictPins is the strict pins of the run's resources, read as they stand: the unit of each recorded workspace
+// whose pin is strict (runWorkspaceIDs) and of each organisation component of the run's snapshot pinned to a unit.
+// gone is the refusal for a recorded resource that can no longer be read (strictResourceGone), whoever the run's
+// owner is.
+func (s *Server) runStrictPins(ctx context.Context, run types.AgentRun) (pins []uuid.UUID, gone *ownerRefusal, err error) {
+	if s.cfg.Store == nil {
+		return nil, nil, nil
+	}
+	for _, id := range runWorkspaceIDs(run) {
 		ws, err := s.cfg.Store.GetWorkspace(ctx, id)
-		if errors.Is(err, store.ErrNotFound) {
-			return true, nil
-		}
-		if err != nil {
-			return false, fmt.Errorf("read the run's workspace: %w", err)
-		}
-		if ws.OwningUnitID != nil && ws.OwningUnitStrict {
-			return true, nil
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			return nil, strictResourceGone(false), nil
+		case err != nil:
+			return nil, nil, fmt.Errorf("read the run's workspace: %w", err)
+		case ws.OwningUnitID != nil && ws.OwningUnitStrict:
+			pins = append(pins, *ws.OwningUnitID)
 		}
 	}
 	comps, err := s.runComponentSnapshot(ctx, run.ID)
 	if err != nil {
-		return false, err
+		return nil, nil, err
 	}
 	cs, _ := s.cfg.Store.(store.ComponentStore)
 	for _, c := range comps {
@@ -107,18 +131,30 @@ func (s *Server) runHasStrictResource(ctx context.Context, run types.AgentRun) (
 			continue
 		}
 		if c.ComponentID == nil || cs == nil {
-			return true, nil
+			return nil, strictResourceGone(true), nil
 		}
 		row, err := cs.GetComponent(ctx, *c.ComponentID, "")
-		if errors.Is(err, store.ErrNotFound) {
-			return true, nil
-		}
-		if err != nil {
-			return false, fmt.Errorf("read the run's component: %w", err)
-		}
-		if row.OwningUnitID != nil {
-			return true, nil
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			return nil, strictResourceGone(true), nil
+		case err != nil:
+			return nil, nil, fmt.Errorf("read the run's component: %w", err)
+		case row.OwningUnitID != nil:
+			pins = append(pins, *row.OwningUnitID)
 		}
 	}
-	return false, nil
+	return pins, nil, nil
+}
+
+// runHasStrictResource is whether the run carries a strict resource as they stand, or one that is gone.
+func (s *Server) runHasStrictResource(ctx context.Context, run types.AgentRun) (bool, error) {
+	pins, gone, err := s.runStrictPins(ctx, run)
+	return gone != nil || len(pins) > 0, err
+}
+
+// runLaunchedUngoverned is whether the run's launch stood outside governance: an operator-owned run, or one with no
+// unit. Such a launch was held to no pin, so its run meets none later, whoever asks. A gone resource still refuses it
+// (runStrictPins).
+func runLaunchedUngoverned(run types.AgentRun) bool {
+	return run.OperatorOwned || run.UnitID == nil
 }
