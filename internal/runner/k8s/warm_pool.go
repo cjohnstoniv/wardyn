@@ -256,3 +256,24 @@ func placeholderHoldsNothing(pod *corev1.Pod, image string) error {
 	}
 	return nil
 }
+
+// placeholderSized refuses a placeholder whose requests or limits are not the room p's setting asks for now: one made
+// before a CPU or memory change is not claimed, and reconcilePool replaces it.
+func placeholderSized(pod *corev1.Pod, p WarmPool) error {
+	if len(pod.Spec.Containers) == 0 {
+		return fmt.Errorf("placeholder %s has no container", pod.Name)
+	}
+	want, got := warmPlaceholderResources(p), pod.Spec.Containers[0].Resources
+	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+		for _, l := range []struct {
+			kind      string
+			got, want corev1.ResourceList
+		}{{"requests", got.Requests, want.Requests}, {"limits", got.Limits, want.Limits}} {
+			g, w := l.got[name], l.want[name]
+			if g.Cmp(w) != 0 {
+				return fmt.Errorf("placeholder %s %s %s %s, not the pool's %s", pod.Name, l.kind, name, g.String(), w.String())
+			}
+		}
+	}
+	return nil
+}

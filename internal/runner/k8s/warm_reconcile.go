@@ -51,18 +51,23 @@ func (d *Driver) warmBackOff(pool string) {
 	d.warm.backoff[pool] = d.now().Add(warmBackoff)
 }
 
-// warmPlaceholderPod builds one idle placeholder: the pool's image, no settings, secrets, files or token, and the
-// room a run of the pool's size takes (its agent requests plus a proxy's).
-func (d *Driver) warmPlaceholderPod(ctx context.Context, p WarmPool, ns string, i int) (*corev1.Pod, error) {
+// warmPlaceholderResources is the room a run of p's size takes, its agent requests plus a proxy's, as requests equal
+// to limits: the pod is Guaranteed, so it holds exactly a run's room.
+func warmPlaceholderResources(p WarmPool) corev1.ResourceRequirements {
 	proxy := proxyResources(false)
 	cpu, mem := resource.MustParse(p.CPU), resource.MustParse(p.Memory)
 	cpu.Add(*proxy.Requests.Cpu())
 	mem.Add(*proxy.Requests.Memory())
-	// requests equal limits: the pod is Guaranteed, so it holds exactly a run's room
-	r := corev1.ResourceRequirements{
+	return corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{corev1.ResourceCPU: cpu.DeepCopy(), corev1.ResourceMemory: mem.DeepCopy()},
 		Limits:   corev1.ResourceList{corev1.ResourceCPU: cpu.DeepCopy(), corev1.ResourceMemory: mem.DeepCopy()},
 	}
+}
+
+// warmPlaceholderPod builds one idle placeholder: the pool's image, no settings, secrets, files or token, and the
+// room a run of the pool's size takes (its agent requests plus a proxy's).
+func (d *Driver) warmPlaceholderPod(ctx context.Context, p WarmPool, ns string, i int) (*corev1.Pod, error) {
+	r := warmPlaceholderResources(p)
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: warmPodName(p.Name, i), Namespace: ns},
 		Spec: corev1.PodSpec{
@@ -380,6 +385,11 @@ func (d *Driver) reconcilePool(ctx context.Context, ns string, p WarmPool, pods 
 			slog.Warn("k8s: warm pools: a placeholder holds something and is deleted", slog.String("pool", p.Name), slog.String("pod", pod.Name), slog.String("error", err.Error()))
 			d.removeWarmPod(ctx, ns, pod)
 			d.warmBackOff(p.Name)
+			continue
+		}
+		if err := placeholderSized(pod, p); err != nil {
+			slog.Info("k8s: warm pools: a placeholder sized for an older setting is replaced", slog.String("pool", p.Name), slog.String("pod", pod.Name), slog.String("reason", err.Error()))
+			d.deleteWarmPod(ctx, ns, pod)
 			continue
 		}
 		if phase := pod.Status.Phase; phase == corev1.PodFailed || phase == corev1.PodSucceeded ||

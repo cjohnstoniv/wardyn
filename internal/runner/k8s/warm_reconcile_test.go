@@ -17,6 +17,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -823,15 +824,8 @@ func TestWarmReconcileReplacesAPlaceholderOfAnOlderSize(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the next pass made no placeholder: %v", err)
 	}
-	proxy := proxyResources(false)
-	cpu, mem := resource.MustParse(p.CPU), resource.MustParse(p.Memory)
-	cpu.Add(*proxy.Requests.Cpu())
-	mem.Add(*proxy.Requests.Memory())
-	got := pod.Spec.Containers[0].Resources
-	for _, l := range []corev1.ResourceList{got.Requests, got.Limits} {
-		if l.Cpu().Cmp(cpu) != 0 || l.Memory().Cmp(mem) != 0 {
-			t.Fatalf("the new placeholder has %v, want cpu %s and memory %s", l, cpu.String(), mem.String())
-		}
+	if got, want := pod.Spec.Containers[0].Resources, warmPlaceholderResources(p); !apiequality.Semantic.DeepEqual(got, want) {
+		t.Fatalf("the new placeholder has %v, want %v", got, want)
 	}
 }
 
