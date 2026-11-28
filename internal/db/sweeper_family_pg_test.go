@@ -60,6 +60,21 @@ func ledFamilies(l *SweeperLeader) []string {
 	return out
 }
 
+// leadAllBy fails unless l is seen leading every family by deadline, the success's own time included: waitFor
+// checks time only after a false read, so a poll that wakes late and finds them all would pass it.
+func leadAllBy(t *testing.T, l *SweeperLeader, since string, start, deadline time.Time) {
+	t.Helper()
+	for len(ledFamilies(l)) != len(SweeperFamilies) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s led %v %s after %s; want all four within %s", l.holder, ledFamilies(l), time.Since(start), since, deadline.Sub(start))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if seen := time.Now(); seen.After(deadline) {
+		t.Fatalf("%s was first seen leading all four %s after %s; want within %s", l.holder, seen.Sub(start), since, deadline.Sub(start))
+	}
+}
+
 // promptOthers reports whether l has found held every family it does not lead, so its next round tries each at once.
 func promptOthers(l *SweeperLeader) bool {
 	l.mu.Lock()
@@ -438,15 +453,7 @@ func TestFamilyFreedTakenWithoutSpreadingWait_PG(t *testing.T) {
 	deadline := start.Add(2*retry + 500*time.Millisecond)
 	terminate(t, probe, electionPID(t, n1))
 	stop1()
-	for len(ledFamilies(n2)) != len(SweeperFamilies) {
-		if time.Now().After(deadline) {
-			t.Fatalf("n2 led %v %s after n1's session ended; want all four within two rounds", ledFamilies(n2), time.Since(start))
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if seen := time.Now(); seen.After(deadline) {
-		t.Fatalf("n2 was first seen leading all four %s after n1's session ended; want within %s", seen.Sub(start), deadline.Sub(start))
-	}
+	leadAllBy(t, n2, "n1's session ended", start, deadline)
 	t.Logf("n2 took n1's families in %s", time.Since(start))
 
 	// n2's own session ends: it retakes all four in its first round after redialling.
@@ -454,9 +461,8 @@ func TestFamilyFreedTakenWithoutSpreadingWait_PG(t *testing.T) {
 	terminate(t, probe, electionPID(t, n2))
 	start = time.Now()
 	waitFor(t, "n2 to notice the loss", 3*time.Second, func() bool { return len(ledFamilies(n2)) < len(SweeperFamilies) })
-	waitFor(t, "n2 to retake all four in one round", n2.monitor+retry+time.Second, func() bool {
-		return len(ledFamilies(n2)) == len(SweeperFamilies)
-	})
+	noticed := time.Now()
+	leadAllBy(t, n2, "n2 noticed its loss", noticed, noticed.Add(n2.monitor+retry+time.Second))
 	t.Logf("n2 retook its families in %s", time.Since(start))
 	after := familyEpochs(t, probe)
 	for _, f := range SweeperFamilies {
