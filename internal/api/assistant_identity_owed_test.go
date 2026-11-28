@@ -37,12 +37,14 @@ type assistantOwedStore struct {
 	crash   bool
 	addErr  error
 	delFail int
+	// onAdd runs under the lock after each record is written.
+	onAdd func(o *assistantOwedStore)
 }
 
 var _ store.PendingIdentityRevokes = (*assistantOwedStore)(nil)
 
 func newAssistantOwedStore(st *govEscapeStore) *assistantOwedStore {
-	return &assistantOwedStore{govEscapeStore: st, rows: map[uuid.UUID]assistantOwedRow{}, now: time.Unix(1_800_000_000, 0)}
+	return &assistantOwedStore{govEscapeStore: st, rows: map[uuid.UUID]assistantOwedRow{}, now: time.Now()}
 }
 
 func (o *assistantOwedStore) CreateRun(ctx context.Context, run types.AgentRun) (types.AgentRun, error) {
@@ -67,7 +69,17 @@ func (o *assistantOwedStore) AddPendingIdentityRevoke(_ context.Context, id uuid
 	if _, ok := o.rows[id]; !ok {
 		o.rows[id] = assistantOwedRow{p: store.PendingIdentityRevoke{RunID: id}, due: o.now.Add(grace)}
 	}
+	if o.onAdd != nil {
+		o.onAdd(o)
+	}
 	return nil
+}
+
+// clock is the store's own clock, for a server that reads the same one.
+func (o *assistantOwedStore) clock() time.Time {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.now
 }
 
 func (o *assistantOwedStore) DuePendingIdentityRevoke(_ context.Context, id uuid.UUID, spiffeID string) error {
@@ -212,6 +224,36 @@ func TestAssistantStartOwesItsRevokeBeforeTheMint(t *testing.T) {
 	if owed.holds(launch.run.ID) || len(spy.releases()) != 1 {
 		t.Fatalf("a stored run's row kept %v, releases %v; want the row deleted and its identity left to the run",
 			owed.holds(launch.run.ID), spy.releases())
+	}
+}
+
+// A start whose clock passes its deadline after its owed revoke is written and before the mint, as a replica
+// suspended there would, is refused without minting: past the record's grace the run watcher may already have
+// taken it. The record it wrote is then revoked and deleted as any other. The deadline is shorter than the grace.
+func TestAssistantStartPastItsDeadlineAtTheMintMintsNothing(t *testing.T) {
+	if assistantMintAndInsertWithin >= assistantMintGrace {
+		t.Fatalf("the start deadline %v is not shorter than the grace %v", assistantMintAndInsertWithin, assistantMintGrace)
+	}
+	srv, owed, spy := assistantOwedFixture(t)
+	srv.cfg.Now = owed.clock
+	owed.set(func(o *assistantOwedStore) {
+		o.onAdd = func(o *assistantOwedStore) { o.now = o.now.Add(assistantMintGrace + time.Second) }
+	})
+	if _, err := assistantOwedStart(srv); !errors.Is(err, errStepRunMintLate) {
+		t.Fatalf("a start past its deadline at the mint = %v, want %v", err, errStepRunMintLate)
+	}
+	rows := owed.owed()
+	if spy.mints != 0 || len(rows) != 1 || len(spy.releases()) != 0 {
+		t.Fatalf("a late start minted %d, left %v, released %v; want no mint, its record kept, no release", spy.mints, rows, spy.releases())
+	}
+	owed.set(func(o *assistantOwedStore) { o.onAdd = nil })
+	if err := srv.sweepPendingIdentityRevokes(context.Background()); err != nil {
+		t.Fatalf("the sweep: %v", err)
+	}
+	for id := range rows {
+		if got := spy.releases(); len(got) != 1 || got[0] != id || owed.holds(id) {
+			t.Fatalf("the sweep released %v, row kept %v; want run %s released and its row gone", got, owed.holds(id), id)
+		}
 	}
 }
 

@@ -175,6 +175,9 @@ func (s *Server) newStepRun(ctx context.Context, runID uuid.UUID, actor, task st
 	// runIdentitySubject's, so a LocalMode X-Wardyn-Principal header cannot point
 	// a server-launched step/probe/login run at another principal's stored rows.
 	operatorOwned := operatorOwnedRequest(ctx)
+	if !gov.mintBy.IsZero() && !s.cfg.Now().Before(gov.mintBy) {
+		return types.AgentRun{}, "", errStepRunMintLate
+	}
 	id, err := s.cfg.Identity.MintRunIdentity(ctx, runID, runIdentitySubject(ctx, actor), requestSponsor(ctx, actor), internalAudience, operatorOwned)
 	if err != nil {
 		return types.AgentRun{}, "", fmt.Errorf("mint run identity: %w", err)
@@ -334,7 +337,13 @@ type stepRunGovernance struct {
 	// decided is set only by the constructors below, so the zero value is
 	// distinguishable from a deliberate "neither limit binds".
 	decided bool
+	// mintBy, when set, is the server time (cfg.Now) by which the identity must be minted: at or past it the
+	// start is refused before the mint (errStepRunMintLate).
+	mintBy time.Time
 }
+
+// errStepRunMintLate refuses a step run whose start reached its mint at or past its mintBy.
+var errStepRunMintLate = errors.New("api: the run's start reached its identity mint too late")
 
 // stepRunGoverned is the general constructor: state both answers explicitly.
 func stepRunGoverned(ceiling governanceCeiling, interactive, counted bool) stepRunGovernance {

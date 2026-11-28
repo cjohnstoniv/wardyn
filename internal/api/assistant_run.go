@@ -125,20 +125,24 @@ func (s *Server) assistantNewRun(ctx context.Context, actor string, binding type
 	}
 	// The revoke is owed before the identity exists, so no identity is minted without a record that outlives
 	// this server: a start whose record cannot be written is refused before the mint. The record is due only
-	// after assistantMintGrace, longer than the mint and the insert may take (assistantMintAndInsertWithin), and
-	// is deleted once the run row is stored, the run then owning its identity.
+	// after assistantMintGrace. The start's deadline (assistantMintAndInsertWithin, half the grace) is armed
+	// before the record is written, and the mint is refused at or past it, so a start that stalled, a replica
+	// suspended included, never mints after the run watcher may have taken its record. The record is deleted once
+	// the run row is stored, the run then owning its identity.
+	gov := stepRunGoverned(ceiling, false, true)
+	gov.mintBy = s.cfg.Now().Add(assistantMintAndInsertWithin)
+	lctx, cancel := context.WithTimeout(ctx, assistantMintAndInsertWithin)
+	defer cancel()
 	runID := uuid.New()
 	pr, owes := s.cfg.Store.(store.PendingIdentityRevokes)
 	if owes {
-		if err := boundedStep(ctx, assistantRevokeWithin, func(c context.Context) error {
+		if err := boundedStep(lctx, assistantRevokeWithin, func(c context.Context) error {
 			return pr.AddPendingIdentityRevoke(c, runID, assistantMintGrace)
 		}); err != nil {
 			return assistantLaunch{}, fmt.Errorf("record the assistant run's owed identity revoke: %w", err)
 		}
 	}
-	lctx, cancel := context.WithTimeout(ctx, assistantMintAndInsertWithin)
-	defer cancel()
-	run, token, err := s.newStepRun(lctx, runID, actor, assistantRunTask, cc, stepRunGoverned(ceiling, false, true), func(run *types.AgentRun) {
+	run, token, err := s.newStepRun(lctx, runID, actor, assistantRunTask, cc, gov, func(run *types.AgentRun) {
 		run.ModelProviderID = binding.ProviderID
 		run.AutoStopAfterSec = assistantRunLifetimeSec
 	})
@@ -168,11 +172,13 @@ func (s *Server) assistantNewRun(ctx context.Context, actor string, binding type
 const (
 	// assistantRevokeWithin bounds each step of the record and the release of a launch's identity.
 	assistantRevokeWithin = 10 * time.Second
-	// assistantMintAndInsertWithin bounds a launch's mint and run insert together.
+	// assistantMintAndInsertWithin is a launch's deadline, armed before its owed revoke is written: it bounds the
+	// record, the mint and the run insert together, and no mint starts at or past it.
 	assistantMintAndInsertWithin = time.Minute
-	// assistantMintGrace is how long the owed revoke of a launch waits before the run watcher takes it: longer
-	// than assistantMintAndInsertWithin, so a row past it names a launch that is no longer minting or inserting.
-	assistantMintGrace = 2 * time.Minute
+	// assistantMintGrace is how long the owed revoke of a launch waits before the run watcher takes it: twice
+	// assistantMintAndInsertWithin, so a row past it names a launch that can no longer mint, the other half
+	// covering the gap between the server's clock and the database's.
+	assistantMintGrace = 2 * assistantMintAndInsertWithin
 )
 
 // boundedStep runs f with a bound of its own under ctx.
