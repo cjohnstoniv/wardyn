@@ -8,9 +8,9 @@
 // every field that changed since the last one sent. The queue belongs to the session, never to the editor on screen,
 // so closing and opening the draft sheet cannot start a second line, and a caller (the chat) can wait for it to drain.
 import { assistant } from "../../../../lib/api/assistant";
-import { HttpError } from "../../../../lib/api/core";
 import { getErrorMessage } from "../../../../lib/format";
 import { ASSISTANT as T } from "../../../wardyn/copy/assistant";
+import { isTerminalAnswer } from "../composer-session";
 
 interface Pending {
   draft: Record<string, unknown>;
@@ -24,8 +24,8 @@ interface Line {
   /** The draft of the post that failed, sent again when a caller waits for the session's edits. */
   retry: Pending | null;
   listeners: Set<(failure: string | null) => void>;
-  /** How many times a waiting caller has sent the failed draft again: callers waiting together share one send. */
-  retries: number;
+  /** The failed draft's send again, while it runs: a caller that comes meanwhile waits for its answer and starts none. */
+  retrying: Promise<string | null> | null;
   /** Settles when nothing is in flight and nothing waits. */
   drained: Promise<void>;
   drain: () => void;
@@ -36,20 +36,13 @@ const lines = new Map<string, Line>();
 // session ended may fail afterwards, and nothing here may bring the queue back to retry against a session that is gone.
 const released = new Set<string>();
 
-// Told when a post is answered as one for a session that is gone, so the screen can end the chat the same way as
-// for any other way a session ends.
-const endings = new Set<(id: string) => void>();
-export function onEditsEnded(listener: (id: string) => void): () => void {
+// Told, with the server's answer, when a post is answered as one for a session that can take none
+// (composer-session.ts, isTerminalAnswer), so the screen ends the chat as it does for any other end, with its reason.
+// Sending again cannot succeed, so that answer is not a failure to retry.
+const endings = new Set<(id: string, answer: unknown) => void>();
+export function onEditsEnded(listener: (id: string, answer: unknown) => void): () => void {
   endings.add(listener);
   return () => endings.delete(listener);
-}
-
-/**
- * The server's answer to a post for a session that can take none: it ended (409), the person's role no longer allows
- * the assistant, or the session was erased. Sending again cannot succeed, so it is not a failure to retry.
- */
-export function isSessionGone(e: unknown): boolean {
-  return e instanceof HttpError && (e.status === 409 || e.reason === "assistant_role_denied" || e.reason === "assistant_session_not_found");
 }
 
 /**
@@ -88,7 +81,7 @@ function settle(line: Line, failure: string | null): void {
 function lineOf(id: string): Line {
   let line = lines.get(id);
   if (!line) {
-    line = { busy: false, next: null, failure: null, retry: null, retries: 0, listeners: new Set(), drained: Promise.resolve(), drain: () => undefined };
+    line = { busy: false, next: null, failure: null, retry: null, retrying: null, listeners: new Set(), drained: Promise.resolve(), drain: () => undefined };
     lines.set(id, line);
   }
   return line;
@@ -108,9 +101,9 @@ function send(id: string, line: Line, queued: Pending): void {
     })
     .catch((e: unknown) => {
       if (released.has(id)) return;
-      if (isSessionGone(e)) {
+      if (isTerminalAnswer(e)) {
         releaseEdits(id);
-        endings.forEach((l) => l(id));
+        endings.forEach((l) => l(id, e));
         return;
       }
       line.retry = p;
@@ -165,20 +158,32 @@ export async function flushEdits(id: string): Promise<string | null> {
   if (released.has(id)) return T.ENDED;
   const line = lines.get(id);
   if (!line) return null;
-  // Callers that wait together (Save and Send) share the one send again: a retry made since this one began waiting is theirs.
-  const round = line.retries;
   for (;;) {
+    // Callers that wait together (Save and Send) share the one send again: one that comes while it runs takes its answer.
+    if (line.retrying) return line.retrying;
     await line.drained;
     if (released.has(id)) return T.ENDED;
     // An edit made while this waited is newer than the one that failed, and carries the whole draft and the failed
     // fields itself: the old draft is never sent after it.
     if (line.busy) continue;
-    if (line.retries === round && line.failure && line.retry) {
-      line.retries++;
-      postEdit(id, line.retry.draft, line.retry.changed);
-      continue;
+    if (line.retrying) return line.retrying;
+    if (!line.failure || !line.retry) return line.failure;
+    line.retrying = sendAgain(id, line, line.retry);
+    return line.retrying;
+  }
+}
+
+// The failed draft, sent again once, answered when the line next settles.
+async function sendAgain(id: string, line: Line, failed: Pending): Promise<string | null> {
+  try {
+    postEdit(id, failed.draft, failed.changed);
+    for (;;) {
+      await line.drained;
+      if (released.has(id)) return T.ENDED;
+      if (!line.busy) return line.failure;
     }
-    return line.failure;
+  } finally {
+    line.retrying = null;
   }
 }
 

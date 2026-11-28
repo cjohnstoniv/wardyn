@@ -139,6 +139,9 @@ export const ASSISTANT = {
   START_AGAIN: "Start again",
   // The relay could not offer the model its tools.
   TOOLS_UNAVAILABLE: "The assistant can't use its tools on this server yet, so it stopped.",
+  // The chat could not read the session's updates and stopped trying; Reconnect reads on from where it was.
+  UPDATES_STOPPED: (why: string) => `Updates from the assistant stopped. ${why}`, // PROPOSED
+  RECONNECT: "Reconnect", // PROPOSED
 
   // ---- the composer editor: parts, checks, left-out hosts and the repository step ----
   // Each string below is marked PROPOSED until the mock check records its decision.

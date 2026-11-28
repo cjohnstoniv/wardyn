@@ -6,7 +6,7 @@
 // The composer's event stream: which URL an EventSource is given (under the console's base path), where it resumes
 // after a drop, when it hands over to the long-poll, and how events fold into what the screen shows.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { assistant, type AssistantEvent } from "../../../lib/api/assistant";
+import { assistant, type AssistantEvent, type AssistantEventsPage } from "../../../lib/api/assistant";
 import { EMPTY_COMPOSER, foldEvents, openComposerStream, restoreLetters } from "./composer-stream";
 
 class FakeSource {
@@ -114,6 +114,28 @@ describe("resuming", () => {
     vi.useRealTimers();
   });
 
+  it("says the session ended at an end event on the stream, reads what the server stored after it, and stops once a poll says ended", async () => {
+    const poll = vi.spyOn(assistant, "pollEvents").mockResolvedValue({ events: [], state: "ended", letters: {} });
+    const seen: number[] = [];
+    const ending = vi.fn();
+    const ended = vi.fn(() => expect(seen).toEqual([1, 2, 3]));
+    const stop = openComposerStream({ sessionId: ID, onEvents: (e) => seen.push(...e.map((x) => x.seq)), onEnding: ending, onEnded: ended, delayMs: () => 0 });
+    FakeSource.all[0].emit(ev(1, "text", { text: "the last reply" }));
+    expect(ending).not.toHaveBeenCalled();
+    FakeSource.all[0].emit(ev(2, "notice", { notice: "idle" }));
+    expect(ending).toHaveBeenCalledTimes(1);
+    expect(FakeSource.all[0].closed).toBe(false);
+    // A message the server took between storing its idle notice and ending the session.
+    FakeSource.all[0].emit(ev(3, "user_message", { text: "one more thing" }));
+    // The server closes the stream once the session is ended with nothing left.
+    FakeSource.all[0].drop();
+    await vi.waitFor(() => expect(ended).toHaveBeenCalledTimes(1));
+    expect(poll).toHaveBeenCalledWith(ID, 3);
+    expect(FakeSource.all).toHaveLength(1);
+    expect(ending).toHaveBeenCalledTimes(1);
+    stop();
+  });
+
   it("closes its source when stopped", () => {
     const stop = openComposerStream({ sessionId: ID, onEvents: () => {}, delayMs: () => 0 });
     stop();
@@ -158,6 +180,48 @@ describe("the long-poll fallback", () => {
     stop();
   });
 
+  it("says the session ended at the first ended page, full or not, while the next page is still on its way", async () => {
+    vi.stubGlobal("EventSource", undefined);
+    const full = Array.from({ length: 48 }, (_, i) => ev(i + 1, "text", { text: `m${i + 1}` }));
+    let last: (page: AssistantEventsPage) => void = () => undefined;
+    const poll = vi
+      .spyOn(assistant, "pollEvents")
+      .mockResolvedValueOnce({ events: full, state: "ended", letters: {} })
+      .mockImplementationOnce(() => new Promise((ok) => (last = ok)));
+    const ending = vi.fn();
+    const ended = vi.fn();
+    const stop = openComposerStream({ sessionId: ID, onEvents: () => {}, onEnding: ending, onEnded: ended, delayMs: () => 0 });
+    await vi.waitFor(() => expect(poll).toHaveBeenCalledTimes(2));
+    // Nothing more may be sent to it, and the last reply is still to be read.
+    expect(ending).toHaveBeenCalledTimes(1);
+    expect(ended).not.toHaveBeenCalled();
+    last({ events: [ev(49, "text", { text: "the last message" })], state: "ended", letters: {} });
+    await vi.waitFor(() => expect(ended).toHaveBeenCalledTimes(1));
+    expect(ending).toHaveBeenCalledTimes(1);
+    stop();
+  });
+
+  it("says the session ended at a page with its end event while the server still calls it live, and reads on until the server says ended", async () => {
+    vi.stubGlobal("EventSource", undefined);
+    let next: (page: AssistantEventsPage) => void = () => undefined;
+    const poll = vi
+      .spyOn(assistant, "pollEvents")
+      .mockResolvedValueOnce({ events: [ev(1, "notice", { notice: "idle" })], state: "ready", letters: {} })
+      .mockImplementationOnce(() => new Promise((ok) => (next = ok)));
+    const seen: number[] = [];
+    const ending = vi.fn();
+    const ended = vi.fn(() => expect(seen).toEqual([1, 2]));
+    const stop = openComposerStream({ sessionId: ID, onEvents: (e) => seen.push(...e.map((x) => x.seq)), onEnding: ending, onEnded: ended, delayMs: () => 0 });
+    await vi.waitFor(() => expect(poll).toHaveBeenCalledTimes(2));
+    expect(ending).toHaveBeenCalledTimes(1);
+    expect(ended).not.toHaveBeenCalled();
+    // A message the server took between storing its idle notice and ending the session.
+    next({ events: [ev(2, "user_message", { text: "one more thing" })], state: "ended", letters: {} });
+    await vi.waitFor(() => expect(ended).toHaveBeenCalledTimes(1));
+    expect(poll.mock.calls.map((c) => c[1])).toEqual([0, 1]);
+    stop();
+  });
+
   it("polls straight away when the browser has no EventSource", async () => {
     vi.stubGlobal("EventSource", undefined);
     const poll = vi.spyOn(assistant, "pollEvents").mockResolvedValue({ events: [], state: "ended", letters: {} });
@@ -185,6 +249,18 @@ describe("the long-poll fallback", () => {
     const failed = vi.fn();
     const stop = openComposerStream({ sessionId: ID, onEvents: () => {}, onFailed: failed, delayMs: () => 0 });
     await vi.waitFor(() => expect(failed).toHaveBeenCalledTimes(1));
+    stop();
+  });
+
+  it("says where it stopped when the poll gives up, so a new read picks up there", async () => {
+    vi.stubGlobal("EventSource", undefined);
+    vi.spyOn(assistant, "pollEvents")
+      .mockResolvedValueOnce({ events: [ev(3, "state", { state: "starting" })], state: "starting", letters: {} })
+      .mockRejectedValue(new Error("down"));
+    const failed = vi.fn();
+    const stop = openComposerStream({ sessionId: ID, onEvents: () => {}, onFailed: failed, delayMs: () => 0 });
+    await vi.waitFor(() => expect(failed).toHaveBeenCalledTimes(1));
+    expect(failed).toHaveBeenCalledWith(expect.any(Error), 3);
     stop();
   });
 });

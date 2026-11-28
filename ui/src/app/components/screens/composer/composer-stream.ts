@@ -37,18 +37,41 @@ const POLL_FAILURES = 5;
 // The server answers at most this many events a page (internal/api/assistant_session_events.go): a full page may have more behind it.
 const POLL_PAGE = 48;
 
+/**
+ * Whether the event is the session's own end: the relay's idle and provider_error notices, on which the server ends
+ * the session as it stores them (internal/api/assistant_internal.go), its tools_unavailable error, after which the
+ * relay exits (internal/assistrelay/loop.go), and a state of idle or ended. Nothing is sent after one, but it is not
+ * the last event: the server stores the notice before it ends the session, and a message it takes in between is
+ * stored after the notice. The reads go on until the server answers the session ended.
+ */
+export function endsSession(ev: AssistantEvent): boolean {
+  const p = ev.payload ?? {};
+  if (ev.kind === "state") return p.state === "idle" || p.state === "ended";
+  if (ev.kind === "notice") return p.notice === "idle" || p.notice === "provider_error";
+  return ev.kind === "error" && p.code === "tools_unavailable";
+}
+
 export interface ComposerStreamOptions {
   sessionId: string;
   /** The last seq already held; the stream starts after it. */
   after?: number;
   /** New events, in seq order, none twice. */
   onEvents: (events: readonly AssistantEvent[]) => void;
-  /** The long-poll saw the session end. */
+  /**
+   * The session ended: an end event was read, or the long-poll answered ended, full page or not. Nothing more may be
+   * sent to it, though its last events may still be on their way. Said once, before `onEnded`.
+   */
+  onEnding?: () => void;
+  /**
+   * The server answered the session ended, and everything it holds has been read: an ended session takes nothing more,
+   * and a page read once it is ended holds every event stored before the end (internal/api/assistant_session_events.go).
+   * The reads have stopped.
+   */
   onEnded?: () => void;
   /** The letters the server holds for the session, as the long-poll last answered. */
   onLetters?: (letters: Readonly<Record<string, string>>) => void;
-  /** Neither a stream nor a long-poll can reach the session. */
-  onFailed?: (error: unknown) => void;
+  /** Neither a stream nor a long-poll can reach the session; `after` is the last seq delivered, where a new read picks up. */
+  onFailed?: (error: unknown, after: number) => void;
   /** How long to wait after the nth failure in a row; tests pass 0. */
   delayMs?: (failures: number) => number;
 }
@@ -61,11 +84,22 @@ export function openComposerStream(opts: ComposerStreamOptions): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const delay = opts.delayMs ?? ((n: number) => Math.min(1000 * n, 5000));
 
-  const deliver = (events: readonly AssistantEvent[]) => {
+  const deliver = (events: readonly AssistantEvent[]): readonly AssistantEvent[] => {
     const fresh = events.filter((e) => e.seq > after);
-    if (fresh.length === 0) return;
+    if (fresh.length === 0) return fresh;
     after = fresh[fresh.length - 1].seq;
     opts.onEvents(fresh);
+    return fresh;
+  };
+  let ending = false;
+  const ended = () => {
+    if (ending) return;
+    ending = true;
+    opts.onEnding?.();
+  };
+  const drained = () => {
+    stop();
+    opts.onEnded?.();
   };
   const wait = (ms: number) =>
     new Promise<void>((resolve) => {
@@ -79,19 +113,22 @@ export function openComposerStream(opts: ComposerStreamOptions): () => void {
         const page = await assistant.pollEvents(opts.sessionId, after);
         if (closed) return;
         failures = 0;
-        const before = after;
-        deliver(page.events);
+        const fresh = deliver(page.events);
         opts.onLetters?.(page.letters ?? {});
-        // An ended session still has its last events to read: a full page that moved on is followed by the next.
-        if (page.state === "ended" && !(page.events.length >= POLL_PAGE && after > before)) {
-          opts.onEnded?.();
+        // An ended page, or an end event, stops what is sent at once. The last events may be behind it: until the
+        // server answers ended the session may still store one, and a full ended page that moved on is followed by the
+        // next. The reads stop at a short ended page or one that moved nothing.
+        if (page.state === "ended" || fresh.some(endsSession)) ended();
+        if (closed) return;
+        if (page.state === "ended" && (page.events.length < POLL_PAGE || fresh.length === 0)) {
+          drained();
           return;
         }
       } catch (e) {
         if (closed) return;
         failures++;
         if ((e instanceof HttpError && e.status === 404) || failures >= POLL_FAILURES) {
-          opts.onFailed?.(e);
+          opts.onFailed?.(e, after);
           return;
         }
         await wait(delay(failures));
@@ -114,19 +151,28 @@ export function openComposerStream(opts: ComposerStreamOptions): () => void {
     };
     for (const kind of EVENT_KINDS) {
       es.addEventListener(kind, (m) => {
+        let fresh: readonly AssistantEvent[];
         try {
           const ev = JSON.parse((m as MessageEvent<string>).data) as AssistantEvent;
           got = true;
-          deliver([ev]);
+          fresh = deliver([ev]);
         } catch {
           // A message that is not an event is skipped; the next beat or reconnect reads from the cursor again.
+          return;
         }
+        // An end event stops what is sent at once. The stream goes on to what the session stored after it, and the
+        // server closes it once the session is ended with nothing left; a poll then reads that state.
+        if (!closed && fresh.some(endsSession)) ended();
       });
     }
     es.onerror = () => {
       es.close();
       source = null;
       if (closed) return;
+      if (ending) {
+        void poll();
+        return;
+      }
       const held = openedAt !== null && Date.now() - openedAt >= HELD_OPEN_MS;
       const next = got || held ? 1 : failures + 1;
       if (next >= STREAM_FAILURES) {
@@ -137,13 +183,15 @@ export function openComposerStream(opts: ComposerStreamOptions): () => void {
     };
   }
 
-  stream(0);
-  return () => {
+  function stop() {
     closed = true;
     source?.close();
     source = null;
     if (timer !== undefined) clearTimeout(timer);
-  };
+  }
+
+  stream(0);
+  return stop;
 }
 
 /** Puts each Person letter's name back, for display only: what is posted back is never changed. */

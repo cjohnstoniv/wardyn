@@ -196,8 +196,39 @@ describe("the edit queue", () => {
     one(`q-gone-${n}`);
     await expect(flushEdits(`q-gone-${n}`)).resolves.toBe(T.ENDED);
     expect(edits).toHaveBeenCalledTimes(1);
-    expect(told).toHaveBeenCalledWith(`q-gone-${n}`);
+    expect(told).toHaveBeenCalledWith(`q-gone-${n}`, refusal);
     expect(hasLine(`q-gone-${n}`)).toBe(false);
     stop();
+  });
+
+  it("answers callers that come while the failed draft is being sent again with that same send, and never sends it a third time", async () => {
+    let fail: (e: Error) => void = () => undefined;
+    edits
+      .mockResolvedValue({ seq: 1 })
+      .mockRejectedValueOnce(new Error("refused"))
+      .mockImplementationOnce(() => new Promise((_ok, no) => (fail = no)));
+    one("q-join");
+    await new Promise((r) => setTimeout(r, 0));
+    const first = flushEdits("q-join");
+    await vi.waitFor(() => expect(edits).toHaveBeenCalledTimes(2));
+    // Two more callers (a Save and a Send) come while that send is in flight.
+    const second = flushEdits("q-join");
+    const third = afterEdits("q-join", async () => "sent");
+    fail(new Error("still refused"));
+    await expect(Promise.all([first, second, third])).resolves.toEqual(["still refused", "still refused", { failure: "still refused" }]);
+    expect(edits).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a 409 assistant_build_files_pending as a failure to send again: that session is live while it fetches", async () => {
+    const told = vi.fn();
+    const stop = onEditsEnded(told);
+    edits.mockRejectedValue(new HttpError(409, "Send the files or start again before you write to the assistant.", "assistant_build_files_pending"));
+    one("q-fetching");
+    await expect(flushEdits("q-fetching")).resolves.toBe("Send the files or start again before you write to the assistant.");
+    expect(edits).toHaveBeenCalledTimes(2);
+    expect(told).not.toHaveBeenCalled();
+    expect(hasLine("q-fetching")).toBe(true);
+    stop();
+    releaseEdits("q-fetching");
   });
 });

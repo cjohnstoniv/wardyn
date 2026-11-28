@@ -4,6 +4,7 @@
  */
 
 // The conversation on its own: text is characters, a tool call is one collapsed line, and what is posted is what was typed.
+import * as React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -18,11 +19,17 @@ afterEach(cleanup);
 
 const HOSTILE = "![x](https://example.invalid/x.png) [go](https://example.invalid) <img src=x onerror=alert(1)> **bold** # head";
 
+// The box is the screen's: this holds it as the screen does.
+function Held(props: Omit<React.ComponentProps<typeof ComposerChat>, "text" | "onTextChange">) {
+  const [text, setText] = React.useState("");
+  return <ComposerChat {...props} text={text} onTextChange={setText} />;
+}
+
 function chat(items: ChatItem[], over: Partial<React.ComponentProps<typeof ComposerChat>> = {}) {
   const onSend = vi.fn().mockResolvedValue(undefined);
   render(
     <MemoryRouter>
-      <ComposerChat items={items} letters={{ "Person A": "Alice" }} turns={[]} canSend onSend={onSend} {...over} />
+      <Held items={items} letters={{ "Person A": "Alice" }} turns={[]} canSend onSend={onSend} {...over} />
     </MemoryRouter>,
   );
   return onSend;
