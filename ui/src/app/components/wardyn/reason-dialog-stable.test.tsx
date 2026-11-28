@@ -126,4 +126,14 @@ describe("ReasonDialog keeps the operator's choices across a refresh", () => {
     await user.click(screen.getByRole("button", { name: "Approve" }));
     expect(onSubmit).toHaveBeenCalledWith("", "run", undefined);
   });
+
+  it("resets everything when the same id changes action", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const { rerender } = mount(base);
+    await user.click(radio(/^Once/));
+    setField(reasonBox(), "checked it");
+    rerender({ ...base, action: "deny" });
+    expect(radio(/^Deny for this run/)).toHaveAttribute("aria-checked", "true");
+    expect(reasonBox().value).toBe("");
+  });
 });

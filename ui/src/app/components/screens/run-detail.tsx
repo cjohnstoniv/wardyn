@@ -61,7 +61,7 @@ import { EmptyState, ErrorState, TableSkeleton, TruncatedNote } from "../wardyn/
 import { Refusal } from "../wardyn/refusal";
 import { REFUSAL, RUN_NOT_FOUND } from "../wardyn/copy/refusal";
 import { isHeld } from "../wardyn/live-approvals";
-import { ReasonDialog } from "../wardyn/reason-dialog";
+import { ReasonDialog, aboveCap } from "../wardyn/reason-dialog";
 import { useRefusedApprovals } from "../../lib/hooks/use-refused-approvals";
 import { APPROVALS } from "../../lib/approvals-copy";
 import { usePrincipal, useSecurityOperator } from "../wardyn/operator-context";
@@ -118,7 +118,7 @@ function RunDetailPage({ id }: { id: string }) {
   const principal = usePrincipal();
 
   const {
-    run, grants, egress, approvals, audit, auditGap, recordingAudit, recordingIndex, status, loadMessage, tab, setTab,
+    run, grants, egress, approvals, approvalsRef, audit, auditGap, recordingAudit, recordingIndex, status, loadMessage, tab, setTab,
     recording, recState, recRefusal, setRecState, recKey, setRecKey, recordingDisabled,
     load, terminal, pending, endingEvents, held, killAgain, outcomeReady, killConfirmWaitOver,
   } = useRunDetail(id);
@@ -215,6 +215,10 @@ function RunDetailPage({ id }: { id: string }) {
 
   const submitDecision = async (reason: string, scope: ApprovalScope, until?: string): Promise<boolean> => {
     if (!decide) return false;
+    // The cap as of the newest answer received, not the last render: a scope above it is not sent, the dialog narrows on
+    // its next render, and a second click sends the narrowed one. A click that lands before the answer has returned is
+    // covered by the server's own cap only.
+    if (decide.kind === "egress_domain" && aboveCap(scope, approvalsRef.current.find((a) => a.id === decide.id)?.max_scope)) return false;
     try {
       const args = decisionArgs(scope, until);
       if (decide.action === "approve") await approvalsApi.approve(decide.id, reason, ...args);

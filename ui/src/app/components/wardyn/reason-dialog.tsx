@@ -153,9 +153,6 @@ export function ReasonDialog({
   const submit = async () => {
     // The time may have passed while the dialog sat open: a re-render shows the hint, and nothing is sent.
     if (scope === "until" && until && Date.parse(until) <= Date.now()) return recheck();
-    // The allowed set comes from the current props, not from the last effect: a scope that is no longer allowed is
-    // narrowed and nothing is sent on this click.
-    if (!choosable.includes(scope)) return setScope((cur) => clampScope(cur, choosable));
     setBusy(true);
     try {
       await onSubmit(reason.trim(), scope, scope === "until" ? (until ?? undefined) : undefined);

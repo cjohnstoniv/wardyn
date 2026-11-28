@@ -157,4 +157,26 @@ describe("RunDetailScreen Approvals tab: a poll under an open dialog", () => {
     await waitFor(() => expect(approveMock).toHaveBeenCalledTimes(1));
     expect(approveMock).toHaveBeenCalledWith("cred-1", "", ...decisionArgs("run"));
   });
+
+  it("sends nothing on an Approve clicked in the same turn as a Once cap arrives; the next click sends Once", async () => {
+    let release: (rows: ApprovalRequest[]) => void = () => {};
+    const { user, dialog } = await openApprove(() => [EGRESS("egress-1", { host: "registry.example.test" })]);
+    setField(dialog.getByRole("textbox"), "checked the host");
+    listApprovalsMock.mockImplementationOnce(() => new Promise<ApprovalRequest[]>((res) => (release = res)));
+    await act(() => vi.advanceTimersByTimeAsync(4000));
+    await act(async () => {
+      release([{ ...EGRESS("egress-1", { host: "registry.example.test" }), max_scope: "once" }]);
+      await vi.advanceTimersByTimeAsync(0);
+      // The answer has been taken and the dialog has not re-rendered yet: it still shows This run.
+      expect(screen.getByRole("radio", { name: /^This run/ })).toHaveAttribute("aria-checked", "true");
+      fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /^approve$/i }));
+    });
+    expect(approveMock).not.toHaveBeenCalled();
+    const again = within(screen.getByRole("dialog"));
+    expect(again.getByRole("radio", { name: once() })).toHaveAttribute("aria-checked", "true");
+    expect((again.getByRole("textbox") as HTMLTextAreaElement).value).toBe("checked the host");
+    await user.click(again.getByRole("button", { name: /^approve$/i }));
+    await waitFor(() => expect(approveMock).toHaveBeenCalledTimes(1));
+    expect(approveMock).toHaveBeenCalledWith("egress-1", "checked the host", ...decisionArgs("once"));
+  });
 });
