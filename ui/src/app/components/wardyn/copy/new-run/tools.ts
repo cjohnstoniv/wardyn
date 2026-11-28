@@ -237,10 +237,12 @@ export const NR_TOOLS = {
   MCP_CLAMP_MEMORY: (mib: number) => `Lowered to ${mib} MiB, your limit.`,
   /** Review: a server's row in the Access group. */
   MCP_SUMMARY: (parts: readonly string[]) => parts.join(" \u00b7 "),
+  // PROPOSED: the approved copy draws only "2 more hosts"; the singular follows the same rule. In mcp-own-sandbox-canon.md under Proposed strings.
   MCP_SUMMARY_MORE_HOSTS: (n: number) => `${n} more host${n === 1 ? "" : "s"}`,
   MCP_SUMMARY_RESOURCES: (cpu: string, mib: number) => `${cpu} CPU, ${mib} MiB`,
   MCP_REACH_RUN_AND: (server: string, hosts: readonly string[]) =>
     `Data the agent sends to ${server} can reach: this run's hosts and ${hosts.join(", ")}.`,
+  // PROPOSED: the line for a server that declares no host of its own (the approved copy draws only the line with hosts).
   MCP_REACH_RUN_ONLY: (server: string) => `Data the agent sends to ${server} can reach: this run's hosts.`,
   MCP_HOLDS_REFUSED: (server: string) => `Requests this run holds for a person to decide are refused in ${server}'s sandbox.`,
   MCP_NPX_REGISTRY: (server: string) =>

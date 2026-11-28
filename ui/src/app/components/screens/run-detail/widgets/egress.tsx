@@ -16,7 +16,7 @@ import { cn } from "../../../ui/utils";
 import { Chip, EgressDecisionChip, WidgetCard } from "../../../wardyn/primitives";
 import { RUN_COCKPIT } from "../../../wardyn/copy";
 import { LOCAL_RUN } from "../../../wardyn/copy/runners";
-import { MCP_ROW } from "../../../wardyn/copy/run-detail/mcp-servers";
+import { MCP_ROW, MCP_SERVERS } from "../../../wardyn/copy/run-detail/mcp-servers";
 
 // Fixed-width, shrink-0 rail widget — an unbounded live feed would grow it
 // without limit. Same silent-cap shape as the (retired) Overview tab's Egress
@@ -101,6 +101,11 @@ export function EgressWidget({
               </span>
               {/* A spooled row's own time is when the runner decided it. Only a row that reached the chain
                   60 s or more later says so; the full-log refusal says why it was refused. */}
+              {e.mcp_relay_down !== undefined && (
+                <span className="shrink-0 text-meta text-muted-foreground">
+                  {e.mcp_relay_down ? MCP_ROW.refusedDown(e.mcp_relay_down) : MCP_SERVERS.LINE_FAILED}
+                </span>
+              )}
               {e.mcp_sandbox && <Chip tone="neutral" className="shrink-0">{MCP_ROW.chip(e.mcp_sandbox)}</Chip>}
               {e.spool_full && <span className="shrink-0 text-meta text-muted-foreground">{LOCAL_RUN.SPOOL_FULL}</span>}
               {reachedLater(e) ? (

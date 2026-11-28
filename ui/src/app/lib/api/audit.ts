@@ -67,10 +67,16 @@ export type SpooledEgressDecision = EgressDecision & {
   spool_full?: boolean;
   /** The MCP server whose sandbox made the connection (the row's `mcp_sandbox` datum); absent for the agent's own. */
   mcp_sandbox?: string;
+  /** A call the agent made to an MCP server whose sandbox was not running (rule_source brokered:mcp:relay-down): the server's key, "" when the row's path does not name one. Absent on every other row. */
+  mcp_relay_down?: string;
 };
 
 // The rule_source of the refusal a runner records when its offline log is full (internal/runnerspool).
 const SPOOL_FULL_RULE = "builtin:spool-full";
+// The rule_source of a call the MCP proxy never took, and the path the proxy records for it: /wardyn/mcp/<redacted:harness>/<server key>
+// (mcp_broker.go routeMCPBroker, mcpRedactedPath, mcpServerKeyRE). A key that is not well formed is left off the path.
+const MCP_RELAY_DOWN_RULE = "brokered:mcp:relay-down";
+const MCP_BROKER_PATH = /^\/wardyn\/mcp\/<redacted(?::[^>]*)?>\/([a-z0-9][a-z0-9-]{0,31})$/;
 
 // Project egress.allow / egress.deny / egress.hold audit events into
 // the EgressDecision shape the run-detail screen renders. Exported so callers
@@ -110,6 +116,7 @@ export function egressFromAudit(events: AuditEvent[]): SpooledEgressDecision[] {
         ...(d.spooled === true && str(d.observed_at) ? { spooled_at: str(d.observed_at) } : {}),
         ...(str(d.rule_source) === SPOOL_FULL_RULE ? { spool_full: true } : {}),
         ...(str(d.mcp_sandbox) ? { mcp_sandbox: str(d.mcp_sandbox) } : {}),
+        ...(str(d.rule_source) === MCP_RELAY_DOWN_RULE ? { mcp_relay_down: MCP_BROKER_PATH.exec(str(d.path) ?? "")?.[1] ?? "" } : {}),
       } satisfies SpooledEgressDecision;
     });
 }

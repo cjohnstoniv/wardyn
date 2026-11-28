@@ -49,6 +49,16 @@ describe("egressFromAudit", () => {
     expect("mcp_sandbox" in out[1]).toBe(false);
   });
 
+  it("names the server on a call its sandbox did not take, from the path the proxy records, and leaves the name off when the path has none", () => {
+    const down = (path: string) => ev({ id: path, action: "egress.deny", target: "docs.example.com:443", data: { rule_source: "brokered:mcp:relay-down", path } });
+    const out = egressFromAudit([
+      down("/wardyn/mcp/<redacted:codex-cli>/docs-search"),
+      down("/wardyn/mcp/<redacted>"),
+      ev({ id: "x", action: "egress.deny", target: "a.example.com:443", data: { rule_source: "policy", path: "/wardyn/mcp/<redacted:codex-cli>/docs-search" } }),
+    ]);
+    expect(out.map((r) => r.mcp_relay_down)).toEqual(["docs-search", "", undefined]);
+  });
+
   it("does not call a row spooled without the spooled flag, or without an observed time", () => {
     const out = egressFromAudit([
       ev({ id: "a", action: "egress.allow", target: "a.example.com:443", data: { observed_at: aheadByHours(-5) } }),

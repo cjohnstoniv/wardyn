@@ -21,7 +21,7 @@ test.describe("Run page: MCP servers in their own sandbox", () => {
     await page.route("**/api/v1/runs/*/mcp-servers/*/restart", (route) => {
       posts.push(new URL(route.request().url()).pathname);
       rows = rows.map((r) => (r.key === "docs-index" ? row("docs-index", "restarting", { restarts: 1 }) : r));
-      return route.fulfill({ json: rows[0] });
+      return route.fulfill({ json: { mcp_servers: rows } });
     });
 
     await mockPreflightClear(page);

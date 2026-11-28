@@ -11,6 +11,7 @@ import { HttpError } from "../../../lib/api/core";
 import type { RunMCPServer } from "../../../lib/api/run-mcp";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { MCP_CONFIRM, MCP_SERVERS as T } from "../../wardyn/copy/run-detail/mcp-servers";
+import { shownState } from "./mcp-servers-panel";
 
 const listMock = vi.fn();
 const restartMock = vi.fn();
@@ -46,6 +47,7 @@ function show(rows: RunMCPServer[], who: { operator: boolean; securityOperator: 
 }
 const SUPER = { operator: true, securityOperator: true };
 const SECURITY = { operator: false, securityOperator: true, principal: "sam" };
+const shownWord = (state: string) => shownState(row("x", state)).word;
 const rowOf = (key: string) => screen.findByTestId(`mcp-server-row-${key}`);
 
 beforeEach(() => {
@@ -81,6 +83,14 @@ describe("the state table", () => {
     show([], SUPER);
     await waitFor(() => expect(listMock).toHaveBeenCalled());
     expect(screen.queryByTestId("mcp-servers-panel")).toBeNull();
+  });
+});
+
+describe("the size", () => {
+  it("shows a server's size from the cpu and memory the route serves, and nothing when it serves none", async () => {
+    show([row("docs-search", "ready", { cpu_millis: 500, memory_mib: 512 }), row("docs-sync", "ready")], SUPER);
+    expect(within(await rowOf("docs-search")).getByText("0.5 CPU, 512 MiB")).toBeTruthy();
+    expect(within(await rowOf("docs-sync")).queryByText(/CPU/)).toBeNull();
   });
 });
 
@@ -162,5 +172,71 @@ describe("Restart and Stop", () => {
     await user.click(within(await rowOf("docs-search")).getByRole("button", { name: T.stopLabel("docs-search") }));
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Stop" }));
     await waitFor(() => expect(toastError).toHaveBeenCalledWith("The sentence the server serves."));
+  });
+});
+
+describe("what a read may no longer show or write", () => {
+  const panel = (who: { operator: boolean; securityOperator: boolean; principal?: string }, live: boolean) => (
+    <OperatorProvider {...who}>
+      <McpServersPanel runId="run-1" live={live} />
+    </OperatorProvider>
+  );
+
+  it.each([401, 403, 404])("clears every row and any open confirm when a later read is refused with %i while the run stays readable", async (status) => {
+    listMock.mockResolvedValueOnce(ROWS);
+    const { rerender } = render(panel(SUPER, true));
+    const user = userEvent.setup();
+    await user.click(within(await rowOf("docs-search")).getByRole("button", { name: T.stopLabel("docs-search") }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    listMock.mockRejectedValueOnce(new HttpError(status, "refused", ""));
+    rerender(panel(SUPER, false));
+    await waitFor(() => expect(screen.queryByTestId("mcp-servers-panel")).toBeNull());
+    expect(screen.queryByText("docs-search")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("keeps the last list when a read fails for any other reason", async () => {
+    listMock.mockResolvedValueOnce(ROWS);
+    const { rerender } = render(panel(SUPER, true));
+    await rowOf("docs-search");
+    listMock.mockRejectedValueOnce(new HttpError(500, "down", ""));
+    rerender(panel(SUPER, false));
+    await waitFor(() => expect(listMock).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId("mcp-server-row-docs-search")).toBeTruthy();
+  });
+
+  it("drops a read that began before a confirmed Stop, even when it lands after the Stop's answer", async () => {
+    listMock.mockResolvedValueOnce(ROWS);
+    const { rerender } = render(panel(SUPER, true));
+    const user = userEvent.setup();
+    await user.click(within(await rowOf("docs-search")).getByRole("button", { name: T.stopLabel("docs-search") }));
+    let answerStop!: (rows: RunMCPServer[]) => void;
+    stopMock.mockReturnValue(new Promise<RunMCPServer[]>((r) => (answerStop = r)));
+    let answerRead!: (rows: RunMCPServer[]) => void;
+    listMock.mockReturnValueOnce(new Promise<RunMCPServer[]>((r) => (answerRead = r)));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Stop" }));
+    rerender(panel(SUPER, false));
+    await waitFor(() => expect(listMock).toHaveBeenCalledTimes(2));
+    const stopped = ROWS.map((r) => (r.key === "docs-search" ? row("docs-search", "stopped") : r));
+    answerStop(stopped);
+    await waitFor(() => expect(within(screen.getByTestId("mcp-server-row-docs-search")).getByText(shownWord("stopped"))).toBeTruthy());
+    answerRead(ROWS);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(within(screen.getByTestId("mcp-server-row-docs-search")).getByText(shownWord("stopped"))).toBeTruthy();
+    expect(within(screen.getByTestId("mcp-server-row-docs-search")).queryByText(shownWord("ready"))).toBeNull();
+  });
+
+  it("drops a read still in flight for the previous reader when who is reading changes", async () => {
+    let answerRead!: (rows: RunMCPServer[]) => void;
+    listMock.mockReturnValueOnce(new Promise<RunMCPServer[]>((r) => (answerRead = r)));
+    listMock.mockResolvedValue([]);
+    const { rerender } = render(panel(SUPER, true));
+    rerender(panel(SECURITY, true));
+    await waitFor(() => expect(listMock).toHaveBeenCalledTimes(2));
+    answerRead(ROWS);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(screen.queryByTestId("mcp-servers-panel")).toBeNull();
   });
 });

@@ -10,6 +10,7 @@
 // words it. The list is read on the Output read's own cadence, and only while the run lives.
 import * as React from "react";
 import { toast } from "sonner";
+import { HttpError } from "../../../lib/api/core";
 import { runMcp, type RunMCPServer } from "../../../lib/api/run-mcp";
 import { runs } from "../../../lib/api/runs";
 import { getErrorMessage } from "../../../lib/format";
@@ -17,7 +18,9 @@ import { usePoll } from "../../../lib/use-poll";
 import { Button } from "../../ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../ui/dialog";
 import { STATUS_LABEL } from "../../wardyn/copy";
-import { MCP_CONFIRM, MCP_SERVERS as T } from "../../wardyn/copy/run-detail/mcp-servers";
+import { MCP_CONFIRM, MCP_POLICY, MCP_SERVERS as T } from "../../wardyn/copy/run-detail/mcp-servers";
+import { NR_TOOLS } from "../../wardyn/copy/new-run/tools";
+import { cpuNumber } from "../new-run-flow/review/format";
 import { NR_SHARED } from "../../wardyn/copy/new-run/shared";
 import { SERVICE_PANEL } from "../../wardyn/copy/run-service";
 import { useOperator, usePrincipal, useSecurityOperator } from "../../wardyn/operator-context";
@@ -47,6 +50,9 @@ export function shownState(r: RunMCPServer): Shown {
   }
 }
 
+/** 401, 403 and 404 on a read: the reader may not see the list, or the run is not there. Anything else is a hiccup. */
+const isDenied = (err: unknown) => err instanceof HttpError && (err.status === 401 || err.status === 403 || err.status === 404);
+
 type Action = { kind: "restart" | "stop"; server: string };
 
 export function McpServersPanel({ runId, live }: { runId: string; live: boolean }) {
@@ -58,6 +64,10 @@ export function McpServersPanel({ runId, live }: { runId: string; live: boolean 
   const [action, setAction] = React.useState<Action | null>(null);
   const [busy, setBusy] = React.useState(false);
   const alive = React.useRef(true);
+  // Bumped by every confirmed action, every authoritative refusal and every change of who is reading. A read or a
+  // response that began under an older number is obsolete and is dropped, so a poll that saw Ready before a Stop
+  // committed cannot write Ready back over the Stop's own answer.
+  const gen = React.useRef(0);
   React.useEffect(() => {
     alive.current = true;
     return () => {
@@ -65,22 +75,40 @@ export function McpServersPanel({ runId, live }: { runId: string; live: boolean 
     };
   }, [runId]);
 
-  const read = React.useCallback(
-    () =>
-      runMcp
-        .list(runId)
-        .then((list) => {
-          if (alive.current) setRows(list);
-        })
-        .catch(() => {
-          // Keep the last list; a run this reader may not list shows no panel.
-        }),
-    [runId],
-  );
+  // A refusal that settles the matter: the reader may not list, or the run is gone. Nothing from before it stays shown.
+  const shutOut = React.useCallback(() => {
+    gen.current += 1;
+    setRows([]);
+    setOwner(false);
+    setAction(null);
+  }, []);
+
+  const read = React.useCallback(() => {
+    const at = gen.current;
+    return runMcp
+      .list(runId)
+      .then((list) => {
+        if (alive.current && at === gen.current) setRows(list);
+      })
+      .catch((err: unknown) => {
+        if (alive.current && at === gen.current && isDenied(err)) shutOut();
+        // Any other failure keeps the last list: the next read answers it.
+      });
+  }, [runId, shutOut]);
+
+  // Who is reading changed (or another run is open): what was read for the last reader is not shown to the next, and
+  // a response still in flight for the last reader is dropped. The read below fetches again.
+  React.useEffect(() => {
+    gen.current += 1;
+    setRows([]);
+    setOwner(false);
+    setAction(null);
+  }, [runId, operator, securityOperator, principal]);
+
   // One read when the page opens and one when the run ends; a live run is then read on the poll.
   React.useEffect(() => {
     void read();
-  }, [read, live]);
+  }, [read, live, operator, securityOperator, principal]);
   usePoll(read, POLL_MS, !live);
 
   // Whether this reader started the run: an admin never needs to know, a member's buttons do.
@@ -89,12 +117,18 @@ export function McpServersPanel({ runId, live }: { runId: string; live: boolean 
     let cancelled = false;
     runs
       .getRun(runId)
-      .then((run) => !cancelled && setOwner(!!run && run.created_by === principal))
-      .catch(() => undefined);
+      .then((run) => {
+        if (cancelled) return;
+        if (!run) return shutOut();
+        setOwner(run.created_by === principal);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled && isDenied(err)) shutOut();
+      });
     return () => {
       cancelled = true;
     };
-  }, [runId, operator, principal]);
+  }, [runId, operator, principal, shutOut]);
 
   if (rows.length === 0) return null;
 
@@ -103,11 +137,16 @@ export function McpServersPanel({ runId, live }: { runId: string; live: boolean 
   const confirm = async () => {
     if (!action) return;
     setBusy(true);
+    const at = gen.current;
     try {
       const list = await (action.kind === "restart" ? runMcp.restart(runId, action.server) : runMcp.stop(runId, action.server));
-      if (alive.current) setRows(list);
+      // A confirmed action makes every read begun before it obsolete, whichever answer lands last.
+      if (alive.current && at === gen.current) {
+        gen.current += 1;
+        setRows(list);
+      }
     } catch (err) {
-      toast.error(getErrorMessage(err));
+      if (alive.current && at === gen.current) toast.error(getErrorMessage(err));
     } finally {
       setBusy(false);
       setAction(null);
@@ -126,6 +165,7 @@ export function McpServersPanel({ runId, live }: { runId: string; live: boolean 
               <th scope="col" className="px-4 py-2 font-medium">{T.COL_NAME}</th>
               <th scope="col" className="px-2 py-2 font-medium">{T.COL_WHERE}</th>
               <th scope="col" className="px-2 py-2 font-medium">{T.COL_STATE}</th>
+              <th scope="col" className="px-2 py-2 font-medium">{MCP_POLICY.SIZE}</th>
               <th scope="col" className="px-2 py-2 font-medium">{SERVICE_PANEL.RESTARTS}</th>
               <th scope="col" className="px-4 py-2" />
             </tr>
@@ -141,6 +181,9 @@ export function McpServersPanel({ runId, live }: { runId: string; live: boolean 
                   <td className="px-2 py-3">
                     <Chip tone={s.tone} dot pulse={r.state === "restarting"}>{s.word}</Chip>
                     {s.line && <span className={s.tone === "danger" ? "mt-1 block text-xs text-danger" : "mt-1 block text-xs text-muted-foreground"}>{s.line}</span>}
+                  </td>
+                  <td className="px-2 py-3">
+                    {r.cpu_millis !== undefined && r.memory_mib !== undefined ? NR_TOOLS.MCP_SUMMARY_RESOURCES(cpuNumber(r.cpu_millis), r.memory_mib) : ""}
                   </td>
                   <td className="px-2 py-3">{r.restarts}</td>
                   <td className="px-4 py-3">

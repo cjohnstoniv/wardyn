@@ -15,6 +15,7 @@ import { parseFrozenTables } from "./copy-doc-parity";
 // out and renders every key from its copy module: a reworded string, or a key with no module, fails here.
 const DOC = resolve(process.cwd(), "../docs/design/mcp-own-sandbox-canon.md");
 const doc = parseFrozenTables(DOC, /^## Frozen strings/);
+const proposed = parseFrozenTables(DOC, /^## Proposed strings/);
 
 const own = NR_TOOLS.MCP_OWN_CHIP;
 const runPage: Record<string, string> = {
@@ -66,6 +67,8 @@ const rendered: Record<string, string> = {
   "NR_TOOLS.MCP_SUMMARY(own sandbox, same, 2 more hosts, 0.5 CPU 512 MiB)": NR_TOOLS.MCP_SUMMARY([own, NR_TOOLS.MCP_POLICY_SAME, NR_TOOLS.MCP_SUMMARY_MORE_HOSTS(2), NR_TOOLS.MCP_SUMMARY_RESOURCES("0.5", 512)]),
   "NR_TOOLS.MCP_SUMMARY(own sandbox, narrower, 0.5 CPU 512 MiB)": NR_TOOLS.MCP_SUMMARY([own, NR_TOOLS.MCP_POLICY_NARROWER, NR_TOOLS.MCP_SUMMARY_RESOURCES("0.5", 512)]),
   'NR_TOOLS.MCP_REACH_RUN_AND("docs-search", ["docs.example.com"])': NR_TOOLS.MCP_REACH_RUN_AND("docs-search", ["docs.example.com"]),
+  "NR_TOOLS.MCP_SUMMARY_MORE_HOSTS(1)": NR_TOOLS.MCP_SUMMARY_MORE_HOSTS(1),
+  'NR_TOOLS.MCP_REACH_RUN_ONLY("docs-search")': NR_TOOLS.MCP_REACH_RUN_ONLY("docs-search"),
   'NR_TOOLS.MCP_HOLDS_REFUSED("docs-search")': NR_TOOLS.MCP_HOLDS_REFUSED("docs-search"),
   'NR_TOOLS.MCP_NPX_REGISTRY("docs-search")': NR_TOOLS.MCP_NPX_REGISTRY("docs-search"),
   'NR_TOOLS.MCP_CRED_HEADING("docs-search")': NR_TOOLS.MCP_CRED_HEADING("docs-search"),
@@ -76,6 +79,11 @@ const rendered: Record<string, string> = {
 describe("MCP servers in their own sandbox: the frozen copy", () => {
   it("has the doc's table", () => {
     expect(doc.size).toBeGreaterThan(40);
+  });
+
+  it.each([...proposed])("renders the proposed string %s byte for byte, and no approved row repeats it", (key, text) => {
+    expect(rendered[key], `no copy module renders ${key}`).toBe(text);
+    expect(doc.has(key)).toBe(false);
   });
 
   it.each([...doc])("renders %s byte for byte", (key, text) => {
@@ -89,5 +97,20 @@ describe("MCP servers in their own sandbox: the frozen copy", () => {
       "MCP_NARROW_HOSTS", "MCP_NARROW_ANY", "MCP_NARROW_ANY_HINT", "MCP_NARROW_WIDENS", "MCP_METHODS", "MCP_SIZE", "MCP_FIX_RUNNER", "MCP_FIX_MACHINE", "MCP_FIX_REVIEW",
     ];
     for (const name of fresh) expect(doc.has(`NR_TOOLS.${name}`), `NR_TOOLS.${name} is not in the canon doc`).toBe(true);
+  });
+});
+
+// Pinned above, but drawn by a frame that waits on a field the run-page route does not serve yet (the server's access mode,
+// its hosts and its call counts), or on the VM placement. They stay in the copy module so the words are frozen when the frames land;
+// each name is checked to exist, so the list cannot drift from the module.
+describe("copy pinned but not yet rendered (frames deferred)", () => {
+  const DEFERRED: [Record<string, unknown>, string][] = [
+    [MCP_SERVERS, "COL_ACCESS"], [MCP_SERVERS, "COL_HOSTS"], [MCP_SERVERS, "COL_CALLS"], [MCP_SERVERS, "calls"],
+    [MCP_SERVERS, "ACCESS_SAME"], [MCP_SERVERS, "ACCESS_NARROWER"], [MCP_SERVERS, "ACCESS_OWN"],
+    [MCP_SERVERS, "WHERE_BESIDE_VM"],
+    [MCP_POLICY, "heading"], [MCP_POLICY, "access"], [MCP_POLICY, "hostsValue"], [MCP_POLICY, "NARROWED_HEADING"], [MCP_POLICY, "removedByOrg"],
+  ];
+  it.each(DEFERRED)("%#: the named key exists", (ns, key) => {
+    expect(key in ns).toBe(true);
   });
 });

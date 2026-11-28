@@ -35,6 +35,7 @@ import { ERASED_VALUE } from "../../lib/types";
 import { isMacOSVM, isVMKind } from "../../lib/types/machine-kind";
 import { runs as runsApi } from "../../lib/api/runs";
 import { approvals as approvalsApi } from "../../lib/api/approvals";
+import { mcpSandboxOf } from "../../lib/api/run-mcp";
 import { canonicalAuditAction, exitCodeFromAudit, gatewayCallId } from "../../lib/api/audit";
 import { isAlreadyDecided, LIST_LIMIT } from "../../lib/api/core";
 import { appURL } from "../../lib/base-path";
@@ -496,7 +497,7 @@ function RunDetailPage({ id }: { id: string }) {
       <ProfileReview runId={profileRunId} onClose={() => setProfileRunId(null)} />
 
       <ReasonDialog
-        prompt={decide}
+        prompt={decide && { ...decide, hideAlways: !!mcpSandboxOf(approvals.find((a) => a.id === decide.id)?.requested_scope) }}
         // Always is greyed out when THIS run resolves to no onboarded
         // workspace (a read-only denormalization) — see reason-dialog.tsx's
         // own doc for why the default is false.
