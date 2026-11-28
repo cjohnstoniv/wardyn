@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/authz"
@@ -221,6 +222,9 @@ func (s *Server) meetSponsorCeiling(ctx context.Context, sponsor string, c gover
 	if err != nil {
 		return c, err
 	}
+	// A run is capped at the earlier end of the two contexts' elevations, whatever the policies say: the
+	// sponsor's temporary membership ends what the service may do on its behalf.
+	c.ContextExpiresAt = earlierExpiry(c.ContextExpiresAt, sc.ContextExpiresAt)
 	if sc.Operator || c.Operator {
 		return c, nil
 	}
@@ -291,6 +295,17 @@ func limitsChanged(a, b types.GovernanceLimits) []string {
 		}
 	}
 	return out
+}
+
+// earlierExpiry is the earlier of two membership ends, where nil is no end.
+func earlierExpiry(a, b *time.Time) *time.Time {
+	switch {
+	case a == nil:
+		return b
+	case b == nil, a.Before(*b):
+		return a
+	}
+	return b
 }
 
 // grantsBothHold is the grants of a and b that the other side's grants dominate: what each side holds that the

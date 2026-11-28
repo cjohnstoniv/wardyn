@@ -715,3 +715,57 @@ func TestPG_ServiceIdentitySponsorCapDropsADomainRemovedFromTheAllowlist(t *test
 		t.Errorf("err = %v, want service_sponsor_unresolved cause sign_in_refused", err)
 	}
 }
+
+// capMember puts who in unit, until end as a temporary membership, or permanently when end is nil.
+func (e *sponsorCapEnv) capMember(unit types.GovernanceUnit, who string, end *time.Time) {
+	e.t.Helper()
+	if _, err := e.pg.UpsertGovernanceMembership(context.Background(), types.GovernanceMembership{
+		SubjectType: types.CapabilitySubjectUser, Subject: who, UnitID: unit.ID, Priority: 1, ExpiresAt: end, CreatedBy: "seed"}); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// capOf is the run's stored lifetime cap, its source and its end for a run created now under ctx's ceiling.
+func (e *sponsorCapEnv) capOf(ctx context.Context) (capAt *time.Time, source types.LimitSource) {
+	e.t.Helper()
+	c, err := e.srv.effectiveCeiling(ctx)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	run := types.AgentRun{CreatedAt: time.Now().UTC()}
+	e.srv.captureRunLimits(&run, c, nil)
+	return run.LifetimeCapAt, run.LifetimeCapSource
+}
+
+// The earliest membership end of the service and its sponsor caps the run, whichever holds it.
+func TestPG_ServiceIdentitySponsorCapRunCapIsTheEarlierElevation(t *testing.T) {
+	soon := time.Now().UTC().Add(30 * time.Minute).Truncate(time.Second)
+	later := soon.Add(3 * time.Hour)
+	for _, tc := range []struct {
+		name            string
+		service, sponsr *time.Time
+		want            *time.Time
+	}{
+		{"permanent_service_temporary_sponsor", nil, &soon, &soon},
+		{"shorter_service_elevation", &soon, &later, &soon},
+		{"shorter_sponsor_elevation", &later, &soon, &soon},
+		{"neither_temporary", nil, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newSponsorCapEnv(t, capSponsor, capSponsorEmail)
+			shared := e.seedProfile("cap-elevated", "pypi.org")
+			e.capMember(shared, types.ServicePrincipalPrefix+capBot, tc.service)
+			e.capMember(shared, capSponsor, tc.sponsr)
+			e.setCap(true)
+			// An elevation is a context only when the launch names its unit.
+			ctx := withContextChoice(e.svcCtx(), contextChoice{RunIn: shared.ID})
+			capAt, source := e.capOf(ctx)
+			switch {
+			case tc.want == nil && capAt != nil:
+				t.Errorf("cap %v from %q, want none", capAt, source)
+			case tc.want != nil && (capAt == nil || !capAt.Equal(*tc.want) || source != types.LimitSourceElevation):
+				t.Errorf("cap %v from %q, want %v from %q", capAt, source, tc.want, types.LimitSourceElevation)
+			}
+		})
+	}
+}
