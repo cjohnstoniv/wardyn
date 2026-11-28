@@ -206,6 +206,7 @@ func TestPortalPinContext_RealRegistrationAndExchange_PG(t *testing.T) {
 // both pinned to the team.
 type strictFixture struct {
 	principal, tok string
+	userType       string
 	ws, comp       uuid.UUID
 }
 
@@ -243,7 +244,7 @@ func (e *authorityEnv) strictFixture(t *testing.T) strictFixture {
 	if err := store.SetComponentOwningUnitQ(ctx, e.st.Pool, c.ID, &e.team.ID); err != nil {
 		t.Fatal(err)
 	}
-	return strictFixture{principal: principal, tok: tok, ws: ws.ID, comp: c.ID}
+	return strictFixture{principal: principal, tok: tok, userType: d.UserType, ws: ws.ID, comp: c.ID}
 }
 
 func (f strictFixture) wsBody() string {
@@ -295,6 +296,62 @@ func TestPortalPinContext_LifecycleStrictNeedsMembership_PG(t *testing.T) {
 	wantOwnerChecks(t, "ordinary run after the withdrawal", e.ownerChecks(runs["ordinary"]), "")
 	for _, name := range []string{"strict workspace", "pinned component"} {
 		wantOwnerChecks(t, name+" run after the withdrawal", e.ownerChecks(runs[name]), reasonUnitMembershipGone)
+	}
+}
+
+// A run that needs a strict resource keeps needing a membership in that resource's unit or under it: one kept in the
+// unit above, which a fresh launch would not count, does not hold the run at an extension, resume or revive.
+func TestPortalPinContext_LifecycleStrictRefusesAMembershipAbove_PG(t *testing.T) {
+	e := newAuthorityEnv(t)
+	f := e.strictFixture(t)
+	child := e.personRow(t, f.principal, e.team)
+	e.personRow(t, f.principal, e.plat)
+	runs := map[string]types.AgentRun{
+		"strict workspace": createdRunOf(t, e.st, e.post(t, "/api/v1/runs", f.tok, f.wsBody())),
+		"pinned component": createdRunOf(t, e.st, e.post(t, "/api/v1/runs", f.tok, f.compBody())),
+	}
+	for name, run := range runs {
+		if runUnitOf(run) != e.team.ID {
+			t.Fatalf("the %s run landed in %s, want the team", name, runUnitOf(run))
+		}
+		wantOwnerChecks(t, name+" run with the team membership", e.ownerChecks(run), "")
+	}
+	e.dropRow(t, child)
+	for name, run := range runs {
+		wantOwnerChecks(t, name+" run with only the membership above", e.ownerChecks(run), reasonUnitMembershipGone)
+	}
+}
+
+// A run whose strict workspace or pinned organisation component has been removed since it launched keeps its record
+// of it, but what the pin was can no longer be read: an extension, resume or revive is refused on both arms, never
+// judged as if the run had none, while a membership in the resource's own unit is still held.
+func TestPortalPinContext_LifecycleStrictResourceGone_PG(t *testing.T) {
+	e := newAuthorityEnv(t)
+	ctx := context.Background()
+	f := e.strictFixture(t)
+	e.personRow(t, f.principal, e.team)
+	wsRun := createdRunOf(t, e.st, e.post(t, "/api/v1/runs", f.tok, f.wsBody()))
+	compRun := createdRunOf(t, e.st, e.post(t, "/api/v1/runs", f.tok, f.compBody()))
+	owner := withHumanIdentity(ctx, f.principal, "", oidc.RoleUser, f.userType, []string{}, false)
+	for name, run := range map[string]types.AgentRun{"workspace": wsRun, "component": compRun} {
+		wantOwnerChecks(t, name+" run, resource present", e.ownerChecks(run), "")
+		if _, ref := e.h.srv.ownerUnit(owner, run); ref != nil {
+			t.Errorf("%s run, resource present: the owner's own session was refused %q", name, ref.reason)
+		}
+	}
+	if _, err := e.st.Pool.Exec(ctx, "DELETE FROM workspaces WHERE id = $1", f.ws); err != nil {
+		t.Fatalf("remove the workspace: %v", err)
+	}
+	wantOwnerChecks(t, "workspace run, workspace removed", e.ownerChecks(wsRun), reasonUnitMembershipGone)
+	if _, ref := e.h.srv.ownerUnit(owner, wsRun); ref == nil || ref.reason != reasonUnitMembershipGone {
+		t.Errorf("workspace run, workspace removed: the owner's own session got %+v, want %s", ref, reasonUnitMembershipGone)
+	}
+	if _, err := e.st.DeleteComponent(ctx, f.comp, ""); err != nil {
+		t.Fatalf("remove the component: %v", err)
+	}
+	wantOwnerChecks(t, "component run, component removed", e.ownerChecks(compRun), reasonOwnerComponentGone)
+	if _, ref := e.h.srv.ownerUnit(owner, compRun); ref == nil || ref.reason != reasonOwnerComponentGone {
+		t.Errorf("component run, component removed: the owner's own session got %+v, want %s", ref, reasonOwnerComponentGone)
 	}
 }
 

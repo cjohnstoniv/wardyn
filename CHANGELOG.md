@@ -64,6 +64,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - With `WARDYN_GOVERNANCE_UNIT_PUT_EXISTING_ONLY` set off, a `PUT` that would create a governance profile at an id a deleted profile left behind (a portal pin, a run, a membership, a pool use policy, a saved schedule or workload, a governance change and the like still name it) is refused with the same `404` as when creating by `PUT` is off, and so is the approval of a held create at such an id; a create at an id nothing names still works. A deleted profile's id is now recorded, and no profile is ever made at it again, so a saved schedule's request that names it never runs under a new one. Migration `0441_retired_governance_units` adds the table for this. A runner pool use policy write now checks that each profile it names still exists in the same step as the write.
 - A governance change approved, rejected or withdrawn from a browser session that was signed out, revoked or turned off while the request was in flight is now refused inside the decision, with the answer the session's next request would get. Only an API token was read again there before.
 - A run that waited in a pool's queue is now held at its start to the unit pins of the workspaces and components it attaches as they stand then. A workspace pinned, moved or made strict while the run waited used to be judged as it was at the launch, which could start an issuer portal's person's run with no membership.
+- Extending, renewing, resuming, reviving, restarting or moving a run in a unit that uses a strict workspace or an organisation component pinned to a unit now needs a membership in that resource's unit or a unit under it, as its launch did; a membership kept in a unit above it used to be enough. A run in a unit whose recorded workspace or organisation component has since been deleted is refused there too, whoever launched it.
 
 ### Fixed
 
@@ -249,6 +250,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   its own, with `WARDYN_MCP_OWN_SANDBOX` on and your organisation's Local MCP servers setting On. Its sandbox gets
   none of the run's files, so add the hosts it needs, including the package registry for an `npx` server. End any
   run that uses one before you upgrade: a revive afterwards does not restart it.
+- A live run in a unit whose recorded workspace has been deleted, pinned or not, can no longer be extended or resumed (`409` `unit_membership_gone`; a resumed run stays paused), have its service lease renewed (a denied `run.end.set` row, and the run ends at its lease), be revived or restarted (`409` `unit_membership_gone`, with `arm` `workspace_gone` on the `run.revive` row) or be moved to another runner (`403` `move_destination_refused`). Start a new run without that workspace. A run whose organisation component was deleted meets the same steps with `component_gone`, and a move with `move_destination_refused`.
 
 ## [0.11.0-rc.5] — 2026-11-27
 
