@@ -39,6 +39,21 @@ export GIT_LITERAL_PATHSPECS=1 LC_ALL=C
 die() { echo "forward-port-arrive: $*" >&2; exit 2; }
 usage() { echo "usage: $0 --dest REF [--arrive-dir DIR] TAG BASE HEAD | --guard BASE PR_HEAD | --tag-merges BASE PR_HEAD" >&2; exit 2; }
 
+if [ "${1:-}" = --guard ]; then
+  [ $# -eq 3 ] || usage
+  names="$(git diff --no-ext-diff --no-textconv --no-renames --name-status -z "$2...$3" -- scripts/forward-port-arrive.sh scripts/forward-port-check.d | tr '\0' '\n')" || die "git diff $2...$3 failed"
+  refused=0; status=""
+  while IFS= read -r l; do
+    if [ -z "$status" ]; then status="$l"; continue; fi
+    case "$status" in
+      D) echo "$l: deleted: the forward-port helper and its exception directory may not be removed, renamed or replaced" >&2; refused=1 ;;
+      T) echo "$l: type changed: the forward-port helper and its exception directory may not be removed, renamed or replaced" >&2; refused=1 ;;
+    esac
+    status=""
+  done <<<"$names"
+  exit "$refused"
+fi
+
 DEST=""; ARRIVE_DIR=""
 while [ $# -gt 0 ]; do
   case "$1" in

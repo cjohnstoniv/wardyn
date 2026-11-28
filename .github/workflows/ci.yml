@@ -3375,15 +3375,47 @@ jobs:
               make dco DCO_RANGE="-1 HEAD" DCO_ALLOW_GITHUB_MERGES=1
             fi
           fi
+      # The forward-port helper (scripts/forward-port-arrive.sh) and the exceptions beside it
+      # (scripts/forward-port-check.d) are kept: a pull request into any branch may not delete,
+      # rename or replace them. The base's copy of the helper decides; where the base has no
+      # helper yet, the pull request's own copy runs, with a warning. A removal that is
+      # legitimate takes two pull requests: the first edits the helper's `--guard` list so it
+      # no longer names the path, the second deletes the path against that relaxed base.
+      - name: Forward-port helper is kept
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          getfile() {  # getfile REV PATH OUT: 0 = copied; 1 = PATH is confirmed absent at REV; any read error ends the step
+            local e; e="$(git ls-tree "$1" -- "$2")" || { echo "git ls-tree $1 -- $2 failed: could not read it" >&2; exit 1; }
+            [ -n "$e" ] || return 1
+            case "$e" in "100644 blob "*|"100755 blob "*) ;; *) echo "$2 at $1 is not a regular file" >&2; exit 1 ;; esac
+            git show "$1:$2" >"$3" || { echo "git show $1:$2 failed" >&2; exit 1; }
+          }
+          # Where the helper comes from. The base's copy; only when the base is readable and lacks it, the pull request's own,
+          # with a warning; else none, with a warning. Never run the pull request's copy while the base has one.
+          warn() { case "$HEAD_REF" in train/*|chore/forward-port-*) echo "::warning::$1" ;; esac; }  # other pull requests print nothing
+          ARRIVE_SRC=none; rc=0
+          getfile "$BASE_SHA" scripts/forward-port-arrive.sh "$RUNNER_TEMP/arrive.sh" || rc=$?
+          if [ "$rc" = 0 ]; then ARRIVE_SRC=base
+          else
+            rc=0; getfile "$PR_HEAD" scripts/forward-port-arrive.sh "$RUNNER_TEMP/arrive.sh" || rc=$?
+            if [ "$rc" = 0 ]; then ARRIVE_SRC=head; warn "the base has no scripts/forward-port-arrive.sh: running the pull request's own copy"
+            else warn "neither the base nor the pull request has scripts/forward-port-arrive.sh: the arrival, file-state and version checks are skipped"; fi
+          fi
+          [ "$ARRIVE_SRC" != base ] || bash "$RUNNER_TEMP/arrive.sh" --guard "$BASE_SHA" "$PR_HEAD"
       # A forward-port (release/X.Y -> main) must not delete content that exists only
       # on main (scripts/forward-port-check.sh; an intended removal is listed in
       # scripts/forward-port-check.d/<version>.allow). Two routes, into main or release/**:
       # a chore/forward-port-* branch, and a train/* head that carries 0.10.x patch lines in
       # as tag merges (a first-parent merge whose second parent is a v0.10.* tag), each of
-      # which is checked on its own with BASE = its first parent and HEAD = the merge. This is
-      # Check (1) only: the arrival rule, the version tests, the file-state check and the
-      # destination/BASE/HEAD-bound .arrive rows are owed with forward-port.sh (L0-C), before
-      # release/0.11 exists. The train route reads <version>.allow from the tag merge and
+      # which is checked on its own with BASE = its first parent and HEAD = the merge. Each tag
+      # merge also runs the arrival rule and the file-state comparison (scripts/forward-port-arrive.sh),
+      # with the rows of <version>.arrive read from the PR head and bound to the destination, BASE and
+      # the tag; the version tests run in the `go` job. The chore branch runs check (1) only. The
+      # train route reads <version>.allow from the tag merge and
       # requires it to be unchanged at the PR head, so the exception a merge used is visible
       # in the final tree. A v0.10.* tag merged anywhere but on the first parent is refused,
       # and so is a .gitattributes change on the train (attributes are read from the base).
@@ -3394,11 +3426,29 @@ jobs:
           HEAD_REF: ${{ github.head_ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          DEST: ${{ github.base_ref }}
           # Git reads the diff attribute from the base, never from the PR's own tree.
           GIT_ATTR_SOURCE: ${{ github.event.pull_request.base.sha }}
         run: |
           # The base's copy of the check, never the PR's own: a port could edit the check.
           fpc() { git show "$BASE_SHA:scripts/forward-port-check.sh" >"$RUNNER_TEMP/fpc.sh"; }
+          getfile() {  # getfile REV PATH OUT: 0 = copied; 1 = PATH is confirmed absent at REV; any read error ends the step
+            local e; e="$(git ls-tree "$1" -- "$2")" || { echo "git ls-tree $1 -- $2 failed: could not read it" >&2; exit 1; }
+            [ -n "$e" ] || return 1
+            case "$e" in "100644 blob "*|"100755 blob "*) ;; *) echo "$2 at $1 is not a regular file" >&2; exit 1 ;; esac
+            git show "$1:$2" >"$3" || { echo "git show $1:$2 failed" >&2; exit 1; }
+          }
+          # Where the helper comes from. The base's copy; only when the base is readable and lacks it, the pull request's own,
+          # with a warning; else none, with a warning. Never run the pull request's copy while the base has one.
+          warn() { case "$HEAD_REF" in train/*|chore/forward-port-*) echo "::warning::$1" ;; esac; }  # other pull requests print nothing
+          ARRIVE_SRC=none; rc=0
+          getfile "$BASE_SHA" scripts/forward-port-arrive.sh "$RUNNER_TEMP/arrive.sh" || rc=$?
+          if [ "$rc" = 0 ]; then ARRIVE_SRC=base
+          else
+            rc=0; getfile "$PR_HEAD" scripts/forward-port-arrive.sh "$RUNNER_TEMP/arrive.sh" || rc=$?
+            if [ "$rc" = 0 ]; then ARRIVE_SRC=head; warn "the base has no scripts/forward-port-arrive.sh: running the pull request's own copy"
+            else warn "neither the base nor the pull request has scripts/forward-port-arrive.sh: the arrival, file-state and version checks are skipped"; fi
+          fi
           case "$HEAD_REF" in
             chore/forward-port-*)
               V="$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?' <<<"$HEAD_REF" | head -1)"
@@ -3426,11 +3476,20 @@ jobs:
                 PREV="$(bash "$RUNNER_TEMP/fpc.sh" --prev-tag "$V" "$M^1")"
                 [ -n "$PREV" ] || { echo "no release tag below v$V" >&2; exit 1; }
                 ALLOW="$RUNNER_TEMP/allow-$M"; mkdir -p "$ALLOW"
-                git show "$M:scripts/forward-port-check.d/$V.allow" >"$ALLOW/$V.allow" 2>/dev/null || rm -f "$ALLOW/$V.allow"
+                rc=0; getfile "$M" "scripts/forward-port-check.d/$V.allow" "$ALLOW/$V.allow" || rc=$?; [ "$rc" = 0 ] || rm -f "$ALLOW/$V.allow"
                 if ! git diff --quiet "$M" "$PR_HEAD" -- "scripts/forward-port-check.d/$V.allow"; then
                   echo "scripts/forward-port-check.d/$V.allow differs between the tag merge $M and the PR head" >&2; exit 1
                 fi
                 bash "$RUNNER_TEMP/fpc.sh" --version "$V" --allow-dir "$ALLOW" "$PREV" "$M^1" "$M"
+                # The rows come from the PR head, so one added after the merge counts; they are bound to DEST, BASE and the tag.
+                rc=0; getfile "$PR_HEAD" "scripts/forward-port-check.d/$V.arrive" "$ALLOW/$V.arrive" || rc=$?; [ "$rc" = 0 ] || rm -f "$ALLOW/$V.arrive"
+                if [ "$ARRIVE_SRC" != none ]; then
+                  out="$RUNNER_TEMP/arrive-$V.out"; rc=0
+                  bash "$RUNNER_TEMP/arrive.sh" --dest "$DEST" --arrive-dir "$ALLOW" "$T" "$M^1" "$M" >"$out" 2>&1 || rc=$?
+                  cat "$out"
+                  [ "$rc" = 0 ] || { echo "forward-port-arrive failed (exit $rc) at the tag merge $M" >&2; exit 1; }
+                  grep -q '^forward-port-arrive: PASS (' "$out" || { echo "forward-port-arrive printed no PASS line: a truncated or replaced helper?" >&2; exit 1; }
+                fi
               done
               # A tag that reached the head any other way (a side branch, a sub-train) has no merge to
               # check. Not counted: one a checked tag merge brings in (below its second parent, not

@@ -310,6 +310,168 @@ has "notes.txt: patch removal undone: rel-note" "R-ancestor"
 echo "ok: R already in the merge base's history: the line it added is not exempt"
 cd "$REPO"
 
+
+# ---- part 3: the ci.yml dco steps "Forward-port helper is kept" and "Forward-port keeps main's content",
+# run as written (their `run:` blocks are cut out of ci.yml) in a scratch repo laid out as the forward-port
+# selftest lays out its own: a base that carries both scripts, a release chain with `release: 0.10.3` and an
+# annotated v0.10.3, and a published candidate v0.11.0-rc.3 on a branch that tag-merged v0.10.3.
+CIY="$ROOT/.github/workflows/ci.yml"
+cut_step() {  # cut_step NAME OUT: the first `run: |` block of the step whose name starts with NAME
+  awk -v name="- name: $1" 'index($0, name) { s = 1 } s && /^        run: \|/ { r = 1; next }
+       r { if ($0 ~ /^          / || $0 ~ /^$/) { sub(/^          /, ""); print } else exit }' "$CIY" >"$2"
+  [ -s "$2" ] || fail "no run block found for the step '$1' in ci.yml"
+}
+GSTEP="$TMP/guard-step.sh"; DSTEP="$TMP/dco-step.sh"
+cut_step "Forward-port helper is kept" "$GSTEP"; cut_step "Forward-port keeps main" "$DSTEP"
+grep -qF "if: \${{ github.event_name == 'pull_request' }}" <(grep -A1 -F -- '- name: Forward-port helper is kept' "$CIY") || fail "the guard step does not run on every pull request"
+grep -qF 'DEST: ${{ github.base_ref }}' "$CIY" || fail "the forward-port step does not pass the destination"
+CI3="$TMP/ci3"; mkdir -p "$CI3" "$TMP/rt3"; cd "$CI3"
+git init -q -b main .
+git config user.name t; git config user.email t@example.invalid; git config commit.gpgsign false
+mkdir -p scripts/forward-port-check.d
+cp "$ROOT/scripts/forward-port-check.sh" scripts/; cp "$ARRIVE" scripts/forward-port-arrive.sh
+printf '# an old release: no exceptions\n' >scripts/forward-port-check.d/0.10.2.allow
+printf '# an older release: no exceptions\n' >scripts/forward-port-check.d/0.10.1.allow
+printf '# Notes\n\nshared line\n' >NOTES.md
+printf 'a1\na2\na3\na4\na5\n' >shared.txt
+printf '# Changelog\n\n## [Unreleased]\n\n## [0.10.2]\n\n- old entry\n' >CHANGELOG.md
+printf '0.10.2\n' >VERSION
+commit base; git tag v0.10.2
+git checkout -q -b rel
+printf '# Notes 0.10.3\n\nshared line\n' >NOTES.md
+printf 'a1\na2\na3\na4\na5\ntag-add\n' >shared.txt
+printf '# Changelog\n\n## [Unreleased]\n\n## [0.10.3]\n\n- patch line\n\n## [0.10.2]\n\n- old entry\n' >CHANGELOG.md
+commit patch
+printf '0.10.3\n' >VERSION; commit "release: 0.10.3"; git tag -a -m v0.10.3 v0.10.3
+T3C="$(git rev-parse 'v0.10.3^{commit}')"
+git checkout -q main
+printf 'main-add\na1\na2\na3\na4\na5\n' >shared.txt
+printf '# Notes\n\nshared line\nmain-only line\n' >NOTES.md
+commit "main moves on"; CIBASE="$(head_sha)"
+tagmerge() { git merge -q --no-ff "$@" -m "Merge tag v0.10.3" v0.10.3 >/dev/null 2>&1; }
+mk() {  # mk VAR FROM COMMANDS: a branch h-VAR from FROM with the commands run and committed; VAR = its sha
+  git checkout -q -b "h-$1" "$2"; eval "$3"; commit "$1"; eval "$1=\$(head_sha)"
+}
+mkm() {  # mkm VAR FROM COMMANDS: a no-commit tag merge onto FROM, the commands run, committed
+  git checkout -q -b "h-$1" "$2"; tagmerge --no-commit; eval "$3"; git add -A; git commit -q -m "Merge tag v0.10.3 ($1)"; eval "$1=\$(head_sha)"
+}
+mkm TGOOD "$CIBASE" ':'
+mkm TDROPB "$CIBASE" 'printf "main-add\na1\na2\na3\na4\na5\n" >shared.txt'
+mk TDROPBROW "$TDROPB" "printf 'shared.txt\ttag-add\tmain\t%s\t%s\tthe merge kept main wording\n' '$CIBASE' '$T3C' >scripts/forward-port-check.d/0.10.3.arrive"
+mk TDROPBBAD "$TDROPB" "printf 'shared.txt\ttag-add\trelease/0.11\t%s\t%s\tthe merge kept main wording\n' '$CIBASE' '$T3C' >scripts/forward-port-check.d/0.10.3.arrive"
+mkm TALLOW "$CIBASE" 'printf "# Notes 0.10.3\n\nshared line\n" >NOTES.md; printf "NOTES.md\tmain-only line\treplaced by the release wording\n" >scripts/forward-port-check.d/0.10.3.allow'
+mk TDEL "$CIBASE" 'git rm -q scripts/forward-port-arrive.sh'
+# guard plants: heads that remove, move or replace the helper or its directory, and controls
+mk GDEL "$CIBASE" 'git rm -q scripts/forward-port-arrive.sh'
+mk GMV "$CIBASE" 'git mv scripts/forward-port-arrive.sh scripts/fpa.sh'
+mk GLINK "$CIBASE" 'git rm -q scripts/forward-port-arrive.sh; ln -s forward-port-check.sh scripts/forward-port-arrive.sh'
+mk GDELALL "$CIBASE" 'git rm -q -r scripts/forward-port-check.d'
+mk GMVDIR "$CIBASE" 'git mv scripts/forward-port-check.d scripts/fpc.d'
+mk GDELONE "$CIBASE" 'git rm -q scripts/forward-port-check.d/0.10.1.allow'
+mk GEDIT "$CIBASE" 'printf "# a note\n" >>scripts/forward-port-arrive.sh'
+mk GADD "$CIBASE" "printf 'x\ty\tmain\t%s\t%s\tr\n' '$CIBASE' '$T3C' >scripts/forward-port-check.d/0.10.9.arrive"
+mk GOTHER "$CIBASE" 'printf "x\n" >other.txt'
+# a base that lacks the helper, and one whose helper is a link
+mk NOHELP "$CIBASE" 'git rm -q scripts/forward-port-arrive.sh'
+mk NOHELPTRAIN "$NOHELP" 'printf "train work\n" >train.txt'
+mk NOHELPADD "$NOHELP" "cp '$ARRIVE' scripts/forward-port-arrive.sh"
+git checkout -q -b h-NOHELPHEAD "$NOHELPADD"; tagmerge; NOHELPHEAD="$(head_sha)"
+mk LINKBASE "$CIBASE" 'git rm -q scripts/forward-port-arrive.sh; ln -s forward-port-check.sh scripts/forward-port-arrive.sh'
+mk LINKHEAD "$LINKBASE" 'printf "x\n" >other.txt'
+# a base whose helper was cut down to `exit 0`
+mk TRUNCBASE "$CIBASE" "printf '#!/bin/sh\nexit 0\n' >scripts/forward-port-arrive.sh"
+git checkout -q -b h-TTRUNC "$TRUNCBASE"; tagmerge; TTRUNC="$(head_sha)"
+# the escape from the guard: one pull request relaxes the guard's list, the next removes the path
+mk RELAX "$CIBASE" "sed -i 's| -- scripts/forward-port-arrive.sh scripts/forward-port-check.d | -- scripts/forward-port-arrive.sh |' scripts/forward-port-arrive.sh"
+[ "$(git diff --numstat "$CIBASE" "$RELAX" | cut -f1,2)" = "$(printf '1\t1')" ] || fail "fixture: the relaxed guard list is not a one-line change"
+mk RELAXDEL "$RELAX" 'git rm -q -r scripts/forward-port-check.d'
+# the published candidate that holds v0.10.3 through its own tag merge, and two incoming branches
+git checkout -q -b rcline "$CIBASE"; tagmerge; printf 'rc\n' >rcline.txt; commit "rc line work"; git tag -a -m rc v0.11.0-rc.3
+git checkout -q -b incoming-fix v0.11.0-rc.3; printf 'fix\n' >fix.txt; commit "an ordinary fix"
+git checkout -q -b h-TINCFIX "$CIBASE"; git merge -q --no-ff -m "Merge incoming" incoming-fix >/dev/null; TINCFIX="$(head_sha)"
+git checkout -q -b incoming-v v0.10.3; printf 'fix\n' >fix2.txt; commit "an ordinary fix"
+git checkout -q -b h-TINCV "$CIBASE"; git merge -q --no-ff -m "Merge incoming" incoming-v >/dev/null; TINCV="$(head_sha)"
+git checkout -q main
+
+mkshim() {  # mkshim CASE_BODY: a git that runs CASE_BODY first, then the real one
+  mkdir -p "$TMP/shim"; printf '#!/bin/sh\n%s\nexec %s "$@"\n' "$1" "$(command -v git)" >"$TMP/shim/git"; chmod +x "$TMP/shim/git"
+}
+step3() {  # step3 SCRIPT HEAD_REF BASE PR_HEAD [DEST]: the step as the runner runs it, with the PR head checked out
+  rm -rf "$TMP/rt3"; mkdir -p "$TMP/rt3"
+  git checkout -q --detach "$4"
+  HEAD_REF="$2" BASE_SHA="$3" PR_HEAD="$4" GIT_ATTR_SOURCE="$3" DEST="${5:-main}" RUNNER_TEMP="$TMP/rt3" bash -eo pipefail "$1" >"$out" 2>&1
+}
+want3() {  # want3 N what SCRIPT HEAD_REF BASE PR_HEAD [DEST]
+  local n="$1" what="$2"; shift 2; rc=0; step3 "$@" || rc=$?
+  [ "$rc" = "$n" ] || fail "ci step: $what exited $rc, want $n: $(cat "$out")"
+  echo "ok: ci step: $what"
+}
+cd "$CI3"
+
+# the helper and its directory are kept
+want3 0 "guard: edit the helper" "$GSTEP" feature/g "$CIBASE" "$GEDIT"
+want3 0 "guard: add a .arrive" "$GSTEP" feature/g "$CIBASE" "$GADD"
+want3 0 "guard: an unrelated change" "$GSTEP" feature/g "$CIBASE" "$GOTHER"
+for g in GDEL:"delete the helper" GMV:"rename the helper" GLINK:"replace the helper by a link" GDELALL:"delete every file in the exception directory" GMVDIR:"rename the exception directory" GDELONE:"delete one old .allow"; do
+  gv="${g%%:*}"; want3 1 "guard: ${g#*:}" "$GSTEP" feature/g "$CIBASE" "${!gv}"
+done
+mkshim 'case "$1" in diff) exit 128 ;; esac'
+PATH="$TMP/shim:$PATH" want3 2 "guard: a failing git diff exits 2" "$GSTEP" feature/g "$CIBASE" "$GOTHER"
+rm -rf "$TMP/shim"
+want3 0 "guard escape: the pull request that relaxes the guard's list" "$GSTEP" feature/g "$CIBASE" "$RELAX"
+want3 0 "guard escape: the next pull request deletes the path against the relaxed base" "$GSTEP" feature/g "$RELAX" "$RELAXDEL"
+want3 1 "guard escape: the same deletion against the unrelaxed base" "$GSTEP" feature/g "$CIBASE" "$RELAXDEL"
+
+# a helper that was cut down to `exit 0` cannot pass the dco step: it prints no PASS line
+want3 1 "a truncated base helper on a clean tag merge" "$DSTEP" train/trunc "$TRUNCBASE" "$TTRUNC"
+hasin "printed no PASS line" "truncated helper"
+
+# warnings and bootstrap
+want3 0 "dco step: base and head both lack the helper (train head)" "$DSTEP" train/x "$NOHELP" "$NOHELPTRAIN"
+hasin "::warning::neither the base nor the pull request has scripts/forward-port-arrive.sh" "neither"
+want3 0 "guard step: base and head both lack the helper (train head)" "$GSTEP" train/x "$NOHELP" "$NOHELPTRAIN"
+hasin "::warning::neither" "guard neither"
+want3 0 "guard step: base and head both lack the helper (other head): no warning at all" "$GSTEP" feature/x "$NOHELP" "$NOHELPTRAIN"
+hasnot "::warning::" "feature head"
+want3 0 "dco step: the base lacks the helper, the head has it: the head's copy runs" "$DSTEP" train/x "$NOHELP" "$NOHELPHEAD"
+hasin "::warning::the base has no scripts/forward-port-arrive.sh" "head copy"
+hasin "forward-port-arrive: PASS (" "head copy ran"
+want3 0 "guard step: the base lacks the helper, the head has it" "$GSTEP" train/x "$NOHELP" "$NOHELPADD"
+want3 1 "guard step: the base's helper is a link" "$GSTEP" feature/g "$LINKBASE" "$LINKHEAD"
+hasin "is not a regular file" "link base"
+mkshim 'case "$1" in ls-tree) case " $* " in *forward-port-arrive.sh*) exit 128 ;; esac ;; esac'
+PATH="$TMP/shim:$PATH" want3 1 "guard step: an unreadable base is no bootstrap" "$GSTEP" train/x "$CIBASE" "$GOTHER"
+rm -rf "$TMP/shim"
+hasin "could not read it" "unreadable base"
+hasnot "skipped" "unreadable base"
+
+# a subsequent train, the base has the helper
+want3 1 "subsequent train: a head that deletes the helper (guard step)" "$GSTEP" train/del "$CIBASE" "$TDEL"
+want3 1 "subsequent train: a tag merge that drops a patch line" "$DSTEP" train/dropb "$CIBASE" "$TDROPB"
+hasin "did not arrive" "dropb"
+want3 0 "subsequent train: the clean tag merge" "$DSTEP" train/good "$CIBASE" "$TGOOD"
+hasin "forward-port-check: PASS" "clean merge"; hasin "forward-port-arrive: PASS (" "clean merge"
+want3 0 "subsequent train: a correct .arrive row committed after the merge" "$DSTEP" train/dropb "$CIBASE" "$TDROPBROW"
+want3 1 "subsequent train: a row for another destination" "$DSTEP" train/dropb "$CIBASE" "$TDROPBBAD"
+want3 1 "subsequent train: the row for main, run against release/0.11" "$DSTEP" train/dropb "$CIBASE" "$TDROPBROW" release/0.11
+
+# #4412: a failed read of the allow file is an error, never "no allow file"
+want3 0 "the allow file in the tag merge" "$DSTEP" train/allow "$CIBASE" "$TALLOW"
+hasin "1 allow-listed" "allow file"
+mkshim 'case "$1" in ls-tree) case "$*" in *forward-port-check.d/*) exit 128 ;; esac ;; esac'
+PATH="$TMP/shim:$PATH" want3 1 "a failing ls-tree of the allow file" "$DSTEP" train/allow "$CIBASE" "$TALLOW"
+hasin "could not read it" "ls-tree shim"
+mkshim 'case "$1" in show) case "$*" in *forward-port-check.d/0.10.3.allow*) exit 128 ;; esac ;; esac'
+PATH="$TMP/shim:$PATH" want3 1 "a failing git show of the allow file" "$DSTEP" train/allow "$CIBASE" "$TALLOW"
+hasin "git show" "show shim"
+rm -rf "$TMP/shim"
+want3 0 "no allow file and no .arrive at all" "$DSTEP" train/good "$CIBASE" "$TGOOD"
+
+# #4413: an incoming branch whose first parent is a published candidate, or the tag itself
+want3 0 "train/incfix: an incoming branch on a published candidate, plus a fix" "$DSTEP" train/incfix "$CIBASE" "$TINCFIX"
+want3 1 "train/incv: an incoming branch on the tag itself, plus a fix" "$DSTEP" train/incv "$CIBASE" "$TINCV"
+hasin "v0.10.3 is in train/incv but not through a first-parent tag merge" "incv"
+cd "$REPO"
 # ---- a tag that changes 720 of 800 files: the run stays inside a minute
 LG="$TMP/lg"; mkdir -p "$LG"; cd "$LG"
 git init -q -b main .
