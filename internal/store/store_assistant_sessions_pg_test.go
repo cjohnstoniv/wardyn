@@ -471,7 +471,7 @@ func TestAssistantTurnEndRepeatPG(t *testing.T) {
 
 // Served records are written under the session's lock: polls of one turn at once write one, a turn older than the
 // newest on record writes none, and an ended session refuses.
-func TestRecordAssistantTurnServedPG(t *testing.T) {
+func TestPG_RecordAssistantTurnServed(t *testing.T) {
 	ctx, st, newRunID, _ := assistantStore(t)
 	run := newRunID(t)
 	s, err := st.CreateAssistantSession(ctx, newAssistantSession("gina-"+uuid.NewString(), &run, types.AssistantCompose))

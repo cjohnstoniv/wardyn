@@ -26,7 +26,7 @@ func creatorRun(person, task string, limit int) types.AgentRun {
 // Two starts at once by one person with a limit of one run: exactly one is inserted and the other is refused at
 // the limit, whether both are assistant starts (a Compose and a Review session) or one is an ordinary run, and
 // with the deployment cap on or off. Once the inserted run ends, the next start is admitted.
-func TestCreateRunHoldsTheCreatorsLimitPG(t *testing.T) {
+func TestPG_CreateRunHoldsTheCreatorsLimit(t *testing.T) {
 	pool := runsPGPoolIsolated(t)
 	ctx := context.Background()
 	st := store.NewPG(pool)
@@ -98,7 +98,7 @@ func TestCreateRunHoldsTheCreatorsLimitPG(t *testing.T) {
 // A waiting run counts toward the person's limit: with a limit of one and a queue with room, an immediate start and
 // a queued one at once, or two queued ones, insert exactly one run and refuse the other at the limit. A queued start
 // after the person's run is going is refused too, and one with no limit waits as before.
-func TestCreateQueuedRunHoldsTheCreatorsLimitPG(t *testing.T) {
+func TestPG_CreateQueuedRunHoldsTheCreatorsLimit(t *testing.T) {
 	pool := runsPGPoolIsolated(t)
 	ctx := context.Background()
 	pg := store.NewPG(pool)

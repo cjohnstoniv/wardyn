@@ -35,7 +35,7 @@ func (s *sweepReadStore) AssistantSessionsToSweep(ctx context.Context, before ti
 // A full page of expired sessions that another transaction holds locked does not stop the sweep: in the same pass
 // the expired session behind them is cleaned, each locked one is read once, and they are left for the next sweep.
 // Guarded by WARDYN_TEST_PG.
-func TestAssistantSweepPassesALockedPagePG(t *testing.T) {
+func TestPG_AssistantSweepPassesALockedPageConcurrently(t *testing.T) {
 	pool := throwawayPGPool(t)
 	ctx := context.Background()
 	st := &sweepReadStore{PG: store.NewPG(pool), reads: map[uuid.UUID]int{}}
