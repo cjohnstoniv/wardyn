@@ -677,6 +677,13 @@ commands are the ones in "Back them up" and "Restore them", and in
     intent row cannot first be written to the store. It does not make event capture complete.
   - The spool is per-process by design: the fallback for one pod's failed write, each `wardynd` draining its own back
     on recovery (see [High availability](#high-availability)).
+  - A decision the egress proxy posts is answered 202 once it is spooled, and its effects on the run are applied then:
+    the denial count, the run's idle and agent-activity clocks and the upstream fault hint. If that 202 is lost and the
+    proxy retries directly before the spool drains, the retry is the decision's first database append and applies the
+    same effects again. One denial can count twice, the clocks can be refreshed again after their debounce, and an old
+    fault hint can come back after the upstream recovered. Each of several spooled posts of one decision can do the
+    same. A retry the database already holds applies none. Rows are still stored once, and the drain applies no effects.
+    Tracked for 0.11.1: the spooled decision's effects will be applied once.
 
 > [!IMPORTANT]
 > **What the drain does not restore: the off-box hash series.**

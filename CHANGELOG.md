@@ -14,6 +14,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Changed
 
 - A decision the egress proxy retries is stored once if it arrives within 24 hours of the first time the control plane stored it, whether it came in a batch, as the single post a batch falls back to, or from the audit spool after a restart; a later delivery can still store a second row. This corrects the 0.11.0-rc.2 note that a retried batch adds no duplicate rows. The guarantee needs an upgraded control plane: one that does not read the new identity headers stores the decision as before, and a retry can add a row. Duplicate rows already stored stay. The upgrade builds one index on the audit table, and audit writes wait while it builds; see Operations.
+- Known issue: a decision the control plane spools (the audit table was unavailable) is answered 202 and has its effects applied when it is spooled: the denial count, the run's idle and agent-activity clocks and the upstream fault hint. If that 202 is lost and the proxy retries directly before the spool drains, the retry is the decision's first database append and applies the same effects again, so one denial can count twice, the clocks can be refreshed again after their debounce, and an old fault hint can come back after the upstream recovered. Each of several spooled posts of one decision can do the same. A retry the database already holds applies none. Rows are still stored once. Tracked for 0.11.1: the spooled decision's effects will be applied once.
 
 ## [0.11.0-rc.5] — 2026-11-27
 
