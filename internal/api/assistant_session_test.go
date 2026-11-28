@@ -53,6 +53,10 @@ type assistantFake struct {
 	// findFail fails every event read that asks for that kind; appendFail fails every append of that kind.
 	findFail   string
 	appendFail string
+	// groupsRec, when set, is the person's sign-in record; templateGroups holds a template back from anyone outside
+	// the group it names.
+	groupsRec      *store.PrincipalGroups
+	templateGroups map[uuid.UUID]string
 }
 
 func newAssistantFake(site types.SiteConfig) *assistantFake {
@@ -512,6 +516,9 @@ func (f *assistantFake) GetPrincipalGroups(context.Context, string, string) (sto
 	f.amu.Lock()
 	defer f.amu.Unlock()
 	f.personReads++
+	if f.groupsRec != nil {
+		return *f.groupsRec, nil
+	}
 	return store.PrincipalGroups{}, store.ErrNotFound
 }
 
@@ -523,8 +530,16 @@ func (f *assistantFake) reads() int {
 
 func (f *assistantFake) ListUserTypes(context.Context) ([]types.UserType, error) { return nil, nil }
 
-func (f *assistantFake) ListTemplatesVisible(context.Context, string, []string) ([]types.RunTemplate, error) {
-	return slices.Clone(f.templates), nil
+func (f *assistantFake) ListTemplatesVisible(_ context.Context, _ string, groups []string) ([]types.RunTemplate, error) {
+	f.amu.Lock()
+	defer f.amu.Unlock()
+	var out []types.RunTemplate
+	for _, t := range f.templates {
+		if g := f.templateGroups[t.ID]; g == "" || slices.Contains(groups, g) {
+			out = append(out, t)
+		}
+	}
+	return out, nil
 }
 
 func (f *assistantFake) GetGovernanceChange(_ context.Context, id uuid.UUID) (types.GovernanceChange, error) {
