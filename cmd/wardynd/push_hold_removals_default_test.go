@@ -41,7 +41,7 @@ func TestPushHoldRemovalsDefaultsOn(t *testing.T) {
 	}
 	for _, c := range []struct{ file, pattern, msg string }{
 		{"main.go", `(?m)^\s*PushHoldRemovals:\s+\*f\.pushHoldRemovals,$`, "main.go no longer sets api.Config.PushHoldRemovals from -push-hold-removals"},
-		{"../../internal/api/runs_dispatch.go", `(?m)^\s*PushHoldRemovals:\s+s\.cfg\.PushHoldRemovals,$`, "runs_dispatch.go no longer stamps proxy.Config.PushHoldRemovals from api.Config"},
+		{"../../internal/api/runs_dispatch.go", `(?m)^\s*PushHoldRemovals:\s+pushHoldRemovalsFor\(s\.cfg\.PushHoldRemovals, policy, p\.PushRuleSets\),$`, "runs_dispatch.go no longer stamps proxy.Config.PushHoldRemovals through pushHoldRemovalsFor"},
 	} {
 		src, err := os.ReadFile(c.file)
 		if err != nil {

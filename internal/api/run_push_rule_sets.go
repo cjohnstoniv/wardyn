@@ -181,6 +181,13 @@ func pushReviewRules(policy types.RunPolicySpec, sets []types.PushRuleSet) bool 
 	return slices.ContainsFunc(sets, func(s types.PushRuleSet) bool { return len(s.Rules.RequireReviewPaths) > 0 })
 }
 
+// pushHoldRemovalsFor is whether a run's proxy config carries push_hold_removals: the switch is on and the run has
+// review paths, the only rules it changes. Any other run writes no key, so a runner that predates the setting is
+// not refused it (runnerwire.ProxySettingPushHoldRemovals).
+func pushHoldRemovalsFor(on bool, policy types.RunPolicySpec, sets []types.PushRuleSet) bool {
+	return on && pushReviewRules(policy, sets)
+}
+
 // pushRuleBase is the run's push rules as the ceiling left them, for the proxy to
 // hold an entry with no set to (an App or a PAT reaches more than the entries the
 // run brought). Carried only beside sets: without them the policy's own block is
