@@ -63,6 +63,12 @@ type AuditFilter struct {
 	// at least one of them. A string for the same reason. A value that is not an array of objects matches no
 	// row, and so does an empty array.
 	DataContainsAny string
+	// TargetIdentityIssuer, when set, keeps out a row whose target is the id of an identity of another issuer,
+	// or of another tenant than TargetIdentityTenant by the SCIM tenant rule (an empty tenant, or an identity
+	// with no tenant recorded, matches). A row whose target names no identity is kept. The store decides it
+	// before the limit; Matches, which has no identity rows to read, does not test it.
+	TargetIdentityIssuer string
+	TargetIdentityTenant string
 }
 
 // The two AuditFilter.Origin values: rows a device forwarded, and rows the
@@ -251,6 +257,11 @@ func (f AuditFilter) where(args []any) ([]string, []any) {
 			alts = []string{"false"}
 		}
 		clauses = append(clauses, "("+strings.Join(alts, " OR ")+")")
+	}
+	if f.TargetIdentityIssuer != "" {
+		args = append(args, f.TargetIdentityIssuer, f.TargetIdentityTenant)
+		clauses = append(clauses, fmt.Sprintf(`NOT EXISTS (SELECT 1 FROM principal_identities ti WHERE ti.id::text = target
+			AND NOT (ti.issuer = $%d AND ($%d::text = '' OR ti.tenant_id = '' OR ti.tenant_id = $%d::text)))`, len(args)-1, len(args), len(args)))
 	}
 	switch f.Origin {
 	case AuditOriginDevice:

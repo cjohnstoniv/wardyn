@@ -121,7 +121,7 @@ func (s *Server) handleSCIMStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A mover stays active, so their failed group removals are listed apart from the leavers'.
-	groupFailures, err := st.GroupRemovalFailures(ctx, scimStatusListCap)
+	groupFailures, err := st.GroupRemovalFailures(ctx, s.cfg.SCIM.Issuer, s.cfg.SCIM.Tenant, scimStatusListCap)
 	if err != nil {
 		writeServerError(w, r, "list group removal failures", err)
 		return
@@ -216,8 +216,11 @@ const scimSlotRecent = 30 * 24 * time.Hour
 // way: DELETE /drives/member/{id}.
 func (s *Server) scimDrivesToReclaim(ctx context.Context, st scimStore, label func(uuid.UUID) (string, error)) ([]scimStatusDrive, error) {
 	out := []scimStatusDrive{}
+	// Another issuer's or tenant's purge is left out before the scan's limit, so it neither shows here nor
+	// crowds this tenant's purges out.
 	rows, err := s.scimAuditRows(ctx, store.AuditFilter{
 		Action: "person.deprovision", DataContains: string(mustJSON(map[string]any{"kind": store.JobKindPurge})),
+		TargetIdentityIssuer: s.cfg.SCIM.Issuer, TargetIdentityTenant: s.cfg.SCIM.Tenant,
 	})
 	if err != nil || len(rows) == 0 {
 		return out, err

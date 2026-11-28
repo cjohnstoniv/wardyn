@@ -1020,10 +1020,14 @@ func (s *scimCovStore) PendingGroupRemovals(_ context.Context, issuer, tenant st
 	return out, nil
 }
 
-func (s *scimCovStore) GroupRemovalFailures(context.Context, int) ([]store.DeprovisionFailure, error) {
+func (s *scimCovStore) GroupRemovalFailures(_ context.Context, issuer, tenant string, _ int) ([]store.DeprovisionFailure, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return nil, s.enter("GroupRemovalFailures")
+	if err := s.enter("GroupRemovalFailures"); err != nil {
+		return nil, err
+	}
+	s.recordScope("GroupRemovalFailures", issuer, tenant)
+	return nil, nil
 }
 
 // ---- the ordinary store calls a suspension, a purge and the status read make ----

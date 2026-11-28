@@ -938,7 +938,7 @@ func TestSCIMSweeperWritesAnOwedRefusalRowAfterTheMemberIsAddedBack(t *testing.T
 	if r := e.patchGroup(e.a, g.ID, addMembersPatch(id)); r.Code != http.StatusOK {
 		t.Fatalf("add back = %d %s", r.Code, r.Body.String())
 	}
-	fails, err := e.st.GroupRemovalFailures(context.Background(), 10)
+	fails, err := e.st.GroupRemovalFailures(context.Background(), e.issuer, e.tenant, 10)
 	if err != nil || !slices.ContainsFunc(fails, func(f store.DeprovisionFailure) bool { return strings.HasPrefix(f.Step, store.JobStepRefusalAudit) }) {
 		t.Errorf("group removal failures = %+v (%v), want the owed refusal row listed", fails, err)
 	}

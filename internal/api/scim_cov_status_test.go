@@ -163,7 +163,7 @@ func TestSCIMStatus_ScopedToSCIMIssuer(t *testing.T) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	want := [2]string{scimCovIssuer, scimCovTenant}
-	for _, m := range []string{"ListDeactivatedIdentities", "ListDeprovisionFailures"} {
+	for _, m := range []string{"ListDeactivatedIdentities", "ListDeprovisionFailures", "GroupRemovalFailures"} {
 		if got, ok := st.scoped[m]; !ok || got != want {
 			t.Errorf("%s was scoped to %v (called %v), want issuer and tenant %v", m, got, ok, want)
 		}
@@ -417,7 +417,8 @@ func TestSCIMCovStatusDrivesToReclaim(t *testing.T) {
 	for _, f := range paged.filters {
 		switch f.Action {
 		case "person.deprovision":
-			sawPurgeFilter = f.DataContains == `{"kind":"purge"}` && f.Actor == scimActor
+			sawPurgeFilter = f.DataContains == `{"kind":"purge"}` && f.Actor == scimActor &&
+				f.TargetIdentityIssuer == scimCovIssuer && f.TargetIdentityTenant == scimCovTenant
 		case "drive.reclaim":
 			sawReclaimFilter = f.Outcome == "success" && f.Origin == store.AuditOriginOrganisation && f.Actor == ""
 		}
