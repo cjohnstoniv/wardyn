@@ -16,6 +16,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A SCIM user search (`userName`, `externalId` or `emails.value`) under an identity provider that serves more than one tenant now returns only people of the configured tenant, as reading a user by id already did. It used to list another tenant's people, with their work email and active state.
 - An issuer portal's token exchange now checks the person's suspension cutoff when console sign-in is not configured. A person suspended and then reactivated could otherwise exchange a provider token issued before the suspension. A server with no cutoff store to check refuses every issuer portal exchange.
 - `GET /scim/status` under an identity provider that serves more than one tenant now lists only the configured tenant's failed group removals and drives to reclaim. It used to show another tenant's people there, and their rows could fill the list and hide this tenant's.
+- An issuer portal exchange for a person suspended while the exchange was running is now refused and mints no grant. It used to return a grant to the portal.
 
 ## [0.11.0-rc.5] — 2026-11-27
 

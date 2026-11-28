@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -104,8 +105,8 @@ func yieldsWithin(ch <-chan struct{}, d time.Duration) bool {
 // The window the exchange leaves between committing the person's identity and committing their grant, in the
 // order that matters: the exchange pauses once the identity has committed (at its introduction row, which is
 // written after that commit and before the grant is minted); the person is suspended; the exchange resumes and
-// finishes; the person is reactivated. The bearer the exchange made, if it made one, is refused, and a fresh
-// exchange works.
+// finishes; the person is reactivated. The resumed exchange is refused and mints no grant, and a fresh
+// exchange after the reactivation works.
 func TestPortalSuspend_BetweenIdentityAndGrantCommits_PG(t *testing.T) {
 	l := newPortalLife(t)
 	l.ver.subj = l.person("u-race", "")
@@ -145,27 +146,29 @@ func TestPortalSuspend_BetweenIdentityAndGrantCommits_PG(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("the paused exchange did not finish after the hold was released")
 	}
-	// The resumed exchange committed its grant: the pinned store checks only a permanent purge before the insert,
-	// so the order under test is a grant that exists for a suspended person.
-	if ex.Code != http.StatusOK {
-		t.Fatalf("the resumed exchange = %d %s, want 200 (its grant commits)", ex.Code, ex.Body.String())
+	// The mint rechecks the person under the identity row's lock, so the suspension that committed after the
+	// exchange's own check refuses it: no grant, and nothing in the reply a portal could use as a bearer.
+	if ex.Code != http.StatusBadRequest {
+		t.Fatalf("the resumed exchange = %d %s, want 400 (the person is suspended)", ex.Code, ex.Body.String())
 	}
-	stale, _ := portalToken(t, ex)
-	if n := l.count(t, `SELECT count(*) FROM portal_grants WHERE principal = $1`, principal); n != 1 {
-		t.Errorf("portal_grants rows after the resumed exchange = %d, want 1", n)
+	if got := l.deniedReasons(); len(got) == 0 || got[len(got)-1] != string(oidc.DenialIdentityDeactivated) {
+		t.Errorf("denied exchange reasons = %v, want the last to be %s", got, oidc.DenialIdentityDeactivated)
 	}
-	if got := l.meCode(t, stale); got != http.StatusUnauthorized {
-		t.Errorf("the committed grant answers %d while the person is suspended, want 401", got)
+	if strings.Contains(ex.Body.String(), delegatedTokenPrefix) {
+		t.Errorf("the refused exchange's reply carries a bearer: %s", ex.Body.String())
+	}
+	if n := l.count(t, `SELECT count(*) FROM portal_grants WHERE principal = $1`, principal); n != 0 {
+		t.Errorf("portal_grants rows after the resumed exchange = %d, want 0", n)
 	}
 	if w := l.post(t, l.admin, principal, "reactivate", ""); w.Code != http.StatusOK {
 		t.Fatalf("reactivate = %d %s, want 200", w.Code, w.Body.String())
 	}
-	if got := l.meCode(t, stale); got != http.StatusUnauthorized {
-		t.Errorf("the grant that committed during the suspension answers %d after the reactivation, want 401", got)
+	if n := l.count(t, `SELECT count(*) FROM portal_grants WHERE principal = $1`, principal); n != 0 {
+		t.Errorf("portal_grants rows after the reactivation = %d, want 0: the refused exchange left none behind", n)
 	}
 	fresh := l.freshBearer(t, "u-race")
-	if fresh == stale {
-		t.Fatal("control: the fresh exchange returned the stale bearer")
+	if fresh == "" {
+		t.Fatal("control: the fresh exchange after the reactivation returned no bearer")
 	}
 	if got := l.meCode(t, fresh); got != http.StatusOK {
 		t.Errorf("a fresh exchange's bearer after the reactivation answers %d, want 200", got)
