@@ -6,6 +6,7 @@ package api
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -118,6 +119,7 @@ func TestMove_CarriedStateExcludesCredentials(t *testing.T) {
 		t.Fatalf("roots = %v", set.Roots)
 	}
 	rel := func(p string) string { return p[1:] }
+	deep := work + "/.wardyn/harness" + strings.Repeat("/d", 12)
 	excluded := map[string]bool{
 		work + "/team/a":                true,
 		work + "/ref/b":                 true,
@@ -130,12 +132,20 @@ func TestMove_CarriedStateExcludesCredentials(t *testing.T) {
 		work + "/.wardyn/harness/run-1/claude/projects/p/c.jsonl":                 false,
 		work + "/.wardyn/harness/run-1/codex/sessions/2026/11/27/rollout-x.jsonl": false,
 		work + "/.wardyn/booted-run-1":                                            false,
-		work + "/app/auth.json":                                                   false,
+		work + "/.wardyn/harness/.credentials.json":                               true,
+		deep + "/auth.json":         true,
+		deep + "/.credentials.json": true,
+		work + "/app/auth.json":     false,
 	}
 	for p, want := range excluded {
 		if got := movepack.Excluded(rel(p), set.Exclude); got != want {
 			t.Errorf("%s excluded = %v; want %v (patterns %v)", p, got, want, set.Exclude)
 		}
+	}
+	if !movepack.ExcludedEntry(rel(work+"/.wardyn/harness/run-2"), movepack.TypeSymlink, set.Exclude) ||
+		movepack.ExcludedEntry(rel(work+"/app/link"), movepack.TypeSymlink, set.Exclude) ||
+		movepack.ExcludedEntry(rel(work+"/.wardyn/harness/run-1"), movepack.TypeDir, set.Exclude) {
+		t.Fatal("the link rule must drop only a symlink directly in the harness directory")
 	}
 	for _, never := range []string{runner.ComponentSecretDir, "/home/agent/.wardyn", "/tmp/wardyn", "/home/agent/.aws", "/home/agent/.claude", "/home/agent/.codex"} {
 		for _, r := range set.Roots {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/movepack"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -171,15 +172,15 @@ type CarriedSet = runner.CarriedSet
 // carriedHarness is the per-run harness directory on the work drive (agent-run-lib.sh harness_dir).
 const carriedHarness = runner.ScratchWorkPath + "/.wardyn/harness"
 
-// carriedHarnessDepth bounds the harness levels the credential-file patterns cover: run-<id>/codex/sessions/Y/M/D
-// is the deepest a harness writes.
-const carriedHarnessDepth = 8
+// harnessLoginNames are the file names a harness keeps its login in (Claude Code's .credentials.json, Codex's
+// auth.json): none is carried from beneath the harness directory, at any depth, whatever the transcripts' layout.
+var harnessLoginNames = []string{".credentials.json", "auth.json"}
 
 // carriedSet is what a move carries of run: the work folder (its .git, the harness transcripts and the boot marker
 // included) and the run's own writable drives, less every delivered file and drive the run does not own that falls
 // under them, and any harness login file. Never under a root, so never carried: runner.ComponentSecretDir,
 // ~/.wardyn (the git helper's secret, the markers and workdir), /tmp/wardyn (the run CA), ~/.aws, and
-// $CLAUDE_CONFIG_DIR and $CODEX_HOME outside their linked transcript directories. A symlink under the harness is
+// $CLAUDE_CONFIG_DIR and $CODEX_HOME outside their linked transcript directories. A symlink anywhere else is
 // carried as its text only, never followed (runner.StateExporter).
 func carriedSet(rec runSandboxSpecRecord, grants []types.CredentialGrant) CarriedSet {
 	set := CarriedSet{Roots: []string{runner.ScratchWorkPath}}
@@ -210,10 +211,12 @@ func carriedSet(rec runSandboxSpecRecord, grants []types.CredentialGrant) Carrie
 			set.Exclude = append(set.Exclude, p)
 		}
 	}
-	for depth := 1; depth <= carriedHarnessDepth; depth++ {
-		dir := carriedHarness + strings.Repeat("/*", depth)
-		set.Exclude = append(set.Exclude, dir+"/.credentials.json", dir+"/auth.json")
+	for _, name := range harnessLoginNames {
+		set.Exclude = append(set.Exclude, movepack.SubtreeName(carriedHarness, name))
 	}
+	// A symlink directly in the harness directory is never this run's harness state, which link_harness_state
+	// makes as plain directories and refuses beside a link; it is dropped, its text not carried.
+	set.Exclude = append(set.Exclude, movepack.LinksIn(carriedHarness))
 	return set
 }
 
