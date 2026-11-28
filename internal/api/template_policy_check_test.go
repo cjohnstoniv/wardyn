@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
+	"github.com/cjohnstoniv/wardyn/internal/composer"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -181,5 +182,59 @@ func TestTemplatePolicyCheckRefusesAPolicyTheCallerIsNotGranted(t *testing.T) {
 	status, _, body := e.templateCheck(alice, tpl, `{"allowed_domains":["pypi.org"]}`)
 	if status != http.StatusForbidden || strings.Contains(body, `"within"`) || strings.Contains(body, "secret.example") {
 		t.Errorf("a withheld policy: %d %s, want the launch's 403 and no verdict", status, body)
+	}
+}
+
+// A sponsor-capped service's ceiling always names push_rules.hold_unattended, as "refuse" unless the sponsor holds
+// (composer.OverlayOf). A candidate that names no hold_unattended refuses at runtime, so it is within that ceiling
+// with no push_rules widening; one that names "hold" is not within it.
+func TestTemplatePolicyCheckReadsAnUnsetUnattendedHoldAsRefuse(t *testing.T) {
+	e := newTemplateEnv(t)
+	e.srv.cfg.DefaultPolicy = types.RunPolicySpec{
+		AllowedDomains: []string{"pypi.org"},
+		PushRules:      &types.PushRulesSpec{HoldUnattended: types.HoldUnattendedRefuse}, // the capped block
+	}
+	tpl := e.seed(types.TemplateOwner{Scope: types.TemplateScopePerson, Person: "alice"}, types.TemplateKindTemplate, "capped", templateIntentEgress)
+	alice := templateCookie(t, "alice", oidc.RoleUser, false, []string{}, false)
+	for _, row := range []struct {
+		name, candidate string
+		want            client.PolicyCheckResult
+	}{
+		{"no push_rules", `{"allowed_domains":["pypi.org"]}`, client.PolicyCheckResult{Within: true, Widenings: []client.PolicyWidening{}}},
+		{"push_rules without hold_unattended", `{"allowed_domains":["pypi.org"],"push_rules":{"hold_seconds":60}}`,
+			client.PolicyCheckResult{Within: true, Widenings: []client.PolicyWidening{}}},
+		{"hold", `{"allowed_domains":["pypi.org"],"push_rules":{"hold_unattended":"hold"}}`,
+			client.PolicyCheckResult{Widenings: []client.PolicyWidening{{Field: "push_rules"}}}},
+	} {
+		status, got, body := e.templateCheck(alice, tpl, row.candidate)
+		if status != http.StatusOK || !reflect.DeepEqual(got, row.want) {
+			t.Errorf("%s: %d %+v, want 200 %+v; body=%s", row.name, status, got, row.want, body)
+		}
+	}
+}
+
+// Leq alone reads a candidate's unset hold_unattended as wider than a ceiling's "refuse"; read as refuse, it is
+// within, and a named value is left as it is.
+func TestUnsetHoldRefuses(t *testing.T) {
+	var none types.GovernanceLimits
+	ceiling := types.RunPolicySpec{PushRules: &types.PushRulesSpec{HoldUnattended: types.HoldUnattendedRefuse}}
+	for name, c := range map[string]types.RunPolicySpec{
+		"no push_rules":      {},
+		"unset in the rules": {PushRules: &types.PushRulesSpec{RequireReviewPaths: []string{".github/**"}}},
+	} {
+		if composer.Leq(c, ceiling, none, none) {
+			t.Errorf("%s: Leq already reads unset as within refuse; the read is not needed", name)
+		}
+		got := unsetHoldRefuses(c)
+		if !composer.Leq(got, ceiling, none, none) || got.PushRules.HoldUnattended != types.HoldUnattendedRefuse {
+			t.Errorf("%s: read as %+v, want refuse and within the ceiling", name, got.PushRules)
+		}
+		if c.PushRules != nil && c.PushRules.HoldUnattended != "" {
+			t.Errorf("%s: the candidate itself was changed", name)
+		}
+	}
+	hold := types.RunPolicySpec{PushRules: &types.PushRulesSpec{HoldUnattended: types.HoldUnattendedHold}}
+	if got := unsetHoldRefuses(hold); got.PushRules.HoldUnattended != types.HoldUnattendedHold || composer.Leq(got, ceiling, none, none) {
+		t.Errorf("a named hold was read as %+v, want hold and not within", got.PushRules)
 	}
 }

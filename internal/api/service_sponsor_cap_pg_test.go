@@ -861,3 +861,30 @@ func TestPG_ServiceIdentitySponsorCapRequiresStoredEmailVerification(t *testing.
 		t.Error("an unverified record was refused with no verified-email requirement")
 	}
 }
+
+// A capped service with no unit, whose sponsor names no push rule, is put in the Default unit by the meet's refuse,
+// so a stored policy that holds an unattended push is clamped to refuse as the sponsor's own run would be.
+func TestPG_ServiceIdentitySponsorCapUnassignedServiceRefusesAStoredUnattendedHold(t *testing.T) {
+	e := newSponsorCapEnv(t, capSponsor, capSponsorEmail, func(c *Config) { c.DefaultPolicy.PushRules = nil })
+	e.setCap(true)
+	c, err := e.srv.effectiveCeiling(e.svcCtx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !restrictionDefaultUnit(c.Unit) {
+		t.Fatalf("capped unassigned service's unit = %v, want the Default unit", c.Unit)
+	}
+	row, err := e.pg.CreatePolicy(t.Context(), types.RunPolicy{Name: "cap-hold-row", Spec: *pushHoldPolicy(types.HoldUnattendedHold)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := e.svcCtx()
+	req := createRunRequest{Agent: "claude-code", Repo: "acme/widgets", PolicyID: &row.ID}
+	spec, _, _, _, ok := e.srv.resolveRunPolicy(ctx, httptest.NewRecorder(), governReq(ctx), &req, true)
+	if !ok {
+		t.Fatal("resolve refused the request")
+	}
+	if spec.PushRules == nil || spec.PushRules.HoldUnattended != types.HoldUnattendedRefuse {
+		t.Errorf("stored hold resolved to push_rules %+v, want hold_unattended %q", spec.PushRules, types.HoldUnattendedRefuse)
+	}
+}
