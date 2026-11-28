@@ -355,6 +355,105 @@ func TestPortalPinContext_LifecycleStrictResourceGone_PG(t *testing.T) {
 	}
 }
 
+// A run stored with no unit, or in the Default unit, meets a strict pin set on its workspace after it launched as a
+// fresh launch would when it was launched governed: a membership in the unit above does not hold it, one in the pinned
+// unit does. An SSO admin's run launched ungoverned meets no pin on an approval resume, the sweep, wardynd's renewal
+// or another admin's restart, but is refused once its recorded workspace is deleted.
+func TestPortalPinContext_LifecycleStrictNoUnitOrDefault_PG(t *testing.T) {
+	e := newAuthorityEnv(t)
+	ctx := context.Background()
+	newWorkspace := func(name string) types.Workspace {
+		ws, err := e.st.CreateWorkspace(ctx, types.Workspace{ID: uuid.New(), Name: name + "-" + uuid.NewString()[:8], Status: types.WorkspaceScanned,
+			Sources:   []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeEphemeral, Target: "/home/agent/work"}},
+			CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()})
+		if err != nil {
+			t.Fatalf("seed the workspace: %v", err)
+		}
+		return ws
+	}
+	ws, wsAdmin, wsGoverned := newWorkspace("nounit"), newWorkspace("ssoadmin"), newWorkspace("governedadmin")
+	seed := func(run types.AgentRun) types.AgentRun {
+		t.Helper()
+		id, now := uuid.New(), time.Now().UTC()
+		run.ID, run.CreatedAt, run.UpdatedAt = id, now, now
+		run.State, run.Agent, run.Task, run.ConfinementClass, run.UserType = types.RunRunning, "claude-code", "t", types.CC2, types.UserTypeStandard
+		run.SPIFFEID, run.RunnerTarget = "spiffe://wardyn.local/agent-run/"+id.String(), "docker"
+		got, err := e.st.CreateRun(ctx, run)
+		if err != nil {
+			t.Fatalf("seed a run: %v", err)
+		}
+		return got
+	}
+	governed, ungoverned := true, false
+	none := seed(types.AgentRun{CreatedBy: "sub-plain", LaunchGoverned: &governed, WorkspaceIDs: []uuid.UUID{ws.ID}})
+	inDefault := seed(types.AgentRun{CreatedBy: "sub-plain", UnitID: &store.DefaultUnitID, LaunchGoverned: &governed, WorkspaceIDs: []uuid.UUID{ws.ID}})
+	operator := seed(types.AgentRun{OperatorOwned: true, LaunchGoverned: &ungoverned, WorkspaceIDs: []uuid.UUID{ws.ID}})
+	ssoAdmin := seed(types.AgentRun{CreatedBy: "sub-sso-admin", LaunchGoverned: &ungoverned, WorkspaceIDs: []uuid.UUID{wsAdmin.ID}})
+	governedAdmin := seed(types.AgentRun{CreatedBy: "sub-sso-admin", LaunchGoverned: &governed, WorkspaceIDs: []uuid.UUID{wsGoverned.ID}})
+
+	// Each path an SSO admin's run meets, answered with the refusal's reason ("" for none) and its arm.
+	paths := func(run types.AgentRun) map[string][2]string {
+		answer := func(ref *ownerRefusal) [2]string {
+			if ref == nil {
+				return [2]string{}
+			}
+			return [2]string{ref.reason, ref.arm}
+		}
+		out := map[string][2]string{
+			"approval resume": answer(e.h.srv.resumeAuthorityRefusal(operatorCtx("sub-approver", "approver@corp.example", oidc.RoleSecurityAdmin), run)),
+			"the sweep":       answer(e.h.srv.resumeAuthorityRefusal(context.Background(), run)),
+			"renewal":         answer(e.h.srv.extendRefusal(context.Background(), run, false)),
+		}
+		_, rerr := e.h.srv.reviveCeiling(operatorCtx("sub-other-admin", "other@corp.example", oidc.RoleAdmin), run, types.ActorHuman, "sub-other-admin")
+		if rerr != nil {
+			out["admin restart"] = [2]string{rerr.reason, "workspace_gone"}
+		} else {
+			out["admin restart"] = [2]string{}
+		}
+		return out
+	}
+	wantPaths := func(name string, run types.AgentRun, reason, arm string) {
+		t.Helper()
+		for path, got := range paths(run) {
+			if got[0] != reason || (arm != "" && path != "admin restart" && got[1] != arm) {
+				t.Errorf("%s, %s = %q (arm %q), want %q (arm %q)", name, path, got[0], got[1], reason, arm)
+			}
+		}
+	}
+
+	// 1. Every run meets nothing while no pin is set.
+	for name, run := range map[string]types.AgentRun{"none": none, "default": inDefault, "operator": operator} {
+		wantOwnerChecks(t, name+" run, no pin", e.ownerChecks(run), "")
+	}
+	wantPaths("sso admin run, no pin", ssoAdmin, "", "")
+
+	// 2. A strict pin set after launch binds the runs launched governed and nothing else.
+	for _, w := range []types.Workspace{ws, wsAdmin, wsGoverned} {
+		if err := store.SetWorkspaceOwningUnitQ(ctx, e.st.Pool, w.ID, &e.team.ID, true); err != nil {
+			t.Fatalf("pin the workspace strictly: %v", err)
+		}
+	}
+	wantOwnerChecks(t, "no-unit run, strict pin", e.ownerChecks(none), reasonUnitMembershipGone)
+	wantOwnerChecks(t, "default-unit run, strict pin", e.ownerChecks(inDefault), reasonUnitMembershipGone)
+	wantOwnerChecks(t, "operator run, strict pin", e.ownerChecks(operator), "")
+	wantPaths("sso admin run launched ungoverned, strict pin", ssoAdmin, "", "")
+	wantPaths("sso admin run launched governed, strict pin (the record decides, not the caller)", governedAdmin, reasonUnitMembershipGone, "")
+
+	// 3. A membership in the unit above the pin does not hold them; 4. one in the pinned unit does.
+	e.personRow(t, "sub-plain", e.plat)
+	wantOwnerChecks(t, "no-unit run, membership above the pin", e.ownerChecks(none), reasonUnitMembershipGone)
+	wantOwnerChecks(t, "default-unit run, membership above the pin", e.ownerChecks(inDefault), reasonUnitMembershipGone)
+	e.personRow(t, "sub-plain", e.team)
+	wantOwnerChecks(t, "no-unit run, membership at the pin", e.ownerChecks(none), "")
+	wantOwnerChecks(t, "default-unit run, membership at the pin", e.ownerChecks(inDefault), "")
+
+	// 5. A recorded workspace that is gone refuses the run launched ungoverned too.
+	if _, err := e.st.Pool.Exec(ctx, "DELETE FROM workspaces WHERE id = $1", wsAdmin.ID); err != nil {
+		t.Fatalf("remove the workspace: %v", err)
+	}
+	wantPaths("sso admin run, workspace removed", ssoAdmin, reasonUnitMembershipGone, "workspace_gone")
+}
+
 // A membership outside the pin is never the default pick, and naming it is the pin's refusal.
 func TestPortalPinContext_OutsideMembershipNotPicked_PG(t *testing.T) {
 	e := newAuthorityEnv(t)

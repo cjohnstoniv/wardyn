@@ -152,3 +152,84 @@ func TestOwnerStrictPinNeedsMembershipAtThePin(t *testing.T) {
 		}
 	}
 }
+
+// TestOwnerStrictPinHoldsRunsWithNoUnit: a run with no stored unit, and one in the Default unit a restriction put it
+// in, meet their strict workspace's pin on both arms when launched governed; an unpinned workspace, a run launched
+// ungoverned and a legacy row with no unit meet none.
+func TestOwnerStrictPinHoldsRunsWithNoUnit(t *testing.T) {
+	f := newStrictPinFixture(t)
+	ungoverned := false
+	with := func(governed *bool, ids ...uuid.UUID) types.AgentRun {
+		r := f.run(nil, ids...)
+		r.LaunchGoverned = governed
+		return r
+	}
+	governed := true
+	cases := []struct {
+		name       string
+		rows       []types.GovernanceUnit
+		run        types.AgentRun
+		wantReason string
+		wantArm    string // "" keeps the case's own arm
+	}{
+		{"governed, strict, no rows", nil, with(&governed, f.strict), reasonUnitMembershipGone, ""},
+		{"governed, strict, the parent only", []types.GovernanceUnit{f.pin}, with(&governed, f.strict), reasonUnitMembershipGone, ""},
+		{"governed, strict, the child", []types.GovernanceUnit{f.child}, with(&governed, f.strict), "", ""},
+		{"governed, plain, no rows", nil, with(&governed, f.plain), "", ""},
+		{"launched ungoverned, strict, no rows", nil, with(&ungoverned, f.strict), "", ""},
+		{"legacy row with no unit, strict, no rows", nil, with(nil, f.strict), "", ""},
+		{"launched ungoverned, gone workspace", nil, with(&ungoverned, f.absent), reasonUnitMembershipGone, "workspace_gone"},
+	}
+	for arm, ctx := range f.arms() {
+		for _, c := range cases {
+			t.Run(arm+"/"+c.name, func(t *testing.T) {
+				f.holds(c.rows...)
+				p, ref := f.srv.ownerUnit(ctx, c.run)
+				if c.wantReason == "" {
+					if ref != nil || p != nil {
+						t.Fatalf("ownerUnit = %v, %+v, want nil and nil", p, ref)
+					}
+					return
+				}
+				wantArm := c.wantArm
+				if wantArm == "" {
+					wantArm = arm
+				}
+				if ref == nil || ref.reason != c.wantReason || ref.arm != wantArm {
+					t.Errorf("ownerUnit refusal = %+v, want %q on arm %q", ref, c.wantReason, wantArm)
+				}
+			})
+		}
+		t.Run(arm+"/the Default unit a restriction put the run in", func(t *testing.T) {
+			f.holds()
+			run := f.run(&store.DefaultUnitID, f.strict)
+			ref, err := f.srv.ownerMembershipRefusal(ctx, run, nil)
+			if err != nil || ref == nil || ref.reason != reasonUnitMembershipGone {
+				t.Errorf("a governed Default-unit run with a strict workspace and no membership = %+v, %v, want %s", ref, err, reasonUnitMembershipGone)
+			}
+		})
+	}
+}
+
+// TestOwnerUnitRefusesAnOperatorRunWhoseComponentIsGone: an operator-owned run, held to no pin, is still refused
+// component_gone by ownerUnit once an organisation component it recorded is deleted, and passes while it exists.
+func TestOwnerUnitRefusesAnOperatorRunWhoseComponentIsGone(t *testing.T) {
+	f, _ := newOwnerFixture(t)
+	cs := f.withRunComponents(reviveOrgRow)
+	run := f.st.run
+	ungoverned := false
+	run.OperatorOwned, run.CreatedBy, run.UnitID, run.LaunchGoverned = true, "", nil, &ungoverned
+	for name, ctx := range map[string]context.Context{
+		"no session":    context.Background(),
+		"another admin": operatorCtx("sub-other-admin", "other@corp.example", oidc.RoleAdmin),
+	} {
+		cs.org[reviveOrgComponent] = true
+		if p, ref := f.srv.ownerUnit(ctx, run); p != nil || ref != nil {
+			t.Errorf("%s, component present: ownerUnit = %v, %+v, want nil and nil", name, p, ref)
+		}
+		delete(cs.org, reviveOrgComponent)
+		if _, ref := f.srv.ownerUnit(ctx, run); ref == nil || ref.reason != reasonOwnerComponentGone {
+			t.Errorf("%s, component removed: ownerUnit refusal = %+v, want %s", name, ref, reasonOwnerComponentGone)
+		}
+	}
+}
