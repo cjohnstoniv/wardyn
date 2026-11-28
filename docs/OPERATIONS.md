@@ -1570,7 +1570,7 @@ takes effect when, from its own clock:
     every boot for 29 days leaves it where it was.
   - Restating the current value withdraws a pending decrease.
   - `GET /audit/retention` shows a decrease as pending only until its date. After that the new window is the effective one, though the sweeper may not yet have rewritten the stored row.
-- the boot that records a change writes an `audit.retention.set` audit row.
+- every call that records a change writes an `audit.retention.set` audit row.
 
 Set the same value on every replica. `GET /audit/retention` (`wardyn audit retention`) shows the effective and the
 pending policy.
