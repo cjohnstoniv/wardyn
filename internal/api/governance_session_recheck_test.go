@@ -38,7 +38,10 @@ func TestRecheckLiveSessionRefusesACutSession(t *testing.T) {
 			c.cut(rev)
 
 			err := s.recheckApprover(r.Context(), r, &govCovQuerier{}, governanceChangeKinds[govKindGrant])
-			_, tokenErr := s.recheckLiveToken(r.Context(), &govCovQuerier{})
+			tok, tokenErr := s.recheckLiveToken(r.Context(), &govCovQuerier{})
+			if tok != nil {
+				t.Fatalf("recheckLiveToken returned a token %+v for a session caller, want nil", tok)
+			}
 			if c.wantStatus == 0 {
 				if err != nil || tokenErr != nil {
 					t.Fatalf("intact session: recheckApprover = %v, recheckLiveToken = %v, want nil and nil", err, tokenErr)
