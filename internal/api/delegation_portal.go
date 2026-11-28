@@ -243,6 +243,7 @@ func (s *Server) portalExchange(w http.ResponseWriter, r *http.Request, d types.
 		}
 	}
 	raw := newBearer(delegatedTokenPrefix)
+	minting := s.cfg.Now()
 	grant, dbnow, err := pgs.MintPortalGrant(ctx, types.PortalGrant{
 		ID: uuid.New(), DelegateID: d.ID, Principal: subj.Principal, UserType: d.UserType, SubjectIssuedAt: subj.IssuedAt, RevSeq: issue.Seq,
 	}, raw, subj.GrantEnd, portalGrantTTL(d), d.AdmissionRev)
@@ -268,13 +269,26 @@ func (s *Server) portalExchange(w http.ResponseWriter, r *http.Request, d types.
 		data[k] = v
 	}
 	s.recordAudit(ctx, s.auditEvent(nil, types.ActorSystem, delegateActor(d.ID), "delegation.exchange", grant.Principal, "success", mustJSON(data)))
+	// The grant's life at the reply: the mint's database clock plus every second spent since the mint was asked
+	// for (the stamp, the sweep and the audit above). Computed once, here, and used for both answers.
+	left := grant.ExpiresAt.Sub(dbnow) - s.cfg.Now().Sub(minting)
+	if left < time.Second {
+		// Minted but ended before it could be returned: no bearer leaves. The row after the success row says so.
+		data := map[string]any{"reason": "temporarily_unavailable", "cause": "grant_reply", "grant": grant.ID}
+		for k, v := range base {
+			data[k] = v
+		}
+		s.recordAudit(ctx, s.auditEvent(nil, types.ActorSystem, delegateActor(d.ID), "delegation.exchange", grant.Principal, "failure", mustJSON(data)))
+		writeOAuthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "the grant ended before it could be returned")
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"access_token":      raw,
 		"issued_token_type": tokenTypeAccessToken,
 		"token_type":        "Bearer",
-		// The grant's remaining life, never a constant: it ends by the token's own cutoff.
-		"expires_in": int(grant.ExpiresAt.Sub(dbnow) / time.Second),
+		// The grant's life at the reply (left above), never a constant and never the mint-time figure.
+		"expires_in": int(left / time.Second),
 	})
 }
 
