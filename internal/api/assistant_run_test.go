@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -377,14 +378,25 @@ func TestStepRunInsertRefusalAtThePersonsLimit(t *testing.T) {
 	}
 }
 
-// limitInsertStore refuses every insert at the person's limit, as the counted insert does for the losing start,
-// whose count before the insert saw none going.
-type limitInsertStore struct{ *govEscapeStore }
+// limitInsertStore is the counted insert of the losing start: the count before the insert saw none going, and
+// the insert refuses a run of creator that carries their limit, cancelling the request (cancel) as it loses. Any
+// other run is an unexpected insert, a server error. inserted is the run it refused.
+type limitInsertStore struct {
+	*govEscapeStore
+	creator  string
+	cancel   context.CancelFunc
+	inserted uuid.UUID
+}
 
-func (limitInsertStore) CountActiveRunsBy(context.Context, string) (int, error) { return 0, nil }
+func (*limitInsertStore) CountActiveRunsBy(context.Context, string) (int, error) { return 0, nil }
 
-func (limitInsertStore) CreateRun(context.Context, types.AgentRun) (types.AgentRun, error) {
-	return types.AgentRun{}, &store.ConcurrentRunLimitError{Limit: 1, Active: 1}
+func (l *limitInsertStore) CreateRun(_ context.Context, run types.AgentRun) (types.AgentRun, error) {
+	if run.CreatedBy != l.creator || run.ConcurrentRunLimit != 1 || l.inserted != uuid.Nil {
+		return types.AgentRun{}, fmt.Errorf("unexpected insert of run %s by %q with limit %d", run.ID, run.CreatedBy, run.ConcurrentRunLimit)
+	}
+	l.inserted = run.ID
+	l.cancel()
+	return types.AgentRun{}, &store.ConcurrentRunLimitError{Limit: run.ConcurrentRunLimit, Active: 1}
 }
 
 // assistantRevokeSpy records each release of a run identity and whether its context was still usable, and counts
@@ -449,17 +461,21 @@ func TestAssistantLaunchRefusedAtTheLimitReleasesItsIdentity(t *testing.T) {
 		Limits: types.GovernanceLimits{MaxConcurrentRuns: 1}}
 	srv, st, _ := govEscapeFixture(t, &capStore{govProfile: profile, govTier: types.CapabilitySubjectGroup, govHasGroupTier: true})
 	srv.cfg.Runner = &fakeRunner{}
-	srv.cfg.Store = limitInsertStore{govEscapeStore: st}
+	ctx, cancel := context.WithCancel(govMemberCtx([]string{"eng"}, false))
+	defer cancel()
+	lis := &limitInsertStore{govEscapeStore: st, creator: "bob@corp.example", cancel: cancel}
+	srv.cfg.Store = lis
 	spy := &assistantRevokeSpy{Provider: srv.cfg.Identity}
 	srv.cfg.Identity = spy
-	ctx, cancel := context.WithCancel(govMemberCtx([]string{"eng"}, false))
 	_, err := srv.assistantNewRun(ctx, "bob@corp.example", types.AssistantBinding{ProviderID: "a", ProviderUID: "uid-a", Model: "m1"})
-	cancel()
 	if ref := srv.assistantLaunchRefusal(err); ref.status != http.StatusConflict || ref.reason != reasonAssistantAtRunLimit {
 		t.Fatalf("the losing start = %v (%d %s), want 409 %s", err, ref.status, ref.reason, reasonAssistantAtRunLimit)
 	}
-	if len(spy.revoked) != 1 || spy.revoked[0] == uuid.Nil || spy.ctxErrs[0] != nil || !spy.bounded[0] {
-		t.Errorf("releases %v (context errors %v, bounded %v), want one release of the run's identity on a live, bounded context",
-			spy.revoked, spy.ctxErrs, spy.bounded)
+	if ctx.Err() == nil {
+		t.Fatal("the request was not cancelled at the losing insert")
+	}
+	if len(spy.revoked) != 1 || spy.revoked[0] != lis.inserted || spy.ctxErrs[0] != nil || !spy.bounded[0] {
+		t.Errorf("releases %v (context errors %v, bounded %v), want one release of the refused run %s on a live, bounded context",
+			spy.revoked, spy.ctxErrs, spy.bounded, lis.inserted)
 	}
 }
