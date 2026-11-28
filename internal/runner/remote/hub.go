@@ -117,6 +117,14 @@ type hubSession struct {
 	// holds mu across its store lookups: Online reads it instead of reading the held mu as a session
 	// in transition. Nil whenever no check runs.
 	activityPeer atomic.Pointer[runnerwire.Peer]
+	// hub is the Hub that made this session; nil only for a session built outside one.
+	hub *Hub
+	// fenced is the last peer whose authority expired (authorityDue): it reads offline, is never made READY and
+	// is never resumed, while a peer that replaced it is untouched.
+	fenced atomic.Pointer[runnerwire.Peer]
+	// authorityRead is when start's admission read of the stored row began, the first read confirming the
+	// session it admits. Under mu.
+	authorityRead time.Time
 }
 
 // perRunLimits is the per-run CPU (milli-CPU) and memory (MiB) AUTH_OK names; zero when the runner
@@ -154,17 +162,21 @@ type Hub struct {
 	// rechecking is the sessions whose last stored-row action (recheckRow) is still running: recheckAll starts each
 	// action and does not wait for it, so a stuck one is skipped at the next tick, never doubled. Under mu.
 	rechecking map[*runnerwire.Peer]bool
+	// clock times each session's authority deadline and the recheck schedule.
+	clock hubClock
 }
 
 // liveSession is one session the stored-row recheck covers.
 type liveSession struct {
-	id uuid.UUID
-	s  *hubSession
+	id   uuid.UUID
+	s    *hubSession
+	link *Link
+	auth *peerAuthority
 }
 
 // NewHub does not enable dispatch when Admit is absent.
 func NewHub(ctx context.Context, cfg HubConfig) *Hub {
-	h := &Hub{ctx: ctx, cfg: cfg, sessions: map[uuid.UUID]*hubSession{}, live: map[*runnerwire.Peer]liveSession{}, rechecking: map[*runnerwire.Peer]bool{}, recheckEvery: storedRowRecheck}
+	h := &Hub{ctx: ctx, cfg: cfg, sessions: map[uuid.UUID]*hubSession{}, live: map[*runnerwire.Peer]liveSession{}, rechecking: map[*runnerwire.Peer]bool{}, recheckEvery: storedRowRecheck, clock: realClock{}}
 	context.AfterFunc(ctx, h.Close)
 	return h
 }
@@ -257,7 +269,7 @@ func (h *Hub) lockSession(id uuid.UUID) (*hubSession, error) {
 		return nil, runnerwire.ErrLinkDown
 	}
 	if h.sessions[id] == nil {
-		h.sessions[id] = &hubSession{}
+		h.sessions[id] = &hubSession{hub: h}
 	}
 	s := h.sessions[id]
 	// TryLock cannot wait while holding the map lock: expiry takes these
@@ -281,13 +293,13 @@ func (h *Hub) serveClaimed(ctx context.Context, conn runnerwire.Conn, row types.
 	s.mu.Unlock()
 	if err != nil {
 		if peer != nil {
+			h.removeLive(peer)
 			h.ended(row.ID, s, peer)
 		} else {
 			h.dropEmpty(row.ID, s)
 		}
 		return err
 	}
-	h.addLive(row.ID, s, peer)
 	select {
 	case <-peer.Done():
 	case <-ctx.Done():
@@ -304,37 +316,69 @@ func (h *Hub) serveClaimed(ctx context.Context, conn runnerwire.Conn, row types.
 // only a fresh session carries PENDING.
 var errFreshSessionRequired = errors.New("runner: an action was queued for this runner; a fresh session carries it")
 
-// storedRowRecheck bounds how long a session outlives a revocation, or its
-// owner's deactivation, committed through another replica. NewHub reads it once.
-var storedRowRecheck = runnerwire.PingInterval
+// maxUnconfirmedAuthority is the published bound on how long a session outlives the last read that confirmed its
+// runner's stored row as claimed. At it the session ends, whether or not a read is still running.
+const maxUnconfirmedAuthority = 15 * time.Second
+
+// authorityRefresh is how often the stored-row recheck runs, and how long its batched read may take: a session's
+// first read starts at most one refresh after admission and lands at least one refresh before its deadline.
+const authorityRefresh = maxUnconfirmedAuthority / 3
+
+// storedRowRecheck is how often the stored-row recheck runs, so it also bounds how long a session outlives a
+// revocation, or its owner's deactivation, committed through another replica. NewHub reads it once.
+var storedRowRecheck = authorityRefresh
 
 // reasonOwnerInactive is the GOAWAY reason of a runner whose owner is deactivated.
 const reasonOwnerInactive = "runner_owner_inactive"
 
 var errOwnerInactive = errors.New("runner hub: the runner's owner is deactivated")
 
-func (h *Hub) addLive(id uuid.UUID, s *hubSession, peer *runnerwire.Peer) {
+// addLive puts peer under the stored-row recheck, its authority confirmed by the read that began at confirmed, and
+// arms its deadline. start calls it before the peer runs or its link can be made READY. A deadline already reached
+// is refused, with nothing registered.
+func (h *Hub) addLive(id uuid.UUID, s *hubSession, link *Link, peer *runnerwire.Peer, confirmed time.Time) error {
 	h.mu.Lock()
-	h.live[peer] = liveSession{id: id, s: s}
+	deadline := confirmed.Add(maxUnconfirmedAuthority)
+	if !h.clock.Now().Before(deadline) {
+		h.mu.Unlock()
+		return errAuthorityLapsed
+	}
+	auth := &peerAuthority{}
+	h.live[peer] = liveSession{id: id, s: s, link: link, auth: auth}
+	h.armAuthority(peer, auth, deadline)
 	h.mu.Unlock()
 	h.recheckOnce.Do(func() { go h.recheckLoop() })
+	return nil
 }
 
 func (h *Hub) removeLive(peer *runnerwire.Peer) {
 	h.mu.Lock()
+	if ls, ok := h.live[peer]; ok {
+		ls.auth.stop()
+	}
 	delete(h.live, peer)
 	h.mu.Unlock()
 }
 
-// recheckLoop runs the stored-row recheck every recheckEvery until the daemon stops or the Hub closes.
+// recheckLoop runs the stored-row recheck every recheckEvery until the daemon stops or the Hub closes. Each period
+// is timed from the start of the last recheck, not its end, so a slow read does not stretch the cadence.
 func (h *Hub) recheckLoop() {
-	t := time.NewTicker(h.recheckEvery)
-	defer t.Stop()
+	tick := make(chan struct{}, 1)
+	arm := func() {
+		h.clock.AfterFunc(h.recheckEvery, func() {
+			select {
+			case tick <- struct{}{}:
+			default:
+			}
+		})
+	}
+	arm()
 	for {
 		select {
 		case <-h.ctx.Done():
 			return
-		case <-t.C:
+		case <-tick:
+			arm()
 			if !h.recheckAll(h.ctx) {
 				return
 			}
@@ -343,11 +387,12 @@ func (h *Hub) recheckLoop() {
 }
 
 // recheckAll is the stored-row recheck of every live session at once: one read of their runner rows, one read
-// of the runners switch, and one owner check per person, all under a timeout of one recheckEvery. Each session is
-// then ended as recheckRow decides, in a goroutine of its own that recheckAll does not wait for, and only if that
-// session's last action has finished: a stalled link, or an admission holding a runner's slot, delays that session
-// alone, never another runner's revocation. A row that cannot be read is checked again at the next tick, as before.
-// It reports false once the Hub is closed.
+// of the runners switch, and one owner check per person, all under a timeout of one recheckEvery, at most
+// authorityRefresh. Each session is then ended as recheckRow decides, in a goroutine of its own that recheckAll
+// does not wait for, and only if that session's last action has finished: a stalled link, or an admission holding
+// a runner's slot, delays that session alone, never another runner's revocation. A row that cannot be read is
+// checked again at the next tick, but leaves its sessions' deadlines where they were (confirmAuthority). It reports
+// false once the Hub is closed.
 func (h *Hub) recheckAll(ctx context.Context) bool {
 	h.mu.Lock()
 	if h.closed {
@@ -356,9 +401,12 @@ func (h *Hub) recheckAll(ctx context.Context) bool {
 	}
 	live := maps.Clone(h.live)
 	h.mu.Unlock()
-	rctx, cancel := context.WithTimeout(ctx, h.recheckEvery)
+	rctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	defer h.clock.AfterFunc(min(h.recheckEvery, authorityRefresh), cancel)()
+	readAt := h.clock.Now()
 	rows := h.lookupLive(rctx, live)
+	h.confirmAuthority(live, rows, readAt)
 	if len(rows) == 0 {
 		return true
 	}
@@ -500,7 +548,8 @@ func (h *Hub) start(ctx context.Context, conn runnerwire.Conn, row types.Runner,
 	id := row.ID
 	// Admission may wait on durable routing. Re-read under the session lock
 	// so a revocation that found no attached peer cannot leave a stale row
-	// poised to attach afterwards.
+	// poised to attach afterwards. This read is the first to confirm the session's authority.
+	s.authorityRead = h.clock.Now()
 	current, err := h.cfg.Lookup(ctx, id)
 	if err != nil || current.ID != id || current.State != types.RunnerClaimed ||
 		string(current.PublicKey) != string(row.PublicKey) || current.OrgURLSHA256 != row.OrgURLSHA256 {
@@ -553,6 +602,11 @@ func (h *Hub) start(ctx context.Context, conn runnerwire.Conn, row types.Runner,
 		a.Link.stateFinal(peer)
 	}
 	s.peer, s.link, s.ended = peer, a.Link, time.Time{}
+	// The authority bound covers the peer before it runs, so no admission step can outlast it unfenced.
+	if err := h.addLive(id, s, a.Link, peer, s.authorityRead); err != nil {
+		peer.Close()
+		return peer, err
+	}
 	last := uint64(0)
 	if resumed {
 		last = auth.Resume.LastSeq
@@ -562,13 +616,15 @@ func (h *Hub) start(ctx context.Context, conn runnerwire.Conn, row types.Runner,
 		return peer, err
 	}
 	if resumed {
-		err = a.Link.Ready(peer)
 		// An action queued after the PENDING read above is not carried by a resumed session: end it, so
-		// the runner's next one is fresh and delivers it.
+		// the runner's next one is fresh and delivers it. The link is made READY only after this read, under
+		// authority still in force. An action queued after the read finds the link not ready, and its queueing
+		// ends this session itself (Link.requireFresh: a resumed session is past its final STATE page).
+		if open, perr := a.Pending(ctx); perr != nil || len(open) != 0 {
+			err = errors.Join(errFreshSessionRequired, perr)
+		}
 		if err == nil {
-			if open, perr := a.Pending(ctx); perr != nil || len(open) != 0 {
-				err = errors.Join(errFreshSessionRequired, perr)
-			}
+			err = s.ready(a.Link, peer)
 		}
 		if err == nil && a.Ready != nil {
 			a.Ready()
@@ -594,7 +650,7 @@ func (h *Hub) start(ctx context.Context, conn runnerwire.Conn, row types.Runner,
 }
 
 func (h *Hub) resume(ctx context.Context, s *hubSession, request *runnerwire.Resume) (runnerwire.PeerConfig, bool, error) {
-	if request == nil || !s.readyFor(request.SessionID) || s.peer == nil ||
+	if request == nil || !s.readyFor(request.SessionID) || s.peer == nil || s.fenced.Load() == s.peer ||
 		(!s.ended.IsZero() && time.Since(s.ended) > runnerwire.ResumeWindow) {
 		return runnerwire.PeerConfig{}, false, nil
 	}
@@ -685,7 +741,7 @@ func configureAdmission(ctx context.Context, cfg *runnerwire.PeerConfig, resumed
 			if !state || ready || len(f.Payload) != 0 {
 				return fmt.Errorf("%w: unexpected READY", runnerwire.ErrBadFrame)
 			}
-			if err := a.Link.Ready(peer()); err != nil {
+			if err := session.ready(a.Link, peer()); err != nil {
 				return err
 			}
 			if a.Ready != nil {

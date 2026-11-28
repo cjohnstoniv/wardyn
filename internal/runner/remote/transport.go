@@ -40,6 +40,8 @@ type Link struct {
 	// stated: the attached session's final STATE page reached the org, or the session was resumed.
 	// Past judging that page the org refuses no session for a queued action (requireFresh).
 	stated bool
+	// admit is the check readyIf opened the gate under; readyNow asks it again. Nil when none.
+	admit func() bool
 }
 
 var _ Transport = (*Link)(nil)
@@ -80,7 +82,7 @@ func (l *Link) current() *runnerwire.Peer {
 func (l *Link) Online() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.ready && l.peer != nil && l.peer.Online()
+	return l.readyNow() && l.peer != nil && l.peer.Online()
 }
 
 func (l *Link) Call(ctx context.Context, method string, args, result any, opts ...runnerwire.CallOption) error {

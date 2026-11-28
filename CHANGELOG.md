@@ -49,6 +49,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - An issuer portal exchange for a person suspended while the exchange was running is now refused and mints no grant. It used to return a grant to the portal.
 - A server with no session cutoff store now answers an issuer portal grant with 503 `token_lookup_unavailable`, as it does when the cutoff cannot be read. It used to accept a grant minted on another server without checking the person's cutoff.
 - A drive that was reclaimed after its person's purge no longer comes back on `GET /scim/status` once 200 newer reclaims are recorded.
+- A runner whose record the server cannot read now loses its session 15 seconds after the last read that confirmed it, even while every read is failing, and a session still being admitted or resumed takes no work until its checks finish inside that time. Before, repeated failed checks kept the session open, so a runner revoked during a database outage could stay connected until reads came back. Runner sessions are now checked every 5 seconds, and a runner sent away this way reconnects with a fresh session once its record reads as claimed; it is not revoked.
 
 ### Fixed
 
