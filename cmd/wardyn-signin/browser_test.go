@@ -259,9 +259,9 @@ func TestCDPArgs_Session(t *testing.T) {
 // A command the browser never answers fails on its own after cdpCallTimeout, and the calls after it
 // still get their own replies; its late reply goes to nobody.
 func TestCallIn_DeadlineFreesTheBroker(t *testing.T) {
-	old := cdpCallTimeout
-	cdpCallTimeout = 100 * time.Millisecond
-	t.Cleanup(func() { cdpCallTimeout = old })
+	old := cdpCallTimeout.get()
+	cdpCallTimeout.set(100 * time.Millisecond)
+	t.Cleanup(func() { cdpCallTimeout.set(old) })
 	cdpW, browserR := net.Pipe()
 	browserW, cdpR := net.Pipe()
 	t.Cleanup(func() { _ = cdpW.Close(); _ = browserR.Close(); _ = browserW.Close(); _ = cdpR.Close() })
@@ -314,9 +314,9 @@ func TestCallIn_DeadlineFreesTheBroker(t *testing.T) {
 
 // A browser that exits while a call waits fails that call at once, not after cdpCallTimeout.
 func TestCallIn_PipeEndFailsAWaitingCall(t *testing.T) {
-	old := cdpCallTimeout
-	cdpCallTimeout = 30 * time.Second
-	t.Cleanup(func() { cdpCallTimeout = old })
+	old := cdpCallTimeout.get()
+	cdpCallTimeout.set(30 * time.Second)
+	t.Cleanup(func() { cdpCallTimeout.set(old) })
 	cdpW, browserR := net.Pipe()
 	browserW, cdpR := net.Pipe()
 	t.Cleanup(func() { _ = cdpW.Close(); _ = browserR.Close(); _ = browserW.Close(); _ = cdpR.Close() })
@@ -348,9 +348,9 @@ func TestCallIn_PipeEndFailsAWaitingCall(t *testing.T) {
 // A browser that stops reading its pipe fails the stalled write by the call's deadline, and the
 // calls after it run once the browser reads again.
 func TestCallIn_WriteDeadlineFreesAStalledPipe(t *testing.T) {
-	old := cdpCallTimeout
-	cdpCallTimeout = 100 * time.Millisecond
-	t.Cleanup(func() { cdpCallTimeout = old })
+	old := cdpCallTimeout.get()
+	cdpCallTimeout.set(100 * time.Millisecond)
+	t.Cleanup(func() { cdpCallTimeout.set(old) })
 	cdpW, browserR := net.Pipe()
 	browserW, cdpR := net.Pipe()
 	t.Cleanup(func() { _ = cdpW.Close(); _ = browserR.Close(); _ = browserW.Close(); _ = cdpR.Close() })
@@ -393,12 +393,12 @@ func TestCallIn_WriteDeadlineFreesAStalledPipe(t *testing.T) {
 // answers reaches the caller as "did not answer within", never as the caller's own read timeout or a
 // closed socket. The I-5 image check reads that text.
 func TestCtlCall_UnansweredCommandGetsTheServersReply(t *testing.T) {
-	if !(cdpCallTimeout < ctlServerDeadline() && ctlServerDeadline() < ctlClientDeadline()) {
-		t.Fatalf("deadlines call %s, server %s, caller %s: want each longer than the last", cdpCallTimeout, ctlServerDeadline(), ctlClientDeadline())
+	if !(cdpCallTimeout.get() < ctlServerDeadline() && ctlServerDeadline() < ctlClientDeadline()) {
+		t.Fatalf("deadlines call %s, server %s, caller %s: want each longer than the last", cdpCallTimeout.get(), ctlServerDeadline(), ctlClientDeadline())
 	}
-	old := cdpCallTimeout
-	cdpCallTimeout = 100 * time.Millisecond
-	t.Cleanup(func() { cdpCallTimeout = old })
+	old := cdpCallTimeout.get()
+	cdpCallTimeout.set(100 * time.Millisecond)
+	t.Cleanup(func() { cdpCallTimeout.set(old) })
 	cdpW, browserR := net.Pipe()
 	browserW, cdpR := net.Pipe()
 	t.Cleanup(func() { _ = cdpW.Close(); _ = browserR.Close(); _ = browserW.Close(); _ = cdpR.Close() })
@@ -420,9 +420,10 @@ func TestCtlCall_UnansweredCommandGetsTheServersReply(t *testing.T) {
 // bound that ignores cdpCallTimeout: with both shortened, a caller whose server never answers and a
 // server whose caller never asks are each let go within a second.
 func TestCtlSocket_EachEndKeepsItsOwnDeadline(t *testing.T) {
-	oldCall, oldSlack := cdpCallTimeout, ctlSlack
-	cdpCallTimeout, ctlSlack = 100*time.Millisecond, 100*time.Millisecond
-	t.Cleanup(func() { cdpCallTimeout, ctlSlack = oldCall, oldSlack })
+	oldCall, oldSlack := cdpCallTimeout.get(), ctlSlack.get()
+	cdpCallTimeout.set(100 * time.Millisecond)
+	ctlSlack.set(100 * time.Millisecond)
+	t.Cleanup(func() { cdpCallTimeout.set(oldCall); ctlSlack.set(oldSlack) })
 
 	// The caller: a server that accepts and never answers.
 	silent := filepath.Join(t.TempDir(), "silent.sock")
