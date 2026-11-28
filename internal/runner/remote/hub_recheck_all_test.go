@@ -1044,7 +1044,7 @@ func TestHubAuthorityFreshReadyAtTheDeadlineWithALateTimer(t *testing.T) {
 	check(t, before.ready() == nil, "a READY before the deadline was refused")
 	check(t, before.link.Online() && before.s.readyID.Load() != nil && before.readies.Load() == 1, "a READY before the deadline was not admitted")
 	check(t, hub.Online(before.id), "a session READY before its deadline reads offline")
-	if _, err := before.link.pinSession(); err != nil {
+	if _, err := before.link.pinSession(t.Context()); err != nil {
 		t.Fatalf("a pin before the deadline: %v", err)
 	}
 
@@ -1086,7 +1086,7 @@ func requireLinkRefuses(t *testing.T, link *Link, when string) {
 	if err := link.Send(t.Context(), runnerwire.Frame{Type: runnerwire.TypeLease}); !errors.Is(err, runner.ErrRunnerOffline) {
 		t.Fatalf("%s: a send: %v, want refused offline", when, err)
 	}
-	if _, err := link.pinSession(); !errors.Is(err, runner.ErrRunnerOffline) {
+	if _, err := link.pinSession(t.Context()); !errors.Is(err, runner.ErrRunnerOffline) {
 		t.Fatalf("%s: a new pin: %v, want refused offline", when, err)
 	}
 }
