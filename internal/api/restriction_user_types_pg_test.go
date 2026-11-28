@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -307,8 +308,10 @@ func TestUserTypeRestrictions_OwnerReviveUnusableSnapshot(t *testing.T) {
 			if n := e.staleRefusals(); n != 1 {
 				t.Errorf("owner revive: %d authz.denied rows naming %s, want 1", n, authz.ReasonGroupsSnapshotStale)
 			}
-			if _, rerr := e.srv.reviveCeiling(ctxFn(), utRevivedOwnerRun(), types.ActorHuman, utSub); rerr == nil {
-				t.Errorf("owner revive ceiling: resolved, want the revive refused")
+			// What reaches the client: 403 groups_snapshot_stale, not a 503 for an unreadable owner.
+			if _, rerr := e.srv.reviveCeiling(ctxFn(), utRevivedOwnerRun(), types.ActorHuman, utSub); rerr == nil ||
+				rerr.status != http.StatusForbidden || rerr.reason != reasonGroupsSnapshotStale {
+				t.Errorf("owner revive ceiling: %+v, want 403 %s", rerr, reasonGroupsSnapshotStale)
 			}
 		})
 		t.Run("owner revive: "+name+" snapshot, audit, records the alert", func(t *testing.T) {
@@ -324,6 +327,24 @@ func TestUserTypeRestrictions_OwnerReviveUnusableSnapshot(t *testing.T) {
 			}
 			if n := e.staleRefusals(); n != 0 {
 				t.Errorf("owner revive: %d refusal rows, want none", n)
+			}
+			if c, rerr := e.srv.reviveCeiling(ctxFn(), utRevivedOwnerRun(), types.ActorHuman, utSub); rerr != nil || slices.Contains(c.deny, "x.example") {
+				t.Errorf("owner revive ceiling: deny %v %+v, want the revive resolved without R", c.deny, rerr)
+			}
+		})
+	}
+	// The owner's stamped type was deleted after sign-in: a launch refuses it in either mode, so does a revive.
+	for _, mode := range []string{identityNarrowingEnforce, identityNarrowingAudit} {
+		t.Run("owner revive: "+mode+", a deleted user type is refused", func(t *testing.T) {
+			e, _ := newUTEnv(t, mode, false)
+			addR(e)
+			ghost := withOIDCUserType(utPersonCtx(), "ghost-type")
+			if list, err := e.srv.reviveIdentityRestrictions(ghost, utRevivedOwnerRun()); !errors.Is(err, errUserTypeUnknown) {
+				t.Fatalf("owner revive: %v %v, want %v", list, err, errUserTypeUnknown)
+			}
+			if _, rerr := e.srv.reviveCeiling(ghost, utRevivedOwnerRun(), types.ActorHuman, utSub); rerr == nil ||
+				rerr.status != http.StatusForbidden || rerr.reason != string(authz.ReasonUserTypeUnknown) {
+				t.Errorf("owner revive ceiling: %+v, want 403 %s", rerr, authz.ReasonUserTypeUnknown)
 			}
 		})
 	}
