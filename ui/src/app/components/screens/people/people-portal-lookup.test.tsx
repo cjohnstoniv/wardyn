@@ -16,6 +16,7 @@ import type { PersonSummary } from "../../../lib/types";
 const listMock = vi.fn();
 const getMock = vi.fn();
 const lookupMock = vi.fn();
+const portalsMock = vi.fn();
 vi.mock("../../../lib/api/people", () => ({
   people: {
     list: (...a: unknown[]) => listMock(...a),
@@ -23,7 +24,7 @@ vi.mock("../../../lib/api/people", () => ({
     portalPerson: (...a: unknown[]) => lookupMock(...a),
     create: vi.fn(),
     tokens: () => Promise.resolve([]),
-    portals: () => Promise.resolve({ portals_used: [] }),
+    portals: (...a: unknown[]) => portalsMock(...a),
     signOutEverywhere: vi.fn(),
     removeSSHKeys: vi.fn(),
   },
@@ -44,6 +45,7 @@ vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { PeopleScreen } from "./people-screen";
+import { PEOPLE_PAGE as P } from "../../wardyn/copy/people";
 
 const ISSUER = "https://login.example.org";
 const SAM: PersonSummary = {
@@ -82,6 +84,7 @@ beforeEach(() => {
   listMock.mockReset();
   getMock.mockReset();
   lookupMock.mockReset();
+  portalsMock.mockReset().mockResolvedValue({ state: "active", portals_used: [] });
   listMock.mockResolvedValue({ people: [] });
   getMock.mockImplementation((principal: string) => Promise.resolve(principal === SAM.principal ? SAM : undefined));
 });
@@ -94,6 +97,32 @@ describe("finding a portal person by issuer and person ID", () => {
     expect(lookupMock).toHaveBeenCalledWith(ISSUER, "sub-sam");
     expect(drawer.getByText("Portal person")).toBeInTheDocument();
     expect(drawer.getByText(ISSUER)).toBeInTheDocument();
+  });
+
+  // A purge leaves deactivated_at on the person, so the summary alone reads Deactivated: the portals read says purged.
+  it("a purged portal person found by lookup reads Purged, with no portal history", async () => {
+    getMock.mockImplementation((principal: string) =>
+      Promise.resolve(principal === SAM.principal ? { ...SAM, deactivated_at: new Date(Date.now() - 86_400_000).toISOString() } : undefined),
+    );
+    lookupMock.mockResolvedValue({ principal: SAM.principal, state: "purged", display_email: "sam@example.com", portals_used: [] });
+    portalsMock.mockResolvedValue({ state: "purged", portals_used: [] });
+    await find(ISSUER, "sub-sam");
+    const drawer = within(await screen.findByRole("dialog"));
+    expect(await drawer.findByText(P.STATE_PURGED)).toBeInTheDocument();
+    expect(drawer.queryByText(P.STATE_DEACTIVATED)).toBeNull();
+  });
+
+  it("a deactivated portal person still reads Deactivated", async () => {
+    getMock.mockImplementation((principal: string) =>
+      Promise.resolve(principal === SAM.principal ? { ...SAM, deactivated_at: new Date(Date.now() - 86_400_000).toISOString() } : undefined),
+    );
+    lookupMock.mockResolvedValue({ principal: SAM.principal, state: "deactivated", display_email: "sam@example.com", portals_used: [] });
+    portalsMock.mockResolvedValue({ state: "deactivated", portals_used: [] });
+    await find(ISSUER, "sub-sam");
+    const drawer = within(await screen.findByRole("dialog"));
+    await waitFor(() => expect(portalsMock).toHaveBeenCalled());
+    expect(await drawer.findByText(P.STATE_DEACTIVATED)).toBeInTheDocument();
+    expect(drawer.queryByText(P.STATE_PURGED)).toBeNull();
   });
 
   it("says the issuer is not registered, and to check its spelling", async () => {

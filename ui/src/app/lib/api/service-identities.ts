@@ -13,9 +13,21 @@ import type {
   MintServiceTokenRequest,
   ServiceIdentity,
 } from "../types/service-identities";
-import { asJson, asNoContent, unwrapList, wfetch, withLimit } from "./core";
+import { asJson, asNoContent, LIST_LIMIT, unwrapList, wfetch, withLimit } from "./core";
 
 const tokensPath = (name: string) => `/me/service-identities/${encodeURIComponent(name)}/tokens`;
+
+// Both routes page by limit and offset and set X-Wardyn-Truncated while more remain; a list that stops at one
+// page hides active identities behind retired ones.
+async function readAll<T>(path: string): Promise<T[]> {
+  const all: T[] = [];
+  for (;;) {
+    const res = await wfetch(`${path}${path.includes("?") ? "&" : "?"}limit=${LIST_LIMIT}&offset=${all.length}`, { method: "GET" });
+    const page = unwrapList<T>(await asJson<unknown>(res));
+    all.push(...page);
+    if (page.length === 0 || res.headers.get("X-Wardyn-Truncated") !== "true") return all;
+  }
+}
 
 export const serviceIdentities = {
   // GET /api/v1/me/invitations -> the caller's own pending invitations.
@@ -48,14 +60,12 @@ export const serviceIdentities = {
 
   // GET /api/v1/me/service-identities -> the identities the caller sponsors, retired ones included.
   async listMine(): Promise<ServiceIdentity[]> {
-    return unwrapList<ServiceIdentity>(
-      await asJson<unknown>(await wfetch(withLimit("/me/service-identities"), { method: "GET" })),
-    );
+    return readAll<ServiceIdentity>("/me/service-identities");
   },
 
   // GET /api/v1/service-identities -> every identity, retired ones included (security tier): the Bind namespace dialog's choices.
   async listAll(): Promise<ServiceIdentity[]> {
-    return unwrapList<ServiceIdentity>(await asJson<unknown>(await wfetch(withLimit("/service-identities"), { method: "GET" })));
+    return readAll<ServiceIdentity>("/service-identities");
   },
 
   // POST /api/v1/me/service-identities/{name}/tokens -> 201 with the new token, `token` holding the plaintext.
