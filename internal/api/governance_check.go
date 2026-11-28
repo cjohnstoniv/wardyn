@@ -159,6 +159,7 @@ func (s *Server) handleGovernanceCheck(w http.ResponseWriter, r *http.Request) {
 		ceilingRunRefusal(err).write(s, w, r)
 		return
 	}
+	resp.PortalPinsNotIncluded = slices.ContainsFunc(users, types.IsPortalPersonPrincipal)
 	if scope != nil {
 		resp = resp.within(scope, runIn, pick)
 		if err := s.trimContextPaths(r.Context(), resp.Contexts); err != nil {
@@ -268,6 +269,10 @@ type governanceCheckResponse struct {
 	// Workspaces are the workspaces the person owns, grouped by the unit each is pinned to (a nil
 	// unit_id is the group pinned to none).
 	Workspaces []checkWorkspaceGroup `json:"workspaces,omitempty"`
+	// PortalPinsNotIncluded is set when a previewed subject is an issuer portal's person. A portal's
+	// unit pin places its people only on a request that comes through that portal, and one person can
+	// sit under several portals, so the preview names no pin and may differ from where a portal run lands.
+	PortalPinsNotIncluded bool `json:"portal_pins_not_included,omitempty"`
 }
 
 // checkRestriction is one restriction covering the person.
