@@ -4,14 +4,15 @@
  */
 
 // What a replaced scene frees while the canvas stays mounted: every InstancedMesh the old groups held, and the
-// persistent comet and impact layers' meshes when they go.
+// persistent comet and impact layers' meshes when they go; and how a raycast hit maps back to its model node.
 import { renderHook } from "@testing-library/react";
-import { type Group, InstancedMesh } from "three";
+import { BoxGeometry, BufferGeometry, Float32BufferAttribute, type Group, InstancedMesh, LineSegments, Matrix4, Mesh, Raycaster, Vector3 } from "three";
 import { describe, expect, it, vi } from "vitest";
 import type { RunWalls } from "../../../../lib/api/walls-view";
 import { buildRunModel, type RunScene } from "../walls-model";
 import { createImpactLayer } from "./impacts";
-import { useSceneGroups } from "./scene-groups";
+import { materialFor } from "./materials";
+import { nodeIdOf, useSceneGroups } from "./scene-groups";
 import { createTraffic } from "./traffic";
 
 const body = (hosts: string[]): RunWalls => ({
@@ -64,5 +65,51 @@ describe("freeing the run scene's instanced buffers", () => {
     traffic.dispose();
     impacts.dispose();
     for (const s of spies) expect(s).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("mapping a raycast hit to its model node", () => {
+  // A ray straight down the z axis at x, from in front of everything.
+  const hitsAt = (x: number, object: Parameters<Raycaster["intersectObject"]>[0]) => {
+    const ray = new Raycaster(new Vector3(x, 0, 10), new Vector3(0, 0, -1));
+    ray.params.Line = { threshold: 0.1 };
+    object.updateMatrixWorld(true);
+    return ray.intersectObject(object, true);
+  };
+
+  it("a LineSegments hit maps by its segment: index / 2", () => {
+    // Two vertical segments, at x = 0 and x = 2: the second starts at vertex 2.
+    const geometry = new BufferGeometry();
+    geometry.setAttribute("position", new Float32BufferAttribute([0, -1, 0, 0, 1, 0, 2, -1, 0, 2, 1, 0], 3));
+    const seg = new LineSegments(geometry, materialFor("cyan", "line"));
+    seg.userData.segmentNodeIds = ["path:a", "path:b"];
+    const [first] = hitsAt(0, seg);
+    const [second] = hitsAt(2, seg);
+    expect([first.index, second.index]).toEqual([0, 2]);
+    expect([nodeIdOf(first), nodeIdOf(second)]).toEqual(["path:a", "path:b"]);
+  });
+
+  it("an InstancedMesh hit maps by its instanceId", () => {
+    const mesh = new InstancedMesh(new BoxGeometry(0.5, 0.5, 0.5), materialFor("cyan", "glow"), 2);
+    mesh.setMatrixAt(0, new Matrix4().makeTranslation(0, 0, 0));
+    mesh.setMatrixAt(1, new Matrix4().makeTranslation(3, 0, 0));
+    mesh.computeBoundingSphere();
+    mesh.userData.instanceNodeIds = ["path:a", "path:b"];
+    const [hit] = hitsAt(3, mesh);
+    expect(hit.instanceId).toBe(1);
+    expect(nodeIdOf(hit)).toBe("path:b");
+  });
+
+  it("any other hit takes the nearest userData.nodeId on the object or its parents, else none", () => {
+    const parent = new Mesh(new BoxGeometry(1, 1, 1), materialFor("foreground", "solid"));
+    parent.userData.nodeId = "gate:direct";
+    const child = new Mesh(new BoxGeometry(0.2, 0.2, 0.2), materialFor("foreground", "solid"));
+    child.position.set(0, 0, 1);
+    parent.add(child);
+    const hits = hitsAt(0, parent);
+    expect(hits[0].object).toBe(child);
+    expect(nodeIdOf(hits[0])).toBe("gate:direct");
+    const bare = new Mesh(new BoxGeometry(1, 1, 1), materialFor("muted", "solid"));
+    expect(nodeIdOf(hitsAt(0, bare)[0])).toBeNull();
   });
 });

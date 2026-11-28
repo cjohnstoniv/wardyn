@@ -414,7 +414,11 @@ export function useWallsRun(id: string): WallsRunStore {
   // Ready only for a scene built for this viewer's key, and never once a refusal or a fresh snapshot without the
   // run is in hand: each of those shows in the render that first sees it, not after an effect.
   const refused = ends(failed);
-  const scene = built && built.key === sceneKey && !stop && !refused && !absent ? built.scene : null;
+  const shown = built && built.key === sceneKey && !stop && !refused && !absent ? built.scene : null;
+  // A base read that failed for a reason that may pass (429, 5xx, a network error) keeps the scene, but its counts
+  // are no longer current until a read succeeds.
+  const baseFailed = !!failed && !refused && !(failed instanceof WallsStopped);
+  const scene = React.useMemo(() => (shown && baseFailed && shown.baseCurrent ? { ...shown, baseCurrent: false } : shown), [shown, baseFailed]);
   let status: WallsStatus;
   if (stop) status = stop.notFound ? { kind: "notFound" } : { kind: "error", reason: stop.reason };
   else if (refused) status = statusOf(failed) !== 401 ? { kind: "notFound" } : { kind: "error", reason: reasonOf(failed) };

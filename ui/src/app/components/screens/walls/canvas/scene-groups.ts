@@ -5,9 +5,10 @@
 
 // The run scene's built groups, one set per scene object. A new scene (each beat, each base read) builds a new set,
 // and the set it replaces is freed: every geometry, and every InstancedMesh's own instance buffers. Materials are
-// shared by every caller (materialFor) and are never freed here.
+// shared by every caller (materialFor) and are never freed here. nodeIdOf maps a raycast hit on these groups back to
+// its model node.
 import * as React from "react";
-import { type Group, InstancedMesh, Line, Mesh } from "three";
+import { type Group, InstancedMesh, type Intersection, Line, Mesh, type Object3D } from "three";
 import type { RunScene } from "../walls-model";
 import { buildBadge } from "./badge";
 import { buildExitDoor } from "./exit-door";
@@ -50,4 +51,15 @@ export function useSceneGroups(scene: RunScene): Group[] {
   const groups = React.useMemo(() => buildGroups(scene), [scene]);
   React.useEffect(() => () => disposeGroups(groups), [groups]);
   return groups;
+}
+
+/** The model node a raycast hit belongs to: a LineSegments' segment (two vertices each) or an InstancedMesh's
+ *  instance by its id list, else the nearest `userData.nodeId` on the object or its parents. */
+export function nodeIdOf(hit: Intersection): string | null {
+  const segments = hit.object.userData.segmentNodeIds as string[] | undefined;
+  if (segments && hit.index !== undefined) return segments[Math.floor(hit.index / 2)] ?? null;
+  const instances = hit.object.userData.instanceNodeIds as string[] | undefined;
+  if (instances && hit.instanceId !== undefined) return instances[hit.instanceId] ?? null;
+  for (let o: Object3D | null = hit.object; o; o = o.parent) if (typeof o.userData.nodeId === "string") return o.userData.nodeId;
+  return null;
 }

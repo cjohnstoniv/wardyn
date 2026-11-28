@@ -483,6 +483,42 @@ describe("walls store: a run view's scene belongs to its viewer", () => {
   });
 });
 
+describe("walls store: a run's base read after a good one", () => {
+  it("the render that first sees a route B 403 shows the stop, never the scene built before it", async () => {
+    const seen: (WallsRunStore & { errored: boolean })[] = [];
+    renderHook(() => {
+      const r = useWallsRun(RUN);
+      seen.push({ ...r, errored: !!queryClient.getQueryState(WALLS_KEYS.run(RUN))?.error });
+      return r;
+    });
+    await tick(3_000);
+    expect(seen.at(-1)!.status).toEqual({ kind: "ready" });
+    respond = (url) => (ROUTE_B.test(url) ? json({ error: "Forbidden", reason: "forbidden" }, 403) : defaultRespond(url));
+    await tick(WALLS_BASE_MS + 1_000);
+    const first = seen.findIndex((r) => r.errored);
+    expect(first, "no render saw the refusal").toBeGreaterThanOrEqual(0);
+    expect([seen[first].status, seen[first].scene]).toEqual([{ kind: "notFound" }, null]);
+    expect(seen.slice(first).filter((r) => r.status.kind === "ready")).toEqual([]);
+  });
+
+  it.each([
+    ["a 500", () => json({ error: "boom", reason: "internal" }, 500)],
+    ["a 429", () => json({ error: "slow down", reason: "walls_rate_limited" }, 429, { "Retry-After": "1" })],
+    ["a network error", () => Promise.reject(new TypeError("Failed to fetch"))],
+  ] as const)("%s keeps the scene but marks its counts out of date until a read succeeds", async (_, fail) => {
+    const { result } = renderHook(() => useWallsRun(RUN));
+    await tick(3_000);
+    expect(result.current.scene?.baseCurrent).toBe(true);
+    respond = (url) => (ROUTE_B.test(url) ? fail() : defaultRespond(url));
+    await tick(WALLS_BASE_MS + 1_000);
+    expect(result.current.status).toEqual({ kind: "ready" });
+    expect(result.current.scene?.baseCurrent).toBe(false);
+    respond = defaultRespond;
+    await tick(WALLS_BASE_MS + 1_000);
+    expect(result.current.scene?.baseCurrent).toBe(true);
+  });
+});
+
 describe("walls store: impacts and picks", () => {
   it("100 refused impacts with no consumer leave at most 64 entries whose counts sum to 100", async () => {
     const { result } = renderHook(() => useWallsRun(RUN));

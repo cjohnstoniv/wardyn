@@ -162,7 +162,7 @@ export const DOOR_ID = "door";
 export const ORG_EXIT_ID = "org-exit";
 export const GATE_CLUSTER_ID = "gate:cluster";
 export const SEAM_ID = "seam:narrowed";
-/** The most paths one scene holds (the run stream's hosts, DESIGN's 15-minute bound). */
+/** The most paths one scene holds: the hosts of the topology's 15-minute window and the run stream's beats. */
 export const MAX_PATHS = 500;
 
 export const LIST_COLUMNS: Record<"security" | "unit", readonly ListColumn[]> = {

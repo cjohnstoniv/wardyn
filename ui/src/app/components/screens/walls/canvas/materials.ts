@@ -5,8 +5,8 @@
 
 // The run scene's materials: one per (tone, use), plain colours from the `.dark` tokens of theme.css. The canvas is
 // `flat` (no tone mapping), so a drawn colour is its token. The scene builders take materials by use name, so a later
-// material change edits this file only. No material here feeds an InstancedMesh: instance colours multiply the
-// material colour, which would tint every instance by the tone.
+// material change edits this file only. An InstancedMesh may use these materials (one mesh per tone), but none sets
+// instance colours: those multiply the material colour, so every instance would be tinted by the tone.
 import { AdditiveBlending, Color, LineBasicMaterial, type Material, MeshBasicMaterial } from "three";
 import type { Tone } from "../walls-model";
 

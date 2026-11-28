@@ -13,7 +13,6 @@ import * as React from "react";
 import {
   Box3,
   type Group,
-  type Intersection,
   Matrix4,
   type Object3D,
   Quaternion,
@@ -32,7 +31,7 @@ import { updateHolds } from "./holds";
 import { createImpactLayer, MAX_IMPACT_LABELS } from "./impacts";
 import { applyFold } from "./org-gates";
 import { useComposer } from "./post";
-import { useSceneGroups } from "./scene-groups";
+import { nodeIdOf, useSceneGroups } from "./scene-groups";
 import { createTraffic } from "./traffic";
 
 CameraControls.install({ THREE: { Vector2, Vector3, Vector4, Quaternion, Matrix4, Spherical, Box3, Sphere, Raycaster } });
@@ -75,17 +74,6 @@ function labelsOf(groups: Group[]): SceneLabel[] {
     });
   }
   return out;
-}
-
-/** The model node a raycast hit belongs to: a LineSegments' segment (two vertices each) or an InstancedMesh's
- *  instance by its id list, else the nearest `userData.nodeId` on the object or its parents. */
-export function nodeIdOf(hit: Intersection): string | null {
-  const segments = hit.object.userData.segmentNodeIds as string[] | undefined;
-  if (segments && hit.index !== undefined) return segments[Math.floor(hit.index / 2)] ?? null;
-  const instances = hit.object.userData.instanceNodeIds as string[] | undefined;
-  if (instances && hit.instanceId !== undefined) return instances[hit.instanceId] ?? null;
-  for (let o: Object3D | null = hit.object; o; o = o.parent) if (typeof o.userData.nodeId === "string") return o.userData.nodeId;
-  return null;
 }
 
 /** Whether an object and every parent are visible: a folded cluster's hidden proxies are neither drawn nor picked. */
