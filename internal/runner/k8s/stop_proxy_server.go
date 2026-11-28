@@ -13,7 +13,10 @@ import (
 
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/wait"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 )
@@ -33,7 +36,10 @@ var _ runner.LostProxyStopper = (*Driver)(nil)
 // call returns nil only once that pod is gone. From then on the agent has no owner. If the slice or the pod cannot be
 // settled, the agent is stopped too and the answer is a plain error, which the lease sweep retries; its next pass finds
 // no agent and tears the run down. A proxy pod of a newer generation refuses the call with
-// runner.ErrProxyGenerationNewer and nothing of that revive is stopped.
+// runner.ErrProxyGenerationNewer and nothing of that revive is stopped. With gen > 0 the proxy pod is read again before
+// the agent is stopped, and a read that fails stops nothing: the answer is a plain error and the next pass retries. The
+// agent is stopped only as it was read, under its UID and resourceVersion, so one that changed since, as a newer
+// revive's would, is left and the next pass reads it again.
 func (d *Driver) StopLostProxyAt(ctx context.Context, ref string, gen int) error {
 	if d.runnerMode() {
 		return runner.ErrEndUnsupported
@@ -66,9 +72,11 @@ func (d *Driver) StopLostProxyAt(ctx context.Context, ref string, gen int) error
 		if errors.Is(stepErr, runner.ErrProxyGenerationNewer) {
 			return stepErr
 		}
-		if gen > 0 { // a newer revive's agent is never stopped
+		if gen > 0 { // a newer revive's agent is never stopped, and an unread generation stops nothing
 			if _, perr := d.proxyNotNewer(ctx, ns, runID, gen, false); errors.Is(perr, runner.ErrProxyGenerationNewer) {
 				return perr
+			} else if perr != nil {
+				return fmt.Errorf("k8s: stop a lost run's proxy: the agent is left for the next pass: %w", errors.Join(stepErr, perr))
 			}
 		}
 		return fmt.Errorf("k8s: stop a lost run's proxy: %w", errors.Join(stepErr, d.stopLostAgent(ctx, ns, runID, agent)))
@@ -87,65 +95,108 @@ func (d *Driver) netPolProvenIn(ns string) bool {
 	return v != nil && v.byNS[ns].state == netPolProven
 }
 
+// lostAgent is a run's agent as lostAgentOwner read it: its pod and, on the agent-sandbox backend, its Sandbox.
+// stopLostAgent deletes exactly what was read.
+type lostAgent struct {
+	pod     *corev1.Pod
+	sandbox *unstructured.Unstructured
+}
+
 // lostAgentOwner reads the run's agent pod and the object that carries its owner: the pod itself, or on the
 // agent-sandbox backend its Sandbox (the pod's own owner there is the Sandbox, which never decides). It answers the
-// agent pod when that object is owned by exactly one of: proxy, the proxy pod as read (a run whose agent its proxy
+// agent as read when that object is owned by exactly one of: proxy, the proxy pod as read (a run whose agent its proxy
 // owns from create); the run's Service svc (a run kept at its end); or nothing (already released by an earlier
 // stop). An agent or Sandbox that is gone or being deleted, or any other owner, answers runner.ErrEndUnsupported; a
 // read that fails any other way is a plain error.
-func (d *Driver) lostAgentOwner(ctx context.Context, ns string, runID uuid.UUID, proxy *corev1.Pod, svc *corev1.Service) (*corev1.Pod, error) {
+func (d *Driver) lostAgentOwner(ctx context.Context, ns string, runID uuid.UUID, proxy *corev1.Pod, svc *corev1.Service) (lostAgent, error) {
 	pod, err := d.clientset.CoreV1().Pods(ns).Get(ctx, agentPodName(runID), metav1.GetOptions{})
 	if isNotFound(err) {
-		return nil, fmt.Errorf("%w: the agent pod is gone", runner.ErrEndUnsupported)
+		return lostAgent{}, fmt.Errorf("%w: the agent pod is gone", runner.ErrEndUnsupported)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("k8s: read the agent pod: %w", err)
+		return lostAgent{}, fmt.Errorf("k8s: read the agent pod: %w", err)
 	}
 	if pod.DeletionTimestamp != nil {
-		return nil, fmt.Errorf("%w: the agent pod is being deleted", runner.ErrEndUnsupported)
+		return lostAgent{}, fmt.Errorf("%w: the agent pod is being deleted", runner.ErrEndUnsupported)
 	}
+	agent := lostAgent{pod: pod}
 	owners := pod.OwnerReferences
 	if d.cfg.AgentSandbox {
 		sb, err := d.dynamic.Resource(sandboxesGVR).Namespace(ns).Get(ctx, agentPodName(runID), metav1.GetOptions{})
 		if isNotFound(err) {
-			return nil, fmt.Errorf("%w: the agent's Sandbox is gone", runner.ErrEndUnsupported)
+			return lostAgent{}, fmt.Errorf("%w: the agent's Sandbox is gone", runner.ErrEndUnsupported)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("k8s: read the agent's Sandbox: %w", err)
+			return lostAgent{}, fmt.Errorf("k8s: read the agent's Sandbox: %w", err)
 		}
 		if sb.GetDeletionTimestamp() != nil {
-			return nil, fmt.Errorf("%w: the agent's Sandbox is being deleted", runner.ErrEndUnsupported)
+			return lostAgent{}, fmt.Errorf("%w: the agent's Sandbox is being deleted", runner.ErrEndUnsupported)
 		}
+		agent.sandbox = sb
 		owners = sb.GetOwnerReferences()
 	}
 	if len(owners) == 0 {
-		return pod, nil
+		return agent, nil
 	}
 	if o := owners[0]; len(owners) == 1 &&
 		(o.Kind == "Pod" && proxy != nil && o.Name == proxyPodName(runID) && o.UID == proxy.UID ||
 			o.Kind == "Service" && svc != nil && o.UID == svc.UID) {
-		return pod, nil
+		return agent, nil
 	}
-	return nil, fmt.Errorf("%w: the agent is owned by something other than its proxy pod as read or its Service", runner.ErrEndUnsupported)
+	return lostAgent{}, fmt.Errorf("%w: the agent is owned by something other than its proxy pod as read or its Service", runner.ErrEndUnsupported)
 }
 
-// stopLostAgent stops the agent of a lost run whose proxy could not be confirmed gone: the agent pod read, under its
-// UID, or on the agent-sandbox backend its Sandbox, as the controller would make a deleted pod again; then it waits for
-// the pod to go.
-func (d *Driver) stopLostAgent(ctx context.Context, ns string, runID uuid.UUID, agent *corev1.Pod) error {
-	if d.cfg.AgentSandbox {
-		if err := d.deleteRunSandbox(ctx, ns, runID); err != nil {
+// stopLostAgent stops the agent of a lost run whose proxy could not be confirmed gone: the agent pod as read, or on the
+// agent-sandbox backend its Sandbox as read, as the controller would make a deleted pod again. The delete carries the
+// UID and resourceVersion read, so an agent that changed since, as a newer revive's would, is not deleted: the answer
+// is a plain error and the next pass reads it again. Then it waits for the pod to go.
+func (d *Driver) stopLostAgent(ctx context.Context, ns string, runID uuid.UUID, agent lostAgent) error {
+	if sb := agent.sandbox; sb != nil {
+		if err := d.deleteSandboxAsRead(ctx, ns, runID, sb); err != nil {
 			return fmt.Errorf("stop the agent: %w", err)
 		}
 	} else {
-		uid := agent.UID
-		err := d.clientset.CoreV1().Pods(ns).Delete(ctx, agent.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}})
+		uid, rv := agent.pod.UID, agent.pod.ResourceVersion
+		opts := metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv}}
+		err := d.clientset.CoreV1().Pods(ns).Delete(ctx, agent.pod.Name, opts)
+		if apierrors.IsConflict(err) {
+			return fmt.Errorf("stop the agent: its pod changed since it was read: %w", err)
+		}
 		if err != nil && !isNotFound(err) {
 			return fmt.Errorf("stop the agent: delete its pod: %w", err)
 		}
 	}
-	if err := d.waitPodGone(ctx, ns, agent, 2*time.Minute); err != nil {
+	if err := d.waitPodGone(ctx, ns, agent.pod, 2*time.Minute); err != nil {
 		return fmt.Errorf("stop the agent: wait for its pod to go: %w", err)
+	}
+	return nil
+}
+
+// deleteSandboxAsRead deletes the run's Sandbox sb as read, under its UID and resourceVersion, and waits for it to go,
+// as deleteRunSandbox does for a Sandbox it reads itself. A Sandbox that changed since it was read is a plain error; one
+// without the run's labels is left.
+func (d *Driver) deleteSandboxAsRead(ctx context.Context, ns string, runID uuid.UUID, sb *unstructured.Unstructured) error {
+	if !hasAgentLabels(sb.GetLabels(), runID) {
+		return nil
+	}
+	sandboxes := d.dynamic.Resource(sandboxesGVR).Namespace(ns)
+	name, uid, rv := sb.GetName(), sb.GetUID(), sb.GetResourceVersion()
+	err := sandboxes.Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv}})
+	if apierrors.IsConflict(err) {
+		return fmt.Errorf("the agent's Sandbox changed since it was read: %w", err)
+	}
+	if err != nil && !isNotFound(err) {
+		return fmt.Errorf("delete agent sandbox: %w", err)
+	}
+	err = wait.PollUntilContextTimeout(ctx, k8sPollInterval, agentSandboxDeleteTimeout, true, func(pollCtx context.Context) (bool, error) {
+		got, gerr := sandboxes.Get(pollCtx, name, metav1.GetOptions{})
+		if isNotFound(gerr) {
+			return true, nil
+		}
+		return gerr == nil && got.GetUID() != uid, gerr
+	})
+	if err != nil {
+		return fmt.Errorf("waiting for agent sandbox to be deleted: %w", err)
 	}
 	return nil
 }

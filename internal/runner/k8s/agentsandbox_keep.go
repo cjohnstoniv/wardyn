@@ -112,28 +112,10 @@ func (d *Driver) writeKeepEndpoints(ctx context.Context, ns string, runID uuid.U
 	if err != nil && !isNotFound(err) {
 		return fmt.Errorf("k8s: keep: read the run's EndpointSlice: %w", err)
 	}
-	labels := maps.Clone(owner.Labels)
-	if labels == nil {
-		labels = map[string]string{}
-	}
-	labels[discoveryv1.LabelServiceName] = owner.Name
-	labels[discoveryv1.LabelManagedBy] = "wardyn.dev"
-	var endpoints []discoveryv1.Endpoint
-	if ip != "" {
-		endpoints = []discoveryv1.Endpoint{{Addresses: []string{ip}, Conditions: discoveryv1.EndpointConditions{Ready: boolPtr(true)}}}
-	}
+	want := newKeepSlice(ns, runID, owner, ip)
+	labels, endpoints := want.Labels, want.Endpoints
 	if isNotFound(err) {
-		family := addressFamily(owner.Spec.ClusterIP)
-		if ip != "" {
-			family = addressFamily(ip)
-		}
-		slice := &discoveryv1.EndpointSlice{
-			ObjectMeta:  metav1.ObjectMeta{Name: keepServiceName(runID), Namespace: ns, Labels: labels, OwnerReferences: ownedByService(owner)},
-			AddressType: family,
-			Ports:       keepSlicePorts(),
-			Endpoints:   endpoints,
-		}
-		if _, err := eps.Create(ctx, slice, metav1.CreateOptions{}); err != nil {
+		if _, err := eps.Create(ctx, want, metav1.CreateOptions{}); err != nil {
 			return fmt.Errorf("k8s: keep: create the run's EndpointSlice: %w", err)
 		}
 		return nil
@@ -151,6 +133,29 @@ func (d *Driver) writeKeepEndpoints(ctx context.Context, ns string, runID uuid.U
 		return fmt.Errorf("k8s: keep: update the run's EndpointSlice: %w", err)
 	}
 	return nil
+}
+
+// newKeepSlice is the run's EndpointSlice as writeKeepEndpoints makes it: owned by the run's Service owner, pointed at
+// ip, or at nothing when ip is "".
+func newKeepSlice(ns string, runID uuid.UUID, owner *corev1.Service, ip string) *discoveryv1.EndpointSlice {
+	labels := maps.Clone(owner.Labels)
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	labels[discoveryv1.LabelServiceName] = owner.Name
+	labels[discoveryv1.LabelManagedBy] = "wardyn.dev"
+	var endpoints []discoveryv1.Endpoint
+	family := addressFamily(owner.Spec.ClusterIP)
+	if ip != "" {
+		endpoints = []discoveryv1.Endpoint{{Addresses: []string{ip}, Conditions: discoveryv1.EndpointConditions{Ready: boolPtr(true)}}}
+		family = addressFamily(ip)
+	}
+	return &discoveryv1.EndpointSlice{
+		ObjectMeta:  metav1.ObjectMeta{Name: keepServiceName(runID), Namespace: ns, Labels: labels, OwnerReferences: ownedByService(owner)},
+		AddressType: family,
+		Ports:       keepSlicePorts(),
+		Endpoints:   endpoints,
+	}
 }
 
 // ownedByService is ownedByPod for a Service: the owner whose deletion garbage-collects the object.
