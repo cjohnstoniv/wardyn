@@ -50,10 +50,10 @@ func (c *mcpConf) spec(n int) runner.MCPSandboxSpec {
 		"mcp_relay_inbound": map[string]any{"listen": ":" + mcpConfRelay, "token_sha256": mcpConfDigest, "upstream": "127.0.0.1:8765"},
 	})
 	if err != nil {
-		c.t.Fatal(err)
+		panic(err) // a map of strings always marshals
 	}
 	return runner.MCPSandboxSpec{
-		ID:               runner.MCPSandboxID{RunID: c.runID, Ordinal: n, Class: c.class},
+		ID:               runner.MCPSandboxID{RunID: c.runID, Ordinal: n, Rank: n, Class: c.class},
 		ServerKey:        "conformance-" + strconv.Itoa(n),
 		Image:            c.image,
 		Launch:           types.ComponentMCPLaunch{Command: "/bin/cat"}, // wardyn-mcp-host serves :8765 whatever its child does
@@ -75,24 +75,24 @@ func (c *mcpConf) hostSvc(n int) string {
 }
 
 // createStart creates and starts ordinal n, and returns its relay address and how long the start took.
-func (c *mcpConf) createStart(ctx context.Context, n int) (string, time.Duration) {
-	c.t.Helper()
+func (c *mcpConf) createStart(t *testing.T, ctx context.Context, n int) (string, time.Duration) {
+	t.Helper()
 	sb, err := c.mr.CreateMCPSandbox(ctx, c.spec(n))
 	if err != nil {
-		c.t.Fatalf("CreateMCPSandbox %d: %v", n, err)
+		t.Fatalf("CreateMCPSandbox %d: %v", n, err)
 	}
 	began := time.Now()
 	if err := c.mr.StartMCPSandbox(ctx, sb.ID); err != nil {
-		c.t.Fatalf("StartMCPSandbox %d: %v", n, err)
+		t.Fatalf("StartMCPSandbox %d: %v", n, err)
 	}
 	return sb.RelayAddr, time.Since(began)
 }
 
-func (c *mcpConf) clusterIP(ctx context.Context, ns, name string) string {
-	c.t.Helper()
+func (c *mcpConf) clusterIP(t *testing.T, ctx context.Context, ns, name string) string {
+	t.Helper()
 	svc, err := c.cs.CoreV1().Services(ns).Get(ctx, name, metav1.GetOptions{})
 	if err != nil || svc.Spec.ClusterIP == "" {
-		c.t.Fatalf("Service %s/%s and its ClusterIP: %v", ns, name, err)
+		t.Fatalf("Service %s/%s and its ClusterIP: %v", ns, name, err)
 	}
 	return svc.Spec.ClusterIP
 }
@@ -106,20 +106,45 @@ func (c *mcpConf) podIP(ctx context.Context, selector string) string {
 	return pods.Items[0].Status.PodIP
 }
 
-// reached dials host:port from the container with nc, up to five times, logging each attempt; it reports
-// whether any attempt connected.
-func (c *mcpConf) reached(ctx context.Context, km, probe, pod, container, host, port string) bool {
-	c.t.Helper()
+// probeResults are the results a dial can prove it ran to: it connected, or it was refused or timed out. Anything
+// else (a failed exec, no nc in the image, output without the closing line) is inconclusive and fails the test, so a
+// broken probe never reads as "unreachable".
+var probeResults = map[string]bool{"connected": true, "refused-or-timeout": false}
+
+// reached dials host:port from the container with nc, up to five times, logging each attempt; it reports whether
+// any attempt connected. An inconclusive attempt fails t.
+func (c *mcpConf) reached(t *testing.T, ctx context.Context, km, probe, pod, container, host, port string) bool {
+	t.Helper()
+	script := fmt.Sprintf("if ! command -v nc >/dev/null 2>&1; then echo probe=no-nc; elif nc -z -w 3 %s %s; then echo probe=connected; "+
+		"else echo probe=refused-or-timeout; fi; echo probe_ran=1", host, port)
 	for i := 1; i <= 5; i++ {
-		out, err := execInPod(ctx, c.restCfg, c.cs, c.ns, pod, container,
-			[]string{"sh", "-c", fmt.Sprintf("if nc -z -w 3 %s %s; then echo reached=true; else echo reached=false; fi", host, port)}, &bytes.Buffer{})
-		ok := err == nil && parseLines(out)["reached"] == "true"
-		c.t.Logf("%s %s attempt=%d reached=%v", km, probe, i, ok)
+		out, err := execInPod(ctx, c.restCfg, c.cs, c.ns, pod, container, []string{"sh", "-c", script}, &bytes.Buffer{})
+		got := parseLines(out)
+		ok, conclusive := probeResults[got["probe"]]
+		if err != nil || got["probe_ran"] != "1" || !conclusive {
+			t.Logf("%s %s attempt=%d result=inconclusive", km, probe, i)
+			t.Fatalf("%s %s from %s/%s did not prove it ran (exec err %v, output %q): the verdict would mean nothing", km, probe, pod, container, err, out)
+		}
+		t.Logf("%s %s attempt=%d reached=%v", km, probe, i, ok)
 		if ok {
 			return true
 		}
 	}
 	return false
+}
+
+// localReady is the readiness control for the pod a phase's blocked dials run from: a listener started in it, on
+// its own loopback, must be reached in the same phase, so the exec and nc are proven to work there.
+func (c *mcpConf) localReady(t *testing.T, ctx context.Context, km, pod, container string) {
+	t.Helper()
+	const port = "18080"
+	if _, err := execInPod(ctx, c.restCfg, c.cs, c.ns, pod, container,
+		[]string{"sh", "-c", "(nohup nc -lk -p " + port + " >/dev/null 2>&1 &); sleep 1"}, &bytes.Buffer{}); err != nil {
+		t.Fatalf("%s: start a listener in %s/%s: %v", km, pod, container, err)
+	}
+	if !c.reached(t, ctx, km, "local_control_"+pod, pod, container, "127.0.0.1", port) {
+		t.Fatalf("%s: %s/%s could not reach its own listener; the blocked dials from it would mean nothing", km, pod, container)
+	}
 }
 
 // standIn is a pod of the probe image carrying labels, so the run's policies select it as they would the pod
@@ -159,11 +184,11 @@ func (c *mcpConf) labels(component string, ordinal int) map[string]string {
 	return l
 }
 
-func (c *mcpConf) count(ctx context.Context, list func(context.Context, metav1.ListOptions) (int, error), selector string) int {
-	c.t.Helper()
+func (c *mcpConf) count(t *testing.T, ctx context.Context, list func(context.Context, metav1.ListOptions) (int, error), selector string) int {
+	t.Helper()
 	n, err := list(ctx, metav1.ListOptions{LabelSelector: selector})
 	if err != nil {
-		c.t.Fatalf("list %s: %v", selector, err)
+		t.Fatalf("list %s: %v", selector, err)
 	}
 	return n
 }
@@ -210,8 +235,8 @@ func testMCPSandbox(t *testing.T, r runner.Runner, agentImage string) {
 	})
 
 	// Ordinals 0 and 1 both run before any probe: "ordinal 1's proxy" must exist for KM1 and KM3 to mean anything.
-	relay0, _ := c.createStart(ctx, 0)
-	c.createStart(ctx, 1)
+	relay0, _ := c.createStart(t, ctx, 0)
+	c.createStart(t, ctx, 1)
 	for n := range 2 {
 		waitFor(t, 2*time.Minute, "MCP pod "+strconv.Itoa(n)+" to run", func() bool {
 			p, err := cs.CoreV1().Pods(ns).Get(context.Background(), c.mcpPod(n), metav1.GetOptions{})
@@ -222,76 +247,83 @@ func testMCPSandbox(t *testing.T, r runner.Runner, agentImage string) {
 	agentPod := "wardyn-agent-" + c.runID.String()
 	agentProxyIP := c.podIP(ctx, "wardyn.run-id="+c.runID.String()+",wardyn.component=proxy")
 	agentIP := c.podIP(ctx, "wardyn.run-id="+c.runID.String()+",wardyn.component=agent")
-	proxy0, proxy1 := c.clusterIP(ctx, ns, c.proxySvc(0)), c.clusterIP(ctx, ns, c.proxySvc(1))
-	host0 := c.clusterIP(ctx, ns, c.hostSvc(0))
-	dnsIP := c.clusterIP(ctx, "kube-system", "kube-dns")
+	proxy0, proxy1 := c.clusterIP(t, ctx, ns, c.proxySvc(0)), c.clusterIP(t, ctx, ns, c.proxySvc(1))
+	host0 := c.clusterIP(t, ctx, ns, c.hostSvc(0))
+	dnsIP := c.clusterIP(t, ctx, "kube-system", "kube-dns")
 	mcpProxy0 := c.standIn(ctx, "mp0", c.labels("mcp-proxy", 0))
 	mcpProxy1 := c.standIn(ctx, "mp1", c.labels("mcp-proxy", 1))
 	agentProxy := c.standIn(ctx, "ap", c.labels("proxy", -1))
 
 	t.Run("KM1", func(t *testing.T) {
-		if !c.reached(ctx, "KM1", "own_proxy", c.mcpPod(0), "mcp", proxy0, port) {
+		c.localReady(t, ctx, "KM1", c.mcpPod(0), "mcp")
+		c.localReady(t, ctx, "KM1", mcpProxy0, standInContainer)
+		if !c.reached(t, ctx, "KM1", "own_proxy", c.mcpPod(0), "mcp", proxy0, port) {
 			t.Fatal("the MCP pod could not reach its own proxy: the positive control; the blocks below prove nothing")
 		}
 		for _, p := range []struct{ name, host, port string }{
 			{"agent_proxy", agentProxyIP, port}, {"other_proxy", proxy1, port}, {"cluster_dns", dnsIP, "53"}, {"public", "1.1.1.1", "443"},
 		} {
-			if c.reached(ctx, "KM1", p.name, c.mcpPod(0), "mcp", p.host, p.port) {
+			if c.reached(t, ctx, "KM1", p.name, c.mcpPod(0), "mcp", p.host, p.port) {
 				t.Errorf("the MCP pod reached %s (%s:%s)", p.name, p.host, p.port)
 			}
 		}
 		// The controls: each target below is a live listener.
-		if !c.reached(ctx, "KM1", "agent_to_its_proxy", agentPod, standInContainer, "wardyn-proxy", port) {
+		if !c.reached(t, ctx, "KM1", "agent_to_its_proxy", agentPod, standInContainer, "wardyn-proxy", port) {
 			t.Fatal("the agent could not reach its own proxy, so the agent proxy is no live listener to be blocked from")
 		}
 		if _, err := execInPod(ctx, restCfg, cs, ns, agentPod, standInContainer, []string{"sh", "-c", "nohup nc -lk -p " + port + " >/dev/null 2>&1 &"}, &bytes.Buffer{}); err != nil {
 			t.Fatalf("start a listener in the agent pod: %v", err)
 		}
-		if !c.reached(ctx, "KM1", "agent_listener_local", agentPod, standInContainer, "127.0.0.1", port) {
+		if !c.reached(t, ctx, "KM1", "agent_listener_local", agentPod, standInContainer, "127.0.0.1", port) {
 			t.Fatal("the agent pod's own listener is not up")
 		}
 		for _, p := range []struct{ name, host string }{{"standin_to_agent_proxy", agentProxyIP}, {"standin_to_agent", agentIP}} {
-			if c.reached(ctx, "KM1", p.name, mcpProxy0, standInContainer, p.host, port) {
+			if c.reached(t, ctx, "KM1", p.name, mcpProxy0, standInContainer, p.host, port) {
 				t.Errorf("an MCP proxy reached %s (%s:%s)", p.name, p.host, port)
 			}
 		}
 	})
 
 	t.Run("KM2", func(t *testing.T) {
-		if !c.reached(ctx, "KM2", "agent_proxy_to_relay", agentProxy, standInContainer, proxy0, mcpConfRelay) {
+		c.localReady(t, ctx, "KM2", agentPod, standInContainer)
+		c.localReady(t, ctx, "KM2", c.mcpPod(0), "mcp")
+		if !c.reached(t, ctx, "KM2", "agent_proxy_to_relay", agentProxy, standInContainer, proxy0, mcpConfRelay) {
 			t.Fatal("the agent proxy could not reach the relay")
 		}
-		if c.reached(ctx, "KM2", "agent_to_relay", agentPod, standInContainer, proxy0, mcpConfRelay) {
+		if c.reached(t, ctx, "KM2", "agent_to_relay", agentPod, standInContainer, proxy0, mcpConfRelay) {
 			t.Error("the agent reached the relay")
 		}
-		if c.reached(ctx, "KM2", "mcp_to_relay", c.mcpPod(0), "mcp", proxy0, mcpConfRelay) {
+		if c.reached(t, ctx, "KM2", "mcp_to_relay", c.mcpPod(0), "mcp", proxy0, mcpConfRelay) {
 			t.Error("the MCP pod reached the relay")
 		}
 	})
 
 	t.Run("KM3", func(t *testing.T) {
-		if !c.reached(ctx, "KM3", "own_proxy_to_host", mcpProxy0, standInContainer, host0, "8765") {
+		c.localReady(t, ctx, "KM3", mcpProxy1, standInContainer)
+		c.localReady(t, ctx, "KM3", agentPod, standInContainer)
+		if !c.reached(t, ctx, "KM3", "own_proxy_to_host", mcpProxy0, standInContainer, host0, "8765") {
 			t.Fatal("ordinal 0's proxy could not reach its host")
 		}
-		if c.reached(ctx, "KM3", "other_proxy_to_host", mcpProxy1, standInContainer, host0, "8765") {
+		if c.reached(t, ctx, "KM3", "other_proxy_to_host", mcpProxy1, standInContainer, host0, "8765") {
 			t.Error("ordinal 1's proxy reached ordinal 0's host")
 		}
-		if c.reached(ctx, "KM3", "agent_to_host", agentPod, standInContainer, host0, "8765") {
+		if c.reached(t, ctx, "KM3", "agent_to_host", agentPod, standInContainer, host0, "8765") {
 			t.Error("the agent reached the host")
 		}
 	})
 
 	t.Run("KM6", func(t *testing.T) {
-		c.createStart(ctx, 2)
+		c.createStart(t, ctx, 2)
 		for _, name := range []string{runner.MCPSandboxNamePrefix + "netpol-" + c.suffix(2), runner.MCPSandboxNamePrefix + "proxy-netpol-" + c.suffix(2)} {
 			if err := cs.NetworkingV1().NetworkPolicies(ns).Delete(ctx, name, metav1.DeleteOptions{}); err != nil {
 				t.Fatalf("delete %s: %v", name, err)
 			}
 		}
 		time.Sleep(10 * time.Second) // the CNI applies the deletes
-		proxy2 := c.clusterIP(ctx, ns, c.proxySvc(2))
+		proxy2 := c.clusterIP(t, ctx, ns, c.proxySvc(2))
+		c.localReady(t, ctx, "KM6", c.mcpPod(2), "mcp")
 		for _, p := range []struct{ name, host, port string }{{"own_proxy", proxy2, port}, {"public", "1.1.1.1", "443"}} {
-			if c.reached(ctx, "KM6", p.name, c.mcpPod(2), "mcp", p.host, p.port) {
+			if c.reached(t, ctx, "KM6", p.name, c.mcpPod(2), "mcp", p.host, p.port) {
 				t.Errorf("with only mcp-deny, the MCP pod reached %s", p.name)
 			}
 		}
@@ -306,7 +338,7 @@ func testMCPSandbox(t *testing.T, r runner.Runner, agentImage string) {
 			t.Fatalf("KillMCPSandbox: %v", err)
 		}
 		killed := time.Since(began)
-		again, started := c.createStart(ctx, 0)
+		again, started := c.createStart(t, ctx, 0)
 		t.Logf("KM4 start_ms=%d kill_ms=%d", started.Milliseconds(), killed.Milliseconds())
 		if again != relay0 {
 			t.Errorf("relay address %s after a restart, want %s", again, relay0)
@@ -351,19 +383,19 @@ func testMCPSandbox(t *testing.T, r runner.Runner, agentImage string) {
 			return len(l.Items), nil
 		}
 		for what, n := range map[string]int{
-			"MCP pods": c.count(ctx, pods, mcpSel), "MCP Secrets": c.count(ctx, secrets, mcpSel), "MCP policies": c.count(ctx, netpols, mcpSel),
+			"MCP pods": c.count(t, ctx, pods, mcpSel), "MCP Secrets": c.count(t, ctx, secrets, mcpSel), "MCP policies": c.count(t, ctx, netpols, mcpSel),
 		} {
 			if n != 0 {
 				t.Errorf("%d %s remain after KillRunMCPSandboxes", n, what)
 			}
 		}
-		if c.count(ctx, pods, run+",wardyn.component in (agent,proxy)") != 2 {
+		if c.count(t, ctx, pods, run+",wardyn.component in (agent,proxy)") != 2 {
 			t.Error("the run's agent and proxy pods did not both survive KillRunMCPSandboxes")
 		}
-		if c.count(ctx, netpols, run+",wardyn.component in (mcp-relay,mcp-deny)") != 2 {
+		if c.count(t, ctx, netpols, run+",wardyn.component in (mcp-relay,mcp-deny)") != 2 {
 			t.Error("the relay policy and mcp-deny did not both survive KillRunMCPSandboxes")
 		}
-		if c.count(ctx, services, mcpSel) == 0 {
+		if c.count(t, ctx, services, mcpSel) == 0 {
 			t.Error("the MCP Services did not survive KillRunMCPSandboxes")
 		}
 	})
