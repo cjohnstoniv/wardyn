@@ -111,7 +111,7 @@ func TestAssistantTargetPairing(t *testing.T) {
 // Dispatch pins the run's proxy to the binding's model, whatever the ceiling allowed.
 func TestAssistantDispatchPinsTheBindingModel(t *testing.T) {
 	srv := &Server{}
-	l := assistantLaunch{token: "tok", cc: types.CC2, model: "claude-sonnet-x",
+	l := assistantLaunch{token: "tok", cc: types.CC2, model: "claude-sonnet-x", policy: assistantRunPolicy(types.CC2),
 		dc: dispatchCeiling{modelLimit: allowedModelsLimit{models: []string{"claude-sonnet-x", "claude-opus-x"}}}}
 	dc, params := srv.assistantDispatchArgs(l)
 	if !slices.Equal(dc.modelLimit.models, []string{"claude-sonnet-x"}) {
@@ -286,5 +286,66 @@ func TestAssistantCreateRefusesRepositoryFields(t *testing.T) {
 	}
 	if f.reads() != 0 || len(f.sessions) != 0 {
 		t.Errorf("a refused create read %d sign-in records and made %d sessions", f.reads(), len(f.sessions))
+	}
+}
+
+// assistantRulesStore is the scan lane's store with the organisation's agent rules.
+type assistantRulesStore struct {
+	*govEscapeStore
+	rules []types.AgentRules
+}
+
+func (s *assistantRulesStore) ListAgentRules(context.Context) ([]types.AgentRules, error) {
+	return slices.Clone(s.rules), nil
+}
+
+func (s *assistantRulesStore) PutAgentRules(context.Context, types.AgentRules, int) (types.AgentRules, error) {
+	return types.AgentRules{}, errors.New("read-only")
+}
+
+func (s *assistantRulesStore) DeleteAgentRules(context.Context, string, int) (types.AgentRules, error) {
+	return types.AgentRules{}, errors.New("read-only")
+}
+
+// An assistant run meets the organisation's rules for Claude Code as any run does: a rule that narrows the policy
+// narrows the one dispatched, which keeps the assistant's own prompt inspection, and a rule the run cannot meet
+// refuses the start with the status and reason a run gets, before any run is created.
+func TestAssistantRunMeetsTheAgentRules(t *testing.T) {
+	srv, st, _ := govEscapeFixture(t, &capStore{})
+	srv.cfg.Runner = &fakeRunner{}
+	rs := &assistantRulesStore{govEscapeStore: st}
+	srv.cfg.Store = rs
+	bind := types.AssistantBinding{ProviderID: "a", ProviderUID: "uid-a", Model: "m1"}
+	ctx := govMemberCtx([]string{"eng"}, false)
+
+	rs.rules = []types.AgentRules{claudeRules(types.PersonalWallsSpec{DeniedDomains: wallsList("evil.example.com")})}
+	l, err := srv.assistantNewRun(ctx, "bob@corp.example", bind)
+	if err != nil {
+		t.Fatalf("assistantNewRun with a narrowing rule: %v", err)
+	}
+	_, params := srv.assistantDispatchArgs(l)
+	if !slices.Contains(params.Policy.DeniedDomains, "evil.example.com") || len(params.Policy.AllowedDomains) != 0 || params.Policy.AllowAllEgress {
+		t.Errorf("dispatched policy denies %v, allows %v (all %v), want the rule's deny on an empty allowlist",
+			params.Policy.DeniedDomains, params.Policy.AllowedDomains, params.Policy.AllowAllEgress)
+	}
+	if !reflect.DeepEqual(params.Policy.LLMInspection, assistantRunPolicy(l.cc).LLMInspection) {
+		t.Errorf("dispatched inspection = %+v, want the assistant's own", params.Policy.LLMInspection)
+	}
+
+	rs.rules = []types.AgentRules{innerRule(innerWalls("", types.InnerApprovalsWardyn))}
+	st.mu.Lock()
+	runs := len(st.runs)
+	st.mu.Unlock()
+	_, err = srv.assistantNewRun(ctx, "bob@corp.example", bind)
+	if err == nil {
+		t.Fatal("a rule the run cannot meet started the assistant")
+	}
+	if ref := srv.assistantLaunchRefusal(err); ref.status != http.StatusUnprocessableEntity || ref.reason != reasonAgentRulesConflict {
+		t.Errorf("refusal = %d %s %q, want 422 %s", ref.status, ref.reason, ref.msg, reasonAgentRulesConflict)
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if len(st.runs) != runs {
+		t.Errorf("the refused start created %d runs", len(st.runs)-runs)
 	}
 }

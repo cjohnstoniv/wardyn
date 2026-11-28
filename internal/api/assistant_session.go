@@ -192,11 +192,15 @@ func (s *Server) assistantReuseRun(ctx context.Context, ss store.AssistantSessio
 }
 
 // assistantLaunchRefusal is the answer to a run that could not be launched: max_concurrent_runs is the
-// person's run limit; a placement denial, a stale group snapshot and a host-capacity refusal each answer as
-// the scan launch answers them; anything else is a server error.
+// person's run limit; an agent rule the run cannot meet answers with the status and reason a run gets; a
+// placement denial, a stale group snapshot and a host-capacity refusal each answer as the scan launch answers
+// them; anything else is a server error.
 func (s *Server) assistantLaunchRefusal(err error) *assistantRefusal {
 	if assistantRunLimited(err) {
 		return assistantRefusalFor(http.StatusConflict, reasonAssistantAtRunLimit, "You're at your run limit. End a run to start the assistant.")
+	}
+	if sr := (*sourceRefusal)(nil); errors.As(err, &sr) {
+		return assistantRefusalFor(sr.status, sr.reason, sr.err.Error())
 	}
 	ref := assistantRefusalFor(http.StatusInternalServerError, "", "Could not start the assistant's run.")
 	ref.custom = func(w http.ResponseWriter, r *http.Request) bool { return s.writeScanLaunchRefusal(w, r, err) }

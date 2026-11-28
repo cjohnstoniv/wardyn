@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/assistant"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -66,13 +67,30 @@ func (s *Server) runIsAssistant(ctx context.Context, run uuid.UUID) (bool, error
 	return len(ids) == 1, nil
 }
 
-// assistantLaunch is an assistant run created but not yet dispatched, with what dispatch needs.
+// assistantLaunch is an assistant run created but not yet dispatched, with what dispatch needs: policy is the
+// one assistantBoundPolicy made.
 type assistantLaunch struct {
-	run   types.AgentRun
-	token string
-	cc    types.ConfinementClass
-	dc    dispatchCeiling
-	model string
+	run    types.AgentRun
+	token  string
+	cc     types.ConfinementClass
+	dc     dispatchCeiling
+	model  string
+	policy types.RunPolicySpec
+}
+
+// assistantBoundPolicy is the policy an assistant run dispatches under: the one Wardyn writes, met with the
+// organisation's rules for the agent it runs (stepRunAgent) and held inside the boundary by recordBoundPolicy,
+// the calculation a workspace record session's claude-code run takes. It only narrows, and a rule it cannot meet
+// refuses the start as it refuses a run. The assistant keeps its own prompt inspection whatever a rule says; its
+// model is pinned at dispatch (assistantModelPin).
+func (s *Server) assistantBoundPolicy(ctx context.Context, ceiling governanceCeiling, cc types.ConfinementClass, caps runner.Capabilities) (types.RunPolicySpec, error) {
+	own := assistantRunPolicy(cc)
+	policy, err := s.recordBoundPolicy(ctx, ceiling, own, cc, caps)
+	if err != nil {
+		return policy, err
+	}
+	policy.LLMInspection = own.LLMInspection
+	return policy, nil
 }
 
 // assistantNewRun creates the run of a session, pending. It is launchSourceScanRun's shape: the host-capacity
@@ -99,6 +117,10 @@ func (s *Server) assistantNewRun(ctx context.Context, actor string, binding type
 		return assistantLaunch{}, fmt.Errorf("runner capabilities unavailable: %w", err)
 	}
 	cc := strongestAdvertisedAtOrAbove(caps.ConfinementClasses, ceilingFloorClass(ceiling))
+	policy, err := s.assistantBoundPolicy(ctx, ceiling, cc, caps)
+	if err != nil {
+		return assistantLaunch{}, err
+	}
 	run, token, err := s.newStepRun(ctx, uuid.New(), actor, assistantRunTask, cc, stepRunGoverned(ceiling, false, true), func(run *types.AgentRun) {
 		run.ModelProviderID = binding.ProviderID
 		run.AutoStopAfterSec = assistantRunLifetimeSec
@@ -110,7 +132,7 @@ func (s *Server) assistantNewRun(ctx context.Context, actor string, binding type
 	if err != nil {
 		return assistantLaunch{}, fmt.Errorf("create assistant run: %w", err)
 	}
-	return assistantLaunch{run: created, token: token, cc: cc, dc: dc, model: binding.Model}, nil
+	return assistantLaunch{run: created, token: token, cc: cc, dc: dc, model: binding.Model, policy: policy}, nil
 }
 
 // assistantModelPin holds the run's proxy to the session's one model: the allowed-models list dispatch hands it
@@ -123,16 +145,16 @@ func assistantModelPin(dc dispatchCeiling, model string) dispatchCeiling {
 }
 
 // assistantDispatchArgs is what assistantDispatch hands dispatch: the ceiling with the model pinned, and the
-// policy Wardyn wrote.
+// launch's bound policy.
 func (s *Server) assistantDispatchArgs(l assistantLaunch) (dispatchCeiling, dispatchParams) {
 	return assistantModelPin(l.dc, l.model), dispatchParams{
 		RunToken: l.token,
 		Image:    agentImage("claude-code", s.cfg.AgentImages),
-		Policy:   assistantRunPolicy(l.cc),
+		Policy:   l.policy,
 	}
 }
 
-// assistantDispatch dispatches a created run under the policy Wardyn wrote, held to the session's model. A
+// assistantDispatch dispatches a created run under its bound policy, held to the session's model. A
 // deferring provider is refused again where the gateway route is sealed (takeProviderGatewayRoute).
 func (s *Server) assistantDispatch(ctx context.Context, l assistantLaunch) types.AgentRun {
 	ctx = context.WithoutCancel(ctx)
