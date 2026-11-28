@@ -77,12 +77,41 @@ func decisionLookupFor(ctx context.Context, evs []*types.AuditEvent) *decisionRe
 // that were recorded since the cutoff, $3 before now() on the database clock or the fixed $4. The recorded_at
 // bound prunes the partitions of audit_events (audit_events_run_event_idx, migration 0435, finds the rows).
 // Under the chain lock every earlier writer has committed. seq order makes the first stored row the one
-// whose hashes a duplicate takes, as auditReadBackSQL does.
+// whose hashes a duplicate takes, as auditReadBackSQL does. The row comes back whole, since the event that
+// stands for a held one is the stored row: what the sinks are sent must be what its hash describes.
 const decisionReadBackSQL = `
-	SELECT id, COALESCE(prev_hash,''), COALESCE(row_hash,'')
+	SELECT id, COALESCE(prev_hash,''), COALESCE(row_hash,''), time, actor_type, actor, action, target, outcome, source_ip, data
 	FROM audit_events
 	WHERE run_id = $1 AND id = ANY($2::uuid[]) AND recorded_at >= COALESCE($4::timestamptz, now() - $3::interval)
 	ORDER BY seq + 0`
+
+// storedDecision is a row decisionReadBackSQL found.
+type storedDecision struct {
+	id         uuid.UUID
+	prev, hash string
+	at         time.Time
+	actorType  string
+	actor      string
+	action     string
+	target     string
+	outcome    string
+	sourceIP   string
+	data       []byte
+}
+
+// dest is the Scan destinations for a row of decisionReadBackSQL.
+func (r *storedDecision) dest() []any {
+	return []any{&r.id, &r.prev, &r.hash, &r.at, &r.actorType, &r.actor, &r.action, &r.target, &r.outcome, &r.sourceIP, &r.data}
+}
+
+// applyTo makes ev the stored row: its hashes and everything they cover. A retry of a decision may carry
+// another time than the first delivery did (a delivery outside the batch window is stamped with its arrival),
+// and an event sent on to the sinks with the stored hashes must not carry that time.
+func (r *storedDecision) applyTo(ev *types.AuditEvent) {
+	ev.PrevHash, ev.RowHash = r.prev, r.hash
+	ev.Time, ev.ActorType, ev.Actor, ev.Action = r.at.UTC(), types.ActorType(r.actorType), r.actor, r.action
+	ev.Target, ev.Outcome, ev.SourceIP, ev.Data = r.target, r.outcome, r.sourceIP, r.data
+}
 
 // args are the lookup's run and ids and its two cutoff parameters.
 func (d *decisionReplay) args(run uuid.UUID, ids []uuid.UUID) []any {

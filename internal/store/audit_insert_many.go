@@ -205,21 +205,19 @@ func lockAuditBatch(ctx context.Context, tx pgx.Tx, evs []*types.AuditEvent, lef
 			db.AuditChainLockTimeout, err)
 	}
 	if replay && dec != nil {
-		type stored struct{ prev, row string }
-		found := map[uuid.UUID]stored{}
+		found := map[uuid.UUID]storedDecision{}
 		rows, err := br.Query()
 		if err != nil {
 			return fmt.Errorf("store: look up replayed decision events: %w", err)
 		}
 		for rows.Next() {
-			var id uuid.UUID
-			var s stored
-			if err := rows.Scan(&id, &s.prev, &s.row); err != nil {
+			var st storedDecision
+			if err := rows.Scan(st.dest()...); err != nil {
 				rows.Close()
 				return fmt.Errorf("store: look up replayed decision events: %w", err)
 			}
-			if _, dup := found[id]; !dup { // the first stored row of an at-least-once duplicate
-				found[id] = s
+			if _, dup := found[st.id]; !dup { // the first stored row of an at-least-once duplicate
+				found[st.id] = st
 			}
 		}
 		rows.Close()
@@ -227,8 +225,9 @@ func lockAuditBatch(ctx context.Context, tx pgx.Tx, evs []*types.AuditEvent, lef
 			return fmt.Errorf("store: look up replayed decision events: %w", err)
 		}
 		for i, ev := range evs {
-			if s, ok := found[ev.ID]; ok {
-				ev.PrevHash, ev.RowHash, held[i] = s.prev, s.row, true
+			if st, ok := found[ev.ID]; ok {
+				st.applyTo(ev)
+				held[i] = true
 			}
 		}
 	} else if replay {

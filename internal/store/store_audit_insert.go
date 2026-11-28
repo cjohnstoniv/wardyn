@@ -145,9 +145,9 @@ func insertReplayedAuditEvent(ctx context.Context, tx pgx.Tx, ev *types.AuditEve
 			db.AuditChainLockTimeout, err)
 	}
 	var err error
+	var found storedDecision
 	if dec != nil {
-		var id uuid.UUID
-		err = br.QueryRow().Scan(&id, &ev.PrevHash, &ev.RowHash)
+		err = br.QueryRow().Scan(found.dest()...)
 	} else {
 		err = br.QueryRow().Scan(&ev.PrevHash, &ev.RowHash)
 	}
@@ -158,7 +158,11 @@ func insertReplayedAuditEvent(ctx context.Context, tx pgx.Tx, ev *types.AuditEve
 		return fmt.Errorf("store: look up a replayed audit event: %w", cerr)
 	}
 	if err == nil {
-		// Already recorded: ev carries the stored row's hashes. Nothing was written, so the commit is read-only.
+		// Already recorded: ev carries the stored row's hashes (and, for a decision, the row itself). Nothing
+		// was written, so the commit is read-only.
+		if dec != nil {
+			found.applyTo(ev)
+		}
 		if err := tx.Commit(ctx); err != nil {
 			return fmt.Errorf("store: commit audit event: %w", err)
 		}
