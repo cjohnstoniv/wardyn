@@ -518,7 +518,7 @@ func (s PG) DeleteWorkspace(ctx context.Context, id uuid.UUID, check func(cur ty
 	var cur types.Workspace
 	err := s.inTx(ctx, func(q Querier) error {
 		var err error
-		if cur, err = scanWorkspace(q.QueryRow(ctx, `SELECT `+wsReadCols+` FROM workspaces WHERE id=$1 FOR UPDATE OF workspaces`, id)); err != nil {
+		if cur, err = scanWorkspace(q.QueryRow(ctx, `SELECT `+wsReadCols+` FROM workspaces WHERE id=$1`, id)); err != nil {
 			return err
 		}
 		if err := check(cur); err != nil {
