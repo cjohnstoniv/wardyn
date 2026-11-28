@@ -68,21 +68,22 @@ const refused = (access: AccessFacts | undefined, host: string): boolean => {
  */
 const adds = (access: AccessFacts | undefined, host: string): boolean => entryOf(access, host)?.verdict !== "allowed" && !refused(access, host);
 
-/** The registry as a host list may spell it: bare, or with the port its HTTPS endpoint uses. */
-const REGISTRY_SPELLINGS = [NPM_REGISTRY, NPM_REGISTRY + ":443"];
+const REGISTRY_HTTPS = NPM_REGISTRY + ":443";
 
 /**
- * The notice an npx server gets about the package registry, from what the draft and the run's own policy say:
- * nothing when the server declares it and the run's policy does not refuse it; the refusal when it declares it and the
- * run's policy refuses every spelling it uses; the absence only when no spelling is declared and, under "Same as the
- * run", the run's own policy does not already allow one. Never a claim about what the sandbox reaches.
+ * The notice an npx server gets about the package registry. The registry's HTTPS fact is the access entry for its
+ * ":443" spelling when there is one: the bare name is marked denied on any matching port, so a bare denial never
+ * establishes that the HTTPS endpoint is refused. A bare "allowed" may hide the notice, since hiding claims nothing.
+ *   declared: the refusal only when the ":443" entry is denied; nothing otherwise.
+ *   absent: Narrower and Own always show the absence; "Same as the run" hides it when the ":443" entry (else the bare
+ *     entry, else open egress) is allowed, and shows it otherwise, as the absence is true either way.
  */
 function registryNotice(access: AccessFacts | undefined, own: string[], mode: string, name: string): string | undefined {
-  const declared = own.filter((h) => REGISTRY_SPELLINGS.includes(norm(h)));
-  if (declared.length > 0) return declared.every((h) => refused(access, h)) ? NR_TOOLS.MCP_REGISTRY_REFUSED(name) : undefined;
+  const https = entryOf(access, REGISTRY_HTTPS);
+  if (own.some((h) => [NPM_REGISTRY, REGISTRY_HTTPS].includes(norm(h)))) return https && refused(access, REGISTRY_HTTPS) ? NR_TOOLS.MCP_REGISTRY_REFUSED(name) : undefined;
   if (mode === "same") {
-    const e = REGISTRY_SPELLINGS.map((h) => entryOf(access, h)).find(Boolean);
-    if (e ? e.verdict === "allowed" : access?.unlisted?.allow_all === true) return undefined;
+    const fact = https ?? entryOf(access, NPM_REGISTRY);
+    if (fact ? fact.verdict === "allowed" : access?.unlisted?.allow_all === true) return undefined;
   }
   return NR_TOOLS.MCP_NPX_REGISTRY(name);
 }
@@ -105,7 +106,7 @@ export function mcpServerLines(access: AccessFacts | undefined, intent: RunInten
     const added = own.filter((h) => adds(access, h));
     const lines: string[] = [NR_TOOLS.MCP_PROXY_CHECKS];
     // Under "Same as the run" the server's hosts are declared on top of the run's.
-    if (mode === "same") lines.push(added.length ? NR_TOOLS.MCP_DECLARES_HOSTS(name, added) : NR_TOOLS.MCP_DECLARES_NONE(name));
+    if (mode === "same") lines.push(added.length ? NR_TOOLS.MCP_DECLARES_HOSTS(name, added) : NR_TOOLS.MCP_DECLARES_NONE());
     if (row.mcp?.holds_refused === true) lines.push(NR_TOOLS.MCP_HOLDS_REFUSED(name));
     // Only the draft's own fact: the server's host list lacks the registry, and the run does not already allow it
     // (under "Same as the run" the run's hosts are the server's too).

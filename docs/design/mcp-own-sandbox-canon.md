@@ -78,15 +78,12 @@ Every new or changed string of the console surfaces for an MCP server that start
 | `MCP_ROW.source("docs-search")` | from docs-search's sandbox |
 | `MCP_CONTAINMENT.waitingToStop("docs-search")` | Waiting for docs-search's sandbox to stop. |
 | `NR_TOOLS.MCP_NPX_REGISTRY("docs-search")` | docs-search starts with npx, and its own host list doesn't include the package registry. |
+| `NR_TOOLS.MCP_SUMMARY(own sandbox, same, 2 more hosts declared, 0.5 CPU 512 MiB)` | Own sandbox · Same as the run · 2 more hosts declared · 0.5 CPU, 512 MiB |
+| `NR_TOOLS.MCP_SUMMARY_DECLARED(1)` | 1 more host declared |
+| `NR_TOOLS.MCP_DECLARES_HOSTS("docs-search", ["docs.example.com"])` | docs-search declares docs.example.com, beyond this run's hosts. |
+| `NR_TOOLS.MCP_DECLARES_NONE()` | No additional host is shown for this server. |
+| `NR_TOOLS.MCP_REGISTRY_REFUSED("docs-search")` | docs-search declares the package registry, and this run's policy refuses it. |
 
 ## Proposed strings
 
-Not in the approved copy, or approved wording that changed meaning and waits for a new vote. Each is pinned here so it cannot change unseen; an owner decision on the wording replaces it.
-
-| Key | String |
-|---|---|
-| `NR_TOOLS.MCP_SUMMARY(own sandbox, same, 2 hosts declared, 0.5 CPU 512 MiB)` | Own sandbox · Same as the run · 2 hosts declared · 0.5 CPU, 512 MiB |
-| `NR_TOOLS.MCP_SUMMARY_DECLARED(1)` | 1 host declared |
-| `NR_TOOLS.MCP_DECLARES_HOSTS("docs-search", ["docs.example.com"])` | docs-search declares docs.example.com, beyond this run's hosts. |
-| `NR_TOOLS.MCP_DECLARES_NONE("docs-search")` | docs-search declares no host beyond this run's hosts. |
-| `NR_TOOLS.MCP_REGISTRY_REFUSED("docs-search")` | docs-search declares the package registry, and this run's policy refuses it. |
+None at present.
