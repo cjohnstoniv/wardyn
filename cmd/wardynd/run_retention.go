@@ -5,17 +5,13 @@ package main
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 
-	"github.com/google/uuid"
-
-	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/sweephealth"
-	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // runRetentionSweepInterval is how often the leader deletes expired run history.
@@ -44,12 +40,13 @@ func validateRunHistoryRetentionDays(n int) error {
 // runRetentionStore is what the sweep needs from the store.
 type runRetentionStore interface {
 	DeleteExpiredRuns(ctx context.Context, olderThan time.Duration, limit int) (int, error)
+	RecordRunRetentionReceipt(ctx context.Context) (int, error)
 }
 
 // startRunRetention starts the leader's run-history retention sweep when days is above 0. Unset keeps every
 // run forever: a run's row is the record its approvals, usage and audit trail hang from, so deleting one is
 // the operator's decision, not a default.
-func startRunRetention(rootCtx context.Context, leader *db.SweeperLeader, rs runRetentionStore, rec audit.Recorder, days int, ticks *sweephealth.Tracker) {
+func startRunRetention(rootCtx context.Context, leader *db.SweeperLeader, rs runRetentionStore, days int, ticks *sweephealth.Tracker) {
 	if days <= 0 {
 		return
 	}
@@ -63,7 +60,7 @@ func startRunRetention(rootCtx context.Context, leader *db.SweeperLeader, rs run
 				return
 			case <-ticker.C:
 				_ = ticks.Tick(ctx, sweephealth.RunRetention, func(ctx context.Context) error {
-					return runRetentionSweepTick(ctx, rs, rec, after)
+					return runRetentionSweepTick(ctx, rs, after)
 				})
 			}
 		}
@@ -71,15 +68,16 @@ func startRunRetention(rootCtx context.Context, leader *db.SweeperLeader, rs run
 	slog.Info("wardynd: run history retention sweeper started", slog.Duration("after", after))
 }
 
-// runRetentionSweepTick deletes expired runs in batches and, when it deleted any, records one
-// run.retention.sweep audit row, so the disappearance of run history is itself evidence.
-func runRetentionSweepTick(ctx context.Context, rs runRetentionStore, rec audit.Recorder, after time.Duration) error {
-	total := 0
+// runRetentionSweepTick deletes expired runs in batches, then has the store write the one run.retention.sweep
+// audit row for every run deleted and not yet recorded, so the disappearance of run history is itself evidence.
+// The count is kept in the database with each batch, and the row and the cursor that retires the count commit
+// together (store.RecordRunRetentionReceipt), so a failed or interrupted receipt is owed again on the next tick
+// and written once: this tick returns its error. A tick with nothing deleted and nothing owed writes no row.
+func runRetentionSweepTick(ctx context.Context, rs runRetentionStore, after time.Duration) error {
 	var err error
 	for i := 0; i < runRetentionMaxBatches; i++ {
 		var n int
 		n, err = rs.DeleteExpiredRuns(ctx, after, runRetentionBatch)
-		total += n
 		if err != nil || n < runRetentionBatch {
 			break
 		}
@@ -87,25 +85,13 @@ func runRetentionSweepTick(ctx context.Context, rs runRetentionStore, rec audit.
 	if err != nil {
 		slog.ErrorContext(ctx, "wardynd: run history retention sweep error", slog.Any("err", err))
 	}
-	if total == 0 {
-		return err
-	}
-	slog.InfoContext(ctx, "wardynd: run history retention sweep deleted expired runs", slog.Int("deleted", total))
-	data, _ := json.Marshal(map[string]any{"deleted": total, "retention_sec": int64(after.Seconds())})
-	ev := types.AuditEvent{
-		ID:        uuid.New(),
-		Time:      time.Now().UTC(),
-		ActorType: types.ActorSystem,
-		Actor:     "wardyn/run-retention-sweeper",
-		Action:    "run.retention.sweep",
-		Target:    "runs",
-		Outcome:   "success",
-		Data:      json.RawMessage(data),
-	}
 	// The runs are already gone: the row is written even when the leader term ended during the tick.
 	rctx := context.WithoutCancel(ctx)
-	if rerr := rec.Record(rctx, ev); rerr != nil {
-		audit.LogWriteFailure(rctx, ev, rerr)
+	owed, rerr := rs.RecordRunRetentionReceipt(rctx)
+	if rerr != nil {
+		slog.ErrorContext(rctx, "wardynd: run history retention audit row not written; the next sweep tries again", slog.Any("err", rerr))
+	} else if owed > 0 {
+		slog.InfoContext(ctx, "wardynd: run history retention sweep deleted expired runs", slog.Int("deleted", owed))
 	}
-	return err
+	return errors.Join(err, rerr)
 }

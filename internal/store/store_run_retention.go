@@ -5,9 +5,12 @@ package store
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/cjohnstoniv/wardyn/internal/db"
@@ -50,8 +53,9 @@ var runRetentionStatementTimeout = "5min"
 // DeleteExpiredRuns deletes up to limit ended runs whose end time is older than olderThan, with every row that
 // cascades from them, and records a run_history_tombstones row for each in the same statement. A run held by
 // runRetentionHeldSQL is kept, and so is one whose sandbox was never confirmed gone (sandbox_ref set): the
-// sandbox sweeps find it through its row. The statement runs under runRetentionStatementTimeout. It returns how many runs
-// it deleted.
+// sandbox sweeps find it through its row. The statement runs under runRetentionStatementTimeout. It adds the count
+// to run_retention_receipts in the same transaction, so the deletion and the count it owes an audit row commit
+// together (RecordRunRetentionReceipt writes the row). It returns how many runs it deleted.
 func (s PG) DeleteExpiredRuns(ctx context.Context, olderThan time.Duration, limit int) (int, error) {
 	q := `WITH doomed AS (
 		SELECT r.id FROM agent_runs r
@@ -77,10 +81,66 @@ func (s PG) DeleteExpiredRuns(ctx context.Context, olderThan time.Duration, limi
 	if err != nil {
 		return 0, fmt.Errorf("store: delete expired runs: %w", err)
 	}
+	n := int(tag.RowsAffected())
+	if n > 0 {
+		if _, err := tx.Exec(ctx, `INSERT INTO run_retention_receipts AS t (id, pending_deleted, retention_sec) VALUES (1, $1, $2)
+			ON CONFLICT (id) DO UPDATE SET pending_deleted = t.pending_deleted + EXCLUDED.pending_deleted, retention_sec = EXCLUDED.retention_sec`,
+			int64(n), int64(olderThan.Seconds())); err != nil {
+			return 0, fmt.Errorf("store: count deleted runs for the audit receipt: %w", err)
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, fmt.Errorf("store: delete expired runs: %w", err)
 	}
-	return int(tag.RowsAffected()), nil
+	return n, nil
+}
+
+// RecordRunRetentionReceipt appends the one run.retention.sweep audit row for the runs DeleteExpiredRuns has
+// deleted since the last receipt, and clears that count, in ONE transaction: the row and the cursor
+// (run_retention_receipts.receipts) move together, so a receipt is never written twice and never lost, whether
+// the process died before the commit, or after it with the caller never seeing the answer (the next call finds
+// nothing owed). It does not look for an earlier audit row by id. Nothing owed writes no row and returns 0.
+// The row is written past every recorder chain, so the sinks get it here after the commit, best-effort like
+// the other rows this store writes itself. It returns how many deleted runs the row counts.
+func (s PG) RecordRunRetentionReceipt(ctx context.Context) (int, error) {
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return 0, fmt.Errorf("store: record run retention receipt: %w", err)
+	}
+	defer db.Rollback(ctx, tx) // no-op after commit
+	var owed, retentionSec, receipt int64
+	err = tx.QueryRow(ctx, `SELECT pending_deleted, retention_sec, receipts + 1 FROM run_retention_receipts WHERE id = 1 FOR UPDATE`).
+		Scan(&owed, &retentionSec, &receipt)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && owed == 0) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("store: read run retention receipt: %w", err)
+	}
+	data, _ := json.Marshal(map[string]any{"deleted": owed, "retention_sec": retentionSec, "receipt": receipt})
+	ev := types.AuditEvent{
+		ID:        uuid.New(),
+		Time:      time.Now().UTC(),
+		ActorType: types.ActorSystem,
+		Actor:     "wardyn/run-retention-sweeper",
+		Action:    "run.retention.sweep",
+		Target:    "runs",
+		Outcome:   "success",
+		Data:      json.RawMessage(data),
+	}
+	if err := InsertAuditEventTx(ctx, tx, &ev); err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE run_retention_receipts SET pending_deleted = 0, receipts = $1 WHERE id = 1`, receipt); err != nil {
+		return 0, fmt.Errorf("store: clear run retention receipt: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("store: commit run retention receipt: %w", err)
+	}
+	if s.SIEM != nil {
+		_ = s.SIEM.Emit(context.WithoutCancel(ctx), ev)
+	}
+	return int(owed), nil
 }
 
 // runEndTimeR is runEndTimeSQL over the alias r.

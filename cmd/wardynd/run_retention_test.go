@@ -5,7 +5,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"os"
@@ -18,15 +17,58 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/api"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/sweephealth"
-	"github.com/cjohnstoniv/wardyn/internal/types"
 )
+
+// runRetentionLedger stands for the database's run_retention_receipts: DeleteExpiredRuns adds to it, and the
+// receipt call turns what is owed into one row and clears it, or fails and leaves it, as the store's one
+// transaction does. A new ledger over the same `owed` and `rows` is a restarted process.
+type runRetentionLedger struct {
+	mu       sync.Mutex
+	owed     int
+	rows     []int
+	failNext error
+	receipts int // calls to the receipt
+	doneCtxs int // receipt calls whose context was already done
+}
+
+func (l *runRetentionLedger) add(n int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.owed += n
+}
+
+func (l *runRetentionLedger) RecordRunRetentionReceipt(ctx context.Context) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.receipts++
+	if ctx.Err() != nil {
+		l.doneCtxs++
+	}
+	if l.failNext != nil {
+		err := l.failNext
+		l.failNext = nil
+		return 0, err
+	}
+	if l.owed == 0 {
+		return 0, nil
+	}
+	n := l.owed
+	l.rows = append(l.rows, n)
+	l.owed = 0
+	return n, nil
+}
 
 // fakeRunRetentionStore answers DeleteExpiredRuns from a script, then 0, and counts the calls.
 type fakeRunRetentionStore struct {
+	*runRetentionLedger
 	script []int
 	errAt  int // the call (1-based) that returns err after its count; 0 never
 	err    error
 	calls  int
+}
+
+func newFakeRunRetentionStore(script ...int) *fakeRunRetentionStore {
+	return &fakeRunRetentionStore{runRetentionLedger: &runRetentionLedger{}, script: script}
 }
 
 func (f *fakeRunRetentionStore) DeleteExpiredRuns(_ context.Context, _ time.Duration, limit int) (int, error) {
@@ -38,6 +80,7 @@ func (f *fakeRunRetentionStore) DeleteExpiredRuns(_ context.Context, _ time.Dura
 	if n > limit {
 		n = limit
 	}
+	f.add(n)
 	if f.errAt == f.calls {
 		return n, f.err
 	}
@@ -45,34 +88,25 @@ func (f *fakeRunRetentionStore) DeleteExpiredRuns(_ context.Context, _ time.Dura
 }
 
 // alwaysFullRunRetentionStore returns a full batch on every call.
-type alwaysFullRunRetentionStore struct{ calls int }
+type alwaysFullRunRetentionStore struct {
+	*runRetentionLedger
+	calls int
+}
 
 func (a *alwaysFullRunRetentionStore) DeleteExpiredRuns(_ context.Context, _ time.Duration, limit int) (int, error) {
 	a.calls++
+	a.add(limit)
 	return limit, nil
 }
 
-// runRetentionRecorder keeps every audit row it is given, and whether its context was already done.
-type runRetentionRecorder struct {
-	mu       sync.Mutex
-	evs      []types.AuditEvent
-	doneCtxs int
-}
-
-func (r *runRetentionRecorder) Record(ctx context.Context, ev types.AuditEvent) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.evs = append(r.evs, ev)
-	if ctx.Err() != nil {
-		r.doneCtxs++
-	}
-	return nil
-}
-
 // cancellingRunRetentionStore deletes one batch and then ends the tick's context, as a lost leader term does.
-type cancellingRunRetentionStore struct{ cancel context.CancelFunc }
+type cancellingRunRetentionStore struct {
+	*runRetentionLedger
+	cancel context.CancelFunc
+}
 
 func (c cancellingRunRetentionStore) DeleteExpiredRuns(context.Context, time.Duration, int) (int, error) {
+	c.add(7)
 	c.cancel()
 	return 7, nil
 }
@@ -90,77 +124,103 @@ func TestValidateRunHistoryRetentionDays(t *testing.T) {
 	}
 }
 
-// A tick that deleted nothing writes no audit row; one that deleted runs writes one row with the total, also when
-// a later batch failed, and returns that error.
+// A tick that deleted nothing and owes nothing writes no audit row; one that deleted runs writes one row with the
+// total, also when a later batch failed, and returns that error.
 func TestRunRetentionSweepTickAuditsOnlyDeletions(t *testing.T) {
 	after := 30 * 24 * time.Hour
 	ctx := context.Background()
 
 	t.Run("nothing deleted", func(t *testing.T) {
-		st, rec := &fakeRunRetentionStore{}, &runRetentionRecorder{}
-		if err := runRetentionSweepTick(ctx, st, rec, after); err != nil {
+		st := newFakeRunRetentionStore()
+		if err := runRetentionSweepTick(ctx, st, after); err != nil {
 			t.Fatalf("tick: %v", err)
 		}
-		if st.calls != 1 || len(rec.evs) != 0 {
-			t.Fatalf("calls = %d, audit rows = %d; want 1 and 0", st.calls, len(rec.evs))
+		if st.calls != 1 || len(st.rows) != 0 {
+			t.Fatalf("calls = %d, audit rows = %d; want 1 and 0", st.calls, len(st.rows))
 		}
 	})
 
 	t.Run("three batches", func(t *testing.T) {
-		st, rec := &fakeRunRetentionStore{script: []int{500, 500, 2}}, &runRetentionRecorder{}
-		if err := runRetentionSweepTick(ctx, st, rec, after); err != nil {
+		st := newFakeRunRetentionStore(500, 500, 2)
+		if err := runRetentionSweepTick(ctx, st, after); err != nil {
 			t.Fatalf("tick: %v", err)
 		}
 		if st.calls != 3 {
 			t.Fatalf("calls = %d, want 3", st.calls)
 		}
-		assertRunRetentionRow(t, rec, 1002, after)
+		assertRunRetentionRows(t, st.runRetentionLedger, 1002)
 	})
 
 	t.Run("error after a batch", func(t *testing.T) {
 		boom := errors.New("database down")
-		st, rec := &fakeRunRetentionStore{script: []int{500, 0}, errAt: 2, err: boom}, &runRetentionRecorder{}
-		if err := runRetentionSweepTick(ctx, st, rec, after); !errors.Is(err, boom) {
+		st := newFakeRunRetentionStore(500, 0)
+		st.errAt, st.err = 2, boom
+		if err := runRetentionSweepTick(ctx, st, after); !errors.Is(err, boom) {
 			t.Fatalf("tick = %v, want the store's error", err)
 		}
 		if st.calls != 2 {
 			t.Fatalf("calls = %d, want 2", st.calls)
 		}
-		assertRunRetentionRow(t, rec, 500, after)
+		assertRunRetentionRows(t, st.runRetentionLedger, 500)
 	})
 }
 
-func assertRunRetentionRow(t *testing.T, rec *runRetentionRecorder, deleted int, after time.Duration) {
+// The receipt fails after the batches committed: the tick reports it, writes no row, and the next tick, which
+// deleted nothing itself, delivers the count once. A third tick writes nothing more.
+func TestRunRetentionSweepTickRedeliversAFailedReceipt(t *testing.T) {
+	after := 30 * 24 * time.Hour
+	boom := errors.New("audit chain busy")
+	st := newFakeRunRetentionStore(500, 3)
+	st.failNext = boom
+	if err := runRetentionSweepTick(context.Background(), st, after); !errors.Is(err, boom) {
+		t.Fatalf("tick = %v, want the receipt's error", err)
+	}
+	if len(st.rows) != 0 {
+		t.Fatalf("audit rows = %d after the failed receipt, want 0", len(st.rows))
+	}
+	for range 2 {
+		if err := runRetentionSweepTick(context.Background(), st, after); err != nil {
+			t.Fatalf("tick: %v", err)
+		}
+	}
+	assertRunRetentionRows(t, st.runRetentionLedger, 503)
+}
+
+// The process dies after the batches and before the receipt: the owed count lives in the database, so the new
+// process's first tick writes the one row, whatever its own sweep found.
+func TestRunRetentionSweepTickReceiptSurvivesARestart(t *testing.T) {
+	after := 30 * 24 * time.Hour
+	before := newFakeRunRetentionStore(500, 500, 2)
+	for range 3 { // the batches of the tick that never got to its receipt
+		n, _ := before.DeleteExpiredRuns(context.Background(), after, runRetentionBatch)
+		if n < runRetentionBatch {
+			break
+		}
+	}
+	restarted := &fakeRunRetentionStore{runRetentionLedger: &runRetentionLedger{owed: before.owed}}
+	if err := runRetentionSweepTick(context.Background(), restarted, after); err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+	assertRunRetentionRows(t, restarted.runRetentionLedger, 1002)
+}
+
+func assertRunRetentionRows(t *testing.T, l *runRetentionLedger, deleted int) {
 	t.Helper()
-	if len(rec.evs) != 1 {
-		t.Fatalf("audit rows = %d, want 1", len(rec.evs))
-	}
-	ev := rec.evs[0]
-	if ev.Action != "run.retention.sweep" || ev.ActorType != types.ActorSystem || ev.Actor != "wardyn/run-retention-sweeper" || ev.Outcome != "success" {
-		t.Errorf("row = %s %s %s %s, want run.retention.sweep by the system sweeper, success", ev.Action, ev.ActorType, ev.Actor, ev.Outcome)
-	}
-	var data struct {
-		Deleted      int   `json:"deleted"`
-		RetentionSec int64 `json:"retention_sec"`
-	}
-	if err := json.Unmarshal(ev.Data, &data); err != nil {
-		t.Fatalf("data: %v", err)
-	}
-	if data.Deleted != deleted || data.RetentionSec != int64(after.Seconds()) {
-		t.Errorf("data = %+v, want deleted %d, retention_sec %d", data, deleted, int64(after.Seconds()))
+	if len(l.rows) != 1 || l.rows[0] != deleted || l.owed != 0 {
+		t.Fatalf("audit rows = %v, still owed %d; want one row counting %d and nothing owed", l.rows, l.owed, deleted)
 	}
 }
 
 // One tick deletes at most runRetentionMaxBatches batches, however much is left.
 func TestRunRetentionSweepTickStopsAtMaxBatches(t *testing.T) {
-	st, rec := &alwaysFullRunRetentionStore{}, &runRetentionRecorder{}
-	if err := runRetentionSweepTick(context.Background(), st, rec, 30*24*time.Hour); err != nil {
+	st := &alwaysFullRunRetentionStore{runRetentionLedger: &runRetentionLedger{}}
+	if err := runRetentionSweepTick(context.Background(), st, 30*24*time.Hour); err != nil {
 		t.Fatalf("tick: %v", err)
 	}
 	if st.calls != 20 {
 		t.Fatalf("calls = %d, want 20", st.calls)
 	}
-	assertRunRetentionRow(t, rec, 20*runRetentionBatch, 30*24*time.Hour)
+	assertRunRetentionRows(t, st.runRetentionLedger, 20*runRetentionBatch)
 }
 
 // Unset, the window is 0: every run is kept.
@@ -175,17 +235,17 @@ func TestRunHistoryRetentionFlagDefaultsToKeepForever(t *testing.T) {
 	}
 }
 
-// The audit row of a tick whose context ended after its deletes is still recorded, on a context that is not done.
+// The receipt of a tick whose context ended after its deletes is still written, on a context that is not done.
 func TestRunRetentionSweepTickAuditsAfterTheTermEnds(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	rec := &runRetentionRecorder{}
-	if err := runRetentionSweepTick(ctx, cancellingRunRetentionStore{cancel: cancel}, rec, 30*24*time.Hour); err != nil {
+	st := cancellingRunRetentionStore{runRetentionLedger: &runRetentionLedger{}, cancel: cancel}
+	if err := runRetentionSweepTick(ctx, st, 30*24*time.Hour); err != nil {
 		t.Fatalf("tick: %v", err)
 	}
-	assertRunRetentionRow(t, rec, 7, 30*24*time.Hour)
-	if rec.doneCtxs != 0 {
-		t.Fatal("the audit row was recorded on the cancelled tick context")
+	assertRunRetentionRows(t, st.runRetentionLedger, 7)
+	if st.doneCtxs != 0 {
+		t.Fatal("the receipt was written on the cancelled tick context")
 	}
 }
 
