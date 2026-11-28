@@ -18,6 +18,9 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Assistant drafts: a run, template or unit save made from your own assistant draft is marked on its audit row, and a held unit change stores the session id; the mark changes no verdict, risk or approval count.
 - Restrictions can combine over every user type a person's sign-in matches, not only the highest-priority one. Recorded only by default (`governance.restriction.alert`); applied with `WARDYN_IDENTITY_NARROWING=enforce` (#4073).
 - A unit or group decider approving an egress host request needs the same `egress_host` grant on that host as the run's owner. By default this is recorded only (`approval.authority.alert`); `WARDYN_IDENTITY_NARROWING=enforce` refuses the approve. Other approval kinds are unchanged (#4073).
+- Migration `0401_runner_walls` adds the `runner_walls` table: one narrow-only walls document per registered runner, for the runs placed on it (#3860). It is additive and changes no run until a runner's walls are saved.
+- Walls for a runner: a runner's owner can deny sites, block desktop directions, keep credentials out, refuse pushes and raise recording for every run on it (#3860).
+- A policy can hold a review push on an unattended run for an approver's decision with `push_rules.hold_unattended: hold`; an organisation or unit can refuse that in its ceiling (#3926).
 
 ### Changed
 
@@ -130,6 +133,11 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   role is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT
   PRIVILEGES` step in Operations, grant it the same on the table as soon as the migration has run. Until then a run with
   an MCP server that starts from a command does not start.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on
+  `runner_walls` to every role that was granted `UPDATE` on `runners`, other than that table's owner. If the app role is
+  not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step
+  in Operations, grant it the same on the table as soon as the migration has run. Until then saving or reading a
+  runner's walls fails.
 
 ## [0.11.0-rc.5] — 2026-11-27
 

@@ -315,6 +315,7 @@ func leqPush(a, b *types.PushRulesSpec) bool {
 		contains(pa.RequireReviewPaths, pb.RequireReviewPaths) &&
 		(pa.DenyNewExecutables || !pb.DenyNewExecutables) &&
 		(pa.DenyAll || !pb.DenyAll) &&
+		(pa.HoldUnattended == types.HoldUnattendedRefuse || pa.HoldUnattended == pb.HoldUnattended || (pa.HoldUnattended == "" && pb.HoldUnattended == types.HoldUnattendedHold)) &&
 		notLooser(pa.MaxFileSizeMiB, pb.MaxFileSizeMiB) &&
 		normPushHold(pa.HoldSeconds) <= normPushHold(pb.HoldSeconds) &&
 		notLooser(packCap(&pa), packCap(&pb))

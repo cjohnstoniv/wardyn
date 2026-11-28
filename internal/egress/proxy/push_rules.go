@@ -155,7 +155,8 @@ type pushRuleSet struct {
 	denyNewExec bool
 	// denyAll refuses every push before its body is read: content, ref
 	// updates and deletes alike.
-	denyAll bool
+	denyAll        bool
+	holdUnattended bool // push_rules.hold_unattended "hold": a review match on an unattended run holds instead of refusing
 }
 
 // compilePushRules builds the compiled form, or nil when the spec carries no
@@ -177,6 +178,7 @@ func compilePushRules(s *types.PushRulesSpec) *pushRuleSet {
 	rs.maxFileBytes = int64(s.MaxFileSizeMiB) << 20
 	rs.denyNewExec = s.DenyNewExecutables
 	rs.denyAll = s.DenyAll
+	rs.holdUnattended = s.HoldUnattended == types.HoldUnattendedHold
 	rs.deny = rs.compile(s.DenyPaths)
 	rs.review = rs.compile(s.RequireReviewPaths)
 	return rs

@@ -618,6 +618,20 @@ A person's own walls are limits they set on every run they start; they only narr
 - `wardyn walls` prints your walls as YAML, `wardyn walls set --file walls.yaml` (`-` reads stdin) replaces them and `wardyn walls clear` removes them. The file holds the knobs at the top level, and one that names no limit is refused: use `clear`.
 - A run that your walls narrowed records `policy_source.personal_walls` on its `run.create` row, read back by `GET /runs/{id}/policy` as the cause `walls`.
 
+### Walls for a runner
+
+A registered runner's walls bind every run placed on it ([POLICIES.md](POLICIES.md#walls-for-a-runner)). The client does not wrap these routes.
+
+| Route | Who | Answers |
+|---|---|---|
+| `GET /api/v1/me/runners/{id}/walls` | the person who owns the runner | `200` `{spec, version, updated_at}`; `{spec: {}}` when none are set |
+| `PUT /api/v1/me/runners/{id}/walls` | the same | `{spec, version}` replaces the whole document at the stored version (`0` when none). `200` `{spec, version}` |
+| `DELETE /api/v1/me/runners/{id}/walls?version=<n>` | the same | `204` |
+| `GET`, `PUT` and `DELETE /api/v1/runners/{id}/walls` | an admin or a security admin, for an organisation's runner | as above |
+
+- A runner the route cannot reach answers `404` `runner_not_found`: another person's runner on the person route, and a person's runner on the organisation route.
+- A body is checked as your walls are (`400` `walls_invalid`), then refused `422` `runner_walls_unenforced` if it names a knob other than `denied_domains`, `desktop`, `withheld_grants`, `push_rules.deny_all` or `recording`. A stale version is `409` `runner_walls_conflict`.
+
 ### Narrowing one run
 
 `overrides.egress.allow_all_egress: false` turns open egress off for one run, on any base: the default policy, a stored `policy_id`, a preset, a template or a run document.
@@ -1348,7 +1362,10 @@ start.
 | `restriction_invalid` / `restriction_not_found` / `restriction_host` / `workspace_owning_unit_default` / `component_owning_unit_default` / `workspace_owning_unit_strict_needs_unit` | The restriction routes, an egress approval, `PUT /workspaces/{id}/owning-unit` and `PUT /components/{id}/owning-unit`. |
 | `component_unit_pinned` | Run create, preflight and preview; a credential mint or redeem; a revive, restart or end extension: an organisation component's unit pin does not cover the run's context. |
 | `walls_invalid` / `walls_need_person` / `walls_unavailable` | `/me/walls` ([Your walls](#your-walls)): `400` walls that name a wider value, a bad site or a list over its cap; `400` a caller who is no signed-in person (the admin token, local mode, a service identity); `501` a store that keeps no personal settings. |
-| `personal_walls_host` | `POST /approvals/{id}/approve` (403): the run owner's walls deny the egress host (`GET /approvals` marks the row `walls_block: true`). A host outside their list follows their choice for an unlisted site. |
+| `personal_walls_host` | `POST /approvals/{id}/approve` (403): the run owner's walls deny the egress host (`GET /approvals` marks the row `walls_block: true`). A host outside their list follows their choice for an unlisted site. A marked row also carries `walls_block_layer`, the first layer in the approve's own order whose deny blocks the host (`boundary`, `unit`, `preset`, `agent_rules`, `runner` or `own`, matching the refusal's reason), with `walls_block_policy` for a unit or the boundary, `walls_block_name` for an agent's rules and `walls_block_runner` (`id`, `name`, `owner_kind`, `owner`) for a runner. |
+| `runner_walls_host` | `POST /approvals/{id}/approve` (403): the walls of the runner the run is on deny the egress host (`GET /approvals` marks the row `walls_block: true` and `walls_block_layer: "runner"`). |
+| `agent_rules_host` | `POST /approvals/{id}/approve` (403): the rules for an agent the run includes deny the egress host (`walls_block_layer: "agent_rules"`). |
+| `runner_walls_unenforced` / `runner_walls_conflict` | `/me/runners/{id}/walls` and `/runners/{id}/walls` ([Walls for a runner](#walls-for-a-runner)): `422` walls that name a knob a runner's walls do not enforce yet, naming it; `409` a write or delete whose version is not the stored one. |
 | `wall_preset_invalid` / `wall_preset_scope_forbidden` / `wall_preset_builtin` / `wall_preset_not_found` | `/wall-presets` ([Wall presets](#wall-presets)): `422` a preset that names a wider value or no limit, or a launch whose preset no longer passes the walls check; `403` a save to the organisation or a group you may not save to; `403` an edit or delete of a built-in; `404` no such preset, or one you cannot see. |
 | `wall_preset_name_taken` / `wall_preset_version_conflict` / `wall_preset_limit_reached` | `409`: another preset of the same audience, or a built-in, has the name; the preset changed since the version you read; the audience holds the most presets it may. |
 | `wall_preset_unknown` / `wall_preset_host` / `wall_presets_unavailable` | `422` a launch names a preset that does not exist or is not open to you; `403` `POST /approvals/{id}/approve` of a host the run's wall preset denies; `501` this server's store keeps no wall presets. |

@@ -16,11 +16,14 @@ package api
 //     stamps acts_as_kind and acts_as_label, the principal the console shows.
 //     A raise that names a grant this run does not hold, or that carries
 //     either stamp itself, is refused.
-//   - THE RUN IS ATTENDED. An unattended run's sidecar refuses a review-path
-//     push outright rather than raising (brokered:git:push-held-unattended);
-//     refusing here too means a sidecar that did not, for whatever reason,
-//     still leaves no question in front of a human that nobody's run is
-//     waiting on.
+//   - THE RUN IS ATTENDED, or its policy holds. An unattended run's sidecar
+//     refuses a review-path push outright rather than raising
+//     (brokered:git:push-held-unattended), unless the run's effective policy
+//     says push_rules.hold_unattended "hold" (#3926). Refusing here too, by
+//     the same effective policy, means a sidecar that did not refuse, for
+//     whatever reason, still leaves no question in front of a human that the
+//     run's policy did not ask for. An effective policy that cannot be read
+//     refuses.
 //
 // Who may DECIDE one is authorizeUserDecision's, unchanged: members are kept
 // to egress_domain (and their own Azure DevOps escalations), so push_content
@@ -101,7 +104,7 @@ func (s *Server) admitPushContentRaise(w http.ResponseWriter, r *http.Request, c
 		writeServerError(w, r, "load run for push_content", err)
 		return nil, false
 	}
-	if !run.Interactive {
+	if !run.Interactive && !s.unattendedPushHoldAllowed(r.Context(), run) {
 		writeErrorReason(w, http.StatusForbidden, reasonPushContentUnattended, pushContentUnattendedBody)
 		return nil, false
 	}
@@ -120,6 +123,13 @@ func (s *Server) admitPushContentRaise(w http.ResponseWriter, r *http.Request, c
 		return nil, false
 	}
 	return out, true
+}
+
+// unattendedPushHoldAllowed reports whether an unattended run's effective policy holds a review push
+// (push_rules.hold_unattended "hold"). An effective policy that cannot be read is no: the raise is refused.
+func (s *Server) unattendedPushHoldAllowed(ctx context.Context, run types.AgentRun) bool {
+	env, _, ok, err := s.runEffectivePolicy(ctx, run.ID)
+	return err == nil && ok && env.PushRules != nil && env.PushRules.HoldUnattended == types.HoldUnattendedHold
 }
 
 // pushActsAs resolves acts_as ("<grant kind>:<grant id>") against the run's

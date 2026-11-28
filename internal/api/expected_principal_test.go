@@ -38,3 +38,25 @@ func TestExpectedPrincipalGuardRunsAfterAuth(t *testing.T) {
 		t.Errorf("a draft under the fallback principal = %d %q, want 412 expected_principal_mismatch; body=%s", w.Code, errorReason(w), w.Body.String())
 	}
 }
+
+// A runner's walls writes carry the guard, as /me/walls does: a console tab whose signed-in person changed
+// is refused before the handler reads the body or the runner.
+func TestExpectedPrincipalGuardCoversRunnerWallsWrites(t *testing.T) {
+	srv, _, _ := govEscapeFixture(t, &capStore{})
+	cfg := srv.cfg
+	cfg.OIDC = nil
+	cfg.LocalMode = true
+	cfg.LocalOperator = "local:test"
+	cfg.LocalLoopback = true
+	h := panicFails(t, New(cfg).Handler())
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		r := httptest.NewRequest(method, "/api/v1/me/runners/00000000-0000-0000-0000-000000000001/walls", strings.NewReader(`{}`))
+		r.Header.Set(expectedPrincipalHeader, url.PathEscape(adminTokenPrincipal))
+		r.Host, r.RemoteAddr = "127.0.0.1", "127.0.0.1:54321"
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusPreconditionFailed || errorReason(w) != reasonExpectedPrincipalMismatch {
+			t.Errorf("%s under another principal = %d %q, want 412 expected_principal_mismatch; body=%s", method, w.Code, errorReason(w), w.Body.String())
+		}
+	}
+}

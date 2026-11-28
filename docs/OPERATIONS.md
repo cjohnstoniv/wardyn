@@ -782,8 +782,8 @@ commands are the ones in "Back them up" and "Restore them", and in
   - If that write fails, the request is refused `503 audit_unavailable` and its handler never runs.
   - The handler's own detailed row can still spool: it is written after the change, as with strict mode off.
   - Covered: every POST, PUT, PATCH and DELETE under `/policies`, `/governance`, `/approvals`, `/permissions` (grants, enforcement and availability),
-    `/drives/grants`, `/wall-presets`, `/templates`, `/me/walls`, `/agent-rules`, `/assistant/settings`,
-    `/assistant/sessions` and `/assistant/preview`.
+    `/drives/grants`, `/wall-presets`, `/templates`, `/me/walls`, `/agent-rules`, a runner's walls (`/me/runners/{id}/walls`
+    and `/runners/{id}/walls`), `/assistant/settings`, `/assistant/sessions` and `/assistant/preview`.
   - Not covered, because each reads and answers and changes nothing: the POSTs `/policies/grade`, `/governance/check`,
     `/governance/dry-run`, `/governance/approval-rules/dry-run`, `/templates/import`, `/templates/{id}/policy-check` and
     `/assistant/preview`.
@@ -4321,6 +4321,7 @@ image digests in `wardyn.env`, not a re-run of anything
 - `0428` (`0428_windows_vm_kind`) drops and re-adds the CHECK on `agent_runs.machine_kind` (`0001`'s table) to admit `windows_vm`. It runs `CREATE OR REPLACE FUNCTION` for three triggers on `agent_runs`. One takes a Windows licence seat in the statement that inserts a `windows_vm` run, and refuses the run unless site config turns Windows VMs on. One frees the seat when the run ends. One refuses an update that changes such a run's kind, creator or image, or brings an ended one back. The functions run as the migrator, so the app role never writes a seat. No grant changes.
 - `0428` (`0428_run_mcp_sandboxes`) creates `run_mcp_sandboxes`: one row per MCP server of a run that starts from a command, which runs in a sandbox of its own. It holds the server's state, the cause of its last stop, its restart window, its policy digest, the CPU and memory it holds, its proxy's sealed config, its relay address and the SHA-256 of its relay token (never the token), and the jti of its proxy's control-plane token. A run's rows are deleted with the run. The migration grants `SELECT, INSERT, UPDATE, DELETE` on it to every role granted `UPDATE` on `agent_runs`, other than that table's owner. A split-role install whose app role is not one of those, nor a member of one, nor covered by step 4's `ALTER DEFAULT PRIVILEGES`, grants it by hand; until then no run with an MCP server that starts from a command can start.
 - `0430` (`0430_governance_change_drafted_with`) adds the nullable `governance_changes.drafted_with_session` (`0126`'s table): the assistant session a held change was drafted in. It has no foreign key, because a session's events are swept and its person's fields blanked, and the change must outlive both. Additive and idempotent.
+- `0401` (`0401_runner_walls`) creates `runner_walls`: one walls document per registered runner (`runners`, `0139`'s table), with a version and who last wrote it. The migration grants `SELECT, INSERT, UPDATE, DELETE` on it to every role that was granted `UPDATE` on `runners`, other than that table's owner; an app role outside those needs the same grant by hand on a split-role install. Without it saving or reading a runner's walls fails.
 - `0085` is named for its `CREATE OR REPLACE FUNCTION push_content_paths_immutable()`,
   but it is not an instance of the hazard: it creates that function and the
   `push_content_paths` table in the same file, so the migrator owns both from the start.

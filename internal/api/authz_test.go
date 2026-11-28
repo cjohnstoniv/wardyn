@@ -241,10 +241,18 @@ var routeMatrix = map[string]classifiedRoute{
 	"POST /api/v1/runners/org-tokens":     {class: classSecurity},
 	"POST /api/v1/runners/{id}/claim-org": {class: classSecurity},
 	"PUT /api/v1/runners/{id}/trust":      {class: classSecurity},
-	"POST /api/v1/runs/{id}/node-record":  {class: classSecurity},
-	"PUT /api/v1/runners/{id}":            {class: classSecurity},
-	"DELETE /api/v1/me/runners/{id}":      {class: classMember},
-	"GET /api/v1/runners/{id}/stream":     {class: classRunnerStream},
+	// Walls for a runner (runner_walls.go): a person's runner's on the /me routes, its owner's alone inside
+	// the handler; an organisation's runner's on the security tier.
+	"GET /api/v1/me/runners/{id}/walls":    {class: classMember},
+	"PUT /api/v1/me/runners/{id}/walls":    {class: classMember},
+	"DELETE /api/v1/me/runners/{id}/walls": {class: classMember},
+	"GET /api/v1/runners/{id}/walls":       {class: classSecurity},
+	"PUT /api/v1/runners/{id}/walls":       {class: classSecurity},
+	"DELETE /api/v1/runners/{id}/walls":    {class: classSecurity},
+	"POST /api/v1/runs/{id}/node-record":   {class: classSecurity},
+	"PUT /api/v1/runners/{id}":             {class: classSecurity},
+	"DELETE /api/v1/me/runners/{id}":       {class: classMember},
+	"GET /api/v1/runners/{id}/stream":      {class: classRunnerStream},
 	// The runners management routes (runner_inventory.go): the inventory, the unused registration
 	// tokens and the runners switch are the security tier's to read; the switch is written by SUPER.
 	// The /me reads scope to the caller's own runners inside the handler.
