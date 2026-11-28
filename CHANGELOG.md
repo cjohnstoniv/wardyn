@@ -22,6 +22,11 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Correction to the 0.10.2 note on the issuer portal person reads. `GET /people/portal-person` and `GET /people/{principal}/portals` both carry `purged_at` once the person is purged. Neither carries the scheduled purge time.
 - Correction to the 0.10.2 note on a service's Health unknown. A service whose state file has not appeared reads as starting for 10 minutes, then Health unknown. A service that had a reading reads Health unknown once that reading is more than 15 minutes old.
 - Correction to the 0.10.2 note on a Mac that refuses an expiry delete. The machine takes the Mac's own deadline when the Mac's inventory lists it idle with a later deadline; otherwise its deadline moves 24 hours. Either deadline is held to the longest idle allowance, 90 days.
+- Correction to the 0.10.1 note on the "Authorized, not issued" demo. One approval authorizes one mint. The proxy can attach the cached token to eligible requests during its reuse window, and a later request that needs a second mint is refused.
+- Correction to the 0.10.1 note on `runner.event.refuse`. A replica leaves a runner's `rate_limited` refusals out only while it keeps that runner's full-window mark. A replica that already keeps marks for 4,096 runners keeps no new one, so that runner's refusals can still count toward the summary.
+- Correction to the 0.10.1 note on approval requests for one MCP call. 0.10.0 already refused a request carrying a field the call does not have; 0.10.1 did not change it.
+- Correction to the 0.10.1 note on Kubernetes run lease deadlines after a runner restart. 0.10.0 already saved each run's deadline, so a run saved by 0.10.0 uses its saved deadline, within the same 10-minute and one-hour bounds. Only a record with no deadline gets the hour.
+- Correction to the 0.10.1 note on `wardyn sync` after Ctrl-C. 0.10.0 already reported a pass cancelled before it listed the folder as interrupted, an empty folder included; 0.10.1 did not change it.
 
 ## [0.10.5] — 2026-11-24
 
