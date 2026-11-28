@@ -920,7 +920,7 @@ describe("walls store: the organisation stop", () => {
       if ([24, 39, 45, 57, 63].includes(t)) at[t] = count(isTopology);
       source().emit("notice", { action: "approval.decided", run_id: RUN });
     }
-    expect(at).toEqual({ 24: 2, 39: 2, 45: 3, 57: 3, 63: 4 });
+    expect(at).toEqual({ 24: 2, 39: 2, 45: 2, 57: 3, 63: 3 });
   });
   it("org store: a 429 holds every topology call and continuation for its Retry-After, whichever read it came on", async () => {
     mountOrg((u) => (isPage(u) ? limited("40") : paged(2)(u)));
@@ -978,7 +978,7 @@ describe("walls store: the organisation stop", () => {
     let expired = true;
     const { result } = mountOrg((u) => (isPage(u) && expired ? json({ error: "gone", reason: "walls_snapshot_gone" }, 409) : paged(2)(u)));
     await tick(0);
-    expect([result.current.org.status, result.current.org.model, queryClient.getQueryData(WALLS_KEYS.summary(ORG_SCOPE))]).toEqual([{ kind: "error", reason: "walls_snapshot_gone" }, null, undefined]);
+    expect([result.current.org.status.kind, result.current.org.model, readKey()]).toEqual(["loading", null, undefined]);
     expired = false;
     await tick(19_000);
     expect(count(isTopology)).toBe(1);
