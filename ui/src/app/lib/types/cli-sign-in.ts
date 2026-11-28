@@ -32,6 +32,11 @@ export interface CLISignInView {
   access_ttl_seconds: number;
 }
 
+/** internal/types CLISignInApproveRequest: the optional body of POST /me/cli-sign-ins/{id}/approve, read only when the operator requires the code. */
+export interface CLISignInApproveRequest {
+  user_code?: string;
+}
+
 /** internal/types CLISignInApproveResponse: POST /me/cli-sign-ins/{id}/approve. */
 export interface CLISignInApproveResponse {
   /** K, single use: shown to paste in paste mode, already inside redirect_url in loopback mode. */

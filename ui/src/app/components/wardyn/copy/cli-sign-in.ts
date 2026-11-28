@@ -31,6 +31,8 @@ export const SIGN_IN = {
   EXPIRES_IN: (seconds: number) => `Expires in ${lifetimeWords(seconds)}`,
   CODE: "Code from your terminal",
   CODE_NOTE: "Approve only if your terminal printed this same code.",
+  CODE_INPUT_LABEL: "Code from your terminal",
+  CODE_INPUT_NOTE: "Type the code wardyn login printed in your terminal.",
   ALLOWS: "What this allows",
   GRANT: (access: number, ttl: number, idle: number) =>
     `A CLI session for you: ${adjective(access)} access that refreshes. It ends after ${lifetimeWords(ttl)}, or after ${lifetimeWords(idle)} without use. It acts with your user role only.`,
@@ -84,6 +86,8 @@ export const SIGNED_IN_CLIS = {
   COL_ENDS: "Ends",
   COL_IDLE_END: "Idle end",
   CHIP: "CLI sign-in",
+  IDLE_CHIP: "Idle",
+  IDLE_NOTE: "This sign-in went idle and can no longer renew. Sign out ends any access it still holds.",
   STORE_KEYCHAIN: "Keychain",
   STORE_FILE: "File, 0600",
   FILE_NOTE: "No keychain here: the sign-in is kept in a file only you can read, so it ends after 7 days at most.",
