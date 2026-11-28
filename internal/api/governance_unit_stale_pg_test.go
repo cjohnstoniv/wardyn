@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,5 +113,94 @@ func TestPG_GovernanceUnitPut_ExpectedUpdatedAt(t *testing.T) {
 	free := uuid.New()
 	if got, code, _, out := write(http.MethodPut, "/api/v1/governance/units/"+free.String(), body("team-b", 3, nil)); code != http.StatusOK || got.ID != free {
 		t.Fatalf("PUT naming no updated_at at a free id = %d %s, want 200 creating the unit there", code, out)
+	}
+}
+
+// TestPG_GovernanceUnitExpectedUpdatedAt_PutAndDryRun holds the PUT and the dry run that previews it to the same
+// precondition: a version the unit has moved past, or a version of a unit deleted since, is the 409; the unit's
+// current version, or no version, goes through. A PUT may create at its id here (WARDYN_GOVERNANCE_UNIT_PUT_EXISTING_ONLY
+// off), so the dry run must not preview a deleted unit as created again either.
+//
+// Guarded by WARDYN_TEST_PG: skipped cleanly when unset, must PASS when set.
+func TestPG_GovernanceUnitExpectedUpdatedAt_PutAndDryRun(t *testing.T) {
+	pool := throwawayPGPool(t)
+	ctx := context.Background()
+	pg := store.NewPG(pool)
+	h := newHarness(t)
+	cfg := baseTestConfig(h, pg)
+	cfg.GovernanceUnitPutCreates = true
+	srv := New(cfg)
+
+	fields := func(name string, expected *time.Time) string {
+		out := `"name":"` + name + `","ceiling":{"min_confinement_class":"CC2"},"limits":{"max_concurrent_runs":2}`
+		if expected != nil {
+			out += `,"expected_updated_at":"` + expected.Format(time.RFC3339Nano) + `"`
+		}
+		return out
+	}
+	routes := []struct {
+		name string
+		send func(id uuid.UUID, unit string, expected *time.Time) *httptest.ResponseRecorder
+	}{
+		{"PUT", func(id uuid.UUID, unit string, expected *time.Time) *httptest.ResponseRecorder {
+			return do(t, srv, http.MethodPut, "/api/v1/governance/units/"+id.String(), adminToken, `{`+fields(unit, expected)+`}`)
+		}},
+		{"dry run", func(id uuid.UUID, unit string, expected *time.Time) *httptest.ResponseRecorder {
+			return do(t, srv, http.MethodPost, "/api/v1/governance/dry-run", adminToken, `{"target":"unit","id":"`+id.String()+`",`+fields(unit, expected)+`}`)
+		}},
+	}
+	create := func(name string) (uuid.UUID, time.Time) {
+		t.Helper()
+		w := do(t, srv, http.MethodPost, "/api/v1/governance/units", adminToken, `{`+fields(name, nil)+`}`)
+		var resp governanceUnitResponse
+		if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &resp) != nil {
+			t.Fatalf("POST %s = %d %s", name, w.Code, w.Body.String())
+		}
+		got, err := pg.GetGovernanceUnit(ctx, resp.Unit.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.ID, got.UpdatedAt
+	}
+	current := func(id uuid.UUID) time.Time {
+		t.Helper()
+		got, err := pg.GetGovernanceUnit(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.UpdatedAt
+	}
+	want := func(route, what string, w *httptest.ResponseRecorder, code int) {
+		t.Helper()
+		if w.Code != code || (code == http.StatusConflict && wireReason(t, w) != reasonGovernanceUnitStale) {
+			t.Fatalf("%s naming %s = %d %s, want %d", route, what, w.Code, w.Body.String(), code)
+		}
+	}
+
+	for _, rt := range routes {
+		unit := "stale-" + strings.ReplaceAll(rt.name, " ", "-")
+		id, read := create(unit)
+		// Another administrator saves the unit after that read.
+		if w := do(t, srv, http.MethodPut, "/api/v1/governance/units/"+id.String(), adminToken, `{`+fields(unit, nil)+`,"contact":null}`); w.Code != http.StatusOK {
+			t.Fatalf("the other save = %d %s", w.Code, w.Body.String())
+		}
+		if current(id).Equal(read) {
+			t.Fatal("the other save left updated_at as it was; the stale case proves nothing")
+		}
+		want(rt.name, "a version the unit has moved past", rt.send(id, unit, &read), http.StatusConflict)
+		now := current(id)
+		want(rt.name, "the unit's current version", rt.send(id, unit, &now), http.StatusOK)
+		want(rt.name, "no version", rt.send(id, unit, nil), http.StatusOK)
+
+		// A unit deleted after the read: refused with a version, and not created again; created without one.
+		gone, goneRead := create(unit + "-gone")
+		if w := do(t, srv, http.MethodDelete, "/api/v1/governance/units/"+gone.String(), adminToken, ""); w.Code != http.StatusNoContent {
+			t.Fatalf("DELETE = %d %s", w.Code, w.Body.String())
+		}
+		want(rt.name, "a version of a unit deleted since", rt.send(gone, unit+"-gone", &goneRead), http.StatusConflict)
+		if _, err := pg.GetGovernanceUnit(ctx, gone); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("%s: after the refusal the deleted unit reads err=%v, want it still absent", rt.name, err)
+		}
+		want(rt.name, "no version, at a deleted unit's id", rt.send(gone, unit+"-gone", nil), http.StatusOK)
 	}
 }
