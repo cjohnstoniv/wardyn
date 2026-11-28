@@ -65,6 +65,57 @@ func TestListApprovals_DecidableCarriesTheEgressHostGrant(t *testing.T) {
 	}
 }
 
+// TestListDecidableAgreesWithDecideOnTheEgressHostGrant pins the mirror the console relies on to lift a remembered
+// refusal: for a member's own egress_domain row, GET /approvals stamps decidable true exactly when a real POST
+// approve or deny is accepted, and false exactly when that POST refuses with capability_egress_host. A drift between
+// projectDecidable's grant check and the decide path's refusal fails here.
+func TestListDecidableAgreesWithDecideOnTheEgressHostGrant(t *testing.T) {
+	const memberSub = "sub-member-mirror"
+	host := json.RawMessage(`{"host":"registry.npmjs.org"}`)
+	allow := types.CapabilityGrant{ID: uuid.New(), SubjectType: types.CapabilitySubjectUser, Subject: memberSub, Capability: capEgressHost, Value: "registry.npmjs.org", Effect: types.CapabilityAllow}
+	deny := types.CapabilityGrant{ID: uuid.New(), SubjectType: types.CapabilitySubjectUser, Subject: memberSub, Capability: capEgressHost, Value: "registry.npmjs.org", Effect: types.CapabilityDeny}
+	enforced := map[string]bool{capEgressHost: true}
+
+	for name, tc := range map[string]struct {
+		grants []types.CapabilityGrant
+		enf    map[string]bool
+		want   bool
+	}{
+		"enforced, not granted: refused":     {[]types.CapabilityGrant{}, enforced, false},
+		"enforced, granted: accepted":        {[]types.CapabilityGrant{allow}, enforced, true},
+		"enforced, denied by grant: refused": {[]types.CapabilityGrant{deny}, enforced, false},
+		"not enforced: accepted":             {nil, nil, true},
+	} {
+		for _, verb := range []string{"approve", "deny"} {
+			t.Run(name+"/"+verb, func(t *testing.T) {
+				f := newMDFixture(t, types.ApprovalEgressDomain, host, nil, memberSub, tc.grants, tc.enf)
+				sess := ssoSession(t, memberSub, memberSub+"@corp.example", oidc.RoleUser)
+				w := doSSO(t, f.srv, http.MethodGet, "/api/v1/approvals?state=PENDING", sess, "")
+				if w.Code != http.StatusOK {
+					t.Fatalf("GET /approvals = %d: %s", w.Code, w.Body.String())
+				}
+				var rows []struct {
+					ID        uuid.UUID `json:"id"`
+					Decidable *bool     `json:"decidable"`
+				}
+				if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil {
+					t.Fatalf("decode: %v: %s", err, w.Body.String())
+				}
+				if len(rows) != 1 || rows[0].ID != f.ap.ID || rows[0].Decidable == nil || *rows[0].Decidable != tc.want {
+					t.Fatalf("rows = %s, want the one seeded approval with decidable %v", w.Body.String(), tc.want)
+				}
+				d := doSSO(t, f.srv, http.MethodPost, f.path(verb), sess, `{"reason":"t"}`)
+				if accepted := d.Code >= 200 && d.Code < 300; accepted != tc.want {
+					t.Fatalf("POST %s = %d %s, but the list said decidable %v", verb, d.Code, d.Body.String(), tc.want)
+				}
+				if !tc.want && (d.Code != http.StatusForbidden || errorReasonOf(d.Body.String()) != "capability_egress_host") {
+					t.Fatalf("POST %s = %d %s, want 403 capability_egress_host", verb, d.Code, d.Body.String())
+				}
+			})
+		}
+	}
+}
+
 // wallsPrefsStore is a store plus the principal_prefs table, which the approvals fixture's store does not keep.
 type wallsPrefsStore struct {
 	store.Store
