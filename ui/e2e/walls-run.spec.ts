@@ -6,6 +6,7 @@
 import type { Locator } from "@playwright/test";
 import { expect, gotoConsole, navToRoute, test } from "./fixtures";
 import { WALLS_VIEW as C } from "../src/app/components/wardyn/copy/walls-view";
+import { type CallSample, type DrawTier, sampleInBudget } from "../src/app/components/screens/walls/canvas/draw-calls";
 import { WALLS_LIST_RUN_IDS, WALLS_PATH_HOSTS, WALLS_RUN_ID, mockWalls, recordRequests } from "./walls-fixtures";
 
 // The Walls view's run scene and list against fixed walls bodies: the canvas draws (its pixels differ from the slot
@@ -15,9 +16,27 @@ import { WALLS_LIST_RUN_IDS, WALLS_PATH_HOSTS, WALLS_RUN_ID, mockWalls, recordRe
 
 const RUN_PATH = `/admin/walls/runs/${WALLS_RUN_ID}`;
 
-async function callsOf(slot: Locator): Promise<number> {
-  const v = await slot.locator("[data-walls-calls]").getAttribute("data-walls-calls");
-  return v === null ? NaN : Number(v);
+// The scene's latest draw-call sample and the tier that drew it. A tier change starts a fresh sample, so waiting for
+// one tagged with the tier under test never reads the last tier's frames.
+async function sampleOf(slot: Locator): Promise<CallSample | null> {
+  const el = slot.locator("[data-walls-calls]");
+  if ((await el.count()) === 0) return null;
+  const calls = await el.getAttribute("data-walls-calls");
+  const quality = await el.getAttribute("data-walls-calls-quality");
+  return calls === null || (quality !== "high" && quality !== "low") ? null : { calls: Number(calls), quality };
+}
+
+// Waits for a sample tagged with the tier under test and above `above`, then holds it to the budget: a sample over
+// `atMost` fails at once rather than being waited out.
+async function expectSampleInBudget(slot: Locator, quality: DrawTier, above: number, atMost: number): Promise<void> {
+  await expect
+    .poll(async () => {
+      const s = await sampleOf(slot);
+      return s?.quality === quality && s.calls > above;
+    }, { timeout: 10_000 })
+    .toBe(true);
+  const s = await sampleOf(slot);
+  expect(sampleInBudget(s, quality, above, atMost), `draw calls at ${quality}: ${JSON.stringify(s)}`).toBe(true);
 }
 
 test.describe("walls: the run scene", () => {
@@ -34,8 +53,7 @@ test.describe("walls: the run scene", () => {
     await page.locator("[data-walls-labels]").evaluate((el) => {
       (el as HTMLElement).style.visibility = "hidden";
     });
-    await expect.poll(() => callsOf(slot), { timeout: 10_000 }).toBeGreaterThan(0);
-    expect(await callsOf(slot)).toBeLessThanOrEqual(150);
+    await expectSampleInBudget(slot, "low", 0, 150);
     const a = await slot.screenshot();
     await canvas.evaluate((el) => {
       (el as HTMLElement).style.visibility = "hidden";
@@ -48,8 +66,7 @@ test.describe("walls: the run scene", () => {
     });
 
     await page.getByRole("radio", { name: C.QUALITY_HIGH, exact: true }).click();
-    await expect.poll(() => callsOf(slot), { timeout: 10_000 }).toBeGreaterThan(14);
-    expect(await callsOf(slot)).toBeLessThanOrEqual(150);
+    await expectSampleInBudget(slot, "high", 14, 150);
 
     await slot.focus();
     await page.keyboard.press("Tab");

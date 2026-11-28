@@ -153,7 +153,7 @@ const ready = { kind: "ready" } as const;
 const unavailable = { kind: "error", reason: "walls_view_unavailable" } as const;
 const setList = (l: WallsListStore) => (store.list = l);
 const setRun = (projection: "security" | "unit", scene: RunScene | null, status: WallsRunStore["status"] = ready) =>
-  (store.run = { projection, status, scene, live: "open", impactsRef: { current: createImpactQueue() } } satisfies WallsRunStore);
+  (store.run = { projection, sceneKey: `${projection}:${RUN}`, status, scene, live: "open", impactsRef: { current: createImpactQueue() } } satisfies WallsRunStore);
 
 function renderAt(path: string) {
   return render(

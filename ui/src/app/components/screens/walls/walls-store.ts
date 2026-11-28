@@ -214,6 +214,9 @@ export function useWallsList(): WallsListStore {
 
 export interface WallsRunStore {
   projection: "security" | "unit";
+  /** Who the scene is for: the projection, the run and, for a unit admin, the units they administer. The screen
+   *  keys the run view on it, so a change mounts a fresh canvas, HUD and inspector. */
+  sceneKey: string;
   status: WallsStatus;
   scene: RunScene | null;
   live: WallsLive;
@@ -316,28 +319,43 @@ export function useWallsRun(id: string): WallsRunStore {
   }, [unit, runQ.data, first, onFirst, findQ.data, findQ.isPlaceholderData]);
   const adminKey = adminOf.map((u) => u.unit_id).join("\n");
   const adminIds = React.useMemo(() => (adminKey ? adminKey.split("\n") : []), [adminKey]);
-  const sceneRef = React.useRef<RunScene | null>(null);
-  const [scene, setScene] = React.useState<RunScene | null>(null);
+
+  // The scene belongs to the viewer it was built for. A scene built for another key (the other projection, another
+  // run, or other administered units) is never returned, from the first render after the change: it waits for a
+  // rebuild from this viewer's own read.
+  const sceneKey = unit ? `unit:${id}:${adminKey}` : `security:${id}`;
+  const sceneRef = React.useRef<{ key: string; scene: RunScene } | null>(null);
+  const [built, setBuilt] = React.useState<{ key: string; scene: RunScene } | null>(null);
   React.useEffect(() => {
     if (!source) return;
     const rebuilt =
       source.kind === "run"
         ? withBase(buildRunModel(source.body), source.body.counters, !!source.body.partial)
         : withBase(buildUnitRunModel(source.item, source.units, source.edges, adminIds), source.item.counters ?? NO_COUNTERS, source.partial);
-    sceneRef.current = carryLive(sceneRef.current, rebuilt);
-    setScene(sceneRef.current);
-  }, [source, adminIds]);
+    const prev = sceneRef.current?.key === sceneKey ? sceneRef.current.scene : null;
+    sceneRef.current = { key: sceneKey, scene: carryLive(prev, rebuilt) };
+    setBuilt(sceneRef.current);
+  }, [source, adminIds, sceneKey]);
 
   // ---- the run stream
   const [queue] = React.useState(createImpactQueue);
   const impactsRef = React.useRef(queue);
+  // Impacts queued for another key are dropped in the render that sees the change, before anything drains them.
+  const queueKey = React.useRef(sceneKey);
+  if (queueKey.current !== sceneKey) {
+    queueKey.current = sceneKey;
+    queue.drain();
+  }
+  const keyRef = React.useRef(sceneKey);
+  keyRef.current = sceneKey;
   const [live, setLive] = React.useState<WallsLive>("connecting");
   const onFrame = React.useRef<(f: WallsFrame) => void>(() => {});
   onFrame.current = (f) => {
-    if (!sceneRef.current) return;
-    const next = applyFrame(sceneRef.current, f, Date.now());
-    sceneRef.current = next.scene;
-    setScene(next.scene);
+    const cur = sceneRef.current;
+    if (!cur || cur.key !== keyRef.current) return;
+    const next = applyFrame(cur.scene, f, Date.now());
+    sceneRef.current = { key: cur.key, scene: next.scene };
+    setBuilt(sceneRef.current);
     impactsRef.current.push(next.impacts);
   };
   const refetchRef = React.useRef(refetchBase);
@@ -393,14 +411,18 @@ export function useWallsRun(id: string): WallsRunStore {
     };
   }, [id, stopped, stoppedRef]);
 
+  // Ready only for a scene built for this viewer's key, and never once a refusal or a fresh snapshot without the
+  // run is in hand: each of those shows in the render that first sees it, not after an effect.
+  const refused = ends(failed);
+  const scene = built && built.key === sceneKey && !stop && !refused && !absent ? built.scene : null;
   let status: WallsStatus;
   if (stop) status = stop.notFound ? { kind: "notFound" } : { kind: "error", reason: stop.reason };
-  // The render that first sees a refused read shows the stop, never the scene built before it.
-  else if (ends(failed)) status = statusOf(failed) !== 401 ? { kind: "notFound" } : { kind: "error", reason: reasonOf(failed) };
+  else if (refused) status = statusOf(failed) !== 401 ? { kind: "notFound" } : { kind: "error", reason: reasonOf(failed) };
+  else if (absent) status = { kind: "notFound" };
   else if (scene) status = { kind: "ready" };
   else if (failed && !(failed instanceof WallsStopped)) status = { kind: "error", reason: reasonOf(failed) };
   else status = { kind: "loading" };
-  return { projection, status, scene, live, impactsRef };
+  return { projection, sceneKey, status, scene, live, impactsRef };
 }
 
 // ---- the viewer's picks

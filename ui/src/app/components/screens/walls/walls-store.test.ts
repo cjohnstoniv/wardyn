@@ -133,7 +133,7 @@ const json = (body: unknown, status = 200, headers: Record<string, string> = {})
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
 
 let calls: string[] = [];
-let respond: (url: string) => Response;
+let respond: (url: string) => Response | Promise<Response>;
 const defaultRespond = (url: string): Response => (ROUTE_B.test(url) ? json(runBody()) : json(topology()));
 const count = (pred: (u: string) => boolean) => calls.filter(pred).length;
 const tick = (ms: number) =>
@@ -341,6 +341,25 @@ describe("walls store: the run stream", () => {
   });
 });
 
+/** Every render of a run hook, each with the run count of the shared topology snapshot it rendered from, so a test
+ *  can find the first render that held a snapshot without the run. */
+function withSnapshot() {
+  const all: (WallsRunStore & { items: number | undefined })[] = [];
+  return {
+    all,
+    useProbe: () => {
+      const r = useWallsRun(RUN);
+      all.push({ ...r, items: queryClient.getQueryData<WallsTopology>(WALLS_KEYS.full)?.runs.items.length });
+      return r;
+    },
+    firstEmpty: () => {
+      const i = all.findIndex((r) => r.items === 0);
+      expect(i, "no render held the empty snapshot").toBeGreaterThanOrEqual(0);
+      return all[i];
+    },
+  };
+}
+
 describe("walls store: the stop after a refused read", () => {
   it("a 404 on the CLOSED-branch refetch stops every call and stream open for 10 minutes", async () => {
     const { result } = renderHook(() => useWallsRun(RUN));
@@ -356,11 +375,16 @@ describe("walls store: the stop after a refused read", () => {
 
   it("a unit admin's run gone from the topology stops every call and stream open for 10 minutes", async () => {
     asUnitAdmin();
-    const { result } = renderHook(() => useWallsRun(RUN));
+    const seen = withSnapshot();
+    const { result } = renderHook(seen.useProbe);
     await tick(25_000);
+    expect(result.current.status).toEqual({ kind: "ready" });
     respond = () => json(topology({ runs: { items: [] } }));
     source().fail(FakeSource.CLOSED);
     await tick(100);
+    // The render that first holds the snapshot without the run is already not found, with no scene.
+    const first = seen.firstEmpty();
+    expect([first.status, first.scene]).toEqual([{ kind: "notFound" }, null]);
     expect(result.current.status).toEqual({ kind: "notFound" });
     const [n, opens] = [calls.length, FakeSource.all.length];
     await tick(600_000);
@@ -406,6 +430,56 @@ describe("walls store: a list refused after it was read", () => {
     const n = calls.length;
     await tick(600_000);
     expect(calls).toHaveLength(n);
+  });
+});
+
+describe("walls store: a run view's scene belongs to its viewer", () => {
+  // A security scene is ready; then the same viewer becomes a unit admin on the same route.
+  async function securityThenUnit(unitRead: () => Response | Promise<Response>) {
+    const seen: WallsRunStore[] = [];
+    const view = renderHook(() => {
+      const r = useWallsRun(RUN);
+      seen.push(r);
+      return r;
+    });
+    await tick(3_000);
+    expect(view.result.current.status).toEqual({ kind: "ready" });
+    expect(view.result.current.scene?.projection).toBe("security");
+    respond = (url) => (isTopology(url) ? unitRead() : defaultRespond(url));
+    asUnitAdmin();
+    const from = seen.length;
+    view.rerender();
+    return { seen, from, view };
+  }
+  const noSecurityScene = (r: WallsRunStore) => r.status.kind !== "ready" && r.scene === null;
+
+  it("a delayed unit read after a security scene: the first render is not ready and shows no security node", async () => {
+    const { seen, from } = await securityThenUnit(() => new Promise<Response>(() => {}));
+    expect(seen.length).toBeGreaterThan(from);
+    expect(noSecurityScene(seen[from]), JSON.stringify(seen[from].status)).toBe(true);
+    await tick(30_000);
+    expect(seen.slice(from).filter((r) => !noSecurityScene(r))).toEqual([]);
+    expect(seen.at(-1)!.sceneKey).toMatch(/^unit:/);
+  });
+
+  it("a failed unit read after a security scene: the first render is not ready and shows no security node", async () => {
+    const { seen, from } = await securityThenUnit(() => json({ error: "boom", reason: "internal" }, 500));
+    expect(noSecurityScene(seen[from]), JSON.stringify(seen[from].status)).toBe(true);
+    await tick(30_000);
+    expect(seen.slice(from).filter((r) => !noSecurityScene(r))).toEqual([]);
+  });
+
+  it("an empty successful snapshot: the run is absent and not ready on its first render", async () => {
+    asUnitAdmin();
+    respond = () => json(topology({ runs: { items: [] } }));
+    const seen = withSnapshot();
+    renderHook(seen.useProbe);
+    await tick(100);
+    expect(count(isTopology)).toBe(1);
+    // The render that first holds the snapshot is already not found, and no render is ever ready.
+    const first = seen.firstEmpty();
+    expect([first.status, first.scene]).toEqual([{ kind: "notFound" }, null]);
+    expect(seen.all.filter((r) => r.status.kind === "ready")).toEqual([]);
   });
 });
 

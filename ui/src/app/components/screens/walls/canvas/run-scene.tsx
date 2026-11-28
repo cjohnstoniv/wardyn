@@ -5,7 +5,7 @@
 
 // The run scene in 3D, loaded as its own lazy chunk by the walls screen's slot. It mounts the scene builders' groups,
 // draws them with one priority-1 frame callback (so the canvas never renders by itself) and records that frame's draw
-// calls on the wrapper as `data-walls-calls`. Labels are DOM elements over the canvas, moved each frame through refs.
+// calls on the wrapper as `data-walls-calls`, with the tier that drew them as `data-walls-calls-quality`. Labels are DOM elements over the canvas, moved each frame through refs.
 // It draws the model and decides nothing: every tone, label and node comes from the RunScene.
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import CameraControls from "camera-controls";
@@ -14,9 +14,7 @@ import {
   Box3,
   type Group,
   type Intersection,
-  Line,
   Matrix4,
-  Mesh,
   type Object3D,
   Quaternion,
   Raycaster,
@@ -29,19 +27,13 @@ import {
 import { WALLS_VIEW as C } from "../../../wardyn/copy/walls-view";
 import type { RunScene } from "../walls-model";
 import type { ImpactQueue } from "../walls-store";
-import { buildBadge } from "./badge";
-import { buildExitDoor } from "./exit-door";
-import { buildHolds, updateHolds } from "./holds";
+import { createCallSampler } from "./draw-calls";
+import { updateHolds } from "./holds";
 import { createImpactLayer, MAX_IMPACT_LABELS } from "./impacts";
-import { buildInnerNodes } from "./inner-nodes";
-import { materialFor } from "./materials";
-import { applyFold, buildOrgGates } from "./org-gates";
-import { buildPaths } from "./paths";
+import { applyFold } from "./org-gates";
 import { useComposer } from "./post";
-import { buildRooms } from "./rooms";
-import { buildStruck } from "./struck";
+import { useSceneGroups } from "./scene-groups";
 import { createTraffic } from "./traffic";
-import { buildWallStrata } from "./wall-strata";
 
 CameraControls.install({ THREE: { Vector2, Vector3, Vector4, Quaternion, Matrix4, Spherical, Box3, Sphere, Raycaster } });
 
@@ -73,21 +65,6 @@ interface SceneLabel {
   object: Object3D;
 }
 
-function buildGroups(scene: RunScene): Group[] {
-  // The order sets which labels the overlay shows first: the building, then the gates and inner nodes, then the paths.
-  return [
-    buildRooms(scene, materialFor),
-    buildExitDoor(scene, materialFor),
-    buildWallStrata(scene, materialFor),
-    buildBadge(scene, materialFor),
-    buildOrgGates(scene, materialFor),
-    buildInnerNodes(scene, materialFor),
-    buildHolds(scene, materialFor),
-    buildPaths(scene, materialFor),
-    buildStruck(scene, materialFor),
-  ];
-}
-
 function labelsOf(groups: Group[]): SceneLabel[] {
   const out: SceneLabel[] = [];
   for (const g of groups) {
@@ -98,10 +75,6 @@ function labelsOf(groups: Group[]): SceneLabel[] {
     });
   }
   return out;
-}
-
-function disposeGeometries(groups: Group[]) {
-  for (const g of groups) g.traverse((o) => (o instanceof Mesh || o instanceof Line) && o.geometry.dispose());
 }
 
 /** The model node a raycast hit belongs to: a LineSegments' segment (two vertices each) or an InstancedMesh's
@@ -124,8 +97,7 @@ function shown(o: Object3D): boolean {
 export default function RunSceneCanvas({ scene, quality, reducedMotion, live, folded, homeSignal, selectedId, impactsRef, onPick }: RunSceneCanvasProps) {
   const wrapRef = React.useRef<HTMLDivElement>(null);
   const labelEls = React.useRef<(HTMLSpanElement | null)[]>([]);
-  const groups = React.useMemo(() => buildGroups(scene), [scene]);
-  React.useEffect(() => () => disposeGeometries(groups), [groups]);
+  const groups = useSceneGroups(scene);
   const labels = React.useMemo(() => labelsOf(groups), [groups]);
   const always = live && !reducedMotion;
   const impactEls = React.useRef<(HTMLSpanElement | null)[]>([]);
@@ -205,7 +177,14 @@ function Draw({ quality, wrapRef }: { quality: "high" | "low"; wrapRef: React.Re
   const dpr = useThree((s) => s.viewport.dpr);
   const invalidate = useThree((s) => s.invalidate);
   const composer = useComposer(gl, scene, camera, quality, invalidate);
-  const calls = React.useRef({ first: true, at: 0, max: 0 });
+  const sampler = React.useMemo(
+    () =>
+      createCallSampler((s) => {
+        wrapRef.current?.setAttribute("data-walls-calls", String(s.calls));
+        wrapRef.current?.setAttribute("data-walls-calls-quality", s.quality);
+      }),
+    [wrapRef],
+  );
 
   React.useEffect(() => {
     composer.current?.setPixelRatio(dpr);
@@ -215,17 +194,11 @@ function Draw({ quality, wrapRef }: { quality: "high" | "low"; wrapRef: React.Re
 
   useFrame((state) => {
     state.gl.info.reset();
-    if (composer.current) composer.current.render();
+    // The tier is what this frame drew: the composer exists only at High.
+    const c = composer.current;
+    if (c) c.render();
     else state.gl.render(state.scene, state.camera);
-    const c = calls.current;
-    c.max = Math.max(c.max, state.gl.info.render.calls);
-    const now = performance.now();
-    if (c.first || now - c.at >= 1000) {
-      wrapRef.current?.setAttribute("data-walls-calls", String(c.max));
-      c.first = false;
-      c.at = now;
-      c.max = 0;
-    }
+    sampler.frame(c ? "high" : "low", state.gl, state.gl.info.render.calls, performance.now());
   }, 1);
   return null;
 }

@@ -153,6 +153,8 @@ export function createImpactLayer(viewport: FlashViewport, mats: typeof material
       return animate && marks.some((k) => k.flash.impact.class === "held" || (k.flash.impact.class === "refused" && nowMs - k.start < BURST_MS));
     },
     dispose() {
+      // Each mesh's own instance buffers, then the geometry they share. The materials are materialFor's.
+      for (const mesh of meshes.values()) mesh.dispose();
       geometry.dispose();
     },
   };

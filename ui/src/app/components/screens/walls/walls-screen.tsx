@@ -56,9 +56,10 @@ function ListStop() {
 }
 
 function RunStop({ id }: { id: string }) {
-  const { status, scene, live, impactsRef } = useWallsRun(id);
+  const { status, scene, live, impactsRef, sceneKey } = useWallsRun(id);
   if (status.kind !== "ready" || !scene) return <States status={status} />;
-  return <RunView scene={scene} live={live} impactsRef={impactsRef} />;
+  // Keyed on who the scene is for: a change of viewer mounts a fresh canvas, HUD and inspector.
+  return <RunView key={sceneKey} scene={scene} live={live} impactsRef={impactsRef} />;
 }
 
 function RunView({ scene, live, impactsRef }: { scene: RunScene; live: WallsLive; impactsRef: React.RefObject<ImpactQueue> }) {
