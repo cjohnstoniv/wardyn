@@ -35,6 +35,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 - Assistant drafts: a new unit saved from your own assistant draft, held for approval or applied directly by a unit admin, is now marked like an edited unit; before, only a save of an existing unit could be.
 - Preview URLs: when you sign in with the shared admin token, another person's previews no longer show an Open button that could only fail, and a failed Open now says the preview can't be opened and may have ended or not be open to you.
+- Run output: when a run has no command output to show, the Output tab now says so plainly, shows the server's own sentence, and offers the link to the run's recording only when the server says there is one to open.
 
 ### Before you upgrade
 

@@ -58,8 +58,11 @@ export const RUN_OUTPUT = {
   interactiveLiveTitle: "No last screen yet",
   interactiveLiveDesc: "This session is still open. Wardyn keeps its last screen if it stops the run.",
   interactiveLink: "Open the Recording tab →",
-  notCapturedTitle: "Output isn't captured for Kubernetes runs yet",
-  notCapturedDesc: "The run's recording has it.",
+  notCapturedTitle: "No command output is available here",
+  // The server's sentence for a reader whose run has a recording it can open (internal/api/run_output.go). It is the
+  // console's only sign that the Recording tab has something: the refusal's reason is the same for a reader whose
+  // recording is missing or not yet written, and for anyone who may not be told, so their sentences get no link.
+  notCapturedRecordingHeld: "No command output is available here. You can open the run's recording.",
   maskTitle: "Output held back",
   maskUnavailable: "This server can't confirm this run's secrets are masked right now, so it isn't showing the output.",
 } as const;
