@@ -7,7 +7,7 @@
 # line that differs only in whitespace fails and names it; the release commit's own lines are
 # exempt unless it is already in the merge base's history; a row of <V>.arrive exempts one
 # finding only for its own destination, base and tag, and a row that exempts nothing fails; a
-# tag with no release commit, or two, fails; the run stays inside a minute on a 700-file tag.
+# tag with no release commit, or two, fails; the run stays inside a minute on a 720-file tag.
 # The last block runs the helper over a real tag merge of this repo's history (skipped with a
 # printed SKIP when a clone lacks the objects).
 set -euo pipefail
@@ -461,9 +461,11 @@ hasin "1 allow-listed" "allow file"
 mkshim 'case "$1" in ls-tree) case "$*" in *forward-port-check.d/*) exit 128 ;; esac ;; esac'
 PATH="$TMP/shim:$PATH" want3 1 "a failing ls-tree of the allow file" "$DSTEP" train/allow "$CIBASE" "$TALLOW"
 hasin "could not read it" "ls-tree shim"
+hasnot "NOTES.md: main-only line" "ls-tree shim"
 mkshim 'case "$1" in show) case "$*" in *forward-port-check.d/0.10.3.allow*) exit 128 ;; esac ;; esac'
 PATH="$TMP/shim:$PATH" want3 1 "a failing git show of the allow file" "$DSTEP" train/allow "$CIBASE" "$TALLOW"
 hasin "git show" "show shim"
+hasnot "NOTES.md: main-only line" "show shim"
 rm -rf "$TMP/shim"
 want3 0 "no allow file and no .arrive at all" "$DSTEP" train/good "$CIBASE" "$TGOOD"
 
