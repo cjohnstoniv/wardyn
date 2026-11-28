@@ -55,6 +55,7 @@ export function ScopeMenu({
   securityOperator,
   hideAlways = false,
   maxScope,
+  latestCap,
   triggerClassName,
   onPick,
 }: {
@@ -67,6 +68,8 @@ export function ScopeMenu({
   hideAlways?: boolean;
   // The governing unit rule's cap on how far one decision reaches; scopes wider than it are disabled.
   maxScope?: ApprovalScope;
+  // The cap as of the newest answer received, which a pick is checked against instead of the last render's.
+  latestCap: () => ApprovalScope | undefined;
   triggerClassName?: string;
   onPick: (scope: ApprovalScope, until?: string) => void;
 }) {
@@ -97,7 +100,17 @@ export function ScopeMenu({
   const capReason = maxScope ? DECIDERS_INBOX.SCOPE_CAP(APPROVAL_SCOPE_LABEL[maxScope].replace(/…$/, "")) : "";
   const hintFor = (s: ApprovalScope) => (aboveCap(s, maxScope) ? capReason : hints[s]);
 
+  // A cap that tightens under an open Until picker takes the picker away, with any half-typed time.
+  const untilCapped = aboveCap("until", maxScope);
+  React.useEffect(() => {
+    if (!untilCapped) return;
+    setUntilMode(false);
+    setCustomUntil(null);
+  }, [untilCapped]);
+
   const pick = (scope: ApprovalScope, until?: string) => {
+    // A pick above the newest cap received does nothing, even when no render has shown that cap yet.
+    if (aboveCap(scope, latestCap())) return;
     setOpen(false);
     setUntilMode(false);
     setCustomUntil(null);
