@@ -294,7 +294,7 @@ var classifyWriterPairs = classifyJoin(
 		"brokered:mcp:approved", "brokered:ado", "brokered:ado-git", "brokered:ado:reresolved",
 		"brokered:ado-git:reresolved", "brokered:ado:upstream-not-signed-in", "brokered:ado:upstream-refused",
 		"brokered:ado:upstream-no-access", "brokered:ado-git:upstream-not-signed-in",
-		"brokered:ado-git:upstream-refused", "brokered:ado-git:upstream-no-access"),
+		"brokered:ado-git:upstream-refused", "brokered:ado-git:upstream-no-access", "relay:mcp"),
 
 	classifyPairs("egress.hold", wallsHeld,
 		"approval:pending", "approval:stale", "policy:host-rule:approval-wait",
@@ -308,7 +308,8 @@ var classifyWriterPairs = classifyJoin(
 		"egress:dropped-decisions-<n>", "builtin:spool-lost", "builtin:spool-full"),
 	classifyPairs("egress.deny", wallsFault,
 		"builtin:dial-failed", "builtin:tunnel-failed", "builtin:resolve-failed",
-		"builtin:upstream-protocol-mismatch", "policy:evaluator-error", "credential:reauth-timeout"),
+		"builtin:upstream-protocol-mismatch", "policy:evaluator-error", "credential:reauth-timeout",
+		"brokered:mcp:relay-down"),
 	classifyPairs("egress.deny", wallsToolRule,
 		"policy:tool-deny", "policy:tool-approve-each-unroutable", "policy:tool-approve-each-declined",
 		"brokered:mcp:tool-deny"),
@@ -334,8 +335,11 @@ var classifyWriterPairs = classifyJoin(
 		"brokered:mcp:unbound", "brokered:mcp:not-enabled", "brokered:mcp:encoding", "brokered:mcp:request",
 		"brokered:mcp:credential", "brokered:mcp:redirect", "brokered:mcp:direct",
 		"brokered:mcp:approval-denied", "brokered:mcp:approval-closed", "brokered:mcp:approval-refused",
-		"brokered:mcp:approval-sent", "brokered:mcp:list-unreadable"),
+		"brokered:mcp:approval-sent", "brokered:mcp:list-unreadable", "brokered:mcp:header-mismatch",
+		"brokered:mcp:relay-refused", "relay:mcp:unbound"),
 	classifyUnclassifiedDenies(),
+	[]classifyPair{{action: "egress.deny", source: "relay:mcp", want: wallsUnclassified,
+		reviewed: "an MCP server's own proxy writes it for a method it refuses (405) and for a request it could not build or a host that did not answer (502); the source does not say which, the row's cause does"}},
 )
 
 // classifyUnclassifiedDenies are the deny rows no rule names. Each is a gateway-route refusal: the refusal row
