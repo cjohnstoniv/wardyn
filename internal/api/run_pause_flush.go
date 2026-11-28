@@ -96,7 +96,7 @@ func (s *Server) flushAgent(ctx context.Context, run types.AgentRun, mode flushM
 // atPauseScript runs the launcher's --at-pause mode when the image's agent-run has one: it records the conversation
 // to resume and prints that record. An agent-run without the mode would read the flag as task text and start the
 // agent, so it is never called; that, and an image with no agent-run, exits 3.
-const atPauseScript = `a=$(command -v agent-run) || exit 3
+var atPauseScript = `a=$(command -v agent-run) || exit 3
 grep -q -- '--at-pause' "$a" 2>/dev/null || exit 3
 exec agent-run --at-pause`
 
