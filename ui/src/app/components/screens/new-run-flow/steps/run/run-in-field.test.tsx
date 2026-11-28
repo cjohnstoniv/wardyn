@@ -163,6 +163,21 @@ describe("Run in field: choosing", () => {
     expect("run_in" in next).toBe(false);
   });
 
+  it("picks an elevation and then the home unit again when the elevation is the only membership", async () => {
+    // The server's contexts for a person whose one membership is an elevation: the elevation, then Default as home.
+    const only = { ...PLATFORM, unit_name: "Default" };
+    const run = read({ choices: runInChoices([PAYMENTS, only], LIST, NOW) });
+    const picked = setup({ run });
+    await userEvent.click(trigger());
+    await userEvent.click(screen.getByRole("option", { name: /^Payments/ }));
+    expect(picked.edited({ shape: "agent_task" }).run_in).toBe("u-pay");
+    cleanup();
+    const back = setup({ run, runIn: "u-pay" });
+    await userEvent.click(trigger());
+    await userEvent.click(screen.getByRole("option", { name: /^Default/ }));
+    expect("run_in" in back.edited({ shape: "agent_task", run_in: "u-pay" })).toBe(false);
+  });
+
   it("writes the unit's id when another unit is chosen", async () => {
     const { edited } = setup();
     await userEvent.click(trigger());
