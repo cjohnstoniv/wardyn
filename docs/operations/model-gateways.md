@@ -73,12 +73,12 @@
 | Check | Where it runs |
 |---|---|
 | `allowed_models` reads the request's `model` and nothing else | Wardyn, before the gateway |
-| `fallbacks`, `models`, `context_window_fallbacks`, `content_policy_fallbacks`, `router_settings_override` and `preset` in a body are refused in `block` and logged in `alert` | Wardyn, before the gateway ([rerouting keys](../POLICIES.md#llm_inspection--llminspectionspec)) |
+| `fallbacks`, `models`, `context_window_fallbacks`, `content_policy_fallbacks`, `router_settings_override` and `preset` in a body are refused whenever an `allowed_models` list admitted a model named in the request body, whatever the inspection mode; with no list they are refused in `block` and logged in `alert` | Wardyn, before the gateway ([rerouting keys](../POLICIES.md#llm_inspection--llminspectionspec)) |
 | Prompt inspection and the known-secret match | Wardyn, unless the provider sets `gateway_identity.inspection` to `gateway` |
 | Routing, fallbacks, rate limits, guardrails and the gateway's own logs | The gateway |
 
 - `allowed_models` lists the aliases a person may name. A gateway can serve a different model, and metering records the model the answer names, or the request's when the answer names none.
-- With `inspection: gateway`, Wardyn still matches the run's secret values and skips the rerouting-key check. The gateway must then run its own guardrails: LiteLLM needs `default_on: true` on each.
+- With `inspection: gateway`, Wardyn still matches the run's secret values, and skips the rerouting-key check unless an `allowed_models` list applies to a model named in the body. The gateway must then run its own guardrails: LiteLLM needs `default_on: true` on each.
 - Wardyn's checks are a guardrail, [not DLP](../../threatmodel/THREAT-MODEL.md).
 
 ## Presidio as the detector
