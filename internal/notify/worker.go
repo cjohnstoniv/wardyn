@@ -306,18 +306,8 @@ UPDATE approval_notifications
 func (w *Worker) finalize(ctx context.Context, c claimed, facts *approvalFacts, o outcome) {
 	// A canceled parent context (shutdown) must not strand a finished send as "sending" until the lease lapses.
 	ctx = context.WithoutCancel(ctx)
-	if o.state == types.NotifyDead {
-		ev := types.AuditEvent{
-			ID: uuid.New(), Time: time.Now().UTC(), ActorType: types.ActorSystem, Actor: auditActor,
-			Action: "approval.notify.failed", Target: c.approvalID.String(), Outcome: "failure",
-		}
-		ev.Data, _ = json.Marshal(map[string]any{
-			"approval_id": c.approvalID, "channel": c.channel, "tier": c.tier, "attempts": c.attempts, "error": o.class,
-		})
-		if !w.finalizeDead(ctx, c, facts, o, ev) {
-			return // left sending, or the lease was reclaimed: a lapsed lease brings the row back
-		}
-	} else if tag, err := w.pool.Exec(ctx, finalizeSQL, c.id, c.lease, string(o.state), o.class, o.wait.Seconds()); err != nil || tag.RowsAffected() == 0 {
+	tag, err := w.pool.Exec(ctx, finalizeSQL, c.id, c.lease, string(o.state), o.class, o.wait.Seconds())
+	if err != nil || tag.RowsAffected() == 0 {
 		return // the lease was reclaimed: the new claimant's result stands
 	}
 	if o.class != "" {
@@ -325,9 +315,21 @@ func (w *Worker) finalize(ctx context.Context, c claimed, facts *approvalFacts, 
 			slog.String("channel", c.channel), slog.Int("tier", int(c.tier)), slog.Int("attempts", int(c.attempts)),
 			slog.String("state", string(o.state)), slog.String("error", o.class))
 	}
-	if o.state == types.NotifyDead {
-		counters.addFailed(c.channel)
+	if o.state != types.NotifyDead {
+		return
 	}
+	counters.addFailed(c.channel)
+	ev := types.AuditEvent{
+		ID: uuid.New(), Time: time.Now().UTC(), ActorType: types.ActorSystem, Actor: auditActor,
+		Action: "approval.notify.failed", Target: c.approvalID.String(), Outcome: "failure",
+	}
+	if facts != nil {
+		ev.RunID = &facts.RunID
+	}
+	ev.Data, _ = json.Marshal(map[string]any{
+		"approval_id": c.approvalID, "channel": c.channel, "tier": c.tier, "attempts": c.attempts, "error": o.class,
+	})
+	emit(ctx, ev)
 }
 
 // finalizeDead marks c dead and appends ev, its approval.notify.failed row, in one transaction, ev only when
