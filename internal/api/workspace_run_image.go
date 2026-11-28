@@ -60,6 +60,12 @@ func repoDevcontainerCacheKey(url, ref string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// errWorkspaceRefUnsupported refuses a workspace repository source that names a ref, for the repository's own
+// devcontainer. The image builder builds the default branch whatever ref is asked, so an image cached under that ref
+// was built from the default branch too: the refusal comes before the cache, and the run fails rather than run on the
+// convention image.
+var errWorkspaceRefUnsupported = errors.New("a devcontainer build can't use a branch, tag or commit yet: the image builder always builds the repository's default branch. Remove the ref from the workspace's repository source to build its default branch")
+
 // repoDevcontainerImageCaveats fires when the session's image comes from the
 // repo's OWN devcontainer (resolveWorkspaceImage's repo-own-devcontainer
 // lane, source="repo-devcontainer"), which is built AS-IS from the repo's
@@ -274,8 +280,7 @@ type imageResolveResult struct {
 	Image          string
 	OK, Superseded bool
 	Record         *types.ImageBuild
-	// BaseErr is why wrapping the workspace's chosen base image failed; set on that failure only, so a
-	// caller that must not substitute the convention image can tell it from the lanes that may fall back.
+	// BaseErr is a refusal the caller must not replace with the convention image: the workspace's chosen base image failed to wrap, or its repository source names a ref the image builder cannot build. Set on those failures only, so a caller can tell them from the lanes that may fall back.
 	BaseErr error
 	// ImageArches are a ready prewrapped base image's checked architectures; nil for any other image.
 	ImageArches []string
@@ -405,6 +410,12 @@ func (s *Server) resolveWorkspaceImageWith(ctx context.Context, runID uuid.UUID,
 	// image unless the operator's devcontainer installs it — deliberate.
 	if url := repoOwnDevcontainerURL(primary, p); url != "" {
 		repoSrc := primary.Sources[0]
+		if repoSrc.Ref != "" {
+			// SECURITY: before the cache too, since an image cached under this ref was built from the default branch.
+			// BaseErr, so the launch fails the run instead of substituting the convention image.
+			buildAudit("failure", map[string]any{"source": "repo-devcontainer", "ref": repoSrc.Ref, "error": errWorkspaceRefUnsupported.Error()})
+			return imageResolveResult{BaseErr: errWorkspaceRefUnsupported}
+		}
 		// Cache per (repo URL, ref), the same fix as the byoi branch above:
 		// without it, this lane would rebuild the repo's OWN devcontainer on
 		// every session (a fixed tag, but no cache-hit check before building
