@@ -34,6 +34,8 @@ const hung = () => {
   const promise = new Promise((r) => (resolve = r));
   return { promise, resolve };
 };
+// The loading skeleton is four pulsing bars; an empty card has none, so only the real placeholder satisfies this.
+const skeleton = (root: HTMLElement) => root.querySelectorAll(".animate-pulse").length;
 const settle = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 20))));
 const tick = async () => {
   await act(async () => {
@@ -108,32 +110,66 @@ describe("ModelUsageWidget failure hold", () => {
     getModelUsageMock.mockReturnValueOnce(hung().promise);
     view.rerender(<ModelUsageWidget runId="b" live={false} />);
     await settle();
+    expect(skeleton(view.container)).toBe(4);
     expect(screen.queryByText(MODEL_USAGE.loadError)).toBeNull();
     getModelUsageMock.mockReturnValueOnce(hung().promise);
     view.rerender(<ModelUsageWidget runId="a" live={false} />);
     await settle();
     expect(getModelUsageMock).toHaveBeenCalledTimes(3);
+    expect(skeleton(view.container)).toBe(4);
     expect(screen.queryByText(MODEL_USAGE.loadError)).toBeNull();
     expect(screen.queryByRole("button", { name: MODEL_USAGE.retry })).toBeNull();
   });
 
   it("a tick during the error card's Retry keeps loading and adds no read", async () => {
     getModelUsageMock.mockRejectedValueOnce(new HttpError(500, "boom"));
-    render(<ModelUsageWidget runId="r1" live={false} />);
+    const view = render(<ModelUsageWidget runId="r1" live={false} />);
     await settle();
     const answer = hung();
     getModelUsageMock.mockReturnValueOnce(answer.promise);
     await act(async () => void fireEvent.click(screen.getByRole("button", { name: MODEL_USAGE.retry })));
     await settle();
     expect(getModelUsageMock).toHaveBeenCalledTimes(2);
+    expect(skeleton(view.container)).toBe(4);
     expect(screen.queryByText(MODEL_USAGE.loadError)).toBeNull();
-    // Retry is drawn only on a card that is not live, where the poll is paused: a tick adds no read.
+    // Retry is drawn only on a card that is not live, where the poll is paused: the tick is a no-op here, and the
+    // card stays on its skeleton until the Retry's own read answers.
     await tick();
     expect(getModelUsageMock).toHaveBeenCalledTimes(2);
+    expect(skeleton(view.container)).toBe(4);
     expect(screen.queryByText(MODEL_USAGE.loadError)).toBeNull();
     await act(async () => answer.resolve(usage(5)));
     await settle();
     expect(screen.getByText("5")).toBeInTheDocument();
+    expect(skeleton(view.container)).toBe(0);
+  });
+
+  it("going live while the error card's Retry is out hands the card to the live read: the tick reads once and the card never shows a reading", async () => {
+    getModelUsageMock.mockRejectedValueOnce(new HttpError(500, "boom"));
+    const view = render(<ModelUsageWidget runId="r1" live={false} />);
+    await settle();
+    getModelUsageMock.mockReturnValueOnce(hung().promise);
+    await act(async () => void fireEvent.click(screen.getByRole("button", { name: MODEL_USAGE.retry })));
+    await settle();
+    expect(getModelUsageMock).toHaveBeenCalledTimes(2);
+    // The change cancels the Retry's read (no reading to keep) and reads again; the poll is now armed.
+    getModelUsageMock.mockReturnValueOnce(hung().promise);
+    view.rerender(<ModelUsageWidget runId="r1" live />);
+    await settle();
+    expect(getModelUsageMock).toHaveBeenCalledTimes(3);
+    // With no reading, the cancelled Retry leaves the error card up (no Retry on a live card) until the live read answers.
+    expect(screen.getByText(MODEL_USAGE.loadError)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: MODEL_USAGE.retry })).toBeNull();
+    // A hung first read never holds the card on loading: the tick that runs now replaces it with exactly one read.
+    const answer = hung();
+    getModelUsageMock.mockReturnValueOnce(answer.promise);
+    await tick();
+    expect(getModelUsageMock).toHaveBeenCalledTimes(4);
+    expect(screen.queryByText("5")).toBeNull();
+    await act(async () => answer.resolve(usage(5)));
+    await settle();
+    expect(screen.getByText("5")).toBeInTheDocument();
+    expect(skeleton(view.container)).toBe(0);
   });
 
   it("a remount right after an unmount shows the skeleton", async () => {
@@ -143,8 +179,9 @@ describe("ModelUsageWidget failure hold", () => {
     expect(screen.getByText("1,200")).toBeInTheDocument();
     first.unmount();
     getModelUsageMock.mockReturnValueOnce(hung().promise);
-    render(<ModelUsageWidget runId="r1" live={false} />);
+    const second = render(<ModelUsageWidget runId="r1" live={false} />);
     await settle();
+    expect(skeleton(second.container)).toBe(4);
     expect(screen.queryByText("1,200")).toBeNull();
     expect(getModelUsageMock).toHaveBeenCalledTimes(2);
   });
