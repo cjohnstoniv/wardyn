@@ -559,9 +559,10 @@ func TestAssistantMessageAndEditStillAvailable(t *testing.T) {
 				site.Assistant.Providers[0].Review, site.Assistant.Providers[1].Review = true, true
 			}
 			f := newAssistantFake(site)
-			f.changes[change] = types.GovernanceChange{ID: change, TargetKind: govKindUnit}
 			srv, _ := assistantSessionServer(t, f)
 			person := "sub-avail-" + uuid.NewString()
+			// The person proposed the change, so they can still read the target a message rechecks.
+			f.changes[change] = types.GovernanceChange{ID: change, TargetKind: govKindUnit, ProposedBy: person}
 			cookie := ssoSession(t, person, person+"@corp.example", oidc.RoleUser)
 			mk := func() types.AssistantSession {
 				s := assistantStartedNoRun(assistantLiveSession(person+"-"+uuid.NewString(), nil, bind))

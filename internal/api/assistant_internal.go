@@ -113,6 +113,18 @@ func (s *Server) assistantTurnsStep(w http.ResponseWriter, r *http.Request, ss s
 			writeServerError(w, r, "build assistant turn", terr)
 			return true
 		}
+		// A turn that carries records is authorised again as it is delivered: a refusal with a reason ended the
+		// session, so the run reads the end and never the records.
+		if turn.System != "" {
+			if ref := s.assistantDeliveryRefusal(r, ss, *sess, turn.Records); ref != nil {
+				if ref.reason == "" {
+					ref.write(w, r)
+					return true
+				}
+				writeJSON(w, http.StatusOK, types.AssistantTurn{Kind: types.AssistantTurnEnd, SessionID: sess.ID})
+				return true
+			}
+		}
 		writeJSON(w, http.StatusOK, turn)
 		return true
 	}

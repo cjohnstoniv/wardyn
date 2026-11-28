@@ -409,11 +409,16 @@ func (s *Server) assistantSessionUsable(w http.ResponseWriter, r *http.Request) 
 	return ss, sess, true
 }
 
-// handleAssistantMessage is POST .../{id}/messages: the person's turn. Still available first, at most 8000
-// characters, rate limited per person, then stored as user_message with the person's own edits since their last turn.
+// handleAssistantMessage is POST .../{id}/messages: the person's turn. Still available first, then the target and
+// the records rechecked as delivery rechecks them, at most 8000 characters, rate limited per person, then stored as
+// user_message with the person's own edits since their last turn.
 func (s *Server) handleAssistantMessage(w http.ResponseWriter, r *http.Request) {
 	ss, sess, ok := s.assistantSessionUsable(w, r)
 	if !ok {
+		return
+	}
+	if ref := s.assistantDeliveryRefusal(r, ss, sess, nil); ref != nil {
+		ref.write(w, r)
 		return
 	}
 	var req assistantMessageRequest
