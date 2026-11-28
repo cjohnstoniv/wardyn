@@ -489,26 +489,34 @@ function hostPath(host: string, port: number | undefined, source: string): Scene
   return { id: hostKey(host, port), kind: "path", tone: "cyan", label: l.text, idn: l.idn, source, to: ORG_EXIT_ID };
 }
 
-/** The scene of one topology run for a unit admin: traffic only. Strata are the run's own unit and its ancestors up
- *  to the first one the caller administers; every path lands on one org exit; nothing else is drawn. A run whose
- *  chain reaches none of the caller's units is outside their scope: its scene has no strata, paths or exits. */
-export function buildUnitRunModel(item: WallsRunItem, units: WallsUnit[], edges: WallsEdge[], adminUnitIds: readonly string[]): RunScene {
-  const scene = emptyScene("unit", item);
+// The run's own unit and its ancestors up to the first one the caller administers, and whether one was reached.
+function unitChain(item: WallsRunItem, units: WallsUnit[], adminUnitIds: readonly string[]): { chain: WallsUnit[]; reached: boolean } {
   const byId = new Map(units.map((u) => [u.id, u]));
   const chain: WallsUnit[] = [];
-  let reached = false;
   const seen = new Set<string>();
   for (let cur = item.unit_id; cur && !seen.has(cur); ) {
     seen.add(cur);
     const u = byId.get(cur);
     if (!u) break;
     chain.push(u);
-    if (adminUnitIds.includes(u.id)) {
-      reached = true;
-      break;
-    }
+    if (adminUnitIds.includes(u.id)) return { chain, reached: true };
     cur = u.parent_id;
   }
+  return { chain, reached: false };
+}
+
+/** Whether a topology run's unit chain reaches a unit the caller administers. One that does not is outside their
+ *  scope: the run view shows it as not found and never builds, frames or counts it. */
+export function unitRunInScope(item: WallsRunItem, units: WallsUnit[], adminUnitIds: readonly string[]): boolean {
+  return unitChain(item, units, adminUnitIds).reached;
+}
+
+/** The scene of one topology run for a unit admin: traffic only. Strata are the run's own unit and its ancestors up
+ *  to the first one the caller administers; every path lands on one org exit; nothing else is drawn. A run outside
+ *  the caller's scope (unitRunInScope) gets no strata, paths or exits; the store never shows such a scene. */
+export function buildUnitRunModel(item: WallsRunItem, units: WallsUnit[], edges: WallsEdge[], adminUnitIds: readonly string[]): RunScene {
+  const scene = emptyScene("unit", item);
+  const { chain, reached } = unitChain(item, units, adminUnitIds);
   if (!reached) return scene;
   const strata = chain.map((u): SceneNode => {
     const l = safeLabel(u.name);

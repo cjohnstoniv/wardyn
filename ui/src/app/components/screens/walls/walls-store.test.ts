@@ -520,10 +520,13 @@ describe("walls store: a unit admin who loses one of two units on the same route
   it.each([
     ["the list", "/admin/walls", "stalled"],
     ["the list", "/admin/walls", "refused"],
+    // The security tier's list reads the summary key; this person's summary came back for their units.
+    ["the security list", "/admin/walls", "stalled"],
+    ["the security list", "/admin/walls", "refused"],
     ["the run view", `/admin/walls/runs/${RUN_A}`, "stalled"],
     ["the run view", `/admin/walls/runs/${RUN_A}`, "refused"],
   ] as const)("%s at %s, with the replacement read %s, never shows unit A", async (view, path, read) => {
-    who.security = false;
+    who.security = view === "the security list";
     who.adminOf = [
       { unit_id: "ua", unit_name: "Alpha" },
       { unit_id: "ub", unit_name: "Bravo" },
@@ -544,7 +547,7 @@ describe("walls store: a unit admin who loses one of two units on the same route
       React.createElement(
         MemoryRouter,
         { initialEntries: [path] },
-        React.createElement(view === "the list" ? ListProbe : RunProbe),
+        React.createElement(view === "the run view" ? RunProbe : ListProbe),
         React.createElement(
           Routes,
           null,
@@ -571,9 +574,123 @@ describe("walls store: a unit admin who loses one of two units on the same route
     expect(count(isTopology)).toBeGreaterThanOrEqual(2);
     expect(seen.slice(from).filter((s) => s.kind === "ready" || OF_A.test(s.text))).toEqual([]);
     expect(document.body.textContent).not.toMatch(OF_A);
-    expect(seen.at(-1)!.kind).toBe(read === "stalled" ? "loading" : view === "the list" ? "error" : "notFound");
+    expect(seen.at(-1)!.kind).toBe(read === "stalled" ? "loading" : view === "the run view" ? "notFound" : "error");
     // The streams opened for the A+B scope are closed.
     expect(FakeSource.all.slice(0, opened).filter((s) => !s.closed)).toEqual([]);
+  });
+});
+
+describe("walls store: a unit run on a continuation page when the viewer loses a unit", () => {
+  const RUN_A = "a1a1a1a1-0000-0000-0000-00000000000a";
+  const RUN_B = "b2b2b2b2-0000-0000-0000-00000000000b";
+  const AS_OF = "2026-11-27T12:00:00Z";
+  const OF_A = /a1a1a1a1|Alpha|a-host\.example/;
+  const unitB = { id: "ub", name: "Bravo", depth: 0, egress_mode: "allowlist" } as const;
+  // Page 1 holds unit B's run and points on; page 2 holds unit A's.
+  const page1 = (units: WallsTopology["units"]): WallsTopology =>
+    topology({
+      as_of: AS_OF,
+      units,
+      runs: { items: [item({ id: RUN_B, unit_id: "ub", counters: unitCounters() })], next_cursor: "c2" },
+      edges: { run_host: [{ run_id: RUN_B, host: "b-host.example", port: 443, counters: unitCounters() }] },
+    });
+  const page2 = (): WallsTopology =>
+    topology({
+      as_of: AS_OF,
+      runs: { items: [item({ id: RUN_A, unit_id: "ua", counters: unitCounters() })] },
+      edges: { run_host: [{ run_id: RUN_A, host: "a-host.example", port: 443, counters: unitCounters() }] },
+    });
+
+  it("the search for the run under the narrower scope reads its pages again, and never shows unit A", async () => {
+    who.security = false;
+    who.adminOf = [
+      { unit_id: "ua", unit_name: "Alpha" },
+      { unit_id: "ub", unit_name: "Bravo" },
+    ];
+    respond = (url) => (isPage(url) ? json(page2()) : json(page1([{ id: "ua", name: "Alpha", depth: 0, egress_mode: "allowlist" }, unitB])));
+    const seen: { kind: string; text: string }[] = [];
+    const RunProbe = () => {
+      const s = useWallsRun(RUN_A);
+      seen.push({ kind: s.status.kind, text: JSON.stringify(s.scene) });
+      return null;
+    };
+    const tree = () =>
+      React.createElement(
+        MemoryRouter,
+        { initialEntries: [`/admin/walls/runs/${RUN_A}`] },
+        React.createElement(RunProbe),
+        React.createElement(Routes, null, React.createElement(Route, { path: "/admin/walls/runs/:id", element: React.createElement(WallsScreen) })),
+      );
+    const screen = render(tree());
+    await tick(0);
+    expect(seen.at(-1)!.kind).toBe("ready");
+    expect(document.body.textContent).toMatch(OF_A);
+
+    // The same snapshot read for unit B alone is already in hand: page 1 without unit A. Its continuation pages stall.
+    respond = (url) => (isPage(url) ? new Promise<Response>(() => {}) : json(page1([unitB])));
+    queryClient.setQueryData(WALLS_KEYS.full(wallsScope(false, ["ub"])), page1([unitB]));
+    who.adminOf = [{ unit_id: "ub", unit_name: "Bravo" }];
+    const [from, pages] = [seen.length, count(isPage)];
+    screen.rerender(tree());
+    await tick(WALLS_BASE_MS * 2);
+    expect(count(isPage)).toBeGreaterThan(pages);
+    expect(seen.slice(from).filter((s) => s.kind !== "loading" || OF_A.test(s.text))).toEqual([]);
+    expect(document.body.textContent).not.toMatch(OF_A);
+  });
+});
+
+describe("walls store: a unit run outside the viewer's units", () => {
+  const HOSTS = /a\.example|x\.example|Payments/;
+  const SCOPE = wallsScope(false, ["u9"]);
+  const asOutsideAdmin = () => {
+    who.security = false;
+    who.adminOf = [{ unit_id: "u9", unit_name: "Elsewhere" }];
+  };
+  function mount() {
+    const seen: { kind: string; text: string }[] = [];
+    const RunProbe = () => {
+      const s = useWallsRun(RUN);
+      seen.push({ kind: s.status.kind, text: JSON.stringify(s.scene) });
+      return null;
+    };
+    render(
+      React.createElement(
+        MemoryRouter,
+        { initialEntries: [`/admin/walls/runs/${RUN}`] },
+        React.createElement(RunProbe),
+        React.createElement(Routes, null, React.createElement(Route, { path: "/admin/walls/runs/:id", element: React.createElement(WallsScreen) })),
+      ),
+    );
+    return seen;
+  }
+  const frameWithHosts = () => frame({ hosts: [{ host: "x.example", port: 443, count: 2 }] });
+
+  it("from a read already in hand: not found on the first render, and no stream opens", async () => {
+    asOutsideAdmin();
+    queryClient.setQueryData(WALLS_KEYS.full(SCOPE), topology());
+    const seen = mount();
+    expect(seen[0].kind).toBe("notFound");
+    await tick(200_000);
+    expect(FakeSource.all).toHaveLength(0);
+    expect(seen.filter((s) => s.kind !== "notFound" || s.text !== "null")).toEqual([]);
+    expect(document.body.textContent).not.toMatch(HOSTS);
+  });
+
+  it("from a read that arrives after the stream opened: not found, the stream closes and a frame with hosts draws nothing", async () => {
+    asOutsideAdmin();
+    const seen = mount();
+    const opened = FakeSource.all.length;
+    expect(opened).toBeGreaterThan(0);
+    await tick(0);
+    const from = seen.findIndex((s) => s.kind !== "loading");
+    expect(seen.slice(from).map((s) => s.kind)).toEqual(seen.slice(from).map(() => "notFound"));
+    expect(FakeSource.all.filter((s) => !s.closed)).toEqual([]);
+    for (const s of FakeSource.all) s.emit("frame", frameWithHosts());
+    await tick(200_000);
+    expect(FakeSource.all).toHaveLength(opened);
+    expect(seen.filter((s) => (s.kind !== "notFound" && s.kind !== "loading") || s.text !== "null")).toEqual([]);
+    expect(seen.at(-1)!.kind).toBe("notFound");
+    expect(document.body.textContent).not.toMatch(HOSTS);
   });
 });
 

@@ -24,7 +24,7 @@ import {
   type WallsTopology,
 } from "../../../lib/api/walls-view";
 import { useSecurityOperator, useUnitAdminOf } from "../../wardyn/operator-context";
-import { applyFrame, buildRunModel, buildUnitRunModel, carryLive, projectionFor, withBase, type Impact, type RunScene, type Tone } from "./walls-model";
+import { applyFrame, buildRunModel, buildUnitRunModel, carryLive, projectionFor, unitRunInScope, withBase, type Impact, type RunScene, type Tone } from "./walls-model";
 
 // Every topology key carries the scope it is read under (wallsScope): a response read for another tier or other
 // administered units sits under another key, so no list or scene is ever built from it.
@@ -335,6 +335,12 @@ export function useWallsRun(id: string): WallsRunStore {
     return null;
   }, [unit, runQ.data, first, onFirst, findQ.data, findQ.isPlaceholderData]);
   const adminIds = React.useMemo(() => (adminKey ? adminKey.split("\n") : []), [adminKey]);
+  // A unit run whose chain reaches none of this viewer's units is not found, as an absent one is: no scene is built
+  // for it, no frame applies, and no stream stays open for it.
+  const outside = source?.kind === "unit" && !unitRunInScope(source.item, source.units, adminIds);
+  React.useEffect(() => {
+    if (outside) setStop(true, "");
+  }, [outside, setStop]);
 
   // The scene belongs to the viewer it was built for. A scene built for another key (the other projection, another
   // run, or another set of administered units) is never returned, from the first render after the change: it waits
@@ -343,7 +349,7 @@ export function useWallsRun(id: string): WallsRunStore {
   const sceneRef = React.useRef<{ key: string; scene: RunScene } | null>(null);
   const [built, setBuilt] = React.useState<{ key: string; scene: RunScene } | null>(null);
   React.useEffect(() => {
-    if (!source) return;
+    if (!source || outside) return;
     const rebuilt =
       source.kind === "run"
         ? withBase(buildRunModel(source.body), source.body.counters, !!source.body.partial)
@@ -351,7 +357,7 @@ export function useWallsRun(id: string): WallsRunStore {
     const prev = sceneRef.current?.key === sceneKey ? sceneRef.current.scene : null;
     sceneRef.current = { key: sceneKey, scene: carryLive(prev, rebuilt) };
     setBuilt(sceneRef.current);
-  }, [source, adminIds, sceneKey]);
+  }, [source, outside, adminIds, sceneKey]);
 
   // ---- the run stream
   const [queue] = React.useState(createImpactQueue);
@@ -368,7 +374,7 @@ export function useWallsRun(id: string): WallsRunStore {
   const onFrame = React.useRef<(f: WallsFrame) => void>(() => {});
   onFrame.current = (f) => {
     const cur = sceneRef.current;
-    if (!cur || cur.key !== keyRef.current) return;
+    if (!cur || cur.key !== keyRef.current || outside) return;
     const next = applyFrame(cur.scene, f, Date.now());
     sceneRef.current = { key: cur.key, scene: next.scene };
     setBuilt(sceneRef.current);
@@ -378,7 +384,7 @@ export function useWallsRun(id: string): WallsRunStore {
   refetchRef.current = refetchBase;
   // A new scene key (another viewer scope) retires the stream opened for the last one and opens a fresh one.
   React.useEffect(() => {
-    if (stopped) return;
+    if (stopped || outside) return;
     let alive = true;
     let close: (() => void) | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -426,12 +432,12 @@ export function useWallsRun(id: string): WallsRunStore {
       if (timer) clearTimeout(timer);
       close?.();
     };
-  }, [id, stopped, stoppedRef, sceneKey]);
+  }, [id, stopped, outside, stoppedRef, sceneKey]);
 
   // Ready only for a scene built for this viewer's key, and never once a refusal or a fresh snapshot without the
   // run is in hand: each of those shows in the render that first sees it, not after an effect.
   const refused = ends(failed);
-  const shown = built && built.key === sceneKey && !stop && !refused && !absent ? built.scene : null;
+  const shown = built && built.key === sceneKey && !stop && !refused && !absent && !outside ? built.scene : null;
   // A base read that failed for a reason that may pass (429, 5xx, a network error) keeps the scene, but its counts
   // are no longer current until a read succeeds.
   const baseFailed = !!failed && !refused && !(failed instanceof WallsStopped);
@@ -439,7 +445,7 @@ export function useWallsRun(id: string): WallsRunStore {
   let status: WallsStatus;
   if (stop) status = stop.notFound ? { kind: "notFound" } : { kind: "error", reason: stop.reason };
   else if (refused) status = statusOf(failed) !== 401 ? { kind: "notFound" } : { kind: "error", reason: reasonOf(failed) };
-  else if (absent) status = { kind: "notFound" };
+  else if (absent || outside) status = { kind: "notFound" };
   else if (scene) status = { kind: "ready" };
   else if (failed && !(failed instanceof WallsStopped)) status = { kind: "error", reason: reasonOf(failed) };
   else status = { kind: "loading" };

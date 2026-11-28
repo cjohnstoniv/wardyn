@@ -13,6 +13,7 @@ import {
   applyFrame,
   buildRunModel,
   buildUnitRunModel,
+  unitRunInScope,
   carryLive,
   DOOR_ID,
   GATE_CLUSTER_ID,
@@ -362,6 +363,7 @@ describe("walls model", () => {
     expect(scene.strata.every((s) => s.tone === "border")).toBe(true);
     const outside = buildUnitRunModel(item(), units, edges, ["not-in-chain"]);
     expect([outside.strata, outside.paths, outside.exits]).toEqual([[], [], []]);
+    expect([unitRunInScope(item(), units, [UNIT_A]), unitRunInScope(item(), units, ["not-in-chain"]), unitRunInScope(item(), [], [UNIT_A])]).toEqual([true, false, false]);
     expect(scene.paths.map((p) => [p.label, p.to])).toEqual([
       ["a.example", ORG_EXIT_ID],
       ["b.example:8443", ORG_EXIT_ID],
