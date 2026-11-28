@@ -98,7 +98,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Two terminal panes opened while a sandbox is still preparing no longer both start the assistant.
 - AI composer on a phone: the draft bar counts the draft as it stands, after discards and edits, and a finished conversation's draft is no longer kept in the tab once you leave the composer.
 - Moving a run (not yet available): the move archive now tells apart file or link names that differ only in bytes that are not valid UTF-8, and refuses extra data after its manifest.
-- A member the Default unit places now gets `contexts` on `POST /governance/check` and `GET /policies/default` when they hold a live temporary elevation, so New run's unit picker can choose their home unit again after picking the elevation. A member with no live elevation gets the same answer as before.
+- When a member's home is the Default unit and they hold a temporary elevation, New run now offers both units, so they can switch back home after picking the elevation. The governance preview (`POST /governance/check`) also lists the Default unit alongside the elevation. A member with no live elevation sees the same choices as before.
 - The placement preview (`POST /governance/check`) now says, with `portal_pins_not_included`, when a previewed subject is an issuer portal's person: the preview leaves out the portal's unit pin, so a run through the portal may land in another unit.
 
 ### Corrections to earlier notes
