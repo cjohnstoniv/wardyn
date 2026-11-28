@@ -4,7 +4,7 @@
  */
 
 // The run's minimap: an inline SVG, top down, of the agent room, its exit door, and the gates and inner nodes past
-// it (the org exit for a unit admin). A click puts the node in the inspector. It draws model nodes only, no images.
+// it (the org exit for a unit admin). A click, or Enter or Space on a focused mark, puts the node in the inspector. It draws model nodes only, no images.
 
 import { WALLS_VIEW as C } from "../../wardyn/copy/walls-view";
 import { drawnNodes } from "./legend";
@@ -72,8 +72,14 @@ export function Minimap({ scene, folded, selectedId, onSelect }: MinimapProps) {
             role="button"
             aria-label={node.label}
             aria-pressed={node.id === selectedId}
-            className="cursor-pointer"
+            tabIndex={0}
+            className="cursor-pointer focus-visible:outline-2 focus-visible:outline-primary"
             onClick={() => onSelect(node.id)}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter" && e.key !== " ") return;
+              e.preventDefault();
+              onSelect(node.id);
+            }}
           >
             <circle cx={x} cy={y} r={node.id === selectedId ? 7 : 5} className={FILL[node.tone]} />
             <title>{node.label}</title>

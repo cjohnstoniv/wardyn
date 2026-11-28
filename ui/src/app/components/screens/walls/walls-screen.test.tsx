@@ -8,6 +8,7 @@
 // scene model, so what renders is what the model built.
 
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RunWalls, WallsCounters, WallsRunItem, WallsTopology, WallsUnitCounters } from "../../../lib/api/walls-view";
@@ -347,5 +348,27 @@ describe("walls screen: the keys and the minimap", () => {
     fireEvent.keyDown(slot, { key: "Tab" });
     expect(inspector.textContent).toContain(scene.grants[0].label);
     expect(within(inspector).queryByTestId("walls-inspector-approvals")).toBeNull();
+  });
+
+  it("the minimap's marks take keyboard focus, and Enter or Space picks the node", async () => {
+    const scene = securityScene();
+    setRun("security", scene);
+    const { container } = renderAt(`/admin/walls/runs/${RUN}`);
+    const user = userEvent.setup();
+    const marks = [...container.querySelectorAll<SVGElement>("[data-map-node]")];
+    expect(marks.length).toBeGreaterThan(1);
+    for (const m of marks) expect(m.getAttribute("tabindex")).toBe("0");
+    const inspector = screen.getByTestId("walls-inspector");
+    marks[0].focus();
+    await user.keyboard("{Enter}");
+    expect(marks[0].getAttribute("aria-pressed")).toBe("true");
+    await user.tab();
+    expect(document.activeElement).toBe(marks[1]);
+    await user.keyboard(" ");
+    expect(marks[1].getAttribute("aria-pressed")).toBe("true");
+    expect(inspector.textContent).toContain(marks[1].getAttribute("aria-label"));
+    await user.tab({ shift: true });
+    await user.tab({ shift: true });
+    expect(container.querySelector("svg")?.contains(document.activeElement)).toBe(false);
   });
 });
