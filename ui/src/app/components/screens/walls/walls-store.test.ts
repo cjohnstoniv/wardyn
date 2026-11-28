@@ -396,7 +396,7 @@ describe("walls store: a list refused after it was read", () => {
     };
     await tick(WALLS_BASE_MS + 1_000);
     expect(refusedFrom).toBeGreaterThanOrEqual(0);
-    const after = seen.slice(refusedFrom + 1);
+    const after = seen.slice(refusedFrom);
     expect(after.length).toBeGreaterThan(0);
     expect(after.filter((s) => s.kind === "ready" || s.rows > 0)).toEqual([]);
     expect(seen.at(-1)).toEqual({ kind: "error", rows: 0 });
