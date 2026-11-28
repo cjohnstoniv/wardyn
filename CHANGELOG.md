@@ -32,6 +32,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Changed
 
+- `WARDYN_PUSH_HOLD_REMOVALS` is now on by default. A push to GitHub or Azure DevOps that removes a file matching `require_review_paths` from a branch it updates, by deleting it, renaming it out or replacing a directory above it with a file, is now held for review like one that changes it, or refused on an unattended run. Set `WARDYN_PUSH_HOLD_REMOVALS=false` to keep the 0.10.x behaviour (#4119).
 - Reviving your own run with a stale or truncated group snapshot now meets the restrictions on your other user types as a new run does: refused under `WARDYN_IDENTITY_NARROWING=enforce`, recorded under audit, instead of quietly dropping them. An admin's revive is unchanged.
 - A run on the server's own Kubernetes cluster that is lost in an outage is now kept, with its proxy stopped and no network, on a namespace whose network policy check passed, and its owner can revive it. Deleting such a run's proxy pod by hand no longer removes its agent (#4085).
 - The automatic pause now writes the sandbox's files to disk before freezing (#2992).
@@ -121,6 +122,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Before you upgrade
 
+- `WARDYN_PUSH_HOLD_REMOVALS` is now on by default. A push that removes a `require_review_paths` file from a branch it updates is held, or refused on an unattended run, where 0.10.x forwarded it. If a run of yours pushes such removals unattended, set `WARDYN_PUSH_HOLD_REMOVALS=false` to keep the old behaviour.
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on
   `run_schedules` to every role that was granted `UPDATE` on `run_queue`, other than that table's owner. If the app role
   is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES`

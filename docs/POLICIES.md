@@ -1678,7 +1678,7 @@ So an entry a pattern matches is judged one of two ways:
   - A run that checks out an older commit, or never pulls after a workflow changed on the default branch, can push a branch whose workflows are the older ones.
   - That includes one the default branch has since fixed.
   - The rule is that a push does not *change* a denied path relative to the commit it builds on — not that every branch carries the newest version of it.
-- **Removals are invisible.** These rules judge what a push *introduces*. With `WARDYN_PUSH_HOLD_REMOVALS` on, a review path also holds a removal (below).
+- **Removals are invisible.** These rules judge what a push *introduces*. Unless `WARDYN_PUSH_HOLD_REMOVALS` is set to `false`, a review path also holds a removal (below).
 
 **What the person pushing sees.**
 
@@ -1725,7 +1725,7 @@ So an entry a pattern matches is judged one of two ways:
 - **By default, a push that removes a file at a review path is not held, on any forge.** That means deleting it, renaming it out, or replacing a directory or parent at or above the pattern with a file.
   - These rules judge what a push introduces, so the push goes through. A `**` pattern does hold a push that replaces the directory itself with a file.
   - The forge's own branch policy is what protects that file.
-  - With `WARDYN_PUSH_HOLD_REMOVALS` on, a push to GitHub or Azure DevOps that removes such a file from a branch it updates is held, or refused on an unattended run. That includes a GitHub force-push that rewinds the branch. A branch the push creates has no tip to compare with, so nothing is removed from it.
+  - Unless `WARDYN_PUSH_HOLD_REMOVALS` is set to `false`, a push to GitHub or Azure DevOps that removes such a file from a branch it updates is held, or refused on an unattended run. That includes a GitHub force-push that rewinds the branch. A branch the push creates has no tip to compare with, so nothing is removed from it.
   - A `git_pat` remote the broker cannot read is held, or refused on an unattended run, as a push whose paths could not be worked out. That is an Azure DevOps remote not spelled `<project>/_git/<repository>`, such as a `_git/_full/` form, or any Azure DevOps Server remote.
   - On such a remote every push that moves an existing branch is held, whatever it changes, so an unattended run there can only create branches.
   - Turn it on only when every runner is 0.10.4 or later: an older runner is refused each run (`runner_proxy_setting_unsupported`).
