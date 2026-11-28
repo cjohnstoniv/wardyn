@@ -50,7 +50,9 @@ Workspaces and secrets are the second and third owned nouns after runs.
   - That is the recovery path if you skipped the preview.
   - A share's subdirectory and a static claim carry **nothing**, so for those the preview is the only thing that names the object at all.
   - Reclaiming it is a deliberate command — `POST /drives/{id}/reclaim` (`wardyn drive reclaim`), or the substrate command by hand; both stay supported, and "[Reclaiming a departed person's storage](user-drives.md#reclaiming-a-departed-persons-storage)" below is the runbook for both.
-  - Deleting the **drive row** itself is a `409` while any allocation still points at it (`ON DELETE RESTRICT`), so the deallocation is always its own audited event and offboarding can never silently widen anything.
+  - Deleting the **drive row** itself is a `409` while any allocation still points at it (`ON DELETE RESTRICT`), so the deallocation is always its own audited event.
+  - Deleting one allocation can widen access: a person's own allocation decides whether the drive is writable for them, so deleting a read-only one can let a group's writable allocation on the same drive apply at their next run.
+  - So before you delete it: write the object down, run `POST /drives/preview` again with the person's full claims (subject and groups), and check which drive and write access it would then resolve. Reclaim only after that.
 - **Secret write/delete moved from admin-only to self-service.**
   - Any signed-in human may `PUT`/`DELETE /secrets/{name}` their OWN row (`secretOwnerFromRequest`: `""` for an operator, their own principal for a member).
   - A member's `DELETE` of another principal's row is structurally unreachable (`secretstore.Store.For(owner)` never resolves it) and answers the byte-identical 204 a never-set name gets.
@@ -82,13 +84,14 @@ Workspaces and secrets are the second and third owned nouns after runs.
   - In store mode each value leaves Vault or Key Vault before its row,
     - and the answer adds `store`, `purged` and, when Key Vault kept soft-deleted copies, `recoverable_days`:
     - the organisation can recover them for that long unless its vault operators purge them.
-  - It never answers success with a credential left behind (`500`, audited `credential.erase` `failure` with the count it did delete; run it again), and it never erases the operator namespace.
+  - It never answers success with a credential row left behind (`500`, audited `credential.erase` `failure` with the count it did delete; run it again), and it never erases the operator namespace.
+  - In store mode a replaced copy can outlive the erase. When the removal of a value a save replaced is skipped, cut short or fails, that copy stays in Vault or Key Vault. The erase removes the values its rows point to, so it does not find such a copy and can answer success while it remains. `wardynd -reconcile` reports values no row points to and deletes nothing: run it after an erase, run it again, and remove in Vault or Key Vault the values both runs list ([Checking both sides](secrets-and-keys.md)).
   - A renewal of their AWS session, or an Azure DevOps refusal stamp, already in flight finishes first and is erased with the rest:
     - the erase waits for the owner's AWS lock, the Azure DevOps sign-in's lock and the own-token write lock (for a renewal, at most about 21 seconds),
     - so a success is final for everything Wardyn itself was writing.
-  - That coordination lives in one process:
-    - on a deployment with more than one replica a second one can still interleave,
-    - and the erase's own re-list reports only a write it can see.
+  - The AWS sign-in and Azure DevOps sign-in locks are Postgres locks, so they hold across replicas.
+    - The own-token write lock is per process. On another replica, an own-token write that began before the erase is refused by the erase instead (each credential write is fenced to the erase count it read when it began).
+    - A reconnect after the erase is not held back (below), and the erase's own re-list reports only a write it can see.
   - An Azure DevOps sign-in configuration that cannot be read refuses the erase (`503`, `credential_erase_signin_config_unreadable`, nothing erased).
   - So does a revoke of their Azure DevOps tokens that did not finish (`503`, `credential_erase_revoke_unfinished`, nothing erased); run it again.
   - A person who reconnects afterwards writes new credentials, which stay.
@@ -105,7 +108,7 @@ Workspaces and secrets are the second and third owned nouns after runs.
     - In store mode (Vault, Azure Key Vault) the value itself never reaches your Postgres backup at all
       - the store's own deletion/retention is what governs it, as in "Removing a credential, and the erasure horizon" below for Key Vault, or your Vault KV engine's own versioning and delete-version policy.
 - **Offboarding a person, in full.**
-  - `DELETE /people/{principal}/credentials` removes stored credentials and nothing else.
+  - `DELETE /people/{principal}/credentials` erases the `credentials` scope ([Erasing a person](../OPERATIONS.md#erasing-a-person)): their stored credentials and, with them, their sign-in group records, delegated tokens, settled run tokens and the answers kept for their `POST /runs` idempotency keys. It first asks Azure DevOps to revoke the tokens Wardyn made for their runs; a revoke Azure DevOps refuses is reported as `tokens_revocation_failed`. It erases nothing else.
   - In order:
     0. Find them and see what they hold: `GET /people?q=<email or subject>` (`wardyn people list --q`) lists each match with its live-session, token, SSH-key, credential and running-run counts, which the steps below act on.
     1. Disable the person in the identity provider, so no new sign-in succeeds.
@@ -118,10 +121,11 @@ Workspaces and secrets are the second and third owned nouns after runs.
     6. Re-sponsor (`PATCH /service-identities/{name}`) or retire (`DELETE`) each service identity they sponsor.
     7. Erase their credentials: `DELETE /people/{principal}/credentials`.
     7a. Erase what else they own, by scope, with `wardyn person erase` (`POST /people/{principal}/erasure`): run tasks, outputs, recordings, components, run setups, runner pools, their own drives and kept macOS VM machines, audit personal fields and masking copies. A disk drive kept on a Mac (`mac_disk`) is deleted by asking that Mac; if the Mac is away it stays and the scope fails, naming it ([Erasing a person](../OPERATIONS.md#erasing-a-person), [Drives](macos-vms.md#drives)).
+       - Erasure does not clear `created_by` on a governance unit they created: their principal stays there as the record of who made the unit. The governance changes they proposed or decided lose it when the `audit_personal_fields` scope is erased.
     8. Hand back their workspaces (`POST /workspaces/{id}/reassign`) and their user drives (the two-halves order above).
     9. Revoke upstream what Wardyn cannot: their AWS, Anthropic and Azure DevOps sessions, a token they pasted in themselves and any gateway token.
-  - With Entra SCIM on, a suspend does steps 2 to 4 for you, and a purge also revokes their runners, erases their stored credentials and hands their workspaces to the operator ([Leavers and SCIM](../OPERATIONS.md#leavers-and-scim)). Service identities, user drives, the scopes of 7a and upstream revocation stay manual.
-  - One copy outlives all of this in memory: wardynd keeps an Azure DevOps sign-in's refresh token in its process-wide masking set, so output quoting it is still masked.
+  - With Entra SCIM on, a suspend does steps 2 to 4 for you, and a purge also revokes their runners, erases their stored credentials and masking copies, their saved components, their run setups and their own runner pools, and hands their workspaces to the operator ([Leavers and SCIM](../OPERATIONS.md#leavers-and-scim)). Hand over a run setup or pool you want to keep before the purge. Service identities, user drives, the other scopes of 7a and upstream revocation stay manual.
+  - One copy outlives all of this, the `mask_copies` scope included, in memory: wardynd keeps an Azure DevOps sign-in's refresh token in its process-wide masking set, so output quoting it is still masked.
   - It is never served or injected from there; it is let go a grace period after the credential is replaced, or when wardynd restarts.
   - A run's own masking copies go the same grace after the run ends.
 - **Dead sign-ins are not kept.**
