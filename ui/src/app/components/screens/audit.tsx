@@ -21,7 +21,7 @@ import {
 } from "lucide-react";
 import type { AuditEvent, ActorType, AgentRun } from "../../lib/types";
 import { isNetworkFault, runHeadline } from "../../lib/types";
-import { describeEvent, hasNoCaller, inboundDetail, isInbound, serviceSource } from "../../lib/audit-copy";
+import { describeEvent, hasNoCaller, inboundDetail, isInbound, killWords, serviceSource } from "../../lib/audit-copy";
 import { RunRef, shortRunId } from "../wardyn/run-ref";
 import { AUDIT, unitEmptyPieces, unitNotePieces } from "./audit-copy";
 import type { CopyPiece } from "./audit-copy";
@@ -699,7 +699,7 @@ function DrillBanner({
 //  - everything else falls back to the shared OutcomeBadge (success/denied/failure)
 function EventOutcome({ e }: { e: AuditEvent }) {
   if (e.action === "run.kill") {
-    return <Chip tone="danger" className="border-danger bg-danger text-danger-foreground">Killed</Chip>;
+    return <Chip tone="danger" className="border-danger bg-danger text-danger-foreground">{killWords(e).chip}</Chip>;
   }
   if (e.action.startsWith("egress.")) {
     // A network-fault deny prints "failed", not "deny": the connection was
