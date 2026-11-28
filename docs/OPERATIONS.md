@@ -4410,6 +4410,24 @@ GRANT EXECUTE ON FUNCTION
   audit_retention_partitions(text, boolean),
   audit_retention_window() TO wardyn_app;
 
+-- 3c. The blanket GRANT in step 2 also reached tables whose migration took the app role's
+--     writes away on purpose: 0427 left it SELECT only on windows_licence_leases (a trigger
+--     the migrator owns takes and frees the seat), and 0433 left it SELECT only on
+--     drive_reclaim_unknown_holders (a row it could delete would let a drive reclaim pass).
+--     Take them back again, but only on a database that has applied the migration, since
+--     the table does not exist before it. Run it after step 2 on a database already past them.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM schema_migrations WHERE filename = '0427_windows_licences.sql') THEN
+    REVOKE ALL ON windows_licence_leases FROM wardyn_app;
+    GRANT SELECT ON windows_licence_leases TO wardyn_app;
+  END IF;
+  IF EXISTS (SELECT 1 FROM schema_migrations WHERE filename = '0433_drive_reclaim_unknown_holders.sql') THEN
+    REVOKE ALL ON drive_reclaim_unknown_holders FROM wardyn_app;
+    GRANT SELECT ON drive_reclaim_unknown_holders TO wardyn_app;
+  END IF;
+END $$;
+
 -- 4. Every FUTURE migration creates its tables as the MIGRATOR, and a new table
 --    grants the app role nothing. Without this line the next upgrade boots an
 --    app role that cannot read its own new tables. The second line does the same
