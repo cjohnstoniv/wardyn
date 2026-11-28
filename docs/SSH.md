@@ -400,7 +400,7 @@ ssh <host> 'mkdir -p ~/.mutagen && ln -sfn ~/.mutagen .mutagen'
 >
 > So work done over those paths leaves no session evidence — do not present Remote-SSH as the recommended developer path without saying so.
 >
-> The interactive SSH **shell** *is* recorded, when the run's recording is on and the server has a recording store, through the browser terminal's same masking pipeline, but an unregistered secret can remain in cleartext. There is **no delete-one route**. Recordings go by age-based retention (default: keep forever), or all of one person's at once by person erasure with the `recordings` scope ([OPERATIONS.md § Erasing a person](OPERATIONS.md#erasing-a-person)).
+> The interactive SSH **shell** *is* recorded, when the run's recording is on and the server has a recording store, through the browser terminal's same masking pipeline, but an unregistered secret can remain in cleartext. There is **no delete-one route**. Recordings go by age-based retention (default: keep forever), or all of one person's at once by person erasure with the `recordings` scope ([Erasing a person in OPERATIONS.md](OPERATIONS.md#erasing-a-person)).
 
 - An SSH **shell** session (`ssh <run-id>@host`, no subsystem/forward) is
   recorded exactly like the browser terminal: same tmux session, same masked
