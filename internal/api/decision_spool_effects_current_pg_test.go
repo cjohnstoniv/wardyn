@@ -51,7 +51,7 @@ func TestPG_DecisionSpoolThenDirectRetryAppliesEffectsTwice_Current(t *testing.T
 
 	// 1. The store is down: the batch is spooled and answered 202, and its effects are applied.
 	chain.fail.Store(true)
-	if code := postBatchTo(srv, d.tok, body); code != http.StatusAccepted {
+	if code := postBatchTo(t, srv, d.tok, body); code != http.StatusAccepted {
 		t.Fatalf("spooled batch = %d, want 202", code)
 	}
 	if denies, _ := decisionCounters(srv); denies != 1 {
@@ -67,7 +67,7 @@ func TestPG_DecisionSpoolThenDirectRetryAppliesEffectsTwice_Current(t *testing.T
 	// 2. The store is back and the upstream recovers: the hint is cleared.
 	chain.fail.Store(false)
 	pastDebounce(srv, d.run)
-	if code := postBatchTo(srv, d.tok, okBody); code != http.StatusAccepted {
+	if code := postBatchTo(t, srv, d.tok, okBody); code != http.StatusAccepted {
 		t.Fatalf("recovery = %d, want 202", code)
 	}
 	if h := st.currentHint(); h != "" {
@@ -77,7 +77,7 @@ func TestPG_DecisionSpoolThenDirectRetryAppliesEffectsTwice_Current(t *testing.T
 	// 3. The proxy, which never saw the first 202, retries the batch directly. This is the first database
 	// append of its rows, and today it applies the effects again.
 	pastDebounce(srv, d.run)
-	if code := postBatchTo(srv, d.tok, body); code != http.StatusAccepted {
+	if code := postBatchTo(t, srv, d.tok, body); code != http.StatusAccepted {
 		t.Fatalf("direct retry = %d, want 202", code)
 	}
 	if denies, _ := decisionCounters(srv); denies != 2 {

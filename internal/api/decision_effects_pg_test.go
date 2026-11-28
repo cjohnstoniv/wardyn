@@ -81,7 +81,7 @@ func TestDecisionDedupe_DelayedDuplicateLeavesRunClocks_PG(t *testing.T) {
 	allow := retryCases()[0]
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	body, ids := batchBody(t, at, allow)
-	if code := postBatchTo(srv, d.tok, body); code != http.StatusAccepted {
+	if code := postBatchTo(t, srv, d.tok, body); code != http.StatusAccepted {
 		t.Fatalf("first delivery = %d", code)
 	}
 	if touches, stamps := st.writes(); touches != 1 || stamps != 1 {
@@ -89,10 +89,10 @@ func TestDecisionDedupe_DelayedDuplicateLeavesRunClocks_PG(t *testing.T) {
 	}
 
 	pastDebounce(srv, d.run)
-	if code := postBatchTo(srv, d.tok, body); code != http.StatusAccepted {
+	if code := postBatchTo(t, srv, d.tok, body); code != http.StatusAccepted {
 		t.Fatalf("duplicate batch = %d", code)
 	}
-	if code := postSingleFallback(srv, d.tok, allow, ids[0], at); code != http.StatusAccepted {
+	if code := postSingleFallback(t, srv, d.tok, allow, ids[0], at); code != http.StatusAccepted {
 		t.Fatalf("duplicate single fallback = %d", code)
 	}
 	if touches, stamps := st.writes(); touches != 1 || stamps != 1 {
@@ -102,7 +102,7 @@ func TestDecisionDedupe_DelayedDuplicateLeavesRunClocks_PG(t *testing.T) {
 
 	// Control: past the debounce, a decision that is new does write them.
 	fresh, freshIDs := batchBody(t, at, allow)
-	if code := postBatchTo(srv, d.tok, fresh); code != http.StatusAccepted {
+	if code := postBatchTo(t, srv, d.tok, fresh); code != http.StatusAccepted {
 		t.Fatalf("a new decision = %d", code)
 	}
 	if touches, stamps := st.writes(); touches != 2 || stamps != 2 {
@@ -128,23 +128,23 @@ func TestDecisionDedupe_DuplicateFaultAfterRecoveryKeepsHintCleared_PG(t *testin
 	faultBody, faultIDs := batchBody(t, at, bedrock("AccessDeniedException"))
 	okBody, okIDs := batchBody(t, at, bedrock("recovered"))
 
-	if code := postBatchTo(srv, d.tok, faultBody); code != http.StatusAccepted {
+	if code := postBatchTo(t, srv, d.tok, faultBody); code != http.StatusAccepted {
 		t.Fatalf("fault = %d", code)
 	}
 	if st.currentHint() == "" {
 		t.Fatal("the first delivery of a fault set no hint")
 	}
-	if code := postBatchTo(srv, d.tok, okBody); code != http.StatusAccepted {
+	if code := postBatchTo(t, srv, d.tok, okBody); code != http.StatusAccepted {
 		t.Fatalf("recovery = %d", code)
 	}
 	if h := st.currentHint(); h != "" {
 		t.Fatalf("hint after the recovery = %q, want cleared", h)
 	}
 
-	if code := postBatchTo(srv, d.tok, faultBody); code != http.StatusAccepted {
+	if code := postBatchTo(t, srv, d.tok, faultBody); code != http.StatusAccepted {
 		t.Fatalf("duplicate fault batch = %d", code)
 	}
-	if code := postSingleFallback(srv, d.tok, bedrock("AccessDeniedException"), faultIDs[0], at); code != http.StatusAccepted {
+	if code := postSingleFallback(t, srv, d.tok, bedrock("AccessDeniedException"), faultIDs[0], at); code != http.StatusAccepted {
 		t.Fatalf("duplicate fault single fallback = %d", code)
 	}
 	if h := st.currentHint(); h != "" {

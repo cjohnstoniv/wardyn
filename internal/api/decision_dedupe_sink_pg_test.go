@@ -21,12 +21,12 @@ func TestDecisionDedupe_RestampedFallbackSinkAndCountOnce_PG(t *testing.T) {
 	cases := retryCases()[1:3] // a policy denial, and an allow with a scan summary
 	decided := time.Now().UTC().Add(-3 * time.Hour).Truncate(time.Microsecond)
 	body, ids := batchBody(t, decided, cases...)
-	if code := postBatchTo(d.srvs[0], d.tok, body); code != http.StatusAccepted {
+	if code := postBatchTo(t, d.srvs[0], d.tok, body); code != http.StatusAccepted {
 		t.Fatalf("batch = %d", code)
 	}
 	time.Sleep(5 * time.Millisecond) // the fallback's arrival time is not the batch's
 	for i, dl := range cases {
-		if code := postSingleFallback(d.srvs[0], d.tok, dl, ids[i], decided); code != http.StatusAccepted {
+		if code := postSingleFallback(t, d.srvs[0], d.tok, dl, ids[i], decided); code != http.StatusAccepted {
 			t.Fatalf("single fallback of record %d = %d", i, code)
 		}
 	}

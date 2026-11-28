@@ -105,8 +105,9 @@ func newDedupeDoor(t *testing.T, replicas int) *dedupeDoor {
 	return d
 }
 
-// serveDecision posts body to srv's decision door. It takes no *testing.T, so a goroutine may call it.
-func serveDecision(srv *Server, tok, body string, hdr map[string]string) int {
+// serveDecision posts body to srv's decision door through panicFails. A goroutine may call it: panicFails only
+// registers a cleanup there, and its Fatalf runs on the test goroutine.
+func serveDecision(t testing.TB, srv *Server, tok, body string, hdr map[string]string) int {
 	r := httptest.NewRequest(http.MethodPost, decisionsDoor, strings.NewReader(body))
 	r.Header.Set("Authorization", "Bearer "+tok)
 	for k, v := range hdr {
@@ -115,19 +116,19 @@ func serveDecision(srv *Server, tok, body string, hdr map[string]string) int {
 	r.Host = "127.0.0.1"
 	r.RemoteAddr = "127.0.0.1:54321"
 	w := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(w, r)
+	panicFails(t, srv.Handler()).ServeHTTP(w, r)
 	return w.Code
 }
 
-func postBatchTo(srv *Server, tok, body string) int {
-	return serveDecision(srv, tok, body, batchHeaders(false))
+func postBatchTo(t testing.TB, srv *Server, tok, body string) int {
+	return serveDecision(t, srv, tok, body, batchHeaders(false))
 }
 
 // postSingleFallback posts dl the way the proxy does when it did not read a batch's answer: the flat decision,
 // and the record's id and decided time in headers.
-func postSingleFallback(srv *Server, tok string, dl egress.DecisionLog, id uuid.UUID, at time.Time) int {
+func postSingleFallback(t testing.TB, srv *Server, tok string, dl egress.DecisionLog, id uuid.UUID, at time.Time) int {
 	b, _ := json.Marshal(dl)
-	return serveDecision(srv, tok, string(b), map[string]string{
+	return serveDecision(t, srv, tok, string(b), map[string]string{
 		"Content-Type":           "application/json",
 		proxy.DecisionIDHeader:   id.String(),
 		proxy.DecisionTimeHeader: at.UTC().Format(time.RFC3339Nano),
@@ -168,11 +169,11 @@ func TestDecisionDedupe_BatchCommitsThenSingleFallback_PG(t *testing.T) {
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	cases := retryCases()
 	body, ids := batchBody(t, at, cases...)
-	if code := postBatchTo(d.srvs[0], d.tok, body); code != http.StatusAccepted {
+	if code := postBatchTo(t, d.srvs[0], d.tok, body); code != http.StatusAccepted {
 		t.Fatalf("batch = %d", code)
 	}
 	for i, dl := range cases {
-		if code := postSingleFallback(d.srvs[0], d.tok, dl, ids[i], at); code != http.StatusAccepted {
+		if code := postSingleFallback(t, d.srvs[0], d.tok, dl, ids[i], at); code != http.StatusAccepted {
 			t.Fatalf("single fallback of record %d = %d", i, code)
 		}
 	}
@@ -186,11 +187,11 @@ func TestDecisionDedupe_SingleFallbackThenBatch_PG(t *testing.T) {
 	cases := retryCases()
 	body, ids := batchBody(t, at, cases...)
 	for i, dl := range cases {
-		if code := postSingleFallback(d.srvs[0], d.tok, dl, ids[i], at); code != http.StatusAccepted {
+		if code := postSingleFallback(t, d.srvs[0], d.tok, dl, ids[i], at); code != http.StatusAccepted {
 			t.Fatalf("single fallback of record %d = %d", i, code)
 		}
 	}
-	if code := postBatchTo(d.srvs[0], d.tok, body); code != http.StatusAccepted {
+	if code := postBatchTo(t, d.srvs[0], d.tok, body); code != http.StatusAccepted {
 		t.Fatalf("batch = %d", code)
 	}
 	d.wantOnce(t, "single fallback then batch", withScanRow(ids)...)
@@ -206,12 +207,12 @@ func TestDecisionDedupe_DecidedTimeFarOutsideWindow_PG(t *testing.T) {
 		cases := retryCases()
 		body, ids := batchBody(t, decided, cases...)
 		for range 2 {
-			if code := postBatchTo(d.srvs[0], d.tok, body); code != http.StatusAccepted {
+			if code := postBatchTo(t, d.srvs[0], d.tok, body); code != http.StatusAccepted {
 				t.Fatalf("offset %s: batch = %d", off, code)
 			}
 		}
 		for i, dl := range cases {
-			if code := postSingleFallback(d.srvs[0], d.tok, dl, ids[i], decided); code != http.StatusAccepted {
+			if code := postSingleFallback(t, d.srvs[0], d.tok, dl, ids[i], decided); code != http.StatusAccepted {
 				t.Fatalf("offset %s: single fallback of record %d = %d", off, i, code)
 			}
 		}
@@ -236,7 +237,7 @@ func TestDecisionDedupe_RetryCrossesBatchWindow_PG(t *testing.T) {
 	decided := base.Add(-decisionBatchPast + time.Minute).Truncate(time.Microsecond)
 	cases := retryCases()
 	body, ids := batchBody(t, decided, cases...)
-	if code := postBatchTo(d.srvs[0], d.tok, body); code != http.StatusAccepted {
+	if code := postBatchTo(t, d.srvs[0], d.tok, body); code != http.StatusAccepted {
 		t.Fatalf("first arrival = %d", code)
 	}
 	var first time.Time
@@ -244,11 +245,11 @@ func TestDecisionDedupe_RetryCrossesBatchWindow_PG(t *testing.T) {
 		t.Fatalf("first row time %v (%v), want the decided time %v", first, err, decided)
 	}
 	shift = 2 * time.Minute // the decided time is now older than decisionBatchPast
-	if code := postBatchTo(d.srvs[0], d.tok, body); code != http.StatusAccepted {
+	if code := postBatchTo(t, d.srvs[0], d.tok, body); code != http.StatusAccepted {
 		t.Fatalf("retry = %d", code)
 	}
 	for i, dl := range cases {
-		if code := postSingleFallback(d.srvs[0], d.tok, dl, ids[i], decided); code != http.StatusAccepted {
+		if code := postSingleFallback(t, d.srvs[0], d.tok, dl, ids[i], decided); code != http.StatusAccepted {
 			t.Fatalf("single fallback of record %d = %d", i, code)
 		}
 	}
@@ -271,17 +272,17 @@ func TestDecisionDedupe_TwoReplicasAtOnce_PG(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			codeA = postBatchTo(d.srvs[0], d.tok, body)
+			codeA = postBatchTo(t, d.srvs[0], d.tok, body)
 		}()
 		go func() {
 			defer wg.Done()
 			<-start
 			if round%2 == 0 {
-				codesB = append(codesB, postBatchTo(d.srvs[1], d.tok, body))
+				codesB = append(codesB, postBatchTo(t, d.srvs[1], d.tok, body))
 				return
 			}
 			for i, dl := range cases {
-				codesB = append(codesB, postSingleFallback(d.srvs[1], d.tok, dl, ids[i], decided))
+				codesB = append(codesB, postSingleFallback(t, d.srvs[1], d.tok, dl, ids[i], decided))
 			}
 		}()
 		close(start)
@@ -304,7 +305,7 @@ func TestDecisionDedupe_SameIDOnTwoRuns_PG(t *testing.T) {
 	body, ids := batchBody(t, at, retryCases()[0])
 	for range 2 {
 		for _, tok := range []string{d.tok, tok2} {
-			if code := postBatchTo(d.srvs[0], tok, body); code != http.StatusAccepted {
+			if code := postBatchTo(t, d.srvs[0], tok, body); code != http.StatusAccepted {
 				t.Fatalf("batch = %d", code)
 			}
 		}
@@ -324,12 +325,12 @@ func TestDecisionDedupe_IdenticalContentTwoDecisions_PG(t *testing.T) {
 	allow := retryCases()[0]
 	body, ids := batchBody(t, at, allow, allow)
 	for range 3 {
-		if code := postBatchTo(d.srvs[0], d.tok, body); code != http.StatusAccepted {
+		if code := postBatchTo(t, d.srvs[0], d.tok, body); code != http.StatusAccepted {
 			t.Fatalf("batch = %d", code)
 		}
 	}
 	for i, id := range ids {
-		if code := postSingleFallback(d.srvs[0], d.tok, allow, id, at); code != http.StatusAccepted {
+		if code := postSingleFallback(t, d.srvs[0], d.tok, allow, id, at); code != http.StatusAccepted {
 			t.Fatalf("single fallback of record %d = %d", i, code)
 		}
 	}
@@ -364,7 +365,7 @@ func TestDecisionDedupe_SpoolDrainAfterRestart_PG(t *testing.T) {
 	chainA.fail.Store(true)
 	cases := retryCases()
 	body, ids := batchBody(t, time.Now().UTC().Add(-3*time.Hour), cases...) // outside the window: each receipt restamps
-	if code := postBatchTo(door(chainA), tok, body); code != http.StatusAccepted {
+	if code := postBatchTo(t, door(chainA), tok, body); code != http.StatusAccepted {
 		t.Fatalf("a batch with the store down = %d, want 202 (spooled)", code)
 	}
 	all := withScanRow(ids)
@@ -388,7 +389,7 @@ func TestDecisionDedupe_SpoolDrainAfterRestart_PG(t *testing.T) {
 		t.Fatalf("restarted spool holds %d lines, want %d", n, len(all))
 	}
 	time.Sleep(5 * time.Millisecond) // the direct retry's receipt is later than the spooled one's
-	if code := postBatchTo(door(&spoolDoorChain{pool: pool, spool: spoolB}), tok, body); code != http.StatusAccepted {
+	if code := postBatchTo(t, door(&spoolDoorChain{pool: pool, spool: spoolB}), tok, body); code != http.StatusAccepted {
 		t.Fatalf("the direct retry = %d, want 202", code)
 	}
 	n, err := spoolB.Drain(t.Context(), store.Recorder{Pool: pool}, 100)
