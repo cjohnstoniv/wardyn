@@ -87,7 +87,7 @@ func (m *memRunOutputs) SaveFinalRunOutput(_ context.Context, o store.RunOutput)
 	return nil
 }
 
-func (m *memRunOutputs) SaveGapRunOutput(_ context.Context, id uuid.UUID) (bool, error) {
+func (m *memRunOutputs) SaveGapRunOutput(_ context.Context, id uuid.UUID, source string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.erased[id] {
@@ -97,7 +97,8 @@ func (m *memRunOutputs) SaveGapRunOutput(_ context.Context, id uuid.UUID) (bool,
 		return false, nil
 	}
 	now := time.Now()
-	m.rows[id] = store.RunOutput{RunID: id, Source: "stdout", CaptureGap: true, CapturedAt: &now, ClaimedAt: now}
+	m.rows[id] = store.RunOutput{RunID: id, Source: source, Incomplete: source == recordingOutputSource, CaptureGap: true,
+		CapturedAt: &now, ClaimedAt: now}
 	return true, nil
 }
 
@@ -124,6 +125,9 @@ func (m *memRunOutputs) GetRunOutput(_ context.Context, id uuid.UUID) (store.Run
 	}
 	r, ok := m.rows[id]
 	r.RecordingErased = m.recording[id].erased
+	if m.recording[id].requested > 0 && r.Source == "stdout" && r.CaptureGap && r.CapturedAt != nil && len(r.Output) == 0 {
+		r.Source, r.Incomplete = recordingOutputSource, true
+	}
 	if r.RecordingErased && r.Source == recordingOutputSource {
 		return store.RunOutput{RecordingErased: true}, false, nil
 	}

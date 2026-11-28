@@ -62,13 +62,16 @@ type RunOutputStore interface {
 	SaveFinalRunOutput(ctx context.Context, o RunOutput) error
 	// SaveGapRunOutput writes a capture-gap row with no bytes, only over a
 	// pending row or none: a final row already committed is never overwritten.
-	// It reports whether it wrote.
-	SaveGapRunOutput(ctx context.Context, runID uuid.UUID) (bool, error)
+	// source is the capture that left the gap ("stdout", or "recording" for a
+	// recovery from the run's recording, whose row is also incomplete). It
+	// reports whether it wrote.
+	SaveGapRunOutput(ctx context.Context, runID uuid.UUID, source string) (bool, error)
 	// MarkRunOutputIncomplete sets incomplete on runID's final row, reporting
 	// whether a final row was there to mark.
 	MarkRunOutputIncomplete(ctx context.Context, runID uuid.UUID) (bool, error)
 	// GetRunOutput returns runID's row, pending or final. found is false when
-	// there is none.
+	// there is none. An empty stdout gap on a run whose output was ever queued
+	// for recovery from its recording reads as a recording gap.
 	GetRunOutput(ctx context.Context, runID uuid.UUID) (o RunOutput, found bool, err error)
 	// EraseRunOutputs writes a tombstone for each run and deletes its rows, in
 	// one transaction: all of it or none of it.
@@ -178,14 +181,16 @@ func (s PG) SaveFinalRunOutput(ctx context.Context, o RunOutput) error {
 }
 
 // SaveGapRunOutput — see RunOutputStore.
-func (s PG) SaveGapRunOutput(ctx context.Context, runID uuid.UUID) (bool, error) {
+func (s PG) SaveGapRunOutput(ctx context.Context, runID uuid.UUID, source string) (bool, error) {
 	wrote := false
 	err := s.runOutputTx(ctx, runID, false, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `
-			INSERT INTO run_outputs (run_id, source, capture_gap, captured_at)
-			VALUES ($1, 'stdout', true, now())
-			ON CONFLICT (run_id) DO UPDATE SET capture_gap = true, captured_at = now(), claimed_at = now()
-			WHERE run_outputs.captured_at IS NULL`, runID)
+			INSERT INTO run_outputs (run_id, source, incomplete, capture_gap, captured_at)
+			VALUES ($1, $2::text, $2::text = 'recording', true, now())
+			ON CONFLICT (run_id) DO UPDATE SET source = EXCLUDED.source,
+				incomplete = run_outputs.incomplete OR EXCLUDED.incomplete,
+				capture_gap = true, captured_at = now(), claimed_at = now()
+			WHERE run_outputs.captured_at IS NULL`, runID, source)
 		if err != nil {
 			return err
 		}
@@ -215,9 +220,11 @@ func (s PG) GetRunOutput(ctx context.Context, runID uuid.UUID) (RunOutput, bool,
 	var o RunOutput
 	found := false
 	err := s.runOutputTx(ctx, runID, true, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (
-			SELECT 1 FROM run_output_recording_recovery WHERE run_id=$1 AND erased_at IS NOT NULL
-		)`, runID).Scan(&o.RecordingErased); err != nil {
+		// owed is the durable record that the run's output was ever queued for recovery from its recording, which
+		// only a run whose runner keeps no stdout of its own is.
+		var owed bool
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(bool_or(erased_at IS NOT NULL), false), COALESCE(bool_or(requested_generation > 0), false)
+			FROM run_output_recording_recovery WHERE run_id=$1`, runID).Scan(&o.RecordingErased, &owed); err != nil {
 			return err
 		}
 		var scope *string
@@ -233,6 +240,11 @@ func (s PG) GetRunOutput(ctx context.Context, runID uuid.UUID) (RunOutput, bool,
 		}
 		if scope != nil {
 			o.MaskScope = *scope
+		}
+		// An empty stdout gap on such a run is what a recovery that gave up wrote before it kept the recording as
+		// the gap's source: it reads as the recording gap it stands for.
+		if owed && o.Source == "stdout" && o.CaptureGap && o.CapturedAt != nil && len(o.Output) == 0 {
+			o.Source, o.Incomplete = "recording", true
 		}
 		if o.RecordingErased && o.Source == "recording" {
 			o = RunOutput{RunID: runID, RecordingErased: true}

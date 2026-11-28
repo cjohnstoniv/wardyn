@@ -30,6 +30,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - The automatic pause now writes the sandbox's files to disk before freezing (#2992).
 - A governance limit set after a session opened now closes an open UI-app socket, noVNC or sign-in display, or inbound app socket within about a minute, and ends a desktop sign-in as an expired one ends; an open SSH connection made with a registered key still runs until it ends (#3943).
 - The console says a change waits for approval, not for a second person, where a change may need more than one approval.
+- An issuer portal reading the output of its person's run whose recording was erased, or could not be read in time or at all, now gets the same answer as for a run with no usable recording, not an empty capture gap, whether or not the server has finished settling that run's output, including output an earlier release settled. A portal is no longer served a capture gap that kept no bytes, or told that a finished run's output is still being captured: it gets the answer a run with no output gives. On a runner that does not capture output, a read that may not check the run's recording, or finds none, is told only that no command output is available, never that the recording has it. The SDK guide now says a run output read answers 200 only while output is kept, and 410 `run_output_expired` once the retention window or the in-memory tail's lifetime has passed.
 
 ### Security
 
