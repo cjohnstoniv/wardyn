@@ -322,7 +322,8 @@ export function ComposerScreen() {
   const again = (keepChat: boolean) => {
     if (phase.name === "session") takesOver.current = phase.session.id;
     if (!keepChat) setTyped({ by: null, text: "" });
-    void begin({ ...EMPTY_COMPOSER, gen: fold.gen + 1, proposal: fold.proposal, items: keepChat ? fold.items : [] });
+    // A carried call keeps its own turn's token use: turns are matched by gen, so the new session's seqs cannot take it.
+    void begin({ ...EMPTY_COMPOSER, gen: fold.gen + 1, proposal: fold.proposal, items: keepChat ? fold.items : [], turns: keepChat ? fold.turns : [] });
   };
 
   // The lifecycle of the session on screen, and what it allows.
@@ -386,7 +387,8 @@ export function ComposerScreen() {
   } else {
     const { session } = phase;
     const ready = fold.ready;
-    const tools = fold.items.filter((i): i is ToolItem => i.kind === "tool");
+    // The audit card is this session's: a carried call stays in the chat, never beside this session's run.
+    const tools = fold.items.filter((i): i is ToolItem => i.kind === "tool" && i.gen === fold.gen);
     const why = life?.why ?? null;
     // What ended the chat, most specific first: the tools line wins over the ordinary ended event that follows it,
     // and a provider error has its own line with Try again.
