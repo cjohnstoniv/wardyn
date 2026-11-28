@@ -53,8 +53,8 @@ type CreateAPITokenRequest struct {
 	// TTLSeconds is the requested lifetime; zero takes the deployment's cap, else no expiry (an inbound
 	// token always expires).
 	TTLSeconds int64 `json:"ttl_seconds,omitempty"`
-	// Kind is "api" (the default when omitted), "inbound", a token that calls the inbound ports naming its
-	// owner and nothing on the API, or "assistant", a token that reaches only the assistant's read-only tools.
+	// Kind is "api" (the default when omitted) or "inbound", a token that calls the inbound ports naming its
+	// owner and nothing on the API.
 	Kind string `json:"kind,omitempty"`
 }
 
