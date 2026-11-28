@@ -87,7 +87,9 @@ const full = (o: Partial<WallsCounters> = {}): WallsCounters => ({
 });
 
 let seq = 0;
-const at = (min: number): string => new Date(Date.UTC(2026, 10, 26, 10, min)).toISOString();
+// Hour-aligned, so a derived instant below can carry its own sub-second part.
+const BASE = Math.floor((Date.now() - 26 * 3_600_000) / 3_600_000) * 3_600_000;
+const at = (min: number): string => new Date(BASE + min * 60_000).toISOString();
 function run(o: Partial<WallsRunItem> = {}): WallsRunItem {
   seq++;
   return {
@@ -436,8 +438,8 @@ describe("org model", () => {
     // The older run (.123001) has the larger id; the newer (.123999) the smaller. Date.parse sees one millisecond.
     const newer = f.items[0];
     const older = f.items[1];
-    newer.created_at = "2026-11-26T09:00:00.123999Z";
-    older.created_at = "2026-11-26T09:00:00.123001Z";
+    newer.created_at = new Date(BASE - 3_600_000).toISOString().replace(".000Z", ".123999Z");
+    older.created_at = new Date(BASE - 3_600_000).toISOString().replace(".000Z", ".123001Z");
     expect(newer.id < older.id).toBe(true);
     const m = buildOrgModel(f.topo, shuffled(f.items, seeded(3)), "security", "machine");
     const fl = flr(m, `runner:${R_A}`, `pool:${P_1}`);

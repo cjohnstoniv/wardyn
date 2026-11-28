@@ -19,13 +19,14 @@ import { createImpactLayer, impactAnchor } from "./impacts";
 import { materialFor } from "./materials";
 import { sceneLayout } from "./paths";
 import { COMETS_MAX, cometCount, createTraffic } from "./traffic";
+import { aheadByHours } from "../../../../lib/test-clock";
 
 const VIEWPORT = { width: 1280, height: 720 };
 const RUN = "11111111-2222-3333-4444-555555555555";
 const counters: WallsUnitCounters = { allowed: 0, refused: 0, guest: 0, held: 0, fault: 0, fidelity: 0, unclassified: 0 };
 
 const body = (): RunWalls => ({
-  run: { id: RUN, unit_id: "u", state: "RUNNING", confinement_class: "CC2", placement: "remote", created_by: "dev@example.com", created_at: "2026-11-26T10:00:00Z", egress: "allowlist" },
+  run: { id: RUN, unit_id: "u", state: "RUNNING", confinement_class: "CC2", placement: "remote", created_by: "dev@example.com", created_at: aheadByHours(-2), egress: "allowlist" },
   projection: "security",
   layers: [{ layer: "unit", name: "Payments", knobs: [] }],
   paths: [{ entry: "api.github.com", kind: "host" }],
@@ -33,22 +34,23 @@ const body = (): RunWalls => ({
   exits: [{ path: "api.github.com", route: "direct", gate: "direct", hairpin: false }],
   gates: [{ id: "direct", kind: "direct", ordinal: 0, source: "site" }],
   grants: [],
-  holds: [{ id: "ap1", kind: "egress", requested_at: "2026-11-26T10:00:00Z" }],
+  holds: [{ id: "ap1", kind: "egress", requested_at: aheadByHours(-2) }],
   doors: [],
   counters: { ...counters, tool_rule: 0, control: 0, config: 0, late: 0 },
 });
 
 const beat = (samples: { id: string; class: string; host?: string }[], allowed = 0): WallsFrame => ({
-  t: "2026-11-26T10:00:00Z",
+  t: aheadByHours(-2),
   window_ms: 1000,
   runs: [{ run_id: RUN, counters: { ...counters, allowed }, hosts: [], samples }],
 });
 
 const refused = (n: number): Impact => ({ id: `r${n}`, class: "refused", tone: "danger", anchor: "door", label: C.REFUSED, idn: false, at: Date.now() });
 
+const START = Date.now();
 beforeEach(() => {
   vi.useFakeTimers();
-  vi.setSystemTime(Date.UTC(2026, 10, 26, 12));
+  vi.setSystemTime(START);
 });
 afterEach(() => {
   vi.useRealTimers();
