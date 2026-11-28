@@ -1,0 +1,238 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/broker"
+	"github.com/cjohnstoniv/wardyn/internal/db"
+	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/types"
+)
+
+// revokeReceipt is what a stopped pause's credential revoke did for its generation Gen: the credentials it recorded
+// as revoked, the GitHub tokens queued for hand-back, the run-scoped approvals it ended, whether the run token
+// lineage is cut, how the lineage's own tokens were revoked (JTIRevoke: revoked, none, unsupported or failed), and
+// the Azure DevOps token outcome (ADO: revoked, refused or unfinished).
+type revokeReceipt struct {
+	Gen                                    int64
+	Credentials, GitHubQueued, LeasesEnded int
+	LineageCut                             bool
+	JTIRevoke, ADO                         string
+}
+
+// epochRevoker is the broker's revoke of what a run minted since its last stopped pause (broker.RevokeEpoch).
+type epochRevoker interface {
+	RevokeEpoch(ctx context.Context, runID uuid.UUID, gen int64) (broker.EpochRevoke, error)
+}
+
+// pauseRevokeActor is the audit actor of a stopped pause's own revoke rows.
+const pauseRevokeActor = "wardyn/pause"
+
+var (
+	// errEpochRevokeUnsupported answers a broker that cannot revoke a stopped pause's mints.
+	errEpochRevokeUnsupported = errors.New("the credential broker cannot revoke a stopped pause's credentials")
+	// errEpochStoreUnwired answers a store that cannot cut a run's token lineage.
+	errEpochStoreUnwired = errors.New("the run store cannot record a stopped pause's credential revoke")
+)
+
+// revokeAtPause makes the stopped pause of generation gen a credential boundary for run runID. The caller holds the
+// run's lock on ctx, and ctx ends when that hold is lost. Unless the row still reads stopped at gen, the call is a
+// no-op (a Resume moved it on, so nothing may reach the fresh lineage). Otherwise, in order: the run token lineage is
+// cut, once per generation, and the tokens it held are revoked; the run-scoped credential approvals end; the run's
+// Azure DevOps tokens are revoked; every credential the run minted since its last stopped pause is revoked; and the
+// receipt is completed. It never revokes the run as a whole: a resumed or moved run mints on its fresh token.
+func (s *Server) revokeAtPause(ctx context.Context, runID uuid.UUID, gen int64) (revokeReceipt, error) {
+	rc := revokeReceipt{Gen: gen}
+	es, ok := s.cfg.Store.(store.RunTokenEpoch)
+	if !ok {
+		return rc, errEpochStoreUnwired
+	}
+	cur, err := s.getRunHeld(ctx, runID)
+	if err != nil {
+		return rc, err
+	}
+	if cur.PausedReason != types.PauseStopped || pauseGen(cur) != gen {
+		s.auditLineageAlreadyCut(ctx, runID, gen)
+		type got struct {
+			r        store.PauseRevoke
+			complete bool
+		}
+		g, err := heldRead(ctx, func(ctx context.Context) (got, error) {
+			r, complete, err := es.PauseRevokeFor(ctx, runID, gen)
+			return got{r, complete}, err
+		})
+		if err != nil {
+			return rc, err
+		}
+		return receiptOf(gen, g.r), nil
+	}
+	type cutOut struct {
+		jti, prev string
+		cut       bool
+	}
+	c, err := heldWrite(ctx, func(ctx context.Context) (cutOut, error) {
+		jti, prev, cut, err := es.CutRunTokenLineage(ctx, runID, gen)
+		return cutOut{jti, prev, cut}, err
+	})
+	if err != nil {
+		return rc, err
+	}
+	rc.LineageCut = true // cut now, or by this generation's first call
+	if c.cut {
+		if rc.JTIRevoke, err = s.revokeLineageJTIs(ctx, runID, c.jti, c.prev); err != nil {
+			return rc, err
+		}
+	} else {
+		s.auditLineageAlreadyCut(ctx, runID, gen)
+	}
+	if err := db.LockHeld(ctx); err != nil {
+		return rc, err
+	}
+	ended, err := heldWrite(ctx, func(ctx context.Context) ([]uuid.UUID, error) { return es.EndRunCredentialLeases(ctx, runID) })
+	if err != nil {
+		return rc, err
+	}
+	for _, id := range ended {
+		s.recordAuditHeld(ctx, s.auditEvent(&runID, types.ActorSystem, pauseRevokeActor, "approval.expire", id.String(), "success",
+			mustJSON(map[string]any{"cause": "run_pause", "pause_gen": gen})))
+	}
+	rc.LeasesEnded = len(ended)
+	var ado adoRevoke
+	heldCall(ctx, heldRevokeBound, func(ctx context.Context) { ado = s.revokeRunPATs(ctx, runID, adoPATRevokePause) })
+	rc.ADO = adoRevokeOutcome(ado)
+	if err := db.LockHeld(ctx); err != nil {
+		return rc, err
+	}
+	if s.cfg.Broker != nil { // with no broker nothing was minted: every mint door refuses without one
+		er, ok := s.cfg.Broker.(epochRevoker)
+		if !ok {
+			return rc, errEpochRevokeUnsupported
+		}
+		got, err := er.RevokeEpoch(ctx, runID, gen)
+		if err != nil {
+			return rc, err
+		}
+		rc.Credentials, rc.GitHubQueued = got.Credentials, got.GitHubQueued
+	}
+	if _, err := heldWrite(ctx, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, es.RecordPauseRevoke(ctx, runID, gen, store.PauseRevoke{
+			Credentials: rc.Credentials, GitHubQueued: rc.GitHubQueued, LeasesEnded: rc.LeasesEnded, ADO: rc.ADO})
+	}); err != nil {
+		return rc, err
+	}
+	return rc, nil
+}
+
+// receiptOf is generation gen's receipt as the store keeps it.
+func receiptOf(gen int64, r store.PauseRevoke) revokeReceipt {
+	return revokeReceipt{Gen: gen, Credentials: r.Credentials, GitHubQueued: r.GitHubQueued, LeasesEnded: r.LeasesEnded,
+		LineageCut: r.Cut, ADO: r.ADO}
+}
+
+// revokeLineageJTIs revokes the cut lineage's own tokens, jti and prev, one by one through the identity provider's
+// optional single-token revoke, and returns every failure. A provider without it gives "unsupported" and no error:
+// the door gate and the renewal stamp still refuse those tokens.
+func (s *Server) revokeLineageJTIs(ctx context.Context, runID uuid.UUID, jti, prev string) (string, error) {
+	jr, ok := s.cfg.Identity.(jtiRevoker)
+	if !ok {
+		return "unsupported", nil
+	}
+	ids := []string{jti}
+	if prev != jti {
+		ids = append(ids, prev)
+	}
+	var errs []error
+	n := 0
+	for _, j := range ids {
+		if j == "" {
+			continue
+		}
+		n++
+		if err := jr.RevokeJTI(ctx, j, runID); err != nil {
+			errs = append(errs, fmt.Errorf("revoke run token %s: %w", j, err))
+		}
+	}
+	switch {
+	case len(errs) > 0:
+		return "failed", errors.Join(errs...)
+	case n == 0:
+		return "none", nil
+	}
+	return "revoked", nil
+}
+
+// auditLineageAlreadyCut is the one row a call writes when it cuts no lineage: its generation was cut already, or
+// the row has left it.
+func (s *Server) auditLineageAlreadyCut(ctx context.Context, runID uuid.UUID, gen int64) {
+	s.recordAuditHeld(ctx, s.auditEvent(&runID, types.ActorSystem, pauseRevokeActor, "credential.revoke", s.runSPIFFE(runID), "success",
+		mustJSON(map[string]any{"scope": "run_pause", "pause_gen": gen, "lineage": "already_cut"})))
+}
+
+// runSPIFFE is run runID's SPIFFE ID, the target of its credential.revoke rows.
+func (s *Server) runSPIFFE(runID uuid.UUID) string {
+	return "spiffe://" + s.cfg.TrustDomain + "/agent-run/" + runID.String()
+}
+
+// adoRevokeOutcome names an Azure DevOps token revoke's outcome on a receipt.
+func adoRevokeOutcome(a adoRevoke) string {
+	switch a {
+	case adoRevokeRefused:
+		return "refused"
+	case adoRevokeUnfinished:
+		return "unfinished"
+	}
+	return "revoked"
+}
+
+// revokeAudit is a receipt's value on the run.pause row: "failed" when the revoke returned an error.
+func revokeAudit(rc revokeReceipt, err error) any {
+	if err != nil {
+		return "failed"
+	}
+	return map[string]any{"gen": rc.Gen, "credentials": rc.Credentials, "github_queued": rc.GitHubQueued,
+		"leases_ended": rc.LeasesEnded, "lineage_cut": rc.LineageCut, "jti_revoke": rc.JTIRevoke, "ado": rc.ADO}
+}
+
+// settleRevoke is a settle's revoke of a stopped pause whose start is owed, after its sandbox was ended, with the
+// run's lock held on lctx: a complete receipt needs no call; otherwise revokeAtPause runs on a context of its own
+// bound that ends only when the hold is lost. False fails the settle, so the next pass retries.
+func (s *Server) settleRevoke(ctx, lctx context.Context, cur types.AgentRun) bool {
+	if cur.PausedReason != types.PauseStopped {
+		return true
+	}
+	es, ok := s.cfg.Store.(store.RunTokenEpoch)
+	if !ok {
+		slog.WarnContext(ctx, "wardynd: settling a stopped pause cannot revoke its credentials", slog.String("run_id", cur.ID.String()))
+		return false
+	}
+	gen := pauseGen(cur)
+	complete, err := heldRead(lctx, func(ctx context.Context) (bool, error) {
+		_, complete, err := es.PauseRevokeFor(ctx, cur.ID, gen)
+		return complete, err
+	})
+	if err != nil {
+		slog.WarnContext(ctx, "wardynd: settling a stopped pause could not read its revoke", slog.String("run_id", cur.ID.String()), slog.Any("err", err))
+		return false
+	}
+	if complete {
+		return true
+	}
+	lost, release := db.WithoutCancelUnlessLost(lctx)
+	defer release()
+	rctx, cancel := context.WithTimeout(lost, heldRevokeBound+30*time.Second)
+	defer cancel()
+	if _, err := s.revokeAtPause(rctx, cur.ID, gen); err != nil {
+		slog.WarnContext(ctx, "wardynd: settling a stopped pause could not revoke its credentials", slog.String("run_id", cur.ID.String()), slog.Any("err", err))
+		return false
+	}
+	return true
+}

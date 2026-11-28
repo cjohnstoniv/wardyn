@@ -1,0 +1,55 @@
+-- Copyright 2026 The Wardyn Authors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- run_pause_revokes: one row per stopped pause of a run whose credentials were revoked, keyed by the run and the
+-- pause generation (its paused_at in microseconds). cut_at is when the run token lineage was cut; revoked_at, set
+-- once every step finished, completes the receipt with its counts (credentials recorded, GitHub tokens queued for
+-- hand-back, run-scoped approvals ended) and the Azure DevOps token outcome. A row also marks the run's lineage as
+-- enforced at every internal door, and its generation as cut once: a later cut for the same generation changes no
+-- row.
+--
+-- run_pause_revoked_jtis: every credential id a stopped pause revoked, with the generation that revoked it, its grant
+-- kind and the target-side revoke state, so a later pause revokes only what was minted since. No credential value is
+-- stored in either table. A run's rows go with it.
+--
+-- The app role is granted the tables here, found from the catalog and never by name: every role but the owner that
+-- holds UPDATE on agent_runs, which the application writes, gets SELECT, INSERT and UPDATE on run_pause_revokes and
+-- SELECT and INSERT on run_pause_revoked_jtis.
+CREATE TABLE IF NOT EXISTS run_pause_revokes (
+    run_id        UUID        NOT NULL REFERENCES agent_runs (id) ON DELETE CASCADE,
+    pause_gen     BIGINT      NOT NULL,
+    cut_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    revoked_at    TIMESTAMPTZ,
+    credentials   INT         NOT NULL DEFAULT 0,
+    github_queued INT         NOT NULL DEFAULT 0,
+    leases_ended  INT         NOT NULL DEFAULT 0,
+    ado           TEXT        NOT NULL DEFAULT '',
+    PRIMARY KEY (run_id, pause_gen)
+);
+
+CREATE TABLE IF NOT EXISTS run_pause_revoked_jtis (
+    run_id        UUID   NOT NULL REFERENCES agent_runs (id) ON DELETE CASCADE,
+    jti           TEXT   NOT NULL,
+    pause_gen     BIGINT NOT NULL,
+    kind          TEXT   NOT NULL DEFAULT '',
+    target_revoke TEXT   NOT NULL DEFAULT '',
+    PRIMARY KEY (run_id, jti)
+);
+
+DO $mig$
+DECLARE
+    r record;
+BEGIN
+    FOR r IN
+        SELECT DISTINCT ro.rolname::text AS rolname
+          FROM pg_catalog.pg_class c
+          CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) a
+          JOIN pg_catalog.pg_roles ro ON ro.oid = a.grantee
+         WHERE c.oid = 'agent_runs'::regclass
+           AND a.privilege_type = 'UPDATE' AND a.grantee <> c.relowner
+    LOOP
+        EXECUTE format('GRANT SELECT, INSERT, UPDATE ON run_pause_revokes TO %I', r.rolname);
+        EXECUTE format('GRANT SELECT, INSERT ON run_pause_revoked_jtis TO %I', r.rolname);
+    END LOOP;
+END
+$mig$;

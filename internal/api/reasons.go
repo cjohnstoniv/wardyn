@@ -878,6 +878,10 @@ const (
 	reasonRunResumeInProgress      = "run_resume_in_progress"      // another Resume of this stopped pause is starting it
 	reasonRunResumeLocalContained  = "run_resume_local_contained"  // a local operator contained the run on its runner
 	reasonRunResumeStopUnconfirmed = "run_resume_stop_unconfirmed" // the stopped agent's exit is not confirmed yet
+	reasonRunPauseRevokeFailed     = "run_pause_revoke_failed"     // the stopped pause's credential revoke did not finish; Resume does not start the agent
+	reasonRunTokenPriorEpoch       = "run_token_prior_epoch"       // 401: the run token is from before the run's last stopped pause
+	reasonRunTokenEpochUnreadable  = "run_token_epoch_unreadable"  // 503: the run's token lineage could not be read
+	reasonRunRenewPaused           = "run_renew_paused"            // 503: the run is paused with its agent stopped and its lineage not cut yet; retry
 )
 
 // Workloads and their namespace bindings (workloads.go, workload_bindings.go).

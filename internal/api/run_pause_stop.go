@@ -18,13 +18,14 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// pauseReceipt is what a person's pause did: the pause generation it left (pauseGen), how the agent is held, and the
-// flush's outcome.
+// pauseReceipt is what a person's pause did: the pause generation it left (pauseGen), how the agent is held, the
+// flush's outcome, and a stopped pause's credential revoke.
 type pauseReceipt struct {
 	Gen     int64
 	Kind    types.PauseKind
 	Flushed bool
 	Flush   string
+	Revoke  revokeReceipt
 }
 
 // pauseGen is a pause's generation: its paused_at, which a Resume of a stopped pause moves strictly later
@@ -54,7 +55,8 @@ var errResumeStopUnwired = errors.New("the run store cannot resume a stopped pau
 
 // pauseStop is the stop method for run, read under its lock held on ctx. The order is the invariant: the intent, then
 // the stopped mark (so a crash after it leaves a row settle converges by an end), the thaw of a frozen sandbox, the
-// flush that asks the agent to exit, the end that keeps the sandbox, and only then the record's clear and the row.
+// flush that asks the agent to exit, the end that keeps the sandbox, the credential revoke (whatever the end returned,
+// so the proxy's last uploads land before its token stops working), and only then the record's clear and the row.
 // reason is the audit reason: manual for a person's pause.
 func (s *Server) pauseStop(ctx context.Context, run types.AgentRun, actorType types.ActorType, principal, reason string) (pauseReceipt, error) {
 	sp, ok := s.cfg.Store.(store.RunStopPauser)
@@ -91,11 +93,19 @@ func (s *Server) pauseStop(ctx context.Context, run types.AgentRun, actorType ty
 	rec := pauseReceiptOf(cur, flush)
 	data := map[string]any{"reason": reason, "paused_reason": types.PauseStopped, "method": "stop", "flush": rec.Flush, "gen": rec.Gen}
 	wipeFailed, err := s.endStoppedSandbox(ctx, cur)
+	unsupportedExited := errors.Is(err, runner.ErrEndUnsupported) && exited
+	if unsupportedExited {
+		clearIntent() // the record is done; the revoke below still runs before the failure row
+	}
+	var rerr error
+	if rec.Revoke, rerr = s.revokeAtPause(ctx, run.ID, rec.Gen); rerr != nil {
+		slog.WarnContext(ctx, "wardynd: a stopped pause's credential revoke failed", slog.String("run_id", run.ID.String()), slog.Any("err", rerr))
+	}
+	data["revoke"] = revokeAudit(rec.Revoke, rerr)
 	switch {
-	case errors.Is(err, runner.ErrEndUnsupported) && exited:
+	case unsupportedExited:
 		// The flush saw every process but PID 1 exit (whether or not its sync did), so the row keeps its stopped mark and its owed start, and
 		// the record is done.
-		clearIntent()
 		data["error"] = "end_unsupported_after_flush"
 		s.recordAuditHeld(ctx, s.auditEvent(&run.ID, actorType, principal, "run.pause", run.ID.String(), "failure", mustJSON(data)))
 		return pauseReceipt{}, pauseRefused(http.StatusConflict, reasonRunPauseUnsupported,
@@ -114,7 +124,6 @@ func (s *Server) pauseStop(ctx context.Context, run types.AgentRun, actorType ty
 	}
 	clearIntent()
 	s.recordAuditHeld(ctx, s.auditEvent(&run.ID, actorType, principal, "run.pause", run.ID.String(), "success", mustJSON(data)))
-	heldCall(ctx, heldRevokeBound, func(ctx context.Context) { s.revokeRunPATs(ctx, run.ID, adoPATRevokePause) })
 	return rec, nil
 }
 
@@ -191,6 +200,9 @@ func (s *Server) settleStopped(ctx, lctx, mctx context.Context, cur types.AgentR
 		}
 	case err != nil:
 		slog.WarnContext(ctx, "wardynd: settling a stopped pause could not end its sandbox", slog.String("run_id", cur.ID.String()), slog.Any("err", err))
+		return false
+	}
+	if !s.settleRevoke(ctx, lctx, cur) {
 		return false
 	}
 	return db.LockHeld(lctx) == nil
@@ -270,6 +282,15 @@ func (s *Server) claimStoppedResume(ctx context.Context, sp store.RunStopPauser,
 	owed, err := s.agentStartOwed(ctx, id)
 	if err != nil {
 		return cur, resumeAt, false, err
+	}
+	if owed && cur.PausedReason == types.PauseStopped {
+		// A mint committed after the pause's own revoke is revoked before the claim, and a revoke the pause left
+		// unfinished is finished; the row stays stopped when it fails.
+		if _, err = s.revokeAtPause(ctx, id, pauseGen(cur)); err != nil {
+			slog.WarnContext(ctx, "wardynd: a stopped pause's credential revoke failed before its Resume", slog.String("run_id", id.String()), slog.Any("err", err))
+			return cur, resumeAt, false, pauseRefused(http.StatusServiceUnavailable, reasonRunPauseRevokeFailed,
+				"The run's credentials from before the pause could not all be revoked, so the agent is not started again; try again in a minute.")
+		}
 	}
 	if !owed { // a Resume's start landed before its clear: only the clear is left
 		if _, err = heldWrite(ctx, func(ctx context.Context) (bool, error) { return sp.ClearRunPausedAt(ctx, id, *cur.PausedAt) }); err != nil {

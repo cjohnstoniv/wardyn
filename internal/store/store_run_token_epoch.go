@@ -1,0 +1,145 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/cjohnstoniv/wardyn/internal/types"
+)
+
+// PauseRevoke is a stopped pause's revoke receipt as run_pause_revokes keeps it: whether the generation's lineage
+// was cut, and the counts and Azure DevOps outcome its completed steps recorded.
+type PauseRevoke struct {
+	Cut                                    bool
+	Credentials, GitHubQueued, LeasesEnded int
+	ADO                                    string
+}
+
+// RunTokenEpoch is the store half of a stopped pause's credential boundary: the run token lineage cut once per
+// pause generation, the door gate's lineage read, the run-scoped approvals it ends, and its receipt. Optional like
+// RunStopPauser; production is always PG.
+type RunTokenEpoch interface {
+	// CutRunTokenLineage cuts run id's lineage for pause generation gen, once: token_jti becomes TokenCutPrefix
+	// plus gen, token_prev_jti is cleared, and the generation's run_pause_revokes row is written. It returns the
+	// ids it replaced ("" for none or for an earlier cut's sentinel) and cut true; a generation already cut changes
+	// no row and returns cut false. The caller holds the run's lock, which serializes every cut.
+	CutRunTokenLineage(ctx context.Context, id uuid.UUID, gen int64) (jti, prev string, cut bool, err error)
+	// RunTokenLineage is run id's lineage as the internal doors check it: bound once any stopped pause cut it.
+	RunTokenLineage(ctx context.Context, id uuid.UUID) (bound bool, jti, prev string, err error)
+	// PauseGenCut reports whether run id's pause generation gen was cut.
+	PauseGenCut(ctx context.Context, id uuid.UUID, gen int64) (bool, error)
+	// EndRunCredentialLeases ends run id's run-scoped credential approvals (APPROVED to EXPIRED), returning their
+	// ids. The decision, its time and its reason are kept.
+	EndRunCredentialLeases(ctx context.Context, id uuid.UUID) ([]uuid.UUID, error)
+	// RecordPauseRevoke completes generation gen's receipt: revoked_at, the counts added and the ADO outcome.
+	RecordPauseRevoke(ctx context.Context, id uuid.UUID, gen int64, r PauseRevoke) error
+	// PauseRevokeFor is generation gen's receipt; complete is true only once revoked_at is set.
+	PauseRevokeFor(ctx context.Context, id uuid.UUID, gen int64) (r PauseRevoke, complete bool, err error)
+}
+
+var _ RunTokenEpoch = PG{}
+
+// cutRunTokenLineageSQL is CutRunTokenLineage's one statement. Its three parts see one snapshot, so the NOT EXISTS
+// reads run_pause_revokes as it was before the statement's own insert: the term makes the cut once per generation,
+// and the run's lock, not the term, serializes the callers. The cut leaves the old generation's late proxy rows
+// stamped policy unknown: the retired ids the revive keeps are this sentinel, which matches no presenter.
+const cutRunTokenLineageSQL = `
+WITH old AS (SELECT id, token_jti, token_prev_jti FROM agent_runs WHERE id = $1 FOR UPDATE),
+     cut AS (UPDATE agent_runs r SET token_jti = $2::text, token_prev_jti = NULL FROM old WHERE r.id = old.id
+             AND NOT EXISTS (SELECT 1 FROM run_pause_revokes WHERE run_id = $1 AND pause_gen = $3::bigint)
+             RETURNING COALESCE(old.token_jti, '') AS jti, COALESCE(old.token_prev_jti, '') AS prev),
+     mark AS (INSERT INTO run_pause_revokes (run_id, pause_gen) SELECT id, $3::bigint FROM old
+             ON CONFLICT (run_id, pause_gen) DO NOTHING)
+SELECT jti, prev FROM cut`
+
+func (s PG) CutRunTokenLineage(ctx context.Context, id uuid.UUID, gen int64) (jti, prev string, cut bool, err error) {
+	err = s.Pool.QueryRow(ctx, cutRunTokenLineageSQL, id, TokenCutPrefix+strconv.FormatInt(gen, 10), gen).Scan(&jti, &prev)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, fmt.Errorf("store: cut run token lineage: %w", err)
+	}
+	return uncut(jti), uncut(prev), true, nil
+}
+
+// uncut is jti, or "" for a cut sentinel: an earlier generation's cut left nothing to revoke.
+func uncut(jti string) string {
+	if strings.HasPrefix(jti, TokenCutPrefix) {
+		return ""
+	}
+	return jti
+}
+
+func (s PG) RunTokenLineage(ctx context.Context, id uuid.UUID) (bound bool, jti, prev string, err error) {
+	err = s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run_pause_revokes WHERE run_id = $1),
+		COALESCE(token_jti, ''), COALESCE(token_prev_jti, '') FROM agent_runs WHERE id = $1`, id).Scan(&bound, &jti, &prev)
+	if err != nil {
+		return false, "", "", fmt.Errorf("store: read run token lineage: %w", err)
+	}
+	return bound, jti, prev, nil
+}
+
+func (s PG) PauseGenCut(ctx context.Context, id uuid.UUID, gen int64) (bool, error) {
+	var cut bool
+	if err := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run_pause_revokes WHERE run_id = $1 AND pause_gen = $2)`,
+		id, gen).Scan(&cut); err != nil {
+		return false, fmt.Errorf("store: read pause generation cut: %w", err)
+	}
+	return cut, nil
+}
+
+// endRunCredentialLeasesSQL ends the run-scoped leases only: the scope is compared raw, as the broker's lease check
+// does, and a single-use approval is left as it is.
+const endRunCredentialLeasesSQL = `UPDATE approvals SET state = 'EXPIRED'
+	WHERE run_id = $1 AND kind = 'credential' AND state = 'APPROVED' AND decision_scope = $2
+	RETURNING id`
+
+func (s PG) EndRunCredentialLeases(ctx context.Context, id uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := s.Pool.Query(ctx, endRunCredentialLeasesSQL, id, string(types.ScopeRun))
+	if err != nil {
+		return nil, fmt.Errorf("store: end run credential leases: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return nil, fmt.Errorf("store: end run credential leases: %w", err)
+	}
+	return ids, nil
+}
+
+func (s PG) RecordPauseRevoke(ctx context.Context, id uuid.UUID, gen int64, r PauseRevoke) error {
+	tag, err := s.Pool.Exec(ctx, `UPDATE run_pause_revokes SET revoked_at = now(), credentials = credentials + $3,
+		github_queued = github_queued + $4, leases_ended = leases_ended + $5, ado = $6
+		WHERE run_id = $1 AND pause_gen = $2`, id, gen, r.Credentials, r.GitHubQueued, r.LeasesEnded, r.ADO)
+	if err != nil {
+		return fmt.Errorf("store: record pause revoke: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("store: record pause revoke: generation %d of run %s was never cut", gen, id)
+	}
+	return nil
+}
+
+func (s PG) PauseRevokeFor(ctx context.Context, id uuid.UUID, gen int64) (PauseRevoke, bool, error) {
+	r := PauseRevoke{Cut: true}
+	var complete bool
+	err := s.Pool.QueryRow(ctx, `SELECT revoked_at IS NOT NULL, credentials, github_queued, leases_ended, ado
+		FROM run_pause_revokes WHERE run_id = $1 AND pause_gen = $2`, id, gen).
+		Scan(&complete, &r.Credentials, &r.GitHubQueued, &r.LeasesEnded, &r.ADO)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return PauseRevoke{}, false, nil
+	}
+	if err != nil {
+		return PauseRevoke{}, false, fmt.Errorf("store: read pause revoke: %w", err)
+	}
+	return r, complete, nil
+}

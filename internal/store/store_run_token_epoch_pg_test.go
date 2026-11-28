@@ -1,0 +1,152 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package store_test
+
+import (
+	"context"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/types"
+)
+
+// TestPG_RunTokenEpoch_RenewRefusedAfterCut: the renewal stamp's own clause accepts no presenter on a cut lineage,
+// also for a stamp that waited on the cut's row lock; an unbound run with an empty lineage still accepts any
+// presenter; after the revive's retire the fresh jti stamps. The cut itself happens once per generation.
+func TestPG_RunTokenEpoch_RenewRefusedAfterCut(t *testing.T) {
+	ctx := context.Background()
+	pool := runsPGPool(t)
+	pg := store.NewPG(pool)
+
+	empty := srRun(t, pool, time.Minute, "")
+	if ok, err := pg.StampRunTokenRenewed(ctx, empty.ID, uuid.NewString(), uuid.NewString()); err != nil || !ok {
+		t.Fatalf("stamp on an empty lineage = %v, %v; want accepted", ok, err)
+	}
+	if bound, _, _, err := pg.RunTokenLineage(ctx, empty.ID); err != nil || bound {
+		t.Fatalf("RunTokenLineage of a never-stopped run = bound %v, %v; want unbound", bound, err)
+	}
+
+	old := uuid.NewString()
+	run := srRun(t, pool, time.Minute, old)
+	const gen = int64(1700000000000001)
+	jti, prev, cut, err := pg.CutRunTokenLineage(ctx, run.ID, gen)
+	if err != nil || !cut || jti != old || prev != "" {
+		t.Fatalf("first cut = %q %q %v %v; want the old jti, cut", jti, prev, cut, err)
+	}
+	bound, cur, curPrev, err := pg.RunTokenLineage(ctx, run.ID)
+	if err != nil || !bound || cur != store.TokenCutPrefix+strconv.FormatInt(gen, 10) || curPrev != "" {
+		t.Fatalf("lineage after the cut = %v %q %q %v; want bound on the sentinel", bound, cur, curPrev, err)
+	}
+	if _, _, again, err := pg.CutRunTokenLineage(ctx, run.ID, gen); err != nil || again {
+		t.Fatalf("second cut of the same generation = cut %v, %v; want no change", again, err)
+	}
+	if ok, _ := pg.PauseGenCut(ctx, run.ID, gen); !ok {
+		t.Fatal("PauseGenCut after the cut = false")
+	}
+	if ok, _ := pg.PauseGenCut(ctx, run.ID, gen+1); ok {
+		t.Fatal("PauseGenCut of another generation = true")
+	}
+	for _, presenter := range []string{old, uuid.NewString()} {
+		if ok, err := pg.StampRunTokenRenewed(ctx, run.ID, uuid.NewString(), presenter); err != nil || ok {
+			t.Fatalf("stamp on a cut lineage with presenter %q = %v, %v; want refused", presenter, ok, err)
+		}
+	}
+
+	// A stamp that waits on the row while another connection cuts it re-reads the row and is refused.
+	waiter := srRun(t, pool, time.Minute, old)
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `UPDATE agent_runs SET token_jti = $2, token_prev_jti = NULL WHERE id = $1`,
+		waiter.ID, store.TokenCutPrefix+"9"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan bool, 1)
+	go func() {
+		ok, _ := pg.StampRunTokenRenewed(ctx, waiter.ID, uuid.NewString(), old)
+		done <- ok
+	}()
+	select {
+	case ok := <-done:
+		t.Fatalf("the stamp did not wait on the cut's row lock (ok=%v)", ok)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ok := <-done; ok {
+		t.Fatal("a stamp that waited on the cut was accepted")
+	}
+
+	fresh := uuid.NewString()
+	if _, _, err := pg.RetireRunTokenLineage(ctx, run.ID, fresh); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := pg.StampRunTokenRenewed(ctx, run.ID, uuid.NewString(), fresh); err != nil || !ok {
+		t.Fatalf("stamp by the fresh jti after the retire = %v, %v; want accepted", ok, err)
+	}
+
+	// The receipt completes once, with its counts.
+	if _, complete, _ := pg.PauseRevokeFor(ctx, run.ID, gen); complete {
+		t.Fatal("receipt complete before RecordPauseRevoke")
+	}
+	if err := pg.RecordPauseRevoke(ctx, run.ID, gen, store.PauseRevoke{Credentials: 2, LeasesEnded: 1, ADO: "revoked"}); err != nil {
+		t.Fatal(err)
+	}
+	if r, complete, err := pg.PauseRevokeFor(ctx, run.ID, gen); err != nil || !complete || !r.Cut || r.Credentials != 2 || r.ADO != "revoked" {
+		t.Fatalf("receipt = %+v complete %v %v", r, complete, err)
+	}
+	if err := pg.RecordPauseRevoke(ctx, run.ID, gen+1, store.PauseRevoke{}); err == nil {
+		t.Fatal("RecordPauseRevoke of a generation never cut succeeded")
+	}
+}
+
+// TestPG_EndRunCredentialLeases_ReapprovalAsked: a stopped pause ends the run's run-scoped credential approvals
+// (APPROVED to EXPIRED, the decision kept), so the lease no longer covers a mint and the live lookup skips the row;
+// another run's lease and a single-use approval are untouched.
+func TestPG_EndRunCredentialLeases_ReapprovalAsked(t *testing.T) {
+	ctx := context.Background()
+	pool := runsPGPool(t)
+	pg := store.NewPG(pool)
+	run := srRun(t, pool, time.Minute, "")
+	other := srRun(t, pool, time.Minute, "")
+	insert := func(runID uuid.UUID, scope string) uuid.UUID {
+		id := uuid.New()
+		srExec(t, pool, `INSERT INTO approvals (id, run_id, kind, requested_scope, state, decided_by, reason, decision_scope)
+			VALUES ($1, $2, 'credential', '{}'::jsonb, 'APPROVED', 'bob@example.com', 'ok for the run', $3)`, id, runID, scope)
+		return id
+	}
+	lease := insert(run.ID, string(types.ScopeRun))
+	single := insert(run.ID, "once")
+	otherLease := insert(other.ID, string(types.ScopeRun))
+
+	ended, err := pg.EndRunCredentialLeases(ctx, run.ID)
+	if err != nil || len(ended) != 1 || ended[0] != lease {
+		t.Fatalf("EndRunCredentialLeases = %v, %v; want only the run's lease", ended, err)
+	}
+	state := func(id uuid.UUID) (st, by, reason string) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `SELECT state, decided_by, reason FROM approvals WHERE id = $1`, id).Scan(&st, &by, &reason); err != nil {
+			t.Fatal(err)
+		}
+		return st, by, reason
+	}
+	if st, by, reason := state(lease); st != "EXPIRED" || by != "bob@example.com" || reason != "ok for the run" {
+		t.Fatalf("the ended lease reads %q by %q reason %q; want EXPIRED with its decision kept", st, by, reason)
+	}
+	for _, id := range []uuid.UUID{single, otherLease} {
+		if st, _, _ := state(id); st != "APPROVED" {
+			t.Fatalf("approval %s reads %q; want APPROVED untouched", id, st)
+		}
+	}
+	if again, err := pg.EndRunCredentialLeases(ctx, run.ID); err != nil || len(again) != 0 {
+		t.Fatalf("a second end = %v, %v; want nothing", again, err)
+	}
+}
