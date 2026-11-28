@@ -24,7 +24,8 @@ func TestSynthesizeProfile_ARunThatUsedASharedGrantStillSynthesizes(t *testing.T
 	fake, shared := sharedMintStore(types.AgentRun{ID: runID, Agent: "claude-code", Repo: "org/repo",
 		State: types.RunCompleted, ConfinementClass: types.CC2}, types.Workspace{})
 	fake.grants, fake.events = fake.grants[:1], fake.events[:2] // the shared grant alone
-	cfg := baseTestConfig(newHarness(t), fake)
+	// The run has no MCP server, so its mint is the agent's.
+	cfg := baseTestConfig(newHarness(t), mcpReadStore{fake, newMCPRowsMem(runID)})
 	cfg.DefaultPolicy = types.RunPolicySpec{AllowedDomains: []string{"api.anthropic.com", "org-api.example"},
 		MinConfinementClass: types.CC2, EligibleGrants: []types.GrantSpec{{Kind: types.GrantAPIKey}}}
 	srv := New(cfg)

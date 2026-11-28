@@ -20,6 +20,7 @@
 package recordmode
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -77,7 +78,8 @@ type DomainObservation struct {
 type Observations struct {
 	Domains []DomainObservation `json:"domains,omitempty"` // per-host egress aggregate (deduped, sorted by host)
 	// MintedGrantIDs is the deduped, sorted set of grant ids the run SUCCESSFULLY minted a credential
-	// for (credential.mint with outcome=success); a denied or failed mint is NOT included.
+	// for (credential.mint with outcome=success); a denied or failed mint is NOT included, nor is a mint an
+	// MCP server's proxy made (data.mcp_sandbox), nor, once AttributeMints has run, one it could not prove the agent's.
 	MintedGrantIDs []uuid.UUID `json:"minted_grant_ids,omitempty"`
 	ExecArgv0s     []string    `json:"exec_argv0s,omitempty"` // deduped, sorted argv[0] the kernel sensor observed the run exec
 	FileWrites     []string    `json:"file_writes,omitempty"` // deduped, sorted sensitive file paths the kernel sensor observed the run write
@@ -255,6 +257,9 @@ func captureEgress(ev types.AuditEvent, domains map[string]*domainAgg, anomalies
 
 // captureMint records the grant id of a successful credential mint.
 func captureMint(ev types.AuditEvent, minted map[uuid.UUID]bool) {
+	if audit.MCPSandboxOfData(ev.Data) != "" { // an MCP server's proxy minted it: the server's credential, not the agent's
+		return
+	}
 	var d mintData
 	if err := json.Unmarshal(ev.Data, &d); err != nil {
 		return
@@ -264,6 +269,55 @@ func captureMint(ev types.AuditEvent, minted map[uuid.UUID]bool) {
 		return
 	}
 	minted[id] = true
+}
+
+// MintAttribution is what the caller read of the grants a run's MCP servers hold, which decides whose a mint
+// row naming no server was. Build it with KnownServerGrants or UnknownServerGrants; the zero value is unknown.
+type MintAttribution struct {
+	known   bool
+	servers map[uuid.UUID]bool
+	cause   string
+}
+
+// KnownServerGrants is a read of the run's MCP servers' grants that succeeded; ids may be empty.
+func KnownServerGrants(ids []uuid.UUID) MintAttribution {
+	servers := make(map[uuid.UUID]bool, len(ids))
+	for _, id := range ids {
+		servers[id] = true
+	}
+	return MintAttribution{known: true, servers: servers}
+}
+
+// UnknownServerGrants is a run whose MCP servers' grants could not be read, for the reason cause gives.
+func UnknownServerGrants(cause string) MintAttribution {
+	return MintAttribution{cause: cause}
+}
+
+// AttributeMints keeps in obs.MintedGrantIDs only the grants proven the agent's, and says what it left out.
+// Capture already dropped every mint row an MCP server's proxy stamped; a row with no stamp, such as one
+// written before the broker stamped mints, says nothing of who minted, so only the server grants decide it.
+func AttributeMints(obs Observations, attr MintAttribution) (Observations, []string) {
+	if len(obs.MintedGrantIDs) == 0 {
+		return obs, nil
+	}
+	if !attr.known {
+		// No server grant set to check against: any of these may be a server's, not the agent's.
+		warning := fmt.Sprintf("the run's grant use could not be attributed (%s): %d minted grant(s) may be an MCP server's, so none is observed or offered in eligible_grants",
+			cmp.Or(attr.cause, "the run's MCP server grants are unknown"), len(obs.MintedGrantIDs))
+		obs.MintedGrantIDs = nil
+		return obs, []string{warning}
+	}
+	var kept []uuid.UUID
+	var warnings []string
+	for _, id := range obs.MintedGrantIDs {
+		if attr.servers[id] { // an MCP server's grant: its unstamped mint may be the server's, not the agent's
+			warnings = append(warnings, fmt.Sprintf("minted grant %s is held by one of the run's MCP servers and its mint row does not say who minted it; not observed as the agent's and omitted from eligible_grants", id))
+			continue
+		}
+		kept = append(kept, id)
+	}
+	obs.MintedGrantIDs = kept
+	return obs, warnings
 }
 
 // captureExec records argv[0] and flags a dynamic-linker (loader) exec.
