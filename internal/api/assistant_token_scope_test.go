@@ -360,6 +360,13 @@ func TestAssistantToolCallerTier(t *testing.T) {
 	if w := e.as(e.mint(secCookie, types.APITokenKindAssistant), http.MethodPost, path, body); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "tier-unit") {
 		t.Errorf("a security admin's assistant token reading a unit = %d %s, want 200 with the unit", w.Code, w.Body)
 	}
+
+	// The two callers clamped to a member are refused as a member is: a security admin's cli_access token and a
+	// security admin's session in the user view.
+	userView := signedSessionCookie(mustJSONBytes(t, oidc.Session{V: oidc.SessionCodecVersion, Sub: sec, Email: sec + "@corp.example",
+		Role: oidc.RoleSecurityAdmin, UserType: types.UserTypeStandard, Expiry: time.Now().UTC().Add(time.Hour), Groups: []string{}, MemberMode: true}))
+	wantReason(t, e.as(e.seedToken(sec, types.APITokenKindCLIAccess, oidc.RoleSecurityAdmin), http.MethodPost, path, body), http.StatusForbidden, "unit_scope_denied")
+	wantReason(t, doSSO(t, e.srv, http.MethodPost, path, userView, body), http.StatusForbidden, "unit_scope_denied")
 }
 
 func mustJSONBytes(t *testing.T, v any) []byte {
