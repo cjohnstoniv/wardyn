@@ -45,6 +45,13 @@ export function useRunDetail(id: string) {
   const [grants, setGrants] = React.useState<CredentialGrant[]>([]);
   const [egress, setEgress] = React.useState<EgressDecision[]>([]);
   const [approvals, setApprovals] = React.useState<ApprovalRequest[]>([]);
+  // The newest approvals answer received, kept apart from the rendered list so a decision can be checked against the
+  // latest cap before React has rendered it. Each load takes a number when it starts, and an answer lands (here and in
+  // state) only when its number is above the last one that landed, so an older late answer never undoes a narrowing.
+  // A click whose handler runs before the answer has returned is covered by the server's own cap only.
+  const approvalsRef = React.useRef<ApprovalRequest[]>([]);
+  const loadSeq = React.useRef(0);
+  const approvalsLanded = React.useRef(0);
   const [audit, setAudit] = React.useState<AuditEvent[]>([]);
   // The oldest and newest pages of a very long trail did not meet: counts read off `audit` are a floor.
   const [auditGap, setAuditGap] = React.useState(false);
@@ -164,6 +171,7 @@ export function useRunDetail(id: string) {
       // ApprovalsByRunCreatorPager (internal/api/approvals.go), and a degraded
       // audit store fails listAudit. Each pane keeps its last-good value and
       // the page stays operable.
+      const seq = ++loadSeq.current;
       const held = trailRef.current?.id === id ? trailRef.current.trail : null;
       const due = recordingDue.current || held === null;
       return Promise.allSettled([
@@ -173,7 +181,19 @@ export function useRunDetail(id: string) {
         // instead drops the run's own approvals once the fleet has more than
         // LIST_LIMIT lifetime rows — see approvals.ts's listApprovals comment
         // and internal/api/approvals.go:56-61.
-        approvalsApi.listApprovals("", id),
+        approvalsApi.listApprovals("", id).then((list) => {
+          // The approval rows land here, when their own answer arrives, not after the slower panes settle. The ?run_id=
+          // above is what makes this list this run's; the filter is a belt-and-braces no-op kept so a backend that
+          // ignored the predicate cannot leak another run's rows onto this page. The ref takes the answer only if it is
+          // newer than the last one it took, and the rows only if it is the one the ref holds, so a superseded answer
+          // writes neither. Whether the run answer was good is not asked: another run's rows are kept out by the filter.
+          if (seq > approvalsLanded.current) {
+            approvalsLanded.current = seq;
+            approvalsRef.current = list.filter((x) => x.run_id.toLowerCase() === id.toLowerCase());
+            setApprovals(approvalsRef.current);
+          }
+          return list;
+        }),
         readTrail(id, held),
         // "session.recording" names the ACTION FAMILY, prefixing both the old
         // and new action names — not itself a legacy action name (Conductor ruling, #1062).
@@ -182,7 +202,7 @@ export function useRunDetail(id: string) {
         due ? auditApi.listAudit(id, { action: "desktop.recording.write" }) : null,
         due ? auditApi.listAudit(id, { actionPrefix: "desktop.recording" }) : null,
       ])
-        .then(([r, g, runApprovals, a, recA, deskA, gapA]) => {
+        .then(([r, g, , a, recA, deskA, gapA]) => {
           // A run answer for a different id than this page shows is dropped:
           // the page never renders, or acts on, a run it was not asked for.
           // Case-insensitive: a non-canonical UUID in the URL is still this run.
@@ -211,11 +231,6 @@ export function useRunDetail(id: string) {
             setAudit(trail.events);
             setAuditGap(trail.gap);
           }
-          // The ?run_id= above is what makes this list this run's; the filter
-          // is a belt-and-braces no-op kept so a backend that ignored the
-          // predicate cannot leak another run's rows onto this page.
-          if (runApprovals.status === "fulfilled")
-            setApprovals(runApprovals.value.filter((x) => x.run_id.toLowerCase() === id.toLowerCase()));
           if (due) {
             const rows = {
               sessions: recA.status === "fulfilled" && recA.value ? recA.value : undefined,
@@ -377,7 +392,7 @@ export function useRunDetail(id: string) {
   usePoll(() => load(false), DETAIL_POLL_MS, terminal && !killSettling && !macOSDiskPending(run) && !folderSettling);
 
   return {
-    run, grants, egress, approvals, audit, auditGap, recordingAudit, recordingIndex, status, loadMessage, tab, setTab,
+    run, grants, egress, approvals, approvalsRef, audit, auditGap, recordingAudit, recordingIndex, status, loadMessage, tab, setTab,
     recording, recState, recRefusal, setRecState, recKey, setRecKey, recordingDisabled,
     load, terminal, pending, endingEvents, held, killAgain, outcomeReady, killConfirmWaitOver,
   };

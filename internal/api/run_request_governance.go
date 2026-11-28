@@ -260,6 +260,13 @@ func (s *Server) runQuotaRefusal(r *http.Request, ceiling governanceCeiling) *ru
 	if active < limit {
 		return nil
 	}
+	return s.runQuotaDenial(r, ceiling, active)
+}
+
+// runQuotaDenial is POST /runs's refusal at max_concurrent_runs, with the count that refused it: the count before
+// the insert, or the insert's own under the lock on the person.
+func (s *Server) runQuotaDenial(r *http.Request, ceiling governanceCeiling, active int) *runRefusal {
+	limit := ceiling.Limits.MaxConcurrentRuns
 	return runDenied(authz.Deny(authz.ReasonRunQuota, "runs.quota", fmt.Sprintf(
 		"too many runs at once (max %d) — your governance profile %q caps how many runs you can have going, and %d are still active. Stop one first.",
 		limit, ceiling.Unit.Name, active)).WithPolicy(s.ceilingPolicy(r.Context(), ceiling)).OnKnob(ceiling.lockOf("max_concurrent_runs")))

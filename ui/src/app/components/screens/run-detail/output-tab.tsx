@@ -16,6 +16,7 @@ import { Segmented } from "../../wardyn/segmented";
 import { Chip } from "../../wardyn/primitives";
 import { useAgentName } from "../../wardyn/use-agent-name";
 import { AgentsPanel, agentLines } from "./agents-panel";
+import { McpServersPanel } from "./mcp-servers-panel";
 import { useRunOutput, type Refusal } from "./use-run-output";
 import { EmptyState, ErrorState, STATES } from "../../wardyn/states";
 
@@ -64,16 +65,14 @@ export function OutputTab({
   const multi = agents.length >= 2;
   const [filter, setFilter] = React.useState("all");
   const agentName = useAgentName();
-  // The Agents panel leads whatever the output has to say, a refusal included.
-  const withPanel = (body: React.ReactNode) =>
-    multi ? (
-      <div className="space-y-4">
-        <AgentsPanel agents={agents} states={out?.agents} runAgent={runAgent ?? ""} runTask={runTask ?? ""} live={live} />
-        {body}
-      </div>
-    ) : (
-      body
-    );
+  // The Agents panel and the MCP servers panel lead whatever the output has to say, a refusal included.
+  const withPanel = (body: React.ReactNode) => (
+    <div className="space-y-4">
+      {multi && <AgentsPanel agents={agents} states={out?.agents} runAgent={runAgent ?? ""} runTask={runTask ?? ""} live={live} />}
+      <McpServersPanel runId={runId} live={live} />
+      {body}
+    </div>
+  );
 
   React.useEffect(() => {
     if (loaded) {
@@ -253,11 +252,13 @@ function refusalBody(
         <EmptyState
           icon={Logs}
           title={RUN_OUTPUT.notCapturedTitle}
-          description={RUN_OUTPUT.notCapturedDesc}
+          description={text === RUN_OUTPUT.notCapturedLegacy ? RUN_OUTPUT.notCapturedNeutral : text || undefined}
           action={
-            <button type="button" onClick={onGoRecording} className="text-sm text-info hover:underline">
-              {RUN_OUTPUT.interactiveLink}
-            </button>
+            text === RUN_OUTPUT.notCapturedRecordingHeld ? (
+              <button type="button" onClick={onGoRecording} className="text-sm text-info hover:underline">
+                {RUN_OUTPUT.interactiveLink}
+              </button>
+            ) : undefined
           }
         />
       );

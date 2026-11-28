@@ -88,7 +88,7 @@ func (s *Server) mcpRowLive(ctx context.Context, run types.AgentRun, row store.R
 	if !ok || row.State != store.MCPSandboxReady {
 		return false
 	}
-	sb, err := m.MCPSandboxStatus(ctx, mcpSandboxIDOf(run, row))
+	sb, err := m.MCPSandboxStatus(ctx, s.mcpSandboxIDOf(ctx, run, row))
 	return err == nil && sb.Live
 }
 
@@ -238,7 +238,7 @@ func (s *Server) failMCPRecreate(mcpCtx context.Context, run types.AgentRun, row
 	st, m, _ := s.mcpSandboxSeams()
 	wctx, cancel := mcpReviveWriteContext(mcpCtx)
 	defer cancel()
-	_ = m.KillMCPSandbox(wctx, mcpSandboxIDOf(run, row))
+	_ = m.KillMCPSandbox(wctx, s.mcpSandboxIDOf(wctx, run, row))
 	_, _ = st.FailMCPSandboxIfUp(wctx, run.ID, row.Ordinal, cause)
 	s.auditMCPSandboxCreate(wctx, row, "failure", cause)
 }
@@ -247,7 +247,8 @@ func (s *Server) failMCPRecreate(mcpCtx context.Context, run types.AgentRun, row
 func (s *Server) reviveMCPRow(mcpCtx context.Context, run types.AgentRun, srv mcpServer, row store.RunMCPSandbox, b mcpPolicyBase,
 	grants []types.CredentialGrant, w withholding, gen int) bool {
 	st, m, _ := s.mcpSandboxSeams()
-	id := mcpSandboxIDOf(run, row)
+	id := s.mcpSandboxIDOf(mcpCtx, run, row)
+	srv.rank = id.Rank // the rank dispatch gave it, which its rows keep once an earlier component leaves the snapshot
 	rc, err := s.prepareMCPRecreate(mcpCtx, run, b, srv, row, grants, w)
 	if err != nil {
 		s.failMCPRecreate(mcpCtx, run, row, mcpFailCreate, err)

@@ -54,6 +54,14 @@ var errPauseGenMoved = errors.New("the run's pause moved on since its generation
 // errResumeStopUnwired answers a Resume of a stopped pause on a store that cannot record one; no runtime call is made.
 var errResumeStopUnwired = errors.New("the run store cannot resume a stopped pause")
 
+// errResumeInProgress answers a Resume of a stopped pause that another Resume has claimed and is still starting.
+var errResumeInProgress = pauseRefused(http.StatusConflict, reasonRunResumeInProgress,
+	"A resume of this run is already in progress; check the run again in a minute.")
+
+// resumeClaimReadBound bounds the read a Resume makes, when its run's lock is held, to tell another Resume's claim from
+// any other holder. A read that cannot answer in time tells nothing, and the Resume answers busy.
+const resumeClaimReadBound = 2 * time.Second
+
 // pauseStop is the stop method for run, read under its lock held on ctx. The order is the invariant: the intent, then
 // the stopped mark (so a crash after it leaves a row settle converges by an end), the thaw of a frozen sandbox, the
 // flush that asks the agent to exit, the end that keeps the sandbox, the credential revoke (whatever the end returned,
@@ -228,16 +236,18 @@ func (s *Server) answerResumeStopped(w http.ResponseWriter, r *http.Request, run
 		writeErrorReason(w, refused.ref.status, refused.ref.reason, refused.ref.msg)
 	case errors.As(err, &rerr):
 		writeErrorReason(w, rerr.status, rerr.reason, rerr.msg)
+	case db.LockRefused(err):
+		writeLockRefused(w, r, err)
 	default:
 		writeErrorReason(w, http.StatusBadGateway, reasonRunResumeFailed, "resuming the run failed; try again")
 	}
 }
 
-// resumeStopped resumes a stopped pause (the order is the invariant): the move check, then under the run's lock the
-// re-read, the local containment check, an owed settle, and the claim (MarkRunResuming) that moves the row to resuming
-// at a new generation before any runtime call; then, with the lock released, the revive that rebuilds the proxy under a
-// fresh token and starts the agent; then the clear, fenced on the claim's generation. paused is the row's pause after
-// it.
+// resumeStopped resumes a stopped pause (the order is the invariant): the move check, then under the run's lock, tried
+// and never waited for (lockStoppedResume), the re-read, the local containment check, an owed settle, and the claim
+// (MarkRunResuming) that moves the row to resuming at a new generation before any runtime call; then, with the lock
+// released, the revive that rebuilds the proxy under a fresh token and starts the agent; then the clear, fenced on the
+// claim's generation. paused is the row's pause after it.
 func (s *Server) resumeStopped(ctx context.Context, r *http.Request, run types.AgentRun) (paused bool, err error) {
 	if err := s.refuseMoveInFlight(ctx, run.ID); err != nil {
 		return false, err
@@ -247,7 +257,7 @@ func (s *Server) resumeStopped(ctx context.Context, r *http.Request, run types.A
 		return false, errResumeStopUnwired
 	}
 	actorType, principal := actorFromRequest(r)
-	lctx, unlock, err := s.lockRunOp(ctx, run.ID)
+	lctx, unlock, err := s.lockStoppedResume(ctx, run.ID)
 	if err != nil {
 		return false, err
 	}
@@ -267,6 +277,38 @@ func (s *Server) resumeStopped(ctx context.Context, r *http.Request, run types.A
 		return false, rerr
 	}
 	return s.clearResumed(ctx8, sp, run.ID, resumeAt, actorType, principal)
+}
+
+// lockStoppedResume tries run id's lock for resumeStopped and never waits for it: a revive holds that lock through the
+// agent's start (lockRevive), and a settle, a lease pass and an end take it too, so a wait could run out db.LockWait on
+// a lock connection. A held lock alone says nothing about who holds it. It answers errResumeInProgress only when the
+// row, read again without the lock, carries a fresh Resume claim, and is otherwise busy (db.ErrLockBusy). A lock that
+// cannot be asked for is that refusal. An expired claim stays busy until the lock frees, and claimStoppedResume then
+// takes it over under the lock.
+func (s *Server) lockStoppedResume(ctx context.Context, id uuid.UUID) (context.Context, func(), error) {
+	lctx, unlock, ok, err := s.locker().TryLock(ctx, db.NewLockKey(db.RunOpLockClass, id.String()))
+	switch {
+	case err != nil:
+		return ctx, nil, err
+	case ok:
+		return lctx, unlock, nil
+	case s.resumeClaimFresh(ctx, id):
+		return ctx, nil, errResumeInProgress
+	}
+	return ctx, nil, db.ErrLockBusy
+}
+
+// resumeClaimFresh reports whether run id, read without its lock, is live and claimed by a Resume less than
+// resumeClaimTTL ago by the database's clock, the age MarkRunResuming judges a claim by. A read that fails says no.
+func (s *Server) resumeClaimFresh(ctx context.Context, id uuid.UUID) bool {
+	ctx, cancel := context.WithTimeout(ctx, resumeClaimReadBound)
+	defer cancel()
+	cur, err := s.cfg.Store.GetRun(ctx, id)
+	if err != nil || !runLive(cur) || cur.PausedReason != types.PauseResuming || cur.PausedAt == nil {
+		return false
+	}
+	now, err := s.dbNow(ctx)
+	return err == nil && cur.PausedAt.Add(resumeClaimTTL).After(now)
 }
 
 // claimStoppedResume is resumeStopped's part under the run's lock held on ctx. done is true when no start was owed and
@@ -321,8 +363,7 @@ func (s *Server) claimStoppedResume(ctx context.Context, sp store.RunStopPauser,
 	case err != nil:
 		return cur, resumeAt, false, err
 	case !c.ok && cur.PausedReason == types.PauseResuming:
-		return cur, resumeAt, false, pauseRefused(http.StatusConflict, reasonRunResumeInProgress,
-			"A resume of this run is already in progress; check the run again in a minute.")
+		return cur, resumeAt, false, errResumeInProgress
 	case !c.ok:
 		return cur, resumeAt, false, pauseRefused(http.StatusConflict, reasonRunPauseChanged, "The run's pause changed while Resume was starting; resume it again.")
 	}

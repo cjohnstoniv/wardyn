@@ -28,8 +28,11 @@ import { COMPONENTS_ADMIN as T } from "../../wardyn/copy/components-admin";
 import { Field } from "../../wardyn/form-primitives";
 import { useShellSetupStatus } from "../../wardyn/model-access-context";
 import { Segmented } from "../../wardyn/segmented";
+import { NR_TOOLS } from "../../wardyn/copy/new-run/tools";
+import { McpSandboxPolicy, policyDraftOf, policyOf, widens } from "../new-run-flow/steps/tools/mcp-sandbox-policy";
 import {
   audienceEditable,
+  sandboxEditable,
   blankSecret,
   blankSetting,
   draftOf,
@@ -291,12 +294,14 @@ export function ComponentEditor({
   const audienceRefused = audienceEditable(component) && !!error && !rulesRefusal && AUDIENCE_REFUSAL.test(error);
   const setup = useShellSetupStatus().status;
   const rulesOn = setup ? setup.features?.component_request_rules === true : null;
+  const storedPolicy = component?.definition.mcp?.sandbox?.policy;
+  const [policy, setPolicy] = React.useState(() => policyDraftOf(storedPolicy, hostLines(draft.hosts)));
   const hostChoices = headerHostChoices(hostLines(draft.hosts));
-  const canSave = draft.name.trim() !== "" && !saving;
+  const canSave = draft.name.trim() !== "" && !saving && !widens(policy);
 
   // Leaving with edits that were not saved asks first; a save closes this dialog (onSaved). Row keys are random, so they are left out.
   const edited = JSON.stringify(
-    { ...draft, secrets: draft.secrets.map(({ key: _k, ...s }) => s), settings: draft.settings.map(({ key: _k, ...s }) => s), audience },
+    { ...draft, secrets: draft.secrets.map(({ key: _k, ...s }) => s), settings: draft.settings.map(({ key: _k, ...s }) => s), audience, policy },
     null,
     2,
   );
@@ -309,7 +314,7 @@ export function ComponentEditor({
     const id = component?.id ?? newUuid();
     try {
       // The version this editor opened: a row someone saved since is refused, not overwritten.
-      const saved = await api.put(id, { ...withStored(requestOf(draft), component, audience), ...(component && { expected_version: component.version }) });
+      const saved = await api.put(id, { ...withStored(requestOf(draft), component, audience, sandboxEditable(component) ? policyOf(policy, hostLines(draft.hosts)) : undefined), ...(component && { expected_version: component.version }) });
       onSaved(id, component === null, saved.warnings ?? []);
     } catch (e) {
       setError(getErrorMessage(e));
@@ -381,6 +386,17 @@ export function ComponentEditor({
           disabled={saving}
         />
 
+        {sandboxEditable(component) && (
+          <fieldset className="space-y-3">
+            <legend className="text-sm font-medium text-foreground">{T.MCP_GROUP}</legend>
+            <div className="flex flex-col gap-1">
+              <p className="text-sm font-medium">{NR_TOOLS.DETAIL_WHERE}</p>
+              <p className="text-sm">{NR_TOOLS.MCP_WHERE_OWN}</p>
+              <p className="text-sm text-muted-foreground">{NR_TOOLS.MCP_WHERE_OWN_HINT}</p>
+            </div>
+            <McpSandboxPolicy idPrefix="component-sandbox" value={policy} onChange={setPolicy} hosts={hostLines(draft.hosts)} />
+          </fieldset>
+        )}
         {audienceEditable(component) && (
           <AudienceField value={audience} onChange={setAudience} saved={savedAudience !== ""} refusal={audienceRefused ? error : null} />
         )}

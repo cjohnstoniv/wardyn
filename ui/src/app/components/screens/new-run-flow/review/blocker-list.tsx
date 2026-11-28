@@ -15,7 +15,9 @@ import { NR_TOOLS } from "../../../wardyn/copy/new-run/tools";
 import type { ElevationOffer } from "../../../../lib/types/governance-requests";
 import type { SetupItem } from "../../../../lib/types/preflight";
 import type { NewRunLocation } from "../draft/new-run-url";
+import type { RunIntent } from "../draft/run-intent";
 import type { Blocker } from "./blockers";
+import { RefusalFixButtons } from "./refusal-fix-buttons";
 
 export const BLOCKERS_ID = "nr-blockers";
 
@@ -25,6 +27,7 @@ export function BlockerList({
   onCheckAgain,
   onAdd,
   onRequestElevation,
+  onEdit,
   checking,
 }: {
   blockers: readonly Blocker[];
@@ -35,6 +38,8 @@ export function BlockerList({
   onAdd?: (item: SetupItem) => void;
   /** Opens the elevation request for a unit the run was picked to run in and the person can only ask for. */
   onRequestElevation?: (r: { unitId: string; offer: ElevationOffer }) => void;
+  /** Edits the draft, as a refusal's Remove button does. */
+  onEdit?: (apply: (intent: RunIntent) => RunIntent) => void;
   /** The server's check is running: a stale result alone then says so, with no blocker count. */
   checking?: boolean;
 }) {
@@ -74,7 +79,7 @@ export function BlockerList({
                     {b.text}
                   </button>
                 ) : (
-                  <span>{b.text}</span>
+                  <span id={`${b.id}-text`}>{b.text}</span>
                 )}
                 {b.addSecret && onAdd && (
                   <Button type="button" variant="outline" size="sm" aria-describedby={`${b.id}-text`} onClick={() => b.addSecret && onAdd(b.addSecret)}>
@@ -87,6 +92,7 @@ export function BlockerList({
                     {NR_RUN_IN.REQUEST_ELEVATION}
                   </Button>
                 )}
+                {b.fixes && <RefusalFixButtons fixes={b.fixes} describedBy={`${b.id}-text`} go={go} edit={onEdit} className="flex flex-wrap gap-2 pt-1" />}
                 {b.hint && <p className="text-xs text-muted-foreground">{b.hint}</p>}
               </li>
             ))}

@@ -236,6 +236,9 @@ func recordingFloorReadFailure(err error) (operation, sentence string) {
 	if errors.As(err, new(*agentRulesReadError)) {
 		return "read the agent rules", "the rules of the run's agents could not be read, so the run's recording level cannot be set; rules that cannot be read refuse the run"
 	}
+	if errors.As(err, new(*runnerWallsReadError)) {
+		return "read the runner's walls", "the walls of the runner this run is on could not be read, so the run's recording level cannot be set; walls that cannot be read refuse the run"
+	}
 	return "read the run owner's walls", "your walls could not be read, so the run's recording level cannot be set"
 }
 

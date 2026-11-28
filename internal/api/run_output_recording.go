@@ -143,18 +143,26 @@ func (s *Server) recordingReadGaveUp(ctx context.Context, st store.RunOutputStor
 // settleStaleRecordingOutput is finalizeRecordingOutput for a stale pending row. A recording that can never give
 // the output (erased), or whose read runs over its budget or cannot be read on a try made recordingOutputReadGiveUp
 // or more after the run ended, turns the row into a capture gap with that reason; a later read of the recording
-// that succeeds still replaces it. A read cut short by the pass's own deadline, or a transient error before the
-// give-up, leaves the row pending for the next sweep.
+// that succeeds still replaces it. Each of these gaps is a recording gap (settleRecordingGap). A read cut short by
+// the pass's own deadline, or a transient error before the give-up, leaves the row pending for the next sweep.
 func (s *Server) settleStaleRecordingOutput(ctx context.Context, st store.RunOutputStore, run types.AgentRun) {
 	err := s.finalizeRecordingOutput(ctx, st, run)
 	switch {
 	case errors.Is(err, store.ErrRecordingOutputErased):
-		s.writeGapRow(ctx, st, run.ID, "recording_erased")
+		s.settleRecordingGap(ctx, st, run.ID, "recording_erased")
 	case errors.Is(err, errRecordingOutputOverBudget) && ctx.Err() == nil && s.recordingReadGaveUp(ctx, st, run.ID):
-		s.writeGapRow(ctx, st, run.ID, "recording_over_budget")
+		s.settleRecordingGap(ctx, st, run.ID, "recording_over_budget")
 	case errors.Is(err, errRecordingOutputUnavailable) && ctx.Err() == nil && s.recordingReadGaveUp(ctx, st, run.ID):
-		s.writeGapRow(ctx, st, run.ID, "recording_unavailable")
+		s.settleRecordingGap(ctx, st, run.ID, "recording_unavailable")
 	}
+}
+
+// settleRecordingGap resolves the pending row of a run whose recording can never give its output (reason). The gap
+// keeps the recording as its source, as a recovery that found no recording writes it: a portal is answered as for a
+// run with no usable recording (sourceWithheld), and an erasure's fence reads it as no row (store.PG.GetRunOutput).
+// Chunks a gone replica left are still written into the row instead, as stdout (writeGapRow).
+func (s *Server) settleRecordingGap(ctx context.Context, st store.RunOutputStore, runID uuid.UUID, reason string) {
+	s.writeSourceGapRow(ctx, st, runID, reason, recordingOutputSource)
 }
 
 func (s *Server) logRecordingOutputError(ctx context.Context, runID uuid.UUID, err error) {
@@ -312,7 +320,13 @@ func (s *Server) repairRecordingOutput(ctx context.Context, run types.AgentRun, 
 	if err := s.queueRecordingOutput(ctx, st, run, false); err != nil {
 		return row, found, err
 	}
-	s.logRecordingOutputError(ctx, run.ID, s.recoverRecordingOutput(ctx, st, run))
+	err = s.recoverRecordingOutput(ctx, st, run)
+	s.logRecordingOutputError(ctx, run.ID, err)
+	// A pending row on an erased recording settles here as the sweep settles it, as a recovery that found no
+	// recording settles at this door, so the answer does not change when the sweep reaches the row.
+	if errors.Is(err, store.ErrRecordingOutputErased) && found && row.CapturedAt == nil {
+		s.settleRecordingGap(ctx, st, run.ID, "recording_erased")
+	}
 	return s.readStoredRunOutput(ctx, run.ID)
 }
 

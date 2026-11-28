@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
+	"github.com/cjohnstoniv/wardyn/internal/ghscope"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -216,4 +217,54 @@ func TestGitBrokerQueuedFetchSpendsItsOwnBudget(t *testing.T) {
 		}
 		<-first
 	})
+}
+
+// TestGitHubAPIMintRefusedByTheBoundWhileShutdownBeginsIsHandedBackOnce: the proxy begins stopping while a mint
+// is in flight, and the 30 minutes pass before the mint lands. The request is refused with nothing forwarded and
+// no credential, and the credential that was issued is handed back exactly once, by that request.
+func TestGitHubAPIMintRefusedByTheBoundWhileShutdownBeginsIsHandedBackOnce(t *testing.T) {
+	up := newGHUpstream(t)
+	p, _ := newGHProxy(t, up)
+	up.onMint = func() {
+		p.revokeGitHubAPITokens(t.Context())
+		setQuiet(p, brokerOfflineBound)
+	}
+	rec := httptest.NewRecorder()
+	p.serveMITMRequest(rec, ghTunnelRequest(t, http.MethodGet, "/repos/acme/app/issues"), ghscope.APIHost, 443)
+	if rec.Code < 400 || strings.Contains(rec.Body.String(), ghCLIToken) {
+		t.Fatalf("status %d body %q, want a refusal that carries no credential", rec.Code, rec.Body)
+	}
+	mints, seen := up.counts()
+	if want := "DELETE /installation/token token " + ghCLIToken; mints != 1 || len(seen) != 1 || seen[0] != want {
+		t.Fatalf("mints %d seen %q, want one mint, handed back once as %q, and nothing forwarded", mints, seen, want)
+	}
+	// A second shutdown pass finds nothing left to hand back.
+	p.revokeGitHubAPITokens(t.Context())
+	if _, seen := up.counts(); len(seen) != 1 {
+		t.Fatalf("after a second shutdown pass seen %q, want still the one hand-back", seen)
+	}
+}
+
+// TestGitHubAPIMintRefusedByTheBoundIsHandedBackAtShutdown: a mint the bound refused stays cached for the renewal,
+// and shutdown hands it back once; it is served again after a renewal while the proxy is still running.
+func TestGitHubAPIMintRefusedByTheBoundIsHandedBackAtShutdown(t *testing.T) {
+	up := newGHUpstream(t)
+	p, _ := newGHProxy(t, up)
+	up.onMint = func() { setQuiet(p, brokerOfflineBound) }
+	rec := httptest.NewRecorder()
+	p.serveMITMRequest(rec, ghTunnelRequest(t, http.MethodGet, "/repos/acme/app/issues"), ghscope.APIHost, 443)
+	if rec.Code < 400 || strings.Contains(rec.Body.String(), ghCLIToken) {
+		t.Fatalf("status %d body %q, want a refusal that carries no credential", rec.Code, rec.Body)
+	}
+	up.onMint = nil
+	p.runToken.Set("RUNTOK2")
+	p.serveMITMRequest(httptest.NewRecorder(), ghTunnelRequest(t, http.MethodGet, "/repos/acme/app/issues"), ghscope.APIHost, 443)
+	if mints, seen := up.counts(); mints != 1 || len(seen) != 1 {
+		t.Fatalf("after a renewal: mints %d seen %q, want the kept token served with no second mint", mints, seen)
+	}
+	p.revokeGitHubAPITokens(t.Context())
+	want := "DELETE /installation/token token " + ghCLIToken
+	if _, seen := up.counts(); len(seen) != 2 || seen[1] != want {
+		t.Fatalf("seen %q, want the forwarded request then one hand-back %q", seen, want)
+	}
 }

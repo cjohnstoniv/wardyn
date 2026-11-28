@@ -40,9 +40,13 @@ import { DECIDERS_INBOX } from "./copy/deciders-inbox";
 
 // How far each scope reaches, narrowest first: a unit rule's max_scope allows nothing above its own rank.
 const SCOPE_RANK: Record<ApprovalScope, number> = { once: 0, until: 1, run: 2, always: 3 };
-const aboveCap = (s: ApprovalScope, maxScope?: ApprovalScope) => !!maxScope && SCOPE_RANK[s] > SCOPE_RANK[maxScope];
+export const aboveCap = (s: ApprovalScope, maxScope?: ApprovalScope) => !!maxScope && SCOPE_RANK[s] > SCOPE_RANK[maxScope];
+// The widest choosable scope no broader than the current one. "once" has rank 0, is never above a cap and is never Always,
+// so `choosable` always holds it and there is always an answer.
+const clampScope = (cur: ApprovalScope, choosable: ApprovalScope[]): ApprovalScope =>
+  choosable.filter((s) => SCOPE_RANK[s] <= SCOPE_RANK[cur]).reduce<ApprovalScope>((a, b) => (SCOPE_RANK[b] > SCOPE_RANK[a] ? b : a), "once");
 // The dialog opens on This run, or on the widest scope the cap allows when that is wider.
-const openingScope = (maxScope?: ApprovalScope): ApprovalScope => (aboveCap("run", maxScope) ? (maxScope as ApprovalScope) : "run");
+export const openingScope = (maxScope?: ApprovalScope): ApprovalScope => (aboveCap("run", maxScope) ? (maxScope as ApprovalScope) : "run");
 
 // Shared approve/deny reason dialog (deny requires a reason for the audit
 // trail). Kind-aware: approving authorizes the broker to MINT a short-lived
@@ -61,7 +65,7 @@ export function ReasonDialog({
   onSubmit,
 }: {
   // maxScope: the governing unit rule's cap on how far one decision reaches; scopes wider than it are disabled.
-  prompt: { id: string; action: "approve" | "deny"; kind: ApprovalRequest["kind"]; maxScope?: ApprovalScope } | null;
+  prompt: { id: string; action: "approve" | "deny"; kind: ApprovalRequest["kind"]; maxScope?: ApprovalScope; hideAlways?: boolean } | null;
   // Whether THIS run resolves to an onboarded workspace — Always writes there,
   // so it's greyed out without one. Default false: a caller that forgets to
   // pass it shows Always disabled rather than offering a click the server
@@ -86,26 +90,33 @@ export function ReasonDialog({
   const [reason, setReason] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const { disabled: submitDisabled, showSpinner } = useDeferredBusy(busy);
-  const maxScope = prompt?.maxScope;
+  // The cap and Always's removal only matter where a scope can be chosen (egress_domain). Every other kind keeps the
+  // invisible "run" default, so decisionArgs sends what it always has.
+  const showScope = prompt?.kind === "egress_domain";
+  const maxScope = showScope ? prompt?.maxScope : undefined;
   const overCap = (s: ApprovalScope) => aboveCap(s, maxScope);
-  const [scope, setScope] = React.useState<ApprovalScope>("run");
+  const [scope, setScope] = React.useState<ApprovalScope>(() => openingScope(maxScope));
   // ISO string once chosen; null until the operator picks a preset or a time.
   const [until, setUntil] = React.useState<string | null>(null);
   // The preset that set `until`, so it reads as selected; null once a time is typed.
   const [preset, setPreset] = React.useState<string | null>(null);
-  React.useEffect(() => {
+  // The dialog starts over only for a different request (it opens, closes, or its id or action changes). A caller that
+  // rebuilds the prompt object on a refresh hands over the same request, and the operator's choices stay as they are.
+  const requestKey = prompt ? `${prompt.id}\u0000${prompt.action}` : "";
+  const [seenKey, setSeenKey] = React.useState(requestKey);
+  if (seenKey !== requestKey) {
+    setSeenKey(requestKey);
     setReason("");
     setBusy(false);
-    setScope(openingScope(prompt?.maxScope));
+    setScope(openingScope(maxScope));
     setUntil(null);
     setPreset(null);
-  }, [prompt]);
+  }
 
   // DR-0021: a typed reason is work the page would lose on a reload or a navigation, so it is guarded like the other editors.
   useUnsavedGuard("reason-dialog", !!prompt && reason.trim().length > 0, () => reason);
 
   const approve = prompt?.action === "approve";
-  const showScope = prompt?.kind === "egress_domain";
   // Rule 6 (server-side, internal/api/approvals.go): always is
   // security-operator-only, on top of the workspace gate above. Both surfaces
   // that mount this dialog (approvals.tsx, run-detail.tsx) already know the
@@ -122,7 +133,18 @@ export function ReasonDialog({
   // A time that is already past is refused by the server (decision_expires_at in the past), after the dialog has closed on it.
   const untilPast = scope === "until" && !!until && Date.parse(until) <= Date.now();
   // One Tab stop for the scope radios, arrows move between them; the disabled "always" is skipped.
-  const choosable = APPROVAL_SCOPE_ORDER.filter((s) => !(s === "always" && alwaysDisabled) && !overCap(s));
+  // A hold from an MCP server's sandbox is decided for the run at most: Always is not offered at all.
+  const scopes = APPROVAL_SCOPE_ORDER.filter((s) => !(s === "always" && prompt?.hideAlways));
+  const choosable = scopes.filter((s) => !(s === "always" && alwaysDisabled) && !overCap(s));
+  // When the same request's limits tighten under a chosen scope, the scope narrows to the widest one still allowed at or
+  // below it; it never widens, and the reason, the expiry and a decision in flight stay. Functional, so it never
+  // overwrites a reset that landed in the same render.
+  const choosableKey = choosable.join(",");
+  const [seenChoosable, setSeenChoosable] = React.useState(choosableKey);
+  if (seenChoosable !== choosableKey) {
+    setSeenChoosable(choosableKey);
+    setScope((cur) => (choosable.includes(cur) ? cur : clampScope(cur, choosable)));
+  }
   const scopeGroup = useRovingRadio(choosable.length, Math.max(0, choosable.indexOf(scope)), (i) => setScope(choosable[i]));
 
   // Always reset busy in finally so a failed approve/deny doesn't leave the
@@ -158,7 +180,7 @@ export function ReasonDialog({
         {showScope && (
           <div className="space-y-2 py-1">
             <div className="space-y-2" role="radiogroup" aria-label="Decision scope" {...scopeGroup.containerProps}>
-              {APPROVAL_SCOPE_ORDER.map((s) => {
+              {scopes.map((s) => {
                 const capped = overCap(s);
                 const disabled = capped || (s === "always" && alwaysDisabled);
                 const item = disabled ? null : scopeGroup.itemProps(choosable.indexOf(s));

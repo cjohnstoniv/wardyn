@@ -648,6 +648,7 @@ func (s *moveStore) CommitRunMove(_ context.Context, c store.RunMoveCommit) erro
 		TrustClass: m.ToTrustClass, MoveID: &m.ID})
 	s.run.Placement, s.run.RunnerID, s.run.RunnerPoolID, s.run.RunnerPoolExecutor = m.ToPlacement, m.ToRunnerID, m.ToPoolID, m.ToExecutor
 	s.run.SandboxRef, s.run.EvidenceSource, s.trust = m.ToSandboxRef, m.ToEvidenceSource, m.ToTrustClass
+	s.run.SiteID = c.SiteID
 	if c.SandboxSpec != nil {
 		s.specs[c.RunID] = c.SandboxSpec
 	}
@@ -748,7 +749,9 @@ func (r *moveRunner) ImportSandbox(_ context.Context, spec runner.SandboxSpec, s
 			return runner.Sandbox{}, runner.CarriedManifest{}, errors.Join(runner.ErrMoveFiles, err)
 		}
 		var b strings.Builder
-		_, _ = io.Copy(&b, content)
+		if content != nil { // a file's content; nil for a folder or a link
+			_, _ = io.Copy(&b, content)
+		}
 		r.mmu.Lock()
 		r.imported = append(r.imported, h.Path)
 		if r.data == nil {
@@ -799,6 +802,12 @@ func (r *moveRunner) lastImport() runner.SandboxSpec {
 		return runner.SandboxSpec{}
 	}
 	return r.imports[len(r.imports)-1]
+}
+
+// ImportSandboxOn is ImportSandbox on one named executor of the deployment, which the move's importer is asked for
+// when the destination's target names one.
+func (r *moveRunner) ImportSandboxOn(ctx context.Context, _ string, spec runner.SandboxSpec, set runner.CarriedSet, maxBytes int64, carried io.Reader) (runner.Sandbox, runner.CarriedManifest, error) {
+	return r.ImportSandbox(ctx, spec, set, maxBytes, carried)
 }
 
 func (r *moveRunner) importCount() int {

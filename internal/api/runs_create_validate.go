@@ -502,10 +502,9 @@ func (s *Server) denyUserGovernance(w http.ResponseWriter, r *http.Request, req 
 // so there is no cap to read and no global default one to fall back to (the
 // `all` assignment IS the opt-in for a deployment-wide cap).
 //
-// ponytail: count-then-create, so two simultaneous creates can both see N-1 and
-// both land. Accepted, exactly as the two 20-caps above accept it — the cap is a
-// runaway-loop guard, not a licence meter, and a transaction around create just
-// to make a soft cap exact is not worth the write path it would complicate.
+// This count answers early; the insert counts again in its own transaction, under
+// a lock on the person (store.admitCreatorRun), so two simultaneous creates that
+// both saw N-1 cannot both land.
 func (s *Server) denyUserRunQuota(w http.ResponseWriter, r *http.Request, ceiling governanceCeiling) bool {
 	return s.runQuotaRefusal(r, ceiling).write(s, w, r)
 }

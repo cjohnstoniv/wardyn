@@ -139,6 +139,7 @@ func TestPausePerson_Authz(t *testing.T) {
 	f.st.run.CreatedBy = pauseOwner
 	f.st.mu.Unlock()
 	f.srv.cfg.OIDC = &oidc.Authenticator{}
+	f.srv.router = f.srv.routes()
 	path := "/api/v1/runs/" + f.run.ID.String() + "/pause"
 	stranger := ssoSession(t, "sub-stranger", "stranger@corp.example", oidc.RoleUser)
 	if w := doSSO(t, f.srv, http.MethodPost, path, stranger, ""); w.Code != http.StatusNotFound {

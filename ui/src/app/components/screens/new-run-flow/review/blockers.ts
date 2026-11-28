@@ -15,7 +15,6 @@ import { NR_REVIEW } from "../../../wardyn/copy/new-run/review";
 import { NR_RUN_IN } from "../../../wardyn/copy/new-run/run-in";
 import { NR_RUN } from "../../../wardyn/copy/new-run/run";
 import { NR_SHAPE } from "../../../wardyn/copy/new-run/shape";
-import { NR_TOOLS } from "../../../wardyn/copy/new-run/tools";
 import { NR_TEMPLATES } from "../../../wardyn/copy/new-run/templates";
 import { WALL_PRESETS } from "../../../wardyn/copy/wall-presets";
 import { SERVICE_FORM_ERRORS as SE } from "../../../wardyn/copy/run-service";
@@ -33,6 +32,7 @@ import { harnessIds } from "../lenses/lens-keys";
 import { setupDoor } from "../lenses/tools-lens";
 import { APP_PROBLEM_CODES, type AppProblemCode, type StepIssue, type StepIssueCode } from "../lenses/step-issues";
 import { appIssueText } from "../steps/run/app-issue-text";
+import type { RefusalFix } from "./mcp-refusal-fix";
 import type { RunInBlocker } from "../steps/run/run-in-model";
 
 export type BlockerKind = "local" | "gateway_off" | "unsupported" | "template_setup" | "template_unread" | "refusal" | "setup_item" | "stale";
@@ -51,6 +51,8 @@ export interface Blocker {
   addSecret?: SetupItem;
   /** A unit the person can only ask for: the elevation to request, with the unit's offer. */
   requestElevation?: { unitId: string; offer: ElevationOffer };
+  /** Buttons for an MCP server's refusal: a place to go, or the server removed from the draft. */
+  fixes?: readonly RefusalFix[];
 }
 
 /** The screen a field's fix lives on. Review and excluded fields have none to link to. */
@@ -120,10 +122,8 @@ export interface BlockerInput {
   /** The server's refusal of this draft: its own sentence and reason, and the request field it names, if any. */
   refusal: { text: string; reason: string; field?: string } | null;
   setupItems: readonly SetupItem[];
-  /** A local MCP server on for a harness that cannot apply the rules it is under: the run would be refused. */
-  localMcp?: readonly { harness: string; server: string }[];
-  /** The harness's display name; its id until the roster answers. */
-  harnessLabel?: (id: string) => string;
+  /** The buttons that answer the server's refusal of an MCP server that starts from a command (mcpRefusalFixes). */
+  refusalFixes?: readonly RefusalFix[];
   /** An application server is drafted and this server's web app gateway is off, so its ports could never be opened. */
   gatewayOff?: boolean;
   /** The wall preset the draft chose, and whether this caller can no longer pick it (a launch or the list said so). */
@@ -154,10 +154,6 @@ export function buildBlockers(input: BlockerInput): Blocker[] {
     out.push({ id: `template:${need.field}`, kind: "template_setup", text: NR_TEMPLATES.NEEDS_SETUP(fieldLabel(need.field)), to: locationOfHome(homeOfPath(need.field)), field: need.field });
   }
   if (input.templateUnread) out.push({ id: "template:unread", kind: "template_unread", text: NR_REVIEW.BLOCKER_STALE });
-  for (const c of input.localMcp ?? []) {
-    const name = input.harnessLabel?.(c.harness) ?? c.harness;
-    out.push({ id: `local_mcp:${c.harness}:${c.server}`, kind: "refusal", text: NR_TOOLS.MCP_REFUSED(name, c.server), to: { screen: "step", step: "tools" } });
-  }
   // A wall preset that is gone is never swapped for Open: the choice stays, and Launch is held until another is picked.
   // The server's own sentence rides under it when it refused the check.
   const presetRefused = input.refusal?.reason === WALL_PRESET_REASON.UNKNOWN;
@@ -186,13 +182,12 @@ export function buildBlockers(input: BlockerInput): Blocker[] {
     !presetRefused &&
     !(runIn && input.refusal.reason === "unit_not_a_context") &&
     input.refusal.field !== DESKTOP_WINDOW_FIELD &&
-    !(input.localMcp?.length && input.refusal.reason === "request_field_unavailable") &&
     !(input.keepLimit && input.refusal.reason === DRIVE_REFUSAL_REASON.MEMBER_LIMIT_REACHED)
   ) {
     const { reason, field: named = "" } = input.refusal;
     // The field the refusal names marks its Review group when Review shows that field (machine_kind, resources).
     const field = (groupOfPath(named) && named) || (FIELD_OF_REASON as Record<string, string | undefined>)[reason];
-    out.push({ id: "refusal", kind: "refusal", text: input.refusal.text, to: locationOfHome(homeOfRefusal(reason, named)), ...(field && { field }) });
+    out.push({ id: "refusal", kind: "refusal", text: input.refusal.text, to: locationOfHome(homeOfRefusal(reason, named)), ...(field && { field }), ...(input.refusalFixes?.length && { fixes: input.refusalFixes }) });
   }
   for (const item of input.setupItems) {
     out.push({ id: `setup:${item.id}`, kind: "setup_item", text: item.detail || item.label, to: { screen: "step", step: "tools" }, ...(setupDoor(item) === "add" && { addSecret: item }) });

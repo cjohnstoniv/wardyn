@@ -225,6 +225,9 @@ func (s *approvalService) ExpireOne(ctx context.Context, id uuid.UUID, actor, re
 func (s *approvalService) CountForRun(ctx context.Context, runID uuid.UUID) (int, error) {
 	return s.st.CountApprovalsForRun(ctx, runID)
 }
+func (s *approvalService) CountForMCPSandbox(ctx context.Context, runID uuid.UUID, key string) (int, error) {
+	return s.st.CountMCPSandboxApprovals(ctx, runID, key)
+}
 func (s *approvalService) TakeOver(ctx context.Context, id uuid.UUID, holder string) (types.ApprovalRequest, string, error) {
 	return s.st.TakeOverApproval(ctx, id, holder)
 }

@@ -127,7 +127,10 @@ func (s *Server) handleCreateServiceIdentity(w http.ResponseWriter, r *http.Requ
 	}
 	si := types.ServiceIdentity{
 		Name: req.Name, Description: req.Description, Sponsor: req.Sponsor, UserType: userType,
-		CreatedBy: principalFromRequest(r),
+		CreatedBy: principalFromRequest(r), SponsorCap: req.SponsorCap,
+	}
+	if req.SponsorCap && !s.sponsorCapNeedsSSO(w) {
+		return
 	}
 	mode, ok := s.governanceWriteMode(w, r)
 	if !ok {
@@ -145,7 +148,7 @@ func (s *Server) handleCreateServiceIdentity(w http.ResponseWriter, r *http.Requ
 	stateErr := s.withServiceState(r, &created)
 	s.recordAudit(ctx, s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
 		"service_identity.create", created.Principal(), "success",
-		mustJSON(map[string]any{"sponsor": created.Sponsor, "user_type": created.UserType})))
+		mustJSON(map[string]any{"sponsor": created.Sponsor, "user_type": created.UserType, "sponsor_cap": created.SponsorCap})))
 	if mode == govBypass {
 		s.recordGovernanceBypass(r, govKindServiceIdentity, created.Principal(), "success", nil)
 	}
@@ -248,8 +251,62 @@ func (s *Server) handleGetServiceIdentity(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, si)
 }
 
+// sponsorCapNeedsSSO answers 409 needs_sso and reports false when the server has no single sign-on: the cap reads
+// the sponsor's sign-in, so it cannot be turned on without it. It runs before the four-eyes hold, so a held
+// write cannot carry it.
+func (s *Server) sponsorCapNeedsSSO(w http.ResponseWriter) bool {
+	if s.cfg.OIDC != nil {
+		return true
+	}
+	writeErrorReason(w, http.StatusConflict, reasonNeedsSSO, "sponsor_cap needs single sign-on: the cap reads the sponsor's sign-in")
+	return false
+}
+
+// serviceUpdateHeld reports whether a PATCH is a governance write: it changes the sponsor or turns the
+// sponsor cap off. Only these are held for a second person.
+func serviceUpdateHeld(req updateServiceIdentityRequest) bool {
+	return req.Sponsor != nil || (req.SponsorCap != nil && !*req.SponsorCap)
+}
+
 // updateServiceIdentityRequest IS the SDK's body (dto_alias_test.go pins it): the fields present change.
 type updateServiceIdentityRequest = client.UpdateServiceIdentityRequest
+
+// serviceUpdateGate applies the four-eyes hold to a PATCH. A PATCH that changes the sponsor or turns the sponsor
+// cap off is a governance write, held whole. A sponsor that names the current one, or a cap-off on an uncapped
+// identity, changes nothing there and is dropped first; the rest applies directly unless it still does one of
+// the two. It returns the request left to apply and the write mode, and done when it has answered.
+func (s *Server) serviceUpdateGate(w http.ResponseWriter, r *http.Request, ss store.ServiceIdentityStore, name string, req updateServiceIdentityRequest) (updateServiceIdentityRequest, govWriteMode, bool) {
+	mode := govDirect
+	if !serviceUpdateHeld(req) || !envEnabled(envGovernanceSecondHuman) {
+		return req, mode, false
+	}
+	cur, err := ss.GetServiceIdentity(r.Context(), name)
+	if notFoundIf(w, err, "service identity", reasonServiceIdentityNotFound) {
+		return req, mode, true
+	}
+	if err != nil {
+		writeServerError(w, r, "read service identity", err)
+		return req, mode, true
+	}
+	if req.Sponsor != nil && cur.Sponsor == *req.Sponsor {
+		req.Sponsor = nil
+	}
+	if req.SponsorCap != nil && !*req.SponsorCap && !cur.SponsorCap {
+		req.SponsorCap = nil
+	}
+	if !serviceUpdateHeld(req) {
+		return req, mode, false
+	}
+	mode, ok := s.governanceWriteMode(w, r)
+	if !ok {
+		return req, mode, true
+	}
+	if mode == govQueue {
+		s.holdServiceIdentityUpdate(w, r, cur, req)
+		return req, mode, true
+	}
+	return req, mode, false
+}
 
 func (s *Server) handleUpdateServiceIdentity(w http.ResponseWriter, r *http.Request) {
 	ss, ok := s.serviceStoreOr409(w)
@@ -260,8 +317,8 @@ func (s *Server) handleUpdateServiceIdentity(w http.ResponseWriter, r *http.Requ
 	if !decodeStrict(w, r, &req) {
 		return
 	}
-	if req.Description == nil && req.Sponsor == nil && req.Suspended == nil {
-		writeErrorReason(w, http.StatusBadRequest, reasonServiceIdentityPatchEmpty, "name at least one of description, sponsor or suspended")
+	if req.Description == nil && req.Sponsor == nil && req.Suspended == nil && req.SponsorCap == nil {
+		writeErrorReason(w, http.StatusBadRequest, reasonServiceIdentityPatchEmpty, "name at least one of description, sponsor, suspended or sponsor_cap")
 		return
 	}
 	if req.Description != nil && !serviceDescriptionOK(w, *req.Description) {
@@ -271,37 +328,15 @@ func (s *Server) handleUpdateServiceIdentity(w http.ResponseWriter, r *http.Requ
 		writeErrorReason(w, http.StatusUnprocessableEntity, reasonServiceIdentitySponsorInvalid, serviceSponsorMsg)
 		return
 	}
-	ctx, name := r.Context(), chi.URLParam(r, "name")
-	mode := govDirect
-	if req.Sponsor != nil && envEnabled(envGovernanceSecondHuman) {
-		// A PATCH that changes the sponsor is a governance write, held whole. One that names the current
-		// sponsor changes nothing there, so its sponsor is dropped and the rest applies directly: a
-		// direct write never moves the sponsor while the switch is on.
-		cur, err := ss.GetServiceIdentity(ctx, name)
-		if notFoundIf(w, err, "service identity", reasonServiceIdentityNotFound) {
-			return
-		}
-		if err != nil {
-			writeServerError(w, r, "read service identity", err)
-			return
-		}
-		if cur.Sponsor == *req.Sponsor {
-			req.Sponsor = nil
-		} else {
-			var ok bool
-			if mode, ok = s.governanceWriteMode(w, r); !ok {
-				return
-			}
-			if mode == govQueue {
-				s.holdServiceIdentityUpdate(w, r, cur, req)
-				return
-			}
-		}
+	if req.SponsorCap != nil && *req.SponsorCap && !s.sponsorCapNeedsSSO(w) {
+		return
 	}
-	changed, err := ss.UpdateServiceIdentity(ctx, name, store.ServiceIdentityChange{
-		Description: req.Description, Sponsor: req.Sponsor, Suspended: req.Suspended,
-		By: principalFromRequest(r),
-	})
+	ctx, name := r.Context(), chi.URLParam(r, "name")
+	req, mode, done := s.serviceUpdateGate(w, r, ss, name, req)
+	if done {
+		return
+	}
+	changed, err := ss.UpdateServiceIdentity(ctx, name, serviceIdentityChangeOf(req, principalFromRequest(r)))
 	if writeServiceUpdateError(w, r, err) {
 		return
 	}
@@ -341,6 +376,9 @@ func serviceUpdateAuditData(changed store.ServiceIdentityChanged) map[string]any
 	}
 	if changed.After.Description != changed.Before.Description {
 		data["description_changed"] = true
+	}
+	if changed.After.SponsorCap != changed.Before.SponsorCap {
+		data["sponsor_cap"] = changed.After.SponsorCap
 	}
 	return data
 }

@@ -51,7 +51,7 @@ copy is permanent.
 | Postgres | volume `<project>_postgres_data` | runs, approvals, workspaces, policies, encrypted secrets, the append-only audit log — and, under the default `pg` recording store, the PTY asciicasts too | everything |
 | Recordings | volume `${WARDYN_NS:-wardyn}-recordings` (`WARDYN_RECORDING_DIR=/data/recordings`) | PTY asciicasts for Replay — **only with `WARDYN_RECORDING_STORE=fs`**; the shipped default (`pg`) keeps them in Postgres and leaves this volume empty | every session replay it holds; nothing reconstructs them |
 | Age key | `WARDYN_AGE_KEY` in `deploy/compose/.env` | the X25519 identity the `local` key-encryption key is derived from — the key that wraps every stored secret's data key | every secret in Postgres becomes undecryptable ciphertext |
-| User drives | one object per person, per drive, on a deployment that registered one — a Docker volume or a PVC, both named `wardyn-drive-<drive-slug>-<home>`, or a subdirectory of the share YOU mounted (`host_path` — `<host_root>/<home>`), or a person's disk drive, a disk image on the Mac it is kept on (`wardyn-drive-<drive-id-hex>-<home>`, with `.img` added, in `macos-vm.noindex/drives/` under the runner login's `Application Support/Wardyn`) | each person's own files, written by their own runs at `/home/agent/drive`. Postgres holds the drive rows and the allocations, never the bytes, so `pg_dump` never carried this | that person's work; nothing reconstructs it |
+| User drives | on a deployment that registered one, one object per drive per resolved home: each person's own home, a team drive's one group folder, and one folder per portal a team drive is allocated to. Each is a Docker volume, a PVC or a subdirectory of the share YOU mounted (`host_path`), named per backend in the Drives column of [Recovery set by deployment](#recovery-set-by-deployment); a person's disk drive is a disk image on the Mac it is kept on ([Disk drives on Macs](#recovery-set-by-deployment)) | the files runs write at `/home/agent/drive`: each person's own, and the shared files of a team drive's group and portal folders. Postgres holds the drive rows and the allocations, never the bytes, so `pg_dump` never carried this | that personal and shared work; nothing reconstructs it |
 | Audit fallback | `WARDYN_AUDIT_SPOOL` and its `.consumed` / `.quarantine` sidecars; Compose mounts their directory on `<project>_audit` | pending failed-Postgres writes, their replay cursor, and permanently refused events | audit events absent from the database backup |
 
 - `postgres_data`, `registry_data` and `audit` carry no explicit `name:` in
@@ -68,7 +68,8 @@ copy is permanent.
 > [!IMPORTANT]
 > **A user-drive volume is not part of the compose project.**
 
-- `wardyn-drive-*` volumes are created by the runner through the Docker API, not declared in
+- `wardyn-drive-*` volumes, and `wardyn-portal-*` ones (a portal's folder on a team drive), are created by the runner
+  through the Docker API, not declared in
   [`deploy/compose/docker-compose.yaml`](../deploy/compose/docker-compose.yaml), so `docker compose down -v` — and `make
   reset`, which runs it — leaves every one of them in place.
 - That is deliberate: a stack teardown must not delete a person's files.
@@ -179,7 +180,7 @@ copy is permanent.
     2. release the bytes the masker was holding back as a possible secret prefix, seal the tail, and write the row.
   - A byte that arrives after that is dropped.
   - The row says what it is: `complete` is true only for a final capture, `incomplete` when the wait ran out, a copy
-    failed or a byte was dropped.
+    failed or a byte was dropped. A complete final row later replaces an incomplete one of the same mask scope, such as the launching replica's partial copy after another replica took the run over, so a read that returned `incomplete` can return the complete row later; the replacement is audited as `run.output.finalize` with `replaced_incomplete`.
   - And `capture_gap` when this process held no tail (for example a run adopted after a restart) and could not read the
     output back from the substrate.
   - A gap may keep masked partial stdout chunks that had already reached Postgres.
@@ -386,36 +387,160 @@ Compose recipe.
 # that installation's containers and volumes only.
 export COMPOSE_PROJECT_NAME WARDYN_NS
 NS="${WARDYN_NS:-wardyn}"
+# Run steps 0-7 as one script (save them as backup.sh, then bash backup.sh pg, or
+# fs if deploy/compose/.env sets WARDYN_RECORDING_STORE=fs), not line by line: set -e stops it at the first failed command, so nothing after a
+# failure runs. If it stops after step 0, start wardynd again once you know why.
+set -eu
+REC="${1:-}"
+case "$REC" in pg|fs) ;; *) echo "STOP: give the recording store, pg or fs"; exit 1 ;; esac
+# A step the script cannot do for you stops it until you type yes.
+ask() { printf '%s? Type yes: ' "$1"; read -r a; [ "$a" = yes ] || { echo "STOP: not confirmed: $1"; exit 1; }; }
+# Each attempt writes into a new directory of its own: mktemp -d creates it, or
+# fails. A retry is a new run of the script, so a new directory, never an old
+# one. The restore reads one such directory, and only once it is COMPLETE.
+B=$(mktemp -d "$PWD/$NS-backup-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")
+echo "$REC" > "$B/recording-store"
 
 # 0. Quiesce active work, then stop the writer while taking the database
 #    and audit-fallback backups as one recovery set.
 docker compose -f deploy/compose/docker-compose.yaml stop wardynd
 
 # 1. Postgres, through this project's postgres service
-docker compose -f deploy/compose/docker-compose.yaml exec -T postgres pg_dump -U wardyn wardyn > "$NS-$(date +%F).sql"
+(cd "$B" && docker compose -f "$OLDPWD/deploy/compose/docker-compose.yaml" exec -T postgres pg_dump -U wardyn wardyn > "$NS-$(date +%F).sql" < /dev/null)
 
 # 2. Recordings — ONLY under WARDYN_RECORDING_STORE=fs. With the default `pg`
 #    store step 1 already captured them; this volume is empty.
 #    (`recordings` is the ONE explicitly-named volume, $NS-recordings, so no
 #     project prefix — see docker-compose.yaml; the inspect stops on a name
 #     this host does not have)
-docker volume inspect "$NS-recordings" >/dev/null &&
-docker run --rm -v "$NS-recordings":/from -v "$PWD":/to alpine \
-  tar czf "/to/$NS-recordings-$(date +%F).tar.gz" -C /from .
+if [ "$REC" = fs ]; then
+  docker volume inspect "$NS-recordings" >/dev/null
+  docker run --rm -v "$NS-recordings":/from -v "$B":/to alpine \
+    tar czf "/to/$NS-recordings-$(date +%F).tar.gz" -C /from .
+fi
 
 # 3. The age key — copy WARDYN_AGE_KEY out of deploy/compose/.env into your
 #    secret manager. A Postgres dump without it is unreadable ciphertext.
+ask "WARDYN_AGE_KEY from deploy/compose/.env is in your secret manager"
 
-# 4. User drives — one object per person, and step 1's dump does NOT contain
-#    them. Wardyn-managed Docker volumes tar out the same way as step 2, one
-#    per person:
-#      for v in $(docker volume ls -q --filter label=wardyn.managed=true); do
-#        docker run --rm -v "$v":/from -v "$PWD":/to alpine \
-#          tar czf "/to/$v-$(date +%F).tar.gz" -C /from .
-#      done
-#    Drive volumes carry no installation label: on a host with two
-#    installations, keep only the volumes whose wardyn.drive id this
-#    installation's GET /api/v1/drives lists.
+# 4. User drives — back up each drive object, including shared team folders
+#    and each portal's folder. The database dump contains none of those files.
+#    Wardyn-managed Docker volumes tar out the same way as step 2:
+vols=$(docker volume ls -q) &&
+  { printf '%s\n' "$vols" | grep -E '^wardyn-(drive|portal)-' || [ "$?" = 1 ]; } > "$B/drives.found" ||
+  { echo "STOP: the drive volumes could not be listed"; exit 1; }
+#    A volume is copied when its wardyn.drive label is one of this
+#    installation's drive ids, read from its postgres, which still runs, and
+#    no other installation shares them, or when you answer yes for it below.
+ids=$(docker compose -f deploy/compose/docker-compose.yaml exec -T postgres psql -U wardyn -d wardyn -Atc \
+  "SELECT id FROM user_drives" < /dev/null) || { echo "STOP: this installation's drives could not be read"; exit 1; }
+#    A volume is this installation's only when its label is, as a whole, one
+#    of those ids, and no other installation on the host shares them; every
+#    other one is HELD and settled, one by one, before anything is copied.
+#    Two installations share drive ids when one database was restored or
+#    copied from the other's.
+shared=no
+if [ -s "$B/drives.found" ]; then
+  printf "Does another Wardyn installation on this Docker host run from a copy of this database, or this one from a copy of its, or can you not tell? Type no, or yes: "
+  read -r shared || shared=
+  [ "$shared" = no ] || [ "$shared" = yes ] || { echo "STOP: not answered"; exit 1; }
+fi
+: > "$B/drives.list.tmp"
+: > "$B/drives.held"
+while IFS= read -r v <&3; do
+  d=$(docker volume inspect --format '{{json (index .Labels "wardyn.drive")}}' "$v") ||
+    { echo "STOP: $v could not be inspected"; exit 1; }
+  own=
+  case "$d" in
+    \"????????-????-????-????-????????????\")
+      u=${d#\"}; u=${u%\"}
+      for i in $ids; do [ "$i" != "$u" ] || own=1; done ;;
+  esac
+  if [ -n "$own" ] && [ "$shared" = no ]; then echo "$v" >> "$B/drives.list.tmp"; else echo "$v" >> "$B/drives.held"; fi
+done 3< "$B/drives.found"
+while IFS= read -r v <&3; do
+  h=$(docker volume inspect --format '{{json (index .Labels "wardyn.home")}}' "$v") ||
+    { echo "STOP: $v could not be inspected"; exit 1; }
+  printf "HELD: %s (home %s) is not shown to be this installation's. Is it? Type yes, no if it is another installation's, or retired if its drive was deleted here: " "$v" "$h"
+  read -r a || a=
+  case "$a" in
+    yes) echo "$v" >> "$B/drives.list.tmp" ;;
+    no) echo "$v" >> "$B/drives.elsewhere" ;;
+    retired) echo "$v" >> "$B/drives.retired" ;;
+    *) echo "STOP: $v is not settled: find which installation it belongs to, then run again"; exit 1 ;;
+  esac
+done 3< "$B/drives.held"
+mv "$B/drives.list.tmp" "$B/drives.list"
+#    A label record is usable when it holds exactly one wardyn.drive line,
+#    whose whole value is one drive id, exactly one wardyn.home line, which is
+#    not empty, and the wardyn.managed=true line. usable prints that drive id.
+usable() {
+  [ "$(grep -c '^wardyn\.drive=' "$1" 2>/dev/null)" = 1 ] && [ "$(grep -c '^wardyn\.home=' "$1")" = 1 ] &&
+    grep -q '^wardyn\.home=.' "$1" && grep -qxF 'wardyn.managed=true' "$1" &&
+    sed -n 's/^wardyn\.drive=//p' "$1" | grep -xE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+}
+while IFS= read -r v <&3; do
+  docker run --rm -v "$v":/from -v "$B":/to alpine \
+    tar czf "/to/$v.tar.gz" -C /from . &&
+  docker volume inspect --format \
+    '{{range $k, $val := .Labels}}{{$k}}={{$val}}{{println}}{{end}}' \
+    "$v" > "$B/$v.labels.tmp" ||
+  { echo "STOP: $v is not backed up with its labels"; exit 1; }
+  n=$(docker volume inspect --format '{{len .Labels}}' "$v")
+  u=$(usable "$B/$v.labels.tmp") || u=
+  own=
+  for i in $ids; do [ "$i" != "$u" ] || own=1; done
+  # docker ends the record with one empty line of its own, so it is n+1 lines long.
+  if [ "$(wc -l < "$B/$v.labels.tmp")" -eq "$((n + 1))" ] && [ -n "$own" ]; then
+    mv "$B/$v.labels.tmp" "$B/$v.labels"
+  else
+    mv "$B/$v.labels.tmp" "$B/$v.unresolved"
+    echo "UNRESOLVED: $v has no usable drive, home and managed labels for one of this installation's drives, or one line per label cannot hold it: see below"
+  fi
+done 3< "$B/drives.list"
+if [ -f "$B/drives.retired" ]; then
+  mkdir -p "$B/retired"
+  while IFS= read -r v <&3; do
+    docker run --rm -v "$v":/from -v "$B/retired":/to alpine \
+      tar czf "/to/$v.tar.gz" -C /from . || { echo "STOP: retired $v is not backed up"; exit 1; }
+  done 3< "$B/drives.retired"
+fi
+#    A STOP line ends the script, and the attempt stays incomplete: fix the
+#    cause and run the script again, which makes a new directory. drives.list names every drive volume the backup must
+#    hold, and the restore works from it. Keep each .labels file with its
+#    tarball. It is the volume's
+#    ownership record and lists every label it had, one per line, so a record
+#    with no wardyn.subject line comes from a volume that had none. A volume
+#    whose label values span lines cannot be recorded that way and prints
+#    UNRESOLVED too.
+#    drives.found is every volume named wardyn-drive-* or wardyn-portal-* (a
+#    portal's folder on a team drive), so a home created before
+#    the drive label existed, or restored by hand without it, is asked about
+#    too, and backed up when you answer yes. Such a volume prints UNRESOLVED:
+#    its archive is kept, but nothing
+#    in it says whose it is. The backup is not complete until you have
+#    worked out each one's drive and owner from the drive list and the
+#    allocations, and written that down beside it. The owner is a person, or,
+#    for a t- (group) or p- (portal) home, the allocation sharing that folder.
+#    Drive volumes carry no installation label, so a volume whose wardyn.drive
+#    label is not exactly one of this installation's drive ids (another
+#    installation's, a drive deleted here, one with no label or a malformed
+#    one) is HELD, and the script asks about each before anything is copied.
+#    A drive deleted here has nothing to restore into: answer retired, and
+#    its volume is archived under retired/, which the restore leaves alone.
+#    Keep or discard it under your own retention rules.
+#    When another installation runs from a copy of this database, or you
+#    cannot tell, every drive volume is held, its label included. Answer from
+#    the volume names this installation itself reports, noted before you run
+#    this script, since step 0 stops wardynd: for a person, the object name
+#    the Drives page's Preview shows for their claims; for a group or
+#    everyone grant, each member's Preview; for a portal, the object name
+#    its allocation returns; for a volume older than drive labels, your own
+#    record of whose it is.
+#    yes backs it up here; with only this installation on the host every
+#    held volume is its own. no records it in drives.elsewhere, to back up
+#    with the installation it belongs to. A volume you cannot place stops the
+#    backup until you know.
 #    A `host_path` drive is a subtree of a share you already back up, and a PVC
 #    is a snapshot per claim — see "User drives on Docker" and "User drives on
 #    Kubernetes" for the per-substrate detail.
@@ -423,9 +548,15 @@ docker run --rm -v "$NS-recordings":/from -v "$PWD":/to alpine \
 # 5. Snapshot/copy the audit-fallback directory, including its .consumed and
 #    .quarantine sidecars (see "Audit fallback recovery"). On stock Compose
 #    it is /data/audit on <project>_audit, not the unprefixed volume "audit".
+ask "the audit-fallback directory and its sidecars are copied into $B"
 
 # 6. Once both the database and fallback copies are complete:
 docker compose -f deploy/compose/docker-compose.yaml start wardynd
+
+# 7. Reaching this line means every step above succeeded. Mark the attempt
+#    COMPLETE, the only kind the restore accepts, yourself, and only once step
+#    5's copy is in "$B" and every UNRESOLVED volume is written up beside it.
+echo "Steps 0-6 succeeded. When that is done: touch $B/COMPLETE"
 ```
 
 ### Restore them
@@ -442,31 +573,100 @@ dump loads.
 # that installation's containers and volumes only.
 export COMPOSE_PROJECT_NAME WARDYN_NS
 NS="${WARDYN_NS:-wardyn}"
+# Run steps 0-6 as one script too (bash restore.sh <backup directory>): set -e
+# stops it at the first failed command. The backup is ONE directory marked
+# COMPLETE, and every file below comes from it. Its marker, dump and recordings
+# archive are checked before anything runs; the drive archives, in step 5.
+set -eu
+# A step the script cannot do for you stops it until you type yes.
+ask() { printf '%s? Type yes: ' "$1"; read -r a; [ "$a" = yes ] || { echo "STOP: not confirmed: $1"; exit 1; }; }
+B=$(cd "${1:?give the backup directory}" && pwd)
+[ -f "$B/COMPLETE" ] || { echo "STOP: $B is not a complete backup"; exit 1; }
+# The recording store is the one the backup recorded, never this shell's.
+REC=$(cat "$B/recording-store")
+case "$REC" in pg|fs) ;; *) echo "STOP: $B records no recording store"; exit 1 ;; esac
+set -- "$B/$NS-"*.sql
+[ "$#" = 1 ] && [ -f "$1" ] || { echo "STOP: $B does not hold exactly one dump"; exit 1; }
+dump=$1
+if [ "$REC" = fs ]; then
+  set -- "$B/$NS-recordings-"*.tar.gz
+  [ "$#" = 1 ] && [ -f "$1" ] || { echo "STOP: $B does not hold one recordings archive"; exit 1; }
+  rec=${1##*/}
+fi
 
 # 0. Stop every wardynd replica; none starts again until step 3b. Then, while the
 #    database you are replacing can still be read, record its revocation
-#    high-water mark: every session it issued sits at or below it. (That
-#    database is gone? See "Revocation order" below the block.)
+#    high-water mark: every session it issued sits at or below it. The mark is
+#    written to a file named for this installation before anything changes, and
+#    stays there until step 3b has used it. A restore that stopped part-way
+#    reuses it, or the database's current mark if that is higher (a restore given up
+#    before step 3 left the database running on), never a lower value in its place.
+#    It reuses a saved mark only after reading the database's own: if that read
+#    fails, it stops, since nothing then shows the mark is still the highest.
+#    Giving up before step 3 loads the dump? Remove the mark file it printed.
+#    After step 3, apply the saved mark (step 3b) or rotate the session key (see
+#    "Revocation order") before you remove it and start wardynd.
+#    Run every attempt from this directory; only one runs per installation at a
+#    time. (That database is gone, with no mark file? The script stops here:
+#    see "Revocation order".)
+id="project=${COMPOSE_PROJECT_NAME:-} ns=$NS"
+M="$PWD/.wardyn-restore-mark-$(printf '%s' "$id" | cksum | cut -d' ' -f1)"
+mkdir "$M.lock" || { echo "STOP: another restore of this installation holds $M.lock (remove it only if none runs)"; exit 1; }
+trap 'rmdir "$M.lock"' EXIT
 docker compose -f deploy/compose/docker-compose.yaml stop wardynd
-docker compose -f deploy/compose/docker-compose.yaml exec -T postgres psql -U wardyn -d wardyn -Atc \
-  "SELECT last_value FROM oidc_revocation_seq" > revocation-hwm.txt
+if [ -f "$M" ]; then
+  { IFS= read -r stored && IFS= read -r hwm; } < "$M" || { echo "STOP: $M cannot be read: see \"Revocation order\""; exit 1; }
+  [ "$stored" = "$id" ] || { echo "STOP: $M belongs to another installation"; exit 1; }
+  case "$hwm" in ''|*[!0-9]*) echo "STOP: $M holds no mark"; exit 1 ;; esac
+  if ! now=$(docker compose -f deploy/compose/docker-compose.yaml exec -T postgres psql -U wardyn -d wardyn -Atc \
+    "SELECT last_value FROM oidc_revocation_seq"); then now=; fi
+  case "$now" in
+    ''|*[!0-9]*) echo "STOP: $M holds a mark, but the database's cannot be read to check it: start postgres alone (step 2) and run again; if step 2 reset it and no dump has loaded since, see \"Revocation order\""; exit 1 ;;
+  esac
+  [ "$now" -le "$hwm" ] || hwm=$now
+  { printf '%s\n%s\n' "$id" "$hwm" > "$M.new" && mv "$M.new" "$M"; } || { echo "STOP: mark $hwm not saved in $M: free space and run again"; exit 1; }
+  echo "An unfinished restore of this installation left a mark: using $hwm"
+else
+  hwm=$(docker compose -f deploy/compose/docker-compose.yaml exec -T postgres psql -U wardyn -d wardyn -Atc \
+    "SELECT last_value FROM oidc_revocation_seq") || hwm=
+  case "$hwm" in ''|*[!0-9]*) echo "STOP: no revocation mark read: see \"Revocation order\""; exit 1 ;; esac
+  (set -C; printf '%s\n%s\n' "$id" "$hwm" > "$M") || { echo "STOP: mark $hwm not saved in $M: free space and run again"; exit 1; }
+  echo "Saved mark $hwm in $M: giving up before step 3, remove it; after step 3, apply it (step 3b) or see \"Revocation order\" first"
+fi
+case "$hwm" in ''|*[!0-9]*) echo "STOP: $M holds no mark"; exit 1 ;; esac
 
 # 1. Age key FIRST, before anything boots against the restored data — copy
 #    it back into deploy/compose/.env (wherever you stashed it in backup
 #    step 3 above).
+ask "WARDYN_AGE_KEY is back in deploy/compose/.env"
 
 # 2. Start Postgres ALONE, not the full stack, so nothing else touches the
-#    database mid-restore. (Restoring onto a HOST THAT ALREADY HAS DATA?
-#    `docker compose -f deploy/compose/docker-compose.yaml down -v` first —
-#    pg_dump's plain-SQL output re-creates the schema from scratch and will
-#    collide with an existing one. Preserve any current spool/quarantine
-#    before down -v deletes the audit volume.)
+#    database mid-restore. Restoring onto a HOST THAT ALREADY HAS DATA? Answer
+#    reset: pg_dump's plain-SQL output re-creates the schema from scratch and
+#    will collide with an existing one, so the script runs down -v itself, for
+#    the installation step 0 named, after step 0 has saved its mark. Keep any
+#    current spool/quarantine elsewhere first: down -v deletes the audit volume.
+printf 'Does %s already hold a Wardyn database on this host? Type no, or reset to run down -v on it now: ' "$id"
+read -r a || a=
+case "$a" in
+  no) ;;
+  reset) ask "The spool and quarantine of $id are kept elsewhere"
+    docker compose -f deploy/compose/docker-compose.yaml down -v || { echo "STOP: down -v did not finish"; exit 1; } ;;
+  *) echo "STOP: not answered"; exit 1 ;;
+esac
 docker compose -f deploy/compose/docker-compose.yaml up -d postgres
+#    A new database first runs a setup server that listens on no TCP port, so
+#    wait for the real one, up to 60 attempts a second apart, before loading.
+i=0
+until docker compose -f deploy/compose/docker-compose.yaml exec -T postgres \
+  pg_isready -h 127.0.0.1 -U wardyn -d wardyn >/dev/null 2>&1; do
+  i=$((i + 1)); [ "$i" -lt 60 ] || { echo "STOP: postgres did not come up"; exit 1; }; sleep 1
+done
 
 # 3. Restore into it. -v ON_ERROR_STOP=1 makes the FIRST failed statement
 #    abort the whole load with a nonzero exit, instead of silently skipping
 #    it and leaving a partial database with no error.
-docker compose -f deploy/compose/docker-compose.yaml exec -T postgres psql -U wardyn -v ON_ERROR_STOP=1 wardyn < "$NS-<date>.sql"
+docker compose -f deploy/compose/docker-compose.yaml exec -T postgres psql -U wardyn -v ON_ERROR_STOP=1 wardyn < "$dump"
 
 # 3b. A restore rewinds the sequence that orders revocations against sessions. Before any
 #     wardynd starts, set it strictly above step 0's mark. A fixed increment cannot prove
@@ -474,51 +674,128 @@ docker compose -f deploy/compose/docker-compose.yaml exec -T postgres psql -U wa
 #     after the first restore. A dump from a release that predates the sequence has none:
 #     run `wardynd -migrate-only` first, then this step.
 docker compose -f deploy/compose/docker-compose.yaml exec -T postgres psql -U wardyn -d wardyn -c \
-  "SELECT setval('oidc_revocation_seq', GREATEST((SELECT last_value FROM oidc_revocation_seq), $(cat revocation-hwm.txt)) + 1)"
+  "SELECT setval('oidc_revocation_seq', GREATEST((SELECT last_value FROM oidc_revocation_seq), $hwm) + 1)"
+rm "$M"
 
 # 4. Recordings — `fs` store only; the default `pg` store already came back
 #    in step 3.
-docker run --rm -v "$NS-recordings":/to -v "$PWD":/from alpine \
-  tar xzf "/from/$NS-recordings-<date>.tar.gz" -C /to
+if [ "$REC" = fs ]; then
+  docker run --rm -v "$NS-recordings":/to -v "$B":/from alpine \
+    tar xzf "/from/$rec" -C /to
+fi
 
-# 5. User drives — backup step 4's tarballs. The dump in step 3 brought back
-#    the drive ROWS; it holds none of the BYTES. Skip this and the runner
-#    creates a fresh EMPTY volume on the drive's first use, silently.
-#    Re-create each volume WITH ITS LABELS and with NO --opt (see "User drives
-#    on Docker": Wardyn refuses to mount a volume that is not local-driver and
-#    option-free), then untar into it. Leave wardyn.subject OFF — you need not
-#    compute the digest, and a volume without it still mounts.
-#      for f in wardyn-drive-*; do          # backup step 4's tarballs
-#        v="${f%-????-??-??.tar.gz}"        # the volume each came from
-#        docker volume create \
-#          --label wardyn.managed=true \
-#          --label wardyn.drive=<drive id> \
-#          --label wardyn.home=<home> "$v"
-#        docker run --rm -v "$v":/to -v "$PWD":/from alpine \
-#          tar xzf "/from/$f" -C /to
-#      done
-#    <drive id> is the `id` on GET /api/v1/drives (the drive row's id, not the
-#    volume name); a WRONG id makes Wardyn refuse the volume rather than adopt
-#    it. host_path drives need nothing here — you restore that share yourself.
+# 5. User drives — backup step 4's tarballs and .labels files. The dump in
+#    step 3 brought back the drive ROWS; it holds none of the BYTES. Skip this
+#    and the runner creates a fresh EMPTY volume on the drive's first use,
+#    silently.
+#    Re-create each volume under its original name, WITH THE LABELS RECORDED
+#    BESIDE IT and with NO --opt (see "User drives on Docker": Wardyn refuses
+#    to mount a volume that is not local-driver and option-free), then untar
+#    into it. The recorded wardyn.subject is what lets the runner refuse the
+#    volume to anyone but its owner: put it back exactly as recorded, and never
+#    work out a value from whoever holds the drive and home now.
+[ -f "$B/drives.list" ] || { echo "STOP: $B has no drives.list: see below"; exit 1; }
+ids=$(docker compose -f deploy/compose/docker-compose.yaml exec -T postgres psql -U wardyn -d wardyn -Atc \
+  "SELECT id FROM user_drives" < /dev/null) || { echo "STOP: the restored database's drives could not be read"; exit 1; }
+#    A label record is usable when it holds exactly one wardyn.drive line,
+#    whose whole value is one drive id, exactly one wardyn.home line, which is
+#    not empty, and the wardyn.managed=true line. usable prints that drive id.
+usable() {
+  [ "$(grep -c '^wardyn\.drive=' "$1" 2>/dev/null)" = 1 ] && [ "$(grep -c '^wardyn\.home=' "$1")" = 1 ] &&
+    grep -q '^wardyn\.home=.' "$1" && grep -qxF 'wardyn.managed=true' "$1" &&
+    sed -n 's/^wardyn\.drive=//p' "$1" | grep -xE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+}
+#    docker volume create also succeeds on a volume that already exists, and
+#    a drive volume carries no installation label, so nothing on the volume
+#    shows which installation or restore made it. Until this loop finishes,
+#    only this restore may create, remove or replace a wardyn-drive-* or
+#    wardyn-portal-* volume on this Docker daemon: no Wardyn server runs on it,
+#    and no other restore or manual recovery runs either, even with every
+#    server stopped. A Docker daemon of this restore's own meets that too. The
+#    volumes are listed once, and any failure to list stops.
+ask "Until this loop finishes, only this restore creates, removes or replaces drive volumes on this Docker daemon: no Wardyn server, other restore or manual recovery runs"
+vols=$(docker volume ls -q) || { echo "STOP: the volumes on this host could not be listed"; exit 1; }
+h=
+while IFS= read -r v <&3; do
+  f="$v.tar.gz"; l="$B/$v.labels"
+  [ -f "$B/$f" ] || { echo "STOP: $f is missing"; exit 1; }
+  id=$(usable "$l" 2>/dev/null) || id=
+  [ ! -e "$B/$v.unresolved" ] && [ -n "$id" ] ||
+    { echo "HOLD: $f has no usable label record: see below"; h=1; continue; }
+  own=
+  for i in $ids; do [ "$i" != "$id" ] || own=1; done
+  [ -n "$own" ] || { echo "STOP: the restored database has no drive $id"; exit 1; }
+  if printf '%s\n' "$vols" | grep -qxF -- "$v"; then
+    echo "SKIP: $v already exists: see below"; h=1; continue
+  fi
+  set --
+  while IFS= read -r x; do [ -n "$x" ] && set -- "$@" --label "$x"; done < "$l"
+  docker volume create "$@" "$v" >/dev/null &&
+  [ "$(docker volume inspect --format '{{.Driver}} {{len .Options}}' "$v")" = "local 0" ] &&
+  docker volume inspect --format \
+    '{{range $k, $val := .Labels}}{{$k}}={{$val}}{{println}}{{end}}' "$v" |
+    cmp -s - "$l" &&
+  docker run --rm -v "$v":/to -v "$B":/from alpine \
+    sh -c '[ -z "$(ls -A /to)" ] && tar xzf "/from/$1" -C /to' sh "$f" ||
+    { echo "STOP: $v is not restored: leave it in place and see below"; exit 1; }
+done 3< "$B/drives.list"
+[ -z "$h" ] || { echo "STOP before step 6: settle each SKIP and HOLD line, then run step 5's loop and 5b-6 by hand"; exit 1; }
+#    A .labels record holds one key=value line per label its volume had:
+#    wardyn.managed=true, wardyn.drive=<drive id>, wardyn.home=<home>, and
+#    wardyn.subject=<hash> where it had one. The loop passes each line back to
+#    docker volume create as a --label, for every wardyn-drive-* and
+#    wardyn-portal-* volume.
+#    Every file comes from the one directory step 3's dump came from: files
+#    from two backup attempts must never both go into a volume. The loop restores
+#    exactly the volumes drives.list names and stops on any missing
+#    tarball; a backup with no list predates it and is restored by hand, as
+#    for a missing label record below. The loop checks each
+#    recorded drive against the restored database, not the API, because
+#    wardynd is not running yet. It creates each volume new, checks that the
+#    volume is local, option-free and carries exactly the recorded labels, and
+#    checks that the volume is empty before writing any file. Any STOP, SKIP
+#    or HOLD line stops the script before step 6.
+#    SKIP: a volume of that name already exists. Creating it again would
+#    not change its labels, and it may hold someone's files. If this loop
+#    restored it on an earlier pass that did not stop on it, that is expected.
+#    A volume a pass stopped on ("is not restored") may hold only part of its
+#    archive, or may be one that was there before the pass: never remove it
+#    on the strength of that line. Otherwise inspect it,
+#    and back it up, before you decide whose it is. Remove it
+#    (`docker volume rm`) only once you know, then run step 5's loop again by hand.
+#    HOLD on a missing or unusable label record (an UNRESOLVED volume, or a
+#    backup taken before step 4 recorded labels): nothing says whether the
+#    volume had a wardyn.subject, or whose it was. Never create a managed volume for it by hand: one
+#    without its wardyn.subject would mount for anyone who later resolves to
+#    that drive and home. Untar it into a plain directory instead, and settle
+#    with an admin and the person whose files it holds before the files go
+#    anywhere. Then let that person's next run create the volume (the runner
+#    stamps their wardyn.subject), and while no run uses it, untar into it.
+#    That route is for a person's own home only. A t- (group) or p- (portal)
+#    home is a shared folder with no wardyn.subject: keep its files in staging,
+#    confirm the drive and the allocation it belongs to, let a run through that
+#    allocation create the folder, and while no run uses it, untar into it.
+#    host_path drives need nothing here — you restore that share yourself.
 
 # 5b. Restore the matching audit-fallback directory and sidecars before
 #     wardynd starts, preserving ownership/modes ("Audit fallback recovery").
+ask "the matching audit-fallback directory and sidecars are restored"
 
 # 6. Now bring up the rest of the stack.
 make setup
 
-# 7. Verify — row count first:
-docker compose -f deploy/compose/docker-compose.yaml exec -T postgres psql -U wardyn -d wardyn -c "SELECT count(*) FROM audit_events;"
+# 7. Verify, by hand once the script ends — row count first:
+#      docker compose -f deploy/compose/docker-compose.yaml exec -T postgres psql -U wardyn -d wardyn -c "SELECT count(*) FROM audit_events;"
 #    Startup already decrypts the persisted signing key and fails closed if
 #    the age key does not match. Also verify an application secret, which a
 #    row count cannot prove: launch a run against any workspace/policy that
 #    depends on a previously-stored secret and confirm it starts without a
 #    decrypt error (see docs/operations/secrets-and-keys.md "Rotating the age key"):
-wardyn run --agent claude-code --workspace <workspace-id>
+#      wardyn run --agent claude-code --workspace <workspace-id>
 #    and, if this deployment allocates user drives, that a drive came back with
 #    its bytes rather than as a fresh empty volume — step 5 is the only thing
 #    that puts them there:
-docker volume ls --filter label=wardyn.drive=<drive id>
+#      docker volume ls --filter label=wardyn.drive=<drive id>
 #    then launch one run WITH a drive (the console's new-run form, or POST /runs
 #    with a `drive` selection — there is no CLI flag for it) and confirm
 #    /home/agent/drive holds that person's data rather than an empty directory.
@@ -540,11 +817,11 @@ commands are the ones in "Back them up" and "Restore them", and in
 
 | Deployment | Database | Age identity and keys | Recordings (file store only) | Drives | Audit spool, `.consumed`, `.quarantine` |
 |---|---|---|---|---|---|
-| **Compose** | The `postgres_data` volume; the dump comes from the `${WARDYN_NS:-wardyn}-postgres` container. | `WARDYN_AGE_KEY` in `deploy/compose/.env`, plus the file `WARDYN_PLATFORM_KEY_FILE` names if you set it. With `WARDYN_KEK=transit`, `azurekv` or `awskms`, the key lives in the external key service (Vault, Azure Key Vault or AWS KMS), which you back up separately. | The `${WARDYN_NS:-wardyn}-recordings` volume, only under `WARDYN_RECORDING_STORE=fs`. The default `pg` store is already in the dump. | One Docker volume per person, labelled `wardyn.managed=true`. A `host_path` drive is a share you already back up. | The `audit` volume, `<project>_audit`, mounted at `/data/audit`: `audit-spool.jsonl`, `.consumed` and `.quarantine` (`WARDYN_AUDIT_SPOOL` on the `wardynd` service in [`deploy/compose/docker-compose.yaml`](../deploy/compose/docker-compose.yaml)). |
-| **Managed desktop** | The `postgres_data` volume of the Compose project `wardyn-desktop` (the `compose` helper in [`deploy/desktop/wardyn-desktop.sh`](../deploy/desktop/wardyn-desktop.sh)). Stop the converge job first (`wardyn.timer` on Linux, the launchd job on macOS), or it restarts the stack under you. | **Not in the set, deliberately.** `age.key` stays on the device ([DESKTOP.md](DESKTOP.md#why-agekey-never-rides-in-an-mdm-payload)). Restored on the same device, with its `age.key` in place, the stored secrets open again and the console comes back. Restored onto a replacement device, which mints its own `age.key`, wardynd cannot open the boot keys in the restored database and stops before it serves, so there is no console; the recordings, the drive volumes and the database's rows other than its sealed values stay readable offline. If you set `WARDYN_PLATFORM_KEY_FILE`, keep that file. | The `${WARDYN_NS:-wardyn}-recordings` volume, only under `WARDYN_RECORDING_STORE=fs`. | One Docker volume per person, as on Compose (a drive volume per person). | `/data/audit/audit-spool.jsonl`, `.consumed` and `.quarantine`, on the project's `audit` volume. |
-| **Helm** | The Postgres you operate (`postgres.dsn`); the chart renders none. Use that Postgres's own backup. | The Secret holding the `age-key` entry (`secrets.ageKeyFromSecret=true`), `secrets.ageKey`, or an operator-owned Secret named by `secrets.ageKeySecretRef`, or the key wired through `env`/`extraEnv`; the `WARDYN_PLATFORM_KEY_FILE` file if set; or the external key service for Vault Transit, Azure Key Vault or AWS KMS. `secrets.allowEphemeralAgeKey=true` makes a backup unrecoverable. | The PVC, with `persistence.enabled=true` (store `fs`). With `persistence.enabled=false` the store is `off`; `env.WARDYN_RECORDING_STORE=pg` puts them in the dump. | One PVC per drive: a snapshot per claim ("User drives on Kubernetes"). | `<persistence.mountPath>/audit-spool.jsonl`, `.consumed` and `.quarantine` on the PVC. With the default `persistence.enabled=false` they sit on a `/tmp` emptyDir, so the precondition is: enable persistence, or drain and copy them before scaling to zero. |
+| **Compose** | The `postgres_data` volume; the dump comes from the `${WARDYN_NS:-wardyn}-postgres` container. | `WARDYN_AGE_KEY` in `deploy/compose/.env`, plus the file `WARDYN_PLATFORM_KEY_FILE` names if you set it. With `WARDYN_KEK=transit`, `azurekv` or `awskms`, the key lives in the external key service (Vault, Azure Key Vault or AWS KMS), which you back up separately. | The `${WARDYN_NS:-wardyn}-recordings` volume, only under `WARDYN_RECORDING_STORE=fs`. The default `pg` store is already in the dump. | One Docker volume per drive per resolved home (each person's own home, and a team drive's one shared home), named `wardyn-drive-<drive>-<home>` and labelled `wardyn.managed=true`. A team drive also has one volume per portal allocated to it, named `wardyn-portal-<drive id>-<home>`. A `host_path` drive is `<host_root>/<home>` on a share you already back up. | The `audit` volume, `<project>_audit`, mounted at `/data/audit`: `audit-spool.jsonl`, `.consumed` and `.quarantine` (`WARDYN_AUDIT_SPOOL` on the `wardynd` service in [`deploy/compose/docker-compose.yaml`](../deploy/compose/docker-compose.yaml)). |
+| **Managed desktop** | The `postgres_data` volume of the Compose project `wardyn-desktop` (the `compose` helper in [`deploy/desktop/wardyn-desktop.sh`](../deploy/desktop/wardyn-desktop.sh)). Stop the converge job first (`wardyn.timer` on Linux, the launchd job on macOS), or it restarts the stack under you. | **Not in the set, deliberately.** `age.key` stays on the device ([DESKTOP.md](DESKTOP.md#why-agekey-never-rides-in-an-mdm-payload)). Restored on the same device, with its `age.key` in place, the stored secrets open again and the console comes back. Restored onto a replacement device, which mints its own `age.key`, wardynd cannot open the boot keys in the restored database and stops before it serves, so there is no console; the recordings, the drive volumes and the database's rows other than its sealed values stay readable offline. If you set `WARDYN_PLATFORM_KEY_FILE`, keep that file. | The `${WARDYN_NS:-wardyn}-recordings` volume, only under `WARDYN_RECORDING_STORE=fs`. | One Docker volume per drive per resolved home, as on Compose. | `/data/audit/audit-spool.jsonl`, `.consumed` and `.quarantine`, on the project's `audit` volume. |
+| **Helm** | The Postgres you operate (`postgres.dsn`); the chart renders none. Use that Postgres's own backup. | The Secret holding the `age-key` entry (`secrets.ageKeyFromSecret=true`), `secrets.ageKey`, or an operator-owned Secret named by `secrets.ageKeySecretRef`, or the key wired through `env`/`extraEnv`; the `WARDYN_PLATFORM_KEY_FILE` file if set; or the external key service for Vault Transit, Azure Key Vault or AWS KMS. `secrets.allowEphemeralAgeKey=true` makes a backup unrecoverable. | The PVC, with `persistence.enabled=true` (store `fs`). With `persistence.enabled=false` the store is `off`; `env.WARDYN_RECORDING_STORE=pg` puts them in the dump. | One PVC per drive per resolved home (each person's own home, and a team drive's one shared home), named `wardyn-drive-<drive>-<home>`, and one claim per portal a `k8s_pvc_static` team drive is allocated to, named `wardyn-portal-<drive id>-<home>`: a snapshot per claim ("User drives on Kubernetes"). | `<persistence.mountPath>/audit-spool.jsonl`, `.consumed` and `.quarantine` on the PVC. With the default `persistence.enabled=false` they sit on a `/tmp` emptyDir, so the precondition is: enable persistence, or drain and copy them before scaling to zero. |
 
-**Inventory.** `wardynd -recovery-inventory`, run with the daemon's environment, prints each item above as JSON with its location for the deployment it sees (Compose, the managed desktop or Helm, from the runner and `WARDYN_MANAGED_DIR`). It opens no database connection and reads no key; only setting names appear, never values ([design](design/0.9/recovery-set.md#12-slices)).
+**Inventory.** `wardynd -recovery-inventory`, run with the daemon's environment, prints each item above as JSON with its location for the deployment it sees. It sees Helm only in the chart's pod, which carries `WARDYN_POD_MANAGED_BY=Helm` from the chart's own `app.kubernetes.io/managed-by` label; running in some other pod is not enough, and the sandbox runner never decides it (the chart's `k8s.enabled` is off by default). Anywhere else the deployment is `unknown`: a Compose or managed desktop container carries no signal, and `WARDYN_MANAGED_DIR` is only a mount, which a plain Compose install may use too. Each location then names the Helm, the Compose and the managed desktop place, and `deployment_note` says how to tell them apart. The drives item describes the objects to copy, one per drive per resolved home with a team drive's shared home once, plus one per portal a team drive is allocated to, and never counts them. It opens no database connection and reads no key; only setting names appear, never values ([design](design/0.9/recovery-set.md#12-slices)).
 
 **Disk drives on Macs.** A `mac_disk` drive's image sits on one Mac runner, outside every volume above. The inventory lists it as `mac_disk_images`, naming the Mac and the image. Quiesce its writers and copy it sparse: `cp -c` on the same APFS volume, otherwise `rsync --sparse` ([steps](operations/recovery-rehearsal.md#take-a-set)). A rehearsal keeps the image under the scratch set and never touches the Mac. Restore it only in a real recovery, on the Mac `home_runner_id` names with its writers quiesced, never over a working image.
 
@@ -677,6 +954,13 @@ commands are the ones in "Back them up" and "Restore them", and in
     intent row cannot first be written to the store. It does not make event capture complete.
   - The spool is per-process by design: the fallback for one pod's failed write, each `wardynd` draining its own back
     on recovery (see [High availability](#high-availability)).
+  - A decision the egress proxy posts is answered 202 once it is spooled, and its effects on the run are applied then:
+    the denial count, the run's idle and agent-activity clocks and the upstream fault hint. If that 202 is lost and the
+    proxy retries directly before the spool drains, the retry is the decision's first database append and applies the
+    same effects again. One denial can count twice, the clocks can be refreshed again after their debounce, and an old
+    fault hint can come back after the upstream recovered. Each of several spooled posts of one decision can do the
+    same. A retry the database already holds applies none. Rows are still stored once, and the drain applies no effects.
+    Tracked for 0.11.1: the spooled decision's effects will be applied once.
 
 > [!IMPORTANT]
 > **What the drain does not restore: the off-box hash series.**
@@ -782,8 +1066,8 @@ commands are the ones in "Back them up" and "Restore them", and in
   - If that write fails, the request is refused `503 audit_unavailable` and its handler never runs.
   - The handler's own detailed row can still spool: it is written after the change, as with strict mode off.
   - Covered: every POST, PUT, PATCH and DELETE under `/policies`, `/governance`, `/approvals`, `/permissions` (grants, enforcement and availability),
-    `/drives/grants`, `/wall-presets`, `/templates`, `/me/walls`, `/agent-rules`, `/assistant/settings`,
-    `/assistant/sessions` and `/assistant/preview`.
+    `/drives/grants`, `/wall-presets`, `/templates`, `/me/walls`, `/agent-rules`, a runner's walls (`/me/runners/{id}/walls`
+    and `/runners/{id}/walls`), `/assistant/settings`, `/assistant/sessions` and `/assistant/preview`.
   - Not covered, because each reads and answers and changes nothing: the POSTs `/policies/grade`, `/governance/check`,
     `/governance/dry-run`, `/governance/approval-rules/dry-run`, `/templates/import`, `/templates/{id}/policy-check` and
     `/assistant/preview`.
@@ -3255,10 +3539,11 @@ The line is the substrate's own words, in the shape `<component>: <Reason>[: <me
 
 ### Docker host: run networks
 
-- Docker sandboxes need Docker Engine 28.0.0 or later. Each run's network then has no address on the Docker host, so the agent reaches its proxy and nothing on the host.
-- An older engine refuses every run, unless `WARDYN_ALLOW_HOST_REACHABLE_RUN_NETWORK=1` is set on `wardynd` or `wardyn-runnerd`.
-- A network keeps the shape it was created with. A run started before the upgrade is refused a restart or a revive; start a new run instead.
-- A daemon whose `default-network-opts` turn IPv6 on for bridge networks refuses runs.
+- Docker sandboxes need Docker Engine 28.0.0 or later. By default each run's network then has no address on the Docker host, so the agent reaches its proxy and nothing on the host.
+- An older engine refuses every run, unless `WARDYN_ALLOW_HOST_REACHABLE_RUN_NETWORK=1` is set on `wardynd` or `wardyn-runnerd`. It is off by default.
+- On Engine 28 or later Wardyn requests an isolated network with IPv6 off. It checks the network after creation and again on restart or proxy replacement. By default an incompatible network is refused. With the override enabled, Wardyn warns and can use it.
+- A network keeps the shape it was created with. With the setting off, a run started before the upgrade is refused a restart or a revive; start a new run instead.
+- A daemon whose `default-network-opts` turn IPv6 on for bridge networks refuses runs by default. With the override on, Wardyn warns instead.
 
 ### Docker host: one subnet per run
 
@@ -4100,7 +4385,7 @@ image digests in `wardyn.env`, not a re-run of anything
   owns nothing — fails on the first migration that touches an existing object,
   because PostgreSQL requires ownership for `ALTER TABLE` and for
   `CREATE OR REPLACE FUNCTION`.
-- The list of migrations below names those that change something an earlier release created, so they need the migrator. Some add the app-role grants they need. It is not the grant checklist: step 4's `ALTER DEFAULT PRIVILEGES` gives the app role every table added after the split.
+- The list of migrations below names those that change something an earlier release created, so they need the migrator. Some add the app-role grants they need. It is not the grant checklist: step 4's `ALTER DEFAULT PRIVILEGES` gives the app role every table added after the split, but a migration can take some of that back on purpose. A new audit partition keeps only `SELECT`, and step 3c lists the tables a migration left with fewer verbs, such as `windows_licence_leases` (0427) and `drive_reclaim_unknown_holders` (0433).
 - That is not hypothetical on a 0.6 → 0.7 upgrade.
 - Every 0.6.x release ships
   through `0049`, so this path applies `0050`–`0062`, and most of it is exactly
@@ -4301,7 +4586,7 @@ image digests in `wardyn.env`, not a re-run of anything
 - `0400` (`0400_governance_change_approvals`) adds `required_approvals` and `require_security` to `governance_changes` (`0126`'s table) and the nullable `roles` to `principal_groups`, and creates `governance_change_approvals` (each person's approval of a held change) and `governance_approval_counts` (a kind's own count). The migration grants `SELECT, INSERT, UPDATE, DELETE` on both new tables to every role granted `UPDATE` on `governance_changes`, other than that table's owner.
 - `0401` (`0401_assistant_sessions`) creates `assistant_sessions`, a row for each assistant session with the person it acts as, its target, provider and model, state and draft, and `assistant_session_events`, its transcript. Both are granted to the roles that write `run_attach_leases`.
 - `0402` (`0402_attach_ticket_purpose`) adds `attach_tickets.purpose` (not null, default empty) and the nullable `attach_tickets.ports` (`0026`'s table): the one door a ticket opens, and the ports a forwarding ticket may reach. No grant changes.
-- `0403` (`0403_outage_windows`) creates `cp_heartbeat`, the row each replica beats every 10 seconds, and `outage_windows`, the recorded outage windows. The migration grants `SELECT, INSERT, UPDATE` on `cp_heartbeat` and `SELECT, INSERT, UPDATE, DELETE` on `outage_windows` to every role granted `UPDATE` on `agent_runs`, other than that table's owner. The window id is an identity column, so no sequence grant is needed. A split-role install whose app role is not one of those roles, nor a member of one, nor covered by step 4's `ALTER DEFAULT PRIVILEGES`, grants it by hand. Until then the server records no outage window and logs a warning, and refuses every remote runner's session when the runner connects.
+- `0403` (`0403_outage_windows`) creates `cp_heartbeat`, the row each replica beats every 10 seconds, and `outage_windows`, the recorded outage windows. The migration grants `SELECT, INSERT, UPDATE` on `cp_heartbeat` and `SELECT, INSERT, UPDATE, DELETE` on `outage_windows` to every role granted `UPDATE` on `agent_runs`, other than that table's owner. The window id is an identity column, so no sequence grant is needed. A split-role install whose app role is not one of those roles, nor a member of one, nor covered by step 4's `ALTER DEFAULT PRIVILEGES`, grants it by hand. Until then the server records no outage window and logs a warning, and refuses a remote runner's fresh session when the runner connects; a session that resumes in its window with no actions pending skips that write and stays up.
 - `0405` (`0405_agent_rules`) creates `agent_rules`: one row per agent harness holding the organisation's walls spec and optional inner walls for it, with a version. The migration grants `SELECT, INSERT, UPDATE, DELETE` on it to every role that was granted `UPDATE` on `delegates`, other than that table's owner; an app role outside those needs the same grant by hand on a split-role install. Without it a run that includes a harness is refused.
 - `0406` (`0406_identity_token_bindings`) creates `identity_token_bindings`: the subject, sponsor and operator flag of each run token the spire identity provider mints, keyed by the token's digest. Every mint and revoke deletes up to 1000 rows past their token's lapse, and erasing a person deletes the rows that name them. It grants `SELECT, INSERT, DELETE` to every role that holds `DELETE` on `run_attach_leases`, other than its owner.
 - `0407` (`0407_member_team_drives`) adds `user_drives.team_unit_id` (a unit, set NULL when the unit is deleted) and `user_drives.team_members_can_write` (false by default), and widens 0205's team check to a person's own Docker volume drive. Existing rows are unchanged.
@@ -4319,7 +4604,21 @@ image digests in `wardyn.env`, not a re-run of anything
 - `0423` (`0423_agent_runs_local_folder_walls`) adds the nullable `agent_runs.local_folder_walls` (`0001`'s table): a run's walls for folders from a person's computer, written at dispatch and kept when audit retention removes the run's policy records. NULL is no walls; existing runs stay NULL.
 - `0427` (`0427_windows_licences`) creates `windows_licence_pools`, `windows_licence_holders`, `windows_images` and `windows_licence_leases` for Windows VM sandboxes. Each lease names its run in `agent_runs` (`0001`'s table), and a run that holds a lease cannot be deleted. The migration first takes back every grant on `windows_licence_leases` but its owner's, one from step 4's `ALTER DEFAULT PRIVILEGES` included. It then grants `SELECT, INSERT, UPDATE, DELETE` on the first three, and `SELECT` only on `windows_licence_leases`, to every role granted `DELETE` on `run_attach_leases`, other than that table's owner. A split-role install whose app role is not one of those, nor a member of one, grants it by hand, since step 4 covers only the first three.
 - `0428` (`0428_windows_vm_kind`) drops and re-adds the CHECK on `agent_runs.machine_kind` (`0001`'s table) to admit `windows_vm`. It runs `CREATE OR REPLACE FUNCTION` for three triggers on `agent_runs`. One takes a Windows licence seat in the statement that inserts a `windows_vm` run, and refuses the run unless site config turns Windows VMs on. One frees the seat when the run ends. One refuses an update that changes such a run's kind, creator or image, or brings an ended one back. The functions run as the migrator, so the app role never writes a seat. No grant changes.
-- `0428` (`0428_run_mcp_sandboxes`) creates `run_mcp_sandboxes`: one row per MCP server of a run that starts from a command, which runs in a sandbox of its own. It holds the server's state, the cause of its last stop, its restart window, its policy digest, the CPU and memory it holds, its proxy's sealed config, its relay address and the SHA-256 of its relay token (never the token), and the jti of its proxy's control-plane token. A run's rows are deleted with the run. The migration grants `SELECT, INSERT, UPDATE, DELETE` on it to every role granted `UPDATE` on `agent_runs`, other than that table's owner. A split-role install whose app role is not one of those, nor a member of one, nor covered by step 4's `ALTER DEFAULT PRIVILEGES`, grants it by hand; until then no run with an MCP server that starts from a command can start.
+- `0429` (`0429_run_mcp_sandboxes`) creates `run_mcp_sandboxes`: one row per MCP server of a run that starts from a command, which runs in a sandbox of its own. It holds the server's state, the cause of its last stop, its restart window, its policy digest, the CPU and memory it holds, its proxy's sealed config, its relay address and the SHA-256 of its relay token (never the token), and the jti of its proxy's control-plane token. A run's rows are deleted with the run. The migration grants `SELECT, INSERT, UPDATE, DELETE` on it to every role granted `UPDATE` on `agent_runs`, other than that table's owner. A split-role install whose app role is not one of those, nor a member of one, nor covered by step 4's `ALTER DEFAULT PRIVILEGES`, grants it by hand; until then no run with an MCP server that starts from a command can start.
+- `0430` (`0430_governance_change_drafted_with`) adds the nullable `governance_changes.drafted_with_session` (`0126`'s table): the assistant session a held change was drafted in. It has no foreign key, because a session's events are swept and its person's fields blanked, and the change must outlive both. Additive and idempotent.
+- `0439` (`0439_runner_walls`) creates `runner_walls`: one walls document per registered runner (`runners`, `0139`'s table), with a version and who last wrote it. The migration grants `SELECT, INSERT, UPDATE, DELETE` on it to every role that was granted `UPDATE` on `runners`, other than that table's owner; an app role outside those needs the same grant by hand on a split-role install. Without it saving or reading a runner's walls fails.
+- `0431` (`0431_run_lost_cut`) adds `agent_runs.lost_gen` (not null, default 0) and the nullable `agent_runs.lost_cut_gen` (`0001`'s table): how many times a run was marked lost, and the mark whose network cut the server has not yet seen confirmed. A run already kept lost when it runs starts at generation 1 with its cut pending, so its copy-out door opens only after the next confirmed stop. No grant changes.
+- `0432` (`0432_run_retention_receipts`) creates `run_retention_receipts`, one row holding the count of runs the run-history retention sweep deleted and has not yet written an audit row for; alters no table; grants `SELECT, INSERT, UPDATE` on it to every role granted `UPDATE` on `agent_runs`, other than its owner.
+- `0433` (`0433_drive_reclaim_unknown_holders`) lists by id every run live when it ran; no drive reclaim is allowed while one lives. Run the upgrade with the old wardynd stopped. It first takes back every grant on the table but its owner's, step 4's `ALTER DEFAULT PRIVILEGES` included, so the app role cannot delete a row. It then grants `SELECT` only, to every role granted `UPDATE` on `user_drives`, other than that table's owner. An app role not among them, nor a member of one, grants it `SELECT` by hand; until then every reclaim is refused.
+- `0434` (`0434_agent_runs_tasks_erased_idx`) creates the partial index `agent_runs_tasks_erased_idx` on `agent_runs` (`0001`'s table) for the runs an erasure marked, which the scheduled-run sweep reads each tick; alters no table.
+- `0435` (`0435_audit_events_run_event_idx`) creates the index `audit_events_run_event_idx` on `audit_events` (`0111`'s table) over `(run_id, id, recorded_at)`. It is a plain `CREATE INDEX`, since a migration runs in one transaction, which refuses `CONCURRENTLY`: **audit writes wait while it builds**, longer on a bigger table. Reads are not blocked. No column, row or grant changes.
+- `0437` (`0437_service_identity_sponsor_cap`) adds `service_identities.sponsor_cap` (not null, default false; `0157`'s table): whether a service identity's requests are capped by its sponsor's access. It is off for every existing identity, so nothing changes until an admin turns it on. No grant; additive and idempotent.
+- `0438` (`0438_principal_groups_email_verified`) adds the nullable `principal_groups.email_verified_at` (`0290`'s table): the time of the sign-in that proved a verified email. It also creates the function `principal_groups_clear_stale_email_proof()` and a `BEFORE UPDATE` trigger on `principal_groups` that clears that time on any update that does not set a new one. Existing rows stay NULL, so no sign-in from before the upgrade counts as proof. If sign-in requires a verified email or limits sign-in to listed email domains, each sponsor of a service identity with `sponsor_cap` must sign in once after the upgrade before that identity's requests pass, and again after a sign-in recorded by an older replica during a rollback. No grant; idempotent.
+- `0440` (`0440_run_gpu`) adds `agent_runs.gpu` (`0001`'s table) and the restricted `feature` value `gpu` to `capability_restrictions`.
+- `0444` (`0444_pending_identity_revokes`) creates `pending_identity_revokes`: a run identity an assistant start owes a revoke, written before the mint and kept until its run row is stored or a revoke succeeds, with no link to `agent_runs`; alters no table; grants `SELECT, INSERT, UPDATE, DELETE` to every role granted `DELETE` on `run_attach_leases`, other than its owner.
+- `0436` (`0436_user_type_incarnation`) adds `user_types.incarnation` (`0071`'s table), not null with a fresh `gen_random_uuid()` default, so every existing row gets its own value as the column is added: it marks one making of a type, which an edit never changes, so a token exchange can tell a type deleted and made again at the same id from the one it chose. No grant changes.
+- `0441` (`0441_retired_governance_units`) creates `retired_governance_units` (`unit_id` primary key, `retired_at`): a unit delete records the id there in its own transaction, under the profile graph lock, and no unit is made at a recorded id again, so a run, a saved schedule's request or a pool use policy that still names a deleted unit is never governed by a new one. Ids of units deleted before it are still refused while something names them. Every role that was granted `DELETE` on the governance profiles table, other than its owner, gets `SELECT` and `INSERT` on the new table. Additive and idempotent.
+- `0443` (`0443_runner_session_holders`) creates `runner_session_holders`, the replica that holds each registered runner's session (deleted with the runner in `runners`, `0139`'s table), `runner_peer_replicas`, each server process's replica and internal address, and `run_output_repair_audits`, the audit events owed for complete output rows that replaced incomplete ones; alters no table; grants `SELECT, INSERT, UPDATE, DELETE` on all three to every role granted `UPDATE` on `runner_inventories`, other than its owner.
 - `0085` is named for its `CREATE OR REPLACE FUNCTION push_content_paths_immutable()`,
   but it is not an instance of the hazard: it creates that function and the
   `push_content_paths` table in the same file, so the migrator owns both from the start.
@@ -4412,12 +4711,31 @@ GRANT EXECUTE ON FUNCTION
   audit_retention_partitions(text, boolean),
   audit_retention_window() TO wardyn_app;
 
+-- 3c. The blanket GRANT in step 2 also reached tables whose migration took the app role's
+--     writes away on purpose: 0427 left it SELECT only on windows_licence_leases (a trigger
+--     the migrator owns takes and frees the seat), and 0433 left it SELECT only on
+--     drive_reclaim_unknown_holders (a row it could delete would let a drive reclaim pass).
+--     Take them back again, but only on a database that has applied the migration, since
+--     the table does not exist before it. Run it after step 2 on a database already past them.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM schema_migrations WHERE filename = '0427_windows_licences.sql') THEN
+    REVOKE ALL ON windows_licence_leases FROM wardyn_app;
+    GRANT SELECT ON windows_licence_leases TO wardyn_app;
+  END IF;
+  IF EXISTS (SELECT 1 FROM schema_migrations WHERE filename = '0433_drive_reclaim_unknown_holders.sql') THEN
+    REVOKE ALL ON drive_reclaim_unknown_holders FROM wardyn_app;
+    GRANT SELECT ON drive_reclaim_unknown_holders TO wardyn_app;
+  END IF;
+END $$;
+
 -- 4. Every FUTURE migration creates its tables as the MIGRATOR, and a new table
 --    grants the app role nothing. Without this line the next upgrade boots an
 --    app role that cannot read its own new tables. The second line does the same
---    for the functions a later release adds. A new audit partition is the one
---    table this does NOT hand write access: audit_ensure_partitions takes
---    every privilege but SELECT back as it creates each month.
+--    for the functions a later release adds. A migration can still take some
+--    of this back on purpose: a new audit partition keeps only SELECT
+--    (audit_ensure_partitions takes the rest back as it creates each month),
+--    and step 3c lists the tables a migration left with fewer verbs.
 ALTER DEFAULT PRIVILEGES IN SCHEMA public
   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO wardyn_app;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public
@@ -5180,6 +5498,7 @@ INFO wardynd: ssh gateway listening listen=:2222 advertise=127.0.0.1:2222 host_k
 
 - With `member_create.team_drives: true` and `storage.user_drive.team_drives: true`, `POST /api/v1/me/drives` with `team: true` makes a team drive that belongs to the person's governance unit.
 - Everyone in that unit, or a unit below it, sees one shared folder at `/home/agent/shared/<name-slug>`. It is read-only for everyone but the person who made it until a super admin sends `PUT /api/v1/drives/member/{id}/team` with `members_can_write: true`.
+- If write access is off when Wardyn checks the drive before dispatch, a run that would mount the folder writable fails, with `reason` `read_only` on its `run.create` row; it is never started read-only in its place. A run whose check cannot read the drive fails too. Launch it again to mount the folder read-only. A run that has already passed that check keeps the mount it was granted.
 - It is a Docker volume on the server's own Docker host, so it serves runs on that host only. Kubernetes and Mac disk drives are refused with 422 `member_team_drive_unsupported`.
 - A person in no unit, or in Default, is refused with 422 `member_team_drive_no_unit`. Deleting the unit leaves the drive to the person who made it.
 - It counts toward that person's `max_per_person`, and only they or a super admin delete it. Erasing the person keeps it: the scope reports it under `kept_team_drives`, and the record keeps their subject until a super admin deletes the drive. A team drive whose delete the person had already started is deleted instead.
@@ -5213,9 +5532,10 @@ INFO wardynd: ssh gateway listening listen=:2222 advertise=127.0.0.1:2222 host_k
   the same 422, and `GET /me` no allocation.
 - So the console never offers a claim this deployment will not bind (see "Turning drives OFF deployment-wide").
 - **Two backends, two lifecycles.**
-  - A **managed** drive (`k8s_pvc`) is one claim per person, named `wardyn-drive-<drive-slug>-<home>` (`<drive-slug>` = the
-    drive's name lowercased, every run of characters outside `a-z0-9` folded to one
-    `-`, at most 40 characters).
+  - A **managed** drive (`k8s_pvc`) is one claim per person. A drive registered from migration `0067` onward
+    (`object_scheme: id`) names it `wardyn-drive-<drive-id-hex>-<home>`. An older `slug` drive names it
+    `wardyn-drive-<drive-slug>-<home>` (`<drive-slug>` = the drive's name lowercased, every run of characters outside
+    `a-z0-9` folded to one `-`, at most 40 characters). See "Legacy rows keep their old object name, permanently" below.
   - It is created by wardynd on the first run that mounts
     it:
     - `accessModes: [ReadWriteOnce]`, the allocation as
@@ -5277,36 +5597,69 @@ INFO wardynd: ssh gateway listening listen=:2222 advertise=127.0.0.1:2222 host_k
     been handed the runs namespace or the runner's ServiceAccount name.
 
 > [!WARNING]
-> **Renaming a drive orphans its claims, and Wardyn will not clean that up.**
+> **Renaming a `slug` drive leaves its old claims behind, and Wardyn will not clean that up. Renaming an `id` drive
+> does not.**
 
-- A
-  claim's name folds the drive's NAME into a slug
-  (`wardyn-drive-<drive-slug>-<home>`), so renaming a drive in the console changes
-  the name every FUTURE claim is
-  created under.
-- The claims already provisioned keep their old names, keep the
-  member data in them, and are never looked up again.
-- The next run for each
-  person provisions a fresh, empty claim under the new name.
-- Nothing deletes the
-  old ones, on purpose.
+- Check the drive's scheme first: `GET /api/v1/drives` returns each drive's `object_scheme`.
+- An `id` drive (every drive registered from migration `0067` onward) names its claims by the drive's id,
+  `wardyn-drive-<drive-id-hex>-<home>`.
+  - A rename changes nothing about them. The claims in use before the rename are the claims in use after it.
+  - No claim of an `id` drive becomes an orphan through a rename. Never reclaim one because of a rename.
+- A `slug` drive folds its NAME into its claim names, `wardyn-drive-<drive-slug>-<home>`.
+  - A rename that folds to a different slug (the API asks for `?confirm=rehome`, below) changes the name every
+    FUTURE claim is created under.
+  - The claims already provisioned keep their old names, keep the member data in them, and are never looked up again.
+  - The next run for each person provisions a fresh, empty claim under the new name.
+- Nothing deletes the old ones, on purpose.
 - No run path, teardown or sweep can reach a claim — the
   only delete in the product is the operator's explicit reclaim — and a rename
   must never be able to destroy storage.
 - The `wardyn.drive` label carries the drive's row **id**
-  rather than its name precisely so the orphans stay findable:
+  rather than its name, so every claim of the drive stays findable:
 
 ```sh
 kubectl -n <runsNamespace> get pvc -l wardyn.drive=<drive-id>
 ```
 
-- Everything that comes back under a name that is not
-  `wardyn-drive-<new drive-slug>-*` predates the rename.
-- Move the data (`kubectl
-  cp`, or a snapshot restore into the new claim) and reclaim the old claim with
-  the `delete pvc` above.
-- The cheap
-  alternative is not renaming a drive that has claims.
+- Before you treat any claim in that list as left behind, work out the claim each current home resolves to: the
+  drive's `object_scheme`, its current slug for a `slug` drive, and each allocation's home.
+- Only a claim that no current home resolves to can be left behind: after a `slug` drive's rename, a backend or home
+  template change, or a lost `slug` drive re-created as `id`. A pod started before the change can still be writing to
+  it, so an allocation lookup alone never settles it.
+- To move its data and reclaim it:
+  1. Stop the person's runs on that drive and wait for them to end.
+  2. Record the old claim, and check that no pod refers to it. This prints `CLEAR` only when the claim was read
+     with `wardyn.managed=true`, this drive's id and the person's `<home>`, its UID and version were written to
+     `claim.precondition`, the pod list was read, and no pod names the claim:
+
+     ```sh
+     set -- $(kubectl -n <runsNamespace> get pvc <old claim> -o jsonpath='{.metadata.uid} {.metadata.resourceVersion} {.metadata.labels.wardyn\.managed} {.metadata.labels.wardyn\.drive} {.metadata.labels.wardyn\.home}') &&
+       [ "$#" = 5 ] && [ "$3" = true ] && [ "$4" = '<drive-id>' ] && [ "$5" = '<home>' ] &&
+       printf '{"kind":"DeleteOptions","apiVersion":"v1","preconditions":{"uid":"%s","resourceVersion":"%s"}}\n' "$1" "$2" > claim.precondition &&
+       pods=$(kubectl -n <runsNamespace> get pods -o jsonpath='{range .items[*]}{range .spec.volumes[*]}{.persistentVolumeClaim.claimName}{"\n"}{end}{end}') &&
+       ! printf '%s\n' "$pods" | grep -Fxq '<old claim>' && echo CLEAR
+     ```
+
+     - If it does not print `CLEAR`, stop and keep the claim. A finished pod that still names the claim counts too.
+     - If the old claim carries `wardyn.subject` (`kubectl -n <runsNamespace> get pvc <old claim> -o
+       jsonpath='{.metadata.labels.wardyn\.subject}'`), it must equal the current claim's. A different value means
+       it is another person's claim: stop.
+  3. If the current claim already holds files from a run since the rename, settle with the person which files win
+     before you copy. Never copy over it blind.
+  4. Copy the old claim's data into the current claim (`kubectl cp`, or a snapshot restore), and check the copy
+     against the old claim while both are still quiet.
+  5. Rerun the pod check, then delete the claim on the condition that it is still the object step 2 recorded:
+
+     ```sh
+     pods=$(kubectl -n <runsNamespace> get pods -o jsonpath='{range .items[*]}{range .spec.volumes[*]}{.persistentVolumeClaim.claimName}{"\n"}{end}{end}') &&
+       ! printf '%s\n' "$pods" | grep -Fxq '<old claim>' &&
+       kubectl delete --raw /api/v1/namespaces/<runsNamespace>/persistentvolumeclaims/<old claim> -f claim.precondition
+     ```
+
+     - The delete carries the recorded UID and resource version as preconditions. A claim that was replaced or
+       changed since step 2 is refused with a conflict and nothing is deleted. Stop and keep it then.
+- Reclaim the old claim only when every step holds. If anything is uncertain, keep it.
+- The cheap alternative is not renaming a `slug` drive that has claims.
 
 > [!WARNING]
 > **The API refuses the edit; the console has no way to confirm it.**
@@ -5468,8 +5821,13 @@ curl -fsS -X PUT "$WARDYN_URL/api/v1/drives/<drive-id>?confirm=rehome" \
 - A claim you create
   yourself under a member's name — from a snapshot, or to move data after a
   rename — needs `wardyn.managed=true`, `wardyn.drive=<drive-id>` and
-  `wardyn.home=<home>` (leave `wardyn.subject` off),
-- Or every run on it fails as
+  `wardyn.home=<home>`.
+- It also needs `wardyn.subject` when the claim it replaces had one. Copy the value from the backup's label record,
+  or from the old claim when you move data after a rename. Never work out a value from whoever holds the
+  allocation now: that label is what lets the runner refuse the claim to anyone but its owner.
+- Leave `wardyn.subject` off only when the source never had it, and before any run mounts that claim, confirm with
+  the allocation list and with the person that the drive and home belong to the person whose files it holds.
+- Without the three labels every run on it fails as
   *"drive: your drive's volume is not the one allocated to you — ask an admin"*.
 
 > [!NOTE]
@@ -5529,6 +5887,9 @@ curl -fsS -X PUT "$WARDYN_URL/api/v1/drives/<drive-id>?confirm=rehome" \
 - Back the volumes up the way the cluster already
   backs up claims: a `VolumeSnapshotClass` snapshot per claim, or
   `kubectl -n <ns> cp <pod>:/home/agent/drive <dest>` from a pod that mounts one.
+- Record each claim's name and labels with its backup, `wardyn.subject` included:
+  `kubectl -n <ns> get pvc <claim> -o jsonpath='{.metadata.labels}' > <claim>.labels.json`.
+  A restore puts back the same name and the same labels.
 - A
   share is backed up by whoever owns the export, not by Wardyn.
 
@@ -5540,8 +5901,21 @@ curl -fsS -X PUT "$WARDYN_URL/api/v1/drives/<drive-id>?confirm=rehome" \
   deliberate command, by hand:
 
 ```sh
-kubectl -n <runsNamespace> delete pvc wardyn-drive-<drive-slug>-<home>
+kubectl delete --raw /api/v1/namespaces/<runsNamespace>/persistentvolumeclaims/<the claim> -f claim.precondition
 ```
+
+- `<the claim>` is the one the departed person's home resolves to: `wardyn-drive-<drive-id-hex>-<home>` on an `id`
+  drive, `wardyn-drive-<drive-slug>-<home>` on a `slug` drive (see the rename caveat above).
+- Prefer the product's own verb below: it checks the claim against the departed person's own subject. By hand, two
+  people can resolve to one home, so a matching drive and home do not prove the claim is theirs.
+- Before you run it by hand, check that the person's runs have ended. Then run step 2 of the rename caveat above for
+  `<the claim>` and the departed person's home: it writes `claim.precondition` and prints `CLEAR`.
+- Then check the claim's `wardyn.subject` is the departed person's digest. The digest is the first 20 hex characters
+  of the sha256 of their home subject in lower case (`home_subject` on `POST /drives/preview`, else their sign-in
+  subject): `printf %s '<subject in lower case>' | sha256sum | cut -c1-20`. A different value is another person's
+  claim. A claim with no `wardyn.subject` is deleted only when no remaining allocation resolves to its home.
+- Rerun the pod check just before the delete. A conflict means the claim changed: keep it. If any of that cannot be
+  shown, keep the claim.
 
 - or, when `drives.reclaim.enabled` is set, through the product's own verb
   (`wardyn drive reclaim <drive-id> --subject <sign-in subject> --yes`, super-admin
@@ -5559,8 +5933,8 @@ kubectl -n <runsNamespace> delete pvc wardyn-drive-<drive-slug>-<home>
   `home_subject` says which claim it used (the console does not yet show it).
 - The
   claim carries `wardyn.managed`, `wardyn.drive` (the drive's
-  row **id**, not its name, so the claims a rename orphans stay findable with the
-  `get pvc -l wardyn.drive=<drive-id>` above) and `wardyn.home` labels.
+  row **id**, not its name, so every claim of the drive, including any a `slug` rename left behind, stays findable
+  with the `get pvc -l wardyn.drive=<drive-id>` above) and `wardyn.home` labels.
 - That is the same
   pair the Docker driver stamps on a managed volume.
 - And it carries, deliberately, **no

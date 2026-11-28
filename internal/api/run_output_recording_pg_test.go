@@ -413,31 +413,157 @@ func (l *maskLab) stalePendingRecordingRun(secret string) types.AgentRun {
 const staleRecordingGapRows = `SELECT count(*) FROM run_outputs
 	WHERE run_id=$1 AND source='stdout' AND capture_gap AND captured_at IS NOT NULL`
 
-// A stale pending row whose recording was erased ends as a capture gap on the next sweep, with its reason on the
-// run.output.finalize row, instead of staying pending for good.
+// settledRecordingGapRows counts run's captured, empty recording gap: what a stale pending row settles to when its
+// recording can never give the output.
+const settledRecordingGapRows = `SELECT count(*) FROM run_outputs WHERE run_id=$1 AND source='recording' AND capture_gap
+	AND incomplete AND captured_at IS NOT NULL AND output = ''::bytea`
+
+// wantSettledRecordingGap fails unless run's stale pending row settled as a recording gap, not a stdout gap.
+func (l *maskLab) wantSettledRecordingGap(run uuid.UUID) {
+	l.t.Helper()
+	if n := l.count(staleRecordingGapRows, run); n != 0 {
+		l.t.Fatalf("stdout gap rows = %d, want none: a gap the recording left is the recording's", n)
+	}
+	if n := l.count(settledRecordingGapRows, run); n != 1 {
+		l.t.Fatalf("recording gap rows = %d, want one", n)
+	}
+}
+
+// erasedRecordingReplica is a recording replica whose recording store answers every read as erased.
+func (l *maskLab) erasedRecordingReplica() replica {
+	rp := l.recordingReplica()
+	rp.srv.cfg.RecordingStore = &outputRecordingStore{Store: rp.srv.cfg.RecordingStore, open: func(context.Context, string) (io.ReadCloser, error) {
+		return nil, recording.ErrErased
+	}}
+	return rp
+}
+
+// wantErasedRecordingGap fails unless run's output is the recording gap an erasure settles to: no stdout gap, one
+// captured recording gap, read through the fence as no row, and one run.output.finalize row with reason
+// recording_erased.
+func (l *maskLab) wantErasedRecordingGap(run uuid.UUID) {
+	l.t.Helper()
+	l.wantSettledRecordingGap(run)
+	if l.count(`SELECT count(*) FROM run_output_recording_recovery WHERE run_id=$1 AND erased_at IS NOT NULL`, run) != 1 {
+		l.t.Fatal("the erased recording was not fenced")
+	}
+	if row, found, err := store.NewPG(l.pool).GetRunOutput(l.t.Context(), run); err != nil || found || !row.RecordingErased {
+		l.t.Fatalf("stored row = %+v found=%v err=%v, want no row and the recording erased", row, found, err)
+	}
+	if n := l.finalizeReasonCount("recording_erased"); n != 1 {
+		l.t.Fatalf("run.output.finalize rows with reason recording_erased = %d, want 1", n)
+	}
+}
+
+// A stale pending row whose recording was erased ends on the next sweep as a recording gap, with its reason on the
+// run.output.finalize row, instead of staying pending for good. The gap keeps the recording as its source, so the
+// fence reads it as no row and a reader of the recording is told it was erased (410), as for a recovered row
+// erased after its recovery; an empty stdout gap would be served as a 200 capture gap.
 func TestRecordingOutputPG_StalePendingOnAnErasedRecordingEndsAsAGap(t *testing.T) {
 	l := newMaskLab(t)
 	run := l.stalePendingRecordingRun("erased-stale-secret-value")
-	b := l.recordingReplica()
-	b.srv.cfg.RecordingStore = &outputRecordingStore{Store: b.srv.cfg.RecordingStore, open: func(context.Context, string) (io.ReadCloser, error) {
-		return nil, recording.ErrErased
-	}}
+	b := l.erasedRecordingReplica()
 	if err := b.srv.SweepRunOutputs(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if l.count(staleRecordingGapRows, run.ID) != 1 {
-		t.Fatal("a stale pending row on an erased recording did not end as a capture gap")
+	l.wantErasedRecordingGap(run.ID)
+	if code, _, body := l.readOutput(b, run.ID); code != http.StatusGone || !strings.Contains(body, `"reason":"`+reasonRecordingErased+`"`) {
+		t.Fatalf("read after the sweep = %d %s, want 410 %s", code, body, reasonRecordingErased)
 	}
-	if l.count(`SELECT count(*) FROM run_output_recording_recovery WHERE run_id=$1 AND erased_at IS NOT NULL`, run.ID) != 1 {
-		t.Fatal("the erased recording was not fenced")
+}
+
+// A pending row the sweep has not reached yet, on an erased recording, settles at the read door as the sweep
+// settles it: the first read already gets the answer every later read gets, a later sweep changes nothing, and the
+// read is never told the output is still being captured.
+func TestRecordingOutputPG_PendingRowOnAnErasedRecordingAnswersTheSameBeforeAndAfterTheSweep(t *testing.T) {
+	l := newMaskLab(t)
+	a := l.recordingReplica()
+	run := l.run()
+	a.dispatch(l.t, run, "erased-pending-secret-value")
+	run = l.recordingRunEnded(run)
+	if _, err := l.pool.Exec(t.Context(), `INSERT INTO run_outputs (run_id, source, claimed_at) VALUES ($1, 'stdout', now())`, run.ID); err != nil {
+		t.Fatal(err)
 	}
-	if n := l.finalizeReasonCount("recording_erased"); n != 1 {
-		t.Fatalf("run.output.finalize rows with reason recording_erased = %d, want 1", n)
+	if err := store.NewPG(l.pool).QueueRecordingRunOutput(t.Context(), run.ID, 0, time.Minute, true); err != nil {
+		t.Fatal(err)
+	}
+	b := l.erasedRecordingReplica()
+	code, _, first := l.readOutput(b, run.ID)
+	if code != http.StatusGone || !strings.Contains(first, `"reason":"`+reasonRecordingErased+`"`) || strings.Contains(first, "still being captured") {
+		t.Fatalf("first read of the pending row = %d %s, want 410 %s", code, first, reasonRecordingErased)
+	}
+	l.wantErasedRecordingGap(run.ID)
+	if _, err := l.pool.Exec(t.Context(), `UPDATE run_outputs SET claimed_at = now() - interval '10 minutes' WHERE run_id=$1`, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.srv.SweepRunOutputs(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if code2, _, again := l.readOutput(b, run.ID); code2 != code || again != first {
+		t.Fatalf("read after the sweep = %d %s, want the first read's %d %s", code2, again, code, first)
+	}
+	l.wantErasedRecordingGap(run.ID)
+}
+
+// The control: stdout a gone replica left as live chunks is genuine output, and an erased recording does not hide
+// it. The sweep writes the row from the chunks, and the read serves those bytes.
+func TestRecordingOutputPG_StdoutChunksOutliveAnErasedRecording(t *testing.T) {
+	l := newMaskLab(t)
+	run := l.stalePendingRecordingRun("erased-chunks-secret-value")
+	if _, err := store.NewPG(l.pool).AppendRunOutputChunk(t.Context(), run.ID, "gone-replica", []byte("genuine stdout\n"), 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	b := l.erasedRecordingReplica()
+	if err := b.srv.SweepRunOutputs(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if n := l.count(`SELECT count(*) FROM run_outputs WHERE run_id=$1 AND source='recording'`, run.ID); n != 0 {
+		t.Fatalf("recording rows = %d, want none: the chunks are the run's output", n)
+	}
+	code, got, body := l.readOutput(b, run.ID)
+	if code != http.StatusOK || got.Source != "stdout" || got.Output != "genuine stdout\n" {
+		t.Fatalf("read = %d %s, want 200 with the chunks' stdout", code, body)
+	}
+}
+
+// A row an earlier release left, an empty stdout gap written the old way as a recovery's give-up on a run whose
+// output was queued for its recording, reads after the recording's erasure as the erased recording's gap: no row,
+// and 410 recording_erased to a reader of the recording. Captured stdout beside the same erasure keeps its 200.
+func TestRecordingOutputPG_LegacyStdoutGapOnAnErasedRecordingReadsAsNoRow(t *testing.T) {
+	l := newMaskLab(t)
+	b := l.erasedRecordingReplica()
+	pg := store.NewPG(l.pool)
+	erasedRun := func() uuid.UUID {
+		run := l.recordingRunEnded(l.run())
+		if _, err := l.pool.Exec(t.Context(), `INSERT INTO run_output_recording_recovery
+			(run_id, requested_generation, completed_generation, erased_at) VALUES ($1, 1, 1, now())`, run.ID); err != nil {
+			t.Fatal(err)
+		}
+		return run.ID
+	}
+	legacy := erasedRun()
+	// The statement the gap write ran before this release: the row's source stays stdout.
+	if _, err := l.pool.Exec(t.Context(), `INSERT INTO run_outputs (run_id, source, capture_gap, captured_at)
+		VALUES ($1, 'stdout', true, now())`, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if row, found, err := pg.GetRunOutput(t.Context(), legacy); err != nil || found || !row.RecordingErased {
+		t.Fatalf("legacy gap = %+v found=%v err=%v, want no row and the recording erased", row, found, err)
+	}
+	if code, _, body := l.readOutput(b, legacy); code != http.StatusGone || !strings.Contains(body, `"reason":"`+reasonRecordingErased+`"`) {
+		t.Fatalf("read of the legacy gap = %d %s, want 410 %s", code, body, reasonRecordingErased)
+	}
+	captured := erasedRun()
+	if err := pg.SaveFinalRunOutput(t.Context(), store.RunOutput{RunID: captured, Output: []byte("captured stdout\n"), Source: "stdout"}); err != nil {
+		t.Fatal(err)
+	}
+	if code, got, body := l.readOutput(b, captured); code != http.StatusOK || got.Source != "stdout" || got.Output != "captured stdout\n" {
+		t.Fatalf("read of captured stdout = %d %s, want 200 with its bytes", code, body)
 	}
 }
 
 // A stale pending row whose recording read runs over its budget stays pending while the run ended recently, and
-// becomes a capture gap, reason recording_over_budget, once the run ended longer ago than the give-up.
+// becomes a recording gap, reason recording_over_budget, once the run ended longer ago than the give-up.
 func TestRecordingOutputPG_StalePendingOverBudgetEndsAsAGapAfterTheGiveUp(t *testing.T) {
 	l := newMaskLab(t)
 	run := l.stalePendingRecordingRun("slow-stale-secret-value")
@@ -464,9 +590,7 @@ func TestRecordingOutputPG_StalePendingOverBudgetEndsAsAGapAfterTheGiveUp(t *tes
 	if err := b.srv.SweepRunOutputs(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if l.count(staleRecordingGapRows, run.ID) != 1 {
-		t.Fatal("a stale pending row over its read budget past the give-up did not end as a capture gap")
-	}
+	l.wantSettledRecordingGap(run.ID)
 	if n := l.finalizeReasonCount("recording_over_budget"); n != 1 {
 		t.Fatalf("run.output.finalize rows with reason recording_over_budget = %d, want 1", n)
 	}

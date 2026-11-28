@@ -119,6 +119,15 @@ func portalAdmissionAudit(d types.Delegate) map[string]any {
 	return map[string]any{"group": d.Group != "", "claim": claim, "portal_managed": d.PortalManagedAdmission}
 }
 
+// portalRevocations is the cutoff store an issuer portal's exchange and grants are checked on: the console's
+// when console sign-in is configured, else the one cmd/wardynd wires for issuer portals alone. nil is neither.
+func (s *Server) portalRevocations() oidc.SessionRevocations {
+	if s.cfg.SessionRevocations != nil {
+		return s.cfg.SessionRevocations
+	}
+	return s.cfg.PortalRevocations
+}
+
 // portalExchange is the exchange for an issuer portal d, which authenticateDelegate has just resolved live.
 // Every refusal fails closed and mints nothing, and every decision past client authentication writes a
 // delegation.exchange row naming the portal, the issuer and k, and never a token or a claim value.
@@ -164,6 +173,14 @@ func (s *Server) portalExchange(w http.ResponseWriter, r *http.Request, d types.
 		unavailable(reasonPortalUnavailable, nil)
 		return
 	}
+	// The person's suspension cutoff is read on every exchange. With no store to read it on, a subject token
+	// issued before a suspension would pass once the person is reactivated, so nothing is exchanged.
+	rev := s.portalRevocations()
+	if rev == nil {
+		slog.ErrorContext(ctx, "api: an issuer portal exchanged, but this server has no session cutoff store to check the person on")
+		unavailable(reasonPortalUnavailable, nil)
+		return
+	}
 	if actorToken != "" {
 		deny(http.StatusBadRequest, "invalid_request", "", reasonActorTokenUnsupported, nil)
 		return
@@ -190,25 +207,23 @@ func (s *Server) portalExchange(w http.ResponseWriter, r *http.Request, d types.
 	}
 	// The revocation sequence is read before the person's cutoff is checked, as the console exchange does,
 	// so a suspension that lands between the identity's commit and the grant's still ends the grant.
-	issue, err := s.mintIssue(ctx, subj.Principal, authorizedAt)
+	issue, err := mintIssueOn(ctx, rev, nil, subj.Principal, authorizedAt)
 	if err != nil {
 		slog.ErrorContext(ctx, "api: revocation order lookup failed; portal exchange refused", "error", err)
 		s.metrics.authStoreErrorInc()
 		failed(http.StatusServiceUnavailable, "temporarily_unavailable", "session revocation lookup failed", subj.Principal, "revocation_order_lookup")
 		return
 	}
-	if s.cfg.SessionRevocations != nil {
-		revoked, err := s.cfg.SessionRevocations.IsSessionRevoked(ctx, subj.Principal, "", subj.IssuedAt)
-		if err != nil {
-			slog.ErrorContext(ctx, "api: session-revocation lookup failed; portal exchange refused", "error", err)
-			s.metrics.authStoreErrorInc()
-			failed(http.StatusServiceUnavailable, "temporarily_unavailable", "session revocation lookup failed", subj.Principal, "session_revocation_lookup")
-			return
-		}
-		if revoked {
-			deny(http.StatusBadRequest, "invalid_grant", subj.Principal, "session_revoked", nil)
-			return
-		}
+	revoked, err := rev.IsSessionRevoked(ctx, subj.Principal, "", subj.IssuedAt)
+	if err != nil {
+		slog.ErrorContext(ctx, "api: session-revocation lookup failed; portal exchange refused", "error", err)
+		s.metrics.authStoreErrorInc()
+		failed(http.StatusServiceUnavailable, "temporarily_unavailable", "session revocation lookup failed", subj.Principal, "session_revocation_lookup")
+		return
+	}
+	if revoked {
+		deny(http.StatusBadRequest, "invalid_grant", subj.Principal, "session_revoked", nil)
+		return
 	}
 	// The user type is the portal's own, never a claim, and must still exist.
 	exists, err := s.userTypeExists(ctx, d.UserType)
@@ -544,20 +559,26 @@ func (s *Server) servePortalGrant(w http.ResponseWriter, r *http.Request, tok st
 		return true
 	}
 	// The person's own cutoff and identity, at epoch -1 as every credential lane asks: a suspended, purged
-	// or revoked person is refused at the next request.
-	if s.cfg.SessionRevocations != nil {
-		status, rerr := oidc.CheckSession(r.Context(), s.cfg.SessionRevocations, g.Principal, "", oidc.Issue{At: g.CreatedAt, Seq: g.RevSeq}, -1)
-		if rerr != nil {
-			slog.ErrorContext(r.Context(), "api: session-revocation lookup failed; this portal grant could not be authenticated",
-				"error", rerr, "path", r.URL.Path)
-			s.metrics.authStoreErrorInc()
-			writeErrorReason(w, http.StatusServiceUnavailable, reasonTokenLookupUnavailable, "delegated token lookup failed")
-			return true
-		}
-		if status != oidc.SessionLive {
-			fallback.ServeHTTP(w, r)
-			return true
-		}
+	// or revoked person is refused at the next request. A server with no cutoff store cannot ask, and answers
+	// as for a failed lookup: a grant another replica minted is never served unchecked.
+	rev := s.portalRevocations()
+	if rev == nil {
+		slog.ErrorContext(r.Context(), "api: a portal grant was presented, but this server has no session cutoff store to check the person on",
+			"path", r.URL.Path)
+		writeErrorReason(w, http.StatusServiceUnavailable, reasonTokenLookupUnavailable, "delegated token lookup failed")
+		return true
+	}
+	status, rerr := oidc.CheckSession(r.Context(), rev, g.Principal, "", oidc.Issue{At: g.CreatedAt, Seq: g.RevSeq}, -1)
+	if rerr != nil {
+		slog.ErrorContext(r.Context(), "api: session-revocation lookup failed; this portal grant could not be authenticated",
+			"error", rerr, "path", r.URL.Path)
+		s.metrics.authStoreErrorInc()
+		writeErrorReason(w, http.StatusServiceUnavailable, reasonTokenLookupUnavailable, "delegated token lookup failed")
+		return true
+	}
+	if status != oidc.SessionLive {
+		fallback.ServeHTTP(w, r)
+		return true
 	}
 	ctx := withHumanIdentity(oidc.WithRevocationSeq(r.Context(), g.Principal, g.RevSeq), g.Principal, "", oidc.RoleUser, g.UserType, []string{}, false)
 	r = r.WithContext(audit.WithDelegation(ctx, types.DelegationVia{Delegate: g.DelegateID, Grant: g.ID}))

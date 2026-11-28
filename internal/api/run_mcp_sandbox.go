@@ -97,9 +97,41 @@ func (s *Server) mcpSandboxSeams() (store.RunMCPSandboxStore, runner.MCPSandboxe
 	return st, m, ok && mok
 }
 
-// mcpSandboxIDOf is the runner's name for row, which a row with no sandbox ref still has.
-func mcpSandboxIDOf(run types.AgentRun, row store.RunMCPSandbox) runner.MCPSandboxID {
-	return mcpSandboxIDAt(run, row.Ordinal)
+// mcpRank is the rank of the run's server at ordinal: the count of rows, the run's MCP rows, at a lower
+// ordinal. Dispatch writes each server's row in ordinal order, after the rows before it, and no row is ever
+// removed, so this is the rank dispatch gave the server (mcpServer.rank) even once a component leaves the
+// snapshot.
+func mcpRank(rows []store.RunMCPSandbox, ordinal int) int {
+	n := 0
+	for _, r := range rows {
+		if r.Ordinal < ordinal {
+			n++
+		}
+	}
+	return n
+}
+
+// mcpSandboxIDIn is the runner's name for row, one of rows (all the run's rows), which a row with no sandbox
+// ref still has.
+func mcpSandboxIDIn(run types.AgentRun, rows []store.RunMCPSandbox, row store.RunMCPSandbox) runner.MCPSandboxID {
+	return mcpSandboxIDAt(run, row.Ordinal, mcpRank(rows, row.Ordinal))
+}
+
+// mcpSandboxIDOf is mcpSandboxIDIn for a caller that holds row alone: it reads the run's rows. A read that
+// fails leaves the rank -1, which a substrate that names objects by rank refuses, so that kill fails and is
+// retried as any failed kill is.
+func (s *Server) mcpSandboxIDOf(ctx context.Context, run types.AgentRun, row store.RunMCPSandbox) runner.MCPSandboxID {
+	st, _, ok := s.mcpSandboxSeams()
+	if !ok {
+		return mcpSandboxIDAt(run, row.Ordinal, -1)
+	}
+	rows, err := st.ListRunMCPSandboxes(ctx, run.ID)
+	if err != nil {
+		slog.WarnContext(ctx, "wardynd: the run's MCP servers could not be read to name one's sandbox", slog.String("run_id", run.ID.String()),
+			slog.String("server", row.ServerKey), slog.Any("err", err))
+		return mcpSandboxIDAt(run, row.Ordinal, -1)
+	}
+	return mcpSandboxIDIn(run, rows, row)
 }
 
 // endRunMCPSandboxes ends every MCP sandbox of the run that is not stopped: each one's proxy is stopped
@@ -132,7 +164,7 @@ func (s *Server) endRunMCPSandboxes(ctx context.Context, runID uuid.UUID, cause 
 	for _, row := range rows {
 		if mcpRowUp(row) {
 			s.endMCPSandbox(ctx, run, row, cause)
-		} else if kerr := m.KillMCPSandbox(ctx, mcpSandboxIDOf(run, row)); kerr != nil {
+		} else if kerr := m.KillMCPSandbox(ctx, mcpSandboxIDIn(run, rows, row)); kerr != nil {
 			slog.WarnContext(ctx, "wardynd: killing a stopped MCP server's sandbox failed", slog.String("run_id", runID.String()),
 				slog.String("server", row.ServerKey), slog.Any("err", kerr))
 		}
@@ -153,7 +185,7 @@ func (s *Server) endMCPSandbox(ctx context.Context, run types.AgentRun, row stor
 	if !ok {
 		return true
 	}
-	if kerr := m.KillMCPSandbox(ctx, mcpSandboxIDOf(run, row)); kerr != nil {
+	if kerr := m.KillMCPSandbox(ctx, s.mcpSandboxIDOf(ctx, run, row)); kerr != nil {
 		slog.WarnContext(ctx, "wardynd: killing an MCP server's sandbox failed", slog.String("run_id", run.ID.String()),
 			slog.String("server", row.ServerKey), slog.Any("err", kerr))
 		if _, werr := st.FailMCPSandboxIfUp(ctx, run.ID, row.Ordinal, cause); werr != nil {
@@ -214,7 +246,7 @@ func (s *Server) confirmMCPSandboxesGone(ctx context.Context, run types.AgentRun
 		if mcpRowUp(row) {
 			gone = s.endMCPSandbox(ctx, run, row, mcpEndKilled)
 		} else {
-			gone = m.KillMCPSandbox(ctx, mcpSandboxIDOf(run, row)) == nil
+			gone = m.KillMCPSandbox(ctx, mcpSandboxIDIn(run, rows, row)) == nil
 		}
 		if !gone {
 			left = append(left, row.ServerKey)
@@ -560,7 +592,8 @@ func (s *Server) buildMCPSandbox(ctx context.Context, run types.AgentRun, image 
 	platform := map[string]string{"WARDYN_MITM_CA_PEM": string(caCert), "WARDYN_MCP_LAUNCH_JSON": string(mustJSON(srv.def.MCP.Launch))}
 	runner.SetSandboxCATrustVars(platform, false)
 	return mcpBuilt{sealed: sealed, jti: tok.JTI, spec: runner.MCPSandboxSpec{
-		ID: mcpSandboxIDAt(run, srv.ordinal), ServerKey: srv.key, Image: image, Launch: *srv.def.MCP.Launch,
+		ID: mcpSandboxIDAt(run, srv.ordinal, srv.rank), ServerKey: srv.key, Image: image, ImageArches: run.ImageArches,
+		NoNetwork: noNetworkPreset(run.WallPreset), Launch: *srv.def.MCP.Launch,
 		Env: own.env, SecretEnv: own.secretEnv, ManagedFiles: own.files, PlatformEnv: platform, ProxyConfig: cfgJSON,
 		RelayTokenSHA256: relaySHA, Resources: resourceLimitsToRunner(pol.spec.Resources), RelayRank: srv.rank,
 	}}, nil
@@ -572,9 +605,10 @@ func mcpSandboxRef(run types.AgentRun, ordinal int) string {
 	return run.ID.String() + "/mcp/" + strconv.Itoa(ordinal)
 }
 
-// mcpSandboxIDAt is the runner's name for the run's sandbox at ordinal.
-func mcpSandboxIDAt(run types.AgentRun, ordinal int) runner.MCPSandboxID {
-	return runner.MCPSandboxID{RunID: run.ID, Ordinal: ordinal, Class: run.ConfinementClass}
+// mcpSandboxIDAt is the runner's name for the run's sandbox at ordinal and rank, and the one place an id is
+// built: a pooled run's carries its pool executor, so the sandbox goes where the agent went.
+func mcpSandboxIDAt(run types.AgentRun, ordinal, rank int) runner.MCPSandboxID {
+	return runner.MCPSandboxID{RunID: run.ID, Ordinal: ordinal, Rank: rank, Class: run.ConfinementClass, Executor: run.RunnerPoolExecutor}
 }
 
 // mcpReserved is what a sandbox's row records it reserves.
@@ -643,6 +677,25 @@ func (s *Server) keepFinalWithMCPSandboxes(ctx, createCtx context.Context, run t
 	ceiling dispatchCeiling, site types.SiteConfig, siteErr error, stopCreateLease func()) bool {
 	return s.createRunMCPSandboxesAt(ctx, createCtx, run, spec, d, layers, ceiling, site, siteErr, stopCreateLease) &&
 		s.keepFinalRunProxyConfig(ctx, run, spec.ProxyConfig, stopCreateLease)
+}
+
+// completeSpecKeepFinal is dispatch's last spec steps before the stored spec: the file_secret files and the
+// masking manifest (completeMaskManifestWithFileSecrets), then the run's MCP sandboxes and the final proxy
+// config (keepFinalWithMCPSandboxes), in that order. false: the run failed, with its audit row.
+func (s *Server) completeSpecKeepFinal(ctx, createCtx context.Context, run types.AgentRun, policy types.RunPolicySpec,
+	rows []types.CredentialGrant, patBroker bool, spec *runner.SandboxSpec, resident *[]residentValue, d *mcpSandboxDispatch,
+	layers []sealLayer, ceiling dispatchCeiling, site types.SiteConfig, siteErr error, stopCreateLease func()) bool {
+	return s.completeMaskManifestWithFileSecrets(ctx, run, policy, rows, patBroker, spec, resident) &&
+		s.keepFinalWithMCPSandboxes(ctx, createCtx, run, spec, d, layers, ceiling, site, siteErr, stopCreateLease)
+}
+
+// startRecordingThenMCPSandboxes is dispatch's recording step (startRunRecording), then the start of the
+// run's MCP sandboxes (startRunMCPSandboxes) on the run as that step left it. false: the run failed.
+func (s *Server) startRecordingThenMCPSandboxes(ctx, createCtx context.Context, run *types.AgentRun, spec *runner.SandboxSpec,
+	policy types.RunPolicySpec, ceiling dispatchCeiling, site types.SiteConfig, siteErr error, interactive bool,
+	d *mcpSandboxDispatch, stopCreateLease func()) bool {
+	return s.startRunRecording(ctx, run, spec, policy, ceiling, site, siteErr, interactive) &&
+		s.startRunMCPSandboxes(ctx, createCtx, *run, d, stopCreateLease)
 }
 
 // createRunMCPSandboxesAt is createRunMCPSandboxes on the base mcpPolicyBaseAt reads: P_run is the agent's
@@ -800,7 +853,7 @@ func (s *Server) startRunMCPSandboxes(ctx, createCtx context.Context, run types.
 	var waiting []mcpMade
 	for _, made := range d.made {
 		s.auditMCPPolicyResolve(ctx, run.ID, made.srv.ordinal, made.srv.key, made.pol)
-		id := mcpSandboxIDAt(run, made.srv.ordinal)
+		id := mcpSandboxIDAt(run, made.srv.ordinal, made.srv.rank)
 		if err := m.StartMCPSandbox(ctx, id); err != nil {
 			_ = m.KillMCPSandbox(ctx, id)
 			cause := mcpCreateCause(err, mcpFailStart)
@@ -821,7 +874,7 @@ func (s *Server) startRunMCPSandboxes(ctx, createCtx context.Context, run types.
 wait:
 	for len(waiting) > 0 {
 		waiting = slices.DeleteFunc(waiting, func(made mcpMade) bool {
-			sb, err := m.MCPSandboxStatus(ctx, mcpSandboxIDAt(run, made.srv.ordinal))
+			sb, err := m.MCPSandboxStatus(ctx, mcpSandboxIDAt(run, made.srv.ordinal, made.srv.rank))
 			return err == nil && sb.Live
 		})
 		if len(waiting) == 0 || !s.cfg.Now().Before(deadline) {
@@ -837,7 +890,7 @@ wait:
 	wctx, cancel := mcpReviveWriteContext(ctx)
 	defer cancel()
 	for _, made := range waiting {
-		_ = m.KillMCPSandbox(wctx, mcpSandboxIDAt(run, made.srv.ordinal))
+		_ = m.KillMCPSandbox(wctx, mcpSandboxIDAt(run, made.srv.ordinal, made.srv.rank))
 		if ok, _ := st.FailMCPSandboxIfUp(wctx, run.ID, made.srv.ordinal, mcpFailReadiness); ok {
 			s.auditMCPSandboxEnd(wctx, run.ID, types.ActorSystem, "wardynd", &made.row, "failure", mcpFailReadiness)
 		}

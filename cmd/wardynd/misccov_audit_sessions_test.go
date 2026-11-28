@@ -143,6 +143,26 @@ func TestMiscCovSessionRevocationsForMountsOnlyWithOIDC(t *testing.T) {
 	}
 }
 
+// Issuer portals get the durable cutoff store from the portal verifier set alone, with console sign-in off, so a
+// portal exchange can refuse a subject token issued before the person's suspension.
+func TestMiscCovPortalRevocationsWiredWithoutConsoleOIDC(t *testing.T) {
+	pool, _ := miscCovClosedPool(t)
+	if got := sessionRevocationsFor(nil, pool); got != nil {
+		t.Fatalf("control: with console sign-in off the console store was wired: %T", got)
+	}
+	got := portalRevocationsFor(&oidc.PortalIssuers{}, pool)
+	pr, ok := got.(*pgSessionRevocations)
+	if !ok || pr.pool != pool {
+		t.Fatalf("with issuer portals built and console sign-in off got %T, want a *pgSessionRevocations over the given pool", got)
+	}
+	if _, ordered := got.(oidc.RevocationOrder); !ordered {
+		t.Error("the portal store does not order cuts, so a portal grant would carry no revocation sequence")
+	}
+	if got := portalRevocationsFor(nil, pool); got != nil {
+		t.Errorf("with no portal verifier set got %T, want nil", got)
+	}
+}
+
 func TestMiscCovSessionRevocationsAppNow(t *testing.T) {
 	fixed := time.Now().UTC().Truncate(time.Second)
 	if got := (&pgSessionRevocations{now: func() time.Time { return fixed }}).appNow(); !got.Equal(fixed) {

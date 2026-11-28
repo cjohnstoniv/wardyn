@@ -254,6 +254,7 @@ func (m *meeter) validatePresence(ov Overlay) {
 	if negativeLocalFolderCap(c.LocalFolders) {
 		m.fail(ReasonOverlayInvalid, "local_folders", "local_folders: a cap is a positive number of MiB")
 	}
+	m.validateHoldUnattended(c.PushRules)
 	m.validateNonNegative(ov)
 	if d := ov.Limits.DenyPlacements; d != nil {
 		for _, p := range *d {

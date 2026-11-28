@@ -172,6 +172,9 @@ func (s *Server) reviveSupported(ctx context.Context, run types.AgentRun, startA
 	if !ok {
 		return nil, nil, nil, false, reviveUnsupported()
 	}
+	if run.GPU != types.GPUNone && (run.LostReason == types.LostReboot || run.LostReason == types.LostEnded) {
+		return nil, nil, nil, false, reviveRefused(http.StatusConflict, reasonReviveGPUAgentStart, "run has a GPU, so its stopped agent is not started again; start a new run")
+	}
 	if rerr := s.reviveEligible(ctx, run, startAgent); rerr != nil {
 		return nil, nil, nil, false, rerr
 	}
@@ -182,6 +185,9 @@ func (s *Server) reviveSupported(ctx context.Context, run types.AgentRun, startA
 	starter, canStart := s.cfg.Runner.(runner.SandboxStarter)
 	if rebooted && !canStart {
 		return nil, nil, nil, false, reviveUnsupported()
+	}
+	if rebooted && run.GPU != types.GPUNone {
+		return nil, nil, nil, false, reviveRefused(http.StatusConflict, reasonReviveGPUAgentStart, "run has a GPU, so its stopped agent is not started again; start a new run")
 	}
 	if rebooted && !startAgent {
 		return nil, nil, nil, false, reviveRefused(http.StatusConflict, reasonReviveBulkCannotStartAgent,
@@ -374,6 +380,14 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 			return reviveResult{}, rerr
 		}
 	}
+	s.reviveSucceeded(ctx, lockCtx, reviver, run, gen, rebooted, len(edits) > 0, data, actorType, actor)
+	return reviveResult{RunID: run.ID, DeniedAdded: nonNilStrings(re.added), ProxyRelease: version.Version, AgentStarted: rebooted, generation: gen}, nil
+}
+
+// reviveSucceeded is a successful revive's last steps, in this order: this replica's lease-ended mark and
+// lost cut cleared, the proxy release recorded, the run.revive success row, then the run's MCP servers.
+func (s *Server) reviveSucceeded(ctx, lockCtx context.Context, reviver store.RunReviver, run types.AgentRun, gen int,
+	rebooted, edit bool, data map[string]any, actorType types.ActorType, actor string) {
 	s.leaseEnded.Delete(run.ID)
 	s.lostCuts.Delete(run.ID) // only a revive that succeeded clears this replica's cut
 	if err := reviver.SetRunProxyRelease(ctx, run.ID, version.Version); err != nil {
@@ -385,9 +399,8 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 	s.recordAudit(ctx, s.auditEvent(&run.ID, actorType, actor, "run.revive", run.ID.String(), "success", mustJSON(data)))
 	// The run's MCP servers last, on a bound of their own: nothing of theirs changes the revive's answer.
 	mcpCtx, endMCP := reviveMCPContext(ctx, lockCtx)
-	s.reviveMCPSandboxes(mcpCtx, run, gen, rebooted, len(edits) > 0)
+	s.reviveMCPSandboxes(mcpCtx, run, gen, rebooted, edit)
 	endMCP()
-	return reviveResult{RunID: run.ID, DeniedAdded: nonNilStrings(re.added), ProxyRelease: version.Version, AgentStarted: rebooted, generation: gen}, nil
 }
 
 // claimRevive is reviveRunProxy's claim (store.RunReviver.MarkRunRevived). A

@@ -280,6 +280,10 @@ func TestKill_DeliveredByCallThenPendingSettlesOnce(t *testing.T) {
 	id := createLocal(t, m, org)
 	ref := id.String()
 	ctx := t.Context()
+	// The create's own mutation is released, as the dispatcher does once the create returns.
+	if err := m.MutationFinished(ctx, runnerwire.MethodCreateSandbox, "", id, uuid.Nil, nil); err != nil {
+		t.Fatal(err)
+	}
 	if err := m.BeforeRefCall(ctx, runnerwire.MethodKill, ref, uuid.Nil); err != nil {
 		t.Fatalf("the kill call: %v", err)
 	}
@@ -288,6 +292,10 @@ func TestKill_DeliveredByCallThenPendingSettlesOnce(t *testing.T) {
 	}
 	if err := m.AfterRefCall(ctx, runnerwire.MethodKill, ref, "", uuid.Nil); err != nil {
 		t.Fatalf("the kill call's settlement: %v", err)
+	}
+	// The dispatcher releases the call's mutation once it returns, as the wire path does.
+	if err := m.MutationFinished(ctx, runnerwire.MethodKill, ref, uuid.Nil, uuid.Nil, nil); err != nil {
+		t.Fatalf("the kill call's completion: %v", err)
 	}
 	a := pendingContainment(m, id, types.RunnerActionKill)
 	first, err := m.apply(ctx, a)

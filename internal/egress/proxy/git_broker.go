@@ -134,15 +134,21 @@ var gitApprovalPollInterval = 2 * time.Second
 // gitServices is the closed set of valid ?service= values / smart-HTTP verbs.
 var gitServices = map[string]bool{"git-upload-pack": true, "git-receive-pack": true}
 
-// gitTokEntry caches one grant's minted broker credential. token/username/expiresAt are guarded by turn, a
-// one-slot semaphore that ALSO single-flights the mint so concurrent sub-requests don't stampede a double-mint
-// (fatal for a single-use approval-gated grant). A caller waits for the turn under its own budget and leaves when
-// its request ends, which a mutex could not offer. Backs both broker lanes (see brokeredToken).
+// gitTokEntry caches one grant's minted broker credential. turn is a one-slot semaphore that single-flights the
+// mint so concurrent sub-requests don't stampede a double-mint (fatal for a single-use approval-gated grant). A
+// caller waits for the turn under its own budget and leaves when its request ends, which a mutex could not offer.
+// token/username/expiresAt/shutdown are guarded by mu, which is held only for a read or a write and never across
+// a mint: it is the one place a finished mint is either cached or, once shutdown has begun, handed back, so
+// shutdown and the request that minted never both claim, or both miss, the same credential. Backs both broker
+// lanes (see brokeredToken).
 type gitTokEntry struct {
-	turn      chan struct{} // capacity 1: holding it is sending into it
+	turn chan struct{} // capacity 1: holding it is sending into it
+
+	mu        sync.Mutex
 	token     string
 	username  string
 	expiresAt int64 // unix ms; 0 = no expiry stated by the mint
+	shutdown  bool  // shutdown has begun handing this grant's token back; a mint that lands is handed back, not cached
 }
 
 // handleGitBroker serves /wardyn/gh/<org>/<repo>[.git]/<rest>. It is
@@ -368,9 +374,10 @@ func (p *Proxy) gitToken(ctx context.Context, grantID uuid.UUID) (string, error)
 // keeps the cache: checked at the top, again after the wait for the grant's turn, and again after a mint, whose
 // token is cached first so the next renewal serves it without a second mint.
 //
-// The acquisition budget (gitApprovalBudget) is armed before the wait for the turn, so a caller queued behind
-// another's acquisition spends its own budget waiting, leaves when its ctx ends, and takes only what is left into
-// its own mint.
+// The acquisition budget (gitApprovalBudget, or the request's remaining hold time under a via_org engine when that
+// is less) is armed before the wait for the turn, so a caller queued behind another's acquisition spends its own
+// budget waiting, leaves when its ctx ends, and takes only what is left into its own mint. With no budget left a
+// cached token is still served, and a caller that would have to wait or mint is refused at once.
 func (p *Proxy) brokeredToken(ctx context.Context, grantID uuid.UUID, wireUser func(mintUsername string) string) (token, username string, err error) {
 	if err := p.brokerOfflineErr(); err != nil {
 		return "", "", err
@@ -383,21 +390,43 @@ func (p *Proxy) brokeredToken(ctx context.Context, grantID uuid.UUID, wireUser f
 	}
 	p.gitTokMu.Unlock()
 
-	ctx, cancel := context.WithTimeout(ctx, gitApprovalBudget())
+	// Under a via_org engine the request's remaining hold time bounds the acquisition too: the wait for the
+	// turn, the mint and the approval wait all spend it. A sidecar request carries none.
+	budget := holdFor(ctx, gitApprovalBudget())
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
+	// A free turn is taken before the ctx is consulted, so a spent budget still reads the cache below.
 	select {
 	case e.turn <- struct{}{}:
-	case <-ctx.Done():
-		return "", "", fmt.Errorf("waiting for another request's Git credential: %w", ctx.Err())
+	default:
+		if budget <= 0 {
+			return "", "", fmt.Errorf("waiting for another request's Git credential: %w", context.DeadlineExceeded)
+		}
+		select {
+		case e.turn <- struct{}{}:
+		case <-ctx.Done():
+			return "", "", fmt.Errorf("waiting for another request's Git credential: %w", ctx.Err())
+		}
 	}
 	defer func() { <-e.turn }()
 	// The wait may have crossed the bound.
 	if err := p.brokerOfflineErr(); err != nil {
 		return "", "", err
 	}
-	if e.token != "" && (e.expiresAt == 0 ||
-		time.Now().Before(time.UnixMilli(e.expiresAt).Add(-brokerRefreshMargin))) {
-		return e.token, e.username, nil
+	e.mu.Lock()
+	stopped := e.shutdown
+	cachedTok, cachedUser, cachedExp := e.token, e.username, e.expiresAt
+	e.mu.Unlock()
+	if stopped {
+		return "", "", errGitHubAPIStopped
+	}
+	if cachedTok != "" && (cachedExp == 0 ||
+		time.Now().Before(time.UnixMilli(cachedExp).Add(-brokerRefreshMargin))) {
+		return cachedTok, cachedUser, nil
+	}
+	// The mint gets only what the wait left of the budget; none left refuses before asking.
+	if err := ctx.Err(); err != nil {
+		return "", "", fmt.Errorf("getting the Git credential: %w", err)
 	}
 	// Auto-mintable grants re-mint past TTL fine; approval-gated grants are
 	// single-use, so a run outliving the ~1h token TTL fails here (a pre-existing ceiling).
@@ -416,8 +445,18 @@ func (p *Proxy) brokeredToken(ctx context.Context, grantID uuid.UUID, wireUser f
 	// actually goes on the wire) would leave the real one in cleartext.
 	// Residual: only verbatim bytes of those renderings are caught.
 	registerBasicAuthCredential(p.maskKey, wireUser(user), tok)
+	e.mu.Lock()
+	if e.shutdown {
+		// Shutdown passed this grant while the mint was in flight and found nothing to hand back, so the
+		// credential is handed back here, once, and never cached.
+		e.mu.Unlock()
+		p.revokeGitHubAPIToken(ctx, grantID, tok)
+		return "", "", errGitHubAPIStopped
+	}
 	e.token, e.username, e.expiresAt = tok, user, expMs
-	// The mint, and an approval wait inside it, may have crossed the bound too; the token stays cached.
+	e.mu.Unlock()
+	// The mint, and an approval wait inside it, may have crossed the bound too; the token stays cached, and
+	// shutdown hands it back from there.
 	if err := p.brokerOfflineErr(); err != nil {
 		return "", "", err
 	}

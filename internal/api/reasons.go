@@ -282,8 +282,9 @@ const (
 
 	// POST /runs/{id}/revive and each run's result in POST /admin/runs/restart
 	// (#1342): the run's substrate cannot replace a proxy in place
-	// (runner.ErrReviveUnsupported; Kubernetes pins the proxy pod's IP in the
-	// agent pod). Nothing changed; stop the run and start a new one.
+	// (runner.ErrReviveUnsupported; on Kubernetes, only a server-cluster run
+	// lost in an outage and kept with its proxy stopped can be revived).
+	// Nothing changed; stop the run and start a new one.
 	reasonReviveUnsupported = "revive_unsupported"
 
 	// Policy readback (run_proxy_readback.go). POST /runs/{id}/revive: a start that must confirm its
@@ -425,6 +426,7 @@ const (
 	reasonGovernanceUnitRequestInvalid = "governance_unit_request_invalid" // the profile body did not decode
 	reasonGovernanceCeilingInvalid     = "governance_ceiling_invalid"      // the ceiling names a grant outside the deployment's own EligibleGrants, or one pairing twice
 	reasonGovernanceUnitNameConflict   = "governance_unit_name_conflict"   // a profile by that name already exists
+	reasonGovernanceUnitStale          = "governance_unit_stale"           // the unit was saved, or deleted, after the updated_at the PUT named as expected_updated_at
 	reasonGovernanceUnitInUse          = "governance_unit_in_use"          // the profile is still assigned; delete its assignments first
 	reasonGovernanceMembershipInvalid  = "governance_membership_invalid"   // the assignment fails validation
 	// Composed profiles (migration 0125). The first three are write refusals. The fourth is the SAME
@@ -988,3 +990,5 @@ const (
 	reasonRunForwardBusy           = "run_forward_busy"            // 429: the run already holds its most SSH channels, commands and forwards
 	reasonRunForwardFailed         = "run_forward_failed"          // 502: the runner could not start the relay
 )
+
+const reasonGPUUnknown = "gpu_unknown" // 400: gpu is not "nvidia" or "render"

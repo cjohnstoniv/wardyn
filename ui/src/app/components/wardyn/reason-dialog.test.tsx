@@ -144,3 +144,16 @@ describe("ReasonDialog", () => {
     expect(screen.getByRole("button", { name: "Approve" })).not.toBeDisabled();
   });
 });
+
+describe("ReasonDialog, a hold from an MCP server's sandbox", () => {
+  it("offers Once, This run and Until... and no Always", () => {
+    render(
+      <OperatorProvider operator securityOperator>
+        <ReasonDialog prompt={{ id: "a1", action: "approve", kind: "egress_domain", hideAlways: true }} hasWorkspace onClose={vi.fn()} onSubmit={vi.fn()} />
+      </OperatorProvider>,
+    );
+    const names = screen.getAllByRole("radio").map((r) => r.closest("label")?.textContent ?? "");
+    expect(names).toHaveLength(3);
+    expect(names.some((n) => n.startsWith("Always"))).toBe(false);
+  });
+});

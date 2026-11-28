@@ -16,20 +16,236 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Pause any run from `wardyn run pause` or the API. Where the runtime can freeze, pause freezes the agent in place and first writes the sandbox's files to disk. Where it cannot (Kubernetes runs kept on a drive, gVisor, Kata), or with `--stop`, pause asks the agent to exit so it saves its conversation, then stops it and keeps its files and drive; resume starts it again. Some runs cannot be paused, and the refusal says why (#2992).
 - A stopped pause now ends the run's credentials from before it: after a stopped pause, the previous run token cannot request credentials or approvals (three reporting endpoints are exempt from that check) and is also revoked at the identity provider where the provider can revoke a single token, run-scoped leases end and ask again, and each credential the run minted gets a revoke row recording its outcome. Eligible GitHub installation tokens (those with a sealed copy) are queued to be handed back. Azure DevOps personal access token revocation can remain unfinished or be refused, and a refused token can still work until it expires. Resume waits for the local pause steps to finish. Migration `0442_run_pause_revoke` adds the tables that record it.
 - A stopped pause records the agent's conversation on the work drive. Supported agents (Claude Code `--resume`, Codex `resume`) resume their conversation, in the directory it was started in, when the work drive contains a verified conversation record.
+- Container runs can ask for a GPU (`gpu`: `nvidia` through CDI, or `render` for `/dev/dri` render nodes), for people granted the new `gpu` feature. The run lands on this deployment's own Docker executor, a remote-hosted runner of its pool, when the operator sets `WARDYN_DOCKER_GPU`: CC1 runs only, never on a self-hosted or organization runner. Not yet tried on a GPU host. (#2958)
+- MCP servers that start from a command can run in a sandbox of their own on Kubernetes server deployments whose NetworkPolicies are enforced.
+- A unit update (`PUT /governance/units/{id}`) may name the `updated_at` it read as `expected_updated_at`; if the unit was saved or deleted since, nothing is written and the answer is `409` `governance_unit_stale`. A body without it is written as before. Unit changes drafted with the assistant always send it, so a rename can no longer put back a quota another administrator tightened after the draft read the unit.
 - An optional mutual TLS check on the proxy-to-control-plane hop (`WARDYN_INTERNAL_MTLS`, off by default; needs the SPIRE identity provider and the Kubernetes runner); the run token is still checked on every request (#4074).
+- The AI composer's run draft is now an editor: accept, discard or edit each proposed part, see the server's checks after every change, and send the draft on to New run's review.
+- Assistant drafts: a run, template or unit save made from your own assistant draft is marked on its audit row, and a held unit change stores the session id; the mark changes no verdict, risk or approval count.
+- Restrictions can combine over every user type a person's sign-in matches, not only the highest-priority one. Recorded only by default (`governance.restriction.alert`); applied with `WARDYN_IDENTITY_NARROWING=enforce` (#4073).
+- A unit or group decider approving an egress host request needs the same `egress_host` grant on that host as the run's owner. By default this is recorded only (`approval.authority.alert`); `WARDYN_IDENTITY_NARROWING=enforce` refuses the approve. Other approval kinds are unchanged (#4073).
+- Migration `0439_runner_walls` adds the `runner_walls` table: one narrow-only walls document per registered runner, for the runs placed on it (#3860). It is additive and changes no run until a runner's walls are saved.
+- Walls for a runner: a runner's owner can deny sites, block desktop directions, keep credentials out, refuse pushes and raise recording for every run on it (#3860).
+- A policy can hold a review push on an unattended run for an approver's decision with `push_rules.hold_unattended: hold`; an organisation or unit can refuse that in its ceiling (#3926).
+- `sponsor_cap` on a service identity (`wardyn service-identity create|update --sponsor-cap`), off by default: each request is capped by what the same request would give the identity's sponsor (#4073).
+- An MCP server that starts from a command now runs in a sandbox of its own. The run page lists each one with its state, Restart and Stop, and your organisation's Local MCP servers setting turns the feature on or off.
 
 ### Changed
 
+- Reviving your own run with a stale or truncated group snapshot now meets the restrictions on your other user types as a new run does: refused under `WARDYN_IDENTITY_NARROWING=enforce`, recorded under audit, instead of quietly dropping them. An admin's revive is unchanged.
+- A run on the server's own Kubernetes cluster that is lost in an outage is now kept, with its proxy stopped and no network, on a namespace whose network policy check passed, and its owner can revive it. Deleting such a run's proxy pod by hand no longer removes its agent (#4085).
 - The automatic pause now writes the sandbox's files to disk before freezing (#2992).
 - A governance limit set after a session opened now closes an open UI-app socket, noVNC or sign-in display, or inbound app socket within about a minute, and ends a desktop sign-in as an expired one ends; an open SSH connection made with a registered key still runs until it ends (#3943).
+- The console says a change waits for approval, not for a second person, where a change may need more than one approval.
+- An issuer portal reading the output of its person's run whose recording was erased, or could not be read in time or at all, now gets the same answer as for a run with no usable recording, not an empty capture gap, whether or not the server has finished settling that run's output, including output an earlier release settled. A portal is no longer served a capture gap that kept no bytes, or told that a finished run's output is still being captured: it gets the answer a run with no output gives. On a runner that does not capture output, a read that may not check the run's recording, or finds none, is told only that no command output is available, never that the recording has it. The SDK guide now says a run output read answers 200 only while output is kept, and 410 `run_output_expired` once the retention window or the in-memory tail's lifetime has passed.
+- A decision the egress proxy retries is stored once if it arrives within 24 hours of the first time the control plane stored it, whether it came in a batch, as the single post a batch falls back to, or from the audit spool after a restart; a later delivery can still store a second row. This corrects the 0.11.0-rc.2 note that a retried batch adds no duplicate rows. The guarantee needs an upgraded control plane: one that does not read the new identity headers stores the decision as before, and a retry can add a row. Duplicate rows already stored stay. The upgrade builds one index on the audit table, and audit writes wait while it builds; see Operations.
+- Known issue: a decision the control plane spools (the audit table was unavailable) is answered 202 and has its effects applied when it is spooled: the denial count, the run's idle and agent-activity clocks and the upstream fault hint. If that 202 is lost and the proxy retries directly before the spool drains, the retry is the decision's first database append and applies the same effects again, so one denial can count twice, the clocks can be refreshed again after their debounce, and an old fault hint can come back after the upstream recovered. Each of several spooled posts of one decision can do the same. A retry the database already holds applies none. Rows are still stored once. Tracked for 0.11.1: the spooled decision's effects will be applied once.
+
+### Security
+
+- The owner of a run kept on a Kubernetes runner after an outage can open it to copy work out only once Wardyn has seen the stop of that loss's proxy succeed; before, the door could open in the moment between the run being marked lost and its proxy being stopped.
+- An admin's replay of another person's session recording is sent only once its `recording.read` audit row has been written or held by the local audit spool. When neither accepts it, or the server has no audit recorder, the replay answers `503` with `Retry-After` and sends none of the recording.
+- With `WARDYN_START_AFTER_READBACK=on`, a run with extra containers is refused at create, and at dispatch when it was created before the setting: an extra container's command started with the sandbox and could change the shared work folder and drives before the proxy confirmed the run's policy.
+- A run that would mount a person's drive writable is checked again just before its sandbox is made: when the drive's write access was turned off since launch, or cannot be read, the run fails instead of mounting the drive writable. Turning a team drive's `members_can_write` off used to leave a run launched before that with a writable mount.
+- On Kubernetes, a CC2 or CC3 run's RuntimeClass is held at each create to the scheduling rule the runner applies at boot. A class made or changed after boot that let its pods onto any node, or onto the nodes other pods use, was admitted.
+- A SCIM user search (`userName`, `externalId` or `emails.value`) under an identity provider that serves more than one tenant now returns only people of the configured tenant, as reading a user by id already did. It used to list another tenant's people, with their work email and active state.
+- An issuer portal's token exchange now checks the person's suspension cutoff when console sign-in is not configured. A person suspended and then reactivated could otherwise exchange a provider token issued before the suspension. A server with no cutoff store to check refuses every issuer portal exchange.
+- `GET /scim/status` under an identity provider that serves more than one tenant now lists only the configured tenant's failed group removals and drives to reclaim. It used to show another tenant's people there, and their rows could fill the list and hide this tenant's.
+- An issuer portal exchange for a person suspended while the exchange was running is now refused and mints no grant. It used to return a grant to the portal.
+- A server with no session cutoff store now answers an issuer portal grant with 503 `token_lookup_unavailable`, as it does when the cutoff cannot be read. It used to accept a grant minted on another server without checking the person's cutoff.
+- A drive that was reclaimed after its person's purge no longer comes back on `GET /scim/status` once 200 newer reclaims are recorded.
+- A runner whose record the server cannot read now loses its session 15 seconds after the last read that confirmed it, even while every read is failing, and a session still being admitted or resumed takes no work until its checks finish inside that time. Before, repeated failed checks kept the session open, so a runner revoked during a database outage could stay connected until reads came back. Runner sessions are now checked every 5 seconds, and a runner sent away this way reconnects with a fresh session once its record reads as claimed; it is not revoked.
+- An assistant start now records that its run identity is owed a revoke before minting it, and is refused when that record cannot be written. The record is deleted once the run is stored. When the start stops before that, or its run is refused, the run watcher revokes the identity, retrying a failed revoke with a longer wait after each try until one succeeds, without delaying the watcher's other work by more than 5 seconds a tick. On split-role installs the migration grants `SELECT, INSERT, UPDATE, DELETE` on the new `pending_identity_revokes` table to every role granted `DELETE` on `run_attach_leases`, other than that table's owner.
+- The assistant now rechecks the target and the run-history setting before it hands a session's records to its run, answers a finished turn only once its suggestion audit row is stored, and ends and cleans a session whose run ended even when nobody opens it again, counting retention from the run's end.
+- Assistant runs now meet the organisation's agent rules and the person's limit on runs at once like any other run, a session whose template records name a template the person can no longer see asks for a fresh preview, a repeated end of the same turn counts once, and the cleanup no longer stalls on sessions another task holds.
+- A run waiting in a pool's queue now counts toward the person's limit on runs at once when it is queued, an assistant start refused when its run is stored releases the run identity minted for it, an assistant turn's audit row names the message that turn answered, and a run event whose payload is null is refused.
+- A user type can no longer be deleted while a runner pool's use policy or a pending change still names it, and a grant, assignment, pool use policy or held change that names a type checks that the type still exists in the same step as the write, so a type made later at the same id never gets them. An approval whose apply finishes after its change lapsed is now refused as expired and writes nothing, and a pending removal no longer keeps a type from being deleted.
+- A portal's token exchange for a person whose user type was deleted, or deleted and made again at the same id, after the exchange chose it is now refused as an unknown type, and a live delegated token now keeps its user type from being deleted or made again, as an API token does. Migration `0436_user_type_incarnation` adds `user_types.incarnation` for this.
+- With `WARDYN_GOVERNANCE_UNIT_PUT_EXISTING_ONLY` set off, a `PUT` that would create a governance profile at an id a deleted profile left behind (a portal pin, a run, a membership, a pool use policy, a saved schedule or workload, a governance change and the like still name it) is refused with the same `404` as when creating by `PUT` is off, and so is the approval of a held create at such an id; a create at an id nothing names still works. A deleted profile's id is now recorded, and no profile is ever made at it again, so a saved schedule's request that names it never runs under a new one. Migration `0441_retired_governance_units` adds the table for this. A runner pool use policy write now checks that each profile it names still exists in the same step as the write.
+
+### Fixed
+
+- A drive fill whose destination folder cannot be read now stops before copying anything, and a fill whose destination, or any folder above it inside the drive, is a link is refused too.
+- A runner that reconnects with Linux VM sandboxes turned off no longer stalls every other run on it when it still holds a running Linux VM. The VM is reported as there, with its agent state unknown, instead of failing the whole report.
+- `wardyn support-bundle`: when it cannot read the Compose file, its note now tells you to rerun with the right `--compose-file <path>` and review the redacted bundle, instead of suggesting you attach the expanded Compose output by hand, which skips the redaction.
+- A push held for review and approved late now says to retry the same push, and to send it once more if Git asks you to resend a large one; the timeout message for an unattended run reads as that instruction.
+- Assistant drafts: a new unit saved from your own assistant draft, held for approval or applied directly by a unit admin, is now marked like an edited unit; before, only a save of an existing unit could be.
+- When a credential finishes minting as the proxy stops, the proxy now tries to revoke it even if the request was refused because the control plane was unreachable. Revocation at shutdown is best effort.
+- A push held for review that is too large to keep in memory gives its buffer back before its approval is asked for, so the run's inspection room is free while the control plane answers. An approval that comes straight back is answered by asking to push the same commits again.
+- Wardyn checks the Mac's last accepted device certificate report at every placement. A report counts from the time Wardyn recorded it until just before it is 12 hours old. A time ahead of the server clock becomes current when that clock catches up. A Mac can also qualify again by sending a fresh report.
+- The MDM device CRL is used only from its this-update time up to its next-update time, whether just fetched or read from the cache; a list that is not yet valid never replaces one still in force, and with none in force Macs are refused.
+- A repeating schedule's start booked while its schedule was being deleted, or its owner's run tasks erased, no longer keeps its task text in the answer kept for a retry of the booking, in its extra containers' commands or in its Run again document. The run is held back from starting until that cleanup is done, and a later sweep finishes it, after a restart, after another cancel of the run, and with `WARDYN_SCHEDULED_RUNS` off. Migration `0434_agent_runs_tasks_erased_idx` adds an index on `agent_runs` for that sweep.
+- The Audit page now words a kill row by what was recorded: "Killed" only for a kill that completed, "Stop pending" while the sandbox's stop awaits confirmation, "Cancelled" for a run that never started, "Kill failed" when part of the kill failed, and "Kill requested" on older rows with no recorded outcome.
+- The Audit page keeps its rows in the feed's order: a day's rows are grouped only while they sit next to each other, so a Tuesday row after a Monday row no longer moves up under the earlier Tuesday heading.
+- Preview URLs: when you sign in with the shared admin token, another person's previews no longer show an Open button that could only fail, and a failed Open now says the preview can't be opened and may have ended or not be open to you.
+- Run output: when a run has no command output to show, the Output tab now says so plainly, shows the server's own sentence, and offers the link to the run's recording only when the server says there is one to open.
+- A macOS app installed from a disk image no longer keeps an ACL from the image that lets another account write the installed app: both copies drop it and the staged app is stripped of any ACL, while /Applications keeps its own.
+- A Linux VM run's agent session no longer holds up the next host when its host has stopped reading: closing a session signals Accept first, ends a write in flight, and bounds its final notice.
+- The Linux VM network relay no longer treats a guest's new connection attempt on a reused source port as the retransmit of a refused one: a refusal is remembered by its connection's four values and the SYN's initial sequence number, for 10 seconds and up to 4,096 entries.
+- A reclaim of a drive's storage now waits while any run that was live when this upgrade ran is still running, because nothing says what that run mounted. Migration `0433_drive_reclaim_unknown_holders` lists those runs by id when it runs, so the check does not depend on clock readings; run the upgrade with the old wardynd stopped. Once those runs end, reclaim works as before. In a split-role install the app role needs `SELECT` on `drive_reclaim_unknown_holders`; until it has it, every drive reclaim is refused.
+- Operations: the guide's split-role conversion now keeps the app role read-only on the Windows licence lease and drive reclaim tables when it is run after an upgrade.
+- The audit row for a run-history retention sweep is now written once per sweep, counting the runs it deleted (a change of leader can split one sweep's count across two rows), even when the audit log was unavailable or the server stopped right after the delete: the count is kept in the database and the row is written before the next sweep deletes anything, or when the server starts if the sweep is turned off. Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migration grants `SELECT, INSERT, UPDATE` on `run_retention_receipts` to every role that was granted `UPDATE` on `agent_runs`, other than that table's owner; if the app role is not one of them, grant it the same before turning the sweep on, or the sweep fails.
+- When a change requires review, removing or loosening a restriction on branches, first use, hold time or hold count now sends it to a second person, even when a member's own policy allows more.
+- AI composer: a field you change while your message is still being sent now goes with your next message; before, it could be left out of both.
+- AI composer: a unit or template save no longer goes out after you end the conversation while the save is waiting; nothing is written and the draft says the conversation ended.
+- AI composer on a phone: a proposed part you discarded no longer comes back when you close and reopen the draft; the assistant's next proposal offers it again.
+- A runner now deletes a retired run's output only after the retirement is saved. While the save keeps failing, it keeps the output and tries again, and a reconnect or a reinstalled release hook no longer deletes the output early.
+- `wardynd -recovery-inventory` no longer reports a Helm install from the Kubernetes sandbox runner, which the chart leaves off by default. It reports Helm only in the Helm chart's pod, which the chart now marks with `WARDYN_POD_MANAGED_BY`. Anywhere else, a Compose or managed desktop install included, it reports `unknown`, names the Helm, the Compose and the managed desktop place for each item, and says how to tell them apart.
+- `wardynd -recovery-inventory`: the drives item's location and note now give one rule, one object per drive per resolved home, each person's own and a team drive's one shared home, named `wardyn-drive-<drive>-<home>`, or `<host_root>/<home>` for a `host_path` drive, plus one per portal a team drive is allocated to, named `wardyn-portal-<drive id>-<home>`. Before, the location said one volume per person.
+- `wardynd -recovery-manifest` names a staged portal folder by the volume or claim it lives in, `wardyn-portal-<drive id>-<home>`, instead of a `wardyn-drive-` name its bytes never lived in. On a team drive that can hold portal folders, a home shaped like one that no portal allocation names gets `object_unknown` and no object; every other drive keeps its own object name, a `host_path` drive its `<host_root>/<home>`.
+- `wardyn service-identity update` help and the API tokens guide now say that, with change review on, turning the sponsor cap off normally takes effect after all required approvals.
+- Removing a platform's envelope no longer warns that every change below it will need approval again; the usual approval rules apply.
+- Two terminal panes opened while a sandbox is still preparing no longer both start the assistant.
+- AI composer on a phone: the draft bar counts the draft as it stands, after discards and edits, and a finished conversation's draft is no longer kept in the tab once you leave the composer.
+- Moving a run (not yet available): the move archive now tells apart file or link names that differ only in bytes that are not valid UTF-8, and refuses extra data after its manifest.
+
+### Corrections to earlier notes
+
+- Correction to an earlier release note on the Runs board's refresh. The board's cut is the newest end time among the runs it holds, less two minutes, not a fixed look-back from now. When it holds no ended run, so no cut can be made, it asks for the full page.
+- Correction to an earlier release note on the Launched screen. A starting run's new state shows when an event arrives and the run is read again successfully. Without an event, a poll checks for a change every four seconds while polling is active, and a state change is shown once that read succeeds.
+- Correction to an earlier release note on `run.sandbox.start`. A Kubernetes run writes the row only when at least one valid fact about where it runs is known: its node, RuntimeClass or handler. It names the node only when the node could be read, and a run with no valid fact writes no row.
+- Correction to an earlier release note on setup status warnings for CC2 and CC3 RuntimeClasses. The warning that a class's nodes carry no taint it tolerates is given only when the runner read the cluster's nodes at startup. The warning that a RuntimeClass sets no scheduling is a separate check and does not need that read.
+- Correction to an earlier release note on the sweep hand-off. For the runs, credentials and records families, the watchdog asks the replica that leads a family to give it up when every watched sweep of the family has stopped ticking. Another replica can take the family over once the previous replica's sweeps have stopped; a sweep that ignores cancellation keeps the lock until it ends. The audit family has no watched sweep, so the watchdog never asks for it to be given up.
+- Correction to an earlier release note on a site's default pool. A run uses it only when it names no pool, nothing pins it to one runner, its homed drives are all at one site, and the default is an active pool the person may use; a site default that is not suitable is skipped. The person's default then applies, and the organisation's default is tried only when the person has none set. A saved default that is set but cannot be used refuses the run and is not skipped. A pool that is eligible but full does not fall through to another default, as the [Sites](docs/operations/sites.md#which-pool-a-run-goes-to) page says. The run and its audit row carry site fields only when the pool they go to has a live site.
+- Correction to an earlier release note on disk drive conflicts on a Mac. A run is refused early only when a run that has not finished is recorded as holding the drive. When the hold could not be recorded, the Mac's own lock decides, as before.
+- Correction to an earlier release note on the organisation sites migrations. They are `0414_org_sites` and `0415_run_site`. The note that an older server cannot read a run that a site's default pool placed is withdrawn. The separate instruction to stop every older replica before the first 0.11.0-rc.4 replica starts still applies, because 0.11.0-rc.4 introduced the sweep family locks and an older replica does not take part in them.
+- Correction to an earlier release note on `watch` on pods. The pod watch, and the `watch` grant on pods in the runs Role of both Helm charts (`wardyn` and `wardyn-runnerd`), were already in 0.11.0-rc.3. A Role you write yourself still needs `watch` on its `pods` rule when you come from 0.11.0-rc.2 or earlier.
+- Correction to an earlier release note on `wardyn audit verify`. A verifier that predates format 2 exits 1 on a new row whose full content it checks, because it ignores the row's format and salt. It can also exit 3 when events are withheld, and exit 0 when the export holds only checkpoints, so those results are not a check of a new row. The 0.11.0-rc.4 CLI can verify a complete salted row. Use it, or a later one, to verify a new export.
+- Correction to an earlier release note on `git` and the run's certificate bundle (`GIT_SSL_CAINFO`). The exception for declared repositories holds only for those that already go through the broker. A declared HTTPS URL with no broker rewrite is cloned the regular way.
+- Correction to the 0.11.0-rc.1 note on held logouts: a logout is held while this server is still getting ready to process logouts, and it is not applied yet. The provider must retry until it gets a success. This server holds at most 256 logouts in memory and a restart loses them, so the 503 now says so, and it no longer promises the logout will be applied. An overflow past 256 answers a different 503 text.
+- Correction to the `wardyn run forward` refusal note: a server that supports forwarding with `WARDYN_ATTACH_FORWARD` off names `WARDYN_ATTACH_FORWARD`; an older server without the forwarding route names `WARDYN_SSH_LISTEN`.
+
+### Removed
+
+- `WARDYN_MCP_LOCAL_SERVERS` and the path that ran an MCP server inside the agent's sandbox. The switch is no longer read and logs one warning at boot if it is set.
 
 ### Before you upgrade
 
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on
+  `run_schedules` to every role that was granted `UPDATE` on `run_queue`, other than that table's owner. If the app role
+  is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES`
+  step in Operations, grant it the same on the table as soon as the migration has run. Until then no schedule can be made,
+  and a person's run tasks or credentials erasure fails until the grant is given.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE` on `run_outage_terms` (`UPDATE` on its `proxy_pauses` column only, which migration `0424_run_outage_proxy_pauses` adds). They grant it to every role that was granted `UPDATE` on `agent_runs`, other than that table's owner. If the app role is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same as soon as the migration has run. Until then a run whose outage terms are not the default ones is refused at start, and a run on a connected runner cannot be leased: it does not start, or it stops when its current lease runs out. Without the `proxy_pauses` grant no run starts, revives or narrows its egress. They also grant `SELECT, INSERT, UPDATE, DELETE` on `run_github_token_seals` and `SELECT, INSERT` on `run_local_containment` to the same roles. Without the first a GitHub token mint fails for a run with a masking manifest, and a run's revoke records `broker_error` and writes no `credential.revoke` rows; without the second the runner's STATE page that reports a local containment is refused.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, DELETE` on `identity_token_bindings` to every role that was granted `DELETE` on run_attach_leases, other than that table's owner.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE` on `cp_heartbeat`,
+  and `SELECT, INSERT, UPDATE, DELETE` on `outage_windows`, to every role that was granted `UPDATE` on `agent_runs`, other
+  than that table's owner. If the app role is not one of those roles or a member of one, and does not pick up new tables
+  through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same on each table as soon as the migration has
+  run. Until then, without the `cp_heartbeat` grants the control-plane heartbeat fails with a warning and no server
+  outage window is recorded. Without the `outage_windows` grants no outage window is recorded (each failure logs a
+  warning), and a remote runner's fresh session is refused when the runner connects, since starting it ends the runner's
+  link outage window; a session that resumes in its window with no actions pending skips that write and stays up. A
+  server with no remote runners loses only the windows.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on `agent_rules`
+  to every role that was granted `UPDATE` on `delegates`, other than that table's owner. If the app role is not one of those
+  roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations,
+  grant it the same on the table as soon as the migration has run. Until then agent rules cannot be read or written, and a
+  run that includes a harness is refused.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on `governance_approval_counts` to every role
+  that was granted `UPDATE` on `governance_changes`, other than that table's owner. If the app role is not one of those roles or a
+  member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the
+  same on the table as soon as the migration has run.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on `governance_change_approvals` to every role
+  that was granted `UPDATE` on `governance_changes`, other than that table's owner. If the app role is not one of those roles or a
+  member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the
+  same on the table as soon as the migration has run.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on `assistant_session_events` to every role
+  that was granted `DELETE` on `run_attach_leases`, other than that table's owner. If the app role is not one of those roles or a
+  member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the
+  same on the table as soon as the migration has run.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on `assistant_sessions` to every role
+  that was granted `DELETE` on `run_attach_leases`, other than that table's owner. If the app role is not one of those roles or a
+  member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the
+  same on the table as soon as the migration has run.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0404_runner_device_cert` only adds two columns to the existing runners table and creates no table, so it grants nothing and needs no grant by hand: the app role keeps the access to that table it already has.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0417_run_containers` grants `SELECT, INSERT, UPDATE, DELETE` on
+  `run_containers` to every role that was granted `UPDATE` on `agent_runs`, other than that table's owner. If the app
+  role is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT
+  PRIVILEGES` step in Operations, grant it the same on the table as soon as the migration has run. Until then no run
+  starts, a revive that re-checks image admission fails, and a person's run_tasks erasure fails; give the grant, then
+  run the erasure again.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on
+  `drive_reclaims`, and `SELECT, INSERT` on `drive_object_holds`, to every role that was granted `UPDATE` on the user
+  drives table, other than its owner. If the app role is not one of those roles or a member of one, and does not pick up
+  new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same on each table as soon as the
+  migration has run. Until then a drive reclaim is refused, and so is a run that names a Docker volume or claim drive.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, UPDATE` on `inbound_federation` to every role
+  that was granted `UPDATE` on `api_tokens`, other than that table's owner. If the app role is not one of those roles or a
+  member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the
+  same on the table as soon as the migration has run.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT` on `inbound_trust_tokens` to every role
+  that was granted `UPDATE` on `api_tokens`, other than that table's owner. If the app role is not one of those roles or a
+  member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the
+  same on the table as soon as the migration has run.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on `inbound_trusts` to every role
+  that was granted `UPDATE` on `api_tokens`, other than that table's owner. If the app role is not one of those roles or a
+  member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the
+  same on the table as soon as the migration has run.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0413_run_previews` grants `SELECT, INSERT, UPDATE, DELETE` on `run_previews` to every role
+  that was granted `DELETE` on `run_attach_leases`, other than that table's owner. If the app role is not one of those roles or a
+  member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the
+  same on the table as soon as the migration has run.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE` on `run_history_tombstones` to every role that was granted UPDATE on the runs table, other than its owner. If the app role is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same on the table as soon as the migration has run. Until then the unit admins' audit view, the device audit ingest and erasing a person's recordings fail.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE` on
+  `mac_disk_holds` to every role that was granted `UPDATE` on the user drives table, other than its owner. If the app
+  role is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT
+  PRIVILEGES` step in Operations, grant it the same on the table as soon as the migration has run. Until then a run that
+  names a disk drive is refused at create and at Review, because the server cannot read the table.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0416_machine_snapshots` grants `SELECT, INSERT` on `run_fork_sources`,
+  `SELECT, INSERT, DELETE` on `machine_snapshot_holds`, `SELECT, INSERT, UPDATE` on `run_dispatch_secret_facts`, and
+  `SELECT, INSERT, UPDATE, DELETE` on `machine_snapshots`, to every role that was granted `DELETE` on `run_attach_leases`,
+  other than that table's owner. If the app role is not one of those roles or a member of one, grant it the same on each
+  table as soon as the migration has run. The `ALTER DEFAULT PRIVILEGES` step in Operations does not cover the three
+  tables granted fewer verbs: the migrations take every other privilege on them away from every role but their owner.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on `org_sites`, `org_site_pools` and `org_site_drives` to every role that was granted `UPDATE` on `runner_pools`, other than that table's owner. An install that granted by hand grants the new tables to the role that updates runner pools.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, UPDATE` on
+  `sweeper_families` to every role that was granted `UPDATE` on `sweeper_leader`, other than that table's owner. If the
+  app role is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT
+  PRIVILEGES` step in Operations, grant it the same on the table as soon as the migration has run. Until then no
+  replica leads the sweeps that run once.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on
+  `run_clone_status` to every role that was granted `UPDATE` on `agent_runs`, other than that table's owner. If the app
+  role is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT
+  PRIVILEGES` step in Operations, grant it the same on the table as soon as the migration has run. Until then a run's
+  repository clone outcome is not recorded.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0426_run_moves` grants `SELECT, INSERT, UPDATE` on
+  `run_moves`, `SELECT, INSERT` on `run_placements`, and `SELECT, INSERT, DELETE` on `run_sandbox_specs`, to every role
+  that was granted `DELETE` on the attach leases table (run_attach_leases), other than that table's owner. If the app
+  role is not one of those roles or a member of one, grant it the same on each table as soon as the migration has run.
+  The `ALTER DEFAULT PRIVILEGES` step in Operations does not cover these three tables: the migration takes every other
+  privilege on them away from every role but their owner. Until the app role is granted `DELETE` on
+  `run_sandbox_specs`, a terminal run's sealed spec is not deleted; its proxy config still is.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT` on `windows_licence_leases`, and
+  `SELECT, INSERT, UPDATE, DELETE` on `windows_licence_pools`, `windows_licence_holders` and `windows_images`, to every role that
+  was granted `DELETE` on `run_attach_leases`, other than that table's owner. If the app role is not one of those roles or a
+  member of one, grant it the same on each table as soon as the migration has run: the `ALTER DEFAULT PRIVILEGES` step in
+  Operations no longer covers the leases, since the migration takes back every other grant on them. Seats are taken and
+  freed only by the migrations' triggers, which run as the table owner.
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on
   `run_mcp_sandboxes` to every role that was granted `UPDATE` on `agent_runs`, other than that table's owner. If the app
   role is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT
   PRIVILEGES` step in Operations, grant it the same on the table as soon as the migration has run. Until then a run with
   an MCP server that starts from a command does not start.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on
+  `runner_walls` to every role that was granted `UPDATE` on `runners`, other than that table's owner. If the app role is
+  not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step
+  in Operations, grant it the same on the table as soon as the migration has run. Until then saving or reading a
+  runner's walls fails.
+- Upgrade note: if sign-in requires a verified email (`WARDYN_OIDC_REQUIRE_EMAIL_VERIFIED`) or limits sign-in to listed email domains, a service identity with `sponsor_cap` whose sponsor has no fresh record of the verified email is refused with `service_sponsor_unresolved` (cause `sign_in_refused`) until the sponsor signs in again. Each such sponsor must sign in once after the upgrade, because earlier sign-ins kept no record, and a sign-in recorded by an older replica during a rollback lapses it too.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0432_run_retention_receipts` grants `SELECT, INSERT, UPDATE` on `run_retention_receipts` to every role that was granted `UPDATE` on the runs table, other than its owner. If the app role is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same on the table as soon as the migration has run. Until then the run-history retention sweep deletes no runs, because each batch it deletes records its count in that table.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0433_drive_reclaim_unknown_holders` grants `SELECT` on `drive_reclaim_unknown_holders` to every role that was granted `UPDATE` on the user drives table, other than its owner. If the app role is not one of those roles or a member of one, grant it the same on the table as soon as the migration has run: the `ALTER DEFAULT PRIVILEGES` step in Operations does not cover it, since the migration takes back every other grant on it. Until then every drive reclaim is refused.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0444_pending_identity_revokes` grants `SELECT, INSERT, UPDATE, DELETE` on `pending_identity_revokes` to every role that was granted `DELETE` on `run_attach_leases`, other than its owner. If the app role is not one of those roles or a member of one, grant it the same on the table as soon as the migration has run: the `ALTER DEFAULT PRIVILEGES` step in Operations does not cover it, since the migration takes back every other grant on it. Until then every assistant start is refused.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0443_runner_session_holders` grants `SELECT, INSERT, UPDATE, DELETE` on
+  `runner_session_holders`, `runner_peer_replicas` and `run_output_repair_audits` to every role that was granted `UPDATE`
+  on `runner_inventories`, other than that table's owner. If the app role is not one of those roles or a member of one,
+  and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same on the
+  three tables as soon as the migration has run.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0441_retired_governance_units` grants `SELECT, INSERT` on `retired_governance_units` to every role that was granted `DELETE` on the governance profiles table, other than its owner. If the app role is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same on the table as soon as the migration has run. Until then no governance profile can be created or deleted.
+- `WARDYN_MCP_LOCAL_SERVERS` is removed. An MCP server that starts from a command now runs only in a sandbox of
+  its own, with `WARDYN_MCP_OWN_SANDBOX` on and your organisation's Local MCP servers setting On. Its sandbox gets
+  none of the run's files, so add the hosts it needs, including the package registry for an `npx` server. End any
+  run that uses one before you upgrade: a revive afterwards does not restart it.
 
 ## [0.11.0-rc.5] — 2026-11-27
 
@@ -64,6 +280,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Machine kinds at a site: a `machine_kind_denials` entry can name a `site_id`, so a super admin can deny a machine kind on runners of one trust class at one site and allow it at another. The entry holds only on runners whose pool is at that site, and only while sites are on; the refusal names the site.
 - `WARDYN_IDENTITY_NARROWING` (`audit` by default) records, and under `enforce` applies, two narrowings by the identities behind a request (#4073).
 - Windows VM sandboxes (`machine_kind: "windows_vm"`, `windows_image`): a desktop-only Windows guest on an organization runner, started from an image your organisation registers, with one seat of a licence pool per running VM. Admins manage pools, holders and images under `/windows-licence-pools` and `/windows-images` ([Windows VM sandboxes](docs/operations/windows-vm-sandboxes.md)). Windows VM sandboxes have not yet been tried with a real Windows image on a real host. The checks that run on every backend change cover the VM's settings, the licence pool's limits, the network path and the start of the VM's firmware. They do not boot Windows. A Windows VM run needs recording off in the policy that launches it: on an install that keeps recordings and sets no level, a plain launch is refused until that policy says off.
+- Kubernetes: `k8s.runService.enabled` (`WARDYN_K8S_RUN_SERVICE`, default on) turns off each server run's own Service and EndpointSlice. Off, the agent pod starts once its proxy pod is Ready and reaches that pod's IP, as in 0.11.0-rc.3, and the runs Role needs no `services` or `endpointslices` verbs. `WARDYN_K8S_AGENT_SANDBOX_KEEP` needs it on and refuses to boot without it. The chart's value wins over an `env` or `extraEnv` entry of the same name.
+- Helm: `k8s.admissionPolicies.create` decides whether the chart renders the two run Service admission policies and their bindings. Unset, it follows `k8s.rbac.create`. They render only with `k8s.runService.enabled`, and the chart checks for Kubernetes 1.30 and the admission API whenever it renders the run Service policies or the agent-sandbox pod policies. A value that is not `true`, `false` or null stops the render, for this key and, with `k8s.enabled`, for `k8s.runService.enabled`, where null keeps the Service on. When the Service is on and the chart renders no policies, its install notes name the policies the platform team must apply.
 
 ### Changed
 
@@ -78,7 +296,33 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
+- The drive backup and restore steps in Operations now keep each drive's ownership label. Backup records every label
+  beside each volume or claim it backs up for the restore, and restore puts them back as recorded. Before, the guide said to leave the label off,
+  and a restored drive could then be mounted for another person who resolves to the same drive and home.
+- The Compose backup and restore in Operations now run as scripts that stop at the first failed command, and pause
+  for the steps only you can do. Each backup writes into a new directory of its own, and you mark it complete only
+  once it has finished. The restore reads one complete directory, so a retry cannot pair new files with an earlier
+  owner's labels. The recording store is chosen once at backup and kept with it. The drive backup lists every
+  `wardyn-drive-*` volume, and every `wardyn-portal-*` volume a portal keeps on a team drive, and stops if it cannot.
+  Before copying one it checks which installation owns it: a volume whose drive label is one of this installation's
+  drives is backed up with its labels, and every other one, or every one where two installations run from copies of
+  one database, is asked about first. A volume confirmed as this installation's is backed up, and marked unresolved
+  until its owner is worked out unless its labels hold exactly one of this installation's drive ids, one home and the managed marker. Another installation's is left out, and a deleted drive's
+  is archived apart for you to keep or discard, outside the restore. The restore works from that list and stops on any missing archive. With only this restore creating, removing or replacing drive volumes on the Docker daemon until it finishes (no Wardyn server, other restore or manual recovery), it creates each
+  volume new, and checks the volume's labels and that it is empty before writing any file. It stops before starting
+  the stack on a missing label record or a drive the restored database does not hold. A backup with no label
+  record is untarred to a plain directory, never straight into a managed volume, and a group or portal folder is
+  restored through its own allocation.
+- Before copying from or deleting an old Kubernetes drive claim by hand, the guide now has you stop the person's runs.
+  It has you check the claim's labels and that no pod names it. The delete is conditional on the claim's recorded UID
+  and version, so a replaced claim is refused instead of deleted. Removing a departed person's claim or volume by hand
+  now also checks its subject label against that person's digest, since two people can resolve to one home.
+- The Kubernetes drive guide in Operations no longer tells you that renaming any drive leaves its claims behind. A drive registered from migration `0067` onward names its claims by its id, so a rename leaves its claims in use as they were. Before reclaiming a claim, the guide now has you work out the claim each current home resolves to. Before, following it could delete a claim still in use.
 - `wardyn sync --git` and `--pull-commits` across a SHA-1 and a SHA-256 repository stop before any fetch with a message naming both hashes, where git used to report a corrupted pack and could leave a partial pack behind; no laptop ref is written.
+- `wardyn run --wait` and `wardyn run get` now show a failed run's reason even when more than a page of refused output reads come before it in the audit trail. The CLI reads up to 100 pages of failure rows (100,000 rows) and then stops.
+- Saving a policy with two copies of an approval-gated api_key grant is refused when only one copy was already stored; each stored grant now covers one submitted copy.
+- Correction to the 0.10.0 notes: on Docker Engine 28 or later, Wardyn requests an isolated run network with IPv6 off, then checks the network after creation and again on restart or proxy replacement. By default an incompatible network is refused. With `WARDYN_ALLOW_HOST_REACHABLE_RUN_NETWORK` on, Wardyn warns and can use it, so the setting is not without effect on those engines. It is off by default.
+- On an Azure DevOps organisation engine, a Git request waiting behind another request for the same credential now counts that wait, and its own mint, against its nine-minute hold budget instead of the approval timeout alone.
 
 ### Before you upgrade
 
@@ -186,6 +430,19 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   member of one, grant it the same on each table as soon as the migration has run: the `ALTER DEFAULT PRIVILEGES` step in
   Operations no longer covers the leases, since the migration takes back every other grant on them. Seats are taken and
   freed only by the migrations' triggers, which run as the table owner.
+- An existing 0.11.0-rc.4 install with `k8s.rbac.create=false` whose chart rendered the two run Service admission policies: set `k8s.admissionPolicies.create=true` before its first upgrade to this release to keep them. Unset, the value now follows `k8s.rbac.create`, so an unchanged values file drops all four objects while the Role keeps its Service verbs. The alternatives are the platform team's own copies under their own names, or a finished drain with the run Service off, both below.
+- `k8s.rbac.create=false` installs can keep the 0.11.0-rc.3 path by setting `k8s.runService.enabled=false` (`WARDYN_K8S_RUN_SERVICE=off`). The runs Role then needs no `services` or `endpointslices` verbs, and no Service or EndpointSlice admission policies are needed. With the agent-sandbox backend off too, the install needs no admission policy of either kind. `watch` on `pods` was already in rc.3's Role and stays optional here: without it the pod waits poll.
+  - For a fresh install, or an rc.3 install that never used per-run Services, you can switch them off directly. If you used agent-sandbox keep on rc.3, follow the drain steps for any runs that used a Service.
+  - The drain steps, for an install already running with the Service on (0.11.0-rc.4): end or stop the runs that use a Service, account for kept runs, and let their cleanup finish while the Role still grants the Service verbs. Only then switch it off and remove the verbs. A run's Service has no owner reference, and teardown deletes it. Switching off or removing the verbs first leaves those Services and EndpointSlices behind, and deleting them early can cut off running or kept runs.
+  - A platform team that takes over the policies while the Service stays on applies its own copies under its own names first. On an existing release, the upgrade that sets `k8s.admissionPolicies.create=false` makes Helm delete the chart's two policies and two bindings, and an object applied under the same name is deleted with them.
+    1. Apply two ValidatingAdmissionPolicies and two bindings named unlike the chart's. Each binding's `policyName` names its own policy, with the chart's runs-namespace selector and its match on wardynd's ServiceAccount.
+    2. Confirm both bindings enforce `Deny`.
+    3. Only then upgrade with `k8s.admissionPolicies.create=false`. The chart's own names suit only a fresh install that never rendered them.
+
+### Known issues
+
+- A drive fill into a folder Wardyn cannot list, for example one that allows entering but not listing, or a read that fails for a moment, can copy into that folder even when it already holds files, and can overwrite a file of the same name. Until this is fixed in a later candidate, fill only a new, empty folder that the run can read (`into`), and do not fill an existing drive whose contents you are not sure of.
+- Moving a paused run to another machine stays off in this release, which cannot turn it on. The archive a move carries does not yet tell apart two file names, or two link targets, that differ only in bytes that are not valid UTF-8, and it accepts extra data after its manifest. Both are fixed before moves can be turned on.
 
 ## [0.11.0-rc.4] — 2026-11-26
 

@@ -162,6 +162,8 @@ func TestConformanceK8s(t *testing.T) {
 		testAgentCannotReachAnythingButTheProxy(t, r, agentImage)
 	})
 
+	t.Run("MCPSandbox", func(t *testing.T) { testMCPSandbox(t, r, agentImage) })
+
 	t.Run("NoNetworkProxyPodReachesOnlyWardyn", func(t *testing.T) {
 		testNoNetworkProxyPodReachesOnlyWardyn(t, r, agentImage)
 	})

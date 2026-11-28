@@ -704,7 +704,7 @@ describe("Admin -> Runners remote-hosted runner", () => {
     await user.click(box);
     await waitFor(() => expect(setPeopleMock).toHaveBeenCalledWith("shared-docker", { revision: 3, people_pools: "everyone" }));
     await user.click(box);
-    expect(await within(drawer).findByText("Held for a second person.")).toBeInTheDocument();
+    expect(await within(drawer).findByText("Held for approval.")).toBeInTheDocument();
     unmount();
     renderScreen({ operator: false });
     await user.click(await screen.findByRole("button", { name: "shared-docker" }));

@@ -52,6 +52,8 @@ import { APPROVAL_ASKED, APPROVAL_ESCALATION } from "../wardyn/copy/approvals";
 import { DECIDERS_INBOX } from "../wardyn/copy/deciders-inbox";
 import { DecidedByLine, RequestedByRow, SecondPersonLine, basisSentence } from "../wardyn/decider-lines";
 import { useAgentName } from "../wardyn/use-agent-name";
+import { mcpSandboxOf } from "../../lib/api/run-mcp";
+import { MCP_ROW } from "../wardyn/copy/run-detail/mcp-servers";
 import { KIND_ICON, capabilityLabel, deriveTitle, deriveBanner, str } from "./approvals";
 
 /**
@@ -187,6 +189,8 @@ export function ApprovalCard({
       reauth.provider
     : "";
   const runEnded = !!run && isTerminalRunState(run.state);
+  // A hold raised by an MCP server's sandbox, not by the agent.
+  const mcpSandbox = item.kind === "egress_domain" ? mcpSandboxOf(scope) : "";
   // Only a tool or MCP call on a run with two or more agents says which one asked; plain network
   // egress has no per-harness credential, so an egress row never names an agent.
   const agentName = useAgentName();
@@ -423,6 +427,7 @@ export function ApprovalCard({
           {reauth.oidc && holdAudience.signIn ? OIDC_SIGN_IN.APPROVAL_LABEL(holdAudience.signIn) : deriveTitle(item.kind, scope)}
         </span>
         {cap && <Chip tone="warning">{cap}</Chip>}
+        {mcpSandbox && <Chip tone="neutral">{MCP_ROW.chip(mcpSandbox)}</Chip>}
         {/* notify-e4 (packet M6 S2): where this request sits on its notification
             schedule. The server sets both fields on PENDING rows only; tier 0
             (the first notice) sends neither, so either, both or no chip. */}
@@ -453,6 +458,7 @@ export function ApprovalCard({
       )}
       <DecidedByLine item={item} />
       <SecondPersonLine item={item} />
+      {mcpSandbox && <p className="mt-2 text-sm text-muted-foreground">{MCP_ROW.source(mcpSandbox)}</p>}
       {asker && (
         <p className="mt-2 flex items-center gap-2 text-sm">
           <Bot className="size-3.5 shrink-0 text-info" aria-hidden="true" />

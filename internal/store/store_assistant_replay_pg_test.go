@@ -236,3 +236,60 @@ func TestRunHostDecisionsPG(t *testing.T) {
 		}
 	})
 }
+
+// A host decision an MCP server's own proxy recorded (data.mcp_sandbox) is that server's, under its own policy, and is
+// never read as the agent's; the run still counts, so a run whose rows are all its server's is in scope with none.
+func TestRunHostDecisionsLeavesOutMCPServerRowsPG(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	ctx := context.Background()
+	reader := store.RunHostDecisionReader(store.NewPG(pool))
+	unit := uuid.New()
+	now := time.Now().UTC().Truncate(time.Second)
+	owner := "carol-" + uuid.NewString() + "@example.com"
+	runAt := func(created time.Time) uuid.UUID {
+		t.Helper()
+		r := newRun(types.RunRunning)
+		r.UnitID = &unit
+		r.CreatedBy = owner
+		id := persistRun(t, ctx, pool, r).ID
+		if _, err := pool.Exec(ctx, `UPDATE agent_runs SET created_at = $2 WHERE id = $1`, id, created); err != nil {
+			t.Fatalf("set created_at: %v", err)
+		}
+		return id
+	}
+	row := func(run uuid.UUID, host string, server any) {
+		t.Helper()
+		fields := map[string]any{"host": host, "rule_source": egress.RuleSourcePolicyAllowed}
+		if server != nil {
+			fields["mcp_sandbox"] = server
+		}
+		data, _ := json.Marshal(fields)
+		ev := types.AuditEvent{ID: uuid.New(), Time: now, RunID: &run, ActorType: types.ActorAgent, Actor: "proxy", Action: "egress.allow", Target: host, Outcome: "success", Data: data}
+		if err := store.InsertAuditEvent(ctx, pool, &ev); err != nil {
+			t.Fatalf("seed %s: %v", host, err)
+		}
+	}
+	mixed, serverOnly := runAt(now.Add(-time.Hour)), runAt(now.Add(-2*time.Hour))
+	row(mixed, "agent.example", nil)
+	row(mixed, "server.example", "fs")
+	row(mixed, "both.example", nil)
+	row(mixed, "both.example", "fs")
+	row(mixed, "blank.example", "") // no server key: the agent's, as audit.MCPSandboxOfData reads it
+	row(serverOnly, "server2.example", "fs")
+
+	rows, totals, err := reader.RunHostDecisions(ctx, store.ReplayScope{Units: []uuid.UUID{unit}}, now.Add(-24*time.Hour), now.Add(time.Minute), 2000, nil)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if totals != (store.ReplayTotals{RunsInScope: 2, RunsCounted: 2}) {
+		t.Fatalf("totals = %+v, want both runs in scope and counted", totals)
+	}
+	got := map[uuid.UUID][]string{}
+	for _, r := range rows {
+		got[r.RunID] = append(got[r.RunID], r.Decision+" "+r.Host)
+	}
+	want := map[uuid.UUID][]string{mixed: {"allow agent.example", "allow blank.example", "allow both.example"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("rows = %v, want only the agent's decisions %v", got, want)
+	}
+}

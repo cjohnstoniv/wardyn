@@ -565,3 +565,43 @@ func TestRunCreateContainersMarkAnOperatorRunExempt(t *testing.T) {
 		}
 	}
 }
+
+// With WARDYN_START_AFTER_READBACK on, extras are refused at every door: nothing holds their commands until the
+// proxy confirms the run's policy. Off, or with none, the step passes.
+func TestStepContainersReadback(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		on     bool
+		extras bool
+		refuse bool
+	}{
+		{name: "on with extras", on: true, extras: true, refuse: true},
+		{name: "on without extras", on: true},
+		{name: "off with extras", extras: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := capsServer(&fakeRunner{})
+			s.cfg.StartAfterReadback = tc.on
+			req := createRunRequest{}
+			if tc.extras {
+				req.Containers = twoExtras()
+			}
+			w := httptest.NewRecorder()
+			f := &runFold{w: w, r: httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil).WithContext(capsCtx), req: &req}
+			ok := s.stepContainersReadback(f, nil)
+			if !tc.refuse {
+				if !ok {
+					t.Fatalf("refused: %d %s", w.Code, w.Body.String())
+				}
+				return
+			}
+			var b errorBody
+			if ok || w.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("ok=%v %d %s, want 422", ok, w.Code, w.Body.String())
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &b); err != nil || b.Reason != reasonRequestFieldUnavailable || b.Field != "containers" {
+				t.Errorf("body %s (%v), want %s field containers", w.Body.String(), err, reasonRequestFieldUnavailable)
+			}
+		})
+	}
+}

@@ -192,11 +192,15 @@ func (s *Server) assistantReuseRun(ctx context.Context, ss store.AssistantSessio
 }
 
 // assistantLaunchRefusal is the answer to a run that could not be launched: max_concurrent_runs is the
-// person's run limit; a placement denial, a stale group snapshot and a host-capacity refusal each answer as
-// the scan launch answers them; anything else is a server error.
+// person's run limit; an agent rule the run cannot meet answers with the status and reason a run gets; a
+// placement denial, a stale group snapshot and a host-capacity refusal each answer as the scan launch answers
+// them; anything else is a server error.
 func (s *Server) assistantLaunchRefusal(err error) *assistantRefusal {
 	if assistantRunLimited(err) {
 		return assistantRefusalFor(http.StatusConflict, reasonAssistantAtRunLimit, "You're at your run limit. End a run to start the assistant.")
+	}
+	if sr := (*sourceRefusal)(nil); errors.As(err, &sr) {
+		return assistantRefusalFor(sr.status, sr.reason, sr.err.Error())
 	}
 	ref := assistantRefusalFor(http.StatusInternalServerError, "", "Could not start the assistant's run.")
 	ref.custom = func(w http.ResponseWriter, r *http.Request) bool { return s.writeScanLaunchRefusal(w, r, err) }
@@ -409,11 +413,16 @@ func (s *Server) assistantSessionUsable(w http.ResponseWriter, r *http.Request) 
 	return ss, sess, true
 }
 
-// handleAssistantMessage is POST .../{id}/messages: the person's turn. Still available first, at most 8000
-// characters, rate limited per person, then stored as user_message with the person's own edits since their last turn.
+// handleAssistantMessage is POST .../{id}/messages: the person's turn. Still available first, then the target and
+// the records rechecked as delivery rechecks them, at most 8000 characters, rate limited per person, then stored as
+// user_message with the person's own edits since their last turn.
 func (s *Server) handleAssistantMessage(w http.ResponseWriter, r *http.Request) {
 	ss, sess, ok := s.assistantSessionUsable(w, r)
 	if !ok {
+		return
+	}
+	if ref := s.assistantDeliveryRefusal(r, ss, sess, nil); ref != nil {
+		ref.write(w, r)
 		return
 	}
 	var req assistantMessageRequest
@@ -428,13 +437,21 @@ func (s *Server) handleAssistantMessage(w http.ResponseWriter, r *http.Request) 
 	if s.assistantRateRefused(w, sess.Principal) {
 		return
 	}
-	edits, err := s.assistantPendingEdits(r.Context(), ss, sess.ID)
-	if err != nil {
-		writeServerError(w, r, "read assistant edits", err)
+	// The edits are read under the lock the message is stored under, so an edit sent meanwhile lands after the
+	// message and goes with the next turn instead of with neither.
+	var readErr error
+	ev, err := ss.AppendAssistantEventBuilt(r.Context(), sess.ID, types.AssistantEventUserMessage, func(find store.AssistantEventFind) ([]byte, error) {
+		edits, err := assistantPendingEdits(find)
+		if err != nil {
+			readErr = err
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"text": req.Text, "turn": assistant.NextTurn(req.Text, edits)})
+	})
+	if readErr != nil {
+		writeServerError(w, r, "read assistant edits", readErr)
 		return
 	}
-	payload, _ := json.Marshal(map[string]any{"text": req.Text, "turn": assistant.NextTurn(req.Text, edits)})
-	ev, err := ss.AppendAssistantEvent(r.Context(), sess.ID, types.AssistantEventUserMessage, payload)
 	if err != nil {
 		writeAssistantAppendError(w, r, "append assistant message", err)
 		return
@@ -512,12 +529,16 @@ func assistantLastSeq(ctx context.Context, ss store.AssistantSessionStore, id uu
 // assistantPendingEdits are the fields the person changed since their last message: only the latest
 // assistantEditsWindow person_edit events after it are read. A field changed twice keeps its last value, in the
 // place it was first changed, and the latest assistantEditFieldsMax fields are kept.
-func (s *Server) assistantPendingEdits(ctx context.Context, ss store.AssistantSessionStore, id uuid.UUID) ([]assistant.Edit, error) {
-	last, err := assistantLastSeq(ctx, ss, id, types.AssistantEventUserMessage, 0)
+func assistantPendingEdits(find store.AssistantEventFind) ([]assistant.Edit, error) {
+	msgs, err := find(store.AssistantEventFilter{Kinds: []string{types.AssistantEventUserMessage}, Limit: 1, Newest: true})
 	if err != nil {
 		return nil, err
 	}
-	evs, err := ss.FindAssistantEvents(ctx, id, store.AssistantEventFilter{After: last, Kinds: []string{types.AssistantEventPersonEdit},
+	var last int64
+	if len(msgs) > 0 {
+		last = msgs[0].Seq
+	}
+	evs, err := find(store.AssistantEventFilter{After: last, Kinds: []string{types.AssistantEventPersonEdit},
 		Limit: assistantEditsWindow, Newest: true})
 	if err != nil {
 		return nil, err

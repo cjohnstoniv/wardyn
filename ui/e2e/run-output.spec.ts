@@ -156,7 +156,7 @@ test.describe("Run output tab", () => {
     expect(await pre.evaluate((el) => el.textContent)).toBe("");
     await expect(page.getByText(RUN_OUTPUT.emptyFinal)).toHaveCount(0);
     await expect(page.getByText(RUN_OUTPUT.recordingRecovered)).toHaveCount(0);
-    await expect(page.getByText(RUN_OUTPUT.notCapturedDesc)).toHaveCount(0);
+    await expect(page.getByText(RUN_OUTPUT.notCapturedTitle)).toHaveCount(0);
     await expect(page.getByTestId("run-output-refusal")).toHaveCount(0);
 
     // Copy hands over the empty answer itself: it replaces what the clipboard held.
@@ -229,7 +229,8 @@ test.describe("Run output tab", () => {
     await openOutputTab(page);
     const refusal = page.getByTestId("run-output-refusal");
     await expect(refusal.getByText(RUN_OUTPUT.notCapturedTitle)).toBeVisible();
-    await expect(refusal.getByText(RUN_OUTPUT.notCapturedDesc)).toBeVisible();
+    await expect(refusal.getByText("refused")).toBeVisible();
+    await expect(refusal.getByRole("button", { name: RUN_OUTPUT.interactiveLink })).toHaveCount(0);
     await expect(page.getByText(RUN_OUTPUT.sourceRecording)).toHaveCount(0);
     await expect(page.getByText(RUN_OUTPUT.recordingRecovered)).toHaveCount(0);
     await expect(page.getByText(RUN_OUTPUT.erasedTitle)).toHaveCount(0);

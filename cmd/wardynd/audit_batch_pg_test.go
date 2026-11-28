@@ -7,11 +7,15 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/api"
 	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/audit/sinks"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // TestFanoutRecorderBatch_HeldRowsNotReEmitted_PG: the same batch recorded twice as a replay is appended once
@@ -80,5 +84,32 @@ func TestFanoutRecorderBatch_MidBatchFailureEmitsNoHash_PG(t *testing.T) {
 	var n int
 	if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM audit_events WHERE run_id = $1`, evs[0].RunID).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("stored rows = %d (%v), want none", n, err)
+	}
+}
+
+// TestFanoutRecorder_HeldDecisionEmitsTheStoredRow_PG: a decision recorded again under another time is held,
+// and what the sinks are sent for it is the stored row, time included, so its content and hash agree.
+func TestFanoutRecorder_HeldDecisionEmitsTheStoredRow_PG(t *testing.T) {
+	pool := pgPool(t)
+	sink := &recordedSink{}
+	rec := fanoutRecorder{primary: store.Recorder{Pool: pool}, fanout: sinks.NewFanout(sink)}
+	run := uuid.New()
+	first := types.AuditEvent{ID: uuid.New(), Time: time.Now().UTC().Truncate(time.Microsecond), RunID: &run,
+		ActorType: types.ActorAgent, Actor: "spiffe://test", Action: "egress.deny", Outcome: "denied"}
+	again := first
+	again.Time = first.Time.Add(-3 * time.Hour)
+	ctx := store.WithDecisionReplay(t.Context(), 24*time.Hour)
+	for _, ev := range []types.AuditEvent{first, again} {
+		if err := rec.Record(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := sink.got()
+	if len(got) != 2 || !got[1].Time.Equal(first.Time) || got[1].RowHash != got[0].RowHash || got[1].RowHash == "" {
+		t.Fatalf("sink events %+v, want the held retry sent as the stored row (time %v, hash of the first)", got, first.Time)
+	}
+	var n int
+	if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM audit_events WHERE id = $1`, first.ID).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("stored rows = %d (%v), want 1", n, err)
 	}
 }

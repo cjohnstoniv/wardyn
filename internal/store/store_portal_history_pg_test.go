@@ -110,7 +110,7 @@ func TestErasure_CredentialsScopeDeletesPortalGrants_PG(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	alice := types.PortalPrincipal(p.Key, "alice")
-	if _, err := st.MintDelegatedToken(ctx, types.DelegatedToken{ID: uuid.New(), DelegateID: console.ID, Principal: alice, UserType: "default",
+	if _, err := st.MintDelegatedToken(ctx, types.DelegatedToken{ID: uuid.New(), DelegateID: console.ID, Principal: alice, UserType: types.UserTypeStandard,
 		CreatedAt: now, ExpiresAt: now.Add(10 * time.Minute)}, "wdg_"+uuid.NewString(), now); err != nil {
 		t.Fatal(err)
 	}

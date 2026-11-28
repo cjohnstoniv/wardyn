@@ -265,9 +265,9 @@ func TestPG_ListCapabilityGrantsForPage_MatchesUnpaged(t *testing.T) {
 	pool := runsPGPool(t)
 	ctx := context.Background()
 	pg := store.NewPG(pool)
-	user, group, userType := "cap-page-u-"+uuid.NewString(), "cap-page-g-"+uuid.NewString(), "cap-page-t-"+uuid.NewString()[:8]
+	user, group, userType := "cap-page-u-"+uuid.NewString(), "cap-page-g-"+uuid.NewString(), seedSubjectUserType(t, pg, "cap-page-t")
 	// Another type's grant, which neither read may return for this caller.
-	otherType := "cap-page-other-" + uuid.NewString()[:8]
+	otherType := seedSubjectUserType(t, pg, "cap-page-other")
 	for _, g := range []types.CapabilityGrant{
 		{SubjectType: types.CapabilitySubjectUser, Subject: user},
 		{SubjectType: types.CapabilitySubjectGroup, Subject: group},

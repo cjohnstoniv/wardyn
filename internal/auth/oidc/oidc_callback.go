@@ -376,7 +376,7 @@ func (a *Authenticator) loginFacts(sess Session, cc callbackClaims) LoginFacts {
 	f := LoginFacts{
 		Sub: sess.Sub, Role: sess.Role, UserType: sess.UserType,
 		Groups: sess.Groups, GroupsTruncated: sess.GroupsTruncated, Roles: roles,
-		Issuer: cc.issuer, Email: cc.email,
+		Issuer: cc.issuer, Email: cc.email, EmailVerified: cc.emailVerified != nil && *cc.emailVerified,
 	}
 	if f.Issuer == "" {
 		f.Issuer = a.cfg.IssuerURL
@@ -431,31 +431,22 @@ func (a *Authenticator) admit(r *http.Request, sub string, cc callbackClaims, re
 	if denied = a.admitIdentity(r, a.identityRef(sub, cc), onDenied); denied != "" {
 		return Session{}, denied
 	}
-	// (4) email_verified and domain checks — fail closed. The verified gate
-	// applies under a domain allowlist or WARDYN_OIDC_REQUIRE_EMAIL_VERIFIED.
-	if len(a.cfg.AllowedEmailDomains) > 0 || a.cfg.RequireEmailVerified {
-		switch {
-		case cc.emailVerified == nil:
-			// Distinct from "false": the IdP said nothing about verification
-			// (Entra's normal shape). No opt-in flag relaxes this —
-			// allowlisting a self-asserted, unverifiable email is exactly
-			// the risk AllowedEmailDomains fails closed on.
-			// WARDYN_OIDC_ROLE_MAP (App Roles) is the better answer for an
-			// IdP that never sends this claim.
+	// (4) email_verified and domain checks — fail closed (EmailGate). The verified gate applies under a
+	// domain allowlist or WARDYN_OIDC_REQUIRE_EMAIL_VERIFIED. An IdP that sends no email_verified claim
+	// (Entra's normal shape) is refused distinctly from one that says false, and no opt-in flag relaxes it:
+	// allowlisting a self-asserted, unverifiable email is the risk the allowlist fails closed on.
+	// WARDYN_OIDC_ROLE_MAP (App Roles) is the better answer for an IdP that never sends this claim.
+	if code := a.EmailGate(cc.email, cc.emailVerified); code != "" {
+		switch code {
+		case DenialEmailVerifiedAbsent:
 			slog.Warn("oidc: login denied — the id_token carries no email_verified claim",
 				"issuer", a.cfg.IssuerURL, "claim", "email_verified", "env", a.emailVerifiedEnv())
-			deny(onDenied, r, DenialEmailVerifiedAbsent)
-			return Session{}, authErrorEmailVerifiedAbsent
-		case !*cc.emailVerified:
+		case DenialEmailUnverified:
 			slog.Warn("oidc: login denied — the id_token says email_verified=false",
 				"issuer", a.cfg.IssuerURL, "claim", "email_verified", "env", a.emailVerifiedEnv())
-			deny(onDenied, r, DenialEmailUnverified)
-			return Session{}, authErrorEmailUnverified
 		}
-	}
-	if len(a.cfg.AllowedEmailDomains) > 0 && !emailDomainAllowed(cc.email, a.cfg.AllowedEmailDomains) {
-		deny(onDenied, r, DenialEmailDomain)
-		return Session{}, authErrorEmailDomain
+		deny(onDenied, r, code)
+		return Session{}, code
 	}
 
 	// (5) Role derivation — deriveLogin. A refusal names its auth_error code.
@@ -506,7 +497,7 @@ func (a *Authenticator) admit(r *http.Request, sub string, cc callbackClaims, re
 			"sub", sub, "unreadable_claims", cc.unreadable)
 	}
 	sess := Session{
-		Sub: sub, Email: cc.email, Name: cc.name, Role: role, UserType: d.UserType,
+		Sub: sub, Email: cc.email, Name: cc.name, Role: role, UserType: d.UserType, UserTypeIncarnation: d.incarnation,
 		Groups: groups, GroupsTruncated: groupsTruncated,
 	}
 	if sub != subj.Sub {
@@ -583,5 +574,6 @@ func (a *Authenticator) deriveLogin(r *http.Request, sub string, cc callbackClai
 		slog.Warn("oidc: admin sign-in put on the standard user type; the types the role map names for it tie or don't exist",
 			"sub", sub, "tied_user_types", d.Tied, "unknown_user_types", d.Unknown)
 	}
+	d.incarnation = userTypes[d.UserType].Incarnation
 	return d, ""
 }

@@ -43,7 +43,8 @@ type DriveReclaimFenceStore interface {
 	DriveReclaimFenced(ctx context.Context, backend types.DriveBackend, object string) (bool, error)
 	// HoldDriveObject records that run was dispatched with object. Idempotent.
 	HoldDriveObject(ctx context.Context, backend types.DriveBackend, object string, run uuid.UUID) error
-	// DriveObjectHeld reports whether a run that has not ended holds object.
+	// DriveObjectHeld reports whether a run that has not ended holds object, or may (a run live at the upgrade that
+	// began recording holds: nothing says which objects it mounted).
 	DriveObjectHeld(ctx context.Context, backend types.DriveBackend, object string) (bool, error)
 }
 
@@ -122,11 +123,18 @@ func (s PG) HoldDriveObject(ctx context.Context, backend types.DriveBackend, obj
 	return nil
 }
 
-// DriveObjectHeld implements DriveReclaimFenceStore.
+// DriveObjectHeld implements DriveReclaimFenceStore. An object is held when a run that has not ended recorded a hold on
+// it, and ALSO when a run that has not ended is listed in drive_reclaim_unknown_holders: migration 0433 listed every run
+// live at the upgrade, runs that were dispatched with objects nothing recorded, so a missing hold never proves an
+// object unused and every reclaim waits for them to end. The list is of run ids, never a comparison of timestamps, so a
+// moved clock cannot hide a run. A run created after the upgrade is not listed and keeps the per-object check alone. A
+// table that is missing or cannot be read makes the query fail, and the reclaim is refused.
 func (s PG) DriveObjectHeld(ctx context.Context, backend types.DriveBackend, object string) (bool, error) {
 	var held bool
 	if err := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM drive_object_holds h JOIN agent_runs k ON k.id = h.run_id
-		WHERE h.backend = $1 AND h.object_name = $2 AND k.state IN (`+nonTerminalRunStates+`))`,
+		WHERE h.backend = $1 AND h.object_name = $2 AND k.state IN (`+nonTerminalRunStates+`))
+		OR EXISTS (SELECT 1 FROM drive_reclaim_unknown_holders u JOIN agent_runs k ON k.id = u.run_id
+		WHERE k.state IN (`+nonTerminalRunStates+`))`,
 		string(backend), object).Scan(&held); err != nil {
 		return false, fmt.Errorf("store: read held drive reclaim: %w", err)
 	}

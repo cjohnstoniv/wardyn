@@ -1,0 +1,165 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package composer_test
+
+import (
+	"math/rand"
+	"reflect"
+	"testing"
+
+	"github.com/cjohnstoniv/wardyn/internal/composer"
+	"github.com/cjohnstoniv/wardyn/internal/types"
+)
+
+// fill sets every field of v to a non-zero value, a pointer to one, or a one-element list.
+func fill(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.Bool:
+		v.SetBool(true)
+	case reflect.Int, reflect.Int64:
+		v.SetInt(7)
+	case reflect.String:
+		v.SetString("x")
+	case reflect.Ptr:
+		v.Set(reflect.New(v.Type().Elem()))
+		fill(v.Elem())
+	case reflect.Slice:
+		v.Set(reflect.MakeSlice(v.Type(), 1, 1))
+		fill(v.Index(0))
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			if v.Type().Field(i).IsExported() {
+				fill(v.Field(i))
+			}
+		}
+	}
+}
+
+// nilFields names every pointer field of the overlay struct v (and of the overlay structs inside it) that is nil.
+func nilFields(prefix string, v reflect.Value) []string {
+	var out []string
+	for i := 0; i < v.NumField(); i++ {
+		name := prefix + v.Type().Field(i).Name
+		f := v.Field(i)
+		if f.Kind() != reflect.Ptr {
+			continue
+		}
+		if f.IsNil() {
+			out = append(out, name)
+			continue
+		}
+		if f.Elem().Kind() == reflect.Struct && (f.Type().Elem().Name() == "ResourcesOverlay" || f.Type().Elem().Name() == "PushRulesOverlay") {
+			out = append(out, nilFields(name+".", f.Elem())...)
+		}
+	}
+	return out
+}
+
+// boundingPopulated is a fully populated authority whose flags are the ones that bound the other side: the
+// meet ANDs allow_all_egress, git_push_any_branch, local_self_defined_components, allow_no_end and
+// user_changes_limits, so only an off flag names a bound.
+func boundingPopulated() composer.Authority {
+	var a composer.Authority
+	fill(reflect.ValueOf(&a.Ceiling).Elem())
+	fill(reflect.ValueOf(&a.Limits).Elem())
+	a.Ceiling.AllowAllEgress, a.Ceiling.GitPushAnyBranch = false, false
+	a.Limits.LocalSelfDefinedComponents, a.Limits.AllowNoEnd, a.Limits.UserChangesLimits = false, false, false
+	return a
+}
+
+func TestOverlayOf_SetsEveryField(t *testing.T) {
+	ov := composer.OverlayOf(boundingPopulated())
+	if got := nilFields("", reflect.ValueOf(ov.Ceiling)); len(got) > 0 {
+		t.Errorf("CeilingOverlay fields left nil: %v", got)
+	}
+	if got := nilFields("", reflect.ValueOf(ov.Limits)); len(got) > 0 {
+		t.Errorf("LimitsOverlay fields left nil: %v", got)
+	}
+}
+
+func TestOverlayOf_NoBoundStaysUnbounded(t *testing.T) {
+	// An authority that bounds nothing: no methods named, no int bound, no lists, the flags the meet ANDs on.
+	a := composer.Authority{
+		Ceiling: types.RunPolicySpec{AllowAllEgress: true, GitPushAnyBranch: true},
+		Limits:  types.GovernanceLimits{LocalSelfDefinedComponents: true, RunLimits: types.RunLimits{AllowNoEnd: true, UserChangesLimits: true}},
+	}
+	ov := composer.OverlayOf(a)
+	c, l := ov.Ceiling, ov.Limits
+	for name, isNil := range map[string]bool{
+		"allowed_methods": c.AllowedMethods == nil, "allowed_domains": c.AllowedDomains == nil, "allow_all_egress": c.AllowAllEgress == nil,
+		"denied_domains": c.DeniedDomains == nil, "refuse_ip_literals": c.RefuseIPLiterals == nil, "auto_stop_after_sec": c.AutoStopAfterSec == nil,
+		"git_push_any_branch": c.GitPushAnyBranch == nil, "push_rules": c.PushRules == nil, "host_rules": c.HostRules == nil,
+		"azure_devops_capabilities": c.AzureDevOpsCapabilities == nil, "github_capabilities": c.GitHubCapabilities == nil,
+		"min_confinement_class": c.MinConfinementClass == nil, "llm_inspection": c.LLMInspection == nil, "recording": c.Recording == nil,
+		"data_out": c.DataOut == nil, "desktop": c.Desktop == nil, "outage": c.Outage == nil, "local_folders": c.LocalFolders == nil,
+		"harness_inner_walls": c.HarnessInnerWalls == nil, "resources.disk_mib": c.Resources.DiskMiB == nil,
+		"max_concurrent_runs": l.MaxConcurrentRuns == nil, "max_cpu_millis": l.MaxCPUMillis == nil, "max_memory_mib": l.MaxMemoryMiB == nil,
+		"max_ephemeral_disk_mib": l.MaxEphemeralDiskMiB == nil, "max_drive_size_mib": l.MaxDriveSizeMiB == nil, "max_end_ahead_sec": l.MaxEndAheadSec == nil,
+		"default_end_sec": l.DefaultEndSec == nil, "max_wait_sec": l.MaxWaitSec == nil, "default_wait_sec": l.DefaultWaitSec == nil,
+		"pause_idle_after_sec": l.PauseIdleAfterSec == nil, "allow_no_end": l.AllowNoEnd == nil, "user_changes_limits": l.UserChangesLimits == nil,
+		"local_self_defined_components": l.LocalSelfDefinedComponents == nil, "deny_task_mode_exec": l.DenyTaskModeExec == nil,
+		"deny_components": l.DenyComponents == nil, "deny_placements": l.DenyPlacements == nil, "allowed_macos_bases": l.AllowedMacOSBases == nil,
+		"allowed_models": l.AllowedModels == nil, "required_image_signers": l.RequiredImageSigners == nil,
+		"autonomy_rubric": l.AutonomyRubric == nil, "confinement_floors": l.ConfinementFloors == nil,
+	} {
+		if !isNil {
+			t.Errorf("%s names a bound for an authority that has none", name)
+		}
+	}
+}
+
+// A capped service's request is within both sides: the meet is at most as permissive as the service for any two
+// generated authorities, and as the sponsor for fixtures that name what bounds the sponsor.
+func TestOverlayOf_MeetIsWithinBoth(t *testing.T) {
+	r := rand.New(rand.NewSource(7))
+	met := 0
+	for i := 0; i < 400; i++ {
+		service, sponsor := genAuthority(r), genAuthority(r)
+		service.Ceiling.EligibleGrants, sponsor.Ceiling.EligibleGrants = nil, nil
+		got, _, err := composer.ApplyOverlay(service, composer.OverlayOf(sponsor))
+		if err != nil {
+			continue
+		}
+		met++
+		if !composer.Leq(got.Ceiling, service.Ceiling, got.Limits, service.Limits) {
+			t.Fatalf("case %d: the meet is wider than the service", i)
+		}
+	}
+	if met < 50 {
+		t.Errorf("only %d of 400 pairs met; the property was barely exercised", met)
+	}
+
+	service := composer.Authority{
+		Ceiling: types.RunPolicySpec{
+			AllowedDomains: []string{"*.corp.example", "pypi.org"}, DeniedDomains: []string{"x.corp.example"},
+			FirstUseApproval: types.FirstUseWaitForReview, MinConfinementClass: "CC1", AutoStopAfterSec: 3600,
+			AllowedMethods: []string{"GET", "POST"}, MaxHolds: 32,
+		},
+		Limits: types.GovernanceLimits{MaxConcurrentRuns: 10, DenyUserDrive: false},
+	}
+	sponsor := composer.Authority{
+		Ceiling: types.RunPolicySpec{
+			AllowedDomains: []string{"git.corp.example", "pypi.org"}, DeniedDomains: []string{"y.corp.example"},
+			FirstUseApproval: types.FirstUseAlwaysDeny, MinConfinementClass: "CC2", AutoStopAfterSec: 600,
+			AllowedMethods: []string{"GET"}, MaxHolds: 4,
+		},
+		Limits: types.GovernanceLimits{MaxConcurrentRuns: 2, DenyUserDrive: true, DenyComponents: []string{"11111111-1111-4111-8111-111111111111"}},
+	}
+	got, _, err := composer.ApplyOverlay(service, composer.OverlayOf(sponsor))
+	if err != nil {
+		t.Fatalf("meet: %v", err)
+	}
+	if !composer.Leq(got.Ceiling, service.Ceiling, got.Limits, service.Limits) {
+		t.Error("the meet is wider than the service")
+	}
+	if !composer.Leq(got.Ceiling, sponsor.Ceiling, got.Limits, sponsor.Limits) {
+		t.Errorf("the meet is wider than the sponsor: %+v", got)
+	}
+	if want := []string{"pypi.org"}; !reflect.DeepEqual(got.Ceiling.AllowedDomains, want) {
+		t.Errorf("allowed_domains = %v, want %v", got.Ceiling.AllowedDomains, want)
+	}
+	if got.Limits.MaxConcurrentRuns != 2 || !got.Limits.DenyUserDrive || got.Ceiling.AutoStopAfterSec != 600 {
+		t.Errorf("limits not met: %+v", got.Limits)
+	}
+}

@@ -161,6 +161,20 @@ func controlPlaneClient(client *http.Client, cpTLS *tls.Config) *http.Client {
 	return client
 }
 
+// controlPlaneTLS is the control-plane hop's TLS config, pinned to wardynd's internal CA, then the SPIRE
+// source of its client certificate when the config names a peer ID (withRunCertificate), in that order.
+func controlPlaneTLS(ctx context.Context, cfg *Config) (*tls.Config, io.Closer, error) {
+	cpTLS, err := hoptls.ClientConfig(cfg.ControlPlaneCAPEM)
+	if err != nil {
+		return nil, nil, err
+	}
+	runCert, err := withRunCertificate(ctx, cpTLS, cfg.ControlPlanePeerID, svidsource.Open)
+	if err != nil {
+		return nil, nil, err
+	}
+	return cpTLS, runCert, nil
+}
+
 // ErrUpstreamProxyHostRefused marks a server build refused because its upstream proxy's host is written in a
 // spelling the proxy refuses in every request. It is permanent: no retry builds the server until the URL is
 // rewritten. The error's own text is the host's refusal, which names the host and never the URL's user info.
@@ -258,11 +272,7 @@ func newServer(ctx context.Context, cfg *Config, client *http.Client, stdout io.
 	if err != nil {
 		return nil, err
 	}
-	cpTLS, err := hoptls.ClientConfig(cfg.ControlPlaneCAPEM)
-	if err != nil {
-		return nil, err
-	}
-	runCert, err := withRunCertificate(ctx, cpTLS, cfg.ControlPlanePeerID, svidsource.Open)
+	cpTLS, runCert, err := controlPlaneTLS(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}

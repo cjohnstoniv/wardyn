@@ -43,6 +43,9 @@ const (
 	LayerBoundary   = "boundary"
 	// LayerRestriction is a restriction (types.Restriction): a deny-only list that follows people.
 	LayerRestriction = "restriction"
+	// LayerSponsorCap is a service identity's sponsor, when the identity has sponsor_cap: what the sponsor's
+	// own request would get narrows the identity's.
+	LayerSponsorCap = "sponsor_cap"
 	// LayerPersonal is a person's own walls (types.PersonalWalls): a private, narrow-only document that follows them.
 	LayerPersonal = "personal"
 	// LayerWallPreset is the wall preset a run was launched with (types.WallPreset): a named, narrow-only
@@ -51,6 +54,9 @@ const (
 	// LayerAgentRules is an organisation's rules for an agent harness (types.AgentRules): a narrow-only
 	// document that binds every run including that harness; Provenance.Name is the harness id.
 	LayerAgentRules = "agent_rules"
+	// LayerRunnerWalls is the walls of the registered runner a run is placed on (store.RunnerWalls): a
+	// narrow-only document its owner sets for every run on it; Provenance.Name is the runner id.
+	LayerRunnerWalls = "runner_walls"
 
 	mailtoScheme = "mailto:"
 )

@@ -9,7 +9,8 @@
 // A background run has no web application gateway, so there the tile says that and nothing else.
 //
 // Every refusal under a form or an Open is the server's sentence, shown as it came. Only a 404 with reason
-// run_not_found from the ticket route is the console's own: that preview has ended.
+// run_not_found from the ticket route is the console's own, and it is worded neutrally: the server answers the same
+// whether the preview is gone or the caller is not admitted.
 import * as React from "react";
 import { Check, Copy, ExternalLink, Globe, Lock, Plus, Trash2, Users, X } from "lucide-react";
 import { HttpError } from "../../../lib/api/core";
@@ -52,9 +53,9 @@ export function serverText(e: unknown): string {
   return e instanceof Error && e.message.trim() ? e.message : String(e);
 }
 
-/** What an Open says when it fails: the server's sentence, except the ticket route's 404 run_not_found (the preview has ended). */
+/** What an Open says when it fails: the server's sentence, except the ticket route's 404 run_not_found, which cannot tell a missing preview from a refused caller. */
 export function openFailureText(e: unknown): string {
-  if (e instanceof HttpError && e.status === 404 && e.reason === PREVIEW_ENDED_REASON) return T.ENDED;
+  if (e instanceof HttpError && e.status === 404 && e.reason === PREVIEW_ENDED_REASON) return T.UNAVAILABLE;
   return serverText(e);
 }
 
@@ -73,6 +74,15 @@ export function isPreviewCreator(
   resolved: boolean,
 ): boolean {
   return resolved && !!principal && principal !== ADMIN_TOKEN_PRINCIPAL && !isServiceRun(run) && run.created_by === principal;
+}
+
+/**
+ * Whether the ticket route can admit this viewer to a preview of this run. It admits a person the run's entry rule
+ * admits, and any other console person on an Organisation or Public row; the shared admin token is no console person
+ * (previewConsolePerson), so on another person's run it is only ever answered run_not_found.
+ */
+export function mayOpenPreviews(run: { created_by?: string }, principal: string | null | undefined): boolean {
+  return principal !== ADMIN_TOKEN_PRINCIPAL || run.created_by === principal;
 }
 
 const VisibilityChip = ({ visibility }: { visibility: PreviewVisibility }) => (
@@ -105,6 +115,7 @@ function PreviewRow({
   preview,
   revoked,
   admin,
+  canOpen,
   busy,
   failure,
   onOpen,
@@ -115,6 +126,8 @@ function PreviewRow({
   revoked: boolean;
   /** A security admin on a run they cannot enter: Open only on an Organisation row, no Copy link. */
   admin: boolean;
+  /** False for the shared admin token on another person's run: the server cannot open a preview for it. */
+  canOpen: boolean;
   busy: boolean;
   failure: string | null;
   onOpen: () => void;
@@ -138,7 +151,7 @@ function PreviewRow({
       </div>
     );
   }
-  const mayOpen = !admin || visibility !== "private";
+  const mayOpen = canOpen && (!admin || visibility !== "private");
   return (
     <div className="border-t border-border py-3 first-of-type:border-t-0 first-of-type:pt-0" data-testid={`preview-${port}`}>
       <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
@@ -292,6 +305,7 @@ export function PreviewsPanel({ run }: { run: RunDetail }) {
                 preview={p}
                 revoked={revoked.has(p.port)}
                 admin={admin}
+                canOpen={mayOpenPreviews(run, principal)}
                 busy={opening === p.port}
                 failure={failure?.port === p.port ? failure.message : null}
                 onOpen={() => void open(p)}

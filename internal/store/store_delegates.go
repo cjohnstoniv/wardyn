@@ -230,6 +230,10 @@ func (s PG) RevokeDelegate(ctx context.Context, id uuid.UUID, now time.Time, cut
 	return d, inFlight, err
 }
 
+// delegatedTokenLive is the delegated lane's auth predicate over delegated_tokens t joined to its portal
+// d, $2 being now on the app clock: unexpired, its portal still registered, and a console portal.
+const delegatedTokenLive = `t.expires_at > $2 AND d.revoked_at IS NULL AND d.issuer = ''`
+
 const delegatedTokenCols = `t.id, t.delegate_id, t.principal, t.email, t.user_type, t.groups, t.groups_truncated, t.created_at, t.expires_at, t.rev_seq, t.actor_sub, t.actor_iss`
 
 func scanDelegatedToken(row pgx.Row) (types.DelegatedToken, error) {
@@ -256,11 +260,18 @@ func scanDelegatedToken(row pgx.Row) (types.DelegatedToken, error) {
 	return t, nil
 }
 
+// ErrUserTypeReplaced is MintDelegatedToken's refusal when the custom user type the exchange chose has no
+// row at its id any more, or a row of another incarnation: deleted, or deleted and made again.
+var ErrUserTypeReplaced = errors.New("store: the user type the exchange chose was deleted or replaced")
+
 // MintDelegatedToken stores one token (raw is plaintext; only its hash
-// persists), stamps the portal's last use, and sweeps expired tokens.
-// created_at is written on the DB clock, back-dated by t.CreatedAt's age
-// like CreateAPIToken, since it's compared against a session cutoff that
-// Postgres stamps.
+// persists), stamps the portal's last use, and sweeps expired tokens, in one
+// transaction. A custom user type is checked first under userTypeWriteLock:
+// its row must still carry t.UserTypeIncarnation (ErrUserTypeReplaced), so a
+// delete cannot land between the check and the insert, and DeleteUserType
+// then counts the token. created_at is written on the DB clock, back-dated by
+// t.CreatedAt's age like CreateAPIToken, since it's compared against a session
+// cutoff that Postgres stamps.
 //
 // ponytail: the sweep rides the mint, like MintAttachTicket — rows live only
 // ten minutes. Add a real sweeper if mint volume ever breaks that.
@@ -269,7 +280,27 @@ func (s PG) MintDelegatedToken(ctx context.Context, t types.DelegatedToken, raw 
 	if err != nil {
 		return types.DelegatedToken{}, err
 	}
-	anchor, err := db.CaptureAppClock(ctx, s.Pool, s.now)
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return types.DelegatedToken{}, fmt.Errorf("store: mint delegated token: %w", err)
+	}
+	defer db.Rollback(ctx, tx) // a no-op after Commit
+	if t.UserType != "" && t.UserType != types.UserTypeStandard {
+		if _, err := tx.Exec(ctx, userTypeWriteLock, t.UserType); err != nil {
+			return types.DelegatedToken{}, fmt.Errorf("store: lock user type: %w", err)
+		}
+		var incarnation uuid.UUID
+		err := tx.QueryRow(ctx, `SELECT incarnation FROM user_types WHERE id = $1`, t.UserType).Scan(&incarnation)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return types.DelegatedToken{}, ErrUserTypeReplaced
+		case err != nil:
+			return types.DelegatedToken{}, fmt.Errorf("store: read user type: %w", err)
+		case incarnation != t.UserTypeIncarnation:
+			return types.DelegatedToken{}, ErrUserTypeReplaced
+		}
+	}
+	anchor, err := db.CaptureAppClock(ctx, tx, s.now)
 	if err != nil {
 		return types.DelegatedToken{}, err
 	}
@@ -284,8 +315,15 @@ func (s PG) MintDelegatedToken(ctx context.Context, t types.DelegatedToken, raw 
 	if t.Actor != nil {
 		actorSub, actorIss = t.Actor.Sub, t.Actor.Iss
 	}
-	return scanDelegatedToken(s.Pool.QueryRow(ctx, q, t.ID, t.DelegateID, hashToken(raw), t.Principal, t.Email,
+	out, err := scanDelegatedToken(tx.QueryRow(ctx, q, t.ID, t.DelegateID, hashToken(raw), t.Principal, t.Email,
 		t.UserType, groups, t.GroupsTruncated, createdAt, t.ExpiresAt, now, t.RevSeq, actorSub, actorIss))
+	if err != nil {
+		return types.DelegatedToken{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return types.DelegatedToken{}, fmt.Errorf("store: mint delegated token: %w", err)
+	}
+	return out, nil
 }
 
 // GetDelegatedTokenByRaw is the delegated lane's auth lookup: the token must
@@ -297,7 +335,7 @@ func (s PG) GetDelegatedTokenByRaw(ctx context.Context, raw string, now time.Tim
 	const q = `
 		SELECT ` + delegatedTokenCols + `
 		FROM delegated_tokens t JOIN delegates d ON d.id = t.delegate_id
-		WHERE t.token_sha256 = $1 AND t.expires_at > $2 AND d.revoked_at IS NULL AND d.issuer = ''`
+		WHERE t.token_sha256 = $1 AND ` + delegatedTokenLive
 	return scanDelegatedToken(s.Pool.QueryRow(ctx, q, hashToken(raw), now))
 }
 
@@ -309,6 +347,6 @@ func (s PG) GetDelegatedTokenByID(ctx context.Context, id uuid.UUID, now time.Ti
 	const q = `
 		SELECT ` + delegatedTokenCols + `
 		FROM delegated_tokens t JOIN delegates d ON d.id = t.delegate_id
-		WHERE t.id = $1 AND t.expires_at > $2 AND d.revoked_at IS NULL AND d.issuer = ''`
+		WHERE t.id = $1 AND ` + delegatedTokenLive
 	return scanDelegatedToken(s.Pool.QueryRow(ctx, q, id, now))
 }

@@ -27,6 +27,7 @@ type ServiceIdentity struct {
 	Sponsor      string               `json:"sponsor"`
 	SponsorSince time.Time            `json:"sponsor_since"`
 	UserType     string               `json:"user_type"`
+	SponsorCap   bool                 `json:"sponsor_cap"`
 	CreatedBy    string               `json:"created_by"`
 	CreatedAt    time.Time            `json:"created_at"`
 	SuspendedAt  *time.Time           `json:"suspended_at,omitempty"`

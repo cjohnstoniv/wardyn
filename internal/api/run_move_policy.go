@@ -54,6 +54,10 @@ type moveDest struct {
 	PoolRevision  int64
 	PoolSelection types.RunnerPoolSelection
 	Executor      string
+	// SiteID is the site of the destination pool, as new placement reads it (poolSiteOf): nil for a destination
+	// that names no pool, for a pool at no live site, and while sites are off. The run takes it at commit, and the
+	// machine-kind denials judge the destination by it, never by the source's.
+	SiteID *uuid.UUID
 	// Filled is placement_filled: the destination named a pool, laptop or org rather than one runner.
 	Filled bool
 	// poolRefused is set when the named pool exists for the owner but its use policy does not admit them; the
@@ -130,7 +134,23 @@ func (s *Server) resolveMoveDestination(ctx context.Context, run types.AgentRun,
 		return moveDest{}, refuseMove(http.StatusForbidden, reasonMoveToPersonalOff,
 			"Moving a run onto a person's own runner is off: an admin turns it on with features.run_move.to_personal_runners."), nil
 	}
+	if d.SiteID, err = s.moveDestSite(ctx, sc, d); err != nil {
+		return moveDest{}, nil, err
+	}
 	return d, nil, nil
+}
+
+// moveDestSite is the site the run is at once it is at d: the site of d's pool, read as new placement reads it, and
+// none for a destination that names no pool. A read that fails is returned, and the move is not judged without it.
+func (s *Server) moveDestSite(ctx context.Context, sc types.SiteConfig, d moveDest) (*uuid.UUID, error) {
+	if d.PoolID == nil {
+		return nil, nil
+	}
+	pool, err := s.poolSiteOf(ctx, sc, types.ResolvedRunnerPool{ID: *d.PoolID})
+	if err != nil {
+		return nil, err
+	}
+	return pool.SiteID, nil
 }
 
 // errMoveNoDestination: a laptop or pool destination has no target the owner can use now.
@@ -401,6 +421,11 @@ var moveSpecFields = map[string]moveFieldClass{
 	"Desktop":                 moveFieldKeep,
 	"Recording":               moveFieldKeep,
 	"DataOut":                 moveFieldRefuse,
+	// The run keeps the outage terms recorded at its create; the destination's proxy reads them from its outage key.
+	"Outage": moveFieldKeep,
+	// Walls on folders from a person's computer are kept by the control plane's doors; like DataOut, a destination
+	// that would change them refuses.
+	"LocalFolders": moveFieldRefuse,
 }
 
 // moveNarrowing is what the destination's policy dst, with the owner's current denies, does to the run's policy
@@ -455,6 +480,9 @@ func (s *Server) judgeMoveDestination(ctx context.Context, run types.AgentRun, r
 	if d.poolRefused {
 		return refused("pool_use_policy", "The destination pool's use policy does not admit the run's owner.")
 	}
+	if ref, err := s.moveFolderWallsRefusal(ctx, run, d); err != nil || ref != nil {
+		return moveDestPlan{}, ref, err
+	}
 	// The keep is judged on the drives the destination's spec mounts: the re-attached ones and the new work drive. A
 	// drive that does not re-attach refuses below.
 	var plan moveDestPlan
@@ -470,9 +498,9 @@ func (s *Server) judgeMoveDestination(ctx context.Context, run types.AgentRun, r
 	if ref := moveRecordRefusal(rec, run, d, caps, s.cfg.RunnerTarget); ref != nil {
 		return moveDestPlan{}, ref, nil
 	}
-	plan.DropSettings, plan.SettingsWithheld, err = moveSettingsFallback(rec, caps)
-	if err != nil {
-		return refused("managed_files", err.Error())
+	var settingsRefusal string
+	if plan.DropSettings, plan.SettingsWithheld, settingsRefusal = moveSettingsFallback(rec, caps); settingsRefusal != "" {
+		return refused("managed_files", settingsRefusal)
 	}
 	src, err := s.moveStoredSpec(ctx, run)
 	if err != nil {
@@ -501,6 +529,62 @@ func (s *Server) judgeMoveDestination(ctx context.Context, run types.AgentRun, r
 	}
 	plan.Mint = mint
 	return plan, nil, nil
+}
+
+// moveDestHeld reports whether the pool destination d still holds the exact runner or executor the move prepared
+// for, in a pool the run's owner may still use, and the pool's revision at that read. A destination that names no
+// pool holds. A read that fails is returned.
+func (s *Server) moveDestHeld(ctx context.Context, owner string, d moveDest) (revision int64, held bool, err error) {
+	if d.PoolID == nil {
+		return d.PoolRevision, true, nil
+	}
+	ps, ok := s.cfg.Store.(store.RunnerPoolStore)
+	if !ok {
+		return 0, false, nil
+	}
+	permitted, refusal := s.permittedPools(moveOwnerContext(ctx, owner), ps, true)
+	if refusal != nil {
+		return 0, false, fmt.Errorf("list the owner's pools: %s", refusal.body.Error)
+	}
+	row, ok := catalogueRow(permitted, *d.PoolID)
+	return row.Pool.Revision, ok && moveRowHolds(row, d), nil
+}
+
+// moveRowHolds reports whether the pool row lists d's runner or executor.
+func moveRowHolds(row store.RunnerPoolCatalogueRow, d moveDest) bool {
+	switch {
+	case d.Executor != "":
+		return slices.Contains(row.ExecutorIDs, d.Executor)
+	case d.RunnerID != nil:
+		return slices.Contains(row.OwnRunnerIDs, *d.RunnerID) || slices.ContainsFunc(row.OrgRunnerIDs, func(raw string) bool {
+			id, err := uuid.Parse(raw)
+			return err == nil && id == *d.RunnerID
+		})
+	}
+	return false
+}
+
+// moveFolderWallsRefusal judges the run's saved folder walls (the record dispatch keeps beside the run, not the policy
+// the destination's proxy reads, which carries none): deny_remote keeps files synced from a person's computer on that
+// person's own runner, so a run on its owner's own runner is not carried to any destination that is not one of that
+// owner's own runners. A record that cannot be read is returned, never read as no walls.
+func (s *Server) moveFolderWallsRefusal(ctx context.Context, run types.AgentRun, d moveDest) (*moveRefusal, error) {
+	rec, err := s.runLocalFolderWalls(ctx, run.ID)
+	if err != nil {
+		return nil, fmt.Errorf("read the run's folder walls: %w", err)
+	}
+	if rec.Walls == nil || !rec.Walls.DenyRemote {
+		return nil, nil
+	}
+	own, err := s.runOnOwnComputer(ctx, run, run.CreatedBy)
+	if err != nil {
+		return nil, fmt.Errorf("read the run's runner: %w", err)
+	}
+	if !own || (d.local() && d.Runner.OwnerKind == types.RunnerOwnerPerson && d.Runner.Owner == run.CreatedBy) {
+		return nil, nil
+	}
+	return refuseMoveAt(reasonMoveDestinationRefused, "local_folders",
+		"This run's folder walls keep the files synced from its owner's computer on that owner's own runner, so the run does not move anywhere else."), nil
 }
 
 // moveCeilingLayer names the layer of a refusal from the owner's current ceiling: the profile's placement denies, its
@@ -589,22 +673,22 @@ func moveKeepDrives(plan moveDestPlan) []types.DriveMount {
 // moveSettingsFallback judges each recorded managed file at the destination's capabilities, under dispatch's two
 // rules: Codex's managed requirements refuse at any gap; Claude Code's managed settings refuse at a gap only when the
 // run has tool rules, and otherwise follow dispatch's fallback (the file is left out where the destination delivers
-// none, and the agent policy row reads why). The error names the file.
-func moveSettingsFallback(rec runSandboxSpecRecord, caps runner.Capabilities) (drop bool, withheld string, err error) {
+// none, and the agent policy row reads why). A refusal is the sentence that names the file, "" for none.
+func moveSettingsFallback(rec runSandboxSpecRecord, caps runner.Capabilities) (drop bool, withheld, refusal string) {
 	reason, deliverable := managedFilesGap(caps, moveClass(rec))
 	gap := !deliverable || reason != ""
 	for _, f := range rec.ManagedFiles {
 		switch {
 		case !gap:
 		case f.Path == agentpolicy.CodexRequirementsPath:
-			return false, "", fmt.Errorf("The destination cannot vouch for the managed file %s: %s", f.Path, reason)
+			return false, "", fmt.Sprintf("The destination cannot vouch for the managed file %s: %s", f.Path, reason)
 		case f.Path == rec.AgentPolicy.Path && rec.AgentPolicy.ToolRules > 0:
-			return false, "", fmt.Errorf("The destination cannot vouch for the managed file %s, which holds the run's tool rules: %s", f.Path, reason)
+			return false, "", fmt.Sprintf("The destination cannot vouch for the managed file %s, which holds the run's tool rules: %s", f.Path, reason)
 		case f.Path == rec.AgentPolicy.Path:
 			drop, withheld = !deliverable, reason
 		}
 	}
-	return drop, withheld, nil
+	return drop, withheld, ""
 }
 
 // moveDestinationPlan is a local destination's classification, as a local revive classifies the stored config: the
@@ -633,10 +717,19 @@ func (s *Server) moveDestinationPlan(ctx context.Context, destRun types.AgentRun
 		return placement.LocalPlan{}, types.RunPolicySpec{}, nil, err
 	}
 	p.RequireManagedDevice = requiresManagedDevice(sc)
+	// The run lands on a runner it has not run on, so the organisation's machine-kind denials judge it there as they
+	// judge a new run.
+	p.MachineKindDenials = machineKindDenialsOf(sc)
+	if err := s.denialSiteOf(ctx, sc, destRun, &p); err != nil {
+		return placement.LocalPlan{}, types.RunPolicySpec{}, nil, err
+	}
 	stripped, lref := placement.LocalEligibility(p)
 	if lref != nil {
 		layer := "local_placement"
-		if lref.Reason == placement.ReasonRunnerTrustRequired {
+		switch {
+		case lref.Field == "machine_kind":
+			layer = "machine_kind"
+		case lref.Reason == placement.ReasonRunnerTrustRequired:
 			layer = "managed_device"
 		}
 		return refused(layer, lref.Detail)

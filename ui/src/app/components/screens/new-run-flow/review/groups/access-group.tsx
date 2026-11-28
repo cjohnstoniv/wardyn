@@ -15,6 +15,7 @@ import { reachedHosts, wallsLeaveOut, wallsLeaveOutKnobs, type WallsHostKnob } f
 import { networkValue } from "../policy-rows";
 import { ReviewGroup } from "../review-group";
 import { AccessCredentials } from "./access-credentials";
+import { McpServerRows } from "./mcp-server-rows";
 import { stepLocation, type GroupProps } from "./group-props";
 import { JumpButton } from "./jump-button";
 
@@ -48,12 +49,14 @@ export function AccessGroup({ draft, pre, preview, docRows, go, onLeftOut, walls
               {h.source.name && <Chip>{h.source.name}</Chip>}
             </div>
           ))}
-          <AccessCredentials access={access} intent={draft.intent} />
+          <AccessCredentials access={access} intent={draft.intent} only="cluster" />
           <JumpButton label={NR_REVIEW.EDIT_TOOLS_ACCESS} to={stepLocation("tools")} go={go} />
           <Button type="button" variant="ghost" className="w-fit" onClick={close}>{NR_REVIEW.DONE}</Button>
         </>
       )}
     >
+      <McpServerRows access={access} intent={draft.intent} />
+      <AccessCredentials access={access} intent={draft.intent} only="mcp" />
       {leftOut.map((host) => (
         <p key={host} data-testid="walls-leave-out" className="flex items-center gap-2 rounded-md border border-border bg-muted px-3 py-2 text-xs text-foreground">
           <Grid3x3 aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />

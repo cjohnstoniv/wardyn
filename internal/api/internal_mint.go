@@ -309,6 +309,10 @@ func (s *Server) liveWithholding(ctx context.Context, run types.AgentRun) (withh
 			return withholding{}, err
 		}
 	}
+	// The walls of the run's runner the same way (runnerWallsSealLayer would seal instead).
+	if _, _, err := s.runnerWalls(ctx, run); err != nil {
+		return withholding{}, err
+	}
 	w := withholding{layers: s.outerLayers(ctx, run)}
 	if p != nil {
 		w.deny = p.Ceiling.DeniedDomains

@@ -40,7 +40,7 @@ func (s PG) Ping(ctx context.Context) error {
 // runReservedCols and runInsertOnlyCols column, in order (TestCreateRunBindsEveryInsertColumn).
 var createRunSQL = `
 		INSERT INTO agent_runs (` + runInsertCols + `, ` + runReservedCols + `, ` + runInsertOnlyCols + `)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,` + runnerPoolFence + `,$44,$45,$46,$47,$48,$49,$50,$51,$52,$53,$54,$55,$56,$57,$58,$59,$60,$61,$62,$63,$64,$65)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,` + runnerPoolFence + `,$44,$45,$46,$47,$48,$49,$50,$51,$52,$53,$54,$55,$56,$57,$58,$59,$60,$61,$62,$63,$64,$65,$66)
 		RETURNING ` + runCols
 
 // createPortalRunSQL is createRunSQL for a run that mounts a portal's drive (types.AgentRun.PortalDrives): the
@@ -89,7 +89,7 @@ func runInsertErr(err error) error {
 // carries a LaunchIntent is inserted with it in one transaction (store_launch_intents.go); the returned
 // run carries it only when it was kept.
 func (s PG) CreateRun(ctx context.Context, r types.AgentRun) (types.AgentRun, error) {
-	if holdsRunnerSlot(r) {
+	if holdsRunnerSlot(r) || r.ConcurrentRunLimit > 0 {
 		return s.CreateRunUnderCap(ctx, r, 0)
 	}
 	args, err := s.createRunArgs(r)
@@ -149,9 +149,10 @@ var ErrRunCapReached = errors.New("store: deployment run cap reached")
 // not kept in a counter, so a crashed path cannot drift it. A run bound to a
 // runner of either kind is also held to that runner's limits (Runs at once, its
 // totals and its per-run limit, what it reserves counted) under its row lock, cap
-// or none (RunnerAtCapacityError).
+// or none (RunnerAtCapacityError). A run that carries its creator's ConcurrentRunLimit is counted against it in
+// the same transaction, under a lock on the creator (admitCreatorRun), cap or none.
 func (s PG) CreateRunUnderCap(ctx context.Context, r types.AgentRun, limit int) (types.AgentRun, error) {
-	if limit <= 0 && !holdsRunnerSlot(r) {
+	if limit <= 0 && !holdsRunnerSlot(r) && r.ConcurrentRunLimit <= 0 {
 		return s.CreateRun(ctx, r)
 	}
 	args, err := s.createRunArgs(r)
@@ -178,6 +179,13 @@ func (s PG) CreateRunUnderCap(ctx context.Context, r types.AgentRun, limit int) 
 	keep, err := lockLaunchIntent(ctx, tx, r)
 	if err != nil {
 		return types.AgentRun{}, err
+	}
+	// The creator's lock comes before every other: only an insert takes it, so no writer holding a later lock
+	// waits for it.
+	if r.ConcurrentRunLimit > 0 {
+		if err := admitCreatorRun(ctx, tx, r.CreatedBy, r.ConcurrentRunLimit); err != nil {
+			return types.AgentRun{}, err
+		}
 	}
 	// Every writer that adds a slot-holder takes the pool row, then the deployment cap's advisory lock,
 	// then runner rows: the insert's pool fence would take the pool row FOR SHARE after the advisory lock,
@@ -321,7 +329,7 @@ func (s PG) createRunArgs(r types.AgentRun) ([]any, error) {
 		r.Preset, r.PresetVersion, r.OperatorOwned, r.CreatedVia, r.DiskMiB,
 		string(r.Placement), r.PlacementFilled, r.RunnerID, string(r.EvidenceSource), string(r.Experience),
 		r.LifetimeCapAt, string(r.LifetimeCapSource), r.RunnerPoolID, r.RunnerPoolRevision, string(r.RunnerPoolSelection), r.RunnerPoolExecutor, r.HumanAuthor, walls,
-		string(r.MachineKind.Normalize()), r.BreakGlass, restrictionIDsParam(r.RestrictionIDs), serviceJSON, string(r.Shape), r.ImageInput, r.CorrelationID, viaActor, r.SiteID,
+		string(r.MachineKind.Normalize()), r.BreakGlass, restrictionIDsParam(r.RestrictionIDs), serviceJSON, string(r.Shape), r.ImageInput, r.CorrelationID, viaActor, r.SiteID, string(r.GPU),
 		r.Reserved.CPUMillis, r.Reserved.MemoryMiB, r.Reserved.DiskMiB,
 		localFolder, vmMachine, wallPreset, imageAdmission, r.PortalDrives,
 	}, nil
@@ -352,18 +360,49 @@ func (s PG) ListRuns(ctx context.Context) ([]types.AgentRun, error) {
 // ponytail: no new index — agent_runs_created_by_idx already covers the
 // selective column and the state filter is cheap over one member's rows.
 func (s PG) CountActiveRunsBy(ctx context.Context, createdBy string) (int, error) {
+	return countActiveRunsBy(ctx, s.Pool, createdBy)
+}
+
+// countActiveRunsBy is CountActiveRunsBy on q, so the insert can count inside its transaction.
+func countActiveRunsBy(ctx context.Context, q queryRower, createdBy string) (int, error) {
 	states := make([]string, 0, len(types.NonTerminalRunStates))
 	for _, st := range types.NonTerminalRunStates {
 		states = append(states, string(st))
 	}
 	var n int
-	if err := s.Pool.QueryRow(ctx,
+	if err := q.QueryRow(ctx,
 		`SELECT count(*) FROM agent_runs WHERE created_by = $1 AND state = ANY($2)`,
 		createdBy, states,
 	).Scan(&n); err != nil {
 		return 0, fmt.Errorf("store: count active runs: %w", err)
 	}
 	return n, nil
+}
+
+// ConcurrentRunLimitError is the insert's refusal of a run whose creator already has Active runs going, at or
+// over their Limit.
+type ConcurrentRunLimitError struct{ Limit, Active int }
+
+func (e *ConcurrentRunLimitError) Error() string {
+	return fmt.Sprintf("store: the creator has %d runs going, at their limit of %d", e.Active, e.Limit)
+}
+
+// admitCreatorRun takes a transaction-scoped advisory lock on createdBy, then counts their active runs and
+// refuses at limit. Every insert that carries a limit takes the lock before it counts, so two at once count one
+// after the other: under read committed the second's count, a statement begun once the first committed and
+// released the lock, sees the first's row.
+func admitCreatorRun(ctx context.Context, tx pgx.Tx, createdBy string, limit int) error {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('wardyn.creator_runs:' || $1, 0))`, createdBy); err != nil {
+		return fmt.Errorf("store: lock the creator's runs: %w", err)
+	}
+	n, err := countActiveRunsBy(ctx, tx, createdBy)
+	if err != nil {
+		return err
+	}
+	if n >= limit {
+		return &ConcurrentRunLimitError{Limit: limit, Active: n}
+	}
+	return nil
 }
 
 // openHoldSQL is TRUE when agent_runs (the outer query's row) has a PENDING
@@ -499,7 +538,7 @@ func (s PG) TouchRun(ctx context.Context, id uuid.UUID) error {
 // so a column appended to runInsertCols reaches both lists at once.
 const runInsertCols = `id, created_at, updated_at, created_by, agent, repo, task, policy_id, confinement_class, state, spiffe_id, runner_target, sandbox_ref, interactive, workspace_path, workspace_id, source_id, image, auto_stop_after_sec, agent_exec_id, title, description, workspace_ids, autonomy_level, ` +
 	`ends_at, wait_budget_sec, run_limits, unit_id, model_provider_id, user_type, preset, preset_version, operator_owned, created_via, disk_mib, placement, placement_filled, runner_id, ` +
-	`evidence_source, experience, lifetime_cap_at, lifetime_cap_source, runner_pool_id, runner_pool_revision, runner_pool_selection, runner_pool_executor, human_author, inner_walls, machine_kind, break_glass, restriction_ids, service, shape, image_input, correlation_id, created_via_actor, site_id`
+	`evidence_source, experience, lifetime_cap_at, lifetime_cap_source, runner_pool_id, runner_pool_revision, runner_pool_selection, runner_pool_executor, human_author, inner_walls, machine_kind, break_glass, restriction_ids, service, shape, image_input, correlation_id, created_via_actor, site_id, gpu`
 
 // runReservedCols are what a run holds on its runner (0174, types.AgentRun.Reserved): written at
 // insert and summed by runnerUsageSQL, never read back into a run.
@@ -523,7 +562,7 @@ const runCols = runInsertCols + `, failure_hint, status_detail, lost_at, lost_re
 // that can't silently transpose two same-typed columns past the compiler.
 func scanRun(row pgx.Row) (types.AgentRun, error) {
 	var r types.AgentRun
-	var cc, state, autonomyLevel, lostReason, pausedReason, placement, evidenceSource, experience, capSource, poolSelection, notRecorded, machineKind, recordingLevel, shape string
+	var cc, state, autonomyLevel, lostReason, pausedReason, placement, evidenceSource, experience, capSource, poolSelection, notRecorded, machineKind, recordingLevel, shape, gpu string
 	var limitsRaw, wallsRaw, vmMachineRaw, serviceRaw, serviceStatusRaw, wallPresetRaw, imageAdmissionRaw, viaActorRaw []byte
 	var containmentErr, dataOut *string
 	err := row.Scan(
@@ -534,7 +573,7 @@ func scanRun(row pgx.Row) (types.AgentRun, error) {
 		&r.EndsAt, &r.WaitBudgetSec, &limitsRaw, &r.UnitID, &r.ModelProviderID, &r.UserType,
 		&r.Preset, &r.PresetVersion, &r.OperatorOwned, &r.CreatedVia, &r.DiskMiB,
 		&placement, &r.PlacementFilled, &r.RunnerID, &evidenceSource, &experience, &r.LifetimeCapAt, &capSource,
-		&r.RunnerPoolID, &r.RunnerPoolRevision, &poolSelection, &r.RunnerPoolExecutor, &r.HumanAuthor, &wallsRaw, &machineKind, &r.BreakGlass, &r.RestrictionIDs, &serviceRaw, &shape, &r.ImageInput, &r.CorrelationID, &viaActorRaw, &r.SiteID,
+		&r.RunnerPoolID, &r.RunnerPoolRevision, &poolSelection, &r.RunnerPoolExecutor, &r.HumanAuthor, &wallsRaw, &machineKind, &r.BreakGlass, &r.RestrictionIDs, &serviceRaw, &shape, &r.ImageInput, &r.CorrelationID, &viaActorRaw, &r.SiteID, &gpu,
 		&r.FailureHint, &r.StatusDetail, &r.LostAt, &lostReason, &containmentErr, &r.ContainmentErrorAt, &r.EndedAt,
 		&r.PausedAt, &pausedReason, &r.ActiveAt, &r.EndTightenedAt, &r.AdmittedAt, &notRecorded, &vmMachineRaw, &recordingLevel, &r.ImageArches, &serviceStatusRaw,
 		&wallPresetRaw, &r.PolicyDigest, &imageAdmissionRaw, &r.ProxyAddr, &dataOut, &r.PortalDrives,
@@ -582,6 +621,7 @@ func scanRun(row pgx.Row) (types.AgentRun, error) {
 	if r.WallPreset, err = scanRunWallPreset(wallPresetRaw); err != nil {
 		return types.AgentRun{}, err
 	}
+	r.GPU = types.GPUKind(gpu)
 	if err := scanRunMachine(&r, machineKind, vmMachineRaw); err != nil {
 		return types.AgentRun{}, err
 	}

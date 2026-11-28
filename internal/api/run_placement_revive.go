@@ -5,12 +5,14 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/authz"
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/placement"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
@@ -211,9 +213,15 @@ func (s *Server) reviveCeiling(ctx context.Context, run types.AgentRun, actorTyp
 		}
 	}
 	// The restrictions bind the revive whatever the unit (governance_restrictions.go).
-	list, err := s.reviveRestrictions(ctx, run)
+	list, err := s.reviveIdentityRestrictions(ctx, run)
+	if errors.Is(err, errGroupsSnapshotStale) {
+		return ownerCeiling{}, reviveRefused(http.StatusForbidden, reasonGroupsSnapshotStale, groupsSnapshotStaleMsg)
+	}
+	if errors.Is(err, errUserTypeUnknown) {
+		return ownerCeiling{}, reviveRefused(http.StatusForbidden, string(authz.ReasonUserTypeUnknown), userTypeUnknownMsg)
+	}
 	if err != nil {
 		return ownerCeiling{}, reviveRefused(http.StatusServiceUnavailable, reasonOwnerUnitUnreadable, loggedMsg(ctx, "read the owner's restrictions", err))
 	}
-	return c.withRevivedRestrictions(list), nil
+	return s.sponsorCapRevive(ctx, run, c.withRevivedRestrictions(list))
 }

@@ -39,6 +39,17 @@ func sessionRevocationsFor(authn *oidc.Authenticator, pool *pgxpool.Pool) oidc.S
 	return &pgSessionRevocations{pool: pool}
 }
 
+// portalRevocationsFor is the pg-backed cutoff store issuer portals are checked on, wired whenever the portal
+// verifier set is built, whether or not console sign-in is configured: a portal person's suspension writes its
+// cutoff to oidc_session_revocations, and an exchange must read it back to refuse a subject token issued
+// before it. internal/api refuses every portal exchange when neither this nor SessionRevocations is set.
+func portalRevocationsFor(portals *oidc.PortalIssuers, pool *pgxpool.Pool) oidc.SessionRevocations {
+	if portals == nil {
+		return nil
+	}
+	return &pgSessionRevocations{pool: pool}
+}
+
 // globalRevokeSub is the reserved oidc_session_revocations.sub sentinel for a
 // revoke-all — see the migration's doc comment.
 const globalRevokeSub = ""

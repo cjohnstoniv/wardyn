@@ -28,19 +28,24 @@ func (s *Server) mintIssue(ctx context.Context, principal string, authorizedAt t
 // then read on q when the revocation store can read there, as sessionStatusAt checks the owner on it, and never
 // on a second pool connection while q holds one.
 func (s *Server) mintIssueQ(ctx context.Context, q store.Querier, principal string, authorizedAt time.Time) (oidc.Issue, error) {
-	if s.cfg.SessionRevocations == nil {
+	return mintIssueOn(ctx, s.cfg.SessionRevocations, q, principal, authorizedAt)
+}
+
+// mintIssueOn is mintIssueQ against the revocation store rev (nil: none, time only).
+func mintIssueOn(ctx context.Context, rev oidc.SessionRevocations, q store.Querier, principal string, authorizedAt time.Time) (oidc.Issue, error) {
+	if rev == nil {
 		return oidc.Issue{At: authorizedAt}, nil
 	}
 	if seq := oidc.RevocationSeqFor(ctx, principal); seq > 0 {
 		return oidc.Issue{At: authorizedAt, Seq: seq}, nil
 	}
-	if rev, ok := s.cfg.SessionRevocations.(interface {
+	if rq, ok := rev.(interface {
 		RevocationSeqQ(context.Context, store.Querier) (int64, error)
 	}); ok && q != nil {
-		seq, err := rev.RevocationSeqQ(ctx, q)
+		seq, err := rq.RevocationSeqQ(ctx, q)
 		return oidc.Issue{At: authorizedAt, Seq: seq}, err
 	}
-	seq, err := oidc.IssueSeq(ctx, s.cfg.SessionRevocations)
+	seq, err := oidc.IssueSeq(ctx, rev)
 	return oidc.Issue{At: authorizedAt, Seq: seq}, err
 }
 

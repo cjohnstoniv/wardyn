@@ -20,6 +20,7 @@ import (
 var auditStrictPrefixes = []string{
 	"/policies", "/governance", "/approvals", "/permissions", "/drives/grants",
 	"/wall-presets", "/templates", "/me/walls", "/agent-rules", "/assistant/settings", "/assistant/sessions", "/assistant/preview",
+	"/me/runners/{id}/walls", "/runners/{id}/walls",
 }
 
 // auditStrictUnderPrefix reports whether route sits under one of auditStrictPrefixes, on a path-segment

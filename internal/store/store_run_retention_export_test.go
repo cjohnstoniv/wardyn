@@ -3,7 +3,10 @@
 
 package store
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 // SetRunRetentionStatementTimeout sets the run retention batch's statement timeout for one test.
 func SetRunRetentionStatementTimeout(t *testing.T, v string) {
@@ -11,4 +14,12 @@ func SetRunRetentionStatementTimeout(t *testing.T, v string) {
 	prev := runRetentionStatementTimeout
 	runRetentionStatementTimeout = v
 	t.Cleanup(func() { runRetentionStatementTimeout = prev })
+}
+
+// SetRunRetentionReceiptTimeout sets the bound of one run retention receipt for one test.
+func SetRunRetentionReceiptTimeout(t *testing.T, d time.Duration) {
+	t.Helper()
+	prev := runRetentionReceiptTimeout
+	runRetentionReceiptTimeout = d
+	t.Cleanup(func() { runRetentionReceiptTimeout = prev })
 }

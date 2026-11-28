@@ -99,7 +99,7 @@ func TestGetDelegatedTokenByRaw_RefusesIssuerPortalRow_PG(t *testing.T) {
 	ctx := context.Background()
 	p := newIssuerPortal(t, st, "")
 	now := time.Now().UTC()
-	tok := types.DelegatedToken{ID: uuid.New(), DelegateID: p.Delegate.ID, Principal: "delegate:person:x:y", UserType: "default",
+	tok := types.DelegatedToken{ID: uuid.New(), DelegateID: p.Delegate.ID, Principal: "delegate:person:x:y", UserType: types.UserTypeStandard,
 		CreatedAt: now, ExpiresAt: now.Add(10 * time.Minute)}
 	raw := "wdg_" + uuid.NewString()
 	if _, err := st.MintDelegatedToken(ctx, tok, raw, now); err != nil {

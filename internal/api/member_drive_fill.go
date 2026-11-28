@@ -514,7 +514,8 @@ func driveFillNoCapacity(place runPlacement, name string) *runRefusal {
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // driveFillTask is the exec run's script: copy the clone into the drive's target, or its sub-folder into, and
-// refuse a destination that already holds files.
+// refuse a destination that already holds files, cannot be read, or sits behind a link. Exit codes: 2 no clone,
+// 3 not empty, 4 not the drive's mount, 5 another fill running, 6 destination unreadable, 7 a link on the path.
 func driveFillTask(target, into string) string {
 	return driveFillScript(driveFillSource, target, into, driveFillMounts)
 }
@@ -533,12 +534,21 @@ func driveFillScript(src, target, into, mounts string) string {
 		"mounts=" + shellQuote(mounts),
 		`[ -d "$src/.git" ] || { echo "wardyn: the repository was not cloned; see the clone line above" >&2; exit 2; }`,
 		`awk -v t="$target" '$2 == t { f = 1 } END { exit !f }' "$mounts" || { echo "wardyn: $target is not the drive's mount; nothing was copied" >&2; exit 4; }`,
+		// A link anywhere from the target down to the destination would let find list one folder while cp writes into another.
+		`chk=$target; rest=${dest#"$target"}`,
+		`while :; do`,
+		`  [ ! -L "$chk" ] || { echo "wardyn: $chk is a link; nothing was copied" >&2; exit 7; }`,
+		`  [ -n "$rest" ] || break`,
+		`  rest=${rest#/}; chk=$chk/${rest%%/*}`,
+		`  case $rest in */*) rest=/${rest#*/} ;; *) rest= ;; esac`,
+		`done`,
 		`mkdir -p -- "$dest"`,
 		`mkdir -- "$dest/.wardyn-fill" 2>/dev/null || { echo "wardyn: another fill of $dest is running" >&2; exit 5; }`,
 		`trap 'rmdir -- "$dest/.wardyn-fill"' EXIT`,
-		`skip='\.wardyn-fill'`,
-		`[ "$dest" = "$target" ] && skip='\.wardyn-fill|lost\+found'`,
-		`if ls -A -- "$dest" | grep -qvxE "$skip"; then echo "wardyn: $dest already holds files; fill an empty folder (into)" >&2; exit 3; fi`,
+		`lf=.wardyn-fill`,
+		`[ "$dest" = "$target" ] && lf=lost+found`,
+		`found=$(find "$dest" -mindepth 1 -maxdepth 1 ! -name .wardyn-fill ! -name "$lf" -print) || { echo "wardyn: could not read $dest; nothing was copied" >&2; exit 6; }`,
+		`[ -z "$found" ] || { echo "wardyn: $dest already holds files; fill an empty folder (into)" >&2; exit 3; }`,
 		`cp -a -- "$src/." "$dest/"`,
 		`echo "wardyn: filled $dest at $(git -C "$dest" rev-parse HEAD)"`,
 		"",

@@ -5,6 +5,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -198,28 +199,52 @@ func (s *Server) handleAssistantEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 // assistantPollStep is one read of the long-poll, then its wait. It reports whether the poll has answered.
+// Every answer is one read made as it is sent (assistantPollRead), the one at the deadline too, so the state, the
+// letters and the events it carries are of one moment: an ended state's page holds every event stored before the
+// end, and nothing an erasure took or redacted before the answer is in it.
 func (s *Server) assistantPollStep(w http.ResponseWriter, r *http.Request, ss store.AssistantSessionStore, sess types.AssistantSession, after int64, deadline <-chan time.Time) bool {
 	wake, unwatch := s.assistantLive.watch(sess.ID)
 	defer unwatch()
-	evs, err := ss.ListAssistantEvents(r.Context(), sess.ID, after, assistantEventsPage)
-	if err != nil {
-		writeServerError(w, r, "read assistant events", err)
+	page, ok := assistantPollRead(w, r, ss, sess, after)
+	if !ok {
 		return true
 	}
-	cur, cerr := ss.GetAssistantSession(r.Context(), sess.ID, sess.Principal)
-	if len(evs) > 0 || cerr != nil || !cur.Live() {
-		writeJSON(w, http.StatusOK, map[string]any{"events": assistantEventViews(evs), "state": cur.State, "letters": cur.PersonLetters})
+	if len(page.Events) > 0 || page.State == types.AssistantSessionEnded {
+		assistantWritePage(w, page)
 		return true
 	}
 	select {
 	case <-r.Context().Done():
 		return true
 	case <-deadline:
-		writeJSON(w, http.StatusOK, map[string]any{"events": []assistantEventView{}, "state": cur.State, "letters": cur.PersonLetters})
+		// What was read before the wait may be out of date, an erasure's redaction among it: read it again.
+		if page, ok = assistantPollRead(w, r, ss, sess, after); ok {
+			assistantWritePage(w, page)
+		}
 		return true
 	case <-wake:
 		return false
 	}
+}
+
+// assistantPollRead is the session's state, letters and page from one read (store ReadAssistantEvents). A session
+// the person no longer owns, as after an erasure, is the missing-session refusal; any other failure is 500. Either
+// is written as the answer, and it reports false.
+func assistantPollRead(w http.ResponseWriter, r *http.Request, ss store.AssistantSessionStore, sess types.AssistantSession, after int64) (store.AssistantEventsPage, bool) {
+	page, err := ss.ReadAssistantEvents(r.Context(), sess.ID, sess.Principal, after, assistantEventsPage)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErrorReason(w, http.StatusNotFound, reasonAssistantSessionNotFound, "Session not found.")
+		return page, false
+	}
+	if err != nil {
+		writeServerError(w, r, "read assistant events", err)
+		return page, false
+	}
+	return page, true
+}
+
+func assistantWritePage(w http.ResponseWriter, page store.AssistantEventsPage) {
+	writeJSON(w, http.StatusOK, map[string]any{"events": assistantEventViews(page.Events), "state": page.State, "letters": page.Letters})
 }
 
 // assistantStream writes events as they are stored until the session ends, the hold passes or the client goes.
@@ -253,16 +278,19 @@ type assistantStreamState struct {
 }
 
 // assistantStreamStep is one read and write of the stream, then its wait. It reports whether the stream goes on.
-// A full page reads again at once, without waiting.
+// A full page reads again at once, without waiting. The session's state and its page come from one read, as each
+// answer of assistantPollStep does, so the stream never closes on an end with an event stored before it still
+// unread. A read that fails stops the stream before it writes anything: a session the person no longer owns, as
+// after an erasure, has nothing more for them.
 func (s *Server) assistantStreamStep(w http.ResponseWriter, r *http.Request, ss store.AssistantSessionStore, sess types.AssistantSession, st *assistantStreamState, hold, beat <-chan time.Time) bool {
 	wake, unwatch := s.assistantLive.watch(sess.ID)
 	defer unwatch()
-	evs, err := ss.ListAssistantEvents(r.Context(), sess.ID, st.after, assistantEventsPage)
+	page, err := ss.ReadAssistantEvents(r.Context(), sess.ID, sess.Principal, st.after, assistantEventsPage)
 	if err != nil {
 		return false
 	}
-	cur, cerr := ss.GetAssistantSession(r.Context(), sess.ID, sess.Principal)
-	if len(evs) == 0 && (cerr != nil || !cur.Live()) {
+	evs := page.Events
+	if len(evs) == 0 && page.State == types.AssistantSessionEnded {
 		return false
 	}
 	if len(evs) > 0 || st.beatDue {

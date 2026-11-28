@@ -219,6 +219,98 @@ func TestPG_DriveObjectHolds_CountWhileTheRunLives(t *testing.T) {
 	}
 }
 
+// TestPG_DriveObjectHeld_RunLiveAtTheUpgradeDefersEveryObject is a run already live when migration 0433 snapshotted the
+// live runs: it has a mount and no hold row, and nothing records which objects it mounted. Every object is held while
+// it lives, the one it names and any other (a missing hold never proves an object unused), whatever its created_at;
+// once it ends reclaim goes back to the per-object check; a run the upgraded writer created is never listed and keeps
+// that check.
+func TestPG_DriveObjectHeld_RunLiveAtTheUpgradeDefersEveryObject(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	s := store.NewPG(pool)
+	ctx := context.Background()
+	const vol = types.DriveBackendDockerVolume
+	held := func(backend types.DriveBackend, object string) bool {
+		t.Helper()
+		got, err := s.DriveObjectHeld(ctx, backend, object)
+		if err != nil {
+			t.Fatalf("DriveObjectHeld: %v", err)
+		}
+		return got
+	}
+	// snapshotted is a run the migration's snapshot listed. The test database was migrated while empty, so the row the
+	// migration would have written is written here, with created_at LATER than the journal's time for the migration:
+	// the case a clock moved backwards makes.
+	snapshotted := func(state types.RunState) types.AgentRun {
+		t.Helper()
+		run := persistRun(t, ctx, pool, newRun(state))
+		if _, err := pool.Exec(ctx, `UPDATE agent_runs SET created_at = (SELECT max(applied_at) FROM schema_migrations) + interval '1 hour' WHERE id = $1`, run.ID); err != nil {
+			t.Fatalf("date run: %v", err)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO drive_reclaim_unknown_holders (run_id) VALUES ($1)`, run.ID); err != nil {
+			t.Fatalf("snapshot run: %v", err)
+		}
+		return run
+	}
+	end := func(run types.AgentRun) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `UPDATE agent_runs SET state = 'FAILED' WHERE id = $1`, run.ID); err != nil {
+			t.Fatalf("end run: %v", err)
+		}
+	}
+
+	post := persistRun(t, ctx, pool, newRun(types.RunRunning))
+	if held(vol, "named") || held(vol, "unknown") {
+		t.Fatal("a run created by the upgraded writer, with no hold, defers a reclaim")
+	}
+	if err := s.HoldDriveObject(ctx, vol, "named", post.ID); err != nil {
+		t.Fatalf("Hold: %v", err)
+	}
+	if !held(vol, "named") || held(vol, "unknown") {
+		t.Fatal("an upgraded writer's run hold must count for its object alone")
+	}
+	end(post)
+
+	old := snapshotted(types.RunRunning) // the run's mount "named" has no hold row
+	if !held(vol, "named") {
+		t.Fatal("an object a snapshotted run may have mounted is not held while it lives")
+	}
+	if !held(vol, "unknown") || !held(types.DriveBackendK8sPVC, "unknown") {
+		t.Fatal("an object no record names is not held while a snapshotted run lives: a missing record proved it unused")
+	}
+	oldStarting := snapshotted(types.RunStarting)
+	end(old)
+	if !held(vol, "named") {
+		t.Fatal("reclaim resumed while a second snapshotted run still lives")
+	}
+	end(oldStarting)
+	if held(vol, "named") || held(vol, "unknown") || held(types.DriveBackendK8sPVC, "unknown") {
+		t.Fatal("reclaim still deferred after every snapshotted run ended")
+	}
+
+	// An upgraded writer's run still holds only what it recorded, even beside the ended snapshotted runs.
+	post2 := persistRun(t, ctx, pool, newRun(types.RunRunning))
+	if err := s.HoldDriveObject(ctx, vol, "named", post2.ID); err != nil {
+		t.Fatalf("Hold: %v", err)
+	}
+	if !held(vol, "named") || held(vol, "unknown") {
+		t.Fatal("holds changed after the snapshotted runs ended")
+	}
+}
+
+// TestPG_DriveObjectHeld_UnreadableSnapshotRefuses: a missing snapshot table makes the read fail, and the reclaim
+// refuses a store that cannot answer, so the check never passes for want of the table.
+func TestPG_DriveObjectHeld_UnreadableSnapshotRefuses(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	s := store.NewPG(pool)
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, `DROP TABLE drive_reclaim_unknown_holders`); err != nil {
+		t.Fatalf("drop snapshot table: %v", err)
+	}
+	if got, err := s.DriveObjectHeld(ctx, types.DriveBackendDockerVolume, "unknown"); err == nil {
+		t.Fatalf("DriveObjectHeld with no snapshot table = %v, nil; want an error", got)
+	}
+}
+
 // TestPG_DriveReclaimFence_HoldAndClaimSeeEachOther runs the two orders the reclaim and dispatch use, one after the
 // other. Each write and each read is its own autocommit statement under READ COMMITTED: a run commits its hold and then
 // reads the fence, and a reclaim commits its claim and then reads the holds. If the run's fence read misses the claim,

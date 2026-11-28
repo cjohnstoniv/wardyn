@@ -420,6 +420,11 @@ func (x *moveExec) carry(ctx context.Context) *moveEnd {
 		_ = exp.Stream.Close()
 		return end
 	}
+	// Nothing is sent to a runner or executor the pool no longer holds.
+	if end := x.destPoolChanged(ctx); end != nil {
+		_ = exp.Stream.Close()
+		return end
+	}
 	if !x.stamp(ctx) {
 		_ = exp.Stream.Close()
 		return moveLapsed
@@ -575,6 +580,23 @@ func (x *moveExec) destCapsChanged(ctx context.Context) *moveEnd {
 	return nil
 }
 
+// destPoolChanged fails a move whose pool destination no longer holds the runner or executor the move prepared for,
+// or whose pool is at another revision than the one the move was judged at: a pool moved to another site keeps its
+// members and not its machine-kind answer, so the files are not sent on the old judgement.
+func (x *moveExec) destPoolChanged(ctx context.Context) *moveEnd {
+	if x.dest.PoolID == nil {
+		return nil
+	}
+	rev, held, err := x.s.moveDestHeld(ctx, x.run.CreatedBy, x.dest)
+	switch {
+	case err != nil:
+		return failMove(reasonMovePolicyChanged, "The destination pool could not be read again before the files were sent.")
+	case !held || rev != x.dest.PoolRevision:
+		return failMove(reasonMovePolicyChanged, "The destination pool no longer holds the runner the run was moved to.")
+	}
+	return nil
+}
+
 // commit is step 6: the destination judged again on the run as it is now, the containment read again, the pause's
 // receipt and its Azure DevOps outcome, the source's spool, and then the one conditional transaction.
 func (x *moveExec) commit(ctx context.Context) *moveEnd {
@@ -599,6 +621,17 @@ func (x *moveExec) commit(ctx context.Context) *moveEnd {
 	}
 	dest := x.dest
 	dest.poolRefused = d.poolRefused
+	// The destination is judged, and the run recorded, at the site and revision its pool is at now, and only while the
+	// pool still holds the runner or executor the files were imported into.
+	dest.SiteID, dest.PoolRevision = d.SiteID, d.PoolRevision
+	if dest.PoolID != nil {
+		switch rev, held, err := s.moveDestHeld(ctx, cur.CreatedBy, x.dest); {
+		case err != nil:
+			return failMove(reasonMovePolicyChanged, "The destination pool could not be read again before commit.")
+		case !held || rev != d.PoolRevision:
+			return failMove(reasonMovePolicyChanged, "The destination pool no longer holds the runner the run was moved to.")
+		}
+	}
 	again, ref, err := s.judgeMoveDestination(ctx, cur, x.rec, dest, x.caps, sc)
 	switch {
 	case err != nil:
@@ -629,13 +662,15 @@ func (x *moveExec) commit(ctx context.Context) *moveEnd {
 		return failMove(reasonMoveCreateFailed, "The run's sandbox spec could not be recorded for the destination.")
 	}
 	err = x.ms.CommitRunMove(ctx, store.RunMoveCommit{MoveID: x.mv.ID, RunID: x.run.ID, PlacementFilled: x.dest.Filled,
-		PoolRevision: x.dest.PoolRevision, PoolSelection: x.dest.PoolSelection, Deliveries: x.plan.Deliveries,
+		PoolID: dest.PoolID, PoolRevision: dest.PoolRevision, PoolSelection: dest.PoolSelection, SiteID: dest.SiteID, Deliveries: x.plan.Deliveries,
 		ManifestSHA256: x.manifest.Digest, Bytes: x.manifest.Bytes, Skipped: len(x.manifest.Skipped), SandboxSpec: sealed})
 	switch {
 	case err == nil:
 		return nil
 	case errors.Is(err, store.ErrRunMoveRunEnded):
 		return failMove(reasonMoveRunEnded, "The run ended or was lost while it was moved.")
+	case errors.Is(err, store.ErrRunMovePoolChanged), errors.Is(err, store.ErrRunMovePoolMismatch):
+		return failMove(reasonMovePolicyChanged, "The destination pool changed while the move was committing.")
 	case errors.Is(err, store.ErrRunMovePauseChanged):
 		return failMove(reasonMovePauseChanged, "A Resume took the run while it was moved.")
 	case errors.Is(err, store.ErrRunMoveSourceUnsettled):

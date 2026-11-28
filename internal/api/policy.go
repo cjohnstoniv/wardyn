@@ -546,6 +546,9 @@ func validatePushRules(pr *types.PushRulesSpec) error {
 	if pr.HoldSeconds < 0 || pr.HoldSeconds > maxPushRulesHoldSeconds {
 		return fmt.Errorf("push_rules.hold_seconds must be between 0 and %d, got %d", maxPushRulesHoldSeconds, pr.HoldSeconds)
 	}
+	if pr.HoldUnattended != "" && pr.HoldUnattended != types.HoldUnattendedHold && pr.HoldUnattended != types.HoldUnattendedRefuse {
+		return errors.New("push_rules.hold_unattended: one of hold or refuse")
+	}
 	if pr.MaxFileSizeMiB > maxPushRulesFileSizeMiB {
 		return fmt.Errorf("push_rules.max_file_size_mib is %d, but the most a pack can carry is %d MiB; use %d or less", pr.MaxFileSizeMiB, maxPushRulesFileSizeMiB, maxPushRulesFileSizeMiB)
 	}

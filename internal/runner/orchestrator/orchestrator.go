@@ -483,7 +483,7 @@ func (o *Orchestrator) ExecutorFacts(ctx context.Context, executor string) (runn
 	}
 	_, keeps := sub.(runner.SandboxEnder)
 	return runner.TargetFacts{Classes: slices.Clone(cs.Classes), EphemeralDiskEnforcement: cs.EphemeralDiskEnforcement,
-		KeepsEnded: keeps, UserDrives: cs.UserDrives, Records: cs.SessionRecording, ExecOutputUncaptured: cs.ExecOutputUncaptured}, true
+		KeepsEnded: keeps, UserDrives: cs.UserDrives, Records: cs.SessionRecording, ExecOutputUncaptured: cs.ExecOutputUncaptured, GPU: maps.Clone(cs.GPU)}, true
 }
 
 // MeasureExecutor implements runner.ExecutorMeasurer: what one configured executor has, when its
@@ -622,19 +622,6 @@ func (o *Orchestrator) substrateFor(ctx context.Context, class types.Confinement
 		return nil, fmt.Errorf("orchestrator: no confinement substrate can enforce class %q on this host (substrate probe failed: %w)", class, errors.Join(probeErrs...))
 	}
 	return nil, fmt.Errorf("orchestrator: no confinement substrate can enforce class %q on this host", class)
-}
-
-// remoteNameOfRef extracts "runner:<id>" from a ref "runner:<id>/<local ref>".
-func remoteNameOfRef(ref string) (string, bool) {
-	rest, ok := strings.CutPrefix(ref, substrate.RemotePrefix)
-	if !ok {
-		return "", false
-	}
-	id, _, ok := strings.Cut(rest, "/")
-	if !ok || id == "" {
-		return "", false
-	}
-	return substrate.RemotePrefix + id, true
 }
 
 func (o *Orchestrator) Exec(ctx context.Context, ref string, argv []string) (string, error) {

@@ -288,6 +288,7 @@ func (q queuedCreate) answer(s *Server, w http.ResponseWriter, r *http.Request) 
 		writeServerError(w, r, "record run queue facts", err)
 		return
 	}
+	entry.Schedule = scheduleBookingFrom(ctx) // a booking's insert holds its schedule (store.RunQueueEntry.Schedule)
 	q.run.State = types.RunQueued
 	// The waiting row carries the unit the launch resolved to, as the queue row does, so a portal pin and a
 	// unit scope read the waiting run in its own unit; the start stamps it again.
@@ -311,6 +312,11 @@ func (q queuedCreate) answer(s *Server, w http.ResponseWriter, r *http.Request) 
 			refusal.write(s, w, r)
 			return
 		}
+	}
+	if lim := (*store.ConcurrentRunLimitError)(nil); errors.As(err, &lim) {
+		// The queue insert counted the person's runs under the lock on them and found them at the limit.
+		s.runQuotaDenial(r, q.f.ceiling, lim.Active).write(s, w, r)
+		return
 	}
 	switch {
 	case errors.Is(err, store.ErrRunQueueFull):

@@ -93,6 +93,16 @@ func writeServerError(w http.ResponseWriter, r *http.Request, msg string, err er
 		writeErrorReason(w, http.StatusConflict, reasonCredentialErasedDuringWrite, credentialErasedDuringWriteMsg)
 		return
 	}
+	var sponsorUnresolved *errServiceSponsorUnresolved
+	if errors.As(err, &sponsorUnresolved) {
+		writeErrorReason(w, http.StatusForbidden, string(authz.ReasonServiceSponsorUnresolved), serviceSponsorUnresolvedMsg)
+		return
+	}
+	var sponsorConflict *errServiceSponsorCapConflict
+	if errors.As(err, &sponsorConflict) {
+		writeErrorReason(w, http.StatusConflict, string(authz.ReasonServiceSponsorCapConflict), serviceSponsorCapConflictMsg)
+		return
+	}
 	if errors.Is(err, errUserTypeUnknown) {
 		// The SAME registered reason authz's own ReasonUserTypeUnknown names
 		// (#656 slice 3) — this resolver failure is exactly that cause,

@@ -41,8 +41,9 @@ type MCPRelayTarget struct {
 
 // MCPRelayInboundConfig is an MCP sandbox proxy's relay listener.
 type MCPRelayInboundConfig struct {
-	// Listen is the relay-link address the listener binds; the runner rewrites
-	// its host to the proxy's address on that link.
+	// Listen is the relay-link address the listener binds; a runner on Docker
+	// rewrites its host to the proxy's address on that link. An empty host
+	// (":<port>") binds every interface, for a pod whose one interface is it.
 	Listen string `json:"listen"`
 	// TokenSHA256 is the lower-case hex SHA-256 of the relay token.
 	TokenSHA256 string `json:"token_sha256"`
@@ -117,7 +118,9 @@ func (in *MCPRelayInboundConfig) validate() error {
 	if err != nil || !validPort(port) {
 		return fmt.Errorf("config: mcp_relay_inbound.listen %q is not an address and port", in.Listen)
 	}
-	if a, err := netip.ParseAddr(host); err != nil || a.Unmap().IsUnspecified() {
+	// An empty host binds every interface of a pod that has one, where NetworkPolicy alone decides who reaches
+	// the listener; a host that is set must be a literal address naming one interface.
+	if a, err := netip.ParseAddr(host); host != "" && (err != nil || a.Unmap().IsUnspecified()) {
 		return fmt.Errorf("config: mcp_relay_inbound.listen %q: the host is not a literal address that names one interface", in.Listen)
 	}
 	if b, err := hex.DecodeString(in.TokenSHA256); err != nil || len(b) != 32 || strings.ToLower(in.TokenSHA256) != in.TokenSHA256 {

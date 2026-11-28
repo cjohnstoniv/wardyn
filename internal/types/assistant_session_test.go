@@ -35,7 +35,7 @@ func TestAssistantRunEventKind(t *testing.T) {
 		}
 	}
 	for _, k := range []string{AssistantEventUserMessage, AssistantEventPersonEdit, AssistantEventProposal,
-		AssistantEventToolRecord, AssistantEventBuildFiles, AssistantEventSuggestion, "other", ""} {
+		AssistantEventToolRecord, AssistantEventBuildFiles, AssistantEventSuggestion, AssistantEventTurnServed, "other", ""} {
 		if AssistantRunEventKind(k) {
 			t.Errorf("the run may post the server-only kind %q", k)
 		}

@@ -725,3 +725,73 @@ func TestMintedGrantIDsSorted(t *testing.T) {
 		t.Errorf("minted ids = %v, want sorted %v", got, want)
 	}
 }
+
+// TestAttributeMints: a minted grant is observed and offered as the agent's only when proven so. A mint an MCP
+// server's proxy stamped never is. An unstamped mint of a grant one of the run's servers holds is ambiguous and
+// left out, with a warning. With the servers' grants unknown no mint is proven. Every other observation stays.
+func TestAttributeMints(t *testing.T) {
+	agent, server := fixedGrantA, fixedGrantB
+	grant := func(id uuid.UUID, host string) types.CredentialGrant {
+		return types.CredentialGrant{ID: id, Spec: types.GrantSpec{Kind: types.GrantAPIKey,
+			Scope: json.RawMessage(`{"host":"` + host + `","require_tls":true,"secret_name":"` + host + `-key"}`)}}
+	}
+	grants := []types.CredentialGrant{grant(agent, "agent-api.test"), grant(server, "vendor-api.test")}
+	agentMint := mintEvent(agent, outcomeSuccess)
+	serverMint := mcpSandboxEgress(mintEvent(server, outcomeSuccess), "files")
+	unstamped := mintEvent(server, outcomeSuccess) // a server's mint written before the broker stamped mints
+	others := []types.AuditEvent{egressEvent(egress.Allow, "api.github.com", "GET", "policy"), execEvent([]string{"/usr/bin/git"}, false)}
+	events := func(evs ...types.AuditEvent) []types.AuditEvent { return append(evs, others...) }
+
+	if got := Capture([]types.AuditEvent{serverMint}, false, KernelWindow{}).MintedGrantIDs; len(got) != 0 {
+		t.Fatalf("a stamped server mint was captured as the agent's: %v", got)
+	}
+	for _, tc := range []struct {
+		name     string
+		events   []types.AuditEvent
+		attr     MintAttribution
+		want     []uuid.UUID // the minted ids, and the grants offered in eligible_grants
+		wantWarn string      // a warning holding this; "" wants no warning about an MCP server
+	}{
+		{"(a) agent and server mints of different grants", events(agentMint, serverMint),
+			KnownServerGrants([]uuid.UUID{server}), []uuid.UUID{agent}, ""},
+		{"(b) a stamped and an unstamped mint of a server's grant", events(agentMint, serverMint, unstamped),
+			KnownServerGrants([]uuid.UUID{server}), []uuid.UUID{agent}, server.String()},
+		{"(c) an unstamped mint of a server's grant, no stamped sibling", events(agentMint, unstamped),
+			KnownServerGrants([]uuid.UUID{server}), []uuid.UUID{agent}, server.String()},
+		{"(d) known empty: every unstamped mint is the agent's", events(agentMint, unstamped),
+			KnownServerGrants(nil), []uuid.UUID{agent, server}, ""},
+		{"(e) unknown: the store keeps no MCP server rows", events(agentMint, unstamped),
+			UnknownServerGrants("this store keeps no MCP server records"), nil, "this store keeps no MCP server records"},
+		{"(f) unknown: the read failed", events(agentMint, unstamped),
+			UnknownServerGrants("the run's MCP server records could not be read"), nil, "the run's MCP server records could not be read"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obs, warns := AttributeMints(Capture(tc.events, false, KernelWindow{}), tc.attr)
+			spec, synthWarns := Synthesize(obs, grants, types.AgentRun{ID: uuid.New(), ConfinementClass: types.CC2})
+			warns = append(warns, synthWarns...)
+			if !slices.Equal(obs.MintedGrantIDs, tc.want) {
+				t.Errorf("minted ids = %v, want %v", obs.MintedGrantIDs, tc.want)
+			}
+			var offered []string
+			for _, g := range spec.EligibleGrants {
+				offered = append(offered, string(g.Scope))
+			}
+			var wantOffered []string
+			for _, g := range grants {
+				if slices.Contains(tc.want, g.ID) {
+					wantOffered = append(wantOffered, string(g.Spec.Scope))
+				}
+			}
+			if !slices.Equal(offered, wantOffered) {
+				t.Errorf("eligible grants = %v, want %v", offered, wantOffered)
+			}
+			if tc.wantWarn == "" && containsSubstr(warns, "MCP server") || tc.wantWarn != "" && !containsSubstr(warns, tc.wantWarn) {
+				t.Errorf("warnings = %v, want one holding %q", warns, tc.wantWarn)
+			}
+			if len(obs.Domains) != 1 || obs.Domains[0].Host != "api.github.com" || !slices.Equal(spec.AllowedDomains, []string{"api.github.com"}) ||
+				!slices.Equal(obs.ExecArgv0s, []string{"/usr/bin/git"}) {
+				t.Errorf("the other observations were not kept: %+v, allowed_domains %v", obs, spec.AllowedDomains)
+			}
+		})
+	}
+}

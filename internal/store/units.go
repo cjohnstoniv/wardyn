@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -59,6 +60,19 @@ type ErrUnitPinned struct{ Workspaces, Components []string }
 func (e *ErrUnitPinned) Error() string {
 	return "store: governance unit is pinned by workspaces: " + strings.Join(e.Workspaces, ", ") +
 		"; components: " + strings.Join(e.Components, ", ")
+}
+
+// ErrGovernanceUnitRetired is a graph write's refusal to create a unit at a deleted unit's id
+// (retired_governance_units): a run, a saved schedule's request or a policy that still names that id
+// would be governed by the new unit.
+var ErrGovernanceUnitRetired = errors.New("store: governance unit id belonged to a deleted unit")
+
+// ErrUnitSubjectUnknown is a subject write's refusal when a unit it names has no row under the graph
+// lock: the row would bind nobody, and no unit can be made at the id again. ID is the unit.
+type ErrUnitSubjectUnknown struct{ ID string }
+
+func (e *ErrUnitSubjectUnknown) Error() string {
+	return "store: governance unit " + e.ID + " does not exist"
 }
 
 const governanceMembershipCols = `id, subject_type, subject, unit_id, priority, created_at, created_by, home, legacy, expires_at`
@@ -125,6 +139,15 @@ func WriteGovernanceUnitQ(ctx context.Context, q Querier, id uuid.UUID, build Go
 	p, err := build(all, assignments)
 	if err != nil {
 		return types.GovernanceUnit{}, err
+	}
+	if !slices.ContainsFunc(all, func(u types.GovernanceUnit) bool { return u.ID == id }) {
+		var retired bool
+		if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM retired_governance_units WHERE unit_id = $1)`, id).Scan(&retired); err != nil {
+			return types.GovernanceUnit{}, fmt.Errorf("store: read retired governance unit ids: %w", err)
+		}
+		if retired {
+			return types.GovernanceUnit{}, ErrGovernanceUnitRetired
+		}
 	}
 	p.ID = id
 	out, err := upsertGovernanceUnitTx(ctx, q, p)
@@ -252,6 +275,73 @@ func upsertGovernanceUnitTx(ctx context.Context, tx Querier, p types.GovernanceU
 		return types.GovernanceUnit{}, err
 	}
 	return out, nil
+}
+
+// unitIDNamed matches a unit id that was retired (a unit there was deleted, which
+// retired_governance_units records), and what still names governance unit $1 ($2 is its text form)
+// where no foreign key refuses the unit's delete or clears the column, which covers ids deleted before
+// that table: a portal's pin (delegates.run_in_under), a run's unit
+// (agent_runs.unit_id, and the unit_id a queued launch carries), a deleted run's tombstone, a machine
+// snapshot, an approval's decision unit, a membership, a pool use policy's unit subject, a saved
+// schedule's request or a workload whose run_in gives the id (runInNamesUnit), and any governance change
+// but $3 whose key or payload holds the id. A unit made at such an id would inherit what they say about
+// the one that was deleted, and a schedule or workload would launch its next run in it.
+//
+// ponytail: the change, schedule and workload scans read every row; an index on the ids they name if
+// PUT-created units ever become common.
+var unitIDNamed = `
+	EXISTS (SELECT 1 FROM retired_governance_units WHERE unit_id = $1) OR
+	EXISTS (SELECT 1 FROM delegates              WHERE run_in_under = $1) OR
+	EXISTS (SELECT 1 FROM agent_runs             WHERE unit_id = $1) OR
+	EXISTS (SELECT 1 FROM run_queue              WHERE launch->>'unit_id' = $2) OR
+	EXISTS (SELECT 1 FROM run_history_tombstones WHERE unit_id = $1) OR
+	EXISTS (SELECT 1 FROM machine_snapshots      WHERE unit_id = $1) OR
+	EXISTS (SELECT 1 FROM approvals              WHERE decision_rule_unit = $1) OR
+	EXISTS (SELECT 1 FROM governance_memberships WHERE unit_id = $1) OR
+	` + runInNamesUnit("run_schedules", `CASE WHEN jsonb_typeof(request->'run_in') = 'string' THEN request->>'run_in' END`) + ` OR
+	` + runInNamesUnit("workloads", "run_in") + ` OR
+	EXISTS (SELECT 1 FROM runner_pool_use_policies
+	        WHERE subjects @> jsonb_build_array(jsonb_build_object('subject_type', 'unit', 'subject', $2::text))) OR
+	EXISTS (SELECT 1 FROM governance_changes
+	        WHERE id <> $3 AND (strpos(target_key, $2) > 0 OR strpos(payload::text, $2) > 0))`
+
+// runInNamesUnit is an EXISTS over table whose run_in selector col a launch reads as unit $2's id. It
+// mirrors that read (api runInFromRequest: strings.TrimSpace, then google/uuid Parse) so it names the id
+// exactly when the launch would bind it: the Unicode white space TrimSpace strips is trimmed from both
+// ends, then Parse goes by length in bytes. 36 is the id with hyphens at 8, 13, 18 and 23 and hex digits
+// between, in either case; 38 is the middle 36 bytes, whatever the two outer ones are; 45 is a urn:uuid:
+// prefix in any case, then 36; 32 is bare hex. A value with a byte outside ASCII never parses (Parse
+// reads each id byte as an ASCII hex digit or hyphen, and a multi-byte character cannot sit in one outer
+// byte), and a value no form takes names nothing. The selector is collated "C" before anything reads it,
+// because lower() and the regular expressions follow the database's locale otherwise: on a Turkish one
+// lower('I') is a dotless i, so an upper-case URN prefix that Parse's strings.EqualFold accepts would be
+// missed. Under "C" the case folding and the hex check are ASCII only, as Parse's are.
+func runInNamesUnit(table, col string) string {
+	return `EXISTS (SELECT 1 FROM ` + table + `
+		CROSS JOIN LATERAL (SELECT regexp_replace((` + col + `) COLLATE "C", '^` + goSpace + `+|` + goSpace + `+$', '', 'g') AS t) r
+		CROSS JOIN LATERAL (SELECT CASE
+			WHEN octet_length(r.t) <> length(r.t) THEN NULL
+			WHEN octet_length(r.t) = 36 THEN r.t
+			WHEN octet_length(r.t) = 38 THEN substr(r.t, 2, 36)
+			WHEN octet_length(r.t) = 45 AND lower(substr(r.t, 1, 9)) = 'urn:uuid:' THEN substr(r.t, 10)
+			END AS m) f
+		WHERE (f.m ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+		       AND lower(replace(f.m, '-', '')) = replace($2, '-', ''))
+		   OR (octet_length(r.t) = 32 AND r.t ~ '^[0-9a-fA-F]{32}$' AND lower(r.t) = replace($2, '-', '')))`
+}
+
+// goSpace is the regular-expression class of what unicode.IsSpace reports, which strings.TrimSpace trims.
+const goSpace = `[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]`
+
+// GovernanceUnitIDNamedQ reports, on q, whether anything unitIDNamed reads still names unit id, leaving
+// out the governance change except (uuid.Nil for none). A write that would create a unit at an id it was
+// handed asks it in its own transaction, under the profile graph lock.
+func GovernanceUnitIDNamedQ(ctx context.Context, q Querier, id, except uuid.UUID) (bool, error) {
+	var named bool
+	if err := q.QueryRow(ctx, `SELECT `+unitIDNamed, id, id.String(), except).Scan(&named); err != nil {
+		return false, fmt.Errorf("store: read what names governance unit id: %w", err)
+	}
+	return named, nil
 }
 
 // RenameGovernanceUnitQ sets unit id's name on q and nothing else, for a caller that reads what the
@@ -411,6 +501,35 @@ func DeleteGovernanceUnitQ(ctx context.Context, q Querier, id uuid.UUID) error {
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
+	// Under the graph lock, so no write that creates a unit sees the id free between the delete and this.
+	if _, err := q.Exec(ctx, `INSERT INTO retired_governance_units (unit_id) VALUES ($1) ON CONFLICT DO NOTHING`, id); err != nil {
+		return fmt.Errorf("store: retire governance profile id: %w", err)
+	}
+	return nil
+}
+
+// lockUnitSubjects takes the profile graph lock shared, as an assignment write does, and requires each
+// unit in ids to have a row under it (*ErrUnitSubjectUnknown): a unit delete takes the lock exclusive, so
+// none is removed until this write commits, and a deleted unit's id is never made again. q must be a
+// pgx.Tx. Before any user type lock, in the order an assignment write takes the two.
+func lockUnitSubjects(ctx context.Context, q Querier, ids []uuid.UUID) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if _, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock_shared($1, 0)`, db.GovernanceGraphLockClass); err != nil {
+		return fmt.Errorf("store: lock the governance profile graph: %w", err)
+	}
+	rows, err := q.Query(ctx, `SELECT want.id FROM unnest($1::uuid[]) AS want(id) WHERE NOT EXISTS (SELECT 1 FROM governance_units u WHERE u.id = want.id) LIMIT 1`, ids)
+	if err != nil {
+		return fmt.Errorf("store: read governance units: %w", err)
+	}
+	missing, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return fmt.Errorf("store: read governance units: %w", err)
+	}
+	if len(missing) > 0 {
+		return &ErrUnitSubjectUnknown{ID: missing[0].String()}
+	}
 	return nil
 }
 
@@ -479,9 +598,15 @@ func LockGovernanceMembershipKey(ctx context.Context, q Querier, subjectType, su
 
 // UpsertGovernanceMembershipQ is UpsertGovernanceMembership's statement on q. A write over an elevation
 // makes it permanent: an admin who writes the membership means it to stay.
+// A user type subject must exist (*ErrUserTypeSubjectUnknown).
 func UpsertGovernanceMembershipQ(ctx context.Context, q Querier, a types.GovernanceMembership) (types.GovernanceMembership, error) {
 	if a.SubjectType == types.CapabilitySubjectUser {
 		if err := ruleDelegatePersonSubject(ctx, q, "governance_memberships.subject", a.Subject); err != nil {
+			return types.GovernanceMembership{}, err
+		}
+	}
+	if a.SubjectType == types.CapabilitySubjectUserType {
+		if err := lockUserTypeSubjects(ctx, q, []string{a.Subject}); err != nil {
 			return types.GovernanceMembership{}, err
 		}
 	}

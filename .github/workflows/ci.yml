@@ -2320,6 +2320,8 @@ jobs:
           grep -q -- '^--- PASS: TestDarwin' "$RUNNER_TEMP/guestagent.out"
           # The pairing key's root-only mode, proven with a sudo-made file: a skip here is a failure.
           grep -q -- '^--- PASS: TestDarwinPairKeyIsReadableByRootOnly' "$RUNNER_TEMP/guestagent.out"
+          # An app from a disk image whose ACL grants another account write is installed without it: a skip here is a failure.
+          grep -q -- '^--- PASS: TestDarwinAppInstallDropsSourceACL' "$RUNNER_TEMP/guestagent.out"
           # The sign-in hold's macOS pieces as root: the console owner, the IOPlatformUUID read, auto-login
           # written to and read back from the loginwindow file, and the carry's copy as another account. They
           # restore what they change; a skip here is a failure. No guest boots: order and the pane are unproven.
@@ -3408,13 +3410,15 @@ jobs:
               bash "$RUNNER_TEMP/fpc.sh" --version "$V" "$PREV" "$(git merge-base "$BASE_SHA" "$PR_HEAD")" "$PR_HEAD"
               ;;
             *)
-              if git diff --name-only "$BASE_SHA...$PR_HEAD" | grep -qE '(^|/)\.gitattributes$'; then
+              DIFFNAMES="$(git diff --name-only "$BASE_SHA...$PR_HEAD")" || { echo "git diff --name-only $BASE_SHA...$PR_HEAD failed: the files the head changes could not be listed" >&2; exit 1; }
+              if grep -qE '(^|/)\.gitattributes$' <<<"$DIFFNAMES"; then
                 echo "a train/* head may not change a .gitattributes: it can mark a file -diff and hide a loss" >&2; exit 1
               fi
               MERGES="$(git rev-list --first-parent --merges "$BASE_SHA..$PR_HEAD")"
               n=0; CHECKED=" "; CHECKED2=""
               for M in $MERGES; do
-                T="$({ git tag --list 'v0.10.*' --points-at "$M^2" | grep -xE 'v0\.10\.[0-9]+' || true; } | head -1)"
+                TAGS="$(git tag --list 'v0.10.*' --points-at "$M^2")" || { echo "git tag --list --points-at $M^2 failed: the tags of the tag merge $M could not be listed" >&2; exit 1; }
+                T="$({ grep -xE 'v0\.10\.[0-9]+' <<<"$TAGS" || true; } | head -1)"
                 [ -n "$T" ] || continue
                 n=$((n + 1)); V="${T#v}"; CHECKED="$CHECKED$T "; CHECKED2="$CHECKED2 $M"
                 [ "$n" -gt 1 ] || fpc
@@ -3430,15 +3434,41 @@ jobs:
               done
               # A tag that reached the head any other way (a side branch, a sub-train) has no merge to
               # check. Not counted: one a checked tag merge brings in (below its second parent, not
-              # already in its first), or one already inside a published 0.11+ tag: an annotated
-              # v0.1[1-9].N or -rc.N tag merged into the head (an earlier rc's train).
-              for T in $(git tag --merged "$PR_HEAD" --no-merged "$BASE_SHA" -l 'v0.10.*' | { grep -xE 'v0\.10\.[0-9]+' || true; }); do
+              # already in its first), or one first brought in by a published 0.11+ tag. The first
+              # bringing-in is the oldest commit C on the head's first-parent chain that holds the tag
+              # while its first parent does not. A published tag R (an annotated v0.1[1-9].N or -rc.N
+              # tag that holds the tag) covers it in one of two ways: C is on R's first-parent chain and
+              # R is on the head's (a released train that took more fixes before it was tagged), or C is
+              # a merge whose second parent leads to R along its first parents, with R not in C's first
+              # parent (a published line merged in). A tag that an independent sub-train brought in
+              # first, and that a later published tag merely also holds, is refused.
+              FPC="$(git rev-list --first-parent --reverse "$BASE_SHA..$PR_HEAD")" || { echo "git rev-list --first-parent $BASE_SHA..$PR_HEAD failed" >&2; exit 1; }
+              inlist() { case $'\n'"$2"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac; return 1; }
+              fpin() { local L; L="$(git rev-list --first-parent "$2")" || { echo "git rev-list --first-parent $2 failed" >&2; exit 1; }; inlist "$1" "$L"; }
+              isanc() { local r=0; git merge-base --is-ancestor "$1" "$2" || r=$?; [ "$r" -le 1 ] || { echo "git merge-base --is-ancestor $1 $2 failed" >&2; exit 1; }; return "$r"; }
+              SIDE="$(git tag --merged "$PR_HEAD" --no-merged "$BASE_SHA" -l 'v0.10.*')" || { echo "git tag --merged $PR_HEAD failed: the v0.10.* tags in the head could not be listed" >&2; exit 1; }
+              for T in $({ grep -xE 'v0\.10\.[0-9]+' <<<"$SIDE" || true; }); do
                 case "$CHECKED" in *" $T "*) continue ;; esac
                 for P in $CHECKED2; do
-                  if git merge-base --is-ancestor "$T^{commit}" "$P^2" && ! git merge-base --is-ancestor "$T^{commit}" "$P^1"; then continue 2; fi
+                  if isanc "$T^{commit}" "$P^2" && ! isanc "$T^{commit}" "$P^1"; then continue 2; fi
                 done
-                PUB="$(git for-each-ref --format='%(objecttype) %(refname:short)' --merged "$PR_HEAD" --contains "$T" 'refs/tags/v0.1[1-9].*' | { grep -E '^tag v0\.1[1-9]\.[0-9]+(-rc\.[0-9]+)?$' || true; })"
-                [ -z "$PUB" ] || continue
+                C=""
+                for X in $FPC; do
+                  if isanc "$T^{commit}" "$X" && ! isanc "$T^{commit}" "$X^1"; then C="$X"; break; fi
+                done
+                OK=""
+                if [ -n "$C" ]; then
+                  PAR="$(git rev-list --parents -n 1 "$C")" || { echo "git rev-list --parents $C failed" >&2; exit 1; }
+                  read -r _ _ C2 _ <<<"$PAR"
+                  PUBALL="$(git for-each-ref --format='%(objecttype) %(refname:short)' --merged "$PR_HEAD" --contains "$T" 'refs/tags/v0.1[1-9].*')" || { echo "git for-each-ref --contains $T failed: the published tags holding $T could not be listed" >&2; exit 1; }
+                  PUB="$({ grep -E '^tag v0\.1[1-9]\.[0-9]+(-rc\.[0-9]+)?$' <<<"$PUBALL" || true; } | sed 's/^tag //')"
+                  for R in $PUB; do
+                    RC="$(git rev-parse "$R^{commit}")" || { echo "git rev-parse $R failed" >&2; exit 1; }
+                    if inlist "$RC" "$FPC" && fpin "$C" "$RC"; then OK=1; break; fi
+                    if [ -n "$C2" ] && fpin "$RC" "$C2" && ! isanc "$RC" "$C^1"; then OK=1; break; fi
+                  done
+                fi
+                [ -z "$OK" ] || continue
                 echo "$T is in $HEAD_REF but not through a first-parent tag merge: merge it on the train's first parent" >&2; exit 1
               done
               [ "$n" -gt 0 ] || echo "no v0.10.* tag merge in $BASE_SHA..$PR_HEAD: nothing to check"

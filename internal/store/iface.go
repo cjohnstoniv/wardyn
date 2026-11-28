@@ -246,7 +246,7 @@ type Store interface {
 	// UpdateUserTypeMetadata is UpdateUserType without the priority column.
 	UpdateUserTypeMetadata(ctx context.Context, t types.UserType) (types.UserType, error)
 	UserTypeReferences(ctx context.Context, id string) (int, error)
-	// UserTypeTokenStamps counts the unrevoked API tokens stamped with the type.
+	// UserTypeTokenStamps counts the live API and delegated tokens stamped with the type.
 	UserTypeTokenStamps(ctx context.Context, id string) (int, error)
 	DeleteUserType(ctx context.Context, id string) error
 
