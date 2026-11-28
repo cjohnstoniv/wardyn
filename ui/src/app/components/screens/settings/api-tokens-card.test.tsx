@@ -7,7 +7,7 @@
 // through the shared dialog (kind "inbound" only when Calling inbound ports is chosen) and revoked with a confirm.
 import { STATES } from "../../wardyn/states";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { setField } from "../../../../test/set-field";
@@ -83,6 +83,15 @@ describe("ApiTokensCard", () => {
     expect(rowOf("laptop-cli")).not.toHaveTextContent(T.INBOUND_ONLY);
     expect(rowOf("ci-hook")).toHaveTextContent(T.INBOUND_ONLY);
     expect(screen.getAllByText(T.INBOUND_ONLY)).toHaveLength(1);
+  });
+
+  it("an unrevoked token the browser reads as expired keeps Revoke", async () => {
+    tokens = [tok({ id: "t3", name: "stale-clock", expires_at: aheadByHours(-1 / 60) })];
+    mount();
+    await openCard();
+    const row = (await screen.findByText("stale-clock")).closest("tr") as HTMLElement;
+    expect(within(row).getByText(T.EXPIRED)).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: O.REVOKE_LABEL("stale-clock") })).toBeInTheDocument();
   });
 
   it("a load the server worded shows its sentence, not the default line", async () => {
