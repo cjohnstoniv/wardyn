@@ -37,7 +37,7 @@ var cdpCallTimeout = 30 * time.Second
 // cdpCallTimeout. The server's deadline must outlast the call, or a reply it
 // owes ("did not answer within") cannot be written. The caller's must outlast
 // the server's, or it reads its own timeout in place of that reply.
-const ctlSlack = 5 * time.Second
+var ctlSlack = 5 * time.Second // tests shorten it
 
 func ctlServerDeadline() time.Duration { return cdpCallTimeout + ctlSlack }
 func ctlClientDeadline() time.Duration { return cdpCallTimeout + 2*ctlSlack }

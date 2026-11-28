@@ -6,6 +6,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -412,5 +413,66 @@ func TestCtlCall_UnansweredCommandGetsTheServersReply(t *testing.T) {
 	_, err = ctlCall(sock, "Browser.getVersion", nil)
 	if err == nil || !strings.Contains(err.Error(), "did not answer within") {
 		t.Fatalf("unanswered call = %v, want the server's \"did not answer within\" reply", err)
+	}
+}
+
+// Each end of the control socket gives up at its own deadline, so neither end can go back to a fixed
+// bound that ignores cdpCallTimeout: with both shortened, a caller whose server never answers and a
+// server whose caller never asks are each let go within a second.
+func TestCtlSocket_EachEndKeepsItsOwnDeadline(t *testing.T) {
+	oldCall, oldSlack := cdpCallTimeout, ctlSlack
+	cdpCallTimeout, ctlSlack = 100*time.Millisecond, 100*time.Millisecond
+	t.Cleanup(func() { cdpCallTimeout, ctlSlack = oldCall, oldSlack })
+
+	// The caller: a server that accepts and never answers.
+	silent := filepath.Join(t.TempDir(), "silent.sock")
+	ln, err := listenCtl(silent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	held := make(chan net.Conn, 1)
+	go func() {
+		if c, err := ln.Accept(); err == nil {
+			held <- c
+		}
+	}()
+	t.Cleanup(func() {
+		select {
+		case c := <-held:
+			_ = c.Close()
+		default:
+		}
+	})
+	done := make(chan error, 1)
+	go func() { _, err := ctlCall(silent, "Browser.getVersion", nil); done <- err }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a call to a server that never answers succeeded")
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("the caller still waited after a second, past its %s deadline", ctlClientDeadline())
+	}
+
+	// The server: a caller that connects and never asks.
+	cdpW, browserR := net.Pipe()
+	browserW, cdpR := net.Pipe()
+	t.Cleanup(func() { _ = cdpW.Close(); _ = browserR.Close(); _ = browserW.Close(); _ = cdpR.Close() })
+	sock := filepath.Join(t.TempDir(), "s.sock")
+	sln, err := listenCtl(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sln.Close() })
+	go serveCtl(sln, newCDP(cdpW, cdpR), true)
+	c, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := c.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("an idle caller's read = %v, want EOF from the server's %s deadline", err, ctlServerDeadline())
 	}
 }
