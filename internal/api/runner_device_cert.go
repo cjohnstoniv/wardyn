@@ -159,6 +159,24 @@ func (s *Server) mdmNow() time.Time {
 	return time.Now()
 }
 
+// mdmMaxPossessionAge is how long after the control plane last accepted a runner's device-certificate report the
+// runner still counts as holding the device key. The Mac presents again every 6 hours, so 12 hours lets one whole
+// cycle fail (a locked keychain, a dropped connection) and still leaves the helper and the transport time to finish
+// the next; a Mac silent for longer is refused until it presents again.
+const mdmMaxPossessionAge = 12 * time.Hour
+
+// mdmPossessionCurrent is whether reportedAt, the time the control plane last accepted the runner's report (not
+// the proof's own signed time, which the receipt lets run on the Mac's clock), is no later than now and less than
+// mdmMaxPossessionAge before it. A missing time, a stale one, or one in the future (the clock has been set back)
+// is not current.
+func mdmPossessionCurrent(reportedAt *time.Time, now time.Time) bool {
+	if reportedAt == nil {
+		return false
+	}
+	age := now.Sub(*reportedAt)
+	return age >= 0 && age < mdmMaxPossessionAge
+}
+
 // mdmDeviceVerdictFor judges rn's presented chains against the runner settings and the CRL as they are now.
 // With no CA configured it answers notRequired. Any other failure to reach a clear pass refuses.
 func (s *Server) mdmDeviceVerdictFor(ctx context.Context, rn types.Runner) mdmDeviceVerdict {
@@ -178,11 +196,15 @@ func (s *Server) mdmDeviceVerdictFor(ctx context.Context, rn types.Runner) mdmDe
 	if rn.DeviceCert == nil || len(rn.DeviceCert.Chains) == 0 {
 		return mdmRefused(name + " has not presented an MDM device certificate.")
 	}
+	now := s.mdmNow()
+	if !mdmPossessionCurrent(rn.DeviceCertReportedAt, now) {
+		return mdmRefused(name + " has not presented an MDM device certificate in the last 12 hours.")
+	}
 	pool := x509.NewCertPool()
 	for _, c := range roots {
 		pool.AddCert(c)
 	}
-	j := &mdmJudge{s: s, ctx: ctx, st: st, roots: roots, name: name, now: s.mdmNow()}
+	j := &mdmJudge{s: s, ctx: ctx, st: st, roots: roots, name: name, now: now}
 	last := name + " has not presented an MDM device certificate."
 	for _, chain := range rn.DeviceCert.Chains {
 		leaf, inter, presented := parseMDMChain(chain)

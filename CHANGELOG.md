@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- A Mac's MDM device certificate counts only while the organisation last accepted its report less than 12 hours ago; a Mac that stops reporting, or whose report time lies in the future, is refused until it presents again.
+
 ## [0.11.0-rc.5] — 2026-11-27
 
 ### Added

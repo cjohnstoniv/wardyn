@@ -828,6 +828,44 @@ func TestMDMDeviceVerdict_RefusalSentences(t *testing.T) {
 	}
 }
 
+// The control plane's own last-accepted report time bounds how long a presented chain counts: a missing, a
+// stale and a future time (a clock set back) all refuse with the device-certificate sentence, and a runner whose
+// helper stops reporting is refused once the bound passes. The proof's signed time plays no part.
+func TestMDMDeviceVerdict_PossessionAge(t *testing.T) {
+	const want = "has not presented an MDM device certificate in the last 12 hours"
+	e := newMDMEnv(t)
+	e.serveCRL(e.crl(1, 72*time.Hour))
+	rn := e.runner(e.leaf(5, -time.Hour, 72*time.Hour))
+	at := func(d time.Duration) *time.Time { t := e.clock.now().Add(d); return &t }
+
+	mustPass(t, "current report", e.verdict(rn))
+	rn.DeviceCertReportedAt = nil
+	mustRefuse(t, "no report time", e.verdict(rn), want)
+	rn.DeviceCertReportedAt = at(-mdmMaxPossessionAge + time.Second)
+	mustPass(t, "just inside the bound", e.verdict(rn))
+	rn.DeviceCertReportedAt = at(-mdmMaxPossessionAge)
+	mustRefuse(t, "exactly at the bound", e.verdict(rn), want)
+	rn.DeviceCertReportedAt = at(-mdmMaxPossessionAge - time.Hour)
+	mustRefuse(t, "stale report time", e.verdict(rn), want)
+	rn.DeviceCertReportedAt = at(time.Second)
+	mustRefuse(t, "future report time", e.verdict(rn), want)
+	rn.DeviceCertReportedAt = at(0)
+	mustPass(t, "reported this instant", e.verdict(rn))
+
+	// After the last good report the helper fails and nothing more arrives: the chain is trusted until the
+	// bound, then refused, and a fresh report restores it. A clock set back below the report refuses too.
+	e.serveCRL(e.crl(2, 96*time.Hour))
+	rn.DeviceCertReportedAt = at(0)
+	e.clock.add(mdmMaxPossessionAge - time.Minute)
+	mustPass(t, "before the bound, no new report", e.verdict(rn))
+	e.clock.add(2 * time.Minute)
+	mustRefuse(t, "past the bound, no new report", e.verdict(rn), want)
+	rn.DeviceCertReportedAt = at(0)
+	mustPass(t, "after a fresh report", e.verdict(rn))
+	e.clock.add(-time.Hour)
+	mustRefuse(t, "clock set back before the report", e.verdict(rn), want)
+}
+
 // A renewed certificate passes beside a revoked old one; two revoked ones refuse with the last sentence.
 func TestMDMDeviceVerdict_JudgesEveryChain(t *testing.T) {
 	e := newMDMEnv(t)
