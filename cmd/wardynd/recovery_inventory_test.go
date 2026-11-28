@@ -13,6 +13,9 @@ import (
 	"testing"
 
 	"filippo.io/age"
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // recoveryFlagsFor is the bootFlags a `wardynd -recovery-inventory` run resolves for one deployment, with
@@ -164,6 +167,79 @@ func TestRecoveryInventory_UnknownDeploymentNamesBothPlaces(t *testing.T) {
 		compose := recoveryWhere[recoveryDeployCompose][it.Item]
 		if !strings.Contains(it.Location, "Helm: "+helm) || !strings.Contains(it.Location, "Compose: "+compose) {
 			t.Errorf("%s: location %q does not name both the Helm and the Compose place", it.Item, it.Location)
+		}
+	}
+}
+
+// TestRecoveryInventory_DrivesNameEveryObjectTheSameWay: the inventory reads no database, so the drives item
+// describes the objects instead of listing them. Its location and note give the same rule, one object per
+// drive per resolved home with a team drive's shared home once, and the pattern types.DriveObjectName mints;
+// neither gives a count. The examples check the rule against the names DriveObjectName gives: a person with
+// two drives, a drive with two homes, and a team drive whose two members share one home.
+func TestRecoveryInventory_DrivesNameEveryObjectTheSameWay(t *testing.T) {
+	projects := types.UserDrive{ID: uuid.New(), Name: "Projects", Backend: types.DriveBackendDockerVolume}
+	scratch := types.UserDrive{ID: uuid.New(), Name: "Scratch", Backend: types.DriveBackendK8sPVC, ObjectScheme: types.DriveObjectSchemeID}
+	team := types.UserDrive{ID: uuid.New(), Name: "Team", Backend: types.DriveBackendDockerVolume}
+	share := types.UserDrive{ID: uuid.New(), Name: "Share", Backend: types.DriveBackendHostPath, HostRoot: "/srv/share"}
+	home := func(d types.UserDrive, subject string) string {
+		h, err := types.DriveHomeName(d, subject, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	type object struct {
+		drive types.UserDrive
+		home  string
+	}
+	examples := []struct {
+		name    string
+		objects []object
+		want    int
+	}{
+		{"a person with two drives", []object{{projects, home(projects, "ana@example.com")}, {scratch, home(scratch, "ana@example.com")}}, 2},
+		{"a drive with two homes", []object{{projects, home(projects, "ana@example.com")}, {projects, home(projects, "bo@example.com")}}, 2},
+		{"a team drive's shared home", []object{{team, types.DriveTeamHome(team)}, {team, types.DriveTeamHome(team)}}, 1},
+	}
+	for _, ex := range examples {
+		names := map[string]bool{}
+		for _, o := range ex.objects {
+			name := types.DriveObjectName(o.drive, o.home)
+			drive := types.DriveSlug(o.drive.Name)
+			if o.drive.ObjectScheme == types.DriveObjectSchemeID {
+				drive = types.DriveObjectID(o.drive.ID)
+			}
+			if want := "wardyn-drive-" + drive + "-" + o.home; name != want {
+				t.Errorf("%s: DriveObjectName = %q, but the inventory's pattern gives %q", ex.name, name, want)
+			}
+			names[name] = true
+		}
+		if len(names) != ex.want {
+			t.Errorf("%s: %d objects, want %d (one per drive per resolved home)", ex.name, len(names), ex.want)
+		}
+	}
+	if got, want := types.DriveObjectName(share, "d-1"), "/srv/share/d-1"; got != want {
+		t.Errorf("host_path object = %q, want %q (<host_root>/<home>)", got, want)
+	}
+	for _, kubeHost := range []string{"", "10.96.0.1"} {
+		for _, managedDir := range []string{"", "/etc/wardyn"} {
+			rep := inventoryJSON(t, recoveryFlagsFor("docker", "postgres://db/x", "", "off"), managedDir, kubeHost)
+			var drives recoveryItem
+			for _, it := range rep.Items {
+				if it.Item == "drives" {
+					drives = it
+				}
+			}
+			for _, text := range []string{drives.Location, drives.Note} {
+				for _, want := range []string{"per drive per resolved home", "a team drive's one shared home", "wardyn-drive-<drive>-<home>", "slug", "32-hex id"} {
+					if !strings.Contains(text, want) {
+						t.Errorf("%s: drives text %q never says %q", rep.Deployment, text, want)
+					}
+				}
+				if strings.Contains(text, "per person") || strings.ContainsAny(strings.ReplaceAll(text, "32-hex", ""), "0123456789") {
+					t.Errorf("%s: drives text %q counts objects or counts per person", rep.Deployment, text)
+				}
+			}
 		}
 	}
 }

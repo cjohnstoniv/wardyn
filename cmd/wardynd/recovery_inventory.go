@@ -88,24 +88,35 @@ var recoveryWhere = map[string]map[string]string{
 		"database":    "the postgres_data volume of the ${WARDYN_NS:-wardyn}-postgres container",
 		"audit_spool": "the <project>_audit volume, mounted at /data/audit",
 		"recordings":  "the ${WARDYN_NS:-wardyn}-recordings volume, under the fs store only",
-		"drives":      "one Docker volume per person, labelled wardyn.managed=true",
+		"drives":      recoveryDrivesDocker,
 		"keys":        "WARDYN_AGE_KEY in deploy/compose/.env; a key service is backed up separately",
 	},
 	recoveryDeployDesktop: {
 		"database":    "the postgres_data volume of the wardyn-desktop Compose project; stop the converge job first",
 		"audit_spool": "the audit volume of the wardyn-desktop project, mounted at /data/audit",
 		"recordings":  "the recordings volume of the wardyn-desktop project, under the fs store only",
-		"drives":      "one Docker volume per person, labelled wardyn.managed=true",
+		"drives":      recoveryDrivesDocker,
 		"keys":        "age.key stays on the device; keep WARDYN_PLATFORM_KEY_FILE if it is set",
 	},
 	recoveryDeployHelm: {
 		"database":    "the Postgres you operate (postgres.dsn); the chart renders none",
 		"audit_spool": "the persistence volume at persistence.mountPath; a /tmp emptyDir when persistence is off",
 		"recordings":  "the PVC, with persistence.enabled=true (the fs store)",
-		"drives":      "one PVC per drive (a snapshot per claim)",
+		"drives":      recoveryDrivesHelm,
 		"keys":        "the age-key Secret, or the key service for Vault Transit or Azure Key Vault",
 	},
 }
+
+// The drive objects, in the terms of types.DriveObjectName: one per drive per resolved home. The
+// inventory reads no database, so it describes the objects and never counts them.
+const (
+	recoveryDriveObjectPattern = "wardyn-drive-<drive>-<home>, where <drive> is the drive's name slug or its 32-hex id"
+	recoveryDrivesDocker       = "one Docker volume per drive per resolved home, each person's own home and a team drive's " +
+		"one shared home, named " + recoveryDriveObjectPattern + " and labelled wardyn.managed=true; " +
+		"a host_path drive is <host_root>/<home> on its share"
+	recoveryDrivesHelm = "one PVC per drive per resolved home, each person's own home and a team drive's one shared home, " +
+		"named " + recoveryDriveObjectPattern + "; a snapshot per claim"
+)
 
 // recoveryDeployment names the deployment from the managed directory and KUBERNETES_SERVICE_HOST.
 func recoveryDeployment(managedDir, kubeHost string) string {
@@ -170,7 +181,9 @@ func recoveryItems(f *bootFlags, dep string) []recoveryItem {
 		{
 			Item: "drives", Location: where["drives"], Source: "user_drives and user_drive_grants in the database",
 			SetPath: "drives/<drive id>/<home>/",
-			Note:    "one object per drive and home, named by types.DriveObjectName; a host_path drive is a subtree of its share",
+			Note: "back up every object the location names: one per drive per resolved home, each person's own home and " +
+				"a team drive's one shared home, named " + recoveryDriveObjectPattern + "; the inventory reads no database, " +
+				"so it lists no drive and gives no count",
 		},
 		{
 			Item: "mac_disk_images", Source: "user_drives (backend mac_disk) and its home_runner_id, in the database",
