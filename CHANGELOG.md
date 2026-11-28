@@ -11,9 +11,6 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
-- Correction to the 0.11.0-rc.1 note on held logouts: a logout is held while this server is still getting ready to process logouts, and it is not applied yet. The provider must retry until it gets a success. This server holds at most 256 logouts in memory and a restart loses them, so the 503 now says so, and it no longer promises the logout will be applied. An overflow past 256 answers a different 503 text.
-- Correction to the `wardyn run forward` refusal note: a server that supports forwarding with `WARDYN_ATTACH_FORWARD` off names `WARDYN_ATTACH_FORWARD`; an older server without the forwarding route names `WARDYN_SSH_LISTEN`.
-
 ### Added
 
 - Pause any run from `wardyn run pause` or the API. Where the runtime can freeze, pause freezes the agent in place and first writes the sandbox's files to disk. Where it cannot (Kubernetes runs kept on a drive, gVisor, Kata), or with `--stop`, pause asks the agent to exit so it saves its conversation, then stops it and keeps its files and drive; resume starts it again. Some runs cannot be paused, and the refusal says why (#2992).
@@ -70,6 +67,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A macOS app installed from a disk image no longer keeps an ACL from the image that lets another account write the installed app: both copies drop it and the staged app is stripped of any ACL, while /Applications keeps its own.
 - A Linux VM run's agent session no longer holds up the next host when its host has stopped reading: closing a session signals Accept first, ends a write in flight, and bounds its final notice.
 - The Linux VM network relay no longer treats a guest's new connection attempt on a reused source port as the retransmit of a refused one: a refusal is remembered by its connection's four values and the SYN's initial sequence number, for 10 seconds and up to 4,096 entries.
+- Correction to the 0.11.0-rc.1 note on held logouts: a logout is held while this server is still getting ready to process logouts, and it is not applied yet. The provider must retry until it gets a success. This server holds at most 256 logouts in memory and a restart loses them, so the 503 now says so, and it no longer promises the logout will be applied. An overflow past 256 answers a different 503 text.
+- Correction to the `wardyn run forward` refusal note: a server that supports forwarding with `WARDYN_ATTACH_FORWARD` off names `WARDYN_ATTACH_FORWARD`; an older server without the forwarding route names `WARDYN_SSH_LISTEN`.
 
 ### Before you upgrade
 
