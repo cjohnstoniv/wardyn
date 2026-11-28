@@ -62,6 +62,9 @@ type CLISignInConfig struct {
 	// SessionTTL and SessionIdle are WARDYN_CLI_SESSION_TTL and WARDYN_CLI_SESSION_IDLE; zero is the
 	// default. Boot bounds them (MinCLISessionTTL..MaxCLISessionTTL, idle at most the TTL).
 	SessionTTL, SessionIdle time.Duration
+	// RequireCode is WARDYN_CLI_SIGN_IN_REQUIRE_CODE: approving needs the code the terminal shows typed on the page,
+	// which then does not show it. Off by default in 0.10.x.
+	RequireCode bool
 	// Origin is the organisation URL a device proof signs (types.CLIProofMessage): the SSO redirect
 	// URL's scheme, host and base path, which is where the CLI signed in.
 	Origin string
