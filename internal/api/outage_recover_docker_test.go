@@ -208,7 +208,7 @@ func TestOutageRecover_ServerDocker_Docker(t *testing.T) {
 	// Before the cut both runs reach the allowed host through their own proxies.
 	agentA, agentB := docker.SandboxRef(runA), docker.SandboxRef(runB)
 	for name, agent := range map[string]string{"A": agentA, "B": agentB} {
-		if code, body := ordFetch(agent, httpPort); code != http.StatusOK || !strings.Contains(body, "internal") {
+		if code, body := ordFetch(ctx, agent, httpPort); code != http.StatusOK || !strings.Contains(body, "internal") {
 			t.Fatalf("before the cut, run %s's allowed host answered %d %q, want 200 internal", name, code, body)
 		}
 	}
@@ -219,15 +219,15 @@ func TestOutageRecover_ServerDocker_Docker(t *testing.T) {
 	t.Logf("postgres %s stopped; the cut lasts %d minutes", pgName, stopMin)
 	first, second := min(35, stopMin/2), max(stopMin-5, 1)
 	ordSleepUntil(stopAt.Add(time.Duration(first) * time.Minute))
-	if code, body := ordFetch(agentA, httpPort); code != http.StatusOK || !strings.Contains(body, "internal") {
+	if code, body := ordFetch(ctx, agentA, httpPort); code != http.StatusOK || !strings.Contains(body, "internal") {
 		t.Errorf("minute %d: run A's allowed host answered %d %q, want 200 internal (the default terms keep its network for an hour)", first, code, body)
 	}
 	// Its proxy must still be up and refusing: no answer at all would be a dead proxy, which proves nothing.
-	if code, body := ordFetch(agentB, httpPort); code != http.StatusServiceUnavailable || !strings.Contains(body, ordClosedBody) {
+	if code, body := ordFetch(ctx, agentB, httpPort); code != http.StatusServiceUnavailable || !strings.Contains(body, ordClosedBody) {
 		t.Errorf("minute %d: run B's proxy answered %d %q, want 503 with %q (its strict 30-minute allowance is spent)", first, code, body, ordClosedBody)
 	}
 	ordSleepUntil(stopAt.Add(time.Duration(second) * time.Minute))
-	if code, body := ordFetch(agentA, httpPort); code != http.StatusServiceUnavailable || !strings.Contains(body, ordPausedBody) {
+	if code, body := ordFetch(ctx, agentA, httpPort); code != http.StatusServiceUnavailable || !strings.Contains(body, ordPausedBody) {
 		t.Errorf("minute %d: run A's proxy answered %d %q, want 503 with %q", second, code, body, ordPausedBody)
 	}
 	ordSleepUntil(stopAt.Add(time.Duration(stopMin) * time.Minute))
@@ -238,13 +238,18 @@ func TestOutageRecover_ServerDocker_Docker(t *testing.T) {
 	var aAnswers, aRecovered, bEnded bool
 	var aCode int
 	var aBody, bState, bHint string
-	ordPoll(startAt.Add(120*time.Second), 3*time.Second, func() bool {
+	// One deadline context for every recovery observation: the host probe and the database calls all end with it,
+	// so no observation can run on past the 120 s bound the failure messages promise.
+	deadline := startAt.Add(120 * time.Second)
+	dctx, cancelDeadline := context.WithDeadline(ctx, deadline)
+	defer cancelDeadline()
+	met := ordPoll(deadline, 3*time.Second, func() bool {
 		if !aAnswers {
-			aCode, aBody = ordFetch(agentA, httpPort)
+			aCode, aBody = ordFetch(dctx, agentA, httpPort)
 			aAnswers = aCode == http.StatusOK && strings.Contains(aBody, "internal")
 		}
 		if !aRecovered {
-			if evs, err := pg.QueryAuditEvents(ctx, runA, 0); err == nil {
+			if evs, err := pg.QueryAuditEvents(dctx, runA, 0); err == nil {
 				for _, ev := range evs {
 					if ev.Action == "run.token.recover" {
 						aRecovered = true
@@ -253,13 +258,18 @@ func TestOutageRecover_ServerDocker_Docker(t *testing.T) {
 			}
 		}
 		if !bEnded {
-			if run, err := pg.GetRun(ctx, runB); err == nil {
+			if run, err := pg.GetRun(dctx, runB); err == nil {
 				bState, bHint = string(run.State), run.FailureHint
 				bEnded = run.State == types.RunFailed
 			}
 		}
 		return aAnswers && aRecovered && bEnded
 	})
+	// The poll's verdict, not the flags alone: a result that completed after the deadline leaves the flags set but
+	// is not a recovery within 120 s.
+	if !met {
+		t.Errorf("within 120 s of Postgres returning, the recovery was not complete in time (run A answers=%v recover row=%v, run B ended=%v)", aAnswers, aRecovered, bEnded)
+	}
 	if !aAnswers {
 		t.Errorf("within 120 s of Postgres returning, run A's allowed host answered %d %q, want 200 internal", aCode, aBody)
 	}
@@ -389,16 +399,26 @@ func ordWaitRunningRenewed(t *testing.T, pg store.PG, pool *pgxpool.Pool, name s
 	}
 }
 
-// ordPoll calls cond every interval until it returns true or deadline passes, and says which.
+// ordPoll calls cond every interval until it returns true within deadline, and says which. A true that completes
+// after the deadline is a false: the caller must act on the returned value, never on cond's own side effects.
 func ordPoll(deadline time.Time, every time.Duration, cond func() bool) bool {
+	return ordPollClock(time.Now, time.Sleep, deadline, every, cond)
+}
+
+// ordPollClock is ordPoll with its clock and sleep injected, so a test can drive the deadline without real waits.
+func ordPollClock(now func() time.Time, sleep func(time.Duration), deadline time.Time, every time.Duration, cond func() bool) bool {
 	for {
-		if cond() {
-			return true
+		ok := cond()
+		// Judge the time the result completed, not the time it was asked for: a probe started just before the
+		// deadline can return its first success well after it.
+		done := now()
+		if ok {
+			return !done.After(deadline)
 		}
-		if time.Now().After(deadline) {
+		if done.After(deadline) {
 			return false
 		}
-		time.Sleep(every)
+		sleep(every)
 	}
 }
 
@@ -406,11 +426,12 @@ func ordSleepUntil(at time.Time) { time.Sleep(time.Until(at)) }
 
 // ordFetch asks agent, a run's agent container, for the allowed host through its own proxy, as an absolute-form
 // GET over the agent's busybox nc so the status line and the body both come back, and returns the status (0 when
-// nothing answered) and the body.
-func ordFetch(agent, port string) (int, string) {
+// nothing answered) and the body. It ends with parent.
+func ordFetch(parent context.Context, agent, port string) (int, string) {
 	script := fmt.Sprintf(`printf 'GET http://%[1]s:%[2]s/ HTTP/1.1\r\nHost: %[1]s:%[2]s\r\nConnection: close\r\n\r\n' | nc -w 10 wardyn-proxy %[3]d`,
 		ordAllowedHost, port, runner.ProxyListenPort)
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	// The 40 s per-try bound is derived from the caller's context, so a walk's deadline cuts the probe short.
+	ctx, cancel := context.WithTimeout(parent, 40*time.Second)
 	defer cancel()
 	out, _ := exec.CommandContext(ctx, "docker", "exec", agent, "sh", "-c", script).Output()
 	head, body, _ := strings.Cut(string(out), "\r\n\r\n")
@@ -440,5 +461,44 @@ func ordRemoveRunObjects(deployment string, runs []uuid.UUID) {
 	for _, id := range runs {
 		_ = exec.Command("docker", "rm", "-f", "-v", "wardyn-agent-"+id.String(), "wardyn-proxy-"+id.String()).Run()
 		_ = exec.Command("docker", "network", "rm", "wardyn-int-"+id.String()).Run()
+	}
+}
+
+// TestOrdPollDeadline_Docker pins ordPoll's deadline logic on a fake clock, with no Docker and no real sleeps: a
+// success whose last required result completes just past the deadline fails, the same success just before passes.
+// Run alone: go test -tags docker -run TestOrdPollDeadline_Docker ./internal/api/ (WARDYN_TEST_DOCKER is not needed).
+func TestOrdPollDeadline_Docker(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		took time.Duration // how long the last required result takes, starting 119 s in
+		want bool
+	}{
+		{"late", 5 * time.Second, false},
+		{"control", 500 * time.Millisecond, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := time.Unix(1_700_000_000, 0)
+			clock := start
+			deadline := start.Add(120 * time.Second)
+			sleep := func(d time.Duration) { clock = clock.Add(d) }
+			now := func() time.Time { return clock }
+			flag := false
+			calls := 0
+			got := ordPollClock(now, sleep, deadline, time.Second, func() bool {
+				calls++
+				if clock.Before(start.Add(119 * time.Second)) {
+					return false
+				}
+				clock = clock.Add(tc.took) // the probe started at 119 s or later and finishes took later
+				flag = true                // set by the callback either way, as the walk's flags are
+				return flag
+			})
+			if got != tc.want {
+				t.Errorf("ordPollClock = %v, want %v (flag %v, %d calls, finished %v after the start)", got, tc.want, flag, calls, clock.Sub(start))
+			}
+			if !flag {
+				t.Errorf("the last result never landed: the test did not reach 119 s")
+			}
+		})
 	}
 }
