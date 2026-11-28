@@ -42,6 +42,7 @@ import { PERM } from "../../lib/permissions-copy";
 import {
   AvailabilityControl,
   AvailabilityDraft,
+  AvailabilityHeldError,
   writeAvailability,
   type AvailabilityDraftValue,
 } from "./availability-control";
@@ -502,6 +503,50 @@ describe("AvailabilityDraft + writeAvailability — a creation form (decision 4)
     }, "a@example.com");
     expect(upsertGrantMock).toHaveBeenCalledTimes(1);
     expect(putAvailabilityMock).not.toHaveBeenCalled();
+  });
+
+  describe("an audience held for approval (202)", () => {
+    const held = () =>
+      new PendingChangeError({
+        id: "c1",
+        target_kind: "capability_grant",
+        op: "set",
+        target_key: "policy/p1",
+        state: "pending",
+        proposed_by: "ana",
+        proposed_at: aheadByHours(-1),
+        expires_at: aheadByHours(20),
+        diff: { changed: ["grant"] },
+      });
+    const three = [
+      { subject_type: "user" as const, subject: "alice@corp.com" },
+      { subject_type: "group" as const, subject: "Data engineering" },
+      { subject_type: "user_type" as const, subject: "developer" },
+    ];
+
+    it("sends every audience, then rejects naming the held one", async () => {
+      upsertGrantMock.mockResolvedValueOnce(undefined).mockRejectedValueOnce(held()).mockResolvedValueOnce(undefined);
+      const err = await writeAvailability("policy", "p1", { restricted: false, audiences: three }, "a@example.com").catch((e: unknown) => e);
+      expect(upsertGrantMock).toHaveBeenCalledTimes(3);
+      expect(err).toBeInstanceOf(AvailabilityHeldError);
+      expect((err as AvailabilityHeldError).held).toEqual(["Data engineering"]);
+    });
+
+    it("still stops at once on any other refusal", async () => {
+      upsertGrantMock.mockRejectedValueOnce(new HttpError(400, "That group doesn't exist."));
+      await expect(writeAvailability("policy", "p1", { restricted: false, audiences: three }, "a@example.com")).rejects.toBeInstanceOf(HttpError);
+      expect(upsertGrantMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("writes Only these first, then rejects with the held error", async () => {
+      upsertGrantMock.mockRejectedValueOnce(held());
+      putAvailabilityMock.mockResolvedValue(undefined);
+      await expect(
+        writeAvailability("image", "ghcr.io/acme/x:1", { restricted: true, audiences: [three[0]!] }, "a@example.com"),
+      ).rejects.toBeInstanceOf(AvailabilityHeldError);
+      expect(putAvailabilityMock).toHaveBeenCalledTimes(1);
+      expect(putAvailabilityMock).toHaveBeenCalledWith("image", "ghcr.io/acme/x:1", true, "a@example.com");
+    });
   });
 
   it("writes only the list when the create already restricted the value", async () => {
