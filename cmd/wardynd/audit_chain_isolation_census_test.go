@@ -95,6 +95,9 @@ var declaredNonAuditTx = map[string]string{
 	"internal/store/auditcheckpoint.go:PG.AuditCheckpointRange": "reads the high-water mark and the rows a new checkpoint " +
 		"covers from one READ ONLY repeatable-read snapshot, so every row at or below the mark it read is visible. " +
 		"Postgres refuses any write in it, audit_events included, so there is no head for it to chain onto stale",
+	"internal/store/store_assistant_sessions.go:PG.ReadAssistantEvents": "reads one assistant session row and its events " +
+		"from one READ ONLY repeatable-read snapshot, so the state, the letters and the page of events describe one " +
+		"instant. Postgres refuses any write in it, audit_events included, so there is no head for it to chain onto stale",
 	"internal/db/db.go:applyMigration": "runs one migration's DDL and records it in schema_migrations; it never inserts " +
 		"into audit_events, and migration DDL is not chain-linked",
 	"internal/db/advisory_lock_keyed.go:AdvisoryLockKeyed": "exists ONLY to scope SET LOCAL lock_timeout around the " +

@@ -9,7 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-import { assistant, type AssistantEvent, type AssistantPreview, type AssistantSessionView } from "../../../lib/api/assistant";
+import { assistant, type AssistantEvent, type AssistantPreview, type AssistantSessionView, type AssistantTarget } from "../../../lib/api/assistant";
+import { composerHref } from "../../../lib/composer-url";
 import { ASSISTANT as T } from "../../wardyn/copy/assistant";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { ComposerScreen } from "./composer-screen";
@@ -140,6 +141,27 @@ describe("the tools a chat carried into a new session", () => {
     expect(await usageOf("read_new")).toContain(`${T.TOKENS_USED} input 7`);
   });
 
+  it("shows no token use for a turn end that names only its turn, before and after Try again", async () => {
+    create.mockResolvedValueOnce(session("s-q1")).mockResolvedValueOnce(session("s-q2"));
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: T.START }));
+    await screen.findByTestId("composer-starting");
+    await push(ev("state", { state: "ready" }), ev("tool_call", { name: "read_bare" }), ev("turn_end", { turn_seq: 17 }));
+    await retry();
+    await push(ev("state", { state: "ready" }), ev("tool_call", { name: "read_counted" }), ev("turn_end", { turn_seq: 2, usage: { input_tokens: 5 } }));
+    const chat = await screen.findByTestId("composer-chat");
+    await waitFor(() => expect(within(chat).getByText("read_counted")).toBeInTheDocument());
+    const open = async (name: string) => {
+      const line = within(chat).getByText(name).closest("div") as HTMLElement;
+      await userEvent.click(within(line).getByRole("button"));
+      return line.textContent ?? "";
+    };
+    const bare = await open("read_bare");
+    expect(bare).not.toContain(T.TOKENS_USED);
+    expect(bare).not.toContain("turn_seq");
+    expect(await open("read_counted")).toContain(`${T.TOKENS_USED} input_tokens 5`);
+  });
+
   it("starts with no tools and no token use after Start again", async () => {
     create.mockResolvedValueOnce(session("s-e1")).mockResolvedValueOnce(session("s-e2"));
     show();
@@ -153,5 +175,28 @@ describe("the tools a chat carried into a new session", () => {
     await push(ev("state", { state: "ready" }));
     await screen.findByTestId("composer-chat");
     expect(screen.queryByText("read_gone")).toBeNull();
+  });
+});
+
+describe("the audit card's linked change", () => {
+  const audited = async (target: AssistantTarget) => {
+    create.mockResolvedValueOnce(session("s-l"));
+    show(composerHref(target));
+    await userEvent.click(await screen.findByRole("button", { name: T.START }));
+    await screen.findByTestId("composer-starting");
+    await push(ev("state", { state: "ready" }));
+    return screen.findByTestId("composer-trail");
+  };
+
+  it("names no linked change for a unit the person drafts with the assistant", async () => {
+    const trail = await audited({ kind: "unit", id: "u-7" });
+    expect(within(trail).queryByText(T.AUDIT_LINKED)).toBeNull();
+    expect(within(trail).queryByText("u-7")).toBeNull();
+  });
+
+  it("names the change a review session works on", async () => {
+    const trail = await audited({ kind: "change", id: "c-9" });
+    expect(within(trail).getByText(T.AUDIT_LINKED)).toBeInTheDocument();
+    expect(within(trail).getByText("c-9")).toBeInTheDocument();
   });
 });
