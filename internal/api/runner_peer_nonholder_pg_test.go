@@ -899,14 +899,14 @@ func TestTwoRunnersEachServedThroughOtherReplica_PG(t *testing.T) {
 		peer *runnertest.Fake
 	}{{run1, f.fake, r2.fake}, {run2, r2.fake, f.fake}} {
 		for _, verb := range []string{"exec", "attach"} {
-			if !c.own.Called(verb, c.run.SandboxRef) {
+			if !c.own.Called(verb, localRef(c.run.ID)) {
 				t.Errorf("run %s: its runner saw no %s", c.run.ID, verb)
 			}
-			if c.peer.Called(verb, c.run.SandboxRef) {
+			if c.peer.Called(verb, localRef(c.run.ID)) {
 				t.Errorf("run %s: the other runner saw its %s", c.run.ID, verb)
 			}
 		}
-		want := "agent output of " + c.run.SandboxRef + "\n"
+		want := "agent output of " + localRef(c.run.ID) + "\n"
 		peerWithin(t, 10*time.Second, "run "+c.run.ID.String()+"'s output reaches its stored output", func() bool {
 			ch, err := f.st.ReadRunOutputChunks(f.ctx, c.run.ID, 1<<20)
 			return err == nil && string(ch.Bytes) == want
@@ -987,6 +987,11 @@ func launcherFresh(t *testing.T, st store.PG, ctx context.Context, run uuid.UUID
 	}
 }
 
+// localRef is run's sandbox ref inside the runner, the one its fake substrate made, records calls on and writes into
+// the run's output. The run's SandboxRef is the org's: the dispatcher prefixes it with the runner's name
+// (placement.RunnerRefPrefix) and takes the prefix off before the substrate sees it.
+func localRef(run uuid.UUID) string { return "fake-" + run.String() }
+
 // heldOutput is the runner-side writer of run's create, which the fake's OutputHold keeps open after part 1.
 func heldOutput(t *testing.T, fake *runnertest.Fake, run uuid.UUID) io.Writer {
 	t.Helper()
@@ -1044,7 +1049,7 @@ func TestLaunchPlacedFromNonHolderReplica_PG(t *testing.T) {
 	if got, err := f.st.GetRun(f.ctx, run.ID); err != nil || got.State != types.RunRunning {
 		t.Fatalf("the run is %v (%v), want it RUNNING", got.State, err)
 	}
-	part1 := "agent output of " + run.SandboxRef + "\n"
+	part1 := "agent output of " + localRef(run.ID) + "\n"
 	peerWithin(t, 10*time.Second, "part 1 is read through B", func() bool { return outputVia(t, b, run).Output == part1 })
 	launcherFresh(t, f.st, f.ctx, run.ID, b, "at part 1")
 
@@ -1092,7 +1097,7 @@ func TestThreeReplicasOutputFollowsRunnerMove_PG(t *testing.T) {
 	start := time.Now()
 	run, stop := launchVia(t, b, f.runnerProcess)
 	stop() // dispatch returned
-	part1 := "agent output of " + run.SandboxRef + "\n"
+	part1 := "agent output of " + localRef(run.ID) + "\n"
 	peerWithin(t, 10*time.Second, "part 1 is read through B", func() bool { return outputVia(t, b, run).Output == part1 })
 
 	// The runner's link to A ends and it connects to C.
@@ -1177,7 +1182,7 @@ func TestPlacementLocalRunFromNonHolderReplicaAdopted_PG(t *testing.T) {
 
 	run, stop := launchVia(t, b, f.runnerProcess)
 	stop() // B's dispatch hold ends when the launch returns
-	part1 := "agent output of " + run.SandboxRef + "\n"
+	part1 := "agent output of " + localRef(run.ID) + "\n"
 	peerWithin(t, 10*time.Second, "part 1 is read through B", func() bool { return outputVia(t, b, run).Output == part1 })
 
 	// The lease ages out and A's sweep claims and adopts the run.
