@@ -177,6 +177,8 @@ describe("the page at 1440 px", () => {
     renderPage(change());
     const grid = await screen.findByTestId("change-review-grid");
     await screen.findByTestId("review-assistant-preview");
+    // The impact line settles first, so the snapshot is of a page that has finished loading.
+    await screen.findByTestId("change-impact-summary");
     const page = () => [grid.children[0].outerHTML, grid.children[1].outerHTML];
     const before = page();
     await userEvent.click(screen.getByRole("button", { name: T.REVIEW_EXPLAIN }));
