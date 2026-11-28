@@ -285,3 +285,141 @@ func TestPrepWaits_CheckFiveTimesASecond(t *testing.T) {
 		}
 	}
 }
+
+// raceMkdirShim stands in for mkdir on PATH. It makes the directory for real, tells the test it has
+// arrived, then waits for the test's go-ahead, so two shells are both held at the marker line until
+// both are there; each arrival is exactly one byte, so two bytes mean two distinct shells. The wait is bounded (read -t): a missed rendezvous ends the shim by itself.
+const raceMkdirShim = `#!/bin/bash
+PATH=/usr/bin:/bin mkdir "$@"
+printf x > "$RACE_DIR/arrive"
+read -t 20 _ < "$RACE_DIR/go"
+`
+
+// raceTwoShells sources the attach script, as written in script, in two interactive shells over one
+// HOME at the same moment and returns how many times the fake agent CLI started. A FIFO rendezvous
+// in the mkdir shim holds both shells at the marker line until both have reached it; if they do not
+// both arrive in time the test fails, and every wait ends by timeout, so nothing here can hang.
+func raceTwoShells(t *testing.T, script string) int {
+	t.Helper()
+	home, binDir := newAttachHome(t)
+	if err := os.WriteFile(filepath.Join(home, ".bashrc"), []byte(script), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, finish := attachPrep(t, home)
+	finish()
+	raceDir := t.TempDir()
+	for _, name := range []string{"arrive", "go"} {
+		if out, err := exec.Command("mkfifo", filepath.Join(raceDir, name)).CombinedOutput(); err != nil {
+			t.Fatalf("mkfifo %s: %v: %s", name, err, out)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "mkdir"), []byte(raceMkdirShim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Read-write opens never block, and these stay open until the shells are gone, so no shim ever
+	// blocks opening a FIFO that has no other end.
+	arrive, err := os.OpenFile(filepath.Join(raceDir, "arrive"), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer arrive.Close()
+	release, err := os.OpenFile(filepath.Join(raceDir, "go"), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	var cmds []*exec.Cmd
+	for range 2 {
+		cmd := exec.CommandContext(ctx, "bash", "-i", "-c", "true")
+		cmd.Env = append(os.Environ(), "HOME="+home, "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+			"WARDYN_REPOS=", "WARDYN_REPO_URL=", "WARDYN_INTERACTIVE_START=agent", "RACE_DIR="+raceDir)
+		// A shim blocked on a FIFO can hold the output pipe after its shell is killed; do not wait on it.
+		cmd.WaitDelay = 3 * time.Second
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		cmds = append(cmds, cmd)
+	}
+	arrived := make(chan int, 1)
+	go func() {
+		buf := make([]byte, 2)
+		n := 0
+		for n < 2 {
+			k, err := arrive.Read(buf[:2-n])
+			if err != nil {
+				break
+			}
+			n += k
+		}
+		arrived <- n
+	}()
+	rendezvous := false
+	select {
+	case n := <-arrived:
+		rendezvous = n == 2
+	case <-time.After(20 * time.Second):
+	}
+	if rendezvous {
+		_, _ = release.WriteString("\n\n")
+	} else {
+		cancel()
+	}
+	var waitErrs []error
+	for _, c := range cmds {
+		if err := c.Wait(); err != nil {
+			waitErrs = append(waitErrs, err)
+		}
+	}
+	if !rendezvous {
+		t.Fatal("the two shells did not both reach the marker line: the race was not set up")
+	}
+	if len(waitErrs) > 0 {
+		t.Fatalf("a shell did not end cleanly: %v", waitErrs)
+	}
+	rec, err := os.ReadFile(filepath.Join(home, "calls.log"))
+	if err != nil {
+		return 0
+	}
+	return len(strings.Fields(string(rec)))
+}
+
+// TestAttachBashrc_SimultaneousPanesStartAgentOnce: two panes opened while the sandbox is still
+// preparing both reach the marker line before either has created the marker. Only one may start the CLI.
+func TestAttachBashrc_SimultaneousPanesStartAgentOnce(t *testing.T) {
+	body, err := os.ReadFile(attachBashrcPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := raceTwoShells(t, string(body)); got != 1 {
+		t.Fatalf("two simultaneous shells: agent CLI ran %d times, want 1", got)
+	}
+}
+
+// TestAttachBashrc_RaceHarnessSeesTheOldRace is the negative control: the same harness over the
+// script as it was before the exclusive create (test then plain create) must start the CLI twice.
+// Without it a passing race test could be a harness that never races.
+func TestAttachBashrc_RaceHarnessSeesTheOldRace(t *testing.T) {
+	body, err := os.ReadFile(attachBashrcPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := strings.Index(string(body), `if [ "${WARDYN_INTERACTIVE_START:-}" = "agent" ] && [ -z "$_prep_gone" ]; then`)
+	end := strings.Index(string(body), `if ( set -C; : > "$HOME/.wardyn/agent-started" ) 2>/dev/null; then`)
+	if start < 0 || end < start {
+		t.Fatal("the exclusive-create block was not found in attach-bashrc.sh; update this control with it")
+	}
+	endLine := end + strings.Index(string(body)[end:], "\n") + 1
+	// The old three lines, then a no-op `if` so the block's closing fi still pairs.
+	oldHead := `if [ "${WARDYN_INTERACTIVE_START:-}" = "agent" ] && [ -z "$_prep_gone" ] && [ ! -e "$HOME/.wardyn/agent-started" ]; then
+  mkdir -p "$HOME/.wardyn" 2>/dev/null
+  : > "$HOME/.wardyn/agent-started" 2>/dev/null
+  if true; then
+`
+	old := string(body)[:start] + oldHead + string(body)[endLine:]
+	if got := raceTwoShells(t, old); got != 2 {
+		t.Fatalf("two simultaneous shells on the old script: agent CLI ran %d times, want 2 (the harness must show the race)", got)
+	}
+}

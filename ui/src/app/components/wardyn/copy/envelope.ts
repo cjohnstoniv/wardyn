@@ -37,7 +37,7 @@ export const ENVELOPE = {
   REFUSED_TITLE: "Couldn't save the envelope",
   REMOVE_TITLE: (platform: string) => `Remove the envelope from "${platform}"?`,
   REMOVE_BODY: (platform: string) =>
-    `Changes below ${platform} will need approval again, and a unit admin above it can decide changes to ${platform} itself. Groups already assigned stay assigned.`,
+    `Removing the envelope restores the usual approval rules below ${platform}, and a unit admin above ${platform} can decide changes to ${platform} itself. Groups already assigned stay assigned.`,
   REMOVE_CONFIRM: "Remove envelope",
   APPLIES_TITLE: "Applies directly",
   APPLIES: (platform: string) => [

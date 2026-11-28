@@ -91,6 +91,9 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - `wardynd -recovery-inventory` no longer reports a Helm install from the Kubernetes sandbox runner, which the chart leaves off by default. It reports Helm only in the Helm chart's pod, which the chart now marks with `WARDYN_POD_MANAGED_BY`. Anywhere else, a Compose or managed desktop install included, it reports `unknown`, names the Helm, the Compose and the managed desktop place for each item, and says how to tell them apart.
 - `wardynd -recovery-inventory`: the drives item's location and note now give one rule, one object per drive per resolved home, each person's own and a team drive's one shared home, named `wardyn-drive-<drive>-<home>`, or `<host_root>/<home>` for a `host_path` drive, plus one per portal a team drive is allocated to, named `wardyn-portal-<drive id>-<home>`. Before, the location said one volume per person.
 - `wardynd -recovery-manifest` names a staged portal folder by the volume or claim it lives in, `wardyn-portal-<drive id>-<home>`, instead of a `wardyn-drive-` name its bytes never lived in. On a team drive that can hold portal folders, a home shaped like one that no portal allocation names gets `object_unknown` and no object; every other drive keeps its own object name, a `host_path` drive its `<host_root>/<home>`.
+- `wardyn service-identity update` help and the API tokens guide now say that, with change review on, turning the sponsor cap off normally takes effect after all required approvals.
+- Removing a platform's envelope no longer warns that every change below it will need approval again; the usual approval rules apply.
+- Two terminal panes opened while a sandbox is still preparing no longer both start the assistant.
 
 ### Corrections to earlier notes
 

@@ -102,25 +102,30 @@ printf '\033[90mℹ egress 403? check the X-Wardyn-Egress header (approval-pendi
 # granting nothing they don't already have the moment they attach and type; and
 # server-launched reserved tasks are excluded control-plane-side. The full
 # invariant lives at the --boot-seed branch in each image's agent-run.
-if [ "${WARDYN_INTERACTIVE_START:-}" = "agent" ] && [ -z "$_prep_gone" ] && [ ! -e "$HOME/.wardyn/agent-started" ]; then
+if [ "${WARDYN_INTERACTIVE_START:-}" = "agent" ] && [ -z "$_prep_gone" ]; then
   mkdir -p "$HOME/.wardyn" 2>/dev/null
-  : > "$HOME/.wardyn/agent-started" 2>/dev/null
-  # The harnesses image carries several CLIs; dispatch names the one to start.
-  # Unset (an older dispatch, or a one-CLI image) keeps the fixed list; set but empty
-  # ("Your own tools") starts no CLI.
-  case "${WARDYN_START_HARNESS-__unset}" in
-    claude-code) _cmds="claude" ;;
-    codex-cli) _cmds="codex" ;;
-    "") _cmds="" ;;
-    *) _cmds="claude codex" ;;
-  esac
-  for _c in $_cmds; do
-    if command -v "$_c" >/dev/null 2>&1; then
-      printf '\033[36m▸ starting %s — exit it for a shell.\033[0m\n' "$_c"
-      "$_c"
-      break
-    fi
-  done
-  unset _c _cmds
+  # Two panes opened while the sandbox was still preparing can reach this line together, so the marker
+  # is created exclusively (noclobber, in a subshell so it never reaches the user's shell): only the
+  # pane that creates it starts the CLI. If the marker cannot be created at all (an unwritable
+  # ~/.wardyn), no pane starts the CLI: a pane that cannot record a first start must not start a second copy.
+  if ( set -C; : > "$HOME/.wardyn/agent-started" ) 2>/dev/null; then
+    # The harnesses image carries several CLIs; dispatch names the one to start.
+    # Unset (an older dispatch, or a one-CLI image) keeps the fixed list; set but empty
+    # ("Your own tools") starts no CLI.
+    case "${WARDYN_START_HARNESS-__unset}" in
+      claude-code) _cmds="claude" ;;
+      codex-cli) _cmds="codex" ;;
+      "") _cmds="" ;;
+      *) _cmds="claude codex" ;;
+    esac
+    for _c in $_cmds; do
+      if command -v "$_c" >/dev/null 2>&1; then
+        printf '\033[36m▸ starting %s — exit it for a shell.\033[0m\n' "$_c"
+        "$_c"
+        break
+      fi
+    done
+    unset _c _cmds
+  fi
 fi
 unset _prep_gone

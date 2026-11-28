@@ -443,7 +443,7 @@ A service identity is automation that runs under its own name. It is not a perso
 | An admin retires it (inbound federation) | Its trusts are deleted with the tokens exchanged under them. |
 | The sponsor's access narrows (cap on) | The service is narrowed from its next request: launch, preview, queued start. A revive meets the sponsor's current denied hosts, placements, components and model providers, allowed macOS bases and required image signers. A running run keeps its policy. |
 | The request names a unit, or uses a workspace, its sponsor cannot run in (cap on) | Refused (`service_sponsor_unresolved`). |
-| The cap is turned off | Held for a second person when `WARDYN_GOVERNANCE_SECOND_HUMAN` is on, and applied when they approve. Turning it on applies at once. |
+| The cap is turned off | With `WARDYN_GOVERNANCE_SECOND_HUMAN` on, turning off the cap normally takes effect after all required approvals. Turning on the cap by itself takes effect immediately. |
 
 - Rows a service's own request writes have actor type `service`, actor `service:<name>` and `data.sponsor` ([AUDIT-ACTIONS.md](../AUDIT-ACTIONS.md#service-identities)).
   - They name the service and its sponsor, not whoever holds the token.

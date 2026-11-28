@@ -122,7 +122,7 @@ func serviceIdentityUpdateCmd(client clientFn) *cobra.Command {
 		Use: "update <name>", Short: "Change a service identity's description, sponsor, suspended state or sponsor cap",
 		Long: `Change what you name: --description, --sponsor, --sponsor-cap, and --suspend or --resume.
 Changing the sponsor revokes every token of the identity.
-Turning the sponsor cap off waits for a second person's approval when WARDYN_GOVERNANCE_SECOND_HUMAN is on.`,
+With change review on (WARDYN_GOVERNANCE_SECOND_HUMAN), turning the sponsor cap off normally takes effect after all required approvals.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if suspend && resume {
@@ -154,7 +154,7 @@ Turning the sponsor cap off waits for a second person's approval when WARDYN_GOV
 	}
 	cmd.Flags().StringVar(&description, "description", "", "what it is for, at most 200 characters")
 	cmd.Flags().StringVar(&sponsor, "sponsor", "", "the new sponsor; revokes every token of the identity")
-	cmd.Flags().BoolVar(&sponsorCap, "sponsor-cap", false, "true caps its reach by its sponsor's; false is held for a second person when four-eyes is on")
+	cmd.Flags().BoolVar(&sponsorCap, "sponsor-cap", false, "true caps its reach by its sponsor's; false normally needs review when change review is on")
 	cmd.Flags().BoolVar(&suspend, "suspend", false, "refuse its tokens until resumed")
 	cmd.Flags().BoolVar(&resume, "resume", false, "accept its tokens again")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit raw JSON")
