@@ -14,6 +14,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Added
 
 - Pause any run from `wardyn run pause` or the API. Where the runtime can freeze, pause freezes the agent in place and first writes the sandbox's files to disk. Where it cannot (Kubernetes runs kept on a drive, gVisor, Kata), or with `--stop`, pause asks the agent to exit so it saves its conversation, then stops it and keeps its files and drive; resume starts it again. Some runs cannot be paused, and the refusal says why (#2992).
+- A stopped pause now ends the run's credentials from before it: the run token from before the pause is refused at every door, run-scoped leases end and ask again, each credential the run minted gets its revoke row (GitHub tokens are queued to be handed back), and Azure DevOps PATs are revoked; Resume does not start the agent until that finishes. Migration `0442_run_pause_revoke` adds the tables that record it.
+- A stopped pause records the agent's conversation on the work drive, and the agent started again resumes that conversation by its id (Claude Code `--resume`, Codex `resume`) in the directory it was started in.
 - An optional mutual TLS check on the proxy-to-control-plane hop (`WARDYN_INTERNAL_MTLS`, off by default; needs the SPIRE identity provider and the Kubernetes runner); the run token is still checked on every request (#4074).
 
 ### Changed
