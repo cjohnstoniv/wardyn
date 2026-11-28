@@ -65,6 +65,9 @@ var runnerContextCensus = map[runnerContextSite]runnerContextRow{
 	{"k8s/warm_loop.go", "Driver.startWarmPools", "Background"}:               {1, ctxOwnLoop},
 	{"offline/manager.go", "New", "Background"}:                               {1, ctxBoot},
 	{"offline/retirement.go", "Manager.ReleaseSettledOutput", "Background"}:   {1, ctxBoot},
+	{"remote/output.go", "Substrate.sinkLoop", "Background"}:                  {1, ctxOwnLoop},
+	{"remote/peer.go", "PeerTransport.open", "WithoutCancel"}:                 {1, ctxOwnLoop},
+	{"remote/peer.go", "PeerTransport.openOutput", "WithoutCancel"}:           {1, ctxOwnLoop},
 	{"remote/streams.go", "Substrate.ExecStream", "Background"}:               {1, ctxCallerBound},
 	{"runnerio/server.go", "Server.life", "Background"}:                       {1, ctxOwnLoop},
 }
