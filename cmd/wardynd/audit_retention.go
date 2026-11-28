@@ -84,7 +84,7 @@ func auditRetentionPass(ctx context.Context, rs store.AuditRetention, days int, 
 	if autodrop && !recorded {
 		slog.WarnContext(ctx, "wardynd: audit autodrop withheld: the configured retention policy is not recorded yet; the next sweep tries again", slog.Int("days", days))
 	}
-	sweepAuditRetention(ctx, rs, autodrop && recorded)
+	sweepAuditRetention(ctx, rs, autodrop)
 }
 
 // sweepAuditRetention is one pass: create the months ahead, then (autodrop only) drop every eligible

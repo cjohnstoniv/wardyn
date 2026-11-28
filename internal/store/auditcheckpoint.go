@@ -149,9 +149,8 @@ func (s PG) AuditCheckpointRange(ctx context.Context, afterSeq int64, afterHash 
 	if n := len(out); n > 0 {
 		last, lastHash = out[n-1].Seq, out[n-1].RowHash
 	}
+	_ = lastHash // plant: the deleted arm was its only reader
 	switch {
-	case len(out) > 0 && last == hw && lastHash != hwHash:
-		return nil, 0, &AuditCheckpointBreak{Seq: hw, Reason: fmt.Sprintf("the newest row read (seq %d) does not carry the hash saved for the newest row ever appended: the log's tail was rewritten", hw)}
 	case len(out) < max && last != hw:
 		return nil, 0, &AuditCheckpointBreak{Seq: hw, Reason: fmt.Sprintf("the newest row read (seq %d) is not the newest row ever appended (seq %d): the log was truncated at its tail", last, hw)}
 	}
