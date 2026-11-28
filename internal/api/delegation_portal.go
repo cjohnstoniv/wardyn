@@ -526,7 +526,10 @@ func (s *Server) servePortalGrant(w http.ResponseWriter, r *http.Request, tok st
 	if !ok {
 		return false
 	}
-	g, err := pgs.GetPortalGrantByRaw(r.Context(), tok, s.cfg.Now().UTC())
+	// An event stream's opening bound starts here, before its bearer is read (runEventsOpeningStart).
+	actx, openingEnd, endAuth := runEventsOpeningStart(r)
+	defer endAuth()
+	g, err := pgs.GetPortalGrantByRaw(actx, tok, s.cfg.Now().UTC())
 	if errors.Is(err, store.ErrNotFound) {
 		return false
 	}
@@ -546,7 +549,7 @@ func (s *Server) servePortalGrant(w http.ResponseWriter, r *http.Request, tok st
 	// The person's own cutoff and identity, at epoch -1 as every credential lane asks: a suspended, purged
 	// or revoked person is refused at the next request.
 	if s.cfg.SessionRevocations != nil {
-		status, rerr := oidc.CheckSession(r.Context(), s.cfg.SessionRevocations, g.Principal, "", oidc.Issue{At: g.CreatedAt, Seq: g.RevSeq}, -1)
+		status, rerr := oidc.CheckSession(actx, s.cfg.SessionRevocations, g.Principal, "", oidc.Issue{At: g.CreatedAt, Seq: g.RevSeq}, -1)
 		if rerr != nil {
 			slog.ErrorContext(r.Context(), "api: session-revocation lookup failed; this portal grant could not be authenticated",
 				"error", rerr, "path", r.URL.Path)
@@ -559,7 +562,7 @@ func (s *Server) servePortalGrant(w http.ResponseWriter, r *http.Request, tok st
 			return true
 		}
 	}
-	ctx := withHumanIdentity(oidc.WithRevocationSeq(r.Context(), g.Principal, g.RevSeq), g.Principal, "", oidc.RoleUser, g.UserType, []string{}, false)
+	ctx := withHumanIdentity(oidc.WithRevocationSeq(withRunEventsOpening(r.Context(), openingEnd), g.Principal, g.RevSeq), g.Principal, "", oidc.RoleUser, g.UserType, []string{}, false)
 	r = r.WithContext(audit.WithDelegation(ctx, types.DelegationVia{Delegate: g.DelegateID, Grant: g.ID}))
 	if rctx := chi.RouteContext(r.Context()); rctx == nil || !delegationAllowed[r.Method+" "+rctx.RoutePattern()] {
 		d := authz.Deny(authz.ReasonDelegationScope, r.URL.Path, delegationRefusal)
