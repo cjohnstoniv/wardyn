@@ -365,7 +365,7 @@ What happens:
 - On filesystems that cannot sync a directory, and for read-only files on Windows, a power loss can drop a
   just-written change; Wardyn logs a warning and continues.
 - Before a pass back, Wardyn stops the agent and cuts its egress. A krun run is refused at start.
-- A lease end stops the sandbox and keeps its files for
+- A stop that keeps the sandbox, such as a lease end, an out-of-memory kill or a daemon restart, keeps its files for
   [`WARDYN_ENDED_RUN_GRACE`](../ENV.md#wardyn_ended_run_grace). When the run is finally stopped, a task sandbox on the
   server's Docker is started again with no network and nothing running but its idle process, for the pass back, and
   is then stopped.
