@@ -89,7 +89,7 @@ func TestOverlayOf_NoBoundStaysUnbounded(t *testing.T) {
 	for name, isNil := range map[string]bool{
 		"allowed_methods": c.AllowedMethods == nil, "allowed_domains": c.AllowedDomains == nil, "allow_all_egress": c.AllowAllEgress == nil,
 		"denied_domains": c.DeniedDomains == nil, "refuse_ip_literals": c.RefuseIPLiterals == nil, "auto_stop_after_sec": c.AutoStopAfterSec == nil,
-		"git_push_any_branch": c.GitPushAnyBranch == nil, "push_rules": c.PushRules == nil, "host_rules": c.HostRules == nil,
+		"git_push_any_branch": c.GitPushAnyBranch == nil, "host_rules": c.HostRules == nil,
 		"azure_devops_capabilities": c.AzureDevOpsCapabilities == nil, "github_capabilities": c.GitHubCapabilities == nil,
 		"min_confinement_class": c.MinConfinementClass == nil, "llm_inspection": c.LLMInspection == nil, "recording": c.Recording == nil,
 		"data_out": c.DataOut == nil, "desktop": c.Desktop == nil, "outage": c.Outage == nil, "local_folders": c.LocalFolders == nil,
@@ -106,6 +106,12 @@ func TestOverlayOf_NoBoundStaysUnbounded(t *testing.T) {
 		if !isNil {
 			t.Errorf("%s names a bound for an authority that has none", name)
 		}
+	}
+	// No push rules still refuse an unattended run's review push, so hold_unattended is named as refuse, and
+	// nothing else in push_rules is.
+	want := types.HoldUnattendedRefuse
+	if p := c.PushRules; p == nil || p.HoldUnattended == nil || *p.HoldUnattended != want || !reflect.DeepEqual(*p, types.PushRulesOverlay{HoldUnattended: &want}) {
+		t.Errorf("push_rules = %+v, want hold_unattended refuse alone", p)
 	}
 }
 
@@ -161,5 +167,61 @@ func TestOverlayOf_MeetIsWithinBoth(t *testing.T) {
 	}
 	if got.Limits.MaxConcurrentRuns != 2 || !got.Limits.DenyUserDrive || got.Ceiling.AutoStopAfterSec != 600 {
 		t.Errorf("limits not met: %+v", got.Limits)
+	}
+}
+
+// holdAuthority is an authority whose one push rule is a review path, with hold_unattended v; nil rules when none.
+func holdAuthority(v string, rules bool) composer.Authority {
+	a := composer.Authority{Ceiling: types.RunPolicySpec{AllowedDomains: []string{"git.corp.example"}}}
+	if rules {
+		a.Ceiling.PushRules = &types.PushRulesSpec{RequireReviewPaths: []string{".github/**"}, HoldUnattended: v}
+	}
+	return a
+}
+
+// cappedHold is the hold_unattended of the service capped by the sponsor, as a sponsor cap meets them.
+func cappedHold(t *testing.T, service, sponsor composer.Authority) string {
+	t.Helper()
+	got, _, err := composer.ApplyOverlay(service, composer.OverlayOf(sponsor))
+	if err != nil {
+		t.Fatalf("meet: %v", err)
+	}
+	if got.Ceiling.PushRules == nil {
+		return ""
+	}
+	return got.Ceiling.PushRules.HoldUnattended
+}
+
+// A sponsor whose ceiling refuses an unattended run's review push refuses it for the service it caps.
+func TestOverlayOf_SponsorRefuseCapsServiceHold(t *testing.T) {
+	if got := cappedHold(t, holdAuthority(types.HoldUnattendedHold, true), holdAuthority(types.HoldUnattendedRefuse, true)); got != types.HoldUnattendedRefuse {
+		t.Errorf("hold_unattended = %q, want refuse: the cap let the service hold a push the sponsor refuses", got)
+	}
+}
+
+// A sponsor that leaves hold_unattended unset, or sets no push rules at all, refuses at runtime, so the service it
+// caps refuses too.
+func TestOverlayOf_SponsorWithoutHoldCapsServiceHold(t *testing.T) {
+	for name, sponsor := range map[string]composer.Authority{
+		"unset":         holdAuthority("", true),
+		"no push rules": holdAuthority("", false),
+	} {
+		if got := cappedHold(t, holdAuthority(types.HoldUnattendedHold, true), sponsor); got != types.HoldUnattendedRefuse {
+			t.Errorf("sponsor %s: hold_unattended = %q, want refuse", name, got)
+		}
+	}
+}
+
+// A sponsor that holds keeps the service's own hold.
+func TestOverlayOf_SponsorHoldKeepsServiceHold(t *testing.T) {
+	if got := cappedHold(t, holdAuthority(types.HoldUnattendedHold, true), holdAuthority(types.HoldUnattendedHold, true)); got != types.HoldUnattendedHold {
+		t.Errorf("hold_unattended = %q, want hold: both sides hold", got)
+	}
+}
+
+// A sponsor's hold never widens a service that refuses.
+func TestOverlayOf_SponsorHoldNeverWidensServiceRefuse(t *testing.T) {
+	if got := cappedHold(t, holdAuthority(types.HoldUnattendedRefuse, true), holdAuthority(types.HoldUnattendedHold, true)); got != types.HoldUnattendedRefuse {
+		t.Errorf("hold_unattended = %q, want refuse: the sponsor's hold widened the service", got)
 	}
 }

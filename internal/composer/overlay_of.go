@@ -19,6 +19,9 @@ import (
 //   - a flag the meet ANDs that is on, and a flag it ORs that is off;
 //   - allowed_domains when a allows all egress, since the list bounds nothing there.
 //
+// push_rules.hold_unattended is the exception: it is always named, as "refuse" unless a holds, since an unset value
+// and no push rules refuse at runtime (pushOverlayOf).
+//
 // A value whose zero is a finite default (first_use_hold_seconds, max_holds, the sandbox size, the push hold) is
 // named as it is: the meet reads it through the runtime's own default, as for any overlay.
 //
@@ -155,17 +158,23 @@ func resourcesOverlayOf(r *types.ResourceLimits) *types.ResourcesOverlay {
 		DiskMiB: positive(v.DiskMiB)}
 }
 
-// pushOverlayOf is nil for no push rules, which bound nothing.
+// pushOverlayOf always names hold_unattended, and fails closed: "hold" only where p says hold, else "refuse", since
+// unset and no push rules refuse at runtime. So the other side's "hold" stays only where both hold. No push rules
+// bound nothing else.
 func pushOverlayOf(p *types.PushRulesSpec) *types.PushRulesOverlay {
+	hold := types.HoldUnattendedRefuse
+	if p != nil && p.HoldUnattended == types.HoldUnattendedHold {
+		hold = types.HoldUnattendedHold
+	}
 	if p == nil {
-		return nil
+		return &types.PushRulesOverlay{HoldUnattended: &hold}
 	}
 	c := *p
 	return &types.PushRulesOverlay{
 		DenyPaths: &c.DenyPaths, RequireReviewPaths: &c.RequireReviewPaths,
 		MaxInspectPackMiB: &c.MaxInspectPackMiB, HoldSeconds: &c.HoldSeconds,
 		DenyNewExecutables: boolIfOn(c.DenyNewExecutables), DenyAll: boolIfOn(c.DenyAll),
-		MaxFileSizeMiB: positive(c.MaxFileSizeMiB),
+		MaxFileSizeMiB: positive(c.MaxFileSizeMiB), HoldUnattended: &hold,
 	}
 }
 
