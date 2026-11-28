@@ -464,18 +464,19 @@ On a runner older than 0.9.3, a run kept only for containment could loop on refu
 Do this when a runner's runs keep failing after an upgrade or after its Docker engine was reset. It ends every run in progress on the runner and keeps its identity, so it needs no new registration or claim.
 
 1. Stop the service: `launchctl bootout gui/$(id -u)/com.wardyn.runnerd` on macOS, `systemctl --user stop wardyn-runnerd` on Linux.
-2. List what the runner left on its engine. Every container and network a runner creates carries `wardyn.managed=true` and a `wardyn.runner-id` label:
+2. List what this runner left on its engine. Every container and network a runner creates carries `wardyn.managed=true` and a `wardyn.runner-id` label holding its runner id. Set `RID` to the `runner_id` in this runner's `runner.json` first, so a second runner identity on the same engine is left alone:
 
    ```sh
-   docker ps -a --filter label=wardyn.managed=true --filter label=wardyn.runner-id --format '{{.Names}}  {{.Label "wardyn.component"}}  {{.Status}}'
+   RID=<runner_id from runner.json>
+   docker ps -a --filter label=wardyn.managed=true --filter "label=wardyn.runner-id=$RID" --format '{{.Names}}  {{.Label "wardyn.component"}}  {{.Status}}'
    ```
 
-   These are the runs' `wardyn-agent-<run>` and `wardyn-proxy-<run>` containers, and any check container a stopped `serve` left. If a second runner identity uses this engine, add `--filter label=wardyn.runner-id=<id>`, with the `runner_id` from this runner's `runner.json`.
+   These are the runs' `wardyn-agent-<run>` and `wardyn-proxy-<run>` containers, and any check container a stopped `serve` left.
 3. Remove them, and the runs' networks:
 
    ```sh
-   docker rm -f $(docker ps -aq --filter label=wardyn.managed=true --filter label=wardyn.runner-id)
-   docker network rm $(docker network ls -q --filter label=wardyn.managed=true --filter label=wardyn.runner-id)
+   docker rm -f $(docker ps -aq --filter label=wardyn.managed=true --filter "label=wardyn.runner-id=$RID")
+   docker network rm $(docker network ls -q --filter label=wardyn.managed=true --filter "label=wardyn.runner-id=$RID")
    ```
 
    Leave volumes alone: a drive's volume holds its files. The shared `wardyn-internal` network carries no runner label and stays.
