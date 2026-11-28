@@ -558,7 +558,7 @@ func TestRunnerClaimedAfterBootRoutedOnNonHolderReplica_PG(t *testing.T) {
 	if ok, err := f.st.ClaimRunnerSessionHolder(f.ctx, r2.ID, s2, f.srv.replicaName(), f.pc.URL); err != nil || !ok {
 		t.Fatalf("the second runner's holder row: %v %v", ok, err)
 	}
-	if _, err := f.st.RevokeRunner(f.ctx, r2.ID, time.Now(), "admin", "test"); err != nil {
+	if _, err := f.st.RevokeRunner(f.ctx, r2.ID, time.Now(), "admin", ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -623,7 +623,7 @@ func TestRunnerRediscoveredAfterLostSessionOnNonHolderReplica_PG(t *testing.T) {
 // substrate for it.
 func revokeAndWait(t *testing.T, f *peerFixture, by *Server, d time.Duration, replicas ...*Server) {
 	t.Helper()
-	if _, _, err := by.revokeRunner(f.ctx, f.rn.ID, types.ActorHuman, "admin", "test"); err != nil {
+	if _, _, err := by.revokeRunner(f.ctx, f.rn.ID, types.ActorHuman, "admin", ""); err != nil {
 		t.Fatalf("revoke: %v", err)
 	}
 	peerWithin(t, d, "no replica keeps an endpoint for the revoked runner", func() bool {

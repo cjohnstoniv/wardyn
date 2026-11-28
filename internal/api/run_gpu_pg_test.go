@@ -79,6 +79,9 @@ func gpuOnAlpha(e *placementEnv) {
 // every door, though the normal selection prefers the free runner. Asking for the person's own runner is refused.
 func TestPG_GPURunInAMixedPoolSkipsTheFreeRunnerAndTheRoomyCPUExecutor(t *testing.T) {
 	e := newPlacementEnv(t)
+	// A GPU is handed to CC1 only (the Docker GPU runs under runc), so the deployment policy here lets a CC1 run
+	// start; the environment's own minimum is CC2, which refuses the class at every door before placement.
+	e.srv.cfg.DefaultPolicy.MinConfinementClass = types.CC1
 	ctx := context.Background()
 	gpuOnAlpha(e)
 	pool, _ := e.mixedPool("Mixed GPU")
