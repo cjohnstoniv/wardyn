@@ -151,11 +151,14 @@ func (m *metrics) writeLatency(w io.Writer) {
 func (s *Server) timeRoute(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
+		// In a defer, so a request whose handler panicked is timed too, ErrAbortHandler's re-panic included.
+		defer func() {
+			route := "unmatched"
+			if rctx := chi.RouteContext(r.Context()); rctx != nil && rctx.RoutePattern() != "" {
+				route = rctx.RoutePattern()
+			}
+			s.metrics.latency.route.observe(&routeSeconds, route, time.Since(start))
+		}()
 		next.ServeHTTP(w, r)
-		route := "unmatched"
-		if rctx := chi.RouteContext(r.Context()); rctx != nil && rctx.RoutePattern() != "" {
-			route = rctx.RoutePattern()
-		}
-		s.metrics.latency.route.observe(&routeSeconds, route, time.Since(start))
 	})
 }
