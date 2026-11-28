@@ -149,7 +149,7 @@ func (d *kubeAPIDoor) admit(method, raw string, h http.Header) error {
 	}
 	segs := strings.Split(raw[1:], "/")
 	for _, s := range segs {
-		if s == "" || s == "." || s == ".." {
+		if s == "" || s == "." || s == ".." || strings.ContainsFunc(s, notKubePathChar) {
 			return errors.New("the path is not a plain Kubernetes API path")
 		}
 	}
@@ -173,6 +173,13 @@ func (d *kubeAPIDoor) admit(method, raw string, h http.Header) error {
 		return fmt.Errorf("the namespace %q is not one this run's kubectl may reach (%s)", ns, strings.Join(d.namespaces, ", "))
 	}
 	return d.admitInNamespace(method, rest)
+}
+
+// notKubePathChar reports a character no Kubernetes API path segment needs. The door forwards only
+// letters, digits, '-', '.', '_' and ':' (':' for RBAC names such as system:auth-delegator), so the
+// path the API server reads is the path the door judged, never a re-encoded spelling of it.
+func notKubePathChar(r rune) bool {
+	return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '.' || r == '_' || r == ':')
 }
 
 // admitInNamespace judges what follows /namespaces/<ns> in an admitted
