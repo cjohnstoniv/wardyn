@@ -65,6 +65,7 @@ var isVMCensus = map[string]censusSite{
 	"api/run_lost_at_gen.go:generationStopperFor":               {1, isVMAnyVM, "no proxy generation stop on a VM"},
 	"api/run_lost_at_gen.go:runnerNeedsUpdateToRevive":          {1, isVMAnyVM, "no runner update is asked of a VM"},
 	"api/run_mcp_sandbox_gate.go:mcpSandboxRefusal":             {1, isVMAnyVM, "no runner capability read for a VM: a Windows run's stdio server is in no kind list, so the unsupported row refuses it"},
+	"api/run_pause_person.go:pauseStopRefusal":                  {1, isVMAnyVM, "a stop pause is refused for any VM, a Windows one too"},
 	"api/run_proxy_readback.go:folderKeepVerdict":               {1, isVMAnyVM, "a VM keeps no computer folder"},
 	"api/run_service.go:serviceRefusal":                         {1, isVMAnyVM, "a service runs in a container, never a VM"},
 	"api/run_start_after_readback.go:startAfterReadbackRefused": {1, isVMGuest, "an agent's boot seed; a Windows run starts no agent, so it carries no seed and returns before the test"},
@@ -111,6 +112,7 @@ var kindTestCensus = map[string]censusSite{
 	"api/run_kept_machine.go:keptMachineDecision":                         {1, kindUnreachable, "kept machines are refused at create"},
 	"api/run_kept_machine.go:keptResumeOf":                                {1, kindUnreachable, "machine.resume is refused at create"},
 	"api/run_lease.go:stopKeptRun":                                        {1, kindNonMac, "the sweep budget, as linux_vm; a lost Windows run is stopped here"},
+	"api/run_pause_person.go:pausePerson":                                 {1, kindNonMac, "a Windows run is not refused as a macOS one here; a stop pause of it is refused as a VM (pauseStopRefusal)"},
 	"api/run_placement_capabilities.go:requestDemands":                    {2, kindNonMac, "windows reads as no VM demand; the Windows placement step owns the caps check"},
 	"api/run_placement_dispatch.go:fillSandboxTarget":                     {1, kindNonMac, "a Windows run has no image arches, so the branch is not entered"},
 	"api/run_placement_resolve.go:runnerRecordingDemand":                  {1, kindNonMac, "linux_vm's answer; a Windows run under a recording requirement is refused"},
@@ -321,7 +323,7 @@ func selectorCall(n ast.Node, names ...string) bool {
 // a guest-agent feature that a Windows run is refused before it reaches.
 func TestIsVMCensus(t *testing.T) {
 	got := censusScan(t, []string{"../api", "../runner"}, nil, func(n ast.Node) bool { return selectorCall(n, "IsVM") })
-	censusCompare(t, "IsVM", got, isVMCensus, 35)
+	censusCompare(t, "IsVM", got, isVMCensus, 36)
 }
 
 // Every kind test outside the .IsVM() census is classified for windows_vm.
@@ -334,7 +336,7 @@ func TestMachineKindTestCensus(t *testing.T) {
 		sel, ok := n.(*ast.SelectorExpr)
 		return ok && (sel.Sel.Name == "MachineLinuxVM" || sel.Sel.Name == "MachineMacOSVM")
 	})
-	censusCompare(t, "kind test", got, kindTestCensus, 97)
+	censusCompare(t, "kind test", got, kindTestCensus, 98)
 }
 
 // Every Docker driver VM lookup is classified for the Windows VM's vmRun.
