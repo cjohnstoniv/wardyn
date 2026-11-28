@@ -5,8 +5,7 @@
 
 // The stamp under one answer: made for the person reading, by which provider, and when. The provider is the one the
 // session's own creation answer named, kept with that session; the available provider can change after a session
-// starts, so availability never names it. The time is the end of the turn that gave the answer. After a reload the
-// creation answer is gone and no route reads it back, so the stamp says the time and that the provider is not shown.
+// starts, so availability never names it. The time is the end of the turn that gave the answer.
 import { relativeTime } from "../../../lib/format";
 import { ASSISTANT as T } from "../../wardyn/copy/assistant";
 
@@ -24,23 +23,16 @@ export function answerTime(answerSeq: number, turnEnds: readonly TurnEnd[]): str
 }
 
 export interface ReviewAssistantStampProps {
-  /** The provider named by this session's creation answer; absent once that answer is gone. */
-  provider?: string | null;
+  /** The provider named by this session's creation answer. */
+  provider: string;
   /** The matched turn_end's created_at. */
   at: string;
 }
 
 export function ReviewAssistantStamp({ provider, at }: ReviewAssistantStampProps) {
-  const time = relativeTime(at);
   return (
     <p data-testid="review-assistant-stamp" className="text-meta text-muted-foreground">
-      {provider ? (
-        T.REVIEW_STAMP(provider, time)
-      ) : (
-        <>
-          <time dateTime={at}>{time}</time> · {T.REVIEW_PROVIDER_GONE}
-        </>
-      )}
+      {T.REVIEW_STAMP(provider, relativeTime(at))}
     </p>
   );
 }

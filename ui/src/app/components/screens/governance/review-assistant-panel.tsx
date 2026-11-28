@@ -54,7 +54,23 @@ type Phase =
   | { name: "ready"; preview: AssistantPreview; changed: boolean }
   | { name: "session"; session: AssistantSessionView };
 
-const SENT = [T.REVIEW_SENT_TYPED, T.REVIEW_SENT_CHECKS, T.REVIEW_SENT_POLICY, T.REVIEW_SENT_CHANGE, T.REVIEW_SENT_HISTORY];
+// The preview's section labels that stand for policy records and for run history (the Label constants in
+// internal/assistant/context.go:23-28), as patterns because they are wire words and not copy. The server adds each
+// section only when it holds text, so a line about it is shown only when the preview carries one.
+const POLICY_LABEL = /^(your unit record|the run.s policy record|template records)$/;
+const HISTORY_LABEL = /^run history/;
+
+// What the first message carries, in words: the three lines that always hold, then the two the preview vouches for.
+function sentLines(preview: AssistantPreview): string[] {
+  const labels = preview.sections.map((s) => s.label);
+  return [
+    T.REVIEW_SENT_TYPED,
+    T.REVIEW_SENT_CHECKS,
+    ...(labels.some((l) => POLICY_LABEL.test(l)) ? [T.REVIEW_SENT_POLICY] : []),
+    T.REVIEW_SENT_CHANGE,
+    ...(labels.some((l) => HISTORY_LABEL.test(l)) ? [T.REVIEW_SENT_HISTORY] : []),
+  ];
+}
 
 // The suggested questions that fit the change: the run counts and the barrier floor only make sense for a change
 // that carries hosts or a barrier floor.
@@ -70,7 +86,7 @@ function SentPreview({ preview }: { preview: AssistantPreview }) {
     <details open data-testid="review-assistant-preview" className="min-w-0 rounded-lg border border-border bg-muted/40 p-3">
       <summary className="label-eyebrow cursor-pointer">{T.PREVIEW_TITLE}</summary>
       <ul className="mt-1 list-disc space-y-1 pl-4.5 text-meta text-foreground">
-        {SENT.map((line) => (
+        {sentLines(preview).map((line) => (
           <li key={line}>{line}</li>
         ))}
       </ul>
@@ -350,7 +366,7 @@ export function ReviewAssistantPanel({ change }: { change: GovernanceChange }) {
                   >
                     {restoreLetters(it.text, letters)}
                   </p>
-                  {at && <ReviewAssistantStamp provider={session?.provider} at={at} />}
+                  {at && <ReviewAssistantStamp provider={phase.session.provider} at={at} />}
                 </li>
               );
             })}

@@ -123,6 +123,30 @@ describe("before the first question", () => {
     expect(screen.queryByTestId("review-assistant-stamp")).toBeNull();
   });
 
+  it("lists run history and policy as sent only when the preview carries them", async () => {
+    show();
+    const without = await screen.findByTestId("review-assistant-preview");
+    expect(within(without).getByText(T.REVIEW_SENT_TYPED)).toBeInTheDocument();
+    expect(within(without).getByText(T.REVIEW_SENT_CHANGE)).toBeInTheDocument();
+    expect(within(without).queryByText(T.REVIEW_SENT_HISTORY)).toBeNull();
+    expect(within(without).queryByText(T.REVIEW_SENT_POLICY)).toBeNull();
+  });
+
+  it("lists run history and policy as sent when the preview carries those sections", async () => {
+    preview.mockResolvedValue({
+      ...PREVIEW,
+      sections: [
+        { label: "your unit record", text: "ceiling: github.com", untrusted: true },
+        { label: "run history, last 30 days (host · decision · runs)", text: "github.com allow 4", untrusted: true },
+        ...PREVIEW.sections,
+      ],
+    });
+    show();
+    const sent = await screen.findByTestId("review-assistant-preview");
+    expect(within(sent).getByText(T.REVIEW_SENT_HISTORY)).toBeInTheDocument();
+    expect(within(sent).getByText(T.REVIEW_SENT_POLICY)).toBeInTheDocument();
+  });
+
   it("shows the change as untrusted in what will be sent, with the never-sent list", async () => {
     show();
     const sent = await screen.findByTestId("review-assistant-preview");

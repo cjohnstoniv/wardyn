@@ -235,8 +235,6 @@ export const ASSISTANT = {
   REVIEW_SENT_CHANGE: "This change: its diff, note, ticket and names, marked as untrusted", // PROPOSED: change-review board
   REVIEW_SENT_HISTORY: "Run history as counts per host and decision, last 30 days", // PROPOSED: change-review board
   REVIEW_NEVER_LIST: "Secret values, credentials, mount sources, source files, audit trails, and rows about single runs or people", // PROPOSED: change-review board
-  // After a reload the creation answer that named the provider is gone, and no route reads it back.
-  REVIEW_PROVIDER_GONE: "Provider not shown after a reload", // PROPOSED: not on the board
   REVIEW_ENDED: "The assistant has ended this conversation.", // PROPOSED: not on the board
   REVIEW_OPEN: "Ask the review assistant", // PROPOSED: not on the board
   REVIEW_CLOSE: "Close", // PROPOSED: not on the board

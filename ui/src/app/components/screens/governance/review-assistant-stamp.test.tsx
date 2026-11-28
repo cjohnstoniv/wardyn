@@ -33,15 +33,4 @@ describe("the review assistant's stamp", () => {
     expect(screen.getByTestId("review-assistant-stamp")).toHaveTextContent(relativeTime(second));
     expect(screen.getByTestId("review-assistant-stamp")).not.toHaveTextContent(relativeTime(first));
   });
-
-  it("with no creation answer, shows the time and the fallback line, and names no provider", () => {
-    const at = aheadByHours(-2);
-    render(<ReviewAssistantStamp at={at} />);
-    const stamp = screen.getByTestId("review-assistant-stamp");
-    expect(stamp).toHaveTextContent(T.REVIEW_PROVIDER_GONE);
-    expect(stamp).toHaveTextContent(relativeTime(at));
-    expect(stamp).not.toHaveTextContent("Alpha");
-    expect(stamp).not.toHaveTextContent("Beta");
-    expect(stamp.textContent).not.toMatch(/^for you/);
-  });
 });
