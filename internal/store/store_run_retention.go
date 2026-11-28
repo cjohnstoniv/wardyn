@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -53,34 +54,54 @@ var ErrRunRetentionOwed = errors.New("store: another run retention tick's audit 
 
 type runRetentionTickKey struct{}
 
+// runRetentionTick is what WithRunRetentionTick puts on a context: the tick's id, and the database time of its
+// first batch, which every later batch of the tick measures the window from.
+type runRetentionTick struct {
+	mu sync.Mutex
+	id uuid.UUID
+	at time.Time // zero until a batch of the tick has committed
+}
+
 // WithRunRetentionTick names the sweep tick the batches and the receipt called with ctx belong to. A batch adds its
 // count only to the count its own tick opened, and the receipt called with a tick records and clears only that
-// tick's count; a receipt called without one records whatever is owed, whichever tick owes it.
+// tick's count; a receipt called without one records whatever is owed, whichever tick owes it. The batches of one
+// tick also share one cutoff: the database time of the first of them minus the window. Use one ctx per tick;
+// a batch called without a tick measures from its own now().
 func WithRunRetentionTick(ctx context.Context, tick uuid.UUID) context.Context {
-	return context.WithValue(ctx, runRetentionTickKey{}, tick)
+	return context.WithValue(ctx, runRetentionTickKey{}, &runRetentionTick{id: tick})
 }
 
 // RunRetentionTick is the tick WithRunRetentionTick named on ctx, uuid.Nil for none.
 func RunRetentionTick(ctx context.Context) uuid.UUID {
-	t, _ := ctx.Value(runRetentionTickKey{}).(uuid.UUID)
-	return t
+	t, _ := ctx.Value(runRetentionTickKey{}).(*runRetentionTick)
+	if t == nil {
+		return uuid.Nil
+	}
+	return t.id
 }
 
 // runRetentionStatementTimeout bounds one batch statement, as the recording sweep bounds its delete: a batch
 // that cannot finish in it is cancelled, and the next tick tries again.
 var runRetentionStatementTimeout = "5min"
 
+// runRetentionReceiptTimeout bounds one RecordRunRetentionReceipt as a whole: the pool acquire, the wait for the
+// receipt row's lock, the append behind the audit chain's own lock bound, and the commit. The caller runs it on a
+// context that outlives the leader term, so without this bound a held row lock or a starved pool would hold the
+// worker, and a leader's resignation could not end it. On the bound the call returns an error and the count stays
+// owed for the next try.
+var runRetentionReceiptTimeout = 30 * time.Second
+
 // DeleteExpiredRuns deletes up to limit ended runs whose end time is older than olderThan, with every row that
 // cascades from them, and records a run_history_tombstones row for each in the same statement. A run held by
 // runRetentionHeldSQL is kept, and so is one whose sandbox was never confirmed gone (sandbox_ref set): the
 // sandbox sweeps find it through its row. The statement runs under runRetentionStatementTimeout. It adds the count
 // to run_retention_receipts in the same transaction, so the deletion and the count it owes an audit row commit
-// together (RecordRunRetentionReceipt writes the row). A count already owed keeps the window it was owed under; the
-// sweep tick pays it first, so a batch never meets one. It returns how many runs it deleted.
+// together (RecordRunRetentionReceipt writes the row). A count already owed keeps the window and the tick it was owed under;
+// a batch of another tick finds it and fails with ErrRunRetentionOwed, its delete rolled back. It returns how many runs it deleted.
 func (s PG) DeleteExpiredRuns(ctx context.Context, olderThan time.Duration, limit int) (int, error) {
 	q := `WITH doomed AS (
 		SELECT r.id FROM agent_runs r
-		WHERE r.state = ANY($1) AND r.sandbox_ref = '' AND ` + runEndTimeR + ` < now() - make_interval(secs => $2::bigint)
+		WHERE r.state = ANY($1) AND r.sandbox_ref = '' AND ` + runEndTimeR + ` < COALESCE($4::timestamptz, now()) - make_interval(secs => $2::bigint)
 		  AND NOT ` + runRetentionHeldSQL + `
 		ORDER BY r.id LIMIT $3
 		FOR UPDATE OF r SKIP LOCKED
@@ -98,7 +119,22 @@ func (s PG) DeleteExpiredRuns(ctx context.Context, olderThan time.Duration, limi
 	if _, err := tx.Exec(ctx, `SELECT set_config('statement_timeout', $1, true)`, runRetentionStatementTimeout); err != nil {
 		return 0, fmt.Errorf("store: delete expired runs: %w", err)
 	}
-	tag, err := tx.Exec(ctx, q, retentionTerminalStates, int64(olderThan.Seconds()), limit)
+	// A tick's batches share one cutoff, measured from the database time of its first batch (a transaction's now()).
+	var cutoffFrom *time.Time
+	var firstAt time.Time
+	if t, _ := ctx.Value(runRetentionTickKey{}).(*runRetentionTick); t != nil {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		if t.at.IsZero() {
+			if err := tx.QueryRow(ctx, `SELECT now()`).Scan(&firstAt); err != nil {
+				return 0, fmt.Errorf("store: delete expired runs: %w", err)
+			}
+			cutoffFrom = &firstAt
+		} else {
+			cutoffFrom = &t.at
+		}
+	}
+	tag, err := tx.Exec(ctx, q, retentionTerminalStates, int64(olderThan.Seconds()), limit, cutoffFrom)
 	if err != nil {
 		return 0, fmt.Errorf("store: delete expired runs: %w", err)
 	}
@@ -122,6 +158,9 @@ func (s PG) DeleteExpiredRuns(ctx context.Context, olderThan time.Duration, limi
 	if err := tx.Commit(ctx); err != nil {
 		return 0, fmt.Errorf("store: delete expired runs: %w", err)
 	}
+	if t, _ := ctx.Value(runRetentionTickKey{}).(*runRetentionTick); t != nil && t.at.IsZero() {
+		t.at = firstAt
+	}
 	return n, nil
 }
 
@@ -130,9 +169,11 @@ func (s PG) DeleteExpiredRuns(ctx context.Context, olderThan time.Duration, limi
 // (run_retention_receipts.receipts) move together, so a receipt is never written twice and never lost, whether
 // the process died before the commit, or after it with the caller never seeing the answer (the next call finds
 // nothing owed). It does not look for an earlier audit row by id. Nothing owed, or a count owed to another tick
-// than the one ctx names (WithRunRetentionTick), writes no row and returns 0. The row is written past every recorder chain, so the sinks get it here after the commit, best-effort like
+// than the one ctx names (WithRunRetentionTick), writes no row and returns 0. The whole call is bounded by runRetentionReceiptTimeout. The row is written past every recorder chain, so the sinks get it here after the commit, best-effort like
 // the other rows this store writes itself. It returns how many deleted runs the row counts.
 func (s PG) RecordRunRetentionReceipt(ctx context.Context) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, runRetentionReceiptTimeout)
+	defer cancel()
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return 0, fmt.Errorf("store: record run retention receipt: %w", err)

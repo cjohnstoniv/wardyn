@@ -235,28 +235,63 @@ func TestRunRetentionSweepTickNamesItsOwnTick(t *testing.T) {
 	}
 }
 
-// With the window off the worker only writes the owed row: it retries a failure, stops once the store answers,
-// and never deletes. Nothing owed writes nothing.
+// pollRetention waits for cond (read under the ledger's lock) or fails the test.
+func pollRetention(t *testing.T, l *runRetentionLedger, what string, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		l.mu.Lock()
+		ok := cond()
+		l.mu.Unlock()
+		if ok {
+			return
+		}
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+// With the window off the worker only writes the owed row, polls for the whole leader term, retries a failure at
+// the next poll, and never deletes.
 func TestRunRetentionReceiptOnlyWorker(t *testing.T) {
+	run := func(st *fakeRunRetentionStore) (stop func()) {
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { runRetentionReceiptOnly(ctx, st, time.Millisecond); close(done) }()
+		return func() { cancel(); <-done }
+	}
+
 	t.Run("recovers an owed count once", func(t *testing.T) {
 		st := newFakeRunRetentionStore(9)
 		st.owed = 7
 		st.failCalls = map[int]error{1: errors.New("audit chain busy")}
-		runRetentionReceiptOnly(context.Background(), st, time.Millisecond)
+		stop := run(st)
+		pollRetention(t, st.runRetentionLedger, "the retried row", func() bool { return len(st.rows) == 1 })
+		pollRetention(t, st.runRetentionLedger, "two more polls", func() bool { return st.receipts >= 4 })
+		stop()
 		assertRunRetentionRows(t, st.runRetentionLedger, 7)
-		if st.receipts != 2 || st.calls != 0 {
-			t.Fatalf("receipt calls = %d, delete calls = %d; want 2 and 0 (one retry, an eligible run is never deleted)", st.receipts, st.calls)
+		if st.calls != 0 {
+			t.Fatalf("delete calls = %d, want 0 (an eligible run is never deleted)", st.calls)
 		}
-		runRetentionReceiptOnly(context.Background(), st, time.Millisecond)
-		assertRunRetentionRows(t, st.runRetentionLedger, 7)
 	})
-	t.Run("nothing owed", func(t *testing.T) {
+
+	t.Run("a late batch is found by a later poll", func(t *testing.T) {
 		st := newFakeRunRetentionStore(9)
-		runRetentionReceiptOnly(context.Background(), st, time.Millisecond)
-		if len(st.rows) != 0 || st.receipts != 1 || st.calls != 0 {
-			t.Fatalf("rows = %v, receipt calls = %d, delete calls = %d; want none, 1, 0", st.rows, st.receipts, st.calls)
+		stop := run(st)
+		pollRetention(t, st.runRetentionLedger, "an empty first poll", func() bool { return st.receipts >= 1 })
+		st.mu.Lock()
+		empty := len(st.rows) == 0
+		st.mu.Unlock()
+		if !empty {
+			t.Fatal("a row was written after an empty poll, want none")
+		}
+		st.add(5) // the previous leader's last batch commits after this worker's first drain
+		pollRetention(t, st.runRetentionLedger, "the late batch's row", func() bool { return len(st.rows) == 1 })
+		stop()
+		assertRunRetentionRows(t, st.runRetentionLedger, 5)
+		if st.calls != 0 {
+			t.Fatalf("delete calls = %d, want 0", st.calls)
 		}
 	})
+
 	t.Run("ends with the term", func(t *testing.T) {
 		st := newFakeRunRetentionStore()
 		st.owed = 1

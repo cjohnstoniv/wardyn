@@ -126,7 +126,7 @@ func TestRunRetentionReceiptNothingOwedWritesNothingPG(t *testing.T) {
 // first, as its own row, before it deletes under its own window: the retried row counts only what that tick owed,
 // and the runs deleted since get a row of their own. The call is shown to be waiting on the audit chain lock (a
 // backend of this database waiting on an advisory lock, read from pg_stat_activity) before it is cancelled.
-func TestRunRetentionReceiptFailedAppendIsOwedAgainPG(t *testing.T) {
+func TestPG_RunRetentionReceiptFailedAppendIsOwedAgain(t *testing.T) {
 	pool := runsPGPoolIsolated(t)
 	st := store.NewPG(pool)
 	addExpiredRuns(t, pool, 2)
@@ -280,6 +280,106 @@ func TestRunRetentionReceiptLateDrainSparesTheNextTickPG(t *testing.T) {
 	}
 }
 
+// A leadership change can split one sweep's deletions across two receipts: the successor's opening receipt pays
+// tick N's count, then a batch of N that was still running commits its delete and reopens the empty counter, and N's
+// closing receipt writes it as a second row. Each row keeps its own count and no run goes uncounted.
+func TestRunRetentionReceiptLateBatchOfASupersededTickGetsItsOwnRowPG(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	ctx := context.Background()
+	st := store.NewPG(pool)
+	tickN := store.WithRunRetentionTick(ctx, uuid.New())
+
+	addExpiredRuns(t, pool, 2)
+	if n, err := st.DeleteExpiredRuns(tickN, retentionWindow, 10); err != nil || n != 2 {
+		t.Fatalf("tick N batch = %d, %v; want 2", n, err)
+	}
+	if n := recordReceipt(t, st); n != 2 { // the successor's opening receipt, no tick named
+		t.Fatalf("opening receipt counted %d, want 2", n)
+	}
+	addExpiredRuns(t, pool, 1)
+	if n, err := st.DeleteExpiredRuns(tickN, retentionWindow, 10); err != nil || n != 1 {
+		t.Fatalf("late batch of tick N = %d, %v; want 1", n, err)
+	}
+	if n, err := st.RecordRunRetentionReceipt(tickN); err != nil || n != 1 {
+		t.Fatalf("tick N's closing receipt = %d, %v; want 1", n, err)
+	}
+	got := receiptRows(t, pool)
+	w := int64(retentionWindow.Seconds())
+	if len(got) != 2 || got[0] != (retentionReceipt{2, w, 1}) || got[1] != (retentionReceipt{1, w, 2}) {
+		t.Fatalf("audit rows = %+v, want [{2 %d 1} {1 %d 2}] (3 runs in all)", got, w, w)
+	}
+}
+
+// The batches of one tick share one cutoff, the database time of the first batch minus the window: a run that
+// comes inside the window's edge between two batches is not deleted by the second, while a batch with no tick, which
+// measures from its own now(), does delete it.
+func TestDeleteExpiredRunsBatchesOfATickShareACutoffPG(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	ctx := context.Background()
+	st := store.NewPG(pool)
+	tick := store.WithRunRetentionTick(ctx, uuid.New())
+
+	addExpiredRuns(t, pool, 1)
+	edge := persistRun(t, ctx, pool, newRun(types.RunRunning))
+	retentionExec(t, pool, `UPDATE agent_runs SET state = $2, ended_at = now() - make_interval(secs => $3::bigint) + interval '2 seconds', sandbox_ref = '' WHERE id = $1`,
+		edge.ID, string(types.RunStopped), int64(retentionWindow.Seconds()))
+	if n, err := st.DeleteExpiredRuns(tick, retentionWindow, 10); err != nil || n != 1 {
+		t.Fatalf("first batch = %d, %v; want 1 (the edge run is 2s inside the window)", n, err)
+	}
+	time.Sleep(2500 * time.Millisecond) // past the edge run's own cutoff, which a fresh now() would use
+	if n, err := st.DeleteExpiredRuns(tick, retentionWindow, 10); err != nil || n != 0 {
+		t.Fatalf("second batch of the same tick = %d, %v; want 0 (same cutoff)", n, err)
+	}
+	if !runExists(t, pool, edge.ID) {
+		t.Fatal("the second batch deleted a run the first batch's cutoff keeps")
+	}
+	if n, err := st.DeleteExpiredRuns(ctx, retentionWindow, 10); err != nil || n != 1 {
+		t.Fatalf("a batch with no tick = %d, %v; want 1 (it measures from its own now())", n, err)
+	}
+}
+
+// The receipt row's lock is held by another transaction: the call is bounded by its own deadline, whatever its
+// context says (it runs detached from the leader term), returns an error, writes no row, and leaves the count owed
+// for the next call. This is the row lock, apart from the audit chain lock of the failed-append test.
+func TestRunRetentionReceiptHeldRowLockIsBoundedAndKeepsTheCountPG(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	ctx := context.Background()
+	st := store.NewPG(pool)
+	addExpiredRuns(t, pool, 2)
+	deleteExpired(t, st, 10)
+
+	hold, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Rollback(ctx) //nolint:errcheck // already rolled back below
+	if _, err := hold.Exec(ctx, `SELECT 1 FROM run_retention_receipts WHERE id = 1 FOR UPDATE`); err != nil {
+		t.Fatal(err)
+	}
+	store.SetRunRetentionReceiptTimeout(t, 500*time.Millisecond)
+	start := time.Now()
+	_, err = st.RecordRunRetentionReceipt(context.WithoutCancel(ctx)) // no deadline of its own, as the worker's
+	if err == nil {
+		t.Fatal("the receipt succeeded while another transaction held the receipt row; want an error")
+	}
+	if took := time.Since(start); took > 10*time.Second {
+		t.Fatalf("the receipt took %v on a held row, want it bounded near 500ms", took)
+	}
+	if err := hold.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := receiptRows(t, pool); len(got) != 0 {
+		t.Fatalf("%d audit rows after the bounded call, want 0", len(got))
+	}
+	store.SetRunRetentionReceiptTimeout(t, 30*time.Second)
+	if n := recordReceipt(t, st); n != 2 {
+		t.Fatalf("the next call counted %d runs, want 2 (still owed)", n)
+	}
+	if got := receiptRows(t, pool); len(got) != 1 || got[0].Deleted != 2 {
+		t.Fatalf("audit rows = %+v, want exactly one counting 2", got)
+	}
+}
+
 // With the window off, the worker only calls the receipt: a count owed from before the setting was turned off gets
 // its one row, a run that is past a window stays, and a later call writes nothing.
 func TestRunRetentionReceiptWithTheWindowOffDeletesNothingPG(t *testing.T) {
@@ -315,7 +415,7 @@ func TestRunRetentionReceiptWithTheWindowOffDeletesNothingPG(t *testing.T) {
 // Callers that never see each other's answer (a leader term that overlaps another's, or a retry after a lost
 // reply) write the row once: the cursor and the row move in one transaction under the count's row lock, and
 // the runs are counted in exactly one of the answers.
-func TestRunRetentionReceiptConcurrentCallersWriteOncePG(t *testing.T) {
+func TestPG_RunRetentionReceiptConcurrentCallersWriteOnce(t *testing.T) {
 	pool := runsPGPoolIsolated(t)
 	st := store.NewPG(pool)
 	addExpiredRuns(t, pool, 4)

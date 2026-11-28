@@ -48,8 +48,9 @@ type runRetentionStore interface {
 
 // startRunRetention starts the leader's run-history retention sweep when days is above 0. Unset keeps every
 // run forever: a run's row is the record its approvals, usage and audit trail hang from, so deleting one is
-// the operator's decision, not a default. With days at 0 it still starts a receipt-only worker, which never
-// deletes: a count owed from a sweep that ran before the window was turned off still gets its audit row.
+// the operator's decision, not a default. With days at 0 it still starts a receipt-only worker for the leader term,
+// which never deletes: a count owed from a sweep that ran before the window was turned off, or from the previous
+// leader's last batch, still gets its audit row.
 func startRunRetention(rootCtx context.Context, leader *db.SweeperLeader, rs runRetentionStore, days int, ticks *sweephealth.Tracker) {
 	if days <= 0 {
 		leaderGo(rootCtx, leader, "run.retention", func(ctx context.Context) {
@@ -75,14 +76,13 @@ func startRunRetention(rootCtx context.Context, leader *db.SweeperLeader, rs run
 	slog.Info("wardynd: run history retention sweeper started", slog.Duration("after", after))
 }
 
-// runRetentionReceiptOnly writes the audit row a retention sweep owes while the window is off: it asks at once,
-// then again every `every` after a failure, and returns when the store answers, since nothing is owed after that
-// (nothing deletes in this mode, so nothing can become owed). It never deletes.
+// runRetentionReceiptOnly writes the audit row owed for earlier deletions while the window is off: it asks at once
+// and then every `every` until the leader term ends, a failure retried at the next poll. It does not stop after
+// one answer: a batch of the previous leader that was still running at the handover can commit its delete and its
+// count after this worker's first drain, and a later poll finds it. It never deletes.
 func runRetentionReceiptOnly(ctx context.Context, rs runRetentionStore, every time.Duration) {
 	for {
-		if _, err := recordRunRetentionReceipt(ctx, rs); err == nil {
-			return
-		}
+		_, _ = recordRunRetentionReceipt(ctx, rs)
 		select {
 		case <-ctx.Done():
 			return
