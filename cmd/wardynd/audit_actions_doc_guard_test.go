@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -592,6 +593,30 @@ func TestAuditActionsDoc_UIOpenCloseDataFieldsMatchTheEmit(t *testing.T) {
 			if !emitted[f] {
 				t.Errorf("docs/AUDIT-ACTIONS.md's %s row lists data field %q but the emit call does not pass it", tc.action, f)
 			}
+		}
+	}
+}
+
+// TestAuditActionsDoc_PinnedRowsListTheirEmittedFields pins fields the Data-fields cells once left out: each
+// field must still be a key its emit file passes (so the pin cannot outlive the code) and must be in the row.
+// Not a derived parity check, for the reason TestAuditActionsDoc_UIOpenCloseDataFieldsMatchTheEmit gives.
+func TestAuditActionsDoc_PinnedRowsListTheirEmittedFields(t *testing.T) {
+	root := repoRoot(t)
+	for _, pin := range []struct{ action, file, field string }{
+		{"run.exec", "internal/api/runs_dispatch_start.go", "exit_code"},
+		{"run.revive", "internal/api/run_revive.go", "pool_id"},
+		{"run.revive", "internal/api/run_revive.go", "runner_id"},
+		{"source.scan", "internal/api/source_scan.go", "suggested_egress"},
+	} {
+		src, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(pin.file)))
+		if err != nil {
+			t.Fatalf("read %s: %v", pin.file, err)
+		}
+		if !strings.Contains(string(src), `"`+pin.field+`":`) {
+			t.Errorf("%s no longer passes %q for %s: re-anchor this pin", pin.file, pin.field, pin.action)
+		}
+		if !slices.Contains(dataFieldsCell(t, root, pin.action), pin.field) {
+			t.Errorf("%s passes data field %q but docs/AUDIT-ACTIONS.md's %s row does not list it", pin.file, pin.field, pin.action)
 		}
 	}
 }
