@@ -304,7 +304,7 @@ The runner is fine; the run's policy asks for something the organisation does no
 
 ## The runner's settings file
 
-`runnerd.json` holds every setting a runner has, under a name and with a default, so one file shows what the runner runs with. It is at `<user configuration directory>/wardyn/runnerd.json` (`~/.config/wardyn` on Linux, `~/Library/Application Support/wardyn` on macOS), mode `0600`. `setup` writes it, `serve --config <path>` reads another, and the service definition holds only the binary and that path.
+`runnerd.json` holds the runner's settings, each under a name and with a default, so one file shows what the runner runs with. It is at `<user configuration directory>/wardyn/runnerd.json` (`~/.config/wardyn` on Linux, `~/Library/Application Support/wardyn` on macOS), mode `0600`. `setup` writes it, `serve --config <path>` reads another, and the service definition holds only the binary and that path.
 
 | Field | Default | Environment twin | Flag |
 |---|---|---|---|
@@ -324,7 +324,7 @@ The runner is fine; the run's policy asks for something the organisation does no
 | `drive_root` | none | `WARDYN_DRIVE_ROOT` | `--drive-root` (also `setup --drive-root`) |
 | `substrate` | `docker` | | `--substrate` (on `serve` and `doctor`) |
 
-- A setting comes from the first of these that has it: the flag, the managed preference (macOS profile), the environment, the file, the default.
+- A setting comes from the first of these that has it: the flag, the managed preference (macOS profile), the environment, the file, the default. While the profile sets `lock_security_settings`, a security setting the profile holds comes from the profile first, and a flag or environment variable that disagrees with it refuses the start ([ENV.md](ENV.md#wardyn_proxy_image)).
 - `drive_root` lists the folders a drive bound to this runner, or a bound folder, may mount from, with everything under each. Unset, the runner advertises no `allowed_roots` and the organisation refuses drives on it. Each is an absolute, cleaned path below `/`. In `runnerd.json` it is a JSON array, `"drive_root": ["/Volumes/team-share", "/srv/x"]`; the `DriveRoot` managed preference is an array of strings; `WARDYN_DRIVE_ROOT` separates paths with the OS path-list separator (`:` on Linux and macOS); `--drive-root` is repeatable and, when given, wins over the other three. `serve` refuses a bad value from any of them, naming it. It applies to the Docker substrate only. See [User drives](operations/user-drives.md).
 - `substrate` is where runs execute: `docker`, `k8s` or `folders`. A file from before the key, or one that leaves it out, means `docker`. `serve` and `doctor` read it when `--substrate` is not given, so a `drive_root` on a folders or Kubernetes runner fails in `doctor` as it does in `serve`. Setup does not write it and keeps what you added.
 - `local_model_port` lists the ports, comma-separated, of a model server on this computer that runs here may use, such as `11434`. Unset, no run uses it. See [Local model server](OPERATIONS.md#on-a-persons-own-runner).
@@ -395,7 +395,7 @@ Several settings keep a runner working behind a proxy that inspects TLS. Each ha
 | `runner_proxy` and `runner_no_proxy` (or `HTTPS_PROXY` / `NO_PROXY`) | The runner's own connection to the organisation | `setup` carries the shell's, without a user name and password; or you, in `runnerd.json` | Registered, never connected |
 | `trusted_ca_file` (or `WARDYN_TRUSTED_CA_FILE`) | An inspecting proxy's root | `setup --trusted-ca-file` | Certificate errors that name an unknown issuer |
 | `upstream_proxy` (or `WARDYN_UPSTREAM_PROXY`) | The runs' egress | You, in `runnerd.json` | Runs reach nothing outside |
-| `proxy_image` and `proxy_image_mirror` (or `WARDYN_PROXY_IMAGE`, `_PINNED`) | A mirror of the proxy image | `setup --proxy-image` writes the pin; you write the mirror | `serve` refuses at startup when the image cannot be pulled; a pin has to be moved on each organisation upgrade |
+| `proxy_image` and `proxy_image_mirror` (or `WARDYN_PROXY_IMAGE`, `_PINNED`) | A mirror of the proxy image | `setup --proxy-image` writes the pin; you write the mirror | `serve` waits for the image and tries again, logging each failure with the time of its next try, and goes on once it is pulled; a pin has to be moved on each organisation upgrade |
 | `docker_host` (or `DOCKER_HOST`) | A non-default engine socket | `setup` | `serve` refuses at startup: the engine is not reachable |
 | `relay_listen` / `relay_host_target` (or `WARDYN_RELAY_LISTEN` / `_HOST_TARGET`) | The relay pair | `setup` pins what its probe proved | `serve` refuses at startup: the relay is unreachable |
 | `org_ca_file` (or `WARDYN_ORG_CA_FILE`) | A root for the runner's own connection to the organisation only | `setup --org-ca-file` | Certificate errors on that connection |
