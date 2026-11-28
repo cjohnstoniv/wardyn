@@ -98,7 +98,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Two terminal panes opened while a sandbox is still preparing no longer both start the assistant.
 - AI composer on a phone: the draft bar counts the draft as it stands, after discards and edits, and a finished conversation's draft is no longer kept in the tab once you leave the composer.
 - Moving a run (not yet available): the move archive now tells apart file or link names that differ only in bytes that are not valid UTF-8, and refuses extra data after its manifest.
-- An approved MCP tool call is now sent to its server at most once. Wardyn no longer resends it after a connection failure, including the usually safe retries: a reused connection, a refused HTTP/2 stream and a GOAWAY. A keyed call's send stays unanswered if the failure comes before response headers arrive; once they have, it reads as answered.
+- An approved MCP tool call is now sent to its server at most once, including where a retry is usually safe: a reused connection, a refused HTTP/2 stream or a GOAWAY. For a call with an operation key, Wardyn tries to record an answer once it receives the server's response headers. If the connection fails before then, or that record cannot be updated, the send stays marked unanswered. A response cut short after its headers can still be marked answered.
 
 ### Corrections to earlier notes
 
