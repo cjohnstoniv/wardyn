@@ -526,6 +526,32 @@ func TestRecordingOutputPG_StdoutChunksOutliveAnErasedRecording(t *testing.T) {
 	}
 }
 
+// The same on the race: a launcher's chunk that commits after the sweep decided on the erased recording's gap, and
+// before the gap is written, is the row, as stdout, and the read serves it.
+func TestRecordingOutputPG_ChunkAppendedBeforeARecordingGapIsKept(t *testing.T) {
+	l := newMaskLab(t)
+	run := l.stalePendingRecordingRun("appended-chunk-secret-value")
+	b := l.erasedRecordingReplica()
+	st := &appendsBeforeGap{PG: store.NewPG(l.pool)}
+	b.srv.cfg.Store = st
+	if err := b.srv.SweepRunOutputs(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !st.landed.Load() {
+		t.Fatal("setup: the sweep never reached the gap write")
+	}
+	if n := l.count(`SELECT count(*) FROM run_outputs WHERE run_id=$1 AND source='recording'`, run.ID); n != 0 {
+		t.Fatalf("recording rows = %d, want none: the chunk is the run's output", n)
+	}
+	code, got, body := l.readOutput(b, run.ID)
+	if code != http.StatusOK || got.Source != "stdout" || got.Output != "launcher bytes\n" {
+		t.Fatalf("read = %d %s, want 200 with the launcher's stdout", code, body)
+	}
+	if n := l.fromChunksCount("recording_erased"); n != 1 {
+		t.Fatalf("run.output.finalize rows from the chunks with reason recording_erased = %d, want 1", n)
+	}
+}
+
 // A row an earlier release left, an empty stdout gap written the old way as a recovery's give-up on a run whose
 // output was queued for its recording, reads after the recording's erasure as the erased recording's gap: no row,
 // and 410 recording_erased to a reader of the recording. Captured stdout beside the same erasure keeps its 200.

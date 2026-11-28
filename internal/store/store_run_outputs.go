@@ -64,12 +64,20 @@ type RunOutputStore interface {
 	// row: false, with a nil error, when the run's row is already final and this
 	// write may not replace it, so nothing changed.
 	SaveFinalRunOutput(ctx context.Context, o RunOutput) (bool, error)
-	// SaveGapRunOutput writes a capture-gap row with no bytes, only over a
-	// pending row or none: a final row already committed is never overwritten.
-	// source is the capture that left the gap ("stdout", or "recording" for a
-	// recovery from the run's recording, whose row is also incomplete). It
-	// reports whether it wrote.
-	SaveGapRunOutput(ctx context.Context, runID uuid.UUID, source string) (bool, error)
+	// SaveGapRunOutput writes runID's row as a capture gap, only over a pending
+	// row or none (a final row already committed is never overwritten), and
+	// deletes the run's chunks, in one transaction under the run's lock. When the
+	// run holds chunks that mine covers, the row holds their last limit bytes:
+	// stdout whatever source is, incomplete, with maskScope (GapRowFromChunks).
+	// mine is the replica whose chunks the caller vouches for: "" for the ordinary
+	// chunks a gone replica left, or a replica name for that replica's own
+	// recovery's chunks (RunOutputChunkReplacer). With no chunks, or one mine does
+	// not cover (with "" a recovery's, with a name any other), the row has no
+	// bytes (GapRowEmpty), and source is the capture that left the gap ("stdout",
+	// or "recording" for a recovery from the run's recording, whose row is also
+	// incomplete). The read shares the write's lock, so a chunk appended first is
+	// in the row, and an adoption's unsealed bytes never are.
+	SaveGapRunOutput(ctx context.Context, runID uuid.UUID, source, mine, maskScope string, limit int) (GapRow, error)
 	// MarkRunOutputIncomplete sets incomplete on runID's final row if it is still
 	// the one written with captured_at (the capture's revision, which
 	// SaveFinalRunOutput reports), reporting whether it marked. A row a later
@@ -266,28 +274,59 @@ func WithReplacedIncomplete(ctx context.Context) (context.Context, *ReplacedInco
 	return context.WithValue(ctx, replacedIncompleteKey{}, rep), rep
 }
 
+// GapRow is how SaveGapRunOutput ended.
+type GapRow int
+
+const (
+	// GapRowNone: the run's row was already final, so nothing was written or deleted.
+	GapRowNone GapRow = iota
+	// GapRowFromChunks: the row holds the run's chunks, as stdout, incomplete and a capture gap.
+	GapRowFromChunks
+	// GapRowEmpty: the row is a capture gap of the caller's source, with no bytes.
+	GapRowEmpty
+)
+
 // SaveGapRunOutput — see RunOutputStore.
-func (s PG) SaveGapRunOutput(ctx context.Context, runID uuid.UUID, source string) (bool, error) {
-	wrote := false
+func (s PG) SaveGapRunOutput(ctx context.Context, runID uuid.UUID, source, mine, maskScope string, limit int) (GapRow, error) {
+	res := GapRowNone
 	err := s.runOutputTx(ctx, runID, false, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `
+		body, truncated, found, err := readGapChunks(ctx, tx, runID, mine, limit)
+		if err != nil {
+			return err
+		}
+		stmt, args, outcome := `
 			INSERT INTO run_outputs (run_id, source, incomplete, capture_gap, captured_at)
 			VALUES ($1, $2::text, $2::text = 'recording', true, now())
 			ON CONFLICT (run_id) DO UPDATE SET source = EXCLUDED.source,
 				incomplete = run_outputs.incomplete OR EXCLUDED.incomplete,
 				capture_gap = true, captured_at = now(), claimed_at = now()
-			WHERE run_outputs.captured_at IS NULL`, runID, source)
-		if err != nil {
+			WHERE run_outputs.captured_at IS NULL`, []any{runID, source}, GapRowEmpty
+		if found {
+			stmt, args, outcome = `
+			INSERT INTO run_outputs (run_id, output, truncated, incomplete, capture_gap, source, mask_scope, captured_at, claimed_at)
+			VALUES ($1, $2, $3, true, true, 'stdout', NULLIF($4, ''), now(), now())
+			ON CONFLICT (run_id) DO UPDATE SET output = EXCLUDED.output, truncated = EXCLUDED.truncated,
+				incomplete = true, capture_gap = true, source = 'stdout', mask_scope = EXCLUDED.mask_scope,
+				captured_at = now(), claimed_at = now()
+			WHERE run_outputs.captured_at IS NULL`, []any{runID, body, truncated, maskScope}, GapRowFromChunks
+		}
+		tag, err := tx.Exec(ctx, stmt, args...)
+		if err != nil || tag.RowsAffected() != 1 {
+			return err // a final row: nothing written, so nothing deleted
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM run_output_chunks WHERE run_id = $1`, runID); err != nil {
 			return err
 		}
-		wrote = tag.RowsAffected() == 1
-		if !wrote {
-			return nil
-		}
-		_, err = tx.Exec(ctx, `DELETE FROM run_output_chunks WHERE run_id = $1`, runID)
-		return err
+		res = outcome
+		return nil
 	})
-	return wrote, err
+	if err != nil {
+		res = GapRowNone
+		if !errors.Is(err, ErrRunOutputErased) {
+			err = fmt.Errorf("store: save a run's gap row: %w", err)
+		}
+	}
+	return res, err
 }
 
 // MarkRunOutputIncomplete — see RunOutputStore.

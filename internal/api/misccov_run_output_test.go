@@ -107,7 +107,9 @@ func (s *miscCovOutStore) ReadRunOutputChunks(_ context.Context, _ uuid.UUID, li
 	return s.readRes, s.readErr
 }
 
-func (s *miscCovOutStore) SaveChunkedRunOutput(_ context.Context, run uuid.UUID, _, scope string, limit int) (bool, error) {
+// chunkHalf is SaveGapRunOutput's read and write of the run's chunks: saveFn, else saveRes and saveErr, answer it,
+// true meaning the row was written from them.
+func (s *miscCovOutStore) chunkHalf(run uuid.UUID, scope string, limit int) (bool, error) {
 	s.mu.Lock()
 	s.saveArgs = append(s.saveArgs, miscCovSaveChunked{run, scope, limit})
 	call, fn, res, err := len(s.saveArgs), s.saveFn, s.saveRes, s.saveErr
@@ -125,15 +127,27 @@ func (s *miscCovOutStore) GetRun(ctx context.Context, id uuid.UUID) (types.Agent
 	return s.memRunOutputs.Store.GetRun(ctx, id)
 }
 
-func (s *miscCovOutStore) SaveGapRunOutput(ctx context.Context, id uuid.UUID, source string) (bool, error) {
+// SaveGapRunOutput is chunkHalf, then, when that wrote no row, plainGap.
+func (s *miscCovOutStore) SaveGapRunOutput(ctx context.Context, id uuid.UUID, source, _, scope string, limit int) (store.GapRow, error) {
+	switch ok, err := s.chunkHalf(id, scope, limit); {
+	case err != nil:
+		return store.GapRowNone, err
+	case ok:
+		return store.GapRowFromChunks, nil
+	}
+	return s.plainGap(ctx, id, source)
+}
+
+// plainGap is SaveGapRunOutput's empty gap, which gapErr fails.
+func (s *miscCovOutStore) plainGap(ctx context.Context, id uuid.UUID, source string) (store.GapRow, error) {
 	s.mu.Lock()
 	s.gapCalls++
 	err := s.gapErr
 	s.mu.Unlock()
 	if err != nil {
-		return false, err
+		return store.GapRowNone, err
 	}
-	return s.memRunOutputs.SaveGapRunOutput(ctx, id, source)
+	return s.memRunOutputs.SaveGapRunOutput(ctx, id, source, "", "", 0)
 }
 
 func (s *miscCovOutStore) DeleteRunOutputsOlderThan(context.Context, time.Duration) (int, error) {
@@ -606,92 +620,92 @@ func TestMiscCovReadSharedOutput(t *testing.T) {
 	})
 }
 
-func TestMiscCovSaveRowFromChunks(t *testing.T) {
-	t.Run("a store with no chunk record writes nothing", func(t *testing.T) {
-		f := newOutputFixture(t)
-		if got := f.srv.saveRowFromChunks(t.Context(), f.run.ID, "no_tail", false); got != chunksAbsent {
-			t.Errorf("saveRowFromChunks = %v, want chunksAbsent", got)
-		}
-	})
+// writeGapRow's audit and fallback for each way the store's one gap write ends.
+func TestMiscCovWriteGapRow(t *testing.T) {
 	t.Run("a row from chunks is audited as an incomplete capture gap", func(t *testing.T) {
 		f, cs := miscCovOutFixture(t)
 		cs.saveRes = true
-		if got := f.srv.saveRowFromChunks(t.Context(), f.run.ID, "replica_gone", false); got != chunksDone {
-			t.Fatalf("saveRowFromChunks = %v, want chunksDone", got)
-		}
+		f.srv.writeGapRow(t.Context(), cs, f.run.ID, "replica_gone")
 		if len(cs.saveArgs) != 1 || cs.saveArgs[0].run != f.run.ID || cs.saveArgs[0].limit != f.srv.cfg.RunOutputTailBytes || cs.saveArgs[0].scope != "" {
 			t.Errorf("store asked %+v, want this run, the tail size and no mask scope", cs.saveArgs)
+		}
+		if cs.gapCalls != 0 {
+			t.Error("a plain gap row was written over the row from chunks")
 		}
 		got := miscCovFinalizeData(t, f)
 		if len(got) != 1 || got[0]["from_chunks"] != true || got[0]["capture_gap"] != true || got[0]["incomplete"] != true || got[0]["reason"] != "replica_gone" {
 			t.Errorf("audit = %v, want one row flagged from_chunks, capture_gap, incomplete with the reason", got)
 		}
 	})
-	t.Run("no chunks to save is left to the plain gap row", func(t *testing.T) {
-		f, _ := miscCovOutFixture(t)
-		if f.srv.saveRowFromChunks(t.Context(), f.run.ID, "x", false) != chunksAbsent || len(miscCovFinalizeData(t, f)) != 0 {
-			t.Error("reported or audited a row with nothing saved")
-		}
-	})
-	t.Run("a failed save is logged and reported as failed", func(t *testing.T) {
-		f, cs := miscCovOutFixture(t)
-		cs.saveErr = errors.New("save refused")
-		logs := miscCovCaptureLogs(t)
-		if got := f.srv.saveRowFromChunks(t.Context(), f.run.ID, "x", false); got != chunksFailed {
-			t.Errorf("saveRowFromChunks = %v, want chunksFailed", got)
-		}
-		if _, ok := logs.find("could not write a run's row from its live chunks"); !ok {
-			t.Error("the failure was not logged")
-		}
-	})
-	t.Run("an erased run fences the tail and counts as handled", func(t *testing.T) {
-		f, cs := miscCovOutFixture(t)
-		f.open(t)
-		cs.saveErr = store.ErrRunOutputErased
-		if got := f.srv.saveRowFromChunks(t.Context(), f.run.ID, "x", false); got != chunksDone {
-			t.Errorf("saveRowFromChunks = %v, want chunksDone for an erased run", got)
-		}
-		if f.srv.tailFor(f.run.ID) != nil || len(miscCovFinalizeData(t, f)) != 0 {
-			t.Error("the tail was not fenced, or an erased run was audited as a gap")
-		}
-	})
-}
-
-func TestMiscCovWriteGapRow(t *testing.T) {
-	t.Run("a row saved from chunks is the gap row", func(t *testing.T) {
-		f, cs := miscCovOutFixture(t)
-		cs.saveRes = true
-		f.srv.writeGapRow(t.Context(), cs, f.run.ID, "no_tail")
-		if cs.gapCalls != 0 {
-			t.Error("a plain gap row was written over the row from chunks")
-		}
-	})
 	t.Run("a plain gap row is audited with its reason", func(t *testing.T) {
 		f, cs := miscCovOutFixture(t)
 		f.srv.writeGapRow(t.Context(), cs, f.run.ID, "no_tail")
-		if r, ok := f.mem.row(f.run.ID); !ok || !r.CaptureGap {
+		if r, ok := f.mem.row(f.run.ID); !ok || !r.CaptureGap || r.CapturedAt == nil {
 			t.Errorf("row = %+v, want a capture gap", r)
 		}
-		if got := miscCovFinalizeData(t, f); len(got) != 1 || got[0]["capture_gap"] != true || got[0]["reason"] != "no_tail" {
-			t.Errorf("audit = %v, want one gap row with the reason", got)
+		if got := miscCovFinalizeData(t, f); len(got) != 1 || got[0]["capture_gap"] != true || got[0]["reason"] != "no_tail" || got[0]["from_chunks"] != nil {
+			t.Errorf("audit = %v, want one gap row with the reason and no from_chunks", got)
+		}
+	})
+	t.Run("a final row is neither written nor audited", func(t *testing.T) {
+		f, cs := miscCovOutFixture(t)
+		now := time.Now()
+		f.mem.mu.Lock()
+		f.mem.rows[f.run.ID] = store.RunOutput{RunID: f.run.ID, Source: "stdout", Output: []byte("final"), CapturedAt: &now, ClaimedAt: now}
+		f.mem.mu.Unlock()
+		f.srv.writeGapRow(t.Context(), cs, f.run.ID, "no_tail")
+		if r, _ := f.mem.row(f.run.ID); string(r.Output) != "final" || r.CaptureGap {
+			t.Errorf("row = %+v, want the final row as it was", r)
+		}
+		if got := miscCovFinalizeData(t, f); len(got) != 0 {
+			t.Errorf("audit = %v, want nothing for a write that stored nothing", got)
 		}
 	})
 	t.Run("an erased run fences the tail and is not audited", func(t *testing.T) {
 		f, cs := miscCovOutFixture(t)
 		f.open(t)
-		cs.gapErr = store.ErrRunOutputErased
+		cs.saveErr = store.ErrRunOutputErased
 		f.srv.writeGapRow(t.Context(), cs, f.run.ID, "no_tail")
 		if f.srv.tailFor(f.run.ID) != nil || len(miscCovFinalizeData(t, f)) != 0 {
 			t.Error("the tail was not fenced, or an erased run was audited")
 		}
 	})
-	t.Run("a failed write is logged and not audited", func(t *testing.T) {
+	t.Run("a failed write is logged, keeps a pending row and is not audited", func(t *testing.T) {
 		f, cs := miscCovOutFixture(t)
-		cs.gapErr = errors.New("gap refused")
+		cs.saveErr = errors.New("save refused")
 		logs := miscCovCaptureLogs(t)
 		f.srv.writeGapRow(t.Context(), cs, f.run.ID, "no_tail")
-		if _, ok := logs.find("could not write a run's capture-gap row"); !ok || len(miscCovFinalizeData(t, f)) != 0 {
-			t.Error("the failure was not logged, or a gap that was never written was audited")
+		if _, ok := logs.find("could not write a run's capture-gap row"); !ok {
+			t.Error("the failure was not logged")
+		}
+		if r, ok := f.mem.row(f.run.ID); !ok || r.CapturedAt != nil || cs.gapCalls != 0 || len(miscCovFinalizeData(t, f)) != 0 {
+			t.Errorf("row %+v (found %v), %d plain gap writes; want a pending row, no gap and no audit", r, ok, cs.gapCalls)
+		}
+	})
+}
+
+// A gap a recovery from the recording left keeps that source when it has no bytes, and the run's chunks, which are
+// stdout, still win over it.
+func TestMiscCovWriteSourceGapRow(t *testing.T) {
+	t.Run("an empty gap keeps the caller's source", func(t *testing.T) {
+		f, cs := miscCovOutFixture(t)
+		f.srv.writeSourceGapRow(t.Context(), cs, f.run.ID, "recording_erased", recordingOutputSource)
+		if r, ok := f.mem.row(f.run.ID); !ok || r.Source != recordingOutputSource || !r.Incomplete || !r.CaptureGap {
+			t.Errorf("row = %+v, want an incomplete recording gap", r)
+		}
+		if got := miscCovFinalizeData(t, f); len(got) != 1 || got[0]["reason"] != "recording_erased" || got[0]["from_chunks"] != nil {
+			t.Errorf("audit = %v, want one gap row with the reason", got)
+		}
+	})
+	t.Run("chunks win over the recording source", func(t *testing.T) {
+		f, cs := miscCovOutFixture(t)
+		cs.saveRes = true
+		f.srv.writeSourceGapRow(t.Context(), cs, f.run.ID, "recording_erased", recordingOutputSource)
+		if cs.gapCalls != 0 {
+			t.Error("an empty recording gap was written over the row from chunks")
+		}
+		if got := miscCovFinalizeData(t, f); len(got) != 1 || got[0]["from_chunks"] != true || got[0]["reason"] != "recording_erased" {
+			t.Errorf("audit = %v, want one from_chunks row with the reason", got)
 		}
 	})
 }

@@ -46,8 +46,8 @@ func TestPG_RunOutputs(t *testing.T) {
 	if got.CapturedAt == nil || string(got.Output) != "a\x00b \xff" || !got.Truncated || got.MaskScope != "run" || got.CaptureGap || got.Incomplete {
 		t.Fatalf("final row = %+v, want the bytes (NUL and all) and the flags back", got)
 	}
-	if wrote, err := pg.SaveGapRunOutput(ctx, run, "stdout"); err != nil || wrote {
-		t.Fatalf("a gap over a final row: wrote=%v err=%v, want it refused", wrote, err)
+	if res, err := pg.SaveGapRunOutput(ctx, run, "stdout", "", "", 1<<20); err != nil || res != store.GapRowNone {
+		t.Fatalf("a gap over a final row: %v err=%v, want it refused", res, err)
 	}
 	if marked, err := pg.MarkRunOutputIncomplete(ctx, run, *got.CapturedAt); err != nil || !marked {
 		t.Fatalf("incomplete mark on the final row: %v %v", marked, err)
@@ -59,8 +59,8 @@ func TestPG_RunOutputs(t *testing.T) {
 	// A gap replaces a pending row, and a final write replaces a gap.
 	run2 := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
 	_ = pg.InsertPendingRunOutput(ctx, run2)
-	if wrote, err := pg.SaveGapRunOutput(ctx, run2, "stdout"); err != nil || !wrote {
-		t.Fatalf("gap over a pending row: %v %v", wrote, err)
+	if res, err := pg.SaveGapRunOutput(ctx, run2, "stdout", "", "", 1<<20); err != nil || res != store.GapRowEmpty {
+		t.Fatalf("gap over a pending row: %v %v", res, err)
 	}
 	if _, err := pg.SaveFinalRunOutput(ctx, store.RunOutput{RunID: run2, Output: []byte("late arrival"), Source: "stdout"}); err != nil {
 		t.Fatal(err)
@@ -84,7 +84,7 @@ func TestPG_RunOutputs(t *testing.T) {
 		"pending":  func() error { return pg.InsertPendingRunOutput(ctx, run) },
 		"refresh":  func() error { return pg.RefreshRunOutputClaim(ctx, run) },
 		"final":    func() error { _, err := pg.SaveFinalRunOutput(ctx, final); return err },
-		"gap":      func() error { _, err := pg.SaveGapRunOutput(ctx, run, "stdout"); return err },
+		"gap":      func() error { _, err := pg.SaveGapRunOutput(ctx, run, "stdout", "", "", 1<<20); return err },
 		"mark":     func() error { _, err := pg.MarkRunOutputIncomplete(ctx, run, time.Time{}); return err },
 		"read":     func() error { _, _, err := pg.GetRunOutput(ctx, run); return err },
 		"re-erase": func() error { return pg.EraseRunOutputs(ctx, []uuid.UUID{run}) },

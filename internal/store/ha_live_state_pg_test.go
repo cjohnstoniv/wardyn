@@ -69,8 +69,8 @@ func TestPG_RunOutputChunks(t *testing.T) {
 	}
 
 	// A row from chunks: a capture gap, incomplete, with the bytes; never over a final row.
-	if wrote, err := pg.SaveChunkedRunOutput(ctx, run2, "", "run", 100); err != nil || !wrote {
-		t.Fatalf("a row from chunks: wrote=%v err=%v", wrote, err)
+	if res, err := pg.SaveGapRunOutput(ctx, run2, "stdout", "", "run", 100); err != nil || res != store.GapRowFromChunks {
+		t.Fatalf("a row from chunks: %v err=%v", res, err)
 	}
 	row, found, _ := pg.GetRunOutput(ctx, run2)
 	if !found || row.CapturedAt == nil || !row.CaptureGap || !row.Incomplete || !row.Truncated || string(row.Output) != "ccccdddd" || row.MaskScope != "run" {
@@ -79,8 +79,8 @@ func TestPG_RunOutputChunks(t *testing.T) {
 	if got, _ = pg.ReadRunOutputChunks(ctx, run2, 100); got.Found {
 		t.Fatal("chunks survived the row written from them")
 	}
-	if wrote, err := pg.SaveChunkedRunOutput(ctx, run, "", "run", 100); err != nil || wrote {
-		t.Fatalf("a row from chunks over nothing: wrote=%v err=%v, want false", wrote, err)
+	if res, err := pg.SaveGapRunOutput(ctx, run, "stdout", "", "run", 100); err != nil || res != store.GapRowNone {
+		t.Fatalf("a gap row over the final row: %v err=%v, want GapRowNone", res, err)
 	}
 
 	// An erasure deletes the chunks with the rows, and every writer and reader then refuses.
@@ -104,7 +104,7 @@ func TestPG_RunOutputChunks(t *testing.T) {
 	if _, err := pg.ReadRunOutputChunks(ctx, run3, 10); !errors.Is(err, store.ErrRunOutputErased) {
 		t.Errorf("a read after the erasure: %v, want ErrRunOutputErased", err)
 	}
-	if _, err := pg.SaveChunkedRunOutput(ctx, run3, "", "", 10); !errors.Is(err, store.ErrRunOutputErased) {
+	if _, err := pg.SaveGapRunOutput(ctx, run3, "stdout", "", "", 10); !errors.Is(err, store.ErrRunOutputErased) {
 		t.Errorf("a row from chunks after the erasure: %v, want ErrRunOutputErased", err)
 	}
 }
