@@ -22,7 +22,7 @@ import { usePrincipal } from "../../wardyn/operator-context";
 import { ComposerChat } from "./composer-chat";
 import { ComposerDraftPanel, draftLines } from "./composer-draft-panel";
 import { afterEdits, onEditsEnded, releaseEdits } from "./editor/edit-queue";
-import { carryKept } from "./editor/run-editor";
+import { carryKept, releaseKept } from "./editor/run-editor";
 import { PhoneDraftBar, PhoneDraftSheet, useIsPhone } from "./composer-phone";
 import { ComposerPreview, kindLabel } from "./composer-preview";
 import { isTerminalAnswer, SessionLifecycle } from "./composer-session";
@@ -105,6 +105,8 @@ export function ComposerScreen() {
   const current = React.useRef<SessionLifecycle<EndedWhy> | null>(null);
   // The session a Try again or Start again took over from: the next one inherits what the person accepted.
   const takesOver = React.useRef<string | null>(null);
+  // The sessions this visit to the Composer made: what their drafts kept goes when the person leaves (releaseKept).
+  const made = React.useRef(new Set<string>());
   // Bumped when the screen is left or the URL changes: an answer that arrives after that belongs to nobody.
   const gen = React.useRef(0);
   const supersede = () => {
@@ -189,10 +191,13 @@ export function ComposerScreen() {
   );
 
   React.useEffect(() => {
+    const sessions = made.current;
     takesOver.current = null;
     setTyped({ by: null, text: "" });
     void begin(EMPTY_COMPOSER);
     return () => {
+      for (const id of sessions) releaseKept(id);
+      sessions.clear();
       supersede();
       // Leaving the screen ends the session when the server may still run it (letGo).
       letGo();
@@ -222,6 +227,7 @@ export function ComposerScreen() {
         return;
       }
       current.current = s;
+      made.current.add(session.id);
       // A session that took over from another (Try again) keeps what the person accepted and edited.
       if (takesOver.current) carryKept(takesOver.current, session.id);
       takesOver.current = null;
@@ -399,7 +405,7 @@ export function ComposerScreen() {
         <>
           {phone ? (
             <>
-              <PhoneDraftBar lines={draftLines(fold.proposal)} left={fold.proposal?.dropped.length ?? 0} onShow={() => setSheet(true)} />
+              <PhoneDraftBar lines={draftLines(fold.proposal, target.kind === "run" ? { sessionId: session.id } : undefined)} left={fold.proposal?.dropped.length ?? 0} onShow={() => setSheet(true)} />
               <PhoneDraftSheet open={sheet} onClose={() => setSheet(false)}>
                 {draft}
               </PhoneDraftSheet>

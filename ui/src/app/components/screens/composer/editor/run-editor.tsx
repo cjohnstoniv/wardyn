@@ -24,7 +24,7 @@ import { DroppedHosts, type DroppedItem } from "./dropped-hosts";
 import { PartCard, sectionLabel, valueLines } from "./part-card";
 import { noteAnswer, noteChange, tickOf } from "./checked-edits";
 import { filledDefault, heldEntries } from "./review-hold";
-import { carryStarted } from "./stored-base";
+import { carryStarted, releaseStarted } from "./stored-base";
 import { ReplayPanel } from "./replay-panel";
 
 /** A part as the server proposes it; `from_build_file` is the server's mark, never read from the assistant's text. */
@@ -103,12 +103,26 @@ function discard(sessionId: string | undefined, proposal: EditorProposal | null,
   discarded.set(sessionId, { revision: proposal, sections: new Set(was?.revision === proposal ? was.sections : []).add(section) });
 }
 
-/** A new session takes over from another (Try again): what the person accepted and edited goes with it. */
+/** What the draft holds for the session now, as its editor would show it: the kept parts with the proposal laid over. */
+export function currentParts(sessionId: string | undefined, proposal: EditorProposal | null): PartState[] {
+  return mergeProposal((sessionId && kept.get(sessionId)) || [], offered(sessionId, proposal));
+}
+
+/** The session's draft is no longer needed (the person left the Composer): what was kept for it is dropped. */
+export function releaseKept(id: string): void {
+  kept.delete(id);
+  discarded.delete(id);
+  releaseStarted(id);
+}
+
+/** A new session takes over from another (Try again): what the person accepted and edited moves to it. */
 export function carryKept(from: string, to: string): void {
   carryStarted(from, to);
   const gone = discarded.get(from);
+  discarded.delete(from);
   if (gone) discarded.set(to, gone);
   const parts = kept.get(from);
+  kept.delete(from);
   if (!parts) return;
   kept.set(to, parts);
   // The new session has never seen the draft: it is told once, through the session's own queue, so its next turn does.

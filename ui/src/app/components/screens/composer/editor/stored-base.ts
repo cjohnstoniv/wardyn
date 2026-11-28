@@ -20,5 +20,15 @@ export const keepStarted = (session: string, id: string, value: Started): void =
 /** A session takes over from another: it starts from what the first one read, not from what is stored now. */
 export function carryStarted(from: string, to: string): void {
   const prefix = `${from}:`;
-  for (const [key, value] of [...started]) if (key.startsWith(prefix)) started.set(keyOf(to, key.slice(prefix.length)), value);
+  for (const [key, value] of [...started]) {
+    if (!key.startsWith(prefix)) continue;
+    started.delete(key);
+    started.set(keyOf(to, key.slice(prefix.length)), value);
+  }
+}
+
+/** The session's drafts are no longer needed: what they started from is dropped. */
+export function releaseStarted(session: string): void {
+  const prefix = `${session}:`;
+  for (const key of [...started.keys()]) if (key.startsWith(prefix)) started.delete(key);
 }

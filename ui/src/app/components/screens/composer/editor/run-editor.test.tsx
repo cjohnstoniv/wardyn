@@ -13,10 +13,12 @@ import { NR_SHARED } from "../../../wardyn/copy/new-run/shared";
 import { RAIL_CHECK } from "../../../wardyn/copy/new-run-rail";
 import { NEW_RUN_PATH } from "../../new-run-flow/draft/new-run-url";
 import { SUMMARY } from "../../run-detail/policy-tab-copy";
+import { draftLines } from "../composer-draft-panel";
 import { PhoneDraftSheet } from "../composer-phone";
 import { useChecked } from "./checked-edits";
 import { sectionLabel } from "./part-card";
-import { carryKept, draftOf, flushEdits, mergeDropped, mergeProposal, RunEditor, type EditorProposal, type PartState } from "./run-editor";
+import { carryKept, currentParts, draftOf, flushEdits, mergeDropped, mergeProposal, releaseKept, RunEditor, type EditorProposal, type PartState } from "./run-editor";
+import { keepStarted, startedFor } from "./stored-base";
 
 const HOSTS = { section: "allowed_domains", value: ["github.com", "api.github.com"] };
 const CRED = { section: "eligible_grants", value: [{ kind: "git_pat", host: "github.com" }] };
@@ -663,5 +665,42 @@ describe("a part discarded on the phone's draft sheet", () => {
     view.rerender(sheet(true, { ...PROPOSAL }, session));
     await settle();
     expect(card("allowed_domains")).not.toBeNull();
+  });
+
+  it("is not counted by the phone's bar once gone, and the next revision counts again", async () => {
+    const session = SESSION();
+    const revision: EditorProposal = { parts: [HOSTS], dropped: [] };
+    const view = render(sheet(true, revision, session));
+    await settle();
+    fireEvent.click(within(card("allowed_domains"), T.PART_DISCARD));
+    await settle();
+    view.rerender(sheet(false, revision, session));
+    // The bar counts what the sheet shows, not the proposal it was made from.
+    expect(draftLines(revision)).toBe(2);
+    expect(draftLines(revision, { sessionId: session })).toBe(0);
+    expect(draftLines({ ...revision }, { sessionId: session })).toBe(2);
+  });
+});
+
+describe("what a session's draft keeps", () => {
+  it("moves to the session that takes over, and is dropped when the person leaves", async () => {
+    const from = SESSION();
+    const to = `${from}-again`;
+    const first = render(<MemoryRouter><RunEditor proposal={PROPOSAL} sessionId={from} /></MemoryRouter>);
+    accept("allowed_domains");
+    fireEvent.click(within(card("eligible_grants"), T.PART_DISCARD));
+    await settle();
+    first.unmount();
+    keepStarted(from, "t1", { revision: 3, base: { name: "base" } });
+    carryKept(from, to);
+    expect(currentParts(from, null)).toEqual([]);
+    expect(startedFor(from, "t1")).toBeUndefined();
+    expect(currentParts(to, PROPOSAL).map((p) => [p.section, p.status])).toEqual([["allowed_domains", "accepted"]]);
+    expect(startedFor(to, "t1")).toEqual({ revision: 3, base: { name: "base" } });
+    releaseKept(to);
+    expect(currentParts(to, null)).toEqual([]);
+    expect(startedFor(to, "t1")).toBeUndefined();
+    // Nothing discarded is remembered either: the same proposal offers every part again.
+    expect(currentParts(to, PROPOSAL).map((p) => p.status)).toEqual(["proposed", "proposed"]);
   });
 });

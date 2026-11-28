@@ -14,16 +14,21 @@ import { ASSISTANT as T } from "../../wardyn/copy/assistant";
 import type { AssistantTarget } from "../../../lib/api/assistant";
 import { DroppedHosts } from "./editor/dropped-hosts";
 import { sectionLabel, valueLines } from "./editor/part-card";
-import { RunEditor } from "./editor/run-editor";
+import { currentParts, RunEditor } from "./editor/run-editor";
 import { TemplateEditor } from "./editor/template-editor";
 import { UnitEditor } from "./editor/unit-editor";
 import type { Proposal } from "./composer-stream";
 
 export { valueLines };
 
-/** How many lines the draft holds: what the phone's bar counts. */
-export function draftLines(proposal: Proposal | null): number {
-  return proposal ? proposal.parts.reduce((n, p) => n + Math.max(1, valueLines(p.value).length), 0) : 0;
+/**
+ * How many lines the draft holds: what the phone's bar counts. A run draft counts what its editor shows for the session
+ * now (currentParts), so a part the person discarded, edited or carried over counts as it stands; other drafts count the
+ * proposal.
+ */
+export function draftLines(proposal: Proposal | null, run?: { sessionId?: string }): number {
+  const parts: readonly { value: unknown }[] = run ? currentParts(run.sessionId, proposal) : (proposal?.parts ?? []);
+  return parts.reduce((n, p) => n + Math.max(1, valueLines(p.value).length), 0);
 }
 
 /** `target` is what the draft is for; it is the address's own target when the screen names none. */
