@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/federation"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -825,4 +826,156 @@ func TestHubAuthorityResetReconnectsAFreshSession(t *testing.T) {
 		t.Fatalf("the runner stopped: %v", err)
 	default:
 	}
+}
+
+// A deadline already reached when admission would register the peer is refused, and nothing is registered.
+func TestHubAuthorityAdmissionRefusesAnElapsedDeadline(t *testing.T) {
+	hub, clk := clockedHub(t, HubConfig{})
+	org, local := runnerwire.Loopback()
+	t.Cleanup(func() { _ = local.Close() })
+	link := &Link{}
+	peer := link.AttachSession(org, runnerwire.PeerConfig{})
+	err := hub.addLive(uuid.New(), &hubSession{}, link, peer, clk.Now().Add(-maxUnconfirmedAuthority))
+	check(t, errors.Is(err, errAuthorityLapsed), "an elapsed deadline was not refused")
+	hub.mu.Lock()
+	defer hub.mu.Unlock()
+	check(t, len(hub.live) == 0, "a refused peer was registered")
+}
+
+// A resumed session whose post-resume Pending read is held across the bound is never made READY: its link refuses
+// dispatch while the read is held, at the deadline and after the read returns, and the session is not admitted.
+func TestHubAuthorityResumeHeldPendingReadIsNeverReady(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	row := types.Runner{ID: uuid.New(), PublicKey: pub, State: types.RunnerClaimed, OrgURLSHA256: federation.OrgURLSHA256("https://org.example")}
+	link := &Link{}
+	sub := New(row.ID.String(), link, Options{})
+	var hold, down atomic.Bool
+	var heldCalls, readies atomic.Int32
+	held, release := make(chan struct{}), make(chan struct{})
+	hub, clk := clockedHub(t, HubConfig{OrgURL: "https://org.example",
+		Lookup: func(context.Context, uuid.UUID) (types.Runner, error) {
+			if down.Load() {
+				return types.Runner{}, errors.New("store down")
+			}
+			return row, nil
+		},
+		Admit: func(context.Context, types.Runner) (Admission, error) {
+			return Admission{Substrate: sub, Link: link,
+				Pending: func(ctx context.Context) ([]runnerwire.PendingAction, error) {
+					// Under hold, the resume's first read (before AUTH_OK) answers; its post-resume read is held,
+					// with the store down from then on so no recheck confirms the session meanwhile.
+					if hold.Load() && heldCalls.Add(1) == 2 {
+						down.Store(true)
+						close(held)
+						select {
+						case <-release:
+						case <-ctx.Done():
+							return nil, ctx.Err()
+						}
+					}
+					return nil, nil
+				},
+				BeginInventory: func(context.Context, string) error { return nil },
+				StatePage:      func(context.Context, string, runnerwire.StatePage) error { return nil },
+				Event:          func(context.Context, runnerwire.Event) error { return nil },
+				Ready:          func() { readies.Add(1) },
+			}, nil
+		},
+	})
+	online, resumed := make(chan *runnerwire.Peer, 4), make(chan bool, 4)
+	connections := make(chan *lostEvent, 4)
+	served := make(chan error, 4)
+	client, err := runnerwire.NewClient(runnerwire.ClientConfig{OrgURL: "https://org.example", RunnerID: row.ID.String(), PrivateKey: key,
+		Hooks: sessionHooks(online, resumed),
+		Dial: func(context.Context) (runnerwire.Conn, error) {
+			org, run := runnerwire.Loopback()
+			go func() { served <- hub.Serve(ctx, org, row.ID) }()
+			fault := &lostEvent{Conn: run}
+			connections <- fault
+			return fault, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 2)
+	go func() { done <- client.Connect(ctx) }()
+	check(t, !awaitValue(t, ctx, resumed), "the first session resumed")
+	p := awaitValue(t, ctx, online)
+	for !hub.Online(row.ID) { // the hub has taken the first session's READY, so it can be resumed
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(time.Millisecond):
+		}
+	}
+	fault := awaitValue(t, ctx, connections)
+	fault.lose.Store(true)
+	if err := p.Event(ctx, runnerwire.Event{Kind: runnerwire.EventSpool}); err == nil {
+		t.Fatal("event fault did not fire")
+	}
+	awaitValue(t, ctx, done)
+	awaitValue(t, ctx, served)
+
+	hold.Store(true)
+	go func() { done <- client.Connect(ctx) }()
+	select {
+	case <-held:
+	case <-ctx.Done():
+		t.Fatal("the reconnect never reached a resumed session's post-resume Pending read")
+	}
+	refused := func(when string) {
+		t.Helper()
+		check(t, !link.Online(), when+": the link admits dispatch")
+		if err := link.Call(ctx, "probe", nil, nil); !errors.Is(err, runner.ErrRunnerOffline) {
+			t.Fatalf("%s: a call on the link: %v, want refused offline", when, err)
+		}
+		check(t, !hub.Online(row.ID), when+": the runner reads online")
+	}
+	refused("with the read held")
+	clk.Advance(maxUnconfirmedAuthority)
+	refused("at the deadline")
+	close(release)
+	if err := awaitValue(t, ctx, served); !errors.Is(err, errAuthorityLapsed) {
+		t.Fatalf("the held resume ended with %v, want its authority lapsed", err)
+	}
+	refused("after the read returned")
+	check(t, readies.Load() == 1, "the held resume was made READY")
+	awaitValue(t, ctx, done)
+}
+
+// A current-activity check whose row lookup outlasts the peer's bound moves no idle clock; before the bound it does.
+func TestHubAuthorityFencedPeerMovesNoIdleClock(t *testing.T) {
+	setRecheckEvery(t, time.Hour)
+	a := personRunner("alice")
+	var block atomic.Bool
+	started, release := make(chan struct{}), make(chan struct{})
+	hub, clk := clockedHub(t, HubConfig{Lookup: func(context.Context, uuid.UUID) (types.Runner, error) {
+		if block.Load() {
+			close(started)
+			<-release
+		}
+		return a, nil
+	}})
+	fx := addLiveSession(t, hub, a, nil)
+	var activity atomic.Int32
+	adm := Admission{Activity: func(context.Context, uuid.UUID) error { activity.Add(1); return nil }}
+
+	check(t, hub.currentActivity(t.Context(), a, adm, fx.s, fx.peer, uuid.New()) == nil, "an authorized peer's activity was refused")
+	check(t, activity.Load() == 1, "an authorized peer's activity did not reach the store")
+
+	block.Store(true)
+	got := make(chan error, 1)
+	go func() { got <- hub.currentActivity(t.Context(), a, adm, fx.s, fx.peer, uuid.New()) }()
+	<-started
+	clk.Advance(maxUnconfirmedAuthority)
+	check(t, !hub.Online(a.ID), "the fenced peer reads online while its activity check holds the slot")
+	block.Store(false)
+	close(release)
+	check(t, errors.Is(<-got, runnerwire.ErrNotReady), "a fenced peer's delayed activity check was not refused")
+	check(t, activity.Load() == 1, "a fenced peer moved the idle clock")
+	check(t, errors.Is(hub.currentActivity(t.Context(), a, adm, fx.s, fx.peer, uuid.New()), runnerwire.ErrNotReady), "a fenced peer's new activity check was not refused")
+	check(t, activity.Load() == 1, "a fenced peer moved the idle clock")
 }

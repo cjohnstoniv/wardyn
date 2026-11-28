@@ -288,17 +288,16 @@ func (h *Hub) serveClaimed(ctx context.Context, conn runnerwire.Conn, row types.
 	s.abort.Store(&cancel)
 	peer, err := h.start(attach, conn, row, auth, a, s)
 	s.abort.Store(nil)
-	confirmed := s.authorityRead
 	s.mu.Unlock()
 	if err != nil {
 		if peer != nil {
+			h.removeLive(peer)
 			h.ended(row.ID, s, peer)
 		} else {
 			h.dropEmpty(row.ID, s)
 		}
 		return err
 	}
-	h.addLive(row.ID, s, a.Link, peer, confirmed)
 	select {
 	case <-peer.Done():
 	case <-ctx.Done():
@@ -332,14 +331,22 @@ const reasonOwnerInactive = "runner_owner_inactive"
 
 var errOwnerInactive = errors.New("runner hub: the runner's owner is deactivated")
 
-// addLive puts peer under the stored-row recheck, its authority confirmed by the read that began at confirmed.
-func (h *Hub) addLive(id uuid.UUID, s *hubSession, link *Link, peer *runnerwire.Peer, confirmed time.Time) {
+// addLive puts peer under the stored-row recheck, its authority confirmed by the read that began at confirmed, and
+// arms its deadline. start calls it before the peer runs or its link can be made READY. A deadline already reached
+// is refused, with nothing registered.
+func (h *Hub) addLive(id uuid.UUID, s *hubSession, link *Link, peer *runnerwire.Peer, confirmed time.Time) error {
 	h.mu.Lock()
+	deadline := confirmed.Add(maxUnconfirmedAuthority)
+	if !h.clock.Now().Before(deadline) {
+		h.mu.Unlock()
+		return errAuthorityLapsed
+	}
 	auth := &peerAuthority{}
 	h.live[peer] = liveSession{id: id, s: s, link: link, auth: auth}
-	h.armAuthority(peer, auth, confirmed.Add(maxUnconfirmedAuthority))
+	h.armAuthority(peer, auth, deadline)
 	h.mu.Unlock()
 	h.recheckOnce.Do(func() { go h.recheckLoop() })
+	return nil
 }
 
 func (h *Hub) removeLive(peer *runnerwire.Peer) {
@@ -593,6 +600,11 @@ func (h *Hub) start(ctx context.Context, conn runnerwire.Conn, row types.Runner,
 		a.Link.stateFinal(peer)
 	}
 	s.peer, s.link, s.ended = peer, a.Link, time.Time{}
+	// The authority bound covers the peer before it runs, so no admission step can outlast it unfenced.
+	if err := h.addLive(id, s, a.Link, peer, s.authorityRead); err != nil {
+		peer.Close()
+		return peer, err
+	}
 	last := uint64(0)
 	if resumed {
 		last = auth.Resume.LastSeq
@@ -602,13 +614,15 @@ func (h *Hub) start(ctx context.Context, conn runnerwire.Conn, row types.Runner,
 		return peer, err
 	}
 	if resumed {
-		err = a.Link.Ready(peer)
 		// An action queued after the PENDING read above is not carried by a resumed session: end it, so
-		// the runner's next one is fresh and delivers it.
+		// the runner's next one is fresh and delivers it. The link is made READY only after this read, under
+		// authority still in force. An action queued after the read finds the link not ready, and its queueing
+		// ends this session itself (Link.requireFresh: a resumed session is past its final STATE page).
+		if open, perr := a.Pending(ctx); perr != nil || len(open) != 0 {
+			err = errors.Join(errFreshSessionRequired, perr)
+		}
 		if err == nil {
-			if open, perr := a.Pending(ctx); perr != nil || len(open) != 0 {
-				err = errors.Join(errFreshSessionRequired, perr)
-			}
+			err = h.readyUnderAuthority(a.Link, peer)
 		}
 		if err == nil && a.Ready != nil {
 			a.Ready()

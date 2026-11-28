@@ -6,6 +6,7 @@ package remote
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -172,6 +173,45 @@ func (h *Hub) confirmAuthority(live map[*runnerwire.Peer]liveSession, rows map[u
 		}
 		h.armAuthority(peer, ls.auth, deadline)
 	}
+}
+
+// errAuthorityLapsed refuses a session whose authority deadline was reached before its admission finished.
+var errAuthorityLapsed = fmt.Errorf("%w: the runner's registration was not confirmed within the bound", runnerwire.ErrNotReady)
+
+// authorityLapsed reports whether peer's authority has ended: fenced by authorityDue, or past its deadline with the
+// timer not yet run. A peer the Hub does not track reports false. The caller does not hold h.mu.
+func (h *Hub) authorityLapsed(s *hubSession, peer *runnerwire.Peer) bool {
+	if s.fenced.Load() == peer {
+		return true
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ls, ok := h.live[peer]
+	return ok && (ls.auth.expired || !h.clock.Now().Before(ls.auth.deadline))
+}
+
+// readyUnderAuthority makes peer READY on link only while its authority is in force. Checked again after Ready:
+// authorityDue marks the peer expired before it closes the gate, so either it sees this Ready or this sees it.
+func (h *Hub) readyUnderAuthority(link *Link, peer *runnerwire.Peer) error {
+	if !h.authorized(peer) {
+		return errAuthorityLapsed
+	}
+	if err := link.Ready(peer); err != nil {
+		return err
+	}
+	if !h.authorized(peer) {
+		link.suspend(peer)
+		return errAuthorityLapsed
+	}
+	return nil
+}
+
+// authorized reports whether peer is tracked and its authority deadline is still ahead.
+func (h *Hub) authorized(peer *runnerwire.Peer) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ls, ok := h.live[peer]
+	return ok && !ls.auth.expired && h.clock.Now().Before(ls.auth.deadline)
 }
 
 // authorityDue ends peer's session once its authority deadline is reached (equality included), unless a read moved
