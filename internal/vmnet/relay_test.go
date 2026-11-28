@@ -162,8 +162,7 @@ func refusedWith(f *fakeProxy, reason string) func() bool {
 }
 
 func TestRelayTLSFlows(t *testing.T) {
-	defer func(h, w time.Duration) { helloBudget, firstWait = h, w }(helloBudget, firstWait)
-	helloBudget, firstWait = 500*time.Millisecond, 500*time.Millisecond
+	defer func(h, w, o time.Duration) { helloBudget, firstWait, firstWaitOther = h, w, o }(helloBudget, firstWait, firstWaitOther)
 	f := startFakeProxy(t, "origin.test:443", "origin.test:8443", "origin.test:2222")
 	_, g := newTestRelay(t, f)
 	addr := g.Resolve(t, "origin", "test")
@@ -196,12 +195,19 @@ func TestRelayTLSFlows(t *testing.T) {
 		}
 	})
 	t.Run("SNI mismatch is refused before any tunnel, on 443 and a granted port", func(t *testing.T) {
+		// A ClientHello that reaches the relay after the first-byte wait is classified as silence
+		// (first-flight-timeout on 443, a plain tunnel on 8443), so on a loaded runner the default 1s
+		// wait on 8443 decided this case. Only the silence cases below shorten the waits.
+		firstWaitOther = 10 * time.Second
+		defer func() { firstWaitOther = time.Second }()
 		for _, port := range []uint16{443, 8443} {
-			before, _ := f.snapshot()
-			n := f.count("sni-mismatch")
+			before, rsBefore := f.snapshot()
 			tlsDial(port, "denied.test")
-			// The second report of a kind within a second rides the next flush.
-			waitFor(t, "sni-mismatch report", func() bool { return f.count("sni-mismatch") > n })
+			// Wait for any outcome, not only the expected one, so a different one fails by name.
+			waitFor(t, "a refusal report or a tunnel", func() bool {
+				ev, rs := f.snapshot()
+				return len(rs) > len(rsBefore) || slices.ContainsFunc(ev[len(before):], func(e string) bool { return strings.HasPrefix(e, "tunnel") })
+			})
 			ev, rs := f.snapshot()
 			for _, e := range ev[len(before):] {
 				if strings.HasPrefix(e, "tunnel") {
@@ -209,6 +215,9 @@ func TestRelayTLSFlows(t *testing.T) {
 				}
 			}
 			last := rs[len(rs)-1]
+			if last.Reason != "sni-mismatch" {
+				t.Fatalf(":%d: report %+v, want sni-mismatch", port, last)
+			}
 			ask := strings.Fields(ev[len(ev)-1])
 			if last.Detail != "denied.test" || last.Host != "origin.test" || last.Flow != ask[2] {
 				t.Fatalf(":%d: report %+v, ask %q: the report must name the ask's flow", port, last, ask)
@@ -216,6 +225,7 @@ func TestRelayTLSFlows(t *testing.T) {
 		}
 	})
 	t.Run("delayed ClientHello is refused", func(t *testing.T) {
+		helloBudget = 500 * time.Millisecond
 		c, err := g.Dial(addr, 443, 3*time.Second)
 		if err != nil {
 			t.Fatal(err)
@@ -225,6 +235,7 @@ func TestRelayTLSFlows(t *testing.T) {
 		waitFor(t, "sni-missing report", refusedWith(f, "sni-missing"))
 	})
 	t.Run("nothing sent on 443 is refused", func(t *testing.T) {
+		firstWait = 500 * time.Millisecond
 		c, err := g.Dial(addr, 443, 3*time.Second)
 		if err != nil {
 			t.Fatal(err)
