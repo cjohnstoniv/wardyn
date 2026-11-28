@@ -290,3 +290,61 @@ describe("LiveApprovals under a rule's max_scope", () => {
     }
   }, 20000);
 });
+
+// The strip's poll status and rows follow the newest main read, whether it succeeded or failed.
+describe("LiveApprovals poll status across reads that finish out of order", () => {
+  beforeEach(() => {
+    listApprovalsMock.mockReset().mockResolvedValue([]);
+    approveMock.mockReset().mockResolvedValue({});
+    denyMock.mockReset().mockResolvedValue({});
+  });
+
+  // Holds the next poll so a later read can finish first; the held one is settled by hand, either way.
+  async function holdNextPollSettling() {
+    let resolve: (rows: ApprovalRequest[]) => void = () => {};
+    let reject: (e: unknown) => void = () => {};
+    const before = listApprovalsMock.mock.calls.length;
+    listApprovalsMock.mockImplementationOnce(
+      () =>
+        new Promise<ApprovalRequest[]>((res, rej) => {
+          resolve = res;
+          reject = rej;
+        }),
+    );
+    await waitFor(() => expect(listApprovalsMock.mock.calls.length).toBeGreaterThan(before), { timeout: 8000 });
+    return { resolve, reject };
+  }
+  const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+
+  it("an older failed read never hides a newer empty answer behind the retrying line", async () => {
+    const { panel, user } = await mount(row(undefined, "a"));
+    const held = await holdNextPollSettling();
+    listApprovalsMock.mockResolvedValue([]);
+    await user.click(within(panel).getByRole("button", { name: "Approve" }));
+    expect(await screen.findByTestId("live-approvals-idle")).toBeInTheDocument();
+    await act(async () => {
+      held.reject(new Error("network error"));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    await flush();
+    expect(screen.getByTestId("live-approvals-idle")).toBeInTheDocument();
+    expect(screen.queryByTestId("live-approvals-poll-error")).toBeNull();
+  }, 20000);
+
+  it("an older answer never empties the strip after a newer read failed", async () => {
+    const { panel, user } = await mount(row(undefined, "a"));
+    const held = await holdNextPollSettling();
+    listApprovalsMock.mockRejectedValueOnce(new Error("network error"));
+    const seen = listApprovalsMock.mock.calls.length;
+    await user.click(within(panel).getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(listApprovalsMock.mock.calls.length).toBeGreaterThan(seen), { timeout: 8000 });
+    await flush();
+    await act(async () => {
+      held.resolve([]);
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    await flush();
+    expect(screen.queryByTestId("live-approvals-idle")).toBeNull();
+    expect(screen.getAllByTestId("live-approval-row")).toHaveLength(1);
+  }, 20000);
+});
