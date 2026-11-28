@@ -287,8 +287,8 @@ func TestPG_ServiceIdentitySponsorCapRefusesAContextTheSponsorLacks(t *testing.T
 // failingGroups is a store whose sign-in record read fails.
 type failingGroups struct{ store.PG }
 
-func (failingGroups) GetPrincipalGroups(context.Context, string, string) (store.PrincipalGroups, error) {
-	return store.PrincipalGroups{}, errors.New("boom")
+func (failingGroups) GetSignInRecord(context.Context, string) (store.SignInRecord, error) {
+	return store.SignInRecord{}, errors.New("boom")
 }
 
 func TestPG_ServiceIdentitySponsorCapMapsEveryResolveError(t *testing.T) {
@@ -767,5 +767,45 @@ func TestPG_ServiceIdentitySponsorCapRunCapIsTheEarlierElevation(t *testing.T) {
 				t.Errorf("cap %v from %q, want %v from %q", capAt, source, tc.want, types.LimitSourceElevation)
 			}
 		})
+	}
+}
+
+// The sponsor resolves from the whole sign-in record: a role the groups cap pushed out of the group list is
+// kept beside it, and the cap reads it, so the service agrees with the sponsor's own derivation.
+func TestPG_ServiceIdentitySponsorCapReadsTheRolesKeptBesideTheGroups(t *testing.T) {
+	e := newSponsorCapEnv(t, capSponsor, capSponsorEmail)
+	ctx := context.Background()
+	if _, err := e.pg.UpsertRoleMapping(ctx, types.RoleMapping{Value: "cap-sec-admins", Role: oidc.RoleSecurityAdmin, CreatedBy: "seed"}); err != nil {
+		t.Fatal(err)
+	}
+	// The mapped role is in the roles claim and not in the (trimmed) group list.
+	if err := e.pg.PutPrincipalSignIn(ctx, capSponsor, capSponsorEmail, []string{"unrelated"}, []string{"cap-sec-admins"}, true); err != nil {
+		t.Fatal(err)
+	}
+	id, err := e.srv.resolveSponsorIdentity(ctx, capSponsor)
+	if err != nil || id.role != oidc.RoleSecurityAdmin {
+		t.Fatalf("sponsor resolved as role %q, %v; want %q from the kept roles claim", id.role, err, oidc.RoleSecurityAdmin)
+	}
+	rec, err := e.pg.GetSignInRecord(ctx, capSponsor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := e.pg.ListRoleMappings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userTypes, err := e.pg.ListUserTypes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if direct := e.srv.deriveRecordRole(toOIDCRoleMappings(rows), userTypes, rec.Roles, rec.Groups, rec.Email); direct.Role != id.role {
+		t.Errorf("sponsor's own derivation %q, the cap's %q: they must agree", direct.Role, id.role)
+	}
+	// A record from before the roles claim was kept derives from the groups alone, as it did.
+	if _, err := e.pool.Exec(ctx, `UPDATE principal_groups SET roles = NULL WHERE principal = $1`, capSponsor); err != nil {
+		t.Fatal(err)
+	}
+	if legacy, err := e.srv.resolveSponsorIdentity(ctx, capSponsor); err != nil || legacy.role == oidc.RoleSecurityAdmin {
+		t.Errorf("legacy record resolved as role %q, %v; want the groups-only derivation", legacy.role, err)
 	}
 }

@@ -316,6 +316,11 @@ func GetSignInRecordQ(ctx context.Context, q Querier, principal string) (SignInR
 	return rows[0], nil
 }
 
+// GetSignInRecord is principal's sign-in record, with the roles claim kept beside the groups, or ErrNotFound.
+func (s PG) GetSignInRecord(ctx context.Context, principal string) (SignInRecord, error) {
+	return GetSignInRecordQ(ctx, s.Pool, principal)
+}
+
 // DirectoryDeactivatedAtQ is when the people directory deactivated principal, nil while they are active or
 // when the directory does not know them. It is the same inactive rule SignInRecord carries, asked for a person
 // who may have no sign-in record.

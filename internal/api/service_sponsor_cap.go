@@ -76,6 +76,13 @@ func sponsorContext(ctx context.Context, id sponsorIdentity, choice contextChoic
 	return base, func() { stopAfter(); cancel() }
 }
 
+// signInRecordReader is the store that keeps each person's last sign-in with its roles claim.
+type signInRecordReader interface {
+	GetSignInRecord(ctx context.Context, principal string) (store.SignInRecord, error)
+}
+
+var _ signInRecordReader = store.PG{}
+
 // resolveSponsorIdentity reads the sponsor as their last sign-in record derives them, as a queued start and
 // GET /people read a person. Every failure is an *errServiceSponsorUnresolved.
 func (s *Server) resolveSponsorIdentity(ctx context.Context, sponsor string) (sponsorIdentity, error) {
@@ -89,11 +96,11 @@ func (s *Server) resolveSponsorIdentity(ctx context.Context, sponsor string) (sp
 	if s.cfg.OIDC == nil {
 		return fail(sponsorCauseNoSSO)
 	}
-	rs, ok := s.cfg.Store.(principalGroupsReader)
+	rs, ok := s.cfg.Store.(signInRecordReader)
 	if !ok {
 		return fail(sponsorCauseUnreadable)
 	}
-	rec, err := rs.GetPrincipalGroups(ctx, sponsor, "")
+	rec, err := rs.GetSignInRecord(ctx, sponsor)
 	if errors.Is(err, store.ErrNotFound) {
 		return fail(sponsorCauseNoSignIn)
 	}
@@ -113,7 +120,9 @@ func (s *Server) resolveSponsorIdentity(ctx context.Context, sponsor string) (sp
 	if err != nil {
 		return unreadable("read the user types for the sponsor", err)
 	}
-	d := s.cfg.OIDC.PreviewRoleAgainst(toOIDCRoleMappings(rows), userTypes, nil, rec.Groups, rec.Email)
+	// The roles claim is read as the sign-in kept it: the groups cap can push a role out of the group list. A
+	// record from before the claim was kept has none (nil), which derives from the groups alone, as it did.
+	d := s.cfg.OIDC.PreviewRoleAgainst(toOIDCRoleMappings(rows), userTypes, rec.Roles, rec.Groups, rec.Email)
 	if !d.OK() {
 		return fail(sponsorCauseSignInRefused)
 	}
