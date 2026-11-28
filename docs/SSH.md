@@ -106,10 +106,13 @@ For incident response or offboarding:
 4. End existing access with `wardyn run kill <run-id>` and verify teardown
    succeeded.
    - Include operator-owned runs reached through an admin override.
-   - Key
-     deletion prevents new authentication and new `session` or `direct-tcpip`
-     channels on an established connection; an already-open shell, transfer or
-     forward continues until it closes or the run is torn down.
+   - Key deletion refuses new authentication, and new `session` or `direct-tcpip`
+     channels, at once. An established connection is checked again at every
+     keepalive (30 seconds) and closed at the first one after its key is gone,
+     which ends its open shell, transfer or forward.
+   - While the key store cannot be read, the connection stays up until the
+     site's session budget is spent, then closes. Killing the run is still how to
+     stop the work running in it.
 5. Erase the person's stored credentials with
    `DELETE /api/v1/people/{principal}/credentials` and follow the
    [workspace and drive offboarding procedure](operations/ownership-and-offboarding.md).
