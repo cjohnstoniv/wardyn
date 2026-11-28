@@ -597,3 +597,60 @@ func TestPG_ServiceIdentitySponsorCapHeldCreateKeepsCap(t *testing.T) {
 		t.Errorf("service_identity.create rows %+v, want one carrying sponsor_cap true", rows)
 	}
 }
+
+// capSharedUnit puts the service and its sponsor in one unit, so each has a governed ceiling to meet.
+func (e *sponsorCapEnv) capSharedUnit() {
+	e.t.Helper()
+	u := e.seedProfile("cap-shared", "pypi.org")
+	treeMember(e.t, e.govEnv, u, types.CapabilitySubjectUser, e.sponsor, 1, true)
+	treeMember(e.t, e.govEnv, u, types.CapabilitySubjectUser, types.ServicePrincipalPrefix+capBot, 1, true)
+}
+
+// A restriction that changes only a governance limit for the sponsor still reaches the capped service's checks:
+// the exec denial is enforced on the launch path even though no policy knob and no end time differs.
+func TestPG_ServiceIdentitySponsorCapEnforcesALimitOnlyTheSponsorHas_Exec(t *testing.T) {
+	e := newSponsorCapEnv(t, capSponsor, capSponsorEmail)
+	e.capSharedUnit()
+	yes := true
+	seedRestriction(t, e.govEnv, "cap-no-exec", types.RestrictionSpec{}, types.RestrictionLimits{DenyTaskModeExec: &yes}, userMember(capSponsor))
+	posture := func() *runRefusal {
+		t.Helper()
+		ctx := e.svcCtx()
+		c, err := e.srv.effectiveCeiling(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil).WithContext(ctx)
+		return e.srv.runGovernancePosture(r, createRunRequest{TaskMode: "exec"}, c, true)
+	}
+	if posture() != nil {
+		t.Fatal("an uncapped service is refused exec by a restriction on its sponsor alone")
+	}
+	e.setCap(true)
+	if posture() == nil {
+		t.Error("a capped service is not refused exec that its sponsor is refused")
+	}
+}
+
+// The same for a numeric maximum only the sponsor has.
+func TestPG_ServiceIdentitySponsorCapEnforcesALimitOnlyTheSponsorHas_Maximum(t *testing.T) {
+	e := newSponsorCapEnv(t, capSponsor, capSponsorEmail)
+	e.capSharedUnit()
+	max := 2048
+	seedRestriction(t, e.govEnv, "cap-small-disk", types.RestrictionSpec{}, types.RestrictionLimits{MaxEphemeralDiskMiB: &max}, userMember(capSponsor))
+	disk := func() int {
+		t.Helper()
+		c, err := e.srv.effectiveCeiling(e.svcCtx())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ceilingForDispatch(c, adoEntraUngraded(), bedrockCredUngraded()).maxEphemeralDiskMiB
+	}
+	if got := disk(); got != 0 {
+		t.Fatalf("uncapped service's disk maximum = %d, want none", got)
+	}
+	e.setCap(true)
+	if got := disk(); got != max {
+		t.Errorf("capped service's disk maximum = %d, want the sponsor's %d", got, max)
+	}
+}

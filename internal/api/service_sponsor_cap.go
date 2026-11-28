@@ -9,6 +9,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -235,23 +236,45 @@ func (s *Server) meetSponsorCeiling(ctx context.Context, sponsor string, c gover
 	}
 	// The meet passes the overlay's grants through, so the result's are the ones both sides hold.
 	res.Ceiling.EligibleGrants = grantsBothHold(c.Spec.EligibleGrants, sc.Spec.EligibleGrants)
+	// The meet's result stands whether or not a knob below names it: a limit only the sponsor tightens (an exec
+	// denial, a numeric maximum) is in res.Limits and must reach the request's checks.
 	changes := boundaryChanges(c.Spec, res.Ceiling, c.Limits, res.Limits)
-	if len(changes) == 0 {
-		return c, nil
-	}
 	knobs := make(map[string]policyref.Provenance, len(c.restrictionKnobs)+len(changes))
 	for k, v := range c.restrictionKnobs {
 		knobs[k] = v
 	}
 	c.Warnings = slices.Clone(c.Warnings)
+	named := map[string]bool{}
 	for _, ch := range changes {
+		named[ch.Knob] = true
 		c.Warnings = append(c.Warnings, "the sponsor cap narrowed "+ch.Knob)
 		if !strings.HasPrefix(ch.Knob, "limits.") {
 			knobs[ch.Knob] = policyref.Provenance{Layer: policyref.LayerSponsorCap}
 		}
 	}
+	for _, knob := range limitsChanged(c.Limits, res.Limits) {
+		if !named[knob] {
+			c.Warnings = append(c.Warnings, "the sponsor cap narrowed "+knob)
+		}
+	}
 	c.Spec, c.Limits, c.restrictionKnobs = res.Ceiling, res.Limits, knobs
 	return c, nil
+}
+
+// limitsChanged names, as "limits.<json name>", every field of the governance limits that differs between a and b.
+func limitsChanged(a, b types.GovernanceLimits) []string {
+	var out []string
+	av, bv, t := reflect.ValueOf(a), reflect.ValueOf(b), reflect.TypeOf(a)
+	for i := 0; i < t.NumField(); i++ {
+		name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
+		if name == "" || name == "-" {
+			name = t.Field(i).Name
+		}
+		if !reflect.DeepEqual(av.Field(i).Interface(), bv.Field(i).Interface()) {
+			out = append(out, "limits."+name)
+		}
+	}
+	return out
 }
 
 // grantsBothHold is the grants of a and b that the other side's grants dominate: what each side holds that the
