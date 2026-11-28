@@ -747,7 +747,7 @@ func TestPeerDoorOutputRefusalsAfterUpgrade_PG(t *testing.T) {
 	s := f.session(t)
 	f.waitHolder(t, s)
 	// The runner's drain stays open after its first write, so the run's sink stays on the Substrate. The sink itself
-	// never blocks: a write held inside it holds the sink's lock, and the yield at the end would wait on it for ever.
+	// never blocks: a write held inside it holds the sink's lock, which the create's own return takes (setSinkRef).
 	holdOutput(t, f.fake)
 	sink := &lockedBuffer{}
 	f.execOutput = sink
