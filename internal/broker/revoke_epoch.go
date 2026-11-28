@@ -20,14 +20,16 @@ import (
 type epochStore interface {
 	UnrevokedMints(ctx context.Context, runID uuid.UUID) ([]MintedCredential, error)
 	ClaimEpochRevoke(ctx context.Context, runID uuid.UUID, gen int64, jti, kind, targetRevoke string) (EpochClaim, error)
-	MarkEpochRevoked(ctx context.Context, runID uuid.UUID, jti, targetRevoke string) error
+	MarkEpochRevoked(ctx context.Context, runID uuid.UUID, jti string) error
 }
 
-// EpochClaim is a credential's claimed revoke: its audit event's fixed id and time, and the generation holding it.
+// EpochClaim is a credential's claimed revoke: its audit event's fixed id and time, the generation holding it and
+// its stored target_revoke.
 type EpochClaim struct {
 	EventID   uuid.UUID
 	EventTime time.Time
 	Gen       int64
+	Target    string // the target_revoke stored at the claim; targetRevokePending until queueForPause stores it
 }
 
 var _ epochStore = (*PgxStore)(nil)
@@ -63,9 +65,12 @@ func epochRevokeNote(kind string) string {
 // unrevoked mint is claimed with a fixed event id and time, gets its credential.revoke row (scope run_pause), and is
 // marked only once the audit store accepted or spooled that row; a refused row returns the error with the mint still
 // listed. The caller marks ctx as an audit replay (store.WithAuditReplay), so a retry's row with the same id and time
-// is not appended twice. A github_token row carries target_revoke (githubRevokeStates): a held token is queued for
-// the hand-back worker (RunGitHubTokenRevokes) after the loop, and marked only once that queue landed, so a failed
-// queue is retried; RevokeEpoch itself opens no seal and makes no GitHub call. It never denies the run's further
+// is not appended twice. A github_token row carries target_revoke: one ended or unsealed when read is claimed with
+// that answer (githubRevokeStates); one still held is claimed pending, asked for after the loop (queueForPause, for
+// the hand-back worker RunGitHubTokenRevokes), and audited with what the queue stored, queued or expired, so a
+// failed queue is retried and a retry replays the stored answer whatever the worker did since. RevokeEpoch itself
+// opens no seal and makes no GitHub call. GitHubQueued counts the rows marked this call whose stored answer is
+// queued. It never denies the run's further
 // mints: the run token from before the pause is refused at the doors instead, and a resumed or moved run mints on its
 // fresh one.
 func (b *Broker) RevokeEpoch(ctx context.Context, runID uuid.UUID, gen int64) (EpochRevoke, error) {
@@ -83,73 +88,96 @@ func (b *Broker) RevokeEpoch(ctx context.Context, runID uuid.UUID, gen int64) (E
 	}
 	actor := spiffeForRun(b.trustDomain, runID)
 	var out EpochRevoke
-	type heldToken struct{ jti, target string }
-	var held []heldToken // github_token rows, marked only once their queue landed
-	var due []string     // queued, or expired while still held (queue ends it as expired, with no call)
+	type askedToken struct {
+		mc    MintedCredential
+		claim EpochClaim
+	}
+	var asked []askedToken // github_token rows whose hand-back is asked for, audited once its outcome is stored
 	for _, mc := range minted {
 		target := ""
 		if types.GrantKind(mc.Kind) == types.GrantGitHubToken {
-			if target = states[mc.JTI]; target == "" {
+			switch target = states[mc.JTI]; target {
+			case "":
 				target = targetRevokeNone
+			case targetRevokeQueued, sealExpired: // still held when read: the queue says which it was
+				target = targetRevokePending
 			}
 		}
 		claim, err := es.ClaimEpochRevoke(ctx, runID, gen, mc.JTI, mc.Kind, target)
 		if err != nil {
 			return out, fmt.Errorf("broker: claim a pause's credential revoke: %w", err)
 		}
-		d := map[string]any{
-			"jti":       mc.JTI,
-			"kind":      mc.Kind,
-			"note":      epochRevokeNote(mc.Kind),
-			"scope":     "run_pause",
-			"pause_gen": claim.Gen,
-		}
-		if target != "" {
-			d["target_revoke"] = target
-		}
-		data, _ := json.Marshal(d)
-		ev := types.AuditEvent{
-			ID:        claim.EventID,
-			Time:      claim.EventTime,
-			RunID:     &runID,
-			ActorType: types.ActorSystem,
-			Actor:     "wardyn-broker",
-			Action:    "credential.revoke",
-			Target:    actor,
-			Outcome:   "success",
-			Data:      data,
-		}
-		if err := b.audit.Record(ctx, ev); err != nil && !errors.Is(err, audit.ErrSpooled) {
-			audit.LogWriteFailure(ctx, ev, err)
-			return out, fmt.Errorf("broker: record a pause's credential revoke row: %w", err)
-		}
-		if target != "" {
-			held = append(held, heldToken{mc.JTI, target})
-			if target == targetRevokeQueued || target == sealExpired {
-				due = append(due, mc.JTI)
-			}
+		if claim.Target == targetRevokePending {
+			asked = append(asked, askedToken{mc, claim})
 			continue
 		}
-		if err := es.MarkEpochRevoked(ctx, runID, mc.JTI, ""); err != nil {
-			return out, fmt.Errorf("broker: mark a pause's revoked credential: %w", err)
-		}
-		out.Credentials++
-	}
-	if len(due) > 0 {
-		if qerr := b.queueGitHubRevokes(ctx, runID, due); qerr != nil {
-			return out, fmt.Errorf("broker: queue github token revokes: %w", qerr)
+		if err := b.epochRevoked(ctx, es, runID, actor, mc, claim, &out); err != nil {
+			return out, err
 		}
 	}
-	for _, h := range held {
-		if err := es.MarkEpochRevoked(ctx, runID, h.jti, h.target); err != nil {
-			return out, fmt.Errorf("broker: mark a pause's revoked credential: %w", err)
+	if len(asked) == 0 {
+		return out, nil
+	}
+	if b.tokenSeal == nil {
+		return out, errors.New("broker: a pause's github token hand-back is pending, and this broker has no token seal")
+	}
+	jtis := make([]string, len(asked))
+	for i, a := range asked {
+		jtis[i] = a.mc.JTI
+	}
+	got, err := b.tokenSeal.queueForPause(ctx, runID, jtis)
+	if err != nil {
+		return out, fmt.Errorf("broker: queue github token revokes: %w", err)
+	}
+	b.kickGitHubRevokes()
+	for _, a := range asked {
+		if a.claim.Target = got[a.mc.JTI]; a.claim.Target == "" || a.claim.Target == targetRevokePending {
+			return out, fmt.Errorf("broker: no hand-back outcome stored for a pause's github token %s", a.mc.JTI)
 		}
-		out.Credentials++
-		if h.target == targetRevokeQueued {
-			out.GitHubQueued++
+		if err := b.epochRevoked(ctx, es, runID, actor, a.mc, a.claim, &out); err != nil {
+			return out, err
 		}
 	}
 	return out, nil
+}
+
+// epochRevoked writes mc's credential.revoke row with its claim's id, time and stored target_revoke, then marks it
+// and counts it in out: a retry writes the same row and counts what the first pass recorded.
+func (b *Broker) epochRevoked(ctx context.Context, es epochStore, runID uuid.UUID, actor string, mc MintedCredential, claim EpochClaim, out *EpochRevoke) error {
+	d := map[string]any{
+		"jti":       mc.JTI,
+		"kind":      mc.Kind,
+		"note":      epochRevokeNote(mc.Kind),
+		"scope":     "run_pause",
+		"pause_gen": claim.Gen,
+	}
+	if claim.Target != "" {
+		d["target_revoke"] = claim.Target
+	}
+	data, _ := json.Marshal(d)
+	ev := types.AuditEvent{
+		ID:        claim.EventID,
+		Time:      claim.EventTime,
+		RunID:     &runID,
+		ActorType: types.ActorSystem,
+		Actor:     "wardyn-broker",
+		Action:    "credential.revoke",
+		Target:    actor,
+		Outcome:   "success",
+		Data:      data,
+	}
+	if err := b.audit.Record(ctx, ev); err != nil && !errors.Is(err, audit.ErrSpooled) {
+		audit.LogWriteFailure(ctx, ev, err)
+		return fmt.Errorf("broker: record a pause's credential revoke row: %w", err)
+	}
+	if err := es.MarkEpochRevoked(ctx, runID, mc.JTI); err != nil {
+		return fmt.Errorf("broker: mark a pause's revoked credential: %w", err)
+	}
+	out.Credentials++
+	if claim.Target == targetRevokeQueued {
+		out.GitHubQueued++
+	}
+	return nil
 }
 
 // epochGitHubStates answers target_revoke for each github_token among minted, read only (githubRevokeStates). It is

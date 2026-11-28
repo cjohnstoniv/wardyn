@@ -42,29 +42,28 @@ func (s *PgxStore) UnrevokedMints(ctx context.Context, runID uuid.UUID) ([]Minte
 }
 
 // claimEpochRevokeSQL claims jti for the stopped pause of generation $3 with a fresh event id and time, or returns
-// the claim already stored, so every retry writes the same audit event.
+// the claim already stored, so every retry writes the same audit event with the target_revoke its first pass recorded.
 const claimEpochRevokeSQL = `
 WITH ins AS (INSERT INTO run_pause_revoked_jtis (run_id, jti, pause_gen, kind, target_revoke, event_id, event_time)
              VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (run_id, jti) DO NOTHING
-             RETURNING event_id, event_time, pause_gen)
-SELECT event_id, event_time, pause_gen FROM ins
+             RETURNING event_id, event_time, pause_gen, target_revoke)
+SELECT event_id, event_time, pause_gen, target_revoke FROM ins
 UNION ALL
-SELECT event_id, event_time, pause_gen FROM run_pause_revoked_jtis
+SELECT event_id, event_time, pause_gen, target_revoke FROM run_pause_revoked_jtis
  WHERE run_id = $1 AND jti = $2 AND NOT EXISTS (SELECT 1 FROM ins)`
 
 // ClaimEpochRevoke claims jti's revoke for generation gen before its audit event is written, and returns the event's
-// id and time and the generation that holds the claim (an earlier one, when its event was never accepted).
+// id and time, the generation that holds the claim (an earlier one, when its event was never accepted) and its stored
+// target_revoke.
 func (s *PgxStore) ClaimEpochRevoke(ctx context.Context, runID uuid.UUID, gen int64, jti, kind, targetRevoke string) (EpochClaim, error) {
 	var c EpochClaim
 	err := s.Pool.QueryRow(ctx, claimEpochRevokeSQL, runID, jti, gen, kind, targetRevoke, uuid.New(),
-		time.Now().UTC().Truncate(time.Microsecond)).Scan(&c.EventID, &c.EventTime, &c.Gen)
+		time.Now().UTC().Truncate(time.Microsecond)).Scan(&c.EventID, &c.EventTime, &c.Gen, &c.Target)
 	return c, err
 }
 
-// MarkEpochRevoked records that jti's revoke event was accepted, and for a github_token its target_revoke once its
-// hand-back was queued, so no later pass lists it.
-func (s *PgxStore) MarkEpochRevoked(ctx context.Context, runID uuid.UUID, jti, targetRevoke string) error {
-	_, err := s.Pool.Exec(ctx, `UPDATE run_pause_revoked_jtis SET audited = true, target_revoke = COALESCE(NULLIF($3, ''), target_revoke)
-		WHERE run_id = $1 AND jti = $2`, runID, jti, targetRevoke)
+// MarkEpochRevoked records that jti's revoke event was accepted, so no later pass lists it.
+func (s *PgxStore) MarkEpochRevoked(ctx context.Context, runID uuid.UUID, jti string) error {
+	_, err := s.Pool.Exec(ctx, `UPDATE run_pause_revoked_jtis SET audited = true WHERE run_id = $1 AND jti = $2`, runID, jti)
 	return err
 }

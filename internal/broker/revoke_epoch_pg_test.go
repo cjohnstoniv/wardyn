@@ -4,6 +4,9 @@
 package broker
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -12,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -204,4 +208,130 @@ func TestPG_RevokeEpoch_GitHubTargetRevoke(t *testing.T) {
 			t.Fatalf("a log line carries the token value %q", tok)
 		}
 	}
+}
+
+// epochHookStore is the PG store with a hook before each claim, and a mark that fails once for each jti in failMark.
+type epochHookStore struct {
+	*PgxStore
+	beforeClaim func(jti string)
+	failMark    map[string]bool
+}
+
+func (s *epochHookStore) ClaimEpochRevoke(ctx context.Context, runID uuid.UUID, gen int64, jti, kind, target string) (EpochClaim, error) {
+	if s.beforeClaim != nil {
+		s.beforeClaim(jti)
+	}
+	return s.PgxStore.ClaimEpochRevoke(ctx, runID, gen, jti, kind, target)
+}
+
+func (s *epochHookStore) MarkEpochRevoked(ctx context.Context, runID uuid.UUID, jti string) error {
+	if s.failMark[jti] {
+		delete(s.failMark, jti)
+		return errors.New("planted mark failure")
+	}
+	return s.PgxStore.MarkEpochRevoked(ctx, runID, jti)
+}
+
+// A token read as held that runs out before the pause asks for it is recorded as expired, on its audit row, its
+// revoked row and the count: never queued, and the worker gets nothing.
+func TestPG_RevokeEpoch_ExpiresBeforeQueue(t *testing.T) {
+	f := newSealFixture(t, true)
+	ctx := store.WithAuditReplay(t.Context())
+	live, err := f.b.MintForGrant(ctx, callerFor(f.runID), f.grantID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := &epochHookStore{PgxStore: NewPgxStore(f.pool), beforeClaim: func(jti string) {
+		if _, err := f.pool.Exec(ctx, `UPDATE run_github_token_seals SET expires_at = now() - interval '1 second' WHERE run_id = $1 AND jti = $2`, f.runID, jti); err != nil {
+			t.Error(err)
+		}
+	}}
+	b := New(hs, nil, poolAudit{f.pool}, nil, f.gh).WithTokenSeal(f.seal)
+	got, err := b.RevokeEpoch(ctx, f.runID, time.Now().UnixMicro())
+	if err != nil || got.Credentials != 1 || got.GitHubQueued != 0 {
+		t.Fatalf("RevokeEpoch = %+v, %v; want 1 credential, none queued", got, err)
+	}
+	rows := auditRows(t, f.pool, f.runID, "credential.revoke")
+	if len(rows) != 1 || rows[0]["target_revoke"] != sealExpired {
+		t.Fatalf("credential.revoke rows = %v; want one with target_revoke expired", rows)
+	}
+	if row := f.pauseRevokedRows(t)[live.JTI]; row[1] != sealExpired || row[2] != true {
+		t.Fatalf("revoked row = %v; want expired, audited", row)
+	}
+	if r := f.row(t, live.JTI); r.outcome != sealExpired || r.due {
+		t.Fatalf("seal row = %+v; want ended expired, never queued", r)
+	}
+}
+
+// A token queued by a pass whose mark then failed, and handed back by the worker before the retry, is still counted
+// queued on the retry, with the one audit row its first pass wrote: same id, same payload.
+func TestPG_RevokeEpoch_RetryAfterWorkerKeepsQueued(t *testing.T) {
+	f := newSealFixture(t, true)
+	ctx := store.WithAuditReplay(t.Context())
+	live, err := f.b.MintForGrant(ctx, callerFor(f.runID), f.grantID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := &epochHookStore{PgxStore: NewPgxStore(f.pool), failMark: map[string]bool{live.JTI: true}}
+	b := New(hs, nil, poolAudit{f.pool}, nil, f.gh).WithTokenSeal(f.seal)
+	gen := time.Now().UnixMicro()
+	if _, err := b.RevokeEpoch(ctx, f.runID, gen); err == nil || !strings.Contains(err.Error(), "planted mark failure") {
+		t.Fatalf("first pass = %v; want the planted mark failure", err)
+	}
+	first := auditEvents(t, f.pool, f.runID, "credential.revoke")
+	if len(first) != 1 || first[0].data["target_revoke"] != targetRevokeQueued {
+		t.Fatalf("after the first pass: %v; want one credential.revoke row, queued", first)
+	}
+	ok := newGHServer(t, func(string, int) int { return http.StatusNoContent })
+	f.workerBroker(t, ok).githubRevokePass(t.Context())
+	if r := f.row(t, live.JTI); r.outcome != sealHandedBack {
+		t.Fatalf("seal row after the worker = %+v; want handed_back", r)
+	}
+	got, err := b.RevokeEpoch(ctx, f.runID, gen)
+	if err != nil || got.Credentials != 1 || got.GitHubQueued != 1 {
+		t.Fatalf("retry = %+v, %v; want 1 credential, 1 queued", got, err)
+	}
+	again := auditEvents(t, f.pool, f.runID, "credential.revoke")
+	if len(again) != 1 || again[0].id != first[0].id || again[0].raw != first[0].raw {
+		t.Fatalf("after the retry: %v; want the first pass's one row unchanged (%v)", again, first)
+	}
+	if row := f.pauseRevokedRows(t)[live.JTI]; row[1] != targetRevokeQueued || row[2] != true {
+		t.Fatalf("revoked row = %v; want queued, audited", row)
+	}
+	var n int
+	if err := f.pool.QueryRow(t.Context(), `SELECT count(*) FROM run_pause_revoked_jtis WHERE run_id = $1 AND pause_gen = $2 AND audited AND target_revoke = 'queued'`,
+		f.runID, gen).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("the generation's queued count = %d, %v; want 1", n, err)
+	}
+}
+
+type auditEvent struct {
+	id   uuid.UUID
+	raw  string
+	data map[string]any
+}
+
+// auditEvents answers run's rows of action with their id and raw data, in order.
+func auditEvents(t *testing.T, pool *pgxpool.Pool, runID uuid.UUID, action string) []auditEvent {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), `SELECT id, data::text FROM audit_events WHERE run_id = $1 AND action = $2 ORDER BY seq`, runID, action)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []auditEvent
+	for rows.Next() {
+		var e auditEvent
+		if err := rows.Scan(&e.id, &e.raw); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(e.raw), &e.data); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }

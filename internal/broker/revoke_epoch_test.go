@@ -40,7 +40,7 @@ func (d *epochDB) UnrevokedMints(context.Context, uuid.UUID) ([]MintedCredential
 	return out, nil
 }
 
-func (d *epochDB) ClaimEpochRevoke(_ context.Context, _ uuid.UUID, gen int64, jti, _, _ string) (EpochClaim, error) {
+func (d *epochDB) ClaimEpochRevoke(_ context.Context, _ uuid.UUID, gen int64, jti, _, target string) (EpochClaim, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.claims == nil {
@@ -48,13 +48,13 @@ func (d *epochDB) ClaimEpochRevoke(_ context.Context, _ uuid.UUID, gen int64, jt
 	}
 	c, ok := d.claims[jti]
 	if !ok {
-		c = EpochClaim{EventID: uuid.New(), EventTime: time.Now().UTC().Truncate(time.Microsecond), Gen: gen}
+		c = EpochClaim{EventID: uuid.New(), EventTime: time.Now().UTC().Truncate(time.Microsecond), Gen: gen, Target: target}
 		d.claims[jti] = c
 	}
 	return c, nil
 }
 
-func (d *epochDB) MarkEpochRevoked(_ context.Context, _ uuid.UUID, jti, _ string) error {
+func (d *epochDB) MarkEpochRevoked(_ context.Context, _ uuid.UUID, jti string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if err := d.markErr; err != nil {
