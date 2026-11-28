@@ -387,15 +387,19 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
   // by the server's own cap only.
   const pendingRowsRef = React.useRef<ApprovalRequest[]>([]);
   const waitingRowsRef = React.useRef<ApprovalRequest[]>([]);
-  // The cap on a request is the tighter one when both lists carry it.
-  const latestCap = (id: string, a: ApprovalRequest[], b: ApprovalRequest[]): ApprovalScope | undefined =>
-    [a.find((x) => x.id === id)?.max_scope, b.find((x) => x.id === id)?.max_scope].reduce<ApprovalScope | undefined>(
-      (t, c) => (!c ? t : !t || aboveCap(t, c) ? c : t),
-      undefined,
-    );
+  // What the newest rows say about a request: whether either list holds it, and its cap, which is the tighter one when
+  // both lists carry one. A row that is present with no cap lifts the cap; a request in neither list says nothing.
+  const latestCap = (id: string, a: ApprovalRequest[], b: ApprovalRequest[]): { present: boolean; cap?: ApprovalScope } => {
+    const rows = [a.find((x) => x.id === id), b.find((x) => x.id === id)].filter((x): x is ApprovalRequest => !!x);
+    return {
+      present: rows.length > 0,
+      cap: rows.map((r) => r.max_scope).reduce<ApprovalScope | undefined>((t, c) => (!c ? t : !t || aboveCap(t, c) ? c : t), undefined),
+    };
+  };
   // The open dialog's cap follows the latest rows, as Run Detail's does, and is memoised on the value so a poll with an
   // equal cap hands the dialog the same object. A request that has left both lists keeps the cap it opened with.
-  const promptMax = prompt ? (latestCap(prompt.id, pendingItems, waitingRows) ?? prompt.maxScope) : undefined;
+  const latest = prompt ? latestCap(prompt.id, pendingItems, waitingRows) : null;
+  const promptMax = prompt ? (latest?.present ? latest.cap : prompt.maxScope) : undefined;
   const dialogPrompt = React.useMemo(() => (prompt ? { ...prompt, maxScope: promptMax } : null), [prompt, promptMax]);
   const [waitingTruncated, setWaitingTruncated] = React.useState(false);
   const [waitingStatus, setWaitingStatus] = React.useState<"idle" | "loading" | "error" | "ready">("idle");
@@ -690,7 +694,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
     if (!prompt) return false;
     // The cap as of the newest answers received, not the last render: a scope above it is not sent, the dialog narrows
     // on its next render, and a second click sends the narrowed one.
-    if (prompt.kind === "egress_domain" && aboveCap(decisionScope, latestCap(prompt.id, pendingRowsRef.current, waitingRowsRef.current))) return false;
+    if (prompt.kind === "egress_domain" && aboveCap(decisionScope, latestCap(prompt.id, pendingRowsRef.current, waitingRowsRef.current).cap)) return false;
     const id = prompt.id;
     markDeciding(id);
     try {
