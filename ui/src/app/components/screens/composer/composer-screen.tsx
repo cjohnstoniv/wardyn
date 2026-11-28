@@ -462,7 +462,8 @@ export function ComposerScreen() {
                     purpose: purpose === "review" ? T.REVIEW : T.COMPOSE,
                     provider: session.provider,
                     model: session.model,
-                    linked: target.id ?? "",
+                    // Only a change is a linked change: a unit or template id is the draft's own target, not an approved change.
+                    linked: target.kind === "change" ? (target.id ?? "") : "",
                     runHref: session.run_id ? `/runs/${session.run_id}` : null,
                   }}
                 />
