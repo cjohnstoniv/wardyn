@@ -205,6 +205,12 @@ func (s *stopStore) PauseRevokeFor(ctx context.Context, id uuid.UUID, gen int64)
 
 var _ store.RunTokenEpoch = (*stopStore)(nil)
 
+// RevokeEpoch makes the fixtures' broker revoke epochs as the production broker does; it minted nothing, so it
+// revokes nothing. A stopped pause refuses its Resume, and fails its settle, on a broker without the method.
+func (b *raceBroker) RevokeEpoch(context.Context, uuid.UUID, int64) (broker.EpochRevoke, error) {
+	return broker.EpochRevoke{}, nil
+}
+
 // recIdentity records the identity revokes a pause makes.
 type recIdentity struct {
 	identity.Provider
