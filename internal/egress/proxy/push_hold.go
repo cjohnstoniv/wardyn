@@ -466,7 +466,7 @@ func (p *Proxy) awaitPushDecision(w http.ResponseWriter, r *http.Request, hold t
 		case <-ctx.Done():
 			remedy := "the request is still in the console; push the same commits again once it is approved"
 			if p.pushHolds.unattended {
-				remedy = "the request stays open in the console; this run pushes the same commits again to go through once it is approved"
+				remedy = "the request stays open in the console; once it is approved, push the same commits again"
 			}
 			return refuse(ruleSourceGitPushHeld,
 				fmt.Sprintf("%s, and nobody decided within %s", headline, hold.Round(time.Millisecond)), // a capped hold is not a whole second
