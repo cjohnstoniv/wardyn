@@ -71,6 +71,7 @@ const wallsClassifyDroppedPrefix = "egress:dropped-decisions-"
 var wallsClassifyFault = wallsClassifySet(
 	"builtin:dial-failed", "builtin:tunnel-failed", "builtin:resolve-failed",
 	"builtin:upstream-protocol-mismatch", "policy:evaluator-error", "credential:reauth-timeout",
+	"brokered:mcp:relay-down",
 )
 
 // wallsClassifyToolDeny are the deny sources of a tool call refused by tool rules.
@@ -107,7 +108,8 @@ var wallsClassifyRefusal = wallsClassifySet(
 	"brokered:mcp:unbound", "brokered:mcp:not-enabled", "brokered:mcp:encoding", "brokered:mcp:request",
 	"brokered:mcp:credential", "brokered:mcp:redirect", "brokered:mcp:direct",
 	"brokered:mcp:approval-denied", "brokered:mcp:approval-closed", "brokered:mcp:approval-refused",
-	"brokered:mcp:approval-sent", "brokered:mcp:list-unreadable",
+	"brokered:mcp:approval-sent", "brokered:mcp:list-unreadable", "brokered:mcp:header-mismatch",
+	"brokered:mcp:relay-refused", "relay:mcp:unbound",
 )
 
 func wallsClassifySet(sources ...string) map[string]struct{} {
