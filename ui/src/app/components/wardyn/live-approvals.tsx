@@ -354,7 +354,7 @@ export function LiveApprovals({
     // in, the run ended, or the 24h sweeper aged it out — so without this the
     // person who just completed a device flow sees nothing at all.
     //
-    // It says "Signed in" and NOTHING MORE (round-2 UX S10, Codex #5):
+    // It says "Signed in" and nothing more:
     // APPROVED proves the sign-in landed and proves nothing about the run —
     // the hold may have timed out first, the SDK may have disconnected, or
     // the final resolve may have refused a roster drift. A "the run is
