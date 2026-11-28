@@ -6,13 +6,17 @@ package api
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // countFilterStore is recordingRunsStore that also keeps the filter of every hidden-count read.
@@ -114,5 +118,65 @@ func TestListRunsFiltered_NeedsIgnoresEndedAfter(t *testing.T) {
 		if !f.EndedAfter.IsZero() {
 			t.Errorf("status=needs read with EndedAfter %v", f.EndedAfter)
 		}
+	}
+}
+
+// ended_after on its own, with no view, still takes the filtered route: it is validated and echoed.
+func TestListRunsFiltered_EndedAfterAloneTakesTheFilteredRoute(t *testing.T) {
+	srv, rec := endedAfterFixture(t)
+	sess := ssoSession(t, "sub-cut", "cut@corp.example", oidc.RoleUser)
+	cut := time.Now().UTC().Truncate(time.Second).Add(-time.Hour).Format(time.RFC3339)
+
+	w := doSSO(t, srv, http.MethodGet, "/api/v1/runs?ended_after="+cut, sess, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("standalone ended_after: status = %d, body=%s", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get("X-Wardyn-Ended-After"); got != cut {
+		t.Errorf("X-Wardyn-Ended-After = %q, want %q", got, cut)
+	}
+	if listed := rec.seen(); len(listed) != 1 || listed[0].EndedAfter.IsZero() {
+		t.Errorf("the list read saw %+v, want one filter carrying the cut", listed)
+	}
+
+	bad := doSSO(t, srv, http.MethodGet, "/api/v1/runs?ended_after=yesterday", sess, "")
+	if bad.Code != http.StatusBadRequest {
+		t.Fatalf("standalone invalid ended_after: status = %d, want 400; body=%s", bad.Code, bad.Body.String())
+	}
+	if got := errorReason(bad); got != reasonInvalidEndedAfterParam {
+		t.Errorf("reason = %q, want %q", got, reasonInvalidEndedAfterParam)
+	}
+}
+
+// A member's standalone ended_after is still scoped to the member's own runs.
+func TestListRunsFiltered_EndedAfterAloneKeepsAMemberInScope(t *testing.T) {
+	srv, rec := endedAfterFixture(t)
+	sess := ssoSession(t, "sub-cut", "cut@corp.example", oidc.RoleUser)
+	seed := func(createdBy string) uuid.UUID {
+		id := uuid.New()
+		ast := rec.recordingRunsStore.fakeRunsFilteredStore.authzStore
+		ast.mu.Lock()
+		ast.runs[id] = types.AgentRun{ID: id, CreatedBy: createdBy, State: types.RunRunning, Agent: "claude-code"}
+		ast.mu.Unlock()
+		return id
+	}
+	own, foreign := seed("sub-cut"), seed("someone-else")
+
+	cut := time.Now().UTC().Truncate(time.Second).Add(-time.Hour).Format(time.RFC3339)
+	w := doSSO(t, srv, http.MethodGet, "/api/v1/runs?ended_after="+cut, sess, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get("X-Wardyn-Ended-After"); got != cut {
+		t.Errorf("X-Wardyn-Ended-After = %q, want %q: the filtered route did not run", got, cut)
+	}
+	if listed := rec.seen(); len(listed) != 1 || listed[0].Owner != "sub-cut" {
+		t.Errorf("the list read saw %+v, want one filter scoped to the member", listed)
+	}
+	var ids []uuid.UUID
+	for _, run := range decodeJSON[[]types.AgentRun](t, w) {
+		ids = append(ids, run.ID)
+	}
+	if !slices.Contains(ids, own) || slices.Contains(ids, foreign) {
+		t.Errorf("listed runs = %v, want the member's %s and not %s", ids, own, foreign)
 	}
 }
