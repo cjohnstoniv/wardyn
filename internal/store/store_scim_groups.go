@@ -65,7 +65,7 @@ type ScimGroupStore interface {
 	// DeleteScimGroup deletes the group only when nothing it removes is still owed (ErrGroupRemovalOwed).
 	DeleteScimGroup(ctx context.Context, id uuid.UUID) error
 	PendingGroupRemovals(ctx context.Context, issuer, tenant string, idleFor time.Duration, limit int) ([]PendingGroupRemoval, error)
-	GroupRemovalFailures(ctx context.Context, limit int) ([]DeprovisionFailure, error)
+	GroupRemovalFailures(ctx context.Context, issuer, tenant string, limit int) ([]DeprovisionFailure, error)
 }
 
 // PendingGroupRemoval is one person's removal from one group with ledger rows still pending.
@@ -342,15 +342,18 @@ func (s PG) PendingGroupRemovals(ctx context.Context, issuer, tenant string, idl
 
 // GroupRemovalFailures is ListDeprovisionFailures for the pendingGroupRemovalWhere rows, and every owed
 // refusal row of a group removal even once the person is a member again, with a recorded error: one row per
-// identity and step, with the error of the target touched last.
-func (s PG) GroupRemovalFailures(ctx context.Context, limit int) ([]DeprovisionFailure, error) {
+// identity and step, with the error of the target touched last. Only a person of the given issuer, and of the
+// tenant when one is given and the row records one, is listed, and that is decided before the limit, as
+// ListDeprovisionFailures decides it.
+func (s PG) GroupRemovalFailures(ctx context.Context, issuer, tenant string, limit int) ([]DeprovisionFailure, error) {
 	return collect(ctx, s.Pool, "list", "group removal failures", `
 		SELECT j.identity_id, j.kind, j.step, (array_agg(j.last_error ORDER BY j.updated_at DESC))[1]
-		  FROM deprovision_jobs j
+		  FROM deprovision_jobs j JOIN principal_identities pi ON pi.id = j.identity_id
 		 WHERE (`+pendingGroupRemovalWhere+`
 		        OR (j.kind = 'group_remove' AND j.state = 'pending' AND starts_with(j.step, $2))) AND j.last_error <> ''
+		   AND pi.issuer = $3 AND ($4::text = '' OR pi.tenant_id = '' OR pi.tenant_id = $4::text)
 		 GROUP BY j.identity_id, j.kind, j.step
-		 ORDER BY min(j.created_at), j.identity_id, j.step LIMIT $1`, []any{limit, JobStepRefusalAudit}, func(r pgx.Row) (DeprovisionFailure, error) {
+		 ORDER BY min(j.created_at), j.identity_id, j.step LIMIT $1`, []any{limit, JobStepRefusalAudit, issuer, tenant}, func(r pgx.Row) (DeprovisionFailure, error) {
 		var f DeprovisionFailure
 		return f, r.Scan(&f.IdentityID, &f.Kind, &f.Step, &f.LastError)
 	})

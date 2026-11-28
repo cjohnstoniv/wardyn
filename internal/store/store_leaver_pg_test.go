@@ -421,7 +421,7 @@ func TestPG_ScimEmailRenameReplacesTheAddress(t *testing.T) {
 	if aliases, err := st.IdentityAliasValues(ctx, row.ID); err != nil || !slices.Contains(aliases, "old@corp.example") || !slices.Contains(aliases, "new@corp.example") {
 		t.Errorf("aliases = %v, %v; want both addresses", aliases, err)
 	}
-	if found, err := st.SearchIdentities(ctx, idIssuer, store.SearchEmail, "old@corp.example", 10); err != nil || len(found) != 1 || found[0].ID != row.ID {
+	if found, err := st.SearchIdentities(ctx, idIssuer, "", store.SearchEmail, "old@corp.example", 10); err != nil || len(found) != 1 || found[0].ID != row.ID {
 		t.Errorf("search by the old address = %+v, %v; want the identity", found, err)
 	}
 	if row, err = st.ApplyIdentityUpdate(ctx, row.ID, store.IdentityUpdate{Emails: []string{"third@corp.example"}}, now); err != nil || row.EmailLower != "new@corp.example" {
@@ -467,7 +467,7 @@ func TestPG_ScimLookupsMatchTheirOrForm(t *testing.T) {
 	} {
 		for _, v := range values {
 			for _, limit := range []int{10, 1} {
-				got, err := st.SearchIdentities(ctx, idIssuer, attr, v, limit)
+				got, err := st.SearchIdentities(ctx, idIssuer, "", attr, v, limit)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -524,7 +524,7 @@ func TestPG_ScimLookupsUseTheirIndexes(t *testing.T) {
 	}
 	const aliasIdx = "principal_identity_aliases_value_lower_idx"
 	search := func(issuer, attr, value string) func(store.PG) {
-		return func(st store.PG) { _, _ = st.SearchIdentities(ctx, issuer, attr, value, 10) }
+		return func(st store.PG) { _, _ = st.SearchIdentities(ctx, issuer, "", attr, value, 10) }
 	}
 	byAlias := func(issuer string) func(store.PG) {
 		return func(st store.PG) { _, _ = st.IdentitiesByAlias(ctx, issuer, "u77@corp.example") }

@@ -102,8 +102,8 @@ type scimCovCreate struct {
 }
 
 type scimCovSearch struct {
-	Issuer, Attr, Value string
-	Limit               int
+	Issuer, Tenant, Attr, Value string
+	Limit                       int
 }
 
 type scimCovOwnerWrite struct {
@@ -328,10 +328,10 @@ func (s *scimCovStore) hasAlias(id uuid.UUID, kind, v string) bool {
 		(kind == "" && slices.ContainsFunc(s.aliases[id], func(a scimCovAlias) bool { return a.value == v }))
 }
 
-func (s *scimCovStore) SearchIdentities(_ context.Context, issuer, attr, value string, limit int) ([]store.PrincipalIdentity, error) {
+func (s *scimCovStore) SearchIdentities(_ context.Context, issuer, tenant, attr, value string, limit int) ([]store.PrincipalIdentity, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.searches = append(s.searches, scimCovSearch{issuer, attr, value, limit})
+	s.searches = append(s.searches, scimCovSearch{issuer, tenant, attr, value, limit})
 	if err := s.enter("SearchIdentities"); err != nil {
 		return nil, err
 	}
@@ -350,7 +350,7 @@ func (s *scimCovStore) SearchIdentities(_ context.Context, issuer, attr, value s
 		default:
 			return nil, fmt.Errorf("store: search identities: unknown attribute %q", attr)
 		}
-		if hit && i.Issuer == issuer {
+		if hit && i.Issuer == issuer && (tenant == "" || i.TenantID == "" || i.TenantID == tenant) {
 			out = append(out, *i)
 		}
 	}
@@ -1020,10 +1020,14 @@ func (s *scimCovStore) PendingGroupRemovals(_ context.Context, issuer, tenant st
 	return out, nil
 }
 
-func (s *scimCovStore) GroupRemovalFailures(context.Context, int) ([]store.DeprovisionFailure, error) {
+func (s *scimCovStore) GroupRemovalFailures(_ context.Context, issuer, tenant string, _ int) ([]store.DeprovisionFailure, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return nil, s.enter("GroupRemovalFailures")
+	if err := s.enter("GroupRemovalFailures"); err != nil {
+		return nil, err
+	}
+	s.recordScope("GroupRemovalFailures", issuer, tenant)
+	return nil, nil
 }
 
 // ---- the ordinary store calls a suspension, a purge and the status read make ----
@@ -1229,9 +1233,38 @@ type scimCovPaged struct {
 	*scimCovStore
 	audit   []types.AuditEvent
 	filters []store.AuditFilter
+	// offsets is the Offset of every page read; afters the cursor of every keyset read.
+	offsets []int
+	afters  []int64
 	// err fails the audit read, of the one action errAction when that is set.
 	err       error
 	errAction string
+}
+
+// QueryAuditEventsFilteredAfter is the keyset read: the rows of audit are newest first, so row i has seq
+// len(audit)-i, and a page holds the matches below the cursor (afterSeq 0 starts at the newest).
+func (p *scimCovPaged) QueryAuditEventsFilteredAfter(_ context.Context, _ *uuid.UUID, f store.AuditFilter, afterSeq int64, limit int) ([]types.AuditEvent, int64, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.calls = append(p.calls, "QueryAuditEventsFilteredAfter")
+	p.filters = append(p.filters, f)
+	p.afters = append(p.afters, afterSeq)
+	if p.err != nil && (p.errAction == "" || p.errAction == f.Action) {
+		return nil, 0, p.err
+	}
+	var out []types.AuditEvent
+	last := afterSeq
+	for i, ev := range p.audit {
+		seq := int64(len(p.audit) - i)
+		if (afterSeq > 0 && seq >= afterSeq) || !f.Matches(ev) {
+			continue
+		}
+		if limit > 0 && len(out) == limit {
+			break
+		}
+		out, last = append(out, ev), seq
+	}
+	return out, last, nil
 }
 
 func (p *scimCovPaged) QueryAuditEventsFilteredPage(_ context.Context, _ *uuid.UUID, f store.AuditFilter, page store.Page) ([]types.AuditEvent, error) {
@@ -1239,6 +1272,7 @@ func (p *scimCovPaged) QueryAuditEventsFilteredPage(_ context.Context, _ *uuid.U
 	defer p.mu.Unlock()
 	p.calls = append(p.calls, "QueryAuditEventsFilteredPage")
 	p.filters = append(p.filters, f)
+	p.offsets = append(p.offsets, page.Offset)
 	if p.err != nil && (p.errAction == "" || p.errAction == f.Action) {
 		return nil, p.err
 	}
@@ -1248,7 +1282,8 @@ func (p *scimCovPaged) QueryAuditEventsFilteredPage(_ context.Context, _ *uuid.U
 			out = append(out, ev)
 		}
 	}
-	if page.Limit > 0 && len(out) > page.Limit { // the limit applies after the filter, as the store's does
+	out = out[min(page.Offset, len(out)):] // the offset and the limit apply after the filter, as the store's do
+	if page.Limit > 0 && len(out) > page.Limit {
 		out = out[:page.Limit]
 	}
 	return out, nil

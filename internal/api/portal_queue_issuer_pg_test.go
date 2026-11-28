@@ -201,6 +201,10 @@ func TestPortalDisable_QueuedRunStillStarts_PG(t *testing.T) {
 func (e *queueEnv) portalBearer(t *testing.T, d types.Delegate, person string) (string, string) {
 	t.Helper()
 	ctx := context.Background()
+	// A portal grant is served only where the person's cutoff can be checked, as wardynd wires every replica.
+	if e.srv.cfg.SessionRevocations == nil && e.srv.cfg.PortalRevocations == nil {
+		e.srv.cfg.PortalRevocations = &pgTestRevocations{pool: e.pool, st: e.pg}
+	}
 	principal := types.PortalPrincipal(d.IssuerKey, person)
 	if _, _, err := e.pg.IssuePortalIdentity(ctx, principal, d.IssuerKey, "", d.Issuer, d.ID, d.AdmissionRev); err != nil {
 		t.Fatal(err)

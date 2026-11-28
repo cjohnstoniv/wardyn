@@ -45,6 +45,12 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - With `WARDYN_START_AFTER_READBACK=on`, a run with extra containers is refused at create, and at dispatch when it was created before the setting: an extra container's command started with the sandbox and could change the shared work folder and drives before the proxy confirmed the run's policy.
 - A run that would mount a person's drive writable is checked again just before its sandbox is made: when the drive's write access was turned off since launch, or cannot be read, the run fails instead of mounting the drive writable. Turning a team drive's `members_can_write` off used to leave a run launched before that with a writable mount.
 - On Kubernetes, a CC2 or CC3 run's RuntimeClass is held at each create to the scheduling rule the runner applies at boot. A class made or changed after boot that let its pods onto any node, or onto the nodes other pods use, was admitted.
+- A SCIM user search (`userName`, `externalId` or `emails.value`) under an identity provider that serves more than one tenant now returns only people of the configured tenant, as reading a user by id already did. It used to list another tenant's people, with their work email and active state.
+- An issuer portal's token exchange now checks the person's suspension cutoff when console sign-in is not configured. A person suspended and then reactivated could otherwise exchange a provider token issued before the suspension. A server with no cutoff store to check refuses every issuer portal exchange.
+- `GET /scim/status` under an identity provider that serves more than one tenant now lists only the configured tenant's failed group removals and drives to reclaim. It used to show another tenant's people there, and their rows could fill the list and hide this tenant's.
+- An issuer portal exchange for a person suspended while the exchange was running is now refused and mints no grant. It used to return a grant to the portal.
+- A server with no session cutoff store now answers an issuer portal grant with 503 `token_lookup_unavailable`, as it does when the cutoff cannot be read. It used to accept a grant minted on another server without checking the person's cutoff.
+- A drive that was reclaimed after its person's purge no longer comes back on `GET /scim/status` once 200 newer reclaims are recorded.
 
 ### Fixed
 

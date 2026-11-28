@@ -350,8 +350,9 @@ func (s *Server) handleSCIMDeleteGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The cuts are recorded. A removal whose audit row is still owed is finished here before the 204; one that
-	// fails stays pending, and the 5xx says so. The sweeper finishes this issuer's; another issuer's member's owed
-	// row is left for an operator (/scim/status lists it).
+	// fails stays pending, and the 5xx says so. The sweeper finishes the owed rows of this issuer and tenant. One
+	// of another issuer's or tenant's member stays pending in the ledger: neither this server's sweeper nor its
+	// /scim/status reads it, since both are scoped to the SCIM issuer and tenant before their limits.
 	ids, err := st.GroupRemovalIdentities(ctx, g.ID)
 	if err == nil {
 		err = s.removeGroupMembers(ctx, st, g, ids, slot, true, true)

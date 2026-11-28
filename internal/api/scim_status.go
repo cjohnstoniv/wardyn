@@ -121,7 +121,7 @@ func (s *Server) handleSCIMStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A mover stays active, so their failed group removals are listed apart from the leavers'.
-	groupFailures, err := st.GroupRemovalFailures(ctx, scimStatusListCap)
+	groupFailures, err := st.GroupRemovalFailures(ctx, s.cfg.SCIM.Issuer, s.cfg.SCIM.Tenant, scimStatusListCap)
 	if err != nil {
 		writeServerError(w, r, "list group removal failures", err)
 		return
@@ -216,8 +216,11 @@ const scimSlotRecent = 30 * 24 * time.Hour
 // way: DELETE /drives/member/{id}.
 func (s *Server) scimDrivesToReclaim(ctx context.Context, st scimStore, label func(uuid.UUID) (string, error)) ([]scimStatusDrive, error) {
 	out := []scimStatusDrive{}
+	// Another issuer's or tenant's purge is left out before the scan's limit, so it neither shows here nor
+	// crowds this tenant's purges out.
 	rows, err := s.scimAuditRows(ctx, store.AuditFilter{
 		Action: "person.deprovision", DataContains: string(mustJSON(map[string]any{"kind": store.JobKindPurge})),
+		TargetIdentityIssuer: s.cfg.SCIM.Issuer, TargetIdentityTenant: s.cfg.SCIM.Tenant,
 	})
 	if err != nil || len(rows) == 0 {
 		return out, err
@@ -225,16 +228,6 @@ func (s *Server) scimDrivesToReclaim(ctx context.Context, st scimStore, label fu
 	live, err := s.cfg.Store.ListUserDrives(ctx)
 	if err != nil {
 		return nil, err
-	}
-	var reclaims []types.AuditEvent
-	if pager, ok := s.cfg.Store.(store.Pager); ok {
-		// Not scimAuditRows: an operator wrote these, not the SCIM caller.
-		reclaims, err = pager.QueryAuditEventsFilteredPage(ctx, nil, store.AuditFilter{
-			Action: "drive.reclaim", Outcome: "success", Origin: store.AuditOriginOrganisation,
-		}, store.Page{Limit: scimStatusAuditScan})
-		if err != nil {
-			return nil, err
-		}
 	}
 	for _, ev := range rows {
 		var d struct {
@@ -270,9 +263,13 @@ func (s *Server) scimDrivesToReclaim(ctx context.Context, st scimStore, label fu
 			return nil, err
 		}
 		subjects := nonEmptyForms(slices.Concat([]string{ident.EmailLower, ident.Principal}, forms.targets)...)
+		freed, err := s.scimReclaimedAfter(ctx, ev.Time, granted, subjects)
+		if err != nil {
+			return nil, err
+		}
 		var listed []string
 		for _, name := range granted {
-			if !scimReclaimedSince(reclaims, ev.Time, name, subjects) {
+			if !freed[name] {
 				listed = append(listed, name)
 				out = append(out, scimStatusDrive{Person: person, Drive: name, PurgedAt: ev.Time.UTC()})
 			}
@@ -301,6 +298,45 @@ func scimLiveDrives(live []types.UserDriveListItem, grantedNames, memberIDs []st
 		}
 	}
 	return granted, created
+}
+
+// scimReclaimedAfter is the drives among names that a successful drive.reclaim for a user grant under one of
+// subjects freed after since. Not scimAuditRows: an operator wrote these, not the SCIM caller. It reads only the
+// reclaims of those drives from since on, page by page until every name is freed or the rows run out, so no
+// number of other reclaims, newer or of the same drive, can push a matching one out of the read. Each page
+// continues past the previous page's last seq (store.AuditKeysetPager), an index range from the cursor, never a
+// growing OFFSET that re-walks every row before it. A store without the keyset read frees nothing, and every
+// live drive stays listed.
+func (s *Server) scimReclaimedAfter(ctx context.Context, since time.Time, names, subjects []string) (map[string]bool, error) {
+	freed := map[string]bool{}
+	pager, ok := s.cfg.Store.(store.AuditKeysetPager)
+	if !ok || len(names) == 0 {
+		return freed, nil
+	}
+	alts := make([]map[string]string, 0, len(names))
+	for _, name := range names {
+		alts = append(alts, map[string]string{"drive": name, "subject_type": "user"})
+	}
+	f := store.AuditFilter{
+		Action: "drive.reclaim", Outcome: "success", Origin: store.AuditOriginOrganisation, Since: since,
+		DataContainsAny: string(mustJSON(alts)),
+	}
+	var after int64
+	for {
+		page, last, err := pager.QueryAuditEventsFilteredAfter(ctx, nil, f, after, scimStatusAuditScan)
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range names {
+			if !freed[name] && scimReclaimedSince(page, since, name, subjects) {
+				freed[name] = true
+			}
+		}
+		if len(page) < scimStatusAuditScan || !slices.ContainsFunc(names, func(n string) bool { return !freed[n] }) {
+			return freed, nil
+		}
+		after = last
+	}
 }
 
 // scimReclaimedSince reports whether a successful drive.reclaim of drive for a user grant under one of the

@@ -510,7 +510,11 @@ func run() error {
 		// (the read side Middleware checks), given here to internal/api so the
 		// admin revoke-sessions endpoint has the write side. nil exactly when
 		// OIDC is unconfigured — sessionsRevocable's own nil-safe gate on both.
+		// PortalRevocations is the same store for issuer portals alone, wired
+		// with or without console sign-in, so a portal exchange always checks
+		// the person's suspension cutoff.
 		SessionRevocations:            sessionRevocationsFor(feats.authn, pool),
+		PortalRevocations:             portalRevocationsFor(portalIssuers, pool),
 		OperatorEmails:                splitCSV(*f.oidcOperatorEmails),
 		AllowEmailMappings:            *f.oidcAllowEmailMappings,
 		UnverifiedEmailCapGrantsMatch: f.unverifiedEmailGrants(),

@@ -137,7 +137,7 @@ func (s *Server) handleSCIMListUsers(w http.ResponseWriter, r *http.Request) {
 		writeSCIMError(w, perr)
 		return
 	}
-	rows, err := st.SearchIdentities(r.Context(), s.cfg.SCIM.Issuer, f.Attr, f.Value, scimListLimit)
+	rows, err := st.SearchIdentities(r.Context(), s.cfg.SCIM.Issuer, s.cfg.SCIM.Tenant, f.Attr, f.Value, scimListLimit)
 	if err != nil {
 		s.scimServerError(w, r, "search users", err)
 		return
