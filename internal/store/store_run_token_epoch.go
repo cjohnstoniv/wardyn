@@ -222,3 +222,19 @@ func (s PG) MarkPauseEventWritten(ctx context.Context, id, approvalID uuid.UUID)
 	}
 	return nil
 }
+
+// RunMintedGrantIDs lists the grants run id minted a credential for in any epoch: each grant a successful
+// credential.mint row of the run names.
+func (s PG) RunMintedGrantIDs(ctx context.Context, id uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := s.Pool.Query(ctx, `SELECT DISTINCT g.id FROM credential_grants g
+		JOIN audit_events e ON e.run_id = g.run_id AND e.data->>'grant_id' = g.id::text
+		WHERE g.run_id = $1 AND e.action = 'credential.mint' AND e.outcome = 'success'`, id)
+	if err != nil {
+		return nil, fmt.Errorf("store: read a run's minted grants: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return nil, fmt.Errorf("store: read a run's minted grants: %w", err)
+	}
+	return ids, nil
+}

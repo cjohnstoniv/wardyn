@@ -579,3 +579,50 @@ func TestAgentRunAtPause_RecordIsADirectory(t *testing.T) {
 		}
 	}
 }
+
+// TestMove_CarriedStateHarnessResumes: the harness's transcripts reach the work folder through the link, --at-pause
+// records the conversation, and a sandbox holding only the carried work folder resumes it by id in project_path:
+// Claude Code with --resume <id>, Codex with resume <id>.
+func TestMove_CarriedStateHarnessResumes(t *testing.T) {
+	for _, c := range []struct{ image, transcript, want string }{
+		{"claude-code", ".claude/projects/p/" + harnessConvID + ".jsonl", "|claude --resume " + harnessConvID},
+		{"codex-cli", ".codex/sessions/2026/11/27/rollout-2026-11-27T10-00-00-" + harnessConvID + ".jsonl", "|codex resume " + harnessConvID},
+	} {
+		t.Run(c.image, func(t *testing.T) {
+			e := newHarnessEnv(t)
+			proj := filepath.Join(e.home, "work", "repo")
+			if err := os.MkdirAll(proj, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			e.write(".wardyn/workdir", proj, 0o600)
+			if out, err := e.libRun(`link_harness_state ` + c.image); err != nil {
+				t.Fatalf("link_harness_state: %v %s", err, out)
+			}
+			e.write(c.transcript, "{}\n", 0o600)
+			if out, err := e.agentRun(c.image, "--at-pause"); err != nil || !strings.Contains(out, `"conversation_id":"`+harnessConvID+`"`) {
+				t.Fatalf("--at-pause: %v %q", err, out)
+			}
+			// The destination holds only the carried root: the work folder.
+			keep := filepath.Join(t.TempDir(), "work")
+			if err := os.Rename(filepath.Join(e.home, "work"), keep); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.RemoveAll(e.home); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(e.home, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(keep, filepath.Join(e.home, "work")); err != nil {
+				t.Fatal(err)
+			}
+			e.write(".wardyn/prep-done", "", 0o600)
+			if out, err := e.agentRun(c.image, "--continue"); err != nil {
+				t.Fatalf("--continue: %v %s", err, out)
+			}
+			if got := e.stubCalls(); !strings.Contains(got, proj+c.want) {
+				t.Fatalf("calls %q; want %q in %s", got, c.want, proj)
+			}
+		})
+	}
+}

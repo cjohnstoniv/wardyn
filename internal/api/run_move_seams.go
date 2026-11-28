@@ -4,9 +4,19 @@
 package api
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
+	"errors"
+	"path"
 	"slices"
 	"strings"
+
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // harnessResume is the conversation a stopped pause recorded for its run's harness (agent-run --at-pause, which
@@ -53,4 +63,161 @@ func harnessAudit(h harnessResume, ok bool) map[string]any {
 	}
 	return map[string]any{"harness": h.Harness, "resumable": h.Resumable, "conversation_id": h.ConversationID,
 		"project_path": h.ProjectPath, "at_pause": "ok"}
+}
+
+// runMintedGrantsReader is the store read mintAtDestination judges "needed" by (store.PG).
+type runMintedGrantsReader interface {
+	RunMintedGrantIDs(ctx context.Context, id uuid.UUID) ([]uuid.UUID, error)
+}
+
+var _ runMintedGrantsReader = store.PG{}
+
+// errMintedGrantsUnwired is mintAtDestination's answer on a store that cannot say which grants a run minted.
+var errMintedGrantsUnwired = errors.New("api: this store cannot list the grants a run minted")
+
+// mintPlan is the destination's judgement of a moved run's grants: Keep and Drop together are exactly the run's
+// grants, and Reapprove is the kept ones whose spec asks a person again.
+type mintPlan struct {
+	Keep, Drop, Reapprove []uuid.UUID
+}
+
+// grantRefusal is a grant the run has used that the destination withholds: the move is refused, naming the layer.
+type grantRefusal struct {
+	Layer   string
+	GrantID uuid.UUID
+	Kind    types.GrantKind
+	Reason  string
+	Msg     string
+}
+
+func (e *grantRefusal) Error() string { return e.Reason + ": " + e.Layer }
+
+// mintAtDestination judges run's grants against the destination's withholding before a move: a grant the run
+// needs (minted in any epoch, or delivered resident) that the destination withholds refuses the move; one it does
+// not need and the destination withholds is dropped, so the run narrows; every other grant is kept. It mints
+// nothing and never adds a grant: the destination's proxy mints lazily on the new lineage, and resident grants are
+// delivered at the destination's create.
+func (s *Server) mintAtDestination(ctx context.Context, run types.AgentRun, dest withholding) (mintPlan, *grantRefusal, error) {
+	mr, ok := s.cfg.Store.(runMintedGrantsReader)
+	if !ok {
+		return mintPlan{}, nil, errMintedGrantsUnwired
+	}
+	grants, err := s.cfg.Store.ListGrantsByRun(ctx, run.ID)
+	if err != nil {
+		return mintPlan{}, nil, err
+	}
+	minted, err := mr.RunMintedGrantIDs(ctx, run.ID)
+	if err != nil {
+		return mintPlan{}, nil, err
+	}
+	plan, refusal := judgeAtDestination(grants, minted, dest)
+	return plan, refusal, nil
+}
+
+// judgeAtDestination is mintAtDestination's judgement over grants read already.
+func judgeAtDestination(grants []types.CredentialGrant, minted []uuid.UUID, dest withholding) (mintPlan, *grantRefusal) {
+	var plan mintPlan
+	for _, g := range grants {
+		needed := slices.Contains(minted, g.ID) || g.Delivery == types.GrantDeliveryResident
+		withheld := dest.credentialWithheld(g.Spec)
+		switch {
+		case withheld && needed:
+			layer := dest.withholdingLayer(g.Spec)
+			return mintPlan{}, &grantRefusal{Layer: layer, GrantID: g.ID, Kind: g.Spec.Kind, Reason: "move_grant_refused",
+				Msg: "The destination's " + layer + " policy withholds the run's " + string(g.Spec.Kind) + " credential, which the run has used."}
+		case withheld:
+			plan.Drop = append(plan.Drop, g.ID)
+		default:
+			plan.Keep = append(plan.Keep, g.ID)
+			if g.Spec.RequiresApproval {
+				plan.Reapprove = append(plan.Reapprove, g.ID)
+			}
+		}
+	}
+	return plan, nil
+}
+
+// withholdingLayer names what withholds g, in credentialWithheld's order: the unit pin, a withdrawn component, the
+// first layer that withholds the grant or one of its hosts, else the ceiling.
+func (w withholding) withholdingLayer(g types.GrantSpec) string {
+	switch {
+	case w.pinnedOut != "":
+		return "unit_pin"
+	case w.withdrawn != "":
+		return "component_withdrawn"
+	}
+	hosts := grantHosts(g)
+	for _, l := range w.layers {
+		one := withholding{layers: []sealLayer{l}}
+		if one.grantWithheld(g) || slices.ContainsFunc(hosts, one.layerWithheld) {
+			return cmp.Or(l.rec.Layer, "boundary")
+		}
+	}
+	return "ceiling"
+}
+
+// CarriedSet is what a move carries out of the run's stopped sandbox (runner.CarriedSet).
+type CarriedSet = runner.CarriedSet
+
+// carriedHarness is the per-run harness directory on the work drive (agent-run-lib.sh harness_dir).
+const carriedHarness = runner.ScratchWorkPath + "/.wardyn/harness"
+
+// carriedHarnessDepth bounds the harness levels the credential-file patterns cover: run-<id>/codex/sessions/Y/M/D
+// is the deepest a harness writes.
+const carriedHarnessDepth = 8
+
+// carriedSet is what a move carries of run: the work folder (its .git, the harness transcripts and the boot marker
+// included) and the run's own writable drives, less every delivered file and drive the run does not own that falls
+// under them, and any harness login file. Never under a root, so never carried: runner.ComponentSecretDir,
+// ~/.wardyn (the git helper's secret, the markers and workdir), /tmp/wardyn (the run CA), ~/.aws, and
+// $CLAUDE_CONFIG_DIR and $CODEX_HOME outside their linked transcript directories. A symlink under the harness is
+// carried as its text only, never followed (runner.StateExporter).
+func carriedSet(rec runSandboxSpecRecord, grants []types.CredentialGrant) CarriedSet {
+	set := CarriedSet{Roots: []string{runner.ScratchWorkPath}}
+	under := func(p string) bool {
+		return slices.ContainsFunc(set.Roots, func(r string) bool { return p == r || strings.HasPrefix(p, r+"/") })
+	}
+	var skipped []string
+	for _, d := range rec.Drives {
+		t := path.Clean(d.Target)
+		if d.Team || d.ReadOnly {
+			skipped = append(skipped, t)
+		} else if !under(t) {
+			set.Roots = append(set.Roots, t)
+		}
+	}
+	for _, t := range skipped {
+		if under(t) {
+			set.Exclude = append(set.Exclude, t)
+		}
+	}
+	for _, f := range rec.ManagedFiles {
+		if p := path.Clean(f.Path); under(p) {
+			set.Exclude = append(set.Exclude, p)
+		}
+	}
+	for _, g := range grants {
+		if p := grantFilePath(g.Spec); p != "" && under(p) {
+			set.Exclude = append(set.Exclude, p)
+		}
+	}
+	for depth := 1; depth <= carriedHarnessDepth; depth++ {
+		dir := carriedHarness + strings.Repeat("/*", depth)
+		set.Exclude = append(set.Exclude, dir+"/.credentials.json", dir+"/auth.json")
+	}
+	return set
+}
+
+// grantFilePath is where a file_secret grant's file lands in the sandbox, "" for every other kind.
+func grantFilePath(g types.GrantSpec) string {
+	if g.Kind != types.GrantFileSecret {
+		return ""
+	}
+	var sc struct {
+		File string `json:"file"`
+	}
+	if json.Unmarshal(g.Scope, &sc) != nil || sc.File == "" {
+		return ""
+	}
+	return path.Join(runner.ComponentSecretDir, sc.File)
 }
