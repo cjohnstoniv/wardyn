@@ -1,7 +1,7 @@
 // Copyright 2026 The Wardyn Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Walls for runs placed on a registered runner (migration 0401_runner_walls).
+// Walls for runs placed on a registered runner (migration 0439_runner_walls).
 package store
 
 import (
