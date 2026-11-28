@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -438,12 +439,22 @@ func TestClasses_ReportsUntaintedPools(t *testing.T) {
 
 // TestCreate_HoldsARuntimeClassMadeAfterBootToThePlacementRule: the pinned CC3 RuntimeClass does not exist at boot,
 // so boot checks nothing. One made afterwards that tolerates a taint with no node selector is refused at create
-// with nothing created; one made afterwards with a pool's selector and toleration is admitted.
+// with nothing created, and Classes leaves CC3 out while it still advertises CC2; one made afterwards with a pool's
+// selector and toleration is admitted, and Classes advertises CC3 again.
 func TestCreate_HoldsARuntimeClassMadeAfterBootToThePlacementRule(t *testing.T) {
-	d, cs, err := bootWith(t, Config{})
+	gvisor := &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: "gvisor"}, Handler: "runsc"}
+	d, cs, err := bootWith(t, Config{ConfinementRuntimes: map[types.ConfinementClass]string{types.CC2: "gvisor", types.CC3: "kata-sim"}}, gvisor)
 	if err != nil {
 		t.Fatalf("boot with the class missing: %v", err)
 	}
+	advertised := func(want ...types.ConfinementClass) {
+		t.Helper()
+		got, err := d.Classes(context.Background())
+		if err != nil || !slices.Equal(got.Classes, want) {
+			t.Fatalf("Classes = %v (%v), want %v", got.Classes, err, want)
+		}
+	}
+	advertised(types.CC1, types.CC2)
 	loose := schedClass("kata-sim", &nodev1.Scheduling{Tolerations: []corev1.Toleration{isolatedToleration()}}, nil)
 	if _, err := cs.NodeV1().RuntimeClasses().Create(context.Background(), loose, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
@@ -452,6 +463,7 @@ func TestCreate_HoldsARuntimeClassMadeAfterBootToThePlacementRule(t *testing.T) 
 		t.Fatalf("a class made after boot with no node selector: err = %v, want errClassPlacement and errRuntimeClassUnavailable", err)
 	}
 	assertRefusedBeforeAnyWrite(t, d, cs, types.CC3, true)
+	advertised(types.CC1, types.CC2)
 
 	if err := cs.NodeV1().RuntimeClasses().Delete(context.Background(), "kata-sim", metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
@@ -462,4 +474,5 @@ func TestCreate_HoldsARuntimeClassMadeAfterBootToThePlacementRule(t *testing.T) 
 	if name, handler, err := d.resolveRuntimeClassName(context.Background(), types.CC3); err != nil || name != "kata-sim" || handler != "kata" {
 		t.Fatalf("a pool class made after boot = %q %q %v, want kata-sim kata admitted", name, handler, err)
 	}
+	advertised(types.CC1, types.CC2, types.CC3)
 }

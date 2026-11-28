@@ -489,27 +489,29 @@ func (d *Driver) Name() string { return driverName }
 // unconditional: reaching this point already proves the canary passed or the
 // operator opted out (see New); a later failed re-check refuses creates instead
 // (netPolRefusal) and reads here as NetworkPolicy false. CC2/CC3 each require an explicit
-// WARDYN_CONFINEMENT_MAP pin resolving to a RuntimeClass that exists and
-// whose .Handler passes the class's floor guard.
+// WARDYN_CONFINEMENT_MAP pin resolving to a RuntimeClass that exists, whose
+// .Handler passes the class's floor guard and whose scheduling passes
+// classPlacementRule, as create requires (pinnedRuntimeClass). A tier that
+// fails either is omitted; the others are still advertised.
 func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 	classes := []types.ConfinementClass{types.CC1}
 	resolved := map[types.ConfinementClass]string{types.CC1: "k8s/(default)"}
 
 	if name := d.cfg.ConfinementRuntimes[types.CC2]; name != "" {
-		handler, err := d.runtimeClassHandler(ctx, name)
+		handler, err := d.advertisedHandler(ctx, types.CC2, name)
 		switch {
 		case err != nil:
-			return substrate.ClassSupport{}, fmt.Errorf("k8s: CC2 RuntimeClass %q: %w", name, err)
+			return substrate.ClassSupport{}, err
 		case handler != "" && strings.HasPrefix(handler, handlerRunscPrefix):
 			classes = append(classes, types.CC2)
 			resolved[types.CC2] = "k8s/" + handler
 		}
 	}
 	if name := d.cfg.ConfinementRuntimes[types.CC3]; name != "" {
-		handler, err := d.runtimeClassHandler(ctx, name)
+		handler, err := d.advertisedHandler(ctx, types.CC3, name)
 		switch {
 		case err != nil:
-			return substrate.ClassSupport{}, fmt.Errorf("k8s: CC3 RuntimeClass %q: %w", name, err)
+			return substrate.ClassSupport{}, err
 		case handler != "" && !runner.IsKnownNonVaultRuntime(handler):
 			classes = append(classes, types.CC3)
 			resolved[types.CC3] = "k8s/" + handler
@@ -572,16 +574,19 @@ func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 	}, nil
 }
 
-// runtimeClassHandler resolves a RuntimeClass's .Handler by name, treating
-// "not found" as "" (no error) so Classes can fail-closed-omit that class
-// rather than fail the whole call.
-func (d *Driver) runtimeClassHandler(ctx context.Context, name string) (string, error) {
+// advertisedHandler is the handler of class's pinned RuntimeClass name for Classes: "" for a class that does not
+// exist, or whose scheduling breaks classPlacementRule, which create would refuse; so that tier is not advertised.
+// A read that fails is the error, and fails the whole call.
+func (d *Driver) advertisedHandler(ctx context.Context, class types.ConfinementClass, name string) (string, error) {
 	rc, err := d.clientset.NodeV1().RuntimeClasses().Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return "", nil
+	}
 	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return "", nil
-		}
-		return "", err
+		return "", fmt.Errorf("k8s: %s RuntimeClass %q: %w", class, name, err)
+	}
+	if _, err := d.classPlacementRule(class, name, rc); err != nil {
+		return "", nil
 	}
 	return rc.Handler, nil
 }
