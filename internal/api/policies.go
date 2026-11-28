@@ -255,22 +255,28 @@ func (s *Server) callerContexts(ctx context.Context, needElevation bool) ([]defa
 	}
 	q := contextQuery{users: subj.users, groups: subj.groups, userType: subj.userType,
 		unusable: subj.stale || oidcGroupsTruncatedFromContext(ctx)}
-	home, err := s.selectContext(ctx, q, contextChoice{})
-	if err != nil {
-		return nil, err
-	}
-	if q.unusable {
-		q.groups = nil
-	}
 	if needElevation {
-		// Read before the unit tree, so a caller with no elevation costs one membership read.
-		ms, err := s.cfg.Store.ListMembershipsFor(ctx, q.users, q.groups, q.userType)
+		// The eligibility read comes first and ends the answer for a caller with no elevation, so that caller
+		// costs this one membership read. It matches the groups checkContexts matches: none when the
+		// snapshot cannot be read.
+		groups := q.groups
+		if q.unusable {
+			groups = nil
+		}
+		ms, err := s.cfg.Store.ListMembershipsFor(ctx, q.users, groups, q.userType)
 		if err != nil {
 			return nil, err
 		}
 		if !slices.ContainsFunc(ms, func(m store.MembershipMatch) bool { return m.Membership.ExpiresAt != nil }) {
 			return nil, nil
 		}
+	}
+	home, err := s.selectContext(ctx, q, contextChoice{})
+	if err != nil {
+		return nil, err
+	}
+	if q.unusable {
+		q.groups = nil
 	}
 	all, _, err := s.checkContexts(ctx, q, home)
 	if err != nil {

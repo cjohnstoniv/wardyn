@@ -569,6 +569,20 @@ describe("GovernanceScreen — assignments and the resolved preview", () => {
     expect(await screen.findByText(GOV.PREVIEW_RESULT_DEFAULT)).toBeInTheDocument();
   });
 
+  it("says a portal person's preview leaves out portal pins, and says nothing for anyone else", async () => {
+    previewGovernanceMock.mockResolvedValueOnce({ portal_pins_not_included: true });
+    renderScreen();
+    await screen.findByText(GOV.PREVIEW_TITLE);
+    await userEvent.type(screen.getByLabelText(PREVIEW.FIELD_CLAIMS), "delegate:person:k1:abc");
+    await userEvent.click(screen.getByRole("button", { name: GOV.PREVIEW_RUN_CTA }));
+    expect(await screen.findByText(GOV.PREVIEW_PORTAL_PINS)).toBeInTheDocument();
+    await userEvent.clear(screen.getByLabelText(PREVIEW.FIELD_CLAIMS));
+    await userEvent.type(screen.getByLabelText(PREVIEW.FIELD_CLAIMS), "nobody");
+    await userEvent.click(screen.getByRole("button", { name: GOV.PREVIEW_RUN_CTA }));
+    expect(await screen.findByText(GOV.PREVIEW_RESULT_DEFAULT)).toBeInTheDocument();
+    expect(screen.queryByText(GOV.PREVIEW_PORTAL_PINS)).not.toBeInTheDocument();
+  });
+
   it("a failed preview is the one honest cause of PREVIEW_RESULT_UNKNOWN", async () => {
     renderScreen();
     await screen.findByText(GOV.PREVIEW_TITLE);

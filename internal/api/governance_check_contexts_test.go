@@ -127,3 +127,35 @@ func TestDefaultPolicyListsContextsForAnElevationOnlyMember(t *testing.T) {
 		t.Errorf("a member no membership places got contexts %+v, want none", got.Contexts)
 	}
 }
+
+// countingMembershipStore counts the membership reads it serves.
+type countingMembershipStore struct {
+	membershipListStore
+	reads int
+}
+
+func (s *countingMembershipStore) ListMembershipsFor(ctx context.Context, u, g []string, t string) ([]store.MembershipMatch, error) {
+	s.reads++
+	return s.membershipListStore.ListMembershipsFor(ctx, u, g, t)
+}
+
+// TestCallerContextsReadsMembershipsOnceWithoutAnElevation: a caller the Default unit places, with no
+// elevation, is answered from the one eligibility read; with an elevation the contexts are listed.
+func TestCallerContextsReadsMembershipsOnceWithoutAnElevation(t *testing.T) {
+	def := types.GovernanceUnit{ID: store.DefaultUnitID, Name: "Default", Kind: types.UnitKindDefault}
+	team := types.GovernanceUnit{ID: uuid.New(), Name: "team", Kind: types.UnitKindUnit}
+	end := time.Now().Add(time.Hour)
+	elevated := store.MembershipMatch{Unit: team, Membership: types.GovernanceMembership{
+		SubjectType: types.CapabilitySubjectUser, UnitID: team.ID, ExpiresAt: &end}}
+	ctx := withHumanIdentity(context.Background(), "u", "", oidc.RoleUser, "", []string{}, false)
+
+	none := &countingMembershipStore{membershipListStore: membershipListStore{units: []types.GovernanceUnit{def, team}}}
+	got, err := (&Server{cfg: Config{Store: none}}).callerContexts(ctx, true)
+	if err != nil || len(got) != 0 || none.reads != 1 {
+		t.Fatalf("no membership: contexts %+v, err %v, %d membership reads; want none, nil, 1", got, err, none.reads)
+	}
+	with := &countingMembershipStore{membershipListStore: membershipListStore{units: []types.GovernanceUnit{def, team}, ms: []store.MembershipMatch{elevated}}}
+	if got, err = (&Server{cfg: Config{Store: with}}).callerContexts(ctx, true); err != nil || len(got) != 2 {
+		t.Fatalf("an elevation: contexts %+v, err %v; want two", got, err)
+	}
+}
