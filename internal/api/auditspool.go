@@ -536,7 +536,8 @@ func (a *AuditSpool) consumedBase() int64 { return a.windowBase }
 // it into whole lines, and returns those lines, the offset just past each one
 // (relative to the window start) and the window's byte length. A window that
 // does not reach EOF is cut back to its last newline, so a line is never split
-// across passes; the remainder is simply the next pass's problem.
+// across passes; the remainder is simply the next pass's problem. A line longer
+// than the window is read on only to its own newline.
 //
 // Caller must hold a.mu.
 func (a *AuditSpool) readWindow(size int64) ([][]byte, []int64, int64, error) {
@@ -556,14 +557,22 @@ func (a *AuditSpool) readWindow(size int64) ([][]byte, []int64, int64, error) {
 	}
 	if end < size {
 		i := bytes.LastIndexByte(buf, '\n')
-		if i < 0 {
-			// One line longer than the window. Take the whole remainder rather
-			// than making no progress for ever.
-			buf = make([]byte, size-a.consumed)
-			if _, err := f.ReadAt(buf, a.consumed); err != nil {
+		// One line longer than the window: read on a window at a time only until that line's own newline (or
+		// EOF, a torn tail), so the pass costs the one long line, never the whole backlog behind it.
+		for i < 0 && end < size {
+			next := min(end+spoolReadWindow, size)
+			more := make([]byte, next-end)
+			if _, err := f.ReadAt(more, end); err != nil {
 				return nil, nil, 0, err
 			}
-		} else {
+			if j := bytes.IndexByte(more, '\n'); j >= 0 {
+				more = more[:j+1]
+				i = len(buf) + j
+			}
+			buf = append(buf, more...)
+			end = next
+		}
+		if i >= 0 {
 			buf = buf[:i+1]
 		}
 	}
