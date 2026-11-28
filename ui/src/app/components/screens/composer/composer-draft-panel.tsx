@@ -21,13 +21,18 @@ import type { Proposal } from "./composer-stream";
 
 export { valueLines };
 
+/** Whether the draft for target is the person's own editor (RunEditor, directly or under a unit or template editor). */
+export function draftEditable(target: AssistantTarget): boolean {
+  return target.kind === "run" || (target.kind === "unit" && !!target.id) || target.kind === "template";
+}
+
 /**
- * How many lines the draft holds: what the phone's bar counts. A run draft counts what its editor shows for the session
- * now (currentParts), so a part the person discarded, edited or carried over counts as it stands; other drafts count the
- * proposal.
+ * How many lines the draft holds: what the phone's bar counts. An editable draft counts what its editor shows for the
+ * session now (currentParts), so a part the person discarded, edited or carried over counts as it stands; a read-only
+ * draft counts the proposal.
  */
-export function draftLines(proposal: Proposal | null, run?: { sessionId?: string }): number {
-  const parts: readonly { value: unknown }[] = run ? currentParts(run.sessionId, proposal) : (proposal?.parts ?? []);
+export function draftLines(proposal: Proposal | null, editor?: { sessionId?: string }): number {
+  const parts: readonly { value: unknown }[] = editor ? currentParts(editor.sessionId, proposal) : (proposal?.parts ?? []);
   return parts.reduce((n, p) => n + Math.max(1, valueLines(p.value).length), 0);
 }
 

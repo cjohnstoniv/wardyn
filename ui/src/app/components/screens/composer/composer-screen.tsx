@@ -20,7 +20,7 @@ import { Notice } from "../../wardyn/notice";
 import { Chip } from "../../wardyn/primitives";
 import { usePrincipal } from "../../wardyn/operator-context";
 import { ComposerChat } from "./composer-chat";
-import { ComposerDraftPanel, draftLines } from "./composer-draft-panel";
+import { ComposerDraftPanel, draftEditable, draftLines } from "./composer-draft-panel";
 import { afterEdits, onEditsEnded, releaseEdits } from "./editor/edit-queue";
 import { carryKept, releaseKept } from "./editor/run-editor";
 import { PhoneDraftBar, PhoneDraftSheet, useIsPhone } from "./composer-phone";
@@ -405,7 +405,7 @@ export function ComposerScreen() {
         <>
           {phone ? (
             <>
-              <PhoneDraftBar lines={draftLines(fold.proposal, target.kind === "run" ? { sessionId: session.id } : undefined)} left={fold.proposal?.dropped.length ?? 0} onShow={() => setSheet(true)} />
+              <PhoneDraftBar lines={draftLines(fold.proposal, draftEditable(target) ? { sessionId: session.id } : undefined)} left={fold.proposal?.dropped.length ?? 0} onShow={() => setSheet(true)} />
               <PhoneDraftSheet open={sheet} onClose={() => setSheet(false)}>
                 {draft}
               </PhoneDraftSheet>

@@ -94,6 +94,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - `wardyn service-identity update` help and the API tokens guide now say that, with change review on, turning the sponsor cap off normally takes effect after all required approvals.
 - Removing a platform's envelope no longer warns that every change below it will need approval again; the usual approval rules apply.
 - Two terminal panes opened while a sandbox is still preparing no longer both start the assistant.
+- AI composer on a phone: the draft bar counts the draft as it stands, after discards and edits, and a finished conversation's draft is no longer kept in the tab once you leave the composer.
 
 ### Corrections to earlier notes
 
