@@ -310,9 +310,10 @@ func TestRunRetentionReceiptLateBatchOfASupersededTickGetsItsOwnRowPG(t *testing
 	}
 }
 
-// The batches of one tick share one cutoff, the database time of the first batch minus the window: a run that
-// comes inside the window's edge between two batches is not deleted by the second, while a batch with no tick, which
-// measures from its own now(), does delete it.
+// The batches of one tick share one cutoff, the database time of the first batch minus the window. After the first
+// batch the edge run's end is set to one microsecond inside the window measured from a database time read back
+// then, so it is inside the first batch's window too, and strictly before any later database time: the same tick's
+// second batch keeps it, and a fresh tick, once the first tick's count is paid, deletes it. No sleep.
 func TestDeleteExpiredRunsBatchesOfATickShareACutoffPG(t *testing.T) {
 	pool := runsPGPoolIsolated(t)
 	ctx := context.Background()
@@ -321,20 +322,38 @@ func TestDeleteExpiredRunsBatchesOfATickShareACutoffPG(t *testing.T) {
 
 	addExpiredRuns(t, pool, 1)
 	edge := persistRun(t, ctx, pool, newRun(types.RunRunning))
-	retentionExec(t, pool, `UPDATE agent_runs SET state = $2, ended_at = now() - make_interval(secs => $3::bigint) + interval '2 seconds', sandbox_ref = '' WHERE id = $1`,
-		edge.ID, string(types.RunStopped), int64(retentionWindow.Seconds()))
+	retentionExec(t, pool, `UPDATE agent_runs SET state = $2, ended_at = now(), sandbox_ref = '' WHERE id = $1`, edge.ID, string(types.RunStopped))
 	if n, err := st.DeleteExpiredRuns(tick, retentionWindow, 10); err != nil || n != 1 {
-		t.Fatalf("first batch = %d, %v; want 1 (the edge run is 2s inside the window)", n, err)
+		t.Fatalf("first batch = %d, %v; want 1 (the old run; the edge run ended just now)", n, err)
 	}
-	time.Sleep(2500 * time.Millisecond) // past the edge run's own cutoff, which a fresh now() would use
+	// The tick's cutoff was taken at or before this instant.
+	var after time.Time
+	if err := pool.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	retentionExec(t, pool, `UPDATE agent_runs SET ended_at = $2::timestamptz - make_interval(secs => $3::bigint) + interval '1 microsecond' WHERE id = $1`,
+		edge.ID, after, int64(retentionWindow.Seconds()))
+	var moved bool
+	if err := pool.QueryRow(ctx, `SELECT clock_timestamp() > $1::timestamptz + interval '1 microsecond'`, after).Scan(&moved); err != nil || !moved {
+		t.Fatalf("the database clock did not move past the edge run's end: %v, %v", moved, err)
+	}
 	if n, err := st.DeleteExpiredRuns(tick, retentionWindow, 10); err != nil || n != 0 {
 		t.Fatalf("second batch of the same tick = %d, %v; want 0 (same cutoff)", n, err)
 	}
 	if !runExists(t, pool, edge.ID) {
 		t.Fatal("the second batch deleted a run the first batch's cutoff keeps")
 	}
-	if n, err := st.DeleteExpiredRuns(ctx, retentionWindow, 10); err != nil || n != 1 {
-		t.Fatalf("a batch with no tick = %d, %v; want 1 (it measures from its own now())", n, err)
+
+	// A fresh tick measures from its own time, past the edge run's end; the first tick's count is paid first.
+	if n, err := st.RecordRunRetentionReceipt(tick); err != nil || n != 1 {
+		t.Fatalf("the first tick's receipt = %d, %v; want 1", n, err)
+	}
+	fresh := store.WithRunRetentionTick(ctx, uuid.New())
+	if n, err := st.DeleteExpiredRuns(fresh, retentionWindow, 10); err != nil || n != 1 {
+		t.Fatalf("a fresh tick's batch = %d, %v; want 1 (it measures from its own time)", n, err)
+	}
+	if runExists(t, pool, edge.ID) {
+		t.Fatal("the fresh tick kept the edge run")
 	}
 }
 

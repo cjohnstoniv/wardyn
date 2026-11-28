@@ -84,11 +84,12 @@ func RunRetentionTick(ctx context.Context) uuid.UUID {
 // that cannot finish in it is cancelled, and the next tick tries again.
 var runRetentionStatementTimeout = "5min"
 
-// runRetentionReceiptTimeout bounds one RecordRunRetentionReceipt as a whole: the pool acquire, the wait for the
-// receipt row's lock, the append behind the audit chain's own lock bound, and the commit. The caller runs it on a
-// context that outlives the leader term, so without this bound a held row lock or a starved pool would hold the
-// worker, and a leader's resignation could not end it. On the bound the call returns an error and the count stays
-// owed for the next try.
+// runRetentionReceiptTimeout bounds the database transaction of one RecordRunRetentionReceipt: the pool acquire,
+// the wait for the receipt row's lock, the append behind the audit chain's own lock bound, and the commit. The
+// caller runs it on a context that outlives the leader term, so without this bound a held row lock or a starved
+// pool would hold the worker, and a leader's resignation could not end it. On the bound the call returns an error
+// and the count stays owed for the next try. It does not cover the sink delivery after the commit, which runs on a
+// detached context, as the other rows this store writes itself do.
 var runRetentionReceiptTimeout = 30 * time.Second
 
 // DeleteExpiredRuns deletes up to limit ended runs whose end time is older than olderThan, with every row that
@@ -169,7 +170,7 @@ func (s PG) DeleteExpiredRuns(ctx context.Context, olderThan time.Duration, limi
 // (run_retention_receipts.receipts) move together, so a receipt is never written twice and never lost, whether
 // the process died before the commit, or after it with the caller never seeing the answer (the next call finds
 // nothing owed). It does not look for an earlier audit row by id. Nothing owed, or a count owed to another tick
-// than the one ctx names (WithRunRetentionTick), writes no row and returns 0. The whole call is bounded by runRetentionReceiptTimeout. The row is written past every recorder chain, so the sinks get it here after the commit, best-effort like
+// than the one ctx names (WithRunRetentionTick), writes no row and returns 0. The transaction is bounded by runRetentionReceiptTimeout. The row is written past every recorder chain, so the sinks get it here after the commit, best-effort like
 // the other rows this store writes itself. It returns how many deleted runs the row counts.
 func (s PG) RecordRunRetentionReceipt(ctx context.Context) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, runRetentionReceiptTimeout)
