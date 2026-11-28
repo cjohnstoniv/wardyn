@@ -275,6 +275,7 @@ type stopRunner struct {
 	endErr   error  // EndSandbox's answer
 	execHang bool   // every exec waits for its context
 	flushOut string // the stop flush's output; "" is flushedMark
+	syncCode int    // the freeze flush's sync exit code
 	pid1     string // /proc/1/cmdline; "" is the interactive idle
 	onStart  func()
 }
@@ -342,6 +343,9 @@ func (r *stopRunner) ExecStream(ctx context.Context, _ string, spec runner.ExecS
 		}
 	}
 	wait := func() (int, error) { return 0, nil }
+	if spec.Argv[0] == "sync" && r.syncCode != 0 {
+		wait = func() (int, error) { return r.syncCode, nil }
+	}
 	if r.execHang && spec.Argv[0] != "cat" {
 		wait = func() (int, error) { <-ctx.Done(); return -1, ctx.Err() }
 	}

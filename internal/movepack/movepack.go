@@ -52,9 +52,13 @@ var (
 )
 
 // Set is what a move carries: the roots it exports, as absolute paths in the sandbox, and the patterns it
-// leaves out. A pattern is an absolute path, which leaves out that path and everything beneath it, or
+// leaves out. A pattern is an absolute path, which leaves out that path and everything beneath it;
 // "**/" followed by a path.Match pattern, which leaves out any path whose last components match it and
-// everything beneath that.
+// everything beneath that; or an absolute directory, "/**/" and a path.Match pattern for one name, which
+// leaves out any path beneath that directory, at any depth, whose name matches it, and everything beneath
+// that (SubtreeName); or "symlink:" and an absolute directory, which leaves out every symlink directly in
+// that directory and nothing else (LinksIn). A path-only check (Excluded) reads the last form as nothing; the
+// writer drops such a link and the reader refuses one (ExcludedEntry).
 type Set struct {
 	Roots   []string `json:"roots"`
 	Exclude []string `json:"exclude,omitempty"`
@@ -215,6 +219,18 @@ func (s Set) roots() ([]string, error) {
 	}
 	// A pattern path.Match cannot read would exclude nothing, and its files would be carried.
 	for _, pat := range s.Exclude {
+		if dir, ok := strings.CutPrefix(pat, linksInPrefix); ok {
+			if !strings.HasPrefix(dir, "/") || path.Clean(dir) != dir || dir == "/" {
+				return nil, fmt.Errorf("%w: exclude pattern %q is malformed", ErrArchiveRefused, pat)
+			}
+			continue
+		}
+		if dir, name, ok := subtreeName(pat); ok {
+			if _, err := path.Match(name, ""); dir == "" || path.Clean(dir) != dir || name == "" || strings.Contains(name, "/") || err != nil {
+				return nil, fmt.Errorf("%w: exclude pattern %q is malformed", ErrArchiveRefused, pat)
+			}
+			continue
+		}
 		rest := strings.TrimPrefix(strings.TrimPrefix(pat, "**/"), "/")
 		if _, err := path.Match(rest, ""); rest == "" || err != nil {
 			return nil, fmt.Errorf("%w: exclude pattern %q is malformed", ErrArchiveRefused, pat)
@@ -282,10 +298,60 @@ func before(a, b string) bool {
 	return len(a) < len(b)
 }
 
+// linksInPrefix opens a LinksIn pattern.
+const linksInPrefix = "symlink:"
+
+// LinksIn is the exclude pattern that leaves out every symlink directly in dir, an absolute directory.
+func LinksIn(dir string) string { return linksInPrefix + dir }
+
+// ExcludedEntry reports whether an entry of type typ at p, a stream path, is left out by any of patterns: by its
+// path (Excluded), or as a symlink directly in a LinksIn directory.
+func ExcludedEntry(p string, typ Type, patterns []string) bool {
+	if Excluded(p, patterns) {
+		return true
+	}
+	if typ != TypeSymlink {
+		return false
+	}
+	for _, pat := range patterns {
+		if dir, ok := strings.CutPrefix(pat, linksInPrefix); ok && path.Dir(p) == strings.TrimPrefix(dir, "/") {
+			return true
+		}
+	}
+	return false
+}
+
+// SubtreeName is the exclude pattern that leaves out every path named name (a path.Match pattern for one
+// name) beneath dir, an absolute directory, at any depth.
+func SubtreeName(dir, name string) string { return dir + "/**/" + name }
+
+// subtreeName splits a SubtreeName pattern into its directory, in the stream's relative form, and its name.
+func subtreeName(pat string) (dir, name string, ok bool) {
+	if !strings.HasPrefix(pat, "/") {
+		return "", "", false
+	}
+	d, n, ok := strings.Cut(pat, "/**/")
+	if !ok {
+		return "", "", false
+	}
+	return strings.TrimPrefix(d, "/"), n, true
+}
+
 // Excluded reports whether p, a stream path, is left out by any of patterns: p or one of its ancestors
 // matches one.
 func Excluded(p string, patterns []string) bool {
 	for _, pat := range patterns {
+		if strings.HasPrefix(pat, linksInPrefix) { // a type rule: ExcludedEntry reads it
+			continue
+		}
+		if dir, name, ok := subtreeName(pat); ok {
+			for q := p; q != "." && q != "/" && q != ""; q = path.Dir(q) {
+				if ok, _ := path.Match(name, path.Base(q)); ok && strings.HasPrefix(q, dir+"/") {
+					return true
+				}
+			}
+			continue
+		}
 		anywhere := strings.HasPrefix(pat, "**/")
 		rest := strings.TrimPrefix(strings.TrimPrefix(pat, "**/"), "/")
 		for q := p; q != "."; q = path.Dir(q) {

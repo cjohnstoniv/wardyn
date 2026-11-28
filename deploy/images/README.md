@@ -46,7 +46,7 @@ agent-run --idle          # mode 3: interactive runs only — see step 3
 - **Revive after a reboot (Docker).**
   - When a run lost to a reboot is revived, the control plane starts its kept container again, which re-runs `agent-run --idle` over the files the run left.
   - An image that calls `booted_before` ([`common/agent-run-lib.sh`](common/agent-run-lib.sh)) at the top of `--idle` takes a `--revive` branch instead: the same prep, and the run's seed is never started again.
-  - Claude Code continues its last conversation (`claude --continue`) when the run landed the human in the agent; codex-cli starts a fresh session on the first attach.
+  - In an agent-start run, Claude Code resumes a stopped pause's conversation (`claude --resume <id>`), else continues (`claude --continue`); codex-cli resumes (`codex resume <id>`) or starts fresh.
   - An image without it re-runs `--idle` as on the first boot, so a seeded run starts its seed over.
 
 - When the control plane sets `WARDYN_TASK_MODE=exec` (BYOA/CI lane — see [`docs/CI.md`](../../docs/CI.md)), `agent-run` runs the task as a plain shell command (`/bin/sh -c "<task>"`) instead of the agent harness: same MITM-CA/clone/ brokered-credential wiring, no model call. A login shell would reset `PATH`, so it is never used.

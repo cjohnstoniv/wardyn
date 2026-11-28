@@ -218,7 +218,7 @@ func (r *Reader) check(th *tar.Header) (Header, error) {
 		return Header{}, at("does not sort after %q", r.last)
 	case !underAny(h.Path, r.roots):
 		return Header{}, at("outside the carried roots")
-	case Excluded(h.Path, r.o.Set.Exclude):
+	case ExcludedEntry(h.Path, h.Type, r.o.Set.Exclude):
 		return Header{}, at("a path the move leaves out")
 	}
 	if why := r.misplaced(h.Path); why != "" {

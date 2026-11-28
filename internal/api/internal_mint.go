@@ -568,6 +568,9 @@ func (s *Server) handleInternalTokenRenew(w http.ResponseWriter, r *http.Request
 		writeErrorReason(w, http.StatusForbidden, string(authz.ReasonRunKept), "run is lost")
 		return
 	}
+	if s.refuseStoppedRenew(w, r, claims, run) {
+		return
+	}
 	// A run its Kubernetes runner holds as containment pending has a relay fence the runner keeps; this
 	// is the second layer behind it, so a read that fails refuses too.
 	if pending, perr := s.runContainmentPending(r.Context(), run); pending || perr != nil {

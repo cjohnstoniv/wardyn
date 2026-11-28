@@ -856,7 +856,7 @@ func (s *Server) freezeAndMark(ctx, pass context.Context, run types.AgentRun, m 
 	if out.intent, out.wrote, ok = s.notePauseIntent(ctx, run.ID); !ok {
 		return out, errPauseIntentUnwritten
 	}
-	out.flush = s.flushAgent(ctx, run, flushSync)
+	out.flush, _ = s.flushAgent(ctx, run, flushSync)
 	f := s.cfg.Runner.(runner.Freezer)
 	fctx, fcancel := context.WithTimeout(ctx, pauseRuntimeCallTimeout)
 	ferr := f.FreezeSandbox(fctx, run.SandboxRef)
