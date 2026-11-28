@@ -3410,7 +3410,8 @@ jobs:
               bash "$RUNNER_TEMP/fpc.sh" --version "$V" "$PREV" "$(git merge-base "$BASE_SHA" "$PR_HEAD")" "$PR_HEAD"
               ;;
             *)
-              if git diff --name-only "$BASE_SHA...$PR_HEAD" | grep -qE '(^|/)\.gitattributes$'; then
+              DIFFNAMES="$(git diff --name-only "$BASE_SHA...$PR_HEAD")" || { echo "git diff --name-only $BASE_SHA...$PR_HEAD failed: the files the head changes could not be listed" >&2; exit 1; }
+              if grep -qE '(^|/)\.gitattributes$' <<<"$DIFFNAMES"; then
                 echo "a train/* head may not change a .gitattributes: it can mark a file -diff and hide a loss" >&2; exit 1
               fi
               MERGES="$(git rev-list --first-parent --merges "$BASE_SHA..$PR_HEAD")"
@@ -3449,7 +3450,7 @@ jobs:
               for T in $({ grep -xE 'v0\.10\.[0-9]+' <<<"$SIDE" || true; }); do
                 case "$CHECKED" in *" $T "*) continue ;; esac
                 for P in $CHECKED2; do
-                  if git merge-base --is-ancestor "$T^{commit}" "$P^2" && ! git merge-base --is-ancestor "$T^{commit}" "$P^1"; then continue 2; fi
+                  if isanc "$T^{commit}" "$P^2" && ! isanc "$T^{commit}" "$P^1"; then continue 2; fi
                 done
                 C=""
                 for X in $FPC; do

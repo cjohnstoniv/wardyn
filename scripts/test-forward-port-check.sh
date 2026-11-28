@@ -332,6 +332,10 @@ git checkout -q -b train/refresh "$CIBASE"; git merge -q --no-ff -m "Merge sub" 
 git checkout -q -b incoming "$CIBASE"; git merge -q --no-ff -m "Merge tag v0.10.3 on the incoming branch" v0.10.3
 git merge -q --no-ff -m "Merge the published candidate on the incoming branch" v0.11.0-rc.3
 git checkout -q -b train/branchform "$CIBASE"; git merge -q --no-ff -m "Merge incoming" incoming; TRAINBRANCHFORM="$(git rev-parse HEAD)"
+# a released train takes a first-parent fix after the commit that brought v0.10.3 in, and is tagged only then
+git checkout -q -b train/prefix "$CIBASE"; git merge -q --no-ff -m "Merge sub, as the released train did" sub
+printf 'fix\n' >fix.txt; commit "a fix after the merge"; git tag -a -m rc v0.11.0-rc.4
+printf 'later\n' >later4.txt; commit "after the candidate"; TRAINPREFIX="$(git rev-parse HEAD)"
 step() {  # step HEAD_REF PR_HEAD [BASE]: with the PR head checked out, as the runner has it (attributes read from the base)
   git checkout -q --detach "$2"
   HEAD_REF="$1" BASE_SHA="${3:-$CIBASE}" PR_HEAD="$2" GIT_ATTR_SOURCE="${3:-$CIBASE}" RUNNER_TEMP="$TMP/rt" bash -e "$STEP" >"$out" 2>&1
@@ -363,13 +367,14 @@ want_step 1 "train route whose sub-train tag is under a lightweight v0.11 tag" t
 grep -q 'v0.10.3 is in train/rcl but not through' "$out" || fail "ci step: lightweight-tag case not refused: $(cat "$out")"
 want_step 1 "train route that merges a sub-train's v0.10.3, then v0.10.4 on the first parent" train/late "$TRAINLATE"
 grep -q 'v0.10.3 is in train/late but not through' "$out" || fail "ci step: late v0.10.4 hid the sub-train's v0.10.3: $(cat "$out")"
+want_step 0 "train route tagged a first-parent commit after the one that brought v0.10.3 in" train/prefix "$TRAINPREFIX"
 want_step 0 "train route that merges a published candidate holding v0.10.3 directly" train/rcimp "$TRAINRCIMP"
 want_step 1 "train route whose sub-train brought v0.10.3 in before a published candidate refresh" train/refresh "$TRAINREFRESH"
 grep -q 'v0.10.3 is in train/refresh but not through' "$out" || fail "ci step: candidate refresh hid the sub-train's v0.10.3: $(cat "$out")"
 want_step 1 "train route that merges a branch which merged its own v0.10.3 before a published candidate" train/branchform "$TRAINBRANCHFORM"
 grep -q 'v0.10.3 is in train/branchform but not through' "$out" || fail "ci step: incoming branch's own v0.10.3 was not refused: $(cat "$out")"
 # a failing tag listing is an error, never "no tags": the shim fails one git operation of the step at a time
-for sh in "tag:--points-at:train/incoming:$TRAIN:git tag --list --points-at" "tag:--merged:train/side:$TRAINNONE:git tag --merged" "for-each-ref:--contains:train/rc:$TRAINRC:git for-each-ref --contains"; do
+for sh in "tag:--points-at:train/incoming:$TRAIN:git tag --list --points-at" "tag:--merged:train/side:$TRAINNONE:git tag --merged" "for-each-ref:--contains:train/rc:$TRAINRC:git for-each-ref --contains" "diff:--name-only:train/side:$TRAINNONE:git diff --name-only"; do
   IFS=: read -r sub flag href phead msg <<<"$sh"
   printf '#!/bin/sh\ncase "$1" in %s) case " $* " in *" %s"*) exit 128 ;; esac ;; esac\nexec %s "$@"\n' "$sub" "$flag" "$(command -v git)" >"$TMP/shim/git"
   rc=0; PATH="$TMP/shim:$PATH" step "$href" "$phead" || rc=$?
@@ -377,6 +382,11 @@ for sh in "tag:--points-at:train/incoming:$TRAIN:git tag --list --points-at" "ta
   grep -qF "$msg" "$out" || fail "ci step: a failing '$msg' was not named: $(cat "$out")"
   grep -q 'nothing to check' "$out" && fail "ci step: a failing '$msg' read as no tags: $(cat "$out")"
 done
+# the same for the ancestry check of a tag below a checked tag merge's second parent (not read as "not an ancestor")
+printf '#!/bin/sh\ncase "$1" in merge-base) exit 128 ;; esac\nexec %s "$@"\n' "$(command -v git)" >"$TMP/shim/git"
+rc=0; PATH="$TMP/shim:$PATH" step train/two "$TRAINTWO" || rc=$?
+[ "$rc" = 1 ] || fail "ci step: a failing merge-base exited $rc, want 1: $(cat "$out")"
+grep -qE '^git merge-base --is-ancestor v0\.10\.3\^\{commit\} [0-9a-f]+\^2 failed$' "$out" || fail "ci step: a failing merge-base at the tag merge's second parent was not named: $(cat "$out")"
 want_step 0 "train route into a release/** base" train/rel "$TRAINREL" "$RELBASE"
 grep -q 'forward-port-check: PASS' "$out" || fail "ci step: release/** route printed no PASS: $(cat "$out")"
 cd "$TMP"
