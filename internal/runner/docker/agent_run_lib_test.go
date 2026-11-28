@@ -6,13 +6,19 @@
 package docker
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
+
+	"github.com/cjohnstoniv/wardyn/internal/movefs"
+	"github.com/cjohnstoniv/wardyn/internal/movepack"
 )
 
 // agentRunLibPath resolves deploy/images/common/agent-run-lib.sh relative to
@@ -324,8 +330,8 @@ func (e *harnessEnv) libRun(script string) (string, error) {
 	return string(out), err
 }
 
-// agentRun runs an image's agent-run with its library sourced from the tree.
-func (e *harnessEnv) agentRun(image string, args ...string) (string, error) {
+// launcher writes an image's agent-run with its library sourced from the tree and returns its path.
+func (e *harnessEnv) launcher(image string) string {
 	e.t.Helper()
 	src, err := os.ReadFile(filepath.Join("../../../deploy/images", image, "agent-run"))
 	if err != nil {
@@ -336,6 +342,13 @@ func (e *harnessEnv) agentRun(image string, args ...string) (string, error) {
 	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
 		e.t.Fatal(err)
 	}
+	return path
+}
+
+// agentRun runs an image's agent-run with its library sourced from the tree.
+func (e *harnessEnv) agentRun(image string, args ...string) (string, error) {
+	e.t.Helper()
+	path := e.launcher(image)
 	cmd := exec.Command("bash", append([]string{path}, args...)...)
 	cmd.Env, cmd.Stdin = e.env(), strings.NewReader("")
 	out, err := cmd.CombinedOutput()
@@ -580,16 +593,30 @@ func TestAgentRunAtPause_RecordIsADirectory(t *testing.T) {
 	}
 }
 
-// TestMove_CarriedStateHarnessResumes: the harness's transcripts reach the work folder through the link, --at-pause
-// records the conversation, and a sandbox holding only the carried work folder resumes it by id in project_path:
-// Claude Code with --resume <id>, Codex with resume <id>.
+// carriedHarnessSet is what a move carries of the work folder, with the pause seam's harness filter
+// (internal/api carriedSet): every login-named file beneath the harness directory and every symlink directly in it
+// left out.
+func carriedHarnessSet() movepack.Set {
+	const h = "/home/agent/work/.wardyn/harness"
+	return movepack.Set{Roots: []string{"/home/agent/work"}, Exclude: []string{
+		movepack.SubtreeName(h, ".credentials.json"), movepack.SubtreeName(h, "auth.json"), movepack.LinksIn(h),
+	}}
+}
+
+// TestMove_CarriedStateHarnessResumes: the harness's transcripts reach the work folder through the link and
+// --at-pause records the conversation; the carried set, packed and unpacked with the move's own filter into a fresh
+// destination, leaves the harness login files and a symlink in the harness directory out, and the destination's
+// --revive resumes the conversation by id in its project directory: Claude Code with --resume <id>, Codex with
+// resume <id>. Every file is synthetic.
 func TestMove_CarriedStateHarnessResumes(t *testing.T) {
 	for _, c := range []struct{ image, transcript, want string }{
 		{"claude-code", ".claude/projects/p/" + harnessConvID + ".jsonl", "|claude --resume " + harnessConvID},
 		{"codex-cli", ".codex/sessions/2026/11/27/rollout-2026-11-27T10-00-00-" + harnessConvID + ".jsonl", "|codex resume " + harnessConvID},
 	} {
 		t.Run(c.image, func(t *testing.T) {
+			base := t.TempDir()
 			e := newHarnessEnv(t)
+			e.home = filepath.Join(base, "home", "agent")
 			proj := filepath.Join(e.home, "work", "repo")
 			if err := os.MkdirAll(proj, 0o755); err != nil {
 				t.Fatal(err)
@@ -602,29 +629,80 @@ func TestMove_CarriedStateHarnessResumes(t *testing.T) {
 			if out, err := e.agentRun(c.image, "--at-pause"); err != nil || !strings.Contains(out, `"conversation_id":"`+harnessConvID+`"`) {
 				t.Fatalf("--at-pause: %v %q", err, out)
 			}
-			// The destination holds only the carried root: the work folder.
-			keep := filepath.Join(t.TempDir(), "work")
-			if err := os.Rename(filepath.Join(e.home, "work"), keep); err != nil {
+			harness := filepath.Join("work", ".wardyn", "harness")
+			deep := filepath.Join(append([]string{harness}, strings.Split(strings.Repeat("d/", 12), "/")...)...)
+			left := []string{filepath.Join(harness, ".credentials.json"), filepath.Join(e.rel(), "claude", "auth.json"), filepath.Join(deep, "auth.json")}
+			for _, f := range left {
+				e.write(f, "synthetic\n", 0o600)
+			}
+			e.write("work/repo/auth.json", "synthetic project file\n", 0o644)
+			if err := os.Symlink(filepath.Join(e.home, ".claude"), filepath.Join(e.home, harness, "run-planted")); err != nil {
 				t.Fatal(err)
+			}
+
+			set := carriedHarnessSet()
+			var stream bytes.Buffer
+			if _, err := movefs.Export(&stream, set, base); err != nil {
+				t.Fatalf("export: %v", err)
 			}
 			if err := os.RemoveAll(e.home); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.MkdirAll(e.home, 0o755); err != nil {
+			if err := os.MkdirAll(filepath.Join(e.home, "work"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Rename(keep, filepath.Join(e.home, "work")); err != nil {
-				t.Fatal(err)
+			if _, err := movefs.Extract(&stream, movefs.ExtractOptions{Set: set, MaxBytes: 1 << 30, Mounts: []string{"/home/agent/work"}, Base: base}); err != nil {
+				t.Fatalf("import: %v", err)
 			}
-			e.write(".wardyn/prep-done", "", 0o600)
-			if out, err := e.agentRun(c.image, "--continue"); err != nil {
-				t.Fatalf("--continue: %v %s", err, out)
+			for _, f := range append(left, filepath.Join(harness, "run-planted")) {
+				if _, err := os.Lstat(filepath.Join(e.home, f)); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("%s reached the destination: %v", f, err)
+				}
 			}
-			if got := e.stubCalls(); !strings.Contains(got, proj+c.want) {
-				t.Fatalf("calls %q; want %q in %s", got, c.want, proj)
+			if _, err := os.Stat(filepath.Join(e.home, "work/repo/auth.json")); err != nil {
+				t.Errorf("the project's own auth.json did not reach the destination: %v", err)
 			}
+			if _, err := os.Stat(filepath.Join(e.home, e.rel(), "session.json")); err != nil {
+				t.Fatalf("session.json did not reach the destination: %v", err)
+			}
+
+			e.reviveUntil(t, c.image, proj+c.want)
 		})
 	}
+}
+
+// reviveUntil runs image's agent-run --revive with the human landed in the agent, a tmux stand-in that starts the
+// session's command in the background and agent-run on PATH, until the stub log holds want; then it stops the
+// revive's process group.
+func (e *harnessEnv) reviveUntil(t *testing.T, image, want string) {
+	t.Helper()
+	script := e.launcher(image)
+	for name, body := range map[string]string{
+		"agent-run": "#!/bin/sh\nexec bash " + script + " \"$@\"\n",
+		"tmux":      "#!/bin/sh\n[ \"$1\" = new-session ] || exit 1\nfor a; do cmd=\"$a\"; done\nnohup sh -c \"$cmd\" </dev/null >/dev/null 2>&1 &\nexit 0\n",
+	} {
+		if err := os.WriteFile(filepath.Join(e.bin, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("bash", script, "--revive")
+	cmd.Env, cmd.Stdin = append(e.env(), "WARDYN_INTERACTIVE_START=agent"), strings.NewReader("")
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = cmd.Wait()
+	}()
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		if strings.Contains(e.stubCalls(), want) {
+			return
+		}
+	}
+	t.Fatalf("--revive: no %q in the calls %q; revive said %s", want, e.stubCalls(), out.String())
 }
 
 // TestAgentRunAtPause_RefusesAnOptionLikeId: a transcript whose name is not a conversation id, one that starts

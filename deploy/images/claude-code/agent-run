@@ -635,16 +635,18 @@ if [[ "${1:-}" == "--continue" ]]; then
     : "${HOME:=/home/agent}"; export HOME
     boot_seed_wait_for_prep
     recover_git_helper_secret
-    workdir="$(cat "$HOME/.wardyn/workdir" 2>/dev/null || true)"
-    # A moved run has no ~/.wardyn/workdir: the conversation's own directory, from session.json.
-    [[ -n "$workdir" && -d "$workdir" ]] || workdir="$(harness_session_path)"
+    # The conversation the stopped pause recorded, by id, in the directory it was started in (session.json), which
+    # Claude Code keys it by: the revive's own prep writes ~/.wardyn/workdir without it. Else the workspace's most
+    # recent conversation, in the workspace.
+    id="$(harness_session_id claude-code)"
+    workdir=""
+    [[ -z "$id" ]] || workdir="$(harness_session_path)"
+    [[ -n "$workdir" && -d "$workdir" ]] || workdir="$(cat "$HOME/.wardyn/workdir" 2>/dev/null || true)"
     [[ -n "$workdir" && -d "$workdir" ]] || workdir="${HOME}/work"
     cd "$workdir" || cd "$HOME"
     ANTHROPIC_MODE=""
     apply_anthropic_mode
     echo "agent-run: revive — continuing the run's Claude Code conversation (anthropic auth mode = $ANTHROPIC_MODE)" >&2
-    # The conversation the stopped pause recorded, by id; else the workspace's most recent one.
-    id="$(harness_session_id claude-code)"
     if [[ -n "$id" ]]; then continue_argv=(claude --resume "$id"); else continue_argv=(claude --continue); fi
     if [[ "${WARDYN_SEED_AUTO_TOOLS:-}" == "1" ]]; then
         continue_argv+=(--dangerously-skip-permissions)

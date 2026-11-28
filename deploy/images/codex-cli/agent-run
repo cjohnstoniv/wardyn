@@ -270,11 +270,14 @@ if [[ "${1:-}" == "--continue" ]]; then
     : "${HOME:=/home/agent}"; export HOME
     boot_seed_wait_for_prep
     recover_git_helper_secret
-    workdir="$(cat "$HOME/.wardyn/workdir" 2>/dev/null || true)"
-    [[ -n "$workdir" && -d "$workdir" ]] || workdir="$(harness_session_path)"
+    # The recorded conversation's own directory first (session.json): the revive's prep writes ~/.wardyn/workdir
+    # without it.
+    id="$(harness_session_id codex-cli)"
+    workdir=""
+    [[ -z "$id" ]] || workdir="$(harness_session_path)"
+    [[ -n "$workdir" && -d "$workdir" ]] || workdir="$(cat "$HOME/.wardyn/workdir" 2>/dev/null || true)"
     [[ -n "$workdir" && -d "$workdir" ]] || workdir="${HOME}/work"
     cd "$workdir" || cd "$HOME"
-    id="$(harness_session_id codex-cli)"
     if [[ -n "$id" ]]; then codex resume "$id" || true; fi
     exec bash
 fi
