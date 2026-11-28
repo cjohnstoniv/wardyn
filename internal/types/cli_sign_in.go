@@ -137,6 +137,11 @@ type CLISignInView struct {
 	AccessTTLSeconds   int64 `json:"access_ttl_seconds"`
 }
 
+// CLISignInApproveRequest is the optional body of POST /api/v1/me/cli-sign-ins/{id}/approve: the code the terminal shows, read only when WARDYN_CLI_SIGN_IN_REQUIRE_CODE is on.
+type CLISignInApproveRequest struct {
+	UserCode string `json:"user_code,omitempty"`
+}
+
 // CLISignInApproveResponse answers POST /api/v1/me/cli-sign-ins/{id}/approve. Code is K, single use:
 // the console page navigates the browser to RedirectURL (loopback) or shows Code to paste (paste).
 type CLISignInApproveResponse struct {

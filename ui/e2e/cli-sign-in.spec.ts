@@ -123,6 +123,23 @@ test.describe("/cli/sign-in", () => {
     await expect(page.getByText("CLI callback")).toBeVisible();
   });
 
+  test("with the code check on, Approve needs the typed code and sends it", async ({ page }) => {
+    const calls = await stubSignIn(page, {
+      get: { json: view({ user_code: "" }) },
+      approve: { json: { code: "k-abc123", code_expires_in: 60, redirect_url: CALLBACK } },
+    });
+    await openSignIn(page);
+    await expect(card(page).getByTestId("cli-user-code")).toHaveCount(0);
+    await expect(card(page).getByText(T.CODE_INPUT_NOTE, { exact: true })).toBeVisible();
+    await expect(card(page).getByRole("button", { name: T.APPROVE })).toBeDisabled();
+    await card(page).getByTestId("cli-user-code-input").fill("KQ7M-2XJD");
+    const sent = page.waitForRequest((r) => r.method() === "POST" && r.url().endsWith("/approve"));
+    await card(page).getByRole("button", { name: T.APPROVE }).click();
+    expect((await sent).postDataJSON()).toEqual({ user_code: "KQ7M-2XJD" });
+    await page.waitForURL(CALLBACK);
+    expect(calls.filter((c) => c.startsWith("POST"))).toEqual(["POST approve"]);
+  });
+
   test("the mismatch warning names both addresses above Approve, and does not block it", async ({ page }) => {
     await stubSignIn(page, {
       get: { json: view({ request_address: "198.51.100.7", approver_address: "203.0.113.24", address_match: false }) },
