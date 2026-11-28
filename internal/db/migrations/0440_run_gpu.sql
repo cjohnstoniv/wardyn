@@ -11,5 +11,5 @@ ALTER TABLE agent_runs
 -- Asking for a GPU needs the `feature` capability value `gpu`. This row restricts that value: only an allow grant that names
 -- it admits anyone, so a `*` allow grants nobody, as 0239 does for `inbound`. ON CONFLICT keeps an admin's own choice.
 INSERT INTO capability_restrictions (capability, value, created_by)
-VALUES ('feature', 'gpu', 'migration:0430')
+VALUES ('feature', 'gpu', 'migration:0440')
 ON CONFLICT (capability, value) DO NOTHING;
