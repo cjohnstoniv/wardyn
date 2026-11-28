@@ -568,7 +568,7 @@ func (s *Server) refuseNoRunOutput(w http.ResponseWriter, r *http.Request, run t
 	case uncaptured && recordingMay():
 		reason, msg = reasonRunOutputNotCaptured, runOutputUnavailableMsg
 		if recordingHeld {
-			msg = "Output isn't captured for Kubernetes runs yet. The run's recording has it."
+			msg = "No command output is available here. You can open the run's recording."
 		}
 	case uncaptured: // nothing was captured and no recording arrived, so nothing expired either
 	case !captureKnown:
@@ -600,7 +600,8 @@ func (s *Server) refuseNoRunOutput(w http.ResponseWriter, r *http.Request, run t
 const runOutputUnavailableMsg = "No command output is available for this run."
 
 // recordingMayHoldOutput is whether a read of run on a runner that does not capture output answers
-// run_output_not_captured (may), and whether its sentence may point at the run's recording (held).
+// run_output_not_captured (may), and whether its sentence may point at the run's recording (held). held
+// says only that a recording exists, not that it holds command output, and the sentence claims no more.
 // Anyone but recordingReader's callers is answered may and not held, whether a recording was kept or
 // not, so the answer never tells them which. For a reader, held is only a recording the store finds.
 // A live run keeps may whatever the store says, since its recording may still be to come; an ended

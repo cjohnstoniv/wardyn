@@ -345,7 +345,7 @@ func TestRunOutput_NotCapturedNamesARecordingOnlyWhenOneCanHoldIt(t *testing.T) 
 	srv, clock, seed := runOutputServer(t, func(c *Config) { c.Runner = rr; c.RecordingStore = fs; c.RunOutputPersistOff = true })
 	id := seed(types.AgentRun{})
 	sec := ssoSession(t, secAdminSub, secAdminMail, oidc.RoleSecurityAdmin)
-	const notCaptured = "Output isn't captured for Kubernetes runs yet. The run's recording has it."
+	const notCaptured = "No command output is available here. You can open the run's recording."
 	read := func(who string, cookie *http.Cookie, reason, msg string) {
 		t.Helper()
 		if code, _, refusal := getRunOutput(t, srv, id, "", cookie); code != http.StatusConflict || refusal.Reason != reason || refusal.Error != msg {
@@ -388,7 +388,7 @@ func TestRunOutput_LiveRunNamesARecordingOnlyOnceOneIsKept(t *testing.T) {
 	}
 	read("live, nothing uploaded", runOutputUnavailableMsg)
 	saveOutputCast(t, fs, f.run.ID, partsHeader+`[0,"o","first part\n"]`+"\n")
-	read("live, first part kept", "Output isn't captured for Kubernetes runs yet. The run's recording has it.")
+	read("live, first part kept", "No command output is available here. You can open the run's recording.")
 }
 
 // TestRunOutput_UnrecordedRunPromisesNoRecording: a run that is not recorded (its level off, or no
