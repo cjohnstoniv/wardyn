@@ -6,6 +6,7 @@
 // The Approvals screen's "Waiting on you" tab, the deciders lines on its cards, the basis line on decided rows,
 // the scope cap in the Approve dialog and the three refusal toasts. The api module is mocked wholesale, as
 // approvals.test.tsx does; its own reads are pinned in lib/api/approvals-decidable.test.ts.
+// Its elevation-request and image-request tests are in approvals-waiting-requests.test.tsx.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -13,7 +14,6 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import type { ApprovalRequest, MeCapabilities } from "../../lib/types";
 import type { GovernanceRequestList } from "../../lib/types/governance-requests";
-import { aheadByHours } from "../../lib/test-clock";
 import { setField } from "../../../test/set-field";
 import { DECIDERS_INBOX } from "../wardyn/copy/deciders-inbox";
 import { SECURITY_ONLY_REASON } from "../wardyn/copy";
