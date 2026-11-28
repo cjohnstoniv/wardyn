@@ -190,20 +190,16 @@ func (h *Hub) authorityLapsed(s *hubSession, peer *runnerwire.Peer) bool {
 	return ok && (ls.auth.expired || !h.clock.Now().Before(ls.auth.deadline))
 }
 
-// readyUnderAuthority makes peer READY on link only while its authority is in force. Checked again after Ready:
-// authorityDue marks the peer expired before it closes the gate, so either it sees this Ready or this sees it.
-func (h *Hub) readyUnderAuthority(link *Link, peer *runnerwire.Peer) error {
-	if !h.authorized(peer) {
-		return errAuthorityLapsed
+// ready makes peer READY on link, for a fresh session's READY and a resumed session alike, only if peer's authority
+// deadline is still ahead on the clock at that moment (equality is past it), decided under the link's lock: a timer
+// running late never lets the gate open, and a refused peer never passes through READY. authorityDue marks the
+// peer expired before it takes that lock to close the gate, so a READY that wins the race is closed right after.
+// A session built outside a Hub (unit tests of configureAdmission) has no authority to check.
+func (s *hubSession) ready(link *Link, peer *runnerwire.Peer) error {
+	if s.hub == nil {
+		return link.Ready(peer)
 	}
-	if err := link.Ready(peer); err != nil {
-		return err
-	}
-	if !h.authorized(peer) {
-		link.suspend(peer)
-		return errAuthorityLapsed
-	}
-	return nil
+	return link.readyIf(peer, func() bool { return s.hub.authorized(peer) })
 }
 
 // authorized reports whether peer is tracked and its authority deadline is still ahead.

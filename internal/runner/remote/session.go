@@ -58,6 +58,21 @@ func (l *Link) Ready(peer *runnerwire.Peer) error {
 	return nil
 }
 
+// readyIf is Ready decided under the link's lock: the gate opens only if admit, asked at that moment, says yes.
+// A check made just before cannot be overtaken, and a refused peer is never READY, not even for an instant.
+func (l *Link) readyIf(peer *runnerwire.Peer, admit func() bool) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.peer != peer || !peer.Online() {
+		return fmt.Errorf("%w: superseded session", runnerwire.ErrNotReady)
+	}
+	if !admit() {
+		return errAuthorityLapsed
+	}
+	l.ready = true
+	return nil
+}
+
 // ReadyPeer is the session Ready admitted, nil while none is admitted and online. A caller that
 // keeps it can tell the same session from a reconnect's.
 func (l *Link) ReadyPeer() *runnerwire.Peer {

@@ -117,6 +117,8 @@ type hubSession struct {
 	// holds mu across its store lookups: Online reads it instead of reading the held mu as a session
 	// in transition. Nil whenever no check runs.
 	activityPeer atomic.Pointer[runnerwire.Peer]
+	// hub is the Hub that made this session; nil only for a session built outside one.
+	hub *Hub
 	// fenced is the last peer whose authority expired (authorityDue): it reads offline, is never made READY and
 	// is never resumed, while a peer that replaced it is untouched.
 	fenced atomic.Pointer[runnerwire.Peer]
@@ -267,7 +269,7 @@ func (h *Hub) lockSession(id uuid.UUID) (*hubSession, error) {
 		return nil, runnerwire.ErrLinkDown
 	}
 	if h.sessions[id] == nil {
-		h.sessions[id] = &hubSession{}
+		h.sessions[id] = &hubSession{hub: h}
 	}
 	s := h.sessions[id]
 	// TryLock cannot wait while holding the map lock: expiry takes these
@@ -622,7 +624,7 @@ func (h *Hub) start(ctx context.Context, conn runnerwire.Conn, row types.Runner,
 			err = errors.Join(errFreshSessionRequired, perr)
 		}
 		if err == nil {
-			err = h.readyUnderAuthority(a.Link, peer)
+			err = s.ready(a.Link, peer)
 		}
 		if err == nil && a.Ready != nil {
 			a.Ready()
@@ -739,13 +741,8 @@ func configureAdmission(ctx context.Context, cfg *runnerwire.PeerConfig, resumed
 			if !state || ready || len(f.Payload) != 0 {
 				return fmt.Errorf("%w: unexpected READY", runnerwire.ErrBadFrame)
 			}
-			if err := a.Link.Ready(peer()); err != nil {
+			if err := session.ready(a.Link, peer()); err != nil {
 				return err
-			}
-			if p := peer(); p != nil && session.fenced.Load() == p {
-				// Its authority expired while it was being admitted: keep the dispatch gate closed, as authorityDue left it.
-				a.Link.suspend(p)
-				return fmt.Errorf("%w: the session's authority expired", runnerwire.ErrNotReady)
 			}
 			if a.Ready != nil {
 				a.Ready()
