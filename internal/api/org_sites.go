@@ -142,6 +142,9 @@ func (s *Server) visibleOrgSites(w http.ResponseWriter, r *http.Request, sites [
 	if sites == nil {
 		sites = []types.OrgSite{}
 	}
+	// The store's slice is not ours to change: a caching store returns the same one to every caller, so each
+	// caller redacts its own copy of the sites, and a member's read leaves an admin's whole.
+	sites = slices.Clone(sites)
 	ps, ok := s.cfg.Store.(store.RunnerPoolStore)
 	if !ok {
 		// A store with site storage but no pool storage has no catalogue to scope a member's view by. A

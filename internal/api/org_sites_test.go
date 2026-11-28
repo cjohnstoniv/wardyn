@@ -810,3 +810,51 @@ func TestOrgSiteReadWithNoPoolStorageHidesPoolsFromAMember(t *testing.T) {
 		t.Errorf("member list body = %s, want an empty pool_ids list, not a missing one", w.Body.String())
 	}
 }
+
+// orgSiteCachingStore returns the same slice from every list, as a caching backend does.
+type orgSiteCachingStore struct {
+	*authzStore
+	cached []types.OrgSite
+}
+
+func (s *orgSiteCachingStore) ListOrgSites(context.Context) ([]types.OrgSite, error) {
+	return s.cached, nil
+}
+
+// A member's list redacts a copy: the slice the store returns is left whole, so an admin's list after it still
+// carries the pools and the default.
+func TestOrgSiteListLeavesTheStoresSliceWholeAfterAMemberRead(t *testing.T) {
+	first := uuid.New()
+	st := &orgSiteCachingStore{
+		authzStore: newAuthzStore(),
+		cached: []types.OrgSite{{ID: uuid.New(), Name: "Office", State: types.OrgSiteActive, Revision: 2,
+			PoolIDs: []uuid.UUID{first}, DefaultPoolID: &first}},
+	}
+	cfg := baseTestConfig(newHarness(t), st)
+	cfg.OIDC = &oidc.Authenticator{}
+	srv := New(cfg)
+	member := ssoSession(t, "sub-cache-member", "m@corp.example", oidc.RoleUser)
+	admin := ssoSession(t, "sub-cache-admin", "a@corp.example", oidc.RoleAdmin)
+
+	read := func(who string, c *http.Cookie) types.OrgSite {
+		t.Helper()
+		w := doSSO(t, srv, http.MethodGet, "/api/v1/org-sites", c, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s list: status = %d, body=%s", who, w.Code, w.Body.String())
+		}
+		listed := decodeJSON[[]types.OrgSite](t, w)
+		if len(listed) != 1 {
+			t.Fatalf("%s list = %+v, want one site", who, listed)
+		}
+		return listed[0]
+	}
+	if m := read("member", member); len(m.PoolIDs) != 0 || m.DefaultPoolID != nil {
+		t.Errorf("member list pools = %v default = %v, want none", m.PoolIDs, m.DefaultPoolID)
+	}
+	if a := read("admin", admin); len(a.PoolIDs) != 1 || a.DefaultPoolID == nil {
+		t.Errorf("admin list after a member's read: pools = %v default = %v, want the pool and the default", a.PoolIDs, a.DefaultPoolID)
+	}
+	if got := st.cached[0]; len(got.PoolIDs) != 1 || got.DefaultPoolID == nil {
+		t.Errorf("the store's own slice was changed: pools = %v default = %v", got.PoolIDs, got.DefaultPoolID)
+	}
+}
