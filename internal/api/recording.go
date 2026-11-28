@@ -41,7 +41,10 @@ import (
 // auditRecordingRead is an operator's replay of a recording of a run someone else created.
 const auditRecordingRead = "recording.read"
 
-func (s *Server) recordingAuthorizer(w http.ResponseWriter, r *http.Request, runIDPrefix string) (bool, func()) {
+// errRecordingReceipt is a replay receipt that neither the audit store nor the audit spool accepted.
+var errRecordingReceipt = errors.New("the replay's audit row was neither written nor spooled")
+
+func (s *Server) recordingAuthorizer(w http.ResponseWriter, r *http.Request, runIDPrefix string) (bool, func() error) {
 	id, err := uuid.Parse(runIDPrefix)
 	if err != nil {
 		return false, nil
@@ -62,8 +65,12 @@ func (s *Server) recordingAuthorizer(w http.ResponseWriter, r *http.Request, run
 		}
 		actorType, actor := actorFromRequest(r)
 		key := chi.URLParam(r, "runID")
-		return true, func() {
-			s.recordAudit(r.Context(), s.auditEvent(&id, actorType, actor, auditRecordingRead, key, "success", data))
+		return true, func() error {
+			// The receipt must be durable (written, or held by the spool) before any of the recording is sent.
+			if !s.recordAuditDurably(r.Context(), s.auditEvent(&id, actorType, actor, auditRecordingRead, key, "success", data)) {
+				return errRecordingReceipt
+			}
+			return nil
 		}
 	}
 	run, err := s.cfg.Store.GetRun(r.Context(), id)
