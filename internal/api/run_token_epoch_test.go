@@ -236,22 +236,3 @@ func TestRenew_RefusesStoppedPause(t *testing.T) {
 		t.Fatalf("re-opened lineage at renew = %d %s; want it served past the stop", w.Code, w.Body.String())
 	}
 }
-
-// TestRenew_ResumingFirstRenewServed: a Resume marks the row resuming at a later generation before the replacement
-// proxy starts, so that proxy's first renewal on the fresh lineage is never refused as paused, though its own
-// generation has no cut.
-func TestRenew_ResumingFirstRenewServed(t *testing.T) {
-	stoppedAt := microNow()
-	resumeAt := stoppedAt.Add(time.Second)
-	run, fresh := epochRun(), uuid.NewString()
-	run.PausedAt, run.PausedReason = &resumeAt, types.PauseResuming
-	e, _ := newEpochEnv(t, run, fresh, pauseGen(types.AgentRun{PausedAt: &stoppedAt}))
-	w := e.do(http.MethodPost, epochRenewPath, e.epochTok(run.ID, fresh), uuid.Nil)
-	if priorEpoch(w) || strings.Contains(w.Body.String(), reasonRunRenewPaused) {
-		t.Fatalf("first renewal under a resuming row = %d %s; want it served", w.Code, w.Body.String())
-	}
-	if e.srv.refuseStoppedRenew(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, epochRenewPath, nil),
-		&identity.Claims{RunID: run.ID, JTI: fresh}, run) {
-		t.Fatal("refuseStoppedRenew refused a resuming row")
-	}
-}

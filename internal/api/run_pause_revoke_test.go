@@ -5,9 +5,11 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -729,5 +731,54 @@ func TestRevokeAtPause_StopsOnLostHold(t *testing.T) {
 				t.Fatal("the receipt completed on a lost hold")
 			}
 		})
+	}
+}
+
+// RetireRunTokenLineage re-opens the lineage on the fresh token as the store's statement does, which also replaces
+// the cut sentinel the epoch gate reads.
+func (s *stopStore) RetireRunTokenLineage(ctx context.Context, id uuid.UUID, fresh string) (string, string, error) {
+	jti, prev, err := s.reviveStore.RetireRunTokenLineage(ctx, id, fresh)
+	e := s.epoch()
+	e.mu.Lock()
+	e.jti, e.prev = fresh, ""
+	e.mu.Unlock()
+	return jti, prev, err
+}
+
+// TestRenew_ResumingFirstRenewServed: a stopped pause resumes, and the replacement proxy's first renewal, made
+// through the real renew door on its fresh token before it reports ready, answers 200 within firstRenewWithin.
+func TestRenew_ResumingFirstRenewServed(t *testing.T) {
+	const firstRenewWithin = time.Minute
+	f := newRevokeFixture(t)
+	at := microNow()
+	f.ss.setRow(&at, types.PauseStopped, true)
+	start := time.Now()
+	renewed := 0
+	f.sr.onReplace = func(cfg []byte) {
+		var c struct {
+			RunToken string `json:"run_token"`
+		}
+		if err := json.Unmarshal(cfg, &c); err != nil || c.RunToken == "" {
+			t.Errorf("the replaced proxy's config carries no run token: %v", err)
+			return
+		}
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/internal/token/renew", nil)
+		r.Header.Set("Authorization", "Bearer "+c.RunToken)
+		r.Host, r.RemoteAddr = "127.0.0.1", "127.0.0.1:54321"
+		w := httptest.NewRecorder()
+		f.srv.Handler().ServeHTTP(deadlineRecorder{w}, r)
+		if w.Code != http.StatusOK {
+			t.Errorf("first renewal on the fresh token = %d %s; want 200", w.Code, w.Body.String())
+		}
+		if d := time.Since(start); d > firstRenewWithin {
+			t.Errorf("first renewal answered %s after Resume; want within %s", d, firstRenewWithin)
+		}
+		renewed++
+	}
+	if w := f.post(t, "resume", ""); w.Code != http.StatusOK {
+		t.Fatalf("resume = %d %s; want 200", w.Code, w.Body.String())
+	}
+	if renewed != 1 {
+		t.Fatalf("renewals before ready = %d; want 1", renewed)
 	}
 }
