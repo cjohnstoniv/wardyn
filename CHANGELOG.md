@@ -69,6 +69,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - The Linux VM network relay no longer treats a guest's new connection attempt on a reused source port as the retransmit of a refused one: a refusal is remembered by its connection's four values and the SYN's initial sequence number, for 10 seconds and up to 4,096 entries.
 - Correction to the 0.11.0-rc.1 note on held logouts: a logout is held while this server is still getting ready to process logouts, and it is not applied yet. The provider must retry until it gets a success. This server holds at most 256 logouts in memory and a restart loses them, so the 503 now says so, and it no longer promises the logout will be applied. An overflow past 256 answers a different 503 text.
 - Correction to the `wardyn run forward` refusal note: a server that supports forwarding with `WARDYN_ATTACH_FORWARD` off names `WARDYN_ATTACH_FORWARD`; an older server without the forwarding route names `WARDYN_SSH_LISTEN`.
+- A reclaim of a drive's storage now waits while any run that was live when this upgrade ran is still running, because nothing says what that run mounted. Migration `0433_drive_reclaim_unknown_holders` lists those runs by id when it runs, so the check does not depend on clock readings; run the upgrade with the old wardynd stopped. Once those runs end, reclaim works as before. In a split-role install the app role needs `SELECT` on `drive_reclaim_unknown_holders`; until it has it, every drive reclaim is refused.
+- Operations: the guide's split-role conversion now keeps the app role read-only on the Windows licence lease and drive reclaim tables when it is run after an upgrade.
 
 ### Before you upgrade
 

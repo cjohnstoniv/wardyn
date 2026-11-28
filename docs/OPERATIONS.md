@@ -4323,6 +4323,7 @@ image digests in `wardyn.env`, not a re-run of anything
 - `0430` (`0430_governance_change_drafted_with`) adds the nullable `governance_changes.drafted_with_session` (`0126`'s table): the assistant session a held change was drafted in. It has no foreign key, because a session's events are swept and its person's fields blanked, and the change must outlive both. Additive and idempotent.
 - `0439` (`0439_runner_walls`) creates `runner_walls`: one walls document per registered runner (`runners`, `0139`'s table), with a version and who last wrote it. The migration grants `SELECT, INSERT, UPDATE, DELETE` on it to every role that was granted `UPDATE` on `runners`, other than that table's owner; an app role outside those needs the same grant by hand on a split-role install. Without it saving or reading a runner's walls fails.
 - `0431` (`0431_run_lost_cut`) adds `agent_runs.lost_gen` (not null, default 0) and the nullable `agent_runs.lost_cut_gen` (`0001`'s table): how many times a run was marked lost, and the mark whose network cut the server has not yet seen confirmed. A run already kept lost when it runs starts at generation 1 with its cut pending, so its copy-out door opens only after the next confirmed stop. No grant changes.
+- `0433` (`0433_drive_reclaim_unknown_holders`) lists by id every run live when it ran; no drive reclaim is allowed while one lives. Run the upgrade with the old wardynd stopped. It first takes back every grant on the table but its owner's, step 4's `ALTER DEFAULT PRIVILEGES` included, so the app role cannot delete a row. It then grants `SELECT` only, to every role granted `UPDATE` on `user_drives`, other than that table's owner. An app role not among them, nor a member of one, grants it `SELECT` by hand; until then every reclaim is refused.
 - `0434` (`0434_agent_runs_tasks_erased_idx`) creates the partial index `agent_runs_tasks_erased_idx` on `agent_runs` (`0001`'s table) for the runs an erasure marked, which the scheduled-run sweep reads each tick; alters no table.
 - `0437` (`0437_service_identity_sponsor_cap`) adds `service_identities.sponsor_cap` (not null, default false; `0157`'s table): whether a service identity's requests are capped by its sponsor's access. It is off for every existing identity, so nothing changes until an admin turns it on. No grant; additive and idempotent.
 - `0438` (`0438_principal_groups_email_verified`) adds the nullable `principal_groups.email_verified_at` (`0290`'s table): the time of the sign-in that proved a verified email. It also creates the function `principal_groups_clear_stale_email_proof()` and a `BEFORE UPDATE` trigger on `principal_groups` that clears that time on any update that does not set a new one. Existing rows stay NULL, so no sign-in from before the upgrade counts as proof. If sign-in requires a verified email or limits sign-in to listed email domains, each sponsor of a service identity with `sponsor_cap` must sign in once after the upgrade before that identity's requests pass, and again after a sign-in recorded by an older replica during a rollback. No grant; idempotent.
@@ -4418,6 +4419,24 @@ GRANT EXECUTE ON FUNCTION
   audit_retention_set_policy(integer),
   audit_retention_partitions(text, boolean),
   audit_retention_window() TO wardyn_app;
+
+-- 3c. The blanket GRANT in step 2 also reached tables whose migration took the app role's
+--     writes away on purpose: 0427 left it SELECT only on windows_licence_leases (a trigger
+--     the migrator owns takes and frees the seat), and 0433 left it SELECT only on
+--     drive_reclaim_unknown_holders (a row it could delete would let a drive reclaim pass).
+--     Take them back again, but only on a database that has applied the migration, since
+--     the table does not exist before it. Run it after step 2 on a database already past them.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM schema_migrations WHERE filename = '0427_windows_licences.sql') THEN
+    REVOKE ALL ON windows_licence_leases FROM wardyn_app;
+    GRANT SELECT ON windows_licence_leases TO wardyn_app;
+  END IF;
+  IF EXISTS (SELECT 1 FROM schema_migrations WHERE filename = '0433_drive_reclaim_unknown_holders.sql') THEN
+    REVOKE ALL ON drive_reclaim_unknown_holders FROM wardyn_app;
+    GRANT SELECT ON drive_reclaim_unknown_holders TO wardyn_app;
+  END IF;
+END $$;
 
 -- 4. Every FUTURE migration creates its tables as the MIGRATOR, and a new table
 --    grants the app role nothing. Without this line the next upgrade boots an
