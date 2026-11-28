@@ -60,6 +60,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
+- A drive fill whose destination folder cannot be read now stops before copying anything, and a fill whose destination, or any folder above it inside the drive, is a link is refused too.
 - A runner that reconnects with Linux VM sandboxes turned off no longer stalls every other run on it when it still holds a running Linux VM. The VM is reported as there, with its agent state unknown, instead of failing the whole report.
 - `wardyn support-bundle`: when it cannot read the Compose file, its note now tells you to rerun with the right `--compose-file <path>` and review the redacted bundle, instead of suggesting you attach the expanded Compose output by hand, which skips the redaction.
 - A push held for review and approved late now says to retry the same push, and to send it once more if Git asks you to resend a large one; the timeout message for an unattended run reads as that instruction.
