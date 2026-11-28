@@ -6,6 +6,7 @@
 package docker
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -282,7 +283,13 @@ type harnessEnv struct {
 	bin, lib   string
 	extraEnv   []string
 	scriptsDir string
+	run        string // WARDYN_RUN_ID
 }
+
+const harnessRunID = "11111111-2222-4333-8444-555555555555"
+
+// rel is this run's harness directory, relative to HOME.
+func (e *harnessEnv) rel() string { return "work/.wardyn/harness/run-" + e.run + "/" }
 
 func newHarnessEnv(t *testing.T) *harnessEnv {
 	t.Helper()
@@ -290,7 +297,7 @@ func newHarnessEnv(t *testing.T) *harnessEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &harnessEnv{t: t, home: t.TempDir(), lib: lib, bin: t.TempDir(), scriptsDir: t.TempDir()}
+	e := &harnessEnv{t: t, home: t.TempDir(), lib: lib, bin: t.TempDir(), scriptsDir: t.TempDir(), run: harnessRunID}
 	e.log = filepath.Join(e.bin, "stub.log")
 	for _, name := range []string{"claude", "codex"} {
 		stub := "#!/bin/sh\nprintf '%s|%s %s\\n' \"$PWD\" \"$(basename \"$0\")\" \"$*\" >> \"$STUB_LOG\"\n"
@@ -305,7 +312,7 @@ func newHarnessEnv(t *testing.T) *harnessEnv {
 }
 
 func (e *harnessEnv) env() []string {
-	return append([]string{"HOME=" + e.home, "PATH=" + e.bin + ":/usr/bin:/bin", "STUB_LOG=" + e.log}, e.extraEnv...)
+	return append([]string{"HOME=" + e.home, "PATH=" + e.bin + ":/usr/bin:/bin", "STUB_LOG=" + e.log, "WARDYN_RUN_ID=" + e.run}, e.extraEnv...)
 }
 
 // lib runs script with agent-run-lib.sh sourced.
@@ -359,7 +366,7 @@ func TestLinkHarnessState_RefusesPlantedPath(t *testing.T) {
 	for _, plant := range []string{"symlink", "file"} {
 		e := newHarnessEnv(t)
 		e.write(".claude/projects/p/"+harnessConvID+".jsonl", "{}\n", 0o600)
-		planted := filepath.Join(e.home, "work/.wardyn/harness/claude")
+		planted := filepath.Join(e.home, e.rel()+"claude")
 		if err := os.MkdirAll(filepath.Dir(planted), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -393,7 +400,7 @@ func TestLinkHarnessState_AfterPrep(t *testing.T) {
 	}
 	link := filepath.Join(e.home, ".claude-run/projects")
 	dst, err := os.Readlink(link)
-	if err != nil || dst != filepath.Join(e.home, "work/.wardyn/harness/claude/projects") {
+	if err != nil || dst != filepath.Join(e.home, e.rel()+"claude/projects") {
 		t.Fatalf("projects/ link = %q, %v; want the work drive's harness directory", dst, err)
 	}
 	if _, err := os.Stat(filepath.Join(link, "p", harnessConvID+".jsonl")); err != nil {
@@ -406,7 +413,7 @@ func TestLinkHarnessState_AfterPrep(t *testing.T) {
 func TestAgentRunAtPause_ErasesOnlyManagedLogin(t *testing.T) {
 	for _, managed := range []bool{true, false} {
 		e := newHarnessEnv(t)
-		e.write("work/.wardyn/harness/claude/projects/p/"+harnessConvID+".jsonl", "{}\n", 0o600)
+		e.write(e.rel()+"claude/projects/p/"+harnessConvID+".jsonl", "{}\n", 0o600)
 		e.write(".claude/.credentials.json", `{"secret":"in-sandbox-login-value"}`, 0o600)
 		if managed {
 			e.extraEnv = []string{"WARDYN_CLAUDE_MANAGED_B64=e30="}
@@ -415,7 +422,7 @@ func TestAgentRunAtPause_ErasesOnlyManagedLogin(t *testing.T) {
 		if err != nil || !strings.Contains(out, `"conversation_id":"`+harnessConvID+`"`) || strings.Contains(out, "in-sandbox-login-value") {
 			t.Fatalf("managed=%v: --at-pause = %v %q; want the session line and no value", managed, err, out)
 		}
-		fi, err := os.Stat(filepath.Join(e.home, "work/.wardyn/harness/session.json"))
+		fi, err := os.Stat(filepath.Join(e.home, e.rel()+"session.json"))
 		if err != nil || fi.Mode().Perm() != 0o600 {
 			t.Fatalf("managed=%v: session.json %v %v; want mode 0600", managed, fi, err)
 		}
@@ -430,7 +437,7 @@ func TestAgentRunAtPause_ErasesOnlyManagedLogin(t *testing.T) {
 func TestAgentRunAtPause_NoTranscript(t *testing.T) {
 	e := newHarnessEnv(t)
 	out, err := e.agentRun("codex-cli", "--at-pause")
-	if err != nil || !strings.Contains(out, `{"harness":"codex-cli","conversation_id":""}`) {
+	if err != nil || !strings.Contains(out, `{"harness":"codex-cli","run_id":"`+e.run+`","conversation_id":""}`) {
 		t.Fatalf("--at-pause = %v %q; want an empty conversation id", err, out)
 	}
 }
@@ -444,8 +451,8 @@ func TestRevive_ResumesById_Claude(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.write(".wardyn/prep-done", "", 0o600)
-	e.write("work/.wardyn/harness/session.json",
-		`{"harness":"claude-code","conversation_id":"`+harnessConvID+`","project_path":"`+proj+`"}`+"\n", 0o600)
+	e.write(e.rel()+"session.json",
+		`{"harness":"claude-code","run_id":"`+e.run+`","conversation_id":"`+harnessConvID+`","project_path":"`+proj+`"}`+"\n", 0o600)
 	if out, err := e.agentRun("claude-code", "--continue"); err != nil {
 		t.Fatalf("--continue: %v %s", err, out)
 	}
@@ -468,8 +475,8 @@ func TestRevive_ResumesById_Claude(t *testing.T) {
 func TestRevive_ResumesById_Codex(t *testing.T) {
 	e := newHarnessEnv(t)
 	e.write(".wardyn/prep-done", "", 0o600)
-	e.write("work/.wardyn/harness/session.json",
-		`{"harness":"codex-cli","conversation_id":"`+harnessConvID+`","project_path":"`+filepath.Join(e.home, "work")+`"}`+"\n", 0o600)
+	e.write(e.rel()+"session.json",
+		`{"harness":"codex-cli","run_id":"`+e.run+`","conversation_id":"`+harnessConvID+`","project_path":"`+filepath.Join(e.home, "work")+`"}`+"\n", 0o600)
 	if out, err := e.agentRun("codex-cli", "--continue"); err != nil {
 		t.Fatalf("--continue: %v %s", err, out)
 	}
@@ -478,5 +485,67 @@ func TestRevive_ResumesById_Codex(t *testing.T) {
 	}
 	if out, err := e.libRun(`harness_session_id claude-code`); err != nil || strings.TrimSpace(out) != "" {
 		t.Fatalf("claude-code id from a codex record = %q, %v; want none", out, err)
+	}
+}
+
+// TestAgentRunAtPause_RecordWriteFails: when session.json cannot be written (its directory is read-only) while the
+// transcript is still readable, --at-pause prints no record and exits 4, which the pause reads as not resumable.
+func TestAgentRunAtPause_RecordWriteFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("a read-only directory does not stop root")
+	}
+	e := newHarnessEnv(t)
+	e.write(e.rel()+"claude/projects/p/"+harnessConvID+".jsonl", "{}\n", 0o600)
+	hd := filepath.Join(e.home, e.rel())
+	if err := os.Chmod(hd, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(hd, 0o755) })
+	out, err := e.agentRun("claude-code", "--at-pause")
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 4 || strings.Contains(out, `"conversation_id":"`+harnessConvID+`"`) {
+		t.Fatalf("--at-pause with an unwritable record = %v %q; want exit 4 and no record", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(hd, "session.json")); !os.IsNotExist(err) {
+		t.Fatalf("session.json stat %v; want none written", err)
+	}
+}
+
+// TestRevive_ResumesById_ReusedDrive: a work drive reused by a later run keeps the earlier run's transcript and
+// record, and the later run resumes nothing of it; each of two runs on one drive records and resumes only its own.
+func TestRevive_ResumesById_ReusedDrive(t *testing.T) {
+	e := newHarnessEnv(t)
+	e.write(".wardyn/prep-done", "", 0o600)
+	e.write(e.rel()+"claude/projects/p/"+harnessConvID+".jsonl", "{}\n", 0o600)
+	if out, err := e.agentRun("claude-code", "--at-pause"); err != nil || !strings.Contains(out, harnessConvID) {
+		t.Fatalf("first run's --at-pause = %v %q", err, out)
+	}
+
+	// The next run on the same drive, with no conversation of its own yet.
+	e.run = "99999999-2222-4333-8444-555555555555"
+	if out, err := e.agentRun("claude-code", "--at-pause"); err != nil || strings.Contains(out, harnessConvID) {
+		t.Fatalf("second run's --at-pause = %v %q; want no conversation of the first run", err, out)
+	}
+	if out, err := e.libRun(`harness_session_id claude-code`); err != nil || strings.TrimSpace(out) != "" {
+		t.Fatalf("second run's resume id = %q, %v; want none", out, err)
+	}
+	if out, err := e.agentRun("claude-code", "--continue"); err != nil {
+		t.Fatalf("--continue: %v %s", err, out)
+	}
+	if got := e.stubCalls(); strings.Contains(got, "--resume") {
+		t.Fatalf("claude calls %q; the second run resumed the first run's conversation", got)
+	}
+
+	// The second run's own conversation is the one it resumes; the first run still resumes its own.
+	const second = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
+	e.write(e.rel()+"claude/projects/p/"+second+".jsonl", "{}\n", 0o600)
+	if out, err := e.agentRun("claude-code", "--at-pause"); err != nil || !strings.Contains(out, second) {
+		t.Fatalf("second run's --at-pause with its own transcript = %v %q", err, out)
+	}
+	for run, want := range map[string]string{"99999999-2222-4333-8444-555555555555": second, harnessRunID: harnessConvID} {
+		e.run = run
+		if out, _ := e.libRun(`harness_session_id claude-code`); strings.TrimSpace(out) != want {
+			t.Fatalf("run %s resume id = %q; want %s", run, out, want)
+		}
 	}
 }

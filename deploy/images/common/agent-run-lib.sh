@@ -984,28 +984,46 @@ revive_markers() {
     _clone_results=(); _clone_state_write false
 }
 
-# link_harness_state <agent> — keep the harness's conversation transcripts on the
-# run's work drive, so a stopped pause, a revive or a move carries the
-# conversation: Claude Code's projects/ and Codex's sessions/ become symlinks into
-# ~/work/.wardyn/harness/{claude,codex}/. Only the transcripts move: the rest of
-# the config directory, where an in-sandbox login keeps its credential, stays
-# where it is. Runs after prepare_claude_config_dir and
-# materialize_managed_claude_config (whose copy could otherwise meet the link),
-# on boot and on revive. A planted path (a symlink or a non-directory where a
-# directory belongs) is refused with one line, as booted_before refuses one.
-link_harness_state() {
-    local src dst p
-    case "${1:-}" in
-        claude-code) src="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"; dst="$HOME/work/.wardyn/harness/claude/projects" ;;
-        codex-cli) src="${CODEX_HOME:-$HOME/.codex}/sessions"; dst="$HOME/work/.wardyn/harness/codex/sessions" ;;
-        *) return 0 ;;
-    esac
-    for p in "$HOME/work/.wardyn" "$HOME/work/.wardyn/harness" "${dst%/*}" "$dst"; do
+# harness_dir — this run's harness directory on the work drive,
+# ~/work/.wardyn/harness/run-<WARDYN_RUN_ID> (run-local for a hand-run
+# container). Each run keeps its own, so a work drive reused by a later run
+# never resumes an earlier run's conversation, and a move, which keeps the run
+# id, finds its own.
+harness_dir() {
+    local id="${WARDYN_RUN_ID:-}"
+    [[ "$id" =~ ^[0-9a-fA-F-]{36}$ ]] || id="local"
+    printf '%s\n' "$HOME/work/.wardyn/harness/run-$id"
+}
+
+# harness_plain_dirs PATH... — refuse a planted path (a symlink, or a
+# non-directory where a directory belongs) with one line, as booted_before
+# refuses one.
+harness_plain_dirs() {
+    local p
+    for p in "$@"; do
         if [[ -L "$p" || ( -e "$p" && ! -d "$p" ) ]]; then
-            echo "agent-run: not linking the harness state: $p is not a plain directory" >&2
+            echo "agent-run: not using the harness state: $p is not a plain directory" >&2
             return 1
         fi
     done
+}
+
+# link_harness_state <agent> — keep the harness's conversation transcripts on the
+# run's work drive, so a stopped pause, a revive or a move carries the
+# conversation: Claude Code's projects/ and Codex's sessions/ become symlinks into
+# this run's harness_dir. Only the transcripts move: the rest of the config
+# directory, where an in-sandbox login keeps its credential, stays where it is.
+# Runs after prepare_claude_config_dir and materialize_managed_claude_config
+# (whose copy could otherwise meet the link), on boot and on revive.
+link_harness_state() {
+    local src dst hd
+    hd="$(harness_dir)"
+    case "${1:-}" in
+        claude-code) src="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"; dst="$hd/claude/projects" ;;
+        codex-cli) src="${CODEX_HOME:-$HOME/.codex}/sessions"; dst="$hd/codex/sessions" ;;
+        *) return 0 ;;
+    esac
+    harness_plain_dirs "$HOME/work/.wardyn" "$HOME/work/.wardyn/harness" "$hd" "${dst%/*}" "$dst" || return 1
     mkdir -p "$dst" || return 1
     if [[ -d "$src" && ! -L "$src" ]]; then
         cp -a "$src/." "$dst/" && rm -rf "$src" || return 1
@@ -1015,55 +1033,70 @@ link_harness_state() {
     fi
 }
 
-# harness_session_record <agent> — write ~/work/.wardyn/harness/session.json
-# (mode 0600) naming the harness's newest conversation and the directory it was
-# started in, and print it: {"harness","conversation_id","project_path"}, or
-# {"harness","conversation_id":""} with no transcript. It prints ids and a path,
-# never a credential.
+# harness_session_record <agent> — write this run's session.json (mode 0600)
+# naming the harness's newest conversation among this run's own transcripts, the
+# directory it was started in and the run, and print it:
+# {"harness","run_id","conversation_id","project_path"}, or one with an empty
+# conversation_id when the run has no transcript. The record is written to a
+# temp file and renamed over the old one; it is printed only once the rename
+# landed, and a failure prints nothing and returns 1. Ids and a path, never a
+# credential.
 harness_session_record() {
-    local h="${1:-}" base="$HOME/work/.wardyn/harness" f="" id="" pp line
+    local h="${1:-}" hd f="" id="" pp line tmp run
+    hd="$(harness_dir)"; run="${hd##*/run-}"
     case "$h" in
-        claude-code) f="$(ls -t "$base"/claude/projects/*/*.jsonl 2>/dev/null | head -n 1)"; id="${f##*/}"; id="${id%.jsonl}" ;;
-        codex-cli) f="$(ls -t "$base"/codex/sessions/*/*/*/rollout-*.jsonl 2>/dev/null | head -n 1)"
+        claude-code) f="$(ls -t "$hd"/claude/projects/*/*.jsonl 2>/dev/null | head -n 1)"; id="${f##*/}"; id="${id%.jsonl}" ;;
+        codex-cli) f="$(ls -t "$hd"/codex/sessions/*/*/*/rollout-*.jsonl 2>/dev/null | head -n 1)"
             id="$(printf '%s' "${f##*/}" | grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$' || true)"; id="${id%.jsonl}" ;;
         *) return 0 ;;
     esac
     [[ "$id" =~ ^[0-9a-fA-F-]{8,64}$ ]] || id=""
-    if [[ -L "$base" || ( -e "$base" && ! -d "$base" ) ]]; then
-        echo "agent-run: not recording the harness session: $base is not a plain directory" >&2
-        return 1
-    fi
+    harness_plain_dirs "$HOME/work/.wardyn" "$HOME/work/.wardyn/harness" "$hd" || return 1
     if [[ -z "$id" ]]; then
-        line="{\"harness\":\"$h\",\"conversation_id\":\"\"}"
+        line="{\"harness\":\"$h\",\"run_id\":\"$run\",\"conversation_id\":\"\"}"
     else
         pp="$(cat "$HOME/.wardyn/workdir" 2>/dev/null || true)"
         [[ -n "$pp" && "$pp" != *[[:cntrl:]]* ]] || pp="$HOME/work"
         pp="${pp//\\/\\\\}"; pp="${pp//\"/\\\"}"
-        line="{\"harness\":\"$h\",\"conversation_id\":\"$id\",\"project_path\":\"$pp\"}"
+        line="{\"harness\":\"$h\",\"run_id\":\"$run\",\"conversation_id\":\"$id\",\"project_path\":\"$pp\"}"
     fi
-    mkdir -p "$base" && rm -f "$base/session.json" && (umask 077; printf '%s\n' "$line" > "$base/session.json")
+    mkdir -p "$hd" || return 1
+    tmp="$(umask 077; mktemp "$hd/.session.json.XXXXXX" 2>/dev/null)" || return 1
+    if ! { printf '%s\n' "$line" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$hd/session.json"; }; then
+        rm -f "$tmp"
+        echo "agent-run: could not record the harness session" >&2
+        return 1
+    fi
     printf '%s\n' "$line"
 }
 
-# harness_session_id <agent> — the conversation id session.json names for this
-# harness, or nothing.
-harness_session_id() {
-    local f="$HOME/work/.wardyn/harness/session.json" line id
+# harness_session_line — this run's session.json, only when it names this run.
+harness_session_line() {
+    local hd f line
+    hd="$(harness_dir)"; f="$hd/session.json"
     [[ -f "$f" && ! -L "$f" ]] || return 0
     line="$(head -c 8192 "$f")"
+    [[ "$line" == *"\"run_id\":\"${hd##*/run-}\""* ]] && printf '%s\n' "$line"
+    return 0
+}
+
+# harness_session_id <agent> — the conversation id this run's record names for
+# this harness, or nothing.
+harness_session_id() {
+    local line id
+    line="$(harness_session_line)"
     [[ "$line" == *"\"harness\":\"${1:-}\""* ]] || return 0
     id="$(printf '%s' "$line" | sed -n 's/.*"conversation_id":"\([0-9a-fA-F-]*\)".*/\1/p')"
     [[ "$id" =~ ^[0-9a-fA-F-]{8,64}$ ]] && printf '%s\n' "$id"
     return 0
 }
 
-# harness_session_path — the project_path session.json names, only when it is a
-# directory under ~/work; Claude Code keys a conversation by its directory, so a
-# moved run resumes from the same path.
+# harness_session_path — the project_path this run's record names, only when it
+# is a directory under ~/work; Claude Code keys a conversation by its directory,
+# so a moved run resumes from the same path.
 harness_session_path() {
-    local f="$HOME/work/.wardyn/harness/session.json" p
-    [[ -f "$f" && ! -L "$f" ]] || return 0
-    p="$(head -c 8192 "$f" | sed -n 's/.*"project_path":"\([^"\\]*\)".*/\1/p')"
+    local p
+    p="$(harness_session_line | sed -n 's/.*"project_path":"\([^"\\]*\)".*/\1/p')"
     [[ "$p" == "$HOME/work" || "$p" == "$HOME/work/"* ]] || return 0
     [[ "$p" != *"/../"* && "$p" != *"/.." && -d "$p" ]] && printf '%s\n' "$p"
     return 0
