@@ -4,6 +4,7 @@
 package proxy
 
 import (
+	"context"
 	"net"
 	"slices"
 	"strings"
@@ -74,4 +75,25 @@ func (c *cachedResolver) cached(key string) ([]net.IP, bool) {
 		return nil, false
 	}
 	return slices.Clone(a.ips), true
+}
+
+// forget drops host's answer, so the next lookup asks the resolver again.
+func (c *cachedResolver) forget(host string) {
+	key := strings.TrimSuffix(strings.ToLower(host), ".")
+	c.mu.Lock()
+	delete(c.answers, key)
+	c.mu.Unlock()
+}
+
+// dialVetted dials target, the address vetted for host. If the dial fails, it drops host's cached
+// answer, so the next request looks host up again instead of reusing a dead address until
+// dnsCacheTTL ends.
+func (p *Proxy) dialVetted(ctx context.Context, network, target, host string) (net.Conn, error) {
+	conn, err := p.dial(ctx, network, target)
+	if err != nil {
+		if c, ok := p.res.(*cachedResolver); ok {
+			c.forget(host)
+		}
+	}
+	return conn, err
 }
