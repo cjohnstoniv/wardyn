@@ -5,11 +5,14 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -75,5 +78,52 @@ func TestCheckContextsKeepsHomeUnitBesideAnElevation(t *testing.T) {
 				t.Fatalf("home flags = %v/%v, want the Default unit alone home", got[0].Home, got[1].Home)
 			}
 		})
+	}
+}
+
+// elevationOnlyStore places one person in a single membership, an elevation.
+type elevationOnlyStore struct {
+	govCrudStore
+	ms []store.MembershipMatch
+}
+
+func (s *elevationOnlyStore) ListMembershipsFor(context.Context, []string, []string, string) ([]store.MembershipMatch, error) {
+	return s.ms, nil
+}
+
+// TestDefaultPolicyListsContextsForAnElevationOnlyMember: GET /policies/default with no run_in answers
+// the Default unit for a member whose only membership is an elevation, and still lists the elevation and
+// the home unit, so the New run picker can choose either; a member with no membership at all gets no list.
+func TestDefaultPolicyListsContextsForAnElevationOnlyMember(t *testing.T) {
+	def := types.GovernanceUnit{ID: store.DefaultUnitID, Name: "Default", Kind: types.UnitKindDefault}
+	team := types.GovernanceUnit{ID: uuid.New(), Name: "team", Kind: types.UnitKindUnit}
+	end := time.Now().Add(time.Hour)
+	elevated := store.MembershipMatch{Unit: team, Membership: types.GovernanceMembership{
+		SubjectType: types.CapabilitySubjectUser, UnitID: team.ID, ExpiresAt: &end}}
+
+	get := func(ms []store.MembershipMatch) defaultPolicyResponse {
+		st := &elevationOnlyStore{ms: ms}
+		st.profiles = []types.GovernanceUnit{def, team}
+		cfg := baseTestConfig(newHarness(t), st)
+		cfg.OIDC = &oidc.Authenticator{}
+		cfg.DefaultPolicy = govDeployment()
+		w := doSSO(t, New(cfg), http.MethodGet, "/api/v1/policies/default", govSession(t, "sub-elev", []string{"eng"}, false), "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET /policies/default = %d %s", w.Code, w.Body)
+		}
+		var resp defaultPolicyResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	got := get([]store.MembershipMatch{elevated})
+	if len(got.Contexts) != 2 || got.Contexts[0].UnitID != team.ID || got.Contexts[0].Home ||
+		got.Contexts[1].UnitID != def.ID || !got.Contexts[1].Home {
+		t.Errorf("contexts = %+v, want the elevation, then the Default unit as home", got.Contexts)
+	}
+	if got := get(nil); len(got.Contexts) != 0 {
+		t.Errorf("a member no membership places got contexts %+v, want none", got.Contexts)
 	}
 }

@@ -232,8 +232,11 @@ func (s *Server) handleGetDefaultPolicy(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 	}
-	if !ceiling.Operator && ceiling.Unit != nil && !restrictionDefaultUnit(ceiling.Unit) && s.cfg.Store != nil {
-		if resp.Contexts, err = s.callerContexts(r.Context()); err != nil {
+	if !ceiling.Operator && s.cfg.Store != nil {
+		// A caller the Default unit places lists their contexts only when an elevation gives them a
+		// second one to choose; with none the response stays as it was.
+		home := ceiling.Unit == nil || restrictionDefaultUnit(ceiling.Unit)
+		if resp.Contexts, err = s.callerContexts(r.Context(), home); err != nil {
 			writeCeilingError(w, r, err)
 			return
 		}
@@ -243,7 +246,9 @@ func (s *Server) handleGetDefaultPolicy(w http.ResponseWriter, r *http.Request) 
 
 // callerContexts is the caller's own contexts, as the check route lists them for an admin. With a
 // group snapshot that cannot be read, only the rows it cannot hide are listed (selectContext's rule).
-func (s *Server) callerContexts(ctx context.Context) ([]defaultPolicyContext, error) {
+// needElevation answers nothing unless there are two or more contexts: a caller the Default unit places
+// has one only when an elevation adds another.
+func (s *Server) callerContexts(ctx context.Context, needElevation bool) ([]defaultPolicyContext, error) {
 	subj, err := s.callerSubjects(ctx)
 	if err != nil {
 		return nil, err
@@ -257,9 +262,22 @@ func (s *Server) callerContexts(ctx context.Context) ([]defaultPolicyContext, er
 	if q.unusable {
 		q.groups = nil
 	}
+	if needElevation {
+		// Read before the unit tree, so a caller with no elevation costs one membership read.
+		ms, err := s.cfg.Store.ListMembershipsFor(ctx, q.users, q.groups, q.userType)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.ContainsFunc(ms, func(m store.MembershipMatch) bool { return m.Membership.ExpiresAt != nil }) {
+			return nil, nil
+		}
+	}
 	all, _, err := s.checkContexts(ctx, q, home)
 	if err != nil {
 		return nil, err
+	}
+	if needElevation && len(all) < 2 {
+		return nil, nil
 	}
 	out := make([]defaultPolicyContext, len(all))
 	for i, c := range all {
