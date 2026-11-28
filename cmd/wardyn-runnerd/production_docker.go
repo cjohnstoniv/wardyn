@@ -596,7 +596,19 @@ func runnerRuntimeWith(ctx context.Context, identity runneridentity.Identity, st
 			relay.Online(peer)
 			caps.afterOnline(ctx, peer, resumed)
 			if reporter != nil {
-				go reporter.Watch(peer, postureInterval)
+				go func() {
+					// A resumed session skips Replay, where a fresh session reports its posture: report it
+					// here, so every connect carries a fresh reading and a resume never restarts the
+					// 15-minute wait on an old one.
+					if resumed {
+						sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+						if err := reporter.Send(sctx, peer); err != nil {
+							slog.WarnContext(ctx, "runner posture report failed", "error", err)
+						}
+						cancel()
+					}
+					reporter.Watch(peer, postureInterval)
+				}()
 			}
 		},
 		LocalAttach: local.Set,

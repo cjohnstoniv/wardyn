@@ -257,11 +257,22 @@ func TestLocalRuntimeResumeReplaysRetainedFramesBeforeNewSpool(t *testing.T) {
 	close(f.release)
 	resumed := resumeAwait(t, f.ctx, f.peers)
 	defer resumed.Close()
+	// The resumed session also reports the device's posture at once (TestResumeReportsPostureAtOnce), which can
+	// land before the spool row: a posture after the retained one is not a replay-order fault.
 	for _, want := range []string{runnerwire.EventPosture, runnerwire.EventSpool} {
-		frame := resumeAwait(t, f.ctx, f.frames)
-		var event runnerwire.Event
-		if err := runnerwire.Unmarshal(frame.Payload, &event); err != nil || event.Kind != want {
-			t.Fatalf("resume event=%q want=%q error=%v", event.Kind, want, err)
+		for {
+			frame := resumeAwait(t, f.ctx, f.frames)
+			var event runnerwire.Event
+			if err := runnerwire.Unmarshal(frame.Payload, &event); err != nil {
+				t.Fatalf("resume event error=%v", err)
+			}
+			if event.Kind == runnerwire.EventPosture && want == runnerwire.EventSpool {
+				continue
+			}
+			if event.Kind != want {
+				t.Fatalf("resume event=%q want=%q", event.Kind, want)
+			}
+			break
 		}
 	}
 	for {
@@ -381,6 +392,50 @@ func TestResumeSendsCapsChangedWhileOffline(t *testing.T) {
 	case caps := <-capsSeen:
 		t.Fatalf("a resume with no change sent caps: %+v", caps.MacOSVM)
 	case <-time.After(500 * time.Millisecond):
+	}
+}
+
+// A resumed session reports the device's posture at once, as a fresh session does in Replay, instead of
+// leaving the organisation on the last report until the watcher's first read, 15 minutes away. The reporter's
+// read is the device's own (nothing here replaces it); the event is what proves the report was sent.
+func TestResumeReportsPostureAtOnce(t *testing.T) {
+	f := newResumeRuntimeFixtureWith(t, runtimeExtras{}, true)
+	close(f.release)
+	postures := make(chan struct{}, 16)
+	go func() {
+		for {
+			select {
+			case frame := <-f.frames:
+				var event runnerwire.Event
+				if runnerwire.Unmarshal(frame.Payload, &event) == nil && event.Kind == runnerwire.EventPosture {
+					postures <- struct{}{}
+				}
+			case <-f.ctx.Done():
+				return
+			}
+		}
+	}()
+	runCtx, stop := context.WithCancel(f.ctx)
+	stopped := make(chan error, 1)
+	go func() { stopped <- f.runtime.run(runCtx) }()
+	defer func() { stop(); resumeAwait(t, f.ctx, stopped) }()
+
+	conn, peer := f.session(t)
+	resumeAwait(t, f.ctx, postures) // the fresh session's report, sent in Replay
+	// Lose the link on a spool event, not a posture one: a retained posture event would be replayed on the
+	// resume and look like the report this test wants.
+	conn.lose.Store(true)
+	if err := peer.Event(f.ctx, runnerwire.Event{Kind: runnerwire.EventSpool}); err == nil {
+		t.Fatal("event fault did not fire")
+	}
+	resumeAwait(t, f.ctx, f.connected)
+	resumeAwait(t, f.ctx, f.hubDone)
+
+	f.session(t)
+	select {
+	case <-postures:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the resumed session sent no posture report")
 	}
 }
 
