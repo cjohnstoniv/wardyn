@@ -139,6 +139,19 @@ func (s *Server) writeSCIMGroup(w http.ResponseWriter, r *http.Request, st scimS
 	writeSCIM(w, status, res)
 }
 
+// answerSCIMGroupChange answers a group change that has committed: the group as stored, or, when its members
+// cannot be read back, 204 No Content, which SCIM allows for a PATCH. A 5xx would tell the identity provider the
+// change failed and send it to retry one that happened.
+func (s *Server) answerSCIMGroupChange(w http.ResponseWriter, r *http.Request, st scimStore, g store.ScimGroup) {
+	res, err := scimGroupResource(r.Context(), st, g)
+	if err != nil {
+		slog.WarnContext(r.Context(), "api: scim: a group change committed but its members could not be read back; answering 204", slog.String("group", g.ID.String()), slog.Any("err", err))
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	writeSCIM(w, http.StatusOK, res)
+}
+
 // memberIdentities are the identity ids a members value names. A SCIM member's value is the id Wardyn
 // returned for the user; a value that is not one names nobody Wardyn knows.
 func memberIdentities(ms []scim.Member) []uuid.UUID {
@@ -307,7 +320,7 @@ memberOps:
 		}
 		g.DisplayName = displayName
 	}
-	s.writeSCIMGroup(w, r, st, g, http.StatusOK)
+	s.answerSCIMGroupChange(w, r, st, g)
 }
 
 // scimGroupDeletePasses bounds a group DELETE's cut-then-delete passes: each pass cuts the members a pass before it
