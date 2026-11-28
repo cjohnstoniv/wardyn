@@ -5,6 +5,8 @@ package api
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -258,5 +260,51 @@ func TestOwnerUnitGoneResourceRefusesRunsWithNoPlacement(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// workspaceReadFailsStore fails the read of a workspace the run records.
+type workspaceReadFailsStore struct {
+	*componentReviveStore
+}
+
+func (s *workspaceReadFailsStore) GetWorkspace(context.Context, uuid.UUID) (types.Workspace, error) {
+	return types.Workspace{}, errors.New("connection refused")
+}
+
+// TestOwnerChecksKeepTheirReasonWhenARecordedResourceCannotBeRead: a workspace, a snapshot or an organisation
+// component the run records that cannot be read does not turn into a unit read failure: an extension and a resume
+// answer 503 owner_unverifiable, and a revive 503 revive_owner_authority_unreadable, none of them with the store's
+// error text.
+func TestOwnerChecksKeepTheirReasonWhenARecordedResourceCannotBeRead(t *testing.T) {
+	for name, breakIt := range map[string]func(f *reviveFixture, cs *componentReviveStore){
+		"workspace unreadable": func(f *reviveFixture, cs *componentReviveStore) {
+			f.srv.cfg.Store = &workspaceReadFailsStore{componentReviveStore: cs}
+		},
+		"snapshot unreadable":  func(_ *reviveFixture, cs *componentReviveStore) { cs.listErr = errors.New("connection refused") },
+		"component unreadable": func(_ *reviveFixture, cs *componentReviveStore) { cs.getErr = errors.New("connection refused") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _ := newOwnerFixture(t)
+			cs := f.withRunComponents(reviveOrgRow)
+			cs.org[reviveOrgComponent] = true
+			breakIt(f, cs)
+			run := f.st.run
+			owner := withHumanIdentity(context.Background(), run.CreatedBy, ownerEmail, oidc.RoleUser, types.UserTypeStandard, []string{}, false)
+			for step, ref := range map[string]*ownerRefusal{
+				"extension":              f.srv.extendRefusal(context.Background(), run, false),
+				"extension by the owner": f.srv.extendRefusal(owner, run, true),
+				"resume":                 f.srv.resumeAuthorityRefusal(context.Background(), run),
+				"resume by the owner":    f.srv.resumeAuthorityRefusal(owner, run),
+			} {
+				if ref == nil || ref.status != http.StatusServiceUnavailable || ref.reason != reasonOwnerUnverifiable || strings.Contains(ref.msg, "connection refused") {
+					t.Errorf("%s = %+v, want 503 %s without the store's error text", step, ref, reasonOwnerUnverifiable)
+				}
+			}
+			_, rerr := f.srv.reviveCeiling(context.Background(), run, types.ActorHuman, "sub-operator")
+			if rerr == nil || rerr.status != http.StatusServiceUnavailable || rerr.reason != reasonReviveOwnerAuthorityUnreadable || strings.Contains(rerr.msg, "connection refused") {
+				t.Errorf("revive = %+v, want 503 %s without the store's error text", rerr, reasonReviveOwnerAuthorityUnreadable)
+			}
+		})
 	}
 }

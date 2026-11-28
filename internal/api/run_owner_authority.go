@@ -415,6 +415,12 @@ func (s *Server) ownerUnit(ctx context.Context, run types.AgentRun) (*ResolvedUn
 		placed = nil
 	}
 	ref, err := s.ownerMembershipRefusal(ctx, run, placed)
+	if errors.Is(err, errRunResourcesUnreadable) {
+		// As ownerCapabilityRefusal's read of the same rows was answered: owner_unverifiable here, and the revive's
+		// unreadable owner authority in reviveCeiling.
+		return nil, &ownerRefusal{status: http.StatusServiceUnavailable, reason: reasonOwnerUnverifiable,
+			msg: loggedMsg(ctx, "re-check the workspaces and components the run records", err)}
+	}
 	if err != nil {
 		return nil, &ownerRefusal{status: http.StatusServiceUnavailable, reason: reasonOwnerUnitUnreadable,
 			msg: loggedMsg(ctx, "re-check the owner's unit memberships", err)}
