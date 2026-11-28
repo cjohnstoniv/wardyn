@@ -612,8 +612,8 @@ func (a *AgentRun) codex(task string) int {
 	return a.exec(macCodexPath, append(argv, task))
 }
 
-// macResumeID is the conversation id form WARDYN_HARNESS_RESUME_ID must take.
-var macResumeID = regexp.MustCompile(`^[0-9a-f-]{36}$`)
+// macResumeID is the conversation id form WARDYN_HARNESS_RESUME_ID must take: a lowercase 8-4-4-4-12 UUID.
+var macResumeID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // resumeID is WARDYN_HARNESS_RESUME_ID when it is a conversation id, else "": the seam a later macOS pause or move
 // uses to resume the harness's conversation by id. No wardynd path sets it yet, and it is not yet tried on a real Mac.

@@ -605,7 +605,9 @@ func TestMacAgentRun_ResumeIdCodex(t *testing.T) {
 }
 
 func TestMacAgentRun_ResumeIdRefusesANonId(t *testing.T) {
-	for _, bad := range []string{"", "--dangerously-skip-permissions", "0B5C8E1A-3F2D-4C6B-9A7E-1D2F3A4B5C6D", "0b5c8e1a-3f2d-4c6b-9a7e-1d2f3a4b5c6d\n", "../../etc/passwd-aaaaaaaaaaaaaaaaaaaaaa", "0b5c8e1a"} {
+	for _, bad := range []string{"", "--dangerously-skip-permissions", "0B5C8E1A-3F2D-4C6B-9A7E-1D2F3A4B5C6D", "0b5c8e1a-3f2d-4c6b-9a7e-1d2f3a4b5c6d\n", "../../etc/passwd-aaaaaaaaaaaaaaaaaaaaaa", "0b5c8e1a",
+		// 36 characters of hex and hyphens, but not the 8-4-4-4-12 shape.
+		"0b5c8e1a3-f2d-4c6b-9a7e-1d2f3a4b5c6d", "------------------------------------", "0b5c8e1a-3f2d-4c6b-9a7e1d2f3a4b5c6d-", "0b5c8e1a-3f2d-4c6b-9a7e-1d2f3a4b5c6D"} {
 		r := newLaunchRig(t, map[string]string{"WARDYN_HARNESSES": "claude-code", "WARDYN_HARNESS_RESUME_ID": bad})
 		if code := r.a.Main([]string{"t"}); code != 0 || slices.Contains(r.execArgv, "--resume") {
 			t.Fatalf("id %q: exit %d, argv %q", bad, code, r.execArgv)
