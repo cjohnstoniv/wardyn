@@ -549,6 +549,12 @@ func (s *Server) servesFinalRow(runID uuid.UUID, row store.RunOutput, found bool
 // the only caller told of a recording erasure.
 func (s *Server) refuseNoRunOutput(w http.ResponseWriter, r *http.Request, run types.AgentRun, row store.RunOutput, found, reader bool) {
 	uncaptured, captureKnown := s.execOutputCapture(r.Context(), run)
+	recordingHeld := false
+	recordingMay := func() bool {
+		var may bool
+		may, recordingHeld = s.recordingMayHoldOutput(r.Context(), run, reader)
+		return may
+	}
 	status, reason, msg := http.StatusConflict, reasonRunOutputNotKept, "no output is kept for this run"
 	switch {
 	case found:
@@ -559,9 +565,11 @@ func (s *Server) refuseNoRunOutput(w http.ResponseWriter, r *http.Request, run t
 		status, reason, msg = http.StatusGone, reasonRecordingErased, "recordings for this run have been erased"
 	case run.Interactive:
 		reason, msg = reasonRunOutputInteractive, s.interactiveNothingKept(run, reader)
-	case uncaptured && s.recordingMayHoldOutput(r.Context(), run, reader):
-		reason, msg = reasonRunOutputNotCaptured,
-			"Output isn't captured for Kubernetes runs yet. The run's recording has it."
+	case uncaptured && recordingMay():
+		reason, msg = reasonRunOutputNotCaptured, runOutputUnavailableMsg
+		if recordingHeld {
+			msg = "Output isn't captured for Kubernetes runs yet. The run's recording has it."
+		}
 	case uncaptured: // nothing was captured and no recording arrived, so nothing expired either
 	case !captureKnown:
 		msg = "no output is kept for this run: the runner's capture capability could not be read"
@@ -587,21 +595,36 @@ func (s *Server) refuseNoRunOutput(w http.ResponseWriter, r *http.Request, run t
 	writeErrorReason(w, status, reason, msg)
 }
 
-// recordingMayHoldOutput is whether run_output_not_captured's pointer at the run's recording can
-// hold for a read of run on a runner that does not capture output. A live run's recording is still
-// to come. An ended run's is read from the store, for recordingReader's callers only: anyone else
-// is answered the same whether a recording was kept or not, so the answer never tells them which.
-// A store that cannot say keeps the pointer; only a recording known to be absent drops it, and the
-// read then answers as a run that kept no output.
-func (s *Server) recordingMayHoldOutput(ctx context.Context, run types.AgentRun, reader bool) bool {
-	if !reader || !run.State.IsTerminal() {
-		return true
+// runOutputUnavailableMsg is run_output_not_captured's sentence for a read that may not be told
+// whether the run's recording holds its output, or that has no evidence it does.
+const runOutputUnavailableMsg = "No command output is available for this run."
+
+// recordingMayHoldOutput is whether a read of run on a runner that does not capture output answers
+// run_output_not_captured (may), and whether its sentence may point at the run's recording (held).
+// Anyone but recordingReader's callers is answered may and not held, whether a recording was kept or
+// not, so the answer never tells them which. For a reader, a live run's recording is still to come,
+// and held only while the run is recorded on a deployment that keeps recordings; an ended run's is
+// read from the store and held only when found. A store that cannot say keeps may and drops held;
+// only a recording known to be absent drops may, and the read then answers as a run that kept no
+// output.
+func (s *Server) recordingMayHoldOutput(ctx context.Context, run types.AgentRun, reader bool) (may, held bool) {
+	if !reader {
+		return true, false
+	}
+	if !run.State.IsTerminal() {
+		return true, s.cfg.RecordingStore != nil && run.NotRecorded == ""
 	}
 	if s.cfg.RecordingStore == nil {
-		return false
+		return false, false
 	}
 	_, _, err := s.cfg.RecordingStore.StatAndTail(ctx, run.ID.String(), 0)
-	return !errors.Is(err, recording.ErrNotFound) && !errors.Is(err, recording.ErrErased)
+	switch {
+	case err == nil:
+		return true, true
+	case errors.Is(err, recording.ErrNotFound), errors.Is(err, recording.ErrErased):
+		return false, false
+	}
+	return true, false
 }
 
 // interactiveNothingKept is the 409 sentence for an interactive run with no

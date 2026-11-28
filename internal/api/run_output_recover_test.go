@@ -378,7 +378,7 @@ func TestRecoverRunOutput_NeverReplacesAFinalRowOrReadsForAnErasedRun(t *testing
 // TestRunOutput_UncapturedRunnerSaysSo: on a runner that cannot capture an
 // exec's output (Kubernetes under the recorder) a run keeps no tail, its end
 // neither reads the substrate nor writes a row, and a live read is refused as
-// not captured, naming the recording, never served as a complete, empty
+// not captured, naming no recording since none is kept here, never served as a complete, empty
 // capture. Ended with no recording received, it reads as a run that kept none. A runner that captures is unchanged: a run that
 // printed nothing still reads as complete and empty.
 func TestRunOutput_UncapturedRunnerSaysSo(t *testing.T) {
@@ -395,8 +395,8 @@ func TestRunOutput_UncapturedRunnerSaysSo(t *testing.T) {
 		var refusal errorBody
 		_ = json.Unmarshal(w.Body.Bytes(), &refusal)
 		if w.Code != http.StatusConflict || refusal.Reason != reasonRunOutputNotCaptured ||
-			refusal.Error != "Output isn't captured for Kubernetes runs yet. The run's recording has it." {
-			t.Fatalf("%s: %d %s, want 409 %s naming Kubernetes and the recording", when, w.Code, w.Body, reasonRunOutputNotCaptured)
+			refusal.Error != runOutputUnavailableMsg {
+			t.Fatalf("%s: %d %s, want 409 %s with no recording named: none is kept here", when, w.Code, w.Body, reasonRunOutputNotCaptured)
 		}
 	}
 	readsNotCaptured("live")

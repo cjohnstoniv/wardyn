@@ -352,7 +352,7 @@ func TestRunOutput_NotCapturedNamesARecordingOnlyWhenOneCanHoldIt(t *testing.T) 
 		}
 	}
 	read("owner, no recording", outputOwnerCookie(t), reasonRunOutputNotKept, "no output is kept for this run")
-	read("security admin, no recording", sec, reasonRunOutputNotCaptured, notCaptured)
+	read("security admin, no recording", sec, reasonRunOutputNotCaptured, runOutputUnavailableMsg)
 	// Past the retention window too: what was never kept did not expire.
 	ended := clock.Now().Add(-48 * time.Hour)
 	srv.cfg.RunOutputRetention = time.Hour
@@ -362,7 +362,7 @@ func TestRunOutput_NotCapturedNamesARecordingOnlyWhenOneCanHoldIt(t *testing.T) 
 	}
 	saveOutputCast(t, fs, id, "{\"version\": 2}\n[0.1, \"o\", \"hi\\r\\n\"]\n")
 	read("owner, recording kept", outputOwnerCookie(t), reasonRunOutputNotCaptured, notCaptured)
-	read("security admin, recording kept", sec, reasonRunOutputNotCaptured, notCaptured)
+	read("security admin, recording kept", sec, reasonRunOutputNotCaptured, runOutputUnavailableMsg)
 }
 
 // TestRunOutput_UnrecordedRunPromisesNoRecording: a run that is not recorded (its level off, or no

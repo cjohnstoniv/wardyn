@@ -353,7 +353,7 @@ func TestPortalOutputRecording_LegacyEmptyGapsAreUnavailable(t *testing.T) {
 // A recovery from the recording queued before the deployment stopped configuring recording leaves a pending row
 // that the read can no longer repair. It answers the issuer portal's grant as a run with no row does under the same
 // configuration, on the first read and the next, and so does a pending row no recovery was ever queued for: never
-// "still being captured". Captured stdout is still served.
+// "still being captured", and never pointing at a recording. Captured stdout is still served.
 func TestPortalOutputRecording_PendingRowAfterRecordingIsDisabled(t *testing.T) {
 	f := newIssuerOutputFixture(t, false)
 	none := f.seed(nil)
@@ -372,6 +372,10 @@ func TestPortalOutputRecording_PendingRowAfterRecordingIsDisabled(t *testing.T) 
 	want := f.answer(t, none.ID)
 	if want.code != http.StatusConflict || !strings.Contains(want.body, `"reason":"`+reasonRunOutputNotCaptured+`"`) || len(want.rows) != 1 {
 		t.Fatalf("no row = %+v, want 409 %s and one %s row", want, reasonRunOutputNotCaptured, auditRunOutputRefuse)
+	}
+	var refusal errorBody
+	if err := json.Unmarshal([]byte(want.body), &refusal); err != nil || refusal.Error != runOutputUnavailableMsg {
+		t.Fatalf("no row says %q, want %q: no recording is kept, and a portal is never pointed at one", refusal.Error, runOutputUnavailableMsg)
 	}
 	for name, id := range map[string]uuid.UUID{"queued recovery": queued.ID, "nothing queued": unqueued.ID} {
 		for _, try := range []string{"first", "next"} {
