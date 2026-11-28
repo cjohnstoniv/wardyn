@@ -17,7 +17,7 @@ import { Chip } from "../../wardyn/primitives";
 import { useAgentName } from "../../wardyn/use-agent-name";
 import { AgentsPanel, agentLines } from "./agents-panel";
 import { McpServersPanel } from "./mcp-servers-panel";
-import { useRunOutput, type Refusal } from "./use-run-output";
+import { emptyClaim, useRunOutput, type Refusal } from "./use-run-output";
 import { EmptyState, ErrorState, STATES } from "../../wardyn/states";
 
 // The empty busy body stays empty this long before a loading line shows.
@@ -57,7 +57,7 @@ export function OutputTab({
   runTask?: string;
   onGoRecording: () => void;
 }) {
-  const { out, refusal, refusalText, loaded, saving, retrying, retry } = useRunOutput(runId, live, state, endedAt);
+  const { out, refusal, refusalText, loaded, saving, retrying, retry, refresh, refreshable } = useRunOutput(runId, live, state, endedAt);
   const noticeId = React.useId();
   const [showLoading, setShowLoading] = React.useState(false);
   const recordingOff = useRecordingDisabled() === true;
@@ -124,7 +124,12 @@ export function OutputTab({
   // Neither a recovery nor a gap establishes that the run printed nothing.
   // One agent's lines keep their prefix, so a filtered view still says who printed what.
   const shown = multi && filter !== "all" ? agentLines(o.output, filter) : o.output;
-  const cleanEmpty = shown === "" && !recording && !o.capture_gap;
+  // The run-wide sentence needs a complete, clean, direct stdout read with zero bytes, whatever the filter (it is true
+  // for every agent); a failed capture, a gap or a pane snapshot makes no such claim. A filter that hides lines of a
+  // non-empty output says only that those lines are not in this output.
+  const claim = emptyClaim(o);
+  const runWide = claim === "final" ? RUN_OUTPUT.emptyFinal : claim === "live" ? RUN_OUTPUT.emptyLive : null;
+  const emptyText = shown !== "" ? null : o.output !== "" ? RUN_AGENTS.agentEmpty(agentName(filter)) : runWide;
   return withPanel(
     <div className="max-w-4xl space-y-3 rounded-xl border border-border bg-card p-4">
       <div className="flex flex-wrap items-center gap-2">
@@ -160,6 +165,19 @@ export function OutputTab({
         {o.capture_gap && <Notice id={gapId}>{RUN_OUTPUT.captureGap}</Notice>}
         {o.incomplete && o.source !== "recording" && <Notice>{RUN_OUTPUT.incomplete}</Notice>}
         {o.truncated && <Notice>{RUN_OUTPUT.truncated}</Notice>}
+        {/* The automatic rechecks are spent and a later complete capture may still replace this row. */}
+        {refreshable && (
+          <button
+            type="button"
+            onClick={refresh}
+            disabled={retrying}
+            aria-busy={retrying}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-info hover:underline disabled:opacity-60"
+          >
+            {retrying && <Loader2 className="size-3 animate-spin" />}
+            {RUN_OUTPUT.refresh}
+          </button>
+        )}
         {pane && <p className="text-xs text-muted-foreground">{RUN_OUTPUT.paneCaption}</p>}
       </div>
       <pre
@@ -170,11 +188,7 @@ export function OutputTab({
         aria-describedby={describedBy}
         className="scroll-thin overflow-x-auto whitespace-pre-wrap break-all rounded-lg bg-terminal p-3 font-mono text-xs text-terminal-foreground"
       >
-        {cleanEmpty ? (
-          <span className="text-muted-foreground">{o.complete ? RUN_OUTPUT.emptyFinal : RUN_OUTPUT.emptyLive}</span>
-        ) : (
-          shown
-        )}
+        {emptyText ? <span className="text-muted-foreground">{emptyText}</span> : shown}
       </pre>
       <p className="text-xs text-muted-foreground">
         {RUN_OUTPUT.cliHint} <span className="font-mono">wardyn run output {runId}</span>

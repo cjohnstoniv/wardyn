@@ -659,7 +659,8 @@ func (s *Server) interactiveNothingKept(run types.AgentRun, reader bool) string 
 // that is not recorded is captured whatever its runner says, since the
 // recorder wraps only a recorded run's exec, unless its runner records whatever
 // it is asked (runnerRecordsUnasked). A self-hosted runner or named executor
-// that cannot be asked now (offline, or not connected to this replica) leaves
+// whose capabilities cannot be obtained now, through this replica or the replica
+// that holds its session (offline, or no replica can reach it), leaves
 // the answer to this deployment's executor (as does an executor that holds the
 // sandbox or takes the class but cannot be asked), so a recorded run keeps the
 // recording path the deployment would use and a run that is not recorded keeps

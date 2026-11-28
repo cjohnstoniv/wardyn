@@ -18,6 +18,27 @@ const MAX_BACKOFF_MS = 30_000;
 // answer this soon after a Wardyn stop: the pane snapshot row is written a
 // moment after the run reaches STOPPED.
 const SAVING_WINDOW_MS = 60_000;
+// A final stdout row that is incomplete or a gap is read again this many times, backing off like a blip; after that the
+// Output tab offers Refresh while the row is still replaceable.
+const MAX_RECHECKS = 5;
+
+/**
+ * A final stdout row the server may still replace with a later complete capture of the same run: the wire
+ * marks it complete with `incomplete` or `capture_gap` set (the store replaces exactly these rows). A recording
+ * row or a pane snapshot is never replaced this way.
+ */
+export function replaceable(o: RunOutput): boolean {
+  return o.complete && o.source === "stdout" && (o.incomplete || o.capture_gap);
+}
+
+/**
+ * Which "printed nothing" sentence a stdout read may show with no agent filter: "final" only for a complete, clean
+ * capture with zero bytes, "live" for the same read before it is final, none when the capture failed or was a gap.
+ */
+export function emptyClaim(o: RunOutput): "final" | "live" | null {
+  if (o.source !== "stdout" || o.output !== "" || o.capture_gap || o.incomplete) return null;
+  return o.complete ? "final" : "live";
+}
 
 export type Refusal = "off" | "not_kept" | "expired" | "erased" | "interactive" | "not_captured" | "mask" | "data_out" | "error";
 
@@ -47,6 +68,10 @@ export function useRunOutput(runId: string, live: boolean, state: string, endedA
   const [attempt, setAttempt] = React.useState(0);
   const [saving, setSaving] = React.useState(false);
   const [retrying, setRetrying] = React.useState(false);
+  // The bounded recheck is spent and the row is still replaceable: the Output tab offers Refresh.
+  const [exhausted, setExhausted] = React.useState(false);
+  // A Refresh press is one read: it must not start another window of rechecks.
+  const manual = React.useRef(false);
   const stopped = state === "STOPPED";
 
   // Whether this run's output has been read at least once: after that, one failed poll is a blip, not a verdict.
@@ -61,6 +86,8 @@ export function useRunOutput(runId: string, live: boolean, state: string, endedA
     let timer: ReturnType<typeof setTimeout> | undefined;
     let failures = 0;
     let maskTries = 0;
+    let rechecks = manual.current ? MAX_RECHECKS : 0;
+    manual.current = false;
     const tick = async () => {
       try {
         const o = await runOutput.get(runId);
@@ -75,7 +102,18 @@ export function useRunOutput(runId: string, live: boolean, state: string, endedA
         setSaving(false);
         setRetrying(false);
         setLoaded(true);
-        if (!o.complete) timer = setTimeout(tick, POLL_MS);
+        // Three outcomes: live (keeps polling), final and replaceable (bounded recheck, then Refresh), final (stop).
+        let scheduled = false;
+        if (!o.complete) {
+          timer = setTimeout(tick, POLL_MS);
+          scheduled = true;
+        } else if (replaceable(o) && rechecks < MAX_RECHECKS) {
+          rechecks += 1;
+          timer = setTimeout(tick, Math.min(POLL_MS * 2 ** rechecks, MAX_BACKOFF_MS));
+          scheduled = true;
+        }
+        // Refresh shows only once the last recheck has returned a row that is still replaceable and none is scheduled.
+        setExhausted(!scheduled && o.complete && replaceable(o));
       } catch (e) {
         if (cancelled) return;
         const r = e instanceof HttpError ? (REFUSALS[e.reason] ?? "error") : "error";
@@ -121,5 +159,12 @@ export function useRunOutput(runId: string, live: boolean, state: string, endedA
     setRetrying(true);
     setAttempt((n) => n + 1);
   };
-  return { out, refusal, refusalText, loaded, readLive, saving, retrying, retry };
+  /** One more read of a row whose recheck window is spent; a press during a read in flight sends nothing. */
+  const refresh = () => {
+    if (retrying) return;
+    manual.current = true;
+    setRetrying(true);
+    setAttempt((n) => n + 1);
+  };
+  return { out, refusal, refusalText, loaded, readLive, saving, retrying, retry, refresh, refreshable: exhausted };
 }
