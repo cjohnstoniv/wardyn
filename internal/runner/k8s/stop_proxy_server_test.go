@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -538,4 +539,219 @@ func TestServerCreate_AgentStillOwnedByProxy(t *testing.T) {
 			t.Errorf("Sandbox owners = %+v, want exactly the proxy pod it was created with", o)
 		}
 	})
+}
+
+// stopFaults fails every delete of runID's proxy pod while failDelete is set, and every read of it while failGet is
+// set, as a read that times out would. The first failed delete runs then, if set: what happens between the stop's reads.
+type stopFaults struct {
+	failDelete, failGet atomic.Bool
+	then                func()
+}
+
+func installStopFaults(cs *fake.Clientset, runID uuid.UUID, f *stopFaults) {
+	cs.PrependReactor("delete", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		if a.(clienttesting.DeleteActionImpl).GetName() != proxyPodName(runID) || !f.failDelete.Load() {
+			return false, nil, nil
+		}
+		if then := f.then; then != nil {
+			f.then = nil
+			then()
+		}
+		return true, nil, apierrors.NewInternalError(errors.New("test: the proxy pod delete fails"))
+	})
+	cs.PrependReactor("get", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		if a.(clienttesting.GetActionImpl).GetName() != proxyPodName(runID) || !f.failGet.Load() {
+			return false, nil, nil
+		}
+		return true, nil, apierrors.NewTimeoutError("test: the proxy pod read times out", 1)
+	})
+}
+
+// enforceDeletePreconditions answers a delete of runID's agent pod, or with dyn of its Sandbox, whose UID or
+// resourceVersion precondition does not match the stored object with a conflict, as the API server does; the fake
+// tracker checks no preconditions.
+func enforceDeletePreconditions(cs *fake.Clientset, dyn *dynamicfake.FakeDynamicClient, runID uuid.UUID) {
+	stale := func(pre *metav1.Preconditions, uid k8stypes.UID, rv string) bool {
+		return pre != nil && (pre.UID != nil && *pre.UID != uid || pre.ResourceVersion != nil && *pre.ResourceVersion != rv)
+	}
+	cs.PrependReactor("delete", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		da := a.(clienttesting.DeleteActionImpl)
+		obj, err := cs.Tracker().Get(podsGVR, a.GetNamespace(), da.GetName())
+		if da.GetName() != agentPodName(runID) || err != nil {
+			return false, nil, nil
+		}
+		if p := obj.(*corev1.Pod); stale(da.DeleteOptions.Preconditions, p.UID, p.ResourceVersion) {
+			return true, nil, apierrors.NewConflict(podsGVR.GroupResource(), da.GetName(), errors.New("test: precondition failed"))
+		}
+		return false, nil, nil
+	})
+	if dyn == nil {
+		return
+	}
+	dyn.PrependReactor("delete", "sandboxes", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		da := a.(clienttesting.DeleteActionImpl)
+		obj, err := dyn.Tracker().Get(sandboxesGVR, a.GetNamespace(), da.GetName())
+		if err != nil {
+			return false, nil, nil
+		}
+		if sb := obj.(*unstructured.Unstructured); stale(da.DeleteOptions.Preconditions, sb.GetUID(), sb.GetResourceVersion()) {
+			return true, nil, apierrors.NewConflict(sandboxesGVR.GroupResource(), da.GetName(), errors.New("test: precondition failed"))
+		}
+		return false, nil, nil
+	})
+}
+
+// setAgentVersion sets the stored agent pod's resourceVersion to rv and, with dyn, its Sandbox's; with release it also
+// clears their owners, as a newer revive's agent has none.
+func setAgentVersion(t *testing.T, cs *fake.Clientset, dyn *dynamicfake.FakeDynamicClient, runID uuid.UUID, rv string, release bool) {
+	t.Helper()
+	p := getAgentPod(t, cs, runID).DeepCopy()
+	p.ResourceVersion = rv
+	if release {
+		p.OwnerReferences = nil
+	}
+	if err := cs.Tracker().Update(podsGVR, p, testNamespace); err != nil {
+		t.Error(err)
+	}
+	if dyn == nil {
+		return
+	}
+	obj, err := dyn.Tracker().Get(sandboxesGVR, testNamespace, agentPodName(runID))
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	sb := obj.(*unstructured.Unstructured).DeepCopy()
+	sb.SetResourceVersion(rv)
+	if release {
+		sb.SetOwnerReferences(nil)
+	}
+	if err := dyn.Tracker().Update(sandboxesGVR, sb, testNamespace); err != nil {
+		t.Error(err)
+	}
+}
+
+// agentStopped is whether either fake received a delete of runID's agent pod or of its Sandbox.
+func agentStopped(cs *fake.Clientset, dyn *dynamicfake.FakeDynamicClient, runID uuid.UUID) bool {
+	for _, da := range podDeletes(cs) {
+		if da.GetName() == agentPodName(runID) {
+			return true
+		}
+	}
+	return dyn != nil && slices.Contains(dynWrites(dyn), "delete sandboxes")
+}
+
+// lostRig is a lost server run on the plain backend, or on the agent-sandbox backend with its dynamic client.
+func lostRig(t *testing.T, sandbox bool) (*Driver, *fake.Clientset, *dynamicfake.FakeDynamicClient, string, uuid.UUID) {
+	t.Helper()
+	if sandbox {
+		d, cs, dyn, ref := asAdmitted(t)
+		cs.ClearActions()
+		dyn.ClearActions()
+		return d, cs, dyn, ref, asRunID
+	}
+	d, cs, ref, runID := lostServerRun(t)
+	return d, cs, nil, ref, runID
+}
+
+// A proxy generation that cannot be read again after a failed step stops nothing: the answer is a plain error, and the
+// next pass, with the reads answering, keeps the agent.
+func TestStopLostProxyAt_UnreadGenerationStopsNothing(t *testing.T) {
+	for _, sandbox := range []bool{false, true} {
+		t.Run(map[bool]string{false: "plain", true: "agent-sandbox"}[sandbox], func(t *testing.T) {
+			ctx := context.Background()
+			d, cs, dyn, ref, runID := lostRig(t, sandbox)
+			f := &stopFaults{}
+			f.failDelete.Store(true)
+			f.then = func() { f.failGet.Store(true) }
+			installStopFaults(cs, runID, f)
+			err := d.StopLostProxyAt(ctx, ref, 3)
+			if err == nil || errors.Is(err, runner.ErrEndUnsupported) || errors.Is(err, runner.ErrProxyGenerationNewer) {
+				t.Fatalf("StopLostProxyAt = %v, want a plain error the next pass retries", err)
+			}
+			if agentStopped(cs, dyn, runID) {
+				t.Fatal("the agent was stopped on an unread proxy generation")
+			}
+			f.failDelete.Store(false)
+			f.failGet.Store(false)
+			if err := d.StopLostProxyAt(ctx, ref, 3); err != nil {
+				t.Fatalf("the next pass = %v, want nil", err)
+			}
+			if agentStopped(cs, dyn, runID) || !proxyPodGone(cs, runID) {
+				t.Errorf("after the next pass: agent stopped %v, proxy pod gone %v; want the agent kept and the proxy gone",
+					agentStopped(cs, dyn, runID), proxyPodGone(cs, runID))
+			}
+			getAgentPod(t, cs, runID)
+		})
+	}
+}
+
+// A newer revive that takes the same agent between the stop's agent read and its fallback delete keeps it: the delete
+// carries the UID and resourceVersion read, so it is refused, and the newer revive's agent and proxy stay.
+func TestStopLostProxy_AgentChangedSinceReadIsLeft(t *testing.T) {
+	for _, sandbox := range []bool{false, true} {
+		t.Run(map[bool]string{false: "plain", true: "agent-sandbox"}[sandbox], func(t *testing.T) {
+			d, cs, dyn, ref, runID := lostRig(t, sandbox)
+			setAgentVersion(t, cs, dyn, runID, "100", false)
+			enforceDeletePreconditions(cs, dyn, runID)
+			f := &stopFaults{}
+			f.failDelete.Store(true)
+			f.then = func() { // the newer revive: a new proxy pod, and the agent released to it
+				obj, err := cs.Tracker().Get(podsGVR, testNamespace, proxyPodName(runID))
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				newer := obj.(*corev1.Pod).DeepCopy()
+				newer.UID, newer.ResourceVersion = "uid-newer-proxy", ""
+				if err := cs.Tracker().Delete(podsGVR, testNamespace, newer.Name); err != nil {
+					t.Error(err)
+				}
+				if err := cs.Tracker().Add(newer); err != nil {
+					t.Error(err)
+				}
+				setAgentVersion(t, cs, dyn, runID, "101", true)
+			}
+			installStopFaults(cs, runID, f)
+			cs.ClearActions()
+			if dyn != nil {
+				dyn.ClearActions()
+			}
+			err := d.StopLostProxyAt(context.Background(), ref, 0)
+			if err == nil || errors.Is(err, runner.ErrEndUnsupported) {
+				t.Fatalf("StopLostProxyAt = %v, want a plain error the next pass retries", err)
+			}
+			if !apierrors.IsConflict(err) || !strings.Contains(err.Error(), "changed since it was read") {
+				t.Errorf("StopLostProxyAt = %v, want the agent's delete refused as changed since it was read", err)
+			}
+			if got := getAgentPod(t, cs, runID); got.ResourceVersion != "101" {
+				t.Errorf("the agent pod's resourceVersion = %q, want the newer revive's 101", got.ResourceVersion)
+			}
+			if podUID(t, cs, proxyPodName(runID)) != "uid-newer-proxy" {
+				t.Error("the newer revive's proxy pod is gone")
+			}
+			var fenced bool
+			if dyn != nil {
+				if _, err := dyn.Tracker().Get(sandboxesGVR, testNamespace, agentPodName(runID)); err != nil {
+					t.Errorf("the Sandbox after the stop: %v, want it kept", err)
+				}
+				for _, a := range dyn.Actions() {
+					if da, ok := a.(clienttesting.DeleteActionImpl); ok {
+						pre := da.DeleteOptions.Preconditions
+						fenced = pre != nil && pre.ResourceVersion != nil && *pre.ResourceVersion == "100" && pre.UID != nil
+					}
+				}
+			} else {
+				for _, da := range podDeletes(cs) {
+					if da.GetName() == agentPodName(runID) {
+						pre := da.DeleteOptions.Preconditions
+						fenced = pre != nil && pre.ResourceVersion != nil && *pre.ResourceVersion == "100" && pre.UID != nil
+					}
+				}
+			}
+			if !fenced {
+				t.Error("the agent's delete did not carry the UID and resourceVersion 100 read")
+			}
+		})
+	}
 }

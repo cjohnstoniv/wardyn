@@ -209,8 +209,9 @@ func (d *Driver) agentDeadline(ctx context.Context, ns string, runID uuid.UUID) 
 }
 
 // swapProxy empties the run's endpoint, removes old (the proxy pod the replace read; nil for none) with the replacement
-// config Secret it mounted, starts the new one for policy generation gen and points the endpoint at it, while no newer
-// proxy pod is there (pointKeepEndpointsAt). Every error from here on wraps runner.ErrProxyReplaceFailed: the old proxy
+// config Secret it mounted, starts the new one for policy generation gen and points the endpoint at it, only while the
+// slice still carries the agent claim the emptying wrote and the proxy pod is the one this swap made
+// (pointKeepEndpointsAt). Every error from here on wraps runner.ErrProxyReplaceFailed: the old proxy
 // may be gone.
 func (d *Driver) swapProxy(ctx context.Context, ns string, runID uuid.UUID, svc *corev1.Service, in proxyPodInputs, old *corev1.Pod, gen int) error {
 	fail := func(step string, err error) error {
@@ -222,7 +223,8 @@ func (d *Driver) swapProxy(ctx context.Context, ns string, runID uuid.UUID, svc 
 		d.deleteUnmountedCfgSecret(ctx, ns, in.SecretName)
 		return fail(step, err)
 	}
-	if err := d.emptyKeepEndpointsAt(ctx, ns, runID, svc, gen, true); err != nil {
+	claim := newAgentClaim(agentClaimRevive, gen) // taken in the emptying write, before the new proxy exists
+	if err := d.emptyKeepEndpointsAt(ctx, ns, runID, svc, gen, true, &claim); err != nil {
 		return unmade("empty the endpoint", err)
 	}
 	if err := d.removeProxyPod(ctx, ns, runID, old, false); err != nil {
@@ -233,14 +235,15 @@ func (d *Driver) swapProxy(ctx context.Context, ns string, runID uuid.UUID, svc 
 		return unmade("build the new proxy pod", err)
 	}
 	markReplacement(pod, gen)
-	if err := d.createReplacementPod(ctx, ns, runID, pod, gen); err != nil {
+	made, err := d.createReplacementPod(ctx, ns, runID, pod, gen)
+	if err != nil {
 		return unmade("create the new proxy pod", err)
 	}
 	ip, err := d.waitPodIP(ctx, d.newStartClock(), ns, proxyPodName(runID), nil)
 	if err != nil {
 		return fail("wait for the new proxy pod", err)
 	}
-	if err := d.pointKeepEndpointsAt(ctx, ns, runID, svc, gen, ip); err != nil {
+	if err := d.pointKeepEndpointsAt(ctx, ns, runID, svc, gen, ip, claim, made); err != nil {
 		return fail("point the endpoint at the new proxy pod", err)
 	}
 	return nil

@@ -47,8 +47,8 @@ type destructiveRow struct {
 	guard string
 }
 
-// The guards a site may name. A site with none names the Known issues line that tells users, as "unguarded: "
-// and the line's ids.
+// The guards a site may name. A site with none names the Known issues lines that tell users, as "unguarded: "
+// and the lines' short names.
 const (
 	guardChecked        = "lockLost/holdPassed checked"    // the lock's loss (and, under an end hold, its deadline) is asked just before the call, by lockLost and holdPassed or by the hold context's own Err
 	guardHeldReread     = "under a held lock with re-read" // the run's lock is held and the run read again under it
@@ -63,13 +63,13 @@ const (
 // mcpOnlyCalls are the calls guardMCPOnly may label: each ends a run's MCP servers and nothing else.
 var mcpOnlyCalls = map[string]bool{"KillMCPSandbox": true, "KillRunMCPSandboxes": true, "endRunMCPSandboxes": true, "endMCPSandbox": true}
 
-// destructiveKnownIssues are the Known issues lines an unguarded site may name, by their id in the release's
-// planned changelog, with each line's first words.
+// destructiveKnownIssues are the Known issues lines an unguarded site may name, by a short name, with each line's
+// first words.
 var destructiveKnownIssues = map[string]string{
-	"K11": "After a lost database lock, a slower attempt can still stop a newer revive's proxy or sandbox",
-	"K12": "If a headless run that is not on a laptop runner loses its database lock while a revive or live egress edit of it is failing",
-	"K14": "If a run's lost mark cannot be written after its database lock was lost, the server tries to stop its proxy anyway",
-	"K16": "A delayed end whose lock was lost can also remove a sandbox that another server was keeping to copy changes back",
+	"a slower attempt after a lost lock":                  "After a lost database lock, a slower attempt can still stop a newer revive's proxy or sandbox",
+	"a failing headless revive or edit after a lost lock": "If a headless run that is not on a laptop runner loses its database lock while a revive or live egress edit of it is failing",
+	"a stop after an unwritten lost mark":                 "If a run's lost mark cannot be written after its database lock was lost, the server tries to stop its proxy anyway",
+	"a delayed end after a lost lock":                     "A delayed end whose lock was lost can also remove a sandbox that another server was keeping to copy changes back",
 }
 
 // destructiveCallCensus is every destructive runner call in internal/api and cmd/wardynd, frozen: a new one fails
@@ -90,24 +90,24 @@ var destructiveCallCensus = map[destructiveSite]destructiveRow{
 	{"internal/api/run_desktop_signin_sweep.go", "Server.sweepDesktopSignins", "KillSandbox"}: {1, guardNotReplaceable},
 	// The lease sweep's re-stop of a kept run on every pass (leaseRun), and an ended lost run's (stopLostSandbox):
 	// the lock taken and the run re-read can be lost after.
-	{"internal/api/run_lease.go", "Server.endSandbox", "EndSandbox"}: {1, "unguarded: K11"},
+	{"internal/api/run_lease.go", "Server.endSandbox", "EndSandbox"}: {1, "unguarded: a slower attempt after a lost lock"},
 	// The unfenced lost-run stops: a failed revive or edit (endUnconfirmedRun's callers, reloseRun), the fence-0
 	// sweeps (sweepLapsedRunTokens, keepRebootedRun, the gone-runner end), the lease sweep's re-stop; and the stop
 	// after a lost mark that could not be written (loseWriteFailed).
-	{"internal/api/run_lost.go", "Server.stopLostSandbox", "StopProxy"}: {1, "unguarded: K11, K14"},
+	{"internal/api/run_lost.go", "Server.stopLostSandbox", "StopProxy"}: {1, "unguarded: a slower attempt after a lost lock, a stop after an unwritten lost mark"},
 	// A server-cluster run's lost-run stop at generation 0 can stop a just-revived proxy; it fails closed: the agent
 	// is kept with no network.
-	{"internal/api/run_lost.go", "Server.stopLostSandbox", "StopLostProxyAt"}: {1, "unguarded: K11, K14"},
+	{"internal/api/run_lost.go", "Server.stopLostSandbox", "StopLostProxyAt"}: {1, "unguarded: a slower attempt after a lost lock, a stop after an unwritten lost mark"},
 	// The lost-run stops that name a policy generation: the runner refuses a call for an older proxy generation.
 	{"internal/api/run_lost_at_gen.go", "Server.stopLostSandboxAt", "StopProxyAt"}:     {1, guardFenced},
 	{"internal/api/run_lost_at_gen.go", "Server.stopLostSandboxAt", "StopLostProxyAt"}: {1, guardFenced},
 	{"internal/api/run_lost_at_gen.go", "Server.stopLostSandboxAt", "EndSandboxAt"}:    {1, guardFenced},
 	// The headless proxy stop of a run whose revive or edit failed (stopUnconfirmedProxyAt).
-	{"internal/api/run_proxy_readback.go", "Server.stopProxyOrAudit", "StopProxy"}: {1, "unguarded: K12"},
+	{"internal/api/run_proxy_readback.go", "Server.stopProxyOrAudit", "StopProxy"}: {1, "unguarded: a failing headless revive or edit after a lost lock"},
 	// The end's stop: the lock's loss and the end hold's deadline are asked before the call, not during it.
-	{"internal/api/run_terminal_effects.go", "Server.finalizeRunEffects", "StopSandbox"}: {1, "unguarded: K16"},
+	{"internal/api/run_terminal_effects.go", "Server.finalizeRunEffects", "StopSandbox"}: {1, "unguarded: a delayed end after a lost lock"},
 	// Handed to teardownOrAudit by the lost-run stops of a failed revive or edit, and by dispatch's failures.
-	{"internal/api/runs_lifecycle.go", "Server.stopSandboxOrAudit", "StopSandbox"}: {1, "unguarded: K11, K12"},
+	{"internal/api/runs_lifecycle.go", "Server.stopSandboxOrAudit", "StopSandbox"}: {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
 	// The kill.
 	{"internal/api/runs_lifecycle.go", "Server.killTeardownTail", "KillSandbox"}: {1, guardNotReplaceable},
 	// The kill's background confirm, under the run's lock with the run read again.
@@ -117,33 +117,33 @@ var destructiveCallCensus = map[destructiveSite]destructiveRow{
 	{"internal/api/run_lock_lost.go", "teardownUnlessLost", "teardown"}: {1, guardChecked},
 	{"internal/api/reconcile.go", "boundedTeardown", "teardown"}:        {1, guardChecked},
 	// The idle and max-age stop: the lock's loss is asked before the call, not during it.
-	{"cmd/wardynd/adapters.go", "lifecycleStopper.stop", "StopSandbox"}: {1, "unguarded: K16"},
+	{"cmd/wardynd/adapters.go", "lifecycleStopper.stop", "StopSandbox"}: {1, "unguarded: a delayed end after a lost lock"},
 	// A move's removal of a sandbox it made that the run never ran on (a failed move's destination), and the move
 	// sweep's of a committed move's source once the run's row names another (moveRefLive): no revive takes either ref.
 	{"internal/api/run_move_exec.go", "Server.moveTeardownDestination", "KillSandbox"}: {1, guardNotReplaceable},
 	{"internal/api/run_move_exec.go", "Server.sweepRunMove", "KillSandbox"}:            {1, guardNotReplaceable},
 	// The end of a runner-held run whose strict outage allowance is spent, after its loss mark, and its stop where
 	// the runner cannot keep an ended sandbox: as the lost-run sweeps' own stops, the mark's lock can be lost after.
-	{"internal/api/run_outage_hold.go", "Server.endStrictRunnerRun", "StopSandbox"}: {1, "unguarded: K11"},
+	{"internal/api/run_outage_hold.go", "Server.endStrictRunnerRun", "StopSandbox"}: {1, "unguarded: a slower attempt after a lost lock"},
 
 	// The wrappers' callers. Each carries its wrapper's guard; a caller with a stronger guard of its own may name
 	// that instead.
-	{"internal/api/run_kept_stop_forced.go", "Server.retryForcedStop", "stopSandboxOrAudit"}:                         {1, "unguarded: K11, K12"},
-	{"internal/api/run_local_folder.go", "Server.failLocalFolderRun", "stopSandboxOrAudit"}:                          {1, "unguarded: K11, K12"},
-	{"internal/api/run_proxy_readback.go", "Server.abortUnconfirmedSandbox", "stopSandboxOrAudit"}:                   {1, "unguarded: K11, K12"},
-	{"internal/api/run_proxy_readback.go", "Server.stopTerminalSandbox", "stopSandboxOrAudit"}:                       {1, "unguarded: K11, K12"},
-	{"internal/api/run_proxy_readback.go", "Server.stopUnconfirmedProxyAt", "stopSandboxOrAudit"}:                    {3, "unguarded: K11, K12"},
-	{"internal/api/runs_dispatch.go", "Server.dispatchRun", "stopSandboxOrAudit"}:                                    {1, "unguarded: K11, K12"},
-	{"internal/api/runs_dispatch_byoi.go", "Server.byoiExecLessRefused", "stopSandboxOrAudit"}:                       {1, "unguarded: K11, K12"},
-	{"internal/api/runs_dispatch_mounts.go", "Server.abortUnrecordedSandbox", "stopSandboxOrAudit"}:                  {1, "unguarded: K11, K12"},
-	{"internal/api/runs_dispatch_start.go", "Server.prepareMacOSInteractive", "stopSandboxOrAudit"}:                  {1, "unguarded: K11, K12"},
-	{"internal/api/runs_dispatch_start.go", "Server.startAgentsOrIdle", "stopSandboxOrAudit"}:                        {3, "unguarded: K11, K12"},
-	{"internal/api/run_lease.go", "Server.leaseRun", "stopLostSandbox"}:                                              {1, "unguarded: K11, K14"},
-	{"internal/api/run_lost_at_gen.go", "Server.stopLostSandboxAt", "stopLostSandbox"}:                               {2, "unguarded: K11, K14"},
-	{"internal/api/run_lease.go", "Server.endRun", "endSandbox"}:                                                     {1, "unguarded: K11"},
-	{"internal/api/run_lease.go", "Server.leaseRun", "endSandbox"}:                                                   {1, "unguarded: K11"},
-	{"internal/api/run_lost.go", "Server.stopLostSandbox", "endSandbox"}:                                             {1, "unguarded: K11"},
-	{"internal/api/run_outage_hold.go", "Server.endStrictRunnerRun", "endSandbox"}:                                   {1, "unguarded: K11"},
+	{"internal/api/run_kept_stop_forced.go", "Server.retryForcedStop", "stopSandboxOrAudit"}:                         {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
+	{"internal/api/run_local_folder.go", "Server.failLocalFolderRun", "stopSandboxOrAudit"}:                          {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
+	{"internal/api/run_proxy_readback.go", "Server.abortUnconfirmedSandbox", "stopSandboxOrAudit"}:                   {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
+	{"internal/api/run_proxy_readback.go", "Server.stopTerminalSandbox", "stopSandboxOrAudit"}:                       {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
+	{"internal/api/run_proxy_readback.go", "Server.stopUnconfirmedProxyAt", "stopSandboxOrAudit"}:                    {3, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
+	{"internal/api/runs_dispatch.go", "Server.dispatchRun", "stopSandboxOrAudit"}:                                    {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
+	{"internal/api/runs_dispatch_byoi.go", "Server.byoiExecLessRefused", "stopSandboxOrAudit"}:                       {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
+	{"internal/api/runs_dispatch_mounts.go", "Server.abortUnrecordedSandbox", "stopSandboxOrAudit"}:                  {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
+	{"internal/api/runs_dispatch_start.go", "Server.prepareMacOSInteractive", "stopSandboxOrAudit"}:                  {1, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
+	{"internal/api/runs_dispatch_start.go", "Server.startAgentsOrIdle", "stopSandboxOrAudit"}:                        {3, "unguarded: a slower attempt after a lost lock, a failing headless revive or edit after a lost lock"},
+	{"internal/api/run_lease.go", "Server.leaseRun", "stopLostSandbox"}:                                              {1, "unguarded: a slower attempt after a lost lock, a stop after an unwritten lost mark"},
+	{"internal/api/run_lost_at_gen.go", "Server.stopLostSandboxAt", "stopLostSandbox"}:                               {2, "unguarded: a slower attempt after a lost lock, a stop after an unwritten lost mark"},
+	{"internal/api/run_lease.go", "Server.endRun", "endSandbox"}:                                                     {1, "unguarded: a slower attempt after a lost lock"},
+	{"internal/api/run_lease.go", "Server.leaseRun", "endSandbox"}:                                                   {1, "unguarded: a slower attempt after a lost lock"},
+	{"internal/api/run_lost.go", "Server.stopLostSandbox", "endSandbox"}:                                             {1, "unguarded: a slower attempt after a lost lock"},
+	{"internal/api/run_outage_hold.go", "Server.endStrictRunnerRun", "endSandbox"}:                                   {1, "unguarded: a slower attempt after a lost lock"},
 	{"internal/api/run_agent_cut.go", "Server.copyBackCut", "cutAgent"}:                                              {1, guardNotReplaceable},
 	{"internal/api/run_computer_folder.go", "Server.quiesceKeptSandbox", "cutAgent"}:                                 {1, guardNotReplaceable},
 	{"internal/api/run_folder_quiesce.go", "Server.quiesceRunnerRun", "cutAgent"}:                                    {1, guardNotReplaceable},
@@ -152,10 +152,10 @@ var destructiveCallCensus = map[destructiveSite]destructiveRow{
 	{"internal/api/run_kept_stop_forced.go", "Server.forceKeptStop", "cutAgent"}:                                     {1, guardNotReplaceable},
 	{"internal/api/run_kept_stop_forced.go", "Server.retryForcedStop", "cutAgent"}:                                   {1, guardNotReplaceable},
 	{"internal/api/run_kept_stop_forced.go", "Server.settleUnsettledForcedFolder", "cutAgent"}:                       {1, guardNotReplaceable},
-	{"internal/api/run_computer_folder_bring_back.go", "Server.handleBringComputerFolderBack", "finalizeRunEffects"}: {1, "unguarded: K16"},
-	{"internal/api/run_tail_owner.go", "Server.tailFinalize", "finalizeRunEffects"}:                                  {1, "unguarded: K16"},
-	{"internal/api/runner_exits.go", "Server.applyRunnerExit", "finalizeRunEffects"}:                                 {1, "unguarded: K16"},
-	{"internal/api/runs_lifecycle.go", "Server.finalizeRunTailOrdered", "finalizeRunEffects"}:                        {1, "unguarded: K16"},
+	{"internal/api/run_computer_folder_bring_back.go", "Server.handleBringComputerFolderBack", "finalizeRunEffects"}: {1, "unguarded: a delayed end after a lost lock"},
+	{"internal/api/run_tail_owner.go", "Server.tailFinalize", "finalizeRunEffects"}:                                  {1, "unguarded: a delayed end after a lost lock"},
+	{"internal/api/runner_exits.go", "Server.applyRunnerExit", "finalizeRunEffects"}:                                 {1, "unguarded: a delayed end after a lost lock"},
+	{"internal/api/runs_lifecycle.go", "Server.finalizeRunTailOrdered", "finalizeRunEffects"}:                        {1, "unguarded: a delayed end after a lost lock"},
 
 	// A run's MCP servers (run_mcp_sandbox*.go, run_mcp_revive.go). The two ends: endRunMCPSandboxes runs on a bound
 	// of its own, so whatever its caller holds it may land after a lost lock, and endMCPSandbox is reached from it.
@@ -413,7 +413,7 @@ func (s *Server) nestedStop(ref string) {
 	})
 
 	t.Run("an unknown Known issues line fails", func(t *testing.T) {
-		for _, guard := range []string{"unguarded: K99", "unguarded: K11, K99", "unguarded: ", "trusted"} {
+		for _, guard := range []string{"unguarded: no such line", "unguarded: a slower attempt after a lost lock, no such line", "unguarded: ", "trusted"} {
 			table := map[destructiveSite]destructiveRow{}
 			for k, v := range destructiveCallCensus {
 				table[k] = v

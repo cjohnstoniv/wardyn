@@ -14,6 +14,11 @@
 #      same UID, Running and with no owner, the file unchanged and no network. Its revive then brings the network
 #      back, and the agent pod keeps its UID.
 #
+# "No network" is a conclusive refused or timed-out dial from B to a listener the walk keeps up for the whole hold, in
+# a namespace of its own (PROBE_NS), checked in the same step from a peer pod there and with B's dial tool checked
+# against a listener in B's own pod. Each dial prints probe=connected, probe=refused-or-timeout or probe=no-tool, then
+# probe_ran=1; anything else is inconclusive and fails.
+#
 # Needs: the run namespace's NetworkPolicy verdict proven (Calico, deploy/kind/quickstart.sh); a leg B run.lost row
 # with kept false fails fast as "namespace verdict not proven". Wall time about 110 minutes.
 #
@@ -67,13 +72,43 @@ pg_signal() { docker exec "${KIND_NODE}" pkill "-$1" -x postgres; }
 agent_exec() { k -n "${RUNS_NAMESPACE}" exec "wardyn-agent-$1" -c agent -- sh -c "$2"; }
 pod_field() { k -n "${RUNS_NAMESPACE}" get pod "$1" -o jsonpath="$2" 2>/dev/null; }
 audit_n() { psql1 "SELECT count(*) FROM audit_events WHERE run_id = '$1' AND action = '$2' $3"; }
-reaches_proxy() { agent_exec "$1" 'nc -z -w2 wardyn-proxy 3128' >/dev/null 2>&1; }
+reaches_proxy() { agent_exec "$1" 'socat -u /dev/null TCP:wardyn-proxy:3128,connect-timeout=2' >/dev/null 2>&1; }
+
+PROBE_NS="wardyn-outage-walk-probe"
+PROBE_PORT=18080
+# probe_result OUTPUT -> connected, refused-or-timeout or no-tool, from a dial's markers; inconclusive when the dial
+# never printed probe_ran=1 (its exec failed) or printed no single result.
+probe_result() {
+  local r
+  [[ "$1" == *"probe_ran=1"* ]] || { echo inconclusive; return; }
+  r="$(grep -xE 'probe=(connected|refused-or-timeout|no-tool)' <<<"$1")"
+  [[ -n "${r}" && "$(grep -c . <<<"${r}")" -eq 1 ]] || { echo inconclusive; return; }
+  echo "${r#probe=}"
+}
+# The probes dial with socat, which the agent image installs (deploy/images/claude-code/Dockerfile); it has no nc.
+# dial_script HOST PORT -> one socat dial of HOST:PORT that prints its markers.
+dial_script() {
+  printf 'if ! command -v socat >/dev/null 2>&1; then echo probe=no-tool; elif socat -u /dev/null TCP:%s:%s,connect-timeout=3 >/dev/null 2>&1; then echo probe=connected; else echo probe=refused-or-timeout; fi; echo probe_ran=1' "$1" "$2"
+}
+# own_listener_script -> a dial of a listener started in the same pod: whether its dial tool runs, network or none.
+own_listener_script() {
+  printf '%s' 'command -v socat >/dev/null 2>&1 || { echo probe=no-tool; echo probe_ran=1; exit 0; }
+socat -u TCP-LISTEN:18081,bind=127.0.0.1,reuseaddr,fork /dev/null >/dev/null 2>&1 & l=$!
+sleep 1
+if socat -u /dev/null TCP:127.0.0.1:18081,connect-timeout=2 >/dev/null 2>&1; then echo probe=connected; else echo probe=refused-or-timeout; fi
+kill "$l" 2>/dev/null; echo probe_ran=1'
+}
+peer_dial() { probe_result "$(k -n "${PROBE_NS}" exec peer -- sh -c "$(dial_script "$1" "$2")" 2>/dev/null)"; }
+agent_dial() { probe_result "$(agent_exec "$1" "$(dial_script "$2" "$3")" 2>/dev/null)"; }
+agent_tool() { probe_result "$(agent_exec "$1" "$(own_listener_script)" 2>/dev/null)"; }
 
 FROZEN=""
 RUN_A=""
 RUN_B=""
+PROBE_MADE=""
 cleanup() {
   [[ -n "${FROZEN}" ]] && pg_signal CONT >/dev/null 2>&1
+  [[ -n "${PROBE_MADE}" ]] && k delete namespace "${PROBE_NS}" --wait=false >/dev/null 2>&1
   for rid in "${RUN_A}" "${RUN_B}"; do
     [[ -n "${rid}" ]] && curl -sS --max-time 10 -X POST "${BASE}/api/v1/runs/${rid}/kill" -H "Authorization: Bearer ${ADMIN_TOKEN:-}" >/dev/null 2>&1
   done
@@ -122,11 +157,36 @@ start_run() {
 proof_unchanged() { [[ "$(agent_exec "$1" "cat ${PROOF}" 2>/dev/null)" == "$1" ]]; }
 
 step "starting runs A and B"
-RUN_A="$(start_run)"
-RUN_B="$(start_run)"
+# start_run dies in a subshell: the `|| die` is what stops the walk, before anything is frozen.
+RUN_A="$(start_run)" || die "could not start run A"
+RUN_B="$(start_run)" || die "could not start run B"
 UID_A="$(pod_field "wardyn-agent-${RUN_A}" '{.metadata.uid}')"
 UID_B="$(pod_field "wardyn-agent-${RUN_B}" '{.metadata.uid}')"
+[[ -n "${RUN_A}" && -n "${RUN_B}" && -n "${UID_A}" && -n "${UID_B}" ]] \
+  || die "runs A (${RUN_A:-none}, agent ${UID_A:-none}) and B (${RUN_B:-none}, agent ${UID_B:-none}) are not both up: nothing is frozen"
 pass "run A ${RUN_A} (agent ${UID_A}), run B ${RUN_B} (agent ${UID_B})"
+
+step "starting the probe listener and its peer in ${PROBE_NS}, up for the whole hold"
+IMAGE="$(pod_field "wardyn-agent-${RUN_A}" '{.spec.containers[?(@.name=="agent")].image}')"
+[[ -n "${IMAGE}" ]] || die "could not read run A's agent image for the probe pods"
+k create namespace "${PROBE_NS}" >/dev/null || die "could not create namespace ${PROBE_NS}"
+PROBE_MADE=1
+k -n "${PROBE_NS}" run listener --image="${IMAGE}" --image-pull-policy=IfNotPresent --restart=Never --command -- \
+  socat -u "TCP-LISTEN:${PROBE_PORT},reuseaddr,fork" /dev/null >/dev/null \
+  || die "could not start the probe listener"
+k -n "${PROBE_NS}" run peer --image="${IMAGE}" --image-pull-policy=IfNotPresent --restart=Never --command -- sleep 86400 >/dev/null \
+  || die "could not start the probe peer"
+k -n "${PROBE_NS}" wait --for=condition=Ready pod/listener pod/peer --timeout=180s >/dev/null || die "the probe pods never became Ready"
+LISTENER_IP="$(k -n "${PROBE_NS}" get pod listener -o jsonpath='{.status.podIP}')"
+[[ -n "${LISTENER_IP}" ]] || die "the probe listener has no pod IP"
+# Ready means the container started, not that socat is listening yet: give the first dial a few tries.
+reached=""
+for _ in $(seq 1 10); do
+  [[ "$(peer_dial "${LISTENER_IP}" "${PROBE_PORT}")" == "connected" ]] && { reached=1; break; }
+  sleep 1
+done
+[[ -n "${reached}" ]] || die "the probe peer cannot reach the listener at ${LISTENER_IP}:${PROBE_PORT}"
+pass "listener ${LISTENER_IP}:${PROBE_PORT} answers its peer"
 
 step "freezing Postgres for ${STOP_MIN} minutes"
 pg_signal STOP || die "could not freeze Postgres on ${KIND_NODE}"
@@ -174,7 +234,25 @@ pass "run.lost kept:true for B"
 [[ "$(pod_field "wardyn-agent-${RUN_B}" '{.status.phase}')" == "Running" ]] || fail "B's agent pod is not Running"
 [[ -z "$(pod_field "wardyn-agent-${RUN_B}" '{.metadata.ownerReferences}')" ]] || fail "B's agent pod has an owner"
 proof_unchanged "${RUN_B}" && pass "B's file is unchanged" || fail "B's file changed or is gone"
-reaches_proxy "${RUN_B}" && fail "B's agent reaches a proxy while kept" || pass "B's agent has no network"
+probe_ok=1
+r="$(peer_dial "${LISTENER_IP}" "${PROBE_PORT}")"
+[[ "${r}" == "connected" ]] || { probe_ok=""; fail "the listener did not answer its peer now (${r}): B's dial proves nothing"; }
+r="$(agent_tool "${RUN_B}")"
+[[ "${r}" == "connected" ]] || { probe_ok=""; fail "B's dial tool did not reach a listener in its own pod (${r}): B's dial proves nothing"; }
+if [[ -n "${probe_ok}" ]]; then
+  r="$(agent_dial "${RUN_B}" "${LISTENER_IP}" "${PROBE_PORT}")"
+  case "${r}" in
+    refused-or-timeout) pass "B's agent cannot reach the live listener" ;;
+    connected) fail "B's agent reaches the live listener while kept" ;;
+    *) fail "B's dial of the listener was inconclusive (${r})" ;;
+  esac
+  r="$(agent_dial "${RUN_B}" wardyn-proxy 3128)"
+  case "${r}" in
+    refused-or-timeout) pass "B's agent reaches no proxy" ;;
+    connected) fail "B's agent reaches a proxy while kept" ;;
+    *) fail "B's dial of its proxy was inconclusive (${r})" ;;
+  esac
+fi
 
 step "B: its revive brings the network back"
 code=$(api POST "/api/v1/runs/${RUN_B}/revive" '')
