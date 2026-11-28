@@ -63,6 +63,11 @@ func managedFileSecretData(files []runner.ManagedFile) map[string][]byte {
 // An AgentOwned file (a delivered secret) is projected at agentSecretItemMode
 // and read through the pod's fsGroup (applyAgentSecretFSGroup).
 func managedFileVolumes(runID uuid.UUID, files []runner.ManagedFile) ([]corev1.Volume, []corev1.VolumeMount) {
+	return managedFileVolumesFrom(secretName(runID), files)
+}
+
+// managedFileVolumesFrom is managedFileVolumes projected from the Secret named secret.
+func managedFileVolumesFrom(secret string, files []runner.ManagedFile) ([]corev1.Volume, []corev1.VolumeMount) {
 	if len(files) == 0 {
 		return nil, nil
 	}
@@ -89,7 +94,7 @@ func managedFileVolumes(runID uuid.UUID, files []runner.ManagedFile) ([]corev1.V
 		vols = append(vols, corev1.Volume{
 			Name: name,
 			VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-				SecretName: secretName(runID),
+				SecretName: secret,
 				Items:      items[dir],
 			}},
 		})

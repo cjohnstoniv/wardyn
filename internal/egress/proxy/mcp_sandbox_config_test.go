@@ -108,7 +108,6 @@ func TestMCPSandboxConfigAudience(t *testing.T) {
 		{"an MCP sandbox's proxy", inbound("10.77.0.5:3130", mcpRelayDigest, "10.88.0.3:8765"), ""},
 		{"upstream outside RFC 1918", inbound("10.77.0.5:3130", mcpRelayDigest, "100.64.0.9:8765"), ""},
 		{"with its scrub list", inbound("10.77.0.5:3130", mcpRelayDigest, "10.88.0.3:8765") + `,"relay_scrub_values":["s3cret-value"]`, ""},
-		{"listen host left empty", inbound(":3130", mcpRelayDigest, "10.88.0.3:8765"), "mcp_relay_inbound.listen"},
 		{"listen unspecified", inbound("0.0.0.0:3130", mcpRelayDigest, "10.88.0.3:8765"), "mcp_relay_inbound.listen"},
 		{"listen mapped unspecified", inbound("[::ffff:0.0.0.0]:3130", mcpRelayDigest, "10.88.0.3:8765"), "mcp_relay_inbound.listen"},
 		{"scrub list on a run's own proxy", `,"relay_scrub_values":["s3cret-value"]`, "relay_scrub_values are set only"},
@@ -134,6 +133,18 @@ func TestMCPSandboxConfigAudience(t *testing.T) {
 			t.Errorf("%s: err %v, want it to name %q", c.name, err, c.wantErr)
 		case c.wantErr == "" && cfg.mcpSandbox() != strings.Contains(c.extra, MCPSandboxAudience):
 			t.Errorf("%s: mcpSandbox() = %v", c.name, cfg.mcpSandbox())
+		}
+	}
+}
+
+// TestMCPRelayInboundAcceptsWildcardListen: a relay listener with no host binds every interface of a pod that
+// has one; a host that is set must still name one interface.
+func TestMCPRelayInboundAcceptsWildcardListen(t *testing.T) {
+	for listen, ok := range map[string]bool{":3130": true, "10.77.0.5:3130": true, "[fd00::5]:3130": true,
+		"0.0.0.0:3130": false, "[::]:3130": false, ":0": false, ":": false, "relay:3130": false} {
+		in := MCPRelayInboundConfig{Listen: listen, TokenSHA256: mcpRelayDigest, Upstream: "10.96.0.12:8765"}
+		if err := in.validate(); (err == nil) != ok {
+			t.Errorf("listen %q: validate = %v, want ok=%v", listen, err, ok)
 		}
 	}
 }

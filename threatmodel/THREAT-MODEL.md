@@ -2927,6 +2927,8 @@ These risks are **not closed by v1 Wardyn**.
       - The broker never sees its tool calls, so the harness applies the run's rules to them, and the in-sandbox relay that asks is cooperative.
       - No harness starts it, so its tools' hold or block rules are not refused at create. Until an executor can start its sandbox, every run with one is refused (`mcpSandboxRefusal`, [`internal/api/run_mcp_sandbox_gate.go`](../internal/api/run_mcp_sandbox_gate.go)).
       - The person chooses which package runs. An `npx` package must pin one exact version (`validateLocal`, [`internal/types/component_mcp.go`](../internal/types/component_mcp.go)), which bounds that supply-chain risk but does not remove it; an absolute program in the image is trusted as the image is.
+      - On Kubernetes, an MCP server's pod and its proxy pod are held apart from the agent by NetworkPolicies, so the choice is offered only where the NetworkPolicy check proves they are enforced.
+      - If such a pod dies, its Service keeps the pod's address until Wardyn stops the server, so while Wardyn is down another pod given that address could receive calls meant for the server.
 
     </details>
 

@@ -93,6 +93,9 @@ func relayAddrOK(ap netip.AddrPort) bool {
 		!a.IsLinkLocalUnicast() && !a.IsLinkLocalMulticast()
 }
 
+// RelayAddrOK is relayAddrOK for a substrate that must hand out only addresses a relay config accepts.
+func RelayAddrOK(ap netip.AddrPort) bool { return relayAddrOK(ap) }
+
 // forwardRelay sends the call to the server's MCP proxy on the relay link.
 func (x *mcpExchange) forwardRelay(w http.ResponseWriter, body []byte) {
 	p, s := x.p, x.server

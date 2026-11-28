@@ -32,12 +32,23 @@ const (
 	MCPHostPath = "/etc/wardyn-mcp/wardyn-mcp-host"
 )
 
-// MCPSandboxID names one MCP sandbox: the run, the server's run_components ordinal, and the confinement
-// class it runs under. Every object is named from it, so a row with no ref can still be killed.
+// MCPSandboxMax is how many MCP servers a run may have in sandboxes of their own; their ranks are 0 to
+// MCPSandboxMax-1, whatever their ordinals.
+const MCPSandboxMax = 4
+
+// MCPSandboxID names one MCP sandbox: the run, the server's run_components ordinal and rank, and the
+// confinement class it runs under. Every object is named from it, so a row with no ref can still be killed.
 type MCPSandboxID struct {
 	RunID   uuid.UUID
 	Ordinal int
-	Class   types.ConfinementClass
+	// Rank is the server's 0-based rank among the run's servers that start from a command, in ordinal order,
+	// fixed at dispatch (RelayRank). A substrate whose object names have a bound names those by it, so a
+	// server at any ordinal fits; -1 is a rank the control plane could not read, which such a substrate refuses.
+	Rank  int
+	Class types.ConfinementClass
+	// Executor is the pool executor the run was admitted against, "" for a run that is not pooled. The
+	// sandbox goes where the agent went; no object name uses it.
+	Executor string
 }
 
 // MCPSandboxSpec is everything a substrate needs to create one MCP sandbox. It holds no credential other
@@ -46,8 +57,13 @@ type MCPSandboxSpec struct {
 	ID        MCPSandboxID
 	ServerKey string
 	// Image is the run's image: the server's command runs from it.
-	Image  string
-	Launch types.ComponentMCPLaunch
+	Image string
+	// ImageArches are the architectures the run's image runs on (SandboxSpec.ImageArches), so a substrate
+	// that places by node puts the server where its image runs.
+	ImageArches []string
+	// NoNetwork is the run's No network setting: the MCP proxy then reaches only Wardyn, as the agent's does.
+	NoNetwork bool
+	Launch    types.ComponentMCPLaunch
 	// Env and SecretEnv are the server's own variables and secrets; ManagedFiles its own secret files.
 	Env          map[string]string
 	SecretEnv    map[string]string
@@ -90,8 +106,12 @@ func mcpPlatformEnvKey(name string) bool {
 
 // Validate refuses a spec that would give the server more than its own: a mount, drive or device field set
 // at any depth, a variable name a component may not set, a platform variable outside the closed list, or
-// no proxy config.
+// no proxy config, or a negative ordinal. The ordinal is the server's run_components ordinal, so it has no
+// upper bound here; a substrate that names objects from a fixed set of ordinals bounds it itself.
 func (s MCPSandboxSpec) Validate() error {
+	if s.ID.Ordinal < 0 {
+		return fmt.Errorf("mcp sandbox: ordinal %d is negative", s.ID.Ordinal)
+	}
 	if path := hostAccessField(reflect.ValueOf(s), "MCPSandboxSpec"); path != "" {
 		return fmt.Errorf("mcp sandbox: %s is set; an MCP sandbox takes no mount, drive or device", path)
 	}

@@ -378,3 +378,45 @@ func TestMCPHostKeepsLastAnswer(t *testing.T) {
 		t.Fatalf("lost %d of %d answers the server wrote before it exited", lost, n)
 	}
 }
+
+// TestInstallToCopiesSelf: -install-to copies the program to dir/wardyn-mcp-host, mode 0555, and exits 0
+// without serving; a second install over the file is refused with exit 1 and one stderr line.
+func TestInstallToCopiesSelf(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	served := false
+	serve := func() (int, error) { served = true; return 0, nil }
+	self := func() (string, error) { return exe, nil }
+	var stderr strings.Builder
+	if code := mainCode([]string{"-install-to", dir}, self, &stderr, serve); code != 0 {
+		t.Fatalf("install exit %d, stderr %q", code, stderr.String())
+	}
+	dst := filepath.Join(dir, "wardyn-mcp-host")
+	got, err := os.ReadFile(dst)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("installed copy differs from the program (err %v)", err)
+	}
+	if fi, err := os.Stat(dst); err != nil || fi.Mode().Perm() != 0o555 {
+		t.Errorf("installed mode = %v (err %v), want 0555", fi.Mode().Perm(), err)
+	}
+	if ents, _ := os.ReadDir(dir); len(ents) != 1 {
+		t.Errorf("dir holds %d entries, want only the program", len(ents))
+	}
+	stderr.Reset()
+	if code := mainCode([]string{"-install-to", dir}, self, &stderr, serve); code != 1 {
+		t.Errorf("install over an existing file: exit %d, want 1", code)
+	}
+	if lines := strings.Count(strings.TrimSpace(stderr.String()), "\n") + 1; stderr.Len() == 0 || lines != 1 {
+		t.Errorf("stderr %q, want one line", stderr.String())
+	}
+	if served {
+		t.Error("-install-to reached the server: it must open no listener")
+	}
+}

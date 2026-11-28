@@ -312,6 +312,10 @@ type Driver struct {
 	redrawing sync.Map
 	// brackets routes a creating pod's start-wait reads through its bracket (runner mode).
 	brackets sync.Map
+	// mcpPending holds each MCP sandbox Create made and Start has not finished, by mcpKey (mcp_sandbox.go).
+	mcpPending sync.Map
+	// mcpCleanupClock starts the bound of a failed MCP Create's or Start's cleanup; nil is mcpCleanupCtx. Tests set it.
+	mcpCleanupClock func(context.Context) (context.Context, context.CancelFunc)
 	// podWatch rings the pod waits when their pods change (podwatch.go). Nil until New sets it: every wait then polls.
 	podWatch *podWatch
 	// hardDeny is Config.HardDeny with the substrate's own apiserver added (runner mode).
@@ -530,8 +534,10 @@ func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 		NetworkPolicyAcknowledged: netPol.acknowledged(),
 		// The live verdict for health, with the time of the check that produced it.
 		NetworkPolicyCheck: d.netPolCheck(),
-		UntaintedPools:     d.untaintedPools,
-		AnyNodeClasses:     d.anyNodeClasses,
+		// MCP servers in sandboxes of their own, only where NetworkPolicy, their one wall, is proven (mcp_sandbox.go).
+		MCPSandboxKinds: d.mcpSandboxKinds(netPol),
+		UntaintedPools:  d.untaintedPools,
+		AnyNodeClasses:  d.anyNodeClasses,
 		// Exec (exec.go's recordCmd) wraps the ephemeral-container argv with
 		// wardyn-rec via the masked brokered proxy upload — the only path
 		// this substrate supports, since mounts (and shared-volume delivery)

@@ -275,7 +275,7 @@ func (s *Server) restartMCPSandbox(ctx context.Context, run types.AgentRun, key 
 		return errMCPSandboxUnknownKey
 	}
 	row := rows[i]
-	id := mcpSandboxIDOf(run, row)
+	id := mcpSandboxIDIn(run, rows, row)
 	gen, allowed := s.mcpCreateAllowed(ctx, run)
 	if !allowed {
 		_ = m.KillMCPSandbox(ctx, id)
@@ -311,7 +311,9 @@ func (s *Server) restartMCPSandbox(ctx context.Context, run types.AgentRun, key 
 	if err != nil {
 		return fmt.Errorf("%w: read the run's grants: %w", errMCPSandboxStore, err)
 	}
-	rc, err := s.prepareMCPRecreate(ctx, run, b, servers[j], row, grants, w)
+	srv := servers[j]
+	srv.rank = id.Rank // the rank dispatch gave it, which its rows keep once an earlier component leaves the snapshot
+	rc, err := s.prepareMCPRecreate(ctx, run, b, srv, row, grants, w)
 	if err != nil {
 		wctx, cancel := mcpReviveWriteContext(ctx)
 		defer cancel()
@@ -375,7 +377,7 @@ func (s *Server) restartMCPSandbox(ctx context.Context, run types.AgentRun, key 
 // readiness, and is killed. It creates nothing, so it does not ask mcpCreateAllowed.
 func (s *Server) settleMCPSandbox(ctx context.Context, run types.AgentRun, row store.RunMCPSandbox) {
 	st, m, _ := s.mcpSandboxSeams()
-	id := mcpSandboxIDOf(run, row)
+	id := s.mcpSandboxIDOf(ctx, run, row)
 	sb, err := m.MCPSandboxStatus(ctx, id)
 	if err == nil && sb.Live {
 		if ok, werr := st.MarkMCPSandboxReadyIfLive(ctx, run.ID, row.Ordinal, mcpSandboxRef(run, row.Ordinal)); werr != nil || !ok {
@@ -451,13 +453,13 @@ func (s *Server) mcpWatchPass(base context.Context, runID uuid.UUID) bool {
 		case store.MCPSandboxStarting:
 			act = append(act, row)
 		case store.MCPSandboxReady:
-			if sb, serr := m.MCPSandboxStatus(ctx, mcpSandboxIDOf(run, row)); serr == nil && !sb.Live {
+			if sb, serr := m.MCPSandboxStatus(ctx, mcpSandboxIDIn(run, rows, row)); serr == nil && !sb.Live {
 				act = append(act, row)
 			}
 		case store.MCPSandboxFailed, store.MCPSandboxStopped:
 			// A failed or stopped row keeps no proxy, so no token of its renews: a kill that failed on the
 			// way to it is tried again.
-			if sb, serr := m.MCPSandboxStatus(ctx, mcpSandboxIDOf(run, row)); serr == nil && sb.Live {
+			if sb, serr := m.MCPSandboxStatus(ctx, mcpSandboxIDIn(run, rows, row)); serr == nil && sb.Live {
 				act = append(act, row)
 			}
 		}
@@ -486,7 +488,7 @@ func (s *Server) mcpWatchPass(base context.Context, runID uuid.UUID) bool {
 			s.settleMCPSandbox(lctx, run, rows[i])
 		case store.MCPSandboxFailed, store.MCPSandboxStopped:
 			// Only the kill that removes it is recorded: a kill that keeps failing would write a row each pass.
-			if err := m.KillMCPSandbox(lctx, mcpSandboxIDOf(run, rows[i])); err == nil {
+			if err := m.KillMCPSandbox(lctx, mcpSandboxIDIn(run, rows, rows[i])); err == nil {
 				s.auditMCPSandboxEnd(lctx, run.ID, types.ActorSystem, "wardynd", &rows[i], "success", rows[i].LastCause)
 			}
 		case store.MCPSandboxReady:
