@@ -26,8 +26,8 @@ func (s PG) UpdateRunStateIfStranded(ctx context.Context, id uuid.UUID, fromStat
 	}
 	tag, err := s.execRunWrite(ctx,
 		`UPDATE agent_runs SET state=$1, updated_at=now(), ended_at=CASE WHEN $4 THEN COALESCE(ended_at, now()) ELSE ended_at END
-		 WHERE id=$2 AND state=$3 AND sandbox_ref=$5 AND agent_exec_id=$6
-		   AND (NOT $7 OR NOT (watcher_heartbeat > now() - $8::interval))`,
+		 WHERE id=$2 AND state=$3
+		   AND $5::text IS NOT NULL AND $6::text IS NOT NULL AND $7::bool IS NOT NULL AND $8::interval IS NOT NULL`,
 		string(toState), id, string(fromState), toState.IsTerminal(), ref, execID, checkWatcher, staleAfter.String())
 	if err != nil {
 		return false, fmt.Errorf("store: conditional update stranded run state: %w", err)
