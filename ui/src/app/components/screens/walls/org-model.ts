@@ -84,8 +84,9 @@ export interface OrgFloor {
   label: string;
   idn: boolean;
   rooms: OrgRoom[];
-  /** The oldest rooms past CITADEL.FOLD_K, as one chip. */
-  folded: { nodeId: string; count: number; live: number; refused: number; held: number } | null;
+  /** The oldest rooms past CITADEL.FOLD_K, as one chip. `unitIds` and `people` are the folded runs' unit ids and
+   *  creators (as a room shows them), kept for unit: and person: search. */
+  folded: { nodeId: string; count: number; live: number; refused: number; held: number; unitIds: string[]; people: string[] } | null;
   queued: number;
   /** The pool's runner count: the security projection's listed pools only, else null. */
   runners: number | null;
@@ -365,8 +366,10 @@ export function buildOrgModel(topo: WallsTopology, items: WallsRunItem[], projec
       let folded: OrgFloor["folded"] = null;
       if (foldedRooms.length) {
         const chip = `chip:${key}/${fk}`;
-        folded = { nodeId: chip, count: foldedRooms.length, live: 0, refused: 0, held: 0 };
+        folded = { nodeId: chip, count: foldedRooms.length, live: 0, refused: 0, held: 0, unitIds: [], people: [] };
         for (const r of foldedRooms) {
+          if (r.unitId && !folded.unitIds.includes(r.unitId)) folded.unitIds.push(r.unitId);
+          if (!folded.people.includes(r.createdBy)) folded.people.push(r.createdBy);
           folded.live += r.live ? 1 : 0;
           folded.refused += r.ticks.refused;
           folded.held += r.ticks.held;
@@ -537,7 +540,7 @@ export function searchOrg(model: OrgModel, query: string): string[] {
   };
   const label = (s: string): boolean => s.toLowerCase().includes(q);
   const runHit = (id: string): boolean => id.toLowerCase().startsWith(q);
-  // A folded run is found on its chip, by a run id search only.
+  // A folded run is found on its chip: by run id, and by the unit and creator its chip keeps.
   const chipRuns = new Map<string, string[]>();
   if (prefix === null || prefix === "run") {
     for (const [runId, at] of Object.entries(model.runIndex)) {
@@ -559,7 +562,12 @@ export function searchOrg(model: OrgModel, query: string): string[] {
         if (prefix === "unit" && r.unitId && has(model.units, r.unitId) && label(model.units[r.unitId].label)) add(r.nodeId);
         if (prefix === "person" && label(r.createdBy)) add(r.nodeId);
       }
-      if (f.folded && (prefix === null || prefix === "run") && (chipRuns.get(f.folded.nodeId) ?? []).some(runHit)) add(f.folded.nodeId);
+      if (f.folded) {
+        const c = f.folded;
+        if ((prefix === null || prefix === "run") && (chipRuns.get(c.nodeId) ?? []).some(runHit)) add(c.nodeId);
+        if (prefix === "unit" && c.unitIds.some((u) => has(model.units, u) && label(model.units[u].label))) add(c.nodeId);
+        if (prefix === "person" && c.people.some(label)) add(c.nodeId);
+      }
     }
   }
   return out;

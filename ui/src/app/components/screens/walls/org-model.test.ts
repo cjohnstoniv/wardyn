@@ -332,6 +332,8 @@ describe("org model", () => {
       live: 3,
       refused: folded.reduce((s, i) => s + (i.counters!.refused ?? 0), 0),
       held: folded.reduce((s, i) => s + (i.counters!.held ?? 0), 0),
+      unitIds: [UNIT_A],
+      people: ["dev@example.com"],
     });
     for (const i of folded) expect(m.runIndex[i.id].nodeId).toBe(fl.folded!.nodeId);
     expect(describeNode(m, fl.folded!.nodeId)).toBe(C.DESCRIBE(C.KIND_CHIP, C.FOLDED(3)));
@@ -447,6 +449,24 @@ describe("org model", () => {
     older.created_at = newer.created_at;
     const tie = flr(buildOrgModel(f.topo, f.items, "security", "machine"), `runner:${R_A}`, `pool:${P_1}`);
     expect(tie.rooms.map((r) => r.runId)).not.toContain(newer.id);
+  });
+
+  it("org rule 7: a unit or person only a folded run has is still found, on its chip", () => {
+    const f = foldFixture(30);
+    f.items[0].unit_id = UNIT_B;
+    f.items[0].created_by = "Folded.Person@Example.com";
+    const m = buildOrgModel(f.topo, f.items, "security", "machine");
+    const chip = flr(m, `runner:${R_A}`, `pool:${P_1}`).folded!;
+    expect(m.runIndex[f.items[0].id].nodeId).toBe(chip.nodeId);
+    expect(searchOrg(m, "person:folded.person")).toEqual([chip.nodeId]);
+    expect(searchOrg(m, "unit:research")).toEqual([chip.nodeId]);
+    expect(searchOrg(m, "person:nobody-here")).toEqual([]);
+    // A visible room and the chip match one query: each once, rooms of the floor before its chip.
+    const both = foldFixture(30);
+    both.items[0].created_by = "pat@example.com";
+    both.items[29].created_by = "pat@example.com";
+    const got = searchOrg(buildOrgModel(both.topo, both.items, "security", "machine"), "person:pat@");
+    expect(got).toEqual([`run:${both.items[29].id}`, `chip:runner:${R_A}/pool:${P_1}`]);
   });
 
   it("org rule 13: hosts are the first 10 served, in order, through safeLabel, with their base allowed", () => {
