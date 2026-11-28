@@ -56,7 +56,7 @@ import { InboundOutcome, NoCaller, SourceLabel } from "../wardyn/audit-inbound";
 import { AuditDecision, ErasedFields, RuleSourceChip, toolRuleDecision } from "../wardyn/audit-decision";
 import { PageHeader } from "../wardyn/page-header";
 import { PageContainer } from "../wardyn/page-container";
-import { Tabs, TabsList, TabsTrigger } from "../ui/tabs";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/tabs";
 import { RETENTION } from "../wardyn/copy/audit-retention";
 import { AuditRetention } from "./audit-retention";
 import { cn } from "../ui/utils";
@@ -469,15 +469,7 @@ export function AuditScreen() {
         }
       />
 
-      {securityOperator && (
-        <Tabs value={tab} onValueChange={(v) => setTab(v as "events" | "retention")} className="mb-4">
-          <TabsList>
-            <TabsTrigger value="events">{RETENTION.TAB_EVENTS}</TabsTrigger>
-            <TabsTrigger value="retention">{RETENTION.TAB}</TabsTrigger>
-          </TabsList>
-        </Tabs>
-      )}
-
+      <AuditTabs show={securityOperator} tab={tab} onTab={setTab}>
       {showRetention ? (
         <AuditRetention />
       ) : (
@@ -661,8 +653,23 @@ export function AuditScreen() {
       )}
       </>
       )}
+      </AuditTabs>
 
     </PageContainer>
+  );
+}
+
+// The Events and Retention views sit in the active tab's panel, so each tab's aria-controls names a panel on the page.
+function AuditTabs({ show, tab, onTab, children }: { show: boolean; tab: "events" | "retention"; onTab: (t: "events" | "retention") => void; children: React.ReactNode }) {
+  if (!show) return <>{children}</>;
+  return (
+    <Tabs value={tab} onValueChange={(v) => onTab(v as "events" | "retention")}>
+      <TabsList className="mb-4">
+        <TabsTrigger value="events">{RETENTION.TAB_EVENTS}</TabsTrigger>
+        <TabsTrigger value="retention">{RETENTION.TAB}</TabsTrigger>
+      </TabsList>
+      <TabsContent value={tab}>{children}</TabsContent>
+    </Tabs>
   );
 }
 
