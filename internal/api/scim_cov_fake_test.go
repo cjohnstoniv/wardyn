@@ -1233,9 +1233,38 @@ type scimCovPaged struct {
 	*scimCovStore
 	audit   []types.AuditEvent
 	filters []store.AuditFilter
+	// offsets is the Offset of every page read; afters the cursor of every keyset read.
+	offsets []int
+	afters  []int64
 	// err fails the audit read, of the one action errAction when that is set.
 	err       error
 	errAction string
+}
+
+// QueryAuditEventsFilteredAfter is the keyset read: the rows of audit are newest first, so row i has seq
+// len(audit)-i, and a page holds the matches below the cursor (afterSeq 0 starts at the newest).
+func (p *scimCovPaged) QueryAuditEventsFilteredAfter(_ context.Context, _ *uuid.UUID, f store.AuditFilter, afterSeq int64, limit int) ([]types.AuditEvent, int64, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.calls = append(p.calls, "QueryAuditEventsFilteredAfter")
+	p.filters = append(p.filters, f)
+	p.afters = append(p.afters, afterSeq)
+	if p.err != nil && (p.errAction == "" || p.errAction == f.Action) {
+		return nil, 0, p.err
+	}
+	var out []types.AuditEvent
+	last := afterSeq
+	for i, ev := range p.audit {
+		seq := int64(len(p.audit) - i)
+		if (afterSeq > 0 && seq >= afterSeq) || !f.Matches(ev) {
+			continue
+		}
+		if limit > 0 && len(out) == limit {
+			break
+		}
+		out, last = append(out, ev), seq
+	}
+	return out, last, nil
 }
 
 func (p *scimCovPaged) QueryAuditEventsFilteredPage(_ context.Context, _ *uuid.UUID, f store.AuditFilter, page store.Page) ([]types.AuditEvent, error) {
@@ -1243,6 +1272,7 @@ func (p *scimCovPaged) QueryAuditEventsFilteredPage(_ context.Context, _ *uuid.U
 	defer p.mu.Unlock()
 	p.calls = append(p.calls, "QueryAuditEventsFilteredPage")
 	p.filters = append(p.filters, f)
+	p.offsets = append(p.offsets, page.Offset)
 	if p.err != nil && (p.errAction == "" || p.errAction == f.Action) {
 		return nil, p.err
 	}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -505,5 +506,17 @@ func TestSCIMCovStatusDrivesReclaimSurvivesNewerReclaims(t *testing.T) {
 	}
 	if reads < 2 {
 		t.Errorf("reclaim reads = %d, want the read to page past the newer reclaims of the same drive", reads)
+	}
+	// The deep read continues from the previous page's last seq, never by an offset.
+	if len(paged.afters) < 2 || paged.afters[0] != 0 || slices.Contains(paged.afters[1:], 0) {
+		t.Errorf("keyset cursors = %v, want a first read from the start and every later one past a seq", paged.afters)
+	}
+	for i := 1; i < len(paged.afters); i++ {
+		if paged.afters[i] >= paged.afters[i-1] && paged.afters[i-1] != 0 {
+			t.Errorf("keyset cursors = %v, want each page below the last", paged.afters)
+		}
+	}
+	if slices.ContainsFunc(paged.offsets, func(o int) bool { return o > 0 }) {
+		t.Errorf("page offsets = %v, want no read past the first page by offset", paged.offsets)
 	}
 }

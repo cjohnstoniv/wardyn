@@ -303,10 +303,13 @@ func scimLiveDrives(live []types.UserDriveListItem, grantedNames, memberIDs []st
 // scimReclaimedAfter is the drives among names that a successful drive.reclaim for a user grant under one of
 // subjects freed after since. Not scimAuditRows: an operator wrote these, not the SCIM caller. It reads only the
 // reclaims of those drives from since on, page by page until every name is freed or the rows run out, so no
-// number of other reclaims, newer or of the same drive, can push a matching one out of the read.
+// number of other reclaims, newer or of the same drive, can push a matching one out of the read. Each page
+// continues past the previous page's last seq (store.AuditKeysetPager), an index range from the cursor, never a
+// growing OFFSET that re-walks every row before it. A store without the keyset read frees nothing, and every
+// live drive stays listed.
 func (s *Server) scimReclaimedAfter(ctx context.Context, since time.Time, names, subjects []string) (map[string]bool, error) {
 	freed := map[string]bool{}
-	pager, ok := s.cfg.Store.(store.Pager)
+	pager, ok := s.cfg.Store.(store.AuditKeysetPager)
 	if !ok || len(names) == 0 {
 		return freed, nil
 	}
@@ -318,8 +321,9 @@ func (s *Server) scimReclaimedAfter(ctx context.Context, since time.Time, names,
 		Action: "drive.reclaim", Outcome: "success", Origin: store.AuditOriginOrganisation, Since: since,
 		DataContainsAny: string(mustJSON(alts)),
 	}
-	for off := 0; ; off += scimStatusAuditScan {
-		page, err := pager.QueryAuditEventsFilteredPage(ctx, nil, f, store.Page{Limit: scimStatusAuditScan, Offset: off})
+	var after int64
+	for {
+		page, last, err := pager.QueryAuditEventsFilteredAfter(ctx, nil, f, after, scimStatusAuditScan)
 		if err != nil {
 			return nil, err
 		}
@@ -331,6 +335,7 @@ func (s *Server) scimReclaimedAfter(ctx context.Context, since time.Time, names,
 		if len(page) < scimStatusAuditScan || !slices.ContainsFunc(names, func(n string) bool { return !freed[n] }) {
 			return freed, nil
 		}
+		after = last
 	}
 }
 
