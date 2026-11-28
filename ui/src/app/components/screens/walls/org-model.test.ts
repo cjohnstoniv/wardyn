@@ -429,6 +429,26 @@ describe("org model", () => {
     expect(security(f).partial).toBe(false);
   });
 
+  it("org rule 7: runs within one millisecond fold by their full instants, whatever their ids", () => {
+    const f = foldFixture(CITADEL.FOLD_K + 1);
+    // The older run (.123001) has the larger id; the newer (.123999) the smaller. Date.parse sees one millisecond.
+    const newer = f.items[0];
+    const older = f.items[1];
+    newer.created_at = "2026-11-26T09:00:00.123999Z";
+    older.created_at = "2026-11-26T09:00:00.123001Z";
+    expect(newer.id < older.id).toBe(true);
+    const m = buildOrgModel(f.topo, shuffled(f.items, seeded(3)), "security", "machine");
+    const fl = flr(m, `runner:${R_A}`, `pool:${P_1}`);
+    expect(fl.folded!.count).toBe(1);
+    expect(m.runIndex[older.id].nodeId).toBe(fl.folded!.nodeId);
+    expect(fl.rooms.map((r) => r.runId)).toContain(newer.id);
+    expect(fl.rooms.map((r) => r.runId)).not.toContain(older.id);
+    // The same instants to the millisecond, and then only the id decides.
+    older.created_at = newer.created_at;
+    const tie = flr(buildOrgModel(f.topo, f.items, "security", "machine"), `runner:${R_A}`, `pool:${P_1}`);
+    expect(tie.rooms.map((r) => r.runId)).not.toContain(newer.id);
+  });
+
   it("org rule 13: hosts are the first 10 served, in order, through safeLabel, with their base allowed", () => {
     const m = security();
     expect(m.hosts.length).toBe(10);

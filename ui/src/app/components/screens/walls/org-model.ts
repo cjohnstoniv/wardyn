@@ -162,13 +162,26 @@ const ZERO: WallsUnitCounters = { allowed: 0, refused: 0, guest: 0, held: 0, fau
 /** The layout's building order: home first, then by key. */
 const buildingOrder = (a: string, b: string): number => (a === b ? 0 : a === HOME_KEY ? -1 : b === HOME_KEY ? 1 : byKey(a, b));
 
-// Oldest first by created_at, then by id; an unreadable time sorts oldest.
+// The sub-millisecond digits of a serialized instant (the wire carries nanoseconds, Date.parse keeps milliseconds).
+// A UTC offset is whole minutes, so these digits do not depend on it.
+const subMs = (s: string): number => {
+  const m = /\.(\d+)/.exec(s);
+  return m ? Number(m[1].padEnd(9, "0").slice(3, 9)) : 0;
+};
+
+// Oldest first by created_at at full precision, then by id for equal instants; an unreadable time sorts oldest.
 function byCreated(a: WallsRunItem, b: WallsRunItem): number {
   const ta = Date.parse(a.created_at);
   const tb = Date.parse(b.created_at);
   const na = Number.isNaN(ta) ? -Infinity : ta;
   const nb = Number.isNaN(tb) ? -Infinity : tb;
-  return na !== nb ? (na < nb ? -1 : 1) : byKey(a.id, b.id);
+  if (na !== nb) return na < nb ? -1 : 1;
+  if (Number.isFinite(na)) {
+    const fa = subMs(a.created_at);
+    const fb = subMs(b.created_at);
+    if (fa !== fb) return fa < fb ? -1 : 1;
+  }
+  return byKey(a.id, b.id);
 }
 
 const floorKeyOf = (poolId: string | undefined): string => (poolId ? `pool:${poolId}` : NO_POOL);
