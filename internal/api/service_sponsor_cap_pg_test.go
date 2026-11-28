@@ -695,3 +695,23 @@ func TestPG_ServiceIdentitySponsorCapUnassignedServiceRefusesAsTheSponsorDoes(t 
 		t.Errorf("uncapped service refused placement %q, exec %q by a restriction on its sponsor", p, x)
 	}
 }
+
+// A domain taken off the sign-in allowlist after the sponsor's last sign-in gives the sponsor no authority, even
+// with a role mapping that still matches: the cap refuses as the sponsor's own sign-in would now be refused.
+func TestPG_ServiceIdentitySponsorCapDropsADomainRemovedFromTheAllowlist(t *testing.T) {
+	e := newSponsorCapEnv(t, capSponsor, capSponsorEmail)
+	e.setCap(true)
+	withDomains := func(domains ...string) *oidc.Authenticator {
+		return newPeopleAuth(t, func(c *oidc.Config) { c.AllowedEmailDomains = domains })
+	}
+	e.srv.cfg.OIDC = withDomains("corp.example")
+	if _, err := e.srv.effectiveCeiling(e.svcCtx()); err != nil {
+		t.Fatalf("the sponsor's domain is on the allowlist: %v", err)
+	}
+	e.srv.cfg.OIDC = withDomains("other.example")
+	_, err := e.srv.effectiveCeiling(e.svcCtx())
+	var u *errServiceSponsorUnresolved
+	if !errors.As(err, &u) || u.cause != sponsorCauseSignInRefused {
+		t.Errorf("err = %v, want service_sponsor_unresolved cause sign_in_refused", err)
+	}
+}

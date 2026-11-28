@@ -585,6 +585,14 @@ func randomToken() string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
+// EmailAdmitted reports whether the email-domain allowlist as configured now admits email: true with no
+// allowlist, else only for an email whose domain is on it. The sign-in callback asks it, and so does any reader
+// of a stored sign-in that would act on the person's authority later, so a domain removed from the allowlist
+// stops admitting the people who signed in under it.
+func (a *Authenticator) EmailAdmitted(email string) bool {
+	return len(a.cfg.AllowedEmailDomains) == 0 || emailDomainAllowed(email, a.cfg.AllowedEmailDomains)
+}
+
 // emailDomainAllowed returns true if the email's domain (part after last '@') matches one of the
 // allowed domains (case-insensitive). Fail closed on empty/malformed addresses.
 //

@@ -99,6 +99,11 @@ func (s *Server) resolveSponsorIdentity(ctx context.Context, sponsor string) (sp
 	if err != nil {
 		return unreadable("read the sponsor's sign-in record", err)
 	}
+	// The sign-in that wrote the record was admitted under the domain allowlist of its day: a domain taken off
+	// since gives the sponsor no authority, as the callback would refuse the same email now.
+	if !s.cfg.OIDC.EmailAdmitted(rec.Email) {
+		return fail(sponsorCauseSignInRefused)
+	}
 	rows, err := s.cfg.Store.ListRoleMappings(ctx)
 	if err != nil {
 		return unreadable("read the role mappings for the sponsor", err)

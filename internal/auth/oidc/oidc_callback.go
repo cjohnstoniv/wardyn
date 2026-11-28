@@ -453,7 +453,7 @@ func (a *Authenticator) admit(r *http.Request, sub string, cc callbackClaims, re
 			return Session{}, authErrorEmailUnverified
 		}
 	}
-	if len(a.cfg.AllowedEmailDomains) > 0 && !emailDomainAllowed(cc.email, a.cfg.AllowedEmailDomains) {
+	if !a.EmailAdmitted(cc.email) {
 		deny(onDenied, r, DenialEmailDomain)
 		return Session{}, authErrorEmailDomain
 	}
