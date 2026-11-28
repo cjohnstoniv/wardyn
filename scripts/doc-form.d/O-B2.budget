@@ -290,7 +290,7 @@
 # docs/OPERATIONS.md=73400 # 73400 measured with the skipped pane snapshot sentence; older measurements are in Git history (git log -p -- scripts/doc-form.d/O-B2.budget)
 # docs/OPERATIONS.md=75614 # 75614 measured at the rc.6 join merge of the output ownership and repair audit fixes (ours 75597, theirs 73400).
 # docs/OPERATIONS.md=75693 # 75693 measured at the rc.6 join merge of the output follow-ups (ours 75614, theirs 75693).
-docs/OPERATIONS.md=75751 # 75706 measured at the rc.6 join merge of the output gap and recording fixes (ours 75693, theirs 75627).
+docs/OPERATIONS.md=75759 # 75706 measured at the rc.6 join merge of the output gap and recording fixes (ours 75693, theirs 75627).
 # docs/OPERATIONS.md 61986 adds 26 over 61960, measured: the 0272 context-pins migration row.
 # docs/OPERATIONS.md 57751 = ours 57562 + theirs 57690 - base 57501 at the 0.10 merge of main (W4a) into the W4b train.
 # docs/OPERATIONS.md 57722 = ours + theirs - base at the 0.10 HYB-C merge of main onto VM-A, measured.
