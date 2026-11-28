@@ -274,4 +274,19 @@ describe("LiveApprovals under a rule's max_scope", () => {
       expect(screen.getByRole("button", { name: "1 hour" })).toBeInTheDocument();
     }
   }, 20000);
+
+  it("keeps a custom time typed into the open picker when the cap loosens or still allows Until", async () => {
+    const { panel, user } = await mount(row("until"));
+    await user.click(carets(panel)[0]);
+    await user.click(await screen.findByRole("button", { name: /^Until/ }));
+    const typed = toDatetimeLocalValue(new Date(Date.now() + 3 * 3_600_000));
+    fireEvent.change(await screen.findByLabelText("Pick a time"), { target: { value: typed } });
+    for (const cap of [undefined, "until" as const]) {
+      listApprovalsMock.mockResolvedValue([row(cap)]);
+      const seen = listApprovalsMock.mock.calls.length;
+      await waitFor(() => expect(listApprovalsMock.mock.calls.length).toBeGreaterThan(seen + 1), { timeout: 8000 });
+      expect((screen.getByLabelText("Pick a time") as HTMLInputElement).value).toBe(typed);
+      expect(screen.getByRole("button", { name: "Use this time" })).toBeEnabled();
+    }
+  }, 20000);
 });

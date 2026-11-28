@@ -318,6 +318,9 @@ export function deriveBanner(kind: ApprovalKind, scope: Scope, reauth?: ReauthAu
   }
 }
 
+// The tighter of two caps; a missing one does not loosen the other.
+const tighterCap = (a?: ApprovalScope, b?: ApprovalScope): ApprovalScope | undefined => (!a ? b : !b ? a : aboveCap(a, b) ? b : a);
+
 export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
   // B3/prompt-v2 point 5: the list is already server-scoped to the member's
   // own runs (handleListApprovals's creator-pager branch) — role only picks
@@ -393,15 +396,29 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
     const rows = [a.find((x) => x.id === id), b.find((x) => x.id === id)].filter((x): x is ApprovalRequest => !!x);
     return {
       present: rows.length > 0,
-      cap: rows.map((r) => r.max_scope).reduce<ApprovalScope | undefined>((t, c) => (!c ? t : !t || aboveCap(t, c) ? c : t), undefined),
+      cap: rows.map((r) => r.max_scope).reduce<ApprovalScope | undefined>(tighterCap, undefined),
     };
   };
+  // The tightest cap seen on the open request while it was in a list, and the open prompt, both read from the fetch
+  // callbacks, so a cap that narrows and then drops out of both lists is never loosened back to the opening one.
+  const promptRef = React.useRef(prompt);
+  promptRef.current = prompt;
+  const seenCap = React.useRef<{ id: string; cap?: ApprovalScope }>({ id: "" });
+  const noteSeen = () => {
+    const p = promptRef.current;
+    if (!p) return;
+    const latest = latestCap(p.id, pendingRowsRef.current, waitingRowsRef.current);
+    if (!latest.present) return;
+    seenCap.current = { id: p.id, cap: tighterCap(seenCap.current.id === p.id ? seenCap.current.cap : undefined, latest.cap) };
+  };
+  const noteSeenRef = React.useRef(noteSeen);
+  noteSeenRef.current = noteSeen;
   // One calculation for what the dialog shows and what a click may send: the cap on the newest row when either list holds
-  // the request (none if that row has none), else the cap the dialog opened with. That opening cap is itself taken across
-  // both lists when the dialog opens, so it is the tighter of the two.
+  // the request (none if that row has none), else the tighter of the cap the dialog opened with and the tightest one seen
+  // while the request was listed. The opening cap is itself taken across both lists when the dialog opens.
   const effectiveCap = (id: string, a: ApprovalRequest[], b: ApprovalRequest[], opening?: ApprovalScope): ApprovalScope | undefined => {
     const latest = latestCap(id, a, b);
-    return latest.present ? latest.cap : opening;
+    return latest.present ? latest.cap : tighterCap(opening, seenCap.current.id === id ? seenCap.current.cap : undefined);
   };
   // Memoised on the value, so a poll with an equal cap hands the dialog the same object.
   const promptMax = prompt ? effectiveCap(prompt.id, pendingItems, waitingRows, prompt.maxScope) : undefined;
@@ -451,6 +468,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
       if (read < pendingLanded.current || viewRef.current !== view) return false;
       pendingLanded.current = read;
       pendingRowsRef.current = items;
+      noteSeenRef.current();
       setPendingItems(items);
       return true;
     });
@@ -463,6 +481,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
       if (read < waitingLanded.current) return false;
       waitingLanded.current = read;
       waitingRowsRef.current = rows;
+      noteSeenRef.current();
       setWaitingRows(rows);
       setWaitingTruncated(truncated);
       setWaitingStatus("ready");
@@ -809,7 +828,12 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
         presetBlocked={presetRefused.has(a.id)}
         caps={caps}
         waiting={waiting}
-        onAct={(action) => setPrompt({ id: a.id, action, kind: a.kind, maxScope: effectiveCap(a.id, pendingRowsRef.current, waitingRowsRef.current, a.max_scope), hideAlways: !!mcpSandboxOf(a.requested_scope) })}
+        onAct={(action) => {
+          const next = { id: a.id, action, kind: a.kind, maxScope: effectiveCap(a.id, pendingRowsRef.current, waitingRowsRef.current, a.max_scope), hideAlways: !!mcpSandboxOf(a.requested_scope) };
+          seenCap.current = { id: a.id, cap: next.maxScope };
+          promptRef.current = next;
+          setPrompt(next);
+        }}
         onAdoDecide={decideAdoDirect}
         onPushDecide={decidePushDirect}
         onDecline={declineTakeover}
