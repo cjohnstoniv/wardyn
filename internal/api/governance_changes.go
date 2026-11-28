@@ -210,7 +210,8 @@ func secondApproverSentence() string {
 
 // recheckApprover re-establishes, inside the decision transaction, that the approver still has the
 // authority they had when the request was authenticated (the admin token is never re-checked). A
-// session's identity is the one it authenticated with, so its approver predicate is asked again with
+// session's identity is the one it authenticated with: its session is read again on q (recheckLiveSession),
+// then its approver predicate is asked again with
 // the unit scope read on q: a grant revoked, or a unit re-parented out of the approver's subtree,
 // after the pre-check refuses. An API token's row is read again by id (revoked or expired is refused),
 // its owner check is asked again as apiTokenAuth asks it (the credential cutoff and the identity row,
@@ -248,13 +249,14 @@ func (s *Server) recheckApprover(ctx context.Context, r *http.Request, q store.Q
 }
 
 // recheckLiveToken re-reads a token caller's token on q: revoked or expired, a revoked session and a
-// stale role stamp each refuse as the auth lane does. A session caller (no token) gets nil, nil. A
+// stale role stamp each refuse as the auth lane does. A session caller has no token: its session is read again on q
+// instead (recheckLiveSession), and it gets nil and that answer. A
 // proposer's withdraw takes this check too, so a token revoked after the request was authenticated
 // cannot withdraw.
 func (s *Server) recheckLiveToken(ctx context.Context, q store.Querier) (*types.APIToken, error) {
 	tokenID := apiTokenIDFromContext(ctx)
 	if tokenID == uuid.Nil {
-		return nil, nil
+		return nil, s.recheckLiveSession(ctx, q)
 	}
 	t, err := store.GetLiveAPITokenQ(ctx, q, tokenID)
 	switch {
@@ -289,14 +291,57 @@ func (s *Server) recheckLiveToken(ctx context.Context, q store.Querier) (*types.
 	return &t, nil
 }
 
+// recheckLiveSession re-reads, on q, the session that admitted a caller with no token, as oidc's Middleware reads
+// it on that session's next request: signed out, revoked, turned off, or past the authority epoch it was issued
+// under since the request was authenticated, it is refused with that request's answer and audited as an auth
+// failure. A caller whose session carries no epoch is read at epoch -1. Nothing is read without a revocation store
+// or without a person.
+func (s *Server) recheckLiveSession(ctx context.Context, q store.Querier) error {
+	principal := oidcHumanFromContext(ctx)
+	if s.cfg.SessionRevocations == nil || principal == "" {
+		return nil
+	}
+	epoch, ok := oidc.AuthorityEpochFromContext(ctx)
+	if !ok {
+		epoch = -1
+	}
+	issue := oidc.Issue{At: oidc.IssuedAtFromContext(ctx), Seq: oidc.RevocationSeqFor(ctx, principal)}
+	status, err := s.sessionStatusAtEpoch(ctx, q, principal, oidcEmailFromContext(ctx), issue, epoch)
+	code, reason, msg := http.StatusUnauthorized, "", ""
+	switch {
+	case err != nil:
+		code, reason, msg = http.StatusServiceUnavailable, sessionRevocationUnavailable, sessionUnavailableMsg
+	case status == oidc.SessionDeactivated:
+		reason, msg = sessionDeactivated, sessionDeactivatedMsg
+	case status != oidc.SessionLive:
+		reason, msg = sessionRevoked, sessionRevokedMsg
+	default:
+		return nil
+	}
+	return &govRefusal{why: "approver session " + reason, write: func(w http.ResponseWriter, r *http.Request) {
+		if err != nil {
+			s.metrics.authStoreErrorInc()
+		}
+		s.auditAuthFailed(r, reason)
+		writeErrorReason(w, code, reason, msg)
+	}}
+}
+
 // A database-backed revocation check must share the decision's connection.
 func (s *Server) approverSessionStatus(ctx context.Context, q store.Querier, t types.APIToken) (oidc.SessionStatus, error) {
+	return s.sessionStatusAtEpoch(ctx, q, t.Principal, t.Email, oidc.Issue{At: t.CreatedAt, Seq: t.RevSeq}, -1)
+}
+
+// sessionStatusAtEpoch is the status of a credential issued at issue, read on q, for a credential admitted under
+// epoch. A session cookie's own epoch (0 or more) also counts the browser-session cuts and an identity row past
+// that epoch, as the cookie's own check does; -1 is the identity-level status.
+func (s *Server) sessionStatusAtEpoch(ctx context.Context, q store.Querier, principal, email string, issue oidc.Issue, epoch int64) (oidc.SessionStatus, error) {
 	if rev, ok := s.cfg.SessionRevocations.(interface {
 		SessionStatusQ(context.Context, store.Querier, string, string, oidc.Issue, int64) (oidc.SessionStatus, error)
 	}); ok {
-		return rev.SessionStatusQ(ctx, q, t.Principal, t.Email, oidc.Issue{At: t.CreatedAt, Seq: t.RevSeq}, -1)
+		return rev.SessionStatusQ(ctx, q, principal, email, issue, epoch)
 	}
-	return oidc.CheckSession(ctx, s.cfg.SessionRevocations, t.Principal, t.Email, oidc.Issue{At: t.CreatedAt, Seq: t.RevSeq}, -1)
+	return oidc.CheckSession(ctx, s.cfg.SessionRevocations, principal, email, issue, epoch)
 }
 
 // denyApprover is the refusal a caller whose tier does not pass the kind's approver predicate gets.
@@ -364,9 +409,11 @@ func (s *Server) decideGovernanceChange(w http.ResponseWriter, r *http.Request, 
 		s.denyApprover(kind).write(w, r)
 		return
 	}
-	if approve && head.TargetKind == govKindUnit {
+	if approve && (head.TargetKind == govKindUnit || head.TargetKind == govKindRestriction) {
 		// The site-config lock before the decision transaction's graph lock, as writeGovernanceUnit
-		// takes them: applyUnitChange reads governance_max_depth, so a lowering cannot slip between.
+		// takes them: applyUnitChange reads governance_max_depth, and both applies read the site's image
+		// signers, so a lowering or a signer removal (PUT /site-config holds this lock) cannot slip
+		// between the read and the write.
 		var unlock func()
 		if r, unlock, ok = s.lockDoor(w, r, db.SiteConfigLockClass); !ok {
 			return

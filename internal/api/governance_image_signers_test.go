@@ -59,13 +59,18 @@ func TestRequiredImageSignersNoSiteBlockAndUnreadable(t *testing.T) {
 	}
 }
 
-// The three doors that write the field call the check: the profile's limits and overlay_limits, and the
-// restriction's limits. The profile write checks both through unitRequiredSignersRefusal.
+// The doors that write the field call the check: the profile's limits and overlay_limits, and the
+// restriction's limits, each at the write and again when a held write is approved (and the dry run's profile). The
+// profile write checks both through unitRequiredSignersRefusal. Every restriction approval takes the site-config lock,
+// as a profile approval does, so a signer cannot be removed between the check and the write.
 func TestRequiredImageSignersDoorsCallTheCheck(t *testing.T) {
 	for file, want := range map[string][]string{
 		"governance_unit_write.go":         {`s.unitRequiredSignersRefusal(r.Context(), req)`},
 		"governance_image_signers.go":      {`requiredImageSignersRefusal(ctx, "limits.required_image_signers", req.Limits.RequiredImageSigners)`, `requiredImageSignersRefusal(ctx, "overlay_limits.required_image_signers", *ol.RequiredImageSigners)`},
-		"governance_restriction_routes.go": {`requiredImageSignersRefusal(r.Context(), "limits.required_image_signers"`},
+		"governance_restriction_routes.go": {`requiredImageSignersRefusal(r.Context(), "limits.required_image_signers"`, `requiredImageSignersRefusal(ctx, "limits.required_image_signers", *b)`},
+		"governance_change_kinds.go":       {`s.unitRequiredSignersRefusal(ctx, req)`},
+		"governance_dry_run.go":            {`s.unitRequiredSignersRefusal(r.Context(), unit)`},
+		"governance_changes.go":            {`head.TargetKind == govKindUnit || head.TargetKind == govKindRestriction`},
 	} {
 		src, err := os.ReadFile(file)
 		if err != nil {
