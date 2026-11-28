@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -721,6 +722,88 @@ func TestResumeStopped_ConcurrentResumesReviveOnce(t *testing.T) {
 	}
 }
 
+// TestResumeStopped_StaleStoppedReadAnswersInProgressAtOnce: a Resume that read the row stopped before another Resume
+// claimed it, and finds the run's lock held by that one's revive, answers 409 run_resume_in_progress at once with no
+// runtime call, never after db.LockWait.
+func TestResumeStopped_StaleStoppedReadAnswersInProgressAtOnce(t *testing.T) {
+	f := newStopFixture(t)
+	f.stop(t)
+	ctx := context.Background()
+	stale, _ := f.ss.GetRun(ctx, f.run.ID)
+	_, unlock, err := f.srv.lockRunOp(ctx, f.run.ID) // the first Resume's revive holds it through the agent's start
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	at := microNow()
+	f.ss.setRow(&at, types.PauseResuming, true) // the first Resume's claim
+	before := len(f.log.snapshot())
+	start := time.Now()
+	_, err = f.srv.resumeStopped(ctx, httptest.NewRequest(http.MethodPost, "/", nil), stale)
+	if took := time.Since(start); took > db.LockWait/10 {
+		t.Fatalf("the resume answered after %v, want well under db.LockWait (%v)", took, db.LockWait)
+	}
+	var refused *errResumeRefused
+	if !errors.As(err, &refused) || refused.ref.status != http.StatusConflict || refused.ref.reason != reasonRunResumeInProgress {
+		t.Fatalf("resume = %v, want 409 run_resume_in_progress", err)
+	}
+	if calls := f.log.snapshot(); len(calls) != before || len(f.rr.replaced) != 0 {
+		t.Fatalf("calls %v replaced %d, want no call after the stop", calls, len(f.rr.replaced))
+	}
+}
+
+// TestResumeStopped_ExpiredClaimBusyThenRecovers: a claim older than resumeClaimTTL (a Resume that stopped between its
+// claim and its start) is not in progress. While another holder has the run's lock, Resume answers 503
+// lock_unavailable with no runtime call; once the lock frees, it takes the claim over and revives.
+func TestResumeStopped_ExpiredClaimBusyThenRecovers(t *testing.T) {
+	f := newStopFixture(t)
+	old := microNow().Add(-2 * resumeClaimTTL)
+	f.ss.setRow(&old, types.PauseResuming, true)
+	_, unlock, err := f.srv.lockRunOp(context.Background(), f.run.ID) // a settle, a lease pass or an end
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := f.post(t, "resume", "")
+	requireLockUnavailable(t, w.Code, w.Body.String())
+	if calls := f.log.snapshot(); len(calls) != 0 || len(f.rr.replaced) != 0 {
+		t.Fatalf("calls %v replaced %d while the lock was held, want none", calls, len(f.rr.replaced))
+	}
+	unlock()
+	if w := f.post(t, "resume", ""); w.Code != http.StatusOK || len(f.sr.starts()) != 1 {
+		t.Fatalf("resume once the lock freed = %d %s starts %v, want 200 and one start", w.Code, w.Body.String(), f.sr.starts())
+	}
+}
+
+// TestResumeStopped_LockOrClockFailureIsNotInProgress: a lock that cannot be asked for (the pool exhausted) answers
+// 503 lock_unavailable even while the row carries a fresh claim, since only a lock found held reads the claim; and a
+// held lock whose claim cannot be judged (the database's clock unreadable) is busy, not in progress.
+func TestResumeStopped_LockOrClockFailureIsNotInProgress(t *testing.T) {
+	f := newStopFixture(t)
+	at := microNow()
+	f.ss.setRow(&at, types.PauseResuming, true)
+	f.srv.locks.override = exhaustedPool()
+	w := f.post(t, "resume", "")
+	requireLockUnavailable(t, w.Code, w.Body.String())
+
+	g := newStopFixture(t)
+	g.ss.setRow(&at, types.PauseResuming, true)
+	_, unlock, err := g.srv.lockRunOp(context.Background(), g.run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	g.st.mu.Lock()
+	g.st.clockErr = errors.New("database clock unreadable")
+	g.st.mu.Unlock()
+	w = g.post(t, "resume", "")
+	requireLockUnavailable(t, w.Code, w.Body.String())
+	for _, x := range []*stopFixture{f, g} {
+		if calls := x.log.snapshot(); len(calls) != 0 || len(x.rr.replaced) != 0 {
+			t.Fatalf("calls %v replaced %d, want none", calls, len(x.rr.replaced))
+		}
+	}
+}
+
 // containedStore is stopStore whose runner's local operator contained the run, or whose latch cannot be read.
 type containedStore struct {
 	*stopStore
@@ -910,7 +993,9 @@ func TestPauseSettle_NoStoppedReaderCountsAsOwed(t *testing.T) {
 }
 
 // TestPauseStopped_ReviveDoorRefused: the revive door, the bulk restart and the live egress edit refuse a live
-// stopped or resuming pause, before any claim or runtime call.
+// stopped or resuming pause, before any claim or runtime call. The edit refuses it on both its paths, the in-place
+// narrow and the revive, after the deployment's own refusal of an edit it cannot confirm, which a Resume would not
+// change.
 func TestPauseStopped_ReviveDoorRefused(t *testing.T) {
 	for _, reason := range []types.PauseReason{types.PauseStopped, types.PauseResuming} {
 		f := newStopFixture(t)
@@ -925,11 +1010,25 @@ func TestPauseStopped_ReviveDoorRefused(t *testing.T) {
 		}
 		run, _ := f.ss.GetRun(context.Background(), f.run.ID)
 		r := httptest.NewRequest(http.MethodPatch, "/", nil)
-		if _, rerr := f.srv.editRunEgressOnce(r, run, liveEgressEdit{}); rerr == nil || rerr.reason != reasonRevivePausedByPerson {
-			t.Fatalf("%s: egress edit = %v, want revive_run_paused", reason, rerr)
+		if _, rerr := f.srv.editRunEgressOnce(r, run, liveEgressEdit{}); rerr == nil || rerr.reason != reasonEgressEditUnsupported {
+			t.Fatalf("%s: egress edit = %v, want egress_edit_unsupported", reason, rerr)
 		}
 		if len(f.rr.replaced) != 0 || len(f.sr.starts()) != 0 {
 			t.Fatalf("%s: replaced %d starts %v, want none", reason, len(f.rr.replaced), f.sr.starts())
+		}
+		nf, ef := newNarrowFixture(t), newEgressEditFixture(t)
+		for _, rf := range []*readbackFixture{nf.readbackFixture, ef} {
+			live, _ := rf.rb.GetRun(context.Background(), rf.run.ID)
+			live.PausedAt, live.PausedReason = &at, reason
+			if _, rerr := rf.srv.editRunEgressOnce(r, live, liveEgressEdit{}); rerr == nil || rerr.reason != reasonRevivePausedByPerson {
+				t.Fatalf("%s: egress edit = %v, want revive_run_paused", reason, rerr)
+			}
+		}
+		if probes, narrows := nf.nr.counts(); probes != 0 || narrows != 0 || len(nf.ns.begun) != 0 {
+			t.Fatalf("%s: narrow probes %d narrows %d starts %v, want none", reason, probes, narrows, nf.ns.begun)
+		}
+		if _, begun, _ := ef.rb.ActiveProxyStart(context.Background(), ef.run.ID); begun || len(ef.rr.replaced) != 0 {
+			t.Fatalf("%s: the revive path began a start (%v) or replaced %d proxies, want neither", reason, begun, len(ef.rr.replaced))
 		}
 	}
 }
