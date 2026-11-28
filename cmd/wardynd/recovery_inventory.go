@@ -34,7 +34,7 @@ func recoveryMode(f *bootFlags) (bool, error) {
 		return true, fmt.Errorf("refusing to run: each recovery verb (-recovery-inventory, -recovery-manifest, -recovery-verify, -recovery-rehearse) runs alone, with no other maintenance mode")
 	}
 	if *f.recoveryInventory {
-		return true, writeRecoveryInventory(os.Stdout, f, os.Getenv("WARDYN_MANAGED_DIR"), os.Getenv("KUBERNETES_SERVICE_HOST"))
+		return true, writeRecoveryInventory(os.Stdout, f, os.Getenv)
 	}
 	if *f.recoveryRehearse {
 		return true, withBootTransport(f, recoveryRehearseMode)
@@ -42,13 +42,14 @@ func recoveryMode(f *bootFlags) (bool, error) {
 	return true, recoveryManifestMode(f, *f.recoveryVerify)
 }
 
-// The deployments the inventory describes, each told by a signal of its own and never by the sandbox
-// runner: the Helm chart sets WARDYN_RUNNER=k8s only with k8s.enabled, which is off by default
-// (deploy/helm/wardyn/values.yaml). The managed desktop exports
-// WARDYN_MANAGED_DIR (deploy/desktop/wardyn-desktop.sh). Kubernetes sets KUBERNETES_SERVICE_HOST in every
-// container of a pod, and the Helm chart is the one way Wardyn ships to run wardynd in a pod. Compose sets
-// no signal of its own, so with neither the deployment is unknown and every location names both the
-// Helm and the Compose place.
+// The deployments the inventory describes. Only Helm is told, and only by a signal the chart owns: it sets
+// WARDYN_POD_MANAGED_BY from its pod's own app.kubernetes.io/managed-by label, which reads Helm
+// (deploy/helm/wardyn/templates/_helpers.tpl). Never by the sandbox runner: the chart sets WARDYN_RUNNER=k8s
+// only with k8s.enabled, which is off by default (deploy/helm/wardyn/values.yaml). Running in a pod proves
+// nothing more, as a plain manifest or an operator also gets KUBERNETES_SERVICE_HOST. Compose and the
+// managed desktop set no signal in the wardynd container: wardyn-desktop.sh exports WARDYN_MANAGED_DIR to
+// Compose as a bind mount only, and a plain Compose install may use that mount for a CA bundle. Without the
+// chart's signal the deployment is unknown, and every location names the Helm, Compose and desktop place.
 const (
 	recoveryDeployCompose = "compose"
 	recoveryDeployDesktop = "desktop"
@@ -56,13 +57,16 @@ const (
 	recoveryDeployUnknown = "unknown"
 )
 
-// recoveryDeployUnknownNote tells the operator how to pick between the two places an unknown
+// recoveryDeployUnknownNote tells the operator how to pick between the three places an unknown
 // deployment's items name.
-const recoveryDeployUnknownNote = "the deployment is unknown: this run saw neither WARDYN_MANAGED_DIR (the managed desktop) " +
-	"nor KUBERNETES_SERVICE_HOST (a Kubernetes pod), so each location names the Helm place and the Compose place. " +
-	"Use the Helm place when wardynd runs as a pod of the Wardyn Helm chart (kubectl get pods lists it), and the " +
-	"Compose place when it runs as the wardynd service of deploy/compose (docker compose ps lists it). " +
-	"Run the inventory inside the wardynd pod or container, with its environment, to get one answer"
+const recoveryDeployUnknownNote = "the deployment is unknown: this run did not see WARDYN_POD_MANAGED_BY=Helm (a pod of the Wardyn Helm chart), " +
+	"so each location names the Helm place, the Compose place and the managed desktop place. " +
+	"Use the Helm place when wardynd runs as a pod of the Wardyn Helm chart " +
+	"(kubectl get pods -l app.kubernetes.io/part-of=wardyn,app.kubernetes.io/managed-by=Helm lists it), " +
+	"the managed desktop place when it runs in the wardyn-desktop Compose project that deploy/desktop/wardyn-desktop.sh starts " +
+	"(docker compose -p wardyn-desktop ps lists it), and the Compose place when it runs as the wardynd service of any other " +
+	"deploy/compose project (docker compose ps lists it). Run inside a pod of the chart, the inventory reports Helm; " +
+	"a Compose or managed desktop container sets no signal, so there it stays unknown"
 
 // recoveryItem is one row of the set (recovery-set.md §2.1). Location names where the item lives for this
 // deployment; Source names the setting, never its value; SetPath is where the item sits in the set.
@@ -113,37 +117,35 @@ const (
 	recoveryDriveObjectPattern = "wardyn-drive-<drive>-<home>, where <drive> is the drive's name slug or its 32-hex id"
 	recoveryDrivesDocker       = "one Docker volume per drive per resolved home, each person's own home and a team drive's " +
 		"one shared home, named " + recoveryDriveObjectPattern + " and labelled wardyn.managed=true; " +
-		"a host_path drive is <host_root>/<home> on its share"
+		"a host_path drive is no volume but <host_root>/<home>, a directory on its share"
 	recoveryDrivesHelm = "one PVC per drive per resolved home, each person's own home and a team drive's one shared home, " +
 		"named " + recoveryDriveObjectPattern + "; a snapshot per claim"
 )
 
-// recoveryDeployment names the deployment from the managed directory and KUBERNETES_SERVICE_HOST.
-func recoveryDeployment(managedDir, kubeHost string) string {
-	switch {
-	case managedDir != "":
-		return recoveryDeployDesktop
-	case kubeHost != "":
+// recoveryDeployment names the deployment from WARDYN_POD_MANAGED_BY, the chart's signal.
+func recoveryDeployment(getenv func(string) string) string {
+	if getenv("WARDYN_POD_MANAGED_BY") == "Helm" {
 		return recoveryDeployHelm
 	}
 	return recoveryDeployUnknown
 }
 
-// recoveryWhereUnknown names both places, Helm's first, for a deployment the inventory cannot tell.
+// recoveryWhereUnknown names the three places, Helm's first, for a deployment the inventory cannot tell.
 func recoveryWhereUnknown() map[string]string {
 	where := map[string]string{}
 	for item, helm := range recoveryWhere[recoveryDeployHelm] {
-		where[item] = "Helm: " + helm + "; Compose: " + recoveryWhere[recoveryDeployCompose][item]
+		where[item] = "Helm: " + helm + "; Compose: " + recoveryWhere[recoveryDeployCompose][item] +
+			"; managed desktop: " + recoveryWhere[recoveryDeployDesktop][item]
 	}
 	return where
 }
 
-// writeRecoveryInventory prints the set's items as JSON. It reads resolved flags, the managed directory and
-// KUBERNETES_SERVICE_HOST only: no connection is opened and no key is decrypted. The database appears as
+// writeRecoveryInventory prints the set's items as JSON. It reads resolved flags and, through getenv, the
+// chart's deployment signal only: no connection is opened and no key is decrypted. The database appears as
 // host, port and database name; the DSN's user, password and query parameters never leave this function,
 // and neither does any key value. Only setting names appear in Source.
-func writeRecoveryInventory(w io.Writer, f *bootFlags, managedDir, kubeHost string) error {
-	dep := recoveryDeployment(managedDir, kubeHost)
+func writeRecoveryInventory(w io.Writer, f *bootFlags, getenv func(string) string) error {
+	dep := recoveryDeployment(getenv)
 	rep := recoveryInventoryReport{Deployment: dep, Items: recoveryItems(f, dep)}
 	if dep == recoveryDeployUnknown {
 		rep.DeploymentNote = recoveryDeployUnknownNote
@@ -182,8 +184,9 @@ func recoveryItems(f *bootFlags, dep string) []recoveryItem {
 			Item: "drives", Location: where["drives"], Source: "user_drives and user_drive_grants in the database",
 			SetPath: "drives/<drive id>/<home>/",
 			Note: "back up every object the location names: one per drive per resolved home, each person's own home and " +
-				"a team drive's one shared home, named " + recoveryDriveObjectPattern + "; the inventory reads no database, " +
-				"so it lists no drive and gives no count",
+				"a team drive's one shared home. A docker_volume, k8s_pvc or k8s_pvc_static drive's object is named " +
+				recoveryDriveObjectPattern + "; a host_path drive's is <host_root>/<home>, a directory on its share. " +
+				"The inventory reads no database, so it lists no drive and gives no count",
 		},
 		{
 			Item: "mac_disk_images", Source: "user_drives (backend mac_disk) and its home_runner_id, in the database",

@@ -127,6 +127,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_SPIRE_PARENT_ID` | SPIFFE ID | (unset) | spire only: the node alias that parents every run entry. It must select this cluster's agents only. Required under spire. |
 | `WARDYN_SPIRE_SELECTORS` | comma list | (unset) | spire only: run-entry selectors, each exactly once: `k8s:ns:` equal to `WARDYN_K8S_NAMESPACE`, `k8s:sa:` equal to `WARDYN_K8S_SPIFFE_PROXY_SERVICE_ACCOUNT`, `k8s:pod-label:wardyn.component:proxy`, `k8s:pod-label:wardyn.run-id:{run_id}`. Anything else refuses boot. |
 | `WARDYN_POD_SERVICE_ACCOUNT` | string | (unset) | spire only: wardynd's own service account; never `default` or the proxy account. Its SPIRE admin entry must select on it. The chart sets it from the pod spec. |
+| `WARDYN_POD_MANAGED_BY` | string | (unset) | Set by the Helm chart from its pod's `app.kubernetes.io/managed-by` label, so `Helm`; no flag, and nothing else sets it. `wardynd -recovery-inventory` reports a Helm install only when it reads `Helm` here. |
 | `WARDYN_SECRET_STORE` | string | `pg` | secret store seam (flag `-secret-store`): `pg`, `vaultkv` or `azurekv`; store mode keeps each value in the organisation's external store. [Details](#wardyn_secret_store) |
 | `WARDYN_SECRET_STORE_TIMEOUT` | duration | `5s` | timeout of each call to an external secret store (flag `-secret-store-timeout`); a store-mode write is bounded at six times this. [Details](#wardyn_secret_store_timeout) |
 | `WARDYN_VAULT_ADDR` | string | (unset) | Vault address for the `vaultkv` store (flag `-vault-addr`); `http://` is refused except to a loopback host. [Details](#wardyn_vault_addr) |
@@ -3054,7 +3055,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - OR a private Sigstore trusted root for image admission: site setting `images.admission.trusted_roots[].path` must name a file in `/etc/wardyn/sigstore` (on Kubernetes, mount it there with `extraVolumes` and `extraVolumeMounts`). A path anywhere else, or a link that leads out of that directory, refuses the write.
 - Unlike `WARDYN_WORKSPACES_ROOT` above, only the HOST side varies — the container side is the literal `/etc/wardyn`.
 - A deployment needing neither leaves it unset and mounts a harmless empty path.
-- `wardynd -recovery-inventory` reads it, and treats a non-empty value as the managed desktop deployment, whatever the runner (`recoveryDeployment`, [`cmd/wardynd/recovery_inventory.go`](../cmd/wardynd/recovery_inventory.go)). The managed desktop exports it. For that report it is a label for that report only: it grants no access to the directory by itself, and the mount stays separate.
+- `wardynd -recovery-inventory` does not read it. It is a mount, never in the `wardynd` container's environment, and a plain Compose install may set it for a CA bundle, so it does not mark the managed desktop (`recoveryDeployment`, [`cmd/wardynd/recovery_inventory.go`](../cmd/wardynd/recovery_inventory.go)).
 
 ### Setup / operator scripts (shell-only)
 

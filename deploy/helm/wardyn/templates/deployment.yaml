@@ -685,6 +685,14 @@ spec:
             - name: WARDYN_AUDIT_SPOOL
               value: {{ if .Values.persistence.enabled }}{{ printf "%s/audit-spool.jsonl" .Values.persistence.mountPath | quote }}{{ else }}"/tmp/audit-spool.jsonl"{{ end }}
             {{- end }}
+            {{- if not (hasKey $eff "WARDYN_POD_MANAGED_BY") }}
+            # The chart's own label on this pod, read by wardynd -recovery-inventory: Helm is reported
+            # only when this reads Helm, never from the sandbox runner or from merely running in a pod.
+            - name: WARDYN_POD_MANAGED_BY
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['app.kubernetes.io/managed-by']
+            {{- end }}
             {{- /* Each chart entry above extraEnv tests $eff, so an env or extraEnv
             entry of the same name replaces it instead of rendering beside it. */ -}}
             {{- if and .Values.defaultPolicy (not (hasKey $eff "WARDYN_DEFAULT_POLICY")) }}
