@@ -107,7 +107,7 @@ func (s *miscCovOutStore) ReadRunOutputChunks(_ context.Context, _ uuid.UUID, li
 	return s.readRes, s.readErr
 }
 
-func (s *miscCovOutStore) SaveChunkedRunOutput(_ context.Context, run uuid.UUID, scope string, limit int) (bool, error) {
+func (s *miscCovOutStore) SaveChunkedRunOutput(_ context.Context, run uuid.UUID, _, scope string, limit int) (bool, error) {
 	s.mu.Lock()
 	s.saveArgs = append(s.saveArgs, miscCovSaveChunked{run, scope, limit})
 	call, fn, res, err := len(s.saveArgs), s.saveFn, s.saveRes, s.saveErr
@@ -151,14 +151,14 @@ func (s *miscCovOutStore) ListStalePendingRunOutputs(ctx context.Context, age ti
 	return s.memRunOutputs.ListStalePendingRunOutputs(ctx, age, after, limit)
 }
 
-func (s *miscCovOutStore) SaveFinalRunOutput(ctx context.Context, o store.RunOutput) error {
+func (s *miscCovOutStore) SaveFinalRunOutput(ctx context.Context, o store.RunOutput) (bool, error) {
 	s.mu.Lock()
 	s.saveFinalCalls++
 	call, fn := s.saveFinalCalls, s.saveFinalFn
 	s.mu.Unlock()
 	if fn != nil {
 		if err := fn(call); err != nil {
-			return err
+			return false, err
 		}
 	}
 	return s.memRunOutputs.SaveFinalRunOutput(ctx, o)

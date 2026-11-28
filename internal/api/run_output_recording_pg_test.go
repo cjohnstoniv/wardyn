@@ -242,7 +242,7 @@ func TestRecordingOutputPG_BackendChangesDoNotWidenErasureClaims(t *testing.T) {
 			for _, source := range []string{"stdout", paneSnapshotSource} {
 				id := l.run().ID
 				independent[id] = source
-				if err := pg.SaveFinalRunOutput(t.Context(), store.RunOutput{RunID: id, Source: source, Output: []byte(source)}); err != nil {
+				if _, err := pg.SaveFinalRunOutput(t.Context(), store.RunOutput{RunID: id, Source: source, Output: []byte(source)}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -554,7 +554,7 @@ func TestRecordingOutputPG_LegacyStdoutGapOnAnErasedRecordingReadsAsNoRow(t *tes
 		t.Fatalf("read of the legacy gap = %d %s, want 410 %s", code, body, reasonRecordingErased)
 	}
 	captured := erasedRun()
-	if err := pg.SaveFinalRunOutput(t.Context(), store.RunOutput{RunID: captured, Output: []byte("captured stdout\n"), Source: "stdout"}); err != nil {
+	if _, err := pg.SaveFinalRunOutput(t.Context(), store.RunOutput{RunID: captured, Output: []byte("captured stdout\n"), Source: "stdout"}); err != nil {
 		t.Fatal(err)
 	}
 	if code, got, body := l.readOutput(b, captured); code != http.StatusOK || got.Source != "stdout" || got.Output != "captured stdout\n" {
