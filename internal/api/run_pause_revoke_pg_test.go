@@ -22,7 +22,8 @@ import (
 
 // TestPG_RunTokenEpoch_DoorsRefusePriorLineage: after a stopped pause's cut, the run token from before it is refused
 // at the mint and injection doors, and the fresh lineage a revive stores is accepted at once; the old one stays
-// refused.
+// refused. A passing token is proved to reach each door's own handler: the broker is called with that token's claims
+// and answers the grant missing, which only the handler turns into 404 grant_not_found.
 func TestPG_RunTokenEpoch_DoorsRefusePriorLineage(t *testing.T) {
 	pool := throwawayPGPool(t)
 	st := store.NewPG(pool)
@@ -31,6 +32,7 @@ func TestPG_RunTokenEpoch_DoorsRefusePriorLineage(t *testing.T) {
 	cfg.Secrets = &memSecrets{m: map[string][]byte{}}
 	cfg.Approvals = h.approvals
 	cfg.Broker = h.broker
+	h.broker.mintErr = broker.ErrGrantNotFound
 	cfg.Runner = &fakeRunner{}
 	srv := testServer(t, cfg)
 	ctx := t.Context()
@@ -65,11 +67,18 @@ func TestPG_RunTokenEpoch_DoorsRefusePriorLineage(t *testing.T) {
 			return w.Code, w.Body.String()
 		},
 	}
-	passes := func(t *testing.T, when, tok string) {
+	passes := func(t *testing.T, when string, ri identity.RunIdentity) {
 		t.Helper()
 		for name, door := range doors {
-			if code, body := door(tok); code == http.StatusUnauthorized || code == http.StatusForbidden {
-				t.Fatalf("%s %s = %d %s; want it past the token gate", name, when, code, body)
+			h.broker.mu.Lock()
+			h.broker.lastCall = nil
+			h.broker.mu.Unlock()
+			code, body := door(ri.Token)
+			h.broker.mu.Lock()
+			called := h.broker.lastCall
+			h.broker.mu.Unlock()
+			if code != http.StatusNotFound || !strings.Contains(body, reasonGrantNotFound) || called == nil || called.JTI != ri.JTI {
+				t.Fatalf("%s %s = %d %s, broker called with %+v; want the handler's 404 %s for this token", name, when, code, body, called, reasonGrantNotFound)
 			}
 		}
 	}
@@ -81,7 +90,7 @@ func TestPG_RunTokenEpoch_DoorsRefusePriorLineage(t *testing.T) {
 			}
 		}
 	}
-	passes(t, "before the pause", old.Token)
+	passes(t, "before the pause", old)
 	gen := time.Now().UnixMicro()
 	if c, err := st.CutRunTokenLineage(ctx, run.ID, gen); err != nil || !c.Cut || c.JTI != old.JTI {
 		t.Fatalf("CutRunTokenLineage = %+v, %v; want the old lineage cut", c, err)
@@ -91,7 +100,7 @@ func TestPG_RunTokenEpoch_DoorsRefusePriorLineage(t *testing.T) {
 	if _, _, err := st.RetireRunTokenLineage(ctx, run.ID, fresh.JTI); err != nil {
 		t.Fatal(err)
 	}
-	passes(t, "with the revive's fresh token", fresh.Token)
+	passes(t, "with the revive's fresh token", fresh)
 	refused(t, "after the revive", old.Token)
 }
 

@@ -22,8 +22,9 @@ import (
 )
 
 // TestMove_DestinationPolicyFreshMintsOnly_PG: after a stopped pause's revoke and a revive's fresh token, the source's
-// token mints nothing (run_token_prior_epoch), the fresh token mints, its credential is not in the pause's revoked
-// set, the generation's receipt is complete, and the hand-back worker hands the source's sealed GitHub token back
+// token is refused at the mint and injection doors (run_token_prior_epoch), the fresh token mints at both (the
+// injection door then answers that a GitHub grant is not an api_key one, which only its handler says after the mint),
+// neither credential is in the pause's revoked set, the generation's receipt is complete, and the hand-back worker hands the source's sealed GitHub token back
 // while the fresh one is never queued.
 func TestMove_DestinationPolicyFreshMintsOnly_PG(t *testing.T) {
 	pool := throwawayPGPool(t)
@@ -42,7 +43,7 @@ func TestMove_DestinationPolicyFreshMintsOnly_PG(t *testing.T) {
 		&broker.FakeGitHubMinter{Token: "ghs_move_" + strings.ReplaceAll(uuid.NewString(), "-", "")}).
 		WithTokenSeal(broker.NewTokenSeal(pool, sec.SubjectKeys()))
 	cfg := baseTestConfig(h, st)
-	cfg.Broker, cfg.Runner, cfg.Audit = brk, &fakeRunner{}, &syncAudit{}
+	cfg.Broker, cfg.Runner, cfg.Audit, cfg.Secrets = brk, &fakeRunner{}, &syncAudit{}, sec
 	srv := testServer(t, cfg)
 
 	id := uuid.New()
@@ -72,6 +73,10 @@ func TestMove_DestinationPolicyFreshMintsOnly_PG(t *testing.T) {
 	}
 	mintDoor := func(tok string) (int, string) {
 		w := do(t, srv, http.MethodPost, "/api/v1/internal/credentials/mint", tok, `{"grant_id":"`+grant.String()+`"}`)
+		return w.Code, w.Body.String()
+	}
+	injectionDoor := func(tok string) (int, string) {
+		w := do(t, srv, http.MethodGet, "/api/v1/internal/injection/"+grant.String(), tok, "")
 		return w.Code, w.Body.String()
 	}
 	mintJTIs := func() []string {
@@ -120,20 +125,29 @@ func TestMove_DestinationPolicyFreshMintsOnly_PG(t *testing.T) {
 	if _, _, err := st.RetireRunTokenLineage(ctx, id, fresh.JTI); err != nil {
 		t.Fatal(err)
 	}
-	if code, body := mintDoor(source.Token); code != http.StatusUnauthorized || !strings.Contains(body, reasonRunTokenPriorEpoch) {
-		t.Fatalf("the source's mint after the pause = %d %s; want 401 %s", code, body, reasonRunTokenPriorEpoch)
+	for name, door := range map[string]func(string) (int, string){"mint": mintDoor, "injection": injectionDoor} {
+		if code, body := door(source.Token); code != http.StatusUnauthorized || !strings.Contains(body, reasonRunTokenPriorEpoch) {
+			t.Fatalf("the source's %s after the pause = %d %s; want 401 %s", name, code, body, reasonRunTokenPriorEpoch)
+		}
 	}
-	if code, body := mintDoor(fresh.Token); code != http.StatusOK {
-		t.Fatalf("the fresh token's mint = %d %s; want 200", code, body)
+	code, body := mintDoor(fresh.Token)
+	var minted mintResponse
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &minted) != nil || minted.JTI == "" || minted.Kind != types.GrantGitHubToken {
+		t.Fatalf("the fresh token's mint = %d %s; want 200 with a github_token", code, body)
+	}
+	if code, body := injectionDoor(fresh.Token); code != http.StatusUnprocessableEntity || !strings.Contains(body, reasonInjectionGrantNotAPIKey) {
+		t.Fatalf("the fresh token's injection = %d %s; want the handler's 422 %s after its mint", code, body, reasonInjectionGrantNotAPIKey)
 	}
 	jtis := mintJTIs()
-	if len(jtis) != 2 || jtis[0] != srcMint {
-		t.Fatalf("credential.mint rows = %v; want the source's and the fresh one", jtis)
+	if len(jtis) != 3 || jtis[0] != srcMint || jtis[1] != minted.JTI {
+		t.Fatalf("credential.mint rows = %v; want the source's, the fresh mint door's %s and the fresh injection door's", jtis, minted.JTI)
 	}
-	freshMint := jtis[1]
-	var revoked int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM run_pause_revoked_jtis WHERE run_id = $1 AND jti = $2`, id, freshMint).Scan(&revoked); err != nil || revoked != 0 {
-		t.Fatalf("the fresh mint's revoked rows = %d, %v; want none", revoked, err)
+	freshMints := jtis[1:]
+	for _, j := range freshMints {
+		var revoked int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM run_pause_revoked_jtis WHERE run_id = $1 AND jti = $2`, id, j).Scan(&revoked); err != nil || revoked != 0 {
+			t.Fatalf("the fresh mint %s's revoked rows = %d, %v; want none", j, revoked, err)
+		}
 	}
 	if r, complete, err := st.PauseRevokeFor(ctx, id, gen); err != nil || !complete || r.Credentials != 1 || r.GitHubQueued != 1 {
 		t.Fatalf("PauseRevokeFor = %+v complete %v, %v; want complete with the source's token", r, complete, err)
@@ -156,9 +170,11 @@ func TestMove_DestinationPolicyFreshMintsOnly_PG(t *testing.T) {
 			t.Fatalf("no github_token.revoke success row for the source's token %s", srcMint)
 		}
 	}
-	var due bool
-	if err := pool.QueryRow(ctx, `SELECT revoke_due_at IS NOT NULL OR ended_at IS NOT NULL FROM run_github_token_seals WHERE run_id = $1 AND jti = $2`,
-		id, freshMint).Scan(&due); err != nil || due {
-		t.Fatalf("the fresh token's seal row was queued or ended (%v, %v)", due, err)
+	for _, j := range freshMints {
+		var due bool
+		if err := pool.QueryRow(ctx, `SELECT revoke_due_at IS NOT NULL OR ended_at IS NOT NULL FROM run_github_token_seals WHERE run_id = $1 AND jti = $2`,
+			id, j).Scan(&due); err != nil || due {
+			t.Fatalf("the fresh token %s's seal row was queued or ended (%v, %v)", j, due, err)
+		}
 	}
 }
