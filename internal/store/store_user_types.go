@@ -18,7 +18,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-const userTypeCols = `id, name, description, priority, built_in, created_at, updated_at, created_by`
+const userTypeCols = `id, name, description, priority, built_in, created_at, updated_at, created_by, incarnation`
 
 // userTypeRowRefs counts the rows naming user type $1 (capability grants,
 // governance assignments, drive grants, launch presets offered to it, service
@@ -94,9 +94,13 @@ func lockUserTypeSubjects(ctx context.Context, q Querier, ids []string) error {
 	return nil
 }
 
-// userTypeTokenStamps counts the live (unrevoked, unexpired) API tokens stamped with user type
-// $1. A snapshot column with no foreign key, so this count is what holds the type.
-const userTypeTokenStamps = `(SELECT count(*) FROM api_tokens WHERE user_type = $1 AND ` + apiTokenLive + `)`
+// userTypeTokenStamps counts the live (unrevoked, unexpired) API tokens and the live delegated tokens
+// (the delegated lane's own predicate, $2 being now on the app clock) stamped with user type $1.
+// Snapshot columns with no foreign key, so this count is what holds the type.
+const userTypeTokenStamps = `(
+	(SELECT count(*) FROM api_tokens WHERE user_type = $1 AND ` + apiTokenLive + `) +
+	(SELECT count(*) FROM delegated_tokens t JOIN delegates d ON d.id = t.delegate_id
+	 WHERE t.user_type = $1 AND ` + delegatedTokenLive + `))`
 
 // ListUserTypes returns every type: the built-in first, then by priority
 // (highest first) and name.
@@ -121,9 +125,10 @@ func GetUserTypeQ(ctx context.Context, q Querier, id string, forUpdate bool) (ty
 }
 
 // ErrUserTypeIDReferenced is CreateUserType's refusal when a grant, assignment, drive grant,
-// launch preset, live service identity, pool use policy or pending change still names the id (an orphan of a deleted type, or
+// launch preset, live service identity, pool use policy, pending change or live delegated token still
+// names the id (an orphan of a deleted type, or
 // the live type's own references). It wraps ErrConflict, so a caller that only tests for a conflict is unchanged.
-var ErrUserTypeIDReferenced = fmt.Errorf("%w: a grant, assignment, pool use policy, pending change or service identity still names this user type id", ErrConflict)
+var ErrUserTypeIDReferenced = fmt.Errorf("%w: a grant, assignment, pool use policy, pending change, service identity or live token still names this user type id", ErrConflict)
 
 // CreateUserType inserts a custom type (built_in is never set here).
 // ErrConflict when the id or name is taken; ErrUserTypeIDReferenced (an ErrConflict) when the id is still
@@ -131,12 +136,14 @@ var ErrUserTypeIDReferenced = fmt.Errorf("%w: a grant, assignment, pool use poli
 func (s PG) CreateUserType(ctx context.Context, t types.UserType) (types.UserType, error) {
 	const q = `
 		INSERT INTO user_types (id, name, description, priority, created_by)
-		SELECT $1, $2, $3, $4, $5
+		SELECT $1, $3, $4, $5, $6
 		WHERE NOT ` + userTypeRowRefsExist + `
+		  AND NOT EXISTS (SELECT 1 FROM delegated_tokens t JOIN delegates d ON d.id = t.delegate_id
+		                  WHERE t.user_type = $1 AND ` + delegatedTokenLive + `)
 		RETURNING ` + userTypeCols
 	var out types.UserType
-	err := s.Pool.QueryRow(ctx, q, t.ID, t.Name, t.Description, t.Priority, t.CreatedBy).Scan(
-		&out.ID, &out.Name, &out.Description, &out.Priority, &out.BuiltIn, &out.CreatedAt, &out.UpdatedAt, &out.CreatedBy)
+	err := s.Pool.QueryRow(ctx, q, t.ID, s.now(), t.Name, t.Description, t.Priority, t.CreatedBy).Scan(
+		&out.ID, &out.Name, &out.Description, &out.Priority, &out.BuiltIn, &out.CreatedAt, &out.UpdatedAt, &out.CreatedBy, &out.Incarnation)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return types.UserType{}, ErrUserTypeIDReferenced
 	}
@@ -184,10 +191,10 @@ func (s PG) UserTypeReferences(ctx context.Context, id string) (int, error) {
 	return n, nil
 }
 
-// UserTypeTokenStamps counts the unrevoked API tokens stamped with the type.
+// UserTypeTokenStamps counts the live API and delegated tokens stamped with the type.
 func (s PG) UserTypeTokenStamps(ctx context.Context, id string) (int, error) {
 	var n int
-	if err := s.Pool.QueryRow(ctx, `SELECT `+userTypeTokenStamps, id).Scan(&n); err != nil {
+	if err := s.Pool.QueryRow(ctx, `SELECT `+userTypeTokenStamps, id, s.now()).Scan(&n); err != nil {
 		return 0, fmt.Errorf("store: count user type token stamps: %w", err)
 	}
 	return n, nil
@@ -209,7 +216,7 @@ func (s PG) DeleteUserType(ctx context.Context, id string) error {
 		return fmt.Errorf("store: delete user type: %w", err)
 	}
 	tag, err := tx.Exec(ctx,
-		`DELETE FROM user_types WHERE id = $1 AND NOT built_in AND `+userTypeRowRefs+` = 0 AND `+userTypeTokenStamps+` = 0`, id)
+		`DELETE FROM user_types WHERE id = $1 AND NOT built_in AND `+userTypeRowRefs+` = 0 AND `+userTypeTokenStamps+` = 0`, id, s.now())
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
@@ -243,7 +250,7 @@ func uniqueConflict(err error) error {
 
 func scanUserType(row pgx.Row) (types.UserType, error) {
 	var t types.UserType
-	err := row.Scan(&t.ID, &t.Name, &t.Description, &t.Priority, &t.BuiltIn, &t.CreatedAt, &t.UpdatedAt, &t.CreatedBy)
+	err := row.Scan(&t.ID, &t.Name, &t.Description, &t.Priority, &t.BuiltIn, &t.CreatedAt, &t.UpdatedAt, &t.CreatedBy, &t.Incarnation)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return types.UserType{}, ErrNotFound
 	}

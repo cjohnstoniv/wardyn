@@ -35,6 +35,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"golang.org/x/oauth2"
 
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -272,6 +273,10 @@ type Session struct {
 	// for the person; VerifyActorToken holds an actor to it. Set only by VerifySubjectToken, nil when the
 	// token has none, and never encoded.
 	MayAct *MayAct `json:"-"`
+	// UserTypeIncarnation is the incarnation of the custom UserType the derivation chose, read with the
+	// types it chose from; the zero value for the built-in type or no type. A portal's exchange hands it to
+	// the mint, which refuses when the row at that id is no longer the one chosen. Never encoded.
+	UserTypeIncarnation uuid.UUID `json:"-"`
 	// subjectToken is that subject token's own identity, which VerifyActorToken compares an actor with.
 	// Never encoded: unexported.
 	subjectToken tokenIdentity

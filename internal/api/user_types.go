@@ -134,7 +134,7 @@ func (s *Server) handleCreateUserType(w http.ResponseWriter, r *http.Request) {
 	saved, err := s.cfg.Store.CreateUserType(r.Context(), t)
 	if errors.Is(err, store.ErrUserTypeIDReferenced) {
 		writeErrorReason(w, http.StatusConflict, reasonUserTypeConflict,
-			fmt.Sprintf("The id %q is already taken, or a grant, assignment, pool use policy, pending change or service identity still names it (left by a deleted type); pick another id.", t.ID))
+			fmt.Sprintf("The id %q is already taken, or a grant, assignment, pool use policy, pending change, service identity or live token still names it (left by a deleted type); pick another id.", t.ID))
 		return
 	}
 	if errors.Is(err, store.ErrConflict) {
@@ -313,7 +313,7 @@ func (s *Server) handleDeleteUserType(w http.ResponseWriter, r *http.Request) {
 // remove: a WARDYN_OIDC_ROLE_MAP value, WARDYN_OIDC_DEFAULT_ROLE, the People role mappings, the
 // capability-grant, governance-assignment, drive-grant, launch-preset and pool use-policy rows written
 // against it, the pending changes that would write one, the service identities not retired that carry it, and the
-// unrevoked API tokens stamped with it (a token whose type is gone would carry a type nothing defines).
+// live API and delegated tokens stamped with it (a token whose type is gone would carry a type nothing defines).
 type userTypeInUse struct {
 	chart, defaultRole     bool
 	mappings, rows, tokens int
@@ -355,11 +355,11 @@ func (u userTypeInUse) refusal() string {
 	}
 	switch {
 	case u.tokens == 1:
-		clauses = append(clauses, "1 API token carries it")
-		fixes = append(fixes, "revoke the token or wait for its holder to sign in again")
+		clauses = append(clauses, "1 API or delegated token carries it")
+		fixes = append(fixes, "revoke the token or wait for it to expire or its holder to sign in again")
 	case u.tokens > 1:
-		clauses = append(clauses, fmt.Sprintf("%d API tokens carry it", u.tokens))
-		fixes = append(fixes, "revoke the tokens or wait for their holders to sign in again")
+		clauses = append(clauses, fmt.Sprintf("%d API or delegated tokens carry it", u.tokens))
+		fixes = append(fixes, "revoke the tokens or wait for them to expire or their holders to sign in again")
 	}
 	if len(clauses) == 0 {
 		return ""

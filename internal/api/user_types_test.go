@@ -323,12 +323,12 @@ func TestDeleteUserTypeRefusedWhileNamed(t *testing.T) {
 		},
 		{
 			name: "one live API token", id: "contractor", tokens: 1,
-			want: "It can't be removed yet: 1 API token carries it. Revoke the token or wait for its holder to sign in again.",
+			want: "It can't be removed yet: 1 API or delegated token carries it. Revoke the token or wait for it to expire or its holder to sign in again.",
 		},
 		{
 			name: "the chart and live API tokens", id: "contractor", roleMap: map[string]string{"ext-group": "contractor"}, tokens: 2,
-			want: "It can't be removed yet: your chart still maps to it, and 2 API tokens carry it. " +
-				"Remap it in your chart, then revoke the tokens or wait for their holders to sign in again.",
+			want: "It can't be removed yet: your chart still maps to it, and 2 API or delegated tokens carry it. " +
+				"Remap it in your chart, then revoke the tokens or wait for them to expire or their holders to sign in again.",
 		},
 		{
 			name: "a People mapping", id: "contractor", mappings: []string{"contractor", "standard"},
