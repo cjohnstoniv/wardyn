@@ -72,7 +72,7 @@ pg_signal() { docker exec "${KIND_NODE}" pkill "-$1" -x postgres; }
 agent_exec() { k -n "${RUNS_NAMESPACE}" exec "wardyn-agent-$1" -c agent -- sh -c "$2"; }
 pod_field() { k -n "${RUNS_NAMESPACE}" get pod "$1" -o jsonpath="$2" 2>/dev/null; }
 audit_n() { psql1 "SELECT count(*) FROM audit_events WHERE run_id = '$1' AND action = '$2' $3"; }
-reaches_proxy() { agent_exec "$1" 'nc -z -w2 wardyn-proxy 3128' >/dev/null 2>&1; }
+reaches_proxy() { agent_exec "$1" 'socat -u /dev/null TCP:wardyn-proxy:3128,connect-timeout=2' >/dev/null 2>&1; }
 
 PROBE_NS="wardyn-outage-walk-probe"
 PROBE_PORT=18080
@@ -85,16 +85,18 @@ probe_result() {
   [[ -n "${r}" && "$(grep -c . <<<"${r}")" -eq 1 ]] || { echo inconclusive; return; }
   echo "${r#probe=}"
 }
-# dial_script HOST PORT -> one nc dial of HOST:PORT that prints its markers.
+# The probes dial with socat, which the agent image installs (deploy/images/claude-code/Dockerfile); it has no nc.
+# dial_script HOST PORT -> one socat dial of HOST:PORT that prints its markers.
 dial_script() {
-  printf 'if ! command -v nc >/dev/null 2>&1; then echo probe=no-tool; elif nc -z -w3 %s %s >/dev/null 2>&1; then echo probe=connected; else echo probe=refused-or-timeout; fi; echo probe_ran=1' "$1" "$2"
+  printf 'if ! command -v socat >/dev/null 2>&1; then echo probe=no-tool; elif socat -u /dev/null TCP:%s:%s,connect-timeout=3 >/dev/null 2>&1; then echo probe=connected; else echo probe=refused-or-timeout; fi; echo probe_ran=1' "$1" "$2"
 }
 # own_listener_script -> a dial of a listener started in the same pod: whether its dial tool runs, network or none.
 own_listener_script() {
-  printf '%s' 'command -v nc >/dev/null 2>&1 || { echo probe=no-tool; echo probe_ran=1; exit 0; }
-(nc -l -p 18081 </dev/null >/dev/null 2>&1 || nc -l 18081 </dev/null >/dev/null 2>&1) & sleep 1
-if nc -z -w2 127.0.0.1 18081 >/dev/null 2>&1; then echo probe=connected; else echo probe=refused-or-timeout; fi
-kill $! 2>/dev/null; echo probe_ran=1'
+  printf '%s' 'command -v socat >/dev/null 2>&1 || { echo probe=no-tool; echo probe_ran=1; exit 0; }
+socat -u TCP-LISTEN:18081,bind=127.0.0.1,reuseaddr,fork /dev/null >/dev/null 2>&1 & l=$!
+sleep 1
+if socat -u /dev/null TCP:127.0.0.1:18081,connect-timeout=2 >/dev/null 2>&1; then echo probe=connected; else echo probe=refused-or-timeout; fi
+kill "$l" 2>/dev/null; echo probe_ran=1'
 }
 peer_dial() { probe_result "$(k -n "${PROBE_NS}" exec peer -- sh -c "$(dial_script "$1" "$2")" 2>/dev/null)"; }
 agent_dial() { probe_result "$(agent_exec "$1" "$(dial_script "$2" "$3")" 2>/dev/null)"; }
@@ -170,14 +172,20 @@ IMAGE="$(pod_field "wardyn-agent-${RUN_A}" '{.spec.containers[?(@.name=="agent")
 k create namespace "${PROBE_NS}" >/dev/null || die "could not create namespace ${PROBE_NS}"
 PROBE_MADE=1
 k -n "${PROBE_NS}" run listener --image="${IMAGE}" --image-pull-policy=IfNotPresent --restart=Never --command -- \
-  sh -c "while :; do nc -l -p ${PROBE_PORT} </dev/null >/dev/null 2>&1 || nc -l ${PROBE_PORT} </dev/null >/dev/null 2>&1 || sleep 1; done" >/dev/null \
+  socat -u "TCP-LISTEN:${PROBE_PORT},reuseaddr,fork" /dev/null >/dev/null \
   || die "could not start the probe listener"
 k -n "${PROBE_NS}" run peer --image="${IMAGE}" --image-pull-policy=IfNotPresent --restart=Never --command -- sleep 86400 >/dev/null \
   || die "could not start the probe peer"
 k -n "${PROBE_NS}" wait --for=condition=Ready pod/listener pod/peer --timeout=180s >/dev/null || die "the probe pods never became Ready"
 LISTENER_IP="$(k -n "${PROBE_NS}" get pod listener -o jsonpath='{.status.podIP}')"
 [[ -n "${LISTENER_IP}" ]] || die "the probe listener has no pod IP"
-[[ "$(peer_dial "${LISTENER_IP}" "${PROBE_PORT}")" == "connected" ]] || die "the probe peer cannot reach the listener at ${LISTENER_IP}:${PROBE_PORT}"
+# Ready means the container started, not that socat is listening yet: give the first dial a few tries.
+reached=""
+for _ in $(seq 1 10); do
+  [[ "$(peer_dial "${LISTENER_IP}" "${PROBE_PORT}")" == "connected" ]] && { reached=1; break; }
+  sleep 1
+done
+[[ -n "${reached}" ]] || die "the probe peer cannot reach the listener at ${LISTENER_IP}:${PROBE_PORT}"
 pass "listener ${LISTENER_IP}:${PROBE_PORT} answers its peer"
 
 step "freezing Postgres for ${STOP_MIN} minutes"

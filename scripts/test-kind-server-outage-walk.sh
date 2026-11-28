@@ -67,3 +67,11 @@ if grep -q pkill "${CALLS}" || grep -q 'freezing Postgres' "${TMP}/walk.log"; th
 fi
 grep -q 'kubectl.* run listener' "${CALLS}" && fail "the walk started the probe pods after run creation failed"
 echo "ok  a refused run creation stops the walk before anything is frozen"
+
+# The probes run inside the agent image, which installs socat and no nc: a dial with nc would print probe=no-tool and
+# fail the walk on the cluster. The listener forks, so it stays up for every dial of the hold.
+if grep -nE '(^|[^[:alnum:]_-])nc( |$)' "${WALK}" | grep -vE '^[0-9]+:[[:space:]]*#'; then
+  fail "the walk dials with nc, which the agent image does not install"
+fi
+grep -q 'TCP-LISTEN:${PROBE_PORT},reuseaddr,fork' "${WALK}" || fail "the probe listener does not fork: it would take one connection"
+echo "ok  the probes dial with socat, and the listener stays up"
