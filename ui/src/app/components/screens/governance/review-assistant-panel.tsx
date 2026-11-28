@@ -54,21 +54,19 @@ type Phase =
   | { name: "ready"; preview: AssistantPreview; changed: boolean }
   | { name: "session"; session: AssistantSessionView };
 
-// The preview's section labels that stand for policy records and for run history (the Label constants in
-// internal/assistant/context.go:23-28), as patterns because they are wire words and not copy. The server adds each
-// section only when it holds text, so a line about it is shown only when the preview carries one.
-const POLICY_LABEL = /^(your unit record|the run.s policy record|template records)$/;
+// What the conversation may send, through the first message or through the read tools, in words. Run history is the one
+// line the server can switch off: with the switch off it adds no section to the first message and both tools refuse. So
+// that line shows only when the preview carries a run history section (the label in internal/assistant/context.go:23-28,
+// a wire word and not copy, hence a pattern).
 const HISTORY_LABEL = /^run history/;
 
-// What the first message carries, in words: the three lines that always hold, then the two the preview vouches for.
 function sentLines(preview: AssistantPreview): string[] {
-  const labels = preview.sections.map((s) => s.label);
   return [
     T.REVIEW_SENT_TYPED,
     T.REVIEW_SENT_CHECKS,
-    ...(labels.some((l) => POLICY_LABEL.test(l)) ? [T.REVIEW_SENT_POLICY] : []),
+    T.REVIEW_SENT_POLICY,
     T.REVIEW_SENT_CHANGE,
-    ...(labels.some((l) => HISTORY_LABEL.test(l)) ? [T.REVIEW_SENT_HISTORY] : []),
+    ...(preview.sections.some((sec) => HISTORY_LABEL.test(sec.label)) ? [T.REVIEW_SENT_HISTORY] : []),
   ];
 }
 

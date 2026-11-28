@@ -123,20 +123,19 @@ describe("before the first question", () => {
     expect(screen.queryByTestId("review-assistant-stamp")).toBeNull();
   });
 
-  it("lists run history and policy as sent only when the preview carries them", async () => {
+  it("lists run history as sent only when the preview carries it, and policy always", async () => {
     show();
     const without = await screen.findByTestId("review-assistant-preview");
     expect(within(without).getByText(T.REVIEW_SENT_TYPED)).toBeInTheDocument();
     expect(within(without).getByText(T.REVIEW_SENT_CHANGE)).toBeInTheDocument();
     expect(within(without).queryByText(T.REVIEW_SENT_HISTORY)).toBeNull();
-    expect(within(without).queryByText(T.REVIEW_SENT_POLICY)).toBeNull();
+    expect(within(without).getByText(T.REVIEW_SENT_POLICY)).toBeInTheDocument();
   });
 
-  it("lists run history and policy as sent when the preview carries those sections", async () => {
+  it("lists run history as sent when the preview carries a run history section", async () => {
     preview.mockResolvedValue({
       ...PREVIEW,
       sections: [
-        { label: "your unit record", text: "ceiling: github.com", untrusted: true },
         { label: "run history, last 30 days (host · decision · runs)", text: "github.com allow 4", untrusted: true },
         ...PREVIEW.sections,
       ],
