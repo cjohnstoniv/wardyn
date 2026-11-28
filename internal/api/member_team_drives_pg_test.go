@@ -290,7 +290,7 @@ func TestMemberTeamDriveDispatch_WriteWithdrawnAfterResolve_PG(t *testing.T) {
 			fr.mu.Unlock()
 			if tc == "kept" {
 				if creates != 1 || len(delivered) != 1 || delivered[0].DriveID != d.ID || delivered[0].ReadOnly {
-					t.Fatalf("creates %d, drives %+v; want one sandbox with the drive writable (events %s)", creates, delivered, auditDump(audit.events, run.ID))
+					t.Fatalf("creates %d, drives %+v; want one sandbox with the drive writable (events %s)", creates, delivered, auditDump(audit.snapshot(), run.ID))
 				}
 				return
 			}
@@ -304,7 +304,7 @@ func TestMemberTeamDriveDispatch_WriteWithdrawnAfterResolve_PG(t *testing.T) {
 				if got := st.FailureHint(); got != driveWriteWithdrawnMsg(d.Name) {
 					t.Errorf("hint = %q, want %q", got, driveWriteWithdrawnMsg(d.Name))
 				}
-				ev := findAudit(audit.events, run.ID, "run.create", "failure")
+				ev := findAudit(audit.snapshot(), run.ID, "run.create", "failure")
 				if ev == nil || !strings.Contains(string(ev.Data), `"reason":"read_only"`) || !strings.Contains(string(ev.Data), d.ID.String()) {
 					t.Errorf("want a run.create failure row with reason read_only and the drive id; got %v", ev)
 				}
