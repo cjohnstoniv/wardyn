@@ -5,6 +5,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -201,16 +202,26 @@ func (s *Server) handleAssistantEvents(w http.ResponseWriter, r *http.Request) {
 // The session is read before its page: an append takes the session row's lock and is refused once the session
 // ended, so a page read after the session was seen ended holds every event stored before the end. Read the other
 // way round, an event stored and an end between the two reads would answer an earlier page as the ended one.
+// A session the person no longer owns, as after an erasure, is the missing-session refusal and no page; the page is
+// read only while the person owns the session, so an erasure between the two reads hands them nothing either.
 func (s *Server) assistantPollStep(w http.ResponseWriter, r *http.Request, ss store.AssistantSessionStore, sess types.AssistantSession, after int64, deadline <-chan time.Time) bool {
 	wake, unwatch := s.assistantLive.watch(sess.ID)
 	defer unwatch()
-	cur, cerr := ss.GetAssistantSession(r.Context(), sess.ID, sess.Principal)
-	evs, err := ss.ListAssistantEvents(r.Context(), sess.ID, after, assistantEventsPage)
+	cur, err := ss.GetAssistantSession(r.Context(), sess.ID, sess.Principal)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErrorReason(w, http.StatusNotFound, reasonAssistantSessionNotFound, "Session not found.")
+		return true
+	}
+	if err != nil {
+		writeServerError(w, r, "read assistant session", err)
+		return true
+	}
+	evs, err := ss.ListAssistantEvents(r.Context(), sess.ID, sess.Principal, after, assistantEventsPage)
 	if err != nil {
 		writeServerError(w, r, "read assistant events", err)
 		return true
 	}
-	if len(evs) > 0 || cerr != nil || !cur.Live() {
+	if len(evs) > 0 || !cur.Live() {
 		writeJSON(w, http.StatusOK, map[string]any{"events": assistantEventViews(evs), "state": cur.State, "letters": cur.PersonLetters})
 		return true
 	}
@@ -257,16 +268,21 @@ type assistantStreamState struct {
 
 // assistantStreamStep is one read and write of the stream, then its wait. It reports whether the stream goes on.
 // A full page reads again at once, without waiting. The session is read before its page, as assistantPollStep
-// does, so the stream never closes on an end with an event stored before it still unread.
+// does, so the stream never closes on an end with an event stored before it still unread. A failed read of the
+// session stops the stream before its page is read: one the person no longer owns, as after an erasure, has
+// nothing more for them, and its page is read only while they own it.
 func (s *Server) assistantStreamStep(w http.ResponseWriter, r *http.Request, ss store.AssistantSessionStore, sess types.AssistantSession, st *assistantStreamState, hold, beat <-chan time.Time) bool {
 	wake, unwatch := s.assistantLive.watch(sess.ID)
 	defer unwatch()
-	cur, cerr := ss.GetAssistantSession(r.Context(), sess.ID, sess.Principal)
-	evs, err := ss.ListAssistantEvents(r.Context(), sess.ID, st.after, assistantEventsPage)
+	cur, err := ss.GetAssistantSession(r.Context(), sess.ID, sess.Principal)
 	if err != nil {
 		return false
 	}
-	if len(evs) == 0 && (cerr != nil || !cur.Live()) {
+	evs, err := ss.ListAssistantEvents(r.Context(), sess.ID, sess.Principal, st.after, assistantEventsPage)
+	if err != nil {
+		return false
+	}
+	if len(evs) == 0 && !cur.Live() {
 		return false
 	}
 	if len(evs) > 0 || st.beatDue {

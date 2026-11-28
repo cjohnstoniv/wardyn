@@ -88,8 +88,10 @@ type AssistantSessionStore interface {
 	// the session holds AssistantSessionEventsMax events, and nothing is written.
 	AppendAssistantRunEvent(ctx context.Context, session uuid.UUID, kind string, payload []byte) (types.AssistantEvent, error)
 	// ListAssistantEvents is up to limit events with seq above after, oldest first, at most
-	// AssistantEventsReadMax.
-	ListAssistantEvents(ctx context.Context, session uuid.UUID, after int64, limit int) ([]types.AssistantEvent, error)
+	// AssistantEventsReadMax, of the session while principal owns it: the owner is checked in the statement that
+	// reads the page, so a page read after an erasure took the session from principal is empty, however close the
+	// erasure came to the caller's own read of the session. An empty principal owns nothing.
+	ListAssistantEvents(ctx context.Context, session uuid.UUID, principal string, after int64, limit int) ([]types.AssistantEvent, error)
 	// FindAssistantEvents is the events f picks, oldest first.
 	FindAssistantEvents(ctx context.Context, session uuid.UUID, f AssistantEventFilter) ([]types.AssistantEvent, error)
 	// NextAssistantTurn is the first event above after that the relay must act on: a person's message or a
@@ -361,8 +363,14 @@ func (s PG) appendAssistantEvent(ctx context.Context, session uuid.UUID, kind st
 	return ev, err
 }
 
-func (s PG) ListAssistantEvents(ctx context.Context, session uuid.UUID, after int64, limit int) ([]types.AssistantEvent, error) {
-	return s.FindAssistantEvents(ctx, session, AssistantEventFilter{After: after, Limit: limit})
+func (s PG) ListAssistantEvents(ctx context.Context, session uuid.UUID, principal string, after int64, limit int) ([]types.AssistantEvent, error) {
+	if principal == "" {
+		return nil, nil
+	}
+	return collect(ctx, s.Pool, "read", "assistant events", `SELECT e.session_id, e.seq, e.kind, e.payload, e.created_at
+		FROM assistant_session_events e JOIN assistant_sessions s ON s.id = e.session_id
+		WHERE e.session_id = $1 AND s.principal = $2 AND e.seq > $3 ORDER BY e.seq LIMIT $4`,
+		[]any{session, principal, after, AssistantEventsLimit(limit)}, scanAssistantEvent)
 }
 
 // AssistantEventsLimit is limit within [1, AssistantEventsReadMax].

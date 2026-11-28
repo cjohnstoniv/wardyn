@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -174,8 +175,8 @@ func (b *betweenReads) GetAssistantSession(ctx context.Context, id uuid.UUID, pr
 	return sess, err
 }
 
-func (b *betweenReads) ListAssistantEvents(ctx context.Context, session uuid.UUID, after int64, limit int) ([]types.AssistantEvent, error) {
-	evs, err := b.AssistantSessionStore.ListAssistantEvents(ctx, session, after, limit)
+func (b *betweenReads) ListAssistantEvents(ctx context.Context, session uuid.UUID, principal string, after int64, limit int) ([]types.AssistantEvent, error) {
+	evs, err := b.AssistantSessionStore.ListAssistantEvents(ctx, session, principal, after, limit)
 	b.once.Do(b.between)
 	return evs, err
 }
@@ -238,6 +239,88 @@ func TestAssistantStreamWritesAReplyStoredJustBeforeTheEnd(t *testing.T) {
 		srv.assistantStreamStep(w, httptest.NewRequest(http.MethodGet, "/", nil), ss, s, &st, hold, nil)
 		if got := w.Body.String(); !strings.Contains(got, "the final reply") || st.after != int64(before+1) {
 			t.Errorf("%d earlier: the stream wrote %q up to %d, want the final reply", before, got, st.after)
+		}
+	}
+}
+
+// assistantRetainedReader seeds a live session whose events include a tool result and a proposal, which an erasure
+// keeps, and returns the erasure of its person.
+func assistantRetainedReader(t *testing.T) (*Server, *assistantFake, types.AssistantSession, func()) {
+	t.Helper()
+	site, bind := assistantTwoProviders()
+	f := newAssistantFake(site)
+	srv, _ := assistantSessionServer(t, f)
+	s := assistantStartedNoRun(assistantLiveSession("sub-erased-"+uuid.NewString(), nil, bind))
+	f.seed(s)
+	ctx := context.Background()
+	for _, kind := range []string{types.AssistantEventToolResult, types.AssistantEventProposal} {
+		if _, err := f.AppendAssistantEvent(ctx, s.ID, kind, []byte(`{"text":"retained"}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return srv, f, s, func() {
+		if _, _, err := f.EraseAssistantSessionPersonalFields(ctx, []string{s.Principal}); err != nil {
+			t.Errorf("erase: %v", err)
+		}
+	}
+}
+
+// The ways an open reader loses its session, each giving the store its steps read: an erasure before a step reads
+// the session, an erasure between a step's two reads, and a read of the session that fails. want is what two
+// long-poll steps in a row answer.
+var assistantReaderLosses = []struct {
+	name string
+	lose func(f *assistantFake, erase func()) store.AssistantSessionStore
+	want [2]int
+}{
+	{"erased before the reads", func(f *assistantFake, erase func()) store.AssistantSessionStore { erase(); return f }, [2]int{http.StatusNotFound, http.StatusNotFound}},
+	{"erased between the reads", func(f *assistantFake, erase func()) store.AssistantSessionStore {
+		return &betweenReads{AssistantSessionStore: f, between: erase}
+	}, [2]int{http.StatusOK, http.StatusNotFound}},
+	{"the session read fails", func(f *assistantFake, _ func()) store.AssistantSessionStore {
+		f.sessReadErr = errors.New("store down")
+		return f
+	}, [2]int{http.StatusInternalServerError, http.StatusInternalServerError}},
+}
+
+// An open long-poll whose person loses the session hands them none of the events an erasure keeps: one they no
+// longer own is the missing-session refusal, one erased between the reads answers an empty page and then the
+// refusal, and a session read that fails answers 500.
+func TestAssistantLongPollGivesALostSessionNothing(t *testing.T) {
+	for _, c := range assistantReaderLosses {
+		srv, f, s, erase := assistantRetainedReader(t)
+		ss := c.lose(f, erase)
+		now := make(chan time.Time)
+		close(now)
+		for i, want := range c.want {
+			w := httptest.NewRecorder()
+			srv.assistantPollStep(w, httptest.NewRequest(http.MethodGet, "/", nil), ss, s, 0, now)
+			if w.Code != want || strings.Contains(w.Body.String(), "retained") {
+				t.Errorf("%s: poll %d = %d %s, want %d and no kept event", c.name, i+1, w.Code, w.Body, want)
+			}
+			if want == http.StatusNotFound {
+				wantReason(t, w, http.StatusNotFound, reasonAssistantSessionNotFound)
+			}
+		}
+	}
+}
+
+// An open stream whose person loses the session stops, before it writes any of the events an erasure keeps.
+func TestAssistantStreamGivesALostSessionNothing(t *testing.T) {
+	for _, c := range assistantReaderLosses {
+		srv, f, s, erase := assistantRetainedReader(t)
+		ss := c.lose(f, erase)
+		w := httptest.NewRecorder()
+		st := assistantStreamState{rc: http.NewResponseController(w)}
+		hold := make(chan time.Time)
+		close(hold)
+		for i := 0; i < 2; i++ {
+			if srv.assistantStreamStep(w, httptest.NewRequest(http.MethodGet, "/", nil), ss, s, &st, hold, nil) {
+				t.Errorf("%s: step %d went on", c.name, i+1)
+			}
+		}
+		if got := w.Body.String(); got != "" || st.after != 0 {
+			t.Errorf("%s: the stream wrote %q up to %d, want nothing", c.name, got, st.after)
 		}
 	}
 }

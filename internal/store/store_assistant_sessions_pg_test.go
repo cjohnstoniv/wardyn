@@ -155,7 +155,7 @@ func TestAssistantEventsAndTurnsPG(t *testing.T) {
 	if err != nil || turn.Seq != 5 || !first {
 		t.Errorf("reset turn = seq %d first %v, %v, want seq 5 first: one run, one count", turn.Seq, first, err)
 	}
-	evs, err := st.ListAssistantEvents(ctx, s2.ID, 0, 10)
+	evs, err := st.ListAssistantEvents(ctx, s2.ID, s2.Principal, 0, 10)
 	if err != nil || len(evs) != 1 {
 		t.Errorf("events of the new session = %d, %v", len(evs), err)
 	}
@@ -262,11 +262,11 @@ func TestAssistantSweepPG(t *testing.T) {
 		got.PreviewDigest != "d" || got.RunID == nil || *got.RunID != run1 || got.EndedAt == nil || got.EndReason != types.AssistantEndPerson {
 		t.Errorf("an audit field changed: %+v", got)
 	}
-	if evs, _ := st.ListAssistantEvents(ctx, old.ID, 0, 10); len(evs) != 0 {
+	if evs, _ := st.ListAssistantEvents(ctx, old.ID, old.Principal, 0, 10); len(evs) != 0 {
 		t.Errorf("events survived the sweep: %d", len(evs))
 	}
 	for _, s := range []types.AssistantSession{recent, live} {
-		if evs, _ := st.ListAssistantEvents(ctx, s.ID, 0, 10); len(evs) != 1 {
+		if evs, _ := st.ListAssistantEvents(ctx, s.ID, s.Principal, 0, 10); len(evs) != 1 {
 			t.Errorf("session %s lost events: %d", s.ID, len(evs))
 		}
 		kept, err := st.GetAssistantSession(ctx, s.ID, s.Principal)
@@ -278,6 +278,7 @@ func TestAssistantSweepPG(t *testing.T) {
 
 // Erasing a person ends their live session as erased, returns it with its run, deletes their transcript text,
 // blanks the principal and e-mail, and turns their address into the erased marker in another person's letters.
+// The events it keeps are no longer read as the person's: their page of the session is empty.
 func TestAssistantEraseSessionsPG(t *testing.T) {
 	ctx, st, newRunID, _ := assistantStore(t)
 	run, otherRun := newRunID(t), newRunID(t)
@@ -295,6 +296,12 @@ func TestAssistantEraseSessionsPG(t *testing.T) {
 		if _, err := st.AppendAssistantEvent(ctx, s.ID, kind, []byte(`{"text":"private"}`)); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if evs, err := st.ListAssistantEvents(ctx, s.ID, person, 0, 10); err != nil || len(evs) != 4 {
+		t.Fatalf("the person's page before the erasure = %d, %v, want 4", len(evs), err)
+	}
+	if evs, err := st.ListAssistantEvents(ctx, s.ID, "", 0, 10); err != nil || len(evs) != 0 {
+		t.Errorf("an empty principal's page = %d, %v, want none", len(evs), err)
 	}
 	ended, n, err := st.EraseAssistantSessionPersonalFields(ctx, []string{person})
 	if err != nil || n != 1 || len(ended) != 1 || ended[0].ID != s.ID || ended[0].RunID == nil || *ended[0].RunID != run {
@@ -314,9 +321,12 @@ func TestAssistantEraseSessionsPG(t *testing.T) {
 	if err != nil || got.EndReason != types.AssistantEndErased || got.Email != "" || got.Draft != nil || got.PersonLetters != nil || len(got.Groups) != 0 {
 		t.Errorf("erased row = %+v, %v", got, err)
 	}
-	evs, _ := st.ListAssistantEvents(ctx, s.ID, 0, 10)
+	evs, _ := st.FindAssistantEvents(ctx, s.ID, store.AssistantEventFilter{Limit: 10})
 	if len(evs) != 1 || evs[0].Kind != types.AssistantEventToolRecord {
 		t.Errorf("events after erasure = %+v, want only the tool record", evs)
+	}
+	if evs, err := st.ListAssistantEvents(ctx, s.ID, person, 0, 10); err != nil || len(evs) != 0 {
+		t.Errorf("the erased person's page = %+v, %v, want none of the kept events", evs, err)
 	}
 }
 

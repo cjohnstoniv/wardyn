@@ -284,7 +284,14 @@ func (f *assistantFake) AppendAssistantRunEvent(ctx context.Context, session uui
 	return f.AppendAssistantEvent(ctx, session, kind, payload)
 }
 
-func (f *assistantFake) ListAssistantEvents(ctx context.Context, session uuid.UUID, after int64, limit int) ([]types.AssistantEvent, error) {
+// ListAssistantEvents reads the page only while principal owns the session, as the store's statement does.
+func (f *assistantFake) ListAssistantEvents(ctx context.Context, session uuid.UUID, principal string, after int64, limit int) ([]types.AssistantEvent, error) {
+	f.amu.Lock()
+	s, ok := f.sessions[session]
+	f.amu.Unlock()
+	if principal == "" || !ok || s.Principal != principal {
+		return nil, nil
+	}
 	return f.FindAssistantEvents(ctx, session, store.AssistantEventFilter{After: after, Limit: limit})
 }
 
