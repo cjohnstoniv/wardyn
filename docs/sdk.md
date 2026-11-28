@@ -801,6 +801,7 @@ exits later stays down and the run goes on. Its output is its container log, not
 | `403`, as an ungranted `image` is | A member's image is not granted |
 | `403` `governance_unit` | Your governance profile refuses commands nobody supervises (`deny_task_mode_exec`) |
 | `422` `request_field_unavailable`, `field` `containers` | Your organisation requires recording: `recording: required` on the organisation or the run's pool, or a recording level locked on. A governance profile's own recording level does not refuse them |
+| `422` `request_field_unavailable`, `field` `containers` | The deployment starts an agent only after the run's proxy confirms its policy ([`WARDYN_START_AFTER_READBACK=on`](ENV.md#wardyn_start_after_readback)); an extra container would start before that. A run with extras created before the setting was turned on fails at dispatch with no sandbox created |
 
 Presets, run documents and a workload's `intent` carry `containers` like every other field. The New Run screens have
 no control for them: set them in the run document. A copy of a run that did not keep its setup is made from its

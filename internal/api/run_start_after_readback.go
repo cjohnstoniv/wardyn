@@ -28,7 +28,10 @@ import (
 // What still runs at create is the sandbox's own idle main process (runner.AgentIdleScript, or agent-run
 // --idle's workspace prep for an interactive run). An interactive run's boot seed starts the agent from
 // that process, so with the hold on an interactive container run's task is held in the sandbox until the
-// release after the readback (run_held_seed.go), and an interactive VM run with a task is refused.
+// release after the readback (run_held_seed.go), and an interactive VM run with a task is refused. A run with
+// extra containers is refused too, at create (stepContainersReadback) and again here before any create: an
+// extra's command or its image's entrypoint starts with the pod, with the work folder and the run's drives
+// mounted, and nothing holds it until the readback.
 
 // startReadbackPoll is how often a held dispatch reads its start, and startReadbackWait bounds the hold
 // past the start's own deadline. Variables so a test can shorten them.
@@ -43,12 +46,24 @@ const envInteractiveSeed = "WARDYN_INTERACTIVE_SEED"
 // startAfterReadbackSeedHint fails an interactive VM run whose task would start its agent as the machine boots.
 const startAfterReadbackSeedHint = "This deployment starts an agent only after the run's proxy confirms its policy (WARDYN_START_AFTER_READBACK=on), and an interactive VM run's task starts its agent as the machine boots, before that. Start the interactive run without a task, or ask an admin to turn the setting off"
 
-// startAfterReadbackRefused runs before any create while the hold is on. A container run's boot seed is moved
-// to envHeldSeed, which a current agent image holds until releaseHeldSeed (run_held_seed.go). spec.Env is the map
-// dispatchRun's own spec holds, so the move is seen there too. A VM run whose sandbox would start its agent at boot
-// is failed: true is a run already failed, and done is called first, as on every create failure.
+// startAfterReadbackExtrasHint fails a run with extra containers that reaches dispatch while the hold is on: one
+// created before the setting was turned on, or queued since.
+const startAfterReadbackExtrasHint = "This deployment starts an agent only after the run's proxy confirms its policy (WARDYN_START_AFTER_READBACK=on), and a run's extra containers start with its sandbox, before that. Start the run without extra containers, or ask an admin to turn the setting off"
+
+// startAfterReadbackRefused runs before any create while the hold is on. A run with extra containers is failed:
+// nothing holds their commands until the readback. A container run's boot seed is moved to envHeldSeed, which a
+// current agent image holds until releaseHeldSeed (run_held_seed.go). spec.Env is the map dispatchRun's own spec
+// holds, so the move is seen there too. A VM run whose sandbox would start its agent at boot is failed: true is a
+// run already failed, and done is called first, as on every create failure.
 func (s *Server) startAfterReadbackRefused(ctx context.Context, run types.AgentRun, spec runner.SandboxSpec, done func()) bool {
-	if !s.cfg.StartAfterReadback || spec.Env[envInteractiveSeed] == "" {
+	if !s.cfg.StartAfterReadback {
+		return false
+	}
+	if len(spec.Containers) > 0 {
+		s.refuseBeforeReadback(ctx, run, done, startAfterReadbackExtrasHint, "extra_containers_before_readback")
+		return true
+	}
+	if spec.Env[envInteractiveSeed] == "" {
 		return false
 	}
 	if !run.MachineKind.IsVM() {
@@ -56,12 +71,17 @@ func (s *Server) startAfterReadbackRefused(ctx context.Context, run types.AgentR
 		delete(spec.Env, envInteractiveSeed)
 		return false
 	}
-	done()
-	s.failAndRevoke(ctx, run.ID, types.RunStarting, startAfterReadbackSeedHint)
-	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create",
-		run.ID.String(), "failure", mustJSON(map[string]any{"reason": "policy_unconfirmed", "readback": "boot_seed_before_readback"})))
-	s.unoweAgentCast(ctx, run) // no sandbox was created, so it owes no recording
+	s.refuseBeforeReadback(ctx, run, done, startAfterReadbackSeedHint, "boot_seed_before_readback")
 	return true
+}
+
+// refuseBeforeReadback fails a run that would start something before its readback, with no sandbox created.
+func (s *Server) refuseBeforeReadback(ctx context.Context, run types.AgentRun, done func(), hint, why string) {
+	done()
+	s.failAndRevoke(ctx, run.ID, types.RunStarting, hint)
+	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create",
+		run.ID.String(), "failure", mustJSON(map[string]any{"reason": "policy_unconfirmed", "readback": why})))
+	s.unoweAgentCast(ctx, run) // no sandbox was created, so it owes no recording
 }
 
 // awaitStartReadback holds a dispatch, after its driver's answer and before its run goes RUNNING, until

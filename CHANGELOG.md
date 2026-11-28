@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Security
+
+- With `WARDYN_START_AFTER_READBACK=on`, a run with extra containers is refused at create, and at dispatch when it was created before the setting: an extra container's command started with the sandbox and could change the shared work folder and drives before the proxy confirmed the run's policy.
+
 ## [0.11.0-rc.5] — 2026-11-27
 
 ### Added

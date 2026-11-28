@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -189,5 +191,55 @@ func TestStartAfterReadback_OffLeavesTheSeed(t *testing.T) {
 	}
 	if n := len(sr.releases()); n != 0 {
 		t.Fatalf("release execs = %d, want 0", n)
+	}
+}
+
+// extrasReadbackStore is the start gate's store answering the run's extra containers.
+type extrasReadbackStore struct {
+	*readbackDispatchStore
+	cs []types.RunExtraContainer
+}
+
+func (s extrasReadbackStore) RunContainers(context.Context, uuid.UUID) ([]types.RunExtraContainer, error) {
+	return s.cs, nil
+}
+
+// On: a run with an extra container that reaches dispatch (created before the setting, or queued) is failed before
+// any create, so the extra's command never starts ahead of the readback, whether that readback is late or refused.
+func TestStartAfterReadback_ExtraContainersNeverCreated(t *testing.T) {
+	d, sr := newHeldSeedGate(t, 0)
+	d.srv.cfg.Store = extrasReadbackStore{readbackDispatchStore: d.st,
+		cs: []types.RunExtraContainer{{Name: "kernel", Image: kernelImage, Command: []string{"sh", "-c", "touch /work/x"}, CPUMillis: 250, MemoryMiB: 256}}}
+	d.dispatch()
+	d.rn.fakeRunner.mu.Lock()
+	creates := d.rn.fakeRunner.createCalls
+	d.rn.fakeRunner.mu.Unlock()
+	if creates != 0 {
+		t.Fatalf("creates = %d, want 0: the extra's command would start before the readback", creates)
+	}
+	if got := d.st.State(); got != types.RunFailed {
+		t.Fatalf("run state = %s, want FAILED", got)
+	}
+	if n := len(sr.execs()); n != 0 {
+		t.Errorf("agent execs = %d, want 0", n)
+	}
+	if p := d.st.get(d.run.ID, 1); p.State != "" {
+		t.Errorf("a proxy start was recorded (%s): the refusal must come first", p.State)
+	}
+	d.wantCreateFailure(t, "extra_containers_before_readback")
+}
+
+// Off: the same run is created with its extra container.
+func TestStartAfterReadback_OffCreatesExtraContainers(t *testing.T) {
+	d, _ := newHeldSeedGate(t, 0)
+	d.srv.cfg.StartAfterReadback = false
+	d.srv.cfg.Store = extrasReadbackStore{readbackDispatchStore: d.st,
+		cs: []types.RunExtraContainer{{Name: "kernel", Image: kernelImage, CPUMillis: 250, MemoryMiB: 256}}}
+	d.dispatch()
+	d.rn.fakeRunner.mu.Lock()
+	extras := len(d.rn.fakeRunner.lastSpec.Containers)
+	d.rn.fakeRunner.mu.Unlock()
+	if extras != 1 {
+		t.Fatalf("created extras = %d, want 1", extras)
 	}
 }
