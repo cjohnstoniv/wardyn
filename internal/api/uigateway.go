@@ -103,12 +103,11 @@ const (
 	// next connection re-probes. Short: an app that died must resurface as a
 	// relaunch, not as a hung connection.
 	uiReadyTTL = 30 * time.Second
-	// uiEnsureTimeout bounds the whole probe-launch-poll cycle inside the
-	// sandbox, and uiEnsureWaitSecs is the in-sandbox half of it (the poll
-	// loop). The outer bound is deliberately larger so the exec's own timeout
-	// is what fires, carrying an exit code we can explain.
+	// uiEnsureWaitSecs is the in-sandbox half of the probe-launch-poll cycle
+	// (the poll loop), bounded from outside by uiEnsureTimeout. The outer bound
+	// is deliberately larger so the exec's own timeout is what fires, carrying
+	// an exit code we can explain.
 	uiEnsureWaitSecs = 20
-	uiEnsureTimeout  = 30 * time.Second
 	// uiLauncherPrefix is the BYOI launcher convention: an app named "code" is
 	// started by exec'ing /usr/local/bin/wardyn-ui-code. A convention, never a
 	// command string in policy — the policy names an app, the IMAGE decides
@@ -120,6 +119,9 @@ const (
 	// bodies (e.g. harnesscred_launch.go).
 	maxUIEnterFormBytes = 4 << 10
 )
+
+// uiEnsureTimeout bounds the whole probe-launch-poll cycle inside the sandbox (see uiEnsureApp).
+var uiEnsureTimeout = 30 * time.Second // a var only so a test can shorten it
 
 // uiGatewayEnabled reports whether the gateway is configured. Empty listen
 // address = off = no listener at all (UIGatewayHandler returns nil), and

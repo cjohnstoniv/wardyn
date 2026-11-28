@@ -196,6 +196,9 @@ type principalLimiter struct {
 	rate     float64
 	burst    float64
 	max      int
+	// authenticated: every key is an authenticated id (a runner's), which a caller cannot rotate, so a full table
+	// that frees nothing grows instead of charging new keys to the shared overflow bucket.
+	authenticated bool
 }
 
 type tokenBucket struct {
