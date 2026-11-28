@@ -54,6 +54,9 @@ printf '1.2.2\n' >VERSION
 printf 'budget 10\n' >scripts/doc-form.d/A.budget
 printf 'm0\n' >main.txt
 printf 'i0\n' >ident.txt
+printf 'blob0\n' >blob.txt; printf 'del\n' >del.txt; printf 'd2\n' >del2.txt; printf 'd3\n' >del3.sh
+printf 'gone\n' >gone.txt; printf 'mode\n' >mode.sh; printf 'both\n' >both.txt; printf 'dm\n' >destmode.sh; printf 'chm\n' >chm.sh
+printf '\0one' >bin.dat
 commit C0; C0="$(head_sha)"
 
 git checkout -q -b rel
@@ -62,6 +65,9 @@ printf 'x\ny\n' >dup.txt
 printf 's1\ns2\n' >shared.txt
 printf 'a\nb\n' >tabs.txt
 printf 'p\n' >ws.txt
+printf 'added\n' >added.txt; printf 'same\n' >bothadd2.txt; printf 'tag\n' >bothadd.txt
+printf 'blob1\n' >blob.txt; git rm -q del.txt del2.txt del3.sh
+chmod +x mode.sh chm.sh; printf 'both text\n' >both.txt; printf '\0two' >bin.dat
 commit "patch"
 printf '1.2.3\n' >VERSION; printf 'budget 11\n' >scripts/doc-form.d/A.budget
 commit "release: 1.2.3"
@@ -85,6 +91,8 @@ printf 'x\nx\ny\nm3\n' >dup.txt
 printf '1.3.0\n' >VERSION
 printf 'budget 12\n' >scripts/doc-form.d/A.budget
 printf 'i0\nz\n' >ident.txt
+printf 'd2 main\n' >del2.txt; chmod +x del3.sh; chmod +x both.txt destmode.sh; git rm -q gone.txt
+printf 'same\n' >bothadd2.txt; printf 'main\n' >bothadd.txt
 commit "main moves on"
 BASE="$(head_sha)"
 
@@ -97,6 +105,10 @@ resolve_good() {
   printf 'p\n' >ws.txt
   printf '1.3.0\n' >VERSION
   printf 'budget 12\n' >scripts/doc-form.d/A.budget
+  git show "$TAGC:added.txt" >added.txt; git show "$TAGC:blob.txt" >blob.txt; git show "$TAGC:bin.dat" >bin.dat
+  rm -f del.txt; git show "$BASE:del2.txt" >del2.txt; git show "$BASE:del3.sh" >del3.sh; chmod +x del3.sh
+  chmod +x mode.sh chm.sh destmode.sh; git show "$TAGC:both.txt" >both.txt; chmod +x both.txt
+  rm -f gone.txt; git show "$BASE:bothadd.txt" >bothadd.txt; git show "$BASE:bothadd2.txt" >bothadd2.txt
 }
 # variant NAME TAG EDITFN: a --no-commit merge of TAG onto BASE, resolved as GOOD, then EDITFN; the commit is $NAME's sha
 variant() {
@@ -119,6 +131,30 @@ variant DROPB v1.2.3 e_dropb
 variant UNDONE v1.2.3 e_undone
 variant UNDONETAB v1.2.3 e_undonetab
 variant WS v1.2.3 e_ws
+e_addmissing() { rm -f added.txt; }
+e_bothaddlost() { rm -f bothadd2.txt; }
+e_delpresent() { git show "$C0:del.txt" >del.txt; }
+e_modelost() { chmod -x mode.sh; }
+e_tagchmoddel() { rm -f chm.sh; }
+e_blobmis() { git show "$C0:blob.txt" >blob.txt; }
+e_binmis() { git show "$C0:bin.dat" >bin.dat; }
+e_destmodetext() { chmod -x both.txt; }
+e_destonlychmod() { chmod -x destmode.sh; }
+e_goneback() { git show "$C0:gone.txt" >gone.txt; }
+e_del2gone() { rm -f del2.txt; }
+e_del3gone() { rm -f del3.sh; }
+variant ADDMISSING v1.2.3 e_addmissing
+variant BOTHADDLOST v1.2.3 e_bothaddlost
+variant DELPRESENT v1.2.3 e_delpresent
+variant MODELOST v1.2.3 e_modelost
+variant TAGCHMODDEL v1.2.3 e_tagchmoddel
+variant BLOBMIS v1.2.3 e_blobmis
+variant BINMIS v1.2.3 e_binmis
+variant DESTMODETEXT v1.2.3 e_destmodetext
+variant DESTONLYCHMOD v1.2.3 e_destonlychmod
+variant GONEBACK v1.2.3 e_goneback
+variant DEL2GONE v1.2.3 e_del2gone
+variant DEL3GONE v1.2.3 e_del3gone
 
 # IDENT: the merge of v1.2.6 keeps one z; the tag's patch and main's are the same line
 git checkout -q -b v-IDENT "$BASE"
@@ -130,11 +166,16 @@ git add -A; git commit -q -m "merge v1.2.6"; IDENT="$(head_sha)"; git checkout -
 setrows
 want 0 "GOOD: the release commit's lines and the budget line are exempt" v1.2.3 "$BASE" "$GOOD"
 hasin "forward-port-arrive: PASS (" "GOOD"
+for hp in "del2.txt modify/delete" "del3.sh modify/delete" "bothadd.txt added on both sides" "bothadd2.txt added on both sides"; do
+  has "forward-port-arrive: note: $hp: resolved by hand, arrival rule skipped" "GOOD hand-resolved note"
+done
+has "forward-port-arrive: note: bothadd.txt blob changed on both sides: reviewed by hand" "GOOD both-sides note"
 grep -qxF 1.2.3 <(git show "$GOOD:VERSION") && fail "fixture: GOOD carries the tag's VERSION"
 git show "$GOOD:scripts/doc-form.d/A.budget" | grep -qxF 'budget 11' && fail "fixture: GOOD carries the tag's budget line"
 
 want 1 "DROP-A: a tag-only file without a patch line" v1.2.3 "$BASE" "$DROPA"
 has "patch.txt: patch line did not arrive: two" "DROP-A"
+has "patch.txt: file state: blob differs from the tag's" "DROP-A"
 want 1 "DROP-B: a both-sides file without a patch line" v1.2.3 "$BASE" "$DROPB"
 has "shared.txt: patch line did not arrive: s2" "DROP-B"
 want 1 "UNDONE: a removal the merge puts back" v1.2.3 "$BASE" "$UNDONE"
@@ -144,6 +185,7 @@ has "$(printf 'tabs.txt: patch removal undone: \tindented')" "UNDONE-TAB"
 want 1 "WS: lines that differ only in leading space are counted apart" v1.2.3 "$BASE" "$WS"
 has "ws.txt: patch removal undone:   p" "WS"
 hasnot "ws.txt: patch line did not arrive" "WS"
+has "ws.txt: file state: blob differs from the tag's" "WS"
 
 want 1 "IDENT: a line both sides added identically (the rule's documented false positive)" v1.2.6 "$BASE" "$IDENT"
 has "ident.txt: patch line did not arrive: z" "IDENT"
@@ -196,6 +238,47 @@ want 1 "a row with an empty destination" v1.2.3 "$BASE" "$GOOD"
 setrows 1.2.3 < <(printf '# a comment\n\n')
 want 0 "comments and blank lines in the rows file are ignored" v1.2.3 "$BASE" "$GOOD"
 setrows
+
+# DROP-A with rows: a line row does not waive the blob finding, a <file> row does
+setrows 1.2.3 < <(row patch.txt two main "$BASE" "$TAGC" "the line is kept elsewhere")
+want 1 "DROP-A with a line row: the blob finding stays" v1.2.3 "$BASE" "$DROPA"
+has "patch.txt: file state: blob differs from the tag's" "DROP-A line row"
+hasnot "patch line did not arrive" "DROP-A line row"
+setrows 1.2.3 < <(row patch.txt '<file>' main "$BASE" "$TAGC" "the file is kept as main has it")
+want 0 "DROP-A with a <file> row" v1.2.3 "$BASE" "$DROPA"
+setrows 1.2.3 < <(row blob.txt '<file>' main "$BASE" "$TAGC" "a file that is fine")
+want 1 "a <file> row for a file that needs none is stale" v1.2.3 "$BASE" "$GOOD"
+hasin "stale arrive row, the merge does not need it: blob.txt: <file>" "stale file row"
+setrows
+
+# ---- part 2 plants: the file state at HEAD against the tag's and BASE's
+want 0 "PASS control: del2.txt deleted at HEAD (the other modify/delete resolution)" v1.2.3 "$BASE" "$DEL2GONE"
+want 0 "PASS control: del3.sh deleted at HEAD (a chmod on BASE against the tag's delete)" v1.2.3 "$BASE" "$DEL3GONE"
+hasnot "deleted by the tag, present at HEAD" "del3.sh"
+fs() {  # fs N what NAME FILE LABEL: the variant fails with `FILE: file state: LABEL`
+  want "$1" "$2" v1.2.3 "$BASE" "${!3}"
+  has "$4: file state: $5" "$2"
+}
+fs 1 "ADD-MISSING: a file the tag added is gone" ADDMISSING added.txt "added file missing at HEAD"
+fs 1 "BOTHADD-LOST: a file both sides added is gone" BOTHADDLOST bothadd2.txt "added file missing at HEAD"
+fs 1 "DEL-PRESENT: a file the tag deleted is kept" DELPRESENT del.txt "deleted by the tag, present at HEAD"
+fs 1 "MODE-LOST: the tag's chmod is lost" MODELOST mode.sh "mode differs from the tag's"
+fs 1 "TAGCHMOD-DELETED: a file the tag only chmod'd is deleted" TAGCHMODDEL chm.sh "file lost at HEAD"
+fs 1 "BLOB-MISMATCH: a text file at the merge base's blob" BLOBMIS blob.txt "blob differs from the tag's"
+fs 1 "BIN-MISMATCH: a binary file at the merge base's blob" BINMIS bin.dat "blob differs from the tag's"
+fs 1 "DEST-MODE-LOST-WITH-TEXT: the tag's text, BASE's chmod lost" DESTMODETEXT both.txt "mode differs from BASE's"
+fs 1 "DEST-ONLY-CHMOD-LOST: BASE's chmod of a file the tag never touched is lost" DESTONLYCHMOD destmode.sh "mode differs from BASE's"
+fs 1 "BASE-DELETED-RESURRECTED: a file BASE deleted is back" GONEBACK gone.txt "deleted on BASE, present at HEAD"
+setrows 1.2.3 < <(row added.txt '<file>' main "$BASE" "$TAGC" "the file moved to another name")
+want 0 "ADD-MISSING with a <file> row" v1.2.3 "$BASE" "$ADDMISSING"
+setrows
+
+# an unreadable listing is never read as an absent file
+mkdir -p "$TMP/shim"
+printf '#!/bin/sh\ncase "$1" in ls-tree) case " $* " in *" %s "*) exit 128 ;; esac ;; esac\nexec %s "$@"\n' "$BASE" "$(command -v git)" >"$TMP/shim/git"; chmod +x "$TMP/shim/git"
+PATH="$TMP/shim:$PATH" run_in "$REPO" v1.2.3 "$BASE" "$GOOD"
+[ "$rc" = 2 ] || fail "a failing ls-tree of BASE: exit $rc, want 2: $(cat "$out")"; echo "ok: a failing ls-tree of BASE exits 2"
+rm -rf "$TMP/shim"
 
 # the release commit
 want 1 "no release commit (v1.2.4)" v1.2.4 "$BASE" "$GOOD"

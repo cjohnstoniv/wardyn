@@ -13,6 +13,11 @@
 #   release commit (subject `release: X.Y.Z`, the one in the tag's first-parent history)
 #   adds or removes unless it is already in MB's history, and a path resolved by hand
 #   (modify/delete, or added on both sides), which has no common content to count against.
+#   It also compares the file state: for every path either side touched since MB, whether
+#   the path exists at HEAD, and its blob and mode, each on their own, must be what the tag
+#   (or BASE, where only BASE changed it) leaves. A path one side deleted and the other
+#   changed may go either way; a blob or mode both sides changed differently is noted for
+#   review, not failed. Printed as `path: file state: <label>`; only a `<file>` row exempts it.
 #   An intended exception is a row of DIR/V.arrive, one line per row:
 #     path<TAB>line<TAB>destination<TAB>base<TAB>tag<TAB>reason
 #   `line` is the exact line, or `<file>`. destination is the base ref name (--dest); base
@@ -121,23 +126,54 @@ while IFS= read -r row; do
   ST["$src"$'\t'"$p"]="$mode $sha"
 done <"$TMP/tables"
 
-# Paths the merge resolves by hand have no common content to count against: modify/delete (one side
-# deleted the file, the other changed its mode or content) and added on both sides.
-awk 'BEGIN { FS = "\t" }
-  { p = $0; sub(/^[^\t]*\t[^\t]*\t[^\t]*\t/, "", p); st[$1, p] = $2 " " $3; paths[p] = 1 }
+# The file state of every path either side touched (its mode and blob at the tag or at BASE differ
+# from MB's, or it is absent at one and present at the other), and the paths the merge resolves by
+# hand, which have no common content to count against: modify/delete (one side deleted the file,
+# the other changed its mode or content) and added on both sides. Records: `hand`, `note`, `state`.
+awk 'BEGIN { FS = "\t"; q = "\047" }
+  function chk(p, x, vm, vt, vb, vh, pm, pt, pb,   tc, bc, lab) {
+    lab = (x == "sha") ? "blob" : "mode"
+    tc = (pt && vt != vm); bc = (pb && vb != vm)
+    if (tc && !bc) { if (vh != vt) print "state\t" p "\t" lab " differs from the tag" q "s" }
+    else if (bc && !tc) { if (vh != vb) print "state\t" p "\t" lab " differs from BASE" q "s" }
+    else if (tc && bc) {
+      if (vt == vb) { if (vh != vt) print "state\t" p "\t" lab " differs from the tag" q "s" }
+      else print "note\t" p "\t" lab " changed on both sides: reviewed by hand"
+    } else if (pm && vh != vm) print "state\t" p "\t" lab " differs from the merge base" q "s"
+  }
+  { p = $0; sub(/^[^\t]*\t[^\t]*\t[^\t]*\t/, "", p); md[$1, p] = $2; sh[$1, p] = $3; has[$1, p] = 1; paths[p] = 1 }
   END {
     for (p in paths) {
-      pm = ("mb", p) in st; pt = ("tag", p) in st; pb = ("base", p) in st
+      pm = (("mb", p) in has) + 0; pt = (("tag", p) in has) + 0; pb = (("base", p) in has) + 0; ph = (("head", p) in has) + 0
+      sm = pm ? md["mb", p] " " sh["mb", p] : ""; stt = pt ? md["tag", p] " " sh["tag", p] : ""
+      sb = pb ? md["base", p] " " sh["base", p] : ""
+      if (stt == sm && sb == sm) continue
       k = ""
-      if (pm && pb && !pt && st["base", p] != st["mb", p]) k = "modify/delete"
-      else if (pm && pt && !pb && st["tag", p] != st["mb", p]) k = "modify/delete"
+      if (pm && pb && !pt && sb != sm) k = "modify/delete"
+      else if (pm && pt && !pb && stt != sm) k = "modify/delete"
       else if (!pm && pt && pb) k = "added on both sides"
       if (k != "") print "hand\t" p "\t" k
+      tp = (pt != pm); bp = (pb != pm)
+      if (tp) { e = pt; from = "tag" } else if (bp) { e = pb; from = "base" } else { e = pm; from = "" }
+      if (k != "modify/delete" && ph != e) {
+        if (e && !pm) lab = "added file missing at HEAD"
+        else if (e) lab = "file lost at HEAD"
+        else if (from == "tag") lab = "deleted by the tag, present at HEAD"
+        else lab = "deleted on BASE, present at HEAD"
+        print "state\t" p "\t" lab
+      }
+      if (ph && (e || k == "modify/delete")) {
+        chk(p, "sha", sh["mb", p], sh["tag", p], sh["base", p], sh["head", p], pm, pt, pb)
+        chk(p, "mode", md["mb", p], md["tag", p], md["base", p], md["head", p], pm, pt, pb)
+      }
     }
   }' "$TMP/tables" | sort >"$TMP/state"
 while IFS= read -r row; do
-  rest="${row#*$'\t'}"; p="${rest%%$'\t'*}"; k="${rest#*$'\t'}"
-  case "$row" in hand$'\t'*) HAND["$p"]=1; echo "forward-port-arrive: note: $p $k: resolved by hand, arrival rule skipped" >&2 ;; esac
+  kind="${row%%$'\t'*}"; rest="${row#*$'\t'}"; p="${rest%%$'\t'*}"; k="${rest#*$'\t'}"
+  case "$kind" in
+    hand) HAND["$p"]=1; echo "forward-port-arrive: note: $p $k: resolved by hand, arrival rule skipped" >&2 ;;
+    note) echo "forward-port-arrive: note: $p $k" >&2 ;;
+  esac
 done <"$TMP/state"
 
 # 4. The arrival rule over the files the tag changed since MB.
@@ -181,6 +217,10 @@ while IFS= read -r ns; do
     printf '%s\t%s\t%s\n' "$f" "$kind" "$line" >>"$TMP/findings"
   done <"$TMP/res"
 done <"$TMP/numstat"
+while IFS= read -r row; do
+  [ "${row%%$'\t'*}" = state ] || continue
+  rest="${row#*$'\t'}"; printf '%s\tstate\t%s\n' "${rest%%$'\t'*}" "${rest#*$'\t'}" >>"$TMP/findings"
+done <"$TMP/state"
 
 # 5. Rows against findings.
 : >"$TMP/stale"; : >"$TMP/unexempt"
