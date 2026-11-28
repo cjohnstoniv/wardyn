@@ -989,8 +989,9 @@ func TestHubAuthorityFencedPeerMovesNoIdleClock(t *testing.T) {
 }
 
 // freshReadyFixture is a fresh session through configureAdmission, past its final STATE page and waiting on READY,
-// tracked by hub with its deadline armed from now.
+// the current session of runner id in hub, tracked with its deadline armed from now.
 type freshReadyFixture struct {
+	id      uuid.UUID
 	link    *Link
 	peer    *runnerwire.Peer
 	s       *hubSession
@@ -1000,10 +1001,10 @@ type freshReadyFixture struct {
 
 func newFreshReady(t *testing.T, hub *Hub, clk *fakeClock) *freshReadyFixture {
 	t.Helper()
-	row := personRunner("alice")
 	org, local := runnerwire.Loopback()
 	t.Cleanup(func() { _ = local.Close() })
-	fx := &freshReadyFixture{link: &Link{}, s: &hubSession{hub: hub, id: "session-" + row.ID.String()}}
+	fx := &freshReadyFixture{id: uuid.New(), link: &Link{}}
+	fx.s = &hubSession{hub: hub, id: "session-" + fx.id.String()}
 	a := Admission{Link: fx.link,
 		StatePage: func(context.Context, string, runnerwire.StatePage) error { return nil },
 		Event:     func(context.Context, runnerwire.Event) error { return nil },
@@ -1014,9 +1015,9 @@ func newFreshReady(t *testing.T, hub *Hub, clk *fakeClock) *freshReadyFixture {
 	fx.peer = fx.link.AttachSession(org, cfg)
 	fx.s.peer, fx.s.link = fx.peer, fx.link
 	hub.mu.Lock()
-	hub.sessions[row.ID] = fx.s
+	hub.sessions[fx.id] = fx.s
 	hub.mu.Unlock()
-	if err := hub.addLive(row.ID, fx.s, fx.link, fx.peer, clk.Now()); err != nil {
+	if err := hub.addLive(fx.id, fx.s, fx.link, fx.peer, clk.Now()); err != nil {
 		t.Fatal(err)
 	}
 	page, err := runnerwire.Marshal(runnerwire.StatePage{InventoryID: uuid.New(), Final: true})
@@ -1030,9 +1031,10 @@ func newFreshReady(t *testing.T, hub *Hub, clk *fakeClock) *freshReadyFixture {
 	return fx
 }
 
-// A fresh session's READY decides on the deadline itself, on the clock at that moment: with the clock exactly at the
-// deadline and the expiry callback not yet run, READY is refused, the gate never opens, no READY is published and no
-// call is dispatched. Just before the deadline the same READY is admitted.
+// The deadline is decided on the clock at the moment, never on whether its expiry callback has run. A session READY
+// before its deadline reads online up to it and offline exactly at it, with its expiry still pending. A fresh
+// session's READY with the clock exactly at its deadline is refused: the gate never opens, no READY is published and
+// no call is dispatched. Once the late expiries run, nothing changes.
 func TestHubAuthorityFreshReadyAtTheDeadlineWithALateTimer(t *testing.T) {
 	setRecheckEvery(t, time.Hour)
 	hub, clk := clockedHub(t, HubConfig{})
@@ -1041,21 +1043,29 @@ func TestHubAuthorityFreshReadyAtTheDeadlineWithALateTimer(t *testing.T) {
 	clk.Skip(maxUnconfirmedAuthority - time.Nanosecond)
 	check(t, before.ready() == nil, "a READY before the deadline was refused")
 	check(t, before.link.Online() && before.s.readyID.Load() != nil && before.readies.Load() == 1, "a READY before the deadline was not admitted")
+	check(t, hub.Online(before.id), "a session READY before its deadline reads offline")
 
 	fx := newFreshReady(t, hub, clk)
-	clk.Skip(maxUnconfirmedAuthority) // exactly at fx's deadline; its expiry callback has not run
+	clk.Skip(time.Nanosecond) // exactly at before's deadline; its expiry callback has not run
+	_, expired := authorityOf(hub, before.peer)
+	check(t, !expired && !hub.Online(before.id), "a session at its deadline reads online while its expiry is late")
+
+	clk.Skip(maxUnconfirmedAuthority - time.Nanosecond) // exactly at fx's deadline; no expiry has run
 	deadline, expired := authorityOf(hub, fx.peer)
 	check(t, clk.Now().Equal(deadline) && !expired, "the fixture is not at its deadline with the expiry pending")
 	if err := fx.ready(); !errors.Is(err, errAuthorityLapsed) {
 		t.Fatalf("READY at the deadline: %v, want refused for lapsed authority", err)
 	}
-	check(t, !fx.link.Online(), "the gate opened at the deadline")
+	check(t, !fx.link.Online() && !hub.Online(fx.id), "the gate opened at the deadline")
 	check(t, fx.s.readyID.Load() == nil && fx.readies.Load() == 0, "READY was published at the deadline")
 	if err := fx.link.Call(t.Context(), "probe", nil, nil); !errors.Is(err, runner.ErrRunnerOffline) {
 		t.Fatalf("a call at the deadline: %v, want refused offline", err)
 	}
+	check(t, !hub.Online(before.id), "a session past its deadline reads online while its expiry is late")
 
-	clk.Advance(0) // the late expiry now runs
+	clk.Advance(0) // the late expiries now run
 	_, expired = authorityOf(hub, fx.peer)
-	check(t, expired && !fx.link.Online() && fx.s.readyID.Load() == nil, "the late expiry reopened or missed the session")
+	check(t, expired && !fx.link.Online() && fx.s.readyID.Load() == nil && !hub.Online(fx.id), "the late expiry reopened the refused session")
+	_, expired = authorityOf(hub, before.peer)
+	check(t, expired && !before.link.Online() && !hub.Online(before.id), "the late expiry left the earlier session online")
 }

@@ -59,7 +59,8 @@ func (h *Hub) GoawayAll(ctx context.Context) error {
 // peer is still up. A session in transition holds its slot and reads offline
 // rather than making the caller wait for it. A current-activity check also
 // holds the slot, across a store round trip, but moves nothing: the peer it
-// verified is read from activityPeer, so a connected runner stays online.
+// verified is read from activityPeer, so a connected runner stays online. A peer whose authority deadline is
+// reached on the clock now (equality included) reads offline, whether or not its expiry has run yet.
 func (h *Hub) Online(id uuid.UUID) bool {
 	h.mu.Lock()
 	s := h.sessions[id]
@@ -69,10 +70,10 @@ func (h *Hub) Online(id uuid.UUID) bool {
 	}
 	if !s.mu.TryLock() {
 		p := s.activityPeer.Load()
-		return p != nil && p.Online() && s.readyID.Load() != nil && s.fenced.Load() != p
+		return p != nil && p.Online() && s.readyID.Load() != nil && !h.authorityLapsed(s, p)
 	}
 	defer s.mu.Unlock()
-	return s.peer != nil && s.peer.Online() && s.readyFor(s.id) && s.fenced.Load() != s.peer
+	return s.peer != nil && s.peer.Online() && s.readyFor(s.id) && !h.authorityLapsed(s, s.peer)
 }
 
 // endWithControl ends id's session with a control frame. With only set, it ends the session only while it still
