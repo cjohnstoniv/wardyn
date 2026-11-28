@@ -359,6 +359,31 @@ describe("TerminalPane — a run with no recording shows its kept output", () =>
     expect(screen.getByText(RUN_OUTPUT.emptyLive)).toBeInTheDocument();
   });
 
+  // The Overview pane reads the same empty-state rule as the Output tab; the clean zero-byte control is the test below.
+  it("a failed capture (incomplete, no bytes) shows the incomplete notice, not the run-wide sentence", async () => {
+    getOutput.mockResolvedValue(kept({ output: "", incomplete: true }));
+    await mount(makeRun({ id: "run-1", state: "COMPLETED", created_by: "me", interactive: false }), true);
+    expect(screen.getByText(RUN_OUTPUT.incomplete)).toBeInTheDocument();
+    expect(screen.queryByText(RUN_OUTPUT.emptyFinal)).toBeNull();
+  });
+
+  it("the pane converges within the recheck window once a complete capture replaces an incomplete row", async () => {
+    vi.useFakeTimers();
+    try {
+      getOutput.mockResolvedValueOnce(kept({ output: "partial", incomplete: true })).mockResolvedValue(kept({ output: "partial\nthe rest" }));
+      await mount(makeRun({ id: "run-1", state: "COMPLETED", created_by: "me", interactive: false }), true);
+      expect(screen.getByTestId("run-pane-output")).toHaveTextContent("partial");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(8000);
+      });
+      expect(screen.getByTestId("run-pane-output")).toHaveTextContent("the rest");
+      expect(screen.queryByText(RUN_OUTPUT.incomplete)).toBeNull();
+      expect(screen.queryByRole("button", { name: RUN_OUTPUT.refresh })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("an ended run that printed nothing says so", async () => {
     getOutput.mockResolvedValue(kept({ output: "" }));
     await mount(makeRun({ id: "run-1", state: "COMPLETED", created_by: "me", interactive: false }), true);

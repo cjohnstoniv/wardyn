@@ -104,7 +104,8 @@ copy is permanent.
     `source: "recording"`.
   - A run not recorded (`not_recorded` set) reads its tail, unless a runner older than per-run recording
     records anyway.
-  - When the run's own runner cannot be asked (offline, or connected to another replica), this deployment's runner
+  - When the run's own runner's capabilities cannot be obtained, through this replica or the replica that holds its session
+    (offline, or no replica can reach it), this deployment's runner
     answers: a recorded run keeps the recording path, and a run that is not recorded keeps its tail.
   - A pooled run asks the substrate its pool named.
   - With several substrates and no pool, the substrate the run's class lands on answers, and once the sandbox exists
@@ -148,8 +149,8 @@ copy is permanent.
     not guarantee a derived output row.
 - **Persistent output.**
   - Direct stdout lives outside the recording store and works with `WARDYN_RECORDING_STORE=off`.
-  - With `WARDYN_RUN_OUTPUT_PERSIST` on (the default) the final tail of each run is written once, masked, to the
-    `run_outputs` table when the run ends.
+  - With `WARDYN_RUN_OUTPUT_PERSIST` on (the default) the final tail of each run is written, masked, to the
+    `run_outputs` table when the run ends. A complete capture can later replace an incomplete one, as described below.
   - So it **is in Postgres and in its backups** for `WARDYN_RUN_OUTPUT_RETENTION_DAYS` (default `30`; `0` keeps it
     forever) and any replica serves it, with or without a restart.
   - A sweep every minute on the elected leader deletes rows past the window, and a run whose output was erased (below)
@@ -157,7 +158,9 @@ copy is permanent.
   - A deployment that turned recordings off so terminals are not kept should decide on these two settings too.
 - **The window is counted from when a row was written.**
   - The sweep deletes a row `WARDYN_RUN_OUTPUT_RETENTION_DAYS` after its `captured_at`.
-  - Direct stdout is written as the run is finalized, so for it that is the run's end.
+  - Direct stdout is written as the run is finalized, which starts its window unless a later row replaces it.
+  - A row that replaces an earlier one (an incomplete stdout row or a stdout gap) gets its own `captured_at`, and its
+    window counts from that time, so it can outlive the run's end by more than the window.
   - A recording-derived row is written when its recovery commits.
   - No recovery commits for a run that ended longer ago than the window, but one that commits inside it is then kept
     for a full window of its own.
@@ -166,7 +169,8 @@ copy is permanent.
   - A row recovered from live output a stopped server left is written at its recovery, which can be any time inside the window.
   - Recovering bytes needs the run's masking manifest, which the run-secret sweep removes about an hour after the
     run's last change (`api.RunSecretGrace`, checked every 15 minutes).
-  - A `capture_gap` row holds no output.
+  - A `capture_gap` row is either an empty placeholder or holds masked chunk bytes: a gone replica's, or the finaliser's
+    own recovered chunks.
   - It can be written later, by an authorized read anywhere in the window when the run has no row yet, and is then
     kept for a full window from that read.
 - **Another replica's live tail.** With persistence on, a replica that holds no

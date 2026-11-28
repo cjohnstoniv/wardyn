@@ -10,6 +10,7 @@ import type { RunOutput } from "../../../lib/types";
 import { RUN_OUTPUT } from "../../wardyn/copy";
 import { Chip } from "../../wardyn/primitives";
 import { Notice } from "./output-tab";
+import { emptyClaim } from "./use-run-output";
 
 // The text follows its end while the person has not scrolled up.
 const AT_END_PX = 24;
@@ -21,7 +22,8 @@ export function KeptOutput({ out, onGoOutput }: { out: RunOutput; onGoOutput: ()
     const el = preRef.current;
     if (el && atEnd.current) el.scrollTop = el.scrollHeight;
   }, [out.output]);
-  const empty = out.output === "" && !out.capture_gap;
+  // Same rule as the tab: a failed capture or a gap makes no "printed nothing" claim.
+  const empty = emptyClaim(out);
   return (
     <>
       {(out.mask_scope === "globals_only" || out.capture_gap || out.incomplete || out.truncated) && (
@@ -45,7 +47,7 @@ export function KeptOutput({ out, onGoOutput }: { out: RunOutput; onGoOutput: ()
         className="scroll-thin min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-all p-3 font-mono text-xs text-terminal-foreground"
       >
         {empty ? (
-          <span className="text-muted-foreground">{out.complete ? RUN_OUTPUT.emptyFinal : RUN_OUTPUT.emptyLive}</span>
+          <span className="text-muted-foreground">{empty === "final" ? RUN_OUTPUT.emptyFinal : RUN_OUTPUT.emptyLive}</span>
         ) : (
           out.output
         )}

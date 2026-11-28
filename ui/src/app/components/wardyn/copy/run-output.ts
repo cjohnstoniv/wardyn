@@ -26,6 +26,8 @@ export const RUN_OUTPUT = {
   // stopped updating, never that everything the run printed arrived.
   recordingRecovered: "Recovered from the available recording. Full output delivery could not be verified.",
   incomplete: "This capture may be missing its last lines.",
+  // Offered once the automatic rechecks of an incomplete or gap capture are spent; one read per press.
+  refresh: "Check again for the complete output",
   truncated: "Showing the end only — earlier output wasn't kept.",
   paneCaption:
     "This is the last screen of this session, not a full record. Wardyn captured it just before stopping the run, and the sandbox draws it, so read it as the sandbox's account.",
@@ -80,4 +82,6 @@ export const RUN_AGENTS = {
   exitRule: "The run ends when every agent has finished; it fails if any agent fails.",
   filterLabel: "Show output from",
   filterAll: "All agents",
+  // A claim about the shown output only: it never says the agent printed nothing.
+  agentEmpty: (name: string) => `No lines from ${name} in this output.`,
 } as const;
