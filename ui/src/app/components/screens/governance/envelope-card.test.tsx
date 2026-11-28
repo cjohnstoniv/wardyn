@@ -345,6 +345,7 @@ describe("Remove", () => {
     const dialog = await screen.findByRole("alertdialog");
     expect(within(dialog).getByText(ENVELOPE.REMOVE_TITLE("Platform A"))).toBeInTheDocument();
     expect(within(dialog).getByText(ENVELOPE.REMOVE_BODY("Platform A"))).toBeInTheDocument();
+    expect(within(dialog).getByText(/restores the usual approval rules below Platform A/)).toBeInTheDocument();
     expect(clearEnvelopeMock).not.toHaveBeenCalled();
     await userEvent.click(within(dialog).getByRole("button", { name: ENVELOPE.REMOVE_CONFIRM }));
     expect(clearEnvelopeMock).toHaveBeenCalledWith("a");

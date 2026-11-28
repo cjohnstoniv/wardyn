@@ -85,6 +85,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - AI composer: a unit or template save no longer goes out after you end the conversation while the save is waiting; nothing is written and the draft says the conversation ended.
 - AI composer on a phone: a proposed part you discarded no longer comes back when you close and reopen the draft; the assistant's next proposal offers it again.
 - `wardyn service-identity update` help and the API tokens guide now say that, with change review on, turning the sponsor cap off normally takes effect after all required approvals.
+- Removing a platform's envelope no longer warns that every change below it will need approval again; the usual approval rules apply.
 
 ### Corrections to earlier notes
 
