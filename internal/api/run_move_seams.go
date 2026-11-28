@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -22,12 +23,13 @@ import (
 
 // harnessResume is the conversation a stopped pause recorded for its run's harness (agent-run --at-pause, which
 // also writes it to session.json on the run's work drive, where the revive's launcher reads it). Resumable is true
-// only for a harness proven to resume by id with an id recorded.
+// only for a harness proven to resume by id with an id recorded, from a record checked against the run (Record).
 type harnessResume struct {
 	Harness        string
 	Resumable      bool
 	ConversationID string
 	ProjectPath    string
+	Record         string
 }
 
 // resumableHarnesses are the harnesses whose launcher resumes a recorded conversation by id. Every other harness is
@@ -37,23 +39,53 @@ var resumableHarnesses = []string{"claude-code", "codex-cli"}
 // atPauseOutputMax bounds what parseAtPause reads of agent-run --at-pause's output.
 const atPauseOutputMax = 8 << 10
 
-// parseAtPause reads agent-run --at-pause's output: its last line is the session record. Anything else, an image
-// without the mode included, is not resumable (ok false).
-func parseAtPause(out string) (h harnessResume, ok bool) {
+// harnessConversationID is the conversation id shape the launcher records and resumes (agent-run-lib.sh
+// HARNESS_ID_RE): Claude Code's transcript name and the uuid in a Codex rollout name.
+var harnessConversationID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// How an at-pause record checked against the run: its run_id is the run's and its id, if any, has the launcher's
+// shape; it names no run (a launcher from before the record carried one); it names another run; or its id is not one
+// the launcher resumes. Only a verified record can be resumable.
+const (
+	recordVerified    = "verified"
+	recordUnverified  = "unverified"
+	recordOtherRun    = "other_run"
+	recordMalformedID = "malformed_id"
+)
+
+// parseAtPause reads agent-run --at-pause's output for runID: its last line is the session record. Anything else, an
+// image without the mode included, is not resumable (ok false). The conversation id and project path are kept only
+// from a verified record, the path only when it is clean and under the work folder.
+func parseAtPause(out string, runID uuid.UUID) (h harnessResume, ok bool) {
 	if len(out) > atPauseOutputMax {
 		return harnessResume{}, false
 	}
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	var rec struct {
 		Harness        string `json:"harness"`
+		RunID          string `json:"run_id"`
 		ConversationID string `json:"conversation_id"`
 		ProjectPath    string `json:"project_path"`
 	}
 	if err := json.Unmarshal([]byte(strings.TrimSpace(lines[len(lines)-1])), &rec); err != nil || rec.Harness == "" {
 		return harnessResume{}, false
 	}
-	h = harnessResume{Harness: rec.Harness, ConversationID: rec.ConversationID, ProjectPath: rec.ProjectPath}
-	h.Resumable = slices.Contains(resumableHarnesses, h.Harness) && h.ConversationID != ""
+	h = harnessResume{Harness: rec.Harness}
+	switch id, err := uuid.Parse(rec.RunID); {
+	case rec.RunID == "":
+		h.Record = recordUnverified
+	case err != nil || id != runID || len(rec.RunID) != 36:
+		h.Record = recordOtherRun
+	case rec.ConversationID != "" && !harnessConversationID.MatchString(rec.ConversationID):
+		h.Record = recordMalformedID
+	default:
+		h.Record = recordVerified
+		h.ConversationID = rec.ConversationID
+		if p := rec.ProjectPath; path.Clean(p) == p && (p == runner.ScratchWorkPath || strings.HasPrefix(p, runner.ScratchWorkPath+"/")) {
+			h.ProjectPath = p
+		}
+	}
+	h.Resumable = h.Record == recordVerified && slices.Contains(resumableHarnesses, h.Harness) && h.ConversationID != ""
 	return h, true
 }
 
@@ -71,8 +103,11 @@ func harnessAudit(h harnessResume, atPause string) map[string]any {
 	if atPause != atPauseOK {
 		return map[string]any{"resumable": false, "at_pause": atPause}
 	}
-	return map[string]any{"harness": h.Harness, "resumable": h.Resumable, "conversation_id": h.ConversationID,
-		"project_path": h.ProjectPath, "at_pause": atPauseOK}
+	d := map[string]any{"harness": h.Harness, "resumable": h.Resumable, "record": h.Record, "at_pause": atPauseOK}
+	if h.Record == recordVerified {
+		d["conversation_id"], d["project_path"] = h.ConversationID, h.ProjectPath
+	}
+	return d
 }
 
 // runMintedGrantsReader is the store read mintAtDestination judges "needed" by (store.PG).

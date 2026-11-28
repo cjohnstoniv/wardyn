@@ -116,7 +116,7 @@ func (s *Server) harnessAtPause(ctx context.Context, run types.AgentRun) (harnes
 	case code != 0:
 		return harnessResume{}, atPauseFailed
 	}
-	h, ok := parseAtPause(out)
+	h, ok := parseAtPause(out, run.ID)
 	if !ok {
 		return harnessResume{}, atPauseFailed
 	}

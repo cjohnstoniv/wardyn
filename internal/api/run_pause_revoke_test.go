@@ -546,24 +546,53 @@ func TestRevokeAtPause_NotOnFreeze(t *testing.T) {
 	}
 }
 
-// TestAgentRunAtPause_ParseRecord: the at-pause record is resumable only for a harness that resumes by id, with an
-// id; an image without the mode, or output past the bound, is not resumable.
+// TestAgentRunAtPause_ParseRecord: the at-pause record is resumable only when it names this run, for a harness that
+// resumes by id, with an id in the launcher's shape. A record naming no run (an older launcher) is unverified, one
+// naming another run or holding a malformed id is not resumable either, and none of those keeps its id or path. An
+// image without the mode, or output past the bound, is not resumable.
 func TestAgentRunAtPause_ParseRecord(t *testing.T) {
+	run := uuid.New()
+	const conv = "0b6c1a2e-3f4d-4e5f-8a9b-0c1d2e3f4a5b"
+	rec := func(harness, runID, id, extra string) string {
+		r := `{"harness":"` + harness + `"`
+		if runID != "" {
+			r += `,"run_id":"` + runID + `"`
+		}
+		return r + `,"conversation_id":"` + id + `"` + extra + `}`
+	}
 	for _, c := range []struct {
 		out       string
 		ok, resum bool
+		record    string
+		path      string
 	}{
-		{`{"harness":"claude-code","conversation_id":"0b6c1a2e-3f4d-4e5f-8a9b-0c1d2e3f4a5b","project_path":"/home/agent/work/r"}`, true, true},
-		{"noise\n" + `{"harness":"codex-cli","conversation_id":"0b6c1a2e-3f4d-4e5f-8a9b-0c1d2e3f4a5b"}` + "\n", true, true},
-		{`{"harness":"codex-cli","conversation_id":""}`, true, false},
-		{`{"harness":"aider","conversation_id":"abc12345"}`, true, false},
-		{"usage: agent-run '<task>'", false, false},
-		{"", false, false},
-		{strings.Repeat("x", atPauseOutputMax+1), false, false},
+		{rec("claude-code", run.String(), conv, `,"project_path":"/home/agent/work/r"`), true, true, recordVerified, "/home/agent/work/r"},
+		{"noise\n" + rec("codex-cli", run.String(), conv, "") + "\n", true, true, recordVerified, ""},
+		{rec("codex-cli", run.String(), "", ""), true, false, recordVerified, ""},
+		{rec("aider", run.String(), conv, ""), true, false, recordVerified, ""},
+		{rec("claude-code", run.String(), conv, `,"project_path":"/home/agent/work/../.aws"`), true, true, recordVerified, ""},
+		{rec("claude-code", run.String(), conv, `,"project_path":"/etc"`), true, true, recordVerified, ""},
+		{rec("claude-code", "", conv, `,"project_path":"/home/agent/work"`), true, false, recordUnverified, ""},
+		{rec("claude-code", uuid.NewString(), conv, `,"project_path":"/home/agent/work"`), true, false, recordOtherRun, ""},
+		{rec("claude-code", "{"+run.String()+"}", conv, ""), true, false, recordOtherRun, ""},
+		{rec("claude-code", "r", conv, ""), true, false, recordOtherRun, ""},
+		{rec("claude-code", run.String(), "-cccccccc", ""), true, false, recordMalformedID, ""},
+		{rec("codex-cli", run.String(), "0b6c1a2e3-f4d-4e5f-8a9b-0c1d2e3f4a5b", ""), true, false, recordMalformedID, ""},
+		{rec("codex-cli", run.String(), conv+"\\n", ""), true, false, recordMalformedID, ""},
+		{"usage: agent-run '<task>'", false, false, "", ""},
+		{"", false, false, "", ""},
+		{strings.Repeat("x", atPauseOutputMax+1), false, false, "", ""},
 	} {
-		h, ok := parseAtPause(c.out)
-		if ok != c.ok || h.Resumable != c.resum {
-			t.Fatalf("parseAtPause(%.60q) = %+v ok %v; want ok %v resumable %v", c.out, h, ok, c.ok, c.resum)
+		h, ok := parseAtPause(c.out, run)
+		if ok != c.ok || h.Resumable != c.resum || h.Record != c.record || h.ProjectPath != c.path {
+			t.Fatalf("parseAtPause(%.90q) = %+v ok %v; want ok %v resumable %v record %q path %q", c.out, h, ok, c.ok, c.resum, c.record, c.path)
+		}
+		if h.Record != recordVerified && (h.ConversationID != "" || h.ProjectPath != "") {
+			t.Fatalf("parseAtPause(%.90q) kept %+v from a record not verified", c.out, h)
+		}
+		d := harnessAudit(h, atPauseOK)
+		if _, has := d["conversation_id"]; d["resumable"] != h.Resumable || d["record"] != h.Record || has != (h.Record == recordVerified) {
+			t.Fatalf("harnessAudit(%+v) = %v; want the checked record, and the id only when verified", h, d)
 		}
 	}
 	for _, at := range []string{atPauseUnsupported, atPauseFailed, atPauseNotRun} {
@@ -802,7 +831,7 @@ func (r *atPauseRunner) ExecStream(ctx context.Context, ref string, spec runner.
 // TestAgentRunAtPause_ServerReadsExit: the old-image guard's exit 3 reads as unsupported, the launcher's exit 4 (no
 // record written) and any other failure as failed, and only a record read on exit 0 as ok.
 func TestAgentRunAtPause_ServerReadsExit(t *testing.T) {
-	rec := `{"harness":"claude-code","run_id":"r","conversation_id":"0b6c1a2e-3f4d-4e5f-8a9b-0c1d2e3f4a5b","project_path":"/home/agent/work"}` + "\n"
+	const rec = `{"harness":"claude-code","run_id":"RUN","conversation_id":"0b6c1a2e-3f4d-4e5f-8a9b-0c1d2e3f4a5b","project_path":"/home/agent/work"}` + "\n"
 	for _, c := range []struct {
 		code      int
 		out, want string
@@ -815,10 +844,11 @@ func TestAgentRunAtPause_ServerReadsExit(t *testing.T) {
 		{0, "not a record", atPauseFailed, false},
 	} {
 		f := newStopFixture(t)
-		f.srv.cfg.Runner = &atPauseRunner{stopRunner: f.sr, code: c.code, out: c.out}
+		out := strings.ReplaceAll(c.out, "RUN", f.run.ID.String())
+		f.srv.cfg.Runner = &atPauseRunner{stopRunner: f.sr, code: c.code, out: out}
 		h, at := f.srv.harnessAtPause(context.Background(), f.run)
 		if at != c.want || h.Resumable != c.resumable {
-			t.Fatalf("exit %d %q = %+v %s; want %s resumable %v", c.code, c.out, h, at, c.want, c.resumable)
+			t.Fatalf("exit %d %q = %+v %s; want %s resumable %v", c.code, out, h, at, c.want, c.resumable)
 		}
 	}
 }
