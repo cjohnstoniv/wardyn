@@ -12,7 +12,10 @@ import { act, cleanup, render, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { queryClient } from "../../../lib/query-client";
 import type { RunWalls, WallsCounters, WallsFrame, WallsRunItem, WallsTopology, WallsUnitCounters } from "../../../lib/api/walls-view";
-import { useWallsList, useWallsPrefs, useWallsRun, type WallsListStore, type WallsRunStore } from "./walls-store";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { WALLS_VIEW as C } from "../../wardyn/copy/walls-view";
+import { WALLS_BASE_MS, WALLS_KEYS, useWallsList, useWallsPrefs, useWallsRun, type WallsListStore, type WallsRunStore } from "./walls-store";
+import { WallsScreen } from "./walls-screen";
 
 const who = vi.hoisted(() => ({ security: true, adminOf: [] as { unit_id: string; unit_name: string }[] }));
 vi.mock("../../wardyn/operator-context", async (importOriginal) => ({
@@ -363,6 +366,46 @@ describe("walls store: the stop after a refused read", () => {
     await tick(600_000);
     expect([calls.length, FakeSource.all.length]).toEqual([n, opens]);
     expect(calls.filter((u) => ROUTE_B.test(u))).toEqual([]);
+  });
+});
+
+describe("walls store: a list refused after it was read", () => {
+  it("a 403 after a good read hides every run row from the first refused render and drops the snapshot", async () => {
+    asUnitAdmin();
+    const seen: { kind: string; rows: number }[] = [];
+    let refusedFrom = -1;
+    const Probe = () => {
+      const s = useWallsList();
+      seen.push({ kind: s.status.kind, rows: s.topology?.runs.items.length ?? 0 });
+      return null;
+    };
+    render(
+      React.createElement(
+        MemoryRouter,
+        { initialEntries: ["/admin/walls"] },
+        React.createElement(Probe),
+        React.createElement(Routes, null, React.createElement(Route, { path: "/admin/walls", element: React.createElement(WallsScreen) })),
+      ),
+    );
+    await tick(0);
+    expect(seen.at(-1)).toEqual({ kind: "ready", rows: 1 });
+    expect(document.querySelectorAll('[data-row="run"]')).toHaveLength(1);
+    respond = () => {
+      refusedFrom = seen.length;
+      return json({ error: "Forbidden", reason: "forbidden" }, 403);
+    };
+    await tick(WALLS_BASE_MS + 1_000);
+    expect(refusedFrom).toBeGreaterThanOrEqual(0);
+    const after = seen.slice(refusedFrom + 1);
+    expect(after.length).toBeGreaterThan(0);
+    expect(after.filter((s) => s.kind === "ready" || s.rows > 0)).toEqual([]);
+    expect(seen.at(-1)).toEqual({ kind: "error", rows: 0 });
+    expect(document.querySelectorAll('[data-row="run"]')).toHaveLength(0);
+    expect(document.body.textContent).toContain(C.READ_FAILED);
+    expect(queryClient.getQueryData(WALLS_KEYS.full)).toBeUndefined();
+    const n = calls.length;
+    await tick(600_000);
+    expect(calls).toHaveLength(n);
   });
 });
 

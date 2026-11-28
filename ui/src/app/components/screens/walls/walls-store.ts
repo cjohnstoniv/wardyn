@@ -191,14 +191,20 @@ export function useWallsList(): WallsListStore {
   const unitKey = useWallsProjection() === "unit";
   const [stop, stoppedRef, setStop] = useStop();
   const q = useTopology(unitKey ? "full" : "summary", true, stop !== null, stoppedRef);
+  // A refused read wins over the rows read before it, from the render that first sees it: the query keeps its last
+  // data on an error, so the rows are hidden here and the refused snapshot is dropped from the cache.
+  const refused = ends(q.error);
   React.useEffect(() => {
-    if (ends(q.error)) setStop(false, reasonOf(q.error));
-  }, [q.error, setStop]);
+    if (!refused) return;
+    setStop(false, reasonOf(q.error));
+    queryClient.removeQueries({ queryKey: unitKey ? WALLS_KEYS.full : WALLS_KEYS.summary, exact: true });
+  }, [refused, q.error, setStop, unitKey]);
   const projection = projectionFor(useSecurityOperator(), q.data?.scope);
-  const topology = q.data ?? null;
+  const topology = stop || refused ? null : (q.data ?? null);
   let status: WallsStatus;
-  if (topology) status = { kind: "ready" };
-  else if (stop) status = { kind: "error", reason: stop.reason };
+  if (stop) status = { kind: "error", reason: stop.reason };
+  else if (refused) status = { kind: "error", reason: reasonOf(q.error) };
+  else if (topology) status = { kind: "ready" };
   else if (q.error && !(q.error instanceof WallsStopped)) status = { kind: "error", reason: reasonOf(q.error) };
   else status = { kind: "loading" };
   return { projection, status, topology };
@@ -289,8 +295,12 @@ export function useWallsRun(id: string): WallsRunStore {
   const failed = unit ? (topoQ.error ?? findQ.error) : runQ.error;
   React.useEffect(() => {
     if (absent) setStop(true, "");
-    else if (ends(failed)) setStop(statusOf(failed) !== 401, reasonOf(failed));
-  }, [absent, failed, setStop]);
+    else if (ends(failed)) {
+      setStop(statusOf(failed) !== 401, reasonOf(failed));
+      // The refused base is dropped from the cache, so no later mount starts from it.
+      queryClient.removeQueries({ queryKey: unit ? WALLS_KEYS.full : WALLS_KEYS.run(id), exact: true });
+    }
+  }, [absent, failed, setStop, unit, id]);
   // A continuation page from a snapshot that expired: read page 1 again, which starts a new snapshot.
   React.useEffect(() => {
     if (reasonOf(findQ.error) === "walls_snapshot_gone") refetchBase();
@@ -385,6 +395,8 @@ export function useWallsRun(id: string): WallsRunStore {
 
   let status: WallsStatus;
   if (stop) status = stop.notFound ? { kind: "notFound" } : { kind: "error", reason: stop.reason };
+  // The render that first sees a refused read shows the stop, never the scene built before it.
+  else if (ends(failed)) status = statusOf(failed) !== 401 ? { kind: "notFound" } : { kind: "error", reason: reasonOf(failed) };
   else if (scene) status = { kind: "ready" };
   else if (failed && !(failed instanceof WallsStopped)) status = { kind: "error", reason: reasonOf(failed) };
   else status = { kind: "loading" };

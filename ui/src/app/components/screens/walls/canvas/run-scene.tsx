@@ -26,14 +26,13 @@ import {
   Vector3,
   Vector4,
 } from "three";
-import type { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { WALLS_VIEW as C } from "../../../wardyn/copy/walls-view";
 import type { RunScene } from "../walls-model";
 import type { ImpactQueue } from "../walls-store";
 import { buildBadge } from "./badge";
 import { buildExitDoor } from "./exit-door";
 import { materialFor } from "./materials";
-import { makeComposer } from "./post";
+import { useComposer } from "./post";
 import { buildRooms } from "./rooms";
 import { buildWallStrata } from "./wall-strata";
 
@@ -161,24 +160,14 @@ function Draw({ quality, wrapRef }: { quality: "high" | "low"; wrapRef: React.Re
   const size = useThree((s) => s.size);
   const dpr = useThree((s) => s.viewport.dpr);
   const invalidate = useThree((s) => s.invalidate);
-  const composer = React.useRef<EffectComposer | null>(null);
+  const composer = useComposer(gl, scene, camera, quality, invalidate);
   const calls = React.useRef({ first: true, at: 0, max: 0 });
-
-  React.useEffect(() => {
-    const c = makeComposer(gl, scene, camera, quality);
-    composer.current = c;
-    invalidate();
-    return () => {
-      c?.dispose();
-      composer.current = null;
-    };
-  }, [gl, scene, camera, quality, invalidate]);
 
   React.useEffect(() => {
     composer.current?.setPixelRatio(dpr);
     composer.current?.setSize(size.width, size.height);
     invalidate();
-  }, [quality, dpr, size, invalidate]);
+  }, [composer, quality, dpr, size, invalidate]);
 
   useFrame((state) => {
     state.gl.info.reset();
