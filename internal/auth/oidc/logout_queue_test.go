@@ -119,6 +119,8 @@ func TestLogoutQueue_BoundDedupAndPrecheck(t *testing.T) {
 	}
 }
 
+const heldDescription = "This server has queued the logout request and has not applied it yet. Retry until you receive a successful response. This server holds up to 256 logout requests in memory. A restart loses queued requests."
+
 // The 503 body is exact for a held logout and for an overflow.
 func TestLogoutQueue_503BodyExact(t *testing.T) {
 	p := newPendingEnv(t)
@@ -126,7 +128,7 @@ func TestLogoutQueue_503BodyExact(t *testing.T) {
 	if writoidc.LogoutQueueCap != 256 {
 		t.Fatalf("LogoutQueueCap = %d; the 503 text says 256", writoidc.LogoutQueueCap)
 	}
-	const heldBody = `{"error":"temporarily_unavailable","error_description":"this logout is not applied yet: the identity provider has not been reached since this server started, so the logout is held, not applied; keep retrying until you get a success; this server holds at most 256 logouts in memory and a restart loses them"}` + "\n"
+	const heldBody = `{"error":"temporarily_unavailable","error_description":"This server has queued the logout request and has not applied it yet. Retry until you receive a successful response. This server holds up to 256 logout requests in memory. A restart loses queued requests."}` + "\n"
 	const fullBody = `{"error":"temporarily_unavailable","error_description":"this logout is not applied yet and was not held: the held-logout queue is full; keep retrying until you get a success; this server holds at most 256 logouts in memory and a restart loses them"}` + "\n"
 	w := holdToken(t, h, p.env.tokenWithJTI(t, "u0", "j0"))
 	wantStatus(t, "held", w, http.StatusServiceUnavailable)
@@ -410,6 +412,12 @@ func TestLogoutQueue_OneKeyFetchPerAttempt(t *testing.T) {
 	p.sink.mu.Unlock()
 	if err := p.auth.Discover(p.ctx); !errors.Is(err, writoidc.ErrLogoutCutFailed) {
 		t.Fatalf("Discover = %v, want ErrLogoutCutFailed", err)
+	}
+	// After the failed revocation write the logout is still held: a retry gets the held wording.
+	wr := holdToken(t, h, p.env.tokenWithJTI(t, "pairwise-1", "jg"))
+	wantStatus(t, "retry after the failed write", wr, http.StatusServiceUnavailable)
+	if got := wr.Body.String(); !strings.Contains(got, `"error_description":"`+heldDescription+`"`) {
+		t.Errorf("retry after the failed write = %s, want the held wording", got)
 	}
 	if n := p.chaos.count(keysPath); n != 1 {
 		t.Errorf("key requests in the first attempt = %d, want exactly 1", n)

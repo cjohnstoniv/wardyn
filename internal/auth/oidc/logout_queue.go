@@ -323,7 +323,7 @@ func audienceHas(raw json.RawMessage, clientID string) bool {
 // The 503 bodies of the back-channel logout endpoint. Neither promises the logout will be applied: a held one
 // is lost on a restart, so the provider has to keep retrying until it gets a success. 256 is LogoutQueueCap.
 const (
-	logoutHeldText        = "this logout is not applied yet: the identity provider has not been reached since this server started, so the logout is held, not applied; keep retrying until you get a success; this server holds at most 256 logouts in memory and a restart loses them"
+	logoutHeldText        = "This server has queued the logout request and has not applied it yet. Retry until you receive a successful response. This server holds up to 256 logout requests in memory. A restart loses queued requests."
 	logoutRefusedFullText = "this logout is not applied yet and was not held: the held-logout queue is full; keep retrying until you get a success; this server holds at most 256 logouts in memory and a restart loses them"
 )
 
