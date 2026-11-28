@@ -73,6 +73,7 @@ import { BOUNDARY } from "../../lib/boundary-copy";
 import {
   AvailabilityControl,
   AvailabilityDraft,
+  AvailabilityHeldError,
   writeAvailability,
   type AvailabilityDraftValue,
 } from "../wardyn/availability-control";
@@ -522,7 +523,7 @@ function PolicyEditor({
   // then the list, then Only these; a refused list write keeps the editor open
   // on the saved policy, which stays available to everyone meanwhile.
   const [audience, setAudience] = React.useState<AvailabilityDraftValue>({ restricted: false, audiences: [] });
-  const [partial, setPartial] = React.useState<{ policy: RunPolicy; message: string } | null>(null);
+  const [partial, setPartial] = React.useState<{ policy: RunPolicy; message: string; held: boolean } | null>(null);
   // A save refused because the policy was saved since it opened (409 policy_stale): the draft stays in the
   // editor, the shared saved-elsewhere banner offers a copy of it, and Discard reloads the stored policy.
   const [stale, setStale] = React.useState(false);
@@ -625,7 +626,7 @@ function PolicyEditor({
           await writeAvailability("policy", created.id, audience, person, audience.restricted);
         } catch (e) {
           initial.current = { name, specText };
-          setPartial({ policy: created, message: getErrorMessage(e) });
+          setPartial({ policy: created, message: getErrorMessage(e), held: e instanceof AvailabilityHeldError });
           setSaving(false);
           return;
         }
@@ -698,9 +699,17 @@ function PolicyEditor({
         <fieldset disabled={reloading} inert={reloading} className="m-0 min-w-0 space-y-4 border-0 px-0 py-1">
           {partial && (
             <div role="alert" className="flex flex-col gap-1 rounded-lg bg-danger-subtle p-3 text-body text-danger">
-              <b className="font-semibold">{AVAILABILITY.CREATE_PARTIAL_TITLE}</b>
+              <b className="font-semibold">{partial.held ? AVAILABILITY.CREATE_HELD_TITLE : AVAILABILITY.CREATE_PARTIAL_TITLE}</b>
               <span>{partial.message}</span>
-              <span>{audience.restricted ? AVAILABILITY.CREATE_PARTIAL_RESTRICTED : AVAILABILITY.CREATE_PARTIAL_EVERYONE}</span>
+              <span>
+                {partial.held
+                  ? audience.restricted
+                    ? AVAILABILITY.CREATE_HELD_RESTRICTED
+                    : AVAILABILITY.CREATE_HELD_EVERYONE
+                  : audience.restricted
+                    ? AVAILABILITY.CREATE_PARTIAL_RESTRICTED
+                    : AVAILABILITY.CREATE_PARTIAL_EVERYONE}
+              </span>
             </div>
           )}
           {/* ui-secretsPolicies-3: required Name/Spec, marked via the shared

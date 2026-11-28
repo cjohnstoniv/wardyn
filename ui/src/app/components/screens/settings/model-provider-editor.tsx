@@ -45,6 +45,7 @@ import { Input } from "../../ui/input";
 import {
   AvailabilityControl,
   AvailabilityDraft,
+  AvailabilityHeldError,
   writeAvailability,
   type AvailabilityDraftValue,
 } from "../../wardyn/availability-control";
@@ -127,7 +128,7 @@ export function ModelProviderEditor({
   // refused, the editor stays open on the saved provider, with the snapshot
   // the save answered, so a further Save is an edit and not a stale create.
   const [audience, setAudience] = React.useState<AvailabilityDraftValue>({ restricted: false, audiences: [] });
-  const [partial, setPartial] = React.useState<{ list: ModelProvidersList; provider: ModelProvider; message: string } | null>(
+  const [partial, setPartial] = React.useState<{ list: ModelProvidersList; provider: ModelProvider; message: string; held: boolean } | null>(
     null,
   );
   const list = partial?.list ?? listProp;
@@ -199,7 +200,7 @@ export function ModelProviderEditor({
         await writeAvailability("model_provider", next.id, audience, person, audience.restricted);
       } catch (e) {
         const provider = snap.providers.providers?.find((p) => p.id === next.id) ?? next;
-        setPartial({ list: { ...list, ...snap }, provider, message: getErrorMessage(e) });
+        setPartial({ list: { ...list, ...snap }, provider, message: getErrorMessage(e), held: e instanceof AvailabilityHeldError });
         // The row is saved now, with identity as the draft has it: later edits compare against that.
         const kept: ProviderDraft = {
           ...draft!,
@@ -293,9 +294,17 @@ export function ModelProviderEditor({
           <form className="space-y-4" onSubmit={onSubmit}>
             {partial && (
               <div role="alert" className="flex flex-col gap-1 rounded-lg bg-danger-subtle p-3 text-body text-danger">
-                <b className="font-semibold">{AVAILABILITY.CREATE_PARTIAL_TITLE}</b>
+                <b className="font-semibold">{partial.held ? AVAILABILITY.CREATE_HELD_TITLE : AVAILABILITY.CREATE_PARTIAL_TITLE}</b>
                 <span>{partial.message}</span>
-                <span>{audience.restricted ? AVAILABILITY.CREATE_PARTIAL_RESTRICTED : AVAILABILITY.CREATE_PARTIAL_EVERYONE}</span>
+                <span>
+                  {partial.held
+                    ? audience.restricted
+                      ? AVAILABILITY.CREATE_HELD_RESTRICTED
+                      : AVAILABILITY.CREATE_HELD_EVERYONE
+                    : audience.restricted
+                      ? AVAILABILITY.CREATE_PARTIAL_RESTRICTED
+                      : AVAILABILITY.CREATE_PARTIAL_EVERYONE}
+                </span>
               </div>
             )}
             <fieldset disabled={busy || reloading} className="m-0 min-w-0 space-y-4 border-0 p-0">

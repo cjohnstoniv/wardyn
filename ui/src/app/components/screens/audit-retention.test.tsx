@@ -120,7 +120,7 @@ describe("Audit → Retention", () => {
     ).toBeInTheDocument();
 
     const legacy = screen.getByRole("row", { name: /audit_events_legacy/ });
-    expect(within(legacy).getByText("Before 3 Oct 2026")).toBeInTheDocument();
+    expect(within(legacy).getByText("Start of the log until 3 Oct 2026, 12:00:00 UTC")).toBeInTheDocument();
     expect(within(legacy).getByText("2,104,331")).toBeInTheDocument();
     expect(within(legacy).getByText("Closed")).toBeInTheDocument();
     const oct = screen.getByRole("row", { name: /audit_events_2026_10/ });
@@ -240,7 +240,9 @@ describe("Audit → Retention", () => {
       expect(within(dialog).getByRole("button", { name: "Readable export" })).toBeInTheDocument();
       expect(within(dialog).getByRole("button", { name: "Raw archive" })).toBeInTheDocument();
       expect(
-        within(dialog).getByText("The raw archive lets anyone recompute every row hash and the digest without Wardyn."),
+        within(dialog).getByText(
+          "The raw archive lets anyone recompute the digest, and each row's hash, without Wardyn. A row exported without its host detail keeps its stored hash, which cannot be recomputed from the archive; the footer counts these rows as redacted. A super admin's export keeps every row whole.",
+        ),
       ).toBeInTheDocument();
       expect(
         within(dialog).getByText(
