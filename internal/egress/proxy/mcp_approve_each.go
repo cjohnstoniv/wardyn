@@ -112,6 +112,10 @@ type mcpCalls struct {
 	// declined is, by call hash, the approval a person declined for the call. A decline holds for
 	// the run whatever operation key the call is sent with next, so a new key does not ask again.
 	declined map[string]uuid.UUID
+	// decideHook, when set, runs just before every admission (admit, admitKept, admitCall) or claimCall takes
+	// mu, with the approval being claimed (uuid.Nil for an admission). Tests only, to record a decline exactly
+	// before the decision; nil in a running proxy.
+	decideHook func(claiming uuid.UUID)
 }
 
 // mcpCallKey is one call key's state: its current approval, if any, and the approvals already
@@ -142,17 +146,50 @@ type mcpCallKey struct {
 // the approval to rejoin; one with no current approval with none. Another approval of key still undecided
 // keeps an approved one from being spent or passed here: the call takes a waiting slot like a pending one and
 // comes back with that approval to rejoin, so its poll reads the others before it is sent.
-func (c *mcpCalls) admit(key string) (uuid.UUID, approvalState, string) { return c.admitAs(key, true) }
+func (c *mcpCalls) admit(key string) (uuid.UUID, approvalState, string) {
+	return c.admitAs(key, "", true)
+}
 
 // admitKept is admit for a table whose answers hold for the run (host rule holds, host_call_hold.go):
 // an approved key is passed without being spent, so it stays approved.
 func (c *mcpCalls) admitKept(key string) (uuid.UUID, approvalState, string) {
-	return c.admitAs(key, false)
+	return c.admitAs(key, "", false)
 }
 
-func (c *mcpCalls) admitAs(key string, spendApproved bool) (uuid.UUID, approvalState, string) {
+// admitCall is admit for an approve_each MCP call whose hash is hash: a call a person declined for the run
+// comes back apDenied with that decline, decided in the same step that spends an approved key, so a decline
+// recorded before the decision always holds.
+func (c *mcpCalls) admitCall(key, hash string) (uuid.UUID, approvalState, string) {
+	return c.admitAs(key, hash, true)
+}
+
+// claimCall is claimAs for an approve_each MCP call whose hash is hash, decided in one step with the call's
+// run-wide decline: a call a person declined is refused with that decline's id and spends nothing; else
+// claimLocked's answer.
+func (c *mcpCalls) claimCall(key, hash string, id uuid.UUID, read map[uuid.UUID]bool) (uuid.UUID, mcpVerdict) {
+	c.beforeDecide(id)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if did, ok := c.declined[hash]; ok && hash != "" {
+		return did, verdictNo
+	}
+	return c.claimLocked(key, id, read)
+}
+
+// beforeDecide runs decideHook, when set.
+func (c *mcpCalls) beforeDecide(claiming uuid.UUID) {
+	if c.decideHook != nil {
+		c.decideHook(claiming)
+	}
+}
+
+func (c *mcpCalls) admitAs(key, hash string, spendApproved bool) (uuid.UUID, approvalState, string) {
+	c.beforeDecide(uuid.Nil)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if id, ok := c.declined[hash]; ok && hash != "" {
+		return id, apDenied, ""
+	}
 	k := c.byKey[key]
 	switch {
 	case k != nil && k.id != uuid.Nil && k.state == apApproved && !unreadOther(k, nil, k.id):
@@ -460,12 +497,7 @@ func buildMCPCall(id, name []byte, s types.MCPCallScope, progress []byte) []byte
 // pending for it) and waits on the open request up to the harness's window.
 func (x *mcpExchange) awaitCall(w http.ResponseWriter, c approveEachCall) {
 	calls, key := &x.p.mcp.calls, mcpTableKey(c.scope)
-	if id, ok := calls.declinedAs(c.scope.CallSHA256); ok {
-		x.record(egress.Deny, ruleSourceMCPApprovalDenied, id, "a declined call, refused for the run")
-		writeToolError(w, c.id, mcpCallDeclinedText)
-		return
-	}
-	id, state, why := calls.admit(key)
+	id, state, why := calls.admitCall(key, c.scope.CallSHA256)
 	switch {
 	case state == apApproved: // admit spent it for this call
 		x.forwardApproved(w, c, id)
@@ -505,7 +537,7 @@ func (x *mcpExchange) awaitCall(w http.ResponseWriter, c approveEachCall) {
 			switch ar.State {
 			case types.ApprovalApproved:
 				calls.update(key, id, apApproved)
-				did, v := calls.claimAs(key, id, x.p.readOthers(ctx, calls, key, id, settle))
+				did, v := calls.claimCall(key, c.scope.CallSHA256, id, x.p.readOthers(ctx, calls, key, id, settle))
 				if v == verdictSend {
 					x.forwardApproved(w, c, id)
 					return
