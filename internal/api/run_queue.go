@@ -82,12 +82,13 @@ type queuedLaunch struct {
 	Request json.RawMessage `json:"request"`
 	// UnitID is the unit the owner's run context resolved to at launch; nil for the Default unit.
 	UnitID *uuid.UUID `json:"unit_id,omitempty"`
-	// RunIn and OwningUnits are the launch's context choice (contextChoice), re-stamped on the start
-	// so its resolve selects the context the launch did, and sameUnit compares like with like.
+	// RunIn and OwningUnits are the launch's context choice (contextChoice). The start re-stamps RunIn, so its
+	// resolve selects the unit the launch named, and reads the pins again as they stand (queueRepin); sameUnit
+	// then compares the unit they give with UnitID.
 	RunIn       uuid.UUID   `json:"run_in,omitzero"`
 	OwningUnits []uuid.UUID `json:"owning_units,omitempty"`
-	// StrictPins are the choice's strict pins (contextChoice.StrictPins); a launch queued before them
-	// has none.
+	// StrictPins are the launch's strict pins, kept as its record: the start reads them again (queueRepin). A
+	// launch queued before them has none.
 	StrictPins []contextPin `json:"strict_pins,omitempty"`
 	// ProviderID is the model provider the launch chose; the start re-resolves this one, never another.
 	ProviderID string `json:"provider_id,omitempty"`

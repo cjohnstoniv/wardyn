@@ -398,6 +398,9 @@ func (s *Server) queueOwnerStanding(st *queuedStart) *queueEnd {
 // under, and the launch doors the run went through are still open to them. The owner's pool, run
 // type and barrier are the fold's.
 func (s *Server) queueGovernance(st *queuedStart, req createRunRequest) (governanceCeiling, *queueEnd) {
+	if end := s.queueRepin(st, req); end != nil {
+		return governanceCeiling{}, end
+	}
 	cur, err := s.effectiveCeiling(st.ctx)
 	if err != nil {
 		ceilingRunRefusal(err).write(s, st.cw, st.r)
@@ -424,6 +427,23 @@ func (s *Server) queueGovernance(st *queuedStart, req createRunRequest) (governa
 		return governanceCeiling{}, &queueEnd{token: ref.reason, hint: ref.msg}
 	}
 	return ceiling, nil
+}
+
+// queueRepin reads the pins of the workspaces and components the launch attaches again, as they stand now
+// (owningUnitFromRequest), and binds them on the start, so a pin set, moved or made strict while the run waited is
+// judged as a new launch would judge it: refused, or a different unit that ends the run queue_profile_changed. RunIn
+// stays the one the launch resolved to an id.
+func (s *Server) queueRepin(st *queuedStart, req createRunRequest) *queueEnd {
+	owning, strict, err := s.owningUnitFromRequest(st.ctx, req)
+	if err != nil {
+		slog.ErrorContext(st.base, queueStartFailedLogName+": read the launch's pins", slog.String("run_id", st.run.ID.String()), slog.Any("err", err))
+		return &queueEnd{hint: queueStartFailedHint}
+	}
+	st.launch.OwningUnits, st.launch.StrictPins = owning, strict
+	if err := st.bind(st.auth); err != nil {
+		return &queueEnd{hint: queueStartFailedHint}
+	}
+	return nil
 }
 
 // sameUnit reports whether ceiling resolved to the profile the launch recorded (nil for none).
