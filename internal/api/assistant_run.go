@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -122,85 +123,138 @@ func (s *Server) assistantNewRun(ctx context.Context, actor string, binding type
 	if err != nil {
 		return assistantLaunch{}, err
 	}
-	run, token, err := s.newStepRun(ctx, uuid.New(), actor, assistantRunTask, cc, stepRunGoverned(ceiling, false, true), func(run *types.AgentRun) {
+	// The revoke is owed before the identity exists, so no identity is minted without a record that outlives
+	// this server: a start whose record cannot be written is refused before the mint. The record is due only
+	// after assistantMintGrace, longer than the mint and the insert may take (assistantMintAndInsertWithin), and
+	// is deleted once the run row is stored, the run then owning its identity.
+	runID := uuid.New()
+	pr, owes := s.cfg.Store.(store.PendingIdentityRevokes)
+	if owes {
+		if err := boundedStep(ctx, assistantRevokeWithin, func(c context.Context) error {
+			return pr.AddPendingIdentityRevoke(c, runID, assistantMintGrace)
+		}); err != nil {
+			return assistantLaunch{}, fmt.Errorf("record the assistant run's owed identity revoke: %w", err)
+		}
+	}
+	lctx, cancel := context.WithTimeout(ctx, assistantMintAndInsertWithin)
+	defer cancel()
+	run, token, err := s.newStepRun(lctx, runID, actor, assistantRunTask, cc, stepRunGoverned(ceiling, false, true), func(run *types.AgentRun) {
 		run.ModelProviderID = binding.ProviderID
 		run.AutoStopAfterSec = assistantRunLifetimeSec
 	})
 	if err != nil {
+		// A refusal before the mint, or a mint that failed part way: the record stays, and the run watcher
+		// revokes whatever it names once its grace ends.
 		return assistantLaunch{}, err
 	}
-	created, err := s.createRun(ctx, run)
+	created, err := s.createRun(lctx, run)
 	if err != nil {
 		// No row holds the identity newStepRun minted, so it is released here, the person's limit included; ctx
 		// is already detached from the request.
 		s.releaseUnheldIdentity(ctx, run)
 		return assistantLaunch{}, fmt.Errorf("create assistant run: %w", s.stepRunInsertRefusal(ctx, ceiling, err))
 	}
+	if owes {
+		if err := boundedStep(ctx, assistantRevokeWithin, func(c context.Context) error {
+			return pr.DeletePendingIdentityRevoke(c, runID)
+		}); err != nil {
+			slog.WarnContext(ctx, "wardynd: deleting a stored assistant run's owed identity revoke failed; the run watcher deletes it",
+				slog.String("run_id", runID.String()), slog.Any("err", err))
+		}
+	}
 	return assistantLaunch{run: created, token: token, cc: cc, dc: dc, model: binding.Model, policy: policy}, nil
 }
 
-// assistantRevokeWithin bounds each step of the release of a refused launch's identity.
-const assistantRevokeWithin = 10 * time.Second
+const (
+	// assistantRevokeWithin bounds each step of the record and the release of a launch's identity.
+	assistantRevokeWithin = 10 * time.Second
+	// assistantMintAndInsertWithin bounds a launch's mint and run insert together.
+	assistantMintAndInsertWithin = time.Minute
+	// assistantMintGrace is how long the owed revoke of a launch waits before the run watcher takes it: longer
+	// than assistantMintAndInsertWithin, so a row past it names a launch that is no longer minting or inserting.
+	assistantMintGrace = 2 * time.Minute
+)
 
-// releaseUnheldIdentity revokes the identity minted for run, whose row was refused. The owed revoke is written
-// first (store.PendingIdentityRevokes) and deleted once the revoke succeeds, so a revoke that fails, or a server
-// that stops before it, is retried by the run watcher (sweepPendingIdentityRevokes). Each step has its own bound.
+// boundedStep runs f with a bound of its own under ctx.
+func boundedStep(ctx context.Context, within time.Duration, f func(context.Context) error) error {
+	bctx, cancel := context.WithTimeout(ctx, within)
+	defer cancel()
+	return f(bctx)
+}
+
+// releaseUnheldIdentity revokes the identity minted for run, whose row was refused. Its owed revoke, written
+// before the mint (store.PendingIdentityRevokes), is made due at once and deleted once the revoke succeeds, so a
+// revoke that fails, or a server that stops before it, is retried by the run watcher (sweepPendingIdentityRevokes).
+// A row that could not be made due is still taken once its grace ends. Each step has its own bound.
 func (s *Server) releaseUnheldIdentity(ctx context.Context, run types.AgentRun) {
-	bounded := func(f func(context.Context) error) error {
-		bctx, cancel := context.WithTimeout(ctx, assistantRevokeWithin)
-		defer cancel()
-		return f(bctx)
-	}
 	logged := func(what string, err error) {
 		slog.WarnContext(ctx, "wardynd: "+what, slog.String("run_id", run.ID.String()), slog.Any("err", err))
 	}
 	pr, owed := s.cfg.Store.(store.PendingIdentityRevokes)
 	if owed {
-		if err := bounded(func(c context.Context) error { return pr.AddPendingIdentityRevoke(c, run.ID, run.SPIFFEID) }); err != nil {
-			owed = false
-			logged("recording a refused run's owed identity revoke failed; the revoke is tried once", err)
+		if err := boundedStep(ctx, assistantRevokeWithin, func(c context.Context) error {
+			return pr.DuePendingIdentityRevoke(c, run.ID, run.SPIFFEID)
+		}); err != nil {
+			logged("making a refused run's owed identity revoke due failed; the run watcher takes it once its grace ends", err)
 		}
 	}
-	if err := bounded(func(c context.Context) error { return s.cfg.Identity.RevokeRun(c, run.ID) }); err != nil {
-		logged("revoking a refused run's identity failed", err)
+	if err := boundedStep(ctx, assistantRevokeWithin, func(c context.Context) error { return s.cfg.Identity.RevokeRun(c, run.ID) }); err != nil {
+		logged("revoking a refused run's identity failed; the run watcher retries it", err)
 		return
 	}
 	if owed {
-		if err := bounded(func(c context.Context) error { return pr.DeletePendingIdentityRevoke(c, run.ID) }); err != nil {
+		if err := boundedStep(ctx, assistantRevokeWithin, func(c context.Context) error {
+			return pr.DeletePendingIdentityRevoke(c, run.ID)
+		}); err != nil {
 			logged("deleting a refused run's owed identity revoke failed; the run watcher revokes it again", err)
 		}
 	}
 }
 
-// pendingRevokeBatch is how many owed identity revokes one watcher tick takes.
-const pendingRevokeBatch = 50
+const (
+	// pendingRevokeBatch is how many owed identity revokes one watcher tick claims.
+	pendingRevokeBatch = 5
+	// pendingRevokeEach bounds one claimed row: its revoke and its delete.
+	pendingRevokeEach = 2 * time.Second
+	// pendingRevokePassWithin bounds the whole pass, the claim included, so the watcher's later passes are late
+	// by at most this.
+	pendingRevokePassWithin = 5 * time.Second
+)
 
-// sweepPendingIdentityRevokes retries the owed identity revokes that are due, on every watcher tick of every
+// sweepPendingIdentityRevokes settles the owed identity revokes that are due, on every watcher tick of every
 // replica. The claim holds each row off for longer after each try, so a provider that keeps failing is asked less
-// often, and a replica skips the rows another one is taking. A row is deleted once its revoke succeeds, an entry
-// already gone counting as one. Each revoke has its own bound (assistantRevokeWithin).
+// often, and a replica skips the rows another one is taking. The claimed rows are settled side by side, each
+// within pendingRevokeEach, so every row claimed gets its whole try inside the pass's bound; rows not claimed stay
+// due for the next tick. A row whose run row exists is deleted without a revoke: the run owns its identity, and
+// its end revokes it. Any other row is deleted once its revoke succeeds, an entry already gone counting as one.
 func (s *Server) sweepPendingIdentityRevokes(ctx context.Context) error {
 	pr, ok := s.cfg.Store.(store.PendingIdentityRevokes)
 	if !ok || s.cfg.Identity == nil {
 		return nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, pendingRevokePassWithin)
+	defer cancel()
 	due, err := pr.ClaimPendingIdentityRevokes(ctx, pendingRevokeBatch)
 	if err != nil {
 		return err
 	}
-	var errs []error
-	for _, p := range due {
-		rctx, cancel := context.WithTimeout(ctx, assistantRevokeWithin)
-		err := s.cfg.Identity.RevokeRun(rctx, p.RunID)
-		cancel()
-		if err != nil {
-			errs = append(errs, fmt.Errorf("revoke run %s identity (try %d): %w", p.RunID, p.Attempts, err))
-			continue
-		}
-		if err := pr.DeletePendingIdentityRevoke(ctx, p.RunID); err != nil {
-			errs = append(errs, err)
-		}
+	errs := make([]error, len(due))
+	var wg sync.WaitGroup
+	for i, p := range due {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = boundedStep(ctx, pendingRevokeEach, func(c context.Context) error {
+				if !p.RunStored {
+					if err := s.cfg.Identity.RevokeRun(c, p.RunID); err != nil {
+						return fmt.Errorf("revoke run %s identity (try %d): %w", p.RunID, p.Attempts, err)
+					}
+				}
+				return pr.DeletePendingIdentityRevoke(c, p.RunID)
+			})
+		}()
 	}
+	wg.Wait()
 	return errors.Join(errs...)
 }
 

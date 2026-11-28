@@ -13,7 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Security
 
-- An assistant start refused when its run is stored now records the run identity minted for it as owed a revoke before revoking it, and the run watcher retries a revoke that failed, waiting longer after each try, until one succeeds. On split-role installs the migration grants `SELECT, INSERT, UPDATE, DELETE` on the new `pending_identity_revokes` table to every role granted `DELETE` on `run_attach_leases`, other than that table's owner.
+- An assistant start now records that its run identity is owed a revoke before minting it, and is refused when that record cannot be written. The record is deleted once the run is stored. When the start stops before that, or its run is refused, the run watcher revokes the identity, retrying a failed revoke with a longer wait after each try until one succeeds, without delaying the watcher's other work by more than 5 seconds a tick. On split-role installs the migration grants `SELECT, INSERT, UPDATE, DELETE` on the new `pending_identity_revokes` table to every role granted `DELETE` on `run_attach_leases`, other than that table's owner.
 
 ## [0.11.0-rc.5] — 2026-11-27
 

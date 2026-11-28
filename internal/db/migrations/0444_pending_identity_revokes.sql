@@ -3,11 +3,13 @@
 
 -- Run identities owed a revoke.
 --
--- pending_identity_revokes holds a run identity the server minted for a run whose row was then refused, so no run
--- row holds it and no run end revokes it. The row is written before the server's own revoke and deleted once a revoke
--- succeeds, so a server that stops between the two still leaves it. The run watcher retries each due row: a try sets
--- next_attempt_at forward first (its claim hold, longer after each try) and counts it in attempts. The table has no
--- link to agent_runs, since the run was never stored. No credential is stored: only the run id and its SPIFFE id.
+-- pending_identity_revokes records that a run identity is owed a revoke, written before the server mints it, so no
+-- identity exists without a record that outlives the server. The row is due only after a grace longer than the mint
+-- and the run insert may take, and is deleted once the run row is stored (the run then owns its identity) or a
+-- revoke succeeds; a refused insert makes it due at once and records the SPIFFE id. The run watcher takes each due
+-- row: a try sets next_attempt_at forward first (its claim hold, longer after each try) and counts it in attempts,
+-- and a row whose run row exists is deleted without a revoke. The table has no link to agent_runs, since the run
+-- may never be stored. No credential is stored: only the run id and its SPIFFE id.
 --
 -- The app role is granted the table here, found from the catalog and never by name: every role but the owner that
 -- holds DELETE on run_attach_leases gets SELECT, INSERT, UPDATE, DELETE, after every other role loses what it held.
