@@ -98,7 +98,9 @@ test.describe("walls: the run scene", () => {
     await page.goto(RUN_PATH);
     await expect(page.getByTestId("walls-slot")).toBeVisible();
     await expect(page.getByText(C.ORG_EXIT, { exact: true }).first()).toBeVisible();
-    await expect(page.locator('[class*="danger"],[class*="warning"]')).toHaveCount(0);
+    // The Walls view is everything in <main>: the live line, the HUD, the scene and its side panels (it portals
+    // nothing). The shell around it, its host banners and the nav's count badges, is not the Walls view.
+    await expect(page.getByRole("main").locator('[class*="danger"],[class*="warning"]')).toHaveCount(0);
     rec.stop();
     const routeB = rec.requests.filter((u) => /\/runs\/[^/]+\/walls$/.test(new URL(u).pathname));
     expect(routeB, "the unit admin read GET /runs/{id}/walls").toEqual([]);
