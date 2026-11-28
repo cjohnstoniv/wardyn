@@ -30,13 +30,19 @@ const (
 	// maxDecisionBatchBody caps a batch post: proxy.MaxDecisionBatch records, each far under maxJSONBody.
 	maxDecisionBatchBody = 4 << 20
 	// A batch row's time is the proxy's queue time when it is at most decisionBatchPast before the post's
-	// arrival and at most decisionBatchSkew after it, else the arrival time (that row then does not dedupe on
-	// a retry).
+	// arrival and at most decisionBatchSkew after it, else the arrival time. A retry finds the row by its run
+	// and id, so a restamped row is not stored twice.
 	decisionBatchPast = 10 * time.Minute
 	decisionBatchSkew = 5 * time.Minute
 	// A replay from the proxy's spool (proxy.DecisionReplayHeader) keeps each record's own time back to this
 	// long before the post's arrival, or the run's start when that is later: the longest outage the spool's
 	// 50,000 records span.
+	//
+	// It is also the window of the dedupe, and a different thing: a decision's rows are found again by (run,
+	// id) among the rows the database recorded within this long, measured from the first one's recorded_at,
+	// the first database append, and never from a time the proxy sent. A retried decision is stored once if it
+	// arrives within 24 hours of the first time the control plane stored it; a later delivery can still store a
+	// second row (store.WithDecisionReplay).
 	decisionReplayPast = 24 * time.Hour
 )
 
@@ -291,8 +297,9 @@ func validDecisionBatch(b proxy.DecisionBatch) bool {
 // rows in one call through the audit chain (audit.RecordBatch), under one take of the chain lock.
 //
 // Each record's rows take the record's id (its llm.scan.* row an id derived from it) and, inside the window
-// (wider for a replay from the proxy's spool), its queue time, and are recorded as replays: a retried batch adds no row twice, and a row an earlier
-// attempt stored is held, not counted again. The answer is a 202 once every durable egress row was appended,
+// (wider for a replay from the proxy's spool), its queue time, and are recorded as decision replays
+// (store.WithDecisionReplay): a row an earlier attempt stored, found by its run and id, is held, not stored
+// or counted again. The answer is a 202 once every durable egress row was appended,
 // held or spooled, else the retryable 503. A decision is counted on the attempt that appended its row, or, for
 // a spooled row, on the attempt that answers 202. Sink emits of spooled rows wait for the attempt that answers
 // 202 or carries the final mark, so a row spooled on several attempts reaches the sinks once.
@@ -337,7 +344,7 @@ func (s *Server) handlePostDecisionBatch(w http.ResponseWriter, r *http.Request,
 		}
 	}
 
-	rctx, out := audit.WithBatchOutcome(store.WithAuditReplay(ctx))
+	rctx, out := audit.WithBatchOutcome(store.WithDecisionReplay(ctx, decisionReplayPast))
 	if s.cfg.Audit == nil {
 		for _, ev := range evs {
 			audit.NoteBatch(rctx, ev.ID, audit.BatchAppended)

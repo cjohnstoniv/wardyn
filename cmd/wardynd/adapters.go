@@ -562,7 +562,7 @@ func (r spoolingRecorder) Record(ctx context.Context, ev types.AuditEvent) error
 		slog.Any("err", err),
 	)
 	if r.spool != nil {
-		if ferr := r.spool.Append(ev); ferr != nil {
+		if ferr := r.spool.AppendCtx(ctx, ev); ferr != nil {
 			slog.ErrorContext(ctx, "wardynd: AUDIT FALLBACK SPOOL FAILED (EVENT LOST)",
 				slog.String("action", ev.Action),
 				slog.Any("err", ferr),

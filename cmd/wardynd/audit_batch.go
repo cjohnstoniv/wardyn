@@ -93,7 +93,7 @@ func (r sealingRecorder) RecordBatch(ctx context.Context, evs []types.AuditEvent
 		}
 		slog.WarnContext(ctx, "wardynd: a subject's audit key could not be had; the row is held in the audit spool sealed under the pending key and is re-sealed by the drain",
 			slog.String("action", ev.Action))
-		if err := r.spool.Append(sealed); err != nil {
+		if err := r.spool.AppendCtx(ctx, sealed); err != nil {
 			refuse(ev, err)
 			continue
 		}
@@ -127,7 +127,7 @@ func (r spoolingRecorder) RecordBatch(ctx context.Context, evs []types.AuditEven
 	}
 	lost := false
 	for _, ev := range evs {
-		if ferr := r.spool.Append(ev); ferr != nil {
+		if ferr := r.spool.AppendCtx(ctx, ev); ferr != nil {
 			slog.ErrorContext(ctx, "wardynd: AUDIT FALLBACK SPOOL FAILED (EVENT LOST)",
 				slog.String("action", ev.Action),
 				slog.Any("err", ferr),

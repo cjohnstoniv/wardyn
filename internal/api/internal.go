@@ -65,16 +65,21 @@ func (s *Server) handlePostDecision(w http.ResponseWriter, r *http.Request) {
 		s.decisionTouch(ctx, runID, kind, isOver, dl)
 	}
 	primary, extra := s.decisionEvents(ctx, claims, r.RemoteAddr, dl)
-	s.identifySingleDecision(r, primary, extra)
+	// A batch record posted alone carries its identity, and is then stored once however often it is posted
+	// (store.WithDecisionReplay); any other single post stores a row each time.
+	rctx := ctx
+	if s.identifySingleDecision(r, primary, extra) {
+		rctx = store.WithDecisionReplay(ctx, decisionReplayPast)
+	}
 	if !decisionDurable(dl) {
-		s.recordAudit(ctx, *primary)
+		s.recordAudit(rctx, *primary)
 		writeJSON(w, http.StatusAccepted, nil)
 		return
 	}
-	kept := s.recordAuditDurably(ctx, *primary)
+	kept := s.recordAuditDurably(rctx, *primary)
 	s.decisionAfter(ctx, dl)
 	for _, ev := range extra {
-		s.recordAudit(ctx, ev)
+		s.recordAudit(rctx, ev)
 	}
 	answerDecisionPost(w, kept)
 }
