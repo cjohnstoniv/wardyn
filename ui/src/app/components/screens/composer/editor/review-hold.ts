@@ -9,15 +9,25 @@
 // (Codes: internal/assistant/dropped.go.)
 import type { AssistantDropped } from "../../../../lib/api/assistant";
 
+const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+
 /**
- * Whether the draft, as it would be saved, sets the field. The server names a clamped field by its leaf (for example
- * `first_use_approval`), while a template carries it inside its document, so the whole body is searched at any depth.
+ * The policy the server clamps, as the draft would be saved: a run's body is its policy, and a template carries it in
+ * its document's intent (inline_policy). Nothing else in a template is clamped, and the intent's own fields (its
+ * resources, for one, the run's size request) are not the policy's.
  */
+function policyOf(draft: unknown): Record<string, unknown> | null {
+  if (!isObject(draft)) return null;
+  if (!("document" in draft)) return draft;
+  const doc = draft.document;
+  const policy = isObject(doc) && isObject(doc.intent) ? doc.intent.inline_policy : undefined;
+  return isObject(policy) ? policy : null;
+}
+
+/** Whether the draft, as it would be saved, sets the field. The server names a clamped field by its policy key (for example `first_use_approval`). */
 export function draftSets(draft: unknown, field?: string): boolean {
-  if (!field || draft === null || typeof draft !== "object") return false;
-  if (Array.isArray(draft)) return draft.some((v) => draftSets(v, field));
-  const body = draft as Record<string, unknown>;
-  return (body[field] !== undefined && body[field] !== null) || Object.values(body).some((v) => draftSets(v, field));
+  const policy = policyOf(draft);
+  return !!field && !!policy && policy[field] !== undefined && policy[field] !== null;
 }
 
 /** A clamped field the draft does not set: the server filling in a default, shown and never held. */

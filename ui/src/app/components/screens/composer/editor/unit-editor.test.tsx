@@ -267,6 +267,30 @@ describe("a unit that moved after the draft read it", () => {
     expect(sentBody()).toEqual({ name: "Payments", ceiling: STORED.ceiling, limits: TIGHTER.limits });
   });
 
+  it("checks the draft again when the unit was moved under another parent, whose walls its overlay is judged against", async () => {
+    await open();
+    press("name", T.PART_ACCEPT);
+    await settle(400);
+    read.mockResolvedValue({ profiles: [{ ...STORED, parent_id: "u0" }], assignments: [] } as never);
+    fireEvent.click(proposeButton());
+    await settle();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.getAllByRole("alert").map((a) => a.textContent)).toContain(T.UNIT_CHANGED);
+    expect(proposeButton()).toBeDisabled();
+  });
+
+  it("names the version of the read that found the unit as checked, so a change landing after it is refused", async () => {
+    read.mockResolvedValue({ profiles: [{ ...STORED, updated_at: "2026-11-01T00:00:00Z" }], assignments: [] } as never);
+    await open();
+    press("name", T.PART_ACCEPT);
+    await settle(400);
+    // Someone saved the unit since, changing nothing the draft carries: the save names the newer version.
+    read.mockResolvedValue({ profiles: [{ ...STORED, updated_at: "2026-11-02T00:00:00Z" }], assignments: [] } as never);
+    fireEvent.click(proposeButton());
+    await settle();
+    expect(sentBody()).toEqual({ name: "Payments", ceiling: STORED.ceiling, limits: STORED.limits, expected_updated_at: "2026-11-02T00:00:00Z" });
+  });
+
   it("does not mind a change to a field the person accepted, which the save replaces anyway", async () => {
     await open();
     press("ceiling", T.PART_ACCEPT);

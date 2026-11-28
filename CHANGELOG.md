@@ -13,6 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Added
 
+- A unit update (`PUT /governance/units/{id}`) may name the `updated_at` it read as `expected_updated_at`; if the unit was saved since, nothing is written and the answer is `409` `governance_unit_stale`. A body without it is written as before. Unit changes drafted with the assistant always send it, so a rename can no longer put back a quota another administrator tightened after the draft read the unit.
 - An optional mutual TLS check on the proxy-to-control-plane hop (`WARDYN_INTERNAL_MTLS`, off by default; needs the SPIRE identity provider and the Kubernetes runner); the run token is still checked on every request (#4074).
 
 ### Changed

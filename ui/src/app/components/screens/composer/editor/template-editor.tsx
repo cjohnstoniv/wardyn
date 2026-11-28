@@ -39,6 +39,12 @@ async function readStored(id: string): Promise<Started | null> {
   return { revision: found.revision, base };
 }
 
+// The server compares a group by its trimmed, lower-case name (CanonicalGroupSubject), so a group differing only in case is
+// the same audience.
+const audienceOf = (body: Record<string, unknown> | undefined, f: string) => {
+  const v = body?.[f];
+  return f === "group_id" && typeof v === "string" ? v.trim().toLowerCase() : v;
+};
 const AUDIENCE = ["scope", "group_id"];
 
 // The name and description live in the document too, and the server refuses a body whose two copies differ.
@@ -87,8 +93,10 @@ export function TemplateEditor({ proposal, sessionId, target = { kind: "template
       subject={(draft) => (typeof draft.name === "string" ? draft.name : "")}
       shape={inSync}
       footer={({ draft, accepted, current }) => {
-        // An update cannot move a template to another audience: the person copies it to publish it elsewhere.
-        const moved = editing && AUDIENCE.some((f) => f in accepted && accepted[f] !== from?.base[f]);
+        // An update cannot move a template to another audience, or make it another kind: the server refuses both, and the
+        // checks judge the draft as the stored kind. The person copies it to publish it elsewhere, or saves a new one.
+        const moved = editing && AUDIENCE.some((f) => f in accepted && audienceOf(accepted, f) !== audienceOf(from?.base, f));
+        const rekinded = editing && typeof accepted.kind === "string" && accepted.kind !== "" && accepted.kind !== from?.base.kind;
         return (
           <>
             {moved && (
@@ -96,7 +104,12 @@ export function TemplateEditor({ proposal, sessionId, target = { kind: "template
                 {T.TEMPLATE_AUDIENCE}
               </p>
             )}
-            <SaveBar kind="template" target={target} sessionId={sessionId} draft={draft} ready={current && !moved} revision={from?.revision ?? null} />
+            {rekinded && (
+              <p role="alert" className="text-body text-danger">
+                {T.TEMPLATE_KIND}
+              </p>
+            )}
+            <SaveBar kind="template" target={target} sessionId={sessionId} draft={draft} ready={current && !moved && !rekinded} revision={from?.revision ?? null} />
           </>
         );
       }}

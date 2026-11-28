@@ -127,6 +127,67 @@ describe("a unit change", () => {
     releaseEdits("s-race");
   });
 
+  it("sends nothing, and says so, when the draft changes while the guard is reading the stored body", async () => {
+    let release: (ok: boolean) => void = () => undefined;
+    const guard = vi.fn(() => new Promise<boolean>((ok) => (release = ok)));
+    const { again } = bar({ guard });
+    propose();
+    await waitFor(() => expect(guard).toHaveBeenCalledTimes(1));
+    // The person changes the draft while the guard is still pending; the checks never judged it.
+    again({ draft: { ...UNIT, name: "Unchecked" }, guard });
+    await act(async () => release(true));
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.getByText(T.DRAFT_CHANGED)).toBeInTheDocument();
+    expect(screen.queryByText(T.SAVED)).toBeNull();
+  });
+
+  it("sends nothing when a fresh check holds the same draft while the session's edits are still posting", async () => {
+    let taken: (v: { seq: number }) => void = () => undefined;
+    const edits = vi.spyOn(assistant, "postEdits").mockImplementation(() => new Promise((ok) => (taken = ok)));
+    postEdit("s-hold", { name: "Payments" }, new Map([["name", '"Payments"']]));
+    const { again } = bar({ sessionId: "s-hold" });
+    propose();
+    // The body is the same, but the checks no longer offer it (a fresh check clamped a field it sets), and then do again.
+    again({ ready: false });
+    again({ ready: true });
+    await act(async () => taken({ seq: 1 }));
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.getByText(T.DRAFT_CHANGED)).toBeInTheDocument();
+    edits.mockRestore();
+    releaseEdits("s-hold");
+  });
+
+  it("sends nothing once the bar is gone, as when the last accepted part is discarded while the edits post", async () => {
+    let taken: (v: { seq: number }) => void = () => undefined;
+    const edits = vi.spyOn(assistant, "postEdits").mockImplementation(() => new Promise((ok) => (taken = ok)));
+    postEdit("s-gone", { name: "Payments" }, new Map([["name", '"Payments"']]));
+    const { unmount } = bar({ sessionId: "s-gone" });
+    propose();
+    unmount();
+    await act(async () => taken({ seq: 1 }));
+    expect(fetchMock).not.toHaveBeenCalled();
+    edits.mockRestore();
+    releaseEdits("s-gone");
+  });
+
+  it("names the unit's version as the editor reads it once the guard has run, and nothing when it has none", async () => {
+    fetchMock.mockImplementation(async () => json(200, { unit: { id: "u1" }, warnings: [] }));
+    let version = "2026-11-01T00:00:00Z";
+    const guard = vi.fn(async () => {
+      version = "2026-11-02T00:00:00Z";
+      return true;
+    });
+    const { unmount } = bar({ guard, expectedUpdatedAt: () => version });
+    propose();
+    await screen.findByText(T.SAVED);
+    expect(sent()[0].body).toEqual({ ...UNIT, expected_updated_at: "2026-11-02T00:00:00Z" });
+    unmount();
+    bar({ expectedUpdatedAt: () => undefined });
+    propose();
+    await screen.findByText(T.SAVED);
+    expect(sent()[1].body).toEqual(UNIT);
+  });
+
   it("keeps the write back when the editor's guard says the stored body moved", async () => {
     const guard = vi.fn().mockResolvedValue(false);
     bar({ guard });

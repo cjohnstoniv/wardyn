@@ -357,6 +357,8 @@ export interface GovernanceUnitInput {
   mode?: "own_walls" | "pass_through";
   // Absent keeps the stored locks on a PUT; [] clears them.
   locked_knobs?: string[];
+  // A PUT naming the updated_at it read is refused (409 governance_unit_stale) when the unit was saved since; absent, it is not compared.
+  expected_updated_at?: string;
 }
 
 // governanceUnitResponse: the saved row plus the OMISSION warnings the

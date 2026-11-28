@@ -196,6 +196,7 @@ export const ASSISTANT = {
   UNIT_MISSING: "This profile isn't in your list, so it can't be saved here.", // PROPOSED: not on the board
   TEMPLATE_MISSING: "This template isn't in your list, so it can't be saved here.", // PROPOSED: not on the board
   TEMPLATE_AUDIENCE: "An update cannot move a template to another audience. Copy the template to publish it elsewhere.", // PROPOSED: not on the board
+  TEMPLATE_KIND: "An update cannot make a template another kind. Save it as a new one instead.", // PROPOSED: not on the board
   UNIT_CHANGED: "This unit changed since the draft began. The draft is checked again against it, and nothing was saved. Save again once it has.", // PROPOSED: not on the board
   DRAFT_CHANGED: "The draft changed while it was waiting to be saved. Nothing was saved. Check it and save again.", // PROPOSED: not on the board
   NOTE_NOT_NEEDED: "It applied at once, so your note was not attached to a change.", // PROPOSED: not on the board

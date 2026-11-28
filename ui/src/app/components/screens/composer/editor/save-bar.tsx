@@ -43,6 +43,8 @@ export interface SaveBarProps {
    * back: the editor has something to say first (the stored unit moved under the draft).
    */
   guard?: () => Promise<boolean>;
+  /** A unit change names the unit's updated_at, read once the guard has run: a unit saved after it refuses the write. */
+  expectedUpdatedAt?: () => string | undefined;
 }
 
 type Outcome =
@@ -50,7 +52,7 @@ type Outcome =
   | { done: "held"; change: GovernanceChange; noteFailed?: string }
   | { failed: string; details?: readonly string[] };
 
-export function SaveBar({ kind, target, sessionId, draft, ready, revision, guard }: SaveBarProps) {
+export function SaveBar({ kind, target, sessionId, draft, ready, revision, guard, expectedUpdatedAt }: SaveBarProps) {
   const id = React.useId();
   const key = JSON.stringify(draft);
   const [why, setWhy] = React.useState("");
@@ -58,11 +60,20 @@ export function SaveBar({ kind, target, sessionId, draft, ready, revision, guard
   const [busy, setBusy] = React.useState(false);
   const [outcome, setOutcome] = React.useState<Outcome | null>(null);
   // A save's answer belongs to the draft it sent: a draft that changed meanwhile is a new save, and the old answer is dropped.
+  // A save waiting for the edits is dropped too when the draft changes, when the checks stop offering it (a fresh check
+  // holds it, or one is running), and when the bar goes away (the last accepted part discarded). The count moves in the
+  // render that shows the change, so a waiting save never reads a draft its count does not cover.
   const generation = React.useRef(0);
-  React.useEffect(() => {
-    generation.current += 1;
-    setOutcome(null);
-  }, [key]);
+  const seen = React.useRef({ key, ready });
+  if (seen.current.key !== key || (seen.current.ready && !ready)) generation.current += 1;
+  seen.current = { key, ready };
+  React.useEffect(() => setOutcome(null), [key]);
+  React.useEffect(
+    () => () => {
+      generation.current += 1;
+    },
+    [],
+  );
 
   // The write reads the draft when the session's edits are in, not when the button was pressed.
   const latest = React.useRef(draft);
@@ -74,7 +85,8 @@ export function SaveBar({ kind, target, sessionId, draft, ready, revision, guard
   const waitingForRevision = kind === "template" && updating && typeof revision !== "number";
 
   const saveUnit = async (answer: (o: Outcome) => void) => {
-    const input = latest.current as unknown as GovernanceUnitInput;
+    const version = expectedUpdatedAt?.();
+    const input = { ...(latest.current as unknown as GovernanceUnitInput), ...(version ? { expected_updated_at: version } : {}) };
     try {
       const res = await governance.updateProfile(target.id ?? "", input, headers);
       answer({ done: "saved", warnings: res.warnings });
@@ -111,9 +123,11 @@ export function SaveBar({ kind, target, sessionId, draft, ready, revision, guard
       // The server holds the draft the assistant reads; a save goes out only once every edit is posted and none failed.
       // The save runs in the turn the queue is found idle, so no edit slips in between; a post that failed is sent again once.
       const sent = await afterEdits(sessionId, async () => {
-        // The draft moved while the edits were posting: what was checked is not what would be sent.
+        // The draft moved, or the checks stopped offering it, while the edits were posting: what was checked is not what would be sent.
         if (generation.current !== mine) return setOutcome({ failed: T.DRAFT_CHANGED });
         if (guard && !(await guard())) return;
+        // The guard reads the stored body, which takes a moment: an edit made meanwhile is a draft nobody checked.
+        if (generation.current !== mine) return setOutcome({ failed: T.DRAFT_CHANGED });
         await (kind === "unit" ? saveUnit(answer) : saveTemplateDraft(answer));
       });
       if ("failure" in sent) answer({ failed: sent.failure });

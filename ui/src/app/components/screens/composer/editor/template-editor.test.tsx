@@ -17,9 +17,10 @@ import { templatesApi } from "../../templates/templates-api";
 import { carryKept, type EditorProposal } from "./run-editor";
 import { TemplateEditor, type TemplateEditorProps } from "./template-editor";
 
-// The document as the server stores it: its own name, a coverage, and the policy the clamp names by its leaf.
-const DOC = { api_version: "wardyn/v1", kind: "RunTemplate", name: "Frontend", coverage: "full", intent: { image: "stored", inline_policy: { first_use_approval: "wait_for_review" } } };
-const NEW_DOC = { api_version: "wardyn/v1", kind: "RunTemplate", name: "Frontend 2", coverage: "full", intent: {} };
+// The document as the server stores it: its own name, a full coverage (a run mode and an attachment choice, which full
+// coverage requires), and the policy the clamp names by its key.
+const DOC = { api_version: "wardyn/v1", kind: "RunTemplate", name: "Frontend", coverage: "full", intent: { image: "stored", interactive: true, no_repositories_or_drives: true, inline_policy: { first_use_approval: "wait_for_review" } } };
+const NEW_DOC = { api_version: "wardyn/v1", kind: "RunTemplate", name: "Frontend 2", coverage: "full", intent: { interactive: true, no_repositories_or_drives: true } };
 const PROPOSAL: EditorProposal = { parts: [{ section: "name", value: "Frontend 2" }, { section: "document", value: NEW_DOC }], dropped: [] };
 const VALID: AssistantChecks = { valid: true, errors: [], review: { verdict: "not_checked" }, risk: null, approvals_needed: 0, dropped: [] };
 const edits = vi.spyOn(assistant, "postEdits");
@@ -126,6 +127,46 @@ describe("an edit of a stored template", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(T.TEMPLATE_AUDIENCE);
     expect(save()).toBeDisabled();
     fireEvent.click(save());
+    await settle();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("does not hold Save for the same group named in another case, which the server takes as the same audience", async () => {
+    await editor({ target: { kind: "template", id: "t1" }, proposal: { parts: [{ section: "group_id", value: " G1 " }], dropped: [] } });
+    accept("group_id");
+    await settle(400);
+    expect(screen.queryByText(T.TEMPLATE_AUDIENCE)).toBeNull();
+    expect(save()).toBeEnabled();
+  });
+
+  it("holds Save, with the reason, for an accepted change of kind on an update, which the server refuses", async () => {
+    await editor({ target: { kind: "template", id: "t1" }, proposal: { parts: [{ section: "kind", value: "policy" }], dropped: [] } });
+    accept("kind");
+    await settle(400);
+    expect(screen.getByRole("alert")).toHaveTextContent(T.TEMPLATE_KIND);
+    // The draft now says policy, so the button names a policy save.
+    const button = screen.getByRole("button", { name: NR_SAVE.CONFIRM_POLICY });
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    await settle();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing when the only accepted part is discarded while the save waits for the session's edits", async () => {
+    let taken: (v: { seq: number }) => void = () => undefined;
+    edits.mockImplementation(() => new Promise((ok) => (taken = ok)));
+    await editor({ target: { kind: "template", id: "t1" } });
+    accept("name");
+    await settle(400);
+    fireEvent.click(save());
+    await settle();
+    // The bar goes with the last accepted part; the save it was waiting to send goes with it.
+    fireEvent.click(Array.from(document.querySelector("[data-section=name]")!.querySelectorAll("button")).find((b) => b.textContent === T.PART_DISCARD) as HTMLButtonElement);
+    await settle();
+    expect(screen.queryByRole("button", { name: NR_SAVE.CONFIRM_TEMPLATE })).toBeNull();
+    await act(async () => taken({ seq: 1 }));
+    await settle(400);
+    await act(async () => taken({ seq: 2 }));
     await settle();
     expect(fetchMock).not.toHaveBeenCalled();
   });
