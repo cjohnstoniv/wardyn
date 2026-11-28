@@ -669,6 +669,13 @@ func (c *MacVMConfig) keptFolderAt(dir string) (keptFolder, bool) {
 	return keptFolder{dir: dir, rec: rec}, true
 }
 
+// isKeptOldGeneration reports whether name is an old generation of a kept machine that a failed tools update
+// moved aside (<key>.update.old-<id>): not a machine, but the person's old disk until a delete or an erase.
+func isKeptOldGeneration(name string) bool {
+	key, _, ok := strings.Cut(name, macvm.OldGenerationInfix)
+	return ok && isKeptKey(key)
+}
+
 // isKeptKey reports whether name is a kept machine's folder: its key, 12 hex digits (macvm.RunKey). The
 // kept folder also holds each machine's lock, a tools update's staging (<key>.update and its lock), a
 // start's reservation (<key>.reserve) and the reservations' lock (.reserve.lock), which are never machines.
@@ -736,6 +743,18 @@ func (d *Driver) KeptMachines() (*runnerwire.MacVMKept, error) {
 		out.WorstBytes += keptWorstOf(f.dir)
 		out.AllocatedBytes += n
 		out.Machines = append(out.Machines, m)
+	}
+	// An old copy a failed tools update moved aside holds its disk until it is removed: it counts, though it is no machine.
+	des, err := os.ReadDir(c.Layout.KeptDir())
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("docker: read the kept machines: %w", err)
+	}
+	for _, de := range des {
+		if p := filepath.Join(c.Layout.KeptDir(), de.Name()); de.IsDir() && isKeptOldGeneration(de.Name()) {
+			n, _ := macvm.KeptAllocatedBytes(p)
+			out.WorstBytes += keptWorstOf(p)
+			out.AllocatedBytes += n
+		}
 	}
 	return out, nil
 }

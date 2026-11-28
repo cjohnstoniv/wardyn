@@ -6,6 +6,7 @@
 package docker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -497,4 +498,46 @@ func TestKeptCheckResumeRefusesWhileAnOldCopyIsBeside(t *testing.T) {
 		t.Fatalf("a tools update ran on the refused copy: %v", tools.dirs)
 	}
 	wantKept(t, "the refused resume", true, filepath.Join(dir, macvm.DiskFile), filepath.Join(old, "disk.img"))
+}
+
+// The Mac's kept-disk limit counts an old copy a failed tools update left, though it is no machine.
+func TestKeptLimitCountsAnOldCopy(t *testing.T) {
+	r, _ := newKeptRig(t)
+	man, err := r.d.refuseMacVMSpec(macSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.c.LimitBytes = keptWorst(man) // room for one machine
+	plantCopy(t, r.c.keptDir(uuid.New()), uuid.NewString())
+	if _, err := r.c.reserveKept(keptSpec(uuid.New(), macvm.KeptNew), &man, &macvm.KeptRun{}); err == nil || !strings.HasPrefix(err.Error(), "This Mac keeps machines up to") {
+		t.Fatalf("a new machine beside an old copy that fills the limit: %v; want the Mac-limit refusal", err)
+	}
+}
+
+// The inventory counts an old copy in its totals and lists no machine for it.
+func TestKeptInventoryCountsAnOldCopy(t *testing.T) {
+	r, _ := newKeptRig(t)
+	id := uuid.New()
+	dir := keptMachine(t, r, id)
+	before, err := r.d.KeptMachines()
+	if err != nil || before == nil {
+		t.Fatalf("KeptMachines = %+v, %v", before, err)
+	}
+	old := plantCopy(t, dir, id.String())
+	if err := os.WriteFile(filepath.Join(old, "disk.img"), bytes.Repeat([]byte("x"), 1<<20), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	after, err := r.d.KeptMachines()
+	if err != nil || after == nil {
+		t.Fatalf("KeptMachines = %+v, %v", after, err)
+	}
+	if want := keptWorstOf(old); want <= 0 || after.WorstBytes-before.WorstBytes != want {
+		t.Errorf("WorstBytes grew by %d, want %d", after.WorstBytes-before.WorstBytes, want)
+	}
+	if got := after.AllocatedBytes - before.AllocatedBytes; got < 1<<20 {
+		t.Errorf("AllocatedBytes grew by %d, want at least the old copy's 1 MiB disk", got)
+	}
+	if len(after.Machines) != 1 || after.Machines[0].ID != id.String() {
+		t.Errorf("Machines = %+v, want only %s", after.Machines, id)
+	}
 }
