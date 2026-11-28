@@ -41,7 +41,7 @@ func (d *Driver) claimWarm(ctx context.Context, spec runner.SandboxSpec, class t
 	}
 	var ready []*corev1.Pod
 	for i := range list.Items {
-		if warmPodReady(&list.Items[i], p.Name) {
+		if warmPodReady(&list.Items[i], p.Name) && placeholderSized(&list.Items[i], p) == nil {
 			ready = append(ready, &list.Items[i])
 		}
 	}

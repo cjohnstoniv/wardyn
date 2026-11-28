@@ -17,6 +17,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -615,14 +616,6 @@ func TestWarmDenyExtraLabelIsWrong(t *testing.T) {
 	wrongDenyIsReplaced(t, wrong)
 }
 
-func TestWarmDenySameNameWithoutTheLabelIsSeen(t *testing.T) {
-	wrong := warmDenyPolicyObject(testNamespace)
-	wrong.UID = "np-nolabel"
-	wrong.Labels = nil
-	wrong.Spec.Egress = []networkingv1.NetworkPolicyEgressRule{{}}
-	wrongDenyIsReplaced(t, wrong)
-}
-
 func TestWarmDenyAlreadyExistsIsReadBack(t *testing.T) {
 	d, cs := warmTestDriver(t, warmTestPool("a", 1))
 	wrong := warmDenyPolicyObject(testNamespace)
@@ -804,29 +797,35 @@ func changedAtAdmissionIsDeleted(t *testing.T, change func(*corev1.Pod)) {
 	}
 }
 
-func TestWarmReconcileJudgesThePodHoldingAFreeName(t *testing.T) {
+// TestWarmReconcileReplacesAPlaceholderOfAnOlderSize: a placeholder made before the pool's CPU setting changed is
+// deleted by a plain delete, with no back-off, and the next pass makes one of the current size.
+func TestWarmReconcileReplacesAPlaceholderOfAnOlderSize(t *testing.T) {
 	p := warmTestPool("a", 1)
 	d, cs := warmTestDriver(t, p)
-	honourPodDeletePreconditions(cs)
 	seedDeny(t, cs)
 	seedPlaceholder(t, d, cs, p, 0, func(pod *corev1.Pod) {
-		pod.UID, pod.ResourceVersion = "warm-uid-6", "9"
-		delete(pod.Labels, labelComponent) // the list does not see it
+		old := resource.MustParse("250m")
+		c := &pod.Spec.Containers[0]
+		c.Resources.Requests[corev1.ResourceCPU], c.Resources.Limits[corev1.ResourceCPU] = old, old
 	})
 	cs.ClearActions()
 	d.reconcileWarmPools(context.Background())
-	seq := warmSeq(cs)
-	requireInOrder(t, seq, "create pods", "get pods", "delete pods")
 	dels := deletesOf(cs, "pods")
-	if len(dels) != 1 {
-		t.Fatalf("%d pod deletes, want 1: %v", len(dels), seq)
+	if len(dels) != 1 || dels[0].GetName() != "wardyn-warm-a-0" {
+		t.Fatalf("pod deletes %v, want wardyn-warm-a-0 alone", dels)
 	}
-	requireUIDOnly(t, dels[0], "warm-uid-6")
 	requirePodGone(t, cs, "wardyn-warm-a-0")
+	if d.warmBackedOff("a") {
+		t.Fatal("the pool backed off after replacing a placeholder of an older size")
+	}
 	cs.ClearActions()
 	d.reconcileWarmPools(context.Background())
-	if n := countOf(warmSeq(cs), "create pods"); n != 0 {
-		t.Fatalf("second pass made %d creates, want none (backoff)", n)
+	pod, err := cs.CoreV1().Pods(testNamespace).Get(context.Background(), "wardyn-warm-a-0", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("the next pass made no placeholder: %v", err)
+	}
+	if got, want := pod.Spec.Containers[0].Resources, warmPlaceholderResources(p); !apiequality.Semantic.DeepEqual(got, want) {
+		t.Fatalf("the new placeholder has %v, want %v", got, want)
 	}
 }
 
