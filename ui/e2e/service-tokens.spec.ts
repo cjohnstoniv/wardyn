@@ -188,4 +188,25 @@ test.describe("Your account: the token cards (#1508)", () => {
     await expectTokenGone(page);
     await expect(card.getByRole("button", { name: "Mint a token for ci-nightly" })).toBeFocused();
   });
+
+  test("an unrevoked token past its browser-clock expiry still offers Revoke", async ({ page }) => {
+    await asRealMember(page);
+    await stubAccountRoutes(page);
+    await page.route("**/api/v1/me/tokens**", (route) =>
+      route.request().method() === "GET"
+        ? route.fulfill({
+            json: [
+              { id: "tok-stale", principal: "e2e-member", role: "user", user_type: "standard", name: "stale-clock", created_at: new Date(Date.now() - 86_400_000).toISOString(), expires_at: new Date(Date.now() - 60_000).toISOString() },
+            ],
+          })
+        : route.fallback(),
+    );
+    await gotoConsole(page, "user");
+    await navToRoute(page, "/account");
+
+    await expandCard(page, "Your API tokens");
+    const row = page.getByRole("table", { name: "Your API tokens" }).getByRole("row").filter({ hasText: "stale-clock" });
+    await expect(row).toContainText("Expired");
+    await expect(row.getByRole("button", { name: "Revoke stale-clock" })).toBeVisible();
+  });
 });
