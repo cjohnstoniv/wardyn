@@ -110,7 +110,7 @@ export function CountersPanel({ scene }: { scene: RunScene }) {
 }
 
 /** The inspector: the picked node's label, its detail lines, and where its data came from. */
-export function Inspector({ node }: { node: SceneNode | null }) {
+export function Inspector({ node, linkRef }: { node: SceneNode | null; linkRef?: React.Ref<HTMLAnchorElement> }) {
   return (
     <section aria-label={C.INSPECTOR} data-testid="walls-inspector">
       <h2 className="label-eyebrow">{C.INSPECTOR}</h2>
@@ -126,7 +126,7 @@ export function Inspector({ node }: { node: SceneNode | null }) {
             </p>
           ))}
           {node.href && (
-            <Link to={node.href} className="text-info underline-offset-2 hover:underline">
+            <Link ref={linkRef} to={node.href} data-testid="walls-inspector-approvals" className="text-info underline-offset-2 hover:underline">
               {C.APPROVALS_LINK}
             </Link>
           )}
@@ -148,6 +148,8 @@ export interface HudKeys {
   home(): void;
   /** The scene element: Tab cycles the inspector only while it has focus. */
   sceneRef: React.RefObject<HTMLElement | null>;
+  /** The inspector's Approvals link: Enter on a selected hold moves focus to it. */
+  linkRef: React.RefObject<HTMLAnchorElement | null>;
 }
 
 const editable = (t: EventTarget | null): boolean =>
@@ -155,8 +157,8 @@ const editable = (t: EventTarget | null): boolean =>
 
 /** The run's keys. Tab and Shift+Tab step the inspector through the drawn nodes in model order while the scene has
  *  focus, and past either end let focus move on, so the scene never traps it. H goes home, G folds or unfolds the
- *  proxy cluster, and Esc goes back to the list. */
-export function useHudKeys({ scene, folded, selectedId, setSelectedId, toggleFold, home, sceneRef }: HudKeys) {
+ *  proxy cluster, Enter moves focus from the scene to the selected node's Approvals link, and Esc goes back to the list. */
+export function useHudKeys({ scene, folded, selectedId, setSelectedId, toggleFold, home, sceneRef, linkRef }: HudKeys) {
   const navigate = useNavigate();
   const latest = React.useRef({ scene, folded, selectedId });
   latest.current = { scene, folded, selectedId };
@@ -175,11 +177,17 @@ export function useHudKeys({ scene, folded, selectedId, setSelectedId, toggleFol
         setSelectedId(nodes[next].id);
         return;
       }
+      if (e.key === "Enter") {
+        if (!sceneRef.current || document.activeElement !== sceneRef.current || !linkRef.current) return;
+        e.preventDefault();
+        linkRef.current.focus();
+        return;
+      }
       if (e.key === "h" || e.key === "H") home();
       else if (e.key === "g" || e.key === "G") toggleFold();
       else if (e.key === "Escape") void navigate("/admin/walls");
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [navigate, setSelectedId, toggleFold, home, sceneRef]);
+  }, [navigate, setSelectedId, toggleFold, home, sceneRef, linkRef]);
 }

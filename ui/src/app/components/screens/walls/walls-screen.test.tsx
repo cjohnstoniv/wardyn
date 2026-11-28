@@ -16,6 +16,7 @@ import { runStateLabel } from "../../wardyn/primitives";
 import { LIST_COLUMNS, LIST_HEADINGS, buildRunModel, buildUnitRunModel, withBase, type RunScene } from "./walls-model";
 import { createImpactQueue, type WallsListStore, type WallsRunStore } from "./walls-store";
 import { WallsScreen } from "./walls-screen";
+import { drawnNodes } from "./legend";
 
 const store = vi.hoisted(() => ({ list: null as unknown, run: null as unknown }));
 vi.mock("./walls-store", async (importOriginal) => ({
@@ -322,5 +323,29 @@ describe("walls screen: the keys and the minimap", () => {
     fireEvent.keyDown(window, { key: "G" });
     for (const id of grouped) expect(container.querySelector(`[data-map-node="${id}"]`)).not.toBeNull();
     expect(container.querySelector("svg image, img")).toBeNull();
+  });
+
+  it("Enter on a selected hold moves focus to its Approvals link, and Tab still reaches the next node", () => {
+    const scene = securityScene();
+    setRun("security", scene);
+    renderAt(`/admin/walls/runs/${RUN}`);
+    const slot = screen.getByTestId("walls-slot");
+    const inspector = screen.getByTestId("walls-inspector");
+    const nodes = drawnNodes(scene, true);
+    const at = nodes.findIndex((n) => n.id === scene.holds[0].id);
+    expect(nodes[at + 1].id).toBe(scene.grants[0].id);
+    slot.focus();
+    fireEvent.keyDown(slot, { key: "Enter" });
+    expect(document.activeElement).toBe(slot);
+    for (let i = 0; i <= at; i++) fireEvent.keyDown(slot, { key: "Tab" });
+    expect(inspector.textContent).toContain(scene.holds[0].label);
+    fireEvent.keyDown(slot, { key: "Enter" });
+    const link = within(inspector).getByTestId("walls-inspector-approvals");
+    expect(document.activeElement).toBe(link);
+    expect(link.getAttribute("href")).toBe(`/admin/runs/${RUN}?tab=approvals`);
+    slot.focus();
+    fireEvent.keyDown(slot, { key: "Tab" });
+    expect(inspector.textContent).toContain(scene.grants[0].label);
+    expect(within(inspector).queryByTestId("walls-inspector-approvals")).toBeNull();
   });
 });

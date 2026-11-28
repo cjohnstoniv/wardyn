@@ -73,9 +73,10 @@ function RunView({ scene, live, impactsRef }: { scene: RunScene; live: WallsLive
   const [homeSignal, setHomeSignal] = React.useState(0);
   const [listView, setListView] = React.useState(false);
   const sceneRef = React.useRef<HTMLDivElement>(null);
+  const linkRef = React.useRef<HTMLAnchorElement>(null);
   const toggleFold = React.useCallback(() => setFolded((f) => !f), []);
   const home = React.useCallback(() => setHomeSignal((n) => n + 1), []);
-  useHudKeys({ scene, folded, selectedId, setSelectedId, toggleFold, home, sceneRef });
+  useHudKeys({ scene, folded, selectedId, setSelectedId, toggleFold, home, sceneRef, linkRef });
   const selected = selectedId ? (sceneNodes(scene).find((n) => n.id === selectedId) ?? null) : null;
   const webgl = hasWebGL2();
   const show3d = webgl && prefs.quality !== "2d" && !listView;
@@ -119,7 +120,7 @@ function RunView({ scene, live, impactsRef }: { scene: RunScene; live: WallsLive
         </div>
         <aside className="min-w-0 space-y-4">
           <CountersPanel scene={scene} />
-          <Inspector node={selected} />
+          <Inspector node={selected} linkRef={linkRef} />
           <Minimap scene={scene} folded={folded} selectedId={selectedId} onSelect={setSelectedId} />
           <Legend scene={scene} />
         </aside>

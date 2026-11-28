@@ -128,7 +128,7 @@ export const WALLS_VIEW = {
   QUALITY_LOW: "Low", // PROPOSED
   QUALITY_2D: "2D", // PROPOSED
   LIST_VIEW: "List view", // PROPOSED
-  KEYS_HINT: "Tab next node · H home · G fold or unfold proxies · Esc back to the list", // PROPOSED
+  KEYS_HINT: "Tab next node · Enter jump to the approvals link · H home · G fold or unfold proxies · Esc back to the list", // PROPOSED
   SCENE_REGION: "Run scene", // PROPOSED
   NEEDS_WEBGL2: "3D view needs WebGL 2", // PROPOSED
   MAP: "Map", // PROPOSED
