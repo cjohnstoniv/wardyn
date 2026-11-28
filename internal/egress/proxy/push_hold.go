@@ -99,7 +99,7 @@ type pushTarget struct {
 	// lane sets its own; applyPushRules sets one from the buffered push for every other lane.
 	writeToGit func(w http.ResponseWriter, msg string)
 	// dropPush, set for a push larger than maxHeldPushBytes, gives the buffered push back before
-	// the hold waits.
+	// the hold asks for its approval.
 	dropPush func()
 }
 
@@ -385,9 +385,9 @@ func (h *pushHolds) record(key string, id uuid.UUID, state approvalState) {
 }
 
 // awaitPushDecision raises (or rejoins) the push's approval and polls it until
-// it is decided or the hold runs out. When the first poll does not decide it,
-// drop (when set) gives the buffered push back before the hold waits, and an
-// approval after that is answered by resent: the bytes to forward are gone.
+// it is decided or the hold runs out. drop (when set) gives the buffered push
+// back before the approval is raised or rejoined, and an approval after that is
+// answered by resent: the bytes to forward are gone.
 func (p *Proxy) awaitPushDecision(w http.ResponseWriter, r *http.Request, hold time.Duration, id uuid.UUID,
 	scope types.PushContentScope, list types.PushPathList, key string, rv pushReview, refuse func(src, headline, remedy string) bool,
 	drop func(), resent func() bool) bool {
@@ -402,6 +402,11 @@ func (p *Proxy) awaitPushDecision(w http.ResponseWriter, r *http.Request, hold t
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), hold)
 	defer cancel()
+	// Given back before any approval I/O: raising or rejoining the approval and each poll can take as long as
+	// the control plane likes, and the buffer's charge is the run's LLM inspection room for all of it.
+	if drop != nil {
+		drop()
+	}
 	if id != uuid.Nil {
 		// A retry rejoining the held push: the console reads the row as held for this hold too.
 		if body, err := json.Marshal(struct {
@@ -434,7 +439,6 @@ func (p *Proxy) awaitPushDecision(w http.ResponseWriter, r *http.Request, hold t
 	}
 	tick := time.NewTicker(holdPollInterval)
 	defer tick.Stop()
-	dropped := false
 	for {
 		// Polled at once as well as on each tick: a retry rejoining a row that
 		// was decided while nobody was waiting is answered without a delay.
@@ -442,7 +446,7 @@ func (p *Proxy) awaitPushDecision(w http.ResponseWriter, r *http.Request, hold t
 			switch ar.State {
 			case types.ApprovalApproved:
 				p.pushHolds.record(key, id, apApproved)
-				if dropped {
+				if drop != nil {
 					return resent()
 				}
 				return true
@@ -454,10 +458,6 @@ func (p *Proxy) awaitPushDecision(w http.ResponseWriter, r *http.Request, hold t
 				return refuse(ruleSourceGitPushHeld, headline+", and the request closed without a decision",
 					"push again to ask again")
 			}
-		}
-		if drop != nil && !dropped {
-			drop()
-			dropped = true
 		}
 		select {
 		case <-ctx.Done():

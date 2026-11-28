@@ -11,6 +11,11 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- The GitHub credential the proxy mints for a run is handed back to GitHub exactly once when the proxy stops, even when the request that minted it was refused because Wardyn had not been reached for 30 minutes.
+- A push held for review that is too large to keep in memory gives its buffer back before its approval is asked for, so the run's inspection room is free while the control plane answers. An approval that comes straight back is answered by asking to push the same commits again.
+
 ## [0.11.0-rc.5] — 2026-11-27
 
 ### Added

@@ -134,15 +134,21 @@ var gitApprovalPollInterval = 2 * time.Second
 // gitServices is the closed set of valid ?service= values / smart-HTTP verbs.
 var gitServices = map[string]bool{"git-upload-pack": true, "git-receive-pack": true}
 
-// gitTokEntry caches one grant's minted broker credential. token/username/expiresAt are guarded by turn, a
-// one-slot semaphore that ALSO single-flights the mint so concurrent sub-requests don't stampede a double-mint
-// (fatal for a single-use approval-gated grant). A caller waits for the turn under its own budget and leaves when
-// its request ends, which a mutex could not offer. Backs both broker lanes (see brokeredToken).
+// gitTokEntry caches one grant's minted broker credential. turn is a one-slot semaphore that single-flights the
+// mint so concurrent sub-requests don't stampede a double-mint (fatal for a single-use approval-gated grant). A
+// caller waits for the turn under its own budget and leaves when its request ends, which a mutex could not offer.
+// token/username/expiresAt/shutdown are guarded by mu, which is held only for a read or a write and never across
+// a mint: it is the one place a finished mint is either cached or, once shutdown has begun, handed back, so
+// shutdown and the request that minted never both claim, or both miss, the same credential. Backs both broker
+// lanes (see brokeredToken).
 type gitTokEntry struct {
-	turn      chan struct{} // capacity 1: holding it is sending into it
+	turn chan struct{} // capacity 1: holding it is sending into it
+
+	mu        sync.Mutex
 	token     string
 	username  string
 	expiresAt int64 // unix ms; 0 = no expiry stated by the mint
+	shutdown  bool  // shutdown has begun handing this grant's token back; a mint that lands is handed back, not cached
 }
 
 // handleGitBroker serves /wardyn/gh/<org>/<repo>[.git]/<rest>. It is
@@ -395,9 +401,16 @@ func (p *Proxy) brokeredToken(ctx context.Context, grantID uuid.UUID, wireUser f
 	if err := p.brokerOfflineErr(); err != nil {
 		return "", "", err
 	}
-	if e.token != "" && (e.expiresAt == 0 ||
-		time.Now().Before(time.UnixMilli(e.expiresAt).Add(-brokerRefreshMargin))) {
-		return e.token, e.username, nil
+	e.mu.Lock()
+	stopped := e.shutdown
+	cachedTok, cachedUser, cachedExp := e.token, e.username, e.expiresAt
+	e.mu.Unlock()
+	if stopped {
+		return "", "", errGitHubAPIStopped
+	}
+	if cachedTok != "" && (cachedExp == 0 ||
+		time.Now().Before(time.UnixMilli(cachedExp).Add(-brokerRefreshMargin))) {
+		return cachedTok, cachedUser, nil
 	}
 	// Auto-mintable grants re-mint past TTL fine; approval-gated grants are
 	// single-use, so a run outliving the ~1h token TTL fails here (a pre-existing ceiling).
@@ -416,8 +429,18 @@ func (p *Proxy) brokeredToken(ctx context.Context, grantID uuid.UUID, wireUser f
 	// actually goes on the wire) would leave the real one in cleartext.
 	// Residual: only verbatim bytes of those renderings are caught.
 	registerBasicAuthCredential(p.maskKey, wireUser(user), tok)
+	e.mu.Lock()
+	if e.shutdown {
+		// Shutdown passed this grant while the mint was in flight and found nothing to hand back, so the
+		// credential is handed back here, once, and never cached.
+		e.mu.Unlock()
+		p.revokeGitHubAPIToken(ctx, grantID, tok)
+		return "", "", errGitHubAPIStopped
+	}
 	e.token, e.username, e.expiresAt = tok, user, expMs
-	// The mint, and an approval wait inside it, may have crossed the bound too; the token stays cached.
+	e.mu.Unlock()
+	// The mint, and an approval wait inside it, may have crossed the bound too; the token stays cached, and
+	// shutdown hands it back from there.
 	if err := p.brokerOfflineErr(); err != nil {
 		return "", "", err
 	}
