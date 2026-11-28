@@ -311,10 +311,13 @@ func (s *Store) Put(ctx context.Context, owner, name, prev string, value []byte,
 		if err != nil {
 			return "", err
 		}
-		if err := s.disable(ctx, sn, older); err != nil {
+		// Detached: the vault already serves the new value, so the caller's deadline must not stop the
+		// retirement half way. Each call keeps the client's own timeout.
+		if err := s.disable(context.WithoutCancel(ctx), sn, older); err != nil {
 			// older is only ever non-empty in the row's own generation, so the
-			// new value is already the one a Get of the row reads (rule 18).
-			return "", fmt.Errorf("the new value is written to %s and served, but an earlier version is still enabled (the next save retries): %w: %w", sn, secretstore.ErrRowNotWritten, err)
+			// new value is already the one a Get of the row reads (rule 18): the
+			// ref goes back with the error, and the row records it.
+			return s.ref(sn, len(older)+1), fmt.Errorf("the new value is written to %s and served, but an earlier version is still enabled (the next save retries): %w: %w", sn, secretstore.ErrRowNotWritten, err)
 		}
 		return s.ref(sn, len(older)+1), nil
 	}

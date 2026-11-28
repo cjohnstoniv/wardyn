@@ -40,6 +40,9 @@ func (s *Store) putOverPointer(ctx context.Context, name string, r sealedRow) er
 	if err := lockRow(ctx, tx, s.owner, name); err != nil {
 		return fmt.Errorf("pg secretstore: put %s: %w", ref, err)
 	}
+	if err := lockLiveCredentialKey(ctx, tx, s.owner, name, r); err != nil {
+		return err
+	}
 	var kekID string
 	err = tx.QueryRow(ctx, `SELECT kek_id FROM secrets WHERE owned_by=$1 AND name=$2 AND enc_version=$3`,
 		s.owner, name, extVersion).Scan(&kekID)
