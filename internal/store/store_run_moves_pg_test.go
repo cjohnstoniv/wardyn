@@ -336,40 +336,69 @@ func TestPG_RunMoves_CommitRewritesSandboxSpec(t *testing.T) {
 	}
 }
 
-// The commit holds the destination pool's row at the revision the move judged: a pool whose members, use policy or site
-// changed since is refused with every row as it was, and an unchanged pool commits and the run takes the destination's
-// site.
-func TestPG_RunMoves_CommitHoldsDestinationPool(t *testing.T) {
+// The commit holds the destination pool the move recorded, at the revision it judged: a commit that names another
+// pool, none, or a pool that changed since is refused with every row as it was, and a matching one commits with the
+// run taking the pool, its revision and the destination's site.
+func TestPG_RunMoves_CommitHoldsRecordedPool(t *testing.T) {
 	g := newMoveRig(t)
 	ctx := t.Context()
-	pool, err := g.st.CreateRunnerPool(ctx, types.RunnerPool{ID: uuid.New(), Name: "Dest " + uuid.NewString()[:8], Scope: types.RunnerPoolOrganization}, "test")
-	if err != nil {
-		t.Fatal(err)
+	newPool := func() types.RunnerPool {
+		p, err := g.st.CreateRunnerPool(ctx, types.RunnerPool{ID: uuid.New(), Name: "Dest " + uuid.NewString()[:8], Scope: types.RunnerPoolOrganization}, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
 	}
+	pool, other := newPool(), newPool()
 	site, err := g.st.CreateOrgSite(ctx, types.OrgSite{ID: uuid.New(), Name: "Site " + uuid.NewString()[:8]})
 	if err != nil {
 		t.Fatal(err)
 	}
-	mv, err := g.admit(g.src, g.dst, g.ref, g.gen, store.RunMoveLimits{})
-	if err != nil {
-		t.Fatal(err)
+	// admitted is an importing move whose recorded destination is pool (none when nil).
+	admitted := func(pool *uuid.UUID) types.RunMove {
+		t.Helper()
+		mv, err := g.st.AdmitRunMove(ctx, types.RunMove{RunID: g.run.ID, PauseGen: g.gen,
+			FromPlacement: types.PlacementLocal, FromRunnerID: &g.src.ID, FromSandboxRef: g.ref, FromEvidenceSource: types.RunEvidenceRunnerAsserted,
+			ToPlacement: types.PlacementLocal, ToRunnerID: &g.dst.ID, ToPoolID: pool, ToEvidenceSource: types.RunEvidenceRunnerAsserted,
+			ToTrustClass: types.RunnerTrustPersonal, MovedBy: g.run.CreatedBy}, store.RunMoveLimits{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g.importing(mv, "runner:"+g.dst.ID.String()+"/moved-"+uuid.NewString()[:8], "jti-"+mv.ID.String())
 	}
-	mv = g.importing(mv, "runner:"+g.dst.ID.String()+"/moved", "jti-"+mv.ID.String())
-	commit := store.RunMoveCommit{MoveID: mv.ID, RunID: g.run.ID, PlacementFilled: true, PoolID: &pool.ID, PoolRevision: pool.Revision, SiteID: &site.ID}
-	// The pool's revision moves after the commit read it.
+	refused := func(name string, mv types.RunMove, c store.RunMoveCommit, want error) {
+		t.Helper()
+		c.MoveID, c.RunID, c.PlacementFilled = mv.ID, g.run.ID, true
+		if err := g.st.CommitRunMove(ctx, c); !errors.Is(err, want) {
+			t.Fatalf("%s: commit = %v, want %v", name, err, want)
+		}
+		if n := g.count(`SELECT count(*) FROM agent_runs WHERE id = $1 AND site_id IS NULL AND runner_pool_id IS NULL AND sandbox_ref = $2`, g.run.ID, g.ref); n != 1 {
+			t.Fatalf("%s: a refused commit changed the run row", name)
+		}
+		if ok, err := g.st.EndRunMove(ctx, mv.ID, types.MoveFailed, "move_policy_changed", types.MoveCleanupNone); err != nil || !ok {
+			t.Fatalf("%s: end: %v %v", name, ok, err)
+		}
+	}
+
+	refused("a move with no pool, a commit naming one", admitted(nil),
+		store.RunMoveCommit{PoolID: &pool.ID, PoolRevision: pool.Revision}, store.ErrRunMovePoolMismatch)
+	refused("a move with a pool, a commit naming none", admitted(&pool.ID),
+		store.RunMoveCommit{}, store.ErrRunMovePoolMismatch)
+	refused("a move with a pool, a commit naming another", admitted(&pool.ID),
+		store.RunMoveCommit{PoolID: &other.ID, PoolRevision: other.Revision}, store.ErrRunMovePoolMismatch)
+	// The recorded pool's revision moves after the commit read it.
+	changed := admitted(&pool.ID)
 	g.exec(`UPDATE runner_pools SET revision = revision + 1 WHERE id = $1`, pool.ID)
-	if err := g.st.CommitRunMove(ctx, commit); !errors.Is(err, store.ErrRunMovePoolChanged) {
-		t.Fatalf("commit against a changed pool: %v, want ErrRunMovePoolChanged", err)
-	}
-	if n := g.count(`SELECT count(*) FROM agent_runs WHERE id = $1 AND site_id IS NULL AND sandbox_ref = $2`, g.run.ID, g.ref); n != 1 {
-		t.Fatalf("a refused commit changed the run row")
-	}
-	commit.PoolRevision = pool.Revision + 1
+	refused("a changed pool", changed, store.RunMoveCommit{PoolID: &pool.ID, PoolRevision: pool.Revision, SiteID: &site.ID}, store.ErrRunMovePoolChanged)
+
+	mv := admitted(&pool.ID)
+	commit := store.RunMoveCommit{MoveID: mv.ID, RunID: g.run.ID, PlacementFilled: true, PoolID: &pool.ID, PoolRevision: pool.Revision + 1, SiteID: &site.ID}
 	if err := g.st.CommitRunMove(ctx, commit); err != nil {
-		t.Fatalf("commit against the unchanged pool: %v", err)
+		t.Fatalf("commit against the recorded, unchanged pool: %v", err)
 	}
-	if n := g.count(`SELECT count(*) FROM agent_runs WHERE id = $1 AND site_id = $2`, g.run.ID, site.ID); n != 1 {
-		t.Fatalf("the run did not take the destination's site")
+	if n := g.count(`SELECT count(*) FROM agent_runs WHERE id = $1 AND runner_pool_id = $2 AND runner_pool_revision = $3 AND site_id = $4`,
+		g.run.ID, pool.ID, pool.Revision+1, site.ID); n != 1 {
+		t.Fatalf("the run did not take the recorded pool, its revision and the destination's site")
 	}
 }
 

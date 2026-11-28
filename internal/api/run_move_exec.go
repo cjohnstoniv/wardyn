@@ -580,16 +580,18 @@ func (x *moveExec) destCapsChanged(ctx context.Context) *moveEnd {
 	return nil
 }
 
-// destPoolChanged fails a move whose pool destination no longer holds the runner or executor the move prepared for.
+// destPoolChanged fails a move whose pool destination no longer holds the runner or executor the move prepared for,
+// or whose pool is at another revision than the one the move was judged at: a pool moved to another site keeps its
+// members and not its machine-kind answer, so the files are not sent on the old judgement.
 func (x *moveExec) destPoolChanged(ctx context.Context) *moveEnd {
 	if x.dest.PoolID == nil {
 		return nil
 	}
-	_, held, err := x.s.moveDestHeld(ctx, x.run.CreatedBy, x.dest)
+	rev, held, err := x.s.moveDestHeld(ctx, x.run.CreatedBy, x.dest)
 	switch {
 	case err != nil:
 		return failMove(reasonMovePolicyChanged, "The destination pool could not be read again before the files were sent.")
-	case !held:
+	case !held || rev != x.dest.PoolRevision:
 		return failMove(reasonMovePolicyChanged, "The destination pool no longer holds the runner the run was moved to.")
 	}
 	return nil
@@ -667,7 +669,7 @@ func (x *moveExec) commit(ctx context.Context) *moveEnd {
 		return nil
 	case errors.Is(err, store.ErrRunMoveRunEnded):
 		return failMove(reasonMoveRunEnded, "The run ended or was lost while it was moved.")
-	case errors.Is(err, store.ErrRunMovePoolChanged):
+	case errors.Is(err, store.ErrRunMovePoolChanged), errors.Is(err, store.ErrRunMovePoolMismatch):
 		return failMove(reasonMovePolicyChanged, "The destination pool changed while the move was committing.")
 	case errors.Is(err, store.ErrRunMovePauseChanged):
 		return failMove(reasonMovePauseChanged, "A Resume took the run while it was moved.")

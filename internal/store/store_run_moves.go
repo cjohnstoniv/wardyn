@@ -46,6 +46,9 @@ var (
 	// ErrRunMovePoolChanged: the destination pool is gone, or its revision is not the one the commit judged, so its
 	// members or its use policy changed since.
 	ErrRunMovePoolChanged = errors.New("store: the destination pool changed during the move")
+	// ErrRunMovePoolMismatch: the commit names a destination pool other than the one the move recorded, or names one
+	// where the move recorded none, or the reverse.
+	ErrRunMovePoolMismatch = errors.New("store: the commit's pool is not the move's destination pool")
 )
 
 // runMoveHeldSQL is the hold: a row in flight, or committed and not released, whose executor stamped it (or, never
@@ -412,10 +415,15 @@ func (s PG) CommitRunMove(ctx context.Context, c RunMoveCommit) error {
 	if mv.ToTokenJTI == "" || mv.ToSandboxRef == "" {
 		return fmt.Errorf("store: commit run move: the move recorded no destination sandbox or token")
 	}
-	if c.PoolID != nil {
+	// The commit's pool is the one the move recorded for its destination, nil included: the fence below holds that
+	// pool and the run row takes mv.ToPoolID, so a commit that names another pool, or none, is refused.
+	if (mv.ToPoolID == nil) != (c.PoolID == nil) || (mv.ToPoolID != nil && *mv.ToPoolID != *c.PoolID) {
+		return ErrRunMovePoolMismatch
+	}
+	if mv.ToPoolID != nil {
 		// Before the run's row, the order a pool's own writers take (the pool, then what refers to it).
 		var rev int64
-		err := tx.QueryRow(ctx, `SELECT revision FROM runner_pools WHERE id = $1 AND state <> 'deleted' FOR SHARE`, *c.PoolID).Scan(&rev)
+		err := tx.QueryRow(ctx, `SELECT revision FROM runner_pools WHERE id = $1 AND state <> 'deleted' FOR SHARE`, *mv.ToPoolID).Scan(&rev)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows) || (err == nil && rev != c.PoolRevision):
 			return ErrRunMovePoolChanged

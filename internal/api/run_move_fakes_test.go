@@ -804,6 +804,12 @@ func (r *moveRunner) lastImport() runner.SandboxSpec {
 	return r.imports[len(r.imports)-1]
 }
 
+// ImportSandboxOn is ImportSandbox on one named executor of the deployment, which the move's importer is asked for
+// when the destination's target names one.
+func (r *moveRunner) ImportSandboxOn(ctx context.Context, _ string, spec runner.SandboxSpec, set runner.CarriedSet, maxBytes int64, carried io.Reader) (runner.Sandbox, runner.CarriedManifest, error) {
+	return r.ImportSandbox(ctx, spec, set, maxBytes, carried)
+}
+
 func (r *moveRunner) importCount() int {
 	r.mmu.Lock()
 	defer r.mmu.Unlock()

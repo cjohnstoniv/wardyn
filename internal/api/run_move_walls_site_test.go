@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -266,6 +268,14 @@ func TestMoveDestHeld(t *testing.T) {
 			if err != nil || held != c.want || rev != pool.Revision {
 				t.Fatalf("held = %v at revision %d, err %v; want %v at %d", held, rev, err, c.want, pool.Revision)
 			}
+			if c.want {
+				// The pool moved to another site keeps its members and raises its revision: not the revision judged.
+				stale := c.d
+				stale.PoolRevision--
+				if end := (&moveExec{s: f.srv, run: types.AgentRun{CreatedBy: "owner@example.com"}, dest: stale}).destPoolChanged(ctx); end == nil {
+					t.Fatal("a pool at another revision than the one judged was held")
+				}
+			}
 			x := &moveExec{s: f.srv, run: types.AgentRun{CreatedBy: "owner@example.com"}, dest: c.d}
 			end := x.destPoolChanged(ctx)
 			if c.want != (end == nil) || (end != nil && (end.state != types.MoveFailed || end.reason != reasonMovePolicyChanged)) {
@@ -281,5 +291,52 @@ func TestMoveDestHeld(t *testing.T) {
 	}
 	if _, held, err := f.srv.moveDestHeld(ctx, "owner@example.com", moveDest{Placement: types.PlacementRemote}); err != nil || !held {
 		t.Errorf("a destination with no pool: held %v %v, want held", held, err)
+	}
+}
+
+// movePoolStore is the move fixture's store with a pool catalogue, as the move's destination resolution reads it.
+type movePoolStore struct {
+	*moveStore
+	store.RunnerPoolStore
+	pmu  sync.Mutex
+	rows []store.RunnerPoolCatalogueRow
+}
+
+var _ store.RunnerPoolStore = (*movePoolStore)(nil)
+
+func (s *movePoolStore) ListRunnerPoolCatalogue(context.Context, string, bool) ([]store.RunnerPoolCatalogueRow, error) {
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	return slices.Clone(s.rows), nil
+}
+
+// reassign raises the pool's revision, as moving it to another site does, and leaves its members as they were.
+func (s *movePoolStore) reassign() {
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	s.rows[0].Pool.Revision++
+}
+
+// TestMovePoolReassignedBeforeImport: a pool destination whose pool is reassigned after the move was judged, with the
+// same member, is not sent the run's files: the move fails as a changed judgement with no importer call and the
+// source still the run's. The control, with the pool as judged, is not failed for it.
+func TestMovePoolReassignedBeforeImport(t *testing.T) {
+	for _, reassigned := range []bool{true, false} {
+		f := newMoveFixture(t)
+		pool := types.RunnerPool{ID: uuid.New(), Name: "Dest", Scope: types.RunnerPoolOrganization, State: types.RunnerPoolActive, Revision: 3}
+		ps := &movePoolStore{moveStore: f.ms, rows: []store.RunnerPoolCatalogueRow{{Pool: pool, ExecutorIDs: []string{f.srv.cfg.Runner.Name()}}}}
+		f.srv.cfg.Store = ps
+		if reassigned {
+			f.fk.onStop = ps.reassign
+		}
+		f.move(t, "pool:"+pool.ID.String())
+		mv := f.only(t)
+		failedAsChanged := mv.State == types.MoveFailed && mv.Failure == reasonMovePolicyChanged
+		if failedAsChanged != reassigned {
+			t.Fatalf("reassigned %v: row = %s %q, want failed move_policy_changed only when reassigned", reassigned, mv.State, mv.Failure)
+		}
+		if reassigned && f.mr.importCount() != 0 {
+			t.Fatalf("a reassigned pool's destination was sent the files: %d importer calls", f.mr.importCount())
+		}
 	}
 }
