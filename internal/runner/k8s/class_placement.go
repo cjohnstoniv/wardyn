@@ -13,6 +13,7 @@ import (
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
+	nodev1 "k8s.io/api/node/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -22,7 +23,7 @@ import (
 
 // errClassPlacement is a pinned RuntimeClass whose scheduling cannot keep its pods on its own nodes, or
 // fights the runner's own placement.
-var errClassPlacement = errors.New("k8s: refusing to boot: a pinned RuntimeClass's scheduling does not fit the sandbox placement")
+var errClassPlacement = errors.New("a pinned RuntimeClass's scheduling does not fit the sandbox placement")
 
 // admittedPlacement is an agent pod's placement as RuntimeClass admission leaves it, and the class's fixed
 // overhead, which the scheduler and a quota add to the pod's own requests.
@@ -93,18 +94,11 @@ func withOverhead(req, lim, overhead corev1.ResourceList) (corev1.ResourceList, 
 	return outReq, outLim
 }
 
-// checkClassPlacement refuses to boot when a pinned RuntimeClass cannot keep its pods on its own nodes or
-// fights the runner's placement (k8s.sandbox.*, with the architecture selector in runner mode):
-//   - scheduling tolerations with no node selector (a pool is configured and its taint tolerated) let the
-//     class's pods go to any node;
-//   - a node-selector key the placement sets to another value leaves no node for the class's pods;
-//   - a placement toleration that tolerates a taint the class tolerates (tolerationsOverlap) lets the
-//     proxy, the canary and runs of other classes onto the class's nodes.
-//
-// It returns each pinned class's node selector, for readUntaintedPools, and the pinned classes whose RuntimeClass
-// sets no scheduling at all: no pool is configured, so their pods run on any node with the runtime, which boot
-// allows and setup status warns of. A class that does not exist is left to resolveRuntimeClassName, which
-// refuses each run of it; one that cannot be read refuses boot.
+// checkClassPlacement refuses to boot when a pinned RuntimeClass breaks classPlacementRule. It returns each
+// pinned class's node selector, for readUntaintedPools, and the pinned classes whose RuntimeClass sets no
+// scheduling at all: no pool is configured, so their pods run on any node with the runtime, which boot allows
+// and setup status warns of. A class that does not exist is left to resolveRuntimeClassName, which refuses
+// each run of it and holds a class made after boot to the same rule; one that cannot be read refuses boot.
 func (d *Driver) checkClassPlacement(ctx context.Context) (map[types.ConfinementClass]map[string]string, []types.ConfinementClass, error) {
 	selectors := map[types.ConfinementClass]map[string]string{}
 	var anyNode []types.ConfinementClass
@@ -120,36 +114,57 @@ func (d *Driver) checkClassPlacement(ctx context.Context) (map[types.Confinement
 		if err != nil {
 			return nil, nil, fmt.Errorf("k8s: refusing to boot: read the %s RuntimeClass %q: %w", c, name, err)
 		}
-		if rc.Scheduling == nil || (len(rc.Scheduling.NodeSelector) == 0 && len(rc.Scheduling.Tolerations) == 0) {
+		unscheduled, err := d.classPlacementRule(c, name, rc)
+		if err != nil {
+			return nil, nil, fmt.Errorf("k8s: refusing to boot: %w", err)
+		}
+		if unscheduled {
 			anyNode = append(anyNode, c)
 			continue
-		}
-		if len(rc.Scheduling.NodeSelector) == 0 {
-			return nil, nil, fmt.Errorf("%w: RuntimeClass %q (%s) tolerates a taint but has no scheduling.nodeSelector, so %s pods could be scheduled on any node, not only on the pool. "+
-				"Add scheduling.nodeSelector naming the pool's nodes. If the class is meant for every node, remove the tolerations, or set a selector every node carries, such as kubernetes.io/os: linux",
-				errClassPlacement, name, c, c)
-		}
-		for _, k := range slices.Sorted(maps.Keys(rc.Scheduling.NodeSelector)) {
-			want := rc.Scheduling.NodeSelector[k]
-			if have, set := d.placement.NodeSelector[k]; set && have != want {
-				fix := "Remove " + k + " from k8s.sandbox.nodeSelector, or change the RuntimeClass."
-				if k == corev1.LabelArchStable {
-					fix = "Set sandbox.arch to " + want + ", or change the RuntimeClass."
-				}
-				return nil, nil, fmt.Errorf("%w: RuntimeClass %q (%s) selects %s=%s and the sandbox placement selects %s=%s, so no %s pod could be scheduled. %s",
-					errClassPlacement, name, c, k, want, k, have, c, fix)
-			}
-		}
-		for _, tol := range rc.Scheduling.Tolerations {
-			if i := slices.IndexFunc(d.placement.Tolerations, func(t corev1.Toleration) bool { return tolerationsOverlap(t, tol) }); i >= 0 {
-				return nil, nil, fmt.Errorf("%w: k8s.sandbox.tolerations has a toleration (key %q) that also tolerates a taint RuntimeClass %q (%s) tolerates, so the proxy, the canary and runs of other classes could land on that class's nodes. "+
-					"Remove it from k8s.sandbox.tolerations, or narrow its key, value or effect: the RuntimeClass adds its own toleration to %s pods",
-					errClassPlacement, d.placement.Tolerations[i].Key, name, c, c)
-			}
 		}
 		selectors[c] = rc.Scheduling.NodeSelector
 	}
 	return selectors, anyNode, nil
+}
+
+// classPlacementRule refuses a pinned RuntimeClass rc (named name, for class c) that cannot keep its pods on its
+// own nodes or fights the runner's placement (k8s.sandbox.*, with the architecture selector in runner mode). Boot
+// (checkClassPlacement) and every create (resolveRuntimeClassName) hold the class to it:
+//   - scheduling tolerations with no node selector (a pool is configured and its taint tolerated) let the
+//     class's pods go to any node;
+//   - a node-selector key the placement sets to another value leaves no node for the class's pods;
+//   - a placement toleration that tolerates a taint the class tolerates (tolerationsOverlap) lets the
+//     proxy, the canary and runs of other classes onto the class's nodes.
+//
+// unscheduled is a class that sets no scheduling at all, which passes.
+func (d *Driver) classPlacementRule(c types.ConfinementClass, name string, rc *nodev1.RuntimeClass) (unscheduled bool, err error) {
+	if rc.Scheduling == nil || (len(rc.Scheduling.NodeSelector) == 0 && len(rc.Scheduling.Tolerations) == 0) {
+		return true, nil
+	}
+	if len(rc.Scheduling.NodeSelector) == 0 {
+		return false, fmt.Errorf("%w: RuntimeClass %q (%s) tolerates a taint but has no scheduling.nodeSelector, so %s pods could be scheduled on any node, not only on the pool. "+
+			"Add scheduling.nodeSelector naming the pool's nodes. If the class is meant for every node, remove the tolerations, or set a selector every node carries, such as kubernetes.io/os: linux",
+			errClassPlacement, name, c, c)
+	}
+	for _, k := range slices.Sorted(maps.Keys(rc.Scheduling.NodeSelector)) {
+		want := rc.Scheduling.NodeSelector[k]
+		if have, set := d.placement.NodeSelector[k]; set && have != want {
+			fix := "Remove " + k + " from k8s.sandbox.nodeSelector, or change the RuntimeClass."
+			if k == corev1.LabelArchStable {
+				fix = "Set sandbox.arch to " + want + ", or change the RuntimeClass."
+			}
+			return false, fmt.Errorf("%w: RuntimeClass %q (%s) selects %s=%s and the sandbox placement selects %s=%s, so no %s pod could be scheduled. %s",
+				errClassPlacement, name, c, k, want, k, have, c, fix)
+		}
+	}
+	for _, tol := range rc.Scheduling.Tolerations {
+		if i := slices.IndexFunc(d.placement.Tolerations, func(t corev1.Toleration) bool { return tolerationsOverlap(t, tol) }); i >= 0 {
+			return false, fmt.Errorf("%w: k8s.sandbox.tolerations has a toleration (key %q) that also tolerates a taint RuntimeClass %q (%s) tolerates, so the proxy, the canary and runs of other classes could land on that class's nodes. "+
+				"Remove it from k8s.sandbox.tolerations, or narrow its key, value or effect: the RuntimeClass adds its own toleration to %s pods",
+				errClassPlacement, d.placement.Tolerations[i].Key, name, c, c)
+		}
+	}
+	return false, nil
 }
 
 // tolerationsOverlap reports whether some taint is tolerated by both a and b, by the Kubernetes rule: the key

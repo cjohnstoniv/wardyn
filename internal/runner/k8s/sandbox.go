@@ -25,6 +25,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	nodev1 "k8s.io/api/node/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
@@ -617,10 +618,11 @@ func (d *Driver) resolveRuntimeClassName(ctx context.Context, class types.Confin
 		if name == "" {
 			return "", "", fmt.Errorf("the Wall tier (CC2) requires a RuntimeClass pinned via WARDYN_CONFINEMENT_MAP (CC2=<RuntimeClass name>); none is configured: %w", errRuntimeClassUnavailable)
 		}
-		handler, err := d.runtimeClassHandler(ctx, name)
+		rc, err := d.pinnedRuntimeClass(ctx, types.CC2, name)
 		if err != nil {
-			return "", "", fmt.Errorf("k8s: CC2 RuntimeClass %q: %w", name, err)
+			return "", "", err
 		}
+		handler := rc.Handler
 		if handler == "" {
 			return "", "", fmt.Errorf("the Wall tier (CC2) pins RuntimeClass %q, which does not exist on this cluster: %w", name, errRuntimeClassUnavailable)
 		}
@@ -633,10 +635,11 @@ func (d *Driver) resolveRuntimeClassName(ctx context.Context, class types.Confin
 		if name == "" {
 			return "", "", fmt.Errorf("the Vault tier (CC3) requires a RuntimeClass pinned via WARDYN_CONFINEMENT_MAP (CC3=<RuntimeClass name>); none is configured: %w", errRuntimeClassUnavailable)
 		}
-		handler, err := d.runtimeClassHandler(ctx, name)
+		rc, err := d.pinnedRuntimeClass(ctx, types.CC3, name)
 		if err != nil {
-			return "", "", fmt.Errorf("k8s: CC3 RuntimeClass %q: %w", name, err)
+			return "", "", err
 		}
+		handler := rc.Handler
 		if handler == "" {
 			return "", "", fmt.Errorf("the Vault tier (CC3) pins RuntimeClass %q, which does not exist on this cluster: %w", name, errRuntimeClassUnavailable)
 		}
@@ -647,6 +650,24 @@ func (d *Driver) resolveRuntimeClassName(ctx context.Context, class types.Confin
 	default:
 		return "", "", fmt.Errorf("k8s: unknown confinement class %q: %w", class, errRuntimeClassUnavailable)
 	}
+}
+
+// pinnedRuntimeClass reads class's pinned RuntimeClass name at create and holds it to the placement rule boot
+// applies (classPlacementRule), so a class made or changed after boot is checked too. A class that does not exist
+// is an empty one (no handler), which the caller refuses. A read that fails, or a class that breaks the rule, is
+// errRuntimeClassUnavailable: no run of it is created.
+func (d *Driver) pinnedRuntimeClass(ctx context.Context, class types.ConfinementClass, name string) (*nodev1.RuntimeClass, error) {
+	rc, err := d.clientset.NodeV1().RuntimeClasses().Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return &nodev1.RuntimeClass{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("k8s: %s RuntimeClass %q: %w", class, name, err)
+	}
+	if _, err := d.classPlacementRule(class, name, rc); err != nil {
+		return nil, fmt.Errorf("k8s: %w: %w", errRuntimeClassUnavailable, err)
+	}
+	return rc, nil
 }
 
 // waitPodIP is waitPodIPThen with no onIP.

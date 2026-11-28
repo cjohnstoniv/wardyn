@@ -35,6 +35,9 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 - The owner of a run kept on a Kubernetes runner after an outage can open it to copy work out only once Wardyn has seen the stop of that loss's proxy succeed; before, the door could open in the moment between the run being marked lost and its proxy being stopped.
 - An admin's replay of another person's session recording is sent only once its `recording.read` audit row has been written or held by the local audit spool. When neither accepts it, or the server has no audit recorder, the replay answers `503` with `Retry-After` and sends none of the recording.
+- With `WARDYN_START_AFTER_READBACK=on`, a run with extra containers is refused at create, and at dispatch when it was created before the setting: an extra container's command started with the sandbox and could change the shared work folder and drives before the proxy confirmed the run's policy.
+- A run that would mount a person's drive writable is checked again just before its sandbox is made: when the drive's write access was turned off since launch, or cannot be read, the run fails instead of mounting the drive writable. Turning a team drive's `members_can_write` off used to leave a run launched before that with a writable mount.
+- On Kubernetes, a CC2 or CC3 run's RuntimeClass is held at each create to the scheduling rule the runner applies at boot. A class made or changed after boot that let its pods onto any node, or onto the nodes other pods use, was admitted.
 
 ### Fixed
 

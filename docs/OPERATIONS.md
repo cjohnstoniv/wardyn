@@ -5182,6 +5182,7 @@ INFO wardynd: ssh gateway listening listen=:2222 advertise=127.0.0.1:2222 host_k
 
 - With `member_create.team_drives: true` and `storage.user_drive.team_drives: true`, `POST /api/v1/me/drives` with `team: true` makes a team drive that belongs to the person's governance unit.
 - Everyone in that unit, or a unit below it, sees one shared folder at `/home/agent/shared/<name-slug>`. It is read-only for everyone but the person who made it until a super admin sends `PUT /api/v1/drives/member/{id}/team` with `members_can_write: true`.
+- If write access is off when Wardyn checks the drive before dispatch, a run that would mount the folder writable fails, with `reason` `read_only` on its `run.create` row; it is never started read-only in its place. A run whose check cannot read the drive fails too. Launch it again to mount the folder read-only. A run that has already passed that check keeps the mount it was granted.
 - It is a Docker volume on the server's own Docker host, so it serves runs on that host only. Kubernetes and Mac disk drives are refused with 422 `member_team_drive_unsupported`.
 - A person in no unit, or in Default, is refused with 422 `member_team_drive_no_unit`. Deleting the unit leaves the drive to the person who made it.
 - It counts toward that person's `max_per_person`, and only they or a super admin delete it. Erasing the person keeps it: the scope reports it under `kept_team_drives`, and the record keeps their subject until a super admin deletes the drive. A team drive whose delete the person had already started is deleted instead.
