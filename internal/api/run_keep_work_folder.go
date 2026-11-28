@@ -16,6 +16,7 @@ package api
 
 import (
 	"context"
+	"crypto/fips140"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -56,7 +57,11 @@ var keptWorkFolderNS = uuid.MustParse("5d0f6f3e-8f3b-4f38-9a8e-2b6c1f4a7e10")
 // keptWorkFolderDriveID is the drive a run keeps its work folder in, derived
 // from the run id so the queue's start and dispatch find the row create made.
 func keptWorkFolderDriveID(runID uuid.UUID) uuid.UUID {
-	return uuid.NewSHA1(keptWorkFolderNS, runID[:])
+	var id uuid.UUID
+	// A name, not a protection: the same id in every mode, so a run created before a restart into
+	// GODEBUG=fips140=only still finds its drive (fips140.WithoutEnforcement runs it as a plain call otherwise).
+	fips140.WithoutEnforcement(func() { id = uuid.NewSHA1(keptWorkFolderNS, runID[:]) })
+	return id
 }
 
 // keptWorkFolder is what the fold decided for keep_work_folder: the row create
