@@ -57,7 +57,8 @@ type RunQueueEntry struct {
 	// Schedule is the repeating schedule a booking is made for. CreateQueuedRun holds that schedule's row FOR KEY
 	// SHARE to its commit, so a delete of it (the owner's, or an erasure's) waits for the run, which the erasure
 	// then reaches; a schedule already gone writes the run marked erased (tasks_erased_at) in the same transaction,
-	// so it is never promoted and RunsOwingErasure lists it until its erasure is done. Write-only.
+	// with no launch intent and its extras' commands left out, so it is never promoted and RunsOwingErasure lists it
+	// until its erasure is done. Write-only.
 	Schedule *uuid.UUID
 }
 
@@ -142,6 +143,12 @@ func (s PG) CreateQueuedRun(ctx context.Context, r types.AgentRun, e RunQueueEnt
 			return types.AgentRun{}, fmt.Errorf("store: lock the booking's schedule: %w", err)
 		}
 	}
+	containers := r.Containers
+	if scheduleGone {
+		// The erasure has finished: the copies of the task its run_tasks step blanks or deletes are never written.
+		keep = false
+		containers = withoutCommands(r.Containers)
+	}
 	if maxPerOwner > 0 {
 		var waiting int
 		if err := tx.QueryRow(ctx, `SELECT count(*) FROM run_queue WHERE pool_id = $1 AND owner = $2`,
@@ -174,10 +181,10 @@ func (s PG) CreateQueuedRun(ctx context.Context, r types.AgentRun, e RunQueueEnt
 			return types.AgentRun{}, fmt.Errorf("store: mark a booking whose schedule is gone: %w", err)
 		}
 	}
-	if err := insertRunContainers(ctx, tx, created.ID, r.Containers); err != nil {
+	if err := insertRunContainers(ctx, tx, created.ID, containers); err != nil {
 		return types.AgentRun{}, err
 	}
-	created.Containers = r.Containers
+	created.Containers = containers
 	if keep {
 		if created, err = insertLaunchIntent(ctx, tx, created, r.LaunchIntent); err != nil {
 			return types.AgentRun{}, err

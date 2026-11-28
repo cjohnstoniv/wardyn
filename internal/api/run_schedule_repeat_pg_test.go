@@ -891,8 +891,8 @@ func (e *schedEnv) eraseInBooking(t *testing.T) *bool {
 }
 
 // settledAfterRestart runs a new Server's sweep over the same store with WARDYN_SCHEDULED_RUNS off and checks that
-// the run's erasure is done: not QUEUED and no queue row, its text blank, its key's answer erased, and no longer
-// listed as owing it.
+// the run's erasure is done: not QUEUED and no queue row, its text blank, no extra's command and no launch intent
+// left, its key's answer erased, and no longer listed as owing it.
 func (e *schedEnv) settledAfterRestart(t *testing.T, runID uuid.UUID) {
 	t.Helper()
 	t.Setenv(envScheduledRuns, "")
@@ -905,12 +905,100 @@ func (e *schedEnv) settledAfterRestart(t *testing.T, runID uuid.UUID) {
 	if n := e.count(`SELECT count(*) FROM run_queue WHERE run_id = $1`, runID); n != 0 {
 		t.Errorf("the run kept %d queue rows", n)
 	}
+	if n, intents := e.commandRows(runID), e.count(`SELECT count(*) FROM run_launch_intents WHERE run_id = $1`, runID); n != 0 || intents != 0 {
+		t.Errorf("the run kept %d extras rows with a command and %d launch intents, want none", n, intents)
+	}
 	if n := e.count(`SELECT count(*) FROM run_create_keys WHERE run_id = $1 AND NOT (response_erased AND response_body IS NULL)`, runID); n != 0 {
 		t.Errorf("the run's keys with an answer left = %d, want 0", n)
 	}
 	owing, err := e.pg.RunsOwingErasure(context.Background(), 100)
 	if err != nil || slices.Contains(owing, runID) {
 		t.Errorf("runs owing their erasure = %v, %v; want the run settled", owing, err)
+	}
+}
+
+// commandRows is how many run_containers rows of runID keep an extra's command (0 or 1).
+func (e *schedEnv) commandRows(runID uuid.UUID) int {
+	return e.count(`SELECT count(*) FROM run_containers c WHERE c.run_id = $1
+		AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.containers) x WHERE x ? 'command')`, runID)
+}
+
+// secretCopies are an extra container whose command, and a launch intent whose document, name the task.
+var (
+	secretContainers = []types.RunExtraContainer{{Name: "kernel", Image: kernelImage, Command: []string{"serve", "--task=secret task"},
+		CPUMillis: 100, MemoryMiB: 128}}
+	secretIntent = json.RawMessage(`{"kind":"Run","intent":{"task":"secret task"}}`)
+)
+
+// bookingCopies is the Postgres store whose queued inserts carry secretContainers and secretIntent, as a booking
+// whose request names extras and whose create keeps its Run again document does.
+type bookingCopies struct{ store.PG }
+
+func (b *bookingCopies) CreateQueuedRun(ctx context.Context, r types.AgentRun, en store.RunQueueEntry, maxPerOwner int) (types.AgentRun, error) {
+	r.Containers, r.LaunchIntent = secretContainers, secretIntent
+	return b.PG.CreateQueuedRun(ctx, r, en, maxPerOwner)
+}
+
+// A booking made after the person's run_tasks erasure finished (the erasure step as the orchestrator runs it, with
+// its launch intent erase) writes neither its extras' commands nor its launch intent: the insert, finding its
+// schedule gone, leaves both out. A copy of either already on such a run is deleted by a new Server's sweep with
+// WARDYN_SCHEDULED_RUNS off. Another person's run keeps both. This test must fail if
+// the insert writes either copy for a booking whose schedule is gone (CreateQueuedRun), if the one-run blank leaves
+// either (BlankRunTaskByID), or if RunsOwingErasure stops listing a run that still has one.
+func TestRunSchedule_ErasedBookingKeepsNoCommandOrLaunchDocument_PG(t *testing.T) {
+	e := newSchedEnv(t)
+	ctx := context.Background()
+	v := e.createAs(e.person, "")
+	sibling, now := uuid.New(), time.Now().UTC()
+	if _, err := e.pg.CreateRun(ctx, types.AgentRun{ID: sibling, CreatedAt: now, UpdatedAt: now, CreatedBy: e.otherP, Agent: "claude-code",
+		ConfinementClass: types.CC2, State: types.RunRunning, SPIFFEID: "spiffe://wardyn.local/agent-run/" + sibling.String(), RunnerTarget: "docker",
+		Task: "secret task", Containers: secretContainers, LaunchIntent: secretIntent}); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.cfg.Store = &bookingCopies{PG: e.pg}
+	eraseRunTasks := e.srv.alsoEraseLaunchIntents(e.srv.eraseRunTasks)
+	erased := false
+	e.srv.queueRace = func(point string) {
+		if point == queueRaceEnqueueAfterFold && !erased {
+			erased = true
+			if _, err := eraseRunTasks(ctx, e.personP); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	e.dueIn(v.ID, time.Minute)
+	sc := e.schedule(v.ID)
+	var a queueAuthority
+	if err := json.Unmarshal(sc.Authority, &a); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, body := e.srv.newScheduleSweep(e.pg).book(ctx, sc, a); code != http.StatusCreated || !erased {
+		t.Fatalf("booking = %d %s, erased in the window %v", code, body, erased)
+	}
+	runs := e.bookedRuns()
+	if len(runs) != 1 {
+		t.Fatalf("booked runs = %d, want 1", len(runs))
+	}
+	if extras, n, intents := e.count(`SELECT count(*) FROM run_containers WHERE run_id = $1`, runs[0]), e.commandRows(runs[0]),
+		e.count(`SELECT count(*) FROM run_launch_intents WHERE run_id = $1`, runs[0]); extras != 1 || n != 0 || intents != 0 {
+		t.Errorf("the booking's insert wrote %d extras rows, %d with a command, and %d launch intents; want its extras without commands and no intent",
+			extras, n, intents)
+	}
+
+	// A copy of each written before the insert left them out.
+	cmd, err := json.Marshal(secretContainers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.exec(`UPDATE run_containers SET containers = $2 WHERE run_id = $1`, runs[0], cmd)
+	e.exec(`INSERT INTO run_launch_intents (run_id, created_by, document, created_at) VALUES ($1, $2, $3, now())`, runs[0], e.personP, []byte(secretIntent))
+	e.settledAfterRestart(t, runs[0])
+
+	if n, intents := e.commandRows(sibling), e.count(`SELECT count(*) FROM run_launch_intents WHERE run_id = $1`, sibling); n != 1 || intents != 1 {
+		t.Errorf("another person's run kept %d extras rows with a command and %d launch intents, want 1 and 1", n, intents)
+	}
+	if r := e.run(sibling); r.Task != "secret task" {
+		t.Errorf("another person's run lost its task: %q", r.Task)
 	}
 }
 

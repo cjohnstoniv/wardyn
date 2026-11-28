@@ -305,8 +305,9 @@ func (s PG) BlankRunTasks(ctx context.Context, createdBy string) (int, error) {
 
 // BlankRunTaskByID is BlankRunTasks' run blank for one run alone: the task text, title, description and
 // correlation id of that run, marked erased while it waits so a promoted start cannot put the text back, then
-// its agents' own tasks. A repeating schedule's booking that lands after its schedule was deleted, by the owner
-// or by an erasure, is blanked with it; no other run is touched.
+// its agents' own tasks, its extra containers' commands, and its launch intent (the Run again document, which
+// the run_tasks step's launch intent erase deletes). A repeating schedule's booking that lands after its schedule
+// was deleted, by the owner or by an erasure, is blanked with it; no other run is touched.
 func (s PG) BlankRunTaskByID(ctx context.Context, runID uuid.UUID) error {
 	waiting := []string{string(types.RunQueued), string(types.RunPending)}
 	if _, err := s.Pool.Exec(ctx, `UPDATE agent_runs SET task = '', title = '', description = '', correlation_id = '',
@@ -324,8 +325,19 @@ func (s PG) BlankRunTaskByID(ctx context.Context, runID uuid.UUID) error {
 			return fmt.Errorf("store: blank a run's agent tasks: %w", err)
 		}
 	}
+	if _, err := s.Pool.Exec(ctx, `UPDATE run_containers c
+		SET containers = (SELECT jsonb_agg(e.v - 'command' ORDER BY e.n) FROM jsonb_array_elements(c.containers) WITH ORDINALITY AS e(v, n))
+		WHERE c.run_id = $1 AND `+runContainerHasCommand, runID); err != nil {
+		return fmt.Errorf("store: blank a run's extra container commands: %w", err)
+	}
+	if _, err := s.Pool.Exec(ctx, `DELETE FROM run_launch_intents WHERE run_id = $1`, runID); err != nil {
+		return fmt.Errorf("store: delete a run's launch intent: %w", err)
+	}
 	return nil
 }
+
+// runContainerHasCommand is true of a run_containers row c one of whose extras keeps its command.
+const runContainerHasCommand = `EXISTS (SELECT 1 FROM jsonb_array_elements(c.containers) x WHERE x ? 'command')`
 
 // MarkQueuedRunTasksErased marks one run erased (tasks_erased_at) while it is QUEUED, and reports whether it was:
 // a repeating schedule's booking whose schedule was deleted after it committed, by the owner or by an erasure, owes
@@ -341,13 +353,15 @@ func (s PG) MarkQueuedRunTasksErased(ctx context.Context, runID uuid.UUID) (bool
 }
 
 // RunsOwingErasure is up to limit runs an erasure marked (tasks_erased_at) that still owe part of it, oldest mark
-// first: text in the run or one of its agents' tasks, an answer kept for its create key and not erased, or a cancel
-// while it is QUEUED. It reads the run rows, in whatever state, whether or not a queue row is left, so a marked run
+// first: text in the run or one of its agents' tasks, an extra container's command, a launch intent, an answer kept
+// for its create key and not erased, or a cancel while it is QUEUED. It reads the run rows, in whatever state, whether or not a queue row is left, so a marked run
 // another path ended is listed until its text and answer are gone; a run that owes nothing more drops out.
 func (s PG) RunsOwingErasure(ctx context.Context, limit int) ([]uuid.UUID, error) {
 	rows, err := s.Pool.Query(ctx, `SELECT r.id FROM agent_runs r WHERE r.tasks_erased_at IS NOT NULL AND (
 			r.state = $1 OR r.task <> '' OR r.title <> '' OR r.description <> '' OR r.correlation_id <> ''
 			OR EXISTS (SELECT 1 FROM run_harnesses h WHERE h.run_id = r.id AND h.task <> '')
+			OR EXISTS (SELECT 1 FROM run_containers c WHERE c.run_id = r.id AND `+runContainerHasCommand+`)
+			OR EXISTS (SELECT 1 FROM run_launch_intents li WHERE li.run_id = r.id)
 			OR EXISTS (SELECT 1 FROM run_create_keys k WHERE k.run_id = r.id AND NOT k.response_erased))
 		ORDER BY r.tasks_erased_at, r.id LIMIT $2`, string(types.RunQueued), limit)
 	if err != nil {
