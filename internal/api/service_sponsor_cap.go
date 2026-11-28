@@ -265,17 +265,18 @@ func (s *Server) meetSponsorCeiling(ctx context.Context, sponsor string, c gover
 	// The meet's result stands whether or not a knob below names it: a limit only the sponsor tightens (an exec
 	// denial, a numeric maximum) is in res.Limits and must reach the request's checks.
 	changes := boundaryChanges(c.Spec, res.Ceiling, c.Limits, res.Limits)
-	// A refuse-only push_rules where neither side had one is the meet spelling out the runtime's unset: no narrowing.
-	changes = slices.DeleteFunc(changes, func(ch boundaryChange) bool {
+	// Going from unset to refuse narrows what a stored policy may choose, so it still puts a unit-less service in
+	// the Default unit below. Its warning and provenance are left out only because neither side named a push rule.
+	reported := slices.DeleteFunc(slices.Clone(changes), func(ch boundaryChange) bool {
 		return ch.Knob == "push_rules" && refuseOnlyPush(c.Spec.PushRules) && refuseOnlyPush(res.Ceiling.PushRules)
 	})
-	knobs := make(map[string]policyref.Provenance, len(c.restrictionKnobs)+len(changes))
+	knobs := make(map[string]policyref.Provenance, len(c.restrictionKnobs)+len(reported))
 	for k, v := range c.restrictionKnobs {
 		knobs[k] = v
 	}
 	c.Warnings = slices.Clone(c.Warnings)
 	named := map[string]bool{}
-	for _, ch := range changes {
+	for _, ch := range reported {
 		named[ch.Knob] = true
 		c.Warnings = append(c.Warnings, "the sponsor cap narrowed "+ch.Knob)
 		if !strings.HasPrefix(ch.Knob, "limits.") {
