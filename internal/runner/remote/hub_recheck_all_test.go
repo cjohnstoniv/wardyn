@@ -6,6 +6,8 @@ package remote
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
 	"slices"
 	"sync"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/federation"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -92,7 +95,7 @@ func addLiveSession(t *testing.T, hub *Hub, row types.Runner, wrap func(runnerwi
 	hub.mu.Lock()
 	hub.sessions[row.ID] = s
 	hub.mu.Unlock()
-	hub.addLive(row.ID, s, peer)
+	hub.addLive(row.ID, s, link, peer, hub.clock.Now())
 	return &liveFixture{row: row, link: link, peer: peer, local: local, s: s}
 }
 
@@ -242,42 +245,41 @@ func TestHubRecheckAllEndsEachSessionAsItsRowSays(t *testing.T) {
 	check(t, !slices.Contains(asked, a.ID), "Inactive was asked about a revoked row")
 }
 
+// A tick whose read fails moves nothing: the sessions stay up, and a revoked row is revoked once read, but only until
+// the deadline the last confirming read set. Past it an unread session ends with the retryable reset, not REVOKED.
 func TestHubRecheckAllSkipsATickItCannotRead(t *testing.T) {
 	setRecheckEvery(t, time.Hour)
 	a, b := personRunner("alice"), personRunner("bob")
 	a.State, b.State = types.RunnerRevoked, types.RunnerRevoked
 	var mode atomic.Int32
 	var disabled atomic.Int32
-	hub := NewHub(t.Context(), HubConfig{
+	hub, clk := clockedHub(t, HubConfig{
 		LookupMany: func(_ context.Context, ids []uuid.UUID) ([]types.Runner, error) {
-			switch mode.Load() {
-			case 0:
-				return nil, errors.New("store down")
-			case 1:
+			if mode.Load() == 1 {
 				return []types.Runner{b}, nil
 			}
-			return []types.Runner{a}, nil
+			return nil, errors.New("store down")
 		},
 		Disabled: func(context.Context) bool { disabled.Add(1); return false },
 	})
-	t.Cleanup(hub.Close)
 	fa, fb := addLiveSession(t, hub, a, nil), addLiveSession(t, hub, b, nil)
 
 	check(t, hub.recheckAll(t.Context()), "recheckAll reported a closed Hub")
-	waitRecheckIdle(t, hub)
-	requireOnline(t, fa)
-	requireOnline(t, fb)
+	clk.Advance(maxUnconfirmedAuthority - time.Nanosecond)
+	requireAuthorized(t, hub, fa)
+	requireAuthorized(t, hub, fb)
 	check(t, disabled.Load() == 0, "Disabled was read although no row was")
 
 	mode.Store(1)
 	check(t, hub.recheckAll(t.Context()), "recheckAll reported a closed Hub")
-	requireOffline(t, fb)
-	waitRecheckIdle(t, hub)
-	requireOnline(t, fa)
+	requireControl(t, fb, runnerwire.TypeRevoked, "runner_revoked")
+	requireAuthorized(t, hub, fa)
 
-	mode.Store(2)
+	mode.Store(0)
 	check(t, hub.recheckAll(t.Context()), "recheckAll reported a closed Hub")
-	requireOffline(t, fa)
+	clk.Advance(time.Nanosecond)
+	requireFenced(t, hub, fa)
+	requireAuthorityReset(t, fa)
 }
 
 func TestHubRecheckAllFallsBackToLookup(t *testing.T) {
@@ -378,11 +380,449 @@ func TestHubRecheckAllClaimsEachPeerOfARunner(t *testing.T) {
 	fx.s.mu.Lock()
 	fx.s.peer = newPeer
 	fx.s.mu.Unlock()
-	hub.addLive(a.ID, fx.s, newPeer)
+	hub.addLive(a.ID, fx.s, fx.link, newPeer, hub.clock.Now())
 	check(t, hub.claimRecheck(fx.peer), "the old session's action could not be marked running")
 
 	check(t, hub.recheckAll(t.Context()), "recheckAll reported a closed Hub")
 	eventually(t, func() bool { return !newPeer.Online() }, 2*time.Second, "the new session was skipped")
 	hub.releaseRecheck(fx.peer)
 	waitRecheckIdle(t, hub)
+}
+
+// fakeClock is a controlled hubClock: time moves only in Advance, which runs each due timer itself.
+type fakeClock struct {
+	mu     sync.Mutex
+	now    time.Time
+	timers []*fakeTimer
+	// armed is closed and replaced whenever a timer is armed, for waitArmed.
+	armed chan struct{}
+}
+
+type fakeTimer struct {
+	at   time.Time
+	f    func()
+	done bool
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) AfterFunc(d time.Duration, f func()) func() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	tm := &fakeTimer{at: c.now.Add(d), f: f}
+	c.timers = append(c.timers, tm)
+	close(c.armed)
+	c.armed = make(chan struct{})
+	return func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		was := !tm.done
+		tm.done = true
+		return was
+	}
+}
+
+// Advance moves the clock on by d. Each timer due on the way runs in deadline order, in the caller's goroutine, with
+// the clock reading its own instant, so a test sees its effect once Advance returns.
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	target := c.now.Add(d)
+	for {
+		var next *fakeTimer
+		for _, tm := range c.timers {
+			if !tm.done && !tm.at.After(target) && (next == nil || tm.at.Before(next.at)) {
+				next = tm
+			}
+		}
+		if next == nil {
+			break
+		}
+		next.done = true
+		if next.at.After(c.now) {
+			c.now = next.at
+		}
+		c.mu.Unlock()
+		next.f()
+		c.mu.Lock()
+	}
+	c.now = target
+	c.timers = slices.DeleteFunc(c.timers, func(tm *fakeTimer) bool { return tm.done })
+	c.mu.Unlock()
+}
+
+// waitArmed waits until a timer is armed d from now.
+func (c *fakeClock) waitArmed(t *testing.T, ctx context.Context, d time.Duration) {
+	t.Helper()
+	for {
+		c.mu.Lock()
+		armed := c.armed
+		found := slices.ContainsFunc(c.timers, func(tm *fakeTimer) bool { return !tm.done && tm.at.Equal(c.now.Add(d)) })
+		c.mu.Unlock()
+		if found {
+			return
+		}
+		select {
+		case <-armed:
+		case <-ctx.Done():
+			t.Fatalf("no timer was armed %v from now: %v", d, ctx.Err())
+		}
+	}
+}
+
+// clockedHub is NewHub on a controlled clock, closed after the test.
+func clockedHub(t *testing.T, cfg HubConfig) (*Hub, *fakeClock) {
+	t.Helper()
+	hub := NewHub(t.Context(), cfg)
+	clk := &fakeClock{now: time.Unix(1_800_000_000, 0), armed: make(chan struct{})}
+	hub.clock = clk
+	t.Cleanup(hub.Close)
+	return hub, clk
+}
+
+// requireAuthorized checks that fx's session still admits work, on its link and in Hub.Online.
+func requireAuthorized(t *testing.T, hub *Hub, fx *liveFixture) {
+	t.Helper()
+	check(t, fx.link.Online() && fx.peer.Online() && hub.Online(fx.row.ID), "the session stopped admitting work")
+}
+
+// requireFenced checks, with no wait, that fx's session admits no work: its expiry fences before any write.
+func requireFenced(t *testing.T, hub *Hub, fx *liveFixture) {
+	t.Helper()
+	check(t, !fx.link.Online(), "the expired session's link still admits work")
+	check(t, !hub.Online(fx.row.ID), "the expired session still reads online")
+}
+
+// requireControl reads fx's runner end to its first control frame, requires it to be kind with reason, and waits for
+// the org to close the peer.
+func requireControl(t *testing.T, fx *liveFixture, kind runnerwire.Type, reason string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for {
+		f, err := fx.local.ReadFrame(ctx)
+		if err != nil {
+			t.Fatalf("no %s frame reached the runner: %v", kind, err)
+		}
+		if f.Type != runnerwire.TypeRevoked && f.Type != runnerwire.TypeGoaway {
+			continue
+		}
+		var r runnerwire.Reason
+		if f.Type != kind || runnerwire.Unmarshal(f.Payload, &r) != nil || r.Reason != reason {
+			t.Fatalf("the runner was sent %s %q, want %s %q", f.Type, r.Reason, kind, reason)
+		}
+		break
+	}
+	select {
+	case <-fx.peer.Done():
+	case <-ctx.Done():
+		t.Fatal("the org did not close the ended peer")
+	}
+}
+
+// requireAuthorityReset requires the retryable fresh-session reset of an unconfirmed session, never REVOKED.
+func requireAuthorityReset(t *testing.T, fx *liveFixture) {
+	t.Helper()
+	requireControl(t, fx, runnerwire.TypeGoaway, runnerwire.ReasonAuthorityUnconfirmed)
+}
+
+func authorityOf(hub *Hub, peer *runnerwire.Peer) (deadline time.Time, expired bool) {
+	hub.mu.Lock()
+	defer hub.mu.Unlock()
+	a := hub.live[peer].auth
+	return a.deadline, a.expired
+}
+
+// Repeated failed reads leave the deadline where admission set it: the session admits work up to it and is fenced and
+// reset exactly at it.
+func TestHubAuthorityRepeatedReadFailuresResetAtTheDeadline(t *testing.T) {
+	setRecheckEvery(t, time.Hour)
+	a := personRunner("alice")
+	var reads atomic.Int32
+	hub, clk := clockedHub(t, HubConfig{LookupMany: func(context.Context, []uuid.UUID) ([]types.Runner, error) {
+		reads.Add(1)
+		return nil, errors.New("store down")
+	}})
+	fx := addLiveSession(t, hub, a, nil)
+	want := clk.Now().Add(maxUnconfirmedAuthority)
+	for range 2 {
+		clk.Advance(authorityRefresh)
+		check(t, hub.recheckAll(t.Context()), "recheckAll reported a closed Hub")
+		requireAuthorized(t, hub, fx)
+	}
+	clk.Advance(authorityRefresh - time.Nanosecond)
+	requireAuthorized(t, hub, fx)
+	deadline, expired := authorityOf(hub, fx.peer)
+	check(t, deadline.Equal(want) && !expired, "a failed read moved the deadline")
+
+	clk.Advance(time.Nanosecond)
+	check(t, clk.Now().Equal(want), "the clock is not at the deadline")
+	requireFenced(t, hub, fx)
+	requireAuthorityReset(t, fx)
+	check(t, reads.Load() == 2, "the recheck did not read twice")
+}
+
+// A partial answer refreshes only the runners it names: the one left out is reset at its own deadline, alone.
+func TestHubAuthorityPartialReadResetsOnlyTheMissingPeer(t *testing.T) {
+	setRecheckEvery(t, time.Hour)
+	a, b := personRunner("alice"), personRunner("bob")
+	hub, clk := clockedHub(t, HubConfig{LookupMany: func(context.Context, []uuid.UUID) ([]types.Runner, error) {
+		return []types.Runner{b}, nil
+	}})
+	fa, fb := addLiveSession(t, hub, a, nil), addLiveSession(t, hub, b, nil)
+	for range 2 {
+		clk.Advance(authorityRefresh)
+		check(t, hub.recheckAll(t.Context()), "recheckAll reported a closed Hub")
+	}
+	clk.Advance(authorityRefresh - time.Nanosecond)
+	requireAuthorized(t, hub, fa)
+	clk.Advance(time.Nanosecond)
+	requireFenced(t, hub, fa)
+	requireAuthorized(t, hub, fb)
+	requireAuthorityReset(t, fa)
+	requireAuthorized(t, hub, fb)
+
+	// b's deadline is its last read's start, at 2 refreshes, plus the bound.
+	clk.Advance(2*authorityRefresh - time.Nanosecond)
+	requireAuthorized(t, hub, fb)
+	clk.Advance(time.Nanosecond)
+	requireFenced(t, hub, fb)
+	requireAuthorityReset(t, fb)
+}
+
+// A read that lands before the deadline after failed ones moves it, to that read's start plus the bound.
+func TestHubAuthorityRecoveryBeforeTheDeadlineKeepsTheSession(t *testing.T) {
+	setRecheckEvery(t, time.Hour)
+	a := personRunner("alice")
+	var up atomic.Bool
+	hub, clk := clockedHub(t, HubConfig{LookupMany: func(context.Context, []uuid.UUID) ([]types.Runner, error) {
+		if up.Load() {
+			return []types.Runner{a}, nil
+		}
+		return nil, errors.New("store down")
+	}})
+	fx := addLiveSession(t, hub, a, nil)
+	for range 2 {
+		clk.Advance(authorityRefresh)
+		check(t, hub.recheckAll(t.Context()), "recheckAll reported a closed Hub")
+	}
+	clk.Advance(authorityRefresh - time.Second)
+	up.Store(true)
+	readAt := clk.Now()
+	check(t, hub.recheckAll(t.Context()), "recheckAll reported a closed Hub")
+	clk.Advance(time.Second)
+	requireAuthorized(t, hub, fx)
+	deadline, _ := authorityOf(hub, fx.peer)
+	check(t, deadline.Equal(readAt.Add(maxUnconfirmedAuthority)), "the recovered read did not move the deadline to its start plus the bound")
+
+	up.Store(false)
+	clk.Advance(deadline.Sub(clk.Now()) - time.Nanosecond)
+	requireAuthorized(t, hub, fx)
+	clk.Advance(time.Nanosecond)
+	requireFenced(t, hub, fx)
+	requireAuthorityReset(t, fx)
+}
+
+// A read still in flight at the deadline does not hold the session up, and its late answer does not revive it.
+func TestHubAuthorityLateLookupDoesNotReviveAnExpiredPeer(t *testing.T) {
+	setRecheckEvery(t, time.Hour)
+	a := personRunner("alice")
+	started, release := make(chan struct{}), make(chan struct{})
+	hub, clk := clockedHub(t, HubConfig{LookupMany: func(context.Context, []uuid.UUID) ([]types.Runner, error) {
+		close(started)
+		<-release
+		return []types.Runner{a}, nil
+	}})
+	fx := addLiveSession(t, hub, a, nil)
+	clk.Advance(2 * authorityRefresh)
+	done := make(chan bool, 1)
+	go func() { done <- hub.recheckAll(t.Context()) }()
+	<-started
+
+	clk.Advance(authorityRefresh)
+	requireFenced(t, hub, fx)
+	deadline, expired := authorityOf(hub, fx.peer)
+	check(t, expired, "the deadline passed with the read in flight, and the peer did not expire")
+
+	close(release)
+	check(t, <-done, "recheckAll reported a closed Hub")
+	requireFenced(t, hub, fx)
+	after, stillExpired := authorityOf(hub, fx.peer)
+	check(t, stillExpired && after.Equal(deadline), "the late answer re-armed the expired peer")
+	requireAuthorityReset(t, fx)
+}
+
+// A reset frame stuck behind a stalled write does not delay the fence, and the peer closes at the frame's own bound.
+func TestHubAuthorityExpiryDoesNotWaitOnAStalledLink(t *testing.T) {
+	setRecheckEvery(t, time.Hour)
+	a := personRunner("alice")
+	hub, clk := clockedHub(t, HubConfig{LookupMany: func(context.Context, []uuid.UUID) ([]types.Runner, error) { return nil, nil }})
+	var sc *stallConn
+	fx := addLiveSession(t, hub, a, func(c runnerwire.Conn) runnerwire.Conn {
+		sc = &stallConn{Conn: c, blocked: make(chan struct{}), closed: make(chan struct{})}
+		return sc
+	})
+	sc.stalled.Store(true)
+	clk.Advance(maxUnconfirmedAuthority)
+	requireFenced(t, hub, fx)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	select {
+	case <-sc.blocked: // the reset's write is stuck, and its bound is armed before it
+	case <-ctx.Done():
+		t.Fatal("the reset frame was never written")
+	}
+	check(t, fx.peer.Online(), "the stalled peer closed before its bound")
+	clk.Advance(authorityResetBound)
+	select {
+	case <-fx.peer.Done():
+	case <-ctx.Done():
+		t.Fatal("the stalled peer was not closed at the reset's bound")
+	}
+}
+
+// The expiry of a replaced peer touches that peer alone: its replacement stays connected until its own deadline.
+func TestHubAuthorityExpiryLeavesTheReplacementConnected(t *testing.T) {
+	setRecheckEvery(t, time.Hour)
+	a := personRunner("alice")
+	hub, clk := clockedHub(t, HubConfig{LookupMany: func(context.Context, []uuid.UUID) ([]types.Runner, error) { return nil, nil }})
+	old := addLiveSession(t, hub, a, nil)
+	clk.Advance(2 * authorityRefresh)
+
+	// A reconnect: the session's new peer is live while the old peer's entry and timer are still there.
+	org, local := runnerwire.Loopback()
+	t.Cleanup(func() { _ = local.Close() })
+	link := &Link{}
+	peer := link.AttachSession(org, runnerwire.PeerConfig{})
+	if err := link.Ready(peer); err != nil {
+		t.Fatal(err)
+	}
+	old.s.mu.Lock()
+	old.s.peer, old.s.link = peer, link
+	old.s.mu.Unlock()
+	hub.addLive(a.ID, old.s, link, peer, clk.Now())
+	replacement := &liveFixture{row: a, link: link, peer: peer, local: local, s: old.s}
+
+	clk.Advance(authorityRefresh)
+	check(t, !old.link.Online(), "the old peer's link still admits work")
+	requireAuthorityReset(t, old)
+	requireAuthorized(t, hub, replacement)
+
+	clk.Advance(2*authorityRefresh - time.Nanosecond)
+	requireAuthorized(t, hub, replacement)
+	clk.Advance(time.Nanosecond)
+	requireFenced(t, hub, replacement)
+	requireAuthorityReset(t, replacement)
+}
+
+// The recheck loop itself, on a controlled clock, with each healthy read taking a second: the session survives every
+// cycle, many bounds long.
+func TestHubAuthorityHealthySessionSurvivesManyRecheckCycles(t *testing.T) {
+	setRecheckEvery(t, authorityRefresh)
+	a := personRunner("alice")
+	calls, proceed := make(chan struct{}), make(chan struct{})
+	hub, clk := clockedHub(t, HubConfig{LookupMany: func(ctx context.Context, _ []uuid.UUID) ([]types.Runner, error) {
+		select {
+		case calls <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		select {
+		case <-proceed:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return []types.Runner{a}, nil
+	}})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	fx := addLiveSession(t, hub, a, nil)
+	clk.waitArmed(t, ctx, authorityRefresh) // the loop's first tick
+	const cycles = 12
+	clk.Advance(authorityRefresh)
+	for i := range cycles {
+		select {
+		case <-calls: // the loop is reading: the last cycle's read has been applied
+		case <-ctx.Done():
+			t.Fatalf("cycle %d: the recheck loop did not read", i)
+		}
+		clk.Advance(time.Second)
+		proceed <- struct{}{}
+		clk.Advance(authorityRefresh - time.Second)
+		requireAuthorized(t, hub, fx)
+		_, expired := authorityOf(hub, fx.peer)
+		check(t, !expired, "a healthy session expired")
+	}
+	check(t, clk.Now().Sub(time.Unix(1_800_000_000, 0)) > 4*maxUnconfirmedAuthority, "the cycles did not span several bounds")
+}
+
+// End to end with a real runner client: an unconfirmed session is reset, not revoked. The runner's revocation latch
+// stays clear, its reconnect while the store is down is refused, and the next one is admitted as a fresh session.
+func TestHubAuthorityResetReconnectsAFreshSession(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	row := types.Runner{ID: uuid.New(), PublicKey: pub, State: types.RunnerClaimed, OrgURLSHA256: federation.OrgURLSHA256("https://org.example")}
+	var down atomic.Bool
+	link := &Link{}
+	sub := New(row.ID.String(), link, Options{})
+	hub, clk := clockedHub(t, HubConfig{OrgURL: "https://org.example",
+		Lookup: func(context.Context, uuid.UUID) (types.Runner, error) {
+			if down.Load() {
+				return types.Runner{}, errors.New("store down")
+			}
+			return row, nil
+		},
+		Admit: func(context.Context, types.Runner) (Admission, error) {
+			return Admission{Substrate: sub, Link: link,
+				Pending:        func(context.Context) ([]runnerwire.PendingAction, error) { return nil, nil },
+				BeginInventory: func(context.Context, string) error { return nil },
+				StatePage:      func(context.Context, string, runnerwire.StatePage) error { return nil },
+				Event:          func(context.Context, runnerwire.Event) error { return nil },
+			}, nil
+		},
+	})
+	online, resumed := make(chan *runnerwire.Peer, 4), make(chan bool, 4)
+	hooks := sessionHooks(online, resumed)
+	var revoked, dials atomic.Int32
+	hooks.Revoked = func(context.Context) error { revoked.Add(1); return nil }
+	served := make(chan error, 4)
+	client, err := runnerwire.NewClient(runnerwire.ClientConfig{OrgURL: "https://org.example", RunnerID: row.ID.String(), PrivateKey: key, Hooks: hooks,
+		Dial: func(context.Context) (runnerwire.Conn, error) {
+			if dials.Add(1) == 3 {
+				down.Store(false)
+			}
+			org, run := runnerwire.Loopback()
+			go func() { served <- hub.Serve(ctx, org, row.ID) }()
+			return run, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- client.Run(ctx) }()
+	check(t, !awaitValue(t, ctx, resumed), "the first session resumed")
+	awaitValue(t, ctx, online)
+	clk.waitArmed(t, ctx, maxUnconfirmedAuthority) // the session is live, its deadline armed
+
+	down.Store(true)
+	clk.Advance(maxUnconfirmedAuthority)
+	check(t, !link.Online(), "the unconfirmed session still admits work")
+	awaitValue(t, ctx, served) // the reset session's Serve returns
+	if err := awaitValue(t, ctx, served); !errors.Is(err, runnerwire.ErrAuth) {
+		t.Fatalf("a reconnect while the store is down: %v, want refused", err)
+	}
+	check(t, !awaitValue(t, ctx, resumed), "the session after the reset resumed")
+	awaitValue(t, ctx, online)
+	check(t, revoked.Load() == 0, "the runner's revocation latch was set")
+	check(t, dials.Load() == 3, "the runner did not redial after the reset")
+	select {
+	case err := <-done:
+		t.Fatalf("the runner stopped: %v", err)
+	default:
+	}
 }

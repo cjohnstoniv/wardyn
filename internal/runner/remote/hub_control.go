@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // Revoke ends the active session after H3 has durably revoked the runner row.
@@ -67,10 +68,10 @@ func (h *Hub) Online(id uuid.UUID) bool {
 	}
 	if !s.mu.TryLock() {
 		p := s.activityPeer.Load()
-		return p != nil && p.Online() && s.readyID.Load() != nil
+		return p != nil && p.Online() && s.readyID.Load() != nil && s.fenced.Load() != p
 	}
 	defer s.mu.Unlock()
-	return s.peer != nil && s.peer.Online() && s.readyFor(s.id)
+	return s.peer != nil && s.peer.Online() && s.readyFor(s.id) && s.fenced.Load() != s.peer
 }
 
 // endWithControl ends id's session with a control frame. With only set, it ends the session only while it still
@@ -119,4 +120,93 @@ func (h *Hub) endWithControl(ctx context.Context, id uuid.UUID, kind runnerwire.
 		slog.DebugContext(ctx, "runner control frame not delivered", slog.String("runner", id.String()), slog.String("reason", reason), slog.Any("err", err))
 	}
 	return nil
+}
+
+// hubClock is the Hub's clock for authority deadlines and the recheck schedule. Tests use a controlled one.
+type hubClock interface {
+	Now() time.Time
+	// AfterFunc runs f in its own goroutine once d has passed, as time.AfterFunc does; stop cancels it.
+	AfterFunc(d time.Duration, f func()) (stop func() bool)
+}
+
+type realClock struct{}
+
+func (realClock) Now() time.Time { return time.Now() }
+
+func (realClock) AfterFunc(d time.Duration, f func()) func() bool { return time.AfterFunc(d, f).Stop }
+
+// authorityResetBound bounds the reset frame's write to a session whose authority expired; it closes regardless.
+const authorityResetBound = time.Second
+
+// peerAuthority is one live peer's authority deadline: the start of the last read that confirmed its runner's row as
+// claimed, plus maxUnconfirmedAuthority. Its timer is bound to that peer alone, so it never ends a replacement.
+// Fields under Hub.mu.
+type peerAuthority struct {
+	deadline time.Time
+	stop     func() bool
+	// expired is set once, at the deadline; nothing re-arms or clears it.
+	expired bool
+}
+
+// armAuthority sets auth's deadline and arms its timer, stopping the one it replaces. The caller holds h.mu.
+func (h *Hub) armAuthority(peer *runnerwire.Peer, auth *peerAuthority, deadline time.Time) {
+	if auth.stop != nil {
+		auth.stop()
+	}
+	auth.deadline = deadline
+	auth.stop = h.clock.AfterFunc(deadline.Sub(h.clock.Now()), func() { h.authorityDue(peer, auth) })
+}
+
+// confirmAuthority moves the deadline of each session in live whose runner rows (read from readAt) shows claimed.
+// A row left out, a failed read, or any other state moves nothing. Nor does a read that ends at or past a session's
+// deadline: that session's authority has expired, and a late answer never revives it.
+func (h *Hub) confirmAuthority(live map[*runnerwire.Peer]liveSession, rows map[uuid.UUID]types.Runner, readAt time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now, deadline := h.clock.Now(), readAt.Add(maxUnconfirmedAuthority)
+	for peer, ls := range live {
+		row, ok := rows[ls.id]
+		if cur, still := h.live[peer]; !ok || row.State != types.RunnerClaimed || !still || cur.auth != ls.auth ||
+			ls.auth.expired || !now.Before(ls.auth.deadline) || !deadline.After(ls.auth.deadline) {
+			continue
+		}
+		h.armAuthority(peer, ls.auth, deadline)
+	}
+}
+
+// authorityDue ends peer's session once its authority deadline is reached (equality included), unless a read moved
+// the deadline first. It fences the session before any write: dispatch stops at once, the peer reads offline and
+// cannot be made READY or resumed. It then sends GOAWAY (runnerwire.ReasonAuthorityUnconfirmed) under its own short
+// bound and closes the peer. Unread is not revoked: the runner keeps its key and reconnects with a fresh session,
+// which admission lets in only on a read of its row as claimed.
+func (h *Hub) authorityDue(peer *runnerwire.Peer, auth *peerAuthority) {
+	h.mu.Lock()
+	ls, ok := h.live[peer]
+	if !ok || ls.auth != auth || auth.expired || h.clock.Now().Before(auth.deadline) {
+		h.mu.Unlock()
+		return
+	}
+	auth.expired = true
+	ls.s.fenced.Store(peer)
+	h.mu.Unlock()
+	ls.s.activityPeer.CompareAndSwap(peer, nil)
+	ls.link.suspend(peer)
+	slog.WarnContext(h.ctx, "runner session ended: its registration could not be confirmed within the bound; it may reconnect",
+		slog.String("runner", ls.id.String()), slog.Duration("bound", maxUnconfirmedAuthority))
+	go h.resetPeer(peer)
+}
+
+// resetPeer sends peer GOAWAY (ReasonAuthorityUnconfirmed), best effort under authorityResetBound, and closes it.
+func (h *Hub) resetPeer(peer *runnerwire.Peer) {
+	ctx, cancel := context.WithCancel(h.ctx)
+	defer cancel()
+	defer h.clock.AfterFunc(authorityResetBound, func() { cancel(); peer.Close() })()
+	defer peer.Close()
+	payload, err := runnerwire.Marshal(runnerwire.Reason{Reason: runnerwire.ReasonAuthorityUnconfirmed})
+	if err == nil {
+		err = peer.Send(ctx, runnerwire.Frame{Type: runnerwire.TypeGoaway, Payload: payload})
+	}
+	if err != nil {
+		slog.DebugContext(ctx, "runner reset frame not delivered", slog.Any("err", err))
+	}
 }

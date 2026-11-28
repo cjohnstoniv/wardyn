@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Security
+
+- A connected runner whose record the server cannot read now loses its session 15 seconds after the last read that confirmed it, even while every read is failing. Before, repeated failed checks kept the session open, so a runner revoked during a database outage could stay connected until reads came back. Runner sessions are now checked every 5 seconds, and a runner sent away this way reconnects with a fresh session once its record reads as claimed; it is not revoked.
+
 ## [0.11.0-rc.5] — 2026-11-27
 
 ### Added
