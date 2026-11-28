@@ -148,7 +148,7 @@ func (k *keepDriver) EndSandboxAt(ctx context.Context, ref string, gen int) erro
 	if err != nil {
 		return fmt.Errorf("k8s: keep: read the run's Service: %w", err)
 	}
-	if err := k.emptyKeepEndpointsAt(ctx, ns, runID, svc, gen, false); err != nil {
+	if err := k.emptyKeepEndpointsAt(ctx, ns, runID, svc, gen, false, nil); err != nil {
 		return err
 	}
 	if err := k.stopKeptProxy(ctx, ns, runID, old, gen); err != nil {

@@ -60,23 +60,29 @@ func (d *Driver) proxyNotNewer(ctx context.Context, ns string, runID uuid.UUID, 
 // (proxyNotNewer), and the slice is written as read (fencedSliceWrite). A newer revive points the slice at its proxy
 // only after making that pod, so either the pod read refuses with runner.ErrProxyGenerationNewer, or the write, an
 // update carrying the resourceVersion read or a create of a slice read as absent, fails; either way the newer
-// revive's endpoint stays. With gen 0 it is writeKeepEndpoints with no address.
-func (d *Driver) emptyKeepEndpointsAt(ctx context.Context, ns string, runID uuid.UUID, svc *corev1.Service, gen int, replace bool) error {
+// revive's endpoint stays. With gen 0 it is writeKeepEndpoints with no address. A revive passes its agent claim
+// (annotationAgentClaim), written in the same write at any gen; every other caller passes nil.
+func (d *Driver) emptyKeepEndpointsAt(ctx context.Context, ns string, runID uuid.UUID, svc *corev1.Service, gen int, replace bool, claim *agentClaim) error {
 	if gen <= 0 {
-		return d.writeKeepEndpoints(ctx, ns, runID, svc, "")
+		if claim == nil {
+			return d.writeKeepEndpoints(ctx, ns, runID, svc, "")
+		}
+		return d.fencedSliceWrite(ctx, ns, runID, svc, "", func() error { return nil }, claim)
 	}
 	return d.fencedSliceWrite(ctx, ns, runID, svc, "", func() error {
 		_, err := d.proxyNotNewer(ctx, ns, runID, gen, replace)
 		return err
-	})
+	}, claim)
 }
 
 // fencedSliceWrite points the run's EndpointSlice at ip, or at nothing when ip is "", once judge, the generation
 // check, passes after the slice is read. A slice read as there is updated as read, so the update carries the
 // resourceVersion of that read and a write made since fails with a conflict. A slice read as absent is created, never
 // updated, so a slice another call made since fails the create with AlreadyExists; the read and judge then run once
-// more, and a second AlreadyExists is an error.
-func (d *Driver) fencedSliceWrite(ctx context.Context, ns string, runID uuid.UUID, svc *corev1.Service, ip string, judge func() error) error {
+// more, and a second AlreadyExists is an error. With claim, a revive's, the write also sets the slice's agent claim
+// to it, even when the endpoints are already as wanted, and is refused when the claim the slice carries refuses that
+// revive (refusesRevive).
+func (d *Driver) fencedSliceWrite(ctx context.Context, ns string, runID uuid.UUID, svc *corev1.Service, ip string, judge func() error, claim *agentClaim) error {
 	eps := d.clientset.DiscoveryV1().EndpointSlices(ns)
 	for try := 0; ; try++ {
 		slice, err := eps.Get(ctx, keepServiceName(runID), metav1.GetOptions{})
@@ -87,7 +93,11 @@ func (d *Driver) fencedSliceWrite(ctx context.Context, ns string, runID uuid.UUI
 			return jerr
 		}
 		if err != nil { // no slice when read: make it, and only make it
-			_, cerr := eps.Create(ctx, newKeepSlice(ns, runID, svc, ip), metav1.CreateOptions{})
+			made := newKeepSlice(ns, runID, svc, ip)
+			if claim != nil {
+				made.Annotations = map[string]string{annotationAgentClaim: claim.raw}
+			}
+			_, cerr := eps.Create(ctx, made, metav1.CreateOptions{})
 			if apierrors.IsAlreadyExists(cerr) && try == 0 {
 				continue
 			}
@@ -96,14 +106,25 @@ func (d *Driver) fencedSliceWrite(ctx context.Context, ns string, runID uuid.UUI
 			}
 			return nil
 		}
+		if claim != nil {
+			if rerr := sliceClaim(slice).refusesRevive(claim.gen); rerr != nil {
+				return rerr
+			}
+		}
 		want := newKeepSlice(ns, runID, svc, ip).Endpoints
 		if ip != "" && addressFamily(ip) != slice.AddressType {
 			return fmt.Errorf("k8s: keep: the proxy's address %s is not of the %s family of the run's EndpointSlice", ip, slice.AddressType)
 		}
-		if len(want) == 0 && len(slice.Endpoints) == 0 {
+		if claim == nil && len(want) == 0 && len(slice.Endpoints) == 0 {
 			return nil
 		}
 		slice.Endpoints = want
+		if claim != nil {
+			if slice.Annotations == nil {
+				slice.Annotations = map[string]string{}
+			}
+			slice.Annotations[annotationAgentClaim] = claim.raw
+		}
 		if _, err := eps.Update(ctx, slice, metav1.UpdateOptions{}); err != nil {
 			return fmt.Errorf("k8s: keep: update the run's EndpointSlice: %w", err)
 		}
@@ -117,8 +138,9 @@ func (d *Driver) fencedSliceWrite(ctx context.Context, ns string, runID uuid.UUI
 // and pointed the slice at its own either is still there for the pod read to refuse with
 // runner.ErrProxyGenerationNewer, or wrote after the slice read, and the write, an update carrying the resourceVersion
 // read or a create of a slice read as absent, fails. With no proxy pod at all, the one this replace made was removed
-// after its address was read, and nothing is written. With gen 0 it is writeKeepEndpoints.
-func (d *Driver) pointKeepEndpointsAt(ctx context.Context, ns string, runID uuid.UUID, svc *corev1.Service, gen int, ip string) error {
+// after its address was read, and nothing is written. With gen 0 it is writeKeepEndpoints. claim is the revive's agent
+// claim, kept on the slice and checked again at gen > 0 (fencedSliceWrite).
+func (d *Driver) pointKeepEndpointsAt(ctx context.Context, ns string, runID uuid.UUID, svc *corev1.Service, gen int, ip string, claim *agentClaim) error {
 	if gen <= 0 {
 		return d.writeKeepEndpoints(ctx, ns, runID, svc, ip)
 	}
@@ -128,7 +150,7 @@ func (d *Driver) pointKeepEndpointsAt(ctx context.Context, ns string, runID uuid
 			return errors.New("k8s: keep: the proxy pod this replace made is gone")
 		}
 		return err
-	})
+	}, claim)
 }
 
 // deleteUnmountedCfgSecret deletes name, the replacement config Secret a replace wrote, when the replace fails before

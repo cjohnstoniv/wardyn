@@ -38,8 +38,12 @@ var _ runner.LostProxyStopper = (*Driver)(nil)
 // no agent and tears the run down. A proxy pod of a newer generation refuses the call with
 // runner.ErrProxyGenerationNewer and nothing of that revive is stopped. With gen > 0 the proxy pod is read again before
 // the agent is stopped, and a read that fails stops nothing: the answer is a plain error and the next pass retries. The
-// agent is stopped only as it was read, under its UID and resourceVersion, so one that changed since, as a newer
-// revive's would, is left and the next pass reads it again.
+// agent is stopped only as it was read, under its UID and resourceVersion, so one that changed since is left and the
+// next pass reads it again. A revive changes neither the agent pod nor its Sandbox, so the agent is also stopped only
+// once the stop has claimed it on the run's EndpointSlice while the claim there is still the one read when the stop
+// began (claimAgentForStop): an agent a revive claimed since is left. With gen > 0, an agent first read as claimed by
+// a revive for a newer generation refuses the call with runner.ErrProxyGenerationNewer before anything is written. An
+// agent an earlier pass claimed to stop is stopped.
 func (d *Driver) StopLostProxyAt(ctx context.Context, ref string, gen int) error {
 	if d.runnerMode() {
 		return runner.ErrEndUnsupported
@@ -62,8 +66,17 @@ func (d *Driver) StopLostProxyAt(ctx context.Context, ref string, gen int) error
 	if err != nil {
 		return err
 	}
-	stepErr := d.emptyKeepEndpointsAt(ctx, ns, runID, svc, gen, false)
-	if stepErr == nil {
+	_, first, err := d.readAgentClaim(ctx, ns, runID)
+	if err != nil {
+		return err
+	}
+	if gen > 0 && first.kind == agentClaimRevive && first.gen > gen {
+		return fmt.Errorf("%w: its agent was claimed for generation %d, this call is for %d", runner.ErrProxyGenerationNewer, first.gen, gen)
+	}
+	var stepErr error
+	if first.kind == agentClaimStop {
+		stepErr = errors.New("an earlier pass claimed the agent to stop it")
+	} else if stepErr = d.emptyKeepEndpointsAt(ctx, ns, runID, svc, gen, false, nil); stepErr == nil {
 		if rerr := d.removeProxyPod(ctx, ns, runID, old, true); rerr != nil {
 			stepErr = fmt.Errorf("remove the proxy pod: %w", rerr)
 		}
@@ -78,6 +91,9 @@ func (d *Driver) StopLostProxyAt(ctx context.Context, ref string, gen int) error
 			} else if perr != nil {
 				return fmt.Errorf("k8s: stop a lost run's proxy: the agent is left for the next pass: %w", errors.Join(stepErr, perr))
 			}
+		}
+		if cerr := d.claimAgentForStop(ctx, ns, runID, svc, first, gen); cerr != nil {
+			return fmt.Errorf("k8s: stop a lost run's proxy: the agent is left for the next pass: %w", errors.Join(stepErr, cerr))
 		}
 		return fmt.Errorf("k8s: stop a lost run's proxy: %w", errors.Join(stepErr, d.stopLostAgent(ctx, ns, runID, agent)))
 	}
@@ -203,9 +219,9 @@ func (d *Driver) deleteSandboxAsRead(ctx context.Context, ns string, runID uuid.
 
 // lostReplaceGate lets a new proxy start only for a run that StopLostProxyAt kept: the run has its Service, its
 // namespace's verdict is proven, its agent is owned by its Service or by nothing, no proxy pod is there, and the run's
-// EndpointSlice names no endpoint. So a running run, whose proxy pod is there even when it crashed, is never sent a
-// new proxy. A miss answers runner.ErrReviveUnsupported itself, the answer a substrate with no proxy replacement
-// gives; a read that fails any other way is a plain error.
+// EndpointSlice names no endpoint and carries no lost run's stop claim on its agent. So a running run, whose proxy pod
+// is there even when it crashed, is never sent a new proxy. A miss answers runner.ErrReviveUnsupported itself, the
+// answer a substrate with no proxy replacement gives; a read that fails any other way is a plain error.
 func (d *Driver) lostReplaceGate(ctx context.Context, ref string) (uuid.UUID, string, *corev1.Service, error) {
 	runID, ns, svc, err := d.readRunService(ctx, ref)
 	if err != nil {
@@ -230,7 +246,7 @@ func (d *Driver) lostReplaceGate(ctx context.Context, ref string) (uuid.UUID, st
 	if err != nil && !isNotFound(err) {
 		return uuid.Nil, "", nil, fmt.Errorf("k8s: read the run's EndpointSlice: %w", err)
 	}
-	if err == nil && len(slice.Endpoints) > 0 {
+	if err == nil && (len(slice.Endpoints) > 0 || sliceClaim(slice).kind == agentClaimStop) {
 		return uuid.Nil, "", nil, runner.ErrReviveUnsupported
 	}
 	return runID, ns, svc, nil

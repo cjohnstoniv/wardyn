@@ -222,7 +222,8 @@ func (d *Driver) swapProxy(ctx context.Context, ns string, runID uuid.UUID, svc 
 		d.deleteUnmountedCfgSecret(ctx, ns, in.SecretName)
 		return fail(step, err)
 	}
-	if err := d.emptyKeepEndpointsAt(ctx, ns, runID, svc, gen, true); err != nil {
+	claim := newAgentClaim(agentClaimRevive, gen) // taken in the emptying write, before the new proxy exists
+	if err := d.emptyKeepEndpointsAt(ctx, ns, runID, svc, gen, true, &claim); err != nil {
 		return unmade("empty the endpoint", err)
 	}
 	if err := d.removeProxyPod(ctx, ns, runID, old, false); err != nil {
@@ -240,7 +241,7 @@ func (d *Driver) swapProxy(ctx context.Context, ns string, runID uuid.UUID, svc 
 	if err != nil {
 		return fail("wait for the new proxy pod", err)
 	}
-	if err := d.pointKeepEndpointsAt(ctx, ns, runID, svc, gen, ip); err != nil {
+	if err := d.pointKeepEndpointsAt(ctx, ns, runID, svc, gen, ip, &claim); err != nil {
 		return fail("point the endpoint at the new proxy pod", err)
 	}
 	return nil

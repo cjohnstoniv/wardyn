@@ -109,8 +109,8 @@ func fencedRig(t *testing.T, absent bool) (*fake.Clientset, *corev1.Service, uui
 	enforceSliceVersion(cs)
 	cs.ClearActions()
 	return cs, svc, runID, map[string]func() error{
-		"empty": func() error { return d.emptyKeepEndpointsAt(ctx, ns, runID, svc, 3, false) },
-		"point": func() error { return d.pointKeepEndpointsAt(ctx, ns, runID, svc, 3, "10.244.0.77") },
+		"empty": func() error { return d.emptyKeepEndpointsAt(ctx, ns, runID, svc, 3, false, nil) },
+		"point": func() error { return d.pointKeepEndpointsAt(ctx, ns, runID, svc, 3, "10.244.0.77", nil) },
 	}
 }
 
