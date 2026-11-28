@@ -191,6 +191,12 @@ func (st *queuedStart) bind(a queueAuthority) error {
 	return nil
 }
 
+// rechoose puts c on the start's contexts and request in place of the choice bind stamped from the queue row.
+func (st *queuedStart) rechoose(c contextChoice) {
+	st.ctx = withContextChoice(st.ctx, c)
+	st.r = st.r.WithContext(st.ctx)
+}
+
 // bindAuthority puts a on ctx with the memos a request carries, so a launch made without the owner's
 // session resolves the ceiling, the capability rows and the pool catalogue for a as a request of theirs
 // would. ctx must carry no other caller's identity. The queue start binds its stored authority with it,
@@ -398,6 +404,13 @@ func (s *Server) queueOwnerStanding(st *queuedStart) *queueEnd {
 // under, and the launch doors the run went through are still open to them. The owner's pool, run
 // type and barrier are the fold's.
 func (s *Server) queueGovernance(st *queuedStart, req createRunRequest) (governanceCeiling, *queueEnd) {
+	// The strict pins are read again, as a launch reads them: a workspace made strict, or a component pin
+	// granted, while the run waited is judged at the start, not replayed from the queue row.
+	_, strict, err := s.owningUnitFromRequest(st.ctx, req)
+	if err != nil {
+		return governanceCeiling{}, &queueEnd{hint: queueStartFailedHint}
+	}
+	st.rechoose(contextChoice{RunIn: st.launch.RunIn, OwningUnits: st.launch.OwningUnits, StrictPins: strict})
 	cur, err := s.effectiveCeiling(st.ctx)
 	if err != nil {
 		ceilingRunRefusal(err).write(s, st.cw, st.r)

@@ -1,0 +1,72 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package store_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/types"
+)
+
+// TestPG_UpdateRunStateIfStranded: a sweep's end of a run it judged stranded lands only while the run still
+// holds the sandbox reference and exec id the sweep read and, with checkWatcher, no watcher has beat since.
+func TestPG_UpdateRunStateIfStranded(t *testing.T) {
+	pool := runsPGPool(t)
+	ctx := context.Background()
+	pg := store.NewPG(pool)
+	stale := time.Minute
+	seed := func() types.AgentRun {
+		r := newRun(types.RunRunning)
+		r.SandboxRef = "sbx"
+		return persistRun(t, ctx, pool, r)
+	}
+	end := func(r types.AgentRun, from types.RunState, ref, exec string, watcher bool) (bool, error) {
+		return pg.UpdateRunStateIfStranded(ctx, r.ID, from, types.RunFailed, ref, exec, watcher, stale)
+	}
+
+	// (a) the snapshot still holds: it lands.
+	a := seed()
+	if ok, err := end(a, types.RunRunning, "sbx", "", false); err != nil || !ok {
+		t.Fatalf("end on the snapshot it read = %v, %v; want it to land", ok, err)
+	}
+
+	// (b) the dispatcher recorded its exec after the read: it does not land, and the run stays RUNNING.
+	b := seed()
+	if err := pg.SetRunAgentExecID(ctx, b.ID, "exec-1"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := end(b, types.RunRunning, "sbx", "", false); err != nil || ok {
+		t.Fatalf("end after the exec was recorded = %v, %v; want it refused", ok, err)
+	}
+	if got, err := pg.GetRun(ctx, b.ID); err != nil || got.State != types.RunRunning {
+		t.Fatalf("run after the refused end = %v, %v; want RUNNING", got.State, err)
+	}
+	if ok, err := end(b, types.RunRunning, "other", "exec-1", false); err != nil || ok {
+		t.Fatalf("end on a different sandbox reference = %v, %v; want it refused", ok, err)
+	}
+
+	// (c) with checkWatcher, a watcher that beat since the read keeps the run; a stale one does not.
+	c := seed()
+	if err := pg.HeartbeatRunWatcher(ctx, c.ID, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := end(c, types.RunRunning, "sbx", "", true); err != nil || ok {
+		t.Fatalf("end under a fresh watcher = %v, %v; want it refused", ok, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE agent_runs SET watcher_heartbeat = now() - interval '1 hour' WHERE id = $1`, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := end(c, types.RunRunning, "sbx", "", true); err != nil || !ok {
+		t.Fatalf("end under a stale watcher = %v, %v; want it to land", ok, err)
+	}
+
+	// (d) a queued run is never left this way.
+	d := seed()
+	if ok, err := end(d, types.RunQueued, "sbx", "", false); err == nil || ok {
+		t.Fatalf("end from QUEUED = %v, %v; want an error", ok, err)
+	}
+}
