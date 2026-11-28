@@ -3,14 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// A composer chat's session lifecycle: every move of the transition table, what each move does, and which answers
-// end a session.
+// A composer chat's session lifecycle: every move of the transition table, what each move does, End owed until the
+// server takes one, and which answers end a session.
 import { describe, expect, it, vi } from "vitest";
 import { HttpError } from "../../../lib/api/core";
 import { isTerminalAnswer, nextLife, SessionLifecycle, type Life, type Signal } from "./composer-session";
 
 function lifecycle() {
-  const effects = { retire: vi.fn(), stopReads: vi.fn(), changed: vi.fn() };
+  const effects = { retire: vi.fn(), stopReads: vi.fn(), changed: vi.fn(), askEnd: vi.fn(() => Promise.resolve()) };
   return { s: new SessionLifecycle<string>("s-1", effects), ...effects };
 }
 
@@ -65,6 +65,57 @@ describe("the session lifecycle", () => {
     s.endAnswered(null);
     expect(s.endFailed).toBeNull();
     expect(changed).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("End", () => {
+  const down = () => new HttpError(500, "The run could not be stopped.");
+
+  it("sends one DELETE at a time, and owes nothing once one is taken or the session is gone", async () => {
+    const { s, askEnd } = lifecycle();
+    let answer: (e?: Error) => void = () => undefined;
+    askEnd.mockImplementationOnce(() => new Promise<void>((ok, no) => (answer = (e) => (e ? no(e) : ok()))));
+    const first = s.end();
+    const second = s.end();
+    expect(askEnd).toHaveBeenCalledTimes(1);
+    expect(s.endOwed).toBe(true);
+    answer();
+    expect(await first).toBeNull();
+    expect(await second).toBeNull();
+    expect(s.endOwed).toBe(false);
+    const gone = new HttpError(404, "Session not found.", "assistant_session_not_found");
+    askEnd.mockRejectedValueOnce(gone);
+    expect(await s.end()).toBe(gone);
+    expect(s.endOwed).toBe(false);
+    expect(s.endFailed).toBeNull();
+  });
+
+  it("keeps End owed after a failure: on screen it waits for End, and once let go it is asked again after a wait until taken", async () => {
+    vi.useFakeTimers();
+    try {
+      const { s, askEnd } = lifecycle();
+      askEnd.mockRejectedValueOnce(down()).mockRejectedValueOnce(down()).mockRejectedValueOnce(down());
+      await s.end();
+      expect(s.endOwed).toBe(true);
+      expect(s.endFailed).toBe("The run could not be stopped.");
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(askEnd).toHaveBeenCalledTimes(1);
+      s.signal("left");
+      await s.end();
+      expect(askEnd).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(askEnd).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(3999);
+      expect(askEnd).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(askEnd).toHaveBeenCalledTimes(4);
+      expect(s.endOwed).toBe(false);
+      expect(s.endFailed).toBeNull();
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(askEnd).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

@@ -7,6 +7,10 @@
 // events are still read, why it ended, and whether End still owes the server a stop. Every way a session ends goes
 // through `signal`, so no path ends it differently from another.
 import { HttpError } from "../../../lib/api/core";
+import { getErrorMessage } from "../../../lib/format";
+
+// How long a session the screen let go waits after its nth End failure in a row before End is asked again.
+const END_AGAIN_MS = (n: number) => Math.min(2000 * 2 ** (n - 1), 60_000);
 
 /**
  * live:    the chat writes to the session (Send, the draft's edit posts, a Try again's carry) and reads its events.
@@ -19,8 +23,8 @@ export type Life = "live" | "closing" | "over";
  * ended:   the session can take nothing more. Its own end event (state ended or idle, notice idle or
  *          provider_error, error tools_unavailable), a poll page that says ended (full or not), End's answer, and a
  *          terminal answer from any of its routes (`isTerminalAnswer`).
- * drained: everything the session holds has been read: the stream read its end event, the poll read a short page
- *          (or one that moved nothing) of an ended session, or a read was answered as for a session that is gone.
+ * drained: everything the session holds has been read: the poll read a short page (or one that moved nothing) the
+ *          server answered as an ended session's, or a read was answered as for a session that is gone.
  * left:    the screen lets the session go: Try again, Start again, another address, or leaving the screen.
  */
 export type Signal = "ended" | "drained" | "left";
@@ -54,7 +58,7 @@ export function isTerminalAnswer(e: unknown): boolean {
   return e.status === 409 && e.reason !== "assistant_build_files_pending";
 }
 
-/** What a lifecycle does as it moves; each runs at most once. */
+/** What a lifecycle does as it moves (retire and stopReads run at most once), and how it asks the server to end. */
 export interface LifecycleEffects {
   /** Leaving live: nothing more is written (the edit queue lets go of the session). */
   retire: () => void;
@@ -62,6 +66,8 @@ export interface LifecycleEffects {
   stopReads: () => void;
   /** After any change, so the screen shows it. */
   changed: () => void;
+  /** Asks the server to end the session and stop its run (DELETE); asked again, it tries the stop again. */
+  askEnd: () => Promise<void>;
 }
 
 /** One session's lifecycle. `Why` is the screen's reading of the server's reason for an end. */
@@ -71,6 +77,11 @@ export class SessionLifecycle<Why> {
   why: Why | null = null;
   /** End's request failed: the server has not said the run stopped, and End asks again, since a repeated End retries the stop. */
   endFailed: string | null = null;
+  /** End is owed: it was asked for (End, or a live session let go) and no DELETE has been taken yet. */
+  endOwed = false;
+  private left = false;
+  private asking: Promise<unknown> | null = null;
+  private failures = 0;
 
   constructor(
     readonly id: string,
@@ -82,6 +93,7 @@ export class SessionLifecycle<Why> {
   }
 
   signal(signal: Signal, why: Why | null = null): void {
+    if (signal === "left") this.left = true;
     const from = this.life;
     const to = nextLife(from, signal);
     if (to === from) return;
@@ -92,6 +104,34 @@ export class SessionLifecycle<Why> {
     }
     if (to === "over") this.effects.stopReads();
     this.effects.changed();
+  }
+
+  /**
+   * Asks the server to end the session, one DELETE at a time: a call while one is out waits for that one's answer.
+   * Resolves to null once a DELETE is taken, else to its failure. End stays owed until a DELETE is taken or answered as
+   * for a session that is gone, which nothing can end now. Any other failure is said in `endFailed`, where End asks
+   * again; once the screen has let the session go, nobody is left to press End, so it is asked again after a wait.
+   */
+  end(): Promise<unknown> {
+    this.endOwed = true;
+    this.asking ??= this.effects.askEnd().then(
+      () => this.endAnswer(null),
+      (e: unknown) => this.endAnswer(e),
+    );
+    return this.asking;
+  }
+
+  private endAnswer(failure: unknown): unknown {
+    this.asking = null;
+    if (failure === null || isTerminalAnswer(failure)) {
+      this.endOwed = false;
+      this.failures = 0;
+      this.endAnswered(null);
+    } else {
+      this.endAnswered(getErrorMessage(failure));
+      if (this.left) setTimeout(() => this.endOwed && void this.end(), END_AGAIN_MS(++this.failures));
+    }
+    return failure;
   }
 
   /** End's answer: null once the server took it, else the sentence for its failure. */

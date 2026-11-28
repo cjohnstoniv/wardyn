@@ -198,15 +198,18 @@ func (s *Server) handleAssistantEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 // assistantPollStep is one read of the long-poll, then its wait. It reports whether the poll has answered.
+// The session is read before its page: an append takes the session row's lock and is refused once the session
+// ended, so a page read after the session was seen ended holds every event stored before the end. Read the other
+// way round, an event stored and an end between the two reads would answer an earlier page as the ended one.
 func (s *Server) assistantPollStep(w http.ResponseWriter, r *http.Request, ss store.AssistantSessionStore, sess types.AssistantSession, after int64, deadline <-chan time.Time) bool {
 	wake, unwatch := s.assistantLive.watch(sess.ID)
 	defer unwatch()
+	cur, cerr := ss.GetAssistantSession(r.Context(), sess.ID, sess.Principal)
 	evs, err := ss.ListAssistantEvents(r.Context(), sess.ID, after, assistantEventsPage)
 	if err != nil {
 		writeServerError(w, r, "read assistant events", err)
 		return true
 	}
-	cur, cerr := ss.GetAssistantSession(r.Context(), sess.ID, sess.Principal)
 	if len(evs) > 0 || cerr != nil || !cur.Live() {
 		writeJSON(w, http.StatusOK, map[string]any{"events": assistantEventViews(evs), "state": cur.State, "letters": cur.PersonLetters})
 		return true
@@ -253,15 +256,16 @@ type assistantStreamState struct {
 }
 
 // assistantStreamStep is one read and write of the stream, then its wait. It reports whether the stream goes on.
-// A full page reads again at once, without waiting.
+// A full page reads again at once, without waiting. The session is read before its page, as assistantPollStep
+// does, so the stream never closes on an end with an event stored before it still unread.
 func (s *Server) assistantStreamStep(w http.ResponseWriter, r *http.Request, ss store.AssistantSessionStore, sess types.AssistantSession, st *assistantStreamState, hold, beat <-chan time.Time) bool {
 	wake, unwatch := s.assistantLive.watch(sess.ID)
 	defer unwatch()
+	cur, cerr := ss.GetAssistantSession(r.Context(), sess.ID, sess.Principal)
 	evs, err := ss.ListAssistantEvents(r.Context(), sess.ID, st.after, assistantEventsPage)
 	if err != nil {
 		return false
 	}
-	cur, cerr := ss.GetAssistantSession(r.Context(), sess.ID, sess.Principal)
 	if len(evs) == 0 && (cerr != nil || !cur.Live()) {
 		return false
 	}

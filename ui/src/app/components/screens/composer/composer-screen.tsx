@@ -82,7 +82,8 @@ export function ComposerScreen() {
   const [phase, setPhase] = React.useState<Phase>({ name: "loading" });
   const [fold, setFold] = React.useState<ComposerState>(EMPTY_COMPOSER);
   const [letters, setLetters] = React.useState<Readonly<Record<string, string>>>({});
-  const [streamFailed, setStreamFailed] = React.useState<string | null>(null);
+  // The reads gave up (not a session that is gone): what to say, and the way to read on from where they stopped.
+  const [streamFailed, setStreamFailed] = React.useState<{ message: string; reconnect: () => void } | null>(null);
   const [chatError, setChatError] = React.useState<string | null>(null);
   const [sheet, setSheet] = React.useState(false);
   // What was typed and not sent, and the session it was typed in. A Try again carries it into the next chat; a Send
@@ -96,7 +97,7 @@ export function ComposerScreen() {
   // The session on screen, from Start until the screen lets it go; it stays after it is over, so a late answer for it
   // (End) can still be said. Every way it ends goes through its `signal`:
   //   - an end event on the stream, or a poll page that says ended (full or not)  -> ended   (onEnding)
-  //   - the stream read its end event, or the poll read an ended session's last page -> drained (onEnded)
+  //   - the poll read the last page of a session the server answers ended            -> drained (onEnded)
   //   - the poll answered as for a session that is gone                             -> ended, drained (onFailed)
   //   - an edit post given a terminal answer (edit-queue)                            -> ended   (onEditsEnded)
   //   - a message or End given a terminal answer, or End taken                      -> ended   (send, end)
@@ -129,14 +130,15 @@ export function ComposerScreen() {
   );
 
   // The screen lets the session on screen go. Its reads and writes stop, and one the server may still run is ended:
-  // a live one, or one whose End failed, since a repeated End is how the server retries the stop.
+  // a live one, or one whose End has not been taken, since a repeated End is how the server retries the stop. It is
+  // asked until a DELETE is taken (SessionLifecycle.end).
   const letGo = React.useCallback(() => {
     const s = current.current;
     current.current = null;
     if (!s) return;
-    const owed = s.writable || s.endFailed !== null;
+    const owed = s.writable || s.endOwed;
     s.signal("left");
-    if (owed) void assistant.endSession(s.id).catch(() => undefined);
+    if (owed) void s.end();
   }, []);
 
   const loadPreview = React.useCallback(
@@ -206,38 +208,49 @@ export function ComposerScreen() {
     setPhase({ ...phase, busy: true, error: null });
     try {
       const session = await assistant.createSession({ purpose, target, preview_digest: preview.digest });
-      if (gen.current !== mine) {
-        // The person left, or the address changed, while the session was being made: nobody owns it, so it ends.
-        void assistant.endSession(session.id).catch(() => undefined);
-        return;
-      }
       let closeReads: () => void = () => undefined;
       const s = new SessionLifecycle<EndedWhy>(session.id, {
         retire: () => releaseEdits(session.id),
         stopReads: () => closeReads(),
         changed: lifecycleChanged,
+        askEnd: () => assistant.endSession(session.id),
       });
+      if (gen.current !== mine) {
+        // The person left, or the address changed, while the session was being made: nobody owns it, so it ends.
+        s.signal("left");
+        void s.end();
+        return;
+      }
       current.current = s;
       // A session that took over from another (Try again) keeps what the person accepted and edited.
       if (takesOver.current) carryKept(takesOver.current, session.id);
       takesOver.current = null;
       setLetters(session.letters ?? preview.letters ?? {});
       setPhase({ name: "session", session });
-      closeReads = openComposerStream({
-        sessionId: session.id,
-        onEvents: (events) => setFold((f) => foldEvents(f, events)),
-        onEnding: () => s.signal("ended"),
-        onEnded: () => s.signal("drained"),
-        onLetters: (l) => Object.keys(l ?? {}).length > 0 && setLetters(l),
-        onFailed: (e) => {
-          if (isTerminalAnswer(e)) {
-            s.signal("ended", whyOf(e));
-            s.signal("drained");
-          } else if (current.current === s) {
-            setStreamFailed(getErrorMessage(e));
-          }
-        },
-      });
+      const read = (after: number) => {
+        closeReads = openComposerStream({
+          sessionId: session.id,
+          after,
+          onEvents: (events) => setFold((f) => foldEvents(f, events)),
+          onEnding: () => s.signal("ended"),
+          onEnded: () => s.signal("drained"),
+          onLetters: (l) => Object.keys(l ?? {}).length > 0 && setLetters(l),
+          onFailed: (e, at) => {
+            if (isTerminalAnswer(e)) {
+              s.signal("ended", whyOf(e));
+              s.signal("drained");
+            } else if (current.current === s) {
+              // Without its reads the chat, or the starting view, would wait for updates that never come.
+              const reconnect = () => {
+                setStreamFailed(null);
+                if (s.life !== "over") read(at);
+              };
+              setStreamFailed({ message: getErrorMessage(e), reconnect });
+            }
+          },
+        });
+      };
+      read(0);
     } catch (e) {
       if (gen.current !== mine) return;
       if (e instanceof HttpError && e.reason === "assistant_preview_stale") {
@@ -281,23 +294,14 @@ export function ComposerScreen() {
     const s = current.current;
     if (!s) return;
     setChatError(null);
-    try {
-      await assistant.endSession(s.id);
-    } catch (e) {
-      if (isTerminalAnswer(e)) {
-        // The session is gone (erased): asking again cannot succeed, so the chat ends with nothing to repeat.
-        s.endAnswered(null);
-        s.signal("ended", whyOf(e));
-        return;
-      }
-      // The run may still run: say what the server said and keep End, which asks again, even once the session is
-      // over. A session no longer on screen is not shown, so its late failure says nothing.
-      s.endAnswered(getErrorMessage(e));
-      return;
-    }
-    // The answer can come late: a session that was replaced meanwhile is over already, and the one on screen is not it.
-    s.endAnswered(null);
-    s.signal("ended");
+    const failure = await s.end();
+    // Taken, the chat ends. The answer can come late: a session that was replaced meanwhile is over already, and the
+    // one on screen is not it.
+    if (failure === null) s.signal("ended");
+    // The session is gone (erased): asking again cannot succeed, so the chat ends with nothing to repeat.
+    else if (isTerminalAnswer(failure)) s.signal("ended", whyOf(failure));
+    // Any other failure leaves the run maybe running: the lifecycle keeps what the server said, and End, which asks
+    // again, even once the session is over. A session no longer on screen is not shown, so its late failure says nothing.
   };
 
   // The new session's seqs start at 1 again, so what is carried over keeps its own generation.
@@ -314,6 +318,18 @@ export function ComposerScreen() {
     <p role="alert" className="text-body text-danger">
       {life.endFailed}
     </p>
+  ) : null;
+  const readsAlert = streamFailed ? (
+    <>
+      <p role="alert" className="text-body text-danger">
+        {T.UPDATES_STOPPED(streamFailed.message)}
+      </p>
+      <div>
+        <Button type="button" variant="outline" onClick={streamFailed.reconnect}>
+          {T.RECONNECT}
+        </Button>
+      </div>
+    </>
   ) : null;
   const title = (
     <header className="flex flex-wrap items-center justify-between gap-2.5">
@@ -374,6 +390,7 @@ export function ComposerScreen() {
         <>
           <ComposerStarting provider={session.provider} runId={session.run_id} fetching={session.state === "fetching"} />
           {endAlert}
+          {readsAlert}
         </>
       );
     } else {
@@ -414,7 +431,7 @@ export function ComposerScreen() {
               )}
               {endAlert}
               {chatError && <p role="alert" className="text-body text-danger">{chatError}</p>}
-              {streamFailed && <p role="alert" className="text-body text-danger">{streamFailed}</p>}
+              {readsAlert}
             </ComposerChat>
             {!phone && (
               <div className="min-w-0 space-y-4">

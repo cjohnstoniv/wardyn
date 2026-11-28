@@ -470,6 +470,26 @@ describe("when the assistant stops", () => {
     expect(message).not.toHaveBeenCalled();
   });
 
+  // The end lands after the edit was taken and its queue settled, before the message's post runs, so only the post's own
+  // check of the session stops it. Every turn from the edit's answer on is tried, and the one between is among them.
+  it.each(Array.from({ length: 12 }, (_, k) => k))("never sends a waiting message after an end that lands %i turns after its edit was taken", async (k) => {
+    let ended = false;
+    let sentAfterEnd = false;
+    message.mockImplementation(async () => {
+      sentAfterEnd ||= ended;
+      return { seq: 1 };
+    });
+    const answer = await waitingMessage(`5b1d2f3a-0000-4000-8000-0000000a${k.toString(16).padStart(2, "0")}00`);
+    await act(async () => {
+      answer();
+      for (let i = 0; i < k; i++) await Promise.resolve();
+      ended = true;
+      FakeSource.all[FakeSource.all.length - 1].emit(ev("state", { state: "ended" }));
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+    expect(sentAfterEnd).toBe(false);
+  });
+
   it("drops a waiting message when the provider failed, which ends the session on the server", async () => {
     const answer = await waitingMessage("5b1d2f3a-0000-4000-8000-0000000000d2");
     await inOneTurn([ev("notice", { notice: "provider_error" })], answer);
@@ -585,7 +605,13 @@ describe("when the assistant stops", () => {
     await start();
     await push(ev("error", { code: "tools_unavailable", status: 404 }));
     expect(await screen.findByText(T.TOOLS_UNAVAILABLE)).toBeInTheDocument();
-    expect(FakeSource.all[0].closed).toBe(true);
+    // The reads go on past the end event until the server, with the session ended, closes the stream and a poll says so.
+    const poll = vi.spyOn(assistant, "pollEvents").mockReset().mockResolvedValue({ events: [], state: "ended", letters: {} });
+    act(() => FakeSource.all[0].onerror?.());
+    await waitFor(() => expect(poll).toHaveBeenCalledTimes(1));
+    await act(async () => undefined);
+    expect(poll).toHaveBeenCalledTimes(1);
+    expect(FakeSource.all).toHaveLength(1);
     expect(screen.queryByTestId("composer-starting")).toBeNull();
     expect(screen.queryByText(T.ENDED)).toBeNull();
     expect(screen.queryByRole("button", { name: T.START_AGAIN })).toBeNull();
@@ -652,19 +678,32 @@ describe("ending", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("The run could not be stopped. Try again.");
   });
 
-  it("stays silent about a late End failure for a session that is no longer on screen", async () => {
-    let fail: (e: Error) => void = () => undefined;
-    end.mockImplementationOnce(() => new Promise<void>((_ok, no) => (fail = no)));
-    create.mockResolvedValue({ ...SESSION, id: "5b1d2f3a-0000-4000-8000-0000000000f2" });
-    await ready();
-    await userEvent.click(screen.getByRole("button", { name: T.END }));
-    await push(ev("state", { state: "ended" }));
-    create.mockResolvedValue({ ...SESSION, id: "5b1d2f3a-0000-4000-8000-0000000000f3" });
-    await userEvent.click(await screen.findByRole("button", { name: T.START_AGAIN }));
-    await userEvent.click(await screen.findByRole("button", { name: T.START }));
-    await screen.findByTestId("composer-starting");
-    await act(async () => fail(new HttpError(500, "The run could not be stopped. Try again.")));
-    expect(screen.queryByRole("alert")).toBeNull();
+  it("stays silent about a late End failure for a session that is no longer on screen, and asks again after a wait until it is taken", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let fail: (e: Error) => void = () => undefined;
+      end.mockImplementationOnce(() => new Promise<void>((_ok, no) => (fail = no)));
+      create.mockResolvedValue({ ...SESSION, id: "5b1d2f3a-0000-4000-8000-0000000000f2" });
+      await ready();
+      await userEvent.click(screen.getByRole("button", { name: T.END }));
+      await push(ev("state", { state: "ended" }));
+      create.mockResolvedValue({ ...SESSION, id: "5b1d2f3a-0000-4000-8000-0000000000f3" });
+      await userEvent.click(await screen.findByRole("button", { name: T.START_AGAIN }));
+      await userEvent.click(await screen.findByRole("button", { name: T.START }));
+      await screen.findByTestId("composer-starting");
+      await act(async () => fail(new HttpError(500, "The run could not be stopped. Try again.")));
+      expect(screen.queryByRole("alert")).toBeNull();
+      // Start again let the session go while its End was out, and nobody is left to press End.
+      expect(end).toHaveBeenCalledTimes(1);
+      await act(async () => vi.advanceTimersByTimeAsync(2000));
+      expect(end).toHaveBeenCalledTimes(2);
+      expect(end).toHaveBeenLastCalledWith("5b1d2f3a-0000-4000-8000-0000000000f2");
+      await act(async () => vi.advanceTimersByTimeAsync(120_000));
+      expect(end).toHaveBeenCalledTimes(2);
+      expect(screen.queryByRole("alert")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("leaves a replacement chat alone when the old session's End answers late", async () => {
@@ -692,6 +731,28 @@ describe("ending", () => {
     cleanup();
     expect(end).toHaveBeenCalledWith(SESSION.id);
     expect(FakeSource.all[0].closed).toBe(true);
+  });
+
+  it("asks again after a wait, until it is taken, when the End sent on leaving fails", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      create.mockResolvedValue({ ...SESSION, id: "5b1d2f3a-0000-4000-8000-0000000001a7" });
+      await ready();
+      const down = new HttpError(500, "The run could not be stopped. Try again.");
+      end.mockRejectedValueOnce(down).mockRejectedValueOnce(down);
+      cleanup();
+      await act(async () => vi.advanceTimersByTimeAsync(0));
+      expect(end).toHaveBeenCalledTimes(1);
+      await act(async () => vi.advanceTimersByTimeAsync(2000));
+      expect(end).toHaveBeenCalledTimes(2);
+      await act(async () => vi.advanceTimersByTimeAsync(4000));
+      expect(end).toHaveBeenCalledTimes(3);
+      await act(async () => vi.advanceTimersByTimeAsync(600_000));
+      expect(end).toHaveBeenCalledTimes(3);
+      expect(new Set(end.mock.calls.map(([id]) => id))).toEqual(new Set(["5b1d2f3a-0000-4000-8000-0000000001a7"]));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("says what the server said when the stop failed, keeps End, and a second End that works closes the chat", async () => {
@@ -791,6 +852,24 @@ describe("a session's end, wherever it is seen", () => {
     await accept();
     expect(edits.mock.calls.length).toBe(before);
     expect(box()).toBeDisabled();
+  });
+
+  it("shows a message the session took between its end notice and its end, which is stored after the notice", async () => {
+    const answer = longPoll();
+    create.mockResolvedValue({ ...SESSION, id: "5b1d2f3a-0000-4000-8000-0000000001c1" });
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: T.START }));
+    await answer(1, [ev("state", { state: "ready" })]);
+    await screen.findByTestId("composer-chat");
+    await userEvent.type(box(), "one more thing");
+    await userEvent.click(screen.getByRole("button", { name: T.SEND }));
+    await waitFor(() => expect(box()).toHaveValue(""));
+    // The server stored its idle notice and has not ended the session yet.
+    await answer(2, [ev("notice", { notice: "idle" })]);
+    expect(box()).toBeDisabled();
+    expect(screen.queryByText("one more thing")).toBeNull();
+    await answer(3, [ev("user_message", { text: "one more thing" })], "ended");
+    expect(await screen.findByText("one more thing")).toBeInTheDocument();
   });
 
   it("shows the final reply a poll brings in after an edit was answered as for an ended session", async () => {
@@ -903,6 +982,14 @@ describe("a session's end, wherever it is seen", () => {
     expect(box()).toHaveValue("first words and more");
   });
 
+  it("never clears the same words typed again in the replacement chat when the old session's message is taken late", async () => {
+    const take = await lateTake();
+    await userEvent.clear(box());
+    await userEvent.type(box(), "first words");
+    await take();
+    expect(box()).toHaveValue("first words");
+  });
+
   it("clears a carried message that the old session's Send did deliver, while the box still holds just that", async () => {
     const take = await lateTake();
     await take();
@@ -914,6 +1001,34 @@ describe("a session's end, wherever it is seen", () => {
     await userEvent.click(screen.getByRole("button", { name: T.SEND }));
     await waitFor(() => expect(message).toHaveBeenLastCalledWith("5b1d2f3a-0000-4000-8000-0000000001b2", "first words"));
     await waitFor(() => expect(box()).toHaveValue(""));
+  });
+
+  it("says the updates stopped when the poll gives up before the first event, and Reconnect reads on from there", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.stubGlobal("EventSource", undefined);
+      const poll = vi.spyOn(assistant, "pollEvents").mockReset().mockRejectedValue(new Error("The server could not be reached."));
+      create.mockResolvedValue({ ...SESSION, id: "5b1d2f3a-0000-4000-8000-0000000001a6" });
+      show();
+      await userEvent.click(await screen.findByRole("button", { name: T.START }));
+      await screen.findByTestId("composer-starting");
+      // The poll waits longer after each failure and gives up after its fifth.
+      await act(async () => vi.advanceTimersByTimeAsync(30_000));
+      expect(poll).toHaveBeenCalledTimes(5);
+      expect(await screen.findByRole("alert")).toHaveTextContent(T.UPDATES_STOPPED("The server could not be reached."));
+      expect(screen.getByTestId("composer-starting")).toBeInTheDocument();
+      poll
+        .mockReset()
+        .mockResolvedValueOnce({ events: [ev("state", { state: "ready" })], state: "starting", letters: {} })
+        .mockImplementation(() => new Promise<AssistantEventsPage>(() => undefined));
+      await userEvent.click(screen.getByRole("button", { name: T.RECONNECT }));
+      await screen.findByTestId("composer-chat");
+      expect(poll).toHaveBeenNthCalledWith(1, "5b1d2f3a-0000-4000-8000-0000000001a6", 0);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(box()).toBeEnabled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps the chat live when a message is refused while the session waits for its build files to be confirmed", async () => {
