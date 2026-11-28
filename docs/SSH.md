@@ -400,12 +400,15 @@ ssh <host> 'mkdir -p ~/.mutagen && ln -sfn ~/.mutagen .mutagen'
 >
 > So work done over those paths leaves no session evidence — do not present Remote-SSH as the recommended developer path without saying so.
 >
-> The interactive SSH **shell** *is* recorded through the browser terminal's same masking pipeline, but an unregistered secret can remain in cleartext. There is **no delete-one route**. Recordings go by age-based retention (default: keep forever), or all of one person's at once by person erasure with the `recordings` scope ([OPERATIONS.md § Erasing a person](OPERATIONS.md#erasing-a-person)).
+> The interactive SSH **shell** *is* recorded, when the run's recording is on and the server has a recording store, through the browser terminal's same masking pipeline, but an unregistered secret can remain in cleartext. There is **no delete-one route**. Recordings go by age-based retention (default: keep forever), or all of one person's at once by person erasure with the `recordings` scope ([OPERATIONS.md § Erasing a person](OPERATIONS.md#erasing-a-person)).
 
-- Every SSH **shell** session (`ssh <run-id>@host`, no subsystem/forward) is
+- An SSH **shell** session (`ssh <run-id>@host`, no subsystem/forward) is
   recorded exactly like the browser terminal: same tmux session, same masked
-  live recorder (`internal/secretmask`), same asciicast pipeline.
-- It appears in the run page's Recording tab. Its key starts with `ssh-`, where a browser attach uses a bare session UUID.
+  live recorder (`internal/secretmask`), same asciicast pipeline. Nothing is
+  recorded when the server has no recording store, when the run's recording
+  is off ([`recording`](POLICIES.md#recording)), or for the harness sign-in
+  run, which prints a credential.
+- A recorded one appears in the run page's Recording tab. Its key starts with `ssh-`, where a browser attach uses a bare session UUID.
 - `sftp`/`-L` traffic
   is binary protocol data, not terminal output, and is never recorded (masking
   and asciicast framing both assume text; recording binary transfer bytes
