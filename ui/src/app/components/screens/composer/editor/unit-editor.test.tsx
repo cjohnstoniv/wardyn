@@ -14,6 +14,7 @@ import { governance } from "../../../../lib/api/governance";
 import { CHANGES } from "../../../../lib/governance-copy";
 import { ASSISTANT as T } from "../../../wardyn/copy/assistant";
 import { RAIL_CHECK } from "../../../wardyn/copy/new-run-rail";
+import { releaseEdits } from "./edit-queue";
 import type { EditorProposal } from "./run-editor";
 import { UnitEditor } from "./unit-editor";
 
@@ -379,5 +380,42 @@ describe("the save and the edits it follows", () => {
       taken({ seq: 1 });
     });
     expect(order).toEqual(["edit", "save"]);
+  });
+});
+
+describe("a save when End is taken during the last unit read", () => {
+  const puts = () => fetchMock.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === "PUT").length;
+  // The last read before the write is held, so End can be taken while it is out; it then answers with the same version.
+  const heldRead = () => {
+    let answer: () => void = () => undefined;
+    read.mockImplementationOnce(() => new Promise((ok) => (answer = () => ok({ profiles: [STORED], assignments: [] } as never))));
+    return () => answer();
+  };
+
+  it("sends no PUT once End is taken, and says the session ended", async () => {
+    await open();
+    press("name", T.PART_ACCEPT);
+    await settle(400);
+    const answer = heldRead();
+    fireEvent.click(proposeButton());
+    await settle();
+    // End succeeds: the screen retires the session's edits.
+    releaseEdits(SESSION());
+    await act(async () => answer());
+    await settle();
+    expect(puts()).toBe(0);
+    expect(screen.getAllByRole("alert").map((a) => a.textContent)).toContain(T.ENDED);
+  });
+
+  it("sends exactly one PUT when End is not taken", async () => {
+    await open();
+    press("name", T.PART_ACCEPT);
+    await settle(400);
+    const answer = heldRead();
+    fireEvent.click(proposeButton());
+    await settle();
+    await act(async () => answer());
+    await settle();
+    expect(puts()).toBe(1);
   });
 });

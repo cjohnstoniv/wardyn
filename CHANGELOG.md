@@ -74,6 +74,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Operations: the guide's split-role conversion now keeps the app role read-only on the Windows licence lease and drive reclaim tables when it is run after an upgrade.
 - The audit row for a run-history retention sweep is now written once per sweep, counting the runs it deleted (a change of leader can split one sweep's count across two rows), even when the audit log was unavailable or the server stopped right after the delete: the count is kept in the database and the row is written before the next sweep deletes anything, or when the server starts if the sweep is turned off. Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migration grants `SELECT, INSERT, UPDATE` on `run_retention_receipts` to every role that was granted `UPDATE` on `agent_runs`, other than that table's owner; if the app role is not one of them, grant it the same before turning the sweep on, or the sweep fails.
 - AI composer: a field you change while your message is still being sent now goes with your next message; before, it could be left out of both.
+- AI composer: a unit or template save no longer goes out after you end the conversation while the save is waiting; nothing is written and the draft says the conversation ended.
 
 ### Before you upgrade
 

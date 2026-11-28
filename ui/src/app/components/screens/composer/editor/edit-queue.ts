@@ -66,6 +66,9 @@ export function resetEdits(): void {
   endings.clear();
 }
 
+/** Whether the session is over (releaseEdits): a save that was waiting for it sends nothing. */
+export const editsReleased = (id: string): boolean => released.has(id);
+
 /** Whether the session has a line: one that is posting, waiting, holding a failure or watched. */
 export const hasLine = (id: string): boolean => lines.has(id);
 
