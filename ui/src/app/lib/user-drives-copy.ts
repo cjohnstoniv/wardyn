@@ -339,9 +339,15 @@ export const DRIVES = {
   OVERRIDE_SIZE: (size: string) => `Size · ${size}`,
   OVERRIDE_HOME: (name: string) => `Directory · ${name}`,
   PAUSED_CHIP: "Paused",
-  // An inline `plain` note after an upsert that repointed an existing row —
+  // An inline `plain` note after a confirmed replacement (REPLACE_CTA) that repointed an existing row —
   // not a toast: it is worth reading twice.
   ALLOC_REPLACED: "This subject already had an allocation — it was replaced.",
+  // Allocate is additive; leaving a subject this
+  // drive alone is its own outline action. REPLACE_CTA labels it and its confirm (PERM.REMOVE's precedent), and the
+  // confirm names what goes, including allocations the page does not show.
+  REPLACE_CTA: "Make it their only drive",
+  REPLACE_CONFIRM: (who: string, name: string) =>
+    `Make "${name}" the only drive allocated to ${who}? Every other drive allocated to ${who} is removed, including any this page doesn't show. Nothing on those drives is deleted — the directories stay until you reclaim them.`,
   REMOVE_CONFIRM: (who: string, name: string) =>
     `Remove "${name}" from ${who}? Their next run mounts whatever else matches them, or nothing. Nothing on the drive is deleted — the directory stays until you reclaim it.`,
   EMPTY_ALLOC_TITLE: "No allocations yet",

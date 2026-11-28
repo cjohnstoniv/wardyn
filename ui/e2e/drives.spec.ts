@@ -1289,8 +1289,8 @@ test.describe("allocations: a bounded page says so", () => {
 });
 
 // An allocation the page does not show is still the subject's. Allocate never consults the loaded page, so a pause is
-// sent as `additional` (the server changes that one row and removes nothing). GET /drives serves an empty page of a
-// two-row total; POST /drives/grants is answered here, so nothing is written.
+// sent as `additional` (the server changes that one row and removes nothing), and leaving the subject one drive is its
+// own action that asks before it writes. GET /drives serves an empty page of a two-row total; POST /drives/grants is answered here, so nothing is written.
 test.describe("allocations: saving one never removes the subject's others", () => {
   const STAMP = new Date().toISOString();
   const DRIVE = {
@@ -1304,7 +1304,7 @@ test.describe("allocations: saving one never removes the subject's others", () =
     updated_at: STAMP,
   };
 
-  test("a pause of a pair the page does not show is additional", async ({ page }) => {
+  test("a pause of a pair the page does not show is additional, and the replacement asks first", async ({ page }) => {
     await page.route("**/api/v1/drives", async (route) => {
       if (route.request().method() !== "GET") return route.fallback();
       const res = await route.fetch();
@@ -1331,6 +1331,15 @@ test.describe("allocations: saving one never removes the subject's others", () =
     await page.locator("#drive-allocation-drive").click();
     await page.getByRole("option", { name: DRIVE.name, exact: true }).click();
     await page.getByRole("switch", { name: DRIVES.FIELD_ENABLED, exact: true }).click();
+
+    // The replacement is offered and asks first: Cancel writes nothing.
+    await page.getByRole("button", { name: DRIVES.REPLACE_CTA, exact: true }).click();
+    const confirm = page.getByRole("alertdialog");
+    await expect(confirm.getByText(/including any this page doesn't show/)).toBeVisible();
+    await confirm.getByRole("button", { name: PEOPLE.CANCEL, exact: true }).click();
+    await expect(confirm).toHaveCount(0);
+    expect(posts).toHaveLength(0);
+
     await page.getByRole("button", { name: DRIVES.ADD_CTA, exact: true }).click();
     await expect.poll(() => posts.length).toBe(1);
     expect(posts[0]).toMatchObject({
