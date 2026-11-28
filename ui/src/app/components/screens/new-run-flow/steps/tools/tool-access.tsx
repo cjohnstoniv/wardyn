@@ -159,20 +159,18 @@ export function localMcpAccess(row: AccessRow, access: AccessFacts, intent: RunI
   return {
     network: hostsOf(row.hosts ?? [], facts),
     credentials: credentials.map((c) => ({ name: names.get(c.id) ?? c.label, delivery: deliveryLabel(c.delivery) })),
-    // Only a secret that is in the sandbox can be read there; a header the proxy adds never is.
-    credentialNote: credentials.some((c) => c.delivery === "sandbox_env" || c.delivery === "sandbox_file") ? NR_TOOLS.MCP_SANDBOX_READABLE : undefined,
     files: [],
-    other: NR_SHARED.JOIN(NR_TOOLS.FROM_MCP, NR_TOOLS.MCP_RUNS_HERE),
+    other: NR_SHARED.JOIN(NR_TOOLS.FROM_MCP, NR_TOOLS.MCP_OWN_CHIP),
     otherDetail: (
       <>
         <Facts
           rows={[
-            [NR_TOOLS.DETAIL_WHERE, NR_TOOLS.MCP_RUNS_HERE],
+            [NR_TOOLS.DETAIL_WHERE, NR_TOOLS.MCP_WHERE_OWN],
             ...(command ? [[NR_TOOLS.FROM_COMMAND, <span key="cmd" className="font-mono text-body">{command}</span>] as const] : []),
             [NR_TOOLS.DETAIL_MCP, NR_TOOLS.DETAIL_MCP_BODY],
           ]}
         />
-        <p className="text-sm text-muted-foreground">{NR_TOOLS.MCP_HARNESS_RULES}</p>
+        <p className="text-sm text-muted-foreground">{NR_TOOLS.MCP_PROXY_CHECKS}</p>
       </>
     ),
   };

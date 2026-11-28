@@ -24,7 +24,7 @@ import type { NewRunDraft, RunIntent } from "../draft/run-intent";
 import { changedFromOrigin, draftSource, intentAt, originSource, serverSource } from "./provenance";
 import type { ReviewPreflight } from "./review-seams";
 import { reachedHosts } from "../lenses/tools-lens";
-import { isLocalMcp, sandboxSecrets } from "../steps/tools/local-mcp";
+import { sandboxSecrets } from "../steps/tools/local-mcp";
 
 export type PolicyRowId = "barrier" | "network" | "credentials" | "files" | "tools" | "pushes";
 
@@ -154,8 +154,7 @@ export function policyRows(
   const wallTexts = [...new Set(walls.map((w) => w.text))];
   const wallsDetail = wallTexts.length > 1 ? joined(...walls.map((w) => NR_REVIEW.POLICY_TOOLS_OF(harnessLabel(w.harness), w.text))) : wallTexts[0];
   const toolsDetail = effects.length === 1 ? joined(defaults[0].default.source.name, defaults[0].default.source.id === ACCEPT_EDITS_SOURCE ? NR_REVIEW.POLICY_ACCEPTS_EDITS : undefined) : undefined;
-  const harnessRules = (access?.rows ?? []).filter(isLocalMcp).map((r) => ({ text: NR_REVIEW.POLICY_HARNESS_RULES(r.name), muted: true }));
-  rows.push({ id: "tools", label: WALL_PRESETS.ROW_TOOLS, value, detail: joined(toolsDetail, wallsDetail), ...(harnessRules.length > 0 && { notes: harnessRules }) });
+  rows.push({ id: "tools", label: WALL_PRESETS.ROW_TOOLS, value, detail: joined(toolsDetail, wallsDetail) });
   // Pushes are their own row (board WP-2): every push refused and no write access outrank where a push could go.
   const spec = preview?.spec;
   // The server says when pushes cannot be stopped here (broker off, no code_write). Every push refused outranks it:

@@ -31,6 +31,7 @@ vi.mock("../../../../lib/api/audit", async (importOriginal) => {
 import { HttpError } from "../../../../lib/api/core";
 import { fmtBytes } from "../../../../lib/format";
 import { RUN_COCKPIT } from "../../../wardyn/copy";
+import { MCP_ROW } from "../../../wardyn/copy/run-detail/mcp-servers";
 import { EgressWidget } from "./egress";
 import type { SpooledEgressDecision } from "../../../../lib/api/audit";
 import { FilesChangedWidget } from "./files-changed";
@@ -357,6 +358,16 @@ describe("EgressWidget", () => {
     expect(screen.getByText(RUN_COCKPIT.held(1))).toBeInTheDocument();
     expect(screen.getByText("pending")).toBeInTheDocument();
     expect(screen.getByText("api.github.com")).toBeInTheDocument();
+  });
+
+  it("labels a row a server's sandbox made, and only that row", () => {
+    const egress: SpooledEgressDecision[] = [
+      { id: "e1", time: new Date().toISOString(), domain: "docs.example.com", decision: "allow", mcp_sandbox: "docs-search" },
+      { id: "e2", time: new Date().toISOString(), domain: "api.anthropic.com", decision: "allow" },
+    ];
+    render(<EgressWidget egress={egress} />);
+    expect(screen.getAllByText(/^MCP: /)).toHaveLength(1);
+    expect(screen.getByText(MCP_ROW.chip("docs-search"))).toBeInTheDocument();
   });
 
   // B3 — the finding, written as the case that used to fail. The audit trail is

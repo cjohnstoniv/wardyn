@@ -682,27 +682,21 @@ Some constants show only under a condition. A step lane applies the rule; `new-r
 | `MCP_URL_PLACEHOLDER` | pending (W-41) | https://mcp.example.com/mcp |
 | `MCP_TOKEN` | mock | Token |
 | `MCP_NO_TOKEN` | mock | No token |
-| `MCP_LOCAL_SOON` | mock | Servers that run inside the sandbox (a local command) are Coming soon. |
+| `MCP_LOCAL_SOON` | mock | Servers that start from a command are Coming soon. |
 | `MCP_ERR_URL` | mock | Enter the server URL. |
-| `MCP_CARD_BODY_LOCAL` | mock | Connect a remote MCP server by URL, or start one in a sandbox. A remote server's token stays with the proxy. |
+| `MCP_CARD_BODY_LOCAL` | mock | Connect a remote MCP server by URL, or start one in its own sandbox. A remote server's token stays with the proxy. |
 | `MCP_TAB_LOCAL` | mock | Runs in a sandbox |
-| `MCP_WHERE_RUN` | mock | This run's sandbox |
-| `MCP_WHERE_RUN_HINT` | mock | A server Wardyn starts as a command inside this run's sandbox. It runs with the agent's access: anything the agent can read or reach, the server can too, and the agent can use the server's secrets. |
 | `MCP_WHERE_OWN` | mock | Its own sandbox |
 | `MCP_WHERE_OWN_HINT` | mock | Runs the server in a sandbox of its own, apart from the agent, with its own access. |
 | `MCP_LOCAL_NAME_PLACEHOLDER` | mock | e.g. docs-search |
-| `MCP_COMMAND_HELP` | mock | The command and its arguments, started in the sandbox and spoken to over stdio. Pin the package version, for example @1.4.2. |
+| `MCP_COMMAND_HELP` | mock | The command and its arguments, started in its own sandbox and spoken to over stdio. Pin the package version, for example @1.4.2. |
 | `MCP_ERR_COMMAND` | mock | Enter the command. |
 | `MCP_ERR_PIN` | mock | Pin the package version, for example @example/mcp-server@1.4.2. |
 | `MCP_ERR_PROGRAM(command)` | deviation (lead 2026-10-20: the server's own sentence, validateLocal) | "{command}" must be npx or the absolute path of a program in the image. |
 | `MCP_ERR_NPX_FLAG` | deviation (lead 2026-10-20: the server's own sentence, validateLocal) | npx takes only -y before the package here; name the package as its first argument. |
 | `MCP_HOSTS_PLACEHOLDER` | mock | e.g. api.example.com |
 | `MCP_HOSTS_HELP` | mock | The hosts the server reaches. Your organisation's ceiling still applies. |
-| `MCP_DELIVERY_NOTE` | mock | A request header is added by the proxy and never enters the sandbox. An environment variable or a file is placed in the sandbox. |
-| `MCP_HARNESS_RULES` | mock | Rules for this server's tools are applied by the harness, not by Wardyn's proxy. |
-| `MCP_RUNS_HERE` | mock | Runs in this run's sandbox |
-| `MCP_SANDBOX_READABLE` | mock | Any process in the sandbox can read it, the agent included. |
-| `MCP_REFUSED(harness, server)` | mock | {harness} can't apply rules for {server}'s tools, so this run would be refused. Turn {server} off for {harness}, or remove its rules for {harness}. |
+| `MCP_DELIVERY_NOTE` | mock | A request header is added by this server's own proxy. An environment variable or a file is placed in this server's sandbox, never in the agent's. |
 | `CC_INTRO` | mock | Bundle the hosts and secrets one tool needs, so you can reuse it. Saved components appear under Add tools and access next time. |
 | `CC_NAME` | mock | Name |
 | `CC_NAME_PLACEHOLDER` | mock | e.g. Billing service API |
@@ -936,7 +930,6 @@ Some constants show only under a condition. A step lane applies the rule; `new-r
 | `POLICY_TOOLS_OF(harness, effect)` | mock | {harness}: {effect} |
 | `POLICY_IN_SANDBOX(secret, server)` | mock | In the sandbox: {secret} for {server} |
 | `POLICY_IN_SANDBOX_UNNAMED(server)` | deviation (lead wording, cleared by the overseer 2026-10-20, FEAT-1MCP-UI) | In the sandbox: a secret for {server} |
-| `POLICY_HARNESS_RULES(server)` | mock | {server}: rules applied by the harness |
 | `INNER_WALLS(sandbox, approvals)` | deviation (approved 2026-10-19, overseer, #2822) | Harness walls: {sandbox}, {approvals} |
 | `INNER_SANDBOX_OFF` | deviation (approved 2026-10-19, overseer, #2822) | harness sandbox off |
 | `INNER_SANDBOX_OWN` | deviation (approved 2026-10-19, overseer, #2822) | the harness's own sandbox |

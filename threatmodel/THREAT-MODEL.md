@@ -2890,15 +2890,22 @@ These risks are **not closed by v1 Wardyn**.
       - It is the reach workspace create already gives a member, bounded by the ceiling's `github_token` permission. Each repository must pass workspace admission and the `workspace_provider` capability.
       - The token is minted proxy-side only (`/wardyn/gh/`), and the run's direct GitHub hosts are denied.
       - Revive and extend re-check the owner's `workspace_provider` permission. They do not notice a repository that is no longer admitted, a provider row whose GitHub App lane was turned off, or a provider row that was removed.
-    - (r) **A local MCP server runs inside the sandbox with the agent's own access [0.10.0, off by default].**
-      - A component whose `mcp` block has `transport: stdio` names a launch command, not a URL. It runs only in a sandbox of its own, never in the agent's (`mcpGateSteps`, [`internal/api/run_mcp_sandbox_gate.go`](../internal/api/run_mcp_sandbox_gate.go)).
-      - It is off by default. Until an admin sets `WARDYN_MCP_LOCAL_SERVERS`, saving such a component and attaching one already saved are both refused (`mcpLocalOffProblem`, called by `componentSaveRefusal` and `componentDefinitionProblem`).
-      - An env or file secret given to it is readable by any process in the sandbox, the agent included. Only a request header the proxy adds to one of its hosts stays out of the sandbox.
-      - Its traffic still leaves through the run's proxy and egress policy. Its hosts join the run's allowlist as raw egress (so the agent can reach them too), with no broker route in front of them (`rawEgressHosts`).
-      - The broker never sees its tool calls, so the harness applies the run's rules to them, and the in-sandbox relay that asks is cooperative.
-      - No harness starts it, so its tools' hold or block rules are not refused at create. Until an executor can start its sandbox, every run with one is refused (`mcpSandboxRefusal`, [`internal/api/run_mcp_sandbox_gate.go`](../internal/api/run_mcp_sandbox_gate.go)).
+    - (r) **A server that starts from a command runs only in a sandbox of its own, and only when two switches are on [0.11, off by default].**
+      - A component whose `mcp` block has `transport: stdio` names a launch command, not a URL. It never runs in the agent's sandbox (`mcpGateSteps`, [`internal/api/run_mcp_sandbox_gate.go`](../internal/api/run_mcp_sandbox_gate.go)). `WARDYN_MCP_LOCAL_SERVERS` is no longer read.
+      - It is off by default. Until an admin sets `WARDYN_MCP_OWN_SANDBOX` and the organisation's Local MCP servers setting is on, saving such a component and attaching one already saved are both refused (`mcpOwnSandboxOff`).
+      - A run may have at most four. A macOS VM, a Linux VM, a person's own runner and a runner that cannot start one are each refused (`mcp_own_sandbox_unsupported`).
+      - The server's hosts never join the agent's allowlist (`rawEgressHosts`, [`internal/api/run_mcp.go`](../internal/api/run_mcp.go)): the agent reaches the server only through item (s)'s relay.
       - The person chooses which package runs. An `npx` package must pin one exact version (`validateLocal`, [`internal/types/component_mcp.go`](../internal/types/component_mcp.go)), which bounds that supply-chain risk but does not remove it; an absolute program in the image is trusted as the image is.
-
+    - (s) **An MCP server in its own sandbox is reached only through a relay, and holds only its own secrets [0.11, off by default].**
+      - **Relay.** The agent's proxy checks each call against the run's rules, then relays it to the server's own proxy over a link that admits that one flow. The agent's container has no route to the server's, so no process in it can skip the check.
+      - **Token.** The server's proxy holds its own token, with its own audience (`mcpSandboxAudience`, [`internal/api/internal_mcp_auth.go`](../internal/api/internal_mcp_auth.go)). It is served on five routes, and its credential lookups answer only that server's grants. It cannot mint the run's other credentials.
+      - **Secrets.** A header secret goes only to the server's proxy, and an env or file secret only to the server's container. The agent's sandbox holds none, and the run's own credentials never enter the server's. A deny on env and file delivery still applies.
+      - **Data reach.** What the agent sends a server, the server can send on to any host its own egress policy admits. It gets none of the run's files.
+      - **Lookups.** The server's container resolves names only through its own proxy, which answers every lookup REFUSED and records each as a `run.dns.query` row labelled with the server.
+      - **Echo.** The server's proxy masks every value of the server's own secrets from the answers it relays. A server can still return one encoded or transformed, which then reaches the agent, as for a remote server in item (p).
+      - **Shared uid and held tools.** As in item (p): any process in the agent's sandbox can use any included harness's address and token, and a tool set to `hold` relies on the harness having asked.
+      - **No shell.** Attach, exec and a shell refuse the server's container and its proxy (`refuseMCPRef`, [`internal/runner/docker/mcp_sandbox.go`](../internal/runner/docker/mcp_sandbox.go)), so a person cannot read the server's secrets that way.
+      - **Pause and activity.** Pausing a run freezes only its agent: a paused run's MCP servers keep their secrets and their egress until the run ends or the server is stopped. The server's egress is not the run's activity, so it keeps the run neither from idling out nor from pausing.
     </details>
 
 65. **Behind a shared ingress every runner connection shares one pre-auth address, so one unauthenticated peer can hold that address's handshake bound (0.9; bounded in 0.10).**

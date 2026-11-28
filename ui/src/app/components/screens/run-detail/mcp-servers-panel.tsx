@@ -1,0 +1,199 @@
+/**
+ * Copyright 2026 The Wardyn Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// The MCP servers panel on the Output tab, beside Agents: one row for each MCP server the run starts from a command,
+// each in a sandbox of its own. A state is a dot and its word, never colour alone. Restart is the run's owner's or a
+// super admin's; Stop is the owner's or a security admin's, so a security admin sees Stop only and nothing on a row that
+// is already stopped or failed (the same two predicates the server's routes use). A refusal is shown as the server
+// words it. The list is read on the Output read's own cadence, and only while the run lives.
+import * as React from "react";
+import { toast } from "sonner";
+import { runMcp, type RunMCPServer } from "../../../lib/api/run-mcp";
+import { runs } from "../../../lib/api/runs";
+import { getErrorMessage } from "../../../lib/format";
+import { usePoll } from "../../../lib/use-poll";
+import { Button } from "../../ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../ui/dialog";
+import { STATUS_LABEL } from "../../wardyn/copy";
+import { MCP_CONFIRM, MCP_SERVERS as T } from "../../wardyn/copy/run-detail/mcp-servers";
+import { NR_SHARED } from "../../wardyn/copy/new-run/shared";
+import { SERVICE_PANEL } from "../../wardyn/copy/run-service";
+import { useOperator, usePrincipal, useSecurityOperator } from "../../wardyn/operator-context";
+import { Chip, runStateLabel } from "../../wardyn/primitives";
+
+// The Output read's own interval (use-run-output.ts POLL_MS): this panel is never read faster than the page.
+const POLL_MS = 4000;
+
+type Tone = NonNullable<React.ComponentProps<typeof Chip>["tone"]>;
+type Shown = { word: string; tone: Tone; line?: string };
+
+/** One state's dot, word and tone, and the line under it that only some stops and failures have. */
+export function shownState(r: RunMCPServer): Shown {
+  switch (r.state) {
+    case "starting":
+      return { word: runStateLabel("STARTING"), tone: "neutral" };
+    case "ready":
+      return { word: STATUS_LABEL.ready, tone: "success" };
+    case "restarting":
+      return { word: T.STATE_RESTARTING, tone: "warning" };
+    case "stopped":
+      return { word: runStateLabel("STOPPED"), tone: "neutral", line: r.last_cause === "restart_limit" ? T.LINE_RESTART_LIMIT : undefined };
+    case "failed":
+      return { word: runStateLabel("FAILED"), tone: "danger", line: T.LINE_FAILED };
+    default:
+      return { word: r.state, tone: "neutral" };
+  }
+}
+
+type Action = { kind: "restart" | "stop"; server: string };
+
+export function McpServersPanel({ runId, live }: { runId: string; live: boolean }) {
+  const operator = useOperator();
+  const securityOperator = useSecurityOperator();
+  const principal = usePrincipal();
+  const [rows, setRows] = React.useState<RunMCPServer[]>([]);
+  const [owner, setOwner] = React.useState(false);
+  const [action, setAction] = React.useState<Action | null>(null);
+  const [busy, setBusy] = React.useState(false);
+  const alive = React.useRef(true);
+  React.useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, [runId]);
+
+  const read = React.useCallback(
+    () =>
+      runMcp
+        .list(runId)
+        .then((list) => {
+          if (alive.current) setRows(list);
+        })
+        .catch(() => {
+          // Keep the last list; a run this reader may not list shows no panel.
+        }),
+    [runId],
+  );
+  // One read when the page opens and one when the run ends; a live run is then read on the poll.
+  React.useEffect(() => {
+    void read();
+  }, [read, live]);
+  usePoll(read, POLL_MS, !live);
+
+  // Whether this reader started the run: an admin never needs to know, a member's buttons do.
+  React.useEffect(() => {
+    if (operator || !principal) return;
+    let cancelled = false;
+    runs
+      .getRun(runId)
+      .then((run) => !cancelled && setOwner(!!run && run.created_by === principal))
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [runId, operator, principal]);
+
+  if (rows.length === 0) return null;
+
+  const canRestart = live && (owner || operator);
+  const canStop = live && (owner || securityOperator);
+  const confirm = async () => {
+    if (!action) return;
+    setBusy(true);
+    try {
+      const list = await (action.kind === "restart" ? runMcp.restart(runId, action.server) : runMcp.stop(runId, action.server));
+      if (alive.current) setRows(list);
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    } finally {
+      setBusy(false);
+      setAction(null);
+    }
+  };
+
+  return (
+    <section aria-labelledby="run-mcp-servers-h" data-testid="mcp-servers-panel" className="max-w-4xl rounded-xl border border-border bg-card">
+      <div className="border-b border-border px-4 py-3">
+        <h2 id="run-mcp-servers-h" className="label-eyebrow">{T.EYEBROW}</h2>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="label-eyebrow text-left">
+              <th scope="col" className="px-4 py-2 font-medium">{T.COL_NAME}</th>
+              <th scope="col" className="px-2 py-2 font-medium">{T.COL_WHERE}</th>
+              <th scope="col" className="px-2 py-2 font-medium">{T.COL_STATE}</th>
+              <th scope="col" className="px-2 py-2 font-medium">{SERVICE_PANEL.RESTARTS}</th>
+              <th scope="col" className="px-4 py-2" />
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {rows.map((r) => {
+              const s = shownState(r);
+              const running = r.state === "starting" || r.state === "ready" || r.state === "restarting";
+              return (
+                <tr key={r.key} data-testid={`mcp-server-row-${r.key}`}>
+                  <th scope="row" className="px-4 py-3 text-left font-normal">{r.key}</th>
+                  <td className="px-2 py-3">{T.WHERE_OWN_SANDBOX}</td>
+                  <td className="px-2 py-3">
+                    <Chip tone={s.tone} dot pulse={r.state === "restarting"}>{s.word}</Chip>
+                    {s.line && <span className={s.tone === "danger" ? "mt-1 block text-xs text-danger" : "mt-1 block text-xs text-muted-foreground"}>{s.line}</span>}
+                  </td>
+                  <td className="px-2 py-3">{r.restarts}</td>
+                  <td className="px-4 py-3">
+                    <span className="flex justify-end gap-2">
+                      {canRestart && (
+                        <Button type="button" size="sm" variant="outline" aria-label={T.restartLabel(r.key)} onClick={() => setAction({ kind: "restart", server: r.key })}>
+                          {SERVICE_PANEL.RESTART}
+                        </Button>
+                      )}
+                      {canStop && running && (
+                        <Button type="button" size="sm" variant="outline" aria-label={T.stopLabel(r.key)} onClick={() => setAction({ kind: "stop", server: r.key })}>
+                          {T.STOP}
+                        </Button>
+                      )}
+                    </span>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <ConfirmDialog action={action} busy={busy} onConfirm={() => void confirm()} onCancel={() => !busy && setAction(null)} />
+    </section>
+  );
+}
+
+// Restart and Stop each confirm first; the first focus is the confirm button, as the approved frames draw it.
+function ConfirmDialog({ action, busy, onConfirm, onCancel }: { action: Action | null; busy: boolean; onConfirm: () => void; onCancel: () => void }) {
+  const confirmRef = React.useRef<HTMLButtonElement>(null);
+  const restart = action?.kind === "restart";
+  return (
+    <Dialog open={!!action} onOpenChange={(open) => !open && onCancel()}>
+      <DialogContent
+        className="sm:max-w-md"
+        onOpenAutoFocus={(e) => {
+          e.preventDefault();
+          confirmRef.current?.focus();
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle className="break-words">{action && (restart ? MCP_CONFIRM.restartTitle(action.server) : MCP_CONFIRM.stopTitle(action.server))}</DialogTitle>
+          <DialogDescription>{action && (restart ? MCP_CONFIRM.RESTART_DESCRIPTION : MCP_CONFIRM.stopDescription(action.server))}</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={onCancel} disabled={busy}>
+            {NR_SHARED.CANCEL}
+          </Button>
+          <Button ref={confirmRef} type="button" variant={restart ? "default" : "destructive"} onClick={onConfirm} disabled={busy}>
+            {restart ? SERVICE_PANEL.RESTART : T.STOP}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

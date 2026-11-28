@@ -9,7 +9,7 @@
 // anything the proxy cannot carry alone (a file, an environment variable, an MCP
 // server) is an inline component beside the policy.
 
-import type { ComponentDefinition, ComponentDelivery, ComponentRef } from "../../../../../lib/types/components";
+import type { ComponentDefinition, ComponentDelivery, ComponentMCPSandboxPolicy, ComponentRef } from "../../../../../lib/types/components";
 import type { SecretOverride } from "../../../../../lib/types/new-run-contract";
 import { withKeys } from "../../lenses/lens-keys";
 import type { RunIntent } from "../../draft/run-intent";
@@ -93,12 +93,18 @@ export function mcpRef(name: string, url: string, tokenSecret: string | undefine
 }
 
 /** A server the harness starts in the run's sandbox: `command` split into command and arguments, the hosts it reaches and at most one saved secret. */
-export function mcpLocalRef(name: string, command: string, hosts: string[], secret?: { secret_name: string; delivery: ComponentDelivery }): ComponentRef {
+export function mcpLocalRef(
+  name: string,
+  command: string,
+  hosts: string[],
+  secret?: { secret_name: string; delivery: ComponentDelivery },
+  policy?: ComponentMCPSandboxPolicy,
+): ComponentRef {
   const { command: cmd, args } = splitCommand(command);
   const inline: ComponentDefinition = {
     hosts,
     ...(secret && { secrets: [secret] }),
-    mcp: { transport: "stdio", launch: { command: cmd, ...(args.length && { args }) } },
+    mcp: { transport: "stdio", launch: { command: cmd, ...(args.length && { args }) }, ...(policy && { sandbox: { policy } }) },
   };
   return { name, inline };
 }

@@ -4,23 +4,24 @@
  */
 
 // Add an MCP server. A remote one is by URL: a streamable-HTTP server, with its token (one of the
-// person's saved secrets) added by the proxy to each request. With features.mcp_local_servers on, a
-// second tab starts a server as a command inside this run's sandbox. With it off the dialog is the
-// remote one alone and says the other is Coming soon.
+// person's saved secrets) added by the proxy to each request. With the deployment's switch and the
+// organisation's Local MCP servers setting both on, a second tab starts a server as a command in a
+// sandbox of its own. Otherwise the dialog is the remote one alone, with the note that says which
+// of the two keeps the other off.
 
 import * as React from "react";
 import type { ComponentDelivery, ComponentRef } from "../../../../../lib/types/components";
 import { Input } from "../../../../ui/input";
 import { NR_RUN } from "../../../../wardyn/copy/new-run/run";
-import { NR_SHARED } from "../../../../wardyn/copy/new-run/shared";
 import { NR_TOOLS } from "../../../../wardyn/copy/new-run/tools";
-import { Chip } from "../../../../wardyn/primitives";
 import { Notice } from "../../../../wardyn/notice";
 import { Segmented } from "../../../../wardyn/segmented";
 import { envNameError, hostError } from "../../checks/custom-component-form-model";
 import { FILE_NAME } from "./add-secret-dialog";
 import { httpsParts, mcpLocalRef, mcpRef } from "./catalogue-edits";
+import type { LocalMcpMode } from "./local-mcp";
 import { commandProblem, defaultName, splitCommand } from "./mcp-local-form";
+import { DEFAULT_POLICY, McpSandboxPolicy, policyOf, widens, type McpPolicyDraft } from "./mcp-sandbox-policy";
 import { NamesFailed, SELECT_CLASS, ToolDialog, ToolField, type NamesFailure } from "./tool-dialog";
 
 type Tab = "remote" | "local";
@@ -29,8 +30,8 @@ type Mode = "header" | "env" | "file";
 export interface AddMcpDialogProps {
   names: readonly string[];
   namesFailure?: NamesFailure;
-  /** features.mcp_local_servers: offer the server that runs in the sandbox. */
-  localServers?: boolean;
+  /** What the deployment and the organisation allow: the server that starts from a command, or the remote one alone. */
+  localMode?: LocalMcpMode;
   /** False when the organisation has turned off environment-variable and file delivery. */
   residentAllowed?: boolean;
   /** The sentence for why env and file are off. */
@@ -41,10 +42,12 @@ export interface AddMcpDialogProps {
 
 const hostsOf = (text: string): string[] => text.split(/[\s,]+/).filter(Boolean);
 
-export function AddMcpDialog({ names, namesFailure, localServers, residentAllowed, residentOffReason, onAdd, onClose }: AddMcpDialogProps) {
+export function AddMcpDialog({ names, namesFailure, localMode = "soon", residentAllowed, residentOffReason, onAdd, onClose }: AddMcpDialogProps) {
   const id = React.useId();
   const [tab, setTab] = React.useState<Tab>("remote");
-  const local = !!localServers && tab === "local";
+  const localServers = localMode === "on";
+  const local = localServers && tab === "local";
+  const [policy, setPolicy] = React.useState<McpPolicyDraft>(DEFAULT_POLICY);
   const [name, setName] = React.useState("");
   const [url, setUrl] = React.useState("");
   const [token, setToken] = React.useState("");
@@ -79,12 +82,12 @@ export function AddMcpDialog({ names, namesFailure, localServers, residentAllowe
   const confirm = () => {
     setSubmitted(true);
     if (local) {
-      if (commandError || hostsError || deliveryError) return;
+      if (commandError || hostsError || deliveryError || widens(policy)) return;
       const delivery: ComponentDelivery =
         mode === "header" ? { mode, host: headerHost.trim() } : mode === "env" ? { mode, var: variable.trim() } : { mode, file: file.trim() };
       // A header goes to one of the component's hosts, so the one it names is among them.
       const reach = secret && mode === "header" && !hosts.includes(headerHost.trim()) ? [...hosts, headerHost.trim()] : hosts;
-      onAdd(mcpLocalRef(name.trim() || defaultName(command), command, reach, secret ? { secret_name: secret, delivery } : undefined));
+      onAdd(mcpLocalRef(name.trim() || defaultName(command), command, reach, secret ? { secret_name: secret, delivery } : undefined, policyOf(policy, hosts)));
       return;
     }
     const ref = mcpRef(name.trim() || host || "", url, token || undefined);
@@ -112,30 +115,19 @@ export function AddMcpDialog({ names, namesFailure, localServers, residentAllowe
           stackOnPhone
         />
       )}
-      firstField={local ? field("where") : field("name")}
+      firstField={field("name")}
       confirm={NR_TOOLS.ADD_TO_RUN}
       onConfirm={confirm}
       onClose={onClose}
     >
       {local ? (
         <>
-          <fieldset className="flex flex-col gap-2">
-            <legend className="mb-2 text-sm font-medium">{NR_TOOLS.DETAIL_WHERE}</legend>
-            <div className="flex flex-col gap-1.5 rounded-lg border border-primary bg-primary/10 px-3 py-2.5">
-              <label className="flex items-center gap-2 text-sm font-medium">
-                <input id={field("where")} type="radio" name={field("where")} checked readOnly aria-describedby={field("where-hint")} />
-                {NR_TOOLS.MCP_WHERE_RUN}
-              </label>
-              <p id={field("where-hint")} className="pl-6 text-sm text-muted-foreground">{NR_TOOLS.MCP_WHERE_RUN_HINT}</p>
-            </div>
-            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-muted/50 px-3 py-2.5 text-muted-foreground">
-              <label className="flex cursor-not-allowed items-center gap-2 text-sm font-medium">
-                <input type="radio" name={field("where")} disabled aria-describedby={field("own-hint")} />
-                {NR_TOOLS.MCP_WHERE_OWN} <Chip>{NR_SHARED.COMING_SOON}</Chip>
-              </label>
-              <p id={field("own-hint")} className="pl-6 text-sm">{NR_TOOLS.MCP_WHERE_OWN_HINT}</p>
-            </div>
-          </fieldset>
+          <div className="flex flex-col gap-1">
+            <p className="text-sm font-medium">{NR_TOOLS.DETAIL_WHERE}</p>
+            <p className="text-sm">{NR_TOOLS.MCP_WHERE_OWN}</p>
+            <p className="text-sm text-muted-foreground">{NR_TOOLS.MCP_WHERE_OWN_HINT}</p>
+          </div>
+          <McpSandboxPolicy idPrefix={field("policy")} value={policy} onChange={setPolicy} hosts={hosts} />
           <ToolField id={field("name")} label={NR_TOOLS.MCP_NAME}>
             <Input id={field("name")} value={name} placeholder={NR_TOOLS.MCP_LOCAL_NAME_PLACEHOLDER} autoComplete="off" onChange={(e) => setName(e.target.value)} />
           </ToolField>
@@ -153,7 +145,6 @@ export function AddMcpDialog({ names, namesFailure, localServers, residentAllowe
             />
             <p id={`${field("command")}-help`} className="text-sm text-muted-foreground">{NR_TOOLS.MCP_COMMAND_HELP}</p>
             {shown(commandError) && <p id={`${field("command")}-err`} role="alert" className="text-sm text-danger">{commandError}</p>}
-            <p className="text-sm text-muted-foreground">{NR_TOOLS.NOTE_COMMAND}</p>
           </div>
           <ToolField id={field("hosts")} label={NR_TOOLS.CC_HOSTS} error={shown(hostsError)}>
             <Input
@@ -202,7 +193,7 @@ export function AddMcpDialog({ names, namesFailure, localServers, residentAllowe
               <Input id={field("header-host")} value={headerHost} autoComplete="off" spellCheck={false} aria-invalid={shown(deliveryError) ? true : undefined} aria-describedby={described("header-host", deliveryError)} onChange={(e) => { setHeaderHost(e.target.value); setSubmitted(false); }} />
             </ToolField>
           )}
-          <Notice tone="info">{NR_TOOLS.MCP_HARNESS_RULES}</Notice>
+          <Notice tone="info">{NR_TOOLS.MCP_PROXY_CHECKS}</Notice>
         </>
       ) : (
         <>
@@ -229,7 +220,7 @@ export function AddMcpDialog({ names, namesFailure, localServers, residentAllowe
             </select>
             <NamesFailed failure={namesFailure} />
           </ToolField>
-          {!localServers && <p className="text-sm text-muted-foreground">{NR_TOOLS.MCP_LOCAL_SOON}</p>}
+          {!localServers && <p className="text-sm text-muted-foreground">{localMode === "org_off" ? NR_TOOLS.MCP_LOCAL_OFF : NR_TOOLS.MCP_LOCAL_SOON}</p>}
         </>
       )}
     </ToolDialog>

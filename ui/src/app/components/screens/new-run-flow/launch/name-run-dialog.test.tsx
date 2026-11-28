@@ -18,8 +18,11 @@ import { POLICY_REMEDY } from "../../../../lib/governance-copy";
 import type { PreflightResult } from "../../../../lib/types/preflight";
 import { NR_LAUNCH } from "../../../wardyn/copy/new-run/launch";
 import { NR_REVIEW } from "../../../wardyn/copy/new-run/review";
+import { NR_TOOLS } from "../../../wardyn/copy/new-run/tools";
 import { OperatorProvider } from "../../../wardyn/operator-context";
+import type { NewRunLocation } from "../draft/new-run-url";
 import type { RunIntent } from "../draft/run-intent";
+import { mcpLocalRef } from "../steps/tools/catalogue-edits";
 import { NewRunDraftProvider, useNewRunDispatch, useNewRunDraft } from "../new-run-route";
 import { NameRunDialog, summaryLine } from "./name-run-dialog";
 
@@ -56,25 +59,33 @@ const create = vi.fn();
 const onCreated = vi.fn();
 const onOpenChange = vi.fn();
 
-function Seeded({ children }: { children: React.ReactNode }) {
+function Seeded({ children, intent }: { children: React.ReactNode; intent: RunIntent }) {
   const dispatch = useNewRunDispatch();
   const draft = useNewRunDraft();
-  React.useEffect(() => dispatch({ type: "seed", origin: { kind: "scratch" }, intent: INTENT }), [dispatch]);
-  return draft.intent === INTENT ? <>{children}</> : null;
+  const seeded = React.useRef(false);
+  React.useEffect(() => dispatch({ type: "seed", origin: { kind: "scratch" }, intent }), [dispatch, intent]);
+  // Once the seed is in, the draft may change (a fix edits it) and the screen stays.
+  if (draft.intent === intent) seeded.current = true;
+  return seeded.current ? <>{children}</> : null;
+}
+function Components() {
+  const { intent } = useNewRunDraft();
+  return <p data-testid="components">{JSON.stringify((intent.components ?? []).map((c) => c.name))}</p>;
 }
 function Typed() {
   const { launch } = useNewRunDraft();
   return <p data-testid="typed">{JSON.stringify(launch)}</p>;
 }
 
-function open() {
+function open(intent: RunIntent = INTENT, go?: (loc: NewRunLocation) => void) {
   render(
     <MemoryRouter>
       <OperatorProvider operator={false} principal="alice">
         <NewRunDraftProvider owner="alice">
-          <Seeded>
-            <NameRunDialog open onOpenChange={onOpenChange} onCreated={onCreated} />
+          <Seeded intent={intent}>
+            <NameRunDialog open onOpenChange={onOpenChange} onCreated={onCreated} go={go} />
             <Typed />
+            <Components />
           </Seeded>
         </NewRunDraftProvider>
       </OperatorProvider>
@@ -237,6 +248,44 @@ describe("Name this run: Launch", () => {
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith({ id: "run-1", state: "PENDING" }));
     expect(create).toHaveBeenCalledTimes(1);
     expect(create.mock.calls[0][0]).toMatchObject({ mode_contract: "0.9", shape: "environment", title: "nightly", description: "for the team" });
+  });
+});
+
+describe("Name this run: an MCP server's refusal", () => {
+  const SENTENCE = "build-host-1 can't start an MCP server in its own sandbox. Choose a runner that can, or remove docs-search.";
+  const WITH_SERVER: RunIntent = { ...INTENT, components: [mcpLocalRef("docs-search", "npx -y @example/mcp-server@1.4.2", ["docs.example.com"])] };
+
+  async function refused() {
+    create.mockRejectedValueOnce(refusal(422, SENTENCE, "mcp_own_sandbox_unsupported"));
+    const go = vi.fn();
+    open(WITH_SERVER, go);
+    const box = await dialog();
+    await userEvent.type(within(box).getByLabelText(NR_LAUNCH.TITLE_LABEL), "docs");
+    await within(box).findByText(NR_LAUNCH.CHECKED_JUST_NOW);
+    await userEvent.click(launchButton());
+    expect(await within(box).findByRole("alert")).toHaveTextContent(SENTENCE);
+    return { box, go };
+  }
+
+  it("puts the fixes under the sentence, each described by it", async () => {
+    const { box } = await refused();
+    const buttons = within(box).getAllByRole("button").filter((b) => b.getAttribute("aria-describedby") === "name-run-sentence");
+    expect(buttons.map((b) => b.textContent)).toEqual([NR_TOOLS.MCP_FIX_RUNNER, NR_TOOLS.MCP_FIX_REMOVE("docs-search")]);
+  });
+
+  it("Choose another runner closes the dialog and goes to the Run step", async () => {
+    const { box, go } = await refused();
+    await userEvent.click(within(box).getByRole("button", { name: NR_TOOLS.MCP_FIX_RUNNER }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(go).toHaveBeenCalledWith({ screen: "step", step: "run" });
+  });
+
+  it("Remove takes the server out of the draft and closes the dialog", async () => {
+    const { box } = await refused();
+    expect(screen.getByTestId("components")).toHaveTextContent('["docs-search"]');
+    await userEvent.click(within(box).getByRole("button", { name: NR_TOOLS.MCP_FIX_REMOVE("docs-search") }));
+    expect(screen.getByTestId("components")).toHaveTextContent("[]");
+    expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 });
 

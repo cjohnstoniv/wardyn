@@ -40,6 +40,15 @@ describe("egressFromAudit", () => {
     expect("spooled_at" in out[2] || "spool_full" in out[2]).toBe(false);
   });
 
+  it("carries the server whose sandbox made a row, and nothing for the agent's own", () => {
+    const out = egressFromAudit([
+      ev({ id: "m", action: "egress.allow", target: "docs.example.com:443", data: { mcp_sandbox: "docs-search" } }),
+      ev({ id: "a", action: "egress.allow", target: "docs.example.com:443", data: { mcp_server: "docs-search" } }),
+    ]);
+    expect(out[0].mcp_sandbox).toBe("docs-search");
+    expect("mcp_sandbox" in out[1]).toBe(false);
+  });
+
   it("does not call a row spooled without the spooled flag, or without an observed time", () => {
     const out = egressFromAudit([
       ev({ id: "a", action: "egress.allow", target: "a.example.com:443", data: { observed_at: aheadByHours(-5) } }),

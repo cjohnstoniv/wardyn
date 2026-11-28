@@ -44,3 +44,13 @@ export function reviewWarningText(warning: string): string {
   if (hosts.length === 0) return warning;
   return hosts.length === 1 ? NR_REVIEW.DROPPED_HOST_ONE(hosts[0]) : NR_REVIEW.DROPPED_HOSTS_MANY(joinAnd(hosts));
 }
+
+/** The hosts the three drop warnings name, the ones Review says it cannot reach (reviewWarningText), as a set. */
+export function droppedHosts(warnings: readonly string[] | undefined): Set<string> {
+  const out = new Set<string>();
+  for (const w of warnings ?? []) {
+    const one = PRIVATE_DROP.exec(w)?.[1] ?? CLONE_DROP.exec(w)?.[1];
+    for (const h of EGRESS_DROP.exec(w)?.[1].split(",") ?? (one ? [one] : [])) out.add(h);
+  }
+  return out;
+}

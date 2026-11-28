@@ -1684,7 +1684,6 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Removed: MCP servers no longer run inside the agent's sandbox, and this switch is not read.
 - Set, it logs one warning at boot and changes nothing else. The server does not exit for it.
 - An MCP server that starts from a command runs only in a sandbox of its own, behind [`WARDYN_MCP_OWN_SANDBOX`](#wardyn_mcp_own_sandbox) and the organisation's Local MCP servers setting.
-- `GET /setup/status` still carries `features.mcp_local_servers`, always `false`.
 
 ### `WARDYN_ALLOW_USER_ENV_SECRET`
 

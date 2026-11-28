@@ -161,10 +161,6 @@ type SetupFeatures struct {
 	// MultiAgentTasks is WARDYN_MULTI_AGENT_TASKS: a background agent task may give
 	// each agent its own task (#1987).
 	MultiAgentTasks bool `json:"multi_agent_tasks"`
-	// MCPLocalServers always reads false: WARDYN_MCP_LOCAL_SERVERS is no longer
-	// read, and an MCP server that starts from a command runs only in a sandbox
-	// of its own (MCPOwnSandbox, LocalMCPServers).
-	MCPLocalServers bool `json:"mcp_local_servers"`
 	// MCPOwnSandbox is WARDYN_MCP_OWN_SANDBOX: MCP servers that start from a
 	// command, each in a sandbox of its own, are turned on for this deployment.
 	MCPOwnSandbox bool `json:"mcp_own_sandbox,omitempty"`

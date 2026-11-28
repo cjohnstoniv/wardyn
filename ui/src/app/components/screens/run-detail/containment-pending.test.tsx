@@ -256,3 +256,15 @@ describe("useRunContainment — keeping a held run's containment current", () =>
     expect(read).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("ContainmentPending, MCP servers", () => {
+  it("says which server's sandbox it still waits for", () => {
+    show(pending({ mcp_sandboxes: ["docs-search"] }));
+    expect(screen.getByTestId("run-containment-mcp")).toHaveTextContent("Waiting for docs-search's sandbox to stop.");
+  });
+
+  it("says nothing of servers when none is waited for", () => {
+    show(pending());
+    expect(screen.queryByTestId("run-containment-mcp")).toBeNull();
+  });
+});

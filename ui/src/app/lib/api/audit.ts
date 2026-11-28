@@ -62,7 +62,12 @@ export type RunEndingFacts = RunEnding & {
   killId?: string;
 };
 
-export type SpooledEgressDecision = EgressDecision & { spooled_at?: string; spool_full?: boolean };
+export type SpooledEgressDecision = EgressDecision & {
+  spooled_at?: string;
+  spool_full?: boolean;
+  /** The MCP server whose sandbox made the connection (the row's `mcp_sandbox` datum); absent for the agent's own. */
+  mcp_sandbox?: string;
+};
 
 // The rule_source of the refusal a runner records when its offline log is full (internal/runnerspool).
 const SPOOL_FULL_RULE = "builtin:spool-full";
@@ -104,6 +109,7 @@ export function egressFromAudit(events: AuditEvent[]): SpooledEgressDecision[] {
         approval_id: str(d.approval_id),
         ...(d.spooled === true && str(d.observed_at) ? { spooled_at: str(d.observed_at) } : {}),
         ...(str(d.rule_source) === SPOOL_FULL_RULE ? { spool_full: true } : {}),
+        ...(str(d.mcp_sandbox) ? { mcp_sandbox: str(d.mcp_sandbox) } : {}),
       } satisfies SpooledEgressDecision;
     });
 }
