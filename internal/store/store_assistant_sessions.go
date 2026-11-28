@@ -125,6 +125,10 @@ type AssistantSessionStore interface {
 	// reports whether this call ended it. The end time is the run's recorded end when the run has ended, so a
 	// session ended after its run is retained from when the run ended.
 	EndAssistantSession(ctx context.Context, session uuid.UUID, reason string) (bool, error)
+	// ExpireAssistantFetching ends the session as idle and drops its held files, in one statement, only while it is
+	// still fetching with no run and was created at or before cutoff. It reports whether this call ended it: false
+	// when a confirmation attached a run or replaced the row first, or another end won.
+	ExpireAssistantFetching(ctx context.Context, session uuid.UUID, cutoff time.Time) (bool, error)
 	// LiveAssistantSessionsOnEndedRuns is up to limit live sessions whose run has ended or no longer exists,
 	// oldest first: the ones a sweep ends without waiting for their owner to read them.
 	LiveAssistantSessionsOnEndedRuns(ctx context.Context, limit int) ([]types.AssistantSession, error)
@@ -636,6 +640,16 @@ func (s PG) EndAssistantSession(ctx context.Context, session uuid.UUID, reason s
 		WHERE s.id = $1 AND s.state <> 'ended'`, session, reason, terminalRunStates)
 	if err != nil {
 		return false, fmt.Errorf("store: end assistant session: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+func (s PG) ExpireAssistantFetching(ctx context.Context, session uuid.UUID, cutoff time.Time) (bool, error) {
+	// Conditional, so an expiry never ends a session whose files a confirmation took in between.
+	tag, err := s.Pool.Exec(ctx, `UPDATE assistant_sessions SET state = 'ended', end_reason = $3, ended_at = now(), draft = NULL
+		WHERE id = $1 AND state = 'fetching' AND run_id IS NULL AND created_at <= $2`, session, cutoff, types.AssistantEndIdle)
+	if err != nil {
+		return false, fmt.Errorf("store: expire fetching assistant session: %w", err)
 	}
 	return tag.RowsAffected() == 1, nil
 }

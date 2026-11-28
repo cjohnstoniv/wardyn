@@ -169,7 +169,7 @@ describe("Start", () => {
   it("creates the session with the preview's digest, shows the starting steps and the link to the run, and moves on at ready", async () => {
     await start();
     expect(create).toHaveBeenCalledTimes(1);
-    expect(create).toHaveBeenCalledWith({ purpose: "compose", target: { kind: "run" }, preview_digest: "digest-1" });
+    expect(create).toHaveBeenCalledWith({ purpose: "compose", target: { kind: "run" }, preview_digest: "digest-1", expected_previous: "" });
     const starting = screen.getByTestId("composer-starting");
     expect(within(starting).getByText(T.STARTING)).toBeInTheDocument();
     expect(within(starting).getByText(T.RUN_POLICY("Org provider"))).toBeInTheDocument();
@@ -200,7 +200,7 @@ describe("Start", () => {
     await userEvent.click(screen.getByRole("button", { name: T.START }));
     await screen.findByTestId("composer-starting");
     expect(create).toHaveBeenCalledTimes(2);
-    expect(create).toHaveBeenLastCalledWith({ purpose: "compose", target: { kind: "run" }, preview_digest: "digest-2" });
+    expect(create).toHaveBeenLastCalledWith({ purpose: "compose", target: { kind: "run" }, preview_digest: "digest-2", expected_previous: "" });
   });
 
   it("shows a refusal of Start that is one of the assistant's own reasons as that reason", async () => {

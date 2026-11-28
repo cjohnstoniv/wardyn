@@ -65,6 +65,131 @@ type assistantCreateRequest struct {
 	PreviewDigest string                 `json:"preview_digest"`
 	WorkspaceID   *string                `json:"workspace_id,omitempty"`
 	Repo          *string                `json:"repo,omitempty"`
+	// ExpectedPrevious is the live session this start may replace: omitted (or null) replaces whichever is live, as
+	// before the field; "" expects none; a session id expects that one.
+	ExpectedPrevious *string `json:"expected_previous,omitempty"`
+}
+
+// assistantExpected reads the request's expected previous session: nil when omitted, uuid.Nil when it expects none.
+// A value that is neither empty nor a session id is refused.
+func assistantExpected(req assistantCreateRequest) (*uuid.UUID, bool) {
+	if req.ExpectedPrevious == nil {
+		return nil, true
+	}
+	if *req.ExpectedPrevious == "" {
+		none := uuid.Nil
+		return &none, true
+	}
+	id, err := uuid.Parse(*req.ExpectedPrevious)
+	return &id, err == nil
+}
+
+// assistantStartStale is the 409 of a start whose expected session is not the live one. It names live only when
+// that session was verified live; nothing was replaced or ended for it.
+func assistantStartStale(live uuid.UUID) *assistantRefusal {
+	if live == uuid.Nil {
+		return assistantRefusalFor(http.StatusConflict, reasonAssistantSessionStartStale, "Another session started first. Try again.")
+	}
+	ref := assistantRefusalFor(http.StatusConflict, reasonAssistantSessionStartStale, "Another of your sessions is open. End it to start this one.")
+	ref.live = live.String()
+	return ref
+}
+
+// assistantSessionsUnreadable is the 503 of a read of the person's live session that failed: nothing is changed.
+func assistantSessionsUnreadable() *assistantRefusal {
+	return assistantRefusalFor(http.StatusServiceUnavailable, "", "Could not read your sessions. Try again.")
+}
+
+// assistantSessionLive is the start guard's rule: a session is live while its run is live, or while it fetches
+// within its window. A store error is returned, never read as an ended run.
+func (s *Server) assistantSessionLive(ctx context.Context, sess types.AssistantSession) (bool, types.AgentRun, error) {
+	if sess.State == types.AssistantSessionFetching {
+		return !assistantFetchingExpired(sess, s.cfg.Now()), types.AgentRun{}, nil
+	}
+	if sess.RunID == nil {
+		return true, types.AgentRun{}, nil
+	}
+	return s.assistantRunState(ctx, *sess.RunID)
+}
+
+// assistantStartGuard decides a start that names its expected session against old, the person's live row: it
+// answers the row to replace as today when that is the expected one and live, a refusal when another session is
+// live, and neither when the start creates with nothing replaced. Each row is classified once per pass, a fetching
+// row on one clock reading that is also the conditional expiry's cutoff. A row that is not live never blocks, the
+// expected one included: one whose run ended is ended with its run's end reason, and a fetching row past its window
+// only by the conditional expiry, after which a confirmation that won is read again. A fetching row is never ended as a row whose run ended. Nothing is ended for a refusal.
+func (s *Server) assistantStartGuard(ctx context.Context, ss store.AssistantSessionStore, principal string, purpose types.AssistantPurpose,
+	expected uuid.UUID, old types.AssistantSession) (*types.AssistantSession, *assistantRefusal) {
+	for range 3 {
+		switch {
+		case old.State == types.AssistantSessionFetching:
+			now := s.cfg.Now()
+			if !assistantFetchingExpired(old, now) {
+				if old.ID == expected {
+					return &old, nil
+				}
+				return nil, assistantStartStale(old.ID)
+			}
+			ended, err := s.assistantExpireFetching(ctx, ss, old, now)
+			if err != nil {
+				return nil, assistantRefusalFor(http.StatusServiceUnavailable, "", "Could not end your expired session. Try again.")
+			}
+			if ended {
+				return nil, nil
+			}
+			// A confirmation won: read the person's live session again.
+		case old.RunID == nil:
+			if old.ID == expected {
+				return &old, nil
+			}
+			return nil, assistantStartStale(old.ID)
+		default:
+			live, run, err := s.assistantRunState(ctx, *old.RunID)
+			if err != nil {
+				return nil, assistantRunUnreadable()
+			}
+			// A late start must never replace a live session it did not expect.
+			if live {
+				if old.ID == expected {
+					return &old, nil
+				}
+				return nil, assistantStartStale(old.ID)
+			}
+			if _, err := s.endAssistantSession(ctx, ss, old, assistantRunEndReason(run, s.cfg.Now()), false); err != nil {
+				return nil, assistantRefusalFor(http.StatusServiceUnavailable, "", "Could not end your session whose run ended. Try again.")
+			}
+			return nil, nil
+		}
+		next, err := ss.LiveAssistantSession(ctx, principal, purpose)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			return nil, nil
+		case err != nil:
+			return nil, assistantSessionsUnreadable()
+		}
+		old = next
+	}
+	return nil, assistantStartStale(uuid.Nil)
+}
+
+// assistantStaleRace answers a start that named its expected session and lost a race at the write: the person's
+// live session is read again so the 409 names it only when it is verified live.
+func (s *Server) assistantStaleRace(ctx context.Context, ss store.AssistantSessionStore, principal string, purpose types.AssistantPurpose) *assistantRefusal {
+	cur, err := ss.LiveAssistantSession(ctx, principal, purpose)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return assistantStartStale(uuid.Nil)
+	case err != nil:
+		return assistantSessionsUnreadable()
+	}
+	live, _, err := s.assistantSessionLive(ctx, cur)
+	if err != nil {
+		return assistantRunUnreadable()
+	}
+	if !live {
+		return assistantStartStale(uuid.Nil)
+	}
+	return assistantStartStale(cur.ID)
 }
 
 type assistantSessionView struct {
@@ -90,8 +215,13 @@ func (s *Server) handleCreateAssistantSession(w http.ResponseWriter, r *http.Req
 		writeErrorReason(w, http.StatusBadRequest, reasonInvalidRequestBody, msg)
 		return
 	}
+	expected, ok := assistantExpected(req)
+	if !ok {
+		writeErrorReason(w, http.StatusBadRequest, reasonInvalidRequestBody, "The expected previous session must be a session id, or empty.")
+		return
+	}
 	if req.WorkspaceID != nil || req.Repo != nil {
-		s.handleCreateAssistantRepoSession(w, r, ss, req)
+		s.handleCreateAssistantRepoSession(w, r, ss, req, expected)
 		return
 	}
 	if s.assistantRateRefused(w, oidcHumanFromContext(r.Context())) {
@@ -106,7 +236,7 @@ func (s *Server) handleCreateAssistantSession(w http.ResponseWriter, r *http.Req
 		writeErrorReason(w, http.StatusConflict, reasonAssistantPreviewStale, "What will be sent changed since the preview. Preview again.")
 		return
 	}
-	sess, ref := s.assistantStart(r.Context(), ss, prep, req.Purpose)
+	sess, ref := s.assistantStart(r.Context(), ss, prep, req.Purpose, expected)
 	if ref != nil {
 		ref.write(w, r)
 		return
@@ -132,14 +262,26 @@ func assistantSessionRow(prep *assistantPrep, purpose types.AssistantPurpose, ru
 // assistantStart makes the session. With no live session for the person and purpose it launches a run. With a live
 // one on an equal binding (provider id, UID and model) whose run is still live it replaces the session in one
 // transaction, keeps the run and queues a reset. Otherwise it ends the old session, stops its run and launches a
-// fresh run sealed to the new binding.
-func (s *Server) assistantStart(ctx context.Context, ss store.AssistantSessionStore, prep *assistantPrep, purpose types.AssistantPurpose) (types.AssistantSession, *assistantRefusal) {
+// fresh run sealed to the new binding. A start that names its expected session (non-nil expected) replaces only
+// that one (assistantStartGuard).
+func (s *Server) assistantStart(ctx context.Context, ss store.AssistantSessionStore, prep *assistantPrep, purpose types.AssistantPurpose,
+	expected *uuid.UUID) (types.AssistantSession, *assistantRefusal) {
 	old, err := ss.LiveAssistantSession(ctx, prep.snap.Principal, purpose)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return s.assistantStartFresh(ctx, ss, prep, purpose)
+		return s.assistantStartFresh(ctx, ss, prep, purpose, expected)
 	case err != nil:
 		return types.AssistantSession{}, assistantRefusalFor(http.StatusInternalServerError, "", "Could not read your sessions.")
+	}
+	if expected != nil {
+		row, ref := s.assistantStartGuard(ctx, ss, prep.snap.Principal, purpose, *expected, old)
+		if ref != nil {
+			return types.AssistantSession{}, ref
+		}
+		if row == nil {
+			return s.assistantStartFresh(ctx, ss, prep, purpose, expected)
+		}
+		old = *row
 	}
 	if old.Binding == prep.binding && old.RunID != nil {
 		live, _, err := s.assistantRunState(ctx, *old.RunID)
@@ -147,7 +289,7 @@ func (s *Server) assistantStart(ctx context.Context, ss store.AssistantSessionSt
 			return types.AssistantSession{}, assistantRunUnreadable()
 		}
 		if live {
-			return s.assistantReuseRun(ctx, ss, prep, purpose, old)
+			return s.assistantReuseRun(ctx, ss, prep, purpose, old, expected)
 		}
 	}
 	if old.State == types.AssistantSessionFetching {
@@ -155,7 +297,7 @@ func (s *Server) assistantStart(ctx context.Context, ss store.AssistantSessionSt
 		s.assistantDropHeld(ctx, ss, old.ID)
 	}
 	s.endAssistantSession(ctx, ss, old, types.AssistantEndReplaced, true)
-	return s.assistantStartFresh(ctx, ss, prep, purpose)
+	return s.assistantStartFresh(ctx, ss, prep, purpose, expected)
 }
 
 // assistantRunState reads the session's run: whether it is still live, and the run itself. A store error is
@@ -176,11 +318,14 @@ func assistantRunUnreadable() *assistantRefusal {
 	return assistantRefusalFor(http.StatusServiceUnavailable, "", "Could not read the assistant's run. Try again.")
 }
 
-func (s *Server) assistantReuseRun(ctx context.Context, ss store.AssistantSessionStore, prep *assistantPrep, purpose types.AssistantPurpose, old types.AssistantSession) (types.AssistantSession, *assistantRefusal) {
+func (s *Server) assistantReuseRun(ctx context.Context, ss store.AssistantSessionStore, prep *assistantPrep, purpose types.AssistantPurpose,
+	old types.AssistantSession, expected *uuid.UUID) (types.AssistantSession, *assistantRefusal) {
 	row := assistantSessionRow(prep, purpose, old.RunID)
 	reset, _ := json.Marshal(assistantRecordsEvent(prep, "reset", row.ID))
 	sess, err := ss.ReplaceAssistantSession(ctx, old.ID, row, reset)
 	switch {
+	case expected != nil && (errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrAssistantSessionLive)):
+		return types.AssistantSession{}, s.assistantStaleRace(ctx, ss, prep.snap.Principal, purpose)
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrAssistantSessionLive):
 		return types.AssistantSession{}, assistantRefusalFor(http.StatusConflict, reasonAssistantSessionNotFound, "Another session started first. Try again.")
 	case err != nil:
@@ -207,7 +352,8 @@ func (s *Server) assistantLaunchRefusal(err error) *assistantRefusal {
 	return ref
 }
 
-func (s *Server) assistantStartFresh(ctx context.Context, ss store.AssistantSessionStore, prep *assistantPrep, purpose types.AssistantPurpose) (types.AssistantSession, *assistantRefusal) {
+func (s *Server) assistantStartFresh(ctx context.Context, ss store.AssistantSessionStore, prep *assistantPrep, purpose types.AssistantPurpose,
+	expected *uuid.UUID) (types.AssistantSession, *assistantRefusal) {
 	actor := prep.snap.Principal
 	l, err := s.assistantNewRun(ctx, actor, prep.binding)
 	if err != nil {
@@ -217,6 +363,9 @@ func (s *Server) assistantStartFresh(ctx context.Context, ss store.AssistantSess
 	sess, err := ss.CreateAssistantSession(ctx, assistantSessionRow(prep, purpose, &runID))
 	if err != nil {
 		s.failAndRevoke(context.WithoutCancel(ctx), runID, types.RunPending, "the assistant session could not start")
+		if errors.Is(err, store.ErrAssistantSessionLive) && expected != nil {
+			return types.AssistantSession{}, s.assistantStaleRace(ctx, ss, actor, purpose)
+		}
 		if errors.Is(err, store.ErrAssistantSessionLive) {
 			return types.AssistantSession{}, assistantRefusalFor(http.StatusConflict, reasonAssistantSessionNotFound, "Another session started first. Try again.")
 		}
@@ -257,8 +406,9 @@ func (s *Server) assistantOwned(w http.ResponseWriter, r *http.Request) (store.A
 		}
 		return nil, types.AssistantSession{}, false
 	}
-	if s.assistantFetchingExpired(sess) {
-		s.assistantEndFetching(r.Context(), ss, sess, types.AssistantEndIdle)
+	if now := s.cfg.Now(); assistantFetchingExpired(sess, now) {
+		// Conditional, so a confirmation that took the files in between is kept.
+		_, _ = s.assistantExpireFetching(r.Context(), ss, sess, now)
 		sess, _ = ss.GetAssistantSession(r.Context(), id, person)
 	}
 	if sess.Live() && sess.RunID != nil {

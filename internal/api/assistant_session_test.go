@@ -516,6 +516,19 @@ func (f *assistantFake) EndAssistantSession(_ context.Context, session uuid.UUID
 	return !f.endLost, nil
 }
 
+func (f *assistantFake) ExpireAssistantFetching(_ context.Context, session uuid.UUID, cutoff time.Time) (bool, error) {
+	f.amu.Lock()
+	defer f.amu.Unlock()
+	s, ok := f.sessions[session]
+	if !ok || s.State != types.AssistantSessionFetching || s.RunID != nil || s.CreatedAt.After(cutoff) {
+		return false, nil
+	}
+	end := time.Now()
+	s.State, s.EndReason, s.EndedAt, s.Draft = types.AssistantSessionEnded, types.AssistantEndIdle, &end, nil
+	f.sessions[session] = s
+	return true, nil
+}
+
 func (f *assistantFake) LiveAssistantSessionsOnEndedRuns(ctx context.Context, limit int) ([]types.AssistantSession, error) {
 	f.amu.Lock()
 	defer f.amu.Unlock()
