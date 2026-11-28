@@ -95,7 +95,7 @@ an operator follows to turn one on and run the queue.
   - A role mapping, an organization pool's remote-hosted runner add or removal and organization runner removal that the table below marks, and a profile change that sets a mount's host path or makes a mount writable, is written on the super-admin tier, so only a super admin approves one:
     - a security admin who tries is refused `403` `authz.denied` reason `admin_surface` (target `governance.change`),
     - and those changes are neither listed to a security admin nor readable by one (`GET /governance/changes/{id}` answers `404`).
-  - The predicate is evaluated again inside the approval transaction: a token revoked since it authenticated, cut off by a session revocation, or whose role no longer passes is refused, and the change stays pending.
+  - The predicate is evaluated again inside the approval transaction: a token revoked since it authenticated, cut off by a session revocation, or whose role no longer passes is refused, and so is a browser session signed out, revoked or turned off since it authenticated, with the answer its next request would get; the change stays pending.
 - **Distinct human.**
   - An approval is refused (`403`, `authz.denied`, reason `second_human_required`, target `governance.change`) when the approver's principal equals the proposer's, or when both emails are non-empty and equal once case-folded.
   - The proposer may reject their own change, even when they could not approve it. That withdraws it, and the reject row carries `withdrawn: true`.
