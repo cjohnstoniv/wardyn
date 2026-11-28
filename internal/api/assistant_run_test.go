@@ -377,8 +377,11 @@ func TestStepRunInsertRefusalAtThePersonsLimit(t *testing.T) {
 	}
 }
 
-// limitInsertStore refuses every insert at the person's limit, as the counted insert does for the losing start.
+// limitInsertStore refuses every insert at the person's limit, as the counted insert does for the losing start,
+// whose count before the insert saw none going.
 type limitInsertStore struct{ *govEscapeStore }
+
+func (limitInsertStore) CountActiveRunsBy(context.Context, string) (int, error) { return 0, nil }
 
 func (limitInsertStore) CreateRun(context.Context, types.AgentRun) (types.AgentRun, error) {
 	return types.AgentRun{}, &store.ConcurrentRunLimitError{Limit: 1, Active: 1}
@@ -440,7 +443,11 @@ func (r *assistantRevokeSpy) releases() []uuid.UUID {
 // The assistant start that loses at the person's limit releases the identity minted for it, once, on a context
 // the request's cancellation does not reach and with a bound of its own, and answers at_run_limit.
 func TestAssistantLaunchRefusedAtTheLimitReleasesItsIdentity(t *testing.T) {
-	srv, st, _ := govEscapeFixture(t, &capStore{})
+	// The insert counts only a run that carries its creator's limit, which a step run does only under a profile
+	// that sets max_concurrent_runs: the person's profile holds them to one run.
+	profile := &types.GovernanceUnit{ID: uuid.New(), Name: "one-at-a-time", Ceiling: govDeployment(),
+		Limits: types.GovernanceLimits{MaxConcurrentRuns: 1}}
+	srv, st, _ := govEscapeFixture(t, &capStore{govProfile: profile, govTier: types.CapabilitySubjectGroup, govHasGroupTier: true})
 	srv.cfg.Runner = &fakeRunner{}
 	srv.cfg.Store = limitInsertStore{govEscapeStore: st}
 	spy := &assistantRevokeSpy{Provider: srv.cfg.Identity}
