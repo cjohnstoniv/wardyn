@@ -316,7 +316,7 @@ cd "$REPO"
 # selftest lays out its own: a base that carries both scripts, a release chain with `release: 0.10.3` and an
 # annotated v0.10.3, and a published candidate v0.11.0-rc.3 on a branch that tag-merged v0.10.3.
 CIY="$ROOT/.github/workflows/ci.yml"
-cut_step() {  # cut_step NAME OUT: the first `run: |` block of the step whose name starts with NAME
+cut_step() {  # cut_step NAME OUT: the first `run: |` block of the step whose name starts with NAME, from $CIY
   awk -v name="- name: $1" 'index($0, name) { s = 1 } s && /^        run: \|/ { r = 1; next }
        r { if ($0 ~ /^          / || $0 ~ /^$/) { sub(/^          /, ""); print } else exit }' "$CIY" >"$2"
   [ -s "$2" ] || fail "no run block found for the step '$1' in ci.yml"
@@ -472,6 +472,129 @@ want3 0 "train/incfix: an incoming branch on a published candidate, plus a fix" 
 want3 1 "train/incv: an incoming branch on the tag itself, plus a fix" "$DSTEP" train/incv "$CIBASE" "$TINCV"
 hasin "v0.10.3 is in train/incv but not through a first-parent tag merge" "incv"
 cd "$REPO"
+
+# ---- part 4: the go-job step "Forward-port version tests at each tag merge", run as written with a stub `go`
+# that prints test2json events of the real shape; lane-check.yml's unit job carries the identical step.
+LCY="$ROOT/.github/workflows/lane-check.yml"
+VSTEP="$TMP/version-step.sh"; VSTEP_LC="$TMP/version-step-lc.sh"
+CIY="$CIY" cut_step "Forward-port version tests" "$VSTEP"
+CIY="$LCY" cut_step "Forward-port version tests" "$VSTEP_LC"
+cmp -s "$VSTEP" "$VSTEP_LC" || fail "the version-test step's run block differs between ci.yml and lane-check.yml"
+for f in "$CIY" "$LCY"; do
+  blk="$(grep -A2 -F -- '- name: Forward-port version tests' "$f")"
+  for want in "matrix.suite == 'unit'" "startsWith(github.head_ref, 'train/')" "startsWith(github.base_ref, 'release/')" "github.event_name == 'pull_request'"; do
+    grep -qF -- "$want" <<<"$blk" || fail "the version-test step's if in $(basename "$f") lacks: $want"
+  done
+done
+echo "ok: the version-test step is the same in ci.yml and lane-check.yml and runs on train heads of the unit leg"
+
+mkdir -p "$TMP/stub"
+cat >"$TMP/stub/go" <<'STUB'
+#!/bin/sh
+echo "$(pwd) $*" >>"$STUB_LOG"
+mod=github.com/cjohnstoniv/wardyn; pkg=$mod/cmd/wardyn
+ev() { printf '{"Time":"2026-11-28T00:00:00Z","Action":"%s","Package":"%s","Test":"%s","Elapsed":0}\n' "$1" "$2" "$3"; }
+A=TestVersionMatchesChangelog; B=TestShippedVersionStringsAgree
+case "$STUB_MODE" in
+  both) ev pass $pkg $A; ev pass $pkg $B ;;
+  missing) ev pass $pkg $A ;;
+  skip) ev pass $pkg $A; ev skip $pkg $B ;;
+  sub) ev pass $pkg $A; ev pass $pkg $B/sub ;;
+  wrongpkg) ev pass $pkg $A; ev pass $mod/other $B ;;
+  fail) ev pass $pkg $A; ev fail $pkg $B; exit 1 ;;
+  exit1) ev pass $pkg $A; ev pass $pkg $B; exit 1 ;;
+esac
+STUB
+chmod +x "$TMP/stub/go"
+CI4="$TMP/ci4"; mkdir -p "$CI4"; cd "$CI4"
+git init -q -b main .
+git config user.name t; git config user.email t@example.invalid; git config commit.gpgsign false
+mkdir -p scripts; cp "$ROOT/scripts/forward-port-check.sh" scripts/; cp "$ARRIVE" scripts/forward-port-arrive.sh
+printf 'module github.com/cjohnstoniv/wardyn\n\ngo 1.27\n' >go.mod
+printf '0.10.2\n' >VERSION; printf 'a\n' >f.txt; printf 'm\n' >main.txt
+commit base; git tag v0.10.2
+git checkout -q -b rel
+printf 'a\nb\n' >f.txt; commit patch3; printf '0.10.3\n' >VERSION; commit "release: 0.10.3"; git tag -a -m v0.10.3 v0.10.3
+printf 'a\nb\nc\n' >f.txt; commit patch4; printf '0.10.4\n' >VERSION; commit "release: 0.10.4"; git tag -a -m v0.10.4 v0.10.4
+git checkout -q main; printf 'm\nmain2\n' >main.txt; commit "main moves on"; B4="$(head_sha)"
+tm4() { git merge -q --no-ff -m "Merge tag $1" "$1" >/dev/null 2>&1; }
+git checkout -q -b train4a "$B4"; tm4 v0.10.3; T4A="$(head_sha)"
+git checkout -q -b train4b "$T4A"; tm4 v0.10.4; T4B="$(head_sha)"
+git checkout -q -b train4n "$B4"; printf 'x\n' >train.txt; commit "train work"; T4N="$(head_sha)"
+git checkout -q -b sub4 "$B4"; tm4 v0.10.3
+git checkout -q -b train4s "$B4"; git merge -q --no-ff -m "Merge sub" sub4 >/dev/null 2>&1; T4S="$(head_sha)"
+git checkout -q -b base4t "$B4"; printf '#!/bin/sh\nexit 0\n' >scripts/forward-port-arrive.sh; commit "a helper that does nothing"; BASE4T="$(head_sha)"
+git checkout -q -b train4t "$BASE4T"; tm4 v0.10.3; T4T="$(head_sha)"
+git checkout -q -b base4h "$B4"; git rm -q scripts/forward-port-arrive.sh; commit "no helper"; BASE4H="$(head_sha)"
+git checkout -q -b train4h "$BASE4H"; printf 'x\n' >train.txt; commit "train work"; T4H="$(head_sha)"
+git checkout -q main
+STUBLOG="$TMP/stub.log"
+step4() {  # step4 MODE HEAD [BASE]: the version-test step on the PR head, with the stub go
+  rm -rf "$TMP/rt4"; mkdir -p "$TMP/rt4"; : >"$STUBLOG"
+  git checkout -q --detach "$2"
+  STUB_MODE="$1" STUB_LOG="$STUBLOG" PATH="$TMP/stub:$PATH" HEAD_REF=train/x BASE_SHA="${3:-$B4}" PR_HEAD="$2" RUNNER_TEMP="$TMP/rt4" bash -eo pipefail "$VSTEP" >"$out" 2>&1
+}
+want4() {  # want4 N what CALLS MODE HEAD [BASE]
+  local n="$1" what="$2" calls="$3"; shift 3; rc=0; step4 "$@" || rc=$?
+  [ "$rc" = "$n" ] || fail "version step: $what exited $rc, want $n: $(cat "$out")"
+  [ "$(grep -c . "$STUBLOG")" = "$calls" ] || fail "version step: $what called go $(grep -c . "$STUBLOG") times, want $calls: $(cat "$STUBLOG")"
+  echo "ok: version step: $what"
+}
+want4 0 "both tests pass at two tag merges" 2 both "$T4B"
+hasin "version tests passed at the tag merge" "both"
+grep -qF -- "tag-merge." "$STUBLOG" || fail "version step: go did not run in a tag-merge worktree: $(cat "$STUBLOG")"
+[ "$(grep -cxF -- "test -json -count=1 ./cmd/wardyn -run ^(TestVersionMatchesChangelog|TestShippedVersionStringsAgree)\$" <(sed 's/^[^ ]* //' "$STUBLOG"))" = 2 ] || fail "version step: unexpected go arguments: $(cat "$STUBLOG")"
+ran="$(for w in $(awk '{print $1}' "$STUBLOG"); do git -C "$w" rev-parse HEAD 2>/dev/null || echo gone; done | sort)"
+want_m="$(git rev-list --first-parent --merges "$B4..$T4B" | sort)"
+[ "$ran" = "$want_m" ] || fail "version step: go ran at '$ran', want the tag merges '$want_m'"
+echo "ok: version step: go runs in worktrees at the tag merges, with the exact arguments"
+for mode in missing skip sub wrongpkg; do
+  want4 1 "mode $mode: a test without a pass event" 1 "$mode" "$T4A"
+  hasin "TestShippedVersionStringsAgree did not pass at the tag merge" "mode $mode"
+done
+for mode in fail exit1; do
+  want4 1 "mode $mode: go test fails" 1 "$mode" "$T4A"
+  hasin "go test failed (exit 1) at the tag merge" "mode $mode"
+  hasin '"Action":"pass"' "mode $mode JSON tail"
+done
+rc=0; step4 both "$T4A"; rc1=$rc; rc=0; PATH="$TMP/stub:$PATH" STUB_MODE=both STUB_LOG="$STUBLOG" HEAD_REF=train/x BASE_SHA="$B4" PR_HEAD="$T4A" RUNNER_TEMP="$TMP/rt4" bash -eo pipefail "$VSTEP" >"$out" 2>&1 || rc=$?
+[ "$rc1" = 0 ] && [ "$rc" = 0 ] || fail "version step: two runs on the same tag merge: $rc1, $rc: $(cat "$out")"
+echo "ok: version step: two runs on the same tag merge both pass"
+want4 0 "no tag merge in the range" 0 both "$T4N"
+hasin "nothing to test" "no tag merge"
+want4 0 "a tag merged on a sub-train is no tag merge" 0 both "$T4S"
+want4 0 "the base has no helper: skipped with a warning" 0 both "$T4H" "$BASE4H"
+hasin "::warning::neither" "no helper"
+
+# the list of tag merges: a failing git leaves nothing on stdout, and the step stops before it runs go
+mkshim 'case "$1" in rev-list) exit 128 ;; esac'
+rc=0; (cd "$CI4" && git checkout -q --detach "$T4B" && PATH="$TMP/shim:$PATH" "$ARRIVE" --tag-merges "$B4" "$T4B") >"$out" 2>"$TMP/err" || rc=$?
+[ "$rc" = 2 ] && [ ! -s "$out" ] || fail "--tag-merges with a failing rev-list: exit $rc, stdout: $(cat "$out")"
+PATH="$TMP/shim:$PATH" want4 1 "a failing rev-list in the helper" 0 both "$T4B"
+hasin "listing the tag merges failed" "rev-list shim"
+rm -f "$TMP/count"
+mkshim 'case "$1" in tag) n=$(cat '"$TMP"'/count 2>/dev/null || echo 0); n=$((n + 1)); echo $n >'"$TMP"'/count; [ "$n" -lt 2 ] || exit 128 ;; esac'
+rc=0; (cd "$CI4" && PATH="$TMP/shim:$PATH" "$ARRIVE" --tag-merges "$B4" "$T4B") >"$out" 2>"$TMP/err" || rc=$?
+[ "$rc" = 2 ] && [ ! -s "$out" ] || fail "--tag-merges failing after the first row: exit $rc, stdout: $(cat "$out")"
+rm -f "$TMP/count"
+PATH="$TMP/shim:$PATH" want4 1 "a failing tag listing after the first row" 0 both "$T4B"
+hasin "listing the tag merges failed" "tag shim"
+rm -rf "$TMP/shim"
+want4 1 "a helper cut down to exit 0 lists nothing" 0 both "$T4T" "$BASE4T"
+hasin "did not end with '# end 0'" "truncated helper"
+
+# the same list as the dco step's own loop
+for h in "$T4A" "$T4B" "$T4N" "$T4S"; do
+  git checkout -q --detach "$h"
+  mine="$("$ARRIVE" --tag-merges "$B4" "$h" | { grep -v '^# end ' || true; } | tr '\t' ' ')"
+  rm -rf "$TMP/rt3"; mkdir -p "$TMP/rt3"
+  HEAD_REF=train/x BASE_SHA="$B4" PR_HEAD="$h" GIT_ATTR_SOURCE="$B4" DEST=main RUNNER_TEMP="$TMP/rt3" bash -eo pipefail "$DSTEP" >"$out" 2>&1 || true
+  theirs="$(sed -n 's/^tag merge \([0-9a-f]*\) (v\(.*\)) on .*/\1 v\2/p' "$out")"
+  [ "$mine" = "$theirs" ] || fail "the tag merges differ between the helper and the dco step on $h: '$mine' vs '$theirs'"
+done
+echo "ok: --tag-merges lists the same tag merges as the dco step (none, one, two, a side-train tag)"
+cd "$REPO"
+
 # ---- a tag that changes 720 of 800 files: the run stays inside a minute
 LG="$TMP/lg"; mkdir -p "$LG"; cd "$LG"
 git init -q -b main .

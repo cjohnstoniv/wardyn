@@ -54,6 +54,21 @@ if [ "${1:-}" = --guard ]; then
   exit "$refused"
 fi
 
+if [ "${1:-}" = --tag-merges ]; then
+  [ $# -eq 3 ] || usage
+  buf="$(mktemp)"; trap 'rm -f "$buf"' EXIT
+  merges="$(git rev-list --first-parent --merges "$2..$3")" || die "git rev-list $2..$3 failed"
+  n=0
+  for m in $merges; do
+    tags="$(git tag --list 'v0.10.*' --points-at "$m^2")" || die "git tag --list --points-at $m^2 failed"
+    t="$({ grep -xE 'v0\.10\.[0-9]+' <<<"$tags" || true; } | head -1)"
+    [ -n "$t" ] || continue
+    printf '%s\t%s\n' "$m" "$t" >>"$buf"; n=$((n + 1))
+  done
+  cat "$buf"; echo "# end $n"
+  exit 0
+fi
+
 DEST=""; ARRIVE_DIR=""
 while [ $# -gt 0 ]; do
   case "$1" in
