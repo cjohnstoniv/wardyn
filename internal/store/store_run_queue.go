@@ -120,6 +120,13 @@ func (s PG) CreateQueuedRun(ctx context.Context, r types.AgentRun, e RunQueueEnt
 	if err != nil {
 		return types.AgentRun{}, err
 	}
+	// The person's limit on runs at once is held as an immediate insert holds it, and before the pool's lock, in
+	// the order CreateRunUnderCap takes them: a waiting run counts toward the limit.
+	if r.ConcurrentRunLimit > 0 {
+		if err := admitCreatorRun(ctx, tx, r.CreatedBy, r.ConcurrentRunLimit); err != nil {
+			return types.AgentRun{}, err
+		}
+	}
 	var locked uuid.UUID
 	if err := tx.QueryRow(ctx, `SELECT id FROM runner_pools WHERE id = $1 FOR NO KEY UPDATE`, *r.RunnerPoolID).Scan(&locked); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

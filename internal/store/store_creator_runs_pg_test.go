@@ -8,6 +8,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -91,5 +92,84 @@ func TestCreateRunHoldsTheCreatorsLimitPG(t *testing.T) {
 	}
 	if _, err := st.CreateRun(ctx, creatorRun(person, "no limit", 0)); err != nil {
 		t.Errorf("a start that carries no limit = %v, want admitted", err)
+	}
+}
+
+// A waiting run counts toward the person's limit: with a limit of one and a queue with room, an immediate start and
+// a queued one at once, or two queued ones, insert exactly one run and refuse the other at the limit. A queued start
+// after the person's run is going is refused too, and one with no limit waits as before.
+func TestCreateQueuedRunHoldsTheCreatorsLimitPG(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	ctx := context.Background()
+	pg := store.NewPG(pool)
+	p := queuePool(t, pg)
+	queued := func(person string) func() error {
+		return func() error {
+			r := poolRun(p, types.RunQueued, person)
+			r.ConcurrentRunLimit = 1
+			now := time.Now()
+			_, err := pg.CreateQueuedRun(ctx, r, store.RunQueueEntry{QueuedAt: now, DeadlineAt: now.Add(time.Hour)}, 10)
+			return err
+		}
+	}
+	immediate := func(person string) func() error {
+		return func() error {
+			_, err := pg.CreateRunUnderCap(ctx, creatorRun(person, "build the app", 1), 0)
+			return err
+		}
+	}
+	pairs := map[string][2]func(string) func() error{
+		"immediate and queued": {immediate, queued},
+		"queued and queued":    {queued, queued},
+	}
+	for name, pair := range pairs {
+		for round := range 10 {
+			person := "dana-" + uuid.NewString()
+			t.Cleanup(func() {
+				_, _ = pool.Exec(context.Background(), `DELETE FROM agent_runs WHERE created_by = $1`, person)
+			})
+			starts := [2]func() error{pair[0](person), pair[1](person)}
+			var errs [2]error
+			var start, done sync.WaitGroup
+			start.Add(1)
+			for i := range starts {
+				done.Add(1)
+				go func() {
+					defer done.Done()
+					start.Wait()
+					errs[i] = starts[i]()
+				}()
+			}
+			start.Done()
+			done.Wait()
+			admitted, refused := 0, 0
+			for _, err := range errs {
+				var lim *store.ConcurrentRunLimitError
+				switch {
+				case err == nil:
+					admitted++
+				case errors.As(err, &lim) && lim.Limit == 1 && lim.Active == 1:
+					refused++
+				default:
+					t.Fatalf("%s, round %d: %v", name, round, err)
+				}
+			}
+			if admitted != 1 || refused != 1 {
+				t.Fatalf("%s, round %d: %d admitted and %d refused, want exactly one of each", name, round, admitted, refused)
+			}
+		}
+	}
+
+	person := "dana-" + uuid.NewString()
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM agent_runs WHERE created_by = $1`, person) })
+	if err := immediate(person)(); err != nil {
+		t.Fatal(err)
+	}
+	if err := queued(person)(); !errors.As(err, new(*store.ConcurrentRunLimitError)) {
+		t.Fatalf("a queued start at the limit = %v, want the limit refusal", err)
+	}
+	now := time.Now()
+	if _, err := pg.CreateQueuedRun(ctx, poolRun(p, types.RunQueued, person), store.RunQueueEntry{QueuedAt: now, DeadlineAt: now.Add(time.Hour)}, 10); err != nil {
+		t.Errorf("a queued start that carries no limit = %v, want it to wait", err)
 	}
 }

@@ -245,6 +245,9 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 		row := newRunRow(ctx, runRowInput{runID: runID, now: now, createdBy: createdBy, req: req, f: f, placed: placed,
 			enforced: enforced, workspacePath: workspacePath, runnerTarget: s.cfg.RunnerTarget})
 		row.LaunchIntent = intent.doc
+		if ceiling.Unit != nil {
+			row.ConcurrentRunLimit = ceiling.Limits.MaxConcurrentRuns // a waiting run counts toward it, as one going does
+		}
 		queuedCreate{run: row, req: req, original: original, f: f, reqCC: reqCC, createdByType: createdByType,
 			taskWarning: taskWarning, workspacePath: workspacePath, intent: intent}.answer(s, w, r)
 		return
