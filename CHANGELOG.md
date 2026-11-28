@@ -45,7 +45,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Assistant drafts: a new unit saved from your own assistant draft, held for approval or applied directly by a unit admin, is now marked like an edited unit; before, only a save of an existing unit could be.
 - When a credential finishes minting as the proxy stops, the proxy now tries to revoke it even if the request was refused because the control plane was unreachable. Revocation at shutdown is best effort.
 - A push held for review that is too large to keep in memory gives its buffer back before its approval is asked for, so the run's inspection room is free while the control plane answers. An approval that comes straight back is answered by asking to push the same commits again.
-- Governance: replacing a restriction with one that drops or loosens a branch, first-use, hold-time or hold-count limit now waits for a second person, even for members whose own policy allows more.
+- When a change requires review, removing or loosening a restriction on branches, first use, hold time or hold count now sends it to a second person, even when a member's own policy allows more.
 
 ### Before you upgrade
 
