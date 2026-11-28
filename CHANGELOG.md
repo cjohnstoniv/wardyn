@@ -56,6 +56,9 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - The Audit page keeps its rows in the feed's order: a day's rows are grouped only while they sit next to each other, so a Tuesday row after a Monday row no longer moves up under the earlier Tuesday heading.
 - Preview URLs: when you sign in with the shared admin token, another person's previews no longer show an Open button that could only fail, and a failed Open now says the preview can't be opened and may have ended or not be open to you.
 - Run output: when a run has no command output to show, the Output tab now says so plainly, shows the server's own sentence, and offers the link to the run's recording only when the server says there is one to open.
+- A macOS app installed from a disk image no longer keeps an ACL from the image that lets another account write the installed app: both copies drop it and the staged app is stripped of any ACL, while /Applications keeps its own.
+- A Linux VM run's agent session no longer holds up the next host when its host has stopped reading: closing a session signals Accept first, ends a write in flight, and bounds its final notice.
+- The Linux VM network relay no longer treats a guest's new connection attempt on a reused source port as the retransmit of a refused one: a refusal is remembered by its connection's four values and the SYN's initial sequence number, for 10 seconds and up to 4,096 entries.
 
 ### Before you upgrade
 

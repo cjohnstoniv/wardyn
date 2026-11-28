@@ -2320,6 +2320,8 @@ jobs:
           grep -q -- '^--- PASS: TestDarwin' "$RUNNER_TEMP/guestagent.out"
           # The pairing key's root-only mode, proven with a sudo-made file: a skip here is a failure.
           grep -q -- '^--- PASS: TestDarwinPairKeyIsReadableByRootOnly' "$RUNNER_TEMP/guestagent.out"
+          # An app from a disk image whose ACL grants another account write is installed without it: a skip here is a failure.
+          grep -q -- '^--- PASS: TestDarwinAppInstallDropsSourceACL' "$RUNNER_TEMP/guestagent.out"
           # The sign-in hold's macOS pieces as root: the console owner, the IOPlatformUUID read, auto-login
           # written to and read back from the loginwindow file, and the carry's copy as another account. They
           # restore what they change; a skip here is a failure. No guest boots: order and the pane are unproven.
