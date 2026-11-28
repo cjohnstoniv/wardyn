@@ -3460,7 +3460,7 @@ jobs:
             if [ "$rc" = 0 ]; then ARRIVE_SRC=head; warn "the base has no scripts/forward-port-arrive.sh: running the pull request's own copy"
             else warn "neither the base nor the pull request has scripts/forward-port-arrive.sh: the arrival, file-state and version checks are skipped"; fi
           fi
-          [ "$ARRIVE_SRC" != base ] || bash "$RUNNER_TEMP/arrive.sh" --guard "$BASE_SHA" "$PR_HEAD"
+          if [ "$ARRIVE_SRC" = base ]; then bash "$RUNNER_TEMP/arrive.sh" --guard "$BASE_SHA" "$PR_HEAD"; fi
       # A forward-port (release/X.Y -> main) must not delete content that exists only
       # on main (scripts/forward-port-check.sh; an intended removal is listed in
       # scripts/forward-port-check.d/<version>.allow). Two routes, into main or release/**:
