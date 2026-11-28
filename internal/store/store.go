@@ -89,7 +89,7 @@ func runInsertErr(err error) error {
 // carries a LaunchIntent is inserted with it in one transaction (store_launch_intents.go); the returned
 // run carries it only when it was kept.
 func (s PG) CreateRun(ctx context.Context, r types.AgentRun) (types.AgentRun, error) {
-	if holdsRunnerSlot(r) {
+	if holdsRunnerSlot(r) || r.ConcurrentRunLimit > 0 {
 		return s.CreateRunUnderCap(ctx, r, 0)
 	}
 	args, err := s.createRunArgs(r)
@@ -149,9 +149,10 @@ var ErrRunCapReached = errors.New("store: deployment run cap reached")
 // not kept in a counter, so a crashed path cannot drift it. A run bound to a
 // runner of either kind is also held to that runner's limits (Runs at once, its
 // totals and its per-run limit, what it reserves counted) under its row lock, cap
-// or none (RunnerAtCapacityError).
+// or none (RunnerAtCapacityError). A run that carries its creator's ConcurrentRunLimit is counted against it in
+// the same transaction, under a lock on the creator (admitCreatorRun), cap or none.
 func (s PG) CreateRunUnderCap(ctx context.Context, r types.AgentRun, limit int) (types.AgentRun, error) {
-	if limit <= 0 && !holdsRunnerSlot(r) {
+	if limit <= 0 && !holdsRunnerSlot(r) && r.ConcurrentRunLimit <= 0 {
 		return s.CreateRun(ctx, r)
 	}
 	args, err := s.createRunArgs(r)
@@ -178,6 +179,13 @@ func (s PG) CreateRunUnderCap(ctx context.Context, r types.AgentRun, limit int) 
 	keep, err := lockLaunchIntent(ctx, tx, r)
 	if err != nil {
 		return types.AgentRun{}, err
+	}
+	// The creator's lock comes before every other: only an insert takes it, so no writer holding a later lock
+	// waits for it.
+	if r.ConcurrentRunLimit > 0 {
+		if err := admitCreatorRun(ctx, tx, r.CreatedBy, r.ConcurrentRunLimit); err != nil {
+			return types.AgentRun{}, err
+		}
 	}
 	// Every writer that adds a slot-holder takes the pool row, then the deployment cap's advisory lock,
 	// then runner rows: the insert's pool fence would take the pool row FOR SHARE after the advisory lock,
@@ -352,18 +360,49 @@ func (s PG) ListRuns(ctx context.Context) ([]types.AgentRun, error) {
 // ponytail: no new index — agent_runs_created_by_idx already covers the
 // selective column and the state filter is cheap over one member's rows.
 func (s PG) CountActiveRunsBy(ctx context.Context, createdBy string) (int, error) {
+	return countActiveRunsBy(ctx, s.Pool, createdBy)
+}
+
+// countActiveRunsBy is CountActiveRunsBy on q, so the insert can count inside its transaction.
+func countActiveRunsBy(ctx context.Context, q queryRower, createdBy string) (int, error) {
 	states := make([]string, 0, len(types.NonTerminalRunStates))
 	for _, st := range types.NonTerminalRunStates {
 		states = append(states, string(st))
 	}
 	var n int
-	if err := s.Pool.QueryRow(ctx,
+	if err := q.QueryRow(ctx,
 		`SELECT count(*) FROM agent_runs WHERE created_by = $1 AND state = ANY($2)`,
 		createdBy, states,
 	).Scan(&n); err != nil {
 		return 0, fmt.Errorf("store: count active runs: %w", err)
 	}
 	return n, nil
+}
+
+// ConcurrentRunLimitError is the insert's refusal of a run whose creator already has Active runs going, at or
+// over their Limit.
+type ConcurrentRunLimitError struct{ Limit, Active int }
+
+func (e *ConcurrentRunLimitError) Error() string {
+	return fmt.Sprintf("store: the creator has %d runs going, at their limit of %d", e.Active, e.Limit)
+}
+
+// admitCreatorRun takes a transaction-scoped advisory lock on createdBy, then counts their active runs and
+// refuses at limit. Every insert that carries a limit takes the lock before it counts, so two at once count one
+// after the other: under read committed the second's count, a statement begun once the first committed and
+// released the lock, sees the first's row.
+func admitCreatorRun(ctx context.Context, tx pgx.Tx, createdBy string, limit int) error {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('wardyn.creator_runs:' || $1, 0))`, createdBy); err != nil {
+		return fmt.Errorf("store: lock the creator's runs: %w", err)
+	}
+	n, err := countActiveRunsBy(ctx, tx, createdBy)
+	if err != nil {
+		return err
+	}
+	if n >= limit {
+		return &ConcurrentRunLimitError{Limit: limit, Active: n}
+	}
+	return nil
 }
 
 // openHoldSQL is TRUE when agent_runs (the outer query's row) has a PENDING

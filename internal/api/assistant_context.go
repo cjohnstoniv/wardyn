@@ -263,9 +263,7 @@ func (s *Server) assistantUnitAdmins(ctx context.Context, unit uuid.UUID) ([]ass
 // assistantTemplateLines are one-line summaries of the templates the person can see: the target template, or for
 // a new draft the visible names. A template's document is never sent.
 func (s *Server) assistantTemplateLines(ctx context.Context, rt assistantTarget, snap assistantSnapshot) []string {
-	line := func(t types.RunTemplate) string {
-		return strings.TrimSpace(t.Name + ": " + firstLine(t.Description))
-	}
+	line := assistantTemplateLine
 	if rt.template != nil {
 		return []string{line(*rt.template)}
 	}
@@ -282,6 +280,11 @@ func (s *Server) assistantTemplateLines(ctx context.Context, rt assistantTarget,
 		lines = append(lines, line(t))
 	}
 	return lines
+}
+
+// assistantTemplateLine is a template's one line in the records: its name and the first line of its description.
+func assistantTemplateLine(t types.RunTemplate) string {
+	return strings.TrimSpace(t.Name + ": " + firstLine(t.Description))
 }
 
 func firstLine(s string) string {

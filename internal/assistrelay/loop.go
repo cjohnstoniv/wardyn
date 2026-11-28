@@ -453,7 +453,7 @@ func (r *Relay) afterTurn(ctx context.Context, out outcome) {
 	default:
 		return
 	}
-	r.post(ctx, Event{Kind: kindTurnEnd, Payload: map[string]any{}})
+	r.post(ctx, Event{Kind: kindTurnEnd, Payload: map[string]any{"turn_seq": r.after}})
 }
 
 // start launches a harness tree and begins reading its stream.
@@ -540,13 +540,14 @@ func (r *Relay) watch(ctx context.Context, run *running) outcome {
 }
 
 // endTurn posts a turn's end: the text so far, an error when the harness says the turn failed, then turn_end
-// with the harness's usage numbers.
+// with the harness's usage numbers. Every turn_end names the turn it ends (turn_seq), so the server counts a
+// repeated post of it once.
 func (r *Relay) endTurn(ctx context.Context, text *strings.Builder, st Step) outcome {
 	r.postText(ctx, text)
 	if st.Failed {
 		r.post(ctx, Event{Kind: kindError, Payload: map[string]any{"code": "harness_error"}})
 	}
-	payload := map[string]any{}
+	payload := map[string]any{"turn_seq": r.after}
 	if st.Usage != nil {
 		payload["usage"] = st.Usage
 	}

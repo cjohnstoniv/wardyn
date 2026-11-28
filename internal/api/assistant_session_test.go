@@ -4,8 +4,10 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -40,6 +42,7 @@ type assistantFake struct {
 	personReads int
 	runIDsErr   error
 	sweptBefore *time.Time
+	swept       []uuid.UUID
 	// runReadErr fails GetRun; afterRunRead runs after each run read GetRun answers, outside amu.
 	runReadErr   error
 	afterRunRead func()
@@ -50,6 +53,13 @@ type assistantFake struct {
 	endLost       bool
 	sessReadErr   error
 	liveForRunErr error
+	// findFail fails every event read that asks for that kind; appendFail fails every append of that kind.
+	findFail   string
+	appendFail string
+	// groupsRec, when set, is the person's sign-in record; templateGroups holds a template back from anyone outside
+	// the group it names.
+	groupsRec      *store.PrincipalGroups
+	templateGroups map[uuid.UUID]string
 }
 
 func newAssistantFake(site types.SiteConfig) *assistantFake {
@@ -268,6 +278,15 @@ func (f *assistantFake) AppendAssistantEvent(_ context.Context, session uuid.UUI
 	if !s.Live() {
 		return types.AssistantEvent{}, store.ErrAssistantSessionEnded
 	}
+	if kind == types.AssistantEventTurnEnd {
+		var repeat *types.AssistantEvent
+		if payload, repeat = store.AssistantTurnEndFor(f.events[session], payload); repeat != nil {
+			return *repeat, nil
+		}
+	}
+	if f.appendFail != "" && kind == f.appendFail {
+		return types.AssistantEvent{}, errors.New("event write failed")
+	}
 	if len(payload) == 0 {
 		payload = []byte("{}")
 	}
@@ -311,6 +330,9 @@ func (f *assistantFake) FindAssistantEvents(_ context.Context, session uuid.UUID
 	f.amu.Lock()
 	defer f.amu.Unlock()
 	f.finds = append(f.finds, q)
+	if f.findFail != "" && slices.Contains(q.Kinds, f.findFail) {
+		return nil, errors.New("event read failed")
+	}
 	var picked []types.AssistantEvent
 	for _, e := range f.events[session] {
 		if e.Seq > q.After && (q.Before <= 0 || e.Seq < q.Before) && (len(q.Kinds) == 0 || slices.Contains(q.Kinds, e.Kind)) {
@@ -352,6 +374,27 @@ func (f *assistantFake) NextAssistantTurn(_ context.Context, session uuid.UUID, 
 		first = false
 	}
 	return types.AssistantEvent{}, false, store.ErrNotFound
+}
+
+func (f *assistantFake) RecordAssistantTurnServed(_ context.Context, session uuid.UUID, seq int64) (bool, error) {
+	f.amu.Lock()
+	defer f.amu.Unlock()
+	s, ok := f.sessions[session]
+	if !ok {
+		return false, store.ErrNotFound
+	}
+	if !s.Live() {
+		return false, store.ErrAssistantSessionEnded
+	}
+	for _, e := range f.events[session] {
+		if e.Kind == types.AssistantEventTurnServed && store.AssistantTurnSeq(e.Payload) >= seq {
+			return false, nil
+		}
+	}
+	body, _ := json.Marshal(map[string]int64{"turn_seq": seq})
+	f.events[session] = append(f.events[session], types.AssistantEvent{SessionID: session, Seq: f.lastSeq(session) + 1,
+		Kind: types.AssistantEventTurnServed, Payload: body, CreatedAt: time.Now()})
+	return true, nil
 }
 
 func (f *assistantFake) AssistantTurnCount(_ context.Context, session uuid.UUID) (int, error) {
@@ -430,8 +473,32 @@ func (f *assistantFake) EndAssistantSession(_ context.Context, session uuid.UUID
 		return false, nil
 	}
 	s.State, s.EndReason = types.AssistantSessionEnded, reason
+	end := time.Now()
+	if s.RunID != nil {
+		if run, err := f.integStore.GetRun(context.Background(), *s.RunID); err == nil && run.State.IsTerminal() && run.EndedAt != nil && run.EndedAt.Before(end) {
+			end = *run.EndedAt
+		}
+	}
+	s.EndedAt = &end
 	f.sessions[session] = s
 	return !f.endLost, nil
+}
+
+func (f *assistantFake) LiveAssistantSessionsOnEndedRuns(ctx context.Context, limit int) ([]types.AssistantSession, error) {
+	f.amu.Lock()
+	defer f.amu.Unlock()
+	var out []types.AssistantSession
+	for _, s := range f.sessions {
+		if !s.Live() || s.RunID == nil {
+			continue
+		}
+		if run, err := f.integStore.GetRun(ctx, *s.RunID); err == nil && !run.State.IsTerminal() {
+			continue
+		}
+		out = append(out, s)
+	}
+	slices.SortFunc(out, func(a, b types.AssistantSession) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	return out[:min(len(out), limit)], nil
 }
 
 func (f *assistantFake) EraseAssistantSessionPersonalFields(_ context.Context, principals []string) ([]store.ErasedAssistantSession, int, error) {
@@ -465,15 +532,56 @@ func (f *assistantFake) EraseAssistantSessionPersonalFields(_ context.Context, p
 	return ended, n, nil
 }
 
-func (f *assistantFake) SweepEndedAssistantSessions(_ context.Context, before time.Time, _ int) (int, error) {
+// sweepable is the store's predicate of a session the sweep cleans: ended before before, still holding something.
+func (f *assistantFake) sweepable(s types.AssistantSession, before time.Time) bool {
+	return !s.Live() && s.EndedAt != nil && s.EndedAt.Before(before) &&
+		(len(f.events[s.ID]) > 0 || s.Draft != nil || s.PersonLetters != nil || len(s.Groups) > 0 || s.Email != "")
+}
+
+func (f *assistantFake) AssistantSessionsToSweep(_ context.Context, before time.Time, after store.AssistantSweepCursor, limit int) ([]types.AssistantSession, error) {
+	f.amu.Lock()
+	defer f.amu.Unlock()
 	f.sweptBefore = &before
-	return 0, nil
+	var out []types.AssistantSession
+	for _, s := range f.sessions {
+		if f.sweepable(s, before) && after.After(*s.EndedAt, s.ID) {
+			out = append(out, s)
+		}
+	}
+	slices.SortFunc(out, func(a, b types.AssistantSession) int {
+		if c := a.EndedAt.Compare(*b.EndedAt); c != 0 {
+			return c
+		}
+		return bytes.Compare(a.ID[:], b.ID[:])
+	})
+	return out[:min(len(out), limit)], nil
+}
+
+func (f *assistantFake) SweepAssistantSessions(_ context.Context, before time.Time, ids []uuid.UUID) (int, error) {
+	f.amu.Lock()
+	defer f.amu.Unlock()
+	n := 0
+	for _, id := range ids {
+		s, ok := f.sessions[id]
+		if !ok || !f.sweepable(s, before) {
+			continue
+		}
+		delete(f.events, id)
+		s.Draft, s.PersonLetters, s.Groups, s.Email = nil, nil, []string{}, ""
+		f.sessions[id] = s
+		f.swept = append(f.swept, id)
+		n++
+	}
+	return n, nil
 }
 
 func (f *assistantFake) GetPrincipalGroups(context.Context, string, string) (store.PrincipalGroups, error) {
 	f.amu.Lock()
 	defer f.amu.Unlock()
 	f.personReads++
+	if f.groupsRec != nil {
+		return *f.groupsRec, nil
+	}
 	return store.PrincipalGroups{}, store.ErrNotFound
 }
 
@@ -485,8 +593,16 @@ func (f *assistantFake) reads() int {
 
 func (f *assistantFake) ListUserTypes(context.Context) ([]types.UserType, error) { return nil, nil }
 
-func (f *assistantFake) ListTemplatesVisible(context.Context, string, []string) ([]types.RunTemplate, error) {
-	return slices.Clone(f.templates), nil
+func (f *assistantFake) ListTemplatesVisible(_ context.Context, _ string, groups []string) ([]types.RunTemplate, error) {
+	f.amu.Lock()
+	defer f.amu.Unlock()
+	var out []types.RunTemplate
+	for _, t := range f.templates {
+		if g := f.templateGroups[t.ID]; g == "" || slices.Contains(groups, g) {
+			out = append(out, t)
+		}
+	}
+	return out, nil
 }
 
 func (f *assistantFake) GetGovernanceChange(_ context.Context, id uuid.UUID) (types.GovernanceChange, error) {
@@ -589,9 +705,10 @@ func TestAssistantMessageAndEditStillAvailable(t *testing.T) {
 				site.Assistant.Providers[0].Review, site.Assistant.Providers[1].Review = true, true
 			}
 			f := newAssistantFake(site)
-			f.changes[change] = types.GovernanceChange{ID: change, TargetKind: govKindUnit}
 			srv, _ := assistantSessionServer(t, f)
 			person := "sub-avail-" + uuid.NewString()
+			// The person proposed the change, so they can still read the target a message rechecks.
+			f.changes[change] = types.GovernanceChange{ID: change, TargetKind: govKindUnit, ProposedBy: person}
 			cookie := ssoSession(t, person, person+"@corp.example", oidc.RoleUser)
 			mk := func() types.AssistantSession {
 				s := assistantStartedNoRun(assistantLiveSession(person+"-"+uuid.NewString(), nil, bind))

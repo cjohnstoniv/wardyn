@@ -158,7 +158,7 @@ func TestAssistantTurnDigestsPastFiveThousandEvents(t *testing.T) {
 	add(types.AssistantEventText, `{"text":"after"}`)
 	f.seed(s, evs...)
 
-	prompt, output, tools, err := srv.assistantTurnDigests(context.Background(), f, s.ID, turnEnd)
+	prompt, output, tools, err := srv.assistantTurnDigests(context.Background(), f, s.ID, turnEnd, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

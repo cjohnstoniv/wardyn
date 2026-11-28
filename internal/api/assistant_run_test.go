@@ -15,12 +15,14 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/assistant"
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
+	"github.com/cjohnstoniv/wardyn/internal/identity"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -111,7 +113,7 @@ func TestAssistantTargetPairing(t *testing.T) {
 // Dispatch pins the run's proxy to the binding's model, whatever the ceiling allowed.
 func TestAssistantDispatchPinsTheBindingModel(t *testing.T) {
 	srv := &Server{}
-	l := assistantLaunch{token: "tok", cc: types.CC2, model: "claude-sonnet-x",
+	l := assistantLaunch{token: "tok", cc: types.CC2, model: "claude-sonnet-x", policy: assistantRunPolicy(types.CC2),
 		dc: dispatchCeiling{modelLimit: allowedModelsLimit{models: []string{"claude-sonnet-x", "claude-opus-x"}}}}
 	dc, params := srv.assistantDispatchArgs(l)
 	if !slices.Equal(dc.modelLimit.models, []string{"claude-sonnet-x"}) {
@@ -286,5 +288,171 @@ func TestAssistantCreateRefusesRepositoryFields(t *testing.T) {
 	}
 	if f.reads() != 0 || len(f.sessions) != 0 {
 		t.Errorf("a refused create read %d sign-in records and made %d sessions", f.reads(), len(f.sessions))
+	}
+}
+
+// assistantRulesStore is the scan lane's store with the organisation's agent rules.
+type assistantRulesStore struct {
+	*govEscapeStore
+	rules []types.AgentRules
+}
+
+func (s *assistantRulesStore) ListAgentRules(context.Context) ([]types.AgentRules, error) {
+	return slices.Clone(s.rules), nil
+}
+
+func (s *assistantRulesStore) PutAgentRules(context.Context, types.AgentRules, int) (types.AgentRules, error) {
+	return types.AgentRules{}, errors.New("read-only")
+}
+
+func (s *assistantRulesStore) DeleteAgentRules(context.Context, string, int) (types.AgentRules, error) {
+	return types.AgentRules{}, errors.New("read-only")
+}
+
+// An assistant run meets the organisation's rules for Claude Code as any run does: a rule that narrows the policy
+// narrows the one dispatched, which keeps the assistant's own prompt inspection, and a rule the run cannot meet
+// refuses the start with the status and reason a run gets, before any run is created.
+func TestAssistantRunMeetsTheAgentRules(t *testing.T) {
+	srv, st, _ := govEscapeFixture(t, &capStore{})
+	srv.cfg.Runner = &fakeRunner{}
+	rs := &assistantRulesStore{govEscapeStore: st}
+	srv.cfg.Store = rs
+	bind := types.AssistantBinding{ProviderID: "a", ProviderUID: "uid-a", Model: "m1"}
+	ctx := govMemberCtx([]string{"eng"}, false)
+
+	rs.rules = []types.AgentRules{claudeRules(types.PersonalWallsSpec{DeniedDomains: wallsList("evil.example.com")})}
+	l, err := srv.assistantNewRun(ctx, "bob@corp.example", bind)
+	if err != nil {
+		t.Fatalf("assistantNewRun with a narrowing rule: %v", err)
+	}
+	_, params := srv.assistantDispatchArgs(l)
+	if !slices.Contains(params.Policy.DeniedDomains, "evil.example.com") || len(params.Policy.AllowedDomains) != 0 || params.Policy.AllowAllEgress {
+		t.Errorf("dispatched policy denies %v, allows %v (all %v), want the rule's deny on an empty allowlist",
+			params.Policy.DeniedDomains, params.Policy.AllowedDomains, params.Policy.AllowAllEgress)
+	}
+	if !reflect.DeepEqual(params.Policy.LLMInspection, assistantRunPolicy(l.cc).LLMInspection) {
+		t.Errorf("dispatched inspection = %+v, want the assistant's own", params.Policy.LLMInspection)
+	}
+
+	rs.rules = []types.AgentRules{innerRule(innerWalls("", types.InnerApprovalsWardyn))}
+	st.mu.Lock()
+	runs := len(st.runs)
+	st.mu.Unlock()
+	_, err = srv.assistantNewRun(ctx, "bob@corp.example", bind)
+	if err == nil {
+		t.Fatal("a rule the run cannot meet started the assistant")
+	}
+	if ref := srv.assistantLaunchRefusal(err); ref.status != http.StatusUnprocessableEntity || ref.reason != reasonAgentRulesConflict {
+		t.Errorf("refusal = %d %s %q, want 422 %s", ref.status, ref.reason, ref.msg, reasonAgentRulesConflict)
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if len(st.runs) != runs {
+		t.Errorf("the refused start created %d runs", len(st.runs)-runs)
+	}
+}
+
+// The insert's refusal at the person's limit, counted under the lock on them, answers as the count before the
+// insert does: the step run's max_concurrent_runs error, which an assistant start answers as its run limit. Any
+// other insert error is left as it is.
+func TestStepRunInsertRefusalAtThePersonsLimit(t *testing.T) {
+	srv, st, _ := govEscapeFixture(t, &capStore{})
+	srv.cfg.Store = &quotaStore{govEscapeStore: st}
+	ceiling := governanceCeiling{Unit: &ResolvedUnit{Name: "eng"}, Limits: types.GovernanceLimits{MaxConcurrentRuns: 1}}
+	err := srv.stepRunInsertRefusal(context.Background(), ceiling, &store.ConcurrentRunLimitError{Limit: 1, Active: 1})
+	if !errors.Is(err, errRecordCeilingLimit) || !strings.Contains(err.Error(), "too many runs at once (max 1)") {
+		t.Errorf("the insert's refusal = %v, want the max_concurrent_runs sentence", err)
+	}
+	if ref := srv.assistantLaunchRefusal(errors.Join(errors.New("create assistant run"), err)); ref.status != http.StatusConflict || ref.reason != reasonAssistantAtRunLimit {
+		t.Errorf("the assistant's answer = %d %s, want 409 %s", ref.status, ref.reason, reasonAssistantAtRunLimit)
+	}
+	other := errors.New("store down")
+	if got := srv.stepRunInsertRefusal(context.Background(), ceiling, other); got != other {
+		t.Errorf("another insert error = %v, want it unchanged", got)
+	}
+	run, _, err := srv.newStepRun(govMemberCtx([]string{"eng"}, false), uuid.New(), "bob@corp.example", assistantRunTask, types.CC2,
+		stepRunGoverned(ceiling, false, true), nil)
+	if err != nil || run.ConcurrentRunLimit != 1 {
+		t.Errorf("a counted step run carries limit %d (%v), want 1 for the insert to hold", run.ConcurrentRunLimit, err)
+	}
+}
+
+// limitInsertStore refuses every insert at the person's limit, as the counted insert does for the losing start.
+type limitInsertStore struct{ *govEscapeStore }
+
+func (limitInsertStore) CreateRun(context.Context, types.AgentRun) (types.AgentRun, error) {
+	return types.AgentRun{}, &store.ConcurrentRunLimitError{Limit: 1, Active: 1}
+}
+
+// assistantRevokeSpy records each release of a run identity and whether its context was still usable, and counts
+// the mints it passes on. It fails the first fail releases, holds each release until its context ends while block
+// is set, and records whether owed (when set) held the run's owed revoke at each release.
+type assistantRevokeSpy struct {
+	identity.Provider
+	mu      sync.Mutex
+	revoked []uuid.UUID
+	ctxErrs []error
+	bounded []bool
+	fail    int
+	block   bool
+	owed    func(uuid.UUID) bool
+	owedAt  []bool
+	mints   int
+}
+
+func (r *assistantRevokeSpy) MintRunIdentity(ctx context.Context, runID uuid.UUID, humanSub, sponsor, audience string, operatorOwned bool) (identity.RunIdentity, error) {
+	r.mu.Lock()
+	r.mints++
+	r.mu.Unlock()
+	return r.Provider.MintRunIdentity(ctx, runID, humanSub, sponsor, audience, operatorOwned)
+}
+
+func (r *assistantRevokeSpy) RevokeRun(ctx context.Context, id uuid.UUID) error {
+	_, deadline := ctx.Deadline()
+	owed := r.owed != nil && r.owed(id)
+	r.mu.Lock()
+	r.revoked, r.ctxErrs, r.bounded = append(r.revoked, id), append(r.ctxErrs, ctx.Err()), append(r.bounded, deadline)
+	if r.owed != nil {
+		r.owedAt = append(r.owedAt, owed)
+	}
+	fail, block := r.fail > 0, r.block
+	if fail {
+		r.fail--
+	}
+	r.mu.Unlock()
+	if block {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	if fail {
+		return errors.New("identity provider unreachable")
+	}
+	return nil
+}
+
+// releases is a copy of the runs released so far.
+func (r *assistantRevokeSpy) releases() []uuid.UUID {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.revoked)
+}
+
+// The assistant start that loses at the person's limit releases the identity minted for it, once, on a context
+// the request's cancellation does not reach and with a bound of its own, and answers at_run_limit.
+func TestAssistantLaunchRefusedAtTheLimitReleasesItsIdentity(t *testing.T) {
+	srv, st, _ := govEscapeFixture(t, &capStore{})
+	srv.cfg.Runner = &fakeRunner{}
+	srv.cfg.Store = limitInsertStore{govEscapeStore: st}
+	spy := &assistantRevokeSpy{Provider: srv.cfg.Identity}
+	srv.cfg.Identity = spy
+	ctx, cancel := context.WithCancel(govMemberCtx([]string{"eng"}, false))
+	_, err := srv.assistantNewRun(ctx, "bob@corp.example", types.AssistantBinding{ProviderID: "a", ProviderUID: "uid-a", Model: "m1"})
+	cancel()
+	if ref := srv.assistantLaunchRefusal(err); ref.status != http.StatusConflict || ref.reason != reasonAssistantAtRunLimit {
+		t.Fatalf("the losing start = %v (%d %s), want 409 %s", err, ref.status, ref.reason, reasonAssistantAtRunLimit)
+	}
+	if len(spy.revoked) != 1 || spy.revoked[0] == uuid.Nil || spy.ctxErrs[0] != nil || !spy.bounded[0] {
+		t.Errorf("releases %v (context errors %v, bounded %v), want one release of the run's identity on a live, bounded context",
+			spy.revoked, spy.ctxErrs, spy.bounded)
 	}
 }

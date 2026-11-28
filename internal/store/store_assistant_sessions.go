@@ -4,6 +4,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -85,7 +86,8 @@ type AssistantSessionStore interface {
 	// lock. ErrNotFound when the session does not exist, ErrAssistantSessionEnded when it has ended.
 	AppendAssistantEvent(ctx context.Context, session uuid.UUID, kind string, payload []byte) (types.AssistantEvent, error)
 	// AppendAssistantRunEvent is AppendAssistantEvent for an event the run posts: ErrAssistantSessionFull once
-	// the session holds AssistantSessionEventsMax events, and nothing is written.
+	// the session holds AssistantSessionEventsMax events, and nothing is written. Either append places a turn_end
+	// by AssistantTurnEndFor: the end of a turn already ended is answered with that end and nothing is written.
 	AppendAssistantRunEvent(ctx context.Context, session uuid.UUID, kind string, payload []byte) (types.AssistantEvent, error)
 	// ReadAssistantEvents is what the session's reader is handed, from one snapshot and only while principal owns
 	// the session: its state, its letters, and up to limit of its events with seq above after, oldest first, at
@@ -100,6 +102,11 @@ type AssistantSessionStore interface {
 	// reset. first reports that no earlier turn of the session exists, so the turn carries the records.
 	// ErrNotFound when there is none, or the session has ended.
 	NextAssistantTurn(ctx context.Context, session uuid.UUID, after int64) (ev types.AssistantEvent, first bool, err error)
+	// RecordAssistantTurnServed stores, under the session row's lock, that the turn at seq is handed to the run
+	// (AssistantEventTurnServed): once per turn, and only past the newest turn on record, so a poll answered again
+	// or one a later poll overtook adds nothing and the session holds at most one record per turn. It reports
+	// whether it wrote one. ErrNotFound when the session does not exist, ErrAssistantSessionEnded when it ended.
+	RecordAssistantTurnServed(ctx context.Context, session uuid.UUID, seq int64) (bool, error)
 	// AssistantTurnCount is how many turn_end events the session holds.
 	AssistantTurnCount(ctx context.Context, session uuid.UUID) (int, error)
 	// SetAssistantDraft replaces the working draft of a live session.
@@ -107,17 +114,24 @@ type AssistantSessionStore interface {
 	// TouchAssistantSession sets last_turn_at to now, and moves starting to ready when ready is set.
 	TouchAssistantSession(ctx context.Context, session uuid.UUID, ready bool) error
 	// EndAssistantSession ends the session with reason; it is idempotent and keeps the first reason. It
-	// reports whether this call ended it.
+	// reports whether this call ended it. The end time is the run's recorded end when the run has ended, so a
+	// session ended after its run is retained from when the run ended.
 	EndAssistantSession(ctx context.Context, session uuid.UUID, reason string) (bool, error)
+	// LiveAssistantSessionsOnEndedRuns is up to limit live sessions whose run has ended or no longer exists,
+	// oldest first: the ones a sweep ends without waiting for their owner to read them.
+	LiveAssistantSessionsOnEndedRuns(ctx context.Context, limit int) ([]types.AssistantSession, error)
 	// EraseAssistantSessionPersonalFields ends every live session of principals as erased and returns them
 	// so the caller stops their runs; deletes the transcript text of every session of principals; clears
 	// the letters, draft, groups and e-mail; blanks the principal; and, in every other session's letters,
 	// replaces a name that is one of principals with the erased marker. It returns the sessions of
 	// principals it touched.
 	EraseAssistantSessionPersonalFields(ctx context.Context, principals []string) (ended []ErasedAssistantSession, sessions int, err error)
-	// SweepEndedAssistantSessions deletes the events of sessions ended before before and clears their
-	// payload, in batches of batch sessions and one transaction each. It returns the sessions cleaned.
-	SweepEndedAssistantSessions(ctx context.Context, before time.Time, batch int) (int, error)
+	// AssistantSessionsToSweep is up to limit sessions ended before before that still hold events or payload,
+	// oldest end first, past after: a pass reads each session once, whatever the one before it left behind.
+	AssistantSessionsToSweep(ctx context.Context, before time.Time, after AssistantSweepCursor, limit int) ([]types.AssistantSession, error)
+	// SweepAssistantSessions deletes the events and clears the payload of those of ids that ended before
+	// before, in one transaction. It returns the sessions cleaned.
+	SweepAssistantSessions(ctx context.Context, before time.Time, ids []uuid.UUID) (int, error)
 }
 
 var _ AssistantSessionStore = PG{}
@@ -351,6 +365,20 @@ func (s PG) appendAssistantEvent(ctx context.Context, session uuid.UUID, kind st
 		if state == types.AssistantSessionEnded {
 			return ErrAssistantSessionEnded
 		}
+		if kind == types.AssistantEventTurnEnd {
+			turns, err := collect(ctx, q, "read", "assistant turns", `SELECT session_id, seq, kind, payload, created_at
+				FROM assistant_session_events WHERE session_id = $1
+				AND (kind = ANY($2) OR (kind = 'state' AND payload->>'turn' = 'reset')) ORDER BY seq`,
+				[]any{session, []string{types.AssistantEventUserMessage, types.AssistantEventTurnServed, types.AssistantEventTurnEnd}}, scanAssistantEvent)
+			if err != nil {
+				return err
+			}
+			var repeat *types.AssistantEvent
+			if payload, repeat = AssistantTurnEndFor(turns, payload); repeat != nil {
+				ev = *repeat
+				return nil
+			}
+		}
 		if limit > 0 {
 			var n int
 			if err := q.QueryRow(ctx, `SELECT count(*) FROM assistant_session_events WHERE session_id = $1`, session).Scan(&n); err != nil {
@@ -370,6 +398,82 @@ func (s PG) appendAssistantEvent(ctx context.Context, session uuid.UUID, kind st
 		return nil
 	})
 	return ev, err
+}
+
+// AssistantTurnEndFor is where a posted turn_end lands among evs, the session's turns, served records and ends,
+// oldest first. The turn it ends is the person's message or reset its payload names in turn_seq (the turn the
+// relay was served); for a relay that names none, the turn last handed to the run (AssistantEventTurnServed), so
+// a post repeated after the person's next message arrived still ends the turn it answered; with no turn handed
+// over on record, the oldest turn no end has closed. An end already stored for that turn is the repeat, and nothing
+// is written: a retried post counts its turn once. An end stored before ends named their turn closed the oldest
+// turn open before it. With no turn left open the newest end is the repeat. Otherwise payload comes back naming
+// the turn in turn_seq; a payload that is not a JSON object keeps only that.
+func AssistantTurnEndFor(evs []types.AssistantEvent, payload []byte) (stamped []byte, repeat *types.AssistantEvent) {
+	var starts, open []int64
+	var served int64
+	endOf := map[int64]int{}
+	newest := -1
+	for i, e := range evs {
+		switch {
+		case e.Kind == types.AssistantEventTurnServed:
+			served = AssistantTurnSeq(e.Payload)
+		case e.Kind == types.AssistantEventUserMessage || assistantResetEvent(e):
+			starts, open = append(starts, e.Seq), append(open, e.Seq)
+		case e.Kind == types.AssistantEventTurnEnd:
+			newest = i
+			t := AssistantTurnSeq(e.Payload)
+			if t == 0 && len(open) > 0 {
+				t = open[0]
+			}
+			if _, seen := endOf[t]; !seen && t != 0 {
+				endOf[t] = i
+			}
+			open = slices.DeleteFunc(open, func(x int64) bool { return x == t })
+		}
+	}
+	var turn int64
+	switch claimed := AssistantTurnSeq(payload); {
+	case claimed != 0 && slices.Contains(starts, claimed):
+		turn = claimed
+	case served != 0 && slices.Contains(starts, served):
+		turn = served
+	case len(open) > 0:
+		turn = open[0]
+	case newest >= 0:
+		return nil, &evs[newest]
+	default:
+		return payload, nil
+	}
+	if i, ok := endOf[turn]; ok {
+		return nil, &evs[i]
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(payload, &obj) != nil || obj == nil {
+		obj = map[string]json.RawMessage{} // a payload that is not an object keeps only the turn it ends
+	}
+	obj["turn_seq"], _ = json.Marshal(turn)
+	stamped, _ = json.Marshal(obj)
+	return stamped, nil
+}
+
+// AssistantTurnSeq is the turn_seq an event's payload names, or 0.
+func AssistantTurnSeq(payload []byte) int64 {
+	var p struct {
+		TurnSeq int64 `json:"turn_seq"`
+	}
+	_ = json.Unmarshal(payload, &p)
+	return p.TurnSeq
+}
+
+// assistantResetEvent reports a reset: the state event that starts a turn over.
+func assistantResetEvent(e types.AssistantEvent) bool {
+	if e.Kind != types.AssistantEventState {
+		return false
+	}
+	var p struct {
+		Turn string `json:"turn"`
+	}
+	return json.Unmarshal(e.Payload, &p) == nil && p.Turn == "reset"
 }
 
 func (s PG) ReadAssistantEvents(ctx context.Context, session uuid.UUID, principal string, after int64, limit int) (AssistantEventsPage, error) {
@@ -438,6 +542,36 @@ func (s PG) NextAssistantTurn(ctx context.Context, session uuid.UUID, after int6
 	return e, first, nil
 }
 
+func (s PG) RecordAssistantTurnServed(ctx context.Context, session uuid.UUID, seq int64) (bool, error) {
+	wrote := false
+	err := s.inTx(ctx, func(q Querier) error {
+		state, err := lockAssistantSession(ctx, q, session)
+		if err != nil {
+			return err
+		}
+		if state == types.AssistantSessionEnded {
+			return ErrAssistantSessionEnded
+		}
+		var newest int64
+		if err := q.QueryRow(ctx, `SELECT coalesce(max((payload->>'turn_seq')::bigint), 0) FROM assistant_session_events
+			WHERE session_id = $1 AND kind = $2`, session, types.AssistantEventTurnServed).Scan(&newest); err != nil {
+			return fmt.Errorf("store: read the served assistant turn: %w", err)
+		}
+		if seq <= newest {
+			return nil
+		}
+		body, _ := json.Marshal(map[string]int64{"turn_seq": seq})
+		if _, err := q.Exec(ctx, `INSERT INTO assistant_session_events (session_id, seq, kind, payload)
+			SELECT $1, coalesce(max(seq), 0) + 1, $2, $3 FROM assistant_session_events WHERE session_id = $1`,
+			session, types.AssistantEventTurnServed, body); err != nil {
+			return fmt.Errorf("store: record the served assistant turn: %w", err)
+		}
+		wrote = true
+		return nil
+	})
+	return wrote, err
+}
+
 func (s PG) AssistantTurnCount(ctx context.Context, session uuid.UUID) (int, error) {
 	var n int
 	if err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM assistant_session_events WHERE session_id = $1 AND kind = $2`,
@@ -469,12 +603,20 @@ func (s PG) TouchAssistantSession(ctx context.Context, session uuid.UUID, ready 
 }
 
 func (s PG) EndAssistantSession(ctx context.Context, session uuid.UUID, reason string) (bool, error) {
-	tag, err := s.Pool.Exec(ctx, `UPDATE assistant_sessions SET state = 'ended', ended_at = now(), end_reason = $2
-		WHERE id = $1 AND state <> 'ended'`, session, reason)
+	tag, err := s.Pool.Exec(ctx, `UPDATE assistant_sessions s SET state = 'ended', end_reason = $2,
+			ended_at = LEAST(now(), coalesce((SELECT r.ended_at FROM agent_runs r WHERE r.id = s.run_id AND r.state = ANY($3)), now()))
+		WHERE s.id = $1 AND s.state <> 'ended'`, session, reason, terminalRunStates)
 	if err != nil {
 		return false, fmt.Errorf("store: end assistant session: %w", err)
 	}
 	return tag.RowsAffected() == 1, nil
+}
+
+func (s PG) LiveAssistantSessionsOnEndedRuns(ctx context.Context, limit int) ([]types.AssistantSession, error) {
+	return collect(ctx, s.Pool, "read", "assistant sessions on ended runs", `SELECT `+assistantSessionCols+` FROM assistant_sessions s
+		WHERE s.state <> 'ended' AND s.run_id IS NOT NULL
+		AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.id = s.run_id AND NOT (r.state = ANY($1)))
+		ORDER BY s.created_at, s.id LIMIT $2`, []any{terminalRunStates, max(limit, 1)}, scanAssistantSession)
 }
 
 func (s PG) EraseAssistantSessionPersonalFields(ctx context.Context, principals []string) ([]ErasedAssistantSession, int, error) {
@@ -526,38 +668,60 @@ func (s PG) EraseAssistantSessionPersonalFields(ctx context.Context, principals 
 	return ended, n, nil
 }
 
-func (s PG) SweepEndedAssistantSessions(ctx context.Context, before time.Time, batch int) (int, error) {
-	if batch <= 0 {
-		batch = 100
+// assistantSweepableSQL is the predicate of a session the retention sweep cleans: ended before $1 and still
+// holding events or payload.
+const assistantSweepableSQL = `s.state = 'ended' AND s.ended_at < $1
+	AND (s.draft IS NOT NULL OR s.person_letters IS NOT NULL OR s.groups <> '{}' OR s.email <> ''
+		OR EXISTS (SELECT 1 FROM assistant_session_events e WHERE e.session_id = s.id))`
+
+// AssistantSweepCursor is where a pass of the retention sweep has read to: the end and id of the last session it
+// was given, in the order it reads them. The zero cursor starts a pass.
+type AssistantSweepCursor struct {
+	EndedAt time.Time
+	ID      uuid.UUID
+}
+
+// After reports whether a session that ended at end with id comes after c in the sweep's order.
+func (c AssistantSweepCursor) After(end time.Time, id uuid.UUID) bool {
+	if c.EndedAt.IsZero() {
+		return true
 	}
-	total := 0
-	for {
-		n := 0
-		err := s.inTx(ctx, func(q Querier) error {
-			ids, err := collect(ctx, q, "read", "swept assistant sessions", `SELECT id FROM assistant_sessions s
-				WHERE s.state = 'ended' AND s.ended_at < $1
-				AND (s.draft IS NOT NULL OR s.person_letters IS NOT NULL OR s.groups <> '{}' OR s.email <> ''
-					OR EXISTS (SELECT 1 FROM assistant_session_events e WHERE e.session_id = s.id))
-				ORDER BY s.ended_at LIMIT $2 FOR UPDATE SKIP LOCKED`, []any{before, batch}, scanUUID)
-			if err != nil || len(ids) == 0 {
-				return err
-			}
-			if _, err := q.Exec(ctx, `DELETE FROM assistant_session_events WHERE session_id = ANY($1)`, ids); err != nil {
-				return fmt.Errorf("store: sweep assistant events: %w", err)
-			}
-			if _, err := q.Exec(ctx, `UPDATE assistant_sessions SET draft = NULL, person_letters = NULL, groups = '{}', email = ''
-				WHERE id = ANY($1)`, ids); err != nil {
-				return fmt.Errorf("store: sweep assistant sessions: %w", err)
-			}
-			n = len(ids)
-			return nil
-		})
-		if err != nil {
-			return total, err
-		}
-		total += n
-		if n < batch {
-			return total, nil
-		}
+	if !end.Equal(c.EndedAt) {
+		return end.After(c.EndedAt)
 	}
+	return bytes.Compare(id[:], c.ID[:]) > 0
+}
+
+func (s PG) AssistantSessionsToSweep(ctx context.Context, before time.Time, after AssistantSweepCursor, limit int) ([]types.AssistantSession, error) {
+	var from *time.Time
+	if !after.EndedAt.IsZero() {
+		from = &after.EndedAt
+	}
+	return collect(ctx, s.Pool, "read", "assistant sessions to sweep", `SELECT `+assistantSessionCols+` FROM assistant_sessions s
+		WHERE `+assistantSweepableSQL+` AND ($2::timestamptz IS NULL OR (s.ended_at, s.id) > ($2::timestamptz, $3::uuid))
+		ORDER BY s.ended_at, s.id LIMIT $4`, []any{before, from, after.ID, max(limit, 1)}, scanAssistantSession)
+}
+
+func (s PG) SweepAssistantSessions(ctx context.Context, before time.Time, ids []uuid.UUID) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	n := 0
+	err := s.inTx(ctx, func(q Querier) error {
+		locked, err := collect(ctx, q, "read", "swept assistant sessions", `SELECT id FROM assistant_sessions s
+			WHERE s.id = ANY($2) AND `+assistantSweepableSQL+` FOR UPDATE SKIP LOCKED`, []any{before, ids}, scanUUID)
+		if err != nil || len(locked) == 0 {
+			return err
+		}
+		if _, err := q.Exec(ctx, `DELETE FROM assistant_session_events WHERE session_id = ANY($1)`, locked); err != nil {
+			return fmt.Errorf("store: sweep assistant events: %w", err)
+		}
+		if _, err := q.Exec(ctx, `UPDATE assistant_sessions SET draft = NULL, person_letters = NULL, groups = '{}', email = ''
+			WHERE id = ANY($1)`, locked); err != nil {
+			return fmt.Errorf("store: sweep assistant sessions: %w", err)
+		}
+		n = len(locked)
+		return nil
+	})
+	return n, err
 }

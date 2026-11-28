@@ -5,8 +5,13 @@ package store_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -246,7 +251,12 @@ func TestAssistantSweepPG(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE assistant_sessions SET ended_at = $2 WHERE id = $1`, old.ID, time.Now().Add(-48*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	n, err := st.SweepEndedAssistantSessions(ctx, time.Now().Add(-24*time.Hour), 10)
+	before := time.Now().Add(-24 * time.Hour)
+	due, err := st.AssistantSessionsToSweep(ctx, before, store.AssistantSweepCursor{}, 10)
+	if err != nil || len(due) != 1 || due[0].ID != old.ID {
+		t.Fatalf("due = %v (%v), want the old session alone", due, err)
+	}
+	n, err := st.SweepAssistantSessions(ctx, before, []uuid.UUID{old.ID, recent.ID, live.ID})
 	if err != nil || n != 1 {
 		t.Fatalf("sweep = %d, %v, want 1", n, err)
 	}
@@ -364,5 +374,165 @@ func TestAssistantRunEventsCappedPG(t *testing.T) {
 	}
 	if _, err := st.AppendAssistantEvent(ctx, s.ID, types.AssistantEventUserMessage, nil); err != nil {
 		t.Errorf("the server's own append past the cap: %v", err)
+	}
+}
+
+// A session ended after its run ended takes the run's end time, so a late end does not restart the window; one
+// ended while its run is live takes the time it ended. Only sessions on ended or missing runs are listed for the
+// sweep to end, and the sweep cleans only the ids it is given that are past the window.
+func TestAssistantSessionEndTakesTheRunsEndPG(t *testing.T) {
+	ctx, st, newRunID, pool := assistantStore(t)
+	ended := persistRun(t, ctx, pool, newRun(types.RunCompleted)).ID
+	runEnd := time.Now().Add(-100 * time.Hour).UTC().Truncate(time.Microsecond)
+	if _, err := pool.Exec(ctx, `UPDATE agent_runs SET ended_at = $2 WHERE id = $1`, ended, runEnd); err != nil {
+		t.Fatal(err)
+	}
+	liveRun := newRunID(t)
+	mk := func(run uuid.UUID, purpose types.AssistantPurpose) types.AssistantSession {
+		s, err := st.CreateAssistantSession(ctx, newAssistantSession("eve-"+uuid.NewString(), &run, purpose))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.AppendAssistantEvent(ctx, s.ID, types.AssistantEventUserMessage, []byte(`{"text":"hello"}`)); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	abandoned, live := mk(ended, types.AssistantCompose), mk(liveRun, types.AssistantCompose)
+
+	listed, err := st.LiveAssistantSessionsOnEndedRuns(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(listed, func(s types.AssistantSession) bool { return s.ID == abandoned.ID }) ||
+		slices.ContainsFunc(listed, func(s types.AssistantSession) bool { return s.ID == live.ID }) {
+		t.Fatalf("sessions on ended runs = %v, want the abandoned one and not the live run's", listed)
+	}
+
+	for _, s := range []types.AssistantSession{abandoned, live} {
+		if _, err := st.EndAssistantSession(ctx, s.ID, types.AssistantEndRunEnded); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := st.GetAssistantSession(ctx, abandoned.ID, abandoned.Principal)
+	if err != nil || got.EndedAt == nil || !got.EndedAt.Equal(runEnd) {
+		t.Fatalf("the late end = %v (%v), want the run's end %v", got.EndedAt, err, runEnd)
+	}
+	got, err = st.GetAssistantSession(ctx, live.ID, live.Principal)
+	if err != nil || got.EndedAt == nil || time.Since(*got.EndedAt) > time.Minute {
+		t.Fatalf("an end on a live run = %v (%v), want now", got.EndedAt, err)
+	}
+
+	before := time.Now().Add(-72 * time.Hour)
+	due, err := st.AssistantSessionsToSweep(ctx, before, store.AssistantSweepCursor{}, 10)
+	if err != nil || len(due) != 1 || due[0].ID != abandoned.ID {
+		t.Fatalf("due = %v (%v), want the abandoned session alone", due, err)
+	}
+	past := store.AssistantSweepCursor{EndedAt: *due[0].EndedAt, ID: due[0].ID}
+	if rest, err := st.AssistantSessionsToSweep(ctx, before, past, 10); err != nil || len(rest) != 0 {
+		t.Fatalf("due past the abandoned session = %v (%v), want none", rest, err)
+	}
+	n, err := st.SweepAssistantSessions(ctx, before, []uuid.UUID{abandoned.ID, live.ID})
+	if err != nil || n != 1 {
+		t.Fatalf("sweep = %d, %v, want 1: the live run's session ended inside the window", n, err)
+	}
+	if evs, _ := st.FindAssistantEvents(ctx, abandoned.ID, store.AssistantEventFilter{Limit: 10}); len(evs) != 0 {
+		t.Errorf("the abandoned session kept %d events", len(evs))
+	}
+	if evs, _ := st.FindAssistantEvents(ctx, live.ID, store.AssistantEventFilter{Limit: 10}); len(evs) != 1 {
+		t.Errorf("the session inside the window kept %d events, want 1", len(evs))
+	}
+}
+
+// A turn_end posted again for a turn it names that already ended writes nothing and answers the stored end. One
+// that names no turn ends the oldest turn still open, and with none open answers the newest end. The session
+// counts one end per turn.
+func TestAssistantTurnEndRepeatPG(t *testing.T) {
+	ctx, st, newRunID, _ := assistantStore(t)
+	run := newRunID(t)
+	s, err := st.CreateAssistantSession(ctx, newAssistantSession("frank-"+uuid.NewString(), &run, types.AssistantCompose))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := func(kind, payload string) types.AssistantEvent {
+		t.Helper()
+		e, err := st.AppendAssistantRunEvent(ctx, s.ID, kind, []byte(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	turnOf := func(e types.AssistantEvent) int64 {
+		var p struct {
+			TurnSeq int64 `json:"turn_seq"`
+		}
+		_ = json.Unmarshal(e.Payload, &p)
+		return p.TurnSeq
+	}
+	first := app(types.AssistantEventUserMessage, `{"turn":"hi"}`)
+	second := app(types.AssistantEventUserMessage, `{"turn":"and then"}`)
+	named := fmt.Sprintf(`{"turn_seq":%d}`, first.Seq)
+	end := app(types.AssistantEventTurnEnd, named)
+	if again := app(types.AssistantEventTurnEnd, named); again.Seq != end.Seq || turnOf(end) != first.Seq {
+		t.Fatalf("a repeat = seq %d, want the stored end %d naming turn %d (%s)", again.Seq, end.Seq, first.Seq, end.Payload)
+	}
+	next := app(types.AssistantEventTurnEnd, `{}`)
+	if next.Seq == end.Seq || turnOf(next) != second.Seq {
+		t.Fatalf("an end naming no turn = %d %s, want a new end of the open turn %d", next.Seq, next.Payload, second.Seq)
+	}
+	if again := app(types.AssistantEventTurnEnd, `{}`); again.Seq != next.Seq {
+		t.Fatalf("an end with no turn open = seq %d, want the newest end %d", again.Seq, next.Seq)
+	}
+	if n, err := st.AssistantTurnCount(ctx, s.ID); err != nil || n != 2 {
+		t.Fatalf("turns = %d (%v), want 2", n, err)
+	}
+}
+
+// Served records are written under the session's lock: polls of one turn at once write one, a turn older than the
+// newest on record writes none, and an ended session refuses.
+func TestPG_RecordAssistantTurnServed(t *testing.T) {
+	ctx, st, newRunID, _ := assistantStore(t)
+	run := newRunID(t)
+	s, err := st.CreateAssistantSession(ctx, newAssistantSession("gina-"+uuid.NewString(), &run, types.AssistantCompose))
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := func() int {
+		evs, err := st.FindAssistantEvents(ctx, s.ID, store.AssistantEventFilter{Kinds: []string{types.AssistantEventTurnServed}, Limit: 100})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(evs)
+	}
+	var wrote atomic.Int32
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ok, err := st.RecordAssistantTurnServed(ctx, s.ID, 5)
+			if err != nil {
+				t.Error(err)
+			}
+			if ok {
+				wrote.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if wrote.Load() != 1 || count() != 1 {
+		t.Fatalf("8 records of turn 5 at once wrote %d and left %d, want 1 and 1", wrote.Load(), count())
+	}
+	if ok, err := st.RecordAssistantTurnServed(ctx, s.ID, 3); err != nil || ok || count() != 1 {
+		t.Fatalf("an older turn = %v, %v with %d records, want nothing written", ok, err, count())
+	}
+	if ok, err := st.RecordAssistantTurnServed(ctx, s.ID, 9); err != nil || !ok || count() != 2 {
+		t.Fatalf("a newer turn = %v, %v with %d records, want one more", ok, err, count())
+	}
+	if _, err := st.EndAssistantSession(ctx, s.ID, types.AssistantEndPerson); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RecordAssistantTurnServed(ctx, s.ID, 11); !errors.Is(err, store.ErrAssistantSessionEnded) {
+		t.Errorf("an ended session = %v, want ErrAssistantSessionEnded", err)
 	}
 }

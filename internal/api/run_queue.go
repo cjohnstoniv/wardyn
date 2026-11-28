@@ -313,6 +313,11 @@ func (q queuedCreate) answer(s *Server, w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
+	if lim := (*store.ConcurrentRunLimitError)(nil); errors.As(err, &lim) {
+		// The queue insert counted the person's runs under the lock on them and found them at the limit.
+		s.runQuotaDenial(r, q.f.ceiling, lim.Active).write(s, w, r)
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrRunQueueFull):
 		writePoolRefusal(w, runnerpool.Refusal{Reason: runnerpool.ReasonQueueFull, Name: pool.Name, Count: queueMaxPerOwner})

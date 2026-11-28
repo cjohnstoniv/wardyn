@@ -380,6 +380,10 @@ type AgentRun struct {
 	// them again once created_at is on the database's clock (RunCapInputs). Never stored or on the wire; nil on
 	// a run read back.
 	CapInputs *RunCapInputs `json:"-"`
+	// ConcurrentRunLimit is the creator's max_concurrent_runs when it binds the run, carried to the insert, which
+	// counts the creator's active runs under a lock on the creator and refuses at the limit, so two starts at once
+	// cannot both pass. Never stored or on the wire; 0 is no limit.
+	ConcurrentRunLimit int `json:"-"`
 }
 
 // GrantKind enumerates broker-mintable credential kinds.

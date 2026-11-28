@@ -91,6 +91,8 @@ func (s *Server) runWatcherTick(ctx context.Context, lastUndispatched *time.Time
 	// The lease rides this cadence too (an end is a minute late at worst); a forced end's unconfirmed stop is retried after it.
 	pass("run lease sweep", s.sweepRunLeases(ctx))
 	pass("forced stop retry", s.sweepForcedStops(ctx))
+	// An identity minted for a run whose row was refused is revoked again until a revoke succeeds.
+	pass("owed identity revoke retry", s.sweepPendingIdentityRevokes(ctx))
 	// An elevation past its end already counts for nothing; the sweep deletes its row and audits the end.
 	pass("elevation expiry", s.sweepExpiredElevations(ctx))
 	// And the pause, after the lease so a run ending this tick is

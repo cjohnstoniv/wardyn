@@ -565,7 +565,7 @@ func (s *Server) launchHarnessLoginRun(ctx context.Context, actor string, hl har
 	created, err := s.createRun(ctx, run)
 	if err != nil {
 		s.cfg.Identity.RevokeRun(ctx, runID) //nolint:errcheck // best-effort cleanup of the minted-but-unused token
-		return types.AgentRun{}, harnessLoginDispatch{}, fmt.Errorf("create harness login run: %w", err)
+		return types.AgentRun{}, harnessLoginDispatch{}, fmt.Errorf("create harness login run: %w", s.stepRunInsertRefusal(ctx, ceiling, err))
 	}
 	// And again, now that this run's row EXISTS. The pass above cannot see a
 	// sibling launch whose row is not written yet, so two in flight for one
