@@ -218,7 +218,8 @@
       "hold_seconds",
       "deny_new_executables",
       "max_file_size_mib",
-      "deny_all"
+      "deny_all",
+      "hold_unattended"
     ],
     "PushRulesSpec": [
       "deny_paths",
