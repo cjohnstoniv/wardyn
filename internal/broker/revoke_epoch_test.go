@@ -54,7 +54,7 @@ func (d *epochDB) ClaimEpochRevoke(_ context.Context, _ uuid.UUID, gen int64, jt
 	return c, nil
 }
 
-func (d *epochDB) MarkEpochRevoked(_ context.Context, _ uuid.UUID, jti string) error {
+func (d *epochDB) MarkEpochRevoked(_ context.Context, _ uuid.UUID, jti, _ string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if err := d.markErr; err != nil {

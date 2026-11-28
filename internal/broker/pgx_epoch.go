@@ -61,8 +61,10 @@ func (s *PgxStore) ClaimEpochRevoke(ctx context.Context, runID uuid.UUID, gen in
 	return c, err
 }
 
-// MarkEpochRevoked records that jti's revoke event was accepted, so no later pass lists it.
-func (s *PgxStore) MarkEpochRevoked(ctx context.Context, runID uuid.UUID, jti string) error {
-	_, err := s.Pool.Exec(ctx, `UPDATE run_pause_revoked_jtis SET audited = true WHERE run_id = $1 AND jti = $2`, runID, jti)
+// MarkEpochRevoked records that jti's revoke event was accepted, and for a github_token its target_revoke once its
+// hand-back was queued, so no later pass lists it.
+func (s *PgxStore) MarkEpochRevoked(ctx context.Context, runID uuid.UUID, jti, targetRevoke string) error {
+	_, err := s.Pool.Exec(ctx, `UPDATE run_pause_revoked_jtis SET audited = true, target_revoke = COALESCE(NULLIF($3, ''), target_revoke)
+		WHERE run_id = $1 AND jti = $2`, runID, jti, targetRevoke)
 	return err
 }
