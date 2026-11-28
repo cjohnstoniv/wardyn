@@ -1493,6 +1493,7 @@ sending `error` alone — completing the sweep this issue tracks:
 | `run_resume_move_unreadable` | `POST /runs/{id}/resume`, `503`: whether a move holds the run could not be read; try again. |
 | `run_resume_in_progress` | `POST /runs/{id}/resume`, `409`: another Resume of the run's stopped pause is starting its agent; check the run again in a minute. |
 | `run_resume_local_contained` | `POST /runs/{id}/resume` of a stopped pause, `409`: a local operator contained the run on its runner; end it and start a new one. |
+| `run_resume_stop_unconfirmed` | `POST /runs/{id}/resume` of a stopped pause, `409`: the agent's exit is not confirmed yet, so it is not started again; try again in a minute. |
 | `move_unavailable` | `409` on `POST /runs/{id}/move` and `GET /runs/{id}/placements`: moving a run is off in site config, or this release cannot turn it on. |
 | `move_not_running` | `409` on `POST /runs/{id}/move`: the run is not running, a Resume holds it, or it is still stopped where a move left it. |
 | `move_not_interactive` | `409` on `POST /runs/{id}/move`: only an interactive run moves. |

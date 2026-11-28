@@ -91,14 +91,20 @@ func (s *Server) pauseStop(ctx context.Context, run types.AgentRun, actorType ty
 	data := map[string]any{"reason": reason, "paused_reason": types.PauseStopped, "method": "stop", "flush": rec.Flush, "gen": rec.Gen}
 	wipeFailed, err := s.endStoppedSandbox(ctx, cur)
 	switch {
-	case errors.Is(err, runner.ErrEndUnsupported):
-		// The flush has asked the agent to exit, so the row keeps its stopped mark and its owed start; settle
-		// must not retry the end.
+	case errors.Is(err, runner.ErrEndUnsupported) && rec.Flush == flushOK:
+		// The flush saw every process but PID 1 exit, so the row keeps its stopped mark and its owed start, and
+		// the record is done.
 		clearIntent()
 		data["error"] = "end_unsupported_after_flush"
 		s.recordAuditHeld(ctx, s.auditEvent(&run.ID, actorType, principal, "run.pause", run.ID.String(), "failure", mustJSON(data)))
 		return pauseReceipt{}, pauseRefused(http.StatusConflict, reasonRunPauseUnsupported,
 			"The agent was asked to exit and has stopped, but this runtime could not stop the sandbox. The run stays paused; Resume starts the agent again.")
+	case errors.Is(err, runner.ErrEndUnsupported):
+		// Neither the flush nor the runtime shows the agent stopped: the record stays, so settle checks again, and
+		// Resume confirms the stop before it starts the agent.
+		data["error"] = "end_unsupported_stop_unconfirmed"
+		s.recordAuditHeld(ctx, s.auditEvent(&run.ID, actorType, principal, "run.pause", run.ID.String(), "failure", mustJSON(data)))
+		return pauseReceipt{}, pauseRefused(http.StatusConflict, reasonRunPauseUnsupported, pauseStopUnconfirmedMsg)
 	case err != nil:
 		return pauseReceipt{}, err // the record stays: settle ends the sandbox of a stopped row
 	}
@@ -154,9 +160,17 @@ func (s *Server) agentStartOwed(ctx context.Context, id uuid.UUID) (bool, error)
 	return heldRead(ctx, func(ctx context.Context) (bool, error) { return rd.RunAgentStopped(ctx, id) })
 }
 
+// pauseStopUnconfirmedMsg is the answer for a stop whose agent's exit neither the flush nor the runtime confirmed.
+const pauseStopUnconfirmedMsg = "This runtime could not stop the sandbox, and the agent's exit could not be confirmed. " +
+	"The run is marked paused while Wardyn checks again; Resume confirms the stop before it starts the agent."
+
+// errStopUnconfirmed is Resume's answer for a stopped pause whose agent's exit is still not confirmed.
+var errStopUnconfirmed = pauseRefused(http.StatusConflict, reasonRunResumeStopUnconfirmed,
+	"The agent's stop is not confirmed yet, so it is not started again; try again in a minute.")
+
 // settleStopped is settlePauseHeld for a stopped pause, with the lock held on lctx and mctx the runtime call's bound:
-// while the agent's start is owed, its sandbox is ended; once a start has landed, nothing is owed. An end the runtime
-// does not support is settled: the sandbox stays, as the pause itself leaves it.
+// while the agent's start is owed, its sandbox is ended; once a start has landed, nothing is owed. Where the runtime
+// cannot end the sandbox, the stop's flush runs again, and it is settled only once the flush saw the agent exit.
 func (s *Server) settleStopped(ctx, lctx, mctx context.Context, cur types.AgentRun) bool {
 	owed, err := s.agentStartOwed(lctx, cur.ID)
 	if err != nil {
@@ -169,8 +183,11 @@ func (s *Server) settleStopped(ctx, lctx, mctx context.Context, cur types.AgentR
 	_, err = s.endStoppedSandbox(mctx, cur)
 	switch {
 	case errors.Is(err, runner.ErrEndUnsupported):
-		slog.InfoContext(ctx, "wardynd: a stopped pause's runtime cannot end its sandbox; leaving it as the pause did",
-			slog.String("run_id", cur.ID.String()))
+		if flush := s.flushAgent(lctx, cur, flushStop); flush != flushOK {
+			slog.WarnContext(ctx, "wardynd: a stopped pause's runtime cannot end its sandbox and its agent's exit is not confirmed",
+				slog.String("run_id", cur.ID.String()), slog.String("flush", flush))
+			return false
+		}
 	case err != nil:
 		slog.WarnContext(ctx, "wardynd: settling a stopped pause could not end its sandbox", slog.String("run_id", cur.ID.String()), slog.Any("err", err))
 		return false
@@ -246,7 +263,7 @@ func (s *Server) claimStoppedResume(ctx context.Context, sp store.RunStopPauser,
 	if err = s.refuseLocalContained(ctx, cur); err != nil {
 		return cur, resumeAt, false, err
 	}
-	if err = s.settleOwedPause(ctx, id); err != nil {
+	if err = s.reconcileStoppedResume(ctx, cur); err != nil {
 		return cur, resumeAt, false, err
 	}
 	owed, err := s.agentStartOwed(ctx, id)
@@ -281,6 +298,27 @@ func (s *Server) claimStoppedResume(ctx context.Context, sp store.RunStopPauser,
 	}
 	cur.PausedAt, cur.PausedReason = &c.at, types.PauseResuming
 	return cur, c.at, false, nil
+}
+
+// reconcileStoppedResume settles a stopped pause's owed record before Resume claims it, under the run's lock held on
+// ctx and on any runtime: a stop whose agent's exit was never confirmed is confirmed (settleStopped) before Resume starts
+// the agent, and errStopUnconfirmed answers one it still cannot confirm. A settled record is cleared.
+func (s *Server) reconcileStoppedResume(ctx context.Context, cur types.AgentRun) error {
+	st, ok := s.cfg.Store.(store.PauseSettler)
+	if !ok {
+		return nil
+	}
+	due, err := heldRead(ctx, func(ctx context.Context) (time.Time, error) { return st.PauseSettleFor(ctx, cur.ID) })
+	if err != nil || due.IsZero() {
+		return err
+	}
+	mctx, cancel := context.WithTimeout(ctx, pauseRuntimeCallTimeout)
+	defer cancel()
+	if !s.settleStopped(ctx, ctx, mctx, cur) {
+		return errStopUnconfirmed
+	}
+	s.clearPauseSettle(ctx, cur.ID, due)
+	return nil
 }
 
 // releaseFailedResume answers a revive that failed after resumeStopped's claim at resumeAt, under the run's lock: a

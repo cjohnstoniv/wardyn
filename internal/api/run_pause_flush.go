@@ -32,6 +32,9 @@ const (
 // (bringBackExecBound).
 const flushSyncBound = 5 * time.Second
 
+// flushStopBound is the stop flush's bound, inside the exec bound; a variable only so a test can shorten it.
+var flushStopBound = bringBackExecBound
+
 // flushedMark is what flushStopScript prints once nothing but the sandbox's init is left.
 const flushedMark = "wardyn-flushed"
 
@@ -60,7 +63,7 @@ func (s *Server) flushAgent(ctx context.Context, run types.AgentRun, mode flushM
 	}
 	argv, bound := flushSyncScript, flushSyncBound
 	if mode == flushStop {
-		argv, bound = []string{"sh", "-c", flushStopScript}, bringBackExecBound
+		argv, bound = []string{"sh", "-c", flushStopScript}, flushStopBound
 	}
 	fctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()

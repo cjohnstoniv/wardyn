@@ -445,7 +445,7 @@ func TestPauseStop_EndUnsupportedKeepsStoppedMark(t *testing.T) {
 }
 
 // TestPauseStop_EndUnsupportedCrashThenResume: a record a crash left after the mark on a runtime that cannot end the
-// sandbox settles (the end-unsupported answer counts as settled), and the next Resume succeeds.
+// sandbox settles once the flush run again confirms the agent's exit, and the next Resume succeeds.
 func TestPauseStop_EndUnsupportedCrashThenResume(t *testing.T) {
 	f := newStopFixture(t)
 	f.sr.endErr = runner.ErrEndUnsupported
@@ -453,7 +453,7 @@ func TestPauseStop_EndUnsupportedCrashThenResume(t *testing.T) {
 	f.ss.setRow(&at, types.PauseStopped, true)
 	f.ss.settles[f.run.ID] = time.Now().Add(time.Hour)
 	if w := f.post(t, "resume", ""); w.Code != http.StatusOK {
-		t.Fatalf("resume = %d %s, want 200: settle counts an unsupported end as settled", w.Code, w.Body.String())
+		t.Fatalf("resume = %d %s, want 200: the flush confirms the exit the end could not", w.Code, w.Body.String())
 	}
 	if len(f.sr.starts()) != 1 {
 		t.Fatalf("starts %v, want one", f.sr.starts())
@@ -943,5 +943,82 @@ func TestPauseStopped_ResumeReachesRevive(t *testing.T) {
 	}
 	if len(f.rr.replaced) != 1 || len(f.sr.starts()) != 1 {
 		t.Fatalf("replaced %d starts %v, want one each", len(f.rr.replaced), f.sr.starts())
+	}
+}
+
+// unconfirmedFlushes are the stop flush's outcomes that do not show the agent exited, each set on a stopFixture.
+var unconfirmedFlushes = []struct {
+	want string
+	set  func(*stopFixture)
+}{
+	{flushFailed, func(f *stopFixture) { f.sr.flushOut = "left: 5\n" }},
+	{flushUnsupported, func(f *stopFixture) { f.sr.pid1 = "node\x00agent.js\x00" }},
+	{flushTimeout, func(f *stopFixture) { f.sr.execHang = true }},
+}
+
+// shortFlushBound shortens the stop flush's bound for the test, so a hung flush times out at once.
+func shortFlushBound(t *testing.T) {
+	old := flushStopBound
+	flushStopBound = 50 * time.Millisecond
+	t.Cleanup(func() { flushStopBound = old })
+}
+
+// TestPauseStop_EndUnsupportedUnconfirmedKeepsIntent: an end the runtime cannot make, after a flush that failed, was
+// unsupported or timed out, keeps the record pending, says the stop is not confirmed, and Resume refuses to start the
+// agent until a flush confirms its exit.
+func TestPauseStop_EndUnsupportedUnconfirmedKeepsIntent(t *testing.T) {
+	shortFlushBound(t)
+	for _, tc := range unconfirmedFlushes {
+		f := newStopFixture(t)
+		f.sr.endErr = runner.ErrEndUnsupported
+		tc.set(f)
+		w := f.post(t, "pause", `{"stop":true}`)
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), reasonRunPauseUnsupported) ||
+			!strings.Contains(w.Body.String(), "could not be confirmed") {
+			t.Fatalf("%s: pause = %d %s, want 409 saying the stop is not confirmed", tc.want, w.Code, w.Body.String())
+		}
+		if !f.ss.owing() {
+			t.Fatalf("%s: the record was cleared with the agent's exit unconfirmed", tc.want)
+		}
+		ev := f.audit.eventsFor(f.run.ID, "run.pause")
+		if len(ev) != 1 || ev[0].Outcome != "failure" || leaseAuditData(t, ev[0])["error"] != "end_unsupported_stop_unconfirmed" ||
+			leaseAuditData(t, ev[0])["flush"] != tc.want {
+			t.Fatalf("%s: run.pause rows %+v, want one end_unsupported_stop_unconfirmed failure", tc.want, ev)
+		}
+		if w := f.post(t, "resume", ""); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), reasonRunResumeStopUnconfirmed) {
+			t.Fatalf("%s: resume = %d %s, want 409 run_resume_stop_unconfirmed", tc.want, w.Code, w.Body.String())
+		}
+		if f.log.has("resuming") || len(f.sr.starts()) != 0 || len(f.rr.replaced) != 0 {
+			t.Fatalf("%s: calls %v starts %v: Resume started an agent whose exit is unconfirmed", tc.want, f.log.snapshot(), f.sr.starts())
+		}
+		f.sr.flushOut, f.sr.pid1, f.sr.execHang = "", "", false // the agent exits
+		if w := f.post(t, "resume", ""); w.Code != http.StatusOK || len(f.sr.starts()) != 1 || f.ss.owing() {
+			t.Fatalf("%s: resume after the exit = %d %s starts %v owing %v, want 200, one start, no record",
+				tc.want, w.Code, w.Body.String(), f.sr.starts(), f.ss.owing())
+		}
+	}
+}
+
+// TestPauseSettle_CrashNoFlushConfirmationStaysPending: a record a crash left after the mark, with no flush outcome
+// stored, on a runtime that cannot end the sandbox, settles only once a flush confirms the agent's exit.
+func TestPauseSettle_CrashNoFlushConfirmationStaysPending(t *testing.T) {
+	shortFlushBound(t)
+	for _, tc := range unconfirmedFlushes {
+		f := newStopFixture(t)
+		f.sr.endErr = runner.ErrEndUnsupported
+		at := microNow()
+		f.ss.setRow(&at, types.PauseStopped, true)
+		f.ss.settles[f.run.ID] = time.Now().Add(-time.Hour)
+		tc.set(f)
+		if f.srv.settlePause(context.Background(), f.sr, f.run.ID) {
+			t.Fatalf("%s: settle counted an unconfirmed stop as settled", tc.want)
+		}
+		if !f.ss.owing() {
+			t.Fatalf("%s: the record was cleared", tc.want)
+		}
+		f.sr.flushOut, f.sr.pid1, f.sr.execHang = "", "", false
+		if !f.srv.settlePause(context.Background(), f.sr, f.run.ID) {
+			t.Fatalf("%s: settle after a confirmed exit did not settle", tc.want)
+		}
 	}
 }
