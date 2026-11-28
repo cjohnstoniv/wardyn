@@ -142,6 +142,10 @@ function RunDetailPage({ id }: { id: string }) {
     kind: ApprovalRequest["kind"];
   } | null>(null);
 
+  // A stable prompt: a poll that returns equal approvals must not hand the dialog a new object.
+  const decideHideAlways = !!mcpSandboxOf(approvals.find((a) => a.id === decide?.id)?.requested_scope);
+  const decidePrompt = React.useMemo(() => (decide ? { ...decide, hideAlways: decideHideAlways } : null), [decide, decideHideAlways]);
+
   const copyLink = () => {
     if (!run) return;
     const url = `${window.location.origin}${appURL(`/runs/${encodeURIComponent(run.id)}`)}`;
@@ -500,7 +504,7 @@ function RunDetailPage({ id }: { id: string }) {
       <ProfileReview runId={profileRunId} onClose={() => setProfileRunId(null)} />
 
       <ReasonDialog
-        prompt={decide && { ...decide, hideAlways: !!mcpSandboxOf(approvals.find((a) => a.id === decide.id)?.requested_scope) }}
+        prompt={decidePrompt}
         // Always is greyed out when THIS run resolves to no onboarded
         // workspace (a read-only denormalization) — see reason-dialog.tsx's
         // own doc for why the default is false.
