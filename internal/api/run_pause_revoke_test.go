@@ -513,6 +513,69 @@ func TestRevokeAtPause_NilBrokerCompletes(t *testing.T) {
 	}
 }
 
+// TestRevokeAtPause_BrokerWithoutEpochRevokeFailsClosed: a non-nil broker without the epoch revoke is a failed
+// revoke, never a skipped one. The lineage is cut and the receipt stays incomplete; Resume answers 503
+// run_pause_revoke_failed with no start and no proxy replace; and settle keeps the record owed, so the stop is not
+// confirmed and Resume refuses for that too.
+func TestRevokeAtPause_BrokerWithoutEpochRevokeFailsClosed(t *testing.T) {
+	f := newStopFixture(t)
+	f.srv.cfg.Broker = &fakeBroker{}
+	if _, ok := f.srv.cfg.Broker.(epochRevoker); ok {
+		t.Fatal("fixture: the broker revokes epochs")
+	}
+	f.stop(t)
+	pausedAt, _, _ := f.ss.row()
+	gen := pauseGen(types.AgentRun{PausedAt: pausedAt})
+	// The cut is step 1, so the call got past the identity provider and stopped at the broker, before the receipt.
+	if r, complete, err := f.ss.epoch().PauseRevokeFor(context.Background(), f.run.ID, gen); err != nil || !r.Cut || complete {
+		t.Fatalf("receipt %+v complete %v err %v; want the lineage cut and the receipt incomplete", r, complete, err)
+	}
+	if ev := f.audit.eventsFor(f.run.ID, "run.pause"); len(ev) == 0 || leaseAuditData(t, ev[len(ev)-1])["revoke"] != "failed" {
+		t.Fatalf("run.pause rows %+v; want the stop's row to say revoke failed", ev)
+	}
+	before := len(f.log.snapshot())
+	w := f.post(t, "resume", "")
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), reasonRunPauseRevokeFailed) {
+		t.Fatalf("resume = %d %s; want 503 %s", w.Code, w.Body.String(), reasonRunPauseRevokeFailed)
+	}
+	for _, c := range f.log.snapshot()[before:] {
+		if c == "start" || c == "end" || c == "resuming" || strings.HasPrefix(c, "replace:") || strings.HasPrefix(c, "flush:") {
+			t.Fatalf("resume calls %v; want no runtime call and no resuming mark", f.log.snapshot()[before:])
+		}
+	}
+	if len(f.sr.starts()) != 0 || len(f.rr.replaced) != 0 {
+		t.Fatalf("starts %v replaced %d; want none", f.sr.starts(), len(f.rr.replaced))
+	}
+	if _, reason, owed := f.ss.row(); reason != types.PauseStopped || !owed {
+		t.Fatalf("after the refusal: %q owed %v; want stopped with its start owed", reason, owed)
+	}
+	if _, complete, _ := f.ss.epoch().PauseRevokeFor(context.Background(), f.run.ID, gen); complete {
+		t.Fatal("Resume's revoke completed the receipt on a broker that cannot revoke")
+	}
+
+	// A crash after the mark: settle ends the sandbox, then the revoke fails, so the record stays owed.
+	g := newStopFixture(t)
+	g.srv.cfg.Broker = &fakeBroker{}
+	at := microNow()
+	g.ss.setRow(&at, types.PauseStopped, true)
+	g.ss.settles[g.run.ID] = time.Now().Add(-time.Hour)
+	if g.srv.settlePause(context.Background(), g.sr, g.run.ID) {
+		t.Fatal("settle with a broker that cannot revoke settled")
+	}
+	if !g.log.has("end") || !g.ss.owing() {
+		t.Fatalf("settle calls %v owing %v; want the end, and the record still owed", g.log.snapshot(), g.ss.owing())
+	}
+	if r, complete, _ := g.ss.epoch().PauseRevokeFor(context.Background(), g.run.ID, pauseGen(types.AgentRun{PausedAt: &at})); !r.Cut || complete {
+		t.Fatalf("settle's receipt %+v complete %v; want the lineage cut and the receipt incomplete", r, complete)
+	}
+	if w := g.post(t, "resume", ""); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), reasonRunResumeStopUnconfirmed) {
+		t.Fatalf("resume after the failed settle = %d %s; want 409 %s", w.Code, w.Body.String(), reasonRunResumeStopUnconfirmed)
+	}
+	if len(g.sr.starts()) != 0 || len(g.rr.replaced) != 0 {
+		t.Fatalf("starts %v replaced %d; want none", g.sr.starts(), len(g.rr.replaced))
+	}
+}
+
 // TestRevokeAtPause_ReceiptCarriesADO: the receipt and its record carry the Azure DevOps token outcome.
 func TestRevokeAtPause_ReceiptCarriesADO(t *testing.T) {
 	f := newRevokeFixture(t)
