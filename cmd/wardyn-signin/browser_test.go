@@ -387,3 +387,30 @@ func TestCallIn_WriteDeadlineFreesAStalledPipe(t *testing.T) {
 		t.Fatalf("the call after the stalled one = %s, %v", res, err)
 	}
 }
+
+// The control socket's deadlines are ordered call < server < caller, so a command the browser never
+// answers reaches the caller as "did not answer within", never as the caller's own read timeout or a
+// closed socket. The I-5 image check reads that text.
+func TestCtlCall_UnansweredCommandGetsTheServersReply(t *testing.T) {
+	if !(cdpCallTimeout < ctlServerDeadline() && ctlServerDeadline() < ctlClientDeadline()) {
+		t.Fatalf("deadlines call %s, server %s, caller %s: want each longer than the last", cdpCallTimeout, ctlServerDeadline(), ctlClientDeadline())
+	}
+	old := cdpCallTimeout
+	cdpCallTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { cdpCallTimeout = old })
+	cdpW, browserR := net.Pipe()
+	browserW, cdpR := net.Pipe()
+	t.Cleanup(func() { _ = cdpW.Close(); _ = browserR.Close(); _ = browserW.Close(); _ = cdpR.Close() })
+	go func() { _, _ = io.Copy(io.Discard, browserR) }() // a browser that never answers
+	sock := filepath.Join(t.TempDir(), "s.sock")
+	ln, err := listenCtl(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go serveCtl(ln, newCDP(cdpW, cdpR), true)
+	_, err = ctlCall(sock, "Browser.getVersion", nil)
+	if err == nil || !strings.Contains(err.Error(), "did not answer within") {
+		t.Fatalf("unanswered call = %v, want the server's \"did not answer within\" reply", err)
+	}
+}
