@@ -92,10 +92,16 @@ func (m *Manager) retireRun(ctx context.Context, a runnerwire.PendingAction, r l
 
 // releaseRetiredOutput releases a retired run's output and settles its OutputPending obligation. The
 // run is retired either way: a release that refuses or fails keeps the output and the obligation,
-// which retryRetiredReleases pays later, and never undoes the retirement or its receipt. m.mu is held.
+// which retryRetiredReleases pays later, and never undoes the retirement or its receipt. Output is
+// released only once the retirement is saved: while the save keeps failing, the output and the
+// obligation stay, and each retry saves first. m.mu is held.
 func (m *Manager) releaseRetiredOutput(ctx context.Context, id uuid.UUID) {
 	r := m.state.Runs[id]
 	if m.releaseOutput == nil || !r.Retired {
+		return
+	}
+	if err := m.ensureDurable(); err != nil {
+		slog.WarnContext(ctx, "runner kept a retired run's output until its retirement is saved", "run_id", id, "error", err)
 		return
 	}
 	err := m.releaseOutput(id, r.Ref)
