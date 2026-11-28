@@ -60,6 +60,18 @@ func ledFamilies(l *SweeperLeader) []string {
 	return out
 }
 
+// promptOthers reports whether l has found held every family it does not lead, so its next round tries each at once.
+func promptOthers(l *SweeperLeader) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, f := range l.fams {
+		if !f.locked && !f.prompt {
+			return false
+		}
+	}
+	return true
+}
+
 // familyFree reports whether a session of pool can take family's lock now; it gives the lock back at once.
 func familyFree(t *testing.T, pool *pgxpool.Pool, family string) bool {
 	t.Helper()
@@ -415,7 +427,10 @@ func TestFamilyFreedTakenWithoutSpreadingWait_PG(t *testing.T) {
 	waitFor(t, "the two to share the four families", 15*time.Second, func() bool {
 		return len(ledFamilies(n1)) > 0 && len(ledFamilies(n1))+len(ledFamilies(n2)) == len(SweeperFamilies)
 	})
-	time.Sleep(2 * retry) // n2's rounds try n1's families and find them held
+	// n2 tries n1's families only past its spreading wait (k retries after its last take, on retry-long rounds),
+	// so a fixed sleep could end before that try. Wait until it has found each held: only then is the next
+	// round's take of a freed family the claim under test.
+	waitFor(t, "n2 to find each of n1's families held", 15*time.Second, func() bool { return promptOthers(n2) })
 
 	// n1 dies: its session ends, and so does its process.
 	terminate(t, probe, electionPID(t, n1))
