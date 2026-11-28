@@ -7,8 +7,12 @@
 // the DOM between tests.
 import "@testing-library/jest-dom/vitest";
 import { afterEach, vi } from "vitest";
-import { cleanup } from "@testing-library/react";
+import { cleanup, configure } from "@testing-library/react";
 import { stopFocusWatches } from "../app/components/ui/opener-focus";
+
+// findBy and waitFor give up after 1 s by default, which a loaded runner passes on a slow render: 4 s, under the
+// 5 s local test budget (vitest.config.ts), so a missing element still fails with its own error, not a timeout.
+configure({ asyncUtilTimeout: 4_000 });
 
 afterEach(async () => {
   // A focus watch's settle timer must not fire after its page is gone: once the file's DOM is torn down it
