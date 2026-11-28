@@ -76,20 +76,34 @@ func deviceGID(path string) string {
 	return ""
 }
 
-// gpuOffered returns the configured GPU kinds this host really has: nvidia only when the daemon reports a CDI
-// device named nvidia.com/gpu=..., render only when a render node exists.
+// hostRenderNodes is one read of the host's render nodes, taken only when the operator turned render on.
+func (d *Driver) hostRenderNodes() []string {
+	if !slices.Contains(d.cfg.GPU, types.GPURender) {
+		return nil
+	}
+	return renderNodesFn()
+}
+
+// gpuOffered returns the configured GPU kinds this host really has: nvidia only when the daemon reports the CDI
+// device the run is handed (gpuNvidiaAll, the exact name, never any other nvidia.com/gpu entry), render only when a
+// render node exists.
 func (d *Driver) gpuOffered(info system.Info) []types.GPUKind {
+	return d.gpuOfferedAt(info, d.hostRenderNodes())
+}
+
+// gpuOfferedAt is gpuOffered for one read of the render nodes.
+func (d *Driver) gpuOfferedAt(info system.Info, nodes []string) []types.GPUKind {
 	var offered []types.GPUKind
 	for _, kind := range d.cfg.GPU {
 		switch kind {
 		case types.GPUNvidia:
 			if slices.ContainsFunc(info.DiscoveredDevices, func(dev system.DeviceInfo) bool {
-				return dev.Source == "cdi" && strings.HasPrefix(dev.ID, "nvidia.com/gpu=")
+				return dev.Source == "cdi" && dev.ID == gpuNvidiaAll
 			}) {
 				offered = append(offered, kind)
 			}
 		case types.GPURender:
-			if len(renderNodesFn()) > 0 {
+			if len(nodes) > 0 {
 				offered = append(offered, kind)
 			}
 		}
@@ -100,52 +114,88 @@ func (d *Driver) gpuOffered(info system.Info) []types.GPUKind {
 // gpuByClass is the per-class GPU capability: only CC1 on the runc runtime, and only the kinds the host has. A
 // daemon whose default runtime is nvidia (the toolkit's legacy setup) offers none, since GPU runs use CDI with runc.
 func (d *Driver) gpuByClass(info system.Info) map[types.ConfinementClass][]types.GPUKind {
+	return d.gpuByClassAt(info, d.hostRenderNodes())
+}
+
+func (d *Driver) gpuByClassAt(info system.Info, nodes []string) map[types.ConfinementClass][]types.GPUKind {
 	rt, _, err := resolveRuntime(types.CC1, info, d.cfg.ConfinementRuntimes)
 	if err != nil || cmp.Or(rt, info.DefaultRuntime) != "runc" {
 		return nil
 	}
-	offered := d.gpuOffered(info)
+	offered := d.gpuOfferedAt(info, nodes)
 	if len(offered) == 0 {
 		return nil
 	}
 	return map[types.ConfinementClass][]types.GPUKind{types.CC1: offered}
 }
 
-// resolveAgentRuntime is the runtime the run's class resolves to, refused (before anything is created) when the
-// run asks for a GPU the host does not offer on it.
-func (d *Driver) resolveAgentRuntime(spec runner.SandboxSpec, info system.Info) (string, error) {
+// gpuHandIn is what a GPU run is handed: the CDI device names, or the render nodes with their groups, fixed from
+// the one read that admitted the run and used unchanged when its container is created, so a device that goes away
+// between the two can never leave a GPU run created with no GPU.
+type gpuHandIn struct {
+	cdi     []string
+	devices []container.DeviceMapping
+	groups  []string
+}
+
+// newGPUHandIn is the hand-in for kind, from the render nodes the admitting read saw.
+func newGPUHandIn(kind types.GPUKind, nodes []string) gpuHandIn {
+	var h gpuHandIn
+	switch kind {
+	case types.GPUNvidia:
+		h.cdi = []string{gpuNvidiaAll}
+	case types.GPURender:
+		for _, n := range nodes {
+			h.devices = append(h.devices, container.DeviceMapping{PathOnHost: n, PathInContainer: n, CgroupPermissions: "rw"})
+			// The agent is non-root with no capabilities, so the node's group joins as a supplementary
+			// group; nodes can carry different groups, each is added once.
+			if gid := deviceGIDFn(n); gid != "" && !slices.Contains(h.groups, gid) {
+				h.groups = append(h.groups, gid)
+			}
+		}
+	}
+	return h
+}
+
+// resolveAgentRuntime is the runtime the run's class resolves to and the GPU it is handed, refused (before
+// anything is created) when the run asks for a GPU the host does not offer on it.
+func (d *Driver) resolveAgentRuntime(spec runner.SandboxSpec, info system.Info) (string, gpuHandIn, error) {
 	runtimeName, _, err := resolveRuntime(spec.ConfinementClass, info, d.cfg.ConfinementRuntimes)
 	if err != nil {
-		return "", err
+		return "", gpuHandIn{}, err
 	}
-	return runtimeName, d.gpuAdmits(spec.Resources.GPU, runtimeName, info)
+	kind := spec.Resources.GPU
+	var nodes []string
+	if kind == types.GPURender {
+		nodes = renderNodesFn()
+	}
+	if err := d.gpuAdmitsAt(kind, runtimeName, info, nodes); err != nil {
+		return "", gpuHandIn{}, err
+	}
+	return runtimeName, newGPUHandIn(kind, nodes), nil
 }
 
 // gpuAdmits refuses, before anything is created, a GPU the host does not offer to a run on runtimeName.
 func (d *Driver) gpuAdmits(kind types.GPUKind, runtimeName string, info system.Info) error {
+	return d.gpuAdmitsAt(kind, runtimeName, info, d.hostRenderNodes())
+}
+
+func (d *Driver) gpuAdmitsAt(kind types.GPUKind, runtimeName string, info system.Info, nodes []string) error {
 	if kind == types.GPUNone {
 		return nil
 	}
-	if slices.Contains(d.gpuByClass(info)[types.CC1], kind) && cmp.Or(runtimeName, info.DefaultRuntime) == "runc" {
+	if slices.Contains(d.gpuByClassAt(info, nodes)[types.CC1], kind) && cmp.Or(runtimeName, info.DefaultRuntime) == "runc" {
 		return nil
 	}
 	return fmt.Errorf("docker: this host gives no %s GPU to a run on runtime %s: GPU runs need runc (a daemon whose default runtime is nvidia, the toolkit's legacy setup, offers none; use CDI with runc); set %s and install the device, or start the run without a GPU", kind, cmp.Or(runtimeName, info.DefaultRuntime), EnvDockerGPU)
 }
 
-// applyGPU hands the GPU into hc. Nothing else about the host config changes: capabilities stay dropped,
+// apply hands the GPU into hc. Nothing else about the host config changes: capabilities stay dropped,
 // no-new-privileges and the default seccomp profile stay on.
-func applyGPU(hc *container.HostConfig, kind types.GPUKind) {
-	switch kind {
-	case types.GPUNvidia:
-		hc.Resources.DeviceRequests = append(hc.Resources.DeviceRequests, container.DeviceRequest{Driver: "cdi", DeviceIDs: []string{gpuNvidiaAll}})
-	case types.GPURender:
-		for _, n := range renderNodesFn() {
-			hc.Devices = append(hc.Devices, container.DeviceMapping{PathOnHost: n, PathInContainer: n, CgroupPermissions: "rw"})
-			// The agent is non-root with no capabilities, so the node's group joins as a supplementary
-			// group; nodes can carry different groups, each is added once.
-			if gid := deviceGIDFn(n); gid != "" && !slices.Contains(hc.GroupAdd, gid) {
-				hc.GroupAdd = append(hc.GroupAdd, gid)
-			}
-		}
+func (h gpuHandIn) apply(hc *container.HostConfig) {
+	if len(h.cdi) > 0 {
+		hc.Resources.DeviceRequests = append(hc.Resources.DeviceRequests, container.DeviceRequest{Driver: "cdi", DeviceIDs: h.cdi})
 	}
+	hc.Devices = append(hc.Devices, h.devices...)
+	hc.GroupAdd = append(hc.GroupAdd, h.groups...)
 }

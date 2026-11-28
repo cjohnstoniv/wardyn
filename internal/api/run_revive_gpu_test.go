@@ -7,7 +7,6 @@ import (
 	"context"
 	"net/http"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -16,19 +15,12 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// gpuStartRunner is the revive runner that can also start a stopped agent, counting the starts.
+// gpuStartRunner is the revive runner that can also start a stopped agent.
 type gpuStartRunner struct {
 	*reviveRunner
-	mu     sync.Mutex
-	starts int
 }
 
-func (r *gpuStartRunner) StartSandbox(context.Context, string) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.starts++
-	return nil
-}
+func (r *gpuStartRunner) StartSandbox(context.Context, string) error { return nil }
 
 // gpuOwedStore is the revive store that answers whether a live run's agent start is still owed.
 type gpuOwedStore struct {
@@ -73,11 +65,6 @@ func (f *gpuReviveFixture) wantGPURefusal(t *testing.T, startAgent bool) {
 	}
 	if strings.Contains(rerr.msg, "in this release") {
 		t.Errorf("refusal %q promises a later release", rerr.msg)
-	}
-	f.starter.mu.Lock()
-	defer f.starter.mu.Unlock()
-	if f.starter.starts != 0 {
-		t.Errorf("the agent was started %d times by a refused revive", f.starter.starts)
 	}
 }
 
@@ -153,4 +140,25 @@ func TestReviveSupported_GPUBulkAnswersGPU(t *testing.T) {
 	f := newGPUReviveFixture(t)
 	f.run.LostReason = types.LostReboot
 	f.wantGPURefusal(t, false)
+}
+
+// TestReviveRun_GPURebootNeverStartsItsAgent drives the revive door, where an agent start happens: a GPU run lost to
+// a reboot is refused 409 revive_gpu_agent_start with no proxy replaced and no agent started. The same fixture with
+// no GPU starts its agent once (TestReviveRun_AfterAReboot), so the count read here can move.
+func TestReviveRun_GPURebootNeverStartsItsAgent(t *testing.T) {
+	f, sr := newRebootFixture(t)
+	f.st.mu.Lock()
+	f.st.run.GPU = types.GPUNvidia
+	f.st.mu.Unlock()
+	f.run = f.st.run
+	w := do(t, f.srv, http.MethodPost, "/api/v1/runs/"+f.run.ID.String()+"/revive", adminToken, "")
+	if w.Code != http.StatusConflict || errorReason(w) != reasonReviveGPUAgentStart {
+		t.Fatalf("revive = %d %s, want 409 %s", w.Code, w.Body.String(), reasonReviveGPUAgentStart)
+	}
+	if got := sr.starts(); len(got) != 0 {
+		t.Errorf("StartSandbox calls = %v, want none", got)
+	}
+	if len(f.rr.replaced) != 0 {
+		t.Error("a refused revive replaced the proxy")
+	}
 }

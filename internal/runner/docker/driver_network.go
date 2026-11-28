@@ -53,7 +53,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 
 	// Resolve confinement runtime FIRST and fail closed before creating
 	// anything if the demanded class cannot be enforced (invariant 5).
-	runtimeName, err := d.resolveAgentRuntime(spec, info)
+	runtimeName, gpu, err := d.resolveAgentRuntime(spec, info)
 	if err != nil {
 		return runner.Sandbox{}, err
 	}
@@ -142,7 +142,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	// NetworkMode is the per-run internal network (NOT "none"): it is gatewayless, so it provides no
 	// default route. The endpoint carries the "agent" alias so the proxy can identify its segment.
 	agentHost := hardenedHostConfig(internalNetName(spec.RunID), runtimeName, spec.Resources, info)
-	applyGPU(agentHost, spec.Resources.GPU)
+	gpu.apply(agentHost)
 	if spec.DesktopSignins {
 		agentHost.Tmpfs[runner.SigninStorePath] = runner.SigninStoreTmpfs
 	}

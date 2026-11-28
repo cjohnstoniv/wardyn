@@ -751,9 +751,10 @@ A `wardyn/v1` document with `kind: Run` is a draft of one run. Its `intent` hold
 `gpu` on `POST /runs` and `POST /runs/preflight` asks for a GPU in a container run: `nvidia` (through CDI) or `render` (the host's `/dev/dri` render nodes, for Intel and AMD). Empty, the default, asks for none.
 
 - It needs the `gpu` value of the `feature` capability: [`gpu`](operations/capabilities.md#gpu). Without it the answer is `403` `capability_feature`.
-- A VM `machine_kind`, a registered runner or a runner pool, and an executor that offers no such GPU for the run's confinement class are each `422` `placement_capability` with `field` `gpu`. Only the Docker substrate offers one, for CC1 on runc, when its operator sets [`WARDYN_DOCKER_GPU`](ENV.md#wardyn_docker_gpu).
+- A GPU run lands only on a remote-hosted runner of its pool that offers the kind for its confinement class: this deployment's own Docker executor, for CC1 on runc, when its operator sets [`WARDYN_DOCKER_GPU`](ENV.md#wardyn_docker_gpu). Name `confinement_class` `CC1`: a run that names none may get a stronger class, which no runner gives a GPU.
+- A VM `machine_kind`, a run placed on a self-hosted or organization runner, a deployment with no runner, and a pool with no remote-hosted runner that offers the kind for the run's class are each `422` `placement_capability` with `field` `gpu`.
 - A kind other than `nvidia` or `render` is `400` `gpu_unknown`.
-- The run's `gpu` shows what it was given. A revive that would start a GPU run's stopped agent again is `409` `revive_gpu_agent_start`: start a new run.
+- The run's `gpu` shows what it was given. A revive that would start a GPU run's stopped agent again is `409` `revive_gpu_agent_start`, and a move is `409` `move_gpu`: start a new run.
 - Not yet tried on a GPU host.
 
 ### Extra containers
@@ -1498,6 +1499,7 @@ sending `error` alone — completing the sweep this issue tracks:
 | `move_extra_containers` | `409` on `POST /runs/{id}/move`: a run with extra containers does not move. |
 | `move_harness_login` | `409` on `POST /runs/{id}/move`: a run someone signed in to a harness inside does not move. |
 | `move_machine_kind_unsupported` | `409` on `POST /runs/{id}/move`: a macOS, Linux VM or Windows VM run. |
+| `move_gpu` | `409` on `POST /runs/{id}/move`: a run with a GPU does not move. |
 | `move_spec_unrecorded` | `409` on `POST /runs/{id}/move`: the run has no recorded sandbox spec. |
 | `move_pause_refused` | `409` on `POST /runs/{id}/move`, and a failed move's reason: the run cannot be stopped, or its pause's revoke is not complete. |
 | `move_locally_contained` | `409` on `POST /runs/{id}/move`, and a failed move's reason: the run is held contained on its runner. |

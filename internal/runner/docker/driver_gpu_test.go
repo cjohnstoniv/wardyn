@@ -21,9 +21,9 @@ func gpuDriver(f *fakeDocker, kinds ...types.GPUKind) *Driver {
 	return newWithClient(f, Config{ProxyImage: "wardyn-proxy:dev", GPU: kinds})
 }
 
-// withCDINvidia adds the CDI device the NVIDIA Container Toolkit's spec gives the daemon.
+// withCDINvidia adds the CDI devices the NVIDIA Container Toolkit's spec gives the daemon: each GPU and the all alias.
 func withCDINvidia(f *fakeDocker) {
-	f.info.DiscoveredDevices = []system.DeviceInfo{{Source: "cdi", ID: "nvidia.com/gpu=0"}}
+	f.info.DiscoveredDevices = []system.DeviceInfo{{Source: "cdi", ID: "nvidia.com/gpu=0"}, {Source: "cdi", ID: gpuNvidiaAll}}
 }
 
 func TestGPUFromEnv(t *testing.T) {
@@ -192,5 +192,99 @@ func TestCreateSandbox_NoGPUIsUnchanged(t *testing.T) {
 	host := f.containers[sb.Ref].host
 	if len(host.DeviceRequests) != 0 || len(host.Devices) != 0 || len(host.GroupAdd) != 0 {
 		t.Errorf("a run with no GPU got device requests %+v, devices %+v, groups %v", host.DeviceRequests, host.Devices, host.GroupAdd)
+	}
+}
+
+// TestCreateSandbox_GPUOnCC2FailsBeforeCreate: a CC2 run resolves to runsc, never runc, so a host that offers nvidia
+// to CC1 gives a CC2 run none and nothing is created; the same spec at CC1 then creates with the GPU.
+func TestCreateSandbox_GPUOnCC2FailsBeforeCreate(t *testing.T) {
+	f := newFakeDocker()
+	f.images["busybox:latest"] = true
+	f.info = infoWithRuntimes("runsc")
+	withCDINvidia(f)
+	d := gpuDriver(f, types.GPUNvidia)
+	spec := testSpec()
+	spec.ConfinementClass = types.CC2
+	spec.Resources.GPU = types.GPUNvidia
+	if _, err := d.CreateSandbox(context.Background(), spec); err == nil || !strings.Contains(err.Error(), "runsc") {
+		t.Fatalf("CreateSandbox(CC2, nvidia) = %v, want a refusal naming runsc", err)
+	}
+	if len(f.containers) != 0 || len(f.networks) != 0 {
+		t.Fatalf("nothing may be created before the refusal: containers=%d networks=%d", len(f.containers), len(f.networks))
+	}
+	spec.ConfinementClass = types.CC1
+	if _, err := d.CreateSandbox(context.Background(), spec); err != nil {
+		t.Fatalf("the same spec at CC1: %v", err)
+	}
+}
+
+// TestCreateSandbox_GPUNvidiaNeedsTheExactDeviceItIsHandedIn: a CDI catalogue that lists only individual GPUs does
+// not offer nvidia, because the request names nvidia.com/gpu=all; the check and the request use the same name.
+func TestCreateSandbox_GPUNvidiaNeedsTheExactDeviceItIsHandedIn(t *testing.T) {
+	f := newFakeDocker()
+	f.images["busybox:latest"] = true
+	f.info.DiscoveredDevices = []system.DeviceInfo{{Source: "cdi", ID: "nvidia.com/gpu=0"}, {Source: "cdi", ID: "nvidia.com/gpu=1"}}
+	d := gpuDriver(f, types.GPUNvidia)
+	if got := d.gpuOffered(f.info); len(got) != 0 {
+		t.Errorf("a catalogue of individual GPUs offered %v, want none", got)
+	}
+	spec := testSpec()
+	spec.Resources.GPU = types.GPUNvidia
+	if _, err := d.CreateSandbox(context.Background(), spec); err == nil {
+		t.Fatal("a GPU run on a catalogue with no all alias must be refused")
+	}
+	if len(f.containers) != 0 || len(f.networks) != 0 {
+		t.Errorf("nothing may be created before the refusal: containers=%d networks=%d", len(f.containers), len(f.networks))
+	}
+	withCDINvidia(f)
+	sb, err := d.CreateSandbox(context.Background(), spec)
+	if err != nil {
+		t.Fatalf("with the alias listed: %v", err)
+	}
+	if ids := f.containers[sb.Ref].host.DeviceRequests[0].DeviceIDs; !slices.Equal(ids, []string{gpuNvidiaAll}) {
+		t.Errorf("requested %v, want the one name the check required", ids)
+	}
+}
+
+// TestCreateSandbox_GPURenderKeepsTheNodesItWasAdmittedWith: the render nodes are read once, at admission, and the
+// container is created with that set; a node set that is empty at admission is refused before anything is created.
+// It fails if creation reads the nodes again, which here would hand the run no GPU.
+func TestCreateSandbox_GPURenderKeepsTheNodesItWasAdmittedWith(t *testing.T) {
+	nodes, gids := renderNodesFn, deviceGIDFn
+	t.Cleanup(func() { renderNodesFn, deviceGIDFn = nodes, gids })
+	deviceGIDFn = func(string) string { return "44" }
+	reads := 0
+	renderNodesFn = func() []string {
+		reads++
+		if reads > 1 {
+			return nil // the device is removed after the admitting read
+		}
+		return []string{"/dev/dri/renderD128"}
+	}
+	f := newFakeDocker()
+	f.images["busybox:latest"] = true
+	d := gpuDriver(f, types.GPURender)
+	spec := testSpec()
+	spec.Resources.GPU = types.GPURender
+	sb, err := d.CreateSandbox(context.Background(), spec)
+	if err != nil {
+		t.Fatalf("CreateSandbox: %v", err)
+	}
+	host := f.containers[sb.Ref].host
+	if len(host.Devices) != 1 || host.Devices[0].PathOnHost != "/dev/dri/renderD128" || !slices.Equal(host.GroupAdd, []string{"44"}) {
+		t.Errorf("Devices %+v GroupAdd %v, want the admitted node and its group, never none", host.Devices, host.GroupAdd)
+	}
+	if reads != 1 {
+		t.Errorf("the render nodes were read %d times, want once", reads)
+	}
+
+	renderNodesFn = func() []string { return nil }
+	f2 := newFakeDocker()
+	f2.images["busybox:latest"] = true
+	if _, err := gpuDriver(f2, types.GPURender).CreateSandbox(context.Background(), spec); err == nil {
+		t.Fatal("a render run with no node at admission must be refused")
+	}
+	if len(f2.containers) != 0 || len(f2.networks) != 0 {
+		t.Errorf("nothing may be created before the refusal: containers=%d networks=%d", len(f2.containers), len(f2.networks))
 	}
 }

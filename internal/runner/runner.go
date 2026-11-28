@@ -47,8 +47,7 @@ type Capabilities struct {
 	EphemeralDiskEnforcement types.StorageEnforcement `json:"ephemeral_disk_enforcement,omitempty"`
 	// Freeze reports, PER CLASS, pause/resume support; runsc/Kata pause is
 	// UNVERIFIED and never claimed here. Callers MUST check per the run's class.
-	Freeze map[types.ConfinementClass]bool            `json:"freeze,omitempty"`
-	GPU    map[types.ConfinementClass][]types.GPUKind `json:"gpu,omitempty"` // per class, the GPU kinds the class's substrate hands in; absent = none
+	Freeze map[types.ConfinementClass]bool `json:"freeze,omitempty"`
 	// ExecOutputUncaptured: the driver cannot capture an exec's output into
 	// SandboxSpec.ExecOutput, so the control plane hands it no writer and says
 	// so to a reader rather than serving an empty capture. OR-aggregated.

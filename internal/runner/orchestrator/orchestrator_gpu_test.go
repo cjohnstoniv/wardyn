@@ -24,28 +24,21 @@ func (g *gpuSubstrate) Classes(ctx context.Context) (substrate.ClassSupport, err
 	return cs, err
 }
 
-// TestCapabilities_GPUComesFromTheRoutedSubstrate pins the per-class merge: both substrates list CC1 and only the
-// second offers nvidia, so CC1's GPU is the first's (none): the substrate a class routes to decides, as for Freeze.
-func TestCapabilities_GPUComesFromTheRoutedSubstrate(t *testing.T) {
-	first := &gpuSubstrate{fakeSubstrate: &fakeSubstrate{name: "first", classes: []types.ConfinementClass{types.CC1}}}
-	second := &gpuSubstrate{
-		fakeSubstrate: &fakeSubstrate{name: "second", classes: []types.ConfinementClass{types.CC1}},
+// TestExecutorFacts_GPUIsTheExecutorsOwn pins the per-target GPU: each executor's facts carry its own substrate's
+// kinds and never another's, so a pool admits a GPU run only on a member that hands the kind in.
+func TestExecutorFacts_GPUIsTheExecutorsOwn(t *testing.T) {
+	plain := &gpuSubstrate{fakeSubstrate: &fakeSubstrate{name: "plain", classes: []types.ConfinementClass{types.CC1}}}
+	gpu := &gpuSubstrate{
+		fakeSubstrate: &fakeSubstrate{name: "gpu", classes: []types.ConfinementClass{types.CC1}},
 		gpu:           map[types.ConfinementClass][]types.GPUKind{types.CC1: {types.GPUNvidia}},
 	}
-	caps, err := New(first, second).Capabilities(context.Background())
-	if err != nil {
-		t.Fatalf("Capabilities: %v", err)
+	o := New(plain, gpu)
+	facts, ok := o.ExecutorFacts(context.Background(), "gpu")
+	if !ok || !slices.Equal(facts.GPU[types.CC1], []types.GPUKind{types.GPUNvidia}) {
+		t.Errorf("gpu executor facts = %+v (%v), want GPU[CC1] = [nvidia]", facts, ok)
 	}
-	if got := caps.GPU[types.CC1]; len(got) != 0 {
-		t.Errorf("GPU[CC1] = %v, want none: CC1 routes to the first substrate, which offers no GPU", got)
-	}
-
-	// Positive control: with the offering substrate first, the kind reaches the capabilities.
-	caps, err = New(second, first).Capabilities(context.Background())
-	if err != nil {
-		t.Fatalf("Capabilities: %v", err)
-	}
-	if !slices.Equal(caps.GPU[types.CC1], []types.GPUKind{types.GPUNvidia}) {
-		t.Errorf("GPU[CC1] = %v, want [nvidia]", caps.GPU[types.CC1])
+	facts, ok = o.ExecutorFacts(context.Background(), "plain")
+	if !ok || len(facts.GPU) != 0 {
+		t.Errorf("plain executor facts = %+v (%v), want no GPU: another executor's kinds never reach it", facts, ok)
 	}
 }

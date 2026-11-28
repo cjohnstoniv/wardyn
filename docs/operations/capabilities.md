@@ -311,7 +311,7 @@ the ADMIN pre-authorized.
 - Admins are not asked.
 - The grant is asked when the run starts. A later deny stops new GPU runs; end a running one to take its GPU away.
   - A proxy-only revive, which is allowed, restores a run's network without asking again.
-- The grant is one of several conditions: the host must also offer the GPU ([`WARDYN_DOCKER_GPU`](../ENV.md#wardyn_docker_gpu)).
+- The grant is one of several conditions: the run must also land on a remote-hosted runner that offers the GPU ([`WARDYN_DOCKER_GPU`](../ENV.md#wardyn_docker_gpu)).
 
 ### `GET /permissions/explain`
 

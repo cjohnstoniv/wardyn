@@ -461,6 +461,7 @@ func TestMoveAdmit_StepOneRefusals(t *testing.T) {
 		{"extra containers unreadable", "org", reasonMovePolicyUnreadable, http.StatusServiceUnavailable, func(_ *testing.T, f *moveFixture) {
 			f.ms.extrasErr = errors.New("read failed")
 		}},
+		{"gpu", "org", reasonMoveGPU, http.StatusConflict, func(_ *testing.T, f *moveFixture) { f.ms.run.GPU = types.GPUNvidia }},
 		{"unrecorded", "org", reasonMoveSpecUnrecorded, http.StatusConflict, func(_ *testing.T, f *moveFixture) { delete(f.ms.specs, f.run.ID) }},
 		{"resident value", "org", reasonMoveResidentCredential, http.StatusForbidden, func(t *testing.T, f *moveFixture) {
 			f.record(t, runSandboxSpecRecord{Image: "img", Interactive: true, Resident: true})

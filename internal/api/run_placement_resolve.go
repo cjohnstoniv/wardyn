@@ -359,6 +359,9 @@ func (s *Server) kindTargets(ctx context.Context, f placementInput, pool types.R
 	if len(kinds) == 0 {
 		return nil, s.placementDeniedRefusal(ctx, refused, f.ceiling)
 	}
+	if f.mountRunner == nil {
+		keepGPUExecutors(f, kinds)
+	}
 	// A run whose workspace folders are bound to one of the person's runners runs on that runner alone.
 	if f.mountRunner != nil {
 		return boundFolderTargets(f, kinds)
@@ -382,6 +385,28 @@ func (s *Server) kindTargets(ctx context.Context, f placementInput, pool types.R
 		delete(kinds, types.PlacementLocal)
 	}
 	return kinds, nil
+}
+
+// keepGPUExecutors narrows a GPU run's kinds to the pool's own executors that hand its kind to some class, before
+// the kind preference and the room selection read them: a free runner of the person's, or an executor with room
+// and no GPU, never takes the run's place, and a GPU executor that is full leaves the run waiting for it (stepGPU
+// then holds the one class the run is enforced at). A run placed on the person's own runner, a pool with no such
+// executor, or a request that asks for no GPU is left as it is; stepGPU refuses those.
+func keepGPUExecutors(f placementInput, kinds map[types.Placement][]poolTarget) {
+	kind := types.GPUKind(f.req.GPU)
+	if kind == types.GPUNone || !kind.Valid() || f.req.Placement == types.PlacementLocal {
+		return
+	}
+	var keep []poolTarget
+	for _, t := range kinds[types.PlacementRemote] {
+		if t.runnerID == nil && slices.ContainsFunc(slices.Collect(maps.Values(t.facts.GPU)), func(ks []types.GPUKind) bool { return slices.Contains(ks, kind) }) {
+			keep = append(keep, t)
+		}
+	}
+	if len(keep) > 0 {
+		kinds[types.PlacementRemote] = keep
+		delete(kinds, types.PlacementLocal)
+	}
 }
 
 // targetsOn is the targets that are runner, none when runner is nil.
