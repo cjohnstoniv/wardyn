@@ -313,6 +313,21 @@ function numbers(v: unknown): Record<string, number> {
   return out;
 }
 
+// The token counts a turn end published by name in its older flat form. Other members, its turn_seq among them, are
+// never counts.
+const FLAT_USAGE = ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"] as const;
+
+// A turn end's usage: its nested `usage`, else the flat form's published counts; neither leaves it empty.
+function usageOf(p: Record<string, unknown>): Record<string, number> {
+  if (p.usage != null) return numbers(p.usage);
+  const out: Record<string, number> = {};
+  for (const k of FLAT_USAGE) {
+    const n = p[k];
+    if (typeof n === "number") out[k] = n;
+  }
+  return out;
+}
+
 // The field names of a person_edit's `changed` list, each once. Their values are never read.
 function fieldsOf(changed: unknown): string[] {
   const named = (Array.isArray(changed) ? changed : []).map((c) => (c && typeof c === "object" ? str(c as { field?: unknown }, "field") : ""));
@@ -420,7 +435,7 @@ export function foldEvents(state: ComposerState, events: readonly AssistantEvent
         break;
       }
       case "turn_end":
-        s = { ...s, turns: [...s.turns, { gen: s.gen, seq: ev.seq, usage: numbers(p.usage ?? p) }] };
+        s = { ...s, turns: [...s.turns, { gen: s.gen, seq: ev.seq, usage: usageOf(p) }] };
         break;
       case "suggestion":
         s = {

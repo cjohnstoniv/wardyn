@@ -52,7 +52,7 @@ describe("ComposerTrail", () => {
         <ComposerTrail
           tools={[TOOL]}
           suggestion={{ promptDigest: "sha256:aa", outputDigest: "sha256:bb", tools: ["validate"] }}
-          audit={{ person: "alice", purpose: T.COMPOSE, provider: "Org provider", model: "model-name", linked: "", runHref: "/runs/r-1" }}
+          audit={{ person: "alice", purpose: T.COMPOSE, provider: "Org provider", model: "model-name", linked: "c-1", runHref: "/runs/r-1" }}
         />
       </MemoryRouter>,
     );
@@ -61,6 +61,7 @@ describe("ComposerTrail", () => {
       expect(within(trail).getByText(label)).toBeInTheDocument();
     }
     expect(within(trail).getByText("sha256:aa")).toBeInTheDocument();
+    expect(within(trail).getByText("c-1")).toBeInTheDocument();
     expect(within(trail).getByRole("link", { name: T.OPEN_RUN })).toHaveAttribute("href", "/runs/r-1");
   });
 
