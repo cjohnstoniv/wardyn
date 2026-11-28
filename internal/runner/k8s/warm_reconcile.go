@@ -201,18 +201,16 @@ func warmLabelsHold(stored, intended *corev1.Pod) error {
 }
 
 // createWarmPod creates one placeholder and checks the pod the API server stored, after any webhook changed it.
-// SECURITY: a placeholder that holds anything, or lost a label it is found by, is deleted at once, by UID alone, and its
-// pool backs off; it may have started before the delete, and without its labels outside the deny policy.
+// SECURITY: a placeholder this call created that holds anything, or lost a label it is found by, is deleted at once, by
+// UID alone, and its pool backs off; it may have started before the delete, and without its labels outside the deny
+// policy. A pod that already holds the name is judgeNameHolder's to judge.
 func (d *Driver) createWarmPod(ctx context.Context, ns string, p WarmPool, pod *corev1.Pod) error {
 	pods := d.clientset.CoreV1().Pods(ns)
 	created, err := pods.Create(ctx, pod, metav1.CreateOptions{})
 	if apierrors.IsAlreadyExists(err) {
 		// the name was free among the listed placeholders, so the pod that holds it is outside the list: another
-		// replica's create a moment ago, or a placeholder whose labels were changed. Judge the stored pod either way.
-		created, err = pods.Get(ctx, pod.Name, metav1.GetOptions{})
-		if isNotFound(err) {
-			return nil
-		}
+		// replica's create a moment ago, a placeholder whose labels were changed, or a pod Wardyn never made.
+		return d.judgeNameHolder(ctx, ns, p, pod)
 	}
 	if err != nil {
 		return err
@@ -226,6 +224,44 @@ func (d *Driver) createWarmPod(ctx context.Context, ns string, p WarmPool, pod *
 		return fmt.Errorf("k8s: warm pools: pool %s: the stored placeholder %s was changed and is deleted: %w", p.Name, created.Name, err)
 	}
 	return nil
+}
+
+// judgeNameHolder judges the pod that already holds the name of pod, the placeholder p's create built.
+// SECURITY: a name proves no ownership. Only a pod that carries the warm component label and p's pool label is judged;
+// any other is left alone, and the error backs the pool off. A wrong one is deleted bound to the UID and resourceVersion
+// just read, so a pod relabelled or moved to another pool after that read is never deleted. On that conflict the pod is
+// read and judged once more; a second conflict leaves it to a later pass.
+func (d *Driver) judgeNameHolder(ctx context.Context, ns string, p WarmPool, pod *corev1.Pod) error {
+	pods := d.clientset.CoreV1().Pods(ns)
+	for range 2 {
+		held, err := pods.Get(ctx, pod.Name, metav1.GetOptions{})
+		if isNotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if held.Labels[labelComponent] != componentWarm || held.Labels[labelWarmPool] != p.Name {
+			return fmt.Errorf("k8s: warm pools: pool %s: pod %s holds the placeholder's name without this pool's labels and is left alone; delete it or recreate it under another name", p.Name, held.Name)
+		}
+		err = placeholderHoldsNothing(held, p.Image)
+		if err == nil {
+			err = warmLabelsHold(held, pod)
+		}
+		if err == nil {
+			return nil // another replica's placeholder, as built
+		}
+		grace := int64(1) // never 0: a zero grace removes the object before its container stops
+		pre := metav1.Preconditions{UID: &held.UID, ResourceVersion: &held.ResourceVersion}
+		derr := pods.Delete(ctx, held.Name, metav1.DeleteOptions{GracePeriodSeconds: &grace, Preconditions: &pre})
+		if derr == nil || isNotFound(derr) {
+			return fmt.Errorf("k8s: warm pools: pool %s: the stored placeholder %s was changed and is deleted: %w", p.Name, held.Name, err)
+		}
+		if !apierrors.IsConflict(derr) {
+			return fmt.Errorf("k8s: warm pools: pool %s: delete the changed placeholder %s: %w", p.Name, held.Name, derr)
+		}
+	}
+	return fmt.Errorf("k8s: warm pools: pool %s: pod %s changed twice while it was judged and is left for a later pass", p.Name, pod.Name)
 }
 
 // removeWarmPod deletes a placeholder that must go whatever its version: one that holds something, or any placeholder
