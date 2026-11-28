@@ -200,7 +200,7 @@ func (s *Server) mdmDeviceVerdictFor(ctx context.Context, rn types.Runner) mdmDe
 	}
 	now := s.mdmNow()
 	if !mdmPossessionCurrent(rn.DeviceCertReportedAt, now) {
-		return mdmRefused(name + " has not presented an MDM device certificate in the last 12 hours.")
+		return mdmRefused("Wardyn has no current device certificate report for this Mac.")
 	}
 	pool := x509.NewCertPool()
 	for _, c := range roots {

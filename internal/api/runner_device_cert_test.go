@@ -930,23 +930,29 @@ func TestMDMDeviceVerdict_RefusalSentences(t *testing.T) {
 // stale and a future time (a clock set back) all refuse with the device-certificate sentence, and a runner whose
 // helper stops reporting is refused once the bound passes. The proof's signed time plays no part.
 func TestMDMDeviceVerdict_PossessionAge(t *testing.T) {
-	const want = "has not presented an MDM device certificate in the last 12 hours"
+	const want = "Wardyn has no current device certificate report for this Mac."
 	e := newMDMEnv(t)
 	e.serveCRL(e.crl(1, 72*time.Hour))
 	rn := e.runner(e.leaf(5, -time.Hour, 72*time.Hour))
+	refused := func(label string, v mdmDeviceVerdict) {
+		t.Helper()
+		if v.ok || v.notRequired || v.refusal != want {
+			t.Fatalf("%s: %+v, want the refusal %q", label, v, want)
+		}
+	}
 	at := func(d time.Duration) *time.Time { t := e.clock.now().Add(d); return &t }
 
 	mustPass(t, "current report", e.verdict(rn))
 	rn.DeviceCertReportedAt = nil
-	mustRefuse(t, "no report time", e.verdict(rn), want)
+	refused("no report time", e.verdict(rn))
 	rn.DeviceCertReportedAt = at(-mdmMaxPossessionAge + time.Second)
 	mustPass(t, "just inside the bound", e.verdict(rn))
 	rn.DeviceCertReportedAt = at(-mdmMaxPossessionAge)
-	mustRefuse(t, "exactly at the bound", e.verdict(rn), want)
+	refused("exactly at the bound", e.verdict(rn))
 	rn.DeviceCertReportedAt = at(-mdmMaxPossessionAge - time.Hour)
-	mustRefuse(t, "stale report time", e.verdict(rn), want)
+	refused("stale report time", e.verdict(rn))
 	rn.DeviceCertReportedAt = at(time.Second)
-	mustRefuse(t, "future report time", e.verdict(rn), want)
+	refused("future report time", e.verdict(rn))
 	rn.DeviceCertReportedAt = at(0)
 	mustPass(t, "reported this instant", e.verdict(rn))
 
@@ -957,11 +963,11 @@ func TestMDMDeviceVerdict_PossessionAge(t *testing.T) {
 	e.clock.add(mdmMaxPossessionAge - time.Minute)
 	mustPass(t, "before the bound, no new report", e.verdict(rn))
 	e.clock.add(2 * time.Minute)
-	mustRefuse(t, "past the bound, no new report", e.verdict(rn), want)
+	refused("past the bound, no new report", e.verdict(rn))
 	rn.DeviceCertReportedAt = at(0)
 	mustPass(t, "after a fresh report", e.verdict(rn))
 	e.clock.add(-time.Hour)
-	mustRefuse(t, "clock set back before the report", e.verdict(rn), want)
+	refused("clock set back before the report", e.verdict(rn))
 }
 
 // A renewed certificate passes beside a revoked old one; two revoked ones refuse with the last sentence.

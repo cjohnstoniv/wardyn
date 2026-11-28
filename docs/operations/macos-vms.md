@@ -140,12 +140,13 @@ A run's VM is deleted when the run ends. With `macos_vm.allow_kept_machines` on 
 - A certificate that is missing, expired, not yet valid, revoked or from another CA is refused with a sentence that says which.
 - Configure a CA that issues only device identities: any client-auth certificate, or one with no extended key usage, that the CA issues passes.
 - The CRL must be the CA's full CRL; a delta or partitioned CRL is refused. The control plane fetches it from its own network, follows at most 3 http or https redirects and refetches hourly.
-- Serve the CRL over https. Over http, a control plane that has just started takes any unexpired CRL signed by your CA as its first.
+- Serve the CRL over https. Over http, a control plane that has just started takes as its first any CRL your CA signed that is in force: from its start time up to, but not including, its next-update time.
 - It fails closed. A CRL that cannot be fetched is used until its next-update time or 24 hours after the last good fetch, whichever comes first. Then every Mac is refused until a fetch succeeds.
 - A CRL is in force from its this-update time up to, but not including, its next-update time. A list not yet valid is not used and never replaces one still in force; with none in force every Mac is refused.
-- After a failed fetch the control plane retries after 1 minute, doubling to 10 minutes. The refusal names the cause: `timeout`, `network`, `status`, `size`, `redirect`, `parse`, `signature`, `unsupported`, `expired` or `older`.
+- After a failed fetch the control plane retries after 1 minute, doubling to 10 minutes. The refusal names the cause: `timeout`, `network`, `status`, `size`, `redirect`, `parse`, `signature`, `unsupported`, `expired`, `not yet valid` or `older`. While it waits to retry, the refusal names the cause of the last fetch.
 - The macOS runner presents the device identities your MDM installed in the System keychain while a CA is set: when it connects and every 6 hours. A Mac that connects while no CA is set never reads the keychain. This has not yet been tried on a real Mac.
-- A Mac counts as holding its device key for 12 hours after the control plane last accepted its report. One whose last accepted report is older, or dated in the future, is refused until it presents again.
+- A Mac qualifies while the age of its last accepted report is at least 0 and under 12 hours. It is refused at exactly 12 hours. A report time ahead of the control plane's clock is refused until that clock reaches it.
+- Every placement checks this again. The refusal reads "Wardyn has no current device certificate report for this Mac." The Mac recovers with its next report from the helper, which repeats every 6 hours.
 - Setting a CA where none was set, or clearing it, ends each connected Mac runner's session once, within one 15-second ping interval. The runner reconnects with the new setting, and its running sandboxes keep running; a terminal open to one of them is disconnected.
 - Replacing one CA with another ends no session. Each Mac presents again at its next 6-hourly report or reconnect; until then, a Mac whose stored certificate is from the old CA is refused.
 - A runner on 0.11.0-rc.2 or 0.11.0-rc.3 reads the keychain whether or not a CA is set. A newer runner presents nothing to an organisation on 0.11.0-rc.3 or earlier.
