@@ -41,6 +41,9 @@ export interface McpServerLines {
 /** The host name of a key of AccessRow.hosts: a key may carry a port. */
 const hostOf = (key: string): string => key.replace(/:\d+$/, "");
 
+/** How the server matches a host against the organisation's allowlist (composer.ClampMember): trimmed and lower-cased. */
+const norm = (host: string): string => host.trim().toLowerCase();
+
 /** The draft's own inline definition of the server a row stands for, when the row is an inline one. */
 function inlineOf(row: AccessRow, intent: RunIntent) {
   const at = /^inline:(\d+)$/.exec(row.source.id ?? "");
@@ -51,7 +54,7 @@ function inlineOf(row: AccessRow, intent: RunIntent) {
 const startsWithNpx = (command: string | undefined): boolean => command?.split("/").pop() === "npx";
 
 export function mcpServerLines(access: AccessFacts | undefined, intent: RunIntent, warnings: readonly string[] | undefined): McpServerLines[] {
-  const dropped = droppedHosts(warnings);
+  const dropped = new Set([...droppedHosts(warnings)].map(norm));
   return (access?.rows ?? []).filter(isLocalMcp).map((row) => {
     const inline = inlineOf(row, intent);
     const policy = inline?.mcp?.sandbox?.policy;
@@ -61,7 +64,8 @@ export function mcpServerLines(access: AccessFacts | undefined, intent: RunInten
     const cpu = own?.cpu_millis || DEFAULT_CPU_MILLIS;
     const memory = own?.memory_mib || DEFAULT_MEMORY_MIB;
     const name = row.name;
-    const reachable = declared.filter((h) => !dropped.has(h));
+    // The hosts the run will reach beyond its own: what the draft declares less what the organisation's allowlist removed.
+    const reachable = [...new Map(declared.map((h) => [norm(h), h])).values()].filter((h) => !dropped.has(norm(h)));
     const lines: string[] = [NR_TOOLS.MCP_PROXY_CHECKS];
     // The run's hosts plus the server's own are what a server reaches under "Same as the run" only.
     if (mode === "same") lines.push(reachable.length ? NR_TOOLS.MCP_REACH_RUN_AND(name, reachable) : NR_TOOLS.MCP_REACH_RUN_ONLY(name));
@@ -74,7 +78,7 @@ export function mcpServerLines(access: AccessFacts | undefined, intent: RunInten
       summary: NR_TOOLS.MCP_SUMMARY([
         NR_TOOLS.MCP_OWN_CHIP,
         ...(MODE_LABEL[mode] ? [MODE_LABEL[mode]] : []),
-        ...(mode === "same" && declared.length > 0 ? [NR_TOOLS.MCP_SUMMARY_MORE_HOSTS(declared.length)] : []),
+        ...(mode === "same" && reachable.length > 0 ? [NR_TOOLS.MCP_SUMMARY_MORE_HOSTS(reachable.length)] : []),
         NR_TOOLS.MCP_SUMMARY_RESOURCES(cpuNumber(cpu), memory),
       ]),
       lines,

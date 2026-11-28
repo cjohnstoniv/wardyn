@@ -26,16 +26,27 @@ describe("Review's lines for a server that starts from a command", () => {
     expect(s).toMatchObject({
       name: "docs-search",
       chip: "Own sandbox",
-      summary: "Own sandbox · Same as the run · 2 more hosts · 0.5 CPU, 512 MiB",
+      summary: "Own sandbox · Same as the run · 1 more host · 0.5 CPU, 512 MiB",
       lines: ["Wardyn's proxy checks every call to this server's tools against your rules.", "Data the agent sends to docs-search can reach: this run's hosts and docs.example.com."],
       npxWarning: "docs-search starts with npx, and its sandbox can't reach the package registry. Add the registry to its hosts, or it won't start.",
     });
   });
 
-  it("counts the declared hosts as typed, even one the organisation drops, and says this run's hosts alone when none is left", () => {
-    const s = lines(row(), DRAFT, ["dropped 2 egress domain(s) not in operator allowlist: docs.example.com,api.example.com"]);
-    expect(s.summary).toContain("2 more hosts");
-    expect(s.lines[1]).toBe(NR_TOOLS.MCP_REACH_RUN_ONLY("docs-search"));
+  const summaryAndReach = (warnings: string[] | undefined) => {
+    const s = lines(row(), DRAFT, warnings);
+    return [s.summary, s.lines[1]];
+  };
+
+  it.each([
+    ["none removed", undefined, "Own sandbox · Same as the run · 2 more hosts · 0.5 CPU, 512 MiB", NR_TOOLS.MCP_REACH_RUN_AND("docs-search", ["docs.example.com", "api.example.com"])],
+    ["one of two removed", ["dropped 1 egress domain(s) not in operator allowlist: api.example.com"], "Own sandbox · Same as the run · 1 more host · 0.5 CPU, 512 MiB", NR_TOOLS.MCP_REACH_RUN_AND("docs-search", ["docs.example.com"])],
+    ["both removed", ["dropped 2 egress domain(s) not in operator allowlist: docs.example.com,api.example.com"], "Own sandbox · Same as the run · 0.5 CPU, 512 MiB", NR_TOOLS.MCP_REACH_RUN_ONLY("docs-search")],
+    ["one removed, named in other case", ["dropped 1 egress domain(s) not in operator allowlist: API.Example.com"], "Own sandbox · Same as the run · 1 more host · 0.5 CPU, 512 MiB", NR_TOOLS.MCP_REACH_RUN_AND("docs-search", ["docs.example.com"])],
+  ])("counts the hosts the run will reach after the organisation's allowlist: %s", (_case, warnings, summary, reach) => {
+    expect(summaryAndReach(warnings)).toEqual([summary, reach]);
+  });
+
+  it("says no count when the server declares none, and counts one host in the singular", () => {
     expect(lines(row({ hosts: [] })).summary).toBe(["Own sandbox", "Same as the run", "0.5 CPU, 512 MiB"].join(DOT));
     expect(lines(row({ hosts: ["docs.example.com"] })).summary).toContain("1 more host" + DOT);
   });

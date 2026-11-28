@@ -80,6 +80,7 @@ Every new or changed string of the console surfaces for an MCP server that start
 | `MCP_ROW.refusedDown("docs-search")` | Refused: docs-search's sandbox is not running. |
 | `MCP_ROW.source("docs-search")` | from docs-search's sandbox |
 | `MCP_CONTAINMENT.waitingToStop("docs-search")` | Waiting for docs-search's sandbox to stop. |
+| `NR_TOOLS.MCP_REACH_RUN_ONLY("docs-search")` | Data the agent sends to docs-search can reach: this run's hosts. |
 
 ## Proposed strings
 
@@ -88,4 +89,3 @@ Not in the approved copy. Each follows the rule of the line beside it and is pin
 | Key | String |
 |---|---|
 | `NR_TOOLS.MCP_SUMMARY_MORE_HOSTS(1)` | 1 more host |
-| `NR_TOOLS.MCP_REACH_RUN_ONLY("docs-search")` | Data the agent sends to docs-search can reach: this run's hosts. |
