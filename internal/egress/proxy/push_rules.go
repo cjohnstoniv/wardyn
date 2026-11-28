@@ -432,7 +432,8 @@ func (p *Proxy) applyPushRules(w http.ResponseWriter, r *http.Request, body io.R
 			target.writeToGit = func(w http.ResponseWriter, msg string) { writeADOGitRefusal(w, head, msg) }
 		}
 		if len(buf) > maxHeldPushBytes {
-			// Not kept for the hold: the run's LLM inspection shares the budget it is charged to.
+			// Not kept for the hold: the run's LLM inspection shares the budget it is charged to. Given back
+			// before the approval is asked for, so no wait on the control plane holds the charge.
 			target.dropPush = func() { buf = nil; release() }
 		}
 		if !p.holdPush(w, r, rules, review, target, subject, deny) {
