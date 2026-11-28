@@ -227,8 +227,9 @@ func (s *Server) sponsorCapCeiling(ctx context.Context, c governanceCeiling) (go
 	return out, nil
 }
 
-// meetSponsorCeiling is c narrowed to what sponsor's own request would get. An ungoverned sponsor (an admin
-// while admin runs are not governed) bounds nothing, so c stands.
+// meetSponsorCeiling is c narrowed to what sponsor's own request would get, or narrower: push_rules.hold_unattended
+// is "refuse" unless the sponsor's ceiling holds (composer.OverlayOf). An ungoverned sponsor (an admin while admin
+// runs are not governed) bounds nothing, so c stands.
 func (s *Server) meetSponsorCeiling(ctx context.Context, sponsor string, c governanceCeiling) (governanceCeiling, error) {
 	id, err := s.resolveSponsorIdentity(ctx, sponsor)
 	if err != nil {
@@ -264,6 +265,10 @@ func (s *Server) meetSponsorCeiling(ctx context.Context, sponsor string, c gover
 	// The meet's result stands whether or not a knob below names it: a limit only the sponsor tightens (an exec
 	// denial, a numeric maximum) is in res.Limits and must reach the request's checks.
 	changes := boundaryChanges(c.Spec, res.Ceiling, c.Limits, res.Limits)
+	// A refuse-only push_rules where neither side had one is the meet spelling out the runtime's unset: no narrowing.
+	changes = slices.DeleteFunc(changes, func(ch boundaryChange) bool {
+		return ch.Knob == "push_rules" && refuseOnlyPush(c.Spec.PushRules) && refuseOnlyPush(res.Ceiling.PushRules)
+	})
 	knobs := make(map[string]policyref.Provenance, len(c.restrictionKnobs)+len(changes))
 	for k, v := range c.restrictionKnobs {
 		knobs[k] = v
@@ -458,4 +463,9 @@ func (s *Server) sponsorEgressHostAllowed(ctx context.Context, sponsor string, r
 	sctx, stop := sponsorContext(ctx, id, runContextChoice(run))
 	defer stop()
 	return s.newCapBatch(sctx).allowed(sctx, capEgressHost, host)
+}
+
+// refuseOnlyPush reports whether p sets no push rule but an unattended hold's refusal: it pushes as no rules do.
+func refuseOnlyPush(p *types.PushRulesSpec) bool {
+	return p == nil || (!p.IsSet() && p.HoldSeconds == 0 && p.HoldUnattended != types.HoldUnattendedHold)
 }
