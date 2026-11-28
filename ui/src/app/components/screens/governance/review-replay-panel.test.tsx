@@ -6,7 +6,7 @@
 // The replay on a change's page: the numbers it is given, the basis line beside them, the runs it lists, and nothing at
 // all when the assistant is off or the change has no host rules to compare.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { assistant, type AssistantReplay } from "../../../lib/api/assistant";
 import { HttpError } from "../../../lib/api/core";
@@ -57,6 +57,12 @@ const show = () =>
     </MemoryRouter>,
   );
 
+// Lets the answer, or the refusal, reach the panel before anything is asserted about what it did not show.
+const settle = () =>
+  act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
 beforeEach(() => replay.mockReset().mockResolvedValue(ANSWER));
 afterEach(cleanup);
 
@@ -65,7 +71,8 @@ describe("the replay on a change's page", () => {
     show();
     await screen.findByTestId("review-replay");
     expect(replay).toHaveBeenCalledTimes(1);
-    expect(replay.mock.calls[0][0]).toEqual({ target_kind: "change", target: "c1", draft: {} });
+    expect(replay.mock.calls[0][0]).toEqual({ target_kind: "change", target: "c1" });
+    expect(replay.mock.calls[0][0]).not.toHaveProperty("draft");
   });
 
   it("renders the numbers it is given, in the sentence and the tiles", async () => {
@@ -97,20 +104,27 @@ describe("the replay on a change's page", () => {
     expect(rows[1]).toHaveTextContent("svc-settlement");
   });
 
+  it("words one run and one host in the singular, and names no hosts when the change allows none", () => {
+    expect(T.REPLAY_SENTENCE(1, 1, 1)).toBe("1 run refused today at the 1 new host would be allowed; 1 allowed today would be refused.");
+    expect(T.REPLAY_SENTENCE(4, 0, 2)).toBe("4 runs refused today would be allowed; 2 allowed today would be refused.");
+  });
+
   it("renders nothing when the answer has no host rules to compare", async () => {
     replay.mockResolvedValue({ ...ANSWER, computed: false });
     const { container } = show();
     await vi.waitFor(() => expect(replay).toHaveBeenCalled());
+    await settle();
     expect(container).toBeEmptyDOMElement();
   });
 
   it("renders nothing when the assistant is off, and the server's sentence for any other refusal", async () => {
-    replay.mockRejectedValue(new HttpError(403, "The assistant is off.", "assistant_off"));
+    replay.mockImplementation(() => Promise.reject(new HttpError(403, "The assistant is off.", "assistant_off")));
     const off = show();
     await vi.waitFor(() => expect(replay).toHaveBeenCalled());
+    await settle();
     expect(off.container).toBeEmptyDOMElement();
     off.unmount();
-    replay.mockRejectedValue(new Error("Could not read the run history."));
+    replay.mockImplementation(() => Promise.reject(new Error("Could not read the run history.")));
     show();
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not read the run history.");
   });

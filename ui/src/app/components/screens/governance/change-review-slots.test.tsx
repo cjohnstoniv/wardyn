@@ -94,7 +94,7 @@ const preview = vi.spyOn(assistant, "postPreview");
 const create = vi.spyOn(assistant, "createSession");
 const replay = vi.spyOn(assistant, "postReplay");
 vi.spyOn(assistant, "postMessage").mockResolvedValue({ seq: 1 });
-vi.spyOn(assistant, "endSession").mockResolvedValue(undefined);
+const end = vi.spyOn(assistant, "endSession");
 vi.spyOn(assistant, "streamEvents").mockImplementation(() => new FakeSource("stub") as unknown as EventSource);
 
 // The page lays out on its own width, which jsdom does not measure.
@@ -125,6 +125,7 @@ beforeEach(() => {
   availability.mockReset().mockResolvedValue({ state: "ready", provider_name: "Alpha" });
   preview.mockReset().mockResolvedValue({ provider: "Alpha", model: "m", sections: [], digest: "d", letters: {}, never_sent: [], tools: [] });
   create.mockReset().mockResolvedValue({ id: "s-1", state: "starting", provider: "Beta", model: "m", letters: {} });
+  end.mockReset().mockResolvedValue(undefined);
   replay.mockReset().mockResolvedValue({
     RunsInScope: 10,
     RunsCounted: 10,
@@ -155,13 +156,29 @@ describe("the page at 1440 px", () => {
     expect(screen.queryByRole("button", { name: T.REVIEW_TITLE })).toBeNull();
   });
 
+  it("asks the assistant's routes nothing until the open button is pressed", async () => {
+    stubWidth(1440);
+    renderPage(change());
+    const open = await screen.findByRole("button", { name: T.REVIEW_OPEN });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    for (const route of [availability, preview, create]) expect(route).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("review-assistant-panel")).toBeNull();
+    await userEvent.click(open);
+    expect(await screen.findByTestId("review-assistant-panel")).toBeInTheDocument();
+    expect(availability).toHaveBeenCalledWith("review");
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it("shows the replay under the impact, and the chip in the header of a change drafted with AI", async () => {
     stubWidth(1440);
     renderPage(change({ drafted_with_session: "s-9" }));
     expect(await screen.findByText(T.DRAFTED_BY_PROPOSER)).toBeInTheDocument();
     await userEvent.click(await screen.findByRole("tab", { name: CHANGE_REVIEW.IMPACT }));
     const panel = await screen.findByTestId("review-replay");
-    expect(replay).toHaveBeenCalledWith({ target_kind: "change", target: "c1", draft: {} }, expect.anything());
+    expect(replay.mock.calls[0][0]).toEqual({ target_kind: "change", target: "c1" });
+    expect(replay.mock.calls[0][0]).not.toHaveProperty("draft");
     expect(screen.getByTestId("change-impact").compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
@@ -176,6 +193,7 @@ describe("the page at 1440 px", () => {
     stubWidth(1440);
     renderPage(change());
     const grid = await screen.findByTestId("change-review-grid");
+    await userEvent.click(await screen.findByRole("button", { name: T.REVIEW_OPEN }));
     await screen.findByTestId("review-assistant-preview");
     // The impact line settles first, so the snapshot is of a page that has finished loading.
     await screen.findByTestId("change-impact-summary");
@@ -199,15 +217,41 @@ describe("the page at 1440 px", () => {
 });
 
 describe("the page at 390 px", () => {
-  it("has the sheet button in the header and no column, and the button opens the same panel", async () => {
+  it("has the sheet button in the header and no column, and asks nothing until the button is pressed", async () => {
     stubWidth(390);
     renderPage(change());
     const open = await screen.findByRole("button", { name: T.REVIEW_TITLE });
     expect(screen.getByTestId("change-review-page")).toHaveAttribute("data-layout", "stacked");
     expect(screen.queryByTestId("review-assistant-column")).toBeNull();
-    expect(availability).not.toHaveBeenCalled();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    for (const route of [availability, preview, create]) expect(route).not.toHaveBeenCalled();
     await userEvent.click(open);
     expect(await screen.findByTestId("review-assistant-panel")).toBeInTheDocument();
     expect(availability).toHaveBeenCalledWith("review");
+  });
+
+  it("keeps the conversation when the sheet is closed and opened again, and ends it only when the page goes", async () => {
+    stubWidth(390);
+    const { unmount } = renderPage(change());
+    await userEvent.click(await screen.findByRole("button", { name: T.REVIEW_TITLE }));
+    await userEvent.click(await screen.findByRole("button", { name: T.REVIEW_EXPLAIN }));
+    await screen.findByTestId("review-assistant-chat");
+    const source = FakeSource.all[FakeSource.all.length - 1];
+    act(() => {
+      source.emit({ seq: 1, kind: "state", payload: { state: "ready" }, created_at: aheadByHours(-1) });
+      source.emit({ seq: 2, kind: "text", payload: { text: "A first answer." }, created_at: aheadByHours(-1) });
+    });
+    await screen.findByText("A first answer.");
+    await userEvent.click(screen.getByRole("button", { name: T.REVIEW_CLOSE }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(end).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: T.REVIEW_TITLE }));
+    expect(await screen.findByText("A first answer.")).toBeVisible();
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(end).not.toHaveBeenCalled();
+    unmount();
+    await vi.waitFor(() => expect(end).toHaveBeenCalledWith("s-1"));
   });
 });

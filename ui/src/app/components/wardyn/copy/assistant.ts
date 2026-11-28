@@ -218,7 +218,7 @@ export const ASSISTANT = {
   REVIEW_NOTE: "Suggestions only. The assistant never approves, rejects or edits. A person decides.", // PROPOSED: change-review board
   REVIEW_AUDIT:
     "Each answer gets an audit row: you, the provider, the model, digests of the question and answer, and the tools it called. The full conversation is kept with its run, for that run's retention.", // PROPOSED: change-review board
-  REVIEW_AUDIT_LINK: "Open the audit row", // PROPOSED: change-review board
+  REVIEW_AUDIT_LINK: "Open the audit rows", // PROPOSED: change-review board
   REVIEW_EXPLAIN: "Explain like I'm new", // PROPOSED: change-review board
   REVIEW_ASK_PLACEHOLDER: "Ask about this change…", // PROPOSED: change-review board
   REVIEW_TRY_ASKING: "Try asking", // PROPOSED: change-review board
@@ -227,8 +227,7 @@ export const ASSISTANT = {
   REVIEW_Q_NARROWER: "Is there a narrower way to do this?", // PROPOSED: change-review board
   REVIEW_EMPTY:
     "Nothing has been asked yet. The assistant writes only when you ask, with your own credential for a provider your organisation marked for assistants.", // PROPOSED: change-review board
-  REVIEW_READS:
-    "It reads this change as untrusted input, its checks, and run counts for the last 30 days, at your read level and at most a security admin's. It can't change anything.", // PROPOSED: change-review board
+  REVIEW_READS: "Reads what you can read, never more than a security admin can.", // PROPOSED: not on the board (the board's longer line is reworded)
   REVIEW_CAN_BE_WRONG: "Answers can be wrong. Check the fields it cites.", // PROPOSED: change-review board
   REVIEW_SENT_TYPED: "What you type, as you type it", // PROPOSED: change-review board
   REVIEW_SENT_CHECKS: "Check results: the verdict, risk and dry-run counts", // PROPOSED: change-review board
@@ -239,12 +238,15 @@ export const ASSISTANT = {
   // After a reload the creation answer that named the provider is gone, and no route reads it back.
   REVIEW_PROVIDER_GONE: "Provider not shown after a reload", // PROPOSED: not on the board
   REVIEW_ENDED: "The assistant has ended this conversation.", // PROPOSED: not on the board
+  REVIEW_OPEN: "Ask the review assistant", // PROPOSED: not on the board
+  REVIEW_CLOSE: "Close", // PROPOSED: not on the board
 
   // ---- the review page: the replay against past runs ----
   REPLAY_TITLE: (unit: string) => `Last 30 days of runs under ${unit}, replayed`, // PROPOSED: change-review board
   REPLAY_LEAD: "Each run's recorded egress decisions checked against the change. Nothing runs again.", // PROPOSED: change-review board
+  // k is the number of hosts the change newly allows; with none, the sentence names no hosts.
   REPLAY_SENTENCE: (n: number, k: number, m: number) =>
-    `${n} runs refused today at the ${k} new hosts would be allowed; ${m} allowed today would be refused.`, // PROPOSED: change-review board
+    `${n} ${n === 1 ? "run" : "runs"} refused today${k > 0 ? ` at the ${k} new ${k === 1 ? "host" : "hosts"}` : ""} would be allowed; ${m} allowed today would be refused.`, // PROPOSED: change-review board
   REPLAY_TILE_RUNS: "runs in 30 days", // PROPOSED: change-review board
   REPLAY_TILE_ALLOWED: "runs refused today would be allowed", // PROPOSED: change-review board
   REPLAY_TILE_REFUSED: "runs allowed today would be refused", // PROPOSED: change-review board

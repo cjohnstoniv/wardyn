@@ -4,8 +4,8 @@
  */
 
 // What the last 30 days of runs would have met under this change's host rules, from each run's recorded egress
-// decisions. No model runs and nothing is written. The question names the change, and the server reads the change's
-// own stored payload as the draft, so the console sends no payload of its own. The run list is the server's: only
+// decisions. No model runs and nothing is written. The question names the change and carries no draft, so the server
+// reads the change's own stored payload; the console sends no payload of its own. The run list is the server's: only
 // runs the reader may open. The assistant being off is not an error here, the panel just has nothing to show.
 import * as React from "react";
 import { Link } from "react-router-dom";
@@ -69,7 +69,7 @@ export function ReviewReplayPanel({ change }: { change: GovernanceChange }) {
     const controller = new AbortController();
     setAnswer(null);
     assistant
-      .postReplay({ target_kind: "change", target: change.id, draft: {} }, controller.signal)
+      .postReplay({ target_kind: "change", target: change.id }, controller.signal)
       .then((result) => !controller.signal.aborted && setAnswer({ result }))
       .catch((e: unknown) => {
         if (controller.signal.aborted) return;

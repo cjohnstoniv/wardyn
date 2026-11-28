@@ -54,7 +54,7 @@ const CHANGE: GovernanceChange = {
   proposed_by: "rory@example.com",
   proposed_at: aheadByHours(-2),
   expires_at: aheadByHours(20),
-  diff: { before: {}, after: {}, changed: [] },
+  diff: { before: {}, after: {}, changed: ["ceiling.allowed_domains"] },
 };
 
 const PREVIEW: AssistantPreview = {
@@ -144,6 +144,34 @@ describe("before the first question", () => {
     await screen.findByTestId("review-assistant-preview");
     expect(screen.getByRole("note")).toHaveTextContent(T.REVIEW_NOTE);
     expect(screen.queryAllByRole("button", { name: DECIDING })).toHaveLength(0);
+  });
+});
+
+describe("the suggested questions", () => {
+  const withChange = (over: Partial<GovernanceChange>) => {
+    render(
+      <MemoryRouter>
+        <OperatorProvider operator={false} principal="bo@example.com">
+          <ReviewAssistantPanel change={{ ...CHANGE, ...over }} />
+        </OperatorProvider>
+      </MemoryRouter>,
+    );
+  };
+
+  it("offers the run counts for a change that carries hosts and the barrier floor for one that carries a floor", async () => {
+    withChange({ diff: { before: {}, after: {}, changed: ["ceiling.allowed_domains", "ceiling.min_confinement_class"] } });
+    await screen.findByTestId("review-assistant-preview");
+    expect(screen.getByRole("button", { name: T.REVIEW_Q_REFUSED })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: T.REVIEW_Q_VAULT })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: T.REVIEW_Q_NARROWER })).toBeInTheDocument();
+  });
+
+  it("offers neither for a change with no hosts and no floor", async () => {
+    withChange({ target_kind: "governance_membership", diff: { before: {}, after: {}, changed: ["members"] } });
+    await screen.findByTestId("review-assistant-preview");
+    expect(screen.queryByRole("button", { name: T.REVIEW_Q_REFUSED })).toBeNull();
+    expect(screen.queryByRole("button", { name: T.REVIEW_Q_VAULT })).toBeNull();
+    expect(screen.getByRole("button", { name: T.REVIEW_Q_NARROWER })).toBeInTheDocument();
   });
 });
 
@@ -242,10 +270,36 @@ describe("the stamp and the audit row", () => {
 });
 
 describe("ending", () => {
-  it("ends the session it started when the panel goes", async () => {
+  it("ends the session it started, and closes its reads, when the panel goes", async () => {
     await ask();
+    const source = FakeSource.all[FakeSource.all.length - 1];
+    expect(source.closed).toBe(false);
     cleanup();
     await vi.waitFor(() => expect(end).toHaveBeenCalledWith(SESSION.id));
+    expect(source.closed).toBe(true);
+  });
+
+  it("says nothing about an ending the person chose with End, and offers a new start", async () => {
+    await ask();
+    await push(ev("state", { state: "ready" }));
+    await userEvent.click(screen.getByRole("button", { name: T.END }));
+    expect(await screen.findByRole("button", { name: T.START_AGAIN })).toBeInTheDocument();
+    expect(end).toHaveBeenCalledWith(SESSION.id);
+    expect(screen.queryByText(T.REVIEW_ENDED)).toBeNull();
+  });
+
+  it("says the assistant ended the conversation when the server ended it", async () => {
+    await ask();
+    await push(ev("state", { state: "ready" }), ev("state", { state: "ended" }));
+    expect(await screen.findByText(T.REVIEW_ENDED)).toBeInTheDocument();
+  });
+
+  it("offers Try again when the first reads fail, and reads again", async () => {
+    availability.mockRejectedValueOnce(new Error("No route to the server."));
+    show();
+    expect(await screen.findByRole("alert")).toHaveTextContent("No route to the server.");
+    await userEvent.click(screen.getByRole("button", { name: T.TRY_AGAIN }));
+    expect(await screen.findByTestId("review-assistant-preview")).toBeInTheDocument();
   });
 
   it("says plainly when the provider did not answer, and offers a new start", async () => {

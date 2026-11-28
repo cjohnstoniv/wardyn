@@ -55,7 +55,15 @@ type Phase =
   | { name: "session"; session: AssistantSessionView };
 
 const SENT = [T.REVIEW_SENT_TYPED, T.REVIEW_SENT_CHECKS, T.REVIEW_SENT_POLICY, T.REVIEW_SENT_CHANGE, T.REVIEW_SENT_HISTORY];
-const QUESTIONS = [T.REVIEW_Q_REFUSED, T.REVIEW_Q_VAULT, T.REVIEW_Q_NARROWER];
+
+// The suggested questions that fit the change: the run counts and the barrier floor only make sense for a change
+// that carries hosts or a barrier floor.
+function questionsFor(change: GovernanceChange): string[] {
+  const paths = change.diff.changed;
+  const hosts = change.target_kind === "egress_baseline" || paths.some((p) => p.endsWith("allowed_domains"));
+  const floor = paths.some((p) => p.endsWith("min_confinement_class"));
+  return [...(hosts ? [T.REVIEW_Q_REFUSED] : []), ...(floor ? [T.REVIEW_Q_VAULT] : []), T.REVIEW_Q_NARROWER];
+}
 
 function SentPreview({ preview }: { preview: AssistantPreview }) {
   return (
@@ -94,6 +102,8 @@ export function ReviewAssistantPanel({ change }: { change: GovernanceChange }) {
   const [text, setText] = React.useState("");
   const [starting, setStarting] = React.useState(false);
   const [chatError, setChatError] = React.useState<string | null>(null);
+  // The person pressed End: the conversation is over by their own choice, and no sentence says otherwise.
+  const [endedByPerson, setEndedByPerson] = React.useState(false);
   const [streamFailed, setStreamFailed] = React.useState<{ message: string; reconnect: () => void } | null>(null);
   const [, lifecycleChanged] = React.useReducer((n: number) => n + 1, 0);
   const current = React.useRef<SessionLifecycle<null> | null>(null);
@@ -136,6 +146,7 @@ export function ReviewAssistantPanel({ change }: { change: GovernanceChange }) {
     setTurnEnds([]);
     setStreamFailed(null);
     setChatError(null);
+    setEndedByPerson(false);
     setPhase({ name: "loading" });
     try {
       const answer = await assistant.getMyAssistant("review");
@@ -277,7 +288,10 @@ export function ReviewAssistantPanel({ change }: { change: GovernanceChange }) {
           <h3 className="text-base font-medium text-foreground">{T.REVIEW_TITLE}</h3>
         </div>
         {life?.writable && (
-          <Button type="button" variant="ghost" size="sm" onClick={() => void life.end().then((failure) => failure === null && life.signal("ended"))}>
+          <Button type="button" variant="ghost" size="sm" onClick={() => {
+              setEndedByPerson(true);
+              void life.end().then((failure) => failure === null && life.signal("ended"));
+            }}>
             {T.END}
           </Button>
         )}
@@ -296,9 +310,14 @@ export function ReviewAssistantPanel({ change }: { change: GovernanceChange }) {
       <div className="flex min-w-0 flex-col gap-3 p-3.5">
         {phase.name === "unavailable" && <AssistantAvailability state={phase.why.state} providerId={phase.why.providerId} providerName={phase.why.providerName} kindLabel={kindLabel(change.target_kind)} onRetry={() => void begin()} />}
         {phase.name === "failed" && (
-          <p role="alert" className="text-body text-danger">
-            {phase.message}
-          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <p role="alert" className="text-body text-danger">
+              {phase.message}
+            </p>
+            <Button type="button" size="sm" variant="outline" onClick={() => void begin()}>
+              {T.TRY_AGAIN}
+            </Button>
+          </div>
         )}
         {phase.name === "ready" && (
           <>
@@ -353,9 +372,11 @@ export function ReviewAssistantPanel({ change }: { change: GovernanceChange }) {
         )}
         {over && (
           <div className="flex flex-wrap items-center gap-2">
-            <p className="text-body text-muted-foreground">
-              {fold.providerError && session ? T.PROVIDER_ERROR(session.provider) : fold.toolsUnavailable ? T.TOOLS_UNAVAILABLE : T.REVIEW_ENDED}
-            </p>
+            {!endedByPerson && (
+              <p className="text-body text-muted-foreground">
+                {fold.providerError && session ? T.PROVIDER_ERROR(session.provider) : fold.toolsUnavailable ? T.TOOLS_UNAVAILABLE : T.REVIEW_ENDED}
+              </p>
+            )}
             <Button type="button" size="sm" variant="outline" onClick={() => void begin()}>
               {T.START_AGAIN}
             </Button>
@@ -371,7 +392,7 @@ export function ReviewAssistantPanel({ change }: { change: GovernanceChange }) {
             <div>
               <p className="label-eyebrow">{T.REVIEW_TRY_ASKING}</p>
               <div className="mt-1.5 flex flex-wrap gap-1.5">
-                {QUESTIONS.map((q) => (
+                {questionsFor(change).map((q) => (
                   <button
                     key={q}
                     type="button"
