@@ -38,10 +38,12 @@ type assistantDraftFinder interface {
 	DraftingAssistantSession(ctx context.Context, principal, kind, key string, endedAfter time.Time) (uuid.UUID, error)
 }
 
-// provenanceTarget is the session target a save is drafted from: a new run or template has no id, an updated
-// template or a unit has one. Only a run, a template create or update and a unit create or update can be
-// drafted in a session; every other save, a unit delete included, is never marked. kind is a save site's kind:
-// run, template or a governance target kind.
+// provenanceTarget is the session target a save is drafted from: a new run, template or unit has no id, an
+// updated template or unit has one. A new unit's key is the id the server gave it, which no session can name
+// before the save: its session is the person's own unit session opened with no id, never one on an existing
+// unit. Only a run, a template create or update and a unit create or update can be drafted in a session; every
+// other save, a unit delete included, is never marked. kind is a save site's kind: run, template or a
+// governance target kind.
 func provenanceTarget(kind, op, key string) (sessionKind, sessionKey string, ok bool) {
 	switch kind {
 	case types.AssistantTargetRun:
@@ -54,7 +56,10 @@ func provenanceTarget(kind, op, key string) (sessionKind, sessionKey string, ok 
 			return types.AssistantTargetTemplate, key, true
 		}
 	case types.GovernanceTargetUnit:
-		if (op == "create" || op == "update") && key != "" {
+		switch {
+		case op == "create" && key != "":
+			return types.AssistantTargetUnit, "", true
+		case op == "update" && key != "":
 			return types.AssistantTargetUnit, key, true
 		}
 	}

@@ -24,6 +24,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A governance limit set after a session opened now closes an open UI-app socket, noVNC or sign-in display, or inbound app socket within about a minute, and ends a desktop sign-in as an expired one ends; an open SSH connection made with a registered key still runs until it ends (#3943).
 - The console says a change waits for approval, not for a second person, where a change may need more than one approval.
 
+### Fixed
+
+- Assistant drafts: a new unit saved from your own assistant draft, held for approval or applied directly by a unit admin, is now marked like an edited unit; before, only a save of an existing unit could be.
+
 ### Before you upgrade
 
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on
