@@ -14,7 +14,7 @@ import (
 // agree with the refresh's cliSessionEnded on the idle term, not only on the absolute end.
 func TestCLISessionLive_IdleEndIsTheEnd(t *testing.T) {
 	s := &Server{cfg: Config{CLISignIn: CLISignInConfig{SessionIdle: time.Hour}}}
-	t0 := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	t0 := time.Now().UTC().Truncate(time.Second)
 	key := []byte("0123456789abcdef0123456789abcdef")
 	row := store.CLISessionRow{Identity: store.CLIIdentity{Principal: "ada"}, PublicKey: key,
 		CreatedAt: t0, LastRefreshAt: t0, ExpiresAt: t0.Add(30 * 24 * time.Hour)}
