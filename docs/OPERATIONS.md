@@ -471,6 +471,14 @@ while IFS= read -r v <&3; do
   esac
 done 3< "$B/drives.held"
 mv "$B/drives.list.tmp" "$B/drives.list"
+#    A label record is usable when it holds exactly one wardyn.drive line,
+#    whose whole value is one drive id, exactly one wardyn.home line, which is
+#    not empty, and the wardyn.managed=true line. usable prints that drive id.
+usable() {
+  [ "$(grep -c '^wardyn\.drive=' "$1" 2>/dev/null)" = 1 ] && [ "$(grep -c '^wardyn\.home=' "$1")" = 1 ] &&
+    grep -q '^wardyn\.home=.' "$1" && grep -qxF 'wardyn.managed=true' "$1" &&
+    sed -n 's/^wardyn\.drive=//p' "$1" | grep -xE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+}
 while IFS= read -r v <&3; do
   docker run --rm -v "$v":/from -v "$B":/to alpine \
     tar czf "/to/$v.tar.gz" -C /from . &&
@@ -479,13 +487,11 @@ while IFS= read -r v <&3; do
     "$v" > "$B/$v.labels.tmp" ||
   { echo "STOP: $v is not backed up with its labels"; exit 1; }
   n=$(docker volume inspect --format '{{len .Labels}}' "$v")
-  if [ "$n" = "$(wc -l < "$B/$v.labels.tmp")" ] &&
-    grep -q '^wardyn.drive=.' "$B/$v.labels.tmp" &&
-    grep -q '^wardyn.home=.' "$B/$v.labels.tmp"; then
+  if [ "$n" = "$(wc -l < "$B/$v.labels.tmp")" ] && usable "$B/$v.labels.tmp" >/dev/null; then
     mv "$B/$v.labels.tmp" "$B/$v.labels"
   else
     mv "$B/$v.labels.tmp" "$B/$v.unresolved"
-    echo "UNRESOLVED: $v has no drive label, or one line per label cannot hold it: see below"
+    echo "UNRESOLVED: $v has no usable drive, home and managed labels, or one line per label cannot hold it: see below"
   fi
 done 3< "$B/drives.list"
 if [ -f "$B/drives.retired" ]; then
@@ -670,17 +676,26 @@ fi
 #    volume to anyone but its owner: put it back exactly as recorded, and never
 #    work out a value from whoever holds the drive and home now.
 [ -f "$B/drives.list" ] || { echo "STOP: $B has no drives.list: see below"; exit 1; }
+ids=$(docker compose -f deploy/compose/docker-compose.yaml exec -T postgres psql -U wardyn -d wardyn -Atc \
+  "SELECT id FROM user_drives" < /dev/null) || { echo "STOP: the restored database's drives could not be read"; exit 1; }
+#    A label record is usable when it holds exactly one wardyn.drive line,
+#    whose whole value is one drive id, exactly one wardyn.home line, which is
+#    not empty, and the wardyn.managed=true line. usable prints that drive id.
+usable() {
+  [ "$(grep -c '^wardyn\.drive=' "$1" 2>/dev/null)" = 1 ] && [ "$(grep -c '^wardyn\.home=' "$1")" = 1 ] &&
+    grep -q '^wardyn\.home=.' "$1" && grep -qxF 'wardyn.managed=true' "$1" &&
+    sed -n 's/^wardyn\.drive=//p' "$1" | grep -xE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+}
 h=
 while IFS= read -r v <&3; do
   f="$v.tar.gz"; l="$B/$v.labels"
   [ -f "$B/$f" ] || { echo "STOP: $f is missing"; exit 1; }
-  id=$(sed -n 's/^wardyn.drive=//p' "$l" 2>/dev/null || true)
-  [ ! -e "$B/$v.unresolved" ] && grep -qx 'wardyn.managed=true' "$l" && grep -q '^wardyn.home=.' "$l" &&
-    printf '%s' "$id" | grep -Eqx '[0-9a-f-]{36}' ||
+  id=$(usable "$l" 2>/dev/null) || id=
+  [ ! -e "$B/$v.unresolved" ] && [ -n "$id" ] ||
     { echo "HOLD: $f has no usable label record: see below"; h=1; continue; }
-  docker compose -f deploy/compose/docker-compose.yaml exec -T postgres \
-    psql -U wardyn -d wardyn -tAc "SELECT 1 FROM user_drives WHERE id = '$id'" |
-    grep -qx 1 || { echo "STOP: the restored database has no drive $id"; exit 1; }
+  own=
+  for i in $ids; do [ "$i" != "$id" ] || own=1; done
+  [ -n "$own" ] || { echo "STOP: the restored database has no drive $id"; exit 1; }
   if docker volume inspect "$v" >/dev/null 2>&1; then
     echo "SKIP: $v already exists: see below"; h=1; continue
   fi
@@ -696,6 +711,11 @@ while IFS= read -r v <&3; do
     { echo "STOP: $v is not restored"; exit 1; }
 done 3< "$B/drives.list"
 [ -z "$h" ] || { echo "STOP before step 6: settle each SKIP and HOLD line, then run step 5's loop and 5b-6 by hand"; exit 1; }
+#    A .labels record holds one key=value line per label its volume had:
+#    wardyn.managed=true, wardyn.drive=<drive id>, wardyn.home=<home>, and
+#    wardyn.subject=<hash> where it had one. The loop passes each line back to
+#    docker volume create as a --label, for every wardyn-drive-* and
+#    wardyn-portal-* volume.
 #    Every file comes from the one directory step 3's dump came from: files
 #    from two backup attempts must never both go into a volume. The loop restores
 #    exactly the volumes drives.list names and stops on any missing
