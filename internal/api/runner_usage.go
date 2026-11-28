@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/federation"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runnerpool"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -47,13 +48,14 @@ func (s *Server) selfHostedUsage(row types.Runner, used types.RunnerTally) types
 	return runnerpool.Usage(row.Limits, used, online, diskCapped(facts.EphemeralDiskEnforcement), reported)
 }
 
-// remoteUsage is a remote-hosted runner's usage: online is its last health read, and what it reports
-// is what its substrate measures now. A runner this server does not run is offline and reports nothing.
+// remoteUsage is a remote-hosted runner's usage: online is its last health read and this replica's substrate
+// probe, and what it reports is what its substrate measures now. A runner this server does not run is offline and reports nothing.
 func (s *Server) remoteUsage(ctx context.Context, rr types.RemoteRunner, used types.RunnerTally) types.RunnerUsage {
 	if !s.remoteRunnerConfigured(rr.ID) {
 		return runnerpool.Usage(rr.Limits, used, false, false, nil)
 	}
 	facts, online := s.executorFacts(ctx, rr.ID)
+	online = online && s.substrateAnswers(ctx) // a driver that answers from local state is not proof its API server does
 	var reported *types.RunnerAmounts
 	m, why := s.measureRemote(ctx, rr.ID)
 	if m != (types.RunnerAmounts{}) {
@@ -64,6 +66,13 @@ func (s *Server) remoteUsage(ctx context.Context, rr types.RemoteRunner, used ty
 		u.ReportedWhy = why
 	}
 	return u
+}
+
+// substrateAnswers is whether this replica's last probe of its runner's substrate found it usable
+// (substrate_health.go). With no runner configured there is nothing to be down.
+func (s *Server) substrateAnswers(ctx context.Context) bool {
+	state, ok := s.runnerSubstrateState(ctx)
+	return !ok || state == runner.SubstrateOK
 }
 
 // poolCapacity adds up a pool's runners the caller's catalogue row may show: its organization runners (the claimed ones bound
