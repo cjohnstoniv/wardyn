@@ -435,3 +435,31 @@ func TestClasses_ReportsUntaintedPools(t *testing.T) {
 		}
 	}
 }
+
+// TestCreate_HoldsARuntimeClassMadeAfterBootToThePlacementRule: the pinned CC3 RuntimeClass does not exist at boot,
+// so boot checks nothing. One made afterwards that tolerates a taint with no node selector is refused at create
+// with nothing created; one made afterwards with a pool's selector and toleration is admitted.
+func TestCreate_HoldsARuntimeClassMadeAfterBootToThePlacementRule(t *testing.T) {
+	d, cs, err := bootWith(t, Config{})
+	if err != nil {
+		t.Fatalf("boot with the class missing: %v", err)
+	}
+	loose := schedClass("kata-sim", &nodev1.Scheduling{Tolerations: []corev1.Toleration{isolatedToleration()}}, nil)
+	if _, err := cs.NodeV1().RuntimeClasses().Create(context.Background(), loose, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.resolveRuntimeClassName(context.Background(), types.CC3); !errors.Is(err, errClassPlacement) || !errors.Is(err, errRuntimeClassUnavailable) {
+		t.Fatalf("a class made after boot with no node selector: err = %v, want errClassPlacement and errRuntimeClassUnavailable", err)
+	}
+	assertRefusedBeforeAnyWrite(t, d, cs, types.CC3, true)
+
+	if err := cs.NodeV1().RuntimeClasses().Delete(context.Background(), "kata-sim", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cs.NodeV1().RuntimeClasses().Create(context.Background(), schedClass("kata-sim", poolScheduling(), nil), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if name, handler, err := d.resolveRuntimeClassName(context.Background(), types.CC3); err != nil || name != "kata-sim" || handler != "kata" {
+		t.Fatalf("a pool class made after boot = %q %q %v, want kata-sim kata admitted", name, handler, err)
+	}
+}
