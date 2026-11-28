@@ -265,6 +265,91 @@ func TestPortalOutputRecording_UnavailableCasesAreIdentical(t *testing.T) {
 	wantNoRows(t, f.srv, authz.AuditAction)
 }
 
+// portalAnswer is what one read tells the fixture's grant: the status, content type and body, and the
+// run.output.refuse rows the read wrote.
+type portalAnswer struct {
+	code        int
+	ctype, body string
+	rows        []string
+}
+
+func (f *issuerOutputFixture) answer(t *testing.T, id uuid.UUID) portalAnswer {
+	t.Helper()
+	before := len(f.srv.cfg.Audit.(*recRecorder).snapshot())
+	w := f.read(t, f.tok, id)
+	var rows []string
+	for _, ev := range f.srv.cfg.Audit.(*recRecorder).snapshot()[before:] {
+		if ev.Action == auditRunOutputRefuse {
+			rows = append(rows, ev.Outcome+" "+string(ev.Data))
+		}
+	}
+	return portalAnswer{w.Code, w.Header().Get("Content-Type"), w.Body.String(), rows}
+}
+
+// unavailableAnswer is answer for a run with no usable recording (missing has a missing cast's recording gap),
+// checked to be the ordinary 409 run_output_not_captured with one run.output.refuse row.
+func (f *issuerOutputFixture) unavailableAnswer(t *testing.T, missing uuid.UUID) portalAnswer {
+	t.Helper()
+	want := f.answer(t, missing)
+	if want.code != http.StatusConflict || !strings.Contains(want.body, `"reason":"`+reasonRunOutputNotCaptured+`"`) || len(want.rows) != 1 {
+		t.Fatalf("missing cast = %+v, want 409 %s and one %s row", want, reasonRunOutputNotCaptured, auditRunOutputRefuse)
+	}
+	return want
+}
+
+// Rows an earlier release left: an empty stdout gap written as a recovery's give-up on a run whose output was
+// queued for its recording, with the recording since erased, and the same gap with no durable sign of that
+// queue (an ambiguous gap), or with no recording at all. Each answers the issuer portal's grant as a missing cast
+// does, on the first read and the next. Output that kept bytes, a captured stdout row or a gap holding the
+// chunks a gone replica wrote, is still served with them beside the same erasure.
+func TestPortalOutputRecording_LegacyEmptyGapsAreUnavailable(t *testing.T) {
+	f := newIssuerOutputFixture(t, false)
+	missing := f.seed(nil)
+	if err := f.srv.finalizeRecordingOutput(t.Context(), f.srv.runOutputStore(), missing); err != nil {
+		t.Fatal(err)
+	}
+	gap := store.RunOutput{Source: "stdout", CaptureGap: true}
+	seed := func(row store.RunOutput, rec *memRecordingOutput) uuid.UUID {
+		run := f.seed(nil)
+		f.storeRow(run.ID, row)
+		if rec != nil {
+			f.mem.mu.Lock()
+			f.mem.recording[run.ID] = *rec
+			f.mem.mu.Unlock()
+		}
+		return run.ID
+	}
+	owedErased := seed(gap, &memRecordingOutput{requested: 1, completed: 1, erased: true})
+	if r, found, err := f.srv.readStoredRunOutput(t.Context(), owedErased); err != nil || found || !r.RecordingErased {
+		t.Fatalf("owed, erased gap = %+v found=%v err=%v, want it read as the erased recording's gap: no row", r, found, err)
+	}
+	want := f.unavailableAnswer(t, missing.ID)
+	for name, id := range map[string]uuid.UUID{
+		"owed, recording erased":      owedErased,
+		"ambiguous, recording erased": seed(gap, &memRecordingOutput{erased: true}),
+		"no recording":                seed(gap, nil),
+	} {
+		for _, try := range []string{"first", "next"} {
+			if got := f.answer(t, id); got.code != want.code || got.ctype != want.ctype || got.body != want.body || !slices.Equal(got.rows, want.rows) {
+				t.Errorf("%s, %s read = %+v, want the missing cast's answer %+v", name, try, got, want)
+			}
+		}
+	}
+	for name, row := range map[string]store.RunOutput{
+		"captured stdout": {Source: "stdout", Output: []byte("captured stdout\n")},
+		"chunks in a gap": {Source: "stdout", Output: []byte("captured stdout\n"), CaptureGap: true, Incomplete: true},
+	} {
+		id := seed(row, &memRecordingOutput{requested: 1, completed: 1, erased: true})
+		w := f.read(t, f.tok, id)
+		var got runOutputResponse
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Source != "stdout" ||
+			got.Output != "captured stdout\n" || got.CaptureGap != row.CaptureGap {
+			t.Errorf("%s beside an erased recording = %d %s, want 200 with its bytes", name, w.Code, w.Body)
+		}
+	}
+	wantNoRows(t, f.srv, authz.AuditAction)
+}
+
 // A pending row on a recording that was erased answers the issuer portal's grant as a missing cast does, whether
 // the stale sweep settled it or the read finds it still pending: the same status, content type and body, and the
 // same one run.output.refuse row, on the first read and on the next. Neither is a 200 capture gap, a 410
@@ -297,29 +382,10 @@ func TestPortalOutputRecording_ErasedRecordingPendingRowIsUnavailable(t *testing
 		t.Fatalf("pending row = %+v (found %v), want it still pending", r, found)
 	}
 
-	type answer struct {
-		code        int
-		ctype, body string
-		rows        []string
-	}
-	ask := func(id uuid.UUID) answer {
-		before := len(f.srv.cfg.Audit.(*recRecorder).snapshot())
-		w := f.read(t, f.tok, id)
-		var rows []string
-		for _, ev := range f.srv.cfg.Audit.(*recRecorder).snapshot()[before:] {
-			if ev.Action == auditRunOutputRefuse {
-				rows = append(rows, ev.Outcome+" "+string(ev.Data))
-			}
-		}
-		return answer{w.Code, w.Header().Get("Content-Type"), w.Body.String(), rows}
-	}
-	want := ask(missing.ID)
-	if want.code != http.StatusConflict || !strings.Contains(want.body, `"reason":"`+reasonRunOutputNotCaptured+`"`) || len(want.rows) != 1 {
-		t.Fatalf("missing cast = %+v, want 409 %s and one %s row", want, reasonRunOutputNotCaptured, auditRunOutputRefuse)
-	}
+	want := f.unavailableAnswer(t, missing.ID)
 	for name, id := range map[string]uuid.UUID{"settled by the sweep": settled.ID, "still pending": pending.ID} {
 		for _, try := range []string{"first", "next"} {
-			if got := ask(id); got.code != want.code || got.ctype != want.ctype || got.body != want.body || !slices.Equal(got.rows, want.rows) {
+			if got := f.answer(t, id); got.code != want.code || got.ctype != want.ctype || got.body != want.body || !slices.Equal(got.rows, want.rows) {
 				t.Errorf("%s, %s read = %+v, want the missing cast's answer %+v", name, try, got, want)
 			}
 		}

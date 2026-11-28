@@ -125,6 +125,9 @@ func (m *memRunOutputs) GetRunOutput(_ context.Context, id uuid.UUID) (store.Run
 	}
 	r, ok := m.rows[id]
 	r.RecordingErased = m.recording[id].erased
+	if m.recording[id].requested > 0 && r.Source == "stdout" && r.CaptureGap && r.CapturedAt != nil && len(r.Output) == 0 {
+		r.Source, r.Incomplete = recordingOutputSource, true
+	}
 	if r.RecordingErased && r.Source == recordingOutputSource {
 		return store.RunOutput{RecordingErased: true}, false, nil
 	}

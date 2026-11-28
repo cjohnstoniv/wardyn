@@ -283,7 +283,9 @@ fmt.Println(out.Output, out.Truncated, out.Complete, out.Source)
   even after recording is disabled. A portal never reads `pane_snapshot`. An issuer
   portal's grant reads `stdout` and a successful `recording` recovery of its person's
   own non-interactive runs; a recording that is missing, failed or erased answers it as a run with no
-  recording. A console portal's delegated token reads `stdout` only. A withheld source
+  recording. A console portal's delegated token reads `stdout` only. A portal is never
+  served a capture gap with no bytes, whatever capture left it, nor told that a recovery from
+  the recording is still pending: both are withheld too. A withheld source
   falls through to the run's stdout tail or shared chunks when one is still kept (200,
   `source: stdout`), and otherwise to the answer a run with no such row gives: 409, or
   410 `run_output_expired` once the run's output has expired (below).
@@ -299,7 +301,7 @@ fmt.Println(out.Output, out.Truncated, out.Complete, out.Source)
 - `incomplete` on `stdout` says bytes may be missing.
   On `recording` it is always true and says the output cannot be vouched byte-complete.
 - `capture_gap` says capture or recovery
-  was lost: the failure signal.
+  was lost: the failure signal. A portal sees it only on output that kept some bytes.
   Previously persisted masked stdout chunks may remain.
 - `mask_scope` is
   `run` when the capture was masked against the run's complete manifest and

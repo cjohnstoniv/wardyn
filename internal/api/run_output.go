@@ -429,6 +429,9 @@ func (s *Server) handleRunOutput(w http.ResponseWriter, r *http.Request) {
 		}
 		found = false
 	}
+	if found && delegated && s.portalReadsAsNoRow(r.Context(), run, row) {
+		found = false
+	}
 	// A final row was masked before it was stored, so it needs no manifest here:
 	// it is what makes a terminal run's output readable after every replica
 	// restarted.
@@ -508,6 +511,17 @@ func sourceWithheld(row store.RunOutput, reader, commandReader bool) bool {
 		return !commandReader || (!reader && row.CaptureGap)
 	}
 	return false
+}
+
+// portalReadsAsNoRow is whether a portal's read answers row as a run with no row: an empty capture gap, whatever
+// capture left it (a gap written before its source was kept may stand for a recording that failed or was erased),
+// and a row still pending on a terminal run whose output can only come from its recording. A tail or chunks are
+// still served after it, so stdout that was captured is never hidden.
+func (s *Server) portalReadsAsNoRow(ctx context.Context, run types.AgentRun, row store.RunOutput) bool {
+	if row.CapturedAt != nil {
+		return row.CaptureGap && len(row.Output) == 0
+	}
+	return run.State.IsTerminal() && s.recordingOutputEnabled(ctx, run)
 }
 
 // auditRunOutputRead is the audit action of an operator reading another person's recording-derived output.

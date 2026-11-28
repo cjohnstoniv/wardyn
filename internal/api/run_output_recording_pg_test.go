@@ -516,6 +516,42 @@ func TestRecordingOutputPG_StdoutChunksOutliveAnErasedRecording(t *testing.T) {
 	}
 }
 
+// A row an earlier release left, an empty stdout gap written the old way as a recovery's give-up on a run whose
+// output was queued for its recording, reads after the recording's erasure as the erased recording's gap: no row,
+// and 410 recording_erased to a reader of the recording. Captured stdout beside the same erasure keeps its 200.
+func TestRecordingOutputPG_LegacyStdoutGapOnAnErasedRecordingReadsAsNoRow(t *testing.T) {
+	l := newMaskLab(t)
+	b := l.erasedRecordingReplica()
+	pg := store.NewPG(l.pool)
+	erasedRun := func() uuid.UUID {
+		run := l.recordingRunEnded(l.run())
+		if _, err := l.pool.Exec(t.Context(), `INSERT INTO run_output_recording_recovery
+			(run_id, requested_generation, completed_generation, erased_at) VALUES ($1, 1, 1, now())`, run.ID); err != nil {
+			t.Fatal(err)
+		}
+		return run.ID
+	}
+	legacy := erasedRun()
+	// The statement the gap write ran before this release: the row's source stays stdout.
+	if _, err := l.pool.Exec(t.Context(), `INSERT INTO run_outputs (run_id, source, capture_gap, captured_at)
+		VALUES ($1, 'stdout', true, now())`, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if row, found, err := pg.GetRunOutput(t.Context(), legacy); err != nil || found || !row.RecordingErased {
+		t.Fatalf("legacy gap = %+v found=%v err=%v, want no row and the recording erased", row, found, err)
+	}
+	if code, _, body := l.readOutput(b, legacy); code != http.StatusGone || !strings.Contains(body, `"reason":"`+reasonRecordingErased+`"`) {
+		t.Fatalf("read of the legacy gap = %d %s, want 410 %s", code, body, reasonRecordingErased)
+	}
+	captured := erasedRun()
+	if err := pg.SaveFinalRunOutput(t.Context(), store.RunOutput{RunID: captured, Output: []byte("captured stdout\n"), Source: "stdout"}); err != nil {
+		t.Fatal(err)
+	}
+	if code, got, body := l.readOutput(b, captured); code != http.StatusOK || got.Source != "stdout" || got.Output != "captured stdout\n" {
+		t.Fatalf("read of captured stdout = %d %s, want 200 with its bytes", code, body)
+	}
+}
+
 // A stale pending row whose recording read runs over its budget stays pending while the run ended recently, and
 // becomes a capture gap, reason recording_over_budget, once the run ended longer ago than the give-up.
 func TestRecordingOutputPG_StalePendingOverBudgetEndsAsAGapAfterTheGiveUp(t *testing.T) {
