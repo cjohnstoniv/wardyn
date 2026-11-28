@@ -44,8 +44,9 @@ func (s PG) PutPrincipalSignIn(ctx context.Context, principal, email string, gro
 }
 
 // PutPrincipalSignInVerified is PutPrincipalSignIn that also keeps whether the token's email_verified claim was
-// present and true, for a later reader that must re-check a verified-email requirement. Only this write (and
-// PutPrincipalSignIn, which records false) sets it; a record from before the column reads false.
+// present and true, for a later reader that must re-check a verified-email requirement. The evidence is the
+// time of this very sign-in (email_verified_at = signed_in_at), so any later write that moves signed_in_at
+// without proving it, an older replica's included, leaves it stale and it reads as unverified.
 func (s PG) PutPrincipalSignInVerified(ctx context.Context, principal, email string, groups, roles []string, truncated, emailVerified bool) error {
 	return s.putPrincipalRecord(ctx, principal, "", email, groups, roles, true, truncated, time.Time{}, emailVerified)
 }
@@ -73,12 +74,12 @@ func (s PG) putPrincipalRecord(ctx context.Context, principal, portal, email str
 	if !issuedAt.IsZero() {
 		at = issuedAt
 	}
-	if _, err := s.Pool.Exec(ctx, `INSERT INTO principal_groups (principal, portal, email, groups, truncated, issued_at, roles, email_verified)
-		VALUES ($1, $2, $3, $4, $5, COALESCE($6::timestamptz, now()), $7, $9)
+	if _, err := s.Pool.Exec(ctx, `INSERT INTO principal_groups (principal, portal, email, groups, truncated, issued_at, roles, email_verified_at)
+		VALUES ($1, $2, $3, $4, $5, COALESCE($6::timestamptz, now()), $7, CASE WHEN $8 AND $9 THEN now() END)
 		ON CONFLICT (principal, portal) DO UPDATE SET email = EXCLUDED.email, groups = EXCLUDED.groups,
 			truncated = EXCLUDED.truncated, issued_at = EXCLUDED.issued_at, signed_in_at = now(),
 			roles = CASE WHEN $8 THEN EXCLUDED.roles ELSE principal_groups.roles END,
-			email_verified = CASE WHEN $8 THEN EXCLUDED.email_verified ELSE principal_groups.email_verified END
+			email_verified_at = CASE WHEN $8 AND $9 THEN now() END
 		WHERE $6::timestamptz IS NULL OR principal_groups.issued_at IS NULL OR principal_groups.issued_at <= EXCLUDED.issued_at`,
 		principal, portal, email, b, truncated, at, rolesJSON, writeRoles, emailVerified); err != nil {
 		return fmt.Errorf("store: record sign-in groups: %w", err)

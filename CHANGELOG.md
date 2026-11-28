@@ -16,7 +16,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - An optional mutual TLS check on the proxy-to-control-plane hop (`WARDYN_INTERNAL_MTLS`, off by default; needs the SPIRE identity provider and the Kubernetes runner); the run token is still checked on every request (#4074).
 - Restrictions can combine over every user type a person's sign-in matches, not only the highest-priority one. Recorded only by default (`governance.restriction.alert`); applied with `WARDYN_IDENTITY_NARROWING=enforce` (#4073).
 - `sponsor_cap` on a service identity (`wardyn service-identity create|update --sponsor-cap`), off by default: each request is capped by what the same request would give the identity's sponsor (#4073).
-- Upgrade note: if sign-in requires a verified email (`WARDYN_OIDC_REQUIRE_EMAIL_VERIFIED`, or an email domain allowlist), each sponsor of a service identity with `sponsor_cap` must sign in once after the upgrade. Until then their services are refused with `service_sponsor_unresolved` (cause `sign_in_refused`), because the earlier sign-in kept no record of the verified email.
+- Upgrade note: if sign-in requires a verified email (`WARDYN_OIDC_REQUIRE_EMAIL_VERIFIED`) or limits sign-in to listed email domains, a service identity with `sponsor_cap` whose sponsor has no fresh record of the verified email is refused with `service_sponsor_unresolved` (cause `sign_in_refused`) until the sponsor signs in again. Each such sponsor must sign in once after the upgrade, because earlier sign-ins kept no record, and a sign-in recorded by an older replica during a rollback lapses it too.
 
 ### Changed
 

@@ -48,3 +48,46 @@ func TestPG_ServiceIdentitySponsorCapColumn(t *testing.T) {
 		t.Fatalf("list = %d rows, %v", len(list), err)
 	}
 }
+
+// The verified-email evidence belongs to the sign-in that proved it: a later write that moves signed_in_at
+// without proving it, as an older replica's upsert does, leaves the record unverified, the email unchanged.
+func TestPG_SignInEmailVerifiedLapsesOnAnOlderWriter(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	ctx := context.Background()
+	st := store.NewPG(pool)
+	const who, email = "sub-verified", "verified@corp.example"
+	if err := st.PutPrincipalSignInVerified(ctx, who, email, []string{"eng"}, []string{}, false, true); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := st.GetSignInRecord(ctx, who)
+	if err != nil || !rec.EmailVerified {
+		t.Fatalf("record after a verified sign-in = %+v, %v, want EmailVerified", rec, err)
+	}
+	// The upsert of the release before the evidence column: it updates email, groups, roles and signed_in_at
+	// and never touches email_verified_at.
+	if _, err := pool.Exec(ctx, `INSERT INTO principal_groups (principal, portal, email, groups, truncated, issued_at, roles)
+		VALUES ($1, $2, $3, $4, $5, COALESCE($6::timestamptz, now()), $7)
+		ON CONFLICT (principal, portal) DO UPDATE SET email = EXCLUDED.email, groups = EXCLUDED.groups,
+			truncated = EXCLUDED.truncated, issued_at = EXCLUDED.issued_at, signed_in_at = now(),
+			roles = CASE WHEN $8 THEN EXCLUDED.roles ELSE principal_groups.roles END
+		WHERE $6::timestamptz IS NULL OR principal_groups.issued_at IS NULL OR principal_groups.issued_at <= EXCLUDED.issued_at`,
+		who, "", email, []byte(`["eng"]`), false, nil, []byte(`[]`), true); err != nil {
+		t.Fatal(err)
+	}
+	if rec, err = st.GetSignInRecord(ctx, who); err != nil || rec.EmailVerified || rec.Email != email {
+		t.Errorf("record after an older writer = %+v, %v, want the same email and EmailVerified false", rec, err)
+	}
+	// A new verified sign-in proves it again; an unverified one clears it.
+	if err := st.PutPrincipalSignInVerified(ctx, who, email, []string{"eng"}, []string{}, false, true); err != nil {
+		t.Fatal(err)
+	}
+	if rec, err = st.GetSignInRecord(ctx, who); err != nil || !rec.EmailVerified {
+		t.Errorf("record after a fresh verified sign-in = %+v, %v, want EmailVerified", rec, err)
+	}
+	if err := st.PutPrincipalSignInVerified(ctx, who, email, []string{"eng"}, []string{}, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if rec, err = st.GetSignInRecord(ctx, who); err != nil || rec.EmailVerified {
+		t.Errorf("record after an unverified sign-in = %+v, %v, want EmailVerified false", rec, err)
+	}
+}

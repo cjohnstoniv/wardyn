@@ -260,8 +260,9 @@ type SignInRecord struct {
 	Groups         []string
 	Roles          []string
 	Truncated      bool
-	// EmailVerified is whether the sign-in's email_verified claim was present and true; false for a record from
-	// before it was kept.
+	// EmailVerified is whether the sign-in that wrote this record proved a verified email: its email_verified_at
+	// equals signed_in_at. False for a record from before it was kept, and for one a write that did not prove it
+	// has since moved.
 	EmailVerified bool
 	SignedInAt    time.Time
 	DeactivatedAt *time.Time
@@ -274,7 +275,7 @@ func (r SignInRecord) Inactive() bool { return r.DeactivatedAt != nil }
 // two expressions so the inactive rule and the email are defined once. $1 narrows to one principal when it
 // is not empty; $2 is the number of rows to read.
 const signInRecordRows = peopleDirectoryCTEs + `
-SELECT g.principal, g.email, g.groups, g.roles, g.truncated, g.email_verified, g.signed_in_at, COALESCE(dir.email, ''), dir.deactivated_at
+SELECT g.principal, g.email, g.groups, g.roles, g.truncated, (g.email_verified_at IS NOT NULL AND g.email_verified_at = g.signed_in_at), g.signed_in_at, COALESCE(dir.email, ''), dir.deactivated_at
   FROM principal_groups g
   LEFT JOIN dir ON dir.principal = g.principal
  WHERE g.portal = '' AND ($1 = '' OR g.principal = $1)
