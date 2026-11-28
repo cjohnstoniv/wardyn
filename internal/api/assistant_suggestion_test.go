@@ -207,6 +207,81 @@ func assistantTurnEndPost(srv *Server, s types.AssistantSession, run uuid.UUID, 
 	return rec
 }
 
+// A turn_end posted again, after its first post answered 500 or after a 202 the relay never saw, is the same turn:
+// it answers 202 with the first end's seq, and the turn holds one end, one suggestion row and one suggestion event.
+// A post that names its turn is matched by it even when the person's next turn was already waiting; one that names
+// none ends the oldest open turn. The next turn gets its own end, row and event, and its retry is one too.
+func TestAssistantTurnEndRetryCountsOnce(t *testing.T) {
+	for _, named := range []bool{true, false} {
+		for _, lost := range []string{"500", "202"} {
+			t.Run(fmt.Sprintf("named %v after a %s", named, lost), func(t *testing.T) {
+				site, bind := assistantTwoProviders()
+				f := newAssistantFake(site)
+				srv, _ := assistantSessionServer(t, f)
+				tab := &assistantAuditTable{}
+				srv.cfg.Audit = tab
+				person := "sub-retry-" + uuid.NewString()
+				run := f.seedRun(t, person)
+				s := assistantLiveSession(person, &run, bind)
+				f.seed(s, types.AssistantEvent{Seq: 1, Kind: types.AssistantEventState, Payload: json.RawMessage(`{"state":"records","records":[]}`)},
+					types.AssistantEvent{Seq: 2, Kind: types.AssistantEventUserMessage, Payload: json.RawMessage(`{"turn":"hi"}`)},
+					types.AssistantEvent{Seq: 3, Kind: types.AssistantEventText, Payload: json.RawMessage(`{"text":"hello"}`)})
+				next := func() int64 {
+					e, err := f.AppendAssistantEvent(t.Context(), s.ID, types.AssistantEventUserMessage, []byte(`{"turn":"and then"}`))
+					if err != nil {
+						t.Fatal(err)
+					}
+					return e.Seq
+				}
+				payload := func(turn int64) string {
+					if named {
+						return fmt.Sprintf(`{"turn_seq":%d}`, turn)
+					}
+					return `{}`
+				}
+				var waiting int64
+				if named {
+					waiting = next()
+				}
+				evs := f.eventsOf(s.ID)
+				want := evs[len(evs)-1].Seq + 1
+
+				if lost == "500" {
+					f.setAppendFail(true, types.AssistantEventSuggestion)
+				}
+				first := assistantTurnEndPost(srv, s, run, payload(2))
+				f.setAppendFail(false, types.AssistantEventSuggestion)
+				if code := map[string]int{"500": http.StatusInternalServerError, "202": http.StatusAccepted}[lost]; first.Code != code {
+					t.Fatalf("the first post = %d %s, want %d", first.Code, first.Body, code)
+				}
+				retry := assistantTurnEndPost(srv, s, run, payload(2))
+				var got struct {
+					Seq int64 `json:"seq"`
+				}
+				if retry.Code != http.StatusAccepted || json.Unmarshal(retry.Body.Bytes(), &got) != nil || got.Seq != want {
+					t.Fatalf("the retry = %d %s, want 202 with the first end's seq %d", retry.Code, retry.Body, want)
+				}
+				if n, _ := f.AssistantTurnCount(t.Context(), s.ID); n != 1 || tab.suggestions() != 1 ||
+					!slices.Equal(assistantSuggestionEvents(f, s.ID), []int64{want}) {
+					t.Fatalf("after the retry: %d ends, %d rows, events %v; want one of each, naming end %d", n, tab.suggestions(), assistantSuggestionEvents(f, s.ID), want)
+				}
+
+				if !named {
+					waiting = next()
+				}
+				for i := range 2 {
+					if rec := assistantTurnEndPost(srv, s, run, payload(waiting)); rec.Code != http.StatusAccepted {
+						t.Fatalf("the next turn's end, post %d = %d %s, want 202", i+1, rec.Code, rec.Body)
+					}
+					if n, _ := f.AssistantTurnCount(t.Context(), s.ID); n != 2 || tab.suggestions() != 2 || len(assistantSuggestionEvents(f, s.ID)) != 2 {
+						t.Fatalf("after the next turn's end, post %d: %d ends, %d rows, events %v; want two of each", i+1, n, tab.suggestions(), assistantSuggestionEvents(f, s.ID))
+					}
+				}
+			})
+		}
+	}
+}
+
 // With no audit recorder configured the suggestion row has nowhere to go: the turn_end answers 500, never 202, and
 // no suggestion event is stored, so the turn stays owed.
 func TestAssistantTurnEndRefusedWithNoRecorder(t *testing.T) {

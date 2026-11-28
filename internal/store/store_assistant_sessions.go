@@ -85,7 +85,8 @@ type AssistantSessionStore interface {
 	// lock. ErrNotFound when the session does not exist, ErrAssistantSessionEnded when it has ended.
 	AppendAssistantEvent(ctx context.Context, session uuid.UUID, kind string, payload []byte) (types.AssistantEvent, error)
 	// AppendAssistantRunEvent is AppendAssistantEvent for an event the run posts: ErrAssistantSessionFull once
-	// the session holds AssistantSessionEventsMax events, and nothing is written.
+	// the session holds AssistantSessionEventsMax events, and nothing is written. Either append places a turn_end
+	// by AssistantTurnEndFor: the end of a turn already ended is answered with that end and nothing is written.
 	AppendAssistantRunEvent(ctx context.Context, session uuid.UUID, kind string, payload []byte) (types.AssistantEvent, error)
 	// ListAssistantEvents is up to limit events with seq above after, oldest first, at most
 	// AssistantEventsReadMax.
@@ -347,6 +348,20 @@ func (s PG) appendAssistantEvent(ctx context.Context, session uuid.UUID, kind st
 		if state == types.AssistantSessionEnded {
 			return ErrAssistantSessionEnded
 		}
+		if kind == types.AssistantEventTurnEnd {
+			turns, err := collect(ctx, q, "read", "assistant turns", `SELECT session_id, seq, kind, payload, created_at
+				FROM assistant_session_events WHERE session_id = $1
+				AND (kind = ANY($2) OR (kind = 'state' AND payload->>'turn' = 'reset')) ORDER BY seq`,
+				[]any{session, []string{types.AssistantEventUserMessage, types.AssistantEventTurnEnd}}, scanAssistantEvent)
+			if err != nil {
+				return err
+			}
+			var repeat *types.AssistantEvent
+			if payload, repeat = AssistantTurnEndFor(turns, payload); repeat != nil {
+				ev = *repeat
+				return nil
+			}
+		}
 		if limit > 0 {
 			var n int
 			if err := q.QueryRow(ctx, `SELECT count(*) FROM assistant_session_events WHERE session_id = $1`, session).Scan(&n); err != nil {
@@ -366,6 +381,63 @@ func (s PG) appendAssistantEvent(ctx context.Context, session uuid.UUID, kind st
 		return nil
 	})
 	return ev, err
+}
+
+// AssistantTurnEndFor is where a posted turn_end lands among evs, the session's turns and ends oldest first. The
+// turn it ends is the person's message or reset its payload names in turn_seq (the turn the relay was served), or,
+// when it names none of the session's turns, the oldest turn no end has closed. An end already stored for that turn
+// is the repeat, and nothing is written: a retried post counts its turn once. With no turn left open the newest end
+// is the repeat. Otherwise payload comes back naming the turn in turn_seq.
+func AssistantTurnEndFor(evs []types.AssistantEvent, payload []byte) (stamped []byte, repeat *types.AssistantEvent) {
+	var claimed struct {
+		TurnSeq *int64 `json:"turn_seq"`
+	}
+	_ = json.Unmarshal(payload, &claimed)
+	var starts []int64
+	var ends []types.AssistantEvent
+	for _, e := range evs {
+		switch {
+		case e.Kind == types.AssistantEventTurnEnd:
+			ends = append(ends, e)
+		case e.Kind == types.AssistantEventUserMessage || assistantResetEvent(e):
+			starts = append(starts, e.Seq)
+		}
+	}
+	var turn int64
+	switch {
+	case claimed.TurnSeq != nil && slices.Contains(starts, *claimed.TurnSeq):
+		turn = *claimed.TurnSeq
+	case len(ends) < len(starts):
+		turn = starts[len(ends)]
+	case len(ends) > 0:
+		return nil, &ends[len(ends)-1]
+	default:
+		return payload, nil
+	}
+	for i, e := range ends {
+		var p struct {
+			TurnSeq *int64 `json:"turn_seq"`
+		}
+		if json.Unmarshal(e.Payload, &p) == nil && p.TurnSeq != nil && *p.TurnSeq == turn {
+			return nil, &ends[i]
+		}
+	}
+	obj := map[string]json.RawMessage{}
+	_ = json.Unmarshal(payload, &obj)
+	obj["turn_seq"], _ = json.Marshal(turn)
+	stamped, _ = json.Marshal(obj)
+	return stamped, nil
+}
+
+// assistantResetEvent reports a reset: the state event that starts a turn over.
+func assistantResetEvent(e types.AssistantEvent) bool {
+	if e.Kind != types.AssistantEventState {
+		return false
+	}
+	var p struct {
+		Turn string `json:"turn"`
+	}
+	return json.Unmarshal(e.Payload, &p) == nil && p.Turn == "reset"
 }
 
 func (s PG) ListAssistantEvents(ctx context.Context, session uuid.UUID, after int64, limit int) ([]types.AssistantEvent, error) {

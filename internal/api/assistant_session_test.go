@@ -275,6 +275,12 @@ func (f *assistantFake) AppendAssistantEvent(_ context.Context, session uuid.UUI
 	if !s.Live() {
 		return types.AssistantEvent{}, store.ErrAssistantSessionEnded
 	}
+	if kind == types.AssistantEventTurnEnd {
+		var repeat *types.AssistantEvent
+		if payload, repeat = store.AssistantTurnEndFor(f.events[session], payload); repeat != nil {
+			return *repeat, nil
+		}
+	}
 	if f.appendFail != "" && kind == f.appendFail {
 		return types.AssistantEvent{}, errors.New("event write failed")
 	}

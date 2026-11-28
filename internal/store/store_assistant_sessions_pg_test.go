@@ -5,7 +5,9 @@ package store_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -417,5 +419,49 @@ func TestAssistantSessionEndTakesTheRunsEndPG(t *testing.T) {
 	}
 	if evs, _ := st.ListAssistantEvents(ctx, live.ID, 0, 10); len(evs) != 1 {
 		t.Errorf("the session inside the window kept %d events, want 1", len(evs))
+	}
+}
+
+// A turn_end posted again for a turn it names that already ended writes nothing and answers the stored end. One
+// that names no turn ends the oldest turn still open, and with none open answers the newest end. The session
+// counts one end per turn.
+func TestAssistantTurnEndRepeatPG(t *testing.T) {
+	ctx, st, newRunID, _ := assistantStore(t)
+	run := newRunID(t)
+	s, err := st.CreateAssistantSession(ctx, newAssistantSession("frank-"+uuid.NewString(), &run, types.AssistantCompose))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := func(kind, payload string) types.AssistantEvent {
+		t.Helper()
+		e, err := st.AppendAssistantRunEvent(ctx, s.ID, kind, []byte(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	turnOf := func(e types.AssistantEvent) int64 {
+		var p struct {
+			TurnSeq int64 `json:"turn_seq"`
+		}
+		_ = json.Unmarshal(e.Payload, &p)
+		return p.TurnSeq
+	}
+	first := app(types.AssistantEventUserMessage, `{"turn":"hi"}`)
+	second := app(types.AssistantEventUserMessage, `{"turn":"and then"}`)
+	named := fmt.Sprintf(`{"turn_seq":%d}`, first.Seq)
+	end := app(types.AssistantEventTurnEnd, named)
+	if again := app(types.AssistantEventTurnEnd, named); again.Seq != end.Seq || turnOf(end) != first.Seq {
+		t.Fatalf("a repeat = seq %d, want the stored end %d naming turn %d (%s)", again.Seq, end.Seq, first.Seq, end.Payload)
+	}
+	next := app(types.AssistantEventTurnEnd, `{}`)
+	if next.Seq == end.Seq || turnOf(next) != second.Seq {
+		t.Fatalf("an end naming no turn = %d %s, want a new end of the open turn %d", next.Seq, next.Payload, second.Seq)
+	}
+	if again := app(types.AssistantEventTurnEnd, `{}`); again.Seq != next.Seq {
+		t.Fatalf("an end with no turn open = seq %d, want the newest end %d", again.Seq, next.Seq)
+	}
+	if n, err := st.AssistantTurnCount(ctx, s.ID); err != nil || n != 2 {
+		t.Fatalf("turns = %d (%v), want 2", n, err)
 	}
 }
