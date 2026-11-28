@@ -326,8 +326,8 @@ type checkEffective struct {
 }
 
 // checkContexts lists q's contexts and dormant memberships from the rows the selection reads
-// (activeMemberships): the Default unit alone when none places the person. home is the selection with
-// no choice.
+// (activeMemberships), plus the Default unit when no permanent row places the person. home is the
+// selection with no choice.
 func (s *Server) checkContexts(ctx context.Context, q contextQuery, home contextPick) ([]checkContext, []checkDormant, error) {
 	ms, err := s.cfg.Store.ListMembershipsFor(ctx, q.users, q.groups, q.userType)
 	if err != nil {
@@ -348,7 +348,9 @@ func (s *Server) checkContexts(ctx context.Context, q contextQuery, home context
 	for _, m := range active {
 		add(m.Unit.ID, m.Membership.Legacy)
 	}
-	if len(active) == 0 {
+	// An elevation is a candidate only when asked for (pickContext), so with none but elevations the
+	// Default unit is still the home context, and still one to choose.
+	if !slices.ContainsFunc(active, func(m store.MembershipMatch) bool { return m.Membership.ExpiresAt == nil }) {
 		add(store.DefaultUnitID, false)
 	}
 	dormant := []checkDormant{}
