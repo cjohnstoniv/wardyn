@@ -97,7 +97,11 @@ type Store interface {
 	// MergeWorkspaceRequirements ADDS overlay rows atomically (jsonb ||), safe against concurrent
 	// edits the full-replace SetWorkspaceRequirements would race. ErrConflict at the key cap.
 	MergeWorkspaceRequirements(ctx context.Context, id uuid.UUID, add map[string]types.WorkspaceRequirement) (types.Workspace, error)
-	DeleteWorkspace(ctx context.Context, id uuid.UUID) error
+	// DeleteWorkspace deletes the workspace if check accepts the row as read FOR UPDATE inside the delete's own
+	// transaction, so a change that commits after the caller's read is judged, never missed. check's error comes
+	// back with the row it judged, and nothing is deleted. check must not use the store. A nil check refuses
+	// (ErrWorkspaceDeleteUnchecked). Returns the deleted row (unhydrated); ErrNotFound for an unknown id.
+	DeleteWorkspace(ctx context.Context, id uuid.UUID, check func(cur types.Workspace) error) (types.Workspace, error)
 
 	// Source library (tier 1) — a repo/dir configured once, attached to many workspaces. Upsert
 	// dedupes on (kind, locator, ref).

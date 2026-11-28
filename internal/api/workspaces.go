@@ -949,9 +949,9 @@ func (s *Server) handleDeleteWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Owner-or-admin (0048): a member may delete a workspace THEY own; another
-	// member's owned workspace answers the byte-identical 404. The same read
-	// also reclaims the row's built image ref, which must be read BEFORE the
-	// delete drops the only pointer to it.
+	// member's owned workspace answers the byte-identical 404. The delete
+	// re-makes this decision on the row it removes (workspaceDeleteCheck), and
+	// cleanup and audit use that row.
 	ws, ok := s.getWorkspaceAuthorized(w, r, id)
 	if !ok {
 		return
@@ -969,13 +969,16 @@ func (s *Server) handleDeleteWorkspace(w http.ResponseWriter, r *http.Request) {
 	// happened to GET it. No ?force= escape: the operator's answer to a
 	// genuinely live session is to stop the run, which is the surface that
 	// already exists.
-	ws = s.repairStaleWorkspaceRuns(r.Context(), ws)
-	if ws.ActiveRunID != nil {
-		writeErrorReason(w, http.StatusConflict, reasonWorkspaceDeleteActiveRun, fmt.Sprintf(workspaceDelete409ActiveRun, *ws.ActiveRunID))
+	s.repairStaleWorkspaceRuns(r.Context(), ws)
+	gone, err := s.cfg.Store.DeleteWorkspace(r.Context(), id, s.workspaceDeleteCheck(r))
+	switch {
+	case errors.Is(err, errWorkspaceDeleteNotOwner):
+		s.refuseWorkspaceWrite(w, r, gone)
+		return
+	case errors.Is(err, errWorkspaceDeleteInUse):
+		writeErrorReason(w, http.StatusConflict, reasonWorkspaceDeleteActiveRun, fmt.Sprintf(workspaceDelete409ActiveRun, *gone.ActiveRunID))
 		return
 	}
-	staleImage := ws.ImageRef
-	err := s.cfg.Store.DeleteWorkspace(r.Context(), id)
 	if notFoundIf(w, err, "workspace", reasonWorkspaceNotFound) {
 		return
 	}
@@ -983,9 +986,9 @@ func (s *Server) handleDeleteWorkspace(w http.ResponseWriter, r *http.Request) {
 		writeServerError(w, r, "delete workspace", err)
 		return
 	}
-	s.removeStaleImage(r.Context(), staleImage, "")
+	s.removeStaleImage(r.Context(), gone.ImageRef, "")
 	s.builds.drop(id) // nothing can ask about this workspace's build again (B4-F2)
 	s.recordAudit(r.Context(), s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
-		"workspace.delete", id.String(), "success", auditWorkspaceData(r, ws.OwnedBy, nil)))
+		"workspace.delete", id.String(), "success", auditWorkspaceData(r, gone.OwnedBy, nil)))
 	w.WriteHeader(http.StatusNoContent)
 }
