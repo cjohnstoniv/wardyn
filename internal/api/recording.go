@@ -43,8 +43,12 @@ import (
 // row is gone (run_deleted).
 const auditRecordingRead = "recording.read"
 
-// errRecordingReceipt is a replay receipt that neither the audit store nor the audit spool accepted.
-var errRecordingReceipt = errors.New("the replay's audit row was neither written nor spooled")
+// errRecordingReceipt is a replay receipt that neither the audit store nor the audit spool accepted;
+// errRecordingNoAudit one that has nowhere to go, on a server with no audit recorder configured.
+var (
+	errRecordingReceipt = errors.New("the replay's audit row was neither written nor spooled")
+	errRecordingNoAudit = errors.New("no audit recorder is configured for the replay's audit row")
+)
 
 func (s *Server) recordingAuthorizer(w http.ResponseWriter, r *http.Request, runIDPrefix string) (bool, func() error) {
 	id, err := uuid.Parse(runIDPrefix)
@@ -74,7 +78,11 @@ func (s *Server) recordingAuthorizer(w http.ResponseWriter, r *http.Request, run
 		actorType, actor := actorFromRequest(r)
 		key := chi.URLParam(r, "runID")
 		return true, func() error {
-			// The receipt must be durable (written, or held by the spool) before any of the recording is sent.
+			// The receipt must be durable (written, or held by the spool) before any of the recording is sent. With no
+			// recorder there is no receipt at all, though recordAuditDurably counts that as accepted for its other callers.
+			if s.cfg.Audit == nil {
+				return errRecordingNoAudit
+			}
 			if !s.recordAuditDurably(r.Context(), s.auditEvent(&id, actorType, actor, auditRecordingRead, key, "success", data)) {
 				return errRecordingReceipt
 			}

@@ -27,7 +27,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Security
 
 - The owner of a run kept on a Kubernetes runner after an outage can open it to copy work out only once Wardyn has seen the stop of that loss's proxy succeed; before, the door could open in the moment between the run being marked lost and its proxy being stopped.
-- An admin's replay of another person's session recording is sent only once its `recording.read` audit row has been written or held by the local audit spool. When neither accepts it, the replay answers `503` with `Retry-After` and sends none of the recording.
+- An admin's replay of another person's session recording is sent only once its `recording.read` audit row has been written or held by the local audit spool. When neither accepts it, or the server has no audit recorder, the replay answers `503` with `Retry-After` and sends none of the recording.
 
 ### Before you upgrade
 

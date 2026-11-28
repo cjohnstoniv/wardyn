@@ -66,3 +66,20 @@ func TestRecordingReadAudit_ReceiptMustBeDurable(t *testing.T) {
 		})
 	}
 }
+
+// TestRecordingReadAudit_NoRecorderRefusesAForeignReplay: on a server with no audit recorder, an admin's replay of
+// another person's run has no receipt to write, so it answers 503 with none of the recording. The owner's own replay,
+// which writes no row, is served as before.
+func TestRecordingReadAudit_NoRecorderRefusesAForeignReplay(t *testing.T) {
+	srv, _, _, path := replayAuditServer(t, "sub-member", true)
+	srv.cfg.Audit = nil
+	w := doSSO(t, srv, http.MethodGet, path, replayAdmin(t), "")
+	if w.Code != http.StatusServiceUnavailable || strings.Contains(w.Body.String(), `"version"`) ||
+		w.Header().Get("Content-Type") == "application/x-asciicast" || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("a foreign replay with no recorder = %d %q (%s, Retry-After %q), want a retryable 503 with none of the recording",
+			w.Code, w.Body.String(), w.Header().Get("Content-Type"), w.Header().Get("Retry-After"))
+	}
+	if w := doSSO(t, srv, http.MethodGet, path, outputOwnerCookie(t), ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `{"version":2}`) {
+		t.Fatalf("the owner's replay with no recorder = %d %q, want 200 with the recording", w.Code, w.Body.String())
+	}
+}
