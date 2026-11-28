@@ -57,8 +57,10 @@ type RunOutputStore interface {
 	// is being retried, so the sweeper must not resolve it yet.
 	RefreshRunOutputClaim(ctx context.Context, runID uuid.UUID) error
 	// SaveFinalRunOutput writes the run's final row (output, flags and
-	// mask_scope as given), replacing a pending or stdout capture-gap row. The
-	// database stamps captured_at.
+	// mask_scope as given), replacing a pending or stdout capture-gap row, or an
+	// incomplete stdout row when this one is a complete stdout capture of the
+	// same mask scope. The database stamps captured_at, later than the replaced
+	// row's, so each write's stamp names it.
 	SaveFinalRunOutput(ctx context.Context, o RunOutput) error
 	// SaveGapRunOutput writes a capture-gap row with no bytes, only over a
 	// pending row or none: a final row already committed is never overwritten.
@@ -66,9 +68,11 @@ type RunOutputStore interface {
 	// recovery from the run's recording, whose row is also incomplete). It
 	// reports whether it wrote.
 	SaveGapRunOutput(ctx context.Context, runID uuid.UUID, source string) (bool, error)
-	// MarkRunOutputIncomplete sets incomplete on runID's final row, reporting
-	// whether a final row was there to mark.
-	MarkRunOutputIncomplete(ctx context.Context, runID uuid.UUID) (bool, error)
+	// MarkRunOutputIncomplete sets incomplete on runID's final row if it is still
+	// the one written with captured_at (the capture's revision, which
+	// SaveFinalRunOutput reports), reporting whether it marked. A row a later
+	// write replaced is left as it is.
+	MarkRunOutputIncomplete(ctx context.Context, runID uuid.UUID, capturedAt time.Time) (bool, error)
 	// GetRunOutput returns runID's row, pending or final. found is false when
 	// there is none. An empty stdout gap on a run whose output was ever queued
 	// for recovery from its recording reads as a recording gap.
@@ -161,23 +165,100 @@ func (s PG) SaveFinalRunOutput(ctx context.Context, o RunOutput) error {
 		if body == nil {
 			body = []byte{}
 		}
-		tag, err := tx.Exec(ctx, `
+		// The run's lock keeps every writer out, and FOR UPDATE the retention delete, so the row this reads is the
+		// one the upsert meets.
+		var partial bool
+		switch err := tx.QueryRow(ctx, `SELECT captured_at IS NOT NULL AND incomplete AND NOT capture_gap FROM run_outputs WHERE run_id = $1 FOR UPDATE`, o.RunID).Scan(&partial); {
+		case errors.Is(err, pgx.ErrNoRows):
+		case err != nil:
+			return err
+		}
+		row := tx.QueryRow(ctx, `
 			INSERT INTO run_outputs (run_id, output, truncated, incomplete, capture_gap, source, mask_scope, captured_at, claimed_at)
 			VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), now(), now())
 			ON CONFLICT (run_id) DO UPDATE SET
 				output = EXCLUDED.output, truncated = EXCLUDED.truncated, incomplete = EXCLUDED.incomplete,
 				capture_gap = EXCLUDED.capture_gap, source = EXCLUDED.source, mask_scope = EXCLUDED.mask_scope,
-				captured_at = EXCLUDED.captured_at, claimed_at = EXCLUDED.claimed_at
+				captured_at = GREATEST(EXCLUDED.captured_at, run_outputs.captured_at + interval '1 microsecond'), claimed_at = EXCLUDED.claimed_at
 			WHERE run_outputs.captured_at IS NULL
-			   OR (run_outputs.capture_gap AND run_outputs.source = 'stdout')`,
+			   OR (run_outputs.capture_gap AND run_outputs.source = 'stdout')
+			   OR (run_outputs.source='stdout' AND run_outputs.incomplete AND NOT run_outputs.capture_gap AND EXCLUDED.source='stdout' AND NOT EXCLUDED.incomplete AND NOT EXCLUDED.capture_gap AND EXCLUDED.mask_scope IS NOT DISTINCT FROM run_outputs.mask_scope)
+			RETURNING captured_at`,
 			o.RunID, body, o.Truncated, o.Incomplete, o.CaptureGap, o.Source, o.MaskScope)
-		if err != nil || tag.RowsAffected() == 0 {
+		var capturedAt time.Time
+		switch err := row.Scan(&capturedAt); {
+		case errors.Is(err, pgx.ErrNoRows):
+			return nil
+		case err != nil:
 			return err
 		}
+		if rep, ok := ctx.Value(replacedIncompleteKey{}).(*ReplacedIncomplete); ok {
+			rep.CapturedAt = capturedAt
+		}
 		// The live chunks (0129) were the tail's stand-in until this row: they go in the transaction that writes it.
-		_, err = tx.Exec(ctx, `DELETE FROM run_output_chunks WHERE run_id = $1`, o.RunID)
-		return err
+		if _, err := tx.Exec(ctx, `DELETE FROM run_output_chunks WHERE run_id = $1`, o.RunID); err != nil {
+			return err
+		}
+		if !partial {
+			return nil
+		}
+		// Only the complete-over-incomplete arm matches a final row that was incomplete. Its audit event is owed in
+		// the same transaction, under a fixed id and time, so a stop after the commit cannot lose it.
+		owed := RunOutputRepairAudit{EventID: uuid.New(), RunID: o.RunID}
+		if err := tx.QueryRow(ctx, `INSERT INTO run_output_repair_audits (event_id, run_id, event_at) VALUES ($1, $2, now()) RETURNING event_at`,
+			owed.EventID, owed.RunID).Scan(&owed.EventAt); err != nil {
+			return err
+		}
+		if rep, ok := ctx.Value(replacedIncompleteKey{}).(*ReplacedIncomplete); ok {
+			rep.Replaced, rep.Owed = true, owed
+		}
+		return nil
 	})
+}
+
+// RunOutputRepairAudit is the run.output.finalize event a replacement of an incomplete row owes: its id and time
+// are fixed when the replacement commits, so every delivery of it is the same event.
+type RunOutputRepairAudit struct {
+	EventID uuid.UUID
+	RunID   uuid.UUID
+	EventAt time.Time
+}
+
+// OwedRunOutputRepairAudits returns up to limit owed repair events, oldest first.
+func (s PG) OwedRunOutputRepairAudits(ctx context.Context, limit int) ([]RunOutputRepairAudit, error) {
+	rows, err := s.Pool.Query(ctx, `SELECT event_id, run_id, event_at FROM run_output_repair_audits ORDER BY event_at, event_id LIMIT $1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (RunOutputRepairAudit, error) {
+		var a RunOutputRepairAudit
+		err := r.Scan(&a.EventID, &a.RunID, &a.EventAt)
+		return a, err
+	})
+}
+
+// SettleRunOutputRepairAudit removes an owed repair event once its audit row is durably accepted.
+func (s PG) SettleRunOutputRepairAudit(ctx context.Context, eventID uuid.UUID) error {
+	_, err := s.Pool.Exec(ctx, `DELETE FROM run_output_repair_audits WHERE event_id = $1`, eventID)
+	return err
+}
+
+// ReplacedIncomplete is set by SaveFinalRunOutput when its write replaced an incomplete stdout row an earlier
+// finaliser of the run wrote; Owed is the audit event that replacement owes. CapturedAt is the stamp of the row it
+// wrote (zero when it wrote none): the revision a later MarkRunOutputIncomplete for this capture names.
+type ReplacedIncomplete struct {
+	Replaced   bool
+	Owed       RunOutputRepairAudit
+	CapturedAt time.Time
+}
+
+type replacedIncompleteKey struct{}
+
+// WithReplacedIncomplete returns a context whose SaveFinalRunOutput reports a replaced incomplete row in the
+// returned value. A transaction that does not commit leaves it set, so read it only after a nil error.
+func WithReplacedIncomplete(ctx context.Context) (context.Context, *ReplacedIncomplete) {
+	rep := &ReplacedIncomplete{}
+	return context.WithValue(ctx, replacedIncompleteKey{}, rep), rep
 }
 
 // SaveGapRunOutput — see RunOutputStore.
@@ -205,10 +286,10 @@ func (s PG) SaveGapRunOutput(ctx context.Context, runID uuid.UUID, source string
 }
 
 // MarkRunOutputIncomplete — see RunOutputStore.
-func (s PG) MarkRunOutputIncomplete(ctx context.Context, runID uuid.UUID) (bool, error) {
+func (s PG) MarkRunOutputIncomplete(ctx context.Context, runID uuid.UUID, capturedAt time.Time) (bool, error) {
 	marked := false
 	err := s.runOutputTx(ctx, runID, false, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE run_outputs SET incomplete = true WHERE run_id = $1 AND captured_at IS NOT NULL`, runID)
+		tag, err := tx.Exec(ctx, `UPDATE run_outputs SET incomplete = true WHERE run_id = $1 AND captured_at = $2`, runID, capturedAt)
 		marked = err == nil && tag.RowsAffected() == 1
 		return err
 	})

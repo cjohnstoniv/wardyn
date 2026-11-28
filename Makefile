@@ -256,6 +256,7 @@ test-race-pg-store: ## Race pass over the Postgres-gated proofs that need no int
 	go test -race -p 1 -count=1 -timeout 30m -run 'TestWorker_(TwoWorkersDeliver100RowsExactlyOnce|ExpiredLeaseIsReclaimedAndAStaleFinaliserLoses)' ./internal/notify/...
 	go test -race -p 1 -count=1 -timeout 30m -run 'TestPGStore_(EraseWithAPausedStreamAndAnInMemoryWriter|InMemorySaveDoesNotWaitBehindUploads)' ./internal/recording/...
 	go test -race -p 1 -count=1 -timeout 30m -run 'TestStoreMode_|TestMigrate_ToLocal|TestRecordLoginGroups_WaitsForAnAssignmentWrite|TestDelete_IfRevisionKeepsARowReplacedWhileItWaited' ./internal/secretstore/...
+	go test -race -p 1 -count=1 -timeout 30m -run 'TestClaimHolderSerializesWithInventory_PG' ./internal/store/...
 
 test-race-pg-api: ## Race pass over the Postgres-gated proofs of internal/api and cmd/wardynd (needs WARDYN_TEST_PG)
 	@echo "Running the Postgres-gated concurrency proofs under the race detector, api half (requires WARDYN_TEST_PG)..."
@@ -263,6 +264,7 @@ test-race-pg-api: ## Race pass over the Postgres-gated proofs of internal/api an
 	go test -race -p 1 -count=1 -timeout 30m -v -run 'TestServiceGrant_.*_TwoServers_PG|TestServiceGrant_TokenInvisibleUntilRowCommits_PG|TestServiceGrant_SettleReturnsCanonicalRow_PG|TestServiceGrant_MintRowMasksTargetAndData_PG' ./internal/api/...
 	go test -race -p 1 -count=1 -timeout 30m -run 'TestPG_RevocationBeforeCookiePoolWaitDoesNotLoseCutoff|TestPG_Issue(Waits|Racing)|TestLeaderGo_(AuditEnsureRunsOnOneReplica|RecordingSweepRunsOnOneReplica)|TestBootKeyCreate_TwoConcurrentBootsEndOnOneKey|TestLoadHopTLS_TwoConcurrentFirstBootsEndOnOneCA|TestStampLoginGroups_GivesUpOnAHeldAssignmentLock|TestTwoBootsEndOnOneKey|TestDefaultPool_ReaperTickBesideLifetimeLocks|TestRehearse_OnePostgresBackendOnTheTargetThroughoutARun|TestPG_ADOSharedSweep_TwoFirstBootsKeepATokenSavedBetween' ./cmd/wardynd/...
 	go test -race -p 1 -count=1 -timeout 30m -run 'TestPortalRegistration_ApprovalHoldsPinAndTypeThroughCommit_PG|TestPortalRegistry_ConcurrentRegistrationsSerialised_PG|TestServiceGrantCleanup_HeldDeleteLeavesRefreshAndHeartbeat_PG|TestServiceGrant_(RotateWhileMintPending|RecordOverlapsNeverCrossDestinations|EditDuringPendingResolveReturnsNoNewBearer|ListRemovalDuringPendingResolveRefused|PresetRunUnderServiceIdentity_NoCredentialPut|FirstLaunchAfterConfigureNoPriorMint|ProxyRenewsAcrossExpiry)_PG|TestMixedVersion_OldServerSaveKeepsServiceGrant|TestPortalIntroduction_StopAfterAppendReplaysSameIDToEverySink_PG' ./internal/api/... ./cmd/wardynd/...
+	go test -race -p 1 -count=1 -timeout 30m -run 'TestPeerDoorRefusesBadToken_PG|TestAttachStreamFromNonHolderReplica_PG' ./internal/api/...
 
 test-docker: ## Run all Go tests with -tags docker
 	@echo "Running Go tests (-tags docker)..."
@@ -1365,6 +1367,10 @@ helm-lint: ## Lint + template-render both Helm charts (default + all-on values +
 	$$HA --set env.WARDYN_RECORDING_STORE=pg 2>&1 | grep -q 'ha.enabled needs the Kubernetes runner' || { echo 'chart no longer refuses ha.enabled without k8s.enabled: wardynd exits at boot on WARDYN_HA with the docker runner'; exit 1; }; \
 	out=$$($$HA $$K8S --set env.WARDYN_RECORDING_STORE=pg) || { echo 'ha.enabled with k8s.enabled, replicas=2 and the pg recording store no longer renders'; exit 1; }; \
 	echo "$$out" | grep -q 'replicas: 2$$' || { echo 'ha.enabled did not render replicas: 2'; exit 1; }; \
+	./scripts/check-ha-peer-egress.sh --self-test >/dev/null || { echo "scripts/check-ha-peer-egress.sh failed its own fixtures"; exit 1; }; \
+	echo "$$out" | ./scripts/check-ha-peer-egress.sh || { echo 'ha.enabled rendered no control-plane NetworkPolicy egress rule to this release'"'"'s control-plane pods on TCP port internal: every runner peer dial is dropped'; exit 1; }; \
+	solo=$$($$H $$K8S) || { echo 'the k8s.enabled render without ha.enabled no longer renders'; exit 1; }; \
+	echo "$$solo" | ./scripts/check-ha-peer-egress.sh && { echo 'the control-plane NetworkPolicy allows egress to the internal port without ha.enabled'; exit 1; }; \
 	echo "$$out" | grep -q 'kind: PodDisruptionBudget' || { echo 'ha.enabled rendered no PodDisruptionBudget'; exit 1; }; \
 	echo "$$out" | grep -q 'minAvailable: 1$$' || { echo 'the PodDisruptionBudget is not minAvailable: 1'; exit 1; }; \
 	echo "$$out" | grep -q 'podAntiAffinity:' || { echo 'ha.enabled rendered no pod anti-affinity'; exit 1; }; \

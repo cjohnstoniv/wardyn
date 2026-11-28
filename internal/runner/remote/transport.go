@@ -7,6 +7,8 @@ import (
 	"context"
 	"sync"
 
+	"github.com/google/uuid"
+
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 )
 
@@ -42,6 +44,11 @@ type Link struct {
 	stated bool
 	// admit is the check readyIf opened the gate under; readyNow asks it again. Nil when none.
 	admit func() bool
+	// runner, view and pt route a call to the replica that holds the runner's session while this one holds none,
+	// and answer Online from the holder view (UsePeer). Nil keeps every call and answer local.
+	runner uuid.UUID
+	view   *HolderView
+	pt     *PeerTransport
 }
 
 var _ Transport = (*Link)(nil)
@@ -79,15 +86,54 @@ func (l *Link) current() *runnerwire.Peer {
 	return l.peer
 }
 
-func (l *Link) Online() bool {
+// HeldHere reports whether this replica holds the runner's session, ready.
+func (l *Link) HeldHere() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.readyNow() && l.peer != nil && l.peer.Online()
 }
 
+// Online reports whether the runner's session is ready here or, by the holder view, on another replica.
+func (l *Link) Online() bool {
+	if l.HeldHere() {
+		return true
+	}
+	l.mu.Lock()
+	v, id := l.view, l.runner
+	l.mu.Unlock()
+	return v != nil && v.Online(id)
+}
+
+// UsePeer routes this runner's calls through the replica that holds its session whenever this replica holds
+// none, and answers Online from v as well. Call it once, before the Link is used.
+func (l *Link) UsePeer(runnerID uuid.UUID, v *HolderView, pt *PeerTransport) {
+	l.mu.Lock()
+	l.runner, l.view, l.pt = runnerID, v, pt
+	l.mu.Unlock()
+}
+
+// holder is the holder view's row for the runner, when UsePeer set a view.
+func (l *Link) holder() (PeerRoute, bool) {
+	l.mu.Lock()
+	v, id := l.view, l.runner
+	l.mu.Unlock()
+	return v.Holder(id)
+}
+
+func (l *Link) peerTransport() *PeerTransport {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.pt
+}
+
+// Call sends one call on this replica's session, or, with none here and UsePeer set, through the holder of the
+// runner's session, read at this call.
 func (l *Link) Call(ctx context.Context, method string, args, result any, opts ...runnerwire.CallOption) error {
 	p := l.current()
-	if p == nil || !l.Online() {
+	if p == nil || !l.HeldHere() {
+		if pt := l.peerTransport(); pt != nil {
+			return pt.call(ctx, l.runner, method, args, result, opts...)
+		}
 		return errOffline
 	}
 	return p.Call(ctx, method, args, result, opts...)
@@ -109,10 +155,16 @@ type session interface {
 }
 
 // pinSession returns the current session for the life of the streams it opens. Once a reconnect replaces it,
-// its calls answer errOffline and never reach the replacement, whose stream ids may repeat the old ones.
-func (l *Link) pinSession() (session, error) {
+// its calls answer errOffline and never reach the replacement, whose stream ids may repeat the old ones. With no
+// session here and UsePeer set, it reads the holder once and pins that replica's session (peerPinned).
+func (l *Link) pinSession(ctx context.Context) (session, error) {
 	p := l.current()
-	if p == nil || !l.Online() {
+	if p == nil || !l.HeldHere() {
+		if pt := l.peerTransport(); pt != nil {
+			if route, ok := pt.route(ctx, l.runner); ok {
+				return &peerPinned{pt: pt, runner: l.runner, route: route}, nil
+			}
+		}
 		return nil, errOffline
 	}
 	return pinnedPeer{l: l, p: p}, nil
@@ -125,7 +177,7 @@ type pinnedPeer struct {
 }
 
 func (s pinnedPeer) Call(ctx context.Context, method string, args, result any, opts ...runnerwire.CallOption) error {
-	if s.l.current() != s.p || !s.l.Online() {
+	if s.l.current() != s.p || !s.l.HeldHere() {
 		return errOffline
 	}
 	return s.p.Call(ctx, method, args, result, opts...)

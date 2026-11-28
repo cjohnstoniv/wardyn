@@ -685,7 +685,7 @@ func (s *Server) sweepRunWatchers(ctx context.Context) error {
 	if !ok {
 		return nil
 	}
-	runs, err := leaser.ClaimStaleRunWatchers(ctx, watcherOwner, watcherLeaseStaleAfter, s.heldRunnerSessions())
+	runs, err := leaser.ClaimStaleRunWatchers(ctx, s.leaseOwner(), watcherLeaseStaleAfter, s.heldRunnerSessions())
 	if err != nil {
 		return err
 	}
@@ -843,7 +843,7 @@ func (s *Server) stampRunWatcherLease(ctx context.Context, runID uuid.UUID) {
 	if !ok {
 		return
 	}
-	if err := leaser.HeartbeatRunWatcher(ctx, runID, watcherOwner); err != nil {
+	if err := leaser.HeartbeatRunWatcher(ctx, runID, s.leaseOwner()); err != nil {
 		slog.WarnContext(ctx, "wardynd: run watcher heartbeat",
 			slog.String("run_id", runID.String()), slog.Any("err", err))
 	}

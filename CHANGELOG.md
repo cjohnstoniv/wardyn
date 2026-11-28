@@ -130,8 +130,11 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   and `SELECT, INSERT, UPDATE, DELETE` on `outage_windows`, to every role that was granted `UPDATE` on `agent_runs`, other
   than that table's owner. If the app role is not one of those roles or a member of one, and does not pick up new tables
   through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same on each table as soon as the migration has
-  run. Until then the server records no outage window and logs a warning, and refuses every remote runner's session when
-  the runner connects; a server with no remote runners loses only the windows.
+  run. Until then, without the `cp_heartbeat` grants the control-plane heartbeat fails with a warning and no server
+  outage window is recorded. Without the `outage_windows` grants no outage window is recorded (each failure logs a
+  warning), and a remote runner's fresh session is refused when the runner connects, since starting it ends the runner's
+  link outage window; a session that resumes in its window with no actions pending skips that write and stays up. A
+  server with no remote runners loses only the windows.
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on `agent_rules`
   to every role that was granted `UPDATE` on `delegates`, other than that table's owner. If the app role is not one of those
   roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations,
@@ -231,6 +234,11 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0432_run_retention_receipts` grants `SELECT, INSERT, UPDATE` on `run_retention_receipts` to every role that was granted `UPDATE` on the runs table, other than its owner. If the app role is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same on the table as soon as the migration has run. Until then the run-history retention sweep deletes no runs, because each batch it deletes records its count in that table.
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0433_drive_reclaim_unknown_holders` grants `SELECT` on `drive_reclaim_unknown_holders` to every role that was granted `UPDATE` on the user drives table, other than its owner. If the app role is not one of those roles or a member of one, grant it the same on the table as soon as the migration has run: the `ALTER DEFAULT PRIVILEGES` step in Operations does not cover it, since the migration takes back every other grant on it. Until then every drive reclaim is refused.
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0444_pending_identity_revokes` grants `SELECT, INSERT, UPDATE, DELETE` on `pending_identity_revokes` to every role that was granted `DELETE` on `run_attach_leases`, other than its owner. If the app role is not one of those roles or a member of one, grant it the same on the table as soon as the migration has run: the `ALTER DEFAULT PRIVILEGES` step in Operations does not cover it, since the migration takes back every other grant on it. Until then every assistant start is refused.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0443_runner_session_holders` grants `SELECT, INSERT, UPDATE, DELETE` on
+  `runner_session_holders`, `runner_peer_replicas` and `run_output_repair_audits` to every role that was granted `UPDATE`
+  on `runner_inventories`, other than that table's owner. If the app role is not one of those roles or a member of one,
+  and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same on the
+  three tables as soon as the migration has run.
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0441_retired_governance_units` grants `SELECT, INSERT` on `retired_governance_units` to every role that was granted `DELETE` on the governance profiles table, other than its owner. If the app role is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same on the table as soon as the migration has run. Until then no governance profile can be created or deleted.
 - `WARDYN_MCP_LOCAL_SERVERS` is removed. An MCP server that starts from a command now runs only in a sandbox of
   its own, with `WARDYN_MCP_OWN_SANDBOX` on and your organisation's Local MCP servers setting On. Its sandbox gets

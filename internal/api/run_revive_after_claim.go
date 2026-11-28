@@ -18,6 +18,14 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
+// leaseOwner is this server's name in agent_runs.watcher_owner: watcherOwner, unless a test gave the server its own.
+func (s *Server) leaseOwner() string {
+	if s.owner != "" {
+		return s.owner
+	}
+	return watcherOwner
+}
+
 // reviveAdvanceHeld is reviveRunProxy's generation advance after the claim, and the check that its run lock is still held. It returns the generation
 // and proxy start the replace acts under, or the revive's refusal.
 func (s *Server) reviveAdvanceHeld(ctx, lockCtx context.Context, run types.AgentRun, fate *store.RunLostFate, data map[string]any, actorType types.ActorType, actor string,
@@ -90,7 +98,7 @@ func (s *Server) reviveStartAgent(ctx, runnerCtx context.Context, starter runner
 	// keepRebootedRun's busy check is the load-bearing guard; this only
 	// narrows the window it has to cover.
 	if wl, ok := s.cfg.Store.(store.RunWatcherLeaser); ok {
-		if err := wl.HeartbeatRunWatcher(ctx, run.ID, watcherOwner); err != nil {
+		if err := wl.HeartbeatRunWatcher(ctx, run.ID, s.leaseOwner()); err != nil {
 			slog.WarnContext(ctx, "wardynd: heartbeating a revived run's watcher lease before starting its agent failed",
 				slog.String("run_id", run.ID.String()), slog.Any("err", err))
 		}
