@@ -23,7 +23,7 @@ func TestApprovalsList_ViewUserWithRunIDListsOnlyOwnRun(t *testing.T) {
 	seedRunOwnedBy := func(createdBy string) uuid.UUID {
 		id := uuid.New()
 		ast.mu.Lock()
-		ast.runs[id] = types.AgentRun{ID: id, CreatedBy: createdBy, State: types.RunRunning, Agent: "claude-code"}
+		ast.runs[id] = types.AgentRun{ID: id, CreatedBy: createdBy, State: types.RunRunning, Agent: "test-agent"}
 		ast.mu.Unlock()
 		return id
 	}
