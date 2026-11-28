@@ -102,8 +102,8 @@ type scimCovCreate struct {
 }
 
 type scimCovSearch struct {
-	Issuer, Attr, Value string
-	Limit               int
+	Issuer, Tenant, Attr, Value string
+	Limit                       int
 }
 
 type scimCovOwnerWrite struct {
@@ -328,10 +328,10 @@ func (s *scimCovStore) hasAlias(id uuid.UUID, kind, v string) bool {
 		(kind == "" && slices.ContainsFunc(s.aliases[id], func(a scimCovAlias) bool { return a.value == v }))
 }
 
-func (s *scimCovStore) SearchIdentities(_ context.Context, issuer, attr, value string, limit int) ([]store.PrincipalIdentity, error) {
+func (s *scimCovStore) SearchIdentities(_ context.Context, issuer, tenant, attr, value string, limit int) ([]store.PrincipalIdentity, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.searches = append(s.searches, scimCovSearch{issuer, attr, value, limit})
+	s.searches = append(s.searches, scimCovSearch{issuer, tenant, attr, value, limit})
 	if err := s.enter("SearchIdentities"); err != nil {
 		return nil, err
 	}
@@ -350,7 +350,7 @@ func (s *scimCovStore) SearchIdentities(_ context.Context, issuer, attr, value s
 		default:
 			return nil, fmt.Errorf("store: search identities: unknown attribute %q", attr)
 		}
-		if hit && i.Issuer == issuer {
+		if hit && i.Issuer == issuer && (tenant == "" || i.TenantID == "" || i.TenantID == tenant) {
 			out = append(out, *i)
 		}
 	}
