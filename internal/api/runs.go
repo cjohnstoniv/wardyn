@@ -267,8 +267,17 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 		enforced: enforced, workspacePath: workspacePath, runnerTarget: s.cfg.RunnerTarget})
 	run.State, run.SPIFFEID = types.RunPending, id.SPIFFEID
 	s.captureRunLimits(&run, ceiling, &f.end)
+	if ceiling.Unit != nil {
+		run.ConcurrentRunLimit = ceiling.Limits.MaxConcurrentRuns
+	}
 	run.LaunchIntent = intent.doc
 	created, err := s.createRun(ctx, run)
+	if lim := (*store.ConcurrentRunLimitError)(nil); errors.As(err, &lim) {
+		// The insert counted the person's runs under the lock on them and found them at the limit.
+		s.cfg.Identity.RevokeRun(context.WithoutCancel(ctx), runID) //nolint:errcheck // best-effort cleanup of the minted-but-unused token
+		s.runQuotaDenial(r, ceiling, lim.Active).write(s, w, r)
+		return
+	}
 	if err != nil {
 		s.refuseCreatedRun(w, r, runID, f.place.pool, err)
 		return

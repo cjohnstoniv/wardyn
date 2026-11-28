@@ -349,3 +349,28 @@ func TestAssistantRunMeetsTheAgentRules(t *testing.T) {
 		t.Errorf("the refused start created %d runs", len(st.runs)-runs)
 	}
 }
+
+// The insert's refusal at the person's limit, counted under the lock on them, answers as the count before the
+// insert does: the step run's max_concurrent_runs error, which an assistant start answers as its run limit. Any
+// other insert error is left as it is.
+func TestStepRunInsertRefusalAtThePersonsLimit(t *testing.T) {
+	srv, st, _ := govEscapeFixture(t, &capStore{})
+	srv.cfg.Store = &quotaStore{govEscapeStore: st}
+	ceiling := governanceCeiling{Unit: &ResolvedUnit{Name: "eng"}, Limits: types.GovernanceLimits{MaxConcurrentRuns: 1}}
+	err := srv.stepRunInsertRefusal(context.Background(), ceiling, &store.ConcurrentRunLimitError{Limit: 1, Active: 1})
+	if !errors.Is(err, errRecordCeilingLimit) || !strings.Contains(err.Error(), "too many runs at once (max 1)") {
+		t.Errorf("the insert's refusal = %v, want the max_concurrent_runs sentence", err)
+	}
+	if ref := srv.assistantLaunchRefusal(errors.Join(errors.New("create assistant run"), err)); ref.status != http.StatusConflict || ref.reason != reasonAssistantAtRunLimit {
+		t.Errorf("the assistant's answer = %d %s, want 409 %s", ref.status, ref.reason, reasonAssistantAtRunLimit)
+	}
+	other := errors.New("store down")
+	if got := srv.stepRunInsertRefusal(context.Background(), ceiling, other); got != other {
+		t.Errorf("another insert error = %v, want it unchanged", got)
+	}
+	run, _, err := srv.newStepRun(govMemberCtx([]string{"eng"}, false), uuid.New(), "bob@corp.example", assistantRunTask, types.CC2,
+		stepRunGoverned(ceiling, false, true), nil)
+	if err != nil || run.ConcurrentRunLimit != 1 {
+		t.Errorf("a counted step run carries limit %d (%v), want 1 for the insert to hold", run.ConcurrentRunLimit, err)
+	}
+}

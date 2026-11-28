@@ -130,7 +130,7 @@ func (s *Server) assistantNewRun(ctx context.Context, actor string, binding type
 	}
 	created, err := s.createRun(ctx, run)
 	if err != nil {
-		return assistantLaunch{}, fmt.Errorf("create assistant run: %w", err)
+		return assistantLaunch{}, fmt.Errorf("create assistant run: %w", s.stepRunInsertRefusal(ctx, ceiling, err))
 	}
 	return assistantLaunch{run: created, token: token, cc: cc, dc: dc, model: binding.Model, policy: policy}, nil
 }

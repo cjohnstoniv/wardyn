@@ -375,7 +375,7 @@ func (s *Server) launchSourceScanRun(ctx context.Context, actor string, src type
 	}
 	created, err := s.createRun(ctx, run)
 	if err != nil {
-		return types.AgentRun{}, release(fmt.Errorf("create scan run: %w", err))
+		return types.AgentRun{}, release(fmt.Errorf("create scan run: %w", s.stepRunInsertRefusal(ctx, ceiling, err)))
 	}
 	runCreated = true
 
