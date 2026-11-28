@@ -5,7 +5,8 @@
 
 // The Walls view's screen: /admin/walls (the list) and /admin/walls/runs/:id (one run). The scene is dark in both
 // themes, so the root carries the `dark` class and its subtree resolves the dark tokens. Before the data is read it
-// shows the data states; then the slot holds the list's Runs table, or the run's 2D tables under its HUD.
+// shows the data states; then the slot holds the list's Runs table, or the run's scene under its HUD: in 3D where
+// the browser has WebGL 2 and the quality is not 2D, else the run's 2D tables.
 
 import * as React from "react";
 import { useParams } from "react-router-dom";
@@ -14,8 +15,25 @@ import { CountersPanel, HudBar, Inspector, useHudKeys } from "./hud";
 import { Legend, sceneNodes } from "./legend";
 import { Minimap } from "./minimap";
 import { listRows, type RunScene } from "./walls-model";
-import { useWallsList, useWallsPrefs, useWallsRun, type WallsLive, type WallsStatus } from "./walls-store";
+import { useQualityMonitor } from "./canvas/quality";
+import { type ImpactQueue, useWallsList, useWallsPrefs, useWallsRun, type WallsLive, type WallsStatus } from "./walls-store";
 import { RunTables, RunsTable } from "./walls-table";
+
+// The 3D scene is its own lazy chunk: the route loads it only when the run draws in 3D.
+const RunSceneCanvas = React.lazy(() => import("./canvas/run-scene"));
+
+// Whether this browser gives a WebGL 2 context, asked once.
+let webgl2: boolean | undefined;
+function hasWebGL2(): boolean {
+  if (webgl2 === undefined) {
+    try {
+      webgl2 = !!document.createElement("canvas").getContext("webgl2");
+    } catch {
+      webgl2 = false;
+    }
+  }
+  return webgl2;
+}
 
 export function WallsScreen() {
   const { id } = useParams();
@@ -38,12 +56,12 @@ function ListStop() {
 }
 
 function RunStop({ id }: { id: string }) {
-  const { status, scene, live } = useWallsRun(id);
+  const { status, scene, live, impactsRef } = useWallsRun(id);
   if (status.kind !== "ready" || !scene) return <States status={status} />;
-  return <RunView scene={scene} live={live} />;
+  return <RunView scene={scene} live={live} impactsRef={impactsRef} />;
 }
 
-function RunView({ scene, live }: { scene: RunScene; live: WallsLive }) {
+function RunView({ scene, live, impactsRef }: { scene: RunScene; live: WallsLive; impactsRef: React.RefObject<ImpactQueue> }) {
   const prefs = useWallsPrefs();
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   const [folded, setFolded] = React.useState(true);
@@ -54,6 +72,10 @@ function RunView({ scene, live }: { scene: RunScene; live: WallsLive }) {
   const home = React.useCallback(() => setHomeSignal((n) => n + 1), []);
   useHudKeys({ scene, folded, selectedId, setSelectedId, toggleFold, home, sceneRef });
   const selected = selectedId ? (sceneNodes(scene).find((n) => n.id === selectedId) ?? null) : null;
+  const webgl = hasWebGL2();
+  const show3d = webgl && prefs.quality !== "2d" && !listView;
+  useQualityMonitor(prefs, show3d && live === "open" && !prefs.reducedMotion);
+  const tables = <RunTables scene={scene} selectedId={selectedId} onSelect={setSelectedId} />;
 
   return (
     <>
@@ -71,7 +93,24 @@ function RunView({ scene, live }: { scene: RunScene; live: WallsLive }) {
           data-list-view={listView}
           className="min-w-0 bg-background focus-visible:outline-2 focus-visible:outline-primary"
         >
-          <RunTables scene={scene} selectedId={selectedId} onSelect={setSelectedId} />
+          {!webgl && <p className="pb-2 text-meta text-muted-foreground">{C.NEEDS_WEBGL2}</p>}
+          {show3d ? (
+            <React.Suspense fallback={tables}>
+              <RunSceneCanvas
+                scene={scene}
+                quality={prefs.quality === "low" ? "low" : "high"}
+                reducedMotion={prefs.reducedMotion}
+                live={live === "open"}
+                folded={folded}
+                homeSignal={homeSignal}
+                selectedId={selectedId}
+                impactsRef={impactsRef}
+                onPick={setSelectedId}
+              />
+            </React.Suspense>
+          ) : (
+            tables
+          )}
         </div>
         <aside className="min-w-0 space-y-4">
           <CountersPanel scene={scene} />

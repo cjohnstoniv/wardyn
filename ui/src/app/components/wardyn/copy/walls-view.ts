@@ -126,6 +126,7 @@ export const WALLS_VIEW = {
   LIST_VIEW: "List view", // PROPOSED
   KEYS_HINT: "Tab next node · H home · G fold or unfold proxies · Esc back to the list", // PROPOSED
   SCENE_REGION: "Run scene", // PROPOSED
+  NEEDS_WEBGL2: "3D view needs WebGL 2", // PROPOSED
   MAP: "Map", // PROPOSED
   MAP_ROOM: "Agent room", // PROPOSED
 
