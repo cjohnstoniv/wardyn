@@ -610,8 +610,18 @@ const mainProcessExecID = runner.MainProcessExecID
 // caller into its bounded-retry/backoff path rather than finalizing a
 // healthy live-restore run.
 func (d *Driver) AgentStatus(ctx context.Context, ref, agentExecID string) (runner.Status, error) {
-	if v := d.vmFor(ctx, ref); v != nil {
+	v, lerr := d.vmLookup(ctx, ref)
+	if v != nil {
 		return d.vmAgentStatus(ctx, v, ref, agentExecID)
+	}
+	if errors.Is(lerr, errVMUnreachable) && agentExecID != "" && agentExecID != mainProcessExecID {
+		// A Linux VM kept while Linux VM sandboxes are off: its guest cannot be asked, and the exec id
+		// is the guest's, not Docker's, so Docker would only answer "not found" (ambiguous while the
+		// VM's container runs) and fail every inventory that reads it. While that container runs the
+		// VM is there and its agent is unknown; any other state is read below as for any container.
+		if cst, cerr := d.Status(ctx, ref); cerr == nil && cst.State == types.RunRunning {
+			return runner.Status{Message: "the VM's guest can't be reached while Linux VM sandboxes are off"}, nil
+		}
 	}
 	if agentExecID == "" || agentExecID == mainProcessExecID {
 		return d.Status(ctx, ref)
