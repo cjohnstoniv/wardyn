@@ -96,7 +96,9 @@ type ExpiredGovernanceChange struct {
 // same transaction it first moves any lapsed pending change for the same target to expired (returned,
 // for the audit rows), so a live one is the only thing the one-pending-per-target index
 // can refuse: that is *ErrGovernanceChangePending naming it. A create, and an update that renames a
-// profile, also hold the name they take (claimCreateName).
+// profile, also hold the name they take (claimCreateName). A proposal that writes a user type as a subject
+// holds that type's lock and needs it to exist (*ErrUserTypeSubjectUnknown), so a pending change never
+// names a type DeleteUserType removed.
 func (s PG) ProposeGovernanceChange(ctx context.Context, ch types.GovernanceChange, ttl time.Duration) (types.GovernanceChange, []ExpiredGovernanceChange, error) {
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -119,6 +121,12 @@ func (s PG) ProposeGovernanceChange(ctx context.Context, ch types.GovernanceChan
 		return types.GovernanceChange{}, nil, fmt.Errorf("store: expire lapsed governance changes: %w", err)
 	}
 	expired = append(expired, lapsedCreates...)
+	// After the expiry above, whose row locks a decision may hold while it waits on the same type lock.
+	if ch.Op != "delete" {
+		if err := lockUserTypeSubjects(ctx, tx, proposalUserTypes(ch.Payload)); err != nil {
+			return types.GovernanceChange{}, nil, err
+		}
+	}
 	if ch.ID == uuid.Nil {
 		ch.ID = uuid.New()
 	}
@@ -146,6 +154,29 @@ func (s PG) ProposeGovernanceChange(ctx context.Context, ch types.GovernanceChan
 		return types.GovernanceChange{}, nil, err
 	}
 	return out, expired, nil
+}
+
+// proposalUserTypes is the user types a change's payload names as subjects, in the two shapes
+// pendingChangeNamesUserType matches: a flat subject_type and subject, or a subjects list.
+func proposalUserTypes(payload json.RawMessage) []string {
+	type subject struct {
+		SubjectType string `json:"subject_type"`
+		Subject     string `json:"subject"`
+	}
+	var p struct {
+		subject
+		Subjects []subject `json:"subjects"`
+	}
+	if json.Unmarshal(payload, &p) != nil {
+		return nil
+	}
+	var out []string
+	for _, sub := range append(p.Subjects, p.subject) {
+		if sub.SubjectType == string(types.CapabilitySubjectUserType) {
+			out = append(out, sub.Subject)
+		}
+	}
+	return out
 }
 
 // pendingNameHolders matches the changes that hold a profile name: a create of it, and an update that
@@ -277,8 +308,12 @@ func (s PG) SetGovernanceChangeNote(ctx context.Context, id uuid.UUID, note type
 //  2. require it pending and unexpired. A lapsed pending row is moved to expired here and that is
 //     committed, and the caller gets *ErrGovernanceChangeNotPending with Lapsed set;
 //  3. run fn on the transaction (the target's checks and apply);
-//  4. move the row to d.To, stamping the decider and the time;
-//  5. commit.
+//  4. read the expiry again, now that fn holds the target's locks and those of any user type it wrote.
+//     A change that lapsed while fn waited on them is refused as in step 2, with fn's write rolled
+//     back: a user type delete that ran in that wait saw the change as expired, so the type fn found
+//     may be a new one made at the same id;
+//  5. move the row to d.To, stamping the decider and the time;
+//  6. commit.
 //
 // fn returning ErrGovernanceChangeStale moves the row to stale instead and commits that. Any other
 // error from fn, or from the state move, rolls the whole transaction back: a target written by fn is
@@ -330,6 +365,18 @@ func (s PG) DecideGovernanceChange(ctx context.Context, id uuid.UUID, d Governan
 			}
 			cur.State = types.GovernanceChangeStale
 			return cur, ferr
+		}
+		var lapsedInApply bool
+		if err := tx.QueryRow(ctx, `SELECT expires_at <= clock_timestamp() FROM governance_changes WHERE id = $1`, id).Scan(&lapsedInApply); err != nil {
+			return cur, fmt.Errorf("store: read a governance change's expiry: %w", err)
+		}
+		if lapsedInApply {
+			db.Rollback(ctx, tx) // unwrites fn's apply
+			if _, err := s.Pool.Exec(ctx, `UPDATE governance_changes SET state = 'expired', decided_at = now() WHERE id = $1 AND state = 'pending'`, id); err != nil {
+				return cur, fmt.Errorf("store: expire a governance change: %w", err)
+			}
+			cur.State = types.GovernanceChangeExpired
+			return cur, &ErrGovernanceChangeNotPending{State: types.GovernanceChangeExpired, Lapsed: true}
 		}
 	}
 	out, err := scanGovernanceChange(tx.QueryRow(ctx, `

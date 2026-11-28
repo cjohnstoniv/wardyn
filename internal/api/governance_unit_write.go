@@ -386,8 +386,8 @@ func (s *Server) writeGovernanceUnit(w http.ResponseWriter, r *http.Request, id 
 				return types.GovernanceUnit{}, refusal
 			}
 			putCreates = unitPutCreatesAtID(id, status, all)
-			if refusal := s.unitPutCreateRefusal(putCreates); refusal != nil {
-				return types.GovernanceUnit{}, refusal
+			if err := s.unitPutCreateRefusal(r.Context(), q, putCreates, id); err != nil {
+				return types.GovernanceUnit{}, err
 			}
 			kept, err := s.keepSecretRefs(r.Context(), id, req, all)
 			if err != nil {
@@ -517,18 +517,6 @@ func unitStaleRefusal(expected *time.Time, put bool, all []types.GovernanceUnit,
 		return writeRefusal(http.StatusConflict, reasonGovernanceUnitStale, unitGoneMsg)
 	case !all[i].UpdatedAt.Equal(*expected):
 		return writeRefusal(http.StatusConflict, reasonGovernanceUnitStale, unitStaleMsg)
-	}
-	return nil
-}
-
-// unitPutCreateRefusal answers a PUT that would create at the id it named. A run keeps the id of the
-// profile it was created under, so a profile created at a deleted one's id would govern that profile's
-// runs: by default the PUT is a 404 and a new profile comes through POST, which mints its id. With
-// Config.GovernanceUnitPutCreates the create goes through and is logged once it has stored.
-func (s *Server) unitPutCreateRefusal(creates bool) *unitWriteError {
-	if creates && !s.cfg.GovernanceUnitPutCreates {
-		return &unitWriteError{status: http.StatusNotFound, reason: reasonGovernanceUnitNotFoundByID,
-			msg: "governance profile not found; create a profile with POST /api/v1/governance/units"}
 	}
 	return nil
 }

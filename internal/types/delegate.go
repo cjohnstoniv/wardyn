@@ -162,6 +162,9 @@ type DelegatedToken struct {
 	// Actor is the agent the portal named as acting for the person on the exchange (actor_token),
 	// verified against the deployment's own identity provider; nil when the portal named none.
 	Actor *DelegationActor `json:"actor,omitempty"`
+	// UserTypeIncarnation is the incarnation of the custom user type the exchange chose (UserType.Incarnation),
+	// compared at mint; not stored and never on the wire.
+	UserTypeIncarnation uuid.UUID `json:"-"`
 }
 
 // DelegationVia names the portal and the delegated token an act was performed

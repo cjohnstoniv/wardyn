@@ -3,7 +3,11 @@
 
 package types
 
-import "time"
+import (
+	"time"
+
+	"github.com/google/uuid"
+)
 
 // UserTypeStandard is the id of the built-in user type the migration seeds:
 // editable, never deletable, and the sign-in tie floor.
@@ -25,4 +29,7 @@ type UserType struct {
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 	CreatedBy string    `json:"created_by,omitempty"`
+	// Incarnation is fixed when the row is made and never changed by an edit, so a type deleted and made
+	// again at the same id is told apart from the one a sign-in chose. Never on the wire.
+	Incarnation uuid.UUID `json:"-"`
 }

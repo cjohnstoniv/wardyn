@@ -229,8 +229,8 @@ func (s *Server) applyUnitWriteQ(r *http.Request, q store.Querier, id uuid.UUID,
 		if refusal := unitStaleRefusal(req.ExpectedUpdatedAt, status == http.StatusOK, all, id); refusal != nil {
 			return types.GovernanceUnit{}, refusal
 		}
-		if refusal := s.unitPutCreateRefusal(unitPutCreatesAtID(id, status, all)); refusal != nil {
-			return types.GovernanceUnit{}, refusal
+		if err := s.unitPutCreateRefusal(r.Context(), q, unitPutCreatesAtID(id, status, all), id); err != nil {
+			return types.GovernanceUnit{}, err
 		}
 		kept, err := s.keepSecretRefs(r.Context(), id, req, all)
 		if err != nil {

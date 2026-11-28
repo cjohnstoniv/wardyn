@@ -497,7 +497,7 @@ func (a *Authenticator) admit(r *http.Request, sub string, cc callbackClaims, re
 			"sub", sub, "unreadable_claims", cc.unreadable)
 	}
 	sess := Session{
-		Sub: sub, Email: cc.email, Name: cc.name, Role: role, UserType: d.UserType,
+		Sub: sub, Email: cc.email, Name: cc.name, Role: role, UserType: d.UserType, UserTypeIncarnation: d.incarnation,
 		Groups: groups, GroupsTruncated: groupsTruncated,
 	}
 	if sub != subj.Sub {
@@ -574,5 +574,6 @@ func (a *Authenticator) deriveLogin(r *http.Request, sub string, cc callbackClai
 		slog.Warn("oidc: admin sign-in put on the standard user type; the types the role map names for it tie or don't exist",
 			"sub", sub, "tied_user_types", d.Tied, "unknown_user_types", d.Unknown)
 	}
+	d.incarnation = userTypes[d.UserType].Incarnation
 	return d, ""
 }

@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"slices"
 
+	"github.com/google/uuid"
+
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -41,6 +43,8 @@ type Derivation struct {
 	Tied []string
 	// Unknown is the named types that do not exist, sorted.
 	Unknown []string
+	// incarnation is UserType's row incarnation as deriveLogin read it.
+	incarnation uuid.UUID
 }
 
 // OK reports whether the derivation lets the sign-in through. The zero value

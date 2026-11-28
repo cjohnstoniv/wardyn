@@ -370,6 +370,8 @@ func (s *Server) proposeGovernanceChange(w http.ResponseWriter, r *http.Request,
 		}
 		writeJSON(w, http.StatusConflict, body)
 		return
+	case unknownUserTypeIf(w, err):
+		return
 	case err != nil:
 		writeServerError(w, r, "hold governance change", err)
 		return

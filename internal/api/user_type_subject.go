@@ -144,3 +144,14 @@ func (s *Server) userTypeSubjectExists(w http.ResponseWriter, r *http.Request, s
 	}
 	return true
 }
+
+// unknownUserTypeIf answers a store write that found a user type subject gone under the type's lock
+// (deleted since userTypeSubjectExists read it) with that check's own 400, and reports whether it did.
+func unknownUserTypeIf(w http.ResponseWriter, err error) bool {
+	var gone *store.ErrUserTypeSubjectUnknown
+	if !errors.As(err, &gone) {
+		return false
+	}
+	writeErrorReason(w, http.StatusBadRequest, reasonAccessUnknownUserType, accessUnknownUserType(gone.ID))
+	return true
+}
