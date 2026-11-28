@@ -910,7 +910,9 @@ func TestPauseSettle_NoStoppedReaderCountsAsOwed(t *testing.T) {
 }
 
 // TestPauseStopped_ReviveDoorRefused: the revive door, the bulk restart and the live egress edit refuse a live
-// stopped or resuming pause, before any claim or runtime call.
+// stopped or resuming pause, before any claim or runtime call. The edit refuses it on both its paths, the in-place
+// narrow and the revive, after the deployment's own refusal of an edit it cannot confirm, which a Resume would not
+// change.
 func TestPauseStopped_ReviveDoorRefused(t *testing.T) {
 	for _, reason := range []types.PauseReason{types.PauseStopped, types.PauseResuming} {
 		f := newStopFixture(t)
@@ -925,11 +927,25 @@ func TestPauseStopped_ReviveDoorRefused(t *testing.T) {
 		}
 		run, _ := f.ss.GetRun(context.Background(), f.run.ID)
 		r := httptest.NewRequest(http.MethodPatch, "/", nil)
-		if _, rerr := f.srv.editRunEgressOnce(r, run, liveEgressEdit{}); rerr == nil || rerr.reason != reasonRevivePausedByPerson {
-			t.Fatalf("%s: egress edit = %v, want revive_run_paused", reason, rerr)
+		if _, rerr := f.srv.editRunEgressOnce(r, run, liveEgressEdit{}); rerr == nil || rerr.reason != reasonEgressEditUnsupported {
+			t.Fatalf("%s: egress edit = %v, want egress_edit_unsupported", reason, rerr)
 		}
 		if len(f.rr.replaced) != 0 || len(f.sr.starts()) != 0 {
 			t.Fatalf("%s: replaced %d starts %v, want none", reason, len(f.rr.replaced), f.sr.starts())
+		}
+		nf, ef := newNarrowFixture(t), newEgressEditFixture(t)
+		for _, rf := range []*readbackFixture{nf.readbackFixture, ef} {
+			live, _ := rf.rb.GetRun(context.Background(), rf.run.ID)
+			live.PausedAt, live.PausedReason = &at, reason
+			if _, rerr := rf.srv.editRunEgressOnce(r, live, liveEgressEdit{}); rerr == nil || rerr.reason != reasonRevivePausedByPerson {
+				t.Fatalf("%s: egress edit = %v, want revive_run_paused", reason, rerr)
+			}
+		}
+		if probes, narrows := nf.nr.counts(); probes != 0 || narrows != 0 || len(nf.ns.begun) != 0 {
+			t.Fatalf("%s: narrow probes %d narrows %d starts %v, want none", reason, probes, narrows, nf.ns.begun)
+		}
+		if _, begun, _ := ef.rb.ActiveProxyStart(context.Background(), ef.run.ID); begun || len(ef.rr.replaced) != 0 {
+			t.Fatalf("%s: the revive path began a start (%v) or replaced %d proxies, want neither", reason, begun, len(ef.rr.replaced))
 		}
 	}
 }
