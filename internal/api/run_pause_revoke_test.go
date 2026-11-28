@@ -803,7 +803,9 @@ func TestRenew_ResumingFirstRenewServed(t *testing.T) {
 		r.Header.Set("Authorization", "Bearer "+c.RunToken)
 		r.Host, r.RemoteAddr = "127.0.0.1", "127.0.0.1:54321"
 		w := httptest.NewRecorder()
-		f.srv.Handler().ServeHTTP(deadlineRecorder{w}, r)
+		// The proxy renews on the internal listener: the console handler answers no internal path once a
+		// control-plane CA is set, as the fixture's is.
+		panicFails(t, f.srv.InternalHandler()).ServeHTTP(deadlineRecorder{w}, r)
 		if w.Code != http.StatusOK {
 			t.Errorf("first renewal on the fresh token = %d %s; want 200", w.Code, w.Body.String())
 		}
