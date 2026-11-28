@@ -171,24 +171,24 @@ func (f *assistantFake) CreateAssistantSession(_ context.Context, s types.Assist
 	return s, nil
 }
 
-func (f *assistantFake) ReplaceAssistantSession(_ context.Context, old uuid.UUID, s types.AssistantSession, reset []byte) (types.AssistantSession, error) {
+func (f *assistantFake) ReplaceAssistantSession(_ context.Context, old uuid.UUID, s types.AssistantSession, reset []byte) (types.AssistantSession, *uuid.UUID, error) {
 	f.amu.Lock()
 	defer f.amu.Unlock()
 	o, ok := f.sessions[old]
 	if !ok || !o.Live() {
-		return s, store.ErrNotFound
+		return s, nil, store.ErrNotFound
 	}
 	o.State, o.EndReason = types.AssistantSessionEnded, types.AssistantEndReplaced
 	f.sessions[old] = o
 	if f.clashes(s) {
-		return s, store.ErrAssistantSessionLive
+		return s, nil, store.ErrAssistantSessionLive
 	}
 	s.CreatedAt = time.Now()
 	f.sessions[s.ID] = s
 	if reset != nil {
 		f.events[s.ID] = append(f.events[s.ID], types.AssistantEvent{SessionID: s.ID, Seq: f.lastSeq(old) + 1, Kind: types.AssistantEventState, Payload: reset})
 	}
-	return s, nil
+	return s, o.RunID, nil
 }
 
 func (f *assistantFake) AttachAssistantRun(_ context.Context, session, run uuid.UUID) error {
@@ -494,15 +494,15 @@ func (f *assistantFake) runState(t *testing.T, run uuid.UUID) types.RunState {
 	return r.State
 }
 
-func (f *assistantFake) EndAssistantSession(_ context.Context, session uuid.UUID, reason string) (bool, error) {
+func (f *assistantFake) EndAssistantSession(_ context.Context, session uuid.UUID, reason string) (bool, *uuid.UUID, error) {
 	f.amu.Lock()
 	defer f.amu.Unlock()
 	if f.endErr != nil {
-		return false, f.endErr
+		return false, nil, f.endErr
 	}
 	s, ok := f.sessions[session]
 	if !ok || !s.Live() {
-		return false, nil
+		return false, nil, nil
 	}
 	s.State, s.EndReason = types.AssistantSessionEnded, reason
 	end := time.Now()
@@ -513,7 +513,10 @@ func (f *assistantFake) EndAssistantSession(_ context.Context, session uuid.UUID
 	}
 	s.EndedAt = &end
 	f.sessions[session] = s
-	return !f.endLost, nil
+	if f.endLost {
+		return false, nil, nil
+	}
+	return true, s.RunID, nil
 }
 
 func (f *assistantFake) ExpireAssistantFetching(_ context.Context, session uuid.UUID, cutoff time.Time) (bool, error) {

@@ -64,11 +64,11 @@ func TestAssistantSessionsOneLivePerRunAndPerPersonPG(t *testing.T) {
 	if _, err := st.CreateAssistantSession(ctx, newAssistantSession(person, &run2, types.AssistantReview)); err != nil {
 		t.Errorf("the same person, another purpose: %v", err)
 	}
-	if ended, err := st.EndAssistantSession(ctx, first.ID, types.AssistantEndPerson); err != nil || !ended {
-		t.Fatalf("end = %v, %v", ended, err)
+	if ended, ran, err := st.EndAssistantSession(ctx, first.ID, types.AssistantEndPerson); err != nil || !ended || ran == nil || *ran != run1 {
+		t.Fatalf("end = %v on %v, %v; want true on %s", ended, ran, err, run1)
 	}
-	if again, err := st.EndAssistantSession(ctx, first.ID, types.AssistantEndIdle); err != nil || again {
-		t.Errorf("a second end = %v, %v, want false", again, err)
+	if again, ran, err := st.EndAssistantSession(ctx, first.ID, types.AssistantEndIdle); err != nil || again || ran != nil {
+		t.Errorf("a second end = %v on %v, %v, want false on none", again, ran, err)
 	}
 	got, err := st.GetAssistantSession(ctx, first.ID, person)
 	if err != nil || got.EndReason != types.AssistantEndPerson {
@@ -151,12 +151,13 @@ func TestAssistantFetchingExpiryAgainstConfirmPG(t *testing.T) {
 		t.Errorf("attach after the expiry: %v, want ErrNotFound", err)
 	}
 	zRun := newRunID(t)
-	if _, err := st.ReplaceAssistantSession(ctx, expired.ID, newAssistantSession(expired.Principal, &zRun, types.AssistantCompose), nil); !errors.Is(err, store.ErrNotFound) {
+	if _, _, err := st.ReplaceAssistantSession(ctx, expired.ID, newAssistantSession(expired.Principal, &zRun, types.AssistantCompose), nil); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("replace after the expiry: %v, want ErrNotFound", err)
 	}
 
 	attached := fetching(t)
-	if err := st.AttachAssistantRun(ctx, attached.ID, newRunID(t)); err != nil {
+	attachedRun := newRunID(t)
+	if err := st.AttachAssistantRun(ctx, attached.ID, attachedRun); err != nil {
 		t.Fatalf("attach: %v", err)
 	}
 	if ended, err := st.ExpireAssistantFetching(ctx, attached.ID, past); err != nil || ended {
@@ -165,10 +166,15 @@ func TestAssistantFetchingExpiryAgainstConfirmPG(t *testing.T) {
 	if got, err := st.GetAssistantSession(ctx, attached.ID, attached.Principal); err != nil || got.State != types.AssistantSessionStarting || len(got.Draft) == 0 {
 		t.Errorf("the attached session = %s holding %d bytes, %v; want starting with its draft", got.State, len(got.Draft), err)
 	}
+	// A start that read the row before the attach replaces it: the store answers the run the row held then.
+	yRun := newRunID(t)
+	if _, ran, err := st.ReplaceAssistantSession(ctx, attached.ID, newAssistantSession(attached.Principal, &yRun, types.AssistantCompose), nil); err != nil || ran == nil || *ran != attachedRun {
+		t.Errorf("replace of the attached session = %v, %v; want its run %s", ran, err, attachedRun)
+	}
 
 	replaced := fetching(t)
 	zRun = newRunID(t)
-	z, err := st.ReplaceAssistantSession(ctx, replaced.ID, newAssistantSession(replaced.Principal, &zRun, types.AssistantCompose), nil)
+	z, _, err := st.ReplaceAssistantSession(ctx, replaced.ID, newAssistantSession(replaced.Principal, &zRun, types.AssistantCompose), nil)
 	if err != nil {
 		t.Fatalf("replace: %v", err)
 	}
@@ -212,7 +218,7 @@ func TestAssistantEventsAndTurnsPG(t *testing.T) {
 	if _, err := st.AppendAssistantEvent(ctx, uuid.New(), types.AssistantEventText, nil); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("an event on a missing session: %v", err)
 	}
-	s2, err := st.ReplaceAssistantSession(ctx, s1.ID, newAssistantSession("cy2-"+uuid.NewString(), &run, types.AssistantCompose), []byte(`{"turn":"reset"}`))
+	s2, _, err := st.ReplaceAssistantSession(ctx, s1.ID, newAssistantSession("cy2-"+uuid.NewString(), &run, types.AssistantCompose), []byte(`{"turn":"reset"}`))
 	if err != nil {
 		t.Fatalf("replace: %v", err)
 	}
@@ -231,7 +237,7 @@ func TestAssistantEventsAndTurnsPG(t *testing.T) {
 	if _, err := st.AppendAssistantEvent(ctx, s1.ID, types.AssistantEventText, nil); !errors.Is(err, store.ErrAssistantSessionEnded) {
 		t.Errorf("an event on the replaced session: %v, want ErrAssistantSessionEnded", err)
 	}
-	if _, err := st.ReplaceAssistantSession(ctx, s1.ID, newAssistantSession("cy3-"+uuid.NewString(), &run, types.AssistantCompose), nil); !errors.Is(err, store.ErrNotFound) {
+	if _, _, err := st.ReplaceAssistantSession(ctx, s1.ID, newAssistantSession("cy3-"+uuid.NewString(), &run, types.AssistantCompose), nil); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("replacing an ended session: %v, want ErrNotFound and no new session", err)
 	}
 }
@@ -250,7 +256,7 @@ func TestAssistantNextTurnSkipsAnEndedSessionPG(t *testing.T) {
 	if _, _, err := st.NextAssistantTurn(ctx, s.ID, 0); err != nil {
 		t.Fatalf("the live session's turn: %v", err)
 	}
-	if ended, err := st.EndAssistantSession(ctx, s.ID, types.AssistantEndPerson); err != nil || !ended {
+	if ended, _, err := st.EndAssistantSession(ctx, s.ID, types.AssistantEndPerson); err != nil || !ended {
 		t.Fatalf("end = %v, %v", ended, err)
 	}
 	if _, _, err := st.NextAssistantTurn(ctx, s.ID, 0); !errors.Is(err, store.ErrNotFound) {
@@ -308,7 +314,7 @@ func TestAssistantSweepPG(t *testing.T) {
 	}
 	old, recent, live := mk(run1, types.AssistantCompose), mk(run2, types.AssistantCompose), mk(run3, types.AssistantCompose)
 	for _, s := range []types.AssistantSession{old, recent} {
-		if _, err := st.EndAssistantSession(ctx, s.ID, types.AssistantEndPerson); err != nil {
+		if _, _, err := st.EndAssistantSession(ctx, s.ID, types.AssistantEndPerson); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -474,7 +480,7 @@ func TestAssistantSessionEndTakesTheRunsEndPG(t *testing.T) {
 	}
 
 	for _, s := range []types.AssistantSession{abandoned, live} {
-		if _, err := st.EndAssistantSession(ctx, s.ID, types.AssistantEndRunEnded); err != nil {
+		if _, _, err := st.EndAssistantSession(ctx, s.ID, types.AssistantEndRunEnded); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -593,7 +599,7 @@ func TestPG_RecordAssistantTurnServed(t *testing.T) {
 	if ok, err := st.RecordAssistantTurnServed(ctx, s.ID, 9); err != nil || !ok || count() != 2 {
 		t.Fatalf("a newer turn = %v, %v with %d records, want one more", ok, err, count())
 	}
-	if _, err := st.EndAssistantSession(ctx, s.ID, types.AssistantEndPerson); err != nil {
+	if _, _, err := st.EndAssistantSession(ctx, s.ID, types.AssistantEndPerson); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.RecordAssistantTurnServed(ctx, s.ID, 11); !errors.Is(err, store.ErrAssistantSessionEnded) {

@@ -305,11 +305,14 @@ func (s *Server) assistantStartFetching(ctx context.Context, ss store.AssistantS
 		if old.State == types.AssistantSessionFetching {
 			s.assistantDropHeld(ctx, ss, old.ID)
 		}
-		sess, err = ss.ReplaceAssistantSession(ctx, old.ID, row, nil)
+		var replacedRun *uuid.UUID
+		sess, replacedRun, err = ss.ReplaceAssistantSession(ctx, old.ID, row, nil)
 		if err != nil {
 			s.assistantRestoreHeld(ctx, ss, old)
 		}
 		if err == nil {
+			// The row replaced, not the one read: a confirmation may have attached and dispatched a run since.
+			old.RunID = replacedRun
 			s.assistantChanged(old.ID, old.RunID)
 			s.assistantEndAudit(context.WithoutCancel(ctx), ss, old, types.AssistantEndReplaced)
 			if serr := s.stopUnusedAssistantRun(context.WithoutCancel(ctx), ss, old, false); serr != nil {
@@ -527,13 +530,21 @@ func (s *Server) assistantLaunchFetched(r *http.Request, ss store.AssistantSessi
 		row := assistantSessionRow(prep, sess.Purpose, &runID)
 		row.WorkspaceID, row.Repo, row.PreviewDigest = sess.WorkspaceID, sess.Repo, digest
 		s.assistantDropHeld(ctx, ss, sess.ID)
-		out, err = ss.ReplaceAssistantSession(ctx, sess.ID, row, records)
+		var replacedRun *uuid.UUID
+		out, replacedRun, err = ss.ReplaceAssistantSession(ctx, sess.ID, row, records)
 		if err != nil {
 			s.assistantRestoreHeld(ctx, ss, sess)
 		}
 		if err == nil {
-			s.assistantChanged(sess.ID, nil)
-			s.assistantEndAudit(context.WithoutCancel(ctx), ss, sess, types.AssistantEndReplaced)
+			// A confirmation that won on the same id attached and dispatched its own run: that run is stopped
+			// with the row replaced, unless a live session uses it.
+			ended := sess
+			ended.RunID = replacedRun
+			s.assistantChanged(ended.ID, ended.RunID)
+			s.assistantEndAudit(context.WithoutCancel(ctx), ss, ended, types.AssistantEndReplaced)
+			if serr := s.stopUnusedAssistantRun(context.WithoutCancel(ctx), ss, ended, false); serr != nil {
+				slog.WarnContext(ctx, "wardynd: could not stop a replaced assistant run", slog.String("session", ended.ID.String()), slog.Any("err", serr))
+			}
 		}
 	}
 	switch {

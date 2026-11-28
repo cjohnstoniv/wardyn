@@ -69,7 +69,9 @@ type AssistantSessionStore interface {
 	// ReplaceAssistantSession ends the live session old as replaced and creates s, in one transaction. A
 	// non-nil reset is written as the new session's first event, numbered after the old session's last, so
 	// one run's turns keep one count. ErrNotFound when old is missing or already ended, and nothing is created.
-	ReplaceAssistantSession(ctx context.Context, old uuid.UUID, s types.AssistantSession, reset []byte) (types.AssistantSession, error)
+	// It also returns the run old held when it was ended (nil for none), read under its lock: a confirmation may
+	// have attached one after the caller read old, and the caller stops the run of the row it replaced.
+	ReplaceAssistantSession(ctx context.Context, old uuid.UUID, s types.AssistantSession, reset []byte) (types.AssistantSession, *uuid.UUID, error)
 	// AttachAssistantRun moves a fetching session to starting on run.
 	AttachAssistantRun(ctx context.Context, session, run uuid.UUID) error
 	// GetAssistantSession is the session id when principal owns it, else ErrNotFound. An empty principal
@@ -123,8 +125,9 @@ type AssistantSessionStore interface {
 	TouchAssistantSession(ctx context.Context, session uuid.UUID, ready bool) error
 	// EndAssistantSession ends the session with reason; it is idempotent and keeps the first reason. It
 	// reports whether this call ended it. The end time is the run's recorded end when the run has ended, so a
-	// session ended after its run is retained from when the run ended.
-	EndAssistantSession(ctx context.Context, session uuid.UUID, reason string) (bool, error)
+	// session ended after its run is retained from when the run ended. When this call ended it, it also returns
+	// the run the ended row held (nil for none), so a caller stops that run and not the one of an earlier read.
+	EndAssistantSession(ctx context.Context, session uuid.UUID, reason string) (bool, *uuid.UUID, error)
 	// ExpireAssistantFetching ends the session as idle and drops its held files, in one statement, only while it is
 	// still fetching with no run and was created at or before cutoff. It reports whether this call ended it: false
 	// when a confirmation attached a run or replaced the row first, or another end won.
@@ -237,8 +240,9 @@ func (s PG) CreateAssistantSession(ctx context.Context, sess types.AssistantSess
 	return insertAssistantSession(ctx, s.Pool, sess)
 }
 
-func (s PG) ReplaceAssistantSession(ctx context.Context, old uuid.UUID, sess types.AssistantSession, reset []byte) (types.AssistantSession, error) {
+func (s PG) ReplaceAssistantSession(ctx context.Context, old uuid.UUID, sess types.AssistantSession, reset []byte) (types.AssistantSession, *uuid.UUID, error) {
 	var out types.AssistantSession
+	var replacedRun *uuid.UUID
 	err := s.inTx(ctx, func(q Querier) error {
 		// The lock comes first and the last seq is read after it, in a statement of its own: under read
 		// committed a statement sees what was committed when it began, so an append that held the lock while
@@ -250,15 +254,15 @@ func (s PG) ReplaceAssistantSession(ctx context.Context, old uuid.UUID, sess typ
 		if err := q.QueryRow(ctx, `SELECT coalesce(max(seq), 0) FROM assistant_session_events WHERE session_id = $1`, old).Scan(&lastSeq); err != nil {
 			return fmt.Errorf("store: read assistant session's last event: %w", err)
 		}
-		tag, err := q.Exec(ctx, `UPDATE assistant_sessions SET state = 'ended', ended_at = now(), end_reason = $2
-			WHERE id = $1 AND state <> 'ended'`, old, types.AssistantEndReplaced)
-		if err != nil {
-			return fmt.Errorf("store: end replaced assistant session: %w", err)
-		}
+		err := q.QueryRow(ctx, `UPDATE assistant_sessions SET state = 'ended', ended_at = now(), end_reason = $2
+			WHERE id = $1 AND state <> 'ended' RETURNING run_id`, old, types.AssistantEndReplaced).Scan(&replacedRun)
 		// A DELETE or an erasure that won the race ended it first: the run may be stopping, so no session
 		// starts on it.
-		if tag.RowsAffected() == 0 {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("store: end replaced assistant session: %w", err)
 		}
 		created, err := insertAssistantSession(ctx, q, sess)
 		if err != nil {
@@ -274,7 +278,10 @@ func (s PG) ReplaceAssistantSession(ctx context.Context, old uuid.UUID, sess typ
 		}
 		return nil
 	})
-	return out, err
+	if err != nil {
+		return out, nil, err
+	}
+	return out, replacedRun, nil
 }
 
 func (s PG) AttachAssistantRun(ctx context.Context, session, run uuid.UUID) error {
@@ -634,14 +641,18 @@ func (s PG) TouchAssistantSession(ctx context.Context, session uuid.UUID, ready 
 	return nil
 }
 
-func (s PG) EndAssistantSession(ctx context.Context, session uuid.UUID, reason string) (bool, error) {
-	tag, err := s.Pool.Exec(ctx, `UPDATE assistant_sessions s SET state = 'ended', end_reason = $2,
+func (s PG) EndAssistantSession(ctx context.Context, session uuid.UUID, reason string) (bool, *uuid.UUID, error) {
+	var run *uuid.UUID
+	err := s.Pool.QueryRow(ctx, `UPDATE assistant_sessions s SET state = 'ended', end_reason = $2,
 			ended_at = LEAST(now(), coalesce((SELECT r.ended_at FROM agent_runs r WHERE r.id = s.run_id AND r.state = ANY($3)), now()))
-		WHERE s.id = $1 AND s.state <> 'ended'`, session, reason, terminalRunStates)
-	if err != nil {
-		return false, fmt.Errorf("store: end assistant session: %w", err)
+		WHERE s.id = $1 AND s.state <> 'ended' RETURNING s.run_id`, session, reason, terminalRunStates).Scan(&run)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil, nil
 	}
-	return tag.RowsAffected() == 1, nil
+	if err != nil {
+		return false, nil, fmt.Errorf("store: end assistant session: %w", err)
+	}
+	return true, run, nil
 }
 
 func (s PG) ExpireAssistantFetching(ctx context.Context, session uuid.UUID, cutoff time.Time) (bool, error) {

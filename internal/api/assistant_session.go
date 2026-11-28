@@ -322,7 +322,8 @@ func (s *Server) assistantReuseRun(ctx context.Context, ss store.AssistantSessio
 	old types.AssistantSession, expected *uuid.UUID) (types.AssistantSession, *assistantRefusal) {
 	row := assistantSessionRow(prep, purpose, old.RunID)
 	reset, _ := json.Marshal(assistantRecordsEvent(prep, "reset", row.ID))
-	sess, err := ss.ReplaceAssistantSession(ctx, old.ID, row, reset)
+	// old has a live run on an equal binding, so the row replaced holds that run, which the new session keeps.
+	sess, _, err := ss.ReplaceAssistantSession(ctx, old.ID, row, reset)
 	switch {
 	case expected != nil && (errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrAssistantSessionLive)):
 		return types.AssistantSession{}, s.assistantStaleRace(ctx, ss, prep.snap.Principal, purpose)

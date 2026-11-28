@@ -49,7 +49,7 @@ func (s *startOrderStore) LiveAssistantSession(ctx context.Context, principal st
 	return sess, err
 }
 
-func (s *startOrderStore) ReplaceAssistantSession(ctx context.Context, old uuid.UUID, n types.AssistantSession, reset []byte) (types.AssistantSession, error) {
+func (s *startOrderStore) ReplaceAssistantSession(ctx context.Context, old uuid.UUID, n types.AssistantSession, reset []byte) (types.AssistantSession, *uuid.UUID, error) {
 	if s.beforeReplace != nil {
 		s.beforeReplace(old)
 	}
@@ -188,7 +188,7 @@ func TestAssistantLateStartNeverEndsANewerSession(t *testing.T) {
 	if got := e.f.session(c.ID); got.Live() || got.EndReason != types.AssistantEndReplaced {
 		t.Errorf("C = %s/%s after a start with no expected session, want ended as replaced", got.State, got.EndReason)
 	}
-	if _, err := e.f.EndAssistantSession(context.Background(), d.ID, types.AssistantEndPerson); err != nil {
+	if _, _, err := e.f.EndAssistantSession(context.Background(), d.ID, types.AssistantEndPerson); err != nil {
 		t.Fatal(err)
 	}
 	startCreated(t, e.start(t, d.ID.String()))
@@ -281,7 +281,7 @@ func TestAssistantFetchingExpiryKeepsAConfirmThatWon(t *testing.T) {
 		{"replaced by a new id", func(t *testing.T, e *startOrderEnv, id uuid.UUID) uuid.UUID {
 			run := e.f.seedRun(t, e.person)
 			z := assistantLiveSession(e.person, &run, bind)
-			if _, err := e.f.ReplaceAssistantSession(context.Background(), id, z, nil); err != nil {
+			if _, _, err := e.f.ReplaceAssistantSession(context.Background(), id, z, nil); err != nil {
 				t.Error(err)
 			}
 			return z.ID
@@ -330,7 +330,7 @@ func TestAssistantStaleRaceReadsTheLiveSessionAgain(t *testing.T) {
 		x := assistantLiveSession(e.person, &run, bind)
 		e.f.seed(x)
 		e.so.beforeReplace = func(old uuid.UUID) {
-			if _, err := e.f.EndAssistantSession(context.Background(), old, types.AssistantEndPerson); err != nil {
+			if _, _, err := e.f.EndAssistantSession(context.Background(), old, types.AssistantEndPerson); err != nil {
 				t.Error(err)
 			}
 			if failRead {
@@ -412,6 +412,45 @@ func TestAssistantExpectedSessionWithAnEndedRunEndsNaturally(t *testing.T) {
 			}
 			if got := e.f.session(x.ID); got.Live() || got.EndReason != c.reason {
 				t.Errorf("the session = %s/%s, want ended as %s", got.State, got.EndReason, c.reason)
+			}
+		})
+	}
+}
+
+// (a8) A confirmation attaches and dispatches a run on the draft after a Start read it with none. The Start then
+// replaces that session, on either entry: it stops the run the replaced row held, deliberately not reusing it, and
+// its own session stays live.
+func TestAssistantStartStopsTheRunAConfirmAttachedAfterItsRead(t *testing.T) {
+	for _, repo := range []bool{false, true} {
+		t.Run(map[bool]string{false: "plain", true: "repository"}[repo], func(t *testing.T) {
+			e := newStartOrderEnv(t)
+			draft, _ := e.created(t)
+			var confirmed uuid.UUID
+			e.so.afterLive = func() {
+				e.so.afterLive = nil
+				confirmed = e.f.seedRun(t, e.person)
+				if err := e.f.AttachAssistantRun(context.Background(), draft.ID, confirmed); err != nil {
+					t.Error(err)
+				}
+			}
+			var w *httptest.ResponseRecorder
+			if repo {
+				w = e.create(t, e.digest, expectedMember(draft.ID.String()))
+			} else {
+				w = e.start(t, draft.ID.String())
+			}
+			next := startCreated(t, w)
+			if confirmed == uuid.Nil {
+				t.Fatal("the confirmation never ran between the start's read and its write")
+			}
+			if got := e.f.runState(t, confirmed); !got.IsTerminal() {
+				t.Errorf("the run the confirmation attached = %s after the start replaced its session, want stopped", got)
+			}
+			if got := e.f.session(next.ID); !got.Live() {
+				t.Errorf("the start's own session = %s/%s, want live", got.State, got.EndReason)
+			}
+			if got := e.f.session(draft.ID); got.Live() || got.EndReason != types.AssistantEndReplaced {
+				t.Errorf("the confirmed draft = %s/%s, want ended as replaced", got.State, got.EndReason)
 			}
 		})
 	}
