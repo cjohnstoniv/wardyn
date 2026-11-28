@@ -65,6 +65,7 @@ func (s *Server) handlePostDecision(w http.ResponseWriter, r *http.Request) {
 		s.decisionTouch(ctx, runID, kind, isOver, dl)
 	}
 	primary, extra := s.decisionEvents(ctx, claims, r.RemoteAddr, dl)
+	s.identifySingleDecision(r, primary, extra)
 	if !decisionDurable(dl) {
 		s.recordAudit(ctx, *primary)
 		writeJSON(w, http.StatusAccepted, nil)

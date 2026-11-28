@@ -223,6 +223,18 @@ func droppedSummaryLog(n uint64) egress.DecisionLog {
 // (reportDropped) can retry; individual per-decision posts ignore the error
 // (best-effort — must never block egress).
 func (s *decisionSink) post(log egress.DecisionLog) error {
+	return s.postRecord(log, nil)
+}
+
+// recordIdentity is a batch record's id and decided time, which its single post carries in headers.
+type recordIdentity struct {
+	id uuid.UUID
+	at time.Time
+}
+
+// postRecord is post that, given the identity of a record that was queued for a batch, sends it in
+// DecisionIDHeader and DecisionTimeHeader. The body is the flat decision either way.
+func (s *decisionSink) postRecord(log egress.DecisionLog, ident *recordIdentity) error {
 	body, err := json.Marshal(log)
 	if err != nil {
 		return err
@@ -238,6 +250,10 @@ func (s *decisionSink) post(log egress.DecisionLog) error {
 	req.Header.Set("Authorization", "Bearer "+s.token.Get())
 	if log.Request.Relayed {
 		req.Header.Set(DecisionRelayedHeader, "1")
+	}
+	if ident != nil {
+		req.Header.Set(DecisionIDHeader, ident.id.String())
+		req.Header.Set(DecisionTimeHeader, ident.at.UTC().Format(time.RFC3339Nano))
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {

@@ -70,6 +70,51 @@ func (s *Server) decisionRequest(r *http.Request) (relayed bool) {
 	return ok && run.MachineKind.IsVM()
 }
 
+// identifySingleDecision gives the rows of a single decision post the identity its headers carry, when the post
+// is a batch record the proxy fell back to posting alone (proxy.DecisionIDHeader and proxy.DecisionTimeHeader):
+// the primary row takes the record's id, each derived row the id the batch path derives from it, and all take
+// the decided time by the batch path's rule. Headers that are missing or do not both parse leave the rows as
+// they were (a fresh id, no replay): an older proxy sends none. The run is the token's, never a header's.
+func (s *Server) identifySingleDecision(r *http.Request, primary *types.AuditEvent, extra []types.AuditEvent) bool {
+	id, err := uuid.Parse(r.Header.Get(proxy.DecisionIDHeader))
+	if err != nil || id == uuid.Nil {
+		return false
+	}
+	decided, err := time.Parse(time.RFC3339Nano, r.Header.Get(proxy.DecisionTimeHeader))
+	if err != nil {
+		return false
+	}
+	now := s.cfg.Now().UTC()
+	at := decisionStoredTime(decided, now, decisionOldest(r, now))
+	primary.ID, primary.Time = id, at
+	for i := range extra {
+		extra[i].ID, extra[i].Time = uuid.NewSHA1(id, []byte("llm.scan")), at
+	}
+	return true
+}
+
+// decisionOldest is the earliest queue time a post's rows keep: decisionBatchPast before the post's arrival,
+// or, for a replay from the proxy's spool, decisionReplayPast before it or the run's start when that is later.
+func decisionOldest(r *http.Request, now time.Time) time.Time {
+	oldest := now.Add(-decisionBatchPast)
+	if r.Header.Get(proxy.DecisionReplayHeader) == "1" {
+		oldest = now.Add(-decisionReplayPast)
+		if run, ok := liveRunFromContext(r.Context()); ok && run.CreatedAt.After(oldest) {
+			oldest = run.CreatedAt.UTC()
+		}
+	}
+	return oldest
+}
+
+// decisionStoredTime is the time a decision's rows take: its decided time when that lies in [oldest, now+skew],
+// else the arrival time.
+func decisionStoredTime(decided, now, oldest time.Time) time.Time {
+	if !decided.Before(oldest) && !decided.After(now.Add(decisionBatchSkew)) {
+		return decided.UTC()
+	}
+	return now
+}
+
 // decisionRecord normalises one decision log and sets the request's relayed mark (Relayed is not serialised).
 func decisionRecord(dl *egress.DecisionLog, relayed bool) {
 	normalizeN1Decision(dl)
@@ -262,13 +307,7 @@ func (s *Server) handlePostDecisionBatch(w http.ResponseWriter, r *http.Request,
 	relayed := s.decisionRequest(r)
 	kind, isOver := s.decisionRunOver(ctx)
 	now := s.cfg.Now().UTC()
-	oldest := now.Add(-decisionBatchPast)
-	if r.Header.Get(proxy.DecisionReplayHeader) == "1" {
-		oldest = now.Add(-decisionReplayPast)
-		if run, ok := liveRunFromContext(ctx); ok && run.CreatedAt.After(oldest) {
-			oldest = run.CreatedAt.UTC()
-		}
-	}
+	oldest := decisionOldest(r, now)
 	type durableRecord struct {
 		id uuid.UUID
 		dl egress.DecisionLog
@@ -283,10 +322,7 @@ func (s *Server) handlePostDecisionBatch(w http.ResponseWriter, r *http.Request,
 			s.decisionTouch(ctx, runID, kind, isOver, dl)
 		}
 		primary, extra := s.decisionEvents(ctx, claims, r.RemoteAddr, dl)
-		at := now
-		if !rec.Time.Before(oldest) && !rec.Time.After(now.Add(decisionBatchSkew)) {
-			at = rec.Time.UTC()
-		}
+		at := decisionStoredTime(rec.Time, now, oldest)
 		primary.ID, primary.Time = rec.ID, at
 		if rec.CPContact == "lost" {
 			primary.Data = withContactLost(primary.Data, rec.ContactAgeS)

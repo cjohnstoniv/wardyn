@@ -56,6 +56,12 @@ const (
 	// DecisionRelayedHeader marks a decision post whose row is Relayed (egress.Request.Relayed is not
 	// serialised); the organisation trusts it only on a via_org engine's post for a VM run.
 	DecisionRelayedHeader = "Wardyn-Decision-Relayed"
+	// DecisionIDHeader and DecisionTimeHeader carry a record's identity on the single post a batch falls back
+	// to when the control plane did not read the batch: the record's UUID and its decided time (RFC 3339). The
+	// body stays the flat decision, so a control plane that does not read them stores the decision as before.
+	// A control plane that reads both stores the decision under that id, so a retry adds no row.
+	DecisionIDHeader   = "X-Wardyn-Decision-Id"
+	DecisionTimeHeader = "X-Wardyn-Decision-Time"
 )
 
 // viaOrgRouteFor is the via_org route a sandbox request is for, and the

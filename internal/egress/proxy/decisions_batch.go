@@ -228,10 +228,11 @@ func (s *decisionSink) sendBatch(recs []batchRecord, relayed bool, summaryAt uin
 		code, advertised, err := s.postBatchBody(body.Bytes(), relayed, final && !toSpool)
 		switch {
 		case err == nil && !advertised:
-			// The control plane did not read a batch: post each record as the single path does.
+			// The control plane did not read a batch: post each record as the single path does, with its id and
+			// queue time in headers so a control plane that reads them stores a retried record once.
 			s.batchMax.Store(0)
 			for i, r := range recs {
-				err := s.post(r.q.log)
+				err := s.postRecord(r.q.log, &recordIdentity{id: r.q.id, at: r.q.at})
 				switch {
 				case i == 0 && summaryAt > 0:
 					if err == nil {
