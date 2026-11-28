@@ -161,6 +161,21 @@ func refusedWith(f *fakeProxy, reason string) func() bool {
 	return func() bool { return f.count(reason) > 0 }
 }
 
+// firstWrite closes wrote once the first bytes are written.
+type firstWrite struct {
+	net.Conn
+	once  sync.Once
+	wrote chan struct{}
+}
+
+func (w *firstWrite) Write(p []byte) (int, error) {
+	n, err := w.Conn.Write(p)
+	if n > 0 {
+		w.once.Do(func() { close(w.wrote) })
+	}
+	return n, err
+}
+
 func TestRelayTLSFlows(t *testing.T) {
 	defer func(h, w, o time.Duration) { helloBudget, firstWait, firstWaitOther = h, w, o }(helloBudget, firstWait, firstWaitOther)
 	f := startFakeProxy(t, "origin.test:443", "origin.test:8443", "origin.test:2222")
@@ -173,9 +188,24 @@ func TestRelayTLSFlows(t *testing.T) {
 			t.Fatalf("dial :%d: %v", port, err)
 		}
 		defer c.Close()
-		tc := tls.Client(c, &tls.Config{ServerName: sni, InsecureSkipVerify: true})
-		_ = tc.SetDeadline(time.Now().Add(time.Second))
-		_ = tc.Handshake()
+		// The ClientHello gets a generous bound of its own and must be written; only the wait for a
+		// server answer, which the fake never sends, stays short.
+		wc := &firstWrite{Conn: c, wrote: make(chan struct{})}
+		tc := tls.Client(wc, &tls.Config{ServerName: sni, InsecureSkipVerify: true})
+		_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+		hs := make(chan struct{})
+		go func() { _ = tc.Handshake(); close(hs) }()
+		select {
+		case <-wc.wrote:
+		case <-hs:
+			select {
+			case <-wc.wrote:
+			default:
+				t.Fatalf(":%d: the client wrote no ClientHello", port)
+			}
+		}
+		_ = c.SetReadDeadline(time.Now().Add(time.Second))
+		<-hs
 	}
 
 	t.Run("matching SNI tunnels with the ClientHello first", func(t *testing.T) {
