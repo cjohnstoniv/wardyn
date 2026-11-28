@@ -4100,7 +4100,7 @@ image digests in `wardyn.env`, not a re-run of anything
   owns nothing — fails on the first migration that touches an existing object,
   because PostgreSQL requires ownership for `ALTER TABLE` and for
   `CREATE OR REPLACE FUNCTION`.
-- The list of migrations below names those that change something an earlier release created, so they need the migrator. Some add the app-role grants they need. It is not the grant checklist: step 4's `ALTER DEFAULT PRIVILEGES` gives the app role every table added after the split.
+- The list of migrations below names those that change something an earlier release created, so they need the migrator. Some add the app-role grants they need. It is not the grant checklist: step 4's `ALTER DEFAULT PRIVILEGES` gives the app role every table added after the split, but a migration can take some of that back on purpose. A new audit partition keeps only `SELECT`, and step 3c lists the tables a migration left with fewer verbs, such as `windows_licence_leases` (0427) and `drive_reclaim_unknown_holders` (0433).
 - That is not hypothetical on a 0.6 → 0.7 upgrade.
 - Every 0.6.x release ships
   through `0049`, so this path applies `0050`–`0062`, and most of it is exactly
@@ -4442,9 +4442,10 @@ END $$;
 -- 4. Every FUTURE migration creates its tables as the MIGRATOR, and a new table
 --    grants the app role nothing. Without this line the next upgrade boots an
 --    app role that cannot read its own new tables. The second line does the same
---    for the functions a later release adds. A new audit partition is the one
---    table this does NOT hand write access: audit_ensure_partitions takes
---    every privilege but SELECT back as it creates each month.
+--    for the functions a later release adds. A migration can still take some
+--    of this back on purpose: a new audit partition keeps only SELECT
+--    (audit_ensure_partitions takes the rest back as it creates each month),
+--    and step 3c lists the tables a migration left with fewer verbs.
 ALTER DEFAULT PRIVILEGES IN SCHEMA public
   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO wardyn_app;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public
