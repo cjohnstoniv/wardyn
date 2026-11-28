@@ -47,12 +47,11 @@ func TestMove_DestinationPolicyFreshMintsOnly_PG(t *testing.T) {
 	srv := testServer(t, cfg)
 
 	id := uuid.New()
-	run, err := st.CreateRun(ctx, types.AgentRun{
+	if _, err := st.CreateRun(ctx, types.AgentRun{
 		ID: id, CreatedAt: time.Now(), UpdatedAt: time.Now(), CreatedBy: "op@example.com", Agent: "claude-code",
 		Task: "fresh mints only", ConfinementClass: types.CC2, State: types.RunRunning, RunnerTarget: "docker",
 		SPIFFEID: "spiffe://wardyn.local/agent-run/" + id.String(), SandboxRef: "wardyn-agent-fresh-mints",
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("create run: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO run_mask_manifest (run_id, owner) VALUES ($1, $2)`, id, "op@example.com"); err != nil {
