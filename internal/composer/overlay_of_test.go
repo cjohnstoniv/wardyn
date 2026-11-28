@@ -225,3 +225,26 @@ func TestOverlayOf_SponsorHoldNeverWidensServiceRefuse(t *testing.T) {
 		t.Errorf("hold_unattended = %q, want refuse: the sponsor's hold widened the service", got)
 	}
 }
+
+// A service whose ceiling sets no push rules, capped by a sponsor that refuses or sets none, gets a push_rules block
+// that refuses, and a proposal's hold under it is clamped to refuse.
+func TestOverlayOf_ServiceWithoutPushRulesIsCappedToRefuse(t *testing.T) {
+	for name, sponsor := range map[string]composer.Authority{
+		"sponsor refuses":      holdAuthority(types.HoldUnattendedRefuse, true),
+		"sponsor sets no rule": holdAuthority("", false),
+	} {
+		got, _, err := composer.ApplyOverlay(holdAuthority("", false), composer.OverlayOf(sponsor))
+		if err != nil {
+			t.Fatalf("%s: meet: %v", name, err)
+		}
+		if p := got.Ceiling.PushRules; p == nil || p.HoldUnattended != types.HoldUnattendedRefuse {
+			t.Errorf("%s: capped push_rules = %+v, want a block that refuses", name, p)
+			continue
+		}
+		proposal := types.RunPolicySpec{PushRules: &types.PushRulesSpec{RequireReviewPaths: []string{".github/**"}, HoldUnattended: types.HoldUnattendedHold}}
+		out, _ := composer.ClampMember(proposal, got.Ceiling, types.GovernanceLimits{}, types.ResourceLimits{}, types.ResourceLimits{})
+		if out.PushRules == nil || out.PushRules.HoldUnattended != types.HoldUnattendedRefuse {
+			t.Errorf("%s: clamped push_rules = %+v, want hold turned to refuse", name, out.PushRules)
+		}
+	}
+}
