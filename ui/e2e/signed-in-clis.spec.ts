@@ -125,6 +125,22 @@ test.describe("Your account: Signed-in CLIs", () => {
     await expect(page.getByRole("button", { name: /^Signed-in CLIs\s*1 computer/ })).toBeVisible();
   });
 
+  test("an idle computer is marked Idle and keeps its Sign out", async ({ page }) => {
+    const idle: Session = { ...wsl(), idle_expires_at: at(-1 * H) };
+    const deleted = await stubSessions(page, [idle]);
+    await openAccount(page);
+    await expandCard(page, T.TITLE);
+    const row = cardOf(page).getByRole("row").filter({ hasText: "wsl-dev" });
+    await expect(row.getByText(T.IDLE_CHIP, { exact: true })).toBeVisible();
+    await expect(row.getByText(T.IDLE_NOTE, { exact: true })).toBeVisible();
+    await expect(row.getByText(T.CHIP, { exact: true })).toHaveCount(0);
+
+    await row.getByRole("button", { name: "Sign out wsl-dev" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: T.SIGN_OUT }).click();
+    await expect(toast(page, T.TOAST("wsl-dev"))).toBeVisible();
+    expect(deleted).toEqual(["s-wsl"]);
+  });
+
   test("stays when empty, says so and shows the command", async ({ page }) => {
     await stubSessions(page, []);
     await openAccount(page);
