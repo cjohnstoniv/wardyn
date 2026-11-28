@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -363,6 +364,31 @@ func TestRunOutput_NotCapturedNamesARecordingOnlyWhenOneCanHoldIt(t *testing.T) 
 	saveOutputCast(t, fs, id, "{\"version\": 2}\n[0.1, \"o\", \"hi\\r\\n\"]\n")
 	read("owner, recording kept", outputOwnerCookie(t), reasonRunOutputNotCaptured, notCaptured)
 	read("security admin, recording kept", sec, reasonRunOutputNotCaptured, runOutputUnavailableMsg)
+}
+
+// A live recorded run on a deployment that keeps recordings, read by its recording's reader before any of
+// the recording was uploaded, is not captured with no recording named: only a recording the store finds is
+// pointed at. Once its first part is kept, the same read names it.
+func TestRunOutput_LiveRunNamesARecordingOnlyOnceOneIsKept(t *testing.T) {
+	rr := newRecoveringRunner()
+	rr.execOutputUncaptured = true
+	fs, err := recording.NewFSStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newOutputFixture(t, func(c *Config) { c.Runner = rr; c.RecordingStore = fs })
+	read := func(when, msg string) {
+		t.Helper()
+		w := do(t, f.srv, http.MethodGet, "/api/v1/runs/"+f.run.ID.String()+"/output", adminToken, "")
+		var refusal errorBody
+		_ = json.Unmarshal(w.Body.Bytes(), &refusal)
+		if w.Code != http.StatusConflict || refusal.Reason != reasonRunOutputNotCaptured || refusal.Error != msg {
+			t.Fatalf("%s: %d %s, want 409 %s %q", when, w.Code, w.Body, reasonRunOutputNotCaptured, msg)
+		}
+	}
+	read("live, nothing uploaded", runOutputUnavailableMsg)
+	saveOutputCast(t, fs, f.run.ID, partsHeader+`[0,"o","first part\n"]`+"\n")
+	read("live, first part kept", "Output isn't captured for Kubernetes runs yet. The run's recording has it.")
 }
 
 // TestRunOutput_UnrecordedRunPromisesNoRecording: a run that is not recorded (its level off, or no

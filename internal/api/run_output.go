@@ -602,27 +602,24 @@ const runOutputUnavailableMsg = "No command output is available for this run."
 // recordingMayHoldOutput is whether a read of run on a runner that does not capture output answers
 // run_output_not_captured (may), and whether its sentence may point at the run's recording (held).
 // Anyone but recordingReader's callers is answered may and not held, whether a recording was kept or
-// not, so the answer never tells them which. For a reader, a live run's recording is still to come,
-// and held only while the run is recorded on a deployment that keeps recordings; an ended run's is
-// read from the store and held only when found. A store that cannot say keeps may and drops held;
-// only a recording known to be absent drops may, and the read then answers as a run that kept no
-// output.
+// not, so the answer never tells them which. For a reader, held is only a recording the store finds.
+// A live run keeps may whatever the store says, since its recording may still be to come; an ended
+// run's may drops only for a recording known to be absent, and the read then answers as a run that
+// kept no output. A store that cannot say keeps may and drops held.
 func (s *Server) recordingMayHoldOutput(ctx context.Context, run types.AgentRun, reader bool) (may, held bool) {
 	if !reader {
 		return true, false
 	}
-	if !run.State.IsTerminal() {
-		return true, s.cfg.RecordingStore != nil && run.NotRecorded == ""
-	}
+	live := !run.State.IsTerminal()
 	if s.cfg.RecordingStore == nil {
-		return false, false
+		return live, false
 	}
 	_, _, err := s.cfg.RecordingStore.StatAndTail(ctx, run.ID.String(), 0)
 	switch {
 	case err == nil:
 		return true, true
 	case errors.Is(err, recording.ErrNotFound), errors.Is(err, recording.ErrErased):
-		return false, false
+		return live, false
 	}
 	return true, false
 }
