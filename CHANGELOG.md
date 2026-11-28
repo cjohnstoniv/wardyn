@@ -42,6 +42,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - When a credential finishes minting as the proxy stops, the proxy now tries to revoke it even if the request was refused because the control plane was unreachable. Revocation at shutdown is best effort.
 - A push held for review that is too large to keep in memory gives its buffer back before its approval is asked for, so the run's inspection room is free while the control plane answers. An approval that comes straight back is answered by asking to push the same commits again.
 - A runner now deletes a retired run's output only after the retirement is saved. While the save keeps failing, it keeps the output and tries again, and a reconnect or a reinstalled release hook no longer deletes the output early.
+- `wardynd -recovery-inventory` no longer reports a Helm install from the Kubernetes sandbox runner, which the chart leaves off by default. It reports Helm when it runs in a Kubernetes pod and the managed desktop when `WARDYN_MANAGED_DIR` is set. With neither, as on a Compose install, it reports `unknown`, names the Helm and the Compose place for each item, and says how to tell them apart.
 
 ### Before you upgrade
 

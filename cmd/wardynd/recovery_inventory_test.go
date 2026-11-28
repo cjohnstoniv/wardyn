@@ -46,11 +46,12 @@ func recoveryFlagsFor(runner, dsn, spool, recording string) *bootFlags {
 	}
 }
 
-// inventoryJSON runs the inventory for one deployment and returns its decoded report.
-func inventoryJSON(t *testing.T, f *bootFlags, managedDir string) recoveryInventoryReport {
+// inventoryJSON runs the inventory for one deployment and returns its decoded report. kubeHost stands in for
+// KUBERNETES_SERVICE_HOST.
+func inventoryJSON(t *testing.T, f *bootFlags, managedDir, kubeHost string) recoveryInventoryReport {
 	t.Helper()
 	var buf bytes.Buffer
-	if err := writeRecoveryInventory(&buf, f, managedDir); err != nil {
+	if err := writeRecoveryInventory(&buf, f, managedDir, kubeHost); err != nil {
 		t.Fatalf("inventory: %v", err)
 	}
 	var rep recoveryInventoryReport
@@ -63,16 +64,18 @@ func inventoryJSON(t *testing.T, f *bootFlags, managedDir string) recoveryInvent
 func TestRecoveryInventory_ListsEveryItemWithALocation(t *testing.T) {
 	const dsn = "postgres://wardyn@db.internal:5432/wardyn?sslmode=disable"
 	cases := []struct {
-		name, runner, managedDir, deployment string
+		name, runner, managedDir, kubeHost, deployment string
 	}{
-		{"compose", "docker", "", recoveryDeployCompose},
-		{"desktop", "docker", "/etc/wardyn", recoveryDeployDesktop},
-		{"helm", "k8s", "", recoveryDeployHelm},
+		{"no signal", "docker", "", "", recoveryDeployUnknown},
+		{"desktop", "docker", "/etc/wardyn", "", recoveryDeployDesktop},
+		{"helm", "docker", "", "10.96.0.1", recoveryDeployHelm},
+		{"helm with the kubernetes runner", "k8s", "", "10.96.0.1", recoveryDeployHelm},
+		{"kubernetes runner outside a pod", "k8s", "", "", recoveryDeployUnknown},
 	}
 	wantItems := []string{"database", "audit_spool", "recordings", "drives", "mac_disk_images", "keys", "manifest"}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			rep := inventoryJSON(t, recoveryFlagsFor(tc.runner, dsn, "/data/audit/audit-spool.jsonl", "fs"), tc.managedDir)
+			rep := inventoryJSON(t, recoveryFlagsFor(tc.runner, dsn, "/data/audit/audit-spool.jsonl", "fs"), tc.managedDir, tc.kubeHost)
 			if rep.Deployment != tc.deployment {
 				t.Fatalf("deployment = %q, want %q", rep.Deployment, tc.deployment)
 			}
@@ -96,7 +99,7 @@ func TestRecoveryInventory_ListsEveryItemWithALocation(t *testing.T) {
 // it, the image and the directory it joins in the set. Mutation: drop the item and the list below is short.
 func TestRecoveryInventory_NamesTheMacDiskImages(t *testing.T) {
 	for _, runner := range []string{"docker", "k8s"} {
-		rep := inventoryJSON(t, recoveryFlagsFor(runner, "postgres://wardyn@db.internal/wardyn", "", "off"), "")
+		rep := inventoryJSON(t, recoveryFlagsFor(runner, "postgres://wardyn@db.internal/wardyn", "", "off"), "", "")
 		var got *recoveryItem
 		for i := range rep.Items {
 			if rep.Items[i].Item == "mac_disk_images" {
@@ -117,9 +120,57 @@ func TestRecoveryInventory_NamesTheMacDiskImages(t *testing.T) {
 	}
 }
 
+// TestRecoveryInventory_HelmWithoutTheKubernetesRunner: the chart's default leaves k8s.enabled off, so the
+// runner says nothing about the deployment. A pod with no managed directory is Helm, and no Compose place
+// appears anywhere. Mutation: tell Helm from the runner again, and this run is no longer Helm.
+func TestRecoveryInventory_HelmWithoutTheKubernetesRunner(t *testing.T) {
+	f := recoveryFlagsFor("docker", "postgres://wardyn@db.internal:5432/wardyn", "/tmp/audit-spool.jsonl", "off")
+	var buf bytes.Buffer
+	if err := writeRecoveryInventory(&buf, f, "", "10.96.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	var rep recoveryInventoryReport
+	if err := json.Unmarshal(buf.Bytes(), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if rep.Deployment != recoveryDeployHelm || rep.DeploymentNote != "" {
+		t.Fatalf("deployment = %q (note %q), want helm with no note", rep.Deployment, rep.DeploymentNote)
+	}
+	for _, composeOnly := range []string{"postgres_data", "deploy/compose", "Docker volume", "_audit volume", "WARDYN_NS", "Compose", "compose"} {
+		if strings.Contains(buf.String(), composeOnly) {
+			t.Errorf("a Helm inventory names %q, a Compose place:\n%s", composeOnly, buf.String())
+		}
+	}
+}
+
+// TestRecoveryInventory_UnknownDeploymentNamesBothPlaces: with neither the managed directory nor a pod, the
+// inventory does not guess. Each place-bound item names the Helm and the Compose place, and the note says
+// how to tell the two apart. Mutation: fall back to Compose, and the Helm half is gone.
+func TestRecoveryInventory_UnknownDeploymentNamesBothPlaces(t *testing.T) {
+	rep := inventoryJSON(t, recoveryFlagsFor("docker", "postgres://wardyn@db.internal/wardyn", "/data/audit/audit-spool.jsonl", "fs"), "", "")
+	if rep.Deployment != recoveryDeployUnknown {
+		t.Fatalf("deployment = %q, want unknown", rep.Deployment)
+	}
+	for _, want := range []string{"kubectl get pods", "docker compose ps", "Helm place", "Compose place"} {
+		if !strings.Contains(rep.DeploymentNote, want) {
+			t.Errorf("the deployment note never says %q: %q", want, rep.DeploymentNote)
+		}
+	}
+	for _, it := range rep.Items {
+		helm, ok := recoveryWhere[recoveryDeployHelm][it.Item]
+		if !ok {
+			continue
+		}
+		compose := recoveryWhere[recoveryDeployCompose][it.Item]
+		if !strings.Contains(it.Location, "Helm: "+helm) || !strings.Contains(it.Location, "Compose: "+compose) {
+			t.Errorf("%s: location %q does not name both the Helm and the Compose place", it.Item, it.Location)
+		}
+	}
+}
+
 func TestRecoveryInventory_SpoolAndRecordingsFollowTheResolvedFlags(t *testing.T) {
 	f := recoveryFlagsFor("docker", "postgres://wardyn@db.internal/wardyn", "", "off")
-	rep := inventoryJSON(t, f, "")
+	rep := inventoryJSON(t, f, "", "")
 	if got := rep.Items[1]; got.Item != "audit_spool" || !strings.HasPrefix(got.Location, "none") {
 		t.Errorf("empty WARDYN_AUDIT_SPOOL: audit_spool = %+v, want none", got)
 	}
@@ -127,7 +178,7 @@ func TestRecoveryInventory_SpoolAndRecordingsFollowTheResolvedFlags(t *testing.T
 		t.Errorf("recording store off: recordings = %+v, want none", got)
 	}
 	f = recoveryFlagsFor("docker", "postgres://wardyn@db.internal/wardyn", "/data/audit/audit-spool.jsonl", "fs")
-	rep = inventoryJSON(t, f, "")
+	rep = inventoryJSON(t, f, "", "")
 	if got := rep.Items[1].SetPath; got != "audit/audit-spool.jsonl" {
 		t.Errorf("audit_spool set path = %q, want audit/audit-spool.jsonl", got)
 	}
@@ -150,7 +201,7 @@ func TestRecoveryInventory_NeverPrintsASecretValue(t *testing.T) {
 	*f.ageKey = agePayload
 	*f.auditSinks = "https://sink.example/ingest?token=" + sinkToken
 	var buf bytes.Buffer
-	if err := writeRecoveryInventory(&buf, f, ""); err != nil {
+	if err := writeRecoveryInventory(&buf, f, "", "10.96.0.1"); err != nil {
 		t.Fatalf("inventory: %v", err)
 	}
 	for _, canary := range []string{agePayload, dsnPass, sinkToken} {
