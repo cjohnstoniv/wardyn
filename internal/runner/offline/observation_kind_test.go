@@ -5,6 +5,7 @@ package offline
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -159,5 +160,66 @@ func TestObserveRunReportsARecordedExitAsPresent(t *testing.T) {
 	setExit(true)
 	if presentOf(t, m)[id] {
 		t.Fatal("a run whose exit was acknowledged and whose sandbox is gone read present")
+	}
+}
+
+// agentSub answers each ref's agent status itself, as the Docker driver does per run.
+type agentSub struct {
+	*localSub
+	agents map[string]func() (runner.Status, error)
+}
+
+func (s *agentSub) AgentStatus(_ context.Context, ref, _ string) (runner.Status, error) {
+	return s.agents[ref]()
+}
+
+// executed gives a run a recorded guest execution, as an Exec the organisation made would.
+func executed(t *testing.T, m *Manager, id uuid.UUID) {
+	t.Helper()
+	generation := executionIntent(t, m, id, time.Time{}, runnerwire.MethodExec)
+	if err := m.AfterRefCall(t.Context(), runnerwire.MethodExec, id.String(), "exec-"+id.String(), generation); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// One reconnect holds a Linux VM kept with VM support off (a recorded guest exec and a live container,
+// the guest unknown) and an unrelated healthy sandbox. The inventory completes, the VM is present with
+// no agent state, and the sandbox reconciles as usual. A real container ambiguity still aborts it.
+func TestInventoryKeepsRetainedVMWithVMSupportOffBesideHealthySandbox(t *testing.T) {
+	m, sub, _, org := managerFixture(t)
+	vm := createKind(t, m, org, types.MachineLinuxVM)
+	healthy := createLocal(t, m, org)
+	executed(t, m, vm)
+	executed(t, m, healthy)
+	unknownGuest := func() (runner.Status, error) {
+		return runner.Status{Message: "the VM's guest can't be reached while Linux VM sandboxes are off"}, nil
+	}
+	ambiguous := func() (runner.Status, error) {
+		return runner.Status{}, errors.New("docker: agent exec not found but container still running (ambiguous)")
+	}
+	agents := map[string]func() (runner.Status, error){
+		vm.String():      unknownGuest,
+		healthy.String(): func() (runner.Status, error) { return runner.Status{State: types.RunRunning}, nil },
+	}
+	m.sub = &agentSub{localSub: sub, agents: agents}
+
+	rows, err := allState(t.Context(), m)
+	if err != nil {
+		t.Fatalf("the inventory aborted: %v", err)
+	}
+	byID := map[uuid.UUID]runnerwire.RunState{}
+	for _, row := range rows {
+		byID[row.RunID] = row
+	}
+	if row := byID[vm]; !row.SandboxPresent || row.AgentState != "" || row.ExitCode != nil {
+		t.Fatalf("the retained VM = present %v, agent state %q, exit %v; want present with an unknown agent", row.SandboxPresent, row.AgentState, row.ExitCode)
+	}
+	if row := byID[healthy]; !row.SandboxPresent || row.AgentState != string(types.RunRunning) {
+		t.Fatalf("the healthy sandbox = present %v, agent state %q; want present and running", row.SandboxPresent, row.AgentState)
+	}
+
+	agents[healthy.String()] = ambiguous
+	if _, err := allState(t.Context(), m); err == nil {
+		t.Fatal("a real container ambiguity no longer aborts the inventory")
 	}
 }

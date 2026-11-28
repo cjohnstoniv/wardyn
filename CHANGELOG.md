@@ -43,6 +43,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
+- A runner that reconnects with Linux VM sandboxes turned off no longer stalls every other run on it when it still holds a running Linux VM. The VM is reported as there, with its agent state unknown, instead of failing the whole report.
+- `wardyn support-bundle`: when it cannot read the Compose file, its note now tells you to rerun with the right `--compose-file <path>` and review the redacted bundle, instead of suggesting you attach the expanded Compose output by hand, which skips the redaction.
 - Assistant drafts: a new unit saved from your own assistant draft, held for approval or applied directly by a unit admin, is now marked like an edited unit; before, only a save of an existing unit could be.
 - When a credential finishes minting as the proxy stops, the proxy now tries to revoke it even if the request was refused because the control plane was unreachable. Revocation at shutdown is best effort.
 - A push held for review that is too large to keep in memory gives its buffer back before its approval is asked for, so the run's inspection room is free while the control plane answers. An approval that comes straight back is answered by asking to push the same commits again.
