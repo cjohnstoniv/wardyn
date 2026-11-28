@@ -275,6 +275,11 @@ func (c *MacVMConfig) keptCheckResume(spec runner.SandboxSpec, dir string) error
 	if err != nil {
 		return err
 	}
+	if old, err := macvm.OldGenerations(dir); err != nil {
+		return fmt.Errorf("docker: kept machine %s: %w", k.ID, err)
+	} else if len(old) > 0 {
+		return keptRefusal(keptSaidIncomplete) // no tools update runs on the refused copy
+	}
 	now := c.keptClock()
 	switch {
 	case c.keptHeldBy(rec) != "":
@@ -284,7 +289,7 @@ func (c *MacVMConfig) keptCheckResume(spec runner.SandboxSpec, dir string) error
 			return fmt.Errorf("docker: kept machine %s: %w", k.ID, err)
 		}
 	case keptExpired(rec, now):
-		_, err := removeKeptHeld(dir)
+		_, err := removeKeptOf(dir, k.ID)
 		c.logExpiredRemoval(k.ID.String(), err)
 		return keptSaidExpired(macvm.KeptRecordIdleDays(rec), err == nil)
 	}
@@ -414,7 +419,7 @@ func (c *MacVMConfig) undoKeptNew(spec runner.SandboxSpec) {
 	if rec, err := macvm.ReadKept(dir, k.ID.String()); err != nil || rec.OwnerHash != k.OwnerHash || rec.RunnerID != c.RunnerID {
 		return
 	}
-	if _, err := removeKept(dir, c.lockWaitOr()); err != nil {
+	if _, err := removeKeptByID(dir, k.ID, c.lockWaitOr()); err != nil {
 		slog.Warn("docker: delete a kept machine whose create failed", slog.String("machine_id", k.ID.String()), slog.String("err", err.Error()))
 	}
 }
@@ -436,7 +441,7 @@ func (c *MacVMConfig) removeExpiredKept(dir string, id uuid.UUID) bool {
 	} else if err != nil || c.keptHeldBy(rec) != "" || !keptExpired(rec, c.keptClock()) {
 		return false
 	}
-	_, err = removeKeptHeld(dir)
+	_, err = removeKeptOf(dir, id)
 	c.logExpiredRemoval(id.String(), err)
 	return err == nil
 }
@@ -517,25 +522,23 @@ func (d *Driver) keptMachineDisk(runID uuid.UUID, scrub *runner.KeptScrub, expir
 }
 
 // DeleteKeptMachine deletes one kept machine from this Mac, holding its lock throughout (the
-// organisation's kept_machine delete). A machine a boot holds is refused; one this Mac does not hold is
+// organisation's kept_machine delete): its folder when the folder's record names id, and each copy a tools update
+// left beside it that names id itself (removeKeptOf). A machine a boot holds is refused, and so is a folder with no
+// record or a copy that does not show its machine, with nothing removed; an id this Mac holds nothing of is
 // already absent. by is who asked, for the log.
 func (d *Driver) DeleteKeptMachine(_ context.Context, id uuid.UUID, by string) (string, error) {
 	c := d.macVMConfig()
 	if c == nil {
 		return "", errors.New("docker: this runner keeps no machines")
 	}
-	dir := c.keptDir(id)
-	_, err := macvm.ReadKept(dir, id.String())
-	switch {
-	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, macvm.ErrKeptIDMismatch):
-		return runnerwire.KeptMachineAlreadyAbsent, nil
-	case err != nil:
-		return "", fmt.Errorf("docker: kept machine %s: %w", id, err)
-	}
-	gone, err := removeKept(dir, c.lockWaitOr())
+	gone, err := removeKeptByID(c.keptDir(id), id, c.lockWaitOr())
 	switch {
 	case errors.Is(err, macvm.ErrKeptLocked):
-		return "", runnerwire.Refuse("docker: kept machine %s is running on this Mac", id) // nothing was removed
+		return "", runnerwire.Refuse("docker: kept machine %s cannot be deleted while its folder on this Mac is in use", id) // nothing was removed
+	case errors.Is(err, errKeptRecordMissing):
+		return "", runnerwire.Refuse("docker: kept machine %s has a folder but no record on this Mac, so it cannot be shown to be this machine's; nothing was removed", id)
+	case errors.Is(err, macvm.ErrKeptOwnerUnknown) || errors.Is(err, macvm.ErrKeptRecordInvalid):
+		return "", runnerwire.Refuse("docker: kept machine %s: %v; nothing was removed", id, err)
 	case err != nil:
 		return "", fmt.Errorf("docker: delete kept machine %s: %w", id, err)
 	case !gone:
@@ -557,72 +560,63 @@ var keptLstat = os.Lstat
 // state a failed tools update can leave, which is the sweep's to recover, never a deadline's to remove.
 var errKeptRecordMissing = errors.New("docker: the kept machine folder has no record")
 
-// removeKeptIfExpired is removeKept for a delete the organisation started because the machine expired: under
-// the machine's lock it reads the record's own deadline and removes the folder only if that has passed with
-// no session holding the machine. The organisation's view of the deadline may be older than a stop the Mac
-// has written since. No folder is false with no error, as removeKept; a folder whose record is gone or
-// belongs to another machine is left to the sweep, which reads the same record.
+// removeKeptIfExpired is removeKeptOf for a delete the organisation started because the machine expired:
+// under the machine's lock it reads the record's own deadline and removes what is the machine's only if that
+// has passed with no session holding it. The organisation's view of the deadline may be older than a stop the
+// Mac has written since. With no folder, or a twin's folder (keptFolderIs), nothing is removed: false with no
+// error, unless a copy of this machine a tools update left (errKeptOldGenerationLeft), or a copy that does not
+// show its machine (macvm.ErrKeptOwnerUnknown), is there; that copy may be the person's only good disk, which
+// only an explicit delete removes. A folder whose record is gone is errKeptRecordMissing, the sweep's to recover;
+// one whose record names no machine of this folder is macvm.ErrKeptRecordInvalid.
 func (c *MacVMConfig) removeKeptIfExpired(dir string, id uuid.UUID) (bool, error) {
 	unlock, err := macvm.LockKeptWait(dir, c.lockWaitOr())
 	if err != nil {
 		return false, err
 	}
 	defer unlock()
-	rec, err := macvm.ReadKept(dir, id.String())
+	rec, state, err := keptFolderIs(dir, id)
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		// A missing record is not a missing folder: a failed tools update leaves a folder with no record beside
-		// the person's old disk moved aside, which nothing here may remove.
-		if _, serr := keptLstat(dir); errors.Is(serr, fs.ErrNotExist) {
-			if rerr := os.Remove(dir + ".lock"); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
-				return false, rerr
-			}
-			return false, nil // the sweep removed it first; only the lock file the wait made goes
-		} else if serr != nil {
-			return false, serr
-		}
-		return false, errKeptRecordMissing
 	case err != nil:
 		return false, err
+	case state != keptFolderOurs:
+		mine, cerr := keptCopiesOf(dir, id, false)
+		if cerr == nil && len(mine) > 0 {
+			cerr = errKeptOldGenerationLeft
+		}
+		if state == keptFolderNone {
+			// The answer is decided, so the lock file the wait made goes, last: past it, a second operation can
+			// lock a new file of that name.
+			if rerr := os.Remove(dir + ".lock"); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) && cerr == nil {
+				cerr = rerr
+			}
+		}
+		return false, cerr
 	case c.keptHeldBy(rec) != "" || !keptExpired(rec, c.keptClock()):
 		return false, errKeptNotExpired
 	}
-	return removeKeptHeld(dir)
+	return removeKeptOf(dir, id)
 }
 
 // DeleteExpiredKeptMachine is DeleteKeptMachine for the organisation's expiry-driven delete (kept_machine's
 // delete_expired): it removes the machine only if its own record, read under the lock, has expired. A machine
-// whose record holds a later deadline, or that a session holds, is refused and left whole. by is who asked, for
-// the log.
+// whose record holds a later deadline, or that a session holds, is refused and left whole, and so is one whose
+// folder is gone or another machine's while a copy of it, or a copy that does not show its machine, is still
+// here (removeKeptIfExpired). by is who asked, for the log.
 func (d *Driver) DeleteExpiredKeptMachine(_ context.Context, id uuid.UUID, by string) (string, error) {
 	c := d.macVMConfig()
 	if c == nil {
 		return "", errors.New("docker: this runner keeps no machines")
 	}
-	dir := c.keptDir(id)
-	_, err := macvm.ReadKept(dir, id.String())
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		// Only a directory that is not there is absent; any other stat error says nothing about it, and the
-		// organisation keeps its row on an error.
-		switch _, serr := keptLstat(dir); {
-		case serr == nil:
-			return "", runnerwire.Refuse("docker: kept machine %s has a folder but no record on this Mac, which an expiry does not remove", id) // nothing was removed
-		case !errors.Is(serr, fs.ErrNotExist):
-			return "", fmt.Errorf("docker: kept machine %s: %w", id, serr)
-		}
-		return runnerwire.KeptMachineAlreadyAbsent, nil
-	case errors.Is(err, macvm.ErrKeptIDMismatch):
-		return runnerwire.KeptMachineAlreadyAbsent, nil
-	case err != nil:
-		return "", fmt.Errorf("docker: kept machine %s: %w", id, err)
-	}
-	gone, err := c.removeKeptIfExpired(dir, id)
+	gone, err := c.removeKeptIfExpired(c.keptDir(id), id)
 	switch {
 	case errors.Is(err, macvm.ErrKeptLocked):
-		return "", runnerwire.Refuse("docker: kept machine %s is running on this Mac", id) // nothing was removed
+		return "", runnerwire.Refuse("docker: kept machine %s cannot be deleted while its folder on this Mac is in use", id) // nothing was removed
 	case errors.Is(err, errKeptRecordMissing):
 		return "", runnerwire.Refuse("docker: kept machine %s has a folder but no record on this Mac, which an expiry does not remove", id) // nothing was removed
+	case errors.Is(err, errKeptOldGenerationLeft):
+		return "", runnerwire.Refuse("docker: kept machine %s has no folder of its own on this Mac, but a copy of it a tools update left is still here, which an expiry does not remove; delete the machine to remove it", id) // nothing was removed
+	case errors.Is(err, macvm.ErrKeptOwnerUnknown) || errors.Is(err, macvm.ErrKeptRecordInvalid):
+		return "", runnerwire.Refuse("docker: kept machine %s: %v; nothing was removed", id, err)
 	case errors.Is(err, errKeptNotExpired):
 		return "", runnerwire.Refuse("docker: kept machine %s has not expired on this Mac: its record holds a later deadline", id) // nothing was removed
 	case err != nil:
@@ -675,6 +669,13 @@ func (c *MacVMConfig) keptFolderAt(dir string) (keptFolder, bool) {
 	return keptFolder{dir: dir, rec: rec}, true
 }
 
+// isKeptOldGeneration reports whether name is an old generation of a kept machine that a failed tools update
+// moved aside (<key>.update.old-<id>): not a machine, but the person's old disk until a delete or an erase.
+func isKeptOldGeneration(name string) bool {
+	key, _, ok := strings.Cut(name, macvm.OldGenerationInfix)
+	return ok && isKeptKey(key)
+}
+
 // isKeptKey reports whether name is a kept machine's folder: its key, 12 hex digits (macvm.RunKey). The
 // kept folder also holds each machine's lock, a tools update's staging (<key>.update and its lock), a
 // start's reservation (<key>.reserve) and the reservations' lock (.reserve.lock), which are never machines.
@@ -688,67 +689,6 @@ func isKeptKey(name string) bool {
 		}
 	}
 	return true
-}
-
-// keptUpdateSuffix names a tools update's staging beside a kept machine's folder (<key>.update), and with
-// ".lock" its lock.
-const keptUpdateSuffix = ".update"
-
-// removeKept deletes a kept machine, holding its lock throughout as macvm.RemoveKept does (removeKeptHeld),
-// waiting up to wait for it. ErrKeptLocked while a boot or an update still holds it; false with no error
-// when there was no folder.
-func removeKept(dir string, wait time.Duration) (bool, error) {
-	unlock, err := macvm.LockKeptWait(dir, wait)
-	if err != nil {
-		return false, err
-	}
-	defer unlock()
-	return removeKeptHeld(dir)
-}
-
-// removeKeptHeld deletes a kept machine whose lock the caller holds, and with it a tools update's staging
-// the update left (no update runs while the lock is held): the old generations an update moved aside
-// (macvm.RemoveOldGenerations), the staging and its lock, the folder, then the folder's lock file.
-func removeKeptHeld(dir string) (bool, error) {
-	if err := macvm.RemoveOldGenerations(dir); err != nil {
-		return false, err
-	}
-	return removeKeptFolderHeld(dir)
-}
-
-// removeKeptFolderHeld is removeKeptHeld that leaves the old generations an update moved aside. The sweep
-// of a folder with no record uses it: an update whose new copy has no record, and whose swap back failed,
-// leaves such a folder with the person's old disk moved aside beside it.
-func removeKeptFolderHeld(dir string) (bool, error) {
-	if err := removeKeptUpdate(dir); err != nil {
-		return false, err
-	}
-	_, serr := os.Lstat(dir)
-	if err := os.RemoveAll(dir); err != nil {
-		return false, err
-	}
-	if err := os.Remove(dir + ".lock"); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return true, err
-	}
-	return serr == nil, nil
-}
-
-// removeKeptUpdate deletes dir's tools update staging and its lock, holding that lock too; the caller holds
-// dir's lock, so the staging is one a finished or crashed update left. ErrKeptLocked while an update has it.
-func removeKeptUpdate(dir string) error {
-	staging := dir + keptUpdateSuffix
-	unlock, err := macvm.LockKept(staging)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	if err := os.RemoveAll(staging); err != nil {
-		return err
-	}
-	if err := os.Remove(staging + ".lock"); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return nil
 }
 
 // keptWorst is a kept machine's worst case on the disk: its disk's logical size plus what a run reserves
@@ -804,6 +744,18 @@ func (d *Driver) KeptMachines() (*runnerwire.MacVMKept, error) {
 		out.AllocatedBytes += n
 		out.Machines = append(out.Machines, m)
 	}
+	// An old copy a failed tools update moved aside holds its disk until it is removed: it counts, though it is no machine.
+	des, err := os.ReadDir(c.Layout.KeptDir())
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("docker: read the kept machines: %w", err)
+	}
+	for _, de := range des {
+		if p := filepath.Join(c.Layout.KeptDir(), de.Name()); de.IsDir() && isKeptOldGeneration(de.Name()) {
+			n, _ := macvm.KeptAllocatedBytes(p)
+			out.WorstBytes += keptWorstOf(p)
+			out.AllocatedBytes += n
+		}
+	}
 	return out, nil
 }
 
@@ -845,11 +797,15 @@ func (c *MacVMConfig) sweepKept(dir, id string, now time.Time) error {
 	} else if err != nil {
 		return err
 	}
+	uid, err := uuid.Parse(rec.ID)
+	if err != nil {
+		return err
+	}
 	switch {
 	case c.keptHeldBy(rec) != "":
 		return nil
 	case rec.RunnerID != c.RunnerID:
-		if _, err := removeKeptHeld(dir); err != nil {
+		if _, err := removeKeptOf(dir, uid); err != nil {
 			return err
 		}
 		slog.Info("docker: deleted a kept machine another registration of this Mac made", slog.String("machine_id", id))
@@ -857,7 +813,7 @@ func (c *MacVMConfig) sweepKept(dir, id string, now time.Time) error {
 	case rec.ActiveRun != "":
 		return c.recoverKept(dir, &rec, now)
 	case keptExpired(rec, now):
-		_, err := removeKeptHeld(dir)
+		_, err := removeKeptOf(dir, uid)
 		c.logExpiredRemoval(id, err)
 		return err
 	}
@@ -940,7 +896,7 @@ func (d *Driver) EraseKeptMachines(ctx context.Context) error {
 		}
 	}
 	for key := range keys {
-		if _, err := removeKept(filepath.Join(c.Layout.KeptDir(), key), cmp.Or(c.eraseWait, keptEraseWait)); err != nil {
+		if _, err := removeKeptAll(filepath.Join(c.Layout.KeptDir(), key), cmp.Or(c.eraseWait, keptEraseWait)); err != nil {
 			errs = append(errs, fmt.Errorf("docker: kept machine folder %s was not erased: %w", key, err))
 		}
 	}

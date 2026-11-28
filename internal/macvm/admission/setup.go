@@ -35,7 +35,7 @@ type SetupConfig struct {
 	beforeMove func(dst string) error           // tests: runs before each entry is moved
 	afterSock  func()                           // tests: runs once sock/ is swept
 	afterSwap  func(old string)                 // tests: runs once relink swapped the new entries directory in; old is where the old one now is
-	fault      func(op, dir, name string) error // tests: an error here replaces the step op ("stat", "readdir", "quarantine", "link") on dir's name
+	fault      func(op, dir, name string) error // tests: an error here replaces the step op ("stat", "readdir", "quarantine", "link", "rename") on dir's name
 	flagsOf    func(st unix.Stat_t) uint32      // tests: st's BSD file flags; nil: statFlags
 	fchflags   func(fd int, flags uint32) error // tests: fchflags(2); nil: the system's
 }
@@ -566,6 +566,31 @@ func (s *setup) stage(dst *source, srcs []*source) error {
 	return os.Rename(tmp, path)
 }
 
+// renameFlagged runs rename for dir's entry n and, when EPERM refuses it, clears the user immutable flag
+// (clearUserImmutable) and renames again, as relink does for a link. An entry that flag does not explain but
+// that carries uchg or uappnd stops setup with its path and the command that clears it; any other error stands.
+func (s *setup) renameFlagged(dir *os.File, n string, rename func() error) error {
+	err := s.faulted("rename", dir.Name(), n)
+	if err == nil {
+		err = rename()
+	}
+	if !errors.Is(err, unix.EPERM) {
+		return err
+	}
+	switch cerr := s.clearUserImmutable(dir, n); {
+	case cerr == nil:
+		return rename()
+	case !errors.Is(cerr, errNotUserImmutable):
+		return cerr
+	}
+	var st unix.Stat_t
+	if unix.Fstatat(int(dir.Fd()), n, &st, unix.AT_SYMLINK_NOFOLLOW) == nil && s.c.flagsOf(st)&(flagUserImmutable|flagUserAppend) != 0 {
+		path := filepath.Join(dir.Name(), n)
+		return fmt.Errorf("admission: %s carries the user immutable or append-only flag (uchg or uappnd), which setup does not clear on it; clear it as root with: chflags nouchg,nouappnd %s, then reinstall the Wardyn runner package", path, shellQuote(path))
+	}
+	return err
+}
+
 // move renames src's entry n into to, never over a name there (EEXIST).
 func (s *setup) move(src *source, n string, to *os.File) error {
 	if s.c.beforeMove != nil {
@@ -573,7 +598,7 @@ func (s *setup) move(src *source, n string, to *os.File) error {
 			return err
 		}
 	}
-	return renameNoReplace(int(src.f.Fd()), n, int(to.Fd()), n)
+	return s.renameFlagged(src.f, n, func() error { return renameNoReplace(int(src.f.Fd()), n, int(to.Fd()), n) })
 }
 
 // entrySources opens Base's entries directory (nil if what is there is not a
@@ -756,6 +781,14 @@ func occupied(path string) (bool, error) {
 
 // moveAll renames each of names from src into dst, never over something there.
 func (s *setup) moveAll(src string, names []string, dst string) error {
+	if len(names) == 0 {
+		return nil // src may be absent: nothing is moved
+	}
+	sf, err := os.OpenFile(src, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	defer sf.Close()
 	for _, n := range names {
 		to := filepath.Join(dst, n)
 		if used, err := occupied(to); err != nil {
@@ -768,7 +801,7 @@ func (s *setup) moveAll(src string, names []string, dst string) error {
 				return err
 			}
 		}
-		if err := os.Rename(filepath.Join(src, n), to); err != nil {
+		if err := s.renameFlagged(sf, n, func() error { return os.Rename(filepath.Join(src, n), to) }); err != nil {
 			return err
 		}
 	}
