@@ -95,6 +95,42 @@ describe("TokenDialog inbound use (r15 T2-d)", () => {
   });
 });
 
+describe("TokenDialog assistant use", () => {
+  const own = (over: Partial<TokenDialogProps> = {}) => mount({ kind: "mint", initialName: "review-agent", ...over });
+
+  it("offers a third use on a person's own mint only, and sends kind assistant with 7 days", async () => {
+    const { props } = own();
+    const group = screen.getByRole("group", { name: T.USE_LABEL });
+    expect(within(group).getByRole("radio", { name: T.USE_ASSISTANT })).not.toBeChecked();
+    await user.click(within(group).getByRole("radio", { name: T.USE_ASSISTANT }));
+    expect(screen.getByText(T.ASSISTANT_HELP)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: T.MINT_SUBMIT }));
+    expect(props.submit).toHaveBeenCalledWith({ name: "review-agent", ttl_seconds: 7 * 86400, kind: "assistant" });
+  });
+
+  it("holds the lifetime to 30 days for an assistant token", async () => {
+    own();
+    await user.click(screen.getByRole("radio", { name: T.USE_ASSISTANT }));
+    expect(await lifetimeOptions()).toEqual([T.OPT_7_DAYS, T.OPT_30_DAYS]);
+    expect(screen.getByText(T.ASSISTANT_HINT)).toBeInTheDocument();
+  });
+
+  it("a service identity's mint does not offer it, and the other uses send what they did", async () => {
+    const { props } = mount({ kind: "mint", service: "billing", initialName: "billing-callers" });
+    expect(screen.queryByRole("radio", { name: T.USE_ASSISTANT })).toBeNull();
+    await user.click(screen.getByRole("button", { name: T.MINT_SUBMIT }));
+    expect(props.submit).toHaveBeenCalledWith({ name: "billing-callers", ttl_seconds: 90 * 86400 });
+  });
+
+  it("says the server shortened an assistant token's lifetime when it came back sooner than asked", async () => {
+    own({ submit: vi.fn(async () => token({ expires_at: new Date(NOW + 3 * 86_400_000).toISOString() })) });
+    await user.click(screen.getByRole("radio", { name: T.USE_ASSISTANT }));
+    await user.click(screen.getByRole("button", { name: T.MINT_SUBMIT }));
+    await screen.findByRole("heading", { name: T.REVEAL_TITLE });
+    expect(screen.getByText(T.CLAMPED)).toBeInTheDocument();
+  });
+});
+
 describe("TokenDialog form", () => {
   it("claims with the invitation's name and limit, and focuses the name", async () => {
     const { props } = mount({ limitSeconds: 30 * 86400, replaces: "ci-old-key" });

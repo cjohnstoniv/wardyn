@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/assistant"
 	"github.com/cjohnstoniv/wardyn/internal/audit"
@@ -373,4 +374,166 @@ func assistantValueInFiles(value json.RawMessage, files []assistant.File) bool {
 	}
 	walk(tree)
 	return found && all
+}
+
+// assistantPersonToolCall is the body of POST /assistant/tools/{name}: the purpose, the target the tool reads and
+// the tool's own arguments. There is no session, so the body names everything a session holds.
+type assistantPersonToolCall struct {
+	Purpose types.AssistantPurpose `json:"purpose"`
+	Target  types.AssistantTarget  `json:"target"`
+	Args    json.RawMessage        `json:"args"`
+}
+
+// assistantNoEventStore is the session store of a call with no session: a proposal is returned in the response,
+// so the one write a tool makes to a session is dropped.
+type assistantNoEventStore struct{ store.AssistantSessionStore }
+
+func (assistantNoEventStore) AppendAssistantEvent(context.Context, uuid.UUID, string, []byte) (types.AssistantEvent, error) {
+	return types.AssistantEvent{}, nil
+}
+
+// assistantPersonToolList is the tools a person's own agent is offered: the purpose's list without build_files,
+// which reads files only a session's person confirmed.
+func assistantPersonToolList(purpose types.AssistantPurpose) []types.AssistantToolSpec {
+	return slices.DeleteFunc(assistantToolList(purpose), func(t types.AssistantToolSpec) bool {
+		return t.Name == types.AssistantToolBuildFiles
+	})
+}
+
+// handleAssistantPersonToolList is GET /assistant/tools?purpose=compose|review: the tools the person's own agent
+// may call. The purpose defaults to compose. It answers a signed-in person only, as every person route does.
+func (s *Server) handleAssistantPersonToolList(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.assistantPersonCtx(w, r); !ok {
+		return
+	}
+	purpose := types.AssistantCompose
+	if p := r.URL.Query().Get("purpose"); p != "" {
+		purpose = types.AssistantPurpose(p)
+	}
+	if !purpose.Valid() {
+		writeErrorReason(w, http.StatusBadRequest, reasonInvalidRequestBody, "purpose must be compose or review.") // PROPOSED
+		return
+	}
+	writeJSON(w, http.StatusOK, assistantPersonToolList(purpose))
+}
+
+// assistantPersonTargetRequest is the body's target as the person routes' target check takes it: "new" is the
+// empty id of a new run or template draft, and a unit or change names its id.
+func assistantPersonTargetRequest(t types.AssistantTarget) (types.AssistantChecksRequest, bool) {
+	req := types.AssistantChecksRequest{TargetKind: t.Kind, Target: t.ID}
+	switch t.Kind {
+	case types.AssistantTargetRun:
+		if t.ID == "new" {
+			req.Target = ""
+		}
+	case types.AssistantTargetTemplate:
+		if t.ID == "new" {
+			req.Target = ""
+		} else if t.ID == "" {
+			return req, false
+		}
+	default:
+		if t.ID == "" || t.ID == "new" {
+			return req, false
+		}
+	}
+	return req, true
+}
+
+// handleAssistantPersonToolCall is POST /assistant/tools/{name}: one tool run for a person's own agent, with no
+// session. In order: the person's capped context (403 when the request has no signed-in human); the body; a
+// known tool (404), one this route offers (403) and the purpose's pairing with the target (400); the tool bucket
+// (429); the organisation's switch and the unit's denial (409); the target as that person may read it now; the
+// never-sent kinds (409). The tool then runs under a dry run, its strings pass the person's letters, which no
+// map is kept for, and the result is cut at 64 KiB. A draft's proposal is the response; nothing is written.
+func (s *Server) handleAssistantPersonToolCall(w http.ResponseWriter, r *http.Request) {
+	tctx, ok := s.assistantPersonCtx(w, r)
+	if !ok {
+		return
+	}
+	body, ok := readCappedBody(w, r, assistantToolArgsMax, "tool call")
+	if !ok {
+		return
+	}
+	var call assistantPersonToolCall
+	if err := decodeStrictJSON(body, &call); err != nil {
+		writeErrorReason(w, http.StatusBadRequest, reasonInvalidRequestBody, "The tool call is not valid.") // PROPOSED
+		return
+	}
+	name := chi.URLParam(r, "name")
+	fn, known := assistantToolRegistry()[name]
+	if !known {
+		assistantRefusalFor(http.StatusNotFound, reasonAssistantToolUnknown, "There is no such tool.").write(w, r) // PROPOSED
+		return
+	}
+	if name == types.AssistantToolBuildFiles {
+		assistantRefusalFor(http.StatusForbidden, reasonAssistantToolRefused, "This tool is not offered here.").write(w, r) // PROPOSED
+		return
+	}
+	if !call.Purpose.Valid() || !call.Target.ValidFor(call.Purpose) {
+		assistantRefusalFor(http.StatusBadRequest, reasonAssistantPurposeTargetMismatch, "Compose takes a run, unit or template. Review takes a change.").write(w, r)
+		return
+	}
+	if assistantToolRefusedInReview(call.Purpose, name) {
+		assistantReviewRefusal(name).write(w, r)
+		return
+	}
+	req, ok := assistantPersonTargetRequest(call.Target)
+	if !ok {
+		writeErrorReason(w, http.StatusBadRequest, reasonInvalidRequestBody, "Name the target's id.") // PROPOSED
+		return
+	}
+	snap := assistantSnapshotOf(r.Context())
+	tr := r.WithContext(tctx)
+	if s.assistantToolRateRefused(w, tr, snap.Principal) {
+		return
+	}
+	if ref := s.assistantPersonSwitch(tctx, call.Purpose); ref != nil {
+		ref.write(w, tr)
+		return
+	}
+	s.assistantPersonTarget(w, tr, req, func(tr *http.Request, rt assistantTarget) {
+		s.assistantRunPersonTool(w, tr, snap, call, fn, rt)
+	})
+}
+
+// assistantRunPersonTool is the call's last steps once the target is read: the never-sent kinds, the person's
+// letters, the settings, then the tool.
+func (s *Server) assistantRunPersonTool(w http.ResponseWriter, tr *http.Request, snap assistantSnapshot, call assistantPersonToolCall, fn assistantToolFunc, rt assistantTarget) {
+	ctx := tr.Context()
+	sc, err := s.cfg.Store.GetSiteConfig(ctx)
+	if err != nil {
+		assistantRefusalFor(http.StatusInternalServerError, "", "Could not read the settings.").write(w, tr) // PROPOSED
+		return
+	}
+	for _, kind := range []string{assistantStaticKind(rt.AssistantTarget), rt.govKind} {
+		if ref := assistantNeverSent(sc.Assistant, kind); ref != nil {
+			ref.write(w, tr)
+			return
+		}
+	}
+	in, err := s.assistantInputs(tr, rt, call.Purpose, sc.Assistant, snap)
+	if err != nil {
+		assistantRefusalFor(http.StatusInternalServerError, "", "Could not read the records.").write(w, tr) // PROPOSED
+		return
+	}
+	letters := assistant.FirstPayload(in).Letters
+	sess := types.AssistantSession{
+		Principal: snap.Principal, Email: snap.Email, Role: oidcRoleFromContext(ctx), UserType: snap.UserType,
+		Groups: snap.Groups, GroupsTruncated: snap.GroupsTruncated,
+		Purpose: call.Purpose, TargetKind: rt.Kind, TargetKey: rt.key(), PersonLetters: letters,
+	}
+	args := call.Args
+	if len(args) == 0 {
+		args = json.RawMessage("{}")
+	}
+	out, ref := fn(s, &assistantToolEnv{r: tr, ss: assistantNoEventStore{}, sess: sess, snap: snap, sc: sc, rt: rt, args: args})
+	if ref == nil {
+		var raw json.RawMessage
+		if raw, ref = assistantToolResult(out, assistant.LettersFromMap(letters)); ref == nil {
+			writeJSON(w, http.StatusOK, raw)
+			return
+		}
+	}
+	ref.write(w, tr)
 }

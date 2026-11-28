@@ -100,5 +100,5 @@ export interface MintServiceTokenRequest {
   name: string;
   ttl_seconds?: number;
   /** Omitted means "api". */
-  kind?: "api" | "inbound";
+  kind?: "api" | "inbound" | "assistant";
 }
