@@ -351,7 +351,7 @@ func (s *Server) assistantTurnDigests(ctx context.Context, ss store.AssistantSes
 // time is the turn_end's, so a retry is a replay the audit table keeps once.
 var assistantSuggestionNS = uuid.MustParse("3b0c8f4e-5d21-5a7e-9f63-1c2d4e6a8b90")
 
-// errAssistantSuggestionNotDurable is a suggestion row that was neither written nor spooled.
+// errAssistantSuggestionNotDurable is a suggestion row that was neither written nor spooled, or had no recorder.
 var errAssistantSuggestionNotDurable = errors.New("api: the assistant suggestion row was not recorded")
 
 // assistantOwedTurns is the session's turn_end events with no suggestion event, oldest first: the turns whose
@@ -424,7 +424,8 @@ func (s *Server) assistantSuggestion(ctx context.Context, ss store.AssistantSess
 	if !turnEnd.CreatedAt.IsZero() {
 		ev.Time = turnEnd.CreatedAt
 	}
-	if !s.recordAuditDurably(store.WithAuditReplay(ctx), ev) {
+	// recordAuditDurably answers true with no recorder at all; this receipt is owed, so no recorder stores none.
+	if s.cfg.Audit == nil || !s.recordAuditDurably(store.WithAuditReplay(ctx), ev) {
 		return errAssistantSuggestionNotDurable
 	}
 	body, _ := json.Marshal(map[string]any{"prompt_digest": promptDigest, "output_digest": outputDigest, "tools": tools, "turn_end": turnEnd.Seq})

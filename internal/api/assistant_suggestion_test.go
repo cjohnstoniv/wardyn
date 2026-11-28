@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -195,5 +196,36 @@ func (f *assistantFake) setAppendFail(on bool, kind string) {
 	f.appendFail = ""
 	if on {
 		f.appendFail = kind
+	}
+}
+
+// assistantTurnEndPost posts a turn_end with payload for the session's run.
+func assistantTurnEndPost(srv *Server, s types.AssistantSession, run uuid.UUID, payload string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	srv.handleAssistantPostEvent(rec, assistantRunRequest(http.MethodPost, "/api/v1/internal/assistant/events",
+		`{"session_id":"`+s.ID.String()+`","kind":"turn_end","payload":`+payload+`}`, run))
+	return rec
+}
+
+// With no audit recorder configured the suggestion row has nowhere to go: the turn_end answers 500, never 202, and
+// no suggestion event is stored, so the turn stays owed.
+func TestAssistantTurnEndRefusedWithNoRecorder(t *testing.T) {
+	site, bind := assistantTwoProviders()
+	f := newAssistantFake(site)
+	srv, _ := assistantSessionServer(t, f)
+	srv.cfg.Audit = nil
+	person := "sub-norecorder-" + uuid.NewString()
+	run := f.seedRun(t, person)
+	s := assistantLiveSession(person, &run, bind)
+	f.seed(s, types.AssistantEvent{Seq: 1, Kind: types.AssistantEventState, Payload: json.RawMessage(`{"state":"records","records":[]}`)},
+		types.AssistantEvent{Seq: 2, Kind: types.AssistantEventUserMessage, Payload: json.RawMessage(`{"turn":"hi"}`)})
+	if rec := assistantTurnEndPost(srv, s, run, `{}`); rec.Code == http.StatusAccepted {
+		t.Fatalf("a turn_end with no recorder = 202 %s", rec.Body)
+	}
+	if got := assistantSuggestionEvents(f, s.ID); len(got) != 0 {
+		t.Errorf("a turn_end with no recorder stored suggestion events for %v", got)
+	}
+	if owed, err := assistantOwedTurns(t.Context(), f, s.ID); err != nil || len(owed) != 1 {
+		t.Errorf("owed turns = %v (%v), want the one turn_end", owed, err)
 	}
 }
