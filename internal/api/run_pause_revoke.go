@@ -75,39 +75,28 @@ func (s *Server) revokeAtPause(ctx context.Context, runID uuid.UUID, gen int64) 
 		}
 		return receiptOf(gen, g.r), nil
 	}
-	c, err := heldWrite(ctx, func(ctx context.Context) (store.CutLineage, error) { return es.CutRunTokenLineage(ctx, runID, gen) })
-	if err != nil {
-		return rc, err
+	// The lineage, the leases and the owed events are each tried, and the Azure DevOps PAT revoke runs whatever they
+	// answered, as every stop's did before the cut: a failure among them is returned after it, the receipt left
+	// incomplete so the next call retries.
+	var errs []error
+	if err := s.cutAndRevokeLineage(ctx, es, runID, gen, &rc); err != nil {
+		errs = append(errs, err)
 	}
-	rc.LineageCut = true // cut now, or by this generation's first call
-	if !c.Cut {
-		s.auditLineageAlreadyCut(ctx, runID, gen)
-	}
-	rc.JTIRevoke = c.Revoked
-	if c.Revoked == "" {
-		// The cut ids' revoke is owed: this generation's first call, or a call after a provider failure. Only the ids
-		// the generation's own cut stored are revoked, never the lineage that replaced them.
-		if rc.JTIRevoke, err = s.revokeLineageJTIs(ctx, runID, c.JTI, c.Prev); err != nil {
-			return rc, err
-		}
-		if _, err := heldWrite(ctx, func(ctx context.Context) (struct{}, error) {
-			return struct{}{}, es.RecordLineageRevoked(ctx, runID, gen, rc.JTIRevoke)
-		}); err != nil {
-			return rc, err
-		}
-	}
-	if err := db.LockHeld(ctx); err != nil {
-		return rc, err
+	if err := db.LockHeld(ctx); err != nil { // the hold is lost: nothing more is written for this generation
+		return rc, errors.Join(append(errs, err)...)
 	}
 	if _, err := heldWrite(ctx, func(ctx context.Context) ([]uuid.UUID, error) { return es.EndRunCredentialLeases(ctx, runID, gen) }); err != nil {
-		return rc, err
+		errs = append(errs, err)
 	}
 	if err := s.settleOwedPauseEvents(ctx, es, runID); err != nil {
-		return rc, err
+		errs = append(errs, err)
 	}
 	var ado adoRevoke
 	heldCall(ctx, heldRevokeBound, func(ctx context.Context) { ado = s.revokeRunPATs(ctx, runID, adoPATRevokePause) })
 	rc.ADO = adoRevokeOutcome(ado)
+	if len(errs) > 0 {
+		return rc, errors.Join(errs...)
+	}
 	if err := db.LockHeld(ctx); err != nil {
 		return rc, err
 	}
@@ -141,6 +130,31 @@ func (s *Server) revokeAtPause(ctx context.Context, runID uuid.UUID, gen int64) 
 	out := receiptOf(gen, g.r)
 	out.LineageCut, out.JTIRevoke, out.ADO = true, rc.JTIRevoke, rc.ADO
 	return out, nil
+}
+
+// cutAndRevokeLineage cuts generation gen's token lineage, once per generation, and revokes the ids that cut
+// stored while their revoke is owed: this generation's first call, or a call after a provider failure. Only the ids
+// the generation's own cut stored are revoked, never the lineage that replaced them.
+func (s *Server) cutAndRevokeLineage(ctx context.Context, es store.RunTokenEpoch, runID uuid.UUID, gen int64, rc *revokeReceipt) error {
+	c, err := heldWrite(ctx, func(ctx context.Context) (store.CutLineage, error) { return es.CutRunTokenLineage(ctx, runID, gen) })
+	if err != nil {
+		return err
+	}
+	rc.LineageCut = true // cut now, or by this generation's first call
+	if !c.Cut {
+		s.auditLineageAlreadyCut(ctx, runID, gen)
+	}
+	rc.JTIRevoke = c.Revoked
+	if c.Revoked != "" {
+		return nil
+	}
+	if rc.JTIRevoke, err = s.revokeLineageJTIs(ctx, runID, c.JTI, c.Prev); err != nil {
+		return err
+	}
+	_, err = heldWrite(ctx, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, es.RecordLineageRevoked(ctx, runID, gen, rc.JTIRevoke)
+	})
+	return err
 }
 
 // errPauseEventRefused is a pause's owed approval.expire event the audit store refused; it stays owed.

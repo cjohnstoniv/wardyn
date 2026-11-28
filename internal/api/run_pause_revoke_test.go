@@ -666,3 +666,34 @@ func TestRevokeAtPause_OwedApprovalEventSettles(t *testing.T) {
 		t.Fatal("the receipt is not complete after the accepted write")
 	}
 }
+
+// TestRevokeAtPause_ADORevokeRunsOnEarlierFailure: a failed lineage revoke, a failed lease end and a refused owed
+// event each still run the Azure DevOps PAT revoke, return the error, skip the broker's revoke and leave the receipt
+// incomplete for the next call.
+func TestRevokeAtPause_ADORevokeRunsOnEarlierFailure(t *testing.T) {
+	for name, fail := range map[string]func(f *revokeFixture){
+		"lineage revoke": func(f *revokeFixture) { f.idp.revokeErr = errors.New("identity provider down") },
+		"lease end":      func(f *revokeFixture) { f.ep.leaseErr = errors.New("store down") },
+		"owed event": func(f *revokeFixture) {
+			f.srv.cfg.Audit = &refusingAudit{Recorder: f.srv.cfg.Audit, refuse: true}
+			f.ep.leases = []uuid.UUID{uuid.New()}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newRevokeFixture(t)
+			fail(f)
+			at := microNow()
+			f.ss.setRow(&at, types.PauseStopped, true)
+			rc, err := f.revokeHeld(t)
+			if err == nil || rc.ADO != "revoked" {
+				t.Fatalf("revokeAtPause = %+v, %v; want the error returned after the ado revoke", rc, err)
+			}
+			if len(f.brk.gens) != 0 {
+				t.Fatalf("the broker revoked %v after an earlier failure", f.brk.gens)
+			}
+			if _, complete, _ := f.ep.PauseRevokeFor(context.Background(), f.run.ID, rc.Gen); complete {
+				t.Fatal("the receipt completed after a failure")
+			}
+		})
+	}
+}
