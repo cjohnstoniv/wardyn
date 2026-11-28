@@ -6,6 +6,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -246,7 +247,12 @@ func TestAssistantSweepPG(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE assistant_sessions SET ended_at = $2 WHERE id = $1`, old.ID, time.Now().Add(-48*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	n, err := st.SweepEndedAssistantSessions(ctx, time.Now().Add(-24*time.Hour), 10)
+	before := time.Now().Add(-24 * time.Hour)
+	due, err := st.AssistantSessionsToSweep(ctx, before, nil, 10)
+	if err != nil || len(due) != 1 || due[0].ID != old.ID {
+		t.Fatalf("due = %v (%v), want the old session alone", due, err)
+	}
+	n, err := st.SweepAssistantSessions(ctx, before, []uuid.UUID{old.ID, recent.ID, live.ID})
 	if err != nil || n != 1 {
 		t.Fatalf("sweep = %d, %v, want 1", n, err)
 	}
@@ -345,5 +351,71 @@ func TestAssistantRunEventsCappedPG(t *testing.T) {
 	}
 	if _, err := st.AppendAssistantEvent(ctx, s.ID, types.AssistantEventUserMessage, nil); err != nil {
 		t.Errorf("the server's own append past the cap: %v", err)
+	}
+}
+
+// A session ended after its run ended takes the run's end time, so a late end does not restart the window; one
+// ended while its run is live takes the time it ended. Only sessions on ended or missing runs are listed for the
+// sweep to end, and the sweep cleans only the ids it is given that are past the window.
+func TestAssistantSessionEndTakesTheRunsEndPG(t *testing.T) {
+	ctx, st, newRunID, pool := assistantStore(t)
+	ended := persistRun(t, ctx, pool, newRun(types.RunCompleted)).ID
+	runEnd := time.Now().Add(-100 * time.Hour).UTC().Truncate(time.Microsecond)
+	if _, err := pool.Exec(ctx, `UPDATE agent_runs SET ended_at = $2 WHERE id = $1`, ended, runEnd); err != nil {
+		t.Fatal(err)
+	}
+	liveRun := newRunID(t)
+	mk := func(run uuid.UUID, purpose types.AssistantPurpose) types.AssistantSession {
+		s, err := st.CreateAssistantSession(ctx, newAssistantSession("eve-"+uuid.NewString(), &run, purpose))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.AppendAssistantEvent(ctx, s.ID, types.AssistantEventUserMessage, []byte(`{"text":"hello"}`)); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	abandoned, live := mk(ended, types.AssistantCompose), mk(liveRun, types.AssistantCompose)
+
+	listed, err := st.LiveAssistantSessionsOnEndedRuns(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(listed, func(s types.AssistantSession) bool { return s.ID == abandoned.ID }) ||
+		slices.ContainsFunc(listed, func(s types.AssistantSession) bool { return s.ID == live.ID }) {
+		t.Fatalf("sessions on ended runs = %v, want the abandoned one and not the live run's", listed)
+	}
+
+	for _, s := range []types.AssistantSession{abandoned, live} {
+		if _, err := st.EndAssistantSession(ctx, s.ID, types.AssistantEndRunEnded); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := st.GetAssistantSession(ctx, abandoned.ID, abandoned.Principal)
+	if err != nil || got.EndedAt == nil || !got.EndedAt.Equal(runEnd) {
+		t.Fatalf("the late end = %v (%v), want the run's end %v", got.EndedAt, err, runEnd)
+	}
+	got, err = st.GetAssistantSession(ctx, live.ID, live.Principal)
+	if err != nil || got.EndedAt == nil || time.Since(*got.EndedAt) > time.Minute {
+		t.Fatalf("an end on a live run = %v (%v), want now", got.EndedAt, err)
+	}
+
+	before := time.Now().Add(-72 * time.Hour)
+	due, err := st.AssistantSessionsToSweep(ctx, before, nil, 10)
+	if err != nil || len(due) != 1 || due[0].ID != abandoned.ID {
+		t.Fatalf("due = %v (%v), want the abandoned session alone", due, err)
+	}
+	if skipped, err := st.AssistantSessionsToSweep(ctx, before, []uuid.UUID{abandoned.ID}, 10); err != nil || len(skipped) != 0 {
+		t.Fatalf("due with the abandoned session skipped = %v (%v), want none", skipped, err)
+	}
+	n, err := st.SweepAssistantSessions(ctx, before, []uuid.UUID{abandoned.ID, live.ID})
+	if err != nil || n != 1 {
+		t.Fatalf("sweep = %d, %v, want 1: the live run's session ended inside the window", n, err)
+	}
+	if evs, _ := st.ListAssistantEvents(ctx, abandoned.ID, 0, 10); len(evs) != 0 {
+		t.Errorf("the abandoned session kept %d events", len(evs))
+	}
+	if evs, _ := st.ListAssistantEvents(ctx, live.ID, 0, 10); len(evs) != 1 {
+		t.Errorf("the session inside the window kept %d events, want 1", len(evs))
 	}
 }

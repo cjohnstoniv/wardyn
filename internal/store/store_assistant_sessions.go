@@ -103,17 +103,24 @@ type AssistantSessionStore interface {
 	// TouchAssistantSession sets last_turn_at to now, and moves starting to ready when ready is set.
 	TouchAssistantSession(ctx context.Context, session uuid.UUID, ready bool) error
 	// EndAssistantSession ends the session with reason; it is idempotent and keeps the first reason. It
-	// reports whether this call ended it.
+	// reports whether this call ended it. The end time is the run's recorded end when the run has ended, so a
+	// session ended after its run is retained from when the run ended.
 	EndAssistantSession(ctx context.Context, session uuid.UUID, reason string) (bool, error)
+	// LiveAssistantSessionsOnEndedRuns is up to limit live sessions whose run has ended or no longer exists,
+	// oldest first: the ones a sweep ends without waiting for their owner to read them.
+	LiveAssistantSessionsOnEndedRuns(ctx context.Context, limit int) ([]types.AssistantSession, error)
 	// EraseAssistantSessionPersonalFields ends every live session of principals as erased and returns them
 	// so the caller stops their runs; deletes the transcript text of every session of principals; clears
 	// the letters, draft, groups and e-mail; blanks the principal; and, in every other session's letters,
 	// replaces a name that is one of principals with the erased marker. It returns the sessions of
 	// principals it touched.
 	EraseAssistantSessionPersonalFields(ctx context.Context, principals []string) (ended []ErasedAssistantSession, sessions int, err error)
-	// SweepEndedAssistantSessions deletes the events of sessions ended before before and clears their
-	// payload, in batches of batch sessions and one transaction each. It returns the sessions cleaned.
-	SweepEndedAssistantSessions(ctx context.Context, before time.Time, batch int) (int, error)
+	// AssistantSessionsToSweep is up to limit sessions ended before before that still hold events or payload,
+	// oldest end first, leaving out skip.
+	AssistantSessionsToSweep(ctx context.Context, before time.Time, skip []uuid.UUID, limit int) ([]types.AssistantSession, error)
+	// SweepAssistantSessions deletes the events and clears the payload of those of ids that ended before
+	// before, in one transaction. It returns the sessions cleaned.
+	SweepAssistantSessions(ctx context.Context, before time.Time, ids []uuid.UUID) (int, error)
 }
 
 var _ AssistantSessionStore = PG{}
@@ -440,12 +447,20 @@ func (s PG) TouchAssistantSession(ctx context.Context, session uuid.UUID, ready 
 }
 
 func (s PG) EndAssistantSession(ctx context.Context, session uuid.UUID, reason string) (bool, error) {
-	tag, err := s.Pool.Exec(ctx, `UPDATE assistant_sessions SET state = 'ended', ended_at = now(), end_reason = $2
-		WHERE id = $1 AND state <> 'ended'`, session, reason)
+	tag, err := s.Pool.Exec(ctx, `UPDATE assistant_sessions s SET state = 'ended', end_reason = $2,
+			ended_at = LEAST(now(), coalesce((SELECT r.ended_at FROM agent_runs r WHERE r.id = s.run_id AND r.state = ANY($3)), now()))
+		WHERE s.id = $1 AND s.state <> 'ended'`, session, reason, terminalRunStates)
 	if err != nil {
 		return false, fmt.Errorf("store: end assistant session: %w", err)
 	}
 	return tag.RowsAffected() == 1, nil
+}
+
+func (s PG) LiveAssistantSessionsOnEndedRuns(ctx context.Context, limit int) ([]types.AssistantSession, error) {
+	return collect(ctx, s.Pool, "read", "assistant sessions on ended runs", `SELECT `+assistantSessionCols+` FROM assistant_sessions s
+		WHERE s.state <> 'ended' AND s.run_id IS NOT NULL
+		AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.id = s.run_id AND NOT (r.state = ANY($1)))
+		ORDER BY s.created_at, s.id LIMIT $2`, []any{terminalRunStates, max(limit, 1)}, scanAssistantSession)
 }
 
 func (s PG) EraseAssistantSessionPersonalFields(ctx context.Context, principals []string) ([]ErasedAssistantSession, int, error) {
@@ -497,38 +512,41 @@ func (s PG) EraseAssistantSessionPersonalFields(ctx context.Context, principals 
 	return ended, n, nil
 }
 
-func (s PG) SweepEndedAssistantSessions(ctx context.Context, before time.Time, batch int) (int, error) {
-	if batch <= 0 {
-		batch = 100
+// assistantSweepableSQL is the predicate of a session the retention sweep cleans: ended before $1 and still
+// holding events or payload.
+const assistantSweepableSQL = `s.state = 'ended' AND s.ended_at < $1
+	AND (s.draft IS NOT NULL OR s.person_letters IS NOT NULL OR s.groups <> '{}' OR s.email <> ''
+		OR EXISTS (SELECT 1 FROM assistant_session_events e WHERE e.session_id = s.id))`
+
+func (s PG) AssistantSessionsToSweep(ctx context.Context, before time.Time, skip []uuid.UUID, limit int) ([]types.AssistantSession, error) {
+	if skip == nil {
+		skip = []uuid.UUID{}
 	}
-	total := 0
-	for {
-		n := 0
-		err := s.inTx(ctx, func(q Querier) error {
-			ids, err := collect(ctx, q, "read", "swept assistant sessions", `SELECT id FROM assistant_sessions s
-				WHERE s.state = 'ended' AND s.ended_at < $1
-				AND (s.draft IS NOT NULL OR s.person_letters IS NOT NULL OR s.groups <> '{}' OR s.email <> ''
-					OR EXISTS (SELECT 1 FROM assistant_session_events e WHERE e.session_id = s.id))
-				ORDER BY s.ended_at LIMIT $2 FOR UPDATE SKIP LOCKED`, []any{before, batch}, scanUUID)
-			if err != nil || len(ids) == 0 {
-				return err
-			}
-			if _, err := q.Exec(ctx, `DELETE FROM assistant_session_events WHERE session_id = ANY($1)`, ids); err != nil {
-				return fmt.Errorf("store: sweep assistant events: %w", err)
-			}
-			if _, err := q.Exec(ctx, `UPDATE assistant_sessions SET draft = NULL, person_letters = NULL, groups = '{}', email = ''
-				WHERE id = ANY($1)`, ids); err != nil {
-				return fmt.Errorf("store: sweep assistant sessions: %w", err)
-			}
-			n = len(ids)
-			return nil
-		})
-		if err != nil {
-			return total, err
-		}
-		total += n
-		if n < batch {
-			return total, nil
-		}
+	return collect(ctx, s.Pool, "read", "assistant sessions to sweep", `SELECT `+assistantSessionCols+` FROM assistant_sessions s
+		WHERE `+assistantSweepableSQL+` AND NOT (s.id = ANY($2))
+		ORDER BY s.ended_at, s.id LIMIT $3`, []any{before, skip, max(limit, 1)}, scanAssistantSession)
+}
+
+func (s PG) SweepAssistantSessions(ctx context.Context, before time.Time, ids []uuid.UUID) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
 	}
+	n := 0
+	err := s.inTx(ctx, func(q Querier) error {
+		locked, err := collect(ctx, q, "read", "swept assistant sessions", `SELECT id FROM assistant_sessions s
+			WHERE s.id = ANY($2) AND `+assistantSweepableSQL+` FOR UPDATE SKIP LOCKED`, []any{before, ids}, scanUUID)
+		if err != nil || len(locked) == 0 {
+			return err
+		}
+		if _, err := q.Exec(ctx, `DELETE FROM assistant_session_events WHERE session_id = ANY($1)`, locked); err != nil {
+			return fmt.Errorf("store: sweep assistant events: %w", err)
+		}
+		if _, err := q.Exec(ctx, `UPDATE assistant_sessions SET draft = NULL, person_letters = NULL, groups = '{}', email = ''
+			WHERE id = ANY($1)`, locked); err != nil {
+			return fmt.Errorf("store: sweep assistant sessions: %w", err)
+		}
+		n = len(locked)
+		return nil
+	})
+	return n, err
 }

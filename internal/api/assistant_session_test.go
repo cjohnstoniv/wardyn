@@ -39,6 +39,7 @@ type assistantFake struct {
 	personReads int
 	runIDsErr   error
 	sweptBefore *time.Time
+	swept       []uuid.UUID
 	// runReadErr fails GetRun; afterRunRead runs after each run read GetRun answers, outside amu.
 	runReadErr   error
 	afterRunRead func()
@@ -411,8 +412,32 @@ func (f *assistantFake) EndAssistantSession(_ context.Context, session uuid.UUID
 		return false, nil
 	}
 	s.State, s.EndReason = types.AssistantSessionEnded, reason
+	end := time.Now()
+	if s.RunID != nil {
+		if run, err := f.integStore.GetRun(context.Background(), *s.RunID); err == nil && run.State.IsTerminal() && run.EndedAt != nil && run.EndedAt.Before(end) {
+			end = *run.EndedAt
+		}
+	}
+	s.EndedAt = &end
 	f.sessions[session] = s
 	return !f.endLost, nil
+}
+
+func (f *assistantFake) LiveAssistantSessionsOnEndedRuns(ctx context.Context, limit int) ([]types.AssistantSession, error) {
+	f.amu.Lock()
+	defer f.amu.Unlock()
+	var out []types.AssistantSession
+	for _, s := range f.sessions {
+		if !s.Live() || s.RunID == nil {
+			continue
+		}
+		if run, err := f.integStore.GetRun(ctx, *s.RunID); err == nil && !run.State.IsTerminal() {
+			continue
+		}
+		out = append(out, s)
+	}
+	slices.SortFunc(out, func(a, b types.AssistantSession) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	return out[:min(len(out), limit)], nil
 }
 
 func (f *assistantFake) EraseAssistantSessionPersonalFields(_ context.Context, principals []string) ([]store.ErasedAssistantSession, int, error) {
@@ -435,9 +460,42 @@ func (f *assistantFake) EraseAssistantSessionPersonalFields(_ context.Context, p
 	return ended, n, nil
 }
 
-func (f *assistantFake) SweepEndedAssistantSessions(_ context.Context, before time.Time, _ int) (int, error) {
+// sweepable is the store's predicate of a session the sweep cleans: ended before before, still holding something.
+func (f *assistantFake) sweepable(s types.AssistantSession, before time.Time) bool {
+	return !s.Live() && s.EndedAt != nil && s.EndedAt.Before(before) &&
+		(len(f.events[s.ID]) > 0 || s.Draft != nil || s.PersonLetters != nil || len(s.Groups) > 0 || s.Email != "")
+}
+
+func (f *assistantFake) AssistantSessionsToSweep(_ context.Context, before time.Time, skip []uuid.UUID, limit int) ([]types.AssistantSession, error) {
+	f.amu.Lock()
+	defer f.amu.Unlock()
 	f.sweptBefore = &before
-	return 0, nil
+	var out []types.AssistantSession
+	for _, s := range f.sessions {
+		if f.sweepable(s, before) && !slices.Contains(skip, s.ID) {
+			out = append(out, s)
+		}
+	}
+	slices.SortFunc(out, func(a, b types.AssistantSession) int { return a.EndedAt.Compare(*b.EndedAt) })
+	return out[:min(len(out), limit)], nil
+}
+
+func (f *assistantFake) SweepAssistantSessions(_ context.Context, before time.Time, ids []uuid.UUID) (int, error) {
+	f.amu.Lock()
+	defer f.amu.Unlock()
+	n := 0
+	for _, id := range ids {
+		s, ok := f.sessions[id]
+		if !ok || !f.sweepable(s, before) {
+			continue
+		}
+		delete(f.events, id)
+		s.Draft, s.PersonLetters, s.Groups, s.Email = nil, nil, []string{}, ""
+		f.sessions[id] = s
+		f.swept = append(f.swept, id)
+		n++
+	}
+	return n, nil
 }
 
 func (f *assistantFake) GetPrincipalGroups(context.Context, string, string) (store.PrincipalGroups, error) {
