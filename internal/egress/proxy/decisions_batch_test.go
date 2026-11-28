@@ -30,6 +30,7 @@ type cpPost struct {
 	replay  bool
 	relayed bool
 	auth    string
+	hdr     http.Header
 	body    []byte
 	single  egress.DecisionLog
 	records []DecisionRecord
@@ -56,6 +57,7 @@ func newStubCP(t *testing.T, answer func(i int, p cpPost) (int, bool)) *stubCP {
 			replay:  r.Header.Get(DecisionReplayHeader) == "1",
 			relayed: r.Header.Get(DecisionRelayedHeader) == "1",
 			auth:    r.Header.Get("Authorization"),
+			hdr:     r.Header.Clone(),
 			body:    body,
 		}
 		if p.batch {

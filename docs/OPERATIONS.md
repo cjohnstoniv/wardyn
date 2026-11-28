@@ -677,6 +677,13 @@ commands are the ones in "Back them up" and "Restore them", and in
     intent row cannot first be written to the store. It does not make event capture complete.
   - The spool is per-process by design: the fallback for one pod's failed write, each `wardynd` draining its own back
     on recovery (see [High availability](#high-availability)).
+  - A decision the egress proxy posts is answered 202 once it is spooled, and its effects on the run are applied then:
+    the denial count, the run's idle and agent-activity clocks and the upstream fault hint. If that 202 is lost and the
+    proxy retries directly before the spool drains, the retry is the decision's first database append and applies the
+    same effects again. One denial can count twice, the clocks can be refreshed again after their debounce, and an old
+    fault hint can come back after the upstream recovered. Each of several spooled posts of one decision can do the
+    same. A retry the database already holds applies none. Rows are still stored once, and the drain applies no effects.
+    Tracked for 0.11.1: the spooled decision's effects will be applied once.
 
 > [!IMPORTANT]
 > **What the drain does not restore: the off-box hash series.**
@@ -4326,6 +4333,7 @@ image digests in `wardyn.env`, not a re-run of anything
 - `0432` (`0432_run_retention_receipts`) creates `run_retention_receipts`, one row holding the count of runs the run-history retention sweep deleted and has not yet written an audit row for; alters no table; grants `SELECT, INSERT, UPDATE` on it to every role granted `UPDATE` on `agent_runs`, other than its owner.
 - `0433` (`0433_drive_reclaim_unknown_holders`) lists by id every run live when it ran; no drive reclaim is allowed while one lives. Run the upgrade with the old wardynd stopped. It first takes back every grant on the table but its owner's, step 4's `ALTER DEFAULT PRIVILEGES` included, so the app role cannot delete a row. It then grants `SELECT` only, to every role granted `UPDATE` on `user_drives`, other than that table's owner. An app role not among them, nor a member of one, grants it `SELECT` by hand; until then every reclaim is refused.
 - `0434` (`0434_agent_runs_tasks_erased_idx`) creates the partial index `agent_runs_tasks_erased_idx` on `agent_runs` (`0001`'s table) for the runs an erasure marked, which the scheduled-run sweep reads each tick; alters no table.
+- `0435` (`0435_audit_events_run_event_idx`) creates the index `audit_events_run_event_idx` on `audit_events` (`0111`'s table) over `(run_id, id, recorded_at)`. It is a plain `CREATE INDEX`, since a migration runs in one transaction, which refuses `CONCURRENTLY`: **audit writes wait while it builds**, longer on a bigger table. Reads are not blocked. No column, row or grant changes.
 - `0437` (`0437_service_identity_sponsor_cap`) adds `service_identities.sponsor_cap` (not null, default false; `0157`'s table): whether a service identity's requests are capped by its sponsor's access. It is off for every existing identity, so nothing changes until an admin turns it on. No grant; additive and idempotent.
 - `0438` (`0438_principal_groups_email_verified`) adds the nullable `principal_groups.email_verified_at` (`0290`'s table): the time of the sign-in that proved a verified email. It also creates the function `principal_groups_clear_stale_email_proof()` and a `BEFORE UPDATE` trigger on `principal_groups` that clears that time on any update that does not set a new one. Existing rows stay NULL, so no sign-in from before the upgrade counts as proof. If sign-in requires a verified email or limits sign-in to listed email domains, each sponsor of a service identity with `sponsor_cap` must sign in once after the upgrade before that identity's requests pass, and again after a sign-in recorded by an older replica during a rollback. No grant; idempotent.
 - `0440` (`0440_run_gpu`) adds `agent_runs.gpu` (`0001`'s table) and the restricted `feature` value `gpu` to `capability_restrictions`.

@@ -211,7 +211,26 @@ func spoolFileSize(path string) int64 {
 // after a primary-write failure still preserves the event. It returns an error
 // only when even the fallback write fails (the last-resort signal the event is lost).
 func (a *AuditSpool) Append(ev types.AuditEvent) error {
-	b, err := json.Marshal(ev)
+	return a.appendLine(ev, false)
+}
+
+// spoolLine is one line of the spool: the event, flat, and, for an event of a decision post, DecisionReplay.
+// The mark is additive: a line without it, or the line of an older binary, is a plain event. An older binary
+// that drains a marked line ignores the field and replays it through the generic read-back, as it did before
+// the mark existed.
+type spoolLine struct {
+	types.AuditEvent
+	DecisionReplay bool `json:"decision_replay,omitempty"`
+}
+
+// AppendCtx is Append for an event written under ctx: an event of a decision post (store.WithDecisionReplay)
+// keeps that on disk, so the drain looks it up by run and id within the window, not by id and time.
+func (a *AuditSpool) AppendCtx(ctx context.Context, ev types.AuditEvent) error {
+	return a.appendLine(ev, store.DecisionReplayFrom(ctx))
+}
+
+func (a *AuditSpool) appendLine(ev types.AuditEvent, decision bool) error {
+	b, err := json.Marshal(spoolLine{AuditEvent: ev, DecisionReplay: decision})
 	if err != nil {
 		return err
 	}
@@ -361,8 +380,8 @@ func (a *AuditSpool) Drain(ctx context.Context, rec audit.Recorder, batch int) (
 			drop[i] = true
 			continue
 		}
-		var ev types.AuditEvent
-		if err := json.Unmarshal(line, &ev); err != nil {
+		var sl spoolLine
+		if err := json.Unmarshal(line, &sl); err != nil {
 			// A corrupt/partial line (e.g. a torn last write) can never be
 			// replayed; drop it with a loud log rather than wedging the drain.
 			// Counted so a corruption episode is observable on /metrics, not
@@ -373,8 +392,15 @@ func (a *AuditSpool) Drain(ctx context.Context, rec audit.Recorder, batch int) (
 			drop[i] = true
 			continue
 		}
-		// A line whose event already landed (a write that committed after its caller gave up) adds no row.
-		if err := rec.Record(store.WithAuditReplay(passCtx), ev); err != nil {
+		ev := sl.AuditEvent
+		// A line whose event already landed (a write that committed after its caller gave up) adds no row. A
+		// decision line is found by its run and id within the decision window, so a direct retry that stored
+		// the event under another time is found too.
+		recCtx := store.WithAuditReplay(passCtx)
+		if sl.DecisionReplay {
+			recCtx = store.WithDecisionReplay(passCtx, decisionReplayPast)
+		}
+		if err := rec.Record(recCtx, ev); err != nil {
 			replayErr = err
 			// A timeout is NOT a rejection: the store never answered, so this
 			// line has proved nothing about itself and must not earn a strike

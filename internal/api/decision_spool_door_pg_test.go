@@ -52,8 +52,8 @@ func postReplay(t *testing.T, srv *Server, tok, body string) int {
 }
 
 // TestBatchDecisions_ReplayWindow_PG: a replay keeps a record's own time back 24 hours or to the run's start,
-// whichever is later, and dedupes there; a post without the mark, or a record older than that, takes the door's
-// time and does not dedupe. Nothing is refused.
+// whichever is later; a post without the mark, or a record older than that, takes the door's time. Every retry is
+// found by its run and id, whatever time it was stamped, so each decision is stored once. Nothing is refused.
 func TestBatchDecisions_ReplayWindow_PG(t *testing.T) {
 	pool := throwawayBarePGPool(t)
 	chain := &downChain{pgBatchChain: &pgBatchChain{pool: pool}}
@@ -81,7 +81,7 @@ func TestBatchDecisions_ReplayWindow_PG(t *testing.T) {
 		t.Fatalf("replayed row: time %v rows %d, want %v and 1", at, n, old)
 	}
 
-	// The same age without the mark: the door's time, and no dedupe.
+	// The same age without the mark: the door's time, and the retry still adds nothing.
 	body, ids = batchBody(t, old, allow)
 	before := time.Now().UTC().Add(-time.Second)
 	for range 2 {
@@ -89,19 +89,19 @@ func TestBatchDecisions_ReplayWindow_PG(t *testing.T) {
 			t.Fatalf("post of a 2 h old record = %d", code)
 		}
 	}
-	if at, n := rowTime(ids[0]); at.Before(before) || n != 2 {
-		t.Fatalf("unmarked row: time %v rows %d, want the arrival time and 2", at, n)
+	if at, n := rowTime(ids[0]); at.Before(before) || n != 1 {
+		t.Fatalf("unmarked row: time %v rows %d, want the arrival time and 1", at, n)
 	}
 
-	// Older than 24 hours, though the run is older still: the door's time and no dedupe.
+	// Older than 24 hours, though the run is older still: the door's time, and one row.
 	body, ids = batchBody(t, now.Add(-25*time.Hour), allow)
 	for range 2 {
 		if code := postReplay(t, srv, tok, body); code != http.StatusAccepted {
 			t.Fatalf("replay of a 25 h old record = %d", code)
 		}
 	}
-	if at, n := rowTime(ids[0]); at.Before(before) || n != 2 {
-		t.Fatalf("25 h old row: time %v rows %d, want the arrival time and 2", at, n)
+	if at, n := rowTime(ids[0]); at.Before(before) || n != 1 {
+		t.Fatalf("25 h old row: time %v rows %d, want the arrival time and 1", at, n)
 	}
 
 	// Older than the run's start: the same.
@@ -112,8 +112,8 @@ func TestBatchDecisions_ReplayWindow_PG(t *testing.T) {
 			t.Fatalf("replay of a record from before the run = %d", code)
 		}
 	}
-	if at, n := rowTime(ids[0]); at.Before(before) || n != 2 {
-		t.Fatalf("pre-run row: time %v rows %d, want the arrival time and 2", at, n)
+	if at, n := rowTime(ids[0]); at.Before(before) || n != 1 {
+		t.Fatalf("pre-run row: time %v rows %d, want the arrival time and 1", at, n)
 	}
 }
 
