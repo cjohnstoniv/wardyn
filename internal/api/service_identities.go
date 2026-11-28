@@ -271,6 +271,43 @@ func serviceUpdateHeld(req updateServiceIdentityRequest) bool {
 // updateServiceIdentityRequest IS the SDK's body (dto_alias_test.go pins it): the fields present change.
 type updateServiceIdentityRequest = client.UpdateServiceIdentityRequest
 
+// serviceUpdateGate applies the four-eyes hold to a PATCH. A PATCH that changes the sponsor or turns the sponsor
+// cap off is a governance write, held whole. A sponsor that names the current one, or a cap-off on an uncapped
+// identity, changes nothing there and is dropped first; the rest applies directly unless it still does one of
+// the two. It returns the request left to apply and the write mode, and done when it has answered.
+func (s *Server) serviceUpdateGate(w http.ResponseWriter, r *http.Request, ss store.ServiceIdentityStore, name string, req updateServiceIdentityRequest) (updateServiceIdentityRequest, govWriteMode, bool) {
+	mode := govDirect
+	if !serviceUpdateHeld(req) || !envEnabled(envGovernanceSecondHuman) {
+		return req, mode, false
+	}
+	cur, err := ss.GetServiceIdentity(r.Context(), name)
+	if notFoundIf(w, err, "service identity", reasonServiceIdentityNotFound) {
+		return req, mode, true
+	}
+	if err != nil {
+		writeServerError(w, r, "read service identity", err)
+		return req, mode, true
+	}
+	if req.Sponsor != nil && cur.Sponsor == *req.Sponsor {
+		req.Sponsor = nil
+	}
+	if req.SponsorCap != nil && !*req.SponsorCap && !cur.SponsorCap {
+		req.SponsorCap = nil
+	}
+	if !serviceUpdateHeld(req) {
+		return req, mode, false
+	}
+	mode, ok := s.governanceWriteMode(w, r)
+	if !ok {
+		return req, mode, true
+	}
+	if mode == govQueue {
+		s.holdServiceIdentityUpdate(w, r, cur, req)
+		return req, mode, true
+	}
+	return req, mode, false
+}
+
 func (s *Server) handleUpdateServiceIdentity(w http.ResponseWriter, r *http.Request) {
 	ss, ok := s.serviceStoreOr409(w)
 	if !ok {
@@ -295,35 +332,9 @@ func (s *Server) handleUpdateServiceIdentity(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	ctx, name := r.Context(), chi.URLParam(r, "name")
-	mode := govDirect
-	if serviceUpdateHeld(req) && envEnabled(envGovernanceSecondHuman) {
-		// A PATCH that changes the sponsor or turns the sponsor cap off is a governance write, held whole. A
-		// sponsor that names the current one, or a cap-off on an uncapped identity, changes nothing there and
-		// is dropped first; the rest applies directly unless it still does one of the two.
-		cur, err := ss.GetServiceIdentity(ctx, name)
-		if notFoundIf(w, err, "service identity", reasonServiceIdentityNotFound) {
-			return
-		}
-		if err != nil {
-			writeServerError(w, r, "read service identity", err)
-			return
-		}
-		if req.Sponsor != nil && cur.Sponsor == *req.Sponsor {
-			req.Sponsor = nil
-		}
-		if req.SponsorCap != nil && !*req.SponsorCap && !cur.SponsorCap {
-			req.SponsorCap = nil
-		}
-		if serviceUpdateHeld(req) {
-			var ok bool
-			if mode, ok = s.governanceWriteMode(w, r); !ok {
-				return
-			}
-			if mode == govQueue {
-				s.holdServiceIdentityUpdate(w, r, cur, req)
-				return
-			}
-		}
+	req, mode, done := s.serviceUpdateGate(w, r, ss, name, req)
+	if done {
+		return
 	}
 	changed, err := ss.UpdateServiceIdentity(ctx, name, serviceIdentityChangeOf(req, principalFromRequest(r)))
 	if writeServiceUpdateError(w, r, err) {
