@@ -236,3 +236,20 @@ describe("Review blockers", () => {
     expect(specifies(intent, field)).toBe(want);
   });
 });
+
+describe("Review blockers: an MCP server's refusal", () => {
+  const FIXES = [{ label: "Choose another runner", to: { screen: "step", step: "run" } as const }, { label: "Remove docs-search", remove: (i: RunIntent) => i }];
+  const REFUSAL = { text: "build-host-1 can't start an MCP server in its own sandbox. Choose a runner that can, or remove docs-search.", reason: "mcp_own_sandbox_unsupported" };
+
+  it("carries the server's sentence as the blocker's text and the fixes beside it", () => {
+    const [b] = buildBlockers({ ...NOTHING, refusal: REFUSAL, refusalFixes: FIXES });
+    expect(b).toMatchObject({ id: "refusal", kind: "refusal", text: REFUSAL.text });
+    expect(b.fixes).toEqual(FIXES);
+  });
+
+  it("carries no fixes for a refusal that has none", () => {
+    const [b] = buildBlockers({ ...NOTHING, refusal: REFUSAL });
+    expect(b.fixes).toBeUndefined();
+    expect(buildBlockers({ ...NOTHING, refusalFixes: FIXES })).toEqual([]);
+  });
+});

@@ -1,51 +1,28 @@
-/**
- * Copyright 2026 The Wardyn Authors
- * SPDX-License-Identifier: Apache-2.0
- */
-
-// MCP servers that run in the run's sandbox (features.mcp_local_servers): which access rows are
-// one, and the one conflict the server refuses a run for (internal/api localMCPRulesRefusal).
+// MCP servers that start from a command, each in a sandbox of its own (features.mcp_own_sandbox): which access
+// rows are one, and what the deployment and the organisation allow.
 
 import * as React from "react";
-import type { AccessFacts, AccessRow, ToolPolicyFact } from "../../../../../lib/types/new-run-access";
+import type { AccessFacts, AccessRow } from "../../../../../lib/types/new-run-access";
+import type { SetupStatus } from "../../../../../lib/types/setup";
 import { useShellSetupStatus } from "../../../../wardyn/model-access-context";
 import type { RunIntent } from "../../draft/run-intent";
 
-/** The switch on the shell's /setup/status; absent is off. */
-export const useLocalMcpOn = (): boolean => !!useShellSetupStatus().status?.features?.mcp_local_servers;
+/**
+ * What the Add an MCP server dialog offers: "on" the server that starts from a command, "soon" a remote server alone with
+ * the Coming soon note (the deployment has the feature off), "org_off" a remote server alone with the organisation's note
+ * (its Local MCP servers setting is Off). features.local_mcp_servers is the switch and the setting both on; both are
+ * absent when off, so an older daemon reads as "soon".
+ */
+export type LocalMcpMode = "on" | "soon" | "org_off";
+
+export function localMcpMode(features: SetupStatus["features"] | undefined): LocalMcpMode {
+  if (features?.local_mcp_servers) return "on";
+  return features?.mcp_own_sandbox ? "org_off" : "soon";
+}
+
+export const useLocalMcpMode = (): LocalMcpMode => localMcpMode(useShellSetupStatus().status?.features);
 
 export const isLocalMcp = (row: AccessRow): boolean => row.kind === "mcp" && row.mcp?.transport === "stdio";
-
-/** The one harness that cannot apply a local server's rules in an agent run (the server also refuses any harness in a command run). */
-const CODEX = "codex-cli";
-
-/**
- * True when `server` is turned on for Codex CLI and a rule holds or blocks one of its tools: the policy's
- * rules, the person's own and their default. Wardyn's proxy never sees a local server's calls, so the run
- * is refused rather than the rule dropped.
- */
-export function localMcpRefused(fact: ToolPolicyFact, intent: RunIntent, server: AccessRow): boolean {
-  if (fact.harness !== CODEX || !isLocalMcp(server) || !server.mcp) return false;
-  const tool = intent.tools?.find((t) => t.id === fact.harness);
-  const rules = [...fact.policy_rules, ...(tool?.tool_rules ?? []), ...(tool?.default_effect ? [{ tool: "*", effect: tool.default_effect }] : [])];
-  const prefix = `mcp__${server.mcp.server_key}__`;
-  return rules.some((r) => (r.effect === "hold" || r.effect === "deny") && (r.tool === "*" || r.tool.startsWith(prefix)));
-}
-
-export interface LocalMcpConflict {
-  harness: string;
-  server: string;
-}
-
-/** Every local server on for a harness whose rules that harness cannot apply, from the server's own facts. */
-export function localMcpConflicts(access: AccessFacts | undefined, intent: RunIntent): LocalMcpConflict[] {
-  return (access?.rows ?? []).filter(isLocalMcp).flatMap((row) =>
-    (row.mcp?.harnesses ?? []).flatMap((harness) => {
-      const fact = access?.harnesses.find((f) => f.harness === harness);
-      return fact && localMcpRefused(fact, intent, row) ? [{ harness, server: row.name }] : [];
-    }),
-  );
-}
 
 /** The names of the secrets the draft's own components carry, by credential id: the access block never names one. */
 export function secretNames(access: AccessFacts | undefined, intent: RunIntent): Map<string, string> {

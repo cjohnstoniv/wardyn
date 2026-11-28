@@ -8,7 +8,6 @@
 // toggle off and disabled, with the reason as text.
 
 import * as React from "react";
-import { CircleAlert } from "lucide-react";
 import type { AccessRow, ToolPolicyFact } from "../../../../../lib/types/new-run-access";
 import { Checkbox } from "../../../../ui/checkbox";
 import { NR_TOOLS } from "../../../../wardyn/copy/new-run/tools";
@@ -25,11 +24,9 @@ export interface McpTogglesProps {
   isOn: (server: AccessRow) => boolean;
   /** `on` is the new state of the server for this harness. */
   onToggle: (server: AccessRow, on: boolean) => void;
-  /** Whether this harness cannot apply the rules a local server is on under: the run would be refused. */
-  refused?: (server: AccessRow) => boolean;
 }
 
-export function McpToggles({ fact, harnessName, servers, isOn, onToggle, refused }: McpTogglesProps) {
+export function McpToggles({ fact, harnessName, servers, isOn, onToggle }: McpTogglesProps) {
   const headingId = React.useId();
   const whyId = `${headingId}-why`;
   const unsupported = fact.lane === "unsupported";
@@ -49,8 +46,8 @@ export function McpToggles({ fact, harnessName, servers, isOn, onToggle, refused
             const local = isLocalMcp(s);
             const on = !unsupported && isOn(s);
             return (
-              <li key={s.id} className={local ? "flex flex-col gap-1 text-sm" : "flex items-center gap-2 text-sm"}>
-                <div className={local ? "flex flex-wrap items-center gap-2" : "contents"}>
+              <li key={s.id} className="flex flex-wrap items-center gap-2 text-sm">
+                <div className="contents">
                   <Checkbox
                     id={id}
                     checked={on}
@@ -59,16 +56,8 @@ export function McpToggles({ fact, harnessName, servers, isOn, onToggle, refused
                     onCheckedChange={(v) => onToggle(s, v === true)}
                   />
                   <label htmlFor={id}>{s.name}</label>
-                  {local && <Chip>{NR_TOOLS.MCP_RUNS_HERE}</Chip>}
+                  <Chip>{local ? NR_TOOLS.MCP_OWN_CHIP : NR_TOOLS.MCP_REMOTE_CHIP}</Chip>
                 </div>
-                {local && (on && refused?.(s) ? (
-                  <p role="alert" className="flex items-start gap-1.5 pl-6 text-sm text-danger">
-                    <CircleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
-                    <span>{NR_TOOLS.MCP_REFUSED(harnessName, s.name)}</span>
-                  </p>
-                ) : (
-                  <p className="pl-6 text-sm text-muted-foreground">{NR_TOOLS.MCP_HARNESS_RULES}</p>
-                ))}
               </li>
             );
           })}

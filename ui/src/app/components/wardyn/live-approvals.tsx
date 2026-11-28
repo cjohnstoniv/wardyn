@@ -91,6 +91,8 @@ import {
   denyDialogCopy,
 } from "./copy";
 import { ScopeMenu, ReauthRow } from "./live-approvals-rows";
+import { mcpSandboxOf } from "../../lib/api/run-mcp";
+import { MCP_ROW } from "./copy/run-detail/mcp-servers";
 import { deriveBanner, deriveTitle } from "../screens/approvals";
 
 const POLL_MS = 2000;
@@ -605,6 +607,8 @@ export function LiveApprovals({
         // Only egress decisions carry a scope (decide rule 4) — see decide().
         const scoped = a.kind === "egress_domain";
         const telemetry = scoped && isKnownTelemetryHost(label);
+        // A hold raised by an MCP server's sandbox, not by the agent: it is named, and decided for the run at most.
+        const mcpSandbox = scoped ? mcpSandboxOf(a.requested_scope) : "";
         if (a.kind === "credential_reauth") {
           return <ReauthRow key={a.id} request={a} adminView={adminView} runId={runId} />;
         }
@@ -622,8 +626,14 @@ export function LiveApprovals({
                 {clip(title)}
               </span>
               {asker(a) && <span className="text-xs text-muted-foreground">{APPROVAL_ASKED.STRIP(agentName(asker(a)!))}</span>}
+              {mcpSandbox && <span className="text-xs text-muted-foreground">{MCP_ROW.source(mcpSandbox)}</span>}
             </span>
             <div className="flex items-center gap-2 max-sm:ml-auto">
+            {mcpSandbox && (
+              <Chip tone="neutral" className="h-5 shrink-0 px-1.5">
+                {MCP_ROW.chip(mcpSandbox)}
+              </Chip>
+            )}
             {telemetry && (
               <Chip tone="neutral" className="h-5 shrink-0 px-1.5" title={TELEMETRY_TAG.title}>
                 {TELEMETRY_TAG.label}
@@ -662,6 +672,7 @@ export function LiveApprovals({
                 verb="approve"
                 hasWorkspace={hasWorkspace}
                 securityOperator={securityOperator}
+                hideAlways={!!mcpSandbox}
                 triggerClassName="rounded-l-none"
                 onPick={(scope, until) => decide(a, true, scope, until)}
               />
@@ -685,6 +696,7 @@ export function LiveApprovals({
                 verb="deny"
                 hasWorkspace={hasWorkspace}
                 securityOperator={securityOperator}
+                hideAlways={!!mcpSandbox}
                 triggerClassName="rounded-l-none"
                 onPick={(scope, until) => setDenyTarget({ request: a, scope, until })}
               />

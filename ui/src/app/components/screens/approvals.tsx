@@ -22,6 +22,7 @@ import {
   type DecisionOptions,
 } from "../../lib/types";
 import { approvals as api } from "../../lib/api/approvals";
+import { mcpSandboxOf } from "../../lib/api/run-mcp";
 import { requests as elevationApi } from "../../lib/api/governance-requests";
 import type { GovernanceRequest, GovernanceRequestList } from "../../lib/types/governance-requests";
 import { anyCapabilityEnforced, useMyCapabilities } from "../../lib/capabilities";
@@ -368,6 +369,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
     action: "approve" | "deny";
     kind: ApprovalRequest["kind"];
     maxScope?: ApprovalScope;
+    hideAlways?: boolean;
   } | null>(null);
 
   // Waiting on you: the pending requests this person may decide under a unit's deciders rule, other people's included.
@@ -777,7 +779,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
         presetBlocked={presetRefused.has(a.id)}
         caps={caps}
         waiting={waiting}
-        onAct={(action) => setPrompt({ id: a.id, action, kind: a.kind, maxScope: a.max_scope })}
+        onAct={(action) => setPrompt({ id: a.id, action, kind: a.kind, maxScope: a.max_scope, hideAlways: !!mcpSandboxOf(a.requested_scope) })}
         onAdoDecide={decideAdoDirect}
         onPushDecide={decidePushDirect}
         onDecline={declineTakeover}

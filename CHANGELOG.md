@@ -26,6 +26,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Walls for a runner: a runner's owner can deny sites, block desktop directions, keep credentials out, refuse pushes and raise recording for every run on it (#3860).
 - A policy can hold a review push on an unattended run for an approver's decision with `push_rules.hold_unattended: hold`; an organisation or unit can refuse that in its ceiling (#3926).
 - `sponsor_cap` on a service identity (`wardyn service-identity create|update --sponsor-cap`), off by default: each request is capped by what the same request would give the identity's sponsor (#4073).
+- An MCP server that starts from a command now runs in a sandbox of its own. The run page lists each one with its state, Restart and Stop, and your organisation's Local MCP servers setting turns the feature on or off.
 
 ### Changed
 
@@ -91,6 +92,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Correction to an earlier release note on `git` and the run's certificate bundle (`GIT_SSL_CAINFO`). The exception for declared repositories holds only for those that already go through the broker. A declared HTTPS URL with no broker rewrite is cloned the regular way.
 - Correction to the 0.11.0-rc.1 note on held logouts: a logout is held while this server is still getting ready to process logouts, and it is not applied yet. The provider must retry until it gets a success. This server holds at most 256 logouts in memory and a restart loses them, so the 503 now says so, and it no longer promises the logout will be applied. An overflow past 256 answers a different 503 text.
 - Correction to the `wardyn run forward` refusal note: a server that supports forwarding with `WARDYN_ATTACH_FORWARD` off names `WARDYN_ATTACH_FORWARD`; an older server without the forwarding route names `WARDYN_SSH_LISTEN`.
+
+### Removed
+
+- `WARDYN_MCP_LOCAL_SERVERS` and the path that ran an MCP server inside the agent's sandbox. The switch is no longer read and logs one warning at boot if it is set.
 
 ### Before you upgrade
 
@@ -205,6 +210,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Upgrade note: if sign-in requires a verified email (`WARDYN_OIDC_REQUIRE_EMAIL_VERIFIED`) or limits sign-in to listed email domains, a service identity with `sponsor_cap` whose sponsor has no fresh record of the verified email is refused with `service_sponsor_unresolved` (cause `sign_in_refused`) until the sponsor signs in again. Each such sponsor must sign in once after the upgrade, because earlier sign-ins kept no record, and a sign-in recorded by an older replica during a rollback lapses it too.
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0432_run_retention_receipts` grants `SELECT, INSERT, UPDATE` on `run_retention_receipts` to every role that was granted `UPDATE` on the runs table, other than its owner. If the app role is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same on the table as soon as the migration has run. Until then the run-history retention sweep deletes no runs, because each batch it deletes records its count in that table.
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0433_drive_reclaim_unknown_holders` grants `SELECT` on `drive_reclaim_unknown_holders` to every role that was granted `UPDATE` on the user drives table, other than its owner. If the app role is not one of those roles or a member of one, grant it the same on the table as soon as the migration has run: the `ALTER DEFAULT PRIVILEGES` step in Operations does not cover it, since the migration takes back every other grant on it. Until then every drive reclaim is refused.
+- `WARDYN_MCP_LOCAL_SERVERS` is removed. An MCP server that starts from a command now runs only in a sandbox of
+  its own, with `WARDYN_MCP_OWN_SANDBOX` on and your organisation's Local MCP servers setting On. Its sandbox gets
+  none of the run's files, so add the hosts it needs, including the package registry for an `npx` server. End any
+  run that uses one before you upgrade: a revive afterwards does not restart it.
 
 ## [0.11.0-rc.5] — 2026-11-27
 

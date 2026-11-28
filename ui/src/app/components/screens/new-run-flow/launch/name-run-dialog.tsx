@@ -36,10 +36,13 @@ import { rememberedPreset } from "../steps/tools/use-wall-presets";
 import { intentToWire } from "../draft/intent-to-wire";
 import { launchStart, repeatLine, startHeld, startHeldText } from "../draft/launch-start";
 import { RUN_SCHEDULE } from "../../../wardyn/copy/run-schedules";
+import type { NewRunLocation } from "../draft/new-run-url";
 import type { RunIntent } from "../draft/run-intent";
 import { useDraftIdentity, useIntentChecks } from "../draft/use-intent-checks";
 import { useNewRunDispatch, useNewRunDraft } from "../new-run-route";
 import { BarrierChip } from "../review/barrier-chip";
+import { mcpRefusalFixes } from "../review/mcp-refusal-fix";
+import { RefusalFixButtons } from "../review/refusal-fix-buttons";
 import { cpuNumber, resolvedLifetime, resolvedLifetimeText } from "../review/format";
 import type { ReviewPreflight } from "../review/review-seams";
 import { AdoLaunchDialog } from "./ado-launch-dialog";
@@ -75,9 +78,11 @@ export interface NameRunDialogProps {
   onScheduled?: () => void;
   /** The create in flight, held by the dialog's owner so that closing and reopening cannot start a second. */
   pending?: PendingLaunch;
+  /** Moves to a step, as a refusal's fix does (Choose another runner); a fix that goes somewhere closes the dialog first. */
+  go?: (loc: NewRunLocation) => void;
 }
 
-export function NameRunDialog({ open, onOpenChange, onCreated, onScheduled, pending }: NameRunDialogProps) {
+export function NameRunDialog({ open, onOpenChange, onCreated, onScheduled, pending, go }: NameRunDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -87,13 +92,13 @@ export function NameRunDialog({ open, onOpenChange, onCreated, onScheduled, pend
           (e.currentTarget as HTMLElement).querySelector<HTMLInputElement>("#name-run-title")?.focus();
         }}
       >
-        <NameRunForm onOpenChange={onOpenChange} onCreated={onCreated} onScheduled={onScheduled} pending={pending} />
+        <NameRunForm onOpenChange={onOpenChange} onCreated={onCreated} onScheduled={onScheduled} pending={pending} go={go} />
       </DialogContent>
     </Dialog>
   );
 }
 
-function NameRunForm({ onOpenChange, onCreated, onScheduled, pending }: Pick<NameRunDialogProps, "onOpenChange" | "onCreated" | "onScheduled" | "pending">) {
+function NameRunForm({ onOpenChange, onCreated, onScheduled, pending, go }: Pick<NameRunDialogProps, "onOpenChange" | "onCreated" | "onScheduled" | "pending" | "go">) {
   const draft = useNewRunDraft();
   const dispatch = useNewRunDispatch();
   const identity = useDraftIdentity();
@@ -140,7 +145,10 @@ function NameRunForm({ onOpenChange, onCreated, onScheduled, pending }: Pick<Nam
 
   // The last refused launch was an Azure DevOps credential one: only then is a missing own token its likely cause.
   const [gitCredentialRefused, setGitCredentialRefused] = React.useState(false);
+  // The reason of the last refused launch, which picks the fix beside its sentence.
+  const [launchReason, setLaunchReason] = React.useState("");
   const refused = (e: unknown) => {
+    setLaunchReason(e instanceof HttpError ? e.reason : "");
     // The wall preset was deleted after Review loaded: it stays chosen, as an error, and Review holds Launch.
     const preset = draft.intent.wall_preset;
     if (preset && e instanceof HttpError && e.reason === WALL_PRESET_REASON.UNKNOWN) {
@@ -164,6 +172,8 @@ function NameRunForm({ onOpenChange, onCreated, onScheduled, pending }: Pick<Nam
   // The note for a launch the token refused. When the server's sentence is the note's own, it is said once.
   const adoNote = create.refusal && adoDoor.refusal ? adoLaunchNoteKind(adoAccess, adoDoor.refusal) : null;
   const refusalIsAdoNote = adoNote === "blocked" && sentence === ADO_PAT.LAUNCH_POLICY_REFUSED;
+  // An MCP server's refusal comes with the buttons that fix it, the same ones Review shows.
+  const fixes = mcpRefusalFixes(sentence ? { reason: create.refusal ? launchReason : checks.preflightReason, text: sentence } : null, pre?.access, draft.intent);
   const named = title.trim() !== "";
   const canLaunch = named && !checking && !create.creating && !checks.preflightBlock && !start?.problem && !held;
   // The visible reason a held Launch is held: the missing title, the check in flight, or the refusal.
@@ -277,6 +287,12 @@ function NameRunForm({ onOpenChange, onCreated, onScheduled, pending }: Pick<Nam
             {create.refusal && <PolicyRemedy policy={create.policy} className="mt-1" />}
           </div>
         )}
+        <RefusalFixButtons
+          fixes={fixes}
+          describedBy="name-run-sentence"
+          go={(loc) => { onOpenChange(false); go?.(loc); }}
+          edit={(apply) => { dispatch({ type: "edit", apply }); onOpenChange(false); }}
+        />
         {/* Several organisations each take their own token: say which ones an Azure DevOps credential refusal is missing one for. */}
         {create.refusal && gitCredentialRefused && !adoNote && <AdoOwnTokenNote rows={ownRows} />}
         {/* A launch the run's Azure DevOps token refused: the organisation blocks it, or the person connects again. */}

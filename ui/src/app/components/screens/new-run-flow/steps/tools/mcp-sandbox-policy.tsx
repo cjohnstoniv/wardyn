@@ -1,0 +1,203 @@
+/**
+ * Copyright 2026 The Wardyn Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// The policy of an MCP server's own sandbox: Same as the run, Narrower than the run (pick from the server's
+// hosts, open egress off, methods) or Its own policy (hosts, methods and size). One editor for the Add an MCP
+// server dialog and the organisation's component editor; the value it builds is the component's
+// mcp.sandbox.policy, which the server validates and judges again (a widening is its refusal, not this one).
+
+import type { ComponentMCPSandboxPolicy } from "../../../../../lib/types/components";
+import { Input } from "../../../../ui/input";
+import { NR_RUN } from "../../../../wardyn/copy/new-run/run";
+import { NR_TOOLS } from "../../../../wardyn/copy/new-run/tools";
+import { Switch } from "../../../../wardyn/form-primitives";
+
+export type McpPolicyMode = ComponentMCPSandboxPolicy["mode"];
+
+export const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
+
+/** The default size of an MCP server's sandbox (0.5 CPU, 512 MiB). */
+export const DEFAULT_CPU = "0.5";
+export const DEFAULT_MEMORY_MIB = 512;
+
+export interface McpPolicyDraft {
+  mode: McpPolicyMode;
+  /** Narrower: the server's hosts it keeps. */
+  picked: string[];
+  /** Narrower: open egress; on is an attempt to reach more than the run, which the editor refuses. */
+  anyHost: boolean;
+  methods: string[];
+  cpu: string;
+  memoryMiB: string;
+}
+
+export const DEFAULT_POLICY: McpPolicyDraft = { mode: "same", picked: [], anyHost: false, methods: [...METHODS], cpu: DEFAULT_CPU, memoryMiB: String(DEFAULT_MEMORY_MIB) };
+
+/** The editor's state for a stored policy; none stored reads Same as the run. */
+export function policyDraftOf(stored: ComponentMCPSandboxPolicy | undefined, hosts: readonly string[]): McpPolicyDraft {
+  if (!stored || stored.mode === "same") return { ...DEFAULT_POLICY };
+  if (stored.mode === "narrower") {
+    const o = stored.overlay;
+    return { ...DEFAULT_POLICY, mode: "narrower", picked: (o?.allowed_domains ?? hosts).filter((h) => hosts.includes(h)), anyHost: o?.allow_all_egress === true, methods: o?.allowed_methods ? [...o.allowed_methods] : [...METHODS] };
+  }
+  const spec = stored.spec;
+  return {
+    ...DEFAULT_POLICY,
+    mode: "own",
+    methods: spec?.allowed_methods ? [...spec.allowed_methods] : [...METHODS],
+    cpu: spec?.resources?.cpu_millis ? cpuWords(spec.resources.cpu_millis) : DEFAULT_CPU,
+    memoryMiB: spec?.resources?.memory_mib ? String(spec.resources.memory_mib) : String(DEFAULT_MEMORY_MIB),
+  };
+}
+
+/** The limits of the person's organisation for one sandbox's size, when the caller knows them. */
+export interface McpSizeLimits {
+  cpuMillis?: number;
+  memoryMiB?: number;
+}
+
+const cpuMillisOf = (cpu: string): number => Math.round(Number.parseFloat(cpu) * 1000);
+const cpuWords = (millis: number): string => String(millis / 1000);
+
+/** True when the Narrower choice asks for more than the run reaches: nothing can be added to the run's access. */
+export const widens = (d: McpPolicyDraft): boolean => d.mode === "narrower" && d.anyHost;
+
+/** The mcp.sandbox.policy the choice stands for; `hosts` are the server's declared hosts. */
+export function policyOf(d: McpPolicyDraft, hosts: readonly string[]): ComponentMCPSandboxPolicy {
+  const methods = d.methods.length > 0 && d.methods.length < METHODS.length ? { allowed_methods: [...d.methods] } : {};
+  if (d.mode === "narrower") {
+    return { mode: "narrower", overlay: { allowed_domains: d.picked.filter((h) => hosts.includes(h)), allow_all_egress: false, ...methods } };
+  }
+  if (d.mode === "own") {
+    const millis = cpuMillisOf(d.cpu);
+    const mib = Number.parseInt(d.memoryMiB, 10);
+    return {
+      mode: "own",
+      spec: {
+        allowed_domains: [...hosts],
+        first_use_approval: "always_deny",
+        // The weakest class: the server raises it to the run's own, never lowers it.
+        min_confinement_class: "CC1",
+        ...methods,
+        resources: { ...(millis > 0 && { cpu_millis: millis }), ...(mib > 0 && { memory_mib: mib }) },
+      },
+    };
+  }
+  return { mode: "same" };
+}
+
+/** The warnings under Its own policy: a host outside the organisation's limits, and a size above them. */
+export function clampWarnings(d: McpPolicyDraft, outsideHosts: readonly string[] = [], limits: McpSizeLimits = {}): string[] {
+  if (d.mode !== "own") return [];
+  const out = outsideHosts.map((h) => NR_TOOLS.MCP_CLAMP_HOST(h));
+  const millis = cpuMillisOf(d.cpu);
+  if (limits.cpuMillis && millis > limits.cpuMillis) out.push(NR_TOOLS.MCP_CLAMP_CPU(cpuWords(limits.cpuMillis)));
+  const mib = Number.parseInt(d.memoryMiB, 10);
+  if (limits.memoryMiB && mib > limits.memoryMiB) out.push(NR_TOOLS.MCP_CLAMP_MEMORY(limits.memoryMiB));
+  return out;
+}
+
+const CHOICES: { value: McpPolicyMode; label: string; hint: string }[] = [
+  { value: "same", label: NR_TOOLS.MCP_POLICY_SAME, hint: NR_TOOLS.MCP_POLICY_SAME_HINT },
+  { value: "narrower", label: NR_TOOLS.MCP_POLICY_NARROWER, hint: NR_TOOLS.MCP_POLICY_NARROWER_HINT },
+  { value: "own", label: NR_TOOLS.MCP_POLICY_OWN, hint: NR_TOOLS.MCP_POLICY_OWN_HINT },
+];
+
+const toggle = (list: readonly string[], item: string): string[] => (list.includes(item) ? list.filter((x) => x !== item) : [...list, item]);
+
+export interface McpSandboxPolicyProps {
+  idPrefix: string;
+  value: McpPolicyDraft;
+  onChange: (next: McpPolicyDraft) => void;
+  /** The server's declared hosts: what Narrower picks from and Its own policy reaches. */
+  hosts: readonly string[];
+  /** Declared hosts the organisation's limits would remove (Its own policy). */
+  outsideHosts?: readonly string[];
+  limits?: McpSizeLimits;
+}
+
+export function McpSandboxPolicy({ idPrefix, value, onChange, hosts, outsideHosts, limits }: McpSandboxPolicyProps) {
+  const set = (patch: Partial<McpPolicyDraft>) => onChange({ ...value, ...patch });
+  const warnings = clampWarnings(value, outsideHosts, limits);
+  const widening = widens(value);
+  const errorId = `${idPrefix}-widens`;
+  const methodBoxes = (
+    <fieldset className="flex flex-col gap-2">
+      <legend className="mb-1 text-sm font-medium">{NR_TOOLS.MCP_METHODS}</legend>
+      <div className="flex flex-wrap gap-x-4 gap-y-1">
+        {METHODS.map((m) => (
+          <label key={m} className="flex items-center gap-2 font-mono text-sm">
+            <input type="checkbox" checked={value.methods.includes(m)} onChange={() => set({ methods: toggle(value.methods, m) })} />
+            {m}
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+  return (
+    <div className="flex flex-col gap-3">
+      <fieldset className="flex flex-col gap-2">
+        <legend className="mb-2 text-sm font-medium">{NR_TOOLS.MCP_POLICY_LEGEND}</legend>
+        {CHOICES.map((c) => {
+          const checked = value.mode === c.value;
+          return (
+            <div key={c.value} className={checked ? "flex flex-col gap-1.5 rounded-lg border border-primary bg-primary/10 px-3 py-2.5" : "flex flex-col gap-1.5 rounded-lg border border-border px-3 py-2.5"}>
+              <label className="flex items-center gap-2 text-sm font-medium">
+                <input id={`${idPrefix}-mode-${c.value}`} type="radio" name={`${idPrefix}-mode`} checked={checked} aria-describedby={`${idPrefix}-mode-${c.value}-hint`} onChange={() => set({ mode: c.value })} />
+                {c.label}
+              </label>
+              <p id={`${idPrefix}-mode-${c.value}-hint`} className="pl-6 text-sm text-muted-foreground">{c.hint}</p>
+            </div>
+          );
+        })}
+      </fieldset>
+
+      {value.mode === "narrower" && (
+        <>
+          <fieldset className="flex flex-col gap-2">
+            <legend className="mb-1 text-sm font-medium">{NR_TOOLS.MCP_NARROW_HOSTS}</legend>
+            {hosts.map((h) => (
+              <label key={h} className="flex items-center gap-2 font-mono text-sm">
+                <input type="checkbox" checked={value.picked.includes(h)} onChange={() => set({ picked: toggle(value.picked, h) })} />
+                {h}
+              </label>
+            ))}
+          </fieldset>
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <p className="text-sm font-medium">{NR_TOOLS.MCP_NARROW_ANY}</p>
+              <p className="text-xs text-muted-foreground">{NR_TOOLS.MCP_NARROW_ANY_HINT}</p>
+            </div>
+            <Switch checked={value.anyHost} onChange={(v) => set({ anyHost: v })} label={NR_TOOLS.MCP_NARROW_ANY} describedBy={widening ? errorId : undefined} />
+          </div>
+          {widening && <p id={errorId} role="alert" className="text-sm text-danger">{NR_TOOLS.MCP_NARROW_WIDENS}</p>}
+          {methodBoxes}
+        </>
+      )}
+
+      {value.mode === "own" && (
+        <>
+          {methodBoxes}
+          <fieldset className="flex flex-col gap-2">
+            <legend className="mb-1 text-sm font-medium">{NR_TOOLS.MCP_SIZE}</legend>
+            <div className="flex flex-wrap gap-4">
+              <label className="flex flex-col gap-1 text-sm" htmlFor={`${idPrefix}-cpu`}>
+                {NR_RUN.LIMIT_CPU}
+                <Input id={`${idPrefix}-cpu`} inputMode="decimal" value={value.cpu} autoComplete="off" onChange={(e) => set({ cpu: e.target.value })} />
+              </label>
+              <label className="flex flex-col gap-1 text-sm" htmlFor={`${idPrefix}-memory`}>
+                {NR_RUN.LIMIT_MEMORY}
+                <Input id={`${idPrefix}-memory`} inputMode="numeric" value={value.memoryMiB} autoComplete="off" onChange={(e) => set({ memoryMiB: e.target.value })} />
+              </label>
+            </div>
+          </fieldset>
+          {warnings.map((w) => (
+            <p key={w} role="status" className="text-sm text-warning">{w}</p>
+          ))}
+        </>
+      )}
+    </div>
+  );
+}

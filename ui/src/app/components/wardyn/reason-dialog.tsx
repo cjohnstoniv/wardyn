@@ -61,7 +61,7 @@ export function ReasonDialog({
   onSubmit,
 }: {
   // maxScope: the governing unit rule's cap on how far one decision reaches; scopes wider than it are disabled.
-  prompt: { id: string; action: "approve" | "deny"; kind: ApprovalRequest["kind"]; maxScope?: ApprovalScope } | null;
+  prompt: { id: string; action: "approve" | "deny"; kind: ApprovalRequest["kind"]; maxScope?: ApprovalScope; hideAlways?: boolean } | null;
   // Whether THIS run resolves to an onboarded workspace — Always writes there,
   // so it's greyed out without one. Default false: a caller that forgets to
   // pass it shows Always disabled rather than offering a click the server
@@ -122,7 +122,9 @@ export function ReasonDialog({
   // A time that is already past is refused by the server (decision_expires_at in the past), after the dialog has closed on it.
   const untilPast = scope === "until" && !!until && Date.parse(until) <= Date.now();
   // One Tab stop for the scope radios, arrows move between them; the disabled "always" is skipped.
-  const choosable = APPROVAL_SCOPE_ORDER.filter((s) => !(s === "always" && alwaysDisabled) && !overCap(s));
+  // A hold from an MCP server's sandbox is decided for the run at most: Always is not offered at all.
+  const scopes = APPROVAL_SCOPE_ORDER.filter((s) => !(s === "always" && prompt?.hideAlways));
+  const choosable = scopes.filter((s) => !(s === "always" && alwaysDisabled) && !overCap(s));
   const scopeGroup = useRovingRadio(choosable.length, Math.max(0, choosable.indexOf(scope)), (i) => setScope(choosable[i]));
 
   // Always reset busy in finally so a failed approve/deny doesn't leave the
@@ -158,7 +160,7 @@ export function ReasonDialog({
         {showScope && (
           <div className="space-y-2 py-1">
             <div className="space-y-2" role="radiogroup" aria-label="Decision scope" {...scopeGroup.containerProps}>
-              {APPROVAL_SCOPE_ORDER.map((s) => {
+              {scopes.map((s) => {
                 const capped = overCap(s);
                 const disabled = capped || (s === "always" && alwaysDisabled);
                 const item = disabled ? null : scopeGroup.itemProps(choosable.indexOf(s));

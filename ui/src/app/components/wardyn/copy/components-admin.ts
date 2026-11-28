@@ -113,6 +113,12 @@ export const COMPONENTS_ADMIN = {
     "An unattended run's tool calls wait for approval. Shell-command runs, startup commands and auto-approved tools are refused, and so is an agent that can't hold tool calls.",
   CAP_L0: "Never",
   CAP_L0_HINT: "Unattended runs are refused. Someone has to be at the terminal.",
+  LOCAL_MCP_LABEL: "Local MCP servers",
+  LOCAL_MCP_HINT: "Applies to MCP servers that start from a command. Remote (HTTPS) servers are not affected.",
+  LOCAL_MCP_OFF: "Off",
+  LOCAL_MCP_OFF_HINT: "People can't add an MCP server that starts from a command.",
+  LOCAL_MCP_ON: "On (default)",
+  LOCAL_MCP_ON_HINT: "Each one runs in a sandbox of its own, apart from the agent.",
   RESIDENT_LABEL: "Allow environment and file delivery",
   RESIDENT_HINT:
     "Lets a component put a secret inside the sandbox as an environment variable or a file, for the whole run, with no way to revoke it. When off, components can only add a secret as a request header, and a run that uses one with a variable or file is refused.",

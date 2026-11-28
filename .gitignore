@@ -122,6 +122,7 @@ ds-bundle/
 # docs/design/ stays local — hence the per-artifact opt-in, not a blanket unignore.
 /docs/design/*
 !/docs/design/ui-sandboxes-prompt.md
+!/docs/design/mcp-own-sandbox-canon.md
 !/docs/design/ui-sandboxes-mock/
 !/docs/design/permissioning-prompt.md
 !/docs/design/permissioning-mock/

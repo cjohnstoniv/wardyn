@@ -3,10 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// New Run, step 5: an MCP server that runs in the sandbox (features.mcp_local_servers on
-// /setup/status). Add an MCP server gets its two tabs, an added server says where it runs, an
-// environment secret says the agent can read it, and Codex CLI under a rule it cannot apply is a
-// Review blocker. With the switch off the dialog is today's.
+// New Run, step 5 to Review: an MCP server that starts from a command, in a sandbox of its own
+// (features.mcp_own_sandbox and features.local_mcp_servers on /setup/status). Add an MCP server gets its
+// two tabs and the policy picker, the added server says where it runs, the harness cards chip it as an
+// own sandbox, and a rule that blocks one of its tools is no Review blocker: the proxy applies it.
 //
 // The policy preview is stubbed from the fixtures with an `access` block built from the body it was
 // sent, so the rows are those of the component the person just added.
@@ -14,8 +14,8 @@ import type { Page } from "@playwright/test";
 import { test, expect, gotoConsole, navToRoute, sidewaysScroll } from "./fixtures";
 import { NR_DOCUMENT } from "../src/app/components/wardyn/copy/new-run/document";
 import { NR_REVIEW } from "../src/app/components/wardyn/copy/new-run/review";
-import { NR_SHARED } from "../src/app/components/wardyn/copy/new-run/shared";
 import { NR_START } from "../src/app/components/wardyn/copy/new-run/start";
+import { NR_RUN } from "../src/app/components/wardyn/copy/new-run/run";
 import { NR_TOOLS } from "../src/app/components/wardyn/copy/new-run/tools";
 import { preview } from "../src/app/lib/new-run-fixtures/base";
 import { SCENARIO_HARNESSES, SCENARIO_HARNESS_SETS } from "../src/app/lib/new-run-fixtures/scenarios/harnesses";
@@ -31,7 +31,7 @@ const COMMAND = "npx -y @example/mcp-server@1.4.2";
 const press = (page: Page, name: string) => page.getByRole("button", { name, exact: true }).click();
 const card = (page: Page, name: string) => page.getByRole("region", { name, exact: true });
 
-type Sent = { components?: { name?: string; mcp_harnesses?: string[]; inline?: { hosts?: string[]; secrets?: unknown[]; mcp?: { transport?: string; launch?: { command: string; args?: string[] } } } }[] };
+type Sent = { components?: { name?: string; mcp_harnesses?: string[]; inline?: { hosts?: string[]; secrets?: unknown[]; mcp?: { transport?: string; launch?: { command: string; args?: string[] }; sandbox?: { policy: { mode: string } } } } }[] };
 
 /** The access block of a body: the base run, plus the local server it carries with the harnesses it is on for. */
 function accessFor(raw: string | null) {
@@ -45,18 +45,20 @@ function accessFor(raw: string | null) {
   const row = {
     ...MCP_LOCAL, id, name: comp.name ?? "", hosts: comp.inline?.hosts ?? [], credentials: secret ? [`${id}:secret:0`] : [],
     source: { kind: "component" as const, id, name: comp.name },
-    mcp: { ...MCP_LOCAL.mcp!, harnesses: comp.mcp_harnesses ?? ["claude-code", "codex-cli"] },
+    mcp: { ...MCP_LOCAL.mcp!, policy_mode: comp.inline?.mcp?.sandbox?.policy.mode ?? "same", harnesses: comp.mcp_harnesses ?? ["claude-code", "codex-cli"] },
   };
   return { ...base, rows: [...base.rows, row], credentials: secret ? [{ ...MCP_LOCAL_ENV, id: `${id}:secret:0`, row: id }] : [] };
 }
 
-async function stub(page: Page, switchOn: boolean): Promise<string[]> {
+async function stub(page: Page, features: Record<string, boolean>, refusal?: { reason: string; error: string }): Promise<string[]> {
   const previews: string[] = [];
   await page.route("**/api/v1/runs/policy-preview", (route) => {
     previews.push(route.request().postData() ?? "");
     return route.fulfill({ json: preview({ access: accessFor(route.request().postData()) }) });
   });
-  await page.route("**/api/v1/runs/preflight", (route) => route.fulfill({ json: SCENARIO_PREFLIGHT.member }));
+  await page.route("**/api/v1/runs/preflight", (route) =>
+    refusal ? route.fulfill({ status: 422, json: refusal }) : route.fulfill({ json: SCENARIO_PREFLIGHT.member }),
+  );
   await page.route("**/api/v1/secrets*", (route) => route.fulfill({ json: { names: ["DOCS_TOKEN"], mine: [] } }));
   await page.route("**/api/v1/me/components", (route) =>
     route.request().method() === "GET" ? route.fulfill({ json: { ...MY_COMPONENTS, may_define: true, resident_delivery_allowed: true } }) : route.fallback(),
@@ -67,7 +69,7 @@ async function stub(page: Page, switchOn: boolean): Promise<string[]> {
       ...((await (await route.fetch()).json()) as Record<string, unknown>),
       harnesses: SCENARIO_HARNESSES.full,
       harness_sets: SCENARIO_HARNESS_SETS.full,
-      features: switchOn ? { mcp_local_servers: true } : {},
+      features,
     };
     await route.fulfill({ json: status });
   });
@@ -87,9 +89,12 @@ async function openTools(page: Page) {
   await expect(page.getByRole("heading", { name: NR_TOOLS.TITLE })).toBeVisible();
 }
 
-test.describe("New Run, step 5: an MCP server that runs in the sandbox", () => {
-  test("with the switch off the dialog is today's: no tabs, and the local server is Coming soon", async ({ page }) => {
-    await stub(page, false);
+
+const FEATURES_ON = { mcp_own_sandbox: true, local_mcp_servers: true };
+
+test.describe("New Run: an MCP server that starts from a command, in a sandbox of its own", () => {
+  test("with the deployment's switch off the dialog is the remote form, and the local server is Coming soon", async ({ page }) => {
+    await stub(page, {});
     await openTools(page);
     const door = page.getByRole("heading", { name: NR_TOOLS.MCP_CARD_TITLE }).locator("xpath=ancestor::li[1]");
     await expect(door).toContainText(NR_TOOLS.MCP_CARD_BODY);
@@ -99,113 +104,82 @@ test.describe("New Run, step 5: an MCP server that runs in the sandbox", () => {
     await expect(dialog.getByRole("button", { name: NR_TOOLS.MCP_TAB_LOCAL })).toHaveCount(0);
   });
 
-  test("with the switch on, nothing in the dialog scrolls sideways at 320, 375, 412 or 430 (D530)", async ({ page }) => {
-    await stub(page, true);
+  test("with both switches on, nothing in the dialog scrolls sideways at 320, 375, 412 or 430", async ({ page }) => {
+    await stub(page, FEATURES_ON);
     await openTools(page);
     await press(page, NR_TOOLS.MCP_CARD_BUTTON);
     const dialog = page.getByRole("dialog", { name: NR_TOOLS.MCP_CARD_TITLE });
-    await expect(dialog.getByRole("button", { name: NR_TOOLS.MCP_TAB_LOCAL })).toBeVisible();
+    await press(page, NR_TOOLS.MCP_TAB_LOCAL);
     for (const width of [320, 375, 412, 430]) {
       await page.setViewportSize({ width, height: 800 });
       await expect.poll(() => sidewaysScroll(dialog), { message: `${width}px` }).toEqual([]);
     }
   });
 
-  test("adds a server that runs in the sandbox, says where it runs and who can read its secret, and holds Review for Codex CLI", async ({ page }) => {
-    const previews = await stub(page, true);
+  test("adds a server, says it runs in its own sandbox, and a rule that blocks one of its tools is no blocker", async ({ page }) => {
+    const previews = await stub(page, FEATURES_ON);
     await openTools(page);
     const door = page.getByRole("heading", { name: NR_TOOLS.MCP_CARD_TITLE }).locator("xpath=ancestor::li[1]");
     await expect(door).toContainText(NR_TOOLS.MCP_CARD_BODY_LOCAL);
 
     await press(page, NR_TOOLS.MCP_CARD_BUTTON);
     const dialog = page.getByRole("dialog", { name: NR_TOOLS.MCP_CARD_TITLE });
-    await expect(dialog.getByText(NR_TOOLS.MCP_INTRO)).toBeVisible();
     await press(page, NR_TOOLS.MCP_TAB_LOCAL);
-    const where = dialog.getByRole("group", { name: NR_TOOLS.DETAIL_WHERE });
-    await expect(where.getByRole("radio", { name: NR_TOOLS.MCP_WHERE_RUN })).toBeChecked();
-    await expect(where.getByText(NR_TOOLS.MCP_WHERE_RUN_HINT)).toBeVisible();
-    await expect(where.getByRole("radio", { name: new RegExp(NR_TOOLS.MCP_WHERE_OWN) })).toBeDisabled();
-    await expect(where.getByText(NR_SHARED.COMING_SOON)).toBeVisible();
-    await expect(where.getByText(NR_TOOLS.MCP_WHERE_OWN_HINT)).toBeVisible();
-    for (const text of [NR_TOOLS.MCP_COMMAND_HELP, NR_TOOLS.NOTE_COMMAND, NR_TOOLS.MCP_HOSTS_HELP, NR_TOOLS.MCP_DELIVERY_NOTE, NR_TOOLS.MCP_HARNESS_RULES]) {
+    await expect(dialog.getByText(NR_TOOLS.MCP_WHERE_OWN, { exact: true })).toBeVisible();
+    await expect(dialog.getByRole("radio", { name: NR_TOOLS.MCP_POLICY_SAME })).toBeChecked();
+    for (const text of [NR_TOOLS.MCP_COMMAND_HELP, NR_TOOLS.MCP_HOSTS_HELP, NR_TOOLS.MCP_DELIVERY_NOTE, NR_TOOLS.MCP_PROXY_CHECKS]) {
       await expect(dialog.getByText(text)).toBeVisible();
     }
 
     // An unpinned package is refused on the field, and nothing is added.
     await dialog.getByLabel(NR_TOOLS.MCP_NAME).fill("docs-search");
-    await dialog.getByLabel("Command").fill("npx -y @example/mcp-server");
+    await dialog.getByLabel(NR_RUN.COMMAND_LABEL).fill("npx -y @example/mcp-server");
     await dialog.getByRole("button", { name: NR_TOOLS.ADD_TO_RUN }).click();
     await expect(dialog.getByRole("alert")).toHaveText(NR_TOOLS.MCP_ERR_PIN);
-    // So are a program that is not npx or an absolute path, and an npx flag: the server refuses both.
-    await dialog.getByLabel("Command").fill("uvx foo");
+    await dialog.getByLabel(NR_RUN.COMMAND_LABEL).fill(COMMAND);
+    await dialog.getByLabel(NR_TOOLS.CC_HOSTS).fill("docs.example.com, api.example.com");
+
+    // Under Narrower, Any host is the attempt to reach more than the run, and nothing is added.
+    await dialog.getByRole("radio", { name: NR_TOOLS.MCP_POLICY_NARROWER }).check();
+    await dialog.getByRole("switch", { name: NR_TOOLS.MCP_NARROW_ANY }).click();
+    await expect(dialog.getByRole("alert")).toHaveText(NR_TOOLS.MCP_NARROW_WIDENS);
     await dialog.getByRole("button", { name: NR_TOOLS.ADD_TO_RUN }).click();
-    await expect(dialog.getByRole("alert")).toHaveText(NR_TOOLS.MCP_ERR_PROGRAM("uvx"));
-    await dialog.getByLabel("Command").fill("npx --package x");
-    await dialog.getByRole("button", { name: NR_TOOLS.ADD_TO_RUN }).click();
-    await expect(dialog.getByRole("alert")).toHaveText(NR_TOOLS.MCP_ERR_NPX_FLAG);
-    await dialog.getByLabel("Command").fill(COMMAND);
-    await dialog.getByLabel(NR_TOOLS.CC_HOSTS).fill("docs.example.com");
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("switch", { name: NR_TOOLS.MCP_NARROW_ANY }).click();
+    await dialog.getByRole("radio", { name: NR_TOOLS.MCP_POLICY_SAME }).check();
+
     await dialog.getByLabel(NR_TOOLS.SECRET_LABEL).selectOption("DOCS_TOKEN");
-    await dialog.getByRole("radio", { name: NR_TOOLS.DELIVERY_ENV_OPTION }).check();
-    await dialog.getByLabel(NR_TOOLS.SECRET_VARIABLE_LABEL).fill("DOCS_TOKEN");
+    await dialog.getByLabel(NR_TOOLS.SECRET_HOST_LABEL, { exact: true }).fill("docs.example.com");
     await dialog.getByRole("button", { name: NR_TOOLS.ADD_TO_RUN }).click();
     await expect(dialog).toHaveCount(0);
 
-    // The body the preview was sent is the server's: stdio and a launch, no url.
+    // The body the preview was sent is the server's: stdio, a launch, no url, and its sandbox's policy.
     await expect.poll(() => previews.at(-1)).toContain('"transport":"stdio"');
-    expect((JSON.parse(previews.at(-1) ?? "{}") as Sent).components?.[0]?.inline?.mcp).toEqual({ transport: "stdio", launch: { command: "npx", args: ["-y", "@example/mcp-server@1.4.2"] } });
+    expect((JSON.parse(previews.at(-1) ?? "{}") as Sent).components?.[0]?.inline?.mcp).toEqual({
+      transport: "stdio",
+      launch: { command: "npx", args: ["-y", "@example/mcp-server@1.4.2"] },
+      sandbox: { policy: { mode: "same" } },
+    });
 
-    // The added row, the Credentials total and the harness card say what it is.
-    const added = page.getByRole("heading", { name: "docs-search", level: 3 }).locator("xpath=ancestor::li[1]");
-    await expect(added.getByText(NR_TOOLS.SUB_RUN_ONLY)).toBeVisible();
-    const brings = added.getByLabel(NR_TOOLS.BRINGS_FOR("docs-search"));
-    await expect(brings.getByText("docs.example.com")).toBeVisible();
-    await expect(brings.getByText("DOCS_TOKEN")).toBeVisible();
-    await expect(brings.getByText(NR_TOOLS.DELIVERY_ENV)).toBeVisible();
-    await expect(brings.getByText(`${NR_TOOLS.FROM_MCP} · ${NR_TOOLS.MCP_RUNS_HERE}`)).toBeVisible();
-    await added.getByRole("button", { name: NR_TOOLS.DETAILS_FOR("docs-search") }).click();
-    const details = page.getByRole("dialog", { name: "docs-search" });
-    await expect(details.getByText(NR_TOOLS.MCP_SANDBOX_READABLE)).toBeVisible();
-    await expect(details.getByText(NR_TOOLS.MCP_RUNS_HERE).first()).toBeVisible();
-    await expect(details.getByText("npx -y @example/mcp-server@1.4.2")).toBeVisible();
-    await expect(details.getByText(NR_TOOLS.SUB_RUN_ONLY)).toBeVisible();
-    await expect(details.getByText(NR_TOOLS.MCP_HARNESS_RULES)).toBeVisible();
-    await details.getByRole("button", { name: NR_REVIEW.CLOSE, exact: true }).last().click();
-    const totals = page.getByRole("region", { name: NR_TOOLS.TOTALS_ARIA });
-    await expect(totals.getByText(NR_TOOLS.MCP_SANDBOX_READABLE)).toBeVisible();
-    await expect(totals.getByText(NR_TOOLS.DELIVERY_ENV)).toBeVisible();
+    // The harness cards chip the server as an own sandbox.
     const claude = card(page, "Claude Code");
-    await expect(claude.getByText(NR_TOOLS.MCP_RUNS_HERE)).toBeVisible();
-    await expect(claude.getByText(NR_TOOLS.MCP_HARNESS_RULES)).toBeVisible();
+    await expect(claude.getByText(NR_TOOLS.MCP_OWN_CHIP)).toBeVisible();
 
-    // Codex CLI cannot apply a rule on this server's tools: the run would be refused.
+    // A rule that blocks one of its tools is applied by the proxy: the card carries no refusal and Review no blocker.
     const codex = card(page, "Codex CLI");
-    await expect(codex.getByRole("alert")).toHaveCount(0);
     await codex.getByRole("button", { name: NR_TOOLS.ADD_RULE, exact: true }).click();
     const rule = page.getByRole("dialog", { name: NR_TOOLS.RULE_TITLE("Codex CLI") });
     await rule.getByLabel(NR_TOOLS.RULE_TOOL).fill("mcp__docs-search__write_page");
     // The radios are sr-only; the label is the target.
     await rule.locator("label", { hasText: NR_TOOLS.EFFECT_DENY }).click();
     await rule.getByRole("button", { name: NR_TOOLS.RULE_CONFIRM }).click();
-    const refused = NR_TOOLS.MCP_REFUSED("Codex CLI", "docs-search");
-    await expect(codex.getByRole("alert")).toHaveText(refused);
-
-    await press(page, NR_TOOLS.REVIEW_RUN);
-    await expect(page.locator("#nr-blockers").getByText(refused)).toBeVisible();
-    await expect(page.getByRole("button", { name: NR_REVIEW.LAUNCH_RUN })).toBeDisabled();
-    await expect(page.getByText(NR_REVIEW.POLICY_IN_SANDBOX("DOCS_TOKEN", "docs-search"))).toBeVisible();
-    await expect(page.getByText(NR_REVIEW.POLICY_HARNESS_RULES("docs-search"))).toBeVisible();
-    await press(page, `${NR_REVIEW.CHANGE} ${NR_REVIEW.GROUP_ACCESS}`);
-    const access = page.getByRole("group", { name: NR_REVIEW.GROUP_ACCESS });
-    await expect(access.getByRole("heading", { name: NR_TOOLS.CREDENTIALS_TITLE })).toBeVisible();
-    await expect(access.getByText("DOCS_TOKEN")).toBeVisible();
-
-    // Turning the server off for Codex CLI clears the blocker.
-    await page.locator("#nr-blockers").getByRole("button", { name: refused }).click();
-    await expect(page.getByRole("heading", { name: NR_TOOLS.TITLE })).toBeVisible();
-    await codex.getByRole("checkbox", { name: "docs-search" }).click();
     await expect(codex.getByRole("alert")).toHaveCount(0);
+
     await press(page, NR_TOOLS.REVIEW_RUN);
-    await expect(page.locator("#nr-blockers").getByText(refused)).toHaveCount(0);
+    await expect(page.locator("#nr-blockers").getByRole("listitem")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: NR_REVIEW.LAUNCH_RUN })).toBeEnabled();
+    await expect(page.getByText(NR_TOOLS.MCP_PROXY_CHECKS)).toBeVisible();
+    await expect(page.getByText(NR_TOOLS.MCP_CRED_HEADING("docs-search"))).toBeVisible();
+    await expect(page.getByText(NR_TOOLS.MCP_DECLARES_HOSTS("docs-search", ["docs.example.com", "api.example.com"]))).toBeVisible();
   });
 });

@@ -51,6 +51,7 @@ export function ScopeMenu({
   verb,
   hasWorkspace,
   securityOperator,
+  hideAlways = false,
   triggerClassName,
   onPick,
 }: {
@@ -59,6 +60,8 @@ export function ScopeMenu({
   // decision_scope=always is gated by isSecurityOperator (approvals.go:604),
   // NOT isOperator — named for the predicate it actually carries.
   securityOperator: boolean;
+  // A hold from an MCP server's sandbox is decided for the run at most, so Always is not offered.
+  hideAlways?: boolean;
   triggerClassName?: string;
   onPick: (scope: ApprovalScope, until?: string) => void;
 }) {
@@ -129,17 +132,19 @@ export function ScopeMenu({
               <span className="font-medium">{labels.until}</span>
               <span className="text-meta text-muted-foreground">{hints.until}</span>
             </button>
-            <button
-              type="button"
-              disabled={alwaysDisabled}
-              onClick={() => pick("always")}
-              className={SCOPE_ITEM_CLS}
-            >
-              <span className="font-medium">{labels.always}</span>
-              <span className="text-meta text-muted-foreground">
-                {alwaysDisabled ? alwaysReason : hints.always}
-              </span>
-            </button>
+            {!hideAlways && (
+              <button
+                type="button"
+                disabled={alwaysDisabled}
+                onClick={() => pick("always")}
+                className={SCOPE_ITEM_CLS}
+              >
+                <span className="font-medium">{labels.always}</span>
+                <span className="text-meta text-muted-foreground">
+                  {alwaysDisabled ? alwaysReason : hints.always}
+                </span>
+              </button>
+            )}
           </>
         ) : (
           <>
