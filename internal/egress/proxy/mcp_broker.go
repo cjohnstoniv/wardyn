@@ -544,6 +544,11 @@ func (x *mcpExchange) forward(w http.ResponseWriter, body []byte) {
 		x.deny(w, ruleSourceMCPRequest, "build the MCP request", http.StatusBadGateway)
 		return
 	}
+	if x.approvalID != nil {
+		// An approved call goes out once: with no GetBody, no fallback or transport retry can send its body
+		// again after any of it may have been written (resendable, net/http and x/net all need GetBody to).
+		out.GetBody = nil
+	}
 	copyHeader(out.Header, x.r.Header)
 	removeHopByHop(out.Header)
 	stripSandboxCredentials(out.Header, "")
