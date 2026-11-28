@@ -73,7 +73,7 @@ type AuditRetention interface {
 	SetAuditRetentionPolicy(ctx context.Context, days int) (AuditRetentionPolicyChange, error)
 	// EnsureAuditPartitions calls audit_ensure_partitions and returns how many months it created.
 	EnsureAuditPartitions(ctx context.Context, months int) (int, error)
-	// AuditPartitionsAhead is how many months past the current one already have a partition.
+	// AuditPartitionsAhead is how many months past the current one have an attached partition, counted from the current month up to the first gap.
 	AuditPartitionsAhead(ctx context.Context) (int, error)
 }
 
@@ -273,13 +273,24 @@ func (s PG) EnsureAuditPartitions(ctx context.Context, months int) (int, error) 
 	return n, nil
 }
 
-// partitionsAheadSQL is the month distance, in UTC, from the current month to the newest partition's
-// upper bound, less the one month the upper bound itself sits past.
+// partitionsAheadSQL is the month distance, in UTC, from the current month to the upper bound of the last
+// attached partition reached from the one holding now() with no gap, less the one month that upper bound
+// sits past. A manifest entry whose table is not attached (an incomplete restore) ends the run, and so does a
+// missing month, so a partition far ahead never hides a hole the audit writes would fall into.
 const partitionsAheadSQL = `
+	WITH RECURSIVE present AS (
+	    SELECT (e->>'lo')::timestamptz AS lo, (e->>'hi')::timestamptz AS hi
+	      FROM audit_partition_meta m, jsonb_array_elements(m.manifest) e
+	     WHERE e->>'name' IN (SELECT c.relname::text FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+	                           WHERE i.inhparent = 'audit_events'::regclass)),
+	run(hi) AS (
+	    SELECT p.hi FROM present p WHERE p.lo <= now() AND p.hi > now()
+	    UNION
+	    SELECT p.hi FROM present p JOIN run r ON p.lo = r.hi)
 	SELECT COALESCE((
 	    SELECT ((extract(year FROM hi AT TIME ZONE 'UTC') * 12 + extract(month FROM hi AT TIME ZONE 'UTC'))
 	          - (extract(year FROM now() AT TIME ZONE 'UTC') * 12 + extract(month FROM now() AT TIME ZONE 'UTC')) - 1)::int
-	      FROM (SELECT max((e->>'hi')::timestamptz) AS hi FROM audit_partition_meta m, jsonb_array_elements(m.manifest) e) x
+	      FROM (SELECT max(hi) AS hi FROM run) x
 	     WHERE hi IS NOT NULL), 0)`
 
 func (s PG) AuditPartitionsAhead(ctx context.Context) (int, error) {
