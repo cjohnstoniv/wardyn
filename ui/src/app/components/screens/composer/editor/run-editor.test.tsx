@@ -15,7 +15,8 @@ import { NEW_RUN_PATH } from "../../new-run-flow/draft/new-run-url";
 import { SUMMARY } from "../../run-detail/policy-tab-copy";
 import { draftLines } from "../composer-draft-panel";
 import { PhoneDraftSheet } from "../composer-phone";
-import { useChecked } from "./checked-edits";
+import { checksKept, useChecked } from "./checked-edits";
+import { editsReleased, hasLine } from "./edit-queue";
 import { sectionLabel } from "./part-card";
 import { carryKept, currentParts, draftOf, flushEdits, mergeDropped, mergeProposal, releaseKept, RunEditor, type EditorProposal, type PartState } from "./run-editor";
 import { keepStarted, startedFor } from "./stored-base";
@@ -700,6 +701,11 @@ describe("what a session's draft keeps", () => {
     releaseKept(to);
     expect(currentParts(to, null)).toEqual([]);
     expect(startedFor(to, "t1")).toBeUndefined();
+    // Its checks and its edit queue go too, once the carried post has settled.
+    expect(checksKept(to)).toBe(false);
+    await settle();
+    expect(hasLine(to)).toBe(false);
+    expect(editsReleased(to)).toBe(false);
     // Nothing discarded is remembered either: the same proposal offers every part again.
     expect(currentParts(to, PROPOSAL).map((p) => p.status)).toEqual(["proposed", "proposed"]);
   });

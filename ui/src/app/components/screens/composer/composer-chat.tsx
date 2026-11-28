@@ -18,7 +18,11 @@ import { ToolLine, usageAfter } from "./composer-trail";
 
 export interface ComposerChatProps {
   items: readonly ChatItem[];
+  /** The session on screen's letters, for its own items only (gen). */
   letters: Readonly<Record<string, string>>;
+  /** The gen of the session `letters` are from: an item carried from an earlier session keeps its letters as typed,
+   *  since the same letter can name another person there. */
+  gen: number;
   turns: readonly TurnUsage[];
   /** False while the assistant is not ready, or the chat has ended: nothing can be sent. */
   canSend: boolean;
@@ -33,7 +37,7 @@ export interface ComposerChatProps {
   children?: React.ReactNode;
 }
 
-export function ComposerChat({ items, letters, turns, canSend, onSend, sessionId, text, onTextChange, children }: ComposerChatProps) {
+export function ComposerChat({ items, letters, gen, turns, canSend, onSend, sessionId, text, onTextChange, children }: ComposerChatProps) {
   const checked = useChecked(sessionId);
   const [busy, setBusy] = React.useState(false);
   const send = async () => {
@@ -63,7 +67,7 @@ export function ComposerChat({ items, letters, turns, canSend, onSend, sessionId
                 data-testid={`composer-message-${it.kind}`}
                 className={cn("max-w-[60ch] whitespace-pre-wrap break-words rounded-lg px-3 py-2 text-body", it.kind === "user" ? "bg-primary/12 text-foreground" : "bg-card text-foreground")}
               >
-                {restoreLetters(it.text, letters)}
+                {it.gen === gen ? restoreLetters(it.text, letters) : it.text}
               </p>
             )}
           </li>

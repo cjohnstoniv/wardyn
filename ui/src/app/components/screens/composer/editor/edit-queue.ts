@@ -34,7 +34,24 @@ interface Line {
 const lines = new Map<string, Line>();
 // Sessions that are over. An edit or a wait for one of them never makes its line again: a post still in flight when the
 // session ended may fail afterwards, and nothing here may bring the queue back to retry against a session that is gone.
-const released = new Set<string>();
+// The mark lasts as long as the session: until the screen lets it go (forgetEdits) and the last callback still out for
+// it (holds) settles, so finished sessions leave nothing behind.
+const released = new Map<string, { forgotten: boolean }>();
+const holds = new Map<string, number>();
+
+function hold(id: string): void {
+  holds.set(id, (holds.get(id) ?? 0) + 1);
+}
+
+function unhold(id: string): void {
+  const n = (holds.get(id) ?? 1) - 1;
+  if (n > 0) {
+    holds.set(id, n);
+    return;
+  }
+  holds.delete(id);
+  if (released.get(id)?.forgotten) released.delete(id);
+}
 
 // Told, with the server's answer, when a post is answered as one for a session that can take none
 // (composer-session.ts, isTerminalAnswer), so the screen ends the chat as it does for any other end, with its reason.
@@ -51,7 +68,7 @@ export function onEditsEnded(listener: (id: string, answer: unknown) => void): (
  */
 export function releaseEdits(id: string): void {
   const line = lines.get(id);
-  released.add(id);
+  if (!released.has(id)) released.set(id, { forgotten: false });
   lines.delete(id);
   if (line) {
     settle(line, null);
@@ -59,12 +76,27 @@ export function releaseEdits(id: string): void {
   }
 }
 
+/**
+ * The screen has let the session go for good: it is released, and its mark goes once no callback is still out for it,
+ * which until then still finds it over.
+ */
+export function forgetEdits(id: string): void {
+  releaseEdits(id);
+  const mark = released.get(id);
+  if (mark) mark.forgotten = true;
+  if (!holds.has(id)) released.delete(id);
+}
+
 /** For tests: every line and every released mark gone, as in a new page. */
 export function resetEdits(): void {
   lines.clear();
   released.clear();
+  holds.clear();
   endings.clear();
 }
+
+/** For tests: how many sessions the queue still keeps anything for. */
+export const editsKept = (): number => new Set([...lines.keys(), ...released.keys(), ...holds.keys()]).size;
 
 /** Whether the session is over (releaseEdits): a save that was waiting for it sends nothing. */
 export const editsReleased = (id: string): boolean => released.has(id);
@@ -95,6 +127,7 @@ function send(id: string, line: Line, queued: Pending): void {
   // the assistant's next turn from the fields a taken post names.
   const p: Pending = { draft: queued.draft, changed: new Map([...(line.retry?.changed ?? []), ...queued.changed]) };
   line.busy = true;
+  hold(id);
   assistant
     .postEdits(id, { draft: p.draft, changed: [...p.changed].map(([field, value]) => ({ field, value })) })
     .then(() => {
@@ -115,13 +148,13 @@ function send(id: string, line: Line, queued: Pending): void {
     .finally(() => {
       const next = line.next;
       line.next = null;
-      if (next && !released.has(id)) {
-        send(id, line, next);
-        return;
+      if (next && !released.has(id)) send(id, line, next);
+      else {
+        line.busy = false;
+        line.drain();
+        forgetIfIdle(id, line);
       }
-      line.busy = false;
-      line.drain();
-      forgetIfIdle(id, line);
+      unhold(id);
     });
 }
 
@@ -158,6 +191,15 @@ export function onEditFailure(id: string, listener: (failure: string | null) => 
  * attempt's: a refusal that has passed does not stop the caller, and one that has not is said.
  */
 export async function flushEdits(id: string): Promise<string | null> {
+  hold(id);
+  try {
+    return await flushHeld(id);
+  } finally {
+    unhold(id);
+  }
+}
+
+async function flushHeld(id: string): Promise<string | null> {
   if (released.has(id)) return T.ENDED;
   const line = lines.get(id);
   if (!line) return null;
@@ -196,9 +238,15 @@ async function sendAgain(id: string, line: Line, failed: Pending): Promise<strin
  * runs nothing, when the draft could not be saved.
  */
 export async function afterEdits<T>(id: string, job: () => Promise<T>): Promise<{ failure: string } | { value: T }> {
-  for (;;) {
-    const failure = await flushEdits(id);
-    if (failure) return { failure };
-    if (!lines.get(id)?.busy) return { value: await job() };
+  // Held to the end: the job (a save) checks editsReleased after it awaits.
+  hold(id);
+  try {
+    for (;;) {
+      const failure = await flushEdits(id);
+      if (failure) return { failure };
+      if (!lines.get(id)?.busy) return { value: await job() };
+    }
+  } finally {
+    unhold(id);
   }
 }

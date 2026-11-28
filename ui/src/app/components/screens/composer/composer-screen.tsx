@@ -196,11 +196,12 @@ export function ComposerScreen() {
     setTyped({ by: null, text: "" });
     void begin(EMPTY_COMPOSER);
     return () => {
-      for (const id of sessions) releaseKept(id);
-      sessions.clear();
       supersede();
       // Leaving the screen ends the session when the server may still run it (letGo).
       letGo();
+      // After letGo, so the session it retires is let go with the rest and leaves no mark behind.
+      for (const id of sessions) releaseKept(id);
+      sessions.clear();
     };
     // The route reads its target once per URL.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -224,6 +225,7 @@ export function ComposerScreen() {
         // The person left, or the address changed, while the session was being made: nobody owns it, so it ends.
         s.signal("left");
         void s.end();
+        releaseKept(session.id);
         return;
       }
       current.current = s;
@@ -415,6 +417,7 @@ export function ComposerScreen() {
             <ComposerChat
               items={fold.items}
               letters={letters}
+              gen={fold.gen}
               turns={fold.turns}
               canSend={ready && !!life?.writable}
               onSend={send}
