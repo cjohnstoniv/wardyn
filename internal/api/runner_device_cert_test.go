@@ -624,9 +624,9 @@ func TestMDMCRLCache_FetchFailureServesCacheOnlyUntilBound(t *testing.T) {
 		mustPass(t, "fetched", e.verdict(rn))
 		fail(e)
 		e.clock.add(mdmCRLMaxStale - time.Minute)
-		mustPass(t, "just inside 24 hours", e.verdict(rn))
+		mustPass(t, "just inside 24 hours", e.verdictNow(rn))
 		e.clock.add(2 * time.Minute)
-		mustRefuse(t, "past 24 hours, before next update", e.verdict(rn), "could not be checked")
+		mustRefuse(t, "past 24 hours, before next update", e.verdictNow(rn), "could not be checked")
 	})
 }
 
@@ -655,6 +655,104 @@ func TestMDMCRLCache_OlderCRLNeverReplacesNewer(t *testing.T) {
 	if !mdmCRLNewer(n2, n1) || mdmCRLNewer(n1, n2) {
 		t.Errorf("Number outranks ThisUpdate: n2 newer %v, n1 newer %v", mdmCRLNewer(n2, n1), mdmCRLNewer(n1, n2))
 	}
+}
+
+// verdictNow judges rn with its report time set to the clock now, so a test that moves the clock tests the CRL and
+// not the possession age.
+func (e *mdmEnv) verdictNow(rn types.Runner) mdmDeviceVerdict {
+	at := e.clock.now()
+	rn.DeviceCertReportedAt = &at
+	return e.verdict(rn)
+}
+
+// A CRL is in force when ThisUpdate <= now < NextUpdate: its first instant is valid and its NextUpdate is not,
+// read cold (the first fetch) and from the cache (a clock set back, or run on, to each edge).
+func TestMDMCRLCache_ValidityIsHalfOpen(t *testing.T) {
+	const unchecked = "could not be checked"
+	t.Run("cold", func(t *testing.T) {
+		for _, c := range []struct {
+			name       string
+			this, next time.Duration
+			want       string // "" is a pass
+		}{
+			{"now == ThisUpdate", 0, time.Hour, ""},
+			{"now one second before ThisUpdate", time.Second, time.Hour, "not yet valid"},
+			{"one second before NextUpdate", -time.Hour, time.Second, ""},
+			{"now == NextUpdate", -time.Hour, 0, "expired"},
+		} {
+			e := newMDMEnv(t)
+			rn := e.runner(e.leaf(5, -time.Hour, 72*time.Hour))
+			now := e.clock.now()
+			e.serveCRL(mdmTestCRL(t, e.ca, 1, now.Add(c.this), now.Add(c.next), nil, nil, nil))
+			v := e.verdict(rn)
+			if c.want == "" {
+				mustPass(t, c.name, v)
+				continue
+			}
+			mustRefuse(t, c.name, v, unchecked+": "+c.want)
+		}
+	})
+	t.Run("cached", func(t *testing.T) {
+		e := newMDMEnv(t)
+		rn := e.runner(e.leaf(5, -time.Hour, 72*time.Hour))
+		now := e.clock.now()
+		this, next := now.Add(-time.Minute), now.Add(3*time.Hour)
+		e.serveCRL(mdmTestCRL(t, e.ca, 1, this, next, nil, nil, nil))
+		mustPass(t, "fetched", e.verdictNow(rn))
+		e.clock.add(next.Sub(now) - time.Second)
+		mustPass(t, "cached, one second before NextUpdate", e.verdictNow(rn))
+		e.clock.add(time.Second)
+		mustRefuse(t, "cached, now == NextUpdate", e.verdictNow(rn), unchecked+": expired")
+		// The clock is set back: to ThisUpdate itself the cached list serves, to just before it nothing does.
+		e.clock.add(this.Sub(e.clock.now()))
+		mustPass(t, "cached, now == ThisUpdate", e.verdictNow(rn))
+		e.clock.add(-time.Second)
+		mustRefuse(t, "cached, clock before ThisUpdate", e.verdictNow(rn), unchecked)
+		e.clock.add(time.Second)
+		mustPass(t, "cached, back at ThisUpdate", e.verdictNow(rn))
+	})
+}
+
+// A clock set back to before the cached list's ThisUpdate leaves no list in force: the cached one is not reused,
+// the same list fetched again is not accepted, and the verdict refuses.
+func TestMDMCRLCache_ClockRollbackBeforeThisUpdateFailsClosed(t *testing.T) {
+	e := newMDMEnv(t)
+	rn := e.runner(e.leaf(5, -time.Hour, 72*time.Hour))
+	e.serveCRL(e.crl(1, 30*time.Hour)) // ThisUpdate is a minute before the clock
+	mustPass(t, "fetched", e.verdictNow(rn))
+	e.clock.add(-2 * time.Minute)
+	mustRefuse(t, "clock before ThisUpdate", e.verdictNow(rn), "could not be checked: not yet valid")
+	e.clock.add(2 * time.Minute)
+	e.clock.add(mdmCRLRefetch)
+	mustPass(t, "clock forward again", e.verdictNow(rn))
+}
+
+// A new list that is not yet valid never replaces a cached list that still is, and when no list is in force the
+// verdict refuses. Once the new list's ThisUpdate arrives it is taken.
+func TestMDMCRLCache_PrematureListKeepsTheCachedOne(t *testing.T) {
+	e := newMDMEnv(t)
+	rn := e.runner(e.leaf(5, -time.Hour, 72*time.Hour))
+	now := e.clock.now()
+	e.serveCRL(mdmTestCRL(t, e.ca, 1, now.Add(-time.Minute), now.Add(30*time.Hour), nil, nil, nil))
+	mustPass(t, "first list", e.verdictNow(rn))
+	hits := e.hits.Load()
+
+	// The newer list names the leaf but starts in two hours.
+	e.serveCRL(mdmTestCRL(t, e.ca, 2, now.Add(2*time.Hour), now.Add(40*time.Hour), []int64{5}, nil, nil))
+	e.clock.add(mdmCRLRefetch + time.Minute)
+	mustPass(t, "premature list refused, the cached one kept", e.verdictNow(rn))
+	if e.hits.Load() == hits {
+		t.Fatal("the premature list was never fetched, so nothing was tested")
+	}
+	e.clock.add(mdmCRLRefetch + time.Minute)
+	mustRefuse(t, "the list is in force now", e.verdictNow(rn), "was revoked on")
+
+	// With no list in force at all (a first fetch of a premature list) the verdict fails closed.
+	f := newMDMEnv(t)
+	frn := f.runner(f.leaf(5, -time.Hour, 72*time.Hour))
+	fnow := f.clock.now()
+	f.serveCRL(mdmTestCRL(t, f.ca, 1, fnow.Add(time.Hour), fnow.Add(30*time.Hour), nil, nil, nil))
+	mustRefuse(t, "only a premature list", f.verdictNow(frn), "could not be checked: not yet valid")
 }
 
 // After a failed fetch the cache makes no request until its back-off ends: 1, 2, 4, 8 minutes, then 10;

@@ -14,6 +14,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Fixed
 
 - A Mac's MDM device certificate counts only while the organisation last accepted its report less than 12 hours ago; a Mac that stops reporting, or whose report time lies in the future, is refused until it presents again.
+- The MDM device CRL is used only from its this-update time up to its next-update time, whether just fetched or read from the cache; a list that is not yet valid never replaces one still in force, and with none in force Macs are refused.
 
 ## [0.11.0-rc.5] — 2026-11-27
 

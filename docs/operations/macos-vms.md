@@ -142,6 +142,7 @@ A run's VM is deleted when the run ends. With `macos_vm.allow_kept_machines` on 
 - The CRL must be the CA's full CRL; a delta or partitioned CRL is refused. The control plane fetches it from its own network, follows at most 3 http or https redirects and refetches hourly.
 - Serve the CRL over https. Over http, a control plane that has just started takes any unexpired CRL signed by your CA as its first.
 - It fails closed. A CRL that cannot be fetched is used until its next-update time or 24 hours after the last good fetch, whichever comes first. Then every Mac is refused until a fetch succeeds.
+- A CRL is in force from its this-update time up to, but not including, its next-update time. A list not yet valid is not used and never replaces one still in force; with none in force every Mac is refused.
 - After a failed fetch the control plane retries after 1 minute, doubling to 10 minutes. The refusal names the cause: `timeout`, `network`, `status`, `size`, `redirect`, `parse`, `signature`, `unsupported`, `expired` or `older`.
 - The macOS runner presents the device identities your MDM installed in the System keychain while a CA is set: when it connects and every 6 hours. A Mac that connects while no CA is set never reads the keychain. This has not yet been tried on a real Mac.
 - A Mac counts as holding its device key for 12 hours after the control plane last accepted its report. One whose last accepted report is older, or dated in the future, is refused until it presents again.

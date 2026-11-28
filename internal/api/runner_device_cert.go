@@ -160,9 +160,11 @@ func (s *Server) mdmNow() time.Time {
 }
 
 // mdmMaxPossessionAge is how long after the control plane last accepted a runner's device-certificate report the
-// runner still counts as holding the device key. The Mac presents again every 6 hours, so 12 hours lets one whole
-// cycle fail (a locked keychain, a dropped connection) and still leaves the helper and the transport time to finish
-// the next; a Mac silent for longer is refused until it presents again.
+// runner still counts as holding the device key. The Mac presents again every 6 hours, so 12 hours is twice the
+// cadence: in the ordinary case a fresh report arrives well before the last one is 12 hours old, and the helper and
+// the transport have time to finish. It is a strict maximum, not a promise that a Mac that misses a cycle stays
+// eligible: the repeat runs after its tick, so a report accepted early and then missed can reach the bound while
+// the next one is still on its way, and the Mac is refused until that report is accepted.
 const mdmMaxPossessionAge = 12 * time.Hour
 
 // mdmPossessionCurrent is whether reportedAt, the time the control plane last accepted the runner's report (not
@@ -389,19 +391,37 @@ func (c *mdmCRLCache) entry(key string) *mdmCRLEntry {
 
 // fresh is whether the cached CRL needs no fetch now.
 func (e *mdmCRLEntry) fresh(now time.Time) bool {
-	return e.crl != nil && now.Sub(e.crl.lastOK) < mdmCRLRefetch && now.Before(e.crl.list.NextUpdate)
+	return e.crl != nil && now.Sub(e.crl.lastOK) < mdmCRLRefetch && mdmCRLWindow(e.crl.list, now) == ""
 }
 
-// serve is the cached CRL while it is within both its next-update time and the stale bound, else the
-// last error. The caller holds the cache's mu.
+// mdmCRLWindow is "" while rl is in force at now: ThisUpdate <= now < NextUpdate, so a list is not yet valid before
+// its ThisUpdate and expired at its NextUpdate. A list with no NextUpdate is expired. Otherwise it is the cause.
+func mdmCRLWindow(rl *x509.RevocationList, now time.Time) string {
+	switch {
+	case now.Before(rl.ThisUpdate):
+		return "not yet valid"
+	case rl.NextUpdate.IsZero() || !now.Before(rl.NextUpdate):
+		return "expired"
+	}
+	return ""
+}
+
+// serve is the cached CRL while it is in force (mdmCRLWindow) and within the stale bound, else the last
+// error; with none, the cached list's own cause (a clock set back before its ThisUpdate is "not yet valid"),
+// else "expired". The caller holds the cache's mu.
 func (e *mdmCRLEntry) serve(now time.Time) (*mdmCRL, error) {
-	if c := e.crl; c != nil && now.Before(c.list.NextUpdate) && now.Before(c.lastOK.Add(mdmCRLMaxStale)) {
-		return c, nil
+	cause := "expired"
+	if c := e.crl; c != nil {
+		if w := mdmCRLWindow(c.list, now); w == "" && now.Before(c.lastOK.Add(mdmCRLMaxStale)) {
+			return c, nil
+		} else if w != "" {
+			cause = w
+		}
 	}
 	if e.lastErr != nil {
 		return nil, e.lastErr
 	}
-	return nil, &mdmCRLError{cause: "expired"}
+	return nil, &mdmCRLError{cause: cause}
 }
 
 // current is the CRL the verdict may rely on for st, fetching it when the cached one is old and the
@@ -469,8 +489,13 @@ func (c *mdmCRLCache) fetch(ctx context.Context, key string, st types.RunnerSett
 }
 
 // apply takes a fetched CRL into the entry: a newer one replaces the cached one, an equal one only moves
-// lastOK, an older one is a failed fetch ("older"). The caller holds the cache's mu.
+// lastOK, an older one is a failed fetch ("older"). A list not in force at now (mdmCRLWindow), which the
+// download's own clock reading may have passed a moment earlier, is a failed fetch too, and the cached list stays.
+// The caller holds the cache's mu.
 func (e *mdmCRLEntry) apply(crl *mdmCRL, now time.Time) string {
+	if cause := mdmCRLWindow(crl.list, now); cause != "" {
+		return cause
+	}
 	cur := e.crl
 	switch {
 	case cur == nil:
@@ -574,7 +599,7 @@ func mdmCRLComplete(rl *x509.RevocationList) bool {
 }
 
 // parseMDMCRL reads a PEM or DER CRL and keeps it only when a bundle certificate signed it, it is complete
-// and its next-update time has not passed.
+// and it is in force at now (mdmCRLWindow).
 func parseMDMCRL(body []byte, roots []*x509.Certificate, now time.Time) (*mdmCRL, string) {
 	der := body
 	if blk, _ := pem.Decode(body); blk != nil {
@@ -598,8 +623,9 @@ func parseMDMCRL(body []byte, roots []*x509.Certificate, now time.Time) (*mdmCRL
 		return nil, "signature"
 	case !mdmCRLComplete(rl):
 		return nil, "unsupported"
-	case rl.NextUpdate.IsZero() || !now.Before(rl.NextUpdate):
-		return nil, "expired"
+	}
+	if cause := mdmCRLWindow(rl, now); cause != "" {
+		return nil, cause
 	}
 	return &mdmCRL{list: rl, signers: signers, lastOK: now}, ""
 }
