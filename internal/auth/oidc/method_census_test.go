@@ -32,6 +32,7 @@ var authenticatorMethods = map[string]struct {
 	"DefaultRoleOutcome":         {},
 	"Discover":                   {true, "TestPending_SetOnlyByUnreachable"},
 	"DropUserView":               {},
+	"EmailGate":                  {},
 	"EnforcesEmailVerified":      {},
 	"FrontchannelFrameOrigin":    {},
 	"FrontchannelLogoutEnabled":  {},
@@ -80,7 +81,7 @@ func TestAuthenticatorMethodCensus(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the exported methods of *Authenticator changed: tag the new ones needsProvider or not, and pin the ones that do\n got  %v\n want %v", got, want)
 	}
-	if len(want) != 40 {
-		t.Errorf("the table holds %d methods, want 40 (35 at v0.10.2 plus five)", len(want))
+	if len(want) != 41 {
+		t.Errorf("the table holds %d methods, want 41 (35 at v0.10.2 plus six)", len(want))
 	}
 }
