@@ -32,16 +32,20 @@ const (
 	MCPHostPath = "/etc/wardyn-mcp/wardyn-mcp-host"
 )
 
-// MCPSandboxMax is how many MCP servers a run may have in sandboxes of their own; their ordinals are 0 to
-// MCPSandboxMax-1.
+// MCPSandboxMax is how many MCP servers a run may have in sandboxes of their own; their ranks are 0 to
+// MCPSandboxMax-1, whatever their ordinals.
 const MCPSandboxMax = 4
 
-// MCPSandboxID names one MCP sandbox: the run, the server's run_components ordinal, and the confinement
-// class it runs under. Every object is named from it, so a row with no ref can still be killed.
+// MCPSandboxID names one MCP sandbox: the run, the server's run_components ordinal and rank, and the
+// confinement class it runs under. Every object is named from it, so a row with no ref can still be killed.
 type MCPSandboxID struct {
 	RunID   uuid.UUID
 	Ordinal int
-	Class   types.ConfinementClass
+	// Rank is the server's 0-based rank among the run's servers that start from a command, in ordinal order,
+	// fixed at dispatch (RelayRank). A substrate whose object names have a bound names those by it, so a
+	// server at any ordinal fits; -1 is a rank the control plane could not read, which such a substrate refuses.
+	Rank  int
+	Class types.ConfinementClass
 	// Executor is the pool executor the run was admitted against, "" for a run that is not pooled. The
 	// sandbox goes where the agent went; no object name uses it.
 	Executor string

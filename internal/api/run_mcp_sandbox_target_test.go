@@ -14,7 +14,10 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -129,5 +132,18 @@ func TestNoMCPSandboxIDLiteralOutsideHelper(t *testing.T) {
 	}
 	if len(where) != 1 || !strings.HasSuffix(where[0], " in mcpSandboxIDAt") {
 		t.Errorf("runner.MCPSandboxID literals: %v; want exactly one, in mcpSandboxIDAt", where)
+	}
+}
+
+// TestMCPRankFromRows: a server's rank is the count of the run's rows at a lower ordinal, in any row order, so a
+// server at a high ordinal still has a rank the runner bounds, and the id carries the ordinal unchanged.
+func TestMCPRankFromRows(t *testing.T) {
+	run := types.AgentRun{ID: uuid.New()}
+	rows := []store.RunMCPSandbox{{Ordinal: 9}, {Ordinal: 2}, {Ordinal: 5}}
+	for ordinal, want := range map[int]int{2: 0, 5: 1, 9: 2} {
+		row := rows[slices.IndexFunc(rows, func(r store.RunMCPSandbox) bool { return r.Ordinal == ordinal })]
+		if id := mcpSandboxIDIn(run, rows, row); id.Rank != want || id.Ordinal != ordinal || id.RunID != run.ID {
+			t.Errorf("ordinal %d: id %+v, want rank %d", ordinal, id, want)
+		}
 	}
 }
