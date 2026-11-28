@@ -288,10 +288,10 @@ func TestPrepWaits_CheckFiveTimesASecond(t *testing.T) {
 
 // raceMkdirShim stands in for mkdir on PATH. It makes the directory for real, tells the test it has
 // arrived, then waits for the test's go-ahead, so two shells are both held at the marker line until
-// both are there. The wait is bounded (read -t): a missed rendezvous ends the shim by itself.
+// both are there; each arrival is exactly one byte, so two bytes mean two distinct shells. The wait is bounded (read -t): a missed rendezvous ends the shim by itself.
 const raceMkdirShim = `#!/bin/bash
 PATH=/usr/bin:/bin mkdir "$@"
-echo x > "$RACE_DIR/arrive"
+printf x > "$RACE_DIR/arrive"
 read -t 20 _ < "$RACE_DIR/go"
 `
 
@@ -367,11 +367,17 @@ func raceTwoShells(t *testing.T, script string) int {
 	} else {
 		cancel()
 	}
+	var waitErrs []error
 	for _, c := range cmds {
-		_ = c.Wait()
+		if err := c.Wait(); err != nil {
+			waitErrs = append(waitErrs, err)
+		}
 	}
 	if !rendezvous {
 		t.Fatal("the two shells did not both reach the marker line: the race was not set up")
+	}
+	if len(waitErrs) > 0 {
+		t.Fatalf("a shell did not end cleanly: %v", waitErrs)
 	}
 	rec, err := os.ReadFile(filepath.Join(home, "calls.log"))
 	if err != nil {
