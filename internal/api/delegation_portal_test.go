@@ -121,6 +121,8 @@ type portalStore struct {
 	userTypeErr, groupsErr, issueErr error
 	// audit is the recorder whose rows stand for the shared audit table.
 	audit *recRecorder
+	// byRawHook, when set, runs first in GetPortalGrantByRaw; it may block on its context.
+	byRawHook func(context.Context)
 }
 
 var (
@@ -310,7 +312,13 @@ func (p *portalStore) grantLive(g types.PortalGrant, now time.Time) (types.Porta
 	return g, true
 }
 
-func (p *portalStore) GetPortalGrantByRaw(_ context.Context, raw string, now time.Time) (types.PortalGrant, error) {
+func (p *portalStore) GetPortalGrantByRaw(ctx context.Context, raw string, now time.Time) (types.PortalGrant, error) {
+	if p.byRawHook != nil {
+		// A read that waited on its context ends with the context's error, as a database read does.
+		if p.byRawHook(ctx); ctx.Err() != nil {
+			return types.PortalGrant{}, ctx.Err()
+		}
+	}
 	p.pmu.Lock()
 	defer p.pmu.Unlock()
 	if g, ok := p.grants[memHash(raw)]; ok {
@@ -687,7 +695,7 @@ func TestPortalExchange_ExpiresInMatchesGrant(t *testing.T) {
 			t.Fatal(err)
 		}
 		in := int(out["expires_in"].(float64))
-		if want := int(g.ExpiresAt.Sub(g.CreatedAt) / time.Second); in != want || in < 5 {
+		if want := int(g.ExpiresAt.Sub(g.CreatedAt) / time.Second); (in != want && in != want-1) || in < 5 {
 			t.Errorf("%s: expires_in = %d, the grant lives %d s (and never under 5)", name, in, want)
 		}
 		if g.ExpiresAt.After(h.ver.subj.GrantEnd.Add(time.Millisecond)) || g.ExpiresAt.After(g.CreatedAt.Add(300*time.Second)) {

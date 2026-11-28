@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
@@ -434,14 +435,42 @@ func (s *Server) delegationEndedSince(r *http.Request) bool {
 	return err != nil
 }
 
+type runEventsOpeningKey struct{}
+
+// runEventsOpeningStart starts the event stream's opening bound before its bearer is read: on the stream's own
+// route it returns ctx bounded by issuerAdmitBound and the bound's end, which the admitted request carries
+// (withRunEventsOpening) so the opening's later reads share the one deadline. Any other route gets ctx back,
+// unbounded, and a zero end.
+func runEventsOpeningStart(r *http.Request) (context.Context, time.Time, context.CancelFunc) {
+	if rctx := chi.RouteContext(r.Context()); rctx == nil || r.Method+" "+rctx.RoutePattern() != "GET /api/v1/runs/{id}/events" {
+		return r.Context(), time.Time{}, func() {}
+	}
+	end := time.Now().Add(issuerAdmitBound())
+	ctx, cancel := context.WithDeadline(r.Context(), end)
+	return ctx, end, cancel
+}
+
+// withRunEventsOpening carries the opening bound's end on ctx; a zero end carries nothing.
+func withRunEventsOpening(ctx context.Context, end time.Time) context.Context {
+	if end.IsZero() {
+		return ctx
+	}
+	return context.WithValue(ctx, runEventsOpeningKey{}, end)
+}
+
 // runEventsOpening is r with its authorization reads bounded by supportWatchWait for an issuer portal's
-// stream, and r as it is for any other; the func ends the bound.
+// stream, and r as it is for any other; the func ends the bound. The bound starts at the bearer read when the
+// delegated lane started it (runEventsOpeningStart), and here otherwise.
 func (s *Server) runEventsOpening(r *http.Request) (*http.Request, func(), bool) {
 	via, delegated := audit.DelegationFrom(r.Context())
 	if _, principal := actorFromRequest(r); !delegated || !issuerPortalPerson(&via, principal) {
 		return r, func() {}, false
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), issuerAdmitBound())
+	if end, ok := r.Context().Value(runEventsOpeningKey{}).(time.Time); ok {
+		cancel()
+		ctx, cancel = context.WithDeadline(r.Context(), end) // the bound began before the bearer was read
+	}
 	return r.WithContext(ctx), cancel, true
 }
 
