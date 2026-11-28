@@ -394,6 +394,35 @@ describe("Pending cards — who decides", () => {
     expect(within(dialog).getByRole("radio", { name: /^Always/ })).toBeDisabled();
     expect(within(dialog).getByRole("radio", { name: /^Until/ })).toBeEnabled();
   });
+
+  it("a request capped at Once opens on Once, with the rest disabled, and approves with the Once args", async () => {
+    mockKnows = false;
+    approveMock.mockReset().mockResolvedValue({});
+    mockPending = [egress("p1", { deciders: ["owner"], max_scope: "once" })];
+    renderScreen();
+    await screen.findByText("Reach p1.example.com");
+    await userEvent.click(screen.getByRole("button", { name: /^approve$/i }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
+    for (const name of [/^Until/, /^This run/, /^Always/]) expect(within(dialog).getByRole("radio", { name })).toBeDisabled();
+    await userEvent.click(within(dialog).getByRole("button", { name: /^approve$/i }));
+    await waitFor(() => expect(approveMock).toHaveBeenCalledTimes(1));
+    expect(approveMock).toHaveBeenCalledWith("p1", "", { scope: "once", until: undefined });
+  });
+
+  it("a credential request with a max_scope shows no scope menu and approves with no scope args", async () => {
+    mockKnows = false;
+    approveMock.mockReset().mockResolvedValue({});
+    mockPending = [{ ...egress("p1", { deciders: ["owner", "security"], max_scope: "once" }), kind: "credential", requested_scope: { host: "api.example.com", secret_name: "k" } } as ApprovalRequest];
+    renderScreen({ security: true });
+    await screen.findAllByRole("button", { name: /^approve$/i });
+    await userEvent.click(screen.getAllByRole("button", { name: /^approve$/i })[0]);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByRole("radiogroup")).toBeNull();
+    await userEvent.click(within(dialog).getByRole("button", { name: /^approve$/i }));
+    await waitFor(() => expect(approveMock).toHaveBeenCalledTimes(1));
+    expect(approveMock.mock.calls[0]).toHaveLength(2);
+  });
 });
 
 describe("Pending cards — a security operator", () => {

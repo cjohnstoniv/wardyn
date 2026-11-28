@@ -142,9 +142,15 @@ function RunDetailPage({ id }: { id: string }) {
     kind: ApprovalRequest["kind"];
   } | null>(null);
 
-  // A stable prompt: a poll that returns equal approvals must not hand the dialog a new object.
-  const decideHideAlways = !!mcpSandboxOf(approvals.find((a) => a.id === decide?.id)?.requested_scope);
-  const decidePrompt = React.useMemo(() => (decide ? { ...decide, hideAlways: decideHideAlways } : null), [decide, decideHideAlways]);
+  // A stable prompt: a poll that returns equal approvals must not hand the dialog a new object, so it is memoised on
+  // the values read from the row, not on the row.
+  const decideRow = approvals.find((a) => a.id === decide?.id);
+  const decideHideAlways = !!mcpSandboxOf(decideRow?.requested_scope);
+  const decideMaxScope = decideRow?.max_scope;
+  const decidePrompt = React.useMemo(
+    () => (decide ? { ...decide, hideAlways: decideHideAlways, maxScope: decideMaxScope } : null),
+    [decide, decideHideAlways, decideMaxScope],
+  );
 
   const copyLink = () => {
     if (!run) return;

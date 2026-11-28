@@ -122,4 +122,39 @@ describe("RunDetailScreen Approvals tab: a poll under an open dialog", () => {
     await waitFor(() => expect(approveMock).toHaveBeenCalledTimes(1));
     expect(approveMock).toHaveBeenCalledWith("egress-1", "checked the host", ...decisionArgs("once"));
   });
+
+  it("opens a request capped at Once on Once, with Until, This run and Always disabled, and sends the Once args", async () => {
+    const { user, dialog } = await openApprove(() => [{ ...EGRESS("egress-1", { host: "registry.example.test" }), max_scope: "once" }]);
+    expect(dialog.getByRole("radio", { name: once() })).toHaveAttribute("aria-checked", "true");
+    for (const label of [APPROVAL_SCOPE_LABEL.until, APPROVAL_SCOPE_LABEL.run, APPROVAL_SCOPE_LABEL.always]) {
+      expect(dialog.getByRole("radio", { name: new RegExp(`^${label}`) })).toBeDisabled();
+    }
+    await user.click(dialog.getByRole("button", { name: /^approve$/i }));
+    await waitFor(() => expect(approveMock).toHaveBeenCalledTimes(1));
+    expect(approveMock).toHaveBeenCalledWith("egress-1", "", ...decisionArgs("once"));
+  });
+
+  it("narrows a chosen This run to Once when a poll brings a Once cap, and keeps the reason", async () => {
+    let cap: ApprovalRequest["max_scope"];
+    const { user, dialog } = await openApprove(() => [{ ...EGRESS("egress-1", { host: "registry.example.test" }), max_scope: cap }]);
+    setField(dialog.getByRole("textbox"), "checked the host");
+    expect(dialog.getByRole("radio", { name: /^This run/ })).toHaveAttribute("aria-checked", "true");
+    cap = "once";
+    await act(() => vi.advanceTimersByTimeAsync(4000));
+    const again = within(screen.getByRole("dialog"));
+    expect(again.getByRole("radio", { name: once() })).toHaveAttribute("aria-checked", "true");
+    expect((again.getByRole("textbox") as HTMLTextAreaElement).value).toBe("checked the host");
+    await user.click(again.getByRole("button", { name: /^approve$/i }));
+    await waitFor(() => expect(approveMock).toHaveBeenCalledTimes(1));
+    expect(approveMock).toHaveBeenCalledWith("egress-1", "checked the host", ...decisionArgs("once"));
+  });
+
+  it("applies no cap to a credential request: it has no scope menu and approves with no scope args", async () => {
+    const cred = { id: "cred-1", run_id: "run-1", kind: "credential", requested_scope: {}, state: "PENDING", requested_at: new Date().toISOString(), max_scope: "once" } as ApprovalRequest;
+    const { user, dialog } = await openApprove(() => [cred]);
+    expect(dialog.queryByRole("radiogroup")).toBeNull();
+    await user.click(dialog.getByRole("button", { name: /^approve$/i }));
+    await waitFor(() => expect(approveMock).toHaveBeenCalledTimes(1));
+    expect(approveMock).toHaveBeenCalledWith("cred-1", "", ...decisionArgs("run"));
+  });
 });

@@ -40,6 +40,7 @@ import { ADO } from "../../lib/ado-entra-copy";
 import { APPROVALS } from "../../lib/approvals-copy";
 import { OIDC_HOLD_LANE, REAUTH_ROW, REAUTH_HEADING, REAUTH_SIGNED_IN_TOAST } from "./model-access-copy";
 import { OIDC_SIGN_IN } from "./copy/oidc-signin";
+import { aboveCap } from "./reason-dialog";
 import { useShellSetupStatus } from "./model-access-context";
 import { approvals as api } from "../../lib/api/approvals";
 import { HttpError, isAlreadyDecided } from "../../lib/api/core";
@@ -422,6 +423,12 @@ export function LiveApprovals({
 
   const confirmDeny = async () => {
     if (!denyTarget) return;
+    // The cap may have tightened since the dialog opened: narrow to Once and show its text before anything is sent.
+    const latest = pending.find((p) => p.id === denyTarget.request.id) ?? denyTarget.request;
+    if (latest.kind === "egress_domain" && aboveCap(denyTarget.scope, latest.max_scope)) {
+      setDenyTarget((t) => t && { ...t, scope: "once", until: undefined });
+      return;
+    }
     await decide(denyTarget.request, false, denyTarget.scope, denyTarget.until);
     setDenyTarget(null);
   };
@@ -673,6 +680,7 @@ export function LiveApprovals({
                 hasWorkspace={hasWorkspace}
                 securityOperator={securityOperator}
                 hideAlways={!!mcpSandbox}
+                maxScope={a.max_scope}
                 triggerClassName="rounded-l-none"
                 onPick={(scope, until) => decide(a, true, scope, until)}
               />
@@ -682,7 +690,8 @@ export function LiveApprovals({
               variant="outline"
               className={scoped ? "h-7 ml-1 rounded-r-none border-r-0" : "h-7 ml-1"}
               disabled={!canDecide(a) || busy === a.id}
-              onClick={() => setDenyTarget({ request: a, scope: "run" })}
+              // A row capped below This run is denied for Once: Until would need an expiry the bare button has no picker for.
+              onClick={() => setDenyTarget({ request: a, scope: scoped && aboveCap("run", a.max_scope) ? "once" : "run" })}
             >
               {busy === a.id && decidingSpinner ? (
                 <Loader2 className="size-3.5 animate-spin" />
@@ -697,6 +706,7 @@ export function LiveApprovals({
                 hasWorkspace={hasWorkspace}
                 securityOperator={securityOperator}
                 hideAlways={!!mcpSandbox}
+                maxScope={a.max_scope}
                 triggerClassName="rounded-l-none"
                 onPick={(scope, until) => setDenyTarget({ request: a, scope, until })}
               />

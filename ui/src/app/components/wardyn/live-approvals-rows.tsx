@@ -8,6 +8,8 @@ import { ChevronDown, Clock } from "lucide-react";
 import type { ApprovalRequest, ApprovalScope } from "../../lib/types";
 import { REAUTH_ROW, oidcHoldProvider, reauthAudience, reauthRowHint } from "./model-access-copy";
 import { OIDC_SIGN_IN } from "./copy/oidc-signin";
+import { DECIDERS_INBOX } from "./copy/deciders-inbox";
+import { aboveCap } from "./reason-dialog";
 import { useModelAccessDoor, useClaimModelAccessDoor, useShellSetupStatus } from "./model-access-context";
 import { resolveDoor } from "../../lib/model-access";
 import { OpenInUserView, viewOfPath } from "./console-view";
@@ -52,6 +54,7 @@ export function ScopeMenu({
   hasWorkspace,
   securityOperator,
   hideAlways = false,
+  maxScope,
   triggerClassName,
   onPick,
 }: {
@@ -62,6 +65,8 @@ export function ScopeMenu({
   securityOperator: boolean;
   // A hold from an MCP server's sandbox is decided for the run at most, so Always is not offered.
   hideAlways?: boolean;
+  // The governing unit rule's cap on how far one decision reaches; scopes wider than it are disabled.
+  maxScope?: ApprovalScope;
   triggerClassName?: string;
   onPick: (scope: ApprovalScope, until?: string) => void;
 }) {
@@ -88,6 +93,9 @@ export function ScopeMenu({
   const hints = verb === "approve" ? APPROVAL_SCOPE_HINT : DENY_SCOPE_HINT;
   const alwaysDisabled = !hasWorkspace || !securityOperator;
   const alwaysReason = !securityOperator ? SECURITY_ONLY_REASON : ALWAYS_NEEDS_WORKSPACE;
+
+  const capReason = maxScope ? DECIDERS_INBOX.SCOPE_CAP(APPROVAL_SCOPE_LABEL[maxScope].replace(/…$/, "")) : "";
+  const hintFor = (s: ApprovalScope) => (aboveCap(s, maxScope) ? capReason : hints[s]);
 
   const pick = (scope: ApprovalScope, until?: string) => {
     setOpen(false);
@@ -123,25 +131,25 @@ export function ScopeMenu({
         {!untilMode ? (
           <>
             {(["once", "run"] as const).map((s) => (
-              <button key={s} type="button" onClick={() => pick(s)} className={SCOPE_ITEM_CLS}>
+              <button key={s} type="button" disabled={aboveCap(s, maxScope)} onClick={() => pick(s)} className={SCOPE_ITEM_CLS}>
                 <span className="font-medium">{labels[s]}</span>
-                <span className="text-meta text-muted-foreground">{hints[s]}</span>
+                <span className="text-meta text-muted-foreground">{hintFor(s)}</span>
               </button>
             ))}
-            <button type="button" onClick={() => setUntilMode(true)} className={SCOPE_ITEM_CLS}>
+            <button type="button" disabled={aboveCap("until", maxScope)} onClick={() => setUntilMode(true)} className={SCOPE_ITEM_CLS}>
               <span className="font-medium">{labels.until}</span>
-              <span className="text-meta text-muted-foreground">{hints.until}</span>
+              <span className="text-meta text-muted-foreground">{hintFor("until")}</span>
             </button>
             {!hideAlways && (
               <button
                 type="button"
-                disabled={alwaysDisabled}
+                disabled={alwaysDisabled || aboveCap("always", maxScope)}
                 onClick={() => pick("always")}
                 className={SCOPE_ITEM_CLS}
               >
                 <span className="font-medium">{labels.always}</span>
                 <span className="text-meta text-muted-foreground">
-                  {alwaysDisabled ? alwaysReason : hints.always}
+                  {aboveCap("always", maxScope) ? capReason : alwaysDisabled ? alwaysReason : hints.always}
                 </span>
               </button>
             )}
