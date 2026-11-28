@@ -20,29 +20,22 @@ export interface ComposerChatProps {
   turns: readonly TurnUsage[];
   /** False while the assistant is not ready, or the chat has ended: nothing can be sent. */
   canSend: boolean;
+  /** Sends what the box holds; the box is the screen's to clear once the message is taken. */
   onSend: (text: string) => Promise<void>;
-  /** What the box holds when it first shows, for a chat that takes over from one with an unsent message. */
-  initialText?: string;
-  /** Told what the box holds each time it changes, so the screen can keep it across a new chat. */
-  onTextChange?: (text: string) => void;
+  /** What the box holds. The screen keeps it, so a message typed and not sent outlives a chat that a new one replaces. */
+  text: string;
+  onTextChange: (text: string) => void;
   /** Lines under the messages: the provider notice, the ended wording, an error. */
   children?: React.ReactNode;
 }
 
-export function ComposerChat({ items, letters, turns, canSend, onSend, initialText = "", onTextChange, children }: ComposerChatProps) {
-  const [text, setTextState] = React.useState(initialText);
-  const setText = (t: string) => {
-    setTextState(t);
-    onTextChange?.(t);
-  };
+export function ComposerChat({ items, letters, turns, canSend, onSend, text, onTextChange, children }: ComposerChatProps) {
   const [busy, setBusy] = React.useState(false);
   const send = async () => {
-    const typed = text;
-    if (typed.trim() === "" || busy || !canSend) return;
+    if (text.trim() === "" || busy || !canSend) return;
     setBusy(true);
     try {
-      await onSend(typed);
-      setText("");
+      await onSend(text);
     } catch {
       // The screen shows why; what was typed stays in the box.
     } finally {
@@ -81,7 +74,7 @@ export function ComposerChat({ items, letters, turns, canSend, onSend, initialTe
           rows={2}
           value={text}
           disabled={!canSend || busy}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => onTextChange(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
               e.preventDefault();

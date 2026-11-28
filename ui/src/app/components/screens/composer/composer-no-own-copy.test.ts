@@ -19,6 +19,7 @@ describe("Composer components render no copy of their own", () => {
     "composer-trail.tsx",
     "composer-draft-panel.tsx",
     "composer-phone.tsx",
+    "composer-session.ts",
     "editor/checks-strip.tsx",
     "editor/dropped-hosts.tsx",
     "editor/edit-queue.ts",
