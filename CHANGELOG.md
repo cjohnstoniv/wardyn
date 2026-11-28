@@ -17,6 +17,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - The AI composer's run draft is now an editor: accept, discard or edit each proposed part, see the server's checks after every change, and send the draft on to New run's review.
 - Assistant drafts: a run, template or unit save made from your own assistant draft is marked on its audit row, and a held unit change stores the session id; the mark changes no verdict, risk or approval count.
 - Restrictions can combine over every user type a person's sign-in matches, not only the highest-priority one. Recorded only by default (`governance.restriction.alert`); applied with `WARDYN_IDENTITY_NARROWING=enforce` (#4073).
+- A unit or group decider approving an egress host request needs the same `egress_host` grant on that host as the run's owner. By default this is recorded only (`approval.authority.alert`); `WARDYN_IDENTITY_NARROWING=enforce` refuses the approve. Other approval kinds are unchanged (#4073).
 
 ### Changed
 
