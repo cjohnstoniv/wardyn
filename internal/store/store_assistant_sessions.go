@@ -423,8 +423,10 @@ func AssistantTurnEndFor(evs []types.AssistantEvent, payload []byte) (stamped []
 			return nil, &ends[i]
 		}
 	}
-	obj := map[string]json.RawMessage{}
-	_ = json.Unmarshal(payload, &obj)
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(payload, &obj) != nil || obj == nil {
+		obj = map[string]json.RawMessage{} // a payload that is not an object keeps only the turn it ends
+	}
 	obj["turn_seq"], _ = json.Marshal(turn)
 	stamped, _ = json.Marshal(obj)
 	return stamped, nil

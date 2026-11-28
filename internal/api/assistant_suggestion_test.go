@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -302,5 +303,38 @@ func TestAssistantTurnEndRefusedWithNoRecorder(t *testing.T) {
 	}
 	if owed, err := assistantOwedTurns(t.Context(), f, s.ID); err != nil || len(owed) != 1 {
 		t.Errorf("owed turns = %v (%v), want the one turn_end", owed, err)
+	}
+}
+
+// A turn_end whose payload is an explicit null is refused at the door while a turn is outstanding, and nothing is
+// stored; an omitted payload is the empty object and ends the turn. The store's placement of an end whose payload
+// is not an object keeps only the turn it ends.
+func TestAssistantTurnEndNullPayload(t *testing.T) {
+	site, bind := assistantTwoProviders()
+	f := newAssistantFake(site)
+	srv, _ := assistantSessionServer(t, f)
+	person := "sub-null-" + uuid.NewString()
+	run := f.seedRun(t, person)
+	s := assistantLiveSession(person, &run, bind)
+	f.seed(s, types.AssistantEvent{Seq: 1, Kind: types.AssistantEventState, Payload: json.RawMessage(`{"state":"records","records":[]}`)},
+		types.AssistantEvent{Seq: 2, Kind: types.AssistantEventUserMessage, Payload: json.RawMessage(`{"turn":"hi"}`)})
+	rec := httptest.NewRecorder()
+	srv.handleAssistantPostEvent(rec, assistantRunRequest(http.MethodPost, "/api/v1/internal/assistant/events",
+		`{"session_id":"`+s.ID.String()+`","kind":"turn_end","payload":null}`, run))
+	wantReason(t, rec, http.StatusBadRequest, reasonInvalidRequestBody)
+	if n := len(f.eventsOf(s.ID)); n != 2 {
+		t.Fatalf("the refused end left %d events, want the 2 seeded", n)
+	}
+	rec = httptest.NewRecorder()
+	srv.handleAssistantPostEvent(rec, assistantRunRequest(http.MethodPost, "/api/v1/internal/assistant/events",
+		`{"session_id":"`+s.ID.String()+`","kind":"turn_end"}`, run))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("an omitted payload = %d %s, want 202", rec.Code, rec.Body)
+	}
+	for _, bad := range []string{"null", "[1]", "{", `"x"`} {
+		stamped, repeat := store.AssistantTurnEndFor(f.eventsOf(s.ID)[:2], []byte(bad))
+		if repeat != nil || string(stamped) != `{"turn_seq":2}` {
+			t.Errorf("placing an end with payload %s = %s, %v; want only the turn it ends", bad, stamped, repeat)
+		}
 	}
 }

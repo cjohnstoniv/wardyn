@@ -250,15 +250,16 @@ func (s *Server) handleAssistantPostEvent(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusAccepted, map[string]any{"seq": stored.Seq})
 }
 
-// assistantRunPayloadOK refuses a payload that is not a JSON object, a state payload that names a turn (the run
-// cannot write a reset of its own), and any payload with records: only the server writes the records a session
-// began with, and the audit row's prompt digest is taken from them.
+// assistantRunPayloadOK refuses a payload that is not a JSON object (an explicit null included; an omitted one is
+// the empty object), a state payload that names a turn (the run cannot write a reset of its own), and any payload
+// with records: only the server writes the records a session began with, and the audit row's prompt digest is
+// taken from them.
 func assistantRunPayloadOK(ev assistantRunEvent) bool {
 	if len(ev.Payload) == 0 {
 		return true
 	}
 	var obj map[string]json.RawMessage
-	if json.Unmarshal(ev.Payload, &obj) != nil {
+	if json.Unmarshal(ev.Payload, &obj) != nil || obj == nil {
 		return false
 	}
 	_, named := obj["turn"]
