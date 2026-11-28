@@ -52,6 +52,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Wardyn checks the Mac's last accepted device certificate report at every placement. A report counts from the time Wardyn recorded it until just before it is 12 hours old. A time ahead of the server clock becomes current when that clock catches up. A Mac can also qualify again by sending a fresh report.
 - The MDM device CRL is used only from its this-update time up to its next-update time, whether just fetched or read from the cache; a list that is not yet valid never replaces one still in force, and with none in force Macs are refused.
 - A repeating schedule's start booked while its schedule was being deleted, or its owner's run tasks erased, no longer keeps its task text in the answer kept for a retry of the booking, in its extra containers' commands or in its Run again document. The run is held back from starting until that cleanup is done, and a later sweep finishes it, after a restart, after another cancel of the run, and with `WARDYN_SCHEDULED_RUNS` off. Migration `0434_agent_runs_tasks_erased_idx` adds an index on `agent_runs` for that sweep.
+- The Audit page now words a kill row by what was recorded: "Killed" only for a kill that completed, "Stop pending" while the sandbox's stop awaits confirmation, "Cancelled" for a run that never started, "Kill failed" when part of the kill failed, and "Kill requested" on older rows with no recorded outcome.
+- The Audit page keeps its rows in the feed's order: a day's rows are grouped only while they sit next to each other, so a Tuesday row after a Monday row no longer moves up under the earlier Tuesday heading.
 
 ### Before you upgrade
 
