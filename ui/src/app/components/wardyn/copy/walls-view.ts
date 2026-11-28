@@ -13,6 +13,10 @@ export const WALLS_VIEW = {
   PLINTH_VM: "VM", // PROPOSED
   PLINTH_MACOS: "macOS", // PROPOSED
   EXIT_DOOR: "Exit door", // PROPOSED
+  // Marks the scene draws: an impact's count, an unclassified impact, and the hold at the door with its count.
+  IMPACT_TIMES: (n: number) => `×${n}`, // PROPOSED
+  IMPACT_UNKNOWN: "?", // PROPOSED
+  HOLD_MARK: (label: string, n: number) => `${label} · +${n}`, // PROPOSED
 
   // Wall strata, by policy layer. A layer this console predates shows its raw name.
   LAYER: {

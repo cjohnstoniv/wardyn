@@ -31,9 +31,16 @@ import type { RunScene } from "../walls-model";
 import type { ImpactQueue } from "../walls-store";
 import { buildBadge } from "./badge";
 import { buildExitDoor } from "./exit-door";
+import { buildHolds, updateHolds } from "./holds";
+import { createImpactLayer, MAX_IMPACT_LABELS } from "./impacts";
+import { buildInnerNodes } from "./inner-nodes";
 import { materialFor } from "./materials";
+import { applyFold, buildOrgGates } from "./org-gates";
+import { buildPaths } from "./paths";
 import { useComposer } from "./post";
 import { buildRooms } from "./rooms";
+import { buildStruck } from "./struck";
+import { createTraffic } from "./traffic";
 import { buildWallStrata } from "./wall-strata";
 
 CameraControls.install({ THREE: { Vector2, Vector3, Vector4, Quaternion, Matrix4, Spherical, Box3, Sphere, Raycaster } });
@@ -67,7 +74,18 @@ interface SceneLabel {
 }
 
 function buildGroups(scene: RunScene): Group[] {
-  return [buildRooms(scene, materialFor), buildExitDoor(scene, materialFor), buildWallStrata(scene, materialFor), buildBadge(scene, materialFor)];
+  // The order sets which labels the overlay shows first: the building, then the gates and inner nodes, then the paths.
+  return [
+    buildRooms(scene, materialFor),
+    buildExitDoor(scene, materialFor),
+    buildWallStrata(scene, materialFor),
+    buildBadge(scene, materialFor),
+    buildOrgGates(scene, materialFor),
+    buildInnerNodes(scene, materialFor),
+    buildHolds(scene, materialFor),
+    buildPaths(scene, materialFor),
+    buildStruck(scene, materialFor),
+  ];
 }
 
 function labelsOf(groups: Group[]): SceneLabel[] {
@@ -86,19 +104,34 @@ function disposeGeometries(groups: Group[]) {
   for (const g of groups) g.traverse((o) => (o instanceof Mesh || o instanceof Line) && o.geometry.dispose());
 }
 
-/** The model node a raycast hit belongs to: the nearest `userData.nodeId` on the object or its parents. */
+/** The model node a raycast hit belongs to: a LineSegments' segment (two vertices each) or an InstancedMesh's
+ *  instance by its id list, else the nearest `userData.nodeId` on the object or its parents. */
 export function nodeIdOf(hit: Intersection): string | null {
+  const segments = hit.object.userData.segmentNodeIds as string[] | undefined;
+  if (segments && hit.index !== undefined) return segments[Math.floor(hit.index / 2)] ?? null;
+  const instances = hit.object.userData.instanceNodeIds as string[] | undefined;
+  if (instances && hit.instanceId !== undefined) return instances[hit.instanceId] ?? null;
   for (let o: Object3D | null = hit.object; o; o = o.parent) if (typeof o.userData.nodeId === "string") return o.userData.nodeId;
   return null;
 }
 
-export default function RunSceneCanvas({ scene, quality, reducedMotion, live, folded, homeSignal, selectedId, onPick }: RunSceneCanvasProps) {
+/** Whether an object and every parent are visible: a folded cluster's hidden proxies are neither drawn nor picked. */
+function shown(o: Object3D): boolean {
+  for (let p: Object3D | null = o; p; p = p.parent) if (!p.visible) return false;
+  return true;
+}
+
+export default function RunSceneCanvas({ scene, quality, reducedMotion, live, folded, homeSignal, selectedId, impactsRef, onPick }: RunSceneCanvasProps) {
   const wrapRef = React.useRef<HTMLDivElement>(null);
   const labelEls = React.useRef<(HTMLSpanElement | null)[]>([]);
   const groups = React.useMemo(() => buildGroups(scene), [scene]);
   React.useEffect(() => () => disposeGeometries(groups), [groups]);
   const labels = React.useMemo(() => labelsOf(groups), [groups]);
   const always = live && !reducedMotion;
+  const impactEls = React.useRef<(HTMLSpanElement | null)[]>([]);
+  React.useLayoutEffect(() => {
+    for (const g of groups) applyFold(g, folded);
+  }, [groups, folded]);
 
   return (
     <div ref={wrapRef} className="relative h-[60vh] min-h-80 w-full overflow-hidden">
@@ -117,6 +150,7 @@ export default function RunSceneCanvas({ scene, quality, reducedMotion, live, fo
         <Controls homeSignal={homeSignal} reducedMotion={reducedMotion} />
         <Picker groups={groups} onPick={onPick} />
         <Labels labels={labels} elsRef={labelEls} />
+        <Motion scene={scene} groups={groups} animate={always} impactsRef={impactsRef} elsRef={impactEls} />
         <Draw quality={quality} wrapRef={wrapRef} />
         <Redraw scene={scene} quality={quality} folded={folded} selectedId={selectedId} always={always} />
       </Canvas>
@@ -135,6 +169,16 @@ export default function RunSceneCanvas({ scene, quality, reducedMotion, live, fo
           >
             {l.text}
           </span>
+        ))}
+        {Array.from({ length: MAX_IMPACT_LABELS }, (_, i) => (
+          <span
+            key={`impact:${i}`}
+            ref={(el) => {
+              impactEls.current[i] = el;
+            }}
+            style={{ visibility: "hidden" }}
+            className="absolute left-0 top-0 whitespace-nowrap text-meta text-muted-foreground"
+          />
         ))}
       </div>
     </div>
@@ -242,6 +286,7 @@ function Picker({ groups, onPick }: { groups: Group[]; onPick(id: string): void 
       const r = el.getBoundingClientRect();
       ray.setFromCamera(new Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
       for (const hit of ray.intersectObjects(latest.current.groups, true)) {
+        if (!shown(hit.object)) continue;
         const id = nodeIdOf(hit);
         if (id) {
           latest.current.onPick(id);
@@ -268,6 +313,10 @@ function Labels({ labels, elsRef }: { labels: SceneLabel[]; elsRef: React.RefObj
     labels.forEach((l, i) => {
       const el = elsRef.current[i];
       if (!el) return;
+      if (!shown(l.object)) {
+        el.style.visibility = "hidden";
+        return;
+      }
       l.object.updateWorldMatrix(true, false);
       v.setFromMatrixPosition(l.object.matrixWorld).project(state.camera);
       if (v.z < -1 || v.z > 1) {
@@ -279,4 +328,59 @@ function Labels({ labels, elsRef }: { labels: SceneLabel[]; elsRef: React.RefObj
     });
   });
   return null;
+}
+
+// What moves: the comets, the impact marks and the hold's pulse, in one frame callback before the render. The two
+// layers live for the canvas's life, across scene rebuilds. `animate` is the frameloop rule (live and no reduced
+// motion), which is also what keeps the canvas drawing every frame: when it is false each layer draws its end state
+// on the frame a change asked for (a beat, a pick, a fold) and asks for no further frame. The impact labels are
+// written straight to their elements.
+function Motion(props: {
+  scene: RunScene;
+  groups: Group[];
+  animate: boolean;
+  impactsRef: React.RefObject<ImpactQueue>;
+  elsRef: React.RefObject<(HTMLSpanElement | null)[]>;
+}) {
+  const traffic = React.useMemo(() => createTraffic(), []);
+  // The viewport is set again on every frame, from the canvas's size.
+  const impacts = React.useMemo(() => createImpactLayer({ width: 1, height: 1 }), []);
+  React.useEffect(
+    () => () => {
+      traffic.dispose();
+      impacts.dispose();
+    },
+    [traffic, impacts],
+  );
+  const latest = React.useRef(props);
+  latest.current = props;
+  const v = React.useMemo(() => new Vector3(), []);
+
+  useFrame((state) => {
+    const { scene, groups, animate, impactsRef, elsRef } = latest.current;
+    const now = performance.now();
+    const { width, height } = state.size;
+    const project = (p: Vector3) => {
+      v.copy(p).project(state.camera);
+      return v.z < -1 || v.z > 1 ? null : { x: ((v.x + 1) / 2) * width, y: ((1 - v.y) / 2) * height };
+    };
+    traffic.update(scene, now, animate);
+    impacts.update({ scene, queue: impactsRef.current, nowMs: now, animate, viewport: { width, height }, project });
+    updateHolds(groups, now, animate);
+    impacts.labels.forEach((slot, i) => {
+      const el = elsRef.current[i];
+      if (!el) return;
+      const at = slot.shown ? project(slot.object.position) : null;
+      el.style.visibility = at ? "visible" : "hidden";
+      if (!at) return;
+      el.textContent = slot.text;
+      el.style.transform = `translate(${at.x}px, ${at.y}px) translate(-50%, -100%)`;
+    });
+  });
+  return (
+    <>
+      <primitive object={traffic.group} />
+      <primitive object={impacts.group} />
+    </>
+  );
 }

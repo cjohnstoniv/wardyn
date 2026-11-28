@@ -6,16 +6,24 @@
 // @vitest-environment node
 
 // The run scene's builders, with no renderer: what each group draws from the model, which objects are pickable, the
-// tones the unit view may use, and the drawables budget.
+// tones the unit view may use, the paths' segment ids, the proxy fold, and the drawables budget with the impact,
+// traffic and beacon layers at full capacity.
 import { InstancedMesh, Line, LineSegments, Mesh, type Object3D, Points, type Group } from "three";
 import { describe, expect, it } from "vitest";
-import type { RunWalls, WallsCounters, WallsRunItem, WallsUnit, WallsUnitCounters } from "../../../../lib/api/walls-view";
-import { buildRunModel, buildUnitRunModel, type RunScene, type SceneNode, type Tone } from "../walls-model";
+import type { RunWalls, WallsCounters, WallsFrame, WallsRunItem, WallsUnit, WallsUnitCounters } from "../../../../lib/api/walls-view";
+import { applyFrame, buildRunModel, buildUnitRunModel, type RunScene, type SceneNode, type Tone } from "../walls-model";
 import { buildBadge } from "./badge";
 import { buildExitDoor } from "./exit-door";
+import { buildHolds } from "./holds";
+import { createImpactLayer } from "./impacts";
+import { buildInnerNodes } from "./inner-nodes";
 import { type MaterialUse, materialFor } from "./materials";
+import { applyFold, buildOrgGates } from "./org-gates";
+import { buildPaths, sceneLayout } from "./paths";
 import { qualityAfterWindow } from "./quality";
 import { buildRooms } from "./rooms";
+import { buildStruck } from "./struck";
+import { createTraffic } from "./traffic";
 import { buildWallStrata } from "./wall-strata";
 
 const RUN = "11111111-2222-3333-4444-555555555555";
@@ -80,7 +88,75 @@ const unitScene = (): RunScene =>
     [UNIT_A],
   );
 
-const build = (s: RunScene): Group[] => [buildRooms(s, materialFor), buildExitDoor(s, materialFor), buildWallStrata(s, materialFor), buildBadge(s, materialFor)];
+// 62 hosts and 2 wildcards; a direct gate and two corporate proxies; two internal hosts, the control plane and the
+// secret store; a hairpin through each proxy; two holds and three struck rows.
+const HOSTS = Array.from({ length: 62 }, (_, i) => `h${i}.example`);
+const INNER = ["git", "mirror", "cp", "store"];
+const bigSecurityBody = (): RunWalls => ({
+  ...securityBody(),
+  paths: [...HOSTS.map((entry) => ({ entry, kind: "host" as const })), { entry: "*.cdn.example", kind: "wildcard" }, { entry: "*", kind: "allow_all" }],
+  exits: HOSTS.map((path, i) => {
+    if (i < 2) return { path, route: "internal" as const, gate: i ? "up2" : "up1", inner: INNER[i], hairpin: true };
+    if (i % 3 === 0) return { path, route: "internal" as const, inner: INNER[i % 4], hairpin: false };
+    return { path, route: i % 3 === 1 ? ("direct" as const) : ("upstream" as const), gate: i % 3 === 1 ? "direct" : i % 2 ? "up1" : "up2", hairpin: false };
+  }),
+  gates: [
+    { id: "direct", kind: "direct", ordinal: 0, source: "site" },
+    { id: "up1", kind: "upstream", ordinal: 1, source: "site", ca_trusted: true },
+    { id: "up2", kind: "upstream", ordinal: 2, source: "runner" },
+  ],
+  inner: [
+    { id: "git", kind: "internal_host", label: "git.corp" },
+    { id: "mirror", kind: "redirect", label: "npm mirror" },
+    { id: "cp", kind: "control_plane", label: "Control plane" },
+    { id: "store", kind: "secret_store", label: "Secret store" },
+  ],
+  struck: [
+    { entry: "a.example", field: "allowed_domains", cause: "narrowed", removed_by: { layer: "unit", name: "L-unit", verified: true } },
+    { entry: "b.example", field: "allowed_domains", cause: "narrowed", removed_by: { layer: "unit", verified: false } },
+    { entry: "c.example", field: "denied_domains", cause: "narrowed" },
+  ],
+  holds: [
+    { id: "ap1", kind: "egress", requested_at: "2026-11-26T10:00:00Z" },
+    { id: "ap2", kind: "egress", requested_at: "2026-11-26T10:01:00Z" },
+  ],
+});
+const bigUnitScene = (): RunScene =>
+  buildUnitRunModel(
+    item(),
+    units,
+    Array.from({ length: 500 }, (_, i) => ({ run_id: RUN, host: `u${i}.example`, port: 443, counters: unitCounters() })),
+    [UNIT_A],
+  );
+
+const build = (s: RunScene): Group[] => [
+  buildRooms(s, materialFor),
+  buildExitDoor(s, materialFor),
+  buildWallStrata(s, materialFor),
+  buildBadge(s, materialFor),
+  buildOrgGates(s, materialFor),
+  buildInnerNodes(s, materialFor),
+  buildHolds(s, materialFor),
+  buildPaths(s, materialFor),
+  buildStruck(s, materialFor),
+];
+
+// A beat with one decision of every impact class, so every tone the projection's impacts can take is made.
+const everyClass = (s: RunScene): WallsFrame => ({
+  t: "2026-11-26T10:00:00Z",
+  window_ms: 1000,
+  runs: [{ run_id: s.run.id, counters: unitCounters(), hosts: [], samples: ["refused", "held", "fault", "unclassified"].map((c, i) => ({ id: `x${i}`, class: c })) }],
+});
+
+/** The scene's groups plus the impact, comet and beacon layers at full capacity: every per-tone mesh the fixture's
+ *  tones can create, as if all were visible at once. */
+function fullCapacity(s: RunScene): Group[] {
+  const traffic = createTraffic();
+  for (const l of sceneLayout(s).lines) if (l.comets) traffic.meshFor(l.tone);
+  const impacts = createImpactLayer({ width: 1280, height: 720 });
+  for (const i of applyFrame(s, everyClass(s), 0).impacts) impacts.meshFor(i.tone);
+  return [...build(s), traffic.group, impacts.group];
+}
 
 const allNodes = (s: RunScene): SceneNode[] => [...s.strata, ...s.paths, ...s.exits, ...s.gates, ...s.inner, ...s.struck, ...s.holds, ...s.grants, ...s.doors];
 
@@ -107,13 +183,22 @@ const fixtures: [string, RunScene][] = [
   ["security fence, sealed", buildRunModel(securityBody({ confinement_class: "CC1", egress: "sealed" }))],
   ["security, egress not said", buildRunModel(securityBody({ egress: undefined }))],
   ["unit VM", unitScene()],
+  ["security, 64 paths, 3 gates and 4 inner nodes", buildRunModel(bigSecurityBody())],
+  ["unit, 500 hosts", bigUnitScene()],
+];
+
+/** Every node id an object names: its own, one per LineSegments segment, or one per InstancedMesh instance. */
+const idsOf = (o: Object3D): string[] => [
+  ...(typeof o.userData.nodeId === "string" ? [o.userData.nodeId as string] : []),
+  ...((o.userData.segmentNodeIds as string[] | undefined) ?? []),
+  ...((o.userData.instanceNodeIds as string[] | undefined) ?? []),
 ];
 
 describe("the run scene's builders", () => {
   it.each(fixtures)("%s: every pickable object is a model node, and every drawable carries its tone's material", (_, s) => {
     const groups = build(s);
     const ids = new Set(allNodes(s).map((n) => n.id));
-    const picked = objects(groups).flatMap((o) => (typeof o.userData.nodeId === "string" ? [o.userData.nodeId as string] : []));
+    const picked = objects(groups).flatMap(idsOf);
     expect(picked.length).toBeGreaterThan(0);
     for (const id of picked) expect(ids.has(id), id).toBe(true);
     // Every stratum, and the seam when there is one, can be picked.
@@ -157,13 +242,52 @@ describe("the run scene's builders", () => {
   });
 
   it("gives the unit view no danger or warning drawable", () => {
-    const tones = objects(build(unitScene())).filter(isDrawable).map((o) => o.userData.tone);
+    const tones = [unitScene(), bigUnitScene()].flatMap((s) => objects(fullCapacity(s)).filter(isDrawable).map((o) => o.userData.tone));
     expect(tones.length).toBeGreaterThan(0);
     expect(tones.filter((t) => t === "danger" || t === "warning")).toEqual([]);
   });
 
+  it("draws each (class, tone) of path as one LineSegments with one node id per segment", () => {
+    for (const s of [buildRunModel(bigSecurityBody()), bigUnitScene()]) {
+      const segs = objects([buildPaths(s, materialFor), buildStruck(s, materialFor)]).filter((o): o is LineSegments => o instanceof LineSegments);
+      const keys = segs.map((o) => o.name);
+      expect(new Set(keys).size, keys.join(" ")).toBe(keys.length);
+      for (const o of segs) expect((o.userData.segmentNodeIds as string[]).length, o.name).toBe(o.geometry.getAttribute("position").count / 2);
+      const drawn = new Set(segs.flatMap(idsOf));
+      for (const p of s.paths) expect(drawn.has(p.id), p.id).toBe(true);
+      for (const n of s.struck) expect(drawn.has(n.id), n.id).toBe(true);
+    }
+    // The unit view draws one egress line and one beacon mesh, and every path ends past the org exit.
+    const unit = bigUnitScene();
+    expect(objects([buildPaths(unit, materialFor)]).filter((o) => o instanceof LineSegments).map((o) => o.name)).toEqual(["paths:egress:cyan"]);
+    const exitZ = sceneLayout(unit).orgZ;
+    for (const p of unit.paths) expect(sceneLayout(unit).ends.get(p.id)!.z, p.id).toBeGreaterThan(exitZ);
+  });
+
+  it("runs a hairpin out to its proxy and back in to its inner node, and lands an internal path on the terrace", () => {
+    const s = buildRunModel(bigSecurityBody());
+    const L = sceneLayout(s);
+    const hair = L.lines.find((l) => l.nodeId === "path:h0.example")!;
+    expect(hair.points.at(-2)!.equals(L.nodes.get("gate:up1")!)).toBe(true);
+    expect(hair.points.at(-1)!.equals(L.nodes.get("inner:git")!)).toBe(true);
+    const internal = L.lines.find((l) => l.nodeId === "path:h3.example")!;
+    expect(internal.points.at(-1)!.equals(L.nodes.get("inner:store")!)).toBe(true);
+    expect(internal.points.some((p) => p.z >= L.orgZ)).toBe(false);
+    // A wildcard is a fan from the door: no room segment and no comets.
+    const fan = L.lines.find((l) => l.nodeId === "path:*.cdn.example")!;
+    expect([fan.cls, fan.comets]).toEqual(["fan", false]);
+  });
+
+  it("folding shows the cluster and hides its proxies, and unfolding the reverse", () => {
+    const g = buildOrgGates(buildRunModel(bigSecurityBody()), materialFor);
+    const vis = () => Object.fromEntries(g.children.map((o) => [o.userData.nodeId, o.visible]));
+    expect(vis()).toEqual({ "gate:direct": true, "gate:cluster": true, "gate:up1": false, "gate:up2": false });
+    applyFold(g, false);
+    expect(vis()).toEqual({ "gate:direct": true, "gate:cluster": false, "gate:up1": true, "gate:up2": true });
+  });
+
   it("drawables at most 130", () => {
-    const counts = fixtures.map(([, s]) => drawables(build(s)));
+    const counts = fixtures.map(([, s]) => drawables(fullCapacity(s)));
     const largest = Math.max(...counts);
     expect(largest).toBeGreaterThan(0);
     expect(largest, `largest fixture draws ${largest}`).toBeLessThanOrEqual(130);
