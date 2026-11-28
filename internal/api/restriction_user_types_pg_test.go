@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -260,6 +261,138 @@ func TestUserTypeRestrictions_OwnerReviveEnforced(t *testing.T) {
 	}
 	if !slices.Contains(c.deny, "x.example") || !slices.Contains(c.restrictionIDs, r.ID) {
 		t.Errorf("owner revive: deny %v ids %v, want R met", c.deny, c.restrictionIDs)
+	}
+}
+
+// utFlakyStore is the store whose user-type read fails from its failFrom-th call on: a revive reads the
+// owner's subjects once for the captured restrictions and once more for the derivation.
+type utFlakyStore struct {
+	store.PG
+	calls    atomic.Int32
+	failFrom int32
+}
+
+func (f *utFlakyStore) GetUserType(ctx context.Context, id string) (types.UserType, error) {
+	if f.calls.Add(1) >= f.failFrom {
+		return types.UserType{}, errors.New("user type store down")
+	}
+	return f.PG.GetUserType(ctx, id)
+}
+
+// utRevivedOwnerRun is the owner's run launched before R existed: it captured nothing.
+func utRevivedOwnerRun() types.AgentRun {
+	return types.AgentRun{ID: uuid.New(), CreatedBy: utSub, UserType: "engineer"}
+}
+
+// TestUserTypeRestrictions_OwnerReviveUnusableSnapshot: a restriction on a second matched type, added after
+// the run launched, binds the owner's revive as it binds a launch, whatever state the owner's group snapshot
+// is in. Only an operator's revive, which has no owner identity, keeps the captured list.
+func TestUserTypeRestrictions_OwnerReviveUnusableSnapshot(t *testing.T) {
+	addR := func(e *utEnv) types.Restriction {
+		return seedRestriction(t, e.govEnv, "ut-contractor-floor", types.RestrictionSpec{DeniedDomains: strs("x.example")}, types.RestrictionLimits{},
+			types.RestrictionMember{SubjectType: types.CapabilitySubjectUserType, Subject: "contractor"})
+	}
+	// A pre-snapshot session: no group snapshot at all, not an empty one.
+	noSnapshot := func() context.Context {
+		return withOIDCUserType(memberCtxFor(utSub), "engineer")
+	}
+	unusable := map[string]func() context.Context{"truncated": utTruncated, "stale": noSnapshot}
+	for name, ctxFn := range unusable {
+		t.Run("owner revive: "+name+" snapshot, enforce, is refused", func(t *testing.T) {
+			e, _ := newUTEnv(t, identityNarrowingEnforce, false)
+			addR(e)
+			list, err := e.srv.reviveIdentityRestrictions(ctxFn(), utRevivedOwnerRun())
+			if !errors.Is(err, errGroupsSnapshotStale) {
+				t.Fatalf("owner revive: %v %v, want %v", list, err, errGroupsSnapshotStale)
+			}
+			if n := e.staleRefusals(); n != 1 {
+				t.Errorf("owner revive: %d authz.denied rows naming %s, want 1", n, authz.ReasonGroupsSnapshotStale)
+			}
+			// What reaches the client: 403 groups_snapshot_stale, not a 503 for an unreadable owner.
+			if _, rerr := e.srv.reviveCeiling(ctxFn(), utRevivedOwnerRun(), types.ActorHuman, utSub); rerr == nil ||
+				rerr.status != http.StatusForbidden || rerr.reason != reasonGroupsSnapshotStale {
+				t.Errorf("owner revive ceiling: %+v, want 403 %s", rerr, reasonGroupsSnapshotStale)
+			}
+		})
+		t.Run("owner revive: "+name+" snapshot, audit, records the alert", func(t *testing.T) {
+			e, _ := newUTEnv(t, identityNarrowingAudit, false)
+			addR(e)
+			list, err := e.srv.reviveIdentityRestrictions(ctxFn(), utRevivedOwnerRun())
+			if err != nil || len(list) != 0 {
+				t.Fatalf("owner revive: %v %v, want the captured list and no error", list, err)
+			}
+			a := e.alerts(t)
+			if len(a) != 1 || !a[0].Unresolvable || a[0].UserType != "engineer" || a[0].Mode != "audit" {
+				t.Errorf("owner revive: alerts %+v, want one unresolvable", a)
+			}
+			if n := e.staleRefusals(); n != 0 {
+				t.Errorf("owner revive: %d refusal rows, want none", n)
+			}
+			if c, rerr := e.srv.reviveCeiling(ctxFn(), utRevivedOwnerRun(), types.ActorHuman, utSub); rerr != nil || slices.Contains(c.deny, "x.example") {
+				t.Errorf("owner revive ceiling: deny %v %+v, want the revive resolved without R", c.deny, rerr)
+			}
+		})
+	}
+	// The owner's stamped type was deleted after sign-in: a launch refuses it in either mode, so does a revive.
+	for _, mode := range []string{identityNarrowingEnforce, identityNarrowingAudit} {
+		t.Run("owner revive: "+mode+", a deleted user type is refused", func(t *testing.T) {
+			e, _ := newUTEnv(t, mode, false)
+			addR(e)
+			ghost := withOIDCUserType(utPersonCtx(), "ghost-type")
+			if list, err := e.srv.reviveIdentityRestrictions(ghost, utRevivedOwnerRun()); !errors.Is(err, errUserTypeUnknown) {
+				t.Fatalf("owner revive: %v %v, want %v", list, err, errUserTypeUnknown)
+			}
+			if _, rerr := e.srv.reviveCeiling(ghost, utRevivedOwnerRun(), types.ActorHuman, utSub); rerr == nil ||
+				rerr.status != http.StatusForbidden || rerr.reason != string(authz.ReasonUserTypeUnknown) {
+				t.Errorf("owner revive ceiling: %+v, want 403 %s", rerr, authz.ReasonUserTypeUnknown)
+			}
+		})
+	}
+	t.Run("owner revive: no restriction on another type, truncated snapshot, enforce, is not refused", func(t *testing.T) {
+		e, _ := newUTEnv(t, identityNarrowingEnforce, false)
+		seedRestriction(t, e.govEnv, "ut-engineer-floor", types.RestrictionSpec{DeniedDomains: strs("y.example")}, types.RestrictionLimits{},
+			types.RestrictionMember{SubjectType: types.CapabilitySubjectUserType, Subject: "engineer"})
+		if _, err := e.srv.reviveIdentityRestrictions(utTruncated(), utRevivedOwnerRun()); err != nil {
+			t.Errorf("owner revive: %v, want no refusal while no restriction names another type", err)
+		}
+	})
+	t.Run("owner revive: a failed subject read, enforce, is refused", func(t *testing.T) {
+		e, _ := newUTEnv(t, identityNarrowingEnforce, false)
+		addR(e)
+		flaky := &utFlakyStore{PG: e.pg, failFrom: 2}
+		srv := e.otherServer(func(c *Config) { c.Store = flaky })
+		list, err := srv.reviveIdentityRestrictions(utPersonCtx(), utRevivedOwnerRun())
+		if err == nil {
+			t.Fatalf("owner revive: %v, want the read failure returned", list)
+		}
+		if n := flaky.calls.Load(); n < 2 {
+			t.Errorf("owner revive: %d subject reads, want the second one reached", n)
+		}
+	})
+	t.Run("owner revive: a usable snapshot still adds the restriction", func(t *testing.T) {
+		e, _ := newUTEnv(t, identityNarrowingEnforce, false)
+		r := addR(e)
+		list, err := e.srv.reviveIdentityRestrictions(utPersonCtx(), utRevivedOwnerRun())
+		if err != nil || !slices.ContainsFunc(list, func(x types.Restriction) bool { return x.ID == r.ID }) {
+			t.Errorf("owner revive: %v %v, want R", list, err)
+		}
+	})
+	for _, mode := range []string{identityNarrowingEnforce, identityNarrowingAudit} {
+		t.Run("operator revive: "+mode+", keeps the captured list", func(t *testing.T) {
+			e, _ := newUTEnv(t, mode, false)
+			addR(e)
+			operator := withOIDCUserType(treeCtx("sub-operator", nil, ""), "engineer")
+			list, err := e.srv.reviveIdentityRestrictions(operator, utRevivedOwnerRun())
+			if err != nil || len(list) != 0 {
+				t.Errorf("operator revive: %v %v, want the captured list and no error", list, err)
+			}
+			if a := e.alerts(t); len(a) != 0 {
+				t.Errorf("operator revive: %d alert rows, want none", len(a))
+			}
+			if n := e.staleRefusals(); n != 0 {
+				t.Errorf("operator revive: %d refusal rows, want none", n)
+			}
+		})
 	}
 }
 

@@ -40,24 +40,29 @@ func (s *Server) applyIdentityRestrictions(ctx context.Context, q contextQuery, 
 	return s.withRestrictions(ctx, c, list)
 }
 
-// reviveIdentityRestrictions is reviveRestrictions with the same union when the revive is the owner's own,
-// from a session whose groups are known: the owner's sign-in is then derived again. Anyone else's revive
-// keeps the captured ids, which hold what the launch applied.
+// reviveIdentityRestrictions is reviveRestrictions with the same union when the revive is the owner's own:
+// the owner's sign-in is derived again, as a launch derives it, and an unusable group snapshot (stale or
+// truncated) goes through userTypeRestrictions as unusable, so enforce refuses it with
+// errGroupsSnapshotStale and audit records the alert. A failed read of the owner's subjects, or a stamped
+// type that no longer exists (errUserTypeUnknown), is returned in either mode, as a launch returns it.
+// Anyone else's revive (an operator's, or one with no sign-in) keeps the captured ids, which hold what the
+// launch applied: the owner's groups are unknowable to them, so that fallback is the documented one and is
+// unchanged.
 func (s *Server) reviveIdentityRestrictions(ctx context.Context, run types.AgentRun) ([]types.Restriction, error) {
 	list, err := s.reviveRestrictions(ctx, run)
 	if err != nil {
 		return nil, err
 	}
 	sub := oidcHumanFromContext(ctx)
-	if sub == "" || sub != run.CreatedBy || oidcGroupsTruncatedFromContext(ctx) {
+	if sub == "" || sub != run.CreatedBy {
 		return list, nil
 	}
 	subj, err := s.callerSubjects(ctx)
-	if err != nil || subj.stale {
-		return list, nil
+	if err != nil {
+		return nil, err
 	}
-	return s.userTypeRestrictions(ctx, contextQuery{users: subj.users, groups: subj.groups,
-		userType: subj.userType, own: true, email: oidcEmailFromContext(ctx)}, list)
+	return s.userTypeRestrictions(ctx, contextQuery{users: subj.users, groups: subj.groups, userType: subj.userType,
+		unusable: subj.stale || oidcGroupsTruncatedFromContext(ctx), own: true, email: oidcEmailFromContext(ctx)}, list)
 }
 
 // userTypeRestrictions adds to have the restrictions keyed on a user type q's sign-in matches other than
