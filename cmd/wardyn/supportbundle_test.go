@@ -284,8 +284,18 @@ func TestGatherComposeConfigMissingFileReturnsNote(t *testing.T) {
 	if got != nil {
 		t.Errorf("got = %q, want nil", got)
 	}
-	if note == "" {
-		t.Error("want a non-empty note explaining why nothing was gathered")
+	// Compare the stable guidance, not the OS error or the temp path before it.
+	const wantGuidance = "rerun this command with --compose-file <path> pointing at the correct compose file, and review the redacted bundle before sharing it"
+	if !strings.HasPrefix(note, "compose config not gathered: ") || !strings.HasSuffix(note, "; "+wantGuidance+")") {
+		t.Errorf("note = %q, want it to end with the guidance %q", note, wantGuidance)
+	}
+	// The note must never ask for raw or expanded compose output: a hand-made
+	// copy skips the redaction.
+	lower := strings.ToLower(note)
+	for _, bad := range []string{"attach", "paste", "include the", "send the", "expanded", "docker compose -f <file> config", "yourself"} {
+		if strings.Contains(lower, bad) {
+			t.Errorf("note %q contains %q, which asks for unredacted compose output", note, bad)
+		}
 	}
 }
 

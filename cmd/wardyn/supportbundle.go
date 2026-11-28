@@ -147,6 +147,11 @@ func prettyJSON(raw []byte) []byte {
 	return buf.Bytes()
 }
 
+// composeNoteGuidance is the stable tail of the note written when the compose
+// file cannot be read. It sends the person back to the collector, never to a
+// hand-made copy, because only what the collector gathers is redacted.
+const composeNoteGuidance = "rerun this command with --compose-file <path> pointing at the correct compose file, and review the redacted bundle before sharing it"
+
 // gatherComposeConfig returns the compose config to include, or nil plus an
 // explanatory note. It prefers the LIVE resolved config (`docker compose -f
 // path config`, which expands ${VAR} against the actual environment — the
@@ -164,7 +169,7 @@ func gatherComposeConfig(path string) ([]byte, string) {
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Sprintf("compose config not gathered: %v (looked for %s; pass --compose-file, or run `docker compose -f <file> config` yourself and attach it)", err, path)
+		return nil, fmt.Sprintf("compose config not gathered: %v (looked for %s; %s)", err, path, composeNoteGuidance)
 	}
 	return raw, ""
 }
