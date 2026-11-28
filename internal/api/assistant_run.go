@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -130,10 +131,18 @@ func (s *Server) assistantNewRun(ctx context.Context, actor string, binding type
 	}
 	created, err := s.createRun(ctx, run)
 	if err != nil {
+		// No row holds the identity newStepRun minted, so it is released here, the person's limit included; ctx
+		// is already detached from the request, and the release has its own bound.
+		rctx, cancel := context.WithTimeout(ctx, assistantRevokeWithin)
+		s.cfg.Identity.RevokeRun(rctx, run.ID) //nolint:errcheck // best-effort cleanup of the minted-but-unused token
+		cancel()
 		return assistantLaunch{}, fmt.Errorf("create assistant run: %w", s.stepRunInsertRefusal(ctx, ceiling, err))
 	}
 	return assistantLaunch{run: created, token: token, cc: cc, dc: dc, model: binding.Model, policy: policy}, nil
 }
+
+// assistantRevokeWithin bounds the release of a refused launch's identity.
+const assistantRevokeWithin = 10 * time.Second
 
 // assistantModelPin holds the run's proxy to the session's one model: the allowed-models list dispatch hands it
 // (recordAllowedModels keeps it on the run) is that model alone. The binding check already requires the model to

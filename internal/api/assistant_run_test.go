@@ -21,6 +21,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/assistant"
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
+	"github.com/cjohnstoniv/wardyn/internal/identity"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -372,5 +373,46 @@ func TestStepRunInsertRefusalAtThePersonsLimit(t *testing.T) {
 		stepRunGoverned(ceiling, false, true), nil)
 	if err != nil || run.ConcurrentRunLimit != 1 {
 		t.Errorf("a counted step run carries limit %d (%v), want 1 for the insert to hold", run.ConcurrentRunLimit, err)
+	}
+}
+
+// limitInsertStore refuses every insert at the person's limit, as the counted insert does for the losing start.
+type limitInsertStore struct{ *govEscapeStore }
+
+func (limitInsertStore) CreateRun(context.Context, types.AgentRun) (types.AgentRun, error) {
+	return types.AgentRun{}, &store.ConcurrentRunLimitError{Limit: 1, Active: 1}
+}
+
+// assistantRevokeSpy records each release of a run identity and whether its context was still usable.
+type assistantRevokeSpy struct {
+	identity.Provider
+	revoked []uuid.UUID
+	ctxErrs []error
+	bounded []bool
+}
+
+func (r *assistantRevokeSpy) RevokeRun(ctx context.Context, id uuid.UUID) error {
+	_, deadline := ctx.Deadline()
+	r.revoked, r.ctxErrs, r.bounded = append(r.revoked, id), append(r.ctxErrs, ctx.Err()), append(r.bounded, deadline)
+	return nil
+}
+
+// The assistant start that loses at the person's limit releases the identity minted for it, once, on a context
+// the request's cancellation does not reach and with a bound of its own, and answers at_run_limit.
+func TestAssistantLaunchRefusedAtTheLimitReleasesItsIdentity(t *testing.T) {
+	srv, st, _ := govEscapeFixture(t, &capStore{})
+	srv.cfg.Runner = &fakeRunner{}
+	srv.cfg.Store = limitInsertStore{govEscapeStore: st}
+	spy := &assistantRevokeSpy{Provider: srv.cfg.Identity}
+	srv.cfg.Identity = spy
+	ctx, cancel := context.WithCancel(govMemberCtx([]string{"eng"}, false))
+	_, err := srv.assistantNewRun(ctx, "bob@corp.example", types.AssistantBinding{ProviderID: "a", ProviderUID: "uid-a", Model: "m1"})
+	cancel()
+	if ref := srv.assistantLaunchRefusal(err); ref.status != http.StatusConflict || ref.reason != reasonAssistantAtRunLimit {
+		t.Fatalf("the losing start = %v (%d %s), want 409 %s", err, ref.status, ref.reason, reasonAssistantAtRunLimit)
+	}
+	if len(spy.revoked) != 1 || spy.revoked[0] == uuid.Nil || spy.ctxErrs[0] != nil || !spy.bounded[0] {
+		t.Errorf("releases %v (context errors %v, bounded %v), want one release of the run's identity on a live, bounded context",
+			spy.revoked, spy.ctxErrs, spy.bounded)
 	}
 }

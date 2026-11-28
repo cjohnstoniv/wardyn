@@ -57,6 +57,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A Linux VM guest now refuses a managed file whose directory the agent could replace, as the Docker runner already did.
 - The assistant now rechecks the target and the run-history setting before it hands a session's records to its run, answers a finished turn only once its suggestion audit row is stored, and ends and cleans a session whose run ended even when nobody opens it again, counting retention from the run's end.
 - Assistant runs now meet the organisation's agent rules and the person's limit on runs at once like any other run, a session whose template records name a template the person can no longer see asks for a fresh preview, a repeated end of the same turn counts once, and the cleanup no longer stalls on sessions another task holds.
+- A run waiting in a pool's queue now counts toward the person's limit on runs at once when it is queued, an assistant start refused when its run is stored releases the run identity minted for it, an assistant turn's audit row names the message that turn answered, and a run event whose payload is null is refused.
 
 ### Fixed
 
