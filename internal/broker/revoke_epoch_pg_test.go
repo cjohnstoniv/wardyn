@@ -12,9 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"filippo.io/age"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	secretstorepg "github.com/cjohnstoniv/wardyn/internal/secretstore/pg"
+	"github.com/cjohnstoniv/wardyn/internal/secretstore/subjectkey/subjectkeytest"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -334,4 +337,120 @@ func auditEvents(t *testing.T, pool *pgxpool.Pool, runID uuid.UUID, action strin
 		t.Fatal(err)
 	}
 	return out
+}
+
+// epochMintLab is one throwaway database with a run, a secret store holding one stored value, and a broker minting on
+// both.
+type epochMintLab struct {
+	pool   *pgxpool.Pool
+	runID  uuid.UUID
+	secret string
+	b      *Broker
+}
+
+func newEpochMintLab(t *testing.T) *epochMintLab {
+	t.Helper()
+	pool := subjectkeytest.ThrowawayDB(t)
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	secrets, err := secretstorepg.New(pool, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := &epochMintLab{pool: pool, runID: uuid.New(), secret: "epoch-stored-" + uuid.NewString()}
+	if err := secrets.Put(t.Context(), l.secret, []byte("synthetic-stored-value")); err != nil {
+		t.Fatal(err)
+	}
+	seedRun(t.Context(), t, pool, l.runID)
+	l.b = New(NewPgxStore(pool), secrets, &fakeAudit{}, nil, &FakeGitHubMinter{Token: "ghs_epoch_" + strings.ReplaceAll(uuid.NewString(), "-", "")})
+	return l
+}
+
+// grant seeds a grant of kind with scope, and an APPROVED approval of it when approval is set, decided for the run
+// when lease is set.
+func (l *epochMintLab) grant(t *testing.T, kind types.GrantKind, scope any, approval, lease bool) uuid.UUID {
+	t.Helper()
+	raw, _ := json.Marshal(scope)
+	id := pgSeedGrant(t.Context(), t, l.pool, l.runID, types.GrantSpec{Kind: kind, Scope: raw, RequiresApproval: approval, TTLSeconds: 600})
+	if approval {
+		ap := pgSeedApproval(t.Context(), t, l.pool, l.runID, id, raw)
+		if lease {
+			if _, err := l.pool.Exec(t.Context(), `UPDATE approvals SET decision_scope = $2 WHERE id = $1`, ap, string(types.ScopeRun)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return id
+}
+
+// Every kind the broker mints, auto-mintable or approval-gated, writes the credential.mint row a stopped pause's
+// listing reads, with its kind; that pause revokes each once, and the listing is then empty.
+func TestPG_EpochSet_CoversEveryMintPath(t *testing.T) {
+	l := newEpochMintLab(t)
+	ctx := store.WithAuditReplay(t.Context())
+	gh := map[string]any{"repos": []string{"acme/widgets"}, "permissions": map[string]string{"contents": "read"}}
+	grants := map[string]uuid.UUID{
+		"github_token":          l.grant(t, types.GrantGitHubToken, gh, false, false),
+		"github_token approved": l.grant(t, types.GrantGitHubToken, gh, true, false),
+		"api_key": l.grant(t, types.GrantAPIKey, apiKeyScope{Host: "api.example.com", Header: "Authorization", Format: "Bearer %s",
+			SecretName: l.secret}, false, false),
+		"git_pat approved": l.grant(t, types.GrantGitPAT, map[string]string{"host": "git.example.test", "secret_name": l.secret}, true, false),
+		"ssh_key approved": l.grant(t, types.GrantSSHKey, map[string]string{"host": "git.example.test", "key_secret_ref": l.secret,
+			"known_hosts_secret_ref": l.secret}, true, false),
+	}
+	want := map[string]string{} // jti -> kind
+	for name, id := range grants {
+		got, err := l.b.MintForGrant(ctx, callerFor(l.runID), id)
+		if err != nil || got.JTI == "" {
+			t.Fatalf("mint %s = %+v, %v", name, got, err)
+		}
+		want[got.JTI] = strings.Fields(name)[0]
+	}
+	es := NewPgxStore(l.pool)
+	listed, err := es.UnrevokedMints(ctx, l.runID)
+	if err != nil || len(listed) != len(want) {
+		t.Fatalf("UnrevokedMints = %+v, %v; want the %d mints", listed, err, len(want))
+	}
+	for _, mc := range listed {
+		if want[mc.JTI] != mc.Kind {
+			t.Fatalf("listed %s as %q; want %q", mc.JTI, mc.Kind, want[mc.JTI])
+		}
+	}
+	got, err := l.b.RevokeEpoch(ctx, l.runID, time.Now().UnixMicro())
+	if err != nil || got.Credentials != len(want) {
+		t.Fatalf("RevokeEpoch = %+v, %v; want %d credentials", got, err, len(want))
+	}
+	if left, err := es.UnrevokedMints(ctx, l.runID); err != nil || len(left) != 0 {
+		t.Fatalf("UnrevokedMints after the pause = %+v, %v; want none", left, err)
+	}
+}
+
+// A run-scoped git_pat lease from before a stopped pause does not authorize the next mint: ending the pause's leases
+// leaves the mint asking a person again, with a fresh PENDING approval.
+func TestPG_EndRunCredentialLeases_ReapprovalAskedAtNextMint(t *testing.T) {
+	l := newEpochMintLab(t)
+	ctx := t.Context()
+	id := l.grant(t, types.GrantGitPAT, map[string]string{"host": "git.example.test", "secret_name": l.secret}, true, true)
+	if _, err := l.b.MintForGrant(ctx, callerFor(l.runID), id); err != nil {
+		t.Fatalf("mint on the lease = %v", err)
+	}
+	const gen = int64(7)
+	pg := store.NewPG(l.pool)
+	if _, err := pg.CutRunTokenLineage(ctx, l.runID, gen); err != nil {
+		t.Fatal(err)
+	}
+	if ended, err := pg.EndRunCredentialLeases(ctx, l.runID, gen); err != nil || len(ended) != 1 {
+		t.Fatalf("EndRunCredentialLeases = %v, %v; want the lease", ended, err)
+	}
+	_, err := l.b.MintForGrant(ctx, callerFor(l.runID), id)
+	var pending ErrApprovalPending
+	if !errors.As(err, &pending) {
+		t.Fatalf("mint after the pause = %v; want a fresh approval pending", err)
+	}
+	var state string
+	if err := l.pool.QueryRow(ctx, `SELECT state FROM approvals WHERE id = $1`, pending.ApprovalID).Scan(&state); err != nil || state != "PENDING" {
+		t.Fatalf("approval %s = %q, %v; want PENDING", pending.ApprovalID, state, err)
+	}
 }
