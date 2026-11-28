@@ -566,8 +566,10 @@ func TestAgentRunAtPause_ParseRecord(t *testing.T) {
 			t.Fatalf("parseAtPause(%.60q) = %+v ok %v; want ok %v resumable %v", c.out, h, ok, c.ok, c.resum)
 		}
 	}
-	if d := harnessAudit(harnessResume{}, false); d["at_pause"] != "unsupported" || d["resumable"] != false {
-		t.Fatalf("harnessAudit of no record = %v", d)
+	for _, at := range []string{atPauseUnsupported, atPauseFailed, atPauseNotRun} {
+		if d := harnessAudit(harnessResume{Harness: "claude-code", ConversationID: "x", Resumable: true}, at); d["at_pause"] != at || d["resumable"] != false {
+			t.Fatalf("harnessAudit(%s) = %v; want not resumable with at_pause %s", at, d, at)
+		}
 	}
 }
 
@@ -780,5 +782,43 @@ func TestRenew_ResumingFirstRenewServed(t *testing.T) {
 	}
 	if renewed != 1 {
 		t.Fatalf("renewals before ready = %d; want 1", renewed)
+	}
+}
+
+// atPauseRunner answers the --at-pause exec with code and out; every other exec goes to the stop runner.
+type atPauseRunner struct {
+	*stopRunner
+	code int
+	out  string
+}
+
+func (r *atPauseRunner) ExecStream(ctx context.Context, ref string, spec runner.ExecSpec) (*runner.ExecSession, error) {
+	if len(spec.Argv) == 3 && spec.Argv[0] == "sh" && spec.Argv[2] == atPauseScript {
+		return &runner.ExecSession{Stdout: strings.NewReader(r.out), Wait: func() (int, error) { return r.code, nil }}, nil
+	}
+	return r.stopRunner.ExecStream(ctx, ref, spec)
+}
+
+// TestAgentRunAtPause_ServerReadsExit: the old-image guard's exit 3 reads as unsupported, the launcher's exit 4 (no
+// record written) and any other failure as failed, and only a record read on exit 0 as ok.
+func TestAgentRunAtPause_ServerReadsExit(t *testing.T) {
+	rec := `{"harness":"claude-code","run_id":"r","conversation_id":"0b6c1a2e-3f4d-4e5f-8a9b-0c1d2e3f4a5b","project_path":"/home/agent/work"}` + "\n"
+	for _, c := range []struct {
+		code      int
+		out, want string
+		resumable bool
+	}{
+		{0, rec, atPauseOK, true},
+		{3, "", atPauseUnsupported, false},
+		{4, rec, atPauseFailed, false},
+		{1, "", atPauseFailed, false},
+		{0, "not a record", atPauseFailed, false},
+	} {
+		f := newStopFixture(t)
+		f.srv.cfg.Runner = &atPauseRunner{stopRunner: f.sr, code: c.code, out: c.out}
+		h, at := f.srv.harnessAtPause(context.Background(), f.run)
+		if at != c.want || h.Resumable != c.resumable {
+			t.Fatalf("exit %d %q = %+v %s; want %s resumable %v", c.code, c.out, h, at, c.want, c.resumable)
+		}
 	}
 }

@@ -94,11 +94,11 @@ func (s *Server) pauseStop(ctx context.Context, run types.AgentRun, actorType ty
 	rec := pauseReceiptOf(cur, flush)
 	data := map[string]any{"reason": reason, "paused_reason": types.PauseStopped, "method": "stop", "flush": rec.Flush, "gen": rec.Gen}
 	if exited { // the agent is gone, so its conversation is complete on disk
-		var recorded bool
-		rec.Harness, recorded = s.harnessAtPause(ctx, cur)
-		data["harness"] = harnessAudit(rec.Harness, recorded)
+		var atPause string
+		rec.Harness, atPause = s.harnessAtPause(ctx, cur)
+		data["harness"] = harnessAudit(rec.Harness, atPause)
 	} else {
-		data["harness"] = harnessAudit(harnessResume{}, false)
+		data["harness"] = harnessAudit(harnessResume{}, atPauseNotRun)
 	}
 	wipeFailed, err := s.endStoppedSandbox(ctx, cur)
 	unsupportedExited := errors.Is(err, runner.ErrEndUnsupported) && exited

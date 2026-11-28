@@ -56,13 +56,22 @@ func parseAtPause(out string) (h harnessResume, ok bool) {
 	return h, true
 }
 
-// harnessAudit is h's value on the run.pause row.
-func harnessAudit(h harnessResume, ok bool) map[string]any {
-	if !ok {
-		return map[string]any{"resumable": false, "at_pause": "unsupported"}
+// How a stopped pause's --at-pause answered (harnessAtPause): its record read, an image without the mode, a mode
+// that wrote no record or could not be run, or not run because the agent had not exited.
+const (
+	atPauseOK          = "ok"
+	atPauseUnsupported = "unsupported"
+	atPauseFailed      = "failed"
+	atPauseNotRun      = "not_run"
+)
+
+// harnessAudit is h's value on the run.pause row, with how --at-pause answered.
+func harnessAudit(h harnessResume, atPause string) map[string]any {
+	if atPause != atPauseOK {
+		return map[string]any{"resumable": false, "at_pause": atPause}
 	}
 	return map[string]any{"harness": h.Harness, "resumable": h.Resumable, "conversation_id": h.ConversationID,
-		"project_path": h.ProjectPath, "at_pause": "ok"}
+		"project_path": h.ProjectPath, "at_pause": atPauseOK}
 }
 
 // runMintedGrantsReader is the store read mintAtDestination judges "needed" by (store.PG).

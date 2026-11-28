@@ -53,6 +53,24 @@ set -euo pipefail
 # provision_git_helper_secret, clone_one, dispatch_repo_clones,
 # resolve_workdir) — identical across every agent image's agent-run.
 source /usr/local/bin/agent-run-lib.sh
+
+# --at-pause: run by the control plane at a stopped pause, after the agent was
+# asked to exit. It records the conversation to resume (session.json on the work
+# drive) and prints that line; with a managed Claude subscription it also erases a
+# login a person ran over the sentinel, which every boot writes again. Never a
+# value.
+# It runs before held_seed_adopt and wait_for_proxy: it reads and writes only
+# the work drive and the config directory, so it needs neither the seed nor the proxy.
+if [[ "${1:-}" == "--at-pause" ]]; then
+    : "${HOME:=/home/agent}"; export HOME
+    recorded=0
+    harness_session_record codex-cli || recorded=4
+    if [[ -n "${WARDYN_CLAUDE_MANAGED_B64:-}" ]]; then
+        rm -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json"
+    fi
+    exit "$recorded" # 4: no record was written, so the pause reads the conversation as not resumable
+fi
+
 held_seed_adopt
 wait_for_proxy
 
@@ -259,21 +277,6 @@ if [[ "${1:-}" == "--continue" ]]; then
     id="$(harness_session_id codex-cli)"
     if [[ -n "$id" ]]; then codex resume "$id" || true; fi
     exec bash
-fi
-
-# --at-pause: run by the control plane at a stopped pause, after the agent was
-# asked to exit. It records the conversation to resume (session.json on the work
-# drive) and prints that line; with a managed Claude subscription it also erases a
-# login a person ran over the sentinel, which every boot writes again. Never a
-# value.
-if [[ "${1:-}" == "--at-pause" ]]; then
-    : "${HOME:=/home/agent}"; export HOME
-    recorded=0
-    harness_session_record codex-cli || recorded=4
-    if [[ -n "${WARDYN_CLAUDE_MANAGED_B64:-}" ]]; then
-        rm -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json"
-    fi
-    exit "$recorded" # 4: no record was written, so the pause reads the conversation as not resumable
 fi
 
 # A container that has booted before is being revived after a reboot (see

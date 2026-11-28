@@ -101,13 +101,24 @@ grep -q -- '--at-pause' "$a" 2>/dev/null || exit 3
 exec agent-run --at-pause`
 
 // harnessAtPause runs a stopped pause's --at-pause after the stop flush's sync, on the sync's bound, and returns the
-// conversation it recorded; ok false for an image without the mode or any error.
-func (s *Server) harnessAtPause(ctx context.Context, run types.AgentRun) (harnessResume, bool) {
+// conversation it recorded and how the mode answered: atPauseOK, atPauseUnsupported for an image without the mode
+// (the script's exit 3), or atPauseFailed for any other exit, error or unreadable record, the launcher's exit 4 (no
+// record written) included.
+func (s *Server) harnessAtPause(ctx context.Context, run types.AgentRun) (harnessResume, string) {
 	actx, cancel := context.WithTimeout(ctx, 2*flushSyncBound)
 	defer cancel()
 	out, code, err := s.sandboxExecOutput(actx, run.SandboxRef, "sh", "-c", atPauseScript)
-	if err != nil || code != 0 || actx.Err() != nil {
-		return harnessResume{}, false
+	switch {
+	case err != nil || actx.Err() != nil:
+		return harnessResume{}, atPauseFailed
+	case code == 3:
+		return harnessResume{}, atPauseUnsupported
+	case code != 0:
+		return harnessResume{}, atPauseFailed
 	}
-	return parseAtPause(out)
+	h, ok := parseAtPause(out)
+	if !ok {
+		return harnessResume{}, atPauseFailed
+	}
+	return h, atPauseOK
 }
