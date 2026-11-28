@@ -160,7 +160,8 @@ func TestInternalDoors_EpochGate(t *testing.T) {
 	h := panicFails(t, srv.InternalHandler())
 	for _, rt := range routes {
 		key := rt.method + " " + rt.pattern
-		if _, ok := epochNonInternalAuth[key]; ok {
+		peerDoor := key == "GET "+InternalPathPrefix+"runner-peer"
+		if _, ok := epochNonInternalAuth[key]; ok && !peerDoor {
 			continue
 		}
 		r := httptest.NewRequest(rt.method, rt.path, nil)
@@ -169,6 +170,10 @@ func TestInternalDoors_EpochGate(t *testing.T) {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(deadlineRecorder{w}, r)
 		switch {
+		case peerDoor: // its credential is the peer key alone: a run token is a missing field, 403 with no class
+			if w.Code != http.StatusForbidden || w.Header().Get("Wardyn-Peer-Refused") != "" {
+				t.Errorf("%s: run token = %d, class %q; want 403 and no class", key, w.Code, w.Header().Get("Wardyn-Peer-Refused"))
+			}
 		case epochExemptDoors[rt.method+" "+rt.path]:
 			if priorEpoch(w) {
 				t.Errorf("%s: exempt telemetry door refused a pre-cut token", key)
@@ -190,8 +195,13 @@ func TestInternalDoors_EpochGateExemptsTelemetry(t *testing.T) {
 	if got := slices.Sorted(maps.Keys(epochExemptDoors)); !slices.Equal(got, want) {
 		t.Fatalf("exempt doors %v; want %v", got, want)
 	}
-	if got := slices.Sorted(maps.Keys(epochNonInternalAuth)); len(got) != 2 {
-		t.Fatalf("non-internalAuth list %v; want groundtruth and the recover door", got)
+	wantOutside := []string{
+		"GET " + InternalPathPrefix + "runner-peer",
+		"POST " + InternalPathPrefix + "groundtruth",
+		"POST " + InternalPathPrefix + "token/recover",
+	}
+	if got := slices.Sorted(maps.Keys(epochNonInternalAuth)); !slices.Equal(got, wantOutside) {
+		t.Fatalf("non-internalAuth list %v; want %v", got, wantOutside)
 	}
 	run, old := epochRun(), uuid.NewString()
 	e, _ := newEpochEnv(t, run, uuid.NewString(), 5)
