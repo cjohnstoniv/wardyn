@@ -63,7 +63,8 @@ export const DROP = {
     `This deletes its ${n} events for good. Export it first and keep the archive: after the drop, it is the only copy.`,
   READABLE: "Readable export",
   RAW: "Raw archive",
-  RAW_HINT: "The raw archive lets anyone recompute every row hash and the digest without Wardyn.",
+  RAW_HINT:
+    "The raw archive lets anyone recompute the digest, and each row's hash, without Wardyn. A row exported without its host detail keeps its stored hash, which cannot be recomputed from the archive; the footer counts these rows as redacted. A super admin's export keeps every row whole.",
   DIGEST: "Digest from the archive's footer",
   DIGEST_HINT:
     "Paste it from the archive you kept. Wardyn recomputes it and refuses the drop if they differ.",

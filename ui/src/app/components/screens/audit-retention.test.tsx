@@ -240,7 +240,9 @@ describe("Audit → Retention", () => {
       expect(within(dialog).getByRole("button", { name: "Readable export" })).toBeInTheDocument();
       expect(within(dialog).getByRole("button", { name: "Raw archive" })).toBeInTheDocument();
       expect(
-        within(dialog).getByText("The raw archive lets anyone recompute every row hash and the digest without Wardyn."),
+        within(dialog).getByText(
+          "The raw archive lets anyone recompute the digest, and each row's hash, without Wardyn. A row exported without its host detail keeps its stored hash, which cannot be recomputed from the archive; the footer counts these rows as redacted. A super admin's export keeps every row whole.",
+        ),
       ).toBeInTheDocument();
       expect(
         within(dialog).getByText(
