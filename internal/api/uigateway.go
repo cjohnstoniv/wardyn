@@ -700,13 +700,14 @@ func (s *Server) uiDial(ctx context.Context, _, addr string) (net.Conn, error) {
 // finds no cached answer while another connection is probing the same app waits
 // for that probe instead of running its own (uiProbeTurn): a browser opening
 // many connections at once, cold or past the cache, runs one probe. Each waits
-// under its own uiEnsureTimeout and its caller's bound (an issuer portal's
-// dispatch time, uiEnsureAppBy). A probe that failed caches nothing, so the
+// under its own uiEnsureTimeout, and a connection that becomes the prober gets a
+// fresh one for its probe; its caller's bound (an issuer portal's dispatch time,
+// uiEnsureAppBy) covers both. A probe that failed caches nothing, so the
 // next waiter probes again and gets its own answer.
 func (s *Server) uiEnsureApp(ctx context.Context, run types.AgentRun, sess uiSession) error {
 	key := sess.Run.String() + "/" + sess.App
-	ctx, cancel := context.WithTimeout(ctx, uiEnsureTimeout)
-	defer cancel()
+	waitCtx, cancelWait := context.WithTimeout(ctx, uiEnsureTimeout)
+	defer cancelWait()
 	for {
 		ready, probing := s.uiProbeTurn(key)
 		if ready {
@@ -717,12 +718,15 @@ func (s *Server) uiEnsureApp(ctx context.Context, run types.AgentRun, sess uiSes
 		}
 		select {
 		case <-probing:
-		case <-ctx.Done():
-			return uiFail(ctx, http.StatusBadGateway, reasonUIGatewayLauncherProbeFailed,
+		case <-waitCtx.Done():
+			return uiFail(waitCtx, http.StatusBadGateway, reasonUIGatewayLauncherProbeFailed,
 				fmt.Sprintf("could not start UI app %q inside the sandbox: another connection's start of it did not finish in time", sess.App))
 		}
 	}
 	defer s.uiProbeDone(key)
+	// The probe's own bound starts now: time spent waiting on another connection's probe is not taken from it.
+	ctx, cancel := context.WithTimeout(ctx, uiEnsureTimeout)
+	defer cancel()
 
 	launcher := uiLauncherPrefix + sess.App
 	// A run with a boot seed (an application's startup command, #1994) brings
