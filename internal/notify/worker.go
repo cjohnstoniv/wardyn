@@ -366,14 +366,18 @@ func (w *Worker) finalizeDead(ctx context.Context, c claimed, facts *approvalFac
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // committed tx is already closed
 	tag, err := tx.Exec(ctx, finalizeSQL, c.id, c.lease, string(o.state), o.class, o.wait.Seconds())
-	if err != nil || tag.RowsAffected() != 1 {
-		return false // the lease was reclaimed: the new claimant's result stands and this attempt is not audited
+	if err != nil {
+		return false
 	}
 	if w.dead.Append != nil {
 		if err := w.dead.Append(ctx, tx, &ev); err != nil {
 			audit.LogWriteFailure(ctx, ev, err)
 			return false
 		}
+	}
+	if tag.RowsAffected() != 1 {
+		_ = tx.Commit(ctx) // audit-first: the row stands even though this finaliser lost the lease
+		return false
 	}
 	if err := tx.Commit(ctx); err != nil {
 		audit.LogWriteFailure(ctx, ev, err)
