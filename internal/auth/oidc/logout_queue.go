@@ -391,7 +391,7 @@ func (a *Authenticator) pendingBackchannel(w http.ResponseWriter, r *http.Reques
 		return false
 	case holdFull:
 		q.refusedFull.Add(1)
-		slog.Error("wardynd: a logout was refused because the held-logout queue is full while the identity provider is unreachable",
+		slog.Error("wardynd: a logout was refused because the held-logout queue is full",
 			"sub_unverified", sub, "token_sha256", sha)
 		q.note(ctx, LogoutQueueEvent{State: LogoutRefusedQueueFull, SubUnverified: sub, TokenSHA256: sha, ReceivedAt: now})
 		backchannelRefuse(w, http.StatusServiceUnavailable, "temporarily_unavailable", logoutRefusedFullText)
@@ -509,7 +509,7 @@ func (a *Authenticator) drainEntry(ctx context.Context, st *providerState, ks *g
 		a.NoteLogoutRateLimited(ctx)
 	case problem != "":
 		q.unverifiable.Add(1)
-		slog.Error("wardynd: a logout held while the identity provider was unreachable failed verification and was not applied",
+		slog.Error("wardynd: a held logout failed verification and was not applied",
 			"sub_unverified", e.sub, "token_sha256", e.sha, "problem", problem)
 		q.note(ctx, LogoutQueueEvent{State: LogoutUnverifiable, SubUnverified: e.sub, TokenSHA256: e.sha, ReceivedAt: e.receivedAt, Problem: problem})
 	case a.logoutReserved(sub):
