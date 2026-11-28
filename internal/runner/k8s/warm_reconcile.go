@@ -142,23 +142,36 @@ func warmDenyHolds(np *networkingv1.NetworkPolicy) bool {
 		len(np.Spec.Ingress) == 0 && len(np.Spec.Egress) == 0
 }
 
-// ensureWarmDeny returns nil only when the deny policy stands exactly as warmDenyPolicyObject makes it.
+// warmDenyForeign reports whether np lacks either label warmDenyPolicyObject sets. A policy of the name without both is
+// another owner's, whatever its shape: Wardyn never deletes it and never makes a placeholder behind it.
+func warmDenyForeign(np *networkingv1.NetworkPolicy) bool {
+	return np.Labels[labelManaged] != "true" || np.Labels[labelComponent] != componentWarm
+}
+
+// warmDenyForeignErr is the report for a policy of the deny name that warmDenyForeign finds is another owner's.
+func warmDenyForeignErr(ns string) error {
+	return fmt.Errorf("k8s: warm pools: %s in %s was not made by Wardyn and is left alone; no placeholder is made until it is deleted or recreated under another name", warmDenyPolicy, ns)
+}
+
+// ensureWarmDeny returns nil only when the deny policy stands exactly as warmDenyPolicyObject makes it, labels included.
 // SECURITY: an unselected pod is default-allow, so placeholders go before the policy is fixed, and none is made until it stands.
+// A policy of the name without Wardyn's labels is never accepted, even of the exact deny-all shape: its owner can change it.
 func (d *Driver) ensureWarmDeny(ctx context.Context, ns string, placeholders []corev1.Pod) error {
 	np, err := d.readWarmDeny(ctx, ns)
 	if err != nil {
 		return err
 	}
-	if np != nil && warmDenyHolds(np) {
+	if np != nil && !warmDenyForeign(np) && warmDenyHolds(np) {
 		return nil
 	}
 	return d.replaceWarmDeny(ctx, ns, np, placeholders)
 }
 
 // replaceWarmDeny deletes the placeholders and waits until they are gone, deletes stale (the wrong policy this pass
-// read, or nil), creates the deny policy, and reads it back.
+// read, or nil) when it carries Wardyn's labels, creates the deny policy, and reads it back.
 // SECURITY: the delete names stale's UID and resourceVersion, so a replica acting on an old read never removes a newer,
-// correct policy that another replica's placeholders rely on.
+// correct policy that another replica's placeholders rely on. A policy of the name without Wardyn's labels, at the first
+// read or the read back, is another owner's: it is never deleted or changed, and no placeholder is made behind it.
 func (d *Driver) replaceWarmDeny(ctx context.Context, ns string, stale *networkingv1.NetworkPolicy, placeholders []corev1.Pod) error {
 	for i := range placeholders {
 		d.removeWarmPod(ctx, ns, &placeholders[i])
@@ -169,6 +182,9 @@ func (d *Driver) replaceWarmDeny(ctx context.Context, ns string, stale *networki
 	}
 	nps := d.clientset.NetworkingV1().NetworkPolicies(ns)
 	if stale != nil {
+		if warmDenyForeign(stale) {
+			return warmDenyForeignErr(ns)
+		}
 		pre := metav1.Preconditions{UID: &stale.UID, ResourceVersion: &stale.ResourceVersion}
 		if err := nps.Delete(ctx, warmDenyPolicy, metav1.DeleteOptions{Preconditions: &pre}); err != nil && !isNotFound(err) && !apierrors.IsConflict(err) {
 			return fmt.Errorf("k8s: warm pools: delete the wrong deny policy: %w", err)
@@ -180,6 +196,9 @@ func (d *Driver) replaceWarmDeny(ctx context.Context, ns string, stale *networki
 	np, err := d.readWarmDeny(ctx, ns)
 	if err != nil {
 		return err
+	}
+	if np != nil && warmDenyForeign(np) {
+		return warmDenyForeignErr(ns)
 	}
 	if np == nil || !warmDenyHolds(np) {
 		return fmt.Errorf("k8s: warm pools: %s in %s is not the deny-all policy; no placeholder is made", warmDenyPolicy, ns)

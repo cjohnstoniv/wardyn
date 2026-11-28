@@ -33,6 +33,7 @@
 - A pod that already holds a placeholder's name is judged as above only while it also carries that pool's `wardyn.warm-pool` label. Its delete names the version Wardyn read, so a pod relabelled in between is spared. Any other pod of that name is left alone: the pool logs a warning that names the pod and waits 5 minutes. Each create takes the pool's lowest free number, so once the pool reaches that name it makes no more placeholders until the pod is deleted or recreated under another name.
 - A placeholder whose `wardyn.component` label was removed after its create becomes such a pod once a pass's list no longer sees it. No later pass judges it, and it stays outside `wardyn-warm-deny`, which selects that label, until you delete it.
 - Each pass reads `wardyn-warm-deny` by name. If it is not exactly the deny-all policy, the placeholders are deleted first, and none is made until the right policy stands.
+- A policy named `wardyn-warm-deny` without both of Wardyn's labels, `wardyn.managed=true` and `wardyn.component=warm`, is another owner's, even when its rules are exactly the deny-all ones. Wardyn never deletes or changes it. The placeholders are still deleted, each pass logs a warning, and no placeholder is made while that policy holds the name.
 
 ## How a run claims one
 
@@ -79,3 +80,4 @@
 | Placeholders are made and deleted over and over | Replicas run different pool settings during a rollout. | It stops when the rollout ends. |
 | Runs start on other nodes | The room was taken, or the placement leaves out the node. | Expected: see what it saves, above. |
 | A pool stops short of its size, and its warning every 5 minutes names a pod | A pod without that pool's labels holds the name `wardyn-warm-<pool>-<n>`: another workload's pod, another pool's, or a placeholder whose `wardyn.component` label was removed. Wardyn leaves it alone, and the pool makes no more placeholders until it is gone. | When another workload owns the pod, choose a different pool name, or agree with the pod's owner before you remove it. Otherwise delete the pod, or recreate it under another name. |
+| No placeholder appears, and each pass warns that `wardyn-warm-deny` was not made by Wardyn | A NetworkPolicy of that name without both of Wardyn's labels is in the runs namespace, whatever its rules. | Delete that policy, or recreate it under another name. Wardyn then makes its own at the next pass. |

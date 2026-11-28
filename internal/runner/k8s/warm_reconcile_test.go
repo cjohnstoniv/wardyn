@@ -615,14 +615,6 @@ func TestWarmDenyExtraLabelIsWrong(t *testing.T) {
 	wrongDenyIsReplaced(t, wrong)
 }
 
-func TestWarmDenySameNameWithoutTheLabelIsSeen(t *testing.T) {
-	wrong := warmDenyPolicyObject(testNamespace)
-	wrong.UID = "np-nolabel"
-	wrong.Labels = nil
-	wrong.Spec.Egress = []networkingv1.NetworkPolicyEgressRule{{}}
-	wrongDenyIsReplaced(t, wrong)
-}
-
 func TestWarmDenyAlreadyExistsIsReadBack(t *testing.T) {
 	d, cs := warmTestDriver(t, warmTestPool("a", 1))
 	wrong := warmDenyPolicyObject(testNamespace)
