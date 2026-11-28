@@ -626,3 +626,20 @@ func TestMove_CarriedStateHarnessResumes(t *testing.T) {
 		})
 	}
 }
+
+// TestAgentRunAtPause_RefusesAnOptionLikeId: a transcript whose name is not a conversation id, one that starts
+// with "-" included, is never recorded as one, so no id reaches the CLI as an option.
+func TestAgentRunAtPause_RefusesAnOptionLikeId(t *testing.T) {
+	for _, name := range []string{"-cccccccc", "-cccccccc-cccc-cccc-cccc-cccccccccccc", "cccccccc", "0b6c1a2e-3f4d-4e5f-8a9b-0c1d2e3f4a5b-x"} {
+		e := newHarnessEnv(t)
+		e.write(e.rel()+"claude/projects/p/"+name+".jsonl", "{}\n", 0o600)
+		out, err := e.agentRun("claude-code", "--at-pause")
+		if err != nil || !strings.Contains(out, `"conversation_id":""`) {
+			t.Fatalf("--at-pause over %q = %v %q; want a record with no id", name, err, out)
+		}
+		e.write(e.rel()+"session.json", `{"harness":"claude-code","run_id":"`+e.run+`","conversation_id":"`+name+`"}`+"\n", 0o600)
+		if out, err := e.libRun(`harness_session_id claude-code`); err != nil || strings.TrimSpace(out) != "" {
+			t.Fatalf("harness_session_id over a recorded %q = %q, %v; want none", name, out, err)
+		}
+	}
+}

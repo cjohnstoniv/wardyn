@@ -995,6 +995,10 @@ harness_dir() {
     printf '%s\n' "$HOME/work/.wardyn/harness/run-$id"
 }
 
+# HARNESS_ID_RE is the conversation id shape both harnesses use, a UUID: it
+# starts with a hex digit, so an id never reads as an option to the CLI.
+HARNESS_ID_RE='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+
 # harness_plain_dirs PATH... — refuse a planted path (a symlink, or a
 # non-directory where a directory belongs) with one line, as booted_before
 # refuses one.
@@ -1050,7 +1054,7 @@ harness_session_record() {
             id="$(printf '%s' "${f##*/}" | grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$' || true)"; id="${id%.jsonl}" ;;
         *) return 0 ;;
     esac
-    [[ "$id" =~ ^[0-9a-fA-F-]{8,64}$ ]] || id=""
+    [[ "$id" =~ $HARNESS_ID_RE ]] || id=""
     harness_plain_dirs "$HOME/work/.wardyn" "$HOME/work/.wardyn/harness" "$hd" || return 1
     if [[ -z "$id" ]]; then
         line="{\"harness\":\"$h\",\"run_id\":\"$run\",\"conversation_id\":\"\"}"
@@ -1094,7 +1098,7 @@ harness_session_id() {
     line="$(harness_session_line)"
     [[ "$line" == *"\"harness\":\"${1:-}\""* ]] || return 0
     id="$(printf '%s' "$line" | sed -n 's/.*"conversation_id":"\([0-9a-fA-F-]*\)".*/\1/p')"
-    [[ "$id" =~ ^[0-9a-fA-F-]{8,64}$ ]] && printf '%s\n' "$id"
+    [[ "$id" =~ $HARNESS_ID_RE ]] && printf '%s\n' "$id"
     return 0
 }
 
