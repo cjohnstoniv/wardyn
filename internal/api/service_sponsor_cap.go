@@ -107,9 +107,16 @@ func (s *Server) resolveSponsorIdentity(ctx context.Context, sponsor string) (sp
 	if err != nil {
 		return unreadable("read the sponsor's sign-in record", err)
 	}
-	// The sign-in that wrote the record was admitted under the domain allowlist of its day: a domain taken off
-	// since gives the sponsor no authority, as the callback would refuse the same email now.
-	if !s.cfg.OIDC.EmailAdmitted(rec.Email) {
+	// The sign-in that wrote the record was admitted under the email rules of its day: what the callback would
+	// refuse of the same sign-in now gives the sponsor no authority. A record that kept no positive
+	// email_verified (one from before it was kept) fails a verified-email requirement until the sponsor signs in
+	// again.
+	var verified *bool
+	if rec.EmailVerified {
+		yes := true
+		verified = &yes
+	}
+	if s.cfg.OIDC.EmailGate(rec.Email, verified) != "" {
 		return fail(sponsorCauseSignInRefused)
 	}
 	rows, err := s.cfg.Store.ListRoleMappings(ctx)

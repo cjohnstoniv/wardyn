@@ -705,6 +705,9 @@ func TestPG_ServiceIdentitySponsorCapDropsADomainRemovedFromTheAllowlist(t *test
 		return newPeopleAuth(t, func(c *oidc.Config) { c.AllowedEmailDomains = domains })
 	}
 	e.srv.cfg.OIDC = withDomains("corp.example")
+	if err := e.pg.PutPrincipalSignInVerified(context.Background(), capSponsor, capSponsorEmail, []string{}, nil, false, true); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := e.srv.effectiveCeiling(e.svcCtx()); err != nil {
 		t.Fatalf("the sponsor's domain is on the allowlist: %v", err)
 	}
@@ -807,5 +810,37 @@ func TestPG_ServiceIdentitySponsorCapReadsTheRolesKeptBesideTheGroups(t *testing
 	}
 	if legacy, err := e.srv.resolveSponsorIdentity(ctx, capSponsor); err != nil || legacy.role == oidc.RoleSecurityAdmin {
 		t.Errorf("legacy record resolved as role %q, %v; want the groups-only derivation", legacy.role, err)
+	}
+}
+
+// A verified-email requirement turned on after the sponsor's sign-in refuses the cap until they sign in again:
+// the record from before it kept the claim has no positive verification, and a record that kept one is admitted.
+func TestPG_ServiceIdentitySponsorCapRequiresStoredEmailVerification(t *testing.T) {
+	e := newSponsorCapEnv(t, capSponsor, capSponsorEmail)
+	e.setCap(true)
+	ctx := context.Background()
+	e.srv.cfg.OIDC = newPeopleAuth(t, func(c *oidc.Config) { c.RequireEmailVerified = true })
+	refused := func() bool {
+		_, err := e.srv.effectiveCeiling(e.svcCtx())
+		var u *errServiceSponsorUnresolved
+		return errors.As(err, &u) && u.cause == sponsorCauseSignInRefused
+	}
+	// newSponsorCapEnv's record was written without the claim (as a record from before it was kept).
+	if !refused() {
+		t.Error("a record with no stored verification was admitted under RequireEmailVerified")
+	}
+	if err := e.pg.PutPrincipalSignInVerified(ctx, capSponsor, capSponsorEmail, []string{}, nil, false, true); err != nil {
+		t.Fatal(err)
+	}
+	if refused() {
+		t.Error("a record with a stored verification was refused under RequireEmailVerified")
+	}
+	// Without the requirement the unverified record resolves as before.
+	if err := e.pg.PutPrincipalSignInVerified(ctx, capSponsor, capSponsorEmail, []string{}, nil, false, false); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.cfg.OIDC = newPeopleAuth(t)
+	if refused() {
+		t.Error("an unverified record was refused with no verified-email requirement")
 	}
 }

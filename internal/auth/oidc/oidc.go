@@ -171,6 +171,8 @@ type LoginFacts struct {
 	TenantID, ObjectID string
 	// Email is the token's email claim as sent, possibly empty.
 	Email string
+	// EmailVerified is true only when the token's email_verified claim was present and true.
+	EmailVerified bool
 }
 
 // SessionRevocations is the store the revoke-a-human-now admin action reads and writes. Scoped to
@@ -585,12 +587,26 @@ func randomToken() string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-// EmailAdmitted reports whether the email-domain allowlist as configured now admits email: true with no
-// allowlist, else only for an email whose domain is on it. The sign-in callback asks it, and so does any reader
-// of a stored sign-in that would act on the person's authority later, so a domain removed from the allowlist
-// stops admitting the people who signed in under it.
-func (a *Authenticator) EmailAdmitted(email string) bool {
-	return len(a.cfg.AllowedEmailDomains) == 0 || emailDomainAllowed(email, a.cfg.AllowedEmailDomains)
+// EmailGate is the sign-in's email checks, as configured now, and the one place they are decided: the
+// callback asks it of the token's claims, and a reader of a stored sign-in that would act on the person's
+// authority later asks it of what the sign-in kept, so tightening a setting stops admitting the people who
+// signed in before. It returns "" when the email is admitted, else the denial code. verified is the
+// email_verified claim: nil when the token (or a stored record that kept no positive verification) carries
+// none. The verified gate applies under a domain allowlist or RequireEmailVerified; the domain gate under an
+// allowlist.
+func (a *Authenticator) EmailGate(email string, verified *bool) string {
+	if len(a.cfg.AllowedEmailDomains) > 0 || a.cfg.RequireEmailVerified {
+		switch {
+		case verified == nil:
+			return DenialEmailVerifiedAbsent
+		case !*verified:
+			return DenialEmailUnverified
+		}
+	}
+	if len(a.cfg.AllowedEmailDomains) > 0 && !emailDomainAllowed(email, a.cfg.AllowedEmailDomains) {
+		return DenialEmailDomain
+	}
+	return ""
 }
 
 // emailDomainAllowed returns true if the email's domain (part after last '@') matches one of the
