@@ -236,8 +236,13 @@ func TestPeerLeaseFollowsTheHolderClock_PG(t *testing.T) {
 		t.Fatalf("the deferred lease: %d pending, %d new frame(s); want it sent through the holder", n, f.leaseFramesFor(run.ID)-before)
 	}
 
-	inTime := f.skewedReplica(t, 0)
-	f.skew.Store(int64(time.Minute)) // now the holder's clock reads the stamp as lapsed
+	// The holder's clock stays the real one: the door checks a peer token's expiry on it, so a holder a minute ahead
+	// would refuse the asker's token before any lease. The stamp moves past the lapse instead, and the asker's clock,
+	// a minute behind, still reads it 30 s inside.
+	if _, err := f.st.Pool.Exec(f.ctx, `UPDATE agent_runs SET token_renewed_at = now() - $2::interval WHERE id = $1`, run.ID, (identity.RunTokenLapseAfter + 30*time.Second).String()); err != nil {
+		t.Fatal(err)
+	}
+	inTime := f.skewedReplica(t, -time.Minute)
 	before = f.leaseFramesFor(run.ID)
 	if err := inTime.renewRunnerLease(f.ctx, run, 0); !errors.Is(err, errRunnerLeaseLapsed) {
 		t.Fatalf("a lease the holder's clock reads lapsed, asked by a replica whose clock accepts it = %v, want errRunnerLeaseLapsed", err)
