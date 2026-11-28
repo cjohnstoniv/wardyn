@@ -15,10 +15,15 @@
 -- kind and the target-side revoke state, so a later pause revokes only what was minted since. A row is claimed with
 -- the id and time of its credential.revoke audit event before that event is written, and marked audited once the
 -- event is accepted, so a retry writes the same event (the audit store keeps one row per id and time) and a refused
--- event is never skipped. No credential value is stored in either table. A run's rows go with it.
+-- event is never skipped.
+--
+-- run_pause_owed_events: one approval.expire audit event owed per run-scoped approval a stopped pause ended, written
+-- in the statement that ends it, with its fixed event id and time; written is set once the audit store accepted or
+-- spooled the event, and a pause's receipt completes only when none is owed. No credential value is stored in any of
+-- these tables. A run's rows go with it.
 --
 -- The app role is granted the tables here, found from the catalog and never by name: every role but the owner that
--- holds UPDATE on agent_runs, which the application writes, gets SELECT, INSERT and UPDATE on both tables.
+-- holds UPDATE on agent_runs, which the application writes, gets SELECT, INSERT and UPDATE on the three tables.
 CREATE TABLE IF NOT EXISTS run_pause_revokes (
     run_id        UUID        NOT NULL REFERENCES agent_runs (id) ON DELETE CASCADE,
     pause_gen     BIGINT      NOT NULL,
@@ -44,6 +49,16 @@ CREATE TABLE IF NOT EXISTS run_pause_revoked_jtis (
     PRIMARY KEY (run_id, jti)
 );
 
+CREATE TABLE IF NOT EXISTS run_pause_owed_events (
+    run_id      UUID        NOT NULL REFERENCES agent_runs (id) ON DELETE CASCADE,
+    approval_id UUID        NOT NULL,
+    pause_gen   BIGINT      NOT NULL,
+    event_id    UUID        NOT NULL,
+    event_time  TIMESTAMPTZ NOT NULL,
+    written     BOOLEAN     NOT NULL DEFAULT false,
+    PRIMARY KEY (run_id, approval_id)
+);
+
 DO $mig$
 DECLARE
     r record;
@@ -58,6 +73,7 @@ BEGIN
     LOOP
         EXECUTE format('GRANT SELECT, INSERT, UPDATE ON run_pause_revokes TO %I', r.rolname);
         EXECUTE format('GRANT SELECT, INSERT, UPDATE ON run_pause_revoked_jtis TO %I', r.rolname);
+        EXECUTE format('GRANT SELECT, INSERT, UPDATE ON run_pause_owed_events TO %I', r.rolname);
     END LOOP;
 END
 $mig$;

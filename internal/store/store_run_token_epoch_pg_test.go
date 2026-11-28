@@ -169,6 +169,20 @@ func TestPG_EndRunCredentialLeases_ReapprovalAsked(t *testing.T) {
 			t.Fatalf("approval %s reads %q; want APPROVED untouched", id, st)
 		}
 	}
+	// The same statement owed the lease's approval.expire event, with a fixed id, until it is marked written.
+	owed, err := pg.OwedPauseEvents(ctx, run.ID)
+	if err != nil || len(owed) != 1 || owed[0].ApprovalID != lease || owed[0].Gen != gen || owed[0].EventID == uuid.Nil {
+		t.Fatalf("owed events = %+v, %v; want one for the ended lease", owed, err)
+	}
+	if again, _ := pg.OwedPauseEvents(ctx, run.ID); len(again) != 1 || again[0].EventID != owed[0].EventID || !again[0].EventTime.Equal(owed[0].EventTime) {
+		t.Fatalf("owed events on a second read = %+v; want the same id and time", again)
+	}
+	if err := pg.MarkPauseEventWritten(ctx, run.ID, lease); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := pg.OwedPauseEvents(ctx, run.ID); err != nil || len(left) != 0 {
+		t.Fatalf("owed events after the write = %+v, %v; want none", left, err)
+	}
 	// A retry finds nothing left to end and keeps the first pass's count, written with the expiration.
 	if again, err := pg.EndRunCredentialLeases(ctx, run.ID, gen); err != nil || len(again) != 0 {
 		t.Fatalf("a second end = %v, %v; want nothing", again, err)

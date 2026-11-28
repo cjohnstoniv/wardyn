@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/broker"
 	"github.com/cjohnstoniv/wardyn/internal/identity"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
@@ -29,6 +30,8 @@ type epochFake struct {
 	cuts      map[int64]store.PauseRevoke
 	cutIDs    map[int64][2]string // the ids each generation's cut replaced
 	creds     map[int64]int       // credentials recorded as revoked per generation (the broker's durable rows)
+	owed      []store.OwedPauseEvent
+	written   map[uuid.UUID]bool
 	complete  map[int64]bool
 	leases    []uuid.UUID
 	cutCalls  int
@@ -42,7 +45,7 @@ type epochFake struct {
 var _ store.RunTokenEpoch = (*epochFake)(nil)
 
 func newEpochFake() *epochFake {
-	return &epochFake{cuts: map[int64]store.PauseRevoke{}, cutIDs: map[int64][2]string{}, creds: map[int64]int{}, complete: map[int64]bool{}}
+	return &epochFake{cuts: map[int64]store.PauseRevoke{}, cutIDs: map[int64][2]string{}, creds: map[int64]int{}, written: map[uuid.UUID]bool{}, complete: map[int64]bool{}}
 }
 
 func (e *epochFake) CutRunTokenLineage(_ context.Context, _ uuid.UUID, gen int64) (store.CutLineage, error) {
@@ -104,7 +107,29 @@ func (e *epochFake) EndRunCredentialLeases(_ context.Context, _ uuid.UUID, gen i
 		r.LeasesEnded += len(ids)
 		e.cuts[gen] = r
 	}
+	for _, id := range ids {
+		e.owed = append(e.owed, store.OwedPauseEvent{ApprovalID: id, EventID: uuid.New(), Gen: gen, EventTime: time.Now().UTC().Truncate(time.Microsecond)})
+	}
 	return ids, nil
+}
+
+func (e *epochFake) OwedPauseEvents(context.Context, uuid.UUID) ([]store.OwedPauseEvent, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var out []store.OwedPauseEvent
+	for _, o := range e.owed {
+		if !e.written[o.ApprovalID] {
+			out = append(out, o)
+		}
+	}
+	return out, nil
+}
+
+func (e *epochFake) MarkPauseEventWritten(_ context.Context, _, approvalID uuid.UUID) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.written[approvalID] = true
+	return nil
 }
 
 func (e *epochFake) RecordPauseRevoke(_ context.Context, _ uuid.UUID, gen int64, ado string) error {
@@ -160,6 +185,12 @@ func (s *stopStore) PauseGenCut(ctx context.Context, id uuid.UUID, gen int64) (b
 }
 func (s *stopStore) EndRunCredentialLeases(ctx context.Context, id uuid.UUID, gen int64) ([]uuid.UUID, error) {
 	return s.epoch().EndRunCredentialLeases(ctx, id, gen)
+}
+func (s *stopStore) OwedPauseEvents(ctx context.Context, id uuid.UUID) ([]store.OwedPauseEvent, error) {
+	return s.epoch().OwedPauseEvents(ctx, id)
+}
+func (s *stopStore) MarkPauseEventWritten(ctx context.Context, id, approvalID uuid.UUID) error {
+	return s.epoch().MarkPauseEventWritten(ctx, id, approvalID)
 }
 func (s *stopStore) RecordPauseRevoke(ctx context.Context, id uuid.UUID, gen int64, ado string) error {
 	return s.epoch().RecordPauseRevoke(ctx, id, gen, ado)
@@ -555,5 +586,83 @@ func TestRevokeAtPause_CountsSurviveARetry(t *testing.T) {
 		if r, complete, _ := f.ep.PauseRevokeFor(context.Background(), f.run.ID, rc.Gen); !complete || r.LeasesEnded != 1 || r.Credentials != 2 {
 			t.Fatalf("failAfter=%d: receipt %+v complete %v", failAfter, r, complete)
 		}
+	}
+}
+
+// refusingAudit refuses approval.expire rows while refuse is set, as an audit store that neither writes nor spools.
+type refusingAudit struct {
+	audit.Recorder
+	mu     sync.Mutex
+	refuse bool
+}
+
+func (a *refusingAudit) Record(ctx context.Context, ev types.AuditEvent) error {
+	a.mu.Lock()
+	refuse := a.refuse
+	a.mu.Unlock()
+	if refuse && ev.Action == "approval.expire" {
+		return errors.New("audit store refused the row")
+	}
+	return a.Recorder.Record(ctx, ev)
+}
+
+// TestRevokeAtPause_OwedApprovalEventSettles: the approval.expire event is owed in the step that ends the lease.
+// After an interruption between the end and the event, the next pass writes exactly one event with the owed id, and
+// the receipt completes only after it. A refused event stays owed and the receipt incomplete until a later accepted
+// write leaves exactly one row.
+func TestRevokeAtPause_OwedApprovalEventSettles(t *testing.T) {
+	f := newRevokeFixture(t)
+	f.srv.cfg.Broker = nil
+	lease := uuid.New()
+	f.ep.leases = []uuid.UUID{lease}
+	at := microNow()
+	f.ss.setRow(&at, types.PauseStopped, true)
+	gen := pauseGen(types.AgentRun{PausedAt: &at})
+	// The interrupted pass: the cut and the lease's end committed, no event written.
+	if _, err := f.ep.CutRunTokenLineage(context.Background(), f.run.ID, gen); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.ep.EndRunCredentialLeases(context.Background(), f.run.ID, gen); err != nil {
+		t.Fatal(err)
+	}
+	owedID := f.ep.owed[0].EventID
+	if n := len(f.audit.eventsFor(f.run.ID, "approval.expire")); n != 0 {
+		t.Fatalf("approval.expire rows before the next pass %d", n)
+	}
+	rc, err := f.revokeHeld(t)
+	evs := f.audit.eventsFor(f.run.ID, "approval.expire")
+	if err != nil || len(evs) != 1 || evs[0].ID != owedID || evs[0].Target != lease.String() || rc.LeasesEnded != 1 {
+		t.Fatalf("next pass = %+v, %v, rows %+v; want one row with the owed id", rc, err, evs)
+	}
+	if _, complete, _ := f.ep.PauseRevokeFor(context.Background(), f.run.ID, gen); !complete {
+		t.Fatal("the receipt is not complete after the owed event was written")
+	}
+
+	g := newRevokeFixture(t)
+	g.srv.cfg.Broker = nil
+	ra := &refusingAudit{Recorder: g.srv.cfg.Audit, refuse: true}
+	g.srv.cfg.Audit = ra
+	g.ep.leases = []uuid.UUID{uuid.New()}
+	g.ss.setRow(&at, types.PauseStopped, true)
+	if _, err := g.revokeHeld(t); !errors.Is(err, errPauseEventRefused) {
+		t.Fatalf("a refused event = %v; want errPauseEventRefused", err)
+	}
+	if _, complete, _ := g.ep.PauseRevokeFor(context.Background(), g.run.ID, gen); complete {
+		t.Fatal("the receipt completed with its event refused")
+	}
+	if owed, _ := g.ep.OwedPauseEvents(context.Background(), g.run.ID); len(owed) != 1 {
+		t.Fatalf("owed events %v; want the refused one still owed", owed)
+	}
+	ra.mu.Lock()
+	ra.refuse = false
+	ra.mu.Unlock()
+	if _, err := g.revokeHeld(t); err != nil {
+		t.Fatal(err)
+	}
+	if evs := g.audit.eventsFor(g.run.ID, "approval.expire"); len(evs) != 1 || evs[0].ID != g.ep.owed[0].EventID {
+		t.Fatalf("rows after the accepted write %+v; want exactly one with the owed id", evs)
+	}
+	if _, complete, _ := g.ep.PauseRevokeFor(context.Background(), g.run.ID, gen); !complete {
+		t.Fatal("the receipt is not complete after the accepted write")
 	}
 }

@@ -99,13 +99,11 @@ func (s *Server) revokeAtPause(ctx context.Context, runID uuid.UUID, gen int64) 
 	if err := db.LockHeld(ctx); err != nil {
 		return rc, err
 	}
-	ended, err := heldWrite(ctx, func(ctx context.Context) ([]uuid.UUID, error) { return es.EndRunCredentialLeases(ctx, runID, gen) })
-	if err != nil {
+	if _, err := heldWrite(ctx, func(ctx context.Context) ([]uuid.UUID, error) { return es.EndRunCredentialLeases(ctx, runID, gen) }); err != nil {
 		return rc, err
 	}
-	for _, id := range ended {
-		s.recordAuditHeld(ctx, s.auditEvent(&runID, types.ActorSystem, pauseRevokeActor, "approval.expire", id.String(), "success",
-			mustJSON(map[string]any{"cause": "run_pause", "pause_gen": gen})))
+	if err := s.settleOwedPauseEvents(ctx, es, runID); err != nil {
+		return rc, err
 	}
 	var ado adoRevoke
 	heldCall(ctx, heldRevokeBound, func(ctx context.Context) { ado = s.revokeRunPATs(ctx, runID, adoPATRevokePause) })
@@ -143,6 +141,36 @@ func (s *Server) revokeAtPause(ctx context.Context, runID uuid.UUID, gen int64) 
 	out := receiptOf(gen, g.r)
 	out.LineageCut, out.JTIRevoke, out.ADO = true, rc.JTIRevoke, rc.ADO
 	return out, nil
+}
+
+// errPauseEventRefused is a pause's owed approval.expire event the audit store refused; it stays owed.
+var errPauseEventRefused = errors.New("the audit store refused a stopped pause's approval.expire event")
+
+// settleOwedPauseEvents writes every approval.expire event run runID's stopped pauses owe, each with the fixed id and
+// time stored with it when its approval was ended, as an audit replay, so a retry appends it once. An event the
+// audit store accepted or spooled is marked written; a refusal returns errPauseEventRefused with the event still
+// owed, so the receipt does not complete.
+func (s *Server) settleOwedPauseEvents(ctx context.Context, es store.RunTokenEpoch, runID uuid.UUID) error {
+	owed, err := heldRead(ctx, func(ctx context.Context) ([]store.OwedPauseEvent, error) { return es.OwedPauseEvents(ctx, runID) })
+	if err != nil {
+		return err
+	}
+	for _, o := range owed {
+		ev := s.auditEvent(&runID, types.ActorSystem, pauseRevokeActor, "approval.expire", o.ApprovalID.String(), "success",
+			mustJSON(map[string]any{"cause": "run_pause", "pause_gen": o.Gen}))
+		ev.ID, ev.Time = o.EventID, o.EventTime
+		accepted := false
+		heldCall(ctx, heldStoreCallBound, func(ctx context.Context) { accepted = s.recordAuditDurably(store.WithAuditReplay(ctx), ev) })
+		if !accepted {
+			return errPauseEventRefused
+		}
+		if _, err := heldWrite(ctx, func(ctx context.Context) (struct{}, error) {
+			return struct{}{}, es.MarkPauseEventWritten(ctx, runID, o.ApprovalID)
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // receiptOf is generation gen's receipt as the store keeps it.

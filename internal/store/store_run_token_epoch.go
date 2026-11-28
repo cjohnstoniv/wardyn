@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -23,6 +24,14 @@ type CutLineage struct {
 	JTI, Prev string
 	Cut       bool
 	Revoked   string
+}
+
+// OwedPauseEvent is an approval.expire audit event a stopped pause owes: the approval it ended, the generation, and
+// the event's fixed id and time, so every attempt writes the same event.
+type OwedPauseEvent struct {
+	ApprovalID, EventID uuid.UUID
+	Gen                 int64
+	EventTime           time.Time
 }
 
 // PauseRevoke is a stopped pause's revoke receipt as run_pause_revokes keeps it: whether the generation's lineage
@@ -49,9 +58,13 @@ type RunTokenEpoch interface {
 	// PauseGenCut reports whether run id's pause generation gen was cut.
 	PauseGenCut(ctx context.Context, id uuid.UUID, gen int64) (bool, error)
 	// EndRunCredentialLeases ends run id's run-scoped credential approvals (APPROVED to EXPIRED) for the stopped
-	// pause of generation gen, returning their ids; the same statement adds their count to the generation's row. The
-	// decision, its time and its reason are kept.
+	// pause of generation gen, returning their ids; the same statement adds their count to the generation's row and
+	// owes one approval.expire event per approval (OwedPauseEvents). The decision, its time and its reason are kept.
 	EndRunCredentialLeases(ctx context.Context, id uuid.UUID, gen int64) ([]uuid.UUID, error)
+	// OwedPauseEvents lists run id's approval.expire events not yet accepted by the audit store.
+	OwedPauseEvents(ctx context.Context, id uuid.UUID) ([]OwedPauseEvent, error)
+	// MarkPauseEventWritten records that the owed event for approvalID was accepted or spooled.
+	MarkPauseEventWritten(ctx context.Context, id, approvalID uuid.UUID) error
 	// RecordPauseRevoke completes generation gen's receipt: revoked_at and the ADO outcome.
 	RecordPauseRevoke(ctx context.Context, id uuid.UUID, gen int64, ado string) error
 	// PauseRevokeFor is generation gen's receipt, its counts read from the durable rows; complete is true only once
@@ -136,7 +149,9 @@ WITH ended AS (UPDATE approvals SET state = 'EXPIRED'
                 WHERE run_id = $1 AND kind = 'credential' AND state = 'APPROVED' AND decision_scope = $2
                 RETURNING id),
      n AS (UPDATE run_pause_revokes SET leases_ended = leases_ended + (SELECT count(*) FROM ended)
-            WHERE run_id = $1 AND pause_gen = $3)
+            WHERE run_id = $1 AND pause_gen = $3),
+     owe AS (INSERT INTO run_pause_owed_events (run_id, approval_id, pause_gen, event_id, event_time)
+             SELECT $1, id, $3, gen_random_uuid(), now() FROM ended ON CONFLICT (run_id, approval_id) DO NOTHING)
 SELECT id FROM ended`
 
 func (s PG) EndRunCredentialLeases(ctx context.Context, id uuid.UUID, gen int64) ([]uuid.UUID, error) {
@@ -180,4 +195,30 @@ func (s PG) PauseRevokeFor(ctx context.Context, id uuid.UUID, gen int64) (PauseR
 		return PauseRevoke{}, false, fmt.Errorf("store: read pause revoke: %w", err)
 	}
 	return r, complete, nil
+}
+
+func (s PG) OwedPauseEvents(ctx context.Context, id uuid.UUID) ([]OwedPauseEvent, error) {
+	rows, err := s.Pool.Query(ctx, `SELECT approval_id, event_id, pause_gen, event_time FROM run_pause_owed_events
+		WHERE run_id = $1 AND NOT written ORDER BY event_time, approval_id`, id)
+	if err != nil {
+		return nil, fmt.Errorf("store: list owed pause events: %w", err)
+	}
+	defer rows.Close()
+	var out []OwedPauseEvent
+	for rows.Next() {
+		var o OwedPauseEvent
+		if err := rows.Scan(&o.ApprovalID, &o.EventID, &o.Gen, &o.EventTime); err != nil {
+			return nil, fmt.Errorf("store: list owed pause events: %w", err)
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+func (s PG) MarkPauseEventWritten(ctx context.Context, id, approvalID uuid.UUID) error {
+	if _, err := s.Pool.Exec(ctx, `UPDATE run_pause_owed_events SET written = true WHERE run_id = $1 AND approval_id = $2`,
+		id, approvalID); err != nil {
+		return fmt.Errorf("store: mark pause event written: %w", err)
+	}
+	return nil
 }
