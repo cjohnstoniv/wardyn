@@ -163,6 +163,31 @@ func newUserCode() string {
 	return string(out)
 }
 
+// normUserCode is a typed code in the form newUserCode makes: upper case, without spaces or hyphens.
+func normUserCode(code string) string {
+	return strings.ToUpper(strings.NewReplacer(" ", "", "-", "").Replace(code))
+}
+
+// cliUserCodeTyped is WARDYN_CLI_SIGN_IN_REQUIRE_CODE's check on the approve call: the body carries the code the
+// terminal shows, and it matches si's. False after writing the 400; the sign-in stays pending.
+func (s *Server) cliUserCodeTyped(w http.ResponseWriter, r *http.Request, si store.CLISignIn) bool {
+	var req types.CLISignInApproveRequest
+	if r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0 && !decodeStrict(w, r, &req) {
+		return false
+	}
+	typed := normUserCode(req.UserCode)
+	if typed == "" {
+		writeErrorReason(w, http.StatusBadRequest, reasonCLISignInInvalidRequest, "type the code your terminal shows to approve this sign-in")
+		return false
+	}
+	if subtle.ConstantTimeCompare([]byte(typed), []byte(normUserCode(si.UserCode))) != 1 {
+		writeErrorReason(w, http.StatusBadRequest, reasonCLISignInInvalidRequest,
+			"that code does not match the one your terminal shows: check it and try again")
+		return false
+	}
+	return true
+}
+
 // cliSignInRequestRefusal is the 400 sentence for a malformed create body, by field.
 func cliSignInRequestRefusal(req types.CLISignInCreateRequest) string {
 	if c, err := base64.RawURLEncoding.DecodeString(req.Challenge); err != nil || len(c) != sha256.Size {
@@ -287,7 +312,12 @@ func (s *Server) handleGetCLISignIn(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := s.cfg.CLISignIn
 	approver := requestAddress(r)
-	writeJSON(w, http.StatusOK, types.CLISignInView{ID: si.ID, Machine: si.Machine, UserCode: si.UserCode, Mode: si.Mode,
+	// With the code check on the page does not show the code: the person types the one the terminal shows.
+	userCode := si.UserCode
+	if cfg.RequireCode {
+		userCode = ""
+	}
+	writeJSON(w, http.StatusOK, types.CLISignInView{ID: si.ID, Machine: si.Machine, UserCode: userCode, Mode: si.Mode,
 		Store: si.Store, Admin: si.Admin, RequestAddress: si.RequestAddr, ApproverAddress: approver,
 		AddressMatch: si.RequestAddr == approver, CreatedAt: si.CreatedAt, ExpiresAt: si.ExpiresAt,
 		SessionTTLSeconds: int64(cfg.sessionTTL(si.Store) / time.Second), SessionIdleSeconds: int64(cfg.sessionIdle(si.Store) / time.Second),
@@ -304,6 +334,9 @@ func (s *Server) handleApproveCLISignIn(w http.ResponseWriter, r *http.Request) 
 	}
 	si, ok := s.pendingCLISignIn(w, r)
 	if !ok {
+		return
+	}
+	if s.cfg.CLISignIn.RequireCode && !s.cliUserCodeTyped(w, r, si) {
 		return
 	}
 	ctx := r.Context()

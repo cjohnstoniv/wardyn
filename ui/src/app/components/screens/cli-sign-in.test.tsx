@@ -10,6 +10,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import type { CLISignInView } from "../../lib/types/cli-sign-in";
+import { setField } from "../../../test/set-field";
 import { SIGN_IN as T } from "../wardyn/copy/cli-sign-in";
 import { CliSignInScreen, isLoopbackCallback } from "./cli-sign-in";
 
@@ -253,7 +254,7 @@ describe("with the code check on", () => {
     expect(screen.getByText(T.CODE_INPUT_NOTE)).toBeVisible();
     expect(screen.getByRole("textbox", { name: T.CODE_INPUT_LABEL })).toBe(input);
     expect(screen.getByRole("button", { name: T.APPROVE })).toBeDisabled();
-    await user.type(input, "kq7m-2xjd");
+    setField(input, "kq7m-2xjd");
     await user.click(screen.getByRole("button", { name: T.APPROVE }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith(CALLBACK));
     const post = vi.mocked(fetch).mock.calls.find(([p, init]) => String(p).endsWith("/approve") && (init as RequestInit | undefined)?.method === "POST");
@@ -266,7 +267,7 @@ describe("with the code check on", () => {
       refuse(400, "cli_sign_in_invalid_request", "that code does not match the one your terminal shows: check it and try again");
     mount();
     const input = await screen.findByTestId("cli-user-code-input");
-    await user.type(input, "WRONG-CODE");
+    setField(input, "WRONG-CODE");
     await user.click(screen.getByRole("button", { name: T.APPROVE }));
     expect(await screen.findByRole("alert")).toHaveTextContent("that code does not match the one your terminal shows");
     expect(screen.getByTestId("cli-user-code-input")).toHaveValue("WRONG-CODE");
