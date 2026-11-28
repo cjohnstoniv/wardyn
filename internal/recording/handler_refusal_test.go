@@ -5,6 +5,7 @@ package recording_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -39,7 +40,7 @@ func refusalGet(t *testing.T, authorize recording.Authorizer) (int, string) {
 // An authorizer that writes its own refusal and returns false is answered with that refusal, never with the
 // 404 an absent recording gets.
 func TestHandlerAuthorizerWritesRefusal(t *testing.T) {
-	code, body := refusalGet(t, func(w http.ResponseWriter, _ *http.Request, _ string) (bool, func()) {
+	code, body := refusalGet(t, func(w http.ResponseWriter, _ *http.Request, _ string) (bool, func() error) {
 		http.Error(w, "kept in", http.StatusForbidden)
 		return false, nil
 	})
@@ -53,7 +54,7 @@ func TestHandlerAuthorizerWritesRefusal(t *testing.T) {
 
 // An authorizer that returns false and writes nothing is the same 404 as before.
 func TestHandlerAuthorizerSilentFalseIs404(t *testing.T) {
-	code, body := refusalGet(t, func(http.ResponseWriter, *http.Request, string) (bool, func()) { return false, nil })
+	code, body := refusalGet(t, func(http.ResponseWriter, *http.Request, string) (bool, func() error) { return false, nil })
 	if code != http.StatusNotFound || !strings.Contains(body, "recording not found") {
 		t.Fatalf("got %d %q, want 404 recording not found", code, body)
 	}
@@ -61,7 +62,7 @@ func TestHandlerAuthorizerSilentFalseIs404(t *testing.T) {
 
 // An authorizer that returns true and writes nothing is served.
 func TestHandlerAuthorizerSilentTrueServes(t *testing.T) {
-	code, body := refusalGet(t, func(http.ResponseWriter, *http.Request, string) (bool, func()) { return true, nil })
+	code, body := refusalGet(t, func(http.ResponseWriter, *http.Request, string) (bool, func() error) { return true, nil })
 	if code != http.StatusOK || body != refusalCast {
 		t.Fatalf("got %d %q, want 200 with the cast", code, body)
 	}
@@ -69,7 +70,7 @@ func TestHandlerAuthorizerSilentTrueServes(t *testing.T) {
 
 // An authorizer that writes a refusal and then returns true serves no cast: the client gets the refusal only.
 func TestHandlerAuthorizerWroteAndAllowedServesNoCast(t *testing.T) {
-	code, body := refusalGet(t, func(w http.ResponseWriter, _ *http.Request, _ string) (bool, func()) {
+	code, body := refusalGet(t, func(w http.ResponseWriter, _ *http.Request, _ string) (bool, func() error) {
 		http.Error(w, "kept in", http.StatusForbidden)
 		return true, nil
 	})
@@ -97,7 +98,7 @@ func TestHandlerRefusalIsNeverHTML(t *testing.T) {
 			if err := store.SaveCast(context.Background(), refusalRun, strings.NewReader(refusalCast)); err != nil {
 				t.Fatal(err)
 			}
-			srv := httptest.NewServer(newTestRouterWithAuth(store, func(w http.ResponseWriter, _ *http.Request, _ string) (bool, func()) {
+			srv := httptest.NewServer(newTestRouterWithAuth(store, func(w http.ResponseWriter, _ *http.Request, _ string) (bool, func() error) {
 				if tc.setType != "" {
 					w.Header().Set("Content-Type", tc.setType)
 				}
@@ -132,10 +133,12 @@ func TestHandlerReceiptOnlyForAnOpenedRecording(t *testing.T) {
 		t.Fatal(err)
 	}
 	served := 0
-	allow := func(http.ResponseWriter, *http.Request, string) (bool, func()) { return true, func() { served++ } }
-	deny := func(w http.ResponseWriter, _ *http.Request, _ string) (bool, func()) {
+	allow := func(http.ResponseWriter, *http.Request, string) (bool, func() error) {
+		return true, func() error { served++; return nil }
+	}
+	deny := func(w http.ResponseWriter, _ *http.Request, _ string) (bool, func() error) {
 		http.Error(w, "kept in", http.StatusForbidden)
-		return false, func() { served++ }
+		return false, func() error { served++; return nil }
 	}
 	get := func(authorize recording.Authorizer, run string) int {
 		srv := httptest.NewServer(newTestRouterWithAuth(store, authorize))
@@ -156,5 +159,25 @@ func TestHandlerReceiptOnlyForAnOpenedRecording(t *testing.T) {
 	}
 	if code := get(deny, refusalRun); code != http.StatusForbidden || served != 1 {
 		t.Fatalf("refusal: %d, receipt ran %d times; want 403 and no new receipt", code, served)
+	}
+}
+
+// A receipt that answers an error was not put on record: the replay is a retryable 503 that carries none of the
+// recording, and a receipt that answers nil is served.
+func TestHandlerReceiptFailureSendsNothing(t *testing.T) {
+	code, body := refusalGet(t, func(http.ResponseWriter, *http.Request, string) (bool, func() error) {
+		return true, func() error { return errors.New("audit store and spool both failed") }
+	})
+	if code != http.StatusServiceUnavailable || strings.Contains(body, "secret") || strings.Contains(body, "version") {
+		t.Fatalf("a failed receipt = %d %q, want 503 with none of the recording", code, body)
+	}
+	if !strings.HasPrefix(body, "Wardyn could not record this replay") {
+		t.Fatalf("a failed receipt's body = %q, want the retryable refusal", body)
+	}
+	code, body = refusalGet(t, func(http.ResponseWriter, *http.Request, string) (bool, func() error) {
+		return true, func() error { return nil }
+	})
+	if code != http.StatusOK || !strings.Contains(body, "secret") {
+		t.Fatalf("a recorded receipt = %d %q, want 200 with the recording", code, body)
 	}
 }
