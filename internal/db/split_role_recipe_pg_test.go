@@ -39,6 +39,15 @@ func runSplitRoleRecipe(t *testing.T, pool *pgxpool.Pool, schema, app string) {
 	pgExec(t, pool, splitRoleRecipeStep3c(t, app))
 }
 
+// wantJournal fails unless the journal's row for the migration is as the subtest expects: the stop value of
+// partialSchemaPool is exclusive, so a fixture can stop one migration short of the one it names.
+func wantJournal(t *testing.T, pool *pgxpool.Pool, filename string, want bool) {
+	t.Helper()
+	if got := pgScalar[bool](t, pool, `SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE filename = $1)`, filename); got != want {
+		t.Fatalf("journal row for %s present = %v, want %v", filename, got, want)
+	}
+}
+
 func wantSelectOnly(t *testing.T, pool *pgxpool.Pool, role, table string) {
 	t.Helper()
 	for priv, want := range map[string]bool{"SELECT": true, "INSERT": false, "UPDATE": false, "DELETE": false, "TRUNCATE": false} {
@@ -58,6 +67,8 @@ func TestSplitRoleRecipe_KeepsReadOnlyTables_PG(t *testing.T) {
 		app, _ := auditRole(t, pgPool(t), "wardyn_srr_app")
 		pgExec(t, pool, fmt.Sprintf(`GRANT USAGE ON SCHEMA %s TO %s`, schema, app))
 		migrateBefore(t, pool, "0434")
+		wantJournal(t, pool, "0427_windows_licences.sql", true)
+		wantJournal(t, pool, "0433_drive_reclaim_unknown_holders.sql", true)
 		runSplitRoleRecipe(t, pool, schema, app)
 		wantSelectOnly(t, pool, app, "drive_reclaim_unknown_holders")
 		wantSelectOnly(t, pool, app, "windows_licence_leases")
@@ -65,17 +76,20 @@ func TestSplitRoleRecipe_KeepsReadOnlyTables_PG(t *testing.T) {
 			t.Error("the recipe took writes away from a table it must leave alone")
 		}
 	})
-	t.Run("at 0427, first-time separation of a migrated schema", func(t *testing.T) {
-		pool, schema := partialSchemaPool(t, "0427")
+	t.Run("past 0427, first-time separation of a migrated schema", func(t *testing.T) {
+		pool, schema := partialSchemaPool(t, "0428") // exclusive: applies through 0427, not 0428
 		app, _ := auditRole(t, pgPool(t), "wardyn_srr_lease")
 		pgExec(t, pool, fmt.Sprintf(`GRANT USAGE ON SCHEMA %s TO %s`, schema, app))
+		wantJournal(t, pool, "0427_windows_licences.sql", true)
+		wantJournal(t, pool, "0433_drive_reclaim_unknown_holders.sql", false)
 		runSplitRoleRecipe(t, pool, schema, app)
 		wantSelectOnly(t, pool, app, "windows_licence_leases")
 	})
 	t.Run("before 0427, the tables are not there and the step is skipped", func(t *testing.T) {
-		pool, schema := partialSchemaPool(t, "0426")
+		pool, schema := partialSchemaPool(t, "0427") // exclusive: applies through 0426, not 0427
 		app, _ := auditRole(t, pgPool(t), "wardyn_srr_old")
 		pgExec(t, pool, fmt.Sprintf(`GRANT USAGE ON SCHEMA %s TO %s`, schema, app))
+		wantJournal(t, pool, "0427_windows_licences.sql", false)
 		runSplitRoleRecipe(t, pool, schema, app)
 		if !pgScalar[bool](t, pool, `SELECT has_table_privilege($1, 'user_drives', 'DELETE')`, app) {
 			t.Error("the blanket grant did not reach user_drives")
