@@ -34,16 +34,26 @@ func TestPG_RunTokenEpoch_RenewRefusedAfterCut(t *testing.T) {
 	old := uuid.NewString()
 	run := srRun(t, pool, time.Minute, old)
 	const gen = int64(1700000000000001)
-	jti, prev, cut, err := pg.CutRunTokenLineage(ctx, run.ID, gen)
-	if err != nil || !cut || jti != old || prev != "" {
-		t.Fatalf("first cut = %q %q %v %v; want the old jti, cut", jti, prev, cut, err)
+	c, err := pg.CutRunTokenLineage(ctx, run.ID, gen)
+	if err != nil || !c.Cut || c.JTI != old || c.Prev != "" || c.Revoked != "" {
+		t.Fatalf("first cut = %+v %v; want the old jti, cut, its revoke owed", c, err)
 	}
 	bound, cur, curPrev, err := pg.RunTokenLineage(ctx, run.ID)
 	if err != nil || !bound || cur != store.TokenCutPrefix+strconv.FormatInt(gen, 10) || curPrev != "" {
 		t.Fatalf("lineage after the cut = %v %q %q %v; want bound on the sentinel", bound, cur, curPrev, err)
 	}
-	if _, _, again, err := pg.CutRunTokenLineage(ctx, run.ID, gen); err != nil || again {
-		t.Fatalf("second cut of the same generation = cut %v, %v; want no change", again, err)
+	// A second cut changes nothing and hands back the stored ids while their revoke is owed, then the disposition.
+	if again, err := pg.CutRunTokenLineage(ctx, run.ID, gen); err != nil || again.Cut || again.JTI != old || again.Revoked != "" {
+		t.Fatalf("second cut of the same generation = %+v, %v; want no change and the stored ids", again, err)
+	}
+	if err := pg.RecordLineageRevoked(ctx, run.ID, gen, "revoked"); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := pg.CutRunTokenLineage(ctx, run.ID, gen); err != nil || again.Cut || again.Revoked != "revoked" {
+		t.Fatalf("cut after the revoke = %+v, %v; want the disposition", again, err)
+	}
+	if _, cur2, _, _ := pg.RunTokenLineage(ctx, run.ID); cur2 != store.TokenCutPrefix+strconv.FormatInt(gen, 10) {
+		t.Fatalf("lineage after the repeated cuts = %q; want the sentinel unchanged", cur2)
 	}
 	if ok, _ := pg.PauseGenCut(ctx, run.ID, gen); !ok {
 		t.Fatal("PauseGenCut after the cut = false")

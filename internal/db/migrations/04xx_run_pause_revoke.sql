@@ -2,7 +2,9 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- run_pause_revokes: one row per stopped pause of a run whose credentials were revoked, keyed by the run and the
--- pause generation (its paused_at in microseconds). cut_at is when the run token lineage was cut; revoked_at, set
+-- pause generation (its paused_at in microseconds). cut_at is when the run token lineage was cut; lineage_jti and
+-- lineage_prev are the token ids (jti, never a token) the cut replaced, kept until lineage_revoke records how the
+-- identity provider revoked them, so a failed revoke is retried for that generation without a second cut; revoked_at, set
 -- once every step finished, completes the receipt with its counts (credentials recorded, GitHub tokens queued for
 -- hand-back, run-scoped approvals ended) and the Azure DevOps token outcome. A row also marks the run's lineage as
 -- enforced at every internal door, and its generation as cut once: a later cut for the same generation changes no
@@ -20,6 +22,9 @@ CREATE TABLE IF NOT EXISTS run_pause_revokes (
     pause_gen     BIGINT      NOT NULL,
     cut_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
     revoked_at    TIMESTAMPTZ,
+    lineage_jti    TEXT       NOT NULL DEFAULT '',
+    lineage_prev   TEXT       NOT NULL DEFAULT '',
+    lineage_revoke TEXT       NOT NULL DEFAULT '',
     credentials   INT         NOT NULL DEFAULT 0,
     github_queued INT         NOT NULL DEFAULT 0,
     leases_ended  INT         NOT NULL DEFAULT 0,

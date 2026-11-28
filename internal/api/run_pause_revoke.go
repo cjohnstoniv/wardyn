@@ -75,24 +75,26 @@ func (s *Server) revokeAtPause(ctx context.Context, runID uuid.UUID, gen int64) 
 		}
 		return receiptOf(gen, g.r), nil
 	}
-	type cutOut struct {
-		jti, prev string
-		cut       bool
-	}
-	c, err := heldWrite(ctx, func(ctx context.Context) (cutOut, error) {
-		jti, prev, cut, err := es.CutRunTokenLineage(ctx, runID, gen)
-		return cutOut{jti, prev, cut}, err
-	})
+	c, err := heldWrite(ctx, func(ctx context.Context) (store.CutLineage, error) { return es.CutRunTokenLineage(ctx, runID, gen) })
 	if err != nil {
 		return rc, err
 	}
 	rc.LineageCut = true // cut now, or by this generation's first call
-	if c.cut {
-		if rc.JTIRevoke, err = s.revokeLineageJTIs(ctx, runID, c.jti, c.prev); err != nil {
+	if !c.Cut {
+		s.auditLineageAlreadyCut(ctx, runID, gen)
+	}
+	rc.JTIRevoke = c.Revoked
+	if c.Revoked == "" {
+		// The cut ids' revoke is owed: this generation's first call, or a call after a provider failure. Only the ids
+		// the generation's own cut stored are revoked, never the lineage that replaced them.
+		if rc.JTIRevoke, err = s.revokeLineageJTIs(ctx, runID, c.JTI, c.Prev); err != nil {
 			return rc, err
 		}
-	} else {
-		s.auditLineageAlreadyCut(ctx, runID, gen)
+		if _, err := heldWrite(ctx, func(ctx context.Context) (struct{}, error) {
+			return struct{}{}, es.RecordLineageRevoked(ctx, runID, gen, rc.JTIRevoke)
+		}); err != nil {
+			return rc, err
+		}
 	}
 	if err := db.LockHeld(ctx); err != nil {
 		return rc, err
@@ -135,11 +137,11 @@ func (s *Server) revokeAtPause(ctx context.Context, runID uuid.UUID, gen int64) 
 // receiptOf is generation gen's receipt as the store keeps it.
 func receiptOf(gen int64, r store.PauseRevoke) revokeReceipt {
 	return revokeReceipt{Gen: gen, Credentials: r.Credentials, GitHubQueued: r.GitHubQueued, LeasesEnded: r.LeasesEnded,
-		LineageCut: r.Cut, ADO: r.ADO}
+		LineageCut: r.Cut, JTIRevoke: r.JTIRevoke, ADO: r.ADO}
 }
 
 // revokeLineageJTIs revokes the cut lineage's own tokens, jti and prev, one by one through the identity provider's
-// optional single-token revoke, and returns every failure. A provider without it gives "unsupported" and no error:
+// optional single-token revoke, and returns every failure ("failed"). A provider without it gives "unsupported" and no error:
 // the door gate and the renewal stamp still refuse those tokens.
 func (s *Server) revokeLineageJTIs(ctx context.Context, runID uuid.UUID, jti, prev string) (string, error) {
 	jr, ok := s.cfg.Identity.(jtiRevoker)

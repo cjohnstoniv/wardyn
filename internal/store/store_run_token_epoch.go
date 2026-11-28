@@ -16,12 +16,21 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
+// CutLineage is what CutRunTokenLineage found for a generation: the token ids its cut replaced ("" for none or for
+// an earlier cut's sentinel), whether this call made the cut, and how the provider revoked those ids ("" while that
+// is still owed).
+type CutLineage struct {
+	JTI, Prev string
+	Cut       bool
+	Revoked   string
+}
+
 // PauseRevoke is a stopped pause's revoke receipt as run_pause_revokes keeps it: whether the generation's lineage
 // was cut, and the counts and Azure DevOps outcome its completed steps recorded.
 type PauseRevoke struct {
 	Cut                                    bool
 	Credentials, GitHubQueued, LeasesEnded int
-	ADO                                    string
+	JTIRevoke, ADO                         string
 }
 
 // RunTokenEpoch is the store half of a stopped pause's credential boundary: the run token lineage cut once per
@@ -29,10 +38,12 @@ type PauseRevoke struct {
 // RunStopPauser; production is always PG.
 type RunTokenEpoch interface {
 	// CutRunTokenLineage cuts run id's lineage for pause generation gen, once: token_jti becomes TokenCutPrefix
-	// plus gen, token_prev_jti is cleared, and the generation's run_pause_revokes row is written. It returns the
-	// ids it replaced ("" for none or for an earlier cut's sentinel) and cut true; a generation already cut changes
-	// no row and returns cut false. The caller holds the run's lock, which serializes every cut.
-	CutRunTokenLineage(ctx context.Context, id uuid.UUID, gen int64) (jti, prev string, cut bool, err error)
+	// plus gen, token_prev_jti is cleared, and the generation's run_pause_revokes row is written with the ids it
+	// replaced. A generation already cut changes no row and returns its stored ids with Cut false, so a revoke of
+	// them that failed is retried. The caller holds the run's lock, which serializes every cut.
+	CutRunTokenLineage(ctx context.Context, id uuid.UUID, gen int64) (CutLineage, error)
+	// RecordLineageRevoked records how the provider revoked generation gen's cut ids (revoked, none or unsupported).
+	RecordLineageRevoked(ctx context.Context, id uuid.UUID, gen int64, revoked string) error
 	// RunTokenLineage is run id's lineage as the internal doors check it: bound once any stopped pause cut it.
 	RunTokenLineage(ctx context.Context, id uuid.UUID) (bound bool, jti, prev string, err error)
 	// PauseGenCut reports whether run id's pause generation gen was cut.
@@ -57,19 +68,36 @@ WITH old AS (SELECT id, token_jti, token_prev_jti FROM agent_runs WHERE id = $1 
      cut AS (UPDATE agent_runs r SET token_jti = $2::text, token_prev_jti = NULL FROM old WHERE r.id = old.id
              AND NOT EXISTS (SELECT 1 FROM run_pause_revokes WHERE run_id = $1 AND pause_gen = $3::bigint)
              RETURNING COALESCE(old.token_jti, '') AS jti, COALESCE(old.token_prev_jti, '') AS prev),
-     mark AS (INSERT INTO run_pause_revokes (run_id, pause_gen) SELECT id, $3::bigint FROM old
+     mark AS (INSERT INTO run_pause_revokes (run_id, pause_gen, lineage_jti, lineage_prev)
+             SELECT id, $3::bigint, COALESCE(token_jti, ''), COALESCE(token_prev_jti, '') FROM old
              ON CONFLICT (run_id, pause_gen) DO NOTHING)
-SELECT jti, prev FROM cut`
+SELECT jti, prev, true, '' FROM cut
+UNION ALL
+SELECT lineage_jti, lineage_prev, false, lineage_revoke FROM run_pause_revokes
+ WHERE run_id = $1 AND pause_gen = $3::bigint AND NOT EXISTS (SELECT 1 FROM cut)`
 
-func (s PG) CutRunTokenLineage(ctx context.Context, id uuid.UUID, gen int64) (jti, prev string, cut bool, err error) {
-	err = s.Pool.QueryRow(ctx, cutRunTokenLineageSQL, id, TokenCutPrefix+strconv.FormatInt(gen, 10), gen).Scan(&jti, &prev)
+func (s PG) CutRunTokenLineage(ctx context.Context, id uuid.UUID, gen int64) (CutLineage, error) {
+	var c CutLineage
+	err := s.Pool.QueryRow(ctx, cutRunTokenLineageSQL, id, TokenCutPrefix+strconv.FormatInt(gen, 10), gen).Scan(&c.JTI, &c.Prev, &c.Cut, &c.Revoked)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", "", false, nil
+		return CutLineage{}, fmt.Errorf("store: cut run token lineage: run %s not found", id)
 	}
 	if err != nil {
-		return "", "", false, fmt.Errorf("store: cut run token lineage: %w", err)
+		return CutLineage{}, fmt.Errorf("store: cut run token lineage: %w", err)
 	}
-	return uncut(jti), uncut(prev), true, nil
+	c.JTI, c.Prev = uncut(c.JTI), uncut(c.Prev)
+	return c, nil
+}
+
+func (s PG) RecordLineageRevoked(ctx context.Context, id uuid.UUID, gen int64, revoked string) error {
+	tag, err := s.Pool.Exec(ctx, `UPDATE run_pause_revokes SET lineage_revoke = $3 WHERE run_id = $1 AND pause_gen = $2`, id, gen, revoked)
+	if err != nil {
+		return fmt.Errorf("store: record lineage revoke: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("store: record lineage revoke: generation %d of run %s was never cut", gen, id)
+	}
+	return nil
 }
 
 // uncut is jti, or "" for a cut sentinel: an earlier generation's cut left nothing to revoke.
@@ -132,9 +160,9 @@ func (s PG) RecordPauseRevoke(ctx context.Context, id uuid.UUID, gen int64, r Pa
 func (s PG) PauseRevokeFor(ctx context.Context, id uuid.UUID, gen int64) (PauseRevoke, bool, error) {
 	r := PauseRevoke{Cut: true}
 	var complete bool
-	err := s.Pool.QueryRow(ctx, `SELECT revoked_at IS NOT NULL, credentials, github_queued, leases_ended, ado
+	err := s.Pool.QueryRow(ctx, `SELECT revoked_at IS NOT NULL, credentials, github_queued, leases_ended, lineage_revoke, ado
 		FROM run_pause_revokes WHERE run_id = $1 AND pause_gen = $2`, id, gen).
-		Scan(&complete, &r.Credentials, &r.GitHubQueued, &r.LeasesEnded, &r.ADO)
+		Scan(&complete, &r.Credentials, &r.GitHubQueued, &r.LeasesEnded, &r.JTIRevoke, &r.ADO)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PauseRevoke{}, false, nil
 	}

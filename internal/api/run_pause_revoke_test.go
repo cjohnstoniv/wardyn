@@ -27,6 +27,7 @@ type epochFake struct {
 	mu        sync.Mutex
 	jti, prev string
 	cuts      map[int64]store.PauseRevoke
+	cutIDs    map[int64][2]string // the ids each generation's cut replaced
 	complete  map[int64]bool
 	leases    []uuid.UUID
 	cutCalls  int
@@ -40,23 +41,40 @@ type epochFake struct {
 var _ store.RunTokenEpoch = (*epochFake)(nil)
 
 func newEpochFake() *epochFake {
-	return &epochFake{cuts: map[int64]store.PauseRevoke{}, complete: map[int64]bool{}}
+	return &epochFake{cuts: map[int64]store.PauseRevoke{}, cutIDs: map[int64][2]string{}, complete: map[int64]bool{}}
 }
 
-func (e *epochFake) CutRunTokenLineage(_ context.Context, _ uuid.UUID, gen int64) (string, string, bool, error) {
+func (e *epochFake) CutRunTokenLineage(_ context.Context, _ uuid.UUID, gen int64) (store.CutLineage, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.cutCalls++
 	if e.onCut != nil {
 		e.onCut()
 	}
-	if _, ok := e.cuts[gen]; ok {
-		return "", "", false, nil
+	if r, ok := e.cuts[gen]; ok {
+		ids := e.cutIDs[gen]
+		return store.CutLineage{JTI: ids[0], Prev: ids[1], Revoked: r.JTIRevoke}, nil
 	}
 	e.cuts[gen] = store.PauseRevoke{Cut: true}
 	jti, prev := e.jti, e.prev
+	if strings.HasPrefix(jti, store.TokenCutPrefix) {
+		jti = ""
+	}
+	e.cutIDs[gen] = [2]string{jti, prev}
 	e.jti, e.prev = store.TokenCutPrefix+"x", ""
-	return jti, prev, true, nil
+	return store.CutLineage{JTI: jti, Prev: prev, Cut: true}, nil
+}
+
+func (e *epochFake) RecordLineageRevoked(_ context.Context, _ uuid.UUID, gen int64, revoked string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	r, ok := e.cuts[gen]
+	if !ok {
+		return errors.New("generation never cut")
+	}
+	r.JTIRevoke = revoked
+	e.cuts[gen] = r
+	return nil
 }
 
 func (e *epochFake) RunTokenLineage(context.Context, uuid.UUID) (bool, string, string, error) {
@@ -112,9 +130,12 @@ func (s *stopStore) epoch() *epochFake {
 	return e.(*epochFake)
 }
 
-func (s *stopStore) CutRunTokenLineage(ctx context.Context, id uuid.UUID, gen int64) (string, string, bool, error) {
+func (s *stopStore) CutRunTokenLineage(ctx context.Context, id uuid.UUID, gen int64) (store.CutLineage, error) {
 	s.log.add("revoke:cut")
 	return s.epoch().CutRunTokenLineage(ctx, id, gen)
+}
+func (s *stopStore) RecordLineageRevoked(ctx context.Context, id uuid.UUID, gen int64, revoked string) error {
+	return s.epoch().RecordLineageRevoked(ctx, id, gen, revoked)
 }
 func (s *stopStore) RunTokenLineage(ctx context.Context, id uuid.UUID) (bool, string, string, error) {
 	return s.epoch().RunTokenLineage(ctx, id)
@@ -148,6 +169,12 @@ func (p *recIdentity) RevokeJTI(_ context.Context, jti string, _ uuid.UUID) erro
 	defer p.mu.Unlock()
 	p.jtis = append(p.jtis, jti)
 	return p.revokeErr
+}
+
+func (p *recIdentity) setRevokeErr(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.revokeErr, p.jtis = err, nil
 }
 
 func (p *recIdentity) RevokeRun(context.Context, uuid.UUID) error {
@@ -244,25 +271,51 @@ func TestRevokeAtPause_NeverRevokesRunWide(t *testing.T) {
 }
 
 // TestRevokeAtPause_ReturnsJTIRevokeError: a failed single-token revoke is returned and the pause records revoke
-// failed; Resume refuses to start the agent on its own call's failure and leaves the row stopped.
+// failed. The failure is kept for its generation: Resume retries the revoke of the same ids, without a second cut,
+// refuses to start the agent while the provider still fails, and the receipt completes only once a retry succeeds.
 func TestRevokeAtPause_ReturnsJTIRevokeError(t *testing.T) {
 	f := newRevokeFixture(t)
-	f.idp.revokeErr = errors.New("revocation store down")
+	jti, prev := f.ep.jti, f.ep.prev
+	f.idp.setRevokeErr(errors.New("revocation store down"))
 	f.stop(t)
 	if got := f.pauseRevokeData(t); got != "failed" {
 		t.Fatalf("run.pause revoke = %v; want failed", got)
 	}
-	f.ep.recordErr = errors.New("receipt write failed")
+	at, _, _ := f.ss.row()
+	gen := pauseGen(types.AgentRun{PausedAt: at})
+	if _, complete, _ := f.ep.PauseRevokeFor(context.Background(), f.run.ID, gen); complete {
+		t.Fatal("the receipt completed after the provider failed")
+	}
+	f.idp.setRevokeErr(errors.New("revocation store still down"))
 	w := f.post(t, "resume", "")
 	if w.Code != http.StatusServiceUnavailable || ruRead(t, w).Reason != reasonRunPauseRevokeFailed {
-		t.Fatalf("resume after a failed revoke = %d %s; want 503 %s", w.Code, w.Body.String(), reasonRunPauseRevokeFailed)
+		t.Fatalf("resume while the provider fails = %d %s; want 503 %s", w.Code, w.Body.String(), reasonRunPauseRevokeFailed)
+	}
+	if !slices.Equal(f.idp.jtis, []string{jti, prev}) {
+		t.Fatalf("the resume's retry revoked %v; want the generation's own cut ids %v", f.idp.jtis, []string{jti, prev})
 	}
 	if _, reason, owed := f.ss.row(); reason != types.PauseStopped || !owed {
 		t.Fatalf("after the refused resume: %q owed %v; want stopped with its start owed", reason, owed)
 	}
+	if _, complete, _ := f.ep.PauseRevokeFor(context.Background(), f.run.ID, gen); complete {
+		t.Fatal("the receipt completed while the provider still failed")
+	}
+
+	// The provider answers again: the next call retries the same ids and completes the receipt.
+	f.idp.setRevokeErr(nil)
+	rc, err := f.revokeHeld(t)
+	if err != nil || rc.JTIRevoke != "revoked" || !slices.Equal(f.idp.jtis, []string{jti, prev}) {
+		t.Fatalf("retry = %+v, %v, revoked %v; want the same ids revoked", rc, err, f.idp.jtis)
+	}
+	if r, complete, _ := f.ep.PauseRevokeFor(context.Background(), f.run.ID, gen); !complete || r.JTIRevoke != "revoked" {
+		t.Fatalf("receipt after the retry = %+v complete %v; want complete with the lineage revoked", r, complete)
+	}
+	if f.ep.cutCalls != 3 || len(f.ep.cuts) != 1 {
+		t.Fatalf("cut calls %d over %d generations; want three calls on one cut", f.ep.cutCalls, len(f.ep.cuts))
+	}
 
 	g := newRevokeFixture(t)
-	g.idp.revokeErr = errors.New("revocation store down")
+	g.idp.setRevokeErr(errors.New("revocation store down"))
 	at := microNow()
 	g.ss.setRow(&at, types.PauseStopped, true)
 	if rc, err := g.revokeHeld(t); err == nil || rc.JTIRevoke != "failed" {
