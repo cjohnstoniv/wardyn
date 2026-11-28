@@ -479,9 +479,15 @@ func LockGovernanceMembershipKey(ctx context.Context, q Querier, subjectType, su
 
 // UpsertGovernanceMembershipQ is UpsertGovernanceMembership's statement on q. A write over an elevation
 // makes it permanent: an admin who writes the membership means it to stay.
+// A user type subject must exist (*ErrUserTypeSubjectUnknown).
 func UpsertGovernanceMembershipQ(ctx context.Context, q Querier, a types.GovernanceMembership) (types.GovernanceMembership, error) {
 	if a.SubjectType == types.CapabilitySubjectUser {
 		if err := ruleDelegatePersonSubject(ctx, q, "governance_memberships.subject", a.Subject); err != nil {
+			return types.GovernanceMembership{}, err
+		}
+	}
+	if a.SubjectType == types.CapabilitySubjectUserType {
+		if err := lockUserTypeSubjects(ctx, q, []string{a.Subject}); err != nil {
 			return types.GovernanceMembership{}, err
 		}
 	}

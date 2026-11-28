@@ -35,6 +35,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 - The owner of a run kept on a Kubernetes runner after an outage can open it to copy work out only once Wardyn has seen the stop of that loss's proxy succeed; before, the door could open in the moment between the run being marked lost and its proxy being stopped.
 - An admin's replay of another person's session recording is sent only once its `recording.read` audit row has been written or held by the local audit spool. When neither accepts it, or the server has no audit recorder, the replay answers `503` with `Retry-After` and sends none of the recording.
+- A user type can no longer be deleted while a runner pool's use policy or a pending change still names it, and a grant, assignment, pool use policy or held change that names a type checks that the type still exists in the same step as the write, so a type made later at the same id never gets them.
 
 ### Fixed
 

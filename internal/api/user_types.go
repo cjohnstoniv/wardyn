@@ -134,7 +134,7 @@ func (s *Server) handleCreateUserType(w http.ResponseWriter, r *http.Request) {
 	saved, err := s.cfg.Store.CreateUserType(r.Context(), t)
 	if errors.Is(err, store.ErrUserTypeIDReferenced) {
 		writeErrorReason(w, http.StatusConflict, reasonUserTypeConflict,
-			fmt.Sprintf("The id %q is already taken, or a grant, assignment or service identity still names it (left by a deleted type); pick another id.", t.ID))
+			fmt.Sprintf("The id %q is already taken, or a grant, assignment, pool use policy, pending change or service identity still names it (left by a deleted type); pick another id.", t.ID))
 		return
 	}
 	if errors.Is(err, store.ErrConflict) {
@@ -311,9 +311,9 @@ func (s *Server) handleDeleteUserType(w http.ResponseWriter, r *http.Request) {
 
 // userTypeInUse is everything that still names a user type a DELETE would
 // remove: a WARDYN_OIDC_ROLE_MAP value, WARDYN_OIDC_DEFAULT_ROLE, the People role mappings, the
-// capability-grant, governance-assignment, drive-grant and launch-preset rows written
-// against it, the service identities not retired that carry it, and the unrevoked API tokens stamped with it (a token whose type
-// is gone would carry a type nothing defines).
+// capability-grant, governance-assignment, drive-grant, launch-preset and pool use-policy rows written
+// against it, the pending changes that would write one, the service identities not retired that carry it, and the
+// unrevoked API tokens stamped with it (a token whose type is gone would carry a type nothing defines).
 type userTypeInUse struct {
 	chart, defaultRole     bool
 	mappings, rows, tokens int
@@ -350,7 +350,7 @@ func (u userTypeInUse) refusal() string {
 		if u.rows == 1 {
 			noun = "row names"
 		}
-		clauses = append(clauses, fmt.Sprintf("%d permission, profile, drive, launch preset or service identity %s it", u.rows, noun))
+		clauses = append(clauses, fmt.Sprintf("%d permission, profile, drive, launch preset, service identity, pool use policy or pending change %s it", u.rows, noun))
 		fixes = append(fixes, "remove those rows")
 	}
 	switch {

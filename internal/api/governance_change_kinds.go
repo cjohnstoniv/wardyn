@@ -633,7 +633,7 @@ func (s *Server) holdMembershipUpsert(w http.ResponseWriter, r *http.Request, a 
 		_, err = store.UpsertGovernanceMembershipQ(ctx, q, a)
 		return err
 	})
-	if notFoundIf(w, err, "governance profile", reasonGovernanceUnitNotFoundByID) {
+	if notFoundIf(w, err, "governance profile", reasonGovernanceUnitNotFoundByID) || unknownUserTypeIf(w, err) {
 		return
 	}
 	if err != nil {

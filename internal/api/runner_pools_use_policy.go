@@ -237,6 +237,9 @@ func (s *Server) writeUsePolicy(w http.ResponseWriter, r *http.Request, mode gov
 		writePoolRefusal(w, runnerpool.Refusal{Reason: runnerpool.ReasonStale, Name: row.Pool.Name})
 		return
 	}
+	if unknownUserTypeIf(w, err) {
+		return
+	}
 	if err != nil {
 		writeServerError(w, r, "write runner pool use policy", err)
 		return
