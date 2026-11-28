@@ -1044,11 +1044,15 @@ func TestHubAuthorityFreshReadyAtTheDeadlineWithALateTimer(t *testing.T) {
 	check(t, before.ready() == nil, "a READY before the deadline was refused")
 	check(t, before.link.Online() && before.s.readyID.Load() != nil && before.readies.Load() == 1, "a READY before the deadline was not admitted")
 	check(t, hub.Online(before.id), "a session READY before its deadline reads offline")
+	if _, err := before.link.pinSession(); err != nil {
+		t.Fatalf("a pin before the deadline: %v", err)
+	}
 
 	fx := newFreshReady(t, hub, clk)
 	clk.Skip(time.Nanosecond) // exactly at before's deadline; its expiry callback has not run
 	_, expired := authorityOf(hub, before.peer)
 	check(t, !expired && !hub.Online(before.id), "a session at its deadline reads online while its expiry is late")
+	requireLinkRefuses(t, before.link, "at its deadline with its expiry late")
 
 	clk.Skip(maxUnconfirmedAuthority - time.Nanosecond) // exactly at fx's deadline; no expiry has run
 	deadline, expired := authorityOf(hub, fx.peer)
@@ -1068,4 +1072,21 @@ func TestHubAuthorityFreshReadyAtTheDeadlineWithALateTimer(t *testing.T) {
 	check(t, expired && !fx.link.Online() && fx.s.readyID.Load() == nil && !hub.Online(fx.id), "the late expiry reopened the refused session")
 	_, expired = authorityOf(hub, before.peer)
 	check(t, expired && !before.link.Online() && !hub.Online(before.id), "the late expiry left the earlier session online")
+	requireLinkRefuses(t, before.link, "after its late expiry")
+}
+
+// requireLinkRefuses checks that link admits no work: it reads offline, and a call, a control frame and a new pin
+// are each refused offline.
+func requireLinkRefuses(t *testing.T, link *Link, when string) {
+	t.Helper()
+	check(t, !link.Online(), when+": the link reads online")
+	if err := link.Call(t.Context(), "probe", nil, nil); !errors.Is(err, runner.ErrRunnerOffline) {
+		t.Fatalf("%s: a call: %v, want refused offline", when, err)
+	}
+	if err := link.Send(t.Context(), runnerwire.Frame{Type: runnerwire.TypeLease}); !errors.Is(err, runner.ErrRunnerOffline) {
+		t.Fatalf("%s: a send: %v, want refused offline", when, err)
+	}
+	if _, err := link.pinSession(); !errors.Is(err, runner.ErrRunnerOffline) {
+		t.Fatalf("%s: a new pin: %v, want refused offline", when, err)
+	}
 }

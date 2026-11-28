@@ -39,7 +39,7 @@ func (l *Link) AttachSession(conn runnerwire.Conn, cfg runnerwire.PeerConfig) *r
 	}
 	old := l.peer
 	l.peer = runnerwire.NewPeer(conn, cfg)
-	l.ready, l.stated = false, false
+	l.ready, l.stated, l.admit = false, false, nil
 	if old != nil {
 		old.Close()
 	}
@@ -54,7 +54,7 @@ func (l *Link) Ready(peer *runnerwire.Peer) error {
 	if l.peer != peer || !peer.Online() {
 		return fmt.Errorf("%w: superseded session", runnerwire.ErrNotReady)
 	}
-	l.ready = true
+	l.ready, l.admit = true, nil
 	return nil
 }
 
@@ -69,8 +69,15 @@ func (l *Link) readyIf(peer *runnerwire.Peer, admit func() bool) error {
 	if !admit() {
 		return errAuthorityLapsed
 	}
-	l.ready = true
+	l.ready, l.admit = true, admit
 	return nil
+}
+
+// readyNow reports whether the gate is open now: ready, and the check it opened under (readyIf), asked again at
+// this moment, still says yes, so a peer past its authority deadline admits no work before its expiry has run.
+// The caller holds l.mu; admit takes Hub.mu and the Hub's clock, in that order, after it.
+func (l *Link) readyNow() bool {
+	return l.ready && (l.admit == nil || l.admit())
 }
 
 // ReadyPeer is the session Ready admitted, nil while none is admitted and online. A caller that
@@ -78,7 +85,7 @@ func (l *Link) readyIf(peer *runnerwire.Peer, admit func() bool) error {
 func (l *Link) ReadyPeer() *runnerwire.Peer {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if !l.ready || l.peer == nil || !l.peer.Online() {
+	if !l.readyNow() || l.peer == nil || !l.peer.Online() {
 		return nil
 	}
 	return l.peer
