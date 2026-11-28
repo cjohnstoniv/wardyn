@@ -27,6 +27,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Correction to the 0.10.1 note on approval requests for one MCP call. 0.10.0 already refused a request carrying a field the call does not have; 0.10.1 did not change it.
 - Correction to the 0.10.1 note on Kubernetes run lease deadlines after a runner restart. 0.10.0 already saved each run's deadline, so a run saved by 0.10.0 uses its saved deadline, within the same 10-minute and one-hour bounds. Only a record with no deadline gets the hour.
 - Correction to the 0.10.1 note on `wardyn sync` after Ctrl-C. 0.10.0 already reported a pass cancelled before it listed the folder as interrupted, an empty folder included; 0.10.1 did not change it.
+- Correction to the 0.10.0-rc.9 notes on downgrading. Any downgrade to 0.9.x is unsupported, not only one with a bound folder or a disk drive present: migration `0247_sources_runner_id` removes the unique constraint 0.9.9 saves library sources against, so every source save on 0.9.9 fails. Take a database backup before upgrading from 0.9.x.
+- Correction to the 0.10.0-rc.22 notes that say "during a rolling upgrade". Wardyn has no rolling upgrade of `wardynd`: the Helm chart's `Recreate` strategy stops every older replica before a new one starts, and Compose replaces the single container. Read those notes as applying to work an older candidate started before it was stopped, and to an older runner or proxy image.
 
 ## [0.10.5] — 2026-11-24
 
