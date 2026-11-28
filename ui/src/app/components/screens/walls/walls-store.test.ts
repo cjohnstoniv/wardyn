@@ -12,7 +12,7 @@ import { act, cleanup, render, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { queryClient } from "../../../lib/query-client";
 import type { RunWalls, WallsCounters, WallsFrame, WallsRunItem, WallsTopology, WallsUnitCounters } from "../../../lib/api/walls-view";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { WALLS_VIEW as C } from "../../wardyn/copy/walls-view";
 import { WALLS_BASE_MS, WALLS_KEYS, useWallsList, useWallsPrefs, useWallsRun, wallsScope, type WallsListStore, type WallsRunStore } from "./walls-store";
 import { WallsScreen } from "./walls-screen";
@@ -392,6 +392,36 @@ describe("walls store: the stop after a refused read", () => {
     await tick(600_000);
     expect([calls.length, FakeSource.all.length]).toEqual([n, opens]);
     expect(calls.filter((u) => ROUTE_B.test(u))).toEqual([]);
+  });
+});
+
+describe("walls store: each run view has its own read", () => {
+  it("after a run that is not found, an in-app move to a run the viewer can see reads it and draws it", async () => {
+    const GONE = "r-gone";
+    respond = (url) => (url.includes(`/runs/${GONE}/`) ? json({ error: "Not found", reason: "not_found" }, 404) : defaultRespond(url));
+    const nav: { go?: (to: string) => void } = {};
+    const Nav = () => {
+      const go = useNavigate();
+      nav.go = go;
+      return null;
+    };
+    render(
+      React.createElement(
+        MemoryRouter,
+        { initialEntries: [`/admin/walls/runs/${GONE}`] },
+        React.createElement(Nav),
+        React.createElement(Routes, null, React.createElement(Route, { path: "/admin/walls/runs/:id", element: React.createElement(WallsScreen) })),
+      ),
+    );
+    await tick(0);
+    expect(document.body.textContent).toContain(C.NOT_FOUND);
+    expect(document.querySelector('[data-testid="walls-slot"]')).toBeNull();
+
+    act(() => nav.go!(`/admin/walls/runs/${RUN}`));
+    await tick(5_000);
+    expect(calls.filter((u) => u.includes(`/runs/${RUN}/walls`)).length).toBeGreaterThan(0);
+    expect(document.body.textContent).not.toContain(C.NOT_FOUND);
+    expect(document.querySelector('[data-testid="walls-slot"]')).not.toBeNull();
   });
 });
 

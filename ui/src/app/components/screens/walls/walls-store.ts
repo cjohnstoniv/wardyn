@@ -43,7 +43,7 @@ export function wallsScope(securityOperator: boolean, adminUnitIds: readonly str
   return `${securityOperator ? "security" : "unit"}|${adminKeyOf(adminUnitIds)}`;
 }
 
-function useWallsScope(): { scope: string; adminKey: string } {
+export function useWallsScope(): { scope: string; adminKey: string } {
   const security = useSecurityOperator();
   const ids = useUnitAdminOf().map((u) => u.unit_id);
   return { scope: wallsScope(security, ids), adminKey: adminKeyOf(ids) };

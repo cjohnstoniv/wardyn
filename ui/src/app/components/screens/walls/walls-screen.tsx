@@ -16,7 +16,7 @@ import { Legend, sceneNodes } from "./legend";
 import { Minimap } from "./minimap";
 import { listRows, type RunScene } from "./walls-model";
 import { useQualityMonitor } from "./canvas/quality";
-import { type ImpactQueue, useWallsList, useWallsPrefs, useWallsRun, type WallsLive, type WallsStatus } from "./walls-store";
+import { type ImpactQueue, useWallsList, useWallsPrefs, useWallsRun, useWallsScope, type WallsLive, type WallsStatus } from "./walls-store";
 import { RunTables, RunsTable } from "./walls-table";
 
 // The 3D scene is its own lazy chunk: the route loads it only when the run draws in 3D.
@@ -37,7 +37,11 @@ function hasWebGL2(): boolean {
 
 export function WallsScreen() {
   const { id } = useParams();
-  return <div className="dark min-h-full bg-background text-foreground">{id ? <RunStop id={id} /> : <ListStop />}</div>;
+  const { scope } = useWallsScope();
+  // Keyed on the run and the viewer's scope: a run's read stops for good on a not-found or an error, so another
+  // run, or the same run for another scope, mounts its own read rather than inheriting that stop.
+  const run = id ? <RunStop key={`${scope}\n${id}`} id={id} /> : <ListStop />;
+  return <div className="dark min-h-full bg-background text-foreground">{run}</div>;
 }
 
 function ListStop() {
