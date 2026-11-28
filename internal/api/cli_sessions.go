@@ -70,9 +70,15 @@ func (s *Server) mintCLIToken(w http.ResponseWriter, r *http.Request, id store.C
 // cliGrantTimes fills a grant's session and idle ends for sess as of now.
 func (s *Server) cliGrantTimes(g types.CLISessionGrant, sessionExpires, lastRefresh time.Time, st string) types.CLISessionGrant {
 	g.SessionExpiresAt = sessionExpires
-	g.IdleExpiresAt = minTime(lastRefresh.Add(s.cfg.CLISignIn.sessionIdle(st)), sessionExpires)
+	g.IdleExpiresAt = s.cliIdleEnd(lastRefresh, sessionExpires, st)
 	g.Store = st
 	return g
+}
+
+// cliIdleEnd is when a session of store st last refreshed at lastRefresh and ending at expires goes idle:
+// its idle lifetime from that refresh, never past its absolute end.
+func (s *Server) cliIdleEnd(lastRefresh, expires time.Time, st string) time.Time {
+	return minTime(lastRefresh.Add(s.cfg.CLISignIn.sessionIdle(st)), expires)
 }
 
 func minTime(a, b time.Time) time.Time {
@@ -99,7 +105,7 @@ func (s *Server) createCLISession(w http.ResponseWriter, r *http.Request, si sto
 	expires := authorizedAt.Add(s.cfg.CLISignIn.sessionTTL(si.Store))
 	sessID := uuid.New()
 	tok, mr, ok := s.mintCLIToken(w, r, si.Approver, authorizedAt, types.APITokenKindCLIAccess, si.Machine, sessID,
-		min(s.cliAccessLife(), expires.Sub(authorizedAt)))
+		min(s.cliAccessLife(), s.cliIdleEnd(authorizedAt, expires, si.Store).Sub(authorizedAt)))
 	if !ok {
 		return
 	}
@@ -131,10 +137,22 @@ func (s *Server) auditCLITokenCreate(r *http.Request, created types.APIToken) {
 }
 
 // cliSessionLive reports whether sess is one si's approver holds, with si's device key, and that has not
-// ended or expired.
+// ended, expired or gone idle.
 func (s *Server) cliSessionLive(sess store.CLISessionRow, principal string, key []byte, now time.Time) bool {
-	return sess.EndedAt == nil && now.Before(sess.ExpiresAt) && sess.Identity.Principal == principal &&
+	return s.cliSessionEnded(sess, now) == "" && sess.Identity.Principal == principal &&
 		ed25519.PublicKey(sess.PublicKey).Equal(ed25519.PublicKey(key))
+}
+
+// cliSessionRow reads one CLI session through the store's own reader, so it works while CLI sign-in is
+// switched off (cliStore is then nil). A store that keeps none cannot have issued a CLI token: fail closed.
+func (s *Server) cliSessionRow(ctx context.Context, id uuid.UUID) (store.CLISessionRow, error) {
+	cs, ok := s.cfg.Store.(interface {
+		GetCLISession(ctx context.Context, id uuid.UUID) (store.CLISessionRow, error)
+	})
+	if !ok {
+		return store.CLISessionRow{}, errors.New("the store keeps no CLI sessions")
+	}
+	return cs.GetCLISession(ctx, id)
 }
 
 // mintCLIAdmin is the token call's --admin arm: a cli_admin token with the approver's real role, 1 hour,
@@ -151,7 +169,7 @@ func (s *Server) mintCLIAdmin(w http.ResponseWriter, r *http.Request, si store.C
 		return
 	}
 	tok, mr, ok := s.mintCLIToken(w, r, si.Approver, authorizedAt, types.APITokenKindCLIAdmin, sess.Machine, sess.ID,
-		min(s.cliAccessLife(), sess.ExpiresAt.Sub(authorizedAt)))
+		min(s.cliAccessLife(), s.cliIdleEnd(sess.LastRefreshAt, sess.ExpiresAt, sess.Store).Sub(authorizedAt)))
 	if !ok {
 		return
 	}
@@ -348,7 +366,7 @@ func (s *Server) cliSessionCutsPass(w http.ResponseWriter, r *http.Request, sess
 func (s *Server) rotateCLISession(w http.ResponseWriter, r *http.Request, sess store.CLISessionRow, now time.Time) {
 	r = r.WithContext(withCLIRotation(r.Context(), sess.ID))
 	tok, mr, ok := s.mintCLIToken(w, r, sess.Identity, now, types.APITokenKindCLIAccess, sess.Machine, sess.ID,
-		min(s.cliAccessLife(), sess.ExpiresAt.Sub(now)))
+		min(s.cliAccessLife(), s.cliIdleEnd(now, sess.ExpiresAt, sess.Store).Sub(now)))
 	if !ok {
 		return
 	}
@@ -381,7 +399,8 @@ func (s *Server) rotateConflict(w http.ResponseWriter, r *http.Request, id uuid.
 	s.cliReuseDetected(w, r, sess, now)
 }
 
-// handleListCLISessions is GET /api/v1/me/cli-sessions: the caller's live CLI sessions, never a secret.
+// handleListCLISessions is GET /api/v1/me/cli-sessions: the caller's CLI sessions that have not ended or
+// expired, idle ones included, never a secret.
 func (s *Server) handleListCLISessions(w http.ResponseWriter, r *http.Request) {
 	sub := oidcHumanFromContext(r.Context())
 	if sub == "" {
@@ -396,12 +415,12 @@ func (s *Server) handleListCLISessions(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []types.CLISession{}
 	for _, row := range rows {
-		if s.cliSessionEnded(row, now) != "" {
+		if reason := s.cliSessionEnded(row, now); reason == "ended" || reason == types.CLISessionEndExpired {
 			continue
 		}
 		out = append(out, types.CLISession{ID: row.ID, Machine: row.Machine, Store: row.Store, CreatedAt: row.CreatedAt,
 			LastRefreshAt: row.LastRefreshAt, ExpiresAt: row.ExpiresAt,
-			IdleExpiresAt:  minTime(row.LastRefreshAt.Add(s.cfg.CLISignIn.sessionIdle(row.Store)), row.ExpiresAt),
+			IdleExpiresAt:  s.cliIdleEnd(row.LastRefreshAt, row.ExpiresAt, row.Store),
 			AdminExpiresAt: row.AdminExpiresAt})
 	}
 	writeJSON(w, http.StatusOK, out)

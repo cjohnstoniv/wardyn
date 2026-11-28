@@ -349,7 +349,7 @@ func (s *Server) cliAdminSessionOK(w http.ResponseWriter, r *http.Request, si st
 		writeServerError(w, r, "read cli session", err)
 		return false
 	}
-	if err != nil || sess.EndedAt != nil || !s.cfg.Now().Before(sess.ExpiresAt) || sess.Identity.Principal != sub ||
+	if err != nil || s.cliSessionEnded(sess, s.cfg.Now()) != "" || sess.Identity.Principal != sub ||
 		subtle.ConstantTimeCompare(sess.PublicKey, si.PublicKey) != 1 {
 		writeErrorReason(w, http.StatusConflict, reasonCLIAdminNeedsSession,
 			"admin access needs a live CLI sign-in of yours on that computer: run wardyn login there first")

@@ -84,6 +84,8 @@ export const SIGNED_IN_CLIS = {
   COL_ENDS: "Ends",
   COL_IDLE_END: "Idle end",
   CHIP: "CLI sign-in",
+  IDLE_CHIP: "Idle",
+  IDLE_NOTE: "This sign-in went idle and can no longer renew. Sign out ends any access it still holds.",
   STORE_KEYCHAIN: "Keychain",
   STORE_FILE: "File, 0600",
   FILE_NOTE: "No keychain here: the sign-in is kept in a file only you can read, so it ends after 7 days at most.",
