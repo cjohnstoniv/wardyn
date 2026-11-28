@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- A reclaim of a drive's storage now waits while any run that was already live before the upgrade that began recording which runs hold which drive storage is still running, because nothing says what that run mounted. Once those runs end, reclaim works as before.
+
 ## [0.11.0-rc.5] — 2026-11-27
 
 ### Added

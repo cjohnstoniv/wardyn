@@ -87,7 +87,7 @@ func (s *Server) reclaimFenced(w http.ResponseWriter, r *http.Request, fs store.
 		case starting:
 			writeErrorReason(w, http.StatusConflict, reasonUserDriveReclaimConflict, "reclaim refused: one of this person's runs is starting")
 		default:
-			writeErrorReason(w, http.StatusConflict, reasonUserDriveReclaimConflict, "reclaim refused: a run that has not ended holds this object")
+			writeErrorReason(w, http.StatusConflict, reasonUserDriveReclaimConflict, "reclaim refused: a run that has not ended holds this object, or began before runs recorded the objects they hold")
 		}
 		return
 	}

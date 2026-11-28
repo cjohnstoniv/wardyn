@@ -219,6 +219,87 @@ func TestPG_DriveObjectHolds_CountWhileTheRunLives(t *testing.T) {
 	}
 }
 
+// TestPG_DriveObjectHeld_RunLiveBeforeTheFenceDefersEveryObject is a run already live when migration 0418 was applied: it
+// has a mount and no hold row, and nothing records which objects it mounted. Every object is held while it lives, the
+// one it names and any other (a missing hold never proves an object unused); once it ends reclaim goes back to the
+// per-object check; a run created after the fence changes nothing.
+func TestPG_DriveObjectHeld_RunLiveBeforeTheFenceDefersEveryObject(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	s := store.NewPG(pool)
+	ctx := context.Background()
+	const vol = types.DriveBackendDockerVolume
+	held := func(backend types.DriveBackend, object string) bool {
+		t.Helper()
+		got, err := s.DriveObjectHeld(ctx, backend, object)
+		if err != nil {
+			t.Fatalf("DriveObjectHeld: %v", err)
+		}
+		return got
+	}
+	// legacy places a run before the moment the journal says holds began to be recorded.
+	legacy := func(state types.RunState) types.AgentRun {
+		t.Helper()
+		run := persistRun(t, ctx, pool, newRun(state))
+		if _, err := pool.Exec(ctx, `UPDATE agent_runs SET created_at = (SELECT applied_at FROM schema_migrations WHERE filename = $2) - interval '1 hour'
+			WHERE id = $1`, run.ID, "0418_drive_reclaim_fence.sql"); err != nil {
+			t.Fatalf("age run: %v", err)
+		}
+		return run
+	}
+	end := func(run types.AgentRun) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `UPDATE agent_runs SET state = 'FAILED' WHERE id = $1`, run.ID); err != nil {
+			t.Fatalf("end run: %v", err)
+		}
+	}
+
+	post := persistRun(t, ctx, pool, newRun(types.RunRunning))
+	if held(vol, "named") || held(vol, "unknown") {
+		t.Fatal("a run created after the fence, with no hold, defers a reclaim")
+	}
+	if err := s.HoldDriveObject(ctx, vol, "named", post.ID); err != nil {
+		t.Fatalf("Hold: %v", err)
+	}
+	if !held(vol, "named") || held(vol, "unknown") {
+		t.Fatal("a post-fence run's hold must count for its object alone")
+	}
+	end(post)
+
+	old := legacy(types.RunRunning) // the run's mount "named" has no hold row
+	if !held(vol, "named") {
+		t.Fatal("an object a pre-fence run may have mounted is not held while it lives")
+	}
+	if !held(vol, "unknown") || !held(types.DriveBackendK8sPVC, "unknown") {
+		t.Fatal("an object no record names is not held while a pre-fence run lives: a missing record proved it unused")
+	}
+	oldStarting := legacy(types.RunStarting)
+	end(old)
+	if !held(vol, "named") {
+		t.Fatal("reclaim resumed while a second pre-fence run still lives")
+	}
+	end(oldStarting)
+	if held(vol, "named") || held(vol, "unknown") {
+		t.Fatal("reclaim still deferred after every pre-fence run ended")
+	}
+
+	// A post-fence run still holds only what it recorded, even beside an ended pre-fence run.
+	post2 := persistRun(t, ctx, pool, newRun(types.RunRunning))
+	if err := s.HoldDriveObject(ctx, vol, "named", post2.ID); err != nil {
+		t.Fatalf("Hold: %v", err)
+	}
+	if !held(vol, "named") || held(vol, "unknown") {
+		t.Fatal("post-fence holds changed after the pre-fence runs ended")
+	}
+
+	// A journal with no row for the fence cannot say which runs are older: defer.
+	if _, err := pool.Exec(ctx, `DELETE FROM schema_migrations WHERE filename = $1`, "0418_drive_reclaim_fence.sql"); err != nil {
+		t.Fatalf("drop journal row: %v", err)
+	}
+	if !held(vol, "unknown") {
+		t.Fatal("a journal without the fence's row did not defer the reclaim")
+	}
+}
+
 // TestPG_DriveReclaimFence_HoldAndClaimSeeEachOther runs the two orders the reclaim and dispatch use, one after the
 // other. Each write and each read is its own autocommit statement under READ COMMITTED: a run commits its hold and then
 // reads the fence, and a reclaim commits its claim and then reads the holds. If the run's fence read misses the claim,
