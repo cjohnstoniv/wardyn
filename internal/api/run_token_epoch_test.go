@@ -155,7 +155,8 @@ func TestInternalDoors_EpochGate(t *testing.T) {
 			t.Fatalf("%s is not walked: %v", key, slices.Sorted(maps.Keys(walked)))
 		}
 	}
-	h := panicFails(t, srv.Handler())
+	// everyInternalMount sets the internal CA, so only the internal listener's handler serves these paths.
+	h := panicFails(t, srv.InternalHandler())
 	for _, rt := range routes {
 		key := rt.method + " " + rt.pattern
 		if _, ok := epochNonInternalAuth[key]; ok {
