@@ -542,6 +542,54 @@ describe("Pending cards — who decides", () => {
       expect(within(dialog).getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
     });
 
+    it("sends nothing wider than the opening cap on a click in the same turn as the request leaving both lists", async () => {
+      mockKnows = false;
+      mockPending = [egress("p1", { deciders: ["owner"], max_scope: "once" }), egress("p2", { deciders: ["owner"] })];
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      approveMock.mockResolvedValue({});
+      renderScreen();
+      await screen.findByText("Reach p1.example.com");
+      await userEvent.click(screen.getAllByRole("button", { name: /^approve$/i })[0]);
+      const dialog = await screen.findByRole("dialog");
+      setField(within(dialog).getByRole("textbox"), "checked it");
+      // The cap is lifted and This run is chosen on purpose.
+      mockPending = [egress("p1", { deciders: ["owner"] }), egress("p2", { deciders: ["owner"] })];
+      await pollOnce();
+      await userEvent.click(within(screen.getByRole("dialog")).getByRole("radio", { name: /^This run/ }));
+      // Then a page without the request arrives, and the click lands in the same turn.
+      mockPending = [egress("p2", { deciders: ["owner"] })];
+      let release: () => void = () => {};
+      mockPendingGate = new Promise<void>((res) => (release = res));
+      await pollOnce();
+      await act(async () => {
+        release();
+        await new Promise((r) => setTimeout(r, 0));
+        expect(screen.getByRole("radio", { name: /^This run/ })).toHaveAttribute("aria-checked", "true");
+        fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /^approve$/i }));
+      });
+      expect(approveMock).not.toHaveBeenCalled();
+      const now = within(screen.getByRole("dialog"));
+      expect(now.getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
+      expect((now.getByRole("textbox") as HTMLTextAreaElement).value).toBe("checked it");
+    });
+
+    it("opens under the tighter cap when the clicked card is looser than the other list, and keeps it when both rows go", async () => {
+      mockPending = [others("b1", { max_scope: "run" })];
+      mockWaiting = [others("b1", { max_scope: "once" })];
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      renderScreen();
+      await screen.findByText("Reach b1.example.com");
+      await userEvent.click(screen.getAllByRole("button", { name: /^approve$/i })[0]);
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
+      mockPending = [];
+      mockWaiting = [];
+      await pollOnce();
+      const now = within(screen.getByRole("dialog"));
+      expect(now.getByRole("radio", { name: /^This run/ })).toBeDisabled();
+      expect(now.getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
+    });
+
     it("keeps the narrowing when an older read comes back late", async () => {
       mockKnows = false;
       mockPending = [egress("p1", { deciders: ["owner"] }), egress("p2", { deciders: ["owner"] })];

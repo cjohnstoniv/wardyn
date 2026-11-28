@@ -396,10 +396,15 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
       cap: rows.map((r) => r.max_scope).reduce<ApprovalScope | undefined>((t, c) => (!c ? t : !t || aboveCap(t, c) ? c : t), undefined),
     };
   };
-  // The open dialog's cap follows the latest rows, as Run Detail's does, and is memoised on the value so a poll with an
-  // equal cap hands the dialog the same object. A request that has left both lists keeps the cap it opened with.
-  const latest = prompt ? latestCap(prompt.id, pendingItems, waitingRows) : null;
-  const promptMax = prompt ? (latest?.present ? latest.cap : prompt.maxScope) : undefined;
+  // One calculation for what the dialog shows and what a click may send: the cap on the newest row when either list holds
+  // the request (none if that row has none), else the cap the dialog opened with. That opening cap is itself taken across
+  // both lists when the dialog opens, so it is the tighter of the two.
+  const effectiveCap = (id: string, a: ApprovalRequest[], b: ApprovalRequest[], opening?: ApprovalScope): ApprovalScope | undefined => {
+    const latest = latestCap(id, a, b);
+    return latest.present ? latest.cap : opening;
+  };
+  // Memoised on the value, so a poll with an equal cap hands the dialog the same object.
+  const promptMax = prompt ? effectiveCap(prompt.id, pendingItems, waitingRows, prompt.maxScope) : undefined;
   const dialogPrompt = React.useMemo(() => (prompt ? { ...prompt, maxScope: promptMax } : null), [prompt, promptMax]);
   const [waitingTruncated, setWaitingTruncated] = React.useState(false);
   const [waitingStatus, setWaitingStatus] = React.useState<"idle" | "loading" | "error" | "ready">("idle");
@@ -694,7 +699,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
     if (!prompt) return false;
     // The cap as of the newest answers received, not the last render: a scope above it is not sent, the dialog narrows
     // on its next render, and a second click sends the narrowed one.
-    if (prompt.kind === "egress_domain" && aboveCap(decisionScope, latestCap(prompt.id, pendingRowsRef.current, waitingRowsRef.current).cap)) return false;
+    if (prompt.kind === "egress_domain" && aboveCap(decisionScope, effectiveCap(prompt.id, pendingRowsRef.current, waitingRowsRef.current, prompt.maxScope))) return false;
     const id = prompt.id;
     markDeciding(id);
     try {
@@ -804,7 +809,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
         presetBlocked={presetRefused.has(a.id)}
         caps={caps}
         waiting={waiting}
-        onAct={(action) => setPrompt({ id: a.id, action, kind: a.kind, maxScope: a.max_scope, hideAlways: !!mcpSandboxOf(a.requested_scope) })}
+        onAct={(action) => setPrompt({ id: a.id, action, kind: a.kind, maxScope: effectiveCap(a.id, pendingItems, waitingRows, a.max_scope), hideAlways: !!mcpSandboxOf(a.requested_scope) })}
         onAdoDecide={decideAdoDirect}
         onPushDecide={decidePushDirect}
         onDecline={declineTakeover}
