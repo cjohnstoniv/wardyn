@@ -402,6 +402,11 @@ func applyUnitChange(s *Server, r *http.Request, q store.Querier, ch types.Gover
 		if computeETag(unitBaseState(all, id, base)) != ch.BaseHash {
 			return types.GovernanceUnit{}, store.ErrGovernanceChangeStale
 		}
+		if _, exists := unitsByID(all)[id]; !exists {
+			if err := unitIDReuseRefusal(ctx, q, id, ch.ID); err != nil {
+				return types.GovernanceUnit{}, err
+			}
+		}
 		limit, err := unitDepthLimitQ(ctx, q) // on the transaction, under the graph lock
 		if err != nil {
 			return types.GovernanceUnit{}, err

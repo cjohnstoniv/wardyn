@@ -254,6 +254,39 @@ func upsertGovernanceUnitTx(ctx context.Context, tx Querier, p types.GovernanceU
 	return out, nil
 }
 
+// unitIDNamed matches what still names governance unit $1 ($2 is its text form) where no foreign key
+// refuses the unit's delete or clears the column: a portal's pin (delegates.run_in_under), a run's unit
+// (agent_runs.unit_id, and the unit_id a queued launch carries), a deleted run's tombstone, a machine
+// snapshot, an approval's decision unit, a membership, a pool use policy's unit subject, and any
+// governance change but $3 whose key or payload holds the id. A unit made at such an id would inherit
+// what they say about the one that was deleted.
+//
+// ponytail: the change scan reads every change row's payload; an index on the ids a payload names if
+// PUT-created units ever become common.
+const unitIDNamed = `
+	EXISTS (SELECT 1 FROM delegates              WHERE run_in_under = $1) OR
+	EXISTS (SELECT 1 FROM agent_runs             WHERE unit_id = $1) OR
+	EXISTS (SELECT 1 FROM run_queue              WHERE launch->>'unit_id' = $2) OR
+	EXISTS (SELECT 1 FROM run_history_tombstones WHERE unit_id = $1) OR
+	EXISTS (SELECT 1 FROM machine_snapshots      WHERE unit_id = $1) OR
+	EXISTS (SELECT 1 FROM approvals              WHERE decision_rule_unit = $1) OR
+	EXISTS (SELECT 1 FROM governance_memberships WHERE unit_id = $1) OR
+	EXISTS (SELECT 1 FROM runner_pool_use_policies
+	        WHERE subjects @> jsonb_build_array(jsonb_build_object('subject_type', 'unit', 'subject', $2::text))) OR
+	EXISTS (SELECT 1 FROM governance_changes
+	        WHERE id <> $3 AND (strpos(target_key, $2) > 0 OR strpos(payload::text, $2) > 0))`
+
+// GovernanceUnitIDNamedQ reports, on q, whether anything unitIDNamed reads still names unit id, leaving
+// out the governance change except (uuid.Nil for none). A write that would create a unit at an id it was
+// handed asks it in its own transaction, under the profile graph lock.
+func GovernanceUnitIDNamedQ(ctx context.Context, q Querier, id, except uuid.UUID) (bool, error) {
+	var named bool
+	if err := q.QueryRow(ctx, `SELECT `+unitIDNamed, id, id.String(), except).Scan(&named); err != nil {
+		return false, fmt.Errorf("store: read what names governance unit id: %w", err)
+	}
+	return named, nil
+}
+
 // RenameGovernanceUnitQ sets unit id's name on q and nothing else, for a caller that reads what the
 // name alone changes and rolls it back: ErrConflict when UNIQUE(name) rejects it, ErrNotFound when no
 // row matched.
