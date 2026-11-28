@@ -457,3 +457,70 @@ func TestAssistantUnnumberedEndKeepsTheServedTurn(t *testing.T) {
 		}
 	})
 }
+
+// assistantServedCount is how many served-turn records the session holds.
+func assistantServedCount(f *assistantFake, id uuid.UUID) int {
+	n := 0
+	for _, e := range f.eventsOf(id) {
+		if e.Kind == types.AssistantEventTurnServed {
+			n++
+		}
+	}
+	return n
+}
+
+// Polls that overlap, repeat or arrive out of order store one served record per turn handed over and none for a
+// turn older than the newest on record, so the transcript stays bounded by its turns; an end that names no turn is
+// still placed on the turn last handed over.
+func TestAssistantServedRecordsStayOnePerTurn(t *testing.T) {
+	site, bind := assistantTwoProviders()
+	f := newAssistantFake(site)
+	srv, _ := assistantSessionServer(t, f)
+	srv.cfg.Audit = &assistantAuditTable{}
+	person := "sub-polls-" + uuid.NewString()
+	run := f.seedRun(t, person)
+	s := assistantLiveSession(person, &run, bind)
+	f.seed(s, types.AssistantEvent{Seq: 1, Kind: types.AssistantEventState, Payload: json.RawMessage(`{"state":"records","records":[]}`)},
+		types.AssistantEvent{Seq: 2, Kind: types.AssistantEventUserMessage, Payload: json.RawMessage(`{"turn":"hi"}`)})
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rec := httptest.NewRecorder()
+			srv.handleAssistantTurns(rec, assistantRunRequest(http.MethodGet, "/api/v1/internal/assistant/turns?after=0", "", run))
+		}()
+	}
+	wg.Wait()
+	if n := assistantServedCount(f, s.ID); n != 1 {
+		t.Fatalf("8 overlapping polls of one turn stored %d served records, want 1", n)
+	}
+	for range 50 {
+		assistantRelayPoll(t, srv, run, 0)
+	}
+	if n := assistantServedCount(f, s.ID); n != 1 {
+		t.Fatalf("50 repeated polls stored %d served records, want 1", n)
+	}
+
+	assistantTurnEndSeq(t, srv, s, run, `{}`)
+	next, err := f.AppendAssistantEvent(t.Context(), s.ID, types.AssistantEventUserMessage, []byte(`{"turn":"and then"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if turn := assistantRelayPoll(t, srv, run, 2); turn.Seq != next.Seq {
+		t.Fatalf("the next poll handed over turn %d, want %d", turn.Seq, next.Seq)
+	}
+	before := len(f.eventsOf(s.ID))
+	for range 20 {
+		assistantRelayPoll(t, srv, run, 0) // an older poll, answered after the newer one
+		assistantRelayPoll(t, srv, run, 2)
+	}
+	if n, grown := assistantServedCount(f, s.ID), len(f.eventsOf(s.ID))-before; n != 2 || grown != 0 {
+		t.Fatalf("reordered polls left %d served records and %d new events, want 2 and none", n, grown)
+	}
+	end := assistantTurnEndSeq(t, srv, s, run, `{}`)
+	if got := assistantEndTurn(f.eventsOf(s.ID)[end-1]); got != next.Seq {
+		t.Errorf("an end naming no turn ended turn %d, want the last handed over, %d", got, next.Seq)
+	}
+}

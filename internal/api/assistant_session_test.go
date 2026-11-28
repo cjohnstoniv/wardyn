@@ -357,6 +357,27 @@ func (f *assistantFake) NextAssistantTurn(_ context.Context, session uuid.UUID, 
 	return types.AssistantEvent{}, false, store.ErrNotFound
 }
 
+func (f *assistantFake) RecordAssistantTurnServed(_ context.Context, session uuid.UUID, seq int64) (bool, error) {
+	f.amu.Lock()
+	defer f.amu.Unlock()
+	s, ok := f.sessions[session]
+	if !ok {
+		return false, store.ErrNotFound
+	}
+	if !s.Live() {
+		return false, store.ErrAssistantSessionEnded
+	}
+	for _, e := range f.events[session] {
+		if e.Kind == types.AssistantEventTurnServed && store.AssistantTurnSeq(e.Payload) >= seq {
+			return false, nil
+		}
+	}
+	body, _ := json.Marshal(map[string]int64{"turn_seq": seq})
+	f.events[session] = append(f.events[session], types.AssistantEvent{SessionID: session, Seq: f.lastSeq(session) + 1,
+		Kind: types.AssistantEventTurnServed, Payload: body, CreatedAt: time.Now()})
+	return true, nil
+}
+
 func (f *assistantFake) AssistantTurnCount(_ context.Context, session uuid.UUID) (int, error) {
 	f.amu.Lock()
 	defer f.amu.Unlock()

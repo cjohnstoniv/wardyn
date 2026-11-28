@@ -98,6 +98,11 @@ type AssistantSessionStore interface {
 	// reset. first reports that no earlier turn of the session exists, so the turn carries the records.
 	// ErrNotFound when there is none, or the session has ended.
 	NextAssistantTurn(ctx context.Context, session uuid.UUID, after int64) (ev types.AssistantEvent, first bool, err error)
+	// RecordAssistantTurnServed stores, under the session row's lock, that the turn at seq is handed to the run
+	// (AssistantEventTurnServed): once per turn, and only past the newest turn on record, so a poll answered again
+	// or one a later poll overtook adds nothing and the session holds at most one record per turn. It reports
+	// whether it wrote one. ErrNotFound when the session does not exist, ErrAssistantSessionEnded when it ended.
+	RecordAssistantTurnServed(ctx context.Context, session uuid.UUID, seq int64) (bool, error)
 	// AssistantTurnCount is how many turn_end events the session holds.
 	AssistantTurnCount(ctx context.Context, session uuid.UUID) (int, error)
 	// SetAssistantDraft replaces the working draft of a live session.
@@ -506,6 +511,36 @@ func (s PG) NextAssistantTurn(ctx context.Context, session uuid.UUID, after int6
 		return e, false, fmt.Errorf("store: read assistant turn: %w", err)
 	}
 	return e, first, nil
+}
+
+func (s PG) RecordAssistantTurnServed(ctx context.Context, session uuid.UUID, seq int64) (bool, error) {
+	wrote := false
+	err := s.inTx(ctx, func(q Querier) error {
+		state, err := lockAssistantSession(ctx, q, session)
+		if err != nil {
+			return err
+		}
+		if state == types.AssistantSessionEnded {
+			return ErrAssistantSessionEnded
+		}
+		var newest int64
+		if err := q.QueryRow(ctx, `SELECT coalesce(max((payload->>'turn_seq')::bigint), 0) FROM assistant_session_events
+			WHERE session_id = $1 AND kind = $2`, session, types.AssistantEventTurnServed).Scan(&newest); err != nil {
+			return fmt.Errorf("store: read the served assistant turn: %w", err)
+		}
+		if seq <= newest {
+			return nil
+		}
+		body, _ := json.Marshal(map[string]int64{"turn_seq": seq})
+		if _, err := q.Exec(ctx, `INSERT INTO assistant_session_events (session_id, seq, kind, payload)
+			SELECT $1, coalesce(max(seq), 0) + 1, $2, $3 FROM assistant_session_events WHERE session_id = $1`,
+			session, types.AssistantEventTurnServed, body); err != nil {
+			return fmt.Errorf("store: record the served assistant turn: %w", err)
+		}
+		wrote = true
+		return nil
+	})
+	return wrote, err
 }
 
 func (s PG) AssistantTurnCount(ctx context.Context, session uuid.UUID) (int, error) {

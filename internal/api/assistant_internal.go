@@ -125,7 +125,9 @@ func (s *Server) assistantTurnsStep(w http.ResponseWriter, r *http.Request, ss s
 				return true
 			}
 		}
-		if err := assistantRecordServed(r.Context(), ss, sess.ID, ev.Seq); errors.Is(err, store.ErrAssistantSessionEnded) || errors.Is(err, store.ErrNotFound) {
+		// The turn handed over is recorded before the run can read it, so a turn_end that names no turn is placed by
+		// it (store.AssistantTurnEndFor); a poll answered again or overtaken records nothing.
+		if _, err := ss.RecordAssistantTurnServed(r.Context(), sess.ID, ev.Seq); errors.Is(err, store.ErrAssistantSessionEnded) || errors.Is(err, store.ErrNotFound) {
 			writeJSON(w, http.StatusOK, types.AssistantTurn{Kind: types.AssistantTurnEnd, SessionID: sess.ID})
 			return true
 		} else if err != nil {
@@ -148,22 +150,6 @@ func (s *Server) assistantTurnsStep(w http.ResponseWriter, r *http.Request, ss s
 	case <-wake:
 		return false
 	}
-}
-
-// assistantRecordServed stores that the turn at seq is handed to the run, unless the last turn handed over is that
-// one already (a poll answered again after its reply was lost). It is stored before the run can read the turn, so
-// a turn_end that names no turn is placed by it (store.AssistantTurnEndFor).
-func assistantRecordServed(ctx context.Context, ss store.AssistantSessionStore, id uuid.UUID, seq int64) error {
-	last, err := ss.FindAssistantEvents(ctx, id, store.AssistantEventFilter{Kinds: []string{types.AssistantEventTurnServed}, Limit: 1, Newest: true})
-	if err != nil {
-		return err
-	}
-	if len(last) == 1 && store.AssistantTurnSeq(last[0].Payload) == seq {
-		return nil
-	}
-	body, _ := json.Marshal(map[string]int64{"turn_seq": seq})
-	_, err = ss.AppendAssistantEvent(ctx, id, types.AssistantEventTurnServed, body)
-	return err
 }
 
 // assistantTurnOf is the turn an event stands for. The first turn of a session and a reset carry the system

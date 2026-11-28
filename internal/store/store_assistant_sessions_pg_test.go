@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -464,5 +466,54 @@ func TestAssistantTurnEndRepeatPG(t *testing.T) {
 	}
 	if n, err := st.AssistantTurnCount(ctx, s.ID); err != nil || n != 2 {
 		t.Fatalf("turns = %d (%v), want 2", n, err)
+	}
+}
+
+// Served records are written under the session's lock: polls of one turn at once write one, a turn older than the
+// newest on record writes none, and an ended session refuses.
+func TestRecordAssistantTurnServedPG(t *testing.T) {
+	ctx, st, newRunID, _ := assistantStore(t)
+	run := newRunID(t)
+	s, err := st.CreateAssistantSession(ctx, newAssistantSession("gina-"+uuid.NewString(), &run, types.AssistantCompose))
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := func() int {
+		evs, err := st.FindAssistantEvents(ctx, s.ID, store.AssistantEventFilter{Kinds: []string{types.AssistantEventTurnServed}, Limit: 100})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(evs)
+	}
+	var wrote atomic.Int32
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ok, err := st.RecordAssistantTurnServed(ctx, s.ID, 5)
+			if err != nil {
+				t.Error(err)
+			}
+			if ok {
+				wrote.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if wrote.Load() != 1 || count() != 1 {
+		t.Fatalf("8 records of turn 5 at once wrote %d and left %d, want 1 and 1", wrote.Load(), count())
+	}
+	if ok, err := st.RecordAssistantTurnServed(ctx, s.ID, 3); err != nil || ok || count() != 1 {
+		t.Fatalf("an older turn = %v, %v with %d records, want nothing written", ok, err, count())
+	}
+	if ok, err := st.RecordAssistantTurnServed(ctx, s.ID, 9); err != nil || !ok || count() != 2 {
+		t.Fatalf("a newer turn = %v, %v with %d records, want one more", ok, err, count())
+	}
+	if _, err := st.EndAssistantSession(ctx, s.ID, types.AssistantEndPerson); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RecordAssistantTurnServed(ctx, s.ID, 11); !errors.Is(err, store.ErrAssistantSessionEnded) {
+		t.Errorf("an ended session = %v, want ErrAssistantSessionEnded", err)
 	}
 }
