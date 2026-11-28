@@ -35,6 +35,20 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 - Assistant drafts: a new unit saved from your own assistant draft, held for approval or applied directly by a unit admin, is now marked like an edited unit; before, only a save of an existing unit could be.
 
+### Corrections to earlier notes
+
+- Correction to an earlier release note on the Runs board's refresh. The board's cut is the newest end time among the runs it holds, less two minutes, not a fixed look-back from now. When it holds no ended run, so no cut can be made, it asks for the full page.
+- Correction to an earlier release note on the Launched screen. A starting run's new state shows when an event arrives and the run is read again successfully. Without an event, a poll checks for a change every four seconds while polling is active, and a state change is shown once that read succeeds.
+- Correction to an earlier release note on `run.sandbox.start`. A Kubernetes run writes the row only when at least one valid fact about where it runs is known: its node, RuntimeClass or handler. It names the node only when the node could be read, and a run with no valid fact writes no row.
+- Correction to an earlier release note on setup status warnings for CC2 and CC3 RuntimeClasses. The warning that a class's nodes carry no taint it tolerates is given only when the runner read the cluster's nodes at startup. The warning that a RuntimeClass sets no scheduling is a separate check and does not need that read.
+- Correction to an earlier release note on the sweep hand-off. A family whose watched sweeps have all stopped ticking is handed to another replica for the runs, credentials and records families. The audit family has no watched sweep, so it is not handed over this way.
+- Correction to an earlier release note on a site's default pool. A run uses it only when it names no pool and nothing pins it to one runner, its homed drives are all at one site, and the default is an active pool the person may use. A default that is not usable is passed over, and the person's default, then the organisation's, applies.
+- Correction to an earlier release note on disk drive conflicts on a Mac. A run is refused early only when a run that has not finished is recorded as holding the drive. When the hold could not be recorded, the Mac's own lock decides, as before.
+- Correction to an earlier release note on the organisation sites migrations. They are `0414_org_sites` and `0415_run_site`. The note that an older server cannot read a run that a site's default pool placed is withdrawn. Stopping every older replica before this release's first replica starts, as the note on sweep families says, still applies.
+- Correction to an earlier release note on `watch` on pods. The pod watch, and the `watch` grant on pods in the runs Role of both Helm charts (`wardyn` and `wardyn-runnerd`), were already in 0.11.0-rc.3. A Role you write yourself still needs `watch` on its `pods` rule when you come from 0.11.0-rc.2 or earlier.
+- Correction to an earlier release note on `wardyn audit verify`. An older CLI exits 1 on a new row whose full content it checks, because it ignores the row's format and salt. It can also exit 3 when events are withheld, and exit 0 when the export holds only checkpoints, so those results are not a check of a new row. Update the CLI before you verify a new export.
+- Correction to an earlier release note on `git` and the run's certificate bundle (`GIT_SSL_CAINFO`). The exception for declared repositories holds only for those that already go through the broker. A declared HTTPS URL with no broker rewrite is cloned the regular way.
+
 ### Before you upgrade
 
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on

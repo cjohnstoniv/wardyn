@@ -3,7 +3,8 @@
 # Sites: runs near their data
 
 - A site is an admin's name for a place, such as an office, an edge cluster or a cloud region. It groups organization [runner pools](runner-pools.md) and admin drives, and it can name one of its pools as its default.
-- When a run names no pool and its homed drives are all at one site, the run goes to that site's default pool. The run and its `run.create` audit row then name the site.
+- When a run names no pool, nothing pins it to one runner and its homed drives are all at one site, the run goes to that site's default pool. The pool must be active and the person must be allowed to use it.
+- A default that cannot be used is passed over, and the person's default, then the organisation's, applies. The run and its `run.create` audit row name the site of the pool the run goes to.
 - A site is a placement label. It grants nothing, isolates nothing and is not a failure domain for the control plane.
 - Every reason code named here is in [sdk.md](../sdk.md).
 
