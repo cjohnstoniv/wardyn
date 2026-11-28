@@ -728,16 +728,27 @@ func (e *sponsorCapEnv) capMember(unit types.GovernanceUnit, who string, end *ti
 	}
 }
 
-// capOf is the run's stored lifetime cap, its source and its end for a run created now under ctx's ceiling.
-func (e *sponsorCapEnv) capOf(ctx context.Context) (capAt *time.Time, source types.LimitSource) {
+// capOf stores the run a launch under ctx would capture, reads it back, and returns the stored lifetime cap, its
+// source and the run's end: what the database holds, not what captureRunLimits built.
+func (e *sponsorCapEnv) capOf(ctx context.Context) (capAt *time.Time, source types.LimitSource, endsAt *time.Time) {
 	e.t.Helper()
 	c, err := e.srv.effectiveCeiling(ctx)
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	run := types.AgentRun{CreatedAt: time.Now().UTC()}
+	id := uuid.New()
+	now := time.Now().UTC()
+	run := types.AgentRun{ID: id, CreatedAt: now, UpdatedAt: now, CreatedBy: types.ServicePrincipalPrefix + capBot, Agent: "claude-code", Task: "t",
+		ConfinementClass: types.CC2, State: types.RunStopped, SPIFFEID: "spiffe://wardyn.test/agent-run/" + id.String(), RunnerTarget: "docker"}
 	e.srv.captureRunLimits(&run, c, nil)
-	return run.LifetimeCapAt, run.LifetimeCapSource
+	if _, err := e.pg.CreateRun(context.Background(), run); err != nil {
+		e.t.Fatal(err)
+	}
+	got, err := e.pg.GetRun(context.Background(), id)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return got.LifetimeCapAt, got.LifetimeCapSource, got.EndsAt
 }
 
 // The earliest membership end of the service and its sponsor caps the run, whichever holds it.
@@ -762,12 +773,14 @@ func TestPG_ServiceIdentitySponsorCapRunCapIsTheEarlierElevation(t *testing.T) {
 			e.setCap(true)
 			// An elevation is a context only when the launch names its unit.
 			ctx := withContextChoice(e.svcCtx(), contextChoice{RunIn: shared.ID})
-			capAt, source := e.capOf(ctx)
+			capAt, source, endsAt := e.capOf(ctx)
 			switch {
-			case tc.want == nil && capAt != nil:
-				t.Errorf("cap %v from %q, want none", capAt, source)
+			case tc.want == nil && (capAt != nil || endsAt != nil):
+				t.Errorf("stored cap %v from %q, end %v, want neither", capAt, source, endsAt)
 			case tc.want != nil && (capAt == nil || !capAt.Equal(*tc.want) || source != types.LimitSourceElevation):
-				t.Errorf("cap %v from %q, want %v from %q", capAt, source, tc.want, types.LimitSourceElevation)
+				t.Errorf("stored cap %v from %q, want %v from %q", capAt, source, tc.want, types.LimitSourceElevation)
+			case tc.want != nil && (endsAt == nil || !endsAt.Equal(*tc.want)):
+				t.Errorf("stored end %v, want the cap %v", endsAt, tc.want)
 			}
 		})
 	}
