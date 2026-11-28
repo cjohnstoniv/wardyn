@@ -7,13 +7,14 @@
 // template, and the revision an update names kept from when the draft began, so a template saved since is not overwritten
 // however often the draft sheet is reopened. Timers are fully fake.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { assistant, type AssistantChecks } from "../../../../lib/api/assistant";
 import { setExpectedPrincipal } from "../../../../lib/api/core";
 import { ASSISTANT as T } from "../../../wardyn/copy/assistant";
 import { NR_SAVE } from "../../../wardyn/copy/new-run/save";
 import { templatesApi } from "../../templates/templates-api";
+import { useChecked } from "./checked-edits";
 import { carryKept, type EditorProposal } from "./run-editor";
 import { TemplateEditor, type TemplateEditorProps } from "./template-editor";
 
@@ -100,6 +101,22 @@ describe("an edit of a stored template", () => {
     await settle();
     expect(call().body.expected_revision).toBe(7);
     expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it("marks what Try again carried as checked again once the new session's checks answer, not before", async () => {
+    const first = `${SESSION()}-carry-first`;
+    const second = `${SESSION()}-carry-second`;
+    const view = await editor({ target: { kind: "template", id: "t1" }, sessionId: first });
+    accept("name");
+    await settle(400);
+    view.unmount();
+    carryKept(first, second);
+    const marks = renderHook(() => useChecked(second));
+    expect(marks.result.current.has("name")).toBe(false);
+    await editor({ target: { kind: "template", id: "t1" }, sessionId: second });
+    await settle(400);
+    expect(save()).toBeEnabled();
+    expect(marks.result.current.has("name")).toBe(true);
   });
 
   it("keeps the revision it began on when Try again carries the draft into a new session", async () => {

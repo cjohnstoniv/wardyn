@@ -92,7 +92,10 @@ export function carryKept(from: string, to: string): void {
   if (!parts) return;
   kept.set(to, parts);
   // The new session has never seen the draft: it is told once, through the session's own queue, so its next turn does.
+  // Each carried field is a change in the new session's clock too, so it is marked checked again only once a check of
+  // the new session answers for it.
   const draft = draftOf(parts);
+  for (const field of Object.keys(draft)) noteChange(to, field);
   if (Object.keys(draft).length > 0) postEdit(to, draft, new Map(Object.entries(draft).map(([k, v]) => [k, JSON.stringify(v)])));
 }
 
