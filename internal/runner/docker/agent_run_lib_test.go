@@ -406,6 +406,8 @@ func TestLinkHarnessState_AfterPrep(t *testing.T) {
 	e := newHarnessEnv(t)
 	e.extraEnv = []string{"CLAUDE_CONFIG_DIR=" + filepath.Join(e.home, ".claude-run")}
 	e.write(".claude-run/projects/p/"+harnessConvID+".jsonl", "{}\n", 0o600)
+	// A real ~/.claude/projects, which prep's cp -a copies onto the run's config dir on every pass, link and all.
+	e.write(".claude/projects/q/home-transcript.jsonl", "{}\n", 0o600)
 	for i := 0; i < 2; i++ {
 		if out, err := e.libRun(`prepare_claude_config_dir; materialize_managed_claude_config; link_harness_state claude-code`); err != nil {
 			t.Fatalf("prep then link (pass %d): %v %s", i, err, out)
@@ -418,6 +420,12 @@ func TestLinkHarnessState_AfterPrep(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(link, "p", harnessConvID+".jsonl")); err != nil {
 		t.Fatalf("the transcript did not survive the prep and the link: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(link, "q", "home-transcript.jsonl")); err != nil {
+		t.Fatalf("the home directory's transcript did not reach the work drive: %v", err)
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("projects/ after the second prep = %v, %v; want still the link", fi, err)
 	}
 }
 
@@ -671,10 +679,15 @@ func TestMove_CarriedStateHarnessResumes(t *testing.T) {
 	}
 }
 
-// reviveUntil runs image's agent-run --revive with the human landed in the agent, a tmux stand-in that starts the
-// session's command in the background and agent-run on PATH, until the stub log holds want; then it stops the
-// revive's process group.
+// reviveUntil runs image's agent-run --revive with the human landed in the agent until the stub log holds want.
 func (e *harnessEnv) reviveUntil(t *testing.T, image, want string) {
+	t.Helper()
+	e.revive(t, image, []string{"WARDYN_INTERACTIVE_START=agent"}, func() bool { return strings.Contains(e.stubCalls(), want) })
+}
+
+// revive runs image's agent-run --revive with env added, a tmux stand-in that starts the session's command in the
+// background and agent-run on PATH, until done holds; then it stops the revive's process group.
+func (e *harnessEnv) revive(t *testing.T, image string, env []string, done func() bool) {
 	t.Helper()
 	script := e.launcher(image)
 	for name, body := range map[string]string{
@@ -686,7 +699,7 @@ func (e *harnessEnv) reviveUntil(t *testing.T, image, want string) {
 		}
 	}
 	cmd := exec.Command("bash", script, "--revive")
-	cmd.Env, cmd.Stdin = append(e.env(), "WARDYN_INTERACTIVE_START=agent"), strings.NewReader("")
+	cmd.Env, cmd.Stdin = append(e.env(), env...), strings.NewReader("")
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -698,11 +711,35 @@ func (e *harnessEnv) reviveUntil(t *testing.T, image, want string) {
 		_ = cmd.Wait()
 	}()
 	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-		if strings.Contains(e.stubCalls(), want) {
+		if done() {
 			return
 		}
 	}
-	t.Fatalf("--revive: no %q in the calls %q; revive said %s", want, e.stubCalls(), out.String())
+	t.Fatalf("--revive: never done; calls %q; revive said %s", e.stubCalls(), out.String())
+}
+
+// TestRevive_CodexStartGate: codex's revive starts the recorded conversation only when the run landed the human
+// in the agent (WARDYN_INTERACTIVE_START=agent), writing agent-started; otherwise it writes no marker and starts
+// nothing, and the first attach starts a fresh codex.
+func TestRevive_CodexStartGate(t *testing.T) {
+	for _, landed := range []bool{true, false} {
+		e := newHarnessEnv(t)
+		e.write(e.rel()+"session.json", `{"harness":"codex-cli","run_id":"`+e.run+`","conversation_id":"`+harnessConvID+`","project_path":"`+filepath.Join(e.home, "work")+`"}`+"\n", 0o600)
+		marker := filepath.Join(e.home, ".wardyn", "agent-started")
+		prepped := func() bool { _, err := os.Stat(filepath.Join(e.home, ".wardyn", "prep-done")); return err == nil }
+		if landed {
+			e.revive(t, "codex-cli", []string{"WARDYN_INTERACTIVE_START=agent"}, func() bool { return strings.Contains(e.stubCalls(), "|codex resume "+harnessConvID) })
+			if _, err := os.Stat(marker); err != nil {
+				t.Fatalf("no agent-started marker after a landed revive: %v", err)
+			}
+			continue
+		}
+		e.revive(t, "codex-cli", nil, prepped)
+		time.Sleep(500 * time.Millisecond)
+		if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) || e.stubCalls() != "" {
+			t.Fatalf("a revive with the human not landed: marker %v, calls %q; want neither", err, e.stubCalls())
+		}
+	}
 }
 
 // TestAgentRunAtPause_RefusesAnOptionLikeId: a transcript whose name is not a conversation id, one that starts
