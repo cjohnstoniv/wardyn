@@ -28,6 +28,7 @@ type epochFake struct {
 	jti, prev string
 	cuts      map[int64]store.PauseRevoke
 	cutIDs    map[int64][2]string // the ids each generation's cut replaced
+	creds     map[int64]int       // credentials recorded as revoked per generation (the broker's durable rows)
 	complete  map[int64]bool
 	leases    []uuid.UUID
 	cutCalls  int
@@ -41,7 +42,7 @@ type epochFake struct {
 var _ store.RunTokenEpoch = (*epochFake)(nil)
 
 func newEpochFake() *epochFake {
-	return &epochFake{cuts: map[int64]store.PauseRevoke{}, cutIDs: map[int64][2]string{}, complete: map[int64]bool{}}
+	return &epochFake{cuts: map[int64]store.PauseRevoke{}, cutIDs: map[int64][2]string{}, creds: map[int64]int{}, complete: map[int64]bool{}}
 }
 
 func (e *epochFake) CutRunTokenLineage(_ context.Context, _ uuid.UUID, gen int64) (store.CutLineage, error) {
@@ -90,15 +91,23 @@ func (e *epochFake) PauseGenCut(_ context.Context, _ uuid.UUID, gen int64) (bool
 	return ok, e.readErr
 }
 
-func (e *epochFake) EndRunCredentialLeases(context.Context, uuid.UUID) ([]uuid.UUID, error) {
+// EndRunCredentialLeases ends the leases and counts them on the generation in one step, as the store's statement does.
+func (e *epochFake) EndRunCredentialLeases(_ context.Context, _ uuid.UUID, gen int64) ([]uuid.UUID, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.leaseErr != nil {
+		return nil, e.leaseErr
+	}
 	ids := e.leases
 	e.leases = nil
-	return ids, e.leaseErr
+	if r, ok := e.cuts[gen]; ok {
+		r.LeasesEnded += len(ids)
+		e.cuts[gen] = r
+	}
+	return ids, nil
 }
 
-func (e *epochFake) RecordPauseRevoke(_ context.Context, _ uuid.UUID, gen int64, r store.PauseRevoke) error {
+func (e *epochFake) RecordPauseRevoke(_ context.Context, _ uuid.UUID, gen int64, ado string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.recordErr != nil {
@@ -108,10 +117,7 @@ func (e *epochFake) RecordPauseRevoke(_ context.Context, _ uuid.UUID, gen int64,
 	if !ok {
 		return errors.New("generation never cut")
 	}
-	cur.Credentials += r.Credentials
-	cur.GitHubQueued += r.GitHubQueued
-	cur.LeasesEnded += r.LeasesEnded
-	cur.ADO = r.ADO
+	cur.ADO = ado
 	e.cuts[gen], e.complete[gen] = cur, true
 	return nil
 }
@@ -119,7 +125,16 @@ func (e *epochFake) RecordPauseRevoke(_ context.Context, _ uuid.UUID, gen int64,
 func (e *epochFake) PauseRevokeFor(_ context.Context, _ uuid.UUID, gen int64) (store.PauseRevoke, bool, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.cuts[gen], e.complete[gen], nil
+	r := e.cuts[gen]
+	r.Credentials = e.creds[gen]
+	return r, e.complete[gen], nil
+}
+
+// recordCredential is the broker's durable row for one revoked credential of generation gen.
+func (e *epochFake) recordCredential(gen int64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.creds[gen]++
 }
 
 // stopEpochs gives each stopStore its epoch state, so the stop fixture's store cuts and gates as PG does.
@@ -143,11 +158,11 @@ func (s *stopStore) RunTokenLineage(ctx context.Context, id uuid.UUID) (bool, st
 func (s *stopStore) PauseGenCut(ctx context.Context, id uuid.UUID, gen int64) (bool, error) {
 	return s.epoch().PauseGenCut(ctx, id, gen)
 }
-func (s *stopStore) EndRunCredentialLeases(ctx context.Context, id uuid.UUID) ([]uuid.UUID, error) {
-	return s.epoch().EndRunCredentialLeases(ctx, id)
+func (s *stopStore) EndRunCredentialLeases(ctx context.Context, id uuid.UUID, gen int64) ([]uuid.UUID, error) {
+	return s.epoch().EndRunCredentialLeases(ctx, id, gen)
 }
-func (s *stopStore) RecordPauseRevoke(ctx context.Context, id uuid.UUID, gen int64, r store.PauseRevoke) error {
-	return s.epoch().RecordPauseRevoke(ctx, id, gen, r)
+func (s *stopStore) RecordPauseRevoke(ctx context.Context, id uuid.UUID, gen int64, ado string) error {
+	return s.epoch().RecordPauseRevoke(ctx, id, gen, ado)
 }
 func (s *stopStore) PauseRevokeFor(ctx context.Context, id uuid.UUID, gen int64) (store.PauseRevoke, bool, error) {
 	return s.epoch().PauseRevokeFor(ctx, id, gen)
@@ -184,22 +199,40 @@ func (p *recIdentity) RevokeRun(context.Context, uuid.UUID) error {
 	return nil
 }
 
-// epochBroker records RevokeEpoch calls; every other broker call is unused here.
+// epochBroker records RevokeEpoch calls and each credential it revokes on the store's durable rows; every other
+// broker call is unused here.
 type epochBroker struct {
 	MintBroker
-	mu      sync.Mutex
-	gens    []int64
-	minted  int // credentials minted since the last call
-	runWide int
+	ep        *epochFake
+	mu        sync.Mutex
+	gens      []int64
+	minted    int // credentials minted and not revoked yet
+	failAfter int // with failErr: fail after recording this many credentials of a pass
+	failErr   error
+	runWide   int
 }
 
 func (b *epochBroker) RevokeEpoch(_ context.Context, _ uuid.UUID, gen int64) (broker.EpochRevoke, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.gens = append(b.gens, gen)
-	n := b.minted
-	b.minted = 0
-	return broker.EpochRevoke{Credentials: n}, nil
+	var out broker.EpochRevoke
+	for b.minted > 0 {
+		if b.failErr != nil && out.Credentials == b.failAfter {
+			err := b.failErr
+			b.failErr = nil
+			return out, err
+		}
+		b.ep.recordCredential(gen)
+		b.minted--
+		out.Credentials++
+	}
+	if b.failErr != nil {
+		err := b.failErr
+		b.failErr = nil
+		return out, err
+	}
+	return out, nil
 }
 
 func (b *epochBroker) RevokeRun(context.Context, uuid.UUID) error {
@@ -224,6 +257,7 @@ func newRevokeFixture(t *testing.T) *revokeFixture {
 	brk := &epochBroker{}
 	f.srv.cfg.Identity, f.srv.cfg.Broker = idp, brk
 	ep := f.ss.epoch()
+	brk.ep = ep
 	ep.jti, ep.prev = uuid.NewString(), uuid.NewString()
 	return &revokeFixture{stopFixture: f, idp: idp, brk: brk, ep: ep}
 }
@@ -499,5 +533,27 @@ func TestAgentRunAtPause_ParseRecord(t *testing.T) {
 	}
 	if d := harnessAudit(harnessResume{}, false); d["at_pause"] != "unsupported" || d["resumable"] != false {
 		t.Fatalf("harnessAudit of no record = %v", d)
+	}
+}
+
+// TestRevokeAtPause_CountsSurviveARetry: the receipt's counts come from the generation's durable rows, so a failure
+// between the leases' end and the broker call, or one after the first of two credentials, loses no count on retry.
+func TestRevokeAtPause_CountsSurviveARetry(t *testing.T) {
+	for _, failAfter := range []int{0, 1} {
+		f := newRevokeFixture(t)
+		f.ep.leases = []uuid.UUID{uuid.New()}
+		f.brk.minted, f.brk.failAfter, f.brk.failErr = 2, failAfter, errors.New("broker store down")
+		at := microNow()
+		f.ss.setRow(&at, types.PauseStopped, true)
+		if _, err := f.revokeHeld(t); err == nil {
+			t.Fatalf("failAfter=%d: the first pass did not fail", failAfter)
+		}
+		rc, err := f.revokeHeld(t)
+		if err != nil || rc.LeasesEnded != 1 || rc.Credentials != 2 {
+			t.Fatalf("failAfter=%d: retry = %+v, %v; want one lease and two credentials", failAfter, rc, err)
+		}
+		if r, complete, _ := f.ep.PauseRevokeFor(context.Background(), f.run.ID, rc.Gen); !complete || r.LeasesEnded != 1 || r.Credentials != 2 {
+			t.Fatalf("failAfter=%d: receipt %+v complete %v", failAfter, r, complete)
+		}
 	}
 }

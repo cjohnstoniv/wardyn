@@ -48,12 +48,14 @@ type RunTokenEpoch interface {
 	RunTokenLineage(ctx context.Context, id uuid.UUID) (bound bool, jti, prev string, err error)
 	// PauseGenCut reports whether run id's pause generation gen was cut.
 	PauseGenCut(ctx context.Context, id uuid.UUID, gen int64) (bool, error)
-	// EndRunCredentialLeases ends run id's run-scoped credential approvals (APPROVED to EXPIRED), returning their
-	// ids. The decision, its time and its reason are kept.
-	EndRunCredentialLeases(ctx context.Context, id uuid.UUID) ([]uuid.UUID, error)
-	// RecordPauseRevoke completes generation gen's receipt: revoked_at, the counts added and the ADO outcome.
-	RecordPauseRevoke(ctx context.Context, id uuid.UUID, gen int64, r PauseRevoke) error
-	// PauseRevokeFor is generation gen's receipt; complete is true only once revoked_at is set.
+	// EndRunCredentialLeases ends run id's run-scoped credential approvals (APPROVED to EXPIRED) for the stopped
+	// pause of generation gen, returning their ids; the same statement adds their count to the generation's row. The
+	// decision, its time and its reason are kept.
+	EndRunCredentialLeases(ctx context.Context, id uuid.UUID, gen int64) ([]uuid.UUID, error)
+	// RecordPauseRevoke completes generation gen's receipt: revoked_at and the ADO outcome.
+	RecordPauseRevoke(ctx context.Context, id uuid.UUID, gen int64, ado string) error
+	// PauseRevokeFor is generation gen's receipt, its counts read from the durable rows; complete is true only once
+	// revoked_at is set.
 	PauseRevokeFor(ctx context.Context, id uuid.UUID, gen int64) (r PauseRevoke, complete bool, err error)
 }
 
@@ -127,13 +129,18 @@ func (s PG) PauseGenCut(ctx context.Context, id uuid.UUID, gen int64) (bool, err
 }
 
 // endRunCredentialLeasesSQL ends the run-scoped leases only: the scope is compared raw, as the broker's lease check
-// does, and a single-use approval is left as it is.
-const endRunCredentialLeasesSQL = `UPDATE approvals SET state = 'EXPIRED'
-	WHERE run_id = $1 AND kind = 'credential' AND state = 'APPROVED' AND decision_scope = $2
-	RETURNING id`
+// does, and a single-use approval is left as it is. The count lands on the generation's row in the same statement,
+// so a retry that finds nothing left to end keeps the first pass's count.
+const endRunCredentialLeasesSQL = `
+WITH ended AS (UPDATE approvals SET state = 'EXPIRED'
+                WHERE run_id = $1 AND kind = 'credential' AND state = 'APPROVED' AND decision_scope = $2
+                RETURNING id),
+     n AS (UPDATE run_pause_revokes SET leases_ended = leases_ended + (SELECT count(*) FROM ended)
+            WHERE run_id = $1 AND pause_gen = $3)
+SELECT id FROM ended`
 
-func (s PG) EndRunCredentialLeases(ctx context.Context, id uuid.UUID) ([]uuid.UUID, error) {
-	rows, err := s.Pool.Query(ctx, endRunCredentialLeasesSQL, id, string(types.ScopeRun))
+func (s PG) EndRunCredentialLeases(ctx context.Context, id uuid.UUID, gen int64) ([]uuid.UUID, error) {
+	rows, err := s.Pool.Query(ctx, endRunCredentialLeasesSQL, id, string(types.ScopeRun), gen)
 	if err != nil {
 		return nil, fmt.Errorf("store: end run credential leases: %w", err)
 	}
@@ -144,10 +151,9 @@ func (s PG) EndRunCredentialLeases(ctx context.Context, id uuid.UUID) ([]uuid.UU
 	return ids, nil
 }
 
-func (s PG) RecordPauseRevoke(ctx context.Context, id uuid.UUID, gen int64, r PauseRevoke) error {
-	tag, err := s.Pool.Exec(ctx, `UPDATE run_pause_revokes SET revoked_at = now(), credentials = credentials + $3,
-		github_queued = github_queued + $4, leases_ended = leases_ended + $5, ado = $6
-		WHERE run_id = $1 AND pause_gen = $2`, id, gen, r.Credentials, r.GitHubQueued, r.LeasesEnded, r.ADO)
+func (s PG) RecordPauseRevoke(ctx context.Context, id uuid.UUID, gen int64, ado string) error {
+	tag, err := s.Pool.Exec(ctx, `UPDATE run_pause_revokes SET revoked_at = now(), ado = $3
+		WHERE run_id = $1 AND pause_gen = $2`, id, gen, ado)
 	if err != nil {
 		return fmt.Errorf("store: record pause revoke: %w", err)
 	}
@@ -160,8 +166,12 @@ func (s PG) RecordPauseRevoke(ctx context.Context, id uuid.UUID, gen int64, r Pa
 func (s PG) PauseRevokeFor(ctx context.Context, id uuid.UUID, gen int64) (PauseRevoke, bool, error) {
 	r := PauseRevoke{Cut: true}
 	var complete bool
-	err := s.Pool.QueryRow(ctx, `SELECT revoked_at IS NOT NULL, credentials, github_queued, leases_ended, lineage_revoke, ado
-		FROM run_pause_revokes WHERE run_id = $1 AND pause_gen = $2`, id, gen).
+	err := s.Pool.QueryRow(ctx, `SELECT r.revoked_at IS NOT NULL,
+		(SELECT count(*) FROM run_pause_revoked_jtis v WHERE v.run_id = r.run_id AND v.pause_gen = r.pause_gen),
+		(SELECT count(*) FROM run_pause_revoked_jtis v WHERE v.run_id = r.run_id AND v.pause_gen = r.pause_gen
+		    AND v.target_revoke = 'queued'),
+		r.leases_ended, r.lineage_revoke, r.ado
+		FROM run_pause_revokes r WHERE r.run_id = $1 AND r.pause_gen = $2`, id, gen).
 		Scan(&complete, &r.Credentials, &r.GitHubQueued, &r.LeasesEnded, &r.JTIRevoke, &r.ADO)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PauseRevoke{}, false, nil

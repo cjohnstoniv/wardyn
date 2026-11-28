@@ -99,7 +99,7 @@ func (s *Server) revokeAtPause(ctx context.Context, runID uuid.UUID, gen int64) 
 	if err := db.LockHeld(ctx); err != nil {
 		return rc, err
 	}
-	ended, err := heldWrite(ctx, func(ctx context.Context) ([]uuid.UUID, error) { return es.EndRunCredentialLeases(ctx, runID) })
+	ended, err := heldWrite(ctx, func(ctx context.Context) ([]uuid.UUID, error) { return es.EndRunCredentialLeases(ctx, runID, gen) })
 	if err != nil {
 		return rc, err
 	}
@@ -107,7 +107,6 @@ func (s *Server) revokeAtPause(ctx context.Context, runID uuid.UUID, gen int64) 
 		s.recordAuditHeld(ctx, s.auditEvent(&runID, types.ActorSystem, pauseRevokeActor, "approval.expire", id.String(), "success",
 			mustJSON(map[string]any{"cause": "run_pause", "pause_gen": gen})))
 	}
-	rc.LeasesEnded = len(ended)
 	var ado adoRevoke
 	heldCall(ctx, heldRevokeBound, func(ctx context.Context) { ado = s.revokeRunPATs(ctx, runID, adoPATRevokePause) })
 	rc.ADO = adoRevokeOutcome(ado)
@@ -119,19 +118,30 @@ func (s *Server) revokeAtPause(ctx context.Context, runID uuid.UUID, gen int64) 
 		if !ok {
 			return rc, errEpochRevokeUnsupported
 		}
-		got, err := er.RevokeEpoch(ctx, runID, gen)
-		if err != nil {
+		if _, err := er.RevokeEpoch(ctx, runID, gen); err != nil {
 			return rc, err
 		}
-		rc.Credentials, rc.GitHubQueued = got.Credentials, got.GitHubQueued
 	}
 	if _, err := heldWrite(ctx, func(ctx context.Context) (struct{}, error) {
-		return struct{}{}, es.RecordPauseRevoke(ctx, runID, gen, store.PauseRevoke{
-			Credentials: rc.Credentials, GitHubQueued: rc.GitHubQueued, LeasesEnded: rc.LeasesEnded, ADO: rc.ADO})
+		return struct{}{}, es.RecordPauseRevoke(ctx, runID, gen, rc.ADO)
 	}); err != nil {
 		return rc, err
 	}
-	return rc, nil
+	// The counts are the generation's durable rows, across every pass that touched it.
+	type got struct {
+		r        store.PauseRevoke
+		complete bool
+	}
+	g, err := heldRead(ctx, func(ctx context.Context) (got, error) {
+		r, complete, err := es.PauseRevokeFor(ctx, runID, gen)
+		return got{r, complete}, err
+	})
+	if err != nil {
+		return rc, err
+	}
+	out := receiptOf(gen, g.r)
+	out.LineageCut, out.JTIRevoke, out.ADO = true, rc.JTIRevoke, rc.ADO
+	return out, nil
 }
 
 // receiptOf is generation gen's receipt as the store keeps it.

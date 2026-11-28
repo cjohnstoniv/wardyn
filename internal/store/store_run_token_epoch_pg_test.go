@@ -107,13 +107,20 @@ func TestPG_RunTokenEpoch_RenewRefusedAfterCut(t *testing.T) {
 	if _, complete, _ := pg.PauseRevokeFor(ctx, run.ID, gen); complete {
 		t.Fatal("receipt complete before RecordPauseRevoke")
 	}
-	if err := pg.RecordPauseRevoke(ctx, run.ID, gen, store.PauseRevoke{Credentials: 2, LeasesEnded: 1, ADO: "revoked"}); err != nil {
+	// The credential counts are the generation's revoked rows, the queued ones among them GitHub's.
+	for i, target := range []string{"queued", ""} {
+		srExec(t, pool, `INSERT INTO run_pause_revoked_jtis (run_id, jti, pause_gen, kind, target_revoke) VALUES ($1, $2, $3, $4, $5)`,
+			run.ID, "jti-"+strconv.Itoa(i), gen, "github_token", target)
+	}
+	srExec(t, pool, `INSERT INTO run_pause_revoked_jtis (run_id, jti, pause_gen) VALUES ($1, 'other-gen', $2)`, run.ID, gen+7)
+	if err := pg.RecordPauseRevoke(ctx, run.ID, gen, "revoked"); err != nil {
 		t.Fatal(err)
 	}
-	if r, complete, err := pg.PauseRevokeFor(ctx, run.ID, gen); err != nil || !complete || !r.Cut || r.Credentials != 2 || r.ADO != "revoked" {
+	if r, complete, err := pg.PauseRevokeFor(ctx, run.ID, gen); err != nil || !complete || !r.Cut || r.Credentials != 2 ||
+		r.GitHubQueued != 1 || r.ADO != "revoked" || r.JTIRevoke != "revoked" {
 		t.Fatalf("receipt = %+v complete %v %v", r, complete, err)
 	}
-	if err := pg.RecordPauseRevoke(ctx, run.ID, gen+1, store.PauseRevoke{}); err == nil {
+	if err := pg.RecordPauseRevoke(ctx, run.ID, gen+1, ""); err == nil {
 		t.Fatal("RecordPauseRevoke of a generation never cut succeeded")
 	}
 }
@@ -137,7 +144,11 @@ func TestPG_EndRunCredentialLeases_ReapprovalAsked(t *testing.T) {
 	single := insert(run.ID, "once")
 	otherLease := insert(other.ID, string(types.ScopeRun))
 
-	ended, err := pg.EndRunCredentialLeases(ctx, run.ID)
+	const gen = int64(42)
+	if _, err := pg.CutRunTokenLineage(ctx, run.ID, gen); err != nil {
+		t.Fatal(err)
+	}
+	ended, err := pg.EndRunCredentialLeases(ctx, run.ID, gen)
 	if err != nil || len(ended) != 1 || ended[0] != lease {
 		t.Fatalf("EndRunCredentialLeases = %v, %v; want only the run's lease", ended, err)
 	}
@@ -156,7 +167,11 @@ func TestPG_EndRunCredentialLeases_ReapprovalAsked(t *testing.T) {
 			t.Fatalf("approval %s reads %q; want APPROVED untouched", id, st)
 		}
 	}
-	if again, err := pg.EndRunCredentialLeases(ctx, run.ID); err != nil || len(again) != 0 {
+	// A retry finds nothing left to end and keeps the first pass's count, written with the expiration.
+	if again, err := pg.EndRunCredentialLeases(ctx, run.ID, gen); err != nil || len(again) != 0 {
 		t.Fatalf("a second end = %v, %v; want nothing", again, err)
+	}
+	if r, _, err := pg.PauseRevokeFor(ctx, run.ID, gen); err != nil || r.LeasesEnded != 1 {
+		t.Fatalf("receipt after the retry = %+v, %v; want one lease ended", r, err)
 	}
 }
