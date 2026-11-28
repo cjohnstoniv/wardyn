@@ -108,7 +108,8 @@ func (c *cdp) call(method string, params json.RawMessage) (json.RawMessage, erro
 // and returns its result, or an error once cdpCallTimeout passes with no reply. A browser that stops
 // reading its pipe fails the write by the same deadline, where the writer can take one.
 func (c *cdp) callIn(session, method string, params json.RawMessage) (json.RawMessage, error) {
-	deadline := time.Now().Add(cdpCallTimeout.get())
+	wait := cdpCallTimeout.get()
+	deadline := time.Now().Add(wait)
 	ch := make(chan cdpMessage, 1)
 	c.wmu.Lock()
 	c.next++
@@ -155,7 +156,7 @@ func (c *cdp) callIn(session, method string, params json.RawMessage) (json.RawMe
 		return in.Result, nil
 	case <-timer.C:
 		c.forget(id)
-		return nil, fmt.Errorf("%s: the browser did not answer within %s", method, cdpCallTimeout.get())
+		return nil, fmt.Errorf("%s: the browser did not answer within %s", method, wait)
 	}
 }
 
