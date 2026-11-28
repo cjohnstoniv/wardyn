@@ -159,11 +159,16 @@ func TestPG_GPURunWaitsForItsFullExecutor(t *testing.T) {
 	}
 
 	e.free(occupant)
-	e.eventually("the GPU run starts on alpha", func() bool {
-		r := e.run(queued.ID)
-		return r.State != types.RunQueued && r.RunnerPoolExecutor == "alpha" && r.GPU == types.GPUNvidia
+	// Promotion commits the run to alpha before its background start reaches the runner, so the wait is on the
+	// runner's own calls, never on the row alone.
+	want := []string{"beta", "alpha"}
+	e.eventually("the GPU run is created on alpha", func() bool {
+		return slices.Equal(e.runner.executorCalls(), want)
 	})
-	if calls := e.runner.executorCalls(); !slices.Equal(calls, []string{"beta", "alpha"}) {
+	if calls := e.runner.executorCalls(); !slices.Equal(calls, want) {
 		t.Errorf("created on %v, want beta (the ordinary run) then alpha (the GPU run)", calls)
+	}
+	if r := e.run(queued.ID); r.State == types.RunQueued || r.RunnerPoolExecutor != "alpha" || r.GPU != types.GPUNvidia {
+		t.Errorf("the GPU run is %s on %q with gpu %q, want it started on alpha with nvidia", r.State, r.RunnerPoolExecutor, r.GPU)
 	}
 }

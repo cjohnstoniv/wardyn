@@ -191,7 +191,9 @@ func (d *Driver) gpuAdmitsAt(kind types.GPUKind, runtimeName string, info system
 	if slices.Contains(d.gpuByClassAt(info, nodes)[types.CC1], kind) && cmp.Or(runtimeName, info.DefaultRuntime) == "runc" {
 		return nil
 	}
-	return fmt.Errorf("docker: this host gives no %s GPU to a run on runtime %s: GPU runs need the runc runtime (a daemon whose default runtime is nvidia, the toolkit's legacy setup, offers none unless %s pins CC1 to runc; use CDI with runc); set %s and install the device, or start the run without a GPU", kind, cmp.Or(runtimeName, info.DefaultRuntime), envConfinementMap, EnvDockerGPU)
+	return fmt.Errorf("docker: this host gives no %s GPU to a run on runtime %s: GPU runs need the runc runtime "+
+		"(a daemon whose default runtime is nvidia, the toolkit's legacy setup, offers none unless %s pins CC1 to runc; "+
+		"use CDI with runc); set %s and install the device, or start the run without a GPU", kind, cmp.Or(runtimeName, info.DefaultRuntime), envConfinementMap, EnvDockerGPU)
 }
 
 // apply hands the GPU into hc. Nothing else about the host config changes: capabilities stay dropped,
