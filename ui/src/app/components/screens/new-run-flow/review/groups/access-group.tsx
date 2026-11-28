@@ -55,7 +55,7 @@ export function AccessGroup({ draft, pre, preview, docRows, go, onLeftOut, walls
         </>
       )}
     >
-      <McpServerRows access={access} intent={draft.intent} warnings={pre?.warnings} />
+      <McpServerRows access={access} intent={draft.intent} />
       <AccessCredentials access={access} intent={draft.intent} only="mcp" />
       {leftOut.map((host) => (
         <p key={host} data-testid="walls-leave-out" className="flex items-center gap-2 rounded-md border border-border bg-muted px-3 py-2 text-xs text-foreground">

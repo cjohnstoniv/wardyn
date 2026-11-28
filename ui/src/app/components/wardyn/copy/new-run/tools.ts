@@ -237,7 +237,6 @@ export const NR_TOOLS = {
   MCP_CLAMP_MEMORY: (mib: number) => `Lowered to ${mib} MiB, your limit.`,
   /** Review: a server's row in the Access group. */
   MCP_SUMMARY: (parts: readonly string[]) => parts.join(" \u00b7 "),
-  // PROPOSED: the approved copy draws only "2 more hosts"; the singular follows the same rule, and the count is the hosts left after the organisation's allowlist. Pinned in mcp-own-sandbox-canon.md under Proposed strings.
   MCP_SUMMARY_MORE_HOSTS: (n: number) => `${n} more host${n === 1 ? "" : "s"}`,
   MCP_SUMMARY_RESOURCES: (cpu: string, mib: number) => `${cpu} CPU, ${mib} MiB`,
   MCP_REACH_RUN_AND: (server: string, hosts: readonly string[]) =>
@@ -245,7 +244,8 @@ export const NR_TOOLS = {
   MCP_REACH_RUN_ONLY: (server: string) => `Data the agent sends to ${server} can reach: this run's hosts.`,
   MCP_HOLDS_REFUSED: (server: string) => `Requests this run holds for a person to decide are refused in ${server}'s sandbox.`,
   MCP_NPX_REGISTRY: (server: string) =>
-    `${server} starts with npx, and its sandbox can't reach the package registry. Add the registry to its hosts, or it won't start.`,
+    // PROPOSED: only the draft's fact; the approved sentence said the sandbox cannot reach the registry, which the review's data cannot prove. Pinned in mcp-own-sandbox-canon.md under Proposed strings.
+    `${server} starts with npx, and its own host list doesn't include the package registry.`,
   MCP_CRED_HEADING: (server: string) => `For ${server}, held by its proxy`,
   /** The fix beside a refusal of a server's own sandbox (the served sentence stays the server's). */
   MCP_FIX_REMOVE: (server: string) => `Remove ${server}`,

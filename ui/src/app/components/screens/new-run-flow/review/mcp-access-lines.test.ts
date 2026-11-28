@@ -6,7 +6,7 @@
 import { describe, expect, it } from "vitest";
 import { MCP_LOCAL } from "../../../../lib/new-run-fixtures/scenarios/tools-harness";
 import { SCENARIO_ACCESS } from "../../../../lib/new-run-fixtures/scenarios/tools";
-import type { AccessMCP, AccessRow } from "../../../../lib/types/new-run-access";
+import type { AccessHost, AccessMCP, AccessRow } from "../../../../lib/types/new-run-access";
 import { NR_TOOLS } from "../../../wardyn/copy/new-run/tools";
 import type { RunIntent } from "../draft/run-intent";
 import { mcpLocalRef } from "../steps/tools/catalogue-edits";
@@ -18,32 +18,57 @@ const row = (over: Partial<AccessRow> = {}, mcp: Partial<AccessMCP> = {}): Acces
 });
 const facts = (...rows: AccessRow[]) => ({ ...SCENARIO_ACCESS.member, rows });
 const DRAFT: RunIntent = { components: [mcpLocalRef("docs-search", "npx -y @example/mcp-server@1.4.2", ["docs.example.com", "api.example.com"])] };
-const lines = (r: AccessRow, intent: RunIntent = DRAFT, warnings?: string[]) => mcpServerLines(facts(r), intent, warnings)[0];
+const lines = (r: AccessRow, intent: RunIntent = DRAFT) => mcpServerLines(facts(r), intent)[0];
+const hostFact = (host: string, verdict: string, reason?: string): AccessHost => ({ host, via: "egress", rows: ["policy"], verdict, ...(reason ? { reason } : {}), source: { kind: "policy" } });
+/** The access block as the server builds it for a run whose own policy has these hosts and this unlisted mode. */
+const withRun = (r: AccessRow, hosts: AccessHost[], allowAll = false, intent: RunIntent = DRAFT) =>
+  mcpServerLines({ ...facts(r), hosts, unlisted: { ...SCENARIO_ACCESS.member.unlisted, allow_all: allowAll } }, intent)[0];
 
 describe("Review's lines for a server that starts from a command", () => {
   it("draws B11: the chip, the summary, the proxy line and the reach line", () => {
-    const s = lines(row({}, {}), DRAFT, ['dropped 1 egress domain(s) not in operator allowlist: api.example.com']);
+    const s = lines(row({}, {}));
     expect(s).toMatchObject({
       name: "docs-search",
       chip: "Own sandbox",
-      summary: "Own sandbox · Same as the run · 1 more host · 0.5 CPU, 512 MiB",
-      lines: ["Wardyn's proxy checks every call to this server's tools against your rules.", "Data the agent sends to docs-search can reach: this run's hosts and docs.example.com."],
-      npxWarning: "docs-search starts with npx, and its sandbox can't reach the package registry. Add the registry to its hosts, or it won't start.",
+      summary: "Own sandbox · Same as the run · 2 more hosts · 0.5 CPU, 512 MiB",
+      lines: ["Wardyn's proxy checks every call to this server's tools against your rules.", "Data the agent sends to docs-search can reach: this run's hosts and docs.example.com, api.example.com."],
+      npxWarning: "docs-search starts with npx, and its own host list doesn't include the package registry.",
     });
   });
 
-  const summaryAndReach = (warnings: string[] | undefined) => {
-    const s = lines(row(), DRAFT, warnings);
-    return [s.summary, s.lines[1]];
-  };
+  // The server's hosts never join the run's allowlist, so what the allowlist or a clamp left out of the run still counts.
+  it("counts a host the run's allowlist left out, because the sandbox keeps it", () => {
+    const s = withRun(row(), [hostFact("docs.example.com", "not_allowed", "clamped"), hostFact("api.example.com", "not_allowed", "always_deny")]);
+    expect(s.summary).toBe("Own sandbox · Same as the run · 2 more hosts · 0.5 CPU, 512 MiB");
+    expect(s.lines[1]).toBe(NR_TOOLS.MCP_REACH_RUN_AND("docs-search", ["docs.example.com", "api.example.com"]));
+  });
+
+  it("does not count a host a deny refuses, and says the run's hosts alone when every one is refused", () => {
+    const one = withRun(row(), [hostFact("api.example.com", "not_allowed", "denied_list")]);
+    expect(one.summary).toBe("Own sandbox · Same as the run · 1 more host · 0.5 CPU, 512 MiB");
+    expect(one.lines[1]).toBe(NR_TOOLS.MCP_REACH_RUN_AND("docs-search", ["docs.example.com"]));
+    const none = withRun(row(), [hostFact("docs.example.com", "not_allowed", "denied_list"), hostFact("api.example.com", "not_allowed", "denied_list")]);
+    expect(none.summary).toBe("Own sandbox · Same as the run · 0.5 CPU, 512 MiB");
+    expect(none.lines[1]).toBe(NR_TOOLS.MCP_REACH_RUN_ONLY("docs-search"));
+  });
+
+  it("compares a host as the server does, the whole entry: a spelled port is its own host, and case and spaces do not matter", () => {
+    const r = row({ hosts: ["docs.example.com:8443", "api.example.com"] });
+    // The run allows the bare name: the access block's verdict for the port spelling is the proxy's own (a bare entry covers every port).
+    expect(withRun(r, [hostFact("docs.example.com:8443", "allowed")]).summary).toContain("1 more host" + DOT);
+    // A verdict for another spelling of the same host is not this entry.
+    expect(withRun(r, [hostFact("docs.example.com", "allowed")]).summary).toContain("2 more hosts" + DOT);
+    expect(withRun(row({ hosts: ["Docs.Example.com ", "docs.example.com"] }), []).summary).toContain("1 more host" + DOT);
+  });
 
   it.each([
-    ["none removed", undefined, "Own sandbox · Same as the run · 2 more hosts · 0.5 CPU, 512 MiB", NR_TOOLS.MCP_REACH_RUN_AND("docs-search", ["docs.example.com", "api.example.com"])],
-    ["one of two removed", ["dropped 1 egress domain(s) not in operator allowlist: api.example.com"], "Own sandbox · Same as the run · 1 more host · 0.5 CPU, 512 MiB", NR_TOOLS.MCP_REACH_RUN_AND("docs-search", ["docs.example.com"])],
-    ["both removed", ["dropped 2 egress domain(s) not in operator allowlist: docs.example.com,api.example.com"], "Own sandbox · Same as the run · 0.5 CPU, 512 MiB", NR_TOOLS.MCP_REACH_RUN_ONLY("docs-search")],
-    ["one removed, named in other case", ["dropped 1 egress domain(s) not in operator allowlist: API.Example.com"], "Own sandbox · Same as the run · 1 more host · 0.5 CPU, 512 MiB", NR_TOOLS.MCP_REACH_RUN_AND("docs-search", ["docs.example.com"])],
-  ])("counts the hosts the run will reach after the organisation's allowlist: %s", (_case, warnings, summary, reach) => {
-    expect(summaryAndReach(warnings)).toEqual([summary, reach]);
+    ["one of two already allowed by the run", [hostFact("docs.example.com", "allowed")], "1 more host", NR_TOOLS.MCP_REACH_RUN_AND("docs-search", ["api.example.com"])],
+    ["both already allowed, one in another case", [hostFact("Docs.Example.com", "allowed"), hostFact("api.example.com", "allowed")], undefined, NR_TOOLS.MCP_REACH_RUN_ONLY("docs-search")],
+    ["a host the run holds for approval or refuses is still an addition", [hostFact("docs.example.com", "needs_approval"), hostFact("api.example.com", "not_allowed")], "2 more hosts", NR_TOOLS.MCP_REACH_RUN_AND("docs-search", ["docs.example.com", "api.example.com"])],
+  ])("does not count a host the run's own policy already allows: %s", (_case, hosts, count, reach) => {
+    const s = withRun(row(), hosts);
+    expect(s.summary).toBe(["Own sandbox", "Same as the run", ...(count ? [count] : []), "0.5 CPU, 512 MiB"].join(DOT));
+    expect(s.lines[1]).toBe(reach);
   });
 
   it("says no count when the server declares none, and counts one host in the singular", () => {
@@ -77,11 +102,33 @@ describe("Review's lines for a server that starts from a command", () => {
       ["npx, no registry among the hosts", "npx", ["docs.example.com"], true],
       ["a path to npx, no registry", "/usr/local/bin/npx", [], true],
       ["npx, the registry among the hosts", "npx", ["docs.example.com", "registry.npmjs.org"], false],
-      ["npx, the registry with a port", "npx", ["registry.npmjs.org:443"], false],
+      ["npx, the registry with its standard port", "npx", ["registry.npmjs.org:443"], false],
       ["another program", "/usr/local/bin/docs-mcp", [], false],
     ])("%s: %s", (_name, command, hosts, warns) => {
       const s = lines(row({ hosts }), withCommand(command));
       expect(s.npxWarning !== undefined).toBe(warns);
+    });
+
+    const NPX: RunIntent = withCommand("npx");
+    const REGISTRY = "registry.npmjs.org";
+    it.each([
+      ["the run's own policy already allows the registry", [hostFact(REGISTRY, "allowed")], false, ["docs.example.com"], undefined, false],
+      ["the run allows every host and nothing names the registry", [], true, ["docs.example.com"], undefined, false],
+      ["the run allows every host but denies the registry", [hostFact(REGISTRY, "not_allowed")], true, ["docs.example.com"], undefined, true],
+      ["the run holds the registry for approval", [hostFact(REGISTRY, "needs_approval")], false, ["docs.example.com"], undefined, true],
+      ["the server declares the registry and a deny refuses it", [hostFact(REGISTRY, "not_allowed", "denied_list")], false, [REGISTRY], undefined, true],
+      ["the server declares the registry with the standard port", [], false, [`${REGISTRY}:443`], undefined, false],
+      ["the run's allowlist leaves the registry out, and the server declares it", [hostFact(REGISTRY, "not_allowed", "clamped")], false, [REGISTRY], undefined, false],
+      ["the server declares the registry and nothing removes it", [], false, [REGISTRY], undefined, false],
+      ["the run allows the registry, but the server runs under Narrower than the run", [hostFact(REGISTRY, "allowed")], false, ["docs.example.com"], undefined, "narrower"],
+    ])("%s", (_case, hosts, allowAll, declared, _unused, warns) => {
+      const narrower = warns === "narrower";
+      const s = withRun(row({ hosts: declared }, narrower ? { policy_mode: "narrower" } : {}), hosts, allowAll, NPX);
+      expect(s.npxWarning !== undefined).toBe(narrower ? true : warns);
+    });
+
+    it("says only the draft's fact: the server's own host list lacks the registry", () => {
+      expect(lines(row({ hosts: ["docs.example.com"] }), NPX).npxWarning).toBe("docs-search starts with npx, and its own host list doesn't include the package registry.");
     });
 
     it("says nothing for a server whose launch the draft does not hold (a stored one)", () => {
@@ -112,6 +159,6 @@ describe("Review's lines for a server that starts from a command", () => {
 
   it("gives a remote server no line: only a server that starts from a command is in its own sandbox", () => {
     const remote = row({ id: "inline:1", name: "issue-tracker", mcp: { server_key: "issue-tracker", transport: "http", harnesses: [] } });
-    expect(mcpServerLines(facts(remote), DRAFT, undefined)).toEqual([]);
+    expect(mcpServerLines(facts(remote), DRAFT)).toEqual([]);
   });
 });

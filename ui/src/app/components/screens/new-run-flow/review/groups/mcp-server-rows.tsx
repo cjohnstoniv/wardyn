@@ -11,8 +11,8 @@ import { Notice } from "../../../../wardyn/notice";
 import type { RunIntent } from "../../draft/run-intent";
 import { mcpServerLines } from "../mcp-access-lines";
 
-export function McpServerRows({ access, intent, warnings }: { access: AccessFacts | undefined; intent: RunIntent; warnings?: readonly string[] }) {
-  const servers = mcpServerLines(access, intent, warnings);
+export function McpServerRows({ access, intent }: { access: AccessFacts | undefined; intent: RunIntent }) {
+  const servers = mcpServerLines(access, intent);
   if (servers.length === 0) return null;
   return (
     <ul className="flex flex-col gap-2.5">

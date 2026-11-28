@@ -40,7 +40,6 @@ Every new or changed string of the console surfaces for an MCP server that start
 | `NR_TOOLS.MCP_SUMMARY(own sandbox, narrower, 0.5 CPU 512 MiB)` | Own sandbox · Narrower than the run · 0.5 CPU, 512 MiB |
 | `NR_TOOLS.MCP_REACH_RUN_AND("docs-search", ["docs.example.com"])` | Data the agent sends to docs-search can reach: this run's hosts and docs.example.com. |
 | `NR_TOOLS.MCP_HOLDS_REFUSED("docs-search")` | Requests this run holds for a person to decide are refused in docs-search's sandbox. |
-| `NR_TOOLS.MCP_NPX_REGISTRY("docs-search")` | docs-search starts with npx, and its sandbox can't reach the package registry. Add the registry to its hosts, or it won't start. |
 | `NR_TOOLS.MCP_CRED_HEADING("docs-search")` | For docs-search, held by its proxy |
 | `NR_TOOLS.MCP_FIX_REMOVE("docs-search")` | Remove docs-search |
 | `NR_TOOLS.MCP_FIX_EDIT("docs-search")` | Edit docs-search |
@@ -81,6 +80,7 @@ Every new or changed string of the console surfaces for an MCP server that start
 | `MCP_ROW.source("docs-search")` | from docs-search's sandbox |
 | `MCP_CONTAINMENT.waitingToStop("docs-search")` | Waiting for docs-search's sandbox to stop. |
 | `NR_TOOLS.MCP_REACH_RUN_ONLY("docs-search")` | Data the agent sends to docs-search can reach: this run's hosts. |
+| `NR_TOOLS.MCP_SUMMARY_MORE_HOSTS(1)` | 1 more host |
 
 ## Proposed strings
 
@@ -88,4 +88,4 @@ Not in the approved copy. Each follows the rule of the line beside it and is pin
 
 | Key | String |
 |---|---|
-| `NR_TOOLS.MCP_SUMMARY_MORE_HOSTS(1)` | 1 more host |
+| `NR_TOOLS.MCP_NPX_REGISTRY("docs-search")` | docs-search starts with npx, and its own host list doesn't include the package registry. |
