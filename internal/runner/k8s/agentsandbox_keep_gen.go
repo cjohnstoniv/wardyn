@@ -97,12 +97,15 @@ func (d *Driver) fencedSliceWrite(ctx context.Context, ns string, runID uuid.UUI
 			if claim != nil {
 				made.Annotations = map[string]string{annotationAgentClaim: claim.raw}
 			}
-			_, cerr := eps.Create(ctx, made, metav1.CreateOptions{})
+			wrote, cerr := eps.Create(ctx, made, metav1.CreateOptions{})
 			if apierrors.IsAlreadyExists(cerr) && try == 0 {
 				continue
 			}
 			if cerr != nil {
 				return fmt.Errorf("k8s: keep: create the run's EndpointSlice: %w", cerr)
+			}
+			if claim != nil {
+				claim.slice = wrote.UID
 			}
 			return nil
 		}
@@ -125,32 +128,58 @@ func (d *Driver) fencedSliceWrite(ctx context.Context, ns string, runID uuid.UUI
 			}
 			slice.Annotations[annotationAgentClaim] = claim.raw
 		}
-		if _, err := eps.Update(ctx, slice, metav1.UpdateOptions{}); err != nil {
+		wrote, err := eps.Update(ctx, slice, metav1.UpdateOptions{})
+		if err != nil {
 			return fmt.Errorf("k8s: keep: update the run's EndpointSlice: %w", err)
+		}
+		if claim != nil {
+			claim.slice = wrote.UID
 		}
 		return nil
 	}
 }
 
-// pointKeepEndpointsAt points the run's EndpointSlice at ip, the address of the proxy pod a replace acting for policy
-// generation gen made, so the agent reaches it. With gen > 0 the slice is read first, then the proxy pod
-// (proxyNotNewer), and the slice is written as read (fencedSliceWrite): a newer revive that removed this replace's pod
-// and pointed the slice at its own either is still there for the pod read to refuse with
-// runner.ErrProxyGenerationNewer, or wrote after the slice read, and the write, an update carrying the resourceVersion
-// read or a create of a slice read as absent, fails. With no proxy pod at all, the one this replace made was removed
-// after its address was read, and nothing is written. With gen 0 it is writeKeepEndpoints. claim is the revive's agent
-// claim, kept on the slice and checked again at gen > 0 (fencedSliceWrite).
-func (d *Driver) pointKeepEndpointsAt(ctx context.Context, ns string, runID uuid.UUID, svc *corev1.Service, gen int, ip string, claim *agentClaim) error {
-	if gen <= 0 {
-		return d.writeKeepEndpoints(ctx, ns, runID, svc, ip)
+// pointKeepEndpointsAt points the run's EndpointSlice at ip, the address of made, the pod a replace acting for policy
+// generation gen made, so the agent reaches it; claim is the agent claim the replace wrote when it emptied the slice
+// (emptyKeepEndpointsAt). At every gen the slice is read first, then the proxy pod, and the slice is updated as read,
+// under that read's resourceVersion. It is written only while it is the slice the claim went to (same UID: not gone,
+// not made again), it still carries that claim (no stop, and no other revive, claimed the agent since), and the proxy
+// pod is made (same UID) and not newer than gen (proxyNotNewer). Anything else fails the replace with nothing
+// written: the agent is left to the stop that claimed it, or to the call that wrote since. A write made after the read
+// fails the update with a conflict.
+func (d *Driver) pointKeepEndpointsAt(ctx context.Context, ns string, runID uuid.UUID, svc *corev1.Service, gen int, ip string, claim agentClaim, made *corev1.Pod) error {
+	eps := d.clientset.DiscoveryV1().EndpointSlices(ns)
+	slice, err := eps.Get(ctx, keepServiceName(runID), metav1.GetOptions{})
+	if isNotFound(err) {
+		return errors.New("k8s: keep: the run's EndpointSlice is gone since this replace emptied it")
 	}
-	return d.fencedSliceWrite(ctx, ns, runID, svc, ip, func() error {
-		pod, err := d.proxyNotNewer(ctx, ns, runID, gen, false)
-		if err == nil && pod == nil {
-			return errors.New("k8s: keep: the proxy pod this replace made is gone")
-		}
+	if err != nil {
+		return fmt.Errorf("k8s: keep: read the run's EndpointSlice: %w", err)
+	}
+	if slice.UID != claim.slice {
+		return errors.New("k8s: keep: the run's EndpointSlice was made again since this replace emptied it")
+	}
+	if now := sliceClaim(slice); now.raw != claim.raw {
+		why := fmt.Errorf("k8s: keep: the run's agent was claimed since this replace emptied its endpoint (%q, then %q)", claim.raw, now.raw)
+		return errors.Join(why, now.refusesRevive(gen))
+	}
+	pod, err := d.proxyNotNewer(ctx, ns, runID, gen, false)
+	if err != nil {
 		return err
-	}, claim)
+	}
+	if pod == nil || made == nil || pod.UID != made.UID {
+		return errors.New("k8s: keep: the proxy pod this replace made is gone")
+	}
+	if addressFamily(ip) != slice.AddressType {
+		return fmt.Errorf("k8s: keep: the proxy's address %s is not of the %s family of the run's EndpointSlice", ip, slice.AddressType)
+	}
+	want := newKeepSlice(ns, runID, svc, ip)
+	slice = slice.DeepCopy()
+	slice.Labels, slice.Ports, slice.Endpoints = want.Labels, want.Ports, want.Endpoints
+	if _, err := eps.Update(ctx, slice, metav1.UpdateOptions{}); err != nil {
+		return fmt.Errorf("k8s: keep: update the run's EndpointSlice: %w", err)
+	}
+	return nil
 }
 
 // deleteUnmountedCfgSecret deletes name, the replacement config Secret a replace wrote, when the replace fails before
@@ -233,22 +262,22 @@ func markReplacement(pod *corev1.Pod, gen int) {
 	c.Env = append(c.Env, corev1.EnvVar{Name: proxy.FirstRenewGateEnv, Value: "1"})
 }
 
-// createReplacementPod creates pod, the run's new proxy pod. A proxy pod that took the name after the replace read it is
-// read again, once, under the same generation rule, and removed with its config Secret before the create is tried again.
-func (d *Driver) createReplacementPod(ctx context.Context, ns string, runID uuid.UUID, pod *corev1.Pod, gen int) error {
-	_, err := d.createPod(ctx, runID, componentProxy, pod)
+// createReplacementPod creates pod, the run's new proxy pod, and answers it as created. A proxy pod that took the name
+// after the replace read it is read again, once, under the same generation rule, and removed with its config Secret
+// before the create is tried again.
+func (d *Driver) createReplacementPod(ctx context.Context, ns string, runID uuid.UUID, pod *corev1.Pod, gen int) (*corev1.Pod, error) {
+	made, err := d.createPod(ctx, runID, componentProxy, pod)
 	if !apierrors.IsAlreadyExists(err) {
-		return err
+		return made, err
 	}
 	taken, err := d.proxyNotNewer(ctx, ns, runID, gen, true)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := d.removeProxyPod(ctx, ns, runID, taken, false); err != nil {
-		return err
+		return nil, err
 	}
-	_, err = d.createPod(ctx, runID, componentProxy, pod)
-	return err
+	return d.createPod(ctx, runID, componentProxy, pod)
 }
 
 // StopProxyAt is StopProxy acting for policy generation gen (runner.ProxyGenerationStopper): a proxy pod started for a

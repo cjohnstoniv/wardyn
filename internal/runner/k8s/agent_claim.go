@@ -16,6 +16,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 )
@@ -35,11 +36,13 @@ const (
 )
 
 // agentClaim is a parsed annotationAgentClaim. raw is the annotation as written ("" for none); kind is "" for none or
-// for a value Wardyn did not write.
+// for a value Wardyn did not write. slice is the UID of the EndpointSlice a revive wrote its claim to, set by that write
+// (fencedSliceWrite), so the revive's last write can refuse a slice made again since.
 type agentClaim struct {
-	raw  string
-	kind string
-	gen  int
+	raw   string
+	kind  string
+	gen   int
+	slice types.UID
 }
 
 func parseAgentClaim(raw string) agentClaim {

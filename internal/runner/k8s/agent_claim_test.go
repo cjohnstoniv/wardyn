@@ -8,13 +8,17 @@ package k8s
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 )
@@ -159,5 +163,107 @@ func TestReviveRefusesAgentAStopClaimed(t *testing.T) {
 	}
 	if n := sliceWrites(cs, "update") + sliceWrites(cs, "create"); n != 0 {
 		t.Errorf("slice writes = %d, want none", n)
+	}
+}
+
+// A revive's last write, the one that points the slice at its new proxy, lands only on the slice its emptying claimed,
+// while that claim is still there and the proxy pod is the one it made, at every generation, 0 included. Here each
+// change lands between the emptying and that write (while the new proxy pod is made); the revive must fail and the
+// slice must never name the new proxy.
+func TestReviveLastWriteRefusesAClaimedAgent(t *testing.T) {
+	const newIP = "10.244.0.9"
+	cases := []struct {
+		name     string
+		between  func(t *testing.T, cs *fake.Clientset)
+		otherUID bool // the proxy pod read at the end is not the one the revive made
+		wantErr  bool
+	}{
+		{name: "no write since", wantErr: false},
+		{name: "a stop claims the agent", between: func(t *testing.T, cs *fake.Clientset) {
+			setSliceClaim(t, cs, asRunID, "stop 0 test", nil)
+		}, wantErr: true},
+		{name: "another revive claims the agent", between: func(t *testing.T, cs *fake.Clientset) {
+			setSliceClaim(t, cs, asRunID, "revive 0 other", nil)
+		}, wantErr: true},
+		{name: "the slice is made again", between: func(t *testing.T, cs *fake.Clientset) {
+			obj, err := cs.Tracker().Get(endpointSlicesGVR, testNamespace, keepServiceName(asRunID))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			again := obj.(*discoveryv1.EndpointSlice).DeepCopy()
+			again.UID, again.ResourceVersion = "uid-made-again", ""
+			if err := cs.Tracker().Delete(endpointSlicesGVR, testNamespace, again.Name); err != nil {
+				t.Error(err)
+			}
+			if err := cs.Tracker().Create(endpointSlicesGVR, again, testNamespace); err != nil {
+				t.Error(err)
+			}
+		}, wantErr: true},
+		{name: "the slice is gone", between: func(t *testing.T, cs *fake.Clientset) {
+			if err := cs.Tracker().Delete(endpointSlicesGVR, testNamespace, keepServiceName(asRunID)); err != nil {
+				t.Error(err)
+			}
+		}, wantErr: true},
+		{name: "another proxy pod took the name", otherUID: true, wantErr: true},
+	}
+	for _, gen := range []int{0, 3} {
+		for _, tc := range cases {
+			t.Run(fmt.Sprintf("gen %d/%s", gen, tc.name), func(t *testing.T) {
+				k, cs, _, ref := keptRun(t)
+				created := false
+				cs.PrependReactor("create", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+					pod, ok := a.(clienttesting.CreateAction).GetObject().(*corev1.Pod)
+					if created || !ok || pod.Name != proxyPodName(asRunID) {
+						return false, nil, nil
+					}
+					created = true
+					if tc.between != nil {
+						tc.between(t, cs)
+					}
+					return false, nil, nil
+				})
+				cs.PrependReactor("get", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+					if !created || a.(clienttesting.GetAction).GetName() != proxyPodName(asRunID) {
+						return false, nil, nil
+					}
+					obj, err := cs.Tracker().Get(podsGVR, a.GetNamespace(), proxyPodName(asRunID))
+					if err != nil {
+						return true, nil, err
+					}
+					pod := obj.(*corev1.Pod).DeepCopy()
+					if tc.otherUID {
+						pod.UID = "uid-not-this-revive"
+					}
+					pod.Status.PodIP = newIP
+					pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: proxyContainerName,
+						State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}, Ready: true}}
+					return true, pod, nil
+				})
+				_, err := k.ReplaceProxyHashedAt(context.Background(), ref, replaceCfg, gen)
+				obj, gerr := cs.Tracker().Get(endpointSlicesGVR, testNamespace, keepServiceName(asRunID))
+				var ips []string
+				if gerr == nil {
+					ips = sliceIPs(obj.(*discoveryv1.EndpointSlice))
+				}
+				if !tc.wantErr {
+					if err != nil || !slices.Equal(ips, []string{newIP}) {
+						t.Fatalf("revive = %v with endpoints %v, want nil and %s", err, ips, newIP)
+					}
+					return
+				}
+				if !errors.Is(err, runner.ErrProxyReplaceFailed) {
+					t.Errorf("revive = %v, want runner.ErrProxyReplaceFailed", err)
+				}
+				if slices.Contains(ips, newIP) {
+					t.Errorf("slice endpoints = %v: the slice names the new proxy %s", ips, newIP)
+				}
+				if tc.name == "a stop claims the agent" && gerr == nil {
+					if got := sliceClaim(obj.(*discoveryv1.EndpointSlice)).raw; got != "stop 0 test" {
+						t.Errorf("slice claim = %q, want the stop's", got)
+					}
+				}
+			})
+		}
 	}
 }

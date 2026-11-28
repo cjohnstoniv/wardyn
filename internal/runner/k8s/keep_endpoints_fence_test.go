@@ -108,9 +108,16 @@ func fencedRig(t *testing.T, absent bool) (*fake.Clientset, *corev1.Service, uui
 	}
 	enforceSliceVersion(cs)
 	cs.ClearActions()
+	// the point is a replace's last write: the proxy pod is the one it made, and the slice carries no claim but its own
+	made, err := cs.Tracker().Get(podsGVR, ns, proxyPodName(runID))
+	if err != nil {
+		t.Fatal(err)
+	}
 	return cs, svc, runID, map[string]func() error{
 		"empty": func() error { return d.emptyKeepEndpointsAt(ctx, ns, runID, svc, 3, false, nil) },
-		"point": func() error { return d.pointKeepEndpointsAt(ctx, ns, runID, svc, 3, "10.244.0.77", nil) },
+		"point": func() error {
+			return d.pointKeepEndpointsAt(ctx, ns, runID, svc, 3, "10.244.0.77", agentClaim{}, made.(*corev1.Pod))
+		},
 	}
 }
 
@@ -132,9 +139,10 @@ func TestFencedSliceWrite_GenerationChangesAfterCheck(t *testing.T) {
 }
 
 // A newer revive that makes the slice after it was read as absent keeps its address: the write only creates, the
-// create fails with AlreadyExists, and the read and generation check run again and refuse.
+// create fails with AlreadyExists, and the read and generation check run again and refuse. A point never makes the
+// slice (TestReviveLastWriteRefusesAClaimedAgent).
 func TestFencedSliceWrite_SliceMadeAfterAbsentRead(t *testing.T) {
-	for _, name := range []string{"empty", "point"} {
+	for _, name := range []string{"empty"} {
 		t.Run(name, func(t *testing.T) {
 			cs, svc, runID, calls := fencedRig(t, true)
 			raceAfterProxyRead(cs, runID, func() { newerRevive(t, cs, svc, runID, true) })
