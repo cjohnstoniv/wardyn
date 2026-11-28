@@ -126,3 +126,31 @@ describe("AuditScreen run.kill rows", () => {
     if (chip !== "Killed") expect(screen.queryByText("Killed")).not.toBeInTheDocument();
   });
 });
+
+// A day's rows are grouped only while they are contiguous: the feed's order is the server's insertion order, so a
+// Tuesday row after a Monday row opens a new group instead of joining the first Tuesday one.
+describe("AuditScreen day groups", () => {
+  beforeEach(() => listAuditMock.mockReset());
+
+  it("keeps rows dated Tue, Mon, Tue as three groups in the feed's order", async () => {
+    const noon = (daysAgo: number) => {
+      const d = new Date();
+      return new Date(d.getFullYear(), d.getMonth(), d.getDate() - daysAgo, 12).toISOString();
+    };
+    listAuditMock.mockResolvedValue([
+      ev({ id: "t1", action: "run.create", time: noon(3) }),
+      ev({ id: "m1", action: "run.dispatch", time: noon(4) }),
+      ev({ id: "t2", action: "run.build", time: noon(3) }),
+    ]);
+    const { container } = renderScreen();
+    await screen.findByText("Created the run");
+    const groups = Array.from(container.querySelectorAll(".space-y-4 > .rounded-xl"));
+    expect(groups).toHaveLength(3);
+    groups.forEach((g) => expect(g.querySelectorAll(".divide-y > *")).toHaveLength(1));
+    const sentences = ["Created the run", "Dispatched the run", "Built the sandbox image"];
+    sentences.forEach((text, i) => expect(groups[i]).toHaveTextContent(text));
+    const label = (i: number) => groups[i].firstElementChild!.textContent;
+    expect(label(0)).toBe(label(2));
+    expect(label(1)).not.toBe(label(0));
+  });
+});

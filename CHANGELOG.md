@@ -42,6 +42,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - When a credential finishes minting as the proxy stops, the proxy now tries to revoke it even if the request was refused because the control plane was unreachable. Revocation at shutdown is best effort.
 - A push held for review that is too large to keep in memory gives its buffer back before its approval is asked for, so the run's inspection room is free while the control plane answers. An approval that comes straight back is answered by asking to push the same commits again.
 - The Audit page now words a kill row by what was recorded: "Killed" only for a kill that completed, "Stop pending" while the sandbox's stop awaits confirmation, "Cancelled" for a run that never started, "Kill failed" when part of the kill failed, and "Kill requested" on older rows with no recorded outcome.
+- The Audit page keeps its rows in the feed's order: a day's rows are grouped only while they sit next to each other, so a Tuesday row after a Monday row no longer moves up under the earlier Tuesday heading.
 
 ### Before you upgrade
 

@@ -148,13 +148,13 @@ function eventKind(e: AuditEvent): EventKind {
   return "lifecycle";
 }
 
-// Day grouping. Groups are created in the order their day is first seen while
-// walking the (already server-ordered) event list — never re-sorted by
-// wall-clock time. That preserves append (seq) order both within a day and
-// across days, whichever direction the current query returned (newest-first
-// for the global window, oldest-first for a per-run trail).
+// Day grouping. A group is a run of CONTIGUOUS rows of one day, walking the (already server-ordered) event
+// list — never re-sorted and never merged across a gap. That preserves append (seq) order both within a day and
+// across days, whichever direction the current query returned (newest-first for the global window, oldest-first
+// for a per-run trail), so Tue, Mon, Tue is three groups. A group is keyed by its first row's id.
 interface DayGroup {
-  key: number;
+  key: string;
+  day: number;
   label: string;
   events: AuditEvent[];
 }
@@ -176,16 +176,12 @@ function dayLabel(ts: number): string {
 
 function groupByDay(events: AuditEvent[]): DayGroup[] {
   const groups: DayGroup[] = [];
-  const index = new Map<number, number>();
   for (const e of events) {
-    const key = dayStart(e.time);
-    let idx = index.get(key);
-    if (idx === undefined) {
-      idx = groups.length;
-      index.set(key, idx);
-      groups.push({ key, label: dayLabel(key), events: [] });
-    }
-    groups[idx].events.push(e);
+    const day = dayStart(e.time);
+    const last = groups[groups.length - 1];
+    // Object.is: two rows with an unreadable time (NaN) are one run of "Unknown date", as before.
+    if (last && Object.is(last.day, day)) last.events.push(e);
+    else groups.push({ key: e.id, day, label: dayLabel(day), events: [e] });
   }
   return groups;
 }
