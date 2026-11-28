@@ -380,6 +380,15 @@ func (s PG) appendAssistantEventBuilt(ctx context.Context, session uuid.UUID, ki
 		if state == types.AssistantSessionEnded {
 			return ErrAssistantSessionEnded
 		}
+		payload, err := build(func(f AssistantEventFilter) ([]types.AssistantEvent, error) {
+			return findAssistantEvents(ctx, q, session, f)
+		})
+		if err != nil {
+			return err
+		}
+		if len(payload) == 0 {
+			payload = []byte("{}")
+		}
 		if kind == types.AssistantEventTurnEnd {
 			turns, err := collect(ctx, q, "read", "assistant turns", `SELECT session_id, seq, kind, payload, created_at
 				FROM assistant_session_events WHERE session_id = $1
@@ -402,15 +411,6 @@ func (s PG) appendAssistantEventBuilt(ctx context.Context, session uuid.UUID, ki
 			if n >= limit {
 				return ErrAssistantSessionFull
 			}
-		}
-		payload, err := build(func(f AssistantEventFilter) ([]types.AssistantEvent, error) {
-			return findAssistantEvents(ctx, q, session, f)
-		})
-		if err != nil {
-			return err
-		}
-		if len(payload) == 0 {
-			payload = []byte("{}")
 		}
 		e, err := scanAssistantEvent(q.QueryRow(ctx, `INSERT INTO assistant_session_events (session_id, seq, kind, payload)
 			SELECT $1, coalesce(max(seq), 0) + 1, $2, $3 FROM assistant_session_events WHERE session_id = $1
