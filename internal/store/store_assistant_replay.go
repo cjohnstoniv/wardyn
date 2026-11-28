@@ -49,7 +49,8 @@ type RunHostDecisionReader interface {
 	// RunHostDecisions returns one row per (run, host, port, decision, rule source) for the maxRuns most
 	// recent runs in scope created in [since, until), counting only the three rule sources the host list
 	// decides. Two attempts at one host on different ports are two rows: the proxy matches a port-qualified
-	// entry by host and port.
+	// entry by host and port. A row an MCP server's own proxy wrote (data.mcp_sandbox, audit.MCPSandboxOfData)
+	// is that server's, decided by its own policy, and is left out; its run still counts in the totals.
 	//
 	// excludeRunIDs are runs that never count (the assistant's own runs). They are left out in SQL before
 	// both the total and the recent-run cap, so an excluded run neither displaces an ordinary run from the
@@ -98,6 +99,7 @@ func (s PG) RunHostDecisions(ctx context.Context, scope ReplayScope, since, unti
 			substring(e.action from 8) AS decision, e.data->>'rule_source' AS rule_source
 		FROM scoped s JOIN audit_events e ON e.run_id = s.id
 		WHERE e.action IN ('egress.allow','egress.deny') AND e.data->>'rule_source' = ANY($6)
+			AND coalesce(CASE WHEN jsonb_typeof(e.data->'mcp_sandbox') = 'string' THEN e.data->>'mcp_sandbox' END, '') = ''
 		ORDER BY s.created_at, s.id, host, port, decision, rule_source`,
 		scopeArg, since, until, excludeRunIDs, maxRuns,
 		[]string{egress.RuleSourcePolicyAllowed, egress.RuleSourceDefaultDeny, egress.RuleSourcePolicyDenied})
