@@ -210,6 +210,7 @@ func (s PG) AddScimGroupMembers(ctx context.Context, id uuid.UUID, identities []
 // recorded (a member whose add never reached Wardyn is still removed). A pair whose last removal
 // finished and who has not been added since is a repeat and changes nothing, so an identity provider
 // that repeats the request costs nothing, and a removal still pending is resumed.
+// The person's sign-in records are narrowed only by a removal it opens or resumes.
 func (s PG) StartGroupRemoval(ctx context.Context, groupID, identityID uuid.UUID) error {
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -232,25 +233,31 @@ func startGroupRemoval(ctx context.Context, tx Querier, groupID, identityID uuid
 	if err != nil {
 		return fmt.Errorf("store: remove group member: %w", err)
 	}
-	// Every record of the person's last sign-ins (principal_groups: their own and each portal's) loses the
-	// group, so a grant held through it stops at the run's next credential mint. Only the principal this
-	// identity row binds is narrowed: the external id is this identity provider's, and another issuer's
-	// sign-in names its own groups. A blank one cannot be told from any group, so it takes them all, as
-	// the token step reads it, and marks the record partial: what is left cannot be told complete. Nothing
-	// is ever added, and a person with no record keeps none.
-	if _, err = tx.Exec(ctx, `
-		UPDATE principal_groups p SET groups = COALESCE((
-			SELECT jsonb_agg(x) FROM jsonb_array_elements_text(p.groups) AS x
-			WHERE btrim(g.external_id) <> '' AND lower(btrim(x)) <> lower(btrim(g.external_id))), '[]'::jsonb),
-			truncated = p.truncated OR btrim(g.external_id) = ''
-		FROM principal_identities i, scim_groups g
-		WHERE i.id = $2 AND g.id = $1 AND p.principal = i.principal AND jsonb_typeof(p.groups) = 'array'`, groupID, identityID); err != nil {
-		return fmt.Errorf("store: remove the group from the sign-in record: %w", err)
-	}
-	var existing int
-	if err = tx.QueryRow(ctx, `SELECT count(*) FROM deprovision_jobs WHERE identity_id = $1 AND kind = $2 AND target = $3`,
-		identityID, JobKindGroupRemove, target).Scan(&existing); err != nil {
+	var existing, removal, pending int
+	if err = tx.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE NOT starts_with(step, $4)),
+			count(*) FILTER (WHERE state = 'pending' AND NOT starts_with(step, $4))
+		FROM deprovision_jobs WHERE identity_id = $1 AND kind = $2 AND target = $3`,
+		identityID, JobKindGroupRemove, target, JobStepRefusalAudit).Scan(&existing, &removal, &pending); err != nil {
 		return fmt.Errorf("store: read group removal ledger: %w", err)
+	}
+	// A repeat of a finished removal (no membership left to delete, every step done) changes nothing: the
+	// record is narrowed only by a removal this call opens or resumes, so a group a later sign-in recorded stays.
+	if tag.RowsAffected() > 0 || removal == 0 || pending > 0 {
+		// Every record of the person's last sign-ins (principal_groups: their own and each portal's) loses the
+		// group, so a grant held through it stops at the run's next credential mint. Only the principal this
+		// identity row binds is narrowed: the external id is this identity provider's, and another issuer's
+		// sign-in names its own groups. A blank one cannot be told from any group, so it takes them all, as
+		// the token step reads it, and marks the record partial: what is left cannot be told complete. Nothing
+		// is ever added, and a person with no record keeps none.
+		if _, err = tx.Exec(ctx, `
+			UPDATE principal_groups p SET groups = COALESCE((
+				SELECT jsonb_agg(x) FROM jsonb_array_elements_text(p.groups) AS x
+				WHERE btrim(g.external_id) <> '' AND lower(btrim(x)) <> lower(btrim(g.external_id))), '[]'::jsonb),
+				truncated = p.truncated OR btrim(g.external_id) = ''
+			FROM principal_identities i, scim_groups g
+			WHERE i.id = $2 AND g.id = $1 AND p.principal = i.principal AND jsonb_typeof(p.groups) = 'array'`, groupID, identityID); err != nil {
+			return fmt.Errorf("store: remove the group from the sign-in record: %w", err)
+		}
 	}
 	if tag.RowsAffected() > 0 && existing > 0 {
 		if _, err = tx.Exec(ctx, `DELETE FROM deprovision_jobs WHERE identity_id = $1 AND kind = $2 AND target = $3 AND NOT starts_with(step, $4)`,
