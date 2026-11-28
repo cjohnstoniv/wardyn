@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/broker"
+	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/identity"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -693,6 +695,38 @@ func TestRevokeAtPause_ADORevokeRunsOnEarlierFailure(t *testing.T) {
 			}
 			if _, complete, _ := f.ep.PauseRevokeFor(context.Background(), f.run.ID, rc.Gen); complete {
 				t.Fatal("the receipt completed after a failure")
+			}
+		})
+	}
+}
+
+// TestRevokeAtPause_StopsOnLostHold: a hold lost after the fence stops the call before the leases end, or, lost
+// after them, before the broker's revoke; neither writes the receipt.
+func TestRevokeAtPause_StopsOnLostHold(t *testing.T) {
+	for _, at := range []int{1, 2} {
+		t.Run(fmt.Sprintf("check %d", at), func(t *testing.T) {
+			f := newRevokeFixture(t)
+			f.ep.leases = []uuid.UUID{uuid.New()}
+			calls := 0
+			prev := pauseLockHeld
+			pauseLockHeld = func(ctx context.Context) error {
+				if calls++; calls == at {
+					return db.ErrLockLost
+				}
+				return prev(ctx)
+			}
+			t.Cleanup(func() { pauseLockHeld = prev })
+			now := microNow()
+			f.ss.setRow(&now, types.PauseStopped, true)
+			rc, err := f.revokeHeld(t)
+			if !errors.Is(err, db.ErrLockLost) || len(f.brk.gens) != 0 {
+				t.Fatalf("revokeAtPause = %v, broker gens %v; want the lost hold and no broker revoke", err, f.brk.gens)
+			}
+			if ended := len(f.ep.leases) == 0; ended != (at == 2) {
+				t.Fatalf("leases ended = %v at check %d", ended, at)
+			}
+			if _, complete, _ := f.ep.PauseRevokeFor(context.Background(), f.run.ID, rc.Gen); complete {
+				t.Fatal("the receipt completed on a lost hold")
 			}
 		})
 	}

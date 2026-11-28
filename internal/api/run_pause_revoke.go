@@ -82,7 +82,7 @@ func (s *Server) revokeAtPause(ctx context.Context, runID uuid.UUID, gen int64) 
 	if err := s.cutAndRevokeLineage(ctx, es, runID, gen, &rc); err != nil {
 		errs = append(errs, err)
 	}
-	if err := db.LockHeld(ctx); err != nil { // the hold is lost: nothing more is written for this generation
+	if err := pauseLockHeld(ctx); err != nil { // the hold is lost: nothing more is written for this generation
 		return rc, errors.Join(append(errs, err)...)
 	}
 	if _, err := heldWrite(ctx, func(ctx context.Context) ([]uuid.UUID, error) { return es.EndRunCredentialLeases(ctx, runID, gen) }); err != nil {
@@ -97,7 +97,7 @@ func (s *Server) revokeAtPause(ctx context.Context, runID uuid.UUID, gen int64) 
 	if len(errs) > 0 {
 		return rc, errors.Join(errs...)
 	}
-	if err := db.LockHeld(ctx); err != nil {
+	if err := pauseLockHeld(ctx); err != nil {
 		return rc, err
 	}
 	if s.cfg.Broker != nil { // with no broker nothing was minted: every mint door refuses without one
@@ -156,6 +156,10 @@ func (s *Server) cutAndRevokeLineage(ctx context.Context, es store.RunTokenEpoch
 	})
 	return err
 }
+
+// pauseLockHeld is db.LockHeld, the check revokeAtPause makes before the leases end and before the broker's revoke;
+// a test replaces it to lose the hold at either one.
+var pauseLockHeld = db.LockHeld
 
 // errPauseEventRefused is a pause's owed approval.expire event the audit store refused; it stays owed.
 var errPauseEventRefused = errors.New("the audit store refused a stopped pause's approval.expire event")
