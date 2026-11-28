@@ -32,6 +32,9 @@ type Page struct {
 	// Newest asks a per-run audit read for the newest window first (ORDER BY seq DESC) instead of
 	// the oldest. No other query reads it.
 	Newest bool
+	// Since asks ListApprovalsPage for the rows requested at or after it; the zero time reads every row. No other
+	// query reads it.
+	Since time.Time
 }
 
 // appendTo appends " LIMIT $n [OFFSET $n+1]" to q, using positional args
