@@ -320,6 +320,13 @@ func audienceHas(raw json.RawMessage, clientID string) bool {
 	return false
 }
 
+// The 503 bodies of the back-channel logout endpoint. Neither promises the logout will be applied: a held one
+// is lost on a restart, so the provider has to keep retrying until it gets a success. 256 is LogoutQueueCap.
+const (
+	logoutHeldText        = "This server has queued the logout request and has not applied it yet. Retry until you receive a successful response. This server holds up to 256 logout requests in memory. A restart loses queued requests."
+	logoutRefusedFullText = "this logout is not applied yet and was not held: the held-logout queue is full; keep retrying until you get a success; this server holds at most 256 logouts in memory and a restart loses them"
+)
+
 // holdLogout appends a pre-checked token under the queue mutex, re-reading the published state there: a token
 // that arrives after the publish is served on the discovered path instead.
 func (a *Authenticator) holdLogout(raw, sha, sub string, now time.Time) string {
@@ -384,17 +391,17 @@ func (a *Authenticator) pendingBackchannel(w http.ResponseWriter, r *http.Reques
 		return false
 	case holdFull:
 		q.refusedFull.Add(1)
-		slog.Error("wardynd: a logout was refused because the held-logout queue is full while the identity provider is unreachable",
+		slog.Error("wardynd: a logout was refused because the held-logout queue is full",
 			"sub_unverified", sub, "token_sha256", sha)
 		q.note(ctx, LogoutQueueEvent{State: LogoutRefusedQueueFull, SubUnverified: sub, TokenSHA256: sha, ReceivedAt: now})
-		backchannelRefuse(w, http.StatusServiceUnavailable, "temporarily_unavailable", "the held-logout queue is full; this logout was not held")
+		backchannelRefuse(w, http.StatusServiceUnavailable, "temporarily_unavailable", logoutRefusedFullText)
 		return true
 	case holdQueued:
 		q.queued.Add(1)
 		q.note(ctx, LogoutQueueEvent{State: LogoutQueued, SubUnverified: sub, TokenSHA256: sha, ReceivedAt: now})
 	}
 	backchannelRefuse(w, http.StatusServiceUnavailable, "temporarily_unavailable",
-		"the identity provider has not been reached since this server started; this logout is held and applied once it is")
+		logoutHeldText)
 	return true
 }
 
@@ -502,7 +509,7 @@ func (a *Authenticator) drainEntry(ctx context.Context, st *providerState, ks *g
 		a.NoteLogoutRateLimited(ctx)
 	case problem != "":
 		q.unverifiable.Add(1)
-		slog.Error("wardynd: a logout held while the identity provider was unreachable failed verification and was not applied",
+		slog.Error("wardynd: a held logout failed verification and was not applied",
 			"sub_unverified", e.sub, "token_sha256", e.sha, "problem", problem)
 		q.note(ctx, LogoutQueueEvent{State: LogoutUnverifiable, SubUnverified: e.sub, TokenSHA256: e.sha, ReceivedAt: e.receivedAt, Problem: problem})
 	case a.logoutReserved(sub):
