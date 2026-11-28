@@ -91,3 +91,29 @@ func TestPG_SignInEmailVerifiedLapsesOnAnOlderWriter(t *testing.T) {
 		t.Errorf("record after an unverified sign-in = %+v, %v, want EmailVerified false", rec, err)
 	}
 }
+
+// Two sign-ins in separate transactions can carry equal timestamps: an older writer that lands second with the
+// same signed_in_at must still leave the earlier evidence invalid.
+func TestPG_SignInEmailVerifiedLapsesOnAnOlderWriterWithAnEqualTimestamp(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	ctx := context.Background()
+	st := store.NewPG(pool)
+	const who, email = "sub-equal", "equal@corp.example"
+	if err := st.PutPrincipalSignInVerified(ctx, who, email, []string{}, []string{}, false, true); err != nil {
+		t.Fatal(err)
+	}
+	fixed := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	if _, err := pool.Exec(ctx, `UPDATE principal_groups SET signed_in_at = $2, email_verified_at = $2 WHERE principal = $1`, who, fixed); err != nil {
+		t.Fatal(err)
+	}
+	if rec, err := st.GetSignInRecord(ctx, who); err != nil || !rec.EmailVerified {
+		t.Fatalf("setup: record with equal fixed times = %+v, %v, want EmailVerified", rec, err)
+	}
+	// An older writer's update moves signed_in_at to the very same value and does not write the evidence.
+	if _, err := pool.Exec(ctx, `UPDATE principal_groups SET email = $2, signed_in_at = $3 WHERE principal = $1`, who, email, fixed); err != nil {
+		t.Fatal(err)
+	}
+	if rec, err := st.GetSignInRecord(ctx, who); err != nil || rec.EmailVerified {
+		t.Errorf("record after an older writer with an equal timestamp = %+v, %v, want EmailVerified false", rec, err)
+	}
+}
