@@ -809,7 +809,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
         presetBlocked={presetRefused.has(a.id)}
         caps={caps}
         waiting={waiting}
-        onAct={(action) => setPrompt({ id: a.id, action, kind: a.kind, maxScope: effectiveCap(a.id, pendingItems, waitingRows, a.max_scope), hideAlways: !!mcpSandboxOf(a.requested_scope) })}
+        onAct={(action) => setPrompt({ id: a.id, action, kind: a.kind, maxScope: effectiveCap(a.id, pendingRowsRef.current, waitingRowsRef.current, a.max_scope), hideAlways: !!mcpSandboxOf(a.requested_scope) })}
         onAdoDecide={decideAdoDirect}
         onPushDecide={decidePushDirect}
         onDecline={declineTakeover}

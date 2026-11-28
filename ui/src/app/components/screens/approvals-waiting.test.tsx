@@ -590,6 +590,31 @@ describe("Pending cards — who decides", () => {
       expect(now.getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
     });
 
+    it("opens under the newest answer's cap when the old Run card is clicked in the same turn it arrives, and keeps it when the row goes", async () => {
+      mockKnows = false;
+      mockPending = [egress("p1", { deciders: ["owner"], max_scope: "run" })];
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      renderScreen();
+      await screen.findByText("Reach p1.example.com");
+      mockPending = [egress("p1", { deciders: ["owner"], max_scope: "once" })];
+      let release: () => void = () => {};
+      mockPendingGate = new Promise<void>((res) => (release = res));
+      await pollOnce();
+      await act(async () => {
+        release();
+        await new Promise((r) => setTimeout(r, 0));
+        // The Once answer has been taken and the card has not re-rendered: the dialog opens from the old Run card.
+        fireEvent.click(screen.getByRole("button", { name: /^approve$/i }));
+      });
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
+      mockPending = [];
+      await pollOnce();
+      const now = within(screen.getByRole("dialog"));
+      expect(now.getByRole("radio", { name: /^This run/ })).toBeDisabled();
+      expect(now.getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
+    });
+
     it("keeps the narrowing when an older read comes back late", async () => {
       mockKnows = false;
       mockPending = [egress("p1", { deciders: ["owner"] }), egress("p2", { deciders: ["owner"] })];
