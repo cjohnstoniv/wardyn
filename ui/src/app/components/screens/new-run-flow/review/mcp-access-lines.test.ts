@@ -40,7 +40,7 @@ describe("Review's lines for a server that starts from a command", () => {
     expect(lines(row({ hosts: ["docs.example.com"] })).summary).toContain("1 more host" + DOT);
   });
 
-  it("draws D5 under Narrower than the run: no host count, no reach line", () => {
+  it("draws neither a host count nor a reach line under Narrower than the run", () => {
     const s = lines(row({}, { policy_mode: "narrower" }));
     expect(s.summary).toBe("Own sandbox · Narrower than the run · 0.5 CPU, 512 MiB");
     expect(s.lines).toEqual([NR_TOOLS.MCP_PROXY_CHECKS]);

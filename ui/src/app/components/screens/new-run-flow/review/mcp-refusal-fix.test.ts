@@ -29,17 +29,17 @@ const labels = (r: { reason: string; text: string } | null, intent: RunIntent = 
   mcpRefusalFixes(r, a, intent).map((f) => f.label);
 
 describe("the fix beside a refused MCP server", () => {
-  it("D1 offers only Remove, named as the sentence names the server", () => {
+  it("the off sentence offers only Remove, named as the sentence names the server", () => {
     expect(labels({ reason: "mcp_own_sandbox_off", text: OFF })).toEqual(["Remove docs-search"]);
   });
 
-  it("D3 offers Choose another runner, then Remove; the choice goes to the Run step", () => {
+  it("the runner sentence offers Choose another runner, then Remove; the choice goes to the Run step", () => {
     const fixes = mcpRefusalFixes({ reason: "mcp_own_sandbox_unsupported", text: RUNNER }, access(row("docs-search", 0)), DRAFT);
     expect(fixes.map((f) => f.label)).toEqual(["Choose another runner", "Remove docs-search"]);
     expect(fixes[0].to).toEqual({ screen: "step", step: "run" });
   });
 
-  it("D3-mac and D3-vm offer Choose another machine, then Remove, by the draft's machine kind", () => {
+  it("the macOS VM and Linux VM sentences offer Choose another machine, then Remove, by the draft's machine kind", () => {
     expect(labels({ reason: "mcp_own_sandbox_unsupported", text: MAC }, { ...DRAFT, machine_kind: "macos_vm" })).toEqual(["Choose another machine", "Remove docs-search"]);
     expect(labels({ reason: "mcp_own_sandbox_unsupported", text: VM }, { ...DRAFT, machine_kind: "linux_vm" })).toEqual(["Choose another machine", "Remove docs-search"]);
   });
@@ -48,13 +48,13 @@ describe("the fix beside a refused MCP server", () => {
     expect(labels({ reason: "mcp_own_sandbox_unsupported", text: PROXY })).toEqual(["Remove docs-search"]);
   });
 
-  it("D4 offers Review MCP servers on the Tools step and no removal", () => {
+  it("the limit sentence offers Review MCP servers on the Tools step and no removal", () => {
     const [fix, ...rest] = mcpRefusalFixes({ reason: "mcp_sandbox_limit", text: LIMIT }, access(row("docs-search", 0)), DRAFT);
     expect(fix).toEqual({ label: "Review MCP servers", to: { screen: "step", step: "tools" } });
     expect(rest).toEqual([]);
   });
 
-  it("D5 offers Edit on the Tools step only for a sandbox policy field", () => {
+  it("the narrower sentence offers Edit on the Tools step only for a sandbox policy field", () => {
     expect(mcpRefusalFixes({ reason: "component_definition_invalid", text: NARROWER }, access(row("docs-search", 0)), DRAFT)).toEqual([{ label: "Edit docs-search", to: { screen: "step", step: "tools" } }]);
     expect(labels({ reason: "component_definition_invalid", text: "mcp.launch.command: must be npx or an absolute path." })).toEqual([]);
   });

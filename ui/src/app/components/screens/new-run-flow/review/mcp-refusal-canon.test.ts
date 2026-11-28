@@ -28,15 +28,15 @@ function goConsts(src: string): Map<string, string> {
 }
 
 const CANON: readonly [frame: string, constant: string, template: string][] = [
-  ["D1", "mcpOwnSandboxOffSentence", "MCP servers that start from a command are turned off here. Remove <server>, or ask an administrator."],
-  ["D3", "mcpOwnSandboxUnsupportedSentence", "<runner> can't start an MCP server in its own sandbox. Choose a runner that can, or remove <server>."],
-  ["D3-mac", "mcpOwnSandboxMacSentence", "A macOS VM run can't start an MCP server in its own sandbox. Choose another machine, or remove <server>."],
-  ["D3-vm", "mcpOwnSandboxLinuxVMSentence", "Local MCP servers can't run beside a Linux VM yet. Choose a container machine, use a remote (HTTPS) MCP server, or remove <server>."],
-  ["D4", "mcpSandboxLimitSentence", "A run can have at most 4 MCP servers in their own sandboxes. Remove one, then launch again."],
+  ["off", "mcpOwnSandboxOffSentence", "MCP servers that start from a command are turned off here. Remove <server>, or ask an administrator."],
+  ["unsupported-runner", "mcpOwnSandboxUnsupportedSentence", "<runner> can't start an MCP server in its own sandbox. Choose a runner that can, or remove <server>."],
+  ["unsupported-macos-vm", "mcpOwnSandboxMacSentence", "A macOS VM run can't start an MCP server in its own sandbox. Choose another machine, or remove <server>."],
+  ["unsupported-linux-vm", "mcpOwnSandboxLinuxVMSentence", "Local MCP servers can't run beside a Linux VM yet. Choose a container machine, use a remote (HTTPS) MCP server, or remove <server>."],
+  ["limit", "mcpSandboxLimitSentence", "A run can have at most 4 MCP servers in their own sandboxes. Remove one, then launch again."],
   // The validator puts the field path first ("mcp.sandbox.policy.overlay.<field>: "); the const is what follows it.
-  ["D5", "mcpNarrowerWidensSentence", "Narrower than the run can only remove access. Edit <server> to remove the extra hosts."],
-  ["D6", "mcpReviveOffSentence", "<server> was not restarted: MCP servers that start from a command are turned off here. End the run, or ask an administrator."],
-  ["D6-legacy", "mcpReviveLegacySentence", "<server> was not restarted: it ran inside the agent's sandbox, which this version no longer allows. End the run, then start a new one."],
+  ["narrower-widens", "mcpNarrowerWidensSentence", "Narrower than the run can only remove access. Edit <server> to remove the extra hosts."],
+  ["revive-off", "mcpReviveOffSentence", "<server> was not restarted: MCP servers that start from a command are turned off here. End the run, or ask an administrator."],
+  ["revive-legacy", "mcpReviveLegacySentence", "<server> was not restarted: it ran inside the agent's sandbox, which this version no longer allows. End the run, then start a new one."],
 ];
 
 describe("the server's MCP refusal sentences", () => {
