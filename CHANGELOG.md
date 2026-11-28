@@ -98,6 +98,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Two terminal panes opened while a sandbox is still preparing no longer both start the assistant.
 - AI composer on a phone: the draft bar counts the draft as it stands, after discards and edits, and a finished conversation's draft is no longer kept in the tab once you leave the composer.
 - Moving a run (not yet available): the move archive now tells apart file or link names that differ only in bytes that are not valid UTF-8, and refuses extra data after its manifest.
+- An approved MCP tool call is now sent to its server at most once, even when the connection fails after the call went out; a keyed call's send then reads as unanswered. This is deliberate and includes the usually safe retries: a reused connection that fails before anything was written, a refused HTTP/2 stream and a GOAWAY that excludes the call's stream are now answered as failures, not retried.
 
 ### Corrections to earlier notes
 
