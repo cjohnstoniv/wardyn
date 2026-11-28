@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,8 @@ import (
 // injection door then answers that a GitHub grant is not an api_key one, which only its handler says after the mint),
 // neither credential is in the pause's revoked set, the generation's receipt is complete, and the hand-back worker hands the source's sealed GitHub token back
 // while the fresh one is never queued.
+// The server's identity records the pause's single-token revoke without applying it, so the doors' answer is the
+// door gate's own: a provider that applies it refuses the source's token at Verify first, with invalid_run_token.
 func TestMove_DestinationPolicyFreshMintsOnly_PG(t *testing.T) {
 	pool := throwawayPGPool(t)
 	st := store.NewPG(pool)
@@ -39,11 +42,12 @@ func TestMove_DestinationPolicyFreshMintsOnly_PG(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := newHarness(t)
+	idp := &recIdentity{Provider: h.idp}
 	brk := broker.New(broker.NewPgxStore(pool), nil, store.Recorder{Pool: pool}, nil,
 		&broker.FakeGitHubMinter{Token: "ghs_move_" + strings.ReplaceAll(uuid.NewString(), "-", "")}).
 		WithTokenSeal(broker.NewTokenSeal(pool, sec.SubjectKeys()))
 	cfg := baseTestConfig(h, st)
-	cfg.Broker, cfg.Runner, cfg.Audit, cfg.Secrets = brk, &fakeRunner{}, &syncAudit{}, sec
+	cfg.Identity, cfg.Broker, cfg.Runner, cfg.Audit, cfg.Secrets = idp, brk, &fakeRunner{}, &syncAudit{}, sec
 	srv := testServer(t, cfg)
 
 	id := uuid.New()
@@ -119,6 +123,9 @@ func TestMove_DestinationPolicyFreshMintsOnly_PG(t *testing.T) {
 			t.Fatalf("revokeAtPause = %+v, %v; want the source's token revoked and queued", rc, err)
 		}
 	}()
+	if !slices.Equal(idp.jtis, []string{source.JTI}) {
+		t.Fatalf("single-token revokes %v; want the source's own %s", idp.jtis, source.JTI)
+	}
 
 	fresh := token()
 	if _, _, err := st.RetireRunTokenLineage(ctx, id, fresh.JTI); err != nil {
