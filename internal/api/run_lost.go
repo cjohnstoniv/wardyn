@@ -254,7 +254,7 @@ func (s *Server) loseRunAs(ctx context.Context, loser store.RunLoser, leaser sto
 	} else if v.cause != "" {
 		data["cause"] = v.cause
 	}
-	stopErr := s.stopLostSandboxAt(ctx, run, fence)
+	superseded, stopErr := s.stopLostSandboxAtSuperseded(ctx, run, fence)
 	s.endRunMCPSandboxes(ctx, run.ID, mcpEndLost) // the mark applied, so every replica's store now refuses a create:
 	s.lostCuts.Delete(run.ID)                     // this replica's cut entry is no longer the guard
 	if err := stopErr; errors.Is(err, runner.ErrPendingOnRunner) {
@@ -275,8 +275,10 @@ func (s *Server) loseRunAs(ctx context.Context, loser store.RunLoser, leaser sto
 		data["containment"], outcome = "unresolved", "failure"
 		s.noteContainmentFailure(ctx, leaser, run.ID, err)
 	}
-	if stopErr == nil {
-		s.confirmLostCut(ctx, run.ID, cut) // the stop of this loss succeeded: its cut is confirmed
+	if stopErr == nil && !superseded {
+		// The stop of this loss succeeded: its cut is confirmed. A newer revive's proxy left running stopped nothing,
+		// so the cut stays pending for the lease sweep's next confirmed stop.
+		s.confirmLostCut(ctx, run.ID, cut)
 	}
 	data["kept"] = true
 	if until, ok := s.keptUntil(run); ok {
