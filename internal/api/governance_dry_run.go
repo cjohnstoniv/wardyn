@@ -107,6 +107,10 @@ func (s *Server) treeDryRun(w http.ResponseWriter, r *http.Request, target strin
 			writeErrorReason(w, http.StatusBadRequest, reasonGovernanceOverlayInvalid, msg)
 			return
 		}
+		if msg := s.unitRequiredSignersRefusal(r.Context(), unit); msg != "" {
+			writeErrorReason(w, http.StatusBadRequest, reasonGovernanceUnitRequestInvalid, msg)
+			return
+		}
 		limit, err := s.unitDepthLimit(r.Context())
 		if err != nil {
 			writeServerError(w, r, "governance dry run", err)
