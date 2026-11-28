@@ -205,9 +205,13 @@ func (s *Server) handlePutBoundary(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	saved, err := bs.PutBoundary(r.Context(), body, principalFromRequest(r))
-	if err != nil {
-		writeServerError(w, r, "write the Wardyn boundary", err)
+	var saved types.Boundary
+	if boundaryNewlyLocksDeciders(body, cur) {
+		saved, err = s.putBoundaryLocked(r, body, before)
+	} else {
+		saved, err = bs.PutBoundary(r.Context(), body, principalFromRequest(r))
+	}
+	if s.writeDecidersError(w, r, err) {
 		return
 	}
 	s.recordAudit(r.Context(), s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
@@ -217,6 +221,43 @@ func (s *Server) handlePutBoundary(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("ETag", computeETag(boundaryState(saved)))
 	writeJSON(w, http.StatusOK, saved)
+}
+
+// putBoundaryLocked is the direct write of a boundary that newly locks the deciders knob. A unit deciders
+// write holds the graph lock and reads the boundary, so this write takes the graph lock first, then the
+// boundary's, as applyBoundaryChange does, and checks the units and their rules again under them.
+func (s *Server) putBoundaryLocked(r *http.Request, body types.BoundaryWrite, before types.BoundaryWrite) (types.Boundary, error) {
+	ctx := r.Context()
+	var saved types.Boundary
+	err := s.writeGovernance(ctx, func(q store.Querier) error {
+		if err := store.LockGovernanceGraph(ctx, q); err != nil {
+			return err
+		}
+		if err := store.LockGovernanceTarget(ctx, q, govKindBoundary); err != nil {
+			return err
+		}
+		cur, err := store.GetBoundaryQ(ctx, q)
+		if err != nil {
+			return err
+		}
+		if computeETag(boundaryState(cur)) != computeETag(before) {
+			return writeRefusal(http.StatusPreconditionFailed, reasonBoundaryStale,
+				"The Wardyn boundary changed while this write waited — GET /governance/boundary again and retry")
+		}
+		units, err := store.ListGovernanceUnitsQ(ctx, q)
+		if err != nil {
+			return err
+		}
+		if ref := boundaryLocksRefusal(&body, cur, units); ref != nil {
+			return ref
+		}
+		if err := s.boundaryDeciderLockRefusal(ctx, q, body, cur, units); err != nil {
+			return err
+		}
+		saved, err = store.PutBoundaryQ(ctx, q, body, principalFromRequest(r))
+		return err
+	})
+	return saved, err
 }
 
 func boundaryAuditData(before, after types.BoundaryWrite) map[string]any {
@@ -236,13 +277,16 @@ func boundaryReplayRefusal(held *types.BoundaryWrite, cur types.Boundary, baseHa
 	return nil
 }
 
-// applyBoundaryChange applies a held replacement inside the decision transaction: the target lock,
-// the boundary as it now stands compared with what the proposal reviewed, then the write on q.
+// applyBoundaryChange applies a held replacement inside the decision transaction: the graph lock, then the
+// target lock, the boundary as it now stands compared with what the proposal reviewed, then the write on q.
 func applyBoundaryChange(s *Server, r *http.Request, q store.Querier, ch types.GovernanceChange) (govApplied, error) {
 	ctx := r.Context()
 	var held types.BoundaryWrite
 	if err := decodeHeldPayload(ch.Payload, &held); err != nil {
 		return govApplied{}, fmt.Errorf("governance change %s: payload: %w", ch.ID, err)
+	}
+	if err := store.LockGovernanceGraph(ctx, q); err != nil {
+		return govApplied{}, err
 	}
 	if err := store.LockGovernanceTarget(ctx, q, govKindBoundary); err != nil {
 		return govApplied{}, err
