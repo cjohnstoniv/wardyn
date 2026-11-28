@@ -11,6 +11,8 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import type { Workspace } from "../../../lib/types";
 import { OperatorProvider } from "../../wardyn/operator-context";
+import { aheadByHours } from "../../../lib/test-clock";
+import { WORKSPACE_DETAIL_EXTRA } from "../../../lib/workspace-copy";
 
 const getWorkspaceMock = vi.fn();
 const buildWorkspaceMock = vi.fn();
@@ -51,17 +53,23 @@ const workspace = {
   profile: { has_devcontainer: true },
 } as unknown as Workspace;
 
+// Times the build answers carry, built from the clock: the page only compares a record's built_at with the build's started_at.
+const START = aheadByHours(-1);
+const LATER = aheadByHours(1);
+const EARLIER = aheadByHours(-2);
+
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
   getWorkspaceMock.mockResolvedValue(workspace);
-  buildWorkspaceMock.mockResolvedValue({ state: "building" });
+  buildWorkspaceMock.mockResolvedValue({ state: "building", started_at: START });
+  getWorkspaceBuildMock.mockResolvedValue({ state: "none" });
 });
 afterEach(() => vi.useRealTimers());
 
 const tick = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
 
-async function startRebuild() {
+function renderDetail() {
   render(
     <MemoryRouter initialEntries={["/workspaces/ws-1"]}>
       <OperatorProvider operator securityOperator>
@@ -71,6 +79,10 @@ async function startRebuild() {
       </OperatorProvider>
     </MemoryRouter>,
   );
+}
+
+async function startRebuild() {
+  renderDetail();
   await tick(0);
   fireEvent.click(screen.getByRole("button", { name: "Rebuild" }));
   await tick(0);
@@ -78,7 +90,10 @@ async function startRebuild() {
 
 describe("Workspace detail: following a rebuild", () => {
   it("says it is in progress, keeps Rebuild off, and reports the end of the build it followed", async () => {
-    getWorkspaceBuildMock.mockResolvedValueOnce({ state: "building" }).mockResolvedValue({ state: "done", image: "img" });
+    getWorkspaceBuildMock
+      .mockResolvedValueOnce({ state: "none" })
+      .mockResolvedValueOnce({ state: "building", started_at: START })
+      .mockResolvedValue({ state: "done", image: "img", record: { built_at: LATER } });
     await startRebuild();
     expect(toast.info).toHaveBeenCalledWith('Rebuild in progress for "payments"');
     expect(screen.getByRole("status")).toHaveTextContent("Rebuild in progress");
@@ -94,7 +109,9 @@ describe("Workspace detail: following a rebuild", () => {
   });
 
   it("a build that failed says so with the server's reason", async () => {
-    getWorkspaceBuildMock.mockResolvedValue({ state: "failed", detail: "pull access denied" });
+    getWorkspaceBuildMock
+      .mockResolvedValueOnce({ state: "none" })
+      .mockResolvedValue({ state: "failed", detail: "pull access denied" });
     await startRebuild();
     await tick(2_500);
     expect(toast.error).toHaveBeenCalledWith('Rebuild of "payments" failed', { description: "pull access denied" });
@@ -103,7 +120,10 @@ describe("Workspace detail: following a rebuild", () => {
   });
 
   it("a status that cannot be read is not a failed build: it says so, keeps following, and recovers", async () => {
-    getWorkspaceBuildMock.mockRejectedValueOnce(new Error("offline")).mockResolvedValue({ state: "done" });
+    getWorkspaceBuildMock
+      .mockResolvedValueOnce({ state: "none" })
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue({ state: "done", record: { built_at: LATER } });
     await startRebuild();
     await tick(2_500);
     expect(screen.getByRole("status")).toHaveTextContent("status cannot be read");
@@ -111,6 +131,31 @@ describe("Workspace detail: following a rebuild", () => {
     expect(screen.getByRole("button", { name: "Rebuild" })).toBeDisabled();
     await tick(2_500);
     expect(toast.success).toHaveBeenCalledWith('Rebuilt "payments"');
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("a page opened while a rebuild runs follows it without a click", async () => {
+    getWorkspaceBuildMock
+      .mockResolvedValueOnce({ state: "building", started_at: START })
+      .mockResolvedValue({ state: "done", image: "img", record: { built_at: LATER } });
+    renderDetail();
+    await tick(0);
+    expect(screen.getByRole("status")).toHaveTextContent("Rebuild in progress");
+    expect(screen.getByRole("button", { name: "Rebuild" })).toBeDisabled();
+    await tick(2_500);
+    expect(toast.success).toHaveBeenCalledWith('Rebuilt "payments"');
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it.each([
+    ["an image recorded before this rebuild started", { state: "done", record: { built_at: EARLIER } }],
+    ["no build record at all", { state: "done" }],
+  ])("a done answer with %s is not called rebuilt", async (_name, done) => {
+    getWorkspaceBuildMock.mockResolvedValueOnce({ state: "none" }).mockResolvedValue(done);
+    await startRebuild();
+    await tick(2_500);
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.info).toHaveBeenCalledWith(WORKSPACE_DETAIL_EXTRA.REBUILD_ENDED_UNMATCHED("payments"));
     expect(screen.queryByRole("status")).toBeNull();
   });
 });

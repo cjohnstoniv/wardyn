@@ -63,6 +63,9 @@ export const WORKSPACE_DETAIL_EXTRA = {
   REBUILD_STATUS_UNREADABLE: "Rebuild in progress. Its status cannot be read right now, so it may already have ended; retrying.",
   REBUILT: (name: string) => `Rebuilt "${name}"`,
   REBUILD_FAILED: (name: string) => `Rebuild of "${name}" failed`,
+  // A done answer with no build record, or one older than the followed build: the build ended, but the image in use
+  // is not shown to come from it.
+  REBUILD_ENDED_UNMATCHED: (name: string) => `The rebuild of "${name}" ended. Wardyn can't confirm that the image in use came from it.`,
   // The delete confirm, one string for the list's menu and the detail page: the
   // same Store.DeleteWorkspace removes the row with its requirements and
   // recorded sessions, so both dialogs must say so.
