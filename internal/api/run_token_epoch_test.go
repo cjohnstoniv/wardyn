@@ -117,6 +117,7 @@ func TestInternalDoors_EpochGate(t *testing.T) {
 	srv, _, _, _ := newAuthzMatrixServer(t, everyInternalMount, func(c *Config) {
 		c.Identity, c.Store = idp, &epochRuStore{ruStore: rs, epochFake: ep}
 	})
+	testGatewayIdentityOn(srv) // with no provider on, the off gate answers the mint path before internalAuth
 	tok := ruToken(t, key, run.ID, old, internalAudience, -time.Hour)
 	param := regexp.MustCompile(`\{([^}:]*)[^}]*\}`)
 	walked := map[string]bool{}
