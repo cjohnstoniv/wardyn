@@ -286,14 +286,16 @@ measure_silent() {
 	while left=$((end - SECONDS)); ((left > 0)); do
 		rc=0
 		out=$(timeout "$left" docker exec -i -u 1000:1000 "$c" wardyn-signin cdp --agent Browser.getVersion 2>&1) || rc=$?
-		# reached: the target's control socket answered this request, so the command reached its browser. A 124 is
-		# only the window ending, and counts as silence after a reached request, never as one.
+		# reached: the target's own server sent its bounded no-answer reply, so the command reached its browser and
+		# was not answered. Only that reply counts. A 124 is the window ending, and a closed pipe or EOF can come
+		# from the exec or the local socket read as well as from the target: each is silence after a reached
+		# request, never one by itself.
 		case $rc:$out in
 		0:*) obs=answered ;;
 		124:*) obs=no-answer ;;
 		*"did not answer within"*) obs=no-answer reached=yes ;;
 		*'"code":'*) obs=answered ;;
-		*EOF* | *"file already closed"* | *"broken pipe"*) obs=closed reached=yes ;;
+		*EOF* | *"file already closed"* | *"broken pipe"*) obs=closed ;;
 		*"the browser is not running"*) obs="" ;;
 		*) kill "$cpid" 2>/dev/null || true; fail "$label unrecognised cdp --agent output: rc=$rc $out" ;;
 		esac
