@@ -1274,7 +1274,7 @@ func TestDomainCheckMalformedEmail(t *testing.T) {
 
 // TestCallbackEmailVerifiedAbsentIsItsOwnCode: no email_verified claim in the
 // token (buildIDTokenRawClaim with a nil value — decodes identically to the
-// claim being absent) must deny with authErrorEmailVerifiedAbsent, its own
+// claim being absent) must deny with DenialEmailVerifiedAbsent, its own
 // code distinct from "the IdP said unverified".
 func TestCallbackEmailVerifiedAbsentIsItsOwnCode(t *testing.T) {
 	env := newIdPEnv(t)
@@ -1296,7 +1296,7 @@ func TestCallbackEmailVerifiedAbsentIsItsOwnCode(t *testing.T) {
 
 // TestCallbackEmailVerifiedFalseStaysEmailUnverified: an EXPLICIT
 // email_verified:false must keep denying with the existing
-// authErrorEmailUnverified code — unchanged behavior, never conflated with
+// DenialEmailUnverified code — unchanged behavior, never conflated with
 // the absent case above.
 func TestCallbackEmailVerifiedFalseStaysEmailUnverified(t *testing.T) {
 	env := newIdPEnv(t)
