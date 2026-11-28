@@ -307,6 +307,7 @@ func runnerProcessFor(t *testing.T, ctx context.Context, st store.PG, srv *Serve
 	f.streams = streams
 	m := f.manager
 	m.ReleaseSettledOutput(streams.ReleaseOutput)
+	streams.HoldSandboxes(m.HoldsSandbox) // attach and exec reach only the sandboxes it holds, as wardyn-runnerd wires them
 	dispatcher, err := runneragent.New(runneragent.Config{RunnerID: id.String(), Substrate: f.sub, HoldsSandbox: m.HoldsSandbox,
 		BeforeCreate: m.BeforeCreate, Created: m.Created, CreateFailed: m.CreateFailed,
 		BeforeRefCall: m.BeforeRefCall, AfterRefCall: m.AfterRefCall, MutationFinished: m.MutationFinished, ExecutionResult: m.ExecutionResult,
