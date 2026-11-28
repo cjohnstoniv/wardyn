@@ -237,15 +237,18 @@ export const NR_TOOLS = {
   MCP_CLAMP_MEMORY: (mib: number) => `Lowered to ${mib} MiB, your limit.`,
   /** Review: a server's row in the Access group. */
   MCP_SUMMARY: (parts: readonly string[]) => parts.join(" \u00b7 "),
-  MCP_SUMMARY_MORE_HOSTS: (n: number) => `${n} more host${n === 1 ? "" : "s"}`,
+  // PROPOSED (the three declared-host strings below): the approved copy said "N more hosts" and "can reach", which the review cannot prove
+  // (a capability refusal and a port-qualified deny are not in its data), so these say what the server declares. Pinned in mcp-own-sandbox-canon.md.
+  MCP_SUMMARY_DECLARED: (n: number) => `${n} host${n === 1 ? "" : "s"} declared`,
   MCP_SUMMARY_RESOURCES: (cpu: string, mib: number) => `${cpu} CPU, ${mib} MiB`,
-  MCP_REACH_RUN_AND: (server: string, hosts: readonly string[]) =>
-    `Data the agent sends to ${server} can reach: this run's hosts and ${hosts.join(", ")}.`,
-  MCP_REACH_RUN_ONLY: (server: string) => `Data the agent sends to ${server} can reach: this run's hosts.`,
+  MCP_DECLARES_HOSTS: (server: string, hosts: readonly string[]) =>
+    `${server} declares ${hosts.join(", ")}, beyond this run's hosts.`,
+  MCP_DECLARES_NONE: (server: string) => `${server} declares no host beyond this run's hosts.`,
   MCP_HOLDS_REFUSED: (server: string) => `Requests this run holds for a person to decide are refused in ${server}'s sandbox.`,
   MCP_NPX_REGISTRY: (server: string) =>
-    // PROPOSED: only the draft's fact; the approved sentence said the sandbox cannot reach the registry, which the review's data cannot prove. Pinned in mcp-own-sandbox-canon.md under Proposed strings.
     `${server} starts with npx, and its own host list doesn't include the package registry.`,
+  // PROPOSED: the registry is declared, and the run's policy refuses it.
+  MCP_REGISTRY_REFUSED: (server: string) => `${server} declares the package registry, and this run's policy refuses it.`,
   MCP_CRED_HEADING: (server: string) => `For ${server}, held by its proxy`,
   /** The fix beside a refusal of a server's own sandbox (the served sentence stays the server's). */
   MCP_FIX_REMOVE: (server: string) => `Remove ${server}`,

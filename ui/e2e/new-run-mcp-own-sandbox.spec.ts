@@ -180,6 +180,6 @@ test.describe("New Run: an MCP server that starts from a command, in a sandbox o
     await expect(page.getByRole("button", { name: NR_REVIEW.LAUNCH_RUN })).toBeEnabled();
     await expect(page.getByText(NR_TOOLS.MCP_PROXY_CHECKS)).toBeVisible();
     await expect(page.getByText(NR_TOOLS.MCP_CRED_HEADING("docs-search"))).toBeVisible();
-    await expect(page.getByText(NR_TOOLS.MCP_REACH_RUN_AND("docs-search", ["docs.example.com", "api.example.com"]))).toBeVisible();
+    await expect(page.getByText(NR_TOOLS.MCP_DECLARES_HOSTS("docs-search", ["docs.example.com", "api.example.com"]))).toBeVisible();
   });
 });

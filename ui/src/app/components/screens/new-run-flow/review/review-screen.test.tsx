@@ -262,7 +262,7 @@ describe("Review Launch gate (U11)", () => {
       await ready();
       expect(launch()).toBeEnabled(); expect(blockerList()).toBeEmptyDOMElement();
       const inAccess = group("access");
-      for (const text of ["Own sandbox \u00b7 Same as the run \u00b7 1 more host \u00b7 0.5 CPU, 512 MiB", NR_TOOLS.MCP_PROXY_CHECKS, NR_TOOLS.MCP_REACH_RUN_AND("docs-search", ["docs.example.com"])]) expect(inAccess.getByText(text)).toBeTruthy();
+      for (const text of ["Own sandbox \u00b7 Same as the run \u00b7 1 host declared \u00b7 0.5 CPU, 512 MiB", NR_TOOLS.MCP_PROXY_CHECKS, NR_TOOLS.MCP_DECLARES_HOSTS("docs-search", ["docs.example.com"])]) expect(inAccess.getByText(text)).toBeTruthy();
       expect(inAccess.getByText(NR_TOOLS.MCP_OWN_CHIP, { selector: "span" })).toBeTruthy();
     });
 

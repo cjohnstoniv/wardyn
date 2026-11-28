@@ -31,7 +31,7 @@ export interface McpServerLines {
   name: string;
   chip: string;
   summary: string;
-  /** The access lines in order: the proxy check, the reach line, the held-request line. */
+  /** The access lines in order: the proxy check, the declared-hosts line, the held-request line. */
   lines: string[];
   /** The notice that an npx server's own host list lacks the package registry, when it does and the run does not already allow it. */
   npxWarning?: string;
@@ -68,15 +68,23 @@ const refused = (access: AccessFacts | undefined, host: string): boolean => {
  */
 const adds = (access: AccessFacts | undefined, host: string): boolean => entryOf(access, host)?.verdict !== "allowed" && !refused(access, host);
 
+/** The registry as a host list may spell it: bare, or with the port its HTTPS endpoint uses. */
+const REGISTRY_SPELLINGS = [NPM_REGISTRY, NPM_REGISTRY + ":443"];
+
 /**
- * Whether the sandbox reaches the package registry on the draft's and the run's facts: the server declares it (on any
- * port 443 spelling) and a deny does not refuse it, or, under "Same as the run", the run's own policy allows it.
+ * The notice an npx server gets about the package registry, from what the draft and the run's own policy say:
+ * nothing when the server declares it and the run's policy does not refuse it; the refusal when it declares it and the
+ * run's policy refuses every spelling it uses; the absence only when no spelling is declared and, under "Same as the
+ * run", the run's own policy does not already allow one. Never a claim about what the sandbox reaches.
  */
-function reachesRegistry(access: AccessFacts | undefined, own: string[], mode: string): boolean {
-  if (own.some((h) => [NPM_REGISTRY, NPM_REGISTRY + ":443"].includes(norm(h)) && !refused(access, h))) return true;
-  if (mode !== "same") return false;
-  const e = entryOf(access, NPM_REGISTRY);
-  return e ? e.verdict === "allowed" : access?.unlisted?.allow_all === true;
+function registryNotice(access: AccessFacts | undefined, own: string[], mode: string, name: string): string | undefined {
+  const declared = own.filter((h) => REGISTRY_SPELLINGS.includes(norm(h)));
+  if (declared.length > 0) return declared.every((h) => refused(access, h)) ? NR_TOOLS.MCP_REGISTRY_REFUSED(name) : undefined;
+  if (mode === "same") {
+    const e = REGISTRY_SPELLINGS.map((h) => entryOf(access, h)).find(Boolean);
+    if (e ? e.verdict === "allowed" : access?.unlisted?.allow_all === true) return undefined;
+  }
+  return NR_TOOLS.MCP_NPX_REGISTRY(name);
 }
 
 export function mcpServerLines(access: AccessFacts | undefined, intent: RunIntent): McpServerLines[] {
@@ -89,17 +97,19 @@ export function mcpServerLines(access: AccessFacts | undefined, intent: RunInten
     const cpu = authored?.cpu_millis || DEFAULT_CPU_MILLIS;
     const memory = authored?.memory_mib || DEFAULT_MEMORY_MIB;
     const name = row.name;
-    // The hosts the sandbox reaches beyond the run's: those declared, once each, less the ones the run already allows and
-    // the ones a deny refuses. The run's own allowlist drops are not subtracted: the server's hosts never join that list.
+    // The hosts the server declares beyond the run's: those declared, once each, less the ones the run already allows and
+    // the ones a deny refuses. This is a conservative count of what is declared, not a promise of what is reached: a
+    // capability refusal and a port-qualified deny are not in the review's data. The run's own allowlist drops are not
+    // subtracted: the server's hosts never join that list.
     const own = [...new Map(declared.map((h) => [norm(h), h])).values()];
-    const reachable = own.filter((h) => adds(access, h));
+    const added = own.filter((h) => adds(access, h));
     const lines: string[] = [NR_TOOLS.MCP_PROXY_CHECKS];
-    // The run's hosts plus the server's own are what a server reaches under "Same as the run" only.
-    if (mode === "same") lines.push(reachable.length ? NR_TOOLS.MCP_REACH_RUN_AND(name, reachable) : NR_TOOLS.MCP_REACH_RUN_ONLY(name));
+    // Under "Same as the run" the server's hosts are declared on top of the run's.
+    if (mode === "same") lines.push(added.length ? NR_TOOLS.MCP_DECLARES_HOSTS(name, added) : NR_TOOLS.MCP_DECLARES_NONE(name));
     if (row.mcp?.holds_refused === true) lines.push(NR_TOOLS.MCP_HOLDS_REFUSED(name));
     // Only the draft's own fact: the server's host list lacks the registry, and the run does not already allow it
     // (under "Same as the run" the run's hosts are the server's too).
-    const npx = startsWithNpx(inline?.mcp?.launch?.command) && !reachesRegistry(access, own, mode);
+    const registry = startsWithNpx(inline?.mcp?.launch?.command) ? registryNotice(access, own, mode, name) : undefined;
     return {
       id: row.id,
       name,
@@ -107,11 +117,11 @@ export function mcpServerLines(access: AccessFacts | undefined, intent: RunInten
       summary: NR_TOOLS.MCP_SUMMARY([
         NR_TOOLS.MCP_OWN_CHIP,
         ...(MODE_LABEL[mode] ? [MODE_LABEL[mode]] : []),
-        ...(mode === "same" && reachable.length > 0 ? [NR_TOOLS.MCP_SUMMARY_MORE_HOSTS(reachable.length)] : []),
+        ...(mode === "same" && added.length > 0 ? [NR_TOOLS.MCP_SUMMARY_DECLARED(added.length)] : []),
         NR_TOOLS.MCP_SUMMARY_RESOURCES(cpuNumber(cpu), memory),
       ]),
       lines,
-      ...(npx && { npxWarning: NR_TOOLS.MCP_NPX_REGISTRY(name) }),
+      ...(registry && { npxWarning: registry }),
     };
   });
 }
