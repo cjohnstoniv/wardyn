@@ -54,6 +54,12 @@ type RunQueueEntry struct {
 	// (KeptDriveLimit), so no promotion sees a waiting keep run without its drive. Write-only.
 	KeptDrive      *types.UserDrive
 	KeptDriveLimit int
+	// Schedule is the repeating schedule a booking is made for. CreateQueuedRun holds that schedule's row FOR KEY
+	// SHARE to its commit, so a delete of it (the owner's, or an erasure's) waits for the run, which the erasure
+	// then reaches; a schedule already gone writes the run marked erased (tasks_erased_at) in the same transaction,
+	// with no launch intent and its extras' commands left out, so it is never promoted and RunsOwingErasure lists it
+	// until its erasure is done. Write-only.
+	Schedule *uuid.UUID
 }
 
 const runQueueCols = `run_id, pool_id, owner, queued_at, deadline_at, policy_ref, authority, launch, start_at`
@@ -127,6 +133,22 @@ func (s PG) CreateQueuedRun(ctx context.Context, r types.AgentRun, e RunQueueEnt
 		}
 		return types.AgentRun{}, fmt.Errorf("store: lock runner pool: %w", err)
 	}
+	scheduleGone := false
+	if e.Schedule != nil {
+		var id uuid.UUID
+		switch err := tx.QueryRow(ctx, `SELECT id FROM run_schedules WHERE id = $1 FOR KEY SHARE`, *e.Schedule).Scan(&id); {
+		case errors.Is(err, pgx.ErrNoRows):
+			scheduleGone = true
+		case err != nil:
+			return types.AgentRun{}, fmt.Errorf("store: lock the booking's schedule: %w", err)
+		}
+	}
+	containers := r.Containers
+	if scheduleGone {
+		// The erasure has finished: the copies of the task its run_tasks step blanks or deletes are never written.
+		keep = false
+		containers = withoutCommands(r.Containers)
+	}
 	if maxPerOwner > 0 {
 		var waiting int
 		if err := tx.QueryRow(ctx, `SELECT count(*) FROM run_queue WHERE pool_id = $1 AND owner = $2`,
@@ -154,10 +176,15 @@ func (s PG) CreateQueuedRun(ctx context.Context, r types.AgentRun, e RunQueueEnt
 	if err := bindRunCreateKey(ctx, tx, created.ID); err != nil {
 		return types.AgentRun{}, err
 	}
-	if err := insertRunContainers(ctx, tx, created.ID, r.Containers); err != nil {
+	if scheduleGone {
+		if _, err := tx.Exec(ctx, `UPDATE agent_runs SET tasks_erased_at = now() WHERE id = $1`, created.ID); err != nil {
+			return types.AgentRun{}, fmt.Errorf("store: mark a booking whose schedule is gone: %w", err)
+		}
+	}
+	if err := insertRunContainers(ctx, tx, created.ID, containers); err != nil {
 		return types.AgentRun{}, err
 	}
-	created.Containers = r.Containers
+	created.Containers = containers
 	if keep {
 		if created, err = insertLaunchIntent(ctx, tx, created, r.LaunchIntent); err != nil {
 			return types.AgentRun{}, err

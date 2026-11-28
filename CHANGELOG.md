@@ -50,6 +50,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A push held for review that is too large to keep in memory gives its buffer back before its approval is asked for, so the run's inspection room is free while the control plane answers. An approval that comes straight back is answered by asking to push the same commits again.
 - Wardyn checks the Mac's last accepted device certificate report at every placement. A report counts from the time Wardyn recorded it until just before it is 12 hours old. A time ahead of the server clock becomes current when that clock catches up. A Mac can also qualify again by sending a fresh report.
 - The MDM device CRL is used only from its this-update time up to its next-update time, whether just fetched or read from the cache; a list that is not yet valid never replaces one still in force, and with none in force Macs are refused.
+- A repeating schedule's start booked while its schedule was being deleted, or its owner's run tasks erased, no longer keeps its task text in the answer kept for a retry of the booking, in its extra containers' commands or in its Run again document. The run is held back from starting until that cleanup is done, and a later sweep finishes it, after a restart, after another cancel of the run, and with `WARDYN_SCHEDULED_RUNS` off. Migration `0434_agent_runs_tasks_erased_idx` adds an index on `agent_runs` for that sweep.
 
 ### Before you upgrade
 

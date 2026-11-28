@@ -32,6 +32,19 @@ func insertRunContainers(ctx context.Context, q queryRower, runID uuid.UUID, cs 
 	return nil
 }
 
+// withoutCommands is cs with each extra's command left out, the form the run_tasks erasure leaves (BlankRunTasks).
+func withoutCommands(cs []types.RunExtraContainer) []types.RunExtraContainer {
+	if cs == nil {
+		return nil
+	}
+	out := make([]types.RunExtraContainer, len(cs))
+	for i, c := range cs {
+		c.Command = nil
+		out[i] = c
+	}
+	return out
+}
+
 // RunContainers reads a run's extras; none is nil, nil. A table the role cannot read is an error, never none: rows
 // another role wrote may be there, so dispatch and revive refuse rather than run without the extras.
 func (s PG) RunContainers(ctx context.Context, runID uuid.UUID) ([]types.RunExtraContainer, error) {
