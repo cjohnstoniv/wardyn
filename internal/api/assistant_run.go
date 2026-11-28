@@ -132,17 +132,77 @@ func (s *Server) assistantNewRun(ctx context.Context, actor string, binding type
 	created, err := s.createRun(ctx, run)
 	if err != nil {
 		// No row holds the identity newStepRun minted, so it is released here, the person's limit included; ctx
-		// is already detached from the request, and the release has its own bound.
-		rctx, cancel := context.WithTimeout(ctx, assistantRevokeWithin)
-		s.cfg.Identity.RevokeRun(rctx, run.ID) //nolint:errcheck // best-effort cleanup of the minted-but-unused token
-		cancel()
+		// is already detached from the request.
+		s.releaseUnheldIdentity(ctx, run)
 		return assistantLaunch{}, fmt.Errorf("create assistant run: %w", s.stepRunInsertRefusal(ctx, ceiling, err))
 	}
 	return assistantLaunch{run: created, token: token, cc: cc, dc: dc, model: binding.Model, policy: policy}, nil
 }
 
-// assistantRevokeWithin bounds the release of a refused launch's identity.
+// assistantRevokeWithin bounds each step of the release of a refused launch's identity.
 const assistantRevokeWithin = 10 * time.Second
+
+// releaseUnheldIdentity revokes the identity minted for run, whose row was refused. The owed revoke is written
+// first (store.PendingIdentityRevokes) and deleted once the revoke succeeds, so a revoke that fails, or a server
+// that stops before it, is retried by the run watcher (sweepPendingIdentityRevokes). Each step has its own bound.
+func (s *Server) releaseUnheldIdentity(ctx context.Context, run types.AgentRun) {
+	bounded := func(f func(context.Context) error) error {
+		bctx, cancel := context.WithTimeout(ctx, assistantRevokeWithin)
+		defer cancel()
+		return f(bctx)
+	}
+	logged := func(what string, err error) {
+		slog.WarnContext(ctx, "wardynd: "+what, slog.String("run_id", run.ID.String()), slog.Any("err", err))
+	}
+	pr, owed := s.cfg.Store.(store.PendingIdentityRevokes)
+	if owed {
+		if err := bounded(func(c context.Context) error { return pr.AddPendingIdentityRevoke(c, run.ID, run.SPIFFEID) }); err != nil {
+			owed = false
+			logged("recording a refused run's owed identity revoke failed; the revoke is tried once", err)
+		}
+	}
+	if err := bounded(func(c context.Context) error { return s.cfg.Identity.RevokeRun(c, run.ID) }); err != nil {
+		logged("revoking a refused run's identity failed", err)
+		return
+	}
+	if owed {
+		if err := bounded(func(c context.Context) error { return pr.DeletePendingIdentityRevoke(c, run.ID) }); err != nil {
+			logged("deleting a refused run's owed identity revoke failed; the run watcher revokes it again", err)
+		}
+	}
+}
+
+// pendingRevokeBatch is how many owed identity revokes one watcher tick takes.
+const pendingRevokeBatch = 50
+
+// sweepPendingIdentityRevokes retries the owed identity revokes that are due, on every watcher tick of every
+// replica. The claim holds each row off for longer after each try, so a provider that keeps failing is asked less
+// often, and a replica skips the rows another one is taking. A row is deleted once its revoke succeeds, an entry
+// already gone counting as one. Each revoke has its own bound (assistantRevokeWithin).
+func (s *Server) sweepPendingIdentityRevokes(ctx context.Context) error {
+	pr, ok := s.cfg.Store.(store.PendingIdentityRevokes)
+	if !ok || s.cfg.Identity == nil {
+		return nil
+	}
+	due, err := pr.ClaimPendingIdentityRevokes(ctx, pendingRevokeBatch)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, p := range due {
+		rctx, cancel := context.WithTimeout(ctx, assistantRevokeWithin)
+		err := s.cfg.Identity.RevokeRun(rctx, p.RunID)
+		cancel()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("revoke run %s identity (try %d): %w", p.RunID, p.Attempts, err))
+			continue
+		}
+		if err := pr.DeletePendingIdentityRevoke(ctx, p.RunID); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
 
 // assistantModelPin holds the run's proxy to the session's one model: the allowed-models list dispatch hands it
 // (recordAllowedModels keeps it on the run) is that model alone. The binding check already requires the model to

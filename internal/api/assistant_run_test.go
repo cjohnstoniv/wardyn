@@ -383,18 +383,109 @@ func (limitInsertStore) CreateRun(context.Context, types.AgentRun) (types.AgentR
 	return types.AgentRun{}, &store.ConcurrentRunLimitError{Limit: 1, Active: 1}
 }
 
-// assistantRevokeSpy records each release of a run identity and whether its context was still usable.
+// assistantRevokeSpy records each release of a run identity and whether its context was still usable. It fails
+// the first fail releases, and records whether owed (when set) held the run's owed revoke at each release.
 type assistantRevokeSpy struct {
 	identity.Provider
 	revoked []uuid.UUID
 	ctxErrs []error
 	bounded []bool
+	fail    int
+	owed    func(uuid.UUID) bool
+	owedAt  []bool
 }
 
 func (r *assistantRevokeSpy) RevokeRun(ctx context.Context, id uuid.UUID) error {
 	_, deadline := ctx.Deadline()
 	r.revoked, r.ctxErrs, r.bounded = append(r.revoked, id), append(r.ctxErrs, ctx.Err()), append(r.bounded, deadline)
+	if r.owed != nil {
+		r.owedAt = append(r.owedAt, r.owed(id))
+	}
+	if r.fail > 0 {
+		r.fail--
+		return errors.New("identity provider unreachable")
+	}
 	return nil
+}
+
+// owedRevokeStore keeps the owed identity revokes in memory, every row due at each claim.
+type owedRevokeStore struct {
+	limitInsertStore
+	rows map[uuid.UUID]store.PendingIdentityRevoke
+}
+
+var _ store.PendingIdentityRevokes = (*owedRevokeStore)(nil)
+
+func (o *owedRevokeStore) AddPendingIdentityRevoke(_ context.Context, id uuid.UUID, spiffeID string) error {
+	if _, ok := o.rows[id]; !ok {
+		o.rows[id] = store.PendingIdentityRevoke{RunID: id, SPIFFEID: spiffeID}
+	}
+	return nil
+}
+
+func (o *owedRevokeStore) ClaimPendingIdentityRevokes(_ context.Context, limit int) ([]store.PendingIdentityRevoke, error) {
+	var out []store.PendingIdentityRevoke
+	for id, p := range o.rows {
+		if len(out) == limit {
+			break
+		}
+		p.Attempts++
+		o.rows[id] = p
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+func (o *owedRevokeStore) DeletePendingIdentityRevoke(_ context.Context, id uuid.UUID) error {
+	delete(o.rows, id)
+	return nil
+}
+
+func (o *owedRevokeStore) holds(id uuid.UUID) bool { _, ok := o.rows[id]; return ok }
+
+// A refused assistant start records its identity as owed before it revokes it. A revoke that succeeds deletes the
+// row; one that fails leaves it, and the run watcher's retry revokes the same run again, bounded, and deletes it.
+func TestAssistantRefusedStartsRevokeIsRetriedUntilItSucceeds(t *testing.T) {
+	srv, st, _ := govEscapeFixture(t, &capStore{})
+	srv.cfg.Runner = &fakeRunner{}
+	owed := &owedRevokeStore{limitInsertStore: limitInsertStore{govEscapeStore: st}, rows: map[uuid.UUID]store.PendingIdentityRevoke{}}
+	srv.cfg.Store = owed
+	spy := &assistantRevokeSpy{Provider: srv.cfg.Identity, owed: owed.holds}
+	srv.cfg.Identity = spy
+	start := func() {
+		t.Helper()
+		_, err := srv.assistantNewRun(govMemberCtx([]string{"eng"}, false), "bob@corp.example",
+			types.AssistantBinding{ProviderID: "a", ProviderUID: "uid-a", Model: "m1"})
+		if ref := srv.assistantLaunchRefusal(err); ref.status != http.StatusConflict || ref.reason != reasonAssistantAtRunLimit {
+			t.Fatalf("the losing start = %v (%d %s), want 409 %s", err, ref.status, ref.reason, reasonAssistantAtRunLimit)
+		}
+	}
+
+	start()
+	if len(spy.revoked) != 1 || !spy.owedAt[0] || len(owed.rows) != 0 {
+		t.Fatalf("a release that succeeds: releases %v, owed at each %v, rows left %v; want one release of an owed revoke and nothing left",
+			spy.revoked, spy.owedAt, owed.rows)
+	}
+
+	spy.fail = 1
+	start()
+	if len(spy.revoked) != 2 || !spy.owedAt[1] {
+		t.Fatalf("releases %v, owed at each %v, want a second release of an owed revoke", spy.revoked, spy.owedAt)
+	}
+	failed := spy.revoked[1]
+	if p, ok := owed.rows[failed]; len(owed.rows) != 1 || !ok || p.SPIFFEID == "" {
+		t.Fatalf("after a failed release the rows are %v, want run %s owed with its SPIFFE id", owed.rows, failed)
+	}
+	if err := srv.sweepPendingIdentityRevokes(context.Background()); err != nil {
+		t.Fatalf("the retry: %v", err)
+	}
+	if len(spy.revoked) != 3 || spy.revoked[2] != failed || !spy.bounded[2] || spy.ctxErrs[2] != nil || len(owed.rows) != 0 {
+		t.Fatalf("the retry released %v (bounded %v, context errors %v), rows left %v; want run %s again, bounded, and nothing left",
+			spy.revoked, spy.bounded, spy.ctxErrs, owed.rows, failed)
+	}
+	if err := srv.sweepPendingIdentityRevokes(context.Background()); err != nil || len(spy.revoked) != 3 {
+		t.Fatalf("a retry with nothing owed: %v, releases %v, want none", err, spy.revoked)
+	}
 }
 
 // The assistant start that loses at the person's limit releases the identity minted for it, once, on a context
