@@ -382,6 +382,7 @@ describe("DrivesScreen — the allocation form's wire shapes", () => {
     priority: 0,
     size_mib_override: 0,
     enabled: true,
+    additional: true,
   };
 
   // Name a subject and pick a drive — the two fields Allocate is gated on.
@@ -426,6 +427,42 @@ describe("DrivesScreen — the allocation form's wire shapes", () => {
     await allocate();
     expect(upsertGrantMock).toHaveBeenCalledWith({ ...base, enabled: false });
     expect(deleteGrantMock).not.toHaveBeenCalled();
+  });
+
+  // A held pair the page does not show: the table is empty and the total says two exist. Allocate never consults
+  // the page, so the pause is sent as additional and the server changes that one row.
+  it("pausing a pair the page does not show is sent as additional, so nothing else is removed", async () => {
+    renderScreen(snapshot({ grants: [], grant_total: 2 }));
+    await screen.findByText(DRIVES.ALLOC_TITLE);
+    await userEvent.click(screen.getByRole("button", { name: PERM.SUBJECT_USER }));
+    await fill("alice@corp.example");
+    await userEvent.click(screen.getByRole("switch", { name: DRIVES.FIELD_ENABLED }));
+    await allocate();
+    expect(upsertGrantMock).toHaveBeenCalledWith({ ...base, subject_type: "user", subject: "alice@corp.example", enabled: false });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(deleteGrantMock).not.toHaveBeenCalled();
+  });
+
+  // A grant added after load: the page shows alice on Corporate homes only; her Scratch row arrived later.
+  it("editing a grant added after the page loaded is sent as additional", async () => {
+    renderScreen(
+      snapshot({
+        grants: [
+          { id: "g9", subject_type: "user", subject: "alice@corp.example", drive_id: HOMES.id, priority: 0, enabled: true, created_at: aheadByHours(-1) },
+        ],
+      }),
+    );
+    await screen.findByText(DRIVES.ALLOC_TITLE);
+    await userEvent.click(screen.getByRole("button", { name: PERM.SUBJECT_USER }));
+    await fill("alice@corp.example");
+    await userEvent.click(screen.getByRole("button", { name: DRIVES.MODE_RO }));
+    await allocate();
+    expect(upsertGrantMock).toHaveBeenCalledWith({
+      ...base,
+      subject_type: "user",
+      subject: "alice@corp.example",
+      writable_override: false,
+    });
   });
 
   // home_override is a POINTER on the wire, and the store writes the column

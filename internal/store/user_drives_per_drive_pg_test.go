@@ -138,6 +138,17 @@ func TestPG_AddAndReplaceUserDriveGrants(t *testing.T) {
 		t.Errorf("re-adding drive a = %+v, %v; want the existing row %s updated to 7", again, err, first.ID)
 	}
 
+	// The console's pause: the additive verb on a drive the subject holds changes that row in place and leaves
+	// the subject's other drive alone.
+	paused := grant(b, 0)
+	paused.Enabled = false
+	if got, err := st.AddUserDriveGrant(ctx, paused, true); err != nil || got.ID != second.ID || got.Enabled {
+		t.Errorf("pausing drive b = %+v, %v; want the existing row %s, disabled", got, err, second.ID)
+	}
+	if rows := subjectGrants(t, st, sub); len(rows) != 2 {
+		t.Errorf("pausing drive b left %d rows (%+v), want both drives", len(rows), rows)
+	}
+
 	replaced, removed, err := st.ReplaceUserDriveGrant(ctx, grant(c, 3), true)
 	if err != nil {
 		t.Fatal(err)
