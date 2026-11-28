@@ -87,14 +87,14 @@ func (s MCPServerConfig) validateRelay() error {
 // IP that is not loopback, unspecified, multicast or link-local (which holds
 // the cloud metadata address). Any other range is allowed, so a pool outside
 // RFC 1918, such as 100.64.0.0/10, works.
-// RelayAddrOK is relayAddrOK for a substrate that must hand out only addresses a relay config accepts.
-func RelayAddrOK(ap netip.AddrPort) bool { return relayAddrOK(ap) }
-
 func relayAddrOK(ap netip.AddrPort) bool {
 	a := ap.Addr().Unmap()
 	return ap.Port() != 0 && a.IsValid() && !a.IsLoopback() && !a.IsUnspecified() && !a.IsMulticast() &&
 		!a.IsLinkLocalUnicast() && !a.IsLinkLocalMulticast()
 }
+
+// RelayAddrOK is relayAddrOK for a substrate that must hand out only addresses a relay config accepts.
+func RelayAddrOK(ap netip.AddrPort) bool { return relayAddrOK(ap) }
 
 // forwardRelay sends the call to the server's MCP proxy on the relay link.
 func (x *mcpExchange) forwardRelay(w http.ResponseWriter, body []byte) {
