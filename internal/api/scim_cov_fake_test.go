@@ -1252,7 +1252,8 @@ func (p *scimCovPaged) QueryAuditEventsFilteredPage(_ context.Context, _ *uuid.U
 			out = append(out, ev)
 		}
 	}
-	if page.Limit > 0 && len(out) > page.Limit { // the limit applies after the filter, as the store's does
+	out = out[min(page.Offset, len(out)):] // the offset and the limit apply after the filter, as the store's do
+	if page.Limit > 0 && len(out) > page.Limit {
 		out = out[:page.Limit]
 	}
 	return out, nil

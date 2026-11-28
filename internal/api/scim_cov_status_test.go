@@ -460,3 +460,50 @@ func TestSCIMCovStatusDrivesNeedsNothingWhenNoPurgeListedDrives(t *testing.T) {
 		t.Errorf("status = %d %s, want 500 when the person cannot be read for the reclaim match", w.Code, w.Body.String())
 	}
 }
+
+// A drive a person's reclaim freed after their purge stays off the list however many reclaims follow it:
+// a page of newer reclaims of other drives, and a page of newer reclaims of the same drive by other people,
+// never push the person's own reclaim out of the read.
+func TestSCIMCovStatusDrivesReclaimSurvivesNewerReclaims(t *testing.T) {
+	st := newSCIMCovStore()
+	pat := st.addIdentity(store.PrincipalIdentity{Principal: "sub-pat", EmailLower: "pat@corp.example", ScimUserName: "Pat"})
+	st.drives = []types.UserDriveListItem{{UserDrive: types.UserDrive{Name: "alpha"}}, {UserDrive: types.UserDrive{Name: "zeta"}}}
+	t0 := time.Now().UTC().Truncate(time.Second)
+	reclaim := func(at time.Time, drive, subject string) types.AuditEvent {
+		return types.AuditEvent{
+			ID: uuid.New(), Time: at, ActorType: types.ActorHuman, Actor: "admin", Action: "drive.reclaim", Outcome: "success",
+			Data: json.RawMessage(fmt.Sprintf(`{"drive":%q,"subject":%q,"subject_type":"user"}`, drive, subject)),
+		}
+	}
+	// Newest first, as the store reads them.
+	var rows []types.AuditEvent
+	for i := range scimStatusAuditScan {
+		rows = append(rows, reclaim(t0.Add(3*time.Hour+time.Duration(scimStatusAuditScan-i)*time.Second), "other-drive", "someone@corp.example"))
+	}
+	for i := range scimStatusAuditScan {
+		rows = append(rows, reclaim(t0.Add(2*time.Hour+time.Duration(scimStatusAuditScan-i)*time.Second), "alpha", "someone@corp.example"))
+	}
+	rows = append(rows, reclaim(t0.Add(time.Hour), "alpha", "PAT@corp.example"),
+		scimCovAudit("person.deprovision", pat.ID.String(), t0, `{"kind":"purge","drives":["alpha","zeta"]}`))
+	e, paged := scimCovPagedEnv(t, st, rows)
+
+	w, body := e.status()
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d %s", w.Code, w.Body.String())
+	}
+	if len(body.Drives) != 1 || body.Drives[0].Person != "Pat" || body.Drives[0].Drive != "zeta" {
+		t.Errorf("drives = %+v, want only Pat's zeta: alpha was reclaimed after the purge", body.Drives)
+	}
+	var reads int
+	for _, f := range paged.filters {
+		if f.Action == "drive.reclaim" {
+			reads++
+			if f.Since.IsZero() || !strings.Contains(f.DataContainsAny, `"alpha"`) || strings.Contains(f.DataContainsAny, "other-drive") {
+				t.Errorf("reclaim filter %+v, want the purge's own drives from the purge on", f)
+			}
+		}
+	}
+	if reads < 2 {
+		t.Errorf("reclaim reads = %d, want the read to page past the newer reclaims of the same drive", reads)
+	}
+}

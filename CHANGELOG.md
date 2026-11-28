@@ -18,6 +18,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - `GET /scim/status` under an identity provider that serves more than one tenant now lists only the configured tenant's failed group removals and drives to reclaim. It used to show another tenant's people there, and their rows could fill the list and hide this tenant's.
 - An issuer portal exchange for a person suspended while the exchange was running is now refused and mints no grant. It used to return a grant to the portal.
 - A server with no session cutoff store now answers an issuer portal grant with 503 `token_lookup_unavailable`, as it does when the cutoff cannot be read. It used to accept a grant minted on another server without checking the person's cutoff.
+- A drive that was reclaimed after its person's purge no longer comes back on `GET /scim/status` once 200 newer reclaims are recorded.
 
 ## [0.11.0-rc.5] — 2026-11-27
 

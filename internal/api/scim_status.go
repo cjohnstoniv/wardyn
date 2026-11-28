@@ -229,16 +229,6 @@ func (s *Server) scimDrivesToReclaim(ctx context.Context, st scimStore, label fu
 	if err != nil {
 		return nil, err
 	}
-	var reclaims []types.AuditEvent
-	if pager, ok := s.cfg.Store.(store.Pager); ok {
-		// Not scimAuditRows: an operator wrote these, not the SCIM caller.
-		reclaims, err = pager.QueryAuditEventsFilteredPage(ctx, nil, store.AuditFilter{
-			Action: "drive.reclaim", Outcome: "success", Origin: store.AuditOriginOrganisation,
-		}, store.Page{Limit: scimStatusAuditScan})
-		if err != nil {
-			return nil, err
-		}
-	}
 	for _, ev := range rows {
 		var d struct {
 			Drives         []string `json:"drives"`
@@ -273,9 +263,13 @@ func (s *Server) scimDrivesToReclaim(ctx context.Context, st scimStore, label fu
 			return nil, err
 		}
 		subjects := nonEmptyForms(slices.Concat([]string{ident.EmailLower, ident.Principal}, forms.targets)...)
+		freed, err := s.scimReclaimedAfter(ctx, ev.Time, granted, subjects)
+		if err != nil {
+			return nil, err
+		}
 		var listed []string
 		for _, name := range granted {
-			if !scimReclaimedSince(reclaims, ev.Time, name, subjects) {
+			if !freed[name] {
 				listed = append(listed, name)
 				out = append(out, scimStatusDrive{Person: person, Drive: name, PurgedAt: ev.Time.UTC()})
 			}
@@ -304,6 +298,40 @@ func scimLiveDrives(live []types.UserDriveListItem, grantedNames, memberIDs []st
 		}
 	}
 	return granted, created
+}
+
+// scimReclaimedAfter is the drives among names that a successful drive.reclaim for a user grant under one of
+// subjects freed after since. Not scimAuditRows: an operator wrote these, not the SCIM caller. It reads only the
+// reclaims of those drives from since on, page by page until every name is freed or the rows run out, so no
+// number of other reclaims, newer or of the same drive, can push a matching one out of the read.
+func (s *Server) scimReclaimedAfter(ctx context.Context, since time.Time, names, subjects []string) (map[string]bool, error) {
+	freed := map[string]bool{}
+	pager, ok := s.cfg.Store.(store.Pager)
+	if !ok || len(names) == 0 {
+		return freed, nil
+	}
+	alts := make([]map[string]string, 0, len(names))
+	for _, name := range names {
+		alts = append(alts, map[string]string{"drive": name, "subject_type": "user"})
+	}
+	f := store.AuditFilter{
+		Action: "drive.reclaim", Outcome: "success", Origin: store.AuditOriginOrganisation, Since: since,
+		DataContainsAny: string(mustJSON(alts)),
+	}
+	for off := 0; ; off += scimStatusAuditScan {
+		page, err := pager.QueryAuditEventsFilteredPage(ctx, nil, f, store.Page{Limit: scimStatusAuditScan, Offset: off})
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range names {
+			if !freed[name] && scimReclaimedSince(page, since, name, subjects) {
+				freed[name] = true
+			}
+		}
+		if len(page) < scimStatusAuditScan || !slices.ContainsFunc(names, func(n string) bool { return !freed[n] }) {
+			return freed, nil
+		}
+	}
 }
 
 // scimReclaimedSince reports whether a successful drive.reclaim of drive for a user grant under one of the
