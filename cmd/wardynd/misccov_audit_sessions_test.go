@@ -655,7 +655,7 @@ func TestMiscCovRunAuditRetentionSweeperTicksUntilCancelled(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runAuditRetentionSweeper(ctx, rs, false, time.Millisecond)
+		runAuditRetentionSweeper(ctx, rs, 0, false, time.Millisecond)
 	}()
 	for i := 0; i < 3; i++ { // the immediate pass and two ticks
 		select {
@@ -717,10 +717,10 @@ func TestMiscCovStartAuditRetentionSurvivesAnUnreachableDatabase(t *testing.T) {
 
 			startAuditRetention(ctx, f, store.NewPG(pool), nil)
 
-			// The sweeper has made its first pass once the ensure (and, with autodrop, the drop) has failed.
+			// The sweeper has made its first pass once the ensure has failed and, with autodrop, the drop was withheld.
 			logs.await(t, "audit partition ensure failed")
 			if autodrop {
-				logs.await(t, "audit autodrop failed")
+				logs.await(t, "audit autodrop withheld")
 			}
 			rec, ok := logs.find("audit retention policy NOT recorded")
 			if !ok {
@@ -732,9 +732,6 @@ func TestMiscCovStartAuditRetentionSurvivesAnUnreachableDatabase(t *testing.T) {
 			_, warned := logs.find("WARDYN_AUDIT_RETENTION_AUTODROP is on")
 			if warned != autodrop {
 				t.Errorf("autodrop warning logged = %v, want %v", warned, autodrop)
-			}
-			if _, dropped := logs.find("audit autodrop failed"); dropped != autodrop {
-				t.Errorf("autodrop attempted = %v, want %v", dropped, autodrop)
 			}
 		})
 	}

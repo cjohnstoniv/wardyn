@@ -98,6 +98,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Two terminal panes opened while a sandbox is still preparing no longer both start the assistant.
 - AI composer on a phone: the draft bar counts the draft as it stands, after discards and edits, and a finished conversation's draft is no longer kept in the tab once you leave the composer.
 - Moving a run (not yet available): the move archive now tells apart file or link names that differ only in bytes that are not valid UTF-8, and refuses extra data after its manifest.
+- With `WARDYN_AUDIT_RETENTION_AUTODROP` on, a failed write of `WARDYN_AUDIT_RETENTION_DAYS` no longer lets the sweeper drop audit partitions under the window stored before, which can be shorter. The sweeper leader writes the window at every daily sweep and drops only when that sweep's write lands.
 
 ### Corrections to earlier notes
 
