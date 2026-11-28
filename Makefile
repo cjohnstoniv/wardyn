@@ -657,9 +657,11 @@ staticcheck-tagless:
 	@echo "Running staticcheck (tagless)..."
 	go run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) ./...
 
+# The -tags docker pass peaks closest to a hosted runner's memory and has lost the runner (#4247): a soft memory
+# limit and a lower GOGC make the collector run sooner, trading some time for a lower peak. Both can be overridden.
 staticcheck-docker:
 	@echo "Running staticcheck (-tags docker)..."
-	go run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) -tags docker ./...
+	GOGC=$${GOGC:-50} GOMEMLIMIT=$${GOMEMLIMIT:-10GiB} go run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) -tags docker ./...
 
 staticcheck-k8s:
 	@echo "Running staticcheck (-tags docker,k8s)..."
