@@ -93,6 +93,7 @@ SELECT lineage_jti, lineage_prev, false, lineage_revoke FROM run_pause_revokes
 
 func (s PG) CutRunTokenLineage(ctx context.Context, id uuid.UUID, gen int64) (CutLineage, error) {
 	var c CutLineage
+	// Every caller holds the run's lock (the api's lockRunOp), so no two passes for one run interleave here.
 	err := s.Pool.QueryRow(ctx, cutRunTokenLineageSQL, id, TokenCutPrefix+strconv.FormatInt(gen, 10), gen).Scan(&c.JTI, &c.Prev, &c.Cut, &c.Revoked)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CutLineage{}, fmt.Errorf("store: cut run token lineage: run %s not found", id)
@@ -105,6 +106,7 @@ func (s PG) CutRunTokenLineage(ctx context.Context, id uuid.UUID, gen int64) (Cu
 }
 
 func (s PG) RecordLineageRevoked(ctx context.Context, id uuid.UUID, gen int64, revoked string) error {
+	// Every caller holds the run's lock (the api's lockRunOp), so no two passes for one run interleave here.
 	tag, err := s.Pool.Exec(ctx, `UPDATE run_pause_revokes SET lineage_revoke = $3 WHERE run_id = $1 AND pause_gen = $2`, id, gen, revoked)
 	if err != nil {
 		return fmt.Errorf("store: record lineage revoke: %w", err)
@@ -155,6 +157,7 @@ WITH ended AS (UPDATE approvals SET state = 'EXPIRED'
 SELECT id FROM ended`
 
 func (s PG) EndRunCredentialLeases(ctx context.Context, id uuid.UUID, gen int64) ([]uuid.UUID, error) {
+	// Every caller holds the run's lock (the api's lockRunOp), so no two passes for one run interleave here.
 	rows, err := s.Pool.Query(ctx, endRunCredentialLeasesSQL, id, string(types.ScopeRun), gen)
 	if err != nil {
 		return nil, fmt.Errorf("store: end run credential leases: %w", err)
@@ -167,6 +170,7 @@ func (s PG) EndRunCredentialLeases(ctx context.Context, id uuid.UUID, gen int64)
 }
 
 func (s PG) RecordPauseRevoke(ctx context.Context, id uuid.UUID, gen int64, ado string) error {
+	// Every caller holds the run's lock (the api's lockRunOp), so no two passes for one run interleave here.
 	tag, err := s.Pool.Exec(ctx, `UPDATE run_pause_revokes SET revoked_at = now(), ado = $3
 		WHERE run_id = $1 AND pause_gen = $2`, id, gen, ado)
 	if err != nil {
@@ -216,6 +220,7 @@ func (s PG) OwedPauseEvents(ctx context.Context, id uuid.UUID) ([]OwedPauseEvent
 }
 
 func (s PG) MarkPauseEventWritten(ctx context.Context, id, approvalID uuid.UUID) error {
+	// Every caller holds the run's lock (the api's lockRunOp), so no two passes for one run interleave here.
 	if _, err := s.Pool.Exec(ctx, `UPDATE run_pause_owed_events SET written = true WHERE run_id = $1 AND approval_id = $2`,
 		id, approvalID); err != nil {
 		return fmt.Errorf("store: mark pause event written: %w", err)
