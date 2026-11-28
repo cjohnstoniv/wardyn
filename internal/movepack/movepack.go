@@ -28,6 +28,7 @@ import (
 	"hash"
 	"path"
 	"strings"
+	"unicode/utf8"
 )
 
 // The sentinels below are what a move's failure reason is read from; every one names the entry index and
@@ -152,6 +153,11 @@ type record struct {
 	Size   int64  `json:"s"`
 	SHA256 string `json:"h,omitempty"`
 	Link   string `json:"l,omitempty"`
+	// PathHex and LinkHex carry the path and the link target byte for byte when one is not valid UTF-8: JSON writes
+	// every such byte as the same escape, so two names that differ only there would otherwise digest alike. A record
+	// whose names are valid UTF-8 has neither, and digests as it did before.
+	PathHex string `json:"px,omitempty"`
+	LinkHex string `json:"lx,omitempty"`
 }
 
 // digest accumulates the entry records of one stream.
@@ -167,6 +173,12 @@ func (d *digest) add(h Header, sum []byte) {
 	r := record{Path: h.Path, Type: h.Type, Mode: h.Mode, Size: h.Size, Link: h.Link}
 	if h.Type == TypeFile {
 		r.SHA256 = hex.EncodeToString(sum)
+	}
+	if !utf8.ValidString(h.Path) {
+		r.PathHex = hex.EncodeToString([]byte(h.Path))
+	}
+	if !utf8.ValidString(h.Link) {
+		r.LinkHex = hex.EncodeToString([]byte(h.Link))
 	}
 	b, _ := json.Marshal(r) // a struct of strings and integers always marshals
 	d.h.Write(append(b, '\n'))

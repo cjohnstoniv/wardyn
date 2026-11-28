@@ -279,6 +279,10 @@ func (r *Reader) readManifest() error {
 	if err := dec.Decode(&m); err != nil {
 		return fmt.Errorf("%w: the manifest does not parse: %v", ErrDigestMismatch, err)
 	}
+	// The line is that one object and its newline: anything else on it is a damaged trailer.
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("%w: the manifest line holds more than its object", ErrDigestMismatch)
+	}
 	if len(m.Skipped) > maxSkipped {
 		return fmt.Errorf("%w: over %d skipped files", ErrCarriedTooLarge, maxSkipped)
 	}
