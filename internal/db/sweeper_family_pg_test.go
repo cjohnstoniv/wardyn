@@ -432,13 +432,21 @@ func TestFamilyFreedTakenWithoutSpreadingWait_PG(t *testing.T) {
 	// round's take of a freed family the claim under test.
 	waitFor(t, "n2 to find each of n1's families held", 15*time.Second, func() bool { return promptOthers(n2) })
 
-	// n1 dies: its session ends, and so does its process.
+	// n1 dies: its session ends, and so does its process. The bound runs from the session's end, across stop1's
+	// join, and a takeover first seen after it fails even though it was seen.
+	start := time.Now()
+	deadline := start.Add(2*retry + 500*time.Millisecond)
 	terminate(t, probe, electionPID(t, n1))
 	stop1()
-	start := time.Now()
-	waitFor(t, "n2 to lead all four within two rounds", 2*retry+500*time.Millisecond, func() bool {
-		return len(ledFamilies(n2)) == len(SweeperFamilies)
-	})
+	for len(ledFamilies(n2)) != len(SweeperFamilies) {
+		if time.Now().After(deadline) {
+			t.Fatalf("n2 led %v %s after n1's session ended; want all four within two rounds", ledFamilies(n2), time.Since(start))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if seen := time.Now(); seen.After(deadline) {
+		t.Fatalf("n2 was first seen leading all four %s after n1's session ended; want within %s", seen.Sub(start), deadline.Sub(start))
+	}
 	t.Logf("n2 took n1's families in %s", time.Since(start))
 
 	// n2's own session ends: it retakes all four in its first round after redialling.
