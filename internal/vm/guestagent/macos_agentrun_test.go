@@ -579,3 +579,40 @@ func TestAgentRunPrepareLeavesTheOtherModesRefused(t *testing.T) {
 		}
 	}
 }
+
+// A resume id in WARDYN_HARNESS_RESUME_ID starts Claude Code on that conversation (--resume before -p) and Codex on
+// `codex exec resume <id>`; a value that is not an id is ignored. Not yet tried on a real Mac.
+func TestMacAgentRun_ResumeIdClaude(t *testing.T) {
+	const id = "0b5c8e1a-3f2d-4c6b-9a7e-1d2f3a4b5c6d"
+	r := newLaunchRig(t, map[string]string{"WARDYN_HARNESSES": "claude-code", "WARDYN_HARNESS_RESUME_ID": id})
+	if code := r.a.Main([]string{"t"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, r.stderr.String())
+	}
+	if want := []string{"claude", "--resume", id, "-p", "t", "--output-format", "text", "--dangerously-skip-permissions"}; !slices.Equal(r.execArgv[:len(want)], want) {
+		t.Fatalf("argv %q", r.execArgv)
+	}
+}
+
+func TestMacAgentRun_ResumeIdCodex(t *testing.T) {
+	const id = "0b5c8e1a-3f2d-4c6b-9a7e-1d2f3a4b5c6d"
+	r := newLaunchRig(t, map[string]string{"WARDYN_HARNESSES": "codex-cli", "WARDYN_HARNESS_RESUME_ID": id, "WARDYN_CODEX_MODEL": "gpt-x"})
+	if code := r.a.Main([]string{"t"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, r.stderr.String())
+	}
+	if want := []string{"codex", "exec", "resume", id, "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", "-m", "gpt-x", "t"}; !slices.Equal(r.execArgv, want) {
+		t.Fatalf("argv %q", r.execArgv)
+	}
+}
+
+func TestMacAgentRun_ResumeIdRefusesANonId(t *testing.T) {
+	for _, bad := range []string{"", "--dangerously-skip-permissions", "0B5C8E1A-3F2D-4C6B-9A7E-1D2F3A4B5C6D", "0b5c8e1a-3f2d-4c6b-9a7e-1d2f3a4b5c6d\n", "../../etc/passwd-aaaaaaaaaaaaaaaaaaaaaa", "0b5c8e1a"} {
+		r := newLaunchRig(t, map[string]string{"WARDYN_HARNESSES": "claude-code", "WARDYN_HARNESS_RESUME_ID": bad})
+		if code := r.a.Main([]string{"t"}); code != 0 || slices.Contains(r.execArgv, "--resume") {
+			t.Fatalf("id %q: exit %d, argv %q", bad, code, r.execArgv)
+		}
+		r = newLaunchRig(t, map[string]string{"WARDYN_HARNESSES": "codex-cli", "WARDYN_HARNESS_RESUME_ID": bad})
+		if code := r.a.Main([]string{"t"}); code != 0 || slices.Contains(r.execArgv, "resume") {
+			t.Fatalf("id %q: exit %d, argv %q", bad, code, r.execArgv)
+		}
+	}
+}
