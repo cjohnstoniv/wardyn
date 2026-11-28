@@ -87,12 +87,13 @@ func (s *Server) pauseStop(ctx context.Context, run types.AgentRun, actorType ty
 	if run.PausedAt != nil {
 		s.thawForStop(ctx, cur) // an exec into a frozen sandbox is refused; the end thaws again
 	}
-	rec := pauseReceiptOf(cur, s.flushAgent(ctx, cur, flushStop))
+	flush, exited := s.flushAgent(ctx, cur, flushStop)
+	rec := pauseReceiptOf(cur, flush)
 	data := map[string]any{"reason": reason, "paused_reason": types.PauseStopped, "method": "stop", "flush": rec.Flush, "gen": rec.Gen}
 	wipeFailed, err := s.endStoppedSandbox(ctx, cur)
 	switch {
-	case errors.Is(err, runner.ErrEndUnsupported) && rec.Flush == flushOK:
-		// The flush saw every process but PID 1 exit, so the row keeps its stopped mark and its owed start, and
+	case errors.Is(err, runner.ErrEndUnsupported) && exited:
+		// The flush saw every process but PID 1 exit (whether or not its sync did), so the row keeps its stopped mark and its owed start, and
 		// the record is done.
 		clearIntent()
 		data["error"] = "end_unsupported_after_flush"
@@ -183,7 +184,7 @@ func (s *Server) settleStopped(ctx, lctx, mctx context.Context, cur types.AgentR
 	_, err = s.endStoppedSandbox(mctx, cur)
 	switch {
 	case errors.Is(err, runner.ErrEndUnsupported):
-		if flush := s.flushAgent(lctx, cur, flushStop); flush != flushOK {
+		if flush, exited := s.flushAgent(lctx, cur, flushStop); !exited {
 			slog.WarnContext(ctx, "wardynd: a stopped pause's runtime cannot end its sandbox and its agent's exit is not confirmed",
 				slog.String("run_id", cur.ID.String()), slog.String("flush", flush))
 			return false

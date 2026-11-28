@@ -871,7 +871,7 @@ const (
 	reasonRunPauseInSignin         = "run_pause_in_signin"         // a desktop sign-in is in progress in the run
 	reasonRunPauseAlreadyStopped   = "run_pause_already_stopped"   // the run is already paused with its agent stopped
 	reasonRunPausedByPerson        = "run_paused_by_person"        // a person paused the run; only Resume resumes it
-	reasonRunPauseFailed           = "run_pause_failed"            // a freeze, flush, end or store call failed
+	reasonRunPauseFailed           = "run_pause_failed"            // a freeze, end or store call failed; a failed flush alone still pauses
 	reasonRunPauseChanged          = "run_pause_changed"           // the run's pause changed while Resume was starting
 	reasonResumeMoveInFlight       = "resume_move_in_flight"       // a move holds the run; it resumes at its destination
 	reasonRunResumeMoveUnreadable  = "run_resume_move_unreadable"  // whether a move holds the run could not be read

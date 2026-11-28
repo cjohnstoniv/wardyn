@@ -1487,7 +1487,7 @@ sending `error` alone — completing the sweep this issue tracks:
 | `run_pause_in_signin` | `POST /runs/{id}/pause`, `409`: a desktop sign-in is in progress in the run. |
 | `run_pause_already_stopped` | `POST /runs/{id}/pause`, `409`: the run is already paused with its agent stopped. |
 | `run_paused_by_person` | The refusal a person's pause gives a door that would resume the run on presence (`run_pause_person.go`, `409`): only `POST /runs/{id}/resume` resumes it. The ssh gateway shows its sentence; the attach, desktop and in-sandbox UI doors answer their own resume failure. |
-| `run_pause_failed` | `POST /runs/{id}/pause`, `502`: a freeze, the flush, the sandbox's stop or a store call failed; try again. |
+| `run_pause_failed` | `POST /runs/{id}/pause`, `502`: a freeze, the sandbox's stop or a store call failed; try again. A failed flush alone is not one: the pause answers `200`, and its `flush` is `ok` only when `sync` exited 0, else `timeout`, `failed` or `unsupported`. |
 | `run_pause_changed` | `POST /runs/{id}/resume`, `409`: the run's pause changed while Resume was starting; resume it again. |
 | `resume_move_in_flight` | `POST /runs/{id}/resume`, `409`: a move holds the run; it resumes at its destination. |
 | `run_resume_move_unreadable` | `POST /runs/{id}/resume`, `503`: whether a move holds the run could not be read; try again. |
