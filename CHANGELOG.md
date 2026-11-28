@@ -29,6 +29,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A policy can hold a review push on an unattended run for an approver's decision with `push_rules.hold_unattended: hold`; an organisation or unit can refuse that in its ceiling (#3926).
 - `sponsor_cap` on a service identity (`wardyn service-identity create|update --sponsor-cap`), off by default: each request is capped by what the same request would give the identity's sponsor (#4073).
 - An MCP server that starts from a command now runs in a sandbox of its own. The run page lists each one with its state, Restart and Stop, and your organisation's Local MCP servers setting turns the feature on or off.
+- A unit can have a candidate egress allowlist (`PUT /governance/units/{id}/egress-candidate`, migration `0445_governance_unit_egress_candidates`) that is checked against every allowed request of its runs without enforcing anything: each `egress.allow` row records the list's revision and `listed`, `would_deny` or `brokered`, and Walls counts them per unit. A proxy from an earlier release refuses the runs of a unit that has one; clearing the candidate undoes that.
 
 ### Changed
 
@@ -247,6 +248,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   its own, with `WARDYN_MCP_OWN_SANDBOX` on and your organisation's Local MCP servers setting On. Its sandbox gets
   none of the run's files, so add the hosts it needs, including the package registry for an `npx` server. End any
   run that uses one before you upgrade: a revive afterwards does not restart it.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0445_governance_unit_egress_candidates` grants `SELECT, INSERT, UPDATE, DELETE` on `governance_unit_egress_candidates` to every role that was granted `UPDATE` on `governance_units`, other than that table's owner. If the app role is not one of those roles or a member of one, grant it the same on the table as soon as the migration has run. Until then no candidate allowlist can be set, cleared or read, and no run starts.
+- A unit's candidate allowlist needs this release's proxy image. A pinned earlier proxy refuses the config of a run whose unit has one, so that run does not start there. Runs of every other unit are unchanged. Move the proxy image first, or clear the candidate.
 
 ## [0.11.0-rc.5] — 2026-11-27
 

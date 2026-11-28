@@ -1233,6 +1233,10 @@ var routeMatrix = map[string]classifiedRoute{
 	// device (a `wdd_` device bearer on its own {id} only)
 	"POST /api/v1/devices/{id}/audit":     {class: classDevice},
 	"POST /api/v1/devices/{id}/heartbeat": {class: classDevice},
+
+	// a unit's candidate egress allowlist (governance_egress_candidate.go): the unit-admin tier, applied at once
+	"PUT /api/v1/governance/units/{id}/egress-candidate":    {class: classUnit},
+	"DELETE /api/v1/governance/units/{id}/egress-candidate": {class: classUnit},
 }
 
 // routeParamRe matches a chi path parameter segment like "{id}" or "{runID}".

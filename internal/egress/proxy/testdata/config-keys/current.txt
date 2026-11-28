@@ -53,6 +53,9 @@ decision_sink.spki_sha256
 decision_sink.url
 decision_spool_dir
 disable_model_usage
+egress_candidate
+egress_candidate.allowed_domains
+egress_candidate.revision
 forge_hosts
 gateway_identity
 gateway_identity.audience
@@ -221,6 +224,7 @@ policy.push_rules.deny_all
 policy.push_rules.deny_new_executables
 policy.push_rules.deny_paths
 policy.push_rules.hold_seconds
+policy.push_rules.hold_unattended
 policy.push_rules.max_file_size_mib
 policy.push_rules.max_inspect_pack_mib
 policy.push_rules.require_review_paths
@@ -256,6 +260,7 @@ push_rule_base.deny_all
 push_rule_base.deny_new_executables
 push_rule_base.deny_paths
 push_rule_base.hold_seconds
+push_rule_base.hold_unattended
 push_rule_base.max_file_size_mib
 push_rule_base.max_inspect_pack_mib
 push_rule_base.require_review_paths
@@ -269,6 +274,7 @@ push_rule_sets.rules.deny_all
 push_rule_sets.rules.deny_new_executables
 push_rule_sets.rules.deny_paths
 push_rule_sets.rules.hold_seconds
+push_rule_sets.rules.hold_unattended
 push_rule_sets.rules.max_file_size_mib
 push_rule_sets.rules.max_inspect_pack_mib
 push_rule_sets.rules.require_review_paths

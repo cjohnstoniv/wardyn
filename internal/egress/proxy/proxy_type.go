@@ -42,6 +42,10 @@ type Proxy struct {
 	portRule string
 	vmFlows  vmFlows
 	engine   bool // a via_org engine's proxy (serverHooks.start): its relay lane is WithRelayLane's
+
+	// candidate is the unit's candidate allowlist, nil when it has none (candidate.go).
+	candidate *candidate
+
 	// evaluator decides the host allow/deny/unknown verdict + method (pluggable
 	// seam). Defaults to the builtin RunPolicySpec evaluator. The IP guard,
 	// approval FSM, IP vetting, and injection stay hardwired in evaluate().

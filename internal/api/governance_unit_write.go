@@ -72,15 +72,16 @@ type governanceUnitRequest struct {
 
 // unitReadOnly is the server-set fields of a unit as GET /governance shows it (governanceUnitView).
 type unitReadOnly struct {
-	ID             json.RawMessage `json:"id,omitempty"`
-	CreatedAt      json.RawMessage `json:"created_at,omitempty"`
-	UpdatedAt      json.RawMessage `json:"updated_at,omitempty"`
-	CreatedBy      json.RawMessage `json:"created_by,omitempty"`
-	Kind           json.RawMessage `json:"kind,omitempty"`
-	Depth          json.RawMessage `json:"depth,omitempty"`
-	Effective      json.RawMessage `json:"effective,omitempty"`
-	People         json.RawMessage `json:"people,omitempty"`
-	PathProvenance json.RawMessage `json:"path_provenance,omitempty"`
+	ID              json.RawMessage `json:"id,omitempty"`
+	CreatedAt       json.RawMessage `json:"created_at,omitempty"`
+	UpdatedAt       json.RawMessage `json:"updated_at,omitempty"`
+	CreatedBy       json.RawMessage `json:"created_by,omitempty"`
+	Kind            json.RawMessage `json:"kind,omitempty"`
+	Depth           json.RawMessage `json:"depth,omitempty"`
+	Effective       json.RawMessage `json:"effective,omitempty"`
+	People          json.RawMessage `json:"people,omitempty"`
+	PathProvenance  json.RawMessage `json:"path_provenance,omitempty"`
+	EgressCandidate json.RawMessage `json:"egress_candidate,omitempty"`
 }
 
 // compositionRequest is the parsed composition members. Each pair is (set, value): not set keeps the
@@ -117,6 +118,9 @@ type governanceUnitView struct {
 	// person homed in this unit (contextWalls). Absent on the unit write responses, to a caller below
 	// the security tier (a unit admin), and when the unit has no effective walls.
 	PathProvenance knobProvenance `json:"path_provenance,omitempty"`
+	// EgressCandidate is, on GET /governance only, the unit's candidate allowlist (governance_egress_candidate.go).
+	// Absent on the unit write responses and when the unit has none.
+	EgressCandidate *unitEgressCandidateView `json:"egress_candidate,omitempty"`
 }
 
 // governanceEffective is a profile's composed content. Warnings and Error carry base-level detail
@@ -953,27 +957,6 @@ func (s *Server) handleDeleteGovernanceUnit(w http.ResponseWriter, r *http.Reque
 		s.recordGovernanceBypass(r, govKindUnit, id.String(), "success", nil)
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// defaultUnitReadonlyMsg is the refusal of a write to the Default unit.
-const defaultUnitReadonlyMsg = "The Default unit is set by WARDYN_DEFAULT_POLICY; change that and redeploy"
-
-// defaultUnitWriteRefusal is the 409 for a write to id when id is the Default unit, else nil. Its walls
-// are the deployment default, read at resolve, so no stored write could change them.
-func defaultUnitWriteRefusal(id uuid.UUID) *unitWriteError {
-	if id != store.DefaultUnitID {
-		return nil
-	}
-	return writeRefusal(http.StatusConflict, reasonGovernanceUnitDefaultReadonly, "%s", defaultUnitReadonlyMsg)
-}
-
-// refuseDefaultUnitWrite writes defaultUnitWriteRefusal and reports true when there is one.
-func refuseDefaultUnitWrite(w http.ResponseWriter, id uuid.UUID) bool {
-	if e := defaultUnitWriteRefusal(id); e != nil {
-		writeErrorReason(w, e.status, e.reason, e.msg)
-		return true
-	}
-	return false
 }
 
 // writeUnitDeleteError answers a failed profile delete (or a dry run of one) and reports true, or
