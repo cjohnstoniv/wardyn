@@ -231,8 +231,14 @@ export function ComposerScreen() {
       current.current = s;
       made.current.add(session.id);
       // A session that took over from another (Try again) keeps what the person accepted and edited.
-      if (takesOver.current) carryKept(takesOver.current, session.id);
+      const from = takesOver.current;
       takesOver.current = null;
+      if (from) {
+        carryKept(from, session.id);
+        // What is carried has moved, so the session taken over keeps nothing here, and a retry chain no ids or clocks.
+        releaseKept(from);
+        made.current.delete(from);
+      }
       setLetters(session.letters ?? preview.letters ?? {});
       setPhase({ name: "session", session });
       const read = (after: number) => {

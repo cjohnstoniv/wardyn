@@ -20,8 +20,8 @@ export interface ComposerChatProps {
   items: readonly ChatItem[];
   /** The session on screen's letters, for its own items only (gen). */
   letters: Readonly<Record<string, string>>;
-  /** The gen of the session `letters` are from: an item carried from an earlier session keeps its letters as typed,
-   *  since the same letter can name another person there. */
+  /** The gen of the session on screen: an item carried from an earlier session keeps its letters as typed, since the
+   *  same letter can name another person there, and never says "checked again" from this session's checks. */
   gen: number;
   turns: readonly TurnUsage[];
   /** False while the assistant is not ready, or the chat has ended: nothing can be sent. */
@@ -60,7 +60,7 @@ export function ComposerChat({ items, letters, gen, turns, canSend, onSend, sess
               <ToolLine item={it} usage={usageAfter(turns, it)} />
             ) : it.kind === "system" ? (
               <p data-testid="composer-message-system" role="status" className="text-meta text-muted-foreground">
-                {(it.fields.every((f) => checked.has(f)) ? T.YOU_CHANGED : T.YOU_CHANGED_PENDING)(it.fields.map(sectionLabel).join(", "))}
+                {(it.gen === gen && it.fields.every((f) => checked.has(f)) ? T.YOU_CHANGED : T.YOU_CHANGED_PENDING)(it.fields.map(sectionLabel).join(", "))}
               </p>
             ) : (
               <p
