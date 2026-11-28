@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,15 +35,16 @@ const (
 
 // mcpDispatchStore is dispatch's store with the run's component snapshot, its MCP rows, its owner's walls
 // (whose read fails while wallsErr is set), its kept proxy config and, for a restart, a run read that fails
-// while getRunErr is set and a containment held while pending is.
+// while getRunErr is set and a containment held while pending is. A test flips those two while the dispatch's
+// completion watcher reads them, so they are atomic.
 type mcpDispatchStore struct {
 	*dispatchTestStore
 	*mcpRowsMem
 	store.ComponentStore
 	comps     []types.RunComponent
 	wallsErr  error
-	getRunErr error
-	pending   bool
+	getRunErr atomic.Bool
+	pending   atomic.Bool
 	cfgMu     sync.Mutex
 	proxyCfg  []byte
 	putErr    func() error // when set, PutRunProxyConfig fails with what it answers
@@ -61,8 +63,8 @@ var (
 )
 
 func (s *mcpDispatchStore) GetRun(ctx context.Context, id uuid.UUID) (types.AgentRun, error) {
-	if s.getRunErr != nil {
-		return types.AgentRun{}, s.getRunErr
+	if s.getRunErr.Load() {
+		return types.AgentRun{}, errors.New("database unavailable")
 	}
 	return s.dispatchTestStore.GetRun(ctx, id)
 }
@@ -95,7 +97,7 @@ func (s *mcpDispatchStore) PurgeTerminalRunProxyConfigs(context.Context) (int64,
 }
 
 func (s *mcpDispatchStore) GetRunContainmentPending(context.Context, uuid.UUID) (store.RunContainmentPendingRow, error) {
-	if s.pending {
+	if s.pending.Load() {
 		return store.RunContainmentPendingRow{}, nil
 	}
 	return store.RunContainmentPendingRow{}, store.ErrNotFound

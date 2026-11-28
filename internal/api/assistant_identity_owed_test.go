@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"runtime"
 	"sync"
@@ -25,9 +26,10 @@ type assistantOwedRow struct {
 	due time.Time
 }
 
-// assistantOwedStore keeps the owed identity revokes in memory on its own clock. Its run insert refuses at the
-// person's limit while refuse is set, and ends its goroutine before the insert while crash is set, as a server
-// that stops there does. addErr fails every record, and the first delFail deletes fail.
+// assistantOwedStore keeps the owed identity revokes in memory on its own clock. While refuse is set, its run
+// insert refuses a run that carries a limit of one at the person's limit and fails any other run as unexpected.
+// While crash is set it ends its goroutine before the insert, as a server that stops there does. addErr fails
+// every record, and the first delFail deletes fail.
 type assistantOwedStore struct {
 	*govEscapeStore
 	mu      sync.Mutex
@@ -55,7 +57,10 @@ func (o *assistantOwedStore) CreateRun(ctx context.Context, run types.AgentRun) 
 		runtime.Goexit()
 	}
 	if refuse {
-		return types.AgentRun{}, &store.ConcurrentRunLimitError{Limit: 1, Active: 1}
+		if run.ConcurrentRunLimit != 1 {
+			return types.AgentRun{}, fmt.Errorf("unexpected insert of run %s with limit %d", run.ID, run.ConcurrentRunLimit)
+		}
+		return types.AgentRun{}, &store.ConcurrentRunLimitError{Limit: run.ConcurrentRunLimit, Active: 1}
 	}
 	return o.govEscapeStore.CreateRun(ctx, run)
 }
@@ -272,9 +277,7 @@ func TestAssistantStartPastItsDeadlineAtTheMintMintsNothing(t *testing.T) {
 func TestAssistantRefusedStartsRevokeIsRetriedUntilItSucceeds(t *testing.T) {
 	// The insert counts only a run that carries its creator's limit, which a step run does only under a profile
 	// that sets max_concurrent_runs: the person's profile holds them to one run.
-	profile := &types.GovernanceUnit{ID: uuid.New(), Name: "one-at-a-time", Ceiling: govDeployment(),
-		Limits: types.GovernanceLimits{MaxConcurrentRuns: 1}}
-	srv, owed, spy := assistantOwedFixtureWith(t, &capStore{govProfile: profile, govTier: types.CapabilitySubjectGroup, govHasGroupTier: true})
+	srv, owed, spy := assistantOwedFixtureWith(t, assignedStore(limitsProfile("one-at-a-time", types.GovernanceLimits{MaxConcurrentRuns: 1})))
 	owed.set(func(o *assistantOwedStore) { o.refuse = true })
 	start := func() {
 		t.Helper()

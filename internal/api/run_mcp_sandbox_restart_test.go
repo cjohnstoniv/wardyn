@@ -182,7 +182,7 @@ func TestMCPWatcherNoRestartAfterCut(t *testing.T) {
 		{"revive in flight", func(f *mcpDispatchFixture) { f.srv.reviving.Store(f.run.ID, struct{}{}) }, false},
 		{"containment pending", func(f *mcpDispatchFixture) {
 			f.setRun(func(r *types.AgentRun, _ *types.RunState) { r.Placement, r.RunnerID = types.PlacementLocal, &runner1 })
-			f.st.pending = true
+			f.st.pending.Store(true)
 		}, false},
 		{"running, no cut", func(*mcpDispatchFixture) {}, true},
 	} {
@@ -210,7 +210,7 @@ func TestMCPWatcherNoRestartAfterCut(t *testing.T) {
 	t.Run("store read error", func(t *testing.T) {
 		f := newMCPRestartFixture(t)
 		f.crash()
-		f.st.getRunErr = errors.New("database unavailable")
+		f.st.getRunErr.Store(true)
 		f.pass()
 		if _, ok := f.srv.mcpCreateAllowed(context.Background(), f.run); ok || f.sbx.count("create") != 1 {
 			t.Fatalf("a read error allowed a create (creates %d)", f.sbx.count("create"))
@@ -324,7 +324,7 @@ func TestMCPRestartRouteRefusedOnLostRun(t *testing.T) {
 		},
 		"containment pending": func(f *mcpDispatchFixture) {
 			f.setRun(func(r *types.AgentRun, _ *types.RunState) { r.Placement, r.RunnerID = types.PlacementLocal, &rn })
-			f.st.pending = true
+			f.st.pending.Store(true)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
