@@ -266,7 +266,7 @@ measure() {
 # window's end, and the control answered inside the window. pipe= lists what C did, in order; session= is not tried.
 I5_SILENT_SECS=${I5_SILENT_SECS:-40}
 measure_silent() {
-	local c=$1 policy=$2 label=$3 ctl=$1-ctl port=none out rc left seen="" obs cpid end alive=no
+	local c=$1 policy=$2 label=$3 ctl=$1-ctl port=none out rc left seen="" obs cpid end alive=no reached=no
 	run_c "$c"
 	run_c "$ctl"
 	install_policy "$c" "$policy"
@@ -286,12 +286,14 @@ measure_silent() {
 	while left=$((end - SECONDS)); ((left > 0)); do
 		rc=0
 		out=$(timeout "$left" docker exec -i -u 1000:1000 "$c" wardyn-signin cdp --agent Browser.getVersion 2>&1) || rc=$?
+		# reached: the target's control socket answered this request, so the command reached its browser. A 124 is
+		# only the window ending, and counts as silence after a reached request, never as one.
 		case $rc:$out in
 		0:*) obs=answered ;;
 		124:*) obs=no-answer ;;
-		*"did not answer within"*) obs=no-answer ;;
+		*"did not answer within"*) obs=no-answer reached=yes ;;
 		*'"code":'*) obs=answered ;;
-		*EOF* | *"file already closed"* | *"broken pipe"*) obs=closed ;;
+		*EOF* | *"file already closed"* | *"broken pipe"*) obs=closed reached=yes ;;
 		*"the browser is not running"*) obs="" ;;
 		*) kill "$cpid" 2>/dev/null || true; fail "$label unrecognised cdp --agent output: rc=$rc $out" ;;
 		esac
@@ -305,7 +307,7 @@ measure_silent() {
 	done
 	docker exec "$c" pgrep -x chromium >/dev/null || fail "$label browser not alive at the window's end (pipe=${seen:-none})"
 	wait "$cpid" || fail "$label control did not answer Browser.getVersion within ${I5_SILENT_SECS}s"
-	[ -n "$seen" ] || fail "$label cdp --agent never reached the browser within ${I5_SILENT_SECS}s (last: rc=${rc:-none} ${out:-})"
+	[ "$reached" = yes ] || fail "$label cdp --agent never reached the browser within ${I5_SILENT_SECS}s (last: rc=${rc:-none} ${out:-})"
 	if port_opens "$c"; then port=listening; fi
 	echo "MEASURE $label pipe=$seen session=untried port=$port"
 	pass "$label no CDP answer within ${I5_SILENT_SECS}s while the browser was alive and the matched control answered ($seen)"
