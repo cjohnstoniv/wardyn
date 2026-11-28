@@ -475,6 +475,7 @@ type runRowInput struct {
 func newRunRow(ctx context.Context, in runRowInput) types.AgentRun {
 	req, f, placed := in.req, in.f, in.placed
 	operatorOwned := operatorOwnedRequest(ctx)
+	governed := !f.ceiling.Operator
 	service, _ := frozenRunService(req.Service)                               // serviceRefusal has already held it valid
 	imageInput := f.windowsImageInput(createDigestInput(req, f.carriedImage)) // what the digest rule was asked about, for a revive to ask again
 	return types.AgentRun{
@@ -522,6 +523,7 @@ func newRunRow(ctx context.Context, in runRowInput) types.AgentRun {
 		Preset:          req.Preset,
 		PresetVersion:   req.PresetVersion,
 		OperatorOwned:   operatorOwned,
+		LaunchGoverned:  &governed,
 		BreakGlass:      breakGlassReason(ctx) != "",
 		CreatedVia:      createdVia(ctx),
 		CreatedViaActor: createdViaActor(ctx),

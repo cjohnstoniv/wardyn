@@ -553,6 +553,8 @@ func (s *Server) queueLaunch(st *queuedStart, req createRunRequest, ceiling gove
 		return &queueEnd{hint: queueStartFailedHint}
 	}
 	imageInput := createDigestInput(req, f.carriedImage) // what this start's fold held to the digest rule, for a revive
+	// The start's own ceiling (queueGovernance) decides, not the enqueue's record.
+	governed := !ceiling.Operator
 	started, ok, err := qs.StartQueuedRun(st.ctx, run.ID, store.QueueStart{
 		SPIFFEID: id.SPIFFEID, TokenJTI: id.JTI, ConfinementClass: f.enforced, ModelProviderID: f.mpChoice.provider.ID, AutonomyLevel: f.autonomy.Level, InnerWalls: f.innerWalls,
 		EndsAt: anchor.EndsAt, WaitBudgetSec: anchor.WaitBudgetSec, RunLimits: anchor.RunLimits, UnitID: anchor.UnitID, RestrictionIDs: anchor.RestrictionIDs,
@@ -561,6 +563,7 @@ func (s *Server) queueLaunch(st *queuedStart, req createRunRequest, ceiling gove
 		EvidenceSource: placed.EvidenceSource, RunnerPoolExecutor: placed.RunnerPoolExecutor, RunnerFallbacks: f.place.otherRunners(f.enforced, placed.RunnerID),
 		RemoteFallbacks: f.place.otherRemotes(f.enforced, placed.RunnerPoolExecutor), Reserved: f.place.reserved(f.mainDrive),
 		ImageInput:     &imageInput,
+		LaunchGoverned: &governed,
 		ImageAdmission: f.admission,  // the start checked the image again; it dispatches under this verdict
 		Containers:     f.containers, // the start checked each extra's image again; it dispatches under these verdicts
 		WallPreset:     f.source.wallPreset,

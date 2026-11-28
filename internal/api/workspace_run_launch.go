@@ -197,6 +197,8 @@ func (s *Server) newStepRun(ctx context.Context, runID uuid.UUID, actor, task st
 	if s.poolsPlaceRuns() {
 		run.Placement = types.PlacementRemote
 	}
+	governed := !gov.ceiling.Operator
+	run.LaunchGoverned = &governed
 	s.captureRunLimits(&run, gov.ceiling, nil)
 	if gov.counted && gov.ceiling.Unit != nil {
 		run.ConcurrentRunLimit = gov.ceiling.Limits.MaxConcurrentRuns
