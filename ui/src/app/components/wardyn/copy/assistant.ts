@@ -211,7 +211,7 @@ export const ASSISTANT = {
   REPLAY_RUN: "Run", // PROPOSED
   REPLAY_OUTCOME: "Would have been refused", // PROPOSED
 
-  // ---- the review page: the reviewer's own assistant ----
+  // ---- the review page: the assistant for the person reading a change ----
   // Each string below is drawn on the change-review board and marked PROPOSED until the mock check records its decision.
   REVIEW_TITLE: "Review assistant", // PROPOSED: change-review board
   REVIEW_STAMP: (provider: string, time: string) => `for you · ${provider} · ${time}`, // PROPOSED: change-review board

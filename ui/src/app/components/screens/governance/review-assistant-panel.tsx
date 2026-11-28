@@ -3,9 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// The reviewer's own assistant on a change's page. It asks whether the assistant is ready for the review purpose and
-// shows what would be sent, and nothing else leaves until the reviewer asks: a session, its run and its stream start
-// on the first question. Its text is the reviewer's alone and never feeds the verdict, the risk or the approvals the
+// The assistant for the person reading a change, on its page. It asks whether the assistant is ready for the review
+// purpose and shows what would be sent, and nothing else leaves until they ask: a session, its run and its stream
+// start on the first question. Its text is theirs alone and never feeds the verdict, the risk or the approvals the
 // page shows. It has no tool of its own to decide, change or draft anything; the chat is plain text.
 import * as React from "react";
 import { Link } from "react-router-dom";
@@ -195,7 +195,7 @@ export function ReviewAssistantPanel({ change }: { change: GovernanceChange }) {
         askEnd: () => assistant.endSession(session.id),
       });
       if (gen.current !== mine) {
-        // The reviewer left while the session was being made: nobody owns it, so it ends.
+        // The person left while the session was being made: nobody owns it, so it ends.
         s.signal("left");
         void s.end();
         return;
@@ -236,7 +236,7 @@ export function ReviewAssistantPanel({ change }: { change: GovernanceChange }) {
       read(0);
     } catch (e) {
       if (gen.current !== mine) return;
-      // What is sent changed since the preview: nothing starts until the reviewer has read it again and asked again.
+      // What is sent changed since the preview: nothing starts until they have read it again and asked again.
       if (e instanceof HttpError && e.reason === "assistant_preview_stale") {
         setText(question);
         await loadPreview(true);

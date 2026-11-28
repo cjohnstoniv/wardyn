@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// The reviewer's own assistant against fakes: nothing leaves before the first question, the session is the review
+// The assistant for the person reading a change, against fakes: nothing leaves before the first question, the session is the review
 // purpose on this change, the panel has no control that decides, changes or drafts, the chat is plain text, and each
 // answer carries the stamp of its own session.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

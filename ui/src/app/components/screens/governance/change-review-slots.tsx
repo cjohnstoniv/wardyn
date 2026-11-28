@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// The mount points on a change's own page, filled with the reviewer's own assistant, the replay against past runs and
+// The mount points on a change's own page, filled with the assistant for the person reading the change, the replay against past runs and
 // the chip for a change drafted with AI. The page imports these and lays them out; none of its own layout lives here.
 // This file holds no copy: every string is in the components it renders.
 import * as React from "react";
