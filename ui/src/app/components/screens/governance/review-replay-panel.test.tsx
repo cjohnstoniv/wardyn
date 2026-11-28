@@ -117,14 +117,16 @@ describe("the replay on a change's page", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it("renders nothing when the assistant is off, and the server's sentence for any other refusal", async () => {
-    replay.mockImplementation(() => Promise.reject(new HttpError(403, "The assistant is off.", "assistant_off")));
+  it("renders nothing when the assistant is off", async () => {
+    replay.mockRejectedValueOnce(new HttpError(403, "The assistant is off.", "assistant_off"));
     const off = show();
     await vi.waitFor(() => expect(replay).toHaveBeenCalled());
     await settle();
     expect(off.container).toBeEmptyDOMElement();
-    off.unmount();
-    replay.mockImplementation(() => Promise.reject(new Error("Could not read the run history.")));
+  });
+
+  it("shows the server's sentence for any other refusal", async () => {
+    replay.mockRejectedValueOnce(new Error("Could not read the run history."));
     show();
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not read the run history.");
   });
