@@ -82,6 +82,7 @@ func TestToolsExecAppItemIsMadeRootsBeforeItsCopy(t *testing.T) {
 		{"zip", []string{"/usr/bin/ditto", "-x", "-k", E + "/item.zip", MacApplications}, [][]string{
 			{"/bin/rm", "-rf", stage},
 			{"/usr/bin/ditto", "-x", "-k", E + "/item.zip", stage},
+			{"/bin/chmod", "-R", "-P", "-N", stage},
 			{"/usr/sbin/chown", "-h", "-R", "-P", "root:wheel", stage},
 			{"/bin/chmod", "-R", "-P", "go-w,ug-s", stage},
 			{"/usr/sbin/chown", "root:admin", stage},
@@ -91,11 +92,12 @@ func TestToolsExecAppItemIsMadeRootsBeforeItsCopy(t *testing.T) {
 		}},
 		{"dmg", []string{"/usr/bin/ditto", E + "/mnt/Tool.app", MacApplications + "/Tool.app"}, [][]string{
 			{"/bin/rm", "-rf", stage},
-			{"/usr/bin/ditto", E + "/mnt/Tool.app", stage + "/Tool.app"},
+			{"/usr/bin/ditto", "--noacl", E + "/mnt/Tool.app", stage + "/Tool.app"},
+			{"/bin/chmod", "-R", "-P", "-N", stage},
 			{"/usr/sbin/chown", "-h", "-R", "-P", "root:wheel", stage},
 			{"/bin/chmod", "-R", "-P", "go-w,ug-s", stage},
 			{"/bin/rm", "-rf", MacApplications + "/Tool.app"},
-			{"/usr/bin/ditto", stage + "/Tool.app", MacApplications + "/Tool.app"},
+			{"/usr/bin/ditto", "--noacl", stage + "/Tool.app", MacApplications + "/Tool.app"},
 		}},
 		{"a package runs as given", []string{"/usr/sbin/installer", "-pkg", E + "/item.pkg", "-target", "/"}, [][]string{
 			{"/usr/sbin/installer", "-pkg", E + "/item.pkg", "-target", "/"},
@@ -149,8 +151,27 @@ func TestToolsExecAppItemIsMadeRootsBeforeItsCopy(t *testing.T) {
 		if w.Code != 200 || !strings.Contains(w.Body.String(), `"exit_code":1`) || !strings.Contains(w.Body.String(), "chown: denied") {
 			t.Fatalf("answer = %d %s, want the chown's exit 1 and output", w.Code, w.Body)
 		}
+		if len(ran) != 4 || slices.ContainsFunc(ran, func(a []string) bool { return strings.HasPrefix(a[len(a)-1], MacApplications) }) {
+			t.Errorf("ran %q, want rm, unpack, ACL strip, chown and no removal or copy in /Applications", ran)
+		}
+	})
+
+	t.Run("a failed ACL strip stops before the copy", func(t *testing.T) {
+		rig := newToolsRig(t)
+		var ran [][]string
+		rig.t.run = func(_ context.Context, argv []string) ([]byte, int, error) {
+			ran = append(ran, argv)
+			if slices.Contains(argv, "-N") {
+				return []byte("chmod: denied\n"), 1, nil
+			}
+			return nil, 0, nil
+		}
+		w := rig.exec("/usr/bin/ditto", E+"/mnt/Tool.app", MacApplications+"/Tool.app")
+		if w.Code != 200 || !strings.Contains(w.Body.String(), `"exit_code":1`) {
+			t.Fatalf("answer = %d %s, want the strip's exit 1", w.Code, w.Body)
+		}
 		if len(ran) != 3 || slices.ContainsFunc(ran, func(a []string) bool { return strings.HasPrefix(a[len(a)-1], MacApplications) }) {
-			t.Errorf("ran %q, want rm, unpack, chown and no removal or copy in /Applications", ran)
+			t.Errorf("ran %q, want rm, unpack, ACL strip and no copy in /Applications", ran)
 		}
 	})
 
