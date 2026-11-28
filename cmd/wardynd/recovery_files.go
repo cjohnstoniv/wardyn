@@ -71,55 +71,58 @@ type recoveryDrive struct {
 	recoveryTree
 }
 
-// recoveryObjectUnknown is ObjectUnknown for a staged home shaped like a portal's folder that no portal
-// allocation of its drive names and no other allocation of it overrides to: a removed portal's folder and
-// such an override live in different objects, so neither is guessed.
-const recoveryObjectUnknown = "the home has a portal folder's shape, but no allocation of the drive names it, so its volume or claim is not known"
+// recoveryObjectUnknown is ObjectUnknown for a staged home of a drive that can hold portal folders, shaped
+// like a portal's folder, that no portal allocation of the drive names: a removed portal's folder lives in
+// its own object, so it is not guessed.
+const recoveryObjectUnknown = "the home has a portal folder's shape, but no portal allocation of the drive names it, so its volume or claim is not known"
 
 // portalHomeShape is the shape of types.DrivePortalHome: p- and 20 lowercase hex characters.
 var portalHomeShape = regexp.MustCompile(`^p-[0-9a-f]{20}$`)
 
-// driveHomes is what a drive's allocations say about its homes: the folders of its portal allocations
-// (types.DrivePortalHome) and the literal homes its other allocations override to.
-type driveHomes struct{ portal, override map[string]bool }
+// drivePortalCapable reports whether d can hold a portal's folder: the rule portalResolvedDrive
+// (internal/api/run_drives_portal.go) mounts one by, a team drive on docker_volume or k8s_pvc_static with
+// no second place. Every other drive's home is a drive object of its own, host_path's <host_root>/<home>
+// among them, whatever its name looks like: a sub or email_local home may be p- and 20 hex characters.
+func drivePortalCapable(d types.UserDrive) bool {
+	return d.Team && d.AltBackend == "" &&
+		(d.Backend == types.DriveBackendDockerVolume || d.Backend == types.DriveBackendK8sPVCStatic)
+}
 
-// allocatedHomes reads every drive's portal folders and override homes from its allocations.
-func allocatedHomes(drives []types.UserDriveListItem, grants []types.UserDriveGrant) map[uuid.UUID]driveHomes {
+// portalHomes reads the folder (types.DrivePortalHome) of every portal allocation, by drive.
+func portalHomes(drives []types.UserDriveListItem, grants []types.UserDriveGrant) map[uuid.UUID]map[string]bool {
 	byID := map[uuid.UUID]types.UserDrive{}
 	for _, d := range drives {
 		byID[d.ID] = d.UserDrive
 	}
-	out := map[uuid.UUID]driveHomes{}
+	out := map[uuid.UUID]map[string]bool{}
 	for _, g := range grants {
 		d, ok := byID[g.DriveID]
-		if !ok {
+		if !ok || g.SubjectType != types.DriveSubjectPortal {
 			continue
 		}
-		h, ok := out[g.DriveID]
-		if !ok {
-			h = driveHomes{portal: map[string]bool{}, override: map[string]bool{}}
-			out[g.DriveID] = h
+		portal, err := uuid.Parse(g.Subject)
+		if err != nil {
+			continue
 		}
-		if g.SubjectType == types.DriveSubjectPortal {
-			if portal, err := uuid.Parse(g.Subject); err == nil {
-				h.portal[types.DrivePortalHome(d, portal)] = true
-			}
-		} else if o := strings.ToLower(strings.TrimSpace(g.HomeOverride)); o != "" {
-			h.override[o] = true
+		if out[g.DriveID] == nil {
+			out[g.DriveID] = map[string]bool{}
 		}
+		out[g.DriveID][types.DrivePortalHome(d, portal)] = true
 	}
 	return out
 }
 
-// stagedDriveObject names the object a staged home's bytes came from, as the run resolved it: a portal
-// allocation's folder is types.DrivePortalObjectName (portalResolvedDrive in internal/api), and every other
-// home types.DriveObjectName. A home of the portal folder's shape that no allocation names is unknown.
-func stagedDriveObject(d types.UserDrive, home string, h driveHomes) (object, unknown string) {
-	switch {
-	case h.portal[home]:
-		return types.DrivePortalObjectName(d, home), ""
-	case portalHomeShape.MatchString(home) && !h.override[home]:
-		return "", recoveryObjectUnknown
+// stagedDriveObject names the object a staged home's bytes came from, as the run resolved it. On a drive
+// that can hold portal folders, a portal allocation's folder is types.DrivePortalObjectName's, and a home of
+// that shape no portal allocation names is unknown. Every other home is types.DriveObjectName's.
+func stagedDriveObject(d types.UserDrive, home string, portal map[string]bool) (object, unknown string) {
+	if drivePortalCapable(d) {
+		switch {
+		case portal[home]:
+			return types.DrivePortalObjectName(d, home), ""
+		case portalHomeShape.MatchString(home):
+			return "", recoveryObjectUnknown
+		}
 	}
 	return types.DriveObjectName(d, home), ""
 }
@@ -177,7 +180,7 @@ func stageDrives(root *os.Root, drives []types.UserDriveListItem, grants []types
 	for _, d := range drives {
 		byID[d.ID.String()] = d.UserDrive
 	}
-	homes := allocatedHomes(drives, grants)
+	portals := portalHomes(drives, grants)
 	objects, err := stagedObjects(root)
 	if err != nil {
 		return nil, err
@@ -193,7 +196,7 @@ func stageDrives(root *os.Root, drives []types.UserDriveListItem, grants []types
 		e := recoveryDrive{DriveID: id, Home: home, recoveryTree: t}
 		if d, ok := byID[id]; ok {
 			e.Backend = string(d.Backend)
-			e.Object, e.ObjectUnknown = stagedDriveObject(d, home, homes[d.ID])
+			e.Object, e.ObjectUnknown = stagedDriveObject(d, home, portals[d.ID])
 		}
 		out = append(out, e)
 		staged[id] = true
