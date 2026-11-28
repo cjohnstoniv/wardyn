@@ -50,7 +50,7 @@ func TestPG_AssistantSweepPassesALockedPageConcurrently(t *testing.T) {
 		if _, err := st.AppendAssistantEvent(ctx, s.ID, types.AssistantEventUserMessage, []byte(`{"turn":"hello"}`)); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := st.EndAssistantSession(ctx, s.ID, types.AssistantEndPerson); err != nil {
+		if _, _, err := st.EndAssistantSession(ctx, s.ID, types.AssistantEndPerson); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := pool.Exec(ctx, `UPDATE assistant_sessions SET ended_at = $2 WHERE id = $1`, s.ID, time.Now().Add(-age)); err != nil {
@@ -86,6 +86,11 @@ func TestPG_AssistantSweepPassesALockedPageConcurrently(t *testing.T) {
 		}
 	case <-time.After(time.Minute):
 		t.Fatal("the sweep did not finish its pass past the locked page")
+	}
+	// The pass is over, so the lock is let go before this goroutine reads the pool again: one goroutine holding a
+	// connection while it asks for another is the nested acquire the pool guard refuses.
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
 	}
 
 	var behindEvents, lockedEvents int

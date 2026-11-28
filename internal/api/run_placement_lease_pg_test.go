@@ -219,7 +219,9 @@ func (s *stallingSub) ReplaceProxyHashedAt(ctx context.Context, ref string, cfg 
 
 func newRunnerLeaseFixture(t *testing.T, shape ...func(*Config)) *runnerLeaseFixture {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	// Two minutes: a peer test that waits out an ended session's holder row (endedOfflineWithin) and then
+	// reconnects and revokes runs past one.
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	t.Cleanup(cancel)
 	st := store.NewPG(throwawayPGPool(t))
 	rn, key := claimedLeaseRunner(t, ctx, st)
