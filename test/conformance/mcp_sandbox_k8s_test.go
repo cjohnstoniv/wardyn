@@ -314,13 +314,19 @@ func testMCPSandbox(t *testing.T, r runner.Runner, agentImage string) {
 
 	t.Run("KM6", func(t *testing.T) {
 		c.createStart(t, ctx, 2)
+		proxy2 := c.clusterIP(t, ctx, ns, c.proxySvc(2))
+		// The control: with its allow policies in place, the MCP pod reaches its own proxy through that Service, so
+		// the blocked dial below fails for the policies' sake, not a broken Service path or a proxy that is down.
+		c.localReady(t, ctx, "KM6", c.mcpPod(2), "mcp")
+		if !c.reached(t, ctx, "KM6", "own_proxy_allowed", c.mcpPod(2), "mcp", proxy2, port) {
+			t.Fatal("with its policies in place, ordinal 2's MCP pod could not reach its own proxy")
+		}
 		for _, name := range []string{runner.MCPSandboxNamePrefix + "netpol-" + c.suffix(2), runner.MCPSandboxNamePrefix + "proxy-netpol-" + c.suffix(2)} {
 			if err := cs.NetworkingV1().NetworkPolicies(ns).Delete(ctx, name, metav1.DeleteOptions{}); err != nil {
 				t.Fatalf("delete %s: %v", name, err)
 			}
 		}
 		time.Sleep(10 * time.Second) // the CNI applies the deletes
-		proxy2 := c.clusterIP(t, ctx, ns, c.proxySvc(2))
 		c.localReady(t, ctx, "KM6", c.mcpPod(2), "mcp")
 		for _, p := range []struct{ name, host, port string }{{"own_proxy", proxy2, port}, {"public", "1.1.1.1", "443"}} {
 			if c.reached(t, ctx, "KM6", p.name, c.mcpPod(2), "mcp", p.host, p.port) {
