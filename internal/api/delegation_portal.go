@@ -559,20 +559,26 @@ func (s *Server) servePortalGrant(w http.ResponseWriter, r *http.Request, tok st
 		return true
 	}
 	// The person's own cutoff and identity, at epoch -1 as every credential lane asks: a suspended, purged
-	// or revoked person is refused at the next request.
-	if rev := s.portalRevocations(); rev != nil {
-		status, rerr := oidc.CheckSession(r.Context(), rev, g.Principal, "", oidc.Issue{At: g.CreatedAt, Seq: g.RevSeq}, -1)
-		if rerr != nil {
-			slog.ErrorContext(r.Context(), "api: session-revocation lookup failed; this portal grant could not be authenticated",
-				"error", rerr, "path", r.URL.Path)
-			s.metrics.authStoreErrorInc()
-			writeErrorReason(w, http.StatusServiceUnavailable, reasonTokenLookupUnavailable, "delegated token lookup failed")
-			return true
-		}
-		if status != oidc.SessionLive {
-			fallback.ServeHTTP(w, r)
-			return true
-		}
+	// or revoked person is refused at the next request. A server with no cutoff store cannot ask, and answers
+	// as for a failed lookup: a grant another replica minted is never served unchecked.
+	rev := s.portalRevocations()
+	if rev == nil {
+		slog.ErrorContext(r.Context(), "api: a portal grant was presented, but this server has no session cutoff store to check the person on",
+			"path", r.URL.Path)
+		writeErrorReason(w, http.StatusServiceUnavailable, reasonTokenLookupUnavailable, "delegated token lookup failed")
+		return true
+	}
+	status, rerr := oidc.CheckSession(r.Context(), rev, g.Principal, "", oidc.Issue{At: g.CreatedAt, Seq: g.RevSeq}, -1)
+	if rerr != nil {
+		slog.ErrorContext(r.Context(), "api: session-revocation lookup failed; this portal grant could not be authenticated",
+			"error", rerr, "path", r.URL.Path)
+		s.metrics.authStoreErrorInc()
+		writeErrorReason(w, http.StatusServiceUnavailable, reasonTokenLookupUnavailable, "delegated token lookup failed")
+		return true
+	}
+	if status != oidc.SessionLive {
+		fallback.ServeHTTP(w, r)
+		return true
 	}
 	ctx := withHumanIdentity(oidc.WithRevocationSeq(r.Context(), g.Principal, g.RevSeq), g.Principal, "", oidc.RoleUser, g.UserType, []string{}, false)
 	r = r.WithContext(audit.WithDelegation(ctx, types.DelegationVia{Delegate: g.DelegateID, Grant: g.ID}))

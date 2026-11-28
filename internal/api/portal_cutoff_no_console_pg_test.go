@@ -109,3 +109,19 @@ func TestPortalExchange_NoCutoffStoreRefuses_PG(t *testing.T) {
 		t.Errorf("control: the exchange with a cutoff store = %d, want 200", got)
 	}
 }
+
+// A grant a replica with a cutoff store minted, presented to one with none, is answered as a failed cutoff
+// lookup, never served unchecked.
+func TestPortalGrant_ServedOnlyWhereTheCutoffCanBeChecked_PG(t *testing.T) {
+	l := newPortalLife(t)
+	_, bearer := l.signIn(t, "u1")
+	if got := l.meCode(t, bearer); got != http.StatusOK {
+		t.Fatalf("control: the bearer on the replica that minted it = %d, want 200", got)
+	}
+	cfg := l.h.srv.cfg
+	cfg.SessionRevocations, cfg.PortalRevocations = nil, nil
+	w := do(t, New(cfg), http.MethodGet, "/api/v1/me", bearer, "")
+	if w.Code != http.StatusServiceUnavailable || respReason(w) != reasonTokenLookupUnavailable {
+		t.Errorf("the bearer on a replica with no cutoff store = %d %s, want 503 %s", w.Code, w.Body.String(), reasonTokenLookupUnavailable)
+	}
+}

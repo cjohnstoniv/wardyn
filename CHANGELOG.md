@@ -17,6 +17,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - An issuer portal's token exchange now checks the person's suspension cutoff when console sign-in is not configured. A person suspended and then reactivated could otherwise exchange a provider token issued before the suspension. A server with no cutoff store to check refuses every issuer portal exchange.
 - `GET /scim/status` under an identity provider that serves more than one tenant now lists only the configured tenant's failed group removals and drives to reclaim. It used to show another tenant's people there, and their rows could fill the list and hide this tenant's.
 - An issuer portal exchange for a person suspended while the exchange was running is now refused and mints no grant. It used to return a grant to the portal.
+- A server with no session cutoff store now answers an issuer portal grant with 503 `token_lookup_unavailable`, as it does when the cutoff cannot be read. It used to accept a grant minted on another server without checking the person's cutoff.
 
 ## [0.11.0-rc.5] — 2026-11-27
 
