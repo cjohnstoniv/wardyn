@@ -269,13 +269,21 @@ describe("OutputTab — refusals", () => {
   it.each([
     ["a live run whose recording is missing or not yet written", "No command output is available for this run.", true],
     ["a reader who may not be told whether a recording exists", "No command output is available for this run.", false],
-    ["an older server's sentence", "Output isn't captured for Kubernetes runs yet. The run's recording has it.", false],
     ["an answer with no sentence", "", false],
   ])("not captured for %s: shows the server's sentence and offers no recording link", async (_who, message, live) => {
     getMock.mockRejectedValue(new HttpError(409, message, "run_output_not_captured"));
     await mount({ live });
     expect(screen.getByText(RUN_OUTPUT.notCapturedTitle)).toBeInTheDocument();
     if (message) expect(screen.getByText(message)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: RUN_OUTPUT.interactiveLink })).toBeNull();
+  });
+
+  it("not captured with an older server's sentence: shows the neutral sentence in its place and offers no recording link", async () => {
+    getMock.mockRejectedValue(new HttpError(409, RUN_OUTPUT.notCapturedLegacy, "run_output_not_captured"));
+    await mount();
+    expect(screen.getByText(RUN_OUTPUT.notCapturedTitle)).toBeInTheDocument();
+    expect(screen.getByText(RUN_OUTPUT.notCapturedNeutral)).toBeInTheDocument();
+    expect(screen.queryByText(RUN_OUTPUT.notCapturedLegacy)).toBeNull();
     expect(screen.queryByRole("button", { name: RUN_OUTPUT.interactiveLink })).toBeNull();
   });
 
