@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/assistant"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -303,6 +304,51 @@ func TestAssistantTurnEndRefusedWithNoRecorder(t *testing.T) {
 	}
 	if owed, err := assistantOwedTurns(t.Context(), f, s.ID); err != nil || len(owed) != 1 {
 		t.Errorf("owed turns = %v (%v), want the one turn_end", owed, err)
+	}
+}
+
+// With two of the person's messages stored before the first is answered, the first answer's suggestion row hashes
+// the first message with the records, never the one waiting behind it, whether its turn_end names the turn or
+// leaves the store to place it.
+func TestAssistantSuggestionHashesTheTurnItEnds(t *testing.T) {
+	records := []types.AssistantSection{{Label: assistant.LabelUnit, Text: "unit a"}}
+	recJSON, _ := json.Marshal(map[string]any{"state": "records", "records": records})
+	for _, payload := range []string{`{"turn_seq":2}`, `{}`} {
+		t.Run(payload, func(t *testing.T) {
+			site, bind := assistantTwoProviders()
+			f := newAssistantFake(site)
+			srv, _ := assistantSessionServer(t, f)
+			tab := &assistantAuditTable{}
+			srv.cfg.Audit = tab
+			person := "sub-queued-" + uuid.NewString()
+			run := f.seedRun(t, person)
+			s := assistantLiveSession(person, &run, bind)
+			f.seed(s, types.AssistantEvent{Seq: 1, Kind: types.AssistantEventState, Payload: recJSON},
+				types.AssistantEvent{Seq: 2, Kind: types.AssistantEventUserMessage, Payload: json.RawMessage(`{"turn":"first question"}`)},
+				types.AssistantEvent{Seq: 3, Kind: types.AssistantEventUserMessage, Payload: json.RawMessage(`{"turn":"second question"}`)},
+				types.AssistantEvent{Seq: 4, Kind: types.AssistantEventText, Payload: json.RawMessage(`{"text":"answer one"}`)})
+			if rec := assistantTurnEndPost(srv, s, run, payload); rec.Code != http.StatusAccepted {
+				t.Fatalf("turn_end = %d %s", rec.Code, rec.Body)
+			}
+			tab.mu.Lock()
+			defer tab.mu.Unlock()
+			if len(tab.rows) != 1 {
+				t.Fatalf("%d rows, want the one suggestion row", len(tab.rows))
+			}
+			var data struct {
+				PromptDigest string `json:"prompt_digest"`
+			}
+			if err := json.Unmarshal(tab.rows[0].Data, &data); err != nil {
+				t.Fatal(err)
+			}
+			want := assistant.PromptDigest(assistant.RecordBytes(records) + "first question")
+			if wrong := assistant.PromptDigest(assistant.RecordBytes(records) + "second question"); data.PromptDigest == wrong {
+				t.Fatalf("the first answer's row hashes the second message")
+			}
+			if data.PromptDigest != want {
+				t.Errorf("prompt digest = %s, want %s: the records and the first message", data.PromptDigest, want)
+			}
+		})
 	}
 }
 

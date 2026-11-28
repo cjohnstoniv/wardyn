@@ -291,23 +291,13 @@ func assistantRecordsEvent(prep *assistantPrep, turn string, session uuid.UUID) 
 const assistantSuggestionTools = 100
 
 // assistantTurnDigests are a completed turn's digests and tool names, read in bounded pieces and never from
-// seq 0 as a whole: the prompt is the records the session began with plus the last person turn before the
-// turn_end; the output is the text and proposal since the turn_end before it, hashed a page at a time; the tools
-// are the server's own tool_record names since then, never the relay's tool_call events.
-func (s *Server) assistantTurnDigests(ctx context.Context, ss store.AssistantSessionStore, id uuid.UUID, turnEnd int64) (promptDigest, outputDigest string, tools []string, err error) {
-	records, err := s.assistantStoredRecords(ctx, ss, id)
+// seq 0 as a whole: the prompt is the turn's records and person text (assistantTurnPrompt), turn being the seq the
+// turn_end names; the output is the text and proposal since the turn_end before it, hashed a page at a time; the
+// tools are the server's own tool_record names since then, never the relay's tool_call events.
+func (s *Server) assistantTurnDigests(ctx context.Context, ss store.AssistantSessionStore, id uuid.UUID, turnEnd, turn int64) (promptDigest, outputDigest string, tools []string, err error) {
+	records, text, err := s.assistantTurnPrompt(ctx, ss, id, turnEnd, turn)
 	if err != nil {
 		return "", "", nil, err
-	}
-	last, err := ss.FindAssistantEvents(ctx, id, store.AssistantEventFilter{Before: turnEnd, Kinds: []string{types.AssistantEventUserMessage}, Limit: 1, Newest: true})
-	if err != nil {
-		return "", "", nil, err
-	}
-	var turn struct {
-		Turn string `json:"turn"`
-	}
-	if len(last) == 1 {
-		_ = json.Unmarshal(last[0].Payload, &turn)
 	}
 	after, err := assistantLastSeq(ctx, ss, id, types.AssistantEventTurnEnd, turnEnd)
 	if err != nil {
@@ -344,7 +334,44 @@ func (s *Server) assistantTurnDigests(ctx context.Context, ss store.AssistantSes
 			break
 		}
 	}
-	return assistant.PromptDigest(assistant.RecordBytes(records) + turn.Turn), out.Sum(proposal), tools, nil
+	return assistant.PromptDigest(assistant.RecordBytes(records) + text), out.Sum(proposal), tools, nil
+}
+
+// assistantTurnPrompt is the records and person text a turn was asked with, as the relay was handed them
+// (assistantTurnOf). turn is the person's message or reset the turn_end names: the message's own text with the
+// records the session began with, or a reset's own records and no text, so a message waiting behind it is never
+// the one hashed. A turn_end that names none, stored before ends named their turn, keeps its earlier reading: the
+// records the session began with and the newest person message before turnEnd.
+func (s *Server) assistantTurnPrompt(ctx context.Context, ss store.AssistantSessionStore, id uuid.UUID, turnEnd, turn int64) ([]types.AssistantSection, string, error) {
+	records, err := s.assistantStoredRecords(ctx, ss, id)
+	if err != nil {
+		return nil, "", err
+	}
+	f := store.AssistantEventFilter{Before: turnEnd, Kinds: []string{types.AssistantEventUserMessage}, Limit: 1, Newest: true}
+	if turn > 0 {
+		f = store.AssistantEventFilter{After: turn - 1, Before: turn + 1, Limit: 1}
+	}
+	evs, err := ss.FindAssistantEvents(ctx, id, f)
+	if err != nil || len(evs) != 1 {
+		return records, "", err
+	}
+	var p struct {
+		Turn    string                   `json:"turn"`
+		Records []types.AssistantSection `json:"records"`
+	}
+	_ = json.Unmarshal(evs[0].Payload, &p)
+	if evs[0].Kind == types.AssistantEventState {
+		if p.Records != nil {
+			records = p.Records
+		}
+		return records, "", nil
+	}
+	return records, p.Turn, nil
+}
+
+// assistantEndTurn is the turn a turn_end names in turn_seq, or 0 for one stored before ends named their turn.
+func assistantEndTurn(turnEnd types.AssistantEvent) int64 {
+	return store.AssistantTurnSeq(turnEnd.Payload)
 }
 
 // assistantSuggestionNS keys a turn's suggestion row: its id comes from the session and the turn_end's seq, and its
@@ -412,7 +439,7 @@ func (s *Server) assistantSettleSuggestions(ctx context.Context, ss store.Assist
 // recorded as a replay, so a retry after the event failed adds no second row; an ended session takes no event, and
 // its row alone settles the turn.
 func (s *Server) assistantSuggestion(ctx context.Context, ss store.AssistantSessionStore, sess types.AssistantSession, turnEnd types.AssistantEvent) error {
-	promptDigest, outputDigest, tools, err := s.assistantTurnDigests(ctx, ss, sess.ID, turnEnd.Seq)
+	promptDigest, outputDigest, tools, err := s.assistantTurnDigests(ctx, ss, sess.ID, turnEnd.Seq, assistantEndTurn(turnEnd))
 	if err != nil {
 		return fmt.Errorf("read assistant turn %d: %w", turnEnd.Seq, err)
 	}
