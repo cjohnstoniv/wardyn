@@ -25,7 +25,7 @@ import { Note } from "../../governance/display";
 import { SubmittedNote } from "../../governance/submitted-note";
 import { saveTemplate, TemplateSaveError } from "../../new-run-flow/review/save-as-dialog.api";
 import { templatesApi } from "../../templates/templates-api";
-import { afterEdits } from "./edit-queue";
+import { afterEdits, editsReleased } from "./edit-queue";
 
 export interface SaveBarProps {
   kind: "unit" | "template";
@@ -125,7 +125,11 @@ export function SaveBar({ kind, target, sessionId, draft, ready, revision, guard
       const sent = await afterEdits(sessionId, async () => {
         // The draft moved, or the checks stopped offering it, while the edits were posting: what was checked is not what would be sent.
         if (generation.current !== mine) return setOutcome({ failed: T.DRAFT_CHANGED });
-        if (guard && !(await guard())) return;
+        const cleared = !guard || (await guard());
+        // End can be taken while the guard reads the stored body: a session that is over gets no write, and the bar
+        // says it ended. Nothing is awaited between this check and the write.
+        if (editsReleased(sessionId)) return setOutcome({ failed: T.ENDED });
+        if (!cleared) return;
         // The guard reads the stored body, which takes a moment: an edit made meanwhile is a draft nobody checked.
         if (generation.current !== mine) return setOutcome({ failed: T.DRAFT_CHANGED });
         await (kind === "unit" ? saveUnit(answer) : saveTemplateDraft(answer));

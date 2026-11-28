@@ -13,6 +13,7 @@ import type { AssistantTarget } from "../../../../lib/api/assistant";
 import { governance } from "../../../../lib/api/governance";
 import { getErrorMessage } from "../../../../lib/format";
 import { ASSISTANT as T } from "../../../wardyn/copy/assistant";
+import { editsReleased } from "./edit-queue";
 import { RunEditor, type EditorProposal } from "./run-editor";
 import { SaveBar } from "./save-bar";
 
@@ -75,6 +76,8 @@ export function UnitEditor({ proposal, sessionId, target, debounceMs, shownElsew
   // so a change landing after it is refused by the server.
   const unchanged = async (accepted: Unit): Promise<boolean> => {
     const read = await readUnit(target.id as string);
+    // End was taken while the read was out: the save sends nothing, and the bar says the session ended.
+    if (sessionId && editsReleased(sessionId)) return false;
     if (!read) {
       setGone(true);
       return false;

@@ -29,10 +29,12 @@ import (
 
 // assistantFake keeps sessions and events in memory, on the integration double that answers the availability
 // reads. finds records every filtered read, so a test can pin the bounds; personReads counts the tool context's
-// sign-in reads, the first read a target check makes.
+// sign-in reads, the first read a target check makes. rowmu stands for the session row's lock the store appends
+// and writes the draft under, taken before amu.
 type assistantFake struct {
 	*integStore
 	store.TemplateStore
+	rowmu       sync.Mutex
 	amu         sync.Mutex
 	sessions    map[uuid.UUID]types.AssistantSession
 	events      map[uuid.UUID][]types.AssistantEvent
@@ -268,15 +270,43 @@ func (f *assistantFake) AssistantRunIDsCreated(context.Context, time.Time, time.
 	return nil, nil
 }
 
-func (f *assistantFake) AppendAssistantEvent(_ context.Context, session uuid.UUID, kind string, payload []byte) (types.AssistantEvent, error) {
-	f.amu.Lock()
-	defer f.amu.Unlock()
+func (f *assistantFake) AppendAssistantEvent(ctx context.Context, session uuid.UUID, kind string, payload []byte) (types.AssistantEvent, error) {
+	return f.AppendAssistantEventBuilt(ctx, session, kind, func(store.AssistantEventFind) ([]byte, error) { return payload, nil })
+}
+
+// appendable is why session takes no event, nil when it does; amu is held.
+func (f *assistantFake) appendable(session uuid.UUID) error {
 	s, ok := f.sessions[session]
 	if !ok {
-		return types.AssistantEvent{}, store.ErrNotFound
+		return store.ErrNotFound
 	}
 	if !s.Live() {
-		return types.AssistantEvent{}, store.ErrAssistantSessionEnded
+		return store.ErrAssistantSessionEnded
+	}
+	return nil
+}
+
+// AppendAssistantEventBuilt holds rowmu from the live check through build's reads to the append, as the store
+// holds the row's lock.
+func (f *assistantFake) AppendAssistantEventBuilt(ctx context.Context, session uuid.UUID, kind string, build func(store.AssistantEventFind) ([]byte, error)) (types.AssistantEvent, error) {
+	f.rowmu.Lock()
+	defer f.rowmu.Unlock()
+	f.amu.Lock()
+	err := f.appendable(session)
+	f.amu.Unlock()
+	if err != nil {
+		return types.AssistantEvent{}, err
+	}
+	payload, err := build(func(q store.AssistantEventFilter) ([]types.AssistantEvent, error) {
+		return f.FindAssistantEvents(ctx, session, q)
+	})
+	if err != nil {
+		return types.AssistantEvent{}, err
+	}
+	f.amu.Lock()
+	defer f.amu.Unlock()
+	if err := f.appendable(session); err != nil {
+		return types.AssistantEvent{}, err
 	}
 	if kind == types.AssistantEventTurnEnd {
 		var repeat *types.AssistantEvent
@@ -410,6 +440,8 @@ func (f *assistantFake) AssistantTurnCount(_ context.Context, session uuid.UUID)
 }
 
 func (f *assistantFake) SetAssistantDraft(_ context.Context, session uuid.UUID, draft []byte) error {
+	f.rowmu.Lock()
+	defer f.rowmu.Unlock()
 	f.amu.Lock()
 	defer f.amu.Unlock()
 	s, ok := f.sessions[session]
@@ -809,7 +841,6 @@ type assistantEditField struct {
 func TestAssistantPendingEditsReadABoundedWindow(t *testing.T) {
 	site, bind := assistantTwoProviders()
 	f := newAssistantFake(site)
-	srv, _ := assistantSessionServer(t, f)
 	s := assistantLiveSession("sub-window-"+uuid.NewString(), nil, bind)
 	var evs []types.AssistantEvent
 	edit := func(field, value string) json.RawMessage {
@@ -833,7 +864,9 @@ func TestAssistantPendingEditsReadABoundedWindow(t *testing.T) {
 		evs = append(evs, e)
 	}
 	f.seed(s, evs...)
-	got, err := srv.assistantPendingEdits(context.Background(), f, s.ID)
+	got, err := assistantPendingEdits(func(q store.AssistantEventFilter) ([]types.AssistantEvent, error) {
+		return f.FindAssistantEvents(context.Background(), s.ID, q)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -842,6 +875,99 @@ func TestAssistantPendingEditsReadABoundedWindow(t *testing.T) {
 		t.Errorf("pending edits = %+v, want %+v", got, want)
 	}
 	assistantFindsBounded(t, f)
+}
+
+// heldSendStore holds the first message after it read the pending edits, still under the row's lock, until
+// release is closed; editing is closed when the edit is about to write the draft.
+type heldSendStore struct {
+	*assistantFake
+	read, release, editing chan struct{}
+	once                   sync.Once
+}
+
+func (s *heldSendStore) AppendAssistantEventBuilt(ctx context.Context, session uuid.UUID, kind string, build func(store.AssistantEventFind) ([]byte, error)) (types.AssistantEvent, error) {
+	return s.assistantFake.AppendAssistantEventBuilt(ctx, session, kind, func(find store.AssistantEventFind) ([]byte, error) {
+		payload, err := build(find)
+		s.once.Do(func() {
+			close(s.read)
+			<-s.release
+		})
+		return payload, err
+	})
+}
+
+func (s *heldSendStore) SetAssistantDraft(ctx context.Context, session uuid.UUID, draft []byte) error {
+	close(s.editing)
+	return s.assistantFake.SetAssistantDraft(ctx, session, draft)
+}
+
+// assistantWithin fails the test when ch yields nothing within 30 seconds, so a missing hold fails instead of
+// hanging the run.
+func assistantWithin[T any](t *testing.T, ch <-chan T, what string) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(30 * time.Second):
+		t.Fatalf("no %s within 30s", what)
+		var zero T
+		return zero
+	}
+}
+
+// Two clients: one message is held after it read the pending edits and before it is stored, and an edit sent then
+// waits on the session's lock. Once the message is released the edit lands after it, so the edit goes with
+// exactly one turn, the next one, and never with neither. The edit is not awaited before the release: under the
+// lock it cannot finish until the message does.
+func TestAssistantEditDuringASendGoesWithExactlyOneTurn(t *testing.T) {
+	site, bind := assistantTwoProviders()
+	f := newAssistantFake(site)
+	srv, _ := assistantSessionServer(t, f)
+	st := &heldSendStore{assistantFake: f, read: make(chan struct{}), release: make(chan struct{}), editing: make(chan struct{})}
+	srv.cfg.Store = st
+	person := "sub-held-" + uuid.NewString()
+	cookie := ssoSession(t, person, person+"@corp.example", oidc.RoleUser)
+	s := assistantStartedNoRun(assistantLiveSession(person, nil, bind))
+	f.seed(s)
+	sent, edited := make(chan int, 1), make(chan int, 1)
+	go func() {
+		sent <- doSSO(t, srv, http.MethodPost, assistantPath(s.ID, "/messages"), cookie, `{"text":"first"}`).Code
+	}()
+	assistantWithin(t, st.read, "message read of the pending edits")
+	go func() {
+		edited <- doSSO(t, srv, http.MethodPost, assistantPath(s.ID, "/edits"), cookie, `{"draft":{},"changed":[{"field":"name","value":"mine"}]}`).Code
+	}()
+	assistantWithin(t, st.editing, "edit attempt")
+	close(st.release)
+	if c := assistantWithin(t, sent, "first message answer"); c != http.StatusAccepted {
+		t.Fatalf("first message = %d, want 202", c)
+	}
+	if c := assistantWithin(t, edited, "edit answer"); c != http.StatusAccepted {
+		t.Fatalf("edit = %d, want 202", c)
+	}
+	if w := doSSO(t, srv, http.MethodPost, assistantPath(s.ID, "/messages"), cookie, `{"text":"second"}`); w.Code != http.StatusAccepted {
+		t.Fatalf("second message = %d %s, want 202", w.Code, w.Body)
+	}
+	var turns []string
+	for _, e := range f.eventsOf(s.ID) {
+		if e.Kind != types.AssistantEventUserMessage {
+			continue
+		}
+		var p struct {
+			Turn string `json:"turn"`
+		}
+		_ = json.Unmarshal(e.Payload, &p)
+		turns = append(turns, p.Turn)
+	}
+	carried := 0
+	for _, turn := range turns {
+		if strings.Contains(turn, "changed name to mine") {
+			carried++
+		}
+	}
+	if len(turns) != 2 || carried != 1 || !strings.Contains(turns[1], "changed name to mine") {
+		t.Fatalf("turns = %q, want the edit in exactly one turn, the second", turns)
+	}
 }
 
 // assistantFindsBounded fails when a read asked for more than the read cap, or read from seq 0 more than the one
