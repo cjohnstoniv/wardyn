@@ -118,7 +118,8 @@ func (s *Server) revokeAtPause(ctx context.Context, runID uuid.UUID, gen int64) 
 		if !ok {
 			return rc, errEpochRevokeUnsupported
 		}
-		if _, err := er.RevokeEpoch(ctx, runID, gen); err != nil {
+		// A replay: each credential's revoke row has a fixed id and time, so a retry appends it once.
+		if _, err := er.RevokeEpoch(store.WithAuditReplay(ctx), runID, gen); err != nil {
 			return rc, err
 		}
 	}

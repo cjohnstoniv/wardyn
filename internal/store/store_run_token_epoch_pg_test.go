@@ -107,12 +107,14 @@ func TestPG_RunTokenEpoch_RenewRefusedAfterCut(t *testing.T) {
 	if _, complete, _ := pg.PauseRevokeFor(ctx, run.ID, gen); complete {
 		t.Fatal("receipt complete before RecordPauseRevoke")
 	}
-	// The credential counts are the generation's revoked rows, the queued ones among them GitHub's.
+	// The credential counts are the generation's revoked rows whose event was accepted, the queued ones GitHub's.
+	ins := `INSERT INTO run_pause_revoked_jtis (run_id, jti, pause_gen, kind, target_revoke, event_id, event_time, audited)
+		VALUES ($1, $2, $3, 'github_token', $4, gen_random_uuid(), now(), $5)`
 	for i, target := range []string{"queued", ""} {
-		srExec(t, pool, `INSERT INTO run_pause_revoked_jtis (run_id, jti, pause_gen, kind, target_revoke) VALUES ($1, $2, $3, $4, $5)`,
-			run.ID, "jti-"+strconv.Itoa(i), gen, "github_token", target)
+		srExec(t, pool, ins, run.ID, "jti-"+strconv.Itoa(i), gen, target, true)
 	}
-	srExec(t, pool, `INSERT INTO run_pause_revoked_jtis (run_id, jti, pause_gen) VALUES ($1, 'other-gen', $2)`, run.ID, gen+7)
+	srExec(t, pool, ins, run.ID, "claimed-not-audited", gen, "queued", false)
+	srExec(t, pool, ins, run.ID, "other-gen", gen+7, "", true)
 	if err := pg.RecordPauseRevoke(ctx, run.ID, gen, "revoked"); err != nil {
 		t.Fatal(err)
 	}

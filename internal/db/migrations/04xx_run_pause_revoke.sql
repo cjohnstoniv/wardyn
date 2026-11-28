@@ -12,12 +12,13 @@
 -- row.
 --
 -- run_pause_revoked_jtis: every credential id a stopped pause revoked, with the generation that revoked it, its grant
--- kind and the target-side revoke state, so a later pause revokes only what was minted since. No credential value is
--- stored in either table. A run's rows go with it.
+-- kind and the target-side revoke state, so a later pause revokes only what was minted since. A row is claimed with
+-- the id and time of its credential.revoke audit event before that event is written, and marked audited once the
+-- event is accepted, so a retry writes the same event (the audit store keeps one row per id and time) and a refused
+-- event is never skipped. No credential value is stored in either table. A run's rows go with it.
 --
 -- The app role is granted the tables here, found from the catalog and never by name: every role but the owner that
--- holds UPDATE on agent_runs, which the application writes, gets SELECT, INSERT and UPDATE on run_pause_revokes and
--- SELECT and INSERT on run_pause_revoked_jtis.
+-- holds UPDATE on agent_runs, which the application writes, gets SELECT, INSERT and UPDATE on both tables.
 CREATE TABLE IF NOT EXISTS run_pause_revokes (
     run_id        UUID        NOT NULL REFERENCES agent_runs (id) ON DELETE CASCADE,
     pause_gen     BIGINT      NOT NULL,
@@ -37,6 +38,9 @@ CREATE TABLE IF NOT EXISTS run_pause_revoked_jtis (
     pause_gen     BIGINT NOT NULL,
     kind          TEXT   NOT NULL DEFAULT '',
     target_revoke TEXT   NOT NULL DEFAULT '',
+    event_id      UUID        NOT NULL,
+    event_time    TIMESTAMPTZ NOT NULL,
+    audited       BOOLEAN     NOT NULL DEFAULT false,
     PRIMARY KEY (run_id, jti)
 );
 
@@ -53,7 +57,7 @@ BEGIN
            AND a.privilege_type = 'UPDATE' AND a.grantee <> c.relowner
     LOOP
         EXECUTE format('GRANT SELECT, INSERT, UPDATE ON run_pause_revokes TO %I', r.rolname);
-        EXECUTE format('GRANT SELECT, INSERT ON run_pause_revoked_jtis TO %I', r.rolname);
+        EXECUTE format('GRANT SELECT, INSERT, UPDATE ON run_pause_revoked_jtis TO %I', r.rolname);
     END LOOP;
 END
 $mig$;

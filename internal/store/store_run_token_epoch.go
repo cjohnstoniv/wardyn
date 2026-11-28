@@ -167,8 +167,8 @@ func (s PG) PauseRevokeFor(ctx context.Context, id uuid.UUID, gen int64) (PauseR
 	r := PauseRevoke{Cut: true}
 	var complete bool
 	err := s.Pool.QueryRow(ctx, `SELECT r.revoked_at IS NOT NULL,
-		(SELECT count(*) FROM run_pause_revoked_jtis v WHERE v.run_id = r.run_id AND v.pause_gen = r.pause_gen),
-		(SELECT count(*) FROM run_pause_revoked_jtis v WHERE v.run_id = r.run_id AND v.pause_gen = r.pause_gen
+		(SELECT count(*) FROM run_pause_revoked_jtis v WHERE v.run_id = r.run_id AND v.pause_gen = r.pause_gen AND v.audited),
+		(SELECT count(*) FROM run_pause_revoked_jtis v WHERE v.run_id = r.run_id AND v.pause_gen = r.pause_gen AND v.audited
 		    AND v.target_revoke = 'queued'),
 		r.leases_ended, r.lineage_revoke, r.ado
 		FROM run_pause_revokes r WHERE r.run_id = $1 AND r.pause_gen = $2`, id, gen).

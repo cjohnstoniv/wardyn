@@ -19,7 +19,15 @@ import (
 // epochStore is the optional store half of RevokeEpoch (PgxStore).
 type epochStore interface {
 	UnrevokedMints(ctx context.Context, runID uuid.UUID) ([]MintedCredential, error)
-	RecordEpochRevoked(ctx context.Context, runID uuid.UUID, gen int64, jti, kind, targetRevoke string) error
+	ClaimEpochRevoke(ctx context.Context, runID uuid.UUID, gen int64, jti, kind, targetRevoke string) (EpochClaim, error)
+	MarkEpochRevoked(ctx context.Context, runID uuid.UUID, jti string) error
+}
+
+// EpochClaim is a credential's claimed revoke: its audit event's fixed id and time, and the generation holding it.
+type EpochClaim struct {
+	EventID   uuid.UUID
+	EventTime time.Time
+	Gen       int64
 }
 
 var _ epochStore = (*PgxStore)(nil)
@@ -51,10 +59,12 @@ func epochRevokeNote(kind string) string {
 	}
 }
 
-// RevokeEpoch revokes what run runID minted since its last stopped pause, for the pause of generation gen: each
-// unrevoked mint gets a credential.revoke row (scope run_pause), then is recorded, so a later pause skips it. It
-// never denies the run's further mints: the run token from before the pause is refused at the doors instead, and a
-// resumed or moved run mints on its fresh one.
+// RevokeEpoch revokes what run runID minted since its last stopped pause, for the pause of generation gen. Each
+// unrevoked mint is claimed with a fixed event id and time, gets its credential.revoke row (scope run_pause), and is
+// marked only once the audit store accepted or spooled that row; a refused row returns the error with the mint still
+// listed. The caller marks ctx as an audit replay (store.WithAuditReplay), so a retry's row with the same id and time
+// is not appended twice. It never denies the run's further mints: the run token from before the pause is refused at
+// the doors instead, and a resumed or moved run mints on its fresh one.
 func (b *Broker) RevokeEpoch(ctx context.Context, runID uuid.UUID, gen int64) (EpochRevoke, error) {
 	es, ok := b.db.(epochStore)
 	if !ok {
@@ -67,16 +77,20 @@ func (b *Broker) RevokeEpoch(ctx context.Context, runID uuid.UUID, gen int64) (E
 	actor := spiffeForRun(b.trustDomain, runID)
 	var out EpochRevoke
 	for _, mc := range minted {
+		claim, err := es.ClaimEpochRevoke(ctx, runID, gen, mc.JTI, mc.Kind, "")
+		if err != nil {
+			return out, fmt.Errorf("broker: claim a pause's credential revoke: %w", err)
+		}
 		data, _ := json.Marshal(map[string]any{
 			"jti":       mc.JTI,
 			"kind":      mc.Kind,
 			"note":      epochRevokeNote(mc.Kind),
 			"scope":     "run_pause",
-			"pause_gen": gen,
+			"pause_gen": claim.Gen,
 		})
 		ev := types.AuditEvent{
-			ID:        uuid.New(),
-			Time:      time.Now().UTC(),
+			ID:        claim.EventID,
+			Time:      claim.EventTime,
 			RunID:     &runID,
 			ActorType: types.ActorSystem,
 			Actor:     "wardyn-broker",
@@ -85,11 +99,12 @@ func (b *Broker) RevokeEpoch(ctx context.Context, runID uuid.UUID, gen int64) (E
 			Outcome:   "success",
 			Data:      data,
 		}
-		if err := b.audit.Record(ctx, ev); err != nil {
+		if err := b.audit.Record(ctx, ev); err != nil && !errors.Is(err, audit.ErrSpooled) {
 			audit.LogWriteFailure(ctx, ev, err)
+			return out, fmt.Errorf("broker: record a pause's credential revoke row: %w", err)
 		}
-		if err := es.RecordEpochRevoked(ctx, runID, gen, mc.JTI, mc.Kind, ""); err != nil {
-			return out, fmt.Errorf("broker: record a pause's revoked credential: %w", err)
+		if err := es.MarkEpochRevoked(ctx, runID, mc.JTI); err != nil {
+			return out, fmt.Errorf("broker: mark a pause's revoked credential: %w", err)
 		}
 		out.Credentials++
 	}
