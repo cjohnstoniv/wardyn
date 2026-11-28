@@ -803,32 +803,6 @@ func (sw *scheduleSweep) book(ctx context.Context, sc store.RunSchedule, a queue
 	return rec.code, rec.header, rec.body.Bytes()
 }
 
-// scheduleBookingKey carries the schedule a booking's create is for, so the queued insert holds that schedule's row
-// (store.RunQueueEntry.Schedule).
-type scheduleBookingKey struct{}
-
-// scheduleBookingFrom is the schedule a create books for, nil for any other create.
-func scheduleBookingFrom(ctx context.Context) *uuid.UUID {
-	if id, ok := ctx.Value(scheduleBookingKey{}).(uuid.UUID); ok {
-		return &id
-	}
-	return nil
-}
-
-// retryableBooking is an answer the same key may meet again: another create under it still running, or a
-// server fault.
-func retryableBooking(code int, body []byte) bool {
-	return code >= 500 || (code == http.StatusConflict && bookingReason(body) == reasonIdempotencyKeyInFlight)
-}
-
-func bookingReason(body []byte) string {
-	var b struct {
-		Reason string `json:"reason"`
-	}
-	_ = json.Unmarshal(body, &b) //nolint:errcheck // a body with no reason has none
-	return b.Reason
-}
-
 // outcome records what a booking came to. A fresh 201 re-reads the schedule (a Pause, Delete or erasure in the
 // tick, or a failed read, cancels the run it made) and re-checks the owner; a replayed 201 was booked before any
 // such change and keeps its run, unless that run ended before it started. A refusal by the owner's standing pauses the schedule; a busy key or a fault leaves it for the
@@ -1009,26 +983,4 @@ func (sw *scheduleSweep) pause(ctx context.Context, sc store.RunSchedule, reason
 // fire writes one slot's run.schedule.fire row, on the booked run's trail when there is one.
 func (sw *scheduleSweep) fire(ctx context.Context, sc store.RunSchedule, runID *uuid.UUID, outcome string, data map[string]any) {
 	sw.s.recordAudit(ctx, sw.s.auditEvent(runID, types.ActorSystem, "wardynd", "run.schedule.fire", sc.ID.String(), outcome, mustJSON(data)))
-}
-
-// scheduleRecorder is the answer a booking's create wrote.
-type scheduleRecorder struct {
-	code   int
-	header http.Header
-	body   bytes.Buffer
-}
-
-func (r *scheduleRecorder) Header() http.Header { return r.header }
-
-func (r *scheduleRecorder) WriteHeader(code int) {
-	if r.code == 0 {
-		r.code = code
-	}
-}
-
-func (r *scheduleRecorder) Write(b []byte) (int, error) {
-	if r.code == 0 {
-		r.code = http.StatusOK
-	}
-	return r.body.Write(b)
 }
