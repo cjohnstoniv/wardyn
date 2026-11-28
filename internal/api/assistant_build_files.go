@@ -198,7 +198,8 @@ func (s *Server) assistantBuildFilesAudit(r *http.Request, person string, ws uui
 // read; the same checks and preview digest as any start; the read, the scan and the caps. It then ends the
 // person's live session for the purpose as replaced, creates the new one in fetching with no run, holds the files
 // that passed, and writes the fetching state and the build_files event. Nothing is sent and no run exists.
-func (s *Server) handleCreateAssistantRepoSession(w http.ResponseWriter, r *http.Request, ss store.AssistantSessionStore, req assistantCreateRequest) {
+func (s *Server) handleCreateAssistantRepoSession(w http.ResponseWriter, r *http.Request, ss store.AssistantSessionStore, req assistantCreateRequest,
+	expected *uuid.UUID) {
 	if req.WorkspaceID == nil || req.Repo == nil || *req.Repo == "" || req.Purpose != types.AssistantCompose {
 		writeErrorReason(w, http.StatusBadRequest, reasonInvalidRequestBody, "Files from a repository need a workspace and a repository, for a new draft.") // PROPOSED
 		return
@@ -241,7 +242,7 @@ func (s *Server) handleCreateAssistantRepoSession(w http.ResponseWriter, r *http
 		ref.write(w, r)
 		return
 	}
-	sess, ref := s.assistantStartFetching(r.Context(), ss, prep, req.Purpose, ws.ID, *req.Repo, send, ev)
+	sess, ref := s.assistantStartFetching(r.Context(), ss, prep, req.Purpose, ws.ID, *req.Repo, send, ev, expected)
 	if ref != nil {
 		// The read happened, so it is audited, with the names it found, though nothing was held.
 		s.assistantBuildFilesAudit(r, prep.snap.Principal, ws.ID, *req.Repo, read, ev, "failure")
@@ -274,7 +275,7 @@ func assistantBuildFilesEventOf(read []broker.File, send []assistant.File, skipp
 // stops, since a repository draft starts cold. A fetching row it ends loses its held files first. Then it holds
 // the files that passed and writes the two events.
 func (s *Server) assistantStartFetching(ctx context.Context, ss store.AssistantSessionStore, prep *assistantPrep, purpose types.AssistantPurpose,
-	ws uuid.UUID, repo string, send []assistant.File, ev assistantBuildFilesEvent) (types.AssistantSession, *assistantRefusal) {
+	ws uuid.UUID, repo string, send []assistant.File, ev assistantBuildFilesEvent, expected *uuid.UUID) (types.AssistantSession, *assistantRefusal) {
 	row := assistantSessionRow(prep, purpose, nil)
 	row.State, row.WorkspaceID, row.Repo = types.AssistantSessionFetching, &ws, &repo
 	held := assistantHeldFiles{Files: make([]assistantHeldFile, len(send))}
@@ -283,6 +284,18 @@ func (s *Server) assistantStartFetching(ctx context.Context, ss store.AssistantS
 	}
 	old, err := ss.LiveAssistantSession(ctx, prep.snap.Principal, purpose)
 	var sess types.AssistantSession
+	if err == nil && expected != nil {
+		// Decided before anything is dropped, replaced or stopped: a refusal leaves the live session as it was.
+		row, ref := s.assistantStartGuard(ctx, ss, prep.snap.Principal, purpose, *expected, old)
+		if ref != nil {
+			return sess, ref
+		}
+		if row == nil {
+			err = store.ErrNotFound // nothing expected is live: create with nothing replaced
+		} else {
+			old = *row
+		}
+	}
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		sess, err = ss.CreateAssistantSession(ctx, row)
@@ -292,11 +305,14 @@ func (s *Server) assistantStartFetching(ctx context.Context, ss store.AssistantS
 		if old.State == types.AssistantSessionFetching {
 			s.assistantDropHeld(ctx, ss, old.ID)
 		}
-		sess, err = ss.ReplaceAssistantSession(ctx, old.ID, row, nil)
+		var replacedRun *uuid.UUID
+		sess, replacedRun, err = ss.ReplaceAssistantSession(ctx, old.ID, row, nil)
 		if err != nil {
 			s.assistantRestoreHeld(ctx, ss, old)
 		}
 		if err == nil {
+			// The row replaced, not the one read: a confirmation may have attached and dispatched a run since.
+			old.RunID = replacedRun
 			s.assistantChanged(old.ID, old.RunID)
 			s.assistantEndAudit(context.WithoutCancel(ctx), ss, old, types.AssistantEndReplaced)
 			if serr := s.stopUnusedAssistantRun(context.WithoutCancel(ctx), ss, old, false); serr != nil {
@@ -305,6 +321,8 @@ func (s *Server) assistantStartFetching(ctx context.Context, ss store.AssistantS
 		}
 	}
 	switch {
+	case expected != nil && (errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrAssistantSessionLive)):
+		return sess, s.assistantStaleRace(ctx, ss, prep.snap.Principal, purpose)
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrAssistantSessionLive):
 		return sess, assistantRefusalFor(http.StatusConflict, reasonAssistantSessionNotFound, "Another session started first. Try again.") // PROPOSED
 	case err != nil:
@@ -352,9 +370,9 @@ func (s *Server) assistantRestoreHeld(ctx context.Context, ss store.AssistantSes
 	}
 }
 
-// assistantFetchingExpired reports whether a fetching session is past the time the person has to confirm.
-func (s *Server) assistantFetchingExpired(sess types.AssistantSession) bool {
-	return sess.State == types.AssistantSessionFetching && s.cfg.Now().Sub(sess.CreatedAt) >= assistantBuildFilesWindow
+// assistantFetchingExpired reports whether a fetching session is past the time the person has to confirm, at now.
+func assistantFetchingExpired(sess types.AssistantSession, now time.Time) bool {
+	return sess.State == types.AssistantSessionFetching && now.Sub(sess.CreatedAt) >= assistantBuildFilesWindow
 }
 
 type assistantBuildFilesConfirmRequest struct {
@@ -466,6 +484,22 @@ func (s *Server) assistantEndFetching(ctx context.Context, ss store.AssistantSes
 	s.endAssistantSession(ctx, ss, sess, reason, false)
 }
 
+// assistantExpireFetching ends a fetching session past its window, with its held files, only while it still fetches
+// with no run: a confirmation that won keeps its session and run. now is the time it was found expired at, so the
+// store's cutoff is the one that classified it. It reports whether this call ended it.
+func (s *Server) assistantExpireFetching(ctx context.Context, ss store.AssistantSessionStore, sess types.AssistantSession, now time.Time) (bool, error) {
+	ended, err := ss.ExpireAssistantFetching(context.WithoutCancel(ctx), sess.ID, now.Add(-assistantBuildFilesWindow))
+	if err != nil {
+		slog.WarnContext(ctx, "wardynd: could not expire a fetching assistant session", slog.String("session", sess.ID.String()), slog.Any("err", err))
+		return false, err
+	}
+	if ended {
+		s.assistantChanged(sess.ID, nil)
+		s.assistantEndAudit(context.WithoutCancel(ctx), ss, sess, types.AssistantEndIdle)
+	}
+	return ended, nil
+}
+
 // assistantRecordsOf is the payload of the state event that carries the records a session sends, the files included.
 func assistantRecordsOf(final assistant.Payload, digest string) json.RawMessage {
 	return mustJSON(map[string]any{"state": "records", "digest": digest, "records": final.Sections})
@@ -496,13 +530,21 @@ func (s *Server) assistantLaunchFetched(r *http.Request, ss store.AssistantSessi
 		row := assistantSessionRow(prep, sess.Purpose, &runID)
 		row.WorkspaceID, row.Repo, row.PreviewDigest = sess.WorkspaceID, sess.Repo, digest
 		s.assistantDropHeld(ctx, ss, sess.ID)
-		out, err = ss.ReplaceAssistantSession(ctx, sess.ID, row, records)
+		var replacedRun *uuid.UUID
+		out, replacedRun, err = ss.ReplaceAssistantSession(ctx, sess.ID, row, records)
 		if err != nil {
 			s.assistantRestoreHeld(ctx, ss, sess)
 		}
 		if err == nil {
-			s.assistantChanged(sess.ID, nil)
-			s.assistantEndAudit(context.WithoutCancel(ctx), ss, sess, types.AssistantEndReplaced)
+			// A confirmation that won on the same id attached and dispatched its own run: that run is stopped
+			// with the row replaced, unless a live session uses it.
+			ended := sess
+			ended.RunID = replacedRun
+			s.assistantChanged(ended.ID, ended.RunID)
+			s.assistantEndAudit(context.WithoutCancel(ctx), ss, ended, types.AssistantEndReplaced)
+			if serr := s.stopUnusedAssistantRun(context.WithoutCancel(ctx), ss, ended, false); serr != nil {
+				slog.WarnContext(ctx, "wardynd: could not stop a replaced assistant run", slog.String("session", ended.ID.String()), slog.Any("err", serr))
+			}
 		}
 	}
 	switch {

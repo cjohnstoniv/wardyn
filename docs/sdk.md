@@ -1080,6 +1080,7 @@ start.
 | `assistant_at_run_limit` | `POST /assistant/preview` and `POST /assistant/sessions` (`409`): you are at your `max_concurrent_runs`, and the assistant's run would count against it. End a run first. |
 | `assistant_kind_never_sent` | `POST /assistant/preview`, `POST /assistant/sessions`, a message or edit on a live session, and the assistant's `read` tool (`409`): the target's kind is on the organisation's never-sent list, so its records are never sent to a model. |
 | `assistant_session_not_found` | `404`: no session with that id is yours; another person's session answers the same. `409` on a message, an edit or a run's event when the session has ended or another session replaced it. |
+| `assistant_session_start_stale` | `POST /assistant/sessions` (`409`): its `expected_previous` (a session id, or `""` for none) is not your live session, so nothing was replaced. `live_session_id` names the live one when one was found; omit `expected_previous` to replace whichever is live. |
 | `assistant_purpose_target_mismatch` | `400`: the purpose does not take that kind of target (a review names a held change). |
 | `assistant_preview_stale` | `POST /assistant/sessions` and `POST /assistant/sessions/{id}/build-files/confirm` (`409`): the records, or the provider or model that would serve them, changed since the preview you name. Preview again. |
 | `assistant_rate_limited` | `429` with `Retry-After`: too many assistant requests from you, or more than four open event streams and long-polls at once. |

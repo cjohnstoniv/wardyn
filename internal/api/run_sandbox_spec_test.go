@@ -127,6 +127,8 @@ func TestDispatch_RecordsSandboxSpec(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			server := componentMCP{Key: "linear", URL: "https://mcp.linear.test/mcp", Host: "mcp.linear.test", Harnesses: []string{tc.harness}}
 			if tc.local {
+				// A server that starts from a command runs in a sandbox of its own, and the run's sandbox reaches it
+				// through the proxy's relay with the harness's MCP token, so it refuses a move as a brokered one does.
 				server = componentMCP{Key: "files", Harnesses: []string{tc.harness}, Launch: launch}
 			}
 			env := map[string]string{}
@@ -140,15 +142,6 @@ func TestDispatch_RecordsSandboxSpec(t *testing.T) {
 			plain, err := json.Marshal(rec)
 			if err != nil {
 				t.Fatal(err)
-			}
-			if tc.local {
-				// A server that starts from a command runs only in a sandbox of its own: the run's sandbox gets no MCP
-				// file and no token for it.
-				if rec.MCPToken || rec.Resident || len(rec.ManagedFiles) != 0 {
-					t.Errorf("record %+v: want no MCP file and no MCP token for a server that starts from a command", rec)
-				}
-				wantMoveRefusal(t, rec, "", "")
-				return
 			}
 			if len(out.bindings) == 0 {
 				t.Fatal("no MCP token was minted; the case tests nothing")

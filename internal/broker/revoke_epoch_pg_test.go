@@ -123,7 +123,7 @@ func TestPG_RevokeEpoch_GitHubTargetRevoke(t *testing.T) {
 	ctx := t.Context()
 	hold := newGHServer(t, func(string, int) int { return 0 }) // every call hangs
 	b := f.workerBroker(t, hold)
-	live, err := b.MintForGrant(ctx, callerFor(f.runID), f.grantID)
+	live, err := f.b.MintForGrant(ctx, callerFor(f.runID), f.grantID)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1432,6 +1432,7 @@ An `approve_each` call can carry an operation key, the `_meta` member `wardyn.de
 - For 24 hours after the send, a later call with that key is not asked about or sent. The same call is told the request it was sent under, when, and whether the server's answer was recorded. Another call with that key is refused.
 - After those 24 hours, a call with that key is a new call: it needs an approval again, and its send replaces the record.
 - A call whose send cannot be recorded is not sent.
+- An approved call goes to its server at most once, even where a retry is usually safe. For a keyed call, Wardyn tries to record an answer once response headers arrive. If the connection fails before then, or that record cannot be updated, the send stays unanswered. A response cut short after its headers can still be marked answered.
 - The key is never sent to the MCP server and is not part of what a person approves. A key on a call no `approve_each` rule covers is not read: that call is sent as it is, key included.
 - An approved call that has not been sent has no deadline of its own: its approval holds until the run ends or its proxy is replaced, whichever comes first.
 - An operation key needs this release's run proxy. In a run with no `correlation_id`, an older proxy or runner drops it; a run with one does not start on either. A remote runner older than this release is refused such a run at create (`runner_proxy_setting_unsupported`); upgrade its wardyn-runnerd.
@@ -1801,6 +1802,7 @@ So an entry a pattern matches is judged one of two ways:
 | `deny_all` | `bool` | `false` | Refuses every push to every remote before it is read: content, ref updates and deletes, and Azure DevOps REST repository writes. Reads pass. A meet ORs it and a ceiling's `true` is kept. Read-only and Sealed set it. |
 | `require_review_paths` | `[]string` | `[]` | Path patterns whose match **holds** a push for an admin's `push_content` decision instead of refusing it — see **Held for review** above. |
 | `hold_seconds` | `int` | `0` | How long a held push waits for its decision before it is refused. `0`/absent means **120**. Bounded at write time to **0..600**, the proxy's own hold ceiling, which also clamps a stored value past it. |
+| `hold_unattended` | `string` | `""` | What a `require_review_paths` match does on an **unattended** run: `hold` waits for an approver, up to `hold_seconds`; `refuse`, or absent from the effective rules after inheritance (above), refuses at once. In a ceiling, `refuse` forbids `hold` below it. |
 
 - `max_inspect_pack_mib`: `0`/absent means **32 MiB**, deliberately below the maximum an operator may author so that raising the ceiling — the stated remedy for a `413` — is available. Bounded at write time to **0..64**.
 - `deny_all`:

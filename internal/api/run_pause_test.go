@@ -667,7 +667,11 @@ func (r *probeRunner) SampleCPU(_ context.Context, refs []string) (map[string]fl
 	return out, nil
 }
 
-func (r *probeRunner) ExecStream(_ context.Context, _ string, spec runner.ExecSpec) (*runner.ExecSession, error) {
+func (r *probeRunner) ExecStream(ctx context.Context, ref string, spec runner.ExecSpec) (*runner.ExecSession, error) {
+	if len(spec.Argv) < 5 || spec.Argv[3] != "wardyn-resources" {
+		// Not the Sandbox widget's script: the idle pause's flush execs too, and this runner cannot exec it.
+		return r.pauseRunner.ExecStream(ctx, ref, spec)
+	}
 	arm := spec.Argv[4]
 	r.armsMu.Lock()
 	r.arms = append(r.arms, arm)

@@ -252,7 +252,7 @@ spec:
         - protocol: TCP
           port: {{ $tp }}
     {{- end }}
-    {{- if .Values.ha.enabled }}
+    {{- if (.Values.ha | default dict).enabled }}
     # Under high availability a replica calls another replica's internal listener for a registered runner whose
     # session that replica holds (the runner peer door): the control-plane pods of this release only, on that
     # port only. The ingress side is the internal listener's rule above, which ha.enabled always renders, since
