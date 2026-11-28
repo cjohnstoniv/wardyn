@@ -62,8 +62,10 @@ type RunOutputStore interface {
 	SaveFinalRunOutput(ctx context.Context, o RunOutput) error
 	// SaveGapRunOutput writes a capture-gap row with no bytes, only over a
 	// pending row or none: a final row already committed is never overwritten.
-	// It reports whether it wrote.
-	SaveGapRunOutput(ctx context.Context, runID uuid.UUID) (bool, error)
+	// source is the capture that left the gap ("stdout", or "recording" for a
+	// recovery from the run's recording, whose row is also incomplete). It
+	// reports whether it wrote.
+	SaveGapRunOutput(ctx context.Context, runID uuid.UUID, source string) (bool, error)
 	// MarkRunOutputIncomplete sets incomplete on runID's final row, reporting
 	// whether a final row was there to mark.
 	MarkRunOutputIncomplete(ctx context.Context, runID uuid.UUID) (bool, error)
@@ -178,14 +180,16 @@ func (s PG) SaveFinalRunOutput(ctx context.Context, o RunOutput) error {
 }
 
 // SaveGapRunOutput — see RunOutputStore.
-func (s PG) SaveGapRunOutput(ctx context.Context, runID uuid.UUID) (bool, error) {
+func (s PG) SaveGapRunOutput(ctx context.Context, runID uuid.UUID, source string) (bool, error) {
 	wrote := false
 	err := s.runOutputTx(ctx, runID, false, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `
-			INSERT INTO run_outputs (run_id, source, capture_gap, captured_at)
-			VALUES ($1, 'stdout', true, now())
-			ON CONFLICT (run_id) DO UPDATE SET capture_gap = true, captured_at = now(), claimed_at = now()
-			WHERE run_outputs.captured_at IS NULL`, runID)
+			INSERT INTO run_outputs (run_id, source, incomplete, capture_gap, captured_at)
+			VALUES ($1, $2::text, $2::text = 'recording', true, now())
+			ON CONFLICT (run_id) DO UPDATE SET source = EXCLUDED.source,
+				incomplete = run_outputs.incomplete OR EXCLUDED.incomplete,
+				capture_gap = true, captured_at = now(), claimed_at = now()
+			WHERE run_outputs.captured_at IS NULL`, runID, source)
 		if err != nil {
 			return err
 		}

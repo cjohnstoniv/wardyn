@@ -284,12 +284,18 @@ fmt.Println(out.Output, out.Truncated, out.Complete, out.Source)
   portal's grant reads `stdout` and a successful `recording` recovery of its person's
   own non-interactive runs; a recording that is missing, failed or erased answers it as a run with no
   recording. A console portal's delegated token reads `stdout` only. A withheld source
-  falls through to the run's stdout tail or shared chunks when there are any (200,
-  `source: stdout`), and otherwise to the answer a run with no such row gives (409).
+  falls through to the run's stdout tail or shared chunks when one is still kept (200,
+  `source: stdout`), and otherwise to the answer a run with no such row gives: 409, or
+  410 `run_output_expired` once the run's output has expired (below).
   A portal's withheld source writes no refusal row. When a portal's read answers
   `run_output_not_captured`, `run_output_not_kept`, `run_output_interactive` or the
   retention window's `run_output_expired`, it writes `run.output.refuse` with the same
   reason, once per read.
+- Output is not kept for ever. Stored output is deleted `WARDYN_RUN_OUTPUT_RETENTION_DAYS`
+  (30 by default) after the run ended, and with `WARDYN_RUN_OUTPUT_PERSIST` off the
+  in-memory tail is dropped `WARDYN_EXEC_OUTPUT_TAIL_TTL` (24 hours by default) after the
+  run's last output. A read after either answers 410 `run_output_expired`: an ordinary
+  answer meaning the output is gone, not a failure to retry.
 - `incomplete` on `stdout` says bytes may be missing.
   On `recording` it is always true and says the output cannot be vouched byte-complete.
 - `capture_gap` says capture or recovery

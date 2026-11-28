@@ -336,6 +336,12 @@ func (s *Server) prepareRunOutputSeen(ctx context.Context, runID uuid.UUID, grac
 // no gap, which would delete them unread: the chunks stay, with a pending row
 // (made here when there was none) that the stale-pending sweep tries again.
 func (s *Server) writeGapRow(ctx context.Context, st store.RunOutputStore, runID uuid.UUID, reason string) {
+	s.writeSourceGapRow(ctx, st, runID, reason, "stdout")
+}
+
+// writeSourceGapRow is writeGapRow for a gap that source left: a recovery from the recording settles as a
+// recording gap, so a read answers it as the run's other recording gaps are answered.
+func (s *Server) writeSourceGapRow(ctx context.Context, st store.RunOutputStore, runID uuid.UUID, reason, source string) {
 	switch s.saveRowFromChunks(ctx, runID, reason) {
 	case chunksDone:
 		return
@@ -349,7 +355,7 @@ func (s *Server) writeGapRow(ctx context.Context, st store.RunOutputStore, runID
 		}
 		return
 	}
-	wrote, err := st.SaveGapRunOutput(ctx, runID)
+	wrote, err := st.SaveGapRunOutput(ctx, runID, source)
 	switch {
 	case errors.Is(err, store.ErrRunOutputErased):
 		s.fenceRunOutput(runID)

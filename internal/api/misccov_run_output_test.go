@@ -125,7 +125,7 @@ func (s *miscCovOutStore) GetRun(ctx context.Context, id uuid.UUID) (types.Agent
 	return s.memRunOutputs.Store.GetRun(ctx, id)
 }
 
-func (s *miscCovOutStore) SaveGapRunOutput(ctx context.Context, id uuid.UUID) (bool, error) {
+func (s *miscCovOutStore) SaveGapRunOutput(ctx context.Context, id uuid.UUID, source string) (bool, error) {
 	s.mu.Lock()
 	s.gapCalls++
 	err := s.gapErr
@@ -133,7 +133,7 @@ func (s *miscCovOutStore) SaveGapRunOutput(ctx context.Context, id uuid.UUID) (b
 	if err != nil {
 		return false, err
 	}
-	return s.memRunOutputs.SaveGapRunOutput(ctx, id)
+	return s.memRunOutputs.SaveGapRunOutput(ctx, id, source)
 }
 
 func (s *miscCovOutStore) DeleteRunOutputsOlderThan(context.Context, time.Duration) (int, error) {

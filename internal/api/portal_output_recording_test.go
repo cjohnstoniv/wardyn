@@ -265,6 +265,71 @@ func TestPortalOutputRecording_UnavailableCasesAreIdentical(t *testing.T) {
 	wantNoRows(t, f.srv, authz.AuditAction)
 }
 
+// A pending row on a recording that was erased answers the issuer portal's grant as a missing cast does, whether
+// the stale sweep settled it or the read finds it still pending: the same status, content type and body, and the
+// same one run.output.refuse row, on the first read and on the next. Neither is a 200 capture gap, a 410
+// recording_erased or a read-again-shortly.
+func TestPortalOutputRecording_ErasedRecordingPendingRowIsUnavailable(t *testing.T) {
+	f := newIssuerOutputFixture(t, false)
+	st := f.srv.runOutputStore()
+	missing := f.seed(nil)
+	if err := f.srv.finalizeRecordingOutput(t.Context(), st, missing); err != nil {
+		t.Fatal(err)
+	}
+	settled, pending := f.seed(nil), f.seed(nil)
+	for _, run := range []types.AgentRun{settled, pending} {
+		saveOutputCast(t, f.rs, run.ID, partsHeader+`[0,"o","erased marker\n"]`+"\n")
+		if err := f.mem.InsertPendingRunOutput(t.Context(), run.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.rs.open = func(ctx context.Context, key string) (io.ReadCloser, error) {
+		if strings.HasPrefix(key, settled.ID.String()) || strings.HasPrefix(key, pending.ID.String()) {
+			return nil, recording.ErrErased
+		}
+		return f.rs.Store.OpenCast(ctx, key)
+	}
+	f.srv.settleStaleRecordingOutput(t.Context(), st, settled)
+	if r, found := f.mem.row(settled.ID); !found || r.Source != recordingOutputSource || !r.CaptureGap || r.CapturedAt == nil {
+		t.Fatalf("settled row = %+v (found %v), want a recording gap", r, found)
+	}
+	if r, found := f.mem.row(pending.ID); !found || r.CapturedAt != nil {
+		t.Fatalf("pending row = %+v (found %v), want it still pending", r, found)
+	}
+
+	type answer struct {
+		code        int
+		ctype, body string
+		rows        []string
+	}
+	ask := func(id uuid.UUID) answer {
+		before := len(f.srv.cfg.Audit.(*recRecorder).snapshot())
+		w := f.read(t, f.tok, id)
+		var rows []string
+		for _, ev := range f.srv.cfg.Audit.(*recRecorder).snapshot()[before:] {
+			if ev.Action == auditRunOutputRefuse {
+				rows = append(rows, ev.Outcome+" "+string(ev.Data))
+			}
+		}
+		return answer{w.Code, w.Header().Get("Content-Type"), w.Body.String(), rows}
+	}
+	want := ask(missing.ID)
+	if want.code != http.StatusConflict || !strings.Contains(want.body, `"reason":"`+reasonRunOutputNotCaptured+`"`) || len(want.rows) != 1 {
+		t.Fatalf("missing cast = %+v, want 409 %s and one %s row", want, reasonRunOutputNotCaptured, auditRunOutputRefuse)
+	}
+	for name, id := range map[string]uuid.UUID{"settled by the sweep": settled.ID, "still pending": pending.ID} {
+		for _, try := range []string{"first", "next"} {
+			if got := ask(id); got.code != want.code || got.ctype != want.ctype || got.body != want.body || !slices.Equal(got.rows, want.rows) {
+				t.Errorf("%s, %s read = %+v, want the missing cast's answer %+v", name, try, got, want)
+			}
+		}
+		if r, found, err := f.srv.readStoredRunOutput(t.Context(), id); err != nil || found || !r.RecordingErased {
+			t.Errorf("%s: stored row = %+v found=%v err=%v, want no row and the recording erased", name, r, found, err)
+		}
+	}
+	wantNoRows(t, f.srv, authz.AuditAction)
+}
+
 // A gap row stored beside a live stdout tail this process holds is withheld without a refusal: the tail is served
 // and neither a refusal nor a run.output.refuse row is written.
 func TestPortalOutputRecording_GapRowFallsThroughToStdout(t *testing.T) {
