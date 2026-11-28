@@ -773,7 +773,7 @@ A `wardyn/v1` document with `kind: Run` is a draft of one run. Its `intent` hold
 `gpu` on `POST /runs` and `POST /runs/preflight` asks for a GPU in a container run: `nvidia` (through CDI) or `render` (the host's `/dev/dri` render nodes, for Intel and AMD). Empty, the default, asks for none.
 
 - It needs the `gpu` value of the `feature` capability: [`gpu`](operations/capabilities.md#gpu). Without it the answer is `403` `capability_feature`.
-- A GPU run lands only on a remote-hosted runner of its pool that offers the kind for its confinement class: this deployment's own Docker executor, for CC1 on runc, when its operator sets [`WARDYN_DOCKER_GPU`](ENV.md#wardyn_docker_gpu). Name `confinement_class` `CC1`: a run that names none may get a stronger class, which no runner gives a GPU.
+- A GPU run lands only on a remote-hosted runner of its pool that offers the kind for its confinement class: this deployment's own Docker runner, for CC1 on runc, when its operator sets [`WARDYN_DOCKER_GPU`](ENV.md#wardyn_docker_gpu). Name `confinement_class` `CC1`: a run that names none may get a stronger class, which no runner gives a GPU.
 - A VM `machine_kind`, a run placed on a self-hosted or organization runner, a deployment with no runner, and a pool with no remote-hosted runner that offers the kind for the run's class are each `422` `placement_capability` with `field` `gpu`.
 - A kind other than `nvidia` or `render` is `400` `gpu_unknown`.
 - The run's `gpu` shows what it was given. A revive that would start a GPU run's stopped agent again is `409` `revive_gpu_agent_start`, and a move is `409` `move_gpu`: start a new run.

@@ -825,7 +825,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Off by default: unset, no run is given a GPU.
 - `nvidia` hands in every GPU the host's CDI specs name (`nvidia.com/gpu=all`); `render` hands in the host's `/dev/dri` render nodes, never a card node, with each node's group.
 - The device must exist: the NVIDIA Container Toolkit's CDI specs, with Docker's CDI support on, that list `nvidia.com/gpu=all`, or at least one `/dev/dri/renderD*` node.
-- Only CC1 runs on runc get a GPU, and only from this executor as a remote-hosted runner of the run's pool; a self-hosted or organization runner gives none. A daemon whose default runtime is `nvidia` (the toolkit's legacy setup) offers none unless `WARDYN_CONFINEMENT_MAP` pins CC1 to `runc`; use CDI with runc.
+- Only CC1 runs on runc get a GPU, and only from this deployment's own Docker runner as a remote-hosted runner of the run's pool; a self-hosted or organization runner gives none. A daemon whose default runtime is `nvidia` (the toolkit's legacy setup) offers none unless `WARDYN_CONFINEMENT_MAP` pins CC1 to `runc`; use CDI with runc.
 - A GPU run should name `confinement_class` `CC1`: one that names none may get a stronger class its pool offers, which gets no GPU.
 - Every GPU run on the host shares the device. Docker has no partitioning.
 - The grant is asked when the run starts. A later deny stops new GPU runs; end a running one to take its GPU away.
