@@ -92,3 +92,22 @@ func (s *Server) flushAgent(ctx context.Context, run types.AgentRun, mode flushM
 	}
 	return flushOK, mode == flushStop
 }
+
+// atPauseScript runs the launcher's --at-pause mode when the image's agent-run has one: it records the conversation
+// to resume and prints that record. An agent-run without the mode would read the flag as task text and start the
+// agent, so it is never called; that, and an image with no agent-run, exits 3.
+const atPauseScript = `a=$(command -v agent-run) || exit 3
+grep -q -- '--at-pause' "$a" 2>/dev/null || exit 3
+exec agent-run --at-pause`
+
+// harnessAtPause runs a stopped pause's --at-pause after the stop flush's sync, on the sync's bound, and returns the
+// conversation it recorded; ok false for an image without the mode or any error.
+func (s *Server) harnessAtPause(ctx context.Context, run types.AgentRun) (harnessResume, bool) {
+	actx, cancel := context.WithTimeout(ctx, 2*flushSyncBound)
+	defer cancel()
+	out, code, err := s.sandboxExecOutput(actx, run.SandboxRef, "sh", "-c", atPauseScript)
+	if err != nil || code != 0 || actx.Err() != nil {
+		return harnessResume{}, false
+	}
+	return parseAtPause(out)
+}

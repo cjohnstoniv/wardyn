@@ -273,3 +273,210 @@ func TestAgentRunLib_FailedFetchLeavesTheTargetRetryable(t *testing.T) {
 		t.Errorf("the retry did not clone into the target (%v):\n%s", err, out)
 	}
 }
+
+// harnessEnv is a fake agent home for the harness-state functions: HOME, the work drive and a PATH whose stub
+// claude and codex record their working directory and argv to STUB_LOG.
+type harnessEnv struct {
+	t          *testing.T
+	home, log  string
+	bin, lib   string
+	extraEnv   []string
+	scriptsDir string
+}
+
+func newHarnessEnv(t *testing.T) *harnessEnv {
+	t.Helper()
+	lib, err := filepath.Abs(agentRunLibPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &harnessEnv{t: t, home: t.TempDir(), lib: lib, bin: t.TempDir(), scriptsDir: t.TempDir()}
+	e.log = filepath.Join(e.bin, "stub.log")
+	for _, name := range []string{"claude", "codex"} {
+		stub := "#!/bin/sh\nprintf '%s|%s %s\\n' \"$PWD\" \"$(basename \"$0\")\" \"$*\" >> \"$STUB_LOG\"\n"
+		if err := os.WriteFile(filepath.Join(e.bin, name), []byte(stub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(e.home, "work"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func (e *harnessEnv) env() []string {
+	return append([]string{"HOME=" + e.home, "PATH=" + e.bin + ":/usr/bin:/bin", "STUB_LOG=" + e.log}, e.extraEnv...)
+}
+
+// lib runs script with agent-run-lib.sh sourced.
+func (e *harnessEnv) libRun(script string) (string, error) {
+	e.t.Helper()
+	cmd := exec.Command("bash", "-c", `source "$1"; `+script, "harness-test", e.lib)
+	cmd.Env = e.env()
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// agentRun runs an image's agent-run with its library sourced from the tree.
+func (e *harnessEnv) agentRun(image string, args ...string) (string, error) {
+	e.t.Helper()
+	src, err := os.ReadFile(filepath.Join("../../../deploy/images", image, "agent-run"))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	body := strings.Replace(string(src), "source /usr/local/bin/agent-run-lib.sh", `source "`+e.lib+`"`, 1)
+	path := filepath.Join(e.scriptsDir, image+"-agent-run")
+	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+		e.t.Fatal(err)
+	}
+	cmd := exec.Command("bash", append([]string{path}, args...)...)
+	cmd.Env, cmd.Stdin = e.env(), strings.NewReader("")
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func (e *harnessEnv) write(rel, body string, mode os.FileMode) {
+	e.t.Helper()
+	p := filepath.Join(e.home, rel)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		e.t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), mode); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *harnessEnv) stubCalls() string {
+	b, _ := os.ReadFile(e.log)
+	return string(b)
+}
+
+const harnessConvID = "0b6c1a2e-3f4d-4e5f-8a9b-0c1d2e3f4a5b"
+
+// TestLinkHarnessState_RefusesPlantedPath: a symlink or a file where the harness directory belongs is refused with
+// one line, and the config directory's transcripts are not moved through it.
+func TestLinkHarnessState_RefusesPlantedPath(t *testing.T) {
+	for _, plant := range []string{"symlink", "file"} {
+		e := newHarnessEnv(t)
+		e.write(".claude/projects/p/"+harnessConvID+".jsonl", "{}\n", 0o600)
+		planted := filepath.Join(e.home, "work/.wardyn/harness/claude")
+		if err := os.MkdirAll(filepath.Dir(planted), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if plant == "symlink" {
+			if err := os.Symlink(t.TempDir(), planted); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.WriteFile(planted, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := e.libRun(`link_harness_state claude-code`)
+		if err == nil || !strings.Contains(out, "not a plain directory") || strings.Count(strings.TrimSpace(out), "\n") != 0 {
+			t.Fatalf("%s: link_harness_state = %v %q; want a one-line refusal", plant, err, out)
+		}
+		if fi, err := os.Lstat(filepath.Join(e.home, ".claude/projects")); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+			t.Fatalf("%s: the config directory's projects/ was replaced (%v)", plant, err)
+		}
+	}
+}
+
+// TestLinkHarnessState_AfterPrep: the link runs after the config preparation, on boot and again on revive, and
+// the transcripts survive both: projects/ is a symlink into the work drive and holds the conversation.
+func TestLinkHarnessState_AfterPrep(t *testing.T) {
+	e := newHarnessEnv(t)
+	e.extraEnv = []string{"CLAUDE_CONFIG_DIR=" + filepath.Join(e.home, ".claude-run")}
+	e.write(".claude-run/projects/p/"+harnessConvID+".jsonl", "{}\n", 0o600)
+	for i := 0; i < 2; i++ {
+		if out, err := e.libRun(`prepare_claude_config_dir; materialize_managed_claude_config; link_harness_state claude-code`); err != nil {
+			t.Fatalf("prep then link (pass %d): %v %s", i, err, out)
+		}
+	}
+	link := filepath.Join(e.home, ".claude-run/projects")
+	dst, err := os.Readlink(link)
+	if err != nil || dst != filepath.Join(e.home, "work/.wardyn/harness/claude/projects") {
+		t.Fatalf("projects/ link = %q, %v; want the work drive's harness directory", dst, err)
+	}
+	if _, err := os.Stat(filepath.Join(link, "p", harnessConvID+".jsonl")); err != nil {
+		t.Fatalf("the transcript did not survive the prep and the link: %v", err)
+	}
+}
+
+// TestAgentRunAtPause_ErasesOnlyManagedLogin: --at-pause records the conversation (session.json, 0600) and prints
+// only that line; it erases the config directory's credential file only on a managed subscription.
+func TestAgentRunAtPause_ErasesOnlyManagedLogin(t *testing.T) {
+	for _, managed := range []bool{true, false} {
+		e := newHarnessEnv(t)
+		e.write("work/.wardyn/harness/claude/projects/p/"+harnessConvID+".jsonl", "{}\n", 0o600)
+		e.write(".claude/.credentials.json", `{"secret":"in-sandbox-login-value"}`, 0o600)
+		if managed {
+			e.extraEnv = []string{"WARDYN_CLAUDE_MANAGED_B64=e30="}
+		}
+		out, err := e.agentRun("claude-code", "--at-pause")
+		if err != nil || !strings.Contains(out, `"conversation_id":"`+harnessConvID+`"`) || strings.Contains(out, "in-sandbox-login-value") {
+			t.Fatalf("managed=%v: --at-pause = %v %q; want the session line and no value", managed, err, out)
+		}
+		fi, err := os.Stat(filepath.Join(e.home, "work/.wardyn/harness/session.json"))
+		if err != nil || fi.Mode().Perm() != 0o600 {
+			t.Fatalf("managed=%v: session.json %v %v; want mode 0600", managed, fi, err)
+		}
+		_, err = os.Stat(filepath.Join(e.home, ".claude/.credentials.json"))
+		if managed != os.IsNotExist(err) {
+			t.Fatalf("managed=%v: credential file stat %v; want erased only when managed", managed, err)
+		}
+	}
+}
+
+// TestAgentRunAtPause_NoTranscript: with no transcript the record names the harness and no conversation.
+func TestAgentRunAtPause_NoTranscript(t *testing.T) {
+	e := newHarnessEnv(t)
+	out, err := e.agentRun("codex-cli", "--at-pause")
+	if err != nil || !strings.Contains(out, `{"harness":"codex-cli","conversation_id":""}`) {
+		t.Fatalf("--at-pause = %v %q; want an empty conversation id", err, out)
+	}
+}
+
+// TestRevive_ResumesById_Claude: the revive session resumes the recorded conversation by id from its project
+// directory when ~/.wardyn/workdir is missing, and continues the most recent one in ~/work otherwise.
+func TestRevive_ResumesById_Claude(t *testing.T) {
+	e := newHarnessEnv(t)
+	proj := filepath.Join(e.home, "work", "repo")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e.write(".wardyn/prep-done", "", 0o600)
+	e.write("work/.wardyn/harness/session.json",
+		`{"harness":"claude-code","conversation_id":"`+harnessConvID+`","project_path":"`+proj+`"}`+"\n", 0o600)
+	if out, err := e.agentRun("claude-code", "--continue"); err != nil {
+		t.Fatalf("--continue: %v %s", err, out)
+	}
+	if got := e.stubCalls(); !strings.Contains(got, proj+"|claude --resume "+harnessConvID) {
+		t.Fatalf("claude calls %q; want --resume %s in %s", got, harnessConvID, proj)
+	}
+
+	f := newHarnessEnv(t)
+	f.write(".wardyn/prep-done", "", 0o600)
+	if out, err := f.agentRun("claude-code", "--continue"); err != nil {
+		t.Fatalf("--continue without a record: %v %s", err, out)
+	}
+	if got := f.stubCalls(); !strings.Contains(got, filepath.Join(f.home, "work")+"|claude --continue") {
+		t.Fatalf("claude calls %q; want --continue in ~/work", got)
+	}
+}
+
+// TestRevive_ResumesById_Codex: codex's revive pane resumes the recorded conversation by id; another harness's
+// record is not read as codex's.
+func TestRevive_ResumesById_Codex(t *testing.T) {
+	e := newHarnessEnv(t)
+	e.write(".wardyn/prep-done", "", 0o600)
+	e.write("work/.wardyn/harness/session.json",
+		`{"harness":"codex-cli","conversation_id":"`+harnessConvID+`","project_path":"`+filepath.Join(e.home, "work")+`"}`+"\n", 0o600)
+	if out, err := e.agentRun("codex-cli", "--continue"); err != nil {
+		t.Fatalf("--continue: %v %s", err, out)
+	}
+	if got := e.stubCalls(); !strings.Contains(got, "|codex resume "+harnessConvID) {
+		t.Fatalf("codex calls %q; want resume %s", got, harnessConvID)
+	}
+	if out, err := e.libRun(`harness_session_id claude-code`); err != nil || strings.TrimSpace(out) != "" {
+		t.Fatalf("claude-code id from a codex record = %q, %v; want none", out, err)
+	}
+}

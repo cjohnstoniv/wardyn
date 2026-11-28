@@ -984,6 +984,91 @@ revive_markers() {
     _clone_results=(); _clone_state_write false
 }
 
+# link_harness_state <agent> — keep the harness's conversation transcripts on the
+# run's work drive, so a stopped pause, a revive or a move carries the
+# conversation: Claude Code's projects/ and Codex's sessions/ become symlinks into
+# ~/work/.wardyn/harness/{claude,codex}/. Only the transcripts move: the rest of
+# the config directory, where an in-sandbox login keeps its credential, stays
+# where it is. Runs after prepare_claude_config_dir and
+# materialize_managed_claude_config (whose copy could otherwise meet the link),
+# on boot and on revive. A planted path (a symlink or a non-directory where a
+# directory belongs) is refused with one line, as booted_before refuses one.
+link_harness_state() {
+    local src dst p
+    case "${1:-}" in
+        claude-code) src="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"; dst="$HOME/work/.wardyn/harness/claude/projects" ;;
+        codex-cli) src="${CODEX_HOME:-$HOME/.codex}/sessions"; dst="$HOME/work/.wardyn/harness/codex/sessions" ;;
+        *) return 0 ;;
+    esac
+    for p in "$HOME/work/.wardyn" "$HOME/work/.wardyn/harness" "${dst%/*}" "$dst"; do
+        if [[ -L "$p" || ( -e "$p" && ! -d "$p" ) ]]; then
+            echo "agent-run: not linking the harness state: $p is not a plain directory" >&2
+            return 1
+        fi
+    done
+    mkdir -p "$dst" || return 1
+    if [[ -d "$src" && ! -L "$src" ]]; then
+        cp -a "$src/." "$dst/" && rm -rf "$src" || return 1
+    fi
+    if [[ ! -L "$src" ]]; then
+        mkdir -p "${src%/*}" && ln -s "$dst" "$src"
+    fi
+}
+
+# harness_session_record <agent> — write ~/work/.wardyn/harness/session.json
+# (mode 0600) naming the harness's newest conversation and the directory it was
+# started in, and print it: {"harness","conversation_id","project_path"}, or
+# {"harness","conversation_id":""} with no transcript. It prints ids and a path,
+# never a credential.
+harness_session_record() {
+    local h="${1:-}" base="$HOME/work/.wardyn/harness" f="" id="" pp line
+    case "$h" in
+        claude-code) f="$(ls -t "$base"/claude/projects/*/*.jsonl 2>/dev/null | head -n 1)"; id="${f##*/}"; id="${id%.jsonl}" ;;
+        codex-cli) f="$(ls -t "$base"/codex/sessions/*/*/*/rollout-*.jsonl 2>/dev/null | head -n 1)"
+            id="$(printf '%s' "${f##*/}" | grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$' || true)"; id="${id%.jsonl}" ;;
+        *) return 0 ;;
+    esac
+    [[ "$id" =~ ^[0-9a-fA-F-]{8,64}$ ]] || id=""
+    if [[ -L "$base" || ( -e "$base" && ! -d "$base" ) ]]; then
+        echo "agent-run: not recording the harness session: $base is not a plain directory" >&2
+        return 1
+    fi
+    if [[ -z "$id" ]]; then
+        line="{\"harness\":\"$h\",\"conversation_id\":\"\"}"
+    else
+        pp="$(cat "$HOME/.wardyn/workdir" 2>/dev/null || true)"
+        [[ -n "$pp" && "$pp" != *[[:cntrl:]]* ]] || pp="$HOME/work"
+        pp="${pp//\\/\\\\}"; pp="${pp//\"/\\\"}"
+        line="{\"harness\":\"$h\",\"conversation_id\":\"$id\",\"project_path\":\"$pp\"}"
+    fi
+    mkdir -p "$base" && rm -f "$base/session.json" && (umask 077; printf '%s\n' "$line" > "$base/session.json")
+    printf '%s\n' "$line"
+}
+
+# harness_session_id <agent> — the conversation id session.json names for this
+# harness, or nothing.
+harness_session_id() {
+    local f="$HOME/work/.wardyn/harness/session.json" line id
+    [[ -f "$f" && ! -L "$f" ]] || return 0
+    line="$(head -c 8192 "$f")"
+    [[ "$line" == *"\"harness\":\"${1:-}\""* ]] || return 0
+    id="$(printf '%s' "$line" | sed -n 's/.*"conversation_id":"\([0-9a-fA-F-]*\)".*/\1/p')"
+    [[ "$id" =~ ^[0-9a-fA-F-]{8,64}$ ]] && printf '%s\n' "$id"
+    return 0
+}
+
+# harness_session_path — the project_path session.json names, only when it is a
+# directory under ~/work; Claude Code keys a conversation by its directory, so a
+# moved run resumes from the same path.
+harness_session_path() {
+    local f="$HOME/work/.wardyn/harness/session.json" p
+    [[ -f "$f" && ! -L "$f" ]] || return 0
+    p="$(head -c 8192 "$f" | sed -n 's/.*"project_path":"\([^"\\]*\)".*/\1/p')"
+    [[ "$p" == "$HOME/work" || "$p" == "$HOME/work/"* ]] || return 0
+    [[ "$p" != *"/../"* && "$p" != *"/.." && -d "$p" ]] && printf '%s\n' "$p"
+    return 0
+}
+
 # DRAFT (M2 canon pending) — the only two lines a human reads in a boot pane
 # before the agent takes it over. The pane is created BEFORE the workspace prep
 # it waits on, so without the first line an operator who attaches during an 18 s

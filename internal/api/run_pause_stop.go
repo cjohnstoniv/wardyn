@@ -19,12 +19,13 @@ import (
 )
 
 // pauseReceipt is what a person's pause did: the pause generation it left (pauseGen), how the agent is held, the
-// flush's outcome, and a stopped pause's credential revoke.
+// flush's outcome, and for a stopped pause the conversation its harness recorded and its credential revoke.
 type pauseReceipt struct {
 	Gen     int64
 	Kind    types.PauseKind
 	Flushed bool
 	Flush   string
+	Harness harnessResume
 	Revoke  revokeReceipt
 }
 
@@ -92,6 +93,13 @@ func (s *Server) pauseStop(ctx context.Context, run types.AgentRun, actorType ty
 	flush, exited := s.flushAgent(ctx, cur, flushStop)
 	rec := pauseReceiptOf(cur, flush)
 	data := map[string]any{"reason": reason, "paused_reason": types.PauseStopped, "method": "stop", "flush": rec.Flush, "gen": rec.Gen}
+	if exited { // the agent is gone, so its conversation is complete on disk
+		var recorded bool
+		rec.Harness, recorded = s.harnessAtPause(ctx, cur)
+		data["harness"] = harnessAudit(rec.Harness, recorded)
+	} else {
+		data["harness"] = harnessAudit(harnessResume{}, false)
+	}
 	wipeFailed, err := s.endStoppedSandbox(ctx, cur)
 	unsupportedExited := errors.Is(err, runner.ErrEndUnsupported) && exited
 	if unsupportedExited {

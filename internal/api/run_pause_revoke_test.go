@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -420,5 +421,30 @@ func TestRevokeAtPause_NotOnFreeze(t *testing.T) {
 	}
 	if f.ep.cutCalls != 0 || countAlreadyCut(f.audit.eventsFor(f.run.ID, "credential.revoke"), t) != 1 {
 		t.Fatal("a call on a resuming row was not a whole no-op with one already_cut row")
+	}
+}
+
+// TestAgentRunAtPause_ParseRecord: the at-pause record is resumable only for a harness that resumes by id, with an
+// id; an image without the mode, or output past the bound, is not resumable.
+func TestAgentRunAtPause_ParseRecord(t *testing.T) {
+	for _, c := range []struct {
+		out       string
+		ok, resum bool
+	}{
+		{`{"harness":"claude-code","conversation_id":"0b6c1a2e-3f4d-4e5f-8a9b-0c1d2e3f4a5b","project_path":"/home/agent/work/r"}`, true, true},
+		{"noise\n" + `{"harness":"codex-cli","conversation_id":"0b6c1a2e-3f4d-4e5f-8a9b-0c1d2e3f4a5b"}` + "\n", true, true},
+		{`{"harness":"codex-cli","conversation_id":""}`, true, false},
+		{`{"harness":"aider","conversation_id":"abc12345"}`, true, false},
+		{"usage: agent-run '<task>'", false, false},
+		{"", false, false},
+		{strings.Repeat("x", atPauseOutputMax+1), false, false},
+	} {
+		h, ok := parseAtPause(c.out)
+		if ok != c.ok || h.Resumable != c.resum {
+			t.Fatalf("parseAtPause(%.60q) = %+v ok %v; want ok %v resumable %v", c.out, h, ok, c.ok, c.resum)
+		}
+	}
+	if d := harnessAudit(harnessResume{}, false); d["at_pause"] != "unsupported" || d["resumable"] != false {
+		t.Fatalf("harnessAudit of no record = %v", d)
 	}
 }
