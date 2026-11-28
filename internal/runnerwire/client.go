@@ -157,7 +157,6 @@ func (c *Client) setLink(up bool, reason string) {
 
 // logWhileOffline warns every offlineLogEvery, until ctx ends, while no session is up.
 func (l *linkState) logWhileOffline(ctx context.Context) {
-	log := slog.Default() // the logger when this watch began: a watch that outlives a test never writes into the next test's log
 	tick := time.NewTicker(offlineLogEvery)
 	defer tick.Stop()
 	for {
@@ -176,7 +175,7 @@ func (l *linkState) logWhileOffline(ctx context.Context) {
 			if !reasonAt.IsZero() {
 				attrs = append(attrs, slog.Duration("last_error_age", time.Since(reasonAt).Round(time.Second)))
 			}
-			log.WarnContext(ctx, "runner still offline, retrying", attrs...)
+			slog.WarnContext(ctx, "runner still offline, retrying", attrs...)
 		}
 	}
 }
@@ -205,8 +204,16 @@ func (c *Client) Run(ctx context.Context) error {
 	c.link.up, c.link.since = false, time.Now()
 	c.link.mu.Unlock()
 	watch, stopWatch := context.WithCancel(ctx)
-	defer stopWatch()
-	go c.link.logWhileOffline(watch)
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		c.link.logWhileOffline(watch)
+	}()
+	// Run returns only after the watch has: it never logs, or reads its interval, once Run is done.
+	defer func() {
+		stopWatch()
+		<-watchDone
+	}()
 	for ctx.Err() == nil {
 		started := time.Now()
 		err := c.Connect(ctx)
