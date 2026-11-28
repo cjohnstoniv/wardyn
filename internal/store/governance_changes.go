@@ -308,8 +308,12 @@ func (s PG) SetGovernanceChangeNote(ctx context.Context, id uuid.UUID, note type
 //  2. require it pending and unexpired. A lapsed pending row is moved to expired here and that is
 //     committed, and the caller gets *ErrGovernanceChangeNotPending with Lapsed set;
 //  3. run fn on the transaction (the target's checks and apply);
-//  4. move the row to d.To, stamping the decider and the time;
-//  5. commit.
+//  4. read the expiry again, now that fn holds the target's locks and those of any user type it wrote.
+//     A change that lapsed while fn waited on them is refused as in step 2, with fn's write rolled
+//     back: a user type delete that ran in that wait saw the change as expired, so the type fn found
+//     may be a new one made at the same id;
+//  5. move the row to d.To, stamping the decider and the time;
+//  6. commit.
 //
 // fn returning ErrGovernanceChangeStale moves the row to stale instead and commits that. Any other
 // error from fn, or from the state move, rolls the whole transaction back: a target written by fn is
@@ -361,6 +365,18 @@ func (s PG) DecideGovernanceChange(ctx context.Context, id uuid.UUID, d Governan
 			}
 			cur.State = types.GovernanceChangeStale
 			return cur, ferr
+		}
+		var lapsedInApply bool
+		if err := tx.QueryRow(ctx, `SELECT expires_at <= clock_timestamp() FROM governance_changes WHERE id = $1`, id).Scan(&lapsedInApply); err != nil {
+			return cur, fmt.Errorf("store: read a governance change's expiry: %w", err)
+		}
+		if lapsedInApply {
+			db.Rollback(ctx, tx) // unwrites fn's apply
+			if _, err := s.Pool.Exec(ctx, `UPDATE governance_changes SET state = 'expired', decided_at = now() WHERE id = $1 AND state = 'pending'`, id); err != nil {
+				return cur, fmt.Errorf("store: expire a governance change: %w", err)
+			}
+			cur.State = types.GovernanceChangeExpired
+			return cur, &ErrGovernanceChangeNotPending{State: types.GovernanceChangeExpired, Lapsed: true}
 		}
 	}
 	out, err := scanGovernanceChange(tx.QueryRow(ctx, `

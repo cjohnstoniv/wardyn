@@ -14,8 +14,8 @@ import (
 )
 
 // TestPG_GovernanceUnitCreateAtANamedID: with PUT creation on, a create at a fresh id goes through, directly
-// and held, while a create at an id an old portal pin or a pool use policy's unit subject still names is the
-// PUT's 404, directly and when a held create is approved after the name appeared.
+// and held, while a create at a retired id, or at one an old portal pin or a pool use policy's unit subject
+// still names, is the PUT's 404, directly and when a held create is approved after the name appeared.
 func TestPG_GovernanceUnitCreateAtANamedID(t *testing.T) {
 	e := newGovEnv(t)
 	e.srv.cfg.GovernanceUnitPutCreates = true
@@ -36,11 +36,17 @@ func TestPG_GovernanceUnitCreateAtANamedID(t *testing.T) {
 		t.Helper()
 		p, err := e.pg.CreateRunnerPool(ctx, types.RunnerPool{ID: uuid.New(), Name: "reuse-" + uuid.NewString()[:8],
 			Scope: types.RunnerPoolOrganization}, "admin")
-		if err == nil {
-			_, err = e.pg.PutRunnerPoolUsePolicy(ctx, p.ID, nil,
-				[]types.RunnerPoolSubject{{SubjectType: types.RunnerPoolSubjectUnit, Subject: id.String()}}, "admin")
+		if err == nil { // a policy left from before its writes checked that each unit it names exists
+			_, err = e.pool.Exec(ctx, `INSERT INTO runner_pool_use_policies (pool_id, subjects, revision, updated_by) VALUES ($1, $2, 1, 'admin')`,
+				p.ID, `[{"subject_type":"unit","subject":"`+id.String()+`"}]`)
 		}
 		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	retired := func(t *testing.T, id uuid.UUID) {
+		t.Helper()
+		if _, err := e.pool.Exec(ctx, `INSERT INTO retired_governance_units (unit_id) VALUES ($1)`, id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -51,7 +57,7 @@ func TestPG_GovernanceUnitCreateAtANamedID(t *testing.T) {
 	held := e.pending(e.call(e.alice, http.MethodPut, unitPath(uuid.New()), profileBody("reuse-held-fresh", "pypi.org")))
 	e.approve(held.ID)
 
-	for name, seed := range map[string]func(*testing.T, uuid.UUID){"portal pin": pinned, "pool use policy": poolNamed} {
+	for name, seed := range map[string]func(*testing.T, uuid.UUID){"portal pin": pinned, "pool use policy": poolNamed, "retired": retired} {
 		t.Run(name, func(t *testing.T) {
 			old := uuid.New()
 			seed(t, old)

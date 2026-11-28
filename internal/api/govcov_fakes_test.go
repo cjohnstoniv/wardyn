@@ -202,6 +202,11 @@ func (s *govCovStore) ListGovernanceUnits(context.Context) ([]types.GovernanceUn
 	return s.profiles, nil
 }
 
+// GovernanceUnitIDNamed answers a create at a caller's id: no id here was ever a deleted profile's.
+func (s *govCovStore) GovernanceUnitIDNamed(context.Context, uuid.UUID) (bool, error) {
+	return false, nil
+}
+
 // WriteGovernanceUnit runs build over the stored profiles and, like the real store, returns what
 // build returned without storing anything when build refuses.
 func (s *govCovStore) WriteGovernanceUnit(_ context.Context, id uuid.UUID, build store.GovernanceUnitBuild) (types.GovernanceUnit, error) {

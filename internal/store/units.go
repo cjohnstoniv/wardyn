@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -59,6 +60,19 @@ type ErrUnitPinned struct{ Workspaces, Components []string }
 func (e *ErrUnitPinned) Error() string {
 	return "store: governance unit is pinned by workspaces: " + strings.Join(e.Workspaces, ", ") +
 		"; components: " + strings.Join(e.Components, ", ")
+}
+
+// ErrGovernanceUnitRetired is a graph write's refusal to create a unit at a deleted unit's id
+// (retired_governance_units): a run, a saved schedule's request or a policy that still names that id
+// would be governed by the new unit.
+var ErrGovernanceUnitRetired = errors.New("store: governance unit id belonged to a deleted unit")
+
+// ErrUnitSubjectUnknown is a subject write's refusal when a unit it names has no row under the graph
+// lock: the row would bind nobody, and no unit can be made at the id again. ID is the unit.
+type ErrUnitSubjectUnknown struct{ ID string }
+
+func (e *ErrUnitSubjectUnknown) Error() string {
+	return "store: governance unit " + e.ID + " does not exist"
 }
 
 const governanceMembershipCols = `id, subject_type, subject, unit_id, priority, created_at, created_by, home, legacy, expires_at`
@@ -125,6 +139,15 @@ func WriteGovernanceUnitQ(ctx context.Context, q Querier, id uuid.UUID, build Go
 	p, err := build(all, assignments)
 	if err != nil {
 		return types.GovernanceUnit{}, err
+	}
+	if !slices.ContainsFunc(all, func(u types.GovernanceUnit) bool { return u.ID == id }) {
+		var retired bool
+		if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM retired_governance_units WHERE unit_id = $1)`, id).Scan(&retired); err != nil {
+			return types.GovernanceUnit{}, fmt.Errorf("store: read retired governance unit ids: %w", err)
+		}
+		if retired {
+			return types.GovernanceUnit{}, ErrGovernanceUnitRetired
+		}
 	}
 	p.ID = id
 	out, err := upsertGovernanceUnitTx(ctx, q, p)
@@ -254,8 +277,10 @@ func upsertGovernanceUnitTx(ctx context.Context, tx Querier, p types.GovernanceU
 	return out, nil
 }
 
-// unitIDNamed matches what still names governance unit $1 ($2 is its text form) where no foreign key
-// refuses the unit's delete or clears the column: a portal's pin (delegates.run_in_under), a run's unit
+// unitIDNamed matches a unit id that was retired (a unit there was deleted, which
+// retired_governance_units records), and what still names governance unit $1 ($2 is its text form)
+// where no foreign key refuses the unit's delete or clears the column, which covers ids deleted before
+// that table: a portal's pin (delegates.run_in_under), a run's unit
 // (agent_runs.unit_id, and the unit_id a queued launch carries), a deleted run's tombstone, a machine
 // snapshot, an approval's decision unit, a membership, a pool use policy's unit subject, and any
 // governance change but $3 whose key or payload holds the id. A unit made at such an id would inherit
@@ -264,6 +289,7 @@ func upsertGovernanceUnitTx(ctx context.Context, tx Querier, p types.GovernanceU
 // ponytail: the change scan reads every change row's payload; an index on the ids a payload names if
 // PUT-created units ever become common.
 const unitIDNamed = `
+	EXISTS (SELECT 1 FROM retired_governance_units WHERE unit_id = $1) OR
 	EXISTS (SELECT 1 FROM delegates              WHERE run_in_under = $1) OR
 	EXISTS (SELECT 1 FROM agent_runs             WHERE unit_id = $1) OR
 	EXISTS (SELECT 1 FROM run_queue              WHERE launch->>'unit_id' = $2) OR
@@ -443,6 +469,35 @@ func DeleteGovernanceUnitQ(ctx context.Context, q Querier, id uuid.UUID) error {
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
+	}
+	// Under the graph lock, so no write that creates a unit sees the id free between the delete and this.
+	if _, err := q.Exec(ctx, `INSERT INTO retired_governance_units (unit_id) VALUES ($1) ON CONFLICT DO NOTHING`, id); err != nil {
+		return fmt.Errorf("store: retire governance profile id: %w", err)
+	}
+	return nil
+}
+
+// lockUnitSubjects takes the profile graph lock shared, as an assignment write does, and requires each
+// unit in ids to have a row under it (*ErrUnitSubjectUnknown): a unit delete takes the lock exclusive, so
+// none is removed until this write commits, and a deleted unit's id is never made again. q must be a
+// pgx.Tx. Before any user type lock, in the order an assignment write takes the two.
+func lockUnitSubjects(ctx context.Context, q Querier, ids []uuid.UUID) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if _, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock_shared($1, 0)`, db.GovernanceGraphLockClass); err != nil {
+		return fmt.Errorf("store: lock the governance profile graph: %w", err)
+	}
+	rows, err := q.Query(ctx, `SELECT want.id FROM unnest($1::uuid[]) AS want(id) WHERE NOT EXISTS (SELECT 1 FROM governance_units u WHERE u.id = want.id) LIMIT 1`, ids)
+	if err != nil {
+		return fmt.Errorf("store: read governance units: %w", err)
+	}
+	missing, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return fmt.Errorf("store: read governance units: %w", err)
+	}
+	if len(missing) > 0 {
+		return &ErrUnitSubjectUnknown{ID: missing[0].String()}
 	}
 	return nil
 }

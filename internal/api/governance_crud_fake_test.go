@@ -37,6 +37,14 @@ type govCrudStore struct {
 	// existing makes UpsertGovernanceMembership answer an already-stored row's id,
 	// which is how the real store says "repointed, not created".
 	existing uuid.UUID
+	// retired are the ids GovernanceUnitIDNamed answers as a deleted profile's.
+	retired map[uuid.UUID]bool
+}
+
+// GovernanceUnitIDNamed is the read a create at a caller's id makes on a store with no governance
+// transaction: whether the id was retired or something still names it.
+func (s *govCrudStore) GovernanceUnitIDNamed(_ context.Context, id uuid.UUID) (bool, error) {
+	return s.retired[id], nil
 }
 
 // DryRunGovernance runs nothing: a direct delete reads the row it removes for its audit row

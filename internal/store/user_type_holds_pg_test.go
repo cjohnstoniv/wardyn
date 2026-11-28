@@ -244,3 +244,85 @@ func pendingNaming(t *testing.T, st store.PG, id string) int {
 	}
 	return n
 }
+
+// A pending delete only removes a row, so it holds nothing: a held removal of a grant that names a type does
+// not stop the type's delete, while the same change as an upsert does.
+func TestPG_UserType_PendingDeleteHoldsNothing(t *testing.T) {
+	st := store.NewPG(runsPGPool(t))
+	ctx := context.Background()
+	unit := seedGovernanceUnit(t, st, "held-type-del-"+uuid.NewString()[:8])
+	id := seedSubjectUserType(t, st, "del-held")
+	removal := heldTypeChange(types.GovernanceTargetCapabilityGrant, unit.ID, id)
+	removal.Op = "delete"
+	if _, _, err := st.ProposeGovernanceChange(ctx, removal, time.Hour); err != nil {
+		t.Fatalf("propose a removal: %v", err)
+	}
+	if n, err := st.UserTypeReferences(ctx, id); err != nil || n != 0 {
+		t.Fatalf("references = %d, %v; want a pending removal not counted", n, err)
+	}
+	if err := st.DeleteUserType(ctx, id); err != nil {
+		t.Fatalf("delete with only a pending removal naming it: %v", err)
+	}
+}
+
+// An approval admitted before the change lapsed, whose apply runs after the hold expired and the type was
+// deleted and made again at the same id, is refused as lapsed: nothing is written for the new type and the
+// change ends expired.
+func TestPG_UserType_ApprovalAcrossTheExpiryIsRefused(t *testing.T) {
+	st := store.NewPG(runsPGPool(t))
+	ctx := context.Background()
+	unit := seedGovernanceUnit(t, st, "held-type-exp-"+uuid.NewString()[:8])
+	id := seedSubjectUserType(t, st, "exp")
+	ch, _, err := st.ProposeGovernanceChange(ctx, heldTypeChange(types.GovernanceTargetCapabilityGrant, unit.ID, id), time.Second)
+	if err != nil {
+		t.Fatalf("propose: %v", err)
+	}
+	admitted, resume := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(resume) }) }
+	t.Cleanup(release) // a failed test still lets the approval finish
+	done := make(chan error, 1)
+	go func() {
+		_, err := st.DecideGovernanceChange(ctx, ch.ID, store.GovernanceDecision{To: types.GovernanceChangeApplied, By: "bob"},
+			func(q store.Querier, _ types.GovernanceChange) error {
+				close(admitted)
+				<-resume
+				_, err := store.UpsertCapabilityGrantQ(ctx, q, types.CapabilityGrant{ID: uuid.New(), SubjectType: types.CapabilitySubjectUserType,
+					Subject: id, Capability: "agent", Value: "held", Effect: "allow", CreatedBy: "alice"})
+				return err
+			})
+		done <- err
+	}()
+	<-admitted
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		var lapsed bool
+		if err := st.Pool.QueryRow(ctx, `SELECT expires_at < now() FROM governance_changes WHERE id = $1`, ch.ID).Scan(&lapsed); err != nil {
+			t.Fatal(err)
+		}
+		if lapsed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the change never lapsed")
+		}
+	}
+	if err := st.DeleteUserType(ctx, id); err != nil {
+		t.Fatalf("delete once the hold lapsed: %v", err)
+	}
+	if _, err := st.CreateUserType(ctx, types.UserType{ID: id, Name: "Replacement " + id}); err != nil {
+		t.Fatalf("make the type again: %v", err)
+	}
+	release()
+	err = <-done
+	var notPending *store.ErrGovernanceChangeNotPending
+	if !errors.As(err, &notPending) || !notPending.Lapsed {
+		t.Fatalf("the resumed approval = %v, want ErrGovernanceChangeNotPending with Lapsed", err)
+	}
+	var grants int
+	if err := st.Pool.QueryRow(ctx, `SELECT count(*) FROM capability_grants WHERE subject_type = 'user_type' AND subject = $1`, id).Scan(&grants); err != nil || grants != 0 {
+		t.Fatalf("grants naming the new type = %d, %v; want none", grants, err)
+	}
+	if got, err := st.GetGovernanceChange(ctx, ch.ID); err != nil || got.State != types.GovernanceChangeExpired {
+		t.Fatalf("change after the refused apply = %+v, %v; want expired", got, err)
+	}
+}

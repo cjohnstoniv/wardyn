@@ -52,8 +52,9 @@ const poolSubjectsNameUserType = `subjects @> jsonb_build_array(jsonb_build_obje
 // pendingChangeNamesUserType matches a live pending change (neither decided nor past its expiry) whose
 // payload names user type $1 as a subject, in either shape proposalUserTypes reads: a flat
 // subject_type and subject (a held grant or membership), or a subjects list (a held pool use policy).
-// Approving it would write a row naming the type, so it holds the type as that row would.
-const pendingChangeNamesUserType = `state = 'pending' AND expires_at > now() AND (
+// Approving it would write a row naming the type, so it holds the type as that row would. A delete
+// only removes a row, so it holds nothing, as ProposeGovernanceChange takes no type lock for one.
+const pendingChangeNamesUserType = `state = 'pending' AND expires_at > now() AND op <> 'delete' AND (
 		(payload->>'subject_type' = 'user_type' AND payload->>'subject' = $1::text) OR
 		payload->'subjects' @> jsonb_build_array(jsonb_build_object('subject_type', 'user_type', 'subject', $1::text)))`
 

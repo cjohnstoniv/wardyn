@@ -240,6 +240,10 @@ func (s *Server) writeUsePolicy(w http.ResponseWriter, r *http.Request, mode gov
 	if unknownUserTypeIf(w, err) {
 		return
 	}
+	if gone := (*store.ErrUnitSubjectUnknown)(nil); errors.As(err, &gone) {
+		writePoolInvalid(w, "subject "+gone.ID+" is not a unit")
+		return
+	}
 	if err != nil {
 		writeServerError(w, r, "write runner pool use policy", err)
 		return
@@ -366,7 +370,8 @@ func applyRunnerPoolUsePolicyChange(s *Server, r *http.Request, q store.Querier,
 	} else if err = (types.RunnerPoolUsePolicy{Subjects: held.Subjects}).Validate(types.RunnerPoolOrganization); err == nil {
 		_, err = store.PutRunnerPoolUsePolicyQ(ctx, q, poolID, nil, held.Subjects, principalFromRequest(r))
 	}
-	if errors.Is(err, store.ErrNotFound) {
+	// A unit subject deleted since the proposal is a change to what was reviewed.
+	if gone := (*store.ErrUnitSubjectUnknown)(nil); errors.Is(err, store.ErrNotFound) || errors.As(err, &gone) {
 		return govApplied{}, store.ErrGovernanceChangeStale
 	}
 	if err != nil {
