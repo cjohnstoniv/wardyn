@@ -356,6 +356,8 @@ function AddAllocationForm({
   const [homeTouched, setHomeTouched] = React.useState(false);
   const [enabled, setEnabled] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
+  const [confirmReplace, setConfirmReplace] = React.useState(false);
+  const typeName = useUserTypeName();
 
   const whoHint = SUBJECTS.find((s) => s.value === subjectType)?.hint ?? "";
   const userTier = subjectType === "user";
@@ -365,8 +367,17 @@ function AddAllocationForm({
   // subject but a group, in its own words.
   const team = teamDrives && !!drives.find((d) => d.id === driveID)?.team;
   const teamWrite = !!drives.find((d) => d.id === driveID)?.writable;
+  const [replaceHead, replaceBody] = question(
+    DRIVES.REPLACE_CONFIRM(
+      subjectText({ subject_type: subjectType, subject: subject.trim() }, typeName),
+      drives.find((d) => d.id === driveID)?.name ?? "",
+    ),
+  );
 
-  const submit = async () => {
+  // Allocate is ADDITIVE: with `additional` the server upserts the subject's one row for this drive (UNIQUE subject_type,
+  // subject, drive_id), so an edit or a pause changes that row in place and removes nothing, whatever this page loaded.
+  // Only the confirmed replacement below passes replace, which omits it and leaves the subject this drive alone.
+  const submit = async (replace = false) => {
     setSaving(true);
     try {
       const res = await api.upsertGrant({
@@ -382,7 +393,8 @@ function AddAllocationForm({
         // tier, which may not carry one at all — see homeTouched above.
         ...(userTier && homeTouched ? { home_override: homeOverride.trim() } : {}),
         enabled,
-        ...(team ? { additional: true, members_can_write: teamWrite } : {}),
+        ...(replace ? {} : { additional: true }),
+        ...(team ? { members_can_write: teamWrite } : {}),
       });
       // F4-F7 (Appendix A V8): only `subject` was reset — sizeOverride/
       // writable/homeOverride/homeTouched/enabled persisted across submits,
@@ -397,12 +409,13 @@ function AddAllocationForm({
       setHomeOverride("");
       setHomeTouched(false);
       setEnabled(true);
-      setReplaced(res.replaced);
+      setReplaced(replace && res.replaced); // Allocate's 200 updated this drive's row and replaced nothing.
       onChanged();
     } catch (e) {
       toast.error(DRIVES.ADD_TITLE, { description: getErrorMessage(e) });
     } finally {
       setSaving(false);
+      setConfirmReplace(false);
     }
   };
 
@@ -518,16 +531,46 @@ function AddAllocationForm({
         </Field>
       </div>
 
-      {/* An inline plain note, not a toast: an allocation that silently replaced
-          another is worth reading twice. */}
+      {/* An inline plain note, not a toast: a confirmed replacement that repointed a row is worth reading twice. */}
       {replaced && <Note>{DRIVES.ALLOC_REPLACED}</Note>}
 
-      <div className="mt-4">
-        <Button onClick={submit} disabled={disabled || saving || !ready}>
+      <div className="mt-4 flex flex-wrap items-center gap-2">
+        <Button onClick={() => void submit()} disabled={disabled || saving || !ready}>
           {saving ? <Loader2 className="size-4 animate-spin" /> : null}
           {DRIVES.ADD_CTA}
         </Button>
+        {/* Replacing is never a side effect of Allocate: it removes drives this page may not show, so it is its own
+            outline action and asks first. A team drive's allocation always sits beside the group's others. */}
+        {!team && (
+          <Button variant="outline" onClick={() => setConfirmReplace(true)} disabled={disabled || saving || !ready}>
+            {DRIVES.REPLACE_CTA}
+          </Button>
+        )}
       </div>
+
+      <AlertDialog open={confirmReplace} onOpenChange={(o) => !o && !saving && setConfirmReplace(false)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{replaceHead}</AlertDialogTitle>
+            <AlertDialogDescription>{replaceBody}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={saving}>{PEOPLE.CANCEL}</AlertDialogCancel>
+            {/* outline, never destructive: nothing on any drive is deleted. */}
+            <AlertDialogAction
+              className={buttonVariants({ variant: "outline" })}
+              disabled={saving}
+              onClick={(e) => {
+                e.preventDefault();
+                void submit(true);
+              }}
+            >
+              {saving ? <Loader2 className="size-4 animate-spin" /> : null}
+              {DRIVES.REPLACE_CTA}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

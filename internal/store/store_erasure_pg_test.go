@@ -223,7 +223,7 @@ func TestPG_PersonErasure_PrincipalsNamedPrefersAPrincipalToAnyEmailClaim(t *tes
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = st.DeleteWorkspace(context.Background(), ws.ID) })
+		t.Cleanup(func() { _, _ = st.DeleteWorkspace(context.Background(), ws.ID, acceptAnyWorkspace) })
 	}
 	for name, want := range map[string][]string{
 		"early@corp.example":  {"early@corp.example"}, // a created person, not the claimant
