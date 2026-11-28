@@ -18,7 +18,7 @@ import (
 // no pause: a paused run whose last touch is past its idle threshold is stopped, and one past the maximum age is
 // expired, exactly as an unpaused run is.
 func TestReap_PausedRunAgesAsBefore(t *testing.T) {
-	base := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	base := time.Now().UTC()
 	idle, old := uuid.New(), uuid.New()
 	store := &fakeStore{rows: []lifecycle.RunSummary{
 		// Paused 35 minutes ago under a 30-minute idle limit: nothing touched it since.
