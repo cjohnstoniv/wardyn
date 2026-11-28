@@ -62,7 +62,7 @@
 ## Killing a run
 
 - A kill deletes the run's pods and waits up to 25 seconds for them to go; the network policies and the per-run Secret stay until they have.
-- If every pod is already terminating when the wait ends and no other kill step failed, the kill answers 202 with `teardown` `confirming` instead of a failure. The run is `KILLED` and its credentials are revoked.
+- If every pod is already terminating when the wait ends and no other kill step failed, the kill answers 202 with `teardown` `confirming` instead of a failure. The run is `KILLED`. Wardyn revokes the run's credentials; a revoke step that failed or is still owed is a `run.revoke` `failure` row.
 - Wardyn retries the stop in the background and writes one `run.kill.confirm` row per confirm, within 60 seconds of the kill; a kill made on the same server replica while one runs adds none. A `failure` row means the stop was not confirmed; the run keeps its sandbox ref.
 - Once the pods are gone, the label sweep removes the Secret and the NetworkPolicies, the next daemon start clears the ref, and a repeat of the kill completes it at once.
 - A pod that is not terminating, or a Kubernetes API error, still answers 500 and the kill can be retried.
@@ -116,7 +116,8 @@ A run's `disk_mib` is the agent container's `resources.limits[ephemeral-storage]
    - The completion watcher and restart reconciler recognize a terminal pod even if Kubernetes never publishes the agent container's exit status. An unknown agent exit is a failed run; a recorded agent exit keeps its actual result.
    - Run finalization then revokes credentials and tries to remove the run's sibling objects. These are the proxy pod, which still runs with its resolved upstream credentials, and the per-run Secret holding the run token, the MITM CA key and any injected git token.
    - A failed cleanup is retried by the control plane's orphan sweep ([`internal/api/reconcile.go`](../../internal/api/reconcile.go), implemented by [`internal/runner/k8s/lifecycle.go`](../../internal/runner/k8s/lifecycle.go)'s `SweepOrphanedSandboxes`) on the next boot and on its cadence after. Candidates must be past `undispatchedGrace`, cleanup can take longer while the Kubernetes API is unavailable, and a user drive's claim is never touched.
-   - A stop or kill of a run whose agent pod is already gone removes the siblings itself, because the sandbox ref is the agent pod name. The sweep lists the per-run Secret, both NetworkPolicies and the pods, so a run whose agent and proxy pods are both gone (a deleted node takes them together) is still found.
+   - A stop or kill of a run whose agent pod is already gone removes the siblings itself, because the sandbox ref is the agent pod name.
+   - The sweep finds runs by their pods' and NetworkPolicies' labels, so a run whose agent and proxy pods are both gone (a deleted node takes them together) is still found. It deletes that run's Secrets by label without reading them; the chart grants no read of Secrets.
 2. **The kubelet measures periodically** (about 10 s), so a fast burst can overshoot the limit before the next tick catches it.
 3. **With neither a policy-authored `disk_mib` nor a `default_disk_mib`** on the deployment's storage provider, a run's `disk_mib` is absent and both `ephemeral-storage` keys stay off the pod. Node-level eviction, a cluster-wide bound rather than a per-run one, is then the only limit, the same shape as the PIDs gap.
    - Whenever a limit is set, the agent container also carries an `ephemeral-storage` request of 256Mi, or the limit when that is smaller. Kubernetes copies an unset request from the limit, so without it the scheduler would inherit the org's whole ceiling.

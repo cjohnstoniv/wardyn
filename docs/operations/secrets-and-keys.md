@@ -417,12 +417,13 @@ To find the row, read the audit log for action `secret.rekey` with target `wardy
 > [!CAUTION]
 > This move is the one step at which the age key vouches for the boot keys, which is why it needs `-rewrap-adopt-boot-keys`. A boot start refuses a pre-envelope boot key once the platform key is set; those convert only on the boot before it. Run it from a host you trust, not after a suspected leak of the age key.
 
-- After a leak, replace the boot keys instead: delete their rows and restart, which mints new ones — console sessions end and SSH clients see a new host key.
+- After a leak, replace the signing, session, UI session and SSH host keys (`wardyn-signing-key`, `wardyn-session-key`, `wardyn-ui-session-key`, `wardyn-ssh-host-key`): delete those rows and restart, which mints new ones. Console sessions end and SSH clients see a new host key.
+- Do not replace the data keys that way. `wardyn-run-config-key` seals each kept run's stored proxy config, and `wardyn-audit-pending-key` seals audit rows still waiting in the spool. A new key opens neither, so a kept run can no longer be revived and those rows cannot be written. Let the kept runs end and the spool drain first, or accept that loss.
 - Keep the platform key as carefully as the age key, and apart from it: both are needed to read everything.
 
 | Scenario | What happens |
 | --- | --- |
-| Losing the platform key | Loses the boot keys — a restart then refuses; delete their rows to mint new ones |
+| Losing the platform key | Loses the boot keys — a restart then refuses. Deleting their rows mints new ones and loses what the data keys sealed (above) |
 | Store mode | There is no local key at all and the file is refused; the boot keys live under `platform/` in the organisation's store (two Vault roles, below) |
 | `WARDYN_KEK=transit` (next section) | The boot keys are wrapped by Transit like every other row, and the file only reads the rows still under it |
 
@@ -1034,8 +1035,11 @@ Set `WARDYN_VAULT_ROLE=wardyn-credentials` and `WARDYN_VAULT_ROLE_PLATFORM=wardy
 **When Vault is unavailable.** A sealed, throttled or unreachable Vault (a 429, a 5xx, a timeout; each call retried three times first) is *transient*.
 
 - The credential sink answers the proxy 503, "Wardyn couldn't reach the service that holds this run's credential" — distinct from a missing credential's 424.
-- A run already using the credential keeps injecting the last value it read, for up to 15 minutes past that value's lease (a stored key's is ten minutes after it was read). Never past the credential's own expiry; `WARDYN_PROXY_STALE_CREDENTIAL_MAX` shortens the 15 minutes. It asks again every 30 s.
-- A 401 or 403, a value that is gone, or a binding that does not match is *definitive*: revoking Wardyn's Vault role bites at once. (A 401 or 403 makes wardynd log in again, or re-read its token file, at most once every 30 s.)
+- A run already using the credential keeps injecting the last value it read, for up to 15 minutes past that value's lease (a stored key's is ten minutes after it was read). Never past the credential's own expiry; `WARDYN_PROXY_STALE_CREDENTIAL_MAX` shortens the 15 minutes. The next eligible request retries, at most once every 30 s; an idle run does not ask.
+- A 401 or 403, a value that is gone, or a binding that does not match is *definitive*.
+  - The proxy drops its cached value when it receives that answer to a refresh, not before. A value it holds keeps being injected until its next refresh.
+  - Revoking Wardyn's permission to fetch the credential acts this way. A provider revoking its own credential is a separate event, which Wardyn learns only through such an answer.
+  - A 401 or 403 makes wardynd log in again, or re-read its token file, at most once every 30 s.
 
 > [!WARNING]
 > **Do not restart wardynd during a Vault outage**, since its boot keys are in Vault and it will wait for Vault rather than boot.

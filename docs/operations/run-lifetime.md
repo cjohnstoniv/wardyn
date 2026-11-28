@@ -16,7 +16,7 @@ Every run captures a **lease** at create:
 | End | `ends_at`; `null` is "no end," only where the ceiling allows it. |
 | Decision-wait budget | `wait_budget_sec`; it does not bound a run's start, see [Start deadlines](../OPERATIONS.md#the-start-deadlines). |
 
-- A run keeps the limits it captured at create even if the profile that produced them changes later; extending or shortening the lease is bounded by what was captured, not by the profile's current shape.
+- The limits a run captures at create are its ceiling: extending or shortening the lease is bounded by them, not by the profile's current shape. A profile tightened later reaches the run too: within about a minute, the run's limits, end and decision wait are cut to the tighter values, and a loosened profile never raises them.
 - A run's length is counted on the database's clock, and the lease sweep judges its end by that clock, so a server whose clock is off does not move that end.
 
 ## Extend
