@@ -413,6 +413,22 @@ func (l *maskLab) stalePendingRecordingRun(secret string) types.AgentRun {
 const staleRecordingGapRows = `SELECT count(*) FROM run_outputs
 	WHERE run_id=$1 AND source='stdout' AND capture_gap AND captured_at IS NOT NULL`
 
+// settledRecordingGapRows counts run's captured, empty recording gap: what a stale pending row settles to when its
+// recording can never give the output.
+const settledRecordingGapRows = `SELECT count(*) FROM run_outputs WHERE run_id=$1 AND source='recording' AND capture_gap
+	AND incomplete AND captured_at IS NOT NULL AND output = ''::bytea`
+
+// wantSettledRecordingGap fails unless run's stale pending row settled as a recording gap, not a stdout gap.
+func (l *maskLab) wantSettledRecordingGap(run uuid.UUID) {
+	l.t.Helper()
+	if n := l.count(staleRecordingGapRows, run); n != 0 {
+		l.t.Fatalf("stdout gap rows = %d, want none: a gap the recording left is the recording's", n)
+	}
+	if n := l.count(settledRecordingGapRows, run); n != 1 {
+		l.t.Fatalf("recording gap rows = %d, want one", n)
+	}
+}
+
 // erasedRecordingReplica is a recording replica whose recording store answers every read as erased.
 func (l *maskLab) erasedRecordingReplica() replica {
 	rp := l.recordingReplica()
@@ -427,13 +443,7 @@ func (l *maskLab) erasedRecordingReplica() replica {
 // recording_erased.
 func (l *maskLab) wantErasedRecordingGap(run uuid.UUID) {
 	l.t.Helper()
-	if n := l.count(staleRecordingGapRows, run); n != 0 {
-		l.t.Fatalf("stdout gap rows = %d, want none: an erased recording's gap is the recording's", n)
-	}
-	if n := l.count(`SELECT count(*) FROM run_outputs WHERE run_id=$1 AND source='recording' AND capture_gap AND incomplete
-		AND captured_at IS NOT NULL AND output = ''::bytea`, run); n != 1 {
-		l.t.Fatalf("recording gap rows = %d, want one", n)
-	}
+	l.wantSettledRecordingGap(run)
 	if l.count(`SELECT count(*) FROM run_output_recording_recovery WHERE run_id=$1 AND erased_at IS NOT NULL`, run) != 1 {
 		l.t.Fatal("the erased recording was not fenced")
 	}
@@ -553,7 +563,7 @@ func TestRecordingOutputPG_LegacyStdoutGapOnAnErasedRecordingReadsAsNoRow(t *tes
 }
 
 // A stale pending row whose recording read runs over its budget stays pending while the run ended recently, and
-// becomes a capture gap, reason recording_over_budget, once the run ended longer ago than the give-up.
+// becomes a recording gap, reason recording_over_budget, once the run ended longer ago than the give-up.
 func TestRecordingOutputPG_StalePendingOverBudgetEndsAsAGapAfterTheGiveUp(t *testing.T) {
 	l := newMaskLab(t)
 	run := l.stalePendingRecordingRun("slow-stale-secret-value")
@@ -580,9 +590,7 @@ func TestRecordingOutputPG_StalePendingOverBudgetEndsAsAGapAfterTheGiveUp(t *tes
 	if err := b.srv.SweepRunOutputs(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if l.count(staleRecordingGapRows, run.ID) != 1 {
-		t.Fatal("a stale pending row over its read budget past the give-up did not end as a capture gap")
-	}
+	l.wantSettledRecordingGap(run.ID)
 	if n := l.finalizeReasonCount("recording_over_budget"); n != 1 {
 		t.Fatalf("run.output.finalize rows with reason recording_over_budget = %d, want 1", n)
 	}

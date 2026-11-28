@@ -11,7 +11,7 @@ import (
 )
 
 // A stale pending row whose recording cannot be read stays pending while the run ended recently, and becomes a
-// capture gap, reason recording_unavailable, once the run ended longer ago than the give-up, on the database's
+// recording gap, reason recording_unavailable, once the run ended longer ago than the give-up, on the database's
 // clock. Catches: a recording that stays unreadable for good holding the row pending forever.
 func TestRecordingOutputPG_StalePendingOnAnUnreadableRecordingEndsAsAGapAfterTheGiveUp(t *testing.T) {
 	l := newMaskLab(t)
@@ -40,9 +40,7 @@ func TestRecordingOutputPG_StalePendingOnAnUnreadableRecordingEndsAsAGapAfterThe
 		t.Fatal(err)
 	}
 	sweep()
-	if l.count(staleRecordingGapRows, run.ID) != 1 {
-		t.Fatal("a stale pending row on an unreadable recording past the give-up did not end as a capture gap")
-	}
+	l.wantSettledRecordingGap(run.ID)
 	if n := l.finalizeReasonCount("recording_unavailable"); n != 1 {
 		t.Fatalf("run.output.finalize rows with reason recording_unavailable = %d, want 1", n)
 	}

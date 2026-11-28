@@ -350,50 +350,84 @@ func TestPortalOutputRecording_LegacyEmptyGapsAreUnavailable(t *testing.T) {
 	wantNoRows(t, f.srv, authz.AuditAction)
 }
 
-// A pending row on a recording that was erased answers the issuer portal's grant as a missing cast does, whether
-// the stale sweep settled it or the read finds it still pending: the same status, content type and body, and the
-// same one run.output.refuse row, on the first read and on the next. Neither is a 200 capture gap, a 410
-// recording_erased or a read-again-shortly.
-func TestPortalOutputRecording_ErasedRecordingPendingRowIsUnavailable(t *testing.T) {
-	f := newIssuerOutputFixture(t, false)
-	st := f.srv.runOutputStore()
-	missing := f.seed(nil)
-	if err := f.srv.finalizeRecordingOutput(t.Context(), st, missing); err != nil {
-		t.Fatal(err)
-	}
-	settled, pending := f.seed(nil), f.seed(nil)
-	for _, run := range []types.AgentRun{settled, pending} {
-		saveOutputCast(t, f.rs, run.ID, partsHeader+`[0,"o","erased marker\n"]`+"\n")
-		if err := f.mem.InsertPendingRunOutput(t.Context(), run.ID); err != nil {
-			t.Fatal(err)
-		}
-	}
-	f.rs.open = func(ctx context.Context, key string) (io.ReadCloser, error) {
-		if strings.HasPrefix(key, settled.ID.String()) || strings.HasPrefix(key, pending.ID.String()) {
-			return nil, recording.ErrErased
-		}
-		return f.rs.Store.OpenCast(ctx, key)
-	}
-	f.srv.settleStaleRecordingOutput(t.Context(), st, settled)
-	if r, found := f.mem.row(settled.ID); !found || r.Source != recordingOutputSource || !r.CaptureGap || r.CapturedAt == nil {
-		t.Fatalf("settled row = %+v (found %v), want a recording gap", r, found)
-	}
-	if r, found := f.mem.row(pending.ID); !found || r.CapturedAt != nil {
-		t.Fatalf("pending row = %+v (found %v), want it still pending", r, found)
-	}
-
-	want := f.unavailableAnswer(t, missing.ID)
-	for name, id := range map[string]uuid.UUID{"settled by the sweep": settled.ID, "still pending": pending.ID} {
-		for _, try := range []string{"first", "next"} {
-			if got := f.answer(t, id); got.code != want.code || got.ctype != want.ctype || got.body != want.body || !slices.Equal(got.rows, want.rows) {
-				t.Errorf("%s, %s read = %+v, want the missing cast's answer %+v", name, try, got, want)
+// A pending row on a recording that can never give the output (erased, its read over budget, or unreadable)
+// answers the issuer portal's grant as a missing cast does, whether the stale sweep settled it after its give-up or
+// the read finds it still pending: the same status, content type and body, and the same one run.output.refuse
+// row, on the first read and on the next. None is a 200 capture gap, a 410 recording_erased or a
+// read-again-shortly. Captured stdout beside the same recording is still served.
+func TestPortalOutputRecording_FailedRecordingPendingRowIsUnavailable(t *testing.T) {
+	for _, c := range []struct {
+		reason string
+		open   func(context.Context) (io.ReadCloser, error)
+	}{
+		{"recording_erased", func(context.Context) (io.ReadCloser, error) { return nil, recording.ErrErased }},
+		{"recording_over_budget", func(ctx context.Context) (io.ReadCloser, error) { <-ctx.Done(); return nil, ctx.Err() }},
+		{"recording_unavailable", func(context.Context) (io.ReadCloser, error) { return nil, errors.New("input/output error") }},
+	} {
+		t.Run(c.reason, func(t *testing.T) {
+			f := newIssuerOutputFixture(t, false)
+			f.srv.runOutputRecoverWaitOverride = 50 * time.Millisecond
+			st := f.srv.runOutputStore()
+			missing := f.seed(nil)
+			if err := f.srv.finalizeRecordingOutput(t.Context(), st, missing); err != nil {
+				t.Fatal(err)
 			}
-		}
-		if r, found, err := f.srv.readStoredRunOutput(t.Context(), id); err != nil || found || !r.RecordingErased {
-			t.Errorf("%s: stored row = %+v found=%v err=%v, want no row and the recording erased", name, r, found, err)
-		}
+			settled, pending, captured := f.seed(nil), f.seed(nil), f.seed(nil)
+			for _, run := range []types.AgentRun{settled, pending, captured} {
+				saveOutputCast(t, f.rs, run.ID, partsHeader+`[0,"o","failed marker\n"]`+"\n")
+				if err := f.mem.InsertPendingRunOutput(t.Context(), run.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.storeRow(captured.ID, store.RunOutput{Source: "stdout", Output: []byte("captured stdout\n")})
+			f.rs.open = func(ctx context.Context, key string) (io.ReadCloser, error) {
+				if !strings.HasPrefix(key, missing.ID.String()) {
+					return c.open(ctx)
+				}
+				return f.rs.Store.OpenCast(ctx, key)
+			}
+			f.srv.settleStaleRecordingOutput(t.Context(), endedRunOutputs{f.mem, true}, settled)
+			if r, found := f.mem.row(settled.ID); !found || r.Source != recordingOutputSource || !r.CaptureGap || r.CapturedAt == nil {
+				t.Fatalf("settled row = %+v (found %v), want a recording gap", r, found)
+			}
+			if r, found := f.mem.row(pending.ID); !found || r.CapturedAt != nil {
+				t.Fatalf("pending row = %+v (found %v), want it still pending", r, found)
+			}
+			var fin []types.AuditEvent
+			for _, ev := range outputAuditRows(f.srv, "run.output.finalize") {
+				if ev.RunID != nil && *ev.RunID == settled.ID {
+					fin = append(fin, ev)
+				}
+			}
+			if len(fin) != 1 || !strings.Contains(string(fin[0].Data), `"reason":"`+c.reason+`"`) {
+				t.Fatalf("finalize rows = %+v, want one with reason %s", fin, c.reason)
+			}
+
+			want := f.unavailableAnswer(t, missing.ID)
+			for name, id := range map[string]uuid.UUID{"settled by the sweep": settled.ID, "still pending": pending.ID} {
+				for _, try := range []string{"first", "next"} {
+					if got := f.answer(t, id); got.code != want.code || got.ctype != want.ctype || got.body != want.body || !slices.Equal(got.rows, want.rows) {
+						t.Errorf("%s, %s read = %+v, want the missing cast's answer %+v", name, try, got, want)
+					}
+				}
+			}
+			if c.reason == "recording_erased" {
+				for _, id := range []uuid.UUID{settled.ID, pending.ID} {
+					if r, found, err := f.srv.readStoredRunOutput(t.Context(), id); err != nil || found || !r.RecordingErased {
+						t.Errorf("stored row = %+v found=%v err=%v, want no row and the recording erased", r, found, err)
+					}
+				}
+			} else if r, found := f.mem.row(pending.ID); !found || r.CapturedAt != nil {
+				t.Errorf("pending row after the reads = %+v (found %v), want it still pending until the give-up", r, found)
+			}
+			w := f.read(t, f.tok, captured.ID)
+			var got runOutputResponse
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Source != "stdout" || got.Output != "captured stdout\n" {
+				t.Errorf("captured stdout = %d %s, want 200 with its bytes", w.Code, w.Body)
+			}
+			wantNoRows(t, f.srv, authz.AuditAction)
+		})
 	}
-	wantNoRows(t, f.srv, authz.AuditAction)
 }
 
 // A gap row stored beside a live stdout tail this process holds is withheld without a refusal: the tail is served
