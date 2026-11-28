@@ -991,8 +991,9 @@ func (s *scimCovStore) DeleteScimGroup(_ context.Context, id uuid.UUID) error {
 }
 
 // PendingGroupRemovals answers nothing unless sweepRemovals is set; then it lists the pending group_remove
-// pairs of a person of the issuer and tenant the way the store does (a row with no tenant matches any),
-// ordered by identity id then group id, before the limit. The idle window is not modelled.
+// pairs of a person of the issuer and tenant the way the store does (a row with no tenant matches any, and a
+// group no longer stored lists every issuer's person), ordered by identity id then group id, before the limit.
+// The idle window is not modelled.
 func (s *scimCovStore) PendingGroupRemovals(_ context.Context, issuer, tenant string, _ time.Duration, limit int) ([]store.PendingGroupRemoval, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1003,8 +1004,9 @@ func (s *scimCovStore) PendingGroupRemovals(_ context.Context, issuer, tenant st
 	for _, j := range s.jobs {
 		g, err := uuid.Parse(j.Target)
 		i, known := s.idents[j.IdentityID]
+		_, stored := s.groups[g]
 		if j.Kind != store.JobKindGroupRemove || j.Done || err != nil || !known || slices.Contains(s.members[g], j.IdentityID) ||
-			i.Issuer != issuer || (tenant != "" && i.TenantID != "" && i.TenantID != tenant) {
+			(stored && (i.Issuer != issuer || (tenant != "" && i.TenantID != "" && i.TenantID != tenant))) {
 			continue
 		}
 		if p := (store.PendingGroupRemoval{GroupID: g, IdentityID: j.IdentityID}); !slices.Contains(out, p) {

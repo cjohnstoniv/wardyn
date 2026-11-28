@@ -331,12 +331,15 @@ const pendingGroupRemovalWhere = `j.kind = 'group_remove' AND j.state = 'pending
 // touched for idleFor (a request still working on it is not one the sweeper may race), at most limit. Only
 // a person of the given issuer, and of the tenant when one is given and the row records one, is listed,
 // and that is decided before the limit: a pending removal of another issuer's person must not fill the batch.
+// A removal from a group that no longer exists is listed whatever the person's issuer: the group's delete removed
+// them, and no endpoint sees that group again.
 func (s PG) PendingGroupRemovals(ctx context.Context, issuer, tenant string, idleFor time.Duration, limit int) ([]PendingGroupRemoval, error) {
 	return collect(ctx, s.Pool, "list", "pending group removals", `
 		SELECT DISTINCT j.target::uuid, j.identity_id FROM deprovision_jobs j
 		  JOIN principal_identities pi ON pi.id = j.identity_id
 		 WHERE `+pendingGroupRemovalWhere+`
-		   AND pi.issuer = $3 AND ($4::text = '' OR pi.tenant_id = '' OR pi.tenant_id = $4::text)
+		   AND ((pi.issuer = $3 AND ($4::text = '' OR pi.tenant_id = '' OR pi.tenant_id = $4::text))
+		        OR NOT EXISTS (SELECT 1 FROM scim_groups sg WHERE sg.id::text = j.target))
 		   AND NOT EXISTS (SELECT 1 FROM deprovision_jobs x WHERE x.identity_id = j.identity_id
 		                  AND x.kind = 'group_remove' AND x.target = j.target
 		                  AND x.updated_at > now() - $1::bigint * interval '1 microsecond')
