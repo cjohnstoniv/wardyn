@@ -312,10 +312,13 @@ var unitIDNamed = `
 // between, in either case; 38 is the middle 36 bytes, whatever the two outer ones are; 45 is a urn:uuid:
 // prefix in any case, then 36; 32 is bare hex. A value with a byte outside ASCII never parses (Parse
 // reads each id byte as an ASCII hex digit or hyphen, and a multi-byte character cannot sit in one outer
-// byte), and a value no form takes names nothing.
+// byte), and a value no form takes names nothing. The selector is collated "C" before anything reads it,
+// because lower() and the regular expressions follow the database's locale otherwise: on a Turkish one
+// lower('I') is a dotless i, so an upper-case URN prefix that Parse's strings.EqualFold accepts would be
+// missed. Under "C" the case folding and the hex check are ASCII only, as Parse's are.
 func runInNamesUnit(table, col string) string {
 	return `EXISTS (SELECT 1 FROM ` + table + `
-		CROSS JOIN LATERAL (SELECT regexp_replace(` + col + `, '^` + goSpace + `+|` + goSpace + `+$', '', 'g') AS t) r
+		CROSS JOIN LATERAL (SELECT regexp_replace((` + col + `) COLLATE "C", '^` + goSpace + `+|` + goSpace + `+$', '', 'g') AS t) r
 		CROSS JOIN LATERAL (SELECT CASE
 			WHEN octet_length(r.t) <> length(r.t) THEN NULL
 			WHEN octet_length(r.t) = 36 THEN r.t
