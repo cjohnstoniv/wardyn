@@ -139,6 +139,9 @@ func (s PG) DropAuditPartition(ctx context.Context, partition, digest, actor str
 	return d, nil
 }
 
+// auditCallCommit commits withDBAuditRow's transaction. A test replaces it to lose the commit's answer.
+var auditCallCommit = func(ctx context.Context, tx pgx.Tx) error { return tx.Commit(ctx) }
+
 // withDBAuditRow runs fn, a call to a database function that may write its own audit row through
 // audit_append, in one transaction. fn returns the seq of the row it wrote, 0 for none; once the
 // transaction commits that row (with its chain hashes) goes to s.SIEM. Delivery is best-effort, like every
@@ -159,7 +162,7 @@ func (s PG) withDBAuditRow(ctx context.Context, fn func(tx pgx.Tx) (seq int64, e
 			return err
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := auditCallCommit(ctx, tx); err != nil {
 		return fmt.Errorf("store: commit audit-writing call: %w", err)
 	}
 	if seq > 0 && s.SIEM != nil {
