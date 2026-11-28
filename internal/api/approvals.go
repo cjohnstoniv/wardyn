@@ -119,10 +119,16 @@ func (s *Server) handleListApprovals(w http.ResponseWriter, r *http.Request) {
 			}), nil)
 			return
 		}
-		// ?run_id= given: prove ownership up front. Once proven, the fetch-all +
-		// filter-by-runID path below is exactly as scoped as the admin path — it
-		// can only ever surface THIS one, now-owned run's approvals.
-		if _, ok := s.getRunAuthorized(w, r, runID); !ok {
+		// ?run_id= given: prove ownership up front, unless view=user names another person's run. Once proven, the
+		// fetch-all + filter-by-runID path below is exactly as scoped as the admin path — it can only ever surface
+		// THIS one, now-owned run's approvals.
+		run, ok := s.getRunAuthorized(w, r, runID)
+		if !ok {
+			return
+		}
+		// view=user is the caller's own runs, with run_id as without it: another person's run lists nothing.
+		if r.URL.Query().Get("view") == "user" && !s.ownsRun(r, run) {
+			servePage(w, r, page, nil, func() ([]types.ApprovalRequest, error) { return []types.ApprovalRequest{}, nil })
 			return
 		}
 	}
