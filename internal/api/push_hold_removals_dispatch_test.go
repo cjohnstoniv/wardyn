@@ -14,6 +14,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/runner/remote"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -104,9 +105,9 @@ func TestDispatchCarriesPushHoldRemovalsOnlyWithReviewPaths(t *testing.T) {
 	}
 }
 
-// TestRaiseRevivedPushHoldRemovals: a revived config gains the setting when the switch is on and it has review
-// paths in the run-wide block, the base beside sets, or a set; it never loses it, and gains it with the switch off
-// or without review paths.
+// TestRaiseRevivedPushHoldRemovals: a revived config stored without the setting gains it when the switch is on and
+// it has review paths in the run-wide block, the base beside sets, or a set. It does not gain it with the switch
+// off or without review paths, and a config stored with it keeps it, whatever the switch says.
 func TestRaiseRevivedPushHoldRemovals(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -177,5 +178,61 @@ func TestReviveRun_RestrictionAddingReviewPathsRaisesPushHoldRemovals(t *testing
 				}
 			})
 		}
+	}
+}
+
+// TestReviveRun_RaisedPushHoldRemovalsNeedsARunnerThatCarriesIt: a run stored without the setting, with review
+// paths, on a connected runner whose wardyn-runnerd lacks it, is refused 409 runner_proxy_setting_unsupported at the
+// revive with the switch on, before the claim, so no proxy is replaced. The stored config passed the first runner
+// check (it sets nothing); only the check after the raise sees the setting. A runner that carries it revives.
+func TestReviveRun_RaisedPushHoldRemovalsNeedsARunnerThatCarriesIt(t *testing.T) {
+	without := slices.DeleteFunc(slices.Clone(runnerwire.ProxySettings), func(s string) bool { return s == runnerwire.ProxySettingPushHoldRemovals })
+	for _, tc := range []struct {
+		name     string
+		settings []string
+		want     int
+	}{
+		{"runner lacks the setting", without, http.StatusConflict},
+		{"runner carries the setting", runnerwire.ProxySettings, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReviveFixture(t)
+			f.srv.cfg.PushHoldRemovals = true
+			id := uuid.New()
+			f.st.run.Placement, f.st.run.RunnerID = types.PlacementLocal, &id
+			f.run = f.st.run
+			data, err := json.Marshal(runnerwire.Caps{ProxySettings: tc.settings, ProxyFence: true, Version: "test"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sub := remote.New(id.String(), &capsTransport{online: true}, remote.Options{})
+			sub.HandleEvent(runnerwire.Event{Kind: runnerwire.EventCaps, Data: data})
+			f.srv.runnerStreams.subsMu.Lock()
+			if f.srv.runnerStreams.subs == nil {
+				f.srv.runnerStreams.subs = map[uuid.UUID]runnerEndpoint{}
+			}
+			f.srv.runnerStreams.subs[id] = runnerEndpoint{sub: sub, link: &remote.Link{}}
+			f.srv.runnerStreams.subsMu.Unlock()
+
+			var stored proxy.Config
+			if err := json.Unmarshal(f.rs.cfg, &stored); err != nil {
+				t.Fatal(err)
+			}
+			stored.Policy.PushRules = &reviewRules
+			f.rs.cfg = []byte(jsonOf(t, &stored))
+
+			w := do(t, f.srv, http.MethodPost, "/api/v1/runs/"+f.run.ID.String()+"/revive", adminToken, "")
+			if w.Code != tc.want {
+				t.Fatalf("revive: code %d %s, want %d", w.Code, w.Body, tc.want)
+			}
+			if tc.want == http.StatusConflict {
+				if got := wireReason(t, w); got != reasonRunnerProxySetting {
+					t.Errorf("reason = %q, want %q", got, reasonRunnerProxySetting)
+				}
+				if len(f.rr.replaced) != 0 {
+					t.Errorf("a refused revive replaced the proxy %d times", len(f.rr.replaced))
+				}
+			}
+		})
 	}
 }

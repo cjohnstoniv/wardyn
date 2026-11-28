@@ -190,8 +190,9 @@ func pushHoldRemovalsFor(on bool, policy types.RunPolicySpec, sets []types.PushR
 }
 
 // raiseRevivedPushHoldRemovals sets cfg.PushHoldRemovals when the switch is on and the revived config has review
-// paths, and reports whether it did. A revive meets the run's current restrictions into the stored config, which
-// can add review paths to a run that had none and so was stored without the setting. It never lowers the setting.
+// paths, and reports whether it did. A revive of a run stored without the setting sends it when the run has review
+// paths, whether the stored config had them or a restriction added them since: a run dispatched while the switch
+// was off, or before this release, gains it here. It never lowers the setting.
 // Once the per-entry seal has run, the run-wide block is empty beside sets and the base holds those rules, as at
 // dispatch (pushRuleBase), so the base stands in for it.
 func raiseRevivedPushHoldRemovals(on bool, cfg *proxy.Config) bool {
