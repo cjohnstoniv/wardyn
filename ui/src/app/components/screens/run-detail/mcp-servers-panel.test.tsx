@@ -5,7 +5,7 @@
 
 // The MCP servers panel: one test for each state, who sees which button, and the Restart and Stop confirms.
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpError } from "../../../lib/api/core";
 import type { RunMCPServer } from "../../../lib/api/run-mcp";
@@ -220,9 +220,9 @@ describe("what a read may no longer show or write", () => {
     const stopped = ROWS.map((r) => (r.key === "docs-search" ? row("docs-search", "stopped") : r));
     answerStop(stopped);
     await waitFor(() => expect(within(screen.getByTestId("mcp-server-row-docs-search")).getByText(shownWord("stopped"))).toBeTruthy());
-    answerRead(ROWS);
-    await Promise.resolve();
-    await Promise.resolve();
+    await act(async () => {
+      answerRead(ROWS);
+    });
     expect(within(screen.getByTestId("mcp-server-row-docs-search")).getByText(shownWord("stopped"))).toBeTruthy();
     expect(within(screen.getByTestId("mcp-server-row-docs-search")).queryByText(shownWord("ready"))).toBeNull();
   });
@@ -234,9 +234,9 @@ describe("what a read may no longer show or write", () => {
     const { rerender } = render(panel(SUPER, true));
     rerender(panel(SECURITY, true));
     await waitFor(() => expect(listMock).toHaveBeenCalledTimes(2));
-    answerRead(ROWS);
-    await Promise.resolve();
-    await Promise.resolve();
+    await act(async () => {
+      answerRead(ROWS);
+    });
     expect(screen.queryByTestId("mcp-servers-panel")).toBeNull();
   });
 
@@ -277,9 +277,24 @@ describe("what a read may no longer show or write", () => {
     rerender(panel({ operator: false, securityOperator: false, principal: "bob" }, true));
     const row = await rowOf("docs-search");
     await waitFor(() => expect(getRunMock).toHaveBeenCalledTimes(2));
-    answerStale({ created_by: "ana" });
-    await Promise.resolve();
-    await Promise.resolve();
+    await act(async () => {
+      answerStale({ created_by: "ana" });
+    });
     expect(within(row).queryByRole("button")).toBeNull();
+  });
+
+  it("clears the rows and the open confirm when the run turns out to be gone", async () => {
+    listMock.mockResolvedValue(ROWS);
+    let answerRun!: (run: null) => void;
+    getRunMock.mockReturnValue(new Promise<null>((r) => (answerRun = r)));
+    render(panel(SECURITY, true));
+    const user = userEvent.setup();
+    await user.click(within(await rowOf("docs-search")).getByRole("button", { name: T.stopLabel("docs-search") }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    await act(async () => {
+      answerRun(null);
+    });
+    expect(screen.queryByTestId("mcp-servers-panel")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
