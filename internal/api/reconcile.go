@@ -325,7 +325,12 @@ func (s *Server) sweepOrphanedSandboxes(ctx context.Context) error {
 		// watcher — mirrors finalizeUndispatchedRuns' RunWatcherFresh guard). The
 		// substrate's minAge gate is the second guard for a young in-flight dispatch.
 		if hasLease {
-			if fresh, ferr := leaser.RunWatcherFresh(ctx, runID, watcherLeaseStaleAfter); ferr == nil && fresh {
+			fresh, ferr := leaser.RunWatcherFresh(ctx, runID, watcherLeaseStaleAfter)
+			if ferr != nil {
+				lookupErr = errors.Join(lookupErr, ferr)
+				return false // a heartbeat that cannot be read keeps the sandbox; a later sweep decides
+			}
+			if fresh {
 				return false
 			}
 		}
@@ -651,14 +656,21 @@ func (s *Server) finalizeUndispatchedRuns(ctx context.Context) error {
 		// transient store error reaches RUNNING with SandboxRef=="" but a live
 		// completion watcher heartbeating its lease. Finalizing it would false-fail a
 		// working agent mid-task and leak its sandbox forever (reconcileFinalize has
-		// ref=="" so tears nothing down). Only reap when no live watcher owns it (or
-		// the store cannot report lease freshness — then today's behavior stands).
+		// ref=="" so tears nothing down). Only reap when no live watcher owns it. A store with no lease
+		// keeps today's behavior; a lease that cannot be read defers the run to a later pass.
 		if hasLease {
-			if fresh, ferr := leaser.RunWatcherFresh(ctx, run.ID, watcherLeaseStaleAfter); ferr == nil && fresh {
+			fresh, ferr := leaser.RunWatcherFresh(ctx, run.ID, watcherLeaseStaleAfter)
+			if ferr != nil {
+				slog.WarnContext(ctx, "wardynd: undispatched run's watcher heartbeat unreadable; left for a later pass",
+					slog.String("run_id", run.ID.String()), slog.Any("err", ferr))
+				continue
+			}
+			if fresh {
 				continue
 			}
 		}
-		s.reconcileFinalize(ctx, run.ID, types.RunFailed, "", "never dispatched: no sandbox and no live watcher past the dispatch-grace ceiling")
+		s.reconcileFinalizeStranded(ctx, run.ID, types.RunFailed, "never dispatched: no sandbox and no live watcher past the dispatch-grace ceiling",
+			strandedSnapshot{ref: "", execID: run.AgentExecID, checkWatcher: hasLease})
 		finalized++
 	}
 	if finalized > 0 {
@@ -715,8 +727,9 @@ func (s *Server) sweepRunWatchers(ctx context.Context) error {
 		// common fast-crash/multi-replica case (first stale claim well inside the
 		// grace) stranded forever, which is the case the continuous hold now closes.
 		if !run.Interactive && run.Task != "" && run.AgentExecID == "" {
-			s.reconcileFinalize(ctx, run.ID, types.RunFailed, run.SandboxRef,
-				"reconciled: dispatched a sandbox but the agent was never exec'd (dispatcher lost mid-dispatch)")
+			s.reconcileFinalizeStranded(ctx, run.ID, types.RunFailed,
+				"reconciled: dispatched a sandbox but the agent was never exec'd (dispatcher lost mid-dispatch)",
+				strandedSnapshot{ref: run.SandboxRef, execID: ""})
 			finalized++
 			continue
 		}
