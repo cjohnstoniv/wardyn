@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -49,6 +50,9 @@ type assistantFake struct {
 	endLost       bool
 	sessReadErr   error
 	liveForRunErr error
+	// findFail fails every event read that asks for that kind; appendFail fails every append of that kind.
+	findFail   string
+	appendFail string
 }
 
 func newAssistantFake(site types.SiteConfig) *assistantFake {
@@ -267,6 +271,9 @@ func (f *assistantFake) AppendAssistantEvent(_ context.Context, session uuid.UUI
 	if !s.Live() {
 		return types.AssistantEvent{}, store.ErrAssistantSessionEnded
 	}
+	if f.appendFail != "" && kind == f.appendFail {
+		return types.AssistantEvent{}, errors.New("event write failed")
+	}
 	if len(payload) == 0 {
 		payload = []byte("{}")
 	}
@@ -293,6 +300,9 @@ func (f *assistantFake) FindAssistantEvents(_ context.Context, session uuid.UUID
 	f.amu.Lock()
 	defer f.amu.Unlock()
 	f.finds = append(f.finds, q)
+	if f.findFail != "" && slices.Contains(q.Kinds, f.findFail) {
+		return nil, errors.New("event read failed")
+	}
 	var picked []types.AssistantEvent
 	for _, e := range f.events[session] {
 		if e.Seq > q.After && (q.Before <= 0 || e.Seq < q.Before) && (len(q.Kinds) == 0 || slices.Contains(q.Kinds, e.Kind)) {

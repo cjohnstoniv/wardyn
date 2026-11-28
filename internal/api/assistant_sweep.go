@@ -50,7 +50,8 @@ const assistantSweepBatch = 100
 // sweepAssistantSessions first ends every live session whose run has ended, as its owner's read would, so the
 // window reaches a session nobody reads again; its end time is the run's. It then removes what an ended session
 // kept past the run-output retention window: its events, and its draft, letters, groups and e-mail, leaving the
-// audit fields. A zero window keeps everything, as for run outputs; the caller reads it.
+// audit fields. A session's owed suggestion rows are written before its events go, and one whose rows cannot be
+// written is kept for a later sweep. A zero window keeps everything, as for run outputs; the caller reads it.
 func (s *Server) sweepAssistantSessions(ctx context.Context) error {
 	ss, ok := s.cfg.Store.(store.AssistantSessionStore)
 	retention := s.cfg.RunOutputRetention
@@ -61,14 +62,20 @@ func (s *Server) sweepAssistantSessions(ctx context.Context) error {
 		return err
 	}
 	before := s.cfg.Now().Add(-retention)
+	var skip []uuid.UUID
 	n := 0
 	for {
-		due, err := ss.AssistantSessionsToSweep(ctx, before, nil, assistantSweepBatch)
+		due, err := ss.AssistantSessionsToSweep(ctx, before, skip, assistantSweepBatch)
 		if err != nil {
 			return err
 		}
-		ids := make([]uuid.UUID, 0, len(due))
+		var ids []uuid.UUID
 		for _, sess := range due {
+			if err := s.assistantSettleSuggestions(ctx, ss, sess); err != nil {
+				slog.WarnContext(ctx, "wardynd: kept an assistant session whose suggestion rows are owed", slog.String("session", sess.ID.String()), slog.Any("err", err))
+				skip = append(skip, sess.ID)
+				continue
+			}
 			ids = append(ids, sess.ID)
 		}
 		swept, err := ss.SweepAssistantSessions(ctx, before, ids)

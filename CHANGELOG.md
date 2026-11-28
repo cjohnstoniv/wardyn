@@ -55,6 +55,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Security
 
 - A Linux VM guest now refuses a managed file whose directory the agent could replace, as the Docker runner already did.
+- The assistant now rechecks the target and the run-history setting before it hands a session's records to its run, answers a finished turn only once its suggestion audit row is stored, and ends and cleans a session whose run ended even when nobody opens it again, counting retention from the run's end.
 
 ### Fixed
 

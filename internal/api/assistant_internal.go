@@ -241,7 +241,12 @@ func (s *Server) handleAssistantPostEvent(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.assistantChanged(sess.ID, sess.RunID)
-	s.assistantAfterRunEvent(r, ss, sess, stored)
+	if err := s.assistantAfterRunEvent(r, ss, sess, stored); err != nil {
+		// The turn_end is stored and its suggestion row is still owed: the next turn_end and the retention sweep
+		// write it, keyed by the turn. It is never acknowledged before the row is durable.
+		writeServerError(w, r, "record assistant suggestion", err)
+		return
+	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"seq": stored.Seq})
 }
 
@@ -261,9 +266,10 @@ func assistantRunPayloadOK(ev assistantRunEvent) bool {
 	return !records && !(ev.Kind == types.AssistantEventState && named)
 }
 
-// assistantAfterRunEvent does what a posted event owes: a ready state moves the session on; a turn_end writes
-// the suggestion event and its audit row; an idle or provider_error notice ends the session.
-func (s *Server) assistantAfterRunEvent(r *http.Request, ss store.AssistantSessionStore, sess types.AssistantSession, ev types.AssistantEvent) {
+// assistantAfterRunEvent does what a posted event owes: a ready state moves the session on; a turn_end writes the
+// audit row and suggestion event of every turn that still owes them, its own included, and returns the failure of
+// any; an idle or provider_error notice ends the session.
+func (s *Server) assistantAfterRunEvent(r *http.Request, ss store.AssistantSessionStore, sess types.AssistantSession, ev types.AssistantEvent) error {
 	ctx := r.Context()
 	var p struct {
 		State  string `json:"state"`
@@ -275,10 +281,11 @@ func (s *Server) assistantAfterRunEvent(r *http.Request, ss store.AssistantSessi
 		_ = ss.TouchAssistantSession(ctx, sess.ID, true)
 	case ev.Kind == types.AssistantEventTurnEnd:
 		_ = ss.TouchAssistantSession(ctx, sess.ID, false)
-		s.assistantSuggestion(r, ss, sess, ev)
+		return s.assistantSettleSuggestions(ctx, ss, sess)
 	case ev.Kind == types.AssistantEventNotice && p.Notice == "idle":
 		s.endAssistantSession(ctx, ss, sess, types.AssistantEndIdle, true)
 	case ev.Kind == types.AssistantEventNotice && p.Notice == "provider_error":
 		s.endAssistantSession(ctx, ss, sess, types.AssistantEndProviderError, true)
 	}
+	return nil
 }

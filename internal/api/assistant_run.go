@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"slices"
 
 	"github.com/google/uuid"
@@ -326,22 +325,94 @@ func (s *Server) assistantTurnDigests(ctx context.Context, ss store.AssistantSes
 	return assistant.PromptDigest(assistant.RecordBytes(records) + turn.Turn), out.Sum(proposal), tools, nil
 }
 
-// assistantSuggestion is the audit row of a completed turn, stored beside the relay's turn_end as a suggestion
-// event. No row carries prompt or output text, only digests; the person is the row's actor.
-func (s *Server) assistantSuggestion(r *http.Request, ss store.AssistantSessionStore, sess types.AssistantSession, turnEnd types.AssistantEvent) {
-	ctx := context.WithoutCancel(r.Context())
+// assistantSuggestionNS keys a turn's suggestion row: its id comes from the session and the turn_end's seq, and its
+// time is the turn_end's, so a retry is a replay the audit table keeps once.
+var assistantSuggestionNS = uuid.MustParse("3b0c8f4e-5d21-5a7e-9f63-1c2d4e6a8b90")
+
+// errAssistantSuggestionNotDurable is a suggestion row that was neither written nor spooled.
+var errAssistantSuggestionNotDurable = errors.New("api: the assistant suggestion row was not recorded")
+
+// assistantOwedTurns is the session's turn_end events with no suggestion event, oldest first: the turns whose
+// assistant.suggestion.create row may still be owed. A suggestion names its turn_end's seq; one written before
+// suggestions did settles the newest turn_end before it.
+func assistantOwedTurns(ctx context.Context, ss store.AssistantSessionStore, id uuid.UUID) ([]types.AssistantEvent, error) {
+	var owed []types.AssistantEvent
+	settled := map[int64]bool{}
+	var after, lastEnd int64
+	for {
+		evs, err := ss.FindAssistantEvents(ctx, id, store.AssistantEventFilter{After: after,
+			Kinds: []string{types.AssistantEventTurnEnd, types.AssistantEventSuggestion}, Limit: store.AssistantEventsReadMax})
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range evs {
+			after = e.Seq
+			if e.Kind == types.AssistantEventTurnEnd {
+				owed, lastEnd = append(owed, e), e.Seq
+				continue
+			}
+			var p struct {
+				TurnEnd *int64 `json:"turn_end"`
+			}
+			_ = json.Unmarshal(e.Payload, &p)
+			if p.TurnEnd != nil {
+				settled[*p.TurnEnd] = true
+			} else {
+				settled[lastEnd] = true
+			}
+		}
+		if len(evs) < store.AssistantEventsReadMax {
+			break
+		}
+	}
+	return slices.DeleteFunc(owed, func(e types.AssistantEvent) bool { return settled[e.Seq] }), nil
+}
+
+// assistantSettleSuggestions writes what each owed turn of sess still lacks, trying every one and returning the
+// first failure. A turn_end is acknowledged, and an ended session swept, only once this returns nil.
+func (s *Server) assistantSettleSuggestions(ctx context.Context, ss store.AssistantSessionStore, sess types.AssistantSession) error {
+	ctx = context.WithoutCancel(ctx)
+	owed, err := assistantOwedTurns(ctx, ss, sess.ID)
+	if err != nil {
+		return fmt.Errorf("read the owed assistant turns: %w", err)
+	}
+	var first error
+	for _, turnEnd := range owed {
+		if err := s.assistantSuggestion(ctx, ss, sess, turnEnd); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+// assistantSuggestion is the audit row of a completed turn, then the suggestion event that marks it written. No
+// row carries prompt or output text, only digests; the person is the row's actor. The row is keyed by the turn and
+// recorded as a replay, so a retry after the event failed adds no second row; an ended session takes no event, and
+// its row alone settles the turn.
+func (s *Server) assistantSuggestion(ctx context.Context, ss store.AssistantSessionStore, sess types.AssistantSession, turnEnd types.AssistantEvent) error {
 	promptDigest, outputDigest, tools, err := s.assistantTurnDigests(ctx, ss, sess.ID, turnEnd.Seq)
 	if err != nil {
-		slog.WarnContext(ctx, "wardynd: could not read an assistant turn", slog.String("session", sess.ID.String()), slog.Any("err", err))
-		return
+		return fmt.Errorf("read assistant turn %d: %w", turnEnd.Seq, err)
 	}
-	body, _ := json.Marshal(map[string]any{"prompt_digest": promptDigest, "output_digest": outputDigest, "tools": tools})
-	if _, err := ss.AppendAssistantEvent(ctx, sess.ID, types.AssistantEventSuggestion, body); err != nil {
-		return
+	at, actor := assistantAuditActor(sess, "")
+	ev := s.auditEvent(sess.RunID, at, actor, assistantSuggestionAction, sess.ID.String(), "success",
+		mustJSON(map[string]any{"purpose": sess.Purpose, "provider_id": sess.Binding.ProviderID, "model": sess.Binding.Model,
+			"prompt_digest": promptDigest, "output_digest": outputDigest, "tools": tools, "target_kind": sess.TargetKind, "target_key": sess.TargetKey}))
+	ev.ID = uuid.NewSHA1(assistantSuggestionNS, []byte(fmt.Sprintf("%s/%d", sess.ID, turnEnd.Seq)))
+	if !turnEnd.CreatedAt.IsZero() {
+		ev.Time = turnEnd.CreatedAt
+	}
+	if !s.recordAuditDurably(store.WithAuditReplay(ctx), ev) {
+		return errAssistantSuggestionNotDurable
+	}
+	body, _ := json.Marshal(map[string]any{"prompt_digest": promptDigest, "output_digest": outputDigest, "tools": tools, "turn_end": turnEnd.Seq})
+	_, err = ss.AppendAssistantEvent(ctx, sess.ID, types.AssistantEventSuggestion, body)
+	switch {
+	case errors.Is(err, store.ErrAssistantSessionEnded), errors.Is(err, store.ErrNotFound):
+		return nil
+	case err != nil:
+		return fmt.Errorf("append assistant suggestion: %w", err)
 	}
 	s.assistantChanged(sess.ID, sess.RunID)
-	at, actor := assistantAuditActor(sess, "")
-	s.recordAudit(ctx, s.auditEvent(sess.RunID, at, actor, assistantSuggestionAction, sess.ID.String(), "success",
-		mustJSON(map[string]any{"purpose": sess.Purpose, "provider_id": sess.Binding.ProviderID, "model": sess.Binding.Model,
-			"prompt_digest": promptDigest, "output_digest": outputDigest, "tools": tools, "target_kind": sess.TargetKind, "target_key": sess.TargetKey})))
+	return nil
 }
