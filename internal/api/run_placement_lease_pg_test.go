@@ -358,7 +358,9 @@ func runnerProcessFor(t *testing.T, ctx context.Context, st store.PG, srv *Serve
 			if err != nil {
 				return err
 			}
-			data, err := runnerwire.Marshal(runnerwire.Caps{Support: support, Version: "test", BYOISelftest: dispatcher.Selftests() && !f.oldRunner.Load(), Retire: !f.oldCaps.Load(), ProxyFence: true})
+			// A capacity, as wardyn-runnerd reports its host's; without one the runner's size reads unknown (Advertised).
+			data, err := runnerwire.Marshal(runnerwire.Caps{Support: support, Version: "test", BYOISelftest: dispatcher.Selftests() && !f.oldRunner.Load(), Retire: !f.oldCaps.Load(), ProxyFence: true,
+				Capacity: placement.Capacity{CPUMillisMax: types.RunnerPoolCPUMillisMax, MemoryMiBMax: types.RunnerPoolMemoryMiBMax}})
 			if err != nil {
 				return err
 			}

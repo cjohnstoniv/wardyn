@@ -483,7 +483,8 @@ func TestAttachStreamFromNonHolderReplica_PG(t *testing.T) {
 	}
 }
 
-// capsAnswers is a replica's four caps reads for runner id, as one comparable value.
+// capsAnswers is a replica's four caps reads for runner id, as one comparable value. The stream read is compared by
+// its fields: its implementation is each replica's own Substrate, which never prints equal.
 func capsAnswers(ctx context.Context, srv *Server, id uuid.UUID) (string, bool) {
 	capacity, classes, kinds := srv.runnerReportedCaps(id)
 	stream, err := srv.runnerStreamCapabilities(ctx, id)
@@ -492,7 +493,7 @@ func capsAnswers(ctx context.Context, srv *Server, id uuid.UUID) (string, bool) 
 	if capacity == nil || err != nil || !bound || !factsOK {
 		return "", false
 	}
-	b, _ := json.Marshal([]any{*capacity, classes, kinds, fmt.Sprintf("%+v", stream), binds, roots, facts.Classes})
+	b, _ := json.Marshal([]any{*capacity, classes, kinds, stream.Capabilities, stream.Source, stream.Capacity, stream.AllowedRoots, binds, roots, facts.Classes})
 	return string(b), true
 }
 
