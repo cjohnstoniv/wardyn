@@ -8,22 +8,20 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/cjohnstoniv/wardyn/internal/assistant"
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // An assistant token answers as its person does, user type and e-mail included: a person whose only unit
 // membership is keyed on their user type reads that unit through the read tool, and a user_type deny grant on a
-// host drops that host from the draft the call returns, which is the answer and writes no session event, as the
-// person's own checks do. Skips without WARDYN_TEST_PG.
+// host drops that host from the draft the narrowing check reviews, as the person's own checks do. The call
+// writes no session event. Skips without WARDYN_TEST_PG.
 func TestPG_AssistantTokenAnswersAsThePerson(t *testing.T) {
 	a := newAssistantPGEnv(t, newUnitAdminEnv(t, false))
 	ctx := context.Background()
@@ -58,14 +56,15 @@ func TestPG_AssistantTokenAnswersAsThePerson(t *testing.T) {
 	if unitRead.Name != unit.Name {
 		t.Errorf("read unit = %q, want %q, the unit keyed on the person's user type", unitRead.Name, unit.Name)
 	}
-	blocked := assistant.Dropped{Host: "blocked.example", Code: assistant.DropNotGranted, AdminChangeApprovals: 0}
 	doc := map[string]any{"api_version": "v1", "kind": "Template",
 		"intent": map[string]any{"inline_policy": map[string]any{"allowed_domains": []string{"pypi.org", "blocked.example"}, "min_confinement_class": "CC2"}}}
 	args := mustJSONBytes(t, map[string]any{"target_kind": "template", "parts": []map[string]any{{"section": "document", "value": doc}}})
 	body := mustJSONBytes(t, map[string]any{"purpose": "compose", "target": map[string]string{"kind": "template", "id": "new"}, "args": json.RawMessage(args)})
-	var p assistantProposal
-	assistantDecode(t, call(types.AssistantToolDraft, string(body)), &p)
-	if !slices.Contains(p.Dropped, blocked) {
-		t.Errorf("draft dropped %+v, want %+v", p.Dropped, blocked)
+	w := call(types.AssistantToolNarrowingCheck, string(body))
+	if w.Code != http.StatusOK {
+		t.Fatalf("narrowing_check = %d %s, want 200", w.Code, w.Body)
+	}
+	if strings.Contains(w.Body.String(), "blocked.example") {
+		t.Errorf("narrowing_check = %s, want the user_type deny grant's host dropped from the draft it reviews", w.Body)
 	}
 }

@@ -31,14 +31,14 @@ const assistantBearerHint = "set " + assistantTokenEnv + " to an assistant token
 // for these commands, and builds its own client for that reason.
 func assistantCmd() *cobra.Command {
 	var token string
-	cmd := &cobra.Command{
+	cmd := subcommandGroup(&cobra.Command{
 		Use:   "assistant",
 		Short: "Run the assistant's read-only tools, as your own agent would",
 		Long: "The assistant's tools check a change or a draft against Wardyn's rules and explain the answer.\n" +
 			"They read and propose; they never approve, reject or save. Both commands take their bearer from\n" +
 			"--token or " + assistantTokenEnv + " only, an assistant token a person minted in the console\n" +
 			"(Settings, API tokens, use: assistant). They never use your sign-in or an admin token.",
-	}
+	})
 	cmd.PersistentFlags().StringVar(&token, "token", "",
 		"assistant token (env "+assistantTokenEnv+"; --token is visible in the process list, prefer the env var)")
 

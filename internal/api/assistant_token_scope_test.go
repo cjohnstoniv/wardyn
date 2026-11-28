@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -260,6 +261,25 @@ func TestAssistantTokenScopeAdmitsEveryToolName(t *testing.T) {
 	}
 }
 
+// A path with any percent-encoding refuses a tool name the pattern would otherwise admit, so the RawPath rule
+// holds on its own, not only through the name shape.
+func TestAssistantTokenScopeRefusesAnEncodedPath(t *testing.T) {
+	rc := chi.NewRouteContext()
+	rc.URLParams.Add("name", "read")
+	rc.RoutePatterns = []string{"/api/v1/assistant/tools/{name}"}
+	for _, c := range []struct {
+		raw  string
+		want bool
+	}{{"", true}, {"/api/v1/assistant/tools/rea%64", false}} {
+		r := httptest.NewRequest(http.MethodPost, assistantToolsPath("read"), nil)
+		r.URL.RawPath = c.raw
+		r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rc))
+		if d, ok := assistantTokenScope(r); ok != c.want {
+			t.Errorf("RawPath %q with the name read: admitted %v (%+v), want %v", c.raw, ok, d, c.want)
+		}
+	}
+}
+
 // Both tool routes answer every credential that publishes a person, as that person: a session at the tier the
 // tool context gives it, a user view and a cli_access token as a member, an api, cli_admin or assistant token.
 // The admin token is no person and is refused before any read.
@@ -302,10 +322,43 @@ func TestAssistantToolCaller(t *testing.T) {
 		{http.MethodGet, "/api/v1/assistant/tools", ""},
 		{http.MethodPost, assistantToolsPath(types.AssistantToolNarrowingCheck), assistantNarrowingBody},
 	} {
-		wantReason(t, e.as(adminToken, route.method, route.path, route.body), http.StatusForbidden, reasonAssistantRoleDenied)
+		// The first refusal of assistantPersonCtx, with its own sentence: not the tool context's refusal, which
+		// carries the same reason in other words.
+		got := wantReason(t, e.as(adminToken, route.method, route.path, route.body), http.StatusForbidden, reasonAssistantRoleDenied)
+		if got.Error != assistantPersonOnlySentence {
+			t.Errorf("%s %s with the admin token: %q, want assistantPersonCtx's own %q", route.method, route.path, got.Error, assistantPersonOnlySentence)
+		}
 	}
 	if e.st.all() != before {
 		t.Errorf("the admin token's calls read %d records before they were refused", e.st.all()-before)
+	}
+}
+
+// assistantPersonOnlySentence is what assistantPersonCtx answers a request with no signed-in human.
+const assistantPersonOnlySentence = "The assistant's checks answer a signed-in person only."
+
+// A unit target is read at the tier the unit routes sit behind, whichever credential asks: a member, through a
+// console session or an assistant token, is refused unit_scope_denied before the unit is read; a security admin
+// passes and reads the unit. The assistant token carries its holder's role as stamped, and no more.
+func TestAssistantToolCallerTier(t *testing.T) {
+	e := newAssistantTokenEnv(t)
+	unit := types.GovernanceUnit{ID: uuid.New(), Name: "tier-unit", Ceiling: types.RunPolicySpec{AllowedDomains: []string{"pypi.org"}, MinConfinementClass: types.CC2}}
+	e.st.fresh = true
+	e.st.govProfile, e.st.govGraph = &unit, []types.GovernanceUnit{unit}
+	body := `{"purpose":"compose","target":{"kind":"unit","id":"` + unit.ID.String() + `"},"args":{"kind":"target"}}`
+	path := assistantToolsPath(types.AssistantToolRead)
+
+	_, member := e.person()
+	wantReason(t, doSSO(t, e.srv, http.MethodPost, path, member, body), http.StatusForbidden, "unit_scope_denied")
+	wantReason(t, e.as(e.mint(member, types.APITokenKindAssistant), http.MethodPost, path, body), http.StatusForbidden, "unit_scope_denied")
+
+	sec := "sub-sec-tier-" + uuid.NewString()
+	secCookie := ssoSession(t, sec, sec+"@corp.example", oidc.RoleSecurityAdmin)
+	if w := doSSO(t, e.srv, http.MethodPost, path, secCookie, body); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "tier-unit") {
+		t.Errorf("a security admin's read of a unit = %d %s, want 200 with the unit", w.Code, w.Body)
+	}
+	if w := e.as(e.mint(secCookie, types.APITokenKindAssistant), http.MethodPost, path, body); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "tier-unit") {
+		t.Errorf("a security admin's assistant token reading a unit = %d %s, want 200 with the unit", w.Code, w.Body)
 	}
 }
 
@@ -319,7 +372,7 @@ func mustJSONBytes(t *testing.T, v any) []byte {
 }
 
 // A call names a purpose that pairs with its target, and a draft is refused under review.
-func TestAssistantPersonToolCallRefusals(t *testing.T) {
+func TestAssistantTokenToolCallRefusals(t *testing.T) {
 	e := newAssistantTokenEnv(t)
 	_, cookie := e.person()
 	token := e.mint(cookie, types.APITokenKindAssistant)
@@ -336,7 +389,7 @@ func TestAssistantPersonToolCallRefusals(t *testing.T) {
 }
 
 // The organisation's switch stops a call at once, and a mint while both purposes are off.
-func TestAssistantPersonToolCallAvailability(t *testing.T) {
+func TestAssistantTokenToolCallAvailability(t *testing.T) {
 	e := newAssistantTokenEnv(t)
 	_, cookie := e.person()
 	token := e.mint(cookie, types.APITokenKindAssistant)
@@ -366,8 +419,13 @@ func TestAssistantTokenMintDoor(t *testing.T) {
 		t.Fatalf("mint from a console session = %d %s, want 201", w.Code, w.Body)
 	}
 	var created types.APIToken
-	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || created.Kind != types.APITokenKindAssistant || created.ExpiresAt == nil {
-		t.Errorf("created = %+v (%v), want kind assistant with an expiry", created, err)
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || created.ExpiresAt == nil {
+		t.Errorf("created = %+v (%v), want an expiry", created, err)
+	}
+	// The answer does not carry the kind (types.APIToken.Kind is json:"-"), so the stored row says it.
+	rows, err := e.st.tok.ListAPITokensByPrincipal(context.Background(), person)
+	if err != nil || len(rows) != 1 || rows[0].ID != created.ID || rows[0].Kind != types.APITokenKindAssistant {
+		t.Errorf("stored rows = %+v (%v), want the one row, of kind assistant", rows, err)
 	}
 	body := `{"name":"again","kind":"assistant"}`
 	wantReason(t, e.as(e.mint(cookie, types.APITokenKindAPI), http.MethodPost, "/api/v1/me/tokens", body), http.StatusForbidden, reasonAPITokenFromAPIToken)
@@ -431,5 +489,71 @@ func TestAssistantTokenEmptyRoleReadsAsMember(t *testing.T) {
 	token := e.seedToken("sub-empty-role-"+uuid.NewString(), types.APITokenKindAssistant, "")
 	if w := e.as(token, http.MethodGet, "/api/v1/assistant/tools", ""); w.Code != http.StatusOK {
 		t.Errorf("tool list on an empty stamped role = %d %s, want 200", w.Code, w.Body)
+	}
+}
+
+// A unit that rules out every provider stops a mint and a call alike, 409 assistant_unit_denies, as it stops the
+// checks strip.
+func TestAssistantTokenUnitDenies(t *testing.T) {
+	e := newAssistantTokenEnv(t)
+	person, cookie := e.person()
+	token := e.mint(cookie, types.APITokenKindAssistant)
+	for _, p := range []string{"a", "b"} {
+		e.st.capStore.grants = append(e.st.capStore.grants, types.CapabilityGrant{ID: uuid.New(), SubjectType: types.CapabilitySubjectUser,
+			Subject: person + "@corp.example", Capability: capModelProvider, Value: p, Effect: types.CapabilityDeny, CreatedBy: "seed"})
+	}
+	wantReason(t, e.as(token, http.MethodPost, assistantToolsPath(types.AssistantToolNarrowingCheck), assistantNarrowingBody), http.StatusConflict, reasonAssistantUnitDenies)
+	wantReason(t, e.mintKind(cookie, types.APITokenKindAssistant), http.StatusConflict, reasonAssistantUnitDenies)
+	if w := e.mintKind(cookie, types.APITokenKindAPI); w.Code != http.StatusCreated {
+		t.Errorf("an api token while the unit denies the assistant = %d %s, want 201", w.Code, w.Body)
+	}
+}
+
+// An api token reaches what it reached before the kind existed: the scope check is the assistant kind's alone.
+func TestAssistantTokenKeepsTheAPIKindsRoutes(t *testing.T) {
+	e := newAssistantTokenEnv(t)
+	_, cookie := e.person()
+	token := e.mint(cookie, types.APITokenKindAPI)
+	for _, c := range []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/me"},
+		{http.MethodGet, "/api/v1/runs"},
+		{http.MethodGet, "/api/v1/me/tokens"},
+		{http.MethodGet, "/api/v1/me/assistant?purpose=compose"},
+		{http.MethodGet, "/api/v1/assistant/tools"},
+	} {
+		w := e.as(token, c.method, c.path, "")
+		if w.Code == http.StatusUnauthorized || strings.Contains(w.Body.String(), "assistant_scope") {
+			t.Errorf("api token %s %s = %d %s, want the route's own answer", c.method, c.path, w.Code, w.Body)
+		}
+	}
+	if n := len(e.denied()); n != 0 {
+		t.Errorf("%d authz.denied rows for an api token's reads, want none", n)
+	}
+}
+
+// assistantServiceStore answers one service identity, sponsored by its person, on top of the token store.
+type assistantServiceStore struct {
+	*assistantTokenStore
+	store.ServiceIdentityStore // only GetServiceIdentity is asked
+	svc                        types.ServiceIdentity
+}
+
+func (s *assistantServiceStore) GetServiceIdentity(_ context.Context, name string) (types.ServiceIdentity, error) {
+	if name != s.svc.Name {
+		return types.ServiceIdentity{}, store.ErrNotFound
+	}
+	return s.svc, nil
+}
+
+// The service identity door still refuses the kind: its sponsor mints through POST
+// /me/service-identities/{name}/tokens and gets the 400 of an unknown kind, with nothing stored.
+func TestAssistantTokenServiceDoorRefusesTheKind(t *testing.T) {
+	e := newAssistantTokenEnv(t)
+	person, cookie := e.person()
+	e.srv.cfg.Store = &assistantServiceStore{assistantTokenStore: e.st, svc: types.ServiceIdentity{Name: "nightly", Sponsor: person}}
+	wantReason(t, doSSO(t, e.srv, http.MethodPost, "/api/v1/me/service-identities/nightly/tokens", cookie, `{"name":"agent","kind":"assistant"}`),
+		http.StatusBadRequest, reasonInvalidRequestBody)
+	if rows, err := e.st.tok.ListAPITokens(context.Background()); err != nil || len(rows) != 0 {
+		t.Errorf("stored rows = %+v (%v), want none", rows, err)
 	}
 }

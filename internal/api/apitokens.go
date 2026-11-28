@@ -193,8 +193,9 @@ type createAPITokenRequest struct {
 	// means the deployment's WARDYN_API_TOKEN_MAX_TTL when one is set, else no
 	// expiry; above that cap it is clamped to it; negative is a 400.
 	TTLSeconds int64 `json:"ttl_seconds,omitempty"`
-	// Kind is "api" (the default when omitted) or "inbound", a token that calls the inbound ports naming
-	// its owner and nothing on the API; an inbound token always expires (serviceTokenLifetime's rule).
+	// Kind is "api" (the default when omitted), "inbound" or "assistant". An inbound token calls the inbound ports
+	// naming its owner and nothing on the API, and always expires (serviceTokenLifetime's rule). An assistant token
+	// reaches only the assistant's read-only tools, always expires, and is accepted from a signed-in console session.
 	Kind string `json:"kind,omitempty"`
 }
 

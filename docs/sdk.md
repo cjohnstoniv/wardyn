@@ -1090,8 +1090,8 @@ start.
 | `assistant_sessions_unavailable` | `501`: this server's store keeps no assistant sessions. |
 | `assistant_session_events_full` | `POST /internal/assistant/events` (`429`): the session holds as many events as it may. Start a new session. |
 | `assistant_stream_unavailable` | `GET /assistant/sessions/{id}/events` with `Accept: text/event-stream` (`501`): this server cannot stream. Read the events by long-poll instead. |
-| `assistant_tool_unknown` | `POST /internal/assistant/tools/{name}` (`404`): the run called a tool the server does not have. |
-| `assistant_tool_refused` | `POST /internal/assistant/tools/{name}` (`403`): a review session called `draft` or `build_files`, or the organisation keeps run history from the assistant. |
+| `assistant_tool_unknown` | `POST /internal/assistant/tools/{name}` and `POST /assistant/tools/{name}` (`404`): the caller named a tool the server does not have. |
+| `assistant_tool_refused` | `POST /internal/assistant/tools/{name}` (`403`): a review session called `draft` or `build_files`, or the organisation keeps run history from the assistant. `POST /assistant/tools/{name}` (`403`): `draft` under the review purpose, or `build_files`, which that route never offers. |
 | `assistant_repo_host_unsupported` | `POST /assistant/sessions` with a repository (`400`): a draft cannot read files from that repository's host yet. GitHub and Azure DevOps are read. |
 | `assistant_build_files_not_pending` | `POST /assistant/sessions/{id}/build-files/confirm` (`409`): the session is not waiting for its files to be confirmed, or its ten minutes passed and it ended. Start again. |
 | `assistant_repo_no_credential` | `POST /assistant/sessions` with a repository (`409`): no git access is set up for that repository, so its files cannot be read. |
