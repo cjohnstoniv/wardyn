@@ -11,6 +11,7 @@ import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { clearAccountToasts } from "../../../lib/account-toasts";
 import { runners } from "../../../lib/api/runners";
+import { aheadByHours } from "../../../lib/test-clock";
 import type { RunnerRegistrationToken } from "../../../lib/types/runners";
 import { RUNNERS } from "../../wardyn/copy/runners";
 import { UnusedTokens } from "./unused-tokens";
@@ -21,8 +22,8 @@ const token: RunnerRegistrationToken = {
   id: "rt1",
   owner: "dana@example.test",
   minted_by: "admin",
-  created_at: "2026-01-01T00:00:00Z",
-  expires_at: "2026-01-02T00:00:00Z",
+  created_at: aheadByHours(-2),
+  expires_at: aheadByHours(22),
   owner_kind: "person",
   minted_by_kind: "human",
   break_glass: false,
