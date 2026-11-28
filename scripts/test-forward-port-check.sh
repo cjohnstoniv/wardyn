@@ -368,6 +368,15 @@ want_step 1 "train route whose sub-train brought v0.10.3 in before a published c
 grep -q 'v0.10.3 is in train/refresh but not through' "$out" || fail "ci step: candidate refresh hid the sub-train's v0.10.3: $(cat "$out")"
 want_step 1 "train route that merges a branch which merged its own v0.10.3 before a published candidate" train/branchform "$TRAINBRANCHFORM"
 grep -q 'v0.10.3 is in train/branchform but not through' "$out" || fail "ci step: incoming branch's own v0.10.3 was not refused: $(cat "$out")"
+# a failing tag listing is an error, never "no tags": the shim fails one git operation of the step at a time
+for sh in "tag:--points-at:train/incoming:$TRAIN:git tag --list --points-at" "tag:--merged:train/side:$TRAINNONE:git tag --merged" "for-each-ref:--contains:train/rc:$TRAINRC:git for-each-ref --contains"; do
+  IFS=: read -r sub flag href phead msg <<<"$sh"
+  printf '#!/bin/sh\ncase "$1" in %s) case " $* " in *" %s"*) exit 128 ;; esac ;; esac\nexec %s "$@"\n' "$sub" "$flag" "$(command -v git)" >"$TMP/shim/git"
+  rc=0; PATH="$TMP/shim:$PATH" step "$href" "$phead" || rc=$?
+  [ "$rc" = 1 ] || fail "ci step: a failing '$msg' exited $rc, want 1: $(cat "$out")"
+  grep -qF "$msg" "$out" || fail "ci step: a failing '$msg' was not named: $(cat "$out")"
+  grep -q 'nothing to check' "$out" && fail "ci step: a failing '$msg' read as no tags: $(cat "$out")"
+done
 want_step 0 "train route into a release/** base" train/rel "$TRAINREL" "$RELBASE"
 grep -q 'forward-port-check: PASS' "$out" || fail "ci step: release/** route printed no PASS: $(cat "$out")"
 cd "$TMP"

@@ -3416,7 +3416,8 @@ jobs:
               MERGES="$(git rev-list --first-parent --merges "$BASE_SHA..$PR_HEAD")"
               n=0; CHECKED=" "; CHECKED2=""
               for M in $MERGES; do
-                T="$({ git tag --list 'v0.10.*' --points-at "$M^2" | grep -xE 'v0\.10\.[0-9]+' || true; } | head -1)"
+                TAGS="$(git tag --list 'v0.10.*' --points-at "$M^2")" || { echo "git tag --list --points-at $M^2 failed: the tags of the tag merge $M could not be listed" >&2; exit 1; }
+                T="$({ grep -xE 'v0\.10\.[0-9]+' <<<"$TAGS" || true; } | head -1)"
                 [ -n "$T" ] || continue
                 n=$((n + 1)); V="${T#v}"; CHECKED="$CHECKED$T "; CHECKED2="$CHECKED2 $M"
                 [ "$n" -gt 1 ] || fpc
@@ -3444,7 +3445,8 @@ jobs:
               inlist() { case $'\n'"$2"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac; return 1; }
               fpin() { local L; L="$(git rev-list --first-parent "$2")" || { echo "git rev-list --first-parent $2 failed" >&2; exit 1; }; inlist "$1" "$L"; }
               isanc() { local r=0; git merge-base --is-ancestor "$1" "$2" || r=$?; [ "$r" -le 1 ] || { echo "git merge-base --is-ancestor $1 $2 failed" >&2; exit 1; }; return "$r"; }
-              for T in $(git tag --merged "$PR_HEAD" --no-merged "$BASE_SHA" -l 'v0.10.*' | { grep -xE 'v0\.10\.[0-9]+' || true; }); do
+              SIDE="$(git tag --merged "$PR_HEAD" --no-merged "$BASE_SHA" -l 'v0.10.*')" || { echo "git tag --merged $PR_HEAD failed: the v0.10.* tags in the head could not be listed" >&2; exit 1; }
+              for T in $({ grep -xE 'v0\.10\.[0-9]+' <<<"$SIDE" || true; }); do
                 case "$CHECKED" in *" $T "*) continue ;; esac
                 for P in $CHECKED2; do
                   if git merge-base --is-ancestor "$T^{commit}" "$P^2" && ! git merge-base --is-ancestor "$T^{commit}" "$P^1"; then continue 2; fi
@@ -3457,7 +3459,8 @@ jobs:
                 if [ -n "$C" ]; then
                   PAR="$(git rev-list --parents -n 1 "$C")" || { echo "git rev-list --parents $C failed" >&2; exit 1; }
                   read -r _ _ C2 _ <<<"$PAR"
-                  PUB="$(git for-each-ref --format='%(objecttype) %(refname:short)' --merged "$PR_HEAD" --contains "$T" 'refs/tags/v0.1[1-9].*' | { grep -E '^tag v0\.1[1-9]\.[0-9]+(-rc\.[0-9]+)?$' || true; } | sed 's/^tag //')"
+                  PUBALL="$(git for-each-ref --format='%(objecttype) %(refname:short)' --merged "$PR_HEAD" --contains "$T" 'refs/tags/v0.1[1-9].*')" || { echo "git for-each-ref --contains $T failed: the published tags holding $T could not be listed" >&2; exit 1; }
+                  PUB="$({ grep -E '^tag v0\.1[1-9]\.[0-9]+(-rc\.[0-9]+)?$' <<<"$PUBALL" || true; } | sed 's/^tag //')"
                   for R in $PUB; do
                     RC="$(git rev-parse "$R^{commit}")" || { echo "git rev-parse $R failed" >&2; exit 1; }
                     if inlist "$RC" "$FPC" && fpin "$C" "$RC"; then OK=1; break; fi
