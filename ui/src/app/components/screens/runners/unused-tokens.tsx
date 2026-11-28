@@ -7,7 +7,7 @@
 // when there are none. Both admin tiers revoke (a leaver's token); only the super admin mints, and that
 // is the page's button, not this section's. A token's value is never listed.
 import * as React from "react";
-import { toast } from "sonner";
+import { accountToast, signInGeneration } from "../../../lib/account-toasts";
 import { runners as runnersApi } from "../../../lib/api/runners";
 import { absoluteTime, relativeTime } from "../../../lib/format";
 import type { RunnerRegistrationToken } from "../../../lib/types/runners";
@@ -22,6 +22,7 @@ export function UnusedTokens({ tokens, onChanged }: { tokens: RunnerRegistration
   // The token stays set while the confirm closes, so its title does not blank during the exit.
   const [revoking, setRevoking] = React.useState<RunnerRegistrationToken | null>(null);
   const [confirming, setConfirming] = React.useState(false);
+  const startedUnder = React.useRef(0);
   if (tokens.length === 0) return null;
   return (
     <section className="mt-8" aria-labelledby="runners-unused">
@@ -68,9 +69,12 @@ export function UnusedTokens({ tokens, onChanged }: { tokens: RunnerRegistration
         title={RUNNERS.REVOKE_TOKEN_TITLE(revoking?.owner ?? "")}
         body={[RUNNERS.REVOKE_TOKEN_BODY]}
         confirmLabel={RUNNERS.REVOKE_TOKEN}
-        onConfirm={() => runnersApi.revokeToken(revoking?.id ?? "")}
+        onConfirm={() => {
+          startedUnder.current = signInGeneration();
+          return runnersApi.revokeToken(revoking?.id ?? "");
+        }}
         onDone={() => {
-          toast.success(`${RUNNERS.REVOKE_TOKEN}: ${revoking?.owner}`);
+          accountToast("success", `${RUNNERS.REVOKE_TOKEN}: ${revoking?.owner}`, startedUnder.current);
           onChanged();
         }}
         onRaced={onChanged}

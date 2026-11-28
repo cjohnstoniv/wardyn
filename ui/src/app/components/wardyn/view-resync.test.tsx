@@ -108,13 +108,11 @@ describe("useViewResync (§2.4)", () => {
   // An ordinary SSO user has one view, so no session-view check runs for them; the person check still must.
   describe("an ordinary SSO user (one view)", () => {
     const loaded = { userTypeId: "", noCredential: false, principal: "alice" };
-    // The fourth argument is typed loosely so this file compiles against a hook that has not got it yet.
-    const resync = useViewResync as (access: ViewAccess, memberMode: boolean, posture: typeof loaded, sso: boolean) => void;
     function ordinary(who: string) {
       const assign = vi.fn();
       vi.spyOn(window, "location", "get").mockReturnValue({ ...window.location, pathname: "/runs", search: "?q=alice-task", assign });
       const whoami = vi.spyOn(health, "whoami").mockResolvedValue({ principal: who, method: "sso", role: "user" } as Me);
-      renderHook(() => resync("user-only", false, loaded, true));
+      renderHook(() => useViewResync("user-only", false, loaded, true));
       return { assign, whoami };
     }
 

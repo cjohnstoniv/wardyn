@@ -84,10 +84,7 @@ test.describe("session continuity (#1995)", () => {
     await gotoConsole(page);
     await page.locator('header button[aria-haspopup="menu"]').click();
     const menu = page.getByRole("menu");
-    // Read loosely: the proposed sentence's constant is added with the fix.
-    const sso = (SESSION_MENU as unknown as Record<string, string>).SIGN_OUT_HINT_SSO;
-    expect(sso).toBeTruthy();
-    await expect(menu.getByText(sso)).toBeVisible();
+    await expect(menu.getByText(SESSION_MENU.SIGN_OUT_HINT_SSO)).toBeVisible();
     await expect(menu.getByText(SESSION_MENU.SIGN_OUT_HINT)).toHaveCount(0);
   });
 
