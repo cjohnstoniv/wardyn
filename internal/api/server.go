@@ -612,8 +612,9 @@ type Config struct {
 	// 0.10.0) stamps proxy.Config.CanonicalPushRepos on every new dispatch.
 	CanonicalPushRepos bool
 	// PushHoldRemovals (WARDYN_PUSH_HOLD_REMOVALS; on by default since 0.11.0)
-	// stamps proxy.Config.PushHoldRemovals on each new dispatch whose policy has
-	// review paths (pushHoldRemovalsFor).
+	// stamps proxy.Config.PushHoldRemovals on each new dispatch with review paths, in
+	// its policy or a push rule set (pushHoldRemovalsFor), and on a revive that
+	// gains them.
 	PushHoldRemovals bool
 	// EnvSecretPlaceholders / FileSecretPlaceholders (WARDYN_ENV_SECRET_PLACEHOLDERS,
 	// WARDYN_FILE_SECRET_PLACEHOLDERS; off by default in 0.10.0): an env_secret

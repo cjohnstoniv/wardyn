@@ -1726,10 +1726,10 @@ So an entry a pattern matches is judged one of two ways:
   - An attended run waits for an approver. An unattended run is refused, unless its `push_rules.hold_unattended` is `hold`, and then it waits as an attended one does (above).
   - With the switch off, these rules judge only what a push introduces, so the forge's own branch policy is what protects the file. A `**` pattern still holds a push that replaces the directory itself with a file.
   - On any other forge a removal passes, whatever the switch says.
-  - A GitHub force-push that rewinds the branch is held. A branch the push creates has no tip to compare with, so nothing is removed from it.
+  - A GitHub force-push that rewinds the branch and removes a review-path file is held. A branch the push creates has no tip to compare with, so nothing is removed from it.
   - A `git_pat` remote the broker cannot read is held, or refused on an unattended run, as a push whose paths could not be worked out. That is an Azure DevOps remote not spelled `<project>/_git/<repository>`, such as a `_git/_full/` form, or any Azure DevOps Server remote.
-  - On such a remote every push that moves an existing branch is held, whatever it changes, so an unattended run there can only create branches.
-  - The server sends the setting only to a run whose policy has review paths. An older runner is refused such a run (`runner_proxy_setting_unsupported`) until it is 0.10.4 or later, and no other run is affected.
+  - On such a remote every push that moves an existing branch (a ref under `refs/heads/`) is held, whatever it changes, or refused when the run is unattended and its `hold_unattended` is not `hold`.
+  - The server sends the setting only to a run with review paths, in its policy or a push rule set. A revive sends it too when a restriction has since added review paths. The organisation refuses such a run on a runner older than 0.10.4 (`runner_proxy_setting_unsupported`), and no other run is affected.
 - **On Azure DevOps a review pattern holds only a push that touches a matching path.**
   - What the pack does not carry is compared through the Git REST API, so a new branch that touches no matching path goes through, on an unattended run too.
   - When the comparison cannot be made, the push is still held or refused. Git prints the refusal as a remote rejection. It says the paths could not be worked out on this lane, and why, rather than that the push touches them. The listed paths are what could not be cleared. The audit row is the same `brokered:git:push-held-unattended` or `brokered:git:push-held`.
