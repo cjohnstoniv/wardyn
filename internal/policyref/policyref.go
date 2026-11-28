@@ -43,6 +43,9 @@ const (
 	LayerBoundary   = "boundary"
 	// LayerRestriction is a restriction (types.Restriction): a deny-only list that follows people.
 	LayerRestriction = "restriction"
+	// LayerSponsorCap is a service identity's sponsor, when the identity has sponsor_cap: what the sponsor's
+	// own request would get narrows the identity's.
+	LayerSponsorCap = "sponsor_cap"
 	// LayerPersonal is a person's own walls (types.PersonalWalls): a private, narrow-only document that follows them.
 	LayerPersonal = "personal"
 	// LayerWallPreset is the wall preset a run was launched with (types.WallPreset): a named, narrow-only

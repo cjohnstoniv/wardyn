@@ -1,0 +1,599 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
+	"github.com/cjohnstoniv/wardyn/internal/authz"
+	"github.com/cjohnstoniv/wardyn/internal/policyref"
+	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/types"
+)
+
+// The pins of the sponsor cap on a service identity: with sponsor_cap, each request is met with what the same
+// request would give its sponsor, and with it off nothing changes.
+
+const (
+	capSponsor      = "cap-sponsor"
+	capSponsorEmail = "cap-sponsor@corp.example"
+	capBot          = "cap-bot"
+	capHost         = "x.example"
+)
+
+type sponsorCapEnv struct {
+	*govEnv
+	sponsor string
+}
+
+// newSponsorCapEnv is a deployment with one service identity, capBot, sponsored by a person who has signed in
+// (sponsor, with sponsorEmail's role: a member unless the email is one the test authenticator maps higher).
+func newSponsorCapEnv(t *testing.T, sponsor, sponsorEmail string, mutate ...func(*Config)) *sponsorCapEnv {
+	t.Helper()
+	pool := throwawayPGPool(t)
+	opts := append([]func(*Config){func(c *Config) { c.OIDC = newPeopleAuth(t) }}, mutate...)
+	e := &sponsorCapEnv{govEnv: newGovEnvOn(t, pool, opts...), sponsor: sponsor}
+	ctx := context.Background()
+	if _, err := e.pg.IssueLoginIdentity(ctx, store.LoginIdentity{Principal: sponsor, Issuer: "https://idp.example", TenantID: "t",
+		ObjectID: "o-" + sponsor, Email: sponsorEmail}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.pg.CreateServiceIdentity(ctx, types.ServiceIdentity{Name: capBot, Sponsor: sponsor, UserType: types.UserTypeStandard, CreatedBy: "seed"}); err != nil {
+		t.Fatal(err)
+	}
+	e.signedIn(sponsorEmail, nil, false)
+	return e
+}
+
+// signedIn records the sponsor's last sign-in.
+func (e *sponsorCapEnv) signedIn(email string, groups []string, truncated bool) {
+	e.t.Helper()
+	if groups == nil {
+		groups = []string{}
+	}
+	if err := e.pg.PutPrincipalGroups(context.Background(), e.sponsor, "", email, groups, truncated, time.Time{}); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *sponsorCapEnv) setCap(on bool) {
+	e.t.Helper()
+	if _, err := e.pg.UpdateServiceIdentity(context.Background(), capBot, store.ServiceIdentityChange{SponsorCap: &on, By: "seed"}); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// svcCtx is capBot's request, as serviceTokenAuth publishes it.
+func (e *sponsorCapEnv) svcCtx() context.Context {
+	return withServiceIdentity(withHumanIdentity(context.Background(), types.ServicePrincipalPrefix+capBot, "", "user", types.UserTypeStandard, []string{}, false), capBot, e.sponsor)
+}
+
+// denyForSponsor is a restriction denying host to the sponsor alone.
+func (e *sponsorCapEnv) denyForSponsor(host string) {
+	e.t.Helper()
+	seedRestriction(e.t, e.govEnv, "deny-"+strings.ReplaceAll(host, ".", "-"), types.RestrictionSpec{DeniedDomains: strs(host)}, types.RestrictionLimits{}, userMember(e.sponsor))
+}
+
+// refusals are the authz.denied rows with reason, as their data.
+func (e *sponsorCapEnv) refusals(reason authz.Reason) []types.AuditEvent {
+	var out []types.AuditEvent
+	for _, ev := range e.h.audit.snapshot() {
+		if ev.Action == authz.AuditAction && strings.Contains(string(ev.Data), `"reason":"`+string(reason)+`"`) {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+func (e *sponsorCapEnv) grantHost(subject string, host string) {
+	e.t.Helper()
+	ctx := context.Background()
+	if _, err := e.pg.UpsertCapabilityGrant(ctx, types.CapabilityGrant{SubjectType: types.CapabilitySubjectUser, Subject: subject,
+		Capability: capEgressHost, Value: host, Effect: types.CapabilityAllow, CreatedBy: "seed"}); err != nil {
+		e.t.Fatal(err)
+	}
+	if _, err := e.pg.PutCapabilityEnforcement(ctx, map[string]bool{capEgressHost: true}); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func deniedHost(c governanceCeiling, host string) bool {
+	return slices.Contains(c.Spec.DeniedDomains, host)
+}
+
+func TestPG_ServiceIdentitySponsorCapOffByDefault(t *testing.T) {
+	e := newSponsorCapEnv(t, capSponsor, capSponsorEmail)
+	si, err := e.pg.GetServiceIdentity(context.Background(), capBot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := json.Marshal(si); !strings.Contains(string(b), `"sponsor_cap":false`) {
+		t.Errorf("identity JSON %s, want sponsor_cap false shown", b)
+	}
+	e.denyForSponsor(capHost)
+	c, err := e.srv.effectiveCeiling(e.svcCtx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deniedHost(c, capHost) {
+		t.Errorf("an uncapped service's ceiling denies %s, which only its sponsor's restriction does", capHost)
+	}
+}
+
+func TestPG_ServiceIdentitySponsorCapNarrowsCeiling(t *testing.T) {
+	e := newSponsorCapEnv(t, capSponsor, capSponsorEmail)
+	e.denyForSponsor(capHost)
+	e.setCap(true)
+	c, err := e.srv.effectiveCeiling(e.svcCtx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !deniedHost(c, capHost) {
+		t.Errorf("capped ceiling denies %v, want %s", c.Spec.DeniedDomains, capHost)
+	}
+	if !slices.ContainsFunc(c.Warnings, func(w string) bool { return strings.Contains(w, "sponsor cap") }) {
+		t.Errorf("warnings %v, want one naming the sponsor cap", c.Warnings)
+	}
+	named := false
+	for _, p := range c.restrictionKnobs {
+		named = named || p.Layer == policyref.LayerSponsorCap
+	}
+	if !named {
+		t.Errorf("knob provenance %+v names no sponsor_cap layer", c.restrictionKnobs)
+	}
+}
+
+func TestPG_ServiceIdentitySponsorCapIgnoresIdentityModeSwitch(t *testing.T) {
+	t.Setenv(envIdentityNarrowing, identityNarrowingAudit)
+	e := newSponsorCapEnv(t, capSponsor, capSponsorEmail)
+	e.denyForSponsor(capHost)
+	e.setCap(true)
+	c, err := e.srv.effectiveCeiling(e.svcCtx())
+	if err != nil || !deniedHost(c, capHost) {
+		t.Errorf("under audit the capped ceiling = %v, %v; want %s denied: the cap is its own opt-in", c.Spec.DeniedDomains, err, capHost)
+	}
+}
+
+func TestPG_ServiceIdentitySponsorCapNarrowsCapability(t *testing.T) {
+	e := newSponsorCapEnv(t, capSponsor, capSponsorEmail)
+	svc := types.ServicePrincipalPrefix + capBot
+	e.grantHost(svc, capHost)
+	ctx := e.svcCtx()
+	allowed := func() bool {
+		t.Helper()
+		ok, err := e.srv.newCapBatch(ctx).allowed(ctx, capEgressHost, capHost)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if !allowed() {
+		t.Fatal("an uncapped service granted the host is refused")
+	}
+	e.setCap(true)
+	if allowed() {
+		t.Error("a capped service is allowed a host its sponsor is not granted")
+	}
+	e.grantHost(capSponsor, capHost)
+	if !allowed() {
+		t.Error("a capped service is refused a host both it and its sponsor are granted")
+	}
+}
+
+// One batch decides twice, the first decide's ctx ended before the second: the second still meets the
+// sponsor and is not a context error.
+func TestPG_ServiceIdentitySponsorCapCapabilityLaterDecide(t *testing.T) {
+	e := newSponsorCapEnv(t, capSponsor, capSponsorEmail)
+	e.grantHost(types.ServicePrincipalPrefix+capBot, capHost)
+	e.grantHost(capSponsor, capHost)
+	e.setCap(true)
+	first, cancel := context.WithCancel(e.svcCtx())
+	b := e.srv.newCapBatch(first)
+	if ok, err := b.allowed(first, capEgressHost, capHost); err != nil || !ok {
+		t.Fatalf("first decide = %v, %v, want allowed", ok, err)
+	}
+	cancel()
+	second := e.svcCtx()
+	if ok, err := b.allowed(second, capEgressHost, capHost); err != nil || !ok {
+		t.Errorf("second decide = %v, %v, want allowed with no context error", ok, err)
+	}
+}
+
+// The sponsor's context never carries the service marker, so the sponsor's other matched user types are not
+// skipped by the service skip, and the cap does not recurse.
+func TestPG_ServiceIdentitySponsorCapContextCarriesNoServiceMarker(t *testing.T) {
+	svc := withServiceIdentity(context.Background(), capBot, capSponsor)
+	sctx, stop := sponsorContext(svc, sponsorIdentity{sub: capSponsor, email: capSponsorEmail, role: "user", userType: "standard", groups: []string{"g"}}, contextChoice{})
+	defer stop()
+	if _, _, ok := serviceIdentityFromContext(sctx); ok {
+		t.Error("the sponsor's context carries the service marker")
+	}
+	if got := oidcHumanFromContext(sctx); got != capSponsor || !isDisplayRead(sctx) {
+		t.Errorf("sponsor context human %q display-read %v, want the sponsor and a silenced read", got, isDisplayRead(sctx))
+	}
+}
+
+func TestPG_ServiceIdentitySponsorCapAdminSponsor(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		govern bool
+	}{{"ungoverned", false}, {"governed", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newSponsorCapEnv(t, capSponsor, "boss@corp.example", func(c *Config) { c.GovernAdminRuns = tc.govern })
+			e.denyForSponsor(capHost)
+			e.setCap(true)
+			c, err := e.srv.effectiveCeiling(e.svcCtx())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := deniedHost(c, capHost); got != tc.govern {
+				t.Errorf("GovernAdminRuns=%v: capped service denies %s = %v, want %v", tc.govern, capHost, got, tc.govern)
+			}
+		})
+	}
+}
+
+// The sponsor's context is the one the request names: a unit the service runs in applies to the sponsor too.
+func TestPG_ServiceIdentitySponsorCapMeetsTheRequestedContext(t *testing.T) {
+	e := newSponsorCapEnv(t, capSponsor, capSponsorEmail)
+	home := e.seedProfile("cap-home", "x.example")
+	other := e.seedProfile("cap-other", "pypi.org")
+	treeMember(t, e.govEnv, home, types.CapabilitySubjectUser, capSponsor, 10, true)
+	treeMember(t, e.govEnv, other, types.CapabilitySubjectUser, capSponsor, 1, false)
+	treeMember(t, e.govEnv, other, types.CapabilitySubjectUser, types.ServicePrincipalPrefix+capBot, 1, true)
+	e.setCap(true)
+	t.Run("run_in", func(t *testing.T) {
+		ctx := withContextChoice(e.svcCtx(), contextChoice{RunIn: other.ID})
+		c, err := e.srv.effectiveCeiling(ctx)
+		if err != nil || !slices.Contains(c.Spec.AllowedDomains, "pypi.org") {
+			t.Errorf("run_in the shared unit: allowed %v, %v; want pypi.org kept (the sponsor meets in that unit)", c.Spec.AllowedDomains, err)
+		}
+	})
+	t.Run("no_choice", func(t *testing.T) {
+		c, err := e.srv.effectiveCeiling(e.svcCtx())
+		if err != nil || slices.Contains(c.Spec.AllowedDomains, "pypi.org") {
+			t.Errorf("no choice: allowed %v, %v; want pypi.org dropped (the sponsor's own launch lands in its home unit)", c.Spec.AllowedDomains, err)
+		}
+	})
+}
+
+func TestPG_ServiceIdentitySponsorCapRefusesAContextTheSponsorLacks(t *testing.T) {
+	e := newSponsorCapEnv(t, capSponsor, capSponsorEmail)
+	only := e.seedProfile("cap-service-only", "pypi.org")
+	treeMember(t, e.govEnv, only, types.CapabilitySubjectUser, types.ServicePrincipalPrefix+capBot, 1, true)
+	e.setCap(true)
+	_, err := e.srv.effectiveCeiling(withContextChoice(e.svcCtx(), contextChoice{RunIn: only.ID}))
+	var u *errServiceSponsorUnresolved
+	if !errors.As(err, &u) || u.cause != sponsorCauseNotAContext {
+		t.Fatalf("err = %v, want service_sponsor_unresolved with cause not_a_context", err)
+	}
+	if ceilingErrorStatus(err) != http.StatusForbidden {
+		t.Errorf("status %d, want 403", ceilingErrorStatus(err))
+	}
+}
+
+// failingGroups is a store whose sign-in record read fails.
+type failingGroups struct{ store.PG }
+
+func (failingGroups) GetPrincipalGroups(context.Context, string, string) (store.PrincipalGroups, error) {
+	return store.PrincipalGroups{}, errors.New("boom")
+}
+
+func TestPG_ServiceIdentitySponsorCapMapsEveryResolveError(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cause string
+		setup func(e *sponsorCapEnv)
+		mut   func(c *Config)
+	}{
+		{"no_sign_in", sponsorCauseNoSignIn, func(e *sponsorCapEnv) {
+			if _, err := e.pool.Exec(context.Background(), `DELETE FROM principal_groups`); err != nil {
+				e.t.Fatal(err)
+			}
+		}, nil},
+		{"groups_snapshot_stale", sponsorCauseGroupsStale, func(e *sponsorCapEnv) {
+			e.signedIn(capSponsorEmail, nil, true)
+			seedRestriction(e.t, e.govEnv, "cap-group-deny", types.RestrictionSpec{DeniedDomains: strs(capHost)}, types.RestrictionLimits{},
+				types.RestrictionMember{SubjectType: types.CapabilitySubjectGroup, Subject: "eng"})
+		}, nil},
+		{"unreadable", sponsorCauseUnreadable, nil, func(c *Config) { c.Store = failingGroups{PG: c.Store.(store.PG)} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newSponsorCapEnv(t, capSponsor, capSponsorEmail, tc.mut)
+			if tc.setup != nil {
+				tc.setup(e)
+			}
+			e.setCap(true)
+			_, err := e.srv.effectiveCeiling(e.svcCtx())
+			var u *errServiceSponsorUnresolved
+			if !errors.As(err, &u) || u.cause != tc.cause {
+				t.Fatalf("err = %v, want service_sponsor_unresolved cause %s", err, tc.cause)
+			}
+			if ceilingErrorStatus(err) != http.StatusForbidden || strings.Contains(err.Error(), "sign in again") {
+				t.Errorf("status %d, error %q: want 403 without the sponsor's own sentence", ceilingErrorStatus(err), err)
+			}
+			rows := e.refusals(authz.ReasonServiceSponsorUnresolved)
+			if len(rows) != 1 || rows[0].Actor != types.ServicePrincipalPrefix+capBot || !strings.Contains(string(rows[0].Data), `"cause":"`+tc.cause+`"`) {
+				t.Errorf("rows %+v, want one authz.denied by the service with cause %s", rows, tc.cause)
+			}
+			for _, ev := range e.h.audit.snapshot() {
+				if ev.Actor == capSponsor {
+					t.Errorf("row %s has the sponsor as actor", ev.Action)
+				}
+			}
+		})
+	}
+}
+
+// Two units that deny every placement between them have no common value: a named 409, never a 500.
+func TestPG_ServiceIdentitySponsorCapConflictIs409(t *testing.T) {
+	e := newSponsorCapEnv(t, capSponsor, capSponsorEmail)
+	mk := func(name string, deny types.Placement) types.GovernanceUnit {
+		u, err := e.pg.UpsertGovernanceUnit(context.Background(), types.GovernanceUnit{Name: name, CreatedBy: "seed",
+			Ceiling: types.RunPolicySpec{AllowedDomains: []string{"pypi.org"}, MinConfinementClass: types.CC2},
+			Limits:  types.GovernanceLimits{DenyPlacements: []types.Placement{deny}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	treeMember(t, e.govEnv, mk("cap-no-remote", types.PlacementRemote), types.CapabilitySubjectUser, types.ServicePrincipalPrefix+capBot, 1, true)
+	treeMember(t, e.govEnv, mk("cap-no-local", types.PlacementLocal), types.CapabilitySubjectUser, capSponsor, 1, true)
+	e.setCap(true)
+	_, err := e.srv.effectiveCeiling(e.svcCtx())
+	var c *errServiceSponsorCapConflict
+	if !errors.As(err, &c) || c.field == "" {
+		t.Fatalf("err = %v, want service_sponsor_cap_conflict with a field", err)
+	}
+	if ceilingErrorStatus(err) != http.StatusConflict {
+		t.Errorf("status %d, want 409", ceilingErrorStatus(err))
+	}
+	rows := e.refusals(authz.ReasonServiceSponsorCapConflict)
+	if len(rows) != 1 || rows[0].Actor != types.ServicePrincipalPrefix+capBot || !strings.Contains(string(rows[0].Data), `"field":`) {
+		t.Errorf("rows %+v, want one authz.denied by the service naming the field", rows)
+	}
+}
+
+func TestPG_ServiceIdentitySponsorCapReviveMeetsSponsorDenies(t *testing.T) {
+	run := types.AgentRun{ID: uuid.New(), CreatedBy: types.ServicePrincipalPrefix + capBot}
+	reviver := memberCtxFor("reviver")
+	t.Run("uncapped_unchanged", func(t *testing.T) {
+		e := newSponsorCapEnv(t, capSponsor, capSponsorEmail)
+		e.denyForSponsor(capHost)
+		got, rerr := e.srv.sponsorCapRevive(reviver, run, ownerCeiling{})
+		if rerr != nil || len(got.deny) != 0 {
+			t.Errorf("uncapped revive = %+v, %v, want unchanged", got, rerr)
+		}
+	})
+	t.Run("capped_meets_denies", func(t *testing.T) {
+		e := newSponsorCapEnv(t, capSponsor, capSponsorEmail)
+		e.denyForSponsor(capHost)
+		e.setCap(true)
+		got, rerr := e.srv.sponsorCapRevive(reviver, run, ownerCeiling{})
+		if rerr != nil || !slices.Contains(got.deny, capHost) {
+			t.Errorf("capped revive = %+v, %v, want %s denied", got, rerr, capHost)
+		}
+		if len(got.allowedMacOSBases) != 0 {
+			t.Errorf("a sponsor with no allowed_macos_bases added %v: an empty list would refuse every macOS revive", got.allowedMacOSBases)
+		}
+	})
+	t.Run("no_sign_in_refuses", func(t *testing.T) {
+		e := newSponsorCapEnv(t, capSponsor, capSponsorEmail)
+		e.setCap(true)
+		if _, err := e.pool.Exec(context.Background(), `DELETE FROM principal_groups`); err != nil {
+			t.Fatal(err)
+		}
+		_, rerr := e.srv.sponsorCapRevive(reviver, run, ownerCeiling{})
+		if rerr == nil || rerr.status != http.StatusForbidden || rerr.reason != string(authz.ReasonServiceSponsorUnresolved) {
+			t.Fatalf("revive = %+v, want 403 service_sponsor_unresolved", rerr)
+		}
+		if rows := e.refusals(authz.ReasonServiceSponsorUnresolved); len(rows) != 1 || rows[0].Actor != "reviver" {
+			t.Errorf("rows %+v, want one by the reviver", rows)
+		}
+	})
+	t.Run("retired_unchanged", func(t *testing.T) {
+		e := newSponsorCapEnv(t, capSponsor, capSponsorEmail)
+		e.setCap(true)
+		if _, err := e.pg.RetireServiceIdentity(context.Background(), capBot, "seed"); err != nil {
+			t.Fatal(err)
+		}
+		got, rerr := e.srv.sponsorCapRevive(reviver, run, ownerCeiling{})
+		if rerr != nil || len(got.deny) != 0 {
+			t.Errorf("retired revive = %+v, %v, want unchanged", got, rerr)
+		}
+	})
+}
+
+func TestPG_ServiceIdentitySponsorCapNoSSOFailsClosed(t *testing.T) {
+	run := types.AgentRun{ID: uuid.New(), CreatedBy: types.ServicePrincipalPrefix + capBot}
+	t.Run("guard", func(t *testing.T) {
+		e := newSponsorCapEnv(t, capSponsor, capSponsorEmail)
+		e.setCap(true)
+		e.srv.cfg.OIDC = nil
+		_, err := e.srv.effectiveCeiling(e.svcCtx())
+		var u *errServiceSponsorUnresolved
+		if !errors.As(err, &u) || u.cause != sponsorCauseNoSSO {
+			t.Fatalf("err = %v, want service_sponsor_unresolved cause no_single_sign_on", err)
+		}
+		if rows := e.refusals(authz.ReasonServiceSponsorUnresolved); len(rows) != 1 || rows[0].Actor != types.ServicePrincipalPrefix+capBot {
+			t.Errorf("rows %+v, want one by the service", rows)
+		}
+	})
+	// A deployment with no single sign-on has no revocation store either: the token is refused before any cap.
+	t.Run("deployment", func(t *testing.T) {
+		e := newSponsorCapEnv(t, capSponsor, capSponsorEmail)
+		e.setCap(true)
+		e.srv.cfg.OIDC = nil
+		e.srv.cfg.SessionRevocations = nil
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+		tok := types.APIToken{Principal: types.ServicePrincipalPrefix + capBot, CreatedAt: time.Now().Add(time.Hour)}
+		si, r2, verdict := e.srv.verifyServiceToken(httptest.NewRecorder(), r, tok)
+		if si != nil || verdict != tokenRefused || oidc.SessionRejectedFromContext(r2.Context()) != authFailedServiceSponsorInactive {
+			t.Errorf("verify = %v, verdict %v, auth.fail %q, want refused with %q", si, verdict, oidc.SessionRejectedFromContext(r2.Context()), authFailedServiceSponsorInactive)
+		}
+	})
+	t.Run("revive", func(t *testing.T) {
+		e := newSponsorCapEnv(t, capSponsor, capSponsorEmail)
+		e.setCap(true)
+		e.srv.cfg.OIDC = nil
+		_, rerr := e.srv.sponsorCapRevive(memberCtxFor("reviver"), run, ownerCeiling{})
+		if rerr == nil || rerr.status != http.StatusForbidden || rerr.reason != string(authz.ReasonServiceSponsorUnresolved) {
+			t.Fatalf("revive = %+v, want 403 service_sponsor_unresolved", rerr)
+		}
+		e.setCap(false)
+		if _, rerr := e.srv.sponsorCapRevive(memberCtxFor("reviver"), run, ownerCeiling{}); rerr != nil {
+			t.Errorf("revive after the cap is turned off = %+v, want none", rerr)
+		}
+	})
+}
+
+// An approval rule approves a capped service's egress host only when the sponsor is granted it too.
+func TestPG_ServiceIdentitySponsorCapApprovalRule(t *testing.T) {
+	run := types.AgentRun{ID: uuid.New(), CreatedBy: types.ServicePrincipalPrefix + capBot}
+	for _, tc := range []struct {
+		name         string
+		capped       bool
+		sponsorHolds bool
+		signedIn     bool
+		want         bool
+	}{
+		{"cap_on_sponsor_lacks_host", true, false, true, false},
+		{"cap_on_sponsor_granted", true, true, true, true},
+		{"cap_off", false, false, true, true},
+		{"cap_on_sponsor_unresolved", true, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newSponsorCapEnv(t, capSponsor, capSponsorEmail)
+			e.grantHost(types.ServicePrincipalPrefix+capBot, capHost)
+			if tc.sponsorHolds {
+				e.grantHost(capSponsor, capHost)
+			}
+			if !tc.signedIn {
+				if _, err := e.pool.Exec(context.Background(), `DELETE FROM principal_groups`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e.setCap(tc.capped)
+			ok, err := e.srv.serviceEgressHostAllowed(context.Background(), run, capHost)
+			if err != nil || ok != tc.want {
+				t.Errorf("serviceEgressHostAllowed = %v, %v, want %v", ok, err, tc.want)
+			}
+			for _, ev := range e.h.audit.snapshot() {
+				if ev.Actor == capSponsor {
+					t.Errorf("row %s has the sponsor as actor", ev.Action)
+				}
+			}
+		})
+	}
+}
+
+func (e svcGovEnv) setCapStored(t *testing.T, name string, on bool) {
+	t.Helper()
+	if _, err := e.st.UpdateServiceIdentity(context.Background(), name, store.ServiceIdentityChange{SponsorCap: &on, By: "seed"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The PATCH hold, by value: a sponsor change or a cap-off on a capped identity is held whole; the rest applies.
+func TestPG_ServiceIdentitySponsorCapPatchHold(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		capped   bool
+		switchOn bool
+		body     string
+		held     bool
+		wantCap  bool // after the PATCH
+	}{
+		{"new_sponsor_is_held", true, true, `{"sponsor":"` + svcSponsor2 + `","description":"moved"}`, true, true},
+		{"same_sponsor_applies", false, true, `{"sponsor":"` + svcSponsor + `"}`, false, false},
+		{"cap_off_is_held", true, true, `{"sponsor_cap":false}`, true, true},
+		{"cap_off_on_uncapped_applies", false, true, `{"sponsor_cap":false,"description":"d"}`, false, false},
+		{"cap_on_applies", false, true, `{"sponsor_cap":true}`, false, true},
+		{"description_only_applies", true, true, `{"description":"d"}`, false, true},
+		{"same_sponsor_cap_off_is_held", true, true, `{"sponsor":"` + svcSponsor + `","sponsor_cap":false}`, true, true},
+		{"switch_off_applies", true, false, `{"sponsor_cap":false}`, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newSvcGovEnv(t)
+			e.mustCreate(t, svcName, svcSponsor)
+			if tc.capped {
+				e.setCapStored(t, svcName, true)
+			}
+			if tc.switchOn {
+				e.on(t)
+			}
+			w := e.patch(t, e.sec, svcName, tc.body)
+			if tc.held {
+				e.held(t, w)
+			} else if w.Code != http.StatusOK {
+				t.Fatalf("PATCH %s = %d %s, want 200", tc.body, w.Code, w.Body.String())
+			}
+			si := e.stored(t, svcName)
+			if si.SponsorCap != tc.wantCap {
+				t.Errorf("sponsor_cap after %s = %v, want %v", tc.body, si.SponsorCap, tc.wantCap)
+			}
+			if tc.held && (si.Sponsor != svcSponsor || si.Description == "moved") {
+				t.Errorf("part of a held PATCH applied before approval: %+v", si)
+			}
+		})
+	}
+}
+
+// A held cap-off shows sponsor_cap in the proposal and applies on approval, the row carrying the new value.
+func TestPG_ServiceIdentitySponsorCapHeldOffApplies(t *testing.T) {
+	e := newSvcGovEnv(t)
+	e.mustCreate(t, svcName, svcSponsor)
+	e.setCapStored(t, svcName, true)
+	e.on(t)
+	ch := e.held(t, e.patch(t, e.sec, svcName, `{"sponsor_cap":false}`))
+	var diff struct {
+		Changed []string        `json:"changed"`
+		Before  json.RawMessage `json:"before"`
+		After   json.RawMessage `json:"after"`
+	}
+	if err := json.Unmarshal(ch.Diff, &diff); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(diff.Changed, "sponsor_cap") || !strings.Contains(string(diff.Before), `"sponsor_cap":true`) || !strings.Contains(string(diff.After), `"sponsor_cap":false`) {
+		t.Errorf("diff %s, want sponsor_cap changed from true to false", ch.Diff)
+	}
+	if w := e.decide(t, e.sec2, ch.ID); w.Code != http.StatusOK {
+		t.Fatalf("approve = %d %s", w.Code, w.Body.String())
+	}
+	if e.stored(t, svcName).SponsorCap {
+		t.Error("the approved cap-off did not apply")
+	}
+	rows := e.audits("service_identity.update")
+	if len(rows) == 0 || dataOf(t, rows[len(rows)-1])["sponsor_cap"] != false {
+		t.Errorf("service_identity.update rows %+v, want one carrying sponsor_cap false", rows)
+	}
+}
+
+func TestPG_ServiceIdentitySponsorCapHeldCreateKeepsCap(t *testing.T) {
+	e := newSvcGovEnv(t)
+	e.on(t)
+	body := `{"name":"` + svcName + `","sponsor":"` + svcSponsor + `","sponsor_cap":true}`
+	ch := e.held(t, doSSO(t, e.h.srv, http.MethodPost, "/api/v1/service-identities", e.sec, body))
+	if w := e.decide(t, e.sec2, ch.ID); w.Code != http.StatusOK {
+		t.Fatalf("approve = %d %s", w.Code, w.Body.String())
+	}
+	if !e.stored(t, svcName).SponsorCap {
+		t.Error("the approved create lost sponsor_cap")
+	}
+	rows := e.audits("service_identity.create")
+	if len(rows) != 1 || dataOf(t, rows[0])["sponsor_cap"] != true {
+		t.Errorf("service_identity.create rows %+v, want one carrying sponsor_cap true", rows)
+	}
+}

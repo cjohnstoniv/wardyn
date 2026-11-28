@@ -91,7 +91,7 @@ the ADMIN pre-authorized.
   - `user_type` (everyone of one user type, named by the type's id),
   - or `all` (every signed-in human).
 
-- A person holds exactly one user type, stamped at sign-in,
+- A person holds exactly one user type for capability grants, stamped at sign-in,
   - so a `user_type` row is one more subject in the union above:
     - a type **allow** is one more way in, and a type **deny** is a wall no user or group allow lifts for anyone of that type.
 - A security admin of that type is bound by it like anyone else; only a super admin is exempt.
@@ -99,6 +99,7 @@ the ADMIN pre-authorized.
 - For the governance ceiling and user drives the type is a **tier**, not a union: `user > group > user_type > all`, so a group assignment overrides the type's profile and the type's profile overrides `all`.
 - An API token carries no type yet and answers as the built-in `standard` type.
 - A session whose type was deleted after sign-in is refused (`403`, `user_type_unknown`) wherever a control names a type, never resolved without it.
+- Restrictions are the exception: under `WARDYN_IDENTITY_NARROWING=enforce` they combine over every user type a person's sign-in matches ([keeping the strictest floor](governance-writes.md)).
 
 - A `group` subject must be **printable ASCII**, and the write is refused with that reason when it is not — the same rule a console role mapping already gets.
 - The snapshot a group grant is matched against carries printable ASCII only.

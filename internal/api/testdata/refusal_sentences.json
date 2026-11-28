@@ -755,6 +755,16 @@
     "sentence": "serviceScopeRefusal"
   },
   {
+    "reason": "service_sponsor_cap_conflict",
+    "target": "\"governance.ceiling\"",
+    "sentence": "serviceSponsorCapConflictMsg"
+  },
+  {
+    "reason": "service_sponsor_unresolved",
+    "target": "\"governance.ceiling\"",
+    "sentence": "serviceSponsorUnresolvedMsg"
+  },
+  {
     "reason": "sponsor_not_entitled",
     "target": "run.ID.String()",
     "sentence": "\"run not found\""

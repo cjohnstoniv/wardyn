@@ -397,7 +397,11 @@ func (s *Server) serviceEgressHostAllowed(ctx context.Context, run types.AgentRu
 	if err != nil {
 		return false, err
 	}
-	return explainBatch(s, subj, grants, enf, restricted).allowed(ctx, capEgressHost, host)
+	allowed, err := explainBatch(s, subj, grants, enf, restricted).allowed(ctx, capEgressHost, host)
+	if err != nil || !allowed || !si.SponsorCap {
+		return allowed, err
+	}
+	return s.sponsorEgressHostAllowed(ctx, si.Sponsor, run, host)
 }
 
 // matchApprovalRule evaluates rule against an approval and its run and freezes what matched. AND across fields, OR

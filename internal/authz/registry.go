@@ -25,6 +25,8 @@ const (
 	ReasonBYOIUser                       Reason = "byoi_user"
 	ReasonCapabilityAgent                Reason = "capability_agent"
 	ReasonCapabilityEgressHost           Reason = "capability_egress_host"
+	ReasonServiceSponsorUnresolved       Reason = "service_sponsor_unresolved"
+	ReasonServiceSponsorCapConflict      Reason = "service_sponsor_cap_conflict"
 	ReasonCapabilityFeature              Reason = "capability_feature"
 	ReasonCapabilityPolicy               Reason = "capability_policy"
 	ReasonCapabilitySecret               Reason = "capability_secret"
@@ -171,6 +173,8 @@ var refusals = map[Reason]Refusal{
 	ReasonBYOIUser:                       {Effect: EffectDeny, Audit: true},
 	ReasonCapabilityAgent:                {Effect: EffectDeny, Audit: true},
 	ReasonCapabilityEgressHost:           {Effect: EffectDeny, Audit: true},
+	ReasonServiceSponsorUnresolved:       {Effect: EffectDeny, Audit: true},
+	ReasonServiceSponsorCapConflict:      {Effect: EffectConflict, Audit: true},
 	ReasonCapabilityFeature:              {Effect: EffectDeny, Audit: true},
 	ReasonCapabilityPolicy:               {Effect: EffectDeny, Audit: true},
 	ReasonCapabilitySecret:               {Effect: EffectDeny, Audit: true},

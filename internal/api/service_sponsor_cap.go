@@ -1,0 +1,391 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package api
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
+	"github.com/cjohnstoniv/wardyn/internal/authz"
+	"github.com/cjohnstoniv/wardyn/internal/composer"
+	"github.com/cjohnstoniv/wardyn/internal/policyref"
+	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/types"
+)
+
+// The sponsor cap. A service identity with sponsor_cap reaches no more than the same request, made by its
+// sponsor, would: its ceiling is met with the ceiling the sponsor's last sign-in derives, and each capability
+// grant it holds must be one its sponsor holds too. The sponsor is read as a set of values (sponsorIdentity),
+// never as the request's own identity, and what the sponsor's resolve would write is silenced, so no row names
+// the sponsor as actor for a request the service made.
+
+const (
+	serviceSponsorUnresolvedMsg  = "This service identity is capped by its sponsor's access, and that access could not be read for this request: its sponsor must have signed in and be able to run in the same unit"
+	serviceSponsorCapConflictMsg = "This service identity is capped by its sponsor's access, and nothing satisfies both its own governance profile and its sponsor's for this request: an administrator changes one of the two, or turns the cap off"
+)
+
+// errServiceSponsorUnresolved is a capped request whose sponsor's access could not be read. It never wraps the
+// inner error, so the service is never given the sponsor's own "sign in again" sentence.
+type errServiceSponsorUnresolved struct{ sponsor, cause string }
+
+func (e *errServiceSponsorUnresolved) Error() string { return serviceSponsorUnresolvedMsg }
+
+// errServiceSponsorCapConflict is a capped request where no value satisfies the service's profile and its
+// sponsor's for a setting (field).
+type errServiceSponsorCapConflict struct{ sponsor, field string }
+
+func (e *errServiceSponsorCapConflict) Error() string { return serviceSponsorCapConflictMsg }
+
+// The causes of errServiceSponsorUnresolved, as the audit row's cause names them.
+const (
+	sponsorCauseNoSSO              = "no_single_sign_on"
+	sponsorCauseNoSignIn           = "no_sign_in"
+	sponsorCauseSignInRefused      = "sign_in_refused"
+	sponsorCauseGroupsStale        = "groups_snapshot_stale"
+	sponsorCauseNotAContext        = "not_a_context"
+	sponsorCauseUserTypeUnknown    = "user_type_unknown"
+	sponsorCauseProfileUnsatisfied = "sponsor_profile_unsatisfiable"
+	sponsorCauseUnreadable         = "unreadable"
+)
+
+// sponsorIdentity is a service's sponsor as their last sign-in record derives them.
+type sponsorIdentity struct {
+	sub, email, role, userType string
+	groups                     []string
+	truncated                  bool
+}
+
+// sponsorContext is a context that resolves as id, under choice, writing no row. It is cancelled with ctx; the
+// caller defers stop. It carries no value of the request but the context choice: the request's service marker
+// would recurse into the cap, and its capability and ceiling memos would hand back the service's own answers.
+func sponsorContext(ctx context.Context, id sponsorIdentity, choice contextChoice) (context.Context, func()) {
+	base, cancel := context.WithCancel(context.Background())
+	stopAfter := context.AfterFunc(ctx, cancel)
+	base = withHumanIdentity(base, id.sub, id.email, id.role, id.userType, id.groups, id.truncated)
+	base = withContextChoice(base, choice)
+	base = withDisplayRead(base)
+	return base, func() { stopAfter(); cancel() }
+}
+
+// resolveSponsorIdentity reads the sponsor as their last sign-in record derives them, as a queued start and
+// GET /people read a person. Every failure is an *errServiceSponsorUnresolved.
+func (s *Server) resolveSponsorIdentity(ctx context.Context, sponsor string) (sponsorIdentity, error) {
+	fail := func(cause string) (sponsorIdentity, error) {
+		return sponsorIdentity{}, &errServiceSponsorUnresolved{sponsor: sponsor, cause: cause}
+	}
+	unreadable := func(what string, err error) (sponsorIdentity, error) {
+		slog.ErrorContext(ctx, "api: "+what, slog.Any("err", err))
+		return fail(sponsorCauseUnreadable)
+	}
+	if s.cfg.OIDC == nil {
+		return fail(sponsorCauseNoSSO)
+	}
+	rs, ok := s.cfg.Store.(principalGroupsReader)
+	if !ok {
+		return fail(sponsorCauseUnreadable)
+	}
+	rec, err := rs.GetPrincipalGroups(ctx, sponsor, "")
+	if errors.Is(err, store.ErrNotFound) {
+		return fail(sponsorCauseNoSignIn)
+	}
+	if err != nil {
+		return unreadable("read the sponsor's sign-in record", err)
+	}
+	rows, err := s.cfg.Store.ListRoleMappings(ctx)
+	if err != nil {
+		return unreadable("read the role mappings for the sponsor", err)
+	}
+	userTypes, err := s.cfg.Store.ListUserTypes(ctx)
+	if err != nil {
+		return unreadable("read the user types for the sponsor", err)
+	}
+	d := s.cfg.OIDC.PreviewRoleAgainst(toOIDCRoleMappings(rows), userTypes, nil, rec.Groups, rec.Email)
+	if !d.OK() {
+		return fail(sponsorCauseSignInRefused)
+	}
+	role := d.Role
+	if rec.Truncated && roleIsTheDefault(d) {
+		// A group the snapshot lacks may map the sponsor lower: a default admin is not taken for one.
+		role = oidc.RoleUser
+	}
+	return sponsorIdentity{sub: sponsor, email: rec.Email, role: role, userType: d.UserType,
+		groups: rec.Groups, truncated: rec.Truncated}, nil
+}
+
+// sponsorResolveError is the typed refusal for an error from the sponsor's own resolve.
+func sponsorResolveError(ctx context.Context, sponsor string, err error) error {
+	var notYours *errWorkspaceUnitNotYours
+	cause := sponsorCauseUnreadable
+	switch {
+	case errors.Is(err, errGroupsSnapshotStale):
+		cause = sponsorCauseGroupsStale
+	case errors.Is(err, errUserTypeUnknown):
+		cause = sponsorCauseUserTypeUnknown
+	case errors.Is(err, errUnitNotAContext), errors.As(err, &notYours):
+		cause = sponsorCauseNotAContext
+	default:
+		if _, ok := isOverlayUnsatisfiable(err); ok {
+			cause = sponsorCauseProfileUnsatisfied
+		} else {
+			slog.ErrorContext(ctx, "api: resolve the sponsor's ceiling", slog.Any("err", err))
+		}
+	}
+	return &errServiceSponsorUnresolved{sponsor: sponsor, cause: cause}
+}
+
+// cappedSponsor is the sponsor of the service identity ctx's request was made by, and whether its row has
+// sponsor_cap. A request that is not a service's, a store without service identities and a row that is gone
+// are not capped: a gone identity's token is refused before any resolve.
+func (s *Server) cappedSponsor(ctx context.Context) (sponsor string, capped bool, err error) {
+	name, _, ok := serviceIdentityFromContext(ctx)
+	if !ok {
+		return "", false, nil
+	}
+	if _, has := s.cfg.Store.(store.ServiceIdentityStore); !has {
+		return "", false, nil
+	}
+	si, err := s.serviceRecord(ctx, name)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return si.Sponsor, si.SponsorCap, nil
+}
+
+// recordSponsorCapRefusal records the cap's refusal on the request's own ctx, so the actor is the service (or,
+// at a revive, whoever revives). It records nothing for a read that only displays.
+func (s *Server) recordSponsorCapRefusal(ctx context.Context, err error) {
+	if isDisplayRead(ctx) {
+		return
+	}
+	var unresolved *errServiceSponsorUnresolved
+	var conflict *errServiceSponsorCapConflict
+	switch {
+	case errors.As(err, &unresolved):
+		s.recordRefusal(ctx, nil, authz.Deny(authz.ReasonServiceSponsorUnresolved, "governance.ceiling", serviceSponsorUnresolvedMsg).With("cause", unresolved.cause))
+	case errors.As(err, &conflict):
+		s.recordRefusal(ctx, nil, authz.Deny(authz.ReasonServiceSponsorCapConflict, "governance.ceiling", serviceSponsorCapConflictMsg).With("field", conflict.field))
+	}
+}
+
+// sponsorChainCeiling is the ceiling below the boundary that sponsor's own request, under choice, would get.
+func (s *Server) sponsorChainCeiling(ctx context.Context, id sponsorIdentity, choice contextChoice) (governanceCeiling, error) {
+	sctx, stop := sponsorContext(ctx, id, choice)
+	defer stop()
+	sc, err := s.resolveChainCeiling(sctx)
+	if err != nil {
+		return governanceCeiling{}, sponsorResolveError(ctx, id.sub, err)
+	}
+	return sc, nil
+}
+
+// sponsorCapCeiling meets c, a request's ceiling below the boundary, with its sponsor's when the request is a
+// capped service identity's. The refusal is recorded here, once for the request and choice the ceiling memo
+// answers for.
+func (s *Server) sponsorCapCeiling(ctx context.Context, c governanceCeiling) (governanceCeiling, error) {
+	sponsor, capped, err := s.cappedSponsor(ctx)
+	if err != nil || !capped {
+		return c, err
+	}
+	out, err := s.meetSponsorCeiling(ctx, sponsor, c)
+	if err != nil {
+		s.recordSponsorCapRefusal(ctx, err)
+		return c, err
+	}
+	return out, nil
+}
+
+// meetSponsorCeiling is c narrowed to what sponsor's own request would get. An ungoverned sponsor (an admin
+// while admin runs are not governed) bounds nothing, so c stands.
+func (s *Server) meetSponsorCeiling(ctx context.Context, sponsor string, c governanceCeiling) (governanceCeiling, error) {
+	id, err := s.resolveSponsorIdentity(ctx, sponsor)
+	if err != nil {
+		return c, err
+	}
+	sc, err := s.sponsorChainCeiling(ctx, id, contextChoiceFrom(ctx))
+	if err != nil {
+		return c, err
+	}
+	if sc.Operator || c.Operator {
+		return c, nil
+	}
+	service := composer.Authority{Ceiling: c.Spec, Limits: c.Limits}
+	res, _, err := composer.ApplyOverlay(service, composer.OverlayOf(composer.Authority{Ceiling: sc.Spec, Limits: sc.Limits}))
+	if err == nil {
+		if msg := governanceLimitsRefusal(res.Limits); msg != "" {
+			err = &composer.OverlayError{Reason: composer.ReasonOverlayUnsatisfiable, Field: "limits", Detail: msg}
+		}
+	}
+	if err != nil {
+		field := "limits"
+		var oe *composer.OverlayError
+		if errors.As(err, &oe) {
+			field = oe.Field
+		}
+		return c, &errServiceSponsorCapConflict{sponsor: sponsor, field: field}
+	}
+	// The meet passes the overlay's grants through, so the result's are the ones both sides hold.
+	res.Ceiling.EligibleGrants = grantsBothHold(c.Spec.EligibleGrants, sc.Spec.EligibleGrants)
+	changes := boundaryChanges(c.Spec, res.Ceiling, c.Limits, res.Limits)
+	if len(changes) == 0 {
+		return c, nil
+	}
+	knobs := make(map[string]policyref.Provenance, len(c.restrictionKnobs)+len(changes))
+	for k, v := range c.restrictionKnobs {
+		knobs[k] = v
+	}
+	c.Warnings = slices.Clone(c.Warnings)
+	for _, ch := range changes {
+		c.Warnings = append(c.Warnings, "the sponsor cap narrowed "+ch.Knob)
+		if !strings.HasPrefix(ch.Knob, "limits.") {
+			knobs[ch.Knob] = policyref.Provenance{Layer: policyref.LayerSponsorCap}
+		}
+	}
+	c.Spec, c.Limits, c.restrictionKnobs = res.Ceiling, res.Limits, knobs
+	return c, nil
+}
+
+// grantsBothHold is the grants of a and b that the other side's grants dominate: what each side holds that the
+// other holds at least as wide, each once.
+func grantsBothHold(a, b []types.GrantSpec) []types.GrantSpec {
+	var out []types.GrantSpec
+	for _, pair := range [][2][]types.GrantSpec{{a, b}, {b, a}} {
+		for _, g := range pair[0] {
+			if governanceGrantWithinCeiling(g, pair[1]) != nil {
+				continue
+			}
+			if !slices.ContainsFunc(out, func(x types.GrantSpec) bool { return x.Kind == g.Kind && bytes.Equal(x.Scope, g.Scope) }) {
+				out = append(out, g)
+			}
+		}
+	}
+	return out
+}
+
+// sponsorDecide is the capability half of the cap: after the service's own batch allows a value, its
+// sponsor's must too. The batch reads the service's row and its sponsor once, on the first decide, and keeps
+// the sponsor as values or the error; each decide builds the sponsor's context from its own ctx, so an earlier
+// ctx that has ended cannot fail a later decide. A one-shot batch resolves again on each check.
+func (b *capBatch) sponsorDecide(ctx context.Context, kind string, dir capDirection, value string) (bool, error) {
+	if !b.sponsorRead {
+		b.sponsorRead = true
+		b.sponsorErr = b.readSponsor(ctx)
+	}
+	switch {
+	case b.sponsorErr != nil:
+		return false, b.sponsorErr
+	case b.sponsorID == nil:
+		return true, nil
+	}
+	sctx, stop := sponsorContext(ctx, *b.sponsorID, contextChoiceFrom(ctx))
+	defer stop()
+	return b.sponsor.decide(sctx, kind, dir, value)
+}
+
+// readSponsor is sponsorDecide's first-use read. It builds the sponsor's batch from a sponsor context, never
+// the service's ctx: newCapBatch snapshots whether the caller is ungoverned, and an admin sponsor's batch
+// would otherwise read the service's answer.
+func (b *capBatch) readSponsor(ctx context.Context) error {
+	sponsor, capped, err := b.s.cappedSponsor(ctx)
+	if err != nil || !capped {
+		return err
+	}
+	id, err := b.s.resolveSponsorIdentity(ctx, sponsor)
+	if err != nil {
+		b.s.recordSponsorCapRefusal(ctx, err)
+		return err
+	}
+	sctx, stop := sponsorContext(ctx, id, contextChoiceFrom(ctx))
+	b.sponsorID, b.sponsor = &id, b.s.newCapBatch(sctx)
+	stop()
+	return nil
+}
+
+// runContextChoice is the context choice that names the unit run was started in, none when it has none.
+func runContextChoice(run types.AgentRun) contextChoice {
+	if run.UnitID == nil {
+		return contextChoice{}
+	}
+	return contextChoice{RunIn: *run.UnitID}
+}
+
+// sponsorCapRevive adds a capped service identity's sponsor's current denies to a revive's owner ceiling: the
+// run's captured profile as it stands now carries no sponsor, so the cap would otherwise not reach a revive. It
+// returns c unchanged for a run that is not a capped service's, a retired identity (the revive refuses it
+// later) and an ungoverned sponsor. It folds denies only, as the owner's own profile is folded at a revive: an
+// allow list the sponsor's profile has is not re-checked here.
+func (s *Server) sponsorCapRevive(ctx context.Context, run types.AgentRun, c ownerCeiling) (ownerCeiling, *reviveError) {
+	name, ok := strings.CutPrefix(run.CreatedBy, types.ServicePrincipalPrefix)
+	if !ok {
+		return c, nil
+	}
+	if _, has := s.cfg.Store.(store.ServiceIdentityStore); !has {
+		return c, nil
+	}
+	si, err := s.serviceRecord(ctx, name)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return c, nil
+	case err != nil:
+		return ownerCeiling{}, reviveRefused(http.StatusServiceUnavailable, reasonOwnerUnitUnreadable, loggedMsg(ctx, "read the service identity", err))
+	case si.RetiredAt != nil || !si.SponsorCap:
+		return c, nil
+	}
+	refuse := func(err error) (ownerCeiling, *reviveError) {
+		s.recordSponsorCapRefusal(ctx, err)
+		return ownerCeiling{}, reviveRefused(http.StatusForbidden, string(authz.ReasonServiceSponsorUnresolved), err.Error())
+	}
+	id, err := s.resolveSponsorIdentity(ctx, si.Sponsor)
+	if err != nil {
+		return refuse(err)
+	}
+	sc, err := s.sponsorChainCeiling(ctx, id, runContextChoice(run))
+	if err != nil {
+		return refuse(err)
+	}
+	if sc.Operator {
+		return c, nil
+	}
+	return c.withSponsorDenies(sc), nil
+}
+
+// withSponsorDenies folds a sponsor's ceiling's denies into c with the unions withRevivedRestrictions takes. It
+// leaves restrictionIDs and profile as they are, and an empty allowed_macos_bases (which allows every base) out.
+func (c ownerCeiling) withSponsorDenies(sc governanceCeiling) ownerCeiling {
+	c.deny = append(slices.Clone(c.deny), sc.Spec.DeniedDomains...)
+	c.denyPlacements = append(slices.Clone(c.denyPlacements), sc.Limits.DenyPlacements...)
+	c.denyComponents = unionDenyIDs(c.denyComponents, sc.Limits.DenyComponents)
+	c.denyModelProviders = unionDenyIDs(c.denyModelProviders, sc.Limits.DenyModelProviders)
+	if len(sc.Limits.AllowedMacOSBases) > 0 {
+		c.allowedMacOSBases = append(slices.Clone(c.allowedMacOSBases), sc.Limits.AllowedMacOSBases)
+	}
+	for _, n := range sc.Limits.RequiredImageSigners {
+		if !slices.Contains(c.requiredImageSigners, n) {
+			c.requiredImageSigners = append(slices.Clone(c.requiredImageSigners), n)
+		}
+	}
+	return c
+}
+
+// sponsorEgressHostAllowed is whether a capped service's sponsor is granted host for run, asked as the sponsor's
+// batch decides it (an approval rule's own batch carries no service marker, so the decide hook never fires
+// there). Any sponsor that cannot be read answers false, so the rule does not decide and the hold stays for a
+// person.
+func (s *Server) sponsorEgressHostAllowed(ctx context.Context, sponsor string, run types.AgentRun, host string) (bool, error) {
+	id, err := s.resolveSponsorIdentity(ctx, sponsor)
+	if err != nil {
+		return false, nil // every cause: the rule does not decide (an unreadable one is logged by the resolve)
+	}
+	sctx, stop := sponsorContext(ctx, id, runContextChoice(run))
+	defer stop()
+	return s.newCapBatch(sctx).allowed(sctx, capEgressHost, host)
+}
