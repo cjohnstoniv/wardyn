@@ -716,28 +716,6 @@ func TestPeerOutputLeaseTwoStampers_PG(t *testing.T) {
 	}
 }
 
-// blockingSink is an org-side output writer whose first write is recorded and then held until the test ends, so the
-// run's sink on the Substrate stays open.
-type blockingSink struct {
-	mu   sync.Mutex
-	b    bytes.Buffer
-	hold chan struct{}
-}
-
-func (w *blockingSink) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	w.b.Write(p)
-	w.mu.Unlock()
-	<-w.hold
-	return len(p), nil
-}
-
-func (w *blockingSink) String() string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.b.String()
-}
-
 // dialDoor opens the door over TLS under tok and serves it as a runner-side peer.
 func (f *peerFixture) dialDoor(t *testing.T, ctx context.Context, tok remote.PeerToken) *runnerwire.Peer {
 	t.Helper()
@@ -768,8 +746,10 @@ func TestPeerDoorOutputRefusalsAfterUpgrade_PG(t *testing.T) {
 	f := newPeerFixture(t)
 	s := f.session(t)
 	f.waitHolder(t, s)
-	sink := &blockingSink{hold: make(chan struct{})}
-	t.Cleanup(func() { close(sink.hold) })
+	// The runner's drain stays open after its first write, so the run's sink stays on the Substrate. The sink itself
+	// never blocks: a write held inside it holds the sink's lock, and the yield at the end would wait on it for ever.
+	holdOutput(t, f.fake)
+	sink := &lockedBuffer{}
 	f.execOutput = sink
 	run := f.placedOnHolder(t)
 	first := "agent output of fake-" + run.ID.String() + "\n"
