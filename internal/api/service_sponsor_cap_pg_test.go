@@ -311,7 +311,11 @@ func TestPG_ServiceIdentitySponsorCapMapsEveryResolveError(t *testing.T) {
 		{"unreadable", sponsorCauseUnreadable, nil, func(c *Config) { c.Store = failingGroups{PG: c.Store.(store.PG)} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e := newSponsorCapEnv(t, capSponsor, capSponsorEmail, tc.mut)
+			var mut []func(*Config) // a case with no config change passes none: newGovEnvOn calls each one it is given
+			if tc.mut != nil {
+				mut = append(mut, tc.mut)
+			}
+			e := newSponsorCapEnv(t, capSponsor, capSponsorEmail, mut...)
 			if tc.setup != nil {
 				tc.setup(e)
 			}

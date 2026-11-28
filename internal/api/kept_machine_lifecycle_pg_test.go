@@ -107,6 +107,8 @@ func newKeptFixture(t *testing.T) *keptFixture {
 		mac: &keptMacTransport{capsTransport: capsTransport{online: true}}, online: map[uuid.UUID]bool{f.rn.ID: true}}
 	f.srv.cfg.Audit = k.audit
 	f.srv.cfg.RunnerOnline = func(id uuid.UUID) bool { k.mu.Lock(); defer k.mu.Unlock(); return k.online[id] }
+	// One replica: the session held here is the online answer, and the Mac is asked only through one.
+	f.srv.runnerStreams.heldHere = f.srv.runnerOnline
 	k.sub = k.connect(f.rn.ID, k.mac)
 	k.inventory(t)
 	on := true
