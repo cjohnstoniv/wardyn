@@ -510,7 +510,7 @@ describe("OutputTab — loading", () => {
   });
 });
 
-// CX-1716: a stored incomplete stdout row is complete on the wire; a later complete capture replaces it.
+// A stored incomplete stdout row is complete on the wire; a later complete capture replaces it.
 describe("OutputTab — a final row that can be replaced", () => {
   it("an open tab on an ended run shows the complete output once it replaces the incomplete row", async () => {
     vi.useFakeTimers();
@@ -664,7 +664,7 @@ describe("OutputTab — a final row that can be replaced", () => {
   });
 });
 
-// CX-1717: "This run printed nothing" is for a complete, clean, unfiltered, direct stdout capture only.
+// "This run printed nothing" is for a complete, clean, unfiltered, direct stdout capture only.
 describe("OutputTab — empty states", () => {
   it("(c2) a complete clean zero-byte stdout capture says the run printed nothing", async () => {
     getMock.mockResolvedValue(out({ output: "" }));
