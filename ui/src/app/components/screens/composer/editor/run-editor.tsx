@@ -19,10 +19,10 @@ import { NR_SHARED } from "../../../wardyn/copy/new-run/shared";
 import { RAIL_CHECK } from "../../../wardyn/copy/new-run-rail";
 import { NEW_RUN_PATH } from "../../new-run-flow/draft/new-run-url";
 import { ChecksStrip } from "./checks-strip";
-import { flushEdits, onEditFailure, postEdit } from "./edit-queue";
+import { flushEdits, forgetEdits, onEditFailure, postEdit } from "./edit-queue";
 import { DroppedHosts, type DroppedItem } from "./dropped-hosts";
 import { PartCard, sectionLabel, valueLines } from "./part-card";
-import { noteAnswer, noteChange, tickOf } from "./checked-edits";
+import { noteAnswer, noteChange, releaseChecked, tickOf } from "./checked-edits";
 import { filledDefault, heldEntries } from "./review-hold";
 import { carryStarted, releaseStarted } from "./stored-base";
 import { ReplayPanel } from "./replay-panel";
@@ -113,6 +113,9 @@ export function releaseKept(id: string): void {
   kept.delete(id);
   discarded.delete(id);
   releaseStarted(id);
+  // Its edit queue and checks go too, so a session the person left leaves no ids, fields or counters.
+  releaseChecked(id);
+  forgetEdits(id);
 }
 
 /** A new session takes over from another (Try again): what the person accepted and edited moves to it. */

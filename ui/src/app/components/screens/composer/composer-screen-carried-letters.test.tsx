@@ -1,0 +1,184 @@
+/**
+ * Copyright 2026 The Wardyn Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// A chat that Try again carries into a new session keeps its own letters, since the same letter can name another person
+// in the new session, and its own check status; the session taken over keeps nothing once what it held has moved.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { assistant, type AssistantEvent, type AssistantPreview, type AssistantSessionView } from "../../../lib/api/assistant";
+import { HttpError } from "../../../lib/api/core";
+import { ASSISTANT as T } from "../../wardyn/copy/assistant";
+import { OperatorProvider } from "../../wardyn/operator-context";
+import { ComposerScreen } from "./composer-screen";
+import { checksKept, noteChange, setChecked } from "./editor/checked-edits";
+import { editsKept, editsReleased, hasLine, postEdit, resetEdits } from "./editor/edit-queue";
+import { sectionLabel } from "./editor/part-card";
+
+class FakeSource {
+  static all: FakeSource[] = [];
+  onerror: (() => void) | null = null;
+  closed = false;
+  private handlers = new Map<string, ((m: { data: string }) => void)[]>();
+  constructor(public url: string) {
+    FakeSource.all.push(this);
+  }
+  addEventListener(kind: string, fn: (m: { data: string }) => void) {
+    this.handlers.set(kind, [...(this.handlers.get(kind) ?? []), fn]);
+  }
+  close() {
+    this.closed = true;
+  }
+  emit(ev: AssistantEvent) {
+    for (const fn of this.handlers.get(ev.kind) ?? []) fn({ data: JSON.stringify(ev) });
+  }
+}
+
+let seq = 0;
+const ev = (kind: string, payload: Record<string, unknown> = {}): AssistantEvent => ({ seq: ++seq, kind, payload, created_at: new Date(0).toISOString() });
+const push = (...events: AssistantEvent[]) =>
+  act(() => {
+    for (const e of events) FakeSource.all[FakeSource.all.length - 1].emit(e);
+  });
+
+const PREVIEW: AssistantPreview = {
+  provider: "Org provider",
+  model: "model-name",
+  sections: [{ label: "Your unit", text: "asked by Person A", untrusted: false }],
+  digest: "digest-1",
+  letters: { "Person A": "Alice" },
+  never_sent: [],
+  tools: ["read"],
+};
+const session = (id: string, letters: Record<string, string> = { "Person A": "Alice" }): AssistantSessionView => ({
+  id,
+  state: "starting",
+  run_id: `run-${id}`,
+  provider: "Org provider",
+  model: "model-name",
+  letters,
+});
+
+const availability = vi.spyOn(assistant, "getMyAssistant");
+const preview = vi.spyOn(assistant, "postPreview");
+const create = vi.spyOn(assistant, "createSession");
+const end = vi.spyOn(assistant, "endSession");
+const stream = vi.spyOn(assistant, "streamEvents");
+const edits = vi.spyOn(assistant, "postEdits");
+
+function show(path = "/compose?kind=run") {
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <OperatorProvider operator={false} principal="alice">
+        <ComposerScreen />
+      </OperatorProvider>
+    </MemoryRouter>,
+  );
+}
+
+beforeEach(() => {
+  resetEdits();
+  seq = 0;
+  FakeSource.all = [];
+  vi.stubGlobal("EventSource", FakeSource);
+  availability.mockReset().mockResolvedValue({ state: "ready", provider_name: "Org provider", model: "model-name" });
+  preview.mockReset().mockResolvedValue(PREVIEW);
+  create.mockReset();
+  end.mockReset().mockResolvedValue(undefined);
+  edits.mockReset().mockResolvedValue({ seq: 1 });
+  stream.mockReset().mockImplementation(() => new FakeSource("stub") as unknown as EventSource);
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+// The provider fails, the person presses Try again, then Start: the next session's stream is open.
+async function retry() {
+  const streams = FakeSource.all.length;
+  await push(ev("notice", { notice: "provider_error" }));
+  await userEvent.click(await screen.findByRole("button", { name: T.TRY_AGAIN }));
+  await userEvent.click(await screen.findByRole("button", { name: T.START }));
+  await waitFor(() => expect(FakeSource.all).toHaveLength(streams + 1));
+  seq = 0;
+}
+
+describe("a chat carried into a new session", () => {
+  it("keeps the carried chat's letters as typed: the new session's letters are not its", async () => {
+    create.mockResolvedValueOnce(session("s-1", { "Person A": "Alice" })).mockResolvedValueOnce(session("s-2", { "Person A": "Bob" }));
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: T.START }));
+    await screen.findByTestId("composer-starting");
+    await push(ev("state", { state: "ready" }), ev("text", { text: "Person A owns the unit" }));
+    expect(await screen.findByText("Alice owns the unit")).toBeInTheDocument();
+    await push(ev("notice", { notice: "provider_error" }));
+    await userEvent.click(await screen.findByRole("button", { name: T.TRY_AGAIN }));
+    await userEvent.click(await screen.findByRole("button", { name: T.START }));
+    await waitFor(() => expect(FakeSource.all).toHaveLength(2));
+    seq = 0;
+    await push(ev("state", { state: "ready" }), ev("text", { text: "Person A replied" }));
+    expect(await screen.findByText("Bob replied")).toBeInTheDocument();
+    // The earlier session's Person A is not the new session's: it is never shown as Bob.
+    expect(screen.getByText("Person A owns the unit")).toBeInTheDocument();
+    expect(screen.queryByText("Bob owns the unit")).toBeNull();
+    expect(screen.queryByText("Alice owns the unit")).toBeNull();
+  });
+
+  it("never says a carried change was checked again because the new session checked the same field", async () => {
+    create.mockResolvedValueOnce(session("s-c1")).mockResolvedValueOnce(session("s-c2"));
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: T.START }));
+    await screen.findByTestId("composer-starting");
+    await push(ev("state", { state: "ready" }), ev("person_edit", { changed: [{ field: "name" }] }));
+    await retry();
+    await push(ev("state", { state: "ready" }), ev("person_edit", { changed: [{ field: "name" }] }));
+    act(() => setChecked("s-c2", ["name"]));
+    const name = sectionLabel("name");
+    await waitFor(() => expect(screen.getAllByTestId("composer-message-system").map((n) => n.textContent)).toEqual([T.YOU_CHANGED_PENDING(name), T.YOU_CHANGED(name)]));
+  });
+
+  it("keeps nothing for the sessions a chain of Try agains took over, while a post still out for one stays refused", async () => {
+    for (const id of ["s-t1", "s-t2", "s-t3", "s-t4"]) create.mockResolvedValueOnce(session(id));
+    let refuse: (e: unknown) => void = () => undefined;
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: T.START }));
+    await screen.findByTestId("composer-starting");
+    await push(ev("state", { state: "ready" }));
+    act(() => noteChange("s-t1", "name"));
+    await retry();
+    await push(ev("state", { state: "ready" }));
+    act(() => noteChange("s-t2", "name"));
+    edits.mockImplementationOnce(() => new Promise((_, no) => (refuse = no)));
+    postEdit("s-t2", { name: "x" }, new Map([["name", '"x"']]));
+    await retry();
+    await push(ev("state", { state: "ready" }));
+    act(() => noteChange("s-t3", "name"));
+    await retry();
+    await push(ev("state", { state: "ready" }));
+    const box = await screen.findByRole("textbox", { name: T.CHAT_PLACEHOLDER });
+
+    // Before leaving the screen: only the post still out for s-t2 keeps a mark, and it still reads as over.
+    for (const id of ["s-t1", "s-t2", "s-t3"]) expect(checksKept(id)).toBe(false);
+    expect(editsReleased("s-t1")).toBe(false);
+    expect(editsReleased("s-t3")).toBe(false);
+    expect(editsReleased("s-t2")).toBe(true);
+    for (const id of ["s-t1", "s-t2", "s-t3"]) expect(hasLine(id)).toBe(false);
+    // Beside s-t2's mark, only the session on screen may keep a line (its editor watches it).
+    const current = hasLine("s-t4") ? 1 : 0;
+    expect(editsKept()).toBe(1 + current);
+
+    await act(async () => {
+      refuse(new HttpError(409, "gone", "assistant_session_not_found"));
+      await new Promise((done) => setTimeout(done, 0));
+    });
+    expect(editsReleased("s-t2")).toBe(false);
+    expect(editsKept()).toBe(current);
+    expect(edits).toHaveBeenCalledTimes(1);
+    expect(box).toBeEnabled();
+    expect(end).not.toHaveBeenCalledWith("s-t4");
+    expect(screen.queryByText(T.ENDED)).toBeNull();
+  });
+});

@@ -29,7 +29,7 @@ function chat(items: ChatItem[], over: Partial<React.ComponentProps<typeof Compo
   const onSend = vi.fn().mockResolvedValue(undefined);
   render(
     <MemoryRouter>
-      <Held items={items} letters={{ "Person A": "Alice" }} turns={[]} canSend onSend={onSend} {...over} />
+      <Held items={items} letters={{ "Person A": "Alice" }} gen={0} turns={[]} canSend onSend={onSend} {...over} />
     </MemoryRouter>,
   );
   return onSend;
@@ -54,6 +54,17 @@ describe("ComposerChat", () => {
     chat([{ kind: "assistant", gen: 0, seq: 1, text: "Person A: see https://example.invalid/page" }]);
     expect(screen.getByTestId("composer-message-assistant").textContent).toBe("Alice: see https://example.invalid/page");
     expect(screen.queryByRole("link")).toBeNull();
+  });
+
+  it("keeps a letter carried from an earlier session as typed: the session on screen's letters are not its", () => {
+    chat(
+      [
+        { kind: "assistant", gen: 0, seq: 1, text: "Person A owns the unit" },
+        { kind: "assistant", gen: 1, seq: 1, text: "Person A owns the unit" },
+      ],
+      { gen: 1 },
+    );
+    expect(screen.getAllByTestId("composer-message-assistant").map((n) => n.textContent)).toEqual(["Person A owns the unit", "Alice owns the unit"]);
   });
 
   it("sends exactly what was typed, and keeps it in the box when the send fails", async () => {

@@ -6,7 +6,7 @@
 // Which edits the checks have answered for, per session: the chat's line says "checked again" only after this.
 import { afterEach, describe, expect, it } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
-import { noteAnswer, noteChange, setChecked, tickOf, useChecked } from "./checked-edits";
+import { checksKept, noteAnswer, noteChange, releaseChecked, setChecked, tickOf, useChecked } from "./checked-edits";
 
 afterEach(cleanup);
 
@@ -57,5 +57,22 @@ describe("the fields checked again", () => {
     // A later answer for an older ask must not take the mark back.
     act(() => noteAnswer("s-ce-e", 0));
     expect([...again.result.current]).toEqual(["name"]);
+  });
+
+  it("keeps nothing for a released session, and an answer that comes after does not make it again", () => {
+    const view = renderHook(() => useChecked("s-ce-f"));
+    act(() => noteChange("s-ce-f", "name"));
+    const asked = tickOf("s-ce-f");
+    act(() => noteAnswer("s-ce-f", asked));
+    expect([...view.result.current]).toEqual(["name"]);
+    act(() => noteChange("s-ce-f", "ceiling"));
+    const late = tickOf("s-ce-f");
+    act(() => releaseChecked("s-ce-f"));
+    expect(checksKept("s-ce-f")).toBe(false);
+    expect([...view.result.current]).toEqual([]);
+    act(() => noteAnswer("s-ce-f", late));
+    expect(tickOf("s-ce-f")).toBe(0);
+    expect(checksKept("s-ce-f")).toBe(false);
+    expect([...view.result.current]).toEqual([]);
   });
 });

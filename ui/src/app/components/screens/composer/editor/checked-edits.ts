@@ -55,14 +55,28 @@ export function noteChange(session: string, field: string): void {
 }
 
 /** The session's clock now: the change a check asked for at this moment will be answering for. */
-export const tickOf = (session: string): number => clockOf(session).tick;
+export const tickOf = (session: string): number => clocks.get(session)?.tick ?? 0;
 
-/** The checks answered for every change up to `tick`. */
+/**
+ * The checks answered for every change up to `tick`. A session with no clock has no change to answer for, and one
+ * released while the check was out is not made again.
+ */
 export function noteAnswer(session: string, tick: number): void {
-  const c = clockOf(session);
+  const c = clocks.get(session);
+  if (!c) return;
   c.answeredAt = Math.max(c.answeredAt, tick);
   publish(session, c);
 }
+
+/** The session is gone (releaseKept): its checked fields and clock go with it. */
+export function releaseChecked(session: string): void {
+  const had = checked.delete(session);
+  clocks.delete(session);
+  if (had) listeners.forEach((l) => l());
+}
+
+/** For tests: whether anything is kept for the session. */
+export const checksKept = (session: string): boolean => checked.has(session) || clocks.has(session);
 
 /** The session's fields whose latest change has been checked again. */
 export function useChecked(session?: string): ReadonlySet<string> {

@@ -18,7 +18,11 @@ import { ToolLine, usageAfter } from "./composer-trail";
 
 export interface ComposerChatProps {
   items: readonly ChatItem[];
+  /** The session on screen's letters, for its own items only (gen). */
   letters: Readonly<Record<string, string>>;
+  /** The gen of the session on screen: an item carried from an earlier session keeps its letters as typed, since the
+   *  same letter can name another person there, and never says "checked again" from this session's checks. */
+  gen: number;
   turns: readonly TurnUsage[];
   /** False while the assistant is not ready, or the chat has ended: nothing can be sent. */
   canSend: boolean;
@@ -33,7 +37,7 @@ export interface ComposerChatProps {
   children?: React.ReactNode;
 }
 
-export function ComposerChat({ items, letters, turns, canSend, onSend, sessionId, text, onTextChange, children }: ComposerChatProps) {
+export function ComposerChat({ items, letters, gen, turns, canSend, onSend, sessionId, text, onTextChange, children }: ComposerChatProps) {
   const checked = useChecked(sessionId);
   const [busy, setBusy] = React.useState(false);
   const send = async () => {
@@ -56,14 +60,14 @@ export function ComposerChat({ items, letters, turns, canSend, onSend, sessionId
               <ToolLine item={it} usage={usageAfter(turns, it)} />
             ) : it.kind === "system" ? (
               <p data-testid="composer-message-system" role="status" className="text-meta text-muted-foreground">
-                {(it.fields.every((f) => checked.has(f)) ? T.YOU_CHANGED : T.YOU_CHANGED_PENDING)(it.fields.map(sectionLabel).join(", "))}
+                {(it.gen === gen && it.fields.every((f) => checked.has(f)) ? T.YOU_CHANGED : T.YOU_CHANGED_PENDING)(it.fields.map(sectionLabel).join(", "))}
               </p>
             ) : (
               <p
                 data-testid={`composer-message-${it.kind}`}
                 className={cn("max-w-[60ch] whitespace-pre-wrap break-words rounded-lg px-3 py-2 text-body", it.kind === "user" ? "bg-primary/12 text-foreground" : "bg-card text-foreground")}
               >
-                {restoreLetters(it.text, letters)}
+                {it.gen === gen ? restoreLetters(it.text, letters) : it.text}
               </p>
             )}
           </li>

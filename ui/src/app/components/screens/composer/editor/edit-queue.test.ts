@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { assistant } from "../../../../lib/api/assistant";
 import { ASSISTANT as T } from "../../../wardyn/copy/assistant";
 import { HttpError } from "../../../../lib/api/core";
-import { afterEdits, flushEdits, hasLine, onEditFailure, onEditsEnded, postEdit, releaseEdits } from "./edit-queue";
+import { afterEdits, editsKept, editsReleased, flushEdits, forgetEdits, hasLine, onEditFailure, onEditsEnded, postEdit, releaseEdits, resetEdits } from "./edit-queue";
 
 const edits = vi.spyOn(assistant, "postEdits");
 afterEach(() => edits.mockReset());
@@ -230,5 +230,38 @@ describe("the edit queue", () => {
     expect(hasLine("q-fetching")).toBe(true);
     stop();
     releaseEdits("q-fetching");
+  });
+
+  it("ignores a rejection that comes after the session was let go, and keeps nothing once finished sessions are gone", async () => {
+    resetEdits();
+    const ended = vi.fn();
+    const stop = onEditsEnded(ended);
+    const settled = () => new Promise((done) => setTimeout(done, 0));
+    let refuse: (e: unknown) => void = () => undefined;
+    edits.mockImplementationOnce(() => new Promise((_, no) => (refuse = no)));
+    one("q-late");
+    releaseEdits("q-late");
+    forgetEdits("q-late");
+    // Its post is still out, so the session still reads as over and a late save sends nothing.
+    expect(editsReleased("q-late")).toBe(true);
+    one("q-late");
+    await expect(afterEdits("q-late", async () => "saved")).resolves.toEqual({ failure: T.ENDED });
+    refuse(new HttpError(409, "gone", "assistant_session_not_found"));
+    await settled();
+    expect(ended).not.toHaveBeenCalled();
+    expect(edits).toHaveBeenCalledTimes(1);
+    expect(editsKept()).toBe(0);
+
+    edits.mockResolvedValue({ seq: 1 });
+    for (let i = 0; i < 5; i++) {
+      const id = `q-done-${i}`;
+      one(id);
+      await flushEdits(id);
+      releaseEdits(id);
+      forgetEdits(id);
+    }
+    await settled();
+    expect(editsKept()).toBe(0);
+    stop();
   });
 });
