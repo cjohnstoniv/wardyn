@@ -102,8 +102,11 @@ type Substrate struct {
 	t    Transport
 	opts Options
 
-	mu       sync.Mutex
-	caps     *runnerwire.Caps
+	mu   sync.Mutex
+	caps *runnerwire.Caps
+	// capsPeer is the session whose caps events publish: set at each attach (attachCaps), so a replaced
+	// session's late report is dropped under mu, the same lock that publishes and clears caps.
+	capsPeer *runnerwire.Peer
 	outputs  map[uuid.UUID]*outputSink
 	resident map[uuid.UUID]leafHashes // SHA-256 of what DeliverResident delivered; never the value
 	// vmKinds is the machine kind of each VM sandbox this substrate created, so a desktop or a pause is
@@ -143,7 +146,7 @@ func (s *Substrate) Name() string { return placement.RunnerSubstrateName(s.id) }
 // RunnerID is the runner's id.
 func (s *Substrate) RunnerID() string { return s.id }
 
-// Caps is the runner's last advertised capabilities, if any.
+// Caps is the caps the attached session's runner process last advertised, if any: a fresh session clears them (attachCaps).
 func (s *Substrate) Caps() (runnerwire.Caps, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -183,6 +186,35 @@ func (s *Substrate) HandleEvent(ev runnerwire.Event) {
 	if s.opts.OnEvent != nil {
 		s.opts.OnEvent(ev)
 	}
+}
+
+// attachCaps makes peer the only session whose caps publish, under the lock that publishes them. A fresh session
+// also drops the caps the previous one reported: until the runner reports its own, Classes refuses a create as
+// "no capabilities reported yet", so an older build is never judged on a newer one's caps. A resumed session is
+// the same runner process and keeps them.
+func (s *Substrate) attachCaps(peer *runnerwire.Peer, resumed bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.capsPeer = peer
+	if !resumed {
+		s.caps = nil
+	}
+}
+
+// handleSessionCaps publishes a caps event of from only while from is still the attached session. The check and
+// the write are under one lock with attachCaps, so a callback of a replaced session that stalled before this point
+// never puts its caps back after the replacement attached.
+func (s *Substrate) handleSessionCaps(from *runnerwire.Peer, ev runnerwire.Event) {
+	var c runnerwire.Caps
+	if json.Unmarshal(ev.Data, &c) != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if from == nil || from != s.capsPeer {
+		return // a replaced session's late report
+	}
+	s.caps = &c
 }
 
 // Classes serves the last `caps` event: no call is made.

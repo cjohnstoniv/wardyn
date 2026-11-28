@@ -18,6 +18,7 @@ func (l *Link) AttachSession(conn runnerwire.Conn, cfg runnerwire.PeerConfig) *r
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	cfg.Org = true
+	var self *runnerwire.Peer
 	if l.h != nil {
 		checked := cfg.OnEventChecked
 		h := l.h
@@ -26,6 +27,12 @@ func (l *Link) AttachSession(conn runnerwire.Conn, cfg runnerwire.PeerConfig) *r
 				if err := checked(ev); err != nil {
 					return err
 				}
+			}
+			if sc, ok := h.(interface {
+				handleSessionCaps(*runnerwire.Peer, runnerwire.Event)
+			}); ok && ev.Kind == runnerwire.EventCaps {
+				sc.handleSessionCaps(self, ev)
+				return nil
 			}
 			h.HandleEvent(ev)
 			return nil
@@ -39,6 +46,7 @@ func (l *Link) AttachSession(conn runnerwire.Conn, cfg runnerwire.PeerConfig) *r
 	}
 	old := l.peer
 	l.peer = runnerwire.NewPeer(conn, cfg)
+	self = l.peer
 	l.ready, l.stated = false, false
 	if old != nil {
 		old.Close()
