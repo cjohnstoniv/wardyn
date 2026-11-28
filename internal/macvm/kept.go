@@ -425,6 +425,13 @@ func openKept(e Engine, cfg RunConfig, dir string, now time.Time) (man Manifest,
 		if rec, err = checkKept(dir, k, now); err != nil {
 			return man, id, nil, err
 		}
+		if old, oerr := OldGenerations(dir); oerr != nil {
+			return man, id, nil, oerr
+		} else if len(old) > 0 {
+			// A failed tools update left the copy it refused in dir and moved the person's old copy aside: boot
+			// neither until the old copy is put back or the machine is deleted.
+			return man, id, nil, fmt.Errorf("%w: a failed tools update left the old copy at %s", ErrKeptIncomplete, old[0])
+		}
 		rec.Name = cmp.Or(k.Name, rec.Name) // the organisation's rename, if it sent one
 		if k.Mode == KeptFresh {
 			man, id, err = resetKept(e, cfg, dir, rec, now)

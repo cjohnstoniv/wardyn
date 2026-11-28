@@ -477,3 +477,24 @@ func TestKeptSweepAndExpiredResumeLeaveATwinsCopy(t *testing.T) {
 		wantKept(t, "the expired resume", true, filepath.Join(adir+".update", "disk.img"))
 	})
 }
+
+// A resume is refused as incomplete while an old copy of the machine's folder is beside it, and no tools update
+// runs on the refused copy.
+func TestKeptCheckResumeRefusesWhileAnOldCopyIsBeside(t *testing.T) {
+	r, _ := newKeptRig(t)
+	tools := &keptTools{}
+	r.c.Tools = tools
+	id := uuid.New()
+	dir := keptMachine(t, r, id)
+	old := plantCopy(t, dir, id.String())
+	if _, err := r.d.CreateSandbox(context.Background(), keptSpec(id, macvm.KeptResume)); err == nil || err.Error() != keptSaidIncomplete {
+		t.Fatalf("a resume with an old copy beside the folder: %v; want %q", err, keptSaidIncomplete)
+	}
+	if err := r.c.keptCheckResume(keptSpec(id, macvm.KeptResume), dir); err == nil || err.Error() != keptSaidIncomplete {
+		t.Fatalf("keptCheckResume with an old copy beside the folder: %v; want %q", err, keptSaidIncomplete)
+	}
+	if len(tools.dirs) != 0 {
+		t.Fatalf("a tools update ran on the refused copy: %v", tools.dirs)
+	}
+	wantKept(t, "the refused resume", true, filepath.Join(dir, macvm.DiskFile), filepath.Join(old, "disk.img"))
+}

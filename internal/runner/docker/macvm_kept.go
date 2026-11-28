@@ -275,6 +275,11 @@ func (c *MacVMConfig) keptCheckResume(spec runner.SandboxSpec, dir string) error
 	if err != nil {
 		return err
 	}
+	if old, err := macvm.OldGenerations(dir); err != nil {
+		return fmt.Errorf("docker: kept machine %s: %w", k.ID, err)
+	} else if len(old) > 0 {
+		return keptRefusal(keptSaidIncomplete) // no tools update runs on the refused copy
+	}
 	now := c.keptClock()
 	switch {
 	case c.keptHeldBy(rec) != "":
