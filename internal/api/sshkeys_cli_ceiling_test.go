@@ -56,7 +56,7 @@ func TestSSHKeys_CLIAccessAddIsCapped(t *testing.T) {
 	if !cli.Capped || cli.Role != oidc.RoleUser || cli.Principal != memberModeAdminSub {
 		t.Errorf("cli key = capped:%v role:%q principal:%q, want capped:true role:user principal:%q", cli.Capped, cli.Role, cli.Principal, memberModeAdminSub)
 	}
-	if data := auditData(t, lastAuditEvent(t, h.audit.events, "ssh_key.add")); data["capped"] != true {
+	if data := auditData(t, lastAuditEvent(t, h.audit.snapshot(), "ssh_key.add")); data["capped"] != true {
 		t.Errorf("ssh_key.add datum = %v, want capped:true", data)
 	}
 
@@ -67,7 +67,7 @@ func TestSSHKeys_CLIAccessAddIsCapped(t *testing.T) {
 	if api.Capped || api.Role != oidc.RoleAdmin {
 		t.Errorf("api key = capped:%v role:%q, want capped:false role:admin", api.Capped, api.Role)
 	}
-	if data := auditData(t, lastAuditEvent(t, h.audit.events, "ssh_key.add")); data["capped"] != nil {
+	if data := auditData(t, lastAuditEvent(t, h.audit.snapshot(), "ssh_key.add")); data["capped"] != nil {
 		t.Errorf("ssh_key.add datum = %v, want no capped marker on the uncapped key", data)
 	}
 

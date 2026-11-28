@@ -31,10 +31,11 @@ func TestRunEvents_OpeningBoundCoversAStalledBearerRead(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/api/v1/runs/"+uuid.NewString()+"/events", nil).WithContext(ctx)
 	r.Header.Set("Authorization", "Bearer "+tok)
 	r.Host, r.RemoteAddr = "127.0.0.1", "127.0.0.1:54321"
+	handler := panicFails(t, h.srv.Handler())
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		w := httptest.NewRecorder()
-		h.srv.Handler().ServeHTTP(w, r)
+		handler.ServeHTTP(w, r)
 		done <- w
 	}()
 	select {
