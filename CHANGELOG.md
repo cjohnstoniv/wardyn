@@ -11,6 +11,12 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Corrections to earlier notes
+
+- Correction to the 0.10.5 note on the pass back after a lease end. It covers every stop that keeps a task sandbox on the server's Docker, such as a lease end, an out-of-memory kill or a daemon restart: when the run is finally stopped, its sandbox is started again with no network and its agent stopped for the pass back, then stopped.
+- Correction to the 0.10.5 note on `wardyn ssh-key ensure` and a `.pub` file beside the key. The file is compared as a parsed public key, so a line for the same key with a different comment is accepted. Both fingerprints are named only when the file holds a different key. A file that cannot be read, is not a public key or holds more than one key line is refused with its reason and no fingerprint. Every refusal registers nothing and changes no file.
+- Correction to the 0.10.3 note on where an issuer portal's person runs with no `run_in`. A workspace the run attaches can also move the run to the workspace's unit when that unit is the pin unit or a unit under it, as for a member ([where a portal's person runs](docs/operations/api-tokens.md#where-a-portals-person-runs)).
+
 ## [0.10.5] — 2026-11-24
 
 ### Added
