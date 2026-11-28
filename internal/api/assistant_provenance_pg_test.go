@@ -334,11 +334,17 @@ func TestPG_AssistantProvenanceValue(t *testing.T) {
 // POST /assistant/preview and POST /assistant/sessions, as the console opens one.
 func draftUnitEnv(t *testing.T, secondHuman bool) *assistantPGEnv {
 	t.Helper()
-	return newAssistantPGEnv(t, newUnitAdminEnv(t, secondHuman, func(c *Config) {
+	a := newAssistantPGEnv(t, newUnitAdminEnv(t, secondHuman, func(c *Config) {
 		c.Runner = &fakeRunner{}
 		c.Secrets = &memSecrets{m: map[string][]byte{}}
 		c.MaskRegistry = secretmask.NewRegistry()
 	}))
+	// The assistant acts at the security tier only for a person whose last sign-in record still holds it, so
+	// alice, a security admin who reads a unit through no grant, needs the record a real sign-in leaves.
+	if err := a.pg.PutPrincipalGroups(context.Background(), govSubAlice, "", "alice@corp.example", []string{}, false, time.Time{}); err != nil {
+		t.Fatalf("seed alice's sign-in record: %v", err)
+	}
+	return a
 }
 
 // openUnitSession opens c's compose session on unit key through the routes the console calls: the preview, then
@@ -366,11 +372,13 @@ func openUnitSession(t *testing.T, a *assistantPGEnv, c *http.Cookie, key string
 	return sess.ID
 }
 
-// unitWriteRow is the data of the governance.unit.write row on id.
+// unitWriteRow is the data of the latest governance.unit.write row on id: the fixture's own create of a unit
+// wrote an earlier one.
 func unitWriteRow(t *testing.T, a *assistantPGEnv, id uuid.UUID) map[string]any {
 	t.Helper()
-	for _, ev := range a.audits("governance.unit.write") {
-		if ev.Target == id.String() {
+	rows := a.audits("governance.unit.write")
+	for i := len(rows) - 1; i >= 0; i-- {
+		if ev := rows[i]; ev.Target == id.String() {
 			row := map[string]any{}
 			if err := json.Unmarshal(ev.Data, &row); err != nil {
 				t.Fatalf("decode the row: %v", err)
