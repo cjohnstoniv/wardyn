@@ -654,11 +654,14 @@ func (s *Server) killQueuedTail(ctx context.Context, run types.AgentRun, killerT
 	return map[string]any{}
 }
 
-// auditPoolRemovalCancels records the runs a pool's removal ended while they waited, as the system.
-func (s *Server) auditPoolRemovalCancels(ctx context.Context, ids []uuid.UUID) {
-	for _, id := range ids {
+// auditPoolRemovalCancels records the runs a pool's removal ended while they waited, as the system. Each wait is
+// the removal's own stamp less the run's queue stamp, both the database's, so the audit rows written before this
+// are not counted in it.
+func (s *Server) auditPoolRemovalCancels(ctx context.Context, cancelled []store.CancelledRun) {
+	for _, c := range cancelled {
+		id := c.ID
 		s.metrics.runTerminal(types.RunKilled)
-		s.metrics.queueWait(queueOutcomeCancelled, 0)
+		s.metrics.queueWait(queueOutcomeCancelled, max(0, c.EndedAt.Sub(c.QueuedAt)))
 		s.runEvents.moved(id, types.RunQueued, types.RunKilled)
 		s.recordAudit(ctx, s.auditEvent(&id, types.ActorSystem, "wardynd", "run.kill", id.String(), "success",
 			mustJSON(map[string]any{"queued": true, "reason": string(types.RunEndRunnerPoolRemoved)})))
