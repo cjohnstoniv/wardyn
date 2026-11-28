@@ -291,6 +291,33 @@ describe("a unit that moved after the draft read it", () => {
     expect(sentBody()).toEqual({ name: "Payments", ceiling: STORED.ceiling, limits: STORED.limits, expected_updated_at: "2026-11-02T00:00:00Z" });
   });
 
+  it("sends nothing for a unit deleted after the draft read it, and says so as it does for one that changed", async () => {
+    await open();
+    press("name", T.PART_ACCEPT);
+    await settle(400);
+    read.mockResolvedValue({ profiles: [], assignments: [] } as never);
+    fireEvent.click(proposeButton());
+    await settle();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.getAllByRole("alert").map((a) => a.textContent)).toContain(T.UNIT_DELETED);
+    expect(proposeButton()).toBeDisabled();
+  });
+
+  it.each([
+    ["saved", "Someone saved this unit since you read it. Read it again, then make your change on what is there now."],
+    ["deleted", "Someone deleted this unit since you read it, so nothing was saved. Create it again if it is still needed."],
+  ])("shows the server's refusal for a unit %s after the last read, in its words, and marks nothing saved", async (_what, sentence) => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ error: sentence, reason: "governance_unit_stale" }), { status: 409, headers: { "Content-Type": "application/json" } }));
+    await open();
+    press("name", T.PART_ACCEPT);
+    await settle(400);
+    fireEvent.click(proposeButton());
+    await settle();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByRole("alert").map((a) => a.textContent)).toContain(sentence);
+    expect(screen.queryByText(T.SAVED)).toBeNull();
+  });
+
   it("does not mind a change to a field the person accepted, which the save replaces anyway", async () => {
     await open();
     press("ceiling", T.PART_ACCEPT);

@@ -46,6 +46,8 @@ export function UnitEditor({ proposal, sessionId, target, debounceMs, shownElsew
   const [failed, setFailed] = React.useState<string | null>(null);
   // The unit moved under the draft: the base is read again, the checks run again, and the person is told.
   const [moved, setMoved] = React.useState(false);
+  // The unit was deleted after the draft read it: nothing is sent, and the person is told, as for a unit that moved.
+  const [gone, setGone] = React.useState(false);
   const [recheck, setRecheck] = React.useState(0);
   const base = React.useRef<Read | null>(null);
   base.current = stored;
@@ -73,7 +75,10 @@ export function UnitEditor({ proposal, sessionId, target, debounceMs, shownElsew
   // so a change landing after it is refused by the server.
   const unchanged = async (accepted: Unit): Promise<boolean> => {
     const read = await readUnit(target.id as string);
-    if (!read) throw new Error(T.UNIT_MISSING);
+    if (!read) {
+      setGone(true);
+      return false;
+    }
     const fresh: Unit = { ...read.body, parent_id: read.parent };
     const was: Unit = base.current ? { ...base.current.body, parent_id: base.current.parent } : {};
     if (!Object.keys(fresh).some((k) => !(k in accepted) && !same(fresh[k], was[k]))) {
@@ -112,7 +117,12 @@ export function UnitEditor({ proposal, sessionId, target, debounceMs, shownElsew
               {T.UNIT_CHANGED}
             </p>
           )}
-          <SaveBar kind="unit" target={target} sessionId={sessionId} draft={draft} ready={current} guard={() => unchanged(accepted)} expectedUpdatedAt={() => version.current} />
+          {gone && (
+            <p role="alert" className="text-body text-danger">
+              {T.UNIT_DELETED}
+            </p>
+          )}
+          <SaveBar kind="unit" target={target} sessionId={sessionId} draft={draft} ready={current && !gone} guard={() => unchanged(accepted)} expectedUpdatedAt={() => version.current} />
         </>
       )}
     />

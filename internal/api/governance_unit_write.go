@@ -381,11 +381,12 @@ func (s *Server) writeGovernanceUnit(w http.ResponseWriter, r *http.Request, id 
 	heldReq := req
 	saved, err := write(r.Context(), id, func(q store.Querier) store.GovernanceUnitBuild {
 		return func(all []types.GovernanceUnit, assignments []types.GovernanceMembership) (types.GovernanceUnit, error) {
-			putCreates = unitPutCreatesAtID(id, status, all)
-			if refusal := s.unitPutCreateRefusal(putCreates); refusal != nil {
+			// A PUT naming the version it read needs the unit at that version, before anything else may create it.
+			if refusal := unitStaleRefusal(req.ExpectedUpdatedAt, status == http.StatusOK, all, id); refusal != nil {
 				return types.GovernanceUnit{}, refusal
 			}
-			if refusal := unitStaleRefusal(req.ExpectedUpdatedAt, all, id); refusal != nil {
+			putCreates = unitPutCreatesAtID(id, status, all)
+			if refusal := s.unitPutCreateRefusal(putCreates); refusal != nil {
 				return types.GovernanceUnit{}, refusal
 			}
 			kept, err := s.keepSecretRefs(r.Context(), id, req, all)
@@ -487,18 +488,29 @@ func unitPutCreatesAtID(id uuid.UUID, status int, all []types.GovernanceUnit) bo
 	return status == http.StatusOK && !slices.ContainsFunc(all, func(p types.GovernanceUnit) bool { return p.ID == id })
 }
 
-// unitStaleMsg is the 409 governance_unit_stale sentence.
-const unitStaleMsg = "Someone saved this unit since you read it. Read it again, then make your change on what is there now."
+// unitStaleMsg and unitGoneMsg are the 409 governance_unit_stale sentences: the unit was saved, or deleted, since the
+// read the PUT names.
+const (
+	unitStaleMsg = "Someone saved this unit since you read it. Read it again, then make your change on what is there now."
+	unitGoneMsg  = "Someone deleted this unit since you read it, so nothing was saved. Create it again if it is still needed."
+)
 
-// unitStaleRefusal refuses a write naming the updated_at it read when the unit, as this transaction reads it under the
-// graph lock, was saved since. A write naming none is not compared, and neither is one for a unit not stored (a POST,
-// whose id is new).
-func unitStaleRefusal(expected *time.Time, all []types.GovernanceUnit, id uuid.UUID) *unitWriteError {
-	i := slices.IndexFunc(all, func(u types.GovernanceUnit) bool { return u.ID == id })
-	if expected == nil || i < 0 || all[i].UpdatedAt.Equal(*expected) {
+// unitStaleRefusal refuses a PUT naming the updated_at it read unless the unit, as this transaction reads it under the
+// graph lock, is stored at that version. A unit deleted since is refused too, so the compatible create at a PUT's id
+// (Config.GovernanceUnitPutCreates) never brings back a unit someone deleted after the read; a PUT naming no version
+// keeps that path. A POST is never compared: its id is new.
+func unitStaleRefusal(expected *time.Time, put bool, all []types.GovernanceUnit, id uuid.UUID) *unitWriteError {
+	if expected == nil || !put {
 		return nil
 	}
-	return writeRefusal(http.StatusConflict, reasonGovernanceUnitStale, unitStaleMsg)
+	i := slices.IndexFunc(all, func(u types.GovernanceUnit) bool { return u.ID == id })
+	switch {
+	case i < 0:
+		return writeRefusal(http.StatusConflict, reasonGovernanceUnitStale, unitGoneMsg)
+	case !all[i].UpdatedAt.Equal(*expected):
+		return writeRefusal(http.StatusConflict, reasonGovernanceUnitStale, unitStaleMsg)
+	}
+	return nil
 }
 
 // unitPutCreateRefusal answers a PUT that would create at the id it named. A run keeps the id of the

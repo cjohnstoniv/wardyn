@@ -197,6 +197,7 @@ export const ASSISTANT = {
   REPLAY_REFUSED: (n: number, runs: number, host: string) => `${n} of ${runs} runs would be refused at ${host} by this draft.`, // PROPOSED
   REPLAY_REFUSED_ANY: (n: number, runs: number) => `${n} of ${runs} runs would be refused by this draft.`, // PROPOSED: not on the board
   UNIT_MISSING: "This profile isn't in your list, so it can't be saved here.", // PROPOSED: not on the board
+  UNIT_DELETED: "This unit was deleted since the draft began, so nothing was saved.", // PROPOSED: not on the board
   TEMPLATE_MISSING: "This template isn't in your list, so it can't be saved here.", // PROPOSED: not on the board
   TEMPLATE_AUDIENCE: "An update cannot move a template to another audience. Copy the template to publish it elsewhere.", // PROPOSED: not on the board
   TEMPLATE_KIND: "An update cannot make a template another kind. Save it as a new one instead.", // PROPOSED: not on the board
