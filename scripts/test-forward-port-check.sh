@@ -322,6 +322,16 @@ git checkout -q -b train/rcl "$CIBASE"; git merge -q --no-ff -m "Merge sub, unde
 printf 'later\n' >later3.txt; commit "after the lightweight tag"; TRAINRCL="$(git rev-parse HEAD)"
 # the sub-train's tag merge drops a main line, then the train merges v0.10.4 on its first parent
 git checkout -q -b train/late "$CIBASE"; git merge -q --no-ff -m "Merge sub" sub; git merge -q --no-ff -m "Merge tag v0.10.4" v0.10.4; TRAINLATE="$(git rev-parse HEAD)"
+# a published candidate line that holds v0.10.3 through its own tag merge (annotated v0.11 candidate)
+git checkout -q -b rcline "$CIBASE"; tagmerge; printf 'rc\n' >rcline.txt; commit "rc line work"; git tag -a -m rc v0.11.0-rc.3
+# the train merges that published candidate directly: the candidate is where v0.10.3 first came in
+git checkout -q -b train/rcimp "$CIBASE"; git merge -q --no-ff -m "Merge the published candidate" v0.11.0-rc.3; TRAINRCIMP="$(git rev-parse HEAD)"
+# a sub-train brings v0.10.3 in first, then the same published candidate (which also holds it) is merged later
+git checkout -q -b train/refresh "$CIBASE"; git merge -q --no-ff -m "Merge sub" sub; git merge -q --no-ff -m "Merge the published candidate" v0.11.0-rc.3; TRAINREFRESH="$(git rev-parse HEAD)"
+# the incoming branch merged its own v0.10.3 before it merged the published candidate
+git checkout -q -b incoming "$CIBASE"; git merge -q --no-ff -m "Merge tag v0.10.3 on the incoming branch" v0.10.3
+git merge -q --no-ff -m "Merge the published candidate on the incoming branch" v0.11.0-rc.3
+git checkout -q -b train/branchform "$CIBASE"; git merge -q --no-ff -m "Merge incoming" incoming; TRAINBRANCHFORM="$(git rev-parse HEAD)"
 step() {  # step HEAD_REF PR_HEAD [BASE]: with the PR head checked out, as the runner has it (attributes read from the base)
   git checkout -q --detach "$2"
   HEAD_REF="$1" BASE_SHA="${3:-$CIBASE}" PR_HEAD="$2" GIT_ATTR_SOURCE="${3:-$CIBASE}" RUNNER_TEMP="$TMP/rt" bash -e "$STEP" >"$out" 2>&1
@@ -353,6 +363,11 @@ want_step 1 "train route whose sub-train tag is under a lightweight v0.11 tag" t
 grep -q 'v0.10.3 is in train/rcl but not through' "$out" || fail "ci step: lightweight-tag case not refused: $(cat "$out")"
 want_step 1 "train route that merges a sub-train's v0.10.3, then v0.10.4 on the first parent" train/late "$TRAINLATE"
 grep -q 'v0.10.3 is in train/late but not through' "$out" || fail "ci step: late v0.10.4 hid the sub-train's v0.10.3: $(cat "$out")"
+want_step 0 "train route that merges a published candidate holding v0.10.3 directly" train/rcimp "$TRAINRCIMP"
+want_step 1 "train route whose sub-train brought v0.10.3 in before a published candidate refresh" train/refresh "$TRAINREFRESH"
+grep -q 'v0.10.3 is in train/refresh but not through' "$out" || fail "ci step: candidate refresh hid the sub-train's v0.10.3: $(cat "$out")"
+want_step 1 "train route that merges a branch which merged its own v0.10.3 before a published candidate" train/branchform "$TRAINBRANCHFORM"
+grep -q 'v0.10.3 is in train/branchform but not through' "$out" || fail "ci step: incoming branch's own v0.10.3 was not refused: $(cat "$out")"
 want_step 0 "train route into a release/** base" train/rel "$TRAINREL" "$RELBASE"
 grep -q 'forward-port-check: PASS' "$out" || fail "ci step: release/** route printed no PASS: $(cat "$out")"
 cd "$TMP"

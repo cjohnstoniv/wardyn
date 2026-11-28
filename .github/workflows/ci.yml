@@ -3432,15 +3432,39 @@ jobs:
               done
               # A tag that reached the head any other way (a side branch, a sub-train) has no merge to
               # check. Not counted: one a checked tag merge brings in (below its second parent, not
-              # already in its first), or one already inside a published 0.11+ tag: an annotated
-              # v0.1[1-9].N or -rc.N tag merged into the head (an earlier rc's train).
+              # already in its first), or one first brought in by a published 0.11+ tag. The first
+              # bringing-in is the oldest commit C on the head's first-parent chain that holds the tag
+              # while its first parent does not. A published tag R (an annotated v0.1[1-9].N or -rc.N
+              # tag that holds the tag) covers it in one of two ways: C is on R's first-parent chain and
+              # R is on the head's (a released train that took more fixes before it was tagged), or C is
+              # a merge whose second parent leads to R along its first parents, with R not in C's first
+              # parent (a published line merged in). A tag that an independent sub-train brought in
+              # first, and that a later published tag merely also holds, is refused.
+              FPC="$(git rev-list --first-parent --reverse "$BASE_SHA..$PR_HEAD")" || { echo "git rev-list --first-parent $BASE_SHA..$PR_HEAD failed" >&2; exit 1; }
+              inlist() { case $'\n'"$2"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac; return 1; }
+              fpin() { local L; L="$(git rev-list --first-parent "$2")" || { echo "git rev-list --first-parent $2 failed" >&2; exit 1; }; inlist "$1" "$L"; }
+              isanc() { local r=0; git merge-base --is-ancestor "$1" "$2" || r=$?; [ "$r" -le 1 ] || { echo "git merge-base --is-ancestor $1 $2 failed" >&2; exit 1; }; return "$r"; }
               for T in $(git tag --merged "$PR_HEAD" --no-merged "$BASE_SHA" -l 'v0.10.*' | { grep -xE 'v0\.10\.[0-9]+' || true; }); do
                 case "$CHECKED" in *" $T "*) continue ;; esac
                 for P in $CHECKED2; do
                   if git merge-base --is-ancestor "$T^{commit}" "$P^2" && ! git merge-base --is-ancestor "$T^{commit}" "$P^1"; then continue 2; fi
                 done
-                PUB="$(git for-each-ref --format='%(objecttype) %(refname:short)' --merged "$PR_HEAD" --contains "$T" 'refs/tags/v0.1[1-9].*' | { grep -E '^tag v0\.1[1-9]\.[0-9]+(-rc\.[0-9]+)?$' || true; })"
-                [ -z "$PUB" ] || continue
+                C=""
+                for X in $FPC; do
+                  if isanc "$T^{commit}" "$X" && ! isanc "$T^{commit}" "$X^1"; then C="$X"; break; fi
+                done
+                OK=""
+                if [ -n "$C" ]; then
+                  PAR="$(git rev-list --parents -n 1 "$C")" || { echo "git rev-list --parents $C failed" >&2; exit 1; }
+                  read -r _ _ C2 _ <<<"$PAR"
+                  PUB="$(git for-each-ref --format='%(objecttype) %(refname:short)' --merged "$PR_HEAD" --contains "$T" 'refs/tags/v0.1[1-9].*' | { grep -E '^tag v0\.1[1-9]\.[0-9]+(-rc\.[0-9]+)?$' || true; } | sed 's/^tag //')"
+                  for R in $PUB; do
+                    RC="$(git rev-parse "$R^{commit}")" || { echo "git rev-parse $R failed" >&2; exit 1; }
+                    if inlist "$RC" "$FPC" && fpin "$C" "$RC"; then OK=1; break; fi
+                    if [ -n "$C2" ] && fpin "$RC" "$C2" && ! isanc "$RC" "$C^1"; then OK=1; break; fi
+                  done
+                fi
+                [ -z "$OK" ] || continue
                 echo "$T is in $HEAD_REF but not through a first-parent tag merge: merge it on the train's first parent" >&2; exit 1
               done
               [ "$n" -gt 0 ] || echo "no v0.10.* tag merge in $BASE_SHA..$PR_HEAD: nothing to check"
