@@ -25,7 +25,7 @@ func TestPG_RecordingOutputRetentionExpiresWhileCommitWaits(t *testing.T) {
 			dispatched(t, rp, run.ID, run.CreatedBy)
 			if lock == "output_row" {
 				previous := queuedRecordingClaim(t, pg, run.ID)
-				if wrote, err := pg.SaveRecordingRunOutput(t.Context(), previous, recordingRow(run.ID, "kept"), 0); err != nil || !wrote {
+				if wrote, err := savedRecording(pg.SaveRecordingRunOutput(t.Context(), previous, recordingRow(run.ID, "kept"), 0, "run", 1<<20)); err != nil || !wrote {
 					t.Fatalf("seed previous recording: wrote=%v err=%v", wrote, err)
 				}
 			}
@@ -68,7 +68,7 @@ func TestPG_RecordingOutputRetentionExpiresWhileCommitWaits(t *testing.T) {
 			go func() {
 				row := recordingRow(run.ID, "expired replacement")
 				row.MaskScope = "run"
-				wrote, err := pg.SaveRecordingRunOutput(ctx, claim, row, time.Hour)
+				wrote, err := savedRecording(pg.SaveRecordingRunOutput(ctx, claim, row, time.Hour, "run", 1<<20))
 				done <- result{wrote: wrote, err: err}
 			}()
 			var beforeCutoff bool

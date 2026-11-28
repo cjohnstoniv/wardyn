@@ -26,6 +26,11 @@ func queuedRecordingClaim(t *testing.T, pg store.RunOutputStore, id uuid.UUID) s
 	return c
 }
 
+// savedRecording is SaveRecordingRunOutput's answer as whether it stored a row, for the call sites that ask only that.
+func savedRecording(saved store.RecordingSaved, err error) (bool, error) {
+	return saved != store.RecordingSavedNone, err
+}
+
 func recordingRow(id uuid.UUID, text string) store.RunOutput {
 	return store.RunOutput{RunID: id, Source: "recording", Output: []byte(text), Incomplete: true}
 }
@@ -41,7 +46,7 @@ func TestPG_RecordingOutputGenerationAndClaimFence(t *testing.T) {
 	if _, ok, err := pg.ClaimRecordingRunOutput(t.Context(), id, 0, time.Minute); err != nil || ok {
 		t.Fatalf("second upload started parallel read: %v %v", ok, err)
 	}
-	if wrote, err := pg.SaveRecordingRunOutput(t.Context(), old, recordingRow(id, "old"), 0); err != nil || wrote {
+	if wrote, err := savedRecording(pg.SaveRecordingRunOutput(t.Context(), old, recordingRow(id, "old"), 0, "run", 1<<20)); err != nil || wrote {
 		t.Fatalf("stale generation wrote: %v %v", wrote, err)
 	}
 	current, ok, err := pg.ClaimRecordingRunOutput(t.Context(), id, 0, time.Minute)
@@ -55,10 +60,10 @@ func TestPG_RecordingOutputGenerationAndClaimFence(t *testing.T) {
 	if err != nil || !ok || successor.Generation != current.Generation || successor.Token == current.Token {
 		t.Fatalf("takeover: %+v %v %v", successor, ok, err)
 	}
-	if wrote, err := pg.SaveRecordingRunOutput(t.Context(), current, recordingRow(id, "stale lease"), 0); err != nil || wrote {
+	if wrote, err := savedRecording(pg.SaveRecordingRunOutput(t.Context(), current, recordingRow(id, "stale lease"), 0, "run", 1<<20)); err != nil || wrote {
 		t.Fatalf("stale lease wrote: %v %v", wrote, err)
 	}
-	if wrote, err := pg.SaveRecordingRunOutput(t.Context(), successor, recordingRow(id, "latest"), 0); err != nil || !wrote {
+	if wrote, err := savedRecording(pg.SaveRecordingRunOutput(t.Context(), successor, recordingRow(id, "latest"), 0, "run", 1<<20)); err != nil || !wrote {
 		t.Fatalf("successor lost claim: %v %v", wrote, err)
 	}
 	row, found, err := pg.GetRunOutput(t.Context(), id)
@@ -88,7 +93,7 @@ func TestPG_RecordingOutputCannotReplaceIndependentFinalOrLoseBetterRecording(t 
 		if _, err := pg.SaveFinalRunOutput(t.Context(), store.RunOutput{RunID: id, Source: source, Output: []byte("direct")}); err != nil {
 			t.Fatal(err)
 		}
-		if wrote, err := pg.SaveRecordingRunOutput(t.Context(), claim, recordingRow(id, "recorded"), 0); err != nil || wrote {
+		if wrote, err := savedRecording(pg.SaveRecordingRunOutput(t.Context(), claim, recordingRow(id, "recorded"), 0, "run", 1<<20)); err != nil || wrote {
 			t.Fatalf("replaced %s: %v %v", source, wrote, err)
 		}
 		if _, err := pg.SaveFinalRunOutput(t.Context(), store.RunOutput{RunID: id, Source: "stdout", Output: []byte("late finalizer")}); err != nil {
@@ -101,12 +106,12 @@ func TestPG_RecordingOutputCannotReplaceIndependentFinalOrLoseBetterRecording(t 
 	}
 	id := persistRun(t, t.Context(), pool, newRun(types.RunCompleted)).ID
 	claim := queuedRecordingClaim(t, pg, id)
-	if wrote, err := pg.SaveRecordingRunOutput(t.Context(), claim, recordingRow(id, "kept recording"), 0); err != nil || !wrote {
+	if wrote, err := savedRecording(pg.SaveRecordingRunOutput(t.Context(), claim, recordingRow(id, "kept recording"), 0, "run", 1<<20)); err != nil || !wrote {
 		t.Fatalf("initial row: %v %v", wrote, err)
 	}
 	claim = queuedRecordingClaim(t, pg, id)
 	gap := store.RunOutput{RunID: id, Source: "recording", CaptureGap: true}
-	if wrote, err := pg.SaveRecordingRunOutput(t.Context(), claim, gap, 0); err != nil || wrote {
+	if wrote, err := savedRecording(pg.SaveRecordingRunOutput(t.Context(), claim, gap, 0, "run", 1<<20)); err != nil || wrote {
 		t.Fatalf("gap replaced prior result: %v %v", wrote, err)
 	}
 	if _, err := pg.SaveFinalRunOutput(t.Context(), store.RunOutput{RunID: id, Source: "stdout", Output: []byte("obsolete stdout")}); err != nil {
@@ -122,7 +127,7 @@ func TestPG_RecordingOutputErasureIsSourceSpecificAndSurvivesRetentionAndRunDele
 	pg := store.NewPG(pool)
 	run := persistRun(t, t.Context(), pool, newRun(types.RunCompleted))
 	claim := queuedRecordingClaim(t, pg, run.ID)
-	if wrote, err := pg.SaveRecordingRunOutput(t.Context(), claim, recordingRow(run.ID, "recording"), 0); err != nil || !wrote {
+	if wrote, err := savedRecording(pg.SaveRecordingRunOutput(t.Context(), claim, recordingRow(run.ID, "recording"), 0, "run", 1<<20)); err != nil || !wrote {
 		t.Fatalf("setup %v %v", wrote, err)
 	}
 	late := queuedRecordingClaim(t, pg, run.ID)
@@ -137,7 +142,7 @@ func TestPG_RecordingOutputErasureIsSourceSpecificAndSurvivesRetentionAndRunDele
 	if n, err := pg.EraseRecordingRunOutputs(t.Context(), ids); err != nil || n != 1 {
 		t.Fatalf("erased %d %v", n, err)
 	}
-	if wrote, err := pg.SaveRecordingRunOutput(t.Context(), late, recordingRow(run.ID, "open reader"), 0); !errors.Is(err, store.ErrRecordingOutputErased) || wrote {
+	if wrote, err := savedRecording(pg.SaveRecordingRunOutput(t.Context(), late, recordingRow(run.ID, "open reader"), 0, "run", 1<<20)); !errors.Is(err, store.ErrRecordingOutputErased) || wrote {
 		t.Fatalf("late read resurrected: %v %v", wrote, err)
 	}
 	if err := pg.QueueRecordingRunOutput(t.Context(), run.ID, 0, 0, true); !errors.Is(err, store.ErrRecordingOutputErased) {
@@ -180,7 +185,7 @@ func TestPG_RecordingOutputRetentionAndGeneralErasureRecheckedAtCommit(t *testin
 		} else if err := pg.EraseRunOutputs(t.Context(), []uuid.UUID{id}); err != nil {
 			t.Fatal(err)
 		}
-		wrote, err := pg.SaveRecordingRunOutput(t.Context(), claim, recordingRow(id, "too late"), 24*time.Hour)
+		wrote, err := savedRecording(pg.SaveRecordingRunOutput(t.Context(), claim, recordingRow(id, "too late"), 24*time.Hour, "run", 1<<20))
 		if wrote || mode == "expired" && err != nil || mode == "general erasure" && !errors.Is(err, store.ErrRunOutputErased) {
 			t.Fatalf("%s wrote=%v err=%v", mode, wrote, err)
 		}
@@ -230,5 +235,113 @@ func TestPG_RecordingOutputStalePendingAgeBelowAMillisecond(t *testing.T) {
 	ids, _, err := pg.ListStalePendingRunOutputs(t.Context(), 500*time.Microsecond, nil, 10)
 	if err != nil || len(ids) != 1 || ids[0] != stale {
 		t.Fatalf("stale pending at a 500-microsecond age = %v, %v; want only the row claimed an hour ago", ids, err)
+	}
+}
+
+// A recording that gave no bytes, a capture gap or a valid cast with no output, never takes the place of the run's
+// ordinary stdout: live chunks become the row, as a stdout gap, and a stdout gap already stored with bytes stays. A
+// recording with bytes still wins, and with no stdout at all the empty recording is kept. Every claim completes.
+func TestPG_RecordingEmptyOutcomeKeepsStdout(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	pg := store.NewPG(pool)
+	ctx := t.Context()
+	const keep = 1 << 20
+	chunk := func(t *testing.T, id uuid.UUID, b string) {
+		t.Helper()
+		if wrote, err := pg.AppendRunOutputChunk(ctx, id, "a", []byte(b), keep); err != nil || !wrote {
+			t.Fatalf("append %q: %v %v", b, wrote, err)
+		}
+	}
+	pending := func(t *testing.T, id uuid.UUID) {
+		t.Helper()
+		if err := pg.InsertPendingRunOutput(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stdoutGap := func(t *testing.T, id uuid.UUID, b string) {
+		t.Helper()
+		want := store.GapRowEmpty
+		if b == "" {
+			pending(t, id)
+		} else {
+			chunk(t, id, b)
+			want = store.GapRowFromChunks
+		}
+		if res, err := pg.SaveGapRunOutput(ctx, id, "stdout", "", "run", keep); err != nil || res != want {
+			t.Fatalf("stdout gap: %v %v, want %v", res, err, want)
+		}
+	}
+	gap := func(id uuid.UUID) store.RunOutput {
+		return store.RunOutput{RunID: id, Source: "recording", Incomplete: true, CaptureGap: true}
+	}
+	empty := func(id uuid.UUID) store.RunOutput {
+		return store.RunOutput{RunID: id, Source: "recording", Incomplete: true}
+	}
+	withBytes := func(id uuid.UUID) store.RunOutput { return recordingRow(id, "r") }
+	for _, tc := range []struct {
+		name   string
+		plant  func(t *testing.T, id uuid.UUID)
+		row    func(id uuid.UUID) store.RunOutput
+		want   store.RecordingSaved
+		source string // the stored row's
+		out    string
+		isGap  bool
+		chunks int
+	}{
+		{"chunks beat a recording gap", func(t *testing.T, id uuid.UUID) { chunk(t, id, "a1") }, gap,
+			store.RecordingSavedChunks, "stdout", "a1", true, 0},
+		{"chunks beat a recording with no bytes", func(t *testing.T, id uuid.UUID) { chunk(t, id, "a1") }, empty,
+			store.RecordingSavedChunks, "stdout", "a1", true, 0},
+		{"a recording with no bytes and no stdout is kept", pending, empty,
+			store.RecordingSavedRow, "recording", "", false, 0},
+		{"a recording gap with no stdout is kept", pending, gap,
+			store.RecordingSavedRow, "recording", "", true, 0},
+		{"an unsealed recovery is never the row", func(t *testing.T, id uuid.UUID) {
+			if wrote, err := pg.AppendRecoveredRunOutputChunk(ctx, id, "b", []byte("b1"), keep, true); err != nil || !wrote {
+				t.Fatalf("recovered append: %v %v", wrote, err)
+			}
+		}, gap, store.RecordingSavedRow, "recording", "", true, 0},
+		{"stored stdout outlives a recording with no bytes", func(t *testing.T, id uuid.UUID) { stdoutGap(t, id, "a1") }, empty,
+			store.RecordingSavedNone, "stdout", "a1", true, 0},
+		{"a chunk under a final row is left alone", func(t *testing.T, id uuid.UUID) {
+			stdoutGap(t, id, "a1")
+			if _, err := pool.Exec(ctx, `INSERT INTO run_output_chunks (run_id, seq, replica, bytes_masked) VALUES ($1, 2, 'a', 'a2')`, id); err != nil {
+				t.Fatal(err)
+			}
+		}, gap, store.RecordingSavedNone, "stdout", "a1", true, 1},
+		{"an empty stdout gap gives way to a recording with no bytes", func(t *testing.T, id uuid.UUID) { stdoutGap(t, id, "") }, empty,
+			store.RecordingSavedRow, "recording", "", false, 0},
+		{"a recording with bytes replaces stored stdout", func(t *testing.T, id uuid.UUID) { stdoutGap(t, id, "a1") }, withBytes,
+			store.RecordingSavedRow, "recording", "r", false, 0},
+		{"a recording with bytes beats live chunks", func(t *testing.T, id uuid.UUID) { chunk(t, id, "a1") }, withBytes,
+			store.RecordingSavedRow, "recording", "r", false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := persistRun(t, ctx, pool, newRun(types.RunCompleted)).ID
+			tc.plant(t, id)
+			claim := queuedRecordingClaim(t, pg, id)
+			if saved, err := pg.SaveRecordingRunOutput(ctx, claim, tc.row(id), 0, "run", keep); err != nil || saved != tc.want {
+				t.Fatalf("SaveRecordingRunOutput = %v %v, want %v", saved, err, tc.want)
+			}
+			var source, scope string
+			var out []byte
+			var isGap, completed bool
+			if err := pool.QueryRow(ctx, `SELECT o.source, COALESCE(o.mask_scope, ''), o.output, o.capture_gap,
+				r.completed_generation = r.requested_generation FROM run_outputs o JOIN run_output_recording_recovery r USING (run_id)
+				WHERE o.run_id = $1 AND o.captured_at IS NOT NULL`, id).Scan(&source, &scope, &out, &isGap, &completed); err != nil {
+				t.Fatal(err)
+			}
+			if source != tc.source || string(out) != tc.out || isGap != tc.isGap || !completed {
+				t.Fatalf("row %s %q gap=%v, claim completed %v; want %s %q gap=%v and the claim completed",
+					source, out, isGap, completed, tc.source, tc.out, tc.isGap)
+			}
+			if tc.want == store.RecordingSavedChunks && scope != "run" {
+				t.Fatalf("the chunks' row has mask scope %q, want run", scope)
+			}
+			var n int
+			if err := pool.QueryRow(ctx, `SELECT count(*) FROM run_output_chunks WHERE run_id = $1`, id).Scan(&n); err != nil || n != tc.chunks {
+				t.Fatalf("chunks = %d (%v), want %d", n, err, tc.chunks)
+			}
+		})
 	}
 }

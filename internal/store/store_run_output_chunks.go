@@ -41,15 +41,6 @@ type RunOutputChunkStore interface {
 	AppendRunOutputChunk(ctx context.Context, runID uuid.UUID, replica string, b []byte, keep int) (bool, error)
 	// ReadRunOutputChunks returns the last limit bytes of runID's chunks.
 	ReadRunOutputChunks(ctx context.Context, runID uuid.UUID, limit int) (RunOutputChunks, error)
-	// SaveChunkedRunOutput writes runID's row from its chunks, as an incomplete capture gap (what
-	// the replica that wrote them had not flushed is lost), and deletes them, in one transaction.
-	// mine is the replica whose chunks the caller vouches for: "" for the ordinary chunks a gone
-	// replica left, or a replica name for that replica's own recovery's chunks
-	// (RunOutputChunkReplacer). It reports false, writing nothing, when the run has no chunks,
-	// already has a final row, or holds a chunk mine does not cover: with "" a recovery's, with a
-	// name any other. That check shares the write's transaction and lock, so an adoption that
-	// lands while the caller finalises can never turn its unsealed bytes into the row.
-	SaveChunkedRunOutput(ctx context.Context, runID uuid.UUID, mine, maskScope string, limit int) (bool, error)
 }
 
 // RunOutputChunkReplacer is a chunk store a live adoption's recovery tail writes into, replacing the chunks the
@@ -185,67 +176,45 @@ func (s PG) ReadRunOutputChunks(ctx context.Context, runID uuid.UUID, limit int)
 	return out, err
 }
 
-// SaveChunkedRunOutput — see RunOutputChunkStore.
-func (s PG) SaveChunkedRunOutput(ctx context.Context, runID uuid.UUID, mine, maskScope string, limit int) (bool, error) {
+// readGapChunks reads, in the caller's transaction and under its lock, the chunks a gap row for runID may hold: the
+// last limit bytes of them, and whether older bytes were cut. found is false when there are none, or when one is a
+// chunk mine does not cover (with "" any recovery's, with a replica name any other replica's): only a recovery's own
+// covered seal makes its chunks the row.
+func readGapChunks(ctx context.Context, tx pgx.Tx, runID uuid.UUID, mine string, limit int) (body []byte, truncated, found bool, err error) {
 	mark := ""
 	if mine != "" {
 		mark = recoveredChunkMark + mine
 	}
-	wrote := false
-	err := s.runOutputTx(ctx, runID, false, func(tx pgx.Tx) error {
-		var uncovered bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run_output_chunks WHERE run_id = $1
-			AND CASE WHEN $2::text = '' THEN replica LIKE 'recovered:%' ELSE replica <> $2::text END)`,
-			runID, mark).Scan(&uncovered); err != nil || uncovered {
-			return err // only a recovery's own covered seal makes its chunks the row
-		}
-		rows, err := tx.Query(ctx, `SELECT seq, bytes_masked FROM run_output_chunks WHERE run_id = $1 ORDER BY seq`, runID)
-		if err != nil {
-			return err
-		}
-		var body []byte
-		first, found := int64(0), false
-		for rows.Next() {
-			var seq int64
-			var b []byte
-			if err := rows.Scan(&seq, &b); err != nil {
-				rows.Close()
-				return err
-			}
-			if !found {
-				first, found = seq, true
-			}
-			body = append(body, b...)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
+	var uncovered bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run_output_chunks WHERE run_id = $1
+		AND CASE WHEN $2::text = '' THEN replica LIKE 'recovered:%' ELSE replica <> $2::text END)`,
+		runID, mark).Scan(&uncovered); err != nil || uncovered {
+		return nil, false, false, err
+	}
+	rows, err := tx.Query(ctx, `SELECT seq, bytes_masked FROM run_output_chunks WHERE run_id = $1 ORDER BY seq`, runID)
+	if err != nil {
+		return nil, false, false, err
+	}
+	first := int64(0)
+	for rows.Next() {
+		var seq int64
+		var b []byte
+		if err := rows.Scan(&seq, &b); err != nil {
+			rows.Close()
+			return nil, false, false, err
 		}
 		if !found {
-			return nil
+			first, found = seq, true
 		}
-		truncated := first > 1
-		if len(body) > limit {
-			body, truncated = body[len(body)-limit:], true
-		}
-		tag, err := tx.Exec(ctx, `
-			INSERT INTO run_outputs (run_id, output, truncated, incomplete, capture_gap, source, mask_scope, captured_at, claimed_at)
-			VALUES ($1, $2, $3, true, true, 'stdout', NULLIF($4, ''), now(), now())
-			ON CONFLICT (run_id) DO UPDATE SET output = EXCLUDED.output, truncated = EXCLUDED.truncated,
-				incomplete = true, capture_gap = true, source = 'stdout', mask_scope = EXCLUDED.mask_scope,
-				captured_at = now(), claimed_at = now()
-			WHERE run_outputs.captured_at IS NULL`, runID, body, truncated, maskScope)
-		if err != nil {
-			return err
-		}
-		if wrote = tag.RowsAffected() == 1; !wrote {
-			return nil
-		}
-		_, err = tx.Exec(ctx, `DELETE FROM run_output_chunks WHERE run_id = $1`, runID)
-		return err
-	})
-	if err != nil && !errors.Is(err, ErrRunOutputErased) {
-		err = fmt.Errorf("store: save a run's output from its chunks: %w", err)
+		body = append(body, b...)
 	}
-	return wrote, err
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, false, false, err
+	}
+	truncated = first > 1
+	if len(body) > limit {
+		body, truncated = body[len(body)-limit:], true
+	}
+	return body, truncated, found, nil
 }

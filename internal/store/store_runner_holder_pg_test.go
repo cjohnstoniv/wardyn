@@ -366,8 +366,8 @@ func TestPeerAdoptReplacesRunOutputChunks_PG(t *testing.T) {
 	_, e2 := st.AppendRecoveredRunOutputChunk(ctx, erased, "b", []byte("x"), keep, false)
 	_, e3 := st.AppendRecoveredRunOutputChunk(ctx, erased, "c", []byte("x"), keep, true)
 	_, e4 := st.ReadRunOutputChunks(ctx, erased, keep)
-	_, e5 := st.SaveChunkedRunOutput(ctx, erased, "", "", keep)
-	_, e6 := st.SaveChunkedRunOutput(ctx, erased, "b", "", keep)
+	_, e5 := st.SaveGapRunOutput(ctx, erased, "stdout", "", "", keep)
+	_, e6 := st.SaveGapRunOutput(ctx, erased, "stdout", "b", "", keep)
 	for i, err := range []error{e1, e2, e3, e4, e5, e6} {
 		if !errors.Is(err, store.ErrRunOutputErased) {
 			t.Fatalf("method %d on an erased run: %v, want ErrRunOutputErased", i+1, err)
@@ -405,8 +405,9 @@ func TestPeerLauncherAppendKeepsRecoveredChunks_PG(t *testing.T) {
 }
 
 // A finaliser that read only the launcher's chunks, and then lost the race to an adoption whose first append replaced
-// them, writes no row from the recovery's unsealed bytes: the save checks whose chunks they are in its own
-// transaction. Only the recovery's own covered save, and only while no later adoption has superseded it, writes them.
+// them, writes no row from the recovery's unsealed bytes: the gap writer checks whose chunks they are in its own
+// transaction, and writes an empty gap. Only the recovery's own covered save, and only while no later adoption has
+// superseded it, writes them. One run per case, since a refusal is a final empty gap.
 func TestPeerChunkedRowChecksOwnerInItsWrite_PG(t *testing.T) {
 	pool, st, _ := holderFixture(t)
 	ctx := t.Context()
@@ -419,61 +420,108 @@ func TestPeerChunkedRowChecksOwnerInItsWrite_PG(t *testing.T) {
 		}
 		return r.ID
 	}
-	save := func(run uuid.UUID, mine string) bool {
+	adopt := func(run uuid.UUID, replica, b string) {
 		t.Helper()
-		wrote, err := st.SaveChunkedRunOutput(ctx, run, mine, "run", keep)
-		if err != nil {
-			t.Fatal(err)
+		if wrote, err := st.AppendRecoveredRunOutputChunk(ctx, run, replica, []byte(b), keep, true); err != nil || !wrote {
+			t.Fatalf("%s's first append: %v %v", replica, wrote, err)
 		}
-		return wrote
 	}
-	pending := func(run uuid.UUID) {
+	// adopted is a run whose launcher a wrote a1a2, then whose adoption b's first append landed.
+	adopted := func() uuid.UUID {
 		t.Helper()
-		if o, found, err := st.GetRunOutput(ctx, run); err != nil || !found || o.CapturedAt != nil {
-			t.Fatalf("row %+v found=%v err=%v, want it pending", o, found, err)
+		run := newRunID()
+		for _, b := range []string{"a1", "a2"} {
+			if wrote, err := st.AppendRunOutputChunk(ctx, run, "a", []byte(b), keep); err != nil || !wrote {
+				t.Fatalf("the launcher's append %q: %v %v", b, wrote, err)
+			}
 		}
+		adopt(run, "b", "b1")
+		return run
 	}
+	// superseded is a run whose recovery b was superseded by a later adoption c.
+	superseded := func() uuid.UUID {
+		t.Helper()
+		run := newRunID()
+		adopt(run, "b", "b1")
+		adopt(run, "c", "c1")
+		return run
+	}
+	for _, tc := range []struct {
+		name string
+		run  func() uuid.UUID
+		mine string
+		want store.GapRow
+		out  string
+	}{
+		{"a save that vouches for no recovery", adopted, "", store.GapRowEmpty, ""},
+		{"another replica's save", adopted, "c", store.GapRowEmpty, ""},
+		{"the recovery's own covered save", adopted, "b", store.GapRowFromChunks, "b1"},
+		{"the superseded recovery's save", superseded, "b", store.GapRowEmpty, ""},
+		{"the later recovery's own covered save", superseded, "c", store.GapRowFromChunks, "c1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := tc.run()
+			if got, err := st.SaveGapRunOutput(ctx, run, "stdout", tc.mine, "run", keep); err != nil || got != tc.want {
+				t.Fatalf("SaveGapRunOutput(mine %q) = %v err=%v, want %v", tc.mine, got, err, tc.want)
+			}
+			if o, _, err := st.GetRunOutput(ctx, run); err != nil || o.CapturedAt == nil || string(o.Output) != tc.out || !o.CaptureGap {
+				t.Fatalf("row = %+v err=%v, want a capture gap holding %q", o, err, tc.out)
+			}
+			if reps := chunkReplicas(t, pool, run); len(reps) != 0 {
+				t.Fatalf("chunks on %v survived the row", reps)
+			}
+		})
+	}
+}
 
-	run := newRunID()
-	for _, b := range []string{"a1", "a2"} {
-		if wrote, err := st.AppendRunOutputChunk(ctx, run, "a", []byte(b), keep); err != nil || !wrote {
-			t.Fatalf("the launcher's append %q: %v %v", b, wrote, err)
-		}
-	}
-	// The adoption lands after the finaliser chose to save the launcher's chunks, before its save.
-	if wrote, err := st.AppendRecoveredRunOutputChunk(ctx, run, "b", []byte("b1"), keep, true); err != nil || !wrote {
-		t.Fatalf("the adoption's first append: %v %v", wrote, err)
-	}
-	if save(run, "") || save(run, "c") {
-		t.Fatal("a save that does not cover b's recovery wrote its chunks as the row")
-	}
-	pending(run)
-	if reps := chunkReplicas(t, pool, run); len(reps) != 1 || reps[0] != "recovered:b" {
-		t.Fatalf("after the refused saves the chunks are on %v, want b's left as they were", reps)
-	}
-	if !save(run, "b") {
-		t.Fatal("b's own covered save wrote nothing")
-	}
-	if o, _, err := st.GetRunOutput(ctx, run); err != nil || o.CapturedAt == nil || string(o.Output) != "b1" || !o.CaptureGap || !o.Incomplete {
-		t.Fatalf("b's row = %+v err=%v, want b1 as an incomplete capture gap", o, err)
-	}
-	if reps := chunkReplicas(t, pool, run); len(reps) != 0 {
-		t.Fatalf("chunks on %v survived the row written from them", reps)
-	}
-
-	// A later adoption supersedes b before b's finaliser saves: b's covered save no longer covers the chunks.
-	run2 := newRunID()
-	if wrote, err := st.AppendRecoveredRunOutputChunk(ctx, run2, "b", []byte("b1"), keep, true); err != nil || !wrote {
-		t.Fatalf("b's first append: %v %v", wrote, err)
-	}
-	if wrote, err := st.AppendRecoveredRunOutputChunk(ctx, run2, "c", []byte("c1"), keep, true); err != nil || !wrote {
-		t.Fatalf("c's first append: %v %v", wrote, err)
-	}
-	if save(run2, "b") {
-		t.Fatal("the superseded recovery's save wrote the later one's chunks as the row")
-	}
-	pending(run2)
-	if !save(run2, "c") {
-		t.Fatal("c's own covered save wrote nothing")
+// The gap writer's arms, one run each: what it stores for each plant and source, and that no chunk outlives it.
+func TestPeerGapRowArms_PG(t *testing.T) {
+	pool, st, _ := holderFixture(t)
+	ctx := t.Context()
+	const keep = 1 << 20
+	pending := func(run uuid.UUID) error { return st.InsertPendingRunOutput(ctx, run) }
+	for _, tc := range []struct {
+		name, source string
+		plant        func(run uuid.UUID) error
+		want         store.GapRow
+		row          store.RunOutput // the stored row's source, bytes, scope and flags
+	}{
+		{"no chunks, stdout", "stdout", pending, store.GapRowEmpty,
+			store.RunOutput{Source: "stdout", CaptureGap: true}},
+		{"no chunks, recording", "recording", pending, store.GapRowEmpty,
+			store.RunOutput{Source: "recording", CaptureGap: true, Incomplete: true}},
+		{"ordinary chunks win over the recording source", "recording", func(run uuid.UUID) error {
+			_, err := st.AppendRunOutputChunk(ctx, run, "a", []byte("a1"), keep)
+			return err
+		}, store.GapRowFromChunks, store.RunOutput{Source: "stdout", Output: []byte("a1"), MaskScope: "run", CaptureGap: true, Incomplete: true}},
+		{"an unsealed recovery is never the row", "recording", func(run uuid.UUID) error {
+			_, err := st.AppendRecoveredRunOutputChunk(ctx, run, "b", []byte("b1"), keep, true)
+			return err
+		}, store.GapRowEmpty, store.RunOutput{Source: "recording", CaptureGap: true, Incomplete: true}},
+		{"a final row is left as it is", "stdout", func(run uuid.UUID) error {
+			_, err := st.SaveFinalRunOutput(ctx, store.RunOutput{RunID: run, Output: []byte("final"), Source: "stdout"})
+			return err
+		}, store.GapRowNone, store.RunOutput{Source: "stdout", Output: []byte("final")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := st.CreateRun(ctx, newRun(types.RunRunning))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.plant(r.ID); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := st.SaveGapRunOutput(ctx, r.ID, tc.source, "", "run", keep); err != nil || got != tc.want {
+				t.Fatalf("SaveGapRunOutput = %v err=%v, want %v", got, err, tc.want)
+			}
+			o, found, err := st.GetRunOutput(ctx, r.ID)
+			if err != nil || !found || o.CapturedAt == nil || o.Source != tc.row.Source || string(o.Output) != string(tc.row.Output) ||
+				o.MaskScope != tc.row.MaskScope || o.CaptureGap != tc.row.CaptureGap || o.Incomplete != tc.row.Incomplete {
+				t.Fatalf("row = %+v found=%v err=%v, want %+v", o, found, err, tc.row)
+			}
+			if reps := chunkReplicas(t, pool, r.ID); len(reps) != 0 {
+				t.Fatalf("chunks on %v outlived the gap row", reps)
+			}
+		})
 	}
 }

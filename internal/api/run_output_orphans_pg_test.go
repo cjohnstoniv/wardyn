@@ -44,20 +44,77 @@ func (f *faultyOutputPG) RefreshRunOutputClaim(context.Context, uuid.UUID) error
 }
 
 // adoptsBeforeChunkSave is the run-output store over Postgres with an adoption that lands while a finaliser writes a
-// row from the chunks: just before the save's transaction, a replica that took the run over makes its first recovered
-// append, which replaces the chunks the finaliser meant to save.
+// row from the chunks: just before the gap write's transaction, a replica that took the run over makes its first
+// recovered append, which replaces the chunks the finaliser meant to save.
 type adoptsBeforeChunkSave struct {
 	store.PG
 	landed atomic.Bool
 }
 
-func (a *adoptsBeforeChunkSave) SaveChunkedRunOutput(ctx context.Context, runID uuid.UUID, mine, scope string, limit int) (bool, error) {
+func (a *adoptsBeforeChunkSave) SaveGapRunOutput(ctx context.Context, runID uuid.UUID, source, mine, scope string, limit int) (store.GapRow, error) {
 	if a.landed.CompareAndSwap(false, true) {
 		if _, err := a.AppendRecoveredRunOutputChunk(ctx, runID, "adopting-replica", []byte("unsealed recovery bytes\n"), 1<<20, true); err != nil {
-			return false, err
+			return store.GapRowNone, err
 		}
 	}
-	return a.PG.SaveChunkedRunOutput(ctx, runID, mine, scope, limit)
+	return a.PG.SaveGapRunOutput(ctx, runID, source, mine, scope, limit)
+}
+
+// appendsBeforeGap is the run-output store over Postgres with a launcher's chunk that commits once a finaliser has
+// decided on a gap row, just before the gap write's transaction: where a separate read of the chunks would have
+// found none.
+type appendsBeforeGap struct {
+	store.PG
+	landed atomic.Bool
+}
+
+func (a *appendsBeforeGap) SaveGapRunOutput(ctx context.Context, runID uuid.UUID, source, mine, scope string, limit int) (store.GapRow, error) {
+	if a.landed.CompareAndSwap(false, true) {
+		if _, err := a.AppendRunOutputChunk(ctx, runID, "launching-replica", []byte("launcher bytes\n"), 1<<20); err != nil {
+			return store.GapRowNone, err
+		}
+	}
+	return a.PG.SaveGapRunOutput(ctx, runID, source, mine, scope, limit)
+}
+
+// fromChunksCount counts the lab's run.output.finalize rows that say the row came from the chunks, with reason.
+func (l *maskLab) fromChunksCount(reason string) int {
+	n := 0
+	for _, ev := range l.recEvents("run.output.finalize") {
+		if d := string(ev.Data); strings.Contains(d, `"from_chunks":true`) && strings.Contains(d, `"reason":"`+reason+`"`) {
+			n++
+		}
+	}
+	return n
+}
+
+// A launcher's chunk that commits after a finaliser decided on a gap row, and before the gap is written, is the row:
+// the gap write reads the chunks in its own transaction, so it never deletes bytes it has not read.
+func TestRunOutputPG_ChunkAppendedBeforeTheGapIsKept(t *testing.T) {
+	l := newMaskLab(t)
+	ctx := t.Context()
+	a := l.replica()
+	run := l.run()
+	st := &appendsBeforeGap{PG: store.NewPG(l.pool)}
+	if err := st.InsertPendingRunOutput(ctx, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	a.srv.cfg.Store = st
+
+	a.srv.writeGapRow(ctx, st, run.ID, "replica_gone")
+	if !st.landed.Load() {
+		t.Fatal("setup: the finaliser never reached the gap write")
+	}
+	row, found, err := st.GetRunOutput(ctx, run.ID)
+	if err != nil || !found || row.CapturedAt == nil || string(row.Output) != "launcher bytes\n" || row.Source != "stdout" || !row.CaptureGap || !row.Incomplete {
+		t.Fatalf("row = %+v found=%v err=%v, want the launcher's bytes as an incomplete stdout capture gap", row, found, err)
+	}
+	if n := l.count(`SELECT count(*) FROM run_output_chunks WHERE run_id=$1`, run.ID); n != 0 {
+		t.Fatalf("%d chunks outlived the row written from them", n)
+	}
+	if n := l.fromChunksCount("replica_gone"); n != 1 {
+		t.Fatalf("run.output.finalize rows from the chunks with reason replica_gone = %d, want 1", n)
+	}
 }
 
 // A finaliser that writes a gone launcher's chunks as the row, while an adoption replaces them, writes a plain gap:

@@ -81,40 +81,59 @@ func (m *memRunOutputs) ClaimRecordingRunOutput(ctx context.Context, id uuid.UUI
 	return claim, true, nil
 }
 
-func (m *memRunOutputs) SaveRecordingRunOutput(ctx context.Context, claim store.RecordingOutputClaim, o store.RunOutput, retention time.Duration) (bool, error) {
+// SaveRecordingRunOutput keeps PG's rules without a chunk table: recordingUncovered answers a row with bytes as the
+// coverage check does, recordingGapChunks stands for the run's ordinary live chunks (stored, then gone, in place of a
+// row without bytes, only over a pending row or none), and a row without bytes never replaces a stdout gap with some.
+func (m *memRunOutputs) SaveRecordingRunOutput(ctx context.Context, claim store.RecordingOutputClaim, o store.RunOutput, retention time.Duration, _ string, _ int) (store.RecordingSaved, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.recordingFence(claim.RunID); err != nil {
-		return false, err
+		return store.RecordingSavedNone, err
 	}
 	if m.failSave > 0 {
 		m.failSave--
-		return false, errors.New("postgres is down")
+		return store.RecordingSavedNone, errors.New("postgres is down")
 	}
 	p := m.recording[claim.RunID]
 	if p.token != claim.Token {
-		return false, nil
+		return store.RecordingSavedNone, nil
+	}
+	empty := o.CaptureGap || len(o.Output) == 0
+	if m.recordingUncovered && !empty {
+		return store.RecordingSavedNone, store.ErrRecordingOutputUncovered // rolled back: the claim is still held
 	}
 	eligible := m.recordingEligible(ctx, claim.RunID, retention)
 	p.token = uuid.Nil
 	if eligible && p.requested != claim.Generation {
 		m.recording[claim.RunID] = p
-		return false, nil
+		return store.RecordingSavedNone, nil
 	}
 	p.completed = p.requested
 	m.recording[claim.RunID] = p
 	if !eligible {
-		return false, nil
+		return store.RecordingSavedNone, nil
 	}
-	if prior, found := m.rows[claim.RunID]; o.CaptureGap && found && prior.CapturedAt != nil {
-		return false, nil
-	}
+	prior, found := m.rows[claim.RunID]
+	final := found && prior.CapturedAt != nil
 	now := time.Now()
+	if empty && m.recordingGapChunks != nil {
+		if final {
+			return store.RecordingSavedNone, nil // the chunks' row is a capture gap: never over a final row
+		}
+		m.rows[claim.RunID] = store.RunOutput{RunID: claim.RunID, Output: m.recordingGapChunks, Source: "stdout",
+			CaptureGap: true, Incomplete: true, CapturedAt: &now, ClaimedAt: now}
+		m.recordingGapChunks = nil
+		m.saves[claim.RunID]++
+		return store.RecordingSavedChunks, nil
+	}
+	if o.CaptureGap && final || empty && final && prior.Source == "stdout" && prior.CaptureGap && len(prior.Output) != 0 {
+		return store.RecordingSavedNone, nil
+	}
 	o.Output = append([]byte{}, o.Output...)
 	o.CapturedAt, o.ClaimedAt, o.Incomplete = &now, now, true
 	m.rows[claim.RunID] = o
 	m.saves[claim.RunID]++
-	return true, nil
+	return store.RecordingSavedRow, nil
 }
 
 func (m *memRunOutputs) ListPendingRecordingRunOutputs(ctx context.Context, staleAfter time.Duration, limit int) ([]uuid.UUID, error) {

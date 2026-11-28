@@ -332,9 +332,10 @@ func (s *Server) prepareRunOutputSeen(ctx context.Context, runID uuid.UUID, grac
 
 // writeGapRow resolves runID's pending row (or writes the row) as a capture
 // gap with no bytes, never over a final row, and audits it. Chunks a gone
-// replica left are written into the row instead. A failed read of them writes
-// no gap, which would delete them unread: the chunks stay, with a pending row
-// (made here when there was none) that the stale-pending sweep tries again.
+// replica left are written into the row instead, in the same store
+// transaction (store.RunOutputStore.SaveGapRunOutput). A failed write keeps a
+// pending row (made here when there was none) and the chunks, for the
+// stale-pending sweep to try again.
 func (s *Server) writeGapRow(ctx context.Context, st store.RunOutputStore, runID uuid.UUID, reason string) {
 	s.writeSourceGapRow(ctx, st, runID, reason, "stdout")
 }
@@ -346,29 +347,30 @@ func (s *Server) writeSourceGapRow(ctx context.Context, st store.RunOutputStore,
 }
 
 // writeGapRowFor is writeSourceGapRow for a tail's own finaliser: own says the seal reported the tail's own recovered
-// chunks covered, so they may become the row (saveRowFromChunks).
+// chunks covered, so they may become the row.
 func (s *Server) writeGapRowFor(ctx context.Context, st store.RunOutputStore, runID uuid.UUID, reason, source string, own bool) {
-	switch s.saveRowFromChunks(ctx, runID, reason, own) {
-	case chunksDone:
-		return
-	case chunksFailed:
-		switch err := st.InsertPendingRunOutput(ctx, runID); {
-		case errors.Is(err, store.ErrRunOutputErased):
-			s.fenceRunOutput(runID)
-		case err != nil:
-			slog.WarnContext(ctx, "wardynd: could not keep a run's output pending after a failed read of its live chunks",
-				slog.String("run_id", runID.String()), slog.Any("err", err))
-		}
-		return
+	mine := "" // a recovery's chunks become a row only through its own covered seal
+	if own {
+		mine = s.replicaName() // this tail's covered seal vouches for its own chunks, never another recovery's
 	}
-	wrote, err := st.SaveGapRunOutput(ctx, runID, source)
+	res, err := st.SaveGapRunOutput(ctx, runID, source, mine, s.liveMaskScope(false), s.cfg.RunOutputTailBytes)
 	switch {
 	case errors.Is(err, store.ErrRunOutputErased):
 		s.fenceRunOutput(runID)
 	case err != nil:
 		slog.WarnContext(ctx, "wardynd: could not write a run's capture-gap row",
 			slog.String("run_id", runID.String()), slog.Any("err", err))
-	case wrote:
+		// Any chunks stay: a pending row (made here when there was none) has the sweep try again.
+		switch err := st.InsertPendingRunOutput(ctx, runID); {
+		case errors.Is(err, store.ErrRunOutputErased):
+			s.fenceRunOutput(runID)
+		case err != nil:
+			slog.WarnContext(ctx, "wardynd: could not keep a run's output pending after a failed gap write",
+				slog.String("run_id", runID.String()), slog.Any("err", err))
+		}
+	case res == store.GapRowFromChunks:
+		s.auditOutputFinalize(ctx, runID, map[string]any{"capture_gap": true, "incomplete": true, "reason": reason, "from_chunks": true})
+	case res == store.GapRowEmpty:
 		s.auditOutputFinalize(ctx, runID, map[string]any{"capture_gap": true, "reason": reason})
 	}
 }

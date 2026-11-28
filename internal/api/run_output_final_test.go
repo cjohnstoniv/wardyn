@@ -35,6 +35,9 @@ type memRunOutputs struct {
 	saves     map[uuid.UUID]int
 	failSave  int // the next N SaveFinalRunOutput calls fail
 	recording map[uuid.UUID]memRecordingOutput
+
+	recordingGapChunks []byte // the run's ordinary live chunks, which a recording row without bytes gives way to
+	recordingUncovered bool   // a recording row with bytes answers ErrRecordingOutputUncovered
 }
 
 func newMemRunOutputs(inner store.Store) *memRunOutputs {
@@ -87,19 +90,20 @@ func (m *memRunOutputs) SaveFinalRunOutput(_ context.Context, o store.RunOutput)
 	return true, nil
 }
 
-func (m *memRunOutputs) SaveGapRunOutput(_ context.Context, id uuid.UUID, source string) (bool, error) {
+// SaveGapRunOutput holds no chunks: it writes the empty gap, or nothing over a final row.
+func (m *memRunOutputs) SaveGapRunOutput(_ context.Context, id uuid.UUID, source, _, _ string, _ int) (store.GapRow, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.erased[id] {
-		return false, store.ErrRunOutputErased
+		return store.GapRowNone, store.ErrRunOutputErased
 	}
 	if r, ok := m.rows[id]; ok && r.CapturedAt != nil {
-		return false, nil
+		return store.GapRowNone, nil
 	}
 	now := time.Now()
 	m.rows[id] = store.RunOutput{RunID: id, Source: source, Incomplete: source == recordingOutputSource, CaptureGap: true,
 		CapturedAt: &now, ClaimedAt: now}
-	return true, nil
+	return store.GapRowEmpty, nil
 }
 
 func (m *memRunOutputs) MarkRunOutputIncomplete(_ context.Context, id uuid.UUID, _ time.Time) (bool, error) {

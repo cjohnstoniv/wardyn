@@ -74,22 +74,22 @@ func TestPeerYieldDuringDrainWritesNoRow(t *testing.T) {
 }
 
 // peerChunkStore is miscCovOutStore with store.RunOutputChunkReplacer on top. Each recovered append is recorded
-// with its replica name; SaveChunkedRunOutput(…, mine, …) writes nothing, as the store's own transaction does, when
-// one from a replica other than mine landed ("" excludes none), and ReadRunOutputChunks then serves the recovered
-// bytes, Recovered set. It does not model a later adoption's refusal of an earlier one's append, which the store's
-// PG test pins.
+// with its replica name; SaveGapRunOutput(…, mine, …) writes no row from the chunks, and writes the empty gap, as the
+// store's own transaction does, when one from a replica other than mine landed ("" excludes none), and
+// ReadRunOutputChunks then serves the recovered bytes, Recovered set. It does not model a later adoption's refusal of
+// an earlier one's append, which the store's PG test pins.
 type peerChunkStore struct {
 	*miscCovOutStore
 
 	pmu      sync.Mutex
 	recs     []miscCovAppend // each recovered append; replica is the name it was given
 	firsts   []bool
-	mines    []string // each SaveChunkedRunOutput call's mine
-	recErr   error    // when set, SaveChunkedRunOutput fails with it
-	gapFails int      // the next N SaveGapRunOutput calls fail
-	gaps     int      // every SaveGapRunOutput call, failed ones included
+	mines    []string // each SaveGapRunOutput call's mine
+	recErr   error    // when set, SaveGapRunOutput fails with it, before its check
+	gapFails int      // the next N empty gap writes fail
+	gaps     int      // every empty gap write, failed ones included
 
-	beforeSave func() // when set, runs as SaveChunkedRunOutput starts, before its check
+	beforeSave func() // when set, runs as SaveGapRunOutput starts, before its check
 }
 
 var _ store.RunOutputChunkReplacer = (*peerChunkStore)(nil)
@@ -102,7 +102,9 @@ func (s *peerChunkStore) AppendRecoveredRunOutputChunk(_ context.Context, run uu
 	return true, nil
 }
 
-func (s *peerChunkStore) SaveChunkedRunOutput(ctx context.Context, run uuid.UUID, mine, scope string, limit int) (bool, error) {
+// SaveGapRunOutput fails with recErr before it looks at the chunks; a recovered append from a replica other than mine
+// gets the empty gap without the chunk half; otherwise it is miscCov's chunk half, then the empty gap.
+func (s *peerChunkStore) SaveGapRunOutput(ctx context.Context, run uuid.UUID, source, mine, scope string, limit int) (store.GapRow, error) {
 	if s.beforeSave != nil {
 		s.beforeSave()
 	}
@@ -111,10 +113,18 @@ func (s *peerChunkStore) SaveChunkedRunOutput(ctx context.Context, run uuid.UUID
 	err := s.recErr
 	other := slices.ContainsFunc(s.recs, func(a miscCovAppend) bool { return a.run == run && a.replica != mine })
 	s.pmu.Unlock()
-	if err != nil || other {
-		return false, err
+	if err != nil {
+		return store.GapRowNone, err
 	}
-	return s.miscCovOutStore.SaveChunkedRunOutput(ctx, run, mine, scope, limit)
+	if !other {
+		switch ok, err := s.chunkHalf(run, scope, limit); {
+		case err != nil:
+			return store.GapRowNone, err
+		case ok:
+			return store.GapRowFromChunks, nil
+		}
+	}
+	return s.emptyGap(ctx, run, source)
 }
 
 func (s *peerChunkStore) ReadRunOutputChunks(ctx context.Context, run uuid.UUID, limit int) (store.RunOutputChunks, error) {
@@ -132,7 +142,8 @@ func (s *peerChunkStore) ReadRunOutputChunks(ctx context.Context, run uuid.UUID,
 	return ch, err
 }
 
-func (s *peerChunkStore) SaveGapRunOutput(ctx context.Context, id uuid.UUID, source string) (bool, error) {
+// emptyGap is SaveGapRunOutput's empty gap, counted, which gapFails fails.
+func (s *peerChunkStore) emptyGap(ctx context.Context, id uuid.UUID, source string) (store.GapRow, error) {
 	s.pmu.Lock()
 	s.gaps++
 	fail := s.gapFails > 0
@@ -141,9 +152,9 @@ func (s *peerChunkStore) SaveGapRunOutput(ctx context.Context, id uuid.UUID, sou
 	}
 	s.pmu.Unlock()
 	if fail {
-		return false, errors.New("postgres is down")
+		return store.GapRowNone, errors.New("postgres is down")
 	}
-	return s.miscCovOutStore.SaveGapRunOutput(ctx, id, source)
+	return s.plainGap(ctx, id, source)
 }
 
 func (s *peerChunkStore) recovered() int {
@@ -164,7 +175,7 @@ func (s *peerChunkStore) gapCount() int {
 	return s.gaps
 }
 
-// chunkedSaves counts the SaveChunkedRunOutput calls that were not refused for a recovery's chunk.
+// chunkedSaves counts the SaveGapRunOutput calls that reached the chunk half: none refused for a recovery's chunk.
 func (s *peerChunkStore) chunkedSaves() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -207,7 +218,7 @@ func writeThenHold(data string, release <-chan struct{}, end error) func(ctx con
 }
 
 // peerOutputFixture is an output fixture for a runner run (ref runner:x) with a pending row, over peerChunkStore
-// and a peerRecoverer. The launcher's chunks are there: SaveChunkedRunOutput writes.
+// and a peerRecoverer. The launcher's chunks are there: SaveGapRunOutput writes the row from them.
 func peerOutputFixture(t *testing.T) (*outputFixture, *peerChunkStore, *peerRecoverer) {
 	t.Helper()
 	var ps *peerChunkStore
@@ -314,14 +325,14 @@ func TestPeerAdoptUncoveredAtSealWritesPlainGap(t *testing.T) {
 			f.srv.FinishRunOutput(t.Context(), f.run.ID)
 
 			if g, c := ps.gapCount(), ps.chunkedSaves(); g != tc.want.gaps || c != tc.want.chunked {
-				t.Fatalf("case %d: SaveGapRunOutput %d, SaveChunkedRunOutput %d; want %d and %d", i+1, g, c, tc.want.gaps, tc.want.chunked)
+				t.Fatalf("case %d: empty gaps %d, chunk saves %d; want %d and %d", i+1, g, c, tc.want.gaps, tc.want.chunked)
 			}
 			if reason, fc := finalizeAudit(t, f); reason != tc.want.reason || fc != tc.want.fromChunks {
 				t.Fatalf("case %d: audit reason %q from_chunks %v; want %q and %v", i+1, reason, fc, tc.want.reason, tc.want.fromChunks)
 			}
 			if i == 3 { // coverage kept: one read, with the tail's own replica name
 				if m := ps.mineCalls(); len(m) != 1 || m[0] != f.srv.replicaName() {
-					t.Fatalf("SaveChunkedRunOutput calls %q, want one with %q", m, f.srv.replicaName())
+					t.Fatalf("SaveGapRunOutput calls %q, want one with %q", m, f.srv.replicaName())
 				}
 			}
 		})
@@ -349,7 +360,7 @@ func TestPeerRecoverAtRunEndMirrorsNoChunks(t *testing.T) {
 	}
 	f.srv.FinishRunOutput(t.Context(), f.run.ID)
 	if c, g := ps.chunkedSaves(), ps.gapCount(); c != 1 || g != 0 {
-		t.Fatalf("SaveChunkedRunOutput %d, SaveGapRunOutput %d; want the row from the launcher's chunks", c, g)
+		t.Fatalf("chunk saves %d, empty gaps %d; want the row from the launcher's chunks", c, g)
 	}
 	if reason, fc := finalizeAudit(t, f); reason != "runner_offline" || !fc {
 		t.Fatalf("audit reason %q from_chunks %v, want runner_offline from the chunks", reason, fc)
@@ -385,7 +396,7 @@ func TestPeerUncoveredGapSkipsRecoveredChunks(t *testing.T) {
 		rr.set(func(context.Context, io.Writer) error { return runner.ErrSandboxGone })
 		f.srv.resolveStalePending(t.Context(), ps, f.run.ID)
 		if g, c := ps.gapCount(), ps.chunkedSaves(); g != 2 || c != 0 {
-			t.Fatalf("SaveGapRunOutput %d, SaveChunkedRunOutput %d; want a second gap and no chunked row", g, c)
+			t.Fatalf("empty gaps %d, chunk saves %d; want a second gap and no chunked row", g, c)
 		}
 		if reason, fc := finalizeAudit(t, f); reason != "sandbox_gone" || fc {
 			t.Fatalf("audit reason %q from_chunks %v, want sandbox_gone and no from_chunks", reason, fc)
@@ -395,7 +406,7 @@ func TestPeerUncoveredGapSkipsRecoveredChunks(t *testing.T) {
 		f, ps, _ := uncoveredFailedGap(t)
 		f.srv.resolveStalePending(t.Context(), ps, f.run.ID)
 		if g, c := ps.gapCount(), ps.chunkedSaves(); g != 2 || c != 0 {
-			t.Fatalf("SaveGapRunOutput %d, SaveChunkedRunOutput %d; want a second gap and no chunked row", g, c)
+			t.Fatalf("empty gaps %d, chunk saves %d; want a second gap and no chunked row", g, c)
 		}
 		if reason, fc := finalizeAudit(t, f); reason != "mask_uncovered" || fc {
 			t.Fatalf("audit reason %q from_chunks %v, want mask_uncovered and no from_chunks", reason, fc)
@@ -408,7 +419,7 @@ func TestPeerUncoveredGapSkipsRecoveredChunks(t *testing.T) {
 		ps.pmu.Unlock()
 		f.srv.resolveStalePending(t.Context(), ps, f.run.ID)
 		if g, c := ps.gapCount(), ps.chunkedSaves(); g != 1 || c != 0 {
-			t.Fatalf("SaveGapRunOutput %d, SaveChunkedRunOutput %d; want neither written again", g, c)
+			t.Fatalf("empty gaps %d, chunk saves %d; want neither written again", g, c)
 		}
 		if r, ok := f.mem.row(f.run.ID); !ok || r.CapturedAt != nil {
 			t.Fatalf("row %+v (found %v), want it pending", r, ok)
@@ -422,9 +433,9 @@ func TestPeerUncoveredGapSkipsRecoveredChunks(t *testing.T) {
 		logs := miscCovCaptureLogs(t)
 		f.srv.resolveStalePending(t.Context(), ps, f.run.ID)
 		if g, c := ps.gapCount(), ps.chunkedSaves(); g != 1 || c != 0 {
-			t.Fatalf("SaveGapRunOutput %d, SaveChunkedRunOutput %d; want no gap after the erasure", g, c)
+			t.Fatalf("empty gaps %d, chunk saves %d; want no gap after the erasure", g, c)
 		}
-		if _, ok := logs.find("could not write a run's row from its live chunks"); ok {
+		if _, ok := logs.find("could not write a run's capture-gap row"); ok {
 			t.Fatal("an erased run's read was logged as a failure")
 		}
 		if f.srv.tailFor(f.run.ID) != nil {
@@ -442,10 +453,10 @@ func TestPeerAdoptionDuringTheChunkSaveWritesPlainGap(t *testing.T) {
 	}
 	f.srv.writeGapRow(t.Context(), ps, f.run.ID, "replica_gone")
 	if g, c := ps.gapCount(), ps.chunkedSaves(); g != 1 || c != 0 {
-		t.Fatalf("SaveGapRunOutput %d, SaveChunkedRunOutput %d; want the plain gap and no row from the chunks", g, c)
+		t.Fatalf("empty gaps %d, chunk saves %d; want the plain gap and no row from the chunks", g, c)
 	}
 	if m := ps.mineCalls(); len(m) != 1 || m[0] != "" {
-		t.Fatalf("SaveChunkedRunOutput calls %q, want one that vouches for no recovery", m)
+		t.Fatalf("SaveGapRunOutput calls %q, want one that vouches for no recovery", m)
 	}
 	if reason, fc := finalizeAudit(t, f); reason != "replica_gone" || fc {
 		t.Fatalf("audit reason %q from_chunks %v, want replica_gone and no from_chunks", reason, fc)
@@ -478,7 +489,7 @@ func TestPeerDeadAdopterChunksNeverTheRow(t *testing.T) {
 	b.recoverRunOutput(t.Context(), ps, run, "stale_pending")
 	b.finishRunOutput(t.Context(), run.ID)
 	if c := ps.chunkedSaves(); c != 0 {
-		t.Fatalf("SaveChunkedRunOutput ran %d times on a dead replica's recovered chunks", c)
+		t.Fatalf("the chunk half ran %d times on a dead replica's recovered chunks", c)
 	}
 	for _, d := range miscCovFinalizeData(t, f) {
 		if d["from_chunks"] == true {
