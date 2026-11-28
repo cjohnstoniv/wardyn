@@ -401,6 +401,11 @@ var moveSpecFields = map[string]moveFieldClass{
 	"Desktop":                 moveFieldKeep,
 	"Recording":               moveFieldKeep,
 	"DataOut":                 moveFieldRefuse,
+	// The run keeps the outage terms recorded at its create; the destination's proxy reads them from its outage key.
+	"Outage": moveFieldKeep,
+	// Walls on folders from a person's computer are kept by the control plane's doors; like DataOut, a destination
+	// that would change them refuses.
+	"LocalFolders": moveFieldRefuse,
 }
 
 // moveNarrowing is what the destination's policy dst, with the owner's current denies, does to the run's policy
@@ -470,9 +475,9 @@ func (s *Server) judgeMoveDestination(ctx context.Context, run types.AgentRun, r
 	if ref := moveRecordRefusal(rec, run, d, caps, s.cfg.RunnerTarget); ref != nil {
 		return moveDestPlan{}, ref, nil
 	}
-	plan.DropSettings, plan.SettingsWithheld, err = moveSettingsFallback(rec, caps)
-	if err != nil {
-		return refused("managed_files", err.Error())
+	var settingsRefusal string
+	if plan.DropSettings, plan.SettingsWithheld, settingsRefusal = moveSettingsFallback(rec, caps); settingsRefusal != "" {
+		return refused("managed_files", settingsRefusal)
 	}
 	src, err := s.moveStoredSpec(ctx, run)
 	if err != nil {
@@ -589,22 +594,22 @@ func moveKeepDrives(plan moveDestPlan) []types.DriveMount {
 // moveSettingsFallback judges each recorded managed file at the destination's capabilities, under dispatch's two
 // rules: Codex's managed requirements refuse at any gap; Claude Code's managed settings refuse at a gap only when the
 // run has tool rules, and otherwise follow dispatch's fallback (the file is left out where the destination delivers
-// none, and the agent policy row reads why). The error names the file.
-func moveSettingsFallback(rec runSandboxSpecRecord, caps runner.Capabilities) (drop bool, withheld string, err error) {
+// none, and the agent policy row reads why). A refusal is the sentence that names the file, "" for none.
+func moveSettingsFallback(rec runSandboxSpecRecord, caps runner.Capabilities) (drop bool, withheld, refusal string) {
 	reason, deliverable := managedFilesGap(caps, moveClass(rec))
 	gap := !deliverable || reason != ""
 	for _, f := range rec.ManagedFiles {
 		switch {
 		case !gap:
 		case f.Path == agentpolicy.CodexRequirementsPath:
-			return false, "", fmt.Errorf("The destination cannot vouch for the managed file %s: %s", f.Path, reason)
+			return false, "", fmt.Sprintf("The destination cannot vouch for the managed file %s: %s", f.Path, reason)
 		case f.Path == rec.AgentPolicy.Path && rec.AgentPolicy.ToolRules > 0:
-			return false, "", fmt.Errorf("The destination cannot vouch for the managed file %s, which holds the run's tool rules: %s", f.Path, reason)
+			return false, "", fmt.Sprintf("The destination cannot vouch for the managed file %s, which holds the run's tool rules: %s", f.Path, reason)
 		case f.Path == rec.AgentPolicy.Path:
 			drop, withheld = !deliverable, reason
 		}
 	}
-	return drop, withheld, nil
+	return drop, withheld, ""
 }
 
 // moveDestinationPlan is a local destination's classification, as a local revive classifies the stored config: the
@@ -633,10 +638,19 @@ func (s *Server) moveDestinationPlan(ctx context.Context, destRun types.AgentRun
 		return placement.LocalPlan{}, types.RunPolicySpec{}, nil, err
 	}
 	p.RequireManagedDevice = requiresManagedDevice(sc)
+	// The run lands on a runner it has not run on, so the organisation's machine-kind denials judge it there as they
+	// judge a new run.
+	p.MachineKindDenials = machineKindDenialsOf(sc)
+	if err := s.denialSiteOf(ctx, sc, destRun, &p); err != nil {
+		return placement.LocalPlan{}, types.RunPolicySpec{}, nil, err
+	}
 	stripped, lref := placement.LocalEligibility(p)
 	if lref != nil {
 		layer := "local_placement"
-		if lref.Reason == placement.ReasonRunnerTrustRequired {
+		switch {
+		case lref.Field == "machine_kind":
+			layer = "machine_kind"
+		case lref.Reason == placement.ReasonRunnerTrustRequired:
 			layer = "managed_device"
 		}
 		return refused(layer, lref.Detail)
