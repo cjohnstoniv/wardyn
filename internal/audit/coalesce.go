@@ -68,6 +68,8 @@ type DenialCoalescer struct {
 	mu   sync.Mutex
 	open map[denialKey]*denialWindow
 	seq  uint64
+	// pending counts summaries claimed from open and not yet written. Add only under mu while open is live.
+	pending sync.WaitGroup
 }
 
 // Record passes ev on, or counts it when an identical refused dry run is
@@ -93,6 +95,9 @@ func (c *DenialCoalescer) Record(ctx context.Context, ev types.AuditEvent) error
 	var evicted *denialWindow
 	if len(c.open) >= cmp.Or(c.MaxKeys, DefaultCoalesceMaxKeys) {
 		evicted = c.evictOldestLocked()
+		if evicted != nil {
+			c.pending.Add(1)
+		}
 	}
 	if c.open == nil {
 		c.open = map[denialKey]*denialWindow{}
@@ -106,6 +111,9 @@ func (c *DenialCoalescer) Record(ctx context.Context, ev types.AuditEvent) error
 	// An early close owes its summary now, and the caller's cancellation must
 	// not lose it.
 	c.summarise(context.WithoutCancel(ctx), evicted)
+	if evicted != nil {
+		c.pending.Done()
+	}
 	err := c.Inner.Record(ctx, ev)
 	if err != nil {
 		// The first row did not land: let the next identical event try again
@@ -150,13 +158,17 @@ func (c *DenialCoalescer) closeWindow(k denialKey, w *denialWindow) {
 		c.mu.Unlock()
 		return
 	}
+	c.pending.Add(1)
 	delete(c.open, k)
 	c.mu.Unlock()
+	defer c.pending.Done()
 	c.summarise(context.Background(), w)
 }
 
-// Flush closes every open window and writes its summary through Inner. Run it
-// on graceful shutdown, before the audit sinks and the pool are closed.
+// Flush closes every open window and writes its summary through Inner. It also waits for a summary a
+// closing timer or an eviction already took, so none is still being written when it returns. Every Add
+// happens under mu before Flush sets open to nil under mu, or finds its window gone and adds nothing, so
+// Add never races Wait. Run it on graceful shutdown, before the audit sinks and the pool are closed.
 func (c *DenialCoalescer) Flush(ctx context.Context) {
 	c.mu.Lock()
 	ws := make([]*denialWindow, 0, len(c.open))
@@ -172,6 +184,7 @@ func (c *DenialCoalescer) Flush(ctx context.Context) {
 	for _, w := range ws {
 		c.summarise(ctx, w)
 	}
+	c.pending.Wait()
 }
 
 // summarise appends w's summary row when the window saw a repeat. count
