@@ -355,7 +355,8 @@ type runOutputResponse struct {
 // (409); a final row, served on any replica with no manifest and no lease
 // (200); a live read of an uncovered run (503, ha-l2.0's refusal); a live
 // tail in this process (200); the live chunks another replica wrote (200); a pending row
-// with nothing to read (409, read again shortly); for recordingReader's callers
+// with nothing to read (409, read again shortly; a portal reading a terminal run is answered
+// as for no row instead: portalReadsAsNoRow); for recordingReader's callers
 // only, a run whose recording-derived output was erased (410, recording_erased);
 // an interactive run (409, which is also what a pane snapshot's non-reader
 // gets: only recordingReader's callers are served one); a run on a runner that
@@ -429,7 +430,7 @@ func (s *Server) handleRunOutput(w http.ResponseWriter, r *http.Request) {
 		}
 		found = false
 	}
-	if found && delegated && s.portalReadsAsNoRow(r.Context(), run, row) {
+	if found && delegated && portalReadsAsNoRow(run, row) {
 		found = false
 	}
 	// A final row was masked before it was stored, so it needs no manifest here:
@@ -515,13 +516,15 @@ func sourceWithheld(row store.RunOutput, reader, commandReader bool) bool {
 
 // portalReadsAsNoRow is whether a portal's read answers row as a run with no row: an empty capture gap, whatever
 // capture left it (a gap written before its source was kept may stand for a recording that failed or was erased),
-// and a row still pending on a terminal run whose output can only come from its recording. A tail or chunks are
-// still served after it, so stdout that was captured is never hidden.
-func (s *Server) portalReadsAsNoRow(ctx context.Context, run types.AgentRun, row store.RunOutput) bool {
+// and any row still pending on a terminal run. A pending row's source does not say whether it waits on a recovery
+// from the run's recording, which the deployment may since have stopped configuring, or on stdout another replica
+// has not written, so none is told apart. A tail or chunks are still served after it, so stdout that was captured
+// is never hidden.
+func portalReadsAsNoRow(run types.AgentRun, row store.RunOutput) bool {
 	if row.CapturedAt != nil {
 		return row.CaptureGap && len(row.Output) == 0
 	}
-	return run.State.IsTerminal() && s.recordingOutputEnabled(ctx, run)
+	return run.State.IsTerminal()
 }
 
 // auditRunOutputRead is the audit action of an operator reading another person's recording-derived output.

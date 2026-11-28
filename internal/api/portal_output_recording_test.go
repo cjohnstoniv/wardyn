@@ -350,6 +350,51 @@ func TestPortalOutputRecording_LegacyEmptyGapsAreUnavailable(t *testing.T) {
 	wantNoRows(t, f.srv, authz.AuditAction)
 }
 
+// A recovery from the recording queued before the deployment stopped configuring recording leaves a pending row
+// that the read can no longer repair. It answers the issuer portal's grant as a run with no row does under the same
+// configuration, on the first read and the next, and so does a pending row no recovery was ever queued for: never
+// "still being captured". Captured stdout is still served.
+func TestPortalOutputRecording_PendingRowAfterRecordingIsDisabled(t *testing.T) {
+	f := newIssuerOutputFixture(t, false)
+	none := f.seed(nil)
+	queued, unqueued, captured := f.seed(nil), f.seed(nil), f.seed(nil)
+	for _, run := range []types.AgentRun{queued, unqueued, captured} {
+		if err := f.mem.InsertPendingRunOutput(t.Context(), run.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.mem.QueueRecordingRunOutput(t.Context(), queued.ID, 0, time.Minute, true); err != nil {
+		t.Fatal(err)
+	}
+	f.storeRow(captured.ID, store.RunOutput{Source: "stdout", Output: []byte("captured stdout\n")})
+	f.srv.cfg.RecordingStore = nil
+
+	want := f.answer(t, none.ID)
+	if want.code != http.StatusConflict || !strings.Contains(want.body, `"reason":"`+reasonRunOutputNotCaptured+`"`) || len(want.rows) != 1 {
+		t.Fatalf("no row = %+v, want 409 %s and one %s row", want, reasonRunOutputNotCaptured, auditRunOutputRefuse)
+	}
+	for name, id := range map[string]uuid.UUID{"queued recovery": queued.ID, "nothing queued": unqueued.ID} {
+		for _, try := range []string{"first", "next"} {
+			got := f.answer(t, id)
+			if got.code != want.code || got.ctype != want.ctype || got.body != want.body || !slices.Equal(got.rows, want.rows) {
+				t.Errorf("%s, %s read = %+v, want the no-row answer %+v", name, try, got, want)
+			}
+			if strings.Contains(got.body, "still being captured") {
+				t.Errorf("%s, %s read says the output is still being captured: %s", name, try, got.body)
+			}
+		}
+		if r, found := f.mem.row(id); !found || r.CapturedAt != nil {
+			t.Errorf("%s: row = %+v (found %v), want it left pending", name, r, found)
+		}
+	}
+	w := f.read(t, f.tok, captured.ID)
+	var got runOutputResponse
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Source != "stdout" || got.Output != "captured stdout\n" {
+		t.Errorf("captured stdout = %d %s, want 200 with its bytes", w.Code, w.Body)
+	}
+	wantNoRows(t, f.srv, authz.AuditAction)
+}
+
 // A pending row on a recording that can never give the output (erased, its read over budget, or unreadable)
 // answers the issuer portal's grant as a missing cast does, whether the stale sweep settled it after its give-up or
 // the read finds it still pending: the same status, content type and body, and the same one run.output.refuse
