@@ -26,12 +26,28 @@ import {
 import { useSecurityOperator, useUnitAdminOf } from "../../wardyn/operator-context";
 import { applyFrame, buildRunModel, buildUnitRunModel, carryLive, projectionFor, withBase, type Impact, type RunScene, type Tone } from "./walls-model";
 
+// Every topology key carries the scope it is read under (wallsScope): a response read for another tier or other
+// administered units sits under another key, so no list or scene is ever built from it.
 export const WALLS_KEYS = {
-  summary: ["walls", "topology", "summary"] as const,
+  summary: (scope: string) => ["walls", "topology", "summary", scope] as const,
   // The unit list and a unit admin's run read this one key, so opening a run reuses the list's page.
-  full: ["walls", "topology", "full"] as const,
+  full: (scope: string) => ["walls", "topology", "full", scope] as const,
   run: (id: string) => ["walls", "run", id] as const,
 };
+
+/** The administered units as a set: sorted and without repeats, so only a change of the set changes it. */
+const adminKeyOf = (ids: readonly string[]): string => [...new Set(ids)].sort().join("\n");
+
+/** The scope a topology read is authorised for: the viewer's tier and the set of units they administer. */
+export function wallsScope(securityOperator: boolean, adminUnitIds: readonly string[]): string {
+  return `${securityOperator ? "security" : "unit"}|${adminKeyOf(adminUnitIds)}`;
+}
+
+function useWallsScope(): { scope: string; adminKey: string } {
+  const security = useSecurityOperator();
+  const ids = useUnitAdminOf().map((u) => u.unit_id);
+  return { scope: wallsScope(security, ids), adminKey: adminKeyOf(ids) };
+}
 
 const STALE_MS = 20_000;
 /** The base refresh: every read is redone this often while the screen is open. */
@@ -172,10 +188,10 @@ function useStop(): [stop: { notFound: boolean; reason: string } | null, stopped
   return [stop, stoppedRef, setStop];
 }
 
-function useTopology(edges: "summary" | "full", on: boolean, stopped: boolean, stoppedRef: React.RefObject<boolean>) {
+function useTopology(edges: "summary" | "full", scope: string, on: boolean, stopped: boolean, stoppedRef: React.RefObject<boolean>) {
   return useQuery(
     {
-      queryKey: edges === "full" ? WALLS_KEYS.full : WALLS_KEYS.summary,
+      queryKey: edges === "full" ? WALLS_KEYS.full(scope) : WALLS_KEYS.summary(scope),
       queryFn: () => call("topology", () => stoppedRef.current, () => wallsView.topology({ edges })),
       enabled: on && !stopped,
       staleTime: STALE_MS,
@@ -189,16 +205,17 @@ function useTopology(edges: "summary" | "full", on: boolean, stopped: boolean, s
 /** /admin/walls: the security tier reads the summary topology, a unit admin the full one their runs open from. */
 export function useWallsList(): WallsListStore {
   const unitKey = useWallsProjection() === "unit";
+  const { scope } = useWallsScope();
   const [stop, stoppedRef, setStop] = useStop();
-  const q = useTopology(unitKey ? "full" : "summary", true, stop !== null, stoppedRef);
+  const q = useTopology(unitKey ? "full" : "summary", scope, true, stop !== null, stoppedRef);
   // A refused read wins over the rows read before it, from the render that first sees it: the query keeps its last
   // data on an error, so the rows are hidden here and the refused snapshot is dropped from the cache.
   const refused = ends(q.error);
   React.useEffect(() => {
     if (!refused) return;
     setStop(false, reasonOf(q.error));
-    queryClient.removeQueries({ queryKey: unitKey ? WALLS_KEYS.full : WALLS_KEYS.summary, exact: true });
-  }, [refused, q.error, setStop, unitKey]);
+    queryClient.removeQueries({ queryKey: unitKey ? WALLS_KEYS.full(scope) : WALLS_KEYS.summary(scope), exact: true });
+  }, [refused, q.error, setStop, unitKey, scope]);
   const projection = projectionFor(useSecurityOperator(), q.data?.scope);
   const topology = stop || refused ? null : (q.data ?? null);
   let status: WallsStatus;
@@ -252,11 +269,11 @@ const NO_COUNTERS = {} as WallsAnyCounters;
 /** /admin/walls/runs/:id. The security tier reads GET /runs/{id}/walls; a unit admin reads the run from the
  *  topology key the list shares, never that route. Both follow the run stream for motion. */
 export function useWallsRun(id: string): WallsRunStore {
+  const { scope: scopeKey, adminKey } = useWallsScope();
   // The scope the list last read, once per mount: it cannot change while this run is open.
-  const [scope] = React.useState(() => queryClient.getQueryData<WallsTopology>(WALLS_KEYS.summary)?.scope);
+  const [scope] = React.useState(() => queryClient.getQueryData<WallsTopology>(WALLS_KEYS.summary(scopeKey))?.scope);
   const projection = useWallsProjection(scope);
   const unit = projection === "unit";
-  const adminOf = useUnitAdminOf();
   const [stop, stoppedRef, setStop] = useStop();
   const stopped = stop !== null;
 
@@ -271,12 +288,12 @@ export function useWallsRun(id: string): WallsRunStore {
     },
     queryClient,
   );
-  const topoQ = useTopology("full", unit, stopped, stoppedRef);
+  const topoQ = useTopology("full", scopeKey, unit, stopped, stoppedRef);
   const first = unit ? topoQ.data : undefined;
   const onFirst = first?.runs.items.find((r) => r.id === id);
   const findQ = useQuery(
     {
-      queryKey: [...WALLS_KEYS.full, "find", id, first?.as_of ?? ""],
+      queryKey: [...WALLS_KEYS.full(scopeKey), "find", id, first?.as_of ?? ""],
       queryFn: () => findOnPages(first!, id, () => stoppedRef.current),
       enabled: !!first && !onFirst && !!first.runs.next_cursor && !stopped,
       staleTime: Infinity,
@@ -301,9 +318,9 @@ export function useWallsRun(id: string): WallsRunStore {
     else if (ends(failed)) {
       setStop(statusOf(failed) !== 401, reasonOf(failed));
       // The refused base is dropped from the cache, so no later mount starts from it.
-      queryClient.removeQueries({ queryKey: unit ? WALLS_KEYS.full : WALLS_KEYS.run(id), exact: true });
+      queryClient.removeQueries({ queryKey: unit ? WALLS_KEYS.full(scopeKey) : WALLS_KEYS.run(id), exact: true });
     }
-  }, [absent, failed, setStop, unit, id]);
+  }, [absent, failed, setStop, unit, id, scopeKey]);
   // A continuation page from a snapshot that expired: read page 1 again, which starts a new snapshot.
   React.useEffect(() => {
     if (reasonOf(findQ.error) === "walls_snapshot_gone") refetchBase();
@@ -317,13 +334,12 @@ export function useWallsRun(id: string): WallsRunStore {
     if (findQ.data && !findQ.isPlaceholderData) return { kind: "unit", units: first.units, ...findQ.data };
     return null;
   }, [unit, runQ.data, first, onFirst, findQ.data, findQ.isPlaceholderData]);
-  const adminKey = adminOf.map((u) => u.unit_id).join("\n");
   const adminIds = React.useMemo(() => (adminKey ? adminKey.split("\n") : []), [adminKey]);
 
   // The scene belongs to the viewer it was built for. A scene built for another key (the other projection, another
-  // run, or other administered units) is never returned, from the first render after the change: it waits for a
-  // rebuild from this viewer's own read.
-  const sceneKey = unit ? `unit:${id}:${adminKey}` : `security:${id}`;
+  // run, or another set of administered units) is never returned, from the first render after the change: it waits
+  // for a rebuild from a read made under this viewer's scope.
+  const sceneKey = unit ? `unit:${id}:${scopeKey}` : `security:${id}`;
   const sceneRef = React.useRef<{ key: string; scene: RunScene } | null>(null);
   const [built, setBuilt] = React.useState<{ key: string; scene: RunScene } | null>(null);
   React.useEffect(() => {
@@ -360,6 +376,7 @@ export function useWallsRun(id: string): WallsRunStore {
   };
   const refetchRef = React.useRef(refetchBase);
   refetchRef.current = refetchBase;
+  // A new scene key (another viewer scope) retires the stream opened for the last one and opens a fresh one.
   React.useEffect(() => {
     if (stopped) return;
     let alive = true;
@@ -409,7 +426,7 @@ export function useWallsRun(id: string): WallsRunStore {
       if (timer) clearTimeout(timer);
       close?.();
     };
-  }, [id, stopped, stoppedRef]);
+  }, [id, stopped, stoppedRef, sceneKey]);
 
   // Ready only for a scene built for this viewer's key, and never once a refusal or a fresh snapshot without the
   // run is in hand: each of those shows in the render that first sees it, not after an effect.

@@ -8,7 +8,7 @@
 // The draw-call sample: a tier or renderer change starts a fresh window, each sample names the tier that drew it,
 // and the budget check holds only for a sample of the tier under test.
 import { describe, expect, it } from "vitest";
-import { type CallSample, createCallSampler, sampleInBudget } from "./draw-calls";
+import { type BudgetCheck, type CallSample, budgetStep, createCallSampler, sampleInBudget } from "./draw-calls";
 
 function run(frames: [quality: "high" | "low", renderer: object, calls: number, at: number][]): CallSample[] {
   const out: CallSample[] = [];
@@ -63,5 +63,28 @@ describe("the draw-call sample", () => {
     ]);
     expect(sampleInBudget(out[1], "high", 14, 150)).toBe(true);
     expect(sampleInBudget(null, "high", 14, 150)).toBe(false);
+  });
+});
+
+// The browser check reads one sample per poll; this folds the samples it would read, in order.
+function check(samples: (CallSample | null)[], quality: "high" | "low", above: number, atMost: number): BudgetCheck {
+  return samples.reduce<BudgetCheck>((c, s) => budgetStep(c, s, quality, above, atMost), { verdict: "wait", sample: null });
+}
+
+describe("the budget check over successive samples", () => {
+  it("Low then High: Low samples and a High one still drawing are waited out; the first High one above passes", () => {
+    const pass = { calls: 40, quality: "high" } as const;
+    expect(check([null, { calls: 6, quality: "low" }, { calls: 10, quality: "high" }, pass, { calls: 900, quality: "high" }], "high", 14, 150)).toEqual({
+      verdict: "pass",
+      sample: pass,
+    });
+    expect(check([{ calls: 6, quality: "low" }], "high", 14, 150).verdict).toBe("wait");
+  });
+
+  it("a first High sample over budget fails at once, and no later sample within budget replaces it", () => {
+    const over = { calls: 200, quality: "high" } as const;
+    expect(check([{ calls: 6, quality: "low" }, over, { calls: 40, quality: "high" }], "high", 14, 150)).toEqual({ verdict: "fail", sample: over });
+    // The same holds at Low.
+    expect(check([{ calls: 151, quality: "low" }, { calls: 6, quality: "low" }], "low", 0, 150).verdict).toBe("fail");
   });
 });

@@ -6,7 +6,7 @@
 import type { Locator } from "@playwright/test";
 import { expect, gotoConsole, navToRoute, test } from "./fixtures";
 import { WALLS_VIEW as C } from "../src/app/components/wardyn/copy/walls-view";
-import { type CallSample, type DrawTier, sampleInBudget } from "../src/app/components/screens/walls/canvas/draw-calls";
+import { type BudgetCheck, type CallSample, type DrawTier, budgetStep, sampleInBudget } from "../src/app/components/screens/walls/canvas/draw-calls";
 import { WALLS_LIST_RUN_IDS, WALLS_PATH_HOSTS, WALLS_RUN_ID, mockWalls, recordRequests } from "./walls-fixtures";
 
 // The Walls view's run scene and list against fixed walls bodies: the canvas draws (its pixels differ from the slot
@@ -16,27 +16,34 @@ import { WALLS_LIST_RUN_IDS, WALLS_PATH_HOSTS, WALLS_RUN_ID, mockWalls, recordRe
 
 const RUN_PATH = `/admin/walls/runs/${WALLS_RUN_ID}`;
 
-// The scene's latest draw-call sample and the tier that drew it. A tier change starts a fresh sample, so waiting for
-// one tagged with the tier under test never reads the last tier's frames.
-async function sampleOf(slot: Locator): Promise<CallSample | null> {
-  const el = slot.locator("[data-walls-calls]");
-  if ((await el.count()) === 0) return null;
-  const calls = await el.getAttribute("data-walls-calls");
-  const quality = await el.getAttribute("data-walls-calls-quality");
-  return calls === null || (quality !== "high" && quality !== "low") ? null : { calls: Number(calls), quality };
+// The scene's latest draw-call sample and the tier that drew it, both attributes read in one browser call so a frame
+// between two reads can never pair one tier's count with the other's label. A tier change starts a fresh sample, so
+// waiting for one tagged with the tier under test never reads the last tier's frames.
+function sampleOf(slot: Locator): Promise<CallSample | null> {
+  return slot.evaluate((root): CallSample | null => {
+    const el = root.querySelector("[data-walls-calls]");
+    const calls = el?.getAttribute("data-walls-calls") ?? null;
+    const quality = el?.getAttribute("data-walls-calls-quality");
+    return calls === null || (quality !== "high" && quality !== "low") ? null : { calls: Number(calls), quality };
+  });
 }
 
-// Waits for a sample tagged with the tier under test and above `above`, then holds it to the budget: a sample over
-// `atMost` fails at once rather than being waited out.
+// Reads one sample per poll until budgetStep decides, then holds that same sample to the budget: a sample of the
+// tier under test over `atMost` fails at once rather than being waited out.
 async function expectSampleInBudget(slot: Locator, quality: DrawTier, above: number, atMost: number): Promise<void> {
+  let c: BudgetCheck = { verdict: "wait", sample: null };
   await expect
-    .poll(async () => {
-      const s = await sampleOf(slot);
-      return s?.quality === quality && s.calls > above;
-    }, { timeout: 10_000 })
-    .toBe(true);
-  const s = await sampleOf(slot);
-  expect(sampleInBudget(s, quality, above, atMost), `draw calls at ${quality}: ${JSON.stringify(s)}`).toBe(true);
+    .poll(
+      async () => {
+        c = budgetStep(c, await sampleOf(slot), quality, above, atMost);
+        return c.verdict;
+      },
+      { timeout: 10_000 },
+    )
+    .not.toBe("wait");
+  const msg = `draw calls at ${quality}: ${JSON.stringify(c)}`;
+  expect(c.verdict, msg).toBe("pass");
+  expect(sampleInBudget(c.sample, quality, above, atMost), msg).toBe(true);
 }
 
 test.describe("walls: the run scene", () => {

@@ -14,7 +14,7 @@ import { queryClient } from "../../../lib/query-client";
 import type { RunWalls, WallsCounters, WallsFrame, WallsRunItem, WallsTopology, WallsUnitCounters } from "../../../lib/api/walls-view";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { WALLS_VIEW as C } from "../../wardyn/copy/walls-view";
-import { WALLS_BASE_MS, WALLS_KEYS, useWallsList, useWallsPrefs, useWallsRun, type WallsListStore, type WallsRunStore } from "./walls-store";
+import { WALLS_BASE_MS, WALLS_KEYS, useWallsList, useWallsPrefs, useWallsRun, wallsScope, type WallsListStore, type WallsRunStore } from "./walls-store";
 import { WallsScreen } from "./walls-screen";
 
 const who = vi.hoisted(() => ({ security: true, adminOf: [] as { unit_id: string; unit_name: string }[] }));
@@ -174,6 +174,8 @@ const asUnitAdmin = () => {
   who.security = false;
   who.adminOf = [{ unit_id: "u1", unit_name: "Payments" }];
 };
+/** The topology key asUnitAdmin's reads sit under. */
+const UNIT_SCOPE = wallsScope(false, ["u1"]);
 
 describe("walls store: what each projection calls", () => {
   it("a unit admin never calls GET /runs/{id}/walls, after notice, gap and reopen too", async () => {
@@ -349,7 +351,7 @@ function withSnapshot() {
     all,
     useProbe: () => {
       const r = useWallsRun(RUN);
-      all.push({ ...r, items: queryClient.getQueryData<WallsTopology>(WALLS_KEYS.full)?.runs.items.length });
+      all.push({ ...r, items: queryClient.getQueryData<WallsTopology>(WALLS_KEYS.full(UNIT_SCOPE))?.runs.items.length });
       return r;
     },
     firstEmpty: () => {
@@ -426,7 +428,7 @@ describe("walls store: a list refused after it was read", () => {
     expect(seen.at(-1)).toEqual({ kind: "error", rows: 0 });
     expect(document.querySelectorAll('[data-row="run"]')).toHaveLength(0);
     expect(document.body.textContent).toContain(C.READ_FAILED);
-    expect(queryClient.getQueryData(WALLS_KEYS.full)).toBeUndefined();
+    expect(queryClient.getQueryData(WALLS_KEYS.full(UNIT_SCOPE))).toBeUndefined();
     const n = calls.length;
     await tick(600_000);
     expect(calls).toHaveLength(n);
@@ -480,6 +482,98 @@ describe("walls store: a run view's scene belongs to its viewer", () => {
     const first = seen.firstEmpty();
     expect([first.status, first.scene]).toEqual([{ kind: "notFound" }, null]);
     expect(seen.all.filter((r) => r.status.kind === "ready")).toEqual([]);
+  });
+});
+
+describe("walls store: a unit admin who loses one of two units on the same route", () => {
+  const RUN_A = "a1a1a1a1-0000-0000-0000-00000000000a";
+  const RUN_B = "b2b2b2b2-0000-0000-0000-00000000000b";
+  // A response read while the viewer administered units A and B: one run and one host in each.
+  const both = (): WallsTopology =>
+    topology({
+      units: [
+        { id: "ua", name: "Alpha", depth: 0, egress_mode: "allowlist" },
+        { id: "ub", name: "Bravo", depth: 0, egress_mode: "allowlist" },
+      ],
+      runs: { items: [item({ id: RUN_A, unit_id: "ua", counters: unitCounters() }), item({ id: RUN_B, unit_id: "ub", counters: unitCounters() })] },
+      edges: {
+        run_host: [
+          { run_id: RUN_A, host: "a-host.example", port: 443, counters: unitCounters() },
+          { run_id: RUN_B, host: "b-host.example", port: 443, counters: unitCounters() },
+        ],
+      },
+    });
+  // Unit A's run id, unit name and host.
+  const OF_A = /a1a1a1a1|Alpha|a-host\.example/;
+  const reads = {
+    stalled: () => new Promise<Response>(() => {}),
+    refused: () => json({ error: "Forbidden", reason: "forbidden" }, 403),
+  };
+
+  it("the scope key changes with the tier or the set of units, never with their order", () => {
+    const ab = wallsScope(false, ["ua", "ub"]);
+    expect([wallsScope(false, ["ub", "ua"]), wallsScope(false, ["ua", "ub", "ua"])]).toEqual([ab, ab]);
+    const others = [wallsScope(false, ["ub"]), wallsScope(false, ["ua", "ub", "uc"]), wallsScope(false, ["uc"]), wallsScope(false, []), wallsScope(true, ["ua", "ub"])];
+    expect(new Set([ab, ...others]).size).toBe(6);
+  });
+
+  it.each([
+    ["the list", "/admin/walls", "stalled"],
+    ["the list", "/admin/walls", "refused"],
+    ["the run view", `/admin/walls/runs/${RUN_A}`, "stalled"],
+    ["the run view", `/admin/walls/runs/${RUN_A}`, "refused"],
+  ] as const)("%s at %s, with the replacement read %s, never shows unit A", async (view, path, read) => {
+    who.security = false;
+    who.adminOf = [
+      { unit_id: "ua", unit_name: "Alpha" },
+      { unit_id: "ub", unit_name: "Bravo" },
+    ];
+    respond = () => json(both());
+    const seen: { kind: string; text: string }[] = [];
+    const ListProbe = () => {
+      const s = useWallsList();
+      seen.push({ kind: s.status.kind, text: JSON.stringify(s.topology) });
+      return null;
+    };
+    const RunProbe = () => {
+      const s = useWallsRun(RUN_A);
+      seen.push({ kind: s.status.kind, text: JSON.stringify(s.scene) });
+      return null;
+    };
+    const tree = () =>
+      React.createElement(
+        MemoryRouter,
+        { initialEntries: [path] },
+        React.createElement(view === "the list" ? ListProbe : RunProbe),
+        React.createElement(
+          Routes,
+          null,
+          React.createElement(Route, { path: "/admin/walls", element: React.createElement(WallsScreen) }),
+          React.createElement(Route, { path: "/admin/walls/runs/:id", element: React.createElement(WallsScreen) }),
+        ),
+      );
+    const screen = render(tree());
+    await tick(0);
+    // The A+B response is in the cache and on the screen.
+    expect(seen.at(-1)!.kind).toBe("ready");
+    expect(document.body.textContent).toMatch(OF_A);
+    const opened = FakeSource.all.length;
+
+    respond = (url) => (isTopology(url) ? reads[read]() : defaultRespond(url));
+    who.adminOf = [{ unit_id: "ub", unit_name: "Bravo" }];
+    const from = seen.length;
+    screen.rerender(tree());
+    expect(seen.length).toBeGreaterThan(from);
+    expect(seen[from].kind).not.toBe("ready");
+    expect(seen[from].text).not.toMatch(OF_A);
+    expect(document.body.textContent).not.toMatch(OF_A);
+    await tick(WALLS_BASE_MS * 2);
+    expect(count(isTopology)).toBeGreaterThanOrEqual(2);
+    expect(seen.slice(from).filter((s) => s.kind === "ready" || OF_A.test(s.text))).toEqual([]);
+    expect(document.body.textContent).not.toMatch(OF_A);
+    expect(seen.at(-1)!.kind).toBe(read === "stalled" ? "loading" : view === "the list" ? "error" : "notFound");
+    // The streams opened for the A+B scope are closed.
+    expect(FakeSource.all.slice(0, opened).filter((s) => !s.closed)).toEqual([]);
   });
 });
 

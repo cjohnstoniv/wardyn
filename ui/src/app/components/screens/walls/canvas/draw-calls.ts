@@ -48,3 +48,17 @@ export function createCallSampler(publish: (s: CallSample) => void): CallSampler
 export function sampleInBudget(s: CallSample | null, quality: DrawTier, above: number, atMost: number): boolean {
   return !!s && s.quality === quality && s.calls > above && s.calls <= atMost;
 }
+
+/** A budget check over samples read one at a time: it waits until one is tagged with the tier under test and has
+ *  more than `above` calls, and that same sample passes or fails it. Over `atMost` fails at once, whatever follows. */
+export interface BudgetCheck {
+  verdict: "wait" | "pass" | "fail";
+  sample: CallSample | null;
+}
+
+export function budgetStep(prev: BudgetCheck, s: CallSample | null, quality: DrawTier, above: number, atMost: number): BudgetCheck {
+  if (prev.verdict !== "wait") return prev;
+  if (!s || s.quality !== quality) return { verdict: "wait", sample: s };
+  if (s.calls > atMost) return { verdict: "fail", sample: s };
+  return { verdict: s.calls > above ? "pass" : "wait", sample: s };
+}

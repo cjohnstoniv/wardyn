@@ -360,7 +360,8 @@ describe("walls model", () => {
     expect(scene.projection).toBe("unit");
     expect(scene.strata.map((s) => s.label)).toEqual(["Payments", "Finance"]);
     expect(scene.strata.every((s) => s.tone === "border")).toBe(true);
-    expect(buildUnitRunModel(item(), units, [], ["not-in-chain"]).strata.map((s) => s.label)).toEqual(["Payments"]);
+    const outside = buildUnitRunModel(item(), units, edges, ["not-in-chain"]);
+    expect([outside.strata, outside.paths, outside.exits]).toEqual([[], [], []]);
     expect(scene.paths.map((p) => [p.label, p.to])).toEqual([
       ["a.example", ORG_EXIT_ID],
       ["b.example:8443", ORG_EXIT_ID],

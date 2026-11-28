@@ -490,7 +490,8 @@ function hostPath(host: string, port: number | undefined, source: string): Scene
 }
 
 /** The scene of one topology run for a unit admin: traffic only. Strata are the run's own unit and its ancestors up
- *  to the first one the caller administers; every path lands on one org exit; nothing else is drawn. */
+ *  to the first one the caller administers; every path lands on one org exit; nothing else is drawn. A run whose
+ *  chain reaches none of the caller's units is outside their scope: its scene has no strata, paths or exits. */
 export function buildUnitRunModel(item: WallsRunItem, units: WallsUnit[], edges: WallsEdge[], adminUnitIds: readonly string[]): RunScene {
   const scene = emptyScene("unit", item);
   const byId = new Map(units.map((u) => [u.id, u]));
@@ -508,7 +509,8 @@ export function buildUnitRunModel(item: WallsRunItem, units: WallsUnit[], edges:
     }
     cur = u.parent_id;
   }
-  const strata = (reached ? chain : chain.slice(0, 1)).map((u): SceneNode => {
+  if (!reached) return scene;
+  const strata = chain.map((u): SceneNode => {
     const l = safeLabel(u.name);
     return { id: `stratum:unit:${u.id}`, kind: "stratum", tone: "border", label: l.text, idn: l.idn, source: SRC.units };
   });
