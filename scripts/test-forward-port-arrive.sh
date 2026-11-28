@@ -1,0 +1,268 @@
+#!/usr/bin/env bash
+# Copyright 2025 The Wardyn Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# test-forward-port-arrive.sh — pins forward-port-arrive.sh in throwaway repos: a tag merge that
+# carries the patch's lines passes; one that drops a patch line, undoes a removal, or loses a
+# line that differs only in whitespace fails and names it; the release commit's own lines are
+# exempt unless it is already in the merge base's history; a row of <V>.arrive exempts one
+# finding only for its own destination, base and tag, and a row that exempts nothing fails; a
+# tag with no release commit, or two, fails; the run stays inside a minute on a 700-file tag.
+# The last block runs the helper over a real tag merge of this repo's history (skipped with a
+# printed SKIP when a clone lacks the objects).
+set -euo pipefail
+# Throwaway repos get no background git: auto-maintenance can write under .git while the EXIT trap runs rm -rf.
+export GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0=maintenance.auto GIT_CONFIG_VALUE_0=false GIT_CONFIG_KEY_1=gc.auto GIT_CONFIG_VALUE_1=0 GIT_CONFIG_KEY_2=gc.autoDetach GIT_CONFIG_VALUE_2=false
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ARRIVE="$ROOT/scripts/forward-port-arrive.sh"
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+fail() { echo "FAIL: $*" >&2; exit 1; }
+out="$TMP/out"
+AD="$TMP/arrive"; mkdir -p "$AD"
+
+REPO="$TMP/r"; mkdir -p "$REPO"; cd "$REPO"
+git init -q -b main .
+git config user.name t; git config user.email t@example.invalid; git config commit.gpgsign false
+mkdir -p scripts/doc-form.d
+commit() { git add -A && git commit -q -m "$1"; }
+head_sha() { git rev-parse HEAD; }
+
+# run_in DIR ARGS...: the helper, from DIR, with --dest ${DEST:-main} and the rows directory; output in $out, status in $rc
+run_in() { local d="$1"; shift; rc=0; (cd "$d" && "$ARRIVE" --dest "${DEST:-main}" --arrive-dir "$AD" "$@") >"$out" 2>&1 || rc=$?; }
+# want N what ARGS...: the helper in the main fixture repo exits N
+want() {
+  local n="$1" what="$2"; shift 2
+  run_in "$REPO" "$@"
+  [ "$rc" = "$n" ] || fail "$what: exit $rc, want $n: $(cat "$out")"
+  echo "ok: $what"
+}
+has() { grep -qxF -- "$1" "$out" || fail "$2: no line '$1': $(cat "$out")"; }
+hasnot() { ! grep -qF -- "$1" "$out" || fail "$2: unexpected '$1': $(cat "$out")"; }
+hasin() { grep -qF -- "$1" "$out" || fail "$2: output lacks '$1': $(cat "$out")"; }
+row() { printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$@"; }  # row PATH LINE DEST BASE TAG REASON
+setrows() { rm -f "$AD"/*; [ $# -eq 0 ] || { local v="$1"; shift; cat >"$AD/$v.arrive"; }; }
+
+# ---- the fixture: C0, a release branch with a patch, a release commit and an annotated tag, and a main that moved
+printf 'one\n' >patch.txt
+printf 'x\nx\ny\n' >dup.txt
+printf 's1\n' >shared.txt
+printf 'a\n\tindented\nb\n' >tabs.txt
+printf '  p\np\n' >ws.txt
+printf '1.2.2\n' >VERSION
+printf 'budget 10\n' >scripts/doc-form.d/A.budget
+printf 'm0\n' >main.txt
+printf 'i0\n' >ident.txt
+commit C0; C0="$(head_sha)"
+
+git checkout -q -b rel
+printf 'one\ntwo\n' >patch.txt
+printf 'x\ny\n' >dup.txt
+printf 's1\ns2\n' >shared.txt
+printf 'a\nb\n' >tabs.txt
+printf 'p\n' >ws.txt
+commit "patch"
+printf '1.2.3\n' >VERSION; printf 'budget 11\n' >scripts/doc-form.d/A.budget
+commit "release: 1.2.3"
+git tag -a -m v1.2.3 v1.2.3
+TAGC="$(git rev-parse 'v1.2.3^{commit}')"
+
+# a release commit that sits above no `release:` commit, and one that has two
+git checkout -q -b rel4 "$C0"; printf 'x\n' >r4.txt; commit "no release commit here"; git tag -a -m v1.2.4 v1.2.4
+git checkout -q -b rel5 "$C0"; printf '1.2.5\n' >VERSION; commit "release: 1.2.5"; printf '1.2.5\n\n' >VERSION; commit "release: 1.2.5"; git tag -a -m v1.2.5 v1.2.5
+
+# a line both sides change identically
+git checkout -q -b rel2 "$C0"; printf 'i0\nz\n' >ident.txt; commit "ident patch"
+printf '1.2.6\n' >VERSION; commit "release: 1.2.6"; git tag -a -m v1.2.6 v1.2.6
+TAG6C="$(git rev-parse 'v1.2.6^{commit}')"
+
+git checkout -q main
+printf 'm1\n' >main.txt
+printf 'a\n\tindented\nb\nm4\n' >tabs.txt
+printf 's1\nm2\n' >shared.txt
+printf 'x\nx\ny\nm3\n' >dup.txt
+printf '1.3.0\n' >VERSION
+printf 'budget 12\n' >scripts/doc-form.d/A.budget
+printf 'i0\nz\n' >ident.txt
+commit "main moves on"
+BASE="$(head_sha)"
+
+# resolve_good: the clean resolution of a v1.2.3 tag merge
+resolve_good() {
+  printf 'one\ntwo\n' >patch.txt
+  printf 's1\ns2\nm2\n' >shared.txt
+  printf 'x\ny\nm3\n' >dup.txt
+  printf 'a\nb\nm4\n' >tabs.txt
+  printf 'p\n' >ws.txt
+  printf '1.3.0\n' >VERSION
+  printf 'budget 12\n' >scripts/doc-form.d/A.budget
+}
+# variant NAME TAG EDITFN: a --no-commit merge of TAG onto BASE, resolved as GOOD, then EDITFN; the commit is $NAME's sha
+variant() {
+  local name="$1" tag="$2" edit="${3:-:}"
+  git checkout -q -b "v-$name" "$BASE"
+  git merge -q --no-ff --no-commit "$tag" >/dev/null 2>&1 || [ -f .git/MERGE_HEAD ] || fail "fixture: merge of $tag for $name did not start"
+  resolve_good; "$edit"
+  git add -A; git commit -q -m "merge $tag ($name)"
+  eval "$name=\$(head_sha)"
+  git checkout -q main
+}
+e_dropa() { printf 'one\n' >patch.txt; }
+e_dropb() { printf 's1\nm2\n' >shared.txt; }
+e_undone() { printf 'x\nx\ny\nm3\n' >dup.txt; }
+e_undonetab() { printf 'a\n\tindented\nb\nm4\n' >tabs.txt; }
+e_ws() { printf '  p\n' >ws.txt; }
+variant GOOD v1.2.3
+variant DROPA v1.2.3 e_dropa
+variant DROPB v1.2.3 e_dropb
+variant UNDONE v1.2.3 e_undone
+variant UNDONETAB v1.2.3 e_undonetab
+variant WS v1.2.3 e_ws
+
+# IDENT: the merge of v1.2.6 keeps one z; the tag's patch and main's are the same line
+git checkout -q -b v-IDENT "$BASE"
+git merge -q --no-ff --no-commit v1.2.6 >/dev/null 2>&1 || [ -f .git/MERGE_HEAD ] || fail "fixture: IDENT merge did not start"
+printf 'i0\nz\n' >ident.txt; printf '1.3.0\n' >VERSION
+git add -A; git commit -q -m "merge v1.2.6"; IDENT="$(head_sha)"; git checkout -q main
+
+# ---- part 1 plants
+setrows
+want 0 "GOOD: the release commit's lines and the budget line are exempt" v1.2.3 "$BASE" "$GOOD"
+hasin "forward-port-arrive: PASS (" "GOOD"
+grep -qxF 1.2.3 <(git show "$GOOD:VERSION") && fail "fixture: GOOD carries the tag's VERSION"
+git show "$GOOD:scripts/doc-form.d/A.budget" | grep -qxF 'budget 11' && fail "fixture: GOOD carries the tag's budget line"
+
+want 1 "DROP-A: a tag-only file without a patch line" v1.2.3 "$BASE" "$DROPA"
+has "patch.txt: patch line did not arrive: two" "DROP-A"
+want 1 "DROP-B: a both-sides file without a patch line" v1.2.3 "$BASE" "$DROPB"
+has "shared.txt: patch line did not arrive: s2" "DROP-B"
+want 1 "UNDONE: a removal the merge puts back" v1.2.3 "$BASE" "$UNDONE"
+has "dup.txt: patch removal undone: x" "UNDONE"
+want 1 "UNDONE-TAB: a removed line with a leading TAB is put back" v1.2.3 "$BASE" "$UNDONETAB"
+has "$(printf 'tabs.txt: patch removal undone: \tindented')" "UNDONE-TAB"
+want 1 "WS: lines that differ only in leading space are counted apart" v1.2.3 "$BASE" "$WS"
+has "ws.txt: patch removal undone:   p" "WS"
+hasnot "ws.txt: patch line did not arrive" "WS"
+
+want 1 "IDENT: a line both sides added identically (the rule's documented false positive)" v1.2.6 "$BASE" "$IDENT"
+has "ident.txt: patch line did not arrive: z" "IDENT"
+setrows 1.2.6 < <(row ident.txt z main "$BASE" "$TAG6C" "both sides added the same line")
+want 0 "IDENT with a line row bound to main, BASE and the tag" v1.2.6 "$BASE" "$IDENT"
+hasin "1 rows used" "IDENT row"
+
+# rows: DROP-B with a line row
+rb() { row shared.txt s2 "${1:-main}" "${2:-$BASE}" "${3:-$TAGC}" "the merge kept main's wording"; }
+setrows 1.2.3 < <(rb)
+want 0 "DROP-B with a correct line row" v1.2.3 "$BASE" "$DROPB"
+setrows 1.2.3 < <(rb release/0.11)
+want 1 "DROP-B with a row for another destination" v1.2.3 "$BASE" "$DROPB"
+hasin "void row (destination differs)" "destination row"
+setrows 1.2.3 < <(rb main "$C0")
+want 1 "DROP-B with a row for another base" v1.2.3 "$BASE" "$DROPB"
+hasin "void row (base differs)" "base row"
+setrows 1.2.3 < <(rb main "$BASE" "$C0")
+want 1 "DROP-B with a row for another tag commit" v1.2.3 "$BASE" "$DROPB"
+hasin "void row (tag differs)" "tag row"
+setrows 1.2.3 < <(row patch.txt two main "$BASE" "$TAGC" "r")
+want 1 "DROP-B with a row for another path stays red and the row is stale" v1.2.3 "$BASE" "$DROPB"
+hasin "stale arrive row" "stale other-path row"
+setrows 1.2.4 < <(rb)
+want 1 "a 1.2.4.arrive file is ignored while checking 1.2.3" v1.2.3 "$BASE" "$DROPB"
+setrows 1.2.3 < <(row tabs.txt "$(printf '\tindented')" main "$BASE" "$TAGC" "main keeps the indented line")
+want 0 "UNDONE-TAB with a row whose line starts with a TAB" v1.2.3 "$BASE" "$UNDONETAB"
+
+# rows that are malformed or stale
+setrows 1.2.3 < <(row shared.txt s2 main "$BASE" "$TAGC" "an arriving line")
+want 1 "GOOD with a row for a line that arrives is stale" v1.2.3 "$BASE" "$GOOD"
+hasin "stale arrive row, the merge does not need it: shared.txt: s2" "stale row"
+setrows 1.2.3 < <(printf 'shared.txt\ts2\tmain\t%s\t%s\n' "$BASE" "$TAGC")
+want 1 "a row with 5 fields" v1.2.3 "$BASE" "$GOOD"
+hasin "want path<TAB>line<TAB>destination<TAB>base<TAB>tag<TAB>reason" "5-field row"
+for reason in '' ' ' '-' 'n/a' 'N/A'; do
+  setrows 1.2.3 < <(row shared.txt s2 main "$BASE" "$TAGC" "$reason")
+  want 1 "a row with the reason '$reason'" v1.2.3 "$BASE" "$GOOD"
+done
+setrows 1.2.3 < <(row shared.txt s2 main "${BASE:0:39}" "$TAGC" "r")
+want 1 "a row whose base is 39 hex" v1.2.3 "$BASE" "$GOOD"
+setrows 1.2.3 < <(row shared.txt s2 main "${BASE^^}" "$TAGC" "r")
+want 1 "a row whose base is uppercase" v1.2.3 "$BASE" "$GOOD"
+setrows 1.2.3 < <(row shared.txt s2 main "$BASE" "${TAGC:0:39}" "r")
+want 1 "a row whose tag is 39 hex" v1.2.3 "$BASE" "$GOOD"
+setrows 1.2.3 < <(row shared.txt s2 main "$BASE" "${TAGC^^}" "r")
+want 1 "a row whose tag is uppercase" v1.2.3 "$BASE" "$GOOD"
+setrows 1.2.3 < <(row shared.txt s2 '' "$BASE" "$TAGC" "r")
+want 1 "a row with an empty destination" v1.2.3 "$BASE" "$GOOD"
+setrows 1.2.3 < <(printf '# a comment\n\n')
+want 0 "comments and blank lines in the rows file are ignored" v1.2.3 "$BASE" "$GOOD"
+setrows
+
+# the release commit
+want 1 "no release commit (v1.2.4)" v1.2.4 "$BASE" "$GOOD"
+hasin 'release: 1.2.4' "no release commit"
+want 1 "two release commits (v1.2.5)" v1.2.5 "$BASE" "$GOOD"
+hasin 'more than one' "two release commits"
+
+# usage and unresolvable input
+want 2 "a TAG that is no vX.Y.Z" 1.2.3 "$BASE" "$GOOD"
+rc=0; (cd "$REPO" && "$ARRIVE" v1.2.3 "$BASE" "$GOOD") >"$out" 2>&1 || rc=$?
+[ "$rc" = 2 ] || fail "no --dest: exit $rc, want 2"; echo "ok: no --dest"
+want 2 "an unresolvable BASE" v1.2.3 0000000000000000000000000000000000000001 "$GOOD"
+
+# R is already in the merge base's history: the merge keeps a line the tag removed and the release commit added
+RR="$TMP/rr"; mkdir -p "$RR"; cd "$RR"
+git init -q -b main .
+git config user.name t; git config user.email t@example.invalid; git config commit.gpgsign false
+printf 'n0\n' >notes.txt; printf '1.2.2\n' >VERSION; commit C0
+git checkout -q -b rel; printf 'n0\nrel-note\n' >notes.txt; printf '1.2.7\n' >VERSION; commit "release: 1.2.7"
+git checkout -q main; git merge -q --no-ff -m "main takes the release commit" rel
+printf 'n0\nrel-note\nm-note\n' >notes.txt; commit "main note"; RBASE="$(head_sha)"
+git checkout -q rel; printf 'n0\n' >notes.txt; commit "later: remove the note"; git tag -a -m v1.2.7 v1.2.7
+git checkout -q -b v-ranc "$RBASE"; git merge -q --no-ff --no-commit v1.2.7 >/dev/null 2>&1 || [ -f .git/MERGE_HEAD ] || fail "fixture: R-ancestor merge did not start"
+printf 'n0\nrel-note\nm-note\n' >notes.txt; git add -A; git commit -q -m "merge v1.2.7, keeping the note"; RANC="$(head_sha)"
+git checkout -q main
+run_in "$RR" v1.2.7 "$RBASE" "$RANC"
+[ "$rc" = 1 ] || fail "R an ancestor of the merge base: exit $rc, want 1: $(cat "$out")"
+has "notes.txt: patch removal undone: rel-note" "R-ancestor"
+echo "ok: R already in the merge base's history: the line it added is not exempt"
+cd "$REPO"
+
+# ---- a tag that changes 720 of 800 files: the run stays inside a minute
+LG="$TMP/lg"; mkdir -p "$LG"; cd "$LG"
+git init -q -b main .
+git config user.name t; git config user.email t@example.invalid; git config commit.gpgsign false
+mkdir -p d
+for i in $(seq 1 800); do { echo "orig-$i"; seq 2 20 | sed "s/^/line-$i-/"; } >"d/f$i.txt"; done
+printf '1.2.2\n' >VERSION; commit C0
+git checkout -q -b rel
+for i in $(seq 1 720); do sed -i "1s/.*/tag-$i/" "d/f$i.txt"; done
+commit patch
+printf '1.2.8\n' >VERSION; commit "release: 1.2.8"; git tag -a -m v1.2.8 v1.2.8
+git checkout -q main
+for i in $(seq 681 800); do sed -i "20s/.*/main-$i/" "d/f$i.txt"; done
+commit "main moves on"; LBASE="$(head_sha)"
+git checkout -q -b v-lg "$LBASE"; git merge -q --no-ff -m "merge v1.2.8" v1.2.8 >/dev/null; LGOOD="$(head_sha)"
+git checkout -q -b v-lgdrop "$LBASE"; git merge -q --no-ff --no-commit v1.2.8 >/dev/null 2>&1
+sed -i '1s/.*/orig-350/' d/f350.txt; git add -A; git commit -q -m "merge v1.2.8, dropping a line"; LDROP="$(head_sha)"
+git checkout -q main
+t0=$SECONDS; run_in "$LG" v1.2.8 "$LBASE" "$LGOOD"; t1=$((SECONDS - t0))
+[ "$rc" = 0 ] || fail "large clean merge: exit $rc, want 0: $(cat "$out")"
+echo "ok: large clean merge (720 tag-changed files) in ${t1}s"; [ "$t1" -lt 60 ] || fail "large clean merge took ${t1}s, want under 60"
+t0=$SECONDS; run_in "$LG" v1.2.8 "$LBASE" "$LDROP"; t2=$((SECONDS - t0))
+[ "$rc" = 1 ] || fail "large merge with a dropped line: exit $rc, want 1: $(cat "$out")"
+has "d/f350.txt: patch line did not arrive: tag-350" "large drop"
+echo "ok: large merge with a dropped line in file 350 in ${t2}s"; [ "$t2" -lt 60 ] || fail "large dropped-line run took ${t2}s, want under 60"
+cd "$REPO"
+
+# ---- the real record: v0.10.4 merged into train/0.11-w1 (evidence of no crash only)
+cd "$ROOT"
+if git cat-file -e bf6cb32ce7^{commit} 2>/dev/null && git rev-parse -q --verify 'refs/tags/v0.10.4^{commit}' >/dev/null; then
+  rc=0; "$ARRIVE" --dest main v0.10.4 bf6cb32ce7^1 bf6cb32ce7 >"$out" 2>&1 || rc=$?
+  [ "$rc" = 0 ] || [ "$rc" = 1 ] || fail "real record: exit $rc: $(cat "$out")"
+  echo "ok: real record v0.10.4 at bf6cb32ce7 exited $rc ($(grep -c . "$out") output lines)"
+else
+  echo "SKIP: real record (this clone lacks bf6cb32ce7 or v0.10.4)"
+fi
+cd "$TMP"
+
+echo "test-forward-port-arrive: ok"
