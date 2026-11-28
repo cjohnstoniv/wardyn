@@ -13,6 +13,7 @@ import { NR_SHARED } from "../../../wardyn/copy/new-run/shared";
 import { RAIL_CHECK } from "../../../wardyn/copy/new-run-rail";
 import { NEW_RUN_PATH } from "../../new-run-flow/draft/new-run-url";
 import { SUMMARY } from "../../run-detail/policy-tab-copy";
+import { PhoneDraftSheet } from "../composer-phone";
 import { useChecked } from "./checked-edits";
 import { sectionLabel } from "./part-card";
 import { carryKept, draftOf, flushEdits, mergeDropped, mergeProposal, RunEditor, type EditorProposal, type PartState } from "./run-editor";
@@ -633,5 +634,34 @@ describe("build-file parts and left-out hosts", () => {
     editor({ proposal: { parts: [], dropped: [{ host: "x.example", unit: "Payments", admin_change_approvals: 2 }] } });
     expect(screen.getByText(T.LEFT_OUT("x.example", "Payments"))).toBeInTheDocument();
     expect(screen.getByRole("button", { name: T.ASK_ADMIN })).toBeInTheDocument();
+  });
+});
+
+describe("a part discarded on the phone's draft sheet", () => {
+  const sheet = (open: boolean, proposal: EditorProposal, session: string) => (
+    <MemoryRouter>
+      <PhoneDraftSheet open={open} onClose={() => undefined}>
+        <RunEditor proposal={proposal} sessionId={session} />
+      </PhoneDraftSheet>
+    </MemoryRouter>
+  );
+
+  it("stays gone when the sheet is closed and opened again, and the next revision offers it again", async () => {
+    const session = SESSION();
+    const revision: EditorProposal = { ...PROPOSAL };
+    const view = render(sheet(true, revision, session));
+    await settle();
+    fireEvent.click(within(card("allowed_domains"), T.PART_DISCARD));
+    await settle();
+    expect(card("allowed_domains")).toBeNull();
+    view.rerender(sheet(false, revision, session));
+    view.rerender(sheet(true, revision, session));
+    await settle();
+    expect(card("allowed_domains")).toBeNull();
+    expect(card("eligible_grants")).not.toBeNull();
+    // A new assistant turn folds in a new proposal: a new revision, which offers every part it makes.
+    view.rerender(sheet(true, { ...PROPOSAL }, session));
+    await settle();
+    expect(card("allowed_domains")).not.toBeNull();
   });
 });

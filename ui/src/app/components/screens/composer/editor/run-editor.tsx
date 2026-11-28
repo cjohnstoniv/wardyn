@@ -85,9 +85,29 @@ export function mergeProposal(current: readonly PartState[], proposal: EditorPro
 // phone does not lose it.
 const kept = new Map<string, PartState[]>();
 
+// The sections the person discarded from the session's proposal, kept with the revision they were discarded from
+// (each proposal the stream folds in is its own object), so closing and opening the draft sheet, which merges the same
+// proposal again, does not offer them again. The next proposal, from a new turn, is a new revision and offers them.
+const discarded = new Map<string, { revision: EditorProposal; sections: ReadonlySet<string> }>();
+
+/** The proposal without the parts the person discarded from this revision of it. */
+function offered(sessionId: string | undefined, proposal: EditorProposal | null): EditorProposal | null {
+  const gone = sessionId ? discarded.get(sessionId) : undefined;
+  if (!proposal || gone?.revision !== proposal) return proposal;
+  return { ...proposal, parts: proposal.parts.filter((p) => !gone.sections.has(p.section)) };
+}
+
+function discard(sessionId: string | undefined, proposal: EditorProposal | null, section: string): void {
+  if (!sessionId || !proposal) return;
+  const was = discarded.get(sessionId);
+  discarded.set(sessionId, { revision: proposal, sections: new Set(was?.revision === proposal ? was.sections : []).add(section) });
+}
+
 /** A new session takes over from another (Try again): what the person accepted and edited goes with it. */
 export function carryKept(from: string, to: string): void {
   carryStarted(from, to);
+  const gone = discarded.get(from);
+  if (gone) discarded.set(to, gone);
   const parts = kept.get(from);
   if (!parts) return;
   kept.set(to, parts);
@@ -150,7 +170,7 @@ export interface RunEditorProps {
 
 export function RunEditor({ proposal, sessionId, target = { kind: "run" }, shownElsewhere = null, debounceMs = 400, footer, base, shape, recheck = 0, subject = "" }: RunEditorProps) {
   const navigate = useNavigate();
-  const [parts, setParts] = React.useState<PartState[]>(() => mergeProposal((sessionId && kept.get(sessionId)) || [], proposal));
+  const [parts, setParts] = React.useState<PartState[]>(() => mergeProposal((sessionId && kept.get(sessionId)) || [], offered(sessionId, proposal)));
   const [checks, setChecks] = React.useState<AssistantChecks | null>(null);
   const [busy, setBusy] = React.useState(false);
   // The checks could not be read, and the session could not take an edit: each stays until its own next success.
@@ -174,7 +194,7 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, shown
     return shapeRef.current ? shapeRef.current(merged) : merged;
   };
   React.useEffect(() => {
-    setParts((cur) => mergeProposal(cur, proposal));
+    setParts((cur) => mergeProposal(cur, offered(sessionId, proposal)));
     // A proposal that says something new asks again, so the strip is never the answer for an older draft.
     const said = JSON.stringify(proposal);
     if (proposal && said !== proposed.current) {
@@ -182,7 +202,7 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, shown
       setChanges((changed.current += 1));
     }
     proposed.current = said;
-  }, [proposal]);
+  }, [proposal, sessionId]);
   React.useEffect(() => {
     if (sessionId) kept.set(sessionId, parts);
   }, [sessionId, parts]);
@@ -293,7 +313,10 @@ export function RunEditor({ proposal, sessionId, target = { kind: "run" }, shown
           fromBuildFile={p.fromBuildFile}
           changedSince={p.changedSince === true}
           onAccept={() => act(p.section, (c) => ({ ...c, status: "accepted" }))}
-          onDiscard={() => act(p.section, () => null)}
+          onDiscard={() => {
+            discard(sessionId, proposal, p.section);
+            act(p.section, () => null);
+          }}
           onEdit={(value) => act(p.section, (c) => ({ ...c, value, status: "accepted", edited: !same(value, c.proposed), fromBuildFile: same(value, c.value) ? c.fromBuildFile : false }))}
         />
       ))}
