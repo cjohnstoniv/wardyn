@@ -5,17 +5,22 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // TestPG_GovernanceUnitCreateAtANamedID: with PUT creation on, a create at a fresh id goes through, directly
-// and held, while a create at a retired id, or at one an old portal pin or a pool use policy's unit subject
-// still names, is the PUT's 404, directly and when a held create is approved after the name appeared.
+// and held, while a create at a retired id, or at one an old portal pin, a pool use policy's unit subject, a
+// saved schedule's request or a workload's run_in still names, is the PUT's 404, directly and when a held
+// create is approved after the name appeared.
 func TestPG_GovernanceUnitCreateAtANamedID(t *testing.T) {
 	e := newGovEnv(t)
 	e.srv.cfg.GovernanceUnitPutCreates = true
@@ -44,6 +49,26 @@ func TestPG_GovernanceUnitCreateAtANamedID(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// A schedule or workload saved on a release before retired ids were kept, naming a unit deleted since
+	// with no run ever started: only its run_in still names the id.
+	scheduled := func(t *testing.T, id uuid.UUID) {
+		t.Helper()
+		now := time.Now()
+		if err := e.pg.CreateRunSchedule(ctx, store.RunSchedule{ID: uuid.New(), Owner: "sub-reuse-" + uuid.NewString()[:8], Every: "daily",
+			LocalTime: "09:00", TimeZone: "Europe/London", Request: json.RawMessage(`{"agent":"claude-code","run_in":"` + id.String() + `"}`),
+			Authority: json.RawMessage(`{"sub":"sub-reuse","groups":null}`), AuthorityAt: now, NextAt: now.Add(time.Hour)}, 100); err != nil {
+			t.Fatal(err)
+		}
+	}
+	workload := func(t *testing.T, id uuid.UUID) {
+		t.Helper()
+		// In a form the launch still reads as the id: braced, upper case, padded.
+		if _, err := e.pool.Exec(ctx, `INSERT INTO workloads (owner, name, source, run_in, intent, digest, created_by)
+			VALUES ('sub-reuse', $1, 'api', $2, '{}', 'seed', 'seed')`,
+			"reuse-"+id.String()[:8], " {"+strings.ToUpper(id.String())+"} "); err != nil {
+			t.Fatal(err)
+		}
+	}
 	retired := func(t *testing.T, id uuid.UUID) {
 		t.Helper()
 		if _, err := e.pool.Exec(ctx, `INSERT INTO retired_governance_units (unit_id) VALUES ($1)`, id); err != nil {
@@ -57,7 +82,7 @@ func TestPG_GovernanceUnitCreateAtANamedID(t *testing.T) {
 	held := e.pending(e.call(e.alice, http.MethodPut, unitPath(uuid.New()), profileBody("reuse-held-fresh", "pypi.org")))
 	e.approve(held.ID)
 
-	for name, seed := range map[string]func(*testing.T, uuid.UUID){"portal pin": pinned, "pool use policy": poolNamed, "retired": retired} {
+	for name, seed := range map[string]func(*testing.T, uuid.UUID){"portal pin": pinned, "pool use policy": poolNamed, "saved schedule": scheduled, "workload": workload, "retired": retired} {
 		t.Run(name, func(t *testing.T) {
 			old := uuid.New()
 			seed(t, old)

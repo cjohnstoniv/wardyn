@@ -282,13 +282,14 @@ func upsertGovernanceUnitTx(ctx context.Context, tx Querier, p types.GovernanceU
 // where no foreign key refuses the unit's delete or clears the column, which covers ids deleted before
 // that table: a portal's pin (delegates.run_in_under), a run's unit
 // (agent_runs.unit_id, and the unit_id a queued launch carries), a deleted run's tombstone, a machine
-// snapshot, an approval's decision unit, a membership, a pool use policy's unit subject, and any
-// governance change but $3 whose key or payload holds the id. A unit made at such an id would inherit
-// what they say about the one that was deleted.
+// snapshot, an approval's decision unit, a membership, a pool use policy's unit subject, a saved
+// schedule's request or a workload whose run_in gives the id (runInNamesUnit), and any governance change
+// but $3 whose key or payload holds the id. A unit made at such an id would inherit what they say about
+// the one that was deleted, and a schedule or workload would launch its next run in it.
 //
-// ponytail: the change scan reads every change row's payload; an index on the ids a payload names if
+// ponytail: the change, schedule and workload scans read every row; an index on the ids they name if
 // PUT-created units ever become common.
-const unitIDNamed = `
+var unitIDNamed = `
 	EXISTS (SELECT 1 FROM retired_governance_units WHERE unit_id = $1) OR
 	EXISTS (SELECT 1 FROM delegates              WHERE run_in_under = $1) OR
 	EXISTS (SELECT 1 FROM agent_runs             WHERE unit_id = $1) OR
@@ -297,10 +298,21 @@ const unitIDNamed = `
 	EXISTS (SELECT 1 FROM machine_snapshots      WHERE unit_id = $1) OR
 	EXISTS (SELECT 1 FROM approvals              WHERE decision_rule_unit = $1) OR
 	EXISTS (SELECT 1 FROM governance_memberships WHERE unit_id = $1) OR
+	EXISTS (SELECT 1 FROM run_schedules          WHERE ` + runInNamesUnit(`request->>'run_in'`) + `) OR
+	EXISTS (SELECT 1 FROM workloads              WHERE ` + runInNamesUnit(`run_in`) + `) OR
 	EXISTS (SELECT 1 FROM runner_pool_use_policies
 	        WHERE subjects @> jsonb_build_array(jsonb_build_object('subject_type', 'unit', 'subject', $2::text))) OR
 	EXISTS (SELECT 1 FROM governance_changes
 	        WHERE id <> $3 AND (strpos(target_key, $2) > 0 OR strpos(payload::text, $2) > 0))`
+
+// runInNamesUnit matches a stored run_in selector col that gives unit $2 by id, in any form the launch
+// reads as that id (api runInFromRequest: trimmed, then uuid.Parse, which takes either case, braces, a
+// urn:uuid: prefix and no hyphens). It compares the hex digits col holds once any urn:uuid: prefix is
+// dropped, so it also matches a name made of just those digits, which can only refuse a create; a real
+// name binds whatever unit holds it at launch, not an id.
+func runInNamesUnit(col string) string {
+	return `lower(regexp_replace(regexp_replace(` + col + `, '^[^0-9a-f]*urn:uuid:', '', 'i'), '[^0-9a-f]', '', 'gi')) = replace($2, '-', '')`
+}
 
 // GovernanceUnitIDNamedQ reports, on q, whether anything unitIDNamed reads still names unit id, leaving
 // out the governance change except (uuid.Nil for none). A write that would create a unit at an id it was

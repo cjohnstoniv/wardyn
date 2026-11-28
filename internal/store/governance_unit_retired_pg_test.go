@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -81,5 +82,45 @@ func TestPG_PoolUsePolicy_UnitRetiredBeforeTheWriteIsRefused(t *testing.T) {
 	}
 	if _, err := store.GetRunnerPoolUsePolicyQ(ctx, st.Pool, pool); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("policy after the refused write = %v, want none stored", err)
+	}
+}
+
+// An upgrade's leftovers: a schedule and a workload saved before retired ids were kept, naming a unit
+// deleted since with no retired row and no run, still name the id in every form a launch reads as it, and
+// a run_in that is a name or another id does not.
+func TestPG_GovernanceUnit_LegacyRunInStillNamesTheID(t *testing.T) {
+	st := store.NewPG(runsPGPool(t))
+	ctx := context.Background()
+	for _, form := range []func(uuid.UUID) string{
+		uuid.UUID.String,
+		func(id uuid.UUID) string { return strings.ToUpper(id.String()) },
+		func(id uuid.UUID) string { return " {" + id.String() + "}\t" },
+		func(id uuid.UUID) string { return "urn:uuid:" + id.String() },
+		func(id uuid.UUID) string { return strings.ReplaceAll(id.String(), "-", "") },
+	} {
+		old := uuid.New()
+		sc := runScheduleRow("sub-legacy-"+uuid.NewString()[:8], time.Now().Add(time.Hour))
+		sc.Request = json.RawMessage(`{"agent":"claude-code","run_in":"` + form(old) + `"}`)
+		if err := st.CreateRunSchedule(ctx, sc, 10); err != nil {
+			t.Fatalf("create schedule: %v", err)
+		}
+		if named, err := store.GovernanceUnitIDNamedQ(ctx, st.Pool, old, uuid.Nil); err != nil || !named {
+			t.Fatalf("schedule run_in %q: named = %v, %v; want true", form(old), named, err)
+		}
+		other := uuid.New()
+		if _, err := st.Pool.Exec(ctx, `INSERT INTO workloads (owner, name, source, run_in, intent, digest, created_by)
+			VALUES ('sub-legacy', $1, 'api', $2, '{}', 'seed', 'seed')`, "legacy-"+other.String()[:8], form(other)); err != nil {
+			t.Fatal(err)
+		}
+		if named, err := store.GovernanceUnitIDNamedQ(ctx, st.Pool, other, uuid.Nil); err != nil || !named {
+			t.Fatalf("workload run_in %q: named = %v, %v; want true", form(other), named, err)
+		}
+	}
+	if _, err := st.Pool.Exec(ctx, `INSERT INTO workloads (owner, name, source, run_in, intent, digest, created_by)
+		VALUES ('sub-legacy', $1, 'api', 'platform-team', '{}', 'seed', 'seed')`, "legacy-name-"+uuid.NewString()[:8]); err != nil {
+		t.Fatal(err)
+	}
+	if named, err := store.GovernanceUnitIDNamedQ(ctx, st.Pool, uuid.New(), uuid.Nil); err != nil || named {
+		t.Fatalf("an id no run_in gives: named = %v, %v; want false", named, err)
 	}
 }
