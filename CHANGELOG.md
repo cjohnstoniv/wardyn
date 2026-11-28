@@ -31,6 +31,11 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A governance limit set after a session opened now closes an open UI-app socket, noVNC or sign-in display, or inbound app socket within about a minute, and ends a desktop sign-in as an expired one ends; an open SSH connection made with a registered key still runs until it ends (#3943).
 - The console says a change waits for approval, not for a second person, where a change may need more than one approval.
 
+### Security
+
+- The owner of a run kept on a Kubernetes runner after an outage can open it to copy work out only once Wardyn has seen the stop of that loss's proxy succeed; before, the door could open in the moment between the run being marked lost and its proxy being stopped.
+- An admin's replay of another person's session recording is sent only once its `recording.read` audit row has been written or held by the local audit spool. When neither accepts it, or the server has no audit recorder, the replay answers `503` with `Retry-After` and sends none of the recording.
+
 ### Fixed
 
 - Assistant drafts: a new unit saved from your own assistant draft, held for approval or applied directly by a unit admin, is now marked like an edited unit; before, only a save of an existing unit could be.

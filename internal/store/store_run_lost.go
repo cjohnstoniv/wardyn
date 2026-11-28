@@ -148,10 +148,63 @@ func (s PG) MarkRunLost(ctx context.Context, id uuid.UUID, reason types.LostReas
 	return tag.RowsAffected() > 0, nil
 }
 
-// Shared by the authenticated runner loss claim and the existing loss sweeper.
+// Shared by the authenticated runner loss claim and the existing loss sweeper. The mark opens the loss's
+// network cut in the same write (lost_gen, lost_cut_gen; migration 0431): RunLostCutter.
 const markRunLostSQL = `
-		UPDATE agent_runs SET lost_at=$2, lost_reason=$3,
+		UPDATE agent_runs SET lost_at=$2, lost_reason=$3, lost_gen=lost_gen+1, lost_cut_gen=lost_gen+1,
 			paused_at=CASE WHEN $3=$6 THEN NULL ELSE paused_at END,
 			paused_reason=CASE WHEN $3=$6 THEN '' ELSE paused_reason END
 		WHERE id=$1 AND state=$4 AND lost_at IS NULL
 		  AND ($5::interval = interval '0' OR token_renewed_at < now() - $5::interval)`
+
+// RunLostCutter is a lost mark's network cut. Every mark markRunLostSQL writes starts a new loss generation
+// and holds its cut pending in the same write; only a stop of that loss the server saw succeed confirms it,
+// for that generation alone, so a late confirmation of an earlier loss never clears a newer loss's cut. A
+// revive leaves the column as it is: the next mark replaces it. Optional, as RunLoser is.
+type RunLostCutter interface {
+	// RunLostCutPending is whether id's latest loss still waits for its cut to be confirmed. A run the
+	// table does not hold is ErrNotFound.
+	RunLostCutPending(ctx context.Context, id uuid.UUID) (bool, error)
+	// RunLostCut is the generation of the pending cut of id's loss marked at lostAt: 0 when that loss's
+	// cut is confirmed, or id is no longer lost at lostAt.
+	RunLostCut(ctx context.Context, id uuid.UUID, lostAt time.Time) (int64, error)
+	// ConfirmRunLostCut clears id's pending cut only while gen is its generation; true when it did.
+	ConfirmRunLostCut(ctx context.Context, id uuid.UUID, gen int64) (bool, error)
+}
+
+var _ RunLostCutter = PG{}
+
+// RunLostCutPending — see RunLostCutter.
+func (s PG) RunLostCutPending(ctx context.Context, id uuid.UUID) (bool, error) {
+	var pending bool
+	err := s.Pool.QueryRow(ctx, `SELECT lost_cut_gen IS NOT NULL FROM agent_runs WHERE id=$1`, id).Scan(&pending)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	if err != nil {
+		return false, fmt.Errorf("store: read run lost cut: %w", err)
+	}
+	return pending, nil
+}
+
+// RunLostCut — see RunLostCutter.
+func (s PG) RunLostCut(ctx context.Context, id uuid.UUID, lostAt time.Time) (int64, error) {
+	var gen int64
+	err := s.Pool.QueryRow(ctx, `SELECT COALESCE(lost_cut_gen, 0) FROM agent_runs WHERE id=$1 AND lost_at=$2`, id, lostAt).Scan(&gen)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("store: read run lost cut generation: %w", err)
+	}
+	return gen, nil
+}
+
+// ConfirmRunLostCut — see RunLostCutter.
+func (s PG) ConfirmRunLostCut(ctx context.Context, id uuid.UUID, gen int64) (bool, error) {
+	tag, err := s.Pool.Exec(ctx, `UPDATE agent_runs SET lost_cut_gen=NULL WHERE id=$1 AND lost_cut_gen=$2`, id, gen)
+	if err != nil {
+		return false, fmt.Errorf("store: confirm run lost cut: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
+}

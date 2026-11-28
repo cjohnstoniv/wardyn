@@ -25,8 +25,12 @@ import (
 // recordings they may read. False means not served. An authorizer may write its own refusal to w; when it
 // writes nothing, Handler answers the same 404 an absent recording gets: no existence oracle for "not yours"
 // vs "never recorded". With true it may return served, the read's receipt: Handler calls it once the
-// recording has opened and before any of it is sent, and never for a refusal or a failed open.
-type Authorizer func(w http.ResponseWriter, r *http.Request, runIDPrefix string) (allowed bool, served func())
+// recording has opened and before any of it is sent, and never for a refusal or a failed open. A receipt
+// that answers an error was not put on record, and Handler then sends none of the recording (receiptFailedMsg).
+type Authorizer func(w http.ResponseWriter, r *http.Request, runIDPrefix string) (allowed bool, served func() error)
+
+// receiptFailedMsg is the 503 a replay gets when its receipt could not be put on record.
+const receiptFailedMsg = "Wardyn could not record this replay in the audit log, so the recording was not sent. Try again in a minute."
 
 // refusal holds an authorizer's answer so Handler can tell one that answered from one that said nothing, and
 // can write it to the client under a type it chose: a refusal is never served as HTML.
@@ -128,7 +132,12 @@ func Handler(store Store, authorize Authorizer) http.Handler {
 		defer rc.Close()
 		// The receipt goes on record before the first byte, and only for a recording that opened.
 		if served != nil {
-			served()
+			if err := served(); err != nil {
+				slog.ErrorContext(req.Context(), "recording: replay receipt not recorded; nothing sent", "run", prefix, "error", err)
+				w.Header().Set("Retry-After", "30")
+				http.Error(w, receiptFailedMsg, http.StatusServiceUnavailable)
+				return
+			}
 		}
 
 		w.Header().Set("Content-Type", "application/x-asciicast")
