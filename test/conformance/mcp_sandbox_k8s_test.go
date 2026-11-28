@@ -316,6 +316,10 @@ func testMCPSandbox(t *testing.T, r runner.Runner, agentImage string) {
 	})
 
 	t.Run("KM6", func(t *testing.T) {
+		// Ordinal 1 has served KM1 and KM3. It goes first so the one-node cluster has the CPU for ordinal 2.
+		if err := mr.KillMCPSandbox(ctx, c.spec(1).ID); err != nil {
+			t.Fatalf("KillMCPSandbox for ordinal 1: %v", err)
+		}
 		c.createStart(t, ctx, 2)
 		proxy2 := c.clusterIP(t, ctx, ns, c.proxySvc(2))
 		// The control: with its allow policies in place, the MCP pod reaches its own proxy through that Service, so

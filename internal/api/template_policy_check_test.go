@@ -191,8 +191,9 @@ func TestTemplatePolicyCheckRefusesAPolicyTheCallerIsNotGranted(t *testing.T) {
 func TestTemplatePolicyCheckReadsAnUnsetUnattendedHoldAsRefuse(t *testing.T) {
 	e := newTemplateEnv(t)
 	e.srv.cfg.DefaultPolicy = types.RunPolicySpec{
-		AllowedDomains: []string{"pypi.org"},
-		PushRules:      &types.PushRulesSpec{HoldUnattended: types.HoldUnattendedRefuse}, // the capped block
+		AllowedDomains:      []string{"pypi.org"},
+		MinConfinementClass: types.CC2,
+		PushRules:           &types.PushRulesSpec{HoldUnattended: types.HoldUnattendedRefuse}, // the capped block
 	}
 	tpl := e.seed(types.TemplateOwner{Scope: types.TemplateScopePerson, Person: "alice"}, types.TemplateKindTemplate, "capped", templateIntentEgress)
 	alice := templateCookie(t, "alice", oidc.RoleUser, false, []string{}, false)
@@ -200,10 +201,10 @@ func TestTemplatePolicyCheckReadsAnUnsetUnattendedHoldAsRefuse(t *testing.T) {
 		name, candidate string
 		want            client.PolicyCheckResult
 	}{
-		{"no push_rules", `{"allowed_domains":["pypi.org"]}`, client.PolicyCheckResult{Within: true, Widenings: []client.PolicyWidening{}}},
-		{"push_rules without hold_unattended", `{"allowed_domains":["pypi.org"],"push_rules":{"hold_seconds":60}}`,
+		{"no push_rules", `{"allowed_domains":["pypi.org"],"min_confinement_class":"CC2"}`, client.PolicyCheckResult{Within: true, Widenings: []client.PolicyWidening{}}},
+		{"push_rules without hold_unattended", `{"allowed_domains":["pypi.org"],"min_confinement_class":"CC2","push_rules":{"hold_seconds":60}}`,
 			client.PolicyCheckResult{Within: true, Widenings: []client.PolicyWidening{}}},
-		{"hold", `{"allowed_domains":["pypi.org"],"push_rules":{"hold_unattended":"hold"}}`,
+		{"hold", `{"allowed_domains":["pypi.org"],"min_confinement_class":"CC2","push_rules":{"hold_unattended":"hold"}}`,
 			client.PolicyCheckResult{Widenings: []client.PolicyWidening{{Field: "push_rules"}}}},
 	} {
 		status, got, body := e.templateCheck(alice, tpl, row.candidate)

@@ -27,6 +27,7 @@ const identity = (name: string, state: ServiceIdentity["state"], description = "
   sponsor: "dana-sub",
   sponsor_since: aheadByHours(-500),
   user_type: "standard",
+  sponsor_cap: false,
   created_by: "admin",
   created_at: aheadByHours(-500),
   state,
