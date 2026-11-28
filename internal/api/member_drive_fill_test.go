@@ -324,6 +324,101 @@ func TestDriveSeedTask_RefusesNonEmpty(t *testing.T) {
 	}
 }
 
+// TestDriveSeedTask_UnreadableDestinationRefuses: a destination the script can enter but not list is exit 6: nothing is
+// copied, a file already there is unchanged and the lock is removed. A mode 0300 folder does it for a user; as root the
+// mode does not bind, so a find that fails stands in.
+func TestDriveSeedTask_UnreadableDestinationRefuses(t *testing.T) {
+	src, target, mounts := fillTree(t)
+	dest := filepath.Join(target, "sub")
+	if err := os.Mkdir(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mine := filepath.Join(dest, "README.md")
+	if err := os.WriteFile(mine, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if os.Geteuid() == 0 {
+		shim := t.TempDir()
+		if err := os.WriteFile(filepath.Join(shim, "find"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", shim+string(os.PathListSeparator)+os.Getenv("PATH"))
+	} else {
+		if err := os.Chmod(dest, 0o300); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dest, 0o755) })
+	}
+	code, out := runFillScript(t, src, target, "sub", mounts)
+	if err := os.Chmod(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(mine); err != nil || string(got) != "keep" {
+		t.Fatalf("the existing file = %q (%v), want it unchanged", got, err)
+	}
+	if code != 6 || exists(filepath.Join(dest, "pkg")) || exists(filepath.Join(dest, ".wardyn-fill")) || !strings.Contains(out, "could not read") {
+		t.Fatalf("an unlistable destination: exit %d, %s; want 6, nothing copied, the lock removed", code, out)
+	}
+}
+
+// TestDriveSeedTask_EmptyDestinationCopies: an empty destination, the drive's root or a folder below it, is filled.
+func TestDriveSeedTask_EmptyDestinationCopies(t *testing.T) {
+	for _, into := range []string{"", "a/b"} {
+		src, target, mounts := fillTree(t)
+		if code, out := runFillScript(t, src, target, into, mounts); code != 0 || !exists(filepath.Join(target, into, "pkg", "main.go")) {
+			t.Fatalf("an empty destination (into %q): exit %d, %s; want 0 and a copy", into, code, out)
+		}
+	}
+}
+
+// TestDriveSeedTask_LinkOnThePathRefuses: a link at the destination or at a folder above it that leads to a folder
+// holding files is exit 7: nothing is copied, nothing is written through it and the files there are unchanged.
+func TestDriveSeedTask_LinkOnThePathRefuses(t *testing.T) {
+	for _, tc := range []struct{ name, into, link, aim string }{
+		{"the destination", "sub", "sub", ""},
+		{"a folder above the destination", "a/b", "a", ""},
+		{"a dangling link", "sub", "sub", "missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src, target, mounts := fillTree(t)
+			elsewhere := filepath.Join(filepath.Dir(target), "elsewhere")
+			if err := os.MkdirAll(filepath.Join(elsewhere, "b"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			mine := filepath.Join(elsewhere, "b", "README.md")
+			for _, f := range []string{filepath.Join(elsewhere, "README.md"), mine} {
+				if err := os.WriteFile(f, []byte("keep"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			aim := elsewhere
+			if tc.aim != "" {
+				aim = filepath.Join(filepath.Dir(target), tc.aim)
+			}
+			if err := os.Symlink(aim, filepath.Join(target, tc.link)); err != nil {
+				t.Fatal(err)
+			}
+			code, out := runFillScript(t, src, target, tc.into, mounts)
+			if code != 7 || !strings.Contains(out, "is a link") {
+				t.Fatalf("a link on the path: exit %d, %s; want 7", code, out)
+			}
+			for _, f := range []string{filepath.Join(elsewhere, "README.md"), mine} {
+				if got, err := os.ReadFile(f); err != nil || string(got) != "keep" {
+					t.Fatalf("%s = %q (%v), want it unchanged", f, got, err)
+				}
+			}
+			for _, gone := range []string{filepath.Join(elsewhere, "pkg"), filepath.Join(elsewhere, ".wardyn-fill")} {
+				if tc.aim == "" && exists(gone) {
+					t.Fatalf("%s exists after a refusal", gone)
+				}
+			}
+			if tc.aim != "" && exists(aim) {
+				t.Fatalf("the dangling link's aim %s was created", aim)
+			}
+		})
+	}
+}
+
 // TestDriveSeedTask_IntoStaysBelowTarget: with into the script writes only below target/into, and a drive that
 // holds files elsewhere is untouched.
 func TestDriveSeedTask_IntoStaysBelowTarget(t *testing.T) {
