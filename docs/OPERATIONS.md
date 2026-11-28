@@ -269,7 +269,7 @@ copy is permanent.
     recovery under the same rules, or to a `capture_gap` row.
     - A pending row that waits on the run's recording ends as a `capture_gap` row when the recording was erased, or
       when one try made 30 minutes or more after the run ended runs over its 10-second read budget or cannot read the
-      recording. A later read of the recording that succeeds replaces that row.
+      recording. A later read of the recording that succeeds with bytes replaces that row.
   - Recording uploads commit their recovery obligation before a successful receipt.
     - A restarted leader immediately checks a bounded page of terminal work, then retries every minute; an abandoned
       claim is available after five minutes.

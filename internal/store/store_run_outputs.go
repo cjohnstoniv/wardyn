@@ -106,7 +106,12 @@ type RunOutputStore interface {
 	ClaimRecordingRunOutput(ctx context.Context, runID uuid.UUID, retention, staleAfter time.Duration) (RecordingOutputClaim, bool, error)
 	// SaveRecordingRunOutput accepts only the current claim/generation and never
 	// replaces final direct stdout or a pane snapshot. It consumes the claim.
-	SaveRecordingRunOutput(ctx context.Context, claim RecordingOutputClaim, o RunOutput, retention time.Duration) (bool, error)
+	// When o has no bytes (a capture gap, or a recording that held none), the
+	// run's ordinary chunks are stored in its place, in the same transaction, as
+	// an incomplete stdout capture gap with chunkScope and their last limit bytes
+	// (RecordingSavedChunks); and a row without bytes never replaces a stdout
+	// capture gap that holds some. It reports what it stored.
+	SaveRecordingRunOutput(ctx context.Context, claim RecordingOutputClaim, o RunOutput, retention time.Duration, chunkScope string, limit int) (RecordingSaved, error)
 	// ListPendingRecordingRunOutputs bounds one elected recovery pass.
 	ListPendingRecordingRunOutputs(ctx context.Context, staleAfter time.Duration, limit int) ([]uuid.UUID, error)
 	// EraseRecordingRunOutputs fences future recording-derived rows and deletes
@@ -284,6 +289,18 @@ const (
 	GapRowFromChunks
 	// GapRowEmpty: the row is a capture gap of the caller's source, with no bytes.
 	GapRowEmpty
+)
+
+// RecordingSaved is what SaveRecordingRunOutput stored.
+type RecordingSaved int
+
+const (
+	// RecordingSavedNone: nothing, for a stale claim, an ineligible run, or a row it may not replace.
+	RecordingSavedNone RecordingSaved = iota
+	// RecordingSavedRow: the row it was given.
+	RecordingSavedRow
+	// RecordingSavedChunks: the row had no bytes, and the run's chunks were stored instead, as stdout.
+	RecordingSavedChunks
 )
 
 // SaveGapRunOutput — see RunOutputStore.

@@ -132,14 +132,14 @@ type heldRecordingCommit struct {
 	once           sync.Once
 }
 
-func (s *heldRecordingCommit) SaveRecordingRunOutput(ctx context.Context, claim store.RecordingOutputClaim, row store.RunOutput, retention time.Duration) (bool, error) {
+func (s *heldRecordingCommit) SaveRecordingRunOutput(ctx context.Context, claim store.RecordingOutputClaim, row store.RunOutput, retention time.Duration, scope string, limit int) (store.RecordingSaved, error) {
 	s.once.Do(func() { close(s.ready) })
 	select {
 	case <-s.release:
 	case <-ctx.Done():
-		return false, ctx.Err()
+		return store.RecordingSavedNone, ctx.Err()
 	}
-	return s.PG.SaveRecordingRunOutput(ctx, claim, row, retention)
+	return s.PG.SaveRecordingRunOutput(ctx, claim, row, retention, scope, limit)
 }
 
 func awaitRecordingSignal(t *testing.T, ready <-chan struct{}) {
@@ -438,6 +438,19 @@ func (l *maskLab) erasedRecordingReplica() replica {
 	return rp
 }
 
+// headerOnlyRecordingReplica is a recording replica whose store holds, for run, a valid cast with no output: the
+// header alone, and no part after it.
+func (l *maskLab) headerOnlyRecordingReplica(run types.AgentRun) replica {
+	rp := l.recordingReplica()
+	rp.srv.cfg.RecordingStore = &outputRecordingStore{Store: rp.srv.cfg.RecordingStore, open: func(_ context.Context, key string) (io.ReadCloser, error) {
+		if key != run.ID.String() {
+			return nil, recording.ErrNotFound
+		}
+		return io.NopCloser(strings.NewReader(partsHeader)), nil
+	}}
+	return rp
+}
+
 // wantErasedRecordingGap fails unless run's output is the recording gap an erasure settles to: no stdout gap, one
 // captured recording gap, read through the fence as no row, and one run.output.finalize row with reason
 // recording_erased.
@@ -654,5 +667,138 @@ func TestRecordingOutputPG_GiveUpReadsTheDatabaseClock(t *testing.T) {
 	cancel()
 	if b.srv.recordingReadGaveUp(cancelled, st, old.ID) {
 		t.Error("a failed read gave up; it must leave the row pending")
+	}
+}
+
+// runFinalizeRows is the run.output.finalize rows the lab recorded for run.
+func (l *maskLab) runFinalizeRows(run uuid.UUID) []types.AuditEvent {
+	var out []types.AuditEvent
+	for _, ev := range l.recEvents("run.output.finalize") {
+		if ev.RunID != nil && *ev.RunID == run {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+// A recording that holds no output never takes the place of stdout the run already has. Recording first, the sweep
+// stores a gone replica's live chunks as the row, as stdout, whether the recording is a header alone, missing or
+// invalid. The gap writer first, a read that re-runs the recovery keeps the stdout row it wrote from those chunks.
+// With no stdout the empty recording is still the row, and a recovery's unsealed chunks are never served.
+func TestRecordingOutputPG_EmptyRecordingKeepsCommittedStdout(t *testing.T) {
+	l := newMaskLab(t)
+	pg := store.NewPG(l.pool)
+	ctx := t.Context()
+	opening := func(err error) replica {
+		rp := l.recordingReplica()
+		rp.srv.cfg.RecordingStore = &outputRecordingStore{Store: rp.srv.cfg.RecordingStore, open: func(context.Context, string) (io.ReadCloser, error) {
+			return nil, err
+		}}
+		return rp
+	}
+	withChunk := func(secret string) types.AgentRun {
+		t.Helper()
+		run := l.stalePendingRecordingRun(secret)
+		if wrote, err := pg.AppendRunOutputChunk(ctx, run.ID, "gone-replica", []byte("genuine stdout\n"), 1<<20); err != nil || !wrote {
+			t.Fatalf("append: %v %v", wrote, err)
+		}
+		return run
+	}
+	const completed = `SELECT count(*) FROM run_output_recording_recovery WHERE run_id=$1 AND completed_generation=requested_generation`
+	wantStdout := func(name string, b replica, run uuid.UUID) {
+		t.Helper()
+		if n := l.count(`SELECT count(*) FROM run_outputs WHERE run_id=$1 AND source='recording'`, run); n != 0 {
+			t.Fatalf("%s: recording rows = %d, want none: the chunks are the run's output", name, n)
+		}
+		if code, got, body := l.readOutput(b, run); code != http.StatusOK || got.Source != "stdout" || got.Output != "genuine stdout\n" {
+			t.Fatalf("%s: read = %d %s, want 200 with the chunks' stdout", name, code, body)
+		}
+		if n := l.count(`SELECT count(*) FROM run_output_chunks WHERE run_id=$1`, run); n != 0 {
+			t.Fatalf("%s: chunks = %d, want none once the row holds them", name, n)
+		}
+		if l.count(completed, run) != 1 {
+			t.Fatalf("%s: the recording claim was not completed", name)
+		}
+	}
+	fromChunks := func(rows []types.AuditEvent, reason string) int {
+		n := 0
+		for _, ev := range rows {
+			if d := string(ev.Data); strings.Contains(d, `"from_chunks":true`) && strings.Contains(d, `"reason":"`+reason+`"`) {
+				n++
+			}
+		}
+		return n
+	}
+
+	// Recording first. Each case has its own run, set up just before its own sweep: a sweep takes every stale pending run.
+	for _, tc := range []struct {
+		name, reason string
+		replica      func(types.AgentRun) replica
+	}{
+		{"header only", "recording_empty", l.headerOnlyRecordingReplica},
+		{"missing", "recording_missing", func(types.AgentRun) replica { return opening(recording.ErrNotFound) }},
+		{"invalid", "recording_invalid", func(types.AgentRun) replica { return opening(recording.ErrInvalidCast) }},
+	} {
+		run := withChunk(tc.reason + "-secret-value")
+		b := tc.replica(run)
+		if err := b.srv.SweepRunOutputs(ctx); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		wantStdout(tc.name, b, run.ID)
+		if rows := l.runFinalizeRows(run.ID); len(rows) != 1 || fromChunks(rows, tc.reason) != 1 || rows[0].Outcome != "failure" {
+			t.Fatalf("%s: finalize rows = %+v, want one failure from the chunks with reason %s", tc.name, rows, tc.reason)
+		}
+	}
+
+	// No stdout: the header-only recording is the row, as before, and its recovery is audited as a success.
+	run := l.stalePendingRecordingRun("empty-alone-secret-value")
+	b := l.headerOnlyRecordingReplica(run)
+	if err := b.srv.SweepRunOutputs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := l.count(`SELECT count(*) FROM run_outputs WHERE run_id=$1 AND source='recording' AND NOT capture_gap AND incomplete
+		AND captured_at IS NOT NULL AND output = ''::bytea`, run.ID); n != 1 {
+		t.Fatalf("empty recording rows = %d, want one", n)
+	}
+	if rows := l.runFinalizeRows(run.ID); len(rows) != 1 || rows[0].Outcome != "success" || !strings.Contains(string(rows[0].Data), `"source":"recording"`) {
+		t.Fatalf("finalize rows = %+v, want one recording success", rows)
+	}
+
+	// A recovery's unsealed chunks: the missing recording's gap is the row, and the read never serves them.
+	run = l.stalePendingRecordingRun("unsealed-secret-value")
+	if wrote, err := pg.AppendRecoveredRunOutputChunk(ctx, run.ID, "adopting-replica", []byte("unsealed recovery\n"), 1<<20, true); err != nil || !wrote {
+		t.Fatalf("recovered append: %v %v", wrote, err)
+	}
+	b = opening(recording.ErrNotFound)
+	if err := b.srv.SweepRunOutputs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := l.count(settledRecordingGapRows, run.ID); n != 1 {
+		t.Fatalf("recording gap rows = %d, want one", n)
+	}
+	if n := l.count(`SELECT count(*) FROM run_output_chunks WHERE run_id=$1`, run.ID); n != 0 {
+		t.Fatalf("chunks = %d, want none", n)
+	}
+	if _, _, body := l.readOutput(b, run.ID); strings.Contains(body, "unsealed recovery") {
+		t.Fatalf("read served a recovery's unsealed chunks: %s", body)
+	}
+	if n := fromChunks(l.runFinalizeRows(run.ID), "recording_missing"); n != 0 {
+		t.Fatalf("finalize rows from the chunks = %d, want none", n)
+	}
+
+	// The gap writer first: it stores the chunks as the run's stdout row, and a read that re-runs the recovery from
+	// the header-only recording leaves that row as it is. Last, so that no later sweep takes this run's recovery.
+	run = withChunk("gap-first-secret-value")
+	b = l.headerOnlyRecordingReplica(run)
+	b.srv.writeGapRow(ctx, b.srv.runOutputStore(), run.ID, "replica_gone")
+	wantStdout("gap first", b, run.ID)
+	rows := l.runFinalizeRows(run.ID)
+	if fromChunks(rows, "replica_gone") != 1 {
+		t.Fatalf("finalize rows = %+v, want one from the chunks with reason replica_gone", rows)
+	}
+	for _, ev := range rows {
+		if strings.Contains(string(ev.Data), `"source":"recording"`) {
+			t.Fatalf("finalize row %s: an empty recording was audited over the stdout row", ev.Data)
+		}
 	}
 }

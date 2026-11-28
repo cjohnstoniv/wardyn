@@ -489,3 +489,34 @@ func TestRecordingOutput_SweepKeepsAnOverBudgetReadPendingWithoutFailingThePass(
 		t.Fatalf("a failing source must stay the pass's error with its work pending: %v", err)
 	}
 }
+
+// A recording that gave no bytes over a run that holds ordinary live chunks stores the chunks, as stdout, and the
+// finalize row says so: a capture gap from the chunks, with the recording's outcome as its reason. That holds for a
+// missing recording, a header alone, and one whose masking was lost before the commit.
+func TestRecordingOutput_EmptyRecordingOverChunksIsAuditedFromChunks(t *testing.T) {
+	for _, tc := range []struct {
+		reason, cast string
+		uncovered    bool
+	}{
+		{"recording_missing", "", false},
+		{"recording_empty", partsHeader, false},
+		{"mask_uncovered", partsHeader + `[0,"o","recorded\n"]` + "\n", true},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			f, rs := newRecordingOutputFixture(t)
+			if tc.cast != "" {
+				saveOutputCast(t, rs, f.run.ID, tc.cast)
+			}
+			f.mem.recordingGapChunks, f.mem.recordingUncovered = []byte("live stdout\n"), tc.uncovered
+			f.srv.FinishRunOutput(t.Context(), f.run.ID)
+			if r := f.finalRow(t); r.Source != "stdout" || string(r.Output) != "live stdout\n" || !r.CaptureGap || !r.Incomplete {
+				t.Fatalf("row = %+v output=%q, want the chunks as a stdout gap", r, r.Output)
+			}
+			want := `{"capture_gap":true,"from_chunks":true,"incomplete":true,"reason":"` + tc.reason + `","step":"capture"}`
+			evs := f.audit.eventsFor(f.run.ID, "run.output.finalize")
+			if len(evs) != 1 || evs[0].Outcome != "failure" || string(evs[0].Data) != want {
+				t.Fatalf("finalize rows = %+v, want one failure %s", evs, want)
+			}
+		})
+	}
+}

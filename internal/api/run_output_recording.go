@@ -192,18 +192,27 @@ func (s *Server) recoverRecordingOutput(ctx context.Context, st store.RunOutputS
 			// The same answer a later claim gives once the fence is set, so the caller settles on this pass.
 			return store.ErrRecordingOutputErased
 		}
-		wrote, err := st.SaveRecordingRunOutput(ctx, claim, row, s.cfg.RunOutputRetention)
+		// A row without bytes gives way to the run's ordinary live chunks, if any: they are its stdout.
+		scope, limit := s.liveMaskScope(false), s.cfg.RunOutputTailBytes
+		saved, err := st.SaveRecordingRunOutput(ctx, claim, row, s.cfg.RunOutputRetention, scope, limit)
 		if errors.Is(err, store.ErrRecordingOutputUncovered) {
 			reason = "mask_uncovered"
 			clear(row.Output)
 			row = recordingOutputGap(run.ID)
-			wrote, err = st.SaveRecordingRunOutput(ctx, claim, row, s.cfg.RunOutputRetention)
+			saved, err = st.SaveRecordingRunOutput(ctx, claim, row, s.cfg.RunOutputRetention, scope, limit)
 		}
 		if err != nil {
 			return err
 		}
-		if wrote {
+		switch saved {
+		case store.RecordingSavedRow:
 			s.auditRecordingOutput(ctx, row, reason)
+			return nil
+		case store.RecordingSavedChunks:
+			if reason == "" {
+				reason = "recording_empty" // the recording was read, and held no output
+			}
+			s.auditOutputFinalize(ctx, run.ID, map[string]any{"capture_gap": true, "incomplete": true, "reason": reason, "from_chunks": true})
 			return nil
 		}
 	}

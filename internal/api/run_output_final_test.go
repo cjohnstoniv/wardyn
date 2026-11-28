@@ -35,6 +35,9 @@ type memRunOutputs struct {
 	saves     map[uuid.UUID]int
 	failSave  int // the next N SaveFinalRunOutput calls fail
 	recording map[uuid.UUID]memRecordingOutput
+
+	recordingGapChunks []byte // the run's ordinary live chunks, which a recording row without bytes gives way to
+	recordingUncovered bool   // a recording row with bytes answers ErrRecordingOutputUncovered
 }
 
 func newMemRunOutputs(inner store.Store) *memRunOutputs {
