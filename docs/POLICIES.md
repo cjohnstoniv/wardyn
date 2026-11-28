@@ -1703,7 +1703,7 @@ So an entry a pattern matches is judged one of two ways:
 
 - A path a review pattern matches — same pattern language, same forge comparison, a directory the push does not carry matched when a pattern could match beneath it — does not refuse the push.
 - The broker holds the request open and raises a `push_content` approval for an admin, then forwards the buffered bytes unchanged if it is approved.
-  - A held push over 1 MiB is not kept: once approved, git says to push the same commits again, and they go through.
+  - A held push over 1 MiB is not kept. After approval, retry the same push. If Git asks you to resend a large push, send it once more.
 - A deny match always wins: a path both lists match is refused and nothing is asked.
 
 - **Admins decide, members do not** — not even on their own run.
@@ -1718,7 +1718,7 @@ So an entry a pattern matches is judged one of two ways:
     - `hold`: a review match raises a `push_content` approval and the push waits for an approver's decision, up to `hold_seconds` (at most 600 s), as on an interactive run;
     - `refuse`: the push is refused, as above.
   - An organisation or a unit can refuse it in its ceiling, and then no policy below can hold. A policy whose ceiling says nothing may hold.
-  - A hold that runs out stays pending until the request expires or the run ends. The push is refused, and once an approver approves the request, pushing the same commits again goes through.
+  - A hold that runs out stays pending until the request expires or the run ends. The push is refused; after approval, retry it as above.
   - The control plane admits the raise only when the run's effective policy says `hold`; otherwise it is refused `403` `push_content_unattended`.
   - The macOS VM refusal of holding tool rules is unchanged.
   - Without the knob, land such a push by removing those paths from it or by running the task interactively so an approver can decide it.

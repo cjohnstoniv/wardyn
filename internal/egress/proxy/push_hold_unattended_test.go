@@ -130,7 +130,7 @@ func TestPushHold_UnattendedTimeoutLeavesPending(t *testing.T) {
 	body := recordedPush(t, BranchNSPrefix(p.runID)+"work", workflowPush)
 	rec := postPush(t, p, string(body))
 	if !strings.Contains(rec.Body.String(), "nobody decided") ||
-		!strings.Contains(rec.Body.String(), "this run pushes the same commits again to go through once it is approved") {
+		!strings.Contains(rec.Body.String(), "once it is approved, push the same commits again") {
 		t.Fatalf("status = %d body %q, want the timeout with the unattended remedy", rec.Code, rec.Body.String())
 	}
 	if up.gitHits != 0 {
@@ -157,7 +157,7 @@ func TestPushHold_UnattendedTimeoutWritesToGit(t *testing.T) {
 	rec := postEntraPush(t, p, recordedPush(t, BranchNSPrefix(p.runID)+"work", workflowPush))
 	// git prints a rejected ref's reason, not a 403's body.
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "ng refs/heads/") || !strings.Contains(rec.Body.String(), "nobody decided") ||
-		!strings.Contains(rec.Body.String(), "this run pushes the same commits again") {
+		!strings.Contains(rec.Body.String(), "once it is approved, push the same commits again") {
 		t.Fatalf("status = %d body %q, want a rejected ref naming the timeout and what happens next", rec.Code, rec.Body.String())
 	}
 	if !strings.Contains(sink.String(), `"rule_source":"`+ruleSourceGitPushHeld+`"`) || up.gitHits != 0 {
@@ -217,4 +217,26 @@ func TestPushHold_UnattendedKnobHoldsThroughARuleSet(t *testing.T) {
 			t.Errorf("raises %d hits %d log %q, want no raise, no forward and a %s row", raises, up.gitHits, sink.String(), ruleSourceGitPushHeldUnattended)
 		}
 	})
+}
+
+// A large push whose hold times out, approved while nobody polls, is asked to resend exactly once, then goes through.
+func TestPushHold_LargeTimeoutThenLateApprovalResendsOnce(t *testing.T) {
+	shortPushHolds(t)
+	p, _, up, cp := newUnattendedAppLane(t, holdUnattendedSpec(1, types.HoldUnattendedHold), types.ApprovalPending)
+	body := heldPushOf(t, p, 2<<20)
+	if rec := postPush(t, p, string(body)); !strings.Contains(rec.Body.String(), "nobody decided") || up.gitHits != 0 {
+		t.Fatalf("timeout: status %d, %d forwards, body %q; want the timeout and nothing forwarded", rec.Code, up.gitHits, rec.Body)
+	}
+	cp.set(types.ApprovalApproved)
+	rec := postPush(t, p, string(body))
+	if !strings.Contains(rec.Body.String(), "push the same commits again") || up.gitHits != 0 || len(up.gitBody) != 0 {
+		t.Fatalf("after approval: status %d, %d forwards, %d bytes, body %q; want one resend request and zero bytes forwarded", rec.Code, up.gitHits, len(up.gitBody), rec.Body)
+	}
+	raises, _ := cp.counts()
+	if rec = postPush(t, p, string(body)); rec.Code != http.StatusOK || up.gitHits != 1 || !bytes.Equal(up.gitBody, body) {
+		t.Fatalf("resend: status %d, %d forwards, %d of %d bytes; want it forwarded whole, once", rec.Code, up.gitHits, len(up.gitBody), len(body))
+	}
+	if again, _ := cp.counts(); again != raises {
+		t.Errorf("the resend asked again (%d raises, want %d)", again, raises)
+	}
 }
