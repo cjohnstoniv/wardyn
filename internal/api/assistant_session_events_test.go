@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -161,29 +162,78 @@ func TestAssistantStreamAfterReadsLastEventID(t *testing.T) {
 	}
 }
 
-// betweenReads runs between once, right after the first of a step's two reads of the session and its page,
-// whichever the step makes first.
-type betweenReads struct {
+// afterFirstRead runs then once, after the first read a step makes, while a long-poll with nothing to answer yet
+// waits. split counts reads of the session or its events apart from ReadAssistantEvents, which a step never makes:
+// each answer is one read.
+type afterFirstRead struct {
 	store.AssistantSessionStore
-	once    sync.Once
-	between func()
+	once  sync.Once
+	then  func()
+	split int
 }
 
-func (b *betweenReads) GetAssistantSession(ctx context.Context, id uuid.UUID, principal string) (types.AssistantSession, error) {
-	sess, err := b.AssistantSessionStore.GetAssistantSession(ctx, id, principal)
-	b.once.Do(b.between)
-	return sess, err
+func (a *afterFirstRead) ReadAssistantEvents(ctx context.Context, session uuid.UUID, principal string, after int64, limit int) (store.AssistantEventsPage, error) {
+	page, err := a.AssistantSessionStore.ReadAssistantEvents(ctx, session, principal, after, limit)
+	a.once.Do(a.then)
+	return page, err
 }
 
-func (b *betweenReads) ListAssistantEvents(ctx context.Context, session uuid.UUID, principal string, after int64, limit int) ([]types.AssistantEvent, error) {
-	evs, err := b.AssistantSessionStore.ListAssistantEvents(ctx, session, principal, after, limit)
-	b.once.Do(b.between)
-	return evs, err
+func (a *afterFirstRead) GetAssistantSession(ctx context.Context, id uuid.UUID, principal string) (types.AssistantSession, error) {
+	a.split++
+	return a.AssistantSessionStore.GetAssistantSession(ctx, id, principal)
 }
 
-// assistantFinalBetweenReads seeds a live session holding `before` events and a store on which the assistant's
-// final reply is stored, and the session ended, between the step's two reads.
-func assistantFinalBetweenReads(t *testing.T, before int) (*Server, types.AssistantSession, *betweenReads) {
+func (a *afterFirstRead) FindAssistantEvents(ctx context.Context, session uuid.UUID, f store.AssistantEventFilter) ([]types.AssistantEvent, error) {
+	a.split++
+	return a.AssistantSessionStore.FindAssistantEvents(ctx, session, f)
+}
+
+// assistantNow is a deadline or beat that has already passed.
+func assistantNow() <-chan time.Time {
+	c := make(chan time.Time)
+	close(c)
+	return c
+}
+
+// assistantPollAnswer is a long-poll's answer as the console reads it, or its refusal's reason.
+type assistantPollAnswer struct {
+	Events  []assistantEventView `json:"events"`
+	State   string               `json:"state"`
+	Letters map[string]string    `json:"letters"`
+	Reason  string               `json:"reason"`
+}
+
+// assistantPoll runs one long-poll step from after with its deadline passed, and reads its answer.
+func assistantPoll(t *testing.T, srv *Server, ss store.AssistantSessionStore, s types.AssistantSession, after int64) (int, assistantPollAnswer, string) {
+	t.Helper()
+	w := httptest.NewRecorder()
+	if !srv.assistantPollStep(w, httptest.NewRequest(http.MethodGet, "/", nil), ss, s, after, assistantNow()) {
+		t.Fatal("the poll did not answer")
+	}
+	var a assistantPollAnswer
+	if err := json.Unmarshal(w.Body.Bytes(), &a); err != nil {
+		t.Fatalf("poll answer %d %s: %v", w.Code, w.Body, err)
+	}
+	return w.Code, a, w.Body.String()
+}
+
+// assistantStreamRun runs stream steps from after, with no hold and a beat always due, until one stops it, and
+// returns what it wrote and where its cursor ended.
+func assistantStreamRun(t *testing.T, srv *Server, ss store.AssistantSessionStore, s types.AssistantSession, after int64) (string, int64) {
+	t.Helper()
+	w := httptest.NewRecorder()
+	st := assistantStreamState{rc: http.NewResponseController(w), after: after}
+	for i := 0; srv.assistantStreamStep(w, httptest.NewRequest(http.MethodGet, "/", nil), ss, s, &st, nil, assistantNow()); i++ {
+		if i == 4 {
+			t.Fatal("the stream did not stop")
+		}
+	}
+	return w.Body.String(), st.after
+}
+
+// assistantFinalWhileWaiting seeds a live session holding `before` events, all read, and a store on which the
+// assistant's final reply is stored, and the session ended, after the step's first read.
+func assistantFinalWhileWaiting(t *testing.T, before int) (*Server, types.AssistantSession, *afterFirstRead) {
 	t.Helper()
 	site, bind := assistantTwoProviders()
 	f := newAssistantFake(site)
@@ -196,7 +246,7 @@ func assistantFinalBetweenReads(t *testing.T, before int) (*Server, types.Assist
 			t.Fatal(err)
 		}
 	}
-	return srv, s, &betweenReads{AssistantSessionStore: f, between: func() {
+	return srv, s, &afterFirstRead{AssistantSessionStore: f, then: func() {
 		if _, err := f.AppendAssistantEvent(ctx, s.ID, types.AssistantEventText, []byte(`{"text":"the final reply"}`)); err != nil {
 			t.Errorf("final reply: %v", err)
 		}
@@ -206,121 +256,137 @@ func assistantFinalBetweenReads(t *testing.T, before int) (*Server, types.Assist
 	}}
 }
 
-// A reply stored and the session ended between the long-poll's two reads is in the answer: an answer that says
-// ended is never an earlier page, so the console, which stops reading at an ended short page, cannot lose it.
+// A reply stored and the session ended while a long-poll waits come in the deadline's answer, together: an answer
+// that says ended holds the final reply, since its state and its page are one read.
 func TestAssistantLongPollHoldsAReplyStoredJustBeforeTheEnd(t *testing.T) {
 	for _, before := range []int{0, 2} {
-		srv, s, ss := assistantFinalBetweenReads(t, before)
-		w := httptest.NewRecorder()
-		if !srv.assistantPollStep(w, httptest.NewRequest(http.MethodGet, "/", nil), ss, s, 0, time.After(5*time.Second)) {
-			t.Fatalf("%d earlier: the poll did not answer", before)
+		srv, s, ss := assistantFinalWhileWaiting(t, before)
+		code, a, body := assistantPoll(t, srv, ss, s, int64(before))
+		if n := len(a.Events); code != http.StatusOK || a.State != types.AssistantSessionEnded || n != 1 || !strings.Contains(string(a.Events[0].Payload), "the final reply") {
+			t.Errorf("%d earlier: %d %s, want the final reply with the ended state", before, code, body)
 		}
-		var page struct {
-			Events []assistantEventView `json:"events"`
-			State  string               `json:"state"`
-		}
-		if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
-			t.Fatalf("%d earlier: %v %s", before, err, w.Body)
-		}
-		if n := len(page.Events); n != before+1 || !strings.Contains(string(page.Events[n-1].Payload), "the final reply") {
-			t.Errorf("%d earlier: state %s with %d events %s, want the final reply last", before, page.State, n, w.Body)
+		if ss.split != 0 {
+			t.Errorf("%d earlier: %d reads apart from the page", before, ss.split)
 		}
 	}
 }
 
-// The stream does not close on that end with the reply unwritten.
+// The stream writes that reply before it closes on the end.
 func TestAssistantStreamWritesAReplyStoredJustBeforeTheEnd(t *testing.T) {
 	for _, before := range []int{0, 2} {
-		srv, s, ss := assistantFinalBetweenReads(t, before)
-		w := httptest.NewRecorder()
-		st := assistantStreamState{rc: http.NewResponseController(w)}
-		hold := make(chan time.Time)
-		close(hold) // the step returns at its wait, after what it read is written
-		srv.assistantStreamStep(w, httptest.NewRequest(http.MethodGet, "/", nil), ss, s, &st, hold, nil)
-		if got := w.Body.String(); !strings.Contains(got, "the final reply") || st.after != int64(before+1) {
-			t.Errorf("%d earlier: the stream wrote %q up to %d, want the final reply", before, got, st.after)
+		srv, s, ss := assistantFinalWhileWaiting(t, before)
+		got, at := assistantStreamRun(t, srv, ss, s, int64(before))
+		if !strings.Contains(got, "the final reply") || at != int64(before+1) || ss.split != 0 {
+			t.Errorf("%d earlier: the stream wrote %q up to %d (%d reads apart from the page), want the final reply", before, got, at, ss.split)
 		}
 	}
 }
 
-// assistantRetainedReader seeds a live session whose events include a tool result and a proposal, which an erasure
-// keeps, and returns the erasure of its person.
-func assistantRetainedReader(t *testing.T) (*Server, *assistantFake, types.AssistantSession, func()) {
+// assistantReaders is a person's live session, its letters naming someone, and another person's live session that
+// letters the first person, both with nothing stored yet.
+type assistantReaders struct {
+	srv          *Server
+	f            *assistantFake
+	mine, theirs types.AssistantSession
+}
+
+func assistantRetainedReaders(t *testing.T) assistantReaders {
 	t.Helper()
 	site, bind := assistantTwoProviders()
 	f := newAssistantFake(site)
 	srv, _ := assistantSessionServer(t, f)
-	s := assistantStartedNoRun(assistantLiveSession("sub-erased-"+uuid.NewString(), nil, bind))
-	f.seed(s)
+	person := "sub-erased-" + uuid.NewString()
+	mine := assistantStartedNoRun(assistantLiveSession(person, nil, bind))
+	mine.PersonLetters = map[string]string{"Person A": "alice@corp.example"}
+	theirs := assistantStartedNoRun(assistantLiveSession("sub-other-"+uuid.NewString(), nil, bind))
+	theirs.PersonLetters = map[string]string{"Person A": strings.ToUpper(person), "Person B": "kim@example.com"}
+	f.seed(mine)
+	f.seed(theirs)
+	return assistantReaders{srv: srv, f: f, mine: mine, theirs: theirs}
+}
+
+// keepAndErase stores a tool result and a proposal on the person's session, which an erasure keeps, and erases them.
+func (rd assistantReaders) keepAndErase(t *testing.T) {
 	ctx := context.Background()
 	for _, kind := range []string{types.AssistantEventToolResult, types.AssistantEventProposal} {
-		if _, err := f.AppendAssistantEvent(ctx, s.ID, kind, []byte(`{"text":"retained"}`)); err != nil {
-			t.Fatal(err)
+		if _, err := rd.f.AppendAssistantEvent(ctx, rd.mine.ID, kind, []byte(`{"text":"retained"}`)); err != nil {
+			t.Errorf("%s: %v", kind, err)
 		}
 	}
-	return srv, f, s, func() {
-		if _, _, err := f.EraseAssistantSessionPersonalFields(ctx, []string{s.Principal}); err != nil {
-			t.Errorf("erase: %v", err)
-		}
+	if _, _, err := rd.f.EraseAssistantSessionPersonalFields(ctx, []string{rd.mine.Principal}); err != nil {
+		t.Errorf("erase: %v", err)
 	}
 }
 
-// The ways an open reader loses its session, each giving the store its steps read: an erasure before a step reads
-// the session, an erasure between a step's two reads, and a read of the session that fails. want is what two
-// long-poll steps in a row answer.
+// The ways an open reader loses its session: an erasure before its read, an erasure while it waits with nothing
+// yet to answer, and a read that fails. lose does what comes before the read and returns what comes after it; want
+// is the long-poll's answer.
 var assistantReaderLosses = []struct {
 	name string
-	lose func(f *assistantFake, erase func()) store.AssistantSessionStore
-	want [2]int
+	lose func(t *testing.T, rd assistantReaders) func()
+	want int
 }{
-	{"erased before the reads", func(f *assistantFake, erase func()) store.AssistantSessionStore { erase(); return f }, [2]int{http.StatusNotFound, http.StatusNotFound}},
-	{"erased between the reads", func(f *assistantFake, erase func()) store.AssistantSessionStore {
-		return &betweenReads{AssistantSessionStore: f, between: erase}
-	}, [2]int{http.StatusOK, http.StatusNotFound}},
-	{"the session read fails", func(f *assistantFake, _ func()) store.AssistantSessionStore {
-		f.sessReadErr = errors.New("store down")
-		return f
-	}, [2]int{http.StatusInternalServerError, http.StatusInternalServerError}},
+	{"erased before the read", func(t *testing.T, rd assistantReaders) func() {
+		rd.keepAndErase(t)
+		return func() {}
+	}, http.StatusNotFound},
+	{"erased while the reader waits", func(t *testing.T, rd assistantReaders) func() {
+		return func() { rd.keepAndErase(t) }
+	}, http.StatusNotFound},
+	{"the read fails", func(_ *testing.T, rd assistantReaders) func() {
+		rd.f.sessReadErr = errors.New("store down")
+		return func() {}
+	}, http.StatusInternalServerError},
 }
 
-// An open long-poll whose person loses the session hands them none of the events an erasure keeps: one they no
-// longer own is the missing-session refusal, one erased between the reads answers an empty page and then the
-// refusal, and a session read that fails answers 500.
+// A long-poll whose person loses the session hands them nothing it held: none of the events an erasure keeps, and
+// none of the letters it cleared, at once or at the deadline. A session they no longer own is the missing-session
+// refusal and a read that fails is 500.
 func TestAssistantLongPollGivesALostSessionNothing(t *testing.T) {
 	for _, c := range assistantReaderLosses {
-		srv, f, s, erase := assistantRetainedReader(t)
-		ss := c.lose(f, erase)
-		now := make(chan time.Time)
-		close(now)
-		for i, want := range c.want {
-			w := httptest.NewRecorder()
-			srv.assistantPollStep(w, httptest.NewRequest(http.MethodGet, "/", nil), ss, s, 0, now)
-			if w.Code != want || strings.Contains(w.Body.String(), "retained") {
-				t.Errorf("%s: poll %d = %d %s, want %d and no kept event", c.name, i+1, w.Code, w.Body, want)
+		rd := assistantRetainedReaders(t)
+		ss := &afterFirstRead{AssistantSessionStore: rd.f, then: c.lose(t, rd)}
+		for i := 0; i < 2; i++ {
+			code, a, body := assistantPoll(t, rd.srv, ss, rd.mine, 0)
+			if code != c.want || len(a.Events) != 0 || a.Letters != nil || strings.Contains(body, "retained") || strings.Contains(body, "alice@corp.example") {
+				t.Errorf("%s: poll %d = %d %s, want %d and nothing the session held", c.name, i+1, code, body, c.want)
 			}
-			if want == http.StatusNotFound {
-				wantReason(t, w, http.StatusNotFound, reasonAssistantSessionNotFound)
+			if c.want == http.StatusNotFound && a.Reason != reasonAssistantSessionNotFound {
+				t.Errorf("%s: poll %d refused as %q, want %q", c.name, i+1, a.Reason, reasonAssistantSessionNotFound)
 			}
+		}
+		if ss.split != 0 {
+			t.Errorf("%s: %d reads apart from the page", c.name, ss.split)
 		}
 	}
 }
 
-// An open stream whose person loses the session stops, before it writes any of the events an erasure keeps.
+// The letters a long-poll answers are the ones the session holds as it answers: an erasure while another person's
+// poll waits turns the erased person's address in that person's session into the marker, and the deadline's answer
+// carries the marker, not the address.
+func TestAssistantLongPollAnswersTheLettersAnErasureLeft(t *testing.T) {
+	rd := assistantRetainedReaders(t)
+	ss := &afterFirstRead{AssistantSessionStore: rd.f, then: func() { rd.keepAndErase(t) }}
+	code, a, body := assistantPoll(t, rd.srv, ss, rd.theirs, 0)
+	want := map[string]string{"Person A": types.AssistantErasedPrincipal, "Person B": "kim@example.com"}
+	if code != http.StatusOK || a.State != rd.theirs.State || len(a.Events) != 0 || !maps.Equal(a.Letters, want) {
+		t.Errorf("the other person's poll = %d %s, want state %s and letters %v", code, body, rd.theirs.State, want)
+	}
+	if strings.Contains(strings.ToLower(body), strings.ToLower(rd.mine.Principal)) {
+		t.Errorf("the answer names the erased person: %s", body)
+	}
+	if ss.split != 0 {
+		t.Errorf("%d reads apart from the page", ss.split)
+	}
+}
+
+// A stream whose person loses the session stops before it writes anything the session held.
 func TestAssistantStreamGivesALostSessionNothing(t *testing.T) {
 	for _, c := range assistantReaderLosses {
-		srv, f, s, erase := assistantRetainedReader(t)
-		ss := c.lose(f, erase)
-		w := httptest.NewRecorder()
-		st := assistantStreamState{rc: http.NewResponseController(w)}
-		hold := make(chan time.Time)
-		close(hold)
-		for i := 0; i < 2; i++ {
-			if srv.assistantStreamStep(w, httptest.NewRequest(http.MethodGet, "/", nil), ss, s, &st, hold, nil) {
-				t.Errorf("%s: step %d went on", c.name, i+1)
-			}
-		}
-		if got := w.Body.String(); got != "" || st.after != 0 {
-			t.Errorf("%s: the stream wrote %q up to %d, want nothing", c.name, got, st.after)
+		rd := assistantRetainedReaders(t)
+		ss := &afterFirstRead{AssistantSessionStore: rd.f, then: c.lose(t, rd)}
+		if got, at := assistantStreamRun(t, rd.srv, ss, rd.mine, 0); got != "" || at != 0 || ss.split != 0 {
+			t.Errorf("%s: the stream wrote %q up to %d (%d reads apart from the page), want nothing", c.name, got, at, ss.split)
 		}
 	}
 }

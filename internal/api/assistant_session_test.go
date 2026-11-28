@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -43,7 +44,8 @@ type assistantFake struct {
 	runReadErr   error
 	afterRunRead func()
 	// endErr fails EndAssistantSession; endLost has it end the session yet answer false, as when another path
-	// ended it first; sessReadErr fails GetAssistantSession; liveForRunErr fails LiveAssistantSessionForRun.
+	// ended it first; sessReadErr fails GetAssistantSession and ReadAssistantEvents; liveForRunErr fails
+	// LiveAssistantSessionForRun.
 	endErr        error
 	endLost       bool
 	sessReadErr   error
@@ -284,15 +286,25 @@ func (f *assistantFake) AppendAssistantRunEvent(ctx context.Context, session uui
 	return f.AppendAssistantEvent(ctx, session, kind, payload)
 }
 
-// ListAssistantEvents reads the page only while principal owns the session, as the store's statement does.
-func (f *assistantFake) ListAssistantEvents(ctx context.Context, session uuid.UUID, principal string, after int64, limit int) ([]types.AssistantEvent, error) {
+// ReadAssistantEvents reads the session's state, letters and page under one lock while principal owns it, as the
+// store reads them from one snapshot.
+func (f *assistantFake) ReadAssistantEvents(_ context.Context, session uuid.UUID, principal string, after int64, limit int) (store.AssistantEventsPage, error) {
 	f.amu.Lock()
-	s, ok := f.sessions[session]
-	f.amu.Unlock()
-	if principal == "" || !ok || s.Principal != principal {
-		return nil, nil
+	defer f.amu.Unlock()
+	if f.sessReadErr != nil {
+		return store.AssistantEventsPage{}, f.sessReadErr
 	}
-	return f.FindAssistantEvents(ctx, session, store.AssistantEventFilter{After: after, Limit: limit})
+	s, ok := f.sessions[session]
+	if principal == "" || !ok || s.Principal != principal {
+		return store.AssistantEventsPage{}, store.ErrNotFound
+	}
+	var evs []types.AssistantEvent
+	for _, e := range f.events[session] {
+		if e.Seq > after && len(evs) < store.AssistantEventsLimit(limit) {
+			evs = append(evs, e)
+		}
+	}
+	return store.AssistantEventsPage{State: s.State, Letters: maps.Clone(s.PersonLetters), Events: evs}, nil
 }
 
 func (f *assistantFake) FindAssistantEvents(_ context.Context, session uuid.UUID, q store.AssistantEventFilter) ([]types.AssistantEvent, error) {
@@ -438,6 +450,17 @@ func (f *assistantFake) EraseAssistantSessionPersonalFields(_ context.Context, p
 		s.Principal, s.Email, s.Draft, s.PersonLetters, s.Groups = types.AssistantErasedPrincipal, "", nil, nil, []string{}
 		f.sessions[id] = s
 		n++
+	}
+	// As the store does, another person's letter for one of principals, matched without case, becomes the marker.
+	for id, s := range f.sessions {
+		letters := maps.Clone(s.PersonLetters)
+		for label, name := range letters {
+			if slices.ContainsFunc(principals, func(p string) bool { return strings.EqualFold(p, name) }) {
+				letters[label] = types.AssistantErasedPrincipal
+			}
+		}
+		s.PersonLetters = letters
+		f.sessions[id] = s
 	}
 	return ended, n, nil
 }
