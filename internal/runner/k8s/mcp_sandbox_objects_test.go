@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 
@@ -67,7 +68,7 @@ func mcpTestConfig(runID uuid.UUID) []byte {
 
 func mcpTestSpec(runID uuid.UUID, ordinal int) runner.MCPSandboxSpec {
 	return runner.MCPSandboxSpec{
-		ID:               runner.MCPSandboxID{RunID: runID, Ordinal: ordinal, Class: types.CC1},
+		ID:               runner.MCPSandboxID{RunID: runID, Ordinal: ordinal, Rank: ordinal, Class: types.CC1},
 		ServerKey:        "files",
 		Image:            "ghcr.io/example/agent:1",
 		SecretEnv:        map[string]string{"FILES_TOKEN": "s3cret"},
@@ -122,7 +123,7 @@ func (f *mcpFake) kubelet(a clienttesting.Action) (bool, runtime.Object, error) 
 	return false, nil, nil
 }
 
-// mcpDefaultServiceIP is 10.96.20.<n+1> for ordinal n's proxy Service and 10.96.30.<n+1> for its host Service.
+// mcpDefaultServiceIP is 10.96.20.<n+1> for rank n's proxy Service and 10.96.30.<n+1> for its host Service.
 func mcpDefaultServiceIP(name string) string {
 	i := strings.LastIndex(name, "-m")
 	if i < 0 || len(name) < i+4 {
@@ -169,11 +170,48 @@ func newMCPTestDriver(t *testing.T, cfg Config) (*Driver, *fake.Clientset, *mcpF
 	d, cs := newTestDriver(t, cfg)
 	installPodUIDReactor(cs)
 	f := &mcpFake{hold: map[string]corev1.PodStatus{}, svcIP: map[string]string{}}
+	installObjectUIDReactor(cs)
+	installUIDPreconditionReactor(cs)
 	cs.PrependReactor("create", "pods", f.kubelet)
 	cs.PrependReactor("create", "services", f.serviceIP)
 	setMCPNetPol(d, netPolProven)
 	cs.ClearActions()
 	return d, cs, f
+}
+
+// installObjectUIDReactor gives each created Secret and NetworkPolicy a UID, as the API server does.
+func installObjectUIDReactor(cs *fake.Clientset) {
+	for _, res := range []string{"secrets", "networkpolicies"} {
+		cs.PrependReactor("create", res, func(a clienttesting.Action) (bool, runtime.Object, error) {
+			if acc, err := meta.Accessor(a.(clienttesting.CreateAction).GetObject()); err == nil && acc.GetUID() == "" {
+				acc.SetUID(k8stypes.UID("uid-" + acc.GetName()))
+			}
+			return false, nil, nil
+		})
+	}
+}
+
+// installUIDPreconditionReactor refuses a delete whose UID precondition names another object than the one stored,
+// with the API server's 409. The fake's own delete ignores preconditions.
+func installUIDPreconditionReactor(cs *fake.Clientset) {
+	cs.PrependReactor("delete", "*", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		da, ok := a.(clienttesting.DeleteAction)
+		if !ok {
+			return false, nil, nil
+		}
+		p := da.GetDeleteOptions().Preconditions
+		if p == nil || p.UID == nil {
+			return false, nil, nil
+		}
+		obj, err := cs.Tracker().Get(a.GetResource(), a.GetNamespace(), da.GetName())
+		if err != nil {
+			return false, nil, nil
+		}
+		if acc, err := meta.Accessor(obj); err == nil && acc.GetUID() != *p.UID {
+			return true, nil, apierrors.NewConflict(a.GetResource().GroupResource(), da.GetName(), errors.New("the UID in the precondition is not the object's"))
+		}
+		return false, nil, nil
+	})
 }
 
 func statePtr(s netPolState) *netPolState { return &s }
@@ -292,7 +330,7 @@ func sliceEndpoints(t *testing.T, cs *fake.Clientset, name string) []string {
 	return out
 }
 
-// createStarted creates and starts ordinal n of runID with every pod Ready.
+// createStarted creates and starts ordinal n, at rank n, of runID with every pod Ready.
 func createStarted(t *testing.T, d *Driver, runID uuid.UUID, n int) runner.MCPSandbox {
 	t.Helper()
 	spec := mcpTestSpec(runID, n)
@@ -491,6 +529,9 @@ func TestMCPPodSpec(t *testing.T) {
 		t.Errorf("pod %s/%s labels %v: want namespace %s, ordinal 0 over the operator's 9", pod.Namespace, pod.Name, pod.Labels, ns)
 	}
 	s := pod.Spec
+	if s.EnableServiceLinks == nil || *s.EnableServiceLinks {
+		t.Errorf("EnableServiceLinks %v, want an explicit false", s.EnableServiceLinks)
+	}
 	if s.RestartPolicy != corev1.RestartPolicyNever || s.ActiveDeadlineSeconds == nil || s.AutomountServiceAccountToken == nil || *s.AutomountServiceAccountToken ||
 		s.HostNetwork || s.HostPID || s.HostIPC || s.DNSPolicy != corev1.DNSNone || !slices.Equal(s.DNSConfig.Nameservers, []string{"10.96.20.1"}) {
 		t.Errorf("pod spec restart %s deadline %v token %v host net %v DNS %s %+v", s.RestartPolicy, s.ActiveDeadlineSeconds, s.AutomountServiceAccountToken, s.HostNetwork, s.DNSPolicy, s.DNSConfig)
@@ -504,10 +545,22 @@ func TestMCPPodSpec(t *testing.T) {
 	if s.Affinity != nil && strings.Contains(fmt.Sprint(s.Affinity), "amd64") {
 		t.Errorf("affinity %+v names another architecture", s.Affinity)
 	}
+	scratchVols, scratch := ephemeralScratchVolumes(512, false)
+	wantVols := []string{mcpHostVolume, mcpPresentVolume, managedFileVolumeName(0), agentSecretsSourceVolume, agentSecretsVolume}
+	for _, v := range scratchVols {
+		wantVols = append(wantVols, v.Name)
+	}
+	var gotVols []string
 	for _, v := range s.Volumes {
+		gotVols = append(gotVols, v.Name)
 		if v.HostPath != nil {
 			t.Errorf("volume %s is a host path", v.Name)
 		}
+	}
+	slices.Sort(wantVols)
+	slices.Sort(gotVols)
+	if !slices.Equal(gotVols, wantVols) {
+		t.Errorf("volumes %v, want exactly %v", gotVols, wantVols)
 	}
 	hostDir := path.Dir(runner.MCPHostPath)
 	ic := s.InitContainers[0]
@@ -523,10 +576,10 @@ func TestMCPPodSpec(t *testing.T) {
 	if !slices.Contains(mc.Command, runner.MCPHostPath) || !reflect.DeepEqual(mc.SecurityContext, agentSecurityContext()) {
 		t.Errorf("mcp container command %v security %+v", mc.Command, mc.SecurityContext)
 	}
-	_, scratch := ephemeralScratchVolumes(512, false)
 	want := append([]corev1.VolumeMount{
 		{Name: mcpHostVolume, MountPath: hostDir, ReadOnly: true},
 		{Name: managedFileVolumeName(0), MountPath: runner.ManagedFileDir, ReadOnly: true},
+		{Name: agentSecretsVolume, MountPath: runner.ComponentSecretDir},
 	}, scratch...)
 	for _, m := range want {
 		if !slices.ContainsFunc(mc.VolumeMounts, func(g corev1.VolumeMount) bool {
@@ -535,10 +588,8 @@ func TestMCPPodSpec(t *testing.T) {
 			t.Errorf("mcp container lacks mount %s at %s; mounts %+v", m.Name, m.MountPath, mc.VolumeMounts)
 		}
 	}
-	if !slices.ContainsFunc(mc.VolumeMounts, func(g corev1.VolumeMount) bool {
-		return g.Name == agentSecretsVolume && g.MountPath == runner.ComponentSecretDir
-	}) {
-		t.Errorf("mcp container lacks the staged secrets mount; mounts %+v", mc.VolumeMounts)
+	if len(mc.VolumeMounts) != len(want) {
+		t.Errorf("mcp container mounts %+v, want exactly %+v", mc.VolumeMounts, want)
 	}
 	if !slices.ContainsFunc(s.Volumes, func(v corev1.Volume) bool { return v.Name == agentSecretsVolume && v.EmptyDir != nil }) {
 		t.Error("no staging emptyDir among the volumes")
@@ -908,10 +959,10 @@ func TestMCPSandboxVerbsInRole(t *testing.T) {
 		"services":        {"create", "get", "delete"},
 		"endpointslices":  {"create", "get", "update", "deletecollection"},
 		"events":          {"list"},
+		"runtimeclasses":  {"get"}, // the chart's ClusterRole
 	}
 	for _, a := range mcpActions(cs) {
-		verbs, census := granted[a.res]
-		if census && !slices.Contains(verbs, a.verb) {
+		if verbs, ok := granted[a.res]; !ok || !slices.Contains(verbs, a.verb) {
 			t.Errorf("%s %s (%s) is not a verb the runs Role grants", a.verb, a.res, a.name)
 		}
 	}

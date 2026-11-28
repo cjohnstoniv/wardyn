@@ -314,6 +314,8 @@ type Driver struct {
 	brackets sync.Map
 	// mcpPending holds each MCP sandbox Create made and Start has not finished, by mcpKey (mcp_sandbox.go).
 	mcpPending sync.Map
+	// mcpCleanupClock starts the bound of a failed MCP Create's or Start's cleanup; nil is mcpCleanupCtx. Tests set it.
+	mcpCleanupClock func(context.Context) (context.Context, context.CancelFunc)
 	// podWatch rings the pod waits when their pods change (podwatch.go). Nil until New sets it: every wait then polls.
 	podWatch *podWatch
 	// hardDeny is Config.HardDeny with the substrate's own apiserver added (runner mode).

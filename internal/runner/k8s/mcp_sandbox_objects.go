@@ -57,14 +57,18 @@ func mcpPodName(id runner.MCPSandboxID) string {
 func mcpProxyPodName(id runner.MCPSandboxID) string {
 	return mcpNamePrefix + "proxy-" + mcpSuffix(id.RunID, id.Ordinal)
 }
+
+// The Secret, the two policies and the two Services are named by the server's rank, which is bounded, so the
+// run's teardown can name every Service and slice (mcpSliceNames, deleteMCPServices); the pods are named by
+// its ordinal.
 func mcpSecretName(id runner.MCPSandboxID) string {
-	return mcpNamePrefix + "cfg-" + mcpSuffix(id.RunID, id.Ordinal)
+	return mcpNamePrefix + "cfg-" + mcpSuffix(id.RunID, id.Rank)
 }
 func mcpNetPolName(id runner.MCPSandboxID) string {
-	return mcpNamePrefix + "netpol-" + mcpSuffix(id.RunID, id.Ordinal)
+	return mcpNamePrefix + "netpol-" + mcpSuffix(id.RunID, id.Rank)
 }
 func mcpProxyNetPolName(id runner.MCPSandboxID) string {
-	return mcpNamePrefix + "proxy-netpol-" + mcpSuffix(id.RunID, id.Ordinal)
+	return mcpNamePrefix + "proxy-netpol-" + mcpSuffix(id.RunID, id.Rank)
 }
 func mcpRelayPolicyName(runID uuid.UUID) string {
 	return mcpNamePrefix + "relay-netpol-" + runID.String()
@@ -73,19 +77,23 @@ func mcpDenyPolicyName(runID uuid.UUID) string {
 	return mcpNamePrefix + "deny-netpol-" + runID.String()
 }
 
-// mcpProxySvcName and mcpHostSvcName name the server's two Services and their EndpointSlices.
-func mcpProxySvcName(runID uuid.UUID, ordinal int) string {
-	return mcpServicePrefix + runID.String() + "-mp" + strconv.Itoa(ordinal)
+// mcpProxySvcName and mcpHostSvcName name the two Services, and their EndpointSlices, of the server at rank.
+func mcpProxySvcName(runID uuid.UUID, rank int) string {
+	return mcpServicePrefix + runID.String() + "-mp" + strconv.Itoa(rank)
 }
-func mcpHostSvcName(runID uuid.UUID, ordinal int) string {
-	return mcpServicePrefix + runID.String() + "-mh" + strconv.Itoa(ordinal)
+func mcpHostSvcName(runID uuid.UUID, rank int) string {
+	return mcpServicePrefix + runID.String() + "-mh" + strconv.Itoa(rank)
 }
 
-// mcpSliceNames are the EndpointSlice names of the run's MCP ordinals 0 to runner.MCPSandboxMax-1.
-func mcpSliceNames(runID uuid.UUID) []string {
+// mcpSliceNames are the EndpointSlice names of the run's MCP ranks 0 to runner.MCPSandboxMax-1, of the proxy
+// Services alone when proxyOnly is set.
+func mcpSliceNames(runID uuid.UUID, proxyOnly bool) []string {
 	var out []string
 	for n := range runner.MCPSandboxMax {
-		out = append(out, mcpProxySvcName(runID, n), mcpHostSvcName(runID, n))
+		out = append(out, mcpProxySvcName(runID, n))
+		if !proxyOnly {
+			out = append(out, mcpHostSvcName(runID, n))
+		}
 	}
 	return out
 }

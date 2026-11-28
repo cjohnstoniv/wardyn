@@ -19,6 +19,7 @@ import (
 	discoveryv1 "k8s.io/api/discovery/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -28,6 +29,7 @@ import (
 	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 func TestMCPCreateStartsNothing(t *testing.T) {
@@ -127,10 +129,26 @@ func TestMCPCreateEndsEarlierPending(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- d.StartMCPSandbox(ctx, spec.ID) }()
 	waitForPod(t, cs, proxyName)
+	// A slice the first Start had pointed at its proxy is emptied before that pod goes.
+	proxySlice := mcpProxySvcName(runID, 0)
+	if err := cs.Tracker().Add(&discoveryv1.EndpointSlice{
+		ObjectMeta:  metav1.ObjectMeta{Name: proxySlice, Namespace: testNamespace},
+		AddressType: discoveryv1.AddressTypeIPv4, Endpoints: []discoveryv1.Endpoint{{Addresses: []string{"10.244.1.10"}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cs.ClearActions()
 	// The pod stays in the tracker: the second Create must see it still stopping.
 	cs.PrependReactor("delete", "pods", func(clienttesting.Action) (bool, runtime.Object, error) { return true, nil, nil })
 	if _, err := d.CreateMCPSandbox(context.Background(), spec); !errors.Is(err, errMCPPreviousStillStopping) {
 		t.Errorf("second Create: %v, want errMCPPreviousStillStopping", err)
+	}
+	if got := sliceEndpoints(t, cs, proxySlice); got != nil {
+		t.Errorf("the proxy slice names %v after the earlier entry ended, want none", got)
+	}
+	acts := mcpActions(cs)
+	if emptied, del := mcpIndex(acts, "update", "endpointslices", proxySlice), mcpIndex(acts, "delete", "pods", proxyName); emptied < 0 || del < 0 || emptied > del {
+		t.Errorf("slice emptied at %d, proxy pod deleted at %d: want the slice first; actions %v", emptied, del, acts)
 	}
 	first.mu.Lock()
 	ended := first.ended
@@ -786,10 +804,12 @@ func TestMCPRefusals(t *testing.T) {
 			}
 		})
 	}
-	t.Run("ordinals out of range", func(t *testing.T) {
-		for _, n := range []int{-1, runner.MCPSandboxMax} {
+	t.Run("an ordinal or a rank out of range", func(t *testing.T) {
+		for _, id := range [][2]int{{-1, 0}, {0, -1}, {runner.MCPSandboxMax, runner.MCPSandboxMax}} {
 			d, cs, _ := newMCPTestDriver(t, Config{})
-			refusedCreate(t, d, cs, mcpTestSpec(uuid.New(), n), nil)
+			spec := mcpTestSpec(uuid.New(), id[0])
+			spec.ID.Rank = id[1]
+			refusedCreate(t, d, cs, spec, nil)
 		}
 	})
 	t.Run("a link-local Service address", func(t *testing.T) {
@@ -801,6 +821,178 @@ func TestMCPRefusals(t *testing.T) {
 			if !mcpExists(t, cs, servicesGVR, s) {
 				t.Errorf("Service %s removed, want it kept for teardown", s)
 			}
+		}
+	})
+}
+
+// slowFailingRuntimeClassRead makes the pod build's RuntimeClass read, the API call after the Secret is stored, a slow
+// one that fails: by its failure every cleanup clock started so far has run out (clocks holds their cancels), and
+// mutate runs on the tracker first.
+func slowFailingRuntimeClassRead(cs *fake.Clientset, mu *sync.Mutex, clocks *[]context.CancelFunc, mutate func()) {
+	cs.PrependReactor("get", "runtimeclasses", func(clienttesting.Action) (bool, runtime.Object, error) {
+		mu.Lock()
+		for _, c := range *clocks {
+			c()
+		}
+		mu.Unlock()
+		if mutate != nil {
+			mutate()
+		}
+		return true, nil, apierrors.NewInternalError(errors.New("slow, then failed"))
+	})
+}
+
+// newMCPRollbackDriver is a driver whose CC2 pods read their RuntimeClass, with an injected cleanup clock whose
+// cancels clocks records.
+func newMCPRollbackDriver(t *testing.T) (*Driver, *fake.Clientset, *sync.Mutex, *[]context.CancelFunc) {
+	t.Helper()
+	d, cs, _ := newMCPTestDriver(t, Config{ConfinementRuntimes: map[types.ConfinementClass]string{types.CC2: "gvisor"}})
+	var mu sync.Mutex
+	clocks := &[]context.CancelFunc{}
+	d.mcpCleanupClock = func(ctx context.Context) (context.Context, context.CancelFunc) {
+		c, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		mu.Lock()
+		*clocks = append(*clocks, cancel)
+		mu.Unlock()
+		return c, cancel
+	}
+	return d, cs, &mu, clocks
+}
+
+func cc2Spec(runID uuid.UUID) runner.MCPSandboxSpec {
+	spec := mcpTestSpec(runID, 0)
+	spec.ID.Class = types.CC2
+	return spec
+}
+
+// TestMCPCreateRollbackClockStartsAtFailure: a Create that fails slowly after storing the Secret still removes what
+// it made, because the rollback's bound starts at the failure; a rollback delete that fails is returned.
+func TestMCPCreateRollbackClockStartsAtFailure(t *testing.T) {
+	t.Run("removed", func(t *testing.T) {
+		d, cs, mu, clocks := newMCPRollbackDriver(t)
+		spec := cc2Spec(uuid.New())
+		slowFailingRuntimeClassRead(cs, mu, clocks, nil)
+		if _, err := d.CreateMCPSandbox(context.Background(), spec); err == nil {
+			t.Fatal("Create succeeded")
+		}
+		acts := mcpActions(cs)
+		failed := mcpIndex(acts, "get", "runtimeclasses", "")
+		if stored := mcpIndex(acts, "create", "secrets", mcpSecretName(spec.ID)); stored < 0 || failed < stored {
+			t.Fatalf("Secret create at %d, failing read at %d: want the failure after the Secret is stored", stored, failed)
+		}
+		for _, o := range []struct{ res, name string }{
+			{"secrets", mcpSecretName(spec.ID)}, {"networkpolicies", mcpNetPolName(spec.ID)}, {"networkpolicies", mcpProxyNetPolName(spec.ID)},
+		} {
+			deleted := false
+			for _, a := range acts[failed+1:] {
+				deleted = deleted || (a.verb == "delete" && a.res == o.res && a.name == o.name)
+			}
+			if !deleted {
+				t.Errorf("no rollback delete of %s %s after the failure", o.res, o.name)
+			}
+		}
+		assertNoOrdinalObjects(t, cs, spec.ID)
+		for _, name := range []string{mcpDenyPolicyName(spec.ID.RunID), mcpRelayPolicyName(spec.ID.RunID)} {
+			if !mcpExists(t, cs, netpolGVR, name) {
+				t.Errorf("%s removed by a rollback, want it kept for teardown", name)
+			}
+		}
+	})
+	t.Run("a failed rollback delete is returned", func(t *testing.T) {
+		d, cs, mu, clocks := newMCPRollbackDriver(t)
+		spec := cc2Spec(uuid.New())
+		slowFailingRuntimeClassRead(cs, mu, clocks, nil)
+		cs.PrependReactor("delete", "secrets", func(a clienttesting.Action) (bool, runtime.Object, error) {
+			if a.(clienttesting.DeleteAction).GetDeleteOptions().Preconditions == nil {
+				return false, nil, nil // Create's own delete of an old Secret, before the failure
+			}
+			return true, nil, apierrors.NewInternalError(errors.New("boom"))
+		})
+		_, err := d.CreateMCPSandbox(context.Background(), spec)
+		if err == nil || !strings.Contains(err.Error(), "roll back the MCP Secret") {
+			t.Errorf("Create: %v, want the failed rollback named", err)
+		}
+	})
+}
+
+// TestMCPCreateRollbackSparesOthers: a rollback deletes only the ordinal objects its own Create made, by UID.
+func TestMCPCreateRollbackSparesOthers(t *testing.T) {
+	bg := context.Background()
+	seed := func(t *testing.T, cs *fake.Clientset, id runner.MCPSandboxID, uid string) {
+		t.Helper()
+		objs := []runtime.Object{
+			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: mcpSecretName(id), Namespace: testNamespace, UID: k8stypes.UID(uid)}},
+			&networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: mcpNetPolName(id), Namespace: testNamespace, UID: k8stypes.UID(uid)}},
+			&networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: mcpProxyNetPolName(id), Namespace: testNamespace, UID: k8stypes.UID(uid)}},
+		}
+		for _, o := range objs {
+			if err := cs.Tracker().Add(o); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	uidOf := func(t *testing.T, cs *fake.Clientset, gvr schema.GroupVersionResource, name string) string {
+		t.Helper()
+		obj, err := cs.Tracker().Get(gvr, testNamespace, name)
+		if apierrors.IsNotFound(err) {
+			return ""
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		acc, err := meta.Accessor(obj)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(acc.GetUID())
+	}
+	t.Run("an early Service failure leaves an earlier attempt's objects", func(t *testing.T) {
+		d, cs, _ := newMCPTestDriver(t, Config{})
+		spec := mcpTestSpec(uuid.New(), 0)
+		seed(t, cs, spec.ID, "earlier")
+		cs.PrependReactor("create", "services", func(clienttesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewInternalError(errors.New("boom"))
+		})
+		if _, err := d.CreateMCPSandbox(bg, spec); err == nil {
+			t.Fatal("Create succeeded")
+		}
+		for _, o := range []struct {
+			gvr  schema.GroupVersionResource
+			name string
+		}{{secretsGVR, mcpSecretName(spec.ID)}, {netpolGVR, mcpNetPolName(spec.ID)}, {netpolGVR, mcpProxyNetPolName(spec.ID)}} {
+			if got := uidOf(t, cs, o.gvr, o.name); got != "earlier" {
+				t.Errorf("%s %s UID %q after the rollback, want the earlier attempt's kept", o.gvr.Resource, o.name, got)
+			}
+		}
+	})
+	t.Run("a replacement made during the rollback stays", func(t *testing.T) {
+		d, cs, mu, clocks := newMCPRollbackDriver(t)
+		spec := cc2Spec(uuid.New())
+		slowFailingRuntimeClassRead(cs, mu, clocks, func() {
+			// Another replica replaces the Secret and the MCP pod's policy between this call's creates and its rollback.
+			for _, o := range []struct {
+				gvr schema.GroupVersionResource
+				obj runtime.Object
+			}{
+				{secretsGVR, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: mcpSecretName(spec.ID), Namespace: testNamespace, UID: "replacement"}}},
+				{netpolGVR, &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: mcpNetPolName(spec.ID), Namespace: testNamespace, UID: "replacement"}}},
+			} {
+				acc, _ := meta.Accessor(o.obj)
+				_ = cs.Tracker().Delete(o.gvr, testNamespace, acc.GetName())
+				_ = cs.Tracker().Add(o.obj)
+			}
+		})
+		if _, err := d.CreateMCPSandbox(bg, spec); err == nil {
+			t.Fatal("Create succeeded")
+		}
+		if got := uidOf(t, cs, secretsGVR, mcpSecretName(spec.ID)); got != "replacement" {
+			t.Errorf("Secret UID %q after the rollback, want the replacement kept", got)
+		}
+		if got := uidOf(t, cs, netpolGVR, mcpNetPolName(spec.ID)); got != "replacement" {
+			t.Errorf("MCP pod policy UID %q after the rollback, want the replacement kept", got)
+		}
+		if got := uidOf(t, cs, netpolGVR, mcpProxyNetPolName(spec.ID)); got != "" {
+			t.Errorf("MCP proxy policy UID %q after the rollback, want this call's own removed", got)
 		}
 	})
 }

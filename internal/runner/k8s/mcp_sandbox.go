@@ -64,6 +64,14 @@ func mcpNotCreated(id runner.MCPSandboxID) error {
 
 // mcpSandboxKinds are the machine kinds whose runs may have MCP sandboxes here: containers, on a server
 // deployment whose every runs namespace the canary proves NetworkPolicy enforced, and none otherwise.
+// mcpRankOK reports whether id's rank is one this substrate names objects by: 0 to runner.MCPSandboxMax-1.
+func mcpRankOK(id runner.MCPSandboxID) bool { return id.Rank >= 0 && id.Rank < runner.MCPSandboxMax }
+
+// mcpRankRefusal is why a Create or a Kill refuses an id whose rank mcpRankOK refuses.
+func mcpRankRefusal(id runner.MCPSandboxID) error {
+	return fmt.Errorf("k8s: an MCP sandbox needs a rank of 0 to %d, not %d (run %s, ordinal %d)", runner.MCPSandboxMax-1, id.Rank, id.RunID, id.Ordinal)
+}
+
 func (d *Driver) mcpSandboxKinds(netPol *netPolVerdict) []types.MachineKind {
 	if d.runnerMode() || !netPol.enforced() {
 		return nil
@@ -136,6 +144,48 @@ func (d *Driver) endMCPPending(runID uuid.UUID, ordinal int) []*mcpPending {
 // the one that just ran out (a revive gives its MCP phase 30 s).
 func mcpCleanupCtx(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), mcpCleanupBound)
+}
+
+// cleanupCtx starts a cleanup's bound at the moment of the failure it cleans up after.
+func (d *Driver) cleanupCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	if d.mcpCleanupClock != nil {
+		return d.mcpCleanupClock(ctx)
+	}
+	return mcpCleanupCtx(ctx)
+}
+
+// mcpMade is one per-server object a Create call made, with the UID the API server gave it.
+type mcpMade struct {
+	kind, name string // kind is "Secret" or "NetworkPolicy"
+	uid        k8stypes.UID
+}
+
+// rollbackMCPCreate deletes, newest first, the per-server objects this Create call made, each only while it is still
+// the one of its recorded UID: an object made by an earlier attempt, or a replacement made since by another
+// replica, is never touched. Its bound starts now, at the failure. A delete that fails is joined to cause, so the
+// caller sees that something was left; the row's kill removes it by name.
+func (d *Driver) rollbackMCPCreate(ctx context.Context, ns string, made []mcpMade, cause error) error {
+	if len(made) == 0 {
+		return cause
+	}
+	cctx, cancel := d.cleanupCtx(ctx)
+	defer cancel()
+	errs := []error{cause}
+	for i := len(made) - 1; i >= 0; i-- {
+		o := made[i]
+		uid := o.uid
+		opts := metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}}
+		var err error
+		if o.kind == "Secret" {
+			err = d.clientset.CoreV1().Secrets(ns).Delete(cctx, o.name, opts)
+		} else {
+			err = d.clientset.NetworkingV1().NetworkPolicies(ns).Delete(cctx, o.name, opts)
+		}
+		if err != nil && !isNotFound(err) && !apierrors.IsConflict(err) {
+			errs = append(errs, fmt.Errorf("k8s: roll back the MCP %s %s: %w", o.kind, o.name, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // deleteMCPPodByUID deletes the pod name only while it is the one of uid, with the pod's own grace. A pod that is
@@ -220,7 +270,7 @@ func (c *mcpProxyConfig) encode(hostClusterIP string) ([]byte, error) {
 // CreateMCPSandbox creates, in this order, the run's deny-all policy over its MCP pods and its relay policy, the
 // server's two Services, its two NetworkPolicies and its Secret, and builds its two pods, which Start creates. It
 // starts nothing. Every refusal before the Services leaves nothing; a failure after them removes the Secret and
-// the server's policies, and leaves the run's two policies and the Services, which teardown removes.
+// server policies this call made, by UID, and leaves the run's two policies and the Services, which teardown removes.
 func (d *Driver) CreateMCPSandbox(ctx context.Context, spec runner.MCPSandboxSpec) (runner.MCPSandbox, error) {
 	if err := spec.Validate(); err != nil {
 		return runner.MCPSandbox{}, err
@@ -229,8 +279,10 @@ func (d *Driver) CreateMCPSandbox(ctx context.Context, spec runner.MCPSandboxSpe
 	switch {
 	case d.runnerMode():
 		return runner.MCPSandbox{}, errMCPServerModeOnly
-	case id.RunID == uuid.Nil || id.Ordinal < 0 || id.Ordinal >= runner.MCPSandboxMax:
-		return runner.MCPSandbox{}, fmt.Errorf("k8s: an MCP sandbox needs a run and an ordinal of 0 to %d, not %s/%d", runner.MCPSandboxMax-1, id.RunID, id.Ordinal)
+	case id.RunID == uuid.Nil || id.Ordinal < 0:
+		return runner.MCPSandbox{}, fmt.Errorf("k8s: an MCP sandbox needs a run and an ordinal, not %s/%d", id.RunID, id.Ordinal)
+	case !mcpRankOK(id):
+		return runner.MCPSandbox{}, mcpRankRefusal(id)
 	case d.cfg.ProxyImage == "":
 		return runner.MCPSandbox{}, errProxyImageUnset
 	}
@@ -239,19 +291,27 @@ func (d *Driver) CreateMCPSandbox(ctx context.Context, spec runner.MCPSandboxSpe
 		return runner.MCPSandbox{}, err
 	}
 	d.noteNamespace(id.RunID, ns)
-	cctx, cancel := mcpCleanupCtx(ctx)
-	defer cancel()
 	// An earlier Create of the ordinal that was never started, or whose Start is still waiting, ends here: the
 	// pods its Start made go, and the check below refuses while any is still stopping.
-	for _, old := range d.endMCPPending(id.RunID, id.Ordinal) {
-		for _, p := range []struct {
-			pod *corev1.Pod
-			uid k8stypes.UID
-		}{{old.proxyPod, old.proxyUID}, {old.mcpPod, old.mcpUID}} {
-			if err := d.deleteMCPPodByUID(cctx, old.ns, p.pod.Name, p.uid); err != nil {
-				slog.Warn("wardynd: k8s substrate: could not delete a pod of an MCP sandbox created again", slog.String("run_id", id.RunID.String()), slog.Any("err", err))
+	if olds := d.endMCPPending(id.RunID, id.Ordinal); len(olds) > 0 {
+		cctx, cancel := d.cleanupCtx(ctx)
+		for _, old := range olds {
+			// Its slices are emptied first, as a kill's are; one that cannot be emptied keeps its pods, so the
+			// check below refuses.
+			if err := d.emptyMCPSlices(cctx, old.ns, old.proxySvc.Name, old.hostSvc.Name); err != nil {
+				slog.Warn("wardynd: k8s substrate: could not empty the slices of an MCP sandbox created again", slog.String("run_id", id.RunID.String()), slog.Any("err", err))
+				continue
+			}
+			for _, p := range []struct {
+				pod *corev1.Pod
+				uid k8stypes.UID
+			}{{old.proxyPod, old.proxyUID}, {old.mcpPod, old.mcpUID}} {
+				if err := d.deleteMCPPodByUID(cctx, old.ns, p.pod.Name, p.uid); err != nil {
+					slog.Warn("wardynd: k8s substrate: could not delete a pod of an MCP sandbox created again", slog.String("run_id", id.RunID.String()), slog.Any("err", err))
+				}
 			}
 		}
+		cancel()
 	}
 	pods, err := d.clientset.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: mcpPodsSelector(id.RunID, id.Ordinal)})
 	if err != nil {
@@ -277,21 +337,11 @@ func (d *Driver) CreateMCPSandbox(ctx context.Context, spec runner.MCPSandboxSpe
 			return runner.MCPSandbox{}, fmt.Errorf("k8s: create the NetworkPolicy %s: %w", np.Name, err)
 		}
 	}
-	sb, pending, err := d.createMCPObjects(ctx, ns, spec, cfg, proxyEgress, cpPin)
+	var made []mcpMade
+	sb, pending, err := d.createMCPObjects(ctx, ns, spec, cfg, proxyEgress, cpPin, &made)
 	if err != nil {
-		// What this call made for the ordinal goes; the Services and the run's two policies stay for teardown.
-		for _, del := range []func() error{
-			func() error {
-				return d.clientset.CoreV1().Secrets(ns).Delete(cctx, mcpSecretName(id), metav1.DeleteOptions{})
-			},
-			func() error { return nps.Delete(cctx, mcpNetPolName(id), metav1.DeleteOptions{}) },
-			func() error { return nps.Delete(cctx, mcpProxyNetPolName(id), metav1.DeleteOptions{}) },
-		} {
-			if derr := del(); derr != nil && !isNotFound(derr) {
-				slog.Warn("wardynd: k8s substrate: could not remove what a failed MCP sandbox create made", slog.String("run_id", id.RunID.String()), slog.Any("err", derr))
-			}
-		}
-		return runner.MCPSandbox{}, err
+		// Only what this call made for the ordinal goes; the Services and the run's two policies stay for teardown.
+		return runner.MCPSandbox{}, d.rollbackMCPCreate(ctx, ns, made, err)
 	}
 	pending.deny = deny
 	d.mcpPending.Store(mcpKey{id.RunID, id.Ordinal}, pending)
@@ -299,16 +349,17 @@ func (d *Driver) CreateMCPSandbox(ctx context.Context, spec runner.MCPSandboxSpe
 }
 
 // createMCPObjects is Create's steps after the run's two policies: the Services, their address check, the
-// server's two policies, its Secret and its two pods, built and held.
+// server's two policies, its Secret and its two pods, built and held. Each ordinal object it creates is appended
+// to made, with its UID, as soon as it exists.
 func (d *Driver) createMCPObjects(ctx context.Context, ns string, spec runner.MCPSandboxSpec, cfg *mcpProxyConfig,
-	proxyEgress []networkingv1.NetworkPolicyEgressRule, cpPin *corev1.HostAlias,
+	proxyEgress []networkingv1.NetworkPolicyEgressRule, cpPin *corev1.HostAlias, made *[]mcpMade,
 ) (runner.MCPSandbox, *mcpPending, error) {
 	id := spec.ID
-	proxySvc, err := d.ensureMCPService(ctx, ns, mcpService(ns, mcpProxySvcName(id.RunID, id.Ordinal), id, componentMCPProxy, mcpProxyServicePorts(cfg.relayPort), spec.Labels), id, componentMCPProxy)
+	proxySvc, err := d.ensureMCPService(ctx, ns, mcpService(ns, mcpProxySvcName(id.RunID, id.Rank), id, componentMCPProxy, mcpProxyServicePorts(cfg.relayPort), spec.Labels), id, componentMCPProxy)
 	if err != nil {
 		return runner.MCPSandbox{}, nil, err
 	}
-	hostSvc, err := d.ensureMCPService(ctx, ns, mcpService(ns, mcpHostSvcName(id.RunID, id.Ordinal), id, componentMCP, mcpHostServicePorts(), spec.Labels), id, componentMCP)
+	hostSvc, err := d.ensureMCPService(ctx, ns, mcpService(ns, mcpHostSvcName(id.RunID, id.Rank), id, componentMCP, mcpHostServicePorts(), spec.Labels), id, componentMCP)
 	if err != nil {
 		return runner.MCPSandbox{}, nil, err
 	}
@@ -327,9 +378,11 @@ func (d *Driver) createMCPObjects(ctx context.Context, ns string, spec runner.MC
 		if err := nps.Delete(ctx, np.Name, metav1.DeleteOptions{}); err != nil && !isNotFound(err) {
 			return runner.MCPSandbox{}, nil, fmt.Errorf("k8s: delete the old NetworkPolicy %s: %w", np.Name, err)
 		}
-		if _, err := nps.Create(ctx, np, metav1.CreateOptions{}); err != nil {
+		created, err := nps.Create(ctx, np, metav1.CreateOptions{})
+		if err != nil {
 			return runner.MCPSandbox{}, nil, fmt.Errorf("k8s: create the NetworkPolicy %s: %w", np.Name, err)
 		}
+		*made = append(*made, mcpMade{kind: "NetworkPolicy", name: np.Name, uid: created.UID})
 	}
 	cfgJSON, err := cfg.encode(hostSvc.Spec.ClusterIP)
 	if err != nil {
@@ -351,9 +404,11 @@ func (d *Driver) createMCPObjects(ctx context.Context, ns string, spec runner.MC
 		Type:       corev1.SecretTypeOpaque,
 		Data:       data,
 	}
-	if _, err := secrets.Create(ctx, sec, metav1.CreateOptions{}); err != nil {
+	createdSec, err := secrets.Create(ctx, sec, metav1.CreateOptions{})
+	if err != nil {
 		return runner.MCPSandbox{}, nil, fmt.Errorf("k8s: create the MCP server's Secret: %w", err)
 	}
+	*made = append(*made, mcpMade{kind: "Secret", name: sec.Name, uid: createdSec.UID})
 	proxyPod, err := d.buildMCPProxyPod(ns, spec, cfg.controlPlaneURL, cpPin)
 	if err != nil {
 		return runner.MCPSandbox{}, nil, err
@@ -396,10 +451,11 @@ func (d *Driver) ensureMCPService(ctx context.Context, ns string, svc *corev1.Se
 
 // StartMCPSandbox creates the MCP proxy pod, waits for it to be Ready and points the proxy Service at it, then
 // does the same for the MCP pod and the host Service, both waits under one start deadline. Only the process that
-// created the sandbox holds its pods, once; any other start is errMCPNotCreated. The NetworkPolicy check is made
-// again at entry and before each pod create, and the run's deny-all policy is made again before each, so a pod
-// created after a kill on another replica still has no traffic. A failure removes the pods this call made; the
-// policies and the Secret stay for the kill.
+// created the sandbox holds its pods, once; any other start is errMCPNotCreated. The control plane starts each
+// created sandbox once: two Starts of one Create at the same time are not ordered against each other. The
+// NetworkPolicy check is made again at entry and before each pod create, and the run's deny-all policy is made
+// again before each, so a pod created after a kill on another replica still has no traffic. A failure removes
+// the pods this call made; the policies and the Secret stay for the kill.
 func (d *Driver) StartMCPSandbox(ctx context.Context, id runner.MCPSandboxID) error {
 	key := mcpKey{id.RunID, id.Ordinal}
 	v, ok := d.mcpPending.Load(key)
@@ -494,7 +550,7 @@ func (d *Driver) cleanupLocked(ctx context.Context, e *mcpPending, err error) er
 	if e.ended {
 		return mcpNotCreated(e.id)
 	}
-	cctx, cancel := mcpCleanupCtx(ctx)
+	cctx, cancel := d.cleanupCtx(ctx)
 	defer cancel()
 	if serr := d.emptyMCPSlices(cctx, e.ns, e.proxySvc.Name, e.hostSvc.Name); serr != nil {
 		return errors.Join(err, serr)
@@ -588,14 +644,18 @@ func (d *Driver) waitMCPPod(ctx context.Context, clock *startClock, ns, name str
 
 // KillMCPSandbox ends the server's sandbox: no Start of this process goes on, its slices name no pod, its two pods
 // go and are waited out, then its Secret and its two policies. An error at any step returns before the next, so
-// a pod is never left without its policies (H3). The Services, the relay policy and the deny-all policy stay.
+// a pod is never left without its policies (H3). The Services, the relay policy and the deny-all policy stay. An
+// id whose rank is out of range is refused before any step.
 func (d *Driver) KillMCPSandbox(ctx context.Context, id runner.MCPSandboxID) error {
 	if d.runnerMode() {
 		return nil // a runner makes no MCP sandbox
 	}
+	if !mcpRankOK(id) {
+		return mcpRankRefusal(id) // its slices cannot be named, so none of it goes
+	}
 	ns := d.defaultNamespace()
 	d.endMCPPending(id.RunID, id.Ordinal)
-	if err := d.emptyMCPSlices(ctx, ns, mcpProxySvcName(id.RunID, id.Ordinal), mcpHostSvcName(id.RunID, id.Ordinal)); err != nil {
+	if err := d.emptyMCPSlices(ctx, ns, mcpProxySvcName(id.RunID, id.Rank), mcpHostSvcName(id.RunID, id.Rank)); err != nil {
 		return err
 	}
 	if err := d.killMCPPods(ctx, ns, mcpPodsSelector(id.RunID, id.Ordinal)); err != nil {
@@ -621,7 +681,7 @@ func (d *Driver) KillRunMCPSandboxes(ctx context.Context, runID uuid.UUID) error
 	}
 	ns := d.defaultNamespace()
 	d.endMCPPending(runID, -1)
-	if err := d.emptyMCPSlices(ctx, ns, mcpSliceNames(runID)...); err != nil {
+	if err := d.emptyMCPSlices(ctx, ns, mcpSliceNames(runID, false)...); err != nil {
 		return err
 	}
 	if err := d.killMCPPods(ctx, ns, mcpPodsSelector(runID, -1)); err != nil {
@@ -681,14 +741,12 @@ func (d *Driver) StopMCPProxies(ctx context.Context, agentRef string) error {
 	if len(pods.Items) == 0 {
 		return nil
 	}
+	if serr := d.emptyMCPSlices(ctx, ns, mcpSliceNames(runID, true)...); serr != nil {
+		slog.Warn("wardynd: k8s substrate: could not empty an MCP proxy's EndpointSlice before its stop", slog.String("run_id", runID.String()), slog.Any("err", serr))
+	}
 	var errs []error
 	for i := range pods.Items {
 		p := &pods.Items[i]
-		if n, perr := strconv.Atoi(p.Labels[labelMCPOrdinal]); perr == nil {
-			if serr := d.emptyMCPSlices(ctx, ns, mcpProxySvcName(runID, n)); serr != nil {
-				slog.Warn("wardynd: k8s substrate: could not empty an MCP proxy's EndpointSlice before its stop", slog.String("run_id", runID.String()), slog.Any("err", serr))
-			}
-		}
 		if derr := d.clientset.CoreV1().Pods(ns).Delete(ctx, p.Name, metav1.DeleteOptions{}); derr != nil && !isNotFound(derr) {
 			errs = append(errs, fmt.Errorf("k8s: stop the MCP proxy %s: %w", p.Name, derr))
 		}
@@ -757,7 +815,7 @@ func (d *Driver) runHasMCP(ctx context.Context, ns string, runID uuid.UUID) bool
 	return len(list.Items) > 0
 }
 
-// deleteMCPServices deletes the run's MCP Services by name, for every ordinal. Their slices go with the run's.
+// deleteMCPServices deletes the run's MCP Services by name, for every rank. Their slices go with the run's.
 // A refusal is handled as the run's own Service delete is: with keep off, a 403 is logged and teardown goes on
 // only when the Service then reads as gone, or cannot be read at all.
 func (d *Driver) deleteMCPServices(ctx context.Context, ns string, runID uuid.UUID) error {
