@@ -258,6 +258,17 @@ func (s *Server) meetSponsorCeiling(ctx context.Context, sponsor string, c gover
 		}
 	}
 	c.Spec, c.Limits, c.restrictionKnobs = res.Ceiling, res.Limits, knobs
+	if c.Unit == nil && (len(changes) > 0 || len(limitsChanged(service.Limits, res.Limits)) > 0) {
+		// A service with no unit of its own has no governed context, and every consumer of a limit reads it only
+		// from one. The sponsor's bound puts it in the Default unit, as a restriction does (withRestrictions); the
+		// sponsor's own unit is not attributed to it.
+		def, err := s.resolveUnitByID(ctx, store.DefaultUnitID)
+		if err != nil {
+			slog.ErrorContext(ctx, "api: read the Default unit for a capped service", slog.Any("err", err))
+			return c, &errServiceSponsorUnresolved{sponsor: sponsor, cause: sponsorCauseUnreadable}
+		}
+		c.Unit = def
+	}
 	return c, nil
 }
 

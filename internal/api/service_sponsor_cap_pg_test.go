@@ -654,3 +654,44 @@ func TestPG_ServiceIdentitySponsorCapEnforcesALimitOnlyTheSponsorHas_Maximum(t *
 		t.Errorf("capped service's disk maximum = %d, want the sponsor's %d", got, max)
 	}
 }
+
+// A service with no unit of its own, capped by a sponsor whose only bounds are restrictions, is refused as the
+// sponsor is on the launch path: a denied placement and a denied exec mode.
+func TestPG_ServiceIdentitySponsorCapUnassignedServiceRefusesAsTheSponsorDoes(t *testing.T) {
+	e := newSponsorCapEnv(t, capSponsor, capSponsorEmail)
+	yes := true
+	deny := []types.Placement{types.PlacementRemote}
+	seedRestriction(t, e.govEnv, "cap-limits", types.RestrictionSpec{},
+		types.RestrictionLimits{DenyTaskModeExec: &yes, DenyPlacements: &deny}, userMember(capSponsor))
+	e.setCap(true)
+
+	// refusals is what each of the two refuses: the placement door's reason and the exec posture's.
+	refusals := func(ctx context.Context) (placement, exec string) {
+		t.Helper()
+		c, err := e.srv.effectiveCeiling(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f := e.srv.placementDeniedRefusal(ctx, types.PlacementRemote, c); f != nil && f.decision != nil {
+			placement = string(f.decision.Reason) + "|" + f.decision.Target
+		}
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil).WithContext(ctx)
+		if f := e.srv.runGovernancePosture(r, createRunRequest{TaskMode: "exec"}, c, true); f != nil && f.decision != nil {
+			exec = string(f.decision.Reason) + "|" + f.decision.Target
+		}
+		return placement, exec
+	}
+	sponsorCtx := withHumanIdentity(context.Background(), capSponsor, capSponsorEmail, "user", types.UserTypeStandard, []string{}, false)
+	wantPlacement, wantExec := refusals(sponsorCtx)
+	if wantPlacement == "" || wantExec == "" {
+		t.Fatalf("setup: the sponsor itself is refused placement %q, exec %q, want both refused", wantPlacement, wantExec)
+	}
+	gotPlacement, gotExec := refusals(e.svcCtx())
+	if gotPlacement != wantPlacement || gotExec != wantExec {
+		t.Errorf("capped unassigned service refused placement %q, exec %q; the sponsor is refused %q and %q", gotPlacement, gotExec, wantPlacement, wantExec)
+	}
+	e.setCap(false)
+	if p, x := refusals(e.svcCtx()); p != "" || x != "" {
+		t.Errorf("uncapped service refused placement %q, exec %q by a restriction on its sponsor", p, x)
+	}
+}
