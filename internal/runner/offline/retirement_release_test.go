@@ -198,3 +198,75 @@ func TestRetiredOutputReleaseOnReconnectKeepsUnsettledOutput(t *testing.T) {
 		t.Fatal("reconnect left settled output on disk")
 	}
 }
+
+// Output is released only once the retirement receipt is saved. While the save keeps failing, neither a
+// reconnect, the org's replay nor a reinstalled hook releases it; the first retry whose save succeeds
+// releases it exactly once.
+func TestRetiredOutputReleaseWaitsForTheSavedReceipt(t *testing.T) {
+	m, _, id, _, a := retirementFixture(t)
+	s, dir := retainedOutput(t, id, 4)
+	m.outputSettled = s.OutputSettled
+	releases := 0
+	release := func(run uuid.UUID, ref string) error {
+		releases++
+		return s.ReleaseOutput(run, ref)
+	}
+	m.ReleaseSettledOutput(release)
+	// Fail the state save from the receipt on: the run is retired in memory, then its receipt save fails.
+	var restore func()
+	now := m.now
+	m.now = func() time.Time {
+		if r := m.state.Runs[id]; r.Retired && restore == nil {
+			restore = failStateSave(t, m)
+		}
+		return now()
+	}
+	a.Retirement.OutputEnd = 4
+	if _, err := m.apply(t.Context(), a); err == nil {
+		t.Fatal("retirement succeeded though its receipt was not saved")
+	}
+	m.now = now
+	if restore == nil {
+		t.Fatal("the save failure was never armed")
+	}
+	kept := func(step string) {
+		t.Helper()
+		if releases != 0 {
+			t.Fatalf("%s: released %d times before the receipt was saved", step, releases)
+		}
+		if _, err := os.Stat(dir); err != nil {
+			t.Fatalf("%s: output gone before the receipt was saved: %v", step, err)
+		}
+	}
+	kept("failed save")
+	if err := m.Pending(t.Context(), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	kept("reconnect")
+	if err := m.Pending(t.Context(), nil, []runnerwire.PendingAction{a}); err == nil {
+		t.Fatal("replay applied though the state cannot be saved")
+	}
+	kept("replay")
+	m.ReleaseSettledOutput(release)
+	kept("hook reinstalled")
+	restore()
+	if err := m.Pending(t.Context(), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if releases != 1 {
+		t.Fatalf("released %d times after the save succeeded, want 1", releases)
+	}
+	if _, err := os.Stat(dir); err == nil {
+		t.Fatal("the saved retirement left its output on disk")
+	}
+	if r := m.state.Runs[id]; !r.Retired || r.OutputPending || m.dirty {
+		t.Fatalf("after the release the run is %+v (unsaved %v)", r, m.dirty)
+	}
+	if err := m.Pending(t.Context(), nil, nil); err != nil || releases != 1 {
+		t.Fatalf("a later reconnect released again: %d %v", releases, err)
+	}
+	m.ReleaseSettledOutput(release)
+	if releases != 1 {
+		t.Fatalf("a later hook install released again: %d", releases)
+	}
+}

@@ -34,7 +34,7 @@ func recoveryMode(f *bootFlags) (bool, error) {
 		return true, fmt.Errorf("refusing to run: each recovery verb (-recovery-inventory, -recovery-manifest, -recovery-verify, -recovery-rehearse) runs alone, with no other maintenance mode")
 	}
 	if *f.recoveryInventory {
-		return true, writeRecoveryInventory(os.Stdout, f, os.Getenv("WARDYN_MANAGED_DIR"))
+		return true, writeRecoveryInventory(os.Stdout, f, os.Getenv)
 	}
 	if *f.recoveryRehearse {
 		return true, withBootTransport(f, recoveryRehearseMode)
@@ -42,14 +42,31 @@ func recoveryMode(f *bootFlags) (bool, error) {
 	return true, recoveryManifestMode(f, *f.recoveryVerify)
 }
 
-// The deployments the inventory describes. A deployment is inferred from the resolved runner and the
-// managed directory: the Helm chart runs the Kubernetes runner, the managed desktop exports
-// WARDYN_MANAGED_DIR, and anything else is Compose.
+// The deployments the inventory describes. Only Helm is told, and only by a signal the chart owns: it sets
+// WARDYN_POD_MANAGED_BY from its pod's own app.kubernetes.io/managed-by label, which reads Helm
+// (deploy/helm/wardyn/templates/_helpers.tpl). Never by the sandbox runner: the chart sets WARDYN_RUNNER=k8s
+// only with k8s.enabled, which is off by default (deploy/helm/wardyn/values.yaml). Running in a pod proves
+// nothing more, as a plain manifest or an operator also gets KUBERNETES_SERVICE_HOST. Compose and the
+// managed desktop set no signal in the wardynd container: wardyn-desktop.sh exports WARDYN_MANAGED_DIR to
+// Compose as a bind mount only, and a plain Compose install may use that mount for a CA bundle. Without the
+// chart's signal the deployment is unknown, and every location names the Helm, Compose and desktop place.
 const (
 	recoveryDeployCompose = "compose"
 	recoveryDeployDesktop = "desktop"
 	recoveryDeployHelm    = "helm"
+	recoveryDeployUnknown = "unknown"
 )
+
+// recoveryDeployUnknownNote tells the operator how to pick between the three places an unknown
+// deployment's items name.
+const recoveryDeployUnknownNote = "the deployment is unknown: this run did not see WARDYN_POD_MANAGED_BY=Helm (a pod of the Wardyn Helm chart), " +
+	"so each location names the Helm place, the Compose place and the managed desktop place. " +
+	"Use the Helm place when wardynd runs as a pod of the Wardyn Helm chart " +
+	"(kubectl get pods -l app.kubernetes.io/part-of=wardyn,app.kubernetes.io/managed-by=Helm lists it), " +
+	"the managed desktop place when it runs in the wardyn-desktop Compose project that deploy/desktop/wardyn-desktop.sh starts " +
+	"(docker compose -p wardyn-desktop ps lists it), and the Compose place when it runs as the wardynd service of any other " +
+	"deploy/compose project (docker compose ps lists it). Run inside a pod of the chart, the inventory reports Helm; " +
+	"a Compose or managed desktop container sets no signal, so there it stays unknown"
 
 // recoveryItem is one row of the set (recovery-set.md §2.1). Location names where the item lives for this
 // deployment; Source names the setting, never its value; SetPath is where the item sits in the set.
@@ -62,8 +79,10 @@ type recoveryItem struct {
 }
 
 type recoveryInventoryReport struct {
-	Deployment string         `json:"deployment"`
-	Items      []recoveryItem `json:"items"`
+	Deployment string `json:"deployment"`
+	// DeploymentNote is set only when the deployment is unknown.
+	DeploymentNote string         `json:"deployment_note,omitempty"`
+	Items          []recoveryItem `json:"items"`
 }
 
 // recoveryWhere is where each deployment keeps the state the set copies (docs/OPERATIONS.md, "Recovery set
@@ -73,43 +92,68 @@ var recoveryWhere = map[string]map[string]string{
 		"database":    "the postgres_data volume of the ${WARDYN_NS:-wardyn}-postgres container",
 		"audit_spool": "the <project>_audit volume, mounted at /data/audit",
 		"recordings":  "the ${WARDYN_NS:-wardyn}-recordings volume, under the fs store only",
-		"drives":      "one Docker volume per person, labelled wardyn.managed=true",
+		"drives":      recoveryDrivesDocker,
 		"keys":        "WARDYN_AGE_KEY in deploy/compose/.env; a key service is backed up separately",
 	},
 	recoveryDeployDesktop: {
 		"database":    "the postgres_data volume of the wardyn-desktop Compose project; stop the converge job first",
 		"audit_spool": "the audit volume of the wardyn-desktop project, mounted at /data/audit",
 		"recordings":  "the recordings volume of the wardyn-desktop project, under the fs store only",
-		"drives":      "one Docker volume per person, labelled wardyn.managed=true",
+		"drives":      recoveryDrivesDocker,
 		"keys":        "age.key stays on the device; keep WARDYN_PLATFORM_KEY_FILE if it is set",
 	},
 	recoveryDeployHelm: {
 		"database":    "the Postgres you operate (postgres.dsn); the chart renders none",
 		"audit_spool": "the persistence volume at persistence.mountPath; a /tmp emptyDir when persistence is off",
 		"recordings":  "the PVC, with persistence.enabled=true (the fs store)",
-		"drives":      "one PVC per drive (a snapshot per claim)",
+		"drives":      recoveryDrivesHelm,
 		"keys":        "the age-key Secret, or the key service for Vault Transit or Azure Key Vault",
 	},
 }
 
-// recoveryDeployment names the deployment from the resolved runner and the managed directory.
-func recoveryDeployment(runner, managedDir string) string {
-	switch {
-	case runner == "k8s":
+// The drive objects, in the terms of types.DriveObjectName: one per drive per resolved home, and a team
+// drive's portal folders in the terms of types.DrivePortalObjectName: one per portal it is allocated to.
+// The inventory reads no database, so it describes the objects and never counts them.
+const (
+	recoveryDriveObjectPattern = "wardyn-drive-<drive>-<home>, where <drive> is the drive's name slug or its 32-hex id"
+	recoveryDrivePortalPattern = "wardyn-portal-<drive id>-<home>, where <drive id> is the drive's 32-hex id and <home> is p- and 20 hex characters"
+	recoveryDrivesDocker       = "one Docker volume per drive per resolved home, each person's own home and a team drive's " +
+		"one shared home, named " + recoveryDriveObjectPattern + " and labelled wardyn.managed=true; " +
+		"a team drive also has one Docker volume per portal it is allocated to, named " + recoveryDrivePortalPattern +
+		" and labelled the same; a host_path drive is no volume but <host_root>/<home>, a directory on its share"
+	recoveryDrivesHelm = "one PVC per drive per resolved home, each person's own home and a team drive's one shared home, " +
+		"named " + recoveryDriveObjectPattern + "; a k8s_pvc_static team drive also has one claim per portal it is " +
+		"allocated to, named " + recoveryDrivePortalPattern + "; a snapshot per claim"
+)
+
+// recoveryDeployment names the deployment from WARDYN_POD_MANAGED_BY, the chart's signal.
+func recoveryDeployment(getenv func(string) string) string {
+	if getenv("WARDYN_POD_MANAGED_BY") == "Helm" {
 		return recoveryDeployHelm
-	case managedDir != "":
-		return recoveryDeployDesktop
 	}
-	return recoveryDeployCompose
+	return recoveryDeployUnknown
 }
 
-// writeRecoveryInventory prints the set's items as JSON. It reads resolved flags and the managed directory
-// only: no connection is opened and no key is decrypted. The database appears as host, port and database
-// name; the DSN's user, password and query parameters never leave this function, and neither does any key
-// value. Only setting names appear in Source.
-func writeRecoveryInventory(w io.Writer, f *bootFlags, managedDir string) error {
-	dep := recoveryDeployment(*f.runnerSel, managedDir)
+// recoveryWhereUnknown names the three places, Helm's first, for a deployment the inventory cannot tell.
+func recoveryWhereUnknown() map[string]string {
+	where := map[string]string{}
+	for item, helm := range recoveryWhere[recoveryDeployHelm] {
+		where[item] = "Helm: " + helm + "; Compose: " + recoveryWhere[recoveryDeployCompose][item] +
+			"; managed desktop: " + recoveryWhere[recoveryDeployDesktop][item]
+	}
+	return where
+}
+
+// writeRecoveryInventory prints the set's items as JSON. It reads resolved flags and, through getenv, the
+// chart's deployment signal only: no connection is opened and no key is decrypted. The database appears as
+// host, port and database name; the DSN's user, password and query parameters never leave this function,
+// and neither does any key value. Only setting names appear in Source.
+func writeRecoveryInventory(w io.Writer, f *bootFlags, getenv func(string) string) error {
+	dep := recoveryDeployment(getenv)
 	rep := recoveryInventoryReport{Deployment: dep, Items: recoveryItems(f, dep)}
+	if dep == recoveryDeployUnknown {
+		rep.DeploymentNote = recoveryDeployUnknownNote
+	}
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	return enc.Encode(rep)
@@ -117,6 +161,9 @@ func writeRecoveryInventory(w io.Writer, f *bootFlags, managedDir string) error 
 
 func recoveryItems(f *bootFlags, dep string) []recoveryItem {
 	where := recoveryWhere[dep]
+	if dep == recoveryDeployUnknown {
+		where = recoveryWhereUnknown()
+	}
 	spool := strings.TrimSpace(*f.auditSpool)
 	spoolItem := recoveryItem{
 		Item: "audit_spool", Location: "none: WARDYN_AUDIT_SPOOL is empty", Source: "WARDYN_AUDIT_SPOOL",
@@ -140,7 +187,11 @@ func recoveryItems(f *bootFlags, dep string) []recoveryItem {
 		{
 			Item: "drives", Location: where["drives"], Source: "user_drives and user_drive_grants in the database",
 			SetPath: "drives/<drive id>/<home>/",
-			Note:    "one object per drive and home, named by types.DriveObjectName; a host_path drive is a subtree of its share",
+			Note: "back up every object the location names: one per drive per resolved home, each person's own home and " +
+				"a team drive's one shared home, and one more per portal a team drive is allocated to. A docker_volume, " +
+				"k8s_pvc or k8s_pvc_static drive's object is named " + recoveryDriveObjectPattern + ", and a portal's folder " +
+				recoveryDrivePortalPattern + "; a host_path drive's is <host_root>/<home>, a directory on its share. " +
+				"The inventory reads no database, so it lists no drive and gives no count",
 		},
 		{
 			Item: "mac_disk_images", Source: "user_drives (backend mac_disk) and its home_runner_id, in the database",
