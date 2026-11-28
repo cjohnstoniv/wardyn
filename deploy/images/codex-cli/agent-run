@@ -268,11 +268,12 @@ fi
 # value.
 if [[ "${1:-}" == "--at-pause" ]]; then
     : "${HOME:=/home/agent}"; export HOME
-    harness_session_record codex-cli || true
+    recorded=0
+    harness_session_record codex-cli || recorded=4
     if [[ -n "${WARDYN_CLAUDE_MANAGED_B64:-}" ]]; then
         rm -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json"
     fi
-    exit 0
+    exit "$recorded" # 4: no record was written, so the pause reads the conversation as not resumable
 fi
 
 # A container that has booted before is being revived after a reboot (see
