@@ -405,7 +405,8 @@ func TestLogoutQueue_OneKeyFetchPerAttempt(t *testing.T) {
 	for i := 0; i < writoidc.LogoutQueueCap-1; i++ {
 		wantStatus(t, "junk", holdToken(t, h, p.env.forgedToken(t, other, "test-key", fmt.Sprintf("junk%d", i), fmt.Sprintf("jj%d", i))), http.StatusServiceUnavailable)
 	}
-	wantStatus(t, "genuine", holdToken(t, h, p.env.tokenWithJTI(t, "pairwise-1", "jg")), http.StatusServiceUnavailable)
+	genuine := p.env.tokenWithJTI(t, "pairwise-1", "jg") // signed once: the same bytes are sent again below
+	wantStatus(t, "genuine", holdToken(t, h, genuine), http.StatusServiceUnavailable)
 	p.recover()
 	p.sink.mu.Lock()
 	p.sink.applyErr = errors.New("db down")
@@ -414,7 +415,7 @@ func TestLogoutQueue_OneKeyFetchPerAttempt(t *testing.T) {
 		t.Fatalf("Discover = %v, want ErrLogoutCutFailed", err)
 	}
 	// After the failed revocation write the logout is still held: a retry gets the held wording.
-	wr := holdToken(t, h, p.env.tokenWithJTI(t, "pairwise-1", "jg"))
+	wr := holdToken(t, h, genuine)
 	wantStatus(t, "retry after the failed write", wr, http.StatusServiceUnavailable)
 	if got := wr.Body.String(); !strings.Contains(got, `"error_description":"`+heldDescription+`"`) {
 		t.Errorf("retry after the failed write = %s, want the held wording", got)
