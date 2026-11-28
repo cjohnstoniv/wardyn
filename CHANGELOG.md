@@ -95,6 +95,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Removing a platform's envelope no longer warns that every change below it will need approval again; the usual approval rules apply.
 - Two terminal panes opened while a sandbox is still preparing no longer both start the assistant.
 - AI composer on a phone: the draft bar counts the draft as it stands, after discards and edits, and a finished conversation's draft is no longer kept in the tab once you leave the composer.
+- Moving a run (not yet available): the move archive now tells apart file or link names that differ only in bytes that are not valid UTF-8, and refuses extra data after its manifest.
 
 ### Corrections to earlier notes
 
