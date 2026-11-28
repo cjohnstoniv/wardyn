@@ -30,10 +30,17 @@ type cdp struct {
 	readErr error
 }
 
-// cdpCallTimeout is how long one command waits for its reply: the control
-// socket's own deadline, so a caller never waits on a reply it can no longer
-// pass on. Tests shorten it.
+// cdpCallTimeout is how long one command waits for its reply. Tests shorten it.
 var cdpCallTimeout = 30 * time.Second
+
+// ctlSlack is the room each end of the control socket leaves past
+// cdpCallTimeout. The server's deadline must outlast the call, or a reply it
+// owes ("did not answer within") cannot be written. The caller's must outlast
+// the server's, or it reads its own timeout in place of that reply.
+var ctlSlack = 5 * time.Second // tests shorten it
+
+func ctlServerDeadline() time.Duration { return cdpCallTimeout + ctlSlack }
+func ctlClientDeadline() time.Duration { return cdpCallTimeout + 2*ctlSlack }
 
 func newCDP(w io.Writer, r io.Reader) *cdp {
 	c := &cdp{w: w, waiting: map[int]chan cdpMessage{}}
@@ -192,7 +199,7 @@ func serveCtl(ln net.Listener, c *cdp, sessions bool) {
 		}
 		go func() {
 			defer conn.Close()
-			_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
+			_ = conn.SetDeadline(time.Now().Add(ctlServerDeadline()))
 			var req ctlRequest
 			if err := json.NewDecoder(io.LimitReader(conn, 1<<20)).Decode(&req); err != nil {
 				return
@@ -236,7 +243,7 @@ func ctlCallIn(sock, session, method string, params json.RawMessage) (json.RawMe
 		return nil, fmt.Errorf("the browser is not running: %w", err)
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(ctlClientDeadline()))
 	if err := json.NewEncoder(conn).Encode(ctlRequest{Method: method, Params: params, SessionID: session}); err != nil {
 		return nil, err
 	}
