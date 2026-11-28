@@ -111,15 +111,19 @@ var recoveryWhere = map[string]map[string]string{
 	},
 }
 
-// The drive objects, in the terms of types.DriveObjectName: one per drive per resolved home. The
-// inventory reads no database, so it describes the objects and never counts them.
+// The drive objects, in the terms of types.DriveObjectName: one per drive per resolved home, and a team
+// drive's portal folders in the terms of types.DrivePortalObjectName: one per portal it is allocated to.
+// The inventory reads no database, so it describes the objects and never counts them.
 const (
 	recoveryDriveObjectPattern = "wardyn-drive-<drive>-<home>, where <drive> is the drive's name slug or its 32-hex id"
+	recoveryDrivePortalPattern = "wardyn-portal-<drive id>-<home>, where <drive id> is the drive's 32-hex id and <home> is p- and 20 hex characters"
 	recoveryDrivesDocker       = "one Docker volume per drive per resolved home, each person's own home and a team drive's " +
 		"one shared home, named " + recoveryDriveObjectPattern + " and labelled wardyn.managed=true; " +
-		"a host_path drive is no volume but <host_root>/<home>, a directory on its share"
+		"a team drive also has one Docker volume per portal it is allocated to, named " + recoveryDrivePortalPattern +
+		" and labelled the same; a host_path drive is no volume but <host_root>/<home>, a directory on its share"
 	recoveryDrivesHelm = "one PVC per drive per resolved home, each person's own home and a team drive's one shared home, " +
-		"named " + recoveryDriveObjectPattern + "; a snapshot per claim"
+		"named " + recoveryDriveObjectPattern + "; a k8s_pvc_static team drive also has one claim per portal it is " +
+		"allocated to, named " + recoveryDrivePortalPattern + "; a snapshot per claim"
 )
 
 // recoveryDeployment names the deployment from WARDYN_POD_MANAGED_BY, the chart's signal.
@@ -184,8 +188,9 @@ func recoveryItems(f *bootFlags, dep string) []recoveryItem {
 			Item: "drives", Location: where["drives"], Source: "user_drives and user_drive_grants in the database",
 			SetPath: "drives/<drive id>/<home>/",
 			Note: "back up every object the location names: one per drive per resolved home, each person's own home and " +
-				"a team drive's one shared home. A docker_volume, k8s_pvc or k8s_pvc_static drive's object is named " +
-				recoveryDriveObjectPattern + "; a host_path drive's is <host_root>/<home>, a directory on its share. " +
+				"a team drive's one shared home, and one more per portal a team drive is allocated to. A docker_volume, " +
+				"k8s_pvc or k8s_pvc_static drive's object is named " + recoveryDriveObjectPattern + ", and a portal's folder " +
+				recoveryDrivePortalPattern + "; a host_path drive's is <host_root>/<home>, a directory on its share. " +
 				"The inventory reads no database, so it lists no drive and gives no count",
 		},
 		{

@@ -273,12 +273,13 @@ func TestRecoveryInventory_DrivesNameEveryObjectTheSameWay(t *testing.T) {
 			}
 		}
 		for _, text := range []string{drives.Location, drives.Note} {
-			for _, want := range []string{"per drive per resolved home", "a team drive's one shared home", "wardyn-drive-<drive>-<home>", "slug", "32-hex id"} {
+			for _, want := range []string{"per drive per resolved home", "a team drive's one shared home", "wardyn-drive-<drive>-<home>", "slug", "32-hex id",
+				"per portal", "wardyn-portal-<drive id>-<home>", "p- and 20 hex characters"} {
 				if !strings.Contains(text, want) {
 					t.Errorf("%s: drives text %q never says %q", rep.Deployment, text, want)
 				}
 			}
-			if strings.Contains(text, "per person") || strings.ContainsAny(strings.NewReplacer("32-hex", "", "k8s", "").Replace(text), "0123456789") {
+			if strings.Contains(text, "per person") || strings.ContainsAny(strings.NewReplacer("32-hex", "", "20 hex", "", "k8s", "").Replace(text), "0123456789") {
 				t.Errorf("%s: drives text %q counts objects or counts per person", rep.Deployment, text)
 			}
 		}
