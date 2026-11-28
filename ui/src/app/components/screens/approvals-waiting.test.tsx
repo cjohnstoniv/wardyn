@@ -8,12 +8,13 @@
 // approvals.test.tsx does; its own reads are pinned in lib/api/approvals-decidable.test.ts.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import type { ApprovalRequest, MeCapabilities } from "../../lib/types";
 import type { GovernanceRequest, GovernanceRequestList } from "../../lib/types/governance-requests";
 import { aheadByHours } from "../../lib/test-clock";
+import { setField } from "../../../test/set-field";
 import { DECIDERS_INBOX } from "../wardyn/copy/deciders-inbox";
 import { SECURITY_ONLY_REASON } from "../wardyn/copy";
 
@@ -22,6 +23,8 @@ vi.mock("sonner", () => ({ toast: { error: (...a: unknown[]) => toastError(...a)
 
 let mockKnows = true;
 let mockPending: ApprovalRequest[] = [];
+// When set, the next PENDING read is held until this promise settles.
+let mockPendingGate: Promise<void> | null = null;
 let mockWaiting: ApprovalRequest[] = [];
 let mockTruncated = false;
 let mockDecided: Partial<Record<string, ApprovalRequest[]>> = {};
@@ -30,7 +33,15 @@ const waitingMock = vi.fn(async () => ({ rows: mockWaiting, truncated: mockTrunc
 const approveMock = vi.fn();
 vi.mock("../../lib/api/approvals", () => ({
   approvals: {
-    listApprovals: async (state: string) => (state === "PENDING" ? mockPending : (mockDecided[state] ?? [])),
+    listApprovals: async (state: string) => {
+      if (state !== "PENDING") return mockDecided[state] ?? [];
+      // The rows as they stood when the read was asked for; a held read answers with those once it is released.
+      const rows = mockPending;
+      const gate = mockPendingGate;
+      mockPendingGate = null;
+      if (gate) await gate;
+      return rows;
+    },
     knowsDecidableBy: () => knowsMock(),
     listDecidableByMe: () => waitingMock(),
     approve: (...a: unknown[]) => approveMock(...a),
@@ -104,6 +115,7 @@ const waitingTab = () => screen.queryByRole("tab", { name: /^Waiting on you/ /* 
 beforeEach(() => {
   mockKnows = true;
   mockPending = [];
+  mockPendingGate = null;
   mockWaiting = [];
   mockTruncated = false;
   mockDecided = {};
@@ -408,6 +420,101 @@ describe("Pending cards — who decides", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: /^approve$/i }));
     await waitFor(() => expect(approveMock).toHaveBeenCalledTimes(1));
     expect(approveMock).toHaveBeenCalledWith("p1", "", { scope: "once", until: undefined });
+  });
+
+  describe("a cap that changes under an open Approve dialog", () => {
+    const pollOnce = () => act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    async function openFor(host: string, url = "/approvals") {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      approveMock.mockResolvedValue({});
+      renderScreen({ url });
+      await screen.findByText(`Reach ${host}.example.com`);
+      await userEvent.click(screen.getByRole("button", { name: /^approve$/i }));
+      const dialog = await screen.findByRole("dialog");
+      setField(within(dialog).getByRole("textbox"), "checked it");
+      expect(within(dialog).getByRole("radio", { name: /^This run/ })).toHaveAttribute("aria-checked", "true");
+      return dialog;
+    }
+    const expectOnceKeptReason = async () => {
+      const dialog = screen.getByRole("dialog");
+      expect(within(dialog).getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
+      expect((within(dialog).getByRole("textbox") as HTMLTextAreaElement).value).toBe("checked it");
+      await userEvent.click(within(dialog).getByRole("button", { name: /^approve$/i }));
+      await waitFor(() => expect(approveMock).toHaveBeenCalledTimes(1));
+    };
+
+    it("narrows to Once, keeps the reason and sends Once when the pending list brings a Once cap", async () => {
+      mockKnows = false;
+      mockPending = [egress("p1", { deciders: ["owner"], max_scope: "run" })];
+      await openFor("p1");
+      mockPending = [egress("p1", { deciders: ["owner"], max_scope: "once" })];
+      await pollOnce();
+      await expectOnceKeptReason();
+      expect(approveMock).toHaveBeenCalledWith("p1", "checked it", { scope: "once", until: undefined });
+    });
+
+    it("does the same when the Waiting on you list brings the Once cap", async () => {
+      mockWaiting = [others("w1", { max_scope: "run" })];
+      await openFor("w1", "/approvals?tab=waiting");
+      mockWaiting = [others("w1", { max_scope: "once" })];
+      await pollOnce();
+      await expectOnceKeptReason();
+      expect(approveMock).toHaveBeenCalledWith("w1", "checked it", { scope: "once", until: undefined });
+    });
+
+    it("takes the tighter cap when the request is in both lists", async () => {
+      mockPending = [others("b1", { max_scope: "run" })];
+      mockWaiting = [others("b1", { max_scope: "run" })];
+      await openFor("b1");
+      mockWaiting = [others("b1", { max_scope: "once" })];
+      await pollOnce();
+      await expectOnceKeptReason();
+    });
+
+    it("sends nothing on a click in the same turn as the tighter answer; the next click sends Once", async () => {
+      mockKnows = false;
+      mockPending = [egress("p1", { deciders: ["owner"], max_scope: "run" })];
+      await openFor("p1");
+      mockPending = [egress("p1", { deciders: ["owner"], max_scope: "once" })];
+      let release: () => void = () => {};
+      mockPendingGate = new Promise<void>((res) => (release = res));
+      await pollOnce();
+      await act(async () => {
+        release();
+        await new Promise((r) => setTimeout(r, 0));
+        // The answer has been taken and the dialog has not re-rendered yet: it still shows This run.
+        expect(screen.getByRole("radio", { name: /^This run/ })).toHaveAttribute("aria-checked", "true");
+        fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /^approve$/i }));
+      });
+      expect(approveMock).not.toHaveBeenCalled();
+      await expectOnceKeptReason();
+      expect(approveMock).toHaveBeenCalledWith("p1", "checked it", { scope: "once", until: undefined });
+    });
+
+    it("keeps the narrowing when an older read comes back late", async () => {
+      mockKnows = false;
+      mockPending = [egress("p1", { deciders: ["owner"] }), egress("p2", { deciders: ["owner"] })];
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      approveMock.mockResolvedValue({});
+      renderScreen();
+      await screen.findByText("Reach p1.example.com");
+      // A poll goes out and is held; it carries the old rows. A decision on p1 then reads the list again.
+      let release: () => void = () => {};
+      mockPendingGate = new Promise<void>((res) => (release = res));
+      await pollOnce();
+      await userEvent.click(screen.getAllByRole("button", { name: /^approve$/i })[0]);
+      mockPending = [egress("p2", { deciders: ["owner"], max_scope: "once" })];
+      await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: /^approve$/i }));
+      await waitFor(() => expect(screen.queryByText("Reach p1.example.com")).not.toBeInTheDocument());
+      await act(async () => {
+        release();
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      expect(screen.queryByText("Reach p1.example.com")).not.toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: /^approve$/i }));
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByRole("radio", { name: /^Once/ })).toHaveAttribute("aria-checked", "true");
+    });
   });
 
   it("a credential request with a max_scope shows no scope menu and approves with no scope args", async () => {

@@ -39,7 +39,7 @@ import { Tabs, TabsList, TabsTrigger } from "../ui/tabs";
 import { EmptyState, ErrorState, failureSentence, TableSkeleton, TruncatedNote } from "../wardyn/states";
 import { PageHeader } from "../wardyn/page-header";
 import { PageContainer } from "../wardyn/page-container";
-import { ReasonDialog } from "../wardyn/reason-dialog";
+import { ReasonDialog, aboveCap } from "../wardyn/reason-dialog";
 import { useRefusedApprovals } from "../../lib/hooks/use-refused-approvals";
 import { OIDC_HOLD_LANE, REAUTH_ROW, REAUTH_TITLE, reauthRowHint, type ReauthAudience } from "../wardyn/model-access-copy";
 import { OIDC_SIGN_IN } from "../wardyn/copy/oidc-signin";
@@ -381,6 +381,22 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
   // null: not asked yet, or the last ask failed without an answer.
   const [knows, setKnows] = React.useState<boolean | null>(null);
   const [waitingRows, setWaitingRows] = React.useState<ApprovalRequest[]>([]);
+  // The newest answer received for each list, kept apart from the rendered rows so a decision can be checked against the
+  // latest cap before React has rendered it. They are assigned where the list's read-order guard lets an answer land,
+  // so an older late answer never loosens a cap. A click whose handler runs before the answer has returned is covered
+  // by the server's own cap only.
+  const pendingRowsRef = React.useRef<ApprovalRequest[]>([]);
+  const waitingRowsRef = React.useRef<ApprovalRequest[]>([]);
+  // The cap on a request is the tighter one when both lists carry it.
+  const latestCap = (id: string, a: ApprovalRequest[], b: ApprovalRequest[]): ApprovalScope | undefined =>
+    [a.find((x) => x.id === id)?.max_scope, b.find((x) => x.id === id)?.max_scope].reduce<ApprovalScope | undefined>(
+      (t, c) => (!c ? t : !t || aboveCap(t, c) ? c : t),
+      undefined,
+    );
+  // The open dialog's cap follows the latest rows, as Run Detail's does, and is memoised on the value so a poll with an
+  // equal cap hands the dialog the same object. A request that has left both lists keeps the cap it opened with.
+  const promptMax = prompt ? (latestCap(prompt.id, pendingItems, waitingRows) ?? prompt.maxScope) : undefined;
+  const dialogPrompt = React.useMemo(() => (prompt ? { ...prompt, maxScope: promptMax } : null), [prompt, promptMax]);
   const [waitingTruncated, setWaitingTruncated] = React.useState(false);
   const [waitingStatus, setWaitingStatus] = React.useState<"idle" | "loading" | "error" | "ready">("idle");
   const [latched, setLatched] = React.useState(false);
@@ -425,6 +441,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
     return api.listApprovals("PENDING", "", view).then((items) => {
       if (read < pendingLanded.current || viewRef.current !== view) return false;
       pendingLanded.current = read;
+      pendingRowsRef.current = items;
       setPendingItems(items);
       return true;
     });
@@ -436,6 +453,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
     return api.listDecidableByMe().then(({ rows, truncated }) => {
       if (read < waitingLanded.current) return false;
       waitingLanded.current = read;
+      waitingRowsRef.current = rows;
       setWaitingRows(rows);
       setWaitingTruncated(truncated);
       setWaitingStatus("ready");
@@ -670,6 +688,9 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
 
   const decide = async (reason: string, decisionScope: ApprovalScope, until?: string): Promise<boolean> => {
     if (!prompt) return false;
+    // The cap as of the newest answers received, not the last render: a scope above it is not sent, the dialog narrows
+    // on its next render, and a second click sends the narrowed one.
+    if (prompt.kind === "egress_domain" && aboveCap(decisionScope, latestCap(prompt.id, pendingRowsRef.current, waitingRowsRef.current))) return false;
     const id = prompt.id;
     markDeciding(id);
     try {
@@ -938,7 +959,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
           know a run's workspace_ids — it deliberately opts back into Always
           being offered rather than inheriting the fail-safe-disabled default;
           a member/no-workspace decide still gets the server's honest 400/403. */}
-      <ReasonDialog prompt={prompt} hasWorkspace onClose={() => setPrompt(null)} onSubmit={decide} />
+      <ReasonDialog prompt={dialogPrompt} hasWorkspace onClose={() => setPrompt(null)} onSubmit={decide} />
     </PageContainer>
   );
 }
