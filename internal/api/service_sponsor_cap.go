@@ -466,7 +466,9 @@ func (s *Server) sponsorEgressHostAllowed(ctx context.Context, sponsor string, r
 	return s.newCapBatch(sctx).allowed(sctx, capEgressHost, host)
 }
 
-// refuseOnlyPush reports whether p sets no push rule but an unattended hold's refusal: it pushes as no rules do.
+// refuseOnlyPush reports whether p sets no push rule but an unattended hold's refusal and the default hold: it
+// pushes as no rules do.
 func refuseOnlyPush(p *types.PushRulesSpec) bool {
-	return p == nil || (!p.IsSet() && p.HoldSeconds == 0 && p.HoldUnattended != types.HoldUnattendedHold)
+	return p == nil || (!p.IsSet() && (p.HoldSeconds == 0 || p.HoldSeconds == composer.DefaultPushHoldSec) &&
+		p.HoldUnattended != types.HoldUnattendedHold)
 }

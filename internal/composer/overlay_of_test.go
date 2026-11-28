@@ -107,11 +107,11 @@ func TestOverlayOf_NoBoundStaysUnbounded(t *testing.T) {
 			t.Errorf("%s names a bound for an authority that has none", name)
 		}
 	}
-	// No push rules still refuse an unattended run's review push, so hold_unattended is named as refuse, and
-	// nothing else in push_rules is.
-	want := types.HoldUnattendedRefuse
-	if p := c.PushRules; p == nil || p.HoldUnattended == nil || *p.HoldUnattended != want || !reflect.DeepEqual(*p, types.PushRulesOverlay{HoldUnattended: &want}) {
-		t.Errorf("push_rules = %+v, want hold_unattended refuse alone", p)
+	// No push rules still refuse an unattended run's review push and wait the default hold, so hold_unattended is
+	// named as refuse and hold_seconds as the default, and nothing else in push_rules is.
+	want, sec := types.HoldUnattendedRefuse, composer.DefaultPushHoldSec
+	if p := c.PushRules; p == nil || !reflect.DeepEqual(*p, types.PushRulesOverlay{HoldUnattended: &want, HoldSeconds: &sec}) {
+		t.Errorf("push_rules = %+v, want hold_unattended refuse and hold_seconds %d alone", p, sec)
 	}
 }
 
@@ -245,6 +245,31 @@ func TestOverlayOf_ServiceWithoutPushRulesIsCappedToRefuse(t *testing.T) {
 		out, _ := composer.ClampMember(proposal, got.Ceiling, types.GovernanceLimits{}, types.ResourceLimits{}, types.ResourceLimits{})
 		if out.PushRules == nil || out.PushRules.HoldUnattended != types.HoldUnattendedRefuse {
 			t.Errorf("%s: clamped push_rules = %+v, want hold turned to refuse", name, out.PushRules)
+		}
+	}
+}
+
+// An attended push from a service holding a review path for 240 s, capped by a sponsor with no push rules or an
+// empty block, waits the sponsor's default 120 s, and the capped policy is within both authorities.
+func TestOverlayOf_SponsorDefaultHoldSecondsCapsTheService(t *testing.T) {
+	service := composer.Authority{Ceiling: types.RunPolicySpec{PushRules: &types.PushRulesSpec{
+		RequireReviewPaths: []string{".github/**"}, HoldSeconds: 240}}}
+	for name, sponsor := range map[string]composer.Authority{
+		"nil block":   {},
+		"empty block": {Ceiling: types.RunPolicySpec{PushRules: &types.PushRulesSpec{}}},
+	} {
+		got, _, err := composer.ApplyOverlay(service, composer.OverlayOf(sponsor))
+		if err != nil {
+			t.Fatalf("%s: meet: %v", name, err)
+		}
+		if p := got.Ceiling.PushRules; p == nil || p.HoldSeconds != composer.DefaultPushHoldSec {
+			t.Errorf("%s: capped push_rules = %+v, want hold_seconds %d", name, p, composer.DefaultPushHoldSec)
+		}
+		if !composer.Leq(got.Ceiling, sponsor.Ceiling, got.Limits, sponsor.Limits) {
+			t.Errorf("%s: the capped policy is wider than the sponsor: %+v", name, got.Ceiling.PushRules)
+		}
+		if !composer.Leq(got.Ceiling, service.Ceiling, got.Limits, service.Limits) {
+			t.Errorf("%s: the capped policy is wider than the service: %+v", name, got.Ceiling.PushRules)
 		}
 	}
 }
