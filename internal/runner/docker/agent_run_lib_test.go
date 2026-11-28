@@ -643,3 +643,26 @@ func TestAgentRunAtPause_RefusesAnOptionLikeId(t *testing.T) {
 		}
 	}
 }
+
+// TestRevive_ResumesById_RefusesSymlinkedProjectPath: a project_path reached through a symlink under ~/work is
+// not used, whatever the link points at.
+func TestRevive_ResumesById_RefusesSymlinkedProjectPath(t *testing.T) {
+	e := newHarnessEnv(t)
+	real := filepath.Join(e.home, "work", "real", "repo")
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(e.home, "work", "real"), filepath.Join(e.home, "work", "link")); err != nil {
+		t.Fatal(err)
+	}
+	for _, pp := range []string{filepath.Join(e.home, "work", "link", "repo"), filepath.Join(e.home, "work", "link")} {
+		e.write(e.rel()+"session.json", `{"harness":"claude-code","run_id":"`+e.run+`","conversation_id":"`+harnessConvID+`","project_path":"`+pp+`"}`+"\n", 0o600)
+		if out, err := e.libRun(`harness_session_path`); err != nil || strings.TrimSpace(out) != "" {
+			t.Fatalf("harness_session_path over %s = %q, %v; want none", pp, out, err)
+		}
+	}
+	e.write(e.rel()+"session.json", `{"harness":"claude-code","run_id":"`+e.run+`","conversation_id":"`+harnessConvID+`","project_path":"`+real+`"}`+"\n", 0o600)
+	if out, err := e.libRun(`harness_session_path`); err != nil || strings.TrimSpace(out) != real {
+		t.Fatalf("harness_session_path over a plain directory = %q, %v; want %s", out, err, real)
+	}
+}

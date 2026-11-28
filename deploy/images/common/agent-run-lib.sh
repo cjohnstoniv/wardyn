@@ -1103,13 +1103,19 @@ harness_session_id() {
 }
 
 # harness_session_path — the project_path this run's record names, only when it
-# is a directory under ~/work; Claude Code keys a conversation by its directory,
-# so a moved run resumes from the same path.
+# is a directory under ~/work reached through no symlink; Claude Code keys a
+# conversation by its directory, so a moved run resumes from the same path.
 harness_session_path() {
-    local p
+    local p q
     p="$(harness_session_line | sed -n 's/.*"project_path":"\([^"\\]*\)".*/\1/p')"
     [[ "$p" == "$HOME/work" || "$p" == "$HOME/work/"* ]] || return 0
-    [[ "$p" != *"/../"* && "$p" != *"/.." && -d "$p" ]] && printf '%s\n' "$p"
+    [[ "$p" != *"/../"* && "$p" != *"/.." && "$p" != *"/./"* && "$p" != *"/." && "$p" != *"//"* && -d "$p" ]] || return 0
+    q="$p"
+    while [[ "$q" != "$HOME/work" ]]; do
+        [[ -L "$q" ]] && return 0
+        q="${q%/*}"
+    done
+    printf '%s\n' "$p"
     return 0
 }
 
