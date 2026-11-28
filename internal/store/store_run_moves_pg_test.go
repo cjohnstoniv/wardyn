@@ -336,6 +336,43 @@ func TestPG_RunMoves_CommitRewritesSandboxSpec(t *testing.T) {
 	}
 }
 
+// The commit holds the destination pool's row at the revision the move judged: a pool whose members, use policy or site
+// changed since is refused with every row as it was, and an unchanged pool commits and the run takes the destination's
+// site.
+func TestPG_RunMoves_CommitHoldsDestinationPool(t *testing.T) {
+	g := newMoveRig(t)
+	ctx := t.Context()
+	pool, err := g.st.CreateRunnerPool(ctx, types.RunnerPool{ID: uuid.New(), Name: "Dest " + uuid.NewString()[:8], Scope: types.RunnerPoolOrganization}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	site, err := g.st.CreateOrgSite(ctx, types.OrgSite{ID: uuid.New(), Name: "Site " + uuid.NewString()[:8]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mv, err := g.admit(g.src, g.dst, g.ref, g.gen, store.RunMoveLimits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mv = g.importing(mv, "runner:"+g.dst.ID.String()+"/moved", "jti-"+mv.ID.String())
+	commit := store.RunMoveCommit{MoveID: mv.ID, RunID: g.run.ID, PlacementFilled: true, PoolID: &pool.ID, PoolRevision: pool.Revision, SiteID: &site.ID}
+	// The pool's revision moves after the commit read it.
+	g.exec(`UPDATE runner_pools SET revision = revision + 1 WHERE id = $1`, pool.ID)
+	if err := g.st.CommitRunMove(ctx, commit); !errors.Is(err, store.ErrRunMovePoolChanged) {
+		t.Fatalf("commit against a changed pool: %v, want ErrRunMovePoolChanged", err)
+	}
+	if n := g.count(`SELECT count(*) FROM agent_runs WHERE id = $1 AND site_id IS NULL AND sandbox_ref = $2`, g.run.ID, g.ref); n != 1 {
+		t.Fatalf("a refused commit changed the run row")
+	}
+	commit.PoolRevision = pool.Revision + 1
+	if err := g.st.CommitRunMove(ctx, commit); err != nil {
+		t.Fatalf("commit against the unchanged pool: %v", err)
+	}
+	if n := g.count(`SELECT count(*) FROM agent_runs WHERE id = $1 AND site_id = $2`, g.run.ID, site.ID); n != 1 {
+		t.Fatalf("the run did not take the destination's site")
+	}
+}
+
 func TestPG_RunnerStateIntake_IgnoresMovedRunRows(t *testing.T) {
 	g := newMoveRig(t)
 	row := runnerwire.RunState{RunID: g.run.ID, Ref: g.ref, SandboxPresent: true}

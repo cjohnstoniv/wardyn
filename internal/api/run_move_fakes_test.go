@@ -648,6 +648,7 @@ func (s *moveStore) CommitRunMove(_ context.Context, c store.RunMoveCommit) erro
 		TrustClass: m.ToTrustClass, MoveID: &m.ID})
 	s.run.Placement, s.run.RunnerID, s.run.RunnerPoolID, s.run.RunnerPoolExecutor = m.ToPlacement, m.ToRunnerID, m.ToPoolID, m.ToExecutor
 	s.run.SandboxRef, s.run.EvidenceSource, s.trust = m.ToSandboxRef, m.ToEvidenceSource, m.ToTrustClass
+	s.run.SiteID = c.SiteID
 	if c.SandboxSpec != nil {
 		s.specs[c.RunID] = c.SandboxSpec
 	}

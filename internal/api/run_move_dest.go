@@ -26,6 +26,7 @@ func moveDestRun(run types.AgentRun, d moveDest, executor string) types.AgentRun
 	out.Placement, out.RunnerID = d.Placement, d.RunnerID
 	out.RunnerPoolID, out.RunnerPoolRevision, out.RunnerPoolSelection = d.PoolID, d.PoolRevision, d.PoolSelection
 	out.RunnerPoolExecutor = d.Executor
+	out.SiteID = d.SiteID
 	if executor != "" {
 		out.RunnerPoolExecutor = executor
 	}
