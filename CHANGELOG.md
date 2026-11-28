@@ -14,6 +14,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Fixed
 
 - A macOS app installed from a disk image no longer keeps an ACL from the image that lets another account write the installed app: both copies drop it and the staged app is stripped of any ACL, while /Applications keeps its own.
+- A Linux VM run's agent session no longer holds up the next host when its host has stopped reading: closing a session signals Accept first, ends a write in flight, and bounds its final notice.
 
 ## [0.11.0-rc.5] — 2026-11-27
 

@@ -602,6 +602,136 @@ func TestAClosedSessionEndsItsHostsConnection(t *testing.T) {
 	handOver(ctx, t, l, c1, port.connect())
 }
 
+// stallPort is a fakePort whose host, once stalled, stops reading: a write blocks until the write deadline the agent
+// sets has passed, as one to a full port does, and reaches no host.
+type stallPort struct {
+	*fakePort
+	smu      sync.Mutex
+	stalled  bool
+	deadline time.Time
+	wake     chan struct{} // closed and replaced when the deadline or stall changes
+	blocked  chan struct{} // told when a write blocks
+}
+
+func (p *stallPort) stall(on bool) {
+	p.smu.Lock()
+	p.stalled = on
+	p.signalLocked()
+	p.smu.Unlock()
+}
+
+func (p *stallPort) signalLocked() {
+	if p.wake != nil {
+		close(p.wake)
+	}
+	p.wake = make(chan struct{})
+}
+
+func (p *stallPort) SetWriteDeadline(t time.Time) error {
+	p.smu.Lock()
+	p.deadline = t
+	p.signalLocked()
+	p.smu.Unlock()
+	return p.fakePort.SetWriteDeadline(t)
+}
+
+func (p *stallPort) Write(b []byte) (int, error) {
+	for {
+		p.smu.Lock()
+		if !p.stalled {
+			p.smu.Unlock()
+			return p.fakePort.Write(b)
+		}
+		if p.wake == nil {
+			p.wake = make(chan struct{})
+		}
+		wake, dl := p.wake, p.deadline
+		p.smu.Unlock()
+		select {
+		case p.blocked <- struct{}{}:
+		default:
+		}
+		if dl.IsZero() {
+			<-wake
+			continue
+		}
+		if !time.Now().Before(dl) {
+			return 0, os.ErrDeadlineExceeded
+		}
+		timer := time.NewTimer(time.Until(dl))
+		select {
+		case <-wake:
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
+}
+
+// A session's Close returns within portCloseBound when its host has stopped reading, with no write of the session in
+// flight and with one already blocked, and it closes the session to Accept and Write at once, ahead of any write.
+// The next host then opens its own session, through the same port, and reads none of the old session's records.
+func TestACloseDoesNotWaitOnAHostThatStoppedReading(t *testing.T) {
+	prev := portCloseBound
+	portCloseBound = 300 * time.Millisecond
+	t.Cleanup(func() { portCloseBound = prev })
+	for _, inFlight := range []bool{false, true} {
+		name := "no write in flight"
+		if inFlight {
+			name = "a write blocked"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := ctxT(t)
+			port := &stallPort{fakePort: &fakePort{}, blocked: make(chan struct{}, 1)}
+			h1 := port.connect()
+			l := newPortListener(ctx, port, time.Millisecond)
+			open(ctx, t, h1)
+			c1, err := l.Accept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			port.stall(true)
+			wrote := make(chan error, 1)
+			if inFlight {
+				go func() { _, err := c1.Write([]byte("old")); wrote <- err }()
+				select {
+				case <-port.blocked:
+				case <-ctx.Done():
+					t.Fatal("the old session's write never blocked")
+				}
+			}
+			returned := make(chan struct{})
+			go func() { _ = c1.Close(); close(returned) }()
+			select {
+			case <-c1.(*portConn).closed:
+			case <-time.After(portCloseBound / 3):
+				t.Fatal("the session was not closed to Accept before the notification's deadline")
+			}
+			select {
+			case <-returned:
+			case <-time.After(10 * portCloseBound):
+				t.Fatal("Close waited on a host that stopped reading")
+			}
+			if inFlight {
+				select {
+				case err := <-wrote:
+					if err == nil {
+						t.Error("the blocked write reported success")
+					}
+				case <-time.After(portCloseBound):
+					t.Fatal("the blocked write was not ended by Close")
+				}
+			}
+			if n, err := c1.Write([]byte("later")); !errors.Is(err, net.ErrClosed) {
+				t.Errorf("a closed session's write = %d, %v; want net.ErrClosed", n, err)
+			}
+			port.stall(false)
+			h2 := port.connect()
+			_ = h1.Close() // its host is gone; the agent reads on from h2
+			handOver(ctx, t, l, c1, h2)
+		})
+	}
+}
+
 // A host that connects before the agent has read the last one's end-of-file leaves none between the
 // two sessions: its hello ends the last one. What the ended session wrote before the hello reaches
 // the new host ahead of its echo, where the host drops it; nothing it writes after does, and it
