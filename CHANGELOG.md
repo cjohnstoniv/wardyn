@@ -14,6 +14,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Security
 
 - A SCIM user search (`userName`, `externalId` or `emails.value`) under an identity provider that serves more than one tenant now returns only people of the configured tenant, as reading a user by id already did. It used to list another tenant's people, with their work email and active state.
+- An issuer portal's token exchange now checks the person's suspension cutoff when console sign-in is not configured. A person suspended and then reactivated could otherwise exchange a provider token issued before the suspension. A server with no cutoff store to check refuses every issuer portal exchange.
 
 ## [0.11.0-rc.5] — 2026-11-27
 

@@ -264,6 +264,11 @@ type Config struct {
 	// is unconfigured, and the revoke-sessions route only mounts when it is
 	// set (see routes.go).
 	SessionRevocations oidc.SessionRevocations
+	// PortalRevocations is the same durable cutoff store for issuer portals alone, wired by cmd/wardynd
+	// whenever PortalIssuers is, with or without console sign-in. A portal exchange and a portal grant are
+	// checked on SessionRevocations when it is set, else on this; with neither, every portal exchange is
+	// refused, since a subject token issued before the person's suspension could not be told apart.
+	PortalRevocations oidc.SessionRevocations
 	// OperatorEmails is WARDYN_OIDC_OPERATOR_EMAILS, the legacy admin allowlist.
 	// internal/api no longer reads this field directly: requireOperator/isOperator
 	// (http.go) gate on the session's derived Role instead. The list still
