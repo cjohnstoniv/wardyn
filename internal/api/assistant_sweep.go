@@ -51,7 +51,9 @@ const assistantSweepBatch = 100
 // window reaches a session nobody reads again; its end time is the run's. It then removes what an ended session
 // kept past the run-output retention window: its events, and its draft, letters, groups and e-mail, leaving the
 // audit fields. A session's owed suggestion rows are written before its events go, and one whose rows cannot be
-// written is kept for a later sweep. A zero window keeps everything, as for run outputs; the caller reads it.
+// written is kept for a later sweep. A pass reads each session once, in end order past the last one read, so a
+// page another transaction holds locked is passed over to the next sweep and never stops the rows behind it. A
+// zero window keeps everything, as for run outputs; the caller reads it.
 func (s *Server) sweepAssistantSessions(ctx context.Context) error {
 	ss, ok := s.cfg.Store.(store.AssistantSessionStore)
 	retention := s.cfg.RunOutputRetention
@@ -62,10 +64,10 @@ func (s *Server) sweepAssistantSessions(ctx context.Context) error {
 		return err
 	}
 	before := s.cfg.Now().Add(-retention)
-	var skip []uuid.UUID
+	var cur store.AssistantSweepCursor
 	n := 0
 	for {
-		due, err := ss.AssistantSessionsToSweep(ctx, before, skip, assistantSweepBatch)
+		due, err := ss.AssistantSessionsToSweep(ctx, before, cur, assistantSweepBatch)
 		if err != nil {
 			return err
 		}
@@ -73,7 +75,6 @@ func (s *Server) sweepAssistantSessions(ctx context.Context) error {
 		for _, sess := range due {
 			if err := s.assistantSettleSuggestions(ctx, ss, sess); err != nil {
 				slog.WarnContext(ctx, "wardynd: kept an assistant session whose suggestion rows are owed", slog.String("session", sess.ID.String()), slog.Any("err", err))
-				skip = append(skip, sess.ID)
 				continue
 			}
 			ids = append(ids, sess.ID)
@@ -83,9 +84,11 @@ func (s *Server) sweepAssistantSessions(ctx context.Context) error {
 			return err
 		}
 		n += swept
-		if len(due) < assistantSweepBatch {
+		if len(due) < assistantSweepBatch || due[len(due)-1].EndedAt == nil {
 			break
 		}
+		last := due[len(due)-1]
+		cur = store.AssistantSweepCursor{EndedAt: *last.EndedAt, ID: last.ID}
 	}
 	if n > 0 {
 		s.recordAudit(ctx, s.auditEvent(nil, types.ActorSystem, "wardyn/run-output-sweeper", "run.output.retention.sweep",

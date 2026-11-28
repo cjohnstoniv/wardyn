@@ -250,7 +250,7 @@ func TestAssistantSweepPG(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := time.Now().Add(-24 * time.Hour)
-	due, err := st.AssistantSessionsToSweep(ctx, before, nil, 10)
+	due, err := st.AssistantSessionsToSweep(ctx, before, store.AssistantSweepCursor{}, 10)
 	if err != nil || len(due) != 1 || due[0].ID != old.ID {
 		t.Fatalf("due = %v (%v), want the old session alone", due, err)
 	}
@@ -403,12 +403,13 @@ func TestAssistantSessionEndTakesTheRunsEndPG(t *testing.T) {
 	}
 
 	before := time.Now().Add(-72 * time.Hour)
-	due, err := st.AssistantSessionsToSweep(ctx, before, nil, 10)
+	due, err := st.AssistantSessionsToSweep(ctx, before, store.AssistantSweepCursor{}, 10)
 	if err != nil || len(due) != 1 || due[0].ID != abandoned.ID {
 		t.Fatalf("due = %v (%v), want the abandoned session alone", due, err)
 	}
-	if skipped, err := st.AssistantSessionsToSweep(ctx, before, []uuid.UUID{abandoned.ID}, 10); err != nil || len(skipped) != 0 {
-		t.Fatalf("due with the abandoned session skipped = %v (%v), want none", skipped, err)
+	past := store.AssistantSweepCursor{EndedAt: *due[0].EndedAt, ID: due[0].ID}
+	if rest, err := st.AssistantSessionsToSweep(ctx, before, past, 10); err != nil || len(rest) != 0 {
+		t.Fatalf("due past the abandoned session = %v (%v), want none", rest, err)
 	}
 	n, err := st.SweepAssistantSessions(ctx, before, []uuid.UUID{abandoned.ID, live.ID})
 	if err != nil || n != 1 {

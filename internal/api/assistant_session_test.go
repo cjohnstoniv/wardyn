@@ -4,6 +4,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -486,17 +487,22 @@ func (f *assistantFake) sweepable(s types.AssistantSession, before time.Time) bo
 		(len(f.events[s.ID]) > 0 || s.Draft != nil || s.PersonLetters != nil || len(s.Groups) > 0 || s.Email != "")
 }
 
-func (f *assistantFake) AssistantSessionsToSweep(_ context.Context, before time.Time, skip []uuid.UUID, limit int) ([]types.AssistantSession, error) {
+func (f *assistantFake) AssistantSessionsToSweep(_ context.Context, before time.Time, after store.AssistantSweepCursor, limit int) ([]types.AssistantSession, error) {
 	f.amu.Lock()
 	defer f.amu.Unlock()
 	f.sweptBefore = &before
 	var out []types.AssistantSession
 	for _, s := range f.sessions {
-		if f.sweepable(s, before) && !slices.Contains(skip, s.ID) {
+		if f.sweepable(s, before) && after.After(*s.EndedAt, s.ID) {
 			out = append(out, s)
 		}
 	}
-	slices.SortFunc(out, func(a, b types.AssistantSession) int { return a.EndedAt.Compare(*b.EndedAt) })
+	slices.SortFunc(out, func(a, b types.AssistantSession) int {
+		if c := a.EndedAt.Compare(*b.EndedAt); c != 0 {
+			return c
+		}
+		return bytes.Compare(a.ID[:], b.ID[:])
+	})
 	return out[:min(len(out), limit)], nil
 }
 

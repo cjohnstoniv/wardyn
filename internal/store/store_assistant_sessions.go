@@ -4,6 +4,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -117,8 +118,8 @@ type AssistantSessionStore interface {
 	// principals it touched.
 	EraseAssistantSessionPersonalFields(ctx context.Context, principals []string) (ended []ErasedAssistantSession, sessions int, err error)
 	// AssistantSessionsToSweep is up to limit sessions ended before before that still hold events or payload,
-	// oldest end first, leaving out skip.
-	AssistantSessionsToSweep(ctx context.Context, before time.Time, skip []uuid.UUID, limit int) ([]types.AssistantSession, error)
+	// oldest end first, past after: a pass reads each session once, whatever the one before it left behind.
+	AssistantSessionsToSweep(ctx context.Context, before time.Time, after AssistantSweepCursor, limit int) ([]types.AssistantSession, error)
 	// SweepAssistantSessions deletes the events and clears the payload of those of ids that ended before
 	// before, in one transaction. It returns the sessions cleaned.
 	SweepAssistantSessions(ctx context.Context, before time.Time, ids []uuid.UUID) (int, error)
@@ -590,13 +591,32 @@ const assistantSweepableSQL = `s.state = 'ended' AND s.ended_at < $1
 	AND (s.draft IS NOT NULL OR s.person_letters IS NOT NULL OR s.groups <> '{}' OR s.email <> ''
 		OR EXISTS (SELECT 1 FROM assistant_session_events e WHERE e.session_id = s.id))`
 
-func (s PG) AssistantSessionsToSweep(ctx context.Context, before time.Time, skip []uuid.UUID, limit int) ([]types.AssistantSession, error) {
-	if skip == nil {
-		skip = []uuid.UUID{}
+// AssistantSweepCursor is where a pass of the retention sweep has read to: the end and id of the last session it
+// was given, in the order it reads them. The zero cursor starts a pass.
+type AssistantSweepCursor struct {
+	EndedAt time.Time
+	ID      uuid.UUID
+}
+
+// After reports whether a session that ended at end with id comes after c in the sweep's order.
+func (c AssistantSweepCursor) After(end time.Time, id uuid.UUID) bool {
+	if c.EndedAt.IsZero() {
+		return true
+	}
+	if !end.Equal(c.EndedAt) {
+		return end.After(c.EndedAt)
+	}
+	return bytes.Compare(id[:], c.ID[:]) > 0
+}
+
+func (s PG) AssistantSessionsToSweep(ctx context.Context, before time.Time, after AssistantSweepCursor, limit int) ([]types.AssistantSession, error) {
+	var from *time.Time
+	if !after.EndedAt.IsZero() {
+		from = &after.EndedAt
 	}
 	return collect(ctx, s.Pool, "read", "assistant sessions to sweep", `SELECT `+assistantSessionCols+` FROM assistant_sessions s
-		WHERE `+assistantSweepableSQL+` AND NOT (s.id = ANY($2))
-		ORDER BY s.ended_at, s.id LIMIT $3`, []any{before, skip, max(limit, 1)}, scanAssistantSession)
+		WHERE `+assistantSweepableSQL+` AND ($2::timestamptz IS NULL OR (s.ended_at, s.id) > ($2::timestamptz, $3::uuid))
+		ORDER BY s.ended_at, s.id LIMIT $4`, []any{before, from, after.ID, max(limit, 1)}, scanAssistantSession)
 }
 
 func (s PG) SweepAssistantSessions(ctx context.Context, before time.Time, ids []uuid.UUID) (int, error) {
