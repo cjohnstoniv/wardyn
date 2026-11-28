@@ -42,7 +42,7 @@ test.describe("Audit retention (security admin)", () => {
     await expect(page.getByText(/^\d+ months of partitions ready$/)).toBeVisible();
 
     const legacy = page.getByRole("row").filter({ hasText: "audit_events_legacy" });
-    await expect(legacy).toContainText(/Before \d+ \w+ \d{4}/);
+    await expect(legacy).toContainText(/Start of the log until \d+ \w+ \d{4}, \d{2}:\d{2}:\d{2}/);
     await expect(legacy).toContainText("Closed");
     // Retention is forever, so the server's own answer is "inside the period".
     await expect(legacy).toContainText("Inside the retention period");

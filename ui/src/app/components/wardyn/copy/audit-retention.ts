@@ -37,7 +37,7 @@ export const RETENTION = {
   COL_EVENTS: "Events",
   COL_STATE: "State",
   COL_DROP: "Drop",
-  COVERS_LEGACY: (date: string) => `Before ${date}`,
+  COVERS_LEGACY: (cutoff: string) => `Start of the log until ${cutoff}`,
   OPEN: "Open",
   // A pre-created partition for a month that has not started: it holds no events and is not the one receiving them.
   FUTURE: "Not started",

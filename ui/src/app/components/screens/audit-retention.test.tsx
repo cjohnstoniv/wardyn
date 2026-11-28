@@ -120,7 +120,7 @@ describe("Audit → Retention", () => {
     ).toBeInTheDocument();
 
     const legacy = screen.getByRole("row", { name: /audit_events_legacy/ });
-    expect(within(legacy).getByText("Before 3 Oct 2026")).toBeInTheDocument();
+    expect(within(legacy).getByText("Start of the log until 3 Oct 2026, 12:00:00 UTC")).toBeInTheDocument();
     expect(within(legacy).getByText("2,104,331")).toBeInTheDocument();
     expect(within(legacy).getByText("Closed")).toBeInTheDocument();
     const oct = screen.getByRole("row", { name: /audit_events_2026_10/ });
