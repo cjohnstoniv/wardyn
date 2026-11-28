@@ -2540,7 +2540,19 @@ func (s *authzStore) SetWorkspaceScanResult(context.Context, uuid.UUID, json.Raw
 func (s *authzStore) MergeWorkspaceRequirements(context.Context, uuid.UUID, map[string]types.WorkspaceRequirement) (types.Workspace, error) {
 	return types.Workspace{}, store.ErrNotFound
 }
-func (s *authzStore) DeleteWorkspace(context.Context, uuid.UUID) error { return nil }
+func (s *authzStore) DeleteWorkspace(ctx context.Context, id uuid.UUID, check func(types.Workspace) error) (types.Workspace, error) {
+	if check == nil {
+		return types.Workspace{}, store.ErrWorkspaceDeleteUnchecked
+	}
+	ws, err := s.GetWorkspace(ctx, id)
+	if err != nil {
+		return types.Workspace{}, err
+	}
+	if err := check(ws); err != nil {
+		return ws, err
+	}
+	return ws, nil
+}
 
 func (s *authzStore) UpsertSource(_ context.Context, src types.Source) (types.Source, error) {
 	if src.ID == uuid.Nil {

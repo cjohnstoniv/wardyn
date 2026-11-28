@@ -1288,6 +1288,71 @@ test.describe("allocations: a bounded page says so", () => {
   });
 });
 
+// An allocation the page does not show is still the subject's. Allocate never consults the loaded page, so a pause is
+// sent as `additional` (the server changes that one row and removes nothing), and leaving the subject one drive is its
+// own action that asks before it writes. GET /drives serves an empty page of a two-row total; POST /drives/grants is answered here, so nothing is written.
+test.describe("allocations: saving one never removes the subject's others", () => {
+  const STAMP = new Date().toISOString();
+  const DRIVE = {
+    id: "held-drive",
+    name: "Held homes",
+    backend: "docker_volume",
+    home_template: "sub",
+    reclaim: "retain",
+    grant_count: 2,
+    created_at: STAMP,
+    updated_at: STAMP,
+  };
+
+  test("a pause of a pair the page does not show is additional, and the replacement asks first", async ({ page }) => {
+    await page.route("**/api/v1/drives", async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const res = await route.fetch();
+      const body = (await res.json()) as Record<string, unknown>;
+      body.drives = [DRIVE];
+      body.grants = [];
+      body.grant_total = 2;
+      await route.fulfill({ response: res, body: JSON.stringify(body) });
+    });
+    const posts: Record<string, unknown>[] = [];
+    await page.route("**/api/v1/drives/grants", async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      const sent = route.request().postDataJSON() as Record<string, unknown>;
+      posts.push(sent);
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ ...sent, id: "held-grant", created_at: STAMP }),
+      });
+    });
+    await gotoDrives(page);
+    await page.getByRole("button", { name: PERM.SUBJECT_USER, exact: true }).click();
+    await page.getByRole("textbox", { name: PERM.FIELD_WHO, exact: true }).fill("alice@corp.example");
+    await page.locator("#drive-allocation-drive").click();
+    await page.getByRole("option", { name: DRIVE.name, exact: true }).click();
+    await page.getByRole("switch", { name: DRIVES.FIELD_ENABLED, exact: true }).click();
+
+    // The replacement is offered and asks first: Cancel writes nothing.
+    await page.getByRole("button", { name: DRIVES.REPLACE_CTA, exact: true }).click();
+    const confirm = page.getByRole("alertdialog");
+    await expect(confirm.getByText(/including any this page doesn't show/)).toBeVisible();
+    await confirm.getByRole("button", { name: PEOPLE.CANCEL, exact: true }).click();
+    await expect(confirm).toHaveCount(0);
+    expect(posts).toHaveLength(0);
+
+    await page.getByRole("button", { name: DRIVES.ADD_CTA, exact: true }).click();
+    await expect.poll(() => posts.length).toBe(1);
+    expect(posts[0]).toMatchObject({
+      subject_type: "user",
+      subject: "alice@corp.example",
+      drive_id: DRIVE.id,
+      enabled: false,
+      additional: true,
+    });
+    await expect(page.getByText(DRIVES.ALLOC_REPLACED)).toHaveCount(0);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // D9 / R4-F106-followup — the six §7.7 write refusals (user-drives-copy.ts's
 // own header: "the six REFUSED_NO_GRANT..REFUSED_BACKEND keys are 422s").
