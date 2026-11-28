@@ -17,6 +17,7 @@
 // pinned by the store's Postgres suite (internal/store/auditretention_pg_test.go).
 import { createHash, randomBytes } from "node:crypto";
 import type { Page, Route } from "@playwright/test";
+import { EXPORT_NONE } from "../src/app/lib/api/audit";
 import { test, expect, ADMIN_TOKEN, asRealMember, asRealSecurityAdmin, consoleAPI, gotoConsole, navTo, sql } from "./fixtures";
 
 const auth = { Authorization: `Bearer ${ADMIN_TOKEN}` };
@@ -68,6 +69,24 @@ test.describe("Audit retention (security admin)", () => {
     const lines = body.trim().split("\n");
     expect(JSON.parse(lines[0]).type).toBe("manifest");
     expect(JSON.parse(lines[lines.length - 1]).digest).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  test("an empty export answer is refused, not saved", async ({ page }) => {
+    await page.route("**/api/v1/audit/export*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/x-ndjson", body: "" }),
+    );
+    await asRealSecurityAdmin(page);
+    await openRetention(page);
+
+    let downloaded = false;
+    page.on("download", () => {
+      downloaded = true;
+    });
+    const legacy = page.getByRole("row").filter({ hasText: "audit_events_legacy" });
+    await legacy.getByRole("button", { name: /Export/ }).click();
+    await page.getByRole("menuitem", { name: "Raw archive" }).click();
+    await expect(page.getByText(EXPORT_NONE)).toBeVisible();
+    expect(downloaded).toBe(false);
   });
 
   test("a drop: the server's real refusal shows its sentence, then the accepted drop shows its result", async ({ page }) => {
