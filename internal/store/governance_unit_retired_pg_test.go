@@ -85,37 +85,83 @@ func TestPG_PoolUsePolicy_UnitRetiredBeforeTheWriteIsRefused(t *testing.T) {
 	}
 }
 
-// An upgrade's leftovers: a schedule and a workload saved before retired ids were kept, naming a unit
-// deleted since with no retired row and no run, still name the id in every form a launch reads as it, and
-// a run_in that is a name or another id does not.
+// runInForms are run_in selectors built from an id: the forms uuid.Parse takes by length, values close to
+// them that it refuses, and padding strings.TrimSpace strips. Whether each names the id is never written
+// here; runInParsesTo derives it from the launch's own read.
+var runInForms = []struct {
+	name string
+	form func(uuid.UUID) string
+}{
+	{"36", uuid.UUID.String},
+	{"36 upper case", func(id uuid.UUID) string { return strings.ToUpper(id.String()) }},
+	{"38 braces", func(id uuid.UUID) string { return "{" + id.String() + "}" }},
+	{"38 other outer bytes", func(id uuid.UUID) string { return "<" + id.String() + ">" }},
+	{"38 hex outer bytes", func(id uuid.UUID) string { return "a" + id.String() + "f" }},
+	{"45 urn lower case", func(id uuid.UUID) string { return "urn:uuid:" + id.String() }},
+	{"45 urn upper case", func(id uuid.UUID) string { return "URN:UUID:" + strings.ToUpper(id.String()) }},
+	{"45 another prefix", func(id uuid.UUID) string { return "urn:uuix:" + id.String() }},
+	{"32", func(id uuid.UUID) string { return strings.ReplaceAll(id.String(), "-", "") }},
+	{"padded", func(id uuid.UUID) string { return " \t" + id.String() + "\n\u00a0\u3000" }},
+	{"padded 38", func(id uuid.UUID) string { return "\u2028{" + id.String() + "}\v" }},
+	{"non-hex digit", func(id uuid.UUID) string { return id.String()[:35] + "g" }},
+	{"hyphen moved", func(id uuid.UUID) string { s := id.String(); return s[:8] + s[9:13] + "-" + s[13:] }},
+	{"37", func(id uuid.UUID) string { return "{" + id.String() }},
+	{"multi-byte outer", func(id uuid.UUID) string { return "\u00e9" + id.String() }},
+}
+
+// runInParsesTo is whether a launch reads run_in v as id (api runInFromRequest).
+func runInParsesTo(v string, id uuid.UUID) bool {
+	got, err := uuid.Parse(strings.TrimSpace(v))
+	return err == nil && got == id
+}
+
+// An upgrade's leftovers: a schedule and a workload saved before retired ids were kept, naming a unit deleted
+// since with no retired row and no run. Each still names the id exactly when its launch would read run_in as
+// that id.
 func TestPG_GovernanceUnit_LegacyRunInStillNamesTheID(t *testing.T) {
 	st := store.NewPG(runsPGPool(t))
 	ctx := context.Background()
-	for _, form := range []func(uuid.UUID) string{
-		uuid.UUID.String,
-		func(id uuid.UUID) string { return strings.ToUpper(id.String()) },
-		func(id uuid.UUID) string { return " {" + id.String() + "}\t" },
-		func(id uuid.UUID) string { return "urn:uuid:" + id.String() },
-		func(id uuid.UUID) string { return strings.ReplaceAll(id.String(), "-", "") },
-	} {
-		old := uuid.New()
-		sc := runScheduleRow("sub-legacy-"+uuid.NewString()[:8], time.Now().Add(time.Hour))
-		sc.Request = json.RawMessage(`{"agent":"claude-code","run_in":"` + form(old) + `"}`)
-		if err := st.CreateRunSchedule(ctx, sc, 10); err != nil {
-			t.Fatalf("create schedule: %v", err)
-		}
-		if named, err := store.GovernanceUnitIDNamedQ(ctx, st.Pool, old, uuid.Nil); err != nil || !named {
-			t.Fatalf("schedule run_in %q: named = %v, %v; want true", form(old), named, err)
-		}
-		other := uuid.New()
-		if _, err := st.Pool.Exec(ctx, `INSERT INTO workloads (owner, name, source, run_in, intent, digest, created_by)
-			VALUES ('sub-legacy', $1, 'api', $2, '{}', 'seed', 'seed')`, "legacy-"+other.String()[:8], form(other)); err != nil {
-			t.Fatal(err)
-		}
-		if named, err := store.GovernanceUnitIDNamedQ(ctx, st.Pool, other, uuid.Nil); err != nil || !named {
-			t.Fatalf("workload run_in %q: named = %v, %v; want true", form(other), named, err)
-		}
+	seen := map[bool]bool{}
+	for _, f := range runInForms {
+		t.Run(f.name, func(t *testing.T) {
+			old := uuid.New()
+			v := f.form(old)
+			want := runInParsesTo(v, old)
+			seen[want] = true
+			raw, err := json.Marshal(map[string]string{"agent": "claude-code", "run_in": v})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var back struct {
+				RunIn string `json:"run_in"`
+			}
+			if err := json.Unmarshal(raw, &back); err != nil || back.RunIn != v {
+				t.Fatalf("request run_in round trip = %q, %v; want %q", back.RunIn, err, v)
+			}
+			sc := runScheduleRow("sub-legacy-"+uuid.NewString()[:8], time.Now().Add(time.Hour))
+			sc.Request = raw
+			if err := st.CreateRunSchedule(ctx, sc, 10); err != nil {
+				t.Fatalf("create schedule: %v", err)
+			}
+			if named, err := store.GovernanceUnitIDNamedQ(ctx, st.Pool, old, uuid.Nil); err != nil || named != want {
+				t.Fatalf("schedule run_in %q: named = %v, %v; want %v", v, named, err, want)
+			}
+
+			other := uuid.New()
+			v = f.form(other)
+			if _, err := st.Pool.Exec(ctx, `INSERT INTO workloads (owner, name, source, run_in, intent, digest, created_by)
+				VALUES ('sub-legacy', $1, 'api', $2, '{}', 'seed', 'seed')`, "legacy-"+uuid.NewString()[:8], v); err != nil {
+				t.Fatal(err)
+			}
+			if named, err := store.GovernanceUnitIDNamedQ(ctx, st.Pool, other, uuid.Nil); err != nil || named != runInParsesTo(v, other) {
+				t.Fatalf("workload run_in %q: named = %v, %v; want %v", v, named, err, runInParsesTo(v, other))
+			}
+		})
 	}
+	if !seen[true] || !seen[false] {
+		t.Fatalf("forms that name the id: %v; want some that do and some that do not", seen)
+	}
+
 	if _, err := st.Pool.Exec(ctx, `INSERT INTO workloads (owner, name, source, run_in, intent, digest, created_by)
 		VALUES ('sub-legacy', $1, 'api', 'platform-team', '{}', 'seed', 'seed')`, "legacy-name-"+uuid.NewString()[:8]); err != nil {
 		t.Fatal(err)

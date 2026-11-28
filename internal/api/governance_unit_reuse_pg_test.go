@@ -60,15 +60,15 @@ func TestPG_GovernanceUnitCreateAtANamedID(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	workload := func(t *testing.T, id uuid.UUID) {
+	workloadRunIn := func(t *testing.T, runIn string) {
 		t.Helper()
-		// In a form the launch still reads as the id: braced, upper case, padded.
 		if _, err := e.pool.Exec(ctx, `INSERT INTO workloads (owner, name, source, run_in, intent, digest, created_by)
-			VALUES ('sub-reuse', $1, 'api', $2, '{}', 'seed', 'seed')`,
-			"reuse-"+id.String()[:8], " {"+strings.ToUpper(id.String())+"} "); err != nil {
+			VALUES ('sub-reuse', $1, 'api', $2, '{}', 'seed', 'seed')`, "reuse-"+uuid.NewString()[:8], runIn); err != nil {
 			t.Fatal(err)
 		}
 	}
+	// In a form the launch still reads as the id: braced, upper case, padded.
+	workload := func(t *testing.T, id uuid.UUID) { workloadRunIn(t, " {"+strings.ToUpper(id.String())+"} ") }
 	retired := func(t *testing.T, id uuid.UUID) {
 		t.Helper()
 		if _, err := e.pool.Exec(ctx, `INSERT INTO retired_governance_units (unit_id) VALUES ($1)`, id); err != nil {
@@ -103,4 +103,62 @@ func TestPG_GovernanceUnitCreateAtANamedID(t *testing.T) {
 			}
 		})
 	}
+
+	// A workload's run_in in each form: a create at the id, direct or held, is refused exactly when the
+	// launch would read run_in as that id, and goes through when it would not.
+	for _, f := range runInForms {
+		t.Run("run_in "+f.name, func(t *testing.T) {
+			old := uuid.New()
+			workloadRunIn(t, f.form(old))
+			want := runInParsesTo(f.form(old), old)
+			w := e.admin(http.MethodPut, unitPath(old), profileBody("reuse-form-"+old.String()[:8], "pypi.org"))
+			if refused := w.Code == http.StatusNotFound && errorReason(w) == reasonGovernanceUnitNotFoundByID; refused != want ||
+				(!want && w.Code != http.StatusOK) {
+				t.Fatalf("direct create, run_in %q = %d %s; want refused %v", f.form(old), w.Code, w.Body, want)
+			}
+
+			later := uuid.New()
+			ch := e.pending(e.call(e.alice, http.MethodPut, unitPath(later), profileBody("reuse-form-held-"+later.String()[:8], "pypi.org")))
+			workloadRunIn(t, f.form(later))
+			want = runInParsesTo(f.form(later), later)
+			w = e.call(e.bob, http.MethodPost, "/api/v1/governance/changes/"+ch.ID.String()+"/approve", "")
+			if refused := w.Code == http.StatusNotFound && errorReason(w) == reasonGovernanceUnitNotFoundByID; refused != want ||
+				(!want && w.Code != http.StatusOK) {
+				t.Fatalf("approving a held create, run_in %q = %d %s; want refused %v", f.form(later), w.Code, w.Body, want)
+			}
+			if _, err := e.pg.GetGovernanceUnit(ctx, later); (err == nil) == want {
+				t.Fatalf("unit at %s after the approval: %v; want it made %v", later, err, !want)
+			}
+		})
+	}
+}
+
+// runInForms are run_in selectors built from an id: the forms uuid.Parse takes by length, values close to
+// them that it refuses, and padding strings.TrimSpace strips. Whether each names the id is never written
+// here; runInParsesTo derives it from the launch's own read.
+var runInForms = []struct {
+	name string
+	form func(uuid.UUID) string
+}{
+	{"36", uuid.UUID.String},
+	{"36 upper case", func(id uuid.UUID) string { return strings.ToUpper(id.String()) }},
+	{"38 braces", func(id uuid.UUID) string { return "{" + id.String() + "}" }},
+	{"38 other outer bytes", func(id uuid.UUID) string { return "<" + id.String() + ">" }},
+	{"38 hex outer bytes", func(id uuid.UUID) string { return "a" + id.String() + "f" }},
+	{"45 urn lower case", func(id uuid.UUID) string { return "urn:uuid:" + id.String() }},
+	{"45 urn upper case", func(id uuid.UUID) string { return "URN:UUID:" + strings.ToUpper(id.String()) }},
+	{"45 another prefix", func(id uuid.UUID) string { return "urn:uuix:" + id.String() }},
+	{"32", func(id uuid.UUID) string { return strings.ReplaceAll(id.String(), "-", "") }},
+	{"padded", func(id uuid.UUID) string { return " \t" + id.String() + "\n\u00a0\u3000" }},
+	{"padded 38", func(id uuid.UUID) string { return "\u2028{" + id.String() + "}\v" }},
+	{"non-hex digit", func(id uuid.UUID) string { return id.String()[:35] + "g" }},
+	{"hyphen moved", func(id uuid.UUID) string { s := id.String(); return s[:8] + s[9:13] + "-" + s[13:] }},
+	{"37", func(id uuid.UUID) string { return "{" + id.String() }},
+	{"multi-byte outer", func(id uuid.UUID) string { return "\u00e9" + id.String() }},
+}
+
+// runInParsesTo is whether a launch reads run_in v as id: runInFromRequest's own read.
+func runInParsesTo(v string, id uuid.UUID) bool {
+	got, err := uuid.Parse(strings.TrimSpace(v))
+	return err == nil && got == id
 }

@@ -298,21 +298,37 @@ var unitIDNamed = `
 	EXISTS (SELECT 1 FROM machine_snapshots      WHERE unit_id = $1) OR
 	EXISTS (SELECT 1 FROM approvals              WHERE decision_rule_unit = $1) OR
 	EXISTS (SELECT 1 FROM governance_memberships WHERE unit_id = $1) OR
-	EXISTS (SELECT 1 FROM run_schedules          WHERE ` + runInNamesUnit(`request->>'run_in'`) + `) OR
-	EXISTS (SELECT 1 FROM workloads              WHERE ` + runInNamesUnit(`run_in`) + `) OR
+	` + runInNamesUnit("run_schedules", `CASE WHEN jsonb_typeof(request->'run_in') = 'string' THEN request->>'run_in' END`) + ` OR
+	` + runInNamesUnit("workloads", "run_in") + ` OR
 	EXISTS (SELECT 1 FROM runner_pool_use_policies
 	        WHERE subjects @> jsonb_build_array(jsonb_build_object('subject_type', 'unit', 'subject', $2::text))) OR
 	EXISTS (SELECT 1 FROM governance_changes
 	        WHERE id <> $3 AND (strpos(target_key, $2) > 0 OR strpos(payload::text, $2) > 0))`
 
-// runInNamesUnit matches a stored run_in selector col that gives unit $2 by id, in any form the launch
-// reads as that id (api runInFromRequest: trimmed, then uuid.Parse, which takes either case, braces, a
-// urn:uuid: prefix and no hyphens). It compares the hex digits col holds once any urn:uuid: prefix is
-// dropped, so it also matches a name made of just those digits, which can only refuse a create; a real
-// name binds whatever unit holds it at launch, not an id.
-func runInNamesUnit(col string) string {
-	return `lower(regexp_replace(regexp_replace(` + col + `, '^[^0-9a-f]*urn:uuid:', '', 'i'), '[^0-9a-f]', '', 'gi')) = replace($2, '-', '')`
+// runInNamesUnit is an EXISTS over table whose run_in selector col a launch reads as unit $2's id. It
+// mirrors that read (api runInFromRequest: strings.TrimSpace, then google/uuid Parse) so it names the id
+// exactly when the launch would bind it: the Unicode white space TrimSpace strips is trimmed from both
+// ends, then Parse goes by length in bytes. 36 is the id with hyphens at 8, 13, 18 and 23 and hex digits
+// between, in either case; 38 is the middle 36 bytes, whatever the two outer ones are; 45 is a urn:uuid:
+// prefix in any case, then 36; 32 is bare hex. A value with a byte outside ASCII never parses (Parse
+// reads each id byte as an ASCII hex digit or hyphen, and a multi-byte character cannot sit in one outer
+// byte), and a value no form takes names nothing.
+func runInNamesUnit(table, col string) string {
+	return `EXISTS (SELECT 1 FROM ` + table + `
+		CROSS JOIN LATERAL (SELECT regexp_replace(` + col + `, '^` + goSpace + `+|` + goSpace + `+$', '', 'g') AS t) r
+		CROSS JOIN LATERAL (SELECT CASE
+			WHEN octet_length(r.t) <> length(r.t) THEN NULL
+			WHEN octet_length(r.t) = 36 THEN r.t
+			WHEN octet_length(r.t) = 38 THEN substr(r.t, 2, 36)
+			WHEN octet_length(r.t) = 45 AND lower(substr(r.t, 1, 9)) = 'urn:uuid:' THEN substr(r.t, 10)
+			END AS m) f
+		WHERE (f.m ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+		       AND lower(replace(f.m, '-', '')) = replace($2, '-', ''))
+		   OR (octet_length(r.t) = 32 AND r.t ~ '^[0-9a-fA-F]{32}$' AND lower(r.t) = replace($2, '-', '')))`
 }
+
+// goSpace is the regular-expression class of what unicode.IsSpace reports, which strings.TrimSpace trims.
+const goSpace = `[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]`
 
 // GovernanceUnitIDNamedQ reports, on q, whether anything unitIDNamed reads still names unit id, leaving
 // out the governance change except (uuid.Nil for none). A write that would create a unit at an id it was
