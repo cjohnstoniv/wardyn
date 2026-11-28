@@ -480,6 +480,7 @@ func (d *wallsBlockData) ListRestrictionsFor(context.Context, []string, []string
 	return nil, nil
 }
 func (d *wallsBlockData) HasGroupTierRestrictions(context.Context) (bool, error) { return false, nil }
+func (d *wallsBlockData) RestrictionUserTypes(context.Context) ([]string, error) { return nil, nil }
 func (d *wallsBlockData) CountRestrictions(context.Context) (int, error) {
 	return len(d.restrictions), nil
 }
