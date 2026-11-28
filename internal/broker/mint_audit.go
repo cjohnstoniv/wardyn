@@ -34,6 +34,7 @@ func (b *Broker) auditRefusedMint(ctx context.Context, tx Tx, caller *identity.C
 // burn commit atomically.
 func (b *Broker) auditMint(ctx context.Context, caller *identity.Claims, grantID, approvalID uuid.UUID, jti string, scope json.RawMessage, outcome string) {
 	ev := mintEvent(caller, grantID, approvalID, jti, scope, outcome)
+	ev.Data = audit.StampMCPSandbox(ctx, ev.Data) // an MCP server's refused mint names the server, as its success row does
 	if err := b.audit.Record(ctx, ev); err != nil {
 		audit.LogWriteFailure(ctx, ev, err)
 	}

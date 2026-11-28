@@ -4,11 +4,16 @@
 package api
 
 import (
+	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/cjohnstoniv/wardyn/internal/composer"
 	"github.com/cjohnstoniv/wardyn/internal/recordmode"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -100,7 +105,10 @@ func (s *Server) handleSynthesizeProfile(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	obs := recordmode.Capture(events, confined, s.kernelWindow(ctx, run))
+	// The response returns these attributed observations, so a server's mint is never shown as the agent's.
+	obs, mintWarns := recordmode.AttributeMints(obs, s.runServerGrants(ctx, id))
 	synth, synthWarns := recordmode.Synthesize(obs, grants, run)
+	synthWarns = append(mintWarns, synthWarns...)
 
 	// The control plane itself shows up in every capture (the sandbox's
 	// brokered result upload is a real, logged egress.allow) — same plumbing
@@ -198,4 +206,24 @@ func (s *Server) handleSynthesizeProfile(w http.ResponseWriter, r *http.Request)
 		Observations:   obs,
 		Warnings:       warnings,
 	})
+}
+
+// runServerGrants is what a synthesis knows of the grants runID's MCP servers hold, which decides whose an
+// unstamped mint was. A store that keeps no server rows, or a failed read, is unknown, never an empty set
+// (unlike mcpSandboxRowsOf): an empty set would credit the agent with every server's mint.
+func (s *Server) runServerGrants(ctx context.Context, runID uuid.UUID) recordmode.MintAttribution {
+	st, ok := s.cfg.Store.(store.RunMCPSandboxStore)
+	if !ok {
+		return recordmode.UnknownServerGrants("this store keeps no MCP server records")
+	}
+	rows, err := st.ListRunMCPSandboxes(ctx, runID)
+	if err != nil {
+		slog.WarnContext(ctx, "profile: the run's MCP server rows could not be read; its minted grants are not attributed", slog.Any("err", err))
+		return recordmode.UnknownServerGrants("the run's MCP server records could not be read")
+	}
+	var ids []uuid.UUID
+	for _, row := range rows {
+		ids = append(ids, row.GrantIDs...)
+	}
+	return recordmode.KnownServerGrants(ids)
 }

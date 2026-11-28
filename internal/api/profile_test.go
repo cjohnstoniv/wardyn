@@ -5,8 +5,10 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/groundtruth"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -170,5 +173,75 @@ func TestSynthesizeProfile_BoundsConcurrentSyntheses(t *testing.T) {
 	}
 	if n := srv.profileSynth.Load(); n != maxProfileSyntheses-1 {
 		t.Fatalf("a finished call left the running count at %d, want %d", n, maxProfileSyntheses-1)
+	}
+}
+
+// mcpReadStore is a recording's store with the run_mcp_sandboxes reader the PG store has, so a synthesis knows
+// which grants the run's MCP servers hold.
+type mcpReadStore struct {
+	*recordStore
+	*mcpRowsMem
+}
+
+// TestSynthesizeProfile_AttributesMints: the profile's observations and eligible grants hold only the mints
+// proven the agent's. A server's stamped mint and an unstamped mint of a grant a server holds are left out, with
+// a warning; a store that cannot say which grants its servers hold proves none, and the synthesis still answers.
+func TestSynthesizeProfile_AttributesMints(t *testing.T) {
+	runID, agentGrant, serverGrant := uuid.New(), uuid.New(), uuid.New()
+	mint := func(id uuid.UUID, server string) types.AuditEvent {
+		data := map[string]any{"grant_id": id.String()}
+		if server != "" {
+			data["mcp_sandbox"] = server
+		}
+		return types.AuditEvent{RunID: &runID, Action: "credential.mint", Outcome: "success", Data: mustJSON(data)}
+	}
+	grant := func(id uuid.UUID, host string) types.CredentialGrant {
+		return types.CredentialGrant{ID: id, RunID: runID, Spec: types.GrantSpec{Kind: types.GrantAPIKey, TTLSeconds: 3600,
+			Scope: mustJSON(map[string]any{"host": host, "header": "Authorization", "format": "Bearer %s", "require_tls": true, "secret_name": host + "-key"})}}
+	}
+	servers := newMCPRowsMem(runID, "files")
+	servers.rows[0].GrantIDs = []uuid.UUID{serverGrant}
+	unreadable := newMCPRowsMem(runID)
+	unreadable.listErr = errors.New("connection refused")
+	for _, tc := range []struct {
+		name  string
+		store func(*recordStore) store.Store
+		want  []uuid.UUID
+		warn  string
+	}{
+		{"known server grants", func(f *recordStore) store.Store { return mcpReadStore{f, servers} }, []uuid.UUID{agentGrant}, serverGrant.String()},
+		{"a store that keeps no MCP server rows", func(f *recordStore) store.Store { return f }, nil, "this store keeps no MCP server records"},
+		{"a failed read", func(f *recordStore) store.Store { return mcpReadStore{f, unreadable} }, nil, "could not be read"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &recordStore{
+				run: types.AgentRun{ID: runID, Agent: "claude-code", Repo: "org/repo",
+					State: types.RunCompleted, ConfinementClass: types.CC2},
+				events: []types.AuditEvent{egressAllowEvent(runID, "registry.npmjs.org"),
+					mint(agentGrant, ""), mint(serverGrant, "files"), mint(serverGrant, "")},
+				grants: []types.CredentialGrant{grant(agentGrant, "agent-api.example"), grant(serverGrant, "vendor-api.example")},
+			}
+			cfg := baseTestConfig(newHarness(t), tc.store(fake))
+			cfg.DefaultPolicy = types.RunPolicySpec{AllowedDomains: []string{"registry.npmjs.org", "agent-api.example", "vendor-api.example"},
+				MinConfinementClass: types.CC2, EligibleGrants: []types.GrantSpec{{Kind: types.GrantAPIKey}}}
+			w := do(t, New(cfg), http.MethodPost, "/api/v1/runs/"+runID.String()+"/profile", adminToken, "")
+			var resp profileResponse
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &resp) != nil {
+				t.Fatalf("POST .../profile = %d %s, want 200", w.Code, w.Body)
+			}
+			if !slices.Equal(resp.Observations.MintedGrantIDs, tc.want) {
+				t.Errorf("observed minted grants = %v, want %v", resp.Observations.MintedGrantIDs, tc.want)
+			}
+			offered := resp.Proposed.InlinePolicy.EligibleGrants
+			if strings.Contains(string(mustJSON(offered)), "vendor-api.example") || tc.want == nil && len(offered) != 0 {
+				t.Errorf("eligible grants = %s, want none of the server's (and none at all when no mint is proven)", mustJSON(offered))
+			}
+			if !slices.ContainsFunc(resp.Warnings, func(warn string) bool { return strings.Contains(warn, tc.warn) }) {
+				t.Errorf("warnings = %v, want one holding %q", resp.Warnings, tc.warn)
+			}
+			if len(resp.Observations.Domains) != 1 || resp.Observations.Domains[0].Host != "registry.npmjs.org" {
+				t.Errorf("observed domains = %+v, want the agent's registry.npmjs.org kept", resp.Observations.Domains)
+			}
+		})
 	}
 }
