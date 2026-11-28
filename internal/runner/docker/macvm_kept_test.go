@@ -584,7 +584,16 @@ func TestKeptMachineSweepDeletesExpiredAndForeign(t *testing.T) {
 	}
 	defer unlock()
 	for _, dir := range []string{expired, current} {
-		if err := os.MkdirAll(dir+".update.old-"+uuid.NewString(), 0o700); err != nil {
+		// An old generation holds its folder's own kept.json: the exchange moved the whole folder aside.
+		old := dir + ".update.old-" + uuid.NewString()
+		b, err := os.ReadFile(filepath.Join(dir, macvm.KeptFile))
+		if err == nil {
+			err = os.MkdirAll(old, 0o700)
+		}
+		if err == nil {
+			err = os.WriteFile(filepath.Join(old, macvm.KeptFile), b, 0o600)
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
