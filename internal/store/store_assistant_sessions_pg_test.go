@@ -415,10 +415,10 @@ func TestAssistantSessionEndTakesTheRunsEndPG(t *testing.T) {
 	if err != nil || n != 1 {
 		t.Fatalf("sweep = %d, %v, want 1: the live run's session ended inside the window", n, err)
 	}
-	if evs, _ := st.ListAssistantEvents(ctx, abandoned.ID, 0, 10); len(evs) != 0 {
+	if evs, _ := st.FindAssistantEvents(ctx, abandoned.ID, store.AssistantEventFilter{Limit: 10}); len(evs) != 0 {
 		t.Errorf("the abandoned session kept %d events", len(evs))
 	}
-	if evs, _ := st.ListAssistantEvents(ctx, live.ID, 0, 10); len(evs) != 1 {
+	if evs, _ := st.FindAssistantEvents(ctx, live.ID, store.AssistantEventFilter{Limit: 10}); len(evs) != 1 {
 		t.Errorf("the session inside the window kept %d events, want 1", len(evs))
 	}
 }
