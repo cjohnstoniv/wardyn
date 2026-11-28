@@ -49,6 +49,9 @@ type AssistantEventFilter struct {
 	Newest        bool
 }
 
+// AssistantEventFind reads the events f picks from one session, oldest first.
+type AssistantEventFind func(f AssistantEventFilter) ([]types.AssistantEvent, error)
+
 // ErasedAssistantSession is a live session an erasure ended.
 type ErasedAssistantSession struct {
 	ID    uuid.UUID
@@ -84,6 +87,11 @@ type AssistantSessionStore interface {
 	// AppendAssistantEvent writes an event with the next seq of its session, taken under the session row's
 	// lock. ErrNotFound when the session does not exist, ErrAssistantSessionEnded when it has ended.
 	AppendAssistantEvent(ctx context.Context, session uuid.UUID, kind string, payload []byte) (types.AssistantEvent, error)
+	// AppendAssistantEventBuilt is AppendAssistantEvent with the payload build makes from the session's events,
+	// read through find under the same lock: an append that comes while build reads waits and lands after this
+	// event, never between the read and the write. An error from build is returned as it is, and nothing is
+	// written.
+	AppendAssistantEventBuilt(ctx context.Context, session uuid.UUID, kind string, build func(find AssistantEventFind) ([]byte, error)) (types.AssistantEvent, error)
 	// AppendAssistantRunEvent is AppendAssistantEvent for an event the run posts: ErrAssistantSessionFull once
 	// the session holds AssistantSessionEventsMax events, and nothing is written.
 	AppendAssistantRunEvent(ctx context.Context, session uuid.UUID, kind string, payload []byte) (types.AssistantEvent, error)
@@ -336,12 +344,19 @@ func (s PG) AppendAssistantRunEvent(ctx context.Context, session uuid.UUID, kind
 	return s.appendAssistantEvent(ctx, session, kind, payload, AssistantSessionEventsMax)
 }
 
-// appendAssistantEvent appends under the session row's lock; with limit above zero it refuses once the session
-// holds limit events. The count is read under the same lock, so concurrent appends cannot pass it together.
+func (s PG) AppendAssistantEventBuilt(ctx context.Context, session uuid.UUID, kind string, build func(find AssistantEventFind) ([]byte, error)) (types.AssistantEvent, error) {
+	return s.appendAssistantEventBuilt(ctx, session, kind, 0, build)
+}
+
 func (s PG) appendAssistantEvent(ctx context.Context, session uuid.UUID, kind string, payload []byte, limit int) (types.AssistantEvent, error) {
-	if len(payload) == 0 {
-		payload = []byte("{}")
-	}
+	return s.appendAssistantEventBuilt(ctx, session, kind, limit, func(AssistantEventFind) ([]byte, error) { return payload, nil })
+}
+
+// appendAssistantEventBuilt appends under the session row's lock; with limit above zero it refuses once the
+// session holds limit events. The count is read under the same lock, so concurrent appends cannot pass it
+// together. build reads after the lock, each read a statement of its own, so under read committed it sees every
+// append that held the lock before.
+func (s PG) appendAssistantEventBuilt(ctx context.Context, session uuid.UUID, kind string, limit int, build func(find AssistantEventFind) ([]byte, error)) (types.AssistantEvent, error) {
 	var ev types.AssistantEvent
 	err := s.inTx(ctx, func(q Querier) error {
 		state, err := lockAssistantSession(ctx, q, session)
@@ -359,6 +374,15 @@ func (s PG) appendAssistantEvent(ctx context.Context, session uuid.UUID, kind st
 			if n >= limit {
 				return ErrAssistantSessionFull
 			}
+		}
+		payload, err := build(func(f AssistantEventFilter) ([]types.AssistantEvent, error) {
+			return findAssistantEvents(ctx, q, session, f)
+		})
+		if err != nil {
+			return err
+		}
+		if len(payload) == 0 {
+			payload = []byte("{}")
 		}
 		e, err := scanAssistantEvent(q.QueryRow(ctx, `INSERT INTO assistant_session_events (session_id, seq, kind, payload)
 			SELECT $1, coalesce(max(seq), 0) + 1, $2, $3 FROM assistant_session_events WHERE session_id = $1
@@ -400,6 +424,10 @@ func AssistantEventsLimit(limit int) int {
 }
 
 func (s PG) FindAssistantEvents(ctx context.Context, session uuid.UUID, f AssistantEventFilter) ([]types.AssistantEvent, error) {
+	return findAssistantEvents(ctx, s.Pool, session, f)
+}
+
+func findAssistantEvents(ctx context.Context, q Querier, session uuid.UUID, f AssistantEventFilter) ([]types.AssistantEvent, error) {
 	order := "ASC"
 	if f.Newest {
 		order = "DESC"
@@ -408,7 +436,7 @@ func (s PG) FindAssistantEvents(ctx context.Context, session uuid.UUID, f Assist
 	if kinds == nil {
 		kinds = []string{}
 	}
-	evs, err := collect(ctx, s.Pool, "read", "assistant events", `SELECT session_id, seq, kind, payload, created_at
+	evs, err := collect(ctx, q, "read", "assistant events", `SELECT session_id, seq, kind, payload, created_at
 		FROM assistant_session_events WHERE session_id = $1 AND seq > $2 AND ($3 <= 0 OR seq < $3)
 		AND (cardinality($4::text[]) = 0 OR kind = ANY($4)) ORDER BY seq `+order+` LIMIT $5`,
 		[]any{session, f.After, f.Before, kinds, AssistantEventsLimit(f.Limit)}, scanAssistantEvent)

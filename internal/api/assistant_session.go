@@ -428,13 +428,21 @@ func (s *Server) handleAssistantMessage(w http.ResponseWriter, r *http.Request) 
 	if s.assistantRateRefused(w, sess.Principal) {
 		return
 	}
-	edits, err := s.assistantPendingEdits(r.Context(), ss, sess.ID)
-	if err != nil {
-		writeServerError(w, r, "read assistant edits", err)
+	// The edits are read under the lock the message is stored under, so an edit sent meanwhile lands after the
+	// message and goes with the next turn instead of with neither.
+	var readErr error
+	ev, err := ss.AppendAssistantEventBuilt(r.Context(), sess.ID, types.AssistantEventUserMessage, func(find store.AssistantEventFind) ([]byte, error) {
+		edits, err := assistantPendingEdits(find)
+		if err != nil {
+			readErr = err
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"text": req.Text, "turn": assistant.NextTurn(req.Text, edits)})
+	})
+	if readErr != nil {
+		writeServerError(w, r, "read assistant edits", readErr)
 		return
 	}
-	payload, _ := json.Marshal(map[string]any{"text": req.Text, "turn": assistant.NextTurn(req.Text, edits)})
-	ev, err := ss.AppendAssistantEvent(r.Context(), sess.ID, types.AssistantEventUserMessage, payload)
 	if err != nil {
 		writeAssistantAppendError(w, r, "append assistant message", err)
 		return
@@ -512,12 +520,16 @@ func assistantLastSeq(ctx context.Context, ss store.AssistantSessionStore, id uu
 // assistantPendingEdits are the fields the person changed since their last message: only the latest
 // assistantEditsWindow person_edit events after it are read. A field changed twice keeps its last value, in the
 // place it was first changed, and the latest assistantEditFieldsMax fields are kept.
-func (s *Server) assistantPendingEdits(ctx context.Context, ss store.AssistantSessionStore, id uuid.UUID) ([]assistant.Edit, error) {
-	last, err := assistantLastSeq(ctx, ss, id, types.AssistantEventUserMessage, 0)
+func assistantPendingEdits(find store.AssistantEventFind) ([]assistant.Edit, error) {
+	msgs, err := find(store.AssistantEventFilter{Kinds: []string{types.AssistantEventUserMessage}, Limit: 1, Newest: true})
 	if err != nil {
 		return nil, err
 	}
-	evs, err := ss.FindAssistantEvents(ctx, id, store.AssistantEventFilter{After: last, Kinds: []string{types.AssistantEventPersonEdit},
+	var last int64
+	if len(msgs) > 0 {
+		last = msgs[0].Seq
+	}
+	evs, err := find(store.AssistantEventFilter{After: last, Kinds: []string{types.AssistantEventPersonEdit},
 		Limit: assistantEditsWindow, Newest: true})
 	if err != nil {
 		return nil, err
