@@ -48,6 +48,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Assistant drafts: a new unit saved from your own assistant draft, held for approval or applied directly by a unit admin, is now marked like an edited unit; before, only a save of an existing unit could be.
 - When a credential finishes minting as the proxy stops, the proxy now tries to revoke it even if the request was refused because the control plane was unreachable. Revocation at shutdown is best effort.
 - A push held for review that is too large to keep in memory gives its buffer back before its approval is asked for, so the run's inspection room is free while the control plane answers. An approval that comes straight back is answered by asking to push the same commits again.
+- Wardyn checks the Mac's last accepted device certificate report at every placement. A report counts from the time Wardyn recorded it until just before it is 12 hours old. A time ahead of the server clock becomes current when that clock catches up. A Mac can also qualify again by sending a fresh report.
+- The MDM device CRL is used only from its this-update time up to its next-update time, whether just fetched or read from the cache; a list that is not yet valid never replaces one still in force, and with none in force Macs are refused.
 
 ### Before you upgrade
 

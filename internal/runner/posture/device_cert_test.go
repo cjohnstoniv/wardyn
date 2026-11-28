@@ -85,6 +85,36 @@ func TestDeviceCert_AHelperFailureSendsNothing(t *testing.T) {
 	}
 }
 
+// After a helper failure, the next send signs afresh: the helper is given the clock's time then, not the time of the
+// last good proof, so the organisation's receipt accepts it.
+func TestDeviceCert_RecoveryAfterAHelperFailureSignsAFreshProof(t *testing.T) {
+	run, got := deviceCertPeers(t)
+	now := certNow
+	var failing atomic.Bool
+	failing.Store(true)
+	var signed []time.Time
+	s := newDeviceCertSender(func(_ context.Context, _, _ string, at time.Time) (runnerwire.DeviceCertReport, error) {
+		signed = append(signed, at)
+		if failing.Load() {
+			return runnerwire.DeviceCertReport{}, errors.New("keychain locked")
+		}
+		return runnerwire.DeviceCertReport{Proofs: []runnerwire.DeviceCertProof{{Chain: [][]byte{{1}}, SignedAt: at, Signature: []byte{9}}}}, nil
+	}, "/state", strings.Repeat("a", 64), func() time.Time { return now }, time.Hour)
+	s.SetWanted(true)
+	if err := s.Send(t.Context(), run); err == nil {
+		t.Fatal("want the helper's error")
+	}
+	now = certNow.Add(6 * time.Hour)
+	failing.Store(false)
+	if err := s.Send(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	r := <-got
+	if len(signed) != 2 || !signed[0].Equal(certNow) || !signed[1].Equal(now) || len(r.Proofs) != 1 || !r.Proofs[0].SignedAt.Equal(now) {
+		t.Fatalf("helper signed at %v, report %+v, want a proof signed at %v", signed, r, now)
+	}
+}
+
 func TestDeviceCert_WatchPresentsAgainEveryInterval(t *testing.T) {
 	run, got := deviceCertPeers(t)
 	var n atomic.Int32
