@@ -50,9 +50,9 @@ const (
 	sponsorCauseNoSSO              = "no_single_sign_on"
 	sponsorCauseNoSignIn           = "no_sign_in"
 	sponsorCauseSignInRefused      = "sign_in_refused"
-	sponsorCauseGroupsStale        = "groups_snapshot_stale"
+	sponsorCauseGroupsStale        = string(authz.ReasonGroupsSnapshotStale)
 	sponsorCauseNotAContext        = "not_a_context"
-	sponsorCauseUserTypeUnknown    = "user_type_unknown"
+	sponsorCauseUserTypeUnknown    = string(authz.ReasonUserTypeUnknown)
 	sponsorCauseProfileUnsatisfied = "sponsor_profile_unsatisfiable"
 	sponsorCauseUnreadable         = "unreadable"
 )

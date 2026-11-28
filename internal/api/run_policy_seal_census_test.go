@@ -98,6 +98,17 @@ var sealedPaths = map[string]struct{ reassert, sealed string }{
 	"reviveRunProxy": {"reassertProxyCeiling", "cfg"},
 }
 
+// sealedHandovers are the functions a sealed path hands its sealed value to after the seal that only pass it
+// on, each with the name of its parameter that holds it: the census walks on from the calls in its body handed
+// that parameter, not from every call in it. completeSpecKeepFinal (dispatchRun's last spec steps, moved out
+// for the lint limits) hands policy to the mask manifest only. Its MCP sandbox step is handed the sandbox spec,
+// as dispatchRun handed it before the move: each server's policy is its own fresh value (mcpSamePolicy clones
+// the run's lists, mcpOwnPolicy starts from the server's authored spec), sealed by mcpPolicyFinish against the
+// run's layers, and the agent's proxy config gains only relay targets (setMCPRelay), never a host.
+var sealedHandovers = map[string]string{
+	"completeSpecKeepFinal": "policy",
+}
+
 // proxySinks are the calls that hand a policy to a proxy or a runner.
 var proxySinks = []string{"keepRunProxyConfig", "storeRunProxyConfig", "CreateSandbox"}
 
@@ -328,8 +339,27 @@ func runSealCensus(fset *token.FileSet, files map[string]*ast.File) sealCensus {
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			// Only a call handed the sealed value can change it.
 			if call, ok := n.(*ast.CallExpr); ok && call.Pos() > seal && handsOver(call, sealed) {
-				if chain := widenChain(calleeName(call)); chain != nil {
-					fail(file, call.Pos(), "%s can add a host after the seal: %s", path, strings.Join(chain, " -> "))
+				callee, via := calleeName(call), []string{calleeName(call)}
+				if param, ok := sealedHandovers[callee]; ok {
+					if len(decls[callee]) != 1 {
+						fail(file, call.Pos(), "sealed handover %s: %d declarations, want 1", callee, len(decls[callee]))
+						return true
+					}
+					via = nil
+					ast.Inspect(decls[callee][0].Body, func(m ast.Node) bool {
+						if inner, ok := m.(*ast.CallExpr); ok && handsOver(inner, param) {
+							via = append(via, calleeName(inner))
+						}
+						return true
+					})
+				}
+				for _, next := range via {
+					if chain := widenChain(next); chain != nil {
+						if next != callee {
+							chain = append([]string{callee}, chain...)
+						}
+						fail(file, call.Pos(), "%s can add a host after the seal: %s", path, strings.Join(chain, " -> "))
+					}
 				}
 			}
 			return true
