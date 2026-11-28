@@ -20,6 +20,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -736,5 +737,76 @@ func TestOrgSiteStoreRefusalsKeepTheirReasons(t *testing.T) {
 				t.Errorf("a refusal wrote %d store changes and %d site rows, want none", f.st.writes, len(f.orgSiteRows()))
 			}
 		})
+	}
+}
+
+// orgSiteNoPoolsStore has site storage and no pool storage: a custom store may implement part of the interfaces.
+type orgSiteNoPoolsStore struct {
+	*authzStore
+	site types.OrgSite
+}
+
+func (s *orgSiteNoPoolsStore) ListOrgSites(context.Context) ([]types.OrgSite, error) {
+	return []types.OrgSite{s.site}, nil
+}
+
+func (s *orgSiteNoPoolsStore) GetOrgSite(context.Context, uuid.UUID) (types.OrgSite, error) {
+	return s.site, nil
+}
+
+// With no pool storage a member's catalogue cannot be scoped, so the member's site reads carry no pools and no
+// default, and the site stays visible; a security admin or an admin keeps the stored answer, since the oversight
+// catalogue shows them every live pool (poolCatalogue with forUse false, runner_pools.go).
+func TestOrgSiteReadWithNoPoolStorageHidesPoolsFromAMember(t *testing.T) {
+	first, second := uuid.New(), uuid.New()
+	st := &orgSiteNoPoolsStore{
+		authzStore: newAuthzStore(),
+		site: types.OrgSite{ID: uuid.New(), Name: "Office", State: types.OrgSiteActive, Revision: 2,
+			PoolIDs: []uuid.UUID{first, second}, DefaultPoolID: &first},
+	}
+	if _, ok := any(st).(store.RunnerPoolStore); ok {
+		t.Fatal("the fake implements pool storage; the test needs a store without it")
+	}
+	h := newHarness(t)
+	cfg := baseTestConfig(h, st)
+	cfg.OIDC = &oidc.Authenticator{}
+	srv := New(cfg)
+	cases := []struct {
+		name      string
+		cookie    *http.Cookie
+		wantPools int
+		wantSet   bool
+	}{
+		{"member", ssoSession(t, "sub-site-member", "m@corp.example", oidc.RoleUser), 0, false},
+		{"admin", ssoSession(t, "sub-site-admin", "a@corp.example", oidc.RoleAdmin), 2, true},
+		{"security admin", ssoSession(t, "sub-site-sec", "s@corp.example", oidc.RoleSecurityAdmin), 2, true},
+	}
+	for _, c := range cases {
+		check := func(what string, site types.OrgSite) {
+			t.Helper()
+			if site.ID != st.site.ID || site.Name != "Office" {
+				t.Errorf("%s %s = %+v, want the site Office to stay visible", c.name, what, site)
+			}
+			if len(site.PoolIDs) != c.wantPools || (site.DefaultPoolID != nil) != c.wantSet {
+				t.Errorf("%s %s pools = %v default = %v, want %d pools and default set %v", c.name, what, site.PoolIDs, site.DefaultPoolID, c.wantPools, c.wantSet)
+			}
+		}
+		w := doSSO(t, srv, http.MethodGet, "/api/v1/org-sites/"+st.site.ID.String(), c.cookie, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s detail: status = %d, body=%s", c.name, w.Code, w.Body.String())
+		}
+		check("detail", decodeJSON[types.OrgSite](t, w))
+		w = doSSO(t, srv, http.MethodGet, "/api/v1/org-sites", c.cookie, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s list: status = %d, body=%s", c.name, w.Code, w.Body.String())
+		}
+		listed := decodeJSON[[]types.OrgSite](t, w)
+		if len(listed) != 1 {
+			t.Fatalf("%s list = %+v, want one site", c.name, listed)
+		}
+		check("list", listed[0])
+	}
+	if w := doSSO(t, srv, http.MethodGet, "/api/v1/org-sites", cases[0].cookie, ""); !strings.Contains(w.Body.String(), `"pool_ids":[]`) {
+		t.Errorf("member list body = %s, want an empty pool_ids list, not a missing one", w.Body.String())
 	}
 }
