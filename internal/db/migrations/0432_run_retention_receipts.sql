@@ -14,7 +14,8 @@ CREATE TABLE IF NOT EXISTS run_retention_receipts (
     id              SMALLINT    PRIMARY KEY DEFAULT 1 CHECK (id = 1),
     pending_deleted BIGINT      NOT NULL DEFAULT 0 CHECK (pending_deleted >= 0),
     retention_sec   BIGINT      NOT NULL DEFAULT 0,
-    receipts        BIGINT      NOT NULL DEFAULT 0
+    receipts        BIGINT      NOT NULL DEFAULT 0,
+    tick_id         UUID        NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000'
 );
 
 DO $mig$

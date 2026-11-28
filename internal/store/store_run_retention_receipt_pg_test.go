@@ -8,10 +8,12 @@ package store_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -120,8 +122,10 @@ func TestRunRetentionReceiptNothingOwedWritesNothingPG(t *testing.T) {
 	}
 }
 
-// The append fails (the audit chain is held past the call's deadline) after the runs are committed gone: no row
-// and the count is still owed, so the next receipt, also covering runs deleted since, writes it once.
+// The append fails after the runs are committed gone: no row, and the count is still owed. The next tick pays it
+// first, as its own row, before it deletes under its own window: the retried row counts only what that tick owed,
+// and the runs deleted since get a row of their own. The call is shown to be waiting on the audit chain lock (a
+// backend of this database waiting on an advisory lock, read from pg_stat_activity) before it is cancelled.
 func TestRunRetentionReceiptFailedAppendIsOwedAgainPG(t *testing.T) {
 	pool := runsPGPoolIsolated(t)
 	st := store.NewPG(pool)
@@ -132,13 +136,29 @@ func TestRunRetentionReceiptFailedAppendIsOwedAgainPG(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer hold.Rollback(context.Background()) //nolint:errcheck // already committed or rolled back below
+	defer hold.Rollback(context.Background()) //nolint:errcheck // already rolled back below
 	if _, err := hold.Exec(context.Background(), `SELECT pg_advisory_xact_lock($1)`, db.AuditChainLockKey); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if _, err := st.RecordRunRetentionReceipt(ctx); err == nil {
+	done := make(chan error, 1)
+	go func() {
+		_, err := st.RecordRunRetentionReceipt(ctx)
+		done <- err
+	}()
+	waiting := false
+	for deadline := time.Now().Add(10 * time.Second); !waiting && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if err := pool.QueryRow(context.Background(), `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event = 'advisory')`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !waiting {
+		t.Fatal("the receipt never waited on the audit chain lock; the held lock was not what it met")
+	}
+	cancel()
+	if err := <-done; err == nil {
 		t.Fatal("the receipt succeeded while the audit chain was held; want an error")
 	}
 	if err := hold.Rollback(context.Background()); err != nil {
@@ -148,16 +168,147 @@ func TestRunRetentionReceiptFailedAppendIsOwedAgainPG(t *testing.T) {
 		t.Fatalf("%d audit rows after the failed receipt, want 0", len(got))
 	}
 
+	// The next tick: its opening receipt, then its own deletes and receipt.
+	if n := recordReceipt(t, st); n != 2 {
+		t.Fatalf("retried receipt counted %d runs, want 2", n)
+	}
 	addExpiredRuns(t, pool, 1)
 	deleteExpired(t, st, 10)
-	if n := recordReceipt(t, st); n != 3 {
-		t.Fatalf("retried receipt counted %d runs, want 3", n)
+	if n := recordReceipt(t, st); n != 1 {
+		t.Fatalf("the next tick's own receipt counted %d runs, want 1", n)
 	}
-	if got := receiptRows(t, pool); len(got) != 1 || got[0].Deleted != 3 || got[0].Receipt != 1 {
-		t.Fatalf("audit rows = %+v, want one counting 3 as receipt 1", got)
+	got := receiptRows(t, pool)
+	w := int64(retentionWindow.Seconds())
+	if len(got) != 2 || got[0] != (retentionReceipt{2, w, 1}) || got[1] != (retentionReceipt{1, w, 2}) {
+		t.Fatalf("audit rows = %+v, want [{2 %d 1} {1 %d 2}]", got, w, w)
 	}
-	if n := recordReceipt(t, st); n != 0 || len(receiptRows(t, pool)) != 1 {
-		t.Fatalf("a further receipt counted %d, rows %d; want 0 and 1", n, len(receiptRows(t, pool)))
+	if n := recordReceipt(t, st); n != 0 || len(receiptRows(t, pool)) != 2 {
+		t.Fatalf("a further receipt counted %d, rows %d; want 0 and 2", n, len(receiptRows(t, pool)))
+	}
+}
+
+// The window changes across a restart: the count owed under the old window is written with the old window, and the
+// new tick's own deletes with the new one, as two rows. A count still owed when a batch under another window
+// commits keeps the window it was owed under (the tick never lets that happen, the store does not allow it).
+func TestRunRetentionReceiptKeepsTheWindowItWasOwedUnderPG(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	ctx := context.Background()
+	old, wider := 30*24*time.Hour, 45*24*time.Hour
+	oldRun := func() {
+		r := persistRun(t, ctx, pool, newRun(types.RunRunning))
+		endRun(t, pool, r.ID, types.RunStopped, 90)
+	}
+	oldRun()
+	if n, err := store.NewPG(pool).DeleteExpiredRuns(ctx, old, 10); err != nil || n != 1 {
+		t.Fatalf("delete under 30 days = %d, %v; want 1", n, err)
+	}
+	restarted := store.NewPG(pool)
+	if n := recordReceipt(t, restarted); n != 1 { // the new tick's opening receipt
+		t.Fatalf("opening receipt counted %d, want 1", n)
+	}
+	oldRun()
+	if n, err := restarted.DeleteExpiredRuns(ctx, wider, 10); err != nil || n != 1 {
+		t.Fatalf("delete under 45 days = %d, %v; want 1", n, err)
+	}
+	recordReceipt(t, restarted)
+	got := receiptRows(t, pool)
+	if len(got) != 2 || got[0] != (retentionReceipt{1, int64(old.Seconds()), 1}) || got[1] != (retentionReceipt{1, int64(wider.Seconds()), 2}) {
+		t.Fatalf("audit rows = %+v, want one under each window", got)
+	}
+
+	oldRun()
+	oldRun()
+	if _, err := restarted.DeleteExpiredRuns(ctx, old, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restarted.DeleteExpiredRuns(ctx, wider, 1); err != nil {
+		t.Fatal(err)
+	}
+	recordReceipt(t, restarted)
+	if got := receiptRows(t, pool); len(got) != 3 || got[2] != (retentionReceipt{2, int64(old.Seconds()), 3}) {
+		t.Fatalf("audit rows = %+v, want a third row counting 2 under the 30-day window it was first owed under", got)
+	}
+}
+
+// A leader that lost its term finishes late: its closing receipt, for tick N, runs after the successor's tick N+1 has
+// paid N's count and begun to accumulate its own. N's late receipt finds a count that is not its own and leaves
+// it, and a batch of N that is still going cannot add to it either (its delete is rolled back); N+1's count survives
+// whole and is written as N+1's one row.
+func TestRunRetentionReceiptLateDrainSparesTheNextTickPG(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	ctx := context.Background()
+	st := store.NewPG(pool)
+	tickN, tickN1 := store.WithRunRetentionTick(ctx, uuid.New()), store.WithRunRetentionTick(ctx, uuid.New())
+
+	addExpiredRuns(t, pool, 2)
+	if n, err := st.DeleteExpiredRuns(tickN, retentionWindow, 10); err != nil || n != 2 {
+		t.Fatalf("tick N batch = %d, %v; want 2", n, err)
+	}
+	if n := recordReceipt(t, st); n != 2 { // N+1's opening receipt: whatever is owed
+		t.Fatalf("opening receipt counted %d, want 2", n)
+	}
+	addExpiredRuns(t, pool, 3)
+	if n, err := st.DeleteExpiredRuns(tickN1, retentionWindow, 2); err != nil || n != 2 {
+		t.Fatalf("tick N+1 batch = %d, %v; want 2", n, err)
+	}
+
+	if n, err := st.RecordRunRetentionReceipt(tickN); err != nil || n != 0 {
+		t.Fatalf("late receipt of tick N = %d, %v; want 0 and no error", n, err)
+	}
+	stale := persistRun(t, ctx, pool, newRun(types.RunRunning))
+	endRun(t, pool, stale.ID, types.RunStopped, 40)
+	if _, err := st.DeleteExpiredRuns(tickN, retentionWindow, 10); !errors.Is(err, store.ErrRunRetentionOwed) {
+		t.Fatalf("a late batch of tick N = %v, want ErrRunRetentionOwed", err)
+	}
+	if !runExists(t, pool, stale.ID) {
+		t.Fatal("the late batch's delete was not rolled back")
+	}
+	if got := receiptRows(t, pool); len(got) != 1 {
+		t.Fatalf("%d audit rows after the late calls, want 1 (tick N's)", len(got))
+	}
+
+	if n, err := st.DeleteExpiredRuns(tickN1, retentionWindow, 10); err != nil || n != 2 { // N+1's second batch: 1 left of its 3, plus the late run
+		t.Fatalf("tick N+1 second batch = %d, %v; want 2", n, err)
+	}
+	if n, err := st.RecordRunRetentionReceipt(tickN1); err != nil || n != 4 {
+		t.Fatalf("tick N+1's receipt = %d, %v; want 4", n, err)
+	}
+	got := receiptRows(t, pool)
+	w := int64(retentionWindow.Seconds())
+	if len(got) != 2 || got[0] != (retentionReceipt{2, w, 1}) || got[1] != (retentionReceipt{4, w, 2}) {
+		t.Fatalf("audit rows = %+v, want [{2 %d 1} {4 %d 2}]", got, w, w)
+	}
+}
+
+// With the window off, the worker only calls the receipt: a count owed from before the setting was turned off gets
+// its one row, a run that is past a window stays, and a later call writes nothing.
+func TestRunRetentionReceiptWithTheWindowOffDeletesNothingPG(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	ctx := context.Background()
+	addExpiredRuns(t, pool, 2)
+	deleteExpired(t, store.NewPG(pool), 10)
+	eligible := persistRun(t, ctx, pool, newRun(types.RunRunning))
+	endRun(t, pool, eligible.ID, types.RunStopped, 40)
+
+	restarted := store.NewPG(pool)
+	if n := recordReceipt(t, restarted); n != 2 {
+		t.Fatalf("receipt counted %d runs, want 2", n)
+	}
+	if n := recordReceipt(t, restarted); n != 0 {
+		t.Fatalf("a later receipt counted %d, want 0", n)
+	}
+	if got := receiptRows(t, pool); len(got) != 1 || got[0].Deleted != 2 {
+		t.Fatalf("audit rows = %+v, want exactly one counting 2", got)
+	}
+	if !runExists(t, pool, eligible.ID) {
+		t.Fatal("a run past the window was deleted by the receipt")
+	}
+	var runs, tombstones int
+	if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM agent_runs), (SELECT count(*) FROM run_history_tombstones)`).Scan(&runs, &tombstones); err != nil {
+		t.Fatal(err)
+	}
+	if runs != 1 || tombstones != 2 {
+		t.Fatalf("runs = %d, tombstones = %d after the receipts; want 1 and 2 (nothing deleted by them)", runs, tombstones)
 	}
 }
 

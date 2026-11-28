@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/cjohnstoniv/wardyn/internal/api"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/sweephealth"
@@ -23,12 +25,13 @@ import (
 // receipt call turns what is owed into one row and clears it, or fails and leaves it, as the store's one
 // transaction does. A new ledger over the same `owed` and `rows` is a restarted process.
 type runRetentionLedger struct {
-	mu       sync.Mutex
-	owed     int
-	rows     []int
-	failNext error
-	receipts int // calls to the receipt
-	doneCtxs int // receipt calls whose context was already done
+	mu        sync.Mutex
+	owed      int
+	rows      []int
+	failCalls map[int]error // the receipt calls (1-based) that fail
+	receipts  int           // calls to the receipt
+	rcptTicks []uuid.UUID   // the tick each receipt call named
+	doneCtxs  int           // receipt calls whose context was already done
 }
 
 func (l *runRetentionLedger) add(n int) {
@@ -41,12 +44,11 @@ func (l *runRetentionLedger) RecordRunRetentionReceipt(ctx context.Context) (int
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.receipts++
+	l.rcptTicks = append(l.rcptTicks, store.RunRetentionTick(ctx))
 	if ctx.Err() != nil {
 		l.doneCtxs++
 	}
-	if l.failNext != nil {
-		err := l.failNext
-		l.failNext = nil
+	if err := l.failCalls[l.receipts]; err != nil {
 		return 0, err
 	}
 	if l.owed == 0 {
@@ -61,18 +63,20 @@ func (l *runRetentionLedger) RecordRunRetentionReceipt(ctx context.Context) (int
 // fakeRunRetentionStore answers DeleteExpiredRuns from a script, then 0, and counts the calls.
 type fakeRunRetentionStore struct {
 	*runRetentionLedger
-	script []int
-	errAt  int // the call (1-based) that returns err after its count; 0 never
-	err    error
-	calls  int
+	script     []int
+	errAt      int // the call (1-based) that returns err after its count; 0 never
+	err        error
+	calls      int
+	batchTicks []uuid.UUID // the tick each batch named
 }
 
 func newFakeRunRetentionStore(script ...int) *fakeRunRetentionStore {
 	return &fakeRunRetentionStore{runRetentionLedger: &runRetentionLedger{}, script: script}
 }
 
-func (f *fakeRunRetentionStore) DeleteExpiredRuns(_ context.Context, _ time.Duration, limit int) (int, error) {
+func (f *fakeRunRetentionStore) DeleteExpiredRuns(ctx context.Context, _ time.Duration, limit int) (int, error) {
 	f.calls++
+	f.batchTicks = append(f.batchTicks, store.RunRetentionTick(ctx))
 	n := 0
 	if f.calls <= len(f.script) {
 		n = f.script[f.calls-1]
@@ -165,18 +169,40 @@ func TestRunRetentionSweepTickAuditsOnlyDeletions(t *testing.T) {
 	})
 }
 
-// The receipt fails after the batches committed: the tick reports it, writes no row, and the next tick, which
-// deleted nothing itself, delivers the count once. A third tick writes nothing more.
+// The receipt owed from an earlier tick fails: the tick deletes nothing and returns the error, and the next tick
+// writes that row first, as its own, and only then deletes and writes its own.
+func TestRunRetentionSweepTickPaysTheOwedReceiptBeforeDeleting(t *testing.T) {
+	after := 30 * 24 * time.Hour
+	boom := errors.New("audit chain busy")
+	st := newFakeRunRetentionStore(3)
+	st.owed = 5
+	st.failCalls = map[int]error{1: boom}
+	if err := runRetentionSweepTick(context.Background(), st, after); !errors.Is(err, boom) {
+		t.Fatalf("tick = %v, want the receipt's error", err)
+	}
+	if st.calls != 0 || len(st.rows) != 0 || st.owed != 5 {
+		t.Fatalf("delete calls = %d, rows = %v, owed = %d after the failed first receipt; want 0, none, 5", st.calls, st.rows, st.owed)
+	}
+	if err := runRetentionSweepTick(context.Background(), st, after); err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+	if len(st.rows) != 2 || st.rows[0] != 5 || st.rows[1] != 3 || st.owed != 0 {
+		t.Fatalf("rows = %v, owed = %d; want [5 3] (the earlier tick's own row first) and nothing owed", st.rows, st.owed)
+	}
+}
+
+// The receipt for a tick's own deletions fails: the tick reports it and writes no row, and the next tick, which
+// deletes nothing itself, delivers the count once. A third tick writes nothing more.
 func TestRunRetentionSweepTickRedeliversAFailedReceipt(t *testing.T) {
 	after := 30 * 24 * time.Hour
 	boom := errors.New("audit chain busy")
 	st := newFakeRunRetentionStore(500, 3)
-	st.failNext = boom
+	st.failCalls = map[int]error{2: boom} // the first call is the tick's opening receipt, the second its closing one
 	if err := runRetentionSweepTick(context.Background(), st, after); !errors.Is(err, boom) {
 		t.Fatalf("tick = %v, want the receipt's error", err)
 	}
-	if len(st.rows) != 0 {
-		t.Fatalf("audit rows = %d after the failed receipt, want 0", len(st.rows))
+	if len(st.rows) != 0 || st.owed != 503 {
+		t.Fatalf("rows = %v, owed = %d after the failed receipt; want none and 503", st.rows, st.owed)
 	}
 	for range 2 {
 		if err := runRetentionSweepTick(context.Background(), st, after); err != nil {
@@ -184,6 +210,64 @@ func TestRunRetentionSweepTickRedeliversAFailedReceipt(t *testing.T) {
 		}
 	}
 	assertRunRetentionRows(t, st.runRetentionLedger, 503)
+}
+
+// Every batch and the closing receipt of a tick name the tick's own id, each tick a different one, and the opening
+// receipt names none: a closing receipt that runs late then clears only its own tick's count (the store's
+// TestRunRetentionReceiptLateDrainSparesTheNextTickPG), and the opening one pays whatever is owed.
+func TestRunRetentionSweepTickNamesItsOwnTick(t *testing.T) {
+	st := newFakeRunRetentionStore(500, 2, 500, 1)
+	for range 2 {
+		if err := runRetentionSweepTick(context.Background(), st, 30*24*time.Hour); err != nil {
+			t.Fatalf("tick: %v", err)
+		}
+	}
+	// calls: tick 1 = batches 1, 2; tick 2 = batches 3, 4. Receipts per tick: opening, closing.
+	if len(st.batchTicks) != 4 || len(st.rcptTicks) != 4 {
+		t.Fatalf("batches = %d, receipts = %d; want 4 and 4", len(st.batchTicks), len(st.rcptTicks))
+	}
+	t1, t2 := st.batchTicks[0], st.batchTicks[2]
+	if t1 == uuid.Nil || t2 == uuid.Nil || t1 == t2 || st.batchTicks[1] != t1 || st.batchTicks[3] != t2 {
+		t.Fatalf("batch ticks = %v; want two batches under each of two different non-nil ticks", st.batchTicks)
+	}
+	if st.rcptTicks[0] != uuid.Nil || st.rcptTicks[2] != uuid.Nil || st.rcptTicks[1] != t1 || st.rcptTicks[3] != t2 {
+		t.Fatalf("receipt ticks = %v; want nil for the opening ones and each tick's own for the closing ones", st.rcptTicks)
+	}
+}
+
+// With the window off the worker only writes the owed row: it retries a failure, stops once the store answers,
+// and never deletes. Nothing owed writes nothing.
+func TestRunRetentionReceiptOnlyWorker(t *testing.T) {
+	t.Run("recovers an owed count once", func(t *testing.T) {
+		st := newFakeRunRetentionStore(9)
+		st.owed = 7
+		st.failCalls = map[int]error{1: errors.New("audit chain busy")}
+		runRetentionReceiptOnly(context.Background(), st, time.Millisecond)
+		assertRunRetentionRows(t, st.runRetentionLedger, 7)
+		if st.receipts != 2 || st.calls != 0 {
+			t.Fatalf("receipt calls = %d, delete calls = %d; want 2 and 0 (one retry, an eligible run is never deleted)", st.receipts, st.calls)
+		}
+		runRetentionReceiptOnly(context.Background(), st, time.Millisecond)
+		assertRunRetentionRows(t, st.runRetentionLedger, 7)
+	})
+	t.Run("nothing owed", func(t *testing.T) {
+		st := newFakeRunRetentionStore(9)
+		runRetentionReceiptOnly(context.Background(), st, time.Millisecond)
+		if len(st.rows) != 0 || st.receipts != 1 || st.calls != 0 {
+			t.Fatalf("rows = %v, receipt calls = %d, delete calls = %d; want none, 1, 0", st.rows, st.receipts, st.calls)
+		}
+	})
+	t.Run("ends with the term", func(t *testing.T) {
+		st := newFakeRunRetentionStore()
+		st.owed = 1
+		st.failCalls = map[int]error{1: errors.New("down"), 2: errors.New("down"), 3: errors.New("down"), 4: errors.New("down")}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		runRetentionReceiptOnly(ctx, st, time.Hour)
+		if st.receipts != 1 {
+			t.Fatalf("receipt calls = %d after the term ended, want 1", st.receipts)
+		}
+	})
 }
 
 // The process dies after the batches and before the receipt: the owed count lives in the database, so the new

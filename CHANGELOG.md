@@ -13,7 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
-- The audit row for a run-history retention sweep is now written once for every run the sweep deletes, even when the audit log was unavailable or the server stopped right after the delete: the count is kept in the database and the row is written on the next sweep. Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migration grants `SELECT, INSERT, UPDATE` on `run_retention_receipts` to every role that was granted `UPDATE` on `agent_runs`, other than that table's owner; if the app role is not one of them, grant it the same before turning the sweep on, or the sweep fails.
+- The audit row for a run-history retention sweep is now written once for every run the sweep deletes, even when the audit log was unavailable or the server stopped right after the delete: the count is kept in the database and the row is written before the next sweep deletes anything, or when the server starts if the sweep is turned off. Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migration grants `SELECT, INSERT, UPDATE` on `run_retention_receipts` to every role that was granted `UPDATE` on `agent_runs`, other than that table's owner; if the app role is not one of them, grant it the same before turning the sweep on, or the sweep fails.
 
 ## [0.11.0-rc.5] — 2026-11-27
 

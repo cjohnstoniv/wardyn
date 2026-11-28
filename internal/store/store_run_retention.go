@@ -46,6 +46,26 @@ const runRetentionHeldSQL = `(
 	EXISTS (SELECT 1 FROM run_containment_pending x WHERE x.run_id = r.id) OR
 	EXISTS (SELECT 1 FROM workload_run_ends x WHERE x.after_run_id = r.id))`
 
+// ErrRunRetentionOwed answers a deleting batch that finds a count another sweep tick opened and has not recorded.
+// The batch is rolled back with its delete; the tick that owns the count, or the next tick's opening receipt,
+// records it first.
+var ErrRunRetentionOwed = errors.New("store: another run retention tick's audit row is still owed")
+
+type runRetentionTickKey struct{}
+
+// WithRunRetentionTick names the sweep tick the batches and the receipt called with ctx belong to. A batch adds its
+// count only to the count its own tick opened, and the receipt called with a tick records and clears only that
+// tick's count; a receipt called without one records whatever is owed, whichever tick owes it.
+func WithRunRetentionTick(ctx context.Context, tick uuid.UUID) context.Context {
+	return context.WithValue(ctx, runRetentionTickKey{}, tick)
+}
+
+// RunRetentionTick is the tick WithRunRetentionTick named on ctx, uuid.Nil for none.
+func RunRetentionTick(ctx context.Context) uuid.UUID {
+	t, _ := ctx.Value(runRetentionTickKey{}).(uuid.UUID)
+	return t
+}
+
 // runRetentionStatementTimeout bounds one batch statement, as the recording sweep bounds its delete: a batch
 // that cannot finish in it is cancelled, and the next tick tries again.
 var runRetentionStatementTimeout = "5min"
@@ -55,7 +75,8 @@ var runRetentionStatementTimeout = "5min"
 // runRetentionHeldSQL is kept, and so is one whose sandbox was never confirmed gone (sandbox_ref set): the
 // sandbox sweeps find it through its row. The statement runs under runRetentionStatementTimeout. It adds the count
 // to run_retention_receipts in the same transaction, so the deletion and the count it owes an audit row commit
-// together (RecordRunRetentionReceipt writes the row). It returns how many runs it deleted.
+// together (RecordRunRetentionReceipt writes the row). A count already owed keeps the window it was owed under; the
+// sweep tick pays it first, so a batch never meets one. It returns how many runs it deleted.
 func (s PG) DeleteExpiredRuns(ctx context.Context, olderThan time.Duration, limit int) (int, error) {
 	q := `WITH doomed AS (
 		SELECT r.id FROM agent_runs r
@@ -83,10 +104,19 @@ func (s PG) DeleteExpiredRuns(ctx context.Context, olderThan time.Duration, limi
 	}
 	n := int(tag.RowsAffected())
 	if n > 0 {
-		if _, err := tx.Exec(ctx, `INSERT INTO run_retention_receipts AS t (id, pending_deleted, retention_sec) VALUES (1, $1, $2)
-			ON CONFLICT (id) DO UPDATE SET pending_deleted = t.pending_deleted + EXCLUDED.pending_deleted, retention_sec = EXCLUDED.retention_sec`,
-			int64(n), int64(olderThan.Seconds())); err != nil {
+		// The row is locked by the upsert, so this decision and a receipt's read of the row are serialised. The
+		// update runs only on no count or the tick's own: another tick's count is never added to.
+		up, err := tx.Exec(ctx, `INSERT INTO run_retention_receipts AS t (id, pending_deleted, retention_sec, tick_id) VALUES (1, $1, $2, $3)
+			ON CONFLICT (id) DO UPDATE SET pending_deleted = t.pending_deleted + EXCLUDED.pending_deleted,
+				retention_sec = CASE WHEN t.pending_deleted = 0 THEN EXCLUDED.retention_sec ELSE t.retention_sec END,
+				tick_id = CASE WHEN t.pending_deleted = 0 THEN EXCLUDED.tick_id ELSE t.tick_id END
+			WHERE t.pending_deleted = 0 OR t.tick_id = EXCLUDED.tick_id`,
+			int64(n), int64(olderThan.Seconds()), RunRetentionTick(ctx))
+		if err != nil {
 			return 0, fmt.Errorf("store: count deleted runs for the audit receipt: %w", err)
+		}
+		if up.RowsAffected() == 0 {
+			return 0, ErrRunRetentionOwed
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -99,8 +129,8 @@ func (s PG) DeleteExpiredRuns(ctx context.Context, olderThan time.Duration, limi
 // deleted since the last receipt, and clears that count, in ONE transaction: the row and the cursor
 // (run_retention_receipts.receipts) move together, so a receipt is never written twice and never lost, whether
 // the process died before the commit, or after it with the caller never seeing the answer (the next call finds
-// nothing owed). It does not look for an earlier audit row by id. Nothing owed writes no row and returns 0.
-// The row is written past every recorder chain, so the sinks get it here after the commit, best-effort like
+// nothing owed). It does not look for an earlier audit row by id. Nothing owed, or a count owed to another tick
+// than the one ctx names (WithRunRetentionTick), writes no row and returns 0. The row is written past every recorder chain, so the sinks get it here after the commit, best-effort like
 // the other rows this store writes itself. It returns how many deleted runs the row counts.
 func (s PG) RecordRunRetentionReceipt(ctx context.Context) (int, error) {
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
@@ -109,9 +139,12 @@ func (s PG) RecordRunRetentionReceipt(ctx context.Context) (int, error) {
 	}
 	defer db.Rollback(ctx, tx) // no-op after commit
 	var owed, retentionSec, receipt int64
-	err = tx.QueryRow(ctx, `SELECT pending_deleted, retention_sec, receipts + 1 FROM run_retention_receipts WHERE id = 1 FOR UPDATE`).
-		Scan(&owed, &retentionSec, &receipt)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && owed == 0) {
+	var owedTick uuid.UUID
+	err = tx.QueryRow(ctx, `SELECT pending_deleted, retention_sec, receipts + 1, tick_id FROM run_retention_receipts WHERE id = 1 FOR UPDATE`).
+		Scan(&owed, &retentionSec, &receipt, &owedTick)
+	// A receipt for a tick is for that tick's count alone, read under the lock: when the count is another tick's
+	// (this one lost its term and a successor has begun), it is left for its owner.
+	if want := RunRetentionTick(ctx); errors.Is(err, pgx.ErrNoRows) || (err == nil && (owed == 0 || (want != uuid.Nil && owedTick != want))) {
 		return 0, nil
 	}
 	if err != nil {
