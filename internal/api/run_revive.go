@@ -752,6 +752,8 @@ func (s *Server) reviveEligible(ctx context.Context, run types.AgentRun, startAg
 		// A task run's agent is the task, started once by dispatch: starting
 		// its container again brings back the files and no agent.
 		return reviveRefused(http.StatusConflict, reasonReviveEndedTaskRun, "run has ended and a task run's agent cannot be started again; start a new run")
+	case run.LostAt == nil && run.PausedReason.Kind() == types.PauseStop && !fromPauseResume(ctx):
+		return revivePausedRefusal()
 	case run.LostAt == nil, run.LostReason == types.LostOutage:
 	case (run.LostReason == types.LostReboot || ended) && startAgent:
 	case run.LostReason == types.LostReboot:
@@ -818,7 +820,7 @@ func (s *Server) reviveNeedsAgentStart(ctx context.Context, run types.AgentRun) 
 		// A claim that starts the agent leaves its stop mark on the live row until the start lands
 		// (store.RunAgentStartOwed): a revive that reads the run live after one whose start never ran
 		// starts the agent itself, or a bulk restart or edit refuses (reasonReviveBulkCannotStartAgent).
-		// Only this mark sets agent_stopped_at on a live row.
+		// Only this mark and a person's stopped pause (MarkRunPausedBy) set agent_stopped_at on a live row.
 		rd, ok := s.cfg.Store.(runAgentStoppedReader)
 		if !ok {
 			return false, nil

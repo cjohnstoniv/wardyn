@@ -121,6 +121,8 @@ func thawRefusal(err error) string {
 		return ""
 	case db.LockRefused(err):
 		return lockUnavailableMsg
+	case errors.Is(err, errRunPausedByPerson):
+		return errRunPausedByPerson.Error()
 	}
 	return "run is paused and could not be resumed; try again"
 }

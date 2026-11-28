@@ -297,6 +297,9 @@ func (s *Server) editRunEgressOnce(r *http.Request, run types.AgentRun, edit liv
 	if rerr := s.egressEditSupported(r.Context(), run); rerr != nil {
 		return egressEditResult{}, rerr
 	}
+	if run.PausedReason.Kind() == types.PauseStop { // ahead of the in-place narrow, which never reaches reviveEligible
+		return egressEditResult{}, revivePausedRefusal()
+	}
 	if _, busy := s.reviving.LoadOrStore(egressEditMark(run.ID), struct{}{}); busy {
 		return egressEditResult{}, reviveRefused(http.StatusConflict, reasonEgressEditInProgress,
 			"an egress edit of this run is already in progress; try again when it answers")

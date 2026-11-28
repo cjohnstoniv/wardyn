@@ -13,6 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Added
 
+- Pause any run from `wardyn run pause` or the API. Where the runtime can freeze, pause freezes the agent in place and first writes the sandbox's files to disk. Where it cannot (Kubernetes runs kept on a drive, gVisor, Kata), or with `--stop`, pause asks the agent to exit so it saves its conversation, then stops it and keeps its files and drive; resume starts it again. Some runs cannot be paused, and the refusal says why (#2992).
 - An optional mutual TLS check on the proxy-to-control-plane hop (`WARDYN_INTERNAL_MTLS`, off by default; needs the SPIRE identity provider and the Kubernetes runner); the run token is still checked on every request (#4074).
 - The AI composer's run draft is now an editor: accept, discard or edit each proposed part, see the server's checks after every change, and send the draft on to New run's review.
 - Assistant drafts: a run, template or unit save made from your own assistant draft is marked on its audit row, and a held unit change stores the session id; the mark changes no verdict, risk or approval count.
@@ -25,6 +26,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Changed
 
 - A run on the server's own Kubernetes cluster that is lost in an outage is now kept, with its proxy stopped and no network, on a namespace whose network policy check passed, and its owner can revive it. Deleting such a run's proxy pod by hand no longer removes its agent (#4085).
+- The automatic pause now writes the sandbox's files to disk before freezing (#2992).
 - A governance limit set after a session opened now closes an open UI-app socket, noVNC or sign-in display, or inbound app socket within about a minute, and ends a desktop sign-in as an expired one ends; an open SSH connection made with a registered key still runs until it ends (#3943).
 - The console says a change waits for approval, not for a second person, where a change may need more than one approval.
 

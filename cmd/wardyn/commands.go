@@ -296,7 +296,7 @@ func runCmd(client clientFn) *cobra.Command {
 	sched.register(cmd)
 	cmd.Flags().BoolVar(&createJSON, "json", false, "emit the created run (or the --dry-run checklist) as JSON (progress goes to stderr)")
 
-	cmd.AddCommand(runListCmd(client), runGetCmd(client), runKillCmd(client),
+	cmd.AddCommand(runListCmd(client), runGetCmd(client), runKillCmd(client), runPauseCmd(client), runResumeCmd(client),
 		runGrantsCmd(client), runRecordingCmd(client), runWaitReadyCmd(client), runPolicyCmd(client),
 		runLogsCmd(client), runOutputCmd(client), runSignInCmd(client), sshCmd(client), runExecCmd(client), runForwardCmd(client), runEditorCmd(client), runSupportCmd(client), sshProxyCmd(client))
 	return cmd

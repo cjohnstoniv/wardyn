@@ -132,7 +132,7 @@ func (s PG) RestoreRunTokenLineage(ctx context.Context, id uuid.UUID, fresh, jti
 // replica clock skew cannot make a live run look lapsed.
 func (s PG) ListLapsedTokenRuns(ctx context.Context, life time.Duration) ([]types.AgentRun, error) {
 	q := `SELECT ` + runCols + ` FROM agent_runs
-		WHERE state = $1 AND lost_at IS NULL
+		WHERE state = $1 AND lost_at IS NULL AND ` + stoppedPauseIdleSQL + `
 		  AND token_renewed_at < now() - $2::interval`
 	return collect(ctx, s.Pool, "list", "lapsed token runs", q,
 		[]any{string(types.RunRunning), life.String()}, scanRun)

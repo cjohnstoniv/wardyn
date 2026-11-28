@@ -115,7 +115,37 @@ type PauseReason string
 const (
 	PauseWaiting PauseReason = "waiting" // parked on an open request nobody has answered
 	PauseIdle    PauseReason = "idle"    // unused past pause_idle_after_sec, CPU quiet
+
+	PauseManual   PauseReason = "manual"   // a person paused it; frozen in place; only Resume resumes it
+	PauseStopped  PauseReason = "stopped"  // a person paused it; agent stopped, sandbox, drive and harness state kept
+	PauseResuming PauseReason = "resuming" // a person's Resume is starting a stopped agent again; still stopped-kind
 )
+
+// PauseKind is how a paused run's agent is held: "" (not paused), frozen in place, or stopped.
+type PauseKind string
+
+const (
+	PauseFrozen PauseKind = "frozen"
+	PauseStop   PauseKind = "stopped"
+)
+
+// PauseReasons is the closed vocabulary of PauseReason; the store refuses any other.
+var PauseReasons = []PauseReason{PauseWaiting, PauseIdle, PauseManual, PauseStopped, PauseResuming}
+
+// Kind is how a pause of reason r holds the agent: stopped for a person's stop and its resume, else frozen.
+func (r PauseReason) Kind() PauseKind {
+	switch r {
+	case "":
+		return ""
+	case PauseStopped, PauseResuming:
+		return PauseStop
+	}
+	return PauseFrozen
+}
+
+// Automatic reports whether the pause sweep set reason r, so presence and a closed request may resume it. A
+// person's pause is resumed only by Resume.
+func (r PauseReason) Automatic() bool { return r == PauseWaiting || r == PauseIdle }
 
 // ActorType distinguishes who performed an action in the audit stream.
 type ActorType string
