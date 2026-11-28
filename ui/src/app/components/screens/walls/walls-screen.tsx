@@ -1,0 +1,149 @@
+/**
+ * Copyright 2026 The Wardyn Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// The Walls view's screen: /admin/walls (the list) and /admin/walls/runs/:id (one run). The scene is dark in both
+// themes, so the root carries the `dark` class and its subtree resolves the dark tokens. Before the data is read it
+// shows the data states; then the slot holds the list's Runs table, or the run's scene under its HUD: in 3D where
+// the browser has WebGL 2 and the quality is not 2D, else the run's 2D tables.
+
+import * as React from "react";
+import { useParams } from "react-router-dom";
+import { WALLS_VIEW as C } from "../../wardyn/copy/walls-view";
+import { CountersPanel, HudBar, Inspector, useHudKeys } from "./hud";
+import { Legend, sceneNodes } from "./legend";
+import { Minimap } from "./minimap";
+import { listRows, type RunScene } from "./walls-model";
+import { useQualityMonitor } from "./canvas/quality";
+import { type ImpactQueue, useWallsList, useWallsPrefs, useWallsRun, useWallsScope, type WallsLive, type WallsStatus } from "./walls-store";
+import { RunTables, RunsTable } from "./walls-table";
+
+// The 3D scene is its own lazy chunk: the route loads it only when the run draws in 3D.
+const RunSceneCanvas = React.lazy(() => import("./canvas/run-scene"));
+
+// Whether this browser gives a WebGL 2 context, asked once.
+let webgl2: boolean | undefined;
+function hasWebGL2(): boolean {
+  if (webgl2 === undefined) {
+    try {
+      webgl2 = !!document.createElement("canvas").getContext("webgl2");
+    } catch {
+      webgl2 = false;
+    }
+  }
+  return webgl2;
+}
+
+export function WallsScreen() {
+  const { id } = useParams();
+  const { scope } = useWallsScope();
+  // Keyed on the run and the viewer's scope: a run's read stops for good on a not-found or an error, so another
+  // run, or the same run for another scope, mounts its own read rather than inheriting that stop.
+  const run = id ? <RunStop key={`${scope}\n${id}`} id={id} /> : <ListStop />;
+  return <div className="dark min-h-full bg-background text-foreground">{run}</div>;
+}
+
+function ListStop() {
+  const { status, projection, topology } = useWallsList();
+  if (status.kind !== "ready" || !topology) return <States status={status} />;
+  const rows = listRows(topology, projection);
+  const elsewhere = rows.some((r) => r.kind === "elsewhere") ? topology.elsewhere?.runs : undefined;
+  return (
+    <div className="space-y-3 px-4 py-3">
+      {topology.partial && <p className="text-body text-info">{C.PARTIAL}</p>}
+      <div data-testid="walls-slot" className="min-w-0">
+        <RunsTable rows={rows} projection={projection} elsewhereRuns={elsewhere} />
+      </div>
+    </div>
+  );
+}
+
+function RunStop({ id }: { id: string }) {
+  const { status, scene, live, impactsRef, sceneKey } = useWallsRun(id);
+  if (status.kind !== "ready" || !scene) return <States status={status} />;
+  // Keyed on who the scene is for: a change of viewer mounts a fresh canvas, HUD and inspector.
+  return <RunView key={sceneKey} scene={scene} live={live} impactsRef={impactsRef} />;
+}
+
+function RunView({ scene, live, impactsRef }: { scene: RunScene; live: WallsLive; impactsRef: React.RefObject<ImpactQueue> }) {
+  const prefs = useWallsPrefs();
+  const [selectedId, setSelectedId] = React.useState<string | null>(null);
+  const [folded, setFolded] = React.useState(true);
+  const [homeSignal, setHomeSignal] = React.useState(0);
+  const [listView, setListView] = React.useState(false);
+  const sceneRef = React.useRef<HTMLDivElement>(null);
+  const toggleFold = React.useCallback(() => setFolded((f) => !f), []);
+  const home = React.useCallback(() => setHomeSignal((n) => n + 1), []);
+  useHudKeys({ scene, folded, selectedId, setSelectedId, toggleFold, home, sceneRef });
+  const selected = selectedId ? (sceneNodes(scene).find((n) => n.id === selectedId) ?? null) : null;
+  const webgl = hasWebGL2();
+  const show3d = webgl && prefs.quality !== "2d" && !listView;
+  useQualityMonitor(prefs, show3d && live === "open" && !prefs.reducedMotion);
+  const tables = <RunTables scene={scene} selectedId={selectedId} onSelect={setSelectedId} />;
+
+  return (
+    <>
+      <LiveBanner live={live} />
+      <HudBar scene={scene} prefs={prefs} listView={listView} setListView={setListView} />
+      <div className="grid gap-4 px-4 py-3 lg:grid-cols-[minmax(0,1fr)_18rem]">
+        <div
+          ref={sceneRef}
+          data-testid="walls-slot"
+          role="region"
+          aria-label={C.SCENE_REGION}
+          tabIndex={0}
+          data-home={homeSignal}
+          data-folded={folded}
+          data-list-view={listView}
+          className="min-w-0 bg-background focus-visible:outline-2 focus-visible:outline-primary"
+        >
+          {!webgl && <p className="pb-2 text-meta text-muted-foreground">{C.NEEDS_WEBGL2}</p>}
+          {show3d ? (
+            <React.Suspense fallback={tables}>
+              <RunSceneCanvas
+                scene={scene}
+                quality={prefs.quality === "low" ? "low" : "high"}
+                reducedMotion={prefs.reducedMotion}
+                live={live === "open"}
+                folded={folded}
+                homeSignal={homeSignal}
+                selectedId={selectedId}
+                impactsRef={impactsRef}
+                onPick={setSelectedId}
+              />
+            </React.Suspense>
+          ) : (
+            tables
+          )}
+        </div>
+        <aside className="min-w-0 space-y-4">
+          <CountersPanel scene={scene} />
+          <Inspector node={selected} />
+          <Minimap scene={scene} folded={folded} selectedId={selectedId} onSelect={setSelectedId} />
+          <Legend scene={scene} />
+        </aside>
+      </div>
+    </>
+  );
+}
+
+// A route error by its reason. A snapshot that expired is read again by the store, from page 1.
+function errorText(reason: string): string {
+  if (reason === "walls_view_unavailable") return C.VIEW_UNAVAILABLE;
+  if (reason === "walls_snapshot_gone") return C.SNAPSHOT_GONE;
+  if (reason === "walls_query_invalid") return C.QUERY_INVALID;
+  return C.READ_FAILED;
+}
+
+function States({ status }: { status: WallsStatus }) {
+  if (status.kind === "notFound") return <p className="p-4 text-body text-muted-foreground">{C.NOT_FOUND}</p>;
+  if (status.kind === "error") return <p className="p-4 text-body text-info">{errorText(status.reason)}</p>;
+  return <p className="p-4 text-body text-muted-foreground">{C.LOADING}</p>;
+}
+
+function LiveBanner({ live }: { live: WallsLive }) {
+  if (live === "unavailable") return <p className="px-4 pt-3 text-body text-muted-foreground">{C.LIVE_UNAVAILABLE}</p>;
+  if (live === "reconnecting") return <p className="px-4 pt-3 text-body text-muted-foreground">{C.LIVE_RECONNECTING}</p>;
+  return null;
+}

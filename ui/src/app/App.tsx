@@ -41,7 +41,7 @@ import { ModelAccessProvider } from "./components/wardyn/model-access-context";
 import { ViewGate, useViewAccess, viewLanding, viewOfPath } from "./components/wardyn/console-view";
 import { appURL } from "./lib/base-path";
 import type { SetupStatus } from "./lib/types";
-import { NewRunRoute, RunDetailScreen, ApprovalsScreen, PoliciesScreen, BoundaryScreen, GovernanceScreen, ChangeReviewPage, DrivesScreen, ProvidersScreen, ImagesScreen, ComponentsScreen, TemplatesScreen, WorkloadsScreen, PermissionsScreen, UserTypesScreen, CredentialsScreen, PeopleScreen, RunnersScreen, PoolFormScreen, SecretsScreen, AdminSettingsScreen, YourAccountScreen, CliSignInScreen, OpenAppScreen, PreviewOpenScreen, WorkspacesScreen, WorkspaceDetailScreen, AuditScreen, RecordingScreen, GettingStarted, ComposerScreen, SchedulesScreen } from "./lazy-routes";
+import { NewRunRoute, RunDetailScreen, ApprovalsScreen, PoliciesScreen, BoundaryScreen, GovernanceScreen, ChangeReviewPage, DrivesScreen, ProvidersScreen, ImagesScreen, ComponentsScreen, TemplatesScreen, WorkloadsScreen, PermissionsScreen, UserTypesScreen, CredentialsScreen, PeopleScreen, RunnersScreen, PoolFormScreen, SecretsScreen, AdminSettingsScreen, YourAccountScreen, CliSignInScreen, OpenAppScreen, PreviewOpenScreen, WorkspacesScreen, WorkspaceDetailScreen, AuditScreen, RecordingScreen, GettingStarted, ComposerScreen, SchedulesScreen, WallsScreen } from "./lazy-routes";
 
 type AuthStatus = "checking" | "authed" | "unauthed";
 
@@ -737,6 +737,8 @@ export default function App() {
             <Route path="/admin/credentials" element={suspend(<CredentialsScreen />)} />
             <Route path="/admin/secrets" element={suspend(<SecretsScreen />)} />
             <Route path="/admin/audit" element={suspend(<AuditScreen />)} />
+            <Route path="/admin/walls" element={suspend(<WallsScreen />)} />
+            <Route path="/admin/walls/runs/:id" element={suspend(<WallsScreen />)} />
             <Route path="/admin/recordings" element={suspend(<RecordingScreen />)} />
             <Route path="/admin/settings" element={suspend(<AdminSettingsScreen />)} />
             <Route path="/admin/providers" element={suspend(<ProvidersScreen />)} />

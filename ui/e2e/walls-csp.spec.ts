@@ -4,7 +4,8 @@
  */
 
 import type { Page, Request } from "@playwright/test";
-import { expect, gotoConsole, test } from "./fixtures";
+import { expect, gotoConsole, navToRoute, test } from "./fixtures";
+import { mockWalls, recordRequests, WALLS_RUN_ID } from "./walls-fixtures";
 
 // The walls view's 3D stack under the console's own Content-Security-Policy. The e2e build exposes a probe that
 // loads the stack in its own chunk and draws one frame off screen (webgl-probe.ts). The shared fixture fails a test
@@ -98,6 +99,23 @@ test.describe("walls: the 3D stack under the console's CSP", () => {
     const chunks = requests.filter((u) => /\/assets\/[^/]+\.js$/.test(new URL(u).pathname));
     expect(chunks.length, "the probe loaded no chunk of its own, so the stack was already on the page").toBeGreaterThan(0);
     expect(workers, "the 3D stack started a worker").toBe(0);
+    expect(await page.evaluate(() => (window as unknown as Spied).__wallsFingerprint)).toEqual([]);
+  });
+
+  test("the run scene at /admin/walls/runs/:id draws under the same policy, off no other origin and with no worker", async ({ page }) => {
+    await installFingerprintSpy(page);
+    await mockWalls(page, { projection: "security" });
+    await gotoConsole(page, "admin");
+    const origin = new URL(page.url()).origin;
+    const rec = recordRequests(page);
+    await navToRoute(page, `/admin/walls/runs/${WALLS_RUN_ID}`);
+    await expect(page.getByTestId("walls-slot").locator("canvas")).toBeVisible();
+    await expect.poll(async () => Number(await page.locator("[data-walls-calls]").getAttribute("data-walls-calls")), { timeout: 10_000 }).toBeGreaterThan(0);
+    rec.stop();
+
+    const offOrigin = rec.requests.filter((u) => /^(?:blob|data):/.test(u) || new URL(u).origin !== origin);
+    expect(offOrigin, "requests that left the console's origin").toEqual([]);
+    expect(rec.workers(), "the run scene started a worker").toBe(0);
     expect(await page.evaluate(() => (window as unknown as Spied).__wallsFingerprint)).toEqual([]);
   });
 

@@ -306,4 +306,14 @@ describe("the walls 3D stack loads only in lazy chunks", () => {
       expect(inLazy, "only the e2e probe imports the 3D stack, so production carries none of it").toEqual([]);
     }
   }, 180_000);
+
+  it("keeps the 3D stack out of the walls route chunk", async () => {
+    const chunks = chunksOf(await buildOnce());
+    const route = chunks.filter((c) => Object.keys(c.modules).some((m) => /\/screens\/walls\/walls-screen\.tsx$/.test(m)));
+    expect(route.length, "no chunk carries the walls route").toBe(1);
+    const closure = new Set([route[0].fileName]);
+    for (const name of closure) for (const imported of chunks.find((c) => c.fileName === name)?.imports ?? []) closure.add(imported);
+    const inRoute = modulesOf(chunks.filter((c) => closure.has(c.fileName))).filter((m) => ANY_3D.test(m));
+    expect(inRoute, `3D stack in the walls route chunk: ${inRoute.join(", ")}`).toEqual([]);
+  }, 180_000);
 });
