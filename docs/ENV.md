@@ -1871,6 +1871,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - A schedule whose owner has not signed in with single sign-on for 30 days pauses, `owner_idle`, until the owner resumes it.
 - A booked start waits for its owner's model sign-in as any scheduled run does (`owner_sign_in`).
 - Unset (the default) refuses `start_at` and a new or resumed schedule with `422` `scheduled_runs_off`, and books no start. Turning it off later also ends each run already booked at its start time, `FAILED` `scheduled_runs_off`.
+- Set or not, each sweep finishes an erasure a run owes. A start booked while its schedule was deleted, or its owner's run tasks erased, is blanked and cancelled.
 - A deployment with no runner wired places no runs, so `start_at` is refused there with `scheduled_runs_unavailable`.
 - A value that is not a bool exits 2 at boot.
 

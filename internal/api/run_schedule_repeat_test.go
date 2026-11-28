@@ -148,6 +148,7 @@ type fakeScheduleStore struct {
 	kills     int                          // kill claims (UpdateRunStateIf calls)
 	onKill    func(id uuid.UUID)           // once set, a kill claim runs it, under the lock, and loses the race
 	marked    map[uuid.UUID]bool           // runs MarkQueuedRunTasksErased marked
+	owes      map[uuid.UUID]bool           // marked runs whose blank or answer clear has not gone through since
 	blankErrs int                          // the next blanks that fail
 	blanked   []uuid.UUID                  // the blanks that went through
 	cleared   []uuid.UUID                  // the runs whose create answer was cleared
@@ -155,7 +156,7 @@ type fakeScheduleStore struct {
 
 func newFakeScheduleStore() *fakeScheduleStore {
 	return &fakeScheduleStore{rows: map[uuid.UUID]store.RunSchedule{}, signedIn: time.Now(), groups: store.PrincipalGroups{Groups: []string{}},
-		marked: map[uuid.UUID]bool{}}
+		marked: map[uuid.UUID]bool{}, owes: map[uuid.UUID]bool{}}
 }
 
 func (f *fakeScheduleStore) CreateRunSchedule(_ context.Context, sc store.RunSchedule, _ int) error {
@@ -260,6 +261,10 @@ func (f *fakeScheduleStore) BlankRunTaskByID(_ context.Context, id uuid.UUID) er
 		return errors.New("fake: blank failed")
 	}
 	f.blanked = append(f.blanked, id)
+	if !slices.Contains(f.cleared, id) {
+		return nil
+	}
+	delete(f.owes, id)
 	return nil
 }
 
@@ -269,16 +274,18 @@ func (f *fakeScheduleStore) MarkQueuedRunTasksErased(_ context.Context, id uuid.
 	if run, ok := f.runs[id]; !ok || run.State != types.RunQueued {
 		return false, nil
 	}
-	f.marked[id] = true
+	f.marked[id], f.owes[id] = true, true
 	return true, nil
 }
 
-func (f *fakeScheduleStore) QueuedRunsWithErasedTasks(context.Context, int) ([]uuid.UUID, error) {
+// RunsOwingErasure is every marked run still QUEUED, or whose blank or answer clear has not gone through since its
+// mark, in whatever state.
+func (f *fakeScheduleStore) RunsOwingErasure(context.Context, int) ([]uuid.UUID, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []uuid.UUID
 	for id := range f.marked {
-		if f.runs[id].State == types.RunQueued {
+		if f.runs[id].State == types.RunQueued || f.owes[id] {
 			out = append(out, id)
 		}
 	}
@@ -289,6 +296,9 @@ func (f *fakeScheduleStore) ClearRunCreateResponseOfRun(_ context.Context, id uu
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.cleared = append(f.cleared, id)
+	if slices.Contains(f.blanked, id) {
+		delete(f.owes, id)
+	}
 	return nil
 }
 
@@ -789,16 +799,18 @@ func TestRunScheduleSweep_FailedCancelStaysPendingUntilItStops(t *testing.T) {
 
 // A fresh booking whose schedule is gone, and whose blank or cancel fails once, stays QUEUED and marked, so no
 // promotion takes it, and a new Server over the same store blanks it, clears its create answer and cancels it on its
-// first tick. A failed blank holds the cancel. This test must fail if the sweep's retry of marked runs
-// (retryErasures) is removed, or if a failed blank no longer holds the cancel.
+// first tick. A failed blank holds the cancel. A marked run another path killed before that tick still has its text
+// blanked and its answer cleared. This test must fail if the sweep's pass over marked runs (settleErasures) is
+// removed, if that pass lists only QUEUED runs, or if a failed blank no longer holds the cancel.
 func TestRunScheduleSweep_GoneBookingErasureOutlivesAFailedStep(t *testing.T) {
 	t.Setenv(envScheduledRuns, "1")
 	for _, tc := range []struct {
-		name               string
-		blankFails, cancel bool
+		name                       string
+		blankFails, cancel, killed bool
 	}{
-		{"blank fails once", true, false},
-		{"cancel fails once", false, true},
+		{"blank fails once", true, false, false},
+		{"cancel fails once", false, true, false},
+		{"killed before the retry", true, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			now := time.Now()
@@ -829,6 +841,9 @@ func TestRunScheduleSweep_GoneBookingErasureOutlivesAFailedStep(t *testing.T) {
 			if tc.cancel && (len(cancels) != 1 || cancels[0] != scheduleCancelGone) {
 				t.Errorf("cancels = %v, want [%s]", cancels, scheduleCancelGone)
 			}
+			if tc.killed {
+				st.setState(runID, types.RunKilled) // the owner's kill, a queue expiry or a pool removal
+			}
 
 			blanksBefore := len(st.blanked)
 			restarted := scheduleTestServer(st)
@@ -839,6 +854,7 @@ func TestRunScheduleSweep_GoneBookingErasureOutlivesAFailedStep(t *testing.T) {
 				st.setState(id, types.RunKilled)
 				return true, nil
 			}
+			sw2.settleErasures(context.Background())
 			if err := sw2.run(context.Background()); err != nil {
 				t.Fatal(err)
 			}
@@ -850,7 +866,7 @@ func TestRunScheduleSweep_GoneBookingErasureOutlivesAFailedStep(t *testing.T) {
 				t.Errorf("after a restart cancels %v, run %s, creates %d; want one %s cancel, KILLED, no booking",
 					retried, st.runs[runID].State, *creates, scheduleCancelErased)
 			}
-			if again, _ := st.QueuedRunsWithErasedTasks(context.Background(), 1); len(again) != 0 {
+			if again, _ := st.RunsOwingErasure(context.Background(), 1); len(again) != 0 {
 				t.Errorf("runs still owing their erasure after it settled: %v", again)
 			}
 		})

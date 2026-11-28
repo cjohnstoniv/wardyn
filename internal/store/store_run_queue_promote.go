@@ -245,7 +245,7 @@ func (a admittedRun) keys() []string {
 // queuePage is one page of the pool's queue rows in line order (runQueueLine, then run_id), after the
 // given row (nil: from the head). A scheduled run whose start time is still ahead is not in the page:
 // nothing judges or promotes it before then, and neither is a run whose text an erasure blanked while it
-// waits (tasks_erased_at): it waits for its cancel (MarkQueuedRunTasksErased). It takes no lock: whether a
+// waits (tasks_erased_at): it waits for its cancel (RunsOwingErasure). It takes no lock: whether a
 // run is still QUEUED and unmarked is the promotion CAS's to say.
 func (s PG) queuePage(ctx context.Context, poolID uuid.UUID, after *RunQueueEntry, limit int) ([]RunQueueEntry, error) {
 	if limit <= 0 {

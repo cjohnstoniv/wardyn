@@ -328,9 +328,9 @@ func (s PG) BlankRunTaskByID(ctx context.Context, runID uuid.UUID) error {
 }
 
 // MarkQueuedRunTasksErased marks one run erased (tasks_erased_at) while it is QUEUED, and reports whether it was:
-// a repeating schedule's booking that lands after its schedule was deleted, by the owner or by an erasure, owes a
-// blank and a cancel. The mark is that obligation, kept until both are done: no promotion takes a marked run
-// (queuePage, promoteQueuedRun), and QueuedRunsWithErasedTasks lists it for the sweep to finish.
+// a repeating schedule's booking whose schedule was deleted after it committed, by the owner or by an erasure, owes
+// a blank and a cancel (a booking made after the delete is marked by CreateQueuedRun). No promotion takes a marked
+// run (queuePage, promoteQueuedRun), and RunsOwingErasure lists it until its erasure is done.
 func (s PG) MarkQueuedRunTasksErased(ctx context.Context, runID uuid.UUID) (bool, error) {
 	tag, err := s.Pool.Exec(ctx, `UPDATE agent_runs SET tasks_erased_at = COALESCE(tasks_erased_at, now())
 		WHERE id = $1 AND state = $2`, runID, string(types.RunQueued))
@@ -340,17 +340,22 @@ func (s PG) MarkQueuedRunTasksErased(ctx context.Context, runID uuid.UUID) (bool
 	return tag.RowsAffected() == 1, nil
 }
 
-// QueuedRunsWithErasedTasks is up to limit QUEUED runs an erasure marked (tasks_erased_at), oldest in the queue
-// first: each still owes its blank or its cancel. It reads the queue's rows, one per QUEUED run.
-func (s PG) QueuedRunsWithErasedTasks(ctx context.Context, limit int) ([]uuid.UUID, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT q.run_id FROM run_queue q JOIN agent_runs r ON r.id = q.run_id
-		WHERE r.state = $1 AND r.tasks_erased_at IS NOT NULL ORDER BY q.queued_at, q.run_id LIMIT $2`, string(types.RunQueued), limit)
+// RunsOwingErasure is up to limit runs an erasure marked (tasks_erased_at) that still owe part of it, oldest mark
+// first: text in the run or one of its agents' tasks, an answer kept for its create key and not erased, or a cancel
+// while it is QUEUED. It reads the run rows, in whatever state, whether or not a queue row is left, so a marked run
+// another path ended is listed until its text and answer are gone; a run that owes nothing more drops out.
+func (s PG) RunsOwingErasure(ctx context.Context, limit int) ([]uuid.UUID, error) {
+	rows, err := s.Pool.Query(ctx, `SELECT r.id FROM agent_runs r WHERE r.tasks_erased_at IS NOT NULL AND (
+			r.state = $1 OR r.task <> '' OR r.title <> '' OR r.description <> '' OR r.correlation_id <> ''
+			OR EXISTS (SELECT 1 FROM run_harnesses h WHERE h.run_id = r.id AND h.task <> '')
+			OR EXISTS (SELECT 1 FROM run_create_keys k WHERE k.run_id = r.id AND NOT k.response_erased))
+		ORDER BY r.tasks_erased_at, r.id LIMIT $2`, string(types.RunQueued), limit)
 	if err != nil {
-		return nil, fmt.Errorf("store: list queued runs erased: %w", err)
+		return nil, fmt.Errorf("store: list runs owing their erasure: %w", err)
 	}
 	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
 	if err != nil {
-		return nil, fmt.Errorf("store: list queued runs erased: %w", err)
+		return nil, fmt.Errorf("store: list runs owing their erasure: %w", err)
 	}
 	return ids, nil
 }

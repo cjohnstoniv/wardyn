@@ -13,7 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
-- A repeating schedule's start booked while its schedule was being deleted, or its owner's run tasks erased, no longer keeps its task text in the answer kept for a retry of the booking. If that cleanup fails partway, the run is held back from starting and a later sweep finishes the cleanup, after a restart too.
+- A repeating schedule's start booked while its schedule was being deleted, or its owner's run tasks erased, no longer keeps its task text in the answer kept for a retry of the booking. The run is held back from starting until that cleanup is done, and a later sweep finishes it, after a restart, after another cancel of the run, and with `WARDYN_SCHEDULED_RUNS` off. Migration `0434_agent_runs_tasks_erased_idx` adds an index on `agent_runs` for that sweep.
 
 ## [0.11.0-rc.5] — 2026-11-27
 
