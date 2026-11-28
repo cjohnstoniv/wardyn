@@ -253,11 +253,13 @@ function refusalBody(
         <EmptyState
           icon={Logs}
           title={RUN_OUTPUT.notCapturedTitle}
-          description={RUN_OUTPUT.notCapturedDesc}
+          description={text === RUN_OUTPUT.notCapturedLegacy ? RUN_OUTPUT.notCapturedNeutral : text || undefined}
           action={
-            <button type="button" onClick={onGoRecording} className="text-sm text-info hover:underline">
-              {RUN_OUTPUT.interactiveLink}
-            </button>
+            text === RUN_OUTPUT.notCapturedRecordingHeld ? (
+              <button type="button" onClick={onGoRecording} className="text-sm text-info hover:underline">
+                {RUN_OUTPUT.interactiveLink}
+              </button>
+            ) : undefined
           }
         />
       );
