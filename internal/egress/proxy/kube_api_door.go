@@ -359,6 +359,9 @@ func (c *Config) validateKubeAPI() error {
 		if !types.CLIKubectlNamespace(ns) || slices.Contains(g.Namespaces[:i], ns) {
 			return fmt.Errorf("config: kube_api.namespaces[%d]: %q is not a namespace name listed once", i, ns)
 		}
+		if ns == "secrets" {
+			return fmt.Errorf("config: kube_api.namespaces[%d]: the namespace %q cannot be reached, because this run's kubectl refuses every path with a secrets segment", i, ns)
+		}
 	}
 	if g.CAPEM != "" && !x509.NewCertPool().AppendCertsFromPEM([]byte(g.CAPEM)) {
 		return fmt.Errorf("config: kube_api.ca_pem holds no PEM certificate")

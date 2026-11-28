@@ -100,6 +100,9 @@ func (k *CLIKubectl) validate() error {
 		if slices.Contains(k.Namespaces[:i], ns) {
 			return fmt.Errorf("cli.kubectl.namespaces[%d]: %q is listed twice", i, ns)
 		}
+		if ns == "secrets" {
+			return fmt.Errorf("cli.kubectl.namespaces[%d]: the namespace %q cannot be reached, because a run's kubectl refuses every path with a secrets segment", i, ns)
+		}
 	}
 	if k.Access != ComponentAccessRead && k.Access != ComponentAccessRestart && k.Access != ComponentAccessWrite {
 		return fmt.Errorf("cli.kubectl.access: %q is not read, restart or write", k.Access)
