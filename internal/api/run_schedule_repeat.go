@@ -71,6 +71,9 @@ const (
 	scheduleCancelPaused = "schedule_paused"
 	scheduleCancelUnread = "schedule_unread"
 	scheduleRunEnded     = "run_ended" // a replayed booking whose run ended before it started
+	// scheduleCancelErased is the kill's reason for a QUEUED run an erasure marked whose cancel the sweep retried
+	// (retryErasures).
+	scheduleCancelErased = "tasks_erased"
 )
 
 // Every rule a schedule may repeat by.
@@ -81,7 +84,7 @@ const (
 )
 
 // runScheduleStore is the store a repeating schedule needs: its own rows, the owner's latest SSO sign-in
-// and its groups, and the blank of one booked run.
+// and its groups, and the erasure of one booked run: its mark, its blank and its kept create answer.
 type runScheduleStore interface {
 	CreateRunSchedule(ctx context.Context, sc store.RunSchedule, limit int) error
 	ListRunSchedules(ctx context.Context, owner string) ([]store.RunSchedule, error)
@@ -94,6 +97,9 @@ type runScheduleStore interface {
 	ScheduleOwnerSignedInAt(ctx context.Context, principal string) (time.Time, bool, error)
 	GetPrincipalGroups(ctx context.Context, principal, portal string) (store.PrincipalGroups, error)
 	BlankRunTaskByID(ctx context.Context, runID uuid.UUID) error
+	MarkQueuedRunTasksErased(ctx context.Context, runID uuid.UUID) (bool, error)
+	QueuedRunsWithErasedTasks(ctx context.Context, limit int) ([]uuid.UUID, error)
+	ClearRunCreateResponseOfRun(ctx context.Context, runID uuid.UUID) error
 	PendingRunScheduleCancels(ctx context.Context, prefix string, limit int) ([]store.RunSchedule, error)
 	SettleRunScheduleCancel(ctx context.Context, id, runID uuid.UUID, was, outcome string) (bool, error)
 }
@@ -643,6 +649,7 @@ const (
 
 func (sw *scheduleSweep) run(ctx context.Context) error {
 	sw.retryCancels(ctx)
+	sw.retryErasures(ctx)
 	due, err := sw.st.DueRunSchedules(ctx, sw.now.Add(scheduleFireLead), scheduleSweepBatch)
 	if err != nil {
 		return err
@@ -889,13 +896,20 @@ func (sw *scheduleSweep) booked(ctx context.Context, sc store.RunSchedule, rule 
 
 // dropBooked cancels a fresh booking whose schedule is gone, paused or unread, with reason, and moves the
 // schedule past the slot (dropAdvance), so a later replay of the slot's key never records the killed run
-// booked. A gone schedule (the owner's Delete or an erasure) also blanks that one run's text while it still
-// waits. Either call's error leaves the other to run.
+// booked. A gone schedule (the owner's Delete or an erasure) also erases that one run while it still waits
+// (eraseBooked), first marking it so that no promotion takes it; the cancel waits for that erasure, and a
+// step that fails leaves the marked run for the next tick (retryErasures). An unmarked run is cancelled
+// whatever its erasure came to.
 func (sw *scheduleSweep) dropBooked(ctx context.Context, sc store.RunSchedule, rule scheduleRule, runID uuid.UUID, reason string) scheduleTick {
 	if reason == scheduleCancelGone {
 		if run, err := sw.s.cfg.Store.GetRun(ctx, runID); err != nil || run.State == types.RunQueued {
-			if err := sw.st.BlankRunTaskByID(ctx, runID); err != nil {
-				slog.WarnContext(ctx, "wardynd: run schedule booking not blanked", slog.String("run_id", runID.String()), slog.Any("err", err))
+			marked, err := sw.st.MarkQueuedRunTasksErased(ctx, runID)
+			if err != nil {
+				slog.WarnContext(ctx, "wardynd: run schedule booking not marked erased", slog.String("run_id", runID.String()), slog.Any("err", err))
+			}
+			if !sw.eraseBooked(ctx, runID) && marked {
+				sw.fire(ctx, sc, &runID, "failure", map[string]any{"reason": reason, "run_id": runID, "due_at": sc.NextAt, "cancelled": false})
+				return scheduleTickNone
 			}
 		}
 	}
@@ -906,12 +920,50 @@ func (sw *scheduleSweep) dropBooked(ctx context.Context, sc store.RunSchedule, r
 	}
 	// A gone schedule has no row to advance or to retry from, so its fire row cannot wait on either, and says
 	// whether the run was stopped; only the sweep that got the fresh 201 reaches here, so two sweeps write one row.
+	// A marked run whose cancel failed stays QUEUED and marked, for retryErasures.
 	if err != nil {
 		slog.ErrorContext(ctx, "wardynd: run schedule booking not cancelled", slog.String("schedule", sc.ID.String()),
 			slog.String("run_id", runID.String()), slog.Any("err", err))
 	}
 	sw.fire(ctx, sc, &runID, "failure", map[string]any{"reason": reason, "run_id": runID, "due_at": sc.NextAt, "cancelled": stopped})
 	return scheduleTickNone
+}
+
+// eraseBooked blanks one booked run's text (BlankRunTaskByID) and clears the answer its create key kept, which
+// names the run's task and title (ClearRunCreateResponseOfRun); the key stays bound, so a replay is rebuilt from
+// the blank run. It reports whether both were done.
+func (sw *scheduleSweep) eraseBooked(ctx context.Context, runID uuid.UUID) bool {
+	done := true
+	if err := sw.st.BlankRunTaskByID(ctx, runID); err != nil {
+		slog.WarnContext(ctx, "wardynd: run schedule booking not blanked", slog.String("run_id", runID.String()), slog.Any("err", err))
+		done = false
+	}
+	if err := sw.st.ClearRunCreateResponseOfRun(ctx, runID); err != nil {
+		slog.WarnContext(ctx, "wardynd: run schedule booking's create answer not cleared", slog.String("run_id", runID.String()), slog.Any("err", err))
+		done = false
+	}
+	return done
+}
+
+// retryErasures finishes every QUEUED run an erasure marked (QueuedRunsWithErasedTasks): a booking whose
+// schedule was gone and whose blank, answer clear or cancel failed, a person's run its erasure left waiting
+// after a failed cancel, or one a server that stopped midway left. It erases the run again (eraseBooked) and
+// cancels it with scheduleCancelErased once that is done; a step that fails again leaves it for the next tick.
+// The kill's own run.kill row records the cancel.
+func (sw *scheduleSweep) retryErasures(ctx context.Context) {
+	pending, err := sw.st.QueuedRunsWithErasedTasks(ctx, scheduleSweepBatch)
+	if err != nil {
+		slog.WarnContext(ctx, "wardynd: queued runs erased unread", slog.Any("err", err))
+		return
+	}
+	for _, runID := range pending {
+		if !sw.eraseBooked(ctx, runID) {
+			continue
+		}
+		if _, err := sw.cancel(ctx, runID, scheduleCancelErased); err != nil {
+			slog.ErrorContext(ctx, "wardynd: queued run erased still not cancelled", slog.String("run_id", runID.String()), slog.Any("err", err))
+		}
+	}
 }
 
 // advance moves the schedule past this slot to the next after it, and reports whether this sweep's

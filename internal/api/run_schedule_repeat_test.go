@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -146,10 +147,15 @@ type fakeScheduleStore struct {
 	getRunErr error                        // GetRun's answer once set
 	kills     int                          // kill claims (UpdateRunStateIf calls)
 	onKill    func(id uuid.UUID)           // once set, a kill claim runs it, under the lock, and loses the race
+	marked    map[uuid.UUID]bool           // runs MarkQueuedRunTasksErased marked
+	blankErrs int                          // the next blanks that fail
+	blanked   []uuid.UUID                  // the blanks that went through
+	cleared   []uuid.UUID                  // the runs whose create answer was cleared
 }
 
 func newFakeScheduleStore() *fakeScheduleStore {
-	return &fakeScheduleStore{rows: map[uuid.UUID]store.RunSchedule{}, signedIn: time.Now(), groups: store.PrincipalGroups{Groups: []string{}}}
+	return &fakeScheduleStore{rows: map[uuid.UUID]store.RunSchedule{}, signedIn: time.Now(), groups: store.PrincipalGroups{Groups: []string{}},
+		marked: map[uuid.UUID]bool{}}
 }
 
 func (f *fakeScheduleStore) CreateRunSchedule(_ context.Context, sc store.RunSchedule, _ int) error {
@@ -246,7 +252,54 @@ func (f *fakeScheduleStore) GetPrincipalGroups(context.Context, string, string) 
 	return f.groups, f.groupsErr
 }
 
-func (f *fakeScheduleStore) BlankRunTaskByID(context.Context, uuid.UUID) error { return nil }
+func (f *fakeScheduleStore) BlankRunTaskByID(_ context.Context, id uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.blankErrs > 0 {
+		f.blankErrs--
+		return errors.New("fake: blank failed")
+	}
+	f.blanked = append(f.blanked, id)
+	return nil
+}
+
+func (f *fakeScheduleStore) MarkQueuedRunTasksErased(_ context.Context, id uuid.UUID) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if run, ok := f.runs[id]; !ok || run.State != types.RunQueued {
+		return false, nil
+	}
+	f.marked[id] = true
+	return true, nil
+}
+
+func (f *fakeScheduleStore) QueuedRunsWithErasedTasks(context.Context, int) ([]uuid.UUID, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []uuid.UUID
+	for id := range f.marked {
+		if f.runs[id].State == types.RunQueued {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeScheduleStore) ClearRunCreateResponseOfRun(_ context.Context, id uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cleared = append(f.cleared, id)
+	return nil
+}
+
+// setState puts a seeded run in state, as a kill that won would.
+func (f *fakeScheduleStore) setState(id uuid.UUID, state types.RunState) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	run := f.runs[id]
+	run.State = state
+	f.runs[id] = run
+}
 
 func (f *fakeScheduleStore) UpdateRunStateIf(_ context.Context, id uuid.UUID, _, _ types.RunState) (bool, error) {
 	f.mu.Lock()
@@ -729,6 +782,76 @@ func TestRunScheduleSweep_FailedCancelStaysPendingUntilItStops(t *testing.T) {
 			}
 			if rows := fireRowsNaming(srv, tc.reason); len(rows) != 1 || rows[0]["run_id"] != runID.String() {
 				t.Errorf("fire rows naming %s after the cancel went through = %v; want one for run %s", tc.reason, rows, runID)
+			}
+		})
+	}
+}
+
+// A fresh booking whose schedule is gone, and whose blank or cancel fails once, stays QUEUED and marked, so no
+// promotion takes it, and a new Server over the same store blanks it, clears its create answer and cancels it on its
+// first tick. A failed blank holds the cancel. This test must fail if the sweep's retry of marked runs
+// (retryErasures) is removed, or if a failed blank no longer holds the cancel.
+func TestRunScheduleSweep_GoneBookingErasureOutlivesAFailedStep(t *testing.T) {
+	t.Setenv(envScheduledRuns, "1")
+	for _, tc := range []struct {
+		name               string
+		blankFails, cancel bool
+	}{
+		{"blank fails once", true, false},
+		{"cancel fails once", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now()
+			st := newFakeScheduleStore()
+			sc := st.seed(now.Add(time.Minute), false)
+			runID := uuid.New()
+			st.runs = map[uuid.UUID]types.AgentRun{runID: {ID: runID, State: types.RunQueued}}
+			if tc.blankFails {
+				st.blankErrs = 1
+			}
+			sw, _ := testSweep(scheduleTestServer(st), st, now, booking201(runID, false, func() {
+				_, _ = st.DeleteRunSchedule(context.Background(), sc.ID)
+			}), true)
+			var cancels []string
+			sw.cancel = func(_ context.Context, id uuid.UUID, reason string) (bool, error) {
+				cancels = append(cancels, reason)
+				return false, errors.New("fake: kill failed")
+			}
+			if err := sw.run(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if !st.marked[runID] || st.runs[runID].State != types.RunQueued {
+				t.Fatalf("after the failed step the run is %s, marked %v; want QUEUED and marked", st.runs[runID].State, st.marked[runID])
+			}
+			if tc.blankFails && len(cancels) != 0 {
+				t.Errorf("a failed blank was followed by cancels %v; want the cancel held until the blank is done", cancels)
+			}
+			if tc.cancel && (len(cancels) != 1 || cancels[0] != scheduleCancelGone) {
+				t.Errorf("cancels = %v, want [%s]", cancels, scheduleCancelGone)
+			}
+
+			blanksBefore := len(st.blanked)
+			restarted := scheduleTestServer(st)
+			sw2, creates := testSweep(restarted, st, now, nil, true)
+			var retried []string
+			sw2.cancel = func(_ context.Context, id uuid.UUID, reason string) (bool, error) {
+				retried = append(retried, reason)
+				st.setState(id, types.RunKilled)
+				return true, nil
+			}
+			if err := sw2.run(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if len(st.blanked) != blanksBefore+1 || st.blanked[len(st.blanked)-1] != runID || !slices.Contains(st.cleared, runID) {
+				t.Errorf("after a restart blanks %v (was %d), cleared answers %v; want run %s blanked again and its answer cleared",
+					st.blanked, blanksBefore, st.cleared, runID)
+			}
+			if len(retried) != 1 || retried[0] != scheduleCancelErased || st.runs[runID].State != types.RunKilled || *creates != 0 {
+				t.Errorf("after a restart cancels %v, run %s, creates %d; want one %s cancel, KILLED, no booking",
+					retried, st.runs[runID].State, *creates, scheduleCancelErased)
+			}
+			if again, _ := st.QueuedRunsWithErasedTasks(context.Background(), 1); len(again) != 0 {
+				t.Errorf("runs still owing their erasure after it settled: %v", again)
 			}
 		})
 	}

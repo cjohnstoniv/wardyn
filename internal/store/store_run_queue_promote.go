@@ -244,13 +244,15 @@ func (a admittedRun) keys() []string {
 
 // queuePage is one page of the pool's queue rows in line order (runQueueLine, then run_id), after the
 // given row (nil: from the head). A scheduled run whose start time is still ahead is not in the page:
-// nothing judges or promotes it before then. It takes no lock: whether a run is still QUEUED is the
-// promotion CAS's to say.
+// nothing judges or promotes it before then, and neither is a run whose text an erasure blanked while it
+// waits (tasks_erased_at): it waits for its cancel (MarkQueuedRunTasksErased). It takes no lock: whether a
+// run is still QUEUED and unmarked is the promotion CAS's to say.
 func (s PG) queuePage(ctx context.Context, poolID uuid.UUID, after *RunQueueEntry, limit int) ([]RunQueueEntry, error) {
 	if limit <= 0 {
 		limit = 1 << 30
 	}
-	q, args := `SELECT `+runQueueCols+` FROM run_queue WHERE pool_id = $1 AND (start_at IS NULL OR start_at <= $3)`, []any{poolID, limit, s.now()}
+	q, args := `SELECT `+runQueueCols+` FROM run_queue WHERE pool_id = $1 AND (start_at IS NULL OR start_at <= $3)
+		AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.id = run_queue.run_id AND r.tasks_erased_at IS NOT NULL)`, []any{poolID, limit, s.now()}
 	if after != nil {
 		q += ` AND (` + runQueueLine + `, run_id) > ($4, $5)`
 		args = append(args, after.lineAt(), after.RunID)
@@ -330,8 +332,10 @@ func (s PG) promoteAdmitted(ctx context.Context, pass PromotePass, admitted []ad
 			}
 			if !ok {
 				// The run left QUEUED some other way and left its row behind; a row exists only while its
-				// run is QUEUED, so put that right instead of judging it again every pass.
-				if _, err := q.Exec(ctx, `DELETE FROM run_queue WHERE run_id = $1`, e.RunID); err != nil {
+				// run is QUEUED, so put that right instead of judging it again every pass. A run still QUEUED
+				// the CAS refused for its erasure mark keeps its row.
+				if _, err := q.Exec(ctx, `DELETE FROM run_queue WHERE run_id = $1
+					AND NOT EXISTS (SELECT 1 FROM agent_runs WHERE id = $1 AND state = $2)`, e.RunID, string(types.RunQueued)); err != nil {
 					return fmt.Errorf("store: drop orphan queue row: %w", err)
 				}
 				continue
@@ -420,7 +424,7 @@ func reservedOf(ctx context.Context, q Querier, ids []uuid.UUID) (map[uuid.UUID]
 // the run is counted on that one runner alone), its reservation set to the size it was admitted at there
 // (sized) when the promotion sized it, and the run_queue row deleted in the
 // same statement, the run row before its queue row as every exit from the queue takes them. ok is false
-// when another exit won first.
+// when another exit won first, or an erasure marked the run (tasks_erased_at) since the pass read it.
 func promoteQueuedRun(ctx context.Context, q Querier, id uuid.UUID, owner string, runner *uuid.UUID, remote string, sized *types.RunnerAmounts) (types.AgentRun, bool, error) {
 	var cpu, mem, disk *int64
 	if sized != nil {
@@ -433,7 +437,7 @@ func promoteQueuedRun(ctx context.Context, q Querier, id uuid.UUID, owner string
 				runner_pool_executor=CASE WHEN $5::uuid IS NOT NULL THEN '' ELSE COALESCE(NULLIF($6, ''), runner_pool_executor) END,
 				reserved_cpu_millis=COALESCE($7, reserved_cpu_millis), reserved_memory_mib=COALESCE($8, reserved_memory_mib),
 				reserved_disk_mib=COALESCE($9, reserved_disk_mib)
-			WHERE id=$1 AND state=$4 RETURNING `+runCols+`),
+			WHERE id=$1 AND state=$4 AND tasks_erased_at IS NULL RETURNING `+runCols+`),
 		gone AS (DELETE FROM run_queue WHERE run_id IN (SELECT id FROM moved) RETURNING run_id)
 		SELECT `+runCols+` FROM moved`,
 		id, string(types.RunPending), owner, string(types.RunQueued), runner, remote, cpu, mem, disk))

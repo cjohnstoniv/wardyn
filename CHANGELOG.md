@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- A repeating schedule's start booked while its schedule was being deleted, or its owner's run tasks erased, no longer keeps its task text in the answer kept for a retry of the booking. If that cleanup fails partway, the run is held back from starting and a later sweep finishes the cleanup, after a restart too.
+
 ## [0.11.0-rc.5] — 2026-11-27
 
 ### Added

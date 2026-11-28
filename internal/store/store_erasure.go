@@ -327,6 +327,34 @@ func (s PG) BlankRunTaskByID(ctx context.Context, runID uuid.UUID) error {
 	return nil
 }
 
+// MarkQueuedRunTasksErased marks one run erased (tasks_erased_at) while it is QUEUED, and reports whether it was:
+// a repeating schedule's booking that lands after its schedule was deleted, by the owner or by an erasure, owes a
+// blank and a cancel. The mark is that obligation, kept until both are done: no promotion takes a marked run
+// (queuePage, promoteQueuedRun), and QueuedRunsWithErasedTasks lists it for the sweep to finish.
+func (s PG) MarkQueuedRunTasksErased(ctx context.Context, runID uuid.UUID) (bool, error) {
+	tag, err := s.Pool.Exec(ctx, `UPDATE agent_runs SET tasks_erased_at = COALESCE(tasks_erased_at, now())
+		WHERE id = $1 AND state = $2`, runID, string(types.RunQueued))
+	if err != nil {
+		return false, fmt.Errorf("store: mark a queued run erased: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// QueuedRunsWithErasedTasks is up to limit QUEUED runs an erasure marked (tasks_erased_at), oldest in the queue
+// first: each still owes its blank or its cancel. It reads the queue's rows, one per QUEUED run.
+func (s PG) QueuedRunsWithErasedTasks(ctx context.Context, limit int) ([]uuid.UUID, error) {
+	rows, err := s.Pool.Query(ctx, `SELECT q.run_id FROM run_queue q JOIN agent_runs r ON r.id = q.run_id
+		WHERE r.state = $1 AND r.tasks_erased_at IS NOT NULL ORDER BY q.queued_at, q.run_id LIMIT $2`, string(types.RunQueued), limit)
+	if err != nil {
+		return nil, fmt.Errorf("store: list queued runs erased: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return nil, fmt.Errorf("store: list queued runs erased: %w", err)
+	}
+	return ids, nil
+}
+
 // PrincipalForName maps a name an event carries (a principal, an entra:<tenant>:<object> form, an
 // email the person signed in with) to the person's principal through PrincipalsNamed, the one answer
 // erasure resolves by. A name that resolves to none, or to more than one, is returned as it is. The
