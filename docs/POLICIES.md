@@ -1801,7 +1801,7 @@ So an entry a pattern matches is judged one of two ways:
 | `deny_all` | `bool` | `false` | Refuses every push to every remote before it is read: content, ref updates and deletes, and Azure DevOps REST repository writes. Reads pass. A meet ORs it and a ceiling's `true` is kept. Read-only and Sealed set it. |
 | `require_review_paths` | `[]string` | `[]` | Path patterns whose match **holds** a push for an admin's `push_content` decision instead of refusing it — see **Held for review** above. |
 | `hold_seconds` | `int` | `0` | How long a held push waits for its decision before it is refused. `0`/absent means **120**. Bounded at write time to **0..600**, the proxy's own hold ceiling, which also clamps a stored value past it. |
-| `hold_unattended` | `string` | `""` | What a `require_review_paths` match does on an **unattended** run: `hold` waits for an approver, up to `hold_seconds`; `refuse` or absent refuses at once. In a ceiling, `refuse` forbids `hold` below it. |
+| `hold_unattended` | `string` | `""` | What a `require_review_paths` match does on an **unattended** run: `hold` waits for an approver, up to `hold_seconds`; `refuse`, or absent from the effective rules after inheritance (above), refuses at once. In a ceiling, `refuse` forbids `hold` below it. |
 
 - `max_inspect_pack_mib`: `0`/absent means **32 MiB**, deliberately below the maximum an operator may author so that raising the ceiling — the stated remedy for a `413` — is available. Bounded at write time to **0..64**.
 - `deny_all`:
