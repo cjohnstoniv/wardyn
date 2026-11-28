@@ -313,6 +313,11 @@ func (s *Server) handleExplainCapabilities(w http.ResponseWriter, r *http.Reques
 		writeErrorReason(w, http.StatusBadRequest, reasonExplainPrincipalInvalid, err.Error())
 		return
 	}
+	if subjectType == types.CapabilitySubjectUser && strings.Contains(subject, "@") && !s.emailTrusted() {
+		// As for a signed-in person whose email this is and whose sub is not: an allow on it grants
+		// nothing (unverifiedEmailAllow), so the grid does not show it granting.
+		subj.unverifiedEmail = subject
+	}
 	if !s.userTypeSubjectExists(w, r, subjectType, subject) {
 		return
 	}
