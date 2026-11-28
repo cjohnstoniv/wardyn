@@ -26,6 +26,9 @@ import (
 // nvidia and render. Unset is off.
 const EnvDockerGPU = "WARDYN_DOCKER_GPU"
 
+// envConfinementMap names the setting that pins a class to a runtime; the GPU refusal tells an operator to pin CC1 to runc with it.
+const envConfinementMap = "WARDYN_CONFINEMENT_MAP"
+
 // gpuNvidiaAll is the CDI device name the NVIDIA Container Toolkit's generated specs give every GPU.
 const gpuNvidiaAll = "nvidia.com/gpu=all"
 
@@ -112,7 +115,8 @@ func (d *Driver) gpuOfferedAt(info system.Info, nodes []string) []types.GPUKind 
 }
 
 // gpuByClass is the per-class GPU capability: only CC1 on the runc runtime, and only the kinds the host has. A
-// daemon whose default runtime is nvidia (the toolkit's legacy setup) offers none, since GPU runs use CDI with runc.
+// daemon whose default runtime is nvidia (the toolkit's legacy setup) offers none unless CC1 is pinned to runc,
+// since GPU runs use CDI with runc: the runtime CC1 resolves to decides, the daemon's default only when none is pinned.
 func (d *Driver) gpuByClass(info system.Info) map[types.ConfinementClass][]types.GPUKind {
 	return d.gpuByClassAt(info, d.hostRenderNodes())
 }
@@ -187,7 +191,7 @@ func (d *Driver) gpuAdmitsAt(kind types.GPUKind, runtimeName string, info system
 	if slices.Contains(d.gpuByClassAt(info, nodes)[types.CC1], kind) && cmp.Or(runtimeName, info.DefaultRuntime) == "runc" {
 		return nil
 	}
-	return fmt.Errorf("docker: this host gives no %s GPU to a run on runtime %s: GPU runs need runc (a daemon whose default runtime is nvidia, the toolkit's legacy setup, offers none; use CDI with runc); set %s and install the device, or start the run without a GPU", kind, cmp.Or(runtimeName, info.DefaultRuntime), EnvDockerGPU)
+	return fmt.Errorf("docker: this host gives no %s GPU to a run on runtime %s: GPU runs need the runc runtime (a daemon whose default runtime is nvidia, the toolkit's legacy setup, offers none unless %s pins CC1 to runc; use CDI with runc); set %s and install the device, or start the run without a GPU", kind, cmp.Or(runtimeName, info.DefaultRuntime), envConfinementMap, EnvDockerGPU)
 }
 
 // apply hands the GPU into hc. Nothing else about the host config changes: capabilities stay dropped,

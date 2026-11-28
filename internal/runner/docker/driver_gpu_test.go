@@ -288,3 +288,35 @@ func TestCreateSandbox_GPURenderKeepsTheNodesItWasAdmittedWith(t *testing.T) {
 		t.Errorf("nothing may be created before the refusal: containers=%d networks=%d", len(f2.containers), len(f2.networks))
 	}
 }
+
+// TestGPUByClass_PinnedRuncOnNvidiaDefaultDaemon: the daemon's default runtime is nvidia, but CC1 is pinned to
+// runc, so the run is created on runc and CDI hands in the GPU; the same daemon with no pin offers none.
+func TestGPUByClass_PinnedRuncOnNvidiaDefaultDaemon(t *testing.T) {
+	f := newFakeDocker()
+	f.images["busybox:latest"] = true
+	f.info.DefaultRuntime = "nvidia"
+	withCDINvidia(f)
+	unpinned := gpuDriver(f, types.GPUNvidia)
+	if got := unpinned.gpuByClass(f.info); got != nil {
+		t.Fatalf("an nvidia-default daemon with no pin offered %v, want none", got)
+	}
+	err := unpinned.gpuAdmits(types.GPUNvidia, "", f.info)
+	if err == nil || !strings.Contains(err.Error(), envConfinementMap) {
+		t.Errorf("the refusal = %v, want it to name %s", err, envConfinementMap)
+	}
+	pinned := newWithClient(f, Config{ProxyImage: "wardyn-proxy:dev", GPU: []types.GPUKind{types.GPUNvidia},
+		ConfinementRuntimes: map[types.ConfinementClass]string{types.CC1: "runc"}})
+	if got := pinned.gpuByClass(f.info); !slices.Equal(got[types.CC1], []types.GPUKind{types.GPUNvidia}) {
+		t.Fatalf("CC1 pinned to runc offered %v, want [nvidia]", got)
+	}
+	spec := testSpec()
+	spec.Resources.GPU = types.GPUNvidia
+	sb, err := pinned.CreateSandbox(context.Background(), spec)
+	if err != nil {
+		t.Fatalf("CreateSandbox on pinned runc: %v", err)
+	}
+	host := f.containers[sb.Ref].host
+	if host.Runtime != "runc" || len(host.DeviceRequests) != 1 {
+		t.Errorf("runtime %q, device requests %+v; want runc and the CDI request", host.Runtime, host.DeviceRequests)
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -107,27 +108,62 @@ func TestPG_GPURunInAMixedPoolSkipsTheFreeRunnerAndTheRoomyCPUExecutor(t *testin
 	sameEverywhere(t, "the person's own runner", e.answers(e.person, own), http.StatusUnprocessableEntity, string(placement.ReasonPlacementCapability))
 }
 
-// TestPG_GPURunWaitsForItsFullExecutor: the pool's cap is spent and beta, a CPU-only executor, sits beside the GPU
-// executor alpha. A GPU run waits in the queue and is promoted onto alpha when a place frees, never onto beta; the
-// dry door says it waits; no door refuses it.
+// occupyExecutor puts a RUNNING run on one executor of the pool: it holds one of that executor's places and none of
+// any other's, with no dispatch to race the test.
+func (e *queueEnv) occupyExecutor(p types.RunnerPool, executor string) types.AgentRun {
+	e.t.Helper()
+	p = e.reread(p)
+	id, now := uuid.New(), time.Now().UTC()
+	r, err := e.pg.CreateRun(context.Background(), types.AgentRun{
+		ID: id, CreatedAt: now, UpdatedAt: now, CreatedBy: "occupant", Agent: "claude-code", ConfinementClass: types.CC1,
+		State: types.RunRunning, SPIFFEID: "spiffe://wardyn.local/agent-run/" + id.String(), RunnerTarget: "docker",
+		Placement: types.PlacementRemote, RunnerPoolExecutor: executor,
+		RunnerPoolID: &p.ID, RunnerPoolRevision: p.Revision, RunnerPoolSelection: types.RunnerPoolSelectedExplicit,
+	})
+	if err != nil {
+		e.t.Fatalf("occupy %s: %v", executor, err)
+	}
+	return r
+}
+
+// TestPG_GPURunWaitsForItsFullExecutor: in a pool with no cap of its own, the GPU executor alpha runs its one run at
+// once while the CPU-only executor beta has room. A GPU run waits in the queue, the promotion pass leaves it queued
+// while an ordinary run starts on beta, no door refuses it, and when alpha's run ends it is promoted onto alpha.
 func TestPG_GPURunWaitsForItsFullExecutor(t *testing.T) {
 	e := newQueueEnv(t)
 	gpuOnAlpha(e.placementEnv)
-	pool := e.cappedPool("Capped GPU", 1)
-	e.addExecutors(pool.ID, "beta")
-	occupant := e.occupy(pool)
+	pool := e.createPool("GPU wait", types.RunnerPoolOrganization)
+	e.addExecutors(pool.ID, "alpha", "beta")
+	tag, err := e.pool.Exec(context.Background(), `UPDATE remote_runners SET max_runs = 1 WHERE id = 'alpha'`)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("limit alpha to one run at once: %v, %d rows", err, tag.RowsAffected())
+	}
+	occupant := e.occupyExecutor(pool, "alpha")
 	extra := `,"confinement_class":"CC1","gpu":"nvidia"`
 	if w := e.admin(http.MethodPost, "/api/v1/runs/preflight", endBody("background", `"runner_pool_id":"`+pool.ID.String()+`"`+extra)); w.Code != http.StatusOK ||
 		!strings.Contains(w.Body.String(), `"verdict":"waits"`) {
 		t.Fatalf("preflight on a full GPU executor = %d %s, want 200 and a wait", w.Code, w.Body)
 	}
 	queued := e.queuedLaunch(nil, pool, extra)
+
+	// beta has room, but it offers no GPU: the pass keeps the GPU run queued while an ordinary run starts there.
+	ordinary, w := e.launch(nil, pool, "")
+	if w.Code != http.StatusCreated || ordinary.State == types.RunQueued || e.run(ordinary.ID).RunnerPoolExecutor != "beta" {
+		t.Fatalf("an ordinary run = %d %s, executor %q; want it started on beta", w.Code, w.Body, e.run(ordinary.ID).RunnerPoolExecutor)
+	}
+	if err := e.srv.promoteWaitingPools(context.Background()); err != nil {
+		t.Fatalf("promotion pass: %v", err)
+	}
+	if r := e.run(queued.ID); r.State != types.RunQueued || r.RunnerPoolExecutor != "" {
+		t.Fatalf("the GPU run is %s on %q while alpha is full, want it still queued", r.State, r.RunnerPoolExecutor)
+	}
+
 	e.free(occupant)
 	e.eventually("the GPU run starts on alpha", func() bool {
 		r := e.run(queued.ID)
 		return r.State != types.RunQueued && r.RunnerPoolExecutor == "alpha" && r.GPU == types.GPUNvidia
 	})
-	if calls := e.runner.executorCalls(); len(calls) != 1 || calls[0] != "alpha" {
-		t.Errorf("created on %v, want alpha only", calls)
+	if calls := e.runner.executorCalls(); !slices.Equal(calls, []string{"beta", "alpha"}) {
+		t.Errorf("created on %v, want beta (the ordinary run) then alpha (the GPU run)", calls)
 	}
 }
