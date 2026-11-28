@@ -109,6 +109,9 @@ type mcpFixture struct {
 	up      *mcpUpstream
 	mu      sync.Mutex
 	targets []string
+	// route, when set, names the address a dial of target goes to instead (a test's own server); "" keeps the
+	// usual one.
+	route func(target string) string
 }
 
 func newMCPFixture(t *testing.T, spec types.RunPolicySpec, res resolver, urls map[string]string) *mcpFixture {
@@ -124,7 +127,13 @@ func newMCPFixture(t *testing.T, spec types.RunPolicySpec, res resolver, urls ma
 		Dial: func(ctx context.Context, network, target string) (net.Conn, error) {
 			f.mu.Lock()
 			f.targets = append(f.targets, target)
+			route := f.route
 			f.mu.Unlock()
+			if route != nil {
+				if to := route(target); to != "" {
+					return (&net.Dialer{}).DialContext(ctx, network, to)
+				}
+			}
 			return (&net.Dialer{}).DialContext(ctx, network, addr)
 		},
 		ControlPlaneURL: "https://wardynd.test:8080", RunToken: newTokenSource("RUNTOK"),
