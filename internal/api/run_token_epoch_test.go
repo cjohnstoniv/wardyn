@@ -95,10 +95,11 @@ func TestRunTokenEpoch_PriorLineageRefusedFreshAllowed(t *testing.T) {
 }
 
 // epochNonInternalAuth are the internal routes outside internalAuth, each with its own rules: the host sensor's
-// ingest and the expired-token recovery door.
+// ingest, the expired-token recovery door and the replicas' runner peer door.
 var epochNonInternalAuth = map[string]string{
 	"POST /api/v1/internal/groundtruth":   "its own middleware and audience: a host sensor, not a run token",
 	"POST /api/v1/internal/token/recover": "verifies an expired run token itself and refuses a cut lineage",
+	"GET /api/v1/internal/runner-peer":    "a replica's peer key in its Wardyn-Peer-* headers, never a run token",
 }
 
 // TestInternalDoors_EpochGate walks every mounted internal route (Secrets set) with a bound run's pre-cut token:
