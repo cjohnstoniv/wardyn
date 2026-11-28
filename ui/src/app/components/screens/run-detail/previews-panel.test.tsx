@@ -237,13 +237,13 @@ describe("PreviewsPanel: Open", () => {
     expect(ticketMock).not.toHaveBeenCalled();
   });
 
-  it("maps a 404 run_not_found from the ticket route to the ended sentence, and closes the tab", async () => {
+  it("maps a 404 run_not_found from the ticket route to the neutral sentence, and closes the tab", async () => {
     listMock.mockResolvedValue([row(3000, "private")]);
     ticketMock.mockRejectedValue(refusal(404, "run_not_found", "run not found"));
     show();
     const r = await screen.findByTestId("preview-3000");
     await userEvent.click(within(r).getByRole("button", { name: T.OPEN }));
-    expect(await within(r).findByText(T.ENDED)).toBeInTheDocument();
+    expect(await within(r).findByText(T.UNAVAILABLE)).toBeInTheDocument();
     expect(within(r).getByText(T.OPEN_FAILED(3000))).toBeInTheDocument();
     expect(within(r).queryByText("run not found")).toBeNull();
     expect(tab.close).toHaveBeenCalled();
@@ -262,7 +262,7 @@ describe("PreviewsPanel: Open", () => {
     const r = await screen.findByTestId("preview-3000");
     await userEvent.click(within(r).getByRole("button", { name: T.OPEN }));
     expect(await within(r).findByText(message)).toBeInTheDocument();
-    expect(within(r).queryByText(T.ENDED)).toBeNull();
+    expect(within(r).queryByText(T.UNAVAILABLE)).toBeNull();
   });
 });
 
@@ -314,7 +314,7 @@ describe("PreviewsPanel: who sees what", () => {
     show();
     const p = await panel();
     expect(await within(p).findByRole("alert")).toHaveTextContent("run not found");
-    expect(within(p).queryByText(T.ENDED)).toBeNull();
+    expect(within(p).queryByText(T.UNAVAILABLE)).toBeNull();
   });
 
   it("shows a 404 run_not_found from a create or a revoke as the server worded it", async () => {
@@ -330,7 +330,7 @@ describe("PreviewsPanel: who sees what", () => {
     await userEvent.type(within(p).getByLabelText(T.PORT_LABEL), "4000");
     await userEvent.click(within(p).getByRole("button", { name: T.CREATE }));
     expect(await within(p).findByText("create words")).toBeInTheDocument();
-    expect(within(p).queryByText(T.ENDED)).toBeNull();
+    expect(within(p).queryByText(T.UNAVAILABLE)).toBeNull();
   });
 });
 
@@ -356,6 +356,27 @@ describe("PreviewsPanel: who creates", () => {
     expect(within(p).getByText(T.ADMIN_INTRO)).toBeInTheDocument();
     expect(within(p).queryByRole("button", { name: T.NEW })).toBeNull();
     expect(within(p).queryByRole("button", { name: T.CREATE })).toBeNull();
+  });
+
+  it("gives the shared admin token on another person's run the list and Revoke, and no Open or Copy link on a live Organisation preview", async () => {
+    listMock.mockResolvedValue([row(3000, "private"), row(8080, "org")]);
+    show({}, { principal: "admin-token", operator: true, security: true });
+    const p = await panel();
+    const org = await within(p).findByTestId("preview-8080");
+    expect(within(p).getByText(T.ADMIN_INTRO)).toBeInTheDocument();
+    for (const r of [within(p).getByTestId("preview-3000"), org]) {
+      expect(within(r).queryByRole("button", { name: T.OPEN })).toBeNull();
+      expect(within(r).queryByRole("button", { name: T.COPY_LINK })).toBeNull();
+      expect(within(r).getByRole("button", { name: T.REVOKE })).toBeInTheDocument();
+    }
+    expect(ticketMock).not.toHaveBeenCalled();
+  });
+
+  it("still gives a security admin who is a console person Open on another person's Organisation preview", async () => {
+    listMock.mockResolvedValue([row(8080, "org")]);
+    show({}, { principal: "root@example.com", operator: true, security: true });
+    const org = await within(await panel()).findByTestId("preview-8080");
+    expect(within(org).getByRole("button", { name: T.OPEN })).toBeInTheDocument();
   });
 
   it("gives the admin token no form on a run it created, and lists and revokes as a security admin", async () => {
