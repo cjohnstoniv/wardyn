@@ -414,7 +414,12 @@ func writeCeilingErrorPrefixed(w http.ResponseWriter, r *http.Request, prefix st
 // One mapping, so a resolver failure cannot answer 403 at one site and 500 at
 // the next for the same cause.
 func ceilingErrorStatus(err error) int {
-	if _, unsat := isOverlayUnsatisfiable(err); unsat || errors.Is(err, errGroupsSnapshotStale) || errors.Is(err, errUserTypeUnknown) {
+	var unresolved *errServiceSponsorUnresolved
+	var conflict *errServiceSponsorCapConflict
+	if errors.As(err, &conflict) {
+		return http.StatusConflict
+	}
+	if _, unsat := isOverlayUnsatisfiable(err); unsat || errors.Is(err, errGroupsSnapshotStale) || errors.Is(err, errUserTypeUnknown) || errors.As(err, &unresolved) {
 		return http.StatusForbidden
 	}
 	return http.StatusInternalServerError
@@ -498,6 +503,9 @@ func (s *Server) effectiveCeiling(ctx context.Context) (governanceCeiling, error
 func (s *Server) resolveEffectiveCeiling(ctx context.Context) (governanceCeiling, error) {
 	c, err := s.resolveChainCeiling(ctx)
 	if err != nil {
+		return c, err
+	}
+	if c, err = s.sponsorCapCeiling(ctx, c); err != nil {
 		return c, err
 	}
 	return s.boundaryCeiling(ctx, c)

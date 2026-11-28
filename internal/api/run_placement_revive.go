@@ -223,5 +223,5 @@ func (s *Server) reviveCeiling(ctx context.Context, run types.AgentRun, actorTyp
 	if err != nil {
 		return ownerCeiling{}, reviveRefused(http.StatusServiceUnavailable, reasonOwnerUnitUnreadable, loggedMsg(ctx, "read the owner's restrictions", err))
 	}
-	return c.withRevivedRestrictions(list), nil
+	return s.sponsorCapRevive(ctx, run, c.withRevivedRestrictions(list))
 }

@@ -44,6 +44,12 @@ type principalSignInWriter interface {
 	PutPrincipalSignIn(ctx context.Context, principal, email string, groups, roles []string, truncated bool) error
 }
 
+// principalSignInVerifiedWriter is principalSignInWriter that also keeps whether the sign-in's email_verified
+// claim was present and true (store.PG.PutPrincipalSignInVerified); the gate prefers it to principalSignInWriter.
+type principalSignInVerifiedWriter interface {
+	PutPrincipalSignInVerified(ctx context.Context, principal, email string, groups, roles []string, truncated, emailVerified bool) error
+}
+
 // principalGroupsNarrower is the store that can narrow an existing record of a person's last token
 // exchange through a portal (store.PG.NarrowPrincipalGroups) for an exchange the portal refused.
 type principalGroupsNarrower interface {
@@ -53,9 +59,10 @@ type principalGroupsNarrower interface {
 // The Postgres store keeps the record, so a deployment never issues a session or a portal token without
 // writing it.
 var (
-	_ principalGroupsWriter   = store.PG{}
-	_ principalSignInWriter   = store.PG{}
-	_ principalGroupsNarrower = store.PG{}
+	_ principalGroupsWriter         = store.PG{}
+	_ principalSignInWriter         = store.PG{}
+	_ principalSignInVerifiedWriter = store.PG{}
+	_ principalGroupsNarrower       = store.PG{}
 )
 
 type storeIdentityGate struct{ st identityGateStore }
@@ -96,6 +103,9 @@ func (g storeIdentityGate) Issue(ctx context.Context, f oidc.LoginFacts) (int64,
 // putSignIn writes the sign-in's record: through PutPrincipalSignIn when the store has it, which also keeps
 // the roles claim, else through PutPrincipalGroups as before. A store with neither keeps no record.
 func (g storeIdentityGate) putSignIn(ctx context.Context, f oidc.LoginFacts) error {
+	if vw, ok := g.st.(principalSignInVerifiedWriter); ok {
+		return vw.PutPrincipalSignInVerified(ctx, f.Sub, f.Email, f.Groups, f.Roles, f.GroupsTruncated, f.EmailVerified)
+	}
 	if sw, ok := g.st.(principalSignInWriter); ok {
 		return sw.PutPrincipalSignIn(ctx, f.Sub, f.Email, f.Groups, f.Roles, f.GroupsTruncated)
 	}

@@ -22,6 +22,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Migration `0401_runner_walls` adds the `runner_walls` table: one narrow-only walls document per registered runner, for the runs placed on it (#3860). It is additive and changes no run until a runner's walls are saved.
 - Walls for a runner: a runner's owner can deny sites, block desktop directions, keep credentials out, refuse pushes and raise recording for every run on it (#3860).
 - A policy can hold a review push on an unattended run for an approver's decision with `push_rules.hold_unattended: hold`; an organisation or unit can refuse that in its ceiling (#3926).
+- `sponsor_cap` on a service identity (`wardyn service-identity create|update --sponsor-cap`), off by default: each request is capped by what the same request would give the identity's sponsor (#4073).
 
 ### Changed
 
@@ -156,6 +157,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step
   in Operations, grant it the same on the table as soon as the migration has run. Until then saving or reading a
   runner's walls fails.
+- Upgrade note: if sign-in requires a verified email (`WARDYN_OIDC_REQUIRE_EMAIL_VERIFIED`) or limits sign-in to listed email domains, a service identity with `sponsor_cap` whose sponsor has no fresh record of the verified email is refused with `service_sponsor_unresolved` (cause `sign_in_refused`) until the sponsor signs in again. Each such sponsor must sign in once after the upgrade, because earlier sign-ins kept no record, and a sign-in recorded by an older replica during a rollback lapses it too.
 
 ## [0.11.0-rc.5] — 2026-11-27
 

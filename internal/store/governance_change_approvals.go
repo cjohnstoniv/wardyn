@@ -260,8 +260,12 @@ type SignInRecord struct {
 	Groups         []string
 	Roles          []string
 	Truncated      bool
-	SignedInAt     time.Time
-	DeactivatedAt  *time.Time
+	// EmailVerified is whether the sign-in that wrote this record proved a verified email: its email_verified_at
+	// equals signed_in_at. False for a record from before it was kept, and for one a write that did not prove it
+	// has since moved.
+	EmailVerified bool
+	SignedInAt    time.Time
+	DeactivatedAt *time.Time
 }
 
 // Inactive reports whether the directory counts the person as deactivated.
@@ -271,7 +275,7 @@ func (r SignInRecord) Inactive() bool { return r.DeactivatedAt != nil }
 // two expressions so the inactive rule and the email are defined once. $1 narrows to one principal when it
 // is not empty; $2 is the number of rows to read.
 const signInRecordRows = peopleDirectoryCTEs + `
-SELECT g.principal, g.email, g.groups, g.roles, g.truncated, g.signed_in_at, COALESCE(dir.email, ''), dir.deactivated_at
+SELECT g.principal, g.email, g.groups, g.roles, g.truncated, (g.email_verified_at IS NOT NULL AND g.email_verified_at = g.signed_in_at), g.signed_in_at, COALESCE(dir.email, ''), dir.deactivated_at
   FROM principal_groups g
   LEFT JOIN dir ON dir.principal = g.principal
  WHERE g.portal = '' AND ($1 = '' OR g.principal = $1)
@@ -281,7 +285,7 @@ SELECT g.principal, g.email, g.groups, g.roles, g.truncated, g.signed_in_at, COA
 func scanSignInRecord(row pgx.Row) (SignInRecord, error) {
 	var r SignInRecord
 	var groups, roles []byte
-	if err := row.Scan(&r.Principal, &r.Email, &groups, &roles, &r.Truncated, &r.SignedInAt, &r.DirectoryEmail, &r.DeactivatedAt); err != nil {
+	if err := row.Scan(&r.Principal, &r.Email, &groups, &roles, &r.Truncated, &r.EmailVerified, &r.SignedInAt, &r.DirectoryEmail, &r.DeactivatedAt); err != nil {
 		return SignInRecord{}, err
 	}
 	if err := json.Unmarshal(groups, &r.Groups); err != nil {
@@ -314,6 +318,11 @@ func GetSignInRecordQ(ctx context.Context, q Querier, principal string) (SignInR
 		return SignInRecord{}, ErrNotFound
 	}
 	return rows[0], nil
+}
+
+// GetSignInRecord is principal's sign-in record, with the roles claim kept beside the groups, or ErrNotFound.
+func (s PG) GetSignInRecord(ctx context.Context, principal string) (SignInRecord, error) {
+	return GetSignInRecordQ(ctx, s.Pool, principal)
 }
 
 // DirectoryDeactivatedAtQ is when the people directory deactivated principal, nil while they are active or

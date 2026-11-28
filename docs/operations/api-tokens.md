@@ -422,7 +422,7 @@ A service identity is automation that runs under its own name. It is not a perso
   - Capability grants and governance assignments bind to the `user` subject type with the subject `service:<name>`.
   - It has no groups, so only `all` and user-type rows reach it.
   - Its secrets live in its own namespace. An `owner_only` grant fails closed on its runs when it has stored nothing.
-  - Its ceiling is its user type and grants, and is not bounded by its sponsor's: whoever holds a service token acts with the service's reach.
+  - Its ceiling is its user type and grants. It is not bounded by its sponsor's unless the identity has `sponsor_cap`. Then each request is met with what the same request would give its sponsor: the unit the request names to run in and its workspace's unit apply to the sponsor too, and the sponsor's access is what their last sign-in derives, however long ago that sign-in was. A sponsor who has not signed in, would now be refused sign-in, or cannot run in that unit refuses the request (`service_sponsor_unresolved`); a request where the service's profile and the sponsor's have nothing in common is refused `service_sponsor_cap_conflict`. The cap needs single sign-on, so it cannot be turned on without it; if single sign-on is removed later, a capped identity's runs are not revived until the cap is turned off. An approval rule approves an egress host on a capped identity's run only when the sponsor is granted that host too. A re-check of a run's launch grants made on another person's request uses the identity's own grants. If sign-in requires a verified email or limits sign-in to listed email domains, a capped identity whose sponsor has no fresh record of the verified email is refused with `service_sponsor_unresolved` (cause `sign_in_refused`) until the sponsor signs in again. Each such sponsor must sign in once after the upgrade, because earlier sign-ins kept no record, and a sign-in recorded by an older replica during a rollback lapses it too. Without the cap, whoever holds a service token acts with the service's reach.
 - **Runs.**
   - A run it launches belongs to `service:<name>` and is never operator-owned. The sponsor is the run's accountable human.
   - The current sponsor can list, read and kill its runs, and nothing more: not the held approvals, sandbox files or run tokens.
@@ -441,6 +441,9 @@ A service identity is automation that runs under its own name. It is not a perso
 | An admin suspends it | Tokens refused; its live runs end. |
 | An admin retires it | Tokens revoked, its live runs ended and its stored credentials erased (`credential.erase`); the name stays taken. |
 | An admin retires it (inbound federation) | Its trusts are deleted with the tokens exchanged under them. |
+| The sponsor's access narrows (cap on) | The service is narrowed from its next request: launch, preview, queued start. A revive meets the sponsor's current denied hosts, placements, components and model providers, allowed macOS bases and required image signers. A running run keeps its policy. |
+| The request names a unit, or uses a workspace, its sponsor cannot run in (cap on) | Refused (`service_sponsor_unresolved`). |
+| The cap is turned off | Held for a second person when `WARDYN_GOVERNANCE_SECOND_HUMAN` is on, and applied when they approve. Turning it on applies at once. |
 
 - Rows a service's own request writes have actor type `service`, actor `service:<name>` and `data.sponsor` ([AUDIT-ACTIONS.md](../AUDIT-ACTIONS.md#service-identities)).
   - They name the service and its sponsor, not whoever holds the token.

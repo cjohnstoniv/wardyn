@@ -68,6 +68,7 @@ func serviceIdentityCreateCmd(client clientFn) *cobra.Command {
 	cmd.Flags().StringVar(&req.Sponsor, "sponsor", "", "the signed-in person who creates its tokens and sees its runs")
 	cmd.Flags().StringVar(&req.UserType, "user-type", "", "an existing user type; it sets what the identity may do")
 	cmd.Flags().StringVar(&req.Description, "description", "", "what it is for, at most 200 characters")
+	cmd.Flags().BoolVar(&req.SponsorCap, "sponsor-cap", false, "cap its reach by its sponsor's access")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit raw JSON")
 	return cmd
 }
@@ -116,11 +117,12 @@ func serviceIdentityGetCmd(client clientFn) *cobra.Command {
 
 func serviceIdentityUpdateCmd(client clientFn) *cobra.Command {
 	var description, sponsor string
-	var suspend, resume, asJSON bool
+	var suspend, resume, sponsorCap, asJSON bool
 	cmd := &cobra.Command{
-		Use: "update <name>", Short: "Change a service identity's description, sponsor or suspended state",
-		Long: `Change what you name: --description, --sponsor, and --suspend or --resume.
-Changing the sponsor revokes every token of the identity.`,
+		Use: "update <name>", Short: "Change a service identity's description, sponsor, suspended state or sponsor cap",
+		Long: `Change what you name: --description, --sponsor, --sponsor-cap, and --suspend or --resume.
+Changing the sponsor revokes every token of the identity.
+Turning the sponsor cap off waits for a second person's approval when WARDYN_GOVERNANCE_SECOND_HUMAN is on.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if suspend && resume {
@@ -134,11 +136,14 @@ Changing the sponsor revokes every token of the identity.`,
 			if flags.Changed("sponsor") {
 				req.Sponsor = &sponsor
 			}
+			if flags.Changed("sponsor-cap") {
+				req.SponsorCap = &sponsorCap
+			}
 			if suspend || resume {
 				req.Suspended = &suspend
 			}
-			if req.Description == nil && req.Sponsor == nil && req.Suspended == nil {
-				return fmt.Errorf("name what to change: --description, --sponsor, --suspend or --resume")
+			if req.Description == nil && req.Sponsor == nil && req.Suspended == nil && req.SponsorCap == nil {
+				return fmt.Errorf("name what to change: --description, --sponsor, --sponsor-cap, --suspend or --resume")
 			}
 			si, err := client().UpdateServiceIdentity(cmd.Context(), args[0], req)
 			if err != nil {
@@ -149,6 +154,7 @@ Changing the sponsor revokes every token of the identity.`,
 	}
 	cmd.Flags().StringVar(&description, "description", "", "what it is for, at most 200 characters")
 	cmd.Flags().StringVar(&sponsor, "sponsor", "", "the new sponsor; revokes every token of the identity")
+	cmd.Flags().BoolVar(&sponsorCap, "sponsor-cap", false, "true caps its reach by its sponsor's; false is held for a second person when four-eyes is on")
 	cmd.Flags().BoolVar(&suspend, "suspend", false, "refuse its tokens until resumed")
 	cmd.Flags().BoolVar(&resume, "resume", false, "accept its tokens again")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit raw JSON")
