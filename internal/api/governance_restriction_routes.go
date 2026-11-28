@@ -482,7 +482,7 @@ type restrictionChangePayload struct {
 // applyRestrictionChange applies a held restriction create, update or delete inside the decision
 // transaction: the target lock, the restriction as it now stands compared with what the proposal
 // reviewed (a create finds none under its id), then the write on q.
-func applyRestrictionChange(_ *Server, r *http.Request, q store.Querier, ch types.GovernanceChange) (govApplied, error) {
+func applyRestrictionChange(s *Server, r *http.Request, q store.Querier, ch types.GovernanceChange) (govApplied, error) {
 	ctx := r.Context()
 	var p restrictionChangePayload
 	if err := decodeHeldPayload(ch.Payload, &p); err != nil {
@@ -520,6 +520,11 @@ func applyRestrictionChange(_ *Server, r *http.Request, q store.Querier, ch type
 	held := *p.Write
 	if err := validateRestriction(&held); err != nil {
 		return govApplied{}, writeRefusal(http.StatusUnprocessableEntity, reasonRestrictionInvalid, "%s", err.Error())
+	}
+	if b := held.Limits.RequiredImageSigners; b != nil {
+		if msg := s.requiredImageSignersRefusal(ctx, "limits.required_image_signers", *b); msg != "" {
+			return govApplied{}, writeRefusal(http.StatusUnprocessableEntity, reasonRestrictionInvalid, "%s", msg)
+		}
 	}
 	saved, err := store.PutRestrictionQ(ctx, q, types.Restriction{ID: p.ID, Name: held.Name, Spec: held.Spec, Limits: held.Limits,
 		Contact: held.Contact, Members: held.Members}, ch.ProposedBy)
