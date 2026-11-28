@@ -490,6 +490,18 @@ describe("RecordingScreen — paging (#159)", () => {
 
   const more = () => screen.getByRole("button", { name: "Search 100 more runs" });
 
+  it("a later page's fresh row replaces the held one, so a recording that became available is shown once", async () => {
+    listRunsMock.mockResolvedValueOnce(page([run("run_1", { task: "fix the leak" })], true));
+    listRunsMock.mockResolvedValueOnce(page([recorded("run_1", { task: "fix the leak" })], false));
+    renderScreen();
+
+    await screen.findByText("No recordings in your newest run");
+    fireEvent.click(more());
+
+    await screen.findByText("fix the leak");
+    expect(screen.getAllByText("fix the leak")).toHaveLength(1);
+  });
+
   it("#2522: a page made only of rows already shown still advances, so the next click reaches the older rows", async () => {
     listRunsMock.mockResolvedValueOnce(page([recorded("run_1", { task: "fix the leak" })], true));
     listRunsMock.mockResolvedValueOnce(page([recorded("run_1", { task: "fix the leak" })], true));

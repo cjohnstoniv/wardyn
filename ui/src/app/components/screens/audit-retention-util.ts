@@ -33,11 +33,6 @@ export function cutoffLabel(iso: string): string {
   return `${dayLabel(iso)}, ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}${fraction} UTC`;
 }
 
-/** The legacy partition ends where the log started splitting by month. */
-export function legacyDate(p: AuditRetentionPartition, cutover: string): string {
-  return dayLabel(p.hi ?? cutover);
-}
-
 /** The legacy partition's exclusive upper bound, to the second. */
 export function legacyCutoff(p: AuditRetentionPartition, cutover: string): string {
   return cutoffLabel(p.hi ?? cutover);
@@ -45,7 +40,7 @@ export function legacyCutoff(p: AuditRetentionPartition, cutover: string): strin
 
 /** A partition's "Covers" text: its month, or everything before the cutover for the legacy one. */
 export function coversLabel(p: AuditRetentionPartition, cutover: string): string {
-  return p.lo ? monthLabel(p.lo) : RETENTION.COVERS_LEGACY(legacyDate(p, cutover));
+  return p.lo ? monthLabel(p.lo) : RETENTION.COVERS_LEGACY(legacyCutoff(p, cutover));
 }
 
 /** Fetches one partition's archive and hands it to the browser as a file. */

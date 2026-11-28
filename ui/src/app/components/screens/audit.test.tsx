@@ -43,6 +43,9 @@ vi.mock("../../lib/api/health", () => ({
   },
 }));
 
+// The Retention view reads its own endpoints; the tab panel around it is what these cases are about.
+vi.mock("./audit-retention", () => ({ AuditRetention: () => <p>retention view</p> }));
+
 import { AuditScreen } from "./audit";
 import { STATES } from "../wardyn/states";
 import { HttpError } from "../../lib/api/core";
@@ -939,5 +942,32 @@ describe("AuditScreen", { timeout: 15_000 }, () => {
     expect(await screen.findByText("Failed egress to flaky.example.com:443")).toHaveClass("sm:min-w-[10rem]");
     // Below sm the wrapper's own minimum keeps the sentence from collapsing and wraps the row instead.
     expect(screen.getByText("Failed egress to flaky.example.com:443").parentElement).toHaveClass("min-w-[12rem]");
+  });
+});
+
+describe("AuditScreen: the tabs control the panels they name", () => {
+  it("each selected tab's aria-controls names a tabpanel in the document", async () => {
+    listAuditMock.mockResolvedValue([]);
+    const { OperatorProvider } = await import("../wardyn/operator-context");
+    render(
+      <MemoryRouter>
+        <OperatorProvider operator={false} securityOperator={true}>
+          <AuditScreen />
+        </OperatorProvider>
+      </MemoryRouter>,
+    );
+    const panelOf = (tab: HTMLElement) => {
+      const id = tab.getAttribute("aria-controls") ?? "";
+      const panel = id ? document.getElementById(id) : null;
+      expect(panel, `aria-controls ${JSON.stringify(id)} names an element`).not.toBeNull();
+      expect(panel).toHaveAttribute("role", "tabpanel");
+    };
+    const events = await screen.findByRole("tab", { name: "Events" });
+    expect(events).toHaveAttribute("aria-selected", "true");
+    panelOf(events);
+    await userEvent.click(screen.getByRole("tab", { name: "Retention" }));
+    const retention = await screen.findByRole("tab", { name: "Retention", selected: true });
+    panelOf(retention);
+    expect(await screen.findByText("retention view")).toBeInTheDocument();
   });
 });
