@@ -40,6 +40,7 @@ import { ADO } from "../../lib/ado-entra-copy";
 import { APPROVALS } from "../../lib/approvals-copy";
 import { OIDC_HOLD_LANE, REAUTH_ROW, REAUTH_HEADING, REAUTH_SIGNED_IN_TOAST } from "./model-access-copy";
 import { OIDC_SIGN_IN } from "./copy/oidc-signin";
+import { aboveCap } from "./reason-dialog";
 import { useShellSetupStatus } from "./model-access-context";
 import { approvals as api } from "../../lib/api/approvals";
 import { HttpError, isAlreadyDecided } from "../../lib/api/core";
@@ -262,13 +263,43 @@ export function LiveApprovals({
   // its dependency list would rebuild the poll on every tick that changed a row.
   const lastReauthIDs = React.useRef<string[]>([]);
 
+  // The newest approvals answer received, kept apart from the rendered rows so a decision can be checked against the
+  // latest cap before React has rendered it. Each refresh takes a number when it starts, and an answer lands (here, in
+  // the rows and in the deny-target filter) only when its number is above the last one that landed, so an older late
+  // answer never undoes a narrowing. A click whose handler runs before the answer has returned is covered by the
+  // server's own cap only.
+  const latestRows = React.useRef<ApprovalRequest[]>([]);
+  const refreshSeq = React.useRef(0);
+  const landedSeq = React.useRef(0);
+  const latestCap = (id: string): ApprovalScope | undefined => latestRows.current.find((x) => x.id === id)?.max_scope;
+
   const refresh = React.useCallback(async () => {
+    const seq = ++refreshSeq.current;
     try {
       // Scoped SERVER-side (?run_id=): the un-scoped PENDING list is capped at
       // LIST_LIMIT over a requested_at DESC read, so filtering it here would
       // lose this run's holds behind a busy fleet — approvals.ts's
       // listApprovals comment and internal/api/approvals.go:56-61.
       const all = await api.listApprovals("PENDING", runId);
+      // run_id is a belt-and-braces no-op now that the fetch above carries ?run_id=; it stays so a backend that
+      // ignored the predicate cannot surface another run's holds on this run's strip.
+      const rows = all.filter(
+        (a) =>
+          a.run_id === runId &&
+          (stripCarries(a) ||
+            (a.kind === "credential" && !!carryCredentialKinds?.includes(credentialKind(a.requested_scope)))),
+      );
+      // Everything that decides what the operator sees and may send lands here, before the re-auth read below can delay
+      // it: the ref takes the answer only if it is newer than the last one it took, and the rows (and the deny
+      // confirmation's check that its request is still pending) only if it is the one the ref holds.
+      if (seq > landedSeq.current) {
+        landedSeq.current = seq;
+        latestRows.current = rows;
+        // A deny confirmation for a request that is no longer pending (decided elsewhere, expired, run ended) must
+        // not wait to reopen for it when the next row arrives.
+        setDenyTarget((t) => (t && all.some((a) => a.id === t.request.id) ? t : null));
+        setPending(rows);
+      }
       // egress_domain + tool_call: both park the run live, so both belong on the
       // surface the human is already watching. tool_call gained its first
       // producer with the toolgate (a `hold` run raises one per mutating tool
@@ -311,20 +342,6 @@ export function LiveApprovals({
           // A failed read is not a reason to claim anything happened.
         }
       }
-      // A deny confirmation for a request that is no longer pending (decided elsewhere, expired, run ended) must
-      // not wait to reopen for it when the next row arrives.
-      setDenyTarget((t) => (t && all.some((a) => a.id === t.request.id) ? t : null));
-      setPending(
-        all.filter(
-          // run_id is a belt-and-braces no-op now that the fetch above carries
-          // ?run_id=; it stays so a backend that ignored the predicate cannot
-          // surface another run's holds on this run's strip.
-          (a) =>
-            a.run_id === runId &&
-            (stripCarries(a) ||
-              (a.kind === "credential" && !!carryCredentialKinds?.includes(credentialKind(a.requested_scope)))),
-        ),
-      );
       setPollError(false);
     } catch {
       // transient poll error — keep the last pending snapshot, but flag it so
@@ -363,10 +380,13 @@ export function LiveApprovals({
     }
   };
   const canDecide = (a: ApprovalRequest) => (a.decidable ?? canDecideApproval(securityOperator, a.kind, a)) && !adminOnly.has(a.id);
-  const decide = async (a: ApprovalRequest, approve: boolean, scope: ApprovalScope = "run", until?: string) => {
+  // scope is undefined for the bare Approve, which sends no scope and leaves the choice to the server.
+  const decide = async (a: ApprovalRequest, approve: boolean, scope?: ApprovalScope, until?: string) => {
+    // A chosen scope (an explicit This run too) is checked against the newest cap received: above it, nothing is sent.
+    if (scope !== undefined && a.kind === "egress_domain" && aboveCap(scope, latestCap(a.id))) return;
     setBusy(a.id);
     try {
-      const args = decisionArgs(scope, until);
+      const args = decisionArgs(scope ?? "run", until);
       if (approve) {
         // The SERVER writes the durable echo: approving a verify session's
         // egress request lands the host as an egress: requirement row in that
@@ -422,6 +442,11 @@ export function LiveApprovals({
 
   const confirmDeny = async () => {
     if (!denyTarget) return;
+    // The cap may have tightened since the dialog opened: narrow to Once and show its text before anything is sent.
+    if (denyTarget.request.kind === "egress_domain" && aboveCap(denyTarget.scope, latestCap(denyTarget.request.id))) {
+      setDenyTarget((t) => t && { ...t, scope: "once", until: undefined });
+      return;
+    }
     await decide(denyTarget.request, false, denyTarget.scope, denyTarget.until);
     setDenyTarget(null);
   };
@@ -673,6 +698,8 @@ export function LiveApprovals({
                 hasWorkspace={hasWorkspace}
                 securityOperator={securityOperator}
                 hideAlways={!!mcpSandbox}
+                maxScope={a.max_scope}
+                latestCap={() => latestCap(a.id)}
                 triggerClassName="rounded-l-none"
                 onPick={(scope, until) => decide(a, true, scope, until)}
               />
@@ -682,7 +709,8 @@ export function LiveApprovals({
               variant="outline"
               className={scoped ? "h-7 ml-1 rounded-r-none border-r-0" : "h-7 ml-1"}
               disabled={!canDecide(a) || busy === a.id}
-              onClick={() => setDenyTarget({ request: a, scope: "run" })}
+              // A row capped below This run is denied for Once: Until would need an expiry the bare button has no picker for.
+              onClick={() => setDenyTarget({ request: a, scope: scoped && aboveCap("run", a.max_scope) ? "once" : "run" })}
             >
               {busy === a.id && decidingSpinner ? (
                 <Loader2 className="size-3.5 animate-spin" />
@@ -697,6 +725,8 @@ export function LiveApprovals({
                 hasWorkspace={hasWorkspace}
                 securityOperator={securityOperator}
                 hideAlways={!!mcpSandbox}
+                maxScope={a.max_scope}
+                latestCap={() => latestCap(a.id)}
                 triggerClassName="rounded-l-none"
                 onPick={(scope, until) => setDenyTarget({ request: a, scope, until })}
               />
