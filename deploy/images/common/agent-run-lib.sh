@@ -1061,8 +1061,15 @@ harness_session_record() {
         line="{\"harness\":\"$h\",\"run_id\":\"$run\",\"conversation_id\":\"$id\",\"project_path\":\"$pp\"}"
     fi
     mkdir -p "$hd" || return 1
+    # The rename must land on the file itself: a directory, symlink or other non-file at session.json would take the
+    # temp file inside it or follow it, so it is refused before, and the result checked after.
+    if [[ -L "$hd/session.json" || ( -e "$hd/session.json" && ! -f "$hd/session.json" ) ]]; then
+        echo "agent-run: could not record the harness session: session.json is not a regular file" >&2
+        return 1
+    fi
     tmp="$(umask 077; mktemp "$hd/.session.json.XXXXXX" 2>/dev/null)" || return 1
-    if ! { printf '%s\n' "$line" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$hd/session.json"; }; then
+    if ! { printf '%s\n' "$line" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$hd/session.json"; } ||
+        [[ -e "$tmp" || -L "$hd/session.json" || ! -f "$hd/session.json" ]]; then
         rm -f "$tmp"
         echo "agent-run: could not record the harness session" >&2
         return 1

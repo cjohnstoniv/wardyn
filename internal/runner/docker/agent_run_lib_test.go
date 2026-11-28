@@ -549,3 +549,33 @@ func TestRevive_ResumesById_ReusedDrive(t *testing.T) {
 		}
 	}
 }
+
+// TestAgentRunAtPause_RecordIsADirectory: a directory (or a symlink) at session.json is refused before the rename,
+// with the transcript still readable: no record is printed and --at-pause exits 4, which the pause reads as not
+// resumable.
+func TestAgentRunAtPause_RecordIsADirectory(t *testing.T) {
+	for _, plant := range []string{"directory", "symlink"} {
+		e := newHarnessEnv(t)
+		e.write(e.rel()+"claude/projects/p/"+harnessConvID+".jsonl", "{}\n", 0o600)
+		rec := filepath.Join(e.home, e.rel(), "session.json")
+		var err error
+		if plant == "directory" {
+			err = os.Mkdir(rec, 0o755)
+		} else {
+			err = os.Symlink(filepath.Join(t.TempDir(), "elsewhere.json"), rec)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := e.agentRun("claude-code", "--at-pause")
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) || ee.ExitCode() != 4 || strings.Contains(out, `"conversation_id":"`+harnessConvID+`"`) {
+			t.Fatalf("%s at session.json: --at-pause = %v %q; want exit 4 and no record", plant, err, out)
+		}
+		if plant == "directory" {
+			if entries, _ := os.ReadDir(rec); len(entries) != 0 {
+				t.Fatalf("the record landed inside the directory: %v", entries)
+			}
+		}
+	}
+}
