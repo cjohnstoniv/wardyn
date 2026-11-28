@@ -119,6 +119,30 @@ func TestLogoutQueue_BoundDedupAndPrecheck(t *testing.T) {
 	}
 }
 
+// The 503 body is exact for a held logout and for an overflow.
+func TestLogoutQueue_503BodyExact(t *testing.T) {
+	p := newPendingEnv(t)
+	h := p.auth.BackchannelLogoutHandler(isReserved, nil)
+	if writoidc.LogoutQueueCap != 256 {
+		t.Fatalf("LogoutQueueCap = %d; the 503 text says 256", writoidc.LogoutQueueCap)
+	}
+	const heldBody = `{"error":"temporarily_unavailable","error_description":"this logout is not applied yet: the identity provider has not been reached since this server started, so the logout is held, not applied; keep retrying until you get a success; this server holds at most 256 logouts in memory and a restart loses them"}` + "\n"
+	const fullBody = `{"error":"temporarily_unavailable","error_description":"this logout is not applied yet and was not held: the held-logout queue is full; keep retrying until you get a success; this server holds at most 256 logouts in memory and a restart loses them"}` + "\n"
+	w := holdToken(t, h, p.env.tokenWithJTI(t, "u0", "j0"))
+	wantStatus(t, "held", w, http.StatusServiceUnavailable)
+	if got := w.Body.String(); got != heldBody {
+		t.Errorf("held body = %q, want %q", got, heldBody)
+	}
+	for i := 1; i < writoidc.LogoutQueueCap; i++ {
+		holdToken(t, h, p.env.tokenWithJTI(t, fmt.Sprintf("u%d", i), fmt.Sprintf("j%d", i)))
+	}
+	w = holdToken(t, h, p.env.tokenWithJTI(t, "overflow", "jo"))
+	wantStatus(t, "overflow", w, http.StatusServiceUnavailable)
+	if got := w.Body.String(); got != fullBody {
+		t.Errorf("overflow body = %q, want %q", got, fullBody)
+	}
+}
+
 // P4: the same raw token twice is one entry and one event.
 func TestLogoutQueue_DuplicateRawTokenAddsNothing(t *testing.T) {
 	p := newPendingEnv(t)
