@@ -105,8 +105,11 @@ func (s *Server) handleSynthesizeProfile(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	obs := recordmode.Capture(events, confined, s.kernelWindow(ctx, run))
-	// The response returns these attributed observations, so a server's mint is never shown as the agent's.
-	obs, mintWarns := recordmode.AttributeMints(obs, s.runServerGrants(ctx, id))
+	var mintWarns []string
+	if len(obs.MintedGrantIDs) > 0 { // only an unstamped mint needs the servers' grants read
+		// The response returns these attributed observations, so a server's mint is never shown as the agent's.
+		obs, mintWarns = recordmode.AttributeMints(obs, s.runServerGrants(ctx, id))
+	}
 	synth, synthWarns := recordmode.Synthesize(obs, grants, run)
 	synthWarns = append(mintWarns, synthWarns...)
 
@@ -209,8 +212,9 @@ func (s *Server) handleSynthesizeProfile(w http.ResponseWriter, r *http.Request)
 }
 
 // runServerGrants is what a synthesis knows of the grants runID's MCP servers hold, which decides whose an
-// unstamped mint was. A store that keeps no server rows, or a failed read, is unknown, never an empty set
-// (unlike mcpSandboxRowsOf): an empty set would credit the agent with every server's mint.
+// unstamped mint was. A store that keeps no server rows, a failed read, or a run gone after an empty read is
+// unknown, never an empty set (unlike mcpSandboxRowsOf): an empty set would credit the agent with every server's
+// mint.
 func (s *Server) runServerGrants(ctx context.Context, runID uuid.UUID) recordmode.MintAttribution {
 	st, ok := s.cfg.Store.(store.RunMCPSandboxStore)
 	if !ok {
@@ -220,6 +224,14 @@ func (s *Server) runServerGrants(ctx context.Context, runID uuid.UUID) recordmod
 	if err != nil {
 		slog.WarnContext(ctx, "profile: the run's MCP server rows could not be read; its minted grants are not attributed", slog.Any("err", err))
 		return recordmode.UnknownServerGrants("the run's MCP server records could not be read")
+	}
+	if len(rows) == 0 {
+		// Empty is a run with no server only while the run is there: retention deletes a run with its server
+		// rows, and for good, so a run found after the read had none when it was read.
+		if _, err := s.cfg.Store.GetRun(ctx, runID); err != nil {
+			slog.WarnContext(ctx, "profile: the run could not be read after its MCP server rows read empty; its minted grants are not attributed", slog.Any("err", err))
+			return recordmode.UnknownServerGrants("the run could not be found again after its MCP server records read empty")
+		}
 	}
 	var ids []uuid.UUID
 	for _, row := range rows {
