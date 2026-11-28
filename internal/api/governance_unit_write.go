@@ -370,7 +370,7 @@ func (s *Server) writeGovernanceUnit(w http.ResponseWriter, r *http.Request, id 
 	}
 	var effective *ResolvedUnit
 	var held *heldUnitWrite
-	putCreates := false
+	putCreates, created := false, false
 	createdBy := principalFromRequest(r)
 	heldReq := req
 	saved, err := write(r.Context(), id, func(q store.Querier) store.GovernanceUnitBuild {
@@ -392,6 +392,7 @@ func (s *Server) writeGovernanceUnit(w http.ResponseWriter, r *http.Request, id 
 			effective = res
 			// A unit admin's new unit is empty, so it binds nobody and applies directly (DESIGN-TREE §5.2).
 			newUnit := !slices.ContainsFunc(all, func(x types.GovernanceUnit) bool { return x.ID == id })
+			created = newUnit
 			if err != nil || mode != govQueue || (unitAdmin && newUnit) {
 				return p, err
 			}
@@ -431,8 +432,13 @@ func (s *Server) writeGovernanceUnit(w http.ResponseWriter, r *http.Request, id 
 		return
 	}
 	data := s.unitWriteSuccessData(r, id, saved, effective, unitAdmin, putCreates)
-	// A save applied here makes no change record, so the mark rides this row alone.
-	s.stampAssistantProvenance(r, data, govKindUnit, "update", saved.ID.String())
+	// A save applied here makes no change record, so the mark rides this row alone. A new unit is a create, drafted
+	// in a session with no id, as a held one is (holdUnitWrite).
+	op := "update"
+	if created {
+		op = "create"
+	}
+	s.stampAssistantProvenance(r, data, govKindUnit, op, saved.ID.String())
 	s.recordAudit(r.Context(), s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
 		"governance.unit.write", saved.ID.String(), "success", mustJSON(data)))
 	if mode == govBypass {

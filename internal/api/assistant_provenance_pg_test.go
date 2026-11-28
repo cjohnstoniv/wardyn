@@ -3,8 +3,8 @@
 
 package api
 
-// The assistant draft mark on the four saves it covers and on a unit save applied directly, on a real Postgres:
-// the value table, the stored column, and that a marked save is judged exactly as an unmarked one. Guarded by
+// The assistant draft mark on the four saves it covers, on a unit save applied directly and on a new unit, on a
+// real Postgres: the value table, the stored column, and that a marked save is judged exactly as an unmarked one. Guarded by
 // WARDYN_TEST_PG: skipped cleanly when unset, must PASS when set.
 
 import (
@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
+	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -53,7 +54,7 @@ func (f *draftFixture) fresh(prefix string) string {
 }
 
 // doSSOHeader is doSSO with one request header.
-func doSSOHeader(t *testing.T, f *draftFixture, method, path string, c *http.Cookie, header, body string) *httptest.ResponseRecorder {
+func doSSOHeader(t *testing.T, srv *Server, method, path string, c *http.Cookie, header, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
 	r.AddCookie(c)
@@ -61,7 +62,7 @@ func doSSOHeader(t *testing.T, f *draftFixture, method, path string, c *http.Coo
 		r.Header.Set(assistantSessionHeader, header)
 	}
 	w := httptest.NewRecorder()
-	panicFails(t, f.srv.Handler()).ServeHTTP(w, r)
+	panicFails(t, srv.Handler()).ServeHTTP(w, r)
 	return w
 }
 
@@ -89,7 +90,7 @@ func (f *draftFixture) auditData(t *testing.T, action, target string) map[string
 func draftRoutes() []draftRoute {
 	newName := func(f *draftFixture) string { return f.fresh("prov") }
 	templateSave := func(t *testing.T, f *draftFixture, c *http.Cookie, header, method, path string, body string, wantStatus int, action string) draftSaved {
-		w := doSSOHeader(t, f, method, path, c, header, body)
+		w := doSSOHeader(t, f.srv, method, path, c, header, body)
 		if w.Code != wantStatus {
 			t.Fatalf("%s %s = %d %s, want %d", method, path, w.Code, w.Body, wantStatus)
 		}
@@ -100,7 +101,7 @@ func draftRoutes() []draftRoute {
 		{name: "run", role: oidc.RoleUser, kind: types.AssistantTargetRun,
 			prepare: func(*testing.T, *draftFixture, string, *http.Cookie) string { return "" },
 			save: func(t *testing.T, f *draftFixture, c *http.Cookie, header, _ string) draftSaved {
-				w := doSSOHeader(t, f, http.MethodPost, "/api/v1/runs", c, header, `{"agent":"claude-code","task":"t"}`)
+				w := doSSOHeader(t, f.srv, http.MethodPost, "/api/v1/runs", c, header, `{"agent":"claude-code","task":"t"}`)
 				run := mustCreated(t, w)
 				f.dispatched(t, run.ID)
 				warnings, _ := json.Marshal(run.Warnings)
@@ -113,7 +114,7 @@ func draftRoutes() []draftRoute {
 			}},
 		{name: "template-update", role: oidc.RoleUser, kind: types.AssistantTargetTemplate,
 			prepare: func(t *testing.T, f *draftFixture, _ string, c *http.Cookie) string {
-				w := doSSOHeader(t, f, http.MethodPost, "/api/v1/templates", c, "", templateSaveBody("person", "", newName(f)))
+				w := doSSOHeader(t, f.srv, http.MethodPost, "/api/v1/templates", c, "", templateSaveBody("person", "", newName(f)))
 				if w.Code != http.StatusCreated {
 					t.Fatalf("seed the template = %d %s", w.Code, w.Body)
 				}
@@ -133,7 +134,7 @@ func draftRoutes() []draftRoute {
 				if err != nil {
 					t.Fatalf("read the unit: %v", err)
 				}
-				w := doSSOHeader(t, f, http.MethodPut, "/api/v1/governance/units/"+key, c, header, profileBody(u.Name, "pypi.org", "api.anthropic.com"))
+				w := doSSOHeader(t, f.srv, http.MethodPut, "/api/v1/governance/units/"+key, c, header, profileBody(u.Name, "pypi.org", "api.anthropic.com"))
 				if w.Code != http.StatusAccepted {
 					t.Fatalf("held unit save = %d %s, want 202", w.Code, w.Body)
 				}
@@ -329,83 +330,184 @@ func TestPG_AssistantProvenanceValue(t *testing.T) {
 	}
 }
 
+// draftUnitEnv is the unit-admin tree with the assistant on and a runner for its runs, so a session opens through
+// POST /assistant/preview and POST /assistant/sessions, as the console opens one.
+func draftUnitEnv(t *testing.T, secondHuman bool) *assistantPGEnv {
+	t.Helper()
+	return newAssistantPGEnv(t, newUnitAdminEnv(t, secondHuman, func(c *Config) {
+		c.Runner = &fakeRunner{}
+		c.Secrets = &memSecrets{m: map[string][]byte{}}
+		c.MaskRegistry = secretmask.NewRegistry()
+	}))
+}
+
+// openUnitSession opens c's compose session on unit key through the routes the console calls: the preview, then
+// the start with its digest. An empty key is a new unit's draft. It answers the session's id.
+func openUnitSession(t *testing.T, a *assistantPGEnv, c *http.Cookie, key string) uuid.UUID {
+	t.Helper()
+	target := types.AssistantTarget{Kind: types.AssistantTargetUnit, ID: key}
+	body := func(v any) string {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	w := a.call(c, http.MethodPost, "/api/v1/assistant/preview", body(assistantPreviewRequest{Purpose: types.AssistantCompose, Target: target}))
+	var preview types.AssistantPreview
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &preview) != nil || preview.Digest == "" {
+		t.Fatalf("preview of unit %q = %d %s, want 200", key, w.Code, w.Body)
+	}
+	w = a.call(c, http.MethodPost, "/api/v1/assistant/sessions", body(assistantCreateRequest{Purpose: types.AssistantCompose, Target: target, PreviewDigest: preview.Digest}))
+	var sess assistantSessionView
+	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &sess) != nil || sess.ID == uuid.Nil {
+		t.Fatalf("start a session on unit %q = %d %s, want 201", key, w.Code, w.Body)
+	}
+	return sess.ID
+}
+
+// unitWriteRow is the data of the governance.unit.write row on id.
+func unitWriteRow(t *testing.T, a *assistantPGEnv, id uuid.UUID) map[string]any {
+	t.Helper()
+	for _, ev := range a.audits("governance.unit.write") {
+		if ev.Target == id.String() {
+			row := map[string]any{}
+			if err := json.Unmarshal(ev.Data, &row); err != nil {
+				t.Fatalf("decode the row: %v", err)
+			}
+			return row
+		}
+	}
+	t.Fatalf("no governance.unit.write row on %s", id)
+	return nil
+}
+
+// draftMarked checks an audit row's mark: by is empty for none.
+func draftMarked(t *testing.T, row map[string]any, session uuid.UUID, by string) {
+	t.Helper()
+	if by == "" {
+		if _, ok := row["drafted_with_ai"]; ok {
+			t.Errorf("the row is marked: %v", row)
+		}
+		return
+	}
+	if row["drafted_with_ai"] != true || row["assistant_session"] != session.String() || row["detected_by"] != by {
+		t.Errorf("the row = %v, want session %s detected by %s", row, session, by)
+	}
+}
+
 // A unit save applied directly makes no change record, so the mark rides its audit row alone, whatever the
-// switch says: off, or on for a unit admin's exempt save and new unit.
+// switch says: off, or on for a unit admin's exempt save. An update is marked only from a session on its own
+// unit. Every session here is opened through the routes the console calls.
 func TestPG_AssistantProvenanceDirectWrite(t *testing.T) {
-	save := func(t *testing.T, e *unitAdminEnv, c *http.Cookie, header string, id uuid.UUID, body string) map[string]any {
+	update := func(t *testing.T, a *assistantPGEnv, c *http.Cookie, header string, id uuid.UUID, body string) map[string]any {
 		t.Helper()
-		r := httptest.NewRequest(http.MethodPut, "/api/v1/governance/units/"+id.String(), strings.NewReader(body))
-		r.AddCookie(c)
-		if header != "" {
-			r.Header.Set(assistantSessionHeader, header)
+		w := doSSOHeader(t, a.srv, http.MethodPut, "/api/v1/governance/units/"+id.String(), c, header, body)
+		if w.Code != http.StatusOK {
+			t.Fatalf("direct unit save = %d %s, want 200", w.Code, w.Body)
 		}
-		w := httptest.NewRecorder()
-		panicFails(t, e.srv.Handler()).ServeHTTP(w, r)
-		if w.Code != http.StatusOK && w.Code != http.StatusCreated {
-			t.Fatalf("direct unit save = %d %s, want it applied", w.Code, w.Body)
+		return unitWriteRow(t, a, id)
+	}
+	t.Run("switch-off-header-own-unit", func(t *testing.T) {
+		a := draftUnitEnv(t, false)
+		sess := openUnitSession(t, a, a.alice, a.a.ID.String())
+		draftMarked(t, update(t, a, a.alice, sess.String(), a.a.ID, a.restate(a.a, nil)), sess, draftedByHeader)
+	})
+	t.Run("switch-off-no-header", func(t *testing.T) {
+		a := draftUnitEnv(t, false)
+		openUnitSession(t, a, a.alice, a.a.ID.String())
+		draftMarked(t, update(t, a, a.alice, "", a.a.ID, a.restate(a.a, nil)), uuid.Nil, "")
+	})
+	t.Run("switch-off-other-unit", func(t *testing.T) {
+		a := draftUnitEnv(t, false)
+		sess := openUnitSession(t, a, a.alice, a.a2.ID.String())
+		draftMarked(t, update(t, a, a.alice, sess.String(), a.a.ID, a.restate(a.a, nil)), uuid.Nil, "")
+	})
+	t.Run("switch-off-new-unit-session-on-update", func(t *testing.T) {
+		a := draftUnitEnv(t, false)
+		sess := openUnitSession(t, a, a.alice, "")
+		draftMarked(t, update(t, a, a.alice, sess.String(), a.a.ID, a.restate(a.a, nil)), uuid.Nil, "")
+	})
+	t.Run("switch-on-unit-admin-narrowing-header", func(t *testing.T) {
+		a := draftUnitEnv(t, true)
+		sess := openUnitSession(t, a, a.adminA, a.a1.ID.String())
+		body := uaUnitBody("ua-a1", a.a.ID, uaDomains("pypi.org"), nil)
+		draftMarked(t, update(t, a, a.adminA, sess.String(), a.a1.ID, body), sess, draftedByHeader)
+	})
+}
+
+// A new unit has no id until the server gives it one, so its draft is the person's own unit session opened with
+// no id, through the routes the console calls. A held create stores that session and marks its proposal row; a
+// unit admin's new unit, applied directly, marks its write row. A session on an existing unit, or another
+// person's new-unit session, marks neither.
+func TestPG_AssistantProvenanceNewUnit(t *testing.T) {
+	post := func(t *testing.T, a *assistantPGEnv, c *http.Cookie, header, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		return doSSOHeader(t, a.srv, http.MethodPost, "/api/v1/governance/units", c, header, body)
+	}
+	held := func(t *testing.T, a *assistantPGEnv, header string) (types.GovernanceChange, map[string]any) {
+		t.Helper()
+		ch := a.pending(post(t, a, a.alice, header, profileBody(a.fresh("prov-new"), "pypi.org")))
+		if ch.Op != "create" {
+			t.Fatalf("the held change's op = %q, want create", ch.Op)
 		}
-		for _, ev := range e.audits("governance.unit.write") {
-			if ev.Target == id.String() {
+		stored, err := a.pg.GetGovernanceChange(context.Background(), ch.ID)
+		if err != nil {
+			t.Fatalf("read the change: %v", err)
+		}
+		for _, ev := range a.audits("governance.change.propose") {
+			if ev.Target == ch.ID.String() {
 				row := map[string]any{}
 				if err := json.Unmarshal(ev.Data, &row); err != nil {
 					t.Fatalf("decode the row: %v", err)
 				}
-				return row
+				return stored, row
 			}
 		}
-		t.Fatalf("no governance.unit.write row on %s", id)
-		return nil
+		t.Fatalf("no governance.change.propose row on %s", ch.ID)
+		return stored, nil
 	}
-	session := func(t *testing.T, e *unitAdminEnv, person, key string) uuid.UUID {
+	direct := func(t *testing.T, a *assistantPGEnv, header string) map[string]any {
 		t.Helper()
-		id := uuid.New()
-		_, err := e.pg.CreateAssistantSession(context.Background(), types.AssistantSession{ID: id, Principal: person, Email: person + "@corp.example",
-			Role: oidc.RoleUser, Groups: []string{}, Purpose: types.AssistantCompose, TargetKind: types.AssistantTargetUnit, TargetKey: key,
-			Binding: types.AssistantBinding{ProviderID: "a", ProviderUID: "uid-a", Model: "m1"}, State: types.AssistantSessionFetching})
-		if err != nil {
-			t.Fatalf("seed the session: %v", err)
+		w := post(t, a, a.adminA, header, uaUnitBody(a.fresh("ua-new"), a.a.ID, map[string]any{}, nil))
+		var body governanceUnitResponse
+		if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &body) != nil || body.Unit.ID == uuid.Nil {
+			t.Fatalf("a unit admin's new unit = %d %s, want 201", w.Code, w.Body)
 		}
-		return id
+		return unitWriteRow(t, a, body.Unit.ID)
 	}
-	marked := func(t *testing.T, row map[string]any, session uuid.UUID, by string) {
-		t.Helper()
-		if by == "" {
-			if _, ok := row["drafted_with_ai"]; ok {
-				t.Errorf("the row is marked: %v", row)
-			}
-			return
+	t.Run("held-create-own-new-unit-session", func(t *testing.T) {
+		a := draftUnitEnv(t, true)
+		sess := openUnitSession(t, a, a.alice, "")
+		stored, row := held(t, a, sess.String())
+		if stored.DraftedWithSession == nil || *stored.DraftedWithSession != sess {
+			t.Errorf("the change stored session %v, want %s", stored.DraftedWithSession, sess)
 		}
-		if row["drafted_with_ai"] != true || row["assistant_session"] != session.String() || row["detected_by"] != by {
-			t.Errorf("the row = %v, want session %s detected by %s", row, session, by)
+		draftMarked(t, row, sess, draftedByHeader)
+	})
+	t.Run("unit-admin-direct-create-own-new-unit-session", func(t *testing.T) {
+		a := draftUnitEnv(t, true)
+		sess := openUnitSession(t, a, a.adminA, "")
+		draftMarked(t, direct(t, a, sess.String()), sess, draftedByHeader)
+	})
+	t.Run("held-create-another-persons-new-unit-session", func(t *testing.T) {
+		a := draftUnitEnv(t, true)
+		sess := openUnitSession(t, a, a.bob, "")
+		stored, row := held(t, a, sess.String())
+		if stored.DraftedWithSession != nil {
+			t.Errorf("the change stored session %s, want none", stored.DraftedWithSession)
 		}
-	}
-	t.Run("switch-off-header-own-unit", func(t *testing.T) {
-		e := newUnitAdminEnv(t, false)
-		sess := session(t, e, govSubAlice, e.a.ID.String())
-		marked(t, save(t, e, e.alice, sess.String(), e.a.ID, e.restate(e.a, nil)), sess, draftedByHeader)
+		draftMarked(t, row, uuid.Nil, "")
 	})
-	t.Run("switch-off-no-header", func(t *testing.T) {
-		e := newUnitAdminEnv(t, false)
-		session(t, e, govSubAlice, e.a.ID.String())
-		marked(t, save(t, e, e.alice, "", e.a.ID, e.restate(e.a, nil)), uuid.Nil, "")
+	t.Run("direct-create-another-persons-new-unit-session", func(t *testing.T) {
+		a := draftUnitEnv(t, true)
+		sess := openUnitSession(t, a, a.adminA1, "")
+		draftMarked(t, direct(t, a, sess.String()), uuid.Nil, "")
 	})
-	t.Run("switch-off-other-unit", func(t *testing.T) {
-		e := newUnitAdminEnv(t, false)
-		sess := session(t, e, govSubAlice, e.a2.ID.String())
-		marked(t, save(t, e, e.alice, sess.String(), e.a.ID, e.restate(e.a, nil)), uuid.Nil, "")
-	})
-	t.Run("switch-on-unit-admin-narrowing-header", func(t *testing.T) {
-		e := newUnitAdminEnv(t, true)
-		sess := session(t, e, uaSubAdminA, e.a1.ID.String())
-		body := uaUnitBody("ua-a1", e.a.ID, uaDomains("pypi.org"), nil)
-		marked(t, save(t, e, e.adminA, sess.String(), e.a1.ID, body), sess, draftedByHeader)
-	})
-	t.Run("switch-on-unit-admin-new-unit-header", func(t *testing.T) {
-		e := newUnitAdminEnv(t, true)
-		id := uuid.New()
-		sess := session(t, e, uaSubAdminA, id.String())
-		body := uaUnitBody(e.fresh("ua-new"), e.a.ID, map[string]any{}, nil)
-		marked(t, save(t, e, e.adminA, sess.String(), id, body), sess, draftedByHeader)
+	t.Run("direct-create-own-session-on-an-existing-unit", func(t *testing.T) {
+		a := draftUnitEnv(t, true)
+		sess := openUnitSession(t, a, a.adminA, a.a1.ID.String())
+		draftMarked(t, direct(t, a, sess.String()), uuid.Nil, "")
 	})
 }
 
