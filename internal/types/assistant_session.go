@@ -142,6 +142,9 @@ const (
 	AssistantEventToolRecord  = "tool_record"
 	AssistantEventBuildFiles  = "build_files"
 	AssistantEventSuggestion  = "suggestion"
+	// AssistantEventTurnServed records the turn a poll handed the run, before the run reads it: a turn_end that
+	// names no turn ends the one last handed over, however late it is posted again.
+	AssistantEventTurnServed = "turn_served"
 )
 
 // AssistantRunEventKind reports whether the run may post an event of kind k.

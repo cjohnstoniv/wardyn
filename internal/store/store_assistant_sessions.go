@@ -353,7 +353,7 @@ func (s PG) appendAssistantEvent(ctx context.Context, session uuid.UUID, kind st
 			turns, err := collect(ctx, q, "read", "assistant turns", `SELECT session_id, seq, kind, payload, created_at
 				FROM assistant_session_events WHERE session_id = $1
 				AND (kind = ANY($2) OR (kind = 'state' AND payload->>'turn' = 'reset')) ORDER BY seq`,
-				[]any{session, []string{types.AssistantEventUserMessage, types.AssistantEventTurnEnd}}, scanAssistantEvent)
+				[]any{session, []string{types.AssistantEventUserMessage, types.AssistantEventTurnServed, types.AssistantEventTurnEnd}}, scanAssistantEvent)
 			if err != nil {
 				return err
 			}
@@ -384,44 +384,52 @@ func (s PG) appendAssistantEvent(ctx context.Context, session uuid.UUID, kind st
 	return ev, err
 }
 
-// AssistantTurnEndFor is where a posted turn_end lands among evs, the session's turns and ends oldest first. The
-// turn it ends is the person's message or reset its payload names in turn_seq (the turn the relay was served), or,
-// when it names none of the session's turns, the oldest turn no end has closed. An end already stored for that turn
-// is the repeat, and nothing is written: a retried post counts its turn once. With no turn left open the newest end
-// is the repeat. Otherwise payload comes back naming the turn in turn_seq.
+// AssistantTurnEndFor is where a posted turn_end lands among evs, the session's turns, served records and ends,
+// oldest first. The turn it ends is the person's message or reset its payload names in turn_seq (the turn the
+// relay was served); for a relay that names none, the turn last handed to the run (AssistantEventTurnServed), so
+// a post repeated after the person's next message arrived still ends the turn it answered; with no turn handed
+// over on record, the oldest turn no end has closed. An end already stored for that turn is the repeat, and nothing
+// is written: a retried post counts its turn once. An end stored before ends named their turn closed the oldest
+// turn open before it. With no turn left open the newest end is the repeat. Otherwise payload comes back naming
+// the turn in turn_seq; a payload that is not a JSON object keeps only that.
 func AssistantTurnEndFor(evs []types.AssistantEvent, payload []byte) (stamped []byte, repeat *types.AssistantEvent) {
-	var claimed struct {
-		TurnSeq *int64 `json:"turn_seq"`
-	}
-	_ = json.Unmarshal(payload, &claimed)
-	var starts []int64
-	var ends []types.AssistantEvent
-	for _, e := range evs {
+	var starts, open []int64
+	var served int64
+	endOf := map[int64]int{}
+	newest := -1
+	for i, e := range evs {
 		switch {
-		case e.Kind == types.AssistantEventTurnEnd:
-			ends = append(ends, e)
+		case e.Kind == types.AssistantEventTurnServed:
+			served = AssistantTurnSeq(e.Payload)
 		case e.Kind == types.AssistantEventUserMessage || assistantResetEvent(e):
-			starts = append(starts, e.Seq)
+			starts, open = append(starts, e.Seq), append(open, e.Seq)
+		case e.Kind == types.AssistantEventTurnEnd:
+			newest = i
+			t := AssistantTurnSeq(e.Payload)
+			if t == 0 && len(open) > 0 {
+				t = open[0]
+			}
+			if _, seen := endOf[t]; !seen && t != 0 {
+				endOf[t] = i
+			}
+			open = slices.DeleteFunc(open, func(x int64) bool { return x == t })
 		}
 	}
 	var turn int64
-	switch {
-	case claimed.TurnSeq != nil && slices.Contains(starts, *claimed.TurnSeq):
-		turn = *claimed.TurnSeq
-	case len(ends) < len(starts):
-		turn = starts[len(ends)]
-	case len(ends) > 0:
-		return nil, &ends[len(ends)-1]
+	switch claimed := AssistantTurnSeq(payload); {
+	case claimed != 0 && slices.Contains(starts, claimed):
+		turn = claimed
+	case served != 0 && slices.Contains(starts, served):
+		turn = served
+	case len(open) > 0:
+		turn = open[0]
+	case newest >= 0:
+		return nil, &evs[newest]
 	default:
 		return payload, nil
 	}
-	for i, e := range ends {
-		var p struct {
-			TurnSeq *int64 `json:"turn_seq"`
-		}
-		if json.Unmarshal(e.Payload, &p) == nil && p.TurnSeq != nil && *p.TurnSeq == turn {
-			return nil, &ends[i]
-		}
+	if i, ok := endOf[turn]; ok {
+		return nil, &evs[i]
 	}
 	var obj map[string]json.RawMessage
 	if json.Unmarshal(payload, &obj) != nil || obj == nil {
@@ -430,6 +438,15 @@ func AssistantTurnEndFor(evs []types.AssistantEvent, payload []byte) (stamped []
 	obj["turn_seq"], _ = json.Marshal(turn)
 	stamped, _ = json.Marshal(obj)
 	return stamped, nil
+}
+
+// AssistantTurnSeq is the turn_seq an event's payload names, or 0.
+func AssistantTurnSeq(payload []byte) int64 {
+	var p struct {
+		TurnSeq int64 `json:"turn_seq"`
+	}
+	_ = json.Unmarshal(payload, &p)
+	return p.TurnSeq
 }
 
 // assistantResetEvent reports a reset: the state event that starts a turn over.

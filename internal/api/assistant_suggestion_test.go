@@ -338,3 +338,76 @@ func TestAssistantTurnEndNullPayload(t *testing.T) {
 		}
 	}
 }
+
+// assistantTurnEndSeq posts a turn_end with payload and returns the seq its 202 names.
+func assistantTurnEndSeq(t *testing.T, srv *Server, s types.AssistantSession, run uuid.UUID, payload string) int64 {
+	t.Helper()
+	rec := assistantTurnEndPost(srv, s, run, payload)
+	var got struct {
+		Seq int64 `json:"seq"`
+	}
+	if rec.Code != http.StatusAccepted || json.Unmarshal(rec.Body.Bytes(), &got) != nil {
+		t.Fatalf("turn_end %s = %d %s, want 202", payload, rec.Code, rec.Body)
+	}
+	return got.Seq
+}
+
+// A relay that names no turn posts the end of the turn it was handed; posted again after the person's next message
+// arrived, it is still that turn's end, placed by the record of the turn the poll handed over, and the next message
+// is ended only once it has been handed over in turn. A tagged post of a turn whose end was stored untagged, as
+// one from a relay that named none, is that end too.
+func TestAssistantUnnumberedEndKeepsTheServedTurn(t *testing.T) {
+	site, bind := assistantTwoProviders()
+	newSession := func(t *testing.T, evs ...types.AssistantEvent) (*assistantFake, *Server, types.AssistantSession, uuid.UUID) {
+		f := newAssistantFake(site)
+		srv, _ := assistantSessionServer(t, f)
+		srv.cfg.Audit = &assistantAuditTable{}
+		person := "sub-served-" + uuid.NewString()
+		run := f.seedRun(t, person)
+		s := assistantLiveSession(person, &run, bind)
+		f.seed(s, append([]types.AssistantEvent{{Seq: 1, Kind: types.AssistantEventState, Payload: json.RawMessage(`{"state":"records","records":[]}`)},
+			{Seq: 2, Kind: types.AssistantEventUserMessage, Payload: json.RawMessage(`{"turn":"hi"}`)}}, evs...)...)
+		return f, srv, s, run
+	}
+	ends := func(f *assistantFake, s types.AssistantSession) int {
+		n, _ := f.AssistantTurnCount(context.Background(), s.ID)
+		return n
+	}
+
+	t.Run("a repeat after the next message", func(t *testing.T) {
+		f, srv, s, run := newSession(t)
+		if turn := assistantRelayPoll(t, srv, run, 0); turn.Seq != 2 {
+			t.Fatalf("the first poll handed over turn %d, want 2", turn.Seq)
+		}
+		first := assistantTurnEndSeq(t, srv, s, run, `{}`)
+		next, err := f.AppendAssistantEvent(t.Context(), s.ID, types.AssistantEventUserMessage, []byte(`{"turn":"and then"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if again := assistantTurnEndSeq(t, srv, s, run, `{}`); again != first || ends(f, s) != 1 {
+			t.Fatalf("the repeat = end %d with %d ends, want end %d alone: the message waiting is not answered yet", again, ends(f, s), first)
+		}
+		if turn := assistantRelayPoll(t, srv, run, 2); turn.Seq != next.Seq {
+			t.Fatalf("the next poll handed over turn %d, want %d", turn.Seq, next.Seq)
+		}
+		second := assistantTurnEndSeq(t, srv, s, run, `{}`)
+		if second == first || ends(f, s) != 2 || assistantEndTurn(f.eventsOf(s.ID)[second-1]) != next.Seq {
+			t.Fatalf("the next turn's end = %d with %d ends, want a new end of turn %d", second, ends(f, s), next.Seq)
+		}
+		if again := assistantTurnEndSeq(t, srv, s, run, `{}`); again != second || ends(f, s) != 2 {
+			t.Errorf("the next turn's repeat = end %d with %d ends, want end %d and 2", again, ends(f, s), second)
+		}
+	})
+
+	t.Run("a tagged repeat of an untagged end", func(t *testing.T) {
+		f, srv, s, run := newSession(t,
+			types.AssistantEvent{Seq: 3, Kind: types.AssistantEventTurnEnd, Payload: json.RawMessage(`{}`)},
+			types.AssistantEvent{Seq: 4, Kind: types.AssistantEventUserMessage, Payload: json.RawMessage(`{"turn":"and then"}`)})
+		if again := assistantTurnEndSeq(t, srv, s, run, `{"turn_seq":2}`); again != 3 || ends(f, s) != 1 {
+			t.Fatalf("a tagged repeat of the untagged end = end %d with %d ends, want end 3 alone", again, ends(f, s))
+		}
+		if next := assistantTurnEndSeq(t, srv, s, run, `{"turn_seq":4}`); next == 3 || ends(f, s) != 2 {
+			t.Errorf("the next turn's end = %d with %d ends, want a new end", next, ends(f, s))
+		}
+	})
+}
