@@ -65,17 +65,26 @@ type portListener struct {
 	mu      sync.Mutex
 	current *portConn
 
-	wmu   sync.Mutex    // held by every session write, and by the reader to end them
+	wmu   writeLock     // held by every session write, and by the reader to end them
 	epoch atomic.Uint64 // sessions the reader has ended: only it changes epoch, under wmu and dmu
 	dmu   sync.Mutex    // orders a closing session's check of its epoch and its past write deadline against the epoch's change
+	ended chan struct{} // closed, under dmu, when epoch changes, and replaced: a closing session waits on its epoch's
+	// closeHook, if set, runs in a session's Close once it is closed to Accept (tests only).
+	closeHook func()
 }
+
+// writeLock is a mutex whose waiter can give up: a closing session waits for it only while its own epoch lasts.
+type writeLock chan struct{}
+
+func (w writeLock) lock()   { w <- struct{}{} }
+func (w writeLock) unlock() { <-w }
 
 // portCloseBound is how long a closing session may spend telling its host so: the port has no reader in a host
 // that stopped reading, and a session's Close must not wait on one.
 var portCloseBound = time.Second
 
 func newPortListener(ctx context.Context, port io.ReadWriter, idle time.Duration) *portListener {
-	l := &portListener{ctx: ctx, w: port, chunks: make(chan chunk), done: make(chan struct{})}
+	l := &portListener{ctx: ctx, w: port, chunks: make(chan chunk), done: make(chan struct{}), wmu: make(writeLock, 1), ended: make(chan struct{})}
 	go l.read(port, idle)
 	return l
 }
@@ -184,12 +193,14 @@ func (l *portListener) startSession(hello []byte) bool {
 // one, so a past deadline ends any such write first; taking wmu then waits out one in flight.
 func (l *portListener) endWrites() {
 	l.setWriteDeadline(time.Unix(1, 0))
-	l.wmu.Lock()
+	l.wmu.lock()
 	l.dmu.Lock()
 	l.epoch.Add(1)
+	close(l.ended)
+	l.ended = make(chan struct{})
 	l.setWriteDeadline(time.Time{})
 	l.dmu.Unlock()
-	l.wmu.Unlock()
+	l.wmu.unlock()
 }
 
 // setWriteDeadline sets the port's write deadline, if it has one.
@@ -298,8 +309,8 @@ func (c *portConn) Read(p []byte) (int, error) {
 }
 
 func (c *portConn) Write(p []byte) (int, error) {
-	c.l.wmu.Lock()
-	defer c.l.wmu.Unlock()
+	c.l.wmu.lock()
+	defer c.l.wmu.unlock()
 	select {
 	case <-c.closed:
 		return 0, net.ErrClosed
@@ -318,24 +329,45 @@ func (c *portConn) Write(p []byte) (int, error) {
 // reading holds a write in flight, and the final notification below, until their deadlines, and neither may hold
 // the next session back. A write of this session still in flight is ended by a past write deadline, which is set
 // only while the session is the current one, so it never ends a successor's write. A host still connected to it is
-// then told with a record no session carries (an empty hello), within portCloseBound: its next read fails and it
-// closes its socket, so a redial is served at once instead of waiting behind the open one (QEMU accepts one host at
-// a time). A host that has gone, or a next host past its hello, is told nothing: the epoch has moved, so nothing
-// of this session reaches it.
+// then told with a record no session carries (an empty hello), within portCloseBound of the call, waiting for the
+// port's write lock included: its next read fails and it closes its socket, so a redial is served at once instead
+// of waiting behind the open one (QEMU accepts one host at a time). The wait for the lock ends as soon as the
+// session's epoch does, and a session whose epoch has ended (its host has gone, or a next host is past its hello)
+// tells nothing and waits for nothing, so a successor's stalled write never holds this Close.
 func (c *portConn) Close() error {
 	c.once.Do(func() {
 		close(c.closed)
-		c.l.dmu.Lock()
-		if c.epoch == c.l.epoch.Load() {
-			c.l.setWriteDeadline(time.Unix(1, 0))
+		if h := c.l.closeHook; h != nil {
+			h()
 		}
+		deadline := time.Now().Add(portCloseBound)
+		c.l.dmu.Lock()
+		if c.epoch != c.l.epoch.Load() {
+			c.l.dmu.Unlock()
+			return
+		}
+		ended := c.l.ended
+		c.l.setWriteDeadline(time.Unix(1, 0))
 		c.l.dmu.Unlock()
-		c.l.wmu.Lock()
-		defer c.l.wmu.Unlock()
+		timer := time.NewTimer(time.Until(deadline))
+		defer timer.Stop()
+		select {
+		case c.l.wmu <- struct{}{}:
+		case <-ended:
+			return
+		case <-timer.C:
+			c.l.dmu.Lock()
+			if c.epoch == c.l.epoch.Load() {
+				c.l.setWriteDeadline(time.Time{}) // no one is left to end the interrupt
+			}
+			c.l.dmu.Unlock()
+			return
+		}
+		defer c.l.wmu.unlock()
 		if c.epoch != c.l.epoch.Load() {
 			return
 		}
-		c.l.setWriteDeadline(time.Now().Add(portCloseBound))
+		c.l.setWriteDeadline(deadline)
 		// The 0x00 ahead of it ends a record the interrupted write left unfinished.
 		_, _ = c.l.w.Write(appendRecord([]byte{0}, recHello, nil))
 		c.l.setWriteDeadline(time.Time{})

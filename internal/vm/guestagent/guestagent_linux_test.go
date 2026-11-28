@@ -35,6 +35,7 @@ type fakePort struct {
 	changed chan struct{} // closed and replaced when cur or dead changes
 	held    chan struct{} // if set, told when a write is held
 	eofs    int           // end-of-files the agent has read
+	gen     int           // write deadlines set, so a deadline that was replaced does not pass
 }
 
 func (p *fakePort) Read(b []byte) (int, error) {
@@ -100,10 +101,23 @@ func (p *fakePort) Write(b []byte) (int, error) {
 	}
 }
 
-// SetWriteDeadline takes what the agent sets: a past deadline, or none.
+// SetWriteDeadline takes what the agent sets: none, one that has passed, or one still to come, which passes on
+// its own, as the port's does.
 func (p *fakePort) SetWriteDeadline(t time.Time) error {
 	p.mu.Lock()
-	p.dead = !t.IsZero() && t.Before(time.Now())
+	p.gen++
+	gen := p.gen
+	p.dead = !t.IsZero() && !t.After(time.Now())
+	if !t.IsZero() && !p.dead {
+		time.AfterFunc(time.Until(t), func() {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			if p.gen == gen {
+				p.dead = true
+				p.signal()
+			}
+		})
+	}
 	p.signal()
 	p.mu.Unlock()
 	return nil
@@ -503,7 +517,7 @@ func TestAWriteThePortHoldsEndsWithItsHost(t *testing.T) {
 // A Read on a closed session takes no chunk: the next one is the next session's, or the end-of-file
 // Accept drains to. Both select cases are ready here, so 64 rounds catch a Read that can pick either.
 func TestAClosedSessionTakesNoChunk(t *testing.T) {
-	l := &portListener{ctx: ctxT(t), w: io.Discard, chunks: make(chan chunk, 1), done: make(chan struct{})}
+	l := &portListener{ctx: ctxT(t), w: io.Discard, chunks: make(chan chunk, 1), done: make(chan struct{}), wmu: make(writeLock, 1), ended: make(chan struct{})}
 	for i := range 64 {
 		c := &portConn{l: l, closed: make(chan struct{})}
 		_ = c.Close()
@@ -533,7 +547,7 @@ func TestAcceptSeesTheEOFAClosingSessionTook(t *testing.T) {
 		end  chunk
 	}{{"end-of-file", chunk{eof: true}}, {"hello", chunk{start: true}}} {
 		ctx := ctxT(t)
-		l := &portListener{ctx: ctx, w: io.Discard, chunks: make(chan chunk), done: make(chan struct{})}
+		l := &portListener{ctx: ctx, w: io.Discard, chunks: make(chan chunk), done: make(chan struct{}), wmu: make(writeLock, 1), ended: make(chan struct{})}
 		go func() { l.chunks <- chunk{start: true}; l.chunks <- chunk{data: []byte("one")} }()
 		c1, err := l.Accept()
 		if err != nil {
@@ -729,6 +743,84 @@ func TestACloseDoesNotWaitOnAHostThatStoppedReading(t *testing.T) {
 			_ = h1.Close() // its host is gone; the agent reads on from h2
 			handOver(ctx, t, l, c1, h2)
 		})
+	}
+}
+
+// An old session's Close that has signalled Accept, and then waits, must not be held by the next session: once that
+// host has opened its session and its write stalls (it stopped reading), the old Close still returns within
+// portCloseBound, and the successor's write is left pending and goes through intact when its host reads again.
+func TestAnOldCloseIsNotHeldByASuccessorsStalledWrite(t *testing.T) {
+	prev := portCloseBound
+	portCloseBound = 300 * time.Millisecond
+	t.Cleanup(func() { portCloseBound = prev })
+	ctx := ctxT(t)
+	port := &stallPort{fakePort: &fakePort{}, blocked: make(chan struct{}, 1)}
+	h1 := port.connect()
+	l := newPortListener(ctx, port, time.Millisecond)
+	paused, resume := make(chan struct{}), make(chan struct{})
+	l.closeHook = func() { close(paused); <-resume }
+	open(ctx, t, h1)
+	c1, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	returned := make(chan struct{})
+	go func() { _ = c1.Close(); close(returned) }()
+	select {
+	case <-paused:
+	case <-ctx.Done():
+		t.Fatal("Close never signalled Accept")
+	}
+
+	h2 := port.connect()
+	_ = h1.Close() // its host is gone; the agent reads on from h2
+	r2 := newRecordConn(h2)
+	opened := make(chan error, 1)
+	go func() { opened <- r2.open(ctx, testHello) }()
+	c2, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-opened; err != nil {
+		t.Fatalf("the next host's session did not open: %v", err)
+	}
+	port.stall(true) // the next host stops reading, and its session's write blocks
+	wrote := make(chan error, 1)
+	go func() { _, err := c2.Write([]byte("new")); wrote <- err }()
+	select {
+	case <-port.blocked:
+	case <-ctx.Done():
+		t.Fatal("the next session's write never blocked")
+	}
+
+	close(resume)
+	select {
+	case <-returned:
+	case <-time.After(10 * portCloseBound):
+		t.Fatal("the old session's Close waited on the next session's stalled write")
+	}
+	select {
+	case err := <-wrote:
+		t.Fatalf("the next session's write ended with %v while its host was not reading", err)
+	case <-time.After(portCloseBound):
+	}
+	got := make(chan string, 1)
+	go func() {
+		b := make([]byte, len("new"))
+		n, _ := io.ReadFull(r2, b)
+		got <- string(b[:n])
+	}()
+	port.stall(false)
+	select {
+	case err := <-wrote:
+		if err != nil {
+			t.Fatalf("the next session's write: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("the next session's write never completed")
+	}
+	if b := <-got; b != "new" {
+		t.Fatalf("the next host read %q, not its own session's %q", b, "new")
 	}
 }
 
