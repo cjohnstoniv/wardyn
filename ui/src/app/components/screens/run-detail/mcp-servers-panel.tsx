@@ -68,6 +68,11 @@ export function McpServersPanel({ runId, live }: { runId: string; live: boolean 
   // response that began under an older number is obsolete and is dropped, so a poll that saw Ready before a Stop
   // committed cannot write Ready back over the Stop's own answer.
   const gen = React.useRef(0);
+  // Whether `owner` was read for the reader now reading. Cleared whenever the reader changes or a refusal clears the panel;
+  // set again only by an ownership response that was still current when it landed.
+  const ownerFresh = React.useRef(false);
+  // The generation an ownership read was last asked for, so a poll that lands while it is in flight does not ask again.
+  const ownerAsked = React.useRef(-1);
   React.useEffect(() => {
     alive.current = true;
     return () => {
@@ -78,28 +83,54 @@ export function McpServersPanel({ runId, live }: { runId: string; live: boolean 
   // A refusal that settles the matter: the reader may not list, or the run is gone. Nothing from before it stays shown.
   const shutOut = React.useCallback(() => {
     gen.current += 1;
+    ownerFresh.current = false;
     setRows([]);
     setOwner(false);
     setAction(null);
   }, []);
+
+  // Whether this reader started the run: an admin never needs to know, a member's buttons do. The server's own rule is
+  // the same: Restart is the owner's or a super admin's, Stop and the list the owner's or an admin's.
+  const readOwner = React.useCallback(() => {
+    if (operator || !principal || ownerAsked.current === gen.current) return Promise.resolve();
+    const at = gen.current;
+    ownerAsked.current = at;
+    return runs
+      .getRun(runId)
+      .then((run) => {
+        if (!alive.current || at !== gen.current) return;
+        if (!run) return shutOut();
+        setOwner(run.created_by === principal);
+        ownerFresh.current = true;
+      })
+      .catch((err: unknown) => {
+        if (!alive.current || at !== gen.current) return;
+        if (isDenied(err)) shutOut();
+        else ownerAsked.current = -1; // a hiccup: the next list read asks again
+      });
+  }, [runId, operator, principal, shutOut]);
 
   const read = React.useCallback(() => {
     const at = gen.current;
     return runMcp
       .list(runId)
       .then((list) => {
-        if (alive.current && at === gen.current) setRows(list);
+        if (!alive.current || at !== gen.current) return;
+        setRows(list);
+        // A list that loads for a reader whose ownership is not known yet (a new reader, or one the refusal cleared) asks who started the run.
+        if (!ownerFresh.current) void readOwner();
       })
       .catch((err: unknown) => {
         if (alive.current && at === gen.current && isDenied(err)) shutOut();
         // Any other failure keeps the last list: the next read answers it.
       });
-  }, [runId, shutOut]);
+  }, [runId, shutOut, readOwner]);
 
   // Who is reading changed (or another run is open): what was read for the last reader is not shown to the next, and
   // a response still in flight for the last reader is dropped. The read below fetches again.
   React.useEffect(() => {
     gen.current += 1;
+    ownerFresh.current = false;
     setRows([]);
     setOwner(false);
     setAction(null);
@@ -110,25 +141,6 @@ export function McpServersPanel({ runId, live }: { runId: string; live: boolean 
     void read();
   }, [read, live, operator, securityOperator, principal]);
   usePoll(read, POLL_MS, !live);
-
-  // Whether this reader started the run: an admin never needs to know, a member's buttons do.
-  React.useEffect(() => {
-    if (operator || !principal) return;
-    let cancelled = false;
-    runs
-      .getRun(runId)
-      .then((run) => {
-        if (cancelled) return;
-        if (!run) return shutOut();
-        setOwner(run.created_by === principal);
-      })
-      .catch((err: unknown) => {
-        if (!cancelled && isDenied(err)) shutOut();
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [runId, operator, principal, shutOut]);
 
   if (rows.length === 0) return null;
 

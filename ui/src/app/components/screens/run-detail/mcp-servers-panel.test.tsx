@@ -239,4 +239,47 @@ describe("what a read may no longer show or write", () => {
     await Promise.resolve();
     expect(screen.queryByTestId("mcp-servers-panel")).toBeNull();
   });
+
+  const OWNER = { operator: false, securityOperator: true, principal: "ana" };
+
+  it("keeps an owner's Restart and Stop when only the security-admin role goes", async () => {
+    listMock.mockResolvedValue(ROWS);
+    const { rerender } = render(panel(OWNER, true));
+    await rowOf("docs-search");
+    rerender(panel({ ...OWNER, securityOperator: false }, true));
+    const row = await rowOf("docs-search");
+    expect(await within(row).findByRole("button", { name: T.restartLabel("docs-search") })).toBeTruthy();
+    expect(within(row).getByRole("button", { name: T.stopLabel("docs-search") })).toBeTruthy();
+  });
+
+  it("gives an owner their buttons back when a refused list works again for the same reader", async () => {
+    listMock.mockResolvedValueOnce(ROWS);
+    const { rerender } = render(panel({ ...OWNER, securityOperator: false }, true));
+    await rowOf("docs-search");
+    listMock.mockRejectedValueOnce(new HttpError(403, "refused", ""));
+    rerender(panel({ ...OWNER, securityOperator: false }, false));
+    await waitFor(() => expect(screen.queryByTestId("mcp-servers-panel")).toBeNull());
+    listMock.mockResolvedValue(ROWS);
+    rerender(panel({ ...OWNER, securityOperator: false }, true));
+    const row = await rowOf("docs-search");
+    expect(await within(row).findByRole("button", { name: T.restartLabel("docs-search") })).toBeTruthy();
+    expect(within(row).getByRole("button", { name: T.stopLabel("docs-search") })).toBeTruthy();
+  });
+
+  it("drops an ownership answer that was asked for the previous reader", async () => {
+    listMock.mockResolvedValue(ROWS);
+    let answerStale!: (run: { created_by: string }) => void;
+    getRunMock.mockReturnValueOnce(new Promise((r) => (answerStale = r)));
+    getRunMock.mockResolvedValue({ created_by: "zed" });
+    const { rerender } = render(panel({ ...OWNER, securityOperator: false }, true));
+    await rowOf("docs-search");
+    await waitFor(() => expect(getRunMock).toHaveBeenCalledTimes(1));
+    rerender(panel({ operator: false, securityOperator: false, principal: "bob" }, true));
+    const row = await rowOf("docs-search");
+    await waitFor(() => expect(getRunMock).toHaveBeenCalledTimes(2));
+    answerStale({ created_by: "ana" });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(within(row).queryByRole("button")).toBeNull();
+  });
 });
