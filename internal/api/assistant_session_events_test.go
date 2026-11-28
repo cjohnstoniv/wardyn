@@ -250,7 +250,7 @@ func assistantFinalWhileWaiting(t *testing.T, before int) (*Server, types.Assist
 		if _, err := f.AppendAssistantEvent(ctx, s.ID, types.AssistantEventText, []byte(`{"text":"the final reply"}`)); err != nil {
 			t.Errorf("final reply: %v", err)
 		}
-		if _, err := f.EndAssistantSession(ctx, s.ID, types.AssistantEndIdle); err != nil {
+		if _, _, err := f.EndAssistantSession(ctx, s.ID, types.AssistantEndIdle); err != nil {
 			t.Errorf("end: %v", err)
 		}
 	}}

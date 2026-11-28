@@ -644,12 +644,6 @@ func emailDomainAllowed(email string, allowed []string) bool {
 // Auth-error codes carried on the "/?auth_error=<code>" redirect: stable, machine-readable strings
 // a sign-in screen maps to a human message; never the raw internal error text.
 const (
-	authErrorEmailUnverified = "email_unverified"
-	// authErrorEmailVerifiedAbsent: no email_verified claim at all (the common Entra denial shape),
-	// distinct from authErrorEmailUnverified (IdP explicitly sent false).
-	authErrorEmailVerifiedAbsent = "email_verified_absent"
-	authErrorEmailDomain         = "email_domain"
-	authErrorNoRole              = DenialNoRole
 	// authErrorRoleCheckUnavailable: RoleMappings is wired but ListRoleMappings errored — fails
 	// closed rather than falling back to the env-only map, which could WIDEN access under DefaultRole=admin.
 	authErrorRoleCheckUnavailable = "role_check_unavailable"

@@ -34,6 +34,7 @@ var oidcMethodsCalled = map[string]struct {
 	"DefaultRole":                {},
 	"DefaultRoleIsAdmin":         {},
 	"DropUserView":               {},
+	"EmailGate":                  {}, // the configured email rules only (domains allowlist, email_verified), as EnforcesEmailVerified
 	"EnforcesEmailVerified":      {},
 	"FrontchannelFrameOrigin":    {},
 	"FrontchannelLogoutEnabled":  {},

@@ -68,7 +68,7 @@ type Phase =
   | { name: "loading" }
   | { name: "unavailable"; why: Unavailable }
   | { name: "failed"; message: string }
-  | { name: "preview"; preview: AssistantPreview; changed: boolean; busy: boolean; error: string | null }
+  | { name: "preview"; preview: AssistantPreview; changed: boolean; busy: boolean; error: string | null; live: string | null }
   | { name: "session"; session: AssistantSessionView };
 
 export function ComposerScreen() {
@@ -107,6 +107,9 @@ export function ComposerScreen() {
   const takesOver = React.useRef<string | null>(null);
   // The sessions this visit to the Composer made: what their drafts kept goes when the person leaves (releaseKept).
   const made = React.useRef(new Set<string>());
+  // The last session this screen created since the URL loaded: the only one a Start may replace, so a Start of a page
+  // the person has left never ends one started since. None: the Start expects none.
+  const lastMade = React.useRef<string | null>(null);
   // Bumped when the screen is left or the URL changes: an answer that arrives after that belongs to nobody.
   const gen = React.useRef(0);
   const supersede = () => {
@@ -150,7 +153,7 @@ export function ComposerScreen() {
         const preview = await assistant.postPreview(purpose, target);
         if (gen.current !== mine) return;
         setLetters(preview.letters ?? {});
-        setPhase({ name: "preview", preview, changed, busy: false, error: null });
+        setPhase({ name: "preview", preview, changed, busy: false, error: null, live: null });
       } catch (e) {
         if (gen.current !== mine) return;
         const why = unavailableFrom(e, target);
@@ -193,6 +196,7 @@ export function ComposerScreen() {
   React.useEffect(() => {
     const sessions = made.current;
     takesOver.current = null;
+    lastMade.current = null;
     setTyped({ by: null, text: "" });
     void begin(EMPTY_COMPOSER);
     return () => {
@@ -207,13 +211,14 @@ export function ComposerScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.search]);
 
-  const start = async () => {
+  // `takeOver` is the live session a stale answer named, sent only when the person chose to end it and start.
+  const start = async (takeOver?: string) => {
     if (phase.name !== "preview" || phase.busy) return;
     const { preview } = phase;
     const mine = gen.current;
-    setPhase({ ...phase, busy: true, error: null });
+    setPhase({ ...phase, busy: true, error: null, live: null });
     try {
-      const session = await assistant.createSession({ purpose, target, preview_digest: preview.digest });
+      const session = await assistant.createSession({ purpose, target, preview_digest: preview.digest, expected_previous: takeOver ?? lastMade.current ?? "" });
       let closeReads: () => void = () => undefined;
       const s = new SessionLifecycle<EndedWhy>(session.id, {
         retire: () => releaseEdits(session.id),
@@ -230,6 +235,7 @@ export function ComposerScreen() {
       }
       current.current = s;
       made.current.add(session.id);
+      lastMade.current = session.id;
       // A session that took over from another (Try again) keeps what the person accepted and edited.
       const from = takesOver.current;
       takesOver.current = null;
@@ -267,6 +273,12 @@ export function ComposerScreen() {
       read(0);
     } catch (e) {
       if (gen.current !== mine) return;
+      if (e instanceof HttpError && e.reason === "assistant_session_start_stale") {
+        // Another session is live: nothing was ended and nothing is asked again on its own. Start retries as before;
+        // a named live session is taken over only by the person's own choice.
+        setPhase({ ...phase, busy: false, error: getErrorMessage(e), live: e.liveSessionId ?? null });
+        return;
+      }
       if (e instanceof HttpError && e.reason === "assistant_preview_stale") {
         // Nothing starts until the person has read the new preview and pressed Start again.
         await loadPreview(true);
@@ -274,7 +286,7 @@ export function ComposerScreen() {
       }
       const why = unavailableFrom(e, target);
       if (why) setPhase({ name: "unavailable", why });
-      else setPhase({ ...phase, busy: false, error: getErrorMessage(e) });
+      else setPhase({ ...phase, busy: false, error: getErrorMessage(e), live: null });
     }
   };
 
@@ -374,15 +386,25 @@ export function ComposerScreen() {
     const { why } = phase;
     body = <AssistantAvailability state={why.state} providerId={why.providerId} providerName={why.providerName} kindLabel={why.kindLabel} onRetry={() => void begin(EMPTY_COMPOSER)} />;
   } else if (phase.name === "preview") {
+    const live = phase.live;
     body = (
-      <ComposerPreview
-        preview={phase.preview}
-        changed={phase.changed}
-        busy={phase.busy}
-        error={phase.error}
-        onStart={() => void start()}
-        onCancel={() => navigate(-1)}
-      />
+      <>
+        <ComposerPreview
+          preview={phase.preview}
+          changed={phase.changed}
+          busy={phase.busy}
+          error={phase.error}
+          onStart={() => void start()}
+          onCancel={() => navigate(-1)}
+        />
+        {live && (
+          <div>
+            <Button type="button" variant="outline" disabled={phase.busy} onClick={() => void start(live)}>
+              {T.TAKE_OVER}
+            </Button>
+          </div>
+        )}
+      </>
     );
   } else {
     const { session } = phase;
@@ -462,7 +484,8 @@ export function ComposerScreen() {
                     purpose: purpose === "review" ? T.REVIEW : T.COMPOSE,
                     provider: session.provider,
                     model: session.model,
-                    linked: target.id ?? "",
+                    // Only a change is a linked change: a unit or template id is the draft's own target, not an approved change.
+                    linked: target.kind === "change" ? (target.id ?? "") : "",
                     runHref: session.run_id ? `/runs/${session.run_id}` : null,
                   }}
                 />

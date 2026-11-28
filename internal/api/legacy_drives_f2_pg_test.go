@@ -543,6 +543,7 @@ func (m *oldWriterMac) finishOldDelete() { m.image = imageGone }
 func (m *oldWriterMac) link(t *testing.T, srv *Server, id uuid.UUID, up bool) {
 	t.Helper()
 	srv.cfg.RunnerOnline = func(r uuid.UUID) bool { return up && r == id }
+	srv.runnerStreams.heldHere = srv.runnerOnline // one replica: the session held here is the online answer
 	srv.runnerStreams.subsMu.Lock()
 	defer srv.runnerStreams.subsMu.Unlock()
 	if !up {

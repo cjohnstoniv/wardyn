@@ -27,6 +27,8 @@ type assistantRefusal struct {
 	status int
 	reason string
 	msg    string
+	// live is the person's live session a stale start names, "" when none was verified.
+	live   string
 	custom func(http.ResponseWriter, *http.Request) bool
 }
 
@@ -34,7 +36,7 @@ func (f *assistantRefusal) write(w http.ResponseWriter, r *http.Request) {
 	if f.custom != nil && f.custom(w, r) {
 		return
 	}
-	writeErrorReason(w, f.status, f.reason, f.msg)
+	writeErrorReasonLive(w, f.status, f.reason, f.msg, f.live)
 }
 
 // assistantTargetGone is the one refusal for a target the person cannot read or that does not exist, so the

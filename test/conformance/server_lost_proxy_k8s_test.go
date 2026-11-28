@@ -11,12 +11,10 @@ package conformance_test
 // uses, and every call goes through the orchestrator over k8s.NewSubstrate, the type wardynd serves.
 
 import (
-	"bufio"
 	"cmp"
 	"context"
 	"errors"
 	"os"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -41,7 +39,7 @@ const (
 	serverLostLimit      = 8 * time.Minute  // each case's context
 	serverLostReachable  = 2 * time.Minute  // the agent reaching its proxy through the Service, at start or after a revive
 	serverLostCutWait    = 10 * time.Second // a connect failing once the proxy is gone
-	serverLostStreamWait = 10 * time.Second // an open stream ending once StopLostProxyAt has returned
+	serverLostStreamWait = 10 * time.Second // a held connection closing once StopLostProxyAt has returned
 	serverLostGCWait     = 60 * time.Second // a running run's agent going with its proxy pod
 	serverLostStopWait   = 2 * time.Minute  // the agent gone after the run's teardown
 )
@@ -218,7 +216,7 @@ func (e *serverLostEnv) revive(ctx context.Context, t *testing.T, runID uuid.UUI
 }
 
 // TestK8sServerStopLostProxyKeepsAgentNoNetwork: the lost-run stop leaves the agent pod running with no network. A
-// connect to the Service and to the old proxy pod's address fails, and a stream open through the proxy has ended.
+// connect to the Service and to the old proxy pod's address fails, and a connection held open to the proxy is closed.
 func TestK8sServerStopLostProxyKeepsAgentNoNetwork(t *testing.T) {
 	e := requireServerLost(t)
 	ctx, cancel := context.WithTimeout(context.Background(), serverLostLimit)
@@ -230,32 +228,23 @@ func TestK8sServerStopLostProxyKeepsAgentNoNetwork(t *testing.T) {
 		t.Fatal("CanReplaceProxy of a running run = nil, want it refused")
 	}
 
-	sess, err := e.r.ExecStream(ctx, ref, runner.ExecSpec{Argv: []string{"sh", "-c", "echo open; sleep 600 | nc wardyn-proxy 3128; echo closed"}})
-	if err != nil {
-		t.Fatalf("ExecStream: %v", err)
+	// busybox nc never exits while its stdin is open, so the end of an exec stream cannot show the proxy closing
+	// the connection: heldScript watches the agent's own socket table instead (see conformance_k8s_test.go).
+	h := holdConnection(t, e.r, ref)
+	select {
+	case <-h.gone:
+		t.Fatal("the held connection closed before the stop: no verdict")
+	default:
 	}
-	defer func() { _ = sess.Close() }()
-	lines := make(chan string, 4)
-	go func() {
-		sc := bufio.NewScanner(sess.Stdout)
-		for sc.Scan() {
-			lines <- strings.TrimSpace(sc.Text())
-		}
-		close(lines)
-	}()
-	if l := <-lines; l != "open" {
-		t.Fatalf("the stream's first line = %q, want open", l)
-	}
-	time.Sleep(2 * time.Second) // the connect is made
 
 	e.stopLost(ctx, t, ref)
 	select {
-	case l := <-lines:
-		if l != "closed" {
-			t.Errorf("the stream printed %q, want closed", l)
-		}
+	case <-h.gone:
+		h.inTime(t, h.goneAt, "its close was seen")
+	case <-h.failed:
+		t.Fatal("the held-connection observer failed (its lines are logged below)")
 	case <-time.After(serverLostStreamWait):
-		t.Errorf("the stream through the proxy was still open %s after StopLostProxyAt returned", serverLostStreamWait)
+		t.Errorf("the connection through the proxy was still open %s after StopLostProxyAt returned", serverLostStreamWait)
 	}
 	if _, err := e.cs.CoreV1().Pods(e.ns).Get(ctx, "wardyn-proxy-"+runID.String(), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 		t.Errorf("the proxy pod after the stop: %v, want it gone", err)
