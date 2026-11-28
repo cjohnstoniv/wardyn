@@ -51,7 +51,7 @@ copy is permanent.
 | Postgres | volume `<project>_postgres_data` | runs, approvals, workspaces, policies, encrypted secrets, the append-only audit log — and, under the default `pg` recording store, the PTY asciicasts too | everything |
 | Recordings | volume `${WARDYN_NS:-wardyn}-recordings` (`WARDYN_RECORDING_DIR=/data/recordings`) | PTY asciicasts for Replay — **only with `WARDYN_RECORDING_STORE=fs`**; the shipped default (`pg`) keeps them in Postgres and leaves this volume empty | every session replay it holds; nothing reconstructs them |
 | Age key | `WARDYN_AGE_KEY` in `deploy/compose/.env` | the X25519 identity the `local` key-encryption key is derived from — the key that wraps every stored secret's data key | every secret in Postgres becomes undecryptable ciphertext |
-| User drives | on a deployment that registered one, one object per drive per resolved home: each person's own home, a team drive's one group folder, and one folder per portal a team drive is allocated to. Each is a Docker volume, a PVC or a subdirectory of the share YOU mounted (`host_path`), named per backend in the Drives column of [Recovery set by deployment](#recovery-set-by-deployment); a person's disk drive is a disk image on the Mac it is kept on ([Disk drives on Macs](#recovery-set-by-deployment)) | each person's own files, written by their own runs at `/home/agent/drive`. Postgres holds the drive rows and the allocations, never the bytes, so `pg_dump` never carried this | that person's work; nothing reconstructs it |
+| User drives | on a deployment that registered one, one object per drive per resolved home: each person's own home, a team drive's one group folder, and one folder per portal a team drive is allocated to. Each is a Docker volume, a PVC or a subdirectory of the share YOU mounted (`host_path`), named per backend in the Drives column of [Recovery set by deployment](#recovery-set-by-deployment); a person's disk drive is a disk image on the Mac it is kept on ([Disk drives on Macs](#recovery-set-by-deployment)) | the files runs write at `/home/agent/drive`: each person's own, and the shared files of a team drive's group and portal folders. Postgres holds the drive rows and the allocations, never the bytes, so `pg_dump` never carried this | that personal and shared work; nothing reconstructs it |
 | Audit fallback | `WARDYN_AUDIT_SPOOL` and its `.consumed` / `.quarantine` sidecars; Compose mounts their directory on `<project>_audit` | pending failed-Postgres writes, their replay cursor, and permanently refused events | audit events absent from the database backup |
 
 - `postgres_data`, `registry_data` and `audit` carry no explicit `name:` in
@@ -406,9 +406,9 @@ docker run --rm -v "$NS-recordings":/from -v "$PWD":/to alpine \
 # 3. The age key — copy WARDYN_AGE_KEY out of deploy/compose/.env into your
 #    secret manager. A Postgres dump without it is unreadable ciphertext.
 
-# 4. User drives — one object per person, and step 1's dump does NOT contain
-#    them. Wardyn-managed Docker volumes tar out the same way as step 2, one
-#    per person:
+# 4. User drives — back up each drive object, including shared team folders
+#    and each portal's folder. The database dump contains none of those files.
+#    Wardyn-managed Docker volumes tar out the same way as step 2:
 #      for v in $(docker volume ls -q --filter label=wardyn.managed=true); do
 #        docker run --rm -v "$v":/from -v "$PWD":/to alpine \
 #          tar czf "/to/$v-$(date +%F).tar.gz" -C /from .
