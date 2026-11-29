@@ -309,6 +309,10 @@ func (s *Server) liveWithholding(ctx context.Context, run types.AgentRun) (withh
 			return withholding{}, err
 		}
 	}
+	// The walls of the run's runner the same way (runnerWallsSealLayer would seal instead).
+	if _, _, err := s.runnerWalls(ctx, run); err != nil {
+		return withholding{}, err
+	}
 	w := withholding{layers: s.outerLayers(ctx, run)}
 	if p != nil {
 		w.deny = p.Ceiling.DeniedDomains
@@ -562,6 +566,9 @@ func (s *Server) handleInternalTokenRenew(w http.ResponseWriter, r *http.Request
 		s.auditRenewDenied(r, claims, "run_lost:"+string(run.LostReason))
 		// The SAME registered reason refuseTerminalRun's own kept-run arm writes.
 		writeErrorReason(w, http.StatusForbidden, string(authz.ReasonRunKept), "run is lost")
+		return
+	}
+	if s.refuseStoppedRenew(w, r, claims, run) {
 		return
 	}
 	// A run its Kubernetes runner holds as containment pending has a relay fence the runner keeps; this

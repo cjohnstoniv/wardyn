@@ -19,6 +19,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -51,6 +52,11 @@ type governanceUnitRequest struct {
 	// LockedKnobs replaces the unit's locks (governance_locks.go) when present; absent or null keeps
 	// them, so a client that does not know the field never unlocks a knob.
 	LockedKnobs *[]string `json:"locked_knobs,omitempty"`
+	// ExpectedUpdatedAt is the unit's updated_at as the caller read it. A PUT naming one is refused (409
+	// governance_unit_stale) when the stored unit was saved since, so a save from an older read cannot put back what a
+	// later save changed. Absent, nothing is compared: an older client keeps today's last-write-wins PUT. The echoed
+	// updated_at below is not this: a client that GETs a unit and PUTs it back sends that one without meaning it.
+	ExpectedUpdatedAt *time.Time `json:"expected_updated_at,omitempty"`
 	// unitReadOnly takes the fields GET /governance returns that a write never sets, so a client can GET a
 	// unit, change one field and PUT the rest back. The path names the unit and the server stamps the
 	// rest, so each is ignored.
@@ -370,14 +376,18 @@ func (s *Server) writeGovernanceUnit(w http.ResponseWriter, r *http.Request, id 
 	}
 	var effective *ResolvedUnit
 	var held *heldUnitWrite
-	putCreates := false
+	putCreates, created := false, false
 	createdBy := principalFromRequest(r)
 	heldReq := req
 	saved, err := write(r.Context(), id, func(q store.Querier) store.GovernanceUnitBuild {
 		return func(all []types.GovernanceUnit, assignments []types.GovernanceMembership) (types.GovernanceUnit, error) {
-			putCreates = unitPutCreatesAtID(id, status, all)
-			if refusal := s.unitPutCreateRefusal(putCreates); refusal != nil {
+			// A PUT naming the version it read needs the unit at that version, before anything else may create it.
+			if refusal := unitStaleRefusal(req.ExpectedUpdatedAt, status == http.StatusOK, all, id); refusal != nil {
 				return types.GovernanceUnit{}, refusal
+			}
+			putCreates = unitPutCreatesAtID(id, status, all)
+			if err := s.unitPutCreateRefusal(r.Context(), q, putCreates, id); err != nil {
+				return types.GovernanceUnit{}, err
 			}
 			kept, err := s.keepSecretRefs(r.Context(), id, req, all)
 			if err != nil {
@@ -392,6 +402,7 @@ func (s *Server) writeGovernanceUnit(w http.ResponseWriter, r *http.Request, id 
 			effective = res
 			// A unit admin's new unit is empty, so it binds nobody and applies directly (DESIGN-TREE §5.2).
 			newUnit := !slices.ContainsFunc(all, func(x types.GovernanceUnit) bool { return x.ID == id })
+			created = newUnit
 			if err != nil || mode != govQueue || (unitAdmin && newUnit) {
 				return p, err
 			}
@@ -431,6 +442,13 @@ func (s *Server) writeGovernanceUnit(w http.ResponseWriter, r *http.Request, id 
 		return
 	}
 	data := s.unitWriteSuccessData(r, id, saved, effective, unitAdmin, putCreates)
+	// A save applied here makes no change record, so the mark rides this row alone. A new unit is a create, drafted
+	// in a session with no id, as a held one is (holdUnitWrite).
+	op := "update"
+	if created {
+		op = "create"
+	}
+	s.stampAssistantProvenance(r, data, govKindUnit, op, saved.ID.String())
 	s.recordAudit(r.Context(), s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
 		"governance.unit.write", saved.ID.String(), "success", mustJSON(data)))
 	if mode == govBypass {
@@ -478,14 +496,27 @@ func unitPutCreatesAtID(id uuid.UUID, status int, all []types.GovernanceUnit) bo
 	return status == http.StatusOK && !slices.ContainsFunc(all, func(p types.GovernanceUnit) bool { return p.ID == id })
 }
 
-// unitPutCreateRefusal answers a PUT that would create at the id it named. A run keeps the id of the
-// profile it was created under, so a profile created at a deleted one's id would govern that profile's
-// runs: by default the PUT is a 404 and a new profile comes through POST, which mints its id. With
-// Config.GovernanceUnitPutCreates the create goes through and is logged once it has stored.
-func (s *Server) unitPutCreateRefusal(creates bool) *unitWriteError {
-	if creates && !s.cfg.GovernanceUnitPutCreates {
-		return &unitWriteError{status: http.StatusNotFound, reason: reasonGovernanceUnitNotFoundByID,
-			msg: "governance profile not found; create a profile with POST /api/v1/governance/units"}
+// unitStaleMsg and unitGoneMsg are the 409 governance_unit_stale sentences: the unit was saved, or deleted, since the
+// read the PUT names.
+const (
+	unitStaleMsg = "Someone saved this unit since you read it. Read it again, then make your change on what is there now."
+	unitGoneMsg  = "Someone deleted this unit since you read it, so nothing was saved. Create it again if it is still needed."
+)
+
+// unitStaleRefusal refuses a PUT naming the updated_at it read unless the unit, as this transaction reads it under the
+// graph lock, is stored at that version. A unit deleted since is refused too, so the compatible create at a PUT's id
+// (Config.GovernanceUnitPutCreates) never brings back a unit someone deleted after the read; a PUT naming no version
+// keeps that path. A POST is never compared: its id is new.
+func unitStaleRefusal(expected *time.Time, put bool, all []types.GovernanceUnit, id uuid.UUID) *unitWriteError {
+	if expected == nil || !put {
+		return nil
+	}
+	i := slices.IndexFunc(all, func(u types.GovernanceUnit) bool { return u.ID == id })
+	switch {
+	case i < 0:
+		return writeRefusal(http.StatusConflict, reasonGovernanceUnitStale, unitGoneMsg)
+	case !all[i].UpdatedAt.Equal(*expected):
+		return writeRefusal(http.StatusConflict, reasonGovernanceUnitStale, unitStaleMsg)
 	}
 	return nil
 }
@@ -922,73 +953,4 @@ func (s *Server) handleDeleteGovernanceUnit(w http.ResponseWriter, r *http.Reque
 		s.recordGovernanceBypass(r, govKindUnit, id.String(), "success", nil)
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// defaultUnitReadonlyMsg is the refusal of a write to the Default unit.
-const defaultUnitReadonlyMsg = "The Default unit is set by WARDYN_DEFAULT_POLICY; change that and redeploy"
-
-// defaultUnitWriteRefusal is the 409 for a write to id when id is the Default unit, else nil. Its walls
-// are the deployment default, read at resolve, so no stored write could change them.
-func defaultUnitWriteRefusal(id uuid.UUID) *unitWriteError {
-	if id != store.DefaultUnitID {
-		return nil
-	}
-	return writeRefusal(http.StatusConflict, reasonGovernanceUnitDefaultReadonly, "%s", defaultUnitReadonlyMsg)
-}
-
-// refuseDefaultUnitWrite writes defaultUnitWriteRefusal and reports true when there is one.
-func refuseDefaultUnitWrite(w http.ResponseWriter, id uuid.UUID) bool {
-	if e := defaultUnitWriteRefusal(id); e != nil {
-		writeErrorReason(w, e.status, e.reason, e.msg)
-		return true
-	}
-	return false
-}
-
-// writeUnitDeleteError answers a failed profile delete (or a dry run of one) and reports true, or
-// reports false for a nil error.
-func (s *Server) writeUnitDeleteError(w http.ResponseWriter, r *http.Request, err error) bool {
-	if err == nil {
-		return false
-	}
-	if notFoundIf(w, err, "governance profile", reasonGovernanceUnitNotFoundByID) {
-		return true
-	}
-	var children *store.ErrProfileHasChildren
-	if errors.As(err, &children) {
-		writeErrorReason(w, http.StatusConflict, reasonGovernanceUnitInUse, fmt.Sprintf(
-			"this governance profile is the base of %s — delete or re-base them first "+
-				"(deleting it would silently widen them back to the deployment ceiling)", strings.Join(children.Names, ", ")))
-		return true
-	}
-	var pinned *store.ErrUnitPinned
-	if errors.As(err, &pinned) {
-		writeErrorReason(w, http.StatusConflict, reasonGovernanceUnitInUse, unitPinnedMsg(pinned))
-		return true
-	}
-	if errors.Is(err, store.ErrConflict) {
-		writeErrorReason(w, http.StatusConflict, reasonGovernanceUnitInUse,
-			"this governance profile is still assigned — delete its assignments first "+
-				"(deleting it while assigned would silently widen everyone it bounds back to the deployment ceiling)")
-		return true
-	}
-	writeServerError(w, r, "delete governance profile", err)
-	return true
-}
-
-// unitPinnedMsg is the 409 a unit delete gets while workspaces or organisation components name it as
-// their owning unit.
-func unitPinnedMsg(e *store.ErrUnitPinned) string {
-	var parts []string
-	if len(e.Workspaces) > 0 {
-		parts = append(parts, "workspace(s) "+strings.Join(e.Workspaces, ", "))
-	}
-	if len(e.Components) > 0 {
-		parts = append(parts, "component(s) "+strings.Join(e.Components, ", "))
-	}
-	names := "a workspace or component"
-	if len(parts) > 0 {
-		names = strings.Join(parts, " and ")
-	}
-	return "this governance profile is pinned by " + names + "; unpin them first"
 }

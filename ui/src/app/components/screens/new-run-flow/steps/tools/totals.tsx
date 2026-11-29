@@ -21,7 +21,6 @@ import { appURL } from "../../../../../lib/base-path";
 import type { SCMAccessPAT } from "../../../../../lib/types/ado-pat";
 import type { AccessCredential, AccessFacts, AccessUnlisted } from "../../../../../lib/types/new-run-access";
 import { hostBadge, rowLabel, wallsLeaveOut, type HarnessNames, type HostBadge } from "../../lenses/tools-lens";
-import { isLocalMcp } from "./local-mcp";
 
 const DELIVERY: Record<string, string> = {
   proxy: NR_TOOLS.DELIVERY_PROXY,
@@ -171,7 +170,6 @@ export interface NarrowEgress {
 export function Totals({ access, answered, names: harnessNames, providers, ado, ownRows, narrow, walls }: { access: AccessFacts | undefined; answered: boolean; names?: HarnessNames; providers?: ReadonlyMap<string, string>; ado?: AdoTokenFacts; ownRows?: readonly SCMAccessPAT[]; narrow?: NarrowEgress; walls?: PersonalWallsSpec }) {
   const names = new Map((access?.rows ?? []).map((r) => [r.id, rowLabel(r, harnessNames)]));
   const rowName = new Map((access?.rows ?? []).map((r) => [r.id, r.name]));
-  const localRows = new Set((access?.rows ?? []).filter(isLocalMcp).map((r) => r.id));
   // Only a run that carries the Azure DevOps credential gets a token, so only its row says so.
   const leftOut = wallsLeaveOut(walls, access, answered);
   // The switch shows while the run allows all egress, and stays once it is on (the answer then says it does not).
@@ -231,9 +229,6 @@ export function Totals({ access, answered, names: harnessNames, providers, ado, 
                 <span className="min-w-0 [overflow-wrap:anywhere]">
                   {kind && <span>{kind} </span>}
                   {names.has(c.row) && <span className="text-sm text-muted-foreground">{NR_TOOLS.FOR_ROW(names.get(c.row) ?? "")}</span>}
-                  {localRows.has(c.row) && (c.delivery === "sandbox_env" || c.delivery === "sandbox_file") && (
-                    <span className="block text-sm text-muted-foreground">{NR_TOOLS.MCP_SANDBOX_READABLE}</span>
-                  )}
                   {c.after_end === "expires" && <span className="block text-sm text-muted-foreground">{NR_TOOLS.EXPIRES_OWN}</span>}
                 </span>
                 {delivery && <Chip className="whitespace-normal">{delivery}</Chip>}

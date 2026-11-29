@@ -58,11 +58,17 @@ func resolveExecContainer(pod *corev1.Pod) string {
 }
 
 // execStreamContainer is ExecStream's target: resolveExecContainer's, except for an exec confined to one folder of
-// the agent's (agentDir) once the agent's exec container has ended, which the kubelet no longer runs anything in. That
-// exec runs in the pod's main container, which mounts the same volumes, when the folder is on one of them. Anywhere
-// else the main container shows its own filesystem, not the agent's, so the exec is refused.
+// the agent's (agentDir). Before the agent's exec container exists, that exec runs in the pod's main container, and the
+// agent's container will mount only what the main container mounts (Exec): a folder on none of those mounts would be
+// written where the agent never looks, so the exec is refused (ErrAgentDirNotMounted). Once the agent's exec container
+// has ended, which the kubelet no longer runs anything in, the exec runs in the main container when the folder is on a
+// volume the two share. Anywhere else the main container shows its own filesystem, not the agent's, so the exec is
+// refused (ErrAgentDirUnshared).
 func execStreamContainer(pod *corev1.Pod, agentDir string) (string, error) {
 	container := resolveExecContainer(pod)
+	if container == mainContainerName && agentDir != "" && !mountedInMain(pod, agentDir) {
+		return "", runner.ErrAgentDirNotMounted
+	}
 	if container != execContainerName || agentDir == "" || !agentContainerEnded(pod) {
 		return container, nil
 	}
@@ -70,6 +76,20 @@ func execStreamContainer(pod *corev1.Pod, agentDir string) (string, error) {
 		return "", runner.ErrAgentDirUnshared
 	}
 	return mainContainerName, nil
+}
+
+// mountedInMain reports whether dir is on one of the main container's volume mounts, which Exec copies onto the
+// agent's exec container, so what is written there before the agent starts is what the agent sees.
+func mountedInMain(pod *corev1.Pod, dir string) bool {
+	dir = path.Clean(dir)
+	if !path.IsAbs(dir) {
+		return false
+	}
+	main, ok := findContainer(pod.Spec.Containers, mainContainerName)
+	return ok && slices.ContainsFunc(main.VolumeMounts, func(m corev1.VolumeMount) bool {
+		mp := path.Clean(m.MountPath)
+		return dir == mp || strings.HasPrefix(dir, mp+"/")
+	})
 }
 
 // agentContainerEnded reports whether the agent's exec container has terminated.
@@ -121,6 +141,9 @@ func sharedWithMain(pod *corev1.Pod, dir string) bool {
 // confinement — no new network path opens; the stream flows apiserver ->
 // kubelet -> pod.
 func (d *Driver) Attach(ctx context.Context, ref string, opts runner.AttachOptions) (runner.Session, error) {
+	if strings.HasPrefix(ref, mcpNamePrefix) {
+		return nil, errMCPNoShell
+	}
 	if ref == "" {
 		return nil, errors.New("k8s: attach: empty sandbox ref")
 	}
@@ -185,6 +208,9 @@ func (s *k8sSession) Close() error { return s.stream.close() }
 // Attach uses only when spec.Env is non-empty, so the common case runs argv
 // directly with no shell dependency in the target image.
 func (d *Driver) ExecStream(ctx context.Context, ref string, spec runner.ExecSpec) (*runner.ExecSession, error) {
+	if strings.HasPrefix(ref, mcpNamePrefix) {
+		return nil, errMCPNoShell
+	}
 	if len(spec.Argv) == 0 {
 		return nil, errors.New("k8s: exec stream: empty argv")
 	}

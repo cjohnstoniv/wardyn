@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -163,7 +164,7 @@ func TestSCIMStatus_ScopedToSCIMIssuer(t *testing.T) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	want := [2]string{scimCovIssuer, scimCovTenant}
-	for _, m := range []string{"ListDeactivatedIdentities", "ListDeprovisionFailures"} {
+	for _, m := range []string{"ListDeactivatedIdentities", "ListDeprovisionFailures", "GroupRemovalFailures"} {
 		if got, ok := st.scoped[m]; !ok || got != want {
 			t.Errorf("%s was scoped to %v (called %v), want issuer and tenant %v", m, got, ok, want)
 		}
@@ -417,7 +418,8 @@ func TestSCIMCovStatusDrivesToReclaim(t *testing.T) {
 	for _, f := range paged.filters {
 		switch f.Action {
 		case "person.deprovision":
-			sawPurgeFilter = f.DataContains == `{"kind":"purge"}` && f.Actor == scimActor
+			sawPurgeFilter = f.DataContains == `{"kind":"purge"}` && f.Actor == scimActor &&
+				f.TargetIdentityIssuer == scimCovIssuer && f.TargetIdentityTenant == scimCovTenant
 		case "drive.reclaim":
 			sawReclaimFilter = f.Outcome == "success" && f.Origin == store.AuditOriginOrganisation && f.Actor == ""
 		}
@@ -457,5 +459,64 @@ func TestSCIMCovStatusDrivesNeedsNothingWhenNoPurgeListedDrives(t *testing.T) {
 	st3.failAfter("GetIdentity", errSCIMCovBoom, 1)
 	if w, _ := e3.status(); w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), "secret-dsn") {
 		t.Errorf("status = %d %s, want 500 when the person cannot be read for the reclaim match", w.Code, w.Body.String())
+	}
+}
+
+// A drive a person's reclaim freed after their purge stays off the list however many reclaims follow it:
+// a page of newer reclaims of other drives, and a page of newer reclaims of the same drive by other people,
+// never push the person's own reclaim out of the read.
+func TestSCIMCovStatusDrivesReclaimSurvivesNewerReclaims(t *testing.T) {
+	st := newSCIMCovStore()
+	pat := st.addIdentity(store.PrincipalIdentity{Principal: "sub-pat", EmailLower: "pat@corp.example", ScimUserName: "Pat"})
+	st.drives = []types.UserDriveListItem{{UserDrive: types.UserDrive{Name: "alpha"}}, {UserDrive: types.UserDrive{Name: "zeta"}}}
+	t0 := time.Now().UTC().Truncate(time.Second)
+	reclaim := func(at time.Time, drive, subject string) types.AuditEvent {
+		return types.AuditEvent{
+			ID: uuid.New(), Time: at, ActorType: types.ActorHuman, Actor: "admin", Action: "drive.reclaim", Outcome: "success",
+			Data: json.RawMessage(fmt.Sprintf(`{"drive":%q,"subject":%q,"subject_type":"user"}`, drive, subject)),
+		}
+	}
+	// Newest first, as the store reads them.
+	var rows []types.AuditEvent
+	for i := range scimStatusAuditScan {
+		rows = append(rows, reclaim(t0.Add(3*time.Hour+time.Duration(scimStatusAuditScan-i)*time.Second), "other-drive", "someone@corp.example"))
+	}
+	for i := range scimStatusAuditScan {
+		rows = append(rows, reclaim(t0.Add(2*time.Hour+time.Duration(scimStatusAuditScan-i)*time.Second), "alpha", "someone@corp.example"))
+	}
+	rows = append(rows, reclaim(t0.Add(time.Hour), "alpha", "PAT@corp.example"),
+		scimCovAudit("person.deprovision", pat.ID.String(), t0, `{"kind":"purge","drives":["alpha","zeta"]}`))
+	e, paged := scimCovPagedEnv(t, st, rows)
+
+	w, body := e.status()
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d %s", w.Code, w.Body.String())
+	}
+	if len(body.Drives) != 1 || body.Drives[0].Person != "Pat" || body.Drives[0].Drive != "zeta" {
+		t.Errorf("drives = %+v, want only Pat's zeta: alpha was reclaimed after the purge", body.Drives)
+	}
+	var reads int
+	for _, f := range paged.filters {
+		if f.Action == "drive.reclaim" {
+			reads++
+			if f.Since.IsZero() || !strings.Contains(f.DataContainsAny, `"alpha"`) || strings.Contains(f.DataContainsAny, "other-drive") {
+				t.Errorf("reclaim filter %+v, want the purge's own drives from the purge on", f)
+			}
+		}
+	}
+	if reads < 2 {
+		t.Errorf("reclaim reads = %d, want the read to page past the newer reclaims of the same drive", reads)
+	}
+	// The deep read continues from the previous page's last seq, never by an offset.
+	if len(paged.afters) < 2 || paged.afters[0] != 0 || slices.Contains(paged.afters[1:], 0) {
+		t.Errorf("keyset cursors = %v, want a first read from the start and every later one past a seq", paged.afters)
+	}
+	for i := 1; i < len(paged.afters); i++ {
+		if paged.afters[i] >= paged.afters[i-1] && paged.afters[i-1] != 0 {
+			t.Errorf("keyset cursors = %v, want each page below the last", paged.afters)
+		}
+	}
+	if slices.ContainsFunc(paged.offsets, func(o int) bool { return o > 0 }) {
+		t.Errorf("page offsets = %v, want no read past the first page by offset", paged.offsets)
 	}
 }

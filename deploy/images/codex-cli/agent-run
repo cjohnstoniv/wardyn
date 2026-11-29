@@ -54,6 +54,24 @@ set -euo pipefail
 # resolve_workdir) — identical across every agent image's agent-run.
 source /usr/local/bin/agent-run-lib.sh
 held_seed_adopt
+
+# --at-pause: run by the control plane at a stopped pause, after the agent was
+# asked to exit. It records the conversation to resume (session.json on the work
+# drive) and prints that line; with a managed Claude subscription it also erases a
+# login a person ran over the sentinel, which every boot writes again. Never a
+# value.
+# It runs before wait_for_proxy: it reads and writes only the work drive and
+# the config directory, so it needs neither the seed nor the proxy.
+if [[ "${1:-}" == "--at-pause" ]]; then
+    : "${HOME:=/home/agent}"; export HOME
+    recorded=0
+    harness_session_record codex-cli || recorded=4
+    if [[ -n "${WARDYN_CLAUDE_MANAGED_B64:-}" ]]; then
+        rm -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json"
+    fi
+    exit "$recorded" # 4: no record was written, so the pause reads the conversation as not resumable
+fi
+
 wait_for_proxy
 
 # ── managed agent-side policy ────────────────────────────────────────────────
@@ -226,11 +244,51 @@ start_boot_session() {
     fi
 }
 
+# start_resume_session — a revive's resume of the conversation a stopped pause
+# recorded, in the `wardyn` session, with the same create-or-take-over and marker
+# rule as claude-code's start_revive_session: agent-started is written before the
+# session so a first attach does not start a second codex, and removed again if
+# tmux refused. Nothing to resume: unchanged, a fresh codex on the first attach.
+start_resume_session() {
+    [[ "${WARDYN_INTERACTIVE_START:-}" == "agent" ]] || return 0
+    [[ -n "$(harness_session_id codex-cli)" ]] || return 0
+    command -v tmux >/dev/null 2>&1 || return 0
+    mkdir -p "$HOME/.wardyn"
+    : > "$HOME/.wardyn/agent-started"
+    if start_wardyn_session "agent-run --continue"; then
+        echo "agent-run: revive — session ${WARDYN_SESSION_START} to resume the run's Codex conversation (attach joins it)" >&2
+    else
+        rm -f "$HOME/.wardyn/agent-started"
+        echo "agent-run: WARNING could not create the revive tmux session; the conversation will not resume on its own (attach still works)" >&2
+    fi
+}
+
+# --continue: the pane start_resume_session created. It waits for this boot's
+# prep, then resumes the recorded conversation in the workspace; a failed resume
+# leaves a live shell, never a dead session.
+if [[ "${1:-}" == "--continue" ]]; then
+    : "${HOME:=/home/agent}"; export HOME
+    boot_seed_wait_for_prep
+    recover_git_helper_secret
+    # The recorded conversation's own directory first (session.json): the revive's prep writes ~/.wardyn/workdir
+    # without it.
+    id="$(harness_session_id codex-cli)"
+    workdir=""
+    [[ -z "$id" ]] || workdir="$(harness_session_path)"
+    [[ -n "$workdir" && -d "$workdir" ]] || workdir="$(cat "$HOME/.wardyn/workdir" 2>/dev/null || true)"
+    [[ -n "$workdir" && -d "$workdir" ]] || workdir="${HOME}/work"
+    cd "$workdir" || cd "$HOME"
+    if [[ -n "$id" ]]; then codex resume "$id" || true; fi
+    exec bash
+fi
+
 # A container that has booted before is being revived after a reboot (see
 # booted_before in agent-run-lib.sh): same prep over the kept files, and the
-# seed is never started again. Codex does not continue its last session here:
-# revive_markers clears agent-started, so the first attach starts a fresh codex
-# in the workspace (attach-bashrc.sh), as an unseeded run does.
+# seed is never started again. When the run landed the human in the agent and a
+# stopped pause recorded the conversation (session.json on the work drive), the
+# `wardyn` session resumes it (`codex resume <id>`, the --continue mode below);
+# otherwise revive_markers clears agent-started, so the first attach starts a
+# fresh codex in the workspace (attach-bashrc.sh), as an unseeded run does.
 if [[ "${1:-}" == "--idle" ]] && booted_before; then
     set -- --revive
 fi
@@ -246,7 +304,7 @@ if [[ "${1:-}" == "--idle" || "${1:-}" == "--revive" ]]; then
     # command, so a revive starts it again; any other seed is never replayed.
     if [[ "$1" == "--revive" ]]; then
         revive_markers
-        if [[ "${WARDYN_APPLICATION_RUN:-}" == "1" ]]; then start_boot_session; fi
+        if [[ "${WARDYN_APPLICATION_RUN:-}" == "1" ]]; then start_boot_session; else start_resume_session; fi
     else start_boot_session; fi
     install_mitm_ca
     prepare_claude_config_dir  # no-op unless CLAUDE_CONFIG_DIR is set (RO cred mount)
@@ -255,6 +313,7 @@ if [[ "${1:-}" == "--idle" || "${1:-}" == "--revive" ]]; then
     materialize_azure_cli_config
     materialize_kubectl_config
     prepare_codex_config
+    link_harness_state codex-cli || true  # the transcripts live on the work drive
     provision_git_helper_secret
     workdir="${HOME}/work"
     mkdir -p "$workdir"

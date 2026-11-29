@@ -30,6 +30,7 @@ import { COMPONENTS_ADMIN as T } from "../../wardyn/copy/components-admin";
 import { Switch } from "../../wardyn/form-primitives";
 import { ErrorState, failureSentence } from "../../wardyn/states";
 import { useUnsavedGuard } from "../../../lib/use-unsaved-guard";
+import { useShellSetupStatus } from "../../wardyn/model-access-context";
 
 type Cap = NonNullable<ComponentSettings["autonomy_cap"]>;
 
@@ -41,9 +42,10 @@ const CAPS: { value: Cap; label: string; hint: string }[] = [
 
 // The block to send: only what differs from the default, so an all-default
 // choice sends an empty block, which the server stores as none.
-export function settingsBody(d: { cap: Cap; residentAllowed: boolean; vault: boolean }): ComponentSettings {
+export function settingsBody(d: { cap: Cap; residentAllowed: boolean; vault: boolean; localMcp?: "off" | "on" }): ComponentSettings {
   return {
     ...(d.cap ? { autonomy_cap: d.cap } : {}),
+    ...(d.localMcp === "off" ? { local_mcp_servers: "off" as const } : {}),
     ...(d.residentAllowed ? {} : { deny_resident_delivery: true }),
     ...(d.vault ? { require_vault_for_credentials: true } : {}),
   };
@@ -53,6 +55,8 @@ const draftOf = (c?: ComponentSettings) => ({
   cap: c?.autonomy_cap ?? "",
   residentAllowed: !c?.deny_resident_delivery,
   vault: !!c?.require_vault_for_credentials,
+  // Unset reads on.
+  localMcp: c?.local_mcp_servers === "off" ? ("off" as const) : ("on" as const),
 });
 
 function summaryOf(d: ReturnType<typeof draftOf>): string {
@@ -79,6 +83,8 @@ function Row({ label, hint, children }: { label: string; hint: string; children:
 
 export function ComponentsSettingsCard() {
   const navigate = useNavigate();
+  // The row shows only while WARDYN_MCP_OWN_SANDBOX is on; absent reads off.
+  const showLocalMcp = !!useShellSetupStatus().status?.features?.mcp_own_sandbox;
   const [base, setBase] = React.useState<SiteConfig | null>(null);
   const [etag, setEtag] = React.useState<string | null>(null);
   const [saved, setSaved] = React.useState(draftOf());
@@ -113,7 +119,7 @@ export function ComponentsSettingsCard() {
     void load();
   }, [load]);
 
-  const dirty = draft.cap !== saved.cap || draft.residentAllowed !== saved.residentAllowed || draft.vault !== saved.vault;
+  const dirty = draft.cap !== saved.cap || draft.residentAllowed !== saved.residentAllowed || draft.vault !== saved.vault || draft.localMcp !== saved.localMcp;
   // Leaving with an edit that was not saved asks first, like Branding.
   useUnsavedGuard("components-settings-card", dirty, () => summaryOf(draft));
 
@@ -186,6 +192,35 @@ export function ComponentsSettingsCard() {
               ))}
             </RadioGroup>
           </fieldset>
+
+          {showLocalMcp && (
+            <fieldset className="py-3">
+              <legend className="text-body font-medium text-foreground">{T.LOCAL_MCP_LABEL}</legend>
+              <p className="mt-0.5 text-xs text-muted-foreground">{T.LOCAL_MCP_HINT}</p>
+              <RadioGroup
+                aria-label={T.LOCAL_MCP_LABEL}
+                value={draft.localMcp}
+                disabled={saving}
+                onValueChange={(v) => setDraft({ ...draft, localMcp: v as "off" | "on" })}
+                className="mt-3 gap-3"
+              >
+                {(
+                  [
+                    { value: "off", label: T.LOCAL_MCP_OFF, hint: T.LOCAL_MCP_OFF_HINT },
+                    { value: "on", label: T.LOCAL_MCP_ON, hint: T.LOCAL_MCP_ON_HINT },
+                  ] as const
+                ).map((o) => (
+                  <div key={o.value} className="flex items-start gap-2 text-body">
+                    <RadioGroupItem id={`components-local-mcp-${o.value}`} value={o.value} className="mt-0.5" />
+                    <label htmlFor={`components-local-mcp-${o.value}`} className="cursor-pointer">
+                      <span className="block text-foreground">{o.label}</span>
+                      <span className="block text-xs text-muted-foreground">{o.hint}</span>
+                    </label>
+                  </div>
+                ))}
+              </RadioGroup>
+            </fieldset>
+          )}
 
           <Row label={T.RESIDENT_LABEL} hint={T.RESIDENT_HINT}>
             <Switch disabled={saving} checked={draft.residentAllowed} onChange={(v) => setDraft({ ...draft, residentAllowed: v })} label={T.RESIDENT_LABEL} />

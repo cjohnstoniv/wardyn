@@ -187,9 +187,10 @@ func TestBatchDecisions_RetryIsIdempotent_PG(t *testing.T) {
 	}
 }
 
-// TestBatchDecisions_TimeWindowAndRunScope_PG: a queue time inside the window is the row's time and dedupes;
-// one outside it is replaced by the arrival time and does not; a stored id of another run does not hold this
-// run's row; and a spooled batch drains through the single replay, after which a retry holds every row.
+// TestBatchDecisions_TimeWindowAndRunScope_PG: a queue time inside the window is the row's time; one outside it
+// is replaced by the arrival time, and the retry finds the row by its run and id all the same; a stored id of
+// another run does not hold this run's row; and a spooled batch drains through the single replay, after which a
+// retry holds every row.
 func TestBatchDecisions_TimeWindowAndRunScope_PG(t *testing.T) {
 	pool := throwawayBarePGPool(t)
 	chain := &pgBatchChain{pool: pool}
@@ -220,8 +221,8 @@ func TestBatchDecisions_TimeWindowAndRunScope_PG(t *testing.T) {
 				t.Fatalf("outside the window (%s) = %d", off, code)
 			}
 		}
-		if n := rowsByID(t, pool, ids[0])[ids[0]]; n != 2 {
-			t.Fatalf("a queue time %s off: stored %d times, want twice (no dedupe outside the window)", off, n)
+		if n := rowsByID(t, pool, ids[0])[ids[0]]; n != 1 {
+			t.Fatalf("a queue time %s off: stored %d times, want once (the retry finds the row by its id)", off, n)
 		}
 		if err := pool.QueryRow(ctx, `SELECT min(time) FROM audit_events WHERE id = $1`, ids[0]).Scan(&at); err != nil || at.Before(before.Add(-time.Second)) {
 			t.Fatalf("a queue time %s off: row time %v, want the arrival time", off, at)

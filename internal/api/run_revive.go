@@ -172,6 +172,9 @@ func (s *Server) reviveSupported(ctx context.Context, run types.AgentRun, startA
 	if !ok {
 		return nil, nil, nil, false, reviveUnsupported()
 	}
+	if run.GPU != types.GPUNone && (run.LostReason == types.LostReboot || run.LostReason == types.LostEnded) {
+		return nil, nil, nil, false, reviveRefused(http.StatusConflict, reasonReviveGPUAgentStart, "run has a GPU, so its stopped agent is not started again; start a new run")
+	}
 	if rerr := s.reviveEligible(ctx, run, startAgent); rerr != nil {
 		return nil, nil, nil, false, rerr
 	}
@@ -182,6 +185,9 @@ func (s *Server) reviveSupported(ctx context.Context, run types.AgentRun, startA
 	starter, canStart := s.cfg.Runner.(runner.SandboxStarter)
 	if rebooted && !canStart {
 		return nil, nil, nil, false, reviveUnsupported()
+	}
+	if rebooted && run.GPU != types.GPUNone {
+		return nil, nil, nil, false, reviveRefused(http.StatusConflict, reasonReviveGPUAgentStart, "run has a GPU, so its stopped agent is not started again; start a new run")
 	}
 	if rebooted && !startAgent {
 		return nil, nil, nil, false, reviveRefused(http.StatusConflict, reasonReviveBulkCannotStartAgent,
@@ -250,7 +256,14 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 	// The final seal, as dispatch's (run_policy_seal.go), then the ceiling's re-assertion over the
 	// layers it read, so a credential the boundary withholds goes as one the profile denies does.
 	layers := s.sealRunPolicy(ctx, run, &cfg.Policy, nil)
-	sealPerEntryRules(cfg, layers)     // the restriction's push and tool rules, in the form the config carries
+	sealPerEntryRules(cfg, layers) // the restriction's push and tool rules, in the form the config carries
+	// A restriction can add review paths to a run stored without any, so the removal hold is raised here and
+	// the runner's settings are checked again for it, before the claim. It is never lowered.
+	if raiseRevivedPushHoldRemovals(s.cfg.PushHoldRemovals, cfg) {
+		if rerr := s.reviveProxySettingRunnerRefusal(run, cfg); rerr != nil {
+			return reviveResult{}, rerr
+		}
+	}
 	reassertDenyAllPushes(cfg, layers) // before revivePATNarrowing reads it
 	re, rerr := reassertProxyCeiling(run, cfg, c, layers, edits...)
 	if rerr != nil {
@@ -374,6 +387,14 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 			return reviveResult{}, rerr
 		}
 	}
+	s.reviveSucceeded(ctx, lockCtx, reviver, run, gen, rebooted, len(edits) > 0, data, actorType, actor)
+	return reviveResult{RunID: run.ID, DeniedAdded: nonNilStrings(re.added), ProxyRelease: version.Version, AgentStarted: rebooted, generation: gen}, nil
+}
+
+// reviveSucceeded is a successful revive's last steps, in this order: this replica's lease-ended mark and
+// lost cut cleared, the proxy release recorded, the run.revive success row, then the run's MCP servers.
+func (s *Server) reviveSucceeded(ctx, lockCtx context.Context, reviver store.RunReviver, run types.AgentRun, gen int,
+	rebooted, edit bool, data map[string]any, actorType types.ActorType, actor string) {
 	s.leaseEnded.Delete(run.ID)
 	s.lostCuts.Delete(run.ID) // only a revive that succeeded clears this replica's cut
 	if err := reviver.SetRunProxyRelease(ctx, run.ID, version.Version); err != nil {
@@ -385,9 +406,8 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 	s.recordAudit(ctx, s.auditEvent(&run.ID, actorType, actor, "run.revive", run.ID.String(), "success", mustJSON(data)))
 	// The run's MCP servers last, on a bound of their own: nothing of theirs changes the revive's answer.
 	mcpCtx, endMCP := reviveMCPContext(ctx, lockCtx)
-	s.reviveMCPSandboxes(mcpCtx, run, gen, rebooted, len(edits) > 0)
+	s.reviveMCPSandboxes(mcpCtx, run, gen, rebooted, edit)
 	endMCP()
-	return reviveResult{RunID: run.ID, DeniedAdded: nonNilStrings(re.added), ProxyRelease: version.Version, AgentStarted: rebooted, generation: gen}, nil
 }
 
 // claimRevive is reviveRunProxy's claim (store.RunReviver.MarkRunRevived). A
@@ -745,6 +765,8 @@ func (s *Server) reviveEligible(ctx context.Context, run types.AgentRun, startAg
 		// A task run's agent is the task, started once by dispatch: starting
 		// its container again brings back the files and no agent.
 		return reviveRefused(http.StatusConflict, reasonReviveEndedTaskRun, "run has ended and a task run's agent cannot be started again; start a new run")
+	case run.LostAt == nil && run.PausedReason.Kind() == types.PauseStop && !fromPauseResume(ctx):
+		return revivePausedRefusal()
 	case run.LostAt == nil, run.LostReason == types.LostOutage:
 	case (run.LostReason == types.LostReboot || ended) && startAgent:
 	case run.LostReason == types.LostReboot:
@@ -811,7 +833,7 @@ func (s *Server) reviveNeedsAgentStart(ctx context.Context, run types.AgentRun) 
 		// A claim that starts the agent leaves its stop mark on the live row until the start lands
 		// (store.RunAgentStartOwed): a revive that reads the run live after one whose start never ran
 		// starts the agent itself, or a bulk restart or edit refuses (reasonReviveBulkCannotStartAgent).
-		// Only this mark sets agent_stopped_at on a live row.
+		// Only this mark and a person's stopped pause (MarkRunPausedBy) set agent_stopped_at on a live row.
 		rd, ok := s.cfg.Store.(runAgentStoppedReader)
 		if !ok {
 			return false, nil

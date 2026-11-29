@@ -205,6 +205,32 @@ spending row width on it.
 
 ---
 
+## LA-1 — the strip's scope carets follow who may act
+
+**Placement.** `ui/src/app/components/wardyn/live-approvals.tsx`'s plain egress row (the bare Approve, its More
+options caret, the bare Deny and its caret), the strip's heading row and its one-line idle and retrying states,
+and `ui/src/app/components/wardyn/live-approvals-rows.tsx`'s `ScopeMenu`. No new string and no new control: each
+caret gains a disabled state that follows its own row's button, each row keeps its own busy state, and the row,
+the heading row and the one line can take focus (`tabIndex={-1}`) when an open menu is taken away.
+
+| State | Required result | Interaction / announcement |
+|---|---|---|
+| Row decidable, nothing outstanding | Approve, its caret, Deny and its caret enabled. Approve and its caret `variant="info"` (`bg-info text-info-foreground`); Deny and its caret `variant="outline"`. | Tab order Approve → caret → Deny → caret; carets named `More options`. |
+| Server stamps `decidable: false` | All four disabled (`disabled:opacity-50 disabled:pointer-events-none`; on info, `dark:disabled:bg-muted dark:disabled:text-muted-foreground`). A viewer who is not a security operator sees `Requires the admin or security admin role.` at the heading's right, `text-meta text-muted-foreground`. | Disabled buttons leave the tab order; no menu can open. |
+| A `capability_egress_host` refusal is remembered | As `decidable: false`. | The failure toast is the existing one. |
+| A read started after the refusal stamps `decidable: true` | All four enabled again; the role sentence goes. | No announcement. |
+| A decision on this row is outstanding | All four disabled; the bare buttons show the existing deferred spinner; the carets keep the chevron. A decision on another row neither turns these on nor off, and its settling leaves this row's state alone. Focus is on the row's own container (`tabIndex={-1}`, same ring), placed there by the pick or click that started the decision. | A second pick or click sends nothing. Focus never falls to the page while the decision is outstanding, nor after it fails. |
+| Walls block the host | Approve disabled and its caret absent (unchanged); Deny and its caret follow the rows above. | Unchanged. |
+| A menu is open when the row turns off | The menu closes; the Until sub-view and a typed time are dropped. Focus moves to the row's own container (`tabIndex={-1}`, ring `focus-visible:ring-ring focus-visible:ring-[3px]`). | Focus never falls to the page; focus stays in the row. The row stays out of the Tab order. |
+| A menu is open when its row leaves the strip | The menu goes with the row. Focus moves to the heading row (`tabIndex={-1}`, same ring), or, when no row is left, to the idle hint or the `Couldn't check for pending approvals — retrying…` line (`tabIndex={-1}`, same ring). | A screen reader reads the heading and, for a viewer who is not a security operator with an off row, `Requires the admin or security admin role.`; or the one line. |
+| A pick, a bare Deny click or a deny confirmation in the same moment the row turns off | Nothing is sent; no confirmation opens; an open confirmation closes on its Deny. | No toast. |
+| Two list reads out of order | The newest result decides the rows and the `Couldn't check for pending approvals — retrying…` line (`text-meta text-warning`, shown only with no rows); an older result changes nothing. | Unchanged polling cadence. |
+| Dark / light / narrow | Semantic tokens only, no new token; the #2912 wrap below 640px is unchanged. | Unchanged. |
+
+Approved with spec RC6-LIVE-APPROVALS r4 (lead and Codex).
+
+---
+
 ## D8 — hold-window copy stops promising an open-ended wait
 
 **Placement.** `ui/src/app/components/screens/new-run/network-dialog.tsx`'s

@@ -5,6 +5,7 @@ package client_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -203,6 +204,26 @@ func TestListWorkloadsSurfaceTruncation(t *testing.T) {
 		}
 		if rows, tr, err := c.WorkloadHistoryPage(ctx, "w", "service:ci"); err != nil || tr != truncated || len(rows) != 1 {
 			t.Errorf("WorkloadHistoryPage = %d rows, truncated %v, err %v; want 1, %v", len(rows), tr, err, truncated)
+		}
+	}
+}
+
+// TestCreateServiceIdentityRequest_SponsorCapOmittedWhenOff pins that an uncapped create sends no sponsor_cap
+// key, so a server from before the cap accepts it, and that a capped one sends it.
+func TestCreateServiceIdentityRequest_SponsorCapOmittedWhenOff(t *testing.T) {
+	for _, tc := range []struct {
+		capped bool
+		want   string
+	}{
+		{false, `{"name":"ci","description":"","sponsor":"alice","user_type":"member"}`},
+		{true, `{"name":"ci","description":"","sponsor":"alice","user_type":"member","sponsor_cap":true}`},
+	} {
+		b, err := json.Marshal(client.CreateServiceIdentityRequest{Name: "ci", Sponsor: "alice", UserType: "member", SponsorCap: tc.capped})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(b) != tc.want {
+			t.Errorf("capped=%v: body %s, want %s", tc.capped, b, tc.want)
 		}
 	}
 }

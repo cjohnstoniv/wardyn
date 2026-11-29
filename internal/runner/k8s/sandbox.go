@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"math"
 	"net/url"
 	"regexp"
 	"slices"
@@ -25,6 +24,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	nodev1 "k8s.io/api/node/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
@@ -321,15 +321,16 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	if _, err := d.clientset.CoreV1().Secrets(ns).Create(ctx, sec, metav1.CreateOptions{}); err != nil {
 		return fail(fmt.Errorf("k8s: create proxy config secret: %w", err))
 	}
-	// The run's Service, with no selector, and its EndpointSlice, empty (server mode; runner mode makes neither).
+	// The run's Service, with no selector, and its EndpointSlice, empty (server mode with WARDYN_K8S_RUN_SERVICE on;
+	// runner mode and the switch off make neither).
 	runSvc, err := d.runService(ctx, ns, spec.RunID, objLabels(componentProxy))
 	if err != nil {
 		return fail(err)
 	}
 
-	// (4) Proxy pod. A runner then polls until it is ready and has its CNI-assigned IP, which its agent pins, before
-	// the agent pod exists (startProxyPod: a runner redraws a fenced IP). Server mode creates the agent pod next and
-	// waits at (5b).
+	// (4) Proxy pod. With no run Service (a runner, or the switch off) it then polls until the pod is ready and has its
+	// CNI-assigned IP, which the agent pins, before the agent pod exists (startProxyPod: a runner redraws a fenced IP).
+	// With the run's Service the agent pod is created next and the wait is at (5b).
 	proxyPod, err := d.buildProxyPod(proxyPodInputs{
 		RunID: spec.RunID, Namespace: ns, SecretName: secretName(spec.RunID),
 		Deadline: d.podDeadline(spec.Resources.LifetimeCap), ControlPlaneURL: spec.ProxyConfig.ControlPlaneURL,
@@ -355,8 +356,8 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	}
 
 	// (5) Agent pod: idle main container, hostAliases pinning "wardyn-proxy" (and the sandbox proxy URL's own
-	// name, runner.ProxyHostnames) to proxyAddr: the run's Service in server mode, the proxy pod's IP in runner
-	// mode. That is its only route there, since the agent NetworkPolicy allows no DNS at all.
+	// name, runner.ProxyHostnames) to proxyAddr: the run's Service when it has one, else the proxy pod's IP. That is
+	// its only route there, since the agent NetworkPolicy allows no DNS at all.
 	idleCmd := []string{"sh", "-c", runner.AgentIdleScript}
 	if spec.Interactive {
 		idleCmd = d.interactiveIdleCmd(spec)
@@ -450,7 +451,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 		return fail(fmt.Errorf("k8s: create agent pod: %w", err))
 	}
 
-	// (5b) Server mode: the run's EndpointSlice names the proxy pod once it has its IP; then the proxy must be Ready.
+	// (5b) With the run's Service: its EndpointSlice names the proxy pod once it has its IP; then the proxy must be Ready.
 	// Until then the agent's one address leads nowhere.
 	if runSvc != nil {
 		if proxyIP, err = d.pointRunService(ctx, clock, ns, spec, runSvc); err != nil {
@@ -617,10 +618,11 @@ func (d *Driver) resolveRuntimeClassName(ctx context.Context, class types.Confin
 		if name == "" {
 			return "", "", fmt.Errorf("the Wall tier (CC2) requires a RuntimeClass pinned via WARDYN_CONFINEMENT_MAP (CC2=<RuntimeClass name>); none is configured: %w", errRuntimeClassUnavailable)
 		}
-		handler, err := d.runtimeClassHandler(ctx, name)
+		rc, err := d.pinnedRuntimeClass(ctx, types.CC2, name)
 		if err != nil {
-			return "", "", fmt.Errorf("k8s: CC2 RuntimeClass %q: %w", name, err)
+			return "", "", err
 		}
+		handler := rc.Handler
 		if handler == "" {
 			return "", "", fmt.Errorf("the Wall tier (CC2) pins RuntimeClass %q, which does not exist on this cluster: %w", name, errRuntimeClassUnavailable)
 		}
@@ -633,10 +635,11 @@ func (d *Driver) resolveRuntimeClassName(ctx context.Context, class types.Confin
 		if name == "" {
 			return "", "", fmt.Errorf("the Vault tier (CC3) requires a RuntimeClass pinned via WARDYN_CONFINEMENT_MAP (CC3=<RuntimeClass name>); none is configured: %w", errRuntimeClassUnavailable)
 		}
-		handler, err := d.runtimeClassHandler(ctx, name)
+		rc, err := d.pinnedRuntimeClass(ctx, types.CC3, name)
 		if err != nil {
-			return "", "", fmt.Errorf("k8s: CC3 RuntimeClass %q: %w", name, err)
+			return "", "", err
 		}
+		handler := rc.Handler
 		if handler == "" {
 			return "", "", fmt.Errorf("the Vault tier (CC3) pins RuntimeClass %q, which does not exist on this cluster: %w", name, errRuntimeClassUnavailable)
 		}
@@ -647,6 +650,24 @@ func (d *Driver) resolveRuntimeClassName(ctx context.Context, class types.Confin
 	default:
 		return "", "", fmt.Errorf("k8s: unknown confinement class %q: %w", class, errRuntimeClassUnavailable)
 	}
+}
+
+// pinnedRuntimeClass reads class's pinned RuntimeClass name at create and holds it to the placement rule boot
+// applies (classPlacementRule), so a class made or changed after boot is checked too. A class that does not exist
+// is an empty one (no handler), which the caller refuses. A read that fails, or a class that breaks the rule, is
+// errRuntimeClassUnavailable: no run of it is created.
+func (d *Driver) pinnedRuntimeClass(ctx context.Context, class types.ConfinementClass, name string) (*nodev1.RuntimeClass, error) {
+	rc, err := d.clientset.NodeV1().RuntimeClasses().Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return &nodev1.RuntimeClass{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("k8s: %s RuntimeClass %q: %w", class, name, err)
+	}
+	if _, err := d.classPlacementRule(class, name, rc); err != nil {
+		return nil, fmt.Errorf("k8s: %w: %w", errRuntimeClassUnavailable, err)
+	}
+	return rc, nil
 }
 
 // waitPodIP is waitPodIPThen with no onIP.
@@ -832,68 +853,6 @@ func (d *Driver) runnerdPeerRules() []networkingv1.NetworkPolicyEgressRule {
 			PodSelector:       &metav1.LabelSelector{MatchLabels: maps.Clone(p.PodLabels)},
 		}},
 	}}
-}
-
-// proxyReadyRelease is the first release whose runner proxy listens only once it serves.
-const proxyReadyRelease = "0.10.0-rc.2"
-
-// warnOlderProxy says once, in runner mode, that the proxy image is a known release older than
-// proxyReadyRelease: that proxy listens while it still refuses every request, so its pod reads Ready
-// before it serves and a short run's recording upload can be refused. Its runs start as before. An
-// image whose release cannot be read (a digest pin, a development build) is not judged.
-func (d *Driver) warnOlderProxy() {
-	if !d.runnerMode() {
-		return
-	}
-	if tag := imageReleaseTag(d.cfg.ProxyImage); tag == "" || !releaseOlder(tag, proxyReadyRelease) {
-		return
-	}
-	d.olderProxyWarned.Do(func() {
-		slog.Warn("k8s: the proxy image is older than this runner; its pod reads ready before it serves, so a short run's recording can be lost",
-			slog.String("image", d.cfg.ProxyImage), slog.String("needs", proxyReadyRelease),
-			slog.String("fix", "have the organisation name this release's proxy image, or run setup with --proxy-image set to it"))
-	})
-}
-
-// releaseTagRE is a release (X.Y.Z) or a release candidate (X.Y.Z-rc.N) image tag. It is the same
-// pattern as releaseVersion in cmd/wardyn-runnerd (proxy_image.go), kept apart on purpose: change
-// one and change the other. TestReleaseTagRETable and the same table in cmd/wardyn-runnerd pin the pair.
-var releaseTagRE = regexp.MustCompile(`^([0-9]+)\.([0-9]+)\.([0-9]+)(?:-rc\.([0-9]+))?$`)
-
-// imageReleaseTag is image's tag when it names a release, else "": a digest-only reference, an
-// untagged one or a development tag has none.
-func imageReleaseTag(image string) string {
-	ref, _, _ := strings.Cut(image, "@")
-	i := strings.LastIndex(ref, ":")
-	if i < 0 || strings.Contains(ref[i:], "/") || !releaseTagRE.MatchString(ref[i+1:]) {
-		return ""
-	}
-	return ref[i+1:]
-}
-
-// releaseOlder reports whether release tag a is older than b: a release candidate is older than
-// its release.
-func releaseOlder(a, b string) bool {
-	pa, pb := releaseParts(a), releaseParts(b)
-	for i := range pa {
-		if pa[i] != pb[i] {
-			return pa[i] < pb[i]
-		}
-	}
-	return false
-}
-
-func releaseParts(v string) [4]int {
-	m := releaseTagRE.FindStringSubmatch(v)
-	var p [4]int
-	for i := range 3 {
-		p[i], _ = strconv.Atoi(m[i+1])
-	}
-	p[3] = math.MaxInt // a release sorts after each of its candidates
-	if m[4] != "" {
-		p[3], _ = strconv.Atoi(m[4])
-	}
-	return p
 }
 
 // runnerProxyConfig adds the runner-only proxy config keys (runner mode): runnerd's own CA bundle

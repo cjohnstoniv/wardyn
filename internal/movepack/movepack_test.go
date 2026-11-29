@@ -341,3 +341,51 @@ func TestMoveSet_RefusesMalformedExclude(t *testing.T) {
 		t.Fatalf("the well-formed set = %v; want nil", err)
 	}
 }
+
+// TestMovePack_DigestKeepsNameBytes: two moves that differ only in a path or link byte that is not valid UTF-8 digest
+// apart (JSON writes every such byte as the same escape), each reads back under its own digest, and a stream whose
+// names are all valid UTF-8 keeps the digest it had before names were carried byte for byte.
+func TestMovePack_DigestKeepsNameBytes(t *testing.T) {
+	const w = "home/agent/work"
+	_, plain := pack(t, dir(w), reg(w+"/a", "alpha"), link(w+"/l", "a"))
+	if plain.Digest != "9cdef8f9d4e9b24f0177967f6026be041488072f3b526d52b1d43b6ad38e8d71" {
+		t.Errorf("valid UTF-8 digest = %s; want the digest it had before", plain.Digest)
+	}
+	for _, c := range []struct {
+		name string
+		a, b []file
+	}{
+		{"path", []file{dir(w), reg(w+"/x\xff", "same")}, []file{dir(w), reg(w+"/x\xfe", "same")}},
+		{"link", []file{dir(w), link(w+"/l", "t\xff")}, []file{dir(w), link(w+"/l", "t\xfe")}},
+	} {
+		sa, ma := pack(t, c.a...)
+		sb, mb := pack(t, c.b...)
+		if ma.Digest == mb.Digest {
+			t.Errorf("%s: digests match (%s) for names that differ in a byte", c.name, ma.Digest)
+		}
+		for _, s := range []struct {
+			stream []byte
+			want   string
+		}{{sa, ma.Digest}, {sb, mb.Digest}} {
+			if got, err := readAll(bytes.NewReader(s.stream), movepack.Options{}); err != nil || got.Digest != s.want {
+				t.Errorf("%s: read back = %+v, %v; want digest %s", c.name, got, err, s.want)
+			}
+		}
+	}
+}
+
+// TestMovePack_RefusesExtraOnManifestLine: data after the manifest's object on its line is a damaged trailer, and
+// the stream is refused, though the object before it matches what was read.
+func TestMovePack_RefusesExtraOnManifestLine(t *testing.T) {
+	const w = "home/agent/work"
+	stream, _ := pack(t, dir(w), reg(w+"/a", "alpha"))
+	for _, extra := range []string{" x", "{}", `,"more"`} {
+		damaged := append(bytes.Clone(stream[:len(stream)-1]), []byte(extra+"\n")...)
+		if _, err := readAll(bytes.NewReader(damaged), movepack.Options{}); !errors.Is(err, movepack.ErrDigestMismatch) {
+			t.Errorf("manifest line + %q = %v; want ErrDigestMismatch", extra, err)
+		}
+	}
+	if _, err := readAll(bytes.NewReader(stream), movepack.Options{}); err != nil {
+		t.Errorf("the undamaged stream = %v; want nil", err)
+	}
+}

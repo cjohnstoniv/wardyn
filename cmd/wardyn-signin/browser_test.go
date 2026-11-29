@@ -6,6 +6,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -258,9 +259,9 @@ func TestCDPArgs_Session(t *testing.T) {
 // A command the browser never answers fails on its own after cdpCallTimeout, and the calls after it
 // still get their own replies; its late reply goes to nobody.
 func TestCallIn_DeadlineFreesTheBroker(t *testing.T) {
-	old := cdpCallTimeout
-	cdpCallTimeout = 100 * time.Millisecond
-	t.Cleanup(func() { cdpCallTimeout = old })
+	old := cdpCallTimeout.get()
+	cdpCallTimeout.set(100 * time.Millisecond)
+	t.Cleanup(func() { cdpCallTimeout.set(old) })
 	cdpW, browserR := net.Pipe()
 	browserW, cdpR := net.Pipe()
 	t.Cleanup(func() { _ = cdpW.Close(); _ = browserR.Close(); _ = browserW.Close(); _ = cdpR.Close() })
@@ -313,9 +314,9 @@ func TestCallIn_DeadlineFreesTheBroker(t *testing.T) {
 
 // A browser that exits while a call waits fails that call at once, not after cdpCallTimeout.
 func TestCallIn_PipeEndFailsAWaitingCall(t *testing.T) {
-	old := cdpCallTimeout
-	cdpCallTimeout = 30 * time.Second
-	t.Cleanup(func() { cdpCallTimeout = old })
+	old := cdpCallTimeout.get()
+	cdpCallTimeout.set(30 * time.Second)
+	t.Cleanup(func() { cdpCallTimeout.set(old) })
 	cdpW, browserR := net.Pipe()
 	browserW, cdpR := net.Pipe()
 	t.Cleanup(func() { _ = cdpW.Close(); _ = browserR.Close(); _ = browserW.Close(); _ = cdpR.Close() })
@@ -347,9 +348,9 @@ func TestCallIn_PipeEndFailsAWaitingCall(t *testing.T) {
 // A browser that stops reading its pipe fails the stalled write by the call's deadline, and the
 // calls after it run once the browser reads again.
 func TestCallIn_WriteDeadlineFreesAStalledPipe(t *testing.T) {
-	old := cdpCallTimeout
-	cdpCallTimeout = 100 * time.Millisecond
-	t.Cleanup(func() { cdpCallTimeout = old })
+	old := cdpCallTimeout.get()
+	cdpCallTimeout.set(100 * time.Millisecond)
+	t.Cleanup(func() { cdpCallTimeout.set(old) })
 	cdpW, browserR := net.Pipe()
 	browserW, cdpR := net.Pipe()
 	t.Cleanup(func() { _ = cdpW.Close(); _ = browserR.Close(); _ = browserW.Close(); _ = cdpR.Close() })
@@ -385,5 +386,94 @@ func TestCallIn_WriteDeadlineFreesAStalledPipe(t *testing.T) {
 	}()
 	if res, err := c.call("Browser.getVersion", nil); err != nil || string(res) != `{"ok":true}` {
 		t.Fatalf("the call after the stalled one = %s, %v", res, err)
+	}
+}
+
+// The control socket's deadlines are ordered call < server < caller, so a command the browser never
+// answers reaches the caller as "did not answer within", never as the caller's own read timeout or a
+// closed socket. The I-5 image check reads that text.
+func TestCtlCall_UnansweredCommandGetsTheServersReply(t *testing.T) {
+	if !(cdpCallTimeout.get() < ctlServerDeadline() && ctlServerDeadline() < ctlClientDeadline()) {
+		t.Fatalf("deadlines call %s, server %s, caller %s: want each longer than the last", cdpCallTimeout.get(), ctlServerDeadline(), ctlClientDeadline())
+	}
+	old := cdpCallTimeout.get()
+	cdpCallTimeout.set(100 * time.Millisecond)
+	t.Cleanup(func() { cdpCallTimeout.set(old) })
+	cdpW, browserR := net.Pipe()
+	browserW, cdpR := net.Pipe()
+	t.Cleanup(func() { _ = cdpW.Close(); _ = browserR.Close(); _ = browserW.Close(); _ = cdpR.Close() })
+	go func() { _, _ = io.Copy(io.Discard, browserR) }() // a browser that never answers
+	sock := filepath.Join(t.TempDir(), "s.sock")
+	ln, err := listenCtl(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go serveCtl(ln, newCDP(cdpW, cdpR), true)
+	_, err = ctlCall(sock, "Browser.getVersion", nil)
+	if err == nil || !strings.Contains(err.Error(), "did not answer within") {
+		t.Fatalf("unanswered call = %v, want the server's \"did not answer within\" reply", err)
+	}
+}
+
+// Each end of the control socket gives up at its own deadline, so neither end can go back to a fixed
+// bound that ignores cdpCallTimeout: with both shortened, a caller whose server never answers and a
+// server whose caller never asks are each let go within a second.
+func TestCtlSocket_EachEndKeepsItsOwnDeadline(t *testing.T) {
+	oldCall, oldSlack := cdpCallTimeout.get(), ctlSlack.get()
+	cdpCallTimeout.set(100 * time.Millisecond)
+	ctlSlack.set(100 * time.Millisecond)
+	t.Cleanup(func() { cdpCallTimeout.set(oldCall); ctlSlack.set(oldSlack) })
+
+	// The caller: a server that accepts and never answers.
+	silent := filepath.Join(t.TempDir(), "silent.sock")
+	ln, err := listenCtl(silent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	held := make(chan net.Conn, 1)
+	go func() {
+		if c, err := ln.Accept(); err == nil {
+			held <- c
+		}
+	}()
+	t.Cleanup(func() {
+		select {
+		case c := <-held:
+			_ = c.Close()
+		default:
+		}
+	})
+	done := make(chan error, 1)
+	go func() { _, err := ctlCall(silent, "Browser.getVersion", nil); done <- err }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a call to a server that never answers succeeded")
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("the caller still waited after a second, past its %s deadline", ctlClientDeadline())
+	}
+
+	// The server: a caller that connects and never asks.
+	cdpW, browserR := net.Pipe()
+	browserW, cdpR := net.Pipe()
+	t.Cleanup(func() { _ = cdpW.Close(); _ = browserR.Close(); _ = browserW.Close(); _ = cdpR.Close() })
+	sock := filepath.Join(t.TempDir(), "s.sock")
+	sln, err := listenCtl(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sln.Close() })
+	go serveCtl(sln, newCDP(cdpW, cdpR), true)
+	c, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := c.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("an idle caller's read = %v, want EOF from the server's %s deadline", err, ctlServerDeadline())
 	}
 }

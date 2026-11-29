@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -54,6 +55,10 @@ const delegateActorPrefix = "delegate:"
 const delegationAuthActor = "wardyn/delegation"
 
 func delegateActor(id uuid.UUID) string { return delegateActorPrefix + id.String() }
+
+// exchangeBeforeMintHook runs once a console exchange is authorised and just before its mint: tests only,
+// so a type can be deleted and made again between the choice and the mint.
+var exchangeBeforeMintHook atomic.Pointer[func()]
 
 // maxTokenExchangeBody bounds the form body: a subject token is a JWT of a few
 // kilobytes; nothing legitimate comes near this.
@@ -184,12 +189,22 @@ func (s *Server) handleTokenExchange(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if hook := exchangeBeforeMintHook.Load(); hook != nil {
+		(*hook)()
+	}
 	raw := newBearer(delegatedTokenPrefix)
 	t, err := ds.MintDelegatedToken(r.Context(), types.DelegatedToken{
-		ID: uuid.New(), DelegateID: d.ID, Principal: sess.Sub, Email: sess.Email, UserType: sess.UserType,
+		ID: uuid.New(), DelegateID: d.ID, Principal: sess.Sub, Email: sess.Email,
+		UserType: sess.UserType, UserTypeIncarnation: sess.UserTypeIncarnation,
 		Groups: sess.Groups, GroupsTruncated: sess.GroupsTruncated,
 		CreatedAt: authorizedAt, ExpiresAt: authorizedAt.Add(delegatedTokenTTL), RevSeq: issue.Seq, Actor: actor,
 	}, raw, authorizedAt)
+	// The type the sign-in chose was deleted, or deleted and made again at its id, after it was chosen: the
+	// refusal a sign-in naming a missing type gets.
+	if errors.Is(err, store.ErrUserTypeReplaced) {
+		deny(http.StatusBadRequest, "invalid_grant", sess.Sub, oidc.DenialUserTypeUnknown)
+		return
+	}
 	if err != nil {
 		slog.ErrorContext(r.Context(), "api: mint delegated token failed", "error", err)
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "mint delegated token failed")

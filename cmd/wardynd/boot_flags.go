@@ -306,7 +306,7 @@ type bootFlags struct {
 	// (off by default in 0.10.0).
 	multiAgentTasks *bool
 	// pushHoldRemovals holds a push that removes a require_review_paths file from a
-	// branch it updates, on GitHub and Azure DevOps (off by default in 0.10.4).
+	// branch it updates, on GitHub and Azure DevOps (on by default).
 	pushHoldRemovals *bool
 	// proxyResponseScrub has every run's proxy replace a value it injected when a
 	// relayed response echoes it back (off by default in 0.10.0).
@@ -502,6 +502,8 @@ type bootFlags struct {
 
 	// lockPoolMaxConns is WARDYN_LOCK_POOL_MAX_CONNS (boot_lock_pool.go).
 	lockPoolMaxConns *int
+	// peerURL is WARDYN_PEER_URL, this replica's internal address for the runner peer door (boot_runner_peer.go).
+	peerURL *string
 }
 
 // parseBootFlags declares every wardynd flag (with its WARDYN_* env fallback)
@@ -567,6 +569,7 @@ func parseBootFlags() *bootFlags {
 		runOutputTailBytes:     flagIntEnv("run-output-tail-bytes", "WARDYN_RUN_OUTPUT_TAIL_BYTES", 65536, "size of each non-interactive run's in-memory output tail and the cap on GET /runs/{id}/output?tail= (bytes, 1024 to 1048576)"),
 		runOutputPersist:       flagBool("run-output-persist", "WARDYN_RUN_OUTPUT_PERSIST", true, `persist each run's final masked output tail in Postgres so it outlives a restart and is readable from any replica; "off" keeps it in memory only`),
 		lockPoolMaxConns:       flagIntEnv("lock-pool-max-conns", "WARDYN_LOCK_POOL_MAX_CONNS", 8, "connections each replica holds for cross-replica locks at once, and guarded credential-write dials (1-64)"),
+		peerURL:                flagEnv("peer-url", "WARDYN_PEER_URL", "", "with WARDYN_HA, this replica's internal TLS address (https://<pod IP>:8443) other replicas reach a registered runner through when this replica holds its session; unset serves only the runners whose sessions this replica holds. The Helm chart sets it from the pod IP"),
 		runOutputRetention:     flagIntEnv("run-output-retention-days", "WARDYN_RUN_OUTPUT_RETENTION_DAYS", 30, "delete persisted run output older than this many days (0 keeps it forever)"),
 		confinementMap:         flagEnv("confinement-map", "WARDYN_CONFINEMENT_MAP", "", `optional per-class substrate/runtime pins, e.g. "CC2=runsc;CC3=kata-qemu". Empty (default) uses the built-in defaults`),
 		trustDomain:            flagEnv("trust-domain", "WARDYN_TRUST_DOMAIN", embedded.DefaultTrustDomain, "SPIFFE trust domain"),
@@ -678,7 +681,7 @@ func parseBootFlags() *bootFlags {
 		attachLocal:              flagEnv("attach-local", "WARDYN_ATTACH_LOCAL", "on", `"on" (the default): a person's CLI on their own runner's computer attaches to their run there, the terminal staying on that computer while the organisation keeps the admission, the writer lease, the recording and the audit; "off" (or any other value) keeps every attach on the relay`),
 		pushHoldCanonicalRepos:   flagBool("push-hold-canonical-repos", "WARDYN_PUSH_HOLD_CANONICAL_REPOS", false, "have each run's egress proxy name a held git_pat push to github.com by its repository lowercased and without .git, so one admin decision covers every spelling; off names the path as git spelled it"),
 		proxyResponseScrub:       flagBool("proxy-response-scrub", "WARDYN_PROXY_RESPONSE_SCRUB", false, "have each run's egress proxy replace a credential it added when an upstream response echoes it back to the sandbox (default false)"),
-		pushHoldRemovals:         flagBool("push-hold-removals", "WARDYN_PUSH_HOLD_REMOVALS", false, "have each run's egress proxy hold a GitHub or Azure DevOps push that removes a require_review_paths file from a branch it updates, as it holds one that changes it (default false)"),
+		pushHoldRemovals:         flagBool("push-hold-removals", "WARDYN_PUSH_HOLD_REMOVALS", true, "have each run's egress proxy hold a GitHub or Azure DevOps push that removes a require_review_paths file from a branch it updates, as it holds one that changes it (default true)"),
 		gitPATBrokerOffRefused:   flagBool("git-pat-broker-off-refused", "WARDYN_GIT_PAT_BROKER_OFF_REFUSED", false, "while WARDYN_GIT_PAT_BROKER is off, refuse a run that would hold a resident PAT on operators' runs too; a member's run is refused it either way (default false)"),
 		multiAgentTasks:          flagBool("multi-agent-tasks", "WARDYN_MULTI_AGENT_TASKS", false, "let a background agent task run several agents side by side in one sandbox, each on its own tools[].task: every agent's rules are met (strictest wins), the run ends when the last agent exits and fails if any failed; off refuses a request that gives an agent its own task"),
 

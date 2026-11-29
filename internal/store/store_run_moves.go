@@ -43,6 +43,12 @@ var (
 	// ErrRunMoveSourceUnsettled: the source still has an unsettled action, an exit with an incomplete tail, a
 	// containment-pending row or an open teardown hold for the run.
 	ErrRunMoveSourceUnsettled = errors.New("store: the source runner has not settled the run")
+	// ErrRunMovePoolChanged: the destination pool is gone, or its revision is not the one the commit judged, so its
+	// members or its use policy changed since.
+	ErrRunMovePoolChanged = errors.New("store: the destination pool changed during the move")
+	// ErrRunMovePoolMismatch: the commit names a destination pool other than the one the move recorded, or names one
+	// where the move recorded none, or the reverse.
+	ErrRunMovePoolMismatch = errors.New("store: the commit's pool is not the move's destination pool")
 )
 
 // runMoveHeldSQL is the hold: a row in flight, or committed and not released, whose executor stamped it (or, never
@@ -65,6 +71,13 @@ type RunMoveCommit struct {
 	PlacementFilled bool
 	PoolRevision    int64
 	PoolSelection   types.RunnerPoolSelection
+	// PoolID is the destination pool, nil when the destination names none. The commit holds the pool's row while it
+	// writes the run, and refuses with ErrRunMovePoolChanged when the pool's revision is not PoolRevision: every
+	// change to a pool's members, use policy or site raises it under that row.
+	PoolID *uuid.UUID
+	// SiteID is the destination's site, the one the machine-kind denials judged it by: written to the run, nil
+	// when the destination is at none.
+	SiteID *uuid.UUID
 	// Deliveries is each kept or dropped grant's delivery mode at the destination, by grant id ("" for a remote
 	// destination).
 	Deliveries     map[uuid.UUID]string
@@ -402,6 +415,22 @@ func (s PG) CommitRunMove(ctx context.Context, c RunMoveCommit) error {
 	if mv.ToTokenJTI == "" || mv.ToSandboxRef == "" {
 		return fmt.Errorf("store: commit run move: the move recorded no destination sandbox or token")
 	}
+	// The commit's pool is the one the move recorded for its destination, nil included: the fence below holds that
+	// pool and the run row takes mv.ToPoolID, so a commit that names another pool, or none, is refused.
+	if (mv.ToPoolID == nil) != (c.PoolID == nil) || (mv.ToPoolID != nil && *mv.ToPoolID != *c.PoolID) {
+		return ErrRunMovePoolMismatch
+	}
+	if mv.ToPoolID != nil {
+		// Before the run's row, the order a pool's own writers take (the pool, then what refers to it).
+		var rev int64
+		err := tx.QueryRow(ctx, `SELECT revision FROM runner_pools WHERE id = $1 AND state <> 'deleted' FOR SHARE`, *mv.ToPoolID).Scan(&rev)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows) || (err == nil && rev != c.PoolRevision):
+			return ErrRunMovePoolChanged
+		case err != nil:
+			return fmt.Errorf("store: commit run move: pool: %w", err)
+		}
+	}
 	var state string
 	var lost, pausedAt *time.Time
 	var reason string
@@ -447,10 +476,10 @@ func commitRunMoveRows(ctx context.Context, tx pgx.Tx, c RunMoveCommit, mv types
 	tag, err := tx.Exec(ctx, `UPDATE agent_runs SET placement = $2, placement_filled = $3, runner_id = $4, runner_pool_id = $5,
 			runner_pool_revision = $6, runner_pool_selection = $7, runner_pool_executor = $8, sandbox_ref = $9,
 			evidence_source = $10, runner_trust_class = NULLIF($11, ''), sandbox_absent_at = NULL,
-			token_renewed_at = now(), token_jti = $12, token_prev_jti = NULL, updated_at = now()
+			token_renewed_at = now(), token_jti = $12, token_prev_jti = NULL, site_id = $14, updated_at = now()
 		WHERE id = $1 AND state = 'RUNNING' AND lost_at IS NULL AND paused_reason = 'stopped' AND paused_at = $13`,
 		c.RunID, mv.ToPlacement, c.PlacementFilled, mv.ToRunnerID, mv.ToPoolID, c.PoolRevision, c.PoolSelection,
-		mv.ToExecutor, mv.ToSandboxRef, mv.ToEvidenceSource, mv.ToTrustClass, mv.ToTokenJTI, pausedAt)
+		mv.ToExecutor, mv.ToSandboxRef, mv.ToEvidenceSource, mv.ToTrustClass, mv.ToTokenJTI, pausedAt, c.SiteID)
 	if err != nil {
 		return fmt.Errorf("store: commit run move: run row: %w", err)
 	}

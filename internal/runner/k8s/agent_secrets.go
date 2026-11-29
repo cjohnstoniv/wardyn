@@ -52,6 +52,11 @@ exec "$@"`
 // is mounted by the init container alone. wipe names the files to delete after
 // their first read (ManagedFile.WipeAfterRead). No AgentOwned file: all zero.
 func agentSecretVolumes(runID uuid.UUID, files []runner.ManagedFile, image string, res corev1.ResourceRequirements) (vols []corev1.Volume, stage *corev1.Container, mount corev1.VolumeMount, wipe []string) {
+	return agentSecretVolumesFrom(secretName(runID), files, image, res)
+}
+
+// agentSecretVolumesFrom is agentSecretVolumes staged from the Secret named secret.
+func agentSecretVolumesFrom(secret string, files []runner.ManagedFile, image string, res corev1.ResourceRequirements) (vols []corev1.Volume, stage *corev1.Container, mount corev1.VolumeMount, wipe []string) {
 	var items []corev1.KeyToPath
 	var names []string
 	mode := agentSecretItemMode
@@ -70,7 +75,7 @@ func agentSecretVolumes(runID uuid.UUID, files []runner.ManagedFile, image strin
 		return nil, nil, corev1.VolumeMount{}, nil
 	}
 	vols = []corev1.Volume{
-		{Name: agentSecretsSourceVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: secretName(runID), Items: items}}},
+		{Name: agentSecretsSourceVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: secret, Items: items}}},
 		{Name: agentSecretsVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}},
 	}
 	stage = &corev1.Container{

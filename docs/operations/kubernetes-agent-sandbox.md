@@ -103,7 +103,7 @@
 | 1 | The controller becomes a trusted actor. Its ClusterRole can create, delete, patch and watch pods, services and PVCs in every namespace. | It can create any pod, with any ServiceAccount. Pod Security Admission still applies. | Trust it, or leave this off. Install the core controller only. |
 | 2 | wardynd gains `patch` on `pods` in the runs namespace, to remove the gate. | Small. wardynd already creates and deletes pods and NetworkPolicies there. | The patch carries the pod's UID and resourceVersion. |
 | 3 | A second way to take a pod out of its NetworkPolicy: edit the Sandbox's template labels. The controller copies label edits onto the live pod. | The same power as `patch` on pods, but a different verb on a different resource. An existing RBAC review may not cover it. | Nobody else may write `sandboxes` in the runs namespace. Keep the admission policies on. |
-| 4 | wardynd holds `create`, `get`, `delete` on `services` and `create`, `get`, `update`, `deletecollection` on `endpointslices.discovery.k8s.io` in the runs namespace on every Kubernetes install, because every run reaches its proxy through its own Service. | The chart's two admission policies hold creates, updates and deletes to a run's own selector-less ClusterIP Service, named for the run, and its EndpointSlices. | Keep the admission policies on. Keep other Services out of the runs namespace. |
+| 4 | wardynd holds `create`, `get`, `delete` on `services` and `create`, `get`, `update`, `deletecollection` on `endpointslices.discovery.k8s.io` in the runs namespace on every Kubernetes install with `k8s.runService.enabled` (the default), because every run then reaches its proxy through its own Service. | The chart's two admission policies hold creates, updates and deletes to a run's own selector-less ClusterIP Service, named for the run, and its EndpointSlices. | Keep the admission policies on. Keep other Services out of the runs namespace. |
 
 - Widening 1 in plain words: a pod that runs outside any NetworkPolicy is not confined. The controller can make one.
 - Wardyn's own verbs on Sandboxes are create, get, list and delete. It holds no update, patch, watch or deletecollection on them.
@@ -161,7 +161,7 @@
 
 ## Keep and revive
 
-- Experimental, off by default: `k8s.agentSandbox.keep.enabled` (`WARDYN_K8S_AGENT_SANDBOX_KEEP`). Needs the backend on.
+- Experimental, off by default: `k8s.agentSandbox.keep.enabled` (`WARDYN_K8S_AGENT_SANDBOX_KEEP`). Needs the backend on, and the per-run Service on (`k8s.runService.enabled`, `WARDYN_K8S_RUN_SERVICE`) with the Role's verbs on `services` and `endpointslices`. The chart grants them with the Service; a Role you write yourself must grant them.
 - Kubernetes has no pause button. A run is kept only when its time runs out. Extend it, then revive it from its page.
 
 | Step | What happens |
@@ -170,7 +170,7 @@
 | Its time runs out | If its agent is `claude-code` or `codex-cli`, Wardyn stops the proxy, then deletes the agent pod. The controller makes it again behind the gate, with no node and no compute. The work folder and the run's Secret stay. A run of any other agent ends as with keep off, and its `run.ended` audit row says why. |
 | Extend, then revive | A new proxy pod with a fresh run token and the current limits, then the same check before start on the held pod, then the gate comes off. The task is not run again. |
 | Restart with current limits, on a live run that can be kept | A new proxy pod. The agent keeps running and reaches it at the same address. |
-| Any other run | Built as with keep off. Its end stops it, and revive answers 409 `revive_unsupported`. |
+| Any other run | Built as with keep off. Its end stops it, and revive answers 409 `revive_unsupported`. A run lost in an outage is kept and can be revived, as with keep off: [Kubernetes keep](run-lifetime.md#kubernetes-keep-revive-restart-and-pause). |
 
 - Lost at keep: running programs, memory, open connections and the agent's conversation, which lives in the home folder. The work folder stays.
 - After a revive the conversation does not continue. Start the agent again from the terminal.
@@ -194,7 +194,7 @@
 
 - A Sandbox left behind keeps the controller watching it. If its pod is ever replaced, the controller makes the replacement from the template, which carries the gate, so it stays held and never starts.
 - Switching off also removes the backend's two pod admission policies with the chart. After that, a replacement stays held only because the controller copies the template; no policy checks it.
-- The per-run Service and EndpointSlice policies stay: they render whenever `k8s.enabled`.
+- The per-run Service and EndpointSlice policies stay: they render with `k8s.enabled` and `k8s.runService.enabled`, unless `k8s.admissionPolicies.create` is false (unset, it follows `k8s.rbac.create`).
 
 - Turning keep off tears kept runs down at the next lease pass, about a minute later. A run started with keep on that is still running keeps using its Service, and the Service owns its agent: deleting the Service ends that run. Teardown deletes each run's Service whether keep is on or off.
 - After a rollback to an earlier release with keep off, a run started on this release leaves its Service and EndpointSlice when it ends. Once that run has ended, delete them with `kubectl delete services,endpointslices -l wardyn.run-id=<run id>` in the runs namespace. Never delete a live run's Service: its agent reaches its proxy only through it, and a kept run's agent is owned by it.
@@ -210,7 +210,7 @@
 | Template fields outside the list | Refused before the `Sandbox` is created. See [A platform template](#a-platform-template). |
 | Pause in place | Never offered. Wardyn never suspends a Sandbox. With keep on, a run is kept at its end and revived instead: [Keep and revive](#keep-and-revive). |
 | `linux_vm` | Refused as before. |
-| Revive, restart with current limits | With keep on, for a run that can be kept: [Keep and revive](#keep-and-revive). Otherwise 409 `revive_unsupported`, as on the plain path. |
+| Revive, restart with current limits | With keep on, for a run that can be kept: [Keep and revive](#keep-and-revive). A run lost in an outage and kept: [Kubernetes keep](run-lifetime.md#kubernetes-keep-revive-restart-and-pause). Otherwise 409 `revive_unsupported`, as on the plain path. |
 | Controller versions other than v1.0.9 | Unsupported. |
 
 - Other limits of the Kubernetes substrate are in [Kubernetes: known gaps](kubernetes-known-gaps.md).

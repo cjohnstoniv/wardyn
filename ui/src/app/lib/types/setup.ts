@@ -351,8 +351,6 @@ export interface SetupStatus {
     kubectl_cli?: boolean;
     /** WARDYN_MULTI_AGENT_TASKS: a background agent task may give each agent its own task. */
     multi_agent_tasks?: boolean;
-    /** WARDYN_MCP_LOCAL_SERVERS, removed: always false. Optional for fixtures. */
-    mcp_local_servers?: boolean;
     /** WARDYN_MCP_OWN_SANDBOX: an MCP server that starts from a command may run in a sandbox of its own. Absent when off. */
     mcp_own_sandbox?: boolean;
     /** The switch and the organisation's Local MCP servers setting are both on. Absent when off. */

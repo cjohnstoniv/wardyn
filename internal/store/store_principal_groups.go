@@ -32,7 +32,7 @@ type PrincipalGroups struct {
 // groups. A nil groups is recorded as none. The sign-in gate and the portal token exchange call it
 // before they issue a session or token and refuse on an error.
 func (s PG) PutPrincipalGroups(ctx context.Context, principal, portal, email string, groups []string, truncated bool, issuedAt time.Time) error {
-	return s.putPrincipalRecord(ctx, principal, portal, email, groups, nil, false, truncated, issuedAt)
+	return s.putPrincipalRecord(ctx, principal, portal, email, groups, nil, false, truncated, issuedAt, false)
 }
 
 // PutPrincipalSignIn is the sign-in gate's record: PutPrincipalGroups for the door "" with a zero issue time,
@@ -40,12 +40,20 @@ func (s PG) PutPrincipalGroups(ctx context.Context, principal, portal, email str
 // push a role out of the group list, so the claim is kept beside it. Only this write sets roles; a record
 // from before the roles column keeps NULL until the person signs in again.
 func (s PG) PutPrincipalSignIn(ctx context.Context, principal, email string, groups, roles []string, truncated bool) error {
-	return s.putPrincipalRecord(ctx, principal, "", email, groups, roles, true, truncated, time.Time{})
+	return s.PutPrincipalSignInVerified(ctx, principal, email, groups, roles, truncated, false)
+}
+
+// PutPrincipalSignInVerified is PutPrincipalSignIn that also keeps whether the token's email_verified claim was
+// present and true, for a later reader that must re-check a verified-email requirement. The evidence is the
+// time of this very sign-in (email_verified_at = signed_in_at), so any later write that moves signed_in_at
+// without proving it, an older replica's included, leaves it stale and it reads as unverified.
+func (s PG) PutPrincipalSignInVerified(ctx context.Context, principal, email string, groups, roles []string, truncated, emailVerified bool) error {
+	return s.putPrincipalRecord(ctx, principal, "", email, groups, roles, true, truncated, time.Time{}, emailVerified)
 }
 
 // putPrincipalRecord is the one upsert both writers share; writeRoles says whether roles is stored, so a
 // portal exchange or a plain PutPrincipalGroups leaves a record's roles as it was.
-func (s PG) putPrincipalRecord(ctx context.Context, principal, portal, email string, groups, roles []string, writeRoles, truncated bool, issuedAt time.Time) error {
+func (s PG) putPrincipalRecord(ctx context.Context, principal, portal, email string, groups, roles []string, writeRoles, truncated bool, issuedAt time.Time, emailVerified bool) error {
 	if groups == nil {
 		groups = []string{}
 	}
@@ -66,13 +74,14 @@ func (s PG) putPrincipalRecord(ctx context.Context, principal, portal, email str
 	if !issuedAt.IsZero() {
 		at = issuedAt
 	}
-	if _, err := s.Pool.Exec(ctx, `INSERT INTO principal_groups (principal, portal, email, groups, truncated, issued_at, roles)
-		VALUES ($1, $2, $3, $4, $5, COALESCE($6::timestamptz, now()), $7)
+	if _, err := s.Pool.Exec(ctx, `INSERT INTO principal_groups (principal, portal, email, groups, truncated, issued_at, roles, email_verified_at)
+		VALUES ($1, $2, $3, $4, $5, COALESCE($6::timestamptz, now()), $7, CASE WHEN $8 AND $9 THEN now() END)
 		ON CONFLICT (principal, portal) DO UPDATE SET email = EXCLUDED.email, groups = EXCLUDED.groups,
 			truncated = EXCLUDED.truncated, issued_at = EXCLUDED.issued_at, signed_in_at = now(),
-			roles = CASE WHEN $8 THEN EXCLUDED.roles ELSE principal_groups.roles END
+			roles = CASE WHEN $8 THEN EXCLUDED.roles ELSE principal_groups.roles END,
+			email_verified_at = CASE WHEN $8 AND $9 THEN now() END
 		WHERE $6::timestamptz IS NULL OR principal_groups.issued_at IS NULL OR principal_groups.issued_at <= EXCLUDED.issued_at`,
-		principal, portal, email, b, truncated, at, rolesJSON, writeRoles); err != nil {
+		principal, portal, email, b, truncated, at, rolesJSON, writeRoles, emailVerified); err != nil {
 		return fmt.Errorf("store: record sign-in groups: %w", err)
 	}
 	return nil

@@ -44,12 +44,21 @@ type errorBody struct {
 	// proposal (same op, same payload), so a repeat apply can report it as still pending; false when
 	// it is another change, which the repeat must fail on rather than report as its own.
 	PendingChangeMatches *bool `json:"pending_change_matches,omitempty"`
+	// LiveSessionID names the person's own live assistant session a 409 assistant_session_start_stale found in place
+	// of the one the start expected. Absent when no live session was verified.
+	LiveSessionID string `json:"live_session_id,omitempty"`
 }
 
 // writeErrorReasonField is writeErrorReason for a refusal about one request field (empty field: the
 // body writeErrorReason would write).
 func writeErrorReasonField(w http.ResponseWriter, status int, reason, msg, field string) {
 	writeJSON(w, status, errorBody{Error: msg, Reason: reason, Field: field})
+}
+
+// writeErrorReasonLive is writeErrorReason for a stale assistant start that names the person's live session (empty
+// live: the body writeErrorReason would write).
+func writeErrorReasonLive(w http.ResponseWriter, status int, reason, msg, live string) {
+	writeJSON(w, status, errorBody{Error: msg, Reason: reason, LiveSessionID: live})
 }
 
 // writeErrorReasonPolicy is writeErrorReason for a ceiling refusal that names the

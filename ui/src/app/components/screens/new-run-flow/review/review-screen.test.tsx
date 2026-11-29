@@ -248,28 +248,35 @@ describe("Review Launch gate (U11)", () => {
     });
   });
 
-  describe("a server that runs in the sandbox", () => {
-    const LOCAL = mcpLocalRef("docs-search", "npx -y @example/mcp-server@1.4.2", ["docs.example.com"]);
-    const withRule = (effect: "deny" | "allow"): RunIntent => ({
-      ...AGENT, components: [LOCAL], tools: [{ id: "codex-cli", kind: "harness", tool_rules: [{ tool: "mcp__docs-search__write_page", effect }] }],
-    });
-    const access = { ...SCENARIO_ACCESS.member, harnesses: [CODEX], rows: [MCP_LOCAL] };
+  describe("a server that starts from a command", () => {
+    const LOCAL = mcpLocalRef("docs-search", "npx -y @example/mcp-server@1.4.2", ["docs.example.com"], { secret_name: "docs-token", delivery: { mode: "header", host: "docs.example.com" } });
+    const withRule: RunIntent = { ...AGENT, components: [LOCAL], tools: [{ id: "codex-cli", kind: "harness", tool_rules: [{ tool: "mcp__docs-search__write_page", effect: "allow" }] }] };
+    const access = { ...SCENARIO_ACCESS.member, harnesses: [CODEX], rows: [{ ...MCP_LOCAL, mcp: { ...MCP_LOCAL.mcp!, policy_mode: "same" } }] };
     const previewWith = { result: { spec: {}, source: { name: "Default" }, pending: [], warnings: [], repository_access: [], access }, retry };
+    const REFUSED = "build-host-1 can't start an MCP server in its own sandbox. Choose a runner that can, or remove docs-search.";
+    const refused = (reason: string, text: string) => answered(null, 1000, { preview: previewWith, preflightRead: { generation: GENERATION, at: Date.now() - 1000 }, preflightError: text, preflightReason: reason });
 
-    it("holds Launch while Codex CLI is asked to block one of its tools, and links to Tools and access", async () => {
+    it("leaves Launch open under a rule, and names the server in the Access group with its summary and access lines", async () => {
       checks.current = answered(SCENARIO_PREFLIGHT.member, 1000, { preview: previewWith });
-      open(withRule("deny"));
+      open(withRule);
+      await ready();
+      expect(launch()).toBeEnabled(); expect(blockerList()).toBeEmptyDOMElement();
+      const inAccess = group("access");
+      for (const text of ["Own sandbox \u00b7 Same as the run \u00b7 1 more host declared \u00b7 0.5 CPU, 512 MiB", NR_TOOLS.MCP_PROXY_CHECKS, NR_TOOLS.MCP_DECLARES_HOSTS("docs-search", ["docs.example.com"])]) expect(inAccess.getByText(text)).toBeTruthy();
+      expect(inAccess.getByText(NR_TOOLS.MCP_OWN_CHIP, { selector: "span" })).toBeTruthy();
+    });
+
+    it.each(["Choose another runner", "Remove"])("holds Launch with the server's sentence and its two fixes; %s works", async (fix) => {
+      checks.current = refused("mcp_own_sandbox_unsupported", REFUSED);
+      open({ ...AGENT, components: [LOCAL] });
       await ready();
       expect(launch()).toBeDisabled();
-      fireEvent.click(within(blockerList()).getByRole("button", { name: NR_TOOLS.MCP_REFUSED("codex-cli", "docs-search") }));
-      expect(path()).toContain("step=tools");
-    });
-
-    it("leaves Launch open under a rule that only allows", async () => {
-      checks.current = answered(SCENARIO_PREFLIGHT.member, 1000, { preview: previewWith });
-      open(withRule("allow"));
-      await ready();
-      expect(launch()).toBeEnabled();
+      const list = within(blockerList());
+      expect(list.getByText(REFUSED)).toBeTruthy();
+      expect(list.getAllByRole("button").map((b) => b.textContent).filter((t) => t !== REFUSED)).toEqual([NR_TOOLS.MCP_FIX_RUNNER, NR_TOOLS.MCP_FIX_REMOVE("docs-search")]);
+      fireEvent.click(list.getByRole("button", { name: fix === "Remove" ? NR_TOOLS.MCP_FIX_REMOVE("docs-search") : NR_TOOLS.MCP_FIX_RUNNER }));
+      if (fix === "Remove") expect(intentNow().components).toBeUndefined();
+      else expect(path()).toContain("step=run");
     });
   });
 

@@ -19,6 +19,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -538,6 +539,9 @@ func next(t *testing.T, ch <-chan string, prefix string, within time.Duration) s
 			if strings.HasPrefix(l, prefix) {
 				return l
 			}
+			if strings.HasPrefix(l, "agentprobe: attempt ") {
+				continue // the probe announcing a dial, not a failure
+			}
 			if strings.HasPrefix(l, "agentprobe:") {
 				t.Fatalf("probe: %s", l)
 			}
@@ -545,6 +549,17 @@ func next(t *testing.T, ch <-chan string, prefix string, within time.Duration) s
 			t.Fatalf("no %q line within %s", prefix, within)
 		}
 	}
+}
+
+// probeResult runs cmd to its end and returns its combined output and exit code; err is non-nil
+// when it could not run or ended some way other than an exit status.
+func probeResult(cmd *exec.Cmd) (out string, code int, err error) {
+	b, err := cmd.CombinedOutput()
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return string(b), ee.ExitCode(), nil
+	}
+	return string(b), 0, err
 }
 
 // probeIn runs agentprobe in a pod's network namespace on its node.
@@ -677,6 +692,9 @@ func caseOrgFence(t *testing.T, o *orgEnv) {
 	}
 	o.fenced = &fencedProxy{id: id, node: nodeName, pid: pid}
 	note(t, "%s; connection cut %s after the kill (%s); %s; proxy pod still Running on %s (kubelet stopped)", proto, after, cut, redial, nodeName)
+	// A kill call that runs out of time is queued for the runner and its session is ended, so a fresh one
+	// carries the kill: the runner is offline until it reconnects, and the next case's run needs it online.
+	o.online(t, 2*time.Minute)
 }
 
 // caseOrgRestart: after a runnerd restart the fence is replayed before the runner is online, plus the sink
@@ -713,11 +731,24 @@ func caseOrgRestart(t *testing.T, o *orgEnv) {
 	}
 	note(t, "runnerd relay up again %s after the restart", time.Since(restarted).Round(time.Second))
 
-	out, _ := o.probeIn(t, f.node, f.pid, "h2watch", net.JoinHostPort(o.relayIP, "8443"), o.orgHost, "5").CombinedOutput()
-	if strings.Contains(string(out), "proto") {
-		t.Fatalf("after the restart a connection from the fenced proxy's address was admitted: %s", out)
+	// Control first: the same probe from run B's proxy must get a protocol line, which shows the relay is up.
+	// Without it, a refused connection could just be a relay that is not answering.
+	relay := net.JoinHostPort(o.relayIP, "8443")
+	bNode, bPid := o.proxyNetns(t, b)
+	ctl, ctlCode, ctlErr := probeResult(o.probeIn(t, bNode, bPid, "h2watch", relay, o.orgHost, "1"))
+	if ctlErr != nil || ctlCode != 0 || !strings.Contains(ctl, "proto") {
+		t.Fatalf("control: run B's proxy did not get a protocol line from the relay (exit %d, err %v): %s", ctlCode, ctlErr, ctl)
 	}
-	note(t, "fenced address after the restart: %s", strings.TrimSpace(string(out)))
+	out, code, runErr := probeResult(o.probeIn(t, f.node, f.pid, "h2watch", relay, o.orgHost, "5"))
+	switch {
+	case runErr != nil:
+		t.Fatalf("fixture: the probe did not run in the fenced proxy's namespace: %v: %s", runErr, out)
+	case code != 3 || !strings.Contains(out, "agentprobe: attempt ") || !strings.Contains(out, "agentprobe: refused-after-connect"):
+		// Exit 2, a timeout, ECONNREFUSED, a missing attempt line and an nsenter or exec error are all
+		// fixture failures: only a connection that was made and then closed or reset is the relay's answer.
+		t.Fatalf("fixture: want an attempt line, a refused-after-connect line and exit 3 from the fenced proxy's address, got exit %d: %s", code, out)
+	}
+	note(t, "after the restart the relay answered run B's proxy (proto line) and closed the fenced proxy's connection before any protocol line; this address is not admitted: %s", strings.TrimSpace(out))
 
 	// The restart reaches READY within the budget while one run's containment is pending: one held run
 	// never takes the whole runner offline.

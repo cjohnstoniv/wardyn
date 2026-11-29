@@ -26,6 +26,8 @@ export const RUN_OUTPUT = {
   // stopped updating, never that everything the run printed arrived.
   recordingRecovered: "Recovered from the available recording. Full output delivery could not be verified.",
   incomplete: "This capture may be missing its last lines.",
+  // Offered once the automatic rechecks of an incomplete or gap capture are spent; one read per press.
+  refresh: "Check again for the complete output",
   truncated: "Showing the end only — earlier output wasn't kept.",
   paneCaption:
     "This is the last screen of this session, not a full record. Wardyn captured it just before stopping the run, and the sandbox draws it, so read it as the sandbox's account.",
@@ -58,8 +60,15 @@ export const RUN_OUTPUT = {
   interactiveLiveTitle: "No last screen yet",
   interactiveLiveDesc: "This session is still open. Wardyn keeps its last screen if it stops the run.",
   interactiveLink: "Open the Recording tab →",
-  notCapturedTitle: "Output isn't captured for Kubernetes runs yet",
-  notCapturedDesc: "The run's recording has it.",
+  notCapturedTitle: "No command output",
+  // The server's sentence for a reader whose run has a recording it can open (internal/api/run_output.go). It is the
+  // console's only sign that the Recording tab has something: the refusal's reason is the same for a reader whose
+  // recording is missing or not yet written, and for anyone who may not be told, so their sentences get no link.
+  notCapturedRecordingHeld: "No command output is available here. You can open the run's recording.",
+  // The sentence a server from before that change sends. It claims the recording holds the output with no proof, so the
+  // console shows the neutral sentence in its place.
+  notCapturedLegacy: "Output isn't captured for Kubernetes runs yet. The run's recording has it.",
+  notCapturedNeutral: "No command output is available for this run.",
   maskTitle: "Output held back",
   maskUnavailable: "This server can't confirm this run's secrets are masked right now, so it isn't showing the output.",
 } as const;
@@ -73,4 +82,6 @@ export const RUN_AGENTS = {
   exitRule: "The run ends when every agent has finished; it fails if any agent fails.",
   filterLabel: "Show output from",
   filterAll: "All agents",
+  // A claim about the shown output only: it never says the agent printed nothing.
+  agentEmpty: (name: string) => `No lines from ${name} in this output.`,
 } as const;

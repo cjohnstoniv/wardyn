@@ -139,13 +139,60 @@ func memberDriveOwners(drives []runDrive) map[uuid.UUID]string {
 	return out
 }
 
-// sandboxCreateAdmitted is dispatch's last doors before CreateSandbox: the
-// local placement classification, then the member drives' re-read, then the disk drive holds.
+// sandboxCreateAdmitted is dispatch's last doors before CreateSandbox: the local placement classification, then the
+// member drives' re-read and their write grants' re-read, then the disk drive holds.
 func (s *Server) sandboxCreateAdmitted(ctx context.Context, run types.AgentRun, ceiling dispatchCeiling, sc types.SiteConfig,
 	spec *runner.SandboxSpec, orgConfigKeys []string, llm llmTransport, p dispatchParams) bool {
 	return s.classifyLocalDispatch(ctx, run, ceiling, sc, spec, orgConfigKeys, llm, p.TrustedOutput) &&
 		s.memberDrivesStillThere(ctx, run, p.MemberDrives) &&
+		s.memberDriveWritesStillGranted(ctx, run, p.MemberDrives, spec.Drives) &&
 		s.holdMacDiskDrives(ctx, run, p.Drives)
+}
+
+// driveWriteWithdrawnMsg fails a run that would mount a member drive writable after its write access was taken back.
+func driveWriteWithdrawnMsg(name string) string {
+	return fmt.Sprintf("Drive %s can no longer be written by this run: its write access was turned off after the run was launched, so the run was not started. Launch it again to mount the drive read-only, or ask for write access.", name)
+}
+
+// memberDriveWritesStillGranted re-reads, right before the sandbox is created, the write access of each member drive
+// in drives that would mount writable: its owner's own drive must still be writable, and another person's team drive
+// must still let its unit write. One taken back since the run was resolved fails the run, and is never mounted
+// read-only in its place. A drive whose access cannot be read fails it too.
+func (s *Server) memberDriveWritesStillGranted(ctx context.Context, run types.AgentRun, owners map[uuid.UUID]string, drives []types.DriveMount) bool {
+	runOwner := types.CanonicalUserSubject(run.CreatedBy)
+	for _, m := range drives {
+		owner, member := owners[m.DriveID]
+		if !member || m.ReadOnly || s.memberDriveWriteGranted(ctx, runOwner, owner, m.DriveID) {
+			continue
+		}
+		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create",
+			run.ID.String(), "failure", mustJSON(map[string]any{"reason": driveRefusalReadOnly, "drive_id": m.DriveID})))
+		s.failAndRevoke(ctx, run.ID, types.RunStarting, driveWriteWithdrawnMsg(m.DriveName))
+		return false
+	}
+	return true
+}
+
+// memberDriveWriteGranted is whether a member drive may still be written by the run owner's run: the owner's own
+// drive while it is writable, another person's team drive while it is writable and its unit may write. A read that
+// fails, or a store without the read, is false.
+func (s *Server) memberDriveWriteGranted(ctx context.Context, runOwner, owner string, id uuid.UUID) bool {
+	if owner == runOwner {
+		ms, ok := s.cfg.Store.(interface {
+			GetMemberDriveOf(ctx context.Context, owner string, id uuid.UUID) (types.UserDrive, error)
+		})
+		if !ok {
+			return false
+		}
+		d, err := ms.GetMemberDriveOf(ctx, runOwner, id)
+		return err == nil && d.Writable
+	}
+	ts, ok := s.cfg.Store.(store.MemberTeamDriveStore)
+	if !ok {
+		return false
+	}
+	t, err := ts.GetMemberTeamDrive(ctx, id)
+	return err == nil && t.Drive.Writable && t.MembersCanWrite
 }
 
 // memberDrivesStillThere re-reads each member drive the run attaches, under the

@@ -5,7 +5,7 @@
 
 // The run page's Preview URLs tile and the console route that opens one (/previews/{run}/{port}), character for
 // character as the approved frames draw them. Every refusal sentence under a form or an Open is the server's, shown
-// as it came; the two sentences below that are not (ENDED, and the route's revoked line) are the console's own.
+// as it came; the two sentences below that are not (UNAVAILABLE, and the route's revoked line) are the console's own.
 
 export const RUN_PREVIEWS = {
   TITLE: "Preview URLs",
@@ -33,7 +33,7 @@ export const RUN_PREVIEWS = {
   NEW: "New preview",
   COPY_LINK: "Copy link",
   LINK_COPIED: "Link copied",
-  ENDED: "This preview has ended. Create it again to open it.",
+  UNAVAILABLE: "This preview can't be opened. It may have ended, or it may not be open to you.",
   OPEN_FAILED: (port: number) => `Couldn't open port ${port}`,
   POPUP_BLOCKED: "Your browser blocked the new tab. Allow pop-ups for this site, then press Open again.",
   FOOT: "Viewing a preview doesn't keep this run awake or wake it when it's paused. Wardyn records when a preview is opened and, for Organisation previews, the address of each request, never what is sent or shown.",

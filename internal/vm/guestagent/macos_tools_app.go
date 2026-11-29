@@ -27,7 +27,9 @@ type installStep struct {
 // run's user owns, or that anyone may write, into /Applications, and would merge into an older copy of the app
 // that is still there. So the app goes into the item's stage first, is made root's there (links included) with
 // no group or other write and no set-id bit (neither command follows a link), and only then, with the old copy
-// removed, is copied into place. The host sends the same form to every agent; an older one runs it as given.
+// removed, is copied into place. Neither ditto copies the source's ACL (--noacl), and the stage is stripped of
+// any ACL as well, so no entry a disk image carried can let another account write the installed app, and
+// /Applications' own ACL is never touched. The host sends the same form to every agent; an older one runs it as given.
 func appInstallSteps(argv []string) []installStep {
 	var stage string
 	var unpack, clearOld, place installStep
@@ -44,15 +46,16 @@ func appInstallSteps(argv []string) []installStep {
 		isItemFile(filepath.Dir(argv[1]), ItemMount) && argv[2] == MacApplications+"/"+filepath.Base(argv[1]):
 		stage = filepath.Dir(filepath.Dir(argv[1])) + "/" + itemAppStage
 		app := stage + "/" + filepath.Base(argv[1])
-		unpack = installStep{argv: []string{"/usr/bin/ditto", argv[1], app}}
+		unpack = installStep{argv: []string{"/usr/bin/ditto", "--noacl", argv[1], app}}
 		clearOld = installStep{argv: []string{"/bin/rm", "-rf", argv[2]}}
-		place = installStep{argv: []string{"/usr/bin/ditto", app, argv[2]}}
+		place = installStep{argv: []string{"/usr/bin/ditto", "--noacl", app, argv[2]}} // keeps /Applications' own ACL
 	default:
 		return nil
 	}
 	steps := []installStep{
 		{argv: []string{"/bin/rm", "-rf", stage}},
 		unpack,
+		{argv: []string{"/bin/chmod", "-R", "-P", "-N", stage}}, // no write-granting ACL the source carried (a link is skipped, never followed)
 		{argv: []string{"/usr/sbin/chown", "-h", "-R", "-P", "root:wheel", stage}},
 		{argv: []string{"/bin/chmod", "-R", "-P", "go-w,ug-s", stage}},
 	}

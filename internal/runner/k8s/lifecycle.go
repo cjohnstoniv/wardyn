@@ -370,6 +370,8 @@ func (d *Driver) teardownRun(ctx context.Context, runID uuid.UUID, drifted *core
 		}
 	}
 
+	// A run's MCP sandboxes: no Start of this process goes on, and their slices name no pod before the pods go.
+	hasMCP := d.teardownMCPFirst(ctx, ns, runID)
 	if err := d.clientset.CoreV1().Pods(ns).DeleteCollection(ctx, metav1.DeleteOptions{GracePeriodSeconds: gracePeriodSeconds}, listOpts); err != nil && !isNotFound(err) {
 		return fmt.Errorf("k8s: teardown: delete pods: %w", err)
 	}
@@ -397,19 +399,8 @@ func (d *Driver) teardownRun(ctx context.Context, runID uuid.UUID, drifted *core
 		}
 		return fmt.Errorf("k8s: teardown: waiting for pods to terminate before dropping NetworkPolicies: %w", err)
 	}
-	if drifted != nil {
-		if err := d.waitPodGone(ctx, ns, drifted, waitBound); err != nil {
-			if cerr := d.stopConfirming(ctx, err, func() ([]corev1.Pod, error) {
-				got, gerr := d.clientset.CoreV1().Pods(ns).Get(ctx, drifted.Name, metav1.GetOptions{})
-				if gerr != nil || got.UID != drifted.UID {
-					return nil, gerr // gone, or another pod of its name: not this one
-				}
-				return []corev1.Pod{*got}, nil
-			}); cerr != nil {
-				return cerr
-			}
-			return fmt.Errorf("k8s: teardown: waiting for the relabelled agent pod to terminate before dropping NetworkPolicies: %w", err)
-		}
+	if err := d.waitDriftedPodGone(ctx, ns, drifted, waitBound); err != nil {
+		return err
 	}
 
 	// Secret FIRST, NetworkPolicies last (mirrors CreateSandbox's order): the
@@ -426,7 +417,51 @@ func (d *Driver) teardownRun(ctx context.Context, runID uuid.UUID, drifted *core
 	// as gone, or cannot be read at all: a Role that lacks every per-run Service verb (k8s.rbac.create=false, not yet
 	// updated) made no Service either. A Service that is still there keeps the NetworkPolicies. What this leaves: a
 	// Role that may create Services but may neither delete nor get them leaves the Service unfound by the sweep, and an
-	// EndpointSlice whose delete is refused after its Service went is left behind, routing nothing.
+	// EndpointSlice whose delete is refused after its Service went is left behind, routing nothing. A server with
+	// WARDYN_K8S_RUN_SERVICE off made no Service and may hold none of these verbs, so it asks for nothing here; one
+	// switched off while runs still had a Service leaves those behind.
+	if err := d.deleteRunServices(ctx, ns, runID); err != nil {
+		return err
+	}
+	// The MCP Services, read again for a Create that landed after the first read: it made its policies before them.
+	if hasMCP || d.runHasMCP(ctx, ns, runID) {
+		if err := d.deleteMCPServices(ctx, ns, runID); err != nil {
+			return fmt.Errorf("k8s: teardown: %w", err)
+		}
+	}
+	if err := d.clientset.NetworkingV1().NetworkPolicies(ns).DeleteCollection(ctx, metav1.DeleteOptions{}, listOpts); err != nil && !isNotFound(err) {
+		return fmt.Errorf("k8s: teardown: delete network policies: %w", err)
+	}
+	d.runNamespaces.Delete(runID)
+	return nil
+}
+
+// waitDriftedPodGone waits for the drifted agent pod, when set, to be gone before the NetworkPolicies are dropped.
+func (d *Driver) waitDriftedPodGone(ctx context.Context, ns string, drifted *corev1.Pod, waitBound time.Duration) error {
+	if drifted == nil {
+		return nil
+	}
+	if err := d.waitPodGone(ctx, ns, drifted, waitBound); err != nil {
+		if cerr := d.stopConfirming(ctx, err, func() ([]corev1.Pod, error) {
+			got, gerr := d.clientset.CoreV1().Pods(ns).Get(ctx, drifted.Name, metav1.GetOptions{})
+			if gerr != nil || got.UID != drifted.UID {
+				return nil, gerr // gone, or another pod of its name: not this one
+			}
+			return []corev1.Pod{*got}, nil
+		}); cerr != nil {
+			return cerr
+		}
+		return fmt.Errorf("k8s: teardown: waiting for the relabelled agent pod to terminate before dropping NetworkPolicies: %w", err)
+	}
+	return nil
+}
+
+// deleteRunServices deletes the run's Service and EndpointSlices when this server makes them, and tolerates a
+// refused delete only when the run's Service then reads as gone (teardown's comment above states the rule).
+func (d *Driver) deleteRunServices(ctx context.Context, ns string, runID uuid.UUID) error {
+	if !d.runnerMode() && d.cfg.RunServiceOff {
+		return nil
+	}
 	if err := d.deleteKeepAddress(ctx, ns, runID); err != nil {
 		if d.keepOn() || !apierrors.IsForbidden(err) || d.runServiceRemains(ctx, ns, runID) {
 			return fmt.Errorf("k8s: teardown: %w", err)
@@ -434,10 +469,6 @@ func (d *Driver) teardownRun(ctx context.Context, runID uuid.UUID, drifted *core
 		slog.Warn("wardynd: k8s substrate: teardown could not delete the run's Service or EndpointSlices: the runs Role lacks the per-run Service verbs",
 			slog.String("namespace", ns), slog.String("run_id", runID.String()), slog.String("error", err.Error()))
 	}
-	if err := d.clientset.NetworkingV1().NetworkPolicies(ns).DeleteCollection(ctx, metav1.DeleteOptions{}, listOpts); err != nil && !isNotFound(err) {
-		return fmt.Errorf("k8s: teardown: delete network policies: %w", err)
-	}
-	d.runNamespaces.Delete(runID)
 	return nil
 }
 
@@ -646,7 +677,11 @@ type sweepCandidate struct {
 // pod created in the window between the two lists would be invisible and its
 // run's older NetworkPolicy would decide the run's fate on stale age.
 //
-// All three lists share the SAME agent/proxy/imagecheck component selector, which
+// An MCP server's sandbox is found the same way: the run's relay policy and its deny-all policy over its MCP pods
+// are created before the MCP Services and deleted after them, so a surviving MCP Service always has a policy
+// the sweep can find.
+//
+// All three lists share the SAME agent/proxy/imagecheck/MCP component selector, which
 // is what excludes a boot canary (labelManaged, not labelComponent) and a drive
 // PVC (never carries labelRun at all). An image check pod's labelRun is its check
 // attempt's ID, which the control plane's isOrphan spares while that attempt is live.
@@ -657,7 +692,8 @@ type sweepCandidate struct {
 // boot refuses the backend without `list` on sandboxes.
 func (d *Driver) sweepCandidates(ctx context.Context) ([]sweepCandidate, map[uuid.UUID]bool, error) {
 	listOpts := metav1.ListOptions{
-		LabelSelector: labelComponent + " in (" + componentAgent + "," + componentProxy + "," + componentImageCheck + ")",
+		LabelSelector: labelComponent + " in (" + componentAgent + "," + componentProxy + "," + componentImageCheck + "," +
+			componentMCP + "," + componentMCPProxy + "," + componentMCPRelay + "," + componentMCPDeny + ")",
 	}
 	if d.runnerMode() {
 		// A runner sweeps only what it created (design K1 §3.1 RunnerID).

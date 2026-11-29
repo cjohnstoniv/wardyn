@@ -21,10 +21,11 @@ export class TemplateSaveError extends HttpError {
 }
 
 // `person`: a save sent again names the person the first try began under (core.ts WfetchInit.asPerson).
-export type SaveTemplate = (req: TemplateSaveRequest, person?: string) => Promise<Template>;
+// `headers`: a save of a draft an assistant session made names that session (assistantSessionHeader).
+export type SaveTemplate = (req: TemplateSaveRequest, person?: string, headers?: Record<string, string>) => Promise<Template>;
 
-export const saveTemplate: SaveTemplate = async (req, person) => {
-  const res = await wfetch("/templates", { method: "POST", asPerson: person ?? true, body: JSON.stringify(req) });
+export const saveTemplate: SaveTemplate = async (req, person, headers) => {
+  const res = await wfetch("/templates", { method: "POST", asPerson: person ?? true, body: JSON.stringify(req), ...(headers ? { headers } : {}) });
   if (res.ok) return (await res.json()) as Template;
   let body: Partial<{ error: string; reason: string; diagnostics: TemplateDiagnostic[] }> = {};
   try {

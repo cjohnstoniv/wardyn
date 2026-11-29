@@ -13,6 +13,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -195,5 +196,119 @@ func TestMemberTeamDriveDelete_PastTombstoneWaitsForAnyStartingRun_PG(t *testing
 	}
 	if res.reason != reasonMemberDriveInUse || len(e.rn.calls) != 0 || issues != 2 || claimed {
 		t.Fatalf("delete = %+v, calls %d, issues %d, claimed %v; want in use, no call, claim given up at 2", res, len(e.rn.calls), issues, claimed)
+	}
+}
+
+// teamWriteDispatchStore is the dispatch fixture's run store whose drives, units and site are Postgres's: the reads
+// dispatch makes of another person's team drive go to its real row. readErr fails the team drive's read.
+type teamWriteDispatchStore struct {
+	*dispatchTestStore
+	pg      store.PG
+	readErr error
+}
+
+func (s *teamWriteDispatchStore) GetSiteConfig(ctx context.Context) (types.SiteConfig, error) {
+	return s.pg.GetSiteConfig(ctx)
+}
+
+func (s *teamWriteDispatchStore) GetGovernanceUnitChain(ctx context.Context, id uuid.UUID) ([]types.GovernanceUnit, error) {
+	return s.pg.GetGovernanceUnitChain(ctx, id)
+}
+
+func (s *teamWriteDispatchStore) CreateMemberTeamDrive(ctx context.Context, d types.UserDrive, unit uuid.UUID, limit int) (types.UserDrive, error) {
+	return s.pg.CreateMemberTeamDrive(ctx, d, unit, limit)
+}
+
+func (s *teamWriteDispatchStore) ListReachableMemberTeamDrives(ctx context.Context, owner string, units []uuid.UUID) ([]store.MemberTeamDrive, error) {
+	return s.pg.ListReachableMemberTeamDrives(ctx, owner, units)
+}
+
+func (s *teamWriteDispatchStore) GetMemberTeamDrive(ctx context.Context, id uuid.UUID) (store.MemberTeamDrive, error) {
+	if s.readErr != nil {
+		return store.MemberTeamDrive{}, s.readErr
+	}
+	return s.pg.GetMemberTeamDrive(ctx, id)
+}
+
+func (s *teamWriteDispatchStore) AnyRunStarting(ctx context.Context, leaseFresh time.Duration) (bool, error) {
+	return s.pg.AnyRunStarting(ctx, leaseFresh)
+}
+
+func (s *teamWriteDispatchStore) MemberTeamDriveFacts(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]store.MemberTeamDrive, error) {
+	return s.pg.MemberTeamDriveFacts(ctx, ids)
+}
+
+func (s *teamWriteDispatchStore) SetMemberTeamDriveWrite(ctx context.Context, id uuid.UUID, on bool) (before, after store.MemberTeamDrive, err error) {
+	return s.pg.SetMemberTeamDriveWrite(ctx, id, on)
+}
+
+// TestMemberTeamDriveDispatch_WriteWithdrawnAfterResolve_PG: carol's run resolves alice's team drive writable while
+// members may write. A super admin then turns members_can_write off, or the drive cannot be read, before dispatch:
+// the real dispatch path fails the run before any sandbox is made, and never mounts the drive writable or read-only in
+// its place. With the write kept, the sandbox gets the drive writable.
+func TestMemberTeamDriveDispatch_WriteWithdrawnAfterResolve_PG(t *testing.T) {
+	for _, tc := range []string{"withdrawn", "unreadable", "kept"} {
+		t.Run(tc, func(t *testing.T) {
+			e := newTeamDrivePGEnv(t)
+			ctx := context.Background()
+			if _, err := e.pg.PutSiteConfig(ctx, teamDriveSite(true, true)); err != nil {
+				t.Fatal(err)
+			}
+			d := e.teamDrive(t, aliceSub, "Design assets")
+			if code, body := e.putWrite(d.ID.String(), true); code != http.StatusOK {
+				t.Fatalf("PUT members_can_write = %d %s", code, body)
+			}
+			resolved, f := authorizeDrives(e.srv, withFrozenPoolUnit(personCtx(carolSub), &e.unit), drivesRequest(d.ID.String()))
+			if f != nil || len(resolved) != 1 || resolved[0].readOnly() {
+				t.Fatalf("carol's resolve = %+v %+v, want the team drive writable", resolved, f)
+			}
+			rd := resolved[0]
+			mount := types.DriveMount{Backend: rd.resolved.Drive.Backend, DriveID: rd.resolved.Drive.ID, DriveName: rd.resolved.Drive.Name,
+				ObjectName: rd.resolved.ObjectName, HomeName: rd.resolved.HomeName, Target: rd.target, ReadOnly: rd.readOnly(),
+				SizeMiB: rd.resolved.SizeMiB, Enforcement: rd.resolved.Enforcement, Team: rd.resolved.Team}
+
+			fr := &fakeRunner{}
+			srv, st, audit, run := dispatchTeardownFixture(t, fr, types.RunPending)
+			run.Task, run.CreatedBy, run.UnitID = "", carolSub, &e.unit
+			st.run = run
+			ds := &teamWriteDispatchStore{dispatchTestStore: st, pg: e.pg}
+			srv.cfg.Store = ds
+			switch tc {
+			case "withdrawn":
+				if code, body := e.putWrite(d.ID.String(), false); code != http.StatusOK {
+					t.Fatalf("PUT members_can_write false = %d %s", code, body)
+				}
+			case "unreadable":
+				ds.readErr = errors.New("db down")
+			}
+			srv.dispatchRun(ctx, run, ceilingForDispatch(governanceCeiling{}, adoEntraUngraded(), bedrockCredUngraded()), dispatchParams{
+				RunToken: "run-token", Image: "wardyn/claude-code:latest",
+				Drives: []types.DriveMount{mount}, MemberDrives: memberDriveOwners(resolved),
+			})
+			fr.mu.Lock()
+			creates, delivered := fr.createCalls, fr.lastSpec.Drives
+			fr.mu.Unlock()
+			if tc == "kept" {
+				if creates != 1 || len(delivered) != 1 || delivered[0].DriveID != d.ID || delivered[0].ReadOnly {
+					t.Fatalf("creates %d, drives %+v; want one sandbox with the drive writable (events %s)", creates, delivered, auditDump(audit.snapshot(), run.ID))
+				}
+				return
+			}
+			if creates != 0 {
+				t.Fatalf("creates = %d, drives %+v; want no sandbox once the write was %s", creates, delivered, tc)
+			}
+			if got := st.State(); got != types.RunFailed {
+				t.Fatalf("run state = %s, want FAILED", got)
+			}
+			if tc == "withdrawn" {
+				if got := st.FailureHint(); got != driveWriteWithdrawnMsg(d.Name) {
+					t.Errorf("hint = %q, want %q", got, driveWriteWithdrawnMsg(d.Name))
+				}
+				ev := findAudit(audit.snapshot(), run.ID, "run.create", "failure")
+				if ev == nil || !strings.Contains(string(ev.Data), `"reason":"read_only"`) || !strings.Contains(string(ev.Data), d.ID.String()) {
+					t.Errorf("want a run.create failure row with reason read_only and the drive id; got %v", ev)
+				}
+			}
+		})
 	}
 }

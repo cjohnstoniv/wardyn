@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/hostrules"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/pkg/client"
@@ -179,6 +180,31 @@ func pushReviewRules(policy types.RunPolicySpec, sets []types.PushRuleSet) bool 
 		return true // an entry with no set is held to the base, which can hold a push
 	}
 	return slices.ContainsFunc(sets, func(s types.PushRuleSet) bool { return len(s.Rules.RequireReviewPaths) > 0 })
+}
+
+// pushHoldRemovalsFor is whether a run's proxy config carries push_hold_removals: the switch is on and the run has
+// review paths, the only rules it changes. Any other run writes no key, so a runner that predates the setting is
+// not refused it (runnerwire.ProxySettingPushHoldRemovals).
+func pushHoldRemovalsFor(on bool, policy types.RunPolicySpec, sets []types.PushRuleSet) bool {
+	return on && pushReviewRules(policy, sets)
+}
+
+// raiseRevivedPushHoldRemovals sets cfg.PushHoldRemovals when the switch is on and the revived config has review
+// paths, and reports whether it did. A revive of a run stored without the setting sends it when the run has review
+// paths, whether the stored config had them or a restriction added them since: a run dispatched while the switch
+// was off, or before this release, gains it here. It never lowers the setting.
+// Once the per-entry seal has run, the run-wide block is empty beside sets and the base holds those rules, as at
+// dispatch (pushRuleBase), so the base stands in for it.
+func raiseRevivedPushHoldRemovals(on bool, cfg *proxy.Config) bool {
+	if cfg.PushHoldRemovals {
+		return false
+	}
+	policy := cfg.Policy
+	if policy.PushRules == nil {
+		policy.PushRules = cfg.PushRuleBase
+	}
+	cfg.PushHoldRemovals = pushHoldRemovalsFor(on, policy, cfg.PushRuleSets)
+	return cfg.PushHoldRemovals
 }
 
 // pushRuleBase is the run's push rules as the ceiling left them, for the proxy to

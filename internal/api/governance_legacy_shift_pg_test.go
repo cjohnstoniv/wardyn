@@ -253,6 +253,9 @@ func TestLegacyShiftMatchesEveryPairOverRandomTies(t *testing.T) {
 		units = append(units, treeChild(t, e.govEnv, uaUnitBody(name, e.b.ID, map[string]any{}, nil)))
 	}
 	group, user, userType, all := types.CapabilitySubjectGroup, types.CapabilitySubjectUser, types.CapabilitySubjectUserType, types.CapabilitySubjectAll
+	// A re-post writes the row again, and a user type subject must exist to be written.
+	e.seedUserType("ut-ua-1", 0)
+	e.seedUserType("ut-ua-2", 0)
 	subjects := []struct {
 		st      types.CapabilitySubjectType
 		subject string

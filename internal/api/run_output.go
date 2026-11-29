@@ -110,7 +110,7 @@ type execOutputTail struct {
 	drainErr  bool          // a copy ended in an error
 	drainWake chan struct{} // closed and replaced whenever drains changes
 
-	fmu      sync.Mutex    // guards started, finished, incomplete, committed, late, fenced, recovered and gapReason
+	fmu      sync.Mutex    // guards started, finished, incomplete, committed, revision, late, fenced, recovered and gapReason
 	started  bool          // a finisher has taken the once-guard
 	done     chan struct{} // closed when that finisher returns
 	finished bool          // the tail is sealed: barrier closed, holdback flushed
@@ -120,8 +120,9 @@ type execOutputTail struct {
 	// committed: the final row is in Postgres, so a byte dropped now marks it
 	// incomplete rather than reaching the row as it is written.
 	committed bool
-	late      bool // a byte was dropped after the seal
-	fenced    bool // the run's output was erased: this tail is zeroed and dropped
+	revision  time.Time // committed: the captured_at of the row it wrote, the one row a late mark may flip
+	late      bool      // a byte was dropped after the seal
+	fenced    bool      // the run's output was erased: this tail is zeroed and dropped
 	// recovered: the bytes were read back from the substrate by a process that
 	// did not capture them live (run_output_recover.go). gapReason, when set,
 	// says the recovery found nothing it may keep, so the finisher writes a
@@ -355,7 +356,8 @@ type runOutputResponse struct {
 // (409); a final row, served on any replica with no manifest and no lease
 // (200); a live read of an uncovered run (503, ha-l2.0's refusal); a live
 // tail in this process (200); the live chunks another replica wrote (200); a pending row
-// with nothing to read (409, read again shortly); for recordingReader's callers
+// with nothing to read (409, read again shortly; a portal reading a terminal run is answered
+// as for no row instead: portalReadsAsNoRow); for recordingReader's callers
 // only, a run whose recording-derived output was erased (410, recording_erased);
 // an interactive run (409, which is also what a pane snapshot's non-reader
 // gets: only recordingReader's callers are served one); a run on a runner that
@@ -375,14 +377,9 @@ func (s *Server) handleRunOutput(w http.ResponseWriter, r *http.Request) {
 	if s.refuseDataOutReader(w, r, run, "output", dataOutKeepsOutputMsg, s.isSecurityOperator(r.Context())) {
 		return
 	}
-	limit := s.cfg.RunOutputTailBytes
-	if v := r.URL.Query().Get("tail"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n <= 0 {
-			writeErrorReason(w, http.StatusBadRequest, reasonRunOutputTailInvalid, "tail must be a positive number of bytes")
-			return
-		}
-		limit = min(n, s.cfg.RunOutputTailBytes)
+	limit, ok := s.runOutputTailLimit(w, r)
+	if !ok {
+		return
 	}
 	row, found, err := s.readStoredRunOutput(r.Context(), id)
 	switch {
@@ -429,6 +426,9 @@ func (s *Server) handleRunOutput(w http.ResponseWriter, r *http.Request) {
 		}
 		found = false
 	}
+	if found && delegated && portalReadsAsNoRow(run, row) {
+		found = false
+	}
 	// A final row was masked before it was stored, so it needs no manifest here:
 	// it is what makes a terminal run's output readable after every replica
 	// restarted.
@@ -455,24 +455,48 @@ func (s *Server) handleRunOutput(w http.ResponseWriter, r *http.Request) {
 	if (!run.State.IsTerminal() || s.tailUnsealed(id)) && s.refuseUncovered(w, r, id, "runs.output") {
 		return
 	}
-	v, kept := s.readExecOutput(id, limit, run.State.IsTerminal())
-	// No tail in this process: the replica that holds it has been writing it to run_output_chunks.
-	if !kept && s.readSharedOutput(w, r, run, limit) {
-		return
-	}
-	if kept {
-		if v.expired {
-			writeErrorReason(w, http.StatusGone, reasonRunOutputExpired,
-				"this run's output has expired: it is kept for WARDYN_EXEC_OUTPUT_TAIL_TTL after the run's last output")
-			return
-		}
-		s.writeRunOutput(w, r, id, runOutputResponse{
-			Output: string(v.out), Truncated: v.truncated, Complete: v.complete, Source: "stdout", Incomplete: v.incomplete,
-			MaskScope: s.liveMaskScope(v.uncovered),
-		})
+	if s.serveLiveOutput(w, r, id, run, limit) {
 		return
 	}
 	s.refuseNoRunOutput(w, r, run, row, found, reader)
+}
+
+// runOutputTailLimit is the byte limit of a run output read: the configured tail, or the request's smaller
+// ?tail=. ok is false once a ?tail= that is not a positive number has been answered 400.
+func (s *Server) runOutputTailLimit(w http.ResponseWriter, r *http.Request) (limit int, ok bool) {
+	limit = s.cfg.RunOutputTailBytes
+	if v := r.URL.Query().Get("tail"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			writeErrorReason(w, http.StatusBadRequest, reasonRunOutputTailInvalid, "tail must be a positive number of bytes")
+			return 0, false
+		}
+		limit = min(n, s.cfg.RunOutputTailBytes)
+	}
+	return limit, true
+}
+
+// serveLiveOutput answers a read from the tail this process holds, or from the chunks another replica
+// has written, and reports whether it answered; an expired tail is answered 410.
+func (s *Server) serveLiveOutput(w http.ResponseWriter, r *http.Request, id uuid.UUID, run types.AgentRun, limit int) bool {
+	v, kept := s.readExecOutput(id, limit, run.State.IsTerminal())
+	// No tail in this process: the replica that holds it has been writing it to run_output_chunks.
+	if !kept && s.readSharedOutput(w, r, run, limit) {
+		return true
+	}
+	if !kept {
+		return false
+	}
+	if v.expired {
+		writeErrorReason(w, http.StatusGone, reasonRunOutputExpired,
+			"this run's output has expired: it is kept for WARDYN_EXEC_OUTPUT_TAIL_TTL after the run's last output")
+		return true
+	}
+	s.writeRunOutput(w, r, id, runOutputResponse{
+		Output: string(v.out), Truncated: v.truncated, Complete: v.complete, Source: "stdout", Incomplete: v.incomplete,
+		MaskScope: s.liveMaskScope(v.uncovered),
+	})
+	return true
 }
 
 // auditRunOutputRead is an operator's read of another person's terminal text through a run's output: the
@@ -510,6 +534,19 @@ func sourceWithheld(row store.RunOutput, reader, commandReader bool) bool {
 	return false
 }
 
+// portalReadsAsNoRow is whether a portal's read answers row as a run with no row: an empty capture gap, whatever
+// capture left it (a gap written before its source was kept may stand for a recording that failed or was erased),
+// and any row still pending on a terminal run. A pending row's source does not say whether it waits on a recovery
+// from the run's recording, which the deployment may since have stopped configuring, or on stdout another replica
+// has not written, so none is told apart. A tail or chunks are still served after it, so stdout that was captured
+// is never hidden.
+func portalReadsAsNoRow(run types.AgentRun, row store.RunOutput) bool {
+	if row.CapturedAt != nil {
+		return row.CaptureGap && len(row.Output) == 0
+	}
+	return run.State.IsTerminal()
+}
+
 // auditRunOutputRead is the audit action of an operator reading another person's recording-derived output.
 const auditRunOutputRead = "run.output.read"
 
@@ -532,6 +569,12 @@ func (s *Server) servesFinalRow(runID uuid.UUID, row store.RunOutput, found bool
 // the only caller told of a recording erasure.
 func (s *Server) refuseNoRunOutput(w http.ResponseWriter, r *http.Request, run types.AgentRun, row store.RunOutput, found, reader bool) {
 	uncaptured, captureKnown := s.execOutputCapture(r.Context(), run)
+	recordingHeld := false
+	recordingMay := func() bool {
+		var may bool
+		may, recordingHeld = s.recordingMayHoldOutput(r.Context(), run, reader)
+		return may
+	}
 	status, reason, msg := http.StatusConflict, reasonRunOutputNotKept, "no output is kept for this run"
 	switch {
 	case found:
@@ -542,9 +585,11 @@ func (s *Server) refuseNoRunOutput(w http.ResponseWriter, r *http.Request, run t
 		status, reason, msg = http.StatusGone, reasonRecordingErased, "recordings for this run have been erased"
 	case run.Interactive:
 		reason, msg = reasonRunOutputInteractive, s.interactiveNothingKept(run, reader)
-	case uncaptured && s.recordingMayHoldOutput(r.Context(), run, reader):
-		reason, msg = reasonRunOutputNotCaptured,
-			"Output isn't captured for Kubernetes runs yet. The run's recording has it."
+	case uncaptured && recordingMay():
+		reason, msg = reasonRunOutputNotCaptured, runOutputUnavailableMsg
+		if recordingHeld {
+			msg = "No command output is available here. You can open the run's recording."
+		}
 	case uncaptured: // nothing was captured and no recording arrived, so nothing expired either
 	case !captureKnown:
 		msg = "no output is kept for this run: the runner's capture capability could not be read"
@@ -570,21 +615,34 @@ func (s *Server) refuseNoRunOutput(w http.ResponseWriter, r *http.Request, run t
 	writeErrorReason(w, status, reason, msg)
 }
 
-// recordingMayHoldOutput is whether run_output_not_captured's pointer at the run's recording can
-// hold for a read of run on a runner that does not capture output. A live run's recording is still
-// to come. An ended run's is read from the store, for recordingReader's callers only: anyone else
-// is answered the same whether a recording was kept or not, so the answer never tells them which.
-// A store that cannot say keeps the pointer; only a recording known to be absent drops it, and the
-// read then answers as a run that kept no output.
-func (s *Server) recordingMayHoldOutput(ctx context.Context, run types.AgentRun, reader bool) bool {
-	if !reader || !run.State.IsTerminal() {
-		return true
+// runOutputUnavailableMsg is run_output_not_captured's sentence for a read that may not be told
+// whether the run's recording holds its output, or that has no evidence it does.
+const runOutputUnavailableMsg = "No command output is available for this run."
+
+// recordingMayHoldOutput is whether a read of run on a runner that does not capture output answers
+// run_output_not_captured (may), and whether its sentence may point at the run's recording (held). held
+// says only that a recording exists, not that it holds command output, and the sentence claims no more.
+// Anyone but recordingReader's callers is answered may and not held, whether a recording was kept or
+// not, so the answer never tells them which. For a reader, held is only a recording the store finds.
+// A live run keeps may whatever the store says, since its recording may still be to come; an ended
+// run's may drops only for a recording known to be absent, and the read then answers as a run that
+// kept no output. A store that cannot say keeps may and drops held.
+func (s *Server) recordingMayHoldOutput(ctx context.Context, run types.AgentRun, reader bool) (may, held bool) {
+	if !reader {
+		return true, false
 	}
+	live := !run.State.IsTerminal()
 	if s.cfg.RecordingStore == nil {
-		return false
+		return live, false
 	}
 	_, _, err := s.cfg.RecordingStore.StatAndTail(ctx, run.ID.String(), 0)
-	return !errors.Is(err, recording.ErrNotFound) && !errors.Is(err, recording.ErrErased)
+	switch {
+	case err == nil:
+		return true, true
+	case errors.Is(err, recording.ErrNotFound), errors.Is(err, recording.ErrErased):
+		return live, false
+	}
+	return true, false
 }
 
 // interactiveNothingKept is the 409 sentence for an interactive run with no
@@ -620,7 +678,8 @@ func (s *Server) interactiveNothingKept(run types.AgentRun, reader bool) string 
 // that is not recorded is captured whatever its runner says, since the
 // recorder wraps only a recorded run's exec, unless its runner records whatever
 // it is asked (runnerRecordsUnasked). A self-hosted runner or named executor
-// that cannot be asked now (offline, or not connected to this replica) leaves
+// whose capabilities cannot be obtained now, through this replica or the replica
+// that holds its session (offline, or no replica can reach it), leaves
 // the answer to this deployment's executor (as does an executor that holds the
 // sandbox or takes the class but cannot be asked), so a recorded run keeps the
 // recording path the deployment would use and a run that is not recorded keeps

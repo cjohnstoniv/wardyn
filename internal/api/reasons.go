@@ -282,8 +282,9 @@ const (
 
 	// POST /runs/{id}/revive and each run's result in POST /admin/runs/restart
 	// (#1342): the run's substrate cannot replace a proxy in place
-	// (runner.ErrReviveUnsupported; Kubernetes pins the proxy pod's IP in the
-	// agent pod). Nothing changed; stop the run and start a new one.
+	// (runner.ErrReviveUnsupported; on Kubernetes, only a server-cluster run
+	// lost in an outage and kept with its proxy stopped can be revived).
+	// Nothing changed; stop the run and start a new one.
 	reasonReviveUnsupported = "revive_unsupported"
 
 	// Policy readback (run_proxy_readback.go). POST /runs/{id}/revive: a start that must confirm its
@@ -425,6 +426,7 @@ const (
 	reasonGovernanceUnitRequestInvalid = "governance_unit_request_invalid" // the profile body did not decode
 	reasonGovernanceCeilingInvalid     = "governance_ceiling_invalid"      // the ceiling names a grant outside the deployment's own EligibleGrants, or one pairing twice
 	reasonGovernanceUnitNameConflict   = "governance_unit_name_conflict"   // a profile by that name already exists
+	reasonGovernanceUnitStale          = "governance_unit_stale"           // the unit was saved, or deleted, after the updated_at the PUT named as expected_updated_at
 	reasonGovernanceUnitInUse          = "governance_unit_in_use"          // the profile is still assigned; delete its assignments first
 	reasonGovernanceMembershipInvalid  = "governance_membership_invalid"   // the assignment fails validation
 	// Composed profiles (migration 0125). The first three are write refusals. The fourth is the SAME
@@ -824,7 +826,7 @@ const (
 // POST /runs/{id}/exec (run_exec.go) and strict audit (audit_strict.go).
 const (
 	reasonRunExecInvalid     = "run_exec_invalid"     // command is empty or over 128 KiB, or timeout_sec is outside 1 to 300
-	reasonRunExecUnavailable = "run_exec_unavailable" // the run cannot take a command now: no runner, not running, ended, or paused and not resumed
+	reasonRunExecUnavailable = "run_exec_unavailable" // the run cannot take a command now: no runner, not running, ended, paused and not resumed, or a Kubernetes task run whose agent has not started
 	reasonRunExecFailed      = "run_exec_failed"      // the runner could not start the command, or lost it before it ended
 	reasonRunExecOff         = "run_exec_off"         // 409: the operator left exec out of WARDYN_SSH_CHANNELS, so commands are off for the deployment
 	reasonRunExecBusy        = "run_exec_busy"        // 429: the run already holds its most SSH channels and commands at once (WARDYN_SSH_MAX_SESSIONS_PER_RUN)
@@ -862,6 +864,26 @@ const (
 const (
 	reasonRunResumeNotRunning = "run_resume_not_running" // the run is not in a resumable state
 	reasonRunResumeFailed     = "run_resume_failed"      // thawForExec failed
+)
+
+// POST /runs/{id}/pause and the Resume of a person's pause (run_pause_person.go, run_pause_stop.go).
+const (
+	reasonRunPauseUnsupported      = "run_pause_unsupported"       // neither method keeps this run; the sentence says why
+	reasonRunPauseNotRunning       = "run_pause_not_running"       // the run is not RUNNING, is kept, or has no sandbox
+	reasonRunPauseInSignin         = "run_pause_in_signin"         // a desktop sign-in is in progress in the run
+	reasonRunPauseAlreadyStopped   = "run_pause_already_stopped"   // the run is already paused with its agent stopped
+	reasonRunPausedByPerson        = "run_paused_by_person"        // a person paused the run; only Resume resumes it
+	reasonRunPauseFailed           = "run_pause_failed"            // a freeze, end or store call failed; a failed flush alone still pauses
+	reasonRunPauseChanged          = "run_pause_changed"           // the run's pause changed while Resume was starting
+	reasonResumeMoveInFlight       = "resume_move_in_flight"       // a move holds the run; it resumes at its destination
+	reasonRunResumeMoveUnreadable  = "run_resume_move_unreadable"  // whether a move holds the run could not be read
+	reasonRunResumeInProgress      = "run_resume_in_progress"      // another Resume of this stopped pause is starting it
+	reasonRunResumeLocalContained  = "run_resume_local_contained"  // a local operator contained the run on its runner
+	reasonRunResumeStopUnconfirmed = "run_resume_stop_unconfirmed" // the stopped agent's exit is not confirmed yet
+	reasonRunPauseRevokeFailed     = "run_pause_revoke_failed"     // the stopped pause's credential revoke did not finish; Resume does not start the agent
+	reasonRunTokenPriorEpoch       = "run_token_prior_epoch"       // 401: the run token is from before the run's last stopped pause
+	reasonRunTokenEpochUnreadable  = "run_token_epoch_unreadable"  // 503: the run's token lineage could not be read
+	reasonRunRenewPaused           = "run_renew_paused"            // 503: the run is paused with its agent stopped and its lineage not cut yet; retry
 )
 
 // Workloads and their namespace bindings (workloads.go, workload_bindings.go).
@@ -968,3 +990,5 @@ const (
 	reasonRunForwardBusy           = "run_forward_busy"            // 429: the run already holds its most SSH channels, commands and forwards
 	reasonRunForwardFailed         = "run_forward_failed"          // 502: the runner could not start the relay
 )
+
+const reasonGPUUnknown = "gpu_unknown" // 400: gpu is not "nvidia" or "render"

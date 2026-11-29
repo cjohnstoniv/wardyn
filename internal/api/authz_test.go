@@ -241,10 +241,18 @@ var routeMatrix = map[string]classifiedRoute{
 	"POST /api/v1/runners/org-tokens":     {class: classSecurity},
 	"POST /api/v1/runners/{id}/claim-org": {class: classSecurity},
 	"PUT /api/v1/runners/{id}/trust":      {class: classSecurity},
-	"POST /api/v1/runs/{id}/node-record":  {class: classSecurity},
-	"PUT /api/v1/runners/{id}":            {class: classSecurity},
-	"DELETE /api/v1/me/runners/{id}":      {class: classMember},
-	"GET /api/v1/runners/{id}/stream":     {class: classRunnerStream},
+	// Walls for a runner (runner_walls.go): a person's runner's on the /me routes, its owner's alone inside
+	// the handler; an organisation's runner's on the security tier.
+	"GET /api/v1/me/runners/{id}/walls":    {class: classMember},
+	"PUT /api/v1/me/runners/{id}/walls":    {class: classMember},
+	"DELETE /api/v1/me/runners/{id}/walls": {class: classMember},
+	"GET /api/v1/runners/{id}/walls":       {class: classSecurity},
+	"PUT /api/v1/runners/{id}/walls":       {class: classSecurity},
+	"DELETE /api/v1/runners/{id}/walls":    {class: classSecurity},
+	"POST /api/v1/runs/{id}/node-record":   {class: classSecurity},
+	"PUT /api/v1/runners/{id}":             {class: classSecurity},
+	"DELETE /api/v1/me/runners/{id}":       {class: classMember},
+	"GET /api/v1/runners/{id}/stream":      {class: classRunnerStream},
 	// The runners management routes (runner_inventory.go): the inventory, the unused registration
 	// tokens and the runners switch are the security tier's to read; the switch is written by SUPER.
 	// The /me reads scope to the caller's own runners inside the handler.
@@ -471,6 +479,9 @@ var routeMatrix = map[string]classifiedRoute{
 	// The checks strip and the replay: the signed-in person's own checks, with no session and no model.
 	"POST /api/v1/assistant/checks": {class: classMember},
 	"POST /api/v1/assistant/replay": {class: classMember},
+	// The tools for a person's own agent, on a session or an assistant token: the signed-in person's own reads.
+	"GET /api/v1/assistant/tools":         {class: classMember},
+	"POST /api/v1/assistant/tools/{name}": {class: classMember},
 	// Model providers (0.8): gateway addresses, the AWS access portal and
 	// account pins. SUPER for the agent roster's reason; the member tier is
 	// served SetupStatus.model_providers instead, which carries none of them.
@@ -1096,6 +1107,8 @@ var routeMatrix = map[string]classifiedRoute{
 	// Thawing a paused run keeps its sandbox busy: a write, so not the
 	// security tier's inspect-or-stop.
 	"POST /api/v1/runs/{id}/resume": {class: classOwner, entity: entityRun, ownerTier: tierSuper},
+	// Pausing a run, as resuming it: owner or super admin.
+	"POST /api/v1/runs/{id}/pause": {class: classOwner, entity: entityRun, ownerTier: tierSuper},
 	// Moving a paused run, and reading its placements: owner or super admin, as resume.
 	"POST /api/v1/runs/{id}/move":      {class: classOwner, entity: entityRun, ownerTier: tierSuper},
 	"GET /api/v1/runs/{id}/placements": {class: classOwner, entity: entityRun, ownerTier: tierSuper},
@@ -1189,6 +1202,7 @@ var routeMatrix = map[string]classifiedRoute{
 	"POST /api/v1/internal/groundtruth":                    {class: classInternal},
 	"POST /api/v1/internal/token/renew":                    {class: classInternal},
 	"POST /api/v1/internal/token/recover":                  {class: classInternal},
+	"GET /api/v1/internal/runner-peer":                     {class: classRunnerStream},
 	"PUT /api/v1/internal/recordings/{runID}":              {class: classInternal},
 	"PUT /api/v1/internal/recordings/{runID}/parts/{part}": {class: classInternal},
 	"PUT /api/v1/internal/scan-results/{runID}":            {class: classInternal},
@@ -1545,6 +1559,8 @@ func assertSameAsMissing404(t *testing.T, srv *Server, method, pattern string, s
 func TestAuthzMatrix(t *testing.T) {
 	srv, ast, aap, rs := newAuthzMatrixServer(t)
 	uiSrv := newAuthzMatrixServerWithUI(t)
+	// HA with the internal listener: the only shape that mounts the runner peer door.
+	haSrv, _, _, _ := newAuthzMatrixServer(t, peerDoorMount)
 
 	const memberSub = "sub-member"
 	const otherSub = "sub-other-member"
@@ -1622,6 +1638,7 @@ func TestAuthzMatrix(t *testing.T) {
 	}
 	walk("no UIDir", srv.router, onlyWithoutUI)
 	walk("UIDir set (the shipped image)", uiSrv.router, nil)
+	walk("HA with the internal listener", haSrv.router, nil)
 	// The two configurations must genuinely differ, or this walked the same
 	// router twice and the union proves nothing more than one walk did.
 	if !discovered["GET /*"] || !discovered["GET /"] {
@@ -1657,6 +1674,24 @@ func TestAuthzMatrix(t *testing.T) {
 			}
 			switch rc.class {
 			case classRunnerStream:
+				if key == "GET /api/v1/internal/runner-peer" {
+					// The door's credential is its Wardyn-Peer-* headers, read before the upgrade: every human credential is a
+					// missing field, 403 with no refusal class. Only the internal listener serves the path.
+					for name, set := range map[string]func(*http.Request){
+						"no credential": func(*http.Request) {},
+						"admin token":   func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+adminToken) },
+						"admin session": func(r *http.Request) { r.AddCookie(adminSess) },
+					} {
+						r := httptest.NewRequest(method, pattern, nil)
+						set(r)
+						w := httptest.NewRecorder()
+						haSrv.InternalHandler().ServeHTTP(w, r)
+						if w.Code != http.StatusForbidden || w.Header().Get("Wardyn-Peer-Refused") != "" {
+							t.Errorf("runner peer door, %s: status = %d, class %q; want 403 and no class", name, w.Code, w.Header().Get("Wardyn-Peer-Refused"))
+						}
+					}
+					break
+				}
 				// Runners are enabled here, but public org URL is absent.
 				// The route refuses before handshake, regardless of bearer.
 				for _, token := range []string{"", adminToken} {
@@ -2125,9 +2160,10 @@ func TestSecurityAdminRouteTier(t *testing.T) {
 		// /runs/{id}/desktop/local-window (tierEntry); 63 since 0.11 added POST
 		// /runs/{id}/move and GET /runs/{id}/placements (tierSuper, as resume); 64
 		// since rc.5 added GET /runs/{id}/clones (tierSecurity); 67 since 0.11 added GET
-		// /runs/{id}/mcp-servers and POST .../{key}/restart (tierSuper) and .../{key}/stop.
-		if probed != 67 {
-			t.Errorf("probed %d classOwner routes, want 67 — a route that left classOwner takes its tier "+
+		// /runs/{id}/mcp-servers and POST .../{key}/restart (tierSuper) and .../{key}/stop; 68 since 0.11 added POST
+		// /runs/{id}/pause (tierSuper, as resume).
+		if probed != 68 {
+			t.Errorf("probed %d classOwner routes, want 68 — a route that left classOwner takes its tier "+
 				"assertion with it", probed)
 		}
 	})
@@ -2319,8 +2355,10 @@ func TestSecurityAdminRouteTier(t *testing.T) {
 	// The org sites add GET /org-sites/drives on the security tier and 8 admin-tier writes (= 121 SEC / 92 SUPER).
 	// Windows VM licences add the five /windows-images routes on the security tier, beside /base-images, and the nine
 	// /windows-licence-pools routes, its holders and seats, on the SUPER tier, beside the runner-pool writes (= 126 SEC / 101 SUPER).
-	if sec != 126 || super != 101 {
-		t.Errorf("tier split = %d security / %d admin, want 126 / 101 (PLUS the 5 /windows-images security routes and the 9 /windows-licence-pools SUPER routes, PLUS inbound federation's 6 switch and trust routes, PLUS GET /org-sites/drives, PLUS the 3 /agent-rules routes, PLUS the 2 /governance/approval-counts routes, PLUS the 2 /assistant/settings routes, PLUS the attach forward route, PLUS the 4 portal-person security routes and the portal reactivate and purge, PLUS the legacy Docker drive release, PLUS the 7 SUPER issuer-portal and service-grant routes, PLUS the 2 /governance/units/{id}/envelope writes, PLUS the 3 audit receipt, checkpoint and key reads, PLUS the 2 /machines/kept routes, PLUS the 3 /workload-bindings routes, PLUS final section 3's 4 /base-images routes, MINUS the 13 routes the unit-admin tier took, PLUS the 2 /governance/recording routes + the 3 /governance/restrictions routes and the workspace owning-unit pin + the component owning-unit pin + the membership move and promote + the 4 approval-rule routes + the 3 Wardyn boundary routes + the node record + the 2 organization pool runner routes + the 4 organization runner routes + the SUPER list and delete of people's drives + the 2 /remote-runners reads and the people-policy pair + the 2 /governance/credential-delivery routes + the token move + the 5 service-identity routes + the 4 invitation routes + the runner revoke + the runners list, detail, token list and revoke and switch read + the 2 /governance/egress-baseline routes + the 3 /key-domains routes + section B's 14 SEC + governance's 7 + section I's directory search + the device inventory and revoke + the enrolment-token list and revoke + the 4 /user-types routes + the credential erase + the SSH key removal + the 2 /permissions/availability routes + GET /permissions/explain + the credential inventory + #1157's 3 /people routes + #1142's portal list and revoke + the fleet capacity read + GET /people + the audit retention read and drop + the person erasure + the 4 /governance/changes routes + GET /approval-notify/status + the SCIM status read, MINUS record, PLUS #168's 3 moved /drives routes and the moved GET /drives; and 26 SUPER + /drives' 7 + record + the four operator-topology reads + 0.7.2's GET/PUT /workspace-providers and GET/PUT /agent-providers + the device enrolment-token mint + 0.8's GET/PUT /model-providers + #575's standing-runs pair + #166's POST /drives/{id}/reclaim + #1143's preset writes + #1125's branding writes + #1142's portal registration + #1428's org check + #1449's refusal read, MINUS the reclassified POST /setup/harness-login, MINUS #168's 3 moved /drives routes and the moved GET /drives, MINUS #548's retired paste and disconnect, PLUS the identity unbind, runner registration token mint, the runners switch write, 0.9's 6 runner-pool writes and the 3 template-group-admins routes and the 3 /shared-secrets routes and the remote-hosted runner rename, PLUS the member team drive write bit, PLUS the 7 site writes)", sec, super)
+	// An organisation runner's walls add GET, PUT and DELETE /runners/{id}/walls on the security tier, beside the org
+	// runner's limits and trust writes (= 129 SEC).
+	if sec != 129 || super != 101 {
+		t.Errorf("tier split = %d security / %d admin, want 129 / 101 (PLUS the 3 org runner /walls security routes, PLUS the 5 /windows-images security routes and the 9 /windows-licence-pools SUPER routes, PLUS inbound federation's 6 switch and trust routes, PLUS GET /org-sites/drives, PLUS the 3 /agent-rules routes, PLUS the 2 /governance/approval-counts routes, PLUS the 2 /assistant/settings routes, PLUS the attach forward route, PLUS the 4 portal-person security routes and the portal reactivate and purge, PLUS the legacy Docker drive release, PLUS the 7 SUPER issuer-portal and service-grant routes, PLUS the 2 /governance/units/{id}/envelope writes, PLUS the 3 audit receipt, checkpoint and key reads, PLUS the 2 /machines/kept routes, PLUS the 3 /workload-bindings routes, PLUS final section 3's 4 /base-images routes, MINUS the 13 routes the unit-admin tier took, PLUS the 2 /governance/recording routes + the 3 /governance/restrictions routes and the workspace owning-unit pin + the component owning-unit pin + the membership move and promote + the 4 approval-rule routes + the 3 Wardyn boundary routes + the node record + the 2 organization pool runner routes + the 4 organization runner routes + the SUPER list and delete of people's drives + the 2 /remote-runners reads and the people-policy pair + the 2 /governance/credential-delivery routes + the token move + the 5 service-identity routes + the 4 invitation routes + the runner revoke + the runners list, detail, token list and revoke and switch read + the 2 /governance/egress-baseline routes + the 3 /key-domains routes + section B's 14 SEC + governance's 7 + section I's directory search + the device inventory and revoke + the enrolment-token list and revoke + the 4 /user-types routes + the credential erase + the SSH key removal + the 2 /permissions/availability routes + GET /permissions/explain + the credential inventory + #1157's 3 /people routes + #1142's portal list and revoke + the fleet capacity read + GET /people + the audit retention read and drop + the person erasure + the 4 /governance/changes routes + GET /approval-notify/status + the SCIM status read, MINUS record, PLUS #168's 3 moved /drives routes and the moved GET /drives; and 26 SUPER + /drives' 7 + record + the four operator-topology reads + 0.7.2's GET/PUT /workspace-providers and GET/PUT /agent-providers + the device enrolment-token mint + 0.8's GET/PUT /model-providers + #575's standing-runs pair + #166's POST /drives/{id}/reclaim + #1143's preset writes + #1125's branding writes + #1142's portal registration + #1428's org check + #1449's refusal read, MINUS the reclassified POST /setup/harness-login, MINUS #168's 3 moved /drives routes and the moved GET /drives, MINUS #548's retired paste and disconnect, PLUS the identity unbind, runner registration token mint, the runners switch write, 0.9's 6 runner-pool writes and the 3 template-group-admins routes and the 3 /shared-secrets routes and the remote-hosted runner rename, PLUS the member team drive write bit, PLUS the 7 site writes)", sec, super)
 	}
 }
 
@@ -2738,7 +2776,19 @@ func (s *authzStore) SetWorkspaceScanResult(context.Context, uuid.UUID, json.Raw
 func (s *authzStore) MergeWorkspaceRequirements(context.Context, uuid.UUID, map[string]types.WorkspaceRequirement) (types.Workspace, error) {
 	return types.Workspace{}, store.ErrNotFound
 }
-func (s *authzStore) DeleteWorkspace(context.Context, uuid.UUID) error { return nil }
+func (s *authzStore) DeleteWorkspace(ctx context.Context, id uuid.UUID, check func(types.Workspace) error) (types.Workspace, error) {
+	if check == nil {
+		return types.Workspace{}, store.ErrWorkspaceDeleteUnchecked
+	}
+	ws, err := s.GetWorkspace(ctx, id)
+	if err != nil {
+		return types.Workspace{}, err
+	}
+	if err := check(ws); err != nil {
+		return ws, err
+	}
+	return ws, nil
+}
 
 func (s *authzStore) UpsertSource(_ context.Context, src types.Source) (types.Source, error) {
 	if src.ID == uuid.Nil {

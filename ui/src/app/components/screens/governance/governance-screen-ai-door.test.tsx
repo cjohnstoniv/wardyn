@@ -73,10 +73,11 @@ function renderScreen() {
 beforeEach(() => vi.clearAllMocks());
 
 describe("GovernanceScreen: the Draft with AI door and the profile being edited", () => {
-  it("opens a new draft with no profile open, and that profile's own draft once its editor is open", async () => {
+  it("offers no door with no profile open, and that profile's own draft once its editor is open", async () => {
     renderScreen();
     const door = () => screen.findByRole("link", { name: ASSISTANT.DRAFT_WITH_AI });
-    expect(await door()).toHaveAttribute("href", composerHref({ kind: "unit" }));
+    await screen.findByRole("button", { name: `${GOV.EDIT} ${PLATFORM.name}` });
+    expect(screen.queryByRole("link", { name: ASSISTANT.DRAFT_WITH_AI })).toBeNull();
     await userEvent.click(await screen.findByRole("button", { name: `${GOV.EDIT} ${PLATFORM.name}` }));
     expect(await door()).toHaveAttribute("href", composerHref({ kind: "unit", id: PLATFORM.id }));
   });

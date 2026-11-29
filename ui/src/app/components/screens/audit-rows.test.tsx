@@ -102,3 +102,55 @@ describe("AuditScreen rows with a second line", () => {
     expect(screen.getByText("Signed a gateway token for corp-gateway")).toBeInTheDocument();
   });
 });
+
+// The run.kill chip and sentence come from what the row recorded: outcome, data.sandbox_stop and data.queued
+// (internal/api/runs_lifecycle.go, run_queue.go), never from the action alone.
+describe("AuditScreen run.kill rows", () => {
+  beforeEach(() => listAuditMock.mockReset());
+
+  const shapes: [string, Partial<AuditEvent>, string, string][] = [
+    ["the completed kill", { outcome: "success" }, "Killed", "Killed the run"],
+    ["a stop still confirming", { data: { sandbox_stop: "confirming" } }, "Stop pending", "Requested a stop and is waiting for confirmation"],
+    ["a stop queued for an offline runner", { data: { sandbox_stop: "queued" } }, "Stop pending", "Requested a stop and is waiting for confirmation"],
+    ["a run that never started", { data: { queued: true } }, "Cancelled", "Cancelled the run before it started"],
+    ["a failed teardown", { outcome: "failure", data: { runner_error: "teardown still terminating" } }, "Kill failed", "Tried to kill the run, but part of the operation failed"],
+    ["a failure of the credential revocation alone", { outcome: "failure", data: { broker_error: "revoke failed" } }, "Kill failed", "Tried to kill the run, but part of the operation failed"],
+    ["an older row with no outcome", { outcome: undefined }, "Kill requested", "Asked to kill the run"],
+  ];
+
+  it.each(shapes)("words %s", async (_name, partial, chip, sentence) => {
+    listAuditMock.mockResolvedValue([ev({ id: "k1", action: "run.kill", actor_type: "human", actor: "sam@acme.io", ...partial })]);
+    renderScreen();
+    expect(await screen.findByText(sentence)).toBeInTheDocument();
+    expect(screen.getByText(chip)).toBeInTheDocument();
+    if (chip !== "Killed") expect(screen.queryByText("Killed")).not.toBeInTheDocument();
+  });
+});
+
+// A day's rows are grouped only while they are contiguous: the feed's order is the server's insertion order, so a
+// Tuesday row after a Monday row opens a new group instead of joining the first Tuesday one.
+describe("AuditScreen day groups", () => {
+  beforeEach(() => listAuditMock.mockReset());
+
+  it("keeps rows dated Tue, Mon, Tue as three groups in the feed's order", async () => {
+    const noon = (daysAgo: number) => {
+      const d = new Date();
+      return new Date(d.getFullYear(), d.getMonth(), d.getDate() - daysAgo, 12).toISOString();
+    };
+    listAuditMock.mockResolvedValue([
+      ev({ id: "t1", action: "run.create", time: noon(3) }),
+      ev({ id: "m1", action: "run.dispatch", time: noon(4) }),
+      ev({ id: "t2", action: "run.build", time: noon(3) }),
+    ]);
+    const { container } = renderScreen();
+    await screen.findByText("Created the run");
+    const groups = Array.from(container.querySelectorAll(".space-y-4 > .rounded-xl"));
+    expect(groups).toHaveLength(3);
+    groups.forEach((g) => expect(g.querySelectorAll(".divide-y > *")).toHaveLength(1));
+    const sentences = ["Created the run", "Dispatched the run", "Built the sandbox image"];
+    sentences.forEach((text, i) => expect(groups[i]).toHaveTextContent(text));
+    const label = (i: number) => groups[i].firstElementChild!.textContent;
+    expect(label(0)).toBe(label(2));
+    expect(label(1)).not.toBe(label(0));
+  });
+});

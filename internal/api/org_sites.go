@@ -135,14 +135,28 @@ func (s *Server) readOrgSite(w http.ResponseWriter, r *http.Request, ss store.Or
 
 // visibleOrgSites keeps, on each site, only the live pools the caller's pool catalogue shows (every live pool for
 // a security admin or an admin), so a site never names a live pool the pool routes answer as unknown. A deleted
-// pool still at a site stays listed, so an admin can take it off: no one can use it. ok=false: the answer is
-// written.
+// pool still at a site stays listed, so an admin can take it off: no one can use it. A store with no pool
+// storage cannot scope a member's view, so a member's sites carry no pools and no default. ok=false: the answer
+// is written.
 func (s *Server) visibleOrgSites(w http.ResponseWriter, r *http.Request, sites []types.OrgSite) ([]types.OrgSite, bool) {
 	if sites == nil {
 		sites = []types.OrgSite{}
 	}
+	// The store's slice is not ours to change: a caching store returns the same one to every caller, so each
+	// caller redacts its own copy of the sites, and a member's read leaves an admin's whole.
+	sites = slices.Clone(sites)
 	ps, ok := s.cfg.Store.(store.RunnerPoolStore)
 	if !ok {
+		// A store with site storage but no pool storage has no catalogue to scope a member's view by. A
+		// security admin or an admin sees every pool in the catalogue anyway (poolCatalogue with forUse
+		// false), so they keep the stored answer; anyone else sees the site with no pools and no default.
+		if s.isSecurityOperator(r.Context()) {
+			return sites, true
+		}
+		for i := range sites {
+			sites[i].PoolIDs = []uuid.UUID{}
+			sites[i].DefaultPoolID = nil
+		}
 		return sites, true
 	}
 	rows, ok := s.poolCatalogue(w, r, ps, false)

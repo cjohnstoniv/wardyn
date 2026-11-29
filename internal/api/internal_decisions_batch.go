@@ -30,13 +30,19 @@ const (
 	// maxDecisionBatchBody caps a batch post: proxy.MaxDecisionBatch records, each far under maxJSONBody.
 	maxDecisionBatchBody = 4 << 20
 	// A batch row's time is the proxy's queue time when it is at most decisionBatchPast before the post's
-	// arrival and at most decisionBatchSkew after it, else the arrival time (that row then does not dedupe on
-	// a retry).
+	// arrival and at most decisionBatchSkew after it, else the arrival time. A retry finds the row by its run
+	// and id, so a restamped row is not stored twice.
 	decisionBatchPast = 10 * time.Minute
 	decisionBatchSkew = 5 * time.Minute
 	// A replay from the proxy's spool (proxy.DecisionReplayHeader) keeps each record's own time back to this
 	// long before the post's arrival, or the run's start when that is later: the longest outage the spool's
 	// 50,000 records span.
+	//
+	// It is also the window of the dedupe, and a different thing: a decision's rows are found again by (run,
+	// id) among the rows the database recorded within this long, measured from the first one's recorded_at,
+	// the first database append, and never from a time the proxy sent. A retried decision is stored once if it
+	// arrives within 24 hours of the first time the control plane stored it; a later delivery can still store a
+	// second row (store.WithDecisionReplay).
 	decisionReplayPast = 24 * time.Hour
 )
 
@@ -68,6 +74,60 @@ func (s *Server) decisionRequest(r *http.Request) (relayed bool) {
 	}
 	run, ok := liveRunFromContext(r.Context())
 	return ok && run.MachineKind.IsVM()
+}
+
+// identifySingleDecision gives the rows of a single decision post the identity its headers carry, when the post
+// is a batch record the proxy fell back to posting alone (proxy.DecisionIDHeader and proxy.DecisionTimeHeader):
+// the primary row takes the record's id, each derived row the id the batch path derives from it, and all take
+// the decided time by the batch path's rule. Headers that are missing or do not both parse leave the rows as
+// they were (a fresh id, no replay): an older proxy sends none. The run is the token's, never a header's.
+func (s *Server) identifySingleDecision(r *http.Request, primary *types.AuditEvent, extra []types.AuditEvent) bool {
+	id, decided, ok := decisionIdentity(r)
+	if !ok {
+		return false
+	}
+	now := s.cfg.Now().UTC()
+	at := decisionStoredTime(decided, now, decisionOldest(r, now))
+	primary.ID, primary.Time = id, at
+	for i := range extra {
+		extra[i].ID, extra[i].Time = uuid.NewSHA1(id, []byte("llm.scan")), at
+	}
+	return true
+}
+
+// decisionIdentity reads a single post's record id and decided time from its headers; ok only when both parse.
+func decisionIdentity(r *http.Request) (id uuid.UUID, decided time.Time, ok bool) {
+	id, err := uuid.Parse(r.Header.Get(proxy.DecisionIDHeader))
+	if err != nil || id == uuid.Nil {
+		return uuid.Nil, time.Time{}, false
+	}
+	decided, err = time.Parse(time.RFC3339Nano, r.Header.Get(proxy.DecisionTimeHeader))
+	if err != nil {
+		return uuid.Nil, time.Time{}, false
+	}
+	return id, decided, true
+}
+
+// decisionOldest is the earliest queue time a post's rows keep: decisionBatchPast before the post's arrival,
+// or, for a replay from the proxy's spool, decisionReplayPast before it or the run's start when that is later.
+func decisionOldest(r *http.Request, now time.Time) time.Time {
+	oldest := now.Add(-decisionBatchPast)
+	if r.Header.Get(proxy.DecisionReplayHeader) == "1" {
+		oldest = now.Add(-decisionReplayPast)
+		if run, ok := liveRunFromContext(r.Context()); ok && run.CreatedAt.After(oldest) {
+			oldest = run.CreatedAt.UTC()
+		}
+	}
+	return oldest
+}
+
+// decisionStoredTime is the time a decision's rows take: its decided time when that lies in [oldest, now+skew],
+// else the arrival time.
+func decisionStoredTime(decided, now, oldest time.Time) time.Time {
+	if !decided.Before(oldest) && !decided.After(now.Add(decisionBatchSkew)) {
+		return decided.UTC()
+	}
+	return now
 }
 
 // decisionRecord normalises one decision log and sets the request's relayed mark (Relayed is not serialised).
@@ -110,6 +170,26 @@ func (s *Server) decisionTouch(ctx context.Context, runID uuid.UUID, kind types.
 	if !mcpSandboxCaller(ctx) && decisionIsActivity(kind, dl) && s.pause.stampDue(false, runID, s.cfg.Now()) && !isOver() {
 		s.noteAgentActive(ctx, runID)
 	}
+}
+
+// decisionFault sets the run's hint for a Bedrock data-plane refusal the proxy relayed
+// (bedrock_dataplane_fault.go). A run that is over takes its hint on a write that leaves updated_at, which the
+// terminal tail grace is counted from, so a post kept inside the grace cannot open it again.
+func (s *Server) decisionFault(ctx context.Context, runID uuid.UUID, dl egress.DecisionLog) {
+	if dl.DNS == nil && !(dl.Scan != nil && dl.Scan.Action == "bypass") && dl.UpstreamFault != "" {
+		s.noteBedrockDataPlaneFault(ctx, runID, dl.UpstreamFault)
+	}
+}
+
+// decisionNewEffects is what a decision with an identity does to its run, and only when its row is new: the
+// idle clock and the pause's presence clock (decisionTouch) and the failure hint (decisionFault). A delivery
+// that finds the row already stored, a delayed duplicate or a fault delivered again after a recovery, changes
+// nothing about the run.
+func (s *Server) decisionNewEffects(ctx context.Context, runID uuid.UUID, kind types.MachineKind, isOver func() bool, dl egress.DecisionLog) {
+	if dl.DNS == nil {
+		s.decisionTouch(ctx, runID, kind, isOver, dl)
+	}
+	s.decisionFault(ctx, runID, dl)
 }
 
 // decisionEvents builds, without recording them, the rows one decision writes: the DNS query's row, the scan
@@ -180,12 +260,10 @@ func (s *Server) decisionEvents(ctx context.Context, claims *identity.Claims, so
 	if dl.MatchedRule != "" {
 		fields["matched_rule"] = dl.MatchedRule // the tool_rules key behind a policy:tool-* row
 	}
-	// A Bedrock data-plane refusal the proxy relayed (bedrock_dataplane_fault.go). A run that is over takes
-	// its hint on a write that leaves updated_at, which the terminal tail grace is counted from, so a post
-	// kept inside the grace cannot open it again.
+	// A Bedrock data-plane refusal the proxy relayed; the run's hint is set by decisionFault, once the post
+	// knows the row is new.
 	if dl.UpstreamFault != "" {
 		fields["upstream_fault"] = dl.UpstreamFault
-		s.noteBedrockDataPlaneFault(ctx, runID, dl.UpstreamFault)
 	}
 	data, _ := json.Marshal(fields)
 	ev := s.auditEvent(&runID, types.ActorAgent, claims.SPIFFEID,
@@ -248,8 +326,9 @@ func validDecisionBatch(b proxy.DecisionBatch) bool {
 // rows in one call through the audit chain (audit.RecordBatch), under one take of the chain lock.
 //
 // Each record's rows take the record's id (its llm.scan.* row an id derived from it) and, inside the window
-// (wider for a replay from the proxy's spool), its queue time, and are recorded as replays: a retried batch adds no row twice, and a row an earlier
-// attempt stored is held, not counted again. The answer is a 202 once every durable egress row was appended,
+// (wider for a replay from the proxy's spool), its queue time, and are recorded as decision replays
+// (store.WithDecisionReplay): a row an earlier attempt stored, found by its run and id, is held, not stored
+// or counted again. The answer is a 202 once every durable egress row was appended,
 // held or spooled, else the retryable 503. A decision is counted on the attempt that appended its row, or, for
 // a spooled row, on the attempt that answers 202. Sink emits of spooled rows wait for the attempt that answers
 // 202 or carries the final mark, so a row spooled on several attempts reaches the sinks once.
@@ -262,33 +341,16 @@ func (s *Server) handlePostDecisionBatch(w http.ResponseWriter, r *http.Request,
 	ctx := r.Context()
 	runID := claims.RunID // every record's: the body's run id is advisory, as on a single post
 	relayed := s.decisionRequest(r)
-	kind, isOver := s.decisionRunOver(ctx)
 	now := s.cfg.Now().UTC()
-	oldest := now.Add(-decisionBatchPast)
-	if r.Header.Get(proxy.DecisionReplayHeader) == "1" {
-		oldest = now.Add(-decisionReplayPast)
-		if run, ok := liveRunFromContext(ctx); ok && run.CreatedAt.After(oldest) {
-			oldest = run.CreatedAt.UTC()
-		}
-	}
-	type durableRecord struct {
-		id uuid.UUID
-		dl egress.DecisionLog
-	}
-	var durable []durableRecord
+	oldest := decisionOldest(r, now)
+	var recs []decisionRow
 	evs := make([]types.AuditEvent, 0, len(b.Records)+1)
 	for i := range b.Records {
 		rec := &b.Records[i]
 		decisionRecord(&rec.Decision, relayed)
 		dl := rec.Decision
-		if dl.DNS == nil {
-			s.decisionTouch(ctx, runID, kind, isOver, dl)
-		}
 		primary, extra := s.decisionEvents(ctx, claims, r.RemoteAddr, dl)
-		at := now
-		if !rec.Time.Before(oldest) && !rec.Time.After(now.Add(decisionBatchSkew)) {
-			at = rec.Time.UTC()
-		}
+		at := decisionStoredTime(rec.Time, now, oldest)
 		primary.ID, primary.Time = rec.ID, at
 		if rec.CPContact == "lost" {
 			primary.Data = withContactLost(primary.Data, rec.ContactAgeS)
@@ -298,34 +360,77 @@ func (s *Server) handlePostDecisionBatch(w http.ResponseWriter, r *http.Request,
 			ev.ID, ev.Time = uuid.NewSHA1(rec.ID, []byte("llm.scan")), at
 			evs = append(evs, s.stampAuditEvent(ctx, ev))
 		}
-		if decisionDurable(dl) {
-			durable = append(durable, durableRecord{rec.ID, dl})
-		}
+		recs = append(recs, decisionRow{rec.ID, dl, decisionDurable(dl)})
 	}
 
-	rctx, out := audit.WithBatchOutcome(store.WithAuditReplay(ctx))
+	kept, release := s.recordDecisionRows(ctx, runID, evs, recs, r.Header.Get(proxy.DecisionFinalHeader) == "1")
+	answerDecisionPost(w, kept)
+	release()
+}
+
+// decisionRow is one decision of a post with identity: the id of its primary row, and whether that row is the
+// post's durable egress row.
+type decisionRow struct {
+	id      uuid.UUID
+	dl      egress.DecisionLog
+	durable bool
+}
+
+// recordDecisionRows records evs, the rows of one decision post, as decision replays (store.WithDecisionReplay)
+// and settles each decision by what became of its row. A row that was appended on this attempt, or, for a
+// spooled row, on the attempt that answers 202, is new: its decision is counted if durable and its effects on
+// the run apply (decisionNewEffects). A row already stored is held, and does neither. kept is whether every
+// durable row was appended, held or spooled. The sinks' emits of rows that did not reach the store wait for
+// release, which sends them when the attempt was kept or is the last (final); a held row emits nothing.
+func (s *Server) recordDecisionRows(ctx context.Context, runID uuid.UUID, evs []types.AuditEvent, recs []decisionRow, final bool) (kept bool, release func()) {
+	rctx, out := audit.WithBatchOutcome(store.WithDecisionReplay(ctx, decisionReplayPast))
 	if s.cfg.Audit == nil {
 		for _, ev := range evs {
 			audit.NoteBatch(rctx, ev.ID, audit.BatchAppended)
 		}
 	} else if err := audit.RecordBatch(rctx, s.cfg.Audit, evs); err != nil {
-		slog.WarnContext(ctx, "api: a decision batch was not wholly stored", slog.Int("records", len(b.Records)), slog.Any("err", err))
+		slog.WarnContext(ctx, "api: a decision post was not wholly stored", slog.Int("rows", len(evs)), slog.Any("err", err))
 	}
-	kept := true
-	for _, d := range durable {
+	kept = true
+	for _, d := range recs {
+		if !d.durable {
+			continue
+		}
 		switch out.Status(d.id) {
 		case audit.BatchAppended, audit.BatchHeld, audit.BatchSpooled:
 		default:
 			kept = false
 		}
 	}
-	for _, d := range durable {
+	kind, isOver := s.decisionRunOver(ctx) // the run is read once however many decisions are new
+	for _, d := range recs {
 		if st := out.Status(d.id); st == audit.BatchAppended || (st == audit.BatchSpooled && kept) {
-			s.decisionAfter(ctx, d.dl)
+			if d.durable {
+				s.decisionAfter(ctx, d.dl)
+			}
+			s.decisionNewEffects(ctx, runID, kind, isOver, d.dl)
 		}
 	}
-	answerDecisionPost(w, kept)
-	out.Release(rctx, kept || r.Header.Get(proxy.DecisionFinalHeader) == "1")
+	return kept, func() { out.Release(rctx, kept || final) }
+}
+
+// recordIdentifiedDecision records the rows of a single decision post that carries a batch record's identity
+// as a batch of that one record is recorded: the primary row and each derived row are one call, a row already
+// stored is held, and the decision is counted and its rows sent to the sinks only for what this post appended.
+// A single post is not sent again by the proxy, so a row that did not reach the store is released to the sinks
+// at once, as every single post's is.
+func (s *Server) recordIdentifiedDecision(ctx context.Context, w http.ResponseWriter, runID uuid.UUID, dl egress.DecisionLog, primary *types.AuditEvent, extra []types.AuditEvent) {
+	evs := []types.AuditEvent{s.stampAuditEvent(ctx, *primary)}
+	for _, ev := range extra {
+		evs = append(evs, s.stampAuditEvent(ctx, ev))
+	}
+	kept, release := s.recordDecisionRows(ctx, runID, evs, []decisionRow{{primary.ID, dl, decisionDurable(dl)}}, true)
+	if !decisionDurable(dl) {
+		writeJSON(w, http.StatusAccepted, nil) // a DNS query's or a scan bypass's row is best-effort
+	} else {
+		answerDecisionPost(w, kept)
+	}
+	release()
 }
 
 // withContactLost adds the proxy's statement that it decided while it could not reach the control plane, and

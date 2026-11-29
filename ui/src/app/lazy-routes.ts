@@ -210,6 +210,12 @@ const ComposerScreen = React.lazy(() =>
     default: m.ComposerScreen,
   })),
 );
+// The Walls view: /admin/walls and a run's walls. Its 3D scene loads with it, never in the entry chunk.
+const WallsScreen = React.lazy(() =>
+  import("./components/screens/walls/walls-screen").then((m) => ({
+    default: m.WallsScreen,
+  })),
+);
 
 export {
   NewRunRoute,
@@ -244,4 +250,5 @@ export {
   GettingStarted,
   SchedulesScreen,
   ComposerScreen,
+  WallsScreen,
 };

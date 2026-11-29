@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/policyref"
 )
 
 // ConfinementClass declares how strongly a sandbox substrate confines an agent; policy may refuse
@@ -113,7 +115,37 @@ type PauseReason string
 const (
 	PauseWaiting PauseReason = "waiting" // parked on an open request nobody has answered
 	PauseIdle    PauseReason = "idle"    // unused past pause_idle_after_sec, CPU quiet
+
+	PauseManual   PauseReason = "manual"   // a person paused it; frozen in place; only Resume resumes it
+	PauseStopped  PauseReason = "stopped"  // a person paused it; agent stopped, sandbox, drive and harness state kept
+	PauseResuming PauseReason = "resuming" // a person's Resume is starting a stopped agent again; still stopped-kind
 )
+
+// PauseKind is how a paused run's agent is held: "" (not paused), frozen in place, or stopped.
+type PauseKind string
+
+const (
+	PauseFrozen PauseKind = "frozen"
+	PauseStop   PauseKind = "stopped"
+)
+
+// PauseReasons is the closed vocabulary of PauseReason; the store refuses any other.
+var PauseReasons = []PauseReason{PauseWaiting, PauseIdle, PauseManual, PauseStopped, PauseResuming}
+
+// Kind is how a pause of reason r holds the agent: stopped for a person's stop and its resume, else frozen.
+func (r PauseReason) Kind() PauseKind {
+	switch r {
+	case "":
+		return ""
+	case PauseStopped, PauseResuming:
+		return PauseStop
+	}
+	return PauseFrozen
+}
+
+// Automatic reports whether the pause sweep set reason r, so presence and a closed request may resume it. A
+// person's pause is resumed only by Resume.
+func (r PauseReason) Automatic() bool { return r == PauseWaiting || r == PauseIdle }
 
 // ActorType distinguishes who performed an action in the audit stream.
 type ActorType string
@@ -187,6 +219,8 @@ type AgentRun struct {
 	// MachineKind is the kind of the run's sandbox: empty for a container (every run before the
 	// field), linux_vm or macos_vm. Written once at create.
 	MachineKind MachineKind `json:"machine_kind,omitempty"`
+	// GPU is the GPU the run was given at create (GPUKind); empty for none. Written once at create.
+	GPU GPUKind `json:"gpu,omitempty"`
 	// VMMachine is the virtual hardware a VM run was started with, recorded after its create; nil
 	// for a container. A macOS VM run that picked a base holds only its MacOSBase until then.
 	VMMachine *VMMachine `json:"vm_machine,omitempty"`
@@ -346,6 +380,10 @@ type AgentRun struct {
 	// them again once created_at is on the database's clock (RunCapInputs). Never stored or on the wire; nil on
 	// a run read back.
 	CapInputs *RunCapInputs `json:"-"`
+	// ConcurrentRunLimit is the creator's max_concurrent_runs when it binds the run, carried to the insert, which
+	// counts the creator's active runs under a lock on the creator and refuses at the limit, so two starts at once
+	// cannot both pass. Never stored or on the wire; 0 is no limit.
+	ConcurrentRunLimit int `json:"-"`
 }
 
 // GrantKind enumerates broker-mintable credential kinds.
@@ -580,10 +618,22 @@ type ApprovalRequest struct {
 	// response time and never stored. The console and the CLI show and copy it as it is, never through a JSON
 	// number. Nil on every other row.
 	CallText *MCPCallText `json:"call_text,omitempty"`
-	// WallsBlock is true on a PENDING egress_domain row whose host the requesting run owner's own walls deny: no
-	// approver can admit it (personal_walls_host), so the console draws Approve disabled. Projected at response time
-	// and never stored; absent when the host is not denied or the walls could not be read.
+	// WallsBlock is true on a PENDING egress_domain row whose host a walls layer of the run denies (WallsBlockLayer
+	// says which): no approver can admit it, so the console draws Approve disabled. Projected at response time and
+	// never stored; absent when no layer denies the host or a layer could not be read.
 	WallsBlock bool `json:"walls_block,omitempty"`
+	// WallsBlockLayer names the layer whose deny set WallsBlock: the first one, in the approve gate's order, that
+	// would refuse the approve, so it agrees with the refusal's reason. One of the WallsBlock* consts; empty
+	// without WallsBlock.
+	WallsBlockLayer string `json:"walls_block_layer,omitempty"`
+	// WallsBlockPolicy is the policy the refusal names when WallsBlockLayer is "unit" or "boundary": the
+	// restriction's name and contact, or the boundary's contact, re-validated by policyref.Project and stamped
+	// by policyref.Layered, so the card names the contact the refusal names. Nil otherwise.
+	WallsBlockPolicy *policyref.Ref `json:"walls_block_policy,omitempty"`
+	// WallsBlockName is the agent's display name when WallsBlockLayer is "agent_rules"; empty otherwise.
+	WallsBlockName string `json:"walls_block_name,omitempty"`
+	// WallsBlockRunner is the runner whose walls deny the host, when WallsBlockLayer is "runner".
+	WallsBlockRunner *WallsBlockRunner `json:"walls_block_runner,omitempty"`
 	// LastRejoinedAt is when a held request last re-entered the hold on this PENDING row (nil until
 	// then); approval.Hold measures a bounded hold from it when it is later than RequestedAt. Not on the wire.
 	LastRejoinedAt *time.Time `json:"-"`
@@ -596,6 +646,25 @@ type ApprovalRequest struct {
 	// to take over), and HandedBackAt is when they handed control back. Empty/nil on every other kind.
 	TakeoverHolder string     `json:"takeover_holder,omitempty"`
 	HandedBackAt   *time.Time `json:"handed_back_at,omitempty"`
+}
+
+// The layers ApprovalRequest.WallsBlockLayer names, each with the reason an approve it blocks answers.
+const (
+	WallsBlockBoundary    = "boundary"    // boundary_host: the Wardyn boundary
+	WallsBlockUnit        = "unit"        // restriction_host: a restriction on the run's owner
+	WallsBlockPreset      = "preset"      // wall_preset_host: the run's wall preset
+	WallsBlockAgentRules  = "agent_rules" // agent_rules_host: an organisation's rules for an agent the run includes
+	WallsBlockRunnerLayer = "runner"      // runner_walls_host: the walls of the runner the run is placed on
+	WallsBlockOwn         = "own"         // personal_walls_host: the run owner's own walls
+)
+
+// WallsBlockRunner names the runner whose walls deny an approval's host. Owner is the person who owns a
+// person's runner, empty for an organisation's (OwnerKind says which).
+type WallsBlockRunner struct {
+	ID        uuid.UUID       `json:"id"`
+	Name      string          `json:"name"`
+	OwnerKind RunnerOwnerKind `json:"owner_kind"`
+	Owner     string          `json:"owner,omitempty"`
 }
 
 // TakeoverScope is the requested_scope of an ApprovalHumanTakeover row: the agent's own words, shown

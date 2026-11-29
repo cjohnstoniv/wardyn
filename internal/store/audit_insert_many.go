@@ -87,7 +87,8 @@ type auditBatchKey struct {
 // InsertAuditEvents appends evs in order under one take of the chain lock and one append slot, in one
 // transaction: their seqs are contiguous and commit together, or none is written. Under WithAuditReplay an
 // event whose id, time and run are already stored is not appended again, carries the stored hashes and is
-// reported held. On success each ev carries the PrevHash and RowHash the database computed. On an error none
+// reported held; under WithDecisionReplay it is held when a row with its run and id was recorded within the
+// decision window, whatever its time. On success each ev carries the PrevHash and RowHash the database computed. On an error none
 // is reported held and every ev's hashes are cleared: rows scanned before a later row failed were rolled back,
 // so their hashes are in no chain, and a caller that sends the events on must not pass them along.
 //
@@ -133,7 +134,11 @@ func InsertAuditEvents(ctx context.Context, pool *pgxpool.Pool, evs []*types.Aud
 	defer tx.Rollback(ctx) //nolint:errcheck // best-effort on the failure path
 
 	held = make([]bool, len(evs))
-	if err := lockAuditBatch(ctx, tx, evs, left, replay, held); err != nil {
+	var dec *decisionReplay
+	if replay {
+		dec = decisionLookupFor(ctx, evs)
+	}
+	if err := lockAuditBatch(ctx, tx, evs, left, replay, dec, held); err != nil {
 		return nil, err
 	}
 	b := &pgx.Batch{}
@@ -165,14 +170,21 @@ func InsertAuditEvents(ctx context.Context, pool *pgxpool.Pool, evs []*types.Aud
 }
 
 // lockAuditBatch sends the lock wait bound, the chain lock and, for a replay, the read-back of evs already
-// stored, in one round trip. A held event takes the stored row's hashes and is marked in held.
-func lockAuditBatch(ctx context.Context, tx pgx.Tx, evs []*types.AuditEvent, left time.Duration, replay bool, held []bool) error {
+// stored, in one round trip. A held event takes the stored row's hashes and is marked in held. A non-nil dec
+// reads them by run and id within the decision window (decisionReadBackSQL), not by id and time.
+func lockAuditBatch(ctx context.Context, tx pgx.Tx, evs []*types.AuditEvent, left time.Duration, replay bool, dec *decisionReplay, held []bool) error {
 	b := &pgx.Batch{}
 	wait, waitArg := db.AuditChainLockWaitSQL(left)
 	b.Queue(wait, waitArg)
 	b.Queue(lockAuditChainSQL, db.AuditChainLockKey)
 	runs := make([]pgtype.UUID, len(evs)) // each event's run as the read-back returns it; zero for none
-	if replay {
+	if replay && dec != nil {
+		ids := make([]uuid.UUID, len(evs))
+		for i, ev := range evs {
+			ids[i] = ev.ID
+		}
+		b.Queue(decisionReadBackSQL, dec.args(*evs[0].RunID, ids)...)
+	} else if replay {
 		ids := make([]uuid.UUID, len(evs))
 		ats := make([]time.Time, len(evs))
 		for i, ev := range evs {
@@ -192,7 +204,33 @@ func lockAuditBatch(ctx context.Context, tx pgx.Tx, evs []*types.AuditEvent, lef
 		return fmt.Errorf("store: lock audit chain (waited up to %s; another transaction that inserted into audit_events may still be open): %w",
 			db.AuditChainLockTimeout, err)
 	}
-	if replay {
+	if replay && dec != nil {
+		found := map[uuid.UUID]storedDecision{}
+		rows, err := br.Query()
+		if err != nil {
+			return fmt.Errorf("store: look up replayed decision events: %w", err)
+		}
+		for rows.Next() {
+			var st storedDecision
+			if err := rows.Scan(st.dest()...); err != nil {
+				rows.Close()
+				return fmt.Errorf("store: look up replayed decision events: %w", err)
+			}
+			if _, dup := found[st.id]; !dup { // the first stored row of an at-least-once duplicate
+				found[st.id] = st
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("store: look up replayed decision events: %w", err)
+		}
+		for i, ev := range evs {
+			if st, ok := found[ev.ID]; ok {
+				st.applyTo(ev)
+				held[i] = true
+			}
+		}
+	} else if replay {
 		type stored struct{ prev, row string }
 		found := map[auditBatchKey]stored{}
 		rows, err := br.Query()

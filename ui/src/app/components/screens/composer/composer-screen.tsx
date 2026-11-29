@@ -20,9 +20,12 @@ import { Notice } from "../../wardyn/notice";
 import { Chip } from "../../wardyn/primitives";
 import { usePrincipal } from "../../wardyn/operator-context";
 import { ComposerChat } from "./composer-chat";
-import { ComposerDraftPanel, draftLines } from "./composer-draft-panel";
+import { ComposerDraftPanel, draftEditable, draftLines } from "./composer-draft-panel";
+import { afterEdits, onEditsEnded, releaseEdits } from "./editor/edit-queue";
+import { carryKept, releaseKept } from "./editor/run-editor";
 import { PhoneDraftBar, PhoneDraftSheet, useIsPhone } from "./composer-phone";
 import { ComposerPreview, kindLabel } from "./composer-preview";
+import { isTerminalAnswer, SessionLifecycle } from "./composer-session";
 import { ComposerStarting } from "./composer-starting";
 import { EMPTY_COMPOSER, foldEvents, openComposerStream, type ComposerState, type ToolItem } from "./composer-stream";
 import { ComposerTrail } from "./composer-trail";
@@ -54,12 +57,19 @@ const unavailableFrom = (e: unknown, target: AssistantTarget): Unavailable | nul
 // The record kind a unit draft is about, as the organisation's never-sent list names it.
 const NEVER_SENT_UNIT = "governance_unit";
 
+// Why a session ended, as an answer from one of its routes said: the assistant's own unavailable state, else the
+// server's sentence. An answer for a session that is simply over says neither, and the chat shows the ended wording.
+interface EndedWhy {
+  endedBy: Unavailable | null;
+  note: string | null;
+}
+
 type Phase =
   | { name: "loading" }
   | { name: "unavailable"; why: Unavailable }
   | { name: "failed"; message: string }
-  | { name: "preview"; preview: AssistantPreview; changed: boolean; busy: boolean; error: string | null }
-  | { name: "session"; session: AssistantSessionView; endedBy: Unavailable | null; note: string | null; closed: boolean };
+  | { name: "preview"; preview: AssistantPreview; changed: boolean; busy: boolean; error: string | null; live: string | null }
+  | { name: "session"; session: AssistantSessionView };
 
 export function ComposerScreen() {
   const location = useLocation();
@@ -72,23 +82,68 @@ export function ComposerScreen() {
   const [phase, setPhase] = React.useState<Phase>({ name: "loading" });
   const [fold, setFold] = React.useState<ComposerState>(EMPTY_COMPOSER);
   const [letters, setLetters] = React.useState<Readonly<Record<string, string>>>({});
-  const [pollEnded, setPollEnded] = React.useState(false);
-  const [streamFailed, setStreamFailed] = React.useState<string | null>(null);
+  // The reads gave up (not a session that is gone): what to say, and the way to read on from where they stopped.
+  const [streamFailed, setStreamFailed] = React.useState<{ message: string; reconnect: () => void } | null>(null);
   const [chatError, setChatError] = React.useState<string | null>(null);
   const [sheet, setSheet] = React.useState(false);
+  // What was typed and not sent, and the session it was typed in. A Try again carries it into the next chat; a Send
+  // that is taken clears it only while it still holds what that Send sent, as typed in that Send's session, so a
+  // late answer for an old session never clears what the person typed in the chat that replaced it.
+  const [typed, setTyped] = React.useState<{ by: string | null; text: string }>({ by: null, text: "" });
+  // A session's lifecycle (composer-session.ts) is not React state: a change must be seen in the handler that made it.
+  // This re-renders the screen after one.
+  const [, lifecycleChanged] = React.useReducer((n: number) => n + 1, 0);
 
-  // The one live session, so leaving the screen can end it, and the stream that reads it.
-  const live = React.useRef<string | null>(null);
-  const closeStream = React.useRef<(() => void) | null>(null);
+  // The session on screen, from Start until the screen lets it go; it stays after it is over, so a late answer for it
+  // (End) can still be said. Every way it ends goes through its `signal`:
+  //   - an end event on the stream, or a poll page that says ended (full or not)  -> ended   (onEnding)
+  //   - the poll read the last page of a session the server answers ended            -> drained (onEnded)
+  //   - the poll answered as for a session that is gone                             -> ended, drained (onFailed)
+  //   - an edit post given a terminal answer (edit-queue)                            -> ended   (onEditsEnded)
+  //   - a message or End given a terminal answer, or End taken                      -> ended   (send, end)
+  //   - Try again, Start again, another address, leaving the screen                  -> left    (letGo)
+  const current = React.useRef<SessionLifecycle<EndedWhy> | null>(null);
+  // The session a Try again or Start again took over from: the next one inherits what the person accepted.
+  const takesOver = React.useRef<string | null>(null);
+  // The sessions this visit to the Composer made: what their drafts kept goes when the person leaves (releaseKept).
+  const made = React.useRef(new Set<string>());
+  // The last session this screen created since the URL loaded: the only one a Start may replace, so a Start of a page
+  // the person has left never ends one started since. None: the Start expects none.
+  const lastMade = React.useRef<string | null>(null);
   // Bumped when the screen is left or the URL changes: an answer that arrives after that belongs to nobody.
   const gen = React.useRef(0);
   const supersede = () => {
     gen.current++;
   };
 
-  const stopStream = React.useCallback(() => {
-    closeStream.current?.();
-    closeStream.current = null;
+  // The server's reason in a terminal answer, read the way a refused Start is.
+  const whyOf = React.useCallback(
+    (e: unknown): EndedWhy | null => {
+      if (!(e instanceof HttpError)) return null;
+      const endedBy = unavailableFrom(e, target);
+      const note = endedBy || e.reason === "assistant_session_not_found" ? null : e.message || null;
+      return endedBy || note ? { endedBy, note } : null;
+    },
+    [target],
+  );
+  React.useEffect(
+    () =>
+      onEditsEnded((id, answer) => {
+        if (current.current?.id === id) current.current.signal("ended", whyOf(answer));
+      }),
+    [whyOf],
+  );
+
+  // The screen lets the session on screen go. Its reads and writes stop, and one the server may still run is ended:
+  // a live one, or one whose End has not been taken, since a repeated End is how the server retries the stop. It is
+  // asked until a DELETE is taken (SessionLifecycle.end).
+  const letGo = React.useCallback(() => {
+    const s = current.current;
+    current.current = null;
+    if (!s) return;
+    const owed = s.writable || s.endOwed;
+    s.signal("left");
+    if (owed) void s.end();
   }, []);
 
   const loadPreview = React.useCallback(
@@ -98,7 +153,7 @@ export function ComposerScreen() {
         const preview = await assistant.postPreview(purpose, target);
         if (gen.current !== mine) return;
         setLetters(preview.letters ?? {});
-        setPhase({ name: "preview", preview, changed, busy: false, error: null });
+        setPhase({ name: "preview", preview, changed, busy: false, error: null, live: null });
       } catch (e) {
         if (gen.current !== mine) return;
         const why = unavailableFrom(e, target);
@@ -112,11 +167,8 @@ export function ComposerScreen() {
   const begin = React.useCallback(
     async (carry: ComposerState) => {
       const mine = gen.current;
-      stopStream();
-      // A session that ended is not ended again by leaving; the next Start makes its own.
-      live.current = null;
+      letGo();
       setFold(carry);
-      setPollEnded(false);
       setStreamFailed(null);
       setChatError(null);
       setPhase({ name: "loading" });
@@ -138,48 +190,95 @@ export function ComposerScreen() {
       }
       await loadPreview(false);
     },
-    [loadPreview, purpose, stopStream, target.kind],
+    [letGo, loadPreview, purpose, target.kind],
   );
 
   React.useEffect(() => {
+    const sessions = made.current;
+    takesOver.current = null;
+    lastMade.current = null;
+    setTyped({ by: null, text: "" });
     void begin(EMPTY_COMPOSER);
     return () => {
       supersede();
-      closeStream.current?.();
-      closeStream.current = null;
-      // Leaving the screen ends the session; the person's own End did that already.
-      const id = live.current;
-      live.current = null;
-      if (id) void assistant.endSession(id).catch(() => undefined);
+      // Leaving the screen ends the session when the server may still run it (letGo).
+      letGo();
+      // After letGo, so the session it retires is let go with the rest and leaves no mark behind.
+      for (const id of sessions) releaseKept(id);
+      sessions.clear();
     };
     // The route reads its target once per URL.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.search]);
 
-  const start = async () => {
+  // `takeOver` is the live session a stale answer named, sent only when the person chose to end it and start.
+  const start = async (takeOver?: string) => {
     if (phase.name !== "preview" || phase.busy) return;
     const { preview } = phase;
     const mine = gen.current;
-    setPhase({ ...phase, busy: true, error: null });
+    setPhase({ ...phase, busy: true, error: null, live: null });
     try {
-      const session = await assistant.createSession({ purpose, target, preview_digest: preview.digest });
+      const session = await assistant.createSession({ purpose, target, preview_digest: preview.digest, expected_previous: takeOver ?? lastMade.current ?? "" });
+      let closeReads: () => void = () => undefined;
+      const s = new SessionLifecycle<EndedWhy>(session.id, {
+        retire: () => releaseEdits(session.id),
+        stopReads: () => closeReads(),
+        changed: lifecycleChanged,
+        askEnd: () => assistant.endSession(session.id),
+      });
       if (gen.current !== mine) {
         // The person left, or the address changed, while the session was being made: nobody owns it, so it ends.
-        void assistant.endSession(session.id).catch(() => undefined);
+        s.signal("left");
+        void s.end();
+        releaseKept(session.id);
         return;
       }
-      live.current = session.id;
+      current.current = s;
+      made.current.add(session.id);
+      lastMade.current = session.id;
+      // A session that took over from another (Try again) keeps what the person accepted and edited.
+      const from = takesOver.current;
+      takesOver.current = null;
+      if (from) {
+        carryKept(from, session.id);
+        // What is carried has moved, so the session taken over keeps nothing here, and a retry chain no ids or clocks.
+        releaseKept(from);
+        made.current.delete(from);
+      }
       setLetters(session.letters ?? preview.letters ?? {});
-      setPhase({ name: "session", session, endedBy: null, note: null, closed: false });
-      closeStream.current = openComposerStream({
-        sessionId: session.id,
-        onEvents: (events) => setFold((f) => foldEvents(f, events)),
-        onEnded: () => setPollEnded(true),
-        onLetters: (l) => Object.keys(l ?? {}).length > 0 && setLetters(l),
-        onFailed: (e) => setStreamFailed(getErrorMessage(e)),
-      });
+      setPhase({ name: "session", session });
+      const read = (after: number) => {
+        closeReads = openComposerStream({
+          sessionId: session.id,
+          after,
+          onEvents: (events) => setFold((f) => foldEvents(f, events)),
+          onEnding: () => s.signal("ended"),
+          onEnded: () => s.signal("drained"),
+          onLetters: (l) => Object.keys(l ?? {}).length > 0 && setLetters(l),
+          onFailed: (e, at) => {
+            if (isTerminalAnswer(e)) {
+              s.signal("ended", whyOf(e));
+              s.signal("drained");
+            } else if (current.current === s) {
+              // Without its reads the chat, or the starting view, would wait for updates that never come.
+              const reconnect = () => {
+                setStreamFailed(null);
+                if (s.life !== "over") read(at);
+              };
+              setStreamFailed({ message: getErrorMessage(e), reconnect });
+            }
+          },
+        });
+      };
+      read(0);
     } catch (e) {
       if (gen.current !== mine) return;
+      if (e instanceof HttpError && e.reason === "assistant_session_start_stale") {
+        // Another session is live: nothing was ended and nothing is asked again on its own. Start retries as before;
+        // a named live session is taken over only by the person's own choice.
+        setPhase({ ...phase, busy: false, error: getErrorMessage(e), live: e.liveSessionId ?? null });
+        return;
+      }
       if (e instanceof HttpError && e.reason === "assistant_preview_stale") {
         // Nothing starts until the person has read the new preview and pressed Start again.
         await loadPreview(true);
@@ -187,58 +286,78 @@ export function ComposerScreen() {
       }
       const why = unavailableFrom(e, target);
       if (why) setPhase({ name: "unavailable", why });
-      else setPhase({ ...phase, busy: false, error: getErrorMessage(e) });
+      else setPhase({ ...phase, busy: false, error: getErrorMessage(e), live: null });
     }
   };
 
   const send = async (text: string) => {
-    if (phase.name !== "session") return;
+    // The session this message was written for: whatever happens while it waits, it is only ever this one's.
+    const s = current.current;
+    if (!s?.writable) throw new Error("");
+    // Sent from this chat, the text is this session's, carried or not; the box holds it unchanged while it is sent.
+    setTyped({ by: s.id, text });
     setChatError(null);
     try {
-      await assistant.postMessage(phase.session.id, text);
+      // The person's edits to the draft go first, so the assistant's next turn reads the draft they are looking at; a
+      // draft the session could not take (after one more try) is said, and the message stays in the box.
+      const sent = await afterEdits(s.id, async () => {
+        if (!s.writable) throw new Error("");
+        await assistant.postMessage(s.id, text);
+      });
+      if ("failure" in sent) throw new Error(sent.failure);
     } catch (e) {
-      if (e instanceof HttpError && (e.status === 409 || e.reason === "assistant_role_denied")) {
-        // The session is over: the assistant was turned off, its provider no longer serves this person, the person's
-        // role no longer allows it, or it ended meanwhile. The chat ends the way an end does, with the assistant's own
-        // reason when it has one, else the server's sentence, in place of the ended wording; the draft stays as it was.
-        stopStream();
-        live.current = null;
-        const why = unavailableFrom(e, target);
-        const note = why || e.reason === "assistant_session_not_found" ? null : e.message || null;
-        setPhase({ ...phase, endedBy: why, note, closed: true });
-      } else {
-        setChatError(getErrorMessage(e));
-      }
+      // A terminal answer ends the chat the way an end does, with the assistant's own reason when it has one, else the
+      // server's sentence, in place of the ended wording; the draft stays as it was. A session that ended or was
+      // replaced while the message waited says nothing: nothing here belongs to the one now on screen.
+      if (isTerminalAnswer(e)) s.signal("ended", whyOf(e));
+      else if (current.current === s && s.writable) setChatError(getErrorMessage(e));
       throw e;
     }
+    setTyped((t) => (t.by === s.id && t.text === text ? { by: s.id, text: "" } : t));
   };
 
   const end = async () => {
-    if (phase.name !== "session") return;
-    const id = phase.session.id;
+    const s = current.current;
+    if (!s) return;
     setChatError(null);
-    try {
-      await assistant.endSession(id);
-    } catch (e) {
-      // The run may still be running: say what the server said and keep End, which asks again.
-      setChatError(getErrorMessage(e));
-      return;
-    }
-    stopStream();
-    live.current = null;
-    setPhase((p) => (p.name === "session" ? { ...p, closed: true } : p));
+    const failure = await s.end();
+    // Taken, the chat ends. The answer can come late: a session that was replaced meanwhile is over already, and the
+    // one on screen is not it.
+    if (failure === null) s.signal("ended");
+    // The session is gone (erased): asking again cannot succeed, so the chat ends with nothing to repeat.
+    else if (isTerminalAnswer(failure)) s.signal("ended", whyOf(failure));
+    // Any other failure leaves the run maybe running: the lifecycle keeps what the server said, and End, which asks
+    // again, even once the session is over. A session no longer on screen is not shown, so its late failure says nothing.
   };
 
   // The new session's seqs start at 1 again, so what is carried over keeps its own generation.
-  const again = (keepChat: boolean) => void begin({ ...EMPTY_COMPOSER, gen: fold.gen + 1, proposal: fold.proposal, items: keepChat ? fold.items : [] });
+  const again = (keepChat: boolean) => {
+    if (phase.name === "session") takesOver.current = phase.session.id;
+    if (!keepChat) setTyped({ by: null, text: "" });
+    // A carried call keeps its own turn's token use: turns are matched by gen, so the new session's seqs cannot take it.
+    void begin({ ...EMPTY_COMPOSER, gen: fold.gen + 1, proposal: fold.proposal, items: keepChat ? fold.items : [], turns: keepChat ? fold.turns : [] });
+  };
 
-  // Once the chat shows it is over, nothing more is read from the session.
-  const stopped = phase.name === "session" && (fold.toolsUnavailable || fold.providerError || fold.ended || pollEnded);
-  React.useEffect(() => {
-    if (stopped) stopStream();
-  }, [stopped, stopStream]);
-
-  const over = phase.name === "session" && (phase.closed || phase.endedBy !== null || fold.ended || pollEnded || fold.toolsUnavailable || fold.providerError);
+  // The lifecycle of the session on screen, and what it allows.
+  const life = phase.name === "session" && current.current?.id === phase.session.id ? current.current : null;
+  const showEnd = life !== null && (life.writable || life.endFailed !== null);
+  const endAlert = life?.endFailed ? (
+    <p role="alert" className="text-body text-danger">
+      {life.endFailed}
+    </p>
+  ) : null;
+  const readsAlert = streamFailed ? (
+    <>
+      <p role="alert" className="text-body text-danger">
+        {T.UPDATES_STOPPED(streamFailed.message)}
+      </p>
+      <div>
+        <Button type="button" variant="outline" onClick={streamFailed.reconnect}>
+          {T.RECONNECT}
+        </Button>
+      </div>
+    </>
+  ) : null;
   const title = (
     <header className="flex flex-wrap items-center justify-between gap-2.5">
       <h1 className="text-display">{T.COMPOSER_TITLE}</h1>
@@ -248,7 +367,7 @@ export function ComposerScreen() {
             <Sparkles aria-hidden="true" className="size-3" />
             {T.PROVIDER_CHIP(`${phase.session.provider} · ${phase.session.model}`)}
           </Chip>
-          {!over && (
+          {showEnd && (
             <Button type="button" variant="outline" size="sm" onClick={() => void end()}>
               {T.END}
             </Button>
@@ -267,64 +386,92 @@ export function ComposerScreen() {
     const { why } = phase;
     body = <AssistantAvailability state={why.state} providerId={why.providerId} providerName={why.providerName} kindLabel={why.kindLabel} onRetry={() => void begin(EMPTY_COMPOSER)} />;
   } else if (phase.name === "preview") {
+    const live = phase.live;
     body = (
-      <ComposerPreview
-        preview={phase.preview}
-        changed={phase.changed}
-        busy={phase.busy}
-        error={phase.error}
-        onStart={() => void start()}
-        onCancel={() => navigate(-1)}
-      />
+      <>
+        <ComposerPreview
+          preview={phase.preview}
+          changed={phase.changed}
+          busy={phase.busy}
+          error={phase.error}
+          onStart={() => void start()}
+          onCancel={() => navigate(-1)}
+        />
+        {live && (
+          <div>
+            <Button type="button" variant="outline" disabled={phase.busy} onClick={() => void start(live)}>
+              {T.TAKE_OVER}
+            </Button>
+          </div>
+        )}
+      </>
     );
   } else {
     const { session } = phase;
     const ready = fold.ready;
-    const tools = fold.items.filter((i): i is ToolItem => i.kind === "tool");
-    // What ended the chat, most specific first: the tools line wins over the ordinary ended event that follows it.
+    // The audit card is this session's: a carried call stays in the chat, never beside this session's run.
+    const tools = fold.items.filter((i): i is ToolItem => i.kind === "tool" && i.gen === fold.gen);
+    const why = life?.why ?? null;
+    // What ended the chat, most specific first: the tools line wins over the ordinary ended event that follows it,
+    // and a provider error has its own line with Try again.
     const ending: "tools" | "reason" | "note" | "ended" | null = fold.toolsUnavailable
       ? "tools"
-      : phase.endedBy
+      : why?.endedBy
         ? "reason"
-        : phase.note
+        : why?.note
           ? "note"
-          : phase.closed || fold.ended || pollEnded
-          ? "ended"
-          : null;
+          : life && !life.writable && !fold.providerError
+            ? "ended"
+            : null;
     if (!ready && ending === null && !fold.providerError && !fold.items.length) {
-      body = <ComposerStarting provider={session.provider} runId={session.run_id} fetching={session.state === "fetching"} />;
+      body = (
+        <>
+          <ComposerStarting provider={session.provider} runId={session.run_id} fetching={session.state === "fetching"} />
+          {endAlert}
+          {readsAlert}
+        </>
+      );
     } else {
-      const draft = <ComposerDraftPanel proposal={fold.proposal} />;
+      const draft = <ComposerDraftPanel proposal={fold.proposal} sessionId={session.id} shownElsewhere={chatError} />;
       const sideBySide = (
         <>
           {phone ? (
             <>
-              <PhoneDraftBar lines={draftLines(fold.proposal)} left={fold.proposal?.dropped.length ?? 0} onShow={() => setSheet(true)} />
+              <PhoneDraftBar lines={draftLines(fold.proposal, draftEditable(target) ? { sessionId: session.id } : undefined)} left={fold.proposal?.dropped.length ?? 0} onShow={() => setSheet(true)} />
               <PhoneDraftSheet open={sheet} onClose={() => setSheet(false)}>
                 {draft}
               </PhoneDraftSheet>
             </>
           ) : null}
           <div className="grid min-w-0 gap-4 min-[760px]:grid-cols-[minmax(0,420px)_minmax(0,1fr)]">
-            <ComposerChat items={fold.items} letters={letters} turns={fold.turns} canSend={ready && ending === null && !fold.providerError} onSend={send}>
-              {fold.providerError && ending !== "tools" && ending !== "reason" && ending !== "note" && (
-                <AssistantAvailability state="provider_error" providerName={session.provider} onRetry={() => again(true)} />
-              )}
+            <ComposerChat
+              items={fold.items}
+              letters={letters}
+              gen={fold.gen}
+              turns={fold.turns}
+              canSend={ready && !!life?.writable}
+              onSend={send}
+              text={typed.text}
+              onTextChange={(t) => setTyped({ by: session.id, text: t })}
+              sessionId={session.id}
+            >
+              {fold.providerError && ending === null && <AssistantAvailability state="provider_error" providerName={session.provider} onRetry={() => again(true)} />}
               {ending === "tools" && <Notice tone="warning">{T.TOOLS_UNAVAILABLE}</Notice>}
-              {ending === "reason" && phase.endedBy && (
-                <AssistantAvailability state={phase.endedBy.state} providerId={phase.endedBy.providerId} providerName={phase.endedBy.providerName} kindLabel={phase.endedBy.kindLabel} />
+              {ending === "reason" && why?.endedBy && (
+                <AssistantAvailability state={why.endedBy.state} providerId={why.endedBy.providerId} providerName={why.endedBy.providerName} kindLabel={why.endedBy.kindLabel} />
               )}
-              {ending === "note" && <Notice tone="info">{phase.note}</Notice>}
-              {ending === "ended" && !fold.providerError && <Notice tone="info">{T.ENDED}</Notice>}
-              {((ending === "ended" && !fold.providerError) || ending === "reason" || ending === "note") && (
+              {ending === "note" && <Notice tone="info">{why?.note}</Notice>}
+              {ending === "ended" && <Notice tone="info">{T.ENDED}</Notice>}
+              {(ending === "ended" || ending === "reason" || ending === "note") && (
                 <div>
                   <Button type="button" variant="outline" onClick={() => again(false)}>
                     {T.START_AGAIN}
                   </Button>
                 </div>
               )}
+              {endAlert}
               {chatError && <p role="alert" className="text-body text-danger">{chatError}</p>}
-              {streamFailed && <p role="alert" className="text-body text-danger">{streamFailed}</p>}
+              {readsAlert}
             </ComposerChat>
             {!phone && (
               <div className="min-w-0 space-y-4">
@@ -337,7 +484,8 @@ export function ComposerScreen() {
                     purpose: purpose === "review" ? T.REVIEW : T.COMPOSE,
                     provider: session.provider,
                     model: session.model,
-                    linked: target.id ?? "",
+                    // Only a change is a linked change: a unit or template id is the draft's own target, not an approved change.
+                    linked: target.kind === "change" ? (target.id ?? "") : "",
                     runHref: session.run_id ? `/runs/${session.run_id}` : null,
                   }}
                 />

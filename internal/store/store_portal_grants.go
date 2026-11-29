@@ -63,7 +63,8 @@ func scanPortalGrant(row pgx.Row) (types.PortalGrant, error) {
 // database clock, which decides everything after it. The grant ends at min(signedEnd, dbnow + grantTTL), and a
 // mint with less than five seconds of life left is ErrSubjectTokenStale, nothing written. Lock order: the
 // binding, the portal's row, the per-(portal, person) advisory lock, the per-person advisory lock, then the
-// person's identity row FOR SHARE (ErrPortalPersonPurged when the person is purged, nothing written). The
+// person's identity row FOR SHARE (ErrPortalPersonPurged when the person is purged, ErrIdentityDeactivated when
+// they are suspended, nothing written either way). The
 // purge holds only the identity row (FOR UPDATE) and the credential erase only per-person locks, neither of
 // which waits on a lock a mint holds, and a mint waits for them at its last two locks: no cycle. The grant joins
 // the chain of the person's latest-expiring grant through this portal that is live at dbnow, or starts one.
@@ -93,16 +94,20 @@ func (s PG) MintPortalGrant(ctx context.Context, g types.PortalGrant, raw string
 		}
 		// The person's identity row FOR SHARE, held to commit: a permanent purge takes it FOR UPDATE, so it
 		// either finished before this read, and the mint is refused, or waits for this commit and then deletes
-		// the history written here. A person with no identity row records no history below.
-		var purged bool
-		err = q.QueryRow(ctx, `SELECT purged_at IS NOT NULL FROM principal_identities WHERE issuer = $1 AND principal = $2 FOR SHARE`,
-			types.PortalPersonPrefix+key, g.Principal).Scan(&purged)
+		// the history written here. A suspension writes the row too, so one that committed after the exchange
+		// checked the person is seen here and the mint is refused; one that waits for this commit cuts the grant.
+		// A person with no identity row records no history below.
+		var purged, deactivated bool
+		err = q.QueryRow(ctx, `SELECT purged_at IS NOT NULL, deactivated_at IS NOT NULL FROM principal_identities
+			WHERE issuer = $1 AND principal = $2 FOR SHARE`, types.PortalPersonPrefix+key, g.Principal).Scan(&purged, &deactivated)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 		case err != nil:
 			return fmt.Errorf("store: lock portal identity: %w", err)
 		case purged:
 			return ErrPortalPersonPurged
+		case deactivated:
+			return ErrIdentityDeactivated
 		}
 		if err = q.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&dbnow); err != nil {
 			return fmt.Errorf("store: read database clock: %w", err)

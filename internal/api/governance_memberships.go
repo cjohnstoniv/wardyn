@@ -153,7 +153,7 @@ func (s *Server) handleUpsertGovernanceMembership(w http.ResponseWriter, r *http
 	saved, err := s.cfg.Store.UpsertGovernanceMembership(r.Context(), a)
 	// ErrNotFound here is the FK refusing an unknown unit_id — a 404 naming
 	// the profile, not a 500, and not a silent no-op.
-	if notFoundIf(w, err, "governance profile", reasonGovernanceUnitNotFoundByID) {
+	if notFoundIf(w, err, "governance profile", reasonGovernanceUnitNotFoundByID) || unknownUserTypeIf(w, err) {
 		return
 	}
 	if err != nil {

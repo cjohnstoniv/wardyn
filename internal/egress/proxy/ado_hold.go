@@ -229,8 +229,8 @@ func (i *injector) installResolved(host string, resolved types.ResolvedInjection
 	if !ok {
 		return
 	}
+	registerHeaderCredentialFor(i.maskKey, resolved.Value) // masked before any request can read it off the entry
 	e.reMu.Lock()
 	e.install(resolved, time.Now())
 	e.reMu.Unlock()
-	registerHeaderCredentialFor(i.maskKey, resolved.Value)
 }

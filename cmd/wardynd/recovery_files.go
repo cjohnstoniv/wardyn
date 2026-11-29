@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -55,6 +56,9 @@ type recoveryRecordings struct {
 
 // recoveryDrive is one drive object: the drive and home it belongs to, its backend and substrate object
 // name, and its staged tree. A drive with no staged home has Home and Object empty and State not_in_set.
+// Object is the volume or claim the home's bytes live in, never the staging directory: a portal's folder
+// is DrivePortalObjectName's, and a home whose object cannot be named for certain has Object empty and
+// ObjectUnknown saying why.
 // It carries no subject field, but a home can still name the person: a managed home is a hash, while a
 // host_path home built from the sub or email_local template is the person's claim.
 type recoveryDrive struct {
@@ -62,7 +66,65 @@ type recoveryDrive struct {
 	Home    string `json:"home,omitempty"`
 	Backend string `json:"backend,omitempty"`
 	Object  string `json:"object,omitempty"`
+	// ObjectUnknown is set, with Object empty, when the staged home's object cannot be named for certain.
+	ObjectUnknown string `json:"object_unknown,omitempty"`
 	recoveryTree
+}
+
+// recoveryObjectUnknown is ObjectUnknown for a staged home of a drive that can hold portal folders, shaped
+// like a portal's folder, that no portal allocation of the drive names: a removed portal's folder lives in
+// its own object, so it is not guessed.
+const recoveryObjectUnknown = "the home has a portal folder's shape, but no portal allocation of the drive names it, so its volume or claim is not known"
+
+// portalHomeShape is the shape of types.DrivePortalHome: p- and 20 lowercase hex characters.
+var portalHomeShape = regexp.MustCompile(`^p-[0-9a-f]{20}$`)
+
+// drivePortalCapable reports whether d can hold a portal's folder: the rule portalResolvedDrive
+// (internal/api/run_drives_portal.go) mounts one by, a team drive on docker_volume or k8s_pvc_static with
+// no second place. Every other drive's home is a drive object of its own, host_path's <host_root>/<home>
+// among them, whatever its name looks like: a sub or email_local home may be p- and 20 hex characters.
+func drivePortalCapable(d types.UserDrive) bool {
+	return d.Team && d.AltBackend == "" &&
+		(d.Backend == types.DriveBackendDockerVolume || d.Backend == types.DriveBackendK8sPVCStatic)
+}
+
+// portalHomes reads the folder (types.DrivePortalHome) of every portal allocation, by drive.
+func portalHomes(drives []types.UserDriveListItem, grants []types.UserDriveGrant) map[uuid.UUID]map[string]bool {
+	byID := map[uuid.UUID]types.UserDrive{}
+	for _, d := range drives {
+		byID[d.ID] = d.UserDrive
+	}
+	out := map[uuid.UUID]map[string]bool{}
+	for _, g := range grants {
+		d, ok := byID[g.DriveID]
+		if !ok || g.SubjectType != types.DriveSubjectPortal {
+			continue
+		}
+		portal, err := uuid.Parse(g.Subject)
+		if err != nil {
+			continue
+		}
+		if out[g.DriveID] == nil {
+			out[g.DriveID] = map[string]bool{}
+		}
+		out[g.DriveID][types.DrivePortalHome(d, portal)] = true
+	}
+	return out
+}
+
+// stagedDriveObject names the object a staged home's bytes came from, as the run resolved it. On a drive
+// that can hold portal folders, a portal allocation's folder is types.DrivePortalObjectName's, and a home of
+// that shape no portal allocation names is unknown. Every other home is types.DriveObjectName's.
+func stagedDriveObject(d types.UserDrive, home string, portal map[string]bool) (object, unknown string) {
+	if drivePortalCapable(d) {
+		switch {
+		case portal[home]:
+			return types.DrivePortalObjectName(d, home), ""
+		case portalHomeShape.MatchString(home):
+			return "", recoveryObjectUnknown
+		}
+	}
+	return types.DriveObjectName(d, home), ""
 }
 
 // treeOf digests the staged directory rel inside the set; an absent one is not_in_set. The last component
@@ -102,17 +164,23 @@ func stageFiles(ctx context.Context, pool *pgxpool.Pool, root *os.Root, recordin
 	if err != nil {
 		return rec, nil, fmt.Errorf("list drives: %w", err)
 	}
-	out, err := stageDrives(root, drives)
+	grants, err := store.PG{Pool: pool}.ListUserDriveGrants(ctx)
+	if err != nil {
+		return rec, nil, fmt.Errorf("list drive allocations: %w", err)
+	}
+	out, err := stageDrives(root, drives, grants)
 	return rec, out, err
 }
 
-// stageDrives digests every drives/<drive id>/<home> directory in the set. A drive of the database with
-// none is recorded not_in_set, so the rehearsal cannot pass without saying so.
-func stageDrives(root *os.Root, drives []types.UserDriveListItem) ([]recoveryDrive, error) {
+// stageDrives digests every drives/<drive id>/<home> directory in the set, and names each home's object
+// from the drive and its allocations (stagedDriveObject). A drive of the database with none is recorded
+// not_in_set, so the rehearsal cannot pass without saying so.
+func stageDrives(root *os.Root, drives []types.UserDriveListItem, grants []types.UserDriveGrant) ([]recoveryDrive, error) {
 	byID := map[string]types.UserDrive{}
 	for _, d := range drives {
 		byID[d.ID.String()] = d.UserDrive
 	}
+	portals := portalHomes(drives, grants)
 	objects, err := stagedObjects(root)
 	if err != nil {
 		return nil, err
@@ -127,7 +195,8 @@ func stageDrives(root *os.Root, drives []types.UserDriveListItem) ([]recoveryDri
 		}
 		e := recoveryDrive{DriveID: id, Home: home, recoveryTree: t}
 		if d, ok := byID[id]; ok {
-			e.Backend, e.Object = string(d.Backend), types.DriveObjectName(d, home)
+			e.Backend = string(d.Backend)
+			e.Object, e.ObjectUnknown = stagedDriveObject(d, home, portals[d.ID])
 		}
 		out = append(out, e)
 		staged[id] = true

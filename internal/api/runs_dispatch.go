@@ -383,6 +383,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 
 	resources := resourceLimitsToRunner(policy.Resources)
 	resources.DiskMiBSoft = diskSoft
+	resources.GPU = run.GPU
 	if run.LifetimeCapAt != nil {
 		// The run pods' deadline follows this run's own cap, not a driver-wide one (podLifetimeCap).
 		resources.LifetimeCap = s.podLifetimeCap(ctx, *run.LifetimeCapAt)
@@ -535,7 +536,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 			Unattended:         runUnattended(p, policy),
 			ScrubResponses:     s.cfg.ScrubProxyResponses,
 			CanonicalPushRepos: s.cfg.CanonicalPushRepos,
-			PushHoldRemovals:   s.cfg.PushHoldRemovals,
+			PushHoldRemovals:   pushHoldRemovalsFor(s.cfg.PushHoldRemovals, policy, p.PushRuleSets),
 			PushRuleSets:       p.PushRuleSets,
 			PushRuleBase:       pushRuleBase(policy, p.PushRuleSets),
 			// The code hosts the proxy refuses while deny_all is in force (nil
@@ -656,10 +657,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	onWaiting, endStartWait := s.runStatusDetailWriter(ctx, run.ID)
 	spec.OnWaiting = s.runEvents.onWaiting(run.ID, onWaiting)
 	// The file_secret files join the spec last, so the manifest completes over their values.
-	if !s.completeMaskManifestWithFileSecrets(ctx, run, policy, grantRows, p.PATBroker, &spec, &resident) {
-		return
-	}
-	if !s.keepFinalWithMCPSandboxes(ctx, createCtx, run, &spec, mcpd, layers, ceiling, siteCfg, siteCfgErr, stopCreateLease) {
+	if !s.completeSpecKeepFinal(ctx, createCtx, run, policy, grantRows, p.PATBroker, &spec, &resident, mcpd, layers, ceiling, siteCfg, siteCfgErr, stopCreateLease) {
 		return
 	}
 	s.keepRunSandboxSpec(ctx, run.ID, spec, resident, orgConfigKeys, agentPolicy)
@@ -668,10 +666,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	}
 	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.policy.resolve",
 		run.ID.String(), "success", mustJSON(envelope)))
-	if !s.startRunRecording(ctx, &run, &spec, policy, ceiling, siteCfg, siteCfgErr, p.Interactive) {
-		return
-	}
-	if !s.startRunMCPSandboxes(ctx, createCtx, run, mcpd, stopCreateLease) {
+	if !s.startRecordingThenMCPSandboxes(ctx, createCtx, &run, &spec, policy, ceiling, siteCfg, siteCfgErr, p.Interactive, mcpd, stopCreateLease) {
 		return
 	}
 	s.recordRunnerOutputWatermark(ctx, run, spec.ExecOutput != nil)

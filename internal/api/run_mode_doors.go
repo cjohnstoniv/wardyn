@@ -152,6 +152,7 @@ var passiveRunRoutes = map[string]string{
 	"POST /runs/{id}/profile":            "synthesise a profile from audit",
 	"POST /runs/{id}/profile/synthesize": "synthesise a profile from audit",
 	"POST /runs/{id}/resume":             "lifecycle: resume a paused run",
+	"POST /runs/{id}/pause":              "lifecycle: pause a run",
 	"POST /runs/{id}/move":               "lifecycle: move a paused run",
 	"GET /runs/{id}/placements":          "read",
 	"PATCH /runs/{id}/egress":            "narrows a live run's egress by replacing its proxy, as revive does; opens no shell, terminal or relay",

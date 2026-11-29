@@ -300,6 +300,7 @@ func clampResources(out *types.RunPolicySpec, ceiling types.RunPolicySpec, limit
 // IsSet treats an all-zero-but-non-nil PushRulesSpec (push_rules: {} on the wire) as "no opinion"
 // like nil, so an empty ceiling doesn't get inherited wholesale and false-warn.
 func clampPushRules(out *types.RunPolicySpec, ceiling types.RunPolicySpec, warns []string) []string {
+	warns = clampHoldUnattended(out, ceiling.PushRules != nil && ceiling.PushRules.HoldUnattended == types.HoldUnattendedRefuse, warns)
 	if !ceiling.PushRules.IsSet() {
 		return warns
 	}

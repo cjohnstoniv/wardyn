@@ -375,7 +375,10 @@ func (s *Server) launchSourceScanRun(ctx context.Context, actor string, src type
 	}
 	created, err := s.createRun(ctx, run)
 	if err != nil {
-		return types.AgentRun{}, release(fmt.Errorf("create scan run: %w", err))
+		// A row the insert stored, its commit landed with the reply lost, is failed here; with no row the identity
+		// minted for the run is revoked. release then only restores the source.
+		s.settleRefusedInsert(ctx, runID, err, "the source scan could not start")
+		return types.AgentRun{}, release(fmt.Errorf("create scan run: %w", s.stepRunInsertRefusal(ctx, ceiling, err)))
 	}
 	runCreated = true
 

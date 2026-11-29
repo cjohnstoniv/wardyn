@@ -93,6 +93,9 @@ func relayAddrOK(ap netip.AddrPort) bool {
 		!a.IsLinkLocalUnicast() && !a.IsLinkLocalMulticast()
 }
 
+// RelayAddrOK is relayAddrOK for a substrate that must hand out only addresses a relay config accepts.
+func RelayAddrOK(ap netip.AddrPort) bool { return relayAddrOK(ap) }
+
 // forwardRelay sends the call to the server's MCP proxy on the relay link.
 func (x *mcpExchange) forwardRelay(w http.ResponseWriter, body []byte) {
 	p, s := x.p, x.server
@@ -111,6 +114,11 @@ func (x *mcpExchange) forwardRelay(w http.ResponseWriter, body []byte) {
 	if err != nil {
 		x.deny(w, ruleSourceMCPRequest, "build the MCP request", http.StatusBadGateway)
 		return
+	}
+	if x.approvalID != nil {
+		// An approved call goes out once: with no GetBody, no fallback or transport retry can send its body
+		// again after any of it may have been written (resendable, net/http and x/net all need GetBody to).
+		out.GetBody = nil
 	}
 	copyHeader(out.Header, x.r.Header)
 	removeHopByHop(out.Header)

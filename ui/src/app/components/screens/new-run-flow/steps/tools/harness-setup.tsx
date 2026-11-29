@@ -25,7 +25,7 @@ import { useNewRunDispatch } from "../../new-run-route";
 import { useAnnounce } from "../step-shell";
 import { EffectChoice } from "./effect-choice";
 import { addToolRule, personalRules, removeToolRule, setDefaultEffect, mcpComponentIndex, setMcpHarnesses, type McpComponentRef } from "./harness-edits";
-import { localMcpRefused, useLocalMcpOn } from "./local-mcp";
+import { useLocalMcpMode } from "./local-mcp";
 import { McpToggles } from "./mcp-toggles";
 import { defaultChoices, reasonText } from "./tool-facts";
 import { ToolRules } from "./tool-rules";
@@ -134,7 +134,7 @@ function HarnessCard({ fact, access, harnessSet, intent, answeredFor, name, answ
   const codex = fact.rule_tools === "mcp_only";
   const help = codex ? null : fact.lane === "attended" ? NR_TOOLS.DEFAULT_HELP_ATTENDED : door.operator ? NR_TOOLS.DEFAULT_HELP_OPERATOR : NR_TOOLS.DEFAULT_HELP_GATED;
   const servers = access.rows.filter((r) => r.kind === "mcp" && r.mcp);
-  const localMcp = useLocalMcpOn();
+  const localMcp = useLocalMcpMode() === "on";
 
   const componentId = (server: AccessRow) => server.source.id ?? server.id;
   // The person's own choice for the server stands until the server's next answer; before one, the server's fact does.
@@ -182,7 +182,7 @@ function HarnessCard({ fact, access, harnessSet, intent, answeredFor, name, answ
           onRemove={(t) => edit((i) => removeToolRule(i, fact.harness, t))}
         />
       )}
-      <McpToggles fact={fact} harnessName={name} servers={servers} isOn={(s) => harnessesOf(s).includes(fact.harness)} onToggle={toggle} refused={(s) => localMcpRefused(fact, intent, s)} />
+      <McpToggles fact={fact} harnessName={name} servers={servers} isOn={(s) => harnessesOf(s).includes(fact.harness)} onToggle={toggle} />
     </section>
   );
 }

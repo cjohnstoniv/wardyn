@@ -17,6 +17,11 @@ const toastSuccess = vi.fn();
 const toastError = vi.fn();
 vi.mock("sonner", () => ({ toast: { success: (...a: unknown[]) => toastSuccess(...a), error: (...a: unknown[]) => toastError(...a) } }));
 
+let ownSandbox = false;
+vi.mock("../../wardyn/model-access-context", () => ({
+  useShellSetupStatus: () => ({ status: ownSandbox ? { features: { mcp_own_sandbox: true } } : null, refresh: () => undefined }),
+}));
+
 const snapshotMock = vi.fn();
 const putSiteConfigMock = vi.fn();
 vi.mock("../../../lib/api/health", () => ({
@@ -53,6 +58,7 @@ async function open() {
 }
 
 beforeEach(() => {
+  ownSandbox = false;
   toastSuccess.mockClear();
   toastError.mockClear();
   snapshotMock.mockReset().mockResolvedValue({ siteConfig: { upstream_proxy_url: "http://p" }, etag: '"v1"' });
@@ -69,6 +75,28 @@ describe("settingsBody", () => {
       deny_resident_delivery: true,
       require_vault_for_credentials: true,
     });
+  });
+});
+
+describe("Local MCP servers setting", () => {
+  it("sends only an Off choice", () => {
+    expect(settingsBody({ cap: "", residentAllowed: true, vault: false, localMcp: "on" })).toEqual({});
+    expect(settingsBody({ cap: "", residentAllowed: true, vault: false, localMcp: "off" })).toEqual({ local_mcp_servers: "off" });
+  });
+
+  it("is hidden while the deployment flag is off", async () => {
+    const card = await open();
+    expect(within(card).queryByText(C.LOCAL_MCP_LABEL)).not.toBeInTheDocument();
+  });
+
+  it("reads unset as On, and saves Off", async () => {
+    ownSandbox = true;
+    const card = await open();
+    expect(within(card).getByRole("radio", { name: /^On \(default\)/ })).toBeChecked();
+    await userEvent.click(within(card).getByRole("radio", { name: /^Off/ }));
+    await userEvent.click(within(card).getByRole("button", { name: "Save component settings" }));
+    await waitFor(() => expect(putSiteConfigMock).toHaveBeenCalled());
+    expect(putSiteConfigMock.mock.calls[0][0].components).toEqual({ local_mcp_servers: "off" });
   });
 });
 

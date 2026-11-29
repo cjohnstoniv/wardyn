@@ -75,6 +75,9 @@ const (
 	// runExecDenyTaskModeExecMsg answers a command into a background run under a profile that refuses commands
 	// nobody supervises.
 	runExecDenyTaskModeExecMsg = "Commands are not allowed in this background run: the governance profile %q it was launched under refuses commands nobody supervises (deny_task_mode_exec)."
+	// runExecAgentNotStartedMsg answers a command into a Kubernetes task run whose agent has not started yet: until
+	// then a command runs in a container the agent does not share.
+	runExecAgentNotStartedMsg = "The run's agent has not started yet. On Kubernetes a command before then runs in a container the agent does not share, so what it writes could miss the agent. Try again once the agent has started."
 )
 
 func (s *Server) handleRunExec(w http.ResponseWriter, r *http.Request) {
@@ -224,11 +227,27 @@ func (s *Server) execFreshRun(ctx context.Context, runID uuid.UUID, principal st
 	run, msg = startRead(s, h, func(ctx context.Context) (types.AgentRun, string) {
 		return s.liveRunForExec(ctx, runID, execLiveRunWords)
 	})
+	// On Kubernetes a task run's agent gets a container of its own only when it starts, and that container mounts only
+	// the main container's volumes. Until then a command runs in the main container, and what it writes anywhere else
+	// never reaches the agent. A command names no folder, so it is refused until the agent has started
+	// (agentNotStarted), on the run as read under the start lock. An interactive run's main container is the one its
+	// person and agent share. A background run is a task run and is refused the same way.
+	if msg == "" && agentNotStarted(run) && s.runOnKubernetes(run) {
+		msg = runExecAgentNotStartedMsg
+	}
 	if msg != "" {
 		h.release()
 		return types.AgentRun{}, startHold{}, msg
 	}
 	return run, h, ""
+}
+
+// agentNotStarted reports whether run is a task run whose agent has not been started yet. Dispatch starts the agent of
+// a run that is not interactive and has a task (startAgentsOrIdle), and records its exec id once it has
+// (SetRunAgentExecID; an exec-less runtime's is runner.MainProcessExecID). It is the reconciler's rule for a run whose
+// agent was never started, read on a live run.
+func agentNotStarted(run types.AgentRun) bool {
+	return !run.Interactive && run.Task != "" && run.AgentExecID == ""
 }
 
 // refuseExecGovernance is this route's governance door, read from the profile the run was launched under as it

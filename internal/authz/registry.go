@@ -25,6 +25,8 @@ const (
 	ReasonBYOIUser                       Reason = "byoi_user"
 	ReasonCapabilityAgent                Reason = "capability_agent"
 	ReasonCapabilityEgressHost           Reason = "capability_egress_host"
+	ReasonServiceSponsorUnresolved       Reason = "service_sponsor_unresolved"
+	ReasonServiceSponsorCapConflict      Reason = "service_sponsor_cap_conflict"
 	ReasonCapabilityFeature              Reason = "capability_feature"
 	ReasonCapabilityPolicy               Reason = "capability_policy"
 	ReasonCapabilitySecret               Reason = "capability_secret"
@@ -64,6 +66,9 @@ const (
 	// ReasonServiceScope: a service identity's token asked for a route outside
 	// its fixed allow-list (#1508).
 	ReasonServiceScope Reason = "service_scope"
+	// ReasonAssistantScope: an assistant token asked for a route outside its
+	// allow-list (the tool list, one tool call and the person's availability).
+	ReasonAssistantScope Reason = "assistant_scope"
 	// ReasonEventStreamCap: the caller already holds the most concurrent run
 	// event streams one principal may (#1407). A limit, not a denial: not
 	// audited, like ReasonRunQuota.
@@ -171,6 +176,8 @@ var refusals = map[Reason]Refusal{
 	ReasonBYOIUser:                       {Effect: EffectDeny, Audit: true},
 	ReasonCapabilityAgent:                {Effect: EffectDeny, Audit: true},
 	ReasonCapabilityEgressHost:           {Effect: EffectDeny, Audit: true},
+	ReasonServiceSponsorUnresolved:       {Effect: EffectDeny, Audit: true},
+	ReasonServiceSponsorCapConflict:      {Effect: EffectConflict, Audit: true},
 	ReasonCapabilityFeature:              {Effect: EffectDeny, Audit: true},
 	ReasonCapabilityPolicy:               {Effect: EffectDeny, Audit: true},
 	ReasonCapabilitySecret:               {Effect: EffectDeny, Audit: true},
@@ -198,6 +205,7 @@ var refusals = map[Reason]Refusal{
 	ReasonUserViewPreview:                {Effect: EffectConflict, Audit: true},
 	ReasonDelegationScope:                {Effect: EffectDeny, Audit: true},
 	ReasonServiceScope:                   {Effect: EffectDeny, Audit: true},
+	ReasonAssistantScope:                 {Effect: EffectDeny, Audit: true},
 	ReasonEventStreamCap:                 {Effect: EffectUnprocessable},
 	ReasonMaskStateUnavailable:           {Effect: EffectUnavailable, Audit: true},
 	ReasonDriveNotFound:                  {Effect: EffectUnprocessable, Audit: true},

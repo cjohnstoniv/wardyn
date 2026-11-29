@@ -677,9 +677,11 @@ func (e *schedEnv) replayAfterDelete(t *testing.T, remove func(id uuid.UUID)) {
 }
 
 // An erasure that lands inside the booking's create leaves no queued run of the owner: the post-201 re-read
-// finds the schedule gone and blanks and cancels that one run. The owner's other run is as the erasure left it,
-// and another person's keeps its text. This test must fail if the post-201 re-read (scheduleSweep.booked's
-// GetRunSchedule) is removed.
+// finds the schedule gone and blanks and cancels that one run, and clears the answer its key kept, which the
+// create saved after the erasure had cleared the person's answers; the key stays bound, so a replay is rebuilt
+// from the blank run. The owner's other run is as the erasure left it, and another person's keeps its text. This
+// test must fail if the post-201 re-read (scheduleSweep.booked's GetRunSchedule) is removed, and if the one-run
+// erasure leaves the key's answer (ClearRunCreateResponseOfRun).
 func TestRunSchedule_ErasureDuringTickLeavesNoRun_PG(t *testing.T) {
 	t.Run("fresh booking", func(t *testing.T) {
 		e := newSchedEnv(t)
@@ -696,10 +698,36 @@ func TestRunSchedule_ErasureDuringTickLeavesNoRun_PG(t *testing.T) {
 			}
 		}
 		e.dueIn(v.ID, time.Minute)
+		sc := e.schedule(v.ID)
 		e.tick()
 		runs := e.bookedRuns()
 		if !erased || len(runs) != 1 {
 			t.Fatalf("erased in the window %v, booked runs %d", erased, len(runs))
+		}
+		var answerErased, bodyGone bool
+		if err := e.pool.QueryRow(ctx, `SELECT response_erased, response_body IS NULL FROM run_create_keys WHERE run_id = $1`,
+			runs[0]).Scan(&answerErased, &bodyGone); err != nil {
+			t.Fatalf("read the booking's key: %v", err)
+		}
+		if !answerErased || !bodyGone {
+			t.Errorf("the booking's key kept response_erased %v, body gone %v; want its answer erased", answerErased, bodyGone)
+		}
+		var a queueAuthority
+		if err := json.Unmarshal(sc.Authority, &a); err != nil {
+			t.Fatal(err)
+		}
+		code, hdr, body := e.srv.newScheduleSweep(e.pg).book(ctx, sc, a)
+		var replay struct {
+			ID    uuid.UUID `json:"id"`
+			Task  string    `json:"task"`
+			Title string    `json:"title"`
+			State string    `json:"state"`
+		}
+		_ = json.Unmarshal(body, &replay) //nolint:errcheck // an unreadable body fails the checks below
+		if code != http.StatusCreated || hdr.Get(idempotentReplayedHeader) != "true" || replay.ID != runs[0] ||
+			replay.Task != "" || replay.Title != "" || replay.State != string(types.RunKilled) {
+			t.Errorf("the slot's replay = %d replayed %q %s; want 201 replayed, rebuilt from the blank KILLED run %s", code,
+				hdr.Get(idempotentReplayedHeader), body, runs[0])
 		}
 		if n := e.count(`SELECT count(*) FROM agent_runs WHERE created_by = $1 AND state = 'QUEUED'`, e.personP); n != 0 {
 			t.Errorf("the owner has %d QUEUED runs after the erasure, want none", n)
@@ -727,6 +755,330 @@ func TestRunSchedule_ErasureDuringTickLeavesNoRun_PG(t *testing.T) {
 				t.Error(err)
 			}
 		})
+	})
+}
+
+// flakyEraseStore fails the next marks, blanks and answer clears it is asked for, then does them.
+type flakyEraseStore struct {
+	store.PG
+	markFails, blankFails, clearFails int
+}
+
+func (f *flakyEraseStore) MarkQueuedRunTasksErased(ctx context.Context, runID uuid.UUID) (bool, error) {
+	if f.markFails > 0 {
+		f.markFails--
+		return false, errors.New("flaky: mark failed")
+	}
+	return f.PG.MarkQueuedRunTasksErased(ctx, runID)
+}
+
+func (f *flakyEraseStore) ClearRunCreateResponseOfRun(ctx context.Context, runID uuid.UUID) error {
+	if f.clearFails > 0 {
+		f.clearFails--
+		return errors.New("flaky: answer clear failed")
+	}
+	return f.PG.ClearRunCreateResponseOfRun(ctx, runID)
+}
+
+func (f *flakyEraseStore) BlankRunTaskByID(ctx context.Context, runID uuid.UUID) error {
+	if f.blankFails > 0 {
+		f.blankFails--
+		return errors.New("flaky: blank failed")
+	}
+	return f.PG.BlankRunTaskByID(ctx, runID)
+}
+
+// A booking made inside an erasure whose blank, or whose cancel, fails once is marked, so it stays QUEUED, is never
+// promoted, even once its start time is past, and is never forgotten: a new Server over the same store blanks and
+// cancels it on its first tick and clears the answer its key kept. A failed blank holds the cancel, so the run
+// never ends with its text. This test must fail if the sweep's pass over marked runs (settleErasures) is removed,
+// if the promotion takes a marked run (queuePage, promoteQueuedRun), or if a failed blank no longer holds the
+// cancel.
+func TestRunSchedule_ErasedBookingSurvivesAFailedStep_PG(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		blankFails, cancel bool
+	}{
+		{"blank fails once", true, false},
+		{"cancel fails once", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newSchedEnv(t)
+			ctx := context.Background()
+			v := e.createAs(e.person, "")
+			erased := false
+			e.srv.queueRace = func(point string) {
+				if point == queueRaceEnqueueAfterFold && !erased {
+					erased = true
+					if _, err := e.srv.eraseRunTasks(ctx, e.personP); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			e.dueIn(v.ID, time.Minute)
+			st := &flakyEraseStore{PG: e.pg}
+			if tc.blankFails {
+				st.blankFails = 1
+			}
+			sw := e.srv.newScheduleSweep(st)
+			var cancels int
+			if tc.cancel {
+				sw.cancel = func(context.Context, uuid.UUID, string) (bool, error) {
+					cancels++
+					return false, errors.New("flaky: kill failed")
+				}
+			} else {
+				sw.cancel = func(ctx context.Context, id uuid.UUID, reason string) (bool, error) {
+					cancels++
+					return e.srv.cancelBookedRun(ctx, id, reason)
+				}
+			}
+			if err := sw.run(ctx); err != nil {
+				t.Fatal(err)
+			}
+			runs := e.bookedRuns()
+			if !erased || len(runs) != 1 {
+				t.Fatalf("erased in the window %v, booked runs %d", erased, len(runs))
+			}
+			r := e.run(runs[0])
+			if r.State != types.RunQueued || e.count(`SELECT count(*) FROM agent_runs WHERE id = $1 AND tasks_erased_at IS NOT NULL`, runs[0]) != 1 {
+				t.Fatalf("after the failed step the booking is %s; want QUEUED and marked", r.State)
+			}
+			if tc.blankFails && cancels != 0 {
+				t.Errorf("a failed blank was followed by %d cancels; want the cancel held until the blank is done", cancels)
+			}
+			if !tc.blankFails && !blankText(r) {
+				t.Errorf("the blank that went through left %q/%q", r.Task, r.Title)
+			}
+			e.exec(`UPDATE run_queue SET start_at = now() - interval '1 minute' WHERE run_id = $1`, runs[0])
+			if err := e.srv.promoteQueue(ctx, e.runnerPool.ID, queueEnqueueBound); err != nil {
+				t.Fatal(err)
+			}
+			if r := e.run(runs[0]); r.State != types.RunQueued {
+				t.Fatalf("a marked booking whose start is past was promoted: %s", r.State)
+			}
+
+			restarted := New(e.srv.cfg)
+			if err := restarted.RunScheduleSweep(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if r := e.run(runs[0]); r.State != types.RunKilled || !blankText(r) {
+				t.Errorf("after a restart the booking is %s with text %q/%q; want KILLED and blank", r.State, r.Task, r.Title)
+			}
+			if n := e.count(`SELECT count(*) FROM run_create_keys WHERE run_id = $1 AND response_erased AND response_body IS NULL`, runs[0]); n != 1 {
+				t.Errorf("the booking's keys with their answer erased = %d, want 1", n)
+			}
+			if n := e.count(`SELECT count(*) FROM run_queue WHERE run_id = $1`, runs[0]); n != 0 {
+				t.Errorf("the killed booking kept %d queue rows", n)
+			}
+		})
+	}
+}
+
+// eraseInBooking makes the next booking's create run the person's run_tasks erasure before its insert, and returns
+// whether it has.
+func (e *schedEnv) eraseInBooking(t *testing.T) *bool {
+	erased := new(bool)
+	e.srv.queueRace = func(point string) {
+		if point == queueRaceEnqueueAfterFold && !*erased {
+			*erased = true
+			if _, err := e.srv.eraseRunTasks(context.Background(), e.personP); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	return erased
+}
+
+// settledAfterRestart runs a new Server's sweep over the same store with WARDYN_SCHEDULED_RUNS off and checks that
+// the run's erasure is done: not QUEUED and no queue row, its text blank, no extra's command and no launch intent
+// left, its key's answer erased, and no longer listed as owing it.
+func (e *schedEnv) settledAfterRestart(t *testing.T, runID uuid.UUID) {
+	t.Helper()
+	t.Setenv(envScheduledRuns, "")
+	if err := New(e.srv.cfg).RunScheduleSweep(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.run(runID); r.State == types.RunQueued || !blankText(r) {
+		t.Errorf("after a restart with scheduled runs off the run is %s with text %q/%q; want it ended and blank", r.State, r.Task, r.Title)
+	}
+	if n := e.count(`SELECT count(*) FROM run_queue WHERE run_id = $1`, runID); n != 0 {
+		t.Errorf("the run kept %d queue rows", n)
+	}
+	if n, intents := e.commandRows(runID), e.count(`SELECT count(*) FROM run_launch_intents WHERE run_id = $1`, runID); n != 0 || intents != 0 {
+		t.Errorf("the run kept %d extras rows with a command and %d launch intents, want none", n, intents)
+	}
+	if n := e.count(`SELECT count(*) FROM run_create_keys WHERE run_id = $1 AND NOT (response_erased AND response_body IS NULL)`, runID); n != 0 {
+		t.Errorf("the run's keys with an answer left = %d, want 0", n)
+	}
+	owing, err := e.pg.RunsOwingErasure(context.Background(), 100)
+	if err != nil || slices.Contains(owing, runID) {
+		t.Errorf("runs owing their erasure = %v, %v; want the run settled", owing, err)
+	}
+}
+
+// commandRows is how many run_containers rows of runID keep an extra's command (0 or 1).
+func (e *schedEnv) commandRows(runID uuid.UUID) int {
+	return e.count(`SELECT count(*) FROM run_containers c WHERE c.run_id = $1
+		AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.containers) x WHERE x ? 'command')`, runID)
+}
+
+// secretCopies are an extra container whose command, and a launch intent whose document, name the task.
+var (
+	secretContainers = []types.RunExtraContainer{{Name: "kernel", Image: kernelImage, Command: []string{"serve", "--task=secret task"},
+		CPUMillis: 100, MemoryMiB: 128}}
+	secretIntent = json.RawMessage(`{"kind":"Run","intent":{"task":"secret task"}}`)
+)
+
+// bookingCopies is the Postgres store whose queued inserts carry secretContainers and secretIntent, as a booking
+// whose request names extras and whose create keeps its Run again document does.
+type bookingCopies struct{ store.PG }
+
+func (b *bookingCopies) CreateQueuedRun(ctx context.Context, r types.AgentRun, en store.RunQueueEntry, maxPerOwner int) (types.AgentRun, error) {
+	r.Containers, r.LaunchIntent = secretContainers, secretIntent
+	return b.PG.CreateQueuedRun(ctx, r, en, maxPerOwner)
+}
+
+// A booking made after the person's run_tasks erasure finished (the erasure step as the orchestrator runs it, with
+// its launch intent erase) writes neither its extras' commands nor its launch intent: the insert, finding its
+// schedule gone, leaves both out. A copy of either already on such a run is deleted by a new Server's sweep with
+// WARDYN_SCHEDULED_RUNS off. Another person's run keeps both. This test must fail if
+// the insert writes either copy for a booking whose schedule is gone (CreateQueuedRun), if the one-run blank leaves
+// either (BlankRunTaskByID), or if RunsOwingErasure stops listing a run that still has one.
+func TestRunSchedule_ErasedBookingKeepsNoCommandOrLaunchDocument_PG(t *testing.T) {
+	e := newSchedEnv(t)
+	ctx := context.Background()
+	v := e.createAs(e.person, "")
+	sibling, now := uuid.New(), time.Now().UTC()
+	if _, err := e.pg.CreateRun(ctx, types.AgentRun{ID: sibling, CreatedAt: now, UpdatedAt: now, CreatedBy: e.otherP, Agent: "claude-code",
+		ConfinementClass: types.CC2, State: types.RunRunning, SPIFFEID: "spiffe://wardyn.local/agent-run/" + sibling.String(), RunnerTarget: "docker",
+		Task: "secret task", Containers: secretContainers, LaunchIntent: secretIntent}); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.cfg.Store = &bookingCopies{PG: e.pg}
+	eraseRunTasks := e.srv.alsoEraseLaunchIntents(e.srv.eraseRunTasks)
+	erased := false
+	e.srv.queueRace = func(point string) {
+		if point == queueRaceEnqueueAfterFold && !erased {
+			erased = true
+			if _, err := eraseRunTasks(ctx, e.personP); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	e.dueIn(v.ID, time.Minute)
+	sc := e.schedule(v.ID)
+	var a queueAuthority
+	if err := json.Unmarshal(sc.Authority, &a); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, body := e.srv.newScheduleSweep(e.pg).book(ctx, sc, a); code != http.StatusCreated || !erased {
+		t.Fatalf("booking = %d %s, erased in the window %v", code, body, erased)
+	}
+	runs := e.bookedRuns()
+	if len(runs) != 1 {
+		t.Fatalf("booked runs = %d, want 1", len(runs))
+	}
+	if extras, n, intents := e.count(`SELECT count(*) FROM run_containers WHERE run_id = $1`, runs[0]), e.commandRows(runs[0]),
+		e.count(`SELECT count(*) FROM run_launch_intents WHERE run_id = $1`, runs[0]); extras != 1 || n != 0 || intents != 0 {
+		t.Errorf("the booking's insert wrote %d extras rows, %d with a command, and %d launch intents; want its extras without commands and no intent",
+			extras, n, intents)
+	}
+
+	// A copy of each written before the insert left them out.
+	cmd, err := json.Marshal(secretContainers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.exec(`UPDATE run_containers SET containers = $2 WHERE run_id = $1`, runs[0], cmd)
+	e.exec(`INSERT INTO run_launch_intents (run_id, created_by, document, created_at) VALUES ($1, $2, $3, now())`, runs[0], e.personP, []byte(secretIntent))
+	e.settledAfterRestart(t, runs[0])
+
+	if n, intents := e.commandRows(sibling), e.count(`SELECT count(*) FROM run_launch_intents WHERE run_id = $1`, sibling); n != 1 || intents != 1 {
+		t.Errorf("another person's run kept %d extras rows with a command and %d launch intents, want 1 and 1", n, intents)
+	}
+	if r := e.run(sibling); r.Task != "secret task" {
+		t.Errorf("another person's run lost its task: %q", r.Task)
+	}
+}
+
+// A booking whose schedule an erasure deleted before its insert is marked erased in the insert's own transaction,
+// so its erasure is owed from the commit, before any cleanup write of the sweep. It is finished by a later sweep
+// with WARDYN_SCHEDULED_RUNS off: when the sweep never got past the 201, when the sweep's own mark and blank fail and
+// its cancel is held, and when another path kills the run before the retry while its text and answer are left. This
+// test must fail if the insert stops marking a booking whose schedule is gone (CreateQueuedRun), if the pass that
+// finishes erasures runs only with the switch on or reads only QUEUED runs, or if a failed blank no longer holds the
+// cancel.
+func TestRunSchedule_OwedErasureSettlesWhateverHappens_PG(t *testing.T) {
+	t.Run("the sweep never got past the booking", func(t *testing.T) {
+		e := newSchedEnv(t)
+		ctx := context.Background()
+		v := e.createAs(e.person, "")
+		erased := e.eraseInBooking(t)
+		e.dueIn(v.ID, time.Minute)
+		sc := e.schedule(v.ID)
+		var a queueAuthority
+		if err := json.Unmarshal(sc.Authority, &a); err != nil {
+			t.Fatal(err)
+		}
+		if code, _, body := e.srv.newScheduleSweep(e.pg).book(ctx, sc, a); code != http.StatusCreated || !*erased {
+			t.Fatalf("booking = %d %s, erased in the window %v", code, body, *erased)
+		}
+		runs := e.bookedRuns()
+		if len(runs) != 1 {
+			t.Fatalf("booked runs = %d, want 1", len(runs))
+		}
+		if r := e.run(runs[0]); r.State != types.RunQueued || r.Task == "" ||
+			e.count(`SELECT count(*) FROM agent_runs WHERE id = $1 AND tasks_erased_at IS NOT NULL`, runs[0]) != 1 {
+			t.Fatalf("the booking before any cleanup is %s with task %q; want QUEUED with its text, marked by its insert", r.State, r.Task)
+		}
+		e.settledAfterRestart(t, runs[0])
+	})
+	t.Run("the sweep's mark and blank fail", func(t *testing.T) {
+		e := newSchedEnv(t)
+		ctx := context.Background()
+		v := e.createAs(e.person, "")
+		erased := e.eraseInBooking(t)
+		e.dueIn(v.ID, time.Minute)
+		sw := e.srv.newScheduleSweep(&flakyEraseStore{PG: e.pg, markFails: 1, blankFails: 1})
+		cancels := 0
+		sw.cancel = func(ctx context.Context, id uuid.UUID, reason string) (bool, error) {
+			cancels++
+			return e.srv.cancelBookedRun(ctx, id, reason)
+		}
+		if err := sw.run(ctx); err != nil {
+			t.Fatal(err)
+		}
+		runs := e.bookedRuns()
+		if !*erased || len(runs) != 1 {
+			t.Fatalf("erased in the window %v, booked runs %d", *erased, len(runs))
+		}
+		if r := e.run(runs[0]); r.State != types.RunQueued || cancels != 0 {
+			t.Fatalf("after a failed mark and blank the booking is %s after %d cancels; want QUEUED, the cancel held", r.State, cancels)
+		}
+		e.settledAfterRestart(t, runs[0])
+	})
+	t.Run("another path killed the run before the retry", func(t *testing.T) {
+		e := newSchedEnv(t)
+		ctx := context.Background()
+		v := e.createAs(e.person, "")
+		erased := e.eraseInBooking(t)
+		e.dueIn(v.ID, time.Minute)
+		if err := e.srv.newScheduleSweep(&flakyEraseStore{PG: e.pg, blankFails: 1, clearFails: 1}).run(ctx); err != nil {
+			t.Fatal(err)
+		}
+		runs := e.bookedRuns()
+		if !*erased || len(runs) != 1 {
+			t.Fatalf("erased in the window %v, booked runs %d", *erased, len(runs))
+		}
+		if stopped, err := e.srv.cancelBookedRun(ctx, runs[0], "owner_kill"); err != nil || !stopped {
+			t.Fatalf("kill the booking by another path = %v, %v", stopped, err)
+		}
+		if r := e.run(runs[0]); r.State != types.RunKilled || r.Task == "" ||
+			e.count(`SELECT count(*) FROM run_create_keys WHERE run_id = $1 AND NOT response_erased`, runs[0]) != 1 {
+			t.Fatalf("the killed booking is %s with task %q; want KILLED with its text and its answer still kept", r.State, r.Task)
+		}
+		e.settledAfterRestart(t, runs[0])
 	})
 }
 
@@ -881,7 +1233,7 @@ func TestRunScheduleCreate_PinnedUnitDenyIsSeen(t *testing.T) {
 }
 
 // A resume refused by the governance profile says why the schedule cannot resume, never "Start the run now", in
-// the body and in its authz.denied row, with the door's policy; the schedule stays paused. The same holds when
+// the body, with the door's policy, and records one authz.denied row; the schedule stays paused. The same holds when
 // only the unit the stored request pins denies.
 func TestRunScheduleResume_DeniedIsRefusedWithItsOwnSentence(t *testing.T) {
 	check := func(t *testing.T, e *schedEnv, id uuid.UUID) {
@@ -897,8 +1249,9 @@ func TestRunScheduleResume_DeniedIsRefusedWithItsOwnSentence(t *testing.T) {
 		for _, ev := range e.h.audit.snapshot() {
 			if ev.Action == "authz.denied" && ev.Target == "runs.schedule" {
 				rows++
-				if !strings.Contains(string(ev.Data), runScheduleResumeDeniedMsg) {
-					t.Errorf("the authz.denied row carries %s, want the resume sentence", ev.Data)
+				// An authz.denied row carries no sentence (authz.Datum): it names the reason and the layer that refused.
+				if !strings.Contains(string(ev.Data), `"reason":"governance_unit"`) || !strings.Contains(string(ev.Data), `"layer":`) {
+					t.Errorf("the authz.denied row carries %s, want the governance_unit reason and its layer", ev.Data)
 				}
 			}
 		}

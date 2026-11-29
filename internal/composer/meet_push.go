@@ -15,6 +15,9 @@ const (
 // DefaultInspectPackMiB is the pack cap a set push_rules naming none is read as; the meet spells it out.
 const DefaultInspectPackMiB = defaultInspectPackMiB
 
+// DefaultPushHoldSec is the hold_seconds a push_rules naming none is read as.
+const DefaultPushHoldSec = defaultPushHoldSec
+
 // normPushHold is what push_rules.hold_seconds means at runtime: <= 0 is the
 // default, and a larger value is cut to the proxy's hold ceiling.
 func normPushHold(x int) int {
@@ -64,6 +67,16 @@ func (m *meeter) meetPush(o *types.PushRulesOverlay) {
 		}
 		res.HoldSeconds = min(b, v)
 	}
+	if o.HoldUnattended != nil {
+		switch *o.HoldUnattended {
+		case types.HoldUnattendedRefuse:
+			res.HoldUnattended = types.HoldUnattendedRefuse // only ever adds a refusal
+		case types.HoldUnattendedHold:
+			if res.HoldUnattended == types.HoldUnattendedRefuse {
+				m.widen("push_rules.hold_unattended", "the base refuses to let a review push wait on an unattended run")
+			}
+		}
+	}
 	active := res.IsSet() || (o.MaxInspectPackMiB != nil && *o.MaxInspectPackMiB > 0)
 	if o.MaxInspectPackMiB != nil {
 		m.meetPack(&res, *o.MaxInspectPackMiB, activeBase, active)
@@ -71,7 +84,7 @@ func (m *meeter) meetPush(o *types.PushRulesOverlay) {
 	if active && res.MaxInspectPackMiB <= 0 {
 		res.MaxInspectPackMiB = defaultInspectPackMiB
 	}
-	if res.IsSet() || res.HoldSeconds > 0 || res.DenyNewExecutables {
+	if res.IsSet() || res.HoldSeconds > 0 || res.DenyNewExecutables || res.HoldUnattended != "" {
 		c.PushRules = &res
 		return
 	}

@@ -60,11 +60,22 @@ func (s *Server) handlePostDecision(w http.ResponseWriter, r *http.Request) {
 		s.ingestModelUsage(w, r, runID, dl.Usage)
 		return
 	}
-	if dl.DNS == nil {
+	// A batch record posted alone carries its identity, and is then recorded as a batch of one record is
+	// (recordIdentifiedDecision): stored once however often it is posted, a row already stored is held and
+	// neither emitted nor counted again, and only a row that is new touches the run's clocks or hint. Any
+	// other single post stores a row each time and does all of that each time.
+	_, _, identified := decisionIdentity(r)
+	if !identified && dl.DNS == nil {
 		kind, isOver := s.decisionRunOver(ctx)
 		s.decisionTouch(ctx, runID, kind, isOver, dl)
 	}
 	primary, extra := s.decisionEvents(ctx, claims, r.RemoteAddr, dl)
+	if identified {
+		s.identifySingleDecision(r, primary, extra)
+		s.recordIdentifiedDecision(ctx, w, runID, dl, primary, extra)
+		return
+	}
+	s.decisionFault(ctx, runID, dl)
 	if !decisionDurable(dl) {
 		s.recordAudit(ctx, *primary)
 		writeJSON(w, http.StatusAccepted, nil)

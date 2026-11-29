@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
+	"github.com/cjohnstoniv/wardyn/internal/runner/substrate"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -30,11 +31,20 @@ func intersectMCPKinds(i int, have, next []types.MachineKind) []types.MachineKin
 	return slices.DeleteFunc(have, func(k types.MachineKind) bool { return !slices.Contains(next, k) })
 }
 
-// mcpSandboxer is the substrate an MCP sandbox of class runs on: the one substrateFor routes the class to.
-func (o *Orchestrator) mcpSandboxer(ctx context.Context, class types.ConfinementClass) (runner.MCPSandboxer, error) {
-	s, err := o.substrateFor(ctx, class)
-	if err != nil {
-		return nil, err
+// mcpSandboxer is the substrate an MCP sandbox runs on, placed as its run's agent is: a pooled run's on the
+// executor it was admitted against (as CreateSandboxOn), any other on the one substrateFor routes the class to.
+func (o *Orchestrator) mcpSandboxer(ctx context.Context, id runner.MCPSandboxID) (runner.MCPSandboxer, error) {
+	var s substrate.Substrate
+	if id.Executor != "" {
+		var ok bool
+		if s, ok = o.local(id.Executor); !ok {
+			return nil, fmt.Errorf("%w: %q is not an executor of this deployment", runner.ErrExecutorUnavailable, id.Executor)
+		}
+	} else {
+		var err error
+		if s, err = o.substrateFor(ctx, id.Class); err != nil {
+			return nil, err
+		}
 	}
 	m, ok := s.(runner.MCPSandboxer)
 	if !ok {
@@ -43,36 +53,36 @@ func (o *Orchestrator) mcpSandboxer(ctx context.Context, class types.Confinement
 	return m, nil
 }
 
-// CreateMCPSandbox forwards to the substrate of the sandbox's class.
+// CreateMCPSandbox forwards to the sandbox's substrate (mcpSandboxer).
 func (o *Orchestrator) CreateMCPSandbox(ctx context.Context, spec runner.MCPSandboxSpec) (runner.MCPSandbox, error) {
-	m, err := o.mcpSandboxer(ctx, spec.ID.Class)
+	m, err := o.mcpSandboxer(ctx, spec.ID)
 	if err != nil {
 		return runner.MCPSandbox{}, err
 	}
 	return m.CreateMCPSandbox(ctx, spec)
 }
 
-// StartMCPSandbox forwards to the substrate of the sandbox's class.
+// StartMCPSandbox forwards to the sandbox's substrate (mcpSandboxer).
 func (o *Orchestrator) StartMCPSandbox(ctx context.Context, id runner.MCPSandboxID) error {
-	m, err := o.mcpSandboxer(ctx, id.Class)
+	m, err := o.mcpSandboxer(ctx, id)
 	if err != nil {
 		return err
 	}
 	return m.StartMCPSandbox(ctx, id)
 }
 
-// KillMCPSandbox forwards to the substrate of the sandbox's class.
+// KillMCPSandbox forwards to the sandbox's substrate (mcpSandboxer).
 func (o *Orchestrator) KillMCPSandbox(ctx context.Context, id runner.MCPSandboxID) error {
-	m, err := o.mcpSandboxer(ctx, id.Class)
+	m, err := o.mcpSandboxer(ctx, id)
 	if err != nil {
 		return err
 	}
 	return m.KillMCPSandbox(ctx, id)
 }
 
-// MCPSandboxStatus forwards to the substrate of the sandbox's class.
+// MCPSandboxStatus forwards to the sandbox's substrate (mcpSandboxer).
 func (o *Orchestrator) MCPSandboxStatus(ctx context.Context, id runner.MCPSandboxID) (runner.MCPSandbox, error) {
-	m, err := o.mcpSandboxer(ctx, id.Class)
+	m, err := o.mcpSandboxer(ctx, id)
 	if err != nil {
 		return runner.MCPSandbox{}, err
 	}
@@ -80,7 +90,8 @@ func (o *Orchestrator) MCPSandboxStatus(ctx context.Context, id runner.MCPSandbo
 }
 
 // KillRunMCPSandboxes asks every executor that can hold MCP sandboxes to kill the run's: with the rows unread,
-// which one holds them is not known.
+// which one holds them is not known. It asks every one that implements runner.MCPSandboxer, advertising or
+// not: an executor whose advertising follows a live check may hold a run's sandboxes after it stops.
 func (o *Orchestrator) KillRunMCPSandboxes(ctx context.Context, runID uuid.UUID) error {
 	var errs []error
 	for _, s := range o.locals() {

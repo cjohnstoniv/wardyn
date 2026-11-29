@@ -60,6 +60,11 @@
     "sentence": "userViewLaunchRefusal(typeID)"
   },
   {
+    "reason": "assistant_scope",
+    "target": "r.URL.Path",
+    "sentence": "assistantScopeRefusal"
+  },
+  {
     "reason": "attach_ticket_foreign_run",
     "target": "run.ID.String()",
     "sentence": "\"approval not found\""
@@ -191,6 +196,11 @@
   },
   {
     "reason": "capKinds[capFeature].reason",
+    "target": "\"runs.gpu\"",
+    "sentence": "gpuNotGranted"
+  },
+  {
+    "reason": "capKinds[capFeature].reason",
     "target": "\"runs.ssh_ticket\"",
     "sentence": "sshTicketFeatureRefusal"
   },
@@ -248,6 +258,11 @@
     "reason": "capability_egress_host",
     "target": "id.String()",
     "sentence": "\"the service identity that created this run is not granted egress host \" + host"
+  },
+  {
+    "reason": "capability_egress_host",
+    "target": "id.String()",
+    "sentence": "\"you are not granted egress host \" + host + \" — an admin decides this one, or can grant it to you\""
   },
   {
     "reason": "capability_egress_host",
@@ -531,6 +546,11 @@
   },
   {
     "reason": "groups_snapshot_stale",
+    "target": "\"governance.ceiling\"",
+    "sentence": "(audit only)"
+  },
+  {
+    "reason": "groups_snapshot_stale",
     "target": "\"runs.drive\"",
     "sentence": "(audit only)"
   },
@@ -748,6 +768,16 @@
     "reason": "service_scope",
     "target": "r.URL.Path",
     "sentence": "serviceScopeRefusal"
+  },
+  {
+    "reason": "service_sponsor_cap_conflict",
+    "target": "\"governance.ceiling\"",
+    "sentence": "serviceSponsorCapConflictMsg"
+  },
+  {
+    "reason": "service_sponsor_unresolved",
+    "target": "\"governance.ceiling\"",
+    "sentence": "serviceSponsorUnresolvedMsg"
   },
   {
     "reason": "sponsor_not_entitled",

@@ -42,14 +42,26 @@ func TestKeepDriverIsTheProxyReviver(t *testing.T) {
 	var _ runner.ProxyReviverHashed = (*keepDriver)(nil)
 	off, _ := newTestDriver(t, Config{})
 	if _, ok := any(off).(runner.ProxyReviver); ok {
-		t.Error("a plain *Driver is a runner.ProxyReviver; only the keep-on substrate may be")
+		t.Error("a plain *Driver is a runner.ProxyReviver; only the substrate served may be")
 	}
-	if _, ok := served(off).(*Driver); !ok {
-		t.Errorf("served with keep off = %T, want *Driver", served(off))
+	if _, ok := served(off).(*serverDriver); !ok {
+		t.Errorf("served with keep off = %T, want *serverDriver", served(off))
 	}
 	on, _, _ := newSandboxRig(t, Config{AgentSandboxKeep: true}, controllerMaking(t, nil))
 	if _, ok := served(on).(*keepDriver); !ok {
 		t.Errorf("served with keep on = %T, want *keepDriver", served(on))
+	}
+}
+
+// runnerd serves the plain *Driver, so a registered Kubernetes runner never offers itself as a proxy reviver.
+func TestServedInRunnerModeIsThePlainDriver(t *testing.T) {
+	d := &Driver{cfg: Config{RunnerID: "runner-1"}}
+	s := served(d)
+	if got, ok := s.(*Driver); !ok || got != d {
+		t.Fatalf("served in runner mode = %T, want the plain *Driver", s)
+	}
+	if _, ok := s.(runner.ProxyReviver); ok {
+		t.Error("served in runner mode is a runner.ProxyReviver")
 	}
 }
 

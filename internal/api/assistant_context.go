@@ -27,6 +27,8 @@ type assistantRefusal struct {
 	status int
 	reason string
 	msg    string
+	// live is the person's live session a stale start names, "" when none was verified.
+	live   string
 	custom func(http.ResponseWriter, *http.Request) bool
 }
 
@@ -34,7 +36,7 @@ func (f *assistantRefusal) write(w http.ResponseWriter, r *http.Request) {
 	if f.custom != nil && f.custom(w, r) {
 		return
 	}
-	writeErrorReason(w, f.status, f.reason, f.msg)
+	writeErrorReasonLive(w, f.status, f.reason, f.msg, f.live)
 }
 
 // assistantTargetGone is the one refusal for a target the person cannot read or that does not exist, so the
@@ -263,9 +265,7 @@ func (s *Server) assistantUnitAdmins(ctx context.Context, unit uuid.UUID) ([]ass
 // assistantTemplateLines are one-line summaries of the templates the person can see: the target template, or for
 // a new draft the visible names. A template's document is never sent.
 func (s *Server) assistantTemplateLines(ctx context.Context, rt assistantTarget, snap assistantSnapshot) []string {
-	line := func(t types.RunTemplate) string {
-		return strings.TrimSpace(t.Name + ": " + firstLine(t.Description))
-	}
+	line := assistantTemplateLine
 	if rt.template != nil {
 		return []string{line(*rt.template)}
 	}
@@ -282,6 +282,11 @@ func (s *Server) assistantTemplateLines(ctx context.Context, rt assistantTarget,
 		lines = append(lines, line(t))
 	}
 	return lines
+}
+
+// assistantTemplateLine is a template's one line in the records: its name and the first line of its description.
+func assistantTemplateLine(t types.RunTemplate) string {
+	return strings.TrimSpace(t.Name + ": " + firstLine(t.Description))
 }
 
 func firstLine(s string) string {

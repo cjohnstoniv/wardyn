@@ -15,7 +15,7 @@
 // automates); it is a curated subset, NOT a 1:1 mirror of every route:
 //
 //   - runs (/api/v1/runs):               CreateRun, CreateRunWith, Preflight, GetRun, ListRuns, ListRunsPage,
-//     ListGrants, ListGrantsPage, KillRun, EditRunEgress, ExecRun, SynthesizeProfile, GetRecording, RunFiles, RunEvents, RunOutput,
+//     ListGrants, ListGrantsPage, KillRun, PauseRun, ResumeRun, EditRunEgress, ExecRun, SynthesizeProfile, GetRecording, RunFiles, RunEvents, RunOutput,
 //     RunSignIn, GetRunPolicy, GetRunSyncRules, GetRunAllowedModels, GetRunWallPreset, RunContainment, RecordRunNode,
 //     OpenMacWindow, GetMacWindow, OpenLocalWindow, GetRunMachine, and a help session on a run (/api/v1/runs/{id}/support): RequestSupport,
 //     SupportStatus, AcceptSupport, DeclineSupport, EndSupport
@@ -88,6 +88,8 @@
 //   - workloads (/api/v1/workloads, /api/v1/workload-bindings): ApplyWorkload, PreviewWorkload, ListWorkloads, ListWorkloadsPage, GetWorkload,
 //     WorkloadHistory, WorkloadHistoryPage, DeleteWorkload, RestartWorkload, PinWorkloadPolicy, UnpinWorkloadPolicy, and the namespace bindings CreateWorkloadBinding (a signed-in person),
 //     ListWorkloadBindings, ListWorkloadBindingsPage, DeleteWorkloadBinding (security tier)
+//   - assistant tools (/api/v1/assistant/tools): AssistantTools, AssistantCall — the assistant's read-only tools,
+//     for a person's own agent: a signed-in person, or an assistant token, which reaches nothing else
 //   - components (/api/v1/components):   ListComponents, PutComponent, DeleteComponent (the organisation's, admin),
 //     SetComponentOwningUnit (security tier) — and, on
 //     /api/v1/me/components, the caller's own: MyComponents, SaveMyComponent, UpdateMyComponent, DeleteMyComponent
@@ -160,7 +162,7 @@
 //     (WARDYN_SCIM_TOKEN), never by an operator's credential, so no SDK caller holds it.
 //   - /api/v1/assistant      — the assistant: its settings (super admin) and a person's
 //     sessions (preview, start, messages, edits, the event stream, end). A console
-//     surface whose session streams to the person's browser
+//     surface whose session streams to the person's browser. Only /api/v1/assistant/tools is wrapped, above
 //   - /api/v1/branding       — console branding (#1125): the sign-in page's anonymous
 //     read and logo, and the Admin view Branding card's save; a console surface
 //   - /api/v1/walls          — the Walls view's topology and live stream, and /api/v1/runs/{id}/walls: the 3D view's reads, a console surface rather than tooling

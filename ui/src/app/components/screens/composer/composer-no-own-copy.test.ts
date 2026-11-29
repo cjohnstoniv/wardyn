@@ -19,5 +19,16 @@ describe("Composer components render no copy of their own", () => {
     "composer-trail.tsx",
     "composer-draft-panel.tsx",
     "composer-phone.tsx",
+    "composer-session.ts",
+    "editor/checks-strip.tsx",
+    "editor/dropped-hosts.tsx",
+    "editor/edit-queue.ts",
+    "editor/part-card.tsx",
+    "editor/repo-confirm.tsx",
+    "editor/run-editor.tsx",
+    "editor/unit-editor.tsx",
+    "editor/template-editor.tsx",
+    "editor/save-bar.tsx",
+    "editor/replay-panel.tsx",
   ]);
 });

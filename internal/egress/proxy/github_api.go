@@ -163,10 +163,9 @@ func (p *Proxy) serveGitHubAPI(w http.ResponseWriter, r *http.Request, host stri
 			if err != nil {
 				return "", "", err
 			}
-			// A mint that finished after the shutdown revoke passed over it was never handed back
-			// there, so hand it back here rather than leave it to expire within the hour.
+			// Shutdown owns every token it began after: it handed back the cached one, and a mint that
+			// landed after it was handed back by brokeredToken, so there is nothing to hand back here.
 			if p.ghAPIStopped.Load() {
-				p.revokeGitHubAPIToken(ctx, grantID, tok)
 				return "", "", errGitHubAPIStopped
 			}
 			return "Authorization", "token " + tok, nil
@@ -221,43 +220,50 @@ func newGitHubAPIDoor(g *GitHubAPIGrant, mitmHosts map[string]bool, mitmPorts ma
 // revokeGitHubAPITokens hands every cached CLI token back to GitHub
 // (DELETE /installation/token, authenticated as the token itself) when the
 // proxy stops. Best effort: GitHub's expiry within the hour is the backstop.
-// A grant whose mint is still in flight is skipped rather than waited for.
+// It first marks every grant of the door as stopped and takes its cached token under the entry's own lock,
+// so a mint still in flight is handed back by its own request when it lands, whichever way that request
+// ends, and nothing is handed back twice.
 func (p *Proxy) revokeGitHubAPITokens(ctx context.Context) {
 	if p.ghAPI == nil {
 		return
 	}
-	// From here the door mints and serves nothing more: a mint still in flight is handed back by
-	// its own request when it lands (serveGitHubAPI), since the loop below skips it.
+	// From here the door mints and serves nothing more.
 	p.ghAPIStopped.Store(true)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), gitHubAPIRevokeBudget)
 	defer cancel()
-	var target string
+	type held struct {
+		id  uuid.UUID
+		tok string
+	}
+	var toRevoke []held
 	for _, id := range p.ghAPI.Grants {
 		p.gitTokMu.Lock()
-		e := p.gitTokens[id]
+		e, ok := p.gitTokens[id]
+		if !ok {
+			e = &gitTokEntry{turn: make(chan struct{}, 1)}
+			p.gitTokens[id] = e
+		}
 		p.gitTokMu.Unlock()
-		if e == nil {
-			continue
-		}
-		select {
-		case e.turn <- struct{}{}:
-		default:
-			continue // a mint in flight: its own request hands the token back when it lands
-		}
+		e.mu.Lock()
+		e.shutdown = true
 		tok := e.token
-		<-e.turn
-		if tok == "" {
-			continue
+		e.token = ""
+		e.mu.Unlock()
+		if tok != "" {
+			toRevoke = append(toRevoke, held{id, tok})
 		}
+	}
+	var target string
+	for _, h := range toRevoke {
 		var err error
 		if target == "" {
 			target, err = p.boundedEgressTarget(ctx, ghscope.APIHost, gitHubAPIPort)
 		}
 		if err == nil {
-			err = p.revokeGitHubToken(ctx, target, tok)
+			err = p.revokeGitHubToken(ctx, target, h.tok)
 		}
 		if err != nil {
-			slog.Warn("wardyn-proxy: could not hand a GitHub CLI token back; it expires within the hour", "grant_id", id, "err", err)
+			slog.Warn("wardyn-proxy: could not hand a GitHub CLI token back; it expires within the hour", "grant_id", h.id, "err", err)
 		}
 		if ctx.Err() != nil {
 			return

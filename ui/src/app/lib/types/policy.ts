@@ -269,6 +269,8 @@ export interface PushRulesSpec {
   max_file_size_mib?: number;
   // Refuses every push to every remote: content, ref updates and deletes. false/absent = off.
   deny_all?: boolean;
+  // "hold": an unattended run's review push waits for an approver; "refuse" (or absent) refuses it. A ceiling's "refuse" forbids "hold".
+  hold_unattended?: "" | "hold" | "refuse";
 }
 
 // pushRulesIsSet is gone with the New Run rail that was its only caller (it

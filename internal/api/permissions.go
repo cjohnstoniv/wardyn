@@ -474,6 +474,9 @@ func (s *Server) handleUpsertCapabilityGrant(w http.ResponseWriter, r *http.Requ
 	g.ID = uuid.New()
 	g.CreatedBy = principalFromRequest(r)
 	saved, err := s.cfg.Store.UpsertCapabilityGrant(r.Context(), g)
+	if unknownUserTypeIf(w, err) {
+		return
+	}
 	if err != nil {
 		writeServerError(w, r, "upsert capability grant", err)
 		return

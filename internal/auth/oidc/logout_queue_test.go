@@ -119,6 +119,32 @@ func TestLogoutQueue_BoundDedupAndPrecheck(t *testing.T) {
 	}
 }
 
+const heldDescription = "This server has queued the logout request and has not applied it yet. Retry until you receive a successful response. This server holds up to 256 logout requests in memory. A restart loses queued requests."
+
+// The 503 body is exact for a held logout and for an overflow.
+func TestLogoutQueue_503BodyExact(t *testing.T) {
+	p := newPendingEnv(t)
+	h := p.auth.BackchannelLogoutHandler(isReserved, nil)
+	if writoidc.LogoutQueueCap != 256 {
+		t.Fatalf("LogoutQueueCap = %d; the 503 text says 256", writoidc.LogoutQueueCap)
+	}
+	const heldBody = `{"error":"temporarily_unavailable","error_description":"This server has queued the logout request and has not applied it yet. Retry until you receive a successful response. This server holds up to 256 logout requests in memory. A restart loses queued requests."}` + "\n"
+	const fullBody = `{"error":"temporarily_unavailable","error_description":"this logout is not applied yet and was not held: the held-logout queue is full; keep retrying until you get a success; this server holds at most 256 logouts in memory and a restart loses them"}` + "\n"
+	w := holdToken(t, h, p.env.tokenWithJTI(t, "u0", "j0"))
+	wantStatus(t, "held", w, http.StatusServiceUnavailable)
+	if got := w.Body.String(); got != heldBody {
+		t.Errorf("held body = %q, want %q", got, heldBody)
+	}
+	for i := 1; i < writoidc.LogoutQueueCap; i++ {
+		holdToken(t, h, p.env.tokenWithJTI(t, fmt.Sprintf("u%d", i), fmt.Sprintf("j%d", i)))
+	}
+	w = holdToken(t, h, p.env.tokenWithJTI(t, "overflow", "jo"))
+	wantStatus(t, "overflow", w, http.StatusServiceUnavailable)
+	if got := w.Body.String(); got != fullBody {
+		t.Errorf("overflow body = %q, want %q", got, fullBody)
+	}
+}
+
 // P4: the same raw token twice is one entry and one event.
 func TestLogoutQueue_DuplicateRawTokenAddsNothing(t *testing.T) {
 	p := newPendingEnv(t)
@@ -379,13 +405,20 @@ func TestLogoutQueue_OneKeyFetchPerAttempt(t *testing.T) {
 	for i := 0; i < writoidc.LogoutQueueCap-1; i++ {
 		wantStatus(t, "junk", holdToken(t, h, p.env.forgedToken(t, other, "test-key", fmt.Sprintf("junk%d", i), fmt.Sprintf("jj%d", i))), http.StatusServiceUnavailable)
 	}
-	wantStatus(t, "genuine", holdToken(t, h, p.env.tokenWithJTI(t, "pairwise-1", "jg")), http.StatusServiceUnavailable)
+	genuine := p.env.tokenWithJTI(t, "pairwise-1", "jg") // signed once: the same bytes are sent again below
+	wantStatus(t, "genuine", holdToken(t, h, genuine), http.StatusServiceUnavailable)
 	p.recover()
 	p.sink.mu.Lock()
 	p.sink.applyErr = errors.New("db down")
 	p.sink.mu.Unlock()
 	if err := p.auth.Discover(p.ctx); !errors.Is(err, writoidc.ErrLogoutCutFailed) {
 		t.Fatalf("Discover = %v, want ErrLogoutCutFailed", err)
+	}
+	// After the failed revocation write the logout is still held: a retry gets the held wording.
+	wr := holdToken(t, h, genuine)
+	wantStatus(t, "retry after the failed write", wr, http.StatusServiceUnavailable)
+	if got := wr.Body.String(); !strings.Contains(got, `"error_description":"`+heldDescription+`"`) {
+		t.Errorf("retry after the failed write = %s, want the held wording", got)
 	}
 	if n := p.chaos.count(keysPath); n != 1 {
 		t.Errorf("key requests in the first attempt = %d, want exactly 1", n)

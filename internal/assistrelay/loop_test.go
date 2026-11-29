@@ -441,6 +441,9 @@ func TestRelayTurnLoop(t *testing.T) {
 	if u, _ := evs[4].Payload["usage"].(map[string]any); u["input_tokens"] != float64(20) || u["output_tokens"] != float64(10) {
 		t.Fatalf("turn_end usage %+v", evs[4].Payload)
 	}
+	if evs[4].Payload["turn_seq"] != float64(1) || evs[8].Payload["turn_seq"] != float64(3) {
+		t.Fatalf("turn_ends name turns %v and %v, want the served turns 1 and 3", evs[4].Payload["turn_seq"], evs[8].Payload["turn_seq"])
+	}
 	order, launches := fl.snapshot()
 	if len(launches) != 2 || !reflect.DeepEqual(order, []string{"start " + s1, "exit " + s1, "start " + s1, "exit " + s1}) {
 		t.Fatalf("launcher order %q", order)
@@ -564,8 +567,8 @@ func TestRelayTurnLimits(t *testing.T) {
 			f.turns <- &Turn{Seq: 1, Kind: "user", SessionID: s1, Model: "m", System: "p", Text: "go"}
 			f.waitFor(t, "the limit notice and its turn_end", func(e []postedEvent, _ []postedCall) bool { return countKind(e, kindTurnEnd) == 1 })
 			if evs, _ := f.snapshot(); countKind(evs, kindNotice) != 1 || evs[len(evs)-2].Kind != kindNotice ||
-				evs[len(evs)-1].Kind != kindTurnEnd || len(evs[len(evs)-1].Payload) != 0 {
-				t.Fatalf("turn 1 ended with %q; want the turn_limit notice, then turn_end with no usage", kinds(evs))
+				evs[len(evs)-1].Kind != kindTurnEnd || len(evs[len(evs)-1].Payload) != 1 || evs[len(evs)-1].Payload["turn_seq"] != float64(1) {
+				t.Fatalf("turn 1 ended with %q; want the turn_limit notice, then turn_end naming turn 1 with no usage", kinds(evs))
 			}
 			f.turns <- &Turn{Seq: 2, Kind: "user", SessionID: s1, Text: "again"}
 			f.waitFor(t, "turn 2", func(e []postedEvent, _ []postedCall) bool { return countKind(e, kindTurnEnd) == 2 })
@@ -920,8 +923,8 @@ func TestRelayHarnessExitEndsTheTurn(t *testing.T) {
 			f.waitFor(t, "turn 1's end", func(e []postedEvent, _ []postedCall) bool { return countKind(e, kindTurnEnd) == 1 })
 			evs, _ := f.snapshot()
 			if want := []string{kindState, kindText, kindError, kindTurnEnd}; !reflect.DeepEqual(kinds(evs), want) ||
-				evs[2].Payload["code"] != "harness_exited" || len(evs[3].Payload) != 0 {
-				t.Fatalf("turn 1 events %+v; want text, harness_exited, then turn_end with no usage", evs)
+				evs[2].Payload["code"] != "harness_exited" || len(evs[3].Payload) != 1 || evs[3].Payload["turn_seq"] != float64(1) {
+				t.Fatalf("turn 1 events %+v; want text, harness_exited, then turn_end naming turn 1 with no usage", evs)
 			}
 			f.turns <- &Turn{Seq: 2, Kind: "user", SessionID: s1, Text: "two"}
 			f.waitFor(t, "turn 2", func(e []postedEvent, _ []postedCall) bool { return countKind(e, kindTurnEnd) == 2 })

@@ -3,7 +3,7 @@
 # Sites: runs near their data
 
 - A site is an admin's name for a place, such as an office, an edge cluster or a cloud region. It groups organization [runner pools](runner-pools.md) and admin drives, and it can name one of its pools as its default.
-- When a run names no pool and its homed drives are all at one site, the run goes to that site's default pool. The run and its `run.create` audit row then name the site.
+- When a run names no pool, nothing pins it to one runner and its homed drives are all at one site, the run goes to that site's default pool. The pool must be active and the person must be allowed to use it. A default that is not suitable is skipped.
 - A site is a placement label. It grants nothing, isolates nothing and is not a failure domain for the control plane.
 - Every reason code named here is in [sdk.md](../sdk.md).
 
@@ -52,6 +52,8 @@ Sites add one step to [which pool a run goes to](runner-pools.md#which-pool-and-
 - A site default that is gone, at a deleted site, or not a pool the person may use is passed over (`unusable`). Drives homed at two sites give no preference (`ambiguous`).
 - A site default the person may use is chosen like a saved default. When none of its runners can take the run, the run is refused or queued as for any chosen pool. It does not fall through to the person's default.
 - So a site's default pool must be able to run what people launch with the site's drives. Otherwise those launches are refused until they name a pool.
+- After a skipped site default, the person's default applies. The organisation's default applies only when the person has none set. A saved default that is set but cannot be used refuses the run. A pool that is eligible but full does not fall through: it is refused or queued, as in the bullet above.
+- The run and its `run.create` audit row carry site fields only when the pool the run goes to has a live site.
 - A queued run keeps the pool, selection and site it was admitted with, whatever happens to the site while it waits.
 
 ## Machine kinds at a site

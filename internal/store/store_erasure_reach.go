@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -166,4 +167,15 @@ func (s PG) ClearRunCreateResponsesOf(ctx context.Context, createdBy string) (in
 		return 0, fmt.Errorf("store: clear a person's idempotency key answers: %w", err)
 	}
 	return tag.RowsAffected(), nil
+}
+
+// ClearRunCreateResponseOfRun is ClearRunCreateResponsesOf for the one run runID: a repeating schedule's booking
+// whose create bound its key after an erasure had cleared the person's answers. The key stays bound to the run.
+func (s PG) ClearRunCreateResponseOfRun(ctx context.Context, runID uuid.UUID) error {
+	if _, err := s.Pool.Exec(ctx, `UPDATE run_create_keys
+		SET response_status = NULL, response_location = NULL, response_body = NULL, response_erased = true
+		WHERE run_id = $1 AND NOT response_erased`, runID); err != nil {
+		return fmt.Errorf("store: clear a run's idempotency key answer: %w", err)
+	}
+	return nil
 }

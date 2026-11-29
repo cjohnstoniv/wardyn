@@ -402,6 +402,11 @@ func applyUnitChange(s *Server, r *http.Request, q store.Querier, ch types.Gover
 		if computeETag(unitBaseState(all, id, base)) != ch.BaseHash {
 			return types.GovernanceUnit{}, store.ErrGovernanceChangeStale
 		}
+		if _, exists := unitsByID(all)[id]; !exists {
+			if err := unitIDReuseRefusal(ctx, q, id, ch.ID); err != nil {
+				return types.GovernanceUnit{}, err
+			}
+		}
 		limit, err := unitDepthLimitQ(ctx, q) // on the transaction, under the graph lock
 		if err != nil {
 			return types.GovernanceUnit{}, err
@@ -633,7 +638,7 @@ func (s *Server) holdMembershipUpsert(w http.ResponseWriter, r *http.Request, a 
 		_, err = store.UpsertGovernanceMembershipQ(ctx, q, a)
 		return err
 	})
-	if notFoundIf(w, err, "governance profile", reasonGovernanceUnitNotFoundByID) {
+	if notFoundIf(w, err, "governance profile", reasonGovernanceUnitNotFoundByID) || unknownUserTypeIf(w, err) {
 		return
 	}
 	if err != nil {

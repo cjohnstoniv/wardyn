@@ -137,6 +137,11 @@ func authenticateOrg(ctx context.Context, conn Conn, runnerID, orgURL string, ke
 // claimed, or changed while it connected.
 const ReasonRegistrationLapsed = "registration_lapsed"
 
+// ReasonAuthorityUnconfirmed is the GOAWAY reason for a session the organisation could not confirm against the
+// runner's stored registration within its bound. It is not a revocation: the runner clears only its session, keeps
+// its key, and reconnects with a fresh one, which is admitted once the registration reads as claimed again.
+const ReasonAuthorityUnconfirmed = "authority_unconfirmed"
+
 // goaway returns ErrGoaway carrying the org's stated reason, when it gave one.
 func goaway(payload []byte) error {
 	var r Reason
@@ -151,9 +156,10 @@ func goaway(payload []byte) error {
 
 // goawaySentences say what the org's GOAWAY reasons mean to the person reading the runner's log.
 var goawaySentences = map[string]string{
-	ReasonRegistrationLapsed: "this runner's unclaimed registration lapsed, or its registration changed (register it again with a new token)",
-	"runner_unclaimed":       "this runner is waiting for its owner to claim it (run `wardyn runner claim`)",
-	"runner_owner_inactive":  "this runner's owner is deactivated, so the organisation will not admit it",
+	ReasonRegistrationLapsed:   "this runner's unclaimed registration lapsed, or its registration changed (register it again with a new token)",
+	"runner_unclaimed":         "this runner is waiting for its owner to claim it (run `wardyn runner claim`)",
+	"runner_owner_inactive":    "this runner's owner is deactivated, so the organisation will not admit it",
+	ReasonAuthorityUnconfirmed: "the organisation could not confirm this runner's registration in time; the runner reconnects with a fresh session",
 }
 
 func checkAuthOK(payload []byte, resume *Resume, offer uint32) (AuthOK, error) {

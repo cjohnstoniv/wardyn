@@ -79,6 +79,23 @@ set -euo pipefail
 # resolve_workdir) — identical across every agent image's agent-run.
 source /usr/local/bin/agent-run-lib.sh
 held_seed_adopt
+
+# --at-pause: run by the control plane at a stopped pause, after the agent was
+# asked to exit. It records the conversation to resume (session.json on the work
+# drive) and prints that line; with a managed subscription it also erases a login
+# a person ran over the sentinel, which every boot writes again. Never a value.
+# It runs before wait_for_proxy: it reads and writes only the work drive and
+# the config directory, so it needs neither the seed nor the proxy.
+if [[ "${1:-}" == "--at-pause" ]]; then
+    : "${HOME:=/home/agent}"; export HOME
+    recorded=0
+    harness_session_record claude-code || recorded=4
+    if [[ -n "${WARDYN_CLAUDE_MANAGED_B64:-}" ]]; then
+        rm -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json"
+    fi
+    exit "$recorded" # 4: no record was written, so the pause reads the conversation as not resumable
+fi
+
 wait_for_proxy
 
 # The two lines this image's boot pane prints while it waits (BOOT_SEED_PREPARING,
@@ -416,8 +433,10 @@ start_boot_session() {
 # Claude Code transcript under CLAUDE_CONFIG_DIR survived in the writable layer;
 # nothing that was running did. When the run landed the human in the agent
 # (interactive_start=agent), continue that conversation in the `wardyn` session
-# instead of replaying the seed: `claude --continue` picks up the most recent
-# conversation in the workspace. Any other run gets its files back and a shell.
+# instead of replaying the seed: `claude --resume <id>` continues the conversation
+# a stopped pause recorded (session.json), else `claude --continue` picks up the
+# most recent conversation in the workspace. Any other run gets its files back
+# and a shell.
 #
 # The same create-or-take-over as the boot session, for the same race, and the
 # same marker rule: agent-started is written before the session so a first
@@ -478,6 +497,7 @@ if [[ "${1:-}" == "--idle" || "${1:-}" == "--revive" ]]; then
     prepare_claude_config_dir  # writable CLAUDE_CONFIG_DIR (RO subscription mount)
     seed_claude_onboarding     # product onboarding only — the trust prompt stays
     materialize_managed_claude_config  # sentinel creds for managed subscription (compose)
+    link_harness_state claude-code || true  # the transcripts live on the work drive
     install_artifact_config
     materialize_aws_sso_config
     materialize_azure_cli_config
@@ -615,13 +635,19 @@ if [[ "${1:-}" == "--continue" ]]; then
     : "${HOME:=/home/agent}"; export HOME
     boot_seed_wait_for_prep
     recover_git_helper_secret
-    workdir="$(cat "$HOME/.wardyn/workdir" 2>/dev/null || true)"
+    # The conversation the stopped pause recorded, by id, in the directory it was started in (session.json), which
+    # Claude Code keys it by: the revive's own prep writes ~/.wardyn/workdir without it. Else the workspace's most
+    # recent conversation, in the workspace.
+    id="$(harness_session_id claude-code)"
+    workdir=""
+    [[ -z "$id" ]] || workdir="$(harness_session_path)"
+    [[ -n "$workdir" && -d "$workdir" ]] || workdir="$(cat "$HOME/.wardyn/workdir" 2>/dev/null || true)"
     [[ -n "$workdir" && -d "$workdir" ]] || workdir="${HOME}/work"
     cd "$workdir" || cd "$HOME"
     ANTHROPIC_MODE=""
     apply_anthropic_mode
     echo "agent-run: revive — continuing the run's Claude Code conversation (anthropic auth mode = $ANTHROPIC_MODE)" >&2
-    continue_argv=(claude --continue)
+    if [[ -n "$id" ]]; then continue_argv=(claude --resume "$id"); else continue_argv=(claude --continue); fi
     if [[ "${WARDYN_SEED_AUTO_TOOLS:-}" == "1" ]]; then
         continue_argv+=(--dangerously-skip-permissions)
     fi
@@ -656,6 +682,7 @@ seed_claude_onboarding
 # Managed subscription (compose, no host ~/.claude): write the inert sentinel
 # credentials so `claude` starts logged-in; the live token is injected proxy-side.
 materialize_managed_claude_config
+link_harness_state claude-code || true  # the transcripts live on the work drive
 
 # Materialize any operator-configured artifact-registry redirect config (no-op
 # unless WARDYN_ARTIFACT_CONFIG_B64 is set) before the clone/install/verify below.

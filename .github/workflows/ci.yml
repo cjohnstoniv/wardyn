@@ -363,6 +363,61 @@ jobs:
           # internal/api runs as three slices of the prebuilt binary beside the other packages (scripts/test-report.sh).
           WARDYN_TEST_REPORT_SPLIT_BIN: ${{ runner.temp }}/api.test
           WARDYN_TEST_REPORT_SPLIT_PKG: github.com/cjohnstoniv/wardyn/internal/api
+      # Each v0.10.* tag merge on a train head has the two version tests run at the merge itself, in a
+      # worktree at that commit. The step ends on `go test -json`'s exit status and on a `pass` event for
+      # each exact test, matched as a fixed string: test2json writes an event's fields in the order Time,
+      # Action, Package, Test, Elapsed and Time is optional, so `"Action":"pass","Package":"<pkg>","Test":"<name>"`
+      # is contiguous whatever precedes it. The closing quote keeps a subtest and a longer test name from
+      # matching, and <pkg> is the worktree's module path plus /cmd/wardyn. lane-check.yml's unit job carries
+      # the same step, as its job must equal this one.
+      - name: Forward-port version tests at each tag merge
+        if: ${{ matrix.suite == 'unit' && github.event_name == 'pull_request' && (github.base_ref == 'main' || startsWith(github.base_ref, 'release/')) && startsWith(github.head_ref, 'train/') }}
+        timeout-minutes: 15
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.head_ref }}
+          # The prebuild's settings: cmd/wardyn imports internal/api, the job's memory peak.
+          GOMEMLIMIT: "10GiB"
+          GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
+        run: |
+          set -euo pipefail
+          getfile() {  # getfile REV PATH OUT: 0 = copied; 1 = PATH is confirmed absent at REV; any read error ends the step
+            local e; e="$(git ls-tree "$1" -- "$2")" || { echo "git ls-tree $1 -- $2 failed: could not read it" >&2; exit 1; }
+            [ -n "$e" ] || return 1
+            case "$e" in "100644 blob "*|"100755 blob "*) ;; *) echo "$2 at $1 is not a regular file" >&2; exit 1 ;; esac
+            git show "$1:$2" >"$3" || { echo "git show $1:$2 failed" >&2; exit 1; }
+          }
+          # Where the helper comes from. The base's copy; only when the base is readable and lacks it, the pull request's own,
+          # with a warning; else none, with a warning. Never run the pull request's copy while the base has one.
+          warn() { case "$HEAD_REF" in train/*|chore/forward-port-*) echo "::warning::$1" ;; esac; }  # other pull requests print nothing
+          ARRIVE_SRC=none; rc=0
+          getfile "$BASE_SHA" scripts/forward-port-arrive.sh "$RUNNER_TEMP/arrive.sh" || rc=$?
+          if [ "$rc" = 0 ]; then ARRIVE_SRC=base
+          else
+            rc=0; getfile "$PR_HEAD" scripts/forward-port-arrive.sh "$RUNNER_TEMP/arrive.sh" || rc=$?
+            if [ "$rc" = 0 ]; then ARRIVE_SRC=head; warn "the base has no scripts/forward-port-arrive.sh: running the pull request's own copy"
+            else warn "neither the base nor the pull request has scripts/forward-port-arrive.sh: the arrival, file-state and version checks are skipped"; fi
+          fi
+          [ "$ARRIVE_SRC" != none ] || exit 0
+          list="$(bash "$RUNNER_TEMP/arrive.sh" --tag-merges "$BASE_SHA" "$PR_HEAD")" || { echo "listing the tag merges failed" >&2; exit 1; }
+          rows="$(grep -v '^# end ' <<<"$list" || true)"; last="$(tail -n 1 <<<"$list")"
+          want="$(grep -c . <<<"$rows" || true)"
+          [ "$last" = "# end $want" ] || { echo "the tag-merge list did not end with '# end $want' (a truncated helper?): got '$last'" >&2; exit 1; }
+          n=0
+          while IFS=$'\t' read -r M T; do
+            [ -n "$M" ] || continue
+            n=$((n + 1)); W="$(mktemp -d "$RUNNER_TEMP/tag-merge.XXXXXX")"; J="$W.json"
+            git worktree add -q --detach "$W" "$M"
+            PKG="$(sed -n 's/^module //p' "$W/go.mod")/cmd/wardyn"
+            rc=0; (cd "$W" && go test -json -count=1 ./cmd/wardyn -run '^(TestVersionMatchesChangelog|TestShippedVersionStringsAgree)$' </dev/null) >"$J" || rc=$?
+            if [ "$rc" != 0 ]; then tail -n 20 "$J" >&2; echo "go test failed (exit $rc) at the tag merge $M ($T)" >&2; exit 1; fi
+            for t in TestVersionMatchesChangelog TestShippedVersionStringsAgree; do
+              grep -qF "\"Action\":\"pass\",\"Package\":\"$PKG\",\"Test\":\"$t\"" "$J" || { echo "$t did not pass at the tag merge $M ($T)" >&2; exit 1; }
+            done
+            echo "version tests passed at the tag merge $M ($T)"
+          done <<<"$rows"
+          [ "$n" -gt 0 ] || echo "no v0.10.* tag merge in $BASE_SHA..$PR_HEAD: nothing to test"
       # The guard packages: the directories of every test file that names a docs
       # path, threatmodel/, ui/, .github/ or a .md file. A tag leg keeps only the
       # files built under one of its tags (their packages run with -tags; the rest
@@ -2320,6 +2375,8 @@ jobs:
           grep -q -- '^--- PASS: TestDarwin' "$RUNNER_TEMP/guestagent.out"
           # The pairing key's root-only mode, proven with a sudo-made file: a skip here is a failure.
           grep -q -- '^--- PASS: TestDarwinPairKeyIsReadableByRootOnly' "$RUNNER_TEMP/guestagent.out"
+          # An app from a disk image whose ACL grants another account write is installed without it: a skip here is a failure.
+          grep -q -- '^--- PASS: TestDarwinAppInstallDropsSourceACL' "$RUNNER_TEMP/guestagent.out"
           # The sign-in hold's macOS pieces as root: the console owner, the IOPlatformUUID read, auto-login
           # written to and read back from the loginwindow file, and the carry's copy as another account. They
           # restore what they change; a skip here is a failure. No guest boots: order and the pane are unproven.
@@ -3373,15 +3430,47 @@ jobs:
               make dco DCO_RANGE="-1 HEAD" DCO_ALLOW_GITHUB_MERGES=1
             fi
           fi
+      # The forward-port helper (scripts/forward-port-arrive.sh) and the exceptions beside it
+      # (scripts/forward-port-check.d) are kept: a pull request into any branch may not delete,
+      # rename or replace them. The base's copy of the helper decides; where the base has no
+      # helper yet, the pull request's own copy runs, with a warning. A removal that is
+      # legitimate takes two pull requests: the first edits the helper's `--guard` list so it
+      # no longer names the path, the second deletes the path against that relaxed base.
+      - name: Forward-port helper is kept
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          getfile() {  # getfile REV PATH OUT: 0 = copied; 1 = PATH is confirmed absent at REV; any read error ends the step
+            local e; e="$(git ls-tree "$1" -- "$2")" || { echo "git ls-tree $1 -- $2 failed: could not read it" >&2; exit 1; }
+            [ -n "$e" ] || return 1
+            case "$e" in "100644 blob "*|"100755 blob "*) ;; *) echo "$2 at $1 is not a regular file" >&2; exit 1 ;; esac
+            git show "$1:$2" >"$3" || { echo "git show $1:$2 failed" >&2; exit 1; }
+          }
+          # Where the helper comes from. The base's copy; only when the base is readable and lacks it, the pull request's own,
+          # with a warning; else none, with a warning. Never run the pull request's copy while the base has one.
+          warn() { case "$HEAD_REF" in train/*|chore/forward-port-*) echo "::warning::$1" ;; esac; }  # other pull requests print nothing
+          ARRIVE_SRC=none; rc=0
+          getfile "$BASE_SHA" scripts/forward-port-arrive.sh "$RUNNER_TEMP/arrive.sh" || rc=$?
+          if [ "$rc" = 0 ]; then ARRIVE_SRC=base
+          else
+            rc=0; getfile "$PR_HEAD" scripts/forward-port-arrive.sh "$RUNNER_TEMP/arrive.sh" || rc=$?
+            if [ "$rc" = 0 ]; then ARRIVE_SRC=head; warn "the base has no scripts/forward-port-arrive.sh: running the pull request's own copy"
+            else warn "neither the base nor the pull request has scripts/forward-port-arrive.sh: the arrival, file-state and version checks are skipped"; fi
+          fi
+          if [ "$ARRIVE_SRC" = base ]; then bash "$RUNNER_TEMP/arrive.sh" --guard "$BASE_SHA" "$PR_HEAD"; fi
       # A forward-port (release/X.Y -> main) must not delete content that exists only
       # on main (scripts/forward-port-check.sh; an intended removal is listed in
       # scripts/forward-port-check.d/<version>.allow). Two routes, into main or release/**:
       # a chore/forward-port-* branch, and a train/* head that carries 0.10.x patch lines in
       # as tag merges (a first-parent merge whose second parent is a v0.10.* tag), each of
-      # which is checked on its own with BASE = its first parent and HEAD = the merge. This is
-      # Check (1) only: the arrival rule, the version tests, the file-state check and the
-      # destination/BASE/HEAD-bound .arrive rows are owed with forward-port.sh (L0-C), before
-      # release/0.11 exists. The train route reads <version>.allow from the tag merge and
+      # which is checked on its own with BASE = its first parent and HEAD = the merge. Each tag
+      # merge also runs the arrival rule and the file-state comparison (scripts/forward-port-arrive.sh),
+      # with the rows of <version>.arrive read from the PR head and bound to the destination, BASE and
+      # the tag; the version tests run in the `go` job. The chore branch runs check (1) only. The
+      # train route reads <version>.allow from the tag merge and
       # requires it to be unchanged at the PR head, so the exception a merge used is visible
       # in the final tree. A v0.10.* tag merged anywhere but on the first parent is refused,
       # and so is a .gitattributes change on the train (attributes are read from the base).
@@ -3392,11 +3481,29 @@ jobs:
           HEAD_REF: ${{ github.head_ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          DEST: ${{ github.base_ref }}
           # Git reads the diff attribute from the base, never from the PR's own tree.
           GIT_ATTR_SOURCE: ${{ github.event.pull_request.base.sha }}
         run: |
           # The base's copy of the check, never the PR's own: a port could edit the check.
           fpc() { git show "$BASE_SHA:scripts/forward-port-check.sh" >"$RUNNER_TEMP/fpc.sh"; }
+          getfile() {  # getfile REV PATH OUT: 0 = copied; 1 = PATH is confirmed absent at REV; any read error ends the step
+            local e; e="$(git ls-tree "$1" -- "$2")" || { echo "git ls-tree $1 -- $2 failed: could not read it" >&2; exit 1; }
+            [ -n "$e" ] || return 1
+            case "$e" in "100644 blob "*|"100755 blob "*) ;; *) echo "$2 at $1 is not a regular file" >&2; exit 1 ;; esac
+            git show "$1:$2" >"$3" || { echo "git show $1:$2 failed" >&2; exit 1; }
+          }
+          # Where the helper comes from. The base's copy; only when the base is readable and lacks it, the pull request's own,
+          # with a warning; else none, with a warning. Never run the pull request's copy while the base has one.
+          warn() { case "$HEAD_REF" in train/*|chore/forward-port-*) echo "::warning::$1" ;; esac; }  # other pull requests print nothing
+          ARRIVE_SRC=none; rc=0
+          getfile "$BASE_SHA" scripts/forward-port-arrive.sh "$RUNNER_TEMP/arrive.sh" || rc=$?
+          if [ "$rc" = 0 ]; then ARRIVE_SRC=base
+          else
+            rc=0; getfile "$PR_HEAD" scripts/forward-port-arrive.sh "$RUNNER_TEMP/arrive.sh" || rc=$?
+            if [ "$rc" = 0 ]; then ARRIVE_SRC=head; warn "the base has no scripts/forward-port-arrive.sh: running the pull request's own copy"
+            else warn "neither the base nor the pull request has scripts/forward-port-arrive.sh: the arrival, file-state and version checks are skipped"; fi
+          fi
           case "$HEAD_REF" in
             chore/forward-port-*)
               V="$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?' <<<"$HEAD_REF" | head -1)"
@@ -3408,13 +3515,15 @@ jobs:
               bash "$RUNNER_TEMP/fpc.sh" --version "$V" "$PREV" "$(git merge-base "$BASE_SHA" "$PR_HEAD")" "$PR_HEAD"
               ;;
             *)
-              if git diff --name-only "$BASE_SHA...$PR_HEAD" | grep -qE '(^|/)\.gitattributes$'; then
+              DIFFNAMES="$(git diff --name-only "$BASE_SHA...$PR_HEAD")" || { echo "git diff --name-only $BASE_SHA...$PR_HEAD failed: the files the head changes could not be listed" >&2; exit 1; }
+              if grep -qE '(^|/)\.gitattributes$' <<<"$DIFFNAMES"; then
                 echo "a train/* head may not change a .gitattributes: it can mark a file -diff and hide a loss" >&2; exit 1
               fi
               MERGES="$(git rev-list --first-parent --merges "$BASE_SHA..$PR_HEAD")"
               n=0; CHECKED=" "; CHECKED2=""
               for M in $MERGES; do
-                T="$({ git tag --list 'v0.10.*' --points-at "$M^2" | grep -xE 'v0\.10\.[0-9]+' || true; } | head -1)"
+                TAGS="$(git tag --list 'v0.10.*' --points-at "$M^2")" || { echo "git tag --list --points-at $M^2 failed: the tags of the tag merge $M could not be listed" >&2; exit 1; }
+                T="$({ grep -xE 'v0\.10\.[0-9]+' <<<"$TAGS" || true; } | head -1)"
                 [ -n "$T" ] || continue
                 n=$((n + 1)); V="${T#v}"; CHECKED="$CHECKED$T "; CHECKED2="$CHECKED2 $M"
                 [ "$n" -gt 1 ] || fpc
@@ -3422,23 +3531,58 @@ jobs:
                 PREV="$(bash "$RUNNER_TEMP/fpc.sh" --prev-tag "$V" "$M^1")"
                 [ -n "$PREV" ] || { echo "no release tag below v$V" >&2; exit 1; }
                 ALLOW="$RUNNER_TEMP/allow-$M"; mkdir -p "$ALLOW"
-                git show "$M:scripts/forward-port-check.d/$V.allow" >"$ALLOW/$V.allow" 2>/dev/null || rm -f "$ALLOW/$V.allow"
+                rc=0; getfile "$M" "scripts/forward-port-check.d/$V.allow" "$ALLOW/$V.allow" || rc=$?; [ "$rc" = 0 ] || rm -f "$ALLOW/$V.allow"
                 if ! git diff --quiet "$M" "$PR_HEAD" -- "scripts/forward-port-check.d/$V.allow"; then
                   echo "scripts/forward-port-check.d/$V.allow differs between the tag merge $M and the PR head" >&2; exit 1
                 fi
                 bash "$RUNNER_TEMP/fpc.sh" --version "$V" --allow-dir "$ALLOW" "$PREV" "$M^1" "$M"
+                # The rows come from the PR head, so one added after the merge counts; they are bound to DEST, BASE and the tag.
+                rc=0; getfile "$PR_HEAD" "scripts/forward-port-check.d/$V.arrive" "$ALLOW/$V.arrive" || rc=$?; [ "$rc" = 0 ] || rm -f "$ALLOW/$V.arrive"
+                if [ "$ARRIVE_SRC" != none ]; then
+                  out="$RUNNER_TEMP/arrive-$V.out"; rc=0
+                  bash "$RUNNER_TEMP/arrive.sh" --dest "$DEST" --arrive-dir "$ALLOW" "$T" "$M^1" "$M" >"$out" 2>&1 || rc=$?
+                  cat "$out"
+                  [ "$rc" = 0 ] || { echo "forward-port-arrive failed (exit $rc) at the tag merge $M" >&2; exit 1; }
+                  grep -q '^forward-port-arrive: PASS (' "$out" || { echo "forward-port-arrive printed no PASS line: a truncated or replaced helper?" >&2; exit 1; }
+                fi
               done
               # A tag that reached the head any other way (a side branch, a sub-train) has no merge to
               # check. Not counted: one a checked tag merge brings in (below its second parent, not
-              # already in its first), or one already inside a published 0.11+ tag: an annotated
-              # v0.1[1-9].N or -rc.N tag merged into the head (an earlier rc's train).
-              for T in $(git tag --merged "$PR_HEAD" --no-merged "$BASE_SHA" -l 'v0.10.*' | { grep -xE 'v0\.10\.[0-9]+' || true; }); do
+              # already in its first), or one first brought in by a published 0.11+ tag. The first
+              # bringing-in is the oldest commit C on the head's first-parent chain that holds the tag
+              # while its first parent does not. A published tag R (an annotated v0.1[1-9].N or -rc.N
+              # tag that holds the tag) covers it in one of two ways: C is on R's first-parent chain and
+              # R is on the head's (a released train that took more fixes before it was tagged), or C is
+              # a merge whose second parent leads to R along its first parents, with R not in C's first
+              # parent (a published line merged in). A tag that an independent sub-train brought in
+              # first, and that a later published tag merely also holds, is refused.
+              FPC="$(git rev-list --first-parent --reverse "$BASE_SHA..$PR_HEAD")" || { echo "git rev-list --first-parent $BASE_SHA..$PR_HEAD failed" >&2; exit 1; }
+              inlist() { case $'\n'"$2"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac; return 1; }
+              fpin() { local L; L="$(git rev-list --first-parent "$2")" || { echo "git rev-list --first-parent $2 failed" >&2; exit 1; }; inlist "$1" "$L"; }
+              isanc() { local r=0; git merge-base --is-ancestor "$1" "$2" || r=$?; [ "$r" -le 1 ] || { echo "git merge-base --is-ancestor $1 $2 failed" >&2; exit 1; }; return "$r"; }
+              SIDE="$(git tag --merged "$PR_HEAD" --no-merged "$BASE_SHA" -l 'v0.10.*')" || { echo "git tag --merged $PR_HEAD failed: the v0.10.* tags in the head could not be listed" >&2; exit 1; }
+              for T in $({ grep -xE 'v0\.10\.[0-9]+' <<<"$SIDE" || true; }); do
                 case "$CHECKED" in *" $T "*) continue ;; esac
                 for P in $CHECKED2; do
-                  if git merge-base --is-ancestor "$T^{commit}" "$P^2" && ! git merge-base --is-ancestor "$T^{commit}" "$P^1"; then continue 2; fi
+                  if isanc "$T^{commit}" "$P^2" && ! isanc "$T^{commit}" "$P^1"; then continue 2; fi
                 done
-                PUB="$(git for-each-ref --format='%(objecttype) %(refname:short)' --merged "$PR_HEAD" --contains "$T" 'refs/tags/v0.1[1-9].*' | { grep -E '^tag v0\.1[1-9]\.[0-9]+(-rc\.[0-9]+)?$' || true; })"
-                [ -z "$PUB" ] || continue
+                C=""
+                for X in $FPC; do
+                  if isanc "$T^{commit}" "$X" && ! isanc "$T^{commit}" "$X^1"; then C="$X"; break; fi
+                done
+                OK=""
+                if [ -n "$C" ]; then
+                  PAR="$(git rev-list --parents -n 1 "$C")" || { echo "git rev-list --parents $C failed" >&2; exit 1; }
+                  read -r _ _ C2 _ <<<"$PAR"
+                  PUBALL="$(git for-each-ref --format='%(objecttype) %(refname:short)' --merged "$PR_HEAD" --contains "$T" 'refs/tags/v0.1[1-9].*')" || { echo "git for-each-ref --contains $T failed: the published tags holding $T could not be listed" >&2; exit 1; }
+                  PUB="$({ grep -E '^tag v0\.1[1-9]\.[0-9]+(-rc\.[0-9]+)?$' <<<"$PUBALL" || true; } | sed 's/^tag //')"
+                  for R in $PUB; do
+                    RC="$(git rev-parse "$R^{commit}")" || { echo "git rev-parse $R failed" >&2; exit 1; }
+                    if inlist "$RC" "$FPC" && fpin "$C" "$RC"; then OK=1; break; fi
+                    if [ -n "$C2" ] && fpin "$RC" "$C2" && ! isanc "$RC" "$C^1"; then OK=1; break; fi
+                  done
+                fi
+                [ -z "$OK" ] || continue
                 echo "$T is in $HEAD_REF but not through a first-parent tag merge: merge it on the train's first parent" >&2; exit 1
               done
               [ "$n" -gt 0 ] || echo "no v0.10.* tag merge in $BASE_SHA..$PR_HEAD: nothing to check"

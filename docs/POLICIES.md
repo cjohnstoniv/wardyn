@@ -618,6 +618,25 @@ What the check does and does not settle:
 - Unit and boundary locks do not apply to your walls, and your walls do not change unit limits or door switches. They have no GPU knob.
 - To narrow one run only, set `overrides.egress.allow_all_egress: false` beside `overrides.hosts.add_allowed` ([NEW-RUN.md](NEW-RUN.md#step-5-tools-and-access), [sdk.md](sdk.md#narrowing-one-run)).
 
+### Walls for a runner
+
+- A registered runner can have walls of its own, which bind every run placed on it. They only narrow, like your walls, and take five of the same knobs:
+  - `denied_domains`: sites no run on the runner may reach;
+  - `desktop`: desktop directions blocked;
+  - `withheld_grants`: credentials no run on the runner is given;
+  - `push_rules.deny_all`: every push refused;
+  - `recording`: a floor for the recording level.
+- A write that names any other walls knob is refused `422` `runner_walls_unenforced`, naming it. A wider value is refused `400` `walls_invalid`.
+- Who writes them, and where:
+  - a person's runner: its owner, in the User view's Settings under **My runner**, or through `/api/v1/me/runners/{id}/walls`. Anyone else gets `404`;
+  - an organisation's runner: an admin or a security admin, in the Admin view's **Runners**, or through `/api/v1/runners/{id}/walls`. That route refuses a person's runner with the same `404`.
+- A write names the version it replaces, and a stale one is refused `409` `runner_walls_conflict`. Writes and deletes are audited as `runner.walls.set` and `runner.walls.delete`, with the knob names only, never the lists.
+- At dispatch, at revive and at the credential mint door they are applied after the run owner's walls and before the run's wall preset. Dispatch also raises the recording level to their floor.
+- An egress approval for a host they deny is refused for every approver, `403` `runner_walls_host`.
+- If they cannot be read, the run is sealed to no egress and no credential, dispatch is refused, a mint is `503` and an approval is `500`.
+- Walls for a runner bind runs on a registered runner; a run on a remote-hosted pool runner has none.
+- A queued run takes the walls of the runner it starts on, which may not be the one it was queued for.
+
 ## Wall presets
 
 - A wall preset is a named set of walls, in the same knobs as [Your walls](#your-walls), that you pick for one run. It only narrows, like your walls.
@@ -1413,6 +1432,7 @@ An `approve_each` call can carry an operation key, the `_meta` member `wardyn.de
 - For 24 hours after the send, a later call with that key is not asked about or sent. The same call is told the request it was sent under, when, and whether the server's answer was recorded. Another call with that key is refused.
 - After those 24 hours, a call with that key is a new call: it needs an approval again, and its send replaces the record.
 - A call whose send cannot be recorded is not sent.
+- An approved call goes to its server at most once, even where a retry is usually safe. For a keyed call, Wardyn tries to record an answer once response headers arrive. If the connection fails before then, or that record cannot be updated, the send stays unanswered. A response cut short after its headers can still be marked answered.
 - The key is never sent to the MCP server and is not part of what a person approves. A key on a call no `approve_each` rule covers is not read: that call is sent as it is, key included.
 - An approved call that has not been sent has no deadline of its own: its approval holds until the run ends or its proxy is replaced, whichever comes first.
 - An operation key needs this release's run proxy. In a run with no `correlation_id`, an older proxy or runner drops it; a run with one does not start on either. A remote runner older than this release is refused such a run at create (`runner_proxy_setting_unsupported`); upgrade its wardyn-runnerd.
@@ -1559,7 +1579,7 @@ Residual: a rule constrains requests addressed to its host name, not every route
 | A ref is set to a commit the request does not carry (for example a branch created at a commit the forge already has) | `415` | `brokered:git:push-uninspectable` | Leave the named refs out of the push, or point them at commits it carries. A complete clone (`git fetch --unshallow`) does not help, and one new commit need not fix every ref. |
 | The sidecar was busy inspecting other requests for longer than it waits | `503` | `brokered:git:push-uninspectable` | Retry the push. Inspection takes the sidecar's one inspection slot, shared with LLM request scanning, because a small compressed push can inflate to over a hundred MiB inside a sidecar capped at 256 MiB. |
 | A path matched `require_review_paths`, and an admin denied the push, nobody decided within `hold_seconds`, the request closed undecided, or it could not be asked; or an admin approved a push over 1 MiB | `403`. A push whose paths could not be worked out, or an approved one over 1 MiB, is a rejected ref whose reason git prints. A client that did not ask for git's push report gets `403` | `brokered:git:push-held` | Wait for the decision and push the same commits again, or take those paths out of the push. |
-| A path matched `require_review_paths` on an **unattended** run | A rejected ref whose reason git prints; `403` for a client that did not ask for git's push report | `brokered:git:push-held-unattended` | Take those paths out of the push, or run the task interactively. No approval is raised. |
+| A path matched `require_review_paths` on an **unattended** run | A rejected ref whose reason git prints; `403` for a client that did not ask for git's push report | `brokered:git:push-held-unattended` | Take those paths out of the push, run the task interactively, or set `push_rules.hold_unattended: hold` so the push waits for an approver. Without it no approval is raised. |
 
 - `415` `brokered:git:push-uninspectable`: A body in a non-identity `Content-Encoding`, a malformed pack, a `deny_paths` list too long to evaluate, and a `deny_paths` entry the broker cannot read (one that bypassed write-time validation) land here too.
 
@@ -1659,7 +1679,7 @@ So an entry a pattern matches is judged one of two ways:
   - A run that checks out an older commit, or never pulls after a workflow changed on the default branch, can push a branch whose workflows are the older ones.
   - That includes one the default branch has since fixed.
   - The rule is that a push does not *change* a denied path relative to the commit it builds on — not that every branch carries the newest version of it.
-- **Removals are invisible.** These rules judge what a push *introduces*. With `WARDYN_PUSH_HOLD_REMOVALS` on, a review path also holds a removal (below).
+- **Removals are invisible.** These rules judge what a push *introduces*. Unless `WARDYN_PUSH_HOLD_REMOVALS` is set to `false`, a review path also holds a removal (below).
 
 **What the person pushing sees.**
 
@@ -1684,24 +1704,33 @@ So an entry a pattern matches is judged one of two ways:
 
 - A path a review pattern matches — same pattern language, same forge comparison, a directory the push does not carry matched when a pattern could match beneath it — does not refuse the push.
 - The broker holds the request open and raises a `push_content` approval for an admin, then forwards the buffered bytes unchanged if it is approved.
-  - A held push over 1 MiB is not kept: once approved, git says to push the same commits again, and they go through.
+  - A held push over 1 MiB is not kept. After approval, retry the same push. If Git asks you to resend a large push, send it once more.
 - A deny match always wins: a path both lists match is refused and nothing is asked.
 
 - **Admins decide, members do not** — not even on their own run.
   - A member approving their own run's workflow-file edit is the exfiltration the rule exists to stop, so the member gate answers them the same `404` any other non-egress kind gets.
   - A decision carries no `decision_scope` (`400` if one is sent): an approval covers exactly the commits it names.
-- **An unattended run does not hold.**
-  - A run with a task and nobody driving it (not `interactive`) has nobody to ask, so a review match is refused at once (`brokered:git:push-held-unattended`) and no approval is raised.
+- **An unattended run does not hold by default.**
+  - A run with a task and nobody driving it (not `interactive`) has nobody at the keyboard, so a review match is refused at once (`brokered:git:push-held-unattended`) and no approval is raised.
   - Git prints the refusal as a remote rejection that names the paths and how to land them.
   - The control plane refuses such a raise as well.
-  - **It cannot be approved later.** A real match on an unattended run stays refused, on every lane and on macOS VM runs too. To land it, remove those paths from the push or run the task interactively so an admin can approve it.
-- **By default, a push that removes a file at a review path is not held, on any forge.** That means deleting it, renaming it out, or replacing a directory or parent at or above the pattern with a file.
-  - These rules judge what a push introduces, so the push goes through. A `**` pattern does hold a push that replaces the directory itself with a file.
-  - The forge's own branch policy is what protects that file.
-  - With `WARDYN_PUSH_HOLD_REMOVALS` on, a push to GitHub or Azure DevOps that removes such a file from a branch it updates is held, or refused on an unattended run. That includes a GitHub force-push that rewinds the branch. A branch the push creates has no tip to compare with, so nothing is removed from it.
+  - **It can wait, if the policy says so.** `push_rules.hold_unattended` takes three values:
+    - not set: the push is refused, as above, unless the policy inherits `hold` from its ceiling. It inherits the ceiling's value only when the policy sets no `push_rules` and the ceiling sets a push rule other than `hold_unattended` and `hold_seconds`; a policy with push rules of its own keeps its own value;
+    - `hold`: a review match raises a `push_content` approval and the push waits for an approver's decision, up to `hold_seconds` (at most 600 s), as on an interactive run;
+    - `refuse`: the push is refused, as above.
+  - An organisation or a unit can refuse it in its ceiling, and then no policy below can hold. A policy whose ceiling says nothing may hold.
+  - A hold that runs out stays pending until the request expires or the run ends. The push is refused; after approval, retry it as above.
+  - The control plane admits the raise only when the run's effective policy says `hold`; otherwise it is refused `403` `push_content_unattended`.
+  - The macOS VM refusal of holding tool rules is unchanged.
+  - Without the knob, land such a push by removing those paths from it or by running the task interactively so an approver can decide it.
+- **A push that removes a file at a review path is held, on GitHub and Azure DevOps.** That means deleting it, renaming it out, or replacing a directory or parent at or above the pattern with a file. `WARDYN_PUSH_HOLD_REMOVALS` is on by default since 0.11.0; set it to `false` and a removal passes on every forge.
+  - An attended run waits for an approver. An unattended run is refused, unless its `push_rules.hold_unattended` is `hold`, and then it waits as an attended one does (above).
+  - With the switch off, these rules judge only what a push introduces, so the forge's own branch policy is what protects the file. A `**` pattern still holds a push that replaces the directory itself with a file.
+  - On any other forge a removal passes, whatever the switch says.
+  - A GitHub force-push that rewinds the branch and removes a review-path file is held. A branch the push creates has no tip to compare with, so nothing is removed from it.
   - A `git_pat` remote the broker cannot read is held, or refused on an unattended run, as a push whose paths could not be worked out. That is an Azure DevOps remote not spelled `<project>/_git/<repository>`, such as a `_git/_full/` form, or any Azure DevOps Server remote.
-  - On such a remote every push that moves an existing branch is held, whatever it changes, so an unattended run there can only create branches.
-  - Turn it on only when every runner is 0.10.4 or later: an older runner is refused each run (`runner_proxy_setting_unsupported`).
+  - On such a remote every push that moves an existing branch (a ref under `refs/heads/`) is held, whatever it changes, or refused when the run is unattended and its `hold_unattended` is not `hold`.
+  - The server sends the setting only to a run with review paths, in its policy or a push rule set. A revive of a run stored without it sends it too, including a run dispatched before 0.11.0. The organisation refuses such a run on a runner older than 0.10.4 (`runner_proxy_setting_unsupported`), and no other run is affected.
 - **On Azure DevOps a review pattern holds only a push that touches a matching path.**
   - What the pack does not carry is compared through the Git REST API, so a new branch that touches no matching path goes through, on an unattended run too.
   - When the comparison cannot be made, the push is still held or refused. Git prints the refusal as a remote rejection. It says the paths could not be worked out on this lane, and why, rather than that the push touches them. The listed paths are what could not be cleared. The audit row is the same `brokered:git:push-held-unattended` or `brokered:git:push-held`.
@@ -1774,6 +1803,7 @@ So an entry a pattern matches is judged one of two ways:
 | `deny_all` | `bool` | `false` | Refuses every push to every remote before it is read: content, ref updates and deletes, and Azure DevOps REST repository writes. Reads pass. A meet ORs it and a ceiling's `true` is kept. Read-only and Sealed set it. |
 | `require_review_paths` | `[]string` | `[]` | Path patterns whose match **holds** a push for an admin's `push_content` decision instead of refusing it — see **Held for review** above. |
 | `hold_seconds` | `int` | `0` | How long a held push waits for its decision before it is refused. `0`/absent means **120**. Bounded at write time to **0..600**, the proxy's own hold ceiling, which also clamps a stored value past it. |
+| `hold_unattended` | `string` | `""` | What a `require_review_paths` match does on an **unattended** run: `hold` waits for an approver, up to `hold_seconds`; `refuse`, or absent from the effective rules after inheritance (above), refuses at once. In a ceiling, `refuse` forbids `hold` below it. |
 
 - `max_inspect_pack_mib`: `0`/absent means **32 MiB**, deliberately below the maximum an operator may author so that raising the ceiling — the stated remedy for a `413` — is available. Bounded at write time to **0..64**.
 - `deny_all`:

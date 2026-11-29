@@ -212,8 +212,8 @@ func strictJSON(raw []byte, dst any) string {
 }
 
 // applyUnitWriteQ applies a unit write on q with the refusals and the build of the write itself
-// (writeGovernanceUnit) and of its approval (applyUnitChange): the Default unit's 409, the PUT-create
-// rule, buildGovernanceUnit and WriteGovernanceUnitQ. shift is a rename's legacy shift
+// (writeGovernanceUnit) and of its approval (applyUnitChange): the Default unit's 409, the expected_updated_at
+// precondition (unitStaleRefusal), the PUT-create rule, buildGovernanceUnit and WriteGovernanceUnitQ. shift is a rename's legacy shift
 // (unitRenameShiftQ), read before the write.
 func (s *Server) applyUnitWriteQ(r *http.Request, q store.Querier, id uuid.UUID, status int, req governanceUnitRequest, limit int) (shift legacyShift, err error) {
 	if refusal := defaultUnitWriteRefusal(id); refusal != nil {
@@ -224,8 +224,13 @@ func (s *Server) applyUnitWriteQ(r *http.Request, q store.Querier, id uuid.UUID,
 		return shift, err
 	}
 	_, err = store.WriteGovernanceUnitQ(r.Context(), q, id, s.scopedUnitBuild(r.Context(), q, id, func(all []types.GovernanceUnit, _ []types.GovernanceMembership) (types.GovernanceUnit, error) {
-		if refusal := s.unitPutCreateRefusal(unitPutCreatesAtID(id, status, all)); refusal != nil {
+		// The PUT's own precondition, first as there: a version that is no longer the unit's previews the 409 the write
+		// answers, never a write over a newer save or a deleted unit created again.
+		if refusal := unitStaleRefusal(req.ExpectedUpdatedAt, status == http.StatusOK, all, id); refusal != nil {
 			return types.GovernanceUnit{}, refusal
+		}
+		if err := s.unitPutCreateRefusal(r.Context(), q, unitPutCreatesAtID(id, status, all), id); err != nil {
+			return types.GovernanceUnit{}, err
 		}
 		kept, err := s.keepSecretRefs(r.Context(), id, req, all)
 		if err != nil {

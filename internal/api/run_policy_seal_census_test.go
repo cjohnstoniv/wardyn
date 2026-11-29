@@ -98,6 +98,52 @@ var sealedPaths = map[string]struct{ reassert, sealed string }{
 	"reviveRunProxy": {"reassertProxyCeiling", "cfg"},
 }
 
+// sealedHandovers are the functions a sealed path hands its sealed value to after the seal that only pass it
+// on: the census resolves the parameter that receives it from the argument's position in the call and the
+// function's declaration, and walks on from the calls in the function's body handed that parameter, not from
+// every call in it. A handover with a site of its own, a parameter it cannot resolve or one it hands to no call
+// fails, and every entry must be handed a sealed value (TestEveryLateHostAdditionIsSealed).
+// completeSpecKeepFinal (dispatchRun's last spec steps, moved out for the lint limits) hands policy to the mask
+// manifest only. Its MCP sandbox step is handed the sandbox spec, as dispatchRun handed it before the move: each
+// server's policy is its own fresh value (mcpSamePolicy clones the run's lists, mcpOwnPolicy starts from the
+// server's authored spec), sealed by mcpPolicyFinish against the run's layers, and the agent's proxy config
+// gains only relay targets (setMCPRelay), never a host.
+var sealedHandovers = []string{"completeSpecKeepFinal"}
+
+// mentionsIdent reports whether e holds the identifier name, as callMentions reads an argument.
+func mentionsIdent(e ast.Expr, name string) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && id.Name == name {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// paramAt is the name of fn's parameter at argument position i, or "" when it has none (an unnamed or blank
+// parameter, or past the last one that is not variadic).
+func paramAt(fn *ast.FuncDecl, i int) string {
+	pos := 0
+	for _, field := range fn.Type.Params.List {
+		n := max(len(field.Names), 1)
+		_, variadic := field.Type.(*ast.Ellipsis)
+		if i < pos+n || variadic {
+			if len(field.Names) == 0 {
+				return ""
+			}
+			name := field.Names[min(i-pos, n-1)].Name
+			if name == "_" {
+				return ""
+			}
+			return name
+		}
+		pos += n
+	}
+	return ""
+}
+
 // proxySinks are the calls that hand a policy to a proxy or a runner.
 var proxySinks = []string{"keepRunProxyConfig", "storeRunProxyConfig", "CreateSandbox"}
 
@@ -210,6 +256,7 @@ func keepsHosts(call *ast.CallExpr) bool {
 type sealCensus struct {
 	adds       []lateAdd
 	violations []string
+	handovers  map[string]bool // the sealedHandovers a sealed path handed its sealed value
 }
 
 type callSite struct {
@@ -218,7 +265,7 @@ type callSite struct {
 }
 
 func runSealCensus(fset *token.FileSet, files map[string]*ast.File) sealCensus {
-	var c sealCensus
+	c := sealCensus{handovers: map[string]bool{}}
 	fail := func(file string, pos token.Pos, format string, args ...any) {
 		c.violations = append(c.violations, fmt.Sprintf("%s:%d: %s", file, fset.Position(pos).Line, fmt.Sprintf(format, args...)))
 	}
@@ -328,8 +375,51 @@ func runSealCensus(fset *token.FileSet, files map[string]*ast.File) sealCensus {
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			// Only a call handed the sealed value can change it.
 			if call, ok := n.(*ast.CallExpr); ok && call.Pos() > seal && handsOver(call, sealed) {
-				if chain := widenChain(calleeName(call)); chain != nil {
-					fail(file, call.Pos(), "%s can add a host after the seal: %s", path, strings.Join(chain, " -> "))
+				callee, via := calleeName(call), []string{calleeName(call)}
+				if slices.Contains(sealedHandovers, callee) {
+					c.handovers[callee] = true
+					if len(decls[callee]) != 1 {
+						fail(file, call.Pos(), "sealed handover %s: %d declarations, want 1", callee, len(decls[callee]))
+						return true
+					}
+					decl := decls[callee][0]
+					if widens[callee] {
+						fail(file, call.Pos(), "%s can add a host after the seal: sealed handover %s holds a site itself", path, callee)
+						return true
+					}
+					if sel, ok := call.Fun.(*ast.SelectorExpr); ok && mentionsIdent(sel.X, sealed) {
+						fail(file, call.Pos(), "sealed handover %s is handed %s as its receiver; the census follows only a parameter", callee, sealed)
+						return true
+					}
+					via = nil
+					for i, arg := range call.Args {
+						if !mentionsIdent(arg, sealed) {
+							continue
+						}
+						param := paramAt(decl, i)
+						if param == "" {
+							fail(file, call.Pos(), "sealed handover %s: argument %d holds %s and names no parameter", callee, i, sealed)
+							return true
+						}
+						handed := false
+						ast.Inspect(decl.Body, func(m ast.Node) bool {
+							if inner, ok := m.(*ast.CallExpr); ok && handsOver(inner, param) {
+								via, handed = append(via, calleeName(inner)), true
+							}
+							return true
+						})
+						if !handed {
+							fail(file, call.Pos(), "sealed handover %s hands its parameter %s to no call; the census cannot follow it", callee, param)
+						}
+					}
+				}
+				for _, next := range via {
+					if chain := widenChain(next); chain != nil {
+						if next != callee {
+							chain = append([]string{callee}, chain...)
+						}
+						fail(file, call.Pos(), "%s can add a host after the seal: %s", path, strings.Join(chain, " -> "))
+					}
 				}
 			}
 			return true
@@ -437,6 +527,11 @@ func TestEveryLateHostAdditionIsSealed(t *testing.T) {
 	for _, v := range c.violations {
 		t.Error(v)
 	}
+	for _, h := range sealedHandovers {
+		if !c.handovers[h] {
+			t.Errorf("sealedHandovers lists %s, which no sealed path hands its sealed value after the seal: drop the entry", h)
+		}
+	}
 	got := censusOf(c.adds)
 	if !maps.Equal(got, lateAddCensus) {
 		var lines []string
@@ -518,6 +613,16 @@ func (s *Server) reviveRunProxy(cfg *proxy.Config) { s.sealRunPolicy(); reassert
 func (c *config) widen() { c.Policy.AllowedDomains = append(c.Policy.AllowedDomains, "x") }`},
 		{"a call handed the policy that reaches a union after the seal", `func (s *Server) dispatchRun(policy types.RunPolicySpec) { s.sealRunPolicy(); s.reassertCeilingDenies(); s.widenLate(&policy) }
 func (s *Server) widenLate(p *types.RunPolicySpec) { p.AllowedDomains = append(p.AllowedDomains, "x") }`},
+		{"a sealed handover whose renamed parameter reaches a union", `func (s *Server) dispatchRun(policy types.RunPolicySpec) { s.sealRunPolicy(); s.reassertCeilingDenies(); s.completeSpecKeepFinal(nil, policy) }
+func (s *Server) completeSpecKeepFinal(ctx context.Context, sealed types.RunPolicySpec) { s.mask(ctx); s.widenLate(&sealed) }
+func (s *Server) widenLate(p *types.RunPolicySpec) { p.AllowedDomains = append(p.AllowedDomains, "x") }`},
+		{"a sealed handover that hands the policy to a widening callee", `func (s *Server) dispatchRun(policy types.RunPolicySpec) { s.sealRunPolicy(); s.reassertCeilingDenies(); s.completeSpecKeepFinal(policy) }
+func (s *Server) completeSpecKeepFinal(policy types.RunPolicySpec) { s.mask(policy); s.widenLate(&policy) }
+func (s *Server) widenLate(p *types.RunPolicySpec) { unionAllowedDomains(p, []string{"evil.example"}) }`},
+		{"a sealed handover that hands its parameter to no call", `func (s *Server) dispatchRun(policy types.RunPolicySpec) { s.sealRunPolicy(); s.reassertCeilingDenies(); s.completeSpecKeepFinal(policy) }
+func (s *Server) completeSpecKeepFinal(p types.RunPolicySpec) { kept = p }`},
+		{"a sealed handover with a site of its own", `func (s *Server) dispatchRun(policy types.RunPolicySpec) { s.sealRunPolicy(); s.reassertCeilingDenies(); s.completeSpecKeepFinal(&policy) }
+func (s *Server) completeSpecKeepFinal(p *types.RunPolicySpec) { p.AllowedDomains = append(p.AllowedDomains, "x"); s.read(p) }`},
 		{"a re-assertion before the seal", `func (s *Server) dispatchRun() { s.reassertCeilingDenies(); s.sealRunPolicy() }`},
 		{"no seal", `func (s *Server) dispatchRun() { s.reassertCeilingDenies() }`},
 		{"no re-assertion", `func (s *Server) dispatchRun() { s.sealRunPolicy() }`},
@@ -615,6 +720,7 @@ var sealLayerCensus = map[string]int{
 	"personal_walls.go wallPresetSealLayer":            1,
 	"personal_walls.go wallsSealLayer":                 1,
 	"run_agent_rules.go agentRulesSealLayers":          1,
+	"runner_walls.go runnerWallsSealLayer":             1,
 }
 
 // sealLayersIn is each sealLayer literal in f's functions, as "file function": a typed one, or an

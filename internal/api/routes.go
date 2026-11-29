@@ -230,6 +230,7 @@ func (s *Server) routes() chi.Router {
 			r.Get("/runs/{id}/ado-tokens", s.handleListRunADOTokens)
 			// Resume a paused run (#572): owner or SUPER admin — handleResumeRun.
 			r.Post("/runs/{id}/resume", s.handleResumeRun)
+			r.Post("/runs/{id}/pause", s.handlePauseRun)
 			s.registerRunMoveRoutes(r)
 			r.Post("/runs/{id}/exec", s.handleRunExec) // one command, as an SSH exec runs it, by the person who may enter the run (run_exec.go)
 			// Recording Mode: synthesize a reusable least-privilege sandbox profile
@@ -679,6 +680,7 @@ func (s *Server) routes() chi.Router {
 		r.Group(s.mountInternalRoutes) // the sidecar surface (run-token bearer)
 		s.mountGatewayIdentityRoute(r) // and its one door gated before internalAuth
 		s.mountTokenRecoverRoute(r)    // no auth middleware: it verifies an expired run token itself
+		s.mountRunnerPeerRoute(r)      // no auth middleware: replica to replica, only under HA with the internal listener
 
 		// Ground-truth ingest surface (host-sensor bearer, aud=wardyn-groundtruth).
 		// SEPARATE auth group from the run-token internal surface above: the

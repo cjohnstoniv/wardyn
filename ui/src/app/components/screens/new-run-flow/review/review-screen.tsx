@@ -46,8 +46,8 @@ import { templateSource } from "../steps/shape/shape-sources";
 import { useLoaded } from "../steps/shape/use-loaded";
 import { StepShell, useAnnounce } from "../steps/step-shell";
 import { BLOCKERS_ID, BlockerList } from "./blocker-list";
+import { mcpRefusalFixes } from "./mcp-refusal-fix";
 import { buildBlockers, groupsBlockedBy, missingSetup } from "./blockers";
-import { localMcpConflicts, useHarnessNames } from "../steps/tools/local-mcp";
 import { WallsApplyLine } from "../steps/tools/totals";
 import { chosenPreset, presetUnavailable } from "../steps/tools/wall-preset-picker";
 import { rememberedPreset, useWallPresets } from "../steps/tools/use-wall-presets";
@@ -137,7 +137,6 @@ export function ReviewScreen({ location, go, onLaunch, ownDriveIds }: ReviewScre
   // A refused window on the Mac is cleared here too (a level raised on Access refuses it), and the draft is checked again.
   useClearRefusedWindow({ field: checks.preflightField, text: checks.preflightError });
   const template = useTemplateNeeds(draft.origin, draft.intent);
-  const harnessNames = useHarnessNames();
   const gateway = useUIGateway();
   const shell = useShellSetupStatus();
   // One read of the person's walls for the Access group and the policy card, so their host counts always agree.
@@ -166,6 +165,8 @@ export function ReviewScreen({ location, go, onLaunch, ownDriveIds }: ReviewScre
   const create = keepDrives.catalogue?.create;
   // The unit the run is picked to run in, read again at each check: an offer, a waiting request or an approval changes the blocker.
   const runIn = useRunIn();
+  // A credential refusal is not a blocker: Launch's own refusal opens the provider's sign-in door.
+  const refusal = checks.preflightError === null || checks.preflightRefusal ? null : { text: checks.preflightError, reason: checks.preflightReason, field: checks.preflightField };
   const inputs = {
     issues,
     runIn: runInBlocker(draft.intent.run_in, runIn.choices, runIn.list),
@@ -176,12 +177,10 @@ export function ReviewScreen({ location, go, onLaunch, ownDriveIds }: ReviewScre
     keptReadFailed: !!draft.intent.machine && keptRead.status === "failed",
     templateNeeds: template.needs,
     templateUnread: template.unread,
-    // A credential refusal is not a blocker: Launch's own refusal opens the provider's sign-in door.
-    refusal: checks.preflightError === null || checks.preflightRefusal ? null : { text: checks.preflightError, reason: checks.preflightReason, field: checks.preflightField },
+    refusal,
     gatewayOff: isServer(draft.intent) && gateway.on === false,
     setupItems: missingSetup(pre ?? (checks.preflightRefusal && { setup_items: checks.preflightRefusal.setupItems }), checks.preview.result),
-    localMcp: localMcpConflicts(pre?.access ?? checks.preview.result?.access, draft.intent),
-    harnessLabel: (id: string) => harnessNames.get(id) ?? id,
+    refusalFixes: mcpRefusalFixes(refusal, pre?.access ?? checks.preview.result?.access, draft.intent),
     wallPreset: presetId && presetId !== "open" ? { name: presetName, unavailable: presetGone } : undefined,
   };
   // An answer the server gave for this draft that is now over a minute old, as against no answer yet.
@@ -271,7 +270,7 @@ export function ReviewScreen({ location, go, onLaunch, ownDriveIds }: ReviewScre
       }}
     >
       <Notices poolName={pool} slots={pre?.runner_pool_slots} applied={pre?.resources_applied} askedByYou={changedFromOrigin(draft, ["resources"])} warnings={pre?.warnings} warningContext={pre?.warning_context} diskCut={!!pre?.main_drive?.clamped_by && pre.main_drive.clamped_by !== "policy"} wallsLeftOut={wallsLeftOut} ungoverned={checks.preview.result?.ungoverned} />
-      <BlockerList blockers={blockers} go={(loc: NewRunLocation) => go(loc)} onCheckAgain={issues.length ? undefined : checkAgain} onAdd={setAddingSecret} onRequestElevation={setAsking} checking={checks.preflighting} />
+      <BlockerList blockers={blockers} go={(loc: NewRunLocation) => go(loc)} onCheckAgain={issues.length ? undefined : checkAgain} onAdd={setAddingSecret} onRequestElevation={setAsking} onEdit={(apply) => dispatch({ type: "edit", apply })} checking={checks.preflighting} />
       <ElevationRequestDialog open={!!asking} onOpenChange={(o) => !o && setAsking(undefined)} unitId={asking?.unitId} offers={asking ? [asking.offer] : undefined} onSent={() => runIn.reload()} />
       {addingSecret && (
         <AddTokenDialog

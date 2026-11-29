@@ -111,6 +111,7 @@ var Table = []Entry{
 	{Struct: StructSandboxSpec, Field: "Namespace", Class: ClassExempt, Rule: RuleExempt, Variant: "the runs namespace of the run's pool membership; a runner that does not serve it refuses the create"},
 	{Struct: StructSandboxSpec, Field: "ConfinementClass", Class: ClassExempt, Rule: RuleExempt},
 	{Struct: StructSandboxSpec, Field: "Resources", Class: ClassExempt, Rule: RuleExempt, Variant: "checked against the advertised capacity"},
+	{Struct: StructSandboxSpec, Field: "Resources", Path: "GPU", Class: ClassExempt, Rule: RuleRefuse, Reason: ReasonPlacementCapability, Variant: "a GPU kind, no credential: a GPU is handed in only by the organisation's own executor, and no runner is bound a GPU run, so a set one is refused"},
 	{Struct: StructSandboxSpec, Field: "Interactive", Class: ClassExempt, Rule: RuleExempt},
 	{Struct: StructSandboxSpec, Field: "DesktopSignins", Class: ClassExempt, Rule: RuleRefuse, Reason: ReasonPlacementCapability, Variant: "a boolean, no credential: it mounts the person's sign-in store, a tmpfs. Sign-ins run on the organisation's own Docker runner only (signinTarget gives a runner or pool run none), so a set one is refused"},
 	{Struct: StructSandboxSpec, Field: "DesktopSignInsOff", Class: ClassExempt, Rule: RuleExempt, Variant: "a boolean, no credential: the admin's Not allowed for a VM desktop's sign-ins, which only narrows the run"},

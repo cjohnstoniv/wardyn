@@ -50,6 +50,8 @@ func (w *Writer) Add(h Header, content io.Reader) error {
 		return fmt.Errorf("%w: entry %d %q is outside the carried roots", ErrArchiveRefused, w.d.entries, h.Path)
 	case Excluded(h.Path, w.exclude):
 		return fmt.Errorf("%w: entry %d %q is left out of the move", ErrArchiveRefused, w.d.entries, h.Path)
+	case h.Type == TypeSymlink && ExcludedEntry(h.Path, h.Type, w.exclude):
+		return nil // a symlink the set leaves out by its type and place is dropped, not carried
 	}
 	h.Mode &= 0o777
 	th := &tar.Header{Name: h.Path, Mode: h.Mode, Format: tar.FormatPAX}

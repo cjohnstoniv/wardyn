@@ -920,6 +920,9 @@ func (s *Server) internalAuth(next http.Handler) http.Handler {
 		if !ok || s.refuseRelayBinding(s.decisionGate(w, r, claims), r, claims, run) || s.refuseUnverifiedPeer(s.decisionGate(w, r, claims), r, claims) {
 			return
 		}
+		if s.refusePriorEpochToken(w, r, claims) {
+			return
+		}
 		next.ServeHTTP(w, r.WithContext(contextWithLiveRun(r.Context(), run)))
 	})
 }

@@ -5,7 +5,9 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -142,5 +144,99 @@ func TestMCPSandboxRoutesByClassAndRef(t *testing.T) {
 	}
 	if err := o.StopMCPProxies(ctx, other.Ref); err != nil {
 		t.Errorf("StopMCPProxies on a substrate without MCP proxies = %v, want nil", err)
+	}
+}
+
+// mcpPair is two executors that both run MCP sandboxes of class CC1, so only the id's executor tells them apart.
+func mcpPair() (a, b *mcpSubstrate, o *Orchestrator) {
+	container := []types.MachineKind{types.MachineContainer}
+	a = &mcpSubstrate{fakeSubstrate: &fakeSubstrate{name: "a", classes: []types.ConfinementClass{types.CC1}}, kinds: container}
+	b = &mcpSubstrate{fakeSubstrate: &fakeSubstrate{name: "b", classes: []types.ConfinementClass{types.CC1}}, kinds: container}
+	return a, b, New(a, b)
+}
+
+// TestMCPRoutesToPoolExecutor: a pooled run's sandbox calls reach the executor the id names, also when the class
+// would route to another one first.
+func TestMCPRoutesToPoolExecutor(t *testing.T) {
+	ctx := context.Background()
+	a, b, o := mcpPair()
+	id := runner.MCPSandboxID{RunID: uuid.New(), Ordinal: 2, Class: types.CC1, Executor: "b"}
+	if _, err := o.CreateMCPSandbox(ctx, runner.MCPSandboxSpec{ID: id}); err != nil {
+		t.Fatalf("CreateMCPSandbox: %v", err)
+	}
+	if err := o.StartMCPSandbox(ctx, id); err != nil {
+		t.Fatalf("StartMCPSandbox: %v", err)
+	}
+	if _, err := o.MCPSandboxStatus(ctx, id); err != nil {
+		t.Fatalf("MCPSandboxStatus: %v", err)
+	}
+	if err := o.KillMCPSandbox(ctx, id); err != nil {
+		t.Fatalf("KillMCPSandbox: %v", err)
+	}
+	for name, got := range map[string][]runner.MCPSandboxID{"creates": b.creates, "starts": b.starts, "statuses": b.statuses, "kills": b.kills} {
+		if !slices.Equal(got, []runner.MCPSandboxID{id}) {
+			t.Errorf("b %s = %v, want [%v]", name, got, id)
+		}
+	}
+	if n := len(a.creates) + len(a.starts) + len(a.statuses) + len(a.kills); n != 0 {
+		t.Errorf("executor a got %d calls for a sandbox of executor b", n)
+	}
+}
+
+// TestMCPRoutesUnpooledByClass: an id with no executor routes by its class, to the first substrate that enforces it.
+func TestMCPRoutesUnpooledByClass(t *testing.T) {
+	ctx := context.Background()
+	a, b, o := mcpPair()
+	id := runner.MCPSandboxID{RunID: uuid.New(), Ordinal: 0, Class: types.CC1}
+	if _, err := o.CreateMCPSandbox(ctx, runner.MCPSandboxSpec{ID: id}); err != nil {
+		t.Fatalf("CreateMCPSandbox: %v", err)
+	}
+	if err := o.KillMCPSandbox(ctx, id); err != nil {
+		t.Fatalf("KillMCPSandbox: %v", err)
+	}
+	if !slices.Equal(a.creates, []runner.MCPSandboxID{id}) || !slices.Equal(a.kills, []runner.MCPSandboxID{id}) {
+		t.Errorf("a creates %v kills %v, want the id on both", a.creates, a.kills)
+	}
+	if len(b.creates)+len(b.kills) != 0 {
+		t.Errorf("b got creates %v kills %v, want none", b.creates, b.kills)
+	}
+}
+
+// TestMCPUnknownExecutorRefused: an executor that is not one of this deployment's answers ErrExecutorUnavailable
+// naming it, and no substrate is called.
+func TestMCPUnknownExecutorRefused(t *testing.T) {
+	ctx := context.Background()
+	a, b, o := mcpPair()
+	id := runner.MCPSandboxID{RunID: uuid.New(), Class: types.CC1, Executor: "gone"}
+	calls := map[string]error{}
+	_, calls["create"] = o.CreateMCPSandbox(ctx, runner.MCPSandboxSpec{ID: id})
+	calls["start"] = o.StartMCPSandbox(ctx, id)
+	calls["kill"] = o.KillMCPSandbox(ctx, id)
+	_, calls["status"] = o.MCPSandboxStatus(ctx, id)
+	for name, err := range calls {
+		if !errors.Is(err, runner.ErrExecutorUnavailable) || !strings.Contains(err.Error(), `"gone"`) {
+			t.Errorf("%s = %v, want ErrExecutorUnavailable naming \"gone\"", name, err)
+		}
+	}
+	if n := len(a.creates) + len(a.starts) + len(a.kills) + len(a.statuses) + len(b.creates) + len(b.starts) + len(b.kills) + len(b.statuses); n != 0 {
+		t.Errorf("%d substrate calls for an unknown executor, want 0", n)
+	}
+}
+
+// TestKillRunMCPFansOutWithoutAdvertising: the run-wide kill reaches an executor that advertises no MCP sandbox
+// kind now, since one whose advertising follows a live check may still hold the run's sandboxes.
+func TestKillRunMCPFansOutWithoutAdvertising(t *testing.T) {
+	ctx := context.Background()
+	on := &mcpSubstrate{fakeSubstrate: &fakeSubstrate{name: "docker", classes: []types.ConfinementClass{types.CC1}},
+		kinds: []types.MachineKind{types.MachineContainer}}
+	off := &mcpSubstrate{fakeSubstrate: &fakeSubstrate{name: "k8s", classes: []types.ConfinementClass{types.CC1}}}
+	runID := uuid.New()
+	if err := New(on, off).KillRunMCPSandboxes(ctx, runID); err != nil {
+		t.Fatalf("KillRunMCPSandboxes: %v", err)
+	}
+	for _, m := range []*mcpSubstrate{on, off} {
+		if !slices.Equal(m.runKills, []uuid.UUID{runID}) {
+			t.Errorf("%s run kills = %v, want [%s]", m.name, m.runKills, runID)
+		}
 	}
 }

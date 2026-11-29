@@ -48,6 +48,7 @@ const (
 	reasonRevivePastEnd                     = "revive_past_end"                       // the run has passed its scheduled end; extend it first
 	reasonReviveMaxAge                      = "revive_max_age"                        // the run has reached its maximum age, which no extension moves; start a new run
 	reasonReviveEndedTaskRun                = "revive_ended_task_run"                 // a task run's agent cannot be started again once it has ended
+	reasonReviveGPUAgentStart               = "revive_gpu_agent_start"                // a GPU run's stopped agent is not started again
 	reasonReviveRebootAgentStopped          = "revive_reboot_agent_stopped"           // the run was lost to a reboot; only its own page can start its agent again
 	reasonReviveEndedAgentStopped           = "revive_ended_agent_stopped"            // the run has ended and its agent is stopped; only its own page can start it again
 	reasonReviveUnknownLostReason           = "revive_unknown_lost_reason"            // the run's lost_reason is not one revive recognizes
@@ -60,6 +61,7 @@ const (
 	reasonReviveAdminRestartCountInvalid    = "revive_admin_restart_count_invalid"    // run_ids named none, or more than the bulk maximum
 	reasonReviveProxyWindowStoreUnavailable = "revive_proxy_window_store_unavailable" // this store cannot list run proxy releases
 	reasonRunCapacityStoreUnavailable       = "run_capacity_store_unavailable"        // this store cannot report fleet capacity
+	reasonRevivePausedByPerson              = "revive_run_paused"                     // a person paused the run with its agent stopped; only Resume starts it
 )
 
 // reasonReviveRunnerUpdateNeeded: a container run on a connected Docker runner older than 0.10.0-rc.20

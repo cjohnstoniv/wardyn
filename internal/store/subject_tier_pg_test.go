@@ -28,7 +28,7 @@ func TestPG_CeilingAndDriveRankOneWay(t *testing.T) {
 
 	sub, email := "k3sub-"+uniq, "k3-"+uniq+"@example.com"
 	gLow, gHigh, gTie := "k3glow-"+uniq, "k3ghigh-"+uniq, "k3gtie-"+uniq
-	utype := "k3type-" + uniq
+	utype := seedSubjectUserType(t, st, "k3type")
 
 	// role -> (subject row, name). Names sort so that the INTENDED winner is
 	// never the alphabetically first candidate unless name is the deciding key.

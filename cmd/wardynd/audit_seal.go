@@ -168,7 +168,7 @@ func (r sealingRecorder) Record(ctx context.Context, ev types.AuditEvent) error 
 	}
 	slog.WarnContext(ctx, "wardynd: a subject's audit key could not be had; the row is held in the audit spool sealed under the pending key and is re-sealed by the drain",
 		slog.String("action", ev.Action))
-	return r.spool.Append(sealed)
+	return r.spool.AppendCtx(ctx, sealed)
 }
 
 func (r sealingRecorder) record(ctx context.Context, ev types.AuditEvent) error {

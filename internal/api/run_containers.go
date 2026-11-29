@@ -241,6 +241,21 @@ func (s *Server) stepContainersRecording(f *runFold, _ *foldRecorder) bool {
 	return !ref.write(s, f.w, f.r)
 }
 
+// extraContainersBeforeReadbackMsg is the request_field_unavailable sentence for extras while the hold is on.
+const extraContainersBeforeReadbackMsg = "Extra containers are not available while this deployment starts an agent only after the run's proxy confirms its policy (WARDYN_START_AFTER_READBACK=on): an extra container starts with the sandbox, before that. Start the run without extra containers, or ask an admin to turn the setting off."
+
+// stepContainersReadback refuses extras while WARDYN_START_AFTER_READBACK is on (run_start_after_readback.go): an
+// extra's command, or its image's own entrypoint, starts with the pod, with the work folder and the run's drives
+// mounted, and nothing holds it until the proxy confirms the run's policy. Dispatch refuses them again.
+func (s *Server) stepContainersReadback(f *runFold, _ *foldRecorder) bool {
+	if !s.cfg.StartAfterReadback || len(f.req.Containers) == 0 {
+		return true
+	}
+	ref := runError(http.StatusUnprocessableEntity, reasonRequestFieldUnavailable, extraContainersBeforeReadbackMsg)
+	ref.body.Field = "containers"
+	return !ref.write(s, f.w, f.r)
+}
+
 // stampRunContainers writes the extras on a run.create datum, and marks the row image_admission_exempt when an
 // operator's or the break-glass admin's run carries any, as markImageAdmissionExempt marks a member image: each
 // extra's image is the launcher's choice, which admission does not check for them.

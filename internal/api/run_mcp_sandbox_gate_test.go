@@ -357,7 +357,7 @@ func TestDispatchMCP_RemoteOnlyGolden(t *testing.T) {
 }
 
 // TestSetupFeatures_MCPOwnSandbox: mcp_own_sandbox is the switch; local_mcp_servers is the switch, a site
-// config that could be read and the organisation's setting together; mcp_local_servers always reads false.
+// config that could be read and the organisation's setting together.
 func TestSetupFeatures_MCPOwnSandbox(t *testing.T) {
 	for _, tc := range []struct {
 		flag             string
@@ -366,7 +366,7 @@ func TestSetupFeatures_MCPOwnSandbox(t *testing.T) {
 	}{{"", true, false, false}, {"1", false, true, false}, {"1", true, true, true}} {
 		t.Setenv(envMCPOwnSandbox, tc.flag)
 		f := setupFeatures(false, false, tc.localMCP)
-		if f.MCPOwnSandbox != tc.ownSandbox || f.LocalMCPServers != tc.both || f.MCPLocalServers {
+		if f.MCPOwnSandbox != tc.ownSandbox || f.LocalMCPServers != tc.both {
 			t.Errorf("%+v: %+v", tc, f)
 		}
 	}
@@ -376,11 +376,10 @@ func TestSetupFeatures_MCPOwnSandbox(t *testing.T) {
 		srv := carrierServer(t, localMCPSite(setting), nil, nil)
 		_, m := getJSON(t, srv, "/api/v1/setup/status", memberCookie(t))
 		var features struct {
-			Own   bool  `json:"mcp_own_sandbox"`
-			Local bool  `json:"local_mcp_servers"`
-			Old   *bool `json:"mcp_local_servers"`
+			Own   bool `json:"mcp_own_sandbox"`
+			Local bool `json:"local_mcp_servers"`
 		}
-		if err := json.Unmarshal(m["features"], &features); err != nil || !features.Own || features.Local != want || features.Old == nil || *features.Old {
+		if err := json.Unmarshal(m["features"], &features); err != nil || !features.Own || features.Local != want {
 			t.Errorf("setting %q: features %s", setting, m["features"])
 		}
 	}

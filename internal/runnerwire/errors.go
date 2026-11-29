@@ -33,6 +33,7 @@ const (
 	CodeNarrowNotListening   Code = "narrow_not_listening"
 	CodeNarrowNotSent        Code = "narrow_not_sent"
 	CodeNarrowUncertain      Code = "narrow_uncertain"
+	CodeAgentDirNotMounted   Code = "agent_dir_not_mounted"
 	CodeTeardownConfirming   Code = "teardown_confirming"
 	CodeRefused              Code = "refused"
 	CodeInternal             Code = "internal"
@@ -60,6 +61,7 @@ var codeSentinels = []struct {
 	{CodeNarrowNotListening, runner.ErrNarrowNotListening},
 	{CodeNarrowNotSent, runner.ErrNarrowNotSent},
 	{CodeNarrowUncertain, runner.ErrNarrowUncertain},
+	{CodeAgentDirNotMounted, runner.ErrAgentDirNotMounted},
 	// Last, so a chain that also holds an earlier sentinel keeps that code. An organisation older than this
 	// code reads it as internal (Err), the answer it had before.
 	{CodeTeardownConfirming, runner.ErrTeardownConfirming},

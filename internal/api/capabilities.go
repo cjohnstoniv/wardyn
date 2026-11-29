@@ -183,7 +183,7 @@ const (
 	featureInbound = "inbound"
 )
 
-var featureValues = []string{featureSSHKey, featureAPIToken, featureCustomComponent, featureServiceAttach, featureSelfHostRunner, featureInbound}
+var featureValues = []string{featureSSHKey, featureAPIToken, featureCustomComponent, featureServiceAttach, featureSelfHostRunner, featureInbound, featureGPU}
 
 // capabilityKinds is the closed set, in the order the admin surface shows them.
 var capabilityKinds = []string{capEgressHost, capSecret, capWorkspace, capImage, capAgent, capWorkspaceProvider, capModelProvider, capFeature, capPolicy, capComponent}
@@ -580,6 +580,14 @@ type capBatch struct {
 	// full table. A map because the store call is keyed by capability and a
 	// resolution can ask about more than one (egress_host, then secret).
 	groupDeny map[string][]types.CapabilityGrant
+
+	// sponsorRead is whether the first decide has read the identity's service row. sponsorID is the sponsor of
+	// a capped service, as values (nil when the request is not a capped service's); sponsorErr is why they
+	// could not be read; sponsor is the batch their access answers from (service_sponsor_cap.go).
+	sponsorRead bool
+	sponsorID   *sponsorIdentity
+	sponsorErr  error
+	sponsor     *capBatch
 }
 
 // newCapBatch snapshots the store-free inputs decide needs before it ever
@@ -664,6 +672,9 @@ func (b *capBatch) decide(ctx context.Context, kind string, dir capDirection, va
 	ok := r.steps(ctx, dir == capWidening)
 	if r.err != nil {
 		return false, r.err // never an answer the store could not back
+	}
+	if ok {
+		return b.sponsorDecide(ctx, kind, dir, value) // a capped service's sponsor must allow it too
 	}
 	return ok, nil
 }

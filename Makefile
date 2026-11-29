@@ -256,13 +256,15 @@ test-race-pg-store: ## Race pass over the Postgres-gated proofs that need no int
 	go test -race -p 1 -count=1 -timeout 30m -run 'TestWorker_(TwoWorkersDeliver100RowsExactlyOnce|ExpiredLeaseIsReclaimedAndAStaleFinaliserLoses)' ./internal/notify/...
 	go test -race -p 1 -count=1 -timeout 30m -run 'TestPGStore_(EraseWithAPausedStreamAndAnInMemoryWriter|InMemorySaveDoesNotWaitBehindUploads)' ./internal/recording/...
 	go test -race -p 1 -count=1 -timeout 30m -run 'TestStoreMode_|TestMigrate_ToLocal|TestRecordLoginGroups_WaitsForAnAssignmentWrite|TestDelete_IfRevisionKeepsARowReplacedWhileItWaited' ./internal/secretstore/...
+	go test -race -p 1 -count=1 -timeout 30m -run 'TestClaimHolderSerializesWithInventory_PG' ./internal/store/...
 
 test-race-pg-api: ## Race pass over the Postgres-gated proofs of internal/api and cmd/wardynd (needs WARDYN_TEST_PG)
 	@echo "Running the Postgres-gated concurrency proofs under the race detector, api half (requires WARDYN_TEST_PG)..."
-	go test -race -p 1 -count=1 -timeout 30m -run 'TestPG_.*(Concurrent|Supersede)|TestPG_WriteBegunBeforeAnErase|TestPG_CreateWait_|TestPG_MaskErasure|TestRecordingOutputPG_|TestPG_TokenEventStreamOutlivesABrowserSignOutAndEndsOnARevoke|TestPG_ServiceTokenEventStreamEndsOnItsSponsorsRevokeUnderABackwardClockStep|TestPG_ServiceTokenMintBehindAnInFlightRevokeOfItsSponsorIsRefused|TestPG_GovernanceChanges_(RenameSeesAnAssignmentApprovedWhileItWaits|AssignmentWritesWaitForTheProfileGraph)|TestComponents_ConcurrentOrgMCPKeyCollisionSavesOne|TestHALivePG_|TestInvitation_ConcurrentClaimsMintOneToken|TestMaskManifest_Fence|TestMaskPipe_PG_AnAttachRelaysAtBandwidthNotAtTheReadRate|TestPGUploadRecording_|TestRelay_RecordingUploadReadDeadline|TestRunOutputPG_|TestRecoverRunOutputPG_|TestSCIM(GroupRemovalSweeperWaitsForAnAddInFlight|GroupRemovalOlderCompletionLeavesTheNewerRemoval|SweeperPurgesOnceAcrossInstances|OwedRefusalRowLandsOnceForTwoDrainers)|TestServiceIdentity_TokenCapHoldsInTheStore|TestViaOrg_|TestRunnerAdmissionPG_LossClaimHoldsNoRunnerLockWhileItWaitsForTheRun|TestCredentialDeliveryWrite_DirectSaveStaleAgainstAConcurrentWrite|TestUnitAdminDecisionSerializesScopeWrites|TestPG_OrgRunnerRemovalWaitsOnTheTargetLockAndRefusesAGovernedPool|TestPG_WorkloadSweep_RetriesALapsedLaunch|TestGatewayAudience_Concurrent|TestCreateRunKeyConcurrent|TestPG_CLISession_(DemotionSweepWaitsOnTheSessionLock|RevokeOfAReplacedAccessTokenStillEndsTheSession)|TestForcedRetry_TwoReplicasOneSuccessRow|TestServiceIdentity_Held(WriteStoresNoCredentialAfterRetire|RunCreateWritesNoRunAfterSuspension)|TestReadySweepPG_FreshAndResumedSessionsKeepAKeptSandbox|TestIssuerPortalRemoteOpening_|TestUIRelayIssuerPortal_|TestUIRenewal_|TestUIIssuerPortal_|TestUITicket_RedeemedOnlyAgainstMintingGrant_PG|TestUIDesktopIssuerPortal_|TestRunEventsIssuerPortal_|TestAttachIssuerPortal_|TestPortalPurge_TombstoneWithLiveGrantRefusedOnTicketAndRelay_PG|TestPortalPin_ReparentOutCutsTicketRelayAndStream_PG|TestPortalDisable_OpenStreamsEndAtGrantExpiry|TestStreamCut_|TestPortalExchange_(ChangeWaitsForLocked(Grant|Identity)Write|FailedLockObservationCleansUp)_PG|TestPG_DriveFence_|TestPortalSuspend_(BetweenIdentityAndGrantCommits|AuditStepsRecordOnce)_PG|TestOutageWindows_DatabaseStop45s_PG' ./internal/api/...
+	go test -race -p 1 -count=1 -timeout 30m -run 'TestPG_.*(Concurrent|Supersede)|TestPG_WriteBegunBeforeAnErase|TestPG_CreateWait_|TestPG_MaskErasure|TestRecordingOutputPG_|TestPG_TokenEventStreamOutlivesABrowserSignOutAndEndsOnARevoke|TestPG_ServiceTokenEventStreamEndsOnItsSponsorsRevokeUnderABackwardClockStep|TestPG_ServiceTokenMintBehindAnInFlightRevokeOfItsSponsorIsRefused|TestPG_GovernanceChanges_(RenameSeesAnAssignmentApprovedWhileItWaits|AssignmentWritesWaitForTheProfileGraph)|TestComponents_ConcurrentOrgMCPKeyCollisionSavesOne|TestHALivePG_|TestInvitation_ConcurrentClaimsMintOneToken|TestMaskManifest_Fence|TestMaskPipe_PG_AnAttachRelaysAtBandwidthNotAtTheReadRate|TestPGUploadRecording_|TestRelay_RecordingUploadReadDeadline|TestRunOutputPG_|TestRecoverRunOutputPG_|TestSCIM(GroupRemovalSweeperWaitsForAnAddInFlight|GroupRemovalOlderCompletionLeavesTheNewerRemoval|SweeperPurgesOnceAcrossInstances|OwedRefusalRowLandsOnceForTwoDrainers)|TestServiceIdentity_TokenCapHoldsInTheStore|TestViaOrg_|TestRunnerAdmissionPG_LossClaimHoldsNoRunnerLockWhileItWaitsForTheRun|TestCredentialDeliveryWrite_DirectSaveStaleAgainstAConcurrentWrite|TestUnitAdminDecisionSerializesScopeWrites|TestPG_OrgRunnerRemovalWaitsOnTheTargetLockAndRefusesAGovernedPool|TestPG_WorkloadSweep_RetriesALapsedLaunch|TestGatewayAudience_Concurrent|TestCreateRunKeyConcurrent|TestPG_CLISession_(DemotionSweepWaitsOnTheSessionLock|RevokeOfAReplacedAccessTokenStillEndsTheSession)|TestForcedRetry_TwoReplicasOneSuccessRow|TestServiceIdentity_Held(WriteStoresNoCredentialAfterRetire|RunCreateWritesNoRunAfterSuspension)|TestReadySweepPG_FreshAndResumedSessionsKeepAKeptSandbox|TestIssuerPortalRemoteOpening_|TestUIRelayIssuerPortal_|TestUIRenewal_|TestUIIssuerPortal_|TestUITicket_RedeemedOnlyAgainstMintingGrant_PG|TestUIDesktopIssuerPortal_|TestRunEventsIssuerPortal_|TestAttachIssuerPortal_|TestPortalPurge_TombstoneWithLiveGrantRefusedOnTicketAndRelay_PG|TestPortalPin_ReparentOutCutsTicketRelayAndStream_PG|TestPortalDisable_OpenStreamsEndAtGrantExpiry|TestStreamCut_|TestPortalExchange_(ChangeWaitsForLocked(Grant|Identity)Write|FailedLockObservationCleansUp)_PG|TestPG_DriveFence_|TestPortalSuspend_(BetweenIdentityAndGrantCommits|AuditStepsRecordOnce)_PG|TestOutageWindows_DatabaseStop45s_PG|TestRecover_RacesLoseRun_PG' ./internal/api/...
 	go test -race -p 1 -count=1 -timeout 30m -v -run 'TestServiceGrant_.*_TwoServers_PG|TestServiceGrant_TokenInvisibleUntilRowCommits_PG|TestServiceGrant_SettleReturnsCanonicalRow_PG|TestServiceGrant_MintRowMasksTargetAndData_PG' ./internal/api/...
 	go test -race -p 1 -count=1 -timeout 30m -run 'TestPG_RevocationBeforeCookiePoolWaitDoesNotLoseCutoff|TestPG_Issue(Waits|Racing)|TestLeaderGo_(AuditEnsureRunsOnOneReplica|RecordingSweepRunsOnOneReplica)|TestBootKeyCreate_TwoConcurrentBootsEndOnOneKey|TestLoadHopTLS_TwoConcurrentFirstBootsEndOnOneCA|TestStampLoginGroups_GivesUpOnAHeldAssignmentLock|TestTwoBootsEndOnOneKey|TestDefaultPool_ReaperTickBesideLifetimeLocks|TestRehearse_OnePostgresBackendOnTheTargetThroughoutARun|TestPG_ADOSharedSweep_TwoFirstBootsKeepATokenSavedBetween' ./cmd/wardynd/...
 	go test -race -p 1 -count=1 -timeout 30m -run 'TestPortalRegistration_ApprovalHoldsPinAndTypeThroughCommit_PG|TestPortalRegistry_ConcurrentRegistrationsSerialised_PG|TestServiceGrantCleanup_HeldDeleteLeavesRefreshAndHeartbeat_PG|TestServiceGrant_(RotateWhileMintPending|RecordOverlapsNeverCrossDestinations|EditDuringPendingResolveReturnsNoNewBearer|ListRemovalDuringPendingResolveRefused|PresetRunUnderServiceIdentity_NoCredentialPut|FirstLaunchAfterConfigureNoPriorMint|ProxyRenewsAcrossExpiry)_PG|TestMixedVersion_OldServerSaveKeepsServiceGrant|TestPortalIntroduction_StopAfterAppendReplaysSameIDToEverySink_PG' ./internal/api/... ./cmd/wardynd/...
+	go test -race -p 1 -count=1 -timeout 30m -run 'TestPeerDoorRefusesBadToken_PG|TestAttachStreamFromNonHolderReplica_PG|TestDecisionDedupe_TwoReplicasAtOnce_PG|TestMove_DestinationPolicyFreshMintsOnly_PG' ./internal/api/...
 
 test-docker: ## Run all Go tests with -tags docker
 	@echo "Running Go tests (-tags docker)..."
@@ -655,9 +657,11 @@ staticcheck-tagless:
 	@echo "Running staticcheck (tagless)..."
 	go run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) ./...
 
+# The -tags docker pass peaks closest to a hosted runner's memory and has lost the runner (#4247): a lower GOGC
+# makes the collector run sooner, beside CI's soft GOMEMLIMIT, trading some time for a lower peak. GOGC overrides it.
 staticcheck-docker:
 	@echo "Running staticcheck (-tags docker)..."
-	go run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) -tags docker ./...
+	GOGC=$${GOGC:-50} go run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) -tags docker ./...
 
 staticcheck-k8s:
 	@echo "Running staticcheck (-tags docker,k8s)..."
@@ -767,6 +771,7 @@ test-scripts: ## Daemon-free shell regression tests (scripts/test-*.sh)
 	./scripts/test-fetch-gate-tools.sh
 	./scripts/test-fixture-dates.sh
 	./scripts/test-forward-port-check.sh
+	./scripts/test-forward-port-arrive.sh
 	./scripts/test-gaps.sh --self-test
 	./scripts/test-gpl-source-offer.sh
 	./scripts/test-green-by-tree.sh
@@ -779,12 +784,14 @@ test-scripts: ## Daemon-free shell regression tests (scripts/test-*.sh)
 	./scripts/test-install-sh.sh
 	./scripts/test-k6-rerun-rate.sh
 	./scripts/test-kind-follow-main.sh
+	./scripts/test-kind-server-outage-walk.sh
 	./scripts/test-kind-sso-walk-log.sh
 	./scripts/test-lane-preflight.sh
 	./scripts/test-migration-numbers.sh
 	./scripts/test-multiarch-staged-refusal.sh
 	./scripts/test-narrate-speakable.sh
 	./scripts/test-nightly-migration-merge-check.sh
+	./scripts/test-ops-drive-restore.sh
 	./scripts/test-overlay-proof.sh
 	./scripts/test-rekey-fingerprint-check.sh
 	./scripts/test-release-check.sh
@@ -1363,6 +1370,10 @@ helm-lint: ## Lint + template-render both Helm charts (default + all-on values +
 	$$HA --set env.WARDYN_RECORDING_STORE=pg 2>&1 | grep -q 'ha.enabled needs the Kubernetes runner' || { echo 'chart no longer refuses ha.enabled without k8s.enabled: wardynd exits at boot on WARDYN_HA with the docker runner'; exit 1; }; \
 	out=$$($$HA $$K8S --set env.WARDYN_RECORDING_STORE=pg) || { echo 'ha.enabled with k8s.enabled, replicas=2 and the pg recording store no longer renders'; exit 1; }; \
 	echo "$$out" | grep -q 'replicas: 2$$' || { echo 'ha.enabled did not render replicas: 2'; exit 1; }; \
+	./scripts/check-ha-peer-egress.sh --self-test >/dev/null || { echo "scripts/check-ha-peer-egress.sh failed its own fixtures"; exit 1; }; \
+	echo "$$out" | ./scripts/check-ha-peer-egress.sh || { echo 'ha.enabled rendered no control-plane NetworkPolicy egress rule to this release'"'"'s control-plane pods on TCP port internal: every runner peer dial is dropped'; exit 1; }; \
+	solo=$$($$H $$K8S) || { echo 'the k8s.enabled render without ha.enabled no longer renders'; exit 1; }; \
+	echo "$$solo" | ./scripts/check-ha-peer-egress.sh && { echo 'the control-plane NetworkPolicy allows egress to the internal port without ha.enabled'; exit 1; }; \
 	echo "$$out" | grep -q 'kind: PodDisruptionBudget' || { echo 'ha.enabled rendered no PodDisruptionBudget'; exit 1; }; \
 	echo "$$out" | grep -q 'minAvailable: 1$$' || { echo 'the PodDisruptionBudget is not minAvailable: 1'; exit 1; }; \
 	echo "$$out" | grep -q 'podAntiAffinity:' || { echo 'ha.enabled rendered no pod anti-affinity'; exit 1; }; \

@@ -131,11 +131,17 @@ type Config struct {
 	// RunnerHub supplies durable runner admission and lifecycle callbacks.
 	// The server always supplies OrgURL and Lookup from its own configuration.
 	RunnerHub remote.HubConfig
-	// RunnerOnline reports whether a claimed runner holds a live authenticated session with this
-	// process. Nil defaults to Server.RunnerOnline, the runner hub's own view.
-	//
-	// ponytail: process-local. Under WARDYN_HA a replica that does not hold a runner's session
-	// answers offline for a runner attached to another; the upgrade is a shared presence read.
+	// RunnerPeer, under high availability, is this replica's peer address, the peer key and the internal CA, for
+	// reaching a registered runner whose session another replica holds (WARDYN_PEER_URL). Nil serves only the
+	// runners whose sessions this replica holds.
+	RunnerPeer *remote.PeerConfig
+	// RunnerOutputSinkCheck is the period of a runner output sink's lease and stall check under high
+	// availability (remote.Options.OutputSinkCheck). Zero is the package's 10 s; tests shorten it.
+	RunnerOutputSinkCheck time.Duration
+	// RunnerOnline reports whether a claimed runner is online. Nil defaults to Server.RunnerOnline: a live
+	// session admitted to READY on this replica's hub or, under high availability, on the replica the
+	// holder view names. Work only the session's holder does reads runnerHeldHere, this replica's hub
+	// alone, and never this hook.
 	RunnerOnline func(id uuid.UUID) bool
 	// AttachLocal (WARDYN_ATTACH_LOCAL, on by default) allows a person's CLI on their own runner's
 	// computer to attach to their run there (transport=local, attach_local.go), and tells such runners
@@ -267,6 +273,11 @@ type Config struct {
 	// is unconfigured, and the revoke-sessions route only mounts when it is
 	// set (see routes.go).
 	SessionRevocations oidc.SessionRevocations
+	// PortalRevocations is the same durable cutoff store for issuer portals alone, wired by cmd/wardynd
+	// whenever PortalIssuers is, with or without console sign-in. A portal exchange and a portal grant are
+	// checked on SessionRevocations when it is set, else on this; with neither, every portal exchange is
+	// refused, since a subject token issued before the person's suspension could not be told apart.
+	PortalRevocations oidc.SessionRevocations
 	// OperatorEmails is WARDYN_OIDC_OPERATOR_EMAILS, the legacy admin allowlist.
 	// internal/api no longer reads this field directly: requireOperator/isOperator
 	// (http.go) gate on the session's derived Role instead. The list still
@@ -600,8 +611,10 @@ type Config struct {
 	// CanonicalPushRepos (WARDYN_PUSH_HOLD_CANONICAL_REPOS; off by default in
 	// 0.10.0) stamps proxy.Config.CanonicalPushRepos on every new dispatch.
 	CanonicalPushRepos bool
-	// PushHoldRemovals (WARDYN_PUSH_HOLD_REMOVALS; off by default) stamps
-	// proxy.Config.PushHoldRemovals on every new dispatch.
+	// PushHoldRemovals (WARDYN_PUSH_HOLD_REMOVALS; on by default since 0.11.0)
+	// stamps proxy.Config.PushHoldRemovals on each new dispatch with review paths, in
+	// its policy or a push rule set (pushHoldRemovalsFor), and on a revive of a run
+	// stored without it that has review paths.
 	PushHoldRemovals bool
 	// EnvSecretPlaceholders / FileSecretPlaceholders (WARDYN_ENV_SECRET_PLACEHOLDERS,
 	// WARDYN_FILE_SECRET_PLACEHOLDERS; off by default in 0.10.0): an env_secret

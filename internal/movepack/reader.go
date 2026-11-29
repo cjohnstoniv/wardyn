@@ -13,6 +13,7 @@ import (
 	"hash"
 	"io"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -164,6 +165,11 @@ func (r *Reader) check(th *tar.Header) (Header, error) {
 	at := func(why string, args ...any) error {
 		return fmt.Errorf("%w: entry %d %q: %s", ErrArchiveRefused, r.index, th.Name, fmt.Sprintf(why, args...))
 	}
+	// checkPath below refuses the same names and more; this states the archive-path check in the
+	// standard form, before the name is used for anything.
+	if !filepath.IsLocal(th.Name) {
+		return Header{}, at("not a path inside the archive's root")
+	}
 	pax := 0
 	for k, v := range th.PAXRecords {
 		pax += len(k) + len(v) + 32
@@ -176,7 +182,7 @@ func (r *Reader) check(th *tar.Header) (Header, error) {
 	}
 	h := Header{Path: th.Name, Mode: th.Mode & 0o777}
 	switch th.Typeflag {
-	case tar.TypeReg, tar.TypeRegA: //nolint:staticcheck // an old writer's regular file is still one
+	case tar.TypeReg: // archive/tar reads an old writer's '\x00' regular file as TypeReg, or TypeDir under a trailing slash
 		h.Type, h.Size = TypeFile, th.Size
 	case tar.TypeDir:
 		h.Type, h.Path = TypeDir, strings.TrimSuffix(th.Name, "/")
@@ -212,7 +218,7 @@ func (r *Reader) check(th *tar.Header) (Header, error) {
 		return Header{}, at("does not sort after %q", r.last)
 	case !underAny(h.Path, r.roots):
 		return Header{}, at("outside the carried roots")
-	case Excluded(h.Path, r.o.Set.Exclude):
+	case ExcludedEntry(h.Path, h.Type, r.o.Set.Exclude):
 		return Header{}, at("a path the move leaves out")
 	}
 	if why := r.misplaced(h.Path); why != "" {
@@ -272,6 +278,10 @@ func (r *Reader) readManifest() error {
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&m); err != nil {
 		return fmt.Errorf("%w: the manifest does not parse: %v", ErrDigestMismatch, err)
+	}
+	// The line is that one object and its newline: anything else on it is a damaged trailer.
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("%w: the manifest line holds more than its object", ErrDigestMismatch)
 	}
 	if len(m.Skipped) > maxSkipped {
 		return fmt.Errorf("%w: over %d skipped files", ErrCarriedTooLarge, maxSkipped)

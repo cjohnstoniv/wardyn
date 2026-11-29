@@ -326,7 +326,7 @@ func (k *keepDriver) createImportedSandbox(ctx context.Context, spec runner.Sand
 	if err != nil {
 		return err
 	}
-	created, err := k.dynamic.Resource(sandboxesGVR).Namespace(plan.ns).Create(ctx, sb, metav1.CreateOptions{})
+	created, err := k.dynamic.Resource(sandboxesGVR).Namespace(plan.ns).Create(ctx, sb, metav1.CreateOptions{FieldValidation: metav1.FieldValidationStrict})
 	if err != nil {
 		return fmt.Errorf("k8s: create the agent's Sandbox: %w", err)
 	}

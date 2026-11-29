@@ -382,8 +382,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	runnerPeer, peerErr := loadRunnerPeer(bootCtx, f, bootKeys, hopRootsOf(feats.hop.caCertPEM()), *f.controlURL)
 	gtWrite, gtK8sSensor, err := groundtruthTokenDelivery(feats.hop)
-	if err != nil {
+	if err = errors.Join(peerErr, err); err != nil {
 		return err
 	}
 	warnPublicAPIDisabled(*f.adminToken, lm.enabled, feats.authn != nil)
@@ -489,6 +490,7 @@ func run() error {
 		ControlPlaneURL:      *f.controlURL,
 		ControlPlaneCAPEM:    feats.hop.caCertPEM(),
 		InternalMTLS:         mtls,
+		RunnerPeer:           runnerPeer,
 		RecordingStore:       feats.recStore,
 		OIDC:                 feats.authn,
 
@@ -510,7 +512,11 @@ func run() error {
 		// (the read side Middleware checks), given here to internal/api so the
 		// admin revoke-sessions endpoint has the write side. nil exactly when
 		// OIDC is unconfigured — sessionsRevocable's own nil-safe gate on both.
+		// PortalRevocations is the same store for issuer portals alone, wired
+		// with or without console sign-in, so a portal exchange always checks
+		// the person's suspension cutoff.
 		SessionRevocations:            sessionRevocationsFor(feats.authn, pool),
+		PortalRevocations:             portalRevocationsFor(portalIssuers, pool),
 		OperatorEmails:                splitCSV(*f.oidcOperatorEmails),
 		AllowEmailMappings:            *f.oidcAllowEmailMappings,
 		UnverifiedEmailCapGrantsMatch: f.unverifiedEmailGrants(),

@@ -72,7 +72,7 @@ func InsertAuditEvent(ctx context.Context, pool *pgxpool.Pool, ev *types.AuditEv
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // best-effort on the failure path
 	if replay, _ := ctx.Value(auditReplayKey{}).(bool); replay && ev.ID != uuid.Nil {
-		return insertReplayedAuditEvent(ctx, tx, ev, dataJSON, left)
+		return insertReplayedAuditEvent(ctx, tx, ev, dataJSON, left, decisionLookupFor(ctx, []*types.AuditEvent{ev}))
 	}
 	// The lock wait bound, the chain lock and the append go to the database together: the lock is held for one
 	// round trip less. Results are read strictly in order and the first error returns before Commit: a failed
@@ -123,12 +123,18 @@ const auditReadBackSQL = `SELECT COALESCE(prev_hash,''), COALESCE(row_hash,'') F
 // insertReplayedAuditEvent is InsertAuditEvent's body for a replayed event (WithAuditReplay): an event the
 // table already holds is not appended again, and ev carries the stored row's hashes. The lock wait bound, the
 // chain lock and the read-back go to the database together.
-func insertReplayedAuditEvent(ctx context.Context, tx pgx.Tx, ev *types.AuditEvent, dataJSON []byte, left time.Duration) error {
+//
+// A non-nil dec reads the stored row by run and id within the decision window instead (decisionReadBackSQL).
+func insertReplayedAuditEvent(ctx context.Context, tx pgx.Tx, ev *types.AuditEvent, dataJSON []byte, left time.Duration, dec *decisionReplay) error {
 	b := &pgx.Batch{}
 	wait, waitArg := db.AuditChainLockWaitSQL(left)
 	b.Queue(wait, waitArg)
 	b.Queue(lockAuditChainSQL, db.AuditChainLockKey)
-	b.Queue(auditReadBackSQL, ev.Time, ev.ID)
+	if dec != nil {
+		b.Queue(decisionReadBackSQL+" LIMIT 1", dec.args(*ev.RunID, []uuid.UUID{ev.ID})...)
+	} else {
+		b.Queue(auditReadBackSQL, ev.Time, ev.ID)
+	}
 	br := tx.SendBatch(ctx, b)
 	defer br.Close() //nolint:errcheck // closes the pipeline on every error path; a second Close is a no-op
 	if _, err := br.Exec(); err != nil {
@@ -138,7 +144,13 @@ func insertReplayedAuditEvent(ctx context.Context, tx pgx.Tx, ev *types.AuditEve
 		return fmt.Errorf("store: lock audit chain (waited up to %s; another transaction that inserted into audit_events may still be open): %w",
 			db.AuditChainLockTimeout, err)
 	}
-	err := br.QueryRow().Scan(&ev.PrevHash, &ev.RowHash)
+	var err error
+	var found storedDecision
+	if dec != nil {
+		err = br.QueryRow().Scan(found.dest()...)
+	} else {
+		err = br.QueryRow().Scan(&ev.PrevHash, &ev.RowHash)
+	}
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("store: look up a replayed audit event: %w", err)
 	}
@@ -146,7 +158,11 @@ func insertReplayedAuditEvent(ctx context.Context, tx pgx.Tx, ev *types.AuditEve
 		return fmt.Errorf("store: look up a replayed audit event: %w", cerr)
 	}
 	if err == nil {
-		// Already recorded: ev carries the stored row's hashes. Nothing was written, so the commit is read-only.
+		// Already recorded: ev carries the stored row's hashes (and, for a decision, the row itself). Nothing
+		// was written, so the commit is read-only.
+		if dec != nil {
+			found.applyTo(ev)
+		}
 		if err := tx.Commit(ctx); err != nil {
 			return fmt.Errorf("store: commit audit event: %w", err)
 		}

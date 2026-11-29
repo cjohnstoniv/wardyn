@@ -311,8 +311,8 @@ describe("who may use it", () => {
     expect(screen.getByText("lee@example.com")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Save who may use it" }));
     await waitFor(() => expect(setUsePolicyMock).toHaveBeenCalledWith("p-ci", 3, [POLICY.subjects[0], { subject_type: "user", subject: "lee@example.com" }]));
-    expect(await screen.findByText("Held for a second person.")).toBeInTheDocument();
-    expect(screen.getByText("Nothing changes until they approve it in Governance.")).toBeInTheDocument();
+    expect(await screen.findByText("Held for approval.")).toBeInTheDocument();
+    expect(screen.getByText("Nothing changes until it is approved in Governance.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Edit who may use it" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Save who may use it" })).toBeNull();
   });

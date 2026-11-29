@@ -31,6 +31,7 @@ vi.mock("../../../../lib/api/audit", async (importOriginal) => {
 import { HttpError } from "../../../../lib/api/core";
 import { fmtBytes } from "../../../../lib/format";
 import { RUN_COCKPIT } from "../../../wardyn/copy";
+import { MCP_ROW, MCP_SERVERS } from "../../../wardyn/copy/run-detail/mcp-servers";
 import { EgressWidget } from "./egress";
 import type { SpooledEgressDecision } from "../../../../lib/api/audit";
 import { FilesChangedWidget } from "./files-changed";
@@ -357,6 +358,27 @@ describe("EgressWidget", () => {
     expect(screen.getByText(RUN_COCKPIT.held(1))).toBeInTheDocument();
     expect(screen.getByText("pending")).toBeInTheDocument();
     expect(screen.getByText("api.github.com")).toBeInTheDocument();
+  });
+
+  it("labels a row a server's sandbox made, and only that row", () => {
+    const egress: SpooledEgressDecision[] = [
+      { id: "e1", time: new Date().toISOString(), domain: "docs.example.com", decision: "allow", mcp_sandbox: "docs-search" },
+      { id: "e2", time: new Date().toISOString(), domain: "api.anthropic.com", decision: "allow" },
+    ];
+    render(<EgressWidget egress={egress} />);
+    expect(screen.getAllByText(/^MCP: /)).toHaveLength(1);
+    expect(screen.getByText(MCP_ROW.chip("docs-search"))).toBeInTheDocument();
+  });
+
+  it("says a call to a server's stopped sandbox was refused, naming the server when the row does, and in the server's own words when it does not", () => {
+    const egress: SpooledEgressDecision[] = [
+      { id: "e1", time: new Date().toISOString(), domain: "docs.example.com", decision: "deny", mcp_relay_down: "docs-search" },
+      { id: "e2", time: new Date().toISOString(), domain: "files.example.com", decision: "deny", mcp_relay_down: "" },
+      { id: "e3", time: new Date().toISOString(), domain: "api.anthropic.com", decision: "allow" },
+    ];
+    render(<EgressWidget egress={egress} />);
+    expect(screen.getByText(MCP_ROW.refusedDown("docs-search"))).toBeInTheDocument();
+    expect(screen.getByText(MCP_SERVERS.LINE_FAILED)).toBeInTheDocument();
   });
 
   // B3 — the finding, written as the case that used to fail. The audit trail is

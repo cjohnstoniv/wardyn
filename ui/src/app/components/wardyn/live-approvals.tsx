@@ -40,6 +40,7 @@ import { ADO } from "../../lib/ado-entra-copy";
 import { APPROVALS } from "../../lib/approvals-copy";
 import { OIDC_HOLD_LANE, REAUTH_ROW, REAUTH_HEADING, REAUTH_SIGNED_IN_TOAST } from "./model-access-copy";
 import { OIDC_SIGN_IN } from "./copy/oidc-signin";
+import { aboveCap } from "./reason-dialog";
 import { useShellSetupStatus } from "./model-access-context";
 import { approvals as api } from "../../lib/api/approvals";
 import { HttpError, isAlreadyDecided } from "../../lib/api/core";
@@ -91,6 +92,8 @@ import {
   denyDialogCopy,
 } from "./copy";
 import { ScopeMenu, ReauthRow } from "./live-approvals-rows";
+import { mcpSandboxOf } from "../../lib/api/run-mcp";
+import { MCP_ROW } from "./copy/run-detail/mcp-servers";
 import { deriveBanner, deriveTitle } from "../screens/approvals";
 
 const POLL_MS = 2000;
@@ -244,10 +247,13 @@ export function LiveApprovals({
   // audit log) — but Approve's non-default scopes (picked from the caret)
   // decide immediately too, same reasoning, one click either way.
   const [denyTarget, setDenyTarget] = React.useState<DenyTarget | null>(null);
+  // Rows with a decision outstanding: the ref is what a send checks; the state mirrors it so each row renders its own.
+  const inFlight = React.useRef(new Set<string>());
+  const [busyRows, setBusyRows] = React.useState<ReadonlySet<string>>(new Set());
   // Rulebook §7: `disabled` already follows `busy` immediately per-row below
-  // (`busy === a.id`) — only the spinner needs deferring, so only showSpinner
+  // (`busyRows.has(a.id)`) — only the spinner needs deferring, so only showSpinner
   // is read from the hook.
-  const { showSpinner: decidingSpinner } = useDeferredBusy(busy !== null);
+  const { showSpinner: decidingSpinner } = useDeferredBusy(busy !== null || busyRows.size > 0);
   // A failed poll must not fall silently back to the last
   // snapshot, which for an empty snapshot would render the SAME affirmative
   // "Watching for…" idle text as a confirmed-empty poll — the one state where
@@ -260,74 +266,113 @@ export function LiveApprovals({
   // its dependency list would rebuild the poll on every tick that changed a row.
   const lastReauthIDs = React.useRef<string[]>([]);
 
+  // The newest approvals answer received, kept apart from the rendered rows so a decision can be checked against the
+  // latest cap before React has rendered it. Each refresh takes a number when it starts, and its result (the rows, the
+  // deny-target filter, the poll warning, lifted refusals and the re-auth history; for a failed read, the warning only)
+  // lands only when its number is above the last one that landed, so an older late result never undoes a newer one.
+  // A click whose handler runs before the answer has returned is covered by the server's own check only.
+  const latestRows = React.useRef<ApprovalRequest[]>([]);
+  const refreshSeq = React.useRef(0);
+  const landedSeq = React.useRef(0);
+  // Refused rows, id → the number of the newest read started at the refusal (only an answer to a later read may lift
+  // it). The ref is what a send checks, written before the in-flight id clears; the state mirrors it for the render.
+  const refusedAt = React.useRef(new Map<string, number>());
+  const [adminOnly, setAdminOnly] = React.useState<ReadonlyMap<string, number>>(new Map());
+  const noteRefusal = (id: string, e: unknown) => {
+    if (e instanceof HttpError && e.status === 403 && e.reason === "capability_egress_host") {
+      refusedAt.current.set(id, refreshSeq.current);
+      setAdminOnly(new Map(refusedAt.current));
+    }
+  };
+  const latestCap = (id: string): ApprovalScope | undefined => latestRows.current.find((x) => x.id === id)?.max_scope;
+
   const refresh = React.useCallback(async () => {
+    const seq = ++refreshSeq.current;
+    let all: ApprovalRequest[];
     try {
       // Scoped SERVER-side (?run_id=): the un-scoped PENDING list is capped at
       // LIST_LIMIT over a requested_at DESC read, so filtering it here would
       // lose this run's holds behind a busy fleet — approvals.ts's
       // listApprovals comment and internal/api/approvals.go:56-61.
-      const all = await api.listApprovals("PENDING", runId);
-      // egress_domain + tool_call: both park the run live, so both belong on the
-      // surface the human is already watching. tool_call gained its first
-      // producer with the toolgate (a `hold` run raises one per mutating tool
-      // call) and this strip is that run's primary decision surface.
-      //
-      // credential is admitted by stripCarries only for an api_key mint: unlike a
-      // dispatch-time grant, it is raised mid-run, over the broker's own mint
-      // route — the same decision-visible-where-it-happens principle the
-      // egress/tool_call rows already follow, so it belongs on this strip too.
-      // git_pat/ssh_key credential approvals stay OUT of stripCarries: those mounts also occur on run-detail and
-      // twice in record-pane, where a mid-run mint's blast-radius banner (the
-      // git_pat "the agent's process can read this" nuance, the resident-key
-      // TTL) is the whole point of deciding it — a bare one-click host row
-      // there would be a regression. The run page's decision bar carries those
-      // (stripCarries is false for them) and opens the Approvals tab's
-      // kind-aware card. The demo card opts git_pat in through carryCredentialKinds, and with the blast line
-      // shown, which is what this comment guards.
-      // The one "it worked" moment for a re-auth row. The row simply VANISHES
-      // from the PENDING list on the next 4s poll — whether the person signed
-      // in, the run ended, or the 24h sweeper aged it out — so without this the
-      // person who just completed a device flow sees nothing at all.
-      //
-      // It says "Signed in" and NOTHING MORE (round-2 UX S10, Codex #5):
-      // APPROVED proves the sign-in landed and proves nothing about the run —
-      // the hold may have timed out first, the SDK may have disconnected, or
-      // the final resolve may have refused a roster drift. A "the run is
-      // continuing" here would be a claim on evidence the console does not have.
-      //
-      // Only APPROVED toasts: a CANCELLED row (the run ended) or an EXPIRED one
-      // is not a success, and the cockpit already says the run ended.
-      const vanishedReauth = lastReauthIDs.current.filter((id) => !all.some((a) => a.id === id));
-      lastReauthIDs.current = all.filter((a) => a.kind === "credential_reauth").map((a) => a.id);
-      if (vanishedReauth.length > 0) {
-        try {
-          const approved = await api.listApprovals("APPROVED", runId);
-          if (approved.some((a) => vanishedReauth.includes(a.id))) {
-            toast.success(REAUTH_SIGNED_IN_TOAST);
-          }
-        } catch {
-          // A failed read is not a reason to claim anything happened.
-        }
-      }
-      // A deny confirmation for a request that is no longer pending (decided elsewhere, expired, run ended) must
-      // not wait to reopen for it when the next row arrives.
-      setDenyTarget((t) => (t && all.some((a) => a.id === t.request.id) ? t : null));
-      setPending(
-        all.filter(
-          // run_id is a belt-and-braces no-op now that the fetch above carries
-          // ?run_id=; it stays so a backend that ignored the predicate cannot
-          // surface another run's holds on this run's strip.
-          (a) =>
-            a.run_id === runId &&
-            (stripCarries(a) ||
-              (a.kind === "credential" && !!carryCredentialKinds?.includes(credentialKind(a.requested_scope)))),
-        ),
-      );
-      setPollError(false);
+      all = await api.listApprovals("PENDING", runId);
     } catch {
-      // transient poll error — keep the last pending snapshot, but flag it so
-      // the idle render doesn't claim a confirmed-empty poll.
-      setPollError(true);
+      // A failed read is a result too: it sets the warning only when no newer read has landed, and keeps the rows shown.
+      // Transient poll error — keep the last pending snapshot, but flag it so the idle render doesn't claim a
+      // confirmed-empty poll.
+      if (seq > landedSeq.current) {
+        landedSeq.current = seq;
+        setPollError(true);
+      }
+      return;
+    }
+    // run_id is a belt-and-braces no-op now that the fetch above carries ?run_id=; it stays so a backend that
+    // ignored the predicate cannot surface another run's holds on this run's strip.
+    const rows = all.filter(
+      (a) =>
+        a.run_id === runId &&
+        (stripCarries(a) ||
+          (a.kind === "credential" && !!carryCredentialKinds?.includes(credentialKind(a.requested_scope)))),
+    );
+    // An answer older than the last one landed changes nothing: not the rows, the warning, a refusal or the re-auth history.
+    if (seq <= landedSeq.current) return;
+    landedSeq.current = seq;
+    latestRows.current = rows;
+    // A deny confirmation for a request that is no longer pending (decided elsewhere, expired, run ended) must
+    // not wait to reopen for it when the next row arrives.
+    setDenyTarget((t) => (t && all.some((a) => a.id === t.request.id) ? t : null));
+    setPending(rows);
+    setPollError(false);
+    // A refused row that a read started after the refusal stamps decidable is live again; the server still checks the click.
+    let lifted = false;
+    for (const r of rows) {
+      const at = refusedAt.current.get(r.id);
+      if (r.decidable === true && at !== undefined && at < seq) {
+        refusedAt.current.delete(r.id);
+        lifted = true;
+      }
+    }
+    if (lifted) setAdminOnly(new Map(refusedAt.current));
+    // egress_domain + tool_call: both park the run live, so both belong on the
+    // surface the human is already watching. tool_call gained its first
+    // producer with the toolgate (a `hold` run raises one per mutating tool
+    // call) and this strip is that run's primary decision surface.
+    //
+    // credential is admitted by stripCarries only for an api_key mint: unlike a
+    // dispatch-time grant, it is raised mid-run, over the broker's own mint
+    // route — the same decision-visible-where-it-happens principle the
+    // egress/tool_call rows already follow, so it belongs on this strip too.
+    // git_pat/ssh_key credential approvals stay OUT of stripCarries: those mounts also occur on run-detail and
+    // twice in record-pane, where a mid-run mint's blast-radius banner (the
+    // git_pat "the agent's process can read this" nuance, the resident-key
+    // TTL) is the whole point of deciding it — a bare one-click host row
+    // there would be a regression. The run page's decision bar carries those
+    // (stripCarries is false for them) and opens the Approvals tab's
+    // kind-aware card. The demo card opts git_pat in through carryCredentialKinds, and with the blast line
+    // shown, which is what this comment guards.
+    // The one "it worked" moment for a re-auth row. The row simply VANISHES
+    // from the PENDING list on the next 4s poll — whether the person signed
+    // in, the run ended, or the 24h sweeper aged it out — so without this the
+    // person who just completed a device flow sees nothing at all.
+    //
+    // It says "Signed in" and nothing more:
+    // APPROVED proves the sign-in landed and proves nothing about the run —
+    // the hold may have timed out first, the SDK may have disconnected, or
+    // the final resolve may have refused a roster drift. A "the run is
+    // continuing" here would be a claim on evidence the console does not have.
+    //
+    // Only APPROVED toasts: a CANCELLED row (the run ended) or an EXPIRED one
+    // is not a success, and the cockpit already says the run ended.
+    const vanishedReauth = lastReauthIDs.current.filter((id) => !all.some((a) => a.id === id));
+    lastReauthIDs.current = all.filter((a) => a.kind === "credential_reauth").map((a) => a.id);
+    if (vanishedReauth.length > 0) {
+      try {
+        const approved = await api.listApprovals("APPROVED", runId);
+        if (approved.some((a) => vanishedReauth.includes(a.id))) {
+          toast.success(REAUTH_SIGNED_IN_TOAST);
+        }
+      } catch {
+        // A failed read is not a reason to claim anything happened.
+      }
     }
   }, [runId, carryCredentialKinds]);
 
@@ -354,17 +399,23 @@ export function LiveApprovals({
   // different bodyless default; see decideAdo's doc.
   // The server's per-row `decidable` (egress_host grant applied) leads; role+kind is only the guess for an
   // unstamped row. A 403 capability_egress_host still turns that row off, for a grant withdrawn since the list.
-  const [adminOnly, setAdminOnly] = React.useState<ReadonlySet<string>>(new Set());
-  const noteRefusal = (id: string, e: unknown) => {
-    if (e instanceof HttpError && e.status === 403 && e.reason === "capability_egress_host") {
-      setAdminOnly((cur) => new Set(cur).add(id));
-    }
-  };
   const canDecide = (a: ApprovalRequest) => (a.decidable ?? canDecideApproval(securityOperator, a.kind, a)) && !adminOnly.has(a.id);
-  const decide = async (a: ApprovalRequest, approve: boolean, scope: ApprovalScope = "run", until?: string) => {
-    setBusy(a.id);
+  // Checked at the moment of sending: the newest answer's row, the refusal map and the outstanding decisions, not the last render.
+  const actableNow = (id: string, approve: boolean): boolean => {
+    const r = latestRows.current.find((x) => x.id === id);
+    if (!r || refusedAt.current.has(id) || inFlight.current.has(id) || (approve && r.walls_block)) return false;
+    return r.decidable ?? canDecideApproval(securityOperator, r.kind, r);
+  };
+  // scope is undefined for the bare Approve, which sends no scope and leaves the choice to the server.
+  const decide = async (a: ApprovalRequest, approve: boolean, scope?: ApprovalScope, until?: string) => {
+    // Checked at the moment of sending, not from the last render: a stale menu, a same-turn pick or a second click sends nothing.
+    if (!actableNow(a.id, approve)) return;
+    // A chosen scope (an explicit This run too) is checked against the newest cap received: above it, nothing is sent.
+    if (scope !== undefined && a.kind === "egress_domain" && aboveCap(scope, latestCap(a.id))) return;
+    inFlight.current.add(a.id);
+    setBusyRows(new Set(inFlight.current));
     try {
-      const args = decisionArgs(scope, until);
+      const args = decisionArgs(scope ?? "run", until);
       if (approve) {
         // The SERVER writes the durable echo: approving a verify session's
         // egress request lands the host as an egress: requirement row in that
@@ -385,7 +436,8 @@ export function LiveApprovals({
       // Someone else decided it first: the row is stale, so the list is read at once, with the row busy until it answers.
       if (isAlreadyDecided(e)) await refresh();
     } finally {
-      setBusy(null);
+      inFlight.current.delete(a.id);
+      setBusyRows(new Set(inFlight.current));
     }
   };
 
@@ -420,20 +472,52 @@ export function LiveApprovals({
 
   const confirmDeny = async () => {
     if (!denyTarget) return;
+    // The cap may have tightened since the dialog opened: narrow to Once and show its text before anything is sent.
+    if (denyTarget.request.kind === "egress_domain" && aboveCap(denyTarget.scope, latestCap(denyTarget.request.id))) {
+      setDenyTarget((t) => t && { ...t, scope: "once", until: undefined });
+      return;
+    }
     await decide(denyTarget.request, false, denyTarget.scope, denyTarget.until);
     setDenyTarget(null);
   };
 
+  // Where focus goes when an open scope menu is taken away: its row, else the heading, else the strip's one line. Never the page.
+  const rowEls = React.useRef(new Map<string, HTMLDivElement>());
+  const headingEl = React.useRef<HTMLDivElement>(null);
+  const quietEl = React.useRef<HTMLParagraphElement>(null);
+  const focusAfter = React.useRef<string | null>(null);
+  const [focusTick, bumpFocus] = React.useReducer((n: number) => n + 1, 0);
+  const menuLost = (id: string) => {
+    focusAfter.current = id;
+    bumpFocus();
+  };
+  React.useLayoutEffect(() => {
+    const id = focusAfter.current;
+    if (id === null) return;
+    focusAfter.current = null;
+    (rowEls.current.get(id) ?? headingEl.current ?? quietEl.current)?.focus();
+  }, [focusTick]);
+
   if (pending.length === 0) {
     if (pollError) {
       return (
-        <p className="text-meta text-warning" data-testid="live-approvals-poll-error">
+        <p
+          ref={quietEl}
+          tabIndex={-1}
+          className="text-meta text-warning outline-none focus-visible:ring-ring focus-visible:ring-[3px]"
+          data-testid="live-approvals-poll-error"
+        >
           Couldn't check for pending approvals — retrying…
         </p>
       );
     }
     return (
-      <p className="text-meta text-muted-foreground" data-testid="live-approvals-idle">
+      <p
+        ref={quietEl}
+        tabIndex={-1}
+        className="text-meta text-muted-foreground outline-none focus-visible:ring-ring focus-visible:ring-[3px]"
+        data-testid="live-approvals-idle"
+      >
         {idleHint}
       </p>
     );
@@ -487,7 +571,11 @@ export function LiveApprovals({
       className="space-y-1.5 rounded-lg border border-warning/40 bg-warning-subtle p-2.5"
       data-testid="live-approvals"
     >
-      <div className="flex items-center gap-2">
+      <div
+        ref={headingEl}
+        tabIndex={-1}
+        className="flex items-center gap-2 outline-none focus-visible:ring-ring focus-visible:ring-[3px]"
+      >
         {allOidcReauth && <AlertTriangle className="size-4 shrink-0 text-warning" aria-hidden="true" />}
         <SectionLabel>{heading}</SectionLabel>
         {/* Named once for the whole panel, not per row — but only when it's
@@ -605,11 +693,25 @@ export function LiveApprovals({
         // Only egress decisions carry a scope (decide rule 4) — see decide().
         const scoped = a.kind === "egress_domain";
         const telemetry = scoped && isKnownTelemetryHost(label);
+        // A hold raised by an MCP server's sandbox, not by the agent: it is named, and decided for the run at most.
+        const mcpSandbox = scoped ? mcpSandboxOf(a.requested_scope) : "";
         if (a.kind === "credential_reauth") {
           return <ReauthRow key={a.id} request={a} adminView={adminView} runId={runId} />;
         }
+        // One state per verb for the bare button and its caret, so a menu never offers what its button refuses.
+        const approveOff = !canDecide(a) || !!a.walls_block || busyRows.has(a.id);
+        const denyOff = !canDecide(a) || busyRows.has(a.id);
         return (
-          <div key={a.id} className="flex flex-wrap items-center gap-2" data-testid="live-approval-row">
+          <div
+            key={a.id}
+            ref={(el) => {
+              if (el) rowEls.current.set(a.id, el);
+              else rowEls.current.delete(a.id);
+            }}
+            tabIndex={-1}
+            className="flex flex-wrap items-center gap-2 outline-none focus-visible:ring-ring focus-visible:ring-[3px]"
+            data-testid="live-approval-row"
+          >
             {held ? (
               <Clock className="size-3.5 shrink-0 text-warning" aria-label="request held live" />
             ) : (
@@ -622,8 +724,14 @@ export function LiveApprovals({
                 {clip(title)}
               </span>
               {asker(a) && <span className="text-xs text-muted-foreground">{APPROVAL_ASKED.STRIP(agentName(asker(a)!))}</span>}
+              {mcpSandbox && <span className="text-xs text-muted-foreground">{MCP_ROW.source(mcpSandbox)}</span>}
             </span>
             <div className="flex items-center gap-2 max-sm:ml-auto">
+            {mcpSandbox && (
+              <Chip tone="neutral" className="h-5 shrink-0 px-1.5">
+                {MCP_ROW.chip(mcpSandbox)}
+              </Chip>
+            )}
             {telemetry && (
               <Chip tone="neutral" className="h-5 shrink-0 px-1.5" title={TELEMETRY_TAG.title}>
                 {TELEMETRY_TAG.label}
@@ -647,10 +755,10 @@ export function LiveApprovals({
               variant="info"
               // Squared on the right only when the scope caret is drawn next to it.
               className={scoped && !a.walls_block ? "h-7 rounded-r-none border-r-0" : "h-7"}
-              disabled={!canDecide(a) || !!a.walls_block || busy === a.id}
+              disabled={approveOff}
               onClick={() => decide(a, true)}
             >
-              {busy === a.id && decidingSpinner ? (
+              {busyRows.has(a.id) && decidingSpinner ? (
                 <Loader2 className="size-3.5 animate-spin" />
               ) : (
                 <Check className="size-3.5" />
@@ -662,7 +770,12 @@ export function LiveApprovals({
                 verb="approve"
                 hasWorkspace={hasWorkspace}
                 securityOperator={securityOperator}
+                hideAlways={!!mcpSandbox}
+                maxScope={a.max_scope}
+                latestCap={() => latestCap(a.id)}
                 triggerClassName="rounded-l-none"
+                disabled={approveOff}
+                onMenuLost={() => menuLost(a.id)}
                 onPick={(scope, until) => decide(a, true, scope, until)}
               />
             )}
@@ -670,10 +783,11 @@ export function LiveApprovals({
               size="sm"
               variant="outline"
               className={scoped ? "h-7 ml-1 rounded-r-none border-r-0" : "h-7 ml-1"}
-              disabled={!canDecide(a) || busy === a.id}
-              onClick={() => setDenyTarget({ request: a, scope: "run" })}
+              disabled={denyOff}
+              // A row capped below This run is denied for Once: Until would need an expiry the bare button has no picker for.
+              onClick={() => { if (actableNow(a.id, false)) setDenyTarget({ request: a, scope: scoped && aboveCap("run", a.max_scope) ? "once" : "run" }); }}
             >
-              {busy === a.id && decidingSpinner ? (
+              {busyRows.has(a.id) && decidingSpinner ? (
                 <Loader2 className="size-3.5 animate-spin" />
               ) : (
                 <X className="size-3.5" />
@@ -685,8 +799,13 @@ export function LiveApprovals({
                 verb="deny"
                 hasWorkspace={hasWorkspace}
                 securityOperator={securityOperator}
+                hideAlways={!!mcpSandbox}
+                maxScope={a.max_scope}
+                latestCap={() => latestCap(a.id)}
                 triggerClassName="rounded-l-none"
-                onPick={(scope, until) => setDenyTarget({ request: a, scope, until })}
+                disabled={denyOff}
+                onMenuLost={() => menuLost(a.id)}
+                onPick={(scope, until) => { if (actableNow(a.id, false)) setDenyTarget({ request: a, scope, until }); }}
               />
             )}
             </div>
@@ -747,8 +866,8 @@ export function LiveApprovals({
               // A double-click (or a second
               // Enter while the first decide() was still in flight) could fire
               // confirmDeny() twice concurrently, same race the row buttons
-              // already guard against via `busy === a.id`.
-              disabled={busy === denyTarget?.request.id}
+              // already guard against via busyRows.
+              disabled={!!denyTarget && busyRows.has(denyTarget.request.id)}
               onClick={(e) => {
                 e.preventDefault();
                 void confirmDeny();

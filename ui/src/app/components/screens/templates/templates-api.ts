@@ -19,8 +19,9 @@ export const templatesApi = {
     asJson<Template>(await wfetch(`${path(id)}/revisions/${revision}`)),
 
   // `person`: a save that read first names the person it began under (core.ts WfetchInit.asPerson).
-  update: async (id: string, req: TemplateSaveRequest, person?: string): Promise<Template> =>
-    asJson<Template>(await wfetch(path(id), { method: "PUT", asPerson: person ?? true, body: JSON.stringify(req) })),
+  // `headers`: a save of a draft an assistant session made names that session (assistantSessionHeader).
+  update: async (id: string, req: TemplateSaveRequest, person?: string, headers?: Record<string, string>): Promise<Template> =>
+    asJson<Template>(await wfetch(path(id), { method: "PUT", asPerson: person ?? true, body: JSON.stringify(req), ...(headers ? { headers } : {}) })),
 
   remove: async (id: string): Promise<void> => {
     await asNoContent(await wfetch(path(id), { method: "DELETE" }));

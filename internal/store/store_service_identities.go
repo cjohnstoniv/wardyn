@@ -67,6 +67,7 @@ type ServiceIdentityChange struct {
 	Description *string
 	Sponsor     *string
 	Suspended   *bool
+	SponsorCap  *bool
 	By          string
 }
 
@@ -78,12 +79,12 @@ type ServiceIdentityChanged struct {
 	TrustsRemoved int
 }
 
-const serviceIdentityCols = `name, description, sponsor, sponsor_since, user_type, created_by, created_at,
+const serviceIdentityCols = `name, description, sponsor, sponsor_since, user_type, sponsor_cap, created_by, created_at,
 	suspended_at, COALESCE(suspended_by, ''), retired_at, COALESCE(retired_by, '')`
 
 func scanServiceIdentity(row pgx.Row) (types.ServiceIdentity, error) {
 	var si types.ServiceIdentity
-	err := row.Scan(&si.Name, &si.Description, &si.Sponsor, &si.SponsorSince, &si.UserType, &si.CreatedBy, &si.CreatedAt,
+	err := row.Scan(&si.Name, &si.Description, &si.Sponsor, &si.SponsorSince, &si.UserType, &si.SponsorCap, &si.CreatedBy, &si.CreatedAt,
 		&si.SuspendedAt, &si.SuspendedBy, &si.RetiredAt, &si.RetiredBy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return types.ServiceIdentity{}, ErrNotFound
@@ -186,9 +187,9 @@ func CreateServiceIdentityQ(ctx context.Context, tx Querier, si types.ServiceIde
 		return types.ServiceIdentity{}, ErrServiceUserTypeUnknown
 	}
 	out, err := scanServiceIdentity(tx.QueryRow(ctx, `
-		INSERT INTO service_identities (name, description, sponsor, sponsor_since, user_type, created_by, created_at)
-		SELECT $1, $2, $3, c.at, $4, $5, c.at FROM (SELECT clock_timestamp() AS at) c RETURNING `+serviceIdentityCols,
-		si.Name, si.Description, si.Sponsor, si.UserType, si.CreatedBy))
+		INSERT INTO service_identities (name, description, sponsor, sponsor_since, user_type, created_by, created_at, sponsor_cap)
+		SELECT $1, $2, $3, c.at, $4, $5, c.at, $6 FROM (SELECT clock_timestamp() AS at) c RETURNING `+serviceIdentityCols,
+		si.Name, si.Description, si.Sponsor, si.UserType, si.CreatedBy, si.SponsorCap))
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 		return types.ServiceIdentity{}, ErrServiceNameTaken
@@ -302,6 +303,11 @@ func UpdateServiceIdentityQ(ctx context.Context, tx Querier, name string, ch Ser
 			WHERE t.run_id = r.id AND r.created_by = $1 AND t.principal = $2 AND t.support_grant IS NULL`,
 			types.ServicePrincipalPrefix+name, before.Sponsor); err != nil {
 			return ServiceIdentityChanged{}, fmt.Errorf("store: end the previous sponsor's attach tickets: %w", err)
+		}
+	}
+	if ch.SponsorCap != nil && *ch.SponsorCap != before.SponsorCap {
+		if _, err = tx.Exec(ctx, `UPDATE service_identities SET sponsor_cap = $2 WHERE name = $1`, name, *ch.SponsorCap); err != nil {
+			return ServiceIdentityChanged{}, fmt.Errorf("store: update service identity: %w", err)
 		}
 	}
 	switch {

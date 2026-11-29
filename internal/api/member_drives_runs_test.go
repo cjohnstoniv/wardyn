@@ -221,7 +221,8 @@ func (s *memberRecheckStore) GetMemberDriveOf(_ context.Context, owner string, i
 // CreateSandbox call; present mounts it.
 func TestMemberDriveDispatchRecheck(t *testing.T) {
 	id := uuid.New()
-	row := types.UserDrive{ID: id, Name: "Mine", Backend: types.DriveBackendDockerVolume, OwnerSubject: aliceSub}
+	// Writable: the mount is writable, and dispatch re-reads the drive's write access before the create.
+	row := types.UserDrive{ID: id, Name: "Mine", Backend: types.DriveBackendDockerVolume, OwnerSubject: aliceSub, Writable: true}
 	at := time.Now()
 	tomb := row
 	tomb.DeleteStartedAt = &at
@@ -535,7 +536,8 @@ func (s *startingFirstStore) GetMemberDriveOf(ctx context.Context, owner string,
 // let both miss.
 func TestMemberDriveRereadFollowsTheStartingClaim(t *testing.T) {
 	id := uuid.New()
-	row := types.UserDrive{ID: id, Name: "Mine", Backend: types.DriveBackendDockerVolume, OwnerSubject: aliceSub}
+	// Writable: the mount is writable, and dispatch re-reads the drive's write access before the create.
+	row := types.UserDrive{ID: id, Name: "Mine", Backend: types.DriveBackendDockerVolume, OwnerSubject: aliceSub, Writable: true}
 	fr := &fakeRunner{}
 	srv, st, _, run := dispatchTeardownFixture(t, fr, types.RunPending)
 	order := &startingFirstStore{memberRecheckStore: &memberRecheckStore{dispatchTestStore: st, drives: map[uuid.UUID]types.UserDrive{id: row}}}

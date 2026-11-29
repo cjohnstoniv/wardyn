@@ -645,6 +645,19 @@ spec:
             - name: WARDYN_HA
               value: "true"
             {{- end }}
+            # This replica's internal address, where another replica reaches a registered runner whose session this
+            # one holds. The internal listener's certificate names the control-plane URL's host, which the peer
+            # client verifies while it dials the pod IP. wardynd brackets an IPv6 pod IP.
+            {{- if not (or (hasKey $eff "WARDYN_PEER_URL") (hasKey $eff "POD_IP")) }}
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            {{- end }}
+            {{- if not (hasKey $eff "WARDYN_PEER_URL") }}
+            - name: WARDYN_PEER_URL
+              value: "https://$(POD_IP):{{ $internalPort }}"
+            {{- end }}
             {{- end }}
             {{- if not (hasKey $eff "WARDYN_RECORDING_STORE") }}
             # persistence.enabled is the SINGLE recording switch it is documented
@@ -684,6 +697,14 @@ spec:
             # overrides.
             - name: WARDYN_AUDIT_SPOOL
               value: {{ if .Values.persistence.enabled }}{{ printf "%s/audit-spool.jsonl" .Values.persistence.mountPath | quote }}{{ else }}"/tmp/audit-spool.jsonl"{{ end }}
+            {{- end }}
+            {{- if not (hasKey $eff "WARDYN_POD_MANAGED_BY") }}
+            # The chart's own label on this pod, read by wardynd -recovery-inventory: Helm is reported
+            # only when this reads Helm, never from the sandbox runner or from merely running in a pod.
+            - name: WARDYN_POD_MANAGED_BY
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['app.kubernetes.io/managed-by']
             {{- end }}
             {{- /* Each chart entry above extraEnv tests $eff, so an env or extraEnv
             entry of the same name replaces it instead of rendering beside it. */ -}}
@@ -1131,6 +1152,10 @@ $ is the root here too.
             - name: WARDYN_K8S_SANDBOX_PLACEMENT
               value: {{ toJson $placement | quote }}
             {{- end }}
+            # Always written, after env and extraEnv, so the chart's run Service setting is the one wardynd reads
+            # (off: the agent starts after its proxy is Ready and pins the proxy pod's IP).
+            - name: WARDYN_K8S_RUN_SERVICE
+              value: {{ ternary "on" "off" (eq (include "wardyn.runService" .) "true") | quote }}
             {{- if .Values.k8s.readNodes }}
             # The node-size advisory (internal/runner/k8s/fit_nodes.go); rbac.yaml grants the matching nodes list.
             - name: WARDYN_K8S_READ_NODES

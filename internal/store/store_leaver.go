@@ -157,7 +157,7 @@ func (k JobKey) occurrence() *uuid.UUID {
 // LeaverStore is optional, like PrincipalIdentityStore: callers type-assert it.
 type LeaverStore interface {
 	GetIdentity(ctx context.Context, id uuid.UUID) (PrincipalIdentity, error)
-	SearchIdentities(ctx context.Context, issuer, attr, value string, limit int) ([]PrincipalIdentity, error)
+	SearchIdentities(ctx context.Context, issuer, tenant, attr, value string, limit int) ([]PrincipalIdentity, error)
 	IdentitiesByAlias(ctx context.Context, issuer, valueLower string) ([]PrincipalIdentity, error)
 	IdentityAliasValues(ctx context.Context, id uuid.UUID) ([]string, error)
 	CreateScimIdentity(ctx context.Context, issuer, tenantID, objectID string, u IdentityUpdate, now time.Time) (PrincipalIdentity, bool, error)
@@ -191,13 +191,15 @@ const (
 	SearchEmail      = "emails.value"
 )
 
-// SearchIdentities is the identity rows a SCIM filter `attr eq value` selects under issuer, at most
-// limit. externalId matches the SCIM projection or the bound object id; userName and emails.value
-// match the projection, the login email and every alias the identity has been seen under.
+// SearchIdentities is the identity rows a SCIM filter `attr eq value` selects under issuer and tenant,
+// at most limit. externalId matches the SCIM projection or the bound object id; userName and
+// emails.value match the projection, the login email and every alias the identity has been seen under.
+// The tenant rule is the by-id read's, applied before the limit: an empty tenant selects every row of
+// the issuer, and a row with no tenant recorded matches any tenant.
 //
 // Each way of matching is its own indexable arm of a UNION: an OR between a column test and an alias
 // sub-select would leave Postgres no index to use and scan every identity under the issuer.
-func (s PG) SearchIdentities(ctx context.Context, issuer, attr, value string, limit int) ([]PrincipalIdentity, error) {
+func (s PG) SearchIdentities(ctx context.Context, issuer, tenant, attr, value string, limit int) ([]PrincipalIdentity, error) {
 	v := strings.ToLower(strings.TrimSpace(value))
 	var arms string
 	switch attr {
@@ -214,8 +216,9 @@ func (s PG) SearchIdentities(ctx context.Context, issuer, attr, value string, li
 		return nil, fmt.Errorf("store: search identities: unknown attribute %q", attr)
 	}
 	return collect(ctx, s.Pool, "search", "principal identities", `SELECT `+principalIdentityCols+`
-		FROM principal_identities WHERE issuer = $1 AND id IN (`+arms+`) ORDER BY created_at, id LIMIT $3`,
-		[]any{issuer, v, limit}, scanPrincipalIdentity)
+		FROM principal_identities WHERE issuer = $1 AND ($4::text = '' OR tenant_id = '' OR tenant_id = $4::text)
+		AND id IN (`+arms+`) ORDER BY created_at, id LIMIT $3`,
+		[]any{issuer, v, limit, tenant}, scanPrincipalIdentity)
 }
 
 // IdentitiesByAlias is the rows under issuer that have no object id and were seen under valueLower

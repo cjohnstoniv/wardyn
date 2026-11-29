@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -184,7 +185,9 @@ func validWithheldScope(g types.GrantSpec) bool {
 }
 
 // restrictionEffective is a restriction's spec and limits met into the unbounded authority: what it
-// leaves a person, as the order composer.Leq compares.
+// leaves a person, as the order composer.Leq compares. That authority already confines Git pushes to the
+// branch namespace, denies first use and holds at the default limits, so a restriction's own limits on
+// those read as nothing there; restrictionAuthoredWidens compares them as written.
 func restrictionEffective(sp types.RestrictionSpec, l types.RestrictionLimits) (composer.Authority, error) {
 	top := composer.Authority{
 		Ceiling: types.RunPolicySpec{AllowAllEgress: true},
@@ -200,7 +203,8 @@ func restrictionEffective(sp types.RestrictionSpec, l types.RestrictionLimits) (
 // allowlist is within old's on the whole entry, host, port and literal (composer.AllowlistWithin over the
 // lists as written: what each leaves a person with an allowlist of their own, and the entries the open
 // reading does not seed), the contact is unchanged (a contact is who a refused person is told to ask), and
-// next covers every member old does, or everyone. Both read an allowlist as a desktop VM run does, with
+// next covers every member old does, or everyone, and next keeps each push, first-use and hold limit old
+// authored at least as tight (restrictionAuthoredWidens). Both read an allowlist as a desktop VM run does, with
 // the port rule on, so a bare entry reaches 80 and 443 only; a change that narrows a container run with
 // the rule off can be held for a second human, and that false hold is intended. A first allowlist, where
 // old named none, always waits for a second human: there is no old list to judge it within, and it is met
@@ -215,6 +219,9 @@ func restrictionAtLeastAsStrict(old types.Restriction, next types.RestrictionWri
 		return false
 	}
 	if !composer.Leq(a.Ceiling, b.Ceiling, a.Limits, b.Limits) || !sameJSON(old.Contact, next.Contact) {
+		return false
+	}
+	if len(restrictionAuthoredWidens(old.Spec, next.Spec)) > 0 {
 		return false
 	}
 	if old.Spec.AllowedDomains == nil && next.Spec.AllowedDomains != nil {
@@ -242,6 +249,72 @@ func restrictionAtLeastAsStrict(old types.Restriction, next types.RestrictionWri
 	return true
 }
 
+// The runtime meaning of an explicit zero first_use_hold_seconds and max_holds (the proxy's built-in
+// defaults; composer's normFirstUseHold and normMaxHolds). Validation keeps a present value within the
+// runtime ceilings, so no cap is applied here.
+const (
+	restrictionHoldSecondsAtZero = int(types.HoldWindowEgress / time.Second)
+	restrictionMaxHoldsAtZero    = 16
+)
+
+// restrictionAuthoredWidens names each limit old authors that next drops or loosens, compared as written
+// rather than through restrictionEffective, where push confinement, a first-use denial and the default hold
+// limits are already in place and dropping one would compare equal while freeing a member whose own unit
+// allows more. A dropped limit always widens: no default stands in for an absent one. git_push_any_branch
+// is only ever false (validation refuses true), so false to absent widens; first_use_approval widens to a
+// lower rank; first_use_hold_seconds and max_holds widen to a larger value as the runtime reads it, where 0
+// is the built-in default. restrictionAtLeastAsStrict, its locked recheck and restrictionReview all read it.
+func restrictionAuthoredWidens(old, next types.RestrictionSpec) []string {
+	var out []string
+	if falseOnlyBound(old.GitPushAnyBranch) && !falseOnlyBound(next.GitPushAnyBranch) {
+		out = append(out, "git_push_any_branch")
+	}
+	if o, n := old.FirstUseApproval, next.FirstUseApproval; o != nil && (n == nil || restrictionFirstUseRank(*n) < restrictionFirstUseRank(*o)) {
+		out = append(out, "first_use_approval")
+	}
+	if authoredLimitLoosens(old.FirstUseHoldSeconds, next.FirstUseHoldSeconds, restrictionHoldSecondsAtZero) {
+		out = append(out, "first_use_hold_seconds")
+	}
+	if authoredLimitLoosens(old.MaxHolds, next.MaxHolds, restrictionMaxHoldsAtZero) {
+		out = append(out, "max_holds")
+	}
+	return out
+}
+
+// falseOnlyBound reports whether a false-only restriction bool is set, and so turns its permission off.
+func falseOnlyBound(p *bool) bool { return p != nil && !*p }
+
+// restrictionFirstUseRank ranks a first-use mode by strictness as the meet does (always_deny highest; an
+// empty or unknown mode reads as always_deny).
+func restrictionFirstUseRank(m types.FirstUseMode) int {
+	switch m.Normalize() {
+	case types.FirstUseAlwaysDeny:
+		return 3
+	case types.FirstUseDenyWithReview:
+		return 2
+	default:
+		return 1
+	}
+}
+
+// authoredLimitLoosens reports whether an upper limit old authors is dropped by next or raised, each
+// present value read as the runtime does (zero, or less, is atZero).
+func authoredLimitLoosens(old, next *int, atZero int) bool {
+	if old == nil {
+		return false
+	}
+	if next == nil {
+		return true
+	}
+	at := func(x int) int {
+		if x <= 0 {
+			return atZero
+		}
+		return x
+	}
+	return at(*next) > at(*old)
+}
+
 // restrictionReview is restrictionAtLeastAsStrict's sibling for a replacement it holds: every reason
 // it is not at least as strict, collected rather than stopping at the first. It never decides; the
 // hold is restrictionAtLeastAsStrict's. A spec that does not decode is not_checked.
@@ -267,6 +340,9 @@ func restrictionReview(old types.Restriction, next types.RestrictionWrite) *chan
 		if len(widens) == 0 {
 			widens = append(widens, composer.Widening{Field: wideningLimits})
 		}
+	}
+	for _, f := range restrictionAuthoredWidens(old.Spec, next.Spec) {
+		widens = addWidening(widens, f, nil)
 	}
 	if !sameJSON(old.Contact, next.Contact) {
 		held = append(held, heldContact)

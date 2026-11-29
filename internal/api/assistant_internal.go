@@ -113,6 +113,27 @@ func (s *Server) assistantTurnsStep(w http.ResponseWriter, r *http.Request, ss s
 			writeServerError(w, r, "build assistant turn", terr)
 			return true
 		}
+		// A turn that carries records is authorised again as it is delivered: a refusal with a reason ended the
+		// session, so the run reads the end and never the records.
+		if turn.System != "" {
+			if ref := s.assistantDeliveryRefusal(r, ss, *sess, turn.Records); ref != nil {
+				if ref.reason == "" {
+					ref.write(w, r)
+					return true
+				}
+				writeJSON(w, http.StatusOK, types.AssistantTurn{Kind: types.AssistantTurnEnd, SessionID: sess.ID})
+				return true
+			}
+		}
+		// The turn handed over is recorded before the run can read it, so a turn_end that names no turn is placed by
+		// it (store.AssistantTurnEndFor); a poll answered again or overtaken records nothing.
+		if _, err := ss.RecordAssistantTurnServed(r.Context(), sess.ID, ev.Seq); errors.Is(err, store.ErrAssistantSessionEnded) || errors.Is(err, store.ErrNotFound) {
+			writeJSON(w, http.StatusOK, types.AssistantTurn{Kind: types.AssistantTurnEnd, SessionID: sess.ID})
+			return true
+		} else if err != nil {
+			writeServerError(w, r, "record the served assistant turn", err)
+			return true
+		}
 		writeJSON(w, http.StatusOK, turn)
 		return true
 	}
@@ -229,19 +250,25 @@ func (s *Server) handleAssistantPostEvent(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.assistantChanged(sess.ID, sess.RunID)
-	s.assistantAfterRunEvent(r, ss, sess, stored)
+	if err := s.assistantAfterRunEvent(r, ss, sess, stored); err != nil {
+		// The turn_end is stored and its suggestion row is still owed: the next turn_end and the retention sweep
+		// write it, keyed by the turn. It is never acknowledged before the row is durable.
+		writeServerError(w, r, "record assistant suggestion", err)
+		return
+	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"seq": stored.Seq})
 }
 
-// assistantRunPayloadOK refuses a payload that is not a JSON object, a state payload that names a turn (the run
-// cannot write a reset of its own), and any payload with records: only the server writes the records a session
-// began with, and the audit row's prompt digest is taken from them.
+// assistantRunPayloadOK refuses a payload that is not a JSON object (an explicit null included; an omitted one is
+// the empty object), a state payload that names a turn (the run cannot write a reset of its own), and any payload
+// with records: only the server writes the records a session began with, and the audit row's prompt digest is
+// taken from them.
 func assistantRunPayloadOK(ev assistantRunEvent) bool {
 	if len(ev.Payload) == 0 {
 		return true
 	}
 	var obj map[string]json.RawMessage
-	if json.Unmarshal(ev.Payload, &obj) != nil {
+	if json.Unmarshal(ev.Payload, &obj) != nil || obj == nil {
 		return false
 	}
 	_, named := obj["turn"]
@@ -249,9 +276,10 @@ func assistantRunPayloadOK(ev assistantRunEvent) bool {
 	return !records && !(ev.Kind == types.AssistantEventState && named)
 }
 
-// assistantAfterRunEvent does what a posted event owes: a ready state moves the session on; a turn_end writes
-// the suggestion event and its audit row; an idle or provider_error notice ends the session.
-func (s *Server) assistantAfterRunEvent(r *http.Request, ss store.AssistantSessionStore, sess types.AssistantSession, ev types.AssistantEvent) {
+// assistantAfterRunEvent does what a posted event owes: a ready state moves the session on; a turn_end writes the
+// audit row and suggestion event of every turn that still owes them, its own included, and returns the failure of
+// any; an idle or provider_error notice ends the session.
+func (s *Server) assistantAfterRunEvent(r *http.Request, ss store.AssistantSessionStore, sess types.AssistantSession, ev types.AssistantEvent) error {
 	ctx := r.Context()
 	var p struct {
 		State  string `json:"state"`
@@ -263,10 +291,11 @@ func (s *Server) assistantAfterRunEvent(r *http.Request, ss store.AssistantSessi
 		_ = ss.TouchAssistantSession(ctx, sess.ID, true)
 	case ev.Kind == types.AssistantEventTurnEnd:
 		_ = ss.TouchAssistantSession(ctx, sess.ID, false)
-		s.assistantSuggestion(r, ss, sess, ev)
+		return s.assistantSettleSuggestions(ctx, ss, sess)
 	case ev.Kind == types.AssistantEventNotice && p.Notice == "idle":
 		s.endAssistantSession(ctx, ss, sess, types.AssistantEndIdle, true)
 	case ev.Kind == types.AssistantEventNotice && p.Notice == "provider_error":
 		s.endAssistantSession(ctx, ss, sess, types.AssistantEndProviderError, true)
 	}
+	return nil
 }

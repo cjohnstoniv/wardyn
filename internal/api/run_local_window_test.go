@@ -1034,3 +1034,18 @@ func TestLocalWindowStampFailureReleases(t *testing.T) {
 		t.Errorf("the run was touched %d times", n)
 	}
 }
+
+// A person's pause, frozen or stopped, closes an open window with local_window_paused at the next re-check.
+func TestLocalWindowClosesOnPersonPause(t *testing.T) {
+	for _, reason := range []types.PauseReason{types.PauseManual, types.PauseStopped, types.PauseResuming} {
+		r := newLocalWindowRig(t)
+		r.mustOpen()
+		r.stays()
+		now := time.Now()
+		r.set(func(run *types.AgentRun) { run.PausedAt, run.PausedReason = &now, reason })
+		r.tick()
+		if c := r.closeRow(); c["reason"] != macWindowRefusedRecheck || c["refused_by"] != reasonLocalWindowPaused {
+			t.Fatalf("%s: close = %v, want refused_by %s", reason, c, reasonLocalWindowPaused)
+		}
+	}
+}

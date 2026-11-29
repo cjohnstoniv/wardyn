@@ -102,6 +102,8 @@ func (b *Broker) commitMint(ctx context.Context, caller *identity.Claims, grantI
 	if id, ok := audit.RunIdentityFrom(ctx); ok {
 		mintEv.Data = audit.StampRunIdentity(mintEv.Data, audit.RunIdentity{Workload: id.Workload})
 	}
+	// An MCP server's proxy asked for this mint: the row, and its SIEM copy below, name the server, not the agent.
+	mintEv.Data = audit.StampMCPSandbox(ctx, mintEv.Data)
 	if leased {
 		// A lease widens what ONE human decision authorizes, so the stream must
 		// say which mints the human made and which the lease did — B2's own

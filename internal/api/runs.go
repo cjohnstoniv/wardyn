@@ -159,10 +159,11 @@ func (s *Server) warnWorkspaceCollision(r *http.Request, runID uuid.UUID, worksp
 // mints the run identity, and (if a runner is wired) dispatches the sandbox.
 // Without a runner the run stays PENDING with a clear status message (headless
 // API-only operation is allowed for v0).
-// refuseCreatedRun answers a run insert that failed: it revokes the identity minted for the run, then
-// answers a pool refusal when the insert lost to a pool change, or a server error.
+// refuseCreatedRun answers a run insert that failed: it settles the run the insert may have stored and the
+// identity minted for it (settleRefusedInsert), then answers a pool refusal when the insert lost to a pool
+// change, or a server error.
 func (s *Server) refuseCreatedRun(w http.ResponseWriter, r *http.Request, runID uuid.UUID, pool types.ResolvedRunnerPool, err error) {
-	s.cfg.Identity.RevokeRun(context.WithoutCancel(r.Context()), runID) //nolint:errcheck // best-effort cleanup of the minted-but-unused token
+	s.settleRefusedInsert(r.Context(), runID, err, createRunInternalError)
 	// A later request took this one's Idempotency-Key over, so its run is the key's.
 	if errors.Is(err, store.ErrRunCreateKeySuperseded) {
 		writeRunCreateKeyInFlight(w)
@@ -245,6 +246,9 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 		row := newRunRow(ctx, runRowInput{runID: runID, now: now, createdBy: createdBy, req: req, f: f, placed: placed,
 			enforced: enforced, workspacePath: workspacePath, runnerTarget: s.cfg.RunnerTarget})
 		row.LaunchIntent = intent.doc
+		if ceiling.Unit != nil {
+			row.ConcurrentRunLimit = ceiling.Limits.MaxConcurrentRuns // a waiting run counts toward it, as one going does
+		}
 		queuedCreate{run: row, req: req, original: original, f: f, reqCC: reqCC, createdByType: createdByType,
 			taskWarning: taskWarning, workspacePath: workspacePath, intent: intent}.answer(s, w, r)
 		return
@@ -267,8 +271,17 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 		enforced: enforced, workspacePath: workspacePath, runnerTarget: s.cfg.RunnerTarget})
 	run.State, run.SPIFFEID = types.RunPending, id.SPIFFEID
 	s.captureRunLimits(&run, ceiling, &f.end)
+	if ceiling.Unit != nil {
+		run.ConcurrentRunLimit = ceiling.Limits.MaxConcurrentRuns
+	}
 	run.LaunchIntent = intent.doc
 	created, err := s.createRun(ctx, run)
+	if lim := (*store.ConcurrentRunLimitError)(nil); errors.As(err, &lim) {
+		// The insert counted the person's runs under the lock on them and found them at the limit.
+		s.cfg.Identity.RevokeRun(context.WithoutCancel(ctx), runID) //nolint:errcheck // best-effort cleanup of the minted-but-unused token
+		s.runQuotaDenial(r, ceiling, lim.Active).write(s, w, r)
+		return
+	}
 	if err != nil {
 		s.refuseCreatedRun(w, r, runID, f.place.pool, err)
 		return
@@ -362,7 +375,8 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	// refuse: RequiredConfinementFloor above is untouched, on purpose.
 	warnings, belowFloor := appendCredentialConfinementAdvisory(warnings, spec, enforced, f.modelCred.Kind)
 
-	createData := s.runCreateAuditData(ctx, runCreateAudit{req: req, f: f, created: created, enforced: enforced, reqCC: reqCC,
+	draftedID, draftedBy, _ := s.assistantProvenance(r, types.AssistantTargetRun, "create", provenanceNewKey)
+	createData := s.runCreateAuditData(ctx, runCreateAudit{drafted: draftedID, draftedBy: draftedBy, req: req, f: f, created: created, enforced: enforced, reqCC: reqCC,
 		jti: id.JTI, policyWarns: policyWarns, autonomy: autonomy, belowFloor: belowFloor, mpChoice: mpChoice, gw: gw, comps: comps,
 		intent: intent, runID: runID, createdByType: createdByType, createdBy: createdBy})
 	s.recordAudit(ctx, s.auditEvent(&runID, createdByType, createdBy, "run.create",
@@ -480,6 +494,7 @@ func newRunRow(ctx context.Context, in runRowInput) types.AgentRun {
 		RunnerTarget:     in.runnerTarget,
 		Interactive:      req.Interactive,
 		MachineKind:      types.MachineKind(req.MachineKind).Normalize(),
+		GPU:              types.GPUKind(req.GPU),
 		Image:            f.windowsRef,          // a Windows VM run's registered ref, which its insert takes a seat by; "" otherwise
 		VMMachine:        macOSBaseMachine(req), // a macOS VM's picked base, until the Mac records its machine
 		Experience:       req.Experience,
@@ -607,6 +622,10 @@ type runCreateAudit struct {
 	runID         uuid.UUID
 	createdByType types.ActorType
 	createdBy     string
+	// drafted is the assistant session the run was drafted in, when the server verified one: its id, empty for
+	// none, and how it was found.
+	drafted   uuid.UUID
+	draftedBy string
 }
 
 // runCreateAuditData is handleCreateRun's run.create row data: createRunAuditData, then each stamp in turn.
@@ -630,6 +649,9 @@ func (s *Server) runCreateAuditData(ctx context.Context, a runCreateAudit) map[s
 	stampWindowsLicence(createData, f.windowsLaunch)
 	s.stampBreakGlass(ctx, a.runID, a.createdByType, a.createdBy, createData)
 	stampIdempotencyKey(ctx, createData)
+	if a.drafted != uuid.Nil {
+		stampDrafted(createData, a.drafted, a.draftedBy)
+	}
 	return createData
 }
 
