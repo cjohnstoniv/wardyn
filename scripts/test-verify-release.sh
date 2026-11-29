@@ -43,6 +43,7 @@ cat > "${bin}/cosign" <<'STUB'
 echo "cosign $*" >> "${LOG}"
 [ -z "${CHART_UNSIGNED:-}" ] || [[ "$*" != */charts/* ]] || { echo "no matching signatures" >&2; exit 1; }
 [ -z "${BAD_SIG:-}" ] || [[ "$*" != *--signature* ]] || { echo "invalid signature" >&2; exit 1; }
+[ -z "${BAD_BUNDLE:-}" ] || [[ "$*" != *--bundle* ]] || { echo "invalid bundle" >&2; exit 1; }
 mode="" id="" re="" iss=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -147,7 +148,7 @@ run() {
     case "${i}:$1" in wardyn-runnerd:0.9.3-rc.1|wardyn-runnerd:0.9.3-rc.2) continue ;; esac
     echo "${i}"
   done < "${dir}/images.txt" > "${dir}/images-ver.txt"
-  out="$(PATH="${bin}:${PATH}" REPOINT="${REPOINT:-}" NO_PKG="${NO_PKG:-}" NO_INSTALL_CLI="${NO_INSTALL_CLI:-}" CHART_UNSIGNED="${CHART_UNSIGNED:-}" BAD_SIG="${BAD_SIG:-}" OMIT="${OMIT:-}" DL_FAIL="${DL_FAIL:-}" TAMPER="${TAMPER:-}" UNLISTED="${UNLISTED:-}" RELEASE_TITLE="${RELEASE_TITLE-Wardyn v$1}" APP_VER="${APP_VER:-}" IMG_ERR="${IMG_ERR:-}" LOG="${dir}/log" DIR="${dir}" VER="$1" SIGNER_TAG="$2" SIGFORM="$3" "${VERIFY}" "$1" 2>&1)" || rc=$?
+  out="$(PATH="${bin}:${PATH}" REPOINT="${REPOINT:-}" NO_PKG="${NO_PKG:-}" NO_INSTALL_CLI="${NO_INSTALL_CLI:-}" CHART_UNSIGNED="${CHART_UNSIGNED:-}" BAD_SIG="${BAD_SIG:-}" BAD_BUNDLE="${BAD_BUNDLE:-}" OMIT="${OMIT:-}" DL_FAIL="${DL_FAIL:-}" TAMPER="${TAMPER:-}" UNLISTED="${UNLISTED:-}" RELEASE_TITLE="${RELEASE_TITLE-Wardyn v$1}" APP_VER="${APP_VER:-}" IMG_ERR="${IMG_ERR:-}" LOG="${dir}/log" DIR="${dir}" VER="$1" SIGNER_TAG="$2" SIGFORM="$3" "${VERIFY}" "$1" 2>&1)" || rc=$?
 }
 
 for form in bundle sigpem; do
@@ -191,7 +192,13 @@ run 0.10.0 v0.10.0 bundleonly
 BAD_SIG=1 run 0.10.0 v0.10.0 bundle
 [ "${rc}" != 0 ] && printf '%s' "${out}" | grep -Fx 'FAIL verify-blob (sig+pem)' >/dev/null \
   || fail "S2 a bad .sig beside a good bundle was accepted: rc=${rc} $(printf '%s' "${out}" | grep -i 'verify-blob' | head -3)"
-pass "the sig+pem pair the installers verify is required, and a bad one is refused beside a good bundle"
+# The reverse: a good sig+pem pair beside a bundle that fails verify-blob is refused too, by name.
+BAD_BUNDLE=1 run 0.10.0 v0.10.0 bundle
+[ "${rc}" != 0 ] && printf '%s' "${out}" | grep -Fx 'FAIL verify-blob (SHA256SUMS.sigstore.json)' >/dev/null \
+  || fail "S3 a bad bundle beside a good sig+pem pair was accepted: rc=${rc} $(printf '%s' "${out}" | grep -i 'verify-blob' | head -3)"
+printf '%s' "${out}" | grep -Fx 'OK   SHA256SUMS verify-blob (sig+pem)' >/dev/null \
+  || fail "S3 the good sig+pem pair was not reported verified beside the bad bundle"
+pass "the sig+pem pair the installers verify is required, and a bad one is refused beside a good bundle, and a bad bundle beside a good pair"
 
 # 2b. every asset is checksummed: a swapped binary, or an asset SHA256SUMS does not list, fails the run.
 for tamper in wardyn-darwin-arm64 wardyn-runnerd.pkg; do
