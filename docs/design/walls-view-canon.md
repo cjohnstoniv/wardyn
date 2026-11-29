@@ -24,6 +24,8 @@ function key lists its arguments, and its string shows each one as `{name}`.
 | `REMOVED_BY(layer)` | `removed by {layer} · verified` |
 | `MAY_GO_HERE` | `may go here · a wildcard rule` |
 | `MAY_GO_HERE_ALLOW_ALL` | `may go here · an allow-all rule` |
+| `PATH_REASON(layer, reason)` | `Reason ({layer}): {reason}` |
+| `PATH_NO_REASON` | `No reason recorded` |
 | `ROUTE_NOT_REPORTED` | `route not reported` |
 | `HAIRPIN` | `Hairpin` |
 | `DISCOVERED(how)` | `discovered · {how}` |

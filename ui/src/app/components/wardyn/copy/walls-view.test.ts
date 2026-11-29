@@ -13,11 +13,10 @@ import { WALLS_VIEW } from "./walls-view";
 // branches are pinned at the end.
 const DOC = resolve(process.cwd(), "../docs/design/walls-view-canon.md");
 const doc = parseFrozenTables(DOC, /^## Frozen strings/);
-// The shape words are New Run's, frozen with its copy. The broad-entry reasons and the candidate list are the egress
+// The shape words are New Run's, frozen with its copy. The candidate list is the egress
 // console's strings, not this view's design.
 const NOT_CANON = [
   "SHAPE.fence", "SHAPE.wall", "SHAPE.vault",
-  "PATH_REASON", "PATH_NO_REASON",
   "CANDIDATE_LIST", "CANDIDATE_NONE", "CANDIDATE_CHECKED_LABEL", "CANDIDATE_CHECKED", "CANDIDATE_CHECKED_SUB",
   "CANDIDATE_BROKERED_LABEL", "CANDIDATE_BROKERED", "CANDIDATE_BROKERED_SUB", "CANDIDATE_NOTE",
 ];
@@ -33,8 +32,8 @@ function render(docKey: string): string {
 }
 
 describe("walls-view copy, docs/design/walls-view-canon.md", () => {
-  it("finds all 158 frozen keys in the doc", () => {
-    expect(doc.size).toBe(158);
+  it("finds all 160 frozen keys in the doc", () => {
+    expect(doc.size).toBe(160);
   });
 
   it.each([...doc.keys()])("%s is byte-exact", (key) => {

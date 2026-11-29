@@ -40,8 +40,8 @@ export const WALLS_VIEW = {
   MAY_GO_HERE: "may go here · a wildcard rule",
   MAY_GO_HERE_ALLOW_ALL: "may go here · an allow-all rule",
   // The written reason for a broad entry, security view only: each layer's reason, or none recorded.
-  PATH_REASON: (layer: string, reason: string) => `Reason (${layer}): ${reason}`, // PROPOSED
-  PATH_NO_REASON: "No reason recorded", // PROPOSED
+  PATH_REASON: (layer: string, reason: string) => `Reason (${layer}): ${reason}`,
+  PATH_NO_REASON: "No reason recorded",
   ROUTE_NOT_REPORTED: "route not reported",
   HAIRPIN: "Hairpin",
   DISCOVERED: (how: string) => `discovered · ${how}`,
