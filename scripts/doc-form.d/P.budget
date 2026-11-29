@@ -119,7 +119,8 @@
 # docs/POLICIES.md=32115 share=12 # 32115 measured at the rc.6 join: the hold_unattended work (32056) and an approved MCP call going to its server at most once.
 # docs/POLICIES.md=32403 share=12 # 32403 measured: the candidate egress allowlist (dry run) at the rc.6 head merge (+288 over 32115)
 # docs/POLICIES.md=32413 share=12 # 32413 measured: the candidate allowlist's runner requirement (+10 over 32403)
-docs/POLICIES.md=32434 share=12 # 32434 measured: the candidate write's stale answer (+21 over 32413)
+# docs/POLICIES.md=32434 share=12 # 32434 measured: the candidate write's stale answer (+21 over 32413)
+docs/POLICIES.md=32449 share=12 # 32449 measured: the candidate entry cap (+15 over 32434)
 # docs/POLICIES.md 23940 = 23919 + 21, measured: the pull-request capability names and the GitHub pr alias sentence.
 # docs/POLICIES.md 24483 adds 532 over 23951, measured: `data_out`: the data_out field row and section.
 # docs/POLICIES.md 24560 adds 77 over 24483, measured: `data_out`: the unreadable-rule and no-recorded-policy bullets; network egress is outside the rule.
