@@ -67,7 +67,8 @@ func egressCandidateView(c store.UnitEgressCandidate) *unitEgressCandidateView {
 	return &unitEgressCandidateView{Revision: c.Revision, AllowedDomains: c.AllowedDomains, SetBy: c.SetBy, SetAt: c.SetAt}
 }
 
-// maxEgressCandidateEntry is the longest candidate entry: a wildcard over a 253-character host name with a port.
+// maxEgressCandidateEntry is the longest candidate entry. The longest entry that can match is 261 characters: `*.`,
+// a 253-character host name and `:65535`; the cap leaves two more.
 const maxEgressCandidateEntry = 263
 
 // normalizeEgressCandidate is the entries trimmed, lower-cased and sorted, or the message naming the entry that
