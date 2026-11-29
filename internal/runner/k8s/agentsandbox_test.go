@@ -1015,7 +1015,8 @@ func TestAgentSandbox_RuntimeClassAdditionsAreExpectedFromTheClass(t *testing.T)
 	}{
 		{"overhead", asRuntimeClass(asOverhead, nil, nil)},
 		{"node selector", asRuntimeClass(nil, asClassNodes, nil)},
-		{"toleration", asRuntimeClass(nil, nil, asClassTols)},
+		// A class that tolerates a taint must also pin its nodes (2090b482e9); that refusal is tested on its own.
+		{"toleration", asRuntimeClass(nil, asClassNodes, asClassTols)},
 		{"all three", asRuntimeClass(asOverhead, asClassNodes, asClassTols)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

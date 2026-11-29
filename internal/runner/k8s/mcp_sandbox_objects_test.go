@@ -45,7 +45,7 @@ import (
 
 const (
 	mcpTestDigest = "1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988"
-	mcpTestCPURL  = "http://wardyn.wardyn-system.svc:8443"
+	mcpTestCPURL  = "https://wardyn.wardyn-system.svc:8443"
 )
 
 var (
