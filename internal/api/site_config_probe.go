@@ -475,7 +475,7 @@ func (s *Server) runSiteConfigProbe(ctx context.Context, actor, script string, a
 	}
 	created, err := s.createRun(launchCtx, run)
 	if err != nil {
-		s.cfg.Identity.RevokeRun(launchCtx, runID) //nolint:errcheck // best-effort cleanup of the minted-but-unused token
+		s.settleRefusedInsert(launchCtx, runID, err, "the site-config probe could not start")
 		return runID, probeRunResult{}, fmt.Errorf("create probe run: %w", err)
 	}
 	injections, err := s.probeInjections(launchCtx, runID, grants)

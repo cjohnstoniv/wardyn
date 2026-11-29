@@ -674,6 +674,8 @@ func (s *Server) launchRecordRun(ctx context.Context, actor string, ws types.Wor
 	run.AutoStopAfterSec = policy.AutoStopAfterSec // reaper reads the run row
 	cloneURLs, ephemeralDirs, werr := wireWorkspaceSource(&run, &policy, ws)
 	if werr != nil {
+		// A refused source target leaves no row, so the release's cascade never runs: the identity is revoked here.
+		s.cfg.Identity.RevokeRun(ctx, runID) //nolint:errcheck // best-effort cleanup of the minted-but-unused token
 		return types.AgentRun{}, false, abort(werr)
 	}
 	// The workspace's REQUIRED contract rows ride a session the SAME way they
@@ -701,6 +703,8 @@ func (s *Server) launchRecordRun(ctx context.Context, actor string, ws types.Wor
 	bound := &egressBound{trusted: ceiling.Spec.AllowedDomains}
 	reqEvents, refusal := s.applyWorkspaceRequirementsFor(ctx, nil, &policy, "claude-code", []types.Workspace{ws}, []types.Workspace{ws}, nil, bound)
 	if refusal != nil {
+		// A refused requirement leaves no row either.
+		s.cfg.Identity.RevokeRun(ctx, runID) //nolint:errcheck // best-effort cleanup of the minted-but-unused token
 		return types.AgentRun{}, false, abort(refusal)
 	}
 	for _, warn := range bound.dropped {
@@ -708,6 +712,8 @@ func (s *Server) launchRecordRun(ctx context.Context, actor string, ws types.Wor
 	}
 	created, err := s.createRun(ctx, run)
 	if err != nil {
+		// An insert that stored no row leaves the release's cascade nothing to run; with a row, the second revoke is harmless.
+		s.cfg.Identity.RevokeRun(ctx, runID) //nolint:errcheck // best-effort cleanup of the minted-but-unused token
 		return types.AgentRun{}, false, abort(fmt.Errorf("create record run: %w", s.stepRunInsertRefusal(ctx, ceiling, err)))
 	}
 	// Clone grants only AFTER the run row exists — credential_grants.run_id has an
