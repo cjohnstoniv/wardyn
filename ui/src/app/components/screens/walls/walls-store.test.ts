@@ -177,6 +177,8 @@ const asUnitAdmin = () => {
 };
 /** The topology key asUnitAdmin's reads sit under. */
 const UNIT_SCOPE = wallsScope(false, ["u1"]);
+// The org stop is the default at /admin/walls; the list it replaced is one click on List view away.
+const showList = () => act(() => [...document.querySelectorAll("button")].find((b) => b.textContent === C.LIST_VIEW)?.click());
 
 describe("walls store: what each projection calls", () => {
   it("a unit admin never calls GET /runs/{id}/walls, after notice, gap and reopen too", async () => {
@@ -445,6 +447,7 @@ describe("walls store: a list refused after it was read", () => {
       ),
     );
     await tick(0);
+    showList();
     expect(seen.at(-1)).toEqual({ kind: "ready", rows: 1 });
     expect(document.querySelectorAll('[data-row="run"]')).toHaveLength(1);
     respond = () => {
@@ -588,6 +591,7 @@ describe("walls store: a unit admin who loses one of two units on the same route
       );
     const screen = render(tree());
     await tick(0);
+    if (view !== "the run view") showList();
     // The A+B response is in the cache and on the screen.
     expect(seen.at(-1)!.kind).toBe("ready");
     expect(document.body.textContent).toMatch(OF_A);

@@ -128,4 +128,35 @@ export const WALLS_CITADEL = {
   FLY_IN: "Fly in", // PROPOSED
   OPEN_RUN: "Open run", // PROPOSED
   NOTHING_TO_DO: "Nothing to do here for your role.", // PROPOSED
+
+  // The org stop's HUD: where you are, the stops, search, the pool picker, the key and the panel sheet.
+  CRUMB_NAV: "Where you are", // PROPOSED
+  CRUMB_ORG: "Organisation", // PROPOSED
+  STOPS: "Stops", // PROPOSED
+  STOP_ORG: "Org", // PROPOSED
+  STOP_BUILDING: "Building", // PROPOSED
+  STOP_RUN: "Run", // PROPOSED
+  SEARCH_PLACEHOLDER: "Search a building, pool, run or runner", // PROPOSED
+  SEARCH_PLACEHOLDER_UNIT: "Search a machine, pool, run or unit", // PROPOSED
+  POOL_PICKER: "Pool", // PROPOSED
+  ALL_POOLS: "All pools", // PROPOSED
+  KEYS_HINT: "Pick a building to go in · H home · / search · Esc back", // PROPOSED
+  KEY_TITLE: "Key", // PROPOSED
+  KEY_HIDE: "Hide key", // PROPOSED
+  INSPECT_WHAT: "What this is", // PROPOSED
+  INSPECT_STATE: "State", // PROPOSED
+  INSPECT_CAN: "What you can do here", // PROPOSED
+  SHEET_GRIP: "Collapse or expand the panel sheet", // PROPOSED
+
+  // The org stop's 2D tables.
+  TABLE_ORG: "Machines, pools and runs", // PROPOSED
+  COL_MACHINE: "Machine", // PROPOSED
+  COL_KIND: "Kind", // PROPOSED
+  COL_FLOORS: "Floors", // PROPOSED
+  COL_LIVE_RUNS: "Live runs", // PROPOSED
+  COL_ENDED_RUNS: "Ended runs", // PROPOSED
+  COL_GATE: "Gate", // PROPOSED
+  COL_POOL: "Pool", // PROPOSED
+  COL_RUNS: "Runs", // PROPOSED
+  COL_QUEUED: "Queued", // PROPOSED
 } as const;
