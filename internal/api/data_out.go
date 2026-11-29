@@ -153,10 +153,10 @@ func (s *Server) refuseDataOutReader(w http.ResponseWriter, r *http.Request, run
 	return true
 }
 
-// refuseAppDataOut refuses a web app other than the desktop under a run whose rule is review or blocked: the
-// desktop is a display, and any other app can carry content out.
+// refuseAppDataOut refuses a web app other than a desktop (the VM's, a declared noVNC one or the sign-in display)
+// under a run whose rule is review or blocked: a desktop is a display, and any other app can carry content out.
 func (s *Server) refuseAppDataOut(w http.ResponseWriter, r *http.Request, run types.AgentRun, app string) bool {
-	if uiDesktopApp(app) {
+	if uiAppIsDesktopSession(app) {
 		return false
 	}
 	rule, _, err := s.runDataOutRule(r.Context(), run.ID)

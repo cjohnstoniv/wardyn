@@ -188,7 +188,8 @@ const (
 // during such a flood, never given a fresh burst. Clearing wholesale would
 // refill every bucket at once, failing open for the whole map, which is
 // tolerable behind requireSecurityOperator but not on a route an
-// unauthenticated caller can reach.
+// unauthenticated caller can reach. A limiter whose keys are authenticated (authenticated) has no such caller, and
+// grows instead.
 type principalLimiter struct {
 	mu       sync.Mutex
 	buckets  map[string]*tokenBucket
@@ -196,6 +197,9 @@ type principalLimiter struct {
 	rate     float64
 	burst    float64
 	max      int
+	// authenticated: every key is an authenticated id (a runner's), which a caller cannot rotate, so a full table
+	// that frees nothing grows instead of charging new keys to the shared overflow bucket.
+	authenticated bool
 }
 
 type tokenBucket struct {
@@ -226,7 +230,7 @@ func (l *principalLimiter) take(key string, now time.Time, cost float64) bool {
 			l.evict(now, rate, burst)
 		}
 		switch {
-		case len(l.buckets) < limit:
+		case len(l.buckets) < limit || l.authenticated:
 			b, fresh = &tokenBucket{tokens: burst}, true
 			l.buckets[key] = b
 		case l.overflow == nil:

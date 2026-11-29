@@ -90,6 +90,11 @@ func runWorkspaceIDs(run types.AgentRun) []uuid.UUID {
 	return ids
 }
 
+// errRunResourcesUnreadable marks a failed read of the workspaces or organisation components a run records
+// (runStrictPins), so a step that answers a failed read in its own reason (owner_unverifiable, or the revive's
+// unreadable owner authority) can tell it from a failed read of the unit.
+var errRunResourcesUnreadable = errors.New("api: a workspace or component the run records could not be read")
+
 // strictResourceGone answers a run whose recorded workspace or organisation component no longer exists: what its
 // pin was cannot be read, so every run is refused rather than judged as if it had none. A component answers as
 // componentGoneRefusal does.
@@ -116,14 +121,14 @@ func (s *Server) runStrictPins(ctx context.Context, run types.AgentRun) (pins []
 		case errors.Is(err, store.ErrNotFound):
 			return nil, strictResourceGone(false), nil
 		case err != nil:
-			return nil, nil, fmt.Errorf("read the run's workspace: %w", err)
+			return nil, nil, fmt.Errorf("%w: read the run's workspace: %w", errRunResourcesUnreadable, err)
 		case ws.OwningUnitID != nil && ws.OwningUnitStrict:
 			pins = append(pins, *ws.OwningUnitID)
 		}
 	}
 	comps, err := s.runComponentSnapshot(ctx, run.ID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("%w: %w", errRunResourcesUnreadable, err)
 	}
 	cs, _ := s.cfg.Store.(store.ComponentStore)
 	for _, c := range comps {
@@ -138,7 +143,7 @@ func (s *Server) runStrictPins(ctx context.Context, run types.AgentRun) (pins []
 		case errors.Is(err, store.ErrNotFound):
 			return nil, strictResourceGone(true), nil
 		case err != nil:
-			return nil, nil, fmt.Errorf("read the run's component: %w", err)
+			return nil, nil, fmt.Errorf("%w: read the run's component: %w", errRunResourcesUnreadable, err)
 		case row.OwningUnitID != nil:
 			pins = append(pins, *row.OwningUnitID)
 		}

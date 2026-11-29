@@ -371,6 +371,14 @@ func (m *Manager) Reseal(ctx context.Context, owner, purpose string, from int, s
 // destruction's time is still recorded). The local cache is evicted only after
 // the commit; other replicas stop at their next use (Key).
 func (m *Manager) Destroy(ctx context.Context, owner, purpose string) ([]int, error) {
+	return m.DestroyUnless(ctx, owner, purpose, nil)
+}
+
+// DestroyUnless is Destroy with inUse run inside its transaction, after the
+// live generations are marked (their row locks held): a non-nil error rolls
+// the destruction back and is returned. A writer that share-locked a
+// generation before it commits first, so inUse sees that writer's row.
+func (m *Manager) DestroyUnless(ctx context.Context, owner, purpose string, inUse func(context.Context, pgx.Tx) error) ([]int, error) {
 	if err := check(owner, purpose); err != nil {
 		return nil, err
 	}
@@ -391,6 +399,11 @@ func (m *Manager) Destroy(ctx context.Context, owner, purpose string) ([]int, er
 		return nil, unavailable("destroy", err)
 	}
 	slices.Sort(gens)
+	if inUse != nil {
+		if err := inUse(ctx, tx); err != nil {
+			return nil, err
+		}
+	}
 	if len(gens) == 0 {
 		// No live key: a tombstone generation still records the destruction, so a write
 		// queued for this subject before it (GoneSince) reads as erased, never as a

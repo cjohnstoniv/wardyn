@@ -5,9 +5,10 @@
 
 // Your account: "Signed-in CLIs" (DESIGN-ATTACH 3.9 and 11.2, boards MATT3-*). One row per computer where the
 // person signed in with `wardyn login`: the store it keeps the sign-in in, when it was signed in and last used,
-// when it ends and when it would end idle, and a Sign out that ends that session now. Live sessions only; the
-// card stays when there are none and shows the command. It is absent where CLI sign-in is not served (the
-// routes are mounted only when the operator turned it on) and where there is no person (a token, local mode).
+// when it ends and when it would end idle, and a Sign out that ends that session now. Live and idle sessions; an idle
+// one is marked and keeps its Sign out. The card stays when there are none and shows the command. It is absent
+// where CLI sign-in is not served (the routes are mounted only when the operator turned it on) and where there is
+// no person (a token, local mode).
 import * as React from "react";
 import { toast } from "sonner";
 import { basePath } from "../../../lib/base-path";
@@ -189,19 +190,21 @@ function Row({ s, onSignOut }: { s: CLISession; onSignOut: () => void }) {
     const timer = window.setTimeout(rerender, ((left - 1) % 60_000) + 1);
     return () => window.clearTimeout(timer);
   }, [until, beat]);
-  const admin = until > Date.now();
+  const idle = Date.parse(s.idle_expires_at) <= Date.now();
+  const admin = !idle && until > Date.now();
   return (
     <TableRow className="max-md:mb-2 max-md:block max-md:rounded-lg max-md:border max-md:p-3" data-session={s.id}>
       <TableCell className="max-md:block max-md:px-0">
         <span className="font-mono text-xs">{s.machine}</span>
         <span className="mt-1 flex flex-wrap items-center gap-2">
-          <Chip tone="info">{T.CHIP}</Chip>
+          {idle ? <Chip tone="warning">{T.IDLE_CHIP}</Chip> : <Chip tone="info">{T.CHIP}</Chip>}
           {admin && (
             <Chip tone="warning" dot>
               {T.ADMIN_CHIP(adminMinutes(until))}
             </Chip>
           )}
         </span>
+        {idle && <span className="mt-1 block text-xs text-muted-foreground">{T.IDLE_NOTE}</span>}
         {s.store === "file" && <span className="mt-1 block text-xs text-muted-foreground">{T.FILE_NOTE}</span>}
       </TableCell>
       <TableCell data-label={T.COL_STORE} className={`text-muted-foreground ${CELL}`}>

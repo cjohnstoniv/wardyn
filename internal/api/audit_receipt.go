@@ -286,7 +286,7 @@ func receiptAuditTarget(req receiptRequest, events []auditreceipt.Event, n int) 
 
 // handleAuditCheckpoints serves GET /audit/checkpoints?after_seq=N&limit=N: the signed checkpoints covering rows
 // above after_seq, oldest first, at most 1,000 a page, with no row and no hash list. Verifying it checks
-// signatures and links, never inclusion. next_after_seq is set when a page was full.
+// signatures and links, never inclusion. next_after_seq is set only when more checkpoints follow.
 func (s *Server) handleAuditCheckpoints(w http.ResponseWriter, r *http.Request) {
 	ck, ok := s.auditReceiptReady(w)
 	if !ok {
@@ -311,16 +311,19 @@ func (s *Server) handleAuditCheckpoints(w http.ResponseWriter, r *http.Request) 
 		}
 		limit = n
 	}
-	cps, err := ck.AuditCheckpoints(r.Context(), after, limit)
+	// One row past the page says whether another page exists, so an exactly full last page carries no cursor.
+	cps, err := ck.AuditCheckpoints(r.Context(), after, limit+1)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "wardyn: audit checkpoints", slog.Any("err", err))
 		writeErrorReason(w, http.StatusInternalServerError, reasonAuditReceiptReadFailed, "the audit checkpoints could not be read")
 		return
 	}
-	resp := auditBundleResponse{Bundle: auditreceipt.CheckpointExport(signedCheckpoints(cps))}
-	if len(cps) == limit {
-		resp.NextAfterSeq = cps[len(cps)-1].SeqHi
+	var next int64
+	if len(cps) > limit {
+		cps = cps[:limit]
+		next = cps[limit-1].SeqHi
 	}
+	resp := auditBundleResponse{Bundle: auditreceipt.CheckpointExport(signedCheckpoints(cps)), NextAfterSeq: next}
 	writeJSON(w, http.StatusOK, resp)
 }
 

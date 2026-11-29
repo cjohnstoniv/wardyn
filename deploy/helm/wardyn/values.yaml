@@ -686,7 +686,7 @@ k8s:
   # the control-plane NetworkPolicy withholds ssh/uiSandbox from wardyn.managed
   # pods (see networkPolicy.ingress.from).
   runsNamespace: ""
-  # Accept the ceiling above. k8s.enabled with an EMPTY runsNamespace is refused
+  # Accept the ceiling above. k8s.enabled with an EMPTY runsNamespace, or one naming the release namespace, is refused
   # at render (templates/rbac.yaml); this renders it anyway, for a laptop demo or
   # a cluster where wardynd is the only workload in its namespace and "every other
   # workload here" is the empty set. Same "I accept the ceiling" escape hatch as

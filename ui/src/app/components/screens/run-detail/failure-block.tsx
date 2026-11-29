@@ -148,11 +148,13 @@ const KILL_PARTIAL_AUDIT_ROW = "The audit row names the step that failed — rea
 const KILL_PARTIAL_RETRY = "Ending it again re-runs the same teardown; the cascade is safe to repeat.";
 const KILL_PARTIAL_SCRATCH =
   "Whether scratch files remain is not confirmed. Files written to a mounted workspace are still on the host.";
-// A kill whose sandbox was still stopping when it finished: the credentials are revoked, and Wardyn confirms
+// A kill whose sandbox was still stopping when it finished: Wardyn confirms
 // the stop on its own run.kill.confirm row (internal/api/run_kill_confirm.go). None of these says it stopped.
 const KILL_CONFIRMING_TODO = "This page updates when Wardyn records the result (run.kill.confirm in the audit log).";
 const KILL_UNCONFIRMED_TODO =
   "The run.kill row says the stop was still being confirmed, and no run.kill.confirm row records a result.";
+// The page could not read the run.kill.confirm rows, which is not the same as there being none.
+const KILL_CONFIRM_UNREAD_TODO = "This page has not confirmed that the sandbox stopped. Read the audit log or try again.";
 // A run.kill row whose sandbox_stop is neither absent, queued nor still being confirmed (a revoked runner's sweep).
 const KILL_OTHER_STOP_TODO = "The run.kill row does not record a finished stop.";
 const KILL_CONFIRM_FAILED_ROW =
@@ -205,6 +207,7 @@ function killedCopy(
   runner: string,
   confirmFailed = false,
   otherStop = false,
+  confirmReadFailed = false,
 ): EndingCopy {
   // The stop waits in the offline runner's queue: credentials are gone, the sandbox is not yet.
   if (evidence === "queued") {
@@ -216,15 +219,23 @@ function killedCopy(
   if (evidence === "confirming") {
     return {
       happened: (elapsed) =>
-        `An operator killed this run ${elapsed} in, and its credentials are revoked. The sandbox was still stopping when the kill finished, so Wardyn is confirming the stop. Until it does, the sandbox may still be live.`,
+        `An operator killed this run ${elapsed} in. The sandbox was still stopping when the kill finished, so Wardyn is confirming the stop. Until it does, the sandbox may still be live.`,
       todo: [KILL_CONFIRMING_TODO, KILL_PARTIAL_SCRATCH, ...heldLines(held), KILL_START_NEW],
     };
   }
   if (evidence === "unconfirmed") {
+    const unread = confirmReadFailed && !otherStop;
     return {
       happened: (elapsed) =>
-        `An operator killed this run ${elapsed} in, and its credentials are revoked, but Wardyn has no record that the sandbox stopped. The state is KILLED, but teardown is not confirmed: the sandbox may still be live, and a credential it held may still work.`,
-      todo: [otherStop ? KILL_OTHER_STOP_TODO : KILL_UNCONFIRMED_TODO, KILL_PARTIAL_RETRY, KILL_PARTIAL_SCRATCH, ...heldLines(held)],
+        unread
+          ? `An operator killed this run ${elapsed} in, and this page could not read whether Wardyn recorded the sandbox stop. Until it can, treat the sandbox as possibly live, and a credential it held as possibly working.`
+          : `An operator killed this run ${elapsed} in, but Wardyn has no record that the sandbox stopped. The state is KILLED, but teardown is not confirmed: the sandbox may still be live, and a credential it held may still work.`,
+      todo: [
+        otherStop ? KILL_OTHER_STOP_TODO : unread ? KILL_CONFIRM_UNREAD_TODO : KILL_UNCONFIRMED_TODO,
+        KILL_PARTIAL_RETRY,
+        KILL_PARTIAL_SCRATCH,
+        ...heldLines(held),
+      ],
     };
   }
   if (evidence === "partial") {
@@ -317,6 +328,7 @@ export function RunFailureBlock({
   audit,
   held,
   killConfirmWaitOver = false,
+  killConfirmReadFailed = false,
   onGoAudit,
 }: {
   run: AgentRun;
@@ -326,6 +338,8 @@ export function RunFailureBlock({
   held?: HeldCredentials;
   /** The page's kill wait ran out with a sandbox stop still unconfirmed (use-run-detail.ts). */
   killConfirmWaitOver?: boolean;
+  /** The page's last read of run.kill.confirm rows failed: the block does not say none exists. */
+  killConfirmReadFailed?: boolean;
   /** Switch to the Audit tab. */
   onGoAudit: () => void;
 }) {
@@ -364,6 +378,7 @@ export function RunFailureBlock({
             runnerLabel(run),
             ending.confirmFailed,
             ending.otherStop,
+            killConfirmReadFailed,
           )
       : ENDING_COPY[ending.kind];
   // The ending event's own timestamp bounds the run's lifetime; without one

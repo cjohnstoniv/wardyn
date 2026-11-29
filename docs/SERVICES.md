@@ -1,7 +1,7 @@
 # Services — keep a command running
 
 - A service is a background run of one command that Wardyn keeps running: it restarts the command when it exits with an error, and checks it on a port inside the sandbox.
-- It lives as long as the walls around it allow. A healthy service under a lifetime cap has its lease renewed for it; an unhealthy one, or one with no cap, ends at its lease.
+- It lives as long as the walls around it allow. A healthy service under a lifetime cap has its lease renewed for it. An unhealthy one, or one with no cap, is not renewed and ends at its lease end; a run with neither an end nor a cap is not ended by its health.
 - Health is the sandbox's own report. Read [Health is the sandbox's claim](#health-is-the-sandboxs-claim) before you rely on it.
 
 ## Start a service
@@ -73,7 +73,8 @@ A service is gated as any background command is: `deny_task_mode_exec`, autonomy
 
 Three limits apply:
 
-- **The cap.** The pool's `background.lifetime.max_sec` or the deployment's [`WARDYN_RUN_MAX_AGE`](ENV.md#wardyn_run_max_age), whichever is shorter, is captured as the run's lifetime cap. A run still live at the cap is killed. Nothing renews past it, and with no cap nothing renews at all: a service with no cap ends at its lease like any run, and New Run says so before launch.
+- **The cap.** The pool's `background.lifetime.max_sec` or the deployment's [`WARDYN_RUN_MAX_AGE`](ENV.md#wardyn_run_max_age), whichever is shorter, is captured as the run's lifetime cap. A run still live at the cap is killed. Nothing renews past it, and with no cap nothing renews at all.
+- A service with no cap ends at its lease end like any run, when it has one, and New Run says so before launch.
 - **The lease unit.** The governance profile's `max_end_ahead_sec`, or `default_end_sec` when that is 0. A service whose profile names neither is never renewed.
 - **The first end.** The run starts with the end any background command gets. Renewal takes over from there.
 
@@ -96,7 +97,7 @@ Every minute the lease sweep looks at each running service. It renews the lease 
 Renewal moves the end to now plus the lease unit, or to the cap if that is sooner. The unit is cut to the boundary's maximum as every `PATCH` is. A lost race with a person's edit renews nothing. A ceiling tightened later lowers the unit at the next renewal; one loosened frees nothing on a run already created.
 
 - With [Wardyn's own check](#wardyns-own-check), it must be `starting` or `healthy` and fresh too. With no reading it counts as starting for 10 minutes, then unknown.
-- An unhealthy or unknown service is not renewed. It ends at its lease, with the usual `run.ending_soon` warnings at 24 hours, 1 hour and 10 minutes.
+- An unhealthy or unknown service is not renewed. It ends at its lease end, when it has one, with the usual `run.ending_soon` warnings at 24 hours, 1 hour and 10 minutes.
 - So the lease length is how long a failing service keeps its slot.
 - The owner can still extend the run by hand with `PATCH /runs/{id}`, whatever its health ([Extend](operations/run-lifetime.md#extend)). No `wardyn` command does it.
 - A service that stays unknown for a whole lease, such as one on an offline runner, therefore ends.

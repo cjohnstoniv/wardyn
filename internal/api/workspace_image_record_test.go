@@ -112,13 +112,13 @@ type recLane struct {
 
 // recLanes is one workspace per build lane, each with the cache key the lane writes under.
 func recLanes() []recLane {
-	repoSrc := []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeRepo, Source: "https://github.com/acme/widgets", Ref: "main"}}
+	repoSrc := []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeRepo, Source: "https://github.com/acme/widgets"}}
 	return []recLane{
 		{"generated", types.ImageBuildLaneGenerated, types.Workspace{Profile: mustJSON(recProfile(false))}, recProfile(false).CacheKey()},
 		{"byoi", types.ImageBuildLaneBYOI, types.Workspace{BaseImage: &types.WorkspaceBaseImage{Kind: "custom", Image: "ghcr.io/acme/base:1"}},
 			byoiCacheKey("custom", "ghcr.io/acme/base:1")},
 		{"repo", types.ImageBuildLaneRepo, types.Workspace{Sources: repoSrc, Profile: mustJSON(recProfile(true))},
-			repoDevcontainerCacheKey("https://github.com/acme/widgets", "main")},
+			repoDevcontainerCacheKey("https://github.com/acme/widgets", "")},
 	}
 }
 
@@ -363,10 +363,10 @@ func TestResolveWorkspaceImage_RepoLaneRecordsOnlyItsRepo(t *testing.T) {
 		t.Fatalf("writes = %d, want 1", len(w))
 	}
 	in := w[0].rec.Inputs
-	if b.repoURL != "https://github.com/acme/widgets" || b.repoRef != "main" || b.files != nil {
+	if b.repoURL != "https://github.com/acme/widgets" || b.repoRef != "" || b.files != nil {
 		t.Errorf("builder got url %q ref %q files %v, want the source unchanged and no files", b.repoURL, b.repoRef, b.files)
 	}
-	if in.Repo == nil || *in.Repo != (types.ImageBuildRepo{URL: "https://github.com/acme/widgets", Ref: "main"}) {
+	if in.Repo == nil || *in.Repo != (types.ImageBuildRepo{URL: "https://github.com/acme/widgets"}) {
 		t.Errorf("Inputs.Repo = %+v, want the url and ref as built", in.Repo)
 	}
 	if in.Base != (types.ImageBuildRef{}) || len(in.Features) != 0 || len(in.Installers) != 0 || in.Generator != nil {
@@ -380,7 +380,7 @@ func TestResolveWorkspaceImage_RecordedRepoURLCarriesNoUserinfo(t *testing.T) {
 	srv, h := recServer(t, st, b)
 	ws := recLanes()[2].ws
 	ws.ID = uuid.New()
-	ws.Sources = []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeRepo, Source: "https://user:tok@git.example.com/x.git", Ref: "main"}}
+	ws.Sources = []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeRepo, Source: "https://user:tok@git.example.com/x.git"}}
 	runID := uuid.New()
 	srv.resolveWorkspaceImage(context.Background(), runID, ws, nil, nil)
 

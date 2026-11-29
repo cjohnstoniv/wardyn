@@ -270,9 +270,22 @@ func unitBaseState(all []types.GovernanceUnit, id uuid.UUID, base *uuid.UUID) an
 	if base == nil {
 		base = row.ParentID
 	}
+	state["bases"] = unitChainAbove(byID, id, base)
+	// A move also depends on the chain it leaves: the approver's before view resolves under the stored
+	// parent, so a limit that chain gains while the move waits makes the held move stale. Absent for every
+	// change that keeps its parent, so those keep the hash they were proposed with.
+	if ok && !sameJSON(row.ParentID, base) {
+		state["stored_bases"] = unitChainAbove(byID, id, row.ParentID)
+	}
+	return state
+}
+
+// unitChainAbove is the rows from `from` up the parents, stopping at a cycle through id, a missing row or
+// the depth cap.
+func unitChainAbove(byID map[uuid.UUID]types.GovernanceUnit, id uuid.UUID, from *uuid.UUID) []types.GovernanceUnit {
 	bases := []types.GovernanceUnit{}
 	seen := map[uuid.UUID]bool{id: true}
-	for cur := base; cur != nil && !seen[*cur] && len(bases) <= store.MaxUnitDepthCap; {
+	for cur := from; cur != nil && !seen[*cur] && len(bases) <= store.MaxUnitDepthCap; {
 		row, ok := byID[*cur]
 		if !ok {
 			break
@@ -281,8 +294,7 @@ func unitBaseState(all []types.GovernanceUnit, id uuid.UUID, base *uuid.UUID) an
 		bases = append(bases, row)
 		cur = row.ParentID
 	}
-	state["bases"] = bases
-	return state
+	return bases
 }
 
 // holdUnitWrite stores a profile create or update that build accepted as a pending change.
@@ -399,6 +411,9 @@ func applyUnitChange(s *Server, r *http.Request, q store.Querier, ch types.Gover
 	}
 	req, msg := unitRequestFromPayload(ch.Payload)
 	if msg != "" {
+		return govApplied{}, writeRefusal(http.StatusBadRequest, reasonGovernanceUnitRequestInvalid, "%s", msg)
+	}
+	if msg := s.unitRequiredSignersRefusal(ctx, q, req); msg != "" {
 		return govApplied{}, writeRefusal(http.StatusBadRequest, reasonGovernanceUnitRequestInvalid, "%s", msg)
 	}
 	var effective *ResolvedUnit

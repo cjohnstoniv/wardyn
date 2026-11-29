@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/policyref"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -50,6 +51,7 @@ type Worker struct {
 	console  string
 	masks    *secretmask.Registry
 	client   *http.Client
+	dead     DeadAudit
 }
 
 // Deps are the worker's collaborators. Client is optional (tests inject one that trusts their server).
@@ -58,12 +60,25 @@ type Deps struct {
 	Config *Config
 	Masks  *secretmask.Registry
 	Client *http.Client
+	// DeadAudit writes a dead notification's audit row on the transaction that marks it dead.
+	DeadAudit DeadAudit
+}
+
+// DeadAudit writes a dead notification's approval.notify.failed row on the transaction that marks the row
+// dead. That write is past the audit recorder chain, so DeadAudit does what the chain would: Prepare stamps,
+// masks and seals the event before the transaction opens, Append writes it on the transaction, and Sink gets
+// it once the transaction commits. cmd/wardynd supplies all three (notifyDeadAudit); with a nil Append no row
+// is written, as emit writes none with no recorder installed.
+type DeadAudit struct {
+	Prepare func(context.Context, types.AuditEvent) (types.AuditEvent, error)
+	Append  func(context.Context, pgx.Tx, *types.AuditEvent) error
+	Sink    audit.Sink
 }
 
 // NewWorker builds a worker from a validated config. Call it after boot has applied the trusted CA, so
 // the cloned transport carries it.
 func NewWorker(d Deps) *Worker {
-	w := &Worker{pool: d.Pool, channels: map[string]Channel{}, cfg: d.Config, console: d.Config.ConsoleURL, masks: d.Masks, client: d.Client}
+	w := &Worker{pool: d.Pool, channels: map[string]Channel{}, cfg: d.Config, console: d.Config.ConsoleURL, masks: d.Masks, client: d.Client, dead: d.DeadAudit}
 	for _, ch := range d.Config.Channels {
 		w.channels[ch.ID] = ch
 	}
@@ -149,6 +164,9 @@ func (w *Worker) Tick(ctx context.Context) (int, error) {
 	return len(batch), err
 }
 
+// factsQuery is the facts read, a variable so a test can make it fail.
+var factsQuery = factsSQL
+
 const factsSQL = `
 SELECT a.state, a.kind, a.requested_at, a.run_id, r.created_by, COALESCE(p.email, ''),
        r.unit_id, COALESCE(gp.name, ''), gp.contact,
@@ -166,7 +184,7 @@ SELECT a.state, a.kind, a.requested_at, a.run_id, r.created_by, COALESCE(p.email
 func (w *Worker) loadFacts(ctx context.Context, approvalID uuid.UUID, tier int16) (approvalFacts, []byte, error) {
 	f := approvalFacts{ApprovalID: approvalID}
 	var contact []byte
-	err := w.pool.QueryRow(ctx, factsSQL, approvalID, tier).Scan(
+	err := w.pool.QueryRow(ctx, factsQuery, approvalID, tier).Scan(
 		&f.State, &f.Kind, &f.RequestedAt, &f.RunID, &f.Principal, &f.Email, &f.UnitID, &f.UnitName, &contact, &f.NextTierDueAt)
 	return f, contact, err
 }
@@ -288,8 +306,18 @@ UPDATE approval_notifications
 func (w *Worker) finalize(ctx context.Context, c claimed, facts *approvalFacts, o outcome) {
 	// A canceled parent context (shutdown) must not strand a finished send as "sending" until the lease lapses.
 	ctx = context.WithoutCancel(ctx)
-	tag, err := w.pool.Exec(ctx, finalizeSQL, c.id, c.lease, string(o.state), o.class, o.wait.Seconds())
-	if err != nil || tag.RowsAffected() == 0 {
+	if o.state == types.NotifyDead {
+		ev := types.AuditEvent{
+			ID: uuid.New(), Time: time.Now().UTC(), ActorType: types.ActorSystem, Actor: auditActor,
+			Action: "approval.notify.failed", Target: c.approvalID.String(), Outcome: "failure",
+		}
+		ev.Data, _ = json.Marshal(map[string]any{
+			"approval_id": c.approvalID, "channel": c.channel, "tier": c.tier, "attempts": c.attempts, "error": o.class,
+		})
+		if !w.finalizeDead(ctx, c, facts, o, ev) {
+			return // left sending, or the lease was reclaimed: a lapsed lease brings the row back
+		}
+	} else if tag, err := w.pool.Exec(ctx, finalizeSQL, c.id, c.lease, string(o.state), o.class, o.wait.Seconds()); err != nil || tag.RowsAffected() == 0 {
 		return // the lease was reclaimed: the new claimant's result stands
 	}
 	if o.class != "" {
@@ -297,19 +325,62 @@ func (w *Worker) finalize(ctx context.Context, c claimed, facts *approvalFacts, 
 			slog.String("channel", c.channel), slog.Int("tier", int(c.tier)), slog.Int("attempts", int(c.attempts)),
 			slog.String("state", string(o.state)), slog.String("error", o.class))
 	}
-	if o.state != types.NotifyDead {
-		return
+	if o.state == types.NotifyDead {
+		counters.addFailed(c.channel)
 	}
-	counters.addFailed(c.channel)
-	ev := types.AuditEvent{
-		ID: uuid.New(), Time: time.Now().UTC(), ActorType: types.ActorSystem, Actor: auditActor,
-		Action: "approval.notify.failed", Target: c.approvalID.String(), Outcome: "failure",
-	}
+}
+
+// finalizeDead marks c dead and appends ev, its approval.notify.failed row, in one transaction, ev only when
+// the lease compare-and-set changed exactly this row: a replica whose lease was reclaimed writes neither, and
+// one that fails or stops before the commit leaves the row sending for its lapsed lease to bring back. The
+// compare-and-set's row lock comes first and the audit chain lock last, held only to the commit, the order
+// the broker's mint keeps (insertAuditEventTx). It reports whether both committed.
+func (w *Worker) finalizeDead(ctx context.Context, c claimed, facts *approvalFacts, o outcome, ev types.AuditEvent) bool {
+	// The row names the approval's run: from the facts when they were read, else read here (none when the
+	// approval is gone, and then the compare-and-set below finds no row either).
 	if facts != nil {
 		ev.RunID = &facts.RunID
+	} else {
+		var runID uuid.UUID
+		switch err := w.pool.QueryRow(ctx, `SELECT run_id FROM approvals WHERE id = $1`, c.approvalID).Scan(&runID); {
+		case err == nil:
+			ev.RunID = &runID
+		case !errors.Is(err, pgx.ErrNoRows):
+			return false // the run cannot be read now: try again once the lease lapses
+		}
 	}
-	ev.Data, _ = json.Marshal(map[string]any{
-		"approval_id": c.approvalID, "channel": c.channel, "tier": c.tier, "attempts": c.attempts, "error": o.class,
-	})
-	emit(ctx, ev)
+	// Prepared before the transaction opens, so an open transaction never waits for a second connection.
+	if w.dead.Prepare != nil {
+		prepared, err := w.dead.Prepare(ctx, ev)
+		if err != nil {
+			audit.LogWriteFailure(ctx, ev, err)
+			return false
+		}
+		ev = prepared
+	}
+	// Read committed is pinned, as store.InsertAuditEvent pins it: the audit chain's head is read inside this
+	// transaction.
+	tx, err := w.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return false
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // committed tx is already closed
+	tag, err := tx.Exec(ctx, finalizeSQL, c.id, c.lease, string(o.state), o.class, o.wait.Seconds())
+	if err != nil || tag.RowsAffected() != 1 {
+		return false // the lease was reclaimed: the new claimant's result stands and this attempt is not audited
+	}
+	if w.dead.Append != nil {
+		if err := w.dead.Append(ctx, tx, &ev); err != nil {
+			audit.LogWriteFailure(ctx, ev, err)
+			return false
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		audit.LogWriteFailure(ctx, ev, err)
+		return false
+	}
+	if w.dead.Sink != nil {
+		_ = w.dead.Sink.Emit(ctx, ev) // after the commit and best effort, as for the broker's mint row
+	}
+	return true
 }

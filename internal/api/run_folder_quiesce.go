@@ -81,7 +81,7 @@ func (s *Server) agentEnded(ctx context.Context, run types.AgentRun, ref string,
 	return errEgressOpen
 }
 
-// restartFencedForPass starts again, for its pass back, a server sandbox a lease end stopped (EndSandbox keeps its
+// restartFencedForPass starts again, for its pass back, a server sandbox a stop kept (a lease end, an out-of-memory kill or a daemon restart; EndSandbox keeps its
 // container and files): cut off every network and with its task idle main process alone (runner.FencedStarter), then
 // with everything but its init ended and proven gone (stopAgentForPass). restarted is true once a start was asked
 // for; its error is then errSandboxStopped's, so the record says what it says for a stopped sandbox, and the caller's

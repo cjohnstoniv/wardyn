@@ -27,6 +27,9 @@ import { Input } from "../../ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../ui/dialog";
 
 const MISMATCH = "runner_claim_mismatch";
+// The one runner_claim_mismatch answer that is about the fingerprint (runner_registration_claim.go); the others
+// (expired, revoked, already claimed, another organisation) are shown as the server words them.
+export const FINGERPRINT_MISMATCH_PREFIX = "the fingerprint does not match";
 const COMMAND = "wardyn runner claim";
 const withMono = makeMono([COMMAND]);
 
@@ -79,7 +82,7 @@ export function ClaimRunnerDialog({
     try {
       await runnersApi.claim(shown.id, fingerprint.trim());
     } catch (err) {
-      if (err instanceof HttpError && err.reason === MISMATCH) setMismatch(true);
+      if (err instanceof HttpError && err.reason === MISMATCH && err.message.startsWith(FINGERPRINT_MISMATCH_PREFIX)) setMismatch(true);
       else setError(getErrorMessage(err));
       setBusy(false);
       return;

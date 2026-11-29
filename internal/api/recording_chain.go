@@ -26,6 +26,7 @@ import (
 // operation chain_check; a check of one's own run writes none.
 // A broken range answers 200 with ok=false, as the whole sweep does. One check walks at a time per
 // replica; a second is a 503 recording_chain_busy.
+// When neither the audit store nor its spool accepts that row, the check answers 503 audit_unavailable with Retry-After and no result.
 func (s *Server) handleRecordingChain(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
@@ -85,13 +86,23 @@ func (s *Server) handleRecordingChain(w http.ResponseWriter, r *http.Request) {
 	// check of their own run is not.
 	if run.CreatedBy != principalFromRequest(r) {
 		actorType, actor := actorFromRequest(r)
-		s.recordAudit(r.Context(), s.auditEvent(&run.ID, actorType, actor, auditRecordingRead, key, "success", mustJSON(map[string]string{"operation": recordingChainOperation})))
+		// The receipt must be durable (written, or held by the spool) before the result is sent, as a replay's is.
+		if !s.recordAuditDurably(r.Context(), s.auditEvent(&run.ID, actorType, actor, auditRecordingRead, key, "success", mustJSON(map[string]string{"operation": recordingChainOperation}))) {
+			slog.ErrorContext(r.Context(), "wardyn: recording chain check receipt not recorded; result withheld", slog.String("run", run.ID.String()))
+			w.Header().Set("Retry-After", "30")
+			writeErrorReason(w, http.StatusServiceUnavailable, reasonAuditUnavailable, recordingChainReceiptFailedMsg)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, rng)
 }
 
 // recordingChainOperation marks a recording.read row as the chain check, a metadata read, not a replay.
 const recordingChainOperation = "chain_check"
+
+// recordingChainReceiptFailedMsg is the 503 a check of another person's recording gets when its receipt could not be
+// put on record.
+const recordingChainReceiptFailedMsg = "Wardyn could not record this check in the audit log, so its result was not sent. Try again in a minute."
 
 // recordingNotFound is recording.Handler's refusal, the same status and body.
 func recordingNotFound(w http.ResponseWriter) {

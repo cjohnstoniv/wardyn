@@ -173,10 +173,11 @@ func setupStatusCmd(client clientFn) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&asJSON, "json", false, "emit the raw setup-status JSON")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "emit the server's raw setup-status JSON (not with --pre-upgrade)")
 	cmd.Flags().BoolVar(&preUpgrade, "pre-upgrade", false, "check the OIDC role settings for the 0.9 upgrade instead of asking the server: lists every leftover \"member\" role and removed WARDYN_MEMBER_* variable, exits non-zero if any (reads no server)")
 	cmd.Flags().StringVar(&roleMap, "role-map", cliutil.EnvOr("WARDYN_OIDC_ROLE_MAP", ""), "with --pre-upgrade: the WARDYN_OIDC_ROLE_MAP value to check (default: the variable in this environment)")
 	cmd.Flags().StringVar(&defaultRole, "default-role", cliutil.EnvOr("WARDYN_OIDC_DEFAULT_ROLE", ""), "with --pre-upgrade: the WARDYN_OIDC_DEFAULT_ROLE value to check (default: the variable in this environment)")
+	cmd.MarkFlagsMutuallyExclusive("json", "pre-upgrade")
 	return cmd
 }
 

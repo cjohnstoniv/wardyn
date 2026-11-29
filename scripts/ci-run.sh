@@ -385,6 +385,46 @@ fi
 # jq is the happy path; the sed fallback covers CI images without it.
 run_id="$(jq -r '.id' "${run_json}" 2>/dev/null || sed -n 's/.*"id"[^"]*"\([0-9a-f-]\{8,\}\)".*/\1/p' "${run_json}" | head -1)"
 
+# The per-run audit trail truncates at 1000 events (oldest-first) unless
+# paged — a run with more tool calls/egress decisions than that
+# would otherwise silently lose its newest events, INCLUDING run.complete,
+# from this artifact. Page with --limit/--offset until a short page proves
+# we reached the end (the same "walk forward to the newest events" contract
+# docs/sdk.md documents). jq is required to splice pages into one array;
+# without it, one unpaged call is kept as audit.unpaged.json, never as audit.json.
+collect_audit() {
+  if command -v jq >/dev/null 2>&1; then
+    audit_jsonl="$(mktemp)"
+    audit_limit=1000
+    audit_offset=0
+    audit_whole=1
+    while :; do
+      page="$(wardyn audit "${run_id}" --limit "${audit_limit}" --offset "${audit_offset}" --json 2>/dev/null)" \
+        || { warn "audit fetch failed at offset ${audit_offset}"; audit_whole=0; break; }
+      page_count="$(printf '%s' "${page}" | jq -e 'if type == "array" then length else error("not an array") end' 2>/dev/null)" \
+        || { warn "the audit page at offset ${audit_offset} is not a JSON array"; audit_whole=0; break; }
+      [[ "${page_count}" -gt 0 ]] && printf '%s' "${page}" | jq -c '.[]' >>"${audit_jsonl}"
+      audit_offset=$((audit_offset + page_count))
+      [[ "${page_count}" -ge "${audit_limit}" ]] || break
+    done
+    # Only a trail read to its end is audit.json; one cut short keeps what was read under a name that says so.
+    audit_name=audit.json
+    [[ "${audit_whole}" -eq 1 ]] || audit_name=audit.incomplete.json
+    jq -s '.' "${audit_jsonl}" >"${OUT_DIR}/${audit_name}" 2>/dev/null || warn "audit artifact assembly failed"
+    [[ "${audit_whole}" -eq 1 ]] || warn "the audit trail was not read to its end: wrote ${audit_name} (${audit_offset} events), not audit.json"
+    rm -f "${audit_jsonl}"
+  else
+    warn "jq not found: collecting a single audit page as audit.unpaged.json (it may be truncated; install jq for audit.json)"
+    audit_tmp="$(mktemp)"
+    if wardyn audit "${run_id}" --json >"${audit_tmp}" 2>/dev/null; then
+      mv "${audit_tmp}" "${OUT_DIR}/audit.unpaged.json"
+    else
+      rm -f "${audit_tmp}"
+      warn "audit fetch failed"
+    fi
+  fi
+}
+
 # ── collect artifacts ────────────────────────────────────────────────────────
 if [[ -n "${run_id}" ]]; then
   log "Collecting artifacts for run ${run_id} -> ${OUT_DIR}"
@@ -416,40 +456,7 @@ if [[ -n "${run_id}" ]]; then
     warn "no terminal recording collected for run ${run_id}"
   fi
 
-  # The per-run audit trail truncates at 1000 events (oldest-first) unless
-  # paged (W16-S1-2) — a run with more tool calls/egress decisions than that
-  # would otherwise silently lose its newest events, INCLUDING run.complete,
-  # from this artifact. Page with --limit/--offset until a short page proves
-  # we reached the end (the same "walk forward to the newest events" contract
-  # docs/sdk.md documents). jq is required to splice pages into one array;
-  # without it, fall back to a single (possibly-truncated) call rather than
-  # hand-rolling JSON concatenation in sed.
-  if command -v jq >/dev/null 2>&1; then
-    audit_jsonl="$(mktemp)"
-    audit_limit=1000
-    audit_offset=0
-    while :; do
-      page="$(wardyn audit "${run_id}" --limit "${audit_limit}" --offset "${audit_offset}" --json 2>/dev/null)" \
-        || { warn "audit fetch failed at offset ${audit_offset}"; break; }
-      page_count="$(printf '%s' "${page}" | jq 'length' 2>/dev/null)" || page_count=0
-      [[ "${page_count}" -gt 0 ]] && printf '%s' "${page}" | jq -c '.[]' >>"${audit_jsonl}"
-      audit_offset=$((audit_offset + page_count))
-      [[ "${page_count}" -ge "${audit_limit}" ]] || break
-    done
-    jq -s '.' "${audit_jsonl}" >"${OUT_DIR}/audit.json" 2>/dev/null || warn "audit artifact assembly failed"
-    rm -f "${audit_jsonl}"
-  else
-    warn "jq not found: collecting a single (possibly truncated) audit page"
-    # Same temp-then-move as run.json above: a direct `>audit.json` would leave
-    # an empty artifact that reads as "this run had no audit events".
-    audit_tmp="$(mktemp)"
-    if wardyn audit "${run_id}" --json >"${audit_tmp}" 2>/dev/null; then
-      mv "${audit_tmp}" "${OUT_DIR}/audit.json"
-    else
-      rm -f "${audit_tmp}"
-      warn "audit fetch failed"
-    fi
-  fi
+  collect_audit
 else
   warn "no run id parsed from output; skipping artifact collection"
 fi

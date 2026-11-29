@@ -316,6 +316,9 @@ func (d *Driver) admitAgentSandboxPod(ctx context.Context, clock *startClock, wa
 			return nil
 		}
 		if attempt == ungateAttempts || !(apierrors.IsInvalid(perr) || apierrors.IsConflict(perr)) {
+			if !ungateRefused(perr) {
+				return fmt.Errorf("k8s: agent sandbox: the request that removes this run's gate failed without a clear answer, so this run may have started. Ask your administrator: %w", perr)
+			}
 			return fmt.Errorf("k8s: agent sandbox: this run did not start: its pod changed while Wardyn checked it, or its gate could not be removed: %w", perr)
 		}
 		fresh, err := d.readPod(ctx, got.Namespace, got.Name)
@@ -333,6 +336,17 @@ func (d *Driver) admitAgentSandboxPod(ctx context.Context, clock *startClock, wa
 		}
 		got = fresh
 	}
+}
+
+// ungateRefused reports whether err is the API server's definite refusal of the gate patch: a status in 400-499 other
+// than 408. No status, a 5xx or a timeout leaves the outcome unknown: the gate may be off and the pod started.
+func ungateRefused(err error) bool {
+	var st apierrors.APIStatus
+	if !errors.As(err, &st) {
+		return false
+	}
+	c := st.Status().Code
+	return c >= 400 && c < 500 && c != 408 // 408: the request timed out, outcome unknown
 }
 
 // heldAgentSandboxPod refuses a pod that may have run (gateNotHeld), never saying nothing ran.

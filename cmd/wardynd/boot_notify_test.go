@@ -15,7 +15,7 @@ import (
 // pool is never touched, no worker.
 func TestStartApprovalNotify_UnsetInstallsNothing(t *testing.T) {
 	notify.SetActive(nil, nil)
-	if err := startApprovalNotify(context.Background(), "", nil, nil, nil, 0); err != nil {
+	if err := startApprovalNotify(context.Background(), "", nil, nil, nil, 0, notify.DeadAudit{}); err != nil {
 		t.Fatalf("unset config refused boot: %v", err)
 	}
 	if notify.Enabled() {
@@ -50,7 +50,7 @@ func TestStartApprovalNotify_RefusesBadConfigWithoutEchoingIt(t *testing.T) {
 		`{"channels":[{"id":"mail","type":"smtp","host":"h.example.com","port":587,"from":"w@example.com","username":"u","password":"HMACVALUE\r"}]}`,
 		`{"channels":[{"id":"mail","type":"smtp","host":"h.example.com","port":587,"from":"SECRETPATH <w@example.com>"}]}`,
 	} {
-		err := startApprovalNotify(context.Background(), raw, nil, nil, nil, 0)
+		err := startApprovalNotify(context.Background(), raw, nil, nil, nil, 0, notify.DeadAudit{})
 		if err == nil {
 			t.Fatalf("config accepted: %s", raw)
 		}

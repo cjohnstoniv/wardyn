@@ -83,17 +83,22 @@ func (s *Store) generationFence(ctx context.Context) (int64, bool) {
 	return secretstore.IfGenerationFrom(ctx, s.owner)
 }
 
-// putFenced is the local-mode Put under an erase generation: the check and the
-// write share one transaction, so the counter row's share lock is held until
-// the row is committed.
-func (s *Store) putFenced(ctx context.Context, name string, gen int64, r sealedRow) error {
+// putFenced is the local-mode Put that needs a transaction: under an erase
+// generation (the counter row's share lock) or of a v3 row (its key
+// generation's share lock), both held until the row is committed.
+func (s *Store) putFenced(ctx context.Context, name string, gen int64, fenced bool, r sealedRow) error {
 	tx, err := beginReadCommitted(ctx, s.pool)
 	if err != nil {
 		return fmt.Errorf("pg secretstore: put %s: begin: %w", rowRef(s.owner, name), err)
 	}
 	// Put sets no bound of its own, so the rollback takes db.Rollback's: ctx's deadline or db.RollbackBound.
 	defer db.Rollback(ctx, tx)
-	if err := s.checkGeneration(ctx, tx, gen); err != nil {
+	if fenced {
+		if err := s.checkGeneration(ctx, tx, gen); err != nil {
+			return err
+		}
+	}
+	if err := lockLiveCredentialKey(ctx, tx, s.owner, name, r); err != nil {
 		return err
 	}
 	if err := s.putRow(ctx, tx, name, r); err != nil {

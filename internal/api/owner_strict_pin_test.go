@@ -272,13 +272,18 @@ func (s *unreadableStrictPinStore) ListGovernanceUnits(ctx context.Context) ([]t
 }
 
 // TestOwnerUnitRefusesAGovernedStrictRunWhoseReadFails: a read that fails other than as not-found, of the run's
-// workspace or of the unit outline its strict pin is judged against, refuses the run as unit_unreadable (503) and
-// admits nothing: it never reads as "no pin".
+// workspace or of the unit outline its strict pin is judged against, refuses the run with 503 and admits nothing: it
+// never reads as "no pin". The workspace read answers owner_unverifiable, the unit outline read unit_unreadable.
 func TestOwnerUnitRefusesAGovernedStrictRunWhoseReadFails(t *testing.T) {
-	for name, broken := range map[string]*unreadableStrictPinStore{
-		"workspace read":    {workspaceErr: errors.New("connection refused")},
-		"unit outline read": {unitsErr: errors.New("connection refused")},
+	for name, c := range map[string]struct {
+		broken *unreadableStrictPinStore
+		want   string
+	}{
+		// A recorded workspace that cannot be read keeps the owner check's own reason (runStrictPins).
+		"workspace read":    {&unreadableStrictPinStore{workspaceErr: errors.New("connection refused")}, reasonOwnerUnverifiable},
+		"unit outline read": {&unreadableStrictPinStore{unitsErr: errors.New("connection refused")}, reasonOwnerUnitUnreadable},
 	} {
+		broken := c.broken
 		t.Run(name, func(t *testing.T) {
 			f := newStrictPinFixture(t)
 			f.holds(f.child) // a membership that would admit the run if its pin could be read
@@ -288,14 +293,209 @@ func TestOwnerUnitRefusesAGovernedStrictRunWhoseReadFails(t *testing.T) {
 			if ref == nil {
 				t.Fatalf("ownerUnit = %v, nil, want a refusal", p)
 			}
-			if ref.status != http.StatusServiceUnavailable || ref.reason != reasonOwnerUnitUnreadable {
-				t.Errorf("refusal = %d %s, want 503 %s", ref.status, ref.reason, reasonOwnerUnitUnreadable)
+			if ref.status != http.StatusServiceUnavailable || ref.reason != c.want {
+				t.Errorf("refusal = %d %s, want 503 %s", ref.status, ref.reason, c.want)
 			}
 			if p != nil {
 				t.Errorf("ownerUnit admitted with unit %v", p)
 			}
 			if strings.Contains(ref.msg, "connection refused") {
 				t.Errorf("the refusal carries the store's error text: %s", ref.msg)
+			}
+		})
+	}
+}
+
+// ownerArms are the two ways the owner check reads memberships: the owner's own session, and the stored rows
+// for anyone else (or no session at all).
+func ownerArms(owner string) []struct {
+	arm string
+	ctx context.Context
+} {
+	return []struct {
+		arm string
+		ctx context.Context
+	}{
+		{"owner_session", withHumanIdentity(context.Background(), owner, "", oidc.RoleUser, types.UserTypeStandard, []string{}, false)},
+		{"row_can_match", context.Background()},
+	}
+}
+
+// pinnedComponentStore answers the organisation component as pinned to unit (none when nil).
+type pinnedComponentStore struct {
+	*componentReviveStore
+	unit *uuid.UUID
+}
+
+func (s *pinnedComponentStore) GetComponent(ctx context.Context, id uuid.UUID, owner string) (types.Component, error) {
+	c, err := s.componentReviveStore.GetComponent(ctx, id, owner)
+	c.OwningUnitID = s.unit
+	return c, err
+}
+
+// TestOwnerUnitRefusesARunWhoseComponentIsGone: through ownerUnit, a run that recorded an organisation component
+// is held to the unit the component is pinned to, and once the component is deleted (its run snapshot row stays)
+// is refused component_gone, for any caller and for a run held to no pin.
+func TestOwnerUnitRefusesARunWhoseComponentIsGone(t *testing.T) {
+	f, _ := newOwnerFixture(t)
+	cs := f.withRunComponents(reviveOrgRow)
+	pc := &pinnedComponentStore{componentReviveStore: cs}
+	f.srv.cfg.Store = pc
+	// A unit under the run's own: the component is pinned to it while the owner holds only the run unit's (parent)
+	// membership, which sits above the pin.
+	child := types.GovernanceUnit{ID: uuid.New(), Name: "component-pin", ParentID: &f.profile.ID}
+	f.rs.profiles = append(f.rs.profiles, child)
+	run := f.st.run
+	operator := run
+	operator.OperatorOwned, operator.CreatedBy, operator.UnitID = true, "", nil
+
+	check := func(t *testing.T, ctx context.Context, r types.AgentRun, want, wantArm string) {
+		t.Helper()
+		_, ref := f.srv.ownerUnit(ctx, r)
+		switch {
+		case want == "" && ref != nil:
+			t.Errorf("refused %s/%s %q, want no refusal", ref.reason, ref.arm, ref.msg)
+		case want != "" && (ref == nil || ref.reason != want || (wantArm != "" && ref.arm != wantArm)):
+			t.Errorf("refusal = %+v, want %s %s", ref, want, wantArm)
+		}
+	}
+	for _, a := range ownerArms(run.CreatedBy) {
+		t.Run(a.arm, func(t *testing.T) {
+			// (c) The component present and not pinned, the parent membership: no refusal.
+			cs.org[reviveOrgComponent], pc.unit = true, nil
+			check(t, a.ctx, run, "", "")
+			// (a) Pinned to the child: the parent membership no longer holds the run.
+			pc.unit = &child.ID
+			check(t, a.ctx, run, reasonUnitMembershipGone, a.arm)
+			// (b) Deleted, the snapshot row staying: gone, never nil.
+			delete(cs.org, reviveOrgComponent)
+			check(t, a.ctx, run, reasonOwnerComponentGone, "")
+		})
+	}
+	// (d) An operator-owned run with no unit is held to no pin, but is refused once its component is gone, whoever asks.
+	for name, ctx := range map[string]context.Context{
+		"no session":     context.Background(),
+		"another admin":  operatorCtx("sub-other-admin", "other@corp.example", oidc.RoleAdmin),
+		"another person": withHumanIdentity(context.Background(), "sub-host", "", oidc.RoleUser, types.UserTypeStandard, []string{}, false),
+	} {
+		t.Run("operator-owned/"+name, func(t *testing.T) {
+			cs.org[reviveOrgComponent], pc.unit = true, nil
+			check(t, ctx, operator, "", "")
+			delete(cs.org, reviveOrgComponent)
+			check(t, ctx, operator, reasonOwnerComponentGone, "")
+		})
+	}
+}
+
+// placementStore serves the workspaces a test lists, each as stored, and answers the rest as gone.
+type placementStore struct {
+	*componentReviveStore
+	workspaces map[uuid.UUID]types.Workspace
+}
+
+func (s *placementStore) GetWorkspace(_ context.Context, id uuid.UUID) (types.Workspace, error) {
+	if ws, ok := s.workspaces[id]; ok {
+		return ws, nil
+	}
+	return types.Workspace{}, store.ErrNotFound
+}
+
+// TestOwnerUnitGoneResourceRefusesRunsWithNoPlacement: a run with no unit, or in the Default unit a restriction put
+// it in, needs no membership to be placed, but a workspace or organisation component it recorded that is gone still
+// refuses it, on both arms. Such a run from before its launch was recorded (LaunchGoverned unset) is held to no
+// strict pin.
+func TestOwnerUnitGoneResourceRefusesRunsWithNoPlacement(t *testing.T) {
+	f, _ := newOwnerFixture(t)
+	f.rs.profiles = append(f.rs.profiles, types.GovernanceUnit{ID: store.DefaultUnitID, Name: "Default"})
+	cs := f.withRunComponents()
+	strict, plain, missing := uuid.New(), uuid.New(), uuid.New()
+	ps := &placementStore{componentReviveStore: cs, workspaces: map[uuid.UUID]types.Workspace{
+		strict: {ID: strict, Name: "strict", OwningUnitID: &f.profile.ID, OwningUnitStrict: true},
+		plain:  {ID: plain, Name: "plain"},
+	}}
+	f.srv.cfg.Store = ps
+	run := func(unit *uuid.UUID, ws ...uuid.UUID) types.AgentRun {
+		r := f.st.run
+		r.UnitID, r.WorkspaceIDs, r.WorkspaceID = unit, ws, nil
+		return r
+	}
+	for _, tc := range []struct {
+		name     string
+		run      types.AgentRun
+		snapshot []types.RunComponent
+		want     string // "" is no refusal
+		wantArm  string
+		nilUnit  bool // ownerUnit returns no unit
+	}{
+		{"no unit, workspace gone", run(nil, missing), nil, reasonUnitMembershipGone, "workspace_gone", true},
+		{"no unit, component gone", run(nil, plain), []types.RunComponent{reviveOrgRow}, reasonOwnerComponentGone, "", true},
+		{"Default unit, workspace gone", run(&store.DefaultUnitID, missing), nil, reasonUnitMembershipGone, "workspace_gone", false},
+		{"no unit, recorded workspace present", run(nil, plain), nil, "", "", true},
+		{"no unit, strict workspace present", run(nil, strict), nil, "", "", true},
+		{"Default unit, strict workspace present", run(&store.DefaultUnitID, strict), nil, "", "", false},
+	} {
+		for _, a := range ownerArms(f.st.run.CreatedBy) {
+			t.Run(tc.name+"/"+a.arm, func(t *testing.T) {
+				cs.snapshot = tc.snapshot
+				p, ref := f.srv.ownerUnit(a.ctx, tc.run)
+				if tc.nilUnit && p != nil {
+					t.Errorf("ownerUnit returned unit %v, want none", p.ID)
+				}
+				if tc.want == "" {
+					if ref != nil {
+						t.Fatalf("refused %s/%s %q, want no refusal", ref.reason, ref.arm, ref.msg)
+					}
+					return
+				}
+				if ref == nil || ref.reason != tc.want || ref.arm != tc.wantArm {
+					t.Fatalf("refusal = %+v, want %s %s", ref, tc.want, tc.wantArm)
+				}
+			})
+		}
+	}
+}
+
+// workspaceReadFailsStore fails the read of a workspace the run records.
+type workspaceReadFailsStore struct {
+	*componentReviveStore
+}
+
+func (s *workspaceReadFailsStore) GetWorkspace(context.Context, uuid.UUID) (types.Workspace, error) {
+	return types.Workspace{}, errors.New("connection refused")
+}
+
+// TestOwnerChecksKeepTheirReasonWhenARecordedResourceCannotBeRead: a workspace, a snapshot or an organisation
+// component the run records that cannot be read does not turn into a unit read failure: an extension and a resume
+// answer 503 owner_unverifiable, and a revive 503 revive_owner_authority_unreadable, none of them with the store's
+// error text.
+func TestOwnerChecksKeepTheirReasonWhenARecordedResourceCannotBeRead(t *testing.T) {
+	for name, breakIt := range map[string]func(f *reviveFixture, cs *componentReviveStore){
+		"workspace unreadable": func(f *reviveFixture, cs *componentReviveStore) {
+			f.srv.cfg.Store = &workspaceReadFailsStore{componentReviveStore: cs}
+		},
+		"snapshot unreadable":  func(_ *reviveFixture, cs *componentReviveStore) { cs.listErr = errors.New("connection refused") },
+		"component unreadable": func(_ *reviveFixture, cs *componentReviveStore) { cs.getErr = errors.New("connection refused") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _ := newOwnerFixture(t)
+			cs := f.withRunComponents(reviveOrgRow)
+			cs.org[reviveOrgComponent] = true
+			breakIt(f, cs)
+			run := f.st.run
+			owner := withHumanIdentity(context.Background(), run.CreatedBy, ownerEmail, oidc.RoleUser, types.UserTypeStandard, []string{}, false)
+			for step, ref := range map[string]*ownerRefusal{
+				"extension":              f.srv.extendRefusal(context.Background(), run, false),
+				"extension by the owner": f.srv.extendRefusal(owner, run, true),
+				"resume":                 f.srv.resumeAuthorityRefusal(context.Background(), run),
+				"resume by the owner":    f.srv.resumeAuthorityRefusal(owner, run),
+			} {
+				if ref == nil || ref.status != http.StatusServiceUnavailable || ref.reason != reasonOwnerUnverifiable || strings.Contains(ref.msg, "connection refused") {
+					t.Errorf("%s = %+v, want 503 %s without the store's error text", step, ref, reasonOwnerUnverifiable)
+				}
+			}
+			_, rerr := f.srv.reviveCeiling(context.Background(), run, types.ActorHuman, "sub-operator")
+			if rerr == nil || rerr.status != http.StatusServiceUnavailable || rerr.reason != reasonReviveOwnerAuthorityUnreadable || strings.Contains(rerr.msg, "connection refused") {
+				t.Errorf("revive = %+v, want 503 %s without the store's error text", rerr, reasonReviveOwnerAuthorityUnreadable)
 			}
 		})
 	}

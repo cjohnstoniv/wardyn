@@ -121,7 +121,7 @@ describe("ServiceIdentitiesCard", () => {
     expect(screen.queryByRole("heading", { name: D.MINT_TITLE("ci-nightly") })).not.toBeInTheDocument();
   });
 
-  it("lists an identity's tokens on demand: expired and revoked ones marked, only live ones revocable", async () => {
+  it("lists an identity's tokens on demand: expired and revoked ones marked, only unrevoked ones revocable", async () => {
     render(<ServiceIdentitiesCard />);
     await openCard();
     expect(sent()).toEqual(["GET /api/v1/me/service-identities"]);
@@ -133,12 +133,23 @@ describe("ServiceIdentitiesCard", () => {
     expect(within(table).getByText(T.EXPIRED_AT("2 days ago"))).toBeInTheDocument();
     expect(within(table).getByText(T.REVOKED_AT("38 days ago"))).toBeInTheDocument();
     expect(within(table).getAllByText(T.NEVER).length).toBeGreaterThan(0);
-    expect(within(table).getAllByRole("button", { name: /^Revoke / })).toHaveLength(2);
+    // The browser's clock reads nightly-runner-old as expired, but the server decides: it stays revocable.
+    expect(within(table).getAllByRole("button", { name: /^Revoke / })).toHaveLength(3);
     // Only the inbound token wears the tag.
     expect(within(table).getAllByText(T.INBOUND_ONLY)).toHaveLength(1);
     expect(within(within(table).getByText("billing-callers").closest("tr") as HTMLElement).getByText(T.INBOUND_ONLY)).toBeInTheDocument();
     await user.click(row("ci-nightly").getByRole("button", { name: T.HIDE_TOKENS_LABEL("ci-nightly") }));
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  });
+
+  it("an unrevoked token the browser reads as expired keeps Revoke", async () => {
+    render(<ServiceIdentitiesCard />);
+    await openCard();
+    await user.click(row("ci-nightly").getByRole("button", { name: T.SHOW_TOKENS_LABEL("ci-nightly") }));
+    const table = await screen.findByRole("table", { name: T.TABLE_LABEL("ci-nightly") });
+    const old = within(table).getByText("nightly-runner-old").closest("tr") as HTMLElement;
+    expect(within(old).getByText(T.EXPIRED)).toBeInTheDocument();
+    expect(within(old).getByRole("button", { name: T.REVOKE_LABEL("nightly-runner-old", "ci-nightly") })).toBeInTheDocument();
   });
 
   it("says no tokens yet, and offers to mint only for an active identity", async () => {

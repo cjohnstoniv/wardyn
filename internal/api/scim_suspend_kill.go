@@ -208,6 +208,11 @@ func finishKillRow(ctx, tctx context.Context, st scimStore, id uuid.UUID, key st
 		fkey.Claim = killClaimOf(g) // a finish by a worker whose claim another took over is refused
 	}
 	ferr := finishStep(ctx, st, id, fkey, map[string]int{"runs_killed": 1})
+	if ferr != nil && !errors.Is(ferr, store.ErrSuperseded) && !errors.Is(ferr, store.ErrKillHeld) {
+		// The kill and its teardown happened: an attempt on the row says so, so a later pass that finds the person
+		// active again counts the kill instead of sparing the row (killAppliedEarlier).
+		ferr = errors.Join(ferr, st.FailDeprovisionJob(ctx, id, store.JobKindSuspend, fkey, ferr))
+	}
 	if g, ok := killGuardOf(tctx); ok && errors.Is(ferr, store.ErrReceiptNotStored) {
 		ferr = errors.Join(ferr, g.led.ReleaseSuspensionKillAt(ctx, id, key, killClaimOf(g))) // the receipt is not stored: the retry writes it
 	}

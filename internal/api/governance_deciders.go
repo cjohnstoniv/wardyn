@@ -166,6 +166,8 @@ func (s *Server) writeDecidersError(w http.ResponseWriter, r *http.Request, err 
 
 // lockDecidersKey serializes the direct write to one unit's rules with the approval of a held change to
 // them. The graph lock comes first, as a grant's does: a lock and a re-parent change what binds the unit.
+// A boundary write that newly locks the knob takes the same graph lock first, so one of the two reads the
+// other's commit.
 func lockDecidersKey(ctx context.Context, q store.Querier, unit uuid.UUID) error {
 	if err := store.LockGovernanceGraph(ctx, q); err != nil {
 		return err
@@ -294,16 +296,22 @@ func (s *Server) listUnitDeciders(ctx context.Context, q store.Querier) ([]types
 	return nil, nil
 }
 
+// boundaryNewlyLocksDeciders is whether body, replacing cur, starts binding the deciders knob: a boundary in
+// hard_limits that locks it, over one that did not.
+func boundaryNewlyLocksDeciders(body types.BoundaryWrite, cur types.Boundary) bool {
+	if body.LockedKnobs == nil {
+		return false
+	}
+	after := types.Boundary{Mode: body.Mode, LockedKnobs: *body.LockedKnobs}
+	return after.HardLimits() && slices.Contains(after.LockedKnobs, types.DeciderLockKnob) &&
+		!(cur.HardLimits() && slices.Contains(cur.LockedKnobs, types.DeciderLockKnob))
+}
+
 // boundaryDeciderLockRefusal is the 409 for a boundary write that newly locks the deciders knob while a
 // unit states rules: the boundary's lock binds every unit, top level included, so their rules would
 // freeze. Only a boundary in hard_limits binds. q is the write's transaction, nil outside one.
 func (s *Server) boundaryDeciderLockRefusal(ctx context.Context, q store.Querier, body types.BoundaryWrite, cur types.Boundary, units []types.GovernanceUnit) error {
-	if body.LockedKnobs == nil {
-		return nil
-	}
-	after := types.Boundary{Mode: body.Mode, LockedKnobs: *body.LockedKnobs}
-	if !after.HardLimits() || !slices.Contains(after.LockedKnobs, types.DeciderLockKnob) ||
-		(cur.HardLimits() && slices.Contains(cur.LockedKnobs, types.DeciderLockKnob)) {
+	if !boundaryNewlyLocksDeciders(body, cur) {
 		return nil
 	}
 	rows, err := s.listUnitDeciders(ctx, q)

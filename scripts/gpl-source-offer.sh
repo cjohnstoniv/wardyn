@@ -205,6 +205,26 @@ if [ "${#missing[@]}" -gt 0 ]; then
   exit 1
 fi
 
+# Every SBOM must be a syft JSON document that lists packages, each in the shape the offer reads, checked before the
+# write: a malformed file, another format (CycloneDX has no .artifacts), an empty inventory or a package row with no
+# name (an empty `{}` counts as no GPL package, so the offer would cover nothing) would otherwise stop a jq read
+# halfway through the offer, or replace the last good offer with one that covers less. A row needs a non-empty string
+# name; its version is missing, null or a string; its licences are missing, null or an array of objects. Each present
+# field is tested by its own type: jq's `//` would also pass `false`, so it is not used here.
+badfmt=()
+for img in "${ALL_IMAGES[@]}"; do
+  jq -e '(.source | type) == "object" and (.artifacts | type) == "array" and (.artifacts | length) > 0
+         and all(.artifacts[]; type == "object" and (.name | type) == "string" and .name != ""
+                 and (.version == null or (.version | type) == "string")
+                 and (.licenses == null or ((.licenses | type) == "array" and all(.licenses[]; type == "object"))))' \
+    "${SBOM_FILE[$img]}" >/dev/null 2>&1 || badfmt+=("$img (${SBOM_FILE[$img]})")
+done
+if [ "${#badfmt[@]}" -gt 0 ]; then
+  echo "FATAL: not a syft JSON SBOM whose every package row has a name (malformed, empty, another format, or a row with no name or unreadable fields):" >&2
+  printf '  %s\n' "${badfmt[@]}" >&2
+  exit 1
+fi
+
 # A bootstrap entry's note names the commit its local image was BUILT from:
 # the org.opencontainers.image.revision label the Makefile stamps at build time
 # (see the header), which syft records under .source.metadata.labels. The
@@ -245,6 +265,9 @@ if [ "${#orphans[@]}" -gt 0 ]; then
   exit 1
 fi
 
+# Written whole or not at all: the offer is built beside its output and moved over it only once it is complete.
+tmp="$(mktemp "$OUT.XXXXXX")"
+trap 'rm -f "$tmp"' EXIT
 {
   echo "# Corresponding source for GPL and LGPL components in the published images"
   echo
@@ -387,5 +410,8 @@ fi
 
   # ── frozen history (see HISTORICAL_FILE above) ────────────────────────────
   cat "$HISTORICAL_FILE"
-} > "$OUT"
+} > "$tmp"
+chmod 644 "$tmp"
+mv -f "$tmp" "$OUT"
+trap - EXIT
 echo "wrote $OUT ($(wc -l < "$OUT") lines)"

@@ -29,12 +29,12 @@ const (
 // bedrockUpstreamFault returns the value for the decision row's UpstreamFault.
 // path is the UPSTREAM request path: every bedrock-runtime operation
 // addresses /model/<id>/<op>. The class is read off the status and
-// x-amzn-ErrorType header only, so the body is never touched.
+// x-amzn-ErrorType header only, so the body is never touched. Which answers count is bedrockModelCall's rule.
 func (p *Proxy) bedrockUpstreamFault(host, path string, resp *http.Response) string {
-	if !strings.HasPrefix(path, "/model/") {
+	h := hostKey(host)
+	if !p.bedrockModelCall(h, path, resp) {
 		return ""
 	}
-	h := strings.TrimSuffix(strings.ToLower(host), ".")
 	class, _, _ := strings.Cut(resp.Header.Get("X-Amzn-Errortype"), ":")
 	switch {
 	case resp.StatusCode == http.StatusForbidden && class == bedrockFaultAccessDenied,
@@ -50,6 +50,28 @@ func (p *Proxy) bedrockUpstreamFault(host, path string, resp *http.Response) str
 		}
 	}
 	return ""
+}
+
+// bedrockModelCall reports whether resp, the answer to path on host h, is a Bedrock model call's: the
+// only answers that may set or clear the model-provider hint. On a Bedrock endpoint the run was
+// configured with (an AWS Bedrock endpoint name, or a bedrock_routes gateway with its base path cut),
+// the path decides. The run's proxy is not told of every custom endpoint (bedrock_routes comes only
+// with allowed_models), so on any other host the path must end in /model/<id>/<op> with a Bedrock
+// operation, under any prefix, and an error must carry AWS's own headers: an ordinary error from another
+// service never sets the hint. The hint is per host, so another host's answer never clears it.
+func (p *Proxy) bedrockModelCall(h, path string, resp *http.Response) bool {
+	if base, routed := p.bedrockRoute(h); routed {
+		rest, ok := underBase(path, base)
+		return ok && strings.HasPrefix(rest, "/model/")
+	}
+	if isBedrockHost(h) {
+		return strings.HasPrefix(path, "/model/")
+	}
+	i, j := strings.Index(path, "/model/"), strings.LastIndexByte(path, '/')
+	if i < 0 || j <= i+len("/model/") || !bedrockModelOps[path[j+1:]] {
+		return false
+	}
+	return resp.StatusCode < http.StatusBadRequest || resp.Header.Get("X-Amzn-Errortype") != "" || resp.Header.Get("X-Amzn-Requestid") != ""
 }
 
 // bedrockRefusal is "<status> <class>", or the bare status when AWS sent no

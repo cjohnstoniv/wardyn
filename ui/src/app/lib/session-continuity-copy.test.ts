@@ -23,8 +23,8 @@ function render(docKey: string): string {
 }
 
 describe("session-continuity-copy — session-continuity-canon.md, #1995", () => {
-  it("finds all 14 frozen keys in the doc", () => {
-    expect(doc.size).toBe(14);
+  it("finds all 15 frozen keys in the doc", () => {
+    expect(doc.size).toBe(15);
   });
 
   it.each([...doc.keys()])("%s is byte-exact", (key) => {

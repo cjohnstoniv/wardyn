@@ -350,7 +350,7 @@ func (s *Server) writeGovernanceUnit(w http.ResponseWriter, r *http.Request, id 
 		writeErrorReason(w, http.StatusBadRequest, reasonGovernanceOverlayInvalid, msg)
 		return
 	}
-	if msg := s.unitRequiredSignersRefusal(r.Context(), req); msg != "" {
+	if msg := s.unitRequiredSignersRefusal(r.Context(), nil, req); msg != "" {
 		writeErrorReason(w, http.StatusBadRequest, reasonGovernanceUnitRequestInvalid, msg)
 		return
 	}

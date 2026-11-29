@@ -103,12 +103,11 @@ const (
 	// next connection re-probes. Short: an app that died must resurface as a
 	// relaunch, not as a hung connection.
 	uiReadyTTL = 30 * time.Second
-	// uiEnsureTimeout bounds the whole probe-launch-poll cycle inside the
-	// sandbox, and uiEnsureWaitSecs is the in-sandbox half of it (the poll
-	// loop). The outer bound is deliberately larger so the exec's own timeout
-	// is what fires, carrying an exit code we can explain.
+	// uiEnsureWaitSecs is the in-sandbox half of the probe-launch-poll cycle
+	// (the poll loop), bounded from outside by uiEnsureTimeout. The outer bound
+	// is deliberately larger so the exec's own timeout is what fires, carrying
+	// an exit code we can explain.
 	uiEnsureWaitSecs = 20
-	uiEnsureTimeout  = 30 * time.Second
 	// uiLauncherPrefix is the BYOI launcher convention: an app named "code" is
 	// started by exec'ing /usr/local/bin/wardyn-ui-code. A convention, never a
 	// command string in policy — the policy names an app, the IMAGE decides
@@ -120,6 +119,9 @@ const (
 	// bodies (e.g. harnesscred_launch.go).
 	maxUIEnterFormBytes = 4 << 10
 )
+
+// uiEnsureTimeout bounds the whole probe-launch-poll cycle inside the sandbox (see uiEnsureApp).
+var uiEnsureTimeout = 30 * time.Second // a var only so a test can shorten it
 
 // uiGatewayEnabled reports whether the gateway is configured. Empty listen
 // address = off = no listener at all (UIGatewayHandler returns nil), and
@@ -699,16 +701,17 @@ func (s *Server) uiDial(ctx context.Context, _, addr string) (net.Conn, error) {
 // finds no cached answer while another connection is probing the same app waits
 // for that probe instead of running its own (uiProbeTurn): a browser opening
 // many connections at once, cold or past the cache, runs one probe. Each waits
-// under its own uiEnsureTimeout and its caller's bound (an issuer portal's
-// dispatch time, uiEnsureAppBy). A probe that failed caches nothing, so the
+// under its own uiEnsureTimeout, and a connection that becomes the prober gets a
+// fresh one for its probe; its caller's bound (an issuer portal's dispatch time,
+// uiEnsureAppBy) covers both. A probe that failed caches nothing, so the
 // next waiter probes again and gets its own answer.
 func (s *Server) uiEnsureApp(ctx context.Context, run types.AgentRun, sess uiSession) error {
 	if uiPreviewSession(sess) { // a port the run already serves: probed, never launched
 		return s.uiPreviewProbe(ctx, run, sess)
 	}
 	key := sess.Run.String() + "/" + sess.App
-	ctx, cancel := context.WithTimeout(ctx, uiEnsureTimeout)
-	defer cancel()
+	waitCtx, cancelWait := context.WithTimeout(ctx, uiEnsureTimeout)
+	defer cancelWait()
 	for {
 		ready, probing := s.uiProbeTurn(key)
 		if ready {
@@ -719,12 +722,15 @@ func (s *Server) uiEnsureApp(ctx context.Context, run types.AgentRun, sess uiSes
 		}
 		select {
 		case <-probing:
-		case <-ctx.Done():
-			return uiFail(ctx, http.StatusBadGateway, reasonUIGatewayLauncherProbeFailed,
+		case <-waitCtx.Done():
+			return uiFail(waitCtx, http.StatusBadGateway, reasonUIGatewayLauncherProbeFailed,
 				fmt.Sprintf("could not start UI app %q inside the sandbox: another connection's start of it did not finish in time", sess.App))
 		}
 	}
 	defer s.uiProbeDone(key)
+	// The probe's own bound starts now: time spent waiting on another connection's probe is not taken from it.
+	ctx, cancel := context.WithTimeout(ctx, uiEnsureTimeout)
+	defer cancel()
 
 	launcher := uiLauncherPrefix + sess.App
 	// A run with a boot seed (an application's startup command, #1994) brings

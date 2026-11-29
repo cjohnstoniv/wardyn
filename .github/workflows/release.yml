@@ -240,6 +240,7 @@ jobs:
       nightly_run: ${{ steps.green.outputs.nightly_run }}
       nightly_sha: ${{ steps.green.outputs.nightly_sha }}
       digests: ${{ steps.staging.outputs.digests }}
+      float_writer: ${{ steps.writer.outputs.float_writer }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # Every write below (registry push, signature, attestation, Release upload,
@@ -251,6 +252,21 @@ jobs:
         run: |
           echo "::error::dry_run=false needs the dispatch ref to be a vX.Y.Z tag (got ${GITHUB_REF}); rehearse with dry_run=true"
           exit 1
+      # float-latest's concurrency group (that job, below) must know before the job starts whether its run can write
+      # :latest. An expression has no regex, and startsWith/contains admit an undashed non-final tag such as v1.2,
+      # which float-latest.sh refuses to write, so it is decided once, here: a vX.Y.Z tag ref, by float-latest.sh's
+      # own FINAL_RE, that is not a dry run. test-repo-guards.sh guard 38 runs this step for each kind of ref.
+      - id: writer
+        name: Decide whether float-latest can write
+        env:
+          DRY: ${{ inputs.dry_run == true }}
+        run: |
+          # scripts/float-latest.sh's FINAL_RE, character for character (guard 38 holds the two equal).
+          FINAL_RE='^v[0-9]+\.[0-9]+\.[0-9]+$'
+          w=false
+          if [ "$DRY" != true ] && [ "$GITHUB_REF" = "refs/tags/$GITHUB_REF_NAME" ] && [[ "$GITHUB_REF_NAME" =~ $FINAL_RE ]]; then w=true; fi
+          echo "float_writer=${w}" >> "$GITHUB_OUTPUT"
+          echo "float-latest can write: ${w} (${GITHUB_REF}, dry_run=${DRY})"
       # Which publish path runs: build rebuilds the images at the tag, promote
       # copies the digests the candidate's nightly staged. A dispatch asks for one
       # (the input defaults to build). A tag push promotes when green-by-tree.sh,
@@ -603,6 +619,10 @@ jobs:
             exit 0
           fi
           syft "registry:${IMAGE_REF}" -o cyclonedx-json > "sbom-${{ matrix.name }}.cdx.json"
+          # A scan that finds nothing is a scan that ran against the wrong thing. Checked on the image's own scan,
+          # before the lockfile entries are merged in below: those alone would satisfy it.
+          test "$(jq '.components | length' "sbom-${{ matrix.name }}.cdx.json")" -gt 0 \
+            || { echo "SBOM for ${IMAGE_REF} has zero components — refusing to attest it"; exit 1; }
           # wardynd embeds the console as a Vite bundle, which strips every
           # package.json — so scanning the IMAGE finds zero npm packages however
           # you point it, and the whole frontend dependency tree is invisible.
@@ -617,9 +637,6 @@ jobs:
             test "$(jq '[.components[]|select(.purl//""|startswith("pkg:npm"))]|length' "sbom-${{ matrix.name }}.cdx.json")" -gt 0 \
               || { echo "wardynd SBOM still reports zero npm packages after the merge"; exit 1; }
           fi
-          # A scan that finds nothing is a scan that ran against the wrong thing.
-          test "$(jq '.components | length' "sbom-${{ matrix.name }}.cdx.json")" -gt 0 \
-            || { echo "SBOM for ${IMAGE_REF} has zero components — refusing to attest it"; exit 1; }
       - name: Attest the SBOM to the digest
         if: inputs.dry_run != true && startsWith(github.ref, 'refs/tags/v')
         env:
@@ -985,6 +1002,9 @@ jobs:
               cosign sign --yes "${IMAGE_REF}"
             fi
             syft "registry:ghcr.io/cjohnstoniv/staging/${NAME}@${DIGEST}" -o cyclonedx-json > "$sbom"
+            # Checked on the image's own scan, before the lockfile merge below (see the `images` job).
+            test "$(jq '.components | length' "$sbom")" -gt 0 \
+              || { echo "SBOM for ${IMAGE_REF} has zero components — refusing to attest it"; exit 1; }
             # wardynd embeds the console as a Vite bundle, which strips every
             # package.json, so the lockfile scan is merged in (see the `images` job).
             if [[ "$NAME" == wardynd* ]]; then
@@ -996,9 +1016,6 @@ jobs:
               test "$(jq '[.components[]|select(.purl//""|startswith("pkg:npm"))]|length' "$sbom")" -gt 0 \
                 || { echo "wardynd SBOM still reports zero npm packages after the merge"; exit 1; }
             fi
-            # A scan that finds nothing is a scan that ran against the wrong thing.
-            test "$(jq '.components | length' "$sbom")" -gt 0 \
-              || { echo "SBOM for ${IMAGE_REF} has zero components — refusing to attest it"; exit 1; }
             if [ "$DRY_RUN" != true ]; then
               cosign attest --yes --type cyclonedx --predicate "$sbom" "${IMAGE_REF}"
             fi
@@ -1108,11 +1125,12 @@ jobs:
           if-no-files-found: error
 
   # `:latest` on each float-latest row names the highest FINAL release across every line. Every
-  # :latest write is here, under one concurrency group that every tag's run shares, so two releases' writes
-  # never overlap. GitHub keeps one running and one pending job per group and a newer arrival replaces the
-  # pending one. A run points :latest at the highest published final it finds when it writes, never just at its own
-  # tag, so :latest never moves down. A replaced job (an RC or a dry run can replace one) leaves its run cancelled:
-  # rerun that job (RELEASING.md step 6).
+  # :latest write is here. Only a run that can write joins the release-floating-aliases group: preflight-green's
+  # `writer` step decides it once, with float-latest.sh's own final-tag shape (a vX.Y.Z tag ref, not a dry run).
+  # Two finals' writes never overlap, and an RC, a dry run or an undashed tag such as v1.2, for which
+  # float-latest.sh writes nothing, runs in a group of its own and cannot replace a final's pending job. A newer
+  # final can still replace an older final's pending job; its run points :latest at the highest published final,
+  # never just its own tag, so :latest never moves down, and the cancelled job is rerun (RELEASING.md step 6).
   # scripts/float-latest.sh holds the rule; scripts/test-release-image-tag.sh tests it.
   float-latest:
     name: Float latest to the highest final release
@@ -1122,7 +1140,7 @@ jobs:
     if: ${{ !cancelled() && !failure() }}
     timeout-minutes: 15
     concurrency:
-      group: release-floating-aliases
+      group: ${{ needs.preflight-green.outputs.float_writer == 'true' && 'release-floating-aliases' || format('release-floating-aliases-plan-{0}', github.run_id) }}
       cancel-in-progress: false
     permissions:
       contents: read
