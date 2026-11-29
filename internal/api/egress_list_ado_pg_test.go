@@ -416,8 +416,8 @@ func TestListSourceADOStageFailures(t *testing.T) {
 	lsWantReason(t, "verification read", e.call(e.alice, http.MethodPost, lsPath+"/credentials", lsStageBody(lsTokenA, "allow.txt")),
 		http.StatusUnprocessableEntity, reasonListSourceFetchFailed)
 	var n int
-	if err := e.pool.QueryRow(context.Background(), `SELECT count(*) FROM egress_list_credentials`).Scan(&n); err != nil || n != 0 || len(e.mem.m) != 0 || e.masked(lsTokenA) {
-		t.Fatalf("a failed verification left %d versions, %d secrets, masked %v", n, len(e.mem.m), e.masked(lsTokenA))
+	if err := e.pool.QueryRow(context.Background(), `SELECT count(*) FROM egress_list_credentials`).Scan(&n); err != nil || n != 0 || len(e.mem.m) != 0 || !e.masked(lsTokenA) {
+		t.Fatalf("a failed verification left %d versions, %d secrets, masked %v; want none, none, masked through the grace", n, len(e.mem.m), e.masked(lsTokenA))
 	}
 	e.ado.status = 0
 	*e.putFail = true

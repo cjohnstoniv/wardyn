@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -159,5 +160,28 @@ func TestListSourceCredMaskReadFailureRecordedOnce(t *testing.T) {
 	}
 	if f, s := rec.count("failure"), rec.count("success"); f != 1 || s != 1 {
 		t.Fatalf("after the store recovered: %d failure and %d success secret.read rows, want 1 and 1", f, s)
+	}
+}
+
+// The verification read sends the token with its mask already held. A stage refused at that read retires the mask:
+// it is held through the grace and then let go, since no version names the token.
+func TestListSourceCredMaskedBeforeVerifyRead(t *testing.T) {
+	e := newLSADOEnv(t, false)
+	var atRead []bool
+	e.ado.hook(func() { atRead = append(atRead, e.masked(lsTokenA)) })
+	e.ado.mu.Lock()
+	e.ado.deny = lsBasic(lsTokenA)
+	e.ado.mu.Unlock()
+	lsWantReason(t, "verification read refused", e.call(e.alice, http.MethodPost, lsPath+"/credentials", lsStageBody(lsTokenA, "allow.txt")),
+		http.StatusUnprocessableEntity, reasonListSourceFetchFailed)
+	if len(atRead) != 1 || !atRead[0] {
+		t.Fatalf("masked when the verification read sent the token = %v, want [true]", atRead)
+	}
+	if !e.masked(lsTokenA) {
+		t.Fatal("the refused token's mask ended at once; it is held through the grace")
+	}
+	e.masks.SweepGlobals(time.Now().Add(time.Minute))
+	if e.masked(lsTokenA) {
+		t.Fatal("a refused token is still masked past the grace, though no version names it")
 	}
 }

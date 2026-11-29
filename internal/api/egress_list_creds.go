@@ -191,6 +191,25 @@ func (s *Server) handleStageListCredential(w http.ResponseWriter, r *http.Reques
 		listCredInvalid(w, "provider_row and repo: an enabled Azure DevOps provider row and a repository it serves ("+class+")")
 		return
 	}
+	// The token is masked before its first use, the verification read. Its mask is retired again, and held through
+	// the grace, when no version row comes to name it.
+	id := uuid.New()
+	secretName := listCredSecretPrefix + id.String()
+	gen := s.serviceGrantMaskGeneration(ctx)
+	if err := s.cfg.MaskRegistry.AddGlobal(gen, "", secretName, now, []byte(req.Token)); err != nil {
+		slog.WarnContext(ctx, "api: a list source credential could not be stored", slog.String("step", "mask"), slog.String("class", listCredErrClass(err)))
+		writeErrorReason(w, http.StatusServiceUnavailable, reasonAuditUnavailable, "the credential could not be stored; nothing was staged. Retry it")
+		return
+	}
+	named := false
+	defer func() {
+		if named {
+			return
+		}
+		if err := s.cfg.MaskRegistry.EvictGlobal("", secretName, s.cfg.Now()); err != nil {
+			slog.WarnContext(ctx, "api: could not retire the mask of a list source credential that was not staged", slog.Any("err", err))
+		}
+	}()
 	if _, err := s.adoListRead(ctx, fp, req.Ref, req.Path, req.Token); err != nil {
 		var fe *egresslist.Error
 		if !errors.As(err, &fe) {
@@ -202,7 +221,7 @@ func (s *Server) handleStageListCredential(w http.ResponseWriter, r *http.Reques
 	}
 	a := requestListActor(r)
 	c := types.EgressListCredential{
-		ID: uuid.New(), SourceName: name, ProviderRow: fp.ProviderRow, Base: fp.Base, Project: fp.Project, Repository: fp.Repository,
+		ID: id, SourceName: name, ProviderRow: fp.ProviderRow, Base: fp.Base, Project: fp.Project, Repository: fp.Repository,
 		Ref: req.Ref, Path: req.Path, ExpiresOn: expiresOn, CreatedBy: a.principal,
 		PutDeadline: now.Add(credentialPutBound + time.Minute),
 	}
@@ -219,7 +238,6 @@ func (s *Server) handleStageListCredential(w http.ResponseWriter, r *http.Reques
 		answerListError(w, r, "stage list source credential", err)
 		return
 	}
-	gen := s.serviceGrantMaskGeneration(ctx)
 	wctx, cancel := context.WithTimeout(ctx, credentialPutBound)
 	defer cancel()
 	if err := s.writeGovernance(ctx, func(q store.Querier) (err error) {
@@ -231,16 +249,13 @@ func (s *Server) handleStageListCredential(w http.ResponseWriter, r *http.Reques
 	}
 	// From here a row names the secret. Every failure below retires it; a failed Put may still have stored the
 	// value, so its mask stays through the grace.
+	named = true
 	fail := func(what string, cause error) {
 		if err := s.retireWritingCred(ctx, c, retireRow); err != nil {
 			slog.WarnContext(ctx, "api: a list source credential version could not be retired; the sweep retires it", slog.Any("err", err))
 		}
 		slog.WarnContext(ctx, "api: a list source credential could not be stored", slog.String("step", what), slog.String("class", listCredErrClass(cause)))
 		writeErrorReason(w, http.StatusServiceUnavailable, reasonAuditUnavailable, "the credential could not be stored; nothing was staged. Retry it")
-	}
-	if err := s.cfg.MaskRegistry.AddGlobal(gen, "", c.SecretName, now, []byte(req.Token)); err != nil {
-		fail("mask", err)
-		return
 	}
 	s.noteListCredMasked(c.SecretName)
 	raw, err := json.Marshal(listCredBlob{V: 1, Token: req.Token, ExpiresOn: expiresOn, StoredAt: now})
