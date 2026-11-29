@@ -522,12 +522,15 @@ func (s *Substrate) ServeOutputDoor(ctx context.Context, conn runnerwire.Conn, r
 		if err := s.ServeForwardedOutput(st, o); err != nil {
 			return err
 		}
+		// Read before the OPEN is answered, not once the stream ends: the answer orders this read before anything
+		// the holder does after it, such as a test putting a shortened value back.
+		closeWithin := forwardReadyFor
 		go func() {
 			select {
 			case <-st.Done():
 				// A stream's RESET (a yield's refusal) is written after the stream is done, and Close drops one not
 				// yet written: the holder closes its end once it has passed the stream's end on (copyForward).
-				t := time.NewTimer(forwardReadyFor)
+				t := time.NewTimer(closeWithin)
 				select {
 				case <-ws.Done():
 				case <-t.C:
