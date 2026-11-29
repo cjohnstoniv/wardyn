@@ -104,6 +104,7 @@ func (s *Server) runnerView(ctx context.Context, row types.Runner, used types.Ru
 		v.Capacity, v.Classes, v.AllowedRoots = reportedCaps(caps, capsOK)
 		v.Folders = capsOK && caps.Folders
 		v.MacOSVM = macOSVMView(caps, capsOK)
+		v.NetworkPolicy, v.NetworkPolicyCheckedAt = runnerNetPolView(caps, capsOK, s.cfg.Now())
 	}
 	return v
 }
@@ -122,6 +123,23 @@ func macOSVMView(caps runnerwire.Caps, ok bool) json.RawMessage {
 		return nil
 	}
 	return b
+}
+
+// runnerNetPolView is the NetworkPolicy verdict and check time of one caps read, as runnerNetPolCheck takes
+// them; empty and nil when ok is false or the caps carry none to take. A check time it dropped as ahead of
+// this server's clock leaves the verdict with no time.
+func runnerNetPolView(caps runnerwire.Caps, ok bool, now time.Time) (string, *time.Time) {
+	if !ok {
+		return "", nil
+	}
+	check, taken := runnerNetPolCheck(caps, now)
+	if !taken {
+		return "", nil
+	}
+	if check.At.IsZero() {
+		return check.Verdict, nil
+	}
+	return check.Verdict, &check.At
 }
 
 // runnerLastCaps is the runner's last caps event as this process holds it, read like runnerReportedCaps.

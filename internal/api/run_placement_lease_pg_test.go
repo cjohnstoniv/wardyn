@@ -79,6 +79,8 @@ type runnerProcess struct {
 	// oldCaps makes the runner's caps event omit retire, as a runner older
 	// than 0.9.3 sends it.
 	oldCaps atomic.Bool
+	// netPol, when set before a connect, makes the runner a Kubernetes runner that reports this verdict.
+	netPol atomic.Pointer[runner.NetPolCheck]
 	// observe, when set before a connect, sees every frame of that session at the runner: in from the org,
 	// or out to it.
 	observe func(in bool, fr runnerwire.Frame)
@@ -359,8 +361,12 @@ func runnerProcessFor(t *testing.T, ctx context.Context, st store.PG, srv *Serve
 				return err
 			}
 			// A capacity, as wardyn-runnerd reports its host's; without one the runner's size reads unknown (Advertised).
-			data, err := runnerwire.Marshal(runnerwire.Caps{Support: support, Version: "test", BYOISelftest: dispatcher.Selftests() && !f.oldRunner.Load(), Retire: !f.oldCaps.Load(), ProxyFence: true,
-				Capacity: placement.Capacity{CPUMillisMax: types.RunnerPoolCPUMillisMax, MemoryMiBMax: types.RunnerPoolMemoryMiBMax}})
+			caps := runnerwire.Caps{Support: support, Version: "test", BYOISelftest: dispatcher.Selftests() && !f.oldRunner.Load(), Retire: !f.oldCaps.Load(), ProxyFence: true,
+				Capacity: placement.Capacity{CPUMillisMax: types.RunnerPoolCPUMillisMax, MemoryMiBMax: types.RunnerPoolMemoryMiBMax}}
+			if check := f.netPol.Load(); check != nil { // a Kubernetes runner: it names a runs namespace and its own verdict
+				caps.RunsNamespaces, caps.Support.NetworkPolicyCheck = []string{"wardyn-runs"}, *check
+			}
+			data, err := runnerwire.Marshal(caps)
 			if err != nil {
 				return err
 			}

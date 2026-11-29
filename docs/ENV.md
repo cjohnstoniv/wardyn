@@ -1674,7 +1674,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - With `WARDYN_HA`, this replica's internal TLS address (`https://<pod IP>:8443`). The Helm chart sets it from the pod IP when `ha.enabled` (flag `-peer-url`).
 - A call for a registered runner whose session another replica holds goes to that replica's internal listener, at `/api/v1/internal/runner-peer`, and is replayed on that session only. A session that moved is refused, never served by another session.
 - Replicas authenticate each other with the install's peer key, secret-store row `wardyn-runner-peer-key`, made at the first high-availability boot. Each request carries a token valid for at most 30 seconds, bound to both replicas, the runner and the session.
-- Replica clocks must agree to within 30 seconds. A peer request whose token the holding replica reads as expired, or as more than 30 seconds ahead, is refused, and the refusal is logged with the class expired.
+- Replica clocks must agree to within 10 seconds: the sender sets a token's expiry 20 seconds ahead on its own clock. A peer request whose token the holding replica reads as expired, or as more than 30 seconds ahead, is refused, and the refusal is logged with the class expired.
 - The client checks the holding replica's certificate against this replica's internal CA, by the host of `WARDYN_CONTROL_PLANE_URL`. While a rotation of that CA rolls through the replicas, a call between two replicas on different CAs fails and the runner reads as offline there, until the last replica has restarted.
 - Unset under `WARDYN_HA`, wardynd logs one warning at boot and serves only the runners whose sessions it holds.
 

@@ -1286,3 +1286,24 @@ func TestPlacementLocalRunFromNonHolderReplicaAdopted_PG(t *testing.T) {
 		t.Fatalf("stored chunks %q (%v), want part 1 to part 3 byte for byte", ch.Bytes, err)
 	}
 }
+
+// The runner list shows the verdict the holding replica's runner reported, whichever replica answers: a replica that
+// does not hold the session reads the runner's caps from the holder.
+func TestRunnerViewNetworkPolicyFromHolderOnEveryReplica_PG(t *testing.T) {
+	f := newPeerFixture(t)
+	at := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
+	f.netPol.Store(&runner.NetPolCheck{Verdict: runner.NetPolRefused, At: at})
+	f.moveSession(t) // the runner reconnects, reporting the verdict in its caps
+	f.waitHolder(t, f.session(t))
+	b := f.nonHolder(t)
+	row, err := f.st.GetRunner(f.ctx, f.rn.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, srv := range map[string]*Server{"holder": f.srv, "non-holder": b} {
+		peerWithin(t, 10*time.Second, name+" shows the holder's verdict and check time", func() bool {
+			v := srv.runnerView(f.ctx, row, types.RunnerTally{}, true)
+			return v.NetworkPolicy == runner.NetPolRefused && v.NetworkPolicyCheckedAt != nil && v.NetworkPolicyCheckedAt.Equal(at)
+		})
+	}
+}
