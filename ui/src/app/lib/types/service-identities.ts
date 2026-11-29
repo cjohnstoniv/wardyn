@@ -102,3 +102,11 @@ export interface MintServiceTokenRequest {
   /** Omitted means "api". */
   kind?: "api" | "inbound";
 }
+
+/** The POST /me/tokens body: the person's own mint, which also takes the assistant kind the service door refuses. */
+export interface MintMyTokenRequest {
+  name: string;
+  ttl_seconds?: number;
+  /** Omitted means "api". */
+  kind?: "api" | "inbound" | "assistant";
+}

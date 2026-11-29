@@ -203,8 +203,7 @@ const DenialReservedPrincipal = "reserved_principal"
 
 // The email policy refusals reported to onDenied (#155): the same codes the
 // browser sees as auth_error and a portal's token exchange records as its
-// refusal reason. Literals, equal to authErrorEmailVerifiedAbsent,
-// authErrorEmailUnverified and authErrorEmailDomain.
+// refusal reason.
 const (
 	DenialEmailVerifiedAbsent = "email_verified_absent"
 	DenialEmailUnverified     = "email_unverified"

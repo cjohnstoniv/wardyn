@@ -12,7 +12,7 @@ import { toast } from "sonner";
 import { HttpError } from "../../../lib/api/core";
 import { serviceIdentities } from "../../../lib/api/service-identities";
 import { getErrorMessage } from "../../../lib/format";
-import type { ApiToken, ServiceIdentity, ServiceIdentityState } from "../../../lib/types/service-identities";
+import type { ApiToken, MintServiceTokenRequest, ServiceIdentity, ServiceIdentityState } from "../../../lib/types/service-identities";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -172,7 +172,8 @@ export function ServiceIdentitiesCard() {
           kind="mint"
           service={minting}
           initialName=""
-          submit={(body) => serviceIdentities.mintToken(minting, body)}
+          // The dialog offers the assistant kind on a person's own mint only; this door refuses it.
+          submit={(body) => serviceIdentities.mintToken(minting, body as MintServiceTokenRequest)}
           onCreated={() => {
             setOpen((o) => ({ ...o, [minting]: true }));
             loadTokens(minting);

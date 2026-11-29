@@ -901,6 +901,16 @@ The run's `machine` request field is `RunMachine`:
 - `503` `kept_machine_delete_failed` means the Mac refused and the machine is kept. `503` `kept_machine_delete_unconfirmed` means the Mac's answer is unknown and the delete is retried.
 - A delete is audited as `machine.delete`, and an admin's as `by: admin`.
 
+## Assistant tools
+
+`AssistantTools` (`GET /api/v1/assistant/tools?purpose=compose|review`) lists the assistant's read-only tools, and `AssistantCall` (`POST /api/v1/assistant/tools/{name}`) runs one against a target, with no session and no model. Both answer a signed-in person, or an assistant token, which reaches these two routes and `GET /me/assistant` and nothing else.
+
+- `wardyn assistant tools [--purpose compose|review]` prints the list as JSON.
+- `wardyn assistant call <tool> --target <kind>:<id|new> [--purpose compose|review] [--input <file>|-]` prints the tool's JSON answer. `--purpose` defaults to `review` for a `change:` target and `compose` otherwise.
+- Both read their bearer from `--token` or `WARDYN_ASSISTANT_TOKEN` only, never from your sign-in or an admin token, and exit `2` before any request when neither is set.
+- Mint the token in the console (Settings, API tokens, use: assistant) or with `CreateAPIToken` and `Kind: "assistant"`, from a signed-in session. It lives 7 days by default and at most 30, or `WARDYN_API_TOKEN_MAX_TTL` when that is lower.
+- A call is refused `409` `assistant_off` or `assistant_unit_denies` when the organisation's switch or your unit's limits rule the purpose out, `400` `assistant_purpose_target_mismatch` when the purpose does not take that kind of target, and `403` `assistant_tool_refused` for `draft` under review and for `build_files`, which this route never offers.
+
 ## Model providers
 
 `GetModelProviders` (`GET /api/v1/model-providers`, admin) answers a `ModelProvidersRead`: the provider records, and per provider id how many people hold a credential of their own for it. It returns configuration and counts, never a credential value. Changing providers, signing in and storing a credential stay in the console.
@@ -1070,6 +1080,7 @@ start.
 | `assistant_at_run_limit` | `POST /assistant/preview` and `POST /assistant/sessions` (`409`): you are at your `max_concurrent_runs`, and the assistant's run would count against it. End a run first. |
 | `assistant_kind_never_sent` | `POST /assistant/preview`, `POST /assistant/sessions`, a message or edit on a live session, and the assistant's `read` tool (`409`): the target's kind is on the organisation's never-sent list, so its records are never sent to a model. |
 | `assistant_session_not_found` | `404`: no session with that id is yours; another person's session answers the same. `409` on a message, an edit or a run's event when the session has ended or another session replaced it. |
+| `assistant_session_start_stale` | `POST /assistant/sessions` (`409`): its `expected_previous` (a session id, or `""` for none) is not your live session, so nothing was replaced. `live_session_id` names the live one when one was found; omit `expected_previous` to replace whichever is live. |
 | `assistant_purpose_target_mismatch` | `400`: the purpose does not take that kind of target (a review names a held change). |
 | `assistant_preview_stale` | `POST /assistant/sessions` and `POST /assistant/sessions/{id}/build-files/confirm` (`409`): the records, or the provider or model that would serve them, changed since the preview you name. Preview again. |
 | `assistant_rate_limited` | `429` with `Retry-After`: too many assistant requests from you, or more than four open event streams and long-polls at once. |
@@ -1079,8 +1090,8 @@ start.
 | `assistant_sessions_unavailable` | `501`: this server's store keeps no assistant sessions. |
 | `assistant_session_events_full` | `POST /internal/assistant/events` (`429`): the session holds as many events as it may. Start a new session. |
 | `assistant_stream_unavailable` | `GET /assistant/sessions/{id}/events` with `Accept: text/event-stream` (`501`): this server cannot stream. Read the events by long-poll instead. |
-| `assistant_tool_unknown` | `POST /internal/assistant/tools/{name}` (`404`): the run called a tool the server does not have. |
-| `assistant_tool_refused` | `POST /internal/assistant/tools/{name}` (`403`): a review session called `draft` or `build_files`, or the organisation keeps run history from the assistant. |
+| `assistant_tool_unknown` | `POST /internal/assistant/tools/{name}` and `POST /assistant/tools/{name}` (`404`): the caller named a tool the server does not have. |
+| `assistant_tool_refused` | `POST /internal/assistant/tools/{name}` (`403`): a review session called `draft` or `build_files`, or the organisation keeps run history from the assistant. `POST /assistant/tools/{name}` (`403`): `draft` under the review purpose, or `build_files`, which that route never offers. |
 | `assistant_repo_host_unsupported` | `POST /assistant/sessions` with a repository (`400`): a draft cannot read files from that repository's host yet. GitHub and Azure DevOps are read. |
 | `assistant_build_files_not_pending` | `POST /assistant/sessions/{id}/build-files/confirm` (`409`): the session is not waiting for its files to be confirmed, or its ten minutes passed and it ended. Start again. |
 | `assistant_repo_no_credential` | `POST /assistant/sessions` with a repository (`409`): no git access is set up for that repository, so its files cannot be read. |
@@ -1692,6 +1703,7 @@ The rest reach the wire only through
 | `drive_portal_not_live` | `POST /drives/grants` to a portal, `422`: the portal is unknown or revoked. Allocate to a portal that is registered and live. |
 | `drive_not_allocated_to_portal` | `POST /runs` through an issuer portal, `403`: a `drives[]` entry names a drive no allocation of that portal reaches, or the request asks for the legacy `drive` flag. The body is the same whatever the drive is, so it never says whose it is. Ask a super admin to allocate the drive to the portal, or run without it. |
 | `service_scope` | A service identity's token asked for a route outside its fixed allow-list (#1508): run create, preflight, list, read, events, output, `PATCH` and kill, `GET /audit?run_id=`, `GET /presets`, `GET /workspaces`, `GET /me`, `GET /setup/status` and its own model-provider credential. Everything else, `GET /audit/export` included, answers `403`. |
+| `assistant_scope` | An assistant token (`kind: assistant`) asked for a route outside its allow-list: `GET /assistant/tools`, `POST /assistant/tools/{name}` and `GET /me/assistant`. Any other route, a tool name that is not lower-case letters, digits, `_` and `-`, and a path with any percent-encoding answer `403`. |
 | `event_stream_cap` | The caller already holds 32 open event streams (#1407): run events and Walls view streams count together, and at most 2 may be `GET /walls/stream`. Close one and retry. Answered `422`, not audited, like `run_quota`. |
 | `component_autonomy` | The organisation's autonomy cap on runs that use the caller's own custom components closes the door, with or without a governance profile; the body's `policy` names the deployment. |
 | `placement_component_self_defined` | A run on your own runner carries a component you defined while your limits omit `local_self_defined_components` (default deny); `403`, target `runs.placement`. |

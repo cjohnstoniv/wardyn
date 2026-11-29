@@ -24,6 +24,9 @@ import (
 // created there with the GPU. A class or a pool that no member gives it is refused at every door.
 func TestPG_GPURunLandsOnTheExecutorThatOffersIt(t *testing.T) {
 	e := newPlacementEnv(t)
+	// A GPU is handed to CC1 only (the Docker GPU runs under runc), so the deployment policy here lets a CC1 run
+	// start; the environment's own minimum is CC2, which refuses the class at every door before placement.
+	e.srv.cfg.DefaultPolicy.MinConfinementClass = types.CC1
 	ctx := context.Background()
 	e.runner.execFacts["alpha"] = runner.TargetFacts{Classes: []types.ConfinementClass{types.CC1, types.CC2, types.CC3},
 		GPU: map[types.ConfinementClass][]types.GPUKind{types.CC1: {types.GPUNvidia}}}
@@ -79,6 +82,9 @@ func gpuOnAlpha(e *placementEnv) {
 // every door, though the normal selection prefers the free runner. Asking for the person's own runner is refused.
 func TestPG_GPURunInAMixedPoolSkipsTheFreeRunnerAndTheRoomyCPUExecutor(t *testing.T) {
 	e := newPlacementEnv(t)
+	// A GPU is handed to CC1 only (the Docker GPU runs under runc), so the deployment policy here lets a CC1 run
+	// start; the environment's own minimum is CC2, which refuses the class at every door before placement.
+	e.srv.cfg.DefaultPolicy.MinConfinementClass = types.CC1
 	ctx := context.Background()
 	gpuOnAlpha(e)
 	pool, _ := e.mixedPool("Mixed GPU")
@@ -131,6 +137,9 @@ func (e *queueEnv) occupyExecutor(p types.RunnerPool, executor string) types.Age
 // while an ordinary run starts on beta, no door refuses it, and when alpha's run ends it is promoted onto alpha.
 func TestPG_GPURunWaitsForItsFullExecutor(t *testing.T) {
 	e := newQueueEnv(t)
+	// A GPU is handed to CC1 only (the Docker GPU runs under runc), so the deployment policy here lets a CC1 run
+	// start; the environment's own minimum is CC2, which refuses the class at every door before placement.
+	e.srv.cfg.DefaultPolicy.MinConfinementClass = types.CC1
 	gpuOnAlpha(e.placementEnv)
 	pool := e.createPool("GPU wait", types.RunnerPoolOrganization)
 	e.addExecutors(pool.ID, "alpha", "beta")

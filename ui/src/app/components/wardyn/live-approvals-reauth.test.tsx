@@ -8,7 +8,7 @@
 // door, not a decision — a different audience rule, and its own provider.
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import type { ApprovalRequest } from "../../lib/types";
@@ -312,4 +312,79 @@ describe("LiveApprovals — the reauth row in the admin view (M-7)", () => {
     expect(within(panel).getByRole("button", { name: REAUTH_ROW.ariaLabel })).toBeInTheDocument();
     expect(within(panel).queryByRole("button", { name: OPEN_IN_USER_VIEW })).not.toBeInTheDocument();
   });
+});
+
+// The strip's poll status and re-auth history follow the newest main read; the APPROVED read is secondary and sets neither.
+describe("LiveApprovals — an older read never overrules a newer one", () => {
+  beforeEach(() => {
+    listApprovalsMock.mockReset().mockResolvedValue([]);
+    approveMock.mockReset().mockResolvedValue({});
+    denyMock.mockReset().mockResolvedValue({});
+    toastSuccess.mockReset();
+  });
+
+  const tree = (kinds?: readonly string[]) => (
+    <MemoryRouter>
+      <OperatorProvider operator={false} securityOperator={false} principal="alice@corp">
+        <ModelAccessProvider status={null} onRefresh={() => {}}>
+          <LiveApprovals runId="r1" carryCredentialKinds={kinds} />
+        </ModelAccessProvider>
+      </OperatorProvider>
+    </MemoryRouter>
+  );
+
+  async function holdNextPending() {
+    let release: (rows: ApprovalRequest[]) => void = () => {};
+    const before = listApprovalsMock.mock.calls.length;
+    listApprovalsMock.mockImplementationOnce(() => new Promise<ApprovalRequest[]>((res) => (release = res)));
+    await vi.waitFor(() => expect(listApprovalsMock.mock.calls.length).toBeGreaterThan(before), { timeout: 8000 });
+    return release;
+  }
+  const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+  const pendingReadCount = () => listApprovalsMock.mock.calls.filter((c) => c[0] === "PENDING").length;
+
+  it("the re-auth APPROVED read finishing late does not clear the warning a newer failed read set", async () => {
+    let releaseApproved: (rows: ApprovalRequest[]) => void = () => {};
+    let pendingReads = 0;
+    let failPending = false;
+    listApprovalsMock.mockImplementation((state: unknown) => {
+      if (state === "APPROVED") return new Promise<ApprovalRequest[]>((res) => (releaseApproved = res));
+      if (failPending) return Promise.reject(new Error("network error"));
+      pendingReads += 1;
+      return Promise.resolve(pendingReads === 1 ? [reauthRow()] : []);
+    });
+    const { rerender } = render(tree());
+    await screen.findByText(REAUTH_ROW.label);
+    await vi.waitFor(() => expect(listApprovalsMock).toHaveBeenCalledWith("APPROVED", expect.anything()), { timeout: 8000 });
+    failPending = true;
+    rerender(tree([]));
+    await screen.findByTestId("live-approvals-poll-error");
+    releaseApproved([]);
+    await flush();
+    expect(screen.getByTestId("live-approvals-poll-error")).toBeInTheDocument();
+    expect(screen.queryByTestId("live-approvals-idle")).toBeNull();
+  }, 20000);
+
+  it("an older read finishing late does not rewrite the re-auth history, so the sign-in toast shows once", async () => {
+    let gone = false;
+    listApprovalsMock.mockImplementation((state: unknown) =>
+      state === "APPROVED"
+        ? Promise.resolve([reauthRow({ state: "APPROVED" })])
+        : Promise.resolve(gone ? [] : [reauthRow()]),
+    );
+    const { rerender } = render(tree());
+    await screen.findByText(REAUTH_ROW.label);
+    const releaseOlder = await holdNextPending();
+    gone = true;
+    rerender(tree([]));
+    await vi.waitFor(() => expect(toastSuccess).toHaveBeenCalledTimes(1), { timeout: 8000 });
+    expect(toastSuccess).toHaveBeenCalledWith(REAUTH_SIGNED_IN_TOAST);
+    await act(async () => {
+      releaseOlder([reauthRow()]);
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    const seen = pendingReadCount();
+    await vi.waitFor(() => expect(pendingReadCount()).toBeGreaterThan(seen + 1), { timeout: 8000 });
+    expect(toastSuccess).toHaveBeenCalledTimes(1);
+  }, 20000);
 });

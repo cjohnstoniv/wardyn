@@ -28,6 +28,9 @@ import (
 const (
 	mcpConfDigest = "1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988"
 	mcpConfRelay  = "3130"
+	// mcpConfCAPEM stands in for the run's CA, which wardynd always sets as WARDYN_MITM_CA_PEM: wardyn-mcp-host
+	// exits 1 before it listens when that is empty. The host only writes it to a file, so any block will do.
+	mcpConfCAPEM = "-----BEGIN CERTIFICATE-----\nY29uZm9ybWFuY2U=\n-----END CERTIFICATE-----\n"
 )
 
 // mcpConf is one run with MCP sandboxes on the cluster, and the clients the probes use.
@@ -57,7 +60,7 @@ func (c *mcpConf) spec(n int) runner.MCPSandboxSpec {
 		ServerKey:        "conformance-" + strconv.Itoa(n),
 		Image:            c.image,
 		Launch:           types.ComponentMCPLaunch{Command: "/bin/cat"}, // wardyn-mcp-host serves :8765 whatever its child does
-		PlatformEnv:      map[string]string{"WARDYN_MCP_LAUNCH_JSON": `{"command":"/bin/cat"}`},
+		PlatformEnv:      map[string]string{"WARDYN_MCP_LAUNCH_JSON": `{"command":"/bin/cat"}`, "WARDYN_MITM_CA_PEM": mcpConfCAPEM},
 		ProxyConfig:      cfg,
 		RelayTokenSHA256: mcpConfDigest,
 		Resources:        runner.Resources{CPUMillis: 250, MemoryMiB: 128},

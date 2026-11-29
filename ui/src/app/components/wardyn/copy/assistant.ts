@@ -137,6 +137,7 @@ export const ASSISTANT = {
   // The wording when a session has ended, and the way back to the first step.
   ENDED: "The assistant has ended this conversation. Your draft is kept.",
   START_AGAIN: "Start again",
+  TAKE_OVER: "End the other session and start", // PROPOSED
   // The relay could not offer the model its tools.
   TOOLS_UNAVAILABLE: "The assistant can't use its tools on this server yet, so it stopped.",
   // The chat could not read the session's updates and stopped trying; Reconnect reads on from where it was.

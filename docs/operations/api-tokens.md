@@ -161,7 +161,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/jso
 | `POST /api/v1/me/tokens` with `{"kind":"inbound"}` | any signed-in human | an inbound token for yourself, as the person you are |
 | `POST /api/v1/me/service-identities/{name}/tokens` with `{"kind":"inbound"}` | the identity's sponsor | an inbound token for the service identity, which a `service:<name>` caller entry names |
 
-- `kind` is `api` when omitted. Any value other than `api` or `inbound` is a `400`.
+- `kind` is `api` when omitted, or `inbound`. `POST /api/v1/me/tokens` from a signed-in console session also accepts `assistant` (an assistant token); the service identity door does not. Any other value is a `400`.
 - Every guard of an ordinary mint applies, because it is the same door: the `api_token` [feature](capabilities.md#feature), the show-once answer, and the cap of `20` live tokens per principal, inbound ones counted.
   - A token [exchanged under a trust](inbound-federation.md) comes through another door: it counts against its trust's `max_live`, not the `20`, and lives at most an hour.
 - **It must expire.**
