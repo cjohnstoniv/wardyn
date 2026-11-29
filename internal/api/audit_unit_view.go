@@ -55,7 +55,9 @@ var (
 )
 
 // unitViewDomain reports an entry a candidate write accepts: the proxy's own entry check, within the length cap.
+// The entry is trimmed and lower-cased first, as a candidate write does before it measures the entry.
 func unitViewDomain(d string) bool {
+	d = strings.ToLower(strings.TrimSpace(d))
 	return len(d) <= maxEgressCandidateEntry && proxy.ValidDomainEntry(d) == nil
 }
 

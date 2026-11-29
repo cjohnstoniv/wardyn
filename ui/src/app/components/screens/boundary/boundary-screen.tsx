@@ -35,7 +35,7 @@ import { SECURITY_ONLY_REASON } from "../../wardyn/copy";
 import { EmptyState, TableSkeleton, loadFailStatus, type ScreenStatus } from "../../wardyn/states";
 import { Note } from "../governance/display";
 import { SubmittedNote } from "../governance/submitted-note";
-import { DomainReasons, reasonsToSend, refusedEntries, sendsReasons } from "../governance/domain-reasons";
+import { DomainReasons, hasReason, reasonsToSend, refusedEntries, sendsReasons } from "../governance/domain-reasons";
 import { DOMAIN_REASONS } from "../../wardyn/copy/domain-reasons";
 import { DataOutCard } from "./data-out-card";
 import { DATA_OUT, type DataOutLevel } from "../../wardyn/copy/data-out";
@@ -95,6 +95,22 @@ const bodyFrom = (d: Draft, stored: BoundaryWrite): BoundaryWrite => {
     ...(sendsReasons(reasons, stored.domain_reasons) ? { domain_reasons: reasons } : {}),
   };
 };
+
+// Which entries' reasons the draft adds, changes or clears, as the PUT would send them; "Unchanged" when none.
+function reasonsAfter(stored: Record<string, string> | undefined, after: Record<string, string> | undefined): string {
+  const was = stored ?? {};
+  const now = after ?? {};
+  const added = Object.keys(now).filter((k) => !hasReason(was, k));
+  const changed = Object.keys(now).filter((k) => hasReason(was, k) && was[k] !== now[k]);
+  const cleared = Object.keys(was).filter((k) => !hasReason(now, k));
+  const parts = [
+    [BOUNDARY_DRY_RUN.REASONS_ADDED, added],
+    [BOUNDARY_DRY_RUN.REASONS_CHANGED, changed],
+    [BOUNDARY_DRY_RUN.REASONS_CLEARED, cleared],
+  ] as const;
+  const shown = parts.filter(([, keys]) => keys.length > 0).map(([label, keys]) => `${label}: ${keys.join(", ")}`);
+  return shown.length > 0 ? shown.join("; ") : BOUNDARY_DRY_RUN.REASONS_UNCHANGED;
+}
 
 const dataOutLockNow = (locks: readonly string[] | undefined) =>
   (locks ?? []).includes("data_out") ? BOUNDARY_DRY_RUN.DATA_OUT_LOCKED : BOUNDARY_DRY_RUN.DATA_OUT_UNLOCKED;
@@ -524,6 +540,11 @@ function DryRunReport({
     [BOUNDARY_DESKTOP.LOCKS, desktopLocksNow(stored.locked_knobs), desktopLocksNow(body.locked_knobs ?? stored.locked_knobs)],
     [DATA_OUT.LABEL, DATA_OUT.label(stored.spec.data_out), DATA_OUT.label(body.spec.data_out)],
     [BOUNDARY_DRY_RUN.DATA_OUT_LOCK, dataOutLockNow(stored.locked_knobs), dataOutLockNow(body.locked_knobs ?? stored.locked_knobs)],
+    [
+      BOUNDARY_DRY_RUN.REASONS,
+      BOUNDARY_DRY_RUN.REASONS_TODAY(Object.keys(stored.domain_reasons ?? {}).length),
+      reasonsAfter(stored.domain_reasons, body.domain_reasons),
+    ],
   ];
 
   return (

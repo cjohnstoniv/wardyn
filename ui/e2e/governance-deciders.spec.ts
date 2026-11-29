@@ -35,7 +35,7 @@ async function openEditor(page: import("@playwright/test").Page, name: string) {
   await gotoConsole(page, "admin");
   await navTo(page, "Governance");
   await page.getByRole("button", { name: `${GOV.EDIT} ${name}`, exact: true }).click();
-  await expect(page.getByRole("heading", { name: DECIDERS.TITLE, level: 4 })).toBeVisible();
+  await expect(page.getByRole("heading", { name: DECIDERS.TITLE, level: 4, exact: true })).toBeVisible();
 }
 
 const box = (page: import("@playwright/test").Page, i: number) => page.getByTestId(`decider-rule-editor-${i}`);
@@ -126,7 +126,7 @@ test.describe("governance — profile deciders", () => {
     await gotoConsole(page);
     await sidebarLink(page, "Governance").click();
     await page.getByRole("button", { name: `${GOV.EDIT} ${NAME_P}`, exact: true }).click();
-    await expect(page.getByRole("heading", { name: DECIDERS.TITLE, level: 4 })).toBeVisible();
+    await expect(page.getByRole("heading", { name: DECIDERS.TITLE, level: 4, exact: true })).toBeVisible();
 
     const section = page.getByTestId("governance-profile-deciders");
     await expect(section.getByText(DECIDERS.WHO_GROUP(LEADS), { exact: true })).toBeVisible();

@@ -536,3 +536,64 @@ describe("PushRulesSection — the row editor (#57, PR-1)", () => {
     expect(screen.getByText("Push rules")).toBeInTheDocument();
   });
 });
+
+describe("PushRulesSection: Review pushes on unattended runs", () => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
+  const POLICY_HINT =
+    "On an unattended run, a push these rules hold for review is refused at once unless this is set to Hold for an approver's decision. A policy above this one can still refuse it.";
+  const CEILING_HINT =
+    "Refuse stops policies under this one from choosing Hold for an approver's decision. Not set leaves the choice to each policy. A policy with no push rules of its own takes these rules, this choice included.";
+
+  function Harness({ initial, ceiling, capture }: { initial: RunPolicySpec; ceiling?: boolean; capture?: (next: RunPolicySpec) => void }) {
+    const [spec, setSpec] = React.useState(initial);
+    return (
+      <PushRulesSection
+        spec={spec}
+        ceiling={ceiling}
+        onSpecChange={(next) => {
+          setSpec(next);
+          capture?.(next);
+        }}
+      />
+    );
+  }
+  const fieldset = () => screen.getByRole("group", { name: "Review pushes on unattended runs" });
+
+  it("is a fieldset of three radios, never disabled and never Locked", () => {
+    render(<Harness initial={{ ...BASE, push_rules: { require_review_paths: ["src/**"] } }} />);
+    const radios = within(fieldset()).getAllByRole("radio");
+    expect(radios.map((r) => r.closest("label")?.textContent)).toEqual(["Not set", "Hold for an approver's decision", "Refuse"]);
+    expect(fieldset()).not.toBeDisabled();
+    for (const r of radios) expect(r).not.toBeDisabled();
+    expect(screen.queryByText("Locked")).toBeNull();
+  });
+
+  it("describes the fieldset with the policy editor's hint, and the ceiling editor's with ceiling", () => {
+    const { unmount } = render(<Harness initial={BASE} />);
+    expect(fieldset()).toHaveAccessibleDescription(POLICY_HINT);
+    unmount();
+    render(<Harness initial={BASE} ceiling />);
+    expect(fieldset()).toHaveAccessibleDescription(CEILING_HINT);
+  });
+
+  it("Hold writes hold_unattended: hold and keeps the review paths; Refuse writes refuse", async () => {
+    let current: RunPolicySpec = BASE;
+    render(<Harness initial={{ ...BASE, push_rules: { require_review_paths: ["src/**"], hold_seconds: 90 } }} capture={(next) => (current = next)} />);
+    await user.click(within(fieldset()).getByRole("radio", { name: "Hold for an approver's decision" }));
+    expect(current.push_rules).toEqual({ require_review_paths: ["src/**"], hold_seconds: 90, hold_unattended: "hold" });
+    await user.click(within(fieldset()).getByRole("radio", { name: "Refuse" }));
+    expect(current.push_rules?.hold_unattended).toBe("refuse");
+  });
+
+  it("Not set removes the key, and the whole block when it was the only rule", async () => {
+    let current: RunPolicySpec = BASE;
+    const { unmount } = render(<Harness initial={{ ...BASE, push_rules: { require_review_paths: ["src/**"], hold_unattended: "hold" } }} capture={(next) => (current = next)} />);
+    expect(within(fieldset()).getByRole("radio", { name: "Hold for an approver's decision" })).toBeChecked();
+    await user.click(within(fieldset()).getByRole("radio", { name: "Not set" }));
+    expect(current.push_rules).toEqual({ require_review_paths: ["src/**"] });
+    unmount();
+    render(<Harness initial={{ ...BASE, push_rules: { hold_unattended: "refuse" } }} capture={(next) => (current = next)} />);
+    await user.click(within(fieldset()).getByRole("radio", { name: "Not set" }));
+    expect(Object.keys(current)).not.toContain("push_rules");
+  });
+});

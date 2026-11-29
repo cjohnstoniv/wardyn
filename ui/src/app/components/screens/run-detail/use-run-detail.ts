@@ -5,6 +5,7 @@
 
 import * as React from "react";
 import { useSearchParams } from "react-router-dom";
+import { hashKey, useQuery } from "@tanstack/react-query";
 import {
   type ApprovalRequest,
   type AuditEvent,
@@ -21,6 +22,7 @@ import { heldCredentials } from "../../../lib/held-credentials";
 import { recordings as recordingsApi } from "../../../lib/api/recordings";
 import { useRecordingDisabled } from "../../../lib/hooks/use-recording-disabled";
 import { usePoll } from "../../../lib/use-poll";
+import { queryClient } from "../../../lib/query-client";
 import { HttpError, LIST_LIMIT } from "../../../lib/api/core";
 import { failureSentence } from "../../wardyn/states";
 import { readTrail, touchesRecordingIndex, type AuditTrail } from "./audit-window";
@@ -36,62 +38,251 @@ const FOLDER_SETTLE_MS = 120_000;
 
 export type RecordingIndex = "complete" | "failed" | "capped";
 const NO_RECORDING_ROWS: { sessions: AuditEvent[]; desktop: AuditEvent[]; gaps: AuditEvent[] } = { sessions: [], desktop: [], gaps: [] };
+const NO_EVENTS: AuditEvent[] = [];
+const NO_GRANTS: CredentialGrant[] = [];
+const NO_APPROVALS: ApprovalRequest[] = [];
+const NO_EGRESS: EgressDecision[] = [];
+
+// The page's core read as last answered for one run: the run, its grants, its audit trail and its recording index.
+// Each pane keeps its last-good value through a read of it that failed, and the trail and the recording index are
+// also where the next read starts from.
+type DetailRead = {
+  run: RunDetail | null;
+  grants: CredentialGrant[];
+  grantsReadable: boolean;
+  trail: AuditTrail | null;
+  recordingRows: typeof NO_RECORDING_ROWS;
+  recordingIndex: RecordingIndex;
+  // Whether the last recording reads were all whole: then only a new recording row on the trail makes them due.
+  recordingWhole: boolean;
+  recordingDue: boolean;
+};
+
+// A run answer for a different id than this page shows is dropped: the page never renders, or acts on, a run it was
+// not asked for. With nothing shown yet the page stays on loading.
+const OTHER_RUN = new Error("the answer is for another run");
+
+// One core read. allSettled, NOT all. The PAGE is the run; the others are
+// panes on it — a single subsidiary rejection under Promise.all would replace
+// the whole cockpit (run state, live terminal, approvals strip and the KILL
+// button for a RUNNING run) with ErrorState's "we couldn't reach the Wardyn
+// control plane", an outage claim that is false when GET /runs/{id} just
+// returned 200. A degraded audit store fails listAudit. Each pane keeps its
+// last-good value and the page stays operable. Egress is derived from the same
+// audit events (egressFromAudit), never re-fetched.
+async function readDetail(id: string, prev: DetailRead | undefined, onTerminal: () => void): Promise<DetailRead> {
+  const held = prev?.trail ?? null;
+  const due = prev === undefined || prev.recordingDue || held === null;
+  const [r, g, a, recA, deskA, gapA] = await Promise.allSettled([
+    runsApi.getRun(id),
+    runsApi.getGrants(id),
+    readTrail(id, held),
+    // "session.recording" names the ACTION FAMILY, prefixing both the old
+    // and new action names — not itself a legacy action name (Conductor ruling, #1062).
+    due ? auditApi.listAudit(id, { actionPrefix: "session.recording" }) : null,
+    // A desktop's saved screen recordings (#2968), and apart from them its pause and resume rows.
+    due ? auditApi.listAudit(id, { action: "desktop.recording.write" }) : null,
+    due ? auditApi.listAudit(id, { actionPrefix: "desktop.recording" }) : null,
+  ]);
+  // Case-insensitive: a non-canonical UUID in the URL is still this run.
+  if (r.status === "fulfilled" && r.value && r.value.id.toLowerCase() !== id.toLowerCase()) throw OTHER_RUN;
+  // The run itself is the one read this page cannot render without. With
+  // nothing shown the page shows the error state; a background poll blip keeps
+  // last-good data silently (matches the Runs board) rather than replacing a
+  // live cockpit every DETAIL_POLL_MS during a control-plane hiccup.
+  if (r.status === "rejected") throw r.reason;
+  // A trail read that failed keeps the last trail, and the next poll reads from it again.
+  const read = a.status === "fulfilled" ? a.value : null;
+  let recordingRows = prev?.recordingRows ?? NO_RECORDING_ROWS;
+  let recordingIndex: RecordingIndex = prev?.recordingIndex ?? "complete";
+  let recordingWhole = prev?.recordingWhole ?? false;
+  if (due) {
+    const rows = {
+      sessions: recA.status === "fulfilled" && recA.value ? recA.value : undefined,
+      desktop: deskA.status === "fulfilled" && deskA.value ? deskA.value : undefined,
+      gaps: gapA.status === "fulfilled" && gapA.value ? gapA.value : undefined,
+    };
+    recordingRows = { sessions: rows.sessions ?? recordingRows.sessions, desktop: rows.desktop ?? recordingRows.desktop, gaps: rows.gaps ?? recordingRows.gaps };
+    recordingIndex =
+      !rows.sessions || !rows.desktop
+        ? "failed"
+        : rows.sessions.length >= LIST_LIMIT || rows.desktop.length >= LIST_LIMIT
+          ? "capped"
+          : "complete";
+    recordingWhole = recordingIndex === "complete" && rows.gaps !== undefined;
+  }
+  // R-5: run.complete/run.kill/run.autostop cannot exist for a run that
+  // ISN'T terminal — fetching them every DETAIL_POLL_MS tick on a live
+  // run would be wasted round-trips, forever. Gated on THIS read's own
+  // fresh state, so the exact tick a run turns terminal is the one that
+  // catches it. DETACHED: this poll's in-flight guard must not wait on
+  // five more calls (a hang costs 60s).
+  if (r.value && isTerminalRunState(r.value.state)) onTerminal();
+  return {
+    run: r.value ?? null,
+    grants: g.status === "fulfilled" ? g.value : (prev?.grants ?? NO_GRANTS),
+    grantsReadable: g.status === "fulfilled",
+    trail: read?.trail ?? held,
+    recordingRows,
+    recordingIndex,
+    recordingWhole,
+    // The next read re-reads the recording index unless these reads were all whole and this read's new trail rows
+    // hold no recording row: the trail is append-only, so the reads would answer as before.
+    recordingDue: !recordingWhole || !read?.added || touchesRecordingIndex(read.added),
+  };
+}
+
+// How a terminal run ended, read off its own scoped audit rows (#1487): the
+// facts that decide a KILLED run's outcome. The run page renders without them;
+// the KILLED outcome block and the Kill-again offer wait for them rather than
+// guess ("no kill record" before the rows landed is a claim, not a loading
+// state). Best-effort: a failed read leaves the last-good rows, and a failed
+// mint read is "couldn't read which credentials". `rows` is null until the
+// three ending reads have all answered once; `confirmFailed` is whether this read's run.kill.confirm read failed.
+type EndingRead = { rows: AuditEvent[] | null; confirm: AuditEvent[]; confirmFailed: boolean; minted: AuditEvent[] | null };
+
+async function readEnding(id: string, prev: EndingRead | undefined): Promise<EndingRead> {
+  const [done, kill, autostop, minted, confirm] = await Promise.allSettled([
+    auditApi.listAudit(id, { action: "run.complete" }),
+    auditApi.listAudit(id, { action: "run.kill" }),
+    auditApi.listAudit(id, { action: "run.autostop" }),
+    auditApi.listAudit(id, { action: "credential.mint" }),
+    // The result of a kill whose sandbox stop was still being confirmed (internal/api/run_kill_confirm.go).
+    auditApi.listAudit(id, { action: "run.kill.confirm" }),
+  ]);
+  // A failed confirm read keeps the last rows it read: no row never proves the stop (see runEndingFromAudit),
+  // so the kill's own rows still show, and the next poll reads it again.
+  const confirmRows = confirm.status === "fulfilled" ? confirm.value : (prev?.confirm ?? NO_EVENTS);
+  return {
+    rows:
+      done.status === "fulfilled" && kill.status === "fulfilled" && autostop.status === "fulfilled"
+        ? [done.value, kill.value, autostop.value, confirmRows].flat()
+        : (prev?.rows ?? null),
+    confirm: confirmRows,
+    confirmFailed: confirm.status === "rejected",
+    minted: minted.status === "fulfilled" ? minted.value : null,
+  };
+}
+
+// A read that must not be answered by one begun before it: a Retry, and the read after an action. With data,
+// refetch() cancels the read in flight and starts its own; with none, a refetch would join the read in flight, so that
+// read is cancelled first.
+function fresh(key: readonly unknown[], refetch: () => Promise<unknown>): Promise<unknown> {
+  return queryClient.getQueryData(key) === undefined
+    ? queryClient.cancelQueries({ queryKey: key, exact: true }).then(() => refetch())
+    : refetch();
+}
 
 export type Tab = "overview" | "approvals" | "policy" | "audit" | "recording" | "output";
 const TABS: readonly string[] = ["overview", "approvals", "policy", "audit", "recording", "output"];
 
 export function useRunDetail(id: string) {
-  const [run, setRun] = React.useState<RunDetail | null | undefined>(undefined);
-  const [grants, setGrants] = React.useState<CredentialGrant[]>([]);
-  const [egress, setEgress] = React.useState<EgressDecision[]>([]);
-  const [approvals, setApprovals] = React.useState<ApprovalRequest[]>([]);
-  // The newest approvals answer received, kept apart from the rendered list so a decision can be checked against the
-  // latest cap before React has rendered it. Each load takes a number when it starts, and an answer lands (here and in
-  // state) only when its number is above the last one that landed, so an older late answer never undoes a narrowing.
-  // A click whose handler runs before the answer has returned is covered by the server's own cap only.
-  const approvalsRef = React.useRef<ApprovalRequest[]>([]);
-  const loadSeq = React.useRef(0);
-  const approvalsLanded = React.useRef(0);
-  const [audit, setAudit] = React.useState<AuditEvent[]>([]);
+  // One key per run, read and page: two pages of one run never share an answer, so each starts on loading and reads
+  // whole, as each page's own state did. The page is keyed by the run id (run-detail.tsx), so a key dies with its page.
+  const page = React.useId();
+  const detailKey = React.useMemo(() => ["run", id, "detail", page], [id, page]);
+  const approvalsKey = React.useMemo(() => ["run", id, "approvals", page], [id, page]);
+  const endingKey = React.useMemo(() => ["run", id, "ending", page], [id, page]);
+  // Read only when a core read finds the run terminal; a read asked for while one is out joins it.
+  const eq = useQuery({ queryKey: endingKey, queryFn: () => readEnding(id, queryClient.getQueryData<EndingRead>(endingKey)), enabled: false }, queryClient);
+  const { refetch: refetchEnding } = eq;
+  // The core read starts from the run's last answer: its trail, and whether the recording index is due.
+  const dq = useQuery(
+    {
+      queryKey: detailKey,
+      queryFn: () => readDetail(id, queryClient.getQueryData<DetailRead>(detailKey), () => void refetchEnding({ cancelRefetch: false })),
+      enabled: id !== "",
+      // Every answer renders the page again, even one equal to the last: the kill wait and the folder wait below read
+      // the clock as the page renders, so an unchanged run must still end them on time.
+      structuralSharing: false,
+    },
+    queryClient,
+  );
+  const { refetch: refetchDetail } = dq;
+  // Scoped SERVER-side (?run_id=). Filtering this list in the browser
+  // instead drops the run's own approvals once the fleet has more than
+  // LIST_LIMIT lifetime rows — see approvals.ts's listApprovals comment
+  // and internal/api/approvals.go:56-61. Its own key, so the rows land when their answer arrives, not after the slower
+  // panes. The filter is a belt-and-braces no-op kept so a backend that ignored the predicate cannot leak another
+  // run's rows onto this page.
+  const aq = useQuery(
+    {
+      queryKey: approvalsKey,
+      queryFn: () => approvalsApi.listApprovals("", id).then((list) => list.filter((x) => x.run_id.toLowerCase() === id.toLowerCase())),
+      enabled: id !== "",
+    },
+    queryClient,
+  );
+  const { refetch: refetchApprovals } = aq;
+  React.useEffect(
+    () => () => {
+      for (const key of [detailKey, approvalsKey, endingKey]) {
+        if (queryClient.getQueryCache().find({ queryKey: key, exact: true })?.getObserversCount() === 0) queryClient.removeQueries({ queryKey: key, exact: true });
+      }
+    },
+    [detailKey, approvalsKey, endingKey],
+  );
+
+  const d = dq.data;
+  const run = d ? d.run : undefined;
+  const grants = d?.grants ?? NO_GRANTS;
+  const grantsReadable = d?.grantsReadable ?? false;
+  const trail = d?.trail ?? null;
+  const audit = trail?.events ?? NO_EVENTS;
   // The oldest and newest pages of a very long trail did not meet: counts read off `audit` are a floor.
-  const [auditGap, setAuditGap] = React.useState(false);
-  // The trail as last read, for one run id. A poll reads only its newest window (audit-window.ts readTrail), and the
-  // oldest page stays inside it once full.
-  const trailRef = React.useRef<{ id: string; trail: AuditTrail } | null>(null);
-  // Whether the next poll re-reads the recording index. It is false only after recording reads that were all whole,
-  // and a window read whose new rows hold no recording row: the trail is append-only, so the reads would answer as
-  // before.
-  const recordingDue = React.useRef(true);
-  const recordingWhole = React.useRef(false);
+  const auditGap = trail?.gap ?? false;
+  const egress = React.useMemo(() => (trail ? egressFromAudit(trail.events) : NO_EGRESS), [trail]);
   // The run's recording index, read apart from the general trail so its cap can't crowd it out: the
   // terminal session casts, the saved desktop recordings (by their exact write action, so a desktop's
   // pause and resume rows can never fill the page before them) and the desktop's pause gaps. Each read
   // keeps its own last-good rows, so one that fails never hides what another found.
-  const [recordingRows, setRecordingRows] = React.useState(NO_RECORDING_ROWS);
+  const recordingRows = d?.recordingRows ?? NO_RECORDING_ROWS;
   // "failed": the latest read of a list of recordings failed; "capped": one filled its page. Either way
   // the index may be missing recordings, and the Recording tab says so. A failed gaps read hides no
   // recording: the replay still marks the gaps its recorder kept.
-  const [recordingIndex, setRecordingIndex] = React.useState<RecordingIndex>("complete");
+  const recordingIndex: RecordingIndex = d?.recordingIndex ?? "complete";
   const recordingAudit = React.useMemo(() => {
     const seen = new Set<string>();
     return [...recordingRows.sessions, ...recordingRows.desktop, ...recordingRows.gaps].filter((e) => !seen.has(e.id) && !!seen.add(e.id));
   }, [recordingRows]);
+  // The rows are state, set as each answer lands, not `aq.data`, whose store update renders at once. The listener runs
+  // inside the read's success, before the read's promise resolves, and its update waits for the turn to end: a click in
+  // the same turn still sees the dialog it was shown (only its cap is checked against the cache below), and the rows
+  // render with a state set after the read is awaited, so a decided card goes with its dialog.
+  const [approvals, setApprovals] = React.useState<ApprovalRequest[]>(NO_APPROVALS);
+  const approvalsHash = hashKey(approvalsKey);
+  React.useEffect(
+    () =>
+      queryClient.getQueryCache().subscribe((e) => {
+        if (e.type === "updated" && e.action.type === "success" && e.query.queryHash === approvalsHash) setApprovals(e.query.state.data as ApprovalRequest[]);
+      }),
+    [approvalsHash],
+  );
+  // The newest approvals answer received, read from the query cache, so a decision can be checked against the latest
+  // cap before React has rendered it. A newer read cancels an older one, so an older late answer never undoes a
+  // narrowing. A click whose handler runs before the answer has returned is covered by the server's own cap only.
+  const approvalsRef = React.useMemo(
+    () => ({
+      get current(): ApprovalRequest[] {
+        return queryClient.getQueryData<ApprovalRequest[]>(approvalsKey) ?? NO_APPROVALS;
+      },
+    }),
+    [approvalsKey],
+  );
   // F6-F2: run.complete/run.kill/run.autostop are the LATEST events on a run's
   // trail — the first ones the 1000-row cap on `audit` above pushes off —
   // scoped-fetched the same way session.recording.write is, so the exit code and
   // ending derivation stay known past that cap.
-  const [endingAudit, setEndingAudit] = React.useState<AuditEvent[]>([]);
-  // #1487: this run's credential.mint rows, fetched with their OWN action filter
-  // (never read off the 1000-row trail above) so a kill outcome can name what
-  // the run held. undefined = not fetched yet; null = the fetch failed. Joined
+  const ending = eq.data;
+  const endingAudit = ending?.rows ?? NO_EVENTS;
+  const endingState: "loading" | "ready" | "failed" = ending === undefined ? "loading" : ending.rows ? "ready" : "failed";
+  // #1487: this run's credential.mint rows. undefined = not fetched yet; null = the fetch failed. Joined
   // to `grants` for the kind and host by held-credentials.ts.
-  const [endingState, setEndingState] = React.useState<"loading" | "ready" | "failed">("loading");
+  const mintAudit = ending === undefined ? undefined : ending.minted;
   // The last read of this run's run.kill.confirm rows failed: no row is then not proof that none exists.
-  const [killConfirmReadFailed, setKillConfirmReadFailed] = React.useState(false);
-  const [mintAudit, setMintAudit] = React.useState<AuditEvent[] | null | undefined>(undefined);
-  const [grantsReadable, setGrantsReadable] = React.useState(false);
-  const [status, setStatus] = React.useState<"loading" | "error" | "ready">("loading");
-  const [loadMessage, setLoadMessage] = React.useState<string | undefined>();
+  const killConfirmReadFailed = ending?.confirmFailed ?? false;
+  const status: "loading" | "error" | "ready" = d !== undefined ? "ready" : dq.isError && dq.error !== OTHER_RUN ? "error" : "loading";
+  const loadMessage = status === "error" ? failureSentence(dq.error) : undefined;
   // ?tab= opens the page on that tab (the Runs list's Review button lands on Approvals).
   const [searchParams] = useSearchParams();
   const [tab, setTab] = React.useState<Tab>(() => {
@@ -110,168 +301,21 @@ export function useRunDetail(id: string) {
   // library and the New Run rail make. See use-recording-disabled.ts.
   const recordingDisabled = useRecordingDisabled() === true;
 
-  // How a terminal run ended, read off its own scoped audit rows (#1487): the
-  // facts that decide a KILLED run's outcome. The run page renders without them;
-  // the KILLED outcome block and the Kill-again offer wait for them rather than
-  // guess ("no kill record" before the rows landed is a claim, not a loading
-  // state). A generation counter drops an older read that answers after a newer
-  // one. Best-effort: a failed read leaves the last-good rows, and a failed mint
-  // read is "couldn't read which credentials".
   const settleSince = React.useRef<{ kill: string; since: number } | null>(null);
   // The run whose computer folder this page is waiting on, and since when the wait is a bounded one.
   const folderWait = React.useRef<{ id: string; since: number | null } | null>(null);
-  const endingGen = React.useRef(0);
-  const endingInFlight = React.useRef(false);
-  const confirmRows = React.useRef<AuditEvent[]>([]);
-  const loadEnding = React.useCallback(() => {
-    // One read at a time: a poll that keeps asking while a slow read is still out
-    // would stack five more calls every tick.
-    if (endingInFlight.current) return;
-    endingInFlight.current = true;
-    const gen = ++endingGen.current;
-    void Promise.allSettled([
-      auditApi.listAudit(id, { action: "run.complete" }),
-      auditApi.listAudit(id, { action: "run.kill" }),
-      auditApi.listAudit(id, { action: "run.autostop" }),
-      auditApi.listAudit(id, { action: "credential.mint" }),
-      // The result of a kill whose sandbox stop was still being confirmed (internal/api/run_kill_confirm.go).
-      auditApi.listAudit(id, { action: "run.kill.confirm" }),
-    ]).then(([done, kill, autostop, minted, confirm]) => {
-      endingInFlight.current = false;
-      if (endingGen.current !== gen) return;
-      // A failed confirm read keeps the last rows it read: no row never proves the stop (see runEndingFromAudit),
-      // so the kill's own rows still show, and the next poll reads it again.
-      if (confirm.status === "fulfilled") confirmRows.current = confirm.value;
-      setKillConfirmReadFailed(confirm.status === "rejected");
-      if (done.status === "fulfilled" && kill.status === "fulfilled" && autostop.status === "fulfilled") {
-        setEndingAudit([done.value, kill.value, autostop.value, confirmRows.current].flat());
-        setEndingState("ready");
-      } else {
-        setEndingState((s) => (s === "ready" ? s : "failed"));
-      }
-      setMintAudit(minted.status === "fulfilled" ? minted.value : null);
-    });
-  }, [id]);
 
-  // Core fetch — run + its grants, egress, approvals, and audit trail.
+  // Re-reads the page now: the Retry (`foreground`, which has no answer on screen, so its read shows loading by itself)
+  // and the read after each action. RETURNED, not fired and forgotten: usePoll's in-flight guard waits on
+  // this promise, so a control plane slower than DETAIL_POLL_MS costs one
+  // outstanding set of requests instead of a new set every 4s (R4-F074).
   const load = React.useCallback(
-    (foreground: boolean) => {
-      if (!id) return;
-      if (foreground) setStatus("loading");
-      // RETURNED, not fired and forgotten: usePoll's in-flight guard waits on
-      // this promise, so a control plane slower than DETAIL_POLL_MS costs one
-      // outstanding set of requests instead of a new set every 4s (R4-F074).
-      // Egress is derived from the same audit events we already fetch here — call
-      // egressFromAudit(a) instead of api.getEgress (which would re-fetch /audit).
-      // allSettled, NOT all. The PAGE is the run; the other four are panes on
-      // it — a single subsidiary rejection under Promise.all would replace the
-      // whole cockpit (run state, live terminal, approvals strip and the KILL
-      // button for a RUNNING run) with ErrorState's "we couldn't reach the
-      // Wardyn control plane", an outage claim that is false when GET
-      // /runs/{id} just returned 200. The rejection is routine, not
-      // hypothetical: handleListApprovals answers 500 "approval listing is not
-      // scoped for members on this backend" on a backend without
-      // ApprovalsByRunCreatorPager (internal/api/approvals.go), and a degraded
-      // audit store fails listAudit. Each pane keeps its last-good value and
-      // the page stays operable.
-      const seq = ++loadSeq.current;
-      const held = trailRef.current?.id === id ? trailRef.current.trail : null;
-      const due = recordingDue.current || held === null;
-      return Promise.allSettled([
-        runsApi.getRun(id),
-        runsApi.getGrants(id),
-        // Scoped SERVER-side (?run_id=). Filtering this list in the browser
-        // instead drops the run's own approvals once the fleet has more than
-        // LIST_LIMIT lifetime rows — see approvals.ts's listApprovals comment
-        // and internal/api/approvals.go:56-61.
-        approvalsApi.listApprovals("", id).then((list) => {
-          // The approval rows land here, when their own answer arrives, not after the slower panes settle. The ?run_id=
-          // above is what makes this list this run's; the filter is a belt-and-braces no-op kept so a backend that
-          // ignored the predicate cannot leak another run's rows onto this page. The ref takes the answer only if it is
-          // newer than the last one it took, and the rows only if it is the one the ref holds, so a superseded answer
-          // writes neither. Whether the run answer was good is not asked: another run's rows are kept out by the filter.
-          if (seq > approvalsLanded.current) {
-            approvalsLanded.current = seq;
-            approvalsRef.current = list.filter((x) => x.run_id.toLowerCase() === id.toLowerCase());
-            setApprovals(approvalsRef.current);
-          }
-          return list;
-        }),
-        readTrail(id, held),
-        // "session.recording" names the ACTION FAMILY, prefixing both the old
-        // and new action names — not itself a legacy action name (Conductor ruling, #1062).
-        due ? auditApi.listAudit(id, { actionPrefix: "session.recording" }) : null,
-        // A desktop's saved screen recordings (#2968), and apart from them its pause and resume rows.
-        due ? auditApi.listAudit(id, { action: "desktop.recording.write" }) : null,
-        due ? auditApi.listAudit(id, { actionPrefix: "desktop.recording" }) : null,
-      ])
-        .then(([r, g, , a, recA, deskA, gapA]) => {
-          // A run answer for a different id than this page shows is dropped:
-          // the page never renders, or acts on, a run it was not asked for.
-          // Case-insensitive: a non-canonical UUID in the URL is still this run.
-          if (r.status === "fulfilled" && r.value && r.value.id.toLowerCase() !== id.toLowerCase()) return;
-          if (r.status === "rejected") {
-            // The run itself is the one fetch this page cannot render without.
-            // Foreground load shows the error state; a background poll blip
-            // keeps last-good data silently (matches the Runs board) rather
-            // than replacing a live cockpit every DETAIL_POLL_MS during a
-            // control-plane hiccup.
-            if (foreground) {
-              setLoadMessage(failureSentence(r.reason));
-              setStatus("error");
-            }
-            return;
-          }
-          // A trail read that failed keeps the last trail, and the next poll reads from it again.
-          const read = a.status === "fulfilled" ? a.value : null;
-          const trail = read?.trail;
-          if (trail) trailRef.current = { id, trail };
-          setRun(r.value ?? null);
-          setGrantsReadable(g.status === "fulfilled");
-          if (g.status === "fulfilled") setGrants(g.value);
-          if (trail) {
-            setEgress(egressFromAudit(trail.events));
-            setAudit(trail.events);
-            setAuditGap(trail.gap);
-          }
-          if (due) {
-            const rows = {
-              sessions: recA.status === "fulfilled" && recA.value ? recA.value : undefined,
-              desktop: deskA.status === "fulfilled" && deskA.value ? deskA.value : undefined,
-              gaps: gapA.status === "fulfilled" && gapA.value ? gapA.value : undefined,
-            };
-            setRecordingRows((last) => ({ sessions: rows.sessions ?? last.sessions, desktop: rows.desktop ?? last.desktop, gaps: rows.gaps ?? last.gaps }));
-            const index: RecordingIndex =
-              !rows.sessions || !rows.desktop
-                ? "failed"
-                : rows.sessions.length >= LIST_LIMIT || rows.desktop.length >= LIST_LIMIT
-                  ? "capped"
-                  : "complete";
-            setRecordingIndex(index);
-            recordingWhole.current = index === "complete" && rows.gaps !== undefined;
-          }
-          recordingDue.current = !recordingWhole.current || !read?.added || touchesRecordingIndex(read.added);
-          setStatus("ready");
-          // R-5: run.complete/run.kill/run.autostop cannot exist for a run that
-          // ISN'T terminal — fetching them every DETAIL_POLL_MS tick on a live
-          // run would be wasted round-trips, forever. Gated on THIS tick's own
-          // fresh state, so the exact tick a run turns terminal is the one that
-          // catches it. DETACHED: the run has already rendered, and this poll's
-          // in-flight guard must not wait on four more calls (a hang costs 60s).
-          if (r.value && isTerminalRunState(r.value.state)) loadEnding();
-        })
-        .catch(() => {
-          // allSettled never rejects, so this is a bug in the block above, not
-          // a network answer. Same foreground rule.
-          if (foreground) setStatus("error");
-        });
-    },
-    [id, loadEnding],
+    (_foreground: boolean) =>
+      id === "" ? undefined : Promise.all([fresh(detailKey, refetchDetail), fresh(approvalsKey, refetchApprovals)]).then(() => undefined),
+    [id, detailKey, approvalsKey, refetchDetail, refetchApprovals],
   );
 
   React.useEffect(() => {
-    setRun(undefined);
-    setStatus("loading");
     // Reset recording state on run-id change too: without it, the Recording
     // tab would keep showing the PREVIOUS run's cast (labelled as this run)
     // until something else touched recState — the lazy-load effect below
@@ -280,11 +324,7 @@ export function useRunDetail(id: string) {
     setRecording(null);
     setRecState("idle");
     setRecKey(id);
-    // Last-good recording rows belong to the run they were read for.
-    setRecordingRows(NO_RECORDING_ROWS);
-    setRecordingIndex("complete");
-    void load(true);
-  }, [id, load]);
+  }, [id]);
 
   const terminal = run ? isTerminalRunState(run.state) : true;
 
@@ -351,7 +391,7 @@ export function useRunDetail(id: string) {
   // from when it first saw such a run (a ref, so it resets on remount): the
   // server's ended_at against our Date.now() would depend on skew. The row
   // arrives, or the wait gives up and the person can kill again. A failed ending
-  // read is retried on the same polls (load re-calls loadEnding). A stop still
+  // read is retried on the same polls (each core read of a terminal run reads them again). A stop still
   // being confirmed waits the same way for its run.kill.confirm row; a kill row
   // that is final but proves nothing (unconfirmed) has nothing left to wait for.
   // Each run.kill row gets its own wait: a kill made after an earlier wait ran
@@ -375,7 +415,7 @@ export function useRunDetail(id: string) {
   // So is a stop being confirmed: a second kill during the confirm starts nothing, and the result is on its way.
   const killSettled = killEvidence === "confirmed" || killEvidence === "queued" || killEvidence === "confirming";
   const killAgain = run?.state === "KILLED" && endingState !== "loading" && !killSettled;
-  // The outcome block of a KILLED run waits for its facts (see loadEnding). When
+  // The outcome block of a KILLED run waits for its facts (see readEnding). When
   // the read failed it still shows what the main trail proves, and nothing when
   // that holds no kill row either (no row would read as "no kill record", which a
   // failed read cannot claim).

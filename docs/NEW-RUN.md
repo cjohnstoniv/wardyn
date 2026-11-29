@@ -177,6 +177,7 @@ Review shows what Wardyn will create and where each value came from. The **Prett
 - **Effective policy** shows "What the sandbox can actually do": barrier, network, credentials, files and tool handling. **Only what I changed** filters it.
   - A policy that grants Azure DevOps access adds one line that starts "Azure DevOps:" and names what it grants.
   - A background run whose policy holds pushes for review adds "Nobody is here to answer, so a push that would be held is refused instead."
+  - If that policy sets `push_rules.hold_unattended: hold`, the line reads "This run is unattended, so a push that would be held waits for an approver's answer until its hold time runs out." instead.
 - A chosen wall preset shows as its own line with **Change**, and **Effective policy** has a **Pushes** row. A preset that is no longer available holds Launch until you pick another or **Open**.
 - **YAML** and **JSON** show the draft as a read-only `kind: Run` document with **Copy**. **Edit YAML** (or **Edit JSON**) opens the editor.
 

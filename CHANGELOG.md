@@ -15,6 +15,33 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 - `GET /api/v1/runners` shows each Kubernetes runner's own NetworkPolicy verdict and check time (`network_policy`, `network_policy_checked_at`), as the runner reports them. They are absent when the answering replica holds no caps for the runner. The console does not show them yet.
 - High availability with registered runners is narrowed to what is left: with `WARDYN_PEER_URL` set, a launch, attach, exec, SSH, desktop, folders or revive served by a replica that does not hold the runner's session is passed to the one that does. The high availability page lists what stays on the holding replica. Tests with two replicas cover a launch, exec, attach and a capabilities read from a replica that does not hold the session; the other doors are checked by reading the code only. The setup row "Runners with several replicas" is information with `WARDYN_PEER_URL` set and the internal TLS listener on, and a warning without either.
+- `WARDYN_SERVICE_TOKEN_MAX_TTL` (flag `-service-token-max-ttl`) caps the tokens a sponsor mints for a service identity, both kinds, in place of `WARDYN_API_TOKEN_MAX_TTL`, so they may outlive a person's tokens, up to 90 days. Off by default, which keeps today's rule; boot refuses a negative value or one above 90 days. A person's tokens and tokens exchanged under an inbound trust do not change.
+- A service identity's token reads its own expiry from `GET /me`, as `token_expires_at` in the `service` block. A person's `/me` is unchanged.
+
+### Changed
+
+- `WARDYN_IDENTITY_NARROWING` is now `enforce` by default. A unit or group decider needs the host's `egress_host` grant to approve an egress host request, and restrictions on every user type a person's sign-in matches apply. Set `WARDYN_IDENTITY_NARROWING=audit` to keep recording them only (#4073).
+- The AI gateway run identity token is no longer experimental. Token format `1` is stable: within it claims are only added, never removed, renamed or given another type, and a gateway should ignore a claim it does not know. The key set keeps its address, `/.well-known/wardyn-experimental/gateway-jwks.json`, which is now stable; a move is announced a minor release ahead (#4071).
+
+### Fixed
+
+- The Wardyn boundary's review table now has a row for the written reasons of broad allowlist entries. It names the entries whose reasons the draft adds, changes or clears, so a save that changes only reasons no longer reads as a review where every row is unchanged.
+- The reasons section now reads an allowlist entry as the proxy does, so `s3.amazonaws.com:443.` and `s3.amazonaws.com..` are treated as the shared host they are and ask for a reason, and a port outside 1 to 65535 is no longer taken off the entry.
+- A new unit's allowed-hosts section shows the title "Allowed hosts" until the unit has a name, with no trailing separator.
+- On Kubernetes, the "Downloading the image" step now lights while a run's image is pulled for a setup step that runs before the agent: the staging of a delivered secret, or the browser lockdown's image check that this release adds. Before, a run with a delivered secret read "Setting up the container" for the whole download.
+
+### Documentation
+
+- A new Many clusters page gives one reference layout for one control plane and many runner clusters, with its limits. The SDK page states the run-create size limits, and the warm pool pages say a warmed pod is never handed to a run while the start check needs a held pod.
+
+### Before you upgrade
+
+- `WARDYN_IDENTITY_NARROWING` now defaults to `enforce`, which changes three things.
+  - An egress host approval by a unit or group decider without that host's `egress_host` grant is refused.
+  - A restriction on another user type a person's sign-in matches now narrows them.
+  - While any restriction names a user type other than a person's own, a person whose group snapshot is stale or truncated is refused (`403` `groups_snapshot_stale`), at launch and when reviving their own run. Under audit this was only an `unresolvable` alert row. The person refreshes their groups by signing in again or minting a new API token.
+- Before upgrading, read the `approval.authority.alert` and `governance.restriction.alert` rows: each names an approval or a person this changes. Coming from 0.10.x, these rows don't exist yet: start 0.11 with `WARDYN_IDENTITY_NARROWING=audit`, read the rows, then unset it.
+- To keep the audit-only behaviour, set `WARDYN_IDENTITY_NARROWING=audit` explicitly.
 
 ### Corrections to earlier notes
 
@@ -48,6 +75,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A run that waited in a pool's queue is now held at its start to the unit pins of the workspaces and components it attaches as they stand then. A workspace pinned, moved or made strict while the run waited used to be judged as it was at the launch, which could start an issuer portal's person's run with no membership.
 - Extending, renewing, resuming, reviving, restarting or moving a run in a unit that uses a strict workspace or an organisation component pinned to a unit now needs a membership in that resource's unit or a unit under it, as its launch did: the owner's own when the owner asks, and when anyone else does (a renewal, an approver's or the sweep's resume, an admin restart, a move) also a row there that could hold the owner (their user id, their user type, everyone or any group, never an email row). A membership kept in a unit above it used to be enough. A run in a unit whose recorded workspace or organisation component has since been deleted is refused there too, whoever launched it.
 - A run with no unit, or in the Default unit a restriction put it in, is now held to its strict workspaces' and pinned organisation components' units at these steps too when it was launched governed, and is refused there once a workspace or organisation component it recorded is deleted, whoever launched it. Each run now records whether its launch was governed, and a queued run records it again at its start, so an admin's run launched outside governance meets no pin whoever resumes, renews or restarts it.
+- On Kubernetes, with `WARDYN_BROWSER_LOCKDOWN=on`, a run is now refused before its agent starts when its image ships `/etc/chromium/policies/managed`, or when `/`, `/etc`, `/etc/chromium` or `/etc/chromium/policies` in it is a link, is not owned by root, is writable by group or others, or is closed to the agent. Before, such an image let the agent move the browser policy aside, kept the policy from the browser, or had its own policy directory hidden. The check runs the image's own `sh` and `ls`, so an image without them is refused too (#2970).
 
 ### Fixed
 
@@ -62,6 +90,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - An assistant session started with a target id in upper case, braces or another accepted uuid form now marks the save drafted in it; before, such a save was not marked.
 - An approval for a host that the run's wall preset, a runner's walls, a unit's restriction, the Wardyn boundary or an organisation's rules for an agent block no longer says your walls block it. The card names the walls that do. Its Why card shows who owns them and, where known, who can change them or how to ask.
 - AI composer: a new draft can now start from a repository. The composer's first page offers a workspace and one of its repositories, the build files the server fetched are listed by name and size, and nothing is sent to the provider until you press Send files. Before, neither step was shown, so a draft could not be made from a repository (#4435).
+- On Kubernetes, a run whose agent pod fails in a setup step before the agent starts (staging a delivered secret, or pulling the image for it) now fails at once with that step's error, not at the start timeout.
 
 ### Before you upgrade
 
@@ -256,7 +285,6 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A user type can no longer be deleted while a runner pool's use policy or a pending change still names it, and a grant, assignment, pool use policy or held change that names a type checks that the type still exists in the same step as the write, so a type made later at the same id never gets them. An approval whose apply finishes after its change lapsed is now refused as expired and writes nothing, and a pending removal no longer keeps a type from being deleted.
 - A portal's token exchange for a person whose user type was deleted, or deleted and made again at the same id, after the exchange chose it is now refused as an unknown type, and a live delegated token now keeps its user type from being deleted or made again, as an API token does. Migration `0436_user_type_incarnation` adds `user_types.incarnation` for this.
 - With `WARDYN_GOVERNANCE_UNIT_PUT_EXISTING_ONLY` set off, a `PUT` that would create a governance profile at an id a deleted profile left behind (a portal pin, a run, a membership, a pool use policy, a saved schedule or workload, a governance change and the like still name it) is refused with the same `404` as when creating by `PUT` is off, and so is the approval of a held create at such an id; a create at an id nothing names still works. A deleted profile's id is now recorded, and no profile is ever made at it again, so a saved schedule's request that names it never runs under a new one. Migration `0441_retired_governance_units` adds the table for this. A runner pool use policy write now checks that each profile it names still exists in the same step as the write.
-- On Kubernetes, with `WARDYN_BROWSER_LOCKDOWN=on`, a run is now refused before its agent starts when its image ships `/etc/chromium/policies/managed`, or when `/`, `/etc`, `/etc/chromium` or `/etc/chromium/policies` in it is a link, is not owned by root, is writable by group or others, or is closed to the agent. Before, such an image let the agent move the browser policy aside, kept the policy from the browser, or had its own policy directory hidden. The check runs the image's own `sh` and `ls`, so an image without them is refused too (#2970).
 
 ### Fixed
 
@@ -296,7 +324,6 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Live approvals: the More options menus are now unavailable when the row's own buttons are, and a stale check no longer replaces a newer status.
 - With `WARDYN_AUDIT_RETENTION_AUTODROP` on, a failed write of `WARDYN_AUDIT_RETENTION_DAYS` no longer lets the sweeper drop audit partitions under the window stored before, which can be shorter. The sweeper leader writes the window at every daily sweep and drops only when that sweep's write lands.
 - An approved MCP tool call is now sent to its server at most once, including where a retry is usually safe: a reused connection, a refused HTTP/2 stream or a GOAWAY. For a call with an operation key, Wardyn tries to record an answer once it receives the server's response headers. If the connection fails before then, or that record cannot be updated, the send stays marked unanswered. A response cut short after its headers can still be marked answered.
-- On Kubernetes, a run whose agent pod fails in a setup step before the agent starts (staging a delivered secret, or pulling the image for it) now fails at once with that step's error, not at the start timeout.
 
 ### Corrections to earlier notes
 

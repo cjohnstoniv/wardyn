@@ -189,9 +189,16 @@ func TestAssistantTokenScopePasses(t *testing.T) {
 			t.Errorf("the tool list offers %s: it reads files only a session's person confirmed", tool.Name)
 		}
 	}
+	// The review list is read by tool name: the other tools' input schemas carry a "draft" property.
 	review := e.as(token, http.MethodGet, "/api/v1/assistant/tools?purpose=review", "")
-	if review.Code != http.StatusOK || strings.Contains(review.Body.String(), `"`+types.AssistantToolDraft+`"`) {
-		t.Errorf("review tool list = %d %s, want 200 with no draft", review.Code, review.Body)
+	var reviewTools []types.AssistantToolSpec
+	if review.Code != http.StatusOK || json.Unmarshal(review.Body.Bytes(), &reviewTools) != nil || len(reviewTools) == 0 {
+		t.Errorf("review tool list = %d %s, want 200 with tools", review.Code, review.Body)
+	}
+	for _, tool := range reviewTools {
+		if tool.Name == types.AssistantToolDraft {
+			t.Errorf("the review tool list offers %s", tool.Name)
+		}
 	}
 	wantReason(t, e.as(token, http.MethodGet, "/api/v1/assistant/tools?purpose=other", ""), http.StatusBadRequest, reasonInvalidRequestBody)
 	if w := e.as(token, http.MethodGet, "/api/v1/me/assistant?purpose=compose", ""); w.Code == http.StatusForbidden && strings.Contains(w.Body.String(), "assistant_scope") {

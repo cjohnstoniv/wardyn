@@ -130,6 +130,13 @@ export const BOUNDARY_DRY_RUN = {
   DATA_OUT_LOCK: "Data out lock",
   DATA_OUT_LOCKED: "Locked for profiles below",
   DATA_OUT_UNLOCKED: "Not locked",
+  /** not on the boards: the change table's row for the written reasons of broad allowlist entries. */
+  REASONS: "Reasons for broad hosts",
+  REASONS_TODAY: (n: number) => (n === 0 ? "None written" : n === 1 ? "1 written" : `${n} written`),
+  REASONS_UNCHANGED: "Unchanged",
+  REASONS_ADDED: "Added",
+  REASONS_CHANGED: "Changed",
+  REASONS_CLEARED: "Cleared",
   COMPARED: "Compared with Wardyn's walls only. Your organisation's boundary isn't included.",
   BACK: "Back to editing",
   SUBMIT: "Submit for approval",

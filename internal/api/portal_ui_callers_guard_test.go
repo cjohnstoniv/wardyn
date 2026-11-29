@@ -40,7 +40,7 @@ var uiSpecSites = map[string]uiSpecSite{
 	"writeRestriction":            {exempt: "a RestrictionSpec has no ui_apps field"},
 	"boundaryReplayRefusal":       {exempt: "a BoundarySpec has no ui_apps field"},
 	"handleBoundaryDryRun":        {exempt: "a BoundarySpec has no ui_apps field"},
-	"handlePutBoundary":           {exempt: "a BoundarySpec has no ui_apps field"},
+	"checkBoundaryWrite":          {exempt: "a BoundarySpec has no ui_apps field"},
 	"handleSynthesizeProfile":     {exempt: "answers the caller and stores nothing"},
 	"handleGradePolicy":           {exempt: "answers the caller and stores nothing"},
 }

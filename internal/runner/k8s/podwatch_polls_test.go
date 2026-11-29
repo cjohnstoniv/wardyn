@@ -8,19 +8,24 @@ package k8s
 import (
 	"bytes"
 	"context"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 )
 
 // steadyGets starts the watch on testNamespace, runs wait on a goroutine, waits for its first pod read, and returns
-// how many more reads it made over steady while the pod did not change.
+// how many more reads it made over steady while the pod did not change. Each read is stamped by a reactor as the
+// wait makes it, so a test goroutine that a loaded host pauses cannot move a read of the wait's resync timer (which
+// starts after the first read, so cannot fire before steady has passed) into the window.
 func steadyGets(t *testing.T, cs *fake.Clientset, w *podWatch, steady time.Duration, wait func()) int {
 	t.Helper()
 	w.start(testNamespace)
@@ -49,10 +54,42 @@ func steadyGets(t *testing.T, cs *fake.Clientset, w *podWatch, steady time.Durat
 	}
 	awaitRing(t, sb, 5*time.Second, "the watch's replayed events were not drained")
 	before := len(podActions(cs, "get"))
+	var stamps getStamps
+	cs.PrependReactor("get", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		if a.GetSubresource() == "" {
+			stamps.add(time.Now())
+		}
+		return false, nil, nil
+	})
 	go wait()
 	awaitPodActions(t, cs, "get", before+1, time.Second)
-	time.Sleep(steady)
-	return len(podActions(cs, "get")) - before - 1
+	time.Sleep(steady) // the first read is stamped before this starts, so the window below has passed by its end
+	return stamps.within(steady) - 1
+}
+
+// getStamps records when each pod read was made.
+type getStamps struct {
+	mu sync.Mutex
+	at []time.Time
+}
+
+func (g *getStamps) add(t time.Time) {
+	g.mu.Lock()
+	g.at = append(g.at, t)
+	g.mu.Unlock()
+}
+
+// within counts the reads made up to d after the first one, the first included.
+func (g *getStamps) within(d time.Duration) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	n := 0
+	for _, t := range g.at {
+		if !t.After(g.at[0].Add(d)) {
+			n++
+		}
+	}
+	return n
 }
 
 // The image check reads its unchanged check pod once and then waits on the pod watch; the verdict comes on the

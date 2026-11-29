@@ -120,7 +120,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_MIGRATE_TIMEOUT` | duration | `5m` | how long `db.Migrate` may run before boot fails closed — separate from the fixed 30s connect budget, so a slow migration (e.g. an index build on a large table) doesn't crash-loop the upgrade (flag `-migrate-timeout`) |
 | `WARDYN_ALLOW_UNKNOWN_MIGRATIONS` | bool | `false` | **break-glass**: boot even though `schema_migrations` records a migration this wardynd does not ship (flag `-allow-unknown-migrations`). Normally boot is **refused**; every boot that carries it WARNs. [Details](#wardyn_allow_unknown_migrations) |
 | `WARDYN_IDENTITY` | string | `embedded` | identity provider seam (flag `-identity`) |
-| `WARDYN_IDENTITY_NARROWING` | enum | `audit` | narrowing by the identities behind a request, `audit` or `enforce`: a unit or group decider's own `egress_host` grant when approving an egress host, and restrictions on every user type a person's sign-in matches. [Details](#wardyn_identity_narrowing) |
+| `WARDYN_IDENTITY_NARROWING` | enum | `enforce` | narrowing by the identities behind a request, `enforce` or `audit`: a unit or group decider's own `egress_host` grant when approving an egress host, and restrictions on every user type a person's sign-in matches. [Details](#wardyn_identity_narrowing) |
 | `WARDYN_TRUST_DOMAIN` | string | `wardyn.local` | SPIFFE trust domain (flag `-trust-domain`) |
 | `WARDYN_SPIRE_AGENT_SOCKET` | string | (unset) | experimental, `WARDYN_IDENTITY=spire` only: wardynd's SPIRE Workload API address, e.g. `unix:///spiffe-workload-api/spire-agent.sock`. Required under spire. [SPIRE identity](operations/spire.md) |
 | `WARDYN_SPIRE_SERVER_ADDRESS` | `host:port` | (unset) | spire only: the SPIRE server, reached over mTLS as `spiffe://<trust domain>/spire/server`. Required under spire. |
@@ -404,6 +404,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_COMPUTER_FOLDERS` | bool | `false` | let a run take a folder from its creator's own folder-only runner (flag `-computer-folders`). [Details](#wardyn_computer_folders) |
 | `WARDYN_SSH_ROLE_TTL` | duration | `24h` | how stale a registered SSH key's admin-override stamp may be before `sshAuth` refuses the override (flag `-ssh-role-ttl`); since 0.8.5 it bounds only runs with no personal owner. [Details](#wardyn_ssh_role_ttl) |
 | `WARDYN_API_TOKEN_MAX_TTL` | duration | (unset: no cap) | longest lifetime a newly minted per-user API token may have (flag `-api-token-max-ttl`); with no cap set, an omitted TTL means the token never expires. [Details](#wardyn_api_token_max_ttl) |
+| `WARDYN_SERVICE_TOKEN_MAX_TTL` | duration | (unset: off) | longest lifetime a newly minted service identity token may have, in place of `WARDYN_API_TOKEN_MAX_TTL` and possibly above it, at most 90 days (flag `-service-token-max-ttl`). [Details](#wardyn_service_token_max_ttl) |
 | `WARDYN_CLI_SIGN_IN` | bool | `false` | lets `wardyn login` sign a CLI in through the console (flag `-cli-sign-in`); needs SSO. [Details](#wardyn_cli_sign_in) |
 | `WARDYN_CLI_PASTE_SIGN_IN` | bool | `false` | lets `wardyn login --no-browser` sign in by pasting a code from the console, for a computer with no browser (flag `-cli-paste-sign-in`). [Details](#wardyn_cli_paste_sign_in) |
 | `WARDYN_CLI_FILE_STORE` | bool | `true` | lets a computer with no keychain keep its CLI sign-in in a file only its owner can read, capped at 7 days; `false` refuses those sign-ins (flag `-cli-file-store`). [Details](#wardyn_cli_file_store) |
@@ -1851,8 +1852,9 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 ### `WARDYN_IDENTITY_NARROWING`
 
 - Two narrowings ([deciders](operations/deciders.md#who), [keeping the strictest floor](operations/governance-writes.md); `identityNarrowingEnforced`, [`internal/api/identity_narrowing.go`](../internal/api/identity_narrowing.go)), read per request.
-- `audit` (the default): nothing is refused or narrowed. An approve the check would refuse writes `approval.authority.alert`, and a restriction it would add writes `governance.restriction.alert`, at most once a day per person and set of restrictions.
-- `enforce`: a person a unit's deciders rule names as `unit_admins` or `group:<name>` needs the `egress_host` grant on the host to approve an `egress_domain` hold, as the run's owner does. Restrictions on every user type a person's sign-in matches apply. Other approval kinds are unchanged.
+- `enforce` (the default): a person a unit's deciders rule names as `unit_admins` or `group:<name>` needs the `egress_host` grant on the host to approve an `egress_domain` hold, as the run's owner does. Restrictions on every user type a person's sign-in matches apply. Other approval kinds are unchanged.
+  - While a restriction names a user type other than a person's stamped one, a stale or truncated group snapshot is refused. The answer is `403` `groups_snapshot_stale`, at launch and when reviving their own run; under `audit` it is an `unresolvable` alert row. The person refreshes their groups by signing in again or minting a new API token.
+- `audit`: nothing is refused or narrowed. An approve the check would refuse writes `approval.authority.alert`, and a restriction it would add writes `governance.restriction.alert`, at most once a day per person and set of restrictions.
 - Without single sign-on there is no sign-in to derive user types from, and the restriction half changes nothing.
 - Env-only on purpose: an administrator it binds cannot switch it off from the console. Any value other than `audit` or `enforce` exits 2 at boot.
 
@@ -2191,6 +2193,17 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - With no cap set, an omitted TTL means the token never expires.
 - Applies to tokens minted after it is set and never shortens an existing one; `0` or unset means no cap.
 - An expired token is refused with the same `401` as a revoked one — see [OPERATIONS.md](OPERATIONS.md), "Per-user API tokens: stop sharing the admin token".
+- A service identity's tokens take `WARDYN_SERVICE_TOKEN_MAX_TTL` in its place when that is set.
+
+### `WARDYN_SERVICE_TOKEN_MAX_TTL`
+
+- Longest lifetime a newly minted service identity token may have (flag `-service-token-max-ttl`), for both kinds its sponsor mints at `POST /me/service-identities/{name}/tokens`.
+- Unset or `0` (the default) keeps the rule a service token has always had: 90 days, or `WARDYN_API_TOKEN_MAX_TTL` when that is lower.
+- Set, it caps those tokens in place of `WARDYN_API_TOKEN_MAX_TTL`, so it may be longer than the personal cap.
+- A mint with no `ttl_seconds` gets it, one that asks for more is clamped to it and the `service_identity.token.create` row records the clamp.
+- Boot refuses a negative value or one above `2160h` (90 days), the most a service token can live.
+- A service token is a bearer, bound to no workload or network: a longer lifetime than your people's tokens is a deliberate widening.
+- A person's tokens, inbound ones included, and tokens exchanged under an inbound trust do not read it. It never changes a token already minted.
 
 ### `WARDYN_CLI_SIGN_IN`
 

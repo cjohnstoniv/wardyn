@@ -157,13 +157,20 @@ func TestUserTypeRestrictions_LowerTypeAuditOnly(t *testing.T) {
 	assertAuditOnly(t, e, r)
 }
 
-func TestUserTypeRestrictions_DefaultModeAudits(t *testing.T) {
+func TestUserTypeRestrictions_DefaultModeEnforces(t *testing.T) {
 	e, r := newUTEnv(t, "", true)
-	assertAuditOnly(t, e, r)
+	assertEnforced(t, e, r)
 }
 
 func TestUserTypeRestrictions_LowerTypeEnforced(t *testing.T) {
 	e, r := newUTEnv(t, identityNarrowingEnforce, true)
+	assertEnforced(t, e, r)
+}
+
+// assertEnforced: the ceiling resolves with R, names it as the restriction layer, the run captures it, and no
+// alert row is written.
+func assertEnforced(t *testing.T, e *utEnv, r types.Restriction) {
+	t.Helper()
 	c := treeCeiling(t, e.govEnv, utPersonCtx())
 	if !deniesX(c) {
 		t.Errorf("enforce: denied %v, want x.example", c.Spec.DeniedDomains)

@@ -25,13 +25,16 @@ export const hasReason = (m: Record<string, string>, k: string): boolean => Obje
 /** m's own value for k, or "". */
 const reasonOf = (m: Record<string, string>, k: string): string => (hasReason(m, k) ? m[k] : "");
 
-/** The entry as the proxy reads it: trimmed, lower-cased, without a port or a trailing dot. */
-const hostOf = (entry: string) =>
-  entry
-    .trim()
-    .toLowerCase()
-    .replace(/:\d+$/, "")
-    .replace(/\.$/, "");
+/** The entry as the proxy reads it (domainmatch.Classify): trimmed, lower-cased, every trailing dot dropped, then a
+ *  valid :port (1 to 65535, an optional sign as strconv.Atoi reads it) dropped, with the brackets of a "[host]:port"
+ *  (net.SplitHostPort), and the host's trailing dots dropped again. Any other suffix stays attached. Two Unicode
+ *  spellings (U+0130 lower-casing, U+0085 trimming) read differently here; the server's refusal
+ *  (domain_reason_required) names such an entry, and this section then shows its box. */
+const hostOf = (entry: string) => {
+  const d = entry.trim().toLowerCase().replace(/\.+$/, "");
+  const m = /^\[([^[\]]*)\]:([+-]?\d+)$/.exec(d) ?? /^([^:[\]]*):([+-]?\d+)$/.exec(d);
+  return m && Number(m[2]) >= 1 && Number(m[2]) <= 65535 ? m[1].replace(/\.+$/, "") : d;
+};
 
 /** Whether entry needs a reason by the built-in rule alone (internal/egressreason NeedsReason): a wildcard, or a
  *  built-in shared host exactly. A deployment's own patterns are known only from a refusal. */
