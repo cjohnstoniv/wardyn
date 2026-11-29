@@ -26,11 +26,13 @@ import {
 import { WALLS_VIEW as C } from "../../../wardyn/copy/walls-view";
 import type { RunScene } from "../walls-model";
 import type { ImpactQueue } from "../walls-store";
+import { mountAtmosphere } from "./atmosphere";
 import { createCallSampler } from "./draw-calls";
 import { updateHolds } from "./holds";
 import { createImpactLayer, MAX_IMPACT_LABELS } from "./impacts";
+import { setWallsMotion } from "./materials";
 import { applyFold } from "./org-gates";
-import { useComposer } from "./post";
+import { sizeComposer, useComposer } from "./post";
 import { nodeIdOf, useSceneGroups } from "./scene-groups";
 import { createTraffic } from "./traffic";
 
@@ -89,6 +91,7 @@ export default function RunSceneCanvas({ scene, quality, reducedMotion, live, fo
   const labels = React.useMemo(() => labelsOf(groups), [groups]);
   const always = live && !reducedMotion;
   const impactEls = React.useRef<(HTMLSpanElement | null)[]>([]);
+  React.useEffect(() => setWallsMotion(!reducedMotion), [reducedMotion]);
   React.useLayoutEffect(() => {
     for (const g of groups) applyFold(g, folded);
   }, [groups, folded]);
@@ -165,6 +168,7 @@ function Draw({ quality, wrapRef }: { quality: "high" | "low"; wrapRef: React.Re
   const dpr = useThree((s) => s.viewport.dpr);
   const invalidate = useThree((s) => s.invalidate);
   const composer = useComposer(gl, scene, camera, quality, invalidate);
+  const atmo = React.useRef<ReturnType<typeof mountAtmosphere> | null>(null);
   const sampler = React.useMemo(
     () =>
       createCallSampler((s) => {
@@ -175,12 +179,21 @@ function Draw({ quality, wrapRef }: { quality: "high" | "low"; wrapRef: React.Re
   );
 
   React.useEffect(() => {
-    composer.current?.setPixelRatio(dpr);
-    composer.current?.setSize(size.width, size.height);
+    const a = mountAtmosphere(scene, { target: new Vector3(...HOME.to), far: camera.far, ground: true });
+    atmo.current = a;
+    return () => {
+      a.dispose();
+      atmo.current = null;
+    };
+  }, [scene, camera]);
+
+  React.useEffect(() => {
+    if (composer.current) sizeComposer(composer.current, size.width, size.height, dpr);
     invalidate();
   }, [composer, quality, dpr, size, invalidate]);
 
   useFrame((state) => {
+    atmo.current?.update(state.camera);
     state.gl.info.reset();
     // The tier is what this frame drew: the composer exists only at High.
     const c = composer.current;
