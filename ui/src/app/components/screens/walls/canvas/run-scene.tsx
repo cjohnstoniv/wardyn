@@ -31,7 +31,7 @@ import { createCallSampler } from "./draw-calls";
 import { updateHolds } from "./holds";
 import { createImpactLayer, MAX_IMPACT_LABELS } from "./impacts";
 import { setWallsMotion } from "./materials";
-import { applyFold } from "./org-gates";
+import { applyFold, updateFold } from "./org-gates";
 import { sizeComposer, useComposer } from "./post";
 import { nodeIdOf, useSceneGroups } from "./scene-groups";
 import { createTraffic } from "./traffic";
@@ -113,7 +113,7 @@ export default function RunSceneCanvas({ scene, quality, reducedMotion, live, fo
         <Controls homeSignal={homeSignal} reducedMotion={reducedMotion} />
         <Picker groups={groups} onPick={onPick} />
         <Labels labels={labels} elsRef={labelEls} />
-        <Motion scene={scene} groups={groups} animate={always} impactsRef={impactsRef} elsRef={impactEls} />
+        <Motion scene={scene} groups={groups} folded={folded} animate={always} impactsRef={impactsRef} elsRef={impactEls} />
         <Draw quality={quality} wrapRef={wrapRef} />
         <Redraw scene={scene} quality={quality} folded={folded} selectedId={selectedId} always={always} />
       </Canvas>
@@ -312,6 +312,7 @@ function Labels({ labels, elsRef }: { labels: SceneLabel[]; elsRef: React.RefObj
 function Motion(props: {
   scene: RunScene;
   groups: Group[];
+  folded: boolean;
   animate: boolean;
   impactsRef: React.RefObject<ImpactQueue>;
   elsRef: React.RefObject<(HTMLSpanElement | null)[]>;
@@ -331,7 +332,7 @@ function Motion(props: {
   const v = React.useMemo(() => new Vector3(), []);
 
   useFrame((state) => {
-    const { scene, groups, animate, impactsRef, elsRef } = latest.current;
+    const { scene, groups, folded, animate, impactsRef, elsRef } = latest.current;
     const now = performance.now();
     const { width, height } = state.size;
     const project = (p: Vector3) => {
@@ -341,6 +342,7 @@ function Motion(props: {
     traffic.update(scene, now, animate);
     impacts.update({ scene, queue: impactsRef.current, nowMs: now, animate, viewport: { width, height }, project });
     updateHolds(groups, now, animate);
+    updateFold(groups, folded, now, animate);
     impacts.labels.forEach((slot, i) => {
       const el = elsRef.current[i];
       if (!el) return;
