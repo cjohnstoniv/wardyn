@@ -5,13 +5,18 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
+	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -149,3 +154,140 @@ func (failingCandidateStore) DeleteUnitEgressCandidate(context.Context, uuid.UUI
 	return false, nil
 }
 func (failingCandidateStore) EgressCandidateSIEM() audit.Sink { return nil }
+
+// candidateDispatchStore is dispatchTestStore whose run's unit has candidate c, or whose candidate read fails.
+type candidateDispatchStore struct {
+	*dispatchTestStore
+	c   *store.UnitEgressCandidate
+	err error
+}
+
+func (s *candidateDispatchStore) GetUnitEgressCandidate(context.Context, uuid.UUID) (store.UnitEgressCandidate, error) {
+	switch {
+	case s.err != nil:
+		return store.UnitEgressCandidate{}, s.err
+	case s.c == nil:
+		return store.UnitEgressCandidate{}, store.ErrNotFound
+	}
+	return *s.c, nil
+}
+func (s *candidateDispatchStore) ListUnitEgressCandidates(context.Context) ([]store.UnitEgressCandidate, error) {
+	return nil, s.err
+}
+func (s *candidateDispatchStore) PutUnitEgressCandidate(context.Context, store.UnitEgressCandidate, *types.AuditEvent, store.AuditPrepare) error {
+	return nil
+}
+func (s *candidateDispatchStore) DeleteUnitEgressCandidate(context.Context, uuid.UUID, *types.AuditEvent, store.AuditPrepare) (bool, error) {
+	return false, nil
+}
+func (s *candidateDispatchStore) EgressCandidateSIEM() audit.Sink { return nil }
+
+// Dispatch sends the run's unit's candidate to the proxy and records it on run.policy.resolve; a unit without one
+// sends no key; a candidate read error fails the run before any sandbox is created.
+func TestDispatchSendsTheUnitsCandidate(t *testing.T) {
+	list := []string{"a.example"}
+	cand := &store.UnitEgressCandidate{UnitID: store.DefaultUnitID, AllowedDomains: list, Revision: egress.ListRevision(list)}
+	for name, tc := range map[string]struct {
+		c   *store.UnitEgressCandidate
+		err error
+	}{"a candidate": {c: cand}, "none": {}, "a read error": {err: errors.New("read failed")}} {
+		t.Run(name, func(t *testing.T) {
+			rn := &fakeRunner{}
+			srv, st, rec, run := dispatchTeardownFixture(t, rn, types.RunPending)
+			srv.cfg.Store = &candidateDispatchStore{dispatchTestStore: st, c: tc.c, err: tc.err}
+			srv.dispatchRun(context.Background(), run, ceilingForDispatch(governanceCeiling{}, adoEntraUngraded(), bedrockCredUngraded()), dispatchParams{
+				RunToken: "run-token", Image: "wardyn/claude-code:latest",
+				Policy: types.RunPolicySpec{MinConfinementClass: types.CC1, AllowedDomains: []string{"api.example.com"}},
+			})
+			rn.mu.Lock()
+			spec, creates := rn.lastSpec, rn.createCalls
+			rn.mu.Unlock()
+			if tc.err != nil {
+				got, _ := st.GetRun(context.Background(), run.ID)
+				if creates != 0 || got.State != types.RunFailed {
+					t.Fatalf("a candidate read error: creates %d, state %s; want no create and FAILED", creates, got.State)
+				}
+				return
+			}
+			raw, err := json.Marshal(spec.ProxyConfig)
+			if err != nil {
+				t.Fatal(err)
+			}
+			row := findAudit(rec.snapshot(), run.ID, "run.policy.resolve", "success")
+			if row == nil {
+				t.Fatal("no run.policy.resolve row")
+			}
+			if tc.c == nil {
+				if strings.Contains(string(raw), "egress_candidate") || strings.Contains(string(row.Data), "egress_candidate") {
+					t.Errorf("a unit with no candidate sent or recorded egress_candidate: %s", raw)
+				}
+				return
+			}
+			if got := spec.ProxyConfig.EgressCandidate; got == nil || got.Revision != cand.Revision || len(got.AllowedDomains) != 1 {
+				t.Errorf("proxy config candidate = %+v, want the unit's list and revision", got)
+			}
+			var data struct {
+				EgressCandidate *dispatchEgressCandidate `json:"egress_candidate"`
+			}
+			if err := json.Unmarshal(row.Data, &data); err != nil || data.EgressCandidate == nil || data.EgressCandidate.Revision != cand.Revision {
+				t.Errorf("run.policy.resolve egress_candidate = %+v (%v), want revision %s", data.EgressCandidate, err, cand.Revision)
+			}
+		})
+	}
+}
+
+// A candidate read error fails the topology read.
+func TestWallsTopologyCandidateReadErrorFails(t *testing.T) {
+	h := newHarness(t)
+	read := func() (int, bool) {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/walls/topology", nil)
+		_, ok := h.srv.wallsTopoUnits(w, r, wallsTopoScope{security: true}, wallsTopoNewFold(true, nil))
+		return w.Code, ok
+	}
+	if code, ok := read(); !ok {
+		t.Fatalf("the units read failed before any candidate error: %d", code)
+	}
+	h.srv.cfg.Store = failingCandidateStore{Store: h.srv.cfg.Store}
+	if code, ok := read(); ok || code != http.StatusInternalServerError {
+		t.Fatalf("a candidate read error = %d ok %v, want 500 and the read failed", code, ok)
+	}
+}
+
+// The run's owner reads the candidate fields of their own run: the verdict on an egress.allow row and
+// egress_candidate on run.policy.resolve, through GET /audit.
+func TestAuditOwnerReadsTheCandidateFields(t *testing.T) {
+	run := uuid.New()
+	rev := egress.ListRevision([]string{"a.example"})
+	st := &auditScopeStore{runs: map[uuid.UUID]types.AgentRun{run: {ID: run, CreatedBy: auditMemberSub}}}
+	st.auditByRun = map[uuid.UUID][]types.AuditEvent{run: {
+		{ID: uuid.New(), RunID: &run, Action: "egress.allow", Outcome: "success",
+			Data: mustJSON(map[string]any{"host": "d.example", "candidate_rev": rev, "candidate_verdict": egress.CandidateWouldDeny})},
+		{ID: uuid.New(), RunID: &run, Action: "run.policy.resolve", Outcome: "success",
+			Data: mustJSON(map[string]any{"egress_candidate": map[string]any{"unit_id": store.DefaultUnitID, "revision": rev, "allowed_domains": []string{"a.example"}}})},
+	}}
+	cfg := baseTestConfig(newHarness(t), st)
+	cfg.OIDC = &oidc.Authenticator{}
+	member := ssoSession(t, auditMemberSub, "member@corp.example", oidc.RoleUser)
+	w := doSSO(t, New(cfg), http.MethodGet, "/api/v1/audit?run_id="+run.String(), member, "")
+	var rows []types.AuditEvent
+	if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil || len(rows) != 2 {
+		t.Fatalf("GET /audit?run_id=: %d %s (%v)", w.Code, w.Body.String(), err)
+	}
+	for _, ev := range rows {
+		var data map[string]any
+		if err := json.Unmarshal(ev.Data, &data); err != nil {
+			t.Fatal(err)
+		}
+		switch ev.Action {
+		case "egress.allow":
+			if data["candidate_rev"] != rev || data["candidate_verdict"] != egress.CandidateWouldDeny {
+				t.Errorf("the owner's allow row = %v, want candidate_rev and candidate_verdict", data)
+			}
+		case "run.policy.resolve":
+			if c, ok := data["egress_candidate"].(map[string]any); !ok || c["revision"] != rev {
+				t.Errorf("the owner's run.policy.resolve = %v, want egress_candidate with revision %s", data, rev)
+			}
+		}
+	}
+}
