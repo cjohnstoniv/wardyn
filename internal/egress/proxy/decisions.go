@@ -57,6 +57,8 @@ type decisionSink struct {
 	// layer and layerName are the policy layer a Wardyn refusal names (Proxy attribution);
 	// set once before the proxy serves.
 	layer, layerName string
+	// candidateRev is the revision of the run's candidate allowlist, "" when it has none (candidate.go).
+	candidateRev string
 
 	wg     sync.WaitGroup
 	mu     sync.Mutex
@@ -106,6 +108,7 @@ func newRunDecisionSink(runID uuid.UUID, controlPlaneURL string, token *tokenSou
 // always mirrored to stdout synchronously (cheap, non-blocking enough).
 func (s *decisionSink) emit(log egress.DecisionLog) {
 	s.stampRefusal(&log)
+	s.stampCandidate(&log)
 	s.mirror(log)
 	if s.remote != nil {
 		s.remote.emit(log)

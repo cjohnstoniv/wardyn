@@ -617,6 +617,33 @@ sed -i '1s/v0\.6\.5/v0.6.6/' "${d}/home/.wardyn/.env"
 if run_install "${d}/bin" "${d}/home"; then pass "${t}"
 else fail "${t}" "refused a same-version re-run: $(grep -m1 -i downgrade "${d}/home/install.out" || tail -1 "${d}/home/install.out")"; fi
 
+# A release candidate is older than the final release of the same numbers, and rc.N is older than rc.M for N < M.
+t="T17/rc a release candidate over its own final release is a downgrade"
+d="${WORK}/t17-rc-final"; upgrade_fixture "${d}" 'WARDYN_UP_PORT=8080'
+sed -i '1s/v0\.6\.5/v0.6.6/' "${d}/home/.wardyn/.env"; cp "${d}/home/.wardyn/.env" "${d}/env.before"
+if run_install "${d}/bin" "${d}/home" WARDYN_VERSION=v0.6.6-rc.2; then
+  fail "${t}" "install.sh moved a final 0.6.6 install back to 0.6.6-rc.2"
+elif ! grep -qi 'downgrade' "${d}/home/install.out"; then
+  fail "${t}" "died for an unrelated reason: $(tail -1 "${d}/home/install.out")"
+elif ! cmp -s "${d}/home/.wardyn/.env" "${d}/env.before"; then
+  fail "${t}" "the refusal still rewrote .env"
+else pass "${t}"; fi
+
+t="T17/rc an older release candidate over a newer one is a downgrade"
+d="${WORK}/t17-rc-older"; upgrade_fixture "${d}" 'WARDYN_UP_PORT=8080'
+sed -i '1s/v0\.6\.5/v0.6.6-rc.3/' "${d}/home/.wardyn/.env"
+if run_install "${d}/bin" "${d}/home" WARDYN_VERSION=v0.6.6-rc.2; then
+  fail "${t}" "install.sh moved a 0.6.6-rc.3 install back to 0.6.6-rc.2"
+elif ! grep -qi 'downgrade' "${d}/home/install.out"; then
+  fail "${t}" "died for an unrelated reason: $(tail -1 "${d}/home/install.out")"
+else pass "${t}"; fi
+
+t="T17/rc the final release over its own release candidate is not a downgrade"
+d="${WORK}/t17-rc-up"; upgrade_fixture "${d}" 'WARDYN_UP_PORT=8080'
+sed -i '1s/v0\.6\.5/v0.6.6-rc.2/' "${d}/home/.wardyn/.env"
+if run_install "${d}/bin" "${d}/home"; then pass "${t}"
+else fail "${t}" "refused the final release over its release candidate: $(grep -m1 -i downgrade "${d}/home/install.out" || tail -1 "${d}/home/install.out")"; fi
+
 # ── T18: a FRESH install has nothing to dump YET and must not say otherwise ─
 # The counterweight to T16: printing the upgrade preamble unconditionally would
 # satisfy it while telling a first-time installer to back up a database that

@@ -131,6 +131,88 @@ func TestAuditCheckpointRange_SeededFromPrevHead(t *testing.T) {
 	}
 }
 
+// TestAuditCheckpointRange_RefusesAMissingNewestSuffix: rows removed from the tail leave a chain that still
+// verifies up to where it stops, so a read that ends below the high-water mark short of its cap, or that finds
+// nothing above a head that is below the mark, is a break. A capped read that was full is an intermediate page and
+// gets no verdict yet.
+func TestAuditCheckpointRange_RefusesAMissingNewestSuffix(t *testing.T) {
+	pool := chainProbeDB(t)
+	ctx := context.Background()
+	pg := store.NewPG(pool)
+	evs := make([]types.AuditEvent, 5)
+	for i := range evs {
+		evs[i] = appendChained(t, pool, "checkpoint.suffix")
+	}
+	mark := auditSeq(t, pool, evs[4].ID)
+	tamperAudit(t, pool, `DELETE FROM audit_events WHERE seq > $1`, auditSeq(t, pool, evs[2].ID))
+
+	var brk *store.AuditCheckpointBreak
+	rows, _, err := pg.AuditCheckpointRange(ctx, auditSeq(t, pool, evs[1].ID), evs[1].RowHash, store.AuditCheckpointMaxRows)
+	if !errors.As(err, &brk) || brk.Seq != mark || rows != nil {
+		t.Fatalf("a short read below the mark: rows %v, err %v; want no rows and a break at seq %d", rows, err, mark)
+	}
+	rows, _, err = pg.AuditCheckpointRange(ctx, auditSeq(t, pool, evs[2].ID), evs[2].RowHash, store.AuditCheckpointMaxRows)
+	if !errors.As(err, &brk) || brk.Seq != mark || rows != nil {
+		t.Fatalf("an empty read below the mark: rows %v, err %v; want no rows and a break at seq %d", rows, err, mark)
+	}
+	if rows, _, err := pg.AuditCheckpointRange(ctx, auditSeq(t, pool, evs[0].ID), evs[0].RowHash, 1); err != nil || len(rows) != 1 {
+		t.Fatalf("a full capped page below the mark: %d rows, %v; want 1 row and no verdict yet", len(rows), err)
+	}
+
+	// Control: the same read on an intact chain.
+	ok := chainProbeDB(t)
+	okEvs := make([]types.AuditEvent, 5)
+	for i := range okEvs {
+		okEvs[i] = appendChained(t, ok, "checkpoint.suffix")
+	}
+	rows, _, err = store.NewPG(ok).AuditCheckpointRange(ctx, auditSeq(t, ok, okEvs[1].ID), okEvs[1].RowHash, store.AuditCheckpointMaxRows)
+	if err != nil || len(rows) != 3 {
+		t.Fatalf("an intact chain: %d rows, %v; want the 3 after the head and no error", len(rows), err)
+	}
+}
+
+// TestAuditCheckpointRange_RefusesAFullLastPageWhoseHashIsNotTheMark: a newest row rewritten with a hash that is
+// internally consistent still disagrees with the hash saved for the newest row ever appended, whether the page
+// that ends on it is full or short. A full page that ends below the mark is only an intermediate page.
+func TestAuditCheckpointRange_RefusesAFullLastPageWhoseHashIsNotTheMark(t *testing.T) {
+	pool := chainProbeDB(t)
+	ctx := context.Background()
+	pg := store.NewPG(pool)
+	evs := make([]types.AuditEvent, 3)
+	for i := range evs {
+		evs[i] = appendChained(t, pool, "checkpoint.tailhash")
+	}
+	mark := auditSeq(t, pool, evs[2].ID)
+	tamperAudit(t, pool, `UPDATE audit_events SET target = 'rewritten',
+		row_hash = audit_row_hash(prev_hash, id, time, run_id, actor_type, actor, action, 'rewritten', outcome, source_ip, data)
+		WHERE seq = $1`, mark)
+
+	var brk *store.AuditCheckpointBreak
+	rows, _, err := pg.AuditCheckpointRange(ctx, auditSeq(t, pool, evs[1].ID), evs[1].RowHash, 1)
+	if !errors.As(err, &brk) || brk.Seq != mark || rows != nil {
+		t.Fatalf("a full last page: rows %v, err %v; want no rows and a break at seq %d", rows, err, mark)
+	}
+	rows, _, err = pg.AuditCheckpointRange(ctx, auditSeq(t, pool, evs[1].ID), evs[1].RowHash, store.AuditCheckpointMaxRows)
+	if !errors.As(err, &brk) || brk.Seq != mark || rows != nil {
+		t.Fatalf("a short last page: rows %v, err %v; want no rows and a break at seq %d", rows, err, mark)
+	}
+	rows, _, err = pg.AuditCheckpointRange(ctx, auditSeq(t, pool, evs[0].ID), evs[0].RowHash, 1)
+	if err != nil || len(rows) != 1 || rows[0].Seq != auditSeq(t, pool, evs[1].ID) {
+		t.Fatalf("an intermediate full page: %v, %v; want the one row after the head and no error", rows, err)
+	}
+
+	// Control: the same read on a chain nobody rewrote ends on the mark under the hash saved for it.
+	ok := chainProbeDB(t)
+	okEvs := make([]types.AuditEvent, 3)
+	for i := range okEvs {
+		okEvs[i] = appendChained(t, ok, "checkpoint.tailhash")
+	}
+	rows, _, err = store.NewPG(ok).AuditCheckpointRange(ctx, auditSeq(t, ok, okEvs[1].ID), okEvs[1].RowHash, 1)
+	if err != nil || len(rows) != 1 || rows[0].Seq != auditSeq(t, ok, okEvs[2].ID) || rows[0].RowHash != okEvs[2].RowHash {
+		t.Fatalf("an unrewritten chain: %v, %v; want the newest row under its own hash and no error", rows, err)
+	}
+}
+
 // TestAuditCheckpointRange_RefusesEditedRow: a row edited after it was written (here by a table owner with the
 // append-only guard off) breaks the range at that row, and nothing is returned to sign.
 func TestAuditCheckpointRange_RefusesEditedRow(t *testing.T) {

@@ -550,7 +550,6 @@ func TestBuild_ContainerEnvContainsRequiredVars(t *testing.T) {
 
 	spec := BuildSpec{
 		RepoURL:        "https://github.com/example/repo",
-		Ref:            "my-branch",
 		OutputImageTag: "wardyn-ws:abc",
 	}
 	if _, err := b.Build(t.Context(), spec); err != nil {
@@ -559,11 +558,34 @@ func TestBuild_ContainerEnvContainsRequiredVars(t *testing.T) {
 
 	env := f.lastEnv
 	assertEnvValue(t, env, "ENVBUILDER_GIT_URL", spec.RepoURL)
-	assertEnvValue(t, env, "ENVBUILDER_GIT_REF", spec.Ref)
+	if containsEnvKey(env, "ENVBUILDER_GIT_REF") {
+		t.Error("ENVBUILDER_GIT_REF must not be set (the pinned envbuilder has no such option)")
+	}
 	assertEnvValue(t, env, "ENVBUILDER_INIT_SCRIPT", "exit 0")
 	assertEnvValue(t, env, "ENVBUILDER_PUSH_IMAGE", "true")
 	if containsEnvKey(env, "ENVBUILDER_IMAGE_DEST") {
 		t.Error("ENVBUILDER_IMAGE_DEST must not be set (it does not exist in envbuilder)")
+	}
+}
+
+// A build that names a ref is refused before any container is made, so the pinned builder never runs on a
+// ref it would ignore.
+func TestBuild_RefusesARefBeforeAnyContainer(t *testing.T) {
+	f := newFakeEnvbuilderDocker()
+	b := newPushBuilder(t, f)
+
+	_, err := b.Build(t.Context(), BuildSpec{
+		RepoURL:        "https://github.com/example/repo",
+		Ref:            "my-branch",
+		OutputImageTag: "wardyn-ws:abc",
+	})
+	if !errors.Is(err, ErrRefUnsupported) {
+		t.Fatalf("Build err = %v, want ErrRefUnsupported", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.createCalled != 0 {
+		t.Errorf("ContainerCreate called %d times, want none for a refused ref", f.createCalled)
 	}
 }
 

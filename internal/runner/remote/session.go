@@ -11,13 +11,31 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 )
 
-// AttachSession prepares an authenticated session without admitting calls or
+// sessionCaps is a handler whose caps publish only from the session attached last (Substrate). attachSession binds
+// every session it attaches, so a session's own caps publish and a replaced session's late ones never do.
+type sessionCaps interface {
+	attachCaps(peer *runnerwire.Peer, resumed bool)
+	handleSessionCaps(from *runnerwire.Peer, ev runnerwire.Event)
+}
+
+var _ sessionCaps = (*Substrate)(nil)
+
+// AttachSession prepares an authenticated fresh session without admitting calls or
 // unsolicited streams. Start drives it; Ready admits dispatch after replay or
 // the full PENDING/STATE/spool/READY sequence. Attach retains its loopback API.
 func (l *Link) AttachSession(conn runnerwire.Conn, cfg runnerwire.PeerConfig) *runnerwire.Peer {
+	return l.attachSession(conn, cfg, false)
+}
+
+// attachSession is AttachSession of a fresh or a resumed session. Only the new session's caps publish from here on,
+// bound before Start lets any of its events in; a fresh one starts with none, a resumed one keeps them (attachCaps).
+// attachCaps takes the substrate's lock under l.mu: the substrate never calls the link while holding its own.
+func (l *Link) attachSession(conn runnerwire.Conn, cfg runnerwire.PeerConfig, resumed bool) *runnerwire.Peer {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	cfg.Org = true
+	var self *runnerwire.Peer
+	sc, _ := l.h.(sessionCaps)
 	if l.h != nil {
 		checked := cfg.OnEventChecked
 		h := l.h
@@ -26,6 +44,10 @@ func (l *Link) AttachSession(conn runnerwire.Conn, cfg runnerwire.PeerConfig) *r
 				if err := checked(ev); err != nil {
 					return err
 				}
+			}
+			if sc != nil && ev.Kind == runnerwire.EventCaps {
+				sc.handleSessionCaps(self, ev)
+				return nil
 			}
 			h.HandleEvent(ev)
 			return nil
@@ -39,6 +61,10 @@ func (l *Link) AttachSession(conn runnerwire.Conn, cfg runnerwire.PeerConfig) *r
 	}
 	old := l.peer
 	l.peer = runnerwire.NewPeer(conn, cfg)
+	self = l.peer
+	if sc != nil {
+		sc.attachCaps(self, resumed)
+	}
 	l.ready, l.stated, l.admit = false, false, nil
 	if old != nil {
 		old.Close()

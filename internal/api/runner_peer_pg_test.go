@@ -288,6 +288,18 @@ func (f *peerFixture) waitHolder(t *testing.T, session uuid.UUID) {
 	}
 }
 
+// moveSession ends the runner's session and opens a new one on this replica. Under high availability the link reads
+// online from the holder view for up to endedOfflineWithin after a session ends, so connect alone returns at once, on
+// the ended session: this waits for that session to leave this replica, then for the new one to be held here.
+func (f *peerFixture) moveSession(t *testing.T) {
+	t.Helper()
+	link := f.srv.runnerEndpoint(f.rn.ID).link
+	f.disconnect()
+	peerWithin(t, 10*time.Second, "the ended session leaves this replica", func() bool { return !link.HeldHere() })
+	f.disconnect = f.connect(t)
+	peerWithin(t, 10*time.Second, "the new session is held on this replica", link.HeldHere)
+}
+
 // otherReplica is a second server on the fixture's database, with its own peer config, whose Link for the runner
 // routes through the holder.
 func (f *peerFixture) otherReplica(t *testing.T) *remote.Link {
@@ -326,8 +338,7 @@ func TestPeerCallRefusedAfterSessionMoves_PG(t *testing.T) {
 	if err := sess.Call(ctx, runnerwire.MethodStatus, map[string]string{"ref": "fake-none"}, nil); isOffline(err) {
 		t.Fatalf("a pinned call through the holder = %v, want the runner's answer", err)
 	}
-	f.disconnect()
-	f.disconnect = f.connect(t)
+	f.moveSession(t)
 	s2 := f.session(t)
 	if s2 == s1 {
 		t.Fatal("the runner did not move to a new session")

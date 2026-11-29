@@ -399,19 +399,8 @@ func (d *Driver) teardownRun(ctx context.Context, runID uuid.UUID, drifted *core
 		}
 		return fmt.Errorf("k8s: teardown: waiting for pods to terminate before dropping NetworkPolicies: %w", err)
 	}
-	if drifted != nil {
-		if err := d.waitPodGone(ctx, ns, drifted, waitBound); err != nil {
-			if cerr := d.stopConfirming(ctx, err, func() ([]corev1.Pod, error) {
-				got, gerr := d.clientset.CoreV1().Pods(ns).Get(ctx, drifted.Name, metav1.GetOptions{})
-				if gerr != nil || got.UID != drifted.UID {
-					return nil, gerr // gone, or another pod of its name: not this one
-				}
-				return []corev1.Pod{*got}, nil
-			}); cerr != nil {
-				return cerr
-			}
-			return fmt.Errorf("k8s: teardown: waiting for the relabelled agent pod to terminate before dropping NetworkPolicies: %w", err)
-		}
+	if err := d.waitDriftedPodGone(ctx, ns, drifted, waitBound); err != nil {
+		return err
 	}
 
 	// Secret FIRST, NetworkPolicies last (mirrors CreateSandbox's order): the
@@ -431,14 +420,8 @@ func (d *Driver) teardownRun(ctx context.Context, runID uuid.UUID, drifted *core
 	// EndpointSlice whose delete is refused after its Service went is left behind, routing nothing. A server with
 	// WARDYN_K8S_RUN_SERVICE off made no Service and may hold none of these verbs, so it asks for nothing here; one
 	// switched off while runs still had a Service leaves those behind.
-	if d.runnerMode() || !d.cfg.RunServiceOff {
-		if err := d.deleteKeepAddress(ctx, ns, runID); err != nil {
-			if d.keepOn() || !apierrors.IsForbidden(err) || d.runServiceRemains(ctx, ns, runID) {
-				return fmt.Errorf("k8s: teardown: %w", err)
-			}
-			slog.Warn("wardynd: k8s substrate: teardown could not delete the run's Service or EndpointSlices: the runs Role lacks the per-run Service verbs",
-				slog.String("namespace", ns), slog.String("run_id", runID.String()), slog.String("error", err.Error()))
-		}
+	if err := d.deleteRunServices(ctx, ns, runID); err != nil {
+		return err
 	}
 	// The MCP Services, read again for a Create that landed after the first read: it made its policies before them.
 	if hasMCP || d.runHasMCP(ctx, ns, runID) {
@@ -450,6 +433,42 @@ func (d *Driver) teardownRun(ctx context.Context, runID uuid.UUID, drifted *core
 		return fmt.Errorf("k8s: teardown: delete network policies: %w", err)
 	}
 	d.runNamespaces.Delete(runID)
+	return nil
+}
+
+// waitDriftedPodGone waits for the drifted agent pod, when set, to be gone before the NetworkPolicies are dropped.
+func (d *Driver) waitDriftedPodGone(ctx context.Context, ns string, drifted *corev1.Pod, waitBound time.Duration) error {
+	if drifted == nil {
+		return nil
+	}
+	if err := d.waitPodGone(ctx, ns, drifted, waitBound); err != nil {
+		if cerr := d.stopConfirming(ctx, err, func() ([]corev1.Pod, error) {
+			got, gerr := d.clientset.CoreV1().Pods(ns).Get(ctx, drifted.Name, metav1.GetOptions{})
+			if gerr != nil || got.UID != drifted.UID {
+				return nil, gerr // gone, or another pod of its name: not this one
+			}
+			return []corev1.Pod{*got}, nil
+		}); cerr != nil {
+			return cerr
+		}
+		return fmt.Errorf("k8s: teardown: waiting for the relabelled agent pod to terminate before dropping NetworkPolicies: %w", err)
+	}
+	return nil
+}
+
+// deleteRunServices deletes the run's Service and EndpointSlices when this server makes them, and tolerates a
+// refused delete only when the run's Service then reads as gone (teardown's comment above states the rule).
+func (d *Driver) deleteRunServices(ctx context.Context, ns string, runID uuid.UUID) error {
+	if !d.runnerMode() && d.cfg.RunServiceOff {
+		return nil
+	}
+	if err := d.deleteKeepAddress(ctx, ns, runID); err != nil {
+		if d.keepOn() || !apierrors.IsForbidden(err) || d.runServiceRemains(ctx, ns, runID) {
+			return fmt.Errorf("k8s: teardown: %w", err)
+		}
+		slog.Warn("wardynd: k8s substrate: teardown could not delete the run's Service or EndpointSlices: the runs Role lacks the per-run Service verbs",
+			slog.String("namespace", ns), slog.String("run_id", runID.String()), slog.String("error", err.Error()))
+	}
 	return nil
 }
 

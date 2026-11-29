@@ -16,6 +16,7 @@ import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { WALLS_VIEW as C } from "../../wardyn/copy/walls-view";
 import { WALLS_BASE_MS, WALLS_KEYS, useWallsList, useWallsPrefs, useWallsRun, wallsScope, type WallsListStore, type WallsRunStore } from "./walls-store";
 import { WallsScreen } from "./walls-screen";
+import { aheadByHours } from "../../../lib/test-clock";
 
 const who = vi.hoisted(() => ({ security: true, adminOf: [] as { unit_id: string; unit_name: string }[] }));
 vi.mock("../../wardyn/operator-context", async (importOriginal) => ({
@@ -99,7 +100,7 @@ const item = (o: Partial<WallsRunItem> = {}): WallsRunItem => ({
   confinement_class: "CC2",
   placement: "remote",
   created_by: "dev@example.com",
-  created_at: "2026-11-26T10:00:00Z",
+  created_at: aheadByHours(-26),
   ...o,
 });
 const runBody = (): RunWalls => ({
@@ -143,7 +144,7 @@ const tick = (ms: number) =>
 const source = (n = 0) => FakeSource.all[n];
 
 // Each test starts a day after the last, so the store's module-wide call floors and holds are long past.
-let clock = Date.UTC(2026, 10, 26, 12);
+let clock = Date.now();
 beforeEach(() => {
   vi.useFakeTimers();
   clock += 86_400_000;
@@ -617,7 +618,7 @@ describe("walls store: a unit admin who loses one of two units on the same route
 describe("walls store: a unit run on a continuation page when the viewer loses a unit", () => {
   const RUN_A = "a1a1a1a1-0000-0000-0000-00000000000a";
   const RUN_B = "b2b2b2b2-0000-0000-0000-00000000000b";
-  const AS_OF = "2026-11-27T12:00:00Z";
+  const AS_OF = aheadByHours(-1);
   const OF_A = /a1a1a1a1|Alpha|a-host\.example/;
   const unitB = { id: "ub", name: "Bravo", depth: 0, egress_mode: "allowlist" } as const;
   // Page 1 holds unit B's run and points on; page 2 holds unit A's.

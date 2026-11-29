@@ -78,6 +78,8 @@ var _ AuditCheckpointer = PG{}
 //
 // One repeatable-read, read-only snapshot: audit_append advances hw_seq under the chain lock with the insert,
 // so seq order is commit order and every row at or below the high-water mark read here is already visible.
+// A range that ends below the high-water mark short of the cap, or whose last row is the high-water row under
+// another hash, is a break too.
 // On a break it returns *AuditCheckpointBreak and no rows. highWater is returned with the rows so the caller
 // can report how far behind signing is.
 func (s PG) AuditCheckpointRange(ctx context.Context, afterSeq int64, afterHash string, max int) ([]CheckpointRow, int64, error) {
@@ -91,7 +93,8 @@ func (s PG) AuditCheckpointRange(ctx context.Context, afterSeq int64, afterHash 
 	defer tx.Rollback(ctx) //nolint:errcheck // read-only: nothing to undo
 
 	var hw int64
-	if err := tx.QueryRow(ctx, `SELECT hw_seq FROM audit_partition_meta`).Scan(&hw); err != nil {
+	var hwHash string
+	if err := tx.QueryRow(ctx, `SELECT hw_seq, COALESCE(hw_row_hash, '') FROM audit_partition_meta`).Scan(&hw, &hwHash); err != nil {
 		return nil, 0, fmt.Errorf("store: read audit high-water mark: %w", err)
 	}
 	tail, dropSeq, err := newestDropAnchor(ctx, tx, true)
@@ -134,6 +137,23 @@ func (s PG) AuditCheckpointRange(ctx context.Context, afterSeq int64, afterHash 
 	}
 	if err := rows.Err(); err != nil {
 		return nil, 0, fmt.Errorf("store: iterate audit checkpoint range: %w", err)
+	}
+	// The chain cannot see a removed or rewritten newest row (VerifyAuditChain checks the same after its
+	// walk). A range whose last row is the high-water row must carry the hash saved for it, full page or not.
+	// A full page that ends below the mark is an intermediate page: the next read judges the tail. A short or
+	// empty read that ends below the mark is a truncated tail.
+	last, lastHash := afterSeq, ""
+	if dropSeq > last {
+		last = dropSeq
+	}
+	if n := len(out); n > 0 {
+		last, lastHash = out[n-1].Seq, out[n-1].RowHash
+	}
+	switch {
+	case len(out) > 0 && last == hw && lastHash != hwHash:
+		return nil, 0, &AuditCheckpointBreak{Seq: hw, Reason: fmt.Sprintf("the newest row read (seq %d) does not carry the hash saved for the newest row ever appended: the log's tail was rewritten", hw)}
+	case len(out) < max && last != hw:
+		return nil, 0, &AuditCheckpointBreak{Seq: hw, Reason: fmt.Sprintf("the newest row read (seq %d) is not the newest row ever appended (seq %d): the log was truncated at its tail", last, hw)}
 	}
 	return out, hw, nil
 }

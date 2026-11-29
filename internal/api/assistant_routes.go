@@ -24,6 +24,9 @@ func (s *Server) mountAssistantRoutes(r chi.Router) {
 	// The checks strip and the replay answer the signed-in person with no model, and write nothing.
 	r.Post("/assistant/checks", s.handleAssistantChecks)
 	r.Post("/assistant/replay", s.handleAssistantReplay)
+	// The tools for a person's own agent, on a person's session or token: no session, no model.
+	r.Get("/assistant/tools", s.handleAssistantPersonToolList)
+	r.Post("/assistant/tools/{name}", s.handleAssistantPersonToolCall)
 }
 
 // mountAssistantToolRoutes registers the run-token tool routes: the tool list and one tool call, each for the

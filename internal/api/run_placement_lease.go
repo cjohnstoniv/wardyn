@@ -138,6 +138,19 @@ func (s *Server) leaseRunnerExecution(ctx context.Context, run types.AgentRun, p
 		return runnerExecution{}, err
 	}
 	defer unlock()
+	if operation == runnerwire.MethodStart {
+		// A Start is sent only on the run's deadline as it stands after the slot and lock waits, on the
+		// database's clock (reviveDeadlineHolds): an end shortened since the revive read the run, or a cap or end
+		// that passed while this waited, starts nothing, and the lease below carries the current end.
+		fresh, err := heldRead(ctx, func(ctx context.Context) (types.AgentRun, error) { return s.reviveDeadlineHolds(ctx, run.ID) })
+		if err != nil {
+			return runnerExecution{}, err
+		}
+		if fresh.RunnerID == nil || *fresh.RunnerID != *run.RunnerID {
+			return runnerExecution{}, store.ErrRunnerExecutionRefused // the run left this runner while the start waited
+		}
+		run = fresh
+	}
 	renewed, err := heldRead(ctx, func(ctx context.Context) (time.Time, error) { return s.leaseSendable(ctx, st, run) })
 	if err != nil {
 		return runnerExecution{}, err
@@ -193,17 +206,31 @@ func (s *Server) leaseSendable(ctx context.Context, st store.PG, run types.Agent
 // server's clock, else why not. Only the replica that sends the lease, the session's holder, asks.
 func (s *Server) leaseInTime(run types.AgentRun, renewed time.Time) error {
 	now := s.cfg.Now()
+	end := leaseEnd(run)
 	switch {
 	case now.Sub(renewed) >= identity.RunTokenLapseAfter-leaseSkew:
 		return errRunnerLeaseLapsed
-	case run.EndsAt != nil && !run.EndsAt.After(now.Add(leaseSkew)):
+	case end != nil && !end.After(now.Add(leaseSkew)):
 		return errRunnerLeaseEnded
 	}
 	return nil
 }
 
+// leaseEnd is the deadline a run's lease carries: the earlier of its stored end and its lifetime cap, nil
+// for neither. A run with no end can still have a cap, and the runner lapses a run at its lease's end.
+func leaseEnd(run types.AgentRun) *time.Time {
+	switch {
+	case run.EndsAt == nil:
+		return run.LifetimeCapAt
+	case run.LifetimeCapAt != nil && run.LifetimeCapAt.Before(*run.EndsAt):
+		return run.LifetimeCapAt
+	}
+	return run.EndsAt
+}
+
 // sendRunnerLease sends the run's lease: its token stamp, the one the organisation's lapsed-token sweep
-// reads, and its stored end (zero for none). A LEASE is processed before any later call on the session.
+// reads, and its end or its lifetime cap, whichever is first (leaseEnd; zero for neither). A LEASE is processed
+// before any later call on the session.
 func (s *Server) sendRunnerLease(ctx context.Context, run types.AgentRun, generation uuid.UUID, renewed time.Time) error {
 	if p := s.runnerPeering(); p != nil && !s.runnerHeldHere(*run.RunnerID) {
 		// Only the holder sends a lease: it reads the stamp and judges it on its own clock (peerLease).
@@ -238,8 +265,8 @@ func holderLeaseErr(err error) error {
 // sendRunnerLeaseHere sends the run's lease on this replica's session for its runner, never through another.
 func (s *Server) sendRunnerLeaseHere(ctx context.Context, run types.AgentRun, generation uuid.UUID, renewed time.Time) error {
 	l := runnerwire.Lease{RunID: run.ID, ExecutionGeneration: generation, TokenRenewedAt: renewed}
-	if run.EndsAt != nil {
-		l.EndsAt = *run.EndsAt
+	if end := leaseEnd(run); end != nil {
+		l.EndsAt = *end
 	}
 	terms, err := heldRead(ctx, func(ctx context.Context) (types.OutageTerms, error) { return s.runOutageTerms(ctx, run.ID) })
 	if err != nil {

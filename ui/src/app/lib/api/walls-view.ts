@@ -86,6 +86,17 @@ export interface WallsUnit {
   error?: string;
   runs?: WallsUnitRuns;
   egress?: WallsAnyCounters;
+  candidate?: WallsUnitCandidate;
+}
+
+/** A unit's candidate allowlist: the verdict counts of its runs' allowed requests under its current revision.
+ *  listed and would_deny are the requests the host check allowed that the list does and does not match; brokered
+ *  went through a Wardyn broker, which no allowlist decides. Weighted for a security caller, one per row otherwise. */
+export interface WallsUnitCandidate {
+  revision: string;
+  listed: number;
+  would_deny: number;
+  brokered: number;
 }
 
 export interface WallsSubject {
@@ -215,6 +226,16 @@ export interface RunWallsLayer {
 export interface RunWallsPath {
   entry: string;
   kind: "host" | "wildcard" | "allow_all";
+  /** Security projection only: the entry needed a written reason when the run started. */
+  reason_required?: boolean;
+  /** Each layer's reason recorded when the run started; empty or absent with reason_required is none recorded. */
+  reasons?: RunWallsPathReason[];
+}
+
+export interface RunWallsPathReason {
+  layer: string;
+  unit_id?: string;
+  reason: string;
 }
 
 export interface RunWallsStruck {

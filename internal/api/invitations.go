@@ -10,6 +10,7 @@ package api
 import (
 	"cmp"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -256,7 +257,7 @@ type claimInvitationRequest = client.ClaimInvitationRequest
 // notPendingBody is the 409 an invitation's own target hears, with the state it is in.
 type notPendingBody struct {
 	errorBody
-	State types.InvitationState `json:"state"`
+	State types.InvitationState `json:"state,omitempty"`
 }
 
 // handleClaimInvitation is POST /api/v1/me/invitations/{id}/claim: the target, signed in, mints their
@@ -317,7 +318,8 @@ func (s *Server) handleClaimInvitation(w http.ResponseWriter, r *http.Request) {
 	plaintext := newBearer(apiTokenPrefix)
 	claimed, err := is.ClaimInvitation(mintGuard(ctx, row), store.InvitationClaim{ID: inv.ID, Target: sub, Now: authorizedAt, Token: row, Raw: plaintext})
 	if errors.Is(err, store.ErrInvitationNotPending) {
-		s.refuseNotPending(w, r, inv.ID, s.invitationState(r, is, inv.ID, sub))
+		state, _ := s.invitationState(r, is, inv.ID, sub)
+		s.refuseNotPending(w, r, inv.ID, state)
 		return
 	}
 	if err != nil {
@@ -329,22 +331,31 @@ func (s *Server) handleClaimInvitation(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, claimed.Token)
 }
 
-// refuseNotPending answers the target's own 409 and records the denied claim.
+// refuseNotPending answers the target's own 409 and records the denied claim. An empty state was not read, and
+// is named nowhere.
 func (s *Server) refuseNotPending(w http.ResponseWriter, r *http.Request, id uuid.UUID, state types.InvitationState) {
+	data := map[string]any{"reason": reasonInvitationNotPending}
+	msg := "this invitation is no longer pending"
+	if state != "" {
+		data["state"] = state
+		msg = "this invitation is " + string(state)
+	}
 	s.recordAudit(r.Context(), s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
-		"invitation.claim", id.String(), "denied", mustJSON(map[string]any{"reason": reasonInvitationNotPending, "state": state})))
+		"invitation.claim", id.String(), "denied", mustJSON(data)))
 	writeJSON(w, http.StatusConflict, notPendingBody{
-		errorBody: errorBody{Error: "this invitation is " + string(state), Reason: reasonInvitationNotPending}, State: state,
+		errorBody: errorBody{Error: msg, Reason: reasonInvitationNotPending}, State: state,
 	})
 }
 
-// invitationState re-reads the target's invitation after a lost race; claimed is the only state a race can leave.
-func (s *Server) invitationState(r *http.Request, is store.InvitationStore, id uuid.UUID, target string) types.InvitationState {
+// invitationState re-reads the target's invitation after a lost race. ok is false when it could not be read; the
+// caller then names no state, since none was read.
+func (s *Server) invitationState(r *http.Request, is store.InvitationStore, id uuid.UUID, target string) (types.InvitationState, bool) {
 	inv, err := is.GetInvitation(r.Context(), id, target)
 	if err != nil {
-		return types.InvitationClaimed
+		slog.WarnContext(r.Context(), "api: re-reading an invitation after a lost claim failed", "invitation", id, "error", err)
+		return "", false
 	}
-	return inv.StateAt(s.cfg.Now().UTC())
+	return inv.StateAt(s.cfg.Now().UTC()), true
 }
 
 // auditClaim writes the rows of a committed claim: the token, the claim, and the token it retired.

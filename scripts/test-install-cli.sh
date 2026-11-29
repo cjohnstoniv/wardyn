@@ -298,6 +298,9 @@ for needle in 'WARDYN_ARTIFACT_BASE' 'ArtifactBase' 'RequireSignature' 'Get-File
   grep -qF -- "$needle" "$PS1_SCRIPT" || fail "install-cli.ps1 lost '$needle'"
 done
 ! grep -q 'cli\.json' "$PS1_SCRIPT" || fail "install-cli.ps1 mentions cli.json"
+# A 32-bit PowerShell on 64-bit Windows reports x86 in PROCESSOR_ARCHITECTURE; the OS's own is PROCESSOR_ARCHITEW6432.
+awk '/PROCESSOR_ARCHITEW6432/{w=NR} /switch \(\$osArch\)/{s=NR} END{exit !(w && s && w<s)}' "$PS1_SCRIPT" \
+  || fail "install-cli.ps1 does not read PROCESSOR_ARCHITEW6432 before choosing the architecture"
 if command -v pwsh >/dev/null 2>&1; then
   pwsh -NoProfile -Command "\$e = \$null; \$t = \$null; [void][System.Management.Automation.Language.Parser]::ParseFile('$PS1_SCRIPT', [ref]\$t, [ref]\$e); if (\$e.Count) { \$e | Out-String | Write-Host; exit 1 }" \
     || fail "install-cli.ps1 does not parse"

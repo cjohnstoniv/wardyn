@@ -16,7 +16,7 @@ Every run captures a **lease** at create:
 | End | `ends_at`; `null` is "no end," only where the ceiling allows it. |
 | Decision-wait budget | `wait_budget_sec`; it does not bound a run's start, see [Start deadlines](../OPERATIONS.md#the-start-deadlines). |
 
-- A run keeps the limits it captured at create even if the profile that produced them changes later; extending or shortening the lease is bounded by what was captured, not by the profile's current shape.
+- The limits a run captures at create are its ceiling: extending or shortening the lease is bounded by them, not by the profile's current shape. A profile tightened later reaches the run too: within about a minute, the run's limits, end and decision wait are cut to the tighter values, and a loosened profile never raises them.
 - A run's length is counted on the database's clock, and the lease sweep judges its end by that clock, so a server whose clock is off does not move that end.
 
 ## Extend
@@ -71,7 +71,7 @@ At the kill:
 | An Azure DevOps credential on the Entra lane, and a cluster token | Live only in the run's proxy and cut with it, not revoked; a cluster token lasts at most 10 minutes |
 
 - A queued run whose cap passed while it waited ends without starting.
-- A kept run past its cap cannot be revived.
+- A kept run past its cap cannot be revived. This holds when the cap passes while the revive is in progress.
 - A run in a unit its owner has left, an elevation's unit after the elevation ends for instance, cannot be revived or restarted from the queue.
 - An elevation revoked early does not end runs already started under it: they still end at the elevation's end.
 - Not recalled: env and file secrets already handed to the sandbox (they go with it) and anything a person copied out of the run.

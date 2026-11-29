@@ -4,7 +4,6 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -180,81 +179,6 @@ func (s *Server) ReconcileOnBoot(ctx context.Context) error {
 	return errors.Join(buildErr, s.finalizeUndispatchedRuns(ctx), s.sweepRunWatchers(ctx), s.sweepLapsedRunTokens(ctx), s.reconcileOrphanedSandbox(ctx), s.sweepOrphanedSandboxes(ctx), s.purgeTerminalRunProxyConfigs(ctx))
 }
 
-// auditK8sNetpolIfUnenforced writes one boot-time audit row, "k8s.netpol.fail",
-// the moment k8sNetpolVerdict grades this runner "unenforced" or "acknowledged" —
-// the two verdicts under which every sandbox runs without a proven default-deny
-// NetworkPolicy. Silent on "enforced" and on every non-k8s driver (empty
-// verdict). Best-effort like the rest of ReconcileOnBoot: a failed
-// Capabilities() call already means no live k8s daemon to warn about, so it is
-// treated the same as a non-k8s driver, not as a reason to fail boot. Nil run
-// id, like apitokens.go's token.create/token.revoke rows — this is a
-// deployment-wide posture fact, not tied to any one run. It returns the verdict
-// it read ("" when it read none), the baseline the re-check watch compares with.
-func (s *Server) auditK8sNetpolIfUnenforced(ctx context.Context) string {
-	driver := s.cfg.Runner.Name()
-	caps, err := s.cfg.Runner.Capabilities(ctx)
-	if err != nil {
-		return ""
-	}
-	verdict := k8sNetpolVerdict(driver, caps)
-	if verdict != "unenforced" && verdict != "acknowledged" {
-		return verdict
-	}
-	s.recordAudit(ctx, s.auditEvent(nil, types.ActorSystem, "wardyn/reconcile",
-		"k8s.netpol.fail", driver, "failure",
-		mustJSON(map[string]any{"verdict": verdict, "driver": driver})))
-	return verdict
-}
-
-// watchK8sNetpolVerdict reads the NetworkPolicy verdict every `every` until ctx
-// ends, auditing each change the canary's re-checks make (auditK8sNetpolChange).
-func (s *Server) watchK8sNetpolVerdict(ctx context.Context, every time.Duration, last string) {
-	tick := time.NewTicker(every)
-	defer tick.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-			last = s.auditK8sNetpolChange(ctx, last)
-		}
-	}
-}
-
-// auditK8sNetpolChange writes "k8s.netpol.update" when the verdict differs from
-// last, in either direction: a failed re-check that refuses new sandboxes, and
-// the check that proves enforcement again. The outcome is "success" only when the
-// new verdict is "enforced". A verdict first read here (last == "", boot could
-// not read one) is the baseline, not a change; an unreadable one keeps last.
-func (s *Server) auditK8sNetpolChange(ctx context.Context, last string) string {
-	driver := s.cfg.Runner.Name()
-	caps, err := s.cfg.Runner.Capabilities(ctx)
-	if err != nil {
-		return last
-	}
-	verdict := k8sNetpolVerdict(driver, caps)
-	if verdict == "" || verdict == last || last == "" {
-		return cmp.Or(verdict, last)
-	}
-	s.auditNetpolUpdate(ctx, "wardyn/reconcile", driver, verdict, last, caps.NetworkPolicyCheck.At, map[string]any{"driver": driver})
-	return verdict
-}
-
-// auditNetpolUpdate writes one "k8s.netpol.update" row: verdict replaced previous, from the check at at
-// (zero when the substrate reports no time). The outcome is "success" only when the new verdict is
-// "enforced". data holds the source's own fields (driver; runner_id for a runner's report).
-func (s *Server) auditNetpolUpdate(ctx context.Context, actorID, target, verdict, previous string, at time.Time, data map[string]any) {
-	outcome := "failure"
-	if verdict == runner.NetPolEnforced {
-		outcome = "success"
-	}
-	data["verdict"], data["previous"] = verdict, previous
-	if !at.IsZero() {
-		data["checked_at"] = at.UTC().Format(time.RFC3339)
-	}
-	s.recordAudit(ctx, s.auditEvent(nil, types.ActorSystem, actorID, "k8s.netpol.update", target, outcome, mustJSON(data)))
-}
-
 // sweepOrphanedSandboxes tears down the per-run containers of runs whose row no
 // longer owns them (see SandboxOrphanSweeper): a run row that is terminal,
 // missing, or non-terminal-but-ref-empty-past-grace with no live watcher. The
@@ -329,7 +253,12 @@ func (s *Server) sweepOrphanedSandboxes(ctx context.Context) error {
 		// watcher — mirrors finalizeUndispatchedRuns' RunWatcherFresh guard). The
 		// substrate's minAge gate is the second guard for a young in-flight dispatch.
 		if hasLease {
-			if fresh, ferr := leaser.RunWatcherFresh(ctx, runID, watcherLeaseStaleAfter); ferr == nil && fresh {
+			fresh, ferr := leaser.RunWatcherFresh(ctx, runID, watcherLeaseStaleAfter)
+			if ferr != nil {
+				lookupErr = errors.Join(lookupErr, ferr)
+				return false // a heartbeat that cannot be read keeps the sandbox; a later sweep decides
+			}
+			if fresh {
 				return false
 			}
 		}
@@ -655,14 +584,21 @@ func (s *Server) finalizeUndispatchedRuns(ctx context.Context) error {
 		// transient store error reaches RUNNING with SandboxRef=="" but a live
 		// completion watcher heartbeating its lease. Finalizing it would false-fail a
 		// working agent mid-task and leak its sandbox forever (reconcileFinalize has
-		// ref=="" so tears nothing down). Only reap when no live watcher owns it (or
-		// the store cannot report lease freshness — then today's behavior stands).
+		// ref=="" so tears nothing down). Only reap when no live watcher owns it. A store with no lease
+		// keeps today's behavior; a lease that cannot be read defers the run to a later pass.
 		if hasLease {
-			if fresh, ferr := leaser.RunWatcherFresh(ctx, run.ID, watcherLeaseStaleAfter); ferr == nil && fresh {
+			fresh, ferr := leaser.RunWatcherFresh(ctx, run.ID, watcherLeaseStaleAfter)
+			if ferr != nil {
+				slog.WarnContext(ctx, "wardynd: undispatched run's watcher heartbeat unreadable; left for a later pass",
+					slog.String("run_id", run.ID.String()), slog.Any("err", ferr))
+				continue
+			}
+			if fresh {
 				continue
 			}
 		}
-		s.reconcileFinalize(ctx, run.ID, types.RunFailed, "", "never dispatched: no sandbox and no live watcher past the dispatch-grace ceiling")
+		s.reconcileFinalizeStranded(ctx, run.ID, types.RunFailed, "never dispatched: no sandbox and no live watcher past the dispatch-grace ceiling",
+			strandedSnapshot{ref: "", execID: run.AgentExecID, checkWatcher: hasLease})
 		finalized++
 	}
 	if finalized > 0 {
@@ -719,8 +655,9 @@ func (s *Server) sweepRunWatchers(ctx context.Context) error {
 		// common fast-crash/multi-replica case (first stale claim well inside the
 		// grace) stranded forever, which is the case the continuous hold now closes.
 		if !run.Interactive && run.Task != "" && run.AgentExecID == "" {
-			s.reconcileFinalize(ctx, run.ID, types.RunFailed, run.SandboxRef,
-				"reconciled: dispatched a sandbox but the agent was never exec'd (dispatcher lost mid-dispatch)")
+			s.reconcileFinalizeStranded(ctx, run.ID, types.RunFailed,
+				"reconciled: dispatched a sandbox but the agent was never exec'd (dispatcher lost mid-dispatch)",
+				strandedSnapshot{ref: run.SandboxRef, execID: ""})
 			finalized++
 			continue
 		}

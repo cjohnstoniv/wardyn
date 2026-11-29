@@ -194,6 +194,9 @@ type Config struct {
 	TrustDomain string
 	// DefaultPolicy is applied to runs created without an explicit policy_id.
 	DefaultPolicy types.RunPolicySpec
+	// EgressReasonPatterns mirrors WARDYN_EGRESS_REASON_PATTERNS: the deployment's hosts, beside the built-in
+	// list, whose governance allowlist entries need a written reason (internal/egressreason).
+	EgressReasonPatterns []string
 	// TrustedCAPEM is WARDYN_TRUSTED_CA_FILE's content (cmd/wardynd's loadTrustedCA), read once at boot: a PEM
 	// bundle of additional roots a corporate TLS-inspecting middlebox signs with. "" (the default) means the knob is
 	// unset. Forwarded verbatim to two other trust boundaries dispatch composes per run: the proxy sidecar
@@ -611,8 +614,10 @@ type Config struct {
 	// CanonicalPushRepos (WARDYN_PUSH_HOLD_CANONICAL_REPOS; off by default in
 	// 0.10.0) stamps proxy.Config.CanonicalPushRepos on every new dispatch.
 	CanonicalPushRepos bool
-	// PushHoldRemovals (WARDYN_PUSH_HOLD_REMOVALS; off by default) stamps
-	// proxy.Config.PushHoldRemovals on every new dispatch.
+	// PushHoldRemovals (WARDYN_PUSH_HOLD_REMOVALS; on by default since 0.11.0)
+	// stamps proxy.Config.PushHoldRemovals on each new dispatch with review paths, in
+	// its policy or a push rule set (pushHoldRemovalsFor), and on a revive of a run
+	// stored without it that has review paths.
 	PushHoldRemovals bool
 	// EnvSecretPlaceholders / FileSecretPlaceholders (WARDYN_ENV_SECRET_PLACEHOLDERS,
 	// WARDYN_FILE_SECRET_PLACEHOLDERS; off by default in 0.10.0): an env_secret

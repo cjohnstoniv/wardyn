@@ -25,6 +25,7 @@ import { buildRooms } from "./rooms";
 import { buildStruck } from "./struck";
 import { createTraffic } from "./traffic";
 import { buildWallStrata } from "./wall-strata";
+import { aheadByHours } from "../../../../lib/test-clock";
 
 const RUN = "11111111-2222-3333-4444-555555555555";
 const UNIT_TOP = "cccccccc-0000-0000-0000-000000000003";
@@ -53,7 +54,7 @@ const item = (o: Partial<WallsRunItem> = {}): WallsRunItem => ({
   confinement_class: "CC2",
   placement: "remote",
   created_by: "dev@example.com",
-  created_at: "2026-11-26T10:00:00Z",
+  created_at: aheadByHours(-26),
   egress: "allowlist",
   ...o,
 });
@@ -117,8 +118,8 @@ const bigSecurityBody = (): RunWalls => ({
     { entry: "c.example", field: "denied_domains", cause: "narrowed" },
   ],
   holds: [
-    { id: "ap1", kind: "egress", requested_at: "2026-11-26T10:00:00Z" },
-    { id: "ap2", kind: "egress", requested_at: "2026-11-26T10:01:00Z" },
+    { id: "ap1", kind: "egress", requested_at: aheadByHours(-26) },
+    { id: "ap2", kind: "egress", requested_at: aheadByHours(-26 + 1/60) },
   ],
 });
 const bigUnitScene = (): RunScene =>
@@ -143,7 +144,7 @@ const build = (s: RunScene): Group[] => [
 
 // A beat with one decision of every impact class, so every tone the projection's impacts can take is made.
 const everyClass = (s: RunScene): WallsFrame => ({
-  t: "2026-11-26T10:00:00Z",
+  t: aheadByHours(-26),
   window_ms: 1000,
   runs: [{ run_id: s.run.id, counters: unitCounters(), hosts: [], samples: ["refused", "held", "fault", "unclassified"].map((c, i) => ({ id: `x${i}`, class: c })) }],
 });

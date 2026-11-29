@@ -345,6 +345,8 @@ describe("PolicySummary host marks", () => {
   const PARTLY = "Partly inspected";
   const PARTLY_MEANING =
     "Wardyn opens only the destinations listed with it, so the sandbox must trust Wardyn's certificate for them. The rest of what this entry allows passes through unread.";
+  const PARTLY_UNLISTED_MEANING =
+    "Wardyn opens some of the destinations this entry allows, and this record does not list which. The sandbox must trust Wardyn's certificate for those. The rest passes through unread.";
   const ALLOW_ALL_LINE = "Hosts not listed as Inspected pass through unread.";
   const ALLOW_ALL_TEXT = "Allow-all egress (block-list only)";
   const spec = { allowed_domains: ["artifacts.corp.example", "pypi.org"] } as RunPolicySpec;
@@ -358,8 +360,9 @@ describe("PolicySummary host marks", () => {
     expect(SUMMARY.tunnelOnlyAllowAll).toBe(ALLOW_ALL_LINE);
     expect(SUMMARY.partlyInspected).toBe(PARTLY);
     expect(SUMMARY.partlyInspectedMeaning).toBe(PARTLY_MEANING);
+    expect(SUMMARY.partlyInspectedUnlistedMeaning).toBe(PARTLY_UNLISTED_MEANING);
     const cli = readFileSync(join(__dirname, "../../../../../../cmd/wardyn/run_policy.go"), "utf8");
-    for (const s of [INSPECTED, TUNNEL, INSPECTED_MEANING, TUNNEL_MEANING, ALLOW_ALL_LINE, PARTLY, PARTLY_MEANING]) expect(cli).toContain(`"${s}"`);
+    for (const s of [INSPECTED, TUNNEL, INSPECTED_MEANING, TUNNEL_MEANING, ALLOW_ALL_LINE, PARTLY, PARTLY_MEANING, PARTLY_UNLISTED_MEANING]) expect(cli).toContain(`"${s}"`);
   });
 
   it("puts each chip on its own host, and one meaning line per mark present", () => {
@@ -402,9 +405,41 @@ describe("PolicySummary host marks", () => {
     expect(within(row("*.corp.example")).queryByText(INSPECTED)).toBeNull();
     expect(within(row("artifacts.corp.example")).getByText(INSPECTED)).toBeInTheDocument();
     expect(screen.queryByText(/^Opens /)).toBeNull(); // which destinations is not known
+    expect(screen.getByText(PARTLY_UNLISTED_MEANING)).toBeInTheDocument();
+    expect(screen.queryByText(PARTLY_MEANING)).toBeNull(); // there is no list for the line to point at
     unmount();
     render(<PolicySummary spec={old} hostMarks={{ inspected: [], partial: { "*.corp.example": [] }, terminated: [], outside: [] }} />);
     expect(within(row("*.corp.example")).getByText(PARTLY)).toBeInTheDocument();
+  });
+
+  // A record with no `partial` is read as the server reads it: a host with no port is opened whole only when `terminated`
+  // lists that host on every port, and an entry and a terminated host are compared as the server normalises them.
+  it.each([
+    ["a host opened on one port is partly, with that port", "pypi.org", ["pypi.org:8443"], true],
+    ["a host opened on every port is whole", "pypi.org", ["pypi.org"], false],
+    ["an entry in capitals is read against the proxy's lower case host", "PyPI.org", ["pypi.org"], false],
+    ["an entry with a trailing dot is read against the proxy's host", "pypi.org.", ["pypi.org"], false],
+    ["an IPv6 entry in a long spelling is read against its canonical form", "FD00:0:0:0:0:0:0:1", ["fd00::1"], false],
+    ["an entry in capitals opened on one port is partly", "PyPI.org", ["pypi.org:8443"], true],
+    ["a host and port is whole", "pypi.org:443", [], false],
+  ])("a record with no partial: %s", (_name, entry, terminated, partly) => {
+    const one = { allowed_domains: [entry] } as RunPolicySpec;
+    render(<PolicySummary spec={one} hostMarks={{ inspected: [entry], terminated, outside: [] }} />);
+    expect(within(row(entry)).queryByText(PARTLY) !== null).toBe(partly);
+    expect(within(row(entry)).queryByText(INSPECTED) !== null).toBe(!partly);
+    if (partly) {
+      expect(screen.getByText(`Opens ${terminated.join(", ")}`)).toBeInTheDocument();
+      expect(screen.getByText(PARTLY_MEANING)).toBeInTheDocument();
+    }
+  });
+
+  it("a host with no port that terminated does not list is partly, with no list to point at", () => {
+    const one = { allowed_domains: ["pypi.org"] } as RunPolicySpec;
+    render(<PolicySummary spec={one} hostMarks={{ inspected: ["pypi.org"], terminated: ["api.github.com"], outside: [] }} />);
+    expect(within(row("pypi.org")).getByText(PARTLY)).toBeInTheDocument();
+    expect(screen.queryByText(/^Opens /)).toBeNull();
+    expect(screen.getByText(PARTLY_UNLISTED_MEANING)).toBeInTheDocument();
+    expect(screen.queryByText(PARTLY_MEANING)).toBeNull();
   });
 
   it("a host named like an inherited object key is not read as partial", () => {

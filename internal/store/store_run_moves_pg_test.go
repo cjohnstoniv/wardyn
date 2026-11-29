@@ -392,7 +392,7 @@ func TestPG_RunMoves_CommitHoldsRecordedPool(t *testing.T) {
 	refused("a changed pool", changed, store.RunMoveCommit{PoolID: &pool.ID, PoolRevision: pool.Revision, SiteID: &site.ID}, store.ErrRunMovePoolChanged)
 
 	mv := admitted(&pool.ID)
-	commit := store.RunMoveCommit{MoveID: mv.ID, RunID: g.run.ID, PlacementFilled: true, PoolID: &pool.ID, PoolRevision: pool.Revision + 1, SiteID: &site.ID}
+	commit := store.RunMoveCommit{MoveID: mv.ID, RunID: g.run.ID, PlacementFilled: true, PoolID: &pool.ID, PoolRevision: pool.Revision + 1, PoolSelection: types.RunnerPoolSelectedExplicit, SiteID: &site.ID}
 	if err := g.st.CommitRunMove(ctx, commit); err != nil {
 		t.Fatalf("commit against the recorded, unchanged pool: %v", err)
 	}

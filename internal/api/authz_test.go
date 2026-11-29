@@ -479,6 +479,9 @@ var routeMatrix = map[string]classifiedRoute{
 	// The checks strip and the replay: the signed-in person's own checks, with no session and no model.
 	"POST /api/v1/assistant/checks": {class: classMember},
 	"POST /api/v1/assistant/replay": {class: classMember},
+	// The tools for a person's own agent, on a session or an assistant token: the signed-in person's own reads.
+	"GET /api/v1/assistant/tools":         {class: classMember},
+	"POST /api/v1/assistant/tools/{name}": {class: classMember},
 	// Model providers (0.8): gateway addresses, the AWS access portal and
 	// account pins. SUPER for the agent roster's reason; the member tier is
 	// served SetupStatus.model_providers instead, which carries none of them.
@@ -1233,6 +1236,10 @@ var routeMatrix = map[string]classifiedRoute{
 	// device (a `wdd_` device bearer on its own {id} only)
 	"POST /api/v1/devices/{id}/audit":     {class: classDevice},
 	"POST /api/v1/devices/{id}/heartbeat": {class: classDevice},
+
+	// a unit's candidate egress allowlist (governance_egress_candidate.go): the unit-admin tier, applied at once
+	"PUT /api/v1/governance/units/{id}/egress-candidate":    {class: classUnit},
+	"DELETE /api/v1/governance/units/{id}/egress-candidate": {class: classUnit},
 }
 
 // routeParamRe matches a chi path parameter segment like "{id}" or "{runID}".
@@ -2773,7 +2780,19 @@ func (s *authzStore) SetWorkspaceScanResult(context.Context, uuid.UUID, json.Raw
 func (s *authzStore) MergeWorkspaceRequirements(context.Context, uuid.UUID, map[string]types.WorkspaceRequirement) (types.Workspace, error) {
 	return types.Workspace{}, store.ErrNotFound
 }
-func (s *authzStore) DeleteWorkspace(context.Context, uuid.UUID) error { return nil }
+func (s *authzStore) DeleteWorkspace(ctx context.Context, id uuid.UUID, check func(types.Workspace) error) (types.Workspace, error) {
+	if check == nil {
+		return types.Workspace{}, store.ErrWorkspaceDeleteUnchecked
+	}
+	ws, err := s.GetWorkspace(ctx, id)
+	if err != nil {
+		return types.Workspace{}, err
+	}
+	if err := check(ws); err != nil {
+		return ws, err
+	}
+	return ws, nil
+}
 
 func (s *authzStore) UpsertSource(_ context.Context, src types.Source) (types.Source, error) {
 	if src.ID == uuid.Nil {

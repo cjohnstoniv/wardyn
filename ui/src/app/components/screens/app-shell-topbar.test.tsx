@@ -291,14 +291,21 @@ describe("TopBar — the switch, New run and the slimmed avatar menu (M-2)", () 
       renderTopBar("user", undefined, { sessionExpiresAt: at });
       const menu = await open();
       expect(menu.getByTestId("signed-in-until")).toHaveTextContent(signedInUntil(at));
-      expect(menu.getByText(SESSION_MENU.SIGN_OUT_HINT)).toBeInTheDocument();
+      expect(menu.getByText(SESSION_MENU.SIGN_OUT_HINT_SSO)).toBeInTheDocument();
     });
 
     it("neg: no expiry from /me means no Signed in until line", async () => {
       renderTopBar("user");
       const menu = await open();
       expect(menu.queryByTestId("signed-in-until")).toBeNull();
+      expect(menu.getByText(SESSION_MENU.SIGN_OUT_HINT_SSO)).toBeInTheDocument();
+    });
+
+    it("a token sign-in says sign-out is this browser only", async () => {
+      renderTopBar("user", undefined, { method: "token" });
+      const menu = await open();
       expect(menu.getByText(SESSION_MENU.SIGN_OUT_HINT)).toBeInTheDocument();
+      expect(menu.queryByText(SESSION_MENU.SIGN_OUT_HINT_SSO)).toBeNull();
     });
 
     it("neg: local mode shows neither line", async () => {

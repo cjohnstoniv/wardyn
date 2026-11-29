@@ -11,6 +11,7 @@ import { MemoryRouter } from "react-router-dom";
 import { assistant, type AssistantReplay } from "../../../../lib/api/assistant";
 import { ASSISTANT as T } from "../../../wardyn/copy/assistant";
 import { ReplayPanel } from "./replay-panel";
+import { aheadByHours } from "../../../../lib/test-clock";
 
 const NPM = { Host: "registry.npmjs.org", Runs: 9, Today: "allow", Under: "deny", RunsChanged: 9 };
 const REPLAY: AssistantReplay = {
@@ -22,8 +23,8 @@ const REPLAY: AssistantReplay = {
   NotComparable: 0,
   Hosts: [NPM, { Host: "cdn.example", Runs: 2, Today: "deny", Under: "allow", RunsChanged: 2 }],
   Runs: [
-    { RunID: "11111111-aaaa-4000-8000-000000000001", Owner: "alice", CreatedAt: "2026-11-18T10:00:00Z", Hosts: ["registry.npmjs.org"] },
-    { RunID: "22222222-aaaa-4000-8000-000000000002", Owner: "alice", CreatedAt: "2026-11-17T10:00:00Z", Hosts: ["cdn.example"] },
+    { RunID: "11111111-aaaa-4000-8000-000000000001", Owner: "alice", CreatedAt: aheadByHours(-24), Hosts: ["registry.npmjs.org"] },
+    { RunID: "22222222-aaaa-4000-8000-000000000002", Owner: "alice", CreatedAt: aheadByHours(-48), Hosts: ["cdn.example"] },
   ],
   computed: true,
   basis: "proposed_rules_only",
@@ -75,7 +76,7 @@ describe("the replay", () => {
 
   it("shows a host refused on one port only, as the server counts it for two ports", async () => {
     const two = { Host: "reg.example", Runs: 1, Today: "allow", Under: "mixed", RunsChanged: 1 };
-    replay.mockResolvedValue({ ...REPLAY, RunsInScope: 2, RunsCounted: 2, WouldRefuse: 1, WouldAllow: 0, Hosts: [two], Runs: [{ RunID: "33333333-aaaa-4000-8000-000000000003", Owner: "o", CreatedAt: "2026-11-18T10:00:00Z", Hosts: ["reg.example"] }] });
+    replay.mockResolvedValue({ ...REPLAY, RunsInScope: 2, RunsCounted: 2, WouldRefuse: 1, WouldAllow: 0, Hosts: [two], Runs: [{ RunID: "33333333-aaaa-4000-8000-000000000003", Owner: "o", CreatedAt: aheadByHours(-24), Hosts: ["reg.example"] }] });
     render(panel());
     simulate();
     await screen.findByText(T.REPLAY_REFUSED_ANY(1, 2));

@@ -133,13 +133,23 @@ chart can read.
 wardynd serves TLS on its public listener when WARDYN_TLS_CERT and WARDYN_TLS_KEY are both non-empty, and answers a
 plaintext probe with 400: the pod would never become ready and the startup probe would restart it. $tlsEff is env, then
 extraEnv (last wins), with an entry set only by a non-empty value or a valueFrom: a name-only extraEnv entry is an empty
-variable in the pod and reads as unset, unlike $eff, whose guards refuse it. A valueFrom marked optional whose key is
-missing resolves empty in the pod yet reads as set here, so point such a reference at a key that exists. Behind a
+variable in the pod and reads as unset, unlike $eff, whose guards refuse it. An optional valueFrom on the entry that
+wins for either name (the last extraEnv entry, by $xeLast) is refused: a missing key would resolve empty in the pod yet
+read as set here. An earlier entry it replaces never reaches the pod and is not checked. Behind a
 terminating ingress (WARDYN_TLS_TERMINATED) the listener stays plain HTTP and the probes keep the default scheme.
 */ -}}
 {{- $tlsEff := dict -}}
 {{- range $k, $v := .Values.env }}{{ $_ := set $tlsEff $k (toString $v) }}{{ end -}}
 {{- range .Values.extraEnv }}{{ if hasKey . "valueFrom" }}{{ $_ := set $tlsEff (.name | toString) "<valueFrom>" }}{{ else }}{{ $_ := set $tlsEff (.name | toString) (toString (.value | default "")) }}{{ end }}{{ end -}}
+{{- range $i, $e := .Values.extraEnv -}}
+{{- $n := $e.name | toString -}}
+{{- if and (has $n (list "WARDYN_TLS_CERT" "WARDYN_TLS_KEY")) (eq (get $xeLast $n) $i) (hasKey $e "valueFrom") -}}
+{{- $ref := $e.valueFrom | default dict -}}
+{{- if or (($ref.secretKeyRef | default dict).optional) (($ref.configMapKeyRef | default dict).optional) -}}
+{{- fail (printf "wardyn: extraEnv[%d] %s takes its value from an optional reference. The chart renders HTTPS probes when WARDYN_TLS_CERT and WARDYN_TLS_KEY are both set, and an optional reference to a missing key leaves the variable empty in the pod, so wardynd would serve plain HTTP to HTTPS probes and the pod would never become ready. The last extraEnv entry of a name is the one the pod gets, so this entry decides. Remove optional: true, or set the value directly." $i $n) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- $nativeTLS := and (ne (get $tlsEff "WARDYN_TLS_CERT") "") (ne (get $tlsEff "WARDYN_TLS_KEY") "") -}}
 {{- if hasKey $eff "WARDYN_HA" -}}
 {{- fail "wardyn: WARDYN_HA is set through env or extraEnv. Do not set it by hand: the chart's multi-replica guards read ha.enabled, so a hand-set WARDYN_HA would lift the daemon's single-instance lock without them. Set ha.enabled=true instead." -}}

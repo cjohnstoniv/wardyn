@@ -242,7 +242,8 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if err := startApprovalNotify(rootCtx, *f.approvalNotify, pool, maskedRec, maskReg, *f.approvalExpiryAfter); err != nil {
+	if err := startApprovalNotify(rootCtx, *f.approvalNotify, pool, maskedRec, maskReg, *f.approvalExpiryAfter,
+		notifyDeadAudit(pool, maskingRecorder{reg: maskReg, scope: maskScopes}, sealSrc, siemSink(fan))); err != nil {
 		return err
 	}
 
@@ -423,7 +424,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	reasonPatterns, err := egressReasonPatternsFromEnv(os.Getenv("WARDYN_EGRESS_REASON_PATTERNS"))
+	if err != nil {
+		return err
+	}
 	srv := api.New(api.Config{
+		EgressReasonPatterns:  reasonPatterns,
 		PortalIssuers:         portalIssuers,
 		PortalRefreshFailures: portalFailures,
 		ImageAdmissionConfig:  api.ImageAdmissionConfig{ImageAdmitter: imageAdmission},

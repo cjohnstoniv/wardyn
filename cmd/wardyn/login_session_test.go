@@ -515,7 +515,7 @@ func TestLoginLoopbackSignsInAndWhoamiPrintsNoSecret(t *testing.T) {
 	}
 	id, si := f.onlySignIn(t)
 	host := strings.TrimPrefix(f.srv.URL, "http://")
-	want := fmt.Sprintf("Opening %s/cli/sign-in?id=%s in your browser.\nCheck that the page shows this code: KQ7M-2XJD\nSigned in to %s as %s on %s\n",
+	want := fmt.Sprintf("Opening %s/cli/sign-in?id=%s in your browser.\nYour code: KQ7M-2XJD. Check that the page shows it, or type it there if the page asks for it.\nSigned in to %s as %s on %s\n",
 		f.srv.URL, id, host, fakeEmail, machineName())
 	if out != want {
 		t.Errorf("login printed\n%q\nwant\n%q", out, want)

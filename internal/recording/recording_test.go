@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -123,6 +124,85 @@ func newTestRouterWithAuth(store recording.Store, authorize recording.Authorizer
 
 func newTestRouter(store recording.Store) http.Handler {
 	return newTestRouterWithAuth(store, allowAllAuthorizer)
+}
+
+func TestHandler_PlainLogServedAsText(t *testing.T) {
+	store, _ := recording.NewFSStore(t.TempDir())
+	ctx := context.Background()
+	const logRun = "0a000000-0000-4000-8000-000000000002"
+	const castRun = "0a000000-0000-4000-8000-000000000003"
+	const logBody = "hello\nworld\n"
+	const castBody = `{"version":2}` + "\n" + `[1.0,"o","hi\r\n"]` + "\n"
+	if err := store.SaveCast(ctx, logRun, strings.NewReader(logBody)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveCast(ctx, castRun, strings.NewReader(castBody)); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(newTestRouter(store))
+	defer srv.Close()
+
+	for _, tc := range []struct{ name, run, body, contentType string }{
+		{"plain log", logRun, logBody, "text/plain; charset=utf-8"},
+		{"asciicast", castRun, castBody, "application/x-asciicast"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, err := http.Get(srv.URL + "/api/v1/runs/" + tc.run + "/recording/" + tc.run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			body, _ := io.ReadAll(resp.Body)
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d, want 200", resp.StatusCode)
+			}
+			if got := resp.Header.Get("Content-Type"); got != tc.contentType {
+				t.Fatalf("Content-Type = %q, want %q", got, tc.contentType)
+			}
+			if string(body) != tc.body {
+				t.Fatalf("body = %q, want %q", body, tc.body)
+			}
+		})
+	}
+}
+
+// firstReadFailStore opens every cast as a body whose first read fails.
+type firstReadFailStore struct{ recording.Store }
+
+func (firstReadFailStore) OpenCast(context.Context, string) (io.ReadCloser, error) {
+	return io.NopCloser(iotest.ErrReader(errors.New("store read failed"))), nil
+}
+
+func TestHandler_FirstReadFailureRecordsNoReceipt(t *testing.T) {
+	fs, err := recording.NewFSStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := 0
+	authorize := func(http.ResponseWriter, *http.Request, string) (bool, func() error) {
+		return true, func() error { served++; return nil }
+	}
+	srv := httptest.NewServer(newTestRouterWithAuth(firstReadFailStore{fs}, authorize))
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/api/v1/runs/0a000000-0000-4000-8000-000000000004/recording/0a000000-0000-4000-8000-000000000004~attach")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", resp.StatusCode)
+	}
+	if string(body) != "recording store error\n" {
+		t.Fatalf("body = %q, want the store error line", body)
+	}
+	if served != 0 {
+		t.Fatalf("receipt recorded %d times for a recording that could not be read, want 0", served)
+	}
+	if got := resp.Header.Get("Content-Type"); got == "application/x-asciicast" {
+		t.Fatalf("Content-Type = %q for an unreadable recording", got)
+	}
 }
 
 func TestHandler_Serve(t *testing.T) {

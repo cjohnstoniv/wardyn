@@ -12,6 +12,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8stypes "k8s.io/apimachinery/pkg/types"
@@ -126,6 +127,26 @@ func TestClaimWarmMissesOnImageClassOrSize(t *testing.T) {
 				t.Fatalf("%d pod deletes on a miss", n)
 			}
 		})
+	}
+}
+
+func TestClaimWarmSkipsAPlaceholderOfAnOlderSize(t *testing.T) {
+	p := warmTestPool("a", 1)
+	d, cs := warmTestDriver(t, p)
+	seedPlaceholder(t, d, cs, p, 0, func(pod *corev1.Pod) {
+		pod.UID, pod.ResourceVersion = "u0", "4"
+		pod.Spec.NodeName = "n1"
+		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+		old := resource.MustParse("250m")
+		c := &pod.Spec.Containers[0]
+		c.Resources.Requests[corev1.ResourceCPU], c.Resources.Limits[corev1.ResourceCPU] = old, old
+	})
+	cs.ClearActions()
+	if got := d.claimWarm(context.Background(), warmClaimSpec(), types.CC1); got != "" {
+		t.Fatalf("claimWarm = %q, want a miss (the placeholder was made for 250m)", got)
+	}
+	if n := len(deletesOf(cs, "pods")); n != 0 {
+		t.Fatalf("%d pod deletes on a miss", n)
 	}
 }
 

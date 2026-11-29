@@ -130,12 +130,18 @@ func (s *Server) keptExpiryDeleteBlocked(ctx context.Context, m types.KeptMachin
 	return !ok || caps.MacOSVM == nil || !caps.MacOSVM.KeptConditionalDelete
 }
 
+// keptMacRunsThisRelease reports whether runnerID's Mac says it runs this release's kept machines: it has the
+// conditional delete, which shipped with the stop run in its inventory.
+func (s *Server) keptMacRunsThisRelease(runnerID uuid.UUID) bool {
+	caps, ok := s.runnerLastCaps(runnerID)
+	return ok && caps.MacOSVM != nil && caps.MacOSVM.KeptConditionalDelete
+}
+
 // keptMacNamesStops reports whether the Mac of runnerID says it runs this release's kept machines (it has the
 // conditional delete, which shipped with the stop run in its inventory) and its report names a stop: one it has
 // recorded for an earlier run. For such a Mac the absence of a given run's stop is evidence about that run.
 func (s *Server) keptMacNamesStops(runnerID uuid.UUID, on runnerwire.MacVMKeptMachine) bool {
-	caps, ok := s.runnerLastCaps(runnerID)
-	return ok && caps.MacOSVM != nil && caps.MacOSVM.KeptConditionalDelete && on.StopRunID != ""
+	return s.keptMacRunsThisRelease(runnerID) && on.StopRunID != ""
 }
 
 // keptMachineHeldElsewhere reports whether m's Mac is registered and not held by this replica: an expiry
@@ -429,7 +435,9 @@ func (s *Server) reconcileKeptMachines(ctx context.Context, ks store.KeptMachine
 // reconcileKeptMachine settles one machine a run holds whose run has ended or lost its sandbox, against
 // its Mac's inventory: listed and not in use, the stop report never came, so it is kept with the Mac's
 // own scrub and size (machine.keep, stop unreported); not listed, still being created and its run long
-// over, it was never made and its row is dropped. A machine whose run is live is left to that run.
+// over, it was never made and its row is dropped, but only when its Mac names stops; an older Mac's omission
+// says nothing about the create, and the row stays until that Mac lists the machine or runs a release that
+// names stops. A machine whose run is live is left to that run.
 func (s *Server) reconcileKeptMachine(ctx context.Context, ks store.KeptMachineStore, m types.KeptMachine, inv map[string]runnerwire.MacVMKeptMachine) error {
 	if m.RunID != nil && m.State == types.KeptMachineKept {
 		return s.repairKeptMachineExpiry(ctx, ks, m, inv)
@@ -480,7 +488,7 @@ func (s *Server) reconcileKeptMachine(ctx context.Context, ks store.KeptMachineS
 		}
 		return s.keepKeptMachine(ctx, ks, store.KeptMachineStop{ID: m.ID, RunnerID: m.RunnerID, RunID: *m.RunID,
 			Scrubbed: on.Scrubbed, DiskBytes: on.Bytes, ExpiresAt: exp}, keptMachineStopUnreported, nil)
-	case !listed && m.State == types.KeptMachineCreating && (gone || s.keptMachineUnstartedPast(ctx, run)):
+	case !listed && m.State == types.KeptMachineCreating && s.keptMacRunsThisRelease(m.RunnerID) && (gone || s.keptMachineUnstartedPast(ctx, run)):
 		if err := ks.DropUnstartedKeptMachine(ctx, m.ID, *m.RunID); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
 		}

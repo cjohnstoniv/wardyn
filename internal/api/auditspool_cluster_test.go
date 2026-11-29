@@ -305,7 +305,7 @@ func TestAuditSpoolQuarantineCountSurvivesARestart(t *testing.T) {
 // window has no newline to cut back to, and cutting to zero would mean a pass
 // that consumes nothing — the drain would spin for ever on a spool it can never
 // advance past, and every event behind the oversized line would wait for ever
-// with it. The branch takes the whole remainder instead.
+// with it. The branch reads on to that line's own newline instead.
 //
 // The oversized line is placed THIRD, not first, so one drain sequence exercises
 // both paths in order: the first pass cuts at a newline in the ordinary way, and

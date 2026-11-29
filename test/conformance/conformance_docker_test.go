@@ -31,10 +31,8 @@ import (
 	dockerclient "github.com/moby/moby/client"
 
 	"github.com/cjohnstoniv/wardyn/internal/dockerutil"
-	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runner/docker"
 	"github.com/cjohnstoniv/wardyn/internal/runner/orchestrator"
-	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/test/conformance"
 )
 
@@ -109,28 +107,6 @@ func dockerExecState(ctx context.Context, execID string) string {
 		return "exec inspect: " + err.Error()
 	}
 	return "running=" + strconv.FormatBool(insp.Running) + " exit=" + strconv.Itoa(insp.ExitCode) + " pid=" + strconv.Itoa(insp.PID)
-}
-
-// requireStrongestClass fails the leg when WARDYN_TEST_REQUIRE_CLASS is set and
-// is not the strongest class the daemon advertises. Every conformance case runs
-// at the strongest class, so this is what makes the nightly gVisor leg run
-// ManagedFiles, L0StructuralEgress and ExecStream under runsc — and go red, not
-// quietly back to runc, on a runner where runsc did not register.
-func requireStrongestClass(t *testing.T, r runner.Runner) {
-	t.Helper()
-	want := types.ConfinementClass(os.Getenv("WARDYN_TEST_REQUIRE_CLASS"))
-	if want == "" {
-		return
-	}
-	caps, err := r.Capabilities(context.Background())
-	if err != nil {
-		t.Fatalf("Capabilities: %v", err)
-	}
-	if n := len(caps.ConfinementClasses); n == 0 || caps.ConfinementClasses[n-1] != want {
-		t.Fatalf("WARDYN_TEST_REQUIRE_CLASS=%s but the strongest class this daemon advertises is not it (classes %v): is its runtime installed and registered with dockerd?",
-			want, caps.ConfinementClasses)
-	}
-	t.Logf("WARDYN_TEST_REQUIRE_CLASS=%s: every conformance case below runs at %s", want, want)
 }
 
 // agentUserImage commits base with USER 1000:1000 — the image contract's

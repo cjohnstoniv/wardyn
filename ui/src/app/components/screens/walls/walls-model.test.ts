@@ -29,6 +29,7 @@ import {
   type RunScene,
   type SceneNode,
 } from "./walls-model";
+import { aheadByHours } from "../../../lib/test-clock";
 
 const RUN = "11111111-2222-3333-4444-555555555555";
 const UNIT_A = "aaaaaaaa-0000-0000-0000-000000000001"; // the caller's unit
@@ -70,7 +71,7 @@ const item = (o: Partial<WallsRunItem> = {}): WallsRunItem => ({
   confinement_class: "CC2",
   placement: "remote",
   created_by: "dev@example.com",
-  created_at: "2026-11-26T10:00:00Z",
+  created_at: aheadByHours(-26),
   ...o,
 });
 
@@ -140,7 +141,7 @@ const units: WallsUnit[] = [
 ];
 const edge = (host: string, port = 443, run = RUN): WallsEdge => ({ run_id: run, host, port, counters: unitCounters({ allowed: 1 }) });
 
-const frame = (o: Partial<WallsFrame> = {}): WallsFrame => ({ t: "2026-11-26T10:10:00Z", window_ms: 1000, runs: [], ...o });
+const frame = (o: Partial<WallsFrame> = {}): WallsFrame => ({ t: aheadByHours(-26 + 10/60), window_ms: 1000, runs: [], ...o });
 const runEntry = (counters: WallsCounters | WallsUnitCounters, samples: WallsFrame["runs"][number]["samples"] = [], hosts: WallsFrame["runs"][number]["hosts"] = []) => ({
   run_id: RUN,
   counters,
@@ -488,6 +489,21 @@ describe("walls model", () => {
     expect(buildRunModel(emptyBody({ paths: [{ entry: "evil‮txt.example", kind: "host" }] })).paths[0]).toMatchObject({ label: "eviltxt.example", idn: true });
   });
 
+  it("a broad entry's recorded reasons show in its detail, each with its layer; none recorded says so", () => {
+    const paths = buildRunModel(
+      emptyBody({
+        paths: [
+          { entry: "*.files.example.com", kind: "wildcard", reason_required: true, reasons: [{ layer: "unit", unit_id: "u1", reason: "Release assets\u202e." }, { layer: "boundary", reason: "Mirrors." }] },
+          { entry: "s3.amazonaws.com", kind: "host", reason_required: true },
+          { entry: "api.example.com", kind: "host" },
+        ],
+      }),
+    ).paths;
+    expect(paths[0].detail).toEqual(["wildcard", C.PATH_REASON(C.LAYER.UNIT, "Release assets."), C.PATH_REASON(C.LAYER.BOUNDARY, "Mirrors.")]);
+    expect(paths[1].detail).toEqual(["host", C.PATH_NO_REASON]);
+    expect(paths[2].detail).toEqual(["host"]);
+  });
+
   it("rule 19: partial on route B or on topology sets partial", () => {
     const body = emptyBody({ partial: true });
     expect(buildRunModel(body).partial).toBe(true);
@@ -499,7 +515,7 @@ describe("walls model", () => {
 
   it("rule 20: listRows gives the security columns, or the unit columns and one elsewhere row", () => {
     const topo: WallsTopology = {
-      as_of: "2026-11-26T10:00:00Z",
+      as_of: aheadByHours(-26),
       scope: "org",
       window_sec: 900,
       units,

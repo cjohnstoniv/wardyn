@@ -7,10 +7,10 @@ package main
 // line they print is here, so a copy change is one edit. Errors carry no "wardyn: " prefix; main adds it.
 const (
 	// login, through the browser (board ATT1-Terminal).
-	copyOpening    = "Opening %s in your browser."             // the approve URL
-	copyCheckCode  = "Check that the page shows this code: %s" // the user code
-	copySignedIn   = "Signed in to %s as %s on %s"             // host, person, computer
-	copyWhoUnknown = "you"                                     // the person, when GET /api/v1/me did not answer
+	copyOpening    = "Opening %s in your browser."                                                            // the approve URL
+	copyCheckCode  = "Your code: %s. Check that the page shows it, or type it there if the page asks for it." // the user code
+	copySignedIn   = "Signed in to %s as %s on %s"                                                            // host, person, computer
+	copyWhoUnknown = "you"                                                                                    // the person, when GET /api/v1/me did not answer
 
 	// login --no-browser (paste-back).
 	copyPasteOpen   = "Open %s in a browser on any computer."

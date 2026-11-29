@@ -8,10 +8,11 @@
 // stubbed, because the hermetic backend starts no MCP sandbox. Each row's buttons are found by role and
 // accessible name ("Restart docs-index"), never by position.
 import { test, expect, gotoConsole, launchRun, mockPreflightClear, openNewRun, walkGuidedToReview } from "./fixtures";
+import { aheadByHours } from "../src/app/lib/test-clock";
 import { RUN_OUTPUT } from "../src/app/components/wardyn/copy";
 import { MCP_CONFIRM, MCP_SERVERS } from "../src/app/components/wardyn/copy/run-detail/mcp-servers";
 
-const NOW = "2026-11-27T10:00:00Z";
+const NOW = aheadByHours(-2);
 const row = (key: string, state: string, extra: Record<string, unknown> = {}) => ({ key, state, restarts: 0, updated_at: NOW, ...extra });
 
 test.describe("Run page: MCP servers in their own sandbox", () => {

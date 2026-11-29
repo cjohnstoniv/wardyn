@@ -38,6 +38,16 @@ func steadyGets(t *testing.T, cs *fake.Clientset, w *podWatch, steady time.Durat
 			t.Fatal("the pod watch was not live a second after it opened")
 		}
 	}
+	// The watch's first events replay the pods that exist already, and the live flag is set before they
+	// are drained: a wait that rang on its own pod's replayed event would read once more, which is no poll
+	// either. The events are drained in order, so a pod made now, once its event rings, is behind them all.
+	sentinel := managedPod("wardyn-sentinel-" + uuid.NewString()[:8])
+	sb := w.bell(testNamespace, func(p *corev1.Pod) bool { return p.Name == sentinel.Name })
+	defer sb.stop()
+	if _, err := cs.CoreV1().Pods(testNamespace).Create(context.Background(), sentinel, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	awaitRing(t, sb, 5*time.Second, "the watch's replayed events were not drained")
 	before := len(podActions(cs, "get"))
 	go wait()
 	awaitPodActions(t, cs, "get", before+1, time.Second)

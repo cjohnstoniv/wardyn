@@ -14,9 +14,10 @@ import { createImpactLayer } from "./impacts";
 import { materialFor } from "./materials";
 import { nodeIdOf, useSceneGroups } from "./scene-groups";
 import { createTraffic } from "./traffic";
+import { aheadByHours } from "../../../../lib/test-clock";
 
 const body = (hosts: string[]): RunWalls => ({
-  run: { id: "r1", unit_id: "u", state: "RUNNING", confinement_class: "CC2", placement: "remote", created_by: "dev@example.com", created_at: "2026-11-26T10:00:00Z", egress: "allowlist" },
+  run: { id: "r1", unit_id: "u", state: "RUNNING", confinement_class: "CC2", placement: "remote", created_by: "dev@example.com", created_at: aheadByHours(-26), egress: "allowlist" },
   projection: "security",
   layers: [],
   paths: hosts.map((entry) => ({ entry, kind: "host" as const })),

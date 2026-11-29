@@ -458,27 +458,35 @@ func (s *Substrate) tryForward(ctx context.Context, l *Link, pt *PeerTransport, 
 	return &readyForward{offset: o.Offset, st: fst, peer: fp}, false
 }
 
+// forwardPassHook, when set by a test, runs in copyForward's watch once either stream has ended, before the watch
+// passes that end's reset on; fwd is the holder's stream to the launcher.
+var forwardPassHook atomic.Pointer[func(fwd *runnerwire.Stream)]
+
 // copyForward copies the runner's output stream to the launcher's and passes an end or a reset each way: the
-// launcher half-closes its side at once, as receiveOutput does, and the runner's EOF half-closes the launcher's.
-// The launcher's peer WebSocket ends with the copy.
+// launcher half-closes its side at once, as receiveOutput does, and the runner's EOF half-closes the launcher's. A
+// copy that fails resets the other stream with the reset that ended its own (passedReset), so a refusal reaches the
+// runner as a refusal whichever of the copies and the watch sees it first. The launcher's peer WebSocket ends with
+// the copy.
 func copyForward(runnerSt *runnerwire.Stream, r *readyForward) {
 	defer r.peer.Close()
 	go peerCopy(runnerSt, r.st)
 	go func() {
+		from, to := r.st, runnerSt
 		select {
 		case <-r.st.Done():
-			if re := (*runnerwire.ResetError)(nil); errors.As(r.st.Err(), &re) {
-				runnerSt.Abort(re.Code)
-			}
 		case <-runnerSt.Done():
-			if re := (*runnerwire.ResetError)(nil); errors.As(runnerSt.Err(), &re) {
-				r.st.Abort(re.Code)
-			}
+			from, to = runnerSt, r.st
+		}
+		if h := forwardPassHook.Load(); h != nil {
+			(*h)(r.st)
+		}
+		if re := (*runnerwire.ResetError)(nil); errors.As(from.Err(), &re) {
+			to.Abort(re.Code)
 		}
 	}()
 	if _, err := io.Copy(r.st, runnerSt); err != nil {
-		runnerSt.Abort(runnerwire.ResetCancelled)
-		r.st.Abort(runnerwire.ResetCancelled)
+		runnerSt.Abort(passedReset(r.st))
+		r.st.Abort(passedReset(runnerSt))
 		return
 	}
 	_ = r.st.CloseWrite()
@@ -494,8 +502,8 @@ func copyForward(runnerSt *runnerwire.Stream, r *readyForward) {
 // ServeOutputDoor is the launcher's end of one output open the runner's holder forwarded here for run: the org
 // end of a runnerwire peer over conn. Its first frame must be an OPEN of KindOutput naming run, answered against
 // this replica's own sink (ServeForwardedOutput). A call, a second OPEN, or an OPEN of anything else is told
-// "wrong_method" and closes the WebSocket, and no sink sees its bytes. The WebSocket closes once the stream it took
-// ends.
+// "wrong_method" and closes the WebSocket, and no sink sees its bytes. Once the stream it took ends, the WebSocket
+// closes when the holder closes its end, or forwardReadyFor later.
 func (s *Substrate) ServeOutputDoor(ctx context.Context, conn runnerwire.Conn, run uuid.UUID, refused func(class string)) error {
 	var ws *runnerwire.Peer
 	var first atomic.Bool
@@ -514,9 +522,20 @@ func (s *Substrate) ServeOutputDoor(ctx context.Context, conn runnerwire.Conn, r
 		if err := s.ServeForwardedOutput(st, o); err != nil {
 			return err
 		}
+		// Read before the OPEN is answered, not once the stream ends: the answer orders this read before anything
+		// the holder does after it, such as a test putting a shortened value back.
+		closeWithin := forwardReadyFor
 		go func() {
 			select {
 			case <-st.Done():
+				// A stream's RESET (a yield's refusal) is written after the stream is done, and Close drops one not
+				// yet written: the holder closes its end once it has passed the stream's end on (copyForward).
+				t := time.NewTimer(closeWithin)
+				select {
+				case <-ws.Done():
+				case <-t.C:
+				}
+				t.Stop()
 			case <-ws.Done():
 			}
 			ws.Close()

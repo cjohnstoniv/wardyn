@@ -112,7 +112,7 @@ func (s *Server) verifyAPIToken(w http.ResponseWriter, r *http.Request, raw stri
 		case personDeactivated:
 			r = r.WithContext(oidc.WithSessionRejected(r.Context(), authFailedIdentityDeactivated))
 			return verifiedAPIToken{}, r, tokenRefused
-		case personCutOff:
+		case personCutOff, personCLISessionEnded:
 			// Refused rather than answered here, for the reason the not-found
 			// arm above is: unknown, revoked and cut-off collapse into one 401
 			// from one place, and no branch here becomes an existence oracle.
@@ -149,16 +149,31 @@ const (
 	personCutOff
 	// personStampStale: the token's role stamp is older than WARDYN_ROLE_STAMP_TTL (roleStampStale).
 	personStampStale
+	// personCLISessionEnded: the token belongs to a CLI session that has ended, expired or gone idle (cliSessionEnded).
+	personCLISessionEnded
 )
 
 // personTokenRefusal is the owner check verifyAPIToken runs on a person's token, in its order, and the one
 // the admin-minted token inventory reads (markOwnerRefusals): one predicate, so the two cannot disagree.
 // It writes nothing; verifyAPIToken answers each refusal its own way. A store error is returned as is.
+// A CLI token is refused once its session ended, expired or went idle: the same rule as a refresh (cliSessionEnded).
 func (s *Server) personTokenRefusal(ctx context.Context, t types.APIToken, now time.Time) (personRefusal, error) {
 	// A row minted for a reserved principal (before the sign-in callback
 	// refused one) would replay it as that identity (#1162).
 	if s.isReservedPrincipal(t.Principal) {
 		return personReserved, nil
+	}
+	if t.CLISessionID != nil {
+		sess, err := s.cliSessionRow(ctx, *t.CLISessionID)
+		if errors.Is(err, store.ErrNotFound) {
+			return personCLISessionEnded, nil
+		}
+		if err != nil {
+			return personAccepted, err
+		}
+		if s.cliSessionEnded(sess, now) != "" {
+			return personCLISessionEnded, nil
+		}
 	}
 	// The same cutoff the session lane obeys, applied to the token's
 	// created_at. Without it POST /sessions/revoke was a race the sweep

@@ -326,7 +326,7 @@ func (k *keepDriver) createImportedSandbox(ctx context.Context, spec runner.Sand
 	if err != nil {
 		return err
 	}
-	created, err := k.dynamic.Resource(sandboxesGVR).Namespace(plan.ns).Create(ctx, sb, metav1.CreateOptions{})
+	created, err := k.dynamic.Resource(sandboxesGVR).Namespace(plan.ns).Create(ctx, sb, metav1.CreateOptions{FieldValidation: metav1.FieldValidationStrict})
 	if err != nil {
 		return fmt.Errorf("k8s: create the agent's Sandbox: %w", err)
 	}
@@ -366,6 +366,10 @@ func (k *keepDriver) importedAgentPod(spec runner.SandboxSpec, plan importPlan, 
 	addMainContainerVolumes(pod, scratchVols, scratchMounts)
 	managedVols, managedMounts := managedFileVolumes(spec.RunID, spec.ManagedFiles)
 	addMainContainerVolumes(pod, managedVols, managedMounts)
+	// The browser lockdown's image check, first, as CreateSandbox adds it.
+	if check := chromiumPolicyCheck(spec.ManagedFiles, spec.Image, resourceRequirements(spec.Resources)); check != nil {
+		pod.Spec.InitContainers = append(pod.Spec.InitContainers, *check)
+	}
 	secretVols, stage, secretMount, wipe := agentSecretVolumes(spec.RunID, spec.ManagedFiles, spec.Image, resourceRequirements(spec.Resources))
 	if stage != nil {
 		pod.Spec.Volumes = append(pod.Spec.Volumes, secretVols...)

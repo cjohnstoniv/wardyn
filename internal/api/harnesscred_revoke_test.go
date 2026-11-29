@@ -25,6 +25,11 @@ func (createFailStore) CreateRun(context.Context, types.AgentRun) (types.AgentRu
 	return types.AgentRun{}, errors.New("db down")
 }
 
+// UpdateRunStateIf finds no run: the failed insert stored none, so the read back of its state moves nothing.
+func (createFailStore) UpdateRunStateIf(context.Context, uuid.UUID, types.RunState, types.RunState) (bool, error) {
+	return false, nil
+}
+
 // revokeSpy records RevokeRun calls on top of a real embedded provider.
 type revokeSpy struct {
 	identity.Provider

@@ -222,7 +222,7 @@ describe("ReauthLayer — a renewal from the expiry banner", () => {
   }
 
   /** Alice, an admin on /admin/settings, has clicked the banner's button. */
-  function startRenewal(over: Partial<Renewal> = {}, withHeading = false, lateRunsHeading = false) {
+  function startRenewal(over: Partial<Renewal> = {}, withHeading = false, lateRunsHeading = false, entry = "/admin/settings") {
     const popup = signInWindow();
     const onResumed = vi.fn();
     const reloadAs = vi.fn();
@@ -236,7 +236,7 @@ describe("ReauthLayer — a renewal from the expiry banner", () => {
       ...over,
     };
     render(
-      <MemoryRouter initialEntries={["/admin/settings"]}>
+      <MemoryRouter initialEntries={[entry]}>
         <OperatorProvider operator operatorResolved principal="alice">
           <Renewing from={from} onResumed={onResumed} reloadAs={reloadAs} withHeading={withHeading} lateRunsHeading={lateRunsHeading} />
         </OperatorProvider>
@@ -279,6 +279,14 @@ describe("ReauthLayer — a renewal from the expiry banner", () => {
       expect(toast.success).not.toHaveBeenCalled();
       cleanup();
     }
+  });
+
+  it("T1q: a different principal reloads without the previous person's query", async () => {
+    answer = { body: alice({ principal: "bob" }), status: 200 };
+    const { reloadAs } = startRenewal({}, false, false, "/admin/settings?tab=tokens&q=alice");
+    await poll();
+    expect(reloadAs).toHaveBeenCalledTimes(1);
+    expect(reloadAs).toHaveBeenCalledWith("/admin/settings");
   });
 
   it("T2: a narrowed role with an equal expiry is applied as narrowed", async () => {

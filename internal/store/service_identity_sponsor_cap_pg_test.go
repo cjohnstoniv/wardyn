@@ -102,7 +102,7 @@ func TestPG_SignInEmailVerifiedLapsesOnAnOlderWriterWithAnEqualTimestamp(t *test
 	if err := st.PutPrincipalSignInVerified(ctx, who, email, []string{}, []string{}, false, true); err != nil {
 		t.Fatal(err)
 	}
-	fixed := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	fixed := time.Now().Add(-24 * time.Hour).UTC().Truncate(time.Microsecond)
 	if _, err := pool.Exec(ctx, `UPDATE principal_groups SET signed_in_at = $2, email_verified_at = $2 WHERE principal = $1`, who, fixed); err != nil {
 		t.Fatal(err)
 	}

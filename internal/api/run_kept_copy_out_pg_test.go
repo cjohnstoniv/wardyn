@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -174,5 +175,29 @@ func TestPG_KeptCopyOut_ContainmentPendingAndTheEndCloseTheDoor(t *testing.T) {
 	code, body = e.mint(e.person)
 	if code != http.StatusConflict || !strings.Contains(body, keptCopyOutPastEnd) {
 		t.Fatalf("the owner's mint past the run's end = %d %s, want 409 %q", code, body, keptCopyOutPastEnd)
+	}
+}
+
+// TestPG_KeptCopyOut_TheLostCutMigrationRunLateLeavesTheDoor: the lost-cut columns reach a database by 0431 or by its
+// 0.10 copy 0301, in either order (internal/db's TestPG_LostCutBothUpgradeOrders). The one that runs second runs the
+// same file over runs a lost mark already wrote: a pending cut stays pending, so the door stays shut, and a confirmed
+// one stays cleared, so the door stays open.
+func TestPG_KeptCopyOut_TheLostCutMigrationRunLateLeavesTheDoor(t *testing.T) {
+	sql, err := os.ReadFile("../db/migrations/0431_run_lost_cut.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, confirmed := keptCopyOutPGCutPending(t), keptCopyOutPG(t)
+	for _, e := range []*containmentEnv{pending, confirmed} {
+		if _, err := e.pool.Exec(context.Background(), string(sql)); err != nil {
+			t.Fatalf("run the lost-cut migration again: %v", err)
+		}
+	}
+	pending.wantMintNotCut("after the lost-cut migration ran again")
+	if code, body := confirmed.mint(confirmed.person); code != http.StatusOK {
+		t.Fatalf("the owner's mint after the lost-cut migration ran again over a confirmed cut = %d %s, want 200", code, body)
+	}
+	if !confirmed.keptCopyOutField(confirmed.person) {
+		t.Fatal("kept_copy_out is false after the lost-cut migration ran again over a confirmed cut")
 	}
 }

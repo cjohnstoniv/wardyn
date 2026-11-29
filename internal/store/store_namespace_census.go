@@ -197,6 +197,7 @@ var namespaceCensusExempt = map[string]string{
 	"deprovision_jobs.detail":                   "runner, run-containment and sweep telemetry; not an authority source",
 	"desktop_signins.pause_record":              "runner, run-containment and sweep telemetry; not an authority source",
 	"governance_boundary.contact":               "limits, contact details and boundary settings; no person list (a boundary spec has no ui_apps field)",
+	"governance_boundary.domain_reasons":        "free-text reasons for domain entries; they name no person and confer or restrict nothing",
 	"governance_boundary.limits":                "limits, contact details and boundary settings; no person list (a boundary spec has no ui_apps field)",
 	"governance_boundary.spec":                  "limits, contact details and boundary settings; no person list (a boundary spec has no ui_apps field)",
 	"governance_changes.diff":                   "a held change keeps its subject here by design: the store ruling at approval refuses it, and the census cannot see what is not yet a grant",
@@ -205,6 +206,7 @@ var namespaceCensusExempt = map[string]string{
 	"governance_restrictions.limits":            "limits, contact details and boundary settings; no person list (a boundary spec has no ui_apps field)",
 	"governance_unit_deciders.rules":            "a unit decider rule names only owner, unit_admins or group:<name>",
 	"governance_units.contact":                  "limits, contact details and boundary settings; no person list (a boundary spec has no ui_apps field)",
+	"governance_units.domain_reasons":           "free-text reasons for domain entries; they name no person and confer or restrict nothing",
 	"governance_units.limits":                   "limits, contact details and boundary settings; no person list (a boundary spec has no ui_apps field)",
 	"governance_units.overlay_limits":           "limits, contact details and boundary settings; no person list (a boundary spec has no ui_apps field)",
 	"groundtruth_sensors.observed_by_kind":      "runner, run-containment and sweep telemetry; not an authority source",
@@ -244,6 +246,8 @@ var namespaceCensusExempt = map[string]string{
 	"workspaces.record_results":                 "workspace, source and image content; the owner is a TEXT column the census reads",
 	"workspaces.requirements":                   "workspace, source and image content; the owner is a TEXT column the census reads",
 	"workspaces.sources":                        "workspace, source and image content; the owner is a TEXT column the census reads",
+
+	"governance_unit_egress_candidates.allowed_domains": "host patterns of a candidate egress allowlist; no person list",
 }
 
 // censusKeyShape is what a k is: 26 characters of lowercase base32.

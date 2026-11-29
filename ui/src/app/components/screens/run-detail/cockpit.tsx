@@ -56,6 +56,7 @@ export function Cockpit({
   held,
   outcomeReady,
   killConfirmWaitOver,
+  killConfirmReadFailed,
   pending,
   recording,
   recState,
@@ -80,6 +81,8 @@ export function Cockpit({
   outcomeReady: boolean;
   /** The page's kill wait ran out with a sandbox stop still unconfirmed: the outcome block says so. */
   killConfirmWaitOver?: boolean;
+  /** The page's last read of run.kill.confirm rows failed: the block does not say none exists. */
+  killConfirmReadFailed?: boolean;
   /** This run's PENDING approvals — the viewer note, and (B3) the ONE live
    *  held count every widget reads; the decision surface itself is
    *  LiveApprovals' own poll. */
@@ -139,7 +142,7 @@ export function Cockpit({
           the states this block explains, so this block takes no onClone. */}
       <LoginSandboxNote run={run} />
       {outcomeReady && (
-        <RunFailureBlock run={run} audit={audit} held={held} killConfirmWaitOver={killConfirmWaitOver} onGoAudit={onGoAudit} />
+        <RunFailureBlock run={run} audit={audit} held={held} killConfirmWaitOver={killConfirmWaitOver} killConfirmReadFailed={killConfirmReadFailed} onGoAudit={onGoAudit} />
       )}
       <TerminalPane
         run={run}

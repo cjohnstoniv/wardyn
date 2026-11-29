@@ -252,7 +252,7 @@ export function TopBar({
                     <span className="flex items-center gap-2">
                       <LogOut className="size-4" /> Sign out
                     </span>
-                    <span className="mt-0.5 pl-6 text-meta font-normal text-muted-foreground">{SESSION_MENU.SIGN_OUT_HINT}</span>
+                    <span className="mt-0.5 pl-6 text-meta font-normal text-muted-foreground">{meta.method === "sso" ? SESSION_MENU.SIGN_OUT_HINT_SSO : SESSION_MENU.SIGN_OUT_HINT}</span>
                   </div>
                 </DropdownMenuItem>
               </>

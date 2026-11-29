@@ -288,7 +288,7 @@ func TestRestrictionNotAContext(t *testing.T) {
 	e := newGovEnvOn(t, throwawayPGPool(t))
 	r := seedRestriction(t, e, "nc-r", types.RestrictionSpec{DeniedDomains: strs("a.example")}, types.RestrictionLimits{}, userMember("sub-nc"))
 	ctx := treeCtx("sub-nc", nil, "")
-	ctxs, err := e.srv.callerContexts(ctx)
+	ctxs, err := e.srv.callerContexts(ctx, false)
 	if err != nil {
 		t.Fatal(err)
 	}

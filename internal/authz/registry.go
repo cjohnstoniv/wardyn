@@ -66,6 +66,9 @@ const (
 	// ReasonServiceScope: a service identity's token asked for a route outside
 	// its fixed allow-list (#1508).
 	ReasonServiceScope Reason = "service_scope"
+	// ReasonAssistantScope: an assistant token asked for a route outside its
+	// allow-list (the tool list, one tool call and the person's availability).
+	ReasonAssistantScope Reason = "assistant_scope"
 	// ReasonEventStreamCap: the caller already holds the most concurrent run
 	// event streams one principal may (#1407). A limit, not a denial: not
 	// audited, like ReasonRunQuota.
@@ -202,6 +205,7 @@ var refusals = map[Reason]Refusal{
 	ReasonUserViewPreview:                {Effect: EffectConflict, Audit: true},
 	ReasonDelegationScope:                {Effect: EffectDeny, Audit: true},
 	ReasonServiceScope:                   {Effect: EffectDeny, Audit: true},
+	ReasonAssistantScope:                 {Effect: EffectDeny, Audit: true},
 	ReasonEventStreamCap:                 {Effect: EffectUnprocessable},
 	ReasonMaskStateUnavailable:           {Effect: EffectUnavailable, Audit: true},
 	ReasonDriveNotFound:                  {Effect: EffectUnprocessable, Audit: true},

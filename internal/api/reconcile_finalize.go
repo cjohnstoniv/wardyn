@@ -33,6 +33,46 @@ func (s *Server) reconcileFinalize(ctx context.Context, runID uuid.UUID, to type
 // records hint, the status's FailureHint, as its failure hint in place of reason, which the audit keeps.
 // An empty hint is reconcileFinalize exactly.
 func (s *Server) reconcileFinalizeHint(ctx context.Context, runID uuid.UUID, to types.RunState, ref, reason, hint string) {
+	s.reconcileFinalizeWith(ctx, runID, to, ref, reason, hint, nil)
+}
+
+// strandedSnapshot is what a sweep read when it judged a run stranded. The end lands only while the run still
+// holds it (UpdateRunStateIfStranded); checkWatcher also needs the watcher still stale.
+type strandedSnapshot struct {
+	ref, execID  string
+	checkWatcher bool
+}
+
+// runStrandedEnder is the optional store write that holds a stranded run's end to its snapshot.
+type runStrandedEnder interface {
+	UpdateRunStateIfStranded(ctx context.Context, id uuid.UUID, from, to types.RunState, ref, execID string, checkWatcher bool, staleAfter time.Duration) (bool, error)
+}
+
+// reconcileFinalizeStranded is reconcileFinalize for a run a sweep judged stranded from snap: the end is
+// dropped when the run has moved on since the sweep read it.
+func (s *Server) reconcileFinalizeStranded(ctx context.Context, runID uuid.UUID, to types.RunState, reason string, snap strandedSnapshot) {
+	s.reconcileFinalizeWith(ctx, runID, to, snap.ref, reason, "", &snap)
+}
+
+// casRunStateStranded is casRunState for a stranded end: with a snapshot, and a store that can hold the write
+// to it, the end lands only on that snapshot. Otherwise it is casRunState.
+func (s *Server) casRunStateStranded(ctx context.Context, runID uuid.UUID, from, to types.RunState, snap *strandedSnapshot) (bool, error) {
+	ender, ok := s.cfg.Store.(runStrandedEnder)
+	if snap == nil || !ok {
+		return s.casRunState(ctx, runID, from, to)
+	}
+	release := func() {}
+	if from == types.RunRunning && to.IsTerminal() {
+		release = s.FenceRunStarts(ctx, runID)
+	}
+	applied, err := ender.UpdateRunStateIfStranded(ctx, runID, from, to, snap.ref, snap.execID, snap.checkWatcher, watcherLeaseStaleAfter)
+	release()
+	s.runStateMoved(runID, from, to, applied)
+	return applied, err
+}
+
+// reconcileFinalizeWith is reconcileFinalizeHint that also holds the end to snap, when it is not nil.
+func (s *Server) reconcileFinalizeWith(ctx context.Context, runID uuid.UUID, to types.RunState, ref, reason, hint string, snap *strandedSnapshot) {
 	// The run's lock is held from the read below through the tail's computer folder pass (lockRunEnd).
 	ctx, unlock, locked := s.lockRunEnd(ctx, runID, endHoldSweep)
 	if !locked {
@@ -63,7 +103,10 @@ func (s *Server) reconcileFinalizeHint(ctx context.Context, runID uuid.UUID, to 
 	if runIsKept(cur) {
 		return // stopped on purpose and kept; the lease sweep owns its end
 	}
-	applied, err := s.casRunState(ctx, runID, cur.State, to)
+	if snap != nil && (cur.SandboxRef != snap.ref || cur.AgentExecID != snap.execID) {
+		return // the run moved on since the sweep read it: its dispatcher recorded a sandbox or an exec
+	}
+	applied, err := s.casRunStateStranded(ctx, runID, cur.State, to, snap)
 	if err != nil {
 		slog.ErrorContext(ctx, "wardynd: reconcile finalize failed",
 			slog.String("run_id", runID.String()), slog.Any("err", err))

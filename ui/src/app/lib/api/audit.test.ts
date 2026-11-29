@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { audit, demoAuditRows, egressFromAudit, exitCodeFromAudit, runEndingFromAudit } from "./audit";
+import { audit, demoAuditRows, EXPORT_INCOMPLETE, EXPORT_NONE, egressFromAudit, exitCodeFromAudit, runEndingFromAudit } from "./audit";
 import { erasedFieldNames, type AuditEvent } from "../types";
 import { aheadByHours } from "../test-clock";
 
@@ -395,10 +395,20 @@ describe("audit retention API", () => {
   });
 
   it("exportPartition asks for the named partition and form, encoded, and returns the archive", async () => {
-    const spy = respond(200, '{"type":"manifest"}\n', "application/x-ndjson");
+    const spy = respond(200, '{"type":"manifest"}\n{"type":"footer"}\n', "application/x-ndjson");
     const blob = await audit.exportPartition("audit_events_2026_10", "raw");
-    expect(await blob.text()).toBe('{"type":"manifest"}\n');
+    expect(await blob.text()).toBe('{"type":"manifest"}\n{"type":"footer"}\n');
     expect(String(spy.mock.calls[0][0])).toMatch(/\/api\/v1\/audit\/export\?partition=audit_events_2026_10&form=raw$/);
+  });
+
+  it("an empty 200 export is refused", async () => {
+    respond(200, "", "application/x-ndjson");
+    await expect(audit.exportPartition("p", "readable")).rejects.toThrow(EXPORT_NONE);
+  });
+
+  it("an export with no footer line is refused", async () => {
+    respond(200, '{"type":"manifest"}\n{"type":"row"}\n', "application/x-ndjson");
+    await expect(audit.exportPartition("p", "readable")).rejects.toThrow(EXPORT_INCOMPLETE);
   });
 
   it("a failed export is an error, never an empty archive", async () => {

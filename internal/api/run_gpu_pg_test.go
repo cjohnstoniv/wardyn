@@ -163,8 +163,9 @@ func TestPG_GPURunWaitsForItsFullExecutor(t *testing.T) {
 	if err := e.srv.promoteWaitingPools(context.Background()); err != nil {
 		t.Fatalf("promotion pass: %v", err)
 	}
-	if r := e.run(queued.ID); r.State != types.RunQueued || r.RunnerPoolExecutor != "" {
-		t.Fatalf("the GPU run is %s on %q while alpha is full, want it still queued", r.State, r.RunnerPoolExecutor)
+	// A waiting run keeps the executor it was bound to at create, so the GPU run waits on alpha, never on beta.
+	if r := e.run(queued.ID); r.State != types.RunQueued || r.RunnerPoolExecutor != "alpha" {
+		t.Fatalf("the GPU run is %s on %q while alpha is full, want it still queued on alpha", r.State, r.RunnerPoolExecutor)
 	}
 
 	e.free(occupant)

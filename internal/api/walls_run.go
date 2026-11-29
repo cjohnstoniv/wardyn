@@ -112,6 +112,9 @@ func (s *Server) handleRunWalls(w http.ResponseWriter, r *http.Request) {
 	out := redactSpecForRead(served, s.specReadTierFor(ctx))
 	if found {
 		body.Paths = runWallsPaths(out)
+		if !owner {
+			withRecordedReasons(body.Paths, envelope.DomainReasons)
+		}
 	}
 	body.Doors = runWallsDoors(out)
 	end := min(offset+limit, len(strikes))

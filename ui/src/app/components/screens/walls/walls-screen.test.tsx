@@ -21,6 +21,7 @@ import { createImpactQueue, type WallsListStore, type WallsRunStore } from "./wa
 import { buildOrgModel } from "./org-model";
 import { WallsScreen } from "./walls-screen";
 import { drawnNodes } from "./legend";
+import { aheadByHours } from "../../../lib/test-clock";
 
 const store = vi.hoisted(() => ({ list: null as unknown, run: null as unknown }));
 vi.mock("./walls-store", async (importOriginal) => ({
@@ -68,7 +69,7 @@ const item = (o: Partial<WallsRunItem> = {}): WallsRunItem => ({
   confinement_class: "CC2",
   placement: "remote",
   created_by: "dev@example.com",
-  created_at: "2026-11-26T10:00:00Z",
+  created_at: aheadByHours(-26),
   ...o,
 });
 
@@ -106,8 +107,8 @@ const securityBody = (): RunWalls => ({
     { id: "gr3", kind: "api_key" },
   ],
   holds: [
-    { id: "h1", kind: "egress", requested_at: "2026-11-26T10:05:00Z" },
-    { id: "h2", kind: "egress", requested_at: "2026-11-26T10:01:00Z" },
+    { id: "h1", kind: "egress", requested_at: aheadByHours(-26 + 5/60) },
+    { id: "h2", kind: "egress", requested_at: aheadByHours(-26 + 1/60) },
   ],
   doors: [{ kind: "ui_app", name: "Preview", port: 3000, inbound: true }],
   counters: fullCounters(),
@@ -139,7 +140,7 @@ const unitScene = (): RunScene =>
   );
 
 const securityTopology = (): WallsTopology => ({
-  as_of: "2026-11-26T10:10:00Z",
+  as_of: aheadByHours(-26 + 10/60),
   scope: "org",
   window_sec: 900,
   partial: true,
@@ -149,7 +150,7 @@ const securityTopology = (): WallsTopology => ({
   edges: {},
 });
 const unitTopology = (): WallsTopology => ({
-  as_of: "2026-11-26T10:10:00Z",
+  as_of: aheadByHours(-26 + 10/60),
   scope: "unit_subtree",
   window_sec: 900,
   partial: true,

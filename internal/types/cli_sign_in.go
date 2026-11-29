@@ -27,10 +27,13 @@ const (
 	APITokenKindCLIAccess = "cli_access" // 1 h, renewed by a refresh, publishes the role user
 	APITokenKindCLIAdmin  = "cli_admin"  // wardyn login --admin: 1 h, the real role, never renewed
 	APITokenKindInbound   = "inbound"    // calls a run's inbound ports through the app gateway, never the API
+	// APITokenKindAssistant reaches only the assistant's read-only tools: the tool list, one tool call and the
+	// person's own availability. A person mints it from a console session; it carries no CLI session.
+	APITokenKindAssistant = "assistant"
 )
 
 // APITokenKinds is the closed set api_tokens.kind admits.
-var APITokenKinds = []string{APITokenKindAPI, APITokenKindCLIAccess, APITokenKindCLIAdmin, APITokenKindInbound}
+var APITokenKinds = []string{APITokenKindAPI, APITokenKindCLIAccess, APITokenKindCLIAdmin, APITokenKindInbound, APITokenKindAssistant}
 
 // CLI sign-in modes (cli_sign_ins.mode).
 const (
@@ -135,6 +138,11 @@ type CLISignInView struct {
 	SessionTTLSeconds  int64 `json:"session_ttl_seconds"`
 	SessionIdleSeconds int64 `json:"session_idle_seconds"`
 	AccessTTLSeconds   int64 `json:"access_ttl_seconds"`
+}
+
+// CLISignInApproveRequest is the optional body of POST /api/v1/me/cli-sign-ins/{id}/approve: the code the terminal shows, read only when WARDYN_CLI_SIGN_IN_REQUIRE_CODE is on.
+type CLISignInApproveRequest struct {
+	UserCode string `json:"user_code,omitempty"`
 }
 
 // CLISignInApproveResponse answers POST /api/v1/me/cli-sign-ins/{id}/approve. Code is K, single use:

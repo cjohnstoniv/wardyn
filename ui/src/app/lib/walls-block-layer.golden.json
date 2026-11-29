@@ -8,8 +8,8 @@
     "contact_owner": "",
     "set_by": "This runner's walls",
     "owner": "Ana Example",
-    "can_change": "You can, in the User view's Settings, under My runner.",
-    "sentence": "This runner's walls block evil.example.com. Change them in the User view's Settings, under My runner.",
+    "can_change": "",
+    "sentence": "This runner's walls block evil.example.com.",
     "never": [
       "Your walls block ",
       "Your walls"
@@ -40,8 +40,8 @@
     "contact_owner": "",
     "set_by": "This runner's walls",
     "owner": "Not listed",
-    "can_change": "An admin or a security admin can, in the Admin view's Runners.",
-    "sentence": "This runner's walls block evil.example.com. Change them in the Admin view's Runners.",
+    "can_change": "",
+    "sentence": "This runner's walls block evil.example.com.",
     "never": [
       "Your walls block ",
       "Your walls"
@@ -56,7 +56,7 @@
     "contact_owner": "",
     "set_by": "This runner's walls",
     "owner": "Not listed",
-    "can_change": "An admin or a security admin can, in the Admin view's Runners.",
+    "can_change": "",
     "sentence": "This runner's walls block evil.example.com.",
     "never": [
       "Your walls block ",
