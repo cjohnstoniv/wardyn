@@ -46,10 +46,12 @@ func unitViewServesTarget(action string) bool {
 // unitViewCode is the shape of a string the unit view serves under an allowed key: a code, a host, a time
 // or an id, with no space in it. Anything else, such as an error's text or a note a person wrote, is left
 // out, because what it says is not on the list. A repository also keeps '/' and '@' (owner/name, or a
-// clone address with its credentials already redacted).
+// clone address with its credentials already redacted). An allowed_domains entry is a code as long as a
+// host name with a port may be.
 var (
-	unitViewCode = regexp.MustCompile(`^[A-Za-z0-9*\[][A-Za-z0-9_.:+*\[\]-]{0,127}$`)
-	unitViewRepo = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:@/+-]{0,255}$`)
+	unitViewCode   = regexp.MustCompile(`^[A-Za-z0-9*\[][A-Za-z0-9_.:+*\[\]-]{0,127}$`)
+	unitViewRepo   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:@/+-]{0,255}$`)
+	unitViewDomain = regexp.MustCompile(`^[A-Za-z0-9*\[][A-Za-z0-9_.:+*\[\]-]{0,262}$`)
 )
 
 // unitView is ev as the unit view serves it: its id and envelope, its target for the families above,
@@ -113,8 +115,11 @@ func unitViewScalar(key string, v json.RawMessage) bool {
 	if json.Unmarshal(v, &str) != nil {
 		return false
 	}
-	if key == "repo" {
+	switch key {
+	case "repo":
 		return unitViewRepo.MatchString(str)
+	case "allowed_domains":
+		return unitViewDomain.MatchString(str)
 	}
 	return unitViewCode.MatchString(str)
 }

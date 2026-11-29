@@ -123,7 +123,8 @@
 # docs/POLICIES.md=32303 share=12 # 32303 measured: the candidate egress allowlist (dry run), +285
 # docs/POLICIES.md=32403 share=12 # 32403 measured: the candidate egress allowlist (dry run) at the rc.6 head merge (+288 over 32115)
 # docs/POLICIES.md=32413 share=12 # 32413 measured: the candidate allowlist's runner requirement (+10 over 32403)
-docs/POLICIES.md=32619 share=12 # 32619 measured at the merge of the candidate allowlist lane: the written reason for broad allowlist entries
+# docs/POLICIES.md=32619 share=12 # 32619 measured at the merge of the candidate allowlist lane: the written reason for broad allowlist entries
+# docs/POLICIES.md=32434 share=12 # 32434 measured: the candidate write's stale answer (+21 over 32413)
 # docs/POLICIES.md 23940 = 23919 + 21, measured: the pull-request capability names and the GitHub pr alias sentence.
 # docs/POLICIES.md 24483 adds 532 over 23951, measured: `data_out`: the data_out field row and section.
 # docs/POLICIES.md 24560 adds 77 over 24483, measured: `data_out`: the unreadable-rule and no-recorded-policy bullets; network egress is outside the rule.

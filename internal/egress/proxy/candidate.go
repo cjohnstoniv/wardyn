@@ -70,10 +70,11 @@ func (p *Proxy) markCandidate(log *egress.DecisionLog, host string, port int) {
 }
 
 // stampCandidate labels an allow no host check decided (a broker's) as brokered, at the one sink every row
-// passes. A candidate labels an allow and never changes the verdict. A DNS query and a model usage row are not
-// egress decisions, so they carry no verdict.
+// passes. A candidate labels an allow and never changes the verdict. A DNS query, a model usage row and the
+// upstream proxy hop's start-up row are not egress decisions, so they carry no verdict.
 func (s *decisionSink) stampCandidate(log *egress.DecisionLog) {
-	if s.candidateRev == "" || log.Decision != egress.Allow || log.Candidate != nil || log.DNS != nil || log.Usage != nil {
+	if s.candidateRev == "" || log.Decision != egress.Allow || log.Candidate != nil || log.DNS != nil || log.Usage != nil ||
+		log.RuleSource == egress.RuleSourceUpstreamProxy {
 		return
 	}
 	log.Candidate = &egress.CandidateVerdict{Rev: s.candidateRev, Verdict: egress.CandidateBrokered}
