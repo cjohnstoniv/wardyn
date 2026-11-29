@@ -1,0 +1,557 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package api
+
+// An Azure DevOps list source's credential versions: stage, activate and retire, and the sweep that retires what
+// no writer will finish and keeps every live version masked. A token is stored once, as a new version under a name
+// no other write uses. Each transition's audit row is prepared before any lock and appended on its transaction.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/egresslist"
+	"github.com/cjohnstoniv/wardyn/internal/secretstore"
+	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/types"
+)
+
+const (
+	listCredStageAction    = "governance.list_source.credential_stage"
+	listCredActivateAction = "governance.list_source.credential_activate"
+	listCredRetireAction   = "governance.list_source.credential_retire"
+)
+
+func requestListActor(r *http.Request) listActor {
+	t, p := actorFromRequest(r)
+	return listActor{actorType: t, principal: p}
+}
+
+// prepareCredRow prepares one version row before any lock.
+func (s *Server) prepareCredRow(ctx context.Context, a listActor, action, name string, data map[string]any) (*types.AuditEvent, error) {
+	data["name"] = name
+	ev, err := s.prepareListRow(ctx, s.auditEvent(nil, a.actorType, a.principal, action, name, "success", mustJSON(data)))
+	if err != nil {
+		return nil, err
+	}
+	return &ev, nil
+}
+
+// planRetireCred adds the retirement of c, from any live state, to p, with its row; an active version's mask retires
+// after the commit.
+func (s *Server) planRetireCred(ctx context.Context, p *listPlan, a listActor, name string, c types.EgressListCredential) error {
+	row, err := s.prepareCredRow(ctx, a, listCredRetireAction, name, map[string]any{"credential_id": c.ID.String(), "was_state": c.State})
+	if err != nil {
+		return err
+	}
+	p.credSteps = append(p.credSteps, listCredStep{id: c.ID, from: []string{c.State}, to: types.ListCredentialRetired, row: row})
+	p.evict = append(p.evict, c.SecretName)
+	return nil
+}
+
+// planActivateCred adds the activation of the staged version c to p: the active one it replaces is retired first,
+// as the one-active-per-name index needs, then c, then the source points at c (its generation bumped).
+func (s *Server) planActivateCred(ctx context.Context, p *listPlan, a listActor, name string, c types.EgressListCredential,
+	active *types.EgressListCredential) error {
+	was := ""
+	if active != nil {
+		was = active.ID.String()
+		if err := s.planRetireCred(ctx, p, a, name, *active); err != nil {
+			return err
+		}
+	}
+	row, err := s.prepareCredRow(ctx, a, listCredActivateAction, name, map[string]any{
+		"credential_id": c.ID.String(), "was_credential_id": was, "destination": listCredDestination(c),
+		"expires_on": c.ExpiresOn.Format(time.DateOnly),
+	})
+	if err != nil {
+		return err
+	}
+	p.credSteps = append(p.credSteps, listCredStep{id: c.ID, from: []string{types.ListCredentialStaged}, to: types.ListCredentialActive, row: row})
+	id := c.ID
+	ref := &id
+	p.setCred = &ref
+	return nil
+}
+
+// planListCredential plans the version change of a source write: an azure_devops write that picks a staged version
+// activates it; a write that leaves azure_devops retires the active one. A fetch that read with another version
+// than the pick is fenced off.
+func (s *Server) planListCredential(ctx context.Context, st listState, p *listPlan, a listActor, cur types.EgressListSource,
+	exists bool, b listSourceBody, held bool) error {
+	active, hasActive := activeListCred(st, cur)
+	if b.Kind != types.EgressListKindAzureDevOps {
+		if exists && hasActive {
+			return s.planRetireCred(ctx, p, a, cur.Name, active)
+		}
+		return nil
+	}
+	// What the fetch relied on comes first: a destination withdrawn since the fetch is that fence's class, not a
+	// refused version.
+	if err := checkListFence(st, p.fence); err != nil {
+		return err
+	}
+	c, err := pickListCredential(st, cur, exists, b, held)
+	if err != nil {
+		return err
+	}
+	if p.fence == nil || p.fence.credID != c.ID {
+		return &listFenceError{class: egresslist.ClassSourceChanged}
+	}
+	id := c.ID
+	p.put.CredentialID = &id // an insert names it; an update keeps the stored one until setCred
+	if c.State != types.ListCredentialStaged {
+		return nil
+	}
+	var replaced *types.EgressListCredential
+	if hasActive {
+		replaced = &active
+	}
+	return s.planActivateCred(ctx, p, a, p.credName, c, replaced)
+}
+
+// listCredRequest is a POST /governance/list-sources/{name}/credentials body.
+type listCredRequest struct {
+	ProviderRow string `json:"provider_row"`
+	Repo        string `json:"repo"`
+	Ref         string `json:"ref,omitempty"`
+	Path        string `json:"path"`
+	Token       string `json:"token"`
+	ExpiresOn   string `json:"expires_on"`
+}
+
+// listCredView is a version as the routes serve it: never its token or secret name.
+type listCredView struct {
+	CredentialID uuid.UUID         `json:"credential_id"`
+	State        string            `json:"state"`
+	Destination  map[string]string `json:"destination"`
+	ExpiresOn    string            `json:"expires_on"`
+	CreatedAt    time.Time         `json:"created_at"`
+}
+
+func listCredViewOf(c types.EgressListCredential) listCredView {
+	return listCredView{CredentialID: c.ID, State: c.State, Destination: listCredDestination(c),
+		ExpiresOn: c.ExpiresOn.Format(time.DateOnly), CreatedAt: c.CreatedAt}
+}
+
+func listCredInvalid(w http.ResponseWriter, msg string) {
+	writeErrorReason(w, http.StatusBadRequest, reasonListSourceInvalid, "invalid list source credential: "+msg)
+}
+
+// handleStageListCredential is POST /governance/list-sources/{name}/credentials: a new version, verified with one
+// read of its destination, stored once and staged. The source may not exist yet. 201 with the version, never the
+// token.
+func (s *Server) handleStageListCredential(w http.ResponseWriter, r *http.Request) {
+	name, ok := listSourceName(w, r)
+	if !ok || !s.egressCandidateAuditReady(w) {
+		return
+	}
+	var req listCredRequest
+	if !decodeStrict(w, r, &req) {
+		return
+	}
+	switch {
+	case req.Token == "" || len(req.Token) > adoOwnPATMaxTokenLen || strings.ContainsFunc(req.Token, isSpaceOrControl) || !maskableServiceSecret(req.Token):
+		listCredInvalid(w, "token: an Azure DevOps personal access token")
+		return
+	case !listFilePathOK(req.Path) || (req.Ref != "" && !listRefOK(req.Ref)):
+		listCredInvalid(w, "path or ref: a file path in the repository and an optional branch")
+		return
+	}
+	now := s.cfg.Now().UTC()
+	expiresOn, err := time.Parse(time.DateOnly, strings.TrimSpace(req.ExpiresOn))
+	today := now.Truncate(24 * time.Hour)
+	if err != nil || !expiresOn.After(today) || expiresOn.After(today.AddDate(0, 0, listCredMaxDays)) {
+		listCredInvalid(w, fmt.Sprintf("expires_on: a date after today and at most %d days ahead", listCredMaxDays))
+		return
+	}
+	sec, ok := s.serviceGrantOperatorSecrets()
+	if !ok {
+		writeErrorReason(w, http.StatusServiceUnavailable, reasonAuditUnavailable, "no secret store is configured")
+		return
+	}
+	ctx := r.Context()
+	sc, err := s.cfg.Store.GetSiteConfig(ctx)
+	if err != nil {
+		writeServerError(w, r, "read site config", err)
+		return
+	}
+	fp, class := resolveListADO(sc, req.ProviderRow, req.Repo)
+	if class != "" {
+		listCredInvalid(w, "provider_row and repo: an enabled Azure DevOps provider row and a repository it serves ("+class+")")
+		return
+	}
+	if _, err := s.adoListRead(ctx, fp, req.Ref, req.Path, req.Token); err != nil {
+		var fe *egresslist.Error
+		if !errors.As(err, &fe) {
+			writeServerError(w, r, "stage list source credential", err)
+			return
+		}
+		answerListError(w, r, "stage list source credential", listFetchRefusal(http.StatusUnprocessableEntity, fe))
+		return
+	}
+	a := requestListActor(r)
+	c := types.EgressListCredential{
+		ID: uuid.New(), SourceName: name, ProviderRow: fp.ProviderRow, Base: fp.Base, Project: fp.Project, Repository: fp.Repository,
+		Ref: req.Ref, Path: req.Path, ExpiresOn: expiresOn, CreatedBy: a.principal,
+		PutDeadline: now.Add(credentialPutBound + time.Minute),
+	}
+	c.SecretName = listCredSecretPrefix + c.ID.String()
+	stageRow, err := s.prepareCredRow(ctx, a, listCredStageAction, name, map[string]any{
+		"credential_id": c.ID.String(), "destination": listCredDestination(c), "expires_on": req.ExpiresOn,
+	})
+	if err != nil {
+		answerListError(w, r, "stage list source credential", err)
+		return
+	}
+	retireRow, err := s.prepareCredRow(ctx, a, listCredRetireAction, name, map[string]any{"credential_id": c.ID.String(), "was_state": types.ListCredentialWriting})
+	if err != nil {
+		answerListError(w, r, "stage list source credential", err)
+		return
+	}
+	gen := s.serviceGrantMaskGeneration(ctx)
+	wctx, cancel := context.WithTimeout(ctx, credentialPutBound)
+	defer cancel()
+	if err := s.writeGovernance(ctx, func(q store.Querier) (err error) {
+		c, err = store.InsertEgressListCredentialQ(ctx, q, c)
+		return err
+	}); err != nil {
+		writeServerError(w, r, "stage list source credential", err)
+		return
+	}
+	// From here a row names the secret. Every failure below retires it; a failed Put may still have stored the
+	// value, so its mask stays through the grace.
+	fail := func(what string, cause error) {
+		if err := s.retireWritingCred(ctx, c, retireRow); err != nil {
+			slog.WarnContext(ctx, "api: a list source credential version could not be retired; the sweep retires it", slog.Any("err", err))
+		}
+		slog.WarnContext(ctx, "api: a list source credential could not be stored", slog.String("step", what), slog.Any("err", cause))
+		writeErrorReason(w, http.StatusServiceUnavailable, reasonAuditUnavailable, "the credential could not be stored; nothing was staged. Retry it")
+	}
+	if err := s.cfg.MaskRegistry.AddGlobal(gen, "", c.SecretName, now, []byte(req.Token)); err != nil {
+		fail("mask", err)
+		return
+	}
+	s.noteListCredMasked(c.SecretName)
+	raw, err := json.Marshal(listCredBlob{V: 1, Token: req.Token, ExpiresOn: expiresOn, StoredAt: now})
+	if err != nil {
+		fail("encode", err)
+		return
+	}
+	if err := s.putOwned(wctx, "", func(pctx context.Context) error {
+		if err := pctx.Err(); err != nil {
+			return err // nothing is sent once the deadline passed
+		}
+		return sec.Put(secretstore.WithIfRevision(pctx, ""), c.SecretName, raw)
+	}); err != nil {
+		fail("put", err)
+		return
+	}
+	err = s.writeGovernance(ctx, func(q store.Querier) error {
+		return store.TransitionListCredentialQ(ctx, q, c.ID, []string{types.ListCredentialWriting}, types.ListCredentialStaged, stageRow)
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		writeErrorReason(w, http.StatusServiceUnavailable, reasonAuditUnavailable,
+			"the credential's write took too long and the version was retired; nothing was staged. Retry it")
+		return
+	}
+	if err != nil {
+		writeServerError(w, r, "stage list source credential", err)
+		return
+	}
+	s.emitListAudit(ctx, *stageRow)
+	c.State = types.ListCredentialStaged
+	writeJSON(w, http.StatusCreated, listCredViewOf(c))
+}
+
+// retireWritingCred retires a version still writing, with its prepared row.
+func (s *Server) retireWritingCred(ctx context.Context, c types.EgressListCredential, row *types.AuditEvent) error {
+	ctx = context.WithoutCancel(ctx)
+	err := s.writeGovernance(ctx, func(q store.Querier) error {
+		return store.TransitionListCredentialQ(ctx, q, c.ID, []string{types.ListCredentialWriting}, types.ListCredentialRetired, row)
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err == nil {
+		s.emitListAudit(ctx, *row)
+	}
+	return err
+}
+
+// errListCredUnchanged is an activation naming the version already active: 200, no change, no row.
+var errListCredUnchanged = errors.New("api: the credential version is already active")
+
+// handleActivateListCredential is PUT /governance/list-sources/{name}/credential: the rotation of a source to a
+// staged version of the same destination. It is not held, since it cannot point the source anywhere new.
+func (s *Server) handleActivateListCredential(w http.ResponseWriter, r *http.Request) {
+	name, ok := listSourceName(w, r)
+	if !ok || !s.egressCandidateAuditReady(w) {
+		return
+	}
+	var req struct {
+		CredentialID uuid.UUID `json:"credential_id"`
+	}
+	if !decodeStrict(w, r, &req) {
+		return
+	}
+	ctx := r.Context()
+	mismatch := func(msg string) error {
+		return writeRefusal(http.StatusConflict, reasonListSourceCredentialBad, "%s", msg)
+	}
+	_, err := s.runListPlan(ctx, principalFromRequest(r), true, func() (*listPlan, error) {
+		st, err := s.readListState(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		cur, exists := st.source(name)
+		if !exists || cur.Kind != types.EgressListKindAzureDevOps {
+			return nil, store.ErrNotFound
+		}
+		active, hasActive := activeListCred(st, cur)
+		if hasActive && active.ID == req.CredentialID {
+			return nil, errListCredUnchanged
+		}
+		c, ok := findListCred(st.creds, req.CredentialID)
+		fp, class := resolveListADO(st.site, cur.ProviderRow, cur.Repo)
+		switch {
+		case !ok || c.State != types.ListCredentialStaged:
+			return nil, mismatch("credential_id names no staged version of this source")
+		case !s.cfg.Now().Before(c.ExpiresOn):
+			return nil, mismatch("the version is past its expiry")
+		case class != "" || !credServes(c, fp, cur.Ref, cur.Path):
+			return nil, mismatch("the version was staged for another destination than the source's; a new destination is a source write")
+		}
+		p := &listPlan{state: st.hash(), sourceID: cur.ID, exists: true, gen: cur.Generation, credName: name,
+			fence: &listFence{fp: fp, credID: c.ID}}
+		var replaced *types.EgressListCredential
+		if hasActive {
+			replaced = &active
+		}
+		return p, s.planActivateCred(ctx, p, requestListActor(r), name, c, replaced)
+	}, nil)
+	var fenced *listFenceError
+	switch {
+	case errors.Is(err, errListCredUnchanged):
+	case errors.As(err, &fenced):
+		answerListError(w, r, "activate list source credential", mismatch("the source's destination changed; nothing was activated ("+fenced.class+")"))
+		return
+	case err != nil:
+		answerListError(w, r, "activate list source credential", err)
+		return
+	}
+	s.writeListSource(w, r, name)
+}
+
+// handleRetireListCredential is DELETE /governance/list-sources/{name}/credentials/{id}. Retiring the active
+// version leaves the source with none, so its next refresh is credential_missing. 204.
+func (s *Server) handleRetireListCredential(w http.ResponseWriter, r *http.Request) {
+	name, ok := listSourceName(w, r)
+	if !ok || !s.egressCandidateAuditReady(w) {
+		return
+	}
+	id, ok := parseIDParam(w, r, "id", "list source credential")
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	_, err := s.runListPlan(ctx, principalFromRequest(r), false, func() (*listPlan, error) {
+		st, err := s.readListState(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		c, ok := findListCred(st.creds, id)
+		if !ok {
+			return nil, store.ErrNotFound
+		}
+		if c.State == types.ListCredentialRetired {
+			return nil, nil // already retired: no change, no row
+		}
+		cur, exists := st.source(name)
+		p := &listPlan{state: st.hash(), sourceID: cur.ID, exists: exists, gen: cur.Generation, credName: name}
+		if err := s.planRetireCred(ctx, p, requestListActor(r), name, c); err != nil {
+			return nil, err
+		}
+		if exists && cur.CredentialID != nil && *cur.CredentialID == c.ID {
+			var none *uuid.UUID
+			p.setCred = &none
+		}
+		return p, nil
+	}, nil)
+	if err != nil {
+		answerListError(w, r, "retire list source credential", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) noteListCredMasked(name string) {
+	s.listCreds.mu.Lock()
+	defer s.listCreds.mu.Unlock()
+	if s.listCreds.masked == nil {
+		s.listCreds.masked = map[string]bool{}
+	}
+	s.listCreds.masked[name] = true
+}
+
+func (s *Server) listCredMasked(name string) bool {
+	s.listCreds.mu.Lock()
+	defer s.listCreds.mu.Unlock()
+	return s.listCreds.masked[name]
+}
+
+// evictListCredMask retires a version's mask. Its values stay masked until the registry's own sweep drops them
+// after RunSecretGrace. A failed evict is retried by the reconcile.
+func (s *Server) evictListCredMask(name string) {
+	if err := s.cfg.MaskRegistry.EvictGlobal("", name, s.cfg.Now()); err != nil {
+		slog.Warn("wardynd: could not retire a list source credential's mask", slog.Any("err", err))
+		return
+	}
+	s.listCreds.mu.Lock()
+	defer s.listCreds.mu.Unlock()
+	delete(s.listCreds.masked, name)
+	if s.listCreds.evicted == nil {
+		s.listCreds.evicted = map[string]bool{}
+	}
+	s.listCreds.evicted[name] = true
+}
+
+// reconcileListSourceCredentials is the version sweep and the mask reconcile. Its membership is the version table.
+// It retires a writing version past its put_deadline and a staged one older than an hour that no pending change
+// names; keeps every writing, staged and active version masked; retires the mask of every retired one; and deletes
+// a retired version's secret an hour past both its retirement and its put_deadline, then records that.
+func (s *Server) reconcileListSourceCredentials(ctx context.Context) error {
+	var creds []types.EgressListCredential
+	var dbNow time.Time
+	if err := s.cfg.Store.DryRunGovernance(ctx, func(q store.Querier) (err error) {
+		creds, dbNow, err = store.ListEgressListCredentialsSweepQ(ctx, q)
+		return err
+	}); err != nil {
+		return err
+	}
+	named, err := s.heldListCredentials(ctx)
+	if err != nil {
+		return err
+	}
+	sec, haveSecrets := s.serviceGrantOperatorSecrets()
+	for _, c := range creds {
+		switch {
+		case c.State == types.ListCredentialWriting && dbNow.After(c.PutDeadline),
+			c.State == types.ListCredentialStaged && dbNow.Sub(c.CreatedAt) > listCredStagedMaxAge && !named[c.ID]:
+			if err := s.sweepRetireCred(ctx, c); err != nil {
+				return err
+			}
+			c.State = types.ListCredentialRetired
+			c.RetiredAt = &dbNow
+		}
+		if c.State != types.ListCredentialRetired {
+			if haveSecrets && !s.listCredMasked(c.SecretName) {
+				s.remaskListCred(ctx, sec, c)
+			}
+			continue
+		}
+		if !s.listCreds.evictedName(c.SecretName) {
+			s.evictListCredMask(c.SecretName)
+		}
+		due := c.PutDeadline
+		if c.RetiredAt != nil && c.RetiredAt.After(due) {
+			due = *c.RetiredAt
+		}
+		if !haveSecrets || c.SecretDeletedAt != nil || !dbNow.After(due.Add(RunSecretGrace)) {
+			continue
+		}
+		if err := sec.Delete(ctx, c.SecretName); err != nil && !errors.Is(err, secretstore.ErrNotFound) {
+			slog.WarnContext(ctx, "api: a retired list source credential's secret could not be deleted; retried next sweep", slog.Any("err", err))
+			continue
+		}
+		if err := s.writeGovernance(ctx, func(q store.Querier) error {
+			return store.MarkEgressListCredentialSecretDeletedQ(ctx, q, c.ID)
+		}); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *listCredRuntime) evictedName(name string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.evicted[name]
+}
+
+// sweepRetireCred retires one version as the system actor, with its row prepared before the transaction.
+func (s *Server) sweepRetireCred(ctx context.Context, c types.EgressListCredential) error {
+	row, err := s.prepareCredRow(ctx, systemListActor, listCredRetireAction, c.SourceName,
+		map[string]any{"credential_id": c.ID.String(), "was_state": c.State, "cause": "sweep"})
+	if err != nil {
+		return err
+	}
+	err = s.writeGovernance(ctx, func(q store.Querier) error {
+		return store.TransitionListCredentialQ(ctx, q, c.ID, []string{c.State}, types.ListCredentialRetired, row)
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		return nil // it moved on since the read; the next sweep sees it as it is
+	}
+	if err == nil {
+		s.emitListAudit(ctx, *row)
+	}
+	return err
+}
+
+// remaskListCred reads a live version this process has not masked and masks it. A writing version's secret may not
+// exist yet; its writer masked it itself.
+func (s *Server) remaskListCred(ctx context.Context, sec secretstore.Store, c types.EgressListCredential) {
+	gen := s.serviceGrantMaskGeneration(ctx)
+	raw, err := sec.Get(secretstore.WithPurpose(ctx, secretstore.PurposeEgressListMask), c.SecretName)
+	if err != nil {
+		if !errors.Is(err, secretstore.ErrNotFound) {
+			slog.WarnContext(ctx, "api: a list source credential could not be read to mask it; retried next sweep", slog.Any("err", err))
+		}
+		return
+	}
+	var blob listCredBlob
+	if json.Unmarshal(raw, &blob) != nil || blob.Token == "" {
+		return
+	}
+	if err := s.cfg.MaskRegistry.AddGlobal(gen, "", c.SecretName, s.cfg.Now(), []byte(blob.Token)); err != nil {
+		slog.WarnContext(ctx, "api: a list source credential could not be masked; retried next sweep", slog.Any("err", err))
+		return
+	}
+	s.noteListCredMasked(c.SecretName)
+}
+
+// heldListCredentials is the versions pending list-source changes name, which the sweep keeps.
+func (s *Server) heldListCredentials(ctx context.Context) (map[uuid.UUID]bool, error) {
+	changes, err := s.cfg.Store.ListGovernanceChanges(ctx, types.GovernanceChangePending)
+	if err != nil {
+		return nil, err
+	}
+	out := map[uuid.UUID]bool{}
+	for _, ch := range changes {
+		if ch.TargetKind != govKindEgressListSource {
+			continue
+		}
+		var held listSourceChange
+		if decodeHeldPayload(ch.Payload, &held) == nil && held.Body != nil && held.Body.CredentialID != nil {
+			out[*held.Body.CredentialID] = true
+		}
+	}
+	return out, nil
+}
+
+// listCredRuntime is this process's note of the version secrets it has masked and retired.
+type listCredRuntime struct {
+	mu      sync.Mutex
+	masked  map[string]bool
+	evicted map[string]bool
+}

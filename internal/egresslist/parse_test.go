@@ -41,6 +41,23 @@ func TestParseLinesAndReasons(t *testing.T) {
 	}
 }
 
+// A leading byte order mark is dropped, so the first line parses and the list hashes as it does without one. A mark
+// anywhere else stays part of its line, which is then parse_invalid.
+func TestParseLeadingByteOrderMark(t *testing.T) {
+	with, err := Parse([]byte("\ufeffa.example\nb.example\n"), KnobAllowed, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	without, err := Parse([]byte("a.example\nb.example\n"), KnobAllowed, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(with.Entries, without.Entries) || with.Revision != without.Revision {
+		t.Errorf("with a mark = %q %s, want %q %s", with.Entries, with.Revision, without.Entries, without.Revision)
+	}
+	wantParseFailure(t, "a.example\n\ufeffb.example\n", KnobAllowed, ClassParseInvalid, 2)
+}
+
 // Trailing junk, a bad entry, a bad reason, a duplicate, a NUL and invalid UTF-8 are parse_invalid at their line.
 func TestParseRefusals(t *testing.T) {
 	wantParseFailure(t, "a.example\nb.example junk\n", KnobAllowed, ClassParseInvalid, 2)

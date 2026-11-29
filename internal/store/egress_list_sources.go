@@ -445,15 +445,16 @@ func ListEgressListCredentialsQ(ctx context.Context, q Querier, sourceName strin
 }
 
 // TransitionListCredentialQ moves a credential version to state to, only from a state in from (never retired), and
-// sets retired_at when to is retired. No row changed is ErrNotFound and writes no audit row. Only after the change
-// does it prepare ev and append the prepared row on q's own transaction: q must be a pgx.Tx, which is checked
-// before any statement (appending an audit row takes the chain lock on a transaction).
-func TransitionListCredentialQ(ctx context.Context, q Querier, id uuid.UUID, from []string, to string, ev types.AuditEvent, prepare func(context.Context, types.AuditEvent) (types.AuditEvent, error)) error {
+// sets retired_at when to is retired. No row changed is ErrNotFound and appends nothing. Only after the change does
+// it append ev, prepared before the transaction took its locks, on q's own transaction (q must be a pgx.Tx, checked
+// before any statement); nothing in it reads the pool. A nil ev appends no row.
+func TransitionListCredentialQ(ctx context.Context, q Querier, id uuid.UUID, from []string, to string, ev *types.AuditEvent) error {
 	if slices.Contains(from, types.ListCredentialRetired) {
 		return errors.New("store: a retired credential version never changes state")
 	}
-	if _, ok := q.(pgx.Tx); !ok || prepare == nil {
-		return errors.New("store: a credential version change appends its audit row on its own transaction, prepared")
+	tx, ok := q.(pgx.Tx)
+	if !ok {
+		return errors.New("store: a credential version change appends its audit row on its own transaction")
 	}
 	tag, err := q.Exec(ctx, `UPDATE egress_list_credentials SET state = $2::text,
 		retired_at = CASE WHEN $2::text = 'retired' THEN now() ELSE retired_at END
@@ -464,7 +465,37 @@ func TransitionListCredentialQ(ctx context.Context, q Querier, id uuid.UUID, fro
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
-	return appendPreparedAuditTx(ctx, q, &ev, prepare)
+	if ev == nil {
+		return nil
+	}
+	return InsertAuditEventTx(ctx, tx, ev)
+}
+
+// ListEgressListCredentialsSweepQ is the version sweep's read: every version not yet done with (not retired, or
+// retired with its secret not yet deleted), by created_at, id, and the database's clock.
+func ListEgressListCredentialsSweepQ(ctx context.Context, q Querier) ([]types.EgressListCredential, time.Time, error) {
+	var now time.Time
+	if err := q.QueryRow(ctx, `SELECT now()`).Scan(&now); err != nil {
+		return nil, time.Time{}, fmt.Errorf("store: read the database clock: %w", err)
+	}
+	out, err := collect(ctx, q, "list", "egress list credentials", `SELECT `+egressListCredentialCols+`
+		FROM egress_list_credentials WHERE state <> 'retired' OR secret_deleted_at IS NULL ORDER BY created_at, id`,
+		nil, scanEgressListCredential)
+	return out, now, err
+}
+
+// MarkEgressListCredentialSecretDeletedQ records that a retired version's secret is gone. The row is kept as
+// history. ErrNotFound when no retired row with the id still names a secret.
+func MarkEgressListCredentialSecretDeletedQ(ctx context.Context, q Querier, id uuid.UUID) error {
+	tag, err := q.Exec(ctx, `UPDATE egress_list_credentials SET secret_deleted_at = now()
+		WHERE id = $1 AND state = 'retired' AND secret_deleted_at IS NULL`, id)
+	if err != nil {
+		return fmt.Errorf("store: mark an egress list credential's secret deleted: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // AppendPreparedAuditQ appends ev, already prepared before the transaction took its locks, on q's own transaction:

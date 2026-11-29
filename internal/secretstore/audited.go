@@ -42,6 +42,11 @@ const (
 	// PurposeBuildFiles names the read of the person's own Azure DevOps credential for a repository draft's root files.
 	PurposeBuildFiles Purpose = "build-files"
 	PurposeStatus     Purpose = "status"
+	// PurposeEgressListRefresh names the read of a list source's Azure DevOps credential version for a fetch: the
+	// refresh, a source write's fetch and a held approval's fetch.
+	PurposeEgressListRefresh Purpose = "egress-list-refresh"
+	// PurposeEgressListMask names the mask reconcile's read of a version this process has not masked yet.
+	PurposeEgressListMask Purpose = "egress-list-mask"
 
 	// PurposeRunnerResident names a dispatch read of a runner_resident value,
 	// handed to the run's runner. Its site records the secret.read itself

@@ -17,9 +17,11 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/egresslist"
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -45,11 +47,24 @@ type listState struct {
 	boundary types.Boundary
 	limit    int
 	sources  []types.EgressListSource
+	// creds is the credential versions of the one source name the read was for; site is the site config, read
+	// for an Azure DevOps destination's resolution, which a commit compares by fingerprint, not by hash.
+	creds []types.EgressListCredential
+	site  types.SiteConfig
 }
 
-func readListStateQ(ctx context.Context, q store.Querier) (listState, error) {
+// readListStateQ reads the state on q. name, when set, also reads that source name's credential versions.
+func readListStateQ(ctx context.Context, q store.Querier, name string) (listState, error) {
 	var st listState
 	var err error
+	if name != "" {
+		if st.creds, err = store.ListEgressListCredentialsQ(ctx, q, name); err != nil {
+			return st, err
+		}
+	}
+	if st.site, err = store.GetSiteConfigQ(ctx, q); err != nil {
+		return st, err
+	}
 	if st.units, err = store.ListGovernanceUnitsQ(ctx, q); err != nil {
 		return st, err
 	}
@@ -64,10 +79,10 @@ func readListStateQ(ctx context.Context, q store.Querier) (listState, error) {
 }
 
 // readListState reads the state with no lock held.
-func (s *Server) readListState(ctx context.Context) (listState, error) {
+func (s *Server) readListState(ctx context.Context, name string) (listState, error) {
 	var st listState
 	err := s.cfg.Store.DryRunGovernance(ctx, func(q store.Querier) (err error) {
-		st, err = readListStateQ(ctx, q)
+		st, err = readListStateQ(ctx, q, name)
 		return err
 	})
 	return st, err
@@ -96,6 +111,14 @@ func (st listState) hash() string {
 	for _, src := range st.sources {
 		sources = append(sources, sourceState{src.ID, src.Generation, src.Revision, src.CredentialID, src.Bindings})
 	}
+	type credState struct {
+		ID    uuid.UUID `json:"id"`
+		State string    `json:"state"`
+	}
+	creds := make([]credState, 0, len(st.creds))
+	for _, c := range st.creds {
+		creds = append(creds, credState{c.ID, c.State})
+	}
 	return computeETag(struct {
 		Units          []types.GovernanceUnit `json:"units"`
 		UnitStamps     []unitStamps           `json:"unit_stamps"`
@@ -103,7 +126,8 @@ func (st listState) hash() string {
 		BoundaryStamps types.ListStamps       `json:"boundary_stamps"`
 		Limit          int                    `json:"limit"`
 		Sources        []sourceState          `json:"sources"`
-	}{st.units, stamps, st.boundary, st.boundary.ListStamps, st.limit, sources})
+		Creds          []credState            `json:"creds"`
+	}{st.units, stamps, st.boundary, st.boundary.ListStamps, st.limit, sources, creds})
 }
 
 func (st listState) source(name string) (types.EgressListSource, bool) {
@@ -138,6 +162,39 @@ type listPlan struct {
 	// targets and repaired name the materialized targets (a unit id or "boundary") for the source's rows.
 	targets, repaired []string
 	touchesBoundary   bool
+	// credName is the source name whose credential versions the commit re-reads; credSteps are the version
+	// transitions it runs, in order, each with its prepared row; setCred, when set, points the source at a version
+	// (a nil *setCred clears it). fence is what an Azure DevOps fetch relied on. evict names the secrets whose masks
+	// retire after the commit.
+	credName  string
+	credSteps []listCredStep
+	setCred   **uuid.UUID
+	fence     *listFence
+	evict     []string
+}
+
+// listCredStep is one credential version transition of a plan.
+type listCredStep struct {
+	id   uuid.UUID
+	from []string
+	to   string
+	row  *types.AuditEvent
+}
+
+// listFence is what an Azure DevOps fetch relied on: the destination as it resolved and the version it read.
+// needActive holds the version to the active state (a refresh).
+type listFence struct {
+	fp         listFingerprint
+	credID     uuid.UUID
+	needActive bool
+}
+
+// listFenceError is a commit that found the destination or the version changed since its fetch. Nothing was
+// written. class is ado_row_missing, credential_destination_changed or source_changed.
+type listFenceError struct{ class string }
+
+func (e *listFenceError) Error() string {
+	return "api: a list source's fetch is fenced off: " + e.class
 }
 
 type listContent struct {
@@ -185,7 +242,9 @@ func (s *Server) prepareListRow(ctx context.Context, ev types.AuditEvent) (types
 	if s.cfg.RunnerAuditPrepare == nil {
 		return types.AuditEvent{}, errListAudit
 	}
-	out, err := s.cfg.RunnerAuditPrepare(ctx, s.stampAuditEvent(ctx, ev))
+	ev = s.stampAuditEvent(ctx, ev)
+	ev.Data = audit.StampDryRun(ctx, ev.Data)
+	out, err := s.cfg.RunnerAuditPrepare(ctx, ev)
 	if err != nil {
 		return types.AuditEvent{}, fmt.Errorf("%w: %w", errListAudit, err)
 	}
@@ -212,6 +271,9 @@ func (e *targetRefused) Error() string { return egresslist.ClassTargetRefused + 
 // never held, and gets its ordinary write row with list_source and list_revision. A refusal is *targetRefused.
 func (s *Server) materializeListSource(ctx context.Context, st *listState, p *listPlan, a listActor, src types.EgressListSource,
 	list egresslist.List, bindings []types.EgressListBinding) error {
+	// Each built unit replaces its entry in st.units. The slice is the caller's read too, which a refused target
+	// plans its failure on and hashes, so the builds go into a copy.
+	st.units = slices.Clone(st.units)
 	stamp := types.ListStamp{SourceID: src.ID, Source: src.Name, Revision: list.Revision}
 	ordered := slices.Clone(bindings)
 	depth := map[uuid.UUID]int{}
@@ -462,14 +524,59 @@ func (s *Server) commitListPlan(ctx context.Context, q store.Querier, p *listPla
 	if exists != p.exists || (exists && cur.Generation != p.gen) {
 		return errListMoved
 	}
-	st, err := readListStateQ(ctx, q)
+	if err := lockListCreds(ctx, q, p); err != nil {
+		return err
+	}
+	st, err := readListStateQ(ctx, q, p.credName)
 	if err != nil {
+		return err
+	}
+	if err := checkListFence(st, p.fence); err != nil {
 		return err
 	}
 	if st.hash() != p.state {
 		return errListMoved
 	}
 	return s.writeListPlan(ctx, q, p, by)
+}
+
+// lockListCreds locks the version rows a plan changes or relied on, FOR UPDATE in id order (lock order step 5).
+func lockListCreds(ctx context.Context, q store.Querier, p *listPlan) error {
+	var ids []uuid.UUID
+	for _, st := range p.credSteps {
+		ids = append(ids, st.id)
+	}
+	if p.fence != nil {
+		ids = append(ids, p.fence.credID)
+	}
+	slices.SortFunc(ids, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
+	for _, id := range slices.Compact(ids) {
+		if _, err := store.GetEgressListCredentialForUpdateQ(ctx, q, id); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkListFence compares what an Azure DevOps fetch relied on with the state read under the door lock: the
+// destination resolved again from the site config, and the version it read.
+func checkListFence(st listState, f *listFence) error {
+	if f == nil {
+		return nil
+	}
+	i := slices.IndexFunc(st.creds, func(c types.EgressListCredential) bool { return c.ID == f.credID })
+	if i < 0 || (f.needActive && st.creds[i].State != types.ListCredentialActive) || st.creds[i].State == types.ListCredentialRetired {
+		return &listFenceError{class: egresslist.ClassSourceChanged}
+	}
+	c := st.creds[i]
+	fp, class := resolveListADO(st.site, c.ProviderRow, f.fp.RepoURL)
+	switch {
+	case class == egresslist.ClassADORowMissing:
+		return &listFenceError{class: class}
+	case class != "" || fp != f.fp:
+		return &listFenceError{class: egresslist.ClassCredentialDestinationChanged}
+	}
+	return nil
 }
 
 // writeListPlan runs the planned writes and the prepared inserts, under the locks commitListPlan took.
@@ -499,6 +606,18 @@ func (s *Server) writeListPlan(ctx context.Context, q store.Querier, p *listPlan
 			return err
 		}
 	}
+	for _, st := range p.credSteps {
+		if err := store.TransitionListCredentialQ(ctx, q, st.id, st.from, st.to, st.row); errors.Is(err, store.ErrNotFound) {
+			return errListMoved // the version changed state since the plan read it
+		} else if err != nil {
+			return err
+		}
+	}
+	if p.setCred != nil {
+		if err := store.SetEgressListSourceCredentialQ(ctx, q, p.sourceID, *p.setCred); err != nil {
+			return err
+		}
+	}
 	if p.boundary != nil {
 		if _, err := store.PutBoundaryQ(ctx, q, *p.boundary, by); err != nil {
 			return err
@@ -524,14 +643,33 @@ func (s *Server) writeListPlan(ctx context.Context, q store.Querier, p *listPlan
 	return nil
 }
 
-// emitListRows sends a committed plan's prepared rows to the store's sink.
-func (s *Server) emitListRows(ctx context.Context, p *listPlan) {
+// afterListCommit sends a committed plan's prepared rows to the store's sink and retires the masks of the
+// versions it retired (their values stay masked through the registry's grace).
+func (s *Server) afterListCommit(ctx context.Context, p *listPlan) {
+	if p == nil {
+		return
+	}
+	for _, name := range p.evict {
+		s.evictListCredMask(name)
+	}
+	var rows []types.AuditEvent
+	rows = append(rows, p.rows...)
+	for _, st := range p.credSteps {
+		if st.row != nil {
+			rows = append(rows, *st.row)
+		}
+	}
+	s.emitListAudit(ctx, rows...)
+}
+
+// emitListAudit sends prepared rows, already committed, to the store's sink.
+func (s *Server) emitListAudit(ctx context.Context, rows ...types.AuditEvent) {
 	st, ok := s.cfg.Store.(store.ListSourceStore)
-	if !ok || p == nil {
+	if !ok {
 		return
 	}
 	if sink := st.ListSourceSIEM(); sink != nil {
-		for _, ev := range p.rows {
+		for _, ev := range rows {
 			_ = sink.Emit(context.WithoutCancel(ctx), ev)
 		}
 	}
@@ -561,7 +699,7 @@ func (s *Server) runListPlan(ctx context.Context, by string, door bool, plan fun
 		if err != nil {
 			return nil, err
 		}
-		s.emitListRows(ctx, p)
+		s.afterListCommit(ctx, p)
 		return p, nil
 	}
 }

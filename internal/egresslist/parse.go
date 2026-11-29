@@ -42,8 +42,9 @@ type List struct {
 // appear once. An allowed list holds at most types.MaxAllowedDomainsPerSpec entries, and an entry that
 // egressreason.NeedsReason under patterns must carry a reason (reason_required). A denied list holds at most
 // MaxDeniedListEntries entries; its reasons are kept here but not stored on a target. No entries is
-// empty_list.
+// empty_list. A leading UTF-8 byte order mark, which some editors write, is dropped.
 func Parse(body []byte, knob Knob, patterns []string) (List, error) {
+	body = bytes.TrimPrefix(body, []byte("\xef\xbb\xbf"))
 	limit := map[Knob]int{KnobAllowed: types.MaxAllowedDomainsPerSpec, KnobDenied: MaxDeniedListEntries}[knob]
 	if limit == 0 {
 		return List{}, failure(ClassParseInvalid)

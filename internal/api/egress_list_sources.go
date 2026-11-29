@@ -93,10 +93,23 @@ func (s *Server) normalizeListSourceBody(b listSourceBody) (listSourceBody, erro
 		if _, ok := s.cfg.GitHubBranches.(listFileReader); !ok {
 			return invalid(egresslist.ClassGitHubNotConfigured)
 		}
+	case types.EgressListKindAzureDevOps:
+		if b.URL != "" {
+			return invalid("an azure_devops source takes provider_row, repo, ref, path and credential_id")
+		}
+		if b.ProviderRow == "" || !controlCharFree(b.ProviderRow) || !strings.HasPrefix(b.Repo, "https://") || !controlCharFree(b.Repo) {
+			return invalid("provider_row and repo: the Azure DevOps provider row and the repository's https URL")
+		}
+		if !listFilePathOK(b.Path) || (b.Ref != "" && !listRefOK(b.Ref)) {
+			return invalid("path or ref: a file path in the repository and an optional branch")
+		}
+		if b.CredentialID == nil {
+			return invalid("credential_id: an azure_devops source names the credential version it reads with")
+		}
 	default:
-		return invalid(`kind: use "https" or "github"`)
+		return invalid(`kind: use "https", "github" or "azure_devops"`)
 	}
-	if b.CredentialID != nil {
+	if b.CredentialID != nil && b.Kind != types.EgressListKindAzureDevOps {
 		return invalid("credential_id: only an azure_devops source takes one")
 	}
 	if b.RefreshIntervalS == 0 {
@@ -151,8 +164,17 @@ type listFileReader interface {
 	ReadFile(ctx context.Context, repo, ref, path string, maxBytes int) (broker.File, error)
 }
 
-// fetchListBody reads a source's file. The error is an *egresslist.Error: its class only.
-func (s *Server) fetchListBody(ctx context.Context, b listSourceBody) ([]byte, error) {
+// fetchListBody reads a source's file. The error is an *egresslist.Error: its class only. The fence is set for an
+// azure_devops source, whose reads ListSourceFetch never stands in for.
+func (s *Server) fetchListBody(ctx context.Context, name string, b listSourceBody) ([]byte, *listFence, error) {
+	if b.Kind == types.EgressListKindAzureDevOps {
+		return s.fetchADOBody(ctx, name, b)
+	}
+	raw, err := s.fetchPlainListBody(ctx, b)
+	return raw, nil, err
+}
+
+func (s *Server) fetchPlainListBody(ctx context.Context, b listSourceBody) ([]byte, error) {
 	if s.cfg.ListSourceFetch != nil {
 		return s.cfg.ListSourceFetch(ctx, b.Kind, b.URL, b.Repo, b.Ref, b.Path)
 	}
@@ -160,7 +182,7 @@ func (s *Server) fetchListBody(ctx context.Context, b listSourceBody) ([]byte, e
 	case types.EgressListKindHTTPS:
 		opts, err := s.listFetchOptions(ctx)
 		if err != nil {
-			return nil, err
+			return nil, &listStoreError{err}
 		}
 		return egresslist.FetchHTTPS(ctx, b.URL, opts)
 	case types.EgressListKindGitHub:
@@ -205,20 +227,30 @@ func (s *Server) listFetchOptions(ctx context.Context) (egresslist.FetchOptions,
 	return opts, nil
 }
 
-// fetchList fetches and parses a source. A failure is an *egresslist.Error; a store error is returned as it is.
-func (s *Server) fetchList(ctx context.Context, b listSourceBody) (egresslist.List, error) {
-	raw, err := s.fetchListBody(ctx, b)
+// listStoreError is a store read a fetch needed (its guard's configuration), returned as the store error it is and
+// never classed as a fetch failure.
+type listStoreError struct{ err error }
+
+func (e *listStoreError) Error() string { return e.err.Error() }
+func (e *listStoreError) Unwrap() error { return e.err }
+
+// fetchList fetches and parses source name's file. A failure is an *egresslist.Error; a store error is returned
+// as it is. The fence, set for azure_devops, comes back with a failure too.
+func (s *Server) fetchList(ctx context.Context, name string, b listSourceBody) (egresslist.List, *listFence, error) {
+	raw, fence, err := s.fetchListBody(ctx, name, b)
 	if err != nil {
 		var e *egresslist.Error
+		var se *listStoreError
 		if !errors.As(err, &e) {
-			if errors.Is(err, context.Canceled) {
-				return egresslist.List{}, err
+			if errors.Is(err, context.Canceled) || errors.As(err, &se) || b.Kind == types.EgressListKindAzureDevOps {
+				return egresslist.List{}, fence, err
 			}
-			return egresslist.List{}, egresslist.Classify(err)
+			return egresslist.List{}, fence, egresslist.Classify(err)
 		}
-		return egresslist.List{}, err
+		return egresslist.List{}, fence, err
 	}
-	return egresslist.Parse(raw, egresslist.Knob(b.Knob), s.cfg.EgressReasonPatterns)
+	list, err := egresslist.Parse(raw, egresslist.Knob(b.Knob), s.cfg.EgressReasonPatterns)
+	return list, fence, err
 }
 
 // listFetchRefusal is a failed fetch or parse as a write's refusal: status list_source_fetch_failed with the class.
@@ -226,12 +258,16 @@ func listFetchRefusal(status int, err error) *unitWriteError {
 	return writeRefusal(status, reasonListSourceFetchFailed, "the list could not be fetched or parsed: %s", err.Error())
 }
 
-// listDefinition is a stored source as the body that would write it, without the credential version, which is
-// what a held change's base hash names, so a same-destination rotation does not make it stale.
+// listDefinition is a stored source as the body that would write it. Its credential version is what a fetch reads
+// with; listDefinitionHash leaves it out of a held change's base hash, so a same-destination rotation does not make
+// the change stale.
 func listDefinition(src types.EgressListSource) listSourceBody {
 	b := listSourceBody{
 		Kind: src.Kind, Knob: src.Knob, URL: src.URL, Repo: src.Repo, ProviderRow: src.ProviderRow, Ref: src.Ref,
 		Path: src.Path, RefreshIntervalS: src.RefreshIntervalS, Bindings: []types.ListTarget{},
+	}
+	if b.Kind == types.EgressListKindAzureDevOps {
+		b.CredentialID = src.CredentialID // a fetch reads with it; the base hash leaves it out (listBaseHash)
 	}
 	for _, x := range src.Bindings {
 		b.Bindings = append(b.Bindings, x.ListTarget)
@@ -239,12 +275,19 @@ func listDefinition(src types.EgressListSource) listSourceBody {
 	return b
 }
 
-// listBaseHash is the hash a held change of name compares: the stored definition, or the absent marker.
+// listBaseHash is the hash a held change of name compares: the stored definition without its credential version,
+// or the absent marker.
 func listBaseHash(st listState, name string) string {
 	if cur, ok := st.source(name); ok {
-		return computeETag(listDefinition(cur))
+		return listDefinitionHash(cur)
 	}
 	return computeETag(nil)
+}
+
+func listDefinitionHash(cur types.EgressListSource) string {
+	def := listDefinition(cur)
+	def.CredentialID = nil
+	return computeETag(def)
 }
 
 // checkListBindings judges a body's bindings against the state: an existing unit that is not the Default unit and
@@ -292,8 +335,10 @@ func listHoldsBoundary(bs []types.EgressListBinding) bool {
 	return slices.ContainsFunc(bs, func(b types.EgressListBinding) bool { return b.Kind == types.ListTargetBoundary })
 }
 
-// dropStamps removes src's stamps for pairs from the state a plan builds on, as the commit's unbind will.
+// dropStamps removes src's stamps for pairs from the state a plan builds on, as the commit's unbind will. The units
+// change in a copy, as materializeListSource's do.
 func dropStamps(st *listState, srcID uuid.UUID, pairs []types.EgressListBinding) {
+	st.units = slices.Clone(st.units)
 	for _, b := range pairs {
 		drop := func(stamps types.ListStamps) types.ListStamps {
 			if cur, ok := stamps[b.Knob]; ok && cur.SourceID == srcID {
@@ -323,7 +368,8 @@ var systemListActor = listActor{actorType: types.ActorSystem, principal: "system
 
 // planListPut plans a source write from a read of the state: the source row, the binding change (WU3.11) and the
 // materialize of every added and kept pair.
-func (s *Server) planListPut(ctx context.Context, st listState, name string, b listSourceBody, list egresslist.List) (*listPlan, error) {
+func (s *Server) planListPut(ctx context.Context, st listState, name string, b listSourceBody, list egresslist.List,
+	fence *listFence, a listActor, held bool) (*listPlan, error) {
 	if err := checkListBindings(st, name, b); err != nil {
 		return nil, err
 	}
@@ -337,8 +383,11 @@ func (s *Server) planListPut(ctx context.Context, st listState, name string, b l
 	if !exists {
 		src.ID = uuid.New()
 	}
-	p := &listPlan{state: st.hash(), sourceID: src.ID, exists: exists, gen: cur.Generation, put: &src}
+	p := &listPlan{state: st.hash(), sourceID: src.ID, exists: exists, gen: cur.Generation, put: &src, credName: name, fence: fence}
 	p.touchesBoundary = listHoldsBoundary(cur.Bindings) || listHoldsBoundary(src.Bindings)
+	if err := s.planListCredential(ctx, st, p, a, cur, exists, b, held); err != nil {
+		return nil, err
+	}
 	removed := diffBindings(cur.Bindings, src.Bindings)
 	if err := s.planUnbind(ctx, st, p, systemListActor, src, removed, "binding_removed"); err != nil {
 		return nil, err
@@ -351,13 +400,20 @@ func (s *Server) planListPut(ctx context.Context, st listState, name string, b l
 }
 
 // planListDelete plans a source delete: every pair unbound with cause source_deleted, then the row removed.
-func (s *Server) planListDelete(ctx context.Context, st listState, name string) (*listPlan, error) {
+func (s *Server) planListDelete(ctx context.Context, st listState, name string, a listActor) (*listPlan, error) {
 	cur, ok := st.source(name)
 	if !ok {
 		return nil, store.ErrNotFound
 	}
-	p := &listPlan{state: st.hash(), sourceID: cur.ID, exists: true, gen: cur.Generation, del: true}
+	p := &listPlan{state: st.hash(), sourceID: cur.ID, exists: true, gen: cur.Generation, del: true, credName: name}
 	p.touchesBoundary = listHoldsBoundary(cur.Bindings)
+	for _, c := range st.creds {
+		if c.State == types.ListCredentialStaged || c.State == types.ListCredentialActive {
+			if err := s.planRetireCred(ctx, p, a, name, c); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if err := s.planUnbind(ctx, st, p, systemListActor, cur, cur.Bindings, "source_deleted"); err != nil {
 		return nil, err
 	}
@@ -390,12 +446,16 @@ func answerListError(w http.ResponseWriter, r *http.Request, what string, err er
 	var refusal *unitWriteError
 	var target *targetRefused
 	var lockErr *listLockError
+	var fenced *listFenceError
 	switch {
 	case errors.As(err, &refusal):
 		writeErrorReason(w, refusal.status, refusal.reason, refusal.msg)
 	case errors.As(err, &target):
 		writeErrorReason(w, http.StatusUnprocessableEntity, reasonListSourceFetchFailed,
 			"the list could not be written to its targets: "+target.Error())
+	case errors.As(err, &fenced):
+		writeErrorReason(w, http.StatusUnprocessableEntity, reasonListSourceFetchFailed,
+			"the source's destination changed while its list was fetched; nothing was written: "+fenced.class)
 	case errors.Is(err, errListAudit):
 		writeErrorReason(w, http.StatusServiceUnavailable, reasonAuditUnavailable, auditUnavailableMsg)
 	case errors.Is(err, errListMoved):
@@ -404,7 +464,7 @@ func answerListError(w http.ResponseWriter, r *http.Request, what string, err er
 	case errors.As(err, &lockErr):
 		writeLockRefused(w, r, lockErr.err)
 	case errors.Is(err, store.ErrNotFound):
-		writeErrorReason(w, http.StatusNotFound, reasonListSourceInvalid, "no such list source")
+		writeErrorReason(w, http.StatusNotFound, reasonListSourceInvalid, "no such list source, or no such credential version of it")
 	default:
 		writeServerError(w, r, what, err)
 	}
@@ -433,7 +493,21 @@ func (s *Server) handlePutListSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	list, err := s.fetchList(ctx, body)
+	if body.Kind == types.EgressListKindAzureDevOps {
+		// The version rule before the fetch: a version that is not staged for this source and its destination, or
+		// is not its active one, sends nothing.
+		st, err := s.readListState(ctx, name)
+		if err != nil {
+			writeServerError(w, r, "read list sources", err)
+			return
+		}
+		cur, exists := st.source(name)
+		if _, err := pickListCredential(st, cur, exists, body, false); err != nil {
+			answerListError(w, r, "write list source", err)
+			return
+		}
+	}
+	list, fence, err := s.fetchList(ctx, name, body)
 	if err != nil {
 		var fe *egresslist.Error
 		if errors.As(err, &fe) {
@@ -449,13 +523,13 @@ func (s *Server) handlePutListSource(w http.ResponseWriter, r *http.Request) {
 	}
 	var was string
 	p, err := s.runListPlan(ctx, principalFromRequest(r), true, func() (*listPlan, error) {
-		st, err := s.readListState(ctx)
+		st, err := s.readListState(ctx, name)
 		if err != nil {
 			return nil, err
 		}
 		cur, _ := st.source(name)
 		was = cur.Revision
-		return s.planListPut(ctx, st, name, body, list)
+		return s.planListPut(ctx, st, name, body, list, fence, requestListActor(r), false)
 	}, nil)
 	if err != nil {
 		answerListError(w, r, "write list source", err)
@@ -471,12 +545,18 @@ func (s *Server) handlePutListSource(w http.ResponseWriter, r *http.Request) {
 
 // holdListSource stores a validated write or delete as a pending change. body is nil for a delete.
 func (s *Server) holdListSource(w http.ResponseWriter, r *http.Request, name string, body *listSourceBody) {
-	st, err := s.readListState(r.Context())
+	st, err := s.readListState(r.Context(), name)
 	if err != nil {
 		writeServerError(w, r, "read list sources", err)
 		return
 	}
 	cur, exists := st.source(name)
+	if body != nil && body.Kind == types.EgressListKindAzureDevOps {
+		if _, err := pickListCredential(st, cur, exists, *body, false); err != nil {
+			answerListError(w, r, "write list source", err)
+			return
+		}
+	}
 	if body == nil && !exists {
 		answerListError(w, r, "delete list source", store.ErrNotFound)
 		return
@@ -490,6 +570,7 @@ func (s *Server) holdListSource(w http.ResponseWriter, r *http.Request, name str
 	var before, after, base any
 	if exists {
 		def := listDefinition(cur)
+		def.CredentialID = nil // the base hash leaves the version out (listDefinitionHash)
 		before, base = def, def
 	}
 	op := "delete"
@@ -520,12 +601,12 @@ func (s *Server) handleDeleteListSource(w http.ResponseWriter, r *http.Request) 
 	ctx := r.Context()
 	var cur types.EgressListSource
 	_, err := s.runListPlan(ctx, principalFromRequest(r), true, func() (*listPlan, error) {
-		st, err := s.readListState(ctx)
+		st, err := s.readListState(ctx, name)
 		if err != nil {
 			return nil, err
 		}
 		cur, _ = st.source(name)
-		return s.planListDelete(ctx, st, name)
+		return s.planListDelete(ctx, st, name, requestListActor(r))
 	}, nil)
 	if err != nil {
 		answerListError(w, r, "delete list source", err)
@@ -553,6 +634,7 @@ type listSourceView struct {
 	Knob             string            `json:"knob"`
 	URL              string            `json:"url,omitempty"`
 	Repo             string            `json:"repo,omitempty"`
+	ProviderRow      string            `json:"provider_row,omitempty"`
 	Ref              string            `json:"ref,omitempty"`
 	Path             string            `json:"path,omitempty"`
 	RefreshIntervalS int               `json:"refresh_interval_s"`
@@ -564,11 +646,17 @@ type listSourceView struct {
 	FailingSince     *time.Time        `json:"failing_since,omitempty"`
 	LastError        string            `json:"last_error,omitempty"`
 	Bindings         []listBindingView `json:"bindings"`
+	// CredentialID and Credentials are an azure_devops source's: its active version, and every version of the name
+	// not retired.
+	CredentialID *uuid.UUID     `json:"credential_id,omitempty"`
+	Credentials  []listCredView `json:"credentials,omitempty"`
 }
 
-func listSourceViewOf(st listState, src types.EgressListSource) listSourceView {
+// listSourceViewOf builds a source's view; creds is its name's versions (azure_devops only).
+func listSourceViewOf(st listState, src types.EgressListSource, creds []types.EgressListCredential) listSourceView {
 	v := listSourceView{
-		Name: src.Name, Kind: src.Kind, Knob: src.Knob, URL: src.URL, Repo: src.Repo, Ref: src.Ref, Path: src.Path,
+		Name: src.Name, Kind: src.Kind, Knob: src.Knob, URL: src.URL, Repo: src.Repo, ProviderRow: src.ProviderRow,
+		Ref: src.Ref, Path: src.Path,
 		RefreshIntervalS: src.RefreshIntervalS, Generation: src.Generation, Revision: src.Revision,
 		EntryCount: len(src.Entries), FetchedAt: src.FetchedAt, LastAttemptAt: src.LastAttemptAt,
 		FailingSince: src.FailingSince, LastError: src.LastError, Bindings: []listBindingView{},
@@ -585,25 +673,40 @@ func listSourceViewOf(st listState, src types.EgressListSource) listSourceView {
 		}
 		v.Bindings = append(v.Bindings, bv)
 	}
+	if src.Kind == types.EgressListKindAzureDevOps {
+		v.CredentialID, v.Credentials = src.CredentialID, []listCredView{}
+		for _, c := range creds {
+			if c.State != types.ListCredentialRetired {
+				v.Credentials = append(v.Credentials, listCredViewOf(c))
+			}
+		}
+	}
 	return v
 }
 
 // handleListListSources is GET /governance/list-sources: every source with its status and bindings.
 func (s *Server) handleListListSources(w http.ResponseWriter, r *http.Request) {
-	st, err := s.readListState(r.Context())
+	st, err := s.readListState(r.Context(), "")
 	if err != nil {
 		writeServerError(w, r, "read list sources", err)
 		return
 	}
 	out := make([]listSourceView, 0, len(st.sources))
 	for _, src := range st.sources {
-		out = append(out, listSourceViewOf(st, src))
+		var creds []types.EgressListCredential
+		if ls, ok := s.cfg.Store.(store.ListSourceStore); ok && src.Kind == types.EgressListKindAzureDevOps {
+			if creds, err = ls.ListEgressListCredentials(r.Context(), src.Name); err != nil {
+				writeServerError(w, r, "read list source credentials", err)
+				return
+			}
+		}
+		out = append(out, listSourceViewOf(st, src, creds))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"sources": out})
 }
 
 func (s *Server) writeListSource(w http.ResponseWriter, r *http.Request, name string) {
-	st, err := s.readListState(r.Context())
+	st, err := s.readListState(r.Context(), name)
 	if err != nil {
 		writeServerError(w, r, "read list source", err)
 		return
@@ -613,7 +716,7 @@ func (s *Server) writeListSource(w http.ResponseWriter, r *http.Request, name st
 		answerListError(w, r, "read list source", store.ErrNotFound)
 		return
 	}
-	writeJSON(w, http.StatusOK, listSourceViewOf(st, src))
+	writeJSON(w, http.StatusOK, listSourceViewOf(st, src, st.creds))
 }
 
 // unitListBinding is one knob of a unit a list source keeps, as GET /governance serves it.

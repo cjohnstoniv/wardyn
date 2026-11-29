@@ -24,13 +24,21 @@ import (
 )
 
 // listApproval is what the approval of a held list-source change fetched and planned before its locks, handed to
-// apply on the request context. fenceExists and fenceGen are the source as the fetch saw it.
+// apply on the request context. fenceExists, fenceID and fenceGen are the source as the fetch saw it; fetched is
+// whether the held definition was fetched at all (a write the precheck found stale is not).
 type listApproval struct {
 	change      listSourceChange
 	list        egresslist.List
+	fetched     bool
+	fence       *listFence // what an azure_devops fetch relied on
 	fenceExists bool
+	fenceID     uuid.UUID
 	fenceGen    int64
+	actor       listActor // the approver, whom the version rows name
 	plan        *listPlan // nil when the pre-lock read already found the change stale
+	// was is the source the plan was made from, which the commit held unchanged: its revision and bindings go in
+	// the decision's row.
+	was types.EgressListSource
 }
 
 type listApprovalKey struct{}
@@ -81,13 +89,14 @@ func (s *Server) prepareListApproval(w http.ResponseWriter, r *http.Request, hea
 	if err := decodeHeldPayload(head.Payload, &held); err != nil {
 		return nil, true
 	}
-	st, err := s.readListState(r.Context())
+	st, err := s.readListState(r.Context(), held.Name)
 	if err != nil {
 		writeServerError(w, r, "read list sources", err)
 		return nil, false
 	}
 	cur, exists := st.source(held.Name)
-	run = &listApproval{change: held, fenceExists: exists, fenceGen: cur.Generation}
+	run = &listApproval{change: held, fenceExists: exists, fenceID: cur.ID, fenceGen: cur.Generation,
+		actor: listActor{actorType: actorType, principal: principal}}
 	if held.Body == nil || listBaseHash(st, held.Name) != head.BaseHash {
 		return run, true // a delete fetches nothing; a stale definition goes stale at the decision
 	}
@@ -95,8 +104,15 @@ func (s *Server) prepareListApproval(w http.ResponseWriter, r *http.Request, hea
 	if err != nil {
 		return nil, true // apply refuses it as it no longer validates
 	}
+	if body.Kind == types.EgressListKindAzureDevOps {
+		c, err := pickListCredential(st, cur, exists, body, true)
+		if err != nil {
+			return run, true // the version rule already says stale: apply's own pick under the locks marks it
+		}
+		body.CredentialID = &c.ID
+	}
 	run.change.Body = &body
-	if run.list, err = s.fetchList(r.Context(), body); err != nil {
+	if run.list, run.fence, err = s.fetchList(r.Context(), held.Name, body); err != nil {
 		var fe *egresslist.Error
 		if !errors.As(err, &fe) {
 			writeServerError(w, r, "fetch list source", err)
@@ -105,24 +121,29 @@ func (s *Server) prepareListApproval(w http.ResponseWriter, r *http.Request, hea
 		writeErrorReason(w, http.StatusUnprocessableEntity, reasonListSourceFetchFailed, listFetchRefusal(http.StatusUnprocessableEntity, fe).msg)
 		return nil, false
 	}
+	run.fetched = true
 	return run, true
 }
 
 // planListApproval plans run from a fresh read, before any lock. A definition that no longer matches the base hash
 // gets no plan: apply then finds it stale under the locks.
 func (s *Server) planListApproval(ctx context.Context, run *listApproval, baseHash string) error {
-	st, err := s.readListState(ctx)
+	st, err := s.readListState(ctx, run.change.Name)
 	if err != nil {
 		return err
 	}
 	run.plan = nil
-	if listBaseHash(st, run.change.Name) != baseHash {
-		return nil
+	run.was, _ = st.source(run.change.Name)
+	if listBaseHash(st, run.change.Name) != baseHash || (run.change.Body != nil && !run.fetched) {
+		return nil // stale, or a write never fetched: apply decides under the locks
 	}
 	if run.change.Body == nil {
-		run.plan, err = s.planListDelete(ctx, st, run.change.Name)
+		run.plan, err = s.planListDelete(ctx, st, run.change.Name, run.actor)
 	} else {
-		run.plan, err = s.planListPut(ctx, st, run.change.Name, *run.change.Body, run.list)
+		run.plan, err = s.planListPut(ctx, st, run.change.Name, *run.change.Body, run.list, run.fence, run.actor, true)
+	}
+	if errors.Is(err, errStaleCredential) {
+		run.plan, err = nil, nil
 	}
 	return err
 }
@@ -159,7 +180,7 @@ func (s *Server) decideListSourceApproval(w http.ResponseWriter, r *http.Request
 			err = listDecisionRefusal(err)
 		}
 		if err == nil && run != nil {
-			s.emitListRows(r.Context(), run.plan)
+			s.afterListCommit(r.Context(), run.plan)
 		}
 		return out, true, err
 	}
@@ -187,41 +208,52 @@ func applyEgressListSourceChange(s *Server, r *http.Request, q store.Querier, ch
 		if err := store.LockGovernanceGraph(ctx, q); err != nil {
 			return govApplied{}, err
 		}
-		st, err := readListStateQ(ctx, q)
+		st, err := readListStateQ(ctx, q, held.Name)
 		if err != nil {
 			return govApplied{}, err
 		}
 		if listBaseHash(st, held.Name) != ch.BaseHash {
 			return govApplied{}, store.ErrGovernanceChangeStale
 		}
+		if held.Body != nil && held.Body.Kind == types.EgressListKindAzureDevOps {
+			cur, exists := st.source(held.Name)
+			if _, err := pickListCredential(st, cur, exists, *held.Body, true); errors.Is(err, errStaleCredential) {
+				return govApplied{}, store.ErrGovernanceChangeStale
+			}
+		}
+		if held.Body != nil && !run.fetched {
+			// The precheck found the definition stale and fetched nothing; it matches again now. No list was
+			// fetched for it, so none is applied.
+			return govApplied{}, listFenceRefusal(egresslist.ClassSourceChanged)
+		}
 		return govApplied{}, errListMoved
 	}
 	err := s.commitListPlan(ctx, q, run.plan, principalFromRequest(r), func(cur types.EgressListSource, exists bool) error {
 		base := computeETag(nil)
 		if exists {
-			base = computeETag(listDefinition(cur))
+			base = listDefinitionHash(cur)
 		}
 		if base != ch.BaseHash {
 			return store.ErrGovernanceChangeStale
 		}
-		if exists != run.fenceExists || (exists && cur.Generation != run.fenceGen) {
+		if exists != run.fenceExists || (exists && (cur.ID != run.fenceID || cur.Generation != run.fenceGen)) {
 			return listFenceRefusal(egresslist.ClassSourceChanged)
 		}
 		return nil
 	})
+	var fenced *listFenceError
+	if errors.As(err, &fenced) {
+		return govApplied{}, listFenceRefusal(fenced.class)
+	}
 	if err != nil {
 		return govApplied{}, err
 	}
 	if held.Body == nil {
-		var bindings []types.ListTarget
-		for _, b := range run.plan.unbinds {
-			bindings = append(bindings, b.ListTarget)
-		}
 		return govApplied{action: listSourceDeleteAction, target: held.Name,
-			data: map[string]any{"name": held.Name, "bindings": bindings}}, nil
+			data: map[string]any{"name": held.Name, "bindings": listDefinition(run.was).Bindings, "revision": run.was.Revision}}, nil
 	}
 	return govApplied{action: listSourceWriteAction, target: held.Name,
-		data: listWriteData(held.Name, *run.change.Body, run.plan.gen+1, run.list.Revision, "")}, nil
+		data: listWriteData(held.Name, *run.change.Body, run.plan.gen+1, run.list.Revision, run.was.Revision)}, nil
 }
 
 // targetCurrent reports whether a bound target already holds list under stamp: its stamp, its knob's entries and,
@@ -277,7 +309,11 @@ func entryDiff(stored []types.EgressListEntry, list egresslist.List) (added, rem
 // with no status change.
 func (s *Server) refreshListSource(ctx context.Context, src types.EgressListSource) error {
 	def := listDefinition(src)
-	list, err := s.fetchList(ctx, def)
+	ado := src.Kind == types.EgressListKindAzureDevOps
+	list, fence, err := s.fetchList(ctx, src.Name, def)
+	if fence != nil {
+		fence.needActive = true
+	}
 	class := ""
 	if err != nil {
 		var fe *egresslist.Error
@@ -287,8 +323,8 @@ func (s *Server) refreshListSource(ctx context.Context, src types.EgressListSour
 		class = fe.Class
 		slog.WarnContext(ctx, "api: a list source could not be refreshed", slog.String("name", src.Name), slog.String("class", class))
 	}
-	_, err = s.runListPlan(ctx, "system", false, func() (*listPlan, error) {
-		st, err := s.readListState(ctx)
+	_, err = s.runListPlan(ctx, "system", ado, func() (*listPlan, error) {
+		st, err := s.readListState(ctx, src.Name)
 		if err != nil {
 			return nil, err
 		}
@@ -299,16 +335,38 @@ func (s *Server) refreshListSource(ctx context.Context, src types.EgressListSour
 		}
 		cur := st.sources[i]
 		if class != "" {
-			return s.planListFailure(ctx, st, cur, class)
+			return fenced(s.planListFailure(ctx, st, cur, class))(fence)
 		}
 		p, err := s.planListContent(ctx, st, cur, list)
 		var target *targetRefused
 		if errors.As(err, &target) {
-			return s.planListFailure(ctx, st, cur, target.Error())
+			return fenced(s.planListFailure(ctx, st, cur, target.Error()))(fence)
+		}
+		if p != nil {
+			p.fence = fence
 		}
 		return p, err
 	}, nil)
+	var fe *listFenceError
+	if errors.As(err, &fe) {
+		slog.DebugContext(ctx, "api: a list source's destination changed during its refresh; the result is dropped",
+			slog.String("name", src.Name), slog.String("class", fe.class))
+		return nil
+	}
+	if errors.Is(err, errListMoved) {
+		slog.WarnContext(ctx, "api: a list source refresh kept meeting changes; it is retried at its next interval", slog.String("name", src.Name))
+	}
 	return err
+}
+
+// fenced sets the fence on a planned refresh.
+func fenced(p *listPlan, err error) func(*listFence) (*listPlan, error) {
+	return func(f *listFence) (*listPlan, error) {
+		if p != nil {
+			p.fence = f
+		}
+		return p, err
+	}
 }
 
 func sameUUIDPtr(a, b *uuid.UUID) bool {
@@ -316,7 +374,8 @@ func sameUUIDPtr(a, b *uuid.UUID) bool {
 }
 
 func newRefreshPlan(st listState, cur types.EgressListSource) *listPlan {
-	return &listPlan{state: st.hash(), sourceID: cur.ID, exists: true, gen: cur.Generation, touchesBoundary: listHoldsBoundary(cur.Bindings)}
+	return &listPlan{state: st.hash(), sourceID: cur.ID, exists: true, gen: cur.Generation, touchesBoundary: listHoldsBoundary(cur.Bindings),
+		credName: cur.Name}
 }
 
 // planListFailure records a failed attempt. A row is written only on entering failing.

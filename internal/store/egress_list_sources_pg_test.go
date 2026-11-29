@@ -358,8 +358,6 @@ func TestPG_TransitionListCredential(t *testing.T) {
 	}
 	action := "governance.list_source.credential." + uuid.NewString()
 	ev := types.AuditEvent{ID: uuid.New(), Time: time.Now().UTC(), ActorType: types.ActorSystem, Actor: "ann", Action: action, Outcome: "success"}
-	prepared := 0
-	prepare := func(_ context.Context, e types.AuditEvent) (types.AuditEvent, error) { prepared++; return e, nil }
 	auditRows := func() int {
 		var n int
 		if err := pool.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE action = $1`, action).Scan(&n); err != nil {
@@ -367,41 +365,41 @@ func TestPG_TransitionListCredential(t *testing.T) {
 		}
 		return n
 	}
-	run := func(from []string, to string) error {
+	run := func(from []string, to string, ev *types.AuditEvent) error {
 		tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = store.TransitionListCredentialQ(ctx, tx, c.ID, from, to, ev, prepare)
+		err = store.TransitionListCredentialQ(ctx, tx, c.ID, from, to, ev)
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			return err
 		}
 		return tx.Commit(ctx)
 	}
-	if err := run([]string{"staged"}, "active"); !errors.Is(err, store.ErrNotFound) {
+	if err := run([]string{"staged"}, "active", &ev); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("a from-state miss = %v, want ErrNotFound", err)
 	}
-	if n := auditRows(); n != 0 || prepared != 0 {
-		t.Fatalf("a miss left %d audit rows and %d prepares, want none", n, prepared)
+	if n := auditRows(); n != 0 {
+		t.Fatalf("a miss left %d audit rows, want none", n)
 	}
-	if err := run([]string{"retired", "writing"}, "staged"); err == nil || errors.Is(err, store.ErrNotFound) {
+	if err := run([]string{"retired", "writing"}, "staged", &ev); err == nil || errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("a from holding retired = %v, want a refusal", err)
 	}
-	if err := run([]string{"writing"}, "staged"); err != nil {
+	if err := run([]string{"writing"}, "staged", &ev); err != nil {
 		t.Fatal(err)
 	}
-	if n := auditRows(); n != 1 || prepared != 1 {
-		t.Fatalf("a hit left %d audit rows and %d prepares, want one each", n, prepared)
+	if n := auditRows(); n != 1 {
+		t.Fatalf("a hit left %d audit rows, want one", n)
 	}
-	if err := run([]string{"staged"}, "retired"); err != nil {
+	if err := run([]string{"staged"}, "retired", nil); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := store.GetEgressListCredentialForUpdateQ(ctx, pool, c.ID)
 	if got.State != types.ListCredentialRetired || got.RetiredAt == nil {
 		t.Fatalf("after retiring: %+v, want retired with retired_at", got)
 	}
-	if err := store.TransitionListCredentialQ(ctx, pool, c.ID, []string{"writing"}, "staged", ev, prepare); err == nil {
+	if err := store.TransitionListCredentialQ(ctx, pool, c.ID, []string{"writing"}, "staged", &ev); err == nil {
 		t.Fatal("a transition on a pool (not a transaction) must be refused")
 	}
 

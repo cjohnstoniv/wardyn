@@ -320,14 +320,19 @@ func TestListSourceHeldApply(t *testing.T) {
 		t.Fatal("a moved approval wrote something")
 	}
 	e.moving(1)
+	e.files.bodies["https://lists.example.com/allow.txt"] = "c.example\nd.example\n"
+	calls := e.files.calls
 	if w := e.call(e.bob, http.MethodPost, approve, ""); w.Code != http.StatusOK {
 		t.Fatalf("approve = %d %s", w.Code, w.Body)
+	}
+	if e.files.calls != calls+1 {
+		t.Fatalf("the approval fetched %d times, want once", e.files.calls-calls)
 	}
 	if _, ok := e.source(); !ok || len(e.listRows()) != 1 || len(e.rows(listSourceWriteAction)) != 1 {
 		t.Fatalf("approved: target rows %d, write rows %d, want 1 each", len(e.listRows()), len(e.rows(listSourceWriteAction)))
 	}
-	if u := e.profile(e.unit.ID); !slices.Equal(u.Ceiling.AllowedDomains, []string{"a.example", "b.example"}) {
-		t.Fatalf("unit = %q, want the list", u.Ceiling.AllowedDomains)
+	if u := e.profile(e.unit.ID); !slices.Equal(u.Ceiling.AllowedDomains, []string{"c.example", "d.example"}) {
+		t.Fatalf("unit = %q, want the list the approval fetched, not the proposal's", u.Ceiling.AllowedDomains)
 	}
 }
 
