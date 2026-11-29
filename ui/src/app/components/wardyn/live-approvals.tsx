@@ -642,7 +642,7 @@ export function LiveApprovals({
         // #181 — a held push gets its own card too, the same reason the ADO
         // escalation does above: it needs fields the strip's plain row can't
         // show. `run` is `AdoCardRun | null`, a strict superset of the card's
-        // own `PushCardRun` (state only) — structurally assignable as-is.
+        // own `PushCardRun` (state, and interactive when it has one) — structurally assignable as-is.
         if (isPushContentRequest(a) && a.state === "PENDING") {
           return (
             <PushContentCard

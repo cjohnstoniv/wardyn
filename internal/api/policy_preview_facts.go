@@ -143,6 +143,7 @@ func previewSafeWarnings(warnings []string) []string {
 	out := []string{}
 	for _, warning := range warnings {
 		if warning == composer.WarnResourcesCapped || warning == warnDiskPolicyCut || warning == warnLinuxVMDiskNotCapped || warning == warnLinuxVMPidsNotCapped || warning == "push_rules inherited from the operator's policy" ||
+			warning == "push_rules.hold_unattended refused by the operator's policy" ||
 			warning == "allow_all_egress disabled: operator policy does not permit allow-all egress" ||
 			warning == "git_push_any_branch disabled: operator policy keeps push branch-namespace confinement on" || previewSafeWarning.MatchString(warning) {
 			out = append(out, warning)

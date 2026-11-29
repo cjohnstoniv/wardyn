@@ -24,6 +24,7 @@ func TestPolicyPreviewSafeWarnings(t *testing.T) {
 	safe := []string{
 		composer.WarnResourcesCapped,
 		"push_rules inherited from the operator's policy",
+		"push_rules.hold_unattended refused by the operator's policy",
 		"allow_all_egress disabled: operator policy does not permit allow-all egress",
 		"git_push_any_branch disabled: operator policy keeps push branch-namespace confinement on",
 		`confinement raised from "CC1" to operator minimum "CC2"`,

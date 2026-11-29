@@ -302,3 +302,37 @@ describe("Effective policy card: the Network row's notes", () => {
     expect(notes(previewOf({ host_rules: [] }))).toEqual([SOURCE]);
   });
 });
+
+describe("Effective policy card: an unattended push that waits for an approver", () => {
+  const CLAMP = "push_rules.hold_unattended refused by the operator's policy";
+  const HOLD_LINE = "This run is unattended, so a push that would be held waits for an approver's answer until its hold time runs out.";
+  const REFUSE_LINE = "Nobody is here to answer, so a push that would be held is refused instead.";
+  const CLAMPED_LINE = "A policy above this one refuses it, so an unattended push is refused at once.";
+  const lines = (experience: RunIntent["experience"], pushRules: PushRulesSpec, warnings: string[]) => {
+    const spec = { ...preview().spec, push_rules: pushRules };
+    render(<EffectivePolicyCard draft={draftOf({ ...BASE, experience })} pre={null} preview={preview({ spec, warnings })} />);
+    return [HOLD_LINE, REFUSE_LINE, CLAMPED_LINE].filter((l) => screen.queryByText(l) !== null);
+  };
+  const REVIEW = { require_review_paths: ["src/**"] };
+
+  it("an unset knob keeps today's line, and no clamped line", () => {
+    expect(lines("background", REVIEW, [])).toEqual([REFUSE_LINE]);
+  });
+  it("refuse keeps today's line, and no clamped line", () => {
+    expect(lines("background", { ...REVIEW, hold_unattended: "refuse" }, [])).toEqual([REFUSE_LINE]);
+  });
+  it("hold draws its own line alone", () => {
+    expect(lines("background", { ...REVIEW, hold_unattended: "hold" }, [])).toEqual([HOLD_LINE]);
+  });
+  it("the clamp's refusal keeps today's line and adds the warning line under it, in the warning colour", () => {
+    expect(lines("background", { ...REVIEW, hold_unattended: "refuse" }, [CLAMP])).toEqual([REFUSE_LINE, CLAMPED_LINE]);
+    expect(screen.getByText(CLAMPED_LINE).className).toContain("text-warning");
+    expect(screen.getByText(REFUSE_LINE).compareDocumentPosition(screen.getByText(CLAMPED_LINE)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+  it("an attended run draws neither line, whatever the warnings", () => {
+    expect(lines("interactive", { ...REVIEW, hold_unattended: "refuse" }, [CLAMP])).toEqual([]);
+  });
+  it("a policy with no review paths draws neither line, whatever the warnings", () => {
+    expect(lines("background", { deny_paths: ["secrets/**"], hold_unattended: "refuse" }, [CLAMP])).toEqual([]);
+  });
+});

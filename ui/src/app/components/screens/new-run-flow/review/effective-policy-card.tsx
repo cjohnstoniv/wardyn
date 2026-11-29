@@ -20,6 +20,8 @@ import { wallsLeaveOut } from "../lenses/tools-lens";
 import { changedRows, policyRows } from "./policy-rows";
 import type { ReviewPreflight } from "./review-seams";
 
+const CLAMP_WARNING = "push_rules.hold_unattended refused by the operator's policy";
+
 export function EffectivePolicyCard({ draft, pre, preview, walls }: { draft: NewRunDraft; pre: ReviewPreflight | null; preview: PolicyPreviewResult | null; walls?: PersonalWallsSpec }) {
   const [onlyChanged, setOnlyChanged] = React.useState(false);
   const changed = changedRows(draft.intent, draft.base);
@@ -31,6 +33,10 @@ export function EffectivePolicyCard({ draft, pre, preview, walls }: { draft: New
   const ado = adoAccessSummary(preview?.spec.azure_devops_capabilities);
   // Only a review rule holds a push; a deny rule refuses it attended or not, so the note needs one.
   const unattendedPush = draft.intent.experience === "background" && !!preview?.spec.push_rules?.require_review_paths?.length;
+  // The line follows the effective hold_unattended: a ceiling's refusal has already turned "hold" into "refuse".
+  const holdUnattended = preview?.spec.push_rules?.hold_unattended === "hold";
+  // The clamp's own warning (composer/hold_unattended.go), which the preview passes through.
+  const clamped = !!preview?.warnings?.includes(CLAMP_WARNING);
   return (
     <aside aria-label={NR_REVIEW.POLICY_TITLE} className="flex flex-col overflow-hidden rounded-xl border border-border bg-card">
       <div className="min-h-[78px] border-b border-border px-5 py-[18px]">
@@ -69,7 +75,8 @@ export function EffectivePolicyCard({ draft, pre, preview, walls }: { draft: New
           {ado.highRisk && <HighRiskBadge />}
         </div>
       )}
-      {unattendedPush && <p className="border-t border-border px-[18px] py-3.5 text-sm text-muted-foreground">{PUSH.RAIL_UNATTENDED}</p>}
+      {unattendedPush && <p className="border-t border-border px-[18px] py-3.5 text-sm text-muted-foreground">{holdUnattended ? PUSH.RAIL_UNATTENDED_HOLD : PUSH.RAIL_UNATTENDED}</p>}
+      {unattendedPush && clamped && <p className="-mt-1.5 px-[18px] pb-3.5 text-sm text-warning">{PUSH.RAIL_UNATTENDED_CLAMPED}</p>}
     </aside>
   );
 }

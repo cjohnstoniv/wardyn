@@ -28,6 +28,7 @@ import { barrierNames, postureLines } from "./runner-display";
 import { ConfirmDialog } from "./confirm-dialog";
 import { MacVMSection } from "./macvm-section";
 import { RunnerTrust } from "./runner-trust";
+import { RunnerWallsCard } from "../settings/runner-walls-card";
 
 function Section({ label, reported, children, ...rest }: { label: string; reported?: string; children: React.ReactNode } & React.HTMLAttributes<HTMLElement>) {
   return (
@@ -162,6 +163,8 @@ export function RunnerDrawer({
                   maxBaseAgeDays={maxBaseAgeDays}
                 />
                 {trust}
+                {/* An organisation's runner only, for an admin or a security admin: the route answers 404 for a person's runner. */}
+                {runner.owner_kind === "org" && securityAdmin && <RunnerWallsCard runnerId={runner.id} org />}
                 <Section label={RUNNER_V6.POOLS} data-pools>
                   <PoolLinks pools={runner.pools} onOpenPool={onOpenPool} />
                   <Hint>{RUNNER_V6.POOLS_HINT}</Hint>

@@ -28,6 +28,7 @@ import { Mono } from "../../wardyn/code-block";
 import { usePrincipal } from "../../wardyn/operator-context";
 import { ErrorState, failureSentence } from "../../wardyn/states";
 import { Button } from "../../ui/button";
+import { RunnerWallsCard } from "./runner-walls-card";
 import { ConfirmDialog } from "../runners/confirm-dialog";
 import { LimitsDialog } from "../runners/limits-dialog";
 import { Hint, KindChip, OfflineNote, ResourceTable, RunsLine, Sec } from "../runners/resource-table";
@@ -105,6 +106,8 @@ function ClaimedRow({ r, pools, onRevoke, onEditLimits }: { r: RunnerView; pools
       </div>
       {offline && !r.last_seen_at && <OfflineNote neverConnected />}
       {r.version && <p className="text-meta text-muted-foreground">{`${RUNNER.VERSION} ${r.version}`}</p>}
+      {/* Its owner's walls for runs that start on it; a waiting or revoked runner has none. */}
+      <RunnerWallsCard runnerId={r.id} org={false} />
       <div>
         <MachineSec r={r} />
         {res && r.limits ? (
