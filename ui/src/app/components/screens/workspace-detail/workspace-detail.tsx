@@ -212,14 +212,14 @@ function WorkspaceDetail({ id }: { id: string }) {
           else toast.info(WORKSPACE_COPY_EXTRA.REBUILD_ENDED_UNMATCHED(name));
         }
         else toast.warning(`"${name}" was not rebuilt.`, { description: b.detail });
-        void load(false);
+        void q.refetch();
       })
       .catch(() => {
         if (onScreen.current) setStatusUnreadable(true);
       });
   usePoll(followBuild, POLL_MS, !following);
   // A page opened while a build runs follows it too: the click that started it may be on an earlier page. A failed
-  // read changes nothing; the page's own load reports an unreachable server.
+  // read changes nothing; the page's own query reports an unreachable server.
   React.useEffect(() => {
     void (async () => {
       try {
