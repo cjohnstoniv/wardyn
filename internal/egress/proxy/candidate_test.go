@@ -128,7 +128,8 @@ func TestCandidateAbsentWithoutConfig(t *testing.T) {
 	}
 }
 
-// (d) Control: a policy deny, a first-use hold and an answered DNS query carry no candidate under a candidate.
+// (d) Control: a policy deny, a first-use hold, an answered DNS query and the upstream proxy hop's start-up row
+// carry no candidate under a candidate, on whichever sink the hop's row is written.
 func TestCandidateAbsentOnDenyHoldAndDNS(t *testing.T) {
 	cfg := candidateConfig("a.example")
 	p, buf := newCandidateProxy(t, types.RunPolicySpec{AllowedDomains: []string{"a.example"}, DeniedDomains: []string{"bad.example"},
@@ -143,9 +144,12 @@ func TestCandidateAbsentOnDenyHoldAndDNS(t *testing.T) {
 	dns := decisionLog(egress.Request{RunID: p.runID, Host: "a.example", Time: time.Now()}, egress.Allow, "dns:"+dnsAnswered)
 	dns.DNS = &egress.DNSQuery{Name: "a.example"}
 	p.sink.emit(dns)
+	hop := decisionLog(egress.Request{RunID: p.runID, Host: "corp-proxy.example", Port: 3128, Method: http.MethodConnect, Time: time.Now()},
+		egress.Allow, egress.RuleSourceUpstreamProxy)
+	p.sink.emit(hop)
 	rows := emitted(t, buf)
-	if len(rows) != 3 {
-		t.Fatalf("%d rows, want 3", len(rows))
+	if len(rows) != 4 {
+		t.Fatalf("%d rows, want 4", len(rows))
 	}
 	for _, dl := range rows {
 		if dl.Candidate != nil {
@@ -153,7 +157,7 @@ func TestCandidateAbsentOnDenyHoldAndDNS(t *testing.T) {
 		}
 	}
 	if strings.Contains(buf.String(), `"candidate"`) {
-		t.Fatalf("a refusal, a hold or a DNS row wrote a candidate key: %s", buf.String())
+		t.Fatalf("a refusal, a hold, a DNS row or the hop's row wrote a candidate key: %s", buf.String())
 	}
 }
 

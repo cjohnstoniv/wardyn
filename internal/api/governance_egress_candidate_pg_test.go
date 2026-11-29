@@ -238,16 +238,7 @@ func TestEgressCandidateReparentUnderLockRefused(t *testing.T) {
 // row still names the unit whose grant let them write.
 func TestEgressCandidateUnitAdminOnOneConnection(t *testing.T) {
 	e, sink := egcEnv(t, egcIdentityPrepare)
-	cfg := e.pool.Config()
-	cfg.MaxConns, cfg.MinConns = 1, 0
-	solo, err := pgxpool.NewWithConfig(context.Background(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(solo.Close)
-	pg := store.NewPG(solo)
-	pg.SIEM = sink
-	e.srv.cfg.Store = pg
+	egcOneConnection(t, e, sink)
 	for _, step := range []struct {
 		method, body, action string
 		want                 int
@@ -269,6 +260,68 @@ func TestEgressCandidateUnitAdminOnOneConnection(t *testing.T) {
 	}
 	if _, ok := e.egcStored(e.a1); ok {
 		t.Error("a candidate is stored after the clear")
+	}
+}
+
+// egcOneConnection serves e from a pool of one connection, its sink kept.
+func egcOneConnection(t *testing.T, e *unitAdminEnv, sink *egcSink) store.PG {
+	t.Helper()
+	cfg := e.pool.Config()
+	cfg.MaxConns, cfg.MinConns = 1, 0
+	solo, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(solo.Close)
+	pg := store.NewPG(solo)
+	pg.SIEM = sink
+	e.srv.cfg.Store = pg
+	return pg
+}
+
+// egcPoolSubjects is egcSubjects whose subject lookup also reads the store's own directory through the pool.
+type egcPoolSubjects struct {
+	egcSubjects
+	pg store.PG
+}
+
+func (s egcPoolSubjects) AuditSubjectFor(ctx context.Context, principal string) (string, bool, error) {
+	if _, _, err := s.pg.AuditSubjectFor(ctx, principal); err != nil {
+		return "", false, err
+	}
+	return s.egcSubjects.AuditSubjectFor(ctx, principal)
+}
+
+// TestEgressCandidateSealedOnOneConnection: under full sealing the seal of a person's set and clear rows reads
+// through the pool; it runs before the transaction takes the graph lock, so both writes finish, sealed, on a
+// pool of one connection.
+func TestEgressCandidateSealedOnOneConnection(t *testing.T) {
+	const person = "priv.person@corp.example"
+	priv := ssoSession(t, person, person, oidc.RoleSecurityAdmin)
+	e, sink := egcEnv(t, egcIdentityPrepare)
+	pg := egcOneConnection(t, e, sink)
+	gone, down := false, false
+	sealer := &audit.Sealer{Keys: egcKeys{gone: &gone, down: &down}, Subjects: egcPoolSubjects{egcSubjects{gone: &gone}, pg}, SealActor: true,
+		Pending: func() []byte { return make([]byte, 32) }}
+	e.srv.cfg.RunnerAuditPrepare = egcPrepare(secretmask.NewRegistry(), sealer)
+	for _, step := range []struct {
+		method, body, action string
+		want                 int
+	}{
+		{http.MethodPut, egcBody("one.example"), "governance.egress_candidate.set", http.StatusOK},
+		{http.MethodDelete, "", "governance.egress_candidate.clear", http.StatusNoContent},
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		w := doSSOCtx(t, e.srv, ctx, step.method, egcPath(e.a1), priv, step.body)
+		late := ctx.Err()
+		cancel()
+		if late != nil || w.Code != step.want {
+			t.Fatalf("%s under full sealing on one connection = %d %s (deadline: %v), want %d before the deadline", step.method, w.Code, w.Body, late, step.want)
+		}
+		rows := e.egcRows(step.action)
+		if len(rows) != 1 || !strings.HasPrefix(rows[0].Actor, "subject:") || strings.Contains(rows[0].Actor+rows[0].Raw, person) {
+			t.Errorf("%s rows = %+v, want one with the actor stored as its subject", step.action, rows)
+		}
 	}
 }
 
