@@ -431,9 +431,15 @@ func (s *b4DeleteStore) SetWorkspaceImportState(_ context.Context, _ uuid.UUID, 
 	s.ws.Status, s.ws.ActiveRunID = status, active
 	return s.ws, true, nil
 }
-func (s *b4DeleteStore) DeleteWorkspace(context.Context, uuid.UUID) error {
+func (s *b4DeleteStore) DeleteWorkspace(_ context.Context, _ uuid.UUID, check func(types.Workspace) error) (types.Workspace, error) {
+	if check == nil {
+		return types.Workspace{}, store.ErrWorkspaceDeleteUnchecked
+	}
+	if err := check(s.ws); err != nil {
+		return s.ws, err
+	}
 	s.deleted = true
-	return nil
+	return s.ws, nil
 }
 
 // TestWorkspaceDelete_RefusesWhileARunHoldsTheWorkspace: agent_runs.workspace_id has
