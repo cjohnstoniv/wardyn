@@ -1,0 +1,65 @@
+> Part of the [Operations](../OPERATIONS.md) split (task pages under `docs/operations/`).
+
+# Egress list sources: keep a host list in a file
+
+- A list source keeps one unit's or the boundary's `allowed_domains` or `denied_domains` from a file you already maintain, and refreshes it on an interval.
+- A field a source keeps is read-only everywhere else. Units below it still narrow it as before.
+- The routes are under `/api/v1/governance/list-sources` ([docs/sdk.md](../sdk.md)); the audit rows are the `governance.list_source.*` actions in [docs/AUDIT-ACTIONS.md](../AUDIT-ACTIONS.md).
+
+## The file
+
+- One entry per line: a host, `*.suffix`, or either with a port.
+- `# text` after an entry is that entry's reason. A wildcard or shared host in an allowed list needs one.
+- A line starting with `#` is a comment, and blank lines are skipped. A leading byte order mark is dropped.
+- Entries are lower-cased and sorted. Reordering lines makes no new revision; changing a reason does.
+- An empty list is a failure, never "allow nothing" or "deny nothing".
+
+```text
+# Package mirrors for the build units
+pypi.org
+registry.npmjs.org:443
+*.pkgs.example.com # every mirror under the company's package domain
+```
+
+## The three kinds
+
+| Kind | Where the file lives | Credentials |
+|---|---|---|
+| `https` | Any https URL | None: the URL must be readable as it is |
+| `github` | `repo` (`owner/name`), `path`, optional `ref` | The GitHub App, which needs access to that repository |
+| `azure_devops` | An Azure DevOps provider row, the repository's https URL, `path`, optional branch | A personal access token stored as a version of the source |
+
+## Azure DevOps tokens
+
+- Create a token with **Code (Read)** only, for the one organisation, from an identity that can read only that repository.
+- Enter the token's expiry date. Wardyn stops using the token at the start of that day (UTC). The console warns seven days before.
+- The token reads that one file and nothing else. No run ever receives it, and it is masked in run output.
+- A staged token nobody uses is retired after an hour. A retired token's stored copy is removed about an hour after it is retired. That assumes your secret store applies a write within an hour of Wardyn sending it.
+
+To rotate a token before it expires:
+
+1. Stage the new token: `POST /api/v1/governance/list-sources/{name}/credentials` with the token, its expiry and the same location. Wardyn reads the file with it first.
+2. Activate it: `PUT /api/v1/governance/list-sources/{name}/credential` with its `credential_id`.
+3. The old token stays in use until the activation, which retires it.
+
+To move the source to another location, stage a token for the new location and name it in the source write. Until a held change applies, the approved location keeps its token.
+
+## Fetch rules
+
+- Wardyn fetches through the daemon's proxy, at most 256 KiB, within 10 seconds, and follows no redirect.
+- A private address is reached only through the site's internal hosts list. That includes an Azure DevOps Server on a private network.
+- The boundary's denied hosts are never contacted.
+
+## Binding rules
+
+- Only the security tier writes, binds or deletes a source.
+- A source keeps one knob. A knob is kept by at most one source. The Default unit takes no source.
+- A running run keeps the policy it started with; the next run gets the new list.
+- Deleting a source leaves the last content in place, unbound, and retires every token stored for it.
+
+## When a refresh fails
+
+- The last good list stays in force, and the source records its failure class and since when.
+- The console's `egress_list_sources` setup row shows each failing source with its class.
+- `wardyn_egress_list_sources_failing` counts them; [monitoring.md](monitoring.md) has the alert rule to configure.
+- One `governance.list_source.refresh` row is written on entering failure and one on recovery, and both reach every configured audit sink.

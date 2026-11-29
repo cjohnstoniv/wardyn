@@ -1,0 +1,2 @@
+# Asserted against every cap in scripts/doc-form.sh (strict tier).
+docs/operations/egress-list-sources.md=578 share=8 # 578 measured: the list sources task page

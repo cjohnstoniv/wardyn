@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- A unit's or the boundary's allowed or denied hosts can be kept from a file: an https URL, a GitHub repository or an Azure DevOps repository, refreshed on an interval. A field kept this way is read-only, a failed refresh keeps the last good list, and the console row and the `wardyn_egress_list_sources_failing` gauge show it ([docs/operations/egress-list-sources.md](docs/operations/egress-list-sources.md)).
+
 ### Before you upgrade
 
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on
