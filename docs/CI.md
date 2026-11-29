@@ -96,8 +96,7 @@ A run's model credential is its owner's, and CI is no exception. So `ci-run.sh` 
 
 ### Exit codes
 
-`ci-run.sh` propagates `wardyn run --wait`'s exit code. Every `wardyn` command shares one taxonomy — codes `2`-`5` classify a failed CLI-to-control-
-plane request itself (auth/client/server/network), independent of what the run inside it did:
+`ci-run.sh` propagates `wardyn run --wait`'s exit code. The table is the default mapping every `wardyn` command uses: codes `2`-`5` classify a failed CLI-to-control-plane request itself (auth/client/server/network), independent of what the run inside it did. Some commands add their own codes, listed below the table.
 
 | Exit | Meaning |
 |---|---|
@@ -111,6 +110,11 @@ plane request itself (auth/client/server/network), independent of what the run i
 | _task's own code_ | `run --wait`: the run ended `FAILED`. The exit is the task's own code from the `run.complete` audit event. When none was recorded, or it was `0`, the CLI says so and exits `1` (never `0` on `FAILED`) |
 | _ssh's own remote status_ | `wardyn run ssh` (once connected): ssh(1)'s own remote exit status; see [below](#sshs-own-remote-status) |
 | _clean detach = `0`_ | `wardyn attach`: a clean detach is `0`; see [below](#clean-detach) |
+- Commands with codes of their own:
+  - `apply`, `delete` and `diff`: a usage error (an unknown flag, a missing `-f`, a stray argument) exits `2`, not `1`.
+  - `diff`: `1` means a workload differs or is not stored yet; `2` or more is an error ([workload commands](operations/workloads.md#apply)).
+  - `apply --wait`: the outcomes in the [apply table](operations/workloads.md#apply).
+  - `run exec`: ssh(1)'s remote exit status, as `run ssh`.
 
 - `wardyn run get <id> --json` (or the `run.complete` audit event) always has the authoritative outcome — check it when the process's own exit status alone doesn't say why a run didn't complete.
 - That is also how a pipeline tells the two meanings of `1` apart:
