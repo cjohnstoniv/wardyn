@@ -15,8 +15,9 @@ import { runStateLabel } from "../../wardyn/primitives";
 import { shortRunId } from "../../wardyn/run-ref";
 import { HelpDialog, KBD, KEYS } from "./help";
 import { GlassPanel, TONE_TEXT, drawnNodes } from "./legend";
+import { Scrub, beatRows } from "./scrub";
 import { plinthLabels, type RunScene, type SceneNode } from "./walls-model";
-import type { WallsPrefs, WallsQuality } from "./walls-store";
+import type { RunBeat, WallsPrefs, WallsQuality } from "./walls-store";
 
 const QUALITIES: readonly { q: WallsQuality; label: string }[] = [
   { q: "ultra", label: P.qualityUltra },
@@ -156,13 +157,16 @@ export function HudBar({ scene, prefs, listView, setListView }: HudBarProps) {
   );
 }
 
-/** The counters panel: the 15-minute base, one line per counter. */
+/** The counters panel: the 15-minute base, one line per counter, and the scrub under them. A beat picked on the scrub
+ *  shows its own counts until Back to live. */
 export function CountersPanel({ scene }: { scene: RunScene }) {
+  const [beat, setBeat] = React.useState<RunBeat | null>(null);
+  const rows = beat ? beatRows(scene, beat) : scene.counters;
   return (
     <GlassPanel aria-label={C.LAST_15_MIN} className="p-3">
       <h2 className="label-eyebrow">{C.LAST_15_MIN}</h2>
       <ul className="mt-2 space-y-1 text-body">
-        {scene.counters.map((r) => (
+        {rows.map((r) => (
           <li key={r.key} data-traffic={r.key} className={`flex flex-wrap justify-between gap-x-2 ${TONE_TEXT[r.tone]}`}>
             <span>{r.label}</span>
             <span>{r.value}</span>
@@ -170,6 +174,7 @@ export function CountersPanel({ scene }: { scene: RunScene }) {
           </li>
         ))}
       </ul>
+      <Scrub scene={scene} picked={beat} onPick={setBeat} />
     </GlassPanel>
   );
 }

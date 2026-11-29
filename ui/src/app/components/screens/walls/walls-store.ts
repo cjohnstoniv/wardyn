@@ -484,6 +484,37 @@ async function findOnPages(first: WallsTopology, id: string, stopped: () => bool
 // A topology item with no counters had no decisions in the window.
 const NO_COUNTERS = {} as WallsAnyCounters;
 
+/** One beat of the run stream for one run: the counters of the frame's own entry for it, null when the frame had none.
+ *  `stale`: the beat's reads failed, so nothing in it is known. */
+export interface RunBeat {
+  t: string;
+  counters: WallsAnyCounters | null;
+  stale: boolean;
+}
+
+/** 15 minutes of one-second beats. */
+export const BEAT_RING_MAX = 900;
+
+// The current run's last beats, oldest first. Outside React state, so a frame renders nothing new by itself.
+let ring: { runId: string; beats: RunBeat[] } | null = null;
+
+/** The run's last BEAT_RING_MAX beats, oldest first, or none for any other run. The array changes as frames arrive. */
+export function beatRing(runId: string): readonly RunBeat[] {
+  return ring?.runId === runId ? ring.beats : [];
+}
+
+/** Adds one frame's beat for the run. A new run id drops the last run's beats; a frame at the last beat's time
+ *  replaces it; past BEAT_RING_MAX the oldest goes. */
+export function recordBeat(runId: string, f: WallsFrame): void {
+  if (ring?.runId !== runId) ring = { runId, beats: [] };
+  const entry = f.stale ? undefined : f.runs.find((r) => r.run_id === runId);
+  const beat: RunBeat = { t: f.t, counters: entry?.counters ?? null, stale: !!f.stale };
+  const beats = ring.beats;
+  if (beats.length > 0 && beats[beats.length - 1].t === f.t) beats[beats.length - 1] = beat;
+  else beats.push(beat);
+  if (beats.length > BEAT_RING_MAX) beats.splice(0, beats.length - BEAT_RING_MAX);
+}
+
 /** /admin/walls/runs/:id. The security tier reads GET /runs/{id}/walls; a unit admin reads the run from the
  *  topology key the list shares, never that route. Both follow the run stream for motion. */
 export function useWallsRun(id: string): WallsRunStore {
@@ -595,6 +626,7 @@ export function useWallsRun(id: string): WallsRunStore {
   onFrame.current = (f) => {
     const cur = sceneRef.current;
     if (!cur || cur.key !== keyRef.current || outside) return;
+    recordBeat(cur.scene.run.id, f);
     const next = applyFrame(cur.scene, f, Date.now());
     sceneRef.current = { key: cur.key, scene: next.scene };
     setBuilt(sceneRef.current);
