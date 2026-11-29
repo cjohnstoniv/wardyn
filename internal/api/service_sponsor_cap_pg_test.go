@@ -723,11 +723,19 @@ func TestPG_ServiceIdentitySponsorCapDropsADomainRemovedFromTheAllowlist(t *test
 	}
 }
 
-// capMember puts who in unit, until end as a temporary membership, or permanently when end is nil.
+// capMember puts who in unit, until end as an elevation, or permanently when end is nil. An elevation is written
+// as an approval writes it: the upsert keeps no end (a written membership is permanent).
 func (e *sponsorCapEnv) capMember(unit types.GovernanceUnit, who string, end *time.Time) {
 	e.t.Helper()
-	if _, err := e.pg.UpsertGovernanceMembership(context.Background(), types.GovernanceMembership{
-		SubjectType: types.CapabilitySubjectUser, Subject: who, UnitID: unit.ID, Priority: 1, ExpiresAt: end, CreatedBy: "seed"}); err != nil {
+	m := types.GovernanceMembership{SubjectType: types.CapabilitySubjectUser, Subject: who, UnitID: unit.ID, Priority: 1, CreatedBy: "seed"}
+	if end != nil {
+		m.ID, m.CreatedAt, m.ExpiresAt = uuid.New(), time.Now().UTC(), end
+		if err := store.InsertGovernanceMembershipQ(context.Background(), e.pool, m); err != nil {
+			e.t.Fatal(err)
+		}
+		return
+	}
+	if _, err := e.pg.UpsertGovernanceMembership(context.Background(), m); err != nil {
 		e.t.Fatal(err)
 	}
 }
