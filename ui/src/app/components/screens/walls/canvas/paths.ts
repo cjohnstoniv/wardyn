@@ -8,7 +8,7 @@
 // hairpin runs out to its gate and back in), or → the org exit in the unit view, and on to a beacon beyond a gate.
 // Every segment of one (class, tone) is one LineSegments whose `userData.segmentNodeIds` holds a node id per segment,
 // so a raycast hit's `index` maps to `segmentNodeIds[Math.floor(index / 2)]`. Dashes are drawn as segments too.
-import { BufferGeometry, Float32BufferAttribute, Group, InstancedMesh, LineSegments, Matrix4, SphereGeometry, Vector3 } from "three";
+import { BufferGeometry, CylinderGeometry, Float32BufferAttribute, Group, InstancedMesh, LineSegments, Matrix4, Quaternion, SphereGeometry, Vector3 } from "three";
 import { WALLS_VIEW as C } from "../../../wardyn/copy/walls-view";
 import { DOOR_ID, type RunScene, type SceneNode, type Tone } from "../walls-model";
 import type { materialFor } from "./materials";
@@ -23,6 +23,8 @@ const ORG_WALL_GAP = 3;
 const GATE_STEP = 1.1;
 const INNER = { x: 3, step: 0.9, dz: 1.4 };
 const BEACON = { beyond: 1.2, step: 0.3, r: 0.06 };
+/** A cyan beacon is an open six-sided beam standing on the ground: its scale, and the height of its middle. */
+const BEAM = { scale: new Vector3(0.08, 3.4, 0.08), y: 1.7 };
 
 /** A line's class, which sets its dash: egress is solid, a "may go here" fan dashed, a struck stub dotted. */
 export type PathClass = "egress" | "fan" | "struck";
@@ -172,15 +174,22 @@ export function buildPaths(scene: RunScene, mats: typeof materialFor): Group {
   }
   for (const lines of byKey.values()) g.add(lineSegments(lines, lines[0].tone, lines[0].cls, mats));
 
-  // The beacons: one InstancedMesh per tone. Its matrices are set before the first render and its bounding sphere
-  // computed from them, so it is neither culled nor missed by a raycast.
+  // The beacons: one InstancedMesh per tone; a cyan beacon is a beam, any other tone a small sphere at the path's end.
+  // Its matrices are set before the first render and its bounding sphere computed from them, so it is neither culled
+  // nor missed by a raycast.
   const byTone = new Map<Tone, SceneLayout["beacons"]>();
   for (const b of layout.beacons) byTone.set(b.tone, [...(byTone.get(b.tone) ?? []), b]);
   const m = new Matrix4();
+  const q = new Quaternion();
+  const p = new Vector3();
   for (const [tone, list] of byTone) {
-    const mesh = new InstancedMesh(new SphereGeometry(BEACON.r, 8, 6), mats(tone, "glow"), list.length);
+    const beam = tone === "cyan";
+    const geometry = beam ? new CylinderGeometry(1, 1, 1, 6, 1, true) : new SphereGeometry(BEACON.r, 8, 6);
+    const mesh = new InstancedMesh(geometry, mats(tone, "glow"), list.length);
     mesh.name = `beacons:${tone}`;
-    list.forEach((b, i) => mesh.setMatrixAt(i, m.makeTranslation(b.at.x, b.at.y, b.at.z)));
+    list.forEach((b, i) =>
+      mesh.setMatrixAt(i, beam ? m.compose(p.set(b.at.x, BEAM.y, b.at.z), q, BEAM.scale) : m.makeTranslation(b.at.x, b.at.y, b.at.z)),
+    );
     mesh.instanceMatrix.needsUpdate = true;
     mesh.computeBoundingSphere();
     mesh.userData.tone = tone;
