@@ -1042,6 +1042,81 @@ pypi.org:443</div>
   </div>
 </section>
 
+<!-- ===== STATE 24 ===== Unit · allowed hosts kept from a list source: read-only, its source and last update. Proposed in this round; no UI is built before the verdict. -->
+<section class="state">
+  <div class="tag"><span>State 24</span><b>Unit · allowed hosts kept from a list source, read-only</b></div>
+  <div class="frame">
+    <div class="pad" style="padding-bottom:6px">
+      <h3 class="sectitle">Allowed hosts · Payments</h3>
+    </div>
+    <div class="form" style="padding-top:0;grid-template-columns:1fr">
+      <div class="f">
+        <label>Allowed hosts</label>
+        <div class="spec">api.example.com
+pkgs.example.org
+registry.npmjs.org</div>
+        <div class="note plain"><b>Kept from the list corp-allow. Change the list, not this field.</b><span>Last updated 29 Nov 2026, 14:05 (revision 9f3a1c07d2be)</span></div>
+      </div>
+      <div class="f">
+        <label>Denied hosts</label>
+        <div class="ctl"><span class="mono">tracker.example.net</span></div>
+        <div class="hint">Not kept from a list: edited here as before.</div>
+      </div>
+    </div>
+    <hr class="rule">
+    <div class="pad" style="display:flex;gap:10px;justify-content:flex-end">
+      <button class="btn primary" type="button">Save</button>
+    </div>
+  </div>
+</section>
+
+<!-- ===== STATE 25 ===== Wardyn boundary · allowed hosts kept from a list source. Proposed in this round; no UI is built before the verdict. -->
+<section class="state">
+  <div class="tag"><span>State 25</span><b>Wardyn boundary · allowed hosts kept from a list source, read-only</b></div>
+  <div class="frame">
+    <div class="pad" style="padding-bottom:6px">
+      <h3 class="sectitle">Allowed hosts · Wardyn boundary</h3>
+    </div>
+    <div class="form" style="padding-top:0;grid-template-columns:1fr">
+      <div class="f">
+        <label>Allowed hosts</label>
+        <div class="spec">*.corp.example.com
+github.com
+pypi.org</div>
+        <div class="note plain"><b>Kept from the list corp-boundary. Change the list, not this field.</b><span>Last updated 29 Nov 2026, 13:50 (revision 4be07d91a6c3)</span></div>
+      </div>
+    </div>
+    <hr class="rule">
+    <div class="pad" style="display:flex;gap:10px;justify-content:flex-end">
+      <button class="btn primary" type="button">Save</button>
+    </div>
+  </div>
+</section>
+
+<!-- ===== STATE 26 ===== Unit · the list source's last update failed; the last good list stays in force. Proposed in this round; no UI is built before the verdict. -->
+<section class="state">
+  <div class="tag"><span>State 26</span><b>Unit · a list source whose last update failed</b></div>
+  <div class="frame">
+    <div class="pad" style="padding-bottom:6px">
+      <h3 class="sectitle">Allowed hosts · Payments</h3>
+    </div>
+    <div class="form" style="padding-top:0;grid-template-columns:1fr">
+      <div class="f">
+        <label>Allowed hosts</label>
+        <div class="spec">api.example.com
+pkgs.example.org
+registry.npmjs.org</div>
+        <div class="note plain"><b>Kept from the list corp-allow. Change the list, not this field.</b><span>Last updated 29 Nov 2026, 14:05 (revision 9f3a1c07d2be)</span></div>
+        <div class="note amber"><b>The last update failed 29 Nov 2026, 15:10: fetch_status. The list from 29 Nov 2026, 14:05 is still in force.</b></div>
+      </div>
+    </div>
+    <hr class="rule">
+    <div class="pad" style="display:flex;gap:10px;justify-content:flex-end">
+      <button class="btn primary" type="button">Save</button>
+    </div>
+  </div>
+</section>
+
 </div>
 
 <script>
