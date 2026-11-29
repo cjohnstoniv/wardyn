@@ -98,6 +98,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Two terminal panes opened while a sandbox is still preparing no longer both start the assistant.
 - AI composer on a phone: the draft bar counts the draft as it stands, after discards and edits, and a finished conversation's draft is no longer kept in the tab once you leave the composer.
 - Moving a run (not yet available): the move archive now tells apart file or link names that differ only in bytes that are not valid UTF-8, and refuses extra data after its manifest.
+- An assistant start whose run insert answered an error after the run was stored (a database reply lost after the commit) now fails that run and revokes its identity. Before, it revoked the identity and dropped the record of the owed revoke, but left the run pending with no session, counted as a live run until the never-dispatched check failed it about an hour later. When the run cannot be read back, the run watcher revokes the identity only if no run was stored (#4359).
 
 ### Corrections to earlier notes
 
