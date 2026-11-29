@@ -79,7 +79,8 @@ refuse_shared_write() { # FILE
     [ "${own}" = "$(id -u)" ] || die "wardyn-desktop.sh: ${cur} is a symlink owned by uid ${own:-unknown}, not by uid $(id -u). Ship the file from MDM as a regular file or a root-owned link, then re-run."
     # Another account that owns, or may write, the link's directory could replace the link between this check and
     # the read. A link is kept only in a directory no other account can write, sticky or not.
-    st="$(stat -c '%a %u' "$(dirname "${cur}")" 2>/dev/null || stat -f '%OLp %u' "$(dirname "${cur}")" 2>/dev/null || true)"
+    # -L: a directory reached through a symlink is judged by its target; without it Linux reads a link as 777 and macOS as the link's own 0755.
+    st="$(stat -L -c '%a %u' "$(dirname "${cur}")" 2>/dev/null || stat -L -f '%OLp %u' "$(dirname "${cur}")" 2>/dev/null || true)"
     [ -n "${st}" ] || die "wardyn-desktop.sh: cannot stat $(dirname "${cur}") — refusing a link whose directory's mode and owner are unknown"
     perm=$(( 8#${st%% *} ))
     if [ "${st##* }" != "$(id -u)" ]; then
@@ -93,7 +94,7 @@ refuse_shared_write() { # FILE
   done
   if [ "${hops}" -gt 0 ]; then
     # The file the last link names: its directory gets the same rule, or another account could swap the file.
-    st="$(stat -c '%a %u' "$(dirname "${cur}")" 2>/dev/null || stat -f '%OLp %u' "$(dirname "${cur}")" 2>/dev/null || true)"
+    st="$(stat -L -c '%a %u' "$(dirname "${cur}")" 2>/dev/null || stat -L -f '%OLp %u' "$(dirname "${cur}")" 2>/dev/null || true)"
     [ -n "${st}" ] || die "wardyn-desktop.sh: cannot stat $(dirname "${cur}") — refusing a link whose target's directory mode and owner are unknown"
     perm=$(( 8#${st%% *} ))
     if [ "${st##* }" != "$(id -u)" ] || [ $(( perm & 0022 )) -ne 0 ]; then

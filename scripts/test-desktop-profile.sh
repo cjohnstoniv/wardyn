@@ -592,6 +592,30 @@ out="$(f185_run "${md}")"; chmod 0755 "${md}/real"
   || fail "wardyn-desktop.sh went on past a symlinked wardyn.env whose second link sits in a world-writable directory"
 grep -q 'real/hop is a symlink in .* group/world-writable' <<<"${out}" \
   || fail "wardyn-desktop.sh did not refuse a second link in a directory another account can write. Got: $(printf '%s' "${out}" | tail -1)"
+# ...and a directory reached through a symlink is judged by its target, not by the link: Linux reads a link
+# as 777 and macOS as the link's own mode. Both the link's directory (a hop inside the linked directory) and
+# the file's directory (the file named through it) are held to the target's mode.
+for _shape in final hop; do
+  md="$(f185_fixture 0600)"
+  mkdir "${md}/real" "${md}/real2"; chmod 0755 "${md}/real" "${md}/real2"
+  if [ "${_shape}" = final ]; then
+    mv "${md}/wardyn.env" "${md}/real/wardyn.env"; ln -s via/wardyn.env "${md}/wardyn.env"
+  else
+    mv "${md}/wardyn.env" "${md}/real2/wardyn.env"; ln -s ../real2/wardyn.env "${md}/real/hop"; ln -s via/hop "${md}/wardyn.env"
+  fi
+  ln -s real "${md}/via"
+  f185_run "${md}" >/dev/null
+  [ -e "${md}/PWNED" ] \
+    || fail "wardyn-desktop.sh refused a symlinked wardyn.env reached through a symlinked directory whose target is 0755 and owner-only (${_shape}) — the directory must be judged by its target"
+  rm -f "${md}/PWNED"
+  chmod 0777 "${md}/real"
+  out="$(f185_run "${md}")"; chmod 0755 "${md}/real"
+  [ ! -e "${md}/PWNED" ] \
+    || fail "wardyn-desktop.sh went on past a symlinked wardyn.env reached through a symlinked directory whose target is world-writable (${_shape})"
+  grep -q 'group/world-writable' <<<"${out}" \
+    || fail "wardyn-desktop.sh did not refuse a symlinked directory whose target another account can write (${_shape}). Got: $(printf '%s' "${out}" | tail -1)"
+done
+unset _shape
 echo "test-desktop-profile: envelope file trust-boundary invariants PASS"
 
 # ── #1493: the published port the launcher probes is the one compose publishes ─
