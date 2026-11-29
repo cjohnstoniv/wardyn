@@ -211,3 +211,34 @@ func TestListSourceCredEncodedFormsMasked(t *testing.T) {
 		}
 	}
 }
+
+// A rotation handled by a replica that never loaded the old token does not record that token's mask as retired
+// there, so that replica's next mask pass loads it and keeps it masked through the grace, beside the new one.
+func TestListSourceCredRotationOnAReplicaThatNeverHeldTheOldToken(t *testing.T) {
+	e := newLSADOEnv(t, false)
+	ctx := context.Background()
+	a := e.stage(e.alice, lsTokenA)
+	e.putSource(a, lsUnit(e.unit.ID))
+	b := e.stage(e.alice, lsTokenB)
+	reg := secretmask.NewRegistry()
+	other := e.otherServer(func(c *Config) { c.MaskRegistry = reg })
+	if w := doSSO(t, other, http.MethodPut, lsPath+"/credential", e.alice, `{"credential_id":"`+b.String()+`"}`); w.Code != http.StatusOK {
+		t.Fatalf("activate on the other replica = %d %s", w.Code, w.Body)
+	}
+	name := listCredSecretPrefix + a.String()
+	if other.listCreds.evictedName(name) {
+		t.Fatal("the old token's mask is recorded as retired on a replica that never loaded it")
+	}
+	if err := other.MaskListSourceCredentials(ctx); err != nil {
+		t.Fatal(err)
+	}
+	m := reg.JSONVariantMasker(uuid.Nil)
+	for _, v := range []string{lsTokenA, lsTokenB} {
+		if strings.Contains(string(m.Mask([]byte("x "+v+" y"))), v) {
+			t.Errorf("after the next mask pass the other replica does not mask %s", v)
+		}
+	}
+	if !other.listCreds.evictedName(name) {
+		t.Fatal("the old token's mask is not retired once the pass loaded it")
+	}
+}

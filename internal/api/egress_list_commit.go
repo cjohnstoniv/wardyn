@@ -644,13 +644,17 @@ func (s *Server) writeListPlan(ctx context.Context, q store.Querier, p *listPlan
 }
 
 // afterListCommit sends a committed plan's prepared rows to the store's sink and retires the masks of the
-// versions it retired (their values stay masked through the registry's grace).
+// versions it retired (their values stay masked through the registry's grace). A version this process never
+// masked is left to the next mask pass, which loads its value first and then retires it, as for a retirement
+// another replica ran.
 func (s *Server) afterListCommit(ctx context.Context, p *listPlan) {
 	if p == nil {
 		return
 	}
 	for _, name := range p.evict {
-		s.evictListCredMask(name)
+		if s.listCredMasked(name) {
+			s.evictListCredMask(name)
+		}
 	}
 	var rows []types.AuditEvent
 	rows = append(rows, p.rows...)
