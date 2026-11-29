@@ -317,6 +317,7 @@ describe("walls screen: the keys and the minimap", () => {
     fireEvent.keyDown(slot, { key: "h" });
     expect(slot.getAttribute("data-home")).toBe("1");
     fireEvent.keyDown(slot, { key: "Escape" });
+    fireEvent.click(screen.getByText(C.LIST_VIEW));
     expect(screen.getByTestId("walls-slot").querySelectorAll('tr[data-row="run"]')).toHaveLength(2);
   });
 
