@@ -29,8 +29,13 @@ func (s *Server) requiredImageSignersRefusal(ctx context.Context, q store.Querie
 	if err := types.ValidRequiredImageSigners(names); err != nil {
 		return field + ": " + err.Error()
 	}
-	sc, ok := s.siteConfigSnapshot(ctx)
-	if q != nil {
+	var (
+		sc types.SiteConfig
+		ok bool
+	)
+	if q == nil {
+		sc, ok = s.siteConfigSnapshot(ctx)
+	} else {
 		var err error
 		sc, err = store.GetSiteConfigQ(ctx, q)
 		ok = err == nil

@@ -65,11 +65,11 @@ func TestRequiredImageSignersNoSiteBlockAndUnreadable(t *testing.T) {
 // as a profile approval does, so a signer cannot be removed between the check and the write.
 func TestRequiredImageSignersDoorsCallTheCheck(t *testing.T) {
 	for file, want := range map[string][]string{
-		"governance_unit_write.go":         {`s.unitRequiredSignersRefusal(r.Context(), req)`},
-		"governance_image_signers.go":      {`requiredImageSignersRefusal(ctx, nil, "limits.required_image_signers", req.Limits.RequiredImageSigners)`, `requiredImageSignersRefusal(ctx, "overlay_limits.required_image_signers", *ol.RequiredImageSigners)`},
-		"governance_restriction_routes.go": {`requiredImageSignersRefusal(r.Context(), "limits.required_image_signers"`, `requiredImageSignersRefusal(ctx, nil, "limits.required_image_signers", *b)`},
-		"governance_change_kinds.go":       {`s.unitRequiredSignersRefusal(ctx, req)`},
-		"governance_dry_run.go":            {`s.unitRequiredSignersRefusal(r.Context(), unit)`},
+		"governance_unit_write.go":         {`s.unitRequiredSignersRefusal(r.Context(), nil, req)`},
+		"governance_image_signers.go":      {`requiredImageSignersRefusal(ctx, q, "limits.required_image_signers", req.Limits.RequiredImageSigners)`, `requiredImageSignersRefusal(ctx, q, "overlay_limits.required_image_signers", *ol.RequiredImageSigners)`},
+		"governance_restriction_routes.go": {`requiredImageSignersRefusal(r.Context(), nil, "limits.required_image_signers"`, `requiredImageSignersRefusal(ctx, q, "limits.required_image_signers", *b)`},
+		"governance_change_kinds.go":       {`s.unitRequiredSignersRefusal(ctx, q, req)`},
+		"governance_dry_run.go":            {`s.unitRequiredSignersRefusal(r.Context(), nil, unit)`},
 		"governance_changes.go":            {`head.TargetKind == govKindUnit || head.TargetKind == govKindRestriction`},
 	} {
 		src, err := os.ReadFile(file)
