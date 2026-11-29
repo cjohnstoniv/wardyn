@@ -417,6 +417,10 @@ type GovernanceUnit struct {
 	// direction) this unit fixes for every unit below it: no write to a unit below may change one, a
 	// narrowing included.
 	LockedKnobs []string `json:"locked_knobs,omitempty"`
+	// DomainReasons is the written reason for each wildcard or shared-host entry of the unit's own allowlist
+	// (ceiling.allowed_domains, or overlay.allowed_domains when composed), keyed by the entry as stored there
+	// (internal/egressreason). An entry stored before reasons existed may have none.
+	DomainReasons map[string]string `json:"domain_reasons,omitempty"`
 }
 
 // GovernanceUnitAdmin makes a person (a user subject: sub or email) or an IdP group the admin of one
