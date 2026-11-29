@@ -16,5 +16,6 @@ export const WALLS_POLISH = {
   keysGates: "gates", // PROPOSED
   keysNext: "next", // PROPOSED
   keysHelp: "help", // PROPOSED
+  keysApprovals: "jump to the approvals link", // PROPOSED
   helpTitle: "Keys and legend", // PROPOSED
 } as const;

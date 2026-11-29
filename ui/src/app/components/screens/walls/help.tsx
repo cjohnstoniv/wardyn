@@ -16,6 +16,7 @@ export const KEYS: readonly { keys: readonly string[]; label: string }[] = [
   { keys: ["H"], label: P.keysHome },
   { keys: ["Esc"], label: P.keysBack },
   { keys: ["Tab"], label: P.keysNext },
+  { keys: ["Enter"], label: P.keysApprovals },
   { keys: ["[", "]"], label: P.keysStep },
   { keys: ["G"], label: P.keysGates },
   { keys: ["L"], label: P.keysList },
@@ -52,7 +53,7 @@ export function HelpDialog({ open, scene, onClose }: HelpDialogProps) {
       ref={ref}
       tabIndex={-1}
       aria-labelledby={titleId}
-      className="max-h-[80vh] w-[min(32rem,calc(100vw-2rem))] overflow-y-auto rounded-md border border-border bg-card p-4 text-foreground backdrop:bg-background/60"
+      className="max-h-[80vh] w-[min(32rem,calc(100vw-2rem))] overflow-y-auto rounded-md border border-border bg-card p-0 text-foreground backdrop:bg-background/60"
       onKeyDown={(e) => {
         if (e.key !== "Escape") return;
         e.preventDefault();
@@ -68,7 +69,7 @@ export function HelpDialog({ open, scene, onClose }: HelpDialogProps) {
       }}
     >
       {open && (
-        <>
+        <div className="p-4">
           <h2 id={titleId} className="label-eyebrow">
             {P.helpTitle}
           </h2>
@@ -93,7 +94,7 @@ export function HelpDialog({ open, scene, onClose }: HelpDialogProps) {
               </li>
             ))}
           </ul>
-        </>
+        </div>
       )}
     </dialog>
   );

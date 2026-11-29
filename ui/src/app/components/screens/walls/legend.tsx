@@ -156,7 +156,6 @@ const GLYPH_PATH: Record<string, string> = {
   held: "M8 2v8M16 2v8",
   allowed: "M3 6h16M15 2l5 4-5 4",
   fault: "M12 1.5A4.5 4.5 0 0 0 7.5 6M12 10.5A4.5 4.5 0 0 0 16.5 6",
-  unclassified: "M4 10l6-8M10 10l6-8M16 10l6-8",
 };
 const GLYPH_LINE = "M3 6h18";
 

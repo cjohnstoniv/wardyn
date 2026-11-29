@@ -191,7 +191,8 @@ describe("hud keys", () => {
     const last = labels.length - 1;
     press("]");
     expect(inspected()).toBe(labels[(3 % labels.length)]);
-    while (inspected() !== labels[0]) press("]");
+    for (let i = 0; i < labels.length && inspected() !== labels[0]; i++) press("]");
+    expect(inspected()).toBe(labels[0]);
     press("[");
     expect(inspected()).toBe(labels[last]);
     press("[");
@@ -220,10 +221,13 @@ describe("hud keys", () => {
     renderRun();
     const user = userEvent.setup();
     const opener = screen.getByRole("button", { name: C.LIST_VIEW });
+    const showModal = vi.spyOn(HTMLDialogElement.prototype, "showModal");
     opener.focus();
     await user.keyboard("?");
     const dialog = screen.getByRole("dialog", { name: P.helpTitle });
+    expect(showModal).toHaveBeenCalledTimes(1);
     expect(dialog.hasAttribute("open")).toBe(true);
+    expect(within(dialog).getByText(P.keysApprovals)).toBeTruthy();
     expect(within(dialog).getByText(P.keysStep)).toBeTruthy();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -269,6 +273,8 @@ describe("hud keys", () => {
     const hits = [...container.querySelectorAll('[class*="danger"],[class*="warning"]')];
     expect(hits.length).toBeGreaterThan(0);
     expect(hits.some((el) => el.tagName.toLowerCase() === "svg")).toBe(true);
+    const unclassified = container.querySelector('[data-traffic="unclassified"] path');
+    expect(unclassified?.getAttribute("d")).toBe("M3 6h18");
     for (const el of hits) {
       const traffic = el.closest("[data-traffic]")?.getAttribute("data-traffic");
       expect(["refused", "held"], el.outerHTML).toContain(traffic);
