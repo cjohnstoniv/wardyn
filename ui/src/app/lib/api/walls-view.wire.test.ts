@@ -183,6 +183,32 @@ describe("walls view calls", () => {
     expect(es.closed).toBe(1);
   });
 
+  it("openOrgStream: one EventSource whose URL ends with /walls/stream, closed only by its caller", () => {
+    const made: { url: string; closed: number; close(): void }[] = [];
+    class FakeSource extends EventTarget {
+      static CLOSED = 2;
+      readyState = 0;
+      onopen: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      closed = 0;
+      constructor(public url: string) {
+        super();
+        made.push(this);
+      }
+      close() {
+        this.closed++;
+      }
+    }
+    vi.stubGlobal("EventSource", FakeSource);
+    const close = wallsView.openOrgStream({ frame() {}, notice() {}, gap() {}, open() {}, error() {} });
+    expect(made).toHaveLength(1);
+    expect(made[0].url).toMatch(/\/walls\/stream$/);
+    expect(made[0].url).not.toMatch(/runs|token/i);
+    expect(made[0].closed).toBe(0);
+    close();
+    expect(made[0].closed).toBe(1);
+  });
+
   it("openRunStream: with no EventSource it reports a closed stream and returns a no-op", () => {
     vi.stubGlobal("EventSource", undefined);
     const errors: boolean[] = [];
