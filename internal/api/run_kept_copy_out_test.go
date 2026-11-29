@@ -37,6 +37,8 @@ type keptCopyOutStore struct {
 	pending        bool
 	pendingErr     error
 	containmentErr string
+	cutPending     bool
+	cutErr         error
 	experience     types.RunExperience
 }
 
@@ -74,6 +76,18 @@ func (s *keptCopyOutStore) GetRunContainmentPending(context.Context, uuid.UUID) 
 		return store.RunContainmentPendingRow{}, nil
 	}
 	return store.RunContainmentPendingRow{}, store.ErrNotFound
+}
+
+func (s *keptCopyOutStore) RunLostCutPending(context.Context, uuid.UUID) (bool, error) {
+	return s.cutPending, s.cutErr
+}
+
+func (s *keptCopyOutStore) RunLostCut(context.Context, uuid.UUID, time.Time) (int64, error) {
+	return 0, nil
+}
+
+func (s *keptCopyOutStore) ConfirmRunLostCut(context.Context, uuid.UUID, int64) (bool, error) {
+	return false, nil
 }
 
 func (s *keptCopyOutStore) ListRunNodeRecords(context.Context, uuid.UUID) ([]types.RunNodeRecord, error) {
@@ -161,6 +175,8 @@ func TestKeptCopyOut_OnlyTheOwnerOfAnOutageRunOnAKubernetesRunnerOpens(t *testin
 		{name: "past its lifetime cap", principal: entryOwnerSub, mutate: func(r *types.AgentRun) { r.LifetimeCapAt = &past }, want: keptCopyOutPastEnd},
 		{name: "the clock cannot be read", principal: entryOwnerSub, store: keptCopyOutStore{clockErr: context.DeadlineExceeded}, want: keptCopyOutUnreadable},
 		{name: "the stop is not confirmed", principal: entryOwnerSub, store: keptCopyOutStore{containmentErr: "x"}, want: keptCopyOutNotCut},
+		{name: "the loss's network cut is not confirmed", principal: entryOwnerSub, store: keptCopyOutStore{cutPending: true}, want: keptCopyOutNotCut},
+		{name: "the loss's network cut cannot be read", principal: entryOwnerSub, store: keptCopyOutStore{cutErr: context.DeadlineExceeded}, want: keptCopyOutUnreadable},
 		{name: "unconfirmed and past its end", principal: entryOwnerSub, store: keptCopyOutStore{containmentErr: "x", endsAt: &past}, want: keptCopyOutPastEnd},
 		{name: "a widened server run left unresolved", principal: entryOwnerSub, store: keptCopyOutStore{containmentErr: "x"}, want: ended,
 			mutate: func(r *types.AgentRun) { r.Placement, r.RunnerID = types.PlacementRemote, nil }},
