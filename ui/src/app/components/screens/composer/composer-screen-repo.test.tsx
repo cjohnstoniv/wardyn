@@ -292,4 +292,31 @@ describe("a repository draft on the composer screen", () => {
     await screen.findByTestId("composer-draft-panel");
     expect(screen.queryByText(FILES_PENDING)).toBeNull();
   });
+
+  it("never names the fetching session's people in the session that replaced it, when the confirm's answer carries no letters", async () => {
+    preview.mockResolvedValue({ ...PREVIEW, letters: { "Person A": "Alice" } });
+    create.mockResolvedValue({ ...FETCHING, letters: { "Person A": "Alice" } });
+    // A nil map on the server is null on the wire.
+    confirm.mockResolvedValue({ ...confirmed("s-2"), letters: null as unknown as AssistantConfirmedView["letters"] });
+    const box = await fetchFiles();
+    await userEvent.click(within(box).getByRole("button", { name: T.SEND_FILES }));
+    await waitFor(() => expect(stream).toHaveBeenLastCalledWith("s-2", 0));
+    seq = 0;
+    await push(ev("state", { state: "ready" }), ev("text", { text: "Person A replied" }));
+    expect(await screen.findByText("Person A replied")).toBeInTheDocument();
+    expect(screen.queryByText("Alice replied")).toBeNull();
+  });
+
+  it("waits, without the fetching wording, while the entry is read again after a refused Send files", async () => {
+    confirm.mockRejectedValue(new HttpError(409, NOT_PENDING, "assistant_build_files_not_pending"));
+    const box = await fetchFiles();
+    let answer: (v: AssistantPreview) => void = () => undefined;
+    preview.mockReturnValueOnce(new Promise<AssistantPreview>((ok) => (answer = ok)));
+    await userEvent.click(within(box).getByRole("button", { name: T.SEND_FILES }));
+    await waitFor(() => expect(preview).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByTestId("composer-starting")).toBeNull());
+    expect(screen.queryByText(T.FETCHING)).toBeNull();
+    await act(async () => answer(PREVIEW));
+    expect(within(await screen.findByTestId("composer-preview")).getByRole("alert")).toHaveTextContent(NOT_PENDING);
+  });
 });
