@@ -264,7 +264,7 @@ test-race-pg-api: ## Race pass over the Postgres-gated proofs of internal/api an
 	go test -race -p 1 -count=1 -timeout 30m -v -run 'TestServiceGrant_.*_TwoServers_PG|TestServiceGrant_TokenInvisibleUntilRowCommits_PG|TestServiceGrant_SettleReturnsCanonicalRow_PG|TestServiceGrant_MintRowMasksTargetAndData_PG' ./internal/api/...
 	go test -race -p 1 -count=1 -timeout 30m -run 'TestPG_RevocationBeforeCookiePoolWaitDoesNotLoseCutoff|TestPG_Issue(Waits|Racing)|TestLeaderGo_(AuditEnsureRunsOnOneReplica|RecordingSweepRunsOnOneReplica)|TestBootKeyCreate_TwoConcurrentBootsEndOnOneKey|TestLoadHopTLS_TwoConcurrentFirstBootsEndOnOneCA|TestStampLoginGroups_GivesUpOnAHeldAssignmentLock|TestTwoBootsEndOnOneKey|TestDefaultPool_ReaperTickBesideLifetimeLocks|TestRehearse_OnePostgresBackendOnTheTargetThroughoutARun|TestPG_ADOSharedSweep_TwoFirstBootsKeepATokenSavedBetween' ./cmd/wardynd/...
 	go test -race -p 1 -count=1 -timeout 30m -run 'TestPortalRegistration_ApprovalHoldsPinAndTypeThroughCommit_PG|TestPortalRegistry_ConcurrentRegistrationsSerialised_PG|TestServiceGrantCleanup_HeldDeleteLeavesRefreshAndHeartbeat_PG|TestServiceGrant_(RotateWhileMintPending|RecordOverlapsNeverCrossDestinations|EditDuringPendingResolveReturnsNoNewBearer|ListRemovalDuringPendingResolveRefused|PresetRunUnderServiceIdentity_NoCredentialPut|FirstLaunchAfterConfigureNoPriorMint|ProxyRenewsAcrossExpiry)_PG|TestMixedVersion_OldServerSaveKeepsServiceGrant|TestPortalIntroduction_StopAfterAppendReplaysSameIDToEverySink_PG' ./internal/api/... ./cmd/wardynd/...
-	go test -race -p 1 -count=1 -timeout 30m -run 'TestPeerDoorRefusesBadToken_PG|TestAttachStreamFromNonHolderReplica_PG|TestDecisionDedupe_TwoReplicasAtOnce_PG' ./internal/api/...
+	go test -race -p 1 -count=1 -timeout 30m -run 'TestPeerDoorRefusesBadToken_PG|TestAttachStreamFromNonHolderReplica_PG|TestDecisionDedupe_TwoReplicasAtOnce_PG|TestMove_DestinationPolicyFreshMintsOnly_PG' ./internal/api/...
 
 test-docker: ## Run all Go tests with -tags docker
 	@echo "Running Go tests (-tags docker)..."
@@ -657,9 +657,11 @@ staticcheck-tagless:
 	@echo "Running staticcheck (tagless)..."
 	go run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) ./...
 
+# The -tags docker pass peaks closest to a hosted runner's memory and has lost the runner (#4247): a lower GOGC
+# makes the collector run sooner, beside CI's soft GOMEMLIMIT, trading some time for a lower peak. GOGC overrides it.
 staticcheck-docker:
 	@echo "Running staticcheck (-tags docker)..."
-	go run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) -tags docker ./...
+	GOGC=$${GOGC:-50} go run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) -tags docker ./...
 
 staticcheck-k8s:
 	@echo "Running staticcheck (-tags docker,k8s)..."
@@ -769,6 +771,7 @@ test-scripts: ## Daemon-free shell regression tests (scripts/test-*.sh)
 	./scripts/test-fetch-gate-tools.sh
 	./scripts/test-fixture-dates.sh
 	./scripts/test-forward-port-check.sh
+	./scripts/test-forward-port-arrive.sh
 	./scripts/test-gaps.sh --self-test
 	./scripts/test-gpl-source-offer.sh
 	./scripts/test-green-by-tree.sh

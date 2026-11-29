@@ -22,5 +22,9 @@ describe("Governance components render no copy of their own", () => {
     "display.tsx",
     "runner-credentials.tsx",
     "egress-baseline.tsx",
+    "review-assistant-panel.tsx",
+    "review-assistant-stamp.tsx",
+    "review-replay-panel.tsx",
+    "drafted-with-ai-chip.tsx",
   ]);
 });

@@ -1400,6 +1400,150 @@ func TestPeerOutputSinkYieldsToFreshLease(t *testing.T) {
 	}
 }
 
+// refusedForward is a forward rig whose launcher b holds the run's sink, with the holder's forward to b parked: the
+// runner's first open was answered capacity, b's copy is attached to the sink, and fwd is the holder's end of the
+// parked stream. With hold set, copyForward's watch for fwd is held from when it reaches the hook until the test
+// ends, and held receives once it has.
+type refusedForward struct {
+	r    *forwardRig
+	b    *Substrate
+	sink *outputSink
+	w    *endBuf
+	fwd  *runnerwire.Stream
+	held chan struct{}
+}
+
+func newRefusedForward(t *testing.T, ctx context.Context, hold bool) *refusedForward {
+	t.Helper()
+	f := &refusedForward{r: newForwardRig(t, ctx), w: newEndBuf(), held: make(chan struct{}, 1)}
+	f.b, _ = newLauncher(ctx, Options{}, nil)
+	f.sink = addSink(t, f.b, f.r.run, "", f.w, "")
+	f.r.mu.Lock()
+	f.r.launchers["b"] = f.b
+	f.r.mu.Unlock()
+	f.r.set(OutputLauncher{State: LauncherFresh, ReplicaID: "b", PeerURL: "https://b"})
+	if _, err := f.r.open(ctx, 0); resetCode(err) != runnerwire.ResetCapacity {
+		t.Fatalf("first open: %v, want a capacity reset", err)
+	}
+	waitUntil(t, "b accepts the forwarded open and the holder parks it", func() bool {
+		_, n := f.sink.state()
+		return n == 1 && f.r.forward().ready != nil
+	})
+	f.fwd = f.r.forward().ready.st
+	if !hold {
+		return f
+	}
+	release := make(chan struct{})
+	hook := func(fwd *runnerwire.Stream) {
+		if fwd != f.fwd {
+			return // another copy's watch
+		}
+		f.held <- struct{}{}
+		<-release
+	}
+	forwardPassHook.Store(&hook)
+	t.Cleanup(func() {
+		forwardPassHook.Store(nil)
+		close(release)
+	})
+	return f
+}
+
+// A stream the launcher refuses while the holder has it parked reaches the runner refused when the runner's retry
+// takes it. copyForward's watch is held, so only its copy from the launcher can pass the reset on.
+func TestPeerOutputForwardPassesParkedRefusal(t *testing.T) {
+	ctx := t.Context()
+	f := newRefusedForward(t, ctx, true)
+	f.b.yieldSink(f.r.run, f.sink)
+	select {
+	case <-f.fwd.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("b's reset did not reach the holder's parked stream")
+	}
+	if resetCode(f.fwd.Err()) != runnerwire.ResetRefused {
+		t.Fatalf("precondition: the parked stream ended with %v, want a refused reset", f.fwd.Err())
+	}
+	// The retry takes the parked stream; its reset may reach the runner before the open's answer, or after it.
+	st, err := f.r.open(ctx, 0)
+	if err == nil {
+		select {
+		case <-st.Done():
+		case <-time.After(5 * time.Second):
+			t.Fatal("the runner's stream was not reset")
+		}
+		err = st.Err()
+	}
+	if resetCode(err) != runnerwire.ResetRefused {
+		t.Fatalf("the runner's stream ended with %v, want b's refused reset", err)
+	}
+	select {
+	case <-f.held:
+	case <-time.After(5 * time.Second):
+		t.Fatal("copyForward's watch never reached the hook, so the order this test pins was not forced")
+	}
+}
+
+// A stream the launcher refuses while bytes flow reaches the runner refused. The runner has read the launcher's
+// end, so the holder's copy from the launcher has returned, and copyForward's watch is held: only the copy to the
+// launcher, failing its next write, can pass the reset on.
+func TestPeerOutputForwardPassesActiveRefusal(t *testing.T) {
+	ctx := t.Context()
+	f := newRefusedForward(t, ctx, true)
+	st, err := f.r.open(ctx, 0)
+	if err != nil {
+		t.Fatalf("the retry: %v, want the parked stream", err)
+	}
+	writeAll(t, st, "part")
+	waitUntil(t, "the bytes reach b's sink", func() bool { return f.w.String() == "part" })
+	_ = st.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if n, err := st.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("precondition: the runner read %d bytes and %v, want b's end", n, err)
+	}
+	f.b.yieldSink(f.r.run, f.sink)
+	select {
+	case <-f.held:
+	case <-time.After(5 * time.Second):
+		t.Fatal("copyForward's watch never reached the hook, so the order this test pins was not forced")
+	}
+	if resetCode(f.fwd.Err()) != runnerwire.ResetRefused {
+		t.Fatalf("precondition: the holder's stream to b ended with %v, want a refused reset", f.fwd.Err())
+	}
+	_, _ = st.Write([]byte("more")) // the copy to b reads it and fails its write on the refused stream
+	select {
+	case <-st.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the runner's stream was not reset")
+	}
+	if resetCode(st.Err()) != runnerwire.ResetRefused {
+		t.Fatalf("the runner's stream ended with %v, want b's refused reset", st.Err())
+	}
+}
+
+// A stream the launcher refuses while the runner is idle reaches the runner refused through copyForward's watch
+// alone: the runner has read the launcher's end, so the copy from the launcher has returned, and the copy to the
+// launcher waits on a runner that writes nothing.
+func TestPeerOutputForwardPassesIdleRefusal(t *testing.T) {
+	ctx := t.Context()
+	f := newRefusedForward(t, ctx, false)
+	st, err := f.r.open(ctx, 0)
+	if err != nil {
+		t.Fatalf("the retry: %v, want the parked stream", err)
+	}
+	_ = st.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if n, err := st.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("precondition: the runner read %d bytes and %v, want b's end", n, err)
+	}
+	f.b.yieldSink(f.r.run, f.sink)
+	select {
+	case <-st.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the runner's stream was not reset")
+	}
+	if resetCode(st.Err()) != runnerwire.ResetRefused {
+		t.Fatalf("the runner's stream ended with %v, want b's refused reset", st.Err())
+	}
+}
+
 // agedSink is addSink for a sink that has had nothing attached for an hour, so the next check that keeps it with
 // sole set recovers it.
 func agedSink(t *testing.T, s *Substrate, run uuid.UUID, ref string, w *endBuf) *outputSink {

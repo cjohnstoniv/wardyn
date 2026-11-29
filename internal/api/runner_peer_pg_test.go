@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -85,11 +86,17 @@ func hopRootsPool(pem []byte) *x509.CertPool {
 // serveDoor serves srv's internal handler over TLS with a certificate for peerTestHost and sets pc.URL to it.
 func serveDoor(t *testing.T, srv *Server, pc *remote.PeerConfig) *httptest.Server {
 	t.Helper()
+	return serveDoorWith(t, srv.InternalHandler(), pc)
+}
+
+// serveDoorWith is serveDoor for handler h.
+func serveDoorWith(t *testing.T, h http.Handler, pc *remote.PeerConfig) *httptest.Server {
+	t.Helper()
 	cert, err := peerTestCA().ServingCert(peerTestHost, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	ts := httptest.NewUnstartedServer(srv.InternalHandler())
+	ts := httptest.NewUnstartedServer(h)
 	ts.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{"http/1.1"}, MinVersion: tls.VersionTLS13}
 	ts.StartTLS()
 	t.Cleanup(ts.Close)
@@ -240,8 +247,20 @@ type peerFixture struct {
 func newPeerFixture(t *testing.T, shape ...func(*Config)) *peerFixture {
 	t.Helper()
 	pc := newPeerConfig()
+	// The door is served, and pc.URL set, before the server is built and the runner connects: the replica copies
+	// its peer config when it first reads it, and the holder row the connect writes names that address, as a
+	// replica's boot sets its peer URL before it serves a runner. Until the server exists the door answers 503.
+	var door atomic.Pointer[http.Handler]
+	ts := serveDoorWith(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h := door.Load(); h != nil {
+			(*h).ServeHTTP(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}), pc)
 	f := newRunnerLeaseFixture(t, append([]func(*Config){peerShape(pc)}, shape...)...)
-	ts := serveDoor(t, f.srv, pc)
+	h := f.srv.InternalHandler()
+	door.Store(&h)
 	return &peerFixture{runnerLeaseFixture: f, pc: pc, ts: ts}
 }
 
@@ -267,6 +286,18 @@ func (f *peerFixture) waitHolder(t *testing.T, session uuid.UUID) {
 			t.Fatalf("the holder row never named session %s on this replica: %+v %v %v", session, r, ok, err)
 		}
 	}
+}
+
+// moveSession ends the runner's session and opens a new one on this replica. Under high availability the link reads
+// online from the holder view for up to endedOfflineWithin after a session ends, so connect alone returns at once, on
+// the ended session: this waits for that session to leave this replica, then for the new one to be held here.
+func (f *peerFixture) moveSession(t *testing.T) {
+	t.Helper()
+	link := f.srv.runnerEndpoint(f.rn.ID).link
+	f.disconnect()
+	peerWithin(t, 10*time.Second, "the ended session leaves this replica", func() bool { return !link.HeldHere() })
+	f.disconnect = f.connect(t)
+	peerWithin(t, 10*time.Second, "the new session is held on this replica", link.HeldHere)
 }
 
 // otherReplica is a second server on the fixture's database, with its own peer config, whose Link for the runner
@@ -307,8 +338,7 @@ func TestPeerCallRefusedAfterSessionMoves_PG(t *testing.T) {
 	if err := sess.Call(ctx, runnerwire.MethodStatus, map[string]string{"ref": "fake-none"}, nil); isOffline(err) {
 		t.Fatalf("a pinned call through the holder = %v, want the runner's answer", err)
 	}
-	f.disconnect()
-	f.disconnect = f.connect(t)
+	f.moveSession(t)
 	s2 := f.session(t)
 	if s2 == s1 {
 		t.Fatal("the runner did not move to a new session")

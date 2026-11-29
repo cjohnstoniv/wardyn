@@ -34,6 +34,7 @@ var oidcMethodsCalled = map[string]struct {
 	"DefaultRole":                {},
 	"DefaultRoleIsAdmin":         {},
 	"DropUserView":               {},
+	"EmailGate":                  {}, // the configured email rules only (domains allowlist, email_verified), as EnforcesEmailVerified
 	"EnforcesEmailVerified":      {},
 	"FrontchannelFrameOrigin":    {},
 	"FrontchannelLogoutEnabled":  {},
@@ -112,7 +113,7 @@ func TestOIDCMethodCensus(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the methods internal/api calls on cfg.OIDC changed: tag each new one needsProvider or not, and pin the ones that are\n got  %v\n want %v", got, want)
 	}
-	if needs != 5 || len(want) != 33 {
-		t.Errorf("table has %d methods and %d tagged needsProvider, want 33 and 5", len(want), needs)
+	if needs != 5 || len(want) != 34 {
+		t.Errorf("table has %d methods and %d tagged needsProvider, want 34 and 5", len(want), needs)
 	}
 }

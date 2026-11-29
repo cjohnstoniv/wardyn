@@ -6,10 +6,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HttpError } from "./core";
 import { mcpSandboxOf, runMcp } from "./run-mcp";
+import { aheadByHours } from "../test-clock";
 
 afterEach(() => vi.unstubAllGlobals());
 
-const ROW = { key: "docs-search", state: "ready", restarts: 1, updated_at: "2026-11-27T10:00:00Z" };
+const ROW = { key: "docs-search", state: "ready", restarts: 1, updated_at: aheadByHours(-2) };
 
 function stub(status: number, body: unknown) {
   const fn = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify(body), { status }));

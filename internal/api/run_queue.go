@@ -318,21 +318,10 @@ func (q queuedCreate) answer(s *Server, w http.ResponseWriter, r *http.Request) 
 		s.runQuotaDenial(r, q.f.ceiling, lim.Active).write(s, w, r)
 		return
 	}
-	switch {
-	case errors.Is(err, store.ErrRunQueueFull):
-		writePoolRefusal(w, runnerpool.Refusal{Reason: runnerpool.ReasonQueueFull, Name: pool.Name, Count: queueMaxPerOwner})
-		return
-	case errors.Is(err, store.ErrRunnerPoolStale):
-		writePoolRefusal(w, runnerpool.Refusal{Reason: runnerpool.ReasonStale, Name: pool.Name})
-		return
-	case errors.Is(err, store.ErrPortalRevoked):
-		writePortalRevoked(w)
-		return
-	case errors.Is(err, store.ErrRunCreateKeySuperseded):
-		writeRunCreateKeyInFlight(w)
-		return
-	case err != nil:
-		writeServerError(w, r, "create run", err)
+	if err != nil {
+		s.settleRefusedQueuedInsert(ctx, q.run.ID, err)
+	}
+	if writeQueuedInsertFailure(w, r, pool.Name, err) {
 		return
 	}
 	queuedRunCommitted(ctx, created.ID)
@@ -376,22 +365,48 @@ func (q queuedCreate) answer(s *Server, w http.ResponseWriter, r *http.Request) 
 		s.projectStatusDetailFor(r, runs) // the 201 carries the same wait reason and place a GET does
 		s.projectQueueLimit(r, &runs[0])
 		created = runs[0]
-		sentence := runnerpool.WaitAtCapacityMsg(pool.Name, capMax)
-		switch {
-		case q.f.schedule != nil:
-			sentence = scheduledWaitMsg(q.f.schedule)
-		case created.Queue != nil && created.Queue.LimitSentence != "":
-			// The sentence the run's own read gives, so the answer and the run page never differ.
-			sentence = created.Queue.LimitSentence
-		case q.f.place.waitsForRoom || created.StatusDetail == statusDetailQueuePrefix+string(runnerpool.WaitRunnersAtCapacity):
-			// The second test is a capped pool with room whose runners are full: the promotion's token says so.
-			sentence = q.runnerLimitSentence(s, ctx)
-		}
-		warnings = append(warnings, sentence)
+		warnings = append(warnings, q.waitSentence(s, ctx, created, capMax))
 	}
 	w.Header().Set("Location", s.cfg.BasePath+"/api/v1/runs/"+created.ID.String())
 	writeJSON(w, http.StatusCreated, createRunResponse{AgentRun: created, Warnings: warnings,
 		WarningContext: s.warningContexts(ctx, q.f.ceiling, warnings), ResourcesApplied: &q.f.place.applied})
+}
+
+// writeQueuedInsertFailure answers a failed queue insert and reports whether it did: a full queue, a stale
+// pool, a revoked portal, a create key another request holds, or any other error; nil answers nothing.
+func writeQueuedInsertFailure(w http.ResponseWriter, r *http.Request, poolName string, err error) bool {
+	switch {
+	case errors.Is(err, store.ErrRunQueueFull):
+		writePoolRefusal(w, runnerpool.Refusal{Reason: runnerpool.ReasonQueueFull, Name: poolName, Count: queueMaxPerOwner})
+	case errors.Is(err, store.ErrRunnerPoolStale):
+		writePoolRefusal(w, runnerpool.Refusal{Reason: runnerpool.ReasonStale, Name: poolName})
+	case errors.Is(err, store.ErrPortalRevoked):
+		writePortalRevoked(w)
+	case errors.Is(err, store.ErrRunCreateKeySuperseded):
+		writeRunCreateKeyInFlight(w)
+	case err != nil:
+		writeServerError(w, r, "create run", err)
+	default:
+		return false
+	}
+	return true
+}
+
+// waitSentence is the wait sentence of the 201 for the QUEUED run created: its schedule's, the run's own read's,
+// the runners' limit, or the pool's cap of capMax.
+func (q queuedCreate) waitSentence(s *Server, ctx context.Context, created types.AgentRun, capMax int) string {
+	sentence := runnerpool.WaitAtCapacityMsg(q.f.place.pool.Name, capMax)
+	switch {
+	case q.f.schedule != nil:
+		sentence = scheduledWaitMsg(q.f.schedule)
+	case created.Queue != nil && created.Queue.LimitSentence != "":
+		// The sentence the run's own read gives, so the answer and the run page never differ.
+		sentence = created.Queue.LimitSentence
+	case q.f.place.waitsForRoom || created.StatusDetail == statusDetailQueuePrefix+string(runnerpool.WaitRunnersAtCapacity):
+		// The second test is a capped pool with room whose runners are full: the promotion's token says so.
+		sentence = q.runnerLimitSentence(s, ctx)
+	}
+	return sentence
 }
 
 // waitReason is why the launch waits: it is scheduled for later, the pool is at its own cap, or (a pool

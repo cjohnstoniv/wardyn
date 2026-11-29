@@ -943,8 +943,12 @@ func TestHubAuthorityResumeHeldPendingReadIsNeverReady(t *testing.T) {
 		check(t, !hub.Online(row.ID), when+": the runner reads online")
 	}
 	refused("with the read held")
+	link.mu.Lock()
+	heldPeer := link.peer
+	link.mu.Unlock()
 	clk.Advance(maxUnconfirmedAuthority)
 	refused("at the deadline")
+	awaitValue(t, ctx, heldPeer.Done()) // the expiry's reset closes the peer before the read returns
 	close(release)
 	if err := awaitValue(t, ctx, served); !errors.Is(err, errAuthorityLapsed) {
 		t.Fatalf("the held resume ended with %v, want its authority lapsed", err)

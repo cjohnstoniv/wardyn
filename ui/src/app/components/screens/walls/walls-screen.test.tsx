@@ -10,20 +10,30 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RunWalls, WallsCounters, WallsRunItem, WallsTopology, WallsUnitCounters } from "../../../lib/api/walls-view";
+import { WALLS_CITADEL as WC } from "../../wardyn/copy/walls-citadel";
 import { WALLS_VIEW as C } from "../../wardyn/copy/walls-view";
 import { runStateLabel } from "../../wardyn/primitives";
 import { LIST_COLUMNS, LIST_HEADINGS, buildRunModel, buildUnitRunModel, withBase, type RunScene } from "./walls-model";
 import { createImpactQueue, type WallsListStore, type WallsRunStore } from "./walls-store";
+import { buildOrgModel } from "./org-model";
 import { WallsScreen } from "./walls-screen";
 import { drawnNodes } from "./legend";
+import { aheadByHours } from "../../../lib/test-clock";
 
 const store = vi.hoisted(() => ({ list: null as unknown, run: null as unknown }));
 vi.mock("./walls-store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./walls-store")>()),
   useWallsList: () => store.list,
   useWallsRun: () => store.run,
+  // The org stop reads the list fixture: its model is built from the same topology, and it has no stream.
+  useWallsOrg: () => {
+    const l = store.list as WallsListStore;
+    return { model: l.topology ? buildOrgModel(l.topology, l.topology.runs.items, l.projection, "machine") : null, status: l.status, error: null };
+  },
+  useWallsOrgStream: () => ({ live: null, liveRef: { current: {} }, marksRef: { current: [] }, onBeatRef: { current: null }, baseCurrent: true }),
 }));
 
 const RUN = "r1";
@@ -59,7 +69,7 @@ const item = (o: Partial<WallsRunItem> = {}): WallsRunItem => ({
   confinement_class: "CC2",
   placement: "remote",
   created_by: "dev@example.com",
-  created_at: "2026-11-26T10:00:00Z",
+  created_at: aheadByHours(-26),
   ...o,
 });
 
@@ -97,8 +107,8 @@ const securityBody = (): RunWalls => ({
     { id: "gr3", kind: "api_key" },
   ],
   holds: [
-    { id: "h1", kind: "egress", requested_at: "2026-11-26T10:05:00Z" },
-    { id: "h2", kind: "egress", requested_at: "2026-11-26T10:01:00Z" },
+    { id: "h1", kind: "egress", requested_at: aheadByHours(-26 + 5/60) },
+    { id: "h2", kind: "egress", requested_at: aheadByHours(-26 + 1/60) },
   ],
   doors: [{ kind: "ui_app", name: "Preview", port: 3000, inbound: true }],
   counters: fullCounters(),
@@ -130,7 +140,7 @@ const unitScene = (): RunScene =>
   );
 
 const securityTopology = (): WallsTopology => ({
-  as_of: "2026-11-26T10:10:00Z",
+  as_of: aheadByHours(-26 + 10/60),
   scope: "org",
   window_sec: 900,
   partial: true,
@@ -140,7 +150,7 @@ const securityTopology = (): WallsTopology => ({
   edges: {},
 });
 const unitTopology = (): WallsTopology => ({
-  as_of: "2026-11-26T10:10:00Z",
+  as_of: aheadByHours(-26 + 10/60),
   scope: "unit_subtree",
   window_sec: 900,
   partial: true,
@@ -184,6 +194,7 @@ describe("walls screen: the list", () => {
   it("renders the security rows with the mock's columns", () => {
     setList({ projection: "security", status: ready, topology: securityTopology() });
     const { container } = renderAt("/admin/walls");
+    fireEvent.click(screen.getByText(C.LIST_VIEW));
     const slot = screen.getByTestId("walls-slot");
     expect(headings(slot)).toEqual(LIST_COLUMNS.security.map((k) => LIST_HEADINGS[k]));
     const rows = slot.querySelectorAll('tr[data-row="run"]');
@@ -197,6 +208,7 @@ describe("walls screen: the list", () => {
   it("renders the unit rows with the unit columns, the elsewhere line, and no red or amber", () => {
     setList({ projection: "unit", status: ready, topology: unitTopology() });
     const { container } = renderAt("/admin/walls");
+    fireEvent.click(screen.getByText(C.LIST_VIEW));
     const slot = screen.getByTestId("walls-slot");
     expect(headings(slot)).toEqual(LIST_COLUMNS.unit.map((k) => LIST_HEADINGS[k]));
     expect(slot.querySelectorAll('tr[data-row="run"]')).toHaveLength(2);
@@ -211,6 +223,49 @@ describe("walls screen: the list", () => {
     renderAt("/admin/walls");
     expect(screen.getByText(C.VIEW_UNAVAILABLE).className).toContain("text-info");
     expect(screen.queryByTestId("walls-slot")).toBeNull();
+  });
+});
+
+describe("walls screen: the organisation stop", () => {
+  const Where = () => <output data-testid="where">{useLocation().pathname}</output>;
+
+  it("Fly in from the list view goes to the Walls run page", () => {
+    setList({ projection: "security", status: ready, topology: securityTopology() });
+    const model = buildOrgModel(securityTopology(), securityTopology().runs.items, "security", "machine");
+    const room = model.buildings.flatMap((b) => b.floors.flatMap((f) => f.rooms))[0];
+    const { container } = render(
+      <MemoryRouter initialEntries={["/admin/walls"]}>
+        <Routes>
+          <Route path="/admin/walls" element={<WallsScreen />} />
+          <Route path="/admin/walls/runs/:id" element={<Where />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(container.querySelector<HTMLElement>('[data-citadel-row="room"]')!);
+    fireEvent.click(screen.getByText(C.LIST_VIEW));
+    fireEvent.click(screen.getByText(WC.FLY_IN));
+    expect(screen.getByTestId("where").textContent).toBe(`/admin/walls/runs/${room.runId}`);
+  });
+
+  // The screen asks once whether the browser has WebGL 2, so this test loads a fresh copy of everything with a context stubbed in.
+  it("the stream stays off while the organisation read is not ready", async () => {
+    vi.resetModules();
+    const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({} as unknown as RenderingContext);
+    try {
+      const [React2, RTL, Router] = await Promise.all([import("react"), import("@testing-library/react"), import("react-router-dom")]);
+      const freshStore = await import("./walls-store");
+      const fresh = await import("./walls-screen");
+      const spy = vi.spyOn(freshStore, "useWallsOrgStream");
+      setList({ projection: "security", status: unavailable, topology: null });
+      RTL.render(
+        React2.createElement(Router.MemoryRouter, { initialEntries: ["/admin/walls"] }, React2.createElement(Router.Routes, null, React2.createElement(Router.Route, { path: "/admin/walls", element: React2.createElement(fresh.WallsScreen) }))),
+      );
+      expect(spy.mock.calls.length).toBeGreaterThan(0);
+      expect(spy.mock.calls.map(([on]) => on)).toEqual(spy.mock.calls.map(() => false));
+      RTL.cleanup();
+    } finally {
+      getContext.mockRestore();
+    }
   });
 });
 
@@ -308,6 +363,7 @@ describe("walls screen: the keys and the minimap", () => {
     fireEvent.keyDown(slot, { key: "h" });
     expect(slot.getAttribute("data-home")).toBe("1");
     fireEvent.keyDown(slot, { key: "Escape" });
+    fireEvent.click(screen.getByText(C.LIST_VIEW));
     expect(screen.getByTestId("walls-slot").querySelectorAll('tr[data-row="run"]')).toHaveLength(2);
   });
 

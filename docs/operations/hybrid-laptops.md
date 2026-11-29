@@ -394,6 +394,9 @@ What happens:
   container sees the folder only on a volume it shares with the agent, such as the work folder (`/home/agent/work`)
   of a run with a disk size (`disk_mib`), or a drive. Anywhere else no pass runs, and the run records why.
 - A Kubernetes runner older than 0.11.0 sends that pass to the agent's ended container, where it does not start.
+- On Kubernetes the first copy in, before the agent starts, has the same rule: a folder on none of those volumes fails
+  its first sync, and the agent is not started. That holds whatever the run's `data_out` rule or `deny_pull`. A
+  Kubernetes runner older than 0.11.0 still copies it where the agent never sees it.
 - `wardyn folder bring-back <run>` ends a **Both ways** run early: the agent is stopped, then its changes come
   back. Only you can do it.
 

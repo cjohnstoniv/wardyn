@@ -743,6 +743,8 @@ func TestOrgSiteStoreRefusalsKeepTheirReasons(t *testing.T) {
 // orgSiteNoPoolsStore has site storage and no pool storage: a custom store may implement part of the interfaces.
 type orgSiteNoPoolsStore struct {
 	*authzStore
+	// The rest of the interface, never called.
+	store.OrgSiteStore
 	site types.OrgSite
 }
 
@@ -814,6 +816,8 @@ func TestOrgSiteReadWithNoPoolStorageHidesPoolsFromAMember(t *testing.T) {
 // orgSiteCachingStore returns the same slice from every list, as a caching backend does.
 type orgSiteCachingStore struct {
 	*authzStore
+	// The rest of the interface, never called.
+	store.OrgSiteStore
 	cached []types.OrgSite
 }
 

@@ -21,9 +21,12 @@ import {
   type WallsEdge,
   type WallsFrame,
   type WallsRunItem,
+  type WallsStreamHandlers,
   type WallsTopology,
+  type WallsTopologyPage,
 } from "../../../lib/api/walls-view";
 import { useSecurityOperator, useUnitAdminOf } from "../../wardyn/operator-context";
+import { applyOrgFrame, buildOrgModel, MAX_MARKS, type OrgBeat, type OrgModel } from "./org-model";
 import { applyFrame, buildRunModel, buildUnitRunModel, carryLive, projectionFor, unitRunInScope, withBase, type Impact, type RunScene, type Tone } from "./walls-model";
 
 // Every topology key carries the scope it is read under (wallsScope): a response read for another tier or other
@@ -91,13 +94,18 @@ async function call<T>(kind: CallKind, stopped: () => boolean, read: () => Promi
     return await read();
   } catch (e) {
     const s = wallsRateLimited(e);
-    if (s !== null) g.holdUntil = Date.now() + s * 1000;
+    if (s !== null) {
+      g.holdUntil = Date.now() + s * 1000;
+      // A refused topology read or continuation page holds the other too: they are one snapshot's reads.
+      if (kind !== "run") gates.topology.holdUntil = gates.page.holdUntil = g.holdUntil;
+    }
     throw e;
   }
 }
 
 const statusOf = (e: unknown): number => (e instanceof HttpError ? e.status : 0);
 const reasonOf = (e: unknown): string => (e instanceof HttpError ? e.reason : "");
+const SNAPSHOT_GONE = "walls_snapshot_gone";
 /** A read that will refuse again until something else changes: the store stops reading until a remount. */
 const ends = (e: unknown): boolean => [401, 403, 404].includes(statusOf(e));
 
@@ -188,11 +196,34 @@ function useStop(): [stop: { notFound: boolean; reason: string } | null, stopped
   return [stop, stoppedRef, setStop];
 }
 
+// The first page and every page after it, as one result: the runs of all pages, and with edges=full their run_host
+// edges. It has no next_cursor, and is partial when any page was or when a cursor was left after the last page
+// read. A page that fails throws, so the query keeps its last whole result and no half of this one is ever shown.
+async function readAllPages(edges: "summary" | "full", stopped: () => boolean): Promise<WallsTopology> {
+  const first = await call("topology", stopped, () => wallsView.topology({ edges }));
+  let cursor: string | undefined = first.runs.next_cursor;
+  if (!cursor) return first;
+  const items = [...first.runs.items];
+  const runHost = [...(first.edges.run_host ?? [])];
+  let partial = !!first.partial;
+  for (let page = 2; cursor && page <= WALLS_MAX_PAGES; page++) {
+    const from: string = cursor;
+    const p: WallsTopologyPage = await call("page", stopped, () => wallsView.topologyPage(from, edges));
+    partial ||= !!p.partial;
+    items.push(...p.runs.items);
+    if (edges === "full") runHost.push(...(p.edges.run_host ?? []));
+    cursor = p.runs.next_cursor;
+  }
+  const merged: WallsTopology = { ...first, runs: { items }, edges: edges === "full" ? { ...first.edges, run_host: runHost } : first.edges };
+  if (partial || cursor) merged.partial = true;
+  return merged;
+}
+
 function useTopology(edges: "summary" | "full", scope: string, on: boolean, stopped: boolean, stoppedRef: React.RefObject<boolean>) {
   return useQuery(
     {
       queryKey: edges === "full" ? WALLS_KEYS.full(scope) : WALLS_KEYS.summary(scope),
-      queryFn: () => call("topology", () => stoppedRef.current, () => wallsView.topology({ edges })),
+      queryFn: () => readAllPages(edges, () => stoppedRef.current),
       enabled: on && !stopped,
       staleTime: STALE_MS,
       refetchInterval: stopped ? false : WALLS_BASE_MS,
@@ -202,8 +233,9 @@ function useTopology(edges: "summary" | "full", scope: string, on: boolean, stop
   );
 }
 
-/** /admin/walls: the security tier reads the summary topology, a unit admin the full one their runs open from. */
-export function useWallsList(): WallsListStore {
+/** One read of the topology key, as the list and the organisation stop share it. `error` is the reason of the last
+ *  read when it failed, whether or not an earlier read still shows. */
+function useTopologyRead(): WallsListStore & { error: string | null } {
   const unitKey = useWallsProjection() === "unit";
   const { scope } = useWallsScope();
   const [stop, stoppedRef, setStop] = useStop();
@@ -216,6 +248,11 @@ export function useWallsList(): WallsListStore {
     setStop(false, reasonOf(q.error));
     queryClient.removeQueries({ queryKey: unitKey ? WALLS_KEYS.full(scope) : WALLS_KEYS.summary(scope), exact: true });
   }, [refused, q.error, setStop, unitKey, scope]);
+  // A continuation page from a snapshot that expired: read page 1 again, which starts a new snapshot.
+  const refetchBase = useRefetcher("topology", () => q.refetch({ cancelRefetch: false }), stoppedRef);
+  React.useEffect(() => {
+    if (reasonOf(q.error) === SNAPSHOT_GONE) refetchBase();
+  }, [q.error, refetchBase]);
   const projection = projectionFor(useSecurityOperator(), q.data?.scope);
   const topology = stop || refused ? null : (q.data ?? null);
   let status: WallsStatus;
@@ -224,7 +261,188 @@ export function useWallsList(): WallsListStore {
   else if (topology) status = { kind: "ready" };
   else if (q.error && !(q.error instanceof WallsStopped)) status = { kind: "error", reason: reasonOf(q.error) };
   else status = { kind: "loading" };
+  const error = q.error && !(q.error instanceof WallsStopped) ? reasonOf(q.error) : null;
+  return { projection, status, topology, error };
+}
+
+/** /admin/walls: the security tier reads the summary topology, a unit admin the full one their runs open from. */
+export function useWallsList(): WallsListStore {
+  const { projection, status, topology } = useTopologyRead();
   return { projection, status, topology };
+}
+
+// ---- the organisation stop
+
+export interface WallsOrgStore {
+  /** The org stop's model of the topology read; null until one is in hand. */
+  model: OrgModel | null;
+  status: WallsStatus;
+  /** The reason of the last read when it failed; null when it did not. */
+  error: string | null;
+}
+
+/** The org stop: the same shared key as the list (`summary` for security, `full` for a unit admin), every page of it. */
+export function useWallsOrg(): WallsOrgStore {
+  const { projection, status, topology, error } = useTopologyRead();
+  const { adminKey } = useWallsScope();
+  const adminIds = React.useMemo(() => (adminKey ? adminKey.split("\n") : []), [adminKey]);
+  // A unit admin's stop, like the run stop, shows only runs whose unit chain reaches one of the viewer's units.
+  const model = React.useMemo(() => {
+    if (!topology) return null;
+    const items = projection === "unit" ? topology.runs.items.filter((i) => unitRunInScope(i, topology.units, adminIds)) : topology.runs.items;
+    return buildOrgModel(topology, items, projection, "machine");
+  }, [topology, projection, adminIds]);
+  return { model, status, error };
+}
+
+// ---- the streams
+
+interface ReopeningStream {
+  open(on: WallsStreamHandlers): () => void;
+  frame(f: WallsFrame): void;
+  /** A notice, a gap, an open after an error and a CLOSED stream each ask for a base read. */
+  refetch(): void;
+  setLive(live: WallsLive): void;
+  /** False once the store stopped: a closed stream is then not reopened. */
+  canReopen(): boolean;
+}
+
+// Opens a walls stream and keeps it open: the browser reconnects a CONNECTING one on its own; a CLOSED one is closed
+// here, refetched once and reopened after the next wait of WALLS_REOPEN_MS. Returns the function that ends it all.
+function runReopeningStream(p: ReopeningStream): () => void {
+  let alive = true;
+  let close: (() => void) | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let failures = 0;
+  let hadError = false;
+  // Every open counts against the stream's 12 a minute; the reopen waits keep this well under it.
+  const open = () => {
+    close = p.open({
+      frame: (f) => p.frame(f),
+      notice: () => p.refetch(),
+      gap: () => p.refetch(),
+      open: () => {
+        failures = 0;
+        p.setLive("open");
+        if (hadError) {
+          hadError = false;
+          p.refetch();
+        }
+      },
+      error: (closed) => {
+        hadError = true;
+        // The browser is reconnecting on its own and resends Last-Event-ID.
+        if (!closed) {
+          p.setLive("reconnecting");
+          return;
+        }
+        p.setLive("unavailable");
+        close?.();
+        close = null;
+        // Once, so a unit admin whose grant went falls to notFound.
+        p.refetch();
+        if (timer) clearTimeout(timer);
+        const wait = WALLS_REOPEN_MS[Math.min(failures, WALLS_REOPEN_MS.length - 1)];
+        failures++;
+        timer = setTimeout(() => {
+          timer = null;
+          if (alive && p.canReopen()) open();
+        }, wait);
+      },
+    });
+  };
+  open();
+  return () => {
+    alive = false;
+    if (timer) clearTimeout(timer);
+    close?.();
+  };
+}
+
+/** The org stream's marks, newest last, with at most MAX_MARKS of each tone: a mark that takes its tone past the cap
+ *  drops that tone's oldest. Each mark keeps the label it came with. */
+function capMarks(held: OrgBeat["marks"], added: OrgBeat["marks"]): OrgBeat["marks"] {
+  const all = held.concat(added);
+  const seen = new Map<Tone, number>();
+  const keep = new Array<boolean>(all.length).fill(false);
+  for (let i = all.length - 1; i >= 0; i--) {
+    const n = seen.get(all[i].tone) ?? 0;
+    if (n >= MAX_MARKS) continue;
+    seen.set(all[i].tone, n + 1);
+    keep[i] = true;
+  }
+  return all.filter((_, i) => keep[i]);
+}
+
+/** Stream-driven topology refetches are at most one in this long, per tab; the key's own interval runs as before. */
+const ORG_REFETCH_FLOOR_MS = 60_000;
+let orgRefetchedAt = -Infinity;
+
+export interface WallsOrgStream {
+  /** The stream's state; null while it is disabled. */
+  live: WallsLive | null;
+  /** Each building's live allowed traffic in the last beat (null: not known), by building key. Never React state. */
+  liveRef: React.MutableRefObject<OrgBeat["live"]>;
+  /** The marks the stream made and no one has taken, at most MAX_MARKS per tone. */
+  marksRef: React.MutableRefObject<OrgBeat["marks"]>;
+  /** Called once for each frame that adds a mark; the canvas sets it to its invalidate. */
+  onBeatRef: React.MutableRefObject<(() => void) | null>;
+  /** False once a stale frame put the 15-minute base out of date, until the next base read. */
+  baseCurrent: boolean;
+}
+
+/** GET /walls/stream while `enabled`: beats for the org stop's roads and marks. It reads `model` through a ref, so a
+ *  new base read never reopens the stream; only `enabled` and the viewer's scope do. */
+export function useWallsOrgStream(enabled: boolean, model: OrgModel | null): WallsOrgStream {
+  const { scope } = useWallsScope();
+  const unitKey = useWallsProjection() === "unit";
+  const modelRef = React.useRef(model);
+  modelRef.current = model;
+  const liveRef = React.useRef<OrgBeat["live"]>({});
+  const marksRef = React.useRef<OrgBeat["marks"]>([]);
+  const onBeatRef = React.useRef<(() => void) | null>(null);
+  const [live, setLive] = React.useState<WallsLive>("connecting");
+  const [baseCurrent, setBaseCurrent] = React.useState(true);
+  // A base read is a new model: the 15-minute counts are current again.
+  React.useEffect(() => {
+    setBaseCurrent(true);
+  }, [model]);
+
+  // A new scope retires the stream opened for the last one before any frame of the next applies.
+  React.useEffect(() => {
+    if (!enabled) return;
+    liveRef.current = {};
+    marksRef.current = [];
+    setLive("connecting");
+    const key = unitKey ? WALLS_KEYS.full(scope) : WALLS_KEYS.summary(scope);
+    let refused = false;
+    const refetch = () => {
+      const now = Date.now();
+      if (now - orgRefetchedAt < ORG_REFETCH_FLOOR_MS) return;
+      orgRefetchedAt = now;
+      void queryClient.refetchQueries({ queryKey: key, exact: true }, { cancelRefetch: false }).then(() => {
+        if (ends(queryClient.getQueryState(key)?.error)) refused = true;
+      });
+    };
+    return runReopeningStream({
+      open: (on) => wallsView.openOrgStream(on),
+      frame: (f) => {
+        const m = modelRef.current;
+        if (!m) return;
+        const beat = applyOrgFrame(m, f, Date.now());
+        liveRef.current = beat.live;
+        if (!beat.baseCurrent) setBaseCurrent(false);
+        if (beat.marks.length === 0) return;
+        marksRef.current = capMarks(marksRef.current, beat.marks);
+        onBeatRef.current?.();
+      },
+      refetch,
+      setLive,
+      canReopen: () => !refused,
+    });
+  }, [enabled, scope, unitKey]);
+
+  return { live: enabled ? live : null, liveRef, marksRef, onBeatRef, baseCurrent };
 }
 
 // ---- a run
@@ -321,10 +539,12 @@ export function useWallsRun(id: string): WallsRunStore {
       queryClient.removeQueries({ queryKey: unit ? WALLS_KEYS.full(scopeKey) : WALLS_KEYS.run(id), exact: true });
     }
   }, [absent, failed, setStop, unit, id, scopeKey]);
-  // A continuation page from a snapshot that expired: read page 1 again, which starts a new snapshot.
+  // A continuation page from a snapshot that expired, read by the search or by the topology read itself: read page 1
+  // again, which starts a new snapshot.
+  const gone = reasonOf(findQ.error) === SNAPSHOT_GONE || (unit && reasonOf(topoQ.error) === SNAPSHOT_GONE);
   React.useEffect(() => {
-    if (reasonOf(findQ.error) === "walls_snapshot_gone") refetchBase();
-  }, [findQ.error, refetchBase]);
+    if (gone) refetchBase();
+  }, [gone, findQ.error, topoQ.error, refetchBase]);
 
   // Each base read rebuilds the scene, keeping the last beat's motion and the paths frames added.
   const source = React.useMemo((): { kind: "run"; body: RunWalls } | ({ kind: "unit" } & UnitSource) | null => {
@@ -385,53 +605,13 @@ export function useWallsRun(id: string): WallsRunStore {
   // A new scene key (another viewer scope) retires the stream opened for the last one and opens a fresh one.
   React.useEffect(() => {
     if (stopped || outside) return;
-    let alive = true;
-    let close: (() => void) | null = null;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let failures = 0;
-    let hadError = false;
-    // Every open counts against the stream's 12 a minute; the reopen waits keep this well under it.
-    const open = () => {
-      close = wallsView.openRunStream(id, {
-        frame: (f) => onFrame.current(f),
-        notice: () => refetchRef.current(),
-        gap: () => refetchRef.current(),
-        open: () => {
-          failures = 0;
-          setLive("open");
-          if (hadError) {
-            hadError = false;
-            refetchRef.current();
-          }
-        },
-        error: (closed) => {
-          hadError = true;
-          // The browser is reconnecting on its own and resends Last-Event-ID.
-          if (!closed) {
-            setLive("reconnecting");
-            return;
-          }
-          setLive("unavailable");
-          close?.();
-          close = null;
-          // Once, so a unit admin whose grant went falls to notFound.
-          refetchRef.current();
-          if (timer) clearTimeout(timer);
-          const wait = WALLS_REOPEN_MS[Math.min(failures, WALLS_REOPEN_MS.length - 1)];
-          failures++;
-          timer = setTimeout(() => {
-            timer = null;
-            if (alive && !stoppedRef.current) open();
-          }, wait);
-        },
-      });
-    };
-    open();
-    return () => {
-      alive = false;
-      if (timer) clearTimeout(timer);
-      close?.();
-    };
+    return runReopeningStream({
+      open: (on) => wallsView.openRunStream(id, on),
+      frame: (f) => onFrame.current(f),
+      refetch: () => refetchRef.current(),
+      setLive,
+      canReopen: () => !stoppedRef.current,
+    });
   }, [id, stopped, outside, stoppedRef, sceneKey]);
 
   // Ready only for a scene built for this viewer's key, and never once a refusal or a fresh snapshot without the

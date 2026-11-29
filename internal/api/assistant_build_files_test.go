@@ -51,9 +51,9 @@ func (s *buildFilesStore) SetAssistantDraft(ctx context.Context, session uuid.UU
 	return s.assistantFake.SetAssistantDraft(ctx, session, draft)
 }
 
-func (s *buildFilesStore) ReplaceAssistantSession(ctx context.Context, old uuid.UUID, n types.AssistantSession, reset []byte) (types.AssistantSession, error) {
+func (s *buildFilesStore) ReplaceAssistantSession(ctx context.Context, old uuid.UUID, n types.AssistantSession, reset []byte) (types.AssistantSession, *uuid.UUID, error) {
 	if s.replaceErr != nil {
-		return n, s.replaceErr
+		return n, nil, s.replaceErr
 	}
 	return s.assistantFake.ReplaceAssistantSession(ctx, old, n, reset)
 }

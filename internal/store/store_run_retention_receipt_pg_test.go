@@ -132,7 +132,9 @@ func TestPG_RunRetentionReceiptFailedAppendIsOwedAgain(t *testing.T) {
 	addExpiredRuns(t, pool, 2)
 	deleteExpired(t, st, 10)
 
-	hold, err := pool.BeginTx(context.Background(), pgx.TxOptions{})
+	// The lock is held on a connection outside pool, so this goroutine polls through pool (WARDYN_TEST_POOL_GUARD).
+	// A poll inside the held transaction would read one pg_stat_activity snapshot for the whole transaction.
+	hold, err := outsideConn(t, pool).BeginTx(context.Background(), pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,7 +369,8 @@ func TestRunRetentionReceiptHeldRowLockIsBoundedAndKeepsTheCountPG(t *testing.T)
 	addExpiredRuns(t, pool, 2)
 	deleteExpired(t, st, 10)
 
-	hold, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	// The row is held on a connection outside pool: this goroutine then records through pool (WARDYN_TEST_POOL_GUARD).
+	hold, err := outsideConn(t, pool).BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -16,6 +16,7 @@ import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { WALLS_VIEW as C } from "../../wardyn/copy/walls-view";
 import { WALLS_BASE_MS, WALLS_KEYS, useWallsList, useWallsPrefs, useWallsRun, wallsScope, type WallsListStore, type WallsRunStore } from "./walls-store";
 import { WallsScreen } from "./walls-screen";
+import { aheadByHours } from "../../../lib/test-clock";
 
 const who = vi.hoisted(() => ({ security: true, adminOf: [] as { unit_id: string; unit_name: string }[] }));
 vi.mock("../../wardyn/operator-context", async (importOriginal) => ({
@@ -99,7 +100,7 @@ const item = (o: Partial<WallsRunItem> = {}): WallsRunItem => ({
   confinement_class: "CC2",
   placement: "remote",
   created_by: "dev@example.com",
-  created_at: "2026-11-26T10:00:00Z",
+  created_at: aheadByHours(-26),
   ...o,
 });
 const runBody = (): RunWalls => ({
@@ -143,7 +144,7 @@ const tick = (ms: number) =>
 const source = (n = 0) => FakeSource.all[n];
 
 // Each test starts a day after the last, so the store's module-wide call floors and holds are long past.
-let clock = Date.UTC(2026, 10, 26, 12);
+let clock = Date.now();
 beforeEach(() => {
   vi.useFakeTimers();
   clock += 86_400_000;
@@ -176,6 +177,8 @@ const asUnitAdmin = () => {
 };
 /** The topology key asUnitAdmin's reads sit under. */
 const UNIT_SCOPE = wallsScope(false, ["u1"]);
+// The org stop is the default at /admin/walls; the list it replaced is one click on List view away.
+const showList = () => act(() => [...document.querySelectorAll("button")].find((b) => b.textContent === C.LIST_VIEW)?.click());
 
 describe("walls store: what each projection calls", () => {
   it("a unit admin never calls GET /runs/{id}/walls, after notice, gap and reopen too", async () => {
@@ -444,6 +447,7 @@ describe("walls store: a list refused after it was read", () => {
       ),
     );
     await tick(0);
+    showList();
     expect(seen.at(-1)).toEqual({ kind: "ready", rows: 1 });
     expect(document.querySelectorAll('[data-row="run"]')).toHaveLength(1);
     respond = () => {
@@ -587,6 +591,7 @@ describe("walls store: a unit admin who loses one of two units on the same route
       );
     const screen = render(tree());
     await tick(0);
+    if (view !== "the run view") showList();
     // The A+B response is in the cache and on the screen.
     expect(seen.at(-1)!.kind).toBe("ready");
     expect(document.body.textContent).toMatch(OF_A);
@@ -613,7 +618,7 @@ describe("walls store: a unit admin who loses one of two units on the same route
 describe("walls store: a unit run on a continuation page when the viewer loses a unit", () => {
   const RUN_A = "a1a1a1a1-0000-0000-0000-00000000000a";
   const RUN_B = "b2b2b2b2-0000-0000-0000-00000000000b";
-  const AS_OF = "2026-11-27T12:00:00Z";
+  const AS_OF = aheadByHours(-1);
   const OF_A = /a1a1a1a1|Alpha|a-host\.example/;
   const unitB = { id: "ub", name: "Bravo", depth: 0, egress_mode: "allowlist" } as const;
   // Page 1 holds unit B's run and points on; page 2 holds unit A's.

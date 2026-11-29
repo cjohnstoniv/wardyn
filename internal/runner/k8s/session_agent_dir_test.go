@@ -43,6 +43,27 @@ func agentDirPod(t *testing.T, d *Driver, cs *fake.Clientset, state corev1.Conta
 	return ref
 }
 
+// seedPod is an agent pod before the agent's exec container exists, its main container mounting mounts, each on an
+// emptyDir of its own name.
+func seedPod(t *testing.T, cs *fake.Clientset, mounts []corev1.VolumeMount) string {
+	t.Helper()
+	ref := createAgentPodFixture(t, cs, uuid.New(), "wardyn/agent-claude:local", nil)
+	obj, err := cs.Tracker().Get(podsGVR, testNamespace, ref)
+	if err != nil {
+		t.Fatalf("tracker get: %v", err)
+	}
+	pod := obj.(*corev1.Pod).DeepCopy()
+	for _, m := range mounts {
+		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: m.Name,
+			VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+	}
+	pod.Spec.Containers[0].VolumeMounts = mounts
+	if err := cs.Tracker().Update(podsGVR, pod, testNamespace); err != nil {
+		t.Fatalf("tracker update: %v", err)
+	}
+	return ref
+}
+
 var (
 	agentEnded   = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0}}
 	agentRunning = corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
@@ -108,7 +129,8 @@ func TestExecStream_AnEndedAgentsFolderOffASharedVolumeIsRefused(t *testing.T) {
 }
 
 // Controls: AgentDir changes nothing for an agent still running, for an exec that names no folder, or before the
-// agent's container exists (the folder's first copy in runs in the main container already).
+// agent's container exists for a folder on a volume the main container mounts (the folder's first copy in runs in the
+// main container, and Exec gives the agent that mount).
 func TestExecStream_AgentDirLeavesEveryOtherExecWhereItWent(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -127,7 +149,7 @@ func TestExecStream_AgentDirLeavesEveryOtherExecWhereItWent(t *testing.T) {
 			if tc.exec {
 				ref = agentDirPod(t, d, cs, tc.state)
 			} else {
-				ref = createAgentPodFixture(t, cs, uuid.New(), "wardyn/agent-claude:local", nil)
+				ref = seedPod(t, cs, []corev1.VolumeMount{{Name: scratchWorkVolumeName, MountPath: scratchWorkPath}})
 			}
 			fe := newFakeExecutor()
 			d.execFactory = fe.execFactory
@@ -138,6 +160,56 @@ func TestExecStream_AgentDirLeavesEveryOtherExecWhereItWent(t *testing.T) {
 			defer sess.Close()
 			if fe.container != tc.want {
 				t.Errorf("exec container = %q, want %q", fe.container, tc.want)
+			}
+		})
+	}
+}
+
+// Before the agent's container exists, a folder's first copy in runs in the main container, and the agent's container
+// gets only the main container's mounts (Exec). A folder on one of them is copied there. A folder on none of them would
+// land where the agent never looks, so the exec is refused before any exec is built. An exec that names no folder is
+// left alone.
+func TestExecStream_AFolderCopiedInBeforeTheAgentMustBeOnAMainContainerVolume(t *testing.T) {
+	work := corev1.VolumeMount{Name: scratchWorkVolumeName, MountPath: scratchWorkPath}
+	drive := corev1.VolumeMount{Name: "wardyn-drive-team", MountPath: "/home/agent/team"}
+	home := corev1.VolumeMount{Name: "wardyn-drive-home", MountPath: "/home/agent"}
+	for _, tc := range []struct {
+		name   string
+		mounts []corev1.VolumeMount
+		dir    string
+		ok     bool
+	}{
+		{"the work folder of a run with a disk size", []corev1.VolumeMount{work}, scratchWorkPath + "/project", true},
+		{"a drive", []corev1.VolumeMount{drive}, "/home/agent/team/src", true},
+		{"an exec that names no folder", nil, "", true},
+		{"a folder given with a trailing slash", []corev1.VolumeMount{work}, scratchWorkPath + "/project/", true},
+		{"a folder beside the work volume, on a drive mounted above it", []corev1.VolumeMount{work, home}, "/home/agent/project", true},
+		{"no disk size and no drive", nil, scratchWorkPath, false},
+		{"a folder beside the work volume", []corev1.VolumeMount{work}, "/home/agent/project", false},
+		{"a name that only starts like the volume", []corev1.VolumeMount{work}, scratchWorkPath + "shop", false},
+		{"a relative path", []corev1.VolumeMount{work}, "home/agent/work", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, cs := newTestDriver(t, Config{})
+			ref := seedPod(t, cs, tc.mounts)
+			fe := newFakeExecutor()
+			d.execFactory = fe.execFactory
+			sess, err := d.ExecStream(context.Background(), ref, runner.ExecSpec{Argv: []string{"cat", "x"}, AgentDir: tc.dir})
+			if !tc.ok {
+				if !errors.Is(err, runner.ErrAgentDirNotMounted) {
+					t.Fatalf("ExecStream = %v, want runner.ErrAgentDirNotMounted", err)
+				}
+				if fe.container != "" {
+					t.Errorf("an exec was built for container %q, want none", fe.container)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ExecStream: %v", err)
+			}
+			defer sess.Close()
+			if fe.container != mainContainerName {
+				t.Errorf("exec container = %q, want the main container %q", fe.container, mainContainerName)
 			}
 		})
 	}

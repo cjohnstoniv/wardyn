@@ -24,7 +24,7 @@ export interface RepoPick {
   readonly repo: string;
 }
 
-export const repoSessionRequest = (base: Pick<AssistantSessionRequest, "purpose" | "target" | "preview_digest">, pick: RepoPick): AssistantSessionRequest => ({
+export const repoSessionRequest = (base: Pick<AssistantSessionRequest, "purpose" | "target" | "preview_digest" | "expected_previous">, pick: RepoPick): AssistantSessionRequest => ({
   ...base,
   workspace_id: pick.workspace_id,
   repo: pick.repo,
