@@ -59,7 +59,8 @@ import { ProfileCeilingPolicy } from "./profile-ceiling-policy";
 import { ProfileRubric } from "./profile-rubric";
 import { UnitDeciders } from "./unit-deciders";
 import { UnitEgressCandidate } from "./unit-egress-candidate";
-import { DomainReasons, reasonsToSend, refusedEntries } from "./domain-reasons";
+import { DomainReasons, reasonsToSend, refusedEntries, sendsReasons } from "./domain-reasons";
+import { DOMAIN_REASONS } from "../../wardyn/copy/domain-reasons";
 import { DECIDERS } from "../../wardyn/copy/deciders";
 import type { GovernanceDeciders } from "../../../lib/api/deciders";
 
@@ -279,7 +280,7 @@ export function ProfileEditor({
           };
       // The reasons are sent whole when there are any to keep or to clear; absent keeps the stored ones.
       const toSend = reasonsToSend(allowlist, reasons);
-      if (Object.keys(toSend).length > 0 || Object.keys(profile?.domain_reasons ?? {}).length > 0) input.domain_reasons = toSend;
+      if (sendsReasons(toSend, profile?.domain_reasons)) input.domain_reasons = toSend;
       const res = profile ? await api.updateProfile(profile.id, input) : await api.createProfile(input);
       onSaved(res.warnings);
     } catch (e) {
@@ -405,6 +406,8 @@ export function ProfileEditor({
           </>
         )}
         <DomainReasons
+          owner={name.trim() || (profile?.name ?? "")}
+          placeholder={DOMAIN_REASONS.PLACEHOLDER_UNIT}
           entries={allowlist}
           stored={storedAllowlist}
           storedReasons={profile?.domain_reasons ?? {}}

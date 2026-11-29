@@ -210,15 +210,15 @@ const stripped = (cp: number): boolean =>
 
 const LABEL_MAX = 64;
 
-/** A server string made safe to show as React text: control and bidi characters stripped, capped at 64 characters.
- *  `idn` marks text a person should not read as a plain ASCII name: punycode, any non-ASCII character, or anything
- *  stripped. Punycode is never decoded. */
 /** A recorded reason as drawn: the characters safeLabel strips are dropped, and it is never cut short. */
 const reasonText = (s: string): string =>
   Array.from(String(s ?? ""))
     .filter((ch) => !stripped(ch.codePointAt(0)!))
     .join("");
 
+/** A server string made safe to show as React text: control and bidi characters stripped, capped at 64 characters.
+ *  `idn` marks text a person should not read as a plain ASCII name: punycode, any non-ASCII character, or anything
+ *  stripped. Punycode is never decoded. */
 export function safeLabel(s: string): { text: string; idn: boolean } {
   const raw = Array.from(String(s ?? ""));
   const kept = raw.filter((ch) => !stripped(ch.codePointAt(0)!));

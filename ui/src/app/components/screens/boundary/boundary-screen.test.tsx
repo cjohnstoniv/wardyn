@@ -34,6 +34,7 @@ import type { BoundaryReport } from "../../../lib/api/boundary";
 import { SECURITY_ONLY_REASON } from "../../wardyn/copy";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { BoundaryScreen } from "./boundary-screen";
+import { DOMAIN_REASONS as DR } from "../../wardyn/copy/domain-reasons";
 
 const noLimits = { mode: "no_limits", spec: {}, limits: {}, etag: '"b1"' };
 // A boundary already in hard_limits (set through the store).
@@ -436,5 +437,84 @@ describe("BoundaryScreen", () => {
 
   it("a pending boundary change is named Wardyn boundary on the Changes tab", () => {
     expect(CHANGES.KIND.governance_boundary).toBe(BOUNDARY.TITLE);
+  });
+
+  describe("the allowlist with its reasons (mock State 23)", () => {
+    const listed = {
+      ...hardLimits,
+      spec: { allowed_domains: ["api.example.com", "*.pkgs.example.org", "s3.amazonaws.com"] },
+      domain_reasons: { "*.pkgs.example.org": "Builds pull release assets from every mirror under this name." },
+    };
+
+    it("shows the boundary's allowlist, each broad entry with its reason box", async () => {
+      getMock.mockResolvedValue(listed);
+      renderScreen();
+      const section = within(await screen.findByTestId("boundary-domain-reasons"));
+      expect(section.getByText(DR.TITLE(BOUNDARY.TITLE))).toBeInTheDocument();
+      expect(section.getByText(DR.SINGLE_HOST)).toBeInTheDocument();
+      expect(section.getByLabelText("*.pkgs.example.org")).toHaveValue(listed.domain_reasons["*.pkgs.example.org"]);
+      // Stored before reasons were required: it reads "No reason recorded" until clicked.
+      const legacy = section.getByRole("button", { name: "s3.amazonaws.com" });
+      expect(legacy).toHaveTextContent(DR.NO_REASON);
+      expect(section.getByText(DR.LEGACY_HINT)).toBeInTheDocument();
+      await userEvent.click(legacy);
+      expect(section.getByLabelText("s3.amazonaws.com")).toHaveAttribute("placeholder", DR.PLACEHOLDER_BOUNDARY);
+    });
+
+    it("a boundary with no allowlist shows no such section", async () => {
+      getMock.mockResolvedValue(hardLimits);
+      renderScreen();
+      await screen.findByTestId("boundary-hard-limits");
+      expect(screen.queryByTestId("boundary-domain-reasons")).toBeNull();
+    });
+
+    it("a reason edit is a change, and the PUT carries the whole map over the stored spec", async () => {
+      getMock.mockResolvedValue(listed);
+      const user = userEvent.setup();
+      renderScreen();
+      expect(await screen.findByRole("button", { name: BOUNDARY.REVIEW })).toBeDisabled();
+      await user.click(screen.getByRole("button", { name: "s3.amazonaws.com" }));
+      setField(screen.getByLabelText("s3.amazonaws.com"), " Release buckets. ");
+      await user.click(screen.getByRole("button", { name: BOUNDARY.REVIEW }));
+      const report = await screen.findByTestId("boundary-dry-run");
+      await user.click(await within(report).findByRole("button", { name: BOUNDARY_DRY_RUN.SUBMIT_SAVE }));
+      expect(putMock).toHaveBeenCalledWith(
+        {
+          mode: "hard_limits",
+          spec: { allowed_domains: listed.spec.allowed_domains },
+          limits: {},
+          domain_reasons: { "*.pkgs.example.org": listed.domain_reasons["*.pkgs.example.org"], "s3.amazonaws.com": "Release buckets." },
+        },
+        '"b1"',
+      );
+    });
+
+    it("a save that leaves the reasons alone still sends the stored map, and none when there is none", async () => {
+      getMock.mockResolvedValue({ ...listed, domain_reasons: undefined });
+      const user = userEvent.setup();
+      renderScreen();
+      await draftHosts("paste.example.org");
+      await user.click(screen.getByRole("button", { name: BOUNDARY.REVIEW }));
+      const report = await screen.findByTestId("boundary-dry-run");
+      await user.click(await within(report).findByRole("button", { name: BOUNDARY_DRY_RUN.SUBMIT_SAVE }));
+      expect(putMock.mock.calls[0][0]).not.toHaveProperty("domain_reasons");
+    });
+
+    it("a refusal naming entries marks them under their boxes once back on the page", async () => {
+      getMock.mockResolvedValue(listed);
+      putMock.mockRejectedValue(
+        new HttpError(400, "these allowlist entries need a written reason (a wildcard or shared host): s3.amazonaws.com", "domain_reason_required"),
+      );
+      const user = userEvent.setup();
+      renderScreen();
+      setField(await screen.findByLabelText("*.pkgs.example.org"), " More.");
+      await user.click(screen.getByRole("button", { name: BOUNDARY.REVIEW }));
+      const report = await screen.findByTestId("boundary-dry-run");
+      await user.click(await within(report).findByRole("button", { name: BOUNDARY_DRY_RUN.SUBMIT_SAVE }));
+      await within(report).findByText(BASELINE.REFUSED_TITLE);
+      await user.click(within(report).getByRole("button", { name: BOUNDARY_DRY_RUN.BACK }));
+      const section = within(await screen.findByTestId("boundary-domain-reasons"));
+      expect(section.getByText(DR.REQUIRED_LINE("s3.amazonaws.com"))).toBeInTheDocument();
+    });
   });
 });
