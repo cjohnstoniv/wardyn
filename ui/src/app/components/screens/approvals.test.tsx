@@ -503,6 +503,16 @@ describe("ApprovalsScreen — egress host not granted (member)", () => {
     expect(screen.queryByText(DENIED.APPROVE_CHIP)).not.toBeInTheDocument();
   });
 
+  it("a runner_walls_host refusal says the runner's walls block the host, never the run owner's", async () => {
+    approveMock.mockRejectedValueOnce(new HttpError(403, "The walls of the runner this run is on block api.example.com, so no approval can admit it.", "runner_walls_host"));
+    renderMember();
+    await approveInDialog();
+    expect(screen.getByRole("button", { name: /^approve$/i })).toBeDisabled();
+    const note = await screen.findByTestId("approval-walls-block");
+    expect(note).toHaveTextContent("This runner's walls block api.example.com.");
+    expect(note).not.toHaveTextContent(/Your walls|for this run\./);
+  });
+
   // A 403 with another reason (the Always scope is admin-only) must not read as the host being withheld.
   it.each([
     [409, "approval_not_pending"],

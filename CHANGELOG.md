@@ -49,6 +49,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - When a member's home is the Default unit and they hold a temporary elevation, New run now offers both units, so they can switch back home after picking the elevation. The governance preview (`POST /governance/check`) also lists the Default unit alongside the elevation. A member with no live elevation sees the same choices as before.
 - The placement preview (`POST /governance/check`) now says, with `portal_pins_not_included`, when a previewed subject is an issuer portal's person: the preview leaves out the portal's unit pin, so a run through the portal may land in another unit.
 - An assistant session started with a target id in upper case, braces or another accepted uuid form now marks the save drafted in it; before, such a save was not marked.
+- An approval for a host that the run's wall preset, a runner's walls, a unit's restriction, the Wardyn boundary or an organisation's rules for an agent block no longer says your walls block it. The card names the walls that do. Its Why card shows who owns them and, where known, who can change them or how to ask.
 
 ### Before you upgrade
 

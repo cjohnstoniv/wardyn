@@ -366,7 +366,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
     },
     [setSearchParams],
   );
-  const { refused, wallsRefused, presetRefused, noteRefusal } = useRefusedApprovals();
+  const { refused, presetRefused, noteRefusal, withWallsRefusal } = useRefusedApprovals();
   const [prompt, setPrompt] = React.useState<{
     id: string;
     action: "approve" | "deny";
@@ -824,7 +824,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
   const approvalCard = (a: ApprovalRequest, waiting: boolean) => (
     <fieldset key={a.id} data-focus-row disabled={deciding.has(a.id)} className="min-w-0 border-0 p-0">
       <ApprovalCard
-        item={wallsRefused.has(a.id) || presetRefused.has(a.id) ? { ...a, walls_block: true } : a}
+        item={withWallsRefusal(a)}
         presetBlocked={presetRefused.has(a.id)}
         caps={caps}
         waiting={waiting}
