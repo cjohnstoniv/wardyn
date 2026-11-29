@@ -33,6 +33,17 @@ export async function mockWallsPerf(page: Page, { projection }: { projection: "s
     const k = cursor ? Number(cursor.replace(/^c/, "")) : 1;
     return route.fulfill({ json: k <= 1 ? topo.first : topo.pages[k - 2] });
   });
+  if (projection === "unit") {
+    // mockWalls names its own fixed unit as the viewer's; this run's chain ends at the scale topology's root unit.
+    const { adminUnitIds } = scaleIds();
+    const names = new Map(topo.first.units.map((u) => [u.id, u.name]));
+    let base: Record<string, unknown> | null = null;
+    await page.route("**/api/v1/me", async (route) => {
+      base ??= (await (await route.fetch()).json()) as Record<string, unknown>;
+      const unit_admin_of = adminUnitIds.map((unit_id) => ({ unit_id, unit_name: names.get(unit_id) ?? "" }));
+      await route.fulfill({ json: { ...base, role: "admin", operator: false, security_operator: false, unit_admin_of } });
+    });
+  }
   await page.route(/\/api\/v1\/runs\/[^/]+\/walls\/stream(\?|$)/, stream);
   await page.route(/\/api\/v1\/walls\/stream(\?|$)/, stream);
 }
