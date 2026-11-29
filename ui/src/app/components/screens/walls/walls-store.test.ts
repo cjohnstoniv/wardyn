@@ -17,6 +17,8 @@ import { WALLS_VIEW as C } from "../../wardyn/copy/walls-view";
 import { WALLS_BASE_MS, WALLS_KEYS, useWallsList, useWallsPrefs, useWallsRun, wallsScope, type WallsListStore, type WallsRunStore } from "./walls-store";
 import { WallsScreen } from "./walls-screen";
 import { aheadByHours } from "../../../lib/test-clock";
+import { useWallsOrg, useWallsOrgStream } from "./walls-store";
+import { applyOrgFrame, buildOrgModel } from "./org-model";
 
 const who = vi.hoisted(() => ({ security: true, adminOf: [] as { unit_id: string; unit_name: string }[] }));
 vi.mock("../../wardyn/operator-context", async (importOriginal) => ({
@@ -177,6 +179,8 @@ const asUnitAdmin = () => {
 };
 /** The topology key asUnitAdmin's reads sit under. */
 const UNIT_SCOPE = wallsScope(false, ["u1"]);
+// The org stop is the default at /admin/walls; the list it replaced is one click on List view away.
+const showList = () => act(() => [...document.querySelectorAll("button")].find((b) => b.textContent === C.LIST_VIEW)?.click());
 
 describe("walls store: what each projection calls", () => {
   it("a unit admin never calls GET /runs/{id}/walls, after notice, gap and reopen too", async () => {
@@ -445,6 +449,7 @@ describe("walls store: a list refused after it was read", () => {
       ),
     );
     await tick(0);
+    showList();
     expect(seen.at(-1)).toEqual({ kind: "ready", rows: 1 });
     expect(document.querySelectorAll('[data-row="run"]')).toHaveLength(1);
     respond = () => {
@@ -588,6 +593,7 @@ describe("walls store: a unit admin who loses one of two units on the same route
       );
     const screen = render(tree());
     await tick(0);
+    if (view !== "the run view") showList();
     // The A+B response is in the cache and on the screen.
     expect(seen.at(-1)!.kind).toBe("ready");
     expect(document.body.textContent).toMatch(OF_A);
@@ -785,5 +791,224 @@ describe("walls store: impacts and picks", () => {
     expect([result.current.quality, result.current.manualQuality]).toEqual(["low", false]);
     act(() => result.current.setQuality("high"));
     expect([result.current.quality, result.current.manualQuality]).toEqual(["high", true]);
+  });
+});
+// ---- the organisation stop
+const ORG_SCOPE = wallsScope(true, []);
+const cursorOf = (u: string) => new URL(u, "http://x").searchParams.get("cursor");
+const pageOf = (n: number, last: number, o: Partial<WallsTopology> = {}): WallsTopology =>
+  topology({ scope: "org", runs: { items: [item({ id: n === 3 ? RUN : `p${n}`, counters: fullCounters() })], ...(n < last ? { next_cursor: `c${n + 1}` } : {}) }, edges: { run_host: [] }, ...o });
+const paged = (last: number, o: Partial<WallsTopology> = {}) => (u: string) => json(pageOf(Number(cursorOf(u)?.slice(1) ?? 1), last, o));
+const limited = (s: string) => json({ error: "slow down", reason: "walls_rate_limited" }, 429, { "Retry-After": s });
+const mountOrg = (r: (u: string) => Response | Promise<Response> = paged(1)) => {
+  respond = r;
+  return renderHook(() => ((org) => ({ org, st: useWallsOrgStream(org.status.kind === "ready", org.model) }))(useWallsOrg()));
+};
+const fresh = () => (cleanup(), queryClient.clear(), (calls = []));
+const readKey = () => queryClient.getQueryData<WallsTopology>(WALLS_KEYS.summary(ORG_SCOPE));
+const samples = (id: string, n: number, cls = "refused") => Array.from({ length: n }, (_, i) => ({ id: `${id}${i}`, class: cls }));
+const orgFrame = (run_id: string, s: { id: string; class: string }[] = [], o: Partial<WallsFrame> = {}): WallsFrame => ({ ...frame({ run_id, counters: fullCounters({ allowed: 9 }), samples: s }), ...o });
+
+describe("walls store: the organisation stop", () => {
+  it("org store: three pages merge: one first-page call, two with cursor=, all items, no next_cursor", async () => {
+    const { result } = mountOrg(paged(3));
+    await tick(0);
+    expect([count(isTopology), calls.filter(isPage).map((u) => cursorOf(u))]).toEqual([1, ["c2", "c3"]]);
+    expect([readKey()?.runs.items.map((r) => r.id), readKey()?.runs.next_cursor, result.current.org.status]).toEqual([["p1", "p2", RUN], undefined, { kind: "ready" }]);
+  });
+  it("org store: the security list and the org stop make one first-page request between them", async () => {
+    respond = paged(1);
+    renderHook(() => [useWallsList(), useWallsOrg()]);
+    await tick(5_000);
+    expect([count(isTopology), count(isPage)]).toEqual([1, 0]);
+  });
+  it("org store: a unit admin's org model leaves out a run whose unit chain reaches none of their units: no room, no count", async () => {
+    const units = [{ id: "u1", name: "Payments", depth: 0, egress_mode: "allowlist" as const }, { id: "u2", name: "Other", depth: 0, egress_mode: "allowlist" as const }];
+    const inside = item({ id: "in1", unit_id: "u1", counters: unitCounters() });
+    const outside = item({ id: "out1", unit_id: "u2", counters: unitCounters({ allowed: 90, refused: 40 }) });
+    const topo = topology({ units, runs: { items: [inside, outside] }, edges: { run_host: [] } });
+    asUnitAdmin();
+    const { result } = mountOrg(() => json(topo));
+    await tick(0);
+    const both = result.current.org.model!;
+    const only = buildOrgModel(topo, [inside], "unit", "machine");
+    expect(Object.keys(both.runIndex)).toEqual(["in1"]);
+    expect(both.buildings.flatMap((b) => b.floors.flatMap((f) => [...f.rooms.map((r) => r.runId), ...(f.folded ? ["folded"] : [])]))).toEqual(["in1"]);
+    expect(both.counters).toEqual(only.counters);
+  });
+  it("org store: a unit run whose item is on page 3 opens with no request after the merge", async () => {
+    asUnitAdmin();
+    respond = paged(3);
+    const seen: { run?: WallsRunStore } = {};
+    const [Org, Run] = [() => (useWallsOrg(), null), () => ((seen.run = useWallsRun(RUN)), null)];
+    const view = render(React.createElement(Org));
+    await tick(0);
+    expect(calls).toHaveLength(3);
+    view.rerender(React.createElement(Run));
+    await tick(5_000);
+    expect([seen.run?.status, seen.run?.scene?.run.id, calls.length]).toEqual([{ kind: "ready" }, RUN, 3]);
+  });
+  it("org store: the stream opens at /walls/stream only while enabled; it closes on disable and unmount; a 30 s refetch does not reopen it", async () => {
+    respond = paged(1);
+    const { result, rerender, unmount } = renderHook(({ on }) => useWallsOrgStream(on, useWallsOrg().model), { initialProps: { on: false } });
+    await tick(0);
+    expect([FakeSource.all.length, result.current.live]).toEqual([0, null]);
+    rerender({ on: true });
+    expect(FakeSource.all.map((f) => f.url.endsWith("/walls/stream"))).toEqual([true]);
+    await tick(WALLS_BASE_MS + 1_000);
+    expect([count(isTopology), FakeSource.all.length]).toEqual([2, 1]);
+    rerender({ on: false });
+    expect([source().closed, result.current.live]).toEqual([true, null]);
+    rerender({ on: true });
+    unmount();
+    expect([FakeSource.all.length, source(1).closed]).toEqual([2, true]);
+  });
+  it("org store: an error at CONNECTING neither closes nor sets unavailable; at CLOSED it sets unavailable, refetches once, reopens after 30 s then 60 s", async () => {
+    const { result } = mountOrg(); await tick(0); source().open();
+    source().fail(FakeSource.CONNECTING);
+    expect([source().closed, result.current.st.live]).toEqual([false, "reconnecting"]);
+    source().fail(FakeSource.CLOSED);
+    expect(result.current.st.live).toBe("unavailable");
+    await tick(21_000);
+    expect([count(isTopology), FakeSource.all.length]).toEqual([2, 1]);
+    await tick(10_000);
+    expect(FakeSource.all).toHaveLength(2);
+    source(1).fail(FakeSource.CLOSED);
+    await tick(59_000);
+    expect(FakeSource.all).toHaveLength(2);
+    await tick(2_000);
+    expect(FakeSource.all).toHaveLength(3);
+  });
+  it("org store: after a 403 on the CLOSED refetch there is no stream open and no topology call for 10 minutes", async () => {
+    const { result } = mountOrg(); await tick(0); source().open();
+    respond = () => json({ error: "no", reason: "forbidden" }, 403);
+    source().fail(FakeSource.CLOSED);
+    await tick(25_000);
+    const [n, opened] = [count(isTopology), FakeSource.all.length];
+    expect(result.current.org.status.kind).toBe("error");
+    await tick(600_000);
+    expect([count(isTopology), count(isPage), FakeSource.all.length, FakeSource.all.filter((f) => !f.closed)]).toEqual([n, 0, opened, []]);
+  });
+  it("org store: a frame changes liveRef, not the model's counters; a stale frame nulls every value and baseCurrent until the next base read", async () => {
+    const { result } = mountOrg(); await tick(0); source().open();
+    const model = result.current.org.model!;
+    const before = JSON.stringify(model);
+    source().emit("frame", orgFrame("p1"));
+    expect(Object.values(result.current.st.liveRef.current)).toContain(9);
+    expect([result.current.st.live, result.current.org.model, JSON.stringify(model)]).toEqual(["open", model, before]);
+    source().emit("frame", orgFrame("p1", [], { stale: true, runs: [] }));
+    const nulls = model.buildings.map((b) => result.current.st.liveRef.current[b.key]);
+    expect([nulls.length > 0, nulls.every((v) => v === null), result.current.st.baseCurrent]).toEqual([true, true, false]);
+    await tick(WALLS_BASE_MS + 1_000);
+    expect(result.current.st.baseCurrent).toBe(true);
+  });
+  it("org store: the cap holds across frames: 64 refused, then 10, then 10 leave 64 danger marks, the newest, and a held mark stays", async () => {
+    const { result } = mountOrg(() => json(pageOf(1, 1, { runs: { items: ["pA", "pB", "pC"].map((id) => item({ id, counters: fullCounters() })) } })));
+    await tick(0);
+    source().open();
+    const frames = [orgFrame("pA", samples("h", 1, "held")), orgFrame("pA", samples("a", 64)), orgFrame("pB", samples("b", 10)), orgFrame("pC", samples("c", 10))];
+    frames.forEach((f) => source().emit("frame", f));
+    const model = result.current.org.model!;
+    const made = frames.flatMap((f) => applyOrgFrame(model, f, 0).marks);
+    const of = (tone: string) => (m: { tone: string }) => m.tone === tone;
+    const got = result.current.st.marksRef.current;
+    const ids = (ms: typeof got) => ms.map((m) => [m.nodeId, m.label]);
+    expect(ids(got.filter(of("danger")))).toEqual(ids(made.filter(of("danger")).slice(-64)));
+    const at = (id: string) => got.filter((m) => m.tone === "danger" && m.nodeId === model.runIndex[id].nodeId).length;
+    expect([at("pA"), at("pB"), at("pC"), got.filter(of("warning")).length]).toEqual([44, 10, 10, 1]);
+  });
+  it("org store: a unit admin's org stop never calls GET /runs/{id}/walls", async () => {
+    asUnitAdmin();
+    const { result } = mountOrg(defaultRespond);
+    await tick(0);
+    source().open();
+    source().emit("notice", { action: "approval.decided", run_id: RUN });
+    await tick(70_000);
+    expect([result.current.org.model?.projection, count(isTopology) > 1, calls.filter((u) => /\/runs\/[^/]+\/walls$/.test(u))]).toEqual(["unit", true, []]);
+  });
+  it("org store: one notice every 3 s for 60 s makes one first-page call beyond the interval's", async () => {
+    mountOrg();
+    await tick(0);
+    source().open();
+    const at: Record<number, number> = {};
+    for (let t = 3; t <= 63; t += 3) {
+      await tick(3_000);
+      if ([24, 39, 45, 57, 63].includes(t)) at[t] = count(isTopology);
+      source().emit("notice", { action: "approval.decided", run_id: RUN });
+    }
+    expect(at).toEqual({ 24: 2, 39: 2, 45: 2, 57: 3, 63: 3 });
+  });
+  it("org store: a 429 holds every topology call and continuation for its Retry-After, whichever read it came on", async () => {
+    mountOrg((u) => (isPage(u) ? limited("40") : paged(2)(u)));
+    await tick(38_000);
+    expect([count(isTopology), count(isPage)]).toEqual([1, 1]);
+    respond = paged(2);
+    await tick(3_000);
+    expect([count(isTopology), count(isPage)]).toEqual([2, 2]);
+    // A cached page with a cursor is searched by a second reader; a 429 on page 1 holds that continuation too.
+    fresh();
+    asUnitAdmin();
+    queryClient.setQueryData(WALLS_KEYS.full(UNIT_SCOPE), topology({ runs: { items: [item({ id: "r0" })], next_cursor: "c2" } }));
+    respond = (u) => (isTopology(u) ? limited("40") : json({ ...topology(), edges: { run_host: [] } }));
+    const [Org, Both] = [() => (useWallsOrg(), null), () => (useWallsOrg(), useWallsRun(RUN), null)];
+    const view = render(React.createElement(Org));
+    await tick(31_000);
+    expect(count(isTopology)).toBe(1);
+    view.rerender(React.createElement(Both));
+    await tick(30_000);
+    expect([count(isTopology), count(isPage)]).toEqual([1, 0]);
+    respond = (u) => (isPage(u) ? json({ ...topology(), edges: { run_host: [] } }) : json(topology()));
+    await tick(11_000);
+    expect([count(isTopology), count(isPage) > 0]).toEqual([2, true]);
+  });
+  it("org store: onBeatRef is called once for a frame that adds a mark, not for one that adds none, and a null ref throws nothing", async () => {
+    const { result } = mountOrg(); await tick(0); source().open();
+    const spy = vi.fn();
+    result.current.st.onBeatRef.current = spy;
+    source().emit("frame", orgFrame("p1", samples("a", 3)));
+    source().emit("frame", orgFrame("p1"));
+    expect(spy).toHaveBeenCalledTimes(1);
+    result.current.st.onBeatRef.current = null;
+    expect(() => source().emit("frame", orgFrame("p1", samples("b", 2)))).not.toThrow();
+  });
+  it("org store: a stream opened under scope A+B is closed when the scope becomes B alone, and a new one opens", () => {
+    Object.assign(who, { security: false, adminOf: [{ unit_id: "u1", unit_name: "Payments" }, { unit_id: "u2", unit_name: "Bravo" }] });
+    const { rerender } = renderHook(() => useWallsOrgStream(true, null));
+    expect(FakeSource.all).toHaveLength(1);
+    who.adminOf = [{ unit_id: "u2", unit_name: "Bravo" }];
+    rerender();
+    expect([FakeSource.all.length, source(0).closed, source(1).closed]).toEqual([2, true, false]);
+  });
+  it("org store: a page 2 that is partial makes the result partial; five pages with a cursor left are partial, with no sixth call", async () => {
+    mountOrg((u) => json(pageOf(Number(cursorOf(u)?.slice(1) ?? 1), 2, cursorOf(u) === "c2" ? { partial: true } : {})));
+    await tick(0);
+    expect([readKey()?.partial, readKey()?.runs.next_cursor]).toEqual([true, undefined]);
+    fresh();
+    mountOrg(paged(99));
+    await tick(25_000);
+    expect([readKey()?.partial, readKey()?.runs.items.length, count(isPage)]).toEqual([true, 5, 4]);
+  });
+  it("org store: a 409 snapshot_gone on a continuation shows no merged page, and page 1 is read again at the floor, not at 30 s", async () => {
+    let expired = true;
+    const { result } = mountOrg((u) => (isPage(u) && expired ? json({ error: "gone", reason: "walls_snapshot_gone" }, 409) : paged(2)(u)));
+    await tick(0);
+    expect([result.current.org.status.kind, result.current.org.model, readKey()]).toEqual(["loading", null, undefined]);
+    expired = false;
+    await tick(19_000);
+    expect(count(isTopology)).toBe(1);
+    await tick(2_000);
+    expect([count(isTopology), result.current.org.status]).toEqual([2, { kind: "ready" }]);
+  });
+  it("walls store: a unit run whose topology read finds its snapshot gone reads page 1 again at the floor, not at 30 s", async () => {
+    asUnitAdmin();
+    let expired = true;
+    respond = (u) => (isPage(u) ? (expired ? json({ error: "gone", reason: "walls_snapshot_gone" }, 409) : json({ ...topology(), edges: { run_host: [] } })) : json(topology({ runs: { items: [item({ id: "r0" })], next_cursor: "c2" } })));
+    const { result } = renderHook(() => useWallsRun(RUN));
+    await tick(0);
+    expired = false;
+    await tick(19_000);
+    expect(count(isTopology)).toBe(1);
+    await tick(2_000);
+    expect([count(isTopology), result.current.status]).toEqual([2, { kind: "ready" }]);
   });
 });
