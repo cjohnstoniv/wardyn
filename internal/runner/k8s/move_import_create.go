@@ -366,6 +366,10 @@ func (k *keepDriver) importedAgentPod(spec runner.SandboxSpec, plan importPlan, 
 	addMainContainerVolumes(pod, scratchVols, scratchMounts)
 	managedVols, managedMounts := managedFileVolumes(spec.RunID, spec.ManagedFiles)
 	addMainContainerVolumes(pod, managedVols, managedMounts)
+	// The browser lockdown's image check, first, as CreateSandbox adds it.
+	if check := chromiumPolicyCheck(spec.ManagedFiles, spec.Image, resourceRequirements(spec.Resources)); check != nil {
+		pod.Spec.InitContainers = append(pod.Spec.InitContainers, *check)
+	}
 	secretVols, stage, secretMount, wipe := agentSecretVolumes(spec.RunID, spec.ManagedFiles, spec.Image, resourceRequirements(spec.Resources))
 	if stage != nil {
 		pod.Spec.Volumes = append(pod.Spec.Volumes, secretVols...)
