@@ -98,6 +98,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Two terminal panes opened while a sandbox is still preparing no longer both start the assistant.
 - AI composer on a phone: the draft bar counts the draft as it stands, after discards and edits, and a finished conversation's draft is no longer kept in the tab once you leave the composer.
 - Moving a run (not yet available): the move archive now tells apart file or link names that differ only in bytes that are not valid UTF-8, and refuses extra data after its manifest.
+- On Kubernetes, a computer folder whose place in the sandbox is on no volume the agent's container mounts (the work folder of a run with a disk size, or a drive) now fails its first sync with that reason, and the agent is not started, whatever the run's `data_out` rule or `deny_pull`. Before, the folder was copied where the agent never looked, so the agent started on an empty or missing folder. A Kubernetes runner needs this release for the check (#4248, #4254).
 
 ### Corrections to earlier notes
 
