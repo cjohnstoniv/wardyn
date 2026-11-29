@@ -573,6 +573,7 @@ actor_token_type=urn:ietf:params:oauth:token-type:access_token     (required wit
 - While the portal stays registered, its grant can extend, end, kill and attach to such a run, which resumes a paused one. A revoked portal's grant reaches nothing.
 - A revive or an admin restart is not a portal action. When an operator revives or restarts a run outside the Default unit, Wardyn checks that its owner still holds the unit: through the pin of the live portal that started it, or else through a membership. A run in the Default unit needs neither.
 - This holds for an issuer portal's own people only. A console portal and a console sign-in take their contexts from memberships alone.
+- `POST /governance/check` checks memberships only. For a portal's person it does not show the pin unit they run in, and its answer carries `portal_pins_not_included: true` to say so.
 
 **Exchange.** `POST /api/v1/token`, with the portal's id and `wdi_` credential as HTTP Basic, as above.
 
