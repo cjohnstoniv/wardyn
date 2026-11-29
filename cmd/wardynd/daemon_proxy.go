@@ -259,6 +259,19 @@ func wireDaemonProxy(tr *http.Transport, u *url.URL, noProxy string, autoBypass 
 	return u.String()
 }
 
+// loadBootTrust is loadTrustedCA (refusing boot on its error), logTrustedCA, then installBootTransport
+// over http.DefaultTransport with the loaded pool, in that order. It returns the PEM bundle forwarded at
+// dispatch and installBootTransport's transport and route.
+func loadBootTrust(f *bootFlags) (string, http.RoundTripper, *alwaysRoute, error) {
+	trustedCAPEM, trustedCAPool, trustedCACount, err := loadTrustedCA(*f.trustedCAFile, *f.refuseWritableCA)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	logTrustedCA(trustedCACount, trustedCAPEM)
+	serviceGrantTr, alwaysRt, err := installBootTransport(http.DefaultTransport, trustedCAPool, f)
+	return trustedCAPEM, serviceGrantTr, alwaysRt, err
+}
+
 // installBootTransport is run()'s single call site for both transport
 // mutations (installTrustedCA, WARDYN_DAEMON_PROXY_URL) — extracted so run()
 // itself stays at ONE branch here (the error check) instead of two (the type

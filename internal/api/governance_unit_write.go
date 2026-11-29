@@ -655,11 +655,8 @@ func (s *Server) buildGovernanceUnit(createdBy string, super bool, id uuid.UUID,
 		if req.comp.overlaySet && overlay.WorkspaceMounts != nil {
 			// An empty host path is the author's 400 at every tier, judged before the keep step's tier
 			// refusal, as the ceiling's is at decode (finishGovernanceUnitRequest).
-			for i, m := range *overlay.WorkspaceMounts {
-				if m.Source == "" {
-					return p, nil, keep, writeRefusal(http.StatusBadRequest, reasonGovernanceOverlayInvalid,
-						"invalid overlay: workspace_mounts[%d]: mount source is empty", i)
-				}
+			if err := emptyOverlayMountSource(*overlay.WorkspaceMounts); err != nil {
+				return p, nil, keep, err
 			}
 			out, held, sets, kerr := keepMounts("overlay.workspace_mounts", *overlay.WorkspaceMounts, s.storedOverlayMounts(all, id, base), super)
 			if kerr != nil {
@@ -701,6 +698,17 @@ func (s *Server) buildGovernanceUnit(createdBy string, super bool, id uuid.UUID,
 	}
 	p, res, err = s.checkLockedGraphWrite(p, all, b, limit)
 	return p, res, keep, err
+}
+
+// emptyOverlayMountSource refuses the first overlay workspace mount with an empty host path.
+func emptyOverlayMountSource(mounts []types.WorkspaceMount) error {
+	for i, m := range mounts {
+		if m.Source == "" {
+			return writeRefusal(http.StatusBadRequest, reasonGovernanceOverlayInvalid,
+				"invalid overlay: workspace_mounts[%d]: mount source is empty", i)
+		}
+	}
+	return nil
 }
 
 // defaultIsImpliedBase is whether a write of unit id in mode that names no base is built on the Default

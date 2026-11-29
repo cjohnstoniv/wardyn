@@ -15,7 +15,6 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"net/http"
 	"os"
 	"os/signal"
 	"os/user"
@@ -182,14 +181,10 @@ func run() error {
 	// sandbox get the SAME pemBundle forwarded at dispatch time (api.Config
 	// below); see trusted_ca.go. Refuse boot on error: an operator-typed trust
 	// boundary that fails to parse must not silently fall back to a narrower one.
-	trustedCAPEM, trustedCAPool, trustedCACount, err := loadTrustedCA(*f.trustedCAFile, *f.refuseWritableCA)
-	if err != nil {
-		return err
-	}
-	logTrustedCA(trustedCACount, trustedCAPEM)
-	// installTrustedCA + WARDYN_DAEMON_PROXY_URL mutate the shared http.DefaultTransport in place, and
-	// the service grant's transport comes out — see installBootTransport (kept out of run(), which is low-branching).
-	serviceGrantTr, alwaysRt, err := installBootTransport(http.DefaultTransport, trustedCAPool, f)
+	// installTrustedCA + WARDYN_DAEMON_PROXY_URL then mutate the shared http.DefaultTransport in place, and
+	// the service grant's transport comes out — see loadBootTrust and installBootTransport (kept out of run(),
+	// which is low-branching).
+	trustedCAPEM, serviceGrantTr, alwaysRt, err := loadBootTrust(f)
 	if err != nil {
 		return err
 	}

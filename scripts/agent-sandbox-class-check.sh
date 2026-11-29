@@ -102,15 +102,15 @@ sentinels() {
 }
 
 if [ "$CI_YML" = - ]; then
-  CI=$(cat) || die "cannot read ci.yml from stdin"
+  CI_TEXT=$(cat) || die "cannot read ci.yml from stdin"
 else
   [ -f "$CI_YML" ] || die "no ci.yml at $CI_YML"
-  CI=$(cat -- "$CI_YML") || die "cannot read $CI_YML"
+  CI_TEXT=$(cat -- "$CI_YML") || die "cannot read $CI_YML"
 fi
 
 if [ "$WANT_SENTINELS" = 1 ]; then
   [ ${#ARGS[@]} -eq 0 ] || usage "--sentinels takes no other argument"
-  sentinels "$CI"
+  sentinels "$CI_TEXT"
   exit 0
 fi
 
@@ -122,7 +122,7 @@ case "$CLASS" in
   *) usage "class $CLASS is not CC1, CC2 or CC3" ;;
 esac
 [ -f "$JSON" ] || die "no test output at $JSON"
-SENT=$(sentinels "$CI")
+SENT=$(sentinels "$CI_TEXT")
 
 # Each class evidence line with its test, tab separated. Captured before it is matched. A line that is not in the
 # logged shape becomes a row no rule can pass.

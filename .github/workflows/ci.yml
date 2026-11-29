@@ -2067,7 +2067,8 @@ jobs:
   # ── deploy: docker-compose config validation ──────────────────────────────
   compose:
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    # The shell regression tests alone took over 9 minutes on 0.11 (claims-match-code is about 5).
+    timeout-minutes: 20
     steps:
       - name: Pull Docker Hub images through mirror.gcr.io (Docker Hub 429s)
         run: |

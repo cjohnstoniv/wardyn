@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -115,7 +116,13 @@ func TestDomainReasonsBoundaryOverlappingWriters(t *testing.T) {
 			}
 			_, etag := drServedBoundary(t, e)
 
-			tx, err := e.pool.Begin(ctx)
+			// Writer 1 is on a pool of its own: this goroutine polls e.pool while it holds the lock (WARDYN_TEST_POOL_GUARD).
+			holdPool, err := pgxpool.New(ctx, e.pool.Config().ConnString())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holdPool.Close()
+			tx, err := holdPool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -134,6 +141,7 @@ func TestDomainReasonsBoundaryOverlappingWriters(t *testing.T) {
 			}
 
 			done := make(chan *httptest.ResponseRecorder, 1)
+			h := panicFails(t, e.srv.Handler())
 			go func() {
 				r := httptest.NewRequest(http.MethodPut, "/api/v1/governance/boundary", strings.NewReader(drBoundaryBody(allowed, nil, 600))).WithContext(ctx)
 				if withIfMatch {
@@ -141,7 +149,7 @@ func TestDomainReasonsBoundaryOverlappingWriters(t *testing.T) {
 				}
 				r.AddCookie(e.alice)
 				w := httptest.NewRecorder()
-				e.srv.Handler().ServeHTTP(w, r)
+				h.ServeHTTP(w, r)
 				done <- w
 			}()
 			for waiting := false; !waiting; {
