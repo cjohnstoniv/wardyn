@@ -358,7 +358,7 @@ printf '#!/bin/sh\nwhile read -r lref lsha rref rsha; do\n  case "$rref" in refs
 chmod +x "$WK/.git/hooks/pre-push"
 rp V=0.8.4 PHASE=publish
 rm -f "$WK/.git/hooks/pre-push"
-if [ "$RC" != 0 ] && out_has 'refused, and not because it moved' && ! out_has 'it moved' && out_has 'FAIL qualification evidence missing' && log_lacks push.log 'v0\.8\.4'; then ok "H3: a hook-refused release/0.8 push is not reported as a move"
+if [ "$RC" != 0 ] && out_has 'refused, and not because it moved' && ! out_has 'rejected: it moved' && out_has 'FAIL qualification evidence missing' && log_lacks push.log 'v0\.8\.4'; then ok "H3: a hook-refused release/0.8 push is not reported as a move"
 else bad "H3: a hook-refused release/0.8 push is not reported as a move (rc=$RC)"; sed 's/^/      /' "$FIX/out.txt"; fi
 keep_pushes
 
