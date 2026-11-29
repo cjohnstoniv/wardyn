@@ -50,6 +50,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - The placement preview (`POST /governance/check`) now says, with `portal_pins_not_included`, when a previewed subject is an issuer portal's person: the preview leaves out the portal's unit pin, so a run through the portal may land in another unit.
 - An assistant session started with a target id in upper case, braces or another accepted uuid form now marks the save drafted in it; before, such a save was not marked.
 - An approval for a host that the run's wall preset, a runner's walls, a unit's restriction, the Wardyn boundary or an organisation's rules for an agent block no longer says your walls block it. The card names the walls that do. Its Why card shows who owns them and, where known, who can change them or how to ask.
+- AI composer: a new draft can now start from a repository. The composer's first page offers a workspace and one of its repositories, the build files the server fetched are listed by name and size, and nothing is sent to the provider until you press Send files. Before, neither step was shown, so a draft could not be made from a repository (#4435).
 
 ### Before you upgrade
 
