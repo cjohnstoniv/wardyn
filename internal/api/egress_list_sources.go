@@ -13,6 +13,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -670,11 +671,26 @@ type listSourceView struct {
 	Credentials  []listCredView `json:"credentials,omitempty"`
 }
 
+// redactedListURL is a stored source URL as a read shows it: with no user name, password, query or fragment. Writes
+// refuse those parts, but a URL stored before they did may still carry one. A value that does not parse comes back
+// empty rather than as written. Any other value, a github "owner/name" among them, comes back unchanged.
+func redactedListURL(raw string) string {
+	u, err := url.Parse(raw)
+	switch {
+	case err != nil:
+		return ""
+	case u.User == nil && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && !strings.ContainsAny(raw, "?#"):
+		return raw
+	}
+	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
+	return u.String()
+}
+
 // listSourceViewOf builds a source's view; creds is its name's versions (azure_devops only).
 func listSourceViewOf(st listState, src types.EgressListSource, creds []types.EgressListCredential) listSourceView {
 	v := listSourceView{
-		Name: src.Name, Kind: src.Kind, Knob: src.Knob, URL: src.URL, Repo: src.Repo, ProviderRow: src.ProviderRow,
-		Ref: src.Ref, Path: src.Path,
+		Name: src.Name, Kind: src.Kind, Knob: src.Knob, URL: redactedListURL(src.URL), Repo: redactedListURL(src.Repo),
+		ProviderRow: src.ProviderRow, Ref: src.Ref, Path: src.Path,
 		RefreshIntervalS: src.RefreshIntervalS, Generation: src.Generation, Revision: src.Revision,
 		EntryCount: len(src.Entries), FetchedAt: src.FetchedAt, LastAttemptAt: src.LastAttemptAt,
 		FailingSince: src.FailingSince, LastError: src.LastError, Bindings: []listBindingView{},
