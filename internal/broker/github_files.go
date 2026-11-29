@@ -114,25 +114,32 @@ func (m *githubMinter) ReadRootFiles(ctx context.Context, repo string, names []s
 // with TooLarge and no text.
 //
 // It mints its own token as ReadRootFiles does: one repository, contents:read and nothing else, handed back
-// once the read is done. The token never leaves this function. githubReadFileTimeout bounds the mint and the
-// reads together.
+// once the read is done. The token never leaves this function, and its client follows no redirect.
+//
+// githubReadFileTimeout, or ctx's deadline when that is sooner, bounds the whole call, the hand-back included.
+// The mint and the reads end a fifth of the way short of that bound, and the hand-back has the rest, so it is
+// tried even after a read that timed out and never runs past the bound.
 func (m *githubMinter) ReadFile(ctx context.Context, repo, ref, path string, maxBytes int) (File, error) {
 	owner, rnames, err := splitRepos([]string{repo})
 	if err != nil {
 		return File{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, githubReadFileTimeout)
+	end := time.Now().Add(githubReadFileTimeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(end) {
+		end = d
+	}
+	ctx, cancel := context.WithDeadline(ctx, end.Add(-time.Until(end)/5))
 	defer cancel()
 	tok, _, err := m.MintInstallationToken(ctx, []string{repo}, map[string]string{"contents": "read"}, defaultMaxTTL)
 	if err != nil {
 		return File{}, githubRefusal(err)
 	}
-	defer func() { _ = m.Revoke(ctx, tok) }()
-	opts := []gh.ClientOptionsFunc{gh.WithAuthToken(tok), gh.WithTimeout(m.timeout())}
-	if m.baseURL != "" {
-		opts = append(opts, gh.WithURLs(&m.baseURL, nil))
-	}
-	c, err := gh.NewClient(opts...)
+	defer func() {
+		rctx, rcancel := context.WithDeadline(context.WithoutCancel(ctx), end)
+		defer rcancel()
+		_ = m.revokeWithin(rctx, tok)
+	}()
+	c, err := m.tokenClient(tok)
 	if err != nil {
 		return File{}, fmt.Errorf("broker: build github client: %w", err)
 	}

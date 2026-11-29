@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -244,6 +245,91 @@ func TestReadFileBoundCoversTheMint(t *testing.T) {
 	_, err := m.ReadFile(context.Background(), "acme/widgets", "", "lists/egress.txt", 50)
 	if took := time.Since(start); err == nil || took > 5*time.Second {
 		t.Fatalf("ReadFile against a stalled mint = %v after %s; want an error within the bound", err, took)
+	}
+}
+
+// ReadFile follows no redirect: an answer that sends the read to another host fails it, and that host never
+// hears from the reader, so it never sees the token.
+func TestReadFileFollowsNoRedirect(t *testing.T) {
+	var mu sync.Mutex
+	var elsewhere []string
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		elsewhere = append(elsewhere, r.Header.Get("Authorization"))
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"type":"file","name":"egress.txt","path":"lists/egress.txt","size":10,"encoding":"base64","content":"YS5leGFtcGxlCg=="}`))
+	}))
+	t.Cleanup(other.Close)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/installation/token"):
+			w.WriteHeader(http.StatusNoContent)
+		case strings.HasSuffix(r.URL.Path, "/installation"):
+			_, _ = w.Write([]byte(`{"id": 42}`))
+		case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"token":"ghs_redirect","expires_at":"` + testutil.FutureRFC3339(24) + `"}`))
+		case strings.Contains(r.URL.Path, "/contents/"):
+			http.Redirect(w, r, other.URL+r.URL.Path, http.StatusFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	m := newMinterAgainst(t, srv.URL+"/")
+	got, err := m.ReadFile(context.Background(), "acme/widgets", "main", "lists/egress.txt", 50)
+	if err == nil || got.Text != "" {
+		t.Fatalf("a redirected read = %+v, %v; want an error and no text", got, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(elsewhere) != 0 {
+		t.Fatalf("the redirect target got %d requests (Authorization %q); want none", len(elsewhere), elsewhere)
+	}
+}
+
+// ReadFile's bound covers the hand-back: a read that stalls and a revoke that stalls still end the call at the
+// bound, and the revoke is still tried.
+func TestReadFileBoundCoversTheRevoke(t *testing.T) {
+	release := make(chan struct{})
+	var revokes atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stall := func() {
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
+		}
+		switch {
+		case r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/installation/token"):
+			revokes.Add(1)
+			stall()
+			w.WriteHeader(http.StatusNoContent)
+		case strings.HasSuffix(r.URL.Path, "/installation"):
+			_, _ = w.Write([]byte(`{"id": 42}`))
+		case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"token":"ghs_slow","expires_at":"` + testutil.FutureRFC3339(24) + `"}`))
+		case strings.Contains(r.URL.Path, "/contents/"):
+			stall()
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+	m := newMinterAgainst(t, srv.URL+"/")
+	prev := githubReadFileTimeout
+	githubReadFileTimeout = 500 * time.Millisecond
+	t.Cleanup(func() { githubReadFileTimeout = prev })
+	start := time.Now()
+	_, err := m.ReadFile(context.Background(), "acme/widgets", "main", "lists/egress.txt", 50)
+	if took := time.Since(start); err == nil || took > 2*time.Second {
+		t.Fatalf("ReadFile with a stalled read and revoke = %v after %s; want an error within the bound", err, took)
+	}
+	if revokes.Load() != 1 {
+		t.Errorf("revoke tried %d times; want 1", revokes.Load())
 	}
 }
 

@@ -184,23 +184,38 @@ func (m *githubMinter) MintInstallationToken(ctx context.Context, repos []string
 // went wrong, often with an already-expired ctx — exactly when a live token
 // would otherwise linger for GitHub's full ~1h. Empty token is a no-op.
 func (m *githubMinter) Revoke(ctx context.Context, token string) error {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refRevokeTimeout)
+	defer cancel()
+	return m.revokeWithin(rctx, token)
+}
+
+// revokeWithin hands token back under ctx as given: ctx alone bounds the call. Empty token is a no-op.
+func (m *githubMinter) revokeWithin(ctx context.Context, token string) error {
 	if token == "" {
 		return nil
 	}
-	opts := []gh.ClientOptionsFunc{gh.WithAuthToken(token), gh.WithTimeout(m.timeout())}
-	if m.baseURL != "" {
-		opts = append(opts, gh.WithURLs(&m.baseURL, nil))
-	}
-	c, err := gh.NewClient(opts...)
+	c, err := m.tokenClient(token)
 	if err != nil {
 		return fmt.Errorf("broker: build github client for revoke: %w", err)
 	}
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refRevokeTimeout)
-	defer cancel()
-	if _, err := c.Apps.RevokeInstallationToken(rctx); err != nil {
+	if _, err := c.Apps.RevokeInstallationToken(ctx); err != nil {
 		return fmt.Errorf("broker: revoke installation token: %w", err)
 	}
 	return nil
+}
+
+// errGitHubRedirect is a GitHub answer that redirected a call made with an installation token.
+var errGitHubRedirect = errors.New("broker: github answered with a redirect, which is not followed")
+
+// tokenClient is a GitHub client authenticated as token that follows no redirect. Its transport sets the token
+// on every request it sends, so a followed redirect would hand the token to whatever host the answer names.
+func (m *githubMinter) tokenClient(token string) (*gh.Client, error) {
+	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return errGitHubRedirect }}
+	opts := []gh.ClientOptionsFunc{gh.WithHTTPClient(noRedirect), gh.WithAuthToken(token), gh.WithTimeout(m.timeout())}
+	if m.baseURL != "" {
+		opts = append(opts, gh.WithURLs(&m.baseURL, nil))
+	}
+	return gh.NewClient(opts...)
 }
 
 // ErrGitHubRefused marks a GitHub answer that refused the App (401, 403, 404
