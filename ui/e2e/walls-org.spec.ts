@@ -178,7 +178,7 @@ test.describe("walls: the organisation stop", () => {
     await openOrg(page);
     // The console's own sidebar needs the desktop width to sign in, so the viewport narrows after the stop is up.
     await page.setViewportSize({ width: 390, height: 844 });
-    for (const name of [V.INSPECTOR, V.COUNTERS, C.KEY_TITLE]) await expect(page.getByRole("tab", { name, exact: true }), name).toBeVisible();
+    for (const name of [V.INSPECTOR, V.COUNTERS, C.KEY_TAB]) await expect(page.getByRole("tab", { name, exact: true }), name).toBeVisible();
     await expect(page.getByRole("button", { name: C.SHEET_GRIP })).toBeVisible();
   });
 });

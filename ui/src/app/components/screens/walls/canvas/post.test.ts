@@ -20,6 +20,8 @@ const { made, counted } = vi.hoisted(() => {
       addPass(p: { dispose(): void }) {
         this.passes.push(p);
       }
+      setPixelRatio() {}
+      setSize() {}
       dispose() {
         made.freed.set(name, (made.freed.get(name) ?? 0) + 1);
       }
@@ -35,7 +37,11 @@ import { useComposer } from "./post";
 
 describe("the run scene's composer", () => {
   it("frees each composer and each pass once per creation, across High and Low switches and on unmount", () => {
-    const gl = { getSize: (v: { set(x: number, y: number): unknown }) => v.set(640, 480) } as unknown as WebGLRenderer;
+    const gl = {
+      toneMapping: 0,
+      getPixelRatio: () => 1,
+      getSize: (v: { set(x: number, y: number): unknown }) => v.set(640, 480),
+    } as unknown as WebGLRenderer;
     const scene = {} as Scene;
     const camera = {} as Camera;
     const invalidate = vi.fn();

@@ -27,7 +27,7 @@ import {
 } from "../../../lib/api/walls-view";
 import { useSecurityOperator, useUnitAdminOf } from "../../wardyn/operator-context";
 import { applyOrgFrame, buildOrgModel, MAX_MARKS, type OrgBeat, type OrgModel } from "./org-model";
-import { applyFrame, buildRunModel, buildUnitRunModel, carryLive, projectionFor, unitRunInScope, withBase, type Impact, type RunScene, type Tone } from "./walls-model";
+import { applyFrame, buildRunModel, buildUnitRunModel, carryLive, projectionFor, unitRunInScope, withBase, type Impact, type Projection, type RunScene, type Tone } from "./walls-model";
 
 // Every topology key carries the scope it is read under (wallsScope): a response read for another tier or other
 // administered units sits under another key, so no list or scene is ever built from it.
@@ -484,6 +484,39 @@ async function findOnPages(first: WallsTopology, id: string, stopped: () => bool
 // A topology item with no counters had no decisions in the window.
 const NO_COUNTERS = {} as WallsAnyCounters;
 
+/** One beat of the run stream for one run: the counters of the frame's own entry for it, null when the frame had none.
+ *  `stale`: the beat's reads failed, so nothing in it is known. */
+export interface RunBeat {
+  t: string;
+  counters: WallsAnyCounters | null;
+  stale: boolean;
+}
+
+/** 15 minutes of one-second beats. */
+export const BEAT_RING_MAX = 900;
+
+// The current run's last beats for one projection, oldest first. Outside React state, so a frame renders nothing new
+// by itself.
+let ring: { runId: string; projection: Projection; beats: RunBeat[] } | null = null;
+
+/** The run's last BEAT_RING_MAX beats under the projection, oldest first, or none for any other run or projection. The
+ *  array changes as frames arrive. */
+export function beatRing(runId: string, projection: Projection): readonly RunBeat[] {
+  return ring?.runId === runId && ring.projection === projection ? ring.beats : [];
+}
+
+/** Adds one frame's beat for the run under the projection. A new run id or projection drops the last beats; a frame
+ *  at the last beat's time replaces it; past BEAT_RING_MAX the oldest goes. */
+export function recordBeat(runId: string, projection: Projection, f: WallsFrame): void {
+  if (ring?.runId !== runId || ring.projection !== projection) ring = { runId, projection, beats: [] };
+  const entry = f.stale ? undefined : f.runs.find((r) => r.run_id === runId);
+  const beat: RunBeat = { t: f.t, counters: entry?.counters ?? null, stale: !!f.stale };
+  const beats = ring.beats;
+  if (beats.length > 0 && beats[beats.length - 1].t === f.t) beats[beats.length - 1] = beat;
+  else beats.push(beat);
+  if (beats.length > BEAT_RING_MAX) beats.splice(0, beats.length - BEAT_RING_MAX);
+}
+
 /** /admin/walls/runs/:id. The security tier reads GET /runs/{id}/walls; a unit admin reads the run from the
  *  topology key the list shares, never that route. Both follow the run stream for motion. */
 export function useWallsRun(id: string): WallsRunStore {
@@ -503,6 +536,8 @@ export function useWallsRun(id: string): WallsRunStore {
       staleTime: STALE_MS,
       refetchInterval: stopped ? false : WALLS_BASE_MS,
       refetchOnWindowFocus: false,
+      // Each base read is a new object, so an unchanged answer still rebuilds the scene and a hold's wait moves on.
+      structuralSharing: false,
     },
     queryClient,
   );
@@ -595,6 +630,7 @@ export function useWallsRun(id: string): WallsRunStore {
   onFrame.current = (f) => {
     const cur = sceneRef.current;
     if (!cur || cur.key !== keyRef.current || outside) return;
+    recordBeat(cur.scene.run.id, cur.scene.projection, f);
     const next = applyFrame(cur.scene, f, Date.now());
     sceneRef.current = { key: cur.key, scene: next.scene };
     setBuilt(sceneRef.current);
@@ -634,7 +670,7 @@ export function useWallsRun(id: string): WallsRunStore {
 
 // ---- the viewer's picks
 
-export type WallsQuality = "high" | "low" | "2d";
+export type WallsQuality = "ultra" | "high" | "low" | "2d";
 
 export interface WallsPrefs {
   reducedMotion: boolean;

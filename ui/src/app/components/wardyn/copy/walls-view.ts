@@ -10,164 +10,166 @@ import { NR_SHARED } from "./new-run/shared";
 
 export const WALLS_VIEW = {
   SHAPE: { fence: NR_SHARED.BARRIER_FENCE, wall: NR_SHARED.BARRIER_WALL, vault: NR_SHARED.BARRIER_VAULT },
-  PLINTH_VM: "VM", // PROPOSED
-  PLINTH_MACOS: "macOS", // PROPOSED
-  EXIT_DOOR: "Exit door", // PROPOSED
+  PLINTH_VM: (vm: string) => `VM plinth · ${vm}`,
+  PLINTH_MACOS: "macOS VM",
+  EXIT_DOOR: { gate: "Exit door · a gate", arch: "Exit door · open arch", closed: "Exit door · closed", none: "No door · sealed" },
   // Marks the scene draws: an impact's count, an unclassified impact, and the hold at the door with its count.
-  IMPACT_TIMES: (n: number) => `×${n}`, // PROPOSED
-  IMPACT_UNKNOWN: "?", // PROPOSED
-  HOLD_MARK: (label: string, n: number) => `${label} · +${n}`, // PROPOSED
+  IMPACT_TIMES: (n: number) => `×${n}`,
+  IMPACT_UNKNOWN: "?",
+  HOLD_MARK: (mmss: string, extra: number) => `held · ${mmss}${extra > 0 ? ` · +${extra}` : ""}`,
 
   // Wall strata, by policy layer. A layer this console predates shows its raw name.
   LAYER: {
-    MEMBER: "Member", // PROPOSED
-    OPERATOR: "Operator", // PROPOSED
-    BOUNDARY: "Wardyn boundary", // PROPOSED
-    DEPLOYMENT: "Deployment", // PROPOSED
-    UNIT: "Unit", // PROPOSED
-    RESTRICTION: "Restriction", // PROPOSED
-    PERSONAL: "Personal walls", // PROPOSED
-    WALL_PRESET: "Wall preset", // PROPOSED
-    AGENT_RULES: "Agent rules", // PROPOSED
-    POLICY: "Policy", // PROPOSED
+    MEMBER: "Member",
+    OPERATOR: "Operator",
+    BOUNDARY: "Wardyn boundary",
+    DEPLOYMENT: "Deployment",
+    UNIT: "Unit",
+    RESTRICTION: "Restriction",
+    PERSONAL: "Personal walls",
+    WALL_PRESET: "Wall preset",
+    AGENT_RULES: "Agent rules",
+    POLICY: "Policy",
   },
-  KNOBS: (list: string) => `sets ${list}`, // PROPOSED
-  LOCKED: (list: string) => `locked: ${list}`, // PROPOSED
-  NARROWED_BY_POLICY: "narrowed by policy", // PROPOSED
-  REMOVED_BY: (layer: string) => `removed by ${layer}`, // PROPOSED
+  KNOBS: (list: string) => `sets ${list}`,
+  LOCKED: (list: string) => `locked: ${list}`,
+  NARROWED_BY_POLICY: "narrowed by policy",
+  REMOVED_BY: (layer: string) => `removed by ${layer} · verified`,
 
   // Paths, exits, gates and inner nodes.
-  MAY_GO_HERE: "may go here", // PROPOSED
+  MAY_GO_HERE: "may go here · a wildcard rule",
+  MAY_GO_HERE_ALLOW_ALL: "may go here · an allow-all rule",
   // The written reason for a broad entry, security view only: each layer's reason, or none recorded.
-  PATH_REASON: (layer: string, reason: string) => `Reason (${layer}): ${reason}`, // PROPOSED
-  PATH_NO_REASON: "No reason recorded", // PROPOSED
-  ROUTE_NOT_REPORTED: "route not reported", // PROPOSED
-  HAIRPIN: "Hairpin", // PROPOSED
-  DISCOVERED: (how: string) => `discovered · ${how}`, // PROPOSED
+  PATH_REASON: (layer: string, reason: string) => `Reason (${layer}): ${reason}`,
+  PATH_NO_REASON: "No reason recorded",
+  ROUTE_NOT_REPORTED: "route not reported",
+  HAIRPIN: "Hairpin",
+  DISCOVERED: (how: string) => `discovered · ${how}`,
   DISCOVERED_BY: {
-    APPROVAL: "approval", // PROPOSED
-    WILDCARD: "wildcard", // PROPOSED
-    ALLOW_ALL: "allow-all", // PROPOSED
+    APPROVAL: "approval",
+    WILDCARD: "wildcard",
+    ALLOW_ALL: "allow-all",
   },
-  DIRECT: "Direct", // PROPOSED
-  CORPORATE_PROXY: (n: number) => `Corporate proxy ${n}`, // PROPOSED
-  CORPORATE_PROXIES: (n: number) => `Corporate proxies · ${n}`, // PROPOSED
-  CA_TRUSTED: "corporate CA trusted", // PROPOSED
-  ORG_EXIT: "Org exit", // PROPOSED
-  BADGE: (known: number, discovered: number) => `${known} known · ${discovered} discovered`, // PROPOSED
+  DIRECT: "Direct",
+  CORPORATE_PROXY: (n: number) => `Corporate proxy ${n}`,
+  CORPORATE_PROXIES: (n: number) => `Corporate proxies · ${n}`,
+  CA_TRUSTED: "trusted",
+  ORG_EXIT: "Org exit",
+  BADGE: (known: number, discovered: number) => `${known} known · ${discovered} discovered`,
 
   // Credentials, holds and doors in.
-  ADDED_AT_DOOR: "added at the door; the agent holds none", // PROPOSED
-  COPIED_IN: "copied in at dispatch", // PROPOSED
-  CANNOT_BE_SAID: "cannot be said", // PROPOSED
-  HELD_FOR_APPROVAL: "Held for approval", // PROPOSED
-  HELD_SINCE: (ago: string) => `held since ${ago}`, // PROPOSED
-  DOOR_APP: "App", // PROPOSED
-  PORT: (port: number) => `port ${port}`, // PROPOSED
-  INBOUND: "inbound", // PROPOSED
+  ADDED_AT_DOOR: "added at the door; the agent holds none",
+  COPIED_IN: "copied in at dispatch",
+  CANNOT_BE_SAID: "cannot be said",
+  HELD_FOR_APPROVAL: "Held for approval",
+  HELD_SINCE: (ago: string) => `held since ${ago}`,
+  DOOR_APP: "App",
+  PORT: (port: number) => `port ${port}`,
+  INBOUND: "inbound",
 
   // Counters (the last 15 minutes) and the impact labels, one per class.
-  ALLOWED: "Allowed", // PROPOSED
-  REFUSED: "Refused", // PROPOSED
-  FAILED: "Failed", // PROPOSED
-  HELD: "Held", // PROPOSED
-  TOOL: "Tool", // PROPOSED
-  NOT_RECORDED: "Not recorded", // PROPOSED
-  UNCLASSIFIED: "Unclassified", // PROPOSED
-  GUEST_OS: (n: number) => `of which guest OS: ${n}`, // PROPOSED
+  ALLOWED: "Allowed",
+  REFUSED: "Refused",
+  FAILED: "Failed",
+  HELD: "Held",
+  TOOL: "Tool",
+  NOT_RECORDED: "Not recorded",
+  UNCLASSIFIED: "Unclassified",
+  GUEST_OS: (n: number) => `of which guest OS: ${n}`,
 
   // Banners.
-  LIVE_UNAVAILABLE: "Live traffic unavailable", // PROPOSED
-  DECISIONS_NOT_RECORDED: (n: number) => `${n} decisions not recorded`, // PROPOSED
-  PARTIAL: "Partial: some rows were not read", // PROPOSED
-  MORE_STRUCK: "More struck entries not shown", // PROPOSED
-  COUNTS_STALE: "Counts may be out of date", // PROPOSED
-  LIVE_RECONNECTING: "Live traffic reconnecting", // PROPOSED
+  LIVE_UNAVAILABLE: "Live traffic unavailable",
+  DECISIONS_NOT_RECORDED: (n: number) => `${n} decisions not recorded`,
+  PARTIAL: "Partial: some rows were not read",
+  MORE_STRUCK: "More struck entries not shown",
+  COUNTS_STALE: "Counts may be out of date",
+  LIVE_RECONNECTING: "Live traffic reconnecting",
 
   // The screen's states before there is a scene to draw.
-  LOADING: "Loading the walls", // PROPOSED
-  NOT_FOUND: "This run is not there, or its walls are not yours to see", // PROPOSED
-  VIEW_UNAVAILABLE: "This server cannot show the Walls view", // PROPOSED
-  SNAPSHOT_GONE: "The list changed while it was read; reading it again", // PROPOSED
-  QUERY_INVALID: "The Walls view refused this request", // PROPOSED
-  READ_FAILED: "The walls could not be read", // PROPOSED
+  LOADING: "Loading the walls",
+  NOT_FOUND: "This run is not there, or its walls are not yours to see",
+  VIEW_UNAVAILABLE: "This server cannot show the Walls view",
+  SNAPSHOT_GONE: "The list changed while it was read; reading it again",
+  QUERY_INVALID: "The Walls view refused this request",
+  READ_FAILED: "The walls could not be read",
 
   // The list view's Runs table.
-  COL_RUN: "Run", // PROPOSED
-  COL_UNIT: "Unit", // PROPOSED
-  COL_RUNNER: "Runner", // PROPOSED
-  COL_STATE: "State", // PROPOSED
-  REMOTE_HOSTED: "remote-hosted", // PROPOSED
-  NO_VALUE: "—", // PROPOSED
-  ELSEWHERE: "Outside your units", // PROPOSED
-  ELSEWHERE_RUNS: (n: number | string) => `${n} runs`, // PROPOSED
-  ELSEWHERE_LIVE: (n: number | string) => `${n} live`, // PROPOSED
-  ELSEWHERE_HELD_RUNS: (n: number | string) => `${n} runs held`, // PROPOSED
-  ELSEWHERE_NOT_ALLOWED: (n: number | string) => `${n} denied, kinds not told apart`, // PROPOSED
-  ELSEWHERE_ALLOWED: (n: number | string) => `${n} allowed, not comparable with your runs`, // PROPOSED
+  COL_RUN: "Run",
+  COL_UNIT: "Unit",
+  COL_RUNNER: "Runner",
+  COL_STATE: "State",
+  REMOTE_HOSTED: "remote-hosted",
+  NO_VALUE: "—",
+  ELSEWHERE: "Outside your units",
+  ELSEWHERE_RUNS: (n: number | string) => `${n} runs`,
+  ELSEWHERE_LIVE: (n: number | string) => `${n} live`,
+  ELSEWHERE_HELD_RUNS: (n: number | string) => `${n} runs held`,
+  ELSEWHERE_NOT_ALLOWED: (n: number | string) => `${n} denied, kinds not told apart`,
+  ELSEWHERE_ALLOWED: (n: number | string) => `${n} allowed, not comparable with your runs`,
 
   // Where a node's data came from, for the inspector's "Source" line.
-  SOURCE_RUN: (field: string) => `GET /api/v1/runs/{id}/walls · ${field}`, // PROPOSED
-  SOURCE_TOPOLOGY: (field: string) => `GET /api/v1/walls/topology · ${field}`, // PROPOSED
-  SOURCE_STREAM: (field: string) => `GET /api/v1/runs/{id}/walls/stream · ${field}`, // PROPOSED
+  SOURCE_RUN: (field: string) => `GET /api/v1/runs/{id}/walls · ${field}`,
+  SOURCE_TOPOLOGY: (field: string) => `GET /api/v1/walls/topology · ${field}`,
+  SOURCE_STREAM: (field: string) => `GET /api/v1/runs/{id}/walls/stream · ${field}`,
 
   // The list view.
-  TABLE_RUNS: "Runs", // PROPOSED
-  LIST_EMPTY: "No runs in this window", // PROPOSED
-  NOT_SHOWN_ELSEWHERE: (n: number | string) => `Not shown: ${n} runs elsewhere`, // PROPOSED
+  TABLE_RUNS: "Runs",
+  LIST_EMPTY: "No runs in this window",
+  NOT_SHOWN_ELSEWHERE: (n: number | string) => `Not shown: ${n} runs elsewhere`,
 
   // The run's HUD: breadcrumb, panels, switches and keys.
-  BREADCRUMB_ROOT: "Walls", // PROPOSED
-  LAST_15_MIN: "Last 15 min", // PROPOSED
-  COUNTERS: "Counters", // PROPOSED
-  INSPECTOR: "Inspector", // PROPOSED
-  INSPECTOR_EMPTY: "Pick a node, or focus the scene and press Tab", // PROPOSED
-  SOURCE: (source: string) => `Source: ${source}`, // PROPOSED
-  IDN_NOTE: "Name not verified: it holds punycode, non-ASCII or stripped characters", // PROPOSED
-  APPROVALS_LINK: "Open approvals", // PROPOSED
-  REDUCED_MOTION: "Reduced motion", // PROPOSED
-  QUALITY: "Quality", // PROPOSED
-  QUALITY_HIGH: "High", // PROPOSED
-  QUALITY_LOW: "Low", // PROPOSED
-  QUALITY_2D: "2D", // PROPOSED
-  LIST_VIEW: "List view", // PROPOSED
-  KEYS_HINT: "Tab next node · Enter jump to the approvals link · H home · G fold or unfold proxies · Esc back to the list", // PROPOSED
-  SCENE_REGION: "Run scene", // PROPOSED
-  NEEDS_WEBGL2: "3D view needs WebGL 2", // PROPOSED
-  MAP: "Map", // PROPOSED
-  MAP_ROOM: "Agent room", // PROPOSED
+  BREADCRUMB_ROOT: "Organisation",
+  LAST_15_MIN: "Last 15 min",
+  COUNTERS: "Counters",
+  INSPECTOR: "Inspector",
+  INSPECTOR_EMPTY: "Pick a node, or focus the scene and press Tab",
+  SOURCE: (source: string) => `Source: ${source}`,
+  IDN_NOTE: "Name not verified: it holds punycode, non-ASCII or stripped characters",
+  APPROVALS_LINK: "Open approvals",
+  REDUCED_MOTION: "Reduced motion",
+  QUALITY: "Quality",
+  QUALITY_HIGH: "High",
+  QUALITY_LOW: "Low",
+  QUALITY_2D: "2D",
+  LIST_VIEW: "List view",
+  SCENE_REGION: "Run scene",
+  SCENE_REGION_ORG: "3D city view of your organisation",
+  NEEDS_WEBGL2: "WebGL is not available here. The list view carries the same data.",
+  MAP: "Map",
+  MAP_ROOM: "Agent room",
 
   // The run's 2D tables.
-  TABLE_PATHS: "Paths", // PROPOSED
-  TABLE_GATES: "Gates and inner hosts", // PROPOSED
-  TABLE_STRUCK: "Struck", // PROPOSED
-  TABLE_HOLDS: "Holds", // PROPOSED
-  TABLE_CREDENTIALS: "Credentials", // PROPOSED
-  TABLE_DOORS: "Doors in", // PROPOSED
-  TABLE_STRATA: "Wall layers", // PROPOSED
-  COL_HOST: "Host or entry", // PROPOSED
-  COL_KIND: "Kind", // PROPOSED
-  COL_ROUTE: "Route", // PROPOSED
-  COL_GATE: "Gate or inner", // PROPOSED
-  COL_DISCOVERED: "Discovered", // PROPOSED
-  COL_NAME: "Name", // PROPOSED
-  COL_DETAIL: "Detail", // PROPOSED
-  COL_STRUCK_AT: "Struck at", // PROPOSED
-  COL_COUNT: "Count", // PROPOSED
-  COL_WHERE: "Where", // PROPOSED
-  COL_COUNTER: "Counter", // PROPOSED
+  TABLE_PATHS: "Paths",
+  TABLE_GATES: "Gates and inner hosts",
+  TABLE_STRUCK: "Struck",
+  TABLE_HOLDS: "Holds",
+  TABLE_CREDENTIALS: "Credentials",
+  TABLE_DOORS: "Doors in",
+  TABLE_STRATA: "Wall layers",
+  COL_HOST: "Host or entry",
+  COL_KIND: "Kind",
+  COL_ROUTE: "Route",
+  COL_GATE: "Gate or inner",
+  COL_DISCOVERED: "Discovered",
+  COL_NAME: "Name",
+  COL_DETAIL: "Detail",
+  COL_STRUCK_AT: "Struck at",
+  COL_COUNT: "Count",
+  COL_WHERE: "Where",
+  COL_COUNTER: "Counter",
   KIND: {
-    HOST: "Host", // PROPOSED
-    WILDCARD: "Wildcard", // PROPOSED
-    ALLOW_ALL: "Allow all", // PROPOSED
-    EXIT: "Exit", // PROPOSED
-    GATE: "Gate", // PROPOSED
-    GATE_CLUSTER: "Proxy cluster", // PROPOSED
-    INTERNAL_HOST: "Internal host", // PROPOSED
-    REDIRECT: "Redirect", // PROPOSED
-    CONTROL_PLANE: "Wardyn control plane", // PROPOSED
-    SECRET_STORE: "Secret store", // PROPOSED
+    HOST: "Host",
+    WILDCARD: "Wildcard",
+    ALLOW_ALL: "Allow all",
+    EXIT: "Exit",
+    GATE: "Gate",
+    GATE_CLUSTER: "Proxy cluster",
+    INTERNAL_HOST: "Internal host",
+    REDIRECT: "Redirect",
+    CONTROL_PLANE: "Wardyn control plane",
+    SECRET_STORE: "Secret store",
   },
+  INNER_LINE: (kind: string) => `inner node · ${kind}`,
 
   // A unit's candidate allowlist (a dry run), under the list: the counts of its current revision. `checked` is
   // listed plus would deny.
@@ -182,33 +184,33 @@ export const WALLS_VIEW = {
   CANDIDATE_NOTE: "A candidate list changes nothing. Allowed requests are checked against it and counted in Walls.",
 
   // The legend: one row per kind and tone the scene holds, then the traffic.
-  LEGEND_TITLE: "Legend", // PROPOSED
+  LEGEND_TITLE: "Legend",
   LEGEND: {
-    STRATUM: "Wall layer · a policy layer that set this run's walls", // PROPOSED
-    RESTRICTION: "Restriction · a layer that narrows the walls", // PROPOSED
-    STRATUM_UNIT: "Unit · the run's unit, up to the units you administer", // PROPOSED
-    SEAM: "Seam · narrowed by policy, by a layer not shown", // PROPOSED
-    STRUCK: "Grey mark · a struck entry, removed by a wall layer", // PROPOSED
-    PATH: "Egress · room → exit door → one line per proxy path", // PROPOSED
-    PATH_UNIT: "Egress · a host the run reached, out through the org exit", // PROPOSED
-    FAN: "Faint fan · may go here (wildcard or allow-all)", // PROPOSED
-    EXIT: "Path end · where one line stops: Direct, a corporate proxy, or an inner node", // PROPOSED
-    HAIRPIN: "Hairpin · a path via a proxy that comes back in to an inner node, drawn on the proxy's line", // PROPOSED
-    ORG_EXIT: "Org exit · one exit; the route past it is not shown to unit admins", // PROPOSED
-    GATE: "Gate · Direct, or one corporate proxy", // PROPOSED
-    GATE_CLUSTER: "Proxy cluster · the corporate proxies, folded; G unfolds them", // PROPOSED
-    INNER: "Inner node · a host inside the organisation", // PROPOSED
-    CREDENTIAL: "Credential · added at the door; the agent holds none", // PROPOSED
-    COPIED_IN: "Copied in · a secret placed at dispatch", // PROPOSED
-    GRANT_UNKNOWN: "Credential · where it is held cannot be said", // PROPOSED
-    HOLD: "Held for approval · at the door, with the oldest wait", // PROPOSED
-    DOOR_IN: "Doors in · an app the run serves, through the floor, never the exit door", // PROPOSED
-    ALLOWED: "Moving light · allowed traffic, out through the exit door", // PROPOSED
-    REFUSED: "Red spark on the exit door · refused by Wardyn", // PROPOSED
-    HELD: "Amber spark on the exit door · held for approval", // PROPOSED
-    FAULT: "Broken ring · failed, drawn where the line ends", // PROPOSED
-    UNCLASSIFIED: "Grey spark on the exit door · unclassified", // PROPOSED
-    UNIT_REFUSED: "Grey spark on the exit door · refused", // PROPOSED
-    UNIT_HELD: "Grey at the door · held for approval", // PROPOSED
+    STRATUM: "Wall layer · a policy layer that set this run's walls",
+    RESTRICTION: "Restriction · a layer that narrows the walls",
+    STRATUM_UNIT: "Unit · the run's unit, up to the units you administer",
+    SEAM: "Seam · narrowed by policy, by a layer not shown",
+    STRUCK: "Grey mark · a struck entry, removed by a wall layer",
+    PATH: "Egress · room → exit door → one line per proxy path",
+    PATH_UNIT: "Egress · a host the run reached, out through the org exit",
+    FAN: "Faint fan · may go here (wildcard or allow-all)",
+    EXIT: "Path end · where one line stops: Direct, a corporate proxy, or an inner node",
+    HAIRPIN: "Hairpin · a path via a proxy that comes back in to an inner node, drawn on the proxy's line",
+    ORG_EXIT: "Org exit · one exit; the route past it is not shown to unit admins",
+    GATE: "Gate · Direct, or one corporate proxy",
+    GATE_CLUSTER: "Proxy cluster · the corporate proxies, folded; G unfolds them",
+    INNER: "Inner node · a host inside the organisation",
+    CREDENTIAL: "Credential · added at the door; the agent holds none",
+    COPIED_IN: "Copied in · a secret placed at dispatch",
+    GRANT_UNKNOWN: "Credential · where it is held cannot be said",
+    HOLD: "Held for approval · at the door, with the oldest wait",
+    DOOR_IN: "Doors in · an app the run serves, through the floor, never the exit door",
+    ALLOWED: "Comet · sampled allowed traffic",
+    REFUSED: "Red spark on the exit door · refused by Wardyn",
+    HELD: "Amber spark on the exit door · held for approval",
+    FAULT: "Broken ring · failed, drawn where the line ends",
+    UNCLASSIFIED: "Grey spark on the exit door · unclassified",
+    UNIT_REFUSED: "Grey spark on the exit door · refused",
+    UNIT_HELD: "Grey at the door · held for approval",
   },
 } as const;

@@ -85,13 +85,13 @@ function OrgStop() {
       {nav.listView ? (
         <ListStop />
       ) : (
-        <div data-testid="walls-slot" className="min-w-0">
+        <div data-testid="walls-slot" role={canvasOn ? "region" : undefined} aria-label={canvasOn ? C.SCENE_REGION_ORG : undefined} className="min-w-0">
           {canvasOn && (
             <React.Suspense fallback={null}>
               <CitadelCanvas
                 model={model}
                 layout={layout}
-                quality={prefs.quality === "low" ? "low" : "high"}
+                quality={prefs.quality === "2d" ? "high" : prefs.quality}
                 reducedMotion={prefs.reducedMotion}
                 live={stream.live === "open"}
                 liveRef={stream.liveRef}
@@ -177,7 +177,7 @@ function RunView({ scene, live, impactsRef }: { scene: RunScene; live: WallsLive
             <React.Suspense fallback={tables}>
               <RunSceneCanvas
                 scene={scene}
-                quality={prefs.quality === "low" ? "low" : "high"}
+                quality={prefs.quality === "2d" ? "high" : prefs.quality}
                 reducedMotion={prefs.reducedMotion}
                 live={live === "open"}
                 folded={folded}

@@ -26,11 +26,14 @@ import {
 import { WALLS_VIEW as C } from "../../../wardyn/copy/walls-view";
 import type { RunScene } from "../walls-model";
 import type { ImpactQueue } from "../walls-store";
+import { mountAtmosphere } from "./atmosphere";
 import { createCallSampler } from "./draw-calls";
 import { updateHolds } from "./holds";
 import { createImpactLayer, MAX_IMPACT_LABELS } from "./impacts";
-import { applyFold } from "./org-gates";
-import { useComposer } from "./post";
+import { setWallsMotion } from "./materials";
+import { applyFold, updateFold } from "./org-gates";
+import { sizeComposer, useComposer } from "./post";
+import { ULTRA } from "./quality";
 import { nodeIdOf, useSceneGroups } from "./scene-groups";
 import { createTraffic } from "./traffic";
 
@@ -38,7 +41,7 @@ CameraControls.install({ THREE: { Vector2, Vector3, Vector4, Quaternion, Matrix4
 
 export interface RunSceneCanvasProps {
   scene: RunScene;
-  quality: "high" | "low";
+  quality: "ultra" | "high" | "low";
   reducedMotion: boolean;
   /** The run stream is open. */
   live: boolean;
@@ -89,6 +92,7 @@ export default function RunSceneCanvas({ scene, quality, reducedMotion, live, fo
   const labels = React.useMemo(() => labelsOf(groups), [groups]);
   const always = live && !reducedMotion;
   const impactEls = React.useRef<(HTMLSpanElement | null)[]>([]);
+  React.useEffect(() => setWallsMotion(!reducedMotion), [reducedMotion]);
   React.useLayoutEffect(() => {
     for (const g of groups) applyFold(g, folded);
   }, [groups, folded]);
@@ -97,7 +101,7 @@ export default function RunSceneCanvas({ scene, quality, reducedMotion, live, fo
     <div ref={wrapRef} className="relative h-[60vh] min-h-80 w-full overflow-hidden">
       <Canvas
         frameloop={always ? "always" : "demand"}
-        dpr={[1, 1.5]}
+        dpr={[1, quality === "ultra" ? ULTRA.dprMax : 1.5]}
         flat
         camera={{ fov: 45, near: 0.1, far: 200, position: [...HOME.at] }}
         onCreated={({ gl }) => {
@@ -110,7 +114,7 @@ export default function RunSceneCanvas({ scene, quality, reducedMotion, live, fo
         <Controls homeSignal={homeSignal} reducedMotion={reducedMotion} />
         <Picker groups={groups} onPick={onPick} />
         <Labels labels={labels} elsRef={labelEls} />
-        <Motion scene={scene} groups={groups} animate={always} impactsRef={impactsRef} elsRef={impactEls} />
+        <Motion scene={scene} groups={groups} folded={folded} animate={always} impactsRef={impactsRef} elsRef={impactEls} />
         <Draw quality={quality} wrapRef={wrapRef} />
         <Redraw scene={scene} quality={quality} folded={folded} selectedId={selectedId} always={always} />
       </Canvas>
@@ -157,7 +161,7 @@ function Redraw(props: { scene: RunScene; quality: string; folded: boolean; sele
 
 // The one render: the composer at High, the scene straight to the screen at Low. The renderer's counters are reset
 // here, not per render call, so a frame's draw calls are the sum over every pass.
-function Draw({ quality, wrapRef }: { quality: "high" | "low"; wrapRef: React.RefObject<HTMLDivElement | null> }) {
+function Draw({ quality, wrapRef }: { quality: "ultra" | "high" | "low"; wrapRef: React.RefObject<HTMLDivElement | null> }) {
   const gl = useThree((s) => s.gl);
   const scene = useThree((s) => s.scene);
   const camera = useThree((s) => s.camera);
@@ -165,6 +169,7 @@ function Draw({ quality, wrapRef }: { quality: "high" | "low"; wrapRef: React.Re
   const dpr = useThree((s) => s.viewport.dpr);
   const invalidate = useThree((s) => s.invalidate);
   const composer = useComposer(gl, scene, camera, quality, invalidate);
+  const atmo = React.useRef<ReturnType<typeof mountAtmosphere> | null>(null);
   const sampler = React.useMemo(
     () =>
       createCallSampler((s) => {
@@ -175,12 +180,21 @@ function Draw({ quality, wrapRef }: { quality: "high" | "low"; wrapRef: React.Re
   );
 
   React.useEffect(() => {
-    composer.current?.setPixelRatio(dpr);
-    composer.current?.setSize(size.width, size.height);
+    const a = mountAtmosphere(scene, { target: new Vector3(...HOME.to), far: camera.far, ground: true });
+    atmo.current = a;
+    return () => {
+      a.dispose();
+      atmo.current = null;
+    };
+  }, [scene, camera]);
+
+  React.useEffect(() => {
+    if (composer.current) sizeComposer(composer.current, size.width, size.height, dpr);
     invalidate();
   }, [composer, quality, dpr, size, invalidate]);
 
   useFrame((state) => {
+    atmo.current?.update(state.camera);
     state.gl.info.reset();
     // The tier is what this frame drew: the composer exists only at High.
     const c = composer.current;
@@ -299,6 +313,7 @@ function Labels({ labels, elsRef }: { labels: SceneLabel[]; elsRef: React.RefObj
 function Motion(props: {
   scene: RunScene;
   groups: Group[];
+  folded: boolean;
   animate: boolean;
   impactsRef: React.RefObject<ImpactQueue>;
   elsRef: React.RefObject<(HTMLSpanElement | null)[]>;
@@ -318,7 +333,7 @@ function Motion(props: {
   const v = React.useMemo(() => new Vector3(), []);
 
   useFrame((state) => {
-    const { scene, groups, animate, impactsRef, elsRef } = latest.current;
+    const { scene, groups, folded, animate, impactsRef, elsRef } = latest.current;
     const now = performance.now();
     const { width, height } = state.size;
     const project = (p: Vector3) => {
@@ -328,6 +343,7 @@ function Motion(props: {
     traffic.update(scene, now, animate);
     impacts.update({ scene, queue: impactsRef.current, nowMs: now, animate, viewport: { width, height }, project });
     updateHolds(groups, now, animate);
+    updateFold(groups, folded, now, animate);
     impacts.labels.forEach((slot, i) => {
       const el = elsRef.current[i];
       if (!el) return;

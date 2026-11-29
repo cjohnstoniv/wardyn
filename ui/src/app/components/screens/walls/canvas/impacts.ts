@@ -9,7 +9,9 @@
 // The flash scheduler admits them under the flash limits and merges the rest into "×N", so none is lost. When the
 // scene is not animated each mark draws its end state, still: the burst is transient, so a refused impact shows only
 // its scorch. One InstancedMesh per tone; its instances change from frame to frame, so it is never frustum-culled.
-import { Group, InstancedMesh, Matrix4, Object3D, Quaternion, TorusGeometry, Vector3 } from "three";
+// An admitted refused flash in the danger tone also throws sparks and a widening ring, each in one mesh of its own
+// beside the marks; both end by shrinking to nothing, never by fading, and neither is drawn when not animated.
+import { Group, InstancedMesh, Matrix4, Object3D, OctahedronGeometry, Quaternion, RingGeometry, TorusGeometry, Vector3 } from "three";
 import { WALLS_VIEW as C } from "../../../wardyn/copy/walls-view";
 import type { Impact, RunScene, Tone } from "../walls-model";
 import type { ImpactQueue } from "../walls-store";
@@ -21,6 +23,18 @@ export const BURST_MS = 400;
 export const MARK_MS = 10_000;
 export const MARKS_PER_TONE = 32;
 export const MAX_IMPACT_LABELS = 8;
+export const SPARK_DRAWS = 1;
+export const RING_DRAWS = 1;
+export const SPARKS_PER_BURST = 9;
+export const SPARK_MS = 500;
+export const RING_MS = 400;
+/** Each burst mesh's capacity; past it the oldest instance is reused. */
+export const BURST_CAPACITY = 64;
+// The run view's burst size, and the sparks' fall in units per second squared.
+const BURST_SIZE = 0.34;
+const GRAVITY = 3;
+const TAU = Math.PI * 2;
+const GOLDEN = 0.618034;
 
 /** Where an impact lands: its path's end for a failure whose host is drawn, else the exit door. */
 export function impactAnchor(layout: SceneLayout, impact: Impact): Vector3 {
@@ -33,6 +47,34 @@ interface Mark {
   at: Vector3;
   start: number;
 }
+
+/** One spark or one ring: where it started, and for a spark its velocity in units per second; a spark falls. */
+interface Particle {
+  at: Vector3;
+  v: Vector3;
+  fall: boolean;
+  start: number;
+}
+
+/** A spark's scale at `t` of its life, and 0 at its end. */
+export function sparkScale(t: number): number {
+  return t >= 1 ? 0 : BURST_SIZE * (1.1 - 0.7 * t);
+}
+
+/** A ring's scale at `t` of its life, and 0 at its end. */
+export function ringScale(t: number): number {
+  return t >= 1 ? 0 : BURST_SIZE * (1 + 5 * t);
+}
+
+// The nine sparks fan out around the vertical, at fixed spreads so a burst draws the same way every time.
+function sparkVelocity(k: number): Vector3 {
+  const th = (k * TAU) / SPARKS_PER_BURST;
+  const up = 0.3 + 0.9 * ((k * GOLDEN) % 1);
+  const speed = BURST_SIZE * (1.4 + 2 * ((k * GOLDEN * GOLDEN) % 1));
+  return new Vector3(Math.cos(th), up, Math.sin(th)).multiplyScalar(speed);
+}
+const SPARK_V = Array.from({ length: SPARKS_PER_BURST }, (_, k) => sparkVelocity(k));
+const STILL = new Vector3();
 
 /** A label the overlay draws for the marks of one class at one place: "×N", or "?" for unclassified. */
 export interface ImpactLabelSlot {
@@ -89,9 +131,47 @@ export function createImpactLayer(viewport: FlashViewport, mats: typeof material
   const scheduler = createFlashScheduler(viewport);
   const labels: ImpactLabelSlot[] = Array.from({ length: MAX_IMPACT_LABELS }, () => ({ object: new Object3D(), text: "", shown: false }));
   let marks: Mark[] = [];
+  let sparks: Particle[] = [];
+  let rings: Particle[] = [];
   const m = new Matrix4();
   const q = new Quaternion();
   const s = new Vector3();
+  const p = new Vector3();
+  const sparkGeometry = new OctahedronGeometry(0.5, 0);
+  const ringGeometry = new RingGeometry(0.4, 0.5, 24);
+  let bursts: { sparks: InstancedMesh; ring: InstancedMesh } | null = null;
+
+  // Made on the first danger refused flash, so a view with none (the unit view) has no danger mesh.
+  const burstMeshes = () => {
+    if (!bursts) {
+      const make = (geo: OctahedronGeometry | RingGeometry, kind: "sparks" | "ring") => {
+        const mesh = new InstancedMesh(geo, mats("danger", "glow"), BURST_CAPACITY);
+        mesh.name = `impacts:${kind}`;
+        mesh.count = 0;
+        mesh.frustumCulled = false;
+        mesh.userData.tone = "danger";
+        mesh.userData.kind = kind;
+        group.add(mesh);
+        return mesh;
+      };
+      bursts = { sparks: make(sparkGeometry, "sparks"), ring: make(ringGeometry, "ring") };
+    }
+  };
+
+  // Keeps the newest BURST_CAPACITY live particles and writes them, scaled by `scale` at their age.
+  const drawParticles = (mesh: InstancedMesh, list: Particle[], lifeMs: number, scale: (t: number) => number, nowMs: number): Particle[] => {
+    const live = list.filter((k) => nowMs - k.start <= lifeMs).slice(-BURST_CAPACITY);
+    mesh.count = 0;
+    for (const k of live) {
+      const sec = (nowMs - k.start) / 1000;
+      p.copy(k.at).addScaledVector(k.v, sec);
+      if (k.fall) p.y -= GRAVITY * sec * sec;
+      const r = scale((nowMs - k.start) / lifeMs);
+      mesh.setMatrixAt(mesh.count++, m.compose(p, q, s.set(r, r, r)));
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    return live;
+  };
 
   const meshFor = (tone: Tone): InstancedMesh => {
     let mesh = meshes.get(tone);
@@ -115,9 +195,25 @@ export function createImpactLayer(viewport: FlashViewport, mats: typeof material
       scheduler.setViewport(v);
       const layout = sceneLayout(scene);
       for (const flash of scheduler.drain(queue, nowMs, (i) => project(impactAnchor(layout, i)))) {
-        marks.push({ flash, at: impactAnchor(layout, flash.impact), start: nowMs });
+        const at = impactAnchor(layout, flash.impact);
+        marks.push({ flash, at, start: nowMs });
+        if (flash.impact.class !== "refused" || flash.impact.tone !== "danger") continue;
+        burstMeshes();
+        if (!animate) continue;
+        for (const v of SPARK_V) sparks.push({ at, v, fall: true, start: nowMs });
+        rings.push({ at, v: STILL, fall: false, start: nowMs });
       }
       marks = marks.filter((k) => nowMs - k.start < MARK_MS);
+
+      // The bursts: none at all when not animated, since no frame would come to end them.
+      if (!animate) {
+        sparks = [];
+        rings = [];
+      }
+      if (bursts) {
+        sparks = drawParticles(bursts.sparks, sparks, SPARK_MS, sparkScale, nowMs);
+        rings = drawParticles(bursts.ring, rings, RING_MS, ringScale, nowMs);
+      }
 
       // The newest marks of each tone, up to its mesh's capacity.
       for (const mesh of meshes.values()) mesh.count = 0;
@@ -150,12 +246,19 @@ export function createImpactLayer(viewport: FlashViewport, mats: typeof material
         slot.object.position.set(e.at.x, e.at.y + LABEL_LIFT[e.cls], e.at.z);
       });
 
-      return animate && marks.some((k) => k.flash.impact.class === "held" || (k.flash.impact.class === "refused" && nowMs - k.start < BURST_MS));
+      const moving = sparks.length > 0 || rings.length > 0;
+      return animate && (moving || marks.some((k) => k.flash.impact.class === "held" || (k.flash.impact.class === "refused" && nowMs - k.start < BURST_MS)));
     },
     dispose() {
       // Each mesh's own instance buffers, then the geometry they share. The materials are materialFor's.
       for (const mesh of meshes.values()) mesh.dispose();
+      if (bursts) {
+        bursts.sparks.dispose();
+        bursts.ring.dispose();
+      }
       geometry.dispose();
+      sparkGeometry.dispose();
+      ringGeometry.dispose();
     },
   };
 }

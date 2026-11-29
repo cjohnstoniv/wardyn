@@ -147,7 +147,7 @@ function ListRowView({ row, cols }: { row: ListRow; cols: readonly ListColumn[] 
 // ---- one run
 
 const PATH_KIND: Record<string, string> = { host: C.KIND.HOST, wildcard: C.KIND.WILDCARD, allow_all: C.KIND.ALLOW_ALL };
-const INNER_KIND: Record<string, string> = {
+export const INNER_KIND: Record<string, string> = {
   internal_host: C.KIND.INTERNAL_HOST,
   redirect: C.KIND.REDIRECT,
   control_plane: C.KIND.CONTROL_PLANE,
@@ -188,7 +188,7 @@ export function RunTables({ scene, selectedId, onSelect }: RunTablesProps) {
   const byId = new Map(sceneNodes(scene).map((n) => [n.id, n]));
   const nameOf = (id: string | undefined): string => {
     if (!id) return C.NO_VALUE;
-    if (id === DOOR_ID) return C.EXIT_DOOR;
+    if (id === DOOR_ID) return C.EXIT_DOOR[scene.run.door];
     return byId.get(id)?.label ?? C.NO_VALUE;
   };
   const row = (n: SceneNode, cells: ReactNode) => (

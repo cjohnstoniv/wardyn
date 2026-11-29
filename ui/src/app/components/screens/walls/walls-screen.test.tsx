@@ -30,8 +30,8 @@ vi.mock("./walls-store", async (importOriginal) => ({
   useWallsRun: () => store.run,
   // The org stop reads the list fixture: its model is built from the same topology, and it has no stream.
   useWallsOrg: () => {
-    const l = store.list as WallsListStore;
-    return { model: l.topology ? buildOrgModel(l.topology, l.topology.runs.items, l.projection, "machine") : null, status: l.status, error: null };
+    const l = store.list as WallsListStore | null;
+    return { model: l?.topology ? buildOrgModel(l.topology, l.topology.runs.items, l.projection, "machine") : null, status: l?.status ?? { kind: "loading" }, error: null };
   },
   useWallsOrgStream: () => ({ live: null, liveRef: { current: {} }, marksRef: { current: [] }, onBeatRef: { current: null }, baseCurrent: true }),
 }));
@@ -277,7 +277,7 @@ describe("walls screen: a run", () => {
     const scene = make();
     setRun(projection, scene);
     renderAt(`/admin/walls/runs/${RUN}`);
-    expect(screen.getByRole("navigation", { name: C.BREADCRUMB_ROOT }).textContent).toContain(C.BREADCRUMB_ROOT);
+    expect(screen.getByRole("navigation", { name: WC.CRUMB_NAV }).textContent).toContain(C.BREADCRUMB_ROOT);
     const state = screen.getByTestId("walls-run-state");
     expect(state.textContent).toBe(runStateLabel("FAILED"));
     expect(state.className).toContain("text-muted-foreground");
@@ -377,6 +377,7 @@ describe("walls screen: the keys and the minimap", () => {
     const inner = scene.inner[0];
     fireEvent.click(container.querySelector(`[data-map-node="${inner.id}"]`) as Element);
     expect(screen.getByTestId("walls-inspector").textContent).toContain(C.SOURCE(inner.source));
+    expect(screen.getByTestId("walls-inspector").textContent).toContain(C.INNER_LINE(C.KIND.INTERNAL_HOST));
     fireEvent.keyDown(window, { key: "G" });
     for (const id of grouped) expect(container.querySelector(`[data-map-node="${id}"]`)).not.toBeNull();
     expect(container.querySelector("svg image, img")).toBeNull();
