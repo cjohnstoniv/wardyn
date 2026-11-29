@@ -166,8 +166,9 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/jso
 - Every guard of an ordinary mint applies, because it is the same door: the `api_token` [feature](capabilities.md#feature), the show-once answer, and the cap of `20` live tokens per principal, inbound ones counted.
   - A token [exchanged under a trust](inbound-federation.md) comes through another door: it counts against its trust's `max_live`, not the `20`, and lives at most an hour.
 - **It must expire.**
-  - The default and the maximum are `90d`, or the deployment cap `WARDYN_API_TOKEN_MAX_TTL` if lower, the rule a service token follows.
-  - A `ttl_seconds` above that is clamped, and the `token.create` row records the clamp.
+  - The default and the maximum are `90d`, or the deployment cap `WARDYN_API_TOKEN_MAX_TTL` if lower.
+  - A service identity's inbound token follows its other tokens' rule instead, so `WARDYN_SERVICE_TOKEN_MAX_TTL` caps it when set.
+  - A `ttl_seconds` above that is clamped, and the `token.create` row (`service_identity.token.create` for a service identity's) records the clamp.
 - Lists mark it: `GET /me/tokens`, `GET /tokens` and a service identity's token list carry `"inbound": true` on its row.
 - **Every call is re-checked** against the token's owner as an API call is: revocation, expiry, a person's sign-in, and for a service identity its live record and sponsor.
   - The gateway reuses the result for 30 seconds per token, run and app.
@@ -402,7 +403,9 @@ A service identity is automation that runs under its own name. It is not a perso
 - **A service token** is an ordinary `wdn_` token with principal `service:<name>`, role `user` and no email or groups.
   - The sponsor can also mint it as an [inbound token](#inbound-tokens), which a `service:<name>` caller entry of an inbound app names.
   - It must expire: the default and maximum are `90d`, or the deployment cap if lower.
+  - `WARDYN_SERVICE_TOKEN_MAX_TTL` (see [ENV.md](../ENV.md)), when set, caps it instead of the deployment cap, up to `90d`, so a service token may outlive a person's. Off by default.
   - It is a bearer. Wardyn does not bind it to a workload or a network.
+  - Its own `GET /me` reads its expiry, as `token_expires_at` in the `service` block. Mint the next token before then.
 - **Every request is re-checked** against the live identity and its sponsor.
   - A missing, suspended or retired identity, a token older than the current sponsor, or a sponsor who is deactivated, purged or fully revoked after the token was minted is refused with the one `401` of an unknown token.
   - A sponsor does not need a live session. A session-only sign-out (`sessions_only`) leaves the service's tokens, namespace bindings and queued and workload launches working; a full revoke or a deactivation stops them all.
