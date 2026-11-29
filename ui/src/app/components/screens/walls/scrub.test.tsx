@@ -142,6 +142,10 @@ describe("the run view's scrub", () => {
     expect(beatRing(RUN, "unit")).toHaveLength(0);
     render(<CountersPanel scene={unitScene()} />);
     expect(document.querySelectorAll("[data-beat]")).toHaveLength(0);
+    // Recording under another projection for the same run starts the ring afresh.
+    recordBeat(RUN, "unit", frame(1, unitCounters()));
+    expect(beatRing(RUN, "unit")).toHaveLength(1);
+    expect(beatRing(RUN, "security")).toHaveLength(0);
   });
 
   it("a stale beat is a gap", () => {
