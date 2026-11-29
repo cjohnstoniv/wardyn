@@ -255,20 +255,17 @@ func TestPG_PutExternal_RemovalOfAMissedValueSparesALaterPutOfIt(t *testing.T) {
 	mustGetOwned(t, s, "bob", "tok", "v2")
 }
 
-// A rollover whose commit lands after the Put stopped waiting for it leaves a
-// clean-up of both objects. A Delete queued on the row's lock ahead of that
-// clean-up takes the row and the new object first; the clean-up still removes
-// the old object, which no row names.
+// A rollover whose commit lands after its caller gave up leaves a clean-up of
+// both objects. A Delete queued on the row's lock ahead of that clean-up takes
+// the row and the new object first; the clean-up still removes the old object,
+// which no row names.
 func TestPG_PutExternal_ACleanUpBehindADeleteStillRemovesTheOldObject(t *testing.T) {
 	pool := rekeyDatabase(t)
 	ext := newRotExt()
 	s := mixedStore(t, pool, mustIdentity(t), false, ext, true)
-	// Once the vault holds the new object, the row write and its commit run on the store's own bound, not the
-	// caller's (putExternal's wctx): a short bound ends the Put's wait for the held commit within the test.
-	s.extTimeout = time.Second
 	mustPut(t, s, "bob", "tok", "v1") // object A
-	// The rollover's commit waits for the test's lock, and lands even after the
-	// Put has stopped waiting: a cancel request is caught and the wait resumed.
+	// The rollover's commit waits for the test's lock, and lands even after its
+	// caller has given up: a cancel request is caught and the wait resumed.
 	release := holdTestLock(t, pool)
 	if _, err := pool.Exec(t.Context(), `
 		CREATE FUNCTION held_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
@@ -291,10 +288,10 @@ func TestPG_PutExternal_ACleanUpBehindADeleteStillRemovesTheOldObject(t *testing
 	select {
 	case err := <-put:
 		if !errors.Is(err, secretstore.ErrRowNotWritten) {
-			t.Fatalf("the rollover Put whose commit wait ended = %v; want ErrRowNotWritten", err)
+			t.Fatalf("the rollover Put whose caller gave up = %v; want ErrRowNotWritten", err)
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatal("the rollover Put did not answer once its own bound ended")
+		t.Fatal("the rollover Put did not answer once its caller gave up")
 	}
 	release() // the commit lands, the Delete runs, then the clean-up
 	select {
