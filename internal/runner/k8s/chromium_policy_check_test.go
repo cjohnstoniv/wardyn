@@ -281,3 +281,40 @@ func TestCreateSandbox_AFailedInitContainerEndsTheStartAtOnce(t *testing.T) {
 		})
 	}
 }
+
+// On a browser lockdown run the image check is the first container of the agent's image, so the
+// kubelet pulls the image for it, with the agent container still PodInitializing. That pull lights
+// the agent's "image: Pulling" step, as its own pull would. A pull for an init container of another
+// image does not, and the agent's own pull still does while it reads PodInitializing.
+func TestPullingDetail_ReadsTheImageCheckPull(t *testing.T) {
+	check := chromiumPolicyCheck([]runner.ManagedFile{testChromiumPolicy}, pullTestImage, corev1.ResourceRequirements{})
+	other := corev1.Container{Name: mcpInstallInit, Image: "wardyn/proxy:test"}
+	initEvent := func(reason, container string) corev1.Event {
+		e := kubeletEvent(reason, "")
+		e.InvolvedObject.FieldPath = "spec.initContainers{" + container + "}"
+		return e
+	}
+	for _, tc := range []struct {
+		name string
+		evs  []corev1.Event
+		want string
+	}{
+		{"the check pulls the same image", []corev1.Event{initEvent("Pulling", check.Name)}, "image: Pulling: " + pullTestImage},
+		{"the check pulled it", []corev1.Event{initEvent("Pulling", check.Name), initEvent("Pulled", check.Name)}, ""},
+		{"an init container of another image", []corev1.Event{initEvent("Pulling", other.Name)}, ""},
+		{"its own pull while PodInitializing", []corev1.Event{kubeletEvent("Pulling", "")}, "image: Pulling: " + pullTestImage},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, cs := newTestDriver(t, Config{})
+			cs.PrependReactor("list", "events", func(clienttesting.Action) (bool, runtime.Object, error) {
+				return true, &corev1.EventList{Items: tc.evs}, nil
+			})
+			pod := pullTestPodAt(testNamespace, false)
+			pod.Spec.InitContainers = []corev1.Container{*check, other}
+			pod.Status.ContainerStatuses[0].State = corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"}}
+			if got := d.pullingDetail(context.Background(), pod, mainContainerName, &pullWatch{}); got != tc.want {
+				t.Errorf("pullingDetail = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

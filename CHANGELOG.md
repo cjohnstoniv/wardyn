@@ -103,6 +103,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - With `WARDYN_AUDIT_RETENTION_AUTODROP` on, a failed write of `WARDYN_AUDIT_RETENTION_DAYS` no longer lets the sweeper drop audit partitions under the window stored before, which can be shorter. The sweeper leader writes the window at every daily sweep and drops only when that sweep's write lands.
 - An approved MCP tool call is now sent to its server at most once, including where a retry is usually safe: a reused connection, a refused HTTP/2 stream or a GOAWAY. For a call with an operation key, Wardyn tries to record an answer once it receives the server's response headers. If the connection fails before then, or that record cannot be updated, the send stays marked unanswered. A response cut short after its headers can still be marked answered.
 - On Kubernetes, a run whose agent pod fails in a setup step before the agent starts (staging a delivered secret, or pulling the image for it) now fails at once with that step's error, not at the start timeout.
+- On Kubernetes, the "Downloading the image" step now lights while a run's image is pulled for a setup step that runs before the agent: the staging of a delivered secret, or the browser lockdown's image check that this release adds. Before, a run with a delivered secret read "Setting up the container" for the whole download.
 
 ### Corrections to earlier notes
 
