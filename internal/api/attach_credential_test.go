@@ -65,7 +65,7 @@ func TestAttachTicket_BoundToItsCredential(t *testing.T) {
 	h.srv.cfg.Store = cs
 	tokenID, sessionID, accessID := uuid.New(), uuid.New(), uuid.New()
 	cs.tokens[tokenID], cs.tokens[accessID] = true, true
-	cs.sessions[sessionID] = store.CLISessionRow{ID: sessionID, ExpiresAt: h.srv.cfg.Now().Add(24 * time.Hour)}
+	cs.sessions[sessionID] = store.CLISessionRow{ID: sessionID, LastRefreshAt: h.srv.cfg.Now(), ExpiresAt: h.srv.cfg.Now().Add(24 * time.Hour)}
 
 	mint := func(ctx context.Context) ticketActor {
 		t.Helper()
@@ -128,7 +128,7 @@ func TestAttachTicket_BoundToItsCredential(t *testing.T) {
 	if err := check(byCLI); !errors.Is(err, errAttachAuthorityEnded) {
 		t.Fatalf("CLI terminal after the computer signed out: %v, want %v", err, errAttachAuthorityEnded)
 	}
-	cs.sessions[sessionID] = store.CLISessionRow{ID: sessionID, ExpiresAt: now.Add(-time.Minute)}
+	cs.sessions[sessionID] = store.CLISessionRow{ID: sessionID, LastRefreshAt: now.Add(-time.Hour), ExpiresAt: now.Add(-time.Minute)}
 	if err := check(byCLI); !errors.Is(err, errAttachAuthorityEnded) {
 		t.Fatalf("CLI terminal after the session expired: %v, want %v", err, errAttachAuthorityEnded)
 	}
@@ -149,7 +149,7 @@ func TestUISession_BoundToItsCredential(t *testing.T) {
 	h.srv.cfg.Store = cs
 	tokenID, sessionID := uuid.New(), uuid.New()
 	cs.tokens[tokenID] = true
-	cs.sessions[sessionID] = store.CLISessionRow{ID: sessionID, ExpiresAt: h.srv.cfg.Now().Add(24 * time.Hour)}
+	cs.sessions[sessionID] = store.CLISessionRow{ID: sessionID, LastRefreshAt: h.srv.cfg.Now(), ExpiresAt: h.srv.cfg.Now().Add(24 * time.Hour)}
 	open := func(ta ticketActor) uiSession {
 		ta.actorType, ta.principal, ta.role, ta.authorizedAt = types.ActorHuman, h.owner, oidc.RoleUser, h.srv.cfg.Now()
 		sess := h.srv.newUISession(h.run, ta, "code", uiTestPort, time.Hour)
@@ -209,7 +209,7 @@ func TestCredentialBinding_CLIAdminBindsToItsOwnToken(t *testing.T) {
 		expiry: map[uuid.UUID]time.Time{}, now: h.srv.cfg.Now}
 	h.srv.cfg.Store = cs
 	sessionID, accessID, adminID := uuid.New(), uuid.New(), uuid.New()
-	cs.sessions[sessionID] = store.CLISessionRow{ID: sessionID, ExpiresAt: h.srv.cfg.Now().Add(24 * time.Hour)}
+	cs.sessions[sessionID] = store.CLISessionRow{ID: sessionID, LastRefreshAt: h.srv.cfg.Now(), ExpiresAt: h.srv.cfg.Now().Add(24 * time.Hour)}
 	cs.tokens[accessID], cs.tokens[adminID] = true, true
 	cs.expiry[adminID] = h.srv.cfg.Now().Add(time.Hour)
 
