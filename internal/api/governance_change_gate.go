@@ -373,6 +373,9 @@ func (s *Server) proposeGovernanceChange(w http.ResponseWriter, r *http.Request,
 		return
 	case unknownUserTypeIf(w, err):
 		return
+	case errors.Is(err, store.ErrListCredentialNotLive): // the version was retired after the request's own check
+		writeErrorReason(w, http.StatusBadRequest, reasonListSourceInvalid, "invalid list source: credential_id: not a staged version of this source, nor its active one")
+		return
 	case err != nil:
 		writeServerError(w, r, "hold governance change", err)
 		return

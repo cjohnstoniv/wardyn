@@ -496,13 +496,23 @@ func TransitionListCredentialQ(ctx context.Context, q Querier, id uuid.UUID, fro
 }
 
 // RetireUnheldStagedListCredentialQ is the version sweep's retirement of a staged version: it retires the version
-// only while no pending list source change names it, judged by the statement that retires it, so a change proposed
-// after the sweep read the pending changes keeps its version. ErrNotFound, with no audit row, when no row changed:
-// the version left staged, or a pending change names it.
+// only while no pending list source change names it, so a change proposed after the sweep read the pending changes
+// keeps its version. It first locks the version, waiting out a proposal's transaction that holds it
+// (lockProposedListCredential), and only then judges the pending changes, in a statement of its own that sees that
+// proposal's change. ErrNotFound, with no audit row, when no row changed: the version left staged, or a pending
+// change names it.
 func RetireUnheldStagedListCredentialQ(ctx context.Context, q Querier, id uuid.UUID, ev *types.AuditEvent) error {
 	tx, ok := q.(pgx.Tx)
 	if !ok {
 		return errors.New("store: a credential version change appends its audit row on its own transaction")
+	}
+	var state string
+	err := q.QueryRow(ctx, `SELECT state FROM egress_list_credentials WHERE id = $1 FOR UPDATE`, id).Scan(&state)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && state != types.ListCredentialStaged {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("store: lock a staged egress list credential: %w", err)
 	}
 	tag, err := q.Exec(ctx, `UPDATE egress_list_credentials SET state = 'retired', retired_at = now()
 		WHERE id = $1 AND state = 'staged' AND NOT EXISTS (
@@ -519,6 +529,39 @@ func RetireUnheldStagedListCredentialQ(ctx context.Context, q Querier, id uuid.U
 		return nil
 	}
 	return InsertAuditEventTx(ctx, tx, ev)
+}
+
+// ErrListCredentialNotLive refuses a list source proposal whose credential_id names no staged or active version.
+var ErrListCredentialNotLive = errors.New("store: the list source change names a credential version that is neither staged nor active")
+
+// lockProposedListCredential holds, for the rest of a proposal's transaction, the credential version a list source
+// change names, and refuses the change (ErrListCredentialNotLive) unless that version is still staged or active. The
+// sweep's retirement of a staged version waits for the lock and then sees the committed change
+// (RetireUnheldStagedListCredentialQ); a proposal that waits on a retirement sees the retired version.
+func lockProposedListCredential(ctx context.Context, tx pgx.Tx, ch types.GovernanceChange) error {
+	if ch.TargetKind != types.GovernanceTargetEgressListSource || ch.Op == "delete" {
+		return nil
+	}
+	var p struct {
+		Body struct {
+			CredentialID *uuid.UUID `json:"credential_id"`
+		} `json:"body"`
+	}
+	if err := json.Unmarshal(ch.Payload, &p); err != nil {
+		return fmt.Errorf("store: read a list source change's credential: %w", err)
+	}
+	if p.Body.CredentialID == nil {
+		return nil
+	}
+	var state string
+	err := tx.QueryRow(ctx, `SELECT state FROM egress_list_credentials WHERE id = $1 FOR SHARE`, *p.Body.CredentialID).Scan(&state)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && state != types.ListCredentialStaged && state != types.ListCredentialActive {
+		return ErrListCredentialNotLive
+	}
+	if err != nil {
+		return fmt.Errorf("store: lock a list source change's credential: %w", err)
+	}
+	return nil
 }
 
 // ListEgressListCredentialsSweepQ is the version sweep's read: every version not yet done with (not retired, or

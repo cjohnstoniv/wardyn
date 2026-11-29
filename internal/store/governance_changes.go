@@ -98,7 +98,8 @@ type ExpiredGovernanceChange struct {
 // can refuse: that is *ErrGovernanceChangePending naming it. A create, and an update that renames a
 // profile, also hold the name they take (claimCreateName). A proposal that writes a user type as a subject
 // holds that type's lock and needs it to exist (*ErrUserTypeSubjectUnknown), so a pending change never
-// names a type DeleteUserType removed.
+// names a type DeleteUserType removed. A list source change holds the credential version it names, which must be
+// staged or active (lockProposedListCredential).
 func (s PG) ProposeGovernanceChange(ctx context.Context, ch types.GovernanceChange, ttl time.Duration) (types.GovernanceChange, []ExpiredGovernanceChange, error) {
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -126,6 +127,9 @@ func (s PG) ProposeGovernanceChange(ctx context.Context, ch types.GovernanceChan
 		if err := lockUserTypeSubjects(ctx, tx, proposalUserTypes(ch.Payload)); err != nil {
 			return types.GovernanceChange{}, nil, err
 		}
+	}
+	if err := lockProposedListCredential(ctx, tx, ch); err != nil {
+		return types.GovernanceChange{}, nil, err
 	}
 	if ch.ID == uuid.Nil {
 		ch.ID = uuid.New()

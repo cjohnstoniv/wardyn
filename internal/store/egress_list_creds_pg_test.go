@@ -105,3 +105,130 @@ func TestPG_RetireUnheldStagedListCredential(t *testing.T) {
 		t.Fatal("a retirement on a pool (not a transaction) must be refused")
 	}
 }
+
+// TestPG_ListCredentialProposalAndRetireOverlap: a proposal and the sweep's retirement of the version it names, each
+// inside the other's open transaction. A proposal made while the retirement is uncommitted waits for it and is then
+// refused; a retirement made while a proposal's transaction holds the version waits for it and then finds the
+// change, leaving the version staged. A version neither staged nor active cannot be proposed at all.
+func TestPG_ListCredentialProposalAndRetireOverlap(t *testing.T) {
+	pool := runsPGPoolIsolated(t)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	st := store.NewPG(pool)
+	cred := func(state string) types.EgressListCredential {
+		c, err := store.InsertEgressListCredentialQ(ctx, pool, credentialFixture("ado-src"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE egress_list_credentials SET state = $2 WHERE id = $1`, c.ID, state); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	change := func(credID uuid.UUID) types.GovernanceChange {
+		ch := newChange(uuid.NewString())
+		ch.TargetKind, ch.Op = types.GovernanceTargetEgressListSource, "put"
+		payload, _ := json.Marshal(map[string]any{"name": ch.TargetKey, "body": map[string]any{"kind": "azure_devops", "credential_id": credID}})
+		ch.Payload = payload
+		return ch
+	}
+	state := func(id uuid.UUID) string {
+		got, err := store.GetEgressListCredentialForUpdateQ(ctx, pool, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.State
+	}
+
+	for _, s := range []string{types.ListCredentialWriting, types.ListCredentialRetired} {
+		if _, _, err := st.ProposeGovernanceChange(ctx, change(cred(s).ID), time.Hour); !errors.Is(err, store.ErrListCredentialNotLive) {
+			t.Fatalf("proposing a %s version = %v, want ErrListCredentialNotLive", s, err)
+		}
+	}
+	if _, _, err := st.ProposeGovernanceChange(ctx, change(uuid.New()), time.Hour); !errors.Is(err, store.ErrListCredentialNotLive) {
+		t.Fatalf("proposing a version that does not exist = %v, want ErrListCredentialNotLive", err)
+	}
+	for _, s := range []string{types.ListCredentialStaged, types.ListCredentialActive} {
+		if _, _, err := st.ProposeGovernanceChange(ctx, change(cred(s).ID), time.Hour); err != nil {
+			t.Fatalf("proposing a %s version = %v", s, err)
+		}
+	}
+
+	// The retirement is uncommitted when the proposal runs.
+	gone := cred(types.ListCredentialStaged)
+	rtx, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rtx.Rollback(ctx) }()
+	if err := store.RetireUnheldStagedListCredentialQ(ctx, rtx, gone.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	proposed := make(chan error, 1)
+	goneChange := change(gone.ID)
+	go func() {
+		_, _, err := st.ProposeGovernanceChange(ctx, goneChange, time.Hour)
+		proposed <- err
+	}()
+	waitLockWaiters(ctx, t, pool, "", 1, proposed)
+	if err := rtx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-proposed; !errors.Is(err, store.ErrListCredentialNotLive) {
+		t.Fatalf("a proposal that waited on the version's retirement = %v, want ErrListCredentialNotLive", err)
+	}
+	if got, err := st.ListGovernanceChanges(ctx, types.GovernanceChangePending); err != nil {
+		t.Fatal(err)
+	} else {
+		for _, ch := range got {
+			if ch.TargetKey == goneChange.TargetKey {
+				t.Fatalf("a refused proposal left pending change %s naming a retired version", ch.ID)
+			}
+		}
+	}
+
+	// The proposal's transaction holds the version, and its change becomes pending when it commits.
+	held := cred(types.ListCredentialStaged)
+	heldChange, _, err := st.ProposeGovernanceChange(ctx, change(held.ID), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE governance_changes SET state = 'expired', decided_at = now() WHERE id = $1`, heldChange.ID); err != nil {
+		t.Fatal(err)
+	}
+	ptx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ptx.Rollback(ctx) }()
+	if _, err := ptx.Exec(ctx, `SELECT 1 FROM egress_list_credentials WHERE id = $1 FOR SHARE`, held.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ptx.Exec(ctx, `UPDATE governance_changes SET state = 'pending', decided_at = NULL WHERE id = $1`, heldChange.ID); err != nil {
+		t.Fatal(err)
+	}
+	retired := make(chan error, 1)
+	go func() {
+		tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+		if err != nil {
+			retired <- err
+			return
+		}
+		if err := store.RetireUnheldStagedListCredentialQ(ctx, tx, held.ID, nil); err != nil {
+			_ = tx.Rollback(ctx)
+			retired <- err
+			return
+		}
+		retired <- tx.Commit(ctx)
+	}()
+	waitLockWaiters(ctx, t, pool, "", 1, retired)
+	if err := ptx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-retired; !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("a retirement that waited on a proposal naming the version = %v, want ErrNotFound", err)
+	}
+	if got := state(held.ID); got != types.ListCredentialStaged {
+		t.Fatalf("a version a change committed while the sweep waited names is %q, want staged", got)
+	}
+}
