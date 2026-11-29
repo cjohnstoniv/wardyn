@@ -147,7 +147,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   `egress_list_credentials`, `egress_list_sources` and `egress_list_bindings` to every role that was granted `UPDATE` on
   `governance_units`, other than that table's owner. If the app role is not one of those roles or a member of one, and
   does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same as soon as the
-  migration has run. Until then the `/governance/list-sources` routes fail.
+  migration has run. Until then the `/governance/list-sources` routes fail, `GET /governance` answers 500, a warning is
+  logged each minute, and the `wardyn_egress_list_sources_failing` gauge is absent.
 
 ### Known issues
 
