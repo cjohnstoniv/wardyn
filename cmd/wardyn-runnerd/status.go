@@ -160,8 +160,11 @@ func (w *statusWriter) failed(stage, reason string, at time.Time, refusal bool) 
 
 // holdsStartRefusal reports whether the writer holds a start refusal with no stage. A pending summary of
 // a refusal at a stage is never replayed over it: every refusal at a stage clears it first (failed), so
-// the one held is the newer, whatever the clocks said when each was made.
+// the one held is the newer, whatever the clocks said when each was made. A nil writer holds none.
 func (w *statusWriter) holdsStartRefusal() bool {
+	if w == nil {
+		return false
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.cur.StartRefusal != nil

@@ -368,9 +368,10 @@ func adoGitRepoKeys(r *http.Request) []string {
 
 // writeADOGitRefusal answers git in its own terms, never as a 401. A push that asked for report-status
 // gets a 200 receive-pack result with an error unpack status and every ref "ng" with the reason (git
-// prints "! [remote rejected] <ref> (<reason>)"); anything else gets a 403 with a plain-text body.
+// prints "! [remote rejected] <ref> (<reason>)"); anything else gets a 403 with a plain-text body. A refusal
+// git could not read as one (a line past a pkt-line, or a ref git's ref-name rule refuses) gets the 403 too.
 func writeADOGitRefusal(w http.ResponseWriter, push *adoGitPush, msg string) {
-	if push == nil || !slices.ContainsFunc(push.caps, func(c string) bool { return c == "report-status" || c == "report-status-v2" }) {
+	if push == nil || !slices.ContainsFunc(push.caps, func(c string) bool { return c == "report-status" || c == "report-status-v2" }) || !gitRefusalFits(push.refs, msg) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.WriteHeader(http.StatusForbidden)
@@ -411,6 +412,24 @@ func writeADOGitRefusal(w http.ResponseWriter, push *adoGitPush, msg string) {
 
 // pktLine frames s as one git pkt-line.
 func pktLine(s string) string { return fmt.Sprintf("%04x", len(s)+4) + s }
+
+// maxPktData is the most one pkt-line carries: its four hex digits count to 65520, themselves included.
+const maxPktData = 65516
+
+// gitRefusalFits reports whether git can read the report-status refusal for refs: every "ng" line and the
+// side-band message fit one pkt-line, and every ref passes git's ref-name rule. Past either, git reports
+// a protocol error instead of the refusal.
+func gitRefusalFits(refs []string, msg string) bool {
+	if len("\x02"+msg+"\n") > maxPktData {
+		return false
+	}
+	for _, ref := range refs {
+		if len("ng "+ref+" "+msg+"\n") > maxPktData || adoscope.CheckRefName(ref) != nil {
+			return false
+		}
+	}
+	return true
+}
 
 // readADOGitPush reads a receive-pack command section and returns its bytes for the forward, the refs it
 // moves and the capabilities git asked for. msg is the refusal when it can't be read.

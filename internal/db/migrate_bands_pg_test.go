@@ -37,6 +37,7 @@ const (
 // bandStateQueries read what the orders must agree on. Each row is one text line; a kind's lines are compared as
 // a set. Partitions are left out (the audit partitions are made by month at boot) and so is column position: two
 // bands that add columns to one table are refused at arrival, so position cannot differ for a reason that matters.
+// The one pair the overlap pass allows (0301 and 0431, the same file) adds the same columns, at different positions.
 var bandStateQueries = []struct{ kind, sql string }{
 	{"column", `SELECT c.relname || '.' || a.attname || ' ' || format_type(a.atttypid, a.atttypmod)
 		|| CASE WHEN a.attnotnull THEN ' not null' ELSE '' END || COALESCE(' default ' || pg_get_expr(d.adbin, d.adrelid), '')

@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 	yaml "gopkg.in/yaml.v3"
 
+	"github.com/cjohnstoniv/wardyn/internal/egress/domainmatch"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	sdk "github.com/cjohnstoniv/wardyn/pkg/client"
 )
@@ -40,13 +41,14 @@ const (
 	runPolicyAsValueHeader = "Went in as their value (no placeholder):"
 
 	// The host marks (#2956). The console's SUMMARY in policy-tab-copy.ts holds the same strings.
-	runPolicyInspected          = "Inspected"
-	runPolicyPartlyInspected    = "Partly inspected"
-	runPolicyTunnelOnly         = "Tunnel only"
-	runPolicyInspectedMeaning   = "Wardyn opens this traffic to add a credential or check it, so the sandbox must trust Wardyn's certificate."
-	runPolicyPartlyMeaning      = "Wardyn opens only the destinations listed with it, so the sandbox must trust Wardyn's certificate for them. The rest of what this entry allows passes through unread."
-	runPolicyTunnelOnlyMeaning  = "Wardyn passes this traffic through without reading it. It sees only the host name. Wardyn leaves the TLS connection intact, but a corporate upstream proxy that inspects traffic can still break an app that pins its certificate."
-	runPolicyTunnelOnlyAllowAll = "Hosts not listed as Inspected pass through unread."
+	runPolicyInspected             = "Inspected"
+	runPolicyPartlyInspected       = "Partly inspected"
+	runPolicyTunnelOnly            = "Tunnel only"
+	runPolicyInspectedMeaning      = "Wardyn opens this traffic to add a credential or check it, so the sandbox must trust Wardyn's certificate."
+	runPolicyPartlyMeaning         = "Wardyn opens only the destinations listed with it, so the sandbox must trust Wardyn's certificate for them. The rest of what this entry allows passes through unread."
+	runPolicyPartlyUnlistedMeaning = "Wardyn opens some of the destinations this entry allows, and this record does not list which. The sandbox must trust Wardyn's certificate for those. The rest passes through unread."
+	runPolicyTunnelOnlyMeaning     = "Wardyn passes this traffic through without reading it. It sees only the host name. Wardyn leaves the TLS connection intact, but a corporate upstream proxy that inspects traffic can still break an app that pins its certificate."
+	runPolicyTunnelOnlyAllowAll    = "Hosts not listed as Inspected pass through unread."
 )
 
 // runPolicyCmd returns `wardyn run policy <run-id> [--json]`. The header lines
@@ -185,21 +187,28 @@ func runPolicyHostLines(v sdk.RunPolicyView) []string {
 		}
 		return append(lines, runPolicyTunnelOnlyAllowAll)
 	}
-	var inspected, partly, tunnel bool
+	var inspected, partlyListed, partlyUnlisted, tunnel bool
 	for _, host := range v.Spec.AllowedDomains {
 		mark := runPolicyTunnelOnly
 		subset, partial := v.HostMarks.Partial[host]
 		isInspected := slices.Contains(v.HostMarks.Inspected, host)
-		// A wildcard in an older server's Inspected list (it recorded no partial) names hosts the proxy may
-		// not open, so it is read as opened in part, which destinations unknown.
-		if isInspected && v.HostMarks.Partial == nil && strings.HasPrefix(host, "*") {
-			partial = true
+		// A record with no partial (an older server, or a current one with no partly-opened entry) puts an entry in
+		// Inspected when the proxy opened any of it. Read as the server itself reads such a record (scopedHostMarks):
+		// a wildcard is opened in part, which hosts unknown; a host with no port is opened whole only when terminated
+		// lists that host on every port, else in part, on the ports listed.
+		if isInspected && v.HostMarks.Partial == nil {
+			if sub, whole := legacyOpened(host, v.HostMarks.Terminated); !whole {
+				partial, subset = true, sub
+			}
 		}
 		switch {
 		case partial:
-			mark, partly = runPolicyPartlyInspected, true
+			mark = runPolicyPartlyInspected
 			if len(subset) > 0 {
 				mark += " (opens " + strings.Join(subset, ", ") + ")"
+				partlyListed = true
+			} else {
+				partlyUnlisted = true
 			}
 		case isInspected:
 			mark, inspected = runPolicyInspected, true
@@ -215,13 +224,43 @@ func runPolicyHostLines(v sdk.RunPolicyView) []string {
 	if inspected {
 		lines = append(lines, runPolicyInspected+": "+runPolicyInspectedMeaning)
 	}
-	if partly {
+	if partlyListed {
 		lines = append(lines, runPolicyPartlyInspected+": "+runPolicyPartlyMeaning)
+	}
+	if partlyUnlisted {
+		lines = append(lines, runPolicyPartlyInspected+": "+runPolicyPartlyUnlistedMeaning)
 	}
 	if tunnel {
 		lines = append(lines, runPolicyTunnelOnly+": "+runPolicyTunnelOnlyMeaning)
 	}
 	return lines
+}
+
+// legacyOpened reads an Inspected entry of a record with no partial against its terminated list: whole for a host
+// and port, or for a host with no port that terminated lists with no port; else the terminated host:port entries of
+// that host (none for a wildcard, whose hosts cannot be told from here). The entry and each terminated host are
+// normalised by domainmatch.Classify, the function the server reads them with: an entry is stored as it was typed
+// ("PyPI.org", "pypi.org.") and terminated lists hosts as the proxy spells them.
+func legacyOpened(entry string, terminated []string) ([]string, bool) {
+	exact, wild, port := domainmatch.Classify(entry)
+	if wild != "" {
+		return nil, false
+	}
+	if port != 0 {
+		return nil, true
+	}
+	var sub []string
+	for _, t := range terminated {
+		host, _, tport := domainmatch.Classify(t)
+		if host != exact {
+			continue
+		}
+		if tport == 0 {
+			return nil, true
+		}
+		sub = append(sub, t)
+	}
+	return sub, false
 }
 
 // runPolicyHasSharedGrant reports whether any grant carries "shared": true in its

@@ -189,7 +189,9 @@ func (s PG) markRunRevivedUnderCap(ctx context.Context, id uuid.UUID, from types
 // that starts no agent is refused on a live row whose mark is set: that mark is an owed start (nothing else
 // sets it on a live row), which such a claim would erase; a lost row keeps today's rule, so an outage
 // revive whose agent still runs clears the mark of its lost row. expected, when its generation is above 0,
-// binds the claim to the policy slot the revive read (RunReviverAtSlot).
+// binds the claim to the policy slot the revive read (RunReviverAtSlot). The claim also refuses a run whose lifetime
+// cap or end has passed on the database's clock (clock_timestamp, not the transaction's start), as the revive's own
+// eligibility check does, so a cap or end that passed after that check restarts nothing.
 func markRunRevived(ctx context.Context, q Querier, id uuid.UUID, from types.LostReason, ended *EndedKept, expected PolicySlot, owe, startsAgent bool) (bool, time.Time, error) {
 	lostAt, keptAfter, now := endedArgs(ended)
 	var owed *time.Time
@@ -204,6 +206,8 @@ func markRunRevived(ctx context.Context, q Querier, id uuid.UUID, from types.Los
 		  AND ($3 <> $9 OR ends_at IS NULL OR ends_at > now())
 		  AND ($10::int = 0 OR (`+newestPolicyGenerationSQL+` = $10 AND `+newestPolicyAbandonedSQL+` = $11))
 		  AND ($13 OR lost_at IS NOT NULL OR agent_stopped_at IS NULL)
+		  AND (lifetime_cap_at IS NULL OR lifetime_cap_at > clock_timestamp())
+		  AND (ends_at IS NULL OR ends_at > clock_timestamp())
 		RETURNING agent_stopped_at`,
 		id, string(types.RunRunning), string(from), string(types.LostEnded), lostAt, keptAfter, now, string(types.LostReboot), string(types.LostOutage),
 		expected.Generation, expected.Abandoned, owe, startsAgent).Scan(&owed)

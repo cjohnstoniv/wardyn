@@ -104,10 +104,7 @@ func (d *sidecarDetector) scanPresidio(ctx context.Context, s Span, dst *[]Findi
 		if end < start {
 			end = start
 		}
-		typ := r.EntityType
-		if typ == "" {
-			typ = "finding"
-		}
+		typ := sidecarType(r.EntityType)
 		*dst = append(*dst, Finding{
 			Detector:  "sidecar:" + typ,
 			Category:  CategoryPII,

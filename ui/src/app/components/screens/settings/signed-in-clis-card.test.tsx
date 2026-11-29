@@ -95,6 +95,18 @@ describe("the card", () => {
     expect(wsl.getByText("in 6 days")).toBeVisible();
   });
 
+  it("an idle computer is marked Idle and keeps its Sign out", async () => {
+    live = [session("s1", "mbp-dev", { idle_expires_at: aheadByHours(-1) })];
+    render(<SignedInClisCard />);
+    await openCard();
+    const mbp = row("s1");
+    expect(mbp.getByText(T.IDLE_CHIP)).toBeVisible();
+    expect(mbp.getByText(T.IDLE_NOTE)).toBeVisible();
+    expect(mbp.queryByText(T.CHIP)).toBeNull();
+    await user.click(mbp.getByRole("button", { name: "Sign out mbp-dev" }));
+    expect(await screen.findByRole("alertdialog")).toBeVisible();
+  });
+
   it("shows the live admin step-up on its computer's row", async () => {
     live = [session("s1", "mbp-dev", { admin_expires_at: new Date(Date.now() + 41.5 * 60_000).toISOString() })];
     render(<SignedInClisCard />);

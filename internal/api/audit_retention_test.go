@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -198,6 +199,14 @@ func TestAuditRetention_DropAndItsRefusals(t *testing.T) {
 		w := doSSO(t, srv, http.MethodPost, "/api/v1/audit/retention/drop", sec, body)
 		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "audit_retention_drop_failed") || strings.Contains(w.Body.String(), "hunter2") || !strings.Contains(w.Body.String(), "answer was lost") {
 			t.Errorf("%d %s, want a 500 audit_retention_drop_failed that leaks nothing", w.Code, w.Body.String())
+		}
+	})
+	t.Run("a lost commit answer is not retried", func(t *testing.T) {
+		fake := &retentionFake{dropErr: fmt.Errorf("store: commit audit-writing call: %w", errors.New("connection reset by peer"))}
+		srv, _ := retentionServer(t, fake)
+		w := doSSO(t, srv, http.MethodPost, "/api/v1/audit/retention/drop", sec, body)
+		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "answer was lost") || fake.drops != 1 {
+			t.Errorf("%d %s after %d drop call(s), want one call and the 500 that says the outcome is unknown", w.Code, w.Body.String(), fake.drops)
 		}
 	})
 	t.Run("a malformed body", func(t *testing.T) {

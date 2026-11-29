@@ -389,6 +389,17 @@ func (d *Driver) awaitEvidence(ctx context.Context, runID uuid.UUID, component, 
 	}
 }
 
+// stopRecord is the run's record of component as this load shows it, when it is still the pod the stop read (uid). A
+// record a redraw closed (nil) or replaced with a newer pod's is not this stop's to write or judge: errRedrawnPod, as
+// the read contract answers it (observePod, nameList).
+func stopRecord(ev *runEvidence, component, uid string) (*podEvidence, error) {
+	p := ev.Pods[component]
+	if p == nil || p.UID != uid {
+		return nil, errRedrawnPod
+	}
+	return p, nil
+}
+
 // checkOnce is one pass of the one order: read the held object, check every arm against it and a
 // name-scoped list sent after that read returned, persist the witness, and only then remove
 // runnerd's own finalizer. NotFound completes only a pod whose witness is already persisted.
@@ -405,7 +416,10 @@ func (d *Driver) checkOnce(ctx context.Context, runID uuid.UUID, component, name
 		}
 		if pe := ev.Pods[component]; pe != nil && pe.Witness != nil {
 			_, err := d.mutate(runID, func(ev *runEvidence) (bool, error) {
-				p := ev.Pods[component]
+				p, err := stopRecord(ev, component, pe.UID)
+				if err != nil {
+					return false, err
+				}
 				changed := !p.FinalizerOff
 				p.FinalizerOff = true
 				return changed, nil
@@ -421,14 +435,19 @@ func (d *Driver) checkOnce(ctx context.Context, runID uuid.UUID, component, name
 	if err != nil {
 		return false, err
 	}
-	pe := ev.Pods[component]
+	pe, err := stopRecord(ev, component, string(pod.UID))
+	if err != nil {
+		return false, err
+	}
 	var post *nodeHolder
 	if pe.NodeName != "" {
 		ev, err = d.nameList(ctx, runID, component, func(_ *podEvidence, h *nodeHolder) bool { post = h; return false })
 		if err != nil {
 			return false, err
 		}
-		pe = ev.Pods[component]
+		if pe, err = stopRecord(ev, component, string(pod.UID)); err != nil {
+			return false, err
+		}
 	}
 	v := ev.evaluate(pe, pod, post)
 	if !v.ok() {
@@ -441,7 +460,11 @@ func (d *Driver) checkOnce(ctx context.Context, runID uuid.UUID, component, name
 	w := newWitness(runID, pe, pod, v, post, ev.Record, d.now().UTC())
 	unlock := d.runLock(runID)
 	saved, err := d.mutateLocked(runID, func(ev *runEvidence) (bool, error) {
-		ev.Pods[component].Witness = w
+		p, err := stopRecord(ev, component, string(pod.UID))
+		if err != nil {
+			return false, err
+		}
+		p.Witness = w
 		return true, nil
 	})
 	if err != nil {
@@ -501,7 +524,11 @@ func (d *Driver) removeFinalizer(ctx context.Context, runID uuid.UUID, component
 		}
 	}
 	_, err = d.mutate(runID, func(ev *runEvidence) (bool, error) {
-		ev.Pods[component].FinalizerOff = true
+		p, err := stopRecord(ev, component, string(pod.UID))
+		if err != nil {
+			return false, err
+		}
+		p.FinalizerOff = true
 		return true, nil
 	})
 	return err == nil, err

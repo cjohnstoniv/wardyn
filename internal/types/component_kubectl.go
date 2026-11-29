@@ -90,6 +90,20 @@ func (k *CLIKubectl) validate() error {
 	if len(sa.Name) > 253 || !cliKubeSubdomainRE.MatchString(sa.Name) {
 		return fmt.Errorf("cli.kubectl.service_account.name: %q is not a service account name", sa.Name)
 	}
+	if err := k.validateNamespaces(); err != nil {
+		return err
+	}
+	if k.Access != ComponentAccessRead && k.Access != ComponentAccessRestart && k.Access != ComponentAccessWrite {
+		return fmt.Errorf("cli.kubectl.access: %q is not read, restart or write", k.Access)
+	}
+	if k.ApproveEach && k.Access == ComponentAccessRead {
+		return errors.New("cli.kubectl.approve_each: holds writes, so it needs access restart or write")
+	}
+	return nil
+}
+
+// validateNamespaces checks the namespaces a run's kubectl may reach.
+func (k *CLIKubectl) validateNamespaces() error {
 	if n := len(k.Namespaces); n == 0 || n > MaxCLIKubectlNamespaces {
 		return fmt.Errorf("cli.kubectl.namespaces: must list 1 to %d namespaces", MaxCLIKubectlNamespaces)
 	}
@@ -100,12 +114,9 @@ func (k *CLIKubectl) validate() error {
 		if slices.Contains(k.Namespaces[:i], ns) {
 			return fmt.Errorf("cli.kubectl.namespaces[%d]: %q is listed twice", i, ns)
 		}
-	}
-	if k.Access != ComponentAccessRead && k.Access != ComponentAccessRestart && k.Access != ComponentAccessWrite {
-		return fmt.Errorf("cli.kubectl.access: %q is not read, restart or write", k.Access)
-	}
-	if k.ApproveEach && k.Access == ComponentAccessRead {
-		return errors.New("cli.kubectl.approve_each: holds writes, so it needs access restart or write")
+		if ns == "secrets" {
+			return fmt.Errorf("cli.kubectl.namespaces[%d]: the namespace %q cannot be reached, because a run's kubectl refuses every path with a secrets segment", i, ns)
+		}
 	}
 	return nil
 }

@@ -14,7 +14,8 @@
 #     and not yet on the base. It waits for that file's forward-port, after which every database runs the two in one
 #     order.
 # An older-band file already on the base is never a conflict for a new newer-band file. New files are not compared with
-# each other: they arrive together, so every database runs them in lexical order.
+# each other: they arrive together, so every database runs them in lexical order. A pair named in ALLOWED (below) is
+# not a conflict on the tables it names.
 #
 # alter: CREATE, ALTER or DROP TABLE; CREATE INDEX ... ON; CREATE or DROP TRIGGER ... ON; CREATE, ALTER or DROP POLICY
 # ... ON; and, as the objects fn:NAME, view:NAME and type:NAME, CREATE [OR REPLACE] or ALTER or DROP of a FUNCTION,
@@ -51,6 +52,21 @@ DML = [re.compile(p, re.I) for p in (
     r"\bTRUNCATE\s+(?:TABLE\s+)?" + NAME,
 )]
 COMMENT = re.compile(r"--[^\n]*|/\*.*?\*/", re.S)
+
+# ALLOWED: the reviewed exceptions to the newer-band rule, as (older-band file, newer-band file) -> the tables the pair
+# may share. 0301_run_lost_cut.sql is 0431_run_lost_cut.sql byte for byte, on the 0.10 line: both add lost_gen and
+# lost_cut_gen IF NOT EXISTS, and each UPDATE changes only a RUNNING lost row still at lost_gen 0, so the file that runs
+# second changes nothing a lost mark wrote. The other newer files add agent_runs columns, constraints, an index or
+# triggers that neither read nor write those columns, and 0301 changes none of the columns they check. Both upgrade
+# orders are run against Postgres by internal/db's TestPG_LostCutBothUpgradeOrders.
+ALLOWED = {("0301_run_lost_cut.sql", newer): {"agent_runs"} for newer in (
+    "0415_run_site.sql",
+    "0423_agent_runs_local_folder_walls.sql",
+    "0428_windows_vm_kind.sql",
+    "0431_run_lost_cut.sql",
+    "0434_agent_runs_tasks_erased_idx.sql",
+    "0440_run_gpu.sql",
+)}
 KEYWORDS = {"only", "if", "on", "set", "table", "not", "exists"}
 
 
@@ -124,6 +140,8 @@ def main(argv):
                 continue
             o_alters, o_touches = tables(git("show", f"{ref}:{MIGRATIONS}/{other}"))
             hit = f_touches & o_alters if y > x else (f_alters & o_touches if other not in on_base else set())
+            if y > x:
+                hit -= ALLOWED.get((name, other), set())
             if hit and y > x:
                 print(f"migration-overlap: {f} touches {', '.join(sorted(hit))}, which {other} ({ref}) alters. A database "
                       f"can run {name} after {other} (a forward-port reaches databases that already ran the newer band), "
@@ -164,6 +182,11 @@ SELFTEST = [
 
 def selftest():
     bad = 0
+    allowed = ALLOWED.get(("0301_run_lost_cut.sql", "0431_run_lost_cut.sql"), set())
+    if allowed != {"agent_runs"} or ALLOWED.get(("0301_run_lost_cut.sql", "0442_run_pause_revoke.sql")) is not None:
+        print("migration-overlap selftest: the 0301 allowance must name agent_runs against its listed files only",
+              file=sys.stderr)
+        bad += 1
     for sql, want_alters, want_touches in SELFTEST:
         got = tables(sql)
         if got != (want_alters, want_touches):

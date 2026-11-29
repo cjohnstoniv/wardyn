@@ -321,7 +321,7 @@ func TestSetupStatus_ApprovalNotifyRow(t *testing.T) {
 	n := newNotifyApprovals()
 	n.stats = []types.ApprovalNotifyChannelStat{{Channel: "sec-oncall", FailedLastHour: 3}, {Channel: "plain", FailedLastHour: 1}}
 	c, ok = find(t, n)
-	want := "4 approval notifications failed in the last hour. The approvals still wait in the console."
+	want := "4 approval notifications failed in the last hour. Check Approvals for any requests that still need a decision."
 	if !ok || c.Status != "warn" || c.Blocking || c.Detail != want || c.Label != "Approval notifications" ||
 		c.Fix != "See Settings → Approval notifications for each channel's last error." {
 		t.Errorf("after dead rows: %+v present=%v, want a non-blocking warn with %q", c, ok, want)

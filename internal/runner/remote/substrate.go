@@ -122,6 +122,9 @@ type Substrate struct {
 	mu       sync.Mutex
 	caps     *runnerwire.Caps
 	peerCaps peerCapsRead // the holder's answer to caps, while another replica holds the session
+	// capsPeer is the session whose caps events publish: set at each attach (attachCaps), so a replaced
+	// session's late report is dropped under mu, the same lock that publishes and clears caps.
+	capsPeer *runnerwire.Peer
 	outputs  map[uuid.UUID]*outputSink
 	forwards map[uuid.UUID]*outputForward // sink-less output opens on their way to the run's launcher
 	checking bool                         // the sink check loop is running
@@ -166,10 +169,10 @@ func (s *Substrate) Name() string { return placement.RunnerSubstrateName(s.id) }
 // RunnerID is the runner's id.
 func (s *Substrate) RunnerID() string { return s.id }
 
-// Caps is the runner's last advertised capabilities, if any. While another replica holds the runner's session, by
-// the holder view, it is that replica's answer (door method caps), kept for peerCapsFor per session; a failed read
-// answers none, so capabilities are never guessed. The holder's read ends after peerLookupTimeout, the bound
-// holderCaps already puts on it.
+// Caps is the caps the attached session's runner process last advertised, if any: a fresh session clears them
+// (attachCaps). While another replica holds the runner's session, by the holder view, it is that replica's answer
+// (door method caps), kept for peerCapsFor per session; a failed read answers none, so capabilities are never
+// guessed. The holder's read ends after peerLookupTimeout, the bound holderCaps already puts on it.
 func (s *Substrate) Caps() (runnerwire.Caps, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), peerLookupTimeout)
 	defer cancel()
@@ -222,6 +225,35 @@ func (s *Substrate) HandleEvent(ev runnerwire.Event) {
 	if s.opts.OnEvent != nil {
 		s.opts.OnEvent(ev)
 	}
+}
+
+// attachCaps makes peer the only session whose caps publish, under the lock that publishes them. A fresh session
+// also drops the caps the previous one reported: until the runner reports its own, Classes refuses a create as
+// "no capabilities reported yet", so an older build is never judged on a newer one's caps. A resumed session is
+// the same runner process and keeps them.
+func (s *Substrate) attachCaps(peer *runnerwire.Peer, resumed bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.capsPeer = peer
+	if !resumed {
+		s.caps = nil
+	}
+}
+
+// handleSessionCaps publishes a caps event of from only while from is still the attached session. The check and
+// the write are under one lock with attachCaps, so a callback of a replaced session that stalled before this point
+// never puts its caps back after the replacement attached.
+func (s *Substrate) handleSessionCaps(from *runnerwire.Peer, ev runnerwire.Event) {
+	var c runnerwire.Caps
+	if json.Unmarshal(ev.Data, &c) != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if from == nil || from != s.capsPeer {
+		return // a replaced session's late report
+	}
+	s.caps = &c
 }
 
 // Classes serves the last `caps` event: no call is made.

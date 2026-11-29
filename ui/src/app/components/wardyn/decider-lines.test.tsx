@@ -98,6 +98,7 @@ describe("SecondPersonLine", () => {
     expect(screen.getByText(DECIDERS_INBOX.SECOND_PERSON)).toBeInTheDocument();
     rerender(<SecondPersonLine item={row({})} />);
     expect(screen.queryByText(DECIDERS_INBOX.SECOND_PERSON)).not.toBeInTheDocument();
+    expect(DECIDERS_INBOX.SECOND_PERSON).toMatch(/sponsor of a service identity/);
   });
 });
 

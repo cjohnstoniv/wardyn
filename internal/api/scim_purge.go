@@ -678,11 +678,13 @@ func (s *Server) SweepSCIMPurge(ctx context.Context) error {
 	errs = append(errs, err)
 	for _, p := range removals {
 		g, err := st.GetScimGroup(ctx, p.GroupID)
-		if errors.Is(err, store.ErrNotFound) {
+		gone := errors.Is(err, store.ErrNotFound)
+		if gone {
 			g, err = store.ScimGroup{ID: p.GroupID}, nil
 		}
 		if err == nil {
-			err = s.removeGroupMember(ctx, st, g, p.IdentityID, scimSweeperSlot, true, false)
+			// A deleted group's owed row is finished for any issuer's person, as its delete would (anyIssuer).
+			err = s.removeGroupMember(ctx, st, g, p.IdentityID, scimSweeperSlot, true, gone)
 		}
 		errs = append(errs, err)
 	}

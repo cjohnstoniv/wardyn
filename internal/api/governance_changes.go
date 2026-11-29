@@ -325,6 +325,9 @@ func (s *Server) recheckLiveSession(ctx context.Context, q store.Querier) error 
 		return nil
 	}
 	return &govRefusal{why: "approver session " + reason, write: func(w http.ResponseWriter, r *http.Request) {
+		if reason == sessionRevocationUnavailable {
+			s.metrics.authStoreErrorInc()
+		}
 		s.auditRejectedSession(r, reason)
 		writeErrorReason(w, code, reason, msg)
 	}}
@@ -340,8 +343,9 @@ func (s *Server) sessionStatusAt(ctx context.Context, q store.Querier, principal
 	return s.sessionStatusAtEpoch(ctx, q, principal, email, issue, -1)
 }
 
-// sessionStatusAtEpoch is sessionStatusAt for a credential admitted under epoch. A session cookie's own epoch (0 or
-// more) also counts the browser-session cuts and an identity row past that epoch, as the cookie's own check does.
+// sessionStatusAtEpoch is the status of a credential issued at issue, read on q, for a credential admitted under
+// epoch. A session cookie's own epoch (0 or more) also counts the browser-session cuts and an identity row past
+// that epoch, as the cookie's own check does; -1 is the identity-level status.
 func (s *Server) sessionStatusAtEpoch(ctx context.Context, q store.Querier, principal, email string, issue oidc.Issue, epoch int64) (oidc.SessionStatus, error) {
 	if rev, ok := s.cfg.SessionRevocations.(interface {
 		SessionStatusQ(context.Context, store.Querier, string, string, oidc.Issue, int64) (oidc.SessionStatus, error)
@@ -423,9 +427,11 @@ func (s *Server) decideGovernanceChange(w http.ResponseWriter, r *http.Request, 
 	if !ok {
 		return
 	}
-	if approve && head.TargetKind == govKindUnit {
+	if approve && (head.TargetKind == govKindUnit || head.TargetKind == govKindRestriction) {
 		// The site-config lock before the decision transaction's graph lock, as writeGovernanceUnit
-		// takes them: applyUnitChange reads governance_max_depth, so a lowering cannot slip between.
+		// takes them: applyUnitChange reads governance_max_depth, and both applies read the site's image
+		// signers, so a lowering or a signer removal (PUT /site-config holds this lock) cannot slip
+		// between the read and the write.
 		var unlock func()
 		if r, unlock, ok = s.lockDoor(w, r, db.SiteConfigLockClass); !ok {
 			return

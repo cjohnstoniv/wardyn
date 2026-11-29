@@ -18,7 +18,8 @@
  * git's own error wording, which is not pinned anywhere.
  *
  * Self-skips without WARDYN_TEST_K8S=1, same as every other file here. Needs WARDYN_WALK_ADMIN_TOKEN to store the
- * demo secret, and a Getting Started barrier that is ready (the card's Start stays disabled otherwise).
+ * demo secret, and no secret named wardyn-demo-key already stored, and a Getting Started barrier that is ready
+ * (the card's Start stays disabled otherwise).
  */
 
 import { expect, test, type Page } from "@playwright/test";
@@ -78,19 +79,18 @@ test("an approved git token is minted once at the proxy, never handed to the san
   });
   await walkSignIn(page, ADMIN_EMAIL);
 
-  // 1. The secret the card needs. A secret already stored (a film take, a hand setup) is used as it is: not
-  // written over, and left in place at the end. Any value works for one this walk stores; the sandbox never sees it.
-  // An unreadable listing fails the test here, before any write or delete on a state that is not known.
+  // 1. The secret the card needs, made by this walk with a value that works nowhere else. A secret already stored
+  // under the name is never used: the demo's grant mints it for example.com, so this walk would send it off the box.
+  // An unreadable listing fails the test here, before any write on a state that is not known.
   const listed = await page.request.get("/api/v1/secrets", { headers: { Authorization: `Bearer ${ADMIN_TOKEN}` } });
   expect(listed.ok(), `GET /secrets: ${listed.status()} ${await listed.text()}`).toBeTruthy();
-  const secretExisted = ((await listed.json()) as { names?: string[] }).names?.includes(SECRET_NAME) === true;
-  if (!secretExisted) {
-    const put = await page.request.put(`/api/v1/secrets/${encodeURIComponent(SECRET_NAME)}`, {
-      headers: { Authorization: `Bearer ${ADMIN_TOKEN}`, "Content-Type": "application/json" },
-      data: { value: "walk-demo-key-value" },
-    });
-    expect(put.ok(), `PUT /secrets: ${await put.text()}`).toBeTruthy();
-  }
+  const stored = ((await listed.json()) as { names?: string[] }).names?.includes(SECRET_NAME) === true;
+  expect(stored, `a secret named ${SECRET_NAME} is already stored; this walk will not send a stored value to example.com: remove it, or run on a clean install`).toBe(false);
+  const put = await page.request.put(`/api/v1/secrets/${encodeURIComponent(SECRET_NAME)}`, {
+    headers: { Authorization: `Bearer ${ADMIN_TOKEN}`, "Content-Type": "application/json" },
+    data: { value: `walk-synthetic-${crypto.randomUUID()}` },
+  });
+  expect(put.ok(), `PUT /secrets: ${await put.text()}`).toBeTruthy();
 
   let runId = "";
   try {
@@ -150,6 +150,6 @@ test("an approved git token is minted once at the proxy, never handed to the san
       else if (!res.ok()) console.warn(`cleanup: ${what} answered ${res.status()}`);
     };
     if (runId) await cleanup("kill the run", page.request.post(`/api/v1/runs/${encodeURIComponent(runId)}/kill`, { headers: auth }));
-    if (!secretExisted) await cleanup("delete the secret", page.request.delete(`/api/v1/secrets/${encodeURIComponent(SECRET_NAME)}`, { headers: auth }));
+    await cleanup("delete the secret", page.request.delete(`/api/v1/secrets/${encodeURIComponent(SECRET_NAME)}`, { headers: auth }));
   }
 });
