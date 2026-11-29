@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
@@ -229,6 +230,45 @@ func TestEgressCandidateReparentUnderLockRefused(t *testing.T) {
 				t.Errorf("rows %d after the refusal, want %d", n, rowsBefore)
 			}
 		})
+	}
+}
+
+// TestEgressCandidateUnitAdminOnOneConnection: a unit admin's set and clear run every read on the write's own
+// transaction, so on a pool of one connection neither waits for a second one while it holds the graph lock. The
+// row still names the unit whose grant let them write.
+func TestEgressCandidateUnitAdminOnOneConnection(t *testing.T) {
+	e, sink := egcEnv(t, egcIdentityPrepare)
+	cfg := e.pool.Config()
+	cfg.MaxConns, cfg.MinConns = 1, 0
+	solo, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(solo.Close)
+	pg := store.NewPG(solo)
+	pg.SIEM = sink
+	e.srv.cfg.Store = pg
+	for _, step := range []struct {
+		method, body, action string
+		want                 int
+	}{
+		{http.MethodPut, egcBody("one.example"), "governance.egress_candidate.set", http.StatusOK},
+		{http.MethodDelete, "", "governance.egress_candidate.clear", http.StatusNoContent},
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		w := doSSOCtx(t, e.srv, ctx, step.method, egcPath(e.a1), e.adminA, step.body)
+		late := ctx.Err()
+		cancel()
+		if late != nil || w.Code != step.want {
+			t.Fatalf("%s as a unit admin on one connection = %d %s (deadline: %v), want %d before the deadline", step.method, w.Code, w.Body, late, step.want)
+		}
+		rows := e.egcRows(step.action)
+		if len(rows) != 1 || rows[0].Data["unit_scope"] != e.a.ID.String() {
+			t.Errorf("%s rows = %+v, want one naming unit_scope %s", step.action, rows, e.a.ID)
+		}
+	}
+	if _, ok := e.egcStored(e.a1); ok {
+		t.Error("a candidate is stored after the clear")
 	}
 }
 
