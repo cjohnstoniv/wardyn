@@ -28,12 +28,12 @@ var sweepFamilies = map[string]string{
 	"aws_sso.renewer":          db.SweeperFamilyCredentials,
 	"service.grant.cleanup":    db.SweeperFamilyCredentials,
 	"scim.purge.sweeper":       db.SweeperFamilyCredentials,
-	"egress.list.refresher":    db.SweeperFamilyCredentials,
 	"audit.retention":          db.SweeperFamilyAudit,
 	"audit.delivery":           db.SweeperFamilyAudit,
 	"approval.sweeper":         db.SweeperFamilyRecords,
 	"recording.sweeper":        db.SweeperFamilyRecords,
 	"governance.units.walk":    db.SweeperFamilyRecords,
+	"egress.list.refresher":    db.SweeperFamilyRecords,
 }
 
 // sweepFamily is the sweep family of the leader sweep name.
