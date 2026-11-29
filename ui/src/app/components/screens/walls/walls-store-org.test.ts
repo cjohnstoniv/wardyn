@@ -14,6 +14,7 @@ import type { RunWalls, WallsCounters, WallsFrame, WallsRunItem, WallsTopology, 
 import { WALLS_BASE_MS, WALLS_KEYS, useWallsList, useWallsRun, wallsScope, type WallsRunStore } from "./walls-store";
 import { useWallsOrg, useWallsOrgStream } from "./walls-store";
 import { applyOrgFrame, buildOrgModel } from "./org-model";
+import { aheadByHours } from "../../../lib/test-clock";
 
 const who = vi.hoisted(() => ({ security: true, adminOf: [] as { unit_id: string; unit_name: string }[] }));
 vi.mock("../../wardyn/operator-context", async (importOriginal) => ({
@@ -97,7 +98,7 @@ const item = (o: Partial<WallsRunItem> = {}): WallsRunItem => ({
   confinement_class: "CC2",
   placement: "remote",
   created_by: "dev@example.com",
-  created_at: "2026-11-26T10:00:00Z",
+  created_at: aheadByHours(-26),
   ...o,
 });
 const runBody = (): RunWalls => ({
@@ -141,7 +142,7 @@ const tick = (ms: number) =>
 const source = (n = 0) => FakeSource.all[n];
 
 // Each test starts a day after the last, so the store's module-wide call floors and holds are long past.
-let clock = Date.UTC(2026, 10, 26, 12);
+let clock = Date.now();
 beforeEach(() => {
   vi.useFakeTimers();
   clock += 86_400_000;
