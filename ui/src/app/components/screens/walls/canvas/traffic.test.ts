@@ -162,7 +162,7 @@ describe("the animate flag", () => {
     const t0 = Date.now();
     expect(traffic.update(scene, t0, true)).toBe(false);
     expect(particles()).toBe(0);
-    // 10 a second for 1 s asks for 10; the full budget of 8 takes 8 of them and the in-flight limit drops the rest.
+    // 10 a second for 1 s asks for 10; the full budget of 8 takes 8 of them and the rest are dropped.
     const busy = live(scene, 10);
     expect(traffic.update(busy, t0, true)).toBe(false);
     expect(traffic.update(busy, t0 + 1000, true)).toBe(true);
@@ -245,9 +245,15 @@ describe("walls comets", () => {
     expect(traffic.budget).toBe(COMET_BUDGET);
     traffic.update(scene, t0 + 1000, true);
     expect(traffic.budget).toBe(COMET_BUDGET - 1);
-    // Another second on: refilled by COMET_REFILL_PER_S, capped at the budget, and one more spent.
-    traffic.update(scene, t0 + 2000, true);
-    expect(traffic.budget).toBeCloseTo(COMET_REFILL_PER_S, 9);
+    // Drained by a flood, half a second with no traffic refills 3.5, half of the 7 a second.
+    const drained = createTraffic();
+    const quiet = buildRunModel(body());
+    const flood = applyFrame(quiet, beat([], 1000), t0).scene;
+    drained.update(flood, t0, true);
+    drained.update(flood, t0 + 100, true);
+    expect(drained.budget).toBe(0);
+    drained.update(quiet, t0 + 600, true);
+    expect(drained.budget).toBeCloseTo(3.5, 9);
   });
 
   it("walls comets 2: one comet mesh per tone present, the same meshes at 0, 1 and 8 comets", () => {
@@ -398,8 +404,13 @@ describe("walls comets", () => {
         }
       }
     }
-    expect(Math.abs(born.length - (COMET_BUDGET + COMET_REFILL_PER_S * 3))).toBeLessThanOrEqual(1);
-    for (const from of [1000, 2000]) expect(born.filter((ms) => ms >= from && ms < from + 1000).length, `${from} ms`).toBeGreaterThan(0);
+    // The 8 of the opening budget and 7 a second after it.
+    expect(Math.abs(born.length - (8 + 7 * 3))).toBeLessThanOrEqual(1);
+    for (const from of [1000, 2000]) {
+      const n = born.filter((ms) => ms >= from && ms < from + 1000).length;
+      expect(n, `${from} ms`).toBeGreaterThanOrEqual(6);
+      expect(n, `${from} ms`).toBeLessThanOrEqual(8);
+    }
   });
 
   it("walls comets 9: one arrow stands on every drawn line, fans and a path-less exit included", () => {
