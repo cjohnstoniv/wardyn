@@ -83,6 +83,7 @@ var ungovernedCallerCensus = map[string]struct {
 	"governance_scope.go:unitScopeQ":                           {1, "authz-only: unit-admin reach over a unit, on a write's transaction"},
 	"governance_scope.go:unitScopeMemoQ":                       {1, "authz-only: unit-admin reach over a unit, memoized on a pool's read transaction"},
 	"governance_unit_admin.go:auditUnitScope":                  {1, "authz-only: the scope an audit row names"},
+	"governance_egress_candidate.go:egressCandidateScope":      {1, "authz-only: the scope a candidate allowlist's audit row names, as auditUnitScope; requireUnitsInScope is the route's reach and the candidate is never enforced"},
 	"governance_policy_ref.go:meGovernanceContact":             {1, "authz-only: a display contact"},
 	"governance_run_doors.go:inboundAppsDenied":                {1, "authz-only: a door the boundary holds no knob for (boundInboundApps and the application refusal read it)"},
 	"governance_run_doors.go:desktopAppsDeniedWarnings":        {1, "authz-only: a warning that drops nothing, so the boundary holds no knob for it (boundUIApps adds it for whoever the ceiling binds)"},

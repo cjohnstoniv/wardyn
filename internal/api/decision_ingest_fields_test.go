@@ -144,8 +144,12 @@ func TestDecisionIngest_CandidateLandsInTheAuditRow(t *testing.T) {
 		if w := do(t, h.srv, http.MethodPost, "/api/v1/internal/decisions", tok, string(body)); w.Code >= 300 {
 			t.Fatalf("%s: post decision: code = %d; body=%s", name, w.Code, w.Body.String())
 		}
+		events := h.audit.snapshot()
+		if len(events) == 0 {
+			t.Fatalf("%s: no audit event recorded", name)
+		}
 		var data map[string]any
-		if err := json.Unmarshal(h.audit.events[len(h.audit.events)-1].Data, &data); err != nil {
+		if err := json.Unmarshal(events[len(events)-1].Data, &data); err != nil {
 			t.Fatal(err)
 		}
 		if c == nil {
