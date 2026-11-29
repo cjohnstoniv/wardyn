@@ -14,7 +14,7 @@ import { queryClient } from "../../../lib/query-client";
 import type { RunWalls, WallsCounters, WallsFrame, WallsRunItem, WallsTopology, WallsUnitCounters } from "../../../lib/api/walls-view";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { WALLS_VIEW as C } from "../../wardyn/copy/walls-view";
-import { WALLS_BASE_MS, WALLS_KEYS, useWallsList, useWallsPrefs, useWallsRun, wallsScope, type WallsListStore, type WallsRunStore } from "./walls-store";
+import { WALLS_BASE_MS, WALLS_KEYS, beatRing, recordBeat, useWallsList, useWallsPrefs, useWallsRun, wallsScope, type WallsListStore, type WallsRunStore } from "./walls-store";
 import { WallsScreen } from "./walls-screen";
 import { aheadByHours } from "../../../lib/test-clock";
 
@@ -325,6 +325,19 @@ describe("walls store: the run stream", () => {
     source().emit("frame", frame({ counters: fullCounters({ allowed: 99, refused: 40 }) }));
     expect(result.current.scene!.live?.allowedPerSec).toBe(99);
     expect(result.current.scene!.counters).toEqual(before);
+  });
+
+  it("a frame adds one beat to the scrub's ring, from the frame's own entry for the run", async () => {
+    // A beat for another run empties the ring the file's earlier frames filled.
+    recordBeat("other", "security", frame());
+    renderHook(() => useWallsRun(RUN));
+    await tick(0);
+    source().open();
+    source().emit("frame", frame({ counters: fullCounters({ allowed: 99 }) }));
+    const ring = beatRing(RUN, "security");
+    expect(ring).toHaveLength(1);
+    expect(ring[0].counters?.allowed).toBe(99);
+    expect(ring[0].stale).toBe(false);
   });
 
   it("a unit admin's frame-added host and live survive the 30 s rebuild", async () => {

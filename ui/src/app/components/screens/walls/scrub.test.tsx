@@ -15,7 +15,7 @@ import { aheadByHours } from "../../../lib/test-clock";
 import { WALLS_POLISH as P } from "../../wardyn/copy/walls-polish";
 import { WALLS_VIEW as C } from "../../wardyn/copy/walls-view";
 import { CountersPanel } from "./hud";
-import { buildRunModel, buildUnitRunModel, withBase, type RunScene } from "./walls-model";
+import { buildRunModel, buildUnitRunModel, withBase, type Projection, type RunScene } from "./walls-model";
 import { BEAT_RING_MAX, beatRing, recordBeat } from "./walls-store";
 
 const RUN = "r1";
@@ -81,10 +81,10 @@ const frame = (s: number, counters: WallsAnyCounters | null, stale = false): Wal
   runs: counters ? [{ run_id: RUN, counters, hosts: [], samples: [] }] : [],
 });
 
-// Starts the run's ring afresh: a beat for another run drops it.
-function fill(frames: WallsFrame[]) {
-  recordBeat("other", frame(0, null));
-  for (const f of frames) recordBeat(RUN, f);
+// Starts the run's ring afresh under the projection: a beat for another run drops it.
+function fill(frames: WallsFrame[], projection: Projection = "security") {
+  recordBeat("other", projection, frame(0, null));
+  for (const f of frames) recordBeat(RUN, projection, f);
 }
 
 const slider = () => screen.getByRole("slider", { name: P.scrubLabel });
@@ -99,21 +99,21 @@ afterEach(() => {
 describe("the run view's scrub", () => {
   it("the ring keeps 900 beats and drops the oldest, and the scrub reads it once a second", () => {
     fill(Array.from({ length: BEAT_RING_MAX + 1 }, (_, i) => frame(i, fullCounters())));
-    const ring = beatRing(RUN);
+    const ring = beatRing(RUN, "security");
     expect(ring).toHaveLength(BEAT_RING_MAX);
     expect(ring[0].t).toBe(at(1));
     expect(ring[BEAT_RING_MAX - 1].t).toBe(at(BEAT_RING_MAX));
-    expect(beatRing("other")).toHaveLength(0);
+    expect(beatRing("other", "security")).toHaveLength(0);
     // A frame at the newest beat's time replaces it.
-    recordBeat(RUN, frame(BEAT_RING_MAX, fullCounters({ allowed: 7 })));
-    expect(beatRing(RUN)).toHaveLength(BEAT_RING_MAX);
-    expect(beatRing(RUN)[BEAT_RING_MAX - 1].counters?.allowed).toBe(7);
+    recordBeat(RUN, "security", frame(BEAT_RING_MAX, fullCounters({ allowed: 7 })));
+    expect(beatRing(RUN, "security")).toHaveLength(BEAT_RING_MAX);
+    expect(beatRing(RUN, "security")[BEAT_RING_MAX - 1].counters?.allowed).toBe(7);
 
     vi.useFakeTimers();
     fill([frame(0, fullCounters())]);
     render(<CountersPanel scene={securityScene()} />);
     expect(document.querySelectorAll("[data-beat]")).toHaveLength(1);
-    recordBeat(RUN, frame(1, fullCounters()));
+    recordBeat(RUN, "security", frame(1, fullCounters()));
     expect(document.querySelectorAll("[data-beat]")).toHaveLength(1);
     act(() => void vi.advanceTimersByTime(1000));
     expect(document.querySelectorAll("[data-beat]")).toHaveLength(2);
@@ -129,11 +129,19 @@ describe("the run view's scrub", () => {
   });
 
   it("the unit view draws no striped tick and no red or amber", () => {
-    fill([frame(0, unitCounters()), frame(1, { ...unitCounters(), late: 3 } as WallsAnyCounters)]);
+    fill([frame(0, unitCounters()), frame(1, { ...unitCounters(), late: 3 } as WallsAnyCounters)], "unit");
     const { container } = render(<CountersPanel scene={unitScene()} />);
     expect(container.querySelectorAll("[data-beat] [data-traffic]").length).toBeGreaterThan(0);
     expect(container.querySelectorAll("[data-late]")).toHaveLength(0);
     expect(container.querySelectorAll('[class*="danger"],[class*="warning"]')).toHaveLength(0);
+  });
+
+  it("beats read under one projection are never shown under another", () => {
+    fill([frame(0, fullCounters({ late: 3 }))]);
+    expect(beatRing(RUN, "security")).toHaveLength(1);
+    expect(beatRing(RUN, "unit")).toHaveLength(0);
+    render(<CountersPanel scene={unitScene()} />);
+    expect(document.querySelectorAll("[data-beat]")).toHaveLength(0);
   });
 
   it("a stale beat is a gap", () => {

@@ -54,11 +54,12 @@ export interface ScrubProps {
 
 export function Scrub({ scene, picked, onPick }: ScrubProps) {
   const runId = scene.run.id;
-  const [beats, setBeats] = React.useState(() => [...beatRing(runId)]);
+  const projection = scene.projection;
+  const [beats, setBeats] = React.useState(() => [...beatRing(runId, projection)]);
   React.useEffect(() => {
-    const timer = window.setInterval(() => setBeats([...beatRing(runId)]), READ_MS);
+    const timer = window.setInterval(() => setBeats([...beatRing(runId, projection)]), READ_MS);
     return () => window.clearInterval(timer);
-  }, [runId]);
+  }, [runId, projection]);
   const last = Math.max(0, beats.length - 1);
   const at = picked ? beats.findIndex((b) => b.t === picked.t) : -1;
   // Live sits on the newest beat; a picked beat that has left the ring sits on the oldest.
@@ -78,7 +79,7 @@ export function Scrub({ scene, picked, onPick }: ScrubProps) {
     <div data-testid="walls-scrub" className="mt-3 space-y-2">
       <div aria-hidden className="flex h-6">
         {beats.map((b, i) => (
-          <Column key={b.t} projection={scene.projection} beat={b} picked={i === at} />
+          <Column key={b.t} projection={projection} beat={b} picked={i === at} />
         ))}
       </div>
       <input
