@@ -50,7 +50,8 @@ func TestPG_CLISession_IdleEndRefusesTheStepUpRedemption(t *testing.T) {
 
 func TestPG_CLISession_TokensEndByTheIdleEnd(t *testing.T) {
 	e := newCLIEnv(t, func(c *Config) { c.CLISignIn.SessionIdle = 30 * time.Minute })
-	c, g := e.signIn(e.user, nil)
+	// An admin's own computer: a step-up is approved only on a live session of the approver (cliAdminSessionOK).
+	c, g := e.signIn(e.super, nil)
 	if !g.AccessExpiresAt.Equal(g.IdleExpiresAt) {
 		t.Fatalf("first grant = access ends %s, idle ends %s, want the same instant", g.AccessExpiresAt, g.IdleExpiresAt)
 	}
