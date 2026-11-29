@@ -16,7 +16,6 @@ import {
 import { toast } from "sonner";
 import {
   decisionArgs,
-  runHasWorkspace,
   type ApprovalKind,
   type ApprovalRequest,
   type ApprovalScope,
@@ -24,7 +23,7 @@ import {
 } from "../../lib/types";
 import { approvals as api } from "../../lib/api/approvals";
 import { mcpSandboxOf } from "../../lib/api/run-mcp";
-import { runs } from "../../lib/api/runs";
+import { useRunHasWorkspace } from "./approvals-run-workspace";
 import { requests as elevationApi } from "../../lib/api/governance-requests";
 import type { GovernanceRequest, GovernanceRequestList } from "../../lib/types/governance-requests";
 import { anyCapabilityEnforced, useMyCapabilities } from "../../lib/capabilities";
@@ -377,17 +376,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
     hideAlways?: boolean;
     runId: string;
   } | null>(null);
-  // Always needs the run's recorded workspace (approvals.go), and this list has no run in hand: read it when the
-  // dialog opens. Until it answers, or if it cannot be read, Always stays off, as ReasonDialog's default.
-  const [promptHasWorkspace, setPromptHasWorkspace] = React.useState(false);
-  const promptRun = prompt?.runId;
-  React.useEffect(() => {
-    setPromptHasWorkspace(false);
-    if (!promptRun) return;
-    let live = true;
-    runs.getRun(promptRun).then((r) => live && setPromptHasWorkspace(!!r && runHasWorkspace(r)), () => {});
-    return () => { live = false; };
-  }, [promptRun]);
+  const promptHasWorkspace = useRunHasWorkspace(prompt?.runId);
 
   // Waiting on you: the pending requests this person may decide under a unit's deciders rule, other people's included.
   // A security operator never gets the tab (their Pending lists every request). Everyone else asks whether the
