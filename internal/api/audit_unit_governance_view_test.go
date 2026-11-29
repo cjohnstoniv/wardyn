@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -225,5 +226,20 @@ func TestAuditUnitGovernanceValueShapes(t *testing.T) {
 		if _, has := ugData(t, unitGovernanceView(ev, in))["image"]; has {
 			t.Errorf("image %q is served", bad)
 		}
+	}
+}
+
+// TestAuditUnitGovernanceLongCandidateDomain: a candidate list keeps an entry as long as a host name with a port,
+// and drops a list holding an entry that is not a domain code.
+func TestAuditUnitGovernanceLongCandidateDomain(t *testing.T) {
+	in := ugScope()
+	long := strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 53) + ".example:443"
+	ev := ugRow(t, auditEgressCandidateSet, "x", "", map[string]any{"allowed_domains": []string{"a.example", long}})
+	if got, _ := ugData(t, unitGovernanceView(ev, in))["allowed_domains"].([]any); len(got) != 2 || got[1] != long {
+		t.Errorf("allowed_domains with a %d-character entry = %v, want both entries", len(long), got)
+	}
+	ev = ugRow(t, auditEgressCandidateSet, "x", "", map[string]any{"allowed_domains": []string{"a.example", "a note, not a host"}})
+	if _, has := ugData(t, unitGovernanceView(ev, in))["allowed_domains"]; has {
+		t.Error("an allowed_domains list holding a sentence is served")
 	}
 }
