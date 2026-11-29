@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -183,5 +184,30 @@ func TestListSourceCredMaskedBeforeVerifyRead(t *testing.T) {
 	e.masks.SweepGlobals(time.Now().Add(time.Minute))
 	if e.masked(lsTokenA) {
 		t.Fatal("a refused token is still masked past the grace, though no version names it")
+	}
+}
+
+// A staged token is masked in each form it is sent or stored in: the token, its encoded credential and the Basic
+// header. A replica that masks the version later masks the same forms.
+func TestListSourceCredEncodedFormsMasked(t *testing.T) {
+	e := newLSADOEnv(t, false)
+	ctx := context.Background()
+	e.stage(e.alice, lsTokenA)
+	forms := []string{lsTokenA, base64.StdEncoding.EncodeToString([]byte(":" + lsTokenA)), lsBasic(lsTokenA)}
+	for _, v := range forms {
+		if !e.masked(v) {
+			t.Errorf("after the stage %q is not masked", v)
+		}
+	}
+	reg := secretmask.NewRegistry()
+	restarted := e.otherServer(func(c *Config) { c.MaskRegistry = reg })
+	if err := restarted.MaskListSourceCredentials(ctx); err != nil {
+		t.Fatal(err)
+	}
+	m := reg.JSONVariantMasker(uuid.Nil)
+	for _, v := range forms {
+		if strings.Contains(string(m.Mask([]byte("x "+v+" y"))), v) {
+			t.Errorf("a replica that masked the version later does not mask %q", v)
+		}
 	}
 }

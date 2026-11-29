@@ -196,7 +196,7 @@ func (s *Server) handleStageListCredential(w http.ResponseWriter, r *http.Reques
 	id := uuid.New()
 	secretName := listCredSecretPrefix + id.String()
 	gen := s.serviceGrantMaskGeneration(ctx)
-	if err := s.cfg.MaskRegistry.AddGlobal(gen, "", secretName, now, []byte(req.Token)); err != nil {
+	if err := s.cfg.MaskRegistry.AddGlobal(gen, "", secretName, now, listCredMaskValues(req.Token)...); err != nil {
 		slog.WarnContext(ctx, "api: a list source credential could not be stored", slog.String("step", "mask"), slog.String("class", listCredErrClass(err)))
 		writeErrorReason(w, http.StatusServiceUnavailable, reasonAuditUnavailable, "the credential could not be stored; nothing was staged. Retry it")
 		return
@@ -596,7 +596,7 @@ func (s *Server) remaskListCred(ctx context.Context, sec secretstore.Store, c ty
 	if json.Unmarshal(raw, &blob) != nil || blob.Token == "" {
 		return false
 	}
-	if err := s.cfg.MaskRegistry.AddGlobal(gen, "", c.SecretName, s.cfg.Now(), []byte(blob.Token)); err != nil {
+	if err := s.cfg.MaskRegistry.AddGlobal(gen, "", c.SecretName, s.cfg.Now(), listCredMaskValues(blob.Token)...); err != nil {
 		slog.WarnContext(ctx, "api: a list source credential could not be masked; retried next sweep", slog.Any("err", err))
 		return false
 	}
