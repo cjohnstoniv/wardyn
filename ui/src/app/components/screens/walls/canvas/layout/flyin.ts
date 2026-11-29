@@ -32,17 +32,28 @@ const DEFAULT_FOV = 45;
 const rad = (deg: number): number => (deg * Math.PI) / 180;
 const finiteOr = (v: number, d: number): number => (Number.isFinite(v) && v > 0 ? v : d);
 
-const ease = (t: number): number => {
+export const ease = (t: number): number => {
   const c = Number.isFinite(t) ? Math.min(1, Math.max(0, t)) : 0;
   return c < 0.5 ? 4 * c * c * c : 1 - (-2 * c + 2) ** 3 / 2;
 };
 
 const mix = (a: Vec3, b: Vec3, e: number): Vec3 => [a[0] * (1 - e) + b[0] * e, a[1] * (1 - e) + b[1] * e, a[2] * (1 - e) + b[2] * e];
 
-/** The pose `t` of the way from `from` to `to`, eased in and out; `t` is clamped to 0..1. */
-export function poseAt(from: Pose, to: Pose, t: number): Pose {
+const bezier = (a: Vec3, c: Vec3, b: Vec3, e: number): Vec3 => {
+  const u = 1 - e;
+  return [u * u * a[0] + 2 * u * e * c[0] + e * e * b[0], u * u * a[1] + 2 * u * e * c[1] + e * e * b[1], u * u * a[2] + 2 * u * e * c[2] + e * e * b[2]];
+};
+
+/**
+ * The pose `t` of the way from `from` to `to`, eased in and out; `t` is clamped to 0..1. The camera rides a quadratic
+ * curve whose control point sits part of the way along the straight line, at the higher end's height times 0.78 for a
+ * fly "in" (dipping under it) or 1.05 for a fly "out" (lifting over it). The target moves on the straight line.
+ */
+export function poseAt(from: Pose, to: Pose, t: number, dir: "in" | "out" = "in"): Pose {
   const e = ease(t);
-  return { target: mix(from.target, to.target, e), position: mix(from.position, to.position, e) };
+  const ctrl = mix(from.position, to.position, dir === "in" ? 0.55 : 0.45);
+  ctrl[1] = Math.max(from.position[1], to.position[1]) * (dir === "in" ? 0.78 : 1.05);
+  return { target: mix(from.target, to.target, e), position: bezier(from.position, ctrl, to.position, e) };
 }
 
 // The nearest pose at the given pitch from which every corner of the box (y from 0 to `top`) lies inside `FIT_X` of
