@@ -18,6 +18,13 @@ func SendMail(ctx context.Context, ch Channel, client *http.Client, body []byte,
 	return r.class, r.retryable
 }
 
+// SetFactsQueryForTest swaps the facts read for q until restore runs.
+func SetFactsQueryForTest(q string) (restore func()) {
+	old := factsQuery
+	factsQuery = q
+	return func() { factsQuery = old }
+}
+
 // LoadNextTierDueAt exposes the sla_due_at read of loadFacts to the external test package.
 func (w *Worker) LoadNextTierDueAt(ctx context.Context, approvalID uuid.UUID, tier int16) (*time.Time, error) {
 	f, _, err := w.loadFacts(ctx, approvalID, tier)

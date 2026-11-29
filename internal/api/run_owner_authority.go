@@ -389,27 +389,38 @@ func (s *Server) capAllowedForSub(ctx context.Context, sub, userType, kind, valu
 // when it no longer exists (its walls cannot be known), when it cannot be read (a base included:
 // never a partial chain), when a composition nothing satisfies leaves it with no valid policy, and
 // when the owner no longer holds a membership placing them in it (ownerMembershipRefusal). A run
-// that captured none (an owner in the Default unit, or a super admin) passes.
+// that captured none (an owner in the Default unit, or a super admin) passes unless a recorded resource is gone or,
+// for a run launched governed, a strict resource's pin has no membership at or below it.
 func (s *Server) ownerUnit(ctx context.Context, run types.AgentRun) (*ResolvedUnit, *ownerRefusal) {
-	if run.UnitID == nil {
-		return nil, nil
+	var p *ResolvedUnit
+	if run.UnitID != nil {
+		var err error
+		p, err = s.resolveUnitByID(ctx, *run.UnitID)
+		if u, ok := isOverlayUnsatisfiable(err); ok {
+			return nil, &ownerRefusal{status: http.StatusForbidden, reason: reasonGovernanceOverlayUnsatisfiable, msg: u.Error()}
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, &ownerRefusal{status: http.StatusConflict, reason: reasonOwnerUnitGone,
+				msg: "the governance profile this run was created under no longer exists; start a new run"}
+		}
+		if err != nil {
+			return nil, &ownerRefusal{status: http.StatusServiceUnavailable, reason: reasonOwnerUnitUnreadable,
+				msg: loggedMsg(ctx, "resolve the owner's governance profile", err)}
+		}
 	}
-	p, err := s.resolveUnitByID(ctx, *run.UnitID)
-	if u, ok := isOverlayUnsatisfiable(err); ok {
-		return nil, &ownerRefusal{status: http.StatusForbidden, reason: reasonGovernanceOverlayUnsatisfiable, msg: u.Error()}
-	}
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, &ownerRefusal{status: http.StatusConflict, reason: reasonOwnerUnitGone,
-			msg: "the governance profile this run was created under no longer exists; start a new run"}
-	}
-	if err != nil {
-		return nil, &ownerRefusal{status: http.StatusServiceUnavailable, reason: reasonOwnerUnitUnreadable,
-			msg: loggedMsg(ctx, "resolve the owner's governance profile", err)}
-	}
+	// A run with no unit, or in the Default unit a restriction put it in, needs no membership to be placed; its
+	// recorded resources are still read, and a governed launch's strict ones still need one.
+	placed := p
 	if restrictionDefaultUnit(p) {
-		return p, nil // the Default unit a restriction put the run in needs no membership
+		placed = nil
 	}
-	ref, err := s.ownerMembershipRefusal(ctx, run, p)
+	ref, err := s.ownerMembershipRefusal(ctx, run, placed)
+	if errors.Is(err, errRunResourcesUnreadable) {
+		// As ownerCapabilityRefusal's read of the same rows was answered: owner_unverifiable here, and the revive's
+		// unreadable owner authority in reviveCeiling.
+		return nil, &ownerRefusal{status: http.StatusServiceUnavailable, reason: reasonOwnerUnverifiable,
+			msg: loggedMsg(ctx, "re-check the workspaces and components the run records", err)}
+	}
 	if err != nil {
 		return nil, &ownerRefusal{status: http.StatusServiceUnavailable, reason: reasonOwnerUnitUnreadable,
 			msg: loggedMsg(ctx, "re-check the owner's unit memberships", err)}

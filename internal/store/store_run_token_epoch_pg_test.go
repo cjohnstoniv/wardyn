@@ -5,6 +5,7 @@ package store_test
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"testing"
 	"time"
@@ -61,9 +62,10 @@ func TestPG_RunTokenEpoch_RenewRefusedAfterCut(t *testing.T) {
 	if ok, _ := pg.PauseGenCut(ctx, run.ID, gen+1); ok {
 		t.Fatal("PauseGenCut of another generation = true")
 	}
+	// Refused as any token outside the run's lineage is: no stamp, and ErrRunTokenLineage, which the renew door answers with no token.
 	for _, presenter := range []string{old, uuid.NewString()} {
-		if ok, err := pg.StampRunTokenRenewed(ctx, run.ID, uuid.NewString(), presenter); err != nil || ok {
-			t.Fatalf("stamp on a cut lineage with presenter %q = %v, %v; want refused", presenter, ok, err)
+		if ok, err := pg.StampRunTokenRenewed(ctx, run.ID, uuid.NewString(), presenter); !errors.Is(err, store.ErrRunTokenLineage) || ok {
+			t.Fatalf("stamp on a cut lineage with presenter %q = %v, %v; want refused with ErrRunTokenLineage", presenter, ok, err)
 		}
 	}
 

@@ -247,6 +247,11 @@ func (s *Server) decisionEvents(ctx context.Context, claims *identity.Claims, so
 	if dl.PortRule != "" {
 		fields["port_rule"] = dl.PortRule
 	}
+	// The unit's candidate allowlist's revision and this allow's verdict (egress.DecisionLog.Candidate); absent on
+	// a run whose unit has none, and on every row that is not an allow.
+	if dl.Candidate != nil {
+		fields["candidate_rev"], fields["candidate_verdict"] = dl.Candidate.Rev, dl.Candidate.Verdict
+	}
 	// The id the gateway's access log shares with this row; absent on a run with no gateway route.
 	if dl.GatewayCallID != "" {
 		fields["gateway_call_id"] = dl.GatewayCallID
@@ -287,7 +292,8 @@ func (s *Server) llmScanAuditEvent(runID uuid.UUID, actor, sourceIP string, sc *
 	return ev
 }
 
-// decisionAfter counts one recorded egress decision.
+// decisionAfter counts one recorded egress decision. kept is whether its row was written or kept in the audit
+// spool: the latency histogram counts only such a row (metrics_latency.go).
 //
 // wardyn_egress_denies_total is exposed as "denied by policy", and it
 // is the only egress counter Wardyn has. Some rows arrive here as
@@ -297,12 +303,13 @@ func (s *Server) llmScanAuditEvent(runID uuid.UUID, actor, sourceIP string, sc *
 // off the series. Each still records its egress.deny AUDIT row unchanged —
 // only the counter is scoped. llm_routes.go's gatewayTarget GUARD refusal
 // has its own rule_source, so it counts here like any other guard denial.
-func (s *Server) decisionAfter(ctx context.Context, dl egress.DecisionLog) {
+func (s *Server) decisionAfter(ctx context.Context, dl egress.DecisionLog, kept bool) {
 	if dl.Decision == egress.Deny && isPolicyDeny(dl.RuleSource) {
 		s.metrics.egressDenied()
 	}
-	// From the proxy taking the request to this row's record (metrics_latency.go).
-	s.metrics.decisionRecorded(dl.Decision, dl.Request.Time, s.cfg.Now())
+	// From the proxy taking the request to this row's durable acceptance (metrics_latency.go): a row not accepted is
+	// answered 503 and not timed.
+	s.metrics.decisionRecorded(kept, dl.Decision, dl.Request.Time, s.cfg.Now())
 	s.countReauthTimeout(ctx, dl)
 }
 
@@ -406,7 +413,7 @@ func (s *Server) recordDecisionRows(ctx context.Context, runID uuid.UUID, evs []
 	for _, d := range recs {
 		if st := out.Status(d.id); st == audit.BatchAppended || (st == audit.BatchSpooled && kept) {
 			if d.durable {
-				s.decisionAfter(ctx, d.dl)
+				s.decisionAfter(ctx, d.dl, true)
 			}
 			s.decisionNewEffects(ctx, runID, kind, isOver, d.dl)
 		}

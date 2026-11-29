@@ -582,16 +582,27 @@ type resolver interface {
 	LookupIP(host string) ([]net.IP, error)
 }
 
-// netResolver is the production resolver backed by the stdlib.
-type netResolver struct{}
+// netResolver is the production resolver backed by the stdlib. Both fields are zero in production
+// (net.DefaultResolver, dnsLookupTimeout); a test sets them to point a lookup at a server that never answers.
+type netResolver struct {
+	r       *net.Resolver
+	timeout time.Duration
+}
 
 // dnsLookupTimeout bounds one lookup, so a resolver that never answers cannot hold a request forever.
 const dnsLookupTimeout = 10 * time.Second
 
-func (netResolver) LookupIP(host string) ([]net.IP, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), dnsLookupTimeout)
+func (n netResolver) LookupIP(host string) ([]net.IP, error) {
+	r, d := n.r, n.timeout
+	if r == nil {
+		r = net.DefaultResolver
+	}
+	if d == 0 {
+		d = dnsLookupTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), d)
 	defer cancel()
-	return net.DefaultResolver.LookupIP(ctx, "ip", host)
+	return r.LookupIP(ctx, "ip", host)
 }
 
 // VetHost resolves host and returns the first address that is NOT in a

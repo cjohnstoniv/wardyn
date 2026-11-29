@@ -86,6 +86,8 @@ export function useRunDetail(id: string) {
   // the run held. undefined = not fetched yet; null = the fetch failed. Joined
   // to `grants` for the kind and host by held-credentials.ts.
   const [endingState, setEndingState] = React.useState<"loading" | "ready" | "failed">("loading");
+  // The last read of this run's run.kill.confirm rows failed: no row is then not proof that none exists.
+  const [killConfirmReadFailed, setKillConfirmReadFailed] = React.useState(false);
   const [mintAudit, setMintAudit] = React.useState<AuditEvent[] | null | undefined>(undefined);
   const [grantsReadable, setGrantsReadable] = React.useState(false);
   const [status, setStatus] = React.useState<"loading" | "error" | "ready">("loading");
@@ -140,6 +142,7 @@ export function useRunDetail(id: string) {
       // A failed confirm read keeps the last rows it read: no row never proves the stop (see runEndingFromAudit),
       // so the kill's own rows still show, and the next poll reads it again.
       if (confirm.status === "fulfilled") confirmRows.current = confirm.value;
+      setKillConfirmReadFailed(confirm.status === "rejected");
       if (done.status === "fulfilled" && kill.status === "fulfilled" && autostop.status === "fulfilled") {
         setEndingAudit([done.value, kill.value, autostop.value, confirmRows.current].flat());
         setEndingState("ready");
@@ -394,6 +397,6 @@ export function useRunDetail(id: string) {
   return {
     run, grants, egress, approvals, approvalsRef, audit, auditGap, recordingAudit, recordingIndex, status, loadMessage, tab, setTab,
     recording, recState, recRefusal, setRecState, recKey, setRecKey, recordingDisabled,
-    load, terminal, pending, endingEvents, held, killAgain, outcomeReady, killConfirmWaitOver,
+    load, terminal, pending, endingEvents, held, killAgain, outcomeReady, killConfirmWaitOver, killConfirmReadFailed,
   };
 }

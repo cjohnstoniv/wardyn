@@ -346,8 +346,8 @@ func (s *Store) Put(ctx context.Context, name string, value []byte) error {
 	if s.ext != nil {
 		return s.putOverPointer(ctx, name, r)
 	}
-	if gen, fenced := s.generationFence(ctx); fenced {
-		return s.putFenced(ctx, name, gen, r)
+	if gen, fenced := s.generationFence(ctx); fenced || r.version == pkVersion {
+		return s.putFenced(ctx, name, gen, fenced, r)
 	}
 	return s.putRow(ctx, s.pool, name, r)
 }

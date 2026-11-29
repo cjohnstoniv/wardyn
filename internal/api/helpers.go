@@ -327,12 +327,38 @@ func (s *Server) getWorkspaceAuthorized(w http.ResponseWriter, r *http.Request, 
 	if s.ownsWorkspaceOrAdmin(r, ws) {
 		return ws, true
 	}
+	s.refuseWorkspaceWrite(w, r, ws)
+	return types.Workspace{}, false
+}
+
+// refuseWorkspaceWrite writes getWorkspaceAuthorized's refusal for a caller who may not mutate ws: the 403 an
+// operator-owned row has always answered, the byte-identical 404 for another member's.
+func (s *Server) refuseWorkspaceWrite(w http.ResponseWriter, r *http.Request, ws types.Workspace) {
 	if ws.OwnedBy == "" {
 		s.refuse(w, r, authz.Deny(authz.ReasonAdminSurface, r.URL.Path, ""))
-		return types.Workspace{}, false
+		return
 	}
 	s.denyForeignWorkspace(w, r, ws)
-	return types.Workspace{}, false
+}
+
+// The delete's two refusals, returned by workspaceDeleteCheck from inside the store's transaction.
+var (
+	errWorkspaceDeleteNotOwner = errors.New("the caller may not delete this workspace")
+	errWorkspaceDeleteInUse    = errors.New("a run holds this workspace")
+)
+
+// workspaceDeleteCheck is the delete's decision, run by the store on the row it holds FOR UPDATE. Ownership is
+// judged first, so a row that is no longer the caller's answers as foreign even while a run holds it.
+func (s *Server) workspaceDeleteCheck(r *http.Request) func(types.Workspace) error {
+	return func(cur types.Workspace) error {
+		if !s.ownsWorkspaceOrAdmin(r, cur) {
+			return errWorkspaceDeleteNotOwner
+		}
+		if cur.ActiveRunID != nil {
+			return errWorkspaceDeleteInUse
+		}
+		return nil
+	}
 }
 
 // getWorkspaceReadable loads a workspace for a member-tier READ (get, build
@@ -869,4 +895,12 @@ func redactRequirementsForRead(reqs map[string]types.WorkspaceRequirement, tier 
 		out[k] = v
 	}
 	return out
+}
+
+// nonNilStrings returns s, or an empty slice for nil, so it marshals as [].
+func nonNilStrings(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
 }

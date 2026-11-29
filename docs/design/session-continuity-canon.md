@@ -26,6 +26,7 @@ console sentence the board has no frame for; they follow the drawn one beside th
 | `SESSION_MENU.SIGNED_IN_UNTIL_TODAY(time)` | Account menu | Signed in until {time} today |
 | `SESSION_MENU.SIGNED_IN_UNTIL_DAY(time, day)` | Account menu, expiry on a later day (not drawn) | Signed in until {time} on {day} |
 | `SESSION_MENU.SIGN_OUT_HINT` | Account menu, under Sign out | Ends your Wardyn session in this browser. |
+| `SESSION_MENU.SIGN_OUT_HINT_SSO` | Account menu, under Sign out, single sign-on deployments | Ends your Wardyn sessions in every browser and on the command line. Your API tokens and SSH keys keep working. |
 | `TERMINAL_SESSION.RESUMED(time)` | Written into the run terminal when it reconnects after a sign-out | ── Signed in again at {time}. Reconnected; the output above is kept. ── |
 | `TERMINAL_SESSION.SIGNED_OUT_NOTE` | Strip under the terminal while the console is signed out | The terminal keeps its scrollback while the dialog is open and reconnects once you are signed in. Keystrokes typed while signed out are not sent. |
 

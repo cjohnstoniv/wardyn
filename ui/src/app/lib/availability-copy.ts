@@ -70,6 +70,12 @@ export const AVAILABILITY = {
   CREATE_PARTIAL_IMAGE: "It stays admins-only until you set it again below.",
   // A policy or model provider created "Only these" whose list was refused: it is restricted and some audiences may be saved.
   CREATE_PARTIAL_RESTRICTED: "It was created restricted. The audiences listed before the refused one were saved; the rest were not. Set them again below.",
+  // A creation form whose audiences were sent but held for a second person's approval: saved, and waiting.
+  CREATE_HELD_TITLE: "Saved. Who it's available to is waiting for approval",
+  CREATE_HELD_LIST: (names: string) => `Waiting for a second person to approve: ${names}.`,
+  CREATE_HELD_RESTRICTED: "It was created restricted, so those listed can't use it until the approval. Don't add them again: the request is already waiting.",
+  CREATE_HELD_EVERYONE: "It is available to everyone in the meantime. Don't add them again: the request is already waiting.",
+  CREATE_HELD_IMAGE: "Those listed can't use it until the approval. Don't add them again: the request is already waiting.",
   // The org workspace detail page's card around the control.
   WORKSPACE_CARD_TITLE: "Availability",
   WORKSPACE_CARD_SUBTITLE: "Who may launch a run against this workspace.",

@@ -167,8 +167,8 @@ func auditCheckpointsCmd(client clientFn) *cobra.Command {
 		Use:   "checkpoints",
 		Short: "Download signed audit checkpoints, to pin or compare heads (security admin; stdout unless -o)",
 		Long: "Download the signed audit checkpoints covering rows above --after-seq, oldest first. The file proves\n" +
-			"each checkpoint was signed and that none was removed; it proves no row is in the log (that is a\n" +
-			"receipt). `wardyn audit verify` says so: \"signature checked, inclusion not checked\".",
+			"each checkpoint in it was signed and that none is missing between its first and last. It does not prove\n" +
+			"that any row is in the log (a receipt does). `wardyn audit verify` says so: \"signature checked, inclusion not checked\".",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			b, err := client().AuditCheckpoints(cmd.Context(), afterSeq, limit)

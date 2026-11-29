@@ -264,6 +264,9 @@ type ProxyConfig struct {
 	// PortRule is a container run's port rule, "" (off), "dry_run" or "on"
 	// (WARDYN_EGRESS_PORT_RULE; proxy.Config.PortRule).
 	PortRule string
+	// EgressCandidate is the candidate allowlist of the run's unit (proxy.Config.EgressCandidate); nil, and no key, when
+	// the unit has none.
+	EgressCandidate *proxy.EgressCandidateConfig `json:"egress_candidate,omitempty"`
 	// DesktopSignins opens the proxy's sign-in listener (SigninListenPort) for the person's sign-in browser; see SandboxSpec.DesktopSignins.
 	DesktopSignins  bool                                `json:"desktop_signins,omitempty"`
 	ForgeHosts      []string                            `json:"forge_hosts,omitempty"` // code hosts the deny_all guard refuses (proxy.Config.ForgeHosts)
@@ -393,9 +396,10 @@ type ExecSpec struct {
 	// corrupted by interleaved stderr without one.
 	TTY        bool
 	Cols, Rows uint16 // initial PTY window size (TTY only); zero => implementation default
-	// AgentDir, when set, says the exec reads and writes only under this folder of the agent's. Kubernetes then runs
-	// it in the pod's main container once the agent's own container has ended (ErrAgentDirUnshared when the folder is
-	// on no volume the two share); other substrates ignore it.
+	// AgentDir, when set, says the exec reads and writes only under this folder of the agent's. Kubernetes refuses it
+	// before the agent's own container exists when the folder is on no volume that container will mount
+	// (ErrAgentDirNotMounted), and runs it in the pod's main container once that container has ended
+	// (ErrAgentDirUnshared when the folder is on no volume the two share); other substrates ignore it.
 	AgentDir string `json:",omitempty"`
 }
 

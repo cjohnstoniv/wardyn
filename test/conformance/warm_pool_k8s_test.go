@@ -45,7 +45,7 @@ func warmPoolRunner(t *testing.T) (*asEnv, *orchestrator.Orchestrator) {
 		Namespaces: []string{e.ns},
 		ProxyImage: proxy,
 		Record:     true,
-		WarmPools:  []k8s.WarmPool{{Name: warmConfPool, Image: e.image, Class: "CC1", CPU: "200m", Memory: "256Mi", Size: 1}},
+		WarmPools:  []k8s.WarmPool{{Name: warmConfPool, Image: e.image, Class: string(suiteClass()), CPU: "200m", Memory: "256Mi", Size: 1}},
 	}))
 	if err != nil {
 		t.Fatalf("k8s.New with a warm pool: %v", err)

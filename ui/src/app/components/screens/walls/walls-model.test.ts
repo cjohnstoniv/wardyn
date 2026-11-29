@@ -489,6 +489,21 @@ describe("walls model", () => {
     expect(buildRunModel(emptyBody({ paths: [{ entry: "evil‮txt.example", kind: "host" }] })).paths[0]).toMatchObject({ label: "eviltxt.example", idn: true });
   });
 
+  it("a broad entry's recorded reasons show in its detail, each with its layer; none recorded says so", () => {
+    const paths = buildRunModel(
+      emptyBody({
+        paths: [
+          { entry: "*.files.example.com", kind: "wildcard", reason_required: true, reasons: [{ layer: "unit", unit_id: "u1", reason: "Release assets\u202e." }, { layer: "boundary", reason: "Mirrors." }] },
+          { entry: "s3.amazonaws.com", kind: "host", reason_required: true },
+          { entry: "api.example.com", kind: "host" },
+        ],
+      }),
+    ).paths;
+    expect(paths[0].detail).toEqual(["wildcard", C.PATH_REASON(C.LAYER.UNIT, "Release assets."), C.PATH_REASON(C.LAYER.BOUNDARY, "Mirrors.")]);
+    expect(paths[1].detail).toEqual(["host", C.PATH_NO_REASON]);
+    expect(paths[2].detail).toEqual(["host"]);
+  });
+
   it("rule 19: partial on route B or on topology sets partial", () => {
     const body = emptyBody({ partial: true });
     expect(buildRunModel(body).partial).toBe(true);

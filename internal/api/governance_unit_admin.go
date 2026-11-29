@@ -332,6 +332,12 @@ func (s *Server) auditUnitScope(ctx context.Context, unit uuid.UUID, strict bool
 	if err != nil {
 		return ""
 	}
+	return nearestGrantingUnit(grants, units, unit, strict)
+}
+
+// nearestGrantingUnit is the id of the nearest unit of units at or above unit (strictly above when strict)
+// that one of grants is on, "" when none is.
+func nearestGrantingUnit(grants []types.GovernanceUnitAdmin, units []types.GovernanceUnit, unit uuid.UUID, strict bool) string {
 	byID := unitsByID(units)
 	cur := &unit
 	if strict {

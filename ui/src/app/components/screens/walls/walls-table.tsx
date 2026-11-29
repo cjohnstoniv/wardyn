@@ -11,7 +11,17 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { WALLS_VIEW as C } from "../../wardyn/copy/walls-view";
 import { TONE_FILL, TONE_TEXT, sceneNodes } from "./legend";
-import { DOOR_ID, LIST_COLUMNS, LIST_HEADINGS, type ListCell, type ListColumn, type ListRow, type RunScene, type SceneNode } from "./walls-model";
+import {
+  DOOR_ID,
+  LIST_COLUMNS,
+  LIST_HEADINGS,
+  type CandidateCard,
+  type ListCell,
+  type ListColumn,
+  type ListRow,
+  type RunScene,
+  type SceneNode,
+} from "./walls-model";
 
 const TH = "px-2 py-1 text-left font-medium text-muted-foreground";
 const TD = "px-2 py-1 align-top";
@@ -69,6 +79,36 @@ export function RunsTable({ rows, projection, elsewhereRuns }: { rows: ListRow[]
         ))}
       </Table>
       {elsewhereRuns !== undefined && <p className="text-body text-muted-foreground">{C.NOT_SHOWN_ELSEWHERE(elsewhereRuns)}</p>}
+    </div>
+  );
+}
+
+/** Each unit's candidate allowlist, under the Runs table: its revision and the counts of its current list. */
+export function CandidateLists({ cards }: { cards: CandidateCard[] }) {
+  if (cards.length === 0) return null;
+  return (
+    <div className="grid gap-3 sm:grid-cols-2">
+      {cards.map((c) => (
+        <section key={c.unitId} aria-label={C.CANDIDATE_LIST(c.revision)} data-candidate-unit={c.unitId} className="min-w-0 space-y-1 rounded border border-border p-3 text-body">
+          <h2 className="label-eyebrow">
+            <Label text={c.name.text} idn={c.name.idn} />
+          </h2>
+          <p className="text-muted-foreground">{C.CANDIDATE_LIST(c.revision)}</p>
+          {c.none && <p className="text-muted-foreground">{C.CANDIDATE_NONE}</p>}
+          {c.facts.length > 0 && (
+            <dl className="space-y-1">
+              {c.facts.map((f) => (
+                <div key={f.label}>
+                  <dt className="text-meta text-muted-foreground">{f.label}</dt>
+                  <dd className="text-foreground">{f.value}</dd>
+                  <dd className="text-meta text-muted-foreground">{f.sub}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+          <p className="text-meta text-muted-foreground">{C.CANDIDATE_NOTE}</p>
+        </section>
+      ))}
     </div>
   );
 }

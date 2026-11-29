@@ -79,6 +79,7 @@ func newNarrowSandbox(t *testing.T, r runner.Runner, cs kubernetes.Interface, ns
 	if err != nil {
 		t.Fatalf("CreateSandbox: %v", err)
 	}
+	checkClass(t, cs, ns, suiteRuntimes(), spec, sb)
 	t.Cleanup(func() {
 		stopCtx, stop := context.WithTimeout(context.Background(), time.Minute)
 		defer stop()

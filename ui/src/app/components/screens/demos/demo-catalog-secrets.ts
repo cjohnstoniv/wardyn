@@ -103,7 +103,7 @@ export const SECRETS_DEMOS: Demo[] = [
     teaches:
       "requires_approval doesn't hand out a credential on request: it holds the request for a person, then the proxy spends exactly one mint on the way out. The sandbox never holds the token, and can't ask for it.",
     overview:
-      "This git token needs a live approval before the broker will mint it, and it's single-use once it does. git asks for it without knowing: its https URL goes to the proxy's broker path, and the proxy asks the broker. The first ask is held while a person decides. Approve it and the same git command resumes, with the token attached by the proxy on the way out. Ask the broker for the token directly and you're refused: it is minted proxy-side only. Ask git again after the minute is up and it's refused: the one mint is spent. Start this one as an OPERATOR.",
+      "This git token needs a live approval before the broker will mint it. One approval allows one mint. Until that token expires, the proxy attaches it to this run's git requests; a later request that needs a new token is refused. git asks for it without knowing: its https URL goes to the proxy's broker path, and the proxy asks the broker. The first ask is held while a person decides. Approve it and the same git command resumes, with the token attached by the proxy on the way out. Ask the broker for the token directly and you're refused: it is minted proxy-side only. Ask git again after the minute is up and it's refused: the one mint is spent. Start this one as an OPERATOR.",
     policy: {
       ...SHARED,
       allowed_domains: [],

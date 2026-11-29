@@ -355,5 +355,41 @@ else
     bad "a harness run on the throwaway stack was not refused up front (rc=$rc): $(printf '%s' "$out" | tail -2 | tr '\n' ' ')"
 fi
 
+# ── 5. the audit artifact is audit.json only when the trail was read to its end ──
+# collect_audit is lifted from the live script. A page that cannot be fetched or is not a JSON array leaves what was
+# read under audit.incomplete.json, never under the name a reader trusts. It runs the host's jq, so it runs only
+# where CI=true (GitHub sets it) and jq is installed: a local run never executes the host's jq, and the proof is
+# the train run's `make test-scripts`.
+if [ "${CI:-}" = true ] && command -v jq >/dev/null 2>&1; then
+    collect="$(sed -n '/^collect_audit() {$/,/^}$/p' scripts/ci-run.sh)"
+    [ -n "$collect" ] || bad "scripts/ci-run.sh has no collect_audit() to extract"
+    for mode in cut notarray; do
+        A_OUT="$(mktemp -d)"
+        (
+            set +u
+            eval "$collect"
+            warn() { :; }
+            OUT_DIR="$A_OUT"
+            run_id=run-1
+            wardyn() {
+                case "$mode $*" in
+                    *"--offset 0 "*)
+                        if [ "$mode" = cut ]; then awk 'BEGIN { printf "["; for (i = 0; i < 1000; i++) printf "%s{\"i\":%d}", (i ? "," : ""), i; printf "]" }'
+                        else printf '{"error":"x"}'; fi ;;
+                    *) return 1 ;;
+                esac
+            }
+            collect_audit
+        ) >/dev/null 2>&1
+        want=0; [ "$mode" = cut ] && want=1000
+        got="$(jq 'length' "$A_OUT/audit.incomplete.json" 2>/dev/null || echo missing)"
+        if [ ! -e "$A_OUT/audit.json" ] && [ "$got" = "$want" ]; then ok "a trail cut short ($mode) is audit.incomplete.json with $want events and no audit.json"
+        else bad "a trail cut short ($mode): audit.json present=$([ -e "$A_OUT/audit.json" ] && echo yes || echo no), audit.incomplete.json holds $got events, want $want"; fi
+        rm -rf "$A_OUT"
+    done
+else
+    echo "skip: case 5 (collect_audit) runs only where CI=true and jq is installed; the train run proves it"
+fi
+
 [ "$fail" -eq 0 ] && echo "PASS: scripts/test-ci-run-isolation.sh" || echo "FAIL: scripts/test-ci-run-isolation.sh" >&2
 exit "$fail"

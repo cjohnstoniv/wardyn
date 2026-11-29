@@ -26,8 +26,22 @@ const (
 	ASKeepSequenceHeld   = time.Minute      // for the held pod appearing behind the gate
 	ASKeepAdmissionLimit = 2 * time.Minute  // TestAgentSandboxKeepAdmissionBoundsServices
 
+	ASRuntimeLimit = 4 * time.Minute // TestAgentSandboxRuntimeIsReal, the case's context
+
 	ASWarmReadyWait  = 180 * time.Second // both warm pool cases wait this long for a Ready placeholder
 	ASWarmRefillWait = 120 * time.Second // TestWarmPoolPlaceholderClaimedAndRefilled, for the refill
+
+	// The move step: the three move cases of internal/runner/k8s/move_state_kind_test.go, each with its own go test
+	// -timeout in ci.yml. A wait of moveKindTimeout (3 minutes; it is also the driver's start deadline for the source
+	// run each case makes first) is counted at ASMoveWait. The cases wait: ExportImport for the source's start, an
+	// export, the import, the held pod (a 2-minute waitFor) and a second export; WritesOnlyBeneathRoots for the
+	// source's start, an export, the import and a second export; ProxyPolicyDenyAllUntilRevive for the source's
+	// start, an export, the import and the revive.
+	ASMoveWait    = 3 * time.Minute
+	ASMoveHeldPod = 2 * time.Minute
+	// ASMoveStep is the three cases' worst cases, 12 waits and the held pod's, with the 1.25 margin, up to a whole
+	// minute: the step's go test -timeout.
+	ASMoveStep = ((12*ASMoveWait+ASMoveHeldPod)*5/4 + time.Minute - 1) / time.Minute * time.Minute
 
 	// ASMeasuredSuite is the go test step of the seven cases that ran hosted before the keep and warm pool cases:
 	// 715 s and 658 s on two runs, the slower kept.

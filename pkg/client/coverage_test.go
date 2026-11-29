@@ -151,6 +151,7 @@ func routeFamilies() map[string][]string {
 		"remote-runners":  {"ListRemoteRunners", "GetRemoteRunner", "UpdateRemoteRunner", "SetRemoteRunnerPeoplePolicy", "ClearRemoteRunnerPeoplePolicy", "ListMyRemoteRunners"},
 		"devices":         {"MintDeviceEnrolmentToken", "ListDeviceEnrolmentTokens", "RevokeDeviceEnrolmentToken", "ListDevices", "RevokeDevice"},
 		"model-providers": {"GetModelProviders"},
+		"assistant":       {"AssistantTools", "AssistantCall"},
 	}
 }
 

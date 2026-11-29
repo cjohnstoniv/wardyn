@@ -218,7 +218,7 @@ func TestApprovalRuleDryRunReadsTheRecentFeedOnce(t *testing.T) {
 		}
 		seen[r.ApprovalID] = true
 	}
-	if len(rep.Recent) != 300 || rep.RecentTruncated || len(ps.reads) != 1 || ps.reads[0] != (store.Page{Limit: approvalRuleHistoryScan + 1}) {
-		t.Fatalf("recent = %d rows (truncated %v) over reads %+v; want 300 in one read of %d", len(rep.Recent), rep.RecentTruncated, ps.reads, approvalRuleHistoryScan+1)
+	if len(rep.Recent) != 300 || rep.RecentTruncated || len(ps.reads) != 1 || ps.reads[0].Limit != approvalRuleHistoryScan+1 || ps.reads[0].Since.IsZero() {
+		t.Fatalf("recent = %d rows (truncated %v) over reads %+v; want 300 in one read of %d rows that carries a Since", len(rep.Recent), rep.RecentTruncated, ps.reads, approvalRuleHistoryScan+1)
 	}
 }

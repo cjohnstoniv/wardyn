@@ -199,6 +199,11 @@ func (s *listCountingStore) CreateRun(context.Context, types.AgentRun) (types.Ag
 	return types.AgentRun{}, errors.New("create stops after the fold")
 }
 
+// UpdateRunStateIf finds no run: the stopped insert stored none, so the read back of its state moves nothing.
+func (s *listCountingStore) UpdateRunStateIf(context.Context, uuid.UUID, types.RunState, types.RunState) (bool, error) {
+	return false, nil
+}
+
 // TestPreflightAndCreate_ReadTheWorkspaceListOncePerRun: the seed, the onboarding gates and the
 // workspace step each need the workspace list, and one request reads it once, not once per gate.
 func TestPreflightAndCreate_ReadTheWorkspaceListOncePerRun(t *testing.T) {

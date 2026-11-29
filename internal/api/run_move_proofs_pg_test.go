@@ -126,6 +126,9 @@ func TestMove_DestinationPolicyFreshMintsOnly_PG(t *testing.T) {
 	if !slices.Equal(idp.jtis, []string{source.JTI}) {
 		t.Fatalf("single-token revokes %v; want the source's own %s", idp.jtis, source.JTI)
 	}
+	if idp.runWide != 0 {
+		t.Fatalf("the pause revoked the whole run %d time(s); want only the source's own token revoked", idp.runWide)
+	}
 
 	fresh := token()
 	if _, _, err := st.RetireRunTokenLineage(ctx, id, fresh.JTI); err != nil {

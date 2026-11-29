@@ -58,6 +58,8 @@ function setByLabel(policy: PolicyRef, principal: string, ownerName: string): st
   if (policy.layer === "personal") return personalOwn(policy, principal) ? WHY_CARD.PERSONAL : WHY_CARD.PERSONAL_OTHER(ownerName);
   // A wall preset's name is absent for a personal preset its reader does not own.
   if (policy.layer === "wall_preset") return policy.name ? WALL_PRESETS.WHY_SET_BY(policy.name) : WALL_PRESETS.WHY_SET_BY_PERSONAL;
+  if (policy.layer === "runner_walls") return WHY_CARD.RUNNER_WALLS;
+  if (policy.layer === "agent_rules") return WHY_CARD.AGENT_RULES(policy.name ?? "");
   if (policy.overridden) return WHY_CARD.RUN_POLICY;
   if (policy.layer === "deployment") return WHY_CARD.BOUNDARY;
   return policy.name ? WHY_CARD.TEAM(policy.name) : WHY_CARD.TEAM_FALLBACK;
@@ -74,11 +76,13 @@ export interface PolicyRemedyProps {
   copyable?: boolean;
   /** The one-line owner-and-ask form, for a refusal that is not a governance limit. */
   line?: boolean;
+  /** Replaces the ask line: the approval card's boundary line names no contact. */
+  ask?: string;
 }
 
-export function PolicyRemedy({ policy, className, enforced, canChange, copyable, line }: PolicyRemedyProps) {
+export function PolicyRemedy({ policy, className, enforced, canChange, copyable, line, ask }: PolicyRemedyProps) {
   const principal = usePrincipal();
-  const ownerLayer = policy?.layer === "personal" || policy?.layer === "wall_preset";
+  const ownerLayer = policy?.layer === "personal" || policy?.layer === "wall_preset" || policy?.layer === "runner_walls";
   const ownerName = useOwnerName(policy?.owner, ownerLayer && !!policy && !personalOwn(policy, principal));
   const [copied, setCopied] = React.useState(false);
   const resetTimer = React.useRef<number>(undefined);
@@ -89,8 +93,17 @@ export function PolicyRemedy({ policy, className, enforced, canChange, copyable,
   const personal = policy.layer === "personal";
   const href = safeRequestHref(policy.request_url);
   const mail = policy.email ? safeRequestHref(`mailto:${policy.email}`) : "";
+  // A runner's walls name no contact: anyone but the runner's owner is pointed at the owner by name. An organisation's
+  // runner has no owner, and an organisation's rules for an agent name none.
+  const runnerWalls = policy.layer === "runner_walls";
+  const agentRules = policy.layer === "agent_rules";
+  const runnerOther = runnerWalls && !personalOwn(policy, principal);
   let action: React.ReactNode = null;
-  if (personal || preset) {
+  if (ask) {
+    action = ask;
+  } else if (runnerOther) {
+    action = WHY_CARD.NO_WAY_TO_ASK(ownerName);
+  } else if (personal || preset || runnerWalls || agentRules) {
     action = null;
   } else if (href) {
     action = (
@@ -128,7 +141,10 @@ export function PolicyRemedy({ policy, className, enforced, canChange, copyable,
   const setBy = setByLabel(policy, principal, ownerName);
   const changeBy = preset
     ? (personalOwn(policy, principal) ? WALL_PRESETS.WHY_CAN_CHANGE_OWN : WALL_PRESETS.WHY_CAN_CHANGE_OTHER)
-    : personal ? (personalOwn(policy, principal) ? WHY_CARD.CAN_CHANGE_PERSONAL : WHY_CARD.CAN_CHANGE_NOT_HERE) : canChange;
+    : personal ? (personalOwn(policy, principal) ? WHY_CARD.CAN_CHANGE_PERSONAL : WHY_CARD.CAN_CHANGE_NOT_HERE)
+    : runnerWalls ? (runnerOther ? WHY_CARD.CAN_CHANGE_RUNNER_OTHER : undefined)
+    : agentRules ? WHY_CARD.CAN_CHANGE_AGENT_RULES
+    : canChange;
   // A wall preset's owner row is whoever chose it at launch: the run's owner, not the preset's author.
   const rows: Array<[string, React.ReactNode]> = [[preset ? WALL_PRESETS.WHY_CHOSEN_BY : WHY_CARD.OWNER, (ownerLayer ? ownerName : policy.owner) || WHY_CARD.NOT_LISTED]];
   if (setBy) rows.unshift([WHY_CARD.SET_BY, setBy]);

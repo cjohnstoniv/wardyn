@@ -49,7 +49,7 @@
 5. Leave `*` alone unless you mean it: it sets the default for the harness's own tools too.
 
 - `approve_each` applies to one tool of a remote server and never to a pattern or to `*`. A call batched with others, arguments over 32 KiB and a repeated key are refused before anyone is asked.
-- A declined call stays declined for the rest of the run. The run's owner decides, once.
+- A declined call stays declined for as long as this run's proxy runs. A replaced proxy can ask again, and nothing is sent without a new yes. The run's owner decides, once.
 - More on the effect: [`tool_rules`](../POLICIES.md#tool_rules--toolrule).
 
 **What the audit shows.**
@@ -149,7 +149,7 @@ The row, as `PUT /api/v1/components/{id}` takes it:
 - A different query, such as `dryRun` against a real write, a different media type or a different body asks again.
 - A restart is keyed by what it restarts, not by its `restartedAt` time, so running the same `kubectl rollout restart` of that deployment again is the same request and uses the same approval.
 - The proxy sends the query and body that were shown, once. A second identical request asks again.
-- A declined change stays refused for the rest of the run.
+- A declined change stays refused for as long as this run's proxy runs. A replaced proxy can ask again, and nothing is sent without a new yes.
 - A body must be JSON, not encoded, and at most 32 KiB. Anything else is refused: protobuf, a YAML apply, a repeated key, a `Content-Encoding`.
 - A unit's [deciders](deciders.md) rule for `kube_call` changes who decides (owner, unit admins or a group), may require a second person and caps the scope; an owner the rule leaves out gets 403 `not_a_decider`.
 - The approval kind is `tool_call`. Without a rule the run's owner decides it, as for one MCP call. With `WARDYN_CAPABILITY_SECOND_HUMAN` set, someone other than the run's creator must.

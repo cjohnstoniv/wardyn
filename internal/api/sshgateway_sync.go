@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/sshsftp"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -214,6 +216,12 @@ func (s *Server) bridgeSSHSync(ctx context.Context, runID uuid.UUID, principal s
 	words := sshLiveRunWords.copyOutFor(principal)
 	sess, reason, err := s.execSFTPServer(ctx, run, &words, args...)
 	if err != nil {
+		if errors.Is(err, runner.ErrAgentDirNotMounted) {
+			// Kubernetes refused the copy: the folder is on no volume the agent's container will mount, and no retry
+			// changes that. A run held for this folder fails its first sync now, with the reason the client is sent,
+			// as a computer folder's first copy does (seedComputerFolder), not at the end of its seed wait.
+			s.localFolderPassed(s.cfg.BaseCtx, runID, principal, dir, false, reason)
+		}
 		fail(err.Error(), reason)
 		return
 	}

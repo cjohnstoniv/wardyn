@@ -31,6 +31,12 @@ async function post(request: APIRequestContext, path: string, data: object): Pro
   expect(res.status(), await res.text()).toBeLessThan(300);
 }
 
+// The seed's creates, which a retry of this serial file repeats: 409 (already there) is what the first attempt left.
+async function seed(request: APIRequestContext, path: string, data: object): Promise<void> {
+  const res = await request.post(`/api/v1${path}`, { headers: auth, data });
+  expect(res.status() < 300 || res.status() === 409, `${path}: ${res.status()} ${await res.text()}`).toBe(true);
+}
+
 async function grantsFor(request: APIRequestContext, subject: string) {
   const res = await request.get("/api/v1/permissions", { headers: auth });
   expect(res.status()).toBe(200);
@@ -50,16 +56,16 @@ const cell = (page: Page, kind: string, value: string) => page.getByTestId(`expl
 
 test.describe("User types — the list and what each type gets", () => {
   test("seed: two types, a deny for one, an image only the other may use", async ({ request }) => {
-    await post(request, "/user-types", ANALYST);
-    await post(request, "/user-types", DEVELOPER);
-    await post(request, "/permissions/grants", {
+    await seed(request, "/user-types", ANALYST);
+    await seed(request, "/user-types", DEVELOPER);
+    await seed(request, "/permissions/grants", {
       subject_type: "user_type",
       subject: ANALYST.id,
       capability: "agent",
       value: "codex-cli",
       effect: "deny",
     });
-    await post(request, "/permissions/grants", {
+    await seed(request, "/permissions/grants", {
       subject_type: "user_type",
       subject: DEVELOPER.id,
       capability: "image",

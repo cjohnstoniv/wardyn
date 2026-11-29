@@ -39,6 +39,9 @@ export const WALLS_VIEW = {
   // Paths, exits, gates and inner nodes.
   MAY_GO_HERE: "may go here · a wildcard rule",
   MAY_GO_HERE_ALLOW_ALL: "may go here · an allow-all rule",
+  // The written reason for a broad entry, security view only: each layer's reason, or none recorded.
+  PATH_REASON: (layer: string, reason: string) => `Reason (${layer}): ${reason}`, // PROPOSED
+  PATH_NO_REASON: "No reason recorded", // PROPOSED
   ROUTE_NOT_REPORTED: "route not reported",
   HAIRPIN: "Hairpin",
   DISCOVERED: (how: string) => `discovered · ${how}`,
@@ -167,6 +170,18 @@ export const WALLS_VIEW = {
     SECRET_STORE: "Secret store",
   },
   INNER_LINE: (kind: string) => `inner node · ${kind}`,
+
+  // A unit's candidate allowlist (a dry run), under the list: the counts of its current revision. `checked` is
+  // listed plus would deny.
+  CANDIDATE_LIST: (rev: string) => `Candidate list · revision ${rev}`,
+  CANDIDATE_NONE: "No allowed requests seen under this candidate list yet",
+  CANDIDATE_CHECKED_LABEL: "Checked",
+  CANDIDATE_CHECKED: (wouldDeny: number, checked: number) => `${wouldDeny} of ${checked} requests the host check allowed are not on the candidate list`,
+  CANDIDATE_CHECKED_SUB: (listed: string, wouldDeny: string) => `listed ×${listed} · would deny ×${wouldDeny}`,
+  CANDIDATE_BROKERED_LABEL: "Not decided by the list",
+  CANDIDATE_BROKERED: (brokered: number) => `${brokered} more went through Wardyn's model, git and other brokers, which the list does not decide`,
+  CANDIDATE_BROKERED_SUB: "brokered",
+  CANDIDATE_NOTE: "A candidate list changes nothing. Allowed requests are checked against it and counted in Walls.",
 
   // The legend: one row per kind and tone the scene holds, then the traffic.
   LEGEND_TITLE: "Legend",

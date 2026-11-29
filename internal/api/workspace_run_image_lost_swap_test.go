@@ -79,7 +79,7 @@ func TestResolveWorkspaceImage_LostSwapServesItsOwnImage(t *testing.T) {
 		HasDevcontainer: true,
 	}
 	const oldRef = "wardyn-workspace/old-id:stale"
-	repoSrc := []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeRepo, Source: "https://github.com/acme/widgets", Ref: "main"}}
+	repoSrc := []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeRepo, Source: "https://github.com/acme/widgets"}}
 	generated := profile
 	generated.HasDevcontainer = false
 	for _, tc := range []struct {

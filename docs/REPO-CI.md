@@ -47,7 +47,7 @@ The agent script defaults to `/tmp/wardyn`; deployment behavior is unchanged.
 | `cross-os` | – | pending | pending | 10 |
 | `build` | – | pending | pending | 10 |
 | `conformance-k8s` | 58 | 11.2 | 12.8 | 40 |
-| `conformance-k8s-agent-sandbox` (not required; train and main only) | – | pending | pending | 109 |
+| `conformance-k8s-agent-sandbox` (not required; train, release candidate and main only; CC1 and CC2 legs) | – | pending | pending | 164 |
 | `vm-conformance` (not required) | – | pending | pending | 30 |
 | `macos` (not required) | – | pending | pending | 30 |
 | `macos-xcode-27` (not required) | – | pending | pending | 10 |

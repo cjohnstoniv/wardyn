@@ -162,7 +162,9 @@ func TestPG_MigrateConcurrentRowAndKeyChanges(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "destroy-key":
-				if _, err := writer.DestroyCredentialKey(ctx, "alice"); err != nil {
+				// The key itself, under the live row: DestroyCredentialKey keeps a key a row is still sealed
+				// under, and this case is about a migration whose row was crypto-erased while it ran.
+				if _, err := writer.subjects.Destroy(ctx, "alice", subjectkey.PurposeCred); err != nil {
 					t.Fatal(err)
 				}
 			case "migrate":

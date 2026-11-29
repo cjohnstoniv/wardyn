@@ -26,8 +26,9 @@ import (
 // row at all (run_model_usage.go; pinned by
 // TestInternalDecision_MeteredCallIsOneDecisionRowAndOneUsageRow); DNS (one sandbox
 // DNS query) is its own run.dns.query row and writes no egress row
-// (TestPostDecision_DNSQueryIsItsOwnRow).
-var decisionLogFieldsNotIngested = map[string]bool{"request": true, "decision": true, "scan": true, "usage": true, "dns": true}
+// (TestPostDecision_DNSQueryIsItsOwnRow); and Candidate, which is written flat as candidate_rev and
+// candidate_verdict (TestDecisionIngest_CandidateLandsInTheAuditRow).
+var decisionLogFieldsNotIngested = map[string]bool{"request": true, "decision": true, "scan": true, "usage": true, "dns": true, "candidate": true}
 
 // TestHandlePostDecisionCarriesEveryDecisionLogField pins decisionEvents'
 // CLOSED map[string]any literal (internal_decisions_batch.go) to egress.DecisionLog's actual
@@ -120,5 +121,44 @@ func TestDecisionIngest_CauseAndViaLandInTheAuditRow(t *testing.T) {
 	}
 	if data["via"] != "direct" {
 		t.Errorf("audit event data[\"via\"] = %v, want %q", data["via"], "direct")
+	}
+}
+
+// TestDecisionIngest_CandidateLandsInTheAuditRow: an allow checked against a unit's candidate allowlist writes
+// candidate_rev and candidate_verdict, and an allow without one writes neither key.
+func TestDecisionIngest_CandidateLandsInTheAuditRow(t *testing.T) {
+	h := newHarness(t)
+	tok := h.mintRunToken(t, uuid.New())
+	rev := egress.ListRevision([]string{"a.example"})
+	for name, c := range map[string]*egress.CandidateVerdict{
+		"checked":     {Rev: rev, Verdict: egress.CandidateWouldDeny},
+		"not checked": nil,
+	} {
+		body, err := json.Marshal(egress.DecisionLog{
+			Request: egress.Request{Host: "d.example", Port: 443, Method: http.MethodConnect}, Decision: egress.Allow,
+			RuleSource: egress.RuleSourcePolicyAllowed, Candidate: c,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w := do(t, h.srv, http.MethodPost, "/api/v1/internal/decisions", tok, string(body)); w.Code >= 300 {
+			t.Fatalf("%s: post decision: code = %d; body=%s", name, w.Code, w.Body.String())
+		}
+		var data map[string]any
+		if err := json.Unmarshal(h.audit.events[len(h.audit.events)-1].Data, &data); err != nil {
+			t.Fatal(err)
+		}
+		if c == nil {
+			if _, has := data["candidate_rev"]; has {
+				t.Errorf("%s: candidate_rev written on an allow with no candidate", name)
+			}
+			if _, has := data["candidate_verdict"]; has {
+				t.Errorf("%s: candidate_verdict written on an allow with no candidate", name)
+			}
+			continue
+		}
+		if data["candidate_rev"] != rev || data["candidate_verdict"] != egress.CandidateWouldDeny {
+			t.Errorf("%s: data = %v, want candidate_rev %s and candidate_verdict would_deny", name, data, rev)
+		}
 	}
 }

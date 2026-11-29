@@ -113,6 +113,10 @@ type DecisionLog struct {
 	// it been on (WARDYN_EGRESS_PORT_RULE=dry_run): the dry run's list of the
 	// non-web ports runs use. Empty on every other row.
 	PortRule string `json:"port_rule,omitempty"`
+	// Candidate, on an allow of a run whose unit has a candidate allowlist, says which revision of the list
+	// the request was checked against and how it fared. A candidate labels the allow and never changes it.
+	// Nil on every other row, and on every row of a run whose unit has none.
+	Candidate *CandidateVerdict `json:"candidate,omitempty"`
 	// Refusal, on a deny row, says whose refusal it was: Wardyn's, a peer outside it, or
 	// unknown. Nil on every allow and on every deny the proxy does not classify.
 	Refusal *Refusal `json:"refusal,omitempty"`
@@ -142,6 +146,22 @@ type DecisionLog struct {
 	// DNS, when non-nil, makes this row one DNS query from the run's sandbox,
 	// written as run.dns.query and never as an egress decision.
 	DNS *DNSQuery `json:"dns,omitempty"`
+}
+
+// The verdicts of a candidate allowlist on an allowed request.
+const (
+	// CandidateListed: the host check allowed the request and the candidate matches it.
+	CandidateListed = "listed"
+	// CandidateWouldDeny: the host check allowed it and the candidate does not match it.
+	CandidateWouldDeny = "would_deny"
+	// CandidateBrokered: a Wardyn broker allowed it on a route the host allowlist does not decide.
+	CandidateBrokered = "brokered"
+)
+
+// CandidateVerdict is the revision of a unit's candidate allowlist (ListRevision) and the verdict on one allow.
+type CandidateVerdict struct {
+	Rev     string `json:"rev"`
+	Verdict string `json:"verdict"`
 }
 
 // DNSQuery is one DNS query a run's sandbox asked and what it was told. Name is

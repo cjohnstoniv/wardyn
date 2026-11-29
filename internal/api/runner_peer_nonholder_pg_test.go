@@ -489,7 +489,8 @@ func TestAttachStreamFromNonHolderReplica_PG(t *testing.T) {
 }
 
 // capsAnswers is a replica's four caps reads for runner id, as one comparable value. The stream read is compared by
-// its fields: its implementation is each replica's own Substrate, which never prints equal.
+// its fields, including the ones its JSON form drops: its implementation is each replica's own Substrate, which
+// never prints equal.
 func capsAnswers(ctx context.Context, srv *Server, id uuid.UUID) (string, bool) {
 	capacity, classes, kinds := srv.runnerReportedCaps(id)
 	stream, err := srv.runnerStreamCapabilities(ctx, id)
@@ -498,7 +499,8 @@ func capsAnswers(ctx context.Context, srv *Server, id uuid.UUID) (string, bool) 
 	if capacity == nil || err != nil || !bound || !factsOK {
 		return "", false
 	}
-	b, _ := json.Marshal([]any{*capacity, classes, kinds, stream.Capabilities, stream.Source, stream.Capacity, stream.AllowedRoots, binds, roots, facts.Classes})
+	b, _ := json.Marshal([]any{*capacity, classes, kinds, stream.Capabilities, stream.ExecOutputUncaptured, stream.UntaintedPools, stream.AnyNodeClasses,
+		stream.Source, stream.Capacity, stream.AllowedRoots, binds, roots, facts.Classes})
 	return string(b), true
 }
 
@@ -722,9 +724,13 @@ func (f *peerFixture) dialDoor(t *testing.T, ctx context.Context, tok remote.Pee
 	h := http.Header{}
 	tok.SetHeaders(h, peerTestKey)
 	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: hopRootsPool(peerTestCA().CertPEM), ServerName: peerTestHost, MinVersion: tls.VersionTLS13}}}
-	c, _, err := websocket.Dial(ctx, f.ts.URL+remote.PeerPath, &websocket.DialOptions{HTTPClient: client, HTTPHeader: h, CompressionMode: websocket.CompressionDisabled})
+	c, resp, err := websocket.Dial(ctx, f.ts.URL+remote.PeerPath, &websocket.DialOptions{HTTPClient: client, HTTPHeader: h, CompressionMode: websocket.CompressionDisabled})
 	if err != nil {
-		t.Fatalf("the door refused an output request for a run with a sink: %v", err)
+		class := ""
+		if resp != nil {
+			class = resp.Header.Get(remote.HeaderPeerRefused)
+		}
+		t.Fatalf("the door refused an output request for a run with a sink (class %q): %v", class, err)
 	}
 	p := runnerwire.NewPeer(runnerwire.NewWebSocket(c), runnerwire.PeerConfig{})
 	go func() { _ = p.Run(ctx) }()
@@ -748,10 +754,13 @@ func TestPeerDoorOutputRefusalsAfterUpgrade_PG(t *testing.T) {
 	f.waitHolder(t, s)
 	// The runner's drain stays open after its first write, so the run's sink stays on the Substrate. The sink itself
 	// never blocks: a write held inside it holds the sink's lock, which the create's own return takes (setSinkRef).
-	holdOutput(t, f.fake)
+	holdOutput(t, f.runnerProcess)
 	sink := &lockedBuffer{}
 	f.execOutput = sink
 	run := f.placedOnHolder(t)
+	// Dispatch holds the run's watcher lease across the create and after it (holdRunWatcherLease): the door serves
+	// only a sink whose process owns the lease or whose lease is stale, and a new row's heartbeat is fresh.
+	f.srv.stampRunWatcherLease(f.ctx, run.ID)
 	first := "agent output of fake-" + run.ID.String() + "\n"
 	peerWithin(t, 10*time.Second, "the run's sink receives the runner's output", func() bool { return sink.String() == first })
 	self := f.srv.replicaName()
@@ -1004,11 +1013,35 @@ func heldOutput(t *testing.T, fake *runnertest.Fake, run uuid.UUID) io.Writer {
 	return nil
 }
 
-// holdOutput makes fake's creates keep their output drain open until the test ends.
-func holdOutput(t *testing.T, fake *runnertest.Fake) {
+// holdOutput makes rp's creates keep their output drain open until the test ends. It then waits for each run's output
+// to settle on rp's runner: the drain ends on the fake's own goroutine, and the org's ACKs land on call handlers the
+// session's end does not join, and both write the run's directory under rp's TempDir. rp's TempDir is made before
+// this cleanup is registered, so this runs, and the writers are done, before the directory is removed. A run whose
+// output does not settle in time is logged, and the removal then reports what it finds.
+func holdOutput(t *testing.T, rp *runnerProcess) {
 	hold := make(chan struct{})
-	fake.OutputHold = hold
-	t.Cleanup(func() { close(hold) })
+	rp.fake.OutputHold = hold
+	t.Cleanup(func() {
+		close(hold)
+		for _, spec := range rp.fake.Created {
+			if spec.ExecOutput == nil {
+				continue
+			}
+			ref := "fake-" + spec.RunID.String()
+			settled := func() bool {
+				_, ok, err := rp.streams.OutputSettled(rp.ctx, spec.RunID, ref)
+				return ok || err != nil // an error is a buffer that is gone or stopped: it writes no more
+			}
+			deadline := time.Now().Add(5 * time.Second)
+			for !settled() {
+				if time.Now().After(deadline) {
+					t.Logf("the output of run %s did not settle in 5s; it may still be written during TempDir removal", spec.RunID)
+					break
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+		}
+	})
 }
 
 // leaseSent reports whether the runner accepted a LEASE frame for run.
@@ -1031,7 +1064,7 @@ func TestLaunchPlacedFromNonHolderReplica_PG(t *testing.T) {
 	}
 	claimAsOwner(t, f.srv, rn)
 	side := runnerProcessFor(t, f.ctx, f.st, f.srv, rn, key)
-	holdOutput(t, side.fake)
+	holdOutput(t, side)
 	side.disconnect = side.connect(t)
 	peerWithin(t, 10*time.Second, "B routes the runner with the holder's caps", func() bool {
 		_, ok := capsAnswers(f.ctx, b, rn.ID)
@@ -1091,7 +1124,7 @@ func TestThreeReplicasOutputFollowsRunnerMove_PG(t *testing.T) {
 	f := newPeerFixture(t)
 	f.waitHolder(t, f.session(t))
 	b, c := f.nonHolder(t), f.nonHolder(t)
-	holdOutput(t, f.fake)
+	holdOutput(t, f.runnerProcess)
 	peerWithin(t, 6*time.Second, "B and C read the runner online", func() bool { return b.RunnerOnline(f.rn.ID) && c.RunnerOnline(f.rn.ID) })
 
 	start := time.Now()
@@ -1130,12 +1163,13 @@ func TestThreeReplicasOutputFollowsRunnerMove_PG(t *testing.T) {
 	}
 }
 
-// outputStreams records, at the runner, the output streams it opens for each run and the ones the org reset as
-// refused.
+// outputStreams records, at the runner, the output streams it opens for each run, the ones the org accepted, and the
+// ones the org reset as refused.
 type outputStreams struct {
-	mu      sync.Mutex
-	opened  map[string][]uint32 // by Open target, in order
-	refused map[uint32]bool
+	mu       sync.Mutex
+	opened   map[string][]uint32 // by Open target, in order
+	accepted map[uint32]bool
+	refused  map[uint32]bool
 }
 
 func (o *outputStreams) see(in bool, fr runnerwire.Frame) {
@@ -1147,6 +1181,8 @@ func (o *outputStreams) see(in bool, fr runnerwire.Frame) {
 		if runnerwire.Unmarshal(fr.Payload, &op) == nil && op.Kind == runnerwire.KindOutput {
 			o.opened[op.Target] = append(o.opened[op.Target], fr.Stream)
 		}
+	case in && fr.Type == runnerwire.TypeOpenOK:
+		o.accepted[fr.Stream] = true
 	case in && fr.Type == runnerwire.TypeReset:
 		if code, err := runnerwire.DecodeReset(fr.Payload); err == nil && code == runnerwire.ResetRefused {
 			o.refused[fr.Stream] = true
@@ -1154,12 +1190,17 @@ func (o *outputStreams) see(in bool, fr runnerwire.Frame) {
 	}
 }
 
-// firstRefused reports whether the first output stream the runner opened for target was reset as refused.
+// firstRefused reports whether the first output stream the org accepted for target was reset as refused. The opens
+// before it were answered capacity while the holder's forward to the launcher was not ready.
 func (o *outputStreams) firstRefused(target string) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	ids := o.opened[target]
-	return len(ids) > 0 && o.refused[ids[0]]
+	for _, id := range o.opened[target] {
+		if o.accepted[id] {
+			return o.refused[id]
+		}
+	}
+	return false
 }
 
 // R16c: a Placement-local task run launched on B, which has no completion watcher, is adopted by the holder once its
@@ -1168,16 +1209,15 @@ func (o *outputStreams) firstRefused(target string) bool {
 func TestPlacementLocalRunFromNonHolderReplicaAdopted_PG(t *testing.T) {
 	f := newPeerFixture(t)
 	f.waitHolder(t, f.session(t))
-	streams := &outputStreams{opened: map[string][]uint32{}, refused: map[uint32]bool{}}
-	f.disconnect()
-	f.observe = streams.see
-	f.disconnect = f.connect(t)
+	streams := &outputStreams{opened: map[string][]uint32{}, accepted: map[uint32]bool{}, refused: map[uint32]bool{}}
+	f.observe = streams.see // read by the next connect
+	f.moveSession(t)
 	f.waitHolder(t, f.session(t))
 	b := f.replicaServer(t, func(c *Config) { c.RunnerOutputSinkCheck = 50 * time.Millisecond })
 	if err := b.RegisterRunnerSubstrates(f.ctx); err != nil {
 		t.Fatal(err)
 	}
-	holdOutput(t, f.fake)
+	holdOutput(t, f.runnerProcess)
 	peerWithin(t, 6*time.Second, "B reads the runner online", func() bool { return b.RunnerOnline(f.rn.ID) })
 
 	run, stop := launchVia(t, b, f.runnerProcess)

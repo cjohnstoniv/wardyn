@@ -363,6 +363,61 @@ jobs:
           # internal/api runs as three slices of the prebuilt binary beside the other packages (scripts/test-report.sh).
           WARDYN_TEST_REPORT_SPLIT_BIN: ${{ runner.temp }}/api.test
           WARDYN_TEST_REPORT_SPLIT_PKG: github.com/cjohnstoniv/wardyn/internal/api
+      # Each v0.10.* tag merge on a train head has the two version tests run at the merge itself, in a
+      # worktree at that commit. The step ends on `go test -json`'s exit status and on a `pass` event for
+      # each exact test, matched as a fixed string: test2json writes an event's fields in the order Time,
+      # Action, Package, Test, Elapsed and Time is optional, so `"Action":"pass","Package":"<pkg>","Test":"<name>"`
+      # is contiguous whatever precedes it. The closing quote keeps a subtest and a longer test name from
+      # matching, and <pkg> is the worktree's module path plus /cmd/wardyn. lane-check.yml's unit job carries
+      # the same step, as its job must equal this one.
+      - name: Forward-port version tests at each tag merge
+        if: ${{ matrix.suite == 'unit' && github.event_name == 'pull_request' && (github.base_ref == 'main' || startsWith(github.base_ref, 'release/')) && startsWith(github.head_ref, 'train/') }}
+        timeout-minutes: 15
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.head_ref }}
+          # The prebuild's settings: cmd/wardyn imports internal/api, the job's memory peak.
+          GOMEMLIMIT: "10GiB"
+          GOFLAGS: "-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false -ldflags=-w"
+        run: |
+          set -euo pipefail
+          getfile() {  # getfile REV PATH OUT: 0 = copied; 1 = PATH is confirmed absent at REV; any read error ends the step
+            local e; e="$(git ls-tree "$1" -- "$2")" || { echo "git ls-tree $1 -- $2 failed: could not read it" >&2; exit 1; }
+            [ -n "$e" ] || return 1
+            case "$e" in "100644 blob "*|"100755 blob "*) ;; *) echo "$2 at $1 is not a regular file" >&2; exit 1 ;; esac
+            git show "$1:$2" >"$3" || { echo "git show $1:$2 failed" >&2; exit 1; }
+          }
+          # Where the helper comes from. The base's copy; only when the base is readable and lacks it, the pull request's own,
+          # with a warning; else none, with a warning. Never run the pull request's copy while the base has one.
+          warn() { case "$HEAD_REF" in train/*|chore/forward-port-*) echo "::warning::$1" ;; esac; }  # other pull requests print nothing
+          ARRIVE_SRC=none; rc=0
+          getfile "$BASE_SHA" scripts/forward-port-arrive.sh "$RUNNER_TEMP/arrive.sh" || rc=$?
+          if [ "$rc" = 0 ]; then ARRIVE_SRC=base
+          else
+            rc=0; getfile "$PR_HEAD" scripts/forward-port-arrive.sh "$RUNNER_TEMP/arrive.sh" || rc=$?
+            if [ "$rc" = 0 ]; then ARRIVE_SRC=head; warn "the base has no scripts/forward-port-arrive.sh: running the pull request's own copy"
+            else warn "neither the base nor the pull request has scripts/forward-port-arrive.sh: the arrival, file-state and version checks are skipped"; fi
+          fi
+          [ "$ARRIVE_SRC" != none ] || exit 0
+          list="$(bash "$RUNNER_TEMP/arrive.sh" --tag-merges "$BASE_SHA" "$PR_HEAD")" || { echo "listing the tag merges failed" >&2; exit 1; }
+          rows="$(grep -v '^# end ' <<<"$list" || true)"; last="$(tail -n 1 <<<"$list")"
+          want="$(grep -c . <<<"$rows" || true)"
+          [ "$last" = "# end $want" ] || { echo "the tag-merge list did not end with '# end $want' (a truncated helper?): got '$last'" >&2; exit 1; }
+          n=0
+          while IFS=$'\t' read -r M T; do
+            [ -n "$M" ] || continue
+            n=$((n + 1)); W="$(mktemp -d "$RUNNER_TEMP/tag-merge.XXXXXX")"; J="$W.json"
+            git worktree add -q --detach "$W" "$M"
+            PKG="$(sed -n 's/^module //p' "$W/go.mod")/cmd/wardyn"
+            rc=0; (cd "$W" && go test -json -count=1 ./cmd/wardyn -run '^(TestVersionMatchesChangelog|TestShippedVersionStringsAgree)$' </dev/null) >"$J" || rc=$?
+            if [ "$rc" != 0 ]; then tail -n 20 "$J" >&2; echo "go test failed (exit $rc) at the tag merge $M ($T)" >&2; exit 1; fi
+            for t in TestVersionMatchesChangelog TestShippedVersionStringsAgree; do
+              grep -qF "\"Action\":\"pass\",\"Package\":\"$PKG\",\"Test\":\"$t\"" "$J" || { echo "$t did not pass at the tag merge $M ($T)" >&2; exit 1; }
+            done
+            echo "version tests passed at the tag merge $M ($T)"
+          done <<<"$rows"
+          [ "$n" -gt 0 ] || echo "no v0.10.* tag merge in $BASE_SHA..$PR_HEAD: nothing to test"
       # The guard packages: the directories of every test file that names a docs
       # path, threatmodel/, ui/, .github/ or a .md file. A tag leg keeps only the
       # files built under one of its tags (their packages run with -tags; the rest
@@ -1509,30 +1564,48 @@ jobs:
   # verb with `kubectl auth can-i --as`, not by running the suite under it. The cases reach the other
   # identities by impersonation.
   #
-  # Train pull requests and pushes to main only: one more runner for up to 45 minutes, on the runs
-  # that merge a wave. Not a required check and not in `gates` (the backend is experimental), but a
-  # red here is the run's red: the train pull request shows it as its own check, and the run's
+  # Legs. CC1 runs the suite on runc. CC2 installs gVisor's runsc in the kind node, offers it as RuntimeClass gvisor
+  # and runs the same suite with every run asking for CC2. On both, TestAgentSandboxRuntimeIsReal reads what runs the
+  # pod, the class check (scripts/agent-sandbox-class-check.sh) reads the class of every run the suite made, and the
+  # three move cases of internal/runner/k8s run against the real controller, one go test of their own.
+  #
+  # Train pull requests, release-candidate pull requests and pushes to main only: two more runners for up to 164
+  # minutes each, on the runs that merge a wave. Not a required check and not in `gates` (the backend is experimental),
+  # but a red here is the run's red: the train pull request shows it as its own check, and the run's
   # conclusion is failure, which green-by-tree.sh refuses as release evidence for that tree.
   conformance-k8s-agent-sandbox:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.backend != 'false' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || startsWith(github.head_ref, 'train/')) }}
+    if: ${{ !cancelled() && needs.changes.outputs.backend != 'false' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || startsWith(github.head_ref, 'train/') || (github.event_name == 'pull_request' && startsWith(github.base_ref, 'release/'))) }}
     runs-on: ubuntu-26.04
+    # CC1 is the backend on runc. CC2 adds runsc in the kind node and RuntimeClass gvisor, so the suite's runs ask
+    # for CC2 and the class check and TestAgentSandboxRuntimeIsReal prove they ran there.
+    strategy:
+      fail-fast: false
+      matrix:
+        class: [CC1, CC2]
     # Sized from two hosted runs on 2026-11-12 and 2026-11-13, which ran the first seven cases: the suite step took
     # 715 s and 658 s, and everything else in the job took 379 s and 328 s. The seven keep and warm pool cases have
     # not run hosted, so they are bounded by their wait limits (the worst case of each, test/conformance, in
     # seconds): proxy through the Service 420, endpoint slice elsewhere 660, live proxy replace 750, API sequence
     # 1325, Service admission 120, placeholder holds nothing 240, placeholder claimed and refilled 615; 4130 in
     # all (the live replace and the API sequence each count the 180 s of the control plane pod their proxy config
-    # starts). With the 1.25 margin, (379 + 715 + 4130) x 1.25 = 6530 s, so 109 minutes. The Makefile's 30m go test
-    # -timeout is lower than 715 s plus those 4130 s, so this job's suite step passes a longer one:
-    # (715 + 4130) x 1.25 = 6056 s, so CONFORMANCE_K8S_TIMEOUT=101m.
-    # TestAgentSandboxCaseBudgetsFitTheJobTimeout adds the cases' limits up against it and
+    # starts). The runtime case adds 300 (its 240 s limit and the 60 s kill), 4430 in all. With the 1.25 margin,
+    # (715 + 4430) x 1.25 = 6431 s. The Makefile's 30m go test -timeout is lower than 715 s plus those 4430 s, so this
+    # job's suite step passes a longer one: CONFORMANCE_K8S_TIMEOUT=108m. The move step is its own go test with its
+    # own -timeout: the three cases wait 12 times 180 s and one 120 s held-pod wait, 2280 s, x 1.25 = 2850 s, so 48m.
+    # The job: (379 + 5145) x 1.25 = 6905 s for setup and the suite, and 2880 s for the move step, 9785 s, so 164
+    # minutes. TestAgentSandboxCaseBudgetsFitTheJobTimeout adds the cases' limits up against them and
     # against this bound. Typical time: about 6 minutes of setup and about 12 minutes for the seven measured
-    # cases; the seven new cases' typical time is not measured yet (the first hosted run measures it). The bound
-    # only bites on a hang.
-    timeout-minutes: 109
+    # cases; the new cases' typical time, and the build of the claude-code image and the CC2 leg's runsc install,
+    # are not measured yet (the first hosted run measures them). The bound only bites on a hang.
+    timeout-minutes: 164
     env:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      # MUST MATCH nightly.yml gvisor-cc2-live
+      RUNSC_RELEASE: "20260601"
+      RUNSC_SHA512: ea985c4a505a37c50726b35fa5d48fdb8058dce36833d7710d49be035e08623b425869f91deb9133c1c5b35a33a77aed5ddcbc6926801a2dc49ddb0805aed7dc
+      # The sha512 published beside the shim in the same release (containerd-shim-runsc-v1.sha512).
+      RUNSC_SHIM_SHA512: 03db6ad270bf0500bca64a4a664faa09b996b06992846d37c8224c2c21bcfe9234a5f3b3a0edd7b68bd39d28f69b303bc23f8179dc511923278296e90ec9b38d
       AGENT_SANDBOX_CONTROLLER_IMAGE: registry.k8s.io/agent-sandbox/agent-sandbox-controller@sha256:ef1a1a3076afc996e711c44b388fbb7ffb7cd6858953d7e685166b299d77bd38
       # Chart values the policies and the Role are rendered with (the minimum the chart renders k8s with).
       WARDYN_CHART_VALUES: >-
@@ -1548,7 +1621,7 @@ jobs:
       - name: Serve Docker Hub base-image pins from the GHCR copy (docs/REPO-CI.md)
         uses: ./.github/actions/base-image-mirror
         with:
-          prime: '/library/(golang:[0-9.]+-alpine|busybox:1\.38)@'
+          prime: '/library/(golang:[0-9.]+-alpine|golang:[0-9.]+|node:[0-9]+-trixie-slim|busybox:1\.38)@'
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
@@ -1590,6 +1663,9 @@ jobs:
           cache-from: type=gha,scope=wardyn-proxy
       - name: Build the conformance agent image (busybox:1.38 + wardyn-rec)
         run: make build-conformance-agent-image CONFORMANCE_AGENT_IMAGE=wardyn/conformance-agent:kind-test
+      # The move cases' agent: the claude-code image, built as nightly.yml's gvisor-cc2-live job builds it.
+      - name: Build the agent-claude-code image (the move cases' agent)
+        run: docker build -f deploy/images/claude-code/Dockerfile -t wardyn/agent-claude-code:kind-test .
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
           version: latest
@@ -1606,10 +1682,41 @@ jobs:
           cluster_name: wardyn-conformance-k8s
           config: deploy/kind/conformance-kind-config.yaml
           wait: 90s
+      # CC2 only: gVisor's runsc and its containerd shim from the pinned release (the nightly's gvisor-cc2-live pin), in
+      # the one kind node, registered with its containerd as runtime runsc. containerd 1.x reads the CRI plugin's table
+      # from the grpc.v1.cri plugin, 2.x from cri.v1.runtime; the version is printed first.
+      - name: Install gVisor runsc in the kind node (CC2; pinned release, sha512-checked)
+        if: matrix.class == 'CC2'
+        shell: bash
+        run: |
+          set -euo pipefail
+          node=wardyn-conformance-k8s-control-plane
+          base="https://storage.googleapis.com/gvisor/releases/release/${RUNSC_RELEASE}/x86_64"
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o runsc "$base/runsc"
+          curl -fsSL -o containerd-shim-runsc-v1 "$base/containerd-shim-runsc-v1"
+          echo "${RUNSC_SHA512}  runsc" | sha512sum -c -
+          echo "${RUNSC_SHIM_SHA512}  containerd-shim-runsc-v1" | sha512sum -c -
+          chmod 0755 runsc containerd-shim-runsc-v1
+          docker cp runsc "$node":/usr/local/bin/runsc
+          docker cp containerd-shim-runsc-v1 "$node":/usr/local/bin/containerd-shim-runsc-v1
+          ver=$(docker exec "$node" containerd --version)
+          echo "$ver"
+          [[ $ver =~ v?([0-9]+)\.[0-9]+\.[0-9]+ ]] || { echo "::error::no containerd version in: $ver"; exit 1; }
+          case "${BASH_REMATCH[1]}" in
+            1) table='plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runsc' ;;
+            2) table="plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runsc" ;;
+            *) echo "::error::containerd major ${BASH_REMATCH[1]}: no CRI table known for it"; exit 1 ;;
+          esac
+          printf '\n[%s]\n  runtime_type = "io.containerd.runsc.v1"\n' "$table" | docker exec -i "$node" sh -c 'cat >> /etc/containerd/config.toml'
+          docker exec "$node" systemctl restart containerd
+          docker exec "$node" systemctl is-active containerd
+          kubectl label node "$node" wardyn.dev/runtime=gvisor
       - name: Load images into kind (no registry pull)
         run: |
           kind load docker-image wardyn/wardyn-proxy:kind-test --name wardyn-conformance-k8s
           kind load docker-image wardyn/conformance-agent:kind-test --name wardyn-conformance-k8s
+          kind load docker-image wardyn/agent-claude-code:kind-test --name wardyn-conformance-k8s
       - name: Install Calico (single-file, version-pinned manifest — NetworkPolicy enforcement)
         run: |
           kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.28.0/manifests/calico.yaml
@@ -1618,6 +1725,62 @@ jobs:
           kubectl version
           server=$(kubectl version -o json | jq -r .serverVersion.gitVersion)
           [ "$server" = v1.30.0 ] || { echo "::error::the cluster runs $server, not the v1.30.0 the docs name"; exit 1; }
+      # CC2 only: the RuntimeClass the suite pins, then a pod under it that must boot gVisor (its dmesg is gVisor's own,
+      # never the host kernel's), so a runsc that did not register reds here and not as a quiet run on runc.
+      - name: RuntimeClass gvisor, and a pod that must boot gVisor (CC2)
+        if: matrix.class == 'CC2'
+        shell: bash
+        run: |
+          set -euo pipefail
+          kubectl apply -f - <<'EOF'
+          apiVersion: node.k8s.io/v1
+          kind: RuntimeClass
+          metadata:
+            name: gvisor
+          handler: runsc
+          overhead:
+            podFixed:
+              cpu: 50m
+              memory: 64Mi
+          scheduling:
+            nodeSelector:
+              wardyn.dev/runtime: gvisor
+            tolerations:
+              - key: wardyn.dev/runtime
+                operator: Equal
+                value: gvisor
+                effect: NoSchedule
+          EOF
+          kubectl apply -f - <<'EOF'
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: gvisor-proof
+            namespace: default
+          spec:
+            runtimeClassName: gvisor
+            restartPolicy: Never
+            containers:
+              - name: dmesg
+                image: wardyn/conformance-agent:kind-test
+                imagePullPolicy: Never
+                command: [dmesg]
+          EOF
+          phase=""
+          for _ in $(seq 90); do
+            phase=$(kubectl -n default get pod gvisor-proof -o jsonpath='{.status.phase}' || true)
+            [ "$phase" = Succeeded ] || [ "$phase" = Failed ] && break
+            sleep 2
+          done
+          # Captured first: `| grep -q` under pipefail can fail on a SIGPIPE.
+          boot=$(kubectl -n default logs gvisor-proof || true)
+          if [ "$phase" != Succeeded ] || ! grep -qF gVisor <<<"$boot"; then
+            kubectl -n default describe pod gvisor-proof || true
+            docker exec wardyn-conformance-k8s-control-plane journalctl -u containerd --no-pager | tail -n 200 || true
+            echo "::error::a pod under RuntimeClass gvisor (phase '$phase') did not boot gVisor: $boot"
+            exit 1
+          fi
+          kubectl -n default delete pod gvisor-proof --wait=false
       - name: Label a PSS-restricted namespace for runs
         run: |
           kubectl create namespace wardyn-conformance
@@ -1798,7 +1961,9 @@ jobs:
           WARDYN_K8S_NAMESPACE: wardyn-conformance
           WARDYN_PROXY_IMAGE: wardyn/wardyn-proxy:kind-test
           WARDYN_TEST_K8S_AGENT_IMAGE: wardyn/conformance-agent:kind-test
-        run: make test-conformance-k8s CONFORMANCE_K8S_TIMEOUT=101m
+          WARDYN_TEST_REQUIRE_CLASS: ${{ matrix.class }}
+          WARDYN_TEST_K8S_RUNTIMECLASS: ${{ matrix.class == 'CC2' && 'gvisor' || '' }}
+        run: make test-conformance-k8s CONFORMANCE_K8S_TIMEOUT=108m
       # A typo in the switch would skip every backend case and pass the suite on plain pods.
       - name: The agent-sandbox cases ran and passed (a skip fails here)
         run: |
@@ -1810,7 +1975,7 @@ jobs:
                    TestAgentSandboxStagedSecretStarts \
                    TestAgentSandboxKeepProxyThroughService TestAgentSandboxKeepEndpointSliceElsewhereIsDropped TestAgentSandboxKeepLiveReplaceProxy TestAgentSandboxKeepAPISequence \
                    TestWarmPoolPlaceholderHoldsNothing TestWarmPoolPlaceholderClaimedAndRefilled \
-                   TestAgentSandboxKeepAdmissionBoundsServices; do
+                   TestAgentSandboxKeepAdmissionBoundsServices TestAgentSandboxRuntimeIsReal; do
             if grep -qF "\"Action\":\"pass\",\"Package\":\"github.com/cjohnstoniv/wardyn/test/conformance\",\"Test\":\"$t\"" "$out"; then
               echo "passed: $t"
             else
@@ -1818,18 +1983,86 @@ jobs:
             fi
           done
           exit "$fail"
-      - name: Controller log and runs-namespace events (on failure)
+      # Every run the suite made carries a `class evidence:` line (the shared suite's AfterCreate, startRun and the direct
+      # creates call checkClass); the script holds each to the class it asked for and the leg's RuntimeClass.
+      - name: Every run was at the class it asked for (class check)
+        run: |
+          set -euo pipefail
+          bash scripts/agent-sandbox-class-check.sh test/reports/go/conformance-k8s/test-output.json ${{ matrix.class }} ${{ matrix.class == 'CC2' && 'gvisor' || '-' }} | tee test/reports/go/conformance-k8s/class-check.txt
+      - name: Summary of the leg (runtime evidence, class check, skips)
+        if: ${{ !cancelled() && hashFiles('test/reports/go/conformance-k8s/test-output.json') != '' }}
+        run: |
+          set -euo pipefail
+          out=test/reports/go/conformance-k8s/test-output.json
+          ev=$(jq -r 'select(.Action == "output" and (.Output // "" | contains("runtime evidence: "))) | .Output | sub("^.*runtime evidence: "; "runtime evidence: ") | rtrimstr("\n")' "$out")
+          [ -n "$ev" ] || { echo "::error::no runtime evidence line in $out"; exit 1; }
+          skipped=$(jq -r 'select(.Action == "skip") | .Test // empty' "$out" | sort)
+          {
+            echo "### Runtime evidence (${{ matrix.class }})"
+            echo '```'
+            echo "$ev"
+            echo '```'
+            echo "### Class check (${{ matrix.class }}): test, class, runtimeclass"
+            echo '```'
+            cat test/reports/go/conformance-k8s/class-check.txt 2>/dev/null || echo "(the class check did not run)"
+            echo '```'
+            echo "### Skipped (${{ matrix.class }})"
+            echo '```'
+            echo "$skipped"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      # The move cases of internal/runner/k8s, on the same cluster, backend and class as the suite. No pipe: the step
+      # fails on go test's own exit code.
+      - name: Move cases (export, import and revive of a kept run)
+        env:
+          KUBECONFIG: ${{ runner.temp }}/kubeconfig-wardynd.yaml
+          WARDYN_TEST_K8S: "1"
+          WARDYN_TEST_K8S_AGENT_SANDBOX: "1"
+          WARDYN_K8S_NAMESPACE: wardyn-conformance
+          WARDYN_PROXY_IMAGE: wardyn/wardyn-proxy:kind-test
+          WARDYN_TEST_K8S_AGENT_IMAGE: wardyn/agent-claude-code:kind-test
+          WARDYN_TEST_REQUIRE_CLASS: ${{ matrix.class }}
+          WARDYN_TEST_K8S_RUNTIMECLASS: ${{ matrix.class == 'CC2' && 'gvisor' || '' }}
+        run: |
+          mkdir -p test/reports/go/conformance-k8s-move
+          go test -tags k8s -json -timeout 48m -run '^(TestMoveState_K8sExportImport|TestMoveImport_WritesOnlyBeneathRoots|TestMoveImport_ProxyPolicyDenyAllUntilRevive)$' ./internal/runner/k8s/ > test/reports/go/conformance-k8s-move/test-output.json
+      - name: The move cases ran and passed (a skip fails here)
+        run: |
+          set -euo pipefail
+          out=test/reports/go/conformance-k8s-move/test-output.json
+          fail=0
+          for m in TestMoveState_K8sExportImport TestMoveImport_WritesOnlyBeneathRoots TestMoveImport_ProxyPolicyDenyAllUntilRevive; do
+            if grep -qF "\"Action\":\"pass\",\"Package\":\"github.com/cjohnstoniv/wardyn/internal/runner/k8s\",\"Test\":\"$m\"" "$out"; then
+              echo "passed: $m"
+            else
+              echo "::error::$m did not pass (skipped, renamed or absent)"; fail=1
+            fi
+          done
+          exit "$fail"
+      - name: Controller log, runs-namespace events and RuntimeClasses (on failure)
         if: failure()
         run: |
           kubectl -n agent-sandbox-system logs deployment/agent-sandbox-controller --tail=300 || true
           kubectl -n wardyn-conformance get events --sort-by=.lastTimestamp | tail -n 100 || true
           kubectl -n wardyn-conformance get sandboxes.agents.x-k8s.io,pods -o wide || true
+          kubectl get runtimeclass -o yaml || true
+          if [ "${{ matrix.class }}" = CC2 ]; then
+            docker exec wardyn-conformance-k8s-control-plane journalctl -u containerd --no-pager | tail -n 200 || true
+          fi
+      # The tree this leg checked out, which is the merge tree on a pull request.
+      - name: Record the tree this leg tested
+        if: always()
+        run: |
+          mkdir -p test/reports/go/conformance-k8s
+          git rev-parse 'HEAD^{tree}' > test/reports/go/conformance-k8s/tested-tree.txt
       - name: Upload conformance-k8s-agent-sandbox test reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: conformance-k8s-agent-sandbox-test-reports
-          path: test/reports/go/conformance-k8s/**
+          name: conformance-k8s-agent-sandbox-test-reports-${{ matrix.class }}-attempt-${{ github.run_attempt }}
+          path: |
+            test/reports/go/conformance-k8s/**
+            test/reports/go/conformance-k8s-move/**
 
   # ── deploy: docker-compose config validation ──────────────────────────────
   compose:
@@ -3375,15 +3608,47 @@ jobs:
               make dco DCO_RANGE="-1 HEAD" DCO_ALLOW_GITHUB_MERGES=1
             fi
           fi
+      # The forward-port helper (scripts/forward-port-arrive.sh) and the exceptions beside it
+      # (scripts/forward-port-check.d) are kept: a pull request into any branch may not delete,
+      # rename or replace them. The base's copy of the helper decides; where the base has no
+      # helper yet, the pull request's own copy runs, with a warning. A removal that is
+      # legitimate takes two pull requests: the first edits the helper's `--guard` list so it
+      # no longer names the path, the second deletes the path against that relaxed base.
+      - name: Forward-port helper is kept
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          getfile() {  # getfile REV PATH OUT: 0 = copied; 1 = PATH is confirmed absent at REV; any read error ends the step
+            local e; e="$(git ls-tree "$1" -- "$2")" || { echo "git ls-tree $1 -- $2 failed: could not read it" >&2; exit 1; }
+            [ -n "$e" ] || return 1
+            case "$e" in "100644 blob "*|"100755 blob "*) ;; *) echo "$2 at $1 is not a regular file" >&2; exit 1 ;; esac
+            git show "$1:$2" >"$3" || { echo "git show $1:$2 failed" >&2; exit 1; }
+          }
+          # Where the helper comes from. The base's copy; only when the base is readable and lacks it, the pull request's own,
+          # with a warning; else none, with a warning. Never run the pull request's copy while the base has one.
+          warn() { case "$HEAD_REF" in train/*|chore/forward-port-*) echo "::warning::$1" ;; esac; }  # other pull requests print nothing
+          ARRIVE_SRC=none; rc=0
+          getfile "$BASE_SHA" scripts/forward-port-arrive.sh "$RUNNER_TEMP/arrive.sh" || rc=$?
+          if [ "$rc" = 0 ]; then ARRIVE_SRC=base
+          else
+            rc=0; getfile "$PR_HEAD" scripts/forward-port-arrive.sh "$RUNNER_TEMP/arrive.sh" || rc=$?
+            if [ "$rc" = 0 ]; then ARRIVE_SRC=head; warn "the base has no scripts/forward-port-arrive.sh: running the pull request's own copy"
+            else warn "neither the base nor the pull request has scripts/forward-port-arrive.sh: the arrival, file-state and version checks are skipped"; fi
+          fi
+          if [ "$ARRIVE_SRC" = base ]; then bash "$RUNNER_TEMP/arrive.sh" --guard "$BASE_SHA" "$PR_HEAD"; fi
       # A forward-port (release/X.Y -> main) must not delete content that exists only
       # on main (scripts/forward-port-check.sh; an intended removal is listed in
       # scripts/forward-port-check.d/<version>.allow). Two routes, into main or release/**:
       # a chore/forward-port-* branch, and a train/* head that carries 0.10.x patch lines in
       # as tag merges (a first-parent merge whose second parent is a v0.10.* tag), each of
-      # which is checked on its own with BASE = its first parent and HEAD = the merge. This is
-      # Check (1) only: the arrival rule, the version tests, the file-state check and the
-      # destination/BASE/HEAD-bound .arrive rows are owed with forward-port.sh (L0-C), before
-      # release/0.11 exists. The train route reads <version>.allow from the tag merge and
+      # which is checked on its own with BASE = its first parent and HEAD = the merge. Each tag
+      # merge also runs the arrival rule and the file-state comparison (scripts/forward-port-arrive.sh),
+      # with the rows of <version>.arrive read from the PR head and bound to the destination, BASE and
+      # the tag; the version tests run in the `go` job. The chore branch runs check (1) only. The
+      # train route reads <version>.allow from the tag merge and
       # requires it to be unchanged at the PR head, so the exception a merge used is visible
       # in the final tree. A v0.10.* tag merged anywhere but on the first parent is refused,
       # and so is a .gitattributes change on the train (attributes are read from the base).
@@ -3394,11 +3659,29 @@ jobs:
           HEAD_REF: ${{ github.head_ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          DEST: ${{ github.base_ref }}
           # Git reads the diff attribute from the base, never from the PR's own tree.
           GIT_ATTR_SOURCE: ${{ github.event.pull_request.base.sha }}
         run: |
           # The base's copy of the check, never the PR's own: a port could edit the check.
           fpc() { git show "$BASE_SHA:scripts/forward-port-check.sh" >"$RUNNER_TEMP/fpc.sh"; }
+          getfile() {  # getfile REV PATH OUT: 0 = copied; 1 = PATH is confirmed absent at REV; any read error ends the step
+            local e; e="$(git ls-tree "$1" -- "$2")" || { echo "git ls-tree $1 -- $2 failed: could not read it" >&2; exit 1; }
+            [ -n "$e" ] || return 1
+            case "$e" in "100644 blob "*|"100755 blob "*) ;; *) echo "$2 at $1 is not a regular file" >&2; exit 1 ;; esac
+            git show "$1:$2" >"$3" || { echo "git show $1:$2 failed" >&2; exit 1; }
+          }
+          # Where the helper comes from. The base's copy; only when the base is readable and lacks it, the pull request's own,
+          # with a warning; else none, with a warning. Never run the pull request's copy while the base has one.
+          warn() { case "$HEAD_REF" in train/*|chore/forward-port-*) echo "::warning::$1" ;; esac; }  # other pull requests print nothing
+          ARRIVE_SRC=none; rc=0
+          getfile "$BASE_SHA" scripts/forward-port-arrive.sh "$RUNNER_TEMP/arrive.sh" || rc=$?
+          if [ "$rc" = 0 ]; then ARRIVE_SRC=base
+          else
+            rc=0; getfile "$PR_HEAD" scripts/forward-port-arrive.sh "$RUNNER_TEMP/arrive.sh" || rc=$?
+            if [ "$rc" = 0 ]; then ARRIVE_SRC=head; warn "the base has no scripts/forward-port-arrive.sh: running the pull request's own copy"
+            else warn "neither the base nor the pull request has scripts/forward-port-arrive.sh: the arrival, file-state and version checks are skipped"; fi
+          fi
           case "$HEAD_REF" in
             chore/forward-port-*)
               V="$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?' <<<"$HEAD_REF" | head -1)"
@@ -3426,11 +3709,20 @@ jobs:
                 PREV="$(bash "$RUNNER_TEMP/fpc.sh" --prev-tag "$V" "$M^1")"
                 [ -n "$PREV" ] || { echo "no release tag below v$V" >&2; exit 1; }
                 ALLOW="$RUNNER_TEMP/allow-$M"; mkdir -p "$ALLOW"
-                git show "$M:scripts/forward-port-check.d/$V.allow" >"$ALLOW/$V.allow" 2>/dev/null || rm -f "$ALLOW/$V.allow"
+                rc=0; getfile "$M" "scripts/forward-port-check.d/$V.allow" "$ALLOW/$V.allow" || rc=$?; [ "$rc" = 0 ] || rm -f "$ALLOW/$V.allow"
                 if ! git diff --quiet "$M" "$PR_HEAD" -- "scripts/forward-port-check.d/$V.allow"; then
                   echo "scripts/forward-port-check.d/$V.allow differs between the tag merge $M and the PR head" >&2; exit 1
                 fi
                 bash "$RUNNER_TEMP/fpc.sh" --version "$V" --allow-dir "$ALLOW" "$PREV" "$M^1" "$M"
+                # The rows come from the PR head, so one added after the merge counts; they are bound to DEST, BASE and the tag.
+                rc=0; getfile "$PR_HEAD" "scripts/forward-port-check.d/$V.arrive" "$ALLOW/$V.arrive" || rc=$?; [ "$rc" = 0 ] || rm -f "$ALLOW/$V.arrive"
+                if [ "$ARRIVE_SRC" != none ]; then
+                  out="$RUNNER_TEMP/arrive-$V.out"; rc=0
+                  bash "$RUNNER_TEMP/arrive.sh" --dest "$DEST" --arrive-dir "$ALLOW" "$T" "$M^1" "$M" >"$out" 2>&1 || rc=$?
+                  cat "$out"
+                  [ "$rc" = 0 ] || { echo "forward-port-arrive failed (exit $rc) at the tag merge $M" >&2; exit 1; }
+                  grep -q '^forward-port-arrive: PASS (' "$out" || { echo "forward-port-arrive printed no PASS line: a truncated or replaced helper?" >&2; exit 1; }
+                fi
               done
               # A tag that reached the head any other way (a side branch, a sub-train) has no merge to
               # check. Not counted: one a checked tag merge brings in (below its second parent, not

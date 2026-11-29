@@ -85,19 +85,21 @@ func (m *Manager) SetOnLatch(f func()) {
 	m.mu.Unlock()
 }
 
-// flockExclusive takes the lifecycle lock, three tries 50 ms apart: contain's probe holds a shared lock for two system
-// calls, and a starting serve must not fail on it. A second serve is still refused.
+// lockWindow bounds how long flockExclusive waits on a lock another process holds.
+const lockWindow = 2 * time.Second
+
+// flockExclusive takes the lifecycle lock without blocking, retrying for lockWindow. Contain's probe holds a shared lock
+// for two system calls, so a start that finds the lock held must wait it out however many probes land in a row; a
+// running serve holds it for its life, so a second serve is still refused, once the window ends.
 func flockExclusive(f *os.File) error {
-	var err error
-	for i := range 3 {
-		if i > 0 {
-			time.Sleep(50 * time.Millisecond)
+	deadline := time.Now().Add(lockWindow)
+	for {
+		err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil || !errors.Is(err, unix.EWOULDBLOCK) || !time.Now().Before(deadline) {
+			return err
 		}
-		if err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err == nil {
-			return nil
-		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	return err
 }
 
 // dropLatchedLease reports whether l is for a latched run, logging its first dropped lease. The caller holds m.mu.

@@ -53,6 +53,9 @@ decision_sink.spki_sha256
 decision_sink.url
 decision_spool_dir
 disable_model_usage
+egress_candidate
+egress_candidate.allowed_domains
+egress_candidate.revision
 forge_hosts
 gateway_identity
 gateway_identity.audience
