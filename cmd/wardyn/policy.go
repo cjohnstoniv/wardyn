@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -311,8 +312,13 @@ func readPolicyFile(path, nameOverride string) (sdk.PolicyRequest, error) {
 // field the type doesn't recognize (DisallowUnknownFields) — the same shape as
 // the server's own strict validator. Shared by readPolicyFile (`policy set`),
 // the --policy-file branch of `run`, and policyRenderCmd, so a misspelled spec
-// field fails identically wherever it's authored.
+// field fails identically wherever it's authored. An empty or null spec is
+// refused, so a missing or truncated source never renders as a policy; `{}` is
+// a spec that sets nothing.
 func decodeSpecStrict(raw []byte) (types.RunPolicySpec, error) {
+	if t := bytes.TrimSpace(raw); len(t) == 0 || bytes.Equal(t, []byte("null")) {
+		return types.RunPolicySpec{}, errors.New("the policy spec is empty or null: write {} for a spec that sets nothing")
+	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	var spec types.RunPolicySpec

@@ -292,7 +292,7 @@ func runCmd(client clientFn) *cobra.Command {
 	cmd.Flags().BoolVar(&wait, "wait", false, "block until the run reaches a terminal state and exit with the run's outcome (COMPLETED=0, FAILED=agent exit code, KILLED/STOPPED=2, timeout=124)")
 	cmd.Flags().DurationVar(&maxWait, "max-wait", 0, "how long the run may wait for a free slot in a pool at its run limit (at least 1s; over 7 days is cut to 7). "+
 		"With --wait and no --max-wait the request carries --timeout minus 60s for a --timeout of 2m or more, and half of --timeout for a shorter one, so a run that waits too long should end queue_timeout (exit 1) before --timeout (exit 124); that is the limit asked of the server, not a guarantee")
-	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Minute, "give up waiting after this long (with --wait; exit 124). Bounds the requests too, and does not stop the run: it keeps running, and holds its sandbox and credentials until it ends (kill it with 'wardyn run kill'). Must be positive")
+	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Minute, "give up waiting after this long (with --wait; exit 124). Bounds the requests too. Ending the wait does not end the run: a created run stays queued or keeps running (check it with 'wardyn run get', end it with 'wardyn run kill'). Must be positive")
 	sched.register(cmd)
 	cmd.Flags().BoolVar(&createJSON, "json", false, "emit the created run (or the --dry-run checklist) as JSON (progress goes to stderr)")
 
@@ -390,41 +390,7 @@ func waitForRun(ctx context.Context, errW io.Writer, c *sdk.Client, runID uuid.U
 					fmt.Fprintf(errW, "run %s finished: state %s\n  reason: %s\n", runID, run.State, sentence)
 					return &exitError{code: 1, err: fmt.Errorf("run %s FAILED: %s", runID, sentence)}
 				}
-				code := agentExitCode(waitCtx, c, runID)
-				if run.State == types.RunFailed && code == 0 {
-					// The terminal state commits just before the run.complete
-					// audit write; one retry covers that tiny window. The sleep
-					// ends at the deadline too; the read after it is then cut,
-					// and the fallback 1 below applies.
-					select {
-					case <-waitCtx.Done():
-					case <-time.After(waitPollInterval):
-					}
-					code = agentExitCode(waitCtx, c, runID)
-				}
-				fmt.Fprintf(errW, "run %s finished: state %s, agent exit code %d\n", runID, run.State, code)
-				switch run.State {
-				case types.RunCompleted:
-					return nil
-				case types.RunFailed:
-					if code == 0 {
-						code = 1 // run.complete event missing/unparseable: still fail
-					}
-					// Surface WHY, not just the exit code — a dispatch/image-pull
-					// failure has no agent exit and would otherwise read as an
-					// opaque "FAILED (agent exit code 1)".
-					if reason := runFailureReason(waitCtx, c, run); reason != "" {
-						fmt.Fprintf(errW, "  reason: %s\n", reason)
-					}
-					return &exitError{code: code, err: fmt.Errorf("run %s FAILED (agent exit code %d)", runID, code)}
-				default: // KILLED / STOPPED / ARCHIVED: lifecycle termination, not an agent result
-					// A kill the platform made (a removed pool, a lifetime end) carries its reason.
-					if sentence := types.RunEndReason(run.StatusReason).Sentence(); sentence != "" {
-						fmt.Fprintf(errW, "  reason: %s\n", sentence)
-						return &exitError{code: 2, err: fmt.Errorf("run %s terminated: %s: %s", runID, run.State, sentence)}
-					}
-					return &exitError{code: 2, err: fmt.Errorf("run %s terminated: %s", runID, run.State)}
-				}
+				return endOfRun(waitCtx, errW, c, runID, run)
 			}
 		}
 		if time.Now().After(deadline) {
@@ -463,8 +429,55 @@ func queueEndSentence(run types.AgentRun) string {
 	return types.RunEndReason(run.StatusReason).Sentence()
 }
 
+// endOfRun reports how a run that reached a terminal state ended and returns the exit for it: nil for a
+// COMPLETED run, the agent's own code for a FAILED one, and 2 for a lifecycle termination.
+func endOfRun(waitCtx context.Context, errW io.Writer, c *sdk.Client, runID uuid.UUID, run types.AgentRun) error {
+	code, known := agentExitCode(waitCtx, c, runID)
+	if run.State == types.RunFailed && (!known || code == 0) {
+		// The terminal state commits just before the run.complete
+		// audit write; one retry covers that tiny window. The sleep
+		// ends at the deadline too; the read after it is then cut,
+		// and the fallback 1 below applies.
+		select {
+		case <-waitCtx.Done():
+		case <-time.After(waitPollInterval):
+		}
+		code, known = agentExitCode(waitCtx, c, runID)
+	}
+	if known {
+		fmt.Fprintf(errW, "run %s finished: state %s, agent exit code %d\n", runID, run.State, code)
+	} else {
+		fmt.Fprintf(errW, "run %s finished: state %s, no agent exit code recorded\n", runID, run.State)
+	}
+	switch run.State {
+	case types.RunCompleted:
+		return nil
+	case types.RunFailed:
+		// Surface WHY, not just the exit code — a dispatch/image-pull
+		// failure has no agent exit and would otherwise read as an
+		// opaque "FAILED (agent exit code 1)".
+		if reason := runFailureReason(waitCtx, c, run); reason != "" {
+			fmt.Fprintf(errW, "  reason: %s\n", reason)
+		}
+		switch {
+		case !known:
+			return &exitError{code: 1, err: fmt.Errorf("run %s FAILED (no agent exit code recorded; exiting 1)", runID)}
+		case code == 0:
+			return &exitError{code: 1, err: fmt.Errorf("run %s FAILED (agent exit code 0; exiting 1)", runID)}
+		}
+		return &exitError{code: code, err: fmt.Errorf("run %s FAILED (agent exit code %d)", runID, code)}
+	default: // KILLED / STOPPED / ARCHIVED: lifecycle termination, not an agent result
+		// A kill the platform made (a removed pool, a lifetime end) carries its reason.
+		if sentence := types.RunEndReason(run.StatusReason).Sentence(); sentence != "" {
+			fmt.Fprintf(errW, "  reason: %s\n", sentence)
+			return &exitError{code: 2, err: fmt.Errorf("run %s terminated: %s: %s", runID, run.State, sentence)}
+		}
+		return &exitError{code: 2, err: fmt.Errorf("run %s terminated: %s", runID, run.State)}
+	}
+}
+
 // agentExitCode reads the agent's real exit code from the last run.complete
-// audit event. Best-effort: 0 when the event is missing or unparseable.
+// audit event. Best-effort: known is false when the event is missing or unparseable.
 //
 // action_prefix, not the whole trail: an unfiltered per-run read is CAPPED by
 // the server (internal/api/audit.go's auditPerRunDefaultLimit, 1000 events,
@@ -476,12 +489,11 @@ func queueEndSentence(run types.AgentRun) string {
 // fetch-all fallback), so one bounded request always reaches it. The Action
 // re-check below stays: it costs nothing and keeps this correct against a
 // wardynd too old to know the parameter.
-func agentExitCode(ctx context.Context, c *sdk.Client, runID uuid.UUID) int {
+func agentExitCode(ctx context.Context, c *sdk.Client, runID uuid.UUID) (code int, known bool) {
 	events, _, err := c.AuditEventsPage(ctx, runID, sdk.AuditFilter{ActionPrefix: "run.complete"})
 	if err != nil {
-		return 0
+		return 0, false
 	}
-	code := 0
 	for _, e := range events {
 		if e.Action != "run.complete" || len(e.Data) == 0 {
 			continue
@@ -490,10 +502,10 @@ func agentExitCode(ctx context.Context, c *sdk.Client, runID uuid.UUID) int {
 			ExitCode *int `json:"exit_code"`
 		}
 		if json.Unmarshal(e.Data, &d) == nil && d.ExitCode != nil {
-			code = *d.ExitCode
+			code, known = *d.ExitCode, true
 		}
 	}
-	return code
+	return code, known
 }
 
 // approvalScopePeek extracts the fields common to the several
@@ -751,11 +763,14 @@ func parseDecisionUntil(s string) (time.Time, error) {
 // ever gains rows at the front and loses them at the far end, and stops at the
 // first event it printed before: everything past that point is older and was
 // printed with it.
-// ponytail: seen grows with the run's events (UUIDs only); prune by age if a
-// follow session ever runs long enough to matter.
+// It keeps the newest logTailSeenMax printed ids: the trail is read newest first and only gains rows at the front, so the newest event printed is always among them, and a long follow stays bounded.
 type logTail struct {
-	seen map[uuid.UUID]bool
+	seen  map[uuid.UUID]bool
+	order []uuid.UUID // seen's ids, oldest printed first
 }
+
+// logTailSeenMax is how many printed ids a follow keeps: the server's per-run page cap.
+const logTailSeenMax = 1000
 
 // logFetch reads one page of a run's audit trail newest first, from offset events in.
 type logFetch func(offset int) (page []types.AuditEvent, truncated bool, err error)
@@ -794,6 +809,13 @@ func (t *logTail) poll(fetch logFetch) ([]types.AuditEvent, error) {
 	slices.Reverse(fresh)
 	for _, e := range fresh {
 		t.seen[e.ID] = true
+		t.order = append(t.order, e.ID)
+	}
+	if over := len(t.order) - logTailSeenMax; over > 0 {
+		for _, id := range t.order[:over] {
+			delete(t.seen, id)
+		}
+		t.order = slices.Clone(t.order[over:])
 	}
 	return fresh, nil
 }
