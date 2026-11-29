@@ -38,6 +38,9 @@ export const WALLS_VIEW = {
 
   // Paths, exits, gates and inner nodes.
   MAY_GO_HERE: "may go here", // PROPOSED
+  // The written reason for a broad entry, security view only: each layer's reason, or none recorded.
+  PATH_REASON: (layer: string, reason: string) => `Reason (${layer}): ${reason}`, // PROPOSED
+  PATH_NO_REASON: "No reason recorded", // PROPOSED
   ROUTE_NOT_REPORTED: "route not reported", // PROPOSED
   HAIRPIN: "Hairpin", // PROPOSED
   DISCOVERED: (how: string) => `discovered · ${how}`, // PROPOSED

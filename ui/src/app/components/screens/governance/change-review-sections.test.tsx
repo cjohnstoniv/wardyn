@@ -158,6 +158,7 @@ describe("ImpactSection", () => {
   it.each([
     ["a person", { subject_type: "user" as const, subject: "ana@example.com" }, "Person · ana@example.com"],
     ["a group", { subject_type: "group" as const, subject: "platform" }, "Group · platform"],
+    ["a user type", { subject_type: "user_type" as const, subject: "contractor" }, "User type · contractor"],
     ["everyone", { subject_type: "all" as const, subject: "" }, CHANGE_REVIEW.SUBJECT_EVERYONE],
   ])("names who an affected assignment covers: %s", (_name, subject, shown) => {
     render(<ImpactSection change={change()} impact={impact({ people: [{ ...person(1), ...subject }] })} />);

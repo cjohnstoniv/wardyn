@@ -436,6 +436,7 @@ func TestRevive_NeedsARunnerThatCarriesItsProxySettings(t *testing.T) {
 		{"allowed_models", without, runner.ProxyConfig{ModelLimit: &runner.ModelLimit{Models: []string{"model-a"}}}, "too old for allowed_models"},
 		{"host_rules", without, hostRules, "too old for host_rules"},
 		{"no_network", without, runner.ProxyConfig{NoNetwork: true}, "too old for no_network"},
+		{"push_hold_removals", without, runner.ProxyConfig{PushHoldRemovals: true}, "too old for push_hold_removals"},
 	} {
 		rerr := proxySettingRunnerRefusal(tc.caps, true, tc.pc)
 		if rerr == nil || rerr.reason != reasonRunnerProxySetting || !strings.Contains(rerr.msg, tc.want) {

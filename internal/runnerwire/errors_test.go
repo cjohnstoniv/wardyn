@@ -33,6 +33,7 @@ func TestErrorCodeToSentinelMap(t *testing.T) {
 		"narrow_not_listening":   runner.ErrNarrowNotListening,
 		"narrow_not_sent":        runner.ErrNarrowNotSent,
 		"narrow_uncertain":       runner.ErrNarrowUncertain,
+		"agent_dir_not_mounted":  runner.ErrAgentDirNotMounted,
 		"teardown_confirming":    runner.ErrTeardownConfirming,
 	}
 	if len(codeSentinels) != len(want) {

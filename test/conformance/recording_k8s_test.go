@@ -120,6 +120,9 @@ func TestRecordingK8s(t *testing.T) {
 			SandboxImage: agentImage,
 			Timeout:      3 * time.Minute,
 			ExitArgv:     func(int) []string { return []string{"sh", "-c", "echo wardyn-rec-canary"} },
+			AfterCreate: func(t *testing.T, spec runner.SandboxSpec, sb runner.Sandbox) {
+				checkClass(t, cs, ns, suiteRuntimes(), spec, sb)
+			},
 		},
 		MutateSpec: func(spec *runner.SandboxSpec) {
 			spec.ProxyConfig = runner.ProxyConfig{

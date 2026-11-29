@@ -152,7 +152,7 @@ export function RecordingScreen() {
   // #159: fetch the next PAGE_SIZE rows starting where the last page ended.
   // `consumed` is the next offset, advanced by the rows the server returned and
   // left alone when a page fails. A run created since the last page shifts the
-  // window, so rows already held are skipped by id; that skip never moves the
+  // window, so a row already held is replaced in place; that never moves the
   // offset (ponytail: offset paging; keyset paging if a deleted run's skipped
   // neighbour matters).
   const loadMore = React.useCallback(() => {
@@ -165,8 +165,11 @@ export function RecordingScreen() {
         if (readGen.current !== gen) return;
         consumed.current += got.runs.length;
         setRuns((prev) => {
+          // A row already held is replaced by the fresh one in place: a run that comes back on a later page
+          // may carry a recording it did not have before.
+          const fresh = new Map(got.runs.map((r) => [r.id, r] as const));
           const held = new Set(prev.map((r) => r.id));
-          return [...prev, ...got.runs.filter((r) => !held.has(r.id))];
+          return [...prev.map((r) => fresh.get(r.id) ?? r), ...got.runs.filter((r) => !held.has(r.id))];
         });
         setTruncated(got.truncated);
       })

@@ -52,7 +52,7 @@ const (
 
 	kubeCallHeldPrefix   = "Wardyn did not send this Kubernetes change: "
 	kubeCallWaitingText  = kubeCallHeldPrefix + "it is waiting for a person's yes (approval %s). Run the same command again once it is approved; a different change asks again."
-	kubeCallDeclinedText = kubeCallHeldPrefix + "a person declined it. The same change is refused for the rest of the run; a different change asks again."
+	kubeCallDeclinedText = kubeCallHeldPrefix + "a person declined it. This proxy refuses the same change while it runs; a different change asks again."
 	kubeCallClosedText   = kubeCallHeldPrefix + "its approval closed without a decision. Run the command again to ask again."
 	kubeCallNoAskText    = kubeCallHeldPrefix + "Wardyn could not ask a person about it. Run the command again to ask again."
 	kubeCallRefusedText  = kubeCallHeldPrefix + "the control plane refused the request for a person's approval (%d)."
@@ -179,6 +179,13 @@ func (p *Proxy) awaitKubeCall(w http.ResponseWriter, r *http.Request, host strin
 	ctx, cancel := context.WithTimeout(r.Context(), kubeCallWindow*kubeCallSecond)
 	defer cancel()
 	ask := func() (uuid.UUID, bool) {
+		if no, ok := p.reserveRow(ctx, calls, key, calls.settler(key, "", false)); !ok {
+			if no != uuid.Nil { // a read of the full key's rows found a no for the run
+				return answer(egress.Deny, ruleSourceKubeAPIApprovalDenied, no, kubeCallDeclined, kubeCallDeclinedText, "a declined change, refused for the run")
+			}
+			return answer(egress.Deny, ruleSourceKubeAPIApprovalRefused, uuid.Nil, kubeAPIRefused, kubeCallHeldPrefix+mcpCallBusyText, mcpCallBusyText)
+		}
+		defer calls.release(key)
 		for range 2 {
 			got, err := p.raiseKubeCall(ctx, c.scope, uuid.Nil)
 			var refused *raiseRefusedError
@@ -214,6 +221,7 @@ func (p *Proxy) awaitKubeCall(w http.ResponseWriter, r *http.Request, host strin
 func (p *Proxy) pollKubeCall(ctx context.Context, r *http.Request, c kubeCall, id uuid.UUID,
 	ask func() (uuid.UUID, bool), answer func(egress.Decision, string, uuid.UUID, string, string, string) (uuid.UUID, bool)) (uuid.UUID, bool) {
 	calls, key := &p.kube.calls, c.scope.CallSHA256
+	settle := calls.settler(key, "", false)
 	tick := time.NewTicker(holdPollInterval)
 	defer tick.Stop()
 	for {
@@ -223,8 +231,15 @@ func (p *Proxy) pollKubeCall(ctx context.Context, r *http.Request, c kubeCall, i
 			switch ar.State {
 			case types.ApprovalApproved:
 				calls.update(key, id, apApproved)
-				if calls.claim(key, id) {
+				did, v := calls.claimAs(key, id, p.readOthers(ctx, calls, key, id, settle))
+				if v == verdictSend {
 					return id, true
+				}
+				if v == verdictNo { // a no for the run came first
+					return answer(egress.Deny, ruleSourceKubeAPIApprovalDenied, did, kubeCallDeclined, kubeCallDeclinedText, "a declined change, refused for the run")
+				}
+				if v == verdictUnread {
+					break // another approval of this change could not be read: read it again on the next tick
 				}
 				// Another request spent it: this one asks again, in its own window.
 				var asked bool

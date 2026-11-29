@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -87,8 +88,20 @@ type unitScopeKey struct {
 	who    string
 }
 
+// scopeIdentity is the memo key of one identity. Each list leads with its count and each subject with its
+// byte length, so no two (users, groups) pairs share a key whatever bytes a subject holds.
 func scopeIdentity(users, groups []string) string {
-	return strings.Join(users, "\x1f") + "\x1e" + strings.Join(groups, "\x1f")
+	var b strings.Builder
+	for _, list := range [][]string{users, groups} {
+		b.WriteString(strconv.Itoa(len(list)))
+		b.WriteByte(':')
+		for _, s := range list {
+			b.WriteString(strconv.Itoa(len(s)))
+			b.WriteByte(':')
+			b.WriteString(s)
+		}
+	}
+	return b.String()
 }
 
 // unitAdminStore is the store's grant table, or nil for a store that keeps none (no caller is then a

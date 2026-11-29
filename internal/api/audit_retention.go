@@ -148,7 +148,7 @@ func (s *Server) auditPartitionChecks(ctx context.Context) []SetupCheck {
 	}
 	return []SetupCheck{{
 		ID: "audit_partitions", Label: "Audit partitions", Status: "warn",
-		Detail: fmt.Sprintf("Only %d month(s) of audit partitions exist ahead of today. An audit write into a month with no partition fails and waits in the spool until one exists.", ahead),
+		Detail: fmt.Sprintf("Only %d month(s) of audit partitions exist, with no gap, ahead of today. An audit write into a month with no partition fails and waits in the spool until one exists.", ahead),
 		Fix:    "Restart wardynd, or run SELECT audit_ensure_partitions(12) as the database owner; the leader sweeper does this daily, so a warning that stays means it is not running or cannot reach the database.",
 	}}
 }

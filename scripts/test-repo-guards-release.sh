@@ -6,6 +6,8 @@
 # Go module seeding, watched kind walks, write steps tied to a release tag ref, the guest agent's stamp). They sit in their own
 # file to keep test-repo-guards.sh under the file-size limit. Not run on its own: test-repo-guards.sh
 # sources it after guard 25, so these guards share its fail, bad, ok, REL, NIGHTLY and NOTIFY_EXEMPT.
+#  38. float-latest joins the alias writers' concurrency group only for a run that can write (#4316).
+#  37. release.yml checks each image SBOM's own scan for components before the lockfile merge.
 #  36. ci.yml's go legs build with the Makefile recipes' flags; one split binary.
 #  34. nightly.yml's concurrency group: a dispatch shares its ref and scope's group; a called run gets its own.
 #  35. lane-check.yml's steps equal the ci.yml jobs they copy (ordered, with the named omissions).
@@ -392,4 +394,71 @@ if [ -f "$CQ" ]; then
     grep -qE '^[[:space:]]*(config|config-file|queries):' "$CQ" \
         && { bad "$CQ: init takes no config or extra queries; an exclusion there reaches every file"; cq_fail=1; }
     [ "$cq_fail" = 0 ] && ok "codeql.yml is gated on WARDYN_CODEQL_ADVANCED and its one exclusion is one rule on one file"
+fi
+
+# ── 37. release.yml checks each image SBOM's own scan before any lockfile merge ──
+# The wardynd SBOM is merged with the UI lockfile scan; a zero-components check made after the merge is satisfied by the
+# lockfile entries alone. Each merge must follow a check on the registry scan that precedes it.
+sbom_order_problems() {  # WORKFLOW: one line per merge with no components check between its registry scan and itself
+    awk -v scan='syft "registry:' -v chk="jq '.components | length'" -v merge="jq -s '.[0].components +=" '
+        index($0, scan) { s = NR; c = 0 }
+        s && index($0, chk) { c = 1 }
+        index($0, merge) && !c { print NR ": lockfile merge without a components check on the registry scan before it" }
+    ' "$1"
+}
+sbom_plant="$(mktemp)"
+grep -vF "jq '.components | length'" "$REL" > "$sbom_plant" || true
+sbom_real="$(sbom_order_problems "$REL")"
+sbom_planted="$(sbom_order_problems "$sbom_plant")"
+rm -f "$sbom_plant"
+if [ -n "$sbom_real" ]; then
+    bad "$REL: $(printf '%s' "$sbom_real" | tr '\n' ';')"
+elif [ -z "$sbom_planted" ]; then
+    bad "guard 37's plant (every components check deleted) was not reported, so the guard checks nothing"
+else
+    ok "release.yml checks each image SBOM's own scan for components before the lockfile merge"
+fi
+
+# ── 38. float-latest joins the alias writers' concurrency group only for a run that can write ──
+# #4316: a run that writes nothing (an RC, a dry run, an undashed tag such as v1.2 that float-latest.sh refuses)
+# in the shared group can replace a final's pending alias job. preflight-green's `writer` step decides it once, with
+# float-latest.sh's own FINAL_RE; this runs that step for each kind of ref and pins the lines that carry its answer.
+fw_group="      group: \${{ needs.preflight-green.outputs.float_writer == 'true' && 'release-floating-aliases' || format('release-floating-aliases-plan-{0}', github.run_id) }}"
+fw_output="      float_writer: \${{ steps.writer.outputs.float_writer }}"
+fw_re="$(grep -m1 "^FINAL_RE='" scripts/float-latest.sh || true)"
+float_writer_problems() {  # WORKFLOW: one line per problem
+    local f="$1" run o row ref dry want got
+    [ "$(grep -cxF -- "$fw_group" "$f")" = 1 ] || echo "float-latest's concurrency group is not exactly the pinned line"
+    [ "$(grep -cxF -- "$fw_output" "$f")" = 1 ] || echo "preflight-green does not output float_writer from its writer step"
+    [ "$(yq -r '.jobs["preflight-green"].steps[] | select(.id == "writer") | .env.DRY' "$f")" = '${{ inputs.dry_run == true }}' ] \
+        || echo "the writer step's DRY is not exactly \${{ inputs.dry_run == true }}"
+    run="$(yq -r '.jobs["preflight-green"].steps[] | select(.id == "writer") | .run' "$f")"
+    [ -n "$run" ] || { echo "preflight-green has no step id 'writer'"; return 0; }
+    { [ -n "$fw_re" ] && grep -qxF -- "$fw_re" <<<"$run"; } || echo "the writer step's FINAL_RE line is not scripts/float-latest.sh's (${fw_re:-none found})"
+    o="$(mktemp)"
+    # ref, dry_run, the answer: a final tag, an RC tag, a dry run, an undashed non-final tag, a branch named like a final.
+    for row in "refs/tags/v0.10.6 false true" "refs/tags/v0.11.0-rc.6 false false" "refs/tags/v0.10.6 true false" \
+               "refs/tags/v1.2 false false" "refs/heads/v0.10.6 false false"; do
+        read -r ref dry want <<<"$row"
+        : > "$o"
+        GITHUB_REF="$ref" GITHUB_REF_NAME="${ref#refs/*/}" DRY="$dry" GITHUB_OUTPUT="$o" bash -e -c "$run" >/dev/null 2>&1 || true
+        got="$(sed -n 's/^float_writer=//p' "$o")"
+        [ "$got" = "$want" ] || echo "$ref with dry_run=$dry: float_writer='$got', want '$want'"
+    done
+    rm -f "$o"
+}
+fw_plant="$(mktemp -d)"
+sed "s#^      group: \${{ needs.preflight-green.outputs.float_writer .*#      group: release-floating-aliases#" "$REL" > "$fw_plant/group.yml"
+sed 's#\[\[ "\$GITHUB_REF_NAME" =~ \$FINAL_RE \]\]#[[ "$GITHUB_REF_NAME" != *-* ]]#' "$REL" > "$fw_plant/dash.yml"
+fw_real="$(float_writer_problems "$REL")"
+fw_missed=""
+grep -qF "float-latest's concurrency group" <<<"$(float_writer_problems "$fw_plant/group.yml")" || fw_missed="$fw_missed group"
+grep -qF 'refs/tags/v1.2 with' <<<"$(float_writer_problems "$fw_plant/dash.yml")" || fw_missed="$fw_missed dash"
+rm -rf "$fw_plant"
+if [ -n "$fw_real" ]; then
+    bad "$REL: $(printf '%s' "$fw_real" | tr '\n' ';') (#4316): only a final vX.Y.Z tag that is not a dry run may join release-floating-aliases"
+elif [ -n "$fw_missed" ]; then
+    bad "guard 38's plants were not caught ($fw_missed ), so the guard checks nothing"
+else
+    ok "float-latest joins the alias writers' group only for a final tag that is not a dry run (5 refs; plants caught: the shared group, a dash-only test)"
 fi

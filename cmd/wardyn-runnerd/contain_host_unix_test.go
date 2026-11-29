@@ -46,7 +46,7 @@ func (probeSub) Name() string                            { return "docker" }
 func (probeSub) StopProxy(context.Context, string) error { return nil }
 
 // contain's probe takes a shared lock on daemon.lock for two system calls; a serve starting at that moment retries its
-// exclusive lock, so 200 probes racing 200 starts never fail a start.
+// exclusive lock for up to its window, so four probe loops racing 200 starts never fail a start.
 func TestContain_ProbeNeverFailsAStartingServe(t *testing.T) {
 	dir := t.TempDir()
 	runnerID := uuid.New()
@@ -64,30 +64,42 @@ func TestContain_ProbeNeverFailsAStartingServe(t *testing.T) {
 	offlineDir := filepath.Join(dir, "offline")
 	var stop atomic.Bool
 	var probes, serving atomic.Int32
-	done := make(chan error, 1)
-	go func() {
-		for !stop.Load() || probes.Load() < 200 {
-			up, err := probeServe(offlineDir)
-			if err != nil {
-				done <- err
-				return
+	const probers = 4
+	done := make(chan error, probers)
+	for range probers {
+		go func() {
+			for !stop.Load() || probes.Load() < 200 {
+				up, err := probeServe(offlineDir)
+				if err != nil {
+					done <- err
+					return
+				}
+				probes.Add(1)
+				if up {
+					serving.Add(1)
+				}
 			}
-			probes.Add(1)
-			if up {
-				serving.Add(1)
+			done <- nil
+		}()
+	}
+	wait := func() error {
+		var first error
+		for range probers {
+			if err := <-done; err != nil && first == nil {
+				first = err
 			}
 		}
-		done <- nil
-	}()
+		return first
+	}
 	for i := range 200 {
 		if err := start(); err != nil {
 			stop.Store(true)
-			<-done
+			wait()
 			t.Fatalf("start %d failed beside the probes: %v", i, err)
 		}
 	}
 	stop.Store(true)
-	if err := <-done; err != nil {
+	if err := wait(); err != nil {
 		t.Fatalf("probe: %v", err)
 	}
 	if probes.Load() < 200 {

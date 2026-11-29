@@ -138,7 +138,7 @@ const (
 	reasonWorkspaceSeedUnreadable          = "workspace_seed_unreadable"            // the named workspace could not be read
 	reasonWorkspaceSeedSourceTargetInvalid = "workspace_seed_source_target_invalid" // a stored source's target fails the authored-target deny-list
 	reasonWorkspaceSeedNoBaseImage         = "workspace_seed_no_base_image"         // an exec run named a workspace with no base image and no --agent/--image
-	reasonWorkspaceSeedPolicyConflict      = "workspace_seed_policy_conflict"       // the seeded sources collide with the policy's own mount/repo targets
+	reasonWorkspaceSeedPolicyConflict      = "workspace_seed_policy_conflict"       // the seeded sources collide with the policy's own mount/repo targets, or a policy mount would land on files the server places itself
 	// The 0.9 New Run request contract (run_contract.go): fields the console's
 	// panels send beyond today's. The workspace refusals' sentences are
 	// workspace_refusals.go's, with a TypeScript twin.
@@ -828,7 +828,7 @@ const (
 // POST /runs/{id}/exec (run_exec.go) and strict audit (audit_strict.go).
 const (
 	reasonRunExecInvalid     = "run_exec_invalid"     // command is empty or over 128 KiB, or timeout_sec is outside 1 to 300
-	reasonRunExecUnavailable = "run_exec_unavailable" // the run cannot take a command now: no runner, not running, ended, or paused and not resumed
+	reasonRunExecUnavailable = "run_exec_unavailable" // the run cannot take a command now: no runner, not running, ended, paused and not resumed, or a Kubernetes task run whose agent has not started
 	reasonRunExecFailed      = "run_exec_failed"      // the runner could not start the command, or lost it before it ended
 	reasonRunExecOff         = "run_exec_off"         // 409: the operator left exec out of WARDYN_SSH_CHANNELS, so commands are off for the deployment
 	reasonRunExecBusy        = "run_exec_busy"        // 429: the run already holds its most SSH channels and commands at once (WARDYN_SSH_MAX_SESSIONS_PER_RUN)

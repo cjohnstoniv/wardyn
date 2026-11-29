@@ -63,7 +63,6 @@ vi.mock("../../../lib/api/user-types", () => ({ userTypes: { listUserTypes: () =
 vi.mock("../../../lib/api/assistant", () => ({ assistant: { getMyAssistant: (...a: unknown[]) => getMyAssistantMock(...a) } }));
 
 import { HttpError, PendingChangeError } from "../../../lib/api/core";
-import { ASSISTANT } from "../../wardyn/copy/assistant";
 import type { DirectoryEntry } from "../../../lib/api/directory";
 import type { GovernanceUnit, GovernanceSnapshot } from "../../../lib/api/governance";
 import { CHANGES, DIRECTORY, GOVERNANCE as GOV } from "../../../lib/governance-copy";
@@ -569,6 +568,20 @@ describe("GovernanceScreen — assignments and the resolved preview", () => {
     expect(await screen.findByText(GOV.PREVIEW_RESULT_DEFAULT)).toBeInTheDocument();
   });
 
+  it("says a portal person's preview leaves out portal pins, and says nothing for anyone else", async () => {
+    previewGovernanceMock.mockResolvedValueOnce({ portal_pins_not_included: true });
+    renderScreen();
+    await screen.findByText(GOV.PREVIEW_TITLE);
+    await userEvent.type(screen.getByLabelText(PREVIEW.FIELD_CLAIMS), "delegate:person:k1:abc");
+    await userEvent.click(screen.getByRole("button", { name: GOV.PREVIEW_RUN_CTA }));
+    expect(await screen.findByText(GOV.PREVIEW_PORTAL_PINS)).toBeInTheDocument();
+    await userEvent.clear(screen.getByLabelText(PREVIEW.FIELD_CLAIMS));
+    await userEvent.type(screen.getByLabelText(PREVIEW.FIELD_CLAIMS), "nobody");
+    await userEvent.click(screen.getByRole("button", { name: GOV.PREVIEW_RUN_CTA }));
+    expect(await screen.findByText(GOV.PREVIEW_RESULT_DEFAULT)).toBeInTheDocument();
+    expect(screen.queryByText(GOV.PREVIEW_PORTAL_PINS)).not.toBeInTheDocument();
+  });
+
   it("a failed preview is the one honest cause of PREVIEW_RESULT_UNKNOWN", async () => {
     renderScreen();
     await screen.findByText(GOV.PREVIEW_TITLE);
@@ -979,19 +992,5 @@ describe("GovernanceScreen — a 202 is submitted, never saved", () => {
 
     expect(await screen.findByText(CHANGES.SUBMITTED_TITLE)).toBeInTheDocument();
     expect(screen.queryByRole("alertdialog")).toBeNull();
-  });
-});
-
-// With the assistant off or the kind never sent, Draft with AI is shut, linkless and says why.
-describe("GovernanceScreen: Draft with AI", () => {
-  it.each([
-    [{ state: "off" }, ASSISTANT.OFF],
-    [{ state: "ready", never_sent_kinds: ["governance_unit"] }, ASSISTANT.KIND_NEVER_SENT(CHANGES.KIND.governance_unit)],
-  ])("answer %j gives the door %s", async (answer, want) => {
-    getMyAssistantMock.mockResolvedValue(answer);
-    renderScreen();
-    expect(await screen.findByText(want)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: ASSISTANT.DRAFT_WITH_AI })).toBeDisabled();
-    expect(screen.queryByRole("link", { name: ASSISTANT.DRAFT_WITH_AI })).toBeNull();
   });
 });

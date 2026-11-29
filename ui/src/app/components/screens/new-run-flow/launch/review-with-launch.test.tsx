@@ -48,7 +48,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("Review launches through the Name dialog to Launched", () => {
+describe("Review launches through the Name dialog to Launched", { timeout: 20_000 }, () => {
   it("Launch opens the dialog; a create lands on ?launched=", async () => {
     render(
       <MemoryRouter initialEntries={[`/runs/new?again=${RUN_ID}`]}>

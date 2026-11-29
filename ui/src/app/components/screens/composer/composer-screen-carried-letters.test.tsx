@@ -10,6 +10,7 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { assistant, type AssistantEvent, type AssistantPreview, type AssistantSessionView } from "../../../lib/api/assistant";
+import { workspaces } from "../../../lib/api/workspaces";
 import { HttpError } from "../../../lib/api/core";
 import { ASSISTANT as T } from "../../wardyn/copy/assistant";
 import { OperatorProvider } from "../../wardyn/operator-context";
@@ -84,6 +85,7 @@ beforeEach(() => {
   seq = 0;
   FakeSource.all = [];
   vi.stubGlobal("EventSource", FakeSource);
+  vi.spyOn(workspaces, "listWorkspaces").mockResolvedValue([]);
   availability.mockReset().mockResolvedValue({ state: "ready", provider_name: "Org provider", model: "model-name" });
   preview.mockReset().mockResolvedValue(PREVIEW);
   create.mockReset();

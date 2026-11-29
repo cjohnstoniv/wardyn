@@ -70,6 +70,7 @@ export const CHANGE_REVIEW = {
   COL_ASSIGNED_TO: "Assigned to",
   SUBJECT_PERSON: "Person",
   SUBJECT_GROUP: "Group",
+  SUBJECT_USER_TYPE: "User type",
   /** An assignment with no subject covers everyone the unit's assignment reaches. */
   SUBJECT_EVERYONE: "Everyone",
   COL_UNIT: "Unit",

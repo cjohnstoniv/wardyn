@@ -524,7 +524,8 @@ it("a rejected current token holds New Run without a /me loop until explicit sig
   act(() => setToken("later-token"));
   act(() => void window.dispatchEvent(new Event("focus")));
   await tick(4500);
-  expect(count("/api/v1/me", "GET")).toBe(reads);
+  // Focus also reaches the ordinary SSO user's person check (view re-sync): its one read, for the same person, adopts nothing.
+  expect(count("/api/v1/me", "GET")).toBe(reads + 1);
   expect(screen.getByRole("dialog")).toBeInTheDocument();
   expect(count("/api/v1/runs")).toBe(0);
 
@@ -573,7 +574,8 @@ it.each(["same", "other", "authority", "unmount"])("local token changes retire o
     const confirmedReads = count("/api/v1/me", "GET");
     act(() => void window.dispatchEvent(new Event("focus")));
     await tick(1000);
-    expect(count("/api/v1/me", "GET")).toBe(confirmedReads);
+    // The ordinary SSO user's person check (view re-sync) reads /me once on focus; the renewal reads nothing more.
+    expect(count("/api/v1/me", "GET")).toBe(confirmedReads + 1);
   } else {
     expect(count("/api/v1/runs/policy-preview")).toBe(checked);
     noDraft();

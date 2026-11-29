@@ -81,6 +81,7 @@ func TestK8sStartTiming(t *testing.T) {
 			cancel()
 			t.Fatalf("start=%d CreateSandbox: %v", i, err)
 		}
+		checkClass(t, cs, ns, suiteRuntimes(), spec, sb)
 		execStart := time.Now()
 		code, _ := keepExec(ctx, t, r, sb.Ref, "nc -z -w2 wardyn-proxy 3128")
 		execMS := time.Since(execStart).Milliseconds()

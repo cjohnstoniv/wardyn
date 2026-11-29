@@ -44,6 +44,8 @@ export interface BoundaryWrite {
   contact?: PolicyContact;
   // The knobs no unit may change while the boundary is in hard_limits; absent keeps the stored locks.
   locked_knobs?: string[];
+  // Absent keeps the stored reasons, less those of entries the list no longer holds; a map replaces them.
+  domain_reasons?: Record<string, string>;
 }
 
 /** types.Boundary. */
@@ -53,6 +55,7 @@ export interface Boundary {
   limits: BoundaryLimits;
   contact?: PolicyContact;
   locked_knobs?: string[];
+  domain_reasons?: Record<string, string>;
   updated_by?: string;
   updated_at?: string;
   /** This caller's save would be held for a second human; absent when it applies at once. */

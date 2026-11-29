@@ -26,7 +26,7 @@ export function roleLabel(role: string): string {
   }
 }
 
-export type PersonState = "active" | "deactivated" | "never";
+export type PersonState = "active" | "deactivated" | "never" | "purged";
 
 // Deactivated wins: a person SCIM deactivated stays Deactivated whether or not they ever signed in.
 export function personState(p: PersonSummary): PersonState {
@@ -34,10 +34,11 @@ export function personState(p: PersonSummary): PersonState {
   return p.last_signed_in_at ? "active" : "never";
 }
 
-export const STATE_TONE: Record<PersonState, "success" | "warning" | "neutral"> = { active: "success", deactivated: "warning", never: "neutral" };
+export const STATE_TONE: Record<PersonState, "success" | "warning" | "neutral"> = { active: "success", deactivated: "warning", never: "neutral", purged: "neutral" };
 
 export const STATE_LABEL: Record<PersonState, string> = {
   active: P.STATE_ACTIVE,
   deactivated: P.STATE_DEACTIVATED,
   never: P.STATE_NEVER,
+  purged: P.STATE_PURGED,
 };

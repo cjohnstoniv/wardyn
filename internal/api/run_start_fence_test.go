@@ -135,6 +135,40 @@ func TestExecSFTPServer_AFolderPassNamesItsFolder(t *testing.T) {
 	}
 }
 
+// A Kubernetes sandbox refuses a folder's first copy in when the folder is on no volume the agent's container will
+// mount, and the refusal reads as itself, not as a missing sftp-server.
+func TestExecSFTPServer_AFolderOffTheAgentsVolumesIsRefusedInItsOwnWords(t *testing.T) {
+	st, run, _ := sshOwnedRunningRun(t)
+	fr := &sshFakeRunner{execFn: func(runner.ExecSpec) (*runner.ExecSession, error) {
+		return nil, fmt.Errorf("k8s: exec stream: %w", runner.ErrAgentDirNotMounted)
+	}}
+	srv := New(Config{BaseCtx: testBaseCtx(t), Store: st, Runner: fr})
+	_, reason, err := srv.execSFTPServer(t.Context(), run, nil, "-d", "/home/agent/work")
+	if !errors.Is(err, runner.ErrAgentDirNotMounted) ||
+		reason != "sftp unavailable: the folder is on no volume the agent's container will mount (on Kubernetes, the work folder of a run with a disk size, or a drive), so it would not reach the agent" {
+		t.Fatalf("a refused first copy = %q %v, want the substrate's refusal in its own words", reason, err)
+	}
+}
+
+// A read-closed folder pass (folderPassArgs under deny_pull, or a data_out rule other than allowed) names its folder
+// too, so the Kubernetes check on the agent's volumes covers it; its argv is unchanged.
+func TestExecSFTPServer_AReadClosedFolderPassNamesItsFolder(t *testing.T) {
+	st, run, _ := sshOwnedRunningRun(t)
+	var got []runner.ExecSpec
+	fr := &sshFakeRunner{execFn: func(spec runner.ExecSpec) (*runner.ExecSession, error) {
+		got = append(got, spec)
+		return fakeEchoExecSession(), nil
+	}}
+	srv := New(Config{BaseCtx: testBaseCtx(t), Store: st, Runner: fr})
+	if _, reason, err := srv.execSFTPServer(t.Context(), run, nil, "-d", "/home/agent/work", "-P", sftpServerDeny); err != nil {
+		t.Fatalf("a read-closed folder pass = %q %v, want one started", reason, err)
+	}
+	if len(got) != 1 || got[0].AgentDir != "/home/agent/work" ||
+		!slices.Equal(got[0].Argv, []string{sftpServerPath, "-e", "-d", "/home/agent/work", "-P", sftpServerDeny}) {
+		t.Fatalf("the read-closed pass's exec = %+v, want AgentDir /home/agent/work and argv ending -P %s", got, sftpServerDeny)
+	}
+}
+
 func TestStartFence_AttachRefusesARunThatEndsAtItsStartLock(t *testing.T) {
 	var attaches atomic.Int32
 	fr := &sshFakeRunner{attachFn: func() (runner.Session, error) {

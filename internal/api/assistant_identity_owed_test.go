@@ -28,17 +28,22 @@ type assistantOwedRow struct {
 
 // assistantOwedStore keeps the owed identity revokes in memory on its own clock. While refuse is set, its run
 // insert refuses a run that carries a limit of one at the person's limit and fails any other run as unexpected.
-// While crash is set it ends its goroutine before the insert, as a server that stops there does. addErr fails
-// every record, and the first delFail deletes fail.
+// While crash is set it ends its goroutine before the insert, as a server that stops there does. While lostAck is
+// set it stores the run and then answers an error, as an insert whose commit landed with its reply lost does;
+// readBack, when set, then fails the read of that run. addErr fails every record, and the first delFail deletes fail.
 type assistantOwedStore struct {
 	*govEscapeStore
-	mu      sync.Mutex
-	rows    map[uuid.UUID]assistantOwedRow
-	now     time.Time
-	refuse  bool
-	crash   bool
-	addErr  error
-	delFail int
+	mu       sync.Mutex
+	rows     map[uuid.UUID]assistantOwedRow
+	now      time.Time
+	refuse   bool
+	crash    bool
+	addErr   error
+	delFail  int
+	lostAck  bool
+	readBack error
+	// lost is the run the last lostAck insert stored.
+	lost uuid.UUID
 	// onAdd runs under the lock after each record is written.
 	onAdd func(o *assistantOwedStore)
 }
@@ -51,7 +56,7 @@ func newAssistantOwedStore(st *govEscapeStore) *assistantOwedStore {
 
 func (o *assistantOwedStore) CreateRun(ctx context.Context, run types.AgentRun) (types.AgentRun, error) {
 	o.mu.Lock()
-	refuse, crash := o.refuse, o.crash
+	refuse, crash, lostAck := o.refuse, o.crash, o.lostAck
 	o.mu.Unlock()
 	if crash {
 		runtime.Goexit()
@@ -62,7 +67,27 @@ func (o *assistantOwedStore) CreateRun(ctx context.Context, run types.AgentRun) 
 		}
 		return types.AgentRun{}, &store.ConcurrentRunLimitError{Limit: run.ConcurrentRunLimit, Active: 1}
 	}
+	if lostAck {
+		if _, err := o.govEscapeStore.CreateRun(ctx, run); err != nil {
+			return types.AgentRun{}, err
+		}
+		o.set(func(o *assistantOwedStore) { o.lost = run.ID })
+		return types.AgentRun{}, errors.New("conn closed: unexpected EOF")
+	}
 	return o.govEscapeStore.CreateRun(ctx, run)
+}
+
+func (o *assistantOwedStore) GetRun(ctx context.Context, id uuid.UUID) (types.AgentRun, error) {
+	o.mu.Lock()
+	readBack := o.readBack
+	if id != o.lost {
+		readBack = nil
+	}
+	o.mu.Unlock()
+	if readBack != nil {
+		return types.AgentRun{}, readBack
+	}
+	return o.govEscapeStore.GetRun(ctx, id)
 }
 
 // CountActiveRunsBy is the count before the insert: it sees none going, so a refusing insert is the one that loses
@@ -405,5 +430,43 @@ func TestRunWatcherTickBoundsTheOwedRevokePass(t *testing.T) {
 		if !b {
 			t.Errorf("release %d had no bound of its own", i)
 		}
+	}
+}
+
+// A run insert can answer an error for a commit that landed. The start reads the run back. A stored run is failed
+// with its revoke cascade and its owed revoke deleted, so no pending run is left without a session. A run that cannot
+// be read back keeps its identity and its owed revoke, due now; the run watcher then deletes that row without a
+// revoke, the stored run owning its identity until the undispatched sweep ends it.
+func TestAssistantStartWhoseStoredRunWasNotAcknowledged(t *testing.T) {
+	srv, owed, spy := assistantOwedFixture(t)
+	owed.set(func(o *assistantOwedStore) { o.lostAck = true })
+	if _, err := assistantOwedStart(srv); err == nil {
+		t.Fatal("a start whose insert answered an error succeeded")
+	}
+	var stored uuid.UUID
+	owed.set(func(o *assistantOwedStore) { stored = o.lost })
+	run, err := owed.govEscapeStore.GetRun(context.Background(), stored)
+	if got := spy.releases(); len(got) != 1 || got[0] != stored || err != nil || run.State != types.RunFailed || owed.holds(stored) {
+		t.Fatalf("a stored run's start: releases %v, run %s %v, row kept %v; want run %s revoked once, FAILED, and its row deleted",
+			got, run.State, err, owed.holds(stored), stored)
+	}
+
+	owed.set(func(o *assistantOwedStore) { o.readBack = errors.New("database unreachable") })
+	if _, err := assistantOwedStart(srv); err == nil {
+		t.Fatal("a start whose insert answered an error succeeded")
+	}
+	var unread uuid.UUID
+	owed.set(func(o *assistantOwedStore) { unread = o.lost })
+	rows := owed.owed()
+	if r, ok := rows[unread]; unread == stored || len(spy.releases()) != 1 || !ok || r.due.After(owed.clock()) {
+		t.Fatalf("a run not read back: releases %v, rows %v; want no new release and run %s owed, due now", spy.releases(), rows, unread)
+	}
+	if err := srv.sweepPendingIdentityRevokes(context.Background()); err != nil {
+		t.Fatalf("the sweep: %v", err)
+	}
+	run, err = owed.govEscapeStore.GetRun(context.Background(), unread)
+	if len(spy.releases()) != 1 || owed.holds(unread) || err != nil || run.State != types.RunPending {
+		t.Fatalf("after the sweep: releases %v, row kept %v, run %s %v; want no new release, the row deleted and the run left PENDING",
+			spy.releases(), owed.holds(unread), run.State, err)
 	}
 }

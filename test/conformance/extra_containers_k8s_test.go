@@ -56,6 +56,7 @@ func testExtraContainerReachesOnlyTheProxy(t *testing.T, r runner.Runner, agentI
 		if err != nil {
 			t.Fatalf("CreateSandbox (%s): %v", what, err)
 		}
+		checkClass(t, cs, ns, suiteRuntimes(), spec, sb)
 		t.Cleanup(func() {
 			stopCtx, stop := context.WithTimeout(context.Background(), time.Minute)
 			defer stop()

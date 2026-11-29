@@ -1008,3 +1008,85 @@ func TestAzureKV_PurgeConformance(t *testing.T) {
 	s := storeMode(t, throwawayDB(t), newFakeStore(t, newFakeKV(t)), nil)
 	secretstoretest.RunPurgeConformance(t, func(*testing.T) secretstore.Store { return s }, func(t *testing.T) int { return drift(t, s) })
 }
+
+// A save whose earlier version cannot be disabled still serves the new value:
+// the row must name it and its revision must move, or a writer holding the old
+// revision could still delete the new value.
+func TestStoreMode_DisableFailureAdvancesTheRevision(t *testing.T) {
+	pool := throwawayDB(t)
+	f := newFakeKV(t)
+	s := storeMode(t, pool, newFakeStore(t, f), nil)
+	ctx := t.Context()
+	if err := s.Put(ctx, "k", []byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	rev0, err := s.Revision(ctx, "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.after = func(r *http.Request) { // the PATCH after the new version is refused
+		if r.Method == http.MethodPut {
+			f.mu.Lock()
+			f.force, f.after = []int{http.StatusForbidden}, nil
+			f.mu.Unlock()
+		}
+	}
+	f.mu.Unlock()
+	if err := s.Put(ctx, "k", []byte("new")); !errors.Is(err, secretstore.ErrRowNotWritten) {
+		t.Fatalf("Put with the disable refused = %v; want ErrRowNotWritten", err)
+	}
+	if rev1, err := s.Revision(ctx, "k"); err != nil || rev1 == rev0 {
+		t.Fatalf("Revision after the partial save = (%q, %v); want one that differs from %q", rev1, err, rev0)
+	}
+	if v, err := s.Get(ctx, "k"); err != nil || string(v) != "new" {
+		t.Fatalf("Get = (%q, %v); want the new value", v, err)
+	}
+	if err := s.Delete(secretstore.WithIfRevision(ctx, rev0), "k"); !errors.Is(err, secretstore.ErrRevisionChanged) {
+		t.Fatalf("Delete with the old revision = %v; want ErrRevisionChanged", err)
+	}
+	if v, err := s.Get(ctx, "k"); err != nil || string(v) != "new" {
+		t.Fatalf("Get after the refused delete = (%q, %v); want the new value", v, err)
+	}
+}
+
+// The caller's context ending after the vault accepted the new value, while
+// the earlier version is being retired, must not leave the revision behind.
+func TestStoreMode_CancelAfterTheVaultAcceptsStillMovesTheRevision(t *testing.T) {
+	pool := throwawayDB(t)
+	f := newFakeKV(t)
+	s := storeMode(t, pool, newFakeStore(t, f), nil)
+	ctx := t.Context()
+	if err := s.Put(ctx, "k", []byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	rev0, err := s.Revision(ctx, "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	f.mu.Lock()
+	f.after = func(r *http.Request) { // the first PATCH: the PUT's reply has been read
+		if r.Method == http.MethodPatch {
+			f.mu.Lock()
+			f.after = nil
+			f.mu.Unlock()
+			cancel()
+		}
+	}
+	f.mu.Unlock()
+	_ = s.Put(cctx, "k", []byte("new")) // any outcome: the checks below are on what the row serves
+	if rev1, err := s.Revision(ctx, "k"); err != nil || rev1 == rev0 {
+		t.Fatalf("Revision after the cancelled save = (%q, %v); want one that differs from %q", rev1, err, rev0)
+	}
+	if v, err := s.Get(ctx, "k"); err != nil || string(v) != "new" {
+		t.Fatalf("Get = (%q, %v); want the new value", v, err)
+	}
+	if err := s.Delete(secretstore.WithIfRevision(ctx, rev0), "k"); !errors.Is(err, secretstore.ErrRevisionChanged) {
+		t.Fatalf("Delete with the old revision = %v; want ErrRevisionChanged", err)
+	}
+	if v, err := s.Get(ctx, "k"); err != nil || string(v) != "new" {
+		t.Fatalf("Get after the refused delete = (%q, %v); want the new value", v, err)
+	}
+}

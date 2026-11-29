@@ -106,10 +106,13 @@ For incident response or offboarding:
 4. End existing access with `wardyn run kill <run-id>` and verify teardown
    succeeded.
    - Include operator-owned runs reached through an admin override.
-   - Key
-     deletion prevents new authentication and new `session` or `direct-tcpip`
-     channels on an established connection; an already-open shell, transfer or
-     forward continues until it closes or the run is torn down.
+   - Key deletion refuses new authentication, and new `session` or `direct-tcpip`
+     channels, at once. An established connection is checked again at every
+     keepalive (30 seconds) and closed at the first one after its key is gone,
+     which ends its open shell, transfer or forward.
+   - While the key store cannot be read, the connection stays up until the
+     site's session budget is spent, then closes. Killing the run is still how to
+     stop the work running in it.
 5. Erase the person's stored credentials with
    `DELETE /api/v1/people/{principal}/credentials` and follow the
    [workspace and drive offboarding procedure](operations/ownership-and-offboarding.md).
@@ -318,6 +321,10 @@ Rules, enforced by the CLI (the gateway only relays bytes) and not overridable:
 
 Interactive runs, background-only runs, exec-less (krun) runtimes and deployments without an SSH gateway, or whose operator left `sftp` out of `WARDYN_SSH_CHANNELS` (the sync follows it), refuse `local_folder` (`local_folder_unsupported`). A Linux VM sandbox is held and synced the same way, through its guest agent ([Linux VM sandboxes](operations/linux-vm-sandboxes.md#what-a-run-gets)).
 
+On Kubernetes, while a run holds its agent, a sync is refused unless its folder is on a volume the agent's container will mount. Those are the work folder (`/home/agent/work`) of a run with a disk size (`disk_mib`), and drives. A refused sync of the held folder fails the run at once. A Kubernetes runner older than 0.11.0 still copies the folder where the agent never sees it.
+
+`rsync`, `scp` and `wardyn run exec` are not checked this way; before the agent starts, copy with `wardyn sync`.
+
 `rsync` works too, over `wardyn run ssh --config`'s `Host` block; add `--chmod=F644,D755` to pull. It applies none of the conflict, collision or size rules, so prefer `wardyn sync --pull`:
 
 ```sh
@@ -428,12 +435,15 @@ ssh <host> 'mkdir -p ~/.mutagen && ln -sfn ~/.mutagen .mutagen'
 >
 > So work done over those paths leaves no session evidence — do not present Remote-SSH as the recommended developer path without saying so.
 >
-> The interactive SSH **shell** *is* recorded through the browser terminal's same masking pipeline, but an unregistered secret can remain in cleartext. There is **no delete-one route**. Recordings go by age-based retention (default: keep forever), or all of one person's at once by person erasure with the `recordings` scope ([OPERATIONS.md § Erasing a person](OPERATIONS.md#erasing-a-person)).
+> The interactive SSH **shell** *is* recorded, when the run's recording is on and the server has a recording store, through the browser terminal's same masking pipeline, but an unregistered secret can remain in cleartext. There is **no delete-one route**. Recordings go by age-based retention (default: keep forever), or all of one person's at once by person erasure with the `recordings` scope ([Erasing a person in OPERATIONS.md](OPERATIONS.md#erasing-a-person)).
 
-- Every SSH **shell** session (`ssh <run-id>@host`, no subsystem/forward) is
+- An SSH **shell** session (`ssh <run-id>@host`, no subsystem/forward) is
   recorded exactly like the browser terminal: same tmux session, same masked
-  live recorder (`internal/secretmask`), same asciicast pipeline.
-- It appears in the run page's Recording tab. Its key starts with `ssh-`, where a browser attach uses a bare session UUID.
+  live recorder (`internal/secretmask`), same asciicast pipeline. Nothing is
+  recorded when the server has no recording store, when the run's recording
+  is off ([`recording`](POLICIES.md#recording)), or for the harness sign-in
+  run, which prints a credential.
+- A recorded one appears in the run page's Recording tab. Its key starts with `ssh-`, where a browser attach uses a bare session UUID.
 - `sftp`/`-L` traffic
   is binary protocol data, not terminal output, and is never recorded (masking
   and asciicast framing both assume text; recording binary transfer bytes
@@ -540,6 +550,7 @@ ssh <host> 'mkdir -p ~/.mutagen && ln -sfn ~/.mutagen .mutagen'
   console session is in the user view (member mode) can register a key; it is
   stored with `capped = true` (migration `0070_ssh_key_view_capped`) and role
   `user`.
+  - A key registered with a CLI sign-in's access token is capped the same way.
   - A capped key never gains the admin override: the sign-in re-stamp
     (`RefreshSSHKeyRoles`) refreshes its `role_checked_at` but leaves its role
     `user`, the database refuses a capped row that reads `admin`.

@@ -112,6 +112,10 @@ type mcpCalls struct {
 	// declined is, by call hash, the approval a person declined for the call. A decline holds for
 	// the run whatever operation key the call is sent with next, so a new key does not ask again.
 	declined map[string]uuid.UUID
+	// decideHook, when set, runs just before every admission (admit, admitKept, admitCall) or claimCall takes
+	// mu, with the approval being claimed (uuid.Nil for an admission). Tests only, to record a decline exactly
+	// before the decision; nil in a running proxy.
+	decideHook func(claiming uuid.UUID)
 }
 
 // mcpCallKey is one call key's state: its current approval, if any, and the approvals already
@@ -119,32 +123,76 @@ type mcpCalls struct {
 // the key is still waiting, since that call may yet read a delayed answer naming it. A gate call in
 // flight counts the same: its raise may be answered late with an approval already spent. Once no
 // call of the key waits and no gate call is in flight, no answer can arrive, so the set is dropped.
+// It also holds the rows its calls raised for themselves (own); a no from any of them is the key's for the run (update).
 type mcpCallKey struct {
 	id    uuid.UUID     // the current approval; uuid.Nil when there is none
 	state approvalState // what id came to: apPending, apApproved or apDenied
-	live  int           // calls of this key holding a waiting slot
-	gates int           // gate calls of this key in flight (gateEnter), which hold no waiting slot
-	spent map[uuid.UUID]bool
+	// own is the other approvals a call of this key raised for itself (install), by what the proxy has read of
+	// each: apPending until an answer is read, apApproved once a yes is read (its raiser's to claim, once). A row
+	// leaves only on an answer the proxy read: a no for the run (it becomes key's), a claimed yes, a spent once-no,
+	// or a close. An undecided row outlives its waiter (tidy), and no yes of key is sent until it is read
+	// (unreadOther).
+	own map[uuid.UUID]approvalState
+	// raising is the raises of this key in flight, each holding room for one own row (reserve).
+	raising int
+	live    int // calls of this key holding a waiting slot
+	gates   int // gate calls of this key in flight (gateEnter), which hold no waiting slot
+	spent   map[uuid.UUID]bool
 }
 
 // admit files key and takes a waiting slot. A call whose current approval is approved spends it
 // here, in the same step, and comes back apApproved to send; a declined one comes back apDenied.
 // Neither takes a slot. One that cannot wait comes back with why. A pending call comes back with
-// the approval to rejoin; one with no current approval with none.
-func (c *mcpCalls) admit(key string) (uuid.UUID, approvalState, string) { return c.admitAs(key, true) }
+// the approval to rejoin; one with no current approval with none. Another approval of key still undecided
+// keeps an approved one from being spent or passed here: the call takes a waiting slot like a pending one and
+// comes back with that approval to rejoin, so its poll reads the others before it is sent.
+func (c *mcpCalls) admit(key string) (uuid.UUID, approvalState, string) {
+	return c.admitAs(key, "", true)
+}
 
 // admitKept is admit for a table whose answers hold for the run (host rule holds, host_call_hold.go):
 // an approved key is passed without being spent, so it stays approved.
 func (c *mcpCalls) admitKept(key string) (uuid.UUID, approvalState, string) {
-	return c.admitAs(key, false)
+	return c.admitAs(key, "", false)
 }
 
-func (c *mcpCalls) admitAs(key string, spendApproved bool) (uuid.UUID, approvalState, string) {
+// admitCall is admit for an approve_each MCP call whose hash is hash: a call a person declined for the run
+// comes back apDenied with that decline, decided in the same step that spends an approved key, so a decline
+// recorded before the decision always holds.
+func (c *mcpCalls) admitCall(key, hash string) (uuid.UUID, approvalState, string) {
+	return c.admitAs(key, hash, true)
+}
+
+// claimCall is claimAs for an approve_each MCP call whose hash is hash, decided in one step with the call's
+// run-wide decline: a call a person declined is refused with that decline's id and spends nothing; else
+// claimLocked's answer.
+func (c *mcpCalls) claimCall(key, hash string, id uuid.UUID, read map[uuid.UUID]bool) (uuid.UUID, mcpVerdict) {
+	c.beforeDecide(id)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if did, ok := c.declined[hash]; ok && hash != "" {
+		return did, verdictNo
+	}
+	return c.claimLocked(key, id, read)
+}
+
+// beforeDecide runs decideHook, when set.
+func (c *mcpCalls) beforeDecide(claiming uuid.UUID) {
+	if c.decideHook != nil {
+		c.decideHook(claiming)
+	}
+}
+
+func (c *mcpCalls) admitAs(key, hash string, spendApproved bool) (uuid.UUID, approvalState, string) {
+	c.beforeDecide(uuid.Nil)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if id, ok := c.declined[hash]; ok && hash != "" {
+		return id, apDenied, ""
+	}
 	k := c.byKey[key]
 	switch {
-	case k != nil && k.id != uuid.Nil && k.state == apApproved:
+	case k != nil && k.id != uuid.Nil && k.state == apApproved && !unreadOther(k, nil, k.id):
 		id := k.id
 		if spendApproved {
 			c.spend(key, k)
@@ -180,29 +228,22 @@ func (c *mcpCalls) leave(key string) {
 	}
 }
 
-// tidy drops the spent set once no call of key waits or is in the gate, and the key once nothing is left of it.
+// tidy drops the spent set once no call of key waits or is in the gate, and with it every own row whose yes was
+// read (nobody is left to claim it). An undecided own row stays, and so does key while it has one: a no on it
+// must still be read. Key goes once nothing is left of it.
 func (c *mcpCalls) tidy(key string, k *mcpCallKey) {
 	if k.live > 0 || k.gates > 0 {
 		return
 	}
 	k.spent = nil
-	if k.id == uuid.Nil {
+	for id, st := range k.own {
+		if st != apPending {
+			delete(k.own, id)
+		}
+	}
+	if k.id == uuid.Nil && len(k.own) == 0 {
 		delete(c.byKey, key)
 	}
-}
-
-// claim spends approval id on key, which the caller has read is approved: true for exactly one
-// caller, which then sends the call. Only key's current approval can be claimed, so an answer
-// about any other id (spent, superseded or never installed) sends nothing.
-func (c *mcpCalls) claim(key string, id uuid.UUID) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	k := c.byKey[key]
-	if k == nil || id == uuid.Nil || k.id != id || k.state == apDenied {
-		return false
-	}
-	c.spend(key, k)
-	return true
 }
 
 // spend uses key's current approval: it is remembered as spent while a call of key waits, and
@@ -216,36 +257,56 @@ func (c *mcpCalls) spend(key string, k *mcpCallKey) {
 	c.tidy(key, k)
 }
 
-// install files a newly raised approval and says which approval the caller waits on: the new one
-// when key has no current approval, else the current one (a request for this exact call is
-// already open), and uuid.Nil when id was already spent (a raise answered late with a row that was
-// since used), so the caller asks again.
+// install files a newly raised approval and returns it, the one the caller waits on: as key's current
+// approval when key has none, else as the caller's own beside the current one, so a call never waits on or
+// spends a row another call raised. uuid.Nil when id was already spent (a raise answered late with a row
+// that was since used), so the caller asks again.
 func (c *mcpCalls) install(key string, id uuid.UUID) uuid.UUID {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	k := c.byKey[key]
 	switch {
-	case k == nil || k.spent[id]:
+	case k == nil || id == uuid.Nil || k.spent[id]:
 		return uuid.Nil
 	case k.id == uuid.Nil:
 		k.id, k.state = id, apPending
+		delete(k.own, id) // a row filed as own that becomes current leaves own
+	case k.id != id:
+		if k.own == nil {
+			k.own = map[uuid.UUID]approvalState{}
+		}
+		k.own[id] = apPending
 	}
-	return k.id
+	return id
 }
 
-// update stores what key's current approval came to, and only that one: an answer about any
-// other id changes nothing. apNone (closed undecided) clears it, so the next call asks again.
+// update stores what an approval of key came to. A no from any row of key (its current one, or one a call
+// raised for itself) becomes key's for the run, over a yes or a pending row, and nothing displaces a no: every
+// later call of key is refused naming it, and the own rows are dropped. For an own row, a yes is recorded as
+// read (its raiser's to claim) and a close drops it. For the current row, apNone (closed undecided) clears it,
+// so the next call asks again. A yes for the run is kept by keep. An answer about any other id changes nothing.
 func (c *mcpCalls) update(key string, id uuid.UUID, state approvalState) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	k := c.byKey[key]
-	if k == nil || k.id != id || id == uuid.Nil {
+	switch {
+	case k == nil || id == uuid.Nil || k.state == apDenied:
 		return
+	case state == apDenied && (k.id == id || k.own[id] != apNone): // a no from any row of key is key's, over a yes
+		k.id, k.state, k.own = id, apDenied, nil
+	case k.id != id:
+		switch {
+		case k.own[id] == apNone:
+		case state == apNone:
+			delete(k.own, id)
+		case state == apApproved:
+			k.own[id] = apApproved
+		}
+	case state == apNone:
+		k.id, k.state = uuid.Nil, apNone
+	default:
+		k.state = state
 	}
-	if state == apNone {
-		k.id = uuid.Nil
-	}
-	k.state = state
 	c.tidy(key, k)
 }
 
@@ -436,12 +497,7 @@ func buildMCPCall(id, name []byte, s types.MCPCallScope, progress []byte) []byte
 // pending for it) and waits on the open request up to the harness's window.
 func (x *mcpExchange) awaitCall(w http.ResponseWriter, c approveEachCall) {
 	calls, key := &x.p.mcp.calls, mcpTableKey(c.scope)
-	if id, ok := calls.declinedAs(c.scope.CallSHA256); ok {
-		x.record(egress.Deny, ruleSourceMCPApprovalDenied, id, "a declined call, refused for the run")
-		writeToolError(w, c.id, mcpCallDeclinedText)
-		return
-	}
-	id, state, why := calls.admit(key)
+	id, state, why := calls.admitCall(key, c.scope.CallSHA256)
 	switch {
 	case state == apApproved: // admit spent it for this call
 		x.forwardApproved(w, c, id)
@@ -471,6 +527,7 @@ func (x *mcpExchange) awaitCall(w http.ResponseWriter, c approveEachCall) {
 	} else if id = x.ask(ctx, w, c); id == uuid.Nil {
 		return
 	}
+	settle := calls.settler(key, c.scope.CallSHA256, false)
 	tick := time.NewTicker(holdPollInterval)
 	defer tick.Stop()
 	for {
@@ -480,9 +537,18 @@ func (x *mcpExchange) awaitCall(w http.ResponseWriter, c approveEachCall) {
 			switch ar.State {
 			case types.ApprovalApproved:
 				calls.update(key, id, apApproved)
-				if calls.claim(key, id) {
+				did, v := calls.claimCall(key, c.scope.CallSHA256, id, x.p.readOthers(ctx, calls, key, id, settle))
+				if v == verdictSend {
 					x.forwardApproved(w, c, id)
 					return
+				}
+				if v == verdictNo { // a no for the run came first
+					x.record(egress.Deny, ruleSourceMCPApprovalDenied, did, "a declined call, refused for the run")
+					writeToolError(w, c.id, mcpCallDeclinedText)
+					return
+				}
+				if v == verdictUnread {
+					break // another approval of this call could not be read: read it again on the next tick
 				}
 				if c.scope.OperationKey != "" {
 					// A keyed call (its own key, or send once's): the call that took it holds this call's key and is
@@ -525,6 +591,18 @@ func (x *mcpExchange) awaitCall(w http.ResponseWriter, c approveEachCall) {
 // ask raises the call's approval and returns the one to wait on (install); uuid.Nil when it could
 // not, the refusal already answered. A raise answered with an approval already spent asks once more.
 func (x *mcpExchange) ask(ctx context.Context, w http.ResponseWriter, c approveEachCall) uuid.UUID {
+	calls, key := &x.p.mcp.calls, mcpTableKey(c.scope)
+	if no, ok := x.p.reserveRow(ctx, calls, key, calls.settler(key, c.scope.CallSHA256, false)); !ok {
+		if no != uuid.Nil { // a read of the full key's rows found a no for the run
+			x.record(egress.Deny, ruleSourceMCPApprovalDenied, no, "a declined call, refused for the run")
+			writeToolError(w, c.id, mcpCallDeclinedText)
+			return uuid.Nil
+		}
+		x.record(egress.Deny, ruleSourceMCPApprovalRefused, uuid.Nil, mcpCallBusyText)
+		writeToolError(w, c.id, mcpCallBusyText)
+		return uuid.Nil
+	}
+	defer calls.release(key)
 	for range 2 {
 		id, err := x.raise(ctx, c.scope, uuid.Nil)
 		var refused *raiseRefusedError
@@ -544,6 +622,14 @@ func (x *mcpExchange) ask(ctx context.Context, w http.ResponseWriter, c approveE
 		}
 		if got := x.p.mcp.calls.install(mcpTableKey(c.scope), id); got != uuid.Nil {
 			return got
+		}
+		if c.scope.OperationKey != "" {
+			// A keyed call whose raise named an approval already spent: the call that spent it holds this call's key
+			// and is the only one that may send this operation, so asking again would put a second request in front
+			// of a person for an operation that is already sent.
+			x.record(egress.Deny, ruleSourceMCPApprovalSent, id, "an identical call waiting at the same time took the approval")
+			writeToolError(w, c.id, fmt.Sprintf(mcpCallTakenTogetherText, id))
+			return uuid.Nil
 		}
 	}
 	x.record(egress.Deny, ruleSourceMCPApprovalRefused, uuid.Nil, "the request for an approval named one already used")

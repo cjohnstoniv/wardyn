@@ -121,5 +121,14 @@ STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 cp "$BINARY" "$STAGE/wardyn-runnerd"
 chmod 0755 "$STAGE/wardyn-runnerd"
+# setup installs the macOS VM helpers it finds beside its own binary, which is this staged copy, so stage them too.
+for helper in wardyn-macvm wardyn-guest-agent; do
+  if [ -f "$(dirname "$BINARY")/$helper" ]; then
+    cp "$(dirname "$BINARY")/$helper" "$STAGE/$helper"
+    chmod 0755 "$STAGE/$helper"
+  elif [ "$(uname -s)" = Darwin ]; then
+    echo "install.sh: $helper is not beside $BINARY, so this runner will offer no macOS VM. The helpers ship in wardyn-runnerd.pkg: install that package to add them." >&2
+  fi
+done
 
 "$STAGE/wardyn-runnerd" setup ${PASS[@]+"${PASS[@]}"}

@@ -560,3 +560,28 @@ func TestPG_AuditRetentionMarkMovesOnlyOnADrop(t *testing.T) {
 		t.Fatalf("mark after a drop = %d, %v; want it moved from %d", after, err, before)
 	}
 }
+
+// A month with no attached partition ends the runway: a partition far ahead must not make the months short of
+// it read as healthy, since an audit write into the missing month has nowhere to go.
+func TestPG_AuditPartitionsAheadStopsAtTheFirstMissingMonth(t *testing.T) {
+	c := newRetChain(t)
+	ctx := context.Background()
+	pg := store.NewPG(c.pool)
+
+	ahead, err := pg.AuditPartitionsAhead(ctx)
+	if err != nil || ahead < 11 || ahead > 12 {
+		t.Fatalf("before the detach: ahead = %d, %v; want 12 (11 if a month turned over mid-test)", ahead, err)
+	}
+
+	name := scalar[string](t, c.pool, `SELECT e->>'name' FROM audit_partition_meta m, jsonb_array_elements(m.manifest) e
+		WHERE (e->>'lo')::timestamptz = (date_trunc('month', now() AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC'`)
+	c.exec(t, `ALTER TABLE audit_events DETACH PARTITION `+name)
+
+	if ahead, err := pg.AuditPartitionsAhead(ctx); err != nil || ahead != 0 {
+		t.Fatalf("with next month's partition detached: ahead = %d, %v; want 0", ahead, err)
+	}
+	st, err := pg.AuditRetentionStatus(ctx)
+	if err != nil || st.MonthsAhead != 0 {
+		t.Fatalf("with next month's partition detached: MonthsAhead = %d, %v; want 0", st.MonthsAhead, err)
+	}
+}

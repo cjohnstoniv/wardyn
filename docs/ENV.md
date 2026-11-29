@@ -319,7 +319,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_GIT_PAT_BROKER_OFF_REFUSED` | bool | `false` | 0.10.0: while `WARDYN_GIT_PAT_BROKER` is `off`, refuse a PAT in the sandbox on operators' runs too; a member's run is refused it either way (flag `-git-pat-broker-off-refused`). [Details](#wardyn_git_pat_broker) |
 | `WARDYN_MULTI_AGENT_TASKS` | bool | `false` | 0.10.0: a background agent task may run several agents in one sandbox, each on its own `tools[].task`. Off, such a request is `422` `multi_agent_tasks_off`. Needs a 0.10.0 harnesses image ([sdk.md](sdk.md#several-agents-in-one-background-run); flag `-multi-agent-tasks`) |
 | `WARDYN_PROXY_RESPONSE_SCRUB` | bool | `false` | 0.10.0 switch: each run's proxy replaces a credential it added with `<secret-hidden>` when a response echoes it, in headers and body on intercepted and brokered routes (flag `-proxy-response-scrub`). On a stream, an event's last bytes can arrive with the next |
-| `WARDYN_PUSH_HOLD_REMOVALS` | bool | `false` | 0.10.4 switch: a GitHub or Azure DevOps push that removes a `require_review_paths` file from a branch it updates is held like one that changes it (flag `-push-hold-removals`). Off, a removal is not held |
+| `WARDYN_PUSH_HOLD_REMOVALS` | bool | `true` | A GitHub or Azure DevOps push that removes a `require_review_paths` file from a branch it updates is held like one that changes it, or refused on an unattended run unless `hold_unattended` is `hold` (flag `-push-hold-removals`). `false` stops it; see POLICIES.md |
 | `WARDYN_PUSH_HOLD_CANONICAL_REPOS` | bool | `false` | 0.10.0 switch: a held `git_pat` push to github.com names its repository lowercased and without `.git`, so one admin decision covers every spelling (flag `-push-hold-canonical-repos`). Other forges keep the spelling git sent |
 | `WARDYN_ENV_SECRET_PLACEHOLDERS` | bool | `false` | 0.10.0 switch: an `env_secret` grant whose scope names a `host` gets a placeholder in its variable, which the run's proxy fills in the `Authorization` header to that host. [POLICIES.md](POLICIES.md#env_secret) has the limits (flag `-env-secret-placeholders`) |
 | `WARDYN_FILE_SECRET_PLACEHOLDERS` | bool | `false` | 0.10.0 switch: the same for a `file_secret` grant whose scope names a `host`: the file holds the placeholder (flag `-file-secret-placeholders`) |
@@ -409,6 +409,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_CLI_FILE_STORE` | bool | `true` | lets a computer with no keychain keep its CLI sign-in in a file only its owner can read, capped at 7 days; `false` refuses those sign-ins (flag `-cli-file-store`). [Details](#wardyn_cli_file_store) |
 | `WARDYN_CLI_SESSION_TTL` | duration | (unset = 30 days) | how long a CLI sign-in lasts from approval, however often it renews; `1h` to `2160h` (90 days) (flag `-cli-session-ttl`). [Details](#wardyn_cli_session_ttl) |
 | `WARDYN_CLI_SESSION_IDLE` | duration | (unset = 7 days) | ends a CLI sign-in that has not renewed for this long; at most the TTL (flag `-cli-session-idle`). [Details](#wardyn_cli_session_idle) |
+| `WARDYN_CLI_SIGN_IN_REQUIRE_CODE` | bool | `false` | approving a CLI sign-in needs the code the terminal shows typed on the approve page, which then does not show it (flag `-cli-sign-in-require-code`). |
 | `WARDYN_ROLE_STAMP_TTL` | duration | (unset = off) | the oldest an API token's or console session's role stamp may be (flag `-role-stamp-ttl`); an older stamp sends the owner through sign-in again. Unset or `0` changes nothing. [Details](#wardyn_role_stamp_ttl) |
 | `WARDYN_OIDC_SESSION_TTL` | duration | (unset = the ID token's expiry) | how long a console SSO session lasts from sign-in (flag `-oidc-session-ttl`); unset or `0` ends it at the ID token's expiry, about an hour on Entra ID. Boot refuses a negative value or one above `24h`. [Details](#wardyn_oidc_session_ttl) |
 | `WARDYN_OIDC_SESSION_RENEW_CAP` | duration | (unset = off) | renews a console session on console activity, never past this long after sign-in (flag `-oidc-session-renew-cap`). Unset or `0` changes nothing. Boot refuses a negative value or one above `24h`. [Details](#wardyn_oidc_session_renew_cap) |
@@ -922,8 +923,9 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 ### `WARDYN_K8S_AGENT_SANDBOX`
 
 - Experimental, off by default (`-tags k8s`). The agent pod is made by a [kubernetes-sigs/agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox) controller from a `Sandbox`; the proxy pod, Secret and NetworkPolicies stay Wardyn's.
-- Boot refuses when the cluster does not serve `agents.x-k8s.io/v1beta1`, when wardynd lacks a needed verb, under `wardyn-runnerd`, or beside `WARDYN_K8S_ALLOW_UNENFORCED_NETPOL` or `WARDYN_K8S_ACK_AMBIENT_DEFAULT_DENY`.
-- Tested with agent-sandbox v1.0.9 only. Setup, what it widens and what is not supported: [Kubernetes: the agent-sandbox backend](operations/kubernetes-agent-sandbox.md). Chart: `k8s.agentSandbox.*`.
+- Boot refuses under `wardyn-runnerd`, beside `WARDYN_K8S_ALLOW_UNENFORCED_NETPOL` or `WARDYN_K8S_ACK_AMBIENT_DEFAULT_DENY`, and when wardynd lacks a needed verb.
+- Boot also refuses when the cluster does not serve `agents.x-k8s.io/v1beta1` `sandboxes`. With a platform template set, it refuses too when the cluster does not serve `extensions.agents.x-k8s.io/v1beta1` `sandboxtemplates`. It warns when a group it reads also serves, or prefers, another version ([details](operations/kubernetes-agent-sandbox.md#when-the-api-changes)).
+- Tested with agent-sandbox v1.0.9 only, at CC1 and CC2 in CI ([supported versions](operations/kubernetes-agent-sandbox.md#supported-versions)). Setup, what it widens and what is not supported: [Kubernetes: the agent-sandbox backend](operations/kubernetes-agent-sandbox.md). Chart: `k8s.agentSandbox.*`.
 
 ### `WARDYN_K8S_AGENT_SANDBOX_KEEP`
 
@@ -1016,7 +1018,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Read once at boot.
 - A channel needs `id`, `type` (`webhook`, `teams`, `slack` or `smtp`) and, except for `smtp`, `url`.
 - `redact_requester` is an optional per-channel flag that omits the run owner from its messages.
-- Optional `routes` choose channels by approval `kinds` and leaf `profiles` ids through up to 5 ascending escalation `tiers` (`after`, `channels`, `notify` of `run_owner`, `profile_contact` or `unit_admins`).
+- Optional `routes` choose channels by approval `kinds` and leaf governance unit `units` ids (never names) through up to 5 ascending escalation `tiers` (`after`, `channels`, `notify` of `run_owner`, `profile_contact` or `unit_admins`).
 - `unit_admins` notifies user-subject unit-admin grants on the run's unit chain only; see OPERATIONS.
 - And boot refuses an unknown channel or kind, bad tiers, or `run_owner` on a redacting channel.
 - `hmac_secret` and `bearer_token` are optional and, like a URL carrying userinfo or a query, require `https://`.
@@ -1965,9 +1967,11 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
   - a run whose runner does not deliver managed files;
   - a run on an exec-less runtime its runner cannot vouch for (krun);
   - on Docker, a run whose image's USER is root, whose `/etc/chromium` is not root-owned or is writable by group or others, or whose image ships `/etc/chromium/policies`.
+  - on Kubernetes, a run whose image ships `/etc/chromium/policies/managed`, or in which `/`, `/etc`, `/etc/chromium` or `/etc/chromium/policies` is a link, is not root-owned, is writable by group or others, or is closed to the agent.
 - A macOS VM run is accepted at create and fails at dispatch with the lockdown's hint, every such run while the lockdown is on.
 - Runs already started when the switch turns on keep running without the policy. It binds runs dispatched after wardynd restarts with it.
-- On Kubernetes the policy is mounted read-only, but Wardyn does not check the image. An image whose `/etc/chromium` the agent's user can write lets the agent move the policy aside, and an image's own `/etc/chromium/policies/managed` is hidden, not refused.
+- On Kubernetes the policy is mounted read-only. Before the agent starts, a check reads the image's own directories with its `sh` and `ls`, so an image without them is refused too.
+- A Kubernetes runner from a 0.11.0 release candidate that predates the check delivers the policy without it, and a 0.10 runner refuses the run. A run kept before the upgrade is revived from its saved template and starts without the check until it is started fresh.
 - Any other value exits 2 at boot, and so does `WARDYN_BROWSER_POLICY_FILE` set while this is `off`. Not a secret, so it has no `_FILE` twin.
 
 ### `WARDYN_BROWSER_POLICY_FILE`
@@ -2780,6 +2784,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_URL` | string | `http://localhost:8080` | control plane URL the CLI dials, from OUTSIDE the daemon (flag `--url`); a permanent CLI-side alias, not a stale duplicate. [Details](#wardyn_url) |
 | `WARDYN_ADMIN_TOKEN` 🔒 | string | (unset) | admin bearer for CLI calls |
 | `WARDYN_TOKEN` 🔒 | string | (unset) | fallback source for the CLI's admin bearer ([`cmd/wardyn/main.go`](../cmd/wardyn/main.go)) — read by the CLI and by `wardyn-runnerd setup --claim` (your own personal API token), never by `wardynd` |
+| `WARDYN_ASSISTANT_TOKEN` 🔒 | string | (unset) | the `assistant` token `wardyn assistant tools` and `call` send when `--token` is not given ([`cmd/wardyn/assistant.go`](../cmd/wardyn/assistant.go)); never your sign-in or an admin token, and never read by `wardynd`. [The assistant](ASSISTANT.md#your-own-agent) |
 | `WARDYN_CLI_ALLOW_PLAINTEXT` | bool | `false` | silence the warning the CLI prints when the admin token would travel in cleartext (`http://` to a non-loopback wardynd). Advisory only — the call is never refused; set it when TLS terminates in front of the control plane |
 
 ### `wardyn doctor`

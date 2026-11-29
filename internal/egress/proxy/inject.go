@@ -471,6 +471,7 @@ func (e *injEntry) dropIfFinished(wf *reauthWorkflow) {
 
 // installHeader writes a hold's resolved credential onto the entry, taking reMu only for the write so the wait above holds no lock.
 func (i *injector) installHeader(e *injEntry, wf *reauthWorkflow, resolved types.ResolvedInjection) injectedHeader {
+	registerHeaderCredentialFor(i.maskKey, resolved.Value) // masked before any request can read it off the entry
 	e.reMu.Lock()
 	e.install(resolved, time.Now())
 	if e.reauth == wf {
@@ -478,7 +479,6 @@ func (i *injector) installHeader(e *injEntry, wf *reauthWorkflow, resolved types
 	}
 	h := e.header
 	e.reMu.Unlock()
-	registerHeaderCredentialFor(i.maskKey, resolved.Value)
 	return h
 }
 

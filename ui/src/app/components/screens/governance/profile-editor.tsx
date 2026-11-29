@@ -59,6 +59,8 @@ import { ProfileCeilingPolicy } from "./profile-ceiling-policy";
 import { ProfileRubric } from "./profile-rubric";
 import { UnitDeciders } from "./unit-deciders";
 import { UnitEgressCandidate } from "./unit-egress-candidate";
+import { DomainReasons, reasonsToSend, refusedEntries, sendsReasons } from "./domain-reasons";
+import { DOMAIN_REASONS } from "../../wardyn/copy/domain-reasons";
 import { DECIDERS } from "../../wardyn/copy/deciders";
 import type { GovernanceDeciders } from "../../../lib/api/deciders";
 
@@ -161,6 +163,14 @@ export function ProfileEditor({
   // the message alone — a frozen sentence would be less specific than what the
   // server already said.
   const [error, setError] = React.useState<{ title?: string; message: string } | null>(null);
+  // The written reasons for broad allowlist entries, and the entries the last refusal said need one.
+  const [reasons, setReasons] = React.useState<Record<string, string>>(() => ({ ...(profile?.domain_reasons ?? {}) }));
+  const [refused, setRefused] = React.useState<string[]>([]);
+  // The allowlist the reasons are keyed by: the overlay's for a composed profile, the ceiling's otherwise.
+  const allowlist: string[] = composed
+    ? Array.isArray(overlay.allowed_domains) ? (overlay.allowed_domains as string[]) : []
+    : ceiling?.ok ? (ceiling.spec.allowed_domains ?? []) : [];
+  const storedAllowlist: string[] = !profile ? [] : profile.overlay ? (profile.overlay.allowed_domains ?? []) : (profile.ceiling?.allowed_domains ?? []);
   // The AUTHORING daemon's disk-cap driver (§6.2) — read once, the same call
   // the /providers Storage tab makes, never a laptop's. Absent (older daemon,
   // no runner detected) reads as "can enforce": no warning, and so does every
@@ -268,6 +278,9 @@ export function ProfileEditor({
             ...(profile?.overlay ? { parent_id: null, overlay: null, overlay_limits: null } : {}),
             ...contactField,
           };
+      // The reasons are sent whole when there are any to keep or to clear; absent keeps the stored ones.
+      const toSend = reasonsToSend(allowlist, reasons);
+      if (sendsReasons(toSend, profile?.domain_reasons)) input.domain_reasons = toSend;
       const res = profile ? await api.updateProfile(profile.id, input) : await api.createProfile(input);
       onSaved(res.warnings);
     } catch (e) {
@@ -275,6 +288,7 @@ export function ProfileEditor({
         onSubmitted(e.change.diff?.notes ?? [], e.change);
         return;
       }
+      setRefused(refusedEntries(e));
       // A refusal the SERVER composed is rendered verbatim — it names the
       // failing leg, the grant, the host and the two TTLs, all of which a
       // frozen sentence would have had to drop (§7.4). SAVE_ERROR is for the
@@ -391,6 +405,17 @@ export function ProfileEditor({
         <p className="mt-2 text-xs text-muted-foreground">{GOV.GRADE_NOTE}</p>
           </>
         )}
+        <DomainReasons
+          owner={name.trim() || (profile?.name ?? "")}
+          placeholder={DOMAIN_REASONS.PLACEHOLDER_UNIT}
+          entries={allowlist}
+          stored={storedAllowlist}
+          storedReasons={profile?.domain_reasons ?? {}}
+          reasons={reasons}
+          refused={refused}
+          disabled={disabled}
+          onChange={setReasons}
+        />
       </section>
 
       <section id="governance-section-limits" className="mt-6 scroll-mt-4">

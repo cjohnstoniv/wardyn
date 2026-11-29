@@ -413,6 +413,31 @@ export function gatewayCallId(e: AuditEvent): string | null {
   return typeof id === "string" && CALL_ID.test(id) ? id : null;
 }
 
+// A whole partition export starts with its manifest line and ends with its footer line, as the CLI checks
+// (cmd/wardyn/audit_cmd.go partitionExportCheck). An empty 200 (a caller below the security tier) or a cut body is
+// not an archive, so nothing is handed to the browser. Only the two ends are read.
+export const EXPORT_NONE = "The server sent no archive: only a security operator is sent one.";
+export const EXPORT_INCOMPLETE =
+  "The archive does not start with its manifest line and end with its footer line, so it is incomplete. Nothing was saved.";
+const EXPORT_CHECK_BYTES = 64 << 10;
+const lineType = (line: string | undefined): string => {
+  try {
+    const t = (JSON.parse(line ?? "") as { type?: unknown }).type;
+    return typeof t === "string" ? t : "";
+  } catch {
+    return "";
+  }
+};
+async function exportIncomplete(blob: Blob): Promise<string | undefined> {
+  if (blob.size === 0) return EXPORT_NONE;
+  const head = await blob.slice(0, EXPORT_CHECK_BYTES).text();
+  const tail = await blob.slice(Math.max(0, blob.size - EXPORT_CHECK_BYTES)).text();
+  if (!tail.endsWith("\n")) return EXPORT_INCOMPLETE;
+  const first = head.split("\n", 1)[0];
+  const last = tail.slice(0, -1).split("\n").at(-1);
+  return lineType(first) === "manifest" && lineType(last) === "footer" ? undefined : EXPORT_INCOMPLETE;
+}
+
 export const audit = {
   // GET /api/v1/audit?run_id=&action=|action_prefix=   (all optional;
   // server-side filter — see parseAuditFilter, internal/api/audit.go). Either
@@ -464,6 +489,9 @@ export const audit = {
       const { message, reason } = await errEnvelope(res);
       throw new HttpError(res.status, message, reason);
     }
-    return res.blob();
+    const blob = await res.blob();
+    const missing = await exportIncomplete(blob);
+    if (missing) throw new Error(missing);
+    return blob;
   },
 };

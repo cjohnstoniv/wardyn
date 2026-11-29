@@ -691,14 +691,40 @@ func (s *Server) admitGovernanceMaxDepth(w http.ResponseWriter, r *http.Request,
 // person also passes while that portal is registered and its pin covers the run's unit, unless the run
 // carries a strict workspace or a pinned organisation component (portalPinHoldsOwner). The refusal names the arm
 // taken (owner_session or row_can_match), which a revive audits.
+//
+// p is the unit the run is placed in, nil for a run that needs none to be placed (no unit, or the Default unit a
+// restriction put it in). Every run first has its recorded workspaces and organisation components read
+// (runStrictPins): one that is gone refuses it, whoever owns it. A run launched governed also needs, for each strict
+// workspace and each organisation component with a unit pin it carries, a membership in that resource's unit or a
+// unit under it, on the same arm and, when p is set, on p's path, as at launch. A run launched ungoverned
+// (runLaunchedUngoverned) is held to no pin.
 func (s *Server) ownerMembershipRefusal(ctx context.Context, run types.AgentRun, p *ResolvedUnit) (*ownerRefusal, error) {
-	if p == nil {
+	// Before the exemption: a recorded resource that is gone refuses every run.
+	pins, gone, err := s.runStrictPins(ctx, run)
+	if err != nil || gone != nil {
+		return gone, err
+	}
+	if runLaunchedUngoverned(run) {
+		pins = nil
+	}
+	if p == nil && len(pins) == 0 {
 		return nil, nil
 	}
-	path := make(map[uuid.UUID]bool, len(p.Chain))
-	for _, l := range p.Chain {
-		path[l.ID] = true
+	var byID map[uuid.UUID]types.GovernanceUnit
+	if len(pins) > 0 {
+		units, err := s.unitOutlines(ctx)
+		if err != nil {
+			return nil, err
+		}
+		byID = unitsByID(units)
 	}
+	path := map[uuid.UUID]bool{}
+	if p != nil {
+		for _, l := range p.Chain {
+			path[l.ID] = true
+		}
+	}
+	counts := membershipCounts(p, path, byID, pins)
 	arm := "row_can_match"
 	found := false
 	if sub := oidcHumanFromContext(ctx); sub != "" && sub == run.CreatedBy && !oidcGroupsTruncatedFromContext(ctx) {
@@ -715,7 +741,7 @@ func (s *Server) ownerMembershipRefusal(ctx context.Context, run types.AgentRun,
 				return nil, err
 			}
 			for _, m := range activeMemberships(ms) {
-				found = found || path[m.Unit.ID]
+				found = found || counts(m.Unit.ID)
 			}
 		}
 	}
@@ -725,10 +751,10 @@ func (s *Server) ownerMembershipRefusal(ctx context.Context, run types.AgentRun,
 			return nil, err
 		}
 		for _, m := range rows {
-			found = found || (path[m.UnitID] && membershipCanMatchOwner(m, run))
+			found = found || (counts(m.UnitID) && membershipCanMatchOwner(m, run))
 		}
 	}
-	if !found {
+	if !found && p != nil {
 		held, err := s.portalPinHoldsOwner(ctx, run, path)
 		if err != nil {
 			return nil, err
@@ -738,8 +764,36 @@ func (s *Server) ownerMembershipRefusal(ctx context.Context, run types.AgentRun,
 	if found {
 		return nil, nil
 	}
-	return &ownerRefusal{status: http.StatusConflict, reason: reasonUnitMembershipGone, arm: arm,
-		msg: fmt.Sprintf("the run's owner is no longer a member of %q, the unit this run was launched in; start a new run", p.Name)}, nil
+	return &ownerRefusal{status: http.StatusConflict, reason: reasonUnitMembershipGone, arm: arm, msg: ownerMembershipMsg(p, pins)}, nil
+}
+
+// membershipCounts is the test ownerMembershipRefusal puts each membership's unit to: it counts on the run's path
+// (when it has a unit) and at or below every strict pin, as at launch (strictPinCandidates keeps a candidate only at
+// or below each pin).
+func membershipCounts(p *ResolvedUnit, path map[uuid.UUID]bool, byID map[uuid.UUID]types.GovernanceUnit, pins []uuid.UUID) func(uuid.UUID) bool {
+	return func(unit uuid.UUID) bool {
+		if p != nil && !path[unit] {
+			return false
+		}
+		for _, pin := range pins {
+			if !onPath(byID, unit, pin) {
+				return false
+			}
+		}
+		return true
+	}
+}
+
+// ownerMembershipMsg is the refusal's sentence: it names the unit the run was launched in when it has one, and the
+// strict workspace or pinned component whose unit is also needed when the run carries one.
+func ownerMembershipMsg(p *ResolvedUnit, pins []uuid.UUID) string {
+	switch {
+	case p != nil && len(pins) == 0:
+		return fmt.Sprintf("the run's owner is no longer a member of %q, the unit this run was launched in; start a new run", p.Name)
+	case p != nil:
+		return fmt.Sprintf("the run's owner is no longer a member of %q, the unit this run was launched in, at or below the unit of a strict workspace or pinned component this run uses; start a new run", p.Name)
+	}
+	return "the run's owner holds no membership in the unit of a strict workspace or pinned component this run uses, or a unit under it; start a new run"
 }
 
 // membershipCanMatchOwner is whether row could match the run's owner, known only by the run row. A

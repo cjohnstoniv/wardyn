@@ -36,11 +36,12 @@ vi.mock("../../../lib/api/policies", async () => {
   return { ...actual, policies: { ...actual.policies, getDefaultPolicy: () => getDefaultPolicyMock() } };
 });
 vi.mock("../../../lib/api/user-types", () => ({ userTypes: { listUserTypes: () => Promise.resolve([]) } }));
-// The assistant is ready, so the door is a link.
-vi.mock("../../../lib/api/assistant", () => ({ assistant: { getMyAssistant: () => Promise.resolve({ state: "ready" }) } }));
+// The assistant is ready unless a test says otherwise, so the door is a link.
+const getMyAssistantMock = vi.fn();
+vi.mock("../../../lib/api/assistant", () => ({ assistant: { getMyAssistant: () => getMyAssistantMock() } }));
 
 import type { GovernanceUnit, GovernanceSnapshot } from "../../../lib/api/governance";
-import { GOVERNANCE as GOV } from "../../../lib/governance-copy";
+import { CHANGES, GOVERNANCE as GOV } from "../../../lib/governance-copy";
 import { composerHref } from "../../../lib/composer-url";
 import { ASSISTANT } from "../../wardyn/copy/assistant";
 import { OperatorProvider } from "../../wardyn/operator-context";
@@ -70,7 +71,10 @@ function renderScreen() {
   );
 }
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  vi.clearAllMocks();
+  getMyAssistantMock.mockResolvedValue({ state: "ready" });
+});
 
 describe("GovernanceScreen: the Draft with AI door and the profile being edited", () => {
   it("offers no door with no profile open, and that profile's own draft once its editor is open", async () => {
@@ -80,5 +84,19 @@ describe("GovernanceScreen: the Draft with AI door and the profile being edited"
     expect(screen.queryByRole("link", { name: ASSISTANT.DRAFT_WITH_AI })).toBeNull();
     await userEvent.click(await screen.findByRole("button", { name: `${GOV.EDIT} ${PLATFORM.name}` }));
     expect(await door()).toHaveAttribute("href", composerHref({ kind: "unit", id: PLATFORM.id }));
+  });
+});
+
+// With the assistant off or the kind never sent, Draft with AI is shut, linkless and says why.
+describe("GovernanceScreen: Draft with AI", () => {
+  it.each([
+    [{ state: "off" }, ASSISTANT.OFF],
+    [{ state: "ready", never_sent_kinds: ["governance_unit"] }, ASSISTANT.KIND_NEVER_SENT(CHANGES.KIND.governance_unit)],
+  ])("answer %j gives the door %s", async (answer, want) => {
+    getMyAssistantMock.mockResolvedValue(answer);
+    renderScreen();
+    expect(await screen.findByText(want)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: ASSISTANT.DRAFT_WITH_AI })).toBeDisabled();
+    expect(screen.queryByRole("link", { name: ASSISTANT.DRAFT_WITH_AI })).toBeNull();
   });
 });

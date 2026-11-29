@@ -129,7 +129,7 @@
 - `wardyn-signin browser` takes only `--headless` and start URLs, in every deployment, and starts Chromium with a fixed environment.
 - A browser the agent starts itself can still open a debugging port on the sandbox's own loopback. Nothing outside the sandbox reaches it except Wardyn's ticketed forwarders. An agent that can run its own code can start a browser that ignores the policy file, so the run's network policy stays the wall.
 - A Linux VM guest refuses the policy when a directory above it is not root-owned or is writable by others. A Linux VM guest that allows unprivileged user namespaces lets a process mount over the policy directory in a namespace of its own. Set `user.max_user_namespaces=0` in the guest image to close that.
-- Who is refused, and the Kubernetes limit: [`WARDYN_BROWSER_LOCKDOWN`](ENV.md#wardyn_browser_lockdown) and [`WARDYN_BROWSER_POLICY_FILE`](ENV.md#wardyn_browser_policy_file).
+- Who is refused on each substrate: [`WARDYN_BROWSER_LOCKDOWN`](ENV.md#wardyn_browser_lockdown) and [`WARDYN_BROWSER_POLICY_FILE`](ENV.md#wardyn_browser_policy_file).
 
 ## Diagnosing a blocked request
 

@@ -60,6 +60,25 @@ type sidecarResponse struct {
 	Findings []sidecarFinding `json:"findings"`
 }
 
+// maxSidecarType bounds the finding type a detector service names.
+const maxSidecarType = 64
+
+// sidecarType is a detector service's finding type as the finding's detector name keeps it: the type itself
+// when it is 1 to maxSidecarType characters, each an ASCII letter, digit, '_', '.' or '-' (the shape of an
+// entity label), else "finding". The check bounds length and characters only: matched text of that shape,
+// one word or an unbroken run of digits, is kept as it is, so the detector service is trusted to name labels.
+func sidecarType(typ string) string {
+	if typ == "" || len(typ) > maxSidecarType {
+		return "finding"
+	}
+	for _, r := range typ {
+		if !('a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9' || r == '_' || r == '.' || r == '-') {
+			return "finding"
+		}
+	}
+	return typ
+}
+
 // Scan satisfies the Detector interface, swallowing the underlying error so a
 // sidecar hiccup never bricks the pipeline. The Engine calls scanReport
 // directly instead, so it can record a failed scan as degraded rather than
@@ -134,10 +153,7 @@ func (d *sidecarDetector) scanReport(ctx context.Context, s Span, dst *[]Finding
 		if length < 0 {
 			length = 0
 		}
-		typ := f.Type
-		if typ == "" {
-			typ = "finding"
-		}
+		typ := sidecarType(f.Type)
 		*dst = append(*dst, Finding{
 			Detector:  "sidecar:" + typ,
 			Category:  cat,

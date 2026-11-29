@@ -67,6 +67,10 @@ run unknown-status bogus bogus bogus bogus bogus bogus bogus bogus bogus bogus c
 [ "$calls" -eq 10 ] || fail "unknown status: want 10 reads, got $calls"
 grep -q "unknown status 'bogus'" <<<"$out" || fail "unknown status: not named: $out"
 
+# A run waiting for approval is a waiting state, however many reads it takes.
+run action-required action_required action_required action_required action_required action_required action_required action_required action_required action_required action_required action_required action_required completed success
+[ "$rc" -eq 0 ] || fail "action_required x11 then success: want rc=0, got $rc: $out"
+
 # The verdict is the conclusion.
 run failure completed failure
 [ "$rc" -ne 0 ] || fail "concluded failure: want a failed step"

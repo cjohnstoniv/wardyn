@@ -184,6 +184,9 @@ export const SUMMARY = {
     "Wardyn opens this traffic to add a credential or check it, so the sandbox must trust Wardyn's certificate.",
   partlyInspectedMeaning:
     "Wardyn opens only the destinations listed with it, so the sandbox must trust Wardyn's certificate for them. The rest of what this entry allows passes through unread.",
+  // An entry the record marks partly opened with no destinations listed (cmd/wardyn/run_policy.go).
+  partlyInspectedUnlistedMeaning:
+    "Wardyn opens some of the destinations this entry allows, and this record does not list which. The sandbox must trust Wardyn's certificate for those. The rest passes through unread.",
   opens: (hosts: string) => `Opens ${hosts}`,
   tunnelOnlyMeaning:
     "Wardyn passes this traffic through without reading it. It sees only the host name. Wardyn leaves the TLS connection intact, but a corporate upstream proxy that inspects traffic can still break an app that pins its certificate.",

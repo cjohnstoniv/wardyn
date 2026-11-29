@@ -44,7 +44,7 @@ var terminalWriterCensus = map[string]string{
 	// and hands off, so they are one treatment.
 	"startCompletionWatcher":   "CASes, then finalizeRunTail",
 	"reclaimProbeRun":          "CASes, then finalizeRunTail",
-	"finalizeUndispatchedRuns": "reconcileFinalize -> finalizeRunTail",
+	"finalizeUndispatchedRuns": "reconcileFinalizeStranded -> finalizeRunTail",
 	"sweepRunWatchers":         "reconcileFinalize -> finalizeRunTail",
 	"reconcileWatch":           "reconcileFinalize -> finalizeRunTail",
 	"failInterruptedMacPrep":   "CASes, then finalizeRunTail",
@@ -184,7 +184,7 @@ func writesTerminalState(call *ast.CallExpr) bool {
 		// Store methods that end runs in SQL, with the terminal state inside the
 		// statement rather than in an argument.
 		return true
-	case "casRunState", "casRunStateHeld", "casRunStateEnding", "StopKeptRunIf", "StopKeptRunForcedIf", "UpdateRunStateIfIdle", "reconcileFinalize", "reconcileFinalizeHint":
+	case "casRunState", "casRunStateHeld", "casRunStateEnding", "StopKeptRunIf", "StopKeptRunForcedIf", "UpdateRunStateIfIdle", "reconcileFinalize", "reconcileFinalizeHint", "reconcileFinalizeStranded":
 	default:
 		return false
 	}

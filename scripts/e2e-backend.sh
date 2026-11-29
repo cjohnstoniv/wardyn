@@ -348,13 +348,15 @@ cmd_down_quiet() {
   # WAIT for the process itself to exit, rather than guessing or polling the
   # port: run-ui-e2e.sh brings a fresh backend up per spec file on the SAME
   # port, so the next `up` would race a socket the TERM had not finished
-  # releasing. Escalate to KILL after 10s so a wedged process cannot wedge
-  # the next `up` forever.
+  # releasing. Escalate to KILL after 10s, and fail loudly if even that has
+  # not ended it 3s later.
   local waited=0
   while kill -0 "${pid}" 2>/dev/null; do
-    if [[ ${waited} -ge 100 ]]; then
+    if [[ ${waited} -eq 100 ]]; then
+      log "wardynd pid ${pid} did not exit 10s after TERM; sending KILL"
       kill -KILL -- "${target}" 2>/dev/null || true
-      break
+    elif [[ ${waited} -ge 130 ]]; then
+      die "wardynd pid ${pid} is still running 3s after KILL; the next up would race its port"
     fi
     sleep 0.1
     waited=$((waited + 1))
