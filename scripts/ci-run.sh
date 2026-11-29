@@ -386,7 +386,7 @@ fi
 run_id="$(jq -r '.id' "${run_json}" 2>/dev/null || sed -n 's/.*"id"[^"]*"\([0-9a-f-]\{8,\}\)".*/\1/p' "${run_json}" | head -1)"
 
 # The per-run audit trail truncates at 1000 events (oldest-first) unless
-# paged (W16-S1-2) — a run with more tool calls/egress decisions than that
+# paged — a run with more tool calls/egress decisions than that
 # would otherwise silently lose its newest events, INCLUDING run.complete,
 # from this artifact. Page with --limit/--offset until a short page proves
 # we reached the end (the same "walk forward to the newest events" contract
