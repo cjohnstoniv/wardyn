@@ -409,7 +409,8 @@ function AddAllocationForm({
       setHomeOverride("");
       setHomeTouched(false);
       setEnabled(true);
-      setReplaced(replace && res.replaced); // Allocate's 200 updated this drive's row and replaced nothing.
+      // Allocate's 200 updated this drive's row and replaced nothing.
+      setReplaced(replace && res.replaced);
       onChanged();
     } catch (e) {
       toast.error(DRIVES.ADD_TITLE, { description: getErrorMessage(e) });
