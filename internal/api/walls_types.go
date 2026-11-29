@@ -298,6 +298,18 @@ type RunWallsLayer struct {
 type RunWallsPath struct {
 	Entry string `json:"entry"` // an allowed_domains entry as written, or "*" for allow-all
 	Kind  string `json:"kind"`  // "host", "wildcard" (a *. entry) or "allow_all"
+	// ReasonRequired and Reasons are, in the security projection only, whether the entry needed a written reason when
+	// the run started and each governance layer's reason for it then (run.policy.resolve's domain_reasons). Both are
+	// absent for the owner, for a run recorded before reasons existed, and for an entry that record does not cover.
+	ReasonRequired bool                 `json:"reason_required,omitempty"`
+	Reasons        []RunWallsPathReason `json:"reasons,omitempty"`
+}
+
+// RunWallsPathReason is one governance layer's recorded reason for a path's entry.
+type RunWallsPathReason struct {
+	Layer  string     `json:"layer"`             // "boundary" or "unit"
+	UnitID *uuid.UUID `json:"unit_id,omitempty"` // the unit, for a unit layer
+	Reason string     `json:"reason"`
 }
 
 // RunWallsStruck is one entry the run's policy removed or denied, with the explain cause and, when the re-fold

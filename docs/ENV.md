@@ -370,6 +370,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_GOVERN_ADMIN_RUNS_EXEMPT` | CSV | (unset) | the lanes left ungoverned under `WARDYN_GOVERN_ADMIN_RUNS`; the only value is `recording` (flag `-govern-admin-runs-exempt`). [Details](#wardyn_govern_admin_runs_exempt) |
 | `WARDYN_SCHEDULED_RUNS` | bool | (unset) | let a run be scheduled to start once, later (`start_at` on `POST /runs`, within 7 days less the run's wait), or repeat daily, on weekdays or weekly (`POST /run-schedules`); unset refuses both with `scheduled_runs_off`. Read per request. [Details](#wardyn_scheduled_runs) |
 | `WARDYN_EGRESS_PORT_RULE` | enum | `off` | container runs' egress port rule, `off`, `dry_run` or `on` (flag `-egress-port-rule`); the proxy turns it on for runs dispatched as a desktop VM. [Details](#wardyn_egress_port_rule) |
+| `WARDYN_EGRESS_REASON_PATTERNS` | CSV | empty | Extra hosts whose allowlist entries need a written reason, beside the built-in list. [Details](#wardyn_egress_reason_patterns) |
 | `WARDYN_DESKTOP_SIGNINS` | enum | `off` | `on` lets a run's creator sign in to websites in a browser of their own inside the run's desktop, with the agent stopped, and share one site's login with the agent (flag `-desktop-signins`). [Details](#wardyn_desktop_signins) |
 | `WARDYN_BROWSER_LOCKDOWN` | enum | `off` | `on` delivers one Chromium managed policy into every container and Linux VM run, which the agent cannot change (flag `-browser-lockdown`). [Details](#wardyn_browser_lockdown) |
 | `WARDYN_BROWSER_POLICY_FILE` | path | empty | The organisation's own Chromium policies, added to the lockdown's (flag `-browser-policy-file`). [Details](#wardyn_browser_policy_file) |
@@ -1935,6 +1936,12 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - `dry_run`: nothing is refused; each allow the rule would refuse carries `port_rule: "dry_run"` on its `egress.allow` row.
 - The proxy turns the rule on for every run dispatched as a desktop VM, whatever this says.
 - Any other value exits 2 at boot. Not a secret, so it has no `_FILE` twin.
+
+### `WARDYN_EGRESS_REASON_PATTERNS`
+
+- Extra hosts whose allowlist entries need a written reason, comma-separated, in allowlist form (a wildcard covers every host under it). Added to the built-in list ([`allowed_domains`](POLICIES.md#allowed_domains) names it).
+- Changing it affects saves from then on, not runs already started.
+- An invalid entry stops wardynd from starting, and so does an entry with a port. Default: empty. Not a secret, so it has no `_FILE` twin.
 
 ### `WARDYN_DESKTOP_SIGNINS`
 

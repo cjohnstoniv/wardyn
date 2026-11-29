@@ -194,6 +194,9 @@ type Config struct {
 	TrustDomain string
 	// DefaultPolicy is applied to runs created without an explicit policy_id.
 	DefaultPolicy types.RunPolicySpec
+	// EgressReasonPatterns mirrors WARDYN_EGRESS_REASON_PATTERNS: the deployment's hosts, beside the built-in
+	// list, whose governance allowlist entries need a written reason (internal/egressreason).
+	EgressReasonPatterns []string
 	// TrustedCAPEM is WARDYN_TRUSTED_CA_FILE's content (cmd/wardynd's loadTrustedCA), read once at boot: a PEM
 	// bundle of additional roots a corporate TLS-inspecting middlebox signs with. "" (the default) means the knob is
 	// unset. Forwarded verbatim to two other trust boundaries dispatch composes per run: the proxy sidecar

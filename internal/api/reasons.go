@@ -376,6 +376,8 @@ const (
 	reasonWorkspaceOwningUnitDefault = "workspace_owning_unit_default" // the Default unit cannot be pinned: unpin the workspace with null instead
 	reasonBoundaryStale              = "boundary_stale"                // If-Match does not match the current boundary ETag
 	reasonBoundaryHost               = "boundary_host"                 // an egress approval would admit a host the Wardyn boundary does not allow
+	reasonDomainReasonRequired       = "domain_reason_required"        // a wildcard or shared-host allowlist entry of a unit or the boundary has no written reason
+	reasonDomainReasonInvalid        = "domain_reason_invalid"         // a domain_reasons value is empty, too long, or holds a line break or control character
 	reasonGrantWithheld              = "credential_withheld"           // a mint or redeem of a grant the run's profile, the Wardyn boundary or the owner's walls now withhold
 	reasonGrantWithheldUnread        = "credential_withheld_unread"    // the run, its grants, its profile or the boundary could not be read to check the mint
 	reasonBreakGlassReasonRequired   = "break_glass_reason_required"   // an admin-token break-glass run without a usable reason

@@ -52,13 +52,16 @@ type unitChangePayload struct {
 	Overlay       json.RawMessage        `json:"overlay,omitempty"`
 	OverlayLimits json.RawMessage        `json:"overlay_limits,omitempty"`
 	LockedKnobs   *[]string              `json:"locked_knobs,omitempty"`
+	// DomainReasons is the request's map as sent: absent when it omitted the map (a payload from before reasons
+	// existed reads the same), which keeps the stored reasons at apply.
+	DomainReasons *map[string]string `json:"domain_reasons,omitempty"`
 }
 
 func unitPayloadOf(req governanceUnitRequest) unitChangePayload {
 	return unitChangePayload{
 		Name: req.Name, Mode: req.Mode, Ceiling: req.Ceiling, Limits: req.Limits,
 		Contact: req.Contact, ParentID: req.ParentID, Overlay: req.Overlay, OverlayLimits: req.OverlayLimits,
-		LockedKnobs: req.LockedKnobs,
+		LockedKnobs: req.LockedKnobs, DomainReasons: req.DomainReasons,
 	}
 }
 
@@ -167,6 +170,7 @@ type unitDiffStored struct {
 	Overlay       *types.CeilingOverlay  `json:"overlay,omitempty"`
 	OverlayLimits *types.LimitsOverlay   `json:"overlay_limits,omitempty"`
 	LockedKnobs   []string               `json:"locked_knobs,omitempty"`
+	DomainReasons map[string]string      `json:"domain_reasons,omitempty"`
 }
 
 // unitDiffView is a profile as the reviewer reads it: the stored fields and what composing them
@@ -183,6 +187,7 @@ func newUnitDiffView(row types.GovernanceUnit, res *ResolvedUnit, tier specReadT
 		Name: row.Name, Mode: cmp.Or(row.Mode, types.UnitModeOwnWalls), Ceiling: redactSpecForRead(row.Ceiling, tier), Limits: row.Limits,
 		Contact: nonZeroContact(row.Contact), ParentID: row.ParentID,
 		Overlay: redactOverlayForRead(row.Overlay, tier), OverlayLimits: row.OverlayLimits, LockedKnobs: row.LockedKnobs,
+		DomainReasons: row.DomainReasons,
 	}}
 	if res != nil {
 		v.Effective = &governanceEffective{
@@ -397,7 +402,9 @@ func applyUnitChange(s *Server, r *http.Request, q store.Querier, ch types.Gover
 		return govApplied{}, writeRefusal(http.StatusBadRequest, reasonGovernanceUnitRequestInvalid, "%s", msg)
 	}
 	var effective *ResolvedUnit
+	var reasonsBefore map[string]string
 	saved, err := store.WriteGovernanceUnitQ(ctx, q, id, func(all []types.GovernanceUnit, _ []types.GovernanceMembership) (types.GovernanceUnit, error) {
+		reasonsBefore = unitsByID(all)[id].DomainReasons
 		base, _, _ := composedFrom(all, id, req.comp)
 		if computeETag(unitBaseState(all, id, base)) != ch.BaseHash {
 			return types.GovernanceUnit{}, store.ErrGovernanceChangeStale
@@ -441,7 +448,9 @@ func applyUnitChange(s *Server, r *http.Request, q store.Querier, ch types.Gover
 	if err != nil {
 		return govApplied{}, err
 	}
-	return govApplied{action: "governance.unit.write", target: saved.ID.String(), data: unitWriteAuditData(saved, effective)}, nil
+	data := unitWriteAuditData(saved, effective)
+	addDomainReasonsAudit(data, reasonsBefore, saved.DomainReasons)
+	return govApplied{action: "governance.unit.write", target: saved.ID.String(), data: data}, nil
 }
 
 func applyUnitDelete(ctx context.Context, q store.Querier, ch types.GovernanceChange, id uuid.UUID) (govApplied, error) {

@@ -613,6 +613,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 		RunPolicySpec: auditablePolicy(policy), DiskMiBFilled: diskSoft, DiskMiBBasis: p.MainDrive.basis(), DiskMiBDefaultSource: p.MainDrive.defaultSource(),
 		Provenance: p.Provenance, LocalFolderLayers: p.LocalFolderLayers,
 		dispatchEgressCandidateField: dispatchEgressCandidateField{EgressCandidate: egressCandidateDatum(candidate)},
+		dispatchDomainReasonsField:   dispatchDomainReasonsField{DomainReasons: s.dispatchDomainReasons(policy.AllowedDomains, ceiling.reasonLayers)},
 	}
 
 	// Held BEFORE CreateSandbox, not after: the row still carries the
