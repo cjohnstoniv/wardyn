@@ -11,7 +11,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { type InstancedMesh, Matrix4, type Object3D, Vector3 } from "three";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { RunWalls, WallsFrame, WallsRunItem, WallsUnit, WallsUnitCounters } from "../../../../lib/api/walls-view";
 import { aheadByHours } from "../../../../lib/test-clock";
 import { WALLS_VIEW as C } from "../../../wardyn/copy/walls-view";
@@ -116,6 +116,12 @@ describe("the refused burst", () => {
     // Past their lives both are gone, and the layer asks for no frame on their account.
     layer.update({ ...args, nowMs: SPARK_MS + 1 });
     expect([sparks.count, ring.count]).toEqual([0, 0]);
+    // The layer disposes each burst mesh once.
+    const sparksDispose = vi.spyOn(sparks, "dispose");
+    const ringDispose = vi.spyOn(ring, "dispose");
+    layer.dispose();
+    expect(sparksDispose).toHaveBeenCalledTimes(1);
+    expect(ringDispose).toHaveBeenCalledTimes(1);
   });
 
   it("walls motion 2: the flash limits gate the bursts, each burst mesh stays within capacity, and sparks take no mark's slot", () => {

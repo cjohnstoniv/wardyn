@@ -15,7 +15,7 @@ import type { RunScene, Tone } from "../walls-model";
 import { materialFor } from "./materials";
 import { type PathLine, type SceneLayout, sceneLayout } from "./paths";
 
-/** At most this many comets start in a burst, and at most this many are in flight. */
+/** At most this many comets start in a burst; how many are in flight follows the budget's refill. */
 export const COMET_BUDGET = 8;
 /** The budget's refill, in comets a second. */
 export const COMET_REFILL_PER_S = 7;
@@ -23,10 +23,13 @@ export const COMET_REFILL_PER_S = 7;
 export const COMET_SIZES = [0.8, 0.45, 0.35, 0.25] as const;
 /** How far each particle runs behind the one before it. */
 export const COMET_TRAIL_MS = 40;
-/** Each tone's comet mesh holds every particle of a full budget. */
-export const COMET_CAPACITY = COMET_BUDGET * COMET_SIZES.length;
 /** How long one comet takes over its whole path. */
 export const COMET_TRAVEL_MS = 2000;
+/** A comet's whole life: its path, then the last trailing particle's lag. */
+const COMET_SPAN_MS = COMET_TRAVEL_MS + (COMET_SIZES.length - 1) * COMET_TRAIL_MS;
+/** Each tone's comet mesh holds every particle of the most comets one tone can have in flight: the opening budget
+ *  plus one life's refill, rounded up (23 comets, 92 instances). */
+export const COMET_CAPACITY = COMET_SIZES.length * Math.ceil(COMET_BUDGET + (COMET_REFILL_PER_S * COMET_SPAN_MS) / 1000);
 /** The arrows mesh is one draw call. */
 export const ARROW_DRAWS = 1;
 const R = 0.0625;
@@ -181,12 +184,12 @@ export function createTraffic(mats: typeof materialFor = materialFor): TrafficLa
       arrows.visible = false;
 
       // Start the comets this frame's traffic asks for, each one spending one from the budget; a request the budget
-      // or the in-flight limit cannot take is dropped.
+      // cannot take is dropped.
       const rate = scene.live && Number.isFinite(scene.live.allowedPerSec) && scene.live.allowedPerSec > 0 ? scene.live.allowedPerSec : 0;
       due = cometLines.length ? Math.min(COMET_BUDGET, due + dtS * rate) : 0;
       while (due >= 1) {
         due -= 1;
-        if (budget < 1 || comets.length >= COMET_BUDGET) continue;
+        if (budget < 1) continue;
         budget -= 1;
         comets.push({ nodeId: cometLines[next++ % cometLines.length].nodeId, born: nowMs });
       }
@@ -195,10 +198,9 @@ export function createTraffic(mats: typeof materialFor = materialFor): TrafficLa
         mesh.count = 0;
         mesh.visible = true;
       }
-      const span = COMET_TRAVEL_MS + (COMET_SIZES.length - 1) * COMET_TRAIL_MS;
       for (let i = comets.length - 1; i >= 0; i--) {
         const line = byId.get(comets[i].nodeId);
-        if (!line || nowMs - comets[i].born > span) comets.splice(i, 1);
+        if (!line || nowMs - comets[i].born > COMET_SPAN_MS) comets.splice(i, 1);
       }
       for (const c of comets) {
         const line = byId.get(c.nodeId)!;

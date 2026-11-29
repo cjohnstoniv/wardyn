@@ -64,6 +64,7 @@ test.describe("walls: shaders compile", () => {
     await mockWalls(page, { projection: "unit", runId: WALLS_RUN_ID });
     // A full load, so /me is read again as the unit admin's.
     await page.goto(RUN_PATH);
+    await expect(page.getByText(C.ORG_EXIT, { exact: true }).first()).toBeVisible();
     await drawn(page, "high", 14);
     expect(errs).toEqual([]);
   });
