@@ -51,7 +51,7 @@ func registeredRunnersHACheck(peered bool) SetupCheck {
 	if peered {
 		return SetupCheck{
 			ID: "registered_runners_ha", Label: "Runners with several replicas", Status: "info",
-			Detail: "A runner holds its connection to one server replica, and the others pass a launch, terminal or revive for it to that replica. The replicas' clocks must agree to within 30 seconds.",
+			Detail: "A runner holds its connection to one server replica, and the others pass a launch, terminal or revive for it to that replica. The replicas' clocks must agree to within 10 seconds.",
 		}
 	}
 	return SetupCheck{

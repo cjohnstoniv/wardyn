@@ -100,7 +100,7 @@ func TestSetupStatus_RegisteredRunnersHARow(t *testing.T) {
 	warn := SetupCheck{ID: "registered_runners_ha", Label: "Runners with several replicas", Status: "warn",
 		Detail: "A runner holds its connection to one server replica, and this replica has no address (`WARDYN_PEER_URL`) for the others to reach it by. A launch, terminal or revive that another replica serves finds the runner offline. Set `WARDYN_PEER_URL`, or keep one replica while you use runners."}
 	info := SetupCheck{ID: "registered_runners_ha", Label: "Runners with several replicas", Status: "info",
-		Detail: "A runner holds its connection to one server replica, and the others pass a launch, terminal or revive for it to that replica. The replicas' clocks must agree to within 30 seconds."}
+		Detail: "A runner holds its connection to one server replica, and the others pass a launch, terminal or revive for it to that replica. The replicas' clocks must agree to within 10 seconds."}
 	for _, tc := range []struct {
 		name    string
 		runners *types.RunnerSettings

@@ -16,6 +16,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - `GET /api/v1/runners` shows each Kubernetes runner's own NetworkPolicy verdict and check time (`network_policy`, `network_policy_checked_at`), as the runner reports them. They are absent when the answering replica holds no caps for the runner. The console does not show them yet.
 - High availability with registered runners is narrowed to what is left: with `WARDYN_PEER_URL` set, a launch, attach, exec, SSH, desktop, folders or revive served by a replica that does not hold the runner's session is passed to the one that does. The high availability page lists what stays on the holding replica. The setup row "Runners with several replicas" is information with `WARDYN_PEER_URL` set and a warning without it.
 
+### Corrections to earlier notes
+
+- Correction to the 0.11.0-rc.7 notes on high availability: they said replica clocks must agree to within 30 seconds. The limit is 10 seconds: a peer token expires 20 seconds ahead on the sender's clock, and the receiver refuses one more than 30 seconds ahead on its own.
+
 ## [0.11.0-rc.7] — 2026-11-29
 
 ### Added
