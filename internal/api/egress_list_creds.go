@@ -532,7 +532,8 @@ func (r *listCredRuntime) evictedName(name string) bool {
 }
 
 // sweepRetireCred retires one version as the system actor, with its row prepared before the transaction. retired is
-// false when no row changed: the version left the state the sweep read.
+// false when no row changed: the version left the state the sweep read, or a staged one is now named by a pending
+// change.
 func (s *Server) sweepRetireCred(ctx context.Context, c types.EgressListCredential) (retired bool, err error) {
 	row, err := s.prepareCredRow(ctx, systemListActor, listCredRetireAction, c.SourceName,
 		map[string]any{"credential_id": c.ID.String(), "was_state": c.State, "cause": "sweep"})
@@ -540,6 +541,10 @@ func (s *Server) sweepRetireCred(ctx context.Context, c types.EgressListCredenti
 		return false, err
 	}
 	err = s.writeGovernance(ctx, func(q store.Querier) error {
+		if c.State == types.ListCredentialStaged {
+			// The pending changes were read before this transaction; the retirement checks them again itself.
+			return store.RetireUnheldStagedListCredentialQ(ctx, q, c.ID, row)
+		}
 		return store.TransitionListCredentialQ(ctx, q, c.ID, []string{c.State}, types.ListCredentialRetired, row)
 	})
 	if errors.Is(err, store.ErrNotFound) {

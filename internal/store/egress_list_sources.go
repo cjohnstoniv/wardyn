@@ -495,6 +495,32 @@ func TransitionListCredentialQ(ctx context.Context, q Querier, id uuid.UUID, fro
 	return InsertAuditEventTx(ctx, tx, ev)
 }
 
+// RetireUnheldStagedListCredentialQ is the version sweep's retirement of a staged version: it retires the version
+// only while no pending list source change names it, judged by the statement that retires it, so a change proposed
+// after the sweep read the pending changes keeps its version. ErrNotFound, with no audit row, when no row changed:
+// the version left staged, or a pending change names it.
+func RetireUnheldStagedListCredentialQ(ctx context.Context, q Querier, id uuid.UUID, ev *types.AuditEvent) error {
+	tx, ok := q.(pgx.Tx)
+	if !ok {
+		return errors.New("store: a credential version change appends its audit row on its own transaction")
+	}
+	tag, err := q.Exec(ctx, `UPDATE egress_list_credentials SET state = 'retired', retired_at = now()
+		WHERE id = $1 AND state = 'staged' AND NOT EXISTS (
+			SELECT 1 FROM governance_changes
+			WHERE state = $2 AND target_kind = $3 AND payload->'body'->>'credential_id' = $4)`,
+		id, types.GovernanceChangePending, types.GovernanceTargetEgressListSource, id.String())
+	if err != nil {
+		return fmt.Errorf("store: retire a staged egress list credential: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	if ev == nil {
+		return nil
+	}
+	return InsertAuditEventTx(ctx, tx, ev)
+}
+
 // ListEgressListCredentialsSweepQ is the version sweep's read: every version not yet done with (not retired, or
 // retired with its secret not yet deleted), by created_at, id, and the database's clock.
 func ListEgressListCredentialsSweepQ(ctx context.Context, q Querier) ([]types.EgressListCredential, time.Time, error) {
