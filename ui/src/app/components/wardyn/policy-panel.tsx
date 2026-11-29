@@ -34,6 +34,7 @@ import type { OrgCeiling } from "../../lib/ado-ceilings";
 import type { PolicySourceEditResult } from "../../lib/policy-document";
 import type { RunPolicySpec, SetupModelProvider } from "../../lib/types";
 import { POLICY_TEMPLATE_COPY as C } from "./copy/policy-templates";
+import { LIST_SOURCE } from "./copy/list-sources";
 import { templateProviders } from "./policy-template-providers";
 import { Button } from "../ui/button";
 import { cn } from "../ui/utils";
@@ -265,6 +266,9 @@ export interface PolicyPanelProps {
   adoCeiling?: readonly string[];
   /** The panel edits a profile's ceiling: the Recording section says what a level does to a macOS VM run. */
   ceiling?: boolean;
+  /** Fields a list source keeps, each with the list's name: Save discards an edit to them, so Insert is held and
+   *  a template leaves them out. */
+  keptFields?: Readonly<Record<string, string>>;
   /** Each of the person's Azure DevOps organisations' ceilings, when there are several (#2146): a capability only
    *  some allow stays open and is hinted with the ones that refuse it. */
   adoOrgCeilings?: readonly OrgCeiling[];
@@ -303,6 +307,7 @@ export function PolicyPanel({
   interactive,
   adoCeiling,
   ceiling,
+  keptFields,
   adoOrgCeilings,
   modelProviders,
   serverError,
@@ -322,6 +327,13 @@ export function PolicyPanel({
   const fields = (Object.keys(FIELD_HELP) as (keyof RunPolicySpec)[]).filter(
     (k) => instance === "policies" || !HIDDEN_ON_RUN.includes(k),
   );
+
+  // A template never brings back a field a list source keeps: Save would discard it.
+  const withoutKept = (t: PolicyTemplate): PolicyTemplate => {
+    const spec: RunPolicySpec = { ...t.spec };
+    for (const k of Object.keys(keptFields ?? {})) delete (spec as Record<string, unknown>)[k];
+    return { ...t, spec };
+  };
 
   const setSource = (next: string) => {
     setRefused(null);
@@ -403,7 +415,7 @@ export function PolicyPanel({
               </>
             )
           }
-          toolbarLead={<PolicyTemplateMenu templates={templates} onPick={(t) => setSource(templateText(t, fmt))} />}
+          toolbarLead={<PolicyTemplateMenu templates={templates} onPick={(t) => setSource(templateText(withoutKept(t), fmt))} />}
           toolbarNote={
             providerNames.length > 0 ? <p className="text-meta text-muted-foreground">{C.FROM_PROVIDERS(providerNames)}</p> : undefined
           }
@@ -459,7 +471,8 @@ export function PolicyPanel({
                             size="sm"
                             className="ml-auto h-6 px-2 text-meta"
                             aria-label={`Insert ${key}`}
-                            disabled={!parsed.ok}
+                            disabled={!parsed.ok || !!keptFields?.[key]}
+                            title={keptFields?.[key] ? LIST_SOURCE.KEPT(keptFields[key]) : undefined}
                             onClick={() => write(setSpecKey(value, fmt, key, help.snippet))}
                           >
                             <Plus className="size-3" />

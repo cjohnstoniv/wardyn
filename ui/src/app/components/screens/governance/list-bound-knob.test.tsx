@@ -8,6 +8,7 @@
 // knob is edited as before.
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
 
 vi.mock("../../../lib/api/runs", () => ({
   runs: { gradePolicy: vi.fn().mockResolvedValue({ overall_risk: "medium", risk_assessment: [] }) },
@@ -136,6 +137,22 @@ describe("a standalone unit with a kept knob", () => {
     const text = (source as HTMLTextAreaElement).value;
     expect(text).not.toContain("allowed_domains");
     expect(text).toContain("first_use_approval");
+  });
+
+  it("holds Insert for the kept knob and a template does not bring it back", async () => {
+    const source = await openSource();
+    const insert = screen.getByRole("button", { name: "Insert allowed_domains" });
+    expect(insert).toBeDisabled();
+    expect(insert).toHaveAttribute("title", C.KEPT("corp-allow"));
+    expect(screen.getByRole("button", { name: "Insert denied_domains" })).toBeEnabled();
+    fireEvent.click(insert);
+    expect((source as HTMLTextAreaElement).value).not.toContain("allowed_domains");
+
+    await userEvent.click(screen.getByTestId("policy-template-menu"));
+    await userEvent.click(await screen.findByTestId("policy-template-model-provider"));
+    const text = (source as HTMLTextAreaElement).value;
+    expect(text).not.toContain("allowed_domains");
+    expect(text).toContain("denied_domains");
   });
 
   it("saves the stored list for the kept knob even when the source is given another", async () => {
