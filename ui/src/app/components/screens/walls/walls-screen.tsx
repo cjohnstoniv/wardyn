@@ -10,13 +10,16 @@
 // and the quality is not 2D, else the run's 2D tables.
 
 import * as React from "react";
-import { useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
+import { runPath } from "../../wardyn/console-view";
 import { WALLS_VIEW as C } from "../../wardyn/copy/walls-view";
-import { CitadelHud, orgStreamOn, useOrgNav } from "./citadel-hud";
+import { CitadelHud, orgStreamOn, type OrgNav, useOrgNav } from "./citadel-hud";
 import { CitadelTable } from "./citadel-table";
 import { CountersPanel, HudBar, Inspector, useHudKeys } from "./hud";
 import { Legend, sceneNodes } from "./legend";
 import { Minimap } from "./minimap";
+import { toLayoutInput } from "./org-model";
+import { layoutCitadel } from "./canvas/layout/citadel";
 import { listRows, type RunScene } from "./walls-model";
 import { useQualityMonitor } from "./canvas/quality";
 import { type ImpactQueue, useWallsList, useWallsOrg, useWallsOrgStream, useWallsPrefs, useWallsRun, useWallsScope, type WallsLive, type WallsStatus } from "./walls-store";
@@ -24,6 +27,8 @@ import { RunTables, RunsTable } from "./walls-table";
 
 // The 3D scene is its own lazy chunk: the route loads it only when the run draws in 3D.
 const RunSceneCanvas = React.lazy(() => import("./canvas/run-scene"));
+// The org city is its own lazy chunk too, loaded only when the org stop draws in 3D.
+const CitadelCanvas = React.lazy(() => import("./canvas/citadel-scene"));
 
 // Whether this browser gives a WebGL 2 context, asked once.
 let webgl2: boolean | undefined;
@@ -48,21 +53,64 @@ export function WallsScreen() {
   return <div className="dark min-h-full bg-background text-foreground">{run}</div>;
 }
 
-// The default stop: the org city's HUD over its 2D tables (the canvas is a later part), or RUN's list under the same HUD.
+// The default stop: the org city's HUD over its canvas (or, where the browser has no WebGL 2, the quality is 2D or the
+// list view is on, its 2D tables), or RUN's list under the same HUD.
 function OrgStop() {
   const { model, status } = useWallsOrg();
-  // The one prefs value: the HUD, the stream and, later, the canvas read this, never the hook again.
+  const navigate = useNavigate();
+  // The one prefs value: the HUD, the stream and the canvas read this, never the hook again.
   const prefs = useWallsPrefs();
-  const nav = useOrgNav(model, false);
-  const stream = useWallsOrgStream(orgStreamOn(nav.listView, prefs.quality, hasWebGL2()), model);
-  if (status.kind !== "ready" || !model) return <States status={status} />;
+  const webgl = hasWebGL2();
+  const wanted = prefs.quality !== "2d" && webgl;
+  const base = useOrgNav(model, wanted);
+  const canvasOn = wanted && !base.listView;
+  // The canvas is off in the list view, where a fly-in has nowhere to draw: that Fly in goes straight to the run.
+  const nav: OrgNav = { ...base, canvasOn, fly: canvasOn ? base.fly : (runId) => void navigate(runPath("admin", runId)) };
+  const stream = useWallsOrgStream(orgStreamOn(nav.listView, prefs.quality, webgl), model);
+  useQualityMonitor(prefs, canvasOn && stream.live === "open" && !prefs.reducedMotion);
+  const layout = React.useMemo(() => (model ? layoutCitadel(toLayoutInput(model)) : null), [model]);
+  const { flyTo, setFlyTo } = base;
+  React.useEffect(() => {
+    if (!canvasOn && flyTo) setFlyTo(null);
+  }, [canvasOn, flyTo, setFlyTo]);
+  const arrive = React.useCallback(
+    (runId: string) => {
+      setFlyTo(null);
+      void navigate(runPath("admin", runId));
+    },
+    [navigate, setFlyTo],
+  );
+  if (status.kind !== "ready" || !model || !layout) return <States status={status} />;
   return (
     <CitadelHud model={model} nav={nav} prefs={prefs} live={stream.live} baseCurrent={stream.baseCurrent}>
       {nav.listView ? (
         <ListStop />
       ) : (
         <div data-testid="walls-slot" className="min-w-0">
-          <CitadelTable model={model} selectedId={nav.selectedId} onSelect={nav.onPick} onHover={nav.setHoverId} visible={!nav.canvasOn} />
+          {canvasOn && (
+            <React.Suspense fallback={null}>
+              <CitadelCanvas
+                model={model}
+                layout={layout}
+                quality={prefs.quality === "low" ? "low" : "high"}
+                reducedMotion={prefs.reducedMotion}
+                live={stream.live === "open"}
+                liveRef={stream.liveRef}
+                marksRef={stream.marksRef}
+                onBeatRef={stream.onBeatRef}
+                stop={nav.stop}
+                buildingKey={nav.buildingKey}
+                poolKey={nav.poolKey}
+                selectedId={nav.selectedId}
+                homeSignal={nav.homeSignal}
+                flyTo={nav.flyTo}
+                onPick={nav.onPick}
+                onHover={nav.setHoverId}
+                onArrive={arrive}
+              />
+            </React.Suspense>
+          )}
+          <CitadelTable model={model} selectedId={nav.selectedId} onSelect={nav.onPick} onHover={nav.setHoverId} visible={!canvasOn} />
         </div>
       )}
     </CitadelHud>
