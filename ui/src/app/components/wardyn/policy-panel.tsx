@@ -330,9 +330,9 @@ export function PolicyPanel({
 
   // A template never brings back a field a list source keeps: Save would discard it.
   const withoutKept = (t: PolicyTemplate): PolicyTemplate => {
-    const spec: RunPolicySpec = { ...t.spec };
-    for (const k of Object.keys(keptFields ?? {})) delete (spec as Record<string, unknown>)[k];
-    return { ...t, spec };
+    const spec: Record<string, unknown> = { ...t.spec };
+    for (const k of Object.keys(keptFields ?? {})) delete spec[k];
+    return { ...t, spec: spec as unknown as RunPolicySpec };
   };
 
   const setSource = (next: string) => {
