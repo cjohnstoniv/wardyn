@@ -269,3 +269,57 @@ func TestListSourceCredCallerReadFailuresEachRecorded(t *testing.T) {
 		t.Fatalf("two failed fetch reads wrote %d failure secret.read rows, want 2", n)
 	}
 }
+
+// lsEchoReadSecrets fails every Get and Delete with an error whose text carries the stored value, as an upstream
+// store's message can.
+type lsEchoReadSecrets struct{ *memSecrets }
+
+func (s lsEchoReadSecrets) For(owner string) secretstore.Store {
+	return lsEchoReadSecrets{memSecrets: s.memSecrets.For(owner).(*memSecrets)}
+}
+
+func (s lsEchoReadSecrets) Get(ctx context.Context, name string) ([]byte, error) {
+	v, _ := s.memSecrets.Get(ctx, name)
+	return nil, fmt.Errorf("vault GET secret/data/%s: 500: %s: %w", name, v, secretstore.ErrUnavailable)
+}
+
+func (s lsEchoReadSecrets) Delete(ctx context.Context, name string) error {
+	v, _ := s.memSecrets.Get(ctx, name)
+	return fmt.Errorf("vault DELETE secret/data/%s: 500: %s", name, v)
+}
+
+// The sweep's failed mask read and failed delete log their step and the error's kind, never the store's text,
+// which here carries the tokens.
+func TestListSourceCredSweepStoreErrorsNotLogged(t *testing.T) {
+	var logs lockedBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	e := newLSADOEnv(t, false)
+	ctx := context.Background()
+	a := e.stage(e.alice, lsTokenA)
+	e.putSource(a, lsUnit(e.unit.ID))
+	if w := e.activate(e.stage(e.alice, lsTokenB)); w.Code != http.StatusOK {
+		t.Fatalf("activate = %d %s", w.Code, w.Body)
+	}
+	e.lsBackdate(a)
+	other := e.otherServer(func(c *Config) {
+		c.MaskRegistry = secretmask.NewRegistry()
+		c.Secrets = secretstore.Audited(lsEchoReadSecrets{memSecrets: e.mem}, e.reads)
+	})
+	if err := other.reconcileListSourceCredentials(ctx); err != nil {
+		t.Fatal(err)
+	}
+	out := logs.String()
+	for _, want := range []string{"could not be read to mask it", "could not be deleted", "class=unavailable", "class=other"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the log has no %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "listsrc-marker-token") {
+		t.Errorf("a log line carries a token:\n%s", out)
+	}
+	if e.secretDeleted(a) {
+		t.Fatal("a failed delete was recorded as done")
+	}
+}

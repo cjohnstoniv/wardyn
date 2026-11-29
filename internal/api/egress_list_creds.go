@@ -289,7 +289,7 @@ func (s *Server) handleStageListCredential(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusCreated, listCredViewOf(c))
 }
 
-// listCredErrClass names a failed stage step's cause by its kind only. A secret store's error can carry its
+// listCredErrClass names a failed list credential step's cause (a stage, a mask read, a delete) by its kind only. A secret store's error can carry its
 // upstream's own text, which may echo the value the write carried, so that text is never logged.
 func listCredErrClass(err error) string {
 	switch {
@@ -529,7 +529,7 @@ func (s *Server) listCredPass(ctx context.Context, sweep bool) error {
 			continue
 		}
 		if err := sec.Delete(ctx, c.SecretName); err != nil && !errors.Is(err, secretstore.ErrNotFound) {
-			slog.WarnContext(ctx, "api: a retired list source credential's secret could not be deleted; retried next sweep", slog.Any("err", err))
+			slog.WarnContext(ctx, "api: a retired list source credential's secret could not be deleted; retried next sweep", slog.String("class", listCredErrClass(err)))
 			continue
 		}
 		if err := s.writeGovernance(ctx, func(q store.Querier) error {
@@ -597,7 +597,7 @@ func (s *Server) remaskListCred(ctx context.Context, sec secretstore.Store, c ty
 		secretstore.RecordRead(ctx, s.cfg.Audit, secretstore.PurposeEgressListMask, "", *row, nil)
 	}
 	if err != nil {
-		slog.WarnContext(ctx, "api: a list source credential could not be read to mask it; retried next sweep", slog.Any("err", err))
+		slog.WarnContext(ctx, "api: a list source credential could not be read to mask it; retried next sweep", slog.String("class", listCredErrClass(err)))
 		return false
 	}
 	var blob listCredBlob
@@ -605,7 +605,7 @@ func (s *Server) remaskListCred(ctx context.Context, sec secretstore.Store, c ty
 		return false
 	}
 	if err := s.cfg.MaskRegistry.AddGlobal(gen, "", c.SecretName, s.cfg.Now(), listCredMaskValues(blob.Token)...); err != nil {
-		slog.WarnContext(ctx, "api: a list source credential could not be masked; retried next sweep", slog.Any("err", err))
+		slog.WarnContext(ctx, "api: a list source credential could not be masked; retried next sweep", slog.String("class", listCredErrClass(err)))
 		return false
 	}
 	s.noteListCredMasked(c.SecretName)
