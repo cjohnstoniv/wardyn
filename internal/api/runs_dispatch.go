@@ -390,13 +390,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	resident = s.placeResidentEnvSecrets(ctx, run, policy, p, sandboxEnv, &injections, resident)
 	secretEnv := splitSecretEnv(sandboxEnv, dispatchSecretEnvKeys(secretEnvKeys, llm))
 
-	resources := resourceLimitsToRunner(policy.Resources)
-	resources.DiskMiBSoft = diskSoft
-	resources.GPU = run.GPU
-	if run.LifetimeCapAt != nil {
-		// The run pods' deadline follows this run's own cap, not a driver-wide one (podLifetimeCap).
-		resources.LifetimeCap = s.podLifetimeCap(ctx, *run.LifetimeCapAt)
-	}
+	resources := s.runResources(ctx, run, policy.Resources, diskSoft)
 	// The git_pat allowlist AFTER the ceiling re-assertion narrowed p.GitPATGrants,
 	// with each narrowed grant's scope read from its stored row — and, with every
 	// credential now authored, the one-credential-per-host re-check.
@@ -772,6 +766,19 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 
 	// INTERACTIVE vs task exec vs BYOI selftest — see startAgentOrIdle.
 	s.startAgentsOrIdle(ctx, run, p.Harnesses, sb.Ref, p.Image, p.Interactive, execution, auditAgentPolicy, onPrepared)
+}
+
+// runResources is the runner's reservation for run: the settled policy limits, the soft-disk mark
+// settleMainDrive returned, the run's GPU, and a pod deadline that follows the run's own cap.
+func (s *Server) runResources(ctx context.Context, run types.AgentRun, rl *types.ResourceLimits, diskSoft bool) runner.Resources {
+	resources := resourceLimitsToRunner(rl)
+	resources.DiskMiBSoft = diskSoft
+	resources.GPU = run.GPU
+	if run.LifetimeCapAt != nil {
+		// The run pods' deadline follows this run's own cap, not a driver-wide one (podLifetimeCap).
+		resources.LifetimeCap = s.podLifetimeCap(ctx, *run.LifetimeCapAt)
+	}
+	return resources
 }
 
 // admitAndStampPolicy is sandboxCreateAdmitted, then what must hold before dispatch writes the

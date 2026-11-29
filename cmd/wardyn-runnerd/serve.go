@@ -166,15 +166,7 @@ func newServeCommand(build runnerHooksBuilder) *cobra.Command {
 		opts.offline.reportTo(status)
 		// From here a refusal is this serve's to record: the lock is held, so status.json is no other serve's.
 		refuse := func(err error) error { opts.offline.startFailed(err); return err }
-		// A pinned image (the flag, whose default is the environment) outranks everything. Otherwise
-		// the organisation's answer at each connect wins; until the first connect, the image it named
-		// at registration, else this binary's release image, else an unmarked image an earlier setup left.
-		opts.proxyImagePinned = proxyImagePinned(opts.proxyImage, identity.ProxyImage, proxyImageGiven(cfg), os.Getenv)
-		if !opts.proxyImagePinned {
-			opts.proxyImage = mirrorProxyImage(opts.proxyImageMirror, cmp.Or(identity.ProxyImage, releaseProxyImage(), opts.proxyImage))
-		} else {
-			warnPinnedProxyImageSkew(opts.proxyImage, buildVersion())
-		}
+		opts.settleProxyImage(identity.ProxyImage, cfg)
 		if err := trustedCAAtStartup(cmd.Context(), &opts, stateDir); err != nil {
 			return refuse(err)
 		}
@@ -246,6 +238,19 @@ func newServeCommand(build runnerHooksBuilder) *cobra.Command {
 	cmd.Flags().StringVar(&opts.arch, "arch", os.Getenv(archEnv), "k8s, required: the sandbox node architecture, amd64 or arm64, pinned as every run pod's kubernetes.io/arch node selector")
 	cmd.Flags().DurationVar(&opts.maxPodLifetime, "max-pod-lifetime", 0, "k8s: the most any run pod may live (activeDeadlineSeconds), e.g. 24h")
 	return cmd
+}
+
+// settleProxyImage decides serve's proxy image. A pinned image (the flag, whose default is the
+// environment) outranks everything. Otherwise the organisation's answer at each connect wins; until the
+// first connect, the image it named at registration (identityImage), else this binary's release image,
+// else an unmarked image an earlier setup left.
+func (o *serveOptions) settleProxyImage(identityImage string, cfg runnerConfig) {
+	o.proxyImagePinned = proxyImagePinned(o.proxyImage, identityImage, proxyImageGiven(cfg), os.Getenv)
+	if !o.proxyImagePinned {
+		o.proxyImage = mirrorProxyImage(o.proxyImageMirror, cmp.Or(identityImage, releaseProxyImage(), o.proxyImage))
+	} else {
+		warnPinnedProxyImageSkew(o.proxyImage, buildVersion())
+	}
 }
 
 // serveConfig resolves every setting for serve: the flags the command line gave, the managed preferences,

@@ -548,10 +548,8 @@ func LoadConfigBytes(b []byte) (*Config, error) {
 	if err := validResidentMints(c.ResidentMints); err != nil {
 		return nil, err
 	}
-	for _, r := range c.ViaOrgRoutes {
-		if r.GrantID == uuid.Nil || r.Host == "" {
-			return nil, fmt.Errorf("config: via_org_routes entry needs a grant_id and a host")
-		}
+	if err := validViaOrgRoutes(c.ViaOrgRoutes); err != nil {
+		return nil, err
 	}
 	if c.PushRuleBase != nil && (len(c.PushRuleSets) == 0 || c.Policy.PushRules != nil) {
 		return nil, fmt.Errorf("config: push_rule_base is carried with push_rule_sets and never with policy.push_rules")
@@ -585,6 +583,16 @@ func LoadConfigBytes(b []byte) (*Config, error) {
 	}
 	c.Attribution = reprojectAttribution(c.Attribution)
 	return &c, nil
+}
+
+// validViaOrgRoutes refuses a via_org_routes entry without a grant id or a host.
+func validViaOrgRoutes(routes []ViaOrgRoute) error {
+	for _, r := range routes {
+		if r.GrantID == uuid.Nil || r.Host == "" {
+			return fmt.Errorf("config: via_org_routes entry needs a grant_id and a host")
+		}
+	}
+	return nil
 }
 
 // ValidUpstreamProxyURL reports whether raw is an upstream/corp proxy URL this
