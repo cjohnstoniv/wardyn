@@ -408,7 +408,9 @@ func (s *Server) planListDelete(ctx context.Context, st listState, name string, 
 	p := &listPlan{state: st.hash(), sourceID: cur.ID, exists: true, gen: cur.Generation, del: true, credName: name}
 	p.touchesBoundary = listHoldsBoundary(cur.Bindings)
 	for _, c := range st.creds {
-		if c.State == types.ListCredentialStaged || c.State == types.ListCredentialActive {
+		// A writing version is retired too: its Put may still land, and the sweep deletes the secret only past
+		// its put_deadline.
+		if c.State != types.ListCredentialRetired {
 			if err := s.planRetireCred(ctx, p, a, name, c); err != nil {
 				return nil, err
 			}

@@ -431,6 +431,12 @@ func (s *Server) evictListCredMask(name string) {
 // names; keeps every writing, staged and active version masked; retires the mask of every retired one; and deletes
 // a retired version's secret an hour past both its retirement and its put_deadline, then records that.
 func (s *Server) reconcileListSourceCredentials(ctx context.Context) error {
+	return s.listCredPass(ctx, true)
+}
+
+// listCredPass is reconcileListSourceCredentials with sweep, and with sweep false only the mask half: it writes
+// nothing, so every replica runs it.
+func (s *Server) listCredPass(ctx context.Context, sweep bool) error {
 	var creds []types.EgressListCredential
 	var dbNow time.Time
 	if err := s.cfg.Store.DryRunGovernance(ctx, func(q store.Querier) (err error) {
@@ -446,10 +452,15 @@ func (s *Server) reconcileListSourceCredentials(ctx context.Context) error {
 	sec, haveSecrets := s.serviceGrantOperatorSecrets()
 	for _, c := range creds {
 		switch {
+		case !sweep:
 		case c.State == types.ListCredentialWriting && dbNow.After(c.PutDeadline),
 			c.State == types.ListCredentialStaged && dbNow.Sub(c.CreatedAt) > listCredStagedMaxAge && !named[c.ID]:
-			if err := s.sweepRetireCred(ctx, c); err != nil {
+			retired, err := s.sweepRetireCred(ctx, c)
+			if err != nil {
 				return err
+			}
+			if !retired {
+				continue // it moved on since the read; the next sweep sees it as it is, and masks it if it is live
 			}
 			c.State = types.ListCredentialRetired
 			c.RetiredAt = &dbNow
@@ -461,13 +472,19 @@ func (s *Server) reconcileListSourceCredentials(ctx context.Context) error {
 			continue
 		}
 		if !s.listCreds.evictedName(c.SecretName) {
+			// A process that never held this value (a restart, another replica) masks it first, so the eviction
+			// keeps it masked through the grace as it does where the retirement ran.
+			if haveSecrets && c.SecretDeletedAt == nil && c.RetiredAt != nil && dbNow.Sub(*c.RetiredAt) < RunSecretGrace &&
+				!s.listCredMasked(c.SecretName) {
+				s.remaskListCred(ctx, sec, c)
+			}
 			s.evictListCredMask(c.SecretName)
 		}
 		due := c.PutDeadline
 		if c.RetiredAt != nil && c.RetiredAt.After(due) {
 			due = *c.RetiredAt
 		}
-		if !haveSecrets || c.SecretDeletedAt != nil || !dbNow.After(due.Add(RunSecretGrace)) {
+		if !sweep || !haveSecrets || c.SecretDeletedAt != nil || !dbNow.After(due.Add(RunSecretGrace)) {
 			continue
 		}
 		if err := sec.Delete(ctx, c.SecretName); err != nil && !errors.Is(err, secretstore.ErrNotFound) {
@@ -489,23 +506,25 @@ func (r *listCredRuntime) evictedName(name string) bool {
 	return r.evicted[name]
 }
 
-// sweepRetireCred retires one version as the system actor, with its row prepared before the transaction.
-func (s *Server) sweepRetireCred(ctx context.Context, c types.EgressListCredential) error {
+// sweepRetireCred retires one version as the system actor, with its row prepared before the transaction. retired is
+// false when no row changed: the version left the state the sweep read.
+func (s *Server) sweepRetireCred(ctx context.Context, c types.EgressListCredential) (retired bool, err error) {
 	row, err := s.prepareCredRow(ctx, systemListActor, listCredRetireAction, c.SourceName,
 		map[string]any{"credential_id": c.ID.String(), "was_state": c.State, "cause": "sweep"})
 	if err != nil {
-		return err
+		return false, err
 	}
 	err = s.writeGovernance(ctx, func(q store.Querier) error {
 		return store.TransitionListCredentialQ(ctx, q, c.ID, []string{c.State}, types.ListCredentialRetired, row)
 	})
 	if errors.Is(err, store.ErrNotFound) {
-		return nil // it moved on since the read; the next sweep sees it as it is
+		return false, nil
 	}
-	if err == nil {
-		s.emitListAudit(ctx, *row)
+	if err != nil {
+		return false, err
 	}
-	return err
+	s.emitListAudit(ctx, *row)
+	return true, nil
 }
 
 // remaskListCred reads a live version this process has not masked and masks it. A writing version's secret may not
@@ -547,6 +566,47 @@ func (s *Server) heldListCredentials(ctx context.Context) (map[uuid.UUID]bool, e
 		}
 	}
 	return out, nil
+}
+
+// MaskListSourceCredentials is the mask half of reconcileListSourceCredentials, which writes nothing. The daemon runs
+// it on every replica at boot and each minute, so each masks a version another replica staged: a mask is held per
+// process.
+func (s *Server) MaskListSourceCredentials(ctx context.Context) error {
+	if _, ok := s.cfg.Store.(store.ListSourceStore); !ok {
+		return nil
+	}
+	return s.listCredPass(ctx, false)
+}
+
+// RefreshListSources is the refresher's tick: the version sweep and mask reconcile, then each source whose interval
+// has passed, one at a time. A source's fetch or parse failure is its status; a store error, a refused audit
+// preparation or a refresh that kept meeting changes is this tick's error, the other sources are still tried, and
+// that source is due again at the next tick. It returns how many sources were refreshed without an error.
+func (s *Server) RefreshListSources(ctx context.Context) (int, error) {
+	ls, ok := s.cfg.Store.(store.ListSourceStore)
+	if !ok {
+		return 0, nil
+	}
+	if err := s.reconcileListSourceCredentials(ctx); err != nil {
+		return 0, err
+	}
+	due, err := ls.ListEgressListSourcesDue(ctx, s.cfg.Now().UTC())
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	var errs []error
+	for _, src := range due {
+		if err := ctx.Err(); err != nil {
+			return n, err
+		}
+		if err := s.refreshListSource(ctx, src); err != nil {
+			errs = append(errs, fmt.Errorf("list source %s: %w", src.Name, err))
+			continue
+		}
+		n++
+	}
+	return n, errors.Join(errs...)
 }
 
 // listCredRuntime is this process's note of the version secrets it has masked and retired.

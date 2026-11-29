@@ -55,7 +55,10 @@ func listFenceRefusal(class string) *govRefusal {
 // listDecisionRefusal turns a plan failure into the decision's refusal, so the change stays pending.
 func listDecisionRefusal(err error) error {
 	var target *targetRefused
+	var fenced *listFenceError
 	switch {
+	case errors.As(err, &fenced):
+		return listFenceRefusal(fenced.class)
 	case errors.As(err, &target):
 		return &govRefusal{why: "a target refused the list", failure: egresslist.ClassTargetRefused, write: func(w http.ResponseWriter, _ *http.Request) {
 			writeErrorReason(w, http.StatusUnprocessableEntity, reasonListSourceFetchFailed,

@@ -58,6 +58,30 @@ func (s PG) ListEgressListCredentials(ctx context.Context, sourceName string) ([
 	return ListEgressListCredentialsQ(ctx, s.Pool, sourceName)
 }
 
+// EgressListHealth is what the console row and the gauge read of one source: its failure status and, for Azure
+// DevOps, its active version's expiry.
+type EgressListHealth struct {
+	Name         string
+	FailingSince *time.Time
+	LastError    string
+	ExpiresOn    *time.Time
+}
+
+// EgressListSourceHealth returns every source's health, by name. It reads no list content.
+func (s PG) EgressListSourceHealth(ctx context.Context) ([]EgressListHealth, error) {
+	rows, err := s.Pool.Query(ctx, `SELECT s.name, s.failing_since, COALESCE(s.last_error, ''), c.expires_on
+		FROM egress_list_sources s LEFT JOIN egress_list_credentials c ON c.id = s.credential_id AND c.state = 'active'
+		ORDER BY s.name`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (EgressListHealth, error) {
+		var h EgressListHealth
+		err := r.Scan(&h.Name, &h.FailingSince, &h.LastError, &h.ExpiresOn)
+		return h, err
+	})
+}
+
 // ListSourceSIEM is the sink a source's and a credential version's audit rows go to after their commit.
 func (s PG) ListSourceSIEM() audit.Sink { return s.SIEM }
 

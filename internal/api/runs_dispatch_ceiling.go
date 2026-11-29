@@ -125,6 +125,8 @@ type dispatchCeiling struct {
 	modelLimit allowedModelsLimit
 	// reasonLayers are the governance layers' stored domain reasons, for run.policy.resolve (dispatchDomainReasons).
 	reasonLayers []domainReasonLayer
+	// listRevisions are the list-source stamps of the layers, for run.policy.resolve (listRevisionsOf).
+	listRevisions []dispatchListRevision
 }
 
 // ceilingForDispatch is the ONE translation from a resolved ceiling into the
@@ -152,7 +154,8 @@ func ceilingForDispatch(c governanceCeiling, ado adoEntraGrade, bedrock bedrockC
 	standing := adoStandingFor(c)
 	if c.Unit == nil {
 		return dispatchCeiling{resolved: true, adoEntra: ado, bedrock: bedrock, adoStanding: standing,
-			recording: c.Spec.Recording, recordingBound: !c.Operator, reasonLayers: domainReasonLayersOf(c)}
+			recording: c.Spec.Recording, recordingBound: !c.Operator, reasonLayers: domainReasonLayersOf(c),
+			listRevisions: listRevisionsOf(c)}
 	}
 	return dispatchCeiling{
 		resolved: true, deny: c.Spec.DeniedDomains, profile: c.Unit.Name, denyPlacements: c.Limits.DenyPlacements,
@@ -161,7 +164,7 @@ func ceilingForDispatch(c governanceCeiling, ado adoEntraGrade, bedrock bedrockC
 		maxMemoryMiB: memberBound(c.Limits.MaxMemoryMiB, c.memberSize().MemoryMiB), adoEntra: ado, bedrock: bedrock, adoStanding: standing,
 		agentGuardrailLocks: c.Limits.AutonomyRubric != nil && c.Limits.AutonomyRubric.AgentGuardrailLocks,
 		recording:           c.Spec.Recording, recordingBound: !c.Operator,
-		modelLimit: modelLimitOf(c), reasonLayers: domainReasonLayersOf(c),
+		modelLimit: modelLimitOf(c), reasonLayers: domainReasonLayersOf(c), listRevisions: listRevisionsOf(c),
 	}
 }
 
@@ -194,6 +197,7 @@ type effectivePolicyDatum struct {
 	HostMarks *hostMarks `json:"host_marks,omitempty"`
 	dispatchEgressCandidateField
 	dispatchDomainReasonsField
+	dispatchListRevisionsField
 }
 
 // applyEphemeralDisk is where the org and profile maximums bind a run's ephemeral scratch size at

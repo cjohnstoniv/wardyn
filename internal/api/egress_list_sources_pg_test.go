@@ -375,6 +375,24 @@ func TestListSourceRefresh(t *testing.T) {
 	if got.FailingSince == nil || got.LastError != egresslist.ClassFetchStatus || len(e.rows(listSourceRefreshAction)) != 1 {
 		t.Fatalf("after two failures: %+v, %d refresh rows; want failing with one row", got, len(e.rows(listSourceRefreshAction)))
 	}
+	gauge := func() string {
+		e.srv.fleet.mu.Lock()
+		e.srv.fleet.at = time.Time{}
+		e.srv.fleet.mu.Unlock()
+		var b strings.Builder
+		e.srv.writeFleetGauges(ctx, &b)
+		return b.String()
+	}
+	if g := gauge(); !strings.Contains(g, "\nwardyn_egress_list_sources_failing 1\n") {
+		t.Fatalf("gauge while failing:\n%s", g)
+	}
+	if chk, ok := e.srv.listSourcesSetupRow(ctx); !ok || chk.Status != "warn" || chk.Cause != causeListSourcesFailing ||
+		!strings.Contains(chk.Detail, "`corp-allow` ("+egresslist.ClassFetchStatus) {
+		t.Fatalf("setup row while failing = %+v, %v", chk, ok)
+	}
+	if w := e.call(e.super, http.MethodGet, "/api/v1/setup/status", ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"id":"egress_list_sources"`) {
+		t.Fatalf("/setup/status while failing = %d %s, want the egress_list_sources row", w.Code, w.Body)
+	}
 	delete(e.files.fail, "https://lists.example.com/allow.txt")
 	u := e.profile(e.unit.ID)
 	u.Ceiling.AllowedDomains = []string{"z.example"}
@@ -393,6 +411,21 @@ func TestListSourceRefresh(t *testing.T) {
 	}
 	if got, _ := e.source(); got.FailingSince != nil || got.LastError != "" {
 		t.Fatalf("source after recovery = %+v, want the status cleared", got)
+	}
+	if g := gauge(); !strings.Contains(g, "\nwardyn_egress_list_sources_failing 0\n") {
+		t.Fatalf("gauge after recovery:\n%s", g)
+	}
+	if chk, ok := e.srv.listSourcesSetupRow(ctx); ok {
+		t.Fatalf("setup row after recovery = %+v, want none", chk)
+	}
+	var sent int
+	for _, ev := range e.sink.sent() {
+		if ev.Action == listSourceRefreshAction {
+			sent++
+		}
+	}
+	if sent != 2 {
+		t.Fatalf("refresh rows at the audit sink = %d, want the failure and the recovery", sent)
 	}
 }
 

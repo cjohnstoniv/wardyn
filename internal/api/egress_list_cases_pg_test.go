@@ -137,7 +137,8 @@ func TestListSourceRefreshTargetRefused(t *testing.T) {
 	src, _ := e.source()
 	lock()
 	e.files.bodies[lsURL] = "a.example\nc.example\n"
-	ran := e.moving(0)
+	writes := 0
+	e.srv.cfg.Store = lsCountStore{PG: e.served, n: &writes}
 	if err := e.srv.refreshListSource(context.Background(), src); err != nil {
 		t.Fatalf("refresh = %v, want the failure recorded", err)
 	}
@@ -154,8 +155,8 @@ func TestListSourceRefreshTargetRefused(t *testing.T) {
 	if u := e.profile(child.ID); !slices.Equal(overlayDomains(u), []string{"a.example", "b.example"}) {
 		t.Fatalf("refused target = %q, want it unchanged", overlayDomains(u))
 	}
-	if *ran != 0 {
-		t.Fatalf("moves = %d", *ran)
+	if writes != 1 {
+		t.Fatalf("governance transactions = %d, want the failure committed on its first attempt", writes)
 	}
 	e.files.bodies[lsURL] = "a.example\nb.example\n"
 	if err := e.srv.refreshListSource(context.Background(), got); err != nil {
@@ -271,6 +272,17 @@ func TestListSourceHeldApprovalNeverFetched(t *testing.T) {
 
 // lsDryHookStore runs *hook once, right after the next unlocked governance read returns: in an approval, the
 // precheck's read, so the hook lands between what the approval fetched against and what it plans on.
+// lsCountStore counts the governance write transactions begun.
+type lsCountStore struct {
+	store.PG
+	n *int
+}
+
+func (s lsCountStore) WriteGovernance(ctx context.Context, fn func(store.Querier) error) error {
+	*s.n++
+	return s.PG.WriteGovernance(ctx, fn)
+}
+
 type lsDryHookStore struct {
 	store.PG
 	hook *func()
@@ -440,4 +452,35 @@ func TestListSourceBoundaryPutAgainstARefresh(t *testing.T) {
 		t.Fatalf("fresh PUT = %d %s, want 200", w.Code, w.Body)
 	}
 	keeps("fresh PUT")
+}
+
+// The refresher's tick refreshes only the sources whose interval has passed; a fetch failure is that source's
+// status and no tick error.
+func TestListSourceRefreshTick(t *testing.T) {
+	e := newLSEnv(t, false)
+	other := e.seedProfile("ls-other", "pypi.org")
+	e.files.bodies["https://lists.example.com/b.txt"] = "c.example\n"
+	if w := e.call(e.alice, http.MethodPut, lsPath, lsBody("allowed_domains", lsUnit(e.unit.ID))); w.Code != http.StatusOK {
+		t.Fatalf("put = %d %s", w.Code, w.Body)
+	}
+	if w := e.call(e.alice, http.MethodPut, "/api/v1/governance/list-sources/not-due",
+		lsBodyAt("allowed_domains", "https://lists.example.com/b.txt", lsUnit(other.ID))); w.Code != http.StatusOK {
+		t.Fatalf("put = %d %s", w.Code, w.Body)
+	}
+	ctx := context.Background()
+	if _, err := e.pool.Exec(ctx, `UPDATE egress_list_sources SET last_attempt_at = now() - interval '2 hours' WHERE name = 'corp-allow'`); err != nil {
+		t.Fatal(err)
+	}
+	e.files.fail[lsURL] = &egresslist.Error{Class: egresslist.ClassFetchStatus}
+	calls := e.files.calls
+	n, err := e.srv.RefreshListSources(ctx)
+	if err != nil || n != 1 || e.files.calls != calls+1 {
+		t.Fatalf("tick = %d, %v, %d fetches; want the one due source, no error", n, err, e.files.calls-calls)
+	}
+	if got, _ := e.source(); got.LastError != egresslist.ClassFetchStatus {
+		t.Fatalf("due source = %q, want its failure recorded", got.LastError)
+	}
+	if n, err := e.srv.RefreshListSources(ctx); err != nil || n != 0 {
+		t.Fatalf("second tick = %d, %v; want nothing due", n, err)
+	}
 }

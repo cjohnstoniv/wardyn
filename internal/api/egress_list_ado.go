@@ -28,13 +28,15 @@ const (
 	// listCredSecretPrefix starts every credential version's secret name; the generic secrets API refuses it
 	// (reservedSecret).
 	listCredSecretPrefix = "wardyn-egress-list-cred-"
-	// credentialPutBound bounds a staging's secret write. The row's put_deadline is a minute past it, for clock skew.
-	credentialPutBound = 30 * time.Second
 	// listCredStagedMaxAge is how long a staged version no pending change names is kept before the sweep retires it.
 	listCredStagedMaxAge = time.Hour
 	// listCredMaxDays bounds a version's expires_on, as Azure DevOps bounds a token's lifetime to a year.
 	listCredMaxDays = 365
 )
+
+// credentialPutBound bounds a staging's secret write. The row's put_deadline is a minute past it, for clock skew. A
+// variable only so a test can reach the deadline.
+var credentialPutBound = 30 * time.Second
 
 // listADOTransport, when set, carries the Azure DevOps reads in place of the guarded transport: a test's stand-in
 // for the network. nil (every deployment) is egresslist.GuardedTransport over http.DefaultTransport.
@@ -109,8 +111,10 @@ func (s *Server) adoListRead(ctx context.Context, fp listFingerprint, ref, path,
 		if err != nil {
 			return nil, &listStoreError{err}
 		}
-		base, _ := http.DefaultTransport.(*http.Transport)
-		guarded := egresslist.GuardedTransport(base, opts)
+		if opts.Base == nil {
+			return nil, &egresslist.Error{Class: egresslist.ClassFetchFailed}
+		}
+		guarded := egresslist.GuardedTransport(opts.Base, opts)
 		if c, ok := guarded.(interface{ CloseIdleConnections() }); ok {
 			defer c.CloseIdleConnections()
 		}
@@ -225,6 +229,13 @@ func (s *Server) fetchADOBody(ctx context.Context, name string, b listSourceBody
 	var blob listCredBlob
 	if json.Unmarshal(raw, &blob) != nil || blob.Token == "" {
 		return nil, fence, &egresslist.Error{Class: egresslist.ClassCredentialMissing}
+	}
+	if !s.listCredMasked(c.SecretName) {
+		// A version staged on another replica is masked here before this replica holds its value in a request.
+		if err := s.cfg.MaskRegistry.AddGlobal(s.serviceGrantMaskGeneration(ctx), "", c.SecretName, s.cfg.Now(), []byte(blob.Token)); err != nil {
+			return nil, fence, err
+		}
+		s.noteListCredMasked(c.SecretName)
 	}
 	body, err := s.adoListRead(ctx, fp, b.Ref, b.Path, blob.Token)
 	return body, fence, err

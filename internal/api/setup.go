@@ -386,6 +386,10 @@ func (s *Server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 		if chk, ok := s.substrateHealthRow(ctx); ok {
 			checks = append(checks, chk)
 		}
+		// egress_list_sources: list sources whose refresh fails or whose token expires soon. Never Blocking.
+		if chk, ok := s.listSourcesSetupRow(ctx); ok {
+			checks = append(checks, chk)
+		}
 		// runner_limits (runners that take no run until limits are set) and credential_delivery (stored
 		// delivery rows the server cannot build), and default_barrier_unset. Never Blocking.
 		checks = append(checks, s.runnerPolicyRows(ctx, rnr)...)

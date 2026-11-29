@@ -38,6 +38,7 @@ func registerSweepHealth(t *sweephealth.Tracker, in sweepInstall) {
 		{Name: sweephealth.RunQueue, Interval: runQueueSweepInterval},
 		{Name: sweephealth.RunSchedule, Interval: runScheduleSweepInterval},
 		{Name: sweephealth.AWSSSORenewal, Interval: awsSSORenewInterval},
+		{Name: sweephealth.EgressListRefresh, Interval: egressListRefreshInterval},
 	}
 	if in.runner && in.autoStop > 0 {
 		sweeps = append(sweeps, sweephealth.Sweep{Name: sweephealth.IdleReaper, Interval: in.autoStop})

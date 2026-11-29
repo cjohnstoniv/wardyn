@@ -614,6 +614,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 		Provenance: p.Provenance, LocalFolderLayers: p.LocalFolderLayers,
 		dispatchEgressCandidateField: dispatchEgressCandidateField{EgressCandidate: egressCandidateDatum(candidate)},
 		dispatchDomainReasonsField:   dispatchDomainReasonsField{DomainReasons: s.dispatchDomainReasons(policy.AllowedDomains, ceiling.reasonLayers)},
+		dispatchListRevisionsField:   dispatchListRevisionsField{ListRevisions: ceiling.listRevisions},
 	}
 
 	// Held BEFORE CreateSandbox, not after: the row still carries the

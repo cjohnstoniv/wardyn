@@ -37,13 +37,15 @@ const (
 
 // lsADOFake is the Azure DevOps double: it records every request with its Authorization header and serves the
 // repository's default branch and each path's content. status, when set, answers every request; folder answers an
-// item as a folder; onItem runs before an item is answered.
+// item as a folder; onItem runs before an item is answered; an item read whose header is deny, read after onItem,
+// is answered 401.
 type lsADOFake struct {
 	mu     sync.Mutex
 	files  map[string]string
 	status int
 	folder bool
 	onItem func()
+	deny   string
 	reqs   []lsADOReq
 }
 
@@ -70,10 +72,23 @@ func (f *lsADOFake) RoundTrip(r *http.Request) (*http.Response, error) {
 	if hook != nil {
 		hook()
 	}
+	f.mu.Lock()
+	denied := f.deny != "" && f.deny == r.Header.Get("Authorization")
+	f.mu.Unlock()
+	if denied {
+		return answer(http.StatusUnauthorized, map[string]any{})
+	}
 	if folder {
 		return answer(http.StatusOK, map[string]any{"isFolder": true, "gitObjectType": "tree"})
 	}
 	return answer(http.StatusOK, map[string]any{"content": content, "gitObjectType": "blob"})
+}
+
+// hook sets onItem under the double's lock.
+func (f *lsADOFake) hook(fn func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.onItem = fn
 }
 
 func (f *lsADOFake) requests() []lsADOReq {
