@@ -205,6 +205,11 @@ func TestHubRetiredSessionsLateCapsAreDropped(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaitValue(t, r.ctx, held)
+	// The org drops the first session while its callback is held: Hub.start refuses a new connection while the
+	// old one is online, so the replacement attaches only once it is down.
+	r.link.Close()
+	_ = awaitValue(t, r.ctx, s1.done)
+	_ = awaitValue(t, r.ctx, r.hubDone)
 
 	s2 := r.newSession(t)
 	if _, resumed := r.connect(t, s2); resumed {
