@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -169,8 +168,8 @@ func TestListSourceCredMaskReadFailureRecordedOnce(t *testing.T) {
 	}
 }
 
-// The verification read sends the token with its mask already held. A stage refused at that read retires the mask:
-// it is held through the grace and then let go, since no version names the token.
+// The verification read sends the token with its mask already held. A stage refused at that read drops the mask at
+// once, since no version names the token, so the refused text masks nothing on this replica afterwards.
 func TestListSourceCredMaskedBeforeVerifyRead(t *testing.T) {
 	e := newLSADOEnv(t, false)
 	var atRead []bool
@@ -183,12 +182,8 @@ func TestListSourceCredMaskedBeforeVerifyRead(t *testing.T) {
 	if len(atRead) != 1 || !atRead[0] {
 		t.Fatalf("masked when the verification read sent the token = %v, want [true]", atRead)
 	}
-	if !e.masked(lsTokenA) {
-		t.Fatal("the refused token's mask ended at once; it is held through the grace")
-	}
-	e.masks.SweepGlobals(time.Now().Add(time.Minute))
 	if e.masked(lsTokenA) {
-		t.Fatal("a refused token is still masked past the grace, though no version names it")
+		t.Fatal("a refused token is still masked after the refusal, though no version names it")
 	}
 }
 

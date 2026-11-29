@@ -191,8 +191,9 @@ func (s *Server) handleStageListCredential(w http.ResponseWriter, r *http.Reques
 		listCredInvalid(w, "provider_row and repo: an enabled Azure DevOps provider row and a repository it serves ("+class+")")
 		return
 	}
-	// The token is masked before its first use, the verification read. Its mask is retired again, and held through
-	// the grace, when no version row comes to name it.
+	// The token is masked before its first use, the verification read. A stage that ends before a version row could
+	// name it (a refused verification, a refused preparation) drops the mask at once; one whose row write failed
+	// retires it, held through the grace, since that row may still have been written.
 	id := uuid.New()
 	secretName := listCredSecretPrefix + id.String()
 	gen := s.serviceGrantMaskGeneration(ctx)
@@ -201,13 +202,18 @@ func (s *Server) handleStageListCredential(w http.ResponseWriter, r *http.Reques
 		writeErrorReason(w, http.StatusServiceUnavailable, reasonAuditUnavailable, "the credential could not be stored; nothing was staged. Retry it")
 		return
 	}
-	named := false
+	named, rowTried := false, false
 	defer func() {
-		if named {
-			return
-		}
-		if err := s.cfg.MaskRegistry.EvictGlobal("", secretName, s.cfg.Now()); err != nil {
-			slog.WarnContext(ctx, "api: could not retire the mask of a list source credential that was not staged", slog.Any("err", err))
+		switch {
+		case named:
+		case !rowTried:
+			if err := s.cfg.MaskRegistry.ForgetGlobal("", secretName); err != nil {
+				slog.WarnContext(ctx, "api: could not drop the mask of a list source credential that was not staged", slog.Any("err", err))
+			}
+		default:
+			if err := s.cfg.MaskRegistry.EvictGlobal("", secretName, s.cfg.Now()); err != nil {
+				slog.WarnContext(ctx, "api: could not retire the mask of a list source credential that was not staged", slog.Any("err", err))
+			}
 		}
 	}()
 	if _, err := s.adoListRead(ctx, fp, req.Ref, req.Path, req.Token); err != nil {
@@ -240,6 +246,7 @@ func (s *Server) handleStageListCredential(w http.ResponseWriter, r *http.Reques
 	}
 	wctx, cancel := context.WithTimeout(ctx, credentialPutBound)
 	defer cancel()
+	rowTried = true
 	if err := s.writeGovernance(ctx, func(q store.Querier) (err error) {
 		c, err = store.InsertEgressListCredentialQ(ctx, q, c)
 		return err
