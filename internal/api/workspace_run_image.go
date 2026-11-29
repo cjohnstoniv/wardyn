@@ -304,6 +304,13 @@ func (s *Server) prewrappedWorkspaceImage(ctx context.Context, ref string) image
 	return imageResolveResult{Image: pw.Image, OK: true, ImageArches: pw.Check.AcceptedArches}
 }
 
+// byoiWrapCached reports whether primary's cached image is the wrap of the same base ref (byoiHash), still
+// present, and built from opts' pin, so a launch reuses it instead of wrapping again.
+func (s *Server) byoiWrapCached(ctx context.Context, primary types.Workspace, byoiHash string, opts imageResolveOpts) bool {
+	return !opts.Refresh && primary.ImageRef != "" && primary.BuiltProfileHash == byoiHash && s.cachedImageStillPresent(ctx, primary.ImageRef) &&
+		s.wrapBuiltFromPin(ctx, primary, opts.Pinned)
+}
+
 // resolveWorkspaceImageWith is resolveWorkspaceImage with opts, and the full answer.
 func (s *Server) resolveWorkspaceImageWith(ctx context.Context, runID uuid.UUID, primary types.Workspace, logSink io.Writer,
 	announceBuild func(), opts imageResolveOpts) imageResolveResult {
@@ -360,8 +367,7 @@ func (s *Server) resolveWorkspaceImageWith(ctx context.Context, runID uuid.UUID,
 		// to a different base ref) always busts the cache instead of reading a
 		// stale image built for a different source.
 		byoiHash := byoiCacheKey(b.Kind, b.Image)
-		if !opts.Refresh && primary.ImageRef != "" && primary.BuiltProfileHash == byoiHash && s.cachedImageStillPresent(ctx, primary.ImageRef) &&
-			s.wrapBuiltFromPin(ctx, primary, opts.Pinned) {
+		if s.byoiWrapCached(ctx, primary, byoiHash, opts) {
 			hit := map[string]any{"source": "base_image:" + b.Kind, "base": b.Image, "image": primary.ImageRef, "cache_hit": true}
 			s.addCacheHitFields(ctx, primary, hit)
 			buildAudit("success", hit)
