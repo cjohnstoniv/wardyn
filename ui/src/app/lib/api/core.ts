@@ -245,6 +245,9 @@ export class HttpError extends Error {
    *  (the envelope's `policy`, internal/policyref.Ref). Absent when the body
    *  carries none, which is every refusal that is not a policy decision. */
   policy?: PolicyRef;
+  /** The person's own live assistant session a stale Start found (the envelope's `live_session_id`), absent when the
+   *  body names none: the Composer offers to take that one over. */
+  declare liveSessionId?: string;
   /** A refusal's Retry-After, set by the one caller that retries on it (previewRunPolicy). */
   declare retryAfter?: string;
   /** A preflight model_credential refusal's setup rows (runs.preflightRunWire): the checklist the
@@ -512,6 +515,7 @@ export async function asJson<T>(res: Response): Promise<T> {
     const { message, reason, org, provider, kind, policy, tool, cause, field, feature, detail } = envelope;
     const err = new HttpError(res.status, message, reason, org, provider, kind, policy, tool, cause, field, feature, detail);
     err.said = said;
+    if (envelope.liveSessionId) err.liveSessionId = envelope.liveSessionId;
     throw err;
   }
   const body = await res.json();
@@ -567,6 +571,7 @@ type ErrEnvelope = {
   field: string;
   feature?: string;
   detail?: string;
+  liveSessionId?: string;
 };
 
 // The envelope's `policy` object, kept only when it is an object naming its
@@ -602,6 +607,7 @@ export async function errEnvelope(res: Response): Promise<ErrEnvelope> {
         field?: unknown;
         feature?: unknown;
         detail?: unknown;
+        live_session_id?: unknown;
         message?: unknown;
       };
       // The host-capacity 503 keeps its older shape (error = the code, reason = the measured
@@ -622,6 +628,7 @@ export async function errEnvelope(res: Response): Promise<ErrEnvelope> {
           field: field(j.field),
           feature: field(j.feature) || undefined,
           detail: field(j.detail) || undefined,
+          liveSessionId: field(j.live_session_id) || undefined,
         };
       }
     } catch {

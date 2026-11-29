@@ -779,7 +779,10 @@ func TestInternalMTLS_LogsAndAuditCarryNoKeyMaterial(t *testing.T) {
 	}
 	for _, l := range leaves {
 		key := l.PrivateKey.(*ecdsa.PrivateKey)
-		dBytes := key.D.Bytes()
+		dBytes, err := key.Bytes()
+		if err != nil {
+			t.Fatal(err)
+		}
 		forbidden := []string{
 			"BEGIN", "PRIVATE KEY", mtlsSubjectMarker,
 			base64.StdEncoding.EncodeToString(l.Leaf.Raw[:30]), base64.RawURLEncoding.EncodeToString(l.Leaf.Raw[:30]),

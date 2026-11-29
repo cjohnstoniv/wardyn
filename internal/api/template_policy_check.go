@@ -61,9 +61,10 @@ func (s *Server) handleTemplatePolicyCheck(w http.ResponseWriter, r *http.Reques
 	// mount's host path or a secret's name would confirm a guess of what those reads withhold.
 	effective = redactSpecForRead(effective, s.specReadTierFor(r.Context()))
 	var none types.GovernanceLimits
-	out := client.PolicyCheckResult{Within: composer.Leq(*body.Candidate, effective, none, none), Widenings: []client.PolicyWidening{}}
+	candidate := unsetHoldRefuses(*body.Candidate)
+	out := client.PolicyCheckResult{Within: composer.Leq(candidate, effective, none, none), Widenings: []client.PolicyWidening{}}
 	if !out.Within {
-		for _, wd := range composer.LeqWidenings(*body.Candidate, effective) {
+		for _, wd := range composer.LeqWidenings(candidate, effective) {
 			out.Widenings = append(out.Widenings, client.PolicyWidening(wd))
 		}
 	}
@@ -107,4 +108,20 @@ func (s *Server) templateEffectivePolicy(w http.ResponseWriter, r *http.Request,
 		return types.RunPolicySpec{}, false
 	}
 	return spec, true
+}
+
+// unsetHoldRefuses is c with an unset push_rules.hold_unattended read as "refuse", which is what a run policy's unset
+// does at runtime; one that names no push_rules may take its ceiling's value, which is within the ceiling anyway.
+// Leq reads unset as wider than an explicit "refuse", which a sponsor-capped ceiling always carries.
+func unsetHoldRefuses(c types.RunPolicySpec) types.RunPolicySpec {
+	var pr types.PushRulesSpec
+	if c.PushRules != nil {
+		if c.PushRules.HoldUnattended != "" {
+			return c
+		}
+		pr = *c.PushRules
+	}
+	pr.HoldUnattended = types.HoldUnattendedRefuse
+	c.PushRules = &pr
+	return c
 }

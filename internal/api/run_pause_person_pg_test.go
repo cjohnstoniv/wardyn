@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/broker"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -39,6 +40,14 @@ func (r *pgStopRunner) ExecStream(_ context.Context, _ string, spec runner.ExecS
 	return &runner.ExecSession{Stdout: strings.NewReader(out), Wait: func() (int, error) { return 0, nil }}, nil
 }
 
+// pgEpochBroker is the harness's broker with the epoch revoke the production broker has; it minted nothing, so it
+// revokes nothing. A stopped pause refuses its Resume on a broker without the method.
+type pgEpochBroker struct{ *fakeBroker }
+
+func (pgEpochBroker) RevokeEpoch(context.Context, uuid.UUID, int64) (broker.EpochRevoke, error) {
+	return broker.EpochRevoke{}, nil
+}
+
 // pgAuditRows is the server's audit rows of action for run id.
 func pgAuditRows(srv *Server, id uuid.UUID, action string) []types.AuditEvent {
 	var out []types.AuditEvent
@@ -54,6 +63,7 @@ func pgAuditRows(srv *Server, id uuid.UUID, action string) []types.AuditEvent {
 func TestPG_PausePerson_RoundTrip(t *testing.T) {
 	rn := &pgStopRunner{pauseRunner: &pauseRunner{fakeRunner: &fakeRunner{}, freeze: map[types.ConfinementClass]bool{types.CC1: true}}}
 	srv, pool := pgHarnessWithRunner(t, rn)
+	srv.cfg.Broker = pgEpochBroker{srv.cfg.Broker.(*fakeBroker)}
 	pg := store.NewPG(pool)
 	ctx := context.Background()
 	run := newFinalizeRun()

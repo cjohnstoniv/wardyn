@@ -25,9 +25,10 @@ const toastError = vi.fn();
 vi.mock("sonner", () => ({ toast: { error: (...a: unknown[]) => toastError(...a) } }));
 
 import { McpServersPanel } from "./mcp-servers-panel";
+import { aheadByHours } from "../../../lib/test-clock";
 
 const row = (key: string, state: string, over: Partial<RunMCPServer> = {}): RunMCPServer => ({
-  key, state, restarts: 0, updated_at: "2026-11-27T10:00:00Z", ...over,
+  key, state, restarts: 0, updated_at: aheadByHours(-2), ...over,
 });
 const ROWS = [
   row("docs-index", "starting"),
