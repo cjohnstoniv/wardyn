@@ -405,7 +405,7 @@ A service identity is automation that runs under its own name. It is not a perso
   - It must expire: the default and maximum are `90d`, or the deployment cap if lower.
   - `WARDYN_SERVICE_TOKEN_MAX_TTL` (see [ENV.md](../ENV.md)), when set, caps it instead of the deployment cap, up to `90d`, so a service token may outlive a person's. Off by default.
   - It is a bearer. Wardyn does not bind it to a workload or a network.
-  - Its own `GET /me` reads its expiry, as `token_expires_at` in the `service` block. Mint the next token before then.
+  - An API-kind service token reads its own expiry from `GET /me`, as `token_expires_at` in the `service` block. Mint the next token before then.
 - **Every request is re-checked** against the live identity and its sponsor.
   - A missing, suspended or retired identity, a token older than the current sponsor, or a sponsor who is deactivated, purged or fully revoked after the token was minted is refused with the one `401` of an unknown token.
   - A sponsor does not need a live session. A session-only sign-out (`sessions_only`) leaves the service's tokens, namespace bindings and queued and workload launches working; a full revoke or a deactivation stops them all.

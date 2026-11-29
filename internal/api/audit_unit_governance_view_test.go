@@ -271,7 +271,7 @@ func TestAuditUnitGovernanceLongCandidateDomain(t *testing.T) {
 // TestUnitViewDomainTrimsAndLowerCases: unitViewDomain measures an entry as a candidate write does, after trimming
 // and lower-casing it: padding does not push an entry over the cap, and a longer entry fails with or without it.
 func TestUnitViewDomainTrimsAndLowerCases(t *testing.T) {
-	atCap := "*." + egcHost(257) + ":443" // 262 characters; with the padding below, over the 263-character cap
+	atCap := "*." + egcHost(257) + ":443" // 263 characters; with the padding below, over the 263-character cap
 	for _, c := range []struct {
 		entry string
 		want  bool
