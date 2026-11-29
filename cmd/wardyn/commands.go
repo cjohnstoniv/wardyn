@@ -390,8 +390,8 @@ func waitForRun(ctx context.Context, errW io.Writer, c *sdk.Client, runID uuid.U
 					fmt.Fprintf(errW, "run %s finished: state %s\n  reason: %s\n", runID, run.State, sentence)
 					return &exitError{code: 1, err: fmt.Errorf("run %s FAILED: %s", runID, sentence)}
 				}
-				code := agentExitCode(waitCtx, c, runID)
-				if run.State == types.RunFailed && code == 0 {
+				code, known := agentExitCode(waitCtx, c, runID)
+				if run.State == types.RunFailed && (!known || code == 0) {
 					// The terminal state commits just before the run.complete
 					// audit write; one retry covers that tiny window. The sleep
 					// ends at the deadline too; the read after it is then cut,
@@ -400,21 +400,28 @@ func waitForRun(ctx context.Context, errW io.Writer, c *sdk.Client, runID uuid.U
 					case <-waitCtx.Done():
 					case <-time.After(waitPollInterval):
 					}
-					code = agentExitCode(waitCtx, c, runID)
+					code, known = agentExitCode(waitCtx, c, runID)
 				}
-				fmt.Fprintf(errW, "run %s finished: state %s, agent exit code %d\n", runID, run.State, code)
+				if known {
+					fmt.Fprintf(errW, "run %s finished: state %s, agent exit code %d\n", runID, run.State, code)
+				} else {
+					fmt.Fprintf(errW, "run %s finished: state %s, no agent exit code recorded\n", runID, run.State)
+				}
 				switch run.State {
 				case types.RunCompleted:
 					return nil
 				case types.RunFailed:
-					if code == 0 {
-						code = 1 // run.complete event missing/unparseable: still fail
-					}
 					// Surface WHY, not just the exit code — a dispatch/image-pull
 					// failure has no agent exit and would otherwise read as an
 					// opaque "FAILED (agent exit code 1)".
 					if reason := runFailureReason(waitCtx, c, run); reason != "" {
 						fmt.Fprintf(errW, "  reason: %s\n", reason)
+					}
+					switch {
+					case !known:
+						return &exitError{code: 1, err: fmt.Errorf("run %s FAILED (no agent exit code recorded; exiting 1)", runID)}
+					case code == 0:
+						return &exitError{code: 1, err: fmt.Errorf("run %s FAILED (agent exit code 0; exiting 1)", runID)}
 					}
 					return &exitError{code: code, err: fmt.Errorf("run %s FAILED (agent exit code %d)", runID, code)}
 				default: // KILLED / STOPPED / ARCHIVED: lifecycle termination, not an agent result
@@ -464,7 +471,7 @@ func queueEndSentence(run types.AgentRun) string {
 }
 
 // agentExitCode reads the agent's real exit code from the last run.complete
-// audit event. Best-effort: 0 when the event is missing or unparseable.
+// audit event. Best-effort: known is false when the event is missing or unparseable.
 //
 // action_prefix, not the whole trail: an unfiltered per-run read is CAPPED by
 // the server (internal/api/audit.go's auditPerRunDefaultLimit, 1000 events,
@@ -476,12 +483,11 @@ func queueEndSentence(run types.AgentRun) string {
 // fetch-all fallback), so one bounded request always reaches it. The Action
 // re-check below stays: it costs nothing and keeps this correct against a
 // wardynd too old to know the parameter.
-func agentExitCode(ctx context.Context, c *sdk.Client, runID uuid.UUID) int {
+func agentExitCode(ctx context.Context, c *sdk.Client, runID uuid.UUID) (code int, known bool) {
 	events, _, err := c.AuditEventsPage(ctx, runID, sdk.AuditFilter{ActionPrefix: "run.complete"})
 	if err != nil {
-		return 0
+		return 0, false
 	}
-	code := 0
 	for _, e := range events {
 		if e.Action != "run.complete" || len(e.Data) == 0 {
 			continue
@@ -490,10 +496,10 @@ func agentExitCode(ctx context.Context, c *sdk.Client, runID uuid.UUID) int {
 			ExitCode *int `json:"exit_code"`
 		}
 		if json.Unmarshal(e.Data, &d) == nil && d.ExitCode != nil {
-			code = *d.ExitCode
+			code, known = *d.ExitCode, true
 		}
 	}
-	return code
+	return code, known
 }
 
 // approvalScopePeek extracts the fields common to the several
