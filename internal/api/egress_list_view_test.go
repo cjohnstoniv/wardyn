@@ -16,8 +16,8 @@ import (
 func TestListSourceViewRedactsStoredURL(t *testing.T) {
 	const ado = "https://dev.azure.com/acme/proj/_git/lists"
 	cases := []struct {
-		name               string
-		src                types.EgressListSource
+		name              string
+		src               types.EgressListSource
 		wantURL, wantRepo string
 	}{
 		{"azure_devops userinfo, query and fragment",
