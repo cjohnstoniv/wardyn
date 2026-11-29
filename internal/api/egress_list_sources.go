@@ -100,6 +100,11 @@ func (s *Server) normalizeListSourceBody(b listSourceBody) (listSourceBody, erro
 		if b.ProviderRow == "" || !controlCharFree(b.ProviderRow) || !strings.HasPrefix(b.Repo, "https://") || !controlCharFree(b.Repo) {
 			return invalid("provider_row and repo: the Azure DevOps provider row and the repository's https URL")
 		}
+		// The URL is shown and audited as it is written, so a name, password, token or query in it is refused,
+		// and the refusal never repeats the URL.
+		if _, err := egresslist.ValidateURL(b.Repo); err != nil {
+			return invalid("repo: the repository's https URL with no user name, password, query or fragment")
+		}
 		if !listFilePathOK(b.Path) || (b.Ref != "" && !listRefOK(b.Ref)) {
 			return invalid("path or ref: a file path in the repository and an optional branch")
 		}

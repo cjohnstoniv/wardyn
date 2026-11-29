@@ -68,6 +68,11 @@ func resolveListADO(sc types.SiteConfig, providerRow, repo string) (listFingerpr
 	if !ok || row.Disabled || row.Kind != types.GitProviderAzureDevOps {
 		return listFingerprint{}, egresslist.ClassADORowMissing
 	}
+	// A repository URL carrying a name, password, token or query is never a destination: the URL is stored and
+	// shown as written.
+	if _, err := egresslist.ValidateURL(repo); err != nil {
+		return listFingerprint{}, egresslist.ClassADORefused
+	}
 	if v := admitRepoURL(sc, repo); !v.Admitted || v.Provider.ID != row.ID {
 		return listFingerprint{}, egresslist.ClassADORefused
 	}
