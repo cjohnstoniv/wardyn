@@ -145,7 +145,10 @@ func podTemplateOf(t *testing.T, sb *unstructured.Unstructured) *corev1.Pod {
 }
 
 func servedSandboxes() []*metav1.APIResourceList {
-	return []*metav1.APIResourceList{{GroupVersion: agentSandboxAPIVersion, APIResources: []metav1.APIResource{{Name: "sandboxes", Namespaced: true, Kind: "Sandbox"}}}}
+	return []*metav1.APIResourceList{
+		{GroupVersion: agentSandboxAPIVersion, APIResources: []metav1.APIResource{{Name: "sandboxes", Namespaced: true, Kind: "Sandbox"}}},
+		{GroupVersion: sandboxTemplatesGVR.GroupVersion().String(), APIResources: []metav1.APIResource{{Name: "sandboxtemplates", Namespaced: true, Kind: "SandboxTemplate"}}},
+	}
 }
 
 // installAccessReactor answers every SelfSubjectAccessReview allowed, except deny ("verb resource"),
