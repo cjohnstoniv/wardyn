@@ -694,23 +694,23 @@ func TestListSourceADORepoURLCarriesNoSecret(t *testing.T) {
 }
 
 // (k2) A read by a process that did not stage the version masks the token, its encoded credential and the Basic
-// authorization value sent with it.
+// authorization value sent with it. The process has a registry of its own, so only the read's registration masks.
 func TestListSourceADOReadMasksTheEncodedToken(t *testing.T) {
 	e := newLSADOEnv(t, false)
 	src := e.putSource(e.stage(e.alice, lsTokenA), lsUnit(e.unit.ID))
-	e.srv.listCreds.mu.Lock()
-	e.srv.listCreds.masked = nil
-	e.srv.listCreds.mu.Unlock()
+	reg := secretmask.NewRegistry()
+	other := e.otherServer(func(c *Config) { c.MaskRegistry = reg })
 	before := len(e.ado.requests())
-	if err := e.srv.refreshListSource(context.Background(), src); err != nil {
+	if err := other.refreshListSource(context.Background(), src); err != nil {
 		t.Fatal(err)
 	}
 	if len(e.ado.requests()) == before {
 		t.Fatal("the refresh did not read the file")
 	}
+	m := reg.JSONVariantMasker(uuid.Nil)
 	encoded := base64.StdEncoding.EncodeToString([]byte(":" + lsTokenA))
 	for _, v := range []string{lsTokenA, encoded, "Basic " + encoded} {
-		if !e.masked(v) {
+		if strings.Contains(string(m.Mask([]byte("x "+v+" y"))), v) {
 			t.Errorf("%q is not masked after the read", v)
 		}
 	}
