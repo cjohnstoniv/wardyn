@@ -477,6 +477,18 @@ describe("org model", () => {
     expect(m.hosts.map((h) => h.allowed)).toEqual(Array.from({ length: 10 }, (_, i) => 100 - i));
   });
 
+  it("org rule 13: every served name reaches the model through safeLabel", () => {
+    const B = "\u202e";
+    const f = fixture();
+    f.topo.pools![0].name += B;
+    f.topo.runners![2].name += B;
+    f.topo.units[0].name += B;
+    f.topo.hosts[0].host += B;
+    f.topo.gates = [GATES[0], { ...GATES[1], addr: PLANT.addrSite + B }, GATES[2]];
+    f.items[3].created_by += B;
+    for (const m of [security(f), unit(f)]) expect(strings(m).filter((t) => t.includes(B))).toEqual([]);
+  });
+
   it("org rule 14: poolSpan gives a pool's buildings in model order, its live and ended rooms, and its runners", () => {
     expect(poolSpan(security(), `pool:${P_1}`)).toEqual({ buildings: [HOME_KEY, `runner:${R_A}`, `unlisted:${U_1}`], live: 4, ended: 2, runners: 2 });
     expect(poolSpan(unit(), `pool:${P_1}`)).toEqual({ buildings: [HOME_KEY, `machine:${R_A}`, `machine:${U_1}`], live: 4, ended: 2, runners: null });
@@ -598,6 +610,19 @@ describe("org model", () => {
     expect(C.NOTHING_TO_DO.length).toBeGreaterThan(0);
   });
 
+  it("org rule 17: a unit admin's home building is a machine, never the control plane's word; security keeps it", () => {
+    const f = fixture();
+    expect(inspectNode(unit(f), `building:${HOME_KEY}`).facts[0]).toEqual({ label: C.F_KIND, value: C.KEY_BUILDING_WHAT_UNIT });
+    expect(inspectNode(security(f), `building:${HOME_KEY}`).facts[0]).toEqual({ label: C.F_KIND, value: C.KEY_TOWER_WHAT });
+  });
+
+  it("org rule 17: a folded chip inspects as a chip with no actions", () => {
+    const fold = foldFixture(CITADEL.FOLD_K + 2);
+    const m = buildOrgModel(fold.topo, fold.items, "security", "machine");
+    const chip = inspectNode(m, `chip:runner:${R_A}/pool:${P_1}`);
+    expect({ what: chip.what, actions: chip.actions }).toEqual({ what: C.WHAT_CHIP, actions: [] });
+  });
+
   it("org rule 18: deep walk: the unit projection of a full security body and frame carries nothing security-only", () => {
     const f = fixture();
     const m = unit(f);
@@ -652,6 +677,8 @@ describe("org model", () => {
           entry(f.ids.a4, 4, [{ id: "3", class: "held" }]),
           entry(f.ids.h1, 2),
           entry("not-a-run", 50, [{ id: "4", class: "refused" }]),
+          entry("constructor", 50, [{ id: "5", class: "refused" }]),
+          entry("__proto__", 50, [{ id: "6", class: "held" }]),
         ],
       }),
       7,
@@ -717,11 +744,13 @@ describe("org model", () => {
     const baseUnit = JSON.stringify(unit(f));
     for (let s = 1; s <= 10; s++) {
       const rnd = seeded(s);
-      const topo = { ...f.topo, runners: shuffled(f.topo.runners!, rnd), pools: shuffled(f.topo.pools!, rnd) };
+      const topo = { ...f.topo, runners: shuffled(f.topo.runners!, rnd), pools: shuffled(f.topo.pools!, rnd), gates: shuffled(f.topo.gates!, rnd) };
       const items = shuffled(f.items, rnd);
       expect(JSON.stringify(buildOrgModel(topo, items, "security", "machine"))).toBe(base);
       expect(JSON.stringify(buildOrgModel(topo, items, "unit", "machine"))).toBe(baseUnit);
     }
+    const noGates = security({ ...f, topo: { ...f.topo, gates: undefined } });
+    expect(noGates.gates.map((g) => g.id)).toContain("direct");
   });
 
   it("org rule 21: a run starting or ending on an existing floor moves nothing outside that floor", () => {

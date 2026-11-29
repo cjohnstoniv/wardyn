@@ -17,7 +17,7 @@ import { WALLS_VIEW as C } from "../../wardyn/copy/walls-view";
 import { WALLS_BASE_MS, WALLS_KEYS, useWallsList, useWallsPrefs, useWallsRun, wallsScope, type WallsListStore, type WallsRunStore } from "./walls-store";
 import { WallsScreen } from "./walls-screen";
 import { useWallsOrg, useWallsOrgStream } from "./walls-store";
-import { applyOrgFrame } from "./org-model";
+import { applyOrgFrame, buildOrgModel } from "./org-model";
 
 const who = vi.hoisted(() => ({ security: true, adminOf: [] as { unit_id: string; unit_name: string }[] }));
 vi.mock("../../wardyn/operator-context", async (importOriginal) => ({
@@ -820,6 +820,20 @@ describe("walls store: the organisation stop", () => {
     renderHook(() => [useWallsList(), useWallsOrg()]);
     await tick(5_000);
     expect([count(isTopology), count(isPage)]).toEqual([1, 0]);
+  });
+  it("org store: a unit admin's org model leaves out a run whose unit chain reaches none of their units: no room, no count", async () => {
+    const units = [{ id: "u1", name: "Payments", depth: 0, egress_mode: "allowlist" as const }, { id: "u2", name: "Other", depth: 0, egress_mode: "allowlist" as const }];
+    const inside = item({ id: "in1", unit_id: "u1", counters: unitCounters() });
+    const outside = item({ id: "out1", unit_id: "u2", counters: unitCounters({ allowed: 90, refused: 40 }) });
+    const topo = topology({ units, runs: { items: [inside, outside] }, edges: { run_host: [] } });
+    asUnitAdmin();
+    const { result } = mountOrg(() => json(topo));
+    await tick(0);
+    const both = result.current.org.model!;
+    const only = buildOrgModel(topo, [inside], "unit", "machine");
+    expect(Object.keys(both.runIndex)).toEqual(["in1"]);
+    expect(both.buildings.flatMap((b) => b.floors.flatMap((f) => [...f.rooms.map((r) => r.runId), ...(f.folded ? ["folded"] : [])]))).toEqual(["in1"]);
+    expect(both.counters).toEqual(only.counters);
   });
   it("org store: a unit run whose item is on page 3 opens with no request after the merge", async () => {
     asUnitAdmin();
