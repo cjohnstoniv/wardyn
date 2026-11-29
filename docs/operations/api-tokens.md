@@ -10,6 +10,7 @@ it honest, tokens for a person who never signs in, and the portals that act for 
 | Automation that acts as you | [A per-user token](#per-user-api-tokens-stop-sharing-the-admin-token) |
 | Automation under its own name | [A service identity](#service-identities) |
 | A caller of a run's inbound port | [An inbound token](#inbound-tokens) |
+| Your own agent, to run the assistant's read-only tools | [An assistant token](#assistant-tokens) |
 | A machine with a token from its own organization's identity provider | [Inbound federation](inbound-federation.md) |
 | The CLI signed in as you | [`wardyn login`](#cli-sign-in-wardyn-login) |
 | A portal acting for a group | [A delegated token](#delegated-run-management-portals) |
@@ -175,6 +176,15 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/jso
 - **Groups are the ones stamped on the token.** A `group:` caller entry matches a person's token by its stored groups: those of the mint, refreshed each time its owner signs in again. A group change reaches the token at that sign-in, not at once.
 - Revoking a person's sessions revokes their inbound tokens with the rest. Changing a service identity's sponsor revokes its tokens, inbound ones included. Deleting a trust, or turning [inbound federation](inbound-federation.md) off, revokes the tokens exchanged under it.
 - The token never reaches the sandbox, which sees the caller as `X-Wardyn-Caller`. Wardyn does not bind it to a network.
+
+## Assistant tokens
+
+- An **assistant token** is a `wdn_` token of kind `assistant`. It lets your own agent list and run the assistant's read-only tools as you and read whether the assistant is available to you, and reaches nothing else. [The assistant](../ASSISTANT.md#your-own-agent) says how it is used.
+- It is minted with `POST /api/v1/me/tokens` and `{"kind":"assistant"}` from a signed-in console session, or from the console's token dialog, where it is the third kind. The service identity door does not take it, and a request made with another token, or from the CLI, cannot mint one.
+- It is minted only while the assistant is on for you. It lives 7 days when no lifetime is asked for, at most 30 days, or `WARDYN_API_TOKEN_MAX_TTL` when that is lower.
+- It reaches `GET /api/v1/assistant/tools`, `POST /api/v1/assistant/tools/{name}` and `GET /api/v1/me/assistant`. Any other route, a tool name that is not lower-case letters, digits, `_` and `-`, and a percent-encoded path answer `403` `assistant_scope`.
+- `wardyn assistant` reads the token from `--token` or `WARDYN_ASSISTANT_TOKEN` only, never from your sign-in or an admin token.
+- It counts toward the cap of `20` live tokens per principal.
 
 ## CLI sign-in (`wardyn login`)
 
