@@ -54,6 +54,9 @@ var destructiveKnownIssues = map[string]string{
 	"K12": "If a headless run that is not on a laptop runner loses its database lock while a revive or live egress edit of it is failing",
 	"K14": "If a run's lost mark cannot be written after its database lock was lost, the server tries to stop its proxy anyway",
 	"K16": "A delayed end whose lock was lost can also remove a sandbox that another server was keeping to copy changes back",
+	// The same lines by a short name, the form the 0.11 line uses.
+	"a slower attempt after a lost lock":  "After a lost database lock, a slower attempt can still stop a newer revive's proxy or sandbox",
+	"a stop after an unwritten lost mark": "If a run's lost mark cannot be written after its database lock was lost, the server tries to stop its proxy anyway",
 }
 
 // destructiveCallCensus is every destructive runner call in internal/api and cmd/wardynd, frozen: a new one fails
