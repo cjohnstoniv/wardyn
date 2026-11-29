@@ -1017,19 +1017,22 @@ func heldOutput(t *testing.T, fake *runnertest.Fake, run uuid.UUID) io.Writer {
 // to settle on rp's runner: the drain ends on the fake's own goroutine, and the org's ACKs land on call handlers the
 // session's end does not join, and both write the run's directory under rp's TempDir. rp's TempDir is made before
 // this cleanup is registered, so this runs, and the writers are done, before the directory is removed. A run whose
-// output does not settle in time is logged, and the removal then reports what it finds.
+// output does not settle in time is logged, and the removal then reports what it finds. The wait reads settlement
+// under a context that is not canceled: rp.ctx descends from the test's own context, which ends before cleanups run,
+// and a settlement read on a canceled context answers at once with its error, which would end the wait unsettled.
 func holdOutput(t *testing.T, rp *runnerProcess) {
 	hold := make(chan struct{})
 	rp.fake.OutputHold = hold
 	t.Cleanup(func() {
 		close(hold)
+		ctx := context.WithoutCancel(rp.ctx)
 		for _, spec := range rp.fake.Created {
 			if spec.ExecOutput == nil {
 				continue
 			}
 			ref := "fake-" + spec.RunID.String()
 			settled := func() bool {
-				_, ok, err := rp.streams.OutputSettled(rp.ctx, spec.RunID, ref)
+				_, ok, err := rp.streams.OutputSettled(ctx, spec.RunID, ref)
 				return ok || err != nil // an error is a buffer that is gone or stopped: it writes no more
 			}
 			deadline := time.Now().Add(5 * time.Second)

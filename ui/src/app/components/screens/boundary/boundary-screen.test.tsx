@@ -489,6 +489,39 @@ describe("BoundaryScreen", () => {
       );
     });
 
+    it("the review has a reasons row naming the entries whose reasons are added, changed or cleared", async () => {
+      getMock.mockResolvedValue(listed);
+      const user = userEvent.setup();
+      renderScreen();
+      await user.click(await screen.findByRole("button", { name: "s3.amazonaws.com" }));
+      setField(await screen.findByLabelText("s3.amazonaws.com"), "Release buckets.");
+      setField(screen.getByLabelText("*.pkgs.example.org"), "");
+      await user.click(screen.getByRole("button", { name: BOUNDARY.REVIEW }));
+      const row = within(await screen.findByTestId("boundary-dry-run")).getByText(BOUNDARY_DRY_RUN.REASONS).closest("tr")!;
+      expect(row).toHaveTextContent(BOUNDARY_DRY_RUN.REASONS_TODAY(1));
+      expect(row).toHaveTextContent(`${BOUNDARY_DRY_RUN.REASONS_ADDED}: s3.amazonaws.com; ${BOUNDARY_DRY_RUN.REASONS_CLEARED}: *.pkgs.example.org`);
+    });
+
+    it("a changed reason reads as changed", async () => {
+      getMock.mockResolvedValue(listed);
+      const user = userEvent.setup();
+      renderScreen();
+      setField(await screen.findByLabelText("*.pkgs.example.org"), " More.");
+      await user.click(screen.getByRole("button", { name: BOUNDARY.REVIEW }));
+      const row = within(await screen.findByTestId("boundary-dry-run")).getByText(BOUNDARY_DRY_RUN.REASONS).closest("tr")!;
+      expect(row).toHaveTextContent(`${BOUNDARY_DRY_RUN.REASONS_CHANGED}: *.pkgs.example.org`);
+    });
+
+    it("a review that changes something else reads unchanged on the reasons row", async () => {
+      getMock.mockResolvedValue(listed);
+      const user = userEvent.setup();
+      renderScreen();
+      await draftHosts("paste.example.org");
+      await user.click(screen.getByRole("button", { name: BOUNDARY.REVIEW }));
+      const row = within(await screen.findByTestId("boundary-dry-run")).getByText(BOUNDARY_DRY_RUN.REASONS).closest("tr")!;
+      expect(row).toHaveTextContent(BOUNDARY_DRY_RUN.REASONS_UNCHANGED);
+    });
+
     it("a save that leaves the reasons alone still sends the stored map, and none when there is none", async () => {
       getMock.mockResolvedValue({ ...listed, domain_reasons: undefined });
       const user = userEvent.setup();

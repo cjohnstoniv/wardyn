@@ -54,6 +54,21 @@ describe("looksBroad, reasonsToSend and refusedEntries", () => {
     expect(looksBroad("*.example.com:8443")).toBe(true);
     expect(looksBroad("s3.amazonaws.com:443")).toBe(true);
     expect(looksBroad(" S3.AMAZONAWS.COM.")).toBe(true);
+    // The server trims every trailing dot, takes a valid port off, and trims the host's dots again.
+    expect(looksBroad("s3.amazonaws.com:443.")).toBe(true);
+    expect(looksBroad("s3.amazonaws.com..")).toBe(true);
+    expect(looksBroad("s3.amazonaws.com.:443")).toBe(true);
+    expect(looksBroad("*.example.com.:443.")).toBe(true);
+    // strconv.Atoi reads a sign, and net.SplitHostPort takes the brackets off any host.
+    expect(looksBroad("s3.amazonaws.com:+443")).toBe(true);
+    expect(looksBroad("[s3.amazonaws.com]:443")).toBe(true);
+    expect(looksBroad("[*.example.com]:443")).toBe(true);
+    // A negative port is out of range, and brackets with no port are no split: both stay attached.
+    expect(looksBroad("s3.amazonaws.com:-443")).toBe(false);
+    expect(looksBroad("[s3.amazonaws.com]")).toBe(false);
+    // An invalid port stays attached, so the entry is an exact host that is not shared.
+    expect(looksBroad("s3.amazonaws.com:0")).toBe(false);
+    expect(looksBroad("s3.amazonaws.com:65536")).toBe(false);
     expect(looksBroad("bucket.s3.amazonaws.com")).toBe(false);
     expect(looksBroad("api.example.com")).toBe(false);
     expect(looksBroad("nots3.amazonaws.com")).toBe(false);
@@ -90,6 +105,14 @@ describe("ProfileEditor — the allowlist with its reasons (mock State 22)", () 
     getSetupStatusMock.mockResolvedValue(baseStatus());
     gradePolicyMock.mockReset();
     gradePolicyMock.mockResolvedValue({ overall_risk: "medium", risk_assessment: [] });
+  });
+
+  it("titles a new unit's section without a separator until the unit has a name", () => {
+    render(<ProfileEditor profile={null} disabled={false} onCancel={vi.fn()} onSaved={vi.fn()} onSubmitted={vi.fn()} />);
+    const title = () => within(screen.getByTestId("governance-domain-reasons")).getByRole("heading", { level: 4 }).textContent;
+    expect(title()).toBe("Allowed hosts");
+    fireEvent.change(screen.getByLabelText(GOV.FIELD_NAME), { target: { value: "Payments" } });
+    expect(title()).toBe(C.TITLE("Payments"));
   });
 
   it("lists every entry: a single host needs none, a broad one has its box, one saved without a reason says so", () => {

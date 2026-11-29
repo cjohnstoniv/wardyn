@@ -11,6 +11,12 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- The Wardyn boundary's review table now has a row for the written reasons of broad allowlist entries. It names the entries whose reasons the draft adds, changes or clears, so a save that changes only reasons no longer reads as a review where every row is unchanged.
+- The reasons section now reads an allowlist entry as the proxy does, so `s3.amazonaws.com:443.` and `s3.amazonaws.com..` are treated as the shared host they are and ask for a reason, and a port outside 1 to 65535 is no longer taken off the entry.
+- A new unit's allowed-hosts section shows the title "Allowed hosts" until the unit has a name, with no trailing separator.
+
 ## [0.11.0-rc.7] — 2026-11-29
 
 ### Added
