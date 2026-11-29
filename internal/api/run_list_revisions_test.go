@@ -14,24 +14,25 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// list_revisions is read off the stamps of the boundary and each chain link, the boundary first and each layer's
-// knobs by name; with no stamp there is no key. A reader below the security tier gets the row without it, named in
+// list_revisions is read off the stamps of the boundary and each chain link, the boundary first, then the chain
+// from its leaf, and each layer's knobs by name; with no stamp there is no key. A reader below the security tier gets the row without it, named in
 // redacted_fields. No policy field already uses the JSON name.
 func TestDispatchListRevisions(t *testing.T) {
 	top, leaf := uuid.New(), uuid.New()
 	c := governanceCeiling{
 		boundary: &types.Boundary{ListStamps: types.ListStamps{"denied_domains": {SourceID: uuid.New(), Source: "corp-deny", Revision: "sha256:d"}}},
 		Unit: &ResolvedUnit{Chain: []unitLink{
+			{ID: leaf, ListStamps: types.ListStamps{"allowed_domains": {Source: "leaf-allow", Revision: "sha256:l1"}}},
 			{ID: top, ListStamps: types.ListStamps{
 				"denied_domains":  {Source: "top-deny", Revision: "sha256:t2"},
 				"allowed_domains": {Source: "top-allow", Revision: "sha256:t1"},
 			}},
-			{ID: leaf},
 		}},
 	}
 	got := listRevisionsOf(c)
 	want := []dispatchListRevision{
 		{Layer: "boundary", Knob: "denied_domains", Source: "corp-deny", Revision: "sha256:d"},
+		{Layer: "unit", UnitID: &leaf, Knob: "allowed_domains", Source: "leaf-allow", Revision: "sha256:l1"},
 		{Layer: "unit", UnitID: &top, Knob: "allowed_domains", Source: "top-allow", Revision: "sha256:t1"},
 		{Layer: "unit", UnitID: &top, Knob: "denied_domains", Source: "top-deny", Revision: "sha256:t2"},
 	}

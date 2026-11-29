@@ -28,8 +28,8 @@ type dispatchListRevisionsField struct {
 	ListRevisions []dispatchListRevision `json:"list_revisions,omitempty"`
 }
 
-// listRevisionsOf reads the stamps of the rows the ceiling was built from, the boundary first and then the chain
-// from the top, each layer's knobs by name. No read beyond the ceiling's own.
+// listRevisionsOf reads the stamps of the rows the ceiling was built from, the boundary first and then the chain in
+// its order, from the leaf (the run's own unit) up, each layer's knobs by name. No read beyond the ceiling's own.
 func listRevisionsOf(c governanceCeiling) []dispatchListRevision {
 	var out []dispatchListRevision
 	add := func(layer string, unit *uuid.UUID, stamps types.ListStamps) {
