@@ -59,8 +59,10 @@ function post(body: unknown): Promise<Response> {
 
 instrumentGL();
 window.addEventListener("webglcontextlost", () => void (contextLost += 1), true);
-window.addEventListener("error", (e) => void post({ schema: 1, error: String(e.message) }).catch(() => undefined));
-window.addEventListener("unhandledrejection", (e) => void post({ schema: 1, error: String(e.reason) }).catch(() => undefined));
+const GPU_IDENTITY = /renderer|vendor|gpu|angle|0x[0-9a-f]{4}/i;
+const safeError = (m: string): string => (GPU_IDENTITY.test(m) ? "error (redacted)" : m);
+window.addEventListener("error", (e) => void post({ schema: 1, error: safeError(String(e.message)) }).catch(() => undefined));
+window.addEventListener("unhandledrejection", (e) => void post({ schema: 1, error: safeError(String(e.reason)) }).catch(() => undefined));
 
 type Fixtures = { security: { scene: RunScene; ids: string[] }; unit: { scene: RunScene; ids: string[] } };
 
@@ -79,7 +81,9 @@ function SegmentScene({ def, fixtures, measure, onDone }: { def: SegmentDef; fix
   const fx = fixtures[def.kind];
   const [scene, setScene] = React.useState<RunScene>(fx.scene);
   const sceneRef = React.useRef<RunScene>(fx.scene);
-  const impactsRef = React.useRef<ImpactQueue>(createImpactQueue());
+  const [queue] = React.useState<ImpactQueue>(createImpactQueue);
+  const impactsRef = React.useRef<ImpactQueue>(queue);
+  const mountAt = React.useRef(performance.now());
   const boxRef = React.useRef<HTMLDivElement>(null);
   const doneRef = React.useRef(onDone);
   doneRef.current = onDone;
@@ -113,7 +117,7 @@ function SegmentScene({ def, fixtures, measure, onDone }: { def: SegmentDef; fix
     };
     const tick = (now: number) => {
       const warm = now - t0 >= WARMUP_MS;
-      if (firstFrameMs < 0 && readCalls() !== null) firstFrameMs = now - t0;
+      if (firstFrameMs < 0 && readCalls() !== null) firstFrameMs = now - mountAt.current;
       if (warm) {
         deltas.push(now - last);
         trianglesMax = Math.max(trianglesMax, frameTriangles);
