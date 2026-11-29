@@ -9,6 +9,7 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -159,6 +160,13 @@ func (s *Server) adoListRead(ctx context.Context, fp listFingerprint, ref, path,
 	return []byte(item.Content), nil
 }
 
+// listCredMaskValues is every form of a list source token that is masked: the token, its encoded credential and
+// the Basic authorization value a read sends, as the personal-token injection masks them. Masking matches bytes
+// only, so the encoded forms are registered beside the token.
+func listCredMaskValues(token string) [][]byte {
+	return [][]byte{[]byte(token), []byte(base64.StdEncoding.EncodeToString([]byte(":" + token))), []byte(adoOwnPATHeaderValue(token))}
+}
+
 // adoListGet is one GET carrying the token. The answer is capped above the largest file's encoding.
 func adoListGet(ctx context.Context, client *http.Client, target, token string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
@@ -237,7 +245,7 @@ func (s *Server) fetchADOBody(ctx context.Context, name string, b listSourceBody
 	}
 	if !s.listCredMasked(c.SecretName) {
 		// A version staged on another replica is masked here before this replica holds its value in a request.
-		if err := s.cfg.MaskRegistry.AddGlobal(s.serviceGrantMaskGeneration(ctx), "", c.SecretName, s.cfg.Now(), []byte(blob.Token)); err != nil {
+		if err := s.cfg.MaskRegistry.AddGlobal(s.serviceGrantMaskGeneration(ctx), "", c.SecretName, s.cfg.Now(), listCredMaskValues(blob.Token)...); err != nil {
 			return nil, fence, err
 		}
 		s.noteListCredMasked(c.SecretName)

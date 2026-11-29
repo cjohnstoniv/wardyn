@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -689,5 +690,28 @@ func TestListSourceADORepoURLCarriesNoSecret(t *testing.T) {
 	}
 	if _, ok := e.source(); ok {
 		t.Fatal("a refused write stored the source")
+	}
+}
+
+// (k2) A read by a process that did not stage the version masks the token, its encoded credential and the Basic
+// authorization value sent with it.
+func TestListSourceADOReadMasksTheEncodedToken(t *testing.T) {
+	e := newLSADOEnv(t, false)
+	src := e.putSource(e.stage(e.alice, lsTokenA), lsUnit(e.unit.ID))
+	e.srv.listCreds.mu.Lock()
+	e.srv.listCreds.masked = nil
+	e.srv.listCreds.mu.Unlock()
+	before := len(e.ado.requests())
+	if err := e.srv.refreshListSource(context.Background(), src); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.ado.requests()) == before {
+		t.Fatal("the refresh did not read the file")
+	}
+	encoded := base64.StdEncoding.EncodeToString([]byte(":" + lsTokenA))
+	for _, v := range []string{lsTokenA, encoded, "Basic " + encoded} {
+		if !e.masked(v) {
+			t.Errorf("%q is not masked after the read", v)
+		}
 	}
 }
