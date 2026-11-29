@@ -411,8 +411,8 @@ esac
 # default-off shape. WARDYN_TEST_REPORT_SKIP_FLOOR silences this floor too.
 # Exact names, not a pattern: EVERY one must pass (checked below), so dropping
 # or renaming one case reddens the job even while the others still match.
-# The PlacementRouting cases cannot skip here: these substrates advertise CC1 only (no gVisor or Kata on
-# CI; the k8s suite sets no ConfinementRuntimes), and the remote suite supplies the offline runner.
+# The PlacementRouting cases cannot skip here: these substrates advertise CC1 (the k8s suite, plus at most the one class
+# a leg pins; no Kata on CI), and the remote suite supplies the offline runner.
 # FreezeAgentOnlyAndInspectExec does not skip where a class cannot freeze (nightly's runsc leg): it checks the refusal.
 REQUIRE_ALL=""
 if [ -z "${WARDYN_TEST_REPORT_SKIP_FLOOR:-}" ]; then

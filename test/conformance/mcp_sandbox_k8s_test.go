@@ -228,6 +228,7 @@ func testMCPSandbox(t *testing.T, r runner.Runner, agentImage string) {
 	if err != nil {
 		t.Fatalf("CreateSandbox: %v", err)
 	}
+	checkClass(t, cs, ns, suiteRuntimes(), agentSpec, sb)
 	tornDown := false
 	t.Cleanup(func() {
 		if !tornDown {
