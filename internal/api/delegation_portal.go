@@ -262,6 +262,13 @@ func (s *Server) portalExchange(w http.ResponseWriter, r *http.Request, d types.
 	if _, err := pgs.SweepExpiredPortalGrants(ctx, dbnow); err != nil {
 		slog.WarnContext(ctx, "api: sweep ended portal grants failed", "error", err)
 	}
+	s.answerPortalGrant(ctx, w, d, base, grant, raw, dbnow, minting)
+}
+
+// answerPortalGrant records the exchange's success row and returns the minted grant's bearer with its life at
+// the reply. A grant that ended before the reply returns no bearer and records a failure row after the success.
+func (s *Server) answerPortalGrant(ctx context.Context, w http.ResponseWriter, d types.Delegate, base map[string]any,
+	grant types.PortalGrant, raw string, dbnow, minting time.Time) {
 	data := map[string]any{
 		"grant": grant.ID, "expires_at": grant.ExpiresAt, "user_type": grant.UserType, "role": oidc.RoleUser,
 	}
