@@ -319,10 +319,16 @@ func (s *Server) recheckLiveSession(ctx context.Context, q store.Querier) error 
 		return nil
 	}
 	return &govRefusal{why: "approver session " + reason, write: func(w http.ResponseWriter, r *http.Request) {
-		if err != nil {
+		// Each reason is named at its own call, so the auth_failed reason census reads it.
+		switch reason {
+		case sessionRevocationUnavailable:
 			s.metrics.authStoreErrorInc()
+			s.auditAuthFailed(r, sessionRevocationUnavailable)
+		case sessionDeactivated:
+			s.auditAuthFailed(r, sessionDeactivated)
+		default:
+			s.auditAuthFailed(r, sessionRevoked)
 		}
-		s.auditAuthFailed(r, reason)
 		writeErrorReason(w, code, reason, msg)
 	}}
 }
