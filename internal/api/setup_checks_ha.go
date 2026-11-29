@@ -11,9 +11,9 @@ import (
 
 var errMaskSyncUnavailable = errors.New("no shared masking registry to ask")
 
-// setup_checks_ha.go holds the three /setup/status rows that exist only while
-// WARDYN_HA is on. Their labels and sentences are mock packet M10's canon, the
-// way the kek_service row's are; setup_checks_ha_test.go pins them byte for byte.
+// setup_checks_ha.go holds the /setup/status rows that exist only while
+// WARDYN_HA is on; setup_checks_ha_test.go pins their labels and sentences byte
+// for byte.
 
 // MaskSyncProbe is the part of the shared masking registry the
 // mask_registry_shared row asks about: nil when this replica's LISTEN
@@ -38,15 +38,16 @@ func (s *Server) haChecks(ctx context.Context) []SetupCheck {
 	// registered_runners_ha: absent unless runners are enabled; a failed
 	// enablement read counts as not enabled.
 	if s.runnersEnabled(ctx) == nil {
-		checks = append(checks, registeredRunnersHACheck(s.cfg.RunnerPeer != nil))
+		// Peered as the peer door is mounted (mountRunnerPeerRoute): a peer address and the internal CA.
+		checks = append(checks, registeredRunnersHACheck(s.cfg.RunnerPeer != nil && s.cfg.ControlPlaneCAPEM != ""))
 	}
 	return checks
 }
 
 // registeredRunnersHACheck says how a runner is reached with several replicas. A runner holds its connection
-// to one replica; with a peer address (peered) any replica passes a call for it to that one, so the row is
-// information. Without one (WARDYN_PEER_URL unset) a replica serves only the runners it holds, and the row
-// warns. It has no Fix: the setting is a boot flag, and the other way is the replica count.
+// to one replica; with a peer address and the internal TLS listener (peered) any replica passes a call for it
+// to that one, so the row is information. Without either a replica serves only the runners it holds, and the
+// row warns. It has no Fix: the setting is a boot flag, and the other way is the replica count.
 func registeredRunnersHACheck(peered bool) SetupCheck {
 	if peered {
 		return SetupCheck{
@@ -56,7 +57,7 @@ func registeredRunnersHACheck(peered bool) SetupCheck {
 	}
 	return SetupCheck{
 		ID: "registered_runners_ha", Label: "Runners with several replicas", Status: "warn",
-		Detail: "A runner holds its connection to one server replica, and this replica has no address (`WARDYN_PEER_URL`) for the others to reach it by. A launch, terminal or revive that another replica serves finds the runner offline. Set `WARDYN_PEER_URL`, or keep one replica while you use runners.",
+		Detail: "A runner holds its connection to one server replica, and the others cannot reach this replica for it: that needs an address (`WARDYN_PEER_URL`) and the internal TLS listener (an https `WARDYN_CONTROL_PLANE_URL`). A launch, terminal or revive that another replica serves finds the runner offline. Set both, or keep one replica while you use runners.",
 	}
 }
 

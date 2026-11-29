@@ -32,7 +32,7 @@
 | Control-plane URL port | The port of the organisation's control-plane URL equals `relay.servicePort` (`443` by default). A run whose URL port differs is refused. |
 | Two people | Under four-eyes, the security operator who claims is a different human from the one who minted. |
 
-- `GET /api/v1/runners` shows each Kubernetes runner's own NetworkPolicy verdict, `network_policy`, and its check time, `network_policy_checked_at`. The runner reports both. They are absent when the runner has sent none or this replica cannot read its caps. The console does not show them yet.
+- `GET /api/v1/runners` shows each Kubernetes runner's own NetworkPolicy verdict, `network_policy`, the worst across the runner's runs namespaces, and its check time, `network_policy_checked_at`. The runner reports both. They are absent when the runner has sent none or this replica cannot read its caps. The console does not show them yet.
 - Runnerd records the Node each run's pods bound to. Do not reuse a Node name for another machine while any run's pods remain: see [Sandbox node lost](#sandbox-node-lost-or-partitioned).
 - Replacement nodes take fresh names. That includes names derived from a reusable address and hostnames kept across an on-premises rebuild.
 
