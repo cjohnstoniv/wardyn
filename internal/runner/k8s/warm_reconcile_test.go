@@ -798,7 +798,8 @@ func changedAtAdmissionIsDeleted(t *testing.T, change func(*corev1.Pod)) {
 }
 
 // TestWarmReconcileReplacesAPlaceholderOfAnOlderSize: a placeholder made before the pool's CPU setting changed is
-// deleted by a plain delete, with no back-off, and the next pass makes one of the current size.
+// deleted by a plain delete, with no back-off, and the same pass makes one of the current size under the next free
+// name (the old name counts as taken while that pod ends).
 func TestWarmReconcileReplacesAPlaceholderOfAnOlderSize(t *testing.T) {
 	p := warmTestPool("a", 1)
 	d, cs := warmTestDriver(t, p)
@@ -818,11 +819,9 @@ func TestWarmReconcileReplacesAPlaceholderOfAnOlderSize(t *testing.T) {
 	if d.warmBackedOff("a") {
 		t.Fatal("the pool backed off after replacing a placeholder of an older size")
 	}
-	cs.ClearActions()
-	d.reconcileWarmPools(context.Background())
-	pod, err := cs.CoreV1().Pods(testNamespace).Get(context.Background(), "wardyn-warm-a-0", metav1.GetOptions{})
+	pod, err := cs.CoreV1().Pods(testNamespace).Get(context.Background(), "wardyn-warm-a-1", metav1.GetOptions{})
 	if err != nil {
-		t.Fatalf("the next pass made no placeholder: %v", err)
+		t.Fatalf("the pass made no placeholder of the current size: %v", err)
 	}
 	if got, want := pod.Spec.Containers[0].Resources, warmPlaceholderResources(p); !apiequality.Semantic.DeepEqual(got, want) {
 		t.Fatalf("the new placeholder has %v, want %v", got, want)
