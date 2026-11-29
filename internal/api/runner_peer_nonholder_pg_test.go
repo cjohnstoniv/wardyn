@@ -754,7 +754,7 @@ func TestPeerDoorOutputRefusalsAfterUpgrade_PG(t *testing.T) {
 	f.waitHolder(t, s)
 	// The runner's drain stays open after its first write, so the run's sink stays on the Substrate. The sink itself
 	// never blocks: a write held inside it holds the sink's lock, which the create's own return takes (setSinkRef).
-	holdOutput(t, f.fake)
+	holdOutput(t, f.runnerProcess)
 	sink := &lockedBuffer{}
 	f.execOutput = sink
 	run := f.placedOnHolder(t)
@@ -1013,11 +1013,35 @@ func heldOutput(t *testing.T, fake *runnertest.Fake, run uuid.UUID) io.Writer {
 	return nil
 }
 
-// holdOutput makes fake's creates keep their output drain open until the test ends.
-func holdOutput(t *testing.T, fake *runnertest.Fake) {
+// holdOutput makes rp's creates keep their output drain open until the test ends. It then waits for each run's output
+// to settle on rp's runner: the drain ends on the fake's own goroutine, and the org's ACKs land on call handlers the
+// session's end does not join, and both write the run's directory under rp's TempDir. rp's TempDir is made before
+// this cleanup is registered, so this runs, and the writers are done, before the directory is removed. A run whose
+// output does not settle in time is logged, and the removal then reports what it finds.
+func holdOutput(t *testing.T, rp *runnerProcess) {
 	hold := make(chan struct{})
-	fake.OutputHold = hold
-	t.Cleanup(func() { close(hold) })
+	rp.fake.OutputHold = hold
+	t.Cleanup(func() {
+		close(hold)
+		for _, spec := range rp.fake.Created {
+			if spec.ExecOutput == nil {
+				continue
+			}
+			ref := "fake-" + spec.RunID.String()
+			settled := func() bool {
+				_, ok, err := rp.streams.OutputSettled(rp.ctx, spec.RunID, ref)
+				return ok || err != nil // an error is a buffer that is gone or stopped: it writes no more
+			}
+			deadline := time.Now().Add(5 * time.Second)
+			for !settled() {
+				if time.Now().After(deadline) {
+					t.Logf("the output of run %s did not settle in 5s; it may still be written during TempDir removal", spec.RunID)
+					break
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+		}
+	})
 }
 
 // leaseSent reports whether the runner accepted a LEASE frame for run.
@@ -1040,7 +1064,7 @@ func TestLaunchPlacedFromNonHolderReplica_PG(t *testing.T) {
 	}
 	claimAsOwner(t, f.srv, rn)
 	side := runnerProcessFor(t, f.ctx, f.st, f.srv, rn, key)
-	holdOutput(t, side.fake)
+	holdOutput(t, side)
 	side.disconnect = side.connect(t)
 	peerWithin(t, 10*time.Second, "B routes the runner with the holder's caps", func() bool {
 		_, ok := capsAnswers(f.ctx, b, rn.ID)
@@ -1100,7 +1124,7 @@ func TestThreeReplicasOutputFollowsRunnerMove_PG(t *testing.T) {
 	f := newPeerFixture(t)
 	f.waitHolder(t, f.session(t))
 	b, c := f.nonHolder(t), f.nonHolder(t)
-	holdOutput(t, f.fake)
+	holdOutput(t, f.runnerProcess)
 	peerWithin(t, 6*time.Second, "B and C read the runner online", func() bool { return b.RunnerOnline(f.rn.ID) && c.RunnerOnline(f.rn.ID) })
 
 	start := time.Now()
@@ -1193,7 +1217,7 @@ func TestPlacementLocalRunFromNonHolderReplicaAdopted_PG(t *testing.T) {
 	if err := b.RegisterRunnerSubstrates(f.ctx); err != nil {
 		t.Fatal(err)
 	}
-	holdOutput(t, f.fake)
+	holdOutput(t, f.runnerProcess)
 	peerWithin(t, 6*time.Second, "B reads the runner online", func() bool { return b.RunnerOnline(f.rn.ID) })
 
 	run, stop := launchVia(t, b, f.runnerProcess)
