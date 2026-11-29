@@ -332,18 +332,22 @@ const pendingGroupRemovalWhere = `j.kind = 'group_remove' AND j.state = 'pending
 // a person of the given issuer, and of the tenant when one is given and the row records one, is listed,
 // and that is decided before the limit: a pending removal of another issuer's person must not fill the batch.
 // A removal from a group that no longer exists is listed whatever the person's issuer: the group's delete removed
-// them, and no endpoint sees that group again.
+// them, and no endpoint sees that group again. Only an owed audit row is finished that way: a pair that still has
+// a sessions or tokens step pending is listed for its own issuer alone, and stays for an operator otherwise.
 func (s PG) PendingGroupRemovals(ctx context.Context, issuer, tenant string, idleFor time.Duration, limit int) ([]PendingGroupRemoval, error) {
 	return collect(ctx, s.Pool, "list", "pending group removals", `
 		SELECT DISTINCT j.target::uuid, j.identity_id FROM deprovision_jobs j
 		  JOIN principal_identities pi ON pi.id = j.identity_id
 		 WHERE `+pendingGroupRemovalWhere+`
 		   AND ((pi.issuer = $3 AND ($4::text = '' OR pi.tenant_id = '' OR pi.tenant_id = $4::text))
-		        OR NOT EXISTS (SELECT 1 FROM scim_groups sg WHERE sg.id::text = j.target))
+		        OR (NOT EXISTS (SELECT 1 FROM scim_groups sg WHERE sg.id::text = j.target)
+		            AND NOT EXISTS (SELECT 1 FROM deprovision_jobs c WHERE c.identity_id = j.identity_id
+		                           AND c.kind = 'group_remove' AND c.target = j.target AND c.state = 'pending'
+		                           AND c.step = ANY($5::text[]))))
 		   AND NOT EXISTS (SELECT 1 FROM deprovision_jobs x WHERE x.identity_id = j.identity_id
 		                  AND x.kind = 'group_remove' AND x.target = j.target
 		                  AND x.updated_at > now() - $1::bigint * interval '1 microsecond')
-		 ORDER BY 2, 1 LIMIT $2`, []any{idleFor.Microseconds(), limit, issuer, tenant}, func(r pgx.Row) (PendingGroupRemoval, error) {
+		 ORDER BY 2, 1 LIMIT $2`, []any{idleFor.Microseconds(), limit, issuer, tenant, []string{GroupStepSessions, GroupStepTokens}}, func(r pgx.Row) (PendingGroupRemoval, error) {
 		var p PendingGroupRemoval
 		return p, r.Scan(&p.GroupID, &p.IdentityID)
 	})
