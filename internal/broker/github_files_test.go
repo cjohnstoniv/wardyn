@@ -24,6 +24,9 @@ import (
 type filesFake struct {
 	status  int // non-zero: every repository read answers it
 	entries map[string][3]string
+	// reported is the path an entry's read answers with when it is not the entry's own: GitHub follows a
+	// symlink to a file and answers with the target's path.
+	reported map[string]string
 
 	mu      sync.Mutex
 	perms   string
@@ -75,8 +78,12 @@ func (f *filesFake) serve(t *testing.T) *githubMinter {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
+			path := name
+			if p, ok := f.reported[name]; ok {
+				path = p
+			}
 			_, _ = w.Write([]byte(fmt.Sprintf(`{"type":%q,"name":%q,"path":%q,"size":%d,"encoding":"base64","content":%q}`,
-				e[0], name, name, len(e[2]), base64.StdEncoding.EncodeToString([]byte(e[2])))))
+				e[0], name, path, len(e[2]), base64.StdEncoding.EncodeToString([]byte(e[2])))))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -149,6 +156,79 @@ func TestReadRootFilesFake(t *testing.T) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 	if !slices.Equal(fk.LastReadRepos, []string{"acme/widgets"}) {
+		t.Errorf("reads = %v", fk.LastReadRepos)
+	}
+}
+
+// ReadFile reads one file at a path, at the default branch or at a named ref, with a one-repository
+// contents:read token that is handed back after every read. A directory, a symlink (whether GitHub answers it
+// as a symlink or follows it to a file elsewhere) and a missing path are refused; a file over the cap comes back
+// as TooLarge with no text.
+func TestReadFile(t *testing.T) {
+	f := &filesFake{
+		entries: map[string][3]string{
+			"lists/egress.txt": entry("file", 16, "a.example # why\n"),
+			"lists/big.txt":    entry("file", 100, strings.Repeat("x", 100)),
+			"lists":            entry("dir", 0, ""),
+			"lists/link.txt":   entry("symlink", 5, "x"),
+			"lists/follow.txt": entry("file", 3, "hey"),
+		},
+		reported: map[string]string{"lists/follow.txt": "other/target.txt"},
+	}
+	m := f.serve(t)
+	read := func(ref, path string) (File, error) {
+		t.Helper()
+		f.mu.Lock()
+		f.revoked, f.perms = false, ""
+		f.mu.Unlock()
+		got, err := m.ReadFile(context.Background(), "acme/widgets", ref, path, 50)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if !f.revoked {
+			t.Errorf("%s: the read token was not handed back", path)
+		}
+		if !strings.Contains(f.perms, `"permissions":{"contents":"read"}`) || !strings.Contains(f.perms, `"repositories":["widgets"]`) {
+			t.Errorf("%s: token request = %s, want one repository with contents:read only", path, f.perms)
+		}
+		return got, err
+	}
+
+	got, err := read("", "lists/egress.txt")
+	if err != nil || got.Text != "a.example # why\n" || got.Branch != "trunk" || got.TooLarge || got.Name != "lists/egress.txt" {
+		t.Fatalf("default branch read = %+v, %v", got, err)
+	}
+	got, err = read("release", "lists/egress.txt")
+	if err != nil || got.Branch != "release" || got.Text == "" {
+		t.Fatalf("ref read = %+v, %v", got, err)
+	}
+	if last := f.refs[len(f.refs)-1]; last != "release" {
+		t.Errorf("the ref read named %q, want release", last)
+	}
+	for _, path := range []string{"lists", "lists/link.txt", "lists/follow.txt", "lists/missing.txt"} {
+		if got, err := read("", path); !errors.Is(err, ErrGitHubRefused) || got.Text != "" {
+			t.Errorf("%s: %+v, %v; want ErrGitHubRefused", path, got, err)
+		}
+	}
+	got, err = read("", "lists/big.txt")
+	if err != nil || !got.TooLarge || got.Text != "" {
+		t.Errorf("oversized file = %+v, %v; want TooLarge with no text", got, err)
+	}
+}
+
+// The fake keeps the real read's contract: the named file only, the byte cap, the ref or the default branch.
+func TestReadFileFake(t *testing.T) {
+	fk := &FakeGitHubMinter{DefaultBranch: "main", RootFiles: []File{{Name: "lists/egress.txt", Text: "a.example\n"}, {Name: "big.txt", Text: strings.Repeat("a", 20)}}}
+	got, err := fk.ReadFile(context.Background(), "acme/widgets", "", "lists/egress.txt", 10)
+	if err != nil || got.Text != "a.example\n" || got.Branch != "main" {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if got, err := fk.ReadFile(context.Background(), "acme/widgets", "v1", "big.txt", 10); err != nil || !got.TooLarge || got.Text != "" || got.Branch != "v1" {
+		t.Errorf("oversized = %+v, %v", got, err)
+	}
+	if _, err := fk.ReadFile(context.Background(), "acme/widgets", "", "nope.txt", 10); !errors.Is(err, ErrGitHubRefused) {
+		t.Errorf("missing file: %v, want ErrGitHubRefused", err)
+	}
+	if !slices.Equal(fk.LastReadRepos, []string{"acme/widgets", "acme/widgets", "acme/widgets"}) {
 		t.Errorf("reads = %v", fk.LastReadRepos)
 	}
 }

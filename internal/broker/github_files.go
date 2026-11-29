@@ -99,3 +99,62 @@ func (m *githubMinter) ReadRootFiles(ctx context.Context, repo string, names []s
 	}
 	return out, nil
 }
+
+// ReadFile reads the one file at path in repo ("owner/name"), at ref, or at the default branch when ref is
+// empty. Only an entry of type file at exactly that path counts: a directory, a symlink or a submodule is
+// refused with ErrGitHubRefused, as is a path GitHub does not have. A file of more than maxBytes comes back
+// with TooLarge and no text.
+//
+// It mints its own token as ReadRootFiles does: one repository, contents:read and nothing else, handed back
+// once the read is done. The token never leaves this function.
+func (m *githubMinter) ReadFile(ctx context.Context, repo, ref, path string, maxBytes int) (File, error) {
+	owner, rnames, err := splitRepos([]string{repo})
+	if err != nil {
+		return File{}, err
+	}
+	tok, _, err := m.MintInstallationToken(ctx, []string{repo}, map[string]string{"contents": "read"}, defaultMaxTTL)
+	if err != nil {
+		return File{}, githubRefusal(err)
+	}
+	defer func() { _ = m.Revoke(ctx, tok) }()
+	ctx, cancel := context.WithTimeout(ctx, githubFilesTimeout)
+	defer cancel()
+	opts := []gh.ClientOptionsFunc{gh.WithAuthToken(tok), gh.WithTimeout(m.timeout())}
+	if m.baseURL != "" {
+		opts = append(opts, gh.WithURLs(&m.baseURL, nil))
+	}
+	c, err := gh.NewClient(opts...)
+	if err != nil {
+		return File{}, fmt.Errorf("broker: build github client: %w", err)
+	}
+	if ref == "" {
+		r, _, err := c.Repositories.Get(ctx, owner, rnames[0])
+		if err != nil {
+			return File{}, githubRefusal(err)
+		}
+		ref = r.GetDefaultBranch()
+	}
+	one, _, _, err := c.Repositories.GetContents(ctx, owner, rnames[0], path, &gh.RepositoryContentGetOptions{Ref: ref})
+	if err != nil {
+		return File{}, githubRefusal(err)
+	}
+	// GitHub answers a symlink to a file with the target's content and the target's path.
+	if one == nil || one.GetType() != "file" || one.GetPath() != path {
+		return File{}, fmt.Errorf("%w: %s is not a file", ErrGitHubRefused, path)
+	}
+	f := File{Name: path, Branch: ref, Size: one.GetSize()}
+	if f.Size > maxBytes {
+		f.TooLarge = true
+		return f, nil
+	}
+	text, err := one.GetContent()
+	if err != nil {
+		return File{}, fmt.Errorf("broker: decode %s: %w", path, err)
+	}
+	if f.Size = len(text); f.Size > maxBytes {
+		f.TooLarge = true
+	} else {
+		f.Text = text
+	}
+	return f, nil
+}

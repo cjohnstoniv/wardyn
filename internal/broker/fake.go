@@ -4,8 +4,10 @@
 package broker
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -105,6 +107,28 @@ func (f *FakeGitHubMinter) ReadRootFiles(_ context.Context, repo string, names [
 		}
 	}
 	return out, nil
+}
+
+// ReadFile answers the RootFiles entry named path with the real read's byte cap, at ref or the fake's
+// DefaultBranch, and ErrGitHubRefused for a path it does not hold.
+func (f *FakeGitHubMinter) ReadFile(_ context.Context, repo, ref, path string, maxBytes int) (File, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.LastReadRepos = append(f.LastReadRepos, repo)
+	if f.RootFilesErr != nil {
+		return File{}, f.RootFilesErr
+	}
+	for _, file := range f.RootFiles {
+		if file.Name != path {
+			continue
+		}
+		file.Branch = cmp.Or(ref, f.DefaultBranch)
+		if file.Size = max(file.Size, len(file.Text)); file.Size > maxBytes {
+			file.Text, file.TooLarge = "", true
+		}
+		return file, nil
+	}
+	return File{}, fmt.Errorf("%w: %s is not a file", ErrGitHubRefused, path)
 }
 
 func (f *FakeGitHubMinter) MintInstallationToken(_ context.Context, repos []string, permissions map[string]string, ttl time.Duration) (string, time.Time, error) {
