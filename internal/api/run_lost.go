@@ -10,6 +10,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/cjohnstoniv/wardyn/internal/identity"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -205,11 +207,19 @@ func (s *Server) loseRunAs(ctx context.Context, loser store.RunLoser, leaser sto
 	if !s.lostRunKeepableAs(ctx, run, v.holdsUnattended(run)) {
 		return loseNotKeepable, nil
 	}
+	var cut int64
 	applied, err := s.fenced(ctx, run.ID, func() (bool, error) {
+		var applied bool
+		var err error
 		if fl, ok := loser.(store.RunLoserAtGeneration); ok && fence > 0 {
-			return fl.MarkRunLostAtGeneration(ctx, run.ID, fence, reason, at, tokenLife)
+			applied, err = fl.MarkRunLostAtGeneration(ctx, run.ID, fence, reason, at, tokenLife)
+		} else {
+			applied, err = loser.MarkRunLost(ctx, run.ID, reason, at, tokenLife)
 		}
-		return loser.MarkRunLost(ctx, run.ID, reason, at, tokenLife)
+		if applied && err == nil {
+			cut = s.lostCutOf(ctx, run.ID, at) // the generation this mark opened, read under the fence it was written in
+		}
+		return applied, err
 	})
 	if err != nil {
 		slog.WarnContext(ctx, "wardynd: marking a run lost failed",
@@ -248,6 +258,9 @@ func (s *Server) loseRunAs(ctx context.Context, loser store.RunLoser, leaser sto
 		data["containment"], outcome = "unresolved", "failure"
 		s.noteContainmentFailure(ctx, leaser, run.ID, err)
 	}
+	if stopErr == nil {
+		s.confirmLostCut(ctx, run.ID, cut) // the stop of this loss succeeded: its cut is confirmed
+	}
 	data["kept"] = true
 	if until, ok := s.keptUntil(run); ok {
 		data["kept_until"] = until
@@ -255,6 +268,36 @@ func (s *Server) loseRunAs(ctx context.Context, loser store.RunLoser, leaser sto
 	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.lost",
 		run.ID.String(), outcome, mustJSON(data)))
 	return loseApplied, stopErr
+}
+
+// lostCutOf is the generation of the pending network cut of run id's loss marked at lostAt
+// (store.RunLostCutter), 0 when the store keeps none or the read fails: the cut then stays pending
+// until the lease sweep's next confirmed stop.
+func (s *Server) lostCutOf(ctx context.Context, id uuid.UUID, lostAt time.Time) int64 {
+	cuts, ok := s.cfg.Store.(store.RunLostCutter)
+	if !ok {
+		return 0
+	}
+	gen, err := cuts.RunLostCut(ctx, id, lostAt)
+	if err != nil {
+		slog.WarnContext(ctx, "wardynd: reading a lost run's network cut failed; the cut stays unconfirmed",
+			slog.String("run_id", id.String()), slog.Any("err", err))
+		return 0
+	}
+	return gen
+}
+
+// confirmLostCut records that a stop of the loss of generation gen succeeded, so the copy-out door may open
+// (keptCopyOutRefusal). gen 0 confirms nothing. A failed write leaves the cut pending for the next confirmed stop.
+func (s *Server) confirmLostCut(ctx context.Context, id uuid.UUID, gen int64) {
+	cuts, ok := s.cfg.Store.(store.RunLostCutter)
+	if !ok || gen <= 0 {
+		return
+	}
+	if _, err := cuts.ConfirmRunLostCut(ctx, id, gen); err != nil {
+		slog.WarnContext(ctx, "wardynd: confirming a lost run's network cut failed; the cut stays unconfirmed",
+			slog.String("run_id", id.String()), slog.Any("err", err))
+	}
 }
 
 // lostRunKeepable preserves local headless agents as well as interactive
