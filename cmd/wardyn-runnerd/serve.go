@@ -192,8 +192,7 @@ func newServeCommand(build runnerHooksBuilder) *cobra.Command {
 		}
 		runtime, err := build(cmd.Context(), identity, stateDir, opts)
 		if err != nil {
-			opts.offline.startFailed(err)
-			return err
+			return refuse(err)
 		}
 		runtime.hooks.ConnectFailed = opts.offline.connectFailed
 		if runtime.close != nil {
