@@ -264,6 +264,8 @@ export interface GovernanceUnit {
   parent_id?: string;
   overlay?: CeilingOverlay;
   overlay_limits?: LimitsOverlay;
+  // The written reason for each allowlist entry that has one, keyed by the entry as written.
+  domain_reasons?: Record<string, string>;
   // The policy tree (0.10.0): kind "default" is the one Default unit (the deployment default);
   // mode "pass_through" is its parent's walls exactly; depth counts from the top (Default is 1).
   kind?: "unit" | "default";
@@ -361,6 +363,8 @@ export interface GovernanceUnitInput {
   mode?: "own_walls" | "pass_through";
   // Absent keeps the stored locks on a PUT; [] clears them.
   locked_knobs?: string[];
+  // Absent keeps the stored reasons, less those of entries the list no longer holds; a map replaces them.
+  domain_reasons?: Record<string, string>;
   // A PUT naming the updated_at it read is refused (409 governance_unit_stale) when the unit was saved since; absent, it is not compared.
   expected_updated_at?: string;
 }

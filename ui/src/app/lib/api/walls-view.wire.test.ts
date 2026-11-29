@@ -74,6 +74,7 @@ const STRUCTS: [string, string[]][] = [
       "RunWalls",
       "RunWallsLayer",
       "RunWallsPath",
+      "RunWallsPathReason",
       "RunWallsStruck",
       "RunWallsRemovedBy",
       "RunWallsGrant",

@@ -213,6 +213,12 @@ const LABEL_MAX = 64;
 /** A server string made safe to show as React text: control and bidi characters stripped, capped at 64 characters.
  *  `idn` marks text a person should not read as a plain ASCII name: punycode, any non-ASCII character, or anything
  *  stripped. Punycode is never decoded. */
+/** A recorded reason as drawn: the characters safeLabel strips are dropped, and it is never cut short. */
+const reasonText = (s: string): string =>
+  Array.from(String(s ?? ""))
+    .filter((ch) => !stripped(ch.codePointAt(0)!))
+    .join("");
+
 export function safeLabel(s: string): { text: string; idn: boolean } {
   const raw = Array.from(String(s ?? ""));
   const kept = raw.filter((ch) => !stripped(ch.codePointAt(0)!));
@@ -424,7 +430,13 @@ export function buildRunModel(body: RunWalls): RunScene {
     const i = exitsIn.findIndex((e) => e.path === p.entry);
     const landing = i >= 0 ? { to: exits[i].to, via: exits[i].via } : { to: DOOR_ID };
     const tags = p.kind === "host" ? [] : [C.MAY_GO_HERE];
-    return { id: id(`path:${p.entry}`), kind: "path", tone: "cyan", label: l.text, idn: l.idn, source: SRC.paths, detail: [p.kind], tags, ...landing };
+    // The security projection alone carries the reasons recorded when the run started; the owner's has neither field.
+    const reasons = !p.reason_required
+      ? []
+      : p.reasons?.length
+        ? p.reasons.map((r) => C.PATH_REASON(LAYER_LABEL[r.layer] ?? r.layer, reasonText(r.reason)))
+        : [C.PATH_NO_REASON];
+    return { id: id(`path:${p.entry}`), kind: "path", tone: "cyan", label: l.text, idn: l.idn, source: SRC.paths, detail: [p.kind, ...reasons], tags, ...landing };
   });
 
   const grants = body.grants.map((g): SceneNode => {

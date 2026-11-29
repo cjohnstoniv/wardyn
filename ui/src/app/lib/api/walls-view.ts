@@ -226,6 +226,16 @@ export interface RunWallsLayer {
 export interface RunWallsPath {
   entry: string;
   kind: "host" | "wildcard" | "allow_all";
+  /** Security projection only: the entry needed a written reason when the run started. */
+  reason_required?: boolean;
+  /** Each layer's reason recorded when the run started; empty or absent with reason_required is none recorded. */
+  reasons?: RunWallsPathReason[];
+}
+
+export interface RunWallsPathReason {
+  layer: string;
+  unit_id?: string;
+  reason: string;
 }
 
 export interface RunWallsStruck {
