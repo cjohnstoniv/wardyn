@@ -59,6 +59,13 @@ describe("looksBroad, reasonsToSend and refusedEntries", () => {
     expect(looksBroad("s3.amazonaws.com..")).toBe(true);
     expect(looksBroad("s3.amazonaws.com.:443")).toBe(true);
     expect(looksBroad("*.example.com.:443.")).toBe(true);
+    // strconv.Atoi reads a sign, and net.SplitHostPort takes the brackets off any host.
+    expect(looksBroad("s3.amazonaws.com:+443")).toBe(true);
+    expect(looksBroad("[s3.amazonaws.com]:443")).toBe(true);
+    expect(looksBroad("[*.example.com]:443")).toBe(true);
+    // A negative port is out of range, and brackets with no port are no split: both stay attached.
+    expect(looksBroad("s3.amazonaws.com:-443")).toBe(false);
+    expect(looksBroad("[s3.amazonaws.com]")).toBe(false);
     // An invalid port stays attached, so the entry is an exact host that is not shared.
     expect(looksBroad("s3.amazonaws.com:0")).toBe(false);
     expect(looksBroad("s3.amazonaws.com:65536")).toBe(false);

@@ -267,3 +267,23 @@ func TestAuditUnitGovernanceLongCandidateDomain(t *testing.T) {
 		}
 	}
 }
+
+// TestUnitViewDomainTrimsAndLowerCases: unitViewDomain measures an entry as a candidate write does, after trimming
+// and lower-casing it: padding does not push an entry over the cap, and a longer entry fails with or without it.
+func TestUnitViewDomainTrimsAndLowerCases(t *testing.T) {
+	atCap := "*." + egcHost(257) + ":443" // 262 characters; with the padding below, over the 263-character cap
+	for _, c := range []struct {
+		entry string
+		want  bool
+	}{
+		{" S3.Example.COM ", true},
+		{" " + strings.ToUpper(atCap) + " ", true},
+		{" " + egcHost(264) + " ", false},
+		{egcHost(264), false},
+		{"a note, not a host", false},
+	} {
+		if got := unitViewDomain(c.entry); got != c.want {
+			t.Errorf("unitViewDomain(%q) = %v, want %v", c.entry, got, c.want)
+		}
+	}
+}
