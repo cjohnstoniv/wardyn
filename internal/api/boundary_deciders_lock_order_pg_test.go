@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -28,11 +30,13 @@ func (e *unitAdminEnv) storedBoundaryLocksDeciders() bool {
 	return b.HardLimits() && slices.Contains(b.LockedKnobs, types.DeciderLockKnob)
 }
 
-// advisoryWaiters is how many sessions of this database wait for an advisory lock.
-func (e *unitAdminEnv) advisoryWaiters() int {
+// advisoryWaiters is how many sessions of this database wait for an advisory lock, read on tx: the caller
+// holds tx's connection, and a second one from the pool is the nested acquire the pool guard stops. pg_locks
+// is live on every read, so the poll sees new waiters inside the one transaction.
+func (e *unitAdminEnv) advisoryWaiters(tx pgx.Tx) int {
 	e.t.Helper()
 	var n int
-	err := e.pool.QueryRow(context.Background(), `
+	err := tx.QueryRow(context.Background(), `
 		SELECT count(*) FROM pg_locks
 		WHERE locktype = 'advisory' AND NOT granted
 		  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(&n)
@@ -68,7 +72,7 @@ func TestPG_BoundaryDecidersLockConcurrentWithUnitDeciders(t *testing.T) {
 		done := make(chan *httptest.ResponseRecorder, 1)
 		go func() { done <- send() }()
 		deadline := time.Now().Add(10 * time.Second)
-		for e.advisoryWaiters() < 1 {
+		for e.advisoryWaiters(tx) < 1 {
 			select {
 			case w := <-done:
 				t.Fatalf("the boundary write answered %d %s while a deciders write held the graph lock; "+
