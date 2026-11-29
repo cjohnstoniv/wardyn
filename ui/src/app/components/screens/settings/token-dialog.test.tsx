@@ -115,6 +115,20 @@ describe("TokenDialog assistant use", () => {
     expect(screen.getByText(T.ASSISTANT_HINT)).toBeInTheDocument();
   });
 
+  it("warns who an assistant token is for when it is revealed, and an api token's reveal does not", async () => {
+    const { unmount } = own();
+    await user.click(screen.getByRole("radio", { name: T.USE_ASSISTANT }));
+    await user.click(screen.getByRole("button", { name: T.MINT_SUBMIT }));
+    await screen.findByRole("heading", { name: T.REVEAL_TITLE });
+    expect(screen.getByText(T.REVEAL_WARNING)).toBeInTheDocument();
+    expect(screen.getByText(T.REVEAL_ASSISTANT)).toBeInTheDocument();
+    unmount();
+    own();
+    await user.click(screen.getByRole("button", { name: T.MINT_SUBMIT }));
+    await screen.findByRole("heading", { name: T.REVEAL_TITLE });
+    expect(screen.queryByText(T.REVEAL_ASSISTANT)).toBeNull();
+  });
+
   it("a service identity's mint does not offer it, and the other uses send what they did", async () => {
     const { props } = mount({ kind: "mint", service: "billing", initialName: "billing-callers" });
     expect(screen.queryByRole("radio", { name: T.USE_ASSISTANT })).toBeNull();

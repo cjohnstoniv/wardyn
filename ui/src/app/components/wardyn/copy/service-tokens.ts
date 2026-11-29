@@ -163,6 +163,8 @@ export const TOKEN_DIALOG = {
 
   REVEAL_TITLE: "Your new token",
   REVEAL_WARNING: "You won't see this token again. Copy it now and keep it somewhere safe.",
+  // PROPOSED: CLI-SKILL board, shown under REVEAL_WARNING for an assistant token.
+  REVEAL_ASSISTANT: "Give this token only to an agent you run: it reads what you can read, through the assistant's tools.",
   REVEAL_UNCOPIED: "You haven't copied it yet. Once you close this, it can't be shown again.",
   TOKEN_LABEL: "Token",
   DETAIL_NAME: "Name",

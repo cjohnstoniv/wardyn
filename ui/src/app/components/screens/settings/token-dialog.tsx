@@ -70,6 +70,8 @@ interface Reveal {
   principal: string | null;
   role: string;
   clamped: boolean;
+  /** The minted token is an assistant token. */
+  assistant: boolean;
 }
 
 interface Refusal {
@@ -143,6 +145,7 @@ export function TokenDialog(props: TokenDialogProps) {
         principal: isClaim || own ? null : tok.principal,
         role: tok.role,
         clamped: ttl > 0 && life > 0 && life < ttl * 1000 - 1000,
+        assistant: use === "assistant",
       });
       setPhase("reveal");
       onCreated();
@@ -209,6 +212,7 @@ export function TokenDialog(props: TokenDialogProps) {
               <DialogDescription role={warned && !copied ? "alert" : undefined} className="text-foreground">
                 {warned && !copied ? T.REVEAL_UNCOPIED : T.REVEAL_WARNING}
               </DialogDescription>
+              {reveal.assistant && <p className="text-sm text-foreground">{T.REVEAL_ASSISTANT}</p>}
             </DialogHeader>
             <div
               role="textbox"
