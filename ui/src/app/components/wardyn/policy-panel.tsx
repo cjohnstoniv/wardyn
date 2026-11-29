@@ -419,7 +419,7 @@ export function PolicyPanel({
                   <ToolRulesSection spec={parsed.spec} onSpecChange={onSpecChange} />
                 </div>
               )}
-              {parsed.ok && <PushRulesSection spec={parsed.spec} onSpecChange={onSpecChange} />}
+              {parsed.ok && <PushRulesSection spec={parsed.spec} onSpecChange={onSpecChange} ceiling={ceiling} />}
               {parsed.ok && <ADOCapabilitiesSection spec={parsed.spec} ceiling={adoCeiling} orgCeilings={adoOrgCeilings} onSpecChange={onSpecChange} />}
               {/* git_pat narrowing (repos, access, api, forge): one block per
                   stored-token grant, with the honesty lines packet M7 fixes. */}

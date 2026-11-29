@@ -51,6 +51,8 @@ vi.mock("../../../lib/api/runners", () => ({
   },
 }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+// The walls card's GET never answers here: its Retry would be a second one beside My pools' own.
+vi.mock("../../../lib/api/runner-walls", () => ({ runnerWalls: { get: () => new Promise(() => {}) }, runnerWallsAbsent: () => false }));
 
 import { toast } from "sonner";
 import { HttpError } from "../../../lib/api/core";

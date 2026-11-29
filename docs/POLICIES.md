@@ -655,9 +655,9 @@ What the check does and does not settle:
   - `push_rules.deny_all`: every push refused;
   - `recording`: a floor for the recording level.
 - A write that names any other walls knob is refused `422` `runner_walls_unenforced`, naming it. A wider value is refused `400` `walls_invalid`.
-- They are set through the API. Who writes them:
-  - a person's runner: its owner, through `/api/v1/me/runners/{id}/walls`. Anyone else gets `404`;
-  - an organisation's runner: an admin or a security admin, through `/api/v1/runners/{id}/walls`. That route refuses a person's runner with the same `404`.
+- Who writes them, and where:
+  - a person's runner: its owner, in the User view's Settings under **My runner**, or through `/api/v1/me/runners/{id}/walls`. Anyone else gets `404`;
+  - an organisation's runner: an admin or a security admin, in the Admin view's **Runners**, or through `/api/v1/runners/{id}/walls`. That route refuses a person's runner with the same `404`.
 - A write names the version it replaces, and a stale one is refused `409` `runner_walls_conflict`. Writes and deletes are audited as `runner.walls.set` and `runner.walls.delete`, with the knob names only, never the lists.
 - At dispatch, at revive and at the credential mint door they are applied after the run owner's walls and before the run's wall preset. Dispatch also raises the recording level to their floor.
 - An egress approval for a host they deny is refused for every approver, `403` `runner_walls_host`.
