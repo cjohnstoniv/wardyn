@@ -435,6 +435,9 @@ export interface GovernancePreview {
   unit_id?: string;
   unit_name?: string;
   matched_tier?: CapabilitySubjectType;
+  // Set (check route only) when a previewed subject is an issuer portal's person: the answer leaves out
+  // the portal's unit pin.
+  portal_pins_not_included?: boolean;
 }
 
 // governanceCheckResponse (internal/api/governance_check.go): the preview's home fields plus every

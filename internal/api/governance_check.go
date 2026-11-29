@@ -159,6 +159,7 @@ func (s *Server) handleGovernanceCheck(w http.ResponseWriter, r *http.Request) {
 		ceilingRunRefusal(err).write(s, w, r)
 		return
 	}
+	resp.PortalPinsNotIncluded = slices.ContainsFunc(users, types.IsPortalPersonPrincipal)
 	if scope != nil {
 		resp = resp.within(scope, runIn, pick)
 		if err := s.trimContextPaths(r.Context(), resp.Contexts); err != nil {
@@ -268,6 +269,10 @@ type governanceCheckResponse struct {
 	// Workspaces are the workspaces the person owns, grouped by the unit each is pinned to (a nil
 	// unit_id is the group pinned to none).
 	Workspaces []checkWorkspaceGroup `json:"workspaces,omitempty"`
+	// PortalPinsNotIncluded is set when a previewed subject is an issuer portal's person. A portal's
+	// unit pin places its people only on a request that comes through that portal, and one person can
+	// sit under several portals, so the preview names no pin and may differ from where a portal run lands.
+	PortalPinsNotIncluded bool `json:"portal_pins_not_included,omitempty"`
 }
 
 // checkRestriction is one restriction covering the person.
@@ -326,8 +331,8 @@ type checkEffective struct {
 }
 
 // checkContexts lists q's contexts and dormant memberships from the rows the selection reads
-// (activeMemberships): the Default unit alone when none places the person. home is the selection with
-// no choice.
+// (activeMemberships), plus the Default unit when no permanent row places the person. home is the
+// selection with no choice.
 func (s *Server) checkContexts(ctx context.Context, q contextQuery, home contextPick) ([]checkContext, []checkDormant, error) {
 	ms, err := s.cfg.Store.ListMembershipsFor(ctx, q.users, q.groups, q.userType)
 	if err != nil {
@@ -348,7 +353,9 @@ func (s *Server) checkContexts(ctx context.Context, q contextQuery, home context
 	for _, m := range active {
 		add(m.Unit.ID, m.Membership.Legacy)
 	}
-	if len(active) == 0 {
+	// An elevation is a candidate only when asked for (pickContext), so with none but elevations the
+	// Default unit is still the home context, and still one to choose.
+	if !slices.ContainsFunc(active, func(m store.MembershipMatch) bool { return m.Membership.ExpiresAt == nil }) {
 		add(store.DefaultUnitID, false)
 	}
 	dormant := []checkDormant{}

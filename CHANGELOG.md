@@ -112,6 +112,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A run whose insert answered an error after the run was stored (a database reply lost after the commit) no longer holds a run slot for about an hour. A new run, a sign-in, a source scan and a site-config probe now fail that run at once and revoke its identity; before, it stayed pending until the never-dispatched check failed it. A run that would have waited in a pool's queue is now ended instead of waiting and starting later (#4436).
 - A launch that stored no row now revokes the identity it minted.
 - An assistant start whose run insert answered an error after the run was stored (a database reply lost after the commit) now fails that run and revokes its identity. Before, it revoked the identity and dropped the record of the owed revoke, but left the run pending with no session, counted as a live run until the never-dispatched check failed it about an hour later. When the run cannot be read back, the run watcher revokes the identity only if no run was stored (#4359).
+- When a member's home is the Default unit and they hold a temporary elevation, New run now offers both units, so they can switch back home after picking the elevation. The governance preview (`POST /governance/check`) also lists the Default unit alongside the elevation. A member with no live elevation sees the same choices as before.
+- The placement preview (`POST /governance/check`) now says, with `portal_pins_not_included`, when a previewed subject is an issuer portal's person: the preview leaves out the portal's unit pin, so a run through the portal may land in another unit.
 
 ### Corrections to earlier notes
 
