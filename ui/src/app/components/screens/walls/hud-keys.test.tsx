@@ -15,13 +15,18 @@ import { aheadByHours } from "../../../lib/test-clock";
 import { WALLS_POLISH as P } from "../../wardyn/copy/walls-polish";
 import { WALLS_VIEW as C } from "../../wardyn/copy/walls-view";
 import { buildRunModel, buildUnitRunModel, withBase, type RunScene } from "./walls-model";
-import { createImpactQueue, type WallsRunStore } from "./walls-store";
+import { buildOrgModel } from "./org-model";
+import { createImpactQueue, type WallsListStore, type WallsRunStore } from "./walls-store";
 import { WallsScreen } from "./walls-screen";
 
-const store = vi.hoisted(() => ({ run: null as unknown }));
+const store = vi.hoisted(() => ({ list: null as unknown, run: null as unknown }));
 vi.mock("./walls-store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./walls-store")>()),
   useWallsRun: () => store.run,
+  useWallsOrg: () => {
+    const l = store.list as WallsListStore | null;
+    return { model: l?.topology ? buildOrgModel(l.topology, l.topology.runs.items, l.projection, "machine") : null, status: l?.status ?? { kind: "loading" }, error: null };
+  },
 }));
 
 const RUN = "r1";

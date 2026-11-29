@@ -18,7 +18,7 @@ import { shortRunId } from "../../wardyn/run-ref";
 import { useOrgNav } from "./citadel-hud";
 import { HudBar } from "./hud";
 import { buildRunModel, buildUnitRunModel, withBase, type RunScene } from "./walls-model";
-import type { WallsPrefs } from "./walls-store";
+import { WALLS_KEYS, wallsScope, type WallsPrefs } from "./walls-store";
 
 const who = vi.hoisted(() => ({ security: true, adminOf: [] as { unit_id: string; unit_name: string }[] }));
 vi.mock("../../wardyn/operator-context", async (importOriginal) => ({
@@ -50,8 +50,9 @@ const item = (o: Partial<WallsRunItem> = {}): WallsRunItem => ({
   ...o,
 });
 
-// The run in pool P on machine M, and a second run on another machine in another unit.
-function topology(scope: "org" | "unit_subtree", machineName = PLANT.machine): WallsTopology {
+// The run in pool P on machine M (or, with `pool` null, on no pool), and a second run on another machine in another
+// unit.
+function topology(scope: "org" | "unit_subtree", machineName = PLANT.machine, pool: string | null = P): WallsTopology {
   return {
     as_of: new Date().toISOString(),
     scope,
@@ -60,7 +61,7 @@ function topology(scope: "org" | "unit_subtree", machineName = PLANT.machine): W
       { id: "u1", name: "Payments", depth: 0, egress_mode: "allowlist" },
       { id: "u2", name: PLANT.otherUnit, depth: 0, egress_mode: "allowlist" },
     ],
-    runs: { items: [item(), item({ id: "b0000002-0000-4000-8000-000000000000", unit_id: "u2", runner_id: OTHER, runner_pool_id: "pool-q" })] },
+    runs: { items: [item(pool === null ? { runner_pool_id: undefined } : {}), item({ id: "b0000002-0000-4000-8000-000000000000", unit_id: "u2", runner_id: OTHER, runner_pool_id: "pool-q" })] },
     hosts: [],
     edges: scope === "org" ? {} : { run_host: [] },
     runners: [runner(M, machineName), runner(OTHER, PLANT.other)],
@@ -101,6 +102,16 @@ function OrgProbe() {
 
 function Bar({ scene }: { scene: RunScene }) {
   return <HudBar scene={scene} prefs={prefs()} listView={false} setListView={() => {}} />;
+}
+
+function mountOrg(state: unknown) {
+  return render(
+    <MemoryRouter initialEntries={[{ pathname: "/admin/walls", state }]}>
+      <Routes>
+        <Route path="/admin/walls" element={<OrgProbe />} />
+      </Routes>
+    </MemoryRouter>,
+  );
 }
 
 function mount(scene: RunScene) {
@@ -179,6 +190,18 @@ describe("walls run HUD: the crumbs", () => {
     expect(probe()).toEqual({ path: "/admin/walls", state: { poolKey: `pool:${P}` }, stop: "org", buildingKey: null, poolKey: `pool:${P}` });
   });
 
+  it.each([
+    ["a number", 7],
+    ["an empty string", ""],
+    ["an object of wrong types", { buildingKey: 7, poolKey: "" }],
+    ["an array", [`runner:${M}`]],
+    ["a string", `runner:${M}`],
+    ["null", null],
+  ])("crumbs 2: router state that is %s opens the org stop at the city", (_, state) => {
+    mountOrg(state);
+    expect(probe()).toMatchObject({ stop: "org", buildingKey: null, poolKey: null });
+  });
+
   it("crumbs 3: a unit admin's crumbs come from their own unit's model: no other unit's names, no red or amber", async () => {
     who.security = false;
     who.adminOf = [{ unit_id: "u1", unit_name: "Payments" }];
@@ -186,6 +209,11 @@ describe("walls run HUD: the crumbs", () => {
     const { container } = mount(unitScene());
     await tick();
     expect(crumbTexts()).toHaveLength(4);
+    // The model's labels are already safe: "·" in a machine's name is not an unverified name.
+    for (const a of crumbNav().querySelectorAll("a")) {
+      expect(a.className).not.toContain("italic");
+      expect(a.getAttribute("title")).toBeNull();
+    }
     const text = container.textContent ?? "";
     for (const name of Object.values(PLANT)) expect(text, name).not.toContain(name);
     expect(container.querySelectorAll('[class*="danger"],[class*="warning"]')).toHaveLength(0);
@@ -198,5 +226,32 @@ describe("walls run HUD: the crumbs", () => {
     const link = screen.getByRole("link", { name: "xn--bcher-kva" });
     expect(link.className).toContain("italic");
     expect(link.getAttribute("title")).toBe(C.IDN_NOTE);
+  });
+
+  it("crumbs 5: a model of another projection gives only the root and the run; a run on no pool has no pool crumb", async () => {
+    // A unit scene over the security tier's model.
+    mount(unitScene());
+    await tick();
+    // The model is in hand, so the crumbs are left out by the guard, not by a missing read.
+    expect(queryClient.getQueryData(WALLS_KEYS.summary(wallsScope(true, [])))).toBeDefined();
+    expect(crumbTexts()).toEqual([C.BREADCRUMB_ROOT, shortRunId(RUN)]);
+    cleanup();
+    // A security scene over a unit admin's model.
+    who.security = false;
+    who.adminOf = [{ unit_id: "u1", unit_name: "Payments" }];
+    body = topology("unit_subtree");
+    mount(securityScene());
+    // Past the store's floor between two topology reads.
+    await tick(21_000);
+    expect(queryClient.getQueryData(WALLS_KEYS.full(wallsScope(false, ["u1"])))).toBeDefined();
+    expect(crumbTexts()).toEqual([C.BREADCRUMB_ROOT, shortRunId(RUN)]);
+    cleanup();
+    queryClient.clear();
+    who.security = true;
+    who.adminOf = [];
+    body = topology("org", PLANT.machine, null);
+    mount(securityScene());
+    await tick(21_000);
+    expect(crumbTexts()).toEqual([C.BREADCRUMB_ROOT, PLANT.machine, shortRunId(RUN)]);
   });
 });

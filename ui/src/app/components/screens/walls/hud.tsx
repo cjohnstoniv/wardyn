@@ -17,7 +17,7 @@ import { HelpDialog, KBD, KEYS } from "./help";
 import { GlassPanel, TONE_TEXT, drawnNodes } from "./legend";
 import type { OrgModel } from "./org-model";
 import { Scrub, beatRows } from "./scrub";
-import { plinthLabels, safeLabel, type RunScene, type SceneNode } from "./walls-model";
+import { plinthLabels, type RunScene, type SceneNode } from "./walls-model";
 import { type RunBeat, useWallsOrg, type WallsPrefs, type WallsQuality } from "./walls-store";
 
 const QUALITIES: readonly { q: WallsQuality; label: string }[] = [
@@ -56,13 +56,9 @@ function runCrumbs(model: OrgModel | null, scene: RunScene): Crumb[] {
   const at = model.runIndex[scene.run.id];
   const b = model.buildings.find((x) => x.key === at.building);
   if (!b) return [];
-  const named = (label: string, idn: boolean) => {
-    const s = safeLabel(label);
-    return { label: s.text, idn: idn || s.idn };
-  };
-  const out: Crumb[] = [{ ...named(b.label, b.idn), state: { buildingKey: b.key } }];
+  const out: Crumb[] = [{ label: b.label, idn: b.idn, state: { buildingKey: b.key } }];
   const f = b.floors.find((x) => x.folded?.nodeId === at.nodeId || x.rooms.some((r) => r.nodeId === at.nodeId));
-  if (f && f.poolId !== null) out.push({ ...named(f.label, f.idn), state: { poolKey: f.key } });
+  if (f && f.poolId !== null) out.push({ label: f.label, idn: f.idn, state: { poolKey: f.key } });
   return out;
 }
 
@@ -80,7 +76,8 @@ export function HudBar({ scene, prefs, listView, setListView }: HudBarProps) {
   const helpButton = React.useRef<HTMLButtonElement>(null);
   const latest = React.useRef({ prefs, listView, setListView, helpOpen });
   latest.current = { prefs, listView, setListView, helpOpen };
-  // The org stop's own read, on its shared key: a render reads the cache and asks for nothing.
+  // The org model's topology is read on mount, on the org stop's shared key (for a unit admin, the key the run's own
+  // read uses too); a re-render reads the cache and asks for nothing. Its labels are already made safe.
   const { model } = useWallsOrg();
   const crumbs = React.useMemo(() => runCrumbs(model, scene), [model, scene]);
   const openHelp = React.useCallback(() => {

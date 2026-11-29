@@ -367,7 +367,7 @@ function Draw({ quality, layout, wrapRef }: { quality: "ultra" | "high" | "low";
   useFrame((state) => {
     atmo.current?.update(state.camera);
     state.gl.info.reset();
-    // The tier is what this frame drew: the composer exists only at High.
+    // The tier is what this frame drew: the composer exists only at High and Ultra, and both report as High.
     const c = composer.current;
     if (c) c.render();
     else state.gl.render(state.scene, state.camera);
@@ -482,7 +482,8 @@ function Rig(props: RigProps) {
     const c = controls.current;
     const t = tween.current;
     if (t && c) {
-      const k = (performance.now() - t.start) / FLY_MS;
+      // Reduced motion turned on mid-way through a fly-out ends it at once.
+      const k = t.dir === "out" && latest.current.reducedMotion ? 1 : (performance.now() - t.start) / FLY_MS;
       const p = poseAt(t.from, t.to, k, t.dir);
       void c.setLookAt(...p.position, ...p.target, false);
       if (k < 1) invalidate();
