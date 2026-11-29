@@ -176,7 +176,7 @@ function RunView({ scene, live, impactsRef }: { scene: RunScene; live: WallsLive
             <React.Suspense fallback={tables}>
               <RunSceneCanvas
                 scene={scene}
-                quality={prefs.quality === "low" ? "low" : "high"}
+                quality={prefs.quality === "2d" ? "high" : prefs.quality}
                 reducedMotion={prefs.reducedMotion}
                 live={live === "open"}
                 folded={folded}

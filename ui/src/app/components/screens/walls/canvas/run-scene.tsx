@@ -33,6 +33,7 @@ import { createImpactLayer, MAX_IMPACT_LABELS } from "./impacts";
 import { setWallsMotion } from "./materials";
 import { applyFold } from "./org-gates";
 import { sizeComposer, useComposer } from "./post";
+import { ULTRA } from "./quality";
 import { nodeIdOf, useSceneGroups } from "./scene-groups";
 import { createTraffic } from "./traffic";
 
@@ -40,7 +41,7 @@ CameraControls.install({ THREE: { Vector2, Vector3, Vector4, Quaternion, Matrix4
 
 export interface RunSceneCanvasProps {
   scene: RunScene;
-  quality: "high" | "low";
+  quality: "ultra" | "high" | "low";
   reducedMotion: boolean;
   /** The run stream is open. */
   live: boolean;
@@ -100,7 +101,7 @@ export default function RunSceneCanvas({ scene, quality, reducedMotion, live, fo
     <div ref={wrapRef} className="relative h-[60vh] min-h-80 w-full overflow-hidden">
       <Canvas
         frameloop={always ? "always" : "demand"}
-        dpr={[1, 1.5]}
+        dpr={[1, quality === "ultra" ? ULTRA.dprMax : 1.5]}
         flat
         camera={{ fov: 45, near: 0.1, far: 200, position: [...HOME.at] }}
         onCreated={({ gl }) => {
@@ -160,7 +161,7 @@ function Redraw(props: { scene: RunScene; quality: string; folded: boolean; sele
 
 // The one render: the composer at High, the scene straight to the screen at Low. The renderer's counters are reset
 // here, not per render call, so a frame's draw calls are the sum over every pass.
-function Draw({ quality, wrapRef }: { quality: "high" | "low"; wrapRef: React.RefObject<HTMLDivElement | null> }) {
+function Draw({ quality, wrapRef }: { quality: "ultra" | "high" | "low"; wrapRef: React.RefObject<HTMLDivElement | null> }) {
   const gl = useThree((s) => s.gl);
   const scene = useThree((s) => s.scene);
   const camera = useThree((s) => s.camera);

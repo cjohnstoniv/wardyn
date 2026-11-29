@@ -19,6 +19,7 @@ import { plinthLabels, type RunScene, type SceneNode } from "./walls-model";
 import type { WallsPrefs, WallsQuality } from "./walls-store";
 
 const QUALITIES: readonly { q: WallsQuality; label: string }[] = [
+  { q: "ultra", label: P.qualityUltra },
   { q: "high", label: C.QUALITY_HIGH },
   { q: "low", label: C.QUALITY_LOW },
   { q: "2d", label: C.QUALITY_2D },

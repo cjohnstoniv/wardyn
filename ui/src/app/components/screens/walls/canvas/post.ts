@@ -3,10 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// The run scene's post-processing: at High, the scene, a bloom and the output pass, which applies the tone mapping;
-// at Low, none, and the canvas renders the scene straight to the screen with no tone mapping. The composer and every
-// pass it holds are freed when the quality changes and on unmount: the composer's own dispose frees only its targets
-// and copy pass, not the bloom's or the output pass's targets and materials.
+// The run scene's post-processing: at High and Ultra, the scene, a bloom and the output pass, which applies the tone
+// mapping (Ultra differs from High only in the canvas's pixel ratio); at Low, none, and the canvas renders the scene
+// straight to the screen with no tone mapping. The composer and every pass it holds are freed when the quality changes
+// and on unmount: the composer's own dispose frees only its targets and copy pass, not the bloom's or the output pass's
+// targets and materials.
 import * as React from "react";
 import {
   type Camera,
@@ -39,7 +40,7 @@ export function toneMappingFor(q: "low" | "high" | "ultra"): ToneMapping {
 }
 
 /** Sets the renderer's tone mapping for the quality, then returns the composer, or null at Low. */
-export function makeComposer(gl: WebGLRenderer, scene: Scene, camera: Camera, quality: "high" | "low"): EffectComposer | null {
+export function makeComposer(gl: WebGLRenderer, scene: Scene, camera: Camera, quality: "ultra" | "high" | "low"): EffectComposer | null {
   gl.toneMapping = toneMappingFor(quality);
   if (quality === "low") return null;
   const b = BLOOM[quality];
@@ -70,7 +71,7 @@ export function useComposer(
   gl: WebGLRenderer,
   scene: Scene,
   camera: Camera,
-  quality: "high" | "low",
+  quality: "ultra" | "high" | "low",
   invalidate: () => void,
 ): React.RefObject<EffectComposer | null> {
   const composer = React.useRef<EffectComposer | null>(null);
