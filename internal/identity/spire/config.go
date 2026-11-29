@@ -6,6 +6,7 @@ package spire
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
@@ -32,8 +33,12 @@ const (
 	selNSPrefix  = "ns:"
 	selSAPrefix  = "sa:"
 	selComponent = "pod-label:wardyn.component:proxy"
-	selRunLabel  = "pod-label:wardyn.run-id:" + runIDPlaceholder
-	selRunPrefix = "pod-label:wardyn.run-id:"
+	// selMCPComponent takes selComponent's place in a run's second entry, which attests the proxies of the
+	// run's MCP servers that start from a command (the Kubernetes runner's "mcp-proxy" component) for the
+	// same SPIFFE ID; no other selector of the entry differs.
+	selMCPComponent = "pod-label:wardyn.component:mcp-proxy"
+	selRunLabel     = "pod-label:wardyn.run-id:" + runIDPlaceholder
+	selRunPrefix    = "pod-label:wardyn.run-id:"
 )
 
 type config struct {
@@ -159,6 +164,27 @@ func exact(sels []Selector, value string) int {
 		}
 	}
 	return n
+}
+
+// mcpProxySelectors is a run entry's selectors with the proxy component swapped for the MCP proxy's.
+func mcpProxySelectors(sels []Selector) []Selector {
+	out := slices.Clone(sels)
+	for i := range out {
+		if out[i].Value == selComponent {
+			out[i].Value = selMCPComponent
+		}
+	}
+	return out
+}
+
+// componentSelector is the selector of sels that names the component, the zero Selector when none does.
+func componentSelector(sels []Selector) Selector {
+	for _, s := range sels {
+		if s.Value == selComponent || s.Value == selMCPComponent {
+			return s
+		}
+	}
+	return Selector{}
 }
 
 // runSelectors is sels with {run_id} filled in for one run.

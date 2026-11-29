@@ -21,7 +21,7 @@ var mcpSandboxRefusedFields = strings.Fields("SigninListen AllowedPeers SelfLaps
 	"UpstreamProxyNoProxy InternalHosts LLMUpstreams LLMChannelHosts LLMHeaders LLMUnavailableDetail LocalModels " +
 	"AllowedModels BedrockRoutes GatewayIdentity RunnerLocalModels Unattended CanonicalPushRepos PushHoldRemovals VM " +
 	"PortRule EgressCandidate Attribution PushRuleSets PushRuleBase ForgeHosts ActivityIgnoreHosts HarnessToolRules HarnessCredentials " +
-	"ViaOrgRoutes MCPServers MCPBindings MCPApproveEach DisableModelUsage NoNetwork ControlPlanePeerID Outage")
+	"ViaOrgRoutes MCPServers MCPBindings MCPApproveEach DisableModelUsage NoNetwork Outage")
 
 const mcpRelayDigest = "1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988"
 
@@ -146,5 +146,21 @@ func TestMCPRelayInboundAcceptsWildcardListen(t *testing.T) {
 		if err := in.validate(); (err == nil) != ok {
 			t.Errorf("listen %q: validate = %v, want ok=%v", listen, err, ok)
 		}
+	}
+}
+
+// TestMCPSandboxConfigCarriesRunPeerID: an MCP sandbox's proxy may carry the run's SPIFFE ID as its client
+// certificate on an https control plane, as the run's own proxy does, and is still held to the peer ID's rule.
+func TestMCPSandboxConfigCarriesRunPeerID(t *testing.T) {
+	id := runCertID(t).String()
+	mcp := map[string]any{"control_plane_audience": MCPSandboxAudience, "control_plane_peer_id": id,
+		"mcp_relay_inbound": map[string]any{"listen": "10.77.0.5:3130", "token_sha256": mcpRelayDigest, "upstream": "10.88.0.3:8765"}}
+	cfg, err := LoadConfigBytes(baseConfigJSON(t, mcp))
+	if err != nil || !cfg.mcpSandbox() || cfg.ControlPlanePeerID != id {
+		t.Fatalf("an MCP proxy with the run's peer ID: %v, %v; want it loaded", cfg, err)
+	}
+	mcp["control_plane_url"], mcp["control_plane_ca_pem"] = "http://127.0.0.1:8080", ""
+	if _, err := LoadConfigBytes(baseConfigJSON(t, mcp)); err == nil || !strings.Contains(err.Error(), "control_plane_peer_id") {
+		t.Fatalf("an MCP proxy's peer ID on an http control plane: %v, want it refused", err)
 	}
 }

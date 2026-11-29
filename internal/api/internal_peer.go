@@ -23,7 +23,7 @@ type InternalMTLS struct {
 	TrustDomain string            // this install's trust domain, as the identity provider has it
 }
 
-// refuseUnverifiedPeer is internalAuth's certificate half, run only after the bearer, the run's liveness and
+// refuseUnverifiedPeer is the certificate half of internalAuth and of the MCP door (mcpSandboxAuth), run only after the bearer, the run's liveness and
 // the relay binding have passed, so a certificate never admits on its own. With InternalMTLS set, a request
 // that did not come through a runner's relay (refuseRelayBinding binds those to the relaying runner) must
 // present a certificate that verifies against the SPIRE bundle, on this server's clock, and names the run its
@@ -65,8 +65,8 @@ func (s *Server) refuseUnverifiedPeer(w http.ResponseWriter, r *http.Request, cl
 	return false
 }
 
-// proxyPeerID is the SPIFFE ID a run's proxy presents to the control plane as its client certificate: the
-// run's own, only with WARDYN_INTERNAL_MTLS on and only for a sandbox this daemon's own Kubernetes runner
+// proxyPeerID is the SPIFFE ID a run's proxy, and each of its MCP servers' proxies, presents to the control
+// plane as its client certificate: the run's own, only with WARDYN_INTERNAL_MTLS on and only for a sandbox this daemon's own Kubernetes runner
 // creates (runOnKubernetes with no runner placing the run). Every other proxy gets "" and presents none.
 func (s *Server) proxyPeerID(run types.AgentRun) string {
 	if s.cfg.InternalMTLS == nil || run.RunnerID != nil || !s.runOnKubernetes(run) {

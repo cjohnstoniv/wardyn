@@ -103,19 +103,33 @@ func mintedExpiry(token string, id spiffeid.ID) (exp time.Time, err error) {
 	return c.Expiry.Time(), nil
 }
 
-// ensureEntry registers the run's entry unless one already carries the run's selector, so a renew or a
-// revive creates none.
+// ensureEntry registers the run's two entries, each unless it is there already, so a renew or a revive
+// creates none: the run's proxy's, and its MCP servers' proxies', which differs only in its component
+// selector (mcpProxySelectors) and names the same SPIFFE ID. Both carry the run's selector, so deleteEntries
+// deletes the pair together. A run whose first mint came before the second entry existed gets it at its next
+// mint.
 func (p *Provider) ensureEntry(ctx context.Context, runID uuid.UUID, id spiffeid.ID) error {
-	sels := runSelectors(p.cfg.selectors, runID.String())
 	ids, err := p.server.FindEntries(ctx, runSelector(runID))
 	if err != nil {
 		return fmt.Errorf("spire identity: find entry for run %s: %w", runID, err)
 	}
-	if len(ids) > 0 {
+	if len(ids) >= 2 {
 		return nil
 	}
-	if err := p.server.CreateEntry(ctx, Entry{SPIFFEID: id, ParentID: p.cfg.parentID, Selectors: sels, X509SVIDTTL: entryX509SVIDTTL}); err != nil {
-		return fmt.Errorf("spire identity: create entry for run %s: %w", runID, err)
+	sels := runSelectors(p.cfg.selectors, runID.String())
+	for _, s := range [][]Selector{sels, mcpProxySelectors(sels)} {
+		if len(ids) > 0 {
+			have, err := p.server.FindEntries(ctx, runSelector(runID), componentSelector(s))
+			if err != nil {
+				return fmt.Errorf("spire identity: find entry for run %s: %w", runID, err)
+			}
+			if len(have) > 0 {
+				continue
+			}
+		}
+		if err := p.server.CreateEntry(ctx, Entry{SPIFFEID: id, ParentID: p.cfg.parentID, Selectors: s, X509SVIDTTL: entryX509SVIDTTL}); err != nil {
+			return fmt.Errorf("spire identity: create entry for run %s: %w", runID, err)
+		}
 	}
 	return nil
 }
@@ -135,7 +149,7 @@ func (p *Provider) refuseRevokedRun(ctx context.Context, runID uuid.UUID) error 
 	return errors.Join(refusal, p.deleteEntries(ctx, runID))
 }
 
-// runSelector is the one selector only runID's entry carries.
+// runSelector is the one selector only runID's two entries carry.
 func runSelector(runID uuid.UUID) Selector {
 	return Selector{Type: "k8s", Value: selRunPrefix + runID.String()}
 }

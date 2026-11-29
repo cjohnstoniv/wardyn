@@ -63,9 +63,13 @@ func (g *grpcServer) MintJWTSVID(ctx context.Context, id spiffeid.ID, audience s
 	return resp.GetSvid().GetToken(), nil
 }
 
-func (g *grpcServer) FindEntries(ctx context.Context, sel Selector) ([]string, error) {
+func (g *grpcServer) FindEntries(ctx context.Context, sels ...Selector) ([]string, error) {
+	match := make([]*spiretypes.Selector, 0, len(sels))
+	for _, s := range sels {
+		match = append(match, &spiretypes.Selector{Type: s.Type, Value: s.Value})
+	}
 	entries, err := g.list(ctx, &entryv1.ListEntriesRequest_Filter{BySelectors: &spiretypes.SelectorMatch{
-		Selectors: []*spiretypes.Selector{{Type: sel.Type, Value: sel.Value}},
+		Selectors: match,
 		Match:     spiretypes.SelectorMatch_MATCH_SUPERSET,
 	}})
 	ids := make([]string, 0, len(entries))

@@ -15,6 +15,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -133,7 +134,7 @@ func (s *Server) MintJWTSVID(_ context.Context, id spiffeid.ID, audience string,
 	return s.Sign(id.String(), audience, now, now.Add(ttl))
 }
 
-func (s *Server) FindEntries(_ context.Context, sel spire.Selector) ([]string, error) {
+func (s *Server) FindEntries(_ context.Context, sels ...spire.Selector) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls.Find++
@@ -142,11 +143,8 @@ func (s *Server) FindEntries(_ context.Context, sel spire.Selector) ([]string, e
 	}
 	var ids []string
 	for id, e := range s.entries {
-		for _, x := range e.Selectors {
-			if x == sel {
-				ids = append(ids, id)
-				break
-			}
+		if !slices.ContainsFunc(sels, func(sel spire.Selector) bool { return !slices.Contains(e.Selectors, sel) }) {
+			ids = append(ids, id)
 		}
 	}
 	return ids, nil

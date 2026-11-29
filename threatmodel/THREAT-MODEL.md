@@ -1686,7 +1686,7 @@ These risks are **not closed by v1 Wardyn**.
      token with no sealed copy, or one GitHub never accepts back, keeps the window.
 
 8. **Per-run SPIRE registration-entry churn at scale.**
-   - The experimental `spire` provider (off by default, Kubernetes only) writes one SPIRE entry per run at its first mint and deletes it in the stop cascade. The host sensor's token makes none.
+   - The experimental `spire` provider (off by default, Kubernetes only) writes two SPIRE entries per run at its first mint (the run's proxy and its MCP servers' proxies, one SPIFFE ID) and deletes both in the stop cascade. The host sensor's token makes none.
    - Its bounds are configured, not measured at scale: boot waits at most 10 s for SPIRE, a run's X.509-SVID lives at most 10 minutes after its entry goes, and a run token at most 1 hour.
    - Entry churn, mint latency on the task-start path and cascade timing under load are not yet measured. An explicit engineering risk, not a solved property.
 
@@ -2938,7 +2938,7 @@ These risks are **not closed by v1 Wardyn**.
       - **Shared uid and held tools.** As in item (p): any process in the agent's sandbox can use any included harness's address and token, and a tool set to `hold` relies on the harness having asked.
       - **No shell.** Attach, exec and a shell refuse the server's container and its proxy (`refuseMCPRef`, [`internal/runner/docker/mcp_sandbox.go`](../internal/runner/docker/mcp_sandbox.go)), so a person cannot read the server's secrets that way.
       - **Pause and activity.** A pause that freezes the agent leaves its MCP servers running with their secrets and egress. A pause that stops the agent ends them before its credential revoke (`pauseStop`); while it holds, their tokens are refused on every route but the decision report (`refuseStoppedPauseMCPToken`) and a Restart starts nothing. Resume starts each again under a fresh token. The server's egress is not the run's activity, so it keeps the run neither from idling out nor from pausing.
-      - **Run certificate.** With `WARDYN_INTERNAL_MTLS` on, the server's token is held to the run's certificate, which its proxy does not have yet, so the server does not start (`internal_peer_required`).
+      - **Run certificate.** With `WARDYN_INTERNAL_MTLS` on, the server's proxy presents the run's own X.509-SVID, from the run's second SPIRE entry, and its token is held to it as the agent's proxy's is. The certificate admits nothing alone: no other internal door accepts the server's token.
 
     </details>
 

@@ -4,9 +4,9 @@
 // Package spire is the spire identity provider (experimental, off by default, Kubernetes only). A SPIRE
 // Server signs each run token as a JWT-SVID for the run's SPIFFE ID. That token can carry only sub, aud
 // and exp, so wardynd writes the delegation chain (subject, sponsor, operator_owned) to a binding row
-// keyed by the token's jti and reads it back at Verify. At a run's first mint wardynd also registers one
-// SPIRE entry, so that only the run's proxy, matched by namespace, service account, component and run,
-// is attested for the run's X.509-SVID.
+// keyed by the token's jti and reads it back at Verify. At a run's first mint wardynd also registers two
+// SPIRE entries, so that only the run's proxy and its MCP servers' proxies, matched by namespace, service
+// account, component and run, are attested for the run's X.509-SVID.
 package spire
 
 import (

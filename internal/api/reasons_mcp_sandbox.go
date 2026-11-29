@@ -14,7 +14,7 @@ const (
 	reasonMCPSandboxLimit          = "mcp_sandbox_limit"           // the run has more MCP servers that start from a command than mcpSandboxMax
 	reasonMCPSandboxHostReachable  = "mcp_sandbox_host_reachable"  // the Docker Engine is older than 28.0.0, so an MCP server's sandbox would have an address on the Docker host (runner.ErrMCPSandboxHostReachable); no setting admits one
 	reasonMCPSandboxApprovalCap    = "mcp_sandbox_approval_cap"    // an MCP server's proxy already holds maxMCPHoldsPerServer egress holds on its run (429)
-	reasonMCPSandboxRunEnded       = "mcp_sandbox_run_ended"       // a Restart or Stop of an MCP server on a run that is not live: ended, lost, kept, containment pending or cut on this replica (409)
+	reasonMCPSandboxRunEnded       = "mcp_sandbox_run_ended"       // a Restart or Stop of an MCP server on a run that is not live: ended, lost, kept, paused with its agent stopped, containment pending or cut on this replica (409)
 	reasonMCPSandboxStarting       = "mcp_sandbox_starting"        // a Restart of an MCP server that is still starting (409): nothing was killed
 	reasonMCPSandboxUnavailable    = "mcp_sandbox_unavailable"     // a Restart whose read or write of the run's MCP servers failed (503)
 	// An MCP proxy's token names no live server row of its run (403), or a grant its row does not hold. An

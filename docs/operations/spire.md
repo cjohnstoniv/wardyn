@@ -3,7 +3,7 @@
 # SPIRE identity (experimental)
 
 - `WARDYN_IDENTITY=spire` makes each run token a SPIRE JWT-SVID minted by your SPIRE server.
-- wardynd also registers one SPIRE entry per run, so the run's proxy pod, and only it, can be attested for an X.509-SVID carrying the run's SPIFFE ID.
+- wardynd also registers two SPIRE entries per run, so only the run's proxy pod and its MCP servers' proxy pods can be attested for the run's X.509-SVID. The second entry swaps the component selector for `k8s:pod-label:wardyn.component:mcp-proxy`.
 - Experimental and off by default. Kubernetes only in this release: Docker and remote runners keep the bearer token.
 - wardynd keeps each token's delegation chain (the person, the sponsor, the operator flag, the run and the expiry) in `identity_token_bindings`, one row per token. A SPIRE-signed token with no row is refused, so a JWT-SVID a workload fetched for itself is not a run token.
 - The default provider, `embedded`, is unchanged.
@@ -83,7 +83,7 @@
 | A run's lapse after its last token | 65 minutes |
 
 - These are configured limits, not measurements.
-- A kill writes the run to the deny-list first, then deletes its entry.
+- A kill writes the run to the deny-list first, then deletes both its entries.
 - A certificate is not revoked. A run's X.509-SVID can outlive the kill by up to its 10 minutes, so Wardyn never takes it alone as a run's authority: the bearer and the deny-list are checked on every request.
 - The ground-truth sensor's token makes no entry.
 - A mint that races a kill deletes the run's entry again and returns no token.

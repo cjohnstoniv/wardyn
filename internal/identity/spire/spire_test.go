@@ -6,12 +6,15 @@ package spire_test
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/google/uuid"
+	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"github.com/spiffe/go-spiffe/v2/svid/jwtsvid"
 
 	"github.com/cjohnstoniv/wardyn/internal/identity"
@@ -128,28 +131,83 @@ func TestSpire_EntryLifecycle(t *testing.T) {
 		}
 	}
 	entries := h.srv.Entries()
-	if len(entries) != 1 || h.srv.Calls().Create != 1 || entries[0].X509SVIDTTL != spire.EntryX509SVIDTTL {
-		t.Fatalf("after mint and renew: %d entries, %d creates, want 1 and 1", len(entries), h.srv.Calls().Create)
+	if len(entries) != 2 || h.srv.Calls().Create != 2 {
+		t.Fatalf("after mint and renew: %d entries, %d creates, want 2 and 2", len(entries), h.srv.Calls().Create)
 	}
-	want := map[string]bool{"ns:runs": true, "sa:wardyn-proxy": true, "pod-label:wardyn.component:proxy": true,
-		"pod-label:wardyn.run-id:" + run.String(): true}
-	for _, s := range entries[0].Selectors {
-		delete(want, s.Value)
+	// The pair: the run's proxy and its MCP servers' proxies, the same SPIFFE ID, parent and lifetime, and
+	// selectors that differ only in the component.
+	comps := map[string]bool{}
+	for _, e := range entries {
+		want := map[string]bool{"ns:runs": true, "sa:wardyn-proxy": true, "pod-label:wardyn.run-id:" + run.String(): true}
+		for _, s := range e.Selectors {
+			if strings.HasPrefix(s.Value, "pod-label:wardyn.component:") {
+				comps[s.Value] = true
+				continue
+			}
+			if !want[s.Value] {
+				t.Errorf("entry %s has the extra selector %v", e.ID, s)
+			}
+			delete(want, s.Value)
+		}
+		if len(want) != 0 || len(e.Selectors) != 4 || e.ParentID.String() != "spiffe://wardyn.local/k8s-cluster/test" ||
+			e.SPIFFEID != entries[0].SPIFFEID || e.X509SVIDTTL != spire.EntryX509SVIDTTL {
+			t.Fatalf("entry %+v lacks selectors %v, the parent, the run's SPIFFE ID or the lifetime", e, want)
+		}
 	}
-	if len(want) != 0 || entries[0].ParentID.String() != "spiffe://wardyn.local/k8s-cluster/test" {
-		t.Fatalf("entry %+v lacks selectors %v or the parent", entries[0], want)
+	if !comps["pod-label:wardyn.component:proxy"] || !comps["pod-label:wardyn.component:mcp-proxy"] || len(comps) != 2 {
+		t.Fatalf("entry components %v, want proxy and mcp-proxy", comps)
 	}
 	if err := h.p.RevokeRun(ctx, run); err != nil {
 		t.Fatal(err)
 	}
 	ev := h.srv.Events()
-	if len(h.srv.Entries()) != 0 || len(ev) != 3 || ev[1] != "denylist "+run.String() || ev[2] != "delete "+entries[0].ID {
-		t.Fatalf("revoke events %v, want the denylist written before the entry delete", ev)
+	deletes := []string{ev[len(ev)-2], ev[len(ev)-1]}
+	slices.Sort(deletes)
+	wantDeletes := []string{"delete " + entries[0].ID, "delete " + entries[1].ID}
+	slices.Sort(wantDeletes)
+	if len(h.srv.Entries()) != 0 || len(ev) != 5 || ev[2] != "denylist "+run.String() || !slices.Equal(deletes, wantDeletes) {
+		t.Fatalf("revoke events %v, want the denylist written before both entries' deletes", ev)
 	}
 	// A mint after the revoke (a renew or a queued start racing the stop) must not leave the entry the
 	// revoke deleted re-created.
 	if ri, err := h.p.MintRunIdentity(ctx, run, "alice", "", aud, false); err == nil || ri.Token != "" || len(h.srv.Entries()) != 0 {
 		t.Fatalf("mint after RevokeRun = (%q, %v) with %d entries, want an error and no entry", ri.Token, err, len(h.srv.Entries()))
+	}
+}
+
+// A run whose proxy entry came before the MCP proxies' entry existed gets the second entry at its next mint,
+// and no second proxy entry; the revoke still deletes both.
+func TestSpire_EntryPairCompletedAtNextMint(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, identitytest.NewMemRevocationStore(), jose.ES256)
+	run := uuid.New()
+	sel := func(v string) spire.Selector { return spire.Selector{Type: "k8s", Value: v} }
+	old := spire.Entry{SPIFFEID: spiffeid.RequireFromString("spiffe://wardyn.local/agent-run/" + run.String()),
+		ParentID: spiffeid.RequireFromString("spiffe://wardyn.local/k8s-cluster/test"),
+		Selectors: []spire.Selector{sel("ns:runs"), sel("sa:wardyn-proxy"), sel("pod-label:wardyn.component:proxy"),
+			sel("pod-label:wardyn.run-id:" + run.String())}}
+	if err := h.srv.CreateEntry(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := h.p.MintRunIdentity(ctx, run, "alice", "", aud, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var comps []string
+	for _, e := range h.srv.Entries() {
+		for _, s := range e.Selectors {
+			if strings.HasPrefix(s.Value, "pod-label:wardyn.component:") {
+				comps = append(comps, s.Value)
+			}
+		}
+	}
+	slices.Sort(comps)
+	if h.srv.Calls().Create != 2 || !slices.Equal(comps, []string{"pod-label:wardyn.component:mcp-proxy", "pod-label:wardyn.component:proxy"}) {
+		t.Fatalf("after two mints: %d creates, components %v; want the MCP proxies' entry added once", h.srv.Calls().Create, comps)
+	}
+	if err := h.p.RevokeRun(ctx, run); err != nil || len(h.srv.Entries()) != 0 {
+		t.Fatalf("revoke = %v with %d entries left, want both deleted", err, len(h.srv.Entries()))
 	}
 }
 
@@ -185,8 +243,8 @@ func TestSpire_ServerOutage(t *testing.T) {
 	}
 	h.clock.advance(-(identity.RunTokenTTL + 2*time.Minute))
 	h.srv.SetDown(false)
-	if _, err := h.p.MintRunIdentity(ctx, run, "alice", "", aud, false); err != nil || h.srv.Calls().Create != 1 {
-		t.Fatalf("renew after the outage = %v with %d creates, want a mint under the same entry", err, h.srv.Calls().Create)
+	if _, err := h.p.MintRunIdentity(ctx, run, "alice", "", aud, false); err != nil || h.srv.Calls().Create != 2 {
+		t.Fatalf("renew after the outage = %v with %d creates, want a mint under the same two entries", err, h.srv.Calls().Create)
 	}
 }
 

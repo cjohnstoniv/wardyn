@@ -203,3 +203,56 @@ func TestStoppedPauseCutsMCPTokenUntilResume(t *testing.T) {
 		}
 	})
 }
+
+// TestMCPProxyConfigCarriesRunPeerID: an MCP server's proxy config names the run's own SPIFFE ID as its client
+// certificate exactly where the run's proxy gets one (internal mTLS on, the daemon's own Kubernetes runner), and
+// a certificate for that ID is served at the MCP door end to end; elsewhere the config names none.
+func TestMCPProxyConfigCarriesRunPeerID(t *testing.T) {
+	ca := newMTLSCA(t, mtlsTrustDomain)
+	on := func(cfg *Config) {
+		cfg.RunnerTarget = "k8s"
+		cfg.InternalMTLS = &InternalMTLS{Bundles: &mtlsBundles{Source: x509bundle.NewSet(ca.bundle())}, TrustDomain: mtlsTrustDomain}
+	}
+	peerOf := func(t *testing.T, s *Server, run types.AgentRun) string {
+		t.Helper()
+		b, err := s.renderMCPProxyConfig(run, types.RunPolicySpec{}, "tok", nil, nil, mcpTestRelaySHA, mcpOwn{})
+		if err != nil {
+			t.Fatalf("render: %v", err)
+		}
+		var pc proxy.Config
+		if err := json.Unmarshal(b, &pc); err != nil {
+			t.Fatal(err)
+		}
+		return pc.ControlPlanePeerID
+	}
+	f := newMCPAuthFixtureWith(t, func(cfg *Config, _ *mcpAuthFixture) { on(cfg) })
+	run := types.AgentRun{ID: f.runID, SPIFFEID: f.tokID.SPIFFEID}
+	id := peerOf(t, f.srv, run)
+	if id != f.tokID.SPIFFEID || id != f.srv.proxyPeerID(run) {
+		t.Fatalf("peer ID %q, want the run's own %q, as its proxy's", id, f.tokID.SPIFFEID)
+	}
+	now := time.Now().UTC()
+	cs := mtlsState(mtlsLeaf(t, ca, id, now.Add(-time.Minute), now.Add(time.Hour)))
+	for _, rq := range f.fiveRequests() {
+		if w := mcpDoorCall(t, f.srv, rq, f.tok, cs); mcpDoorRefusal(w) != "" {
+			t.Errorf("%s %s with the config's certificate = %d %s, want served", rq.method, rq.path, w.Code, w.Body.String())
+		}
+	}
+
+	for name, edit := range map[string]func(*Config){
+		"switch off":     func(cfg *Config) { cfg.RunnerTarget = "k8s" },
+		"docker runtime": func(cfg *Config) { on(cfg); cfg.RunnerTarget = "docker" },
+	} {
+		g := newMCPAuthFixtureWith(t, func(cfg *Config, _ *mcpAuthFixture) { edit(cfg) })
+		if id := peerOf(t, g.srv, types.AgentRun{ID: g.runID, SPIFFEID: g.tokID.SPIFFEID}); id != "" {
+			t.Errorf("%s: peer ID %q, want none", name, id)
+		}
+	}
+	runner := uuid.New()
+	if id := peerOf(t, f.srv, types.AgentRun{ID: f.runID, SPIFFEID: f.tokID.SPIFFEID, RunnerID: &runner}); id != "" {
+		t.Errorf("a run placed on a runner: peer ID %q, want none", id)
+	}
+}
+
+// mcpTestRelaySHA is a relay token digest of the form the proxy accepts.
+const mcpTestRelaySHA = "1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988"
