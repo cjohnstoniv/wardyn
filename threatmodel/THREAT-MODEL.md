@@ -1017,7 +1017,7 @@ By default an agent starts before its proxy confirms the policy it loaded. With 
     - And, because the target is sent by NAME, the guard is checked against THIS proxy's resolution
       while the corp proxy performs its own,
     - so a name that answers differently to the two resolvers (short-TTL rebinding, or a
-      split-horizon zone only the corp proxy can see) is bound only at check time.
+      split-horizon zone only the corp proxy can see) is bound only at check time, on an answer that may be up to 30 s old.
   - The direct-dial lane closes that by pinning the vetted address; this hop cannot, which is why
     it is a relaxation of the PIN and is listed in [§5.1a](#51a-llm-egress-content-inspection--the-honest-claims-contract).
   - A destination on the operator's `upstream_proxy_no_proxy` bypass list is dialed locally and
@@ -2480,7 +2480,8 @@ These risks are **not closed by v1 Wardyn**.
         - And `credential.erase` reports the two apart (`crypto_erased`, `deleted`).
       - **The backup horizon moves, it does not vanish.**
         - A destroyed `principal_keys` row restored from a backup before the tombstone unwraps while the wrapping key's version lives (the shape of (a)).
-        - So shredding is complete only once backups taken before the erase expire or that key-encryption-key version is retired.
+        - So an erase does not reach a backup taken before it: that person's v3 rows can be read from the backup while the key-encryption-key version that wrapped their principal key is available.
+        - It reaches the backup only when the backup is gone or that version can no longer be used. Retiring a version is the operator's step in the key service, and only as final as the service makes it: a Transit `min_decryption_version` can be lowered again, AWS KMS has no versions to retire, and `-rotate-age-key` keeps the old local key as `<key-file>.bak` until it is deleted.
       - **Metadata stays in the clear:** who held a credential, and when, is still in the table (c).
       - **A live run keeps what it already holds,** and whatever was sealed for it under the destroyed key (its masking copies) is undecryptable after a restart.
         - The run is uncovered, which fails closed and is disclosed.
@@ -3707,8 +3708,8 @@ Claude sign-in's token, each the person's own on their model provider.
     - The extractor's live-heap amplification (~5.3x, and independent of which detectors are on) means two concurrent in-cap bodies would exceed the proxy sidecar's 256 MiB cgroup cap.
     - So scans run side by side only while their bodies, plus 1 MiB each, fit within one largest body (`scanOverhead`, [`internal/egress/proxy/llm_budget.go`](../internal/egress/proxy/llm_budget.go)), and `wardyn-proxy` sets the Go GC's soft memory limit from that same cgroup ceiling at boot.
     - The buffered bytes are charged to a retained-bytes budget (`maxRetainedScanBytes`) from before the read until the request is done with them.
-  - The slot and the budget belong to one engine (`scanBudget`): the sidecar's single proxy, or one run's `via_org` engine inside wardynd. One run's inspections never wait on another run's.
-  - A body is read before the slot is taken, so a body that arrives slowly holds only the bytes it has sent, never the slot.
+  - The scanning budget and the retained-bytes budget belong to one engine (`scanBudget`): the sidecar's single proxy, or one run's `via_org` engine inside wardynd. One run's inspections never wait on another run's.
+  - A body is read before its share of the scanning budget is taken, so a body that arrives slowly holds only the bytes it has sent, never a share of that budget.
   - An over-budget request WAITS and is still fully inspected — load never turns into unscanned egress.
   - That wait is itself BOUNDED, by the request's own context and a wall-clock cap (`scanQueueWait` in [`internal/egress/proxy/llm_budget.go`](../internal/egress/proxy/llm_budget.go)), because nothing above the call bounds it:
     - the agent-facing listener sets `ReadTimeout 0` so that streaming bodies and CONNECT tunnels work,
@@ -4039,7 +4040,7 @@ The residuals particular to holding:
   - A push of at most 1 MiB (`maxHeldPushBytes`) stays charged to the retained-bytes budget for the whole hold (at most 600 seconds), and at most `maxPushHoldsActive` pushes are held at once; past that a push is refused, never forwarded.
   - A larger push gives its buffer back once the hold starts, so it cannot crowd out LLM inspection.
     - Approved, it is refused with a reason git prints: push the same commits again, which the approval lets through.
-  - The hold is taken after the inspection slot is given back, so it does not hold the slot.
+  - The hold is taken after the push's share of the scanning budget is given back, so it holds none of it.
 - **The Azure DevOps Entra lane runs the rules before its capability gate.**
   - `Proxy.serveADOGit` inspects a push that moves a ref (`applyPushRules`) before `awaitADOCapability`, so nobody is asked for `code_write` on a push the rules refuse, and a review hold is decided before any capability hold.
   - Its refusals are the plain `403` the other lanes give, so git prints `HTTP 403`, with two exceptions the agent can act on.
