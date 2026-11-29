@@ -821,7 +821,7 @@ spire:
   # The SPIFFE CSI driver that publishes the agent's Workload API socket into a pod.
   csiDriver: csi.spiffe.io
   # wardynd's Workload API socket. The CSI volume is mounted at /spiffe-workload-api; each proxy pod
-  # mounts the socket there too, though nothing in the proxy reads it yet. Keep your agent's file name.
+  # mounts the socket there too, and reads its X.509-SVID from it under internal mTLS. Keep your agent's file name.
   socketPath: /spiffe-workload-api/spire-agent.sock
   server:
     # The SPIRE server's host (a Service name such as spire-server.spire-server.svc) and port.

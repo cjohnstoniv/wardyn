@@ -102,7 +102,7 @@ func parseSelectors(raw string) ([]Selector, error) {
 	return out, nil
 }
 
-// checkRunSelectors requires each run-entry selector exactly once, and the namespace and account values
+// checkRunSelectors requires each run-entry selector exactly once and no other, and the namespace and account values
 // to be byte-equal to this install's runs namespace and proxy account.
 func checkRunSelectors(sels []Selector, runsNS, proxySA string) error {
 	ns, sa, comp, run := pick(sels, selNSPrefix), pick(sels, selSAPrefix), exact(sels, selComponent), exact(sels, selRunLabel)
@@ -117,6 +117,8 @@ func checkRunSelectors(sels []Selector, runsNS, proxySA string) error {
 		return fmt.Errorf("spire identity: %s needs the selector k8s:%s exactly once", envSelectors, selComponent)
 	case run != 1:
 		return fmt.Errorf("spire identity: %s needs the selector k8s:%s exactly once", envSelectors, selRunLabel)
+	case len(sels) != 4:
+		return fmt.Errorf("spire identity: %s takes only the four run-entry selectors, and has %d", envSelectors, len(sels))
 	}
 	if err := equalsVar("k8s:"+ns[0], strings.TrimPrefix(ns[0], selNSPrefix), envRunsNamespace, runsNS); err != nil {
 		return err

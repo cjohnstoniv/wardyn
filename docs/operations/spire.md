@@ -29,7 +29,7 @@
 | `WARDYN_K8S_SPIFFE_PROXY_SERVICE_ACCOUNT` | `spire.proxyServiceAccount` | The account each proxy pod runs as. The agent pod stays on `default`. |
 
 - The two `WARDYN_K8S_SPIFFE_*` variables are set together or not at all; one alone refuses boot. `wardyn-runnerd` refuses either.
-- Each proxy pod mounts the agent's socket at `/spiffe-workload-api/spire-agent.sock`; nothing in the proxy reads it yet. Keep that file name in the CSI volume for the release that does.
+- Each proxy pod mounts the agent's socket at `/spiffe-workload-api/spire-agent.sock`. With `WARDYN_INTERNAL_MTLS` on, the proxy reads its X.509-SVID there. Keep that file name in the CSI volume.
 
 ## Workload attestation selectors
 
@@ -86,8 +86,8 @@
 - A kill writes the run to the deny-list first, then deletes both its entries.
 - A certificate is not revoked. A run's X.509-SVID can outlive the kill by up to its 10 minutes, so Wardyn never takes it alone as a run's authority: the bearer and the deny-list are checked on every request.
 - The ground-truth sensor's token makes no entry.
-- A mint that races a kill deletes the run's entry again and returns no token.
-- A few cleanup paths revoke a run's identity on a best-effort basis and do not retry. When one fails, the run's entry stays until you remove it by hand. Its tokens stay refused, and no live pod carries its run label.
+- A mint that races a kill deletes the run's entries again and returns no token.
+- A few cleanup paths revoke a run's identity on a best-effort basis and do not retry. When one fails, the run's entries stay until you remove them by hand. Its tokens stay refused, and no live pod carries its run label.
 - To find such entries, list the entries under `WARDYN_SPIRE_PARENT_ID` that carry a `k8s:pod-label:wardyn.run-id:<run id>` selector, and delete any whose run has ended or no longer exists.
 
 ## Boot refusals

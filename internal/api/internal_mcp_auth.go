@@ -327,7 +327,8 @@ func (s *Server) handleInternalMCPTokenRenew(w http.ResponseWriter, r *http.Requ
 }
 
 // mcpRenewRun is the run an MCP token's renewal is for, after the run token renewal's own refusals: a run
-// that is terminal, past its lifetime cap, kept, or containment pending. It writes its own refusal and
+// that is terminal, past its lifetime cap, kept, paused with its agent stopped (the MCP door's epoch gate, which
+// the renewal route's own liveness read skips), or containment pending. It writes its own refusal and
 // returns false once it has.
 func (s *Server) mcpRenewRun(w http.ResponseWriter, r *http.Request, claims *identity.Claims) (types.AgentRun, bool) {
 	run, err := s.cfg.Store.GetRun(r.Context(), claims.RunID)
@@ -360,6 +361,9 @@ func (s *Server) mcpRenewRun(w http.ResponseWriter, r *http.Request, claims *ide
 	}
 	if runIsKept(run) {
 		return refuse("run_lost:"+string(run.LostReason), string(authz.ReasonRunKept), "run is lost")
+	}
+	if s.refuseStoppedPauseMCPToken(w, r, &run) {
+		return run, false
 	}
 	pending, perr := s.runContainmentPending(r.Context(), run)
 	if perr != nil {

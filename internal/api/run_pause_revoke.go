@@ -82,6 +82,9 @@ func (s *Server) revokeAtPause(ctx context.Context, runID uuid.UUID, gen int64) 
 	if err := s.cutAndRevokeLineage(ctx, es, runID, gen, &rc); err != nil {
 		errs = append(errs, err)
 	}
+	if err := s.revokeMCPTokensAtPause(ctx, runID); err != nil {
+		errs = append(errs, err)
+	}
 	if err := pauseLockHeld(ctx); err != nil { // the hold is lost: nothing more is written for this generation
 		return rc, errors.Join(append(errs, err)...)
 	}
@@ -155,6 +158,33 @@ func (s *Server) cutAndRevokeLineage(ctx context.Context, es store.RunTokenEpoch
 		return struct{}{}, es.RecordLineageRevoked(ctx, runID, gen, rc.JTIRevoke)
 	})
 	return err
+}
+
+// revokeMCPTokensAtPause revokes the control-plane tokens of the run's MCP servers that start from a command: the
+// current and the previous token of every row, whatever its state. The pause has ended each server, and Resume
+// starts each one under a fresh token, so none of these is served again: not at a renewal, and not as the previous
+// token of a row a later Restart replaces. A provider without single-token revoke revokes none, as for the lineage.
+func (s *Server) revokeMCPTokensAtPause(ctx context.Context, runID uuid.UUID) error {
+	jr, ok := s.cfg.Identity.(jtiRevoker)
+	if !ok {
+		return nil
+	}
+	rows, err := heldRead(ctx, func(ctx context.Context) ([]store.RunMCPSandbox, error) { return s.mcpSandboxRowsOf(ctx, runID) })
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, row := range rows {
+		for _, j := range []string{row.CPTokenJTI, row.PrevCPTokenJTI} {
+			if j == "" {
+				continue
+			}
+			if err := jr.RevokeJTI(ctx, j, runID); err != nil {
+				errs = append(errs, fmt.Errorf("revoke MCP server %s token %s: %w", row.ServerKey, j, err))
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // pauseLockHeld is db.LockHeld, the check revokeAtPause makes before the leases end and before the broker's revoke;

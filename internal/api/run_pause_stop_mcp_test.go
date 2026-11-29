@@ -5,6 +5,9 @@ package api
 
 import (
 	"context"
+	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,4 +74,39 @@ func TestPauseStopEndsMCPServers(t *testing.T) {
 		t.Fatal("settle of a stopped row after a crash did not settle")
 	}
 	wantMCPEndedPaused(t, g, rows, sbx)
+}
+
+// TestRevokeAtPause_RevokesMCPTokens: a stopped pause revokes the current and the previous token of each of the
+// run's MCP servers beside the agent's lineage, so a Restart after Resume cannot serve a token from before the pause
+// as its row's previous one, and a server whose kill did not land cannot renew. A failed revoke is returned, so the
+// receipt stays incomplete and the next call retries it.
+func TestRevokeAtPause_RevokesMCPTokens(t *testing.T) {
+	f := newRevokeFixture(t)
+	rows, _ := f.withMCPServer()
+	rows.mu.Lock()
+	rows.rows[0].PrevCPTokenJTI = "prev-files"
+	rows.mu.Unlock()
+	f.stop(t)
+	for _, j := range []string{"jti-files", "prev-files", f.ep.jti, f.ep.prev} {
+		if !slices.Contains(f.idp.jtis, j) {
+			t.Errorf("single-token revokes %v lack %s", f.idp.jtis, j)
+		}
+	}
+	if f.idp.runWide != 0 {
+		t.Errorf("run-wide revokes %d, want none", f.idp.runWide)
+	}
+
+	g := newRevokeFixture(t)
+	g.withMCPServer()
+	g.idp.setRevokeErr(errors.New("provider down"))
+	lctx, unlock, err := g.srv.lockRunOp(context.Background(), g.run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	at := microNow()
+	g.ss.setRow(&at, types.PauseStopped, true)
+	if _, err := g.srv.revokeAtPause(lctx, g.run.ID, pauseGen(types.AgentRun{PausedAt: &at})); err == nil || !strings.Contains(err.Error(), "revoke MCP server files token jti-files") {
+		t.Fatalf("revokeAtPause with the provider down = %v, want the MCP token's revoke failure returned", err)
+	}
 }

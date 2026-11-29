@@ -211,6 +211,31 @@ func TestSpire_EntryPairCompletedAtNextMint(t *testing.T) {
 	}
 }
 
+// A mint that races the run's revoke and whose second entry's create fails deletes the first entry again: no
+// entry of a revoked run is left behind by a create that failed part way.
+func TestSpire_RevokedRunFailedCreateLeavesNoEntry(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, identitytest.NewMemRevocationStore(), jose.ES256)
+	run := uuid.New()
+	if err := h.p.RevokeRun(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	failed := errors.New("create refused")
+	h.srv.CreateErr = func(e spire.Entry) error {
+		if slices.Contains(e.Selectors, spire.Selector{Type: "k8s", Value: "pod-label:wardyn.component:mcp-proxy"}) {
+			return failed
+		}
+		return nil
+	}
+	_, err := h.p.MintRunIdentity(ctx, run, "alice", "", aud, false)
+	if !errors.Is(err, failed) || h.srv.Calls().Create != 2 {
+		t.Fatalf("mint = %v after %d creates, want the second create's failure", err, h.srv.Calls().Create)
+	}
+	if left := h.srv.Entries(); len(left) != 0 {
+		t.Fatalf("revoked run left %d entries %+v after a failed create, want none", len(left), left)
+	}
+}
+
 // S8, S8b, S9: a server outage fails mint and renew closed and writes no row; the current token
 // verifies from the cached bundle until its exp, then is ExpiredTokenError with the run; after the
 // outage a renew mints under the same entry.

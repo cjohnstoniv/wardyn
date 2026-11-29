@@ -1687,7 +1687,7 @@ These risks are **not closed by v1 Wardyn**.
 
 8. **Per-run SPIRE registration-entry churn at scale.**
    - The experimental `spire` provider (off by default, Kubernetes only) writes two SPIRE entries per run at its first mint (the run's proxy and its MCP servers' proxies, one SPIFFE ID) and deletes both in the stop cascade. The host sensor's token makes none.
-   - Its bounds are configured, not measured at scale: boot waits at most 10 s for SPIRE, a run's X.509-SVID lives at most 10 minutes after its entry goes, and a run token at most 1 hour.
+   - Its bounds are configured, not measured at scale: boot waits at most 10 s for SPIRE, a run's X.509-SVID lives at most 10 minutes after its entries go, and a run token at most 1 hour.
    - Entry churn, mint latency on the task-start path and cascade timing under load are not yet measured. An explicit engineering risk, not a solved property.
 
 9. **Compromised platform operator / admin (insider-admin).**
@@ -4890,7 +4890,7 @@ The **explicit kill** path (`handleKillRun`) runs this fixed order:
 - Any of steps 2-4 failing is audited loudly (one `run.kill` event carrying the aggregate outcome,
   plus a distinct `run.revoke` failure event) instead of reporting containment — NOT fully
   contained, retry the kill.
-- Under the experimental `spire` provider, revocation also deletes the run's SPIRE entry 🟢 **[shipped]**. Its X.509-SVID
+- Under the experimental `spire` provider, revocation also deletes the run's two SPIRE entries 🟢 **[shipped]**. Its X.509-SVID
   is not revoked and lives out its 10-minute life, so the bearer and the deny-list stay the authority. The kill queues each sealed GitHub
   installation token for hand-back to GitHub; one with no sealed copy lasts until it expires (residual #7). The proxy's stop hands its GitHub CLI tokens back.
 - **A run on an offline runner [0.9].** Step 2 waits as a pending action that the runner applies on reconnect, before any relay (`runner_action_pending`). Steps 3–4 run at once, and the Azure DevOps PATs Wardyn created for the run are revoked then. The runner's proxy stops adding API keys and Git broker tokens within 30 minutes of its last contact with the server (residual #77). Wardyn's kill queues each sealed GitHub App token for hand-back at GitHub, which the control plane makes whether or not the runner is connected; one with no sealed copy stays valid there until it expires (residual #7). A person's kill records the waiting stop as `runner_error`; only the lifetime kill records `sandbox_stop: queued`.

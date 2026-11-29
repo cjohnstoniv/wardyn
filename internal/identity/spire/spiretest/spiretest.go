@@ -53,6 +53,8 @@ type Server struct {
 	events  []string
 	// ControlPlane is what ListEntriesByID returns for any ID.
 	ControlPlane []spire.Entry
+	// CreateErr, when set, is what CreateEntry returns for an entry instead of storing it, when it returns non-nil.
+	CreateErr func(spire.Entry) error
 }
 
 var _ spire.Server = (*Server)(nil)
@@ -156,6 +158,11 @@ func (s *Server) CreateEntry(_ context.Context, e spire.Entry) error {
 	s.calls.Create++
 	if s.down {
 		return ErrDown
+	}
+	if s.CreateErr != nil {
+		if err := s.CreateErr(e); err != nil {
+			return err
+		}
 	}
 	s.next++
 	e.ID = "entry-" + strconv.Itoa(s.next)
