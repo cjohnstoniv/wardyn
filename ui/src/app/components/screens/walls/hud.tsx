@@ -86,7 +86,6 @@ export function HudBar({ scene, prefs, listView, setListView }: HudBarProps) {
           )}
         </div>
       )}
-      <p className="text-meta text-muted-foreground">{C.KEYS_HINT}</p>
     </header>
   );
 }

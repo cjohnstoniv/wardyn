@@ -234,6 +234,13 @@ describe("the run scene's builders", () => {
     for (const s of Object.values(byDoor)) expect(anchors(s)).toEqual(["door", "control-leg"]);
   });
 
+  it("labels a sealed run's door, and a lintel with its oldest wait and the holds past it", () => {
+    const labels = (g: Group) => objects([g]).flatMap((o) => (typeof o.userData.label === "string" ? [o.userData.label] : []));
+    expect(labels(buildExitDoor(fixtures.find(([n]) => n === "security fence, sealed")![1], materialFor))).toEqual(["No door · sealed"]);
+    const big = fixtures.find(([n]) => n.startsWith("security, 64 paths"))![1];
+    expect([undefined, 1, 2].map((count) => labels(buildHolds({ ...big, holds: big.holds.map((n) => ({ ...n, count, wait: "04:12" })) }, materialFor)))).toEqual([["held · 04:12"], ["held · 04:12"], ["held · 04:12 · +1"]]);
+  });
+
   it("puts a plinth under a VM only", () => {
     const plinth = (s: RunScene) => objects([buildRooms(s, materialFor)]).filter((o) => o instanceof Mesh && o.userData.tone === "border").length;
     expect(plinth(fixtures[0][1])).toBe(0);

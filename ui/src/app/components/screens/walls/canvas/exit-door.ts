@@ -66,6 +66,6 @@ export function buildExitDoor(scene: RunScene, mats: typeof materialFor): Group 
   }
 
   g.add(anchor("door", 0, y0 + DOOR_H / 2, z), anchor("control-leg", 0, y0 + DOOR_H + 0.25, z));
-  if (scene.run.door !== "none") g.add(labelAnchor(C.EXIT_DOOR, false, half + 0.3, y0 + DOOR_H, z));
+  g.add(labelAnchor(C.EXIT_DOOR[scene.run.door], false, half + 0.3, y0 + DOOR_H, z));
   return g;
 }
