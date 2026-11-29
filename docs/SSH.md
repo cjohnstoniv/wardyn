@@ -320,6 +320,8 @@ Interactive runs, background-only runs, exec-less (krun) runtimes and deployment
 
 On Kubernetes, while a run holds its agent, a sync is refused unless its folder is on a volume the agent's container will mount. Those are the work folder (`/home/agent/work`) of a run with a disk size (`disk_mib`), and drives. A refused sync of the held folder fails the run at once. A Kubernetes runner older than 0.11.0 still copies the folder where the agent never sees it.
 
+`rsync`, `scp` and `wardyn run exec` are not checked this way; before the agent starts, copy with `wardyn sync`.
+
 `rsync` works too, over `wardyn run ssh --config`'s `Host` block; add `--chmod=F644,D755` to pull. It applies none of the conflict, collision or size rules, so prefer `wardyn sync --pull`:
 
 ```sh
