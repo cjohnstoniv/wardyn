@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -43,6 +44,10 @@ func boundaryState(b types.Boundary) types.BoundaryWrite {
 	if len(b.LockedKnobs) > 0 {
 		locks := slices.Clone(b.LockedKnobs)
 		w.LockedKnobs = &locks
+	}
+	if len(b.DomainReasons) > 0 {
+		reasons := maps.Clone(b.DomainReasons)
+		w.DomainReasons = &reasons
 	}
 	return w
 }
@@ -153,7 +158,9 @@ func (s *Server) handleGetBoundary(w http.ResponseWriter, r *http.Request) {
 }
 
 // handlePutBoundary replaces the boundary: applied directly with the switch off (or by the admin
-// token, audited as the bypass), held for a second human with it on.
+// token, audited as the bypass), held for a second human with it on. A direct write re-reads, checks and
+// writes on one transaction under the boundary target lock, as an approval applies a held one, so two
+// overlapping writes cannot each check the boundary as it stood before the other.
 func (s *Server) handlePutBoundary(w http.ResponseWriter, r *http.Request) {
 	bs, ok := s.cfg.Store.(store.BoundaryStore)
 	if !ok {
@@ -168,58 +175,135 @@ func (s *Server) handlePutBoundary(w http.ResponseWriter, r *http.Request) {
 	if !decodeStrict(w, r, &body) {
 		return
 	}
-	cur, err := bs.GetBoundary(r.Context())
-	if err != nil {
-		writeServerError(w, r, "read the Wardyn boundary", err)
-		return
-	}
-	if err := validateBoundaryHolding(&body, boundaryGrants(cur)); err != nil {
-		writeErrorReason(w, http.StatusBadRequest, reasonBoundaryInvalid, "invalid Wardyn boundary: "+err.Error())
-		return
-	}
-	before := boundaryState(cur)
-	if !ifMatchSatisfied(r, computeETag(before)) {
-		writeErrorReason(w, http.StatusPreconditionFailed, reasonBoundaryStale,
-			"If-Match does not match the current Wardyn boundary — GET /governance/boundary again and retry")
-		return
-	}
-	if body.LockedKnobs == nil {
-		body.LockedKnobs = before.LockedKnobs // absent keeps the stored locks, and the diff says so
-	}
-	if body.LockedKnobs != nil {
-		units, err := s.unitTreeRows(r.Context())
-		if err != nil {
-			writeServerError(w, r, "read governance units", err)
-			return
-		}
-		if ref := boundaryLocksRefusal(&body, cur, units); ref != nil {
-			writeErrorReason(w, ref.status, ref.reason, ref.msg)
-			return
-		}
-		if err := s.boundaryDeciderLockRefusal(r.Context(), nil, body, cur, units); err != nil {
-			s.writeDecidersError(w, r, err)
-			return
-		}
-	}
+	ctx := r.Context()
 	if mode == govQueue {
-		s.proposeGovernanceChange(w, r, govProposal{
-			kind: govKindBoundary, op: "replace", key: govBoundaryKey, payload: body,
-			before: before, after: body, changed: changedPaths(before, body), baseState: before,
-		})
+		s.proposeBoundaryWrite(w, r, bs, body)
 		return
 	}
-	saved, err := bs.PutBoundary(r.Context(), body, principalFromRequest(r))
-	if err != nil {
-		writeServerError(w, r, "write the Wardyn boundary", err)
+	var before, after types.BoundaryWrite
+	var reasonsBefore, reasonsAfter map[string]string
+	var saved types.Boundary
+	write := func(q store.Querier, cur types.Boundary, put func(types.BoundaryWrite) (types.Boundary, error)) error {
+		chk, err := s.checkBoundaryWrite(ctx, q, r, body, cur)
+		if err != nil {
+			return err
+		}
+		before, after, reasonsBefore, reasonsAfter = chk.before, chk.after, cur.DomainReasons, chk.reasons
+		saved, err = put(chk.body)
+		return err
+	}
+	by := principalFromRequest(r)
+	err := s.writeGovernance(ctx, func(q store.Querier) error {
+		if err := store.LockGovernanceTarget(ctx, q, govKindBoundary); err != nil {
+			return err
+		}
+		cur, err := store.GetBoundaryQ(ctx, q)
+		if err != nil {
+			return err
+		}
+		return write(q, cur, func(b types.BoundaryWrite) (types.Boundary, error) { return store.PutBoundaryQ(ctx, q, b, by) })
+	})
+	if errors.Is(err, errGovernanceTxUnsupported) {
+		// A store with no governance transaction (a test double): the same checks on its own read and write.
+		var cur types.Boundary
+		if cur, err = bs.GetBoundary(ctx); err == nil {
+			err = write(nil, cur, func(b types.BoundaryWrite) (types.Boundary, error) { return bs.PutBoundary(ctx, b, by) })
+		}
+	}
+	if writeMembershipTreeError(w, r, "write the Wardyn boundary", err) {
 		return
 	}
-	s.recordAudit(r.Context(), s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r),
-		boundaryWriteAction, govBoundaryKey, "success", mustJSON(boundaryAuditData(before, body))))
+	data := boundaryAuditData(before, after)
+	addDomainReasonsAudit(data, reasonsBefore, reasonsAfter)
+	s.recordAudit(ctx, s.auditEvent(nil, actorTypeFromRequest(r), by, boundaryWriteAction, govBoundaryKey, "success", mustJSON(data)))
 	if mode == govBypass {
 		s.recordGovernanceBypass(r, govKindBoundary, govBoundaryKey, "success", nil)
 	}
 	w.Header().Set("ETag", computeETag(boundaryState(saved)))
 	writeJSON(w, http.StatusOK, saved)
+}
+
+// proposeBoundaryWrite holds a boundary write for a second human, checked against the boundary as read now; the
+// approval checks it again under the boundary target lock (applyBoundaryChange). The payload is the body as sent,
+// so an omitted reasons map stays omitted and keeps the reasons stored at approval.
+func (s *Server) proposeBoundaryWrite(w http.ResponseWriter, r *http.Request, bs store.BoundaryStore, body types.BoundaryWrite) {
+	cur, err := bs.GetBoundary(r.Context())
+	if err == nil {
+		var chk boundaryWriteCheck
+		if chk, err = s.checkBoundaryWrite(r.Context(), nil, r, body, cur); err == nil {
+			payload := chk.body
+			payload.DomainReasons = body.DomainReasons
+			s.proposeGovernanceChange(w, r, govProposal{
+				kind: govKindBoundary, op: "replace", key: govBoundaryKey, payload: payload,
+				before: chk.before, after: chk.after, changed: changedPaths(chk.before, chk.after), baseState: chk.before,
+			})
+			return
+		}
+	}
+	writeMembershipTreeError(w, r, "write the Wardyn boundary", err)
+}
+
+// boundaryWriteCheck is what checkBoundaryWrite decided: the body to store (the stored locks for omitted ones,
+// and the reasons Check returned), the boundary before, the body as the comparisons see it, and the reasons.
+type boundaryWriteCheck struct {
+	body, before, after types.BoundaryWrite
+	reasons             map[string]string
+}
+
+// checkBoundaryWrite runs a boundary write's checks against cur, in order: the document, If-Match, the
+// absent-locks default, the locks against the units, and the reason rule. q is the write's transaction, nil
+// outside one. Each refusal is a *unitWriteError.
+func (s *Server) checkBoundaryWrite(ctx context.Context, q store.Querier, r *http.Request, body types.BoundaryWrite, cur types.Boundary) (boundaryWriteCheck, error) {
+	if err := validateBoundaryHolding(&body, boundaryGrants(cur)); err != nil {
+		return boundaryWriteCheck{}, writeRefusal(http.StatusBadRequest, reasonBoundaryInvalid, "invalid Wardyn boundary: %s", err.Error())
+	}
+	before := boundaryState(cur)
+	if !ifMatchSatisfied(r, computeETag(before)) {
+		return boundaryWriteCheck{}, writeRefusal(http.StatusPreconditionFailed, reasonBoundaryStale,
+			"%s", "If-Match does not match the current Wardyn boundary — GET /governance/boundary again and retry")
+	}
+	if body.LockedKnobs == nil {
+		body.LockedKnobs = before.LockedKnobs // absent keeps the stored locks, and the diff says so
+	}
+	if body.LockedKnobs != nil {
+		var units []types.GovernanceUnit
+		var err error
+		if q != nil {
+			units, err = store.ListGovernanceUnitsQ(ctx, q)
+		} else {
+			units, err = s.unitTreeRows(ctx)
+		}
+		if err != nil {
+			return boundaryWriteCheck{}, err
+		}
+		if ref := boundaryLocksRefusal(&body, cur, units); ref != nil {
+			return boundaryWriteCheck{}, ref
+		}
+		if err := s.boundaryDeciderLockRefusal(ctx, q, body, cur, units); err != nil {
+			return boundaryWriteCheck{}, err
+		}
+	}
+	return s.boundaryReasons(body, cur, before)
+}
+
+// boundaryReasons applies the reason rule to a boundary write that passed its other checks.
+func (s *Server) boundaryReasons(body types.BoundaryWrite, cur types.Boundary, before types.BoundaryWrite) (boundaryWriteCheck, error) {
+	reasons, err := s.checkDomainReasons(boundaryAllowlist(cur.Spec), cur.DomainReasons, boundaryAllowlist(body.Spec), body.DomainReasons)
+	if err != nil {
+		return boundaryWriteCheck{}, err
+	}
+	stored := maps.Clone(reasons)
+	if stored == nil {
+		stored = map[string]string{}
+	}
+	out := boundaryWriteCheck{body: body, before: before, after: body, reasons: reasons}
+	out.body.DomainReasons = &stored
+	out.after.DomainReasons = nil
+	if len(reasons) > 0 {
+		cmp := maps.Clone(reasons)
+		out.after.DomainReasons = &cmp
+	}
+	return out, nil
 }
 
 func boundaryAuditData(before, after types.BoundaryWrite) map[string]any {
@@ -270,10 +354,18 @@ func applyBoundaryChange(s *Server, r *http.Request, q store.Querier, ch types.G
 			return govApplied{}, err
 		}
 	}
-	if _, err := store.PutBoundaryQ(ctx, q, held, principalFromRequest(r)); err != nil {
+	// The reason rule against the boundary stored now: a payload that omits the map (or predates it) keeps the
+	// stored reasons here, and the store writes the map this returns.
+	chk, err := s.boundaryReasons(held, cur, before)
+	if err != nil {
 		return govApplied{}, err
 	}
-	return govApplied{action: boundaryWriteAction, target: govBoundaryKey, data: boundaryAuditData(before, held)}, nil
+	if _, err := store.PutBoundaryQ(ctx, q, chk.body, principalFromRequest(r)); err != nil {
+		return govApplied{}, err
+	}
+	data := boundaryAuditData(before, chk.after)
+	addDomainReasonsAudit(data, cur.DomainReasons, chk.reasons)
+	return govApplied{action: boundaryWriteAction, target: govBoundaryKey, data: data}, nil
 }
 
 // boundaryReport is POST /governance/dry-run's answer: every layer and row the boundary as drafted

@@ -69,6 +69,8 @@ func (s *Server) mountGovernanceRoutes(operatorOnly, member chi.Router) {
 	unit.Post("/governance/units/{id}/admins", s.handleGrantUnitAdmin)
 	unit.Delete("/governance/units/{id}/admins/{admin}", s.handleRevokeUnitAdmin)
 	unit.Put("/governance/units/{id}/deciders", s.handlePutUnitDeciders)
+	unit.Put("/governance/units/{id}/egress-candidate", s.handlePutUnitEgressCandidate)
+	unit.Delete("/governance/units/{id}/egress-candidate", s.handleDeleteUnitEgressCandidate)
 	unit.Get("/governance/units/{id}/model-usage", s.handleUnitModelUsage)
 	unit.Post("/governance/memberships", s.handleUpsertGovernanceMembership)
 	unit.Put("/governance/memberships/{id}", s.handleMoveGovernanceMembership)
@@ -161,6 +163,16 @@ func (s *Server) handleGetGovernance(w http.ResponseWriter, r *http.Request) {
 			if walls, err := contextWalls(deployment, c, c, boundary, tier); err == nil {
 				profiles[i].PathProvenance = walls.PathProvenance
 			}
+		}
+	}
+	candidates, err := s.unitEgressCandidates(r.Context())
+	if err != nil {
+		writeServerError(w, r, "list unit egress candidates", err)
+		return
+	}
+	for i, p := range resolved {
+		if c, ok := candidates[p.Row.ID]; ok {
+			profiles[i].EgressCandidate = egressCandidateView(c)
 		}
 	}
 	admins := []types.GovernanceUnitAdmin{}

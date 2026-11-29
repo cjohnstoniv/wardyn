@@ -22,6 +22,7 @@ var unitGovernanceActions = []string{
 	"governance.envelope.set", "governance.envelope.delete",
 	"governance.elevation.request", "governance.elevation.approve", "governance.elevation.reject", "governance.elevation.expire",
 	"governance.image_request.request", "governance.image_request.approve", "governance.image_request.reject",
+	"governance.egress_candidate.set", "governance.egress_candidate.clear",
 }
 
 // unitRunRowsClause is the rows of the runs frozen to $1's units, a run the run-history retention sweep deleted

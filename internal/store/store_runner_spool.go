@@ -280,6 +280,9 @@ func runnerDecisionEvents(ctx context.Context, tx pgx.Tx, runnerID, runID uuid.U
 	if d.UpstreamFault != "" {
 		data["upstream_fault"] = d.UpstreamFault
 	}
+	if d.Candidate != nil {
+		data["candidate_rev"], data["candidate_verdict"] = d.Candidate.Rev, d.Candidate.Verdict
+	}
 	if d.ModelTunnel {
 		data["model_tunnel"] = true
 	}

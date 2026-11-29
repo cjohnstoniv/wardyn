@@ -103,6 +103,14 @@
 - It matters most on `denied_domains`: it denies nothing.
 - Capped at **256 entries**, a hostile-input ceiling; more is a write-time `400`.
 
+**A written reason for broad entries.** On a unit's own allowlist (`ceiling.allowed_domains`, or `overlay.allowed_domains` when composed) and on the Wardyn boundary's (`spec.allowed_domains`), some entries need a reason in `domain_reasons`, a map keyed by the entry as written.
+- A wildcard needs one, with or without a port: it allows every host under a name.
+- So does a shared host, where one tenant's allow lets runs reach any tenant's content on it. The built-in list is `s3.amazonaws.com`, `storage.googleapis.com`, `raw.githubusercontent.com` and `gist.githubusercontent.com`; [`WARDYN_EGRESS_REASON_PATTERNS`](ENV.md#wardyn_egress_reason_patterns) adds more.
+- A save that adds such an entry without a reason is refused with `400` `domain_reason_required`, naming every entry. A reason is 1 to 300 characters on one line; anything else is `400` `domain_reason_invalid`.
+- Existing entries keep working until their reason is added: an entry saved before it needed a reason is shown as "No reason recorded". A kept entry's reason may change but not be removed.
+- A save that leaves `domain_reasons` out keeps the stored reasons; `{}` clears those that may go. A held change is checked again when it is approved.
+- Reasons are shown to security admins only, never to the run's owner. A run keeps the reasons it started with: later edits do not change what its record and its walls show.
+
 ### `allow_all_egress`
 
 - Switches egress from allowlist-only to deny-list-only: any non-denied **public** host is allowed.
@@ -111,6 +119,26 @@
 - Credential injection still requires an exact `allowed_domains` entry — allow-all never widens where a secret may go.
 - `first_use_approval` is inert under it.
 - It does **not** re-open the GitHub hosts a brokered run loses — the four HTTPS names plus that forge's SSH endpoint — a deny beats allow-all too.
+
+### Candidate allowlist (dry run)
+
+- Try an allowlist under the unit's current egress mode before enforcing it.
+- A security admin, or a unit admin for a unit in their scope, sets it on the unit: `PUT /governance/units/{id}/egress-candidate` with `{"allowed_domains": [...]}`, and `DELETE` on the same route clears it.
+- It changes nothing: no run's egress, no refusal, no hold and no approval is changed by it.
+- It applies to the runs whose unit is that unit, whatever the unit's egress mode. Units below it do not inherit it.
+- The entries are the shapes `allowed_domains` takes, and they match as they would once enforced: exact host, `*.suffix`, and a `:port` qualifier.
+- An empty list is valid: it allows nothing, so every host-checked request reads `would_deny`.
+- Every `egress.allow` row of such a run records `candidate_rev` and one `candidate_verdict`:
+
+| Verdict | Meaning |
+|---|---|
+| `listed` | the host check allowed the request and the candidate matches it |
+| `would_deny` | the host check allowed it and the candidate does not match it: once the list is enforced it is refused, or held for first-use review where that is on |
+| `brokered` | a Wardyn broker allowed it on a route the host allowlist does not decide (model, git, MCP and credential brokers), so enforcing the list would not refuse it |
+
+- Walls shows, per unit, the count of each verdict for the unit's **current** candidate. Rows checked against an older revision are not counted.
+- An older row stays explainable: `candidate_rev` names the list it was checked against, and the `governance.egress_candidate.set` and `…clear` rows record each revision's list.
+- It needs the proxy image and, on a runner, the wardyn-runnerd from this release. A pinned previous proxy or an older runner refuses the runs of a unit that has a candidate, and clearing the candidate undoes that. Runs of every other unit are unchanged.
 
 ### `allowed_methods`
 

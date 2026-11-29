@@ -9,7 +9,18 @@ import (
 	"os"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
+	"github.com/cjohnstoniv/wardyn/internal/egressreason"
 )
+
+// egressReasonPatternsFromEnv reads WARDYN_EGRESS_REASON_PATTERNS, the deployment's hosts beside the built-in list
+// whose governance allowlist entries need a written reason. An invalid value refuses to boot, naming the entry.
+func egressReasonPatternsFromEnv(v string) ([]string, error) {
+	patterns, err := egressreason.ParsePatterns(v)
+	if err != nil {
+		return nil, fmt.Errorf("invalid WARDYN_EGRESS_REASON_PATTERNS: %w", err)
+	}
+	return patterns, nil
+}
 
 // exitOnBadPortRule refuses to boot on a WARDYN_EGRESS_PORT_RULE the proxy
 // would refuse, rather than start every container run's sidecar on a value

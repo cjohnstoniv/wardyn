@@ -52,6 +52,9 @@ type governanceUnitRequest struct {
 	// LockedKnobs replaces the unit's locks (governance_locks.go) when present; absent or null keeps
 	// them, so a client that does not know the field never unlocks a knob.
 	LockedKnobs *[]string `json:"locked_knobs,omitempty"`
+	// DomainReasons replaces the reasons of the unit's own allowlist when present ({} clears them); absent keeps the
+	// stored ones. It stays as sent until buildGovernanceUnit's reason check, the one place an absent map is filled.
+	DomainReasons *map[string]string `json:"domain_reasons,omitempty"`
 	// ExpectedUpdatedAt is the unit's updated_at as the caller read it. A PUT naming one is refused (409
 	// governance_unit_stale) when the stored unit was saved since, so a save from an older read cannot put back what a
 	// later save changed. Absent, nothing is compared: an older client keeps today's last-write-wins PUT. The echoed
@@ -72,15 +75,16 @@ type governanceUnitRequest struct {
 
 // unitReadOnly is the server-set fields of a unit as GET /governance shows it (governanceUnitView).
 type unitReadOnly struct {
-	ID             json.RawMessage `json:"id,omitempty"`
-	CreatedAt      json.RawMessage `json:"created_at,omitempty"`
-	UpdatedAt      json.RawMessage `json:"updated_at,omitempty"`
-	CreatedBy      json.RawMessage `json:"created_by,omitempty"`
-	Kind           json.RawMessage `json:"kind,omitempty"`
-	Depth          json.RawMessage `json:"depth,omitempty"`
-	Effective      json.RawMessage `json:"effective,omitempty"`
-	People         json.RawMessage `json:"people,omitempty"`
-	PathProvenance json.RawMessage `json:"path_provenance,omitempty"`
+	ID              json.RawMessage `json:"id,omitempty"`
+	CreatedAt       json.RawMessage `json:"created_at,omitempty"`
+	UpdatedAt       json.RawMessage `json:"updated_at,omitempty"`
+	CreatedBy       json.RawMessage `json:"created_by,omitempty"`
+	Kind            json.RawMessage `json:"kind,omitempty"`
+	Depth           json.RawMessage `json:"depth,omitempty"`
+	Effective       json.RawMessage `json:"effective,omitempty"`
+	People          json.RawMessage `json:"people,omitempty"`
+	PathProvenance  json.RawMessage `json:"path_provenance,omitempty"`
+	EgressCandidate json.RawMessage `json:"egress_candidate,omitempty"`
 }
 
 // compositionRequest is the parsed composition members. Each pair is (set, value): not set keeps the
@@ -117,6 +121,9 @@ type governanceUnitView struct {
 	// person homed in this unit (contextWalls). Absent on the unit write responses, to a caller below
 	// the security tier (a unit admin), and when the unit has no effective walls.
 	PathProvenance knobProvenance `json:"path_provenance,omitempty"`
+	// EgressCandidate is, on GET /governance only, the unit's candidate allowlist (governance_egress_candidate.go).
+	// Absent on the unit write responses and when the unit has none.
+	EgressCandidate *unitEgressCandidateView `json:"egress_candidate,omitempty"`
 }
 
 // governanceEffective is a profile's composed content. Warnings and Error carry base-level detail
@@ -379,8 +386,10 @@ func (s *Server) writeGovernanceUnit(w http.ResponseWriter, r *http.Request, id 
 	putCreates, created := false, false
 	createdBy := principalFromRequest(r)
 	heldReq := req
+	var reasonsBefore map[string]string
 	saved, err := write(r.Context(), id, func(q store.Querier) store.GovernanceUnitBuild {
 		return func(all []types.GovernanceUnit, assignments []types.GovernanceMembership) (types.GovernanceUnit, error) {
+			reasonsBefore = unitsByID(all)[id].DomainReasons
 			// A PUT naming the version it read needs the unit at that version, before anything else may create it.
 			if refusal := unitStaleRefusal(req.ExpectedUpdatedAt, status == http.StatusOK, all, id); refusal != nil {
 				return types.GovernanceUnit{}, refusal
@@ -442,6 +451,7 @@ func (s *Server) writeGovernanceUnit(w http.ResponseWriter, r *http.Request, id 
 		return
 	}
 	data := s.unitWriteSuccessData(r, id, saved, effective, unitAdmin, putCreates)
+	addDomainReasonsAudit(data, reasonsBefore, saved.DomainReasons)
 	// A save applied here makes no change record, so the mark rides this row alone. A new unit is a create, drafted
 	// in a session with no id, as a held one is (holdUnitWrite).
 	op := "update"
@@ -683,6 +693,11 @@ func (s *Server) buildGovernanceUnit(createdBy string, super bool, id uuid.UUID,
 			return p, nil, keep, writeRefusal(http.StatusBadRequest, reasonGovernanceCeilingInvalid, "invalid ceiling: %v", err)
 		}
 		p.Ceiling, p.Limits = req.Ceiling, req.Limits
+	}
+	// The reason rule on the unit's own allowlist, against the stored row (internal/egressreason).
+	cur := unitsByID(all)[id]
+	if p.DomainReasons, err = s.checkDomainReasons(unitAllowlist(cur), cur.DomainReasons, unitAllowlist(p), req.DomainReasons); err != nil {
+		return p, nil, keep, err
 	}
 	p, res, err = s.checkLockedGraphWrite(p, all, b, limit)
 	return p, res, keep, err

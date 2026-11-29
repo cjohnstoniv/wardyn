@@ -36,6 +36,9 @@ type Boundary struct {
 	UpdatedAt *time.Time         `json:"updated_at,omitempty"`
 	// LockedKnobs are the knobs no unit may change, a narrowing included (docs/operations/unit-admins.md).
 	LockedKnobs []string `json:"locked_knobs,omitempty"`
+	// DomainReasons is the written reason for each wildcard or shared-host entry of spec.allowed_domains, keyed by
+	// the entry as stored there (internal/egressreason).
+	DomainReasons map[string]string `json:"domain_reasons,omitempty"`
 	// SaveHeldForApproval is set on the read: this caller's save would be held for a second human, not applied
 	// (WARDYN_GOVERNANCE_SECOND_HUMAN on, the caller is not the admin token and the server is not in local mode,
 	// which refuses the write instead), so the editor words its submit as a request. Never stored.
@@ -89,6 +92,9 @@ type BoundaryWrite struct {
 	// LockedKnobs replaces the boundary's locks when present; absent keeps them, so a client that does
 	// not know the field never unlocks a knob.
 	LockedKnobs *[]string `json:"locked_knobs,omitempty"`
+	// DomainReasons replaces the reasons of spec.allowed_domains when present ({} clears them); absent keeps the
+	// stored ones. The write's reason check is the only place an absent map is filled.
+	DomainReasons *map[string]string `json:"domain_reasons,omitempty"`
 }
 
 // Overlay is the boundary as a composed-profile overlay over an effective policy. Eligible grants
