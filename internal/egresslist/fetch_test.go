@@ -276,6 +276,34 @@ func TestGuardedFetchThroughProxy(t *testing.T) {
 	}
 }
 
+// (c2) Through a proxy, a name this machine cannot resolve is refused, and so is a name with any refused address
+// among its answers. The proxy hears of neither.
+func TestGuardedFetchThroughProxyChecksEveryAddress(t *testing.T) {
+	hs := newHarness(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "a.example\n") })
+	var connects atomic.Int32
+	pu := connectProxy(t, hs.srv.Listener.Addr().String(), &connects)
+	o := hs.opts()
+	base := o.Base.Clone()
+	base.Proxy = http.ProxyURL(pu)
+	o.Base = base
+
+	failing := o
+	failing.lookup = func(context.Context, string) ([]net.IP, error) { return nil, errors.New("no such host") }
+	_, err := FetchHTTPS(context.Background(), listURL, failing)
+	wantClass(t, err, ClassFetchFailed)
+	hs.answer = nil
+	_, err = FetchHTTPS(context.Background(), listURL, o)
+	wantClass(t, err, ClassFetchFailed)
+	for _, bad := range []string{"10.0.0.5", "169.254.169.254"} {
+		hs.answer = []net.IP{publicIP, net.ParseIP(bad)}
+		_, err = FetchHTTPS(context.Background(), listURL, o)
+		wantClass(t, err, ClassFetchRefusedAddress)
+	}
+	if connects.Load() != 0 || hs.dials.Load() != 0 {
+		t.Fatalf("connects %d, direct dials %d for refused targets; want 0 and 0", connects.Load(), hs.dials.Load())
+	}
+}
+
 // (d) No failure's text carries the URL, the body, the status text or a token.
 func TestFetchErrorsCarryNoUpstreamText(t *testing.T) {
 	const marker = "MARKER-7f3a"
