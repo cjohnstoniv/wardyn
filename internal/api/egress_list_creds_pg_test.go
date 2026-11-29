@@ -19,6 +19,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -316,5 +317,44 @@ func TestListSourceCredSweepStoreErrorsNotLogged(t *testing.T) {
 	}
 	if e.secretDeleted(a) {
 		t.Fatal("a failed delete was recorded as done")
+	}
+}
+
+// lsNoPendingPG answers that no change is pending, as the sweep's read does when a change is proposed after it.
+type lsNoPendingPG struct{ store.PG }
+
+func (p lsNoPendingPG) ListGovernanceChanges(ctx context.Context, state string) ([]types.GovernanceChange, error) {
+	if state == types.GovernanceChangePending {
+		return nil, nil
+	}
+	return p.PG.ListGovernanceChanges(ctx, state)
+}
+
+// The sweep's read of the pending changes misses one that names an aged staged version. Its retirement checks the
+// pending changes again itself and leaves the version staged.
+func TestListSourceCredSweepRetireRechecksPendingChanges(t *testing.T) {
+	e := newLSADOEnv(t, true)
+	ctx := context.Background()
+	held := e.stage(e.alice, lsTokenA)
+	e.pending(e.call(e.alice, http.MethodPut, lsPath, lsADOBody(held, lsUnit(e.unit.ID))))
+	for _, sql := range []string{
+		`ALTER TABLE egress_list_credentials DISABLE TRIGGER USER`,
+		`UPDATE egress_list_credentials SET created_at = now() - interval '2 hours' WHERE id = $1`,
+		`ALTER TABLE egress_list_credentials ENABLE TRIGGER USER`,
+	} {
+		var args []any
+		if strings.Contains(sql, "$1") {
+			args = append(args, held)
+		}
+		if _, err := e.pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	blind := e.otherServer(func(c *Config) { c.Store = lsNoPendingPG{e.pg} })
+	if err := blind.reconcileListSourceCredentials(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.cred(held).State; got != types.ListCredentialStaged {
+		t.Fatalf("a version a pending change names, missed by the sweep's read, is %q after the sweep; want staged", got)
 	}
 }
