@@ -4,13 +4,13 @@
  */
 
 // The run page reads through TanStack Query: a read after an action or a Retry is answered by its own read, an answer
-// for another run never shows, the ending facts are read one set at a time and keep their last-good rows, and a
-// remount starts from nothing.
+// for another run never shows, the ending facts are read one set at a time and keep their last-good rows, each page
+// shows only its own approvals, and a remount starts from nothing.
 import * as React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import type { AuditEvent } from "../../../lib/types";
+import type { ApprovalRequest, AuditEvent } from "../../../lib/types";
 
 type Filter = { action?: string; actionPrefix?: string; newest?: boolean; limit?: number } | undefined;
 const getRun = vi.hoisted(() => ({
@@ -19,6 +19,7 @@ const getRun = vi.hoisted(() => ({
 }));
 const grants = vi.hoisted(() => ({ fn: (): Promise<unknown[]> => Promise.resolve([]) }));
 const audit = vi.hoisted(() => ({ calls: [] as Filter[], fn: (_f: Filter): Promise<unknown[]> => Promise.resolve([]) }));
+const asks = vi.hoisted(() => ({ fn: (_runId: string): Promise<unknown[]> => Promise.resolve([]) }));
 vi.mock("../../../lib/api/runs", () => ({
   runs: {
     getRun: (id: string) => {
@@ -28,7 +29,7 @@ vi.mock("../../../lib/api/runs", () => ({
     getGrants: () => grants.fn(),
   },
 }));
-vi.mock("../../../lib/api/approvals", () => ({ approvals: { listApprovals: () => Promise.resolve([]) } }));
+vi.mock("../../../lib/api/approvals", () => ({ approvals: { listApprovals: (_q: string, runId: string) => asks.fn(runId) } }));
 vi.mock("../../../lib/api/audit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../lib/api/audit")>()),
   audit: {
@@ -48,12 +49,14 @@ import { useRunDetail } from "./use-run-detail";
 
 const row = (id: string, action: string): AuditEvent =>
   ({ id, time: aheadByHours(-1), actor_type: "system", actor: "wardynd", action, target: "run-1", outcome: "success" }) as AuditEvent;
+const ask = (id: string, runId: string): ApprovalRequest =>
+  ({ id, run_id: runId, kind: "egress_domain", requested_scope: { host: "h.example" }, state: "PENDING", requested_at: "" }) as ApprovalRequest;
 const runIn = (state: string, task = "t") => (id: string) => Promise.resolve({ id, state, task, agent: "a" });
 const kills = () => audit.calls.filter((f) => f?.action === "run.kill").length;
 const settle = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 20))));
 
-function hook() {
-  return renderHook(() => useRunDetail("run-1"), { wrapper: ({ children }) => <MemoryRouter>{children}</MemoryRouter> });
+function hook(id = "run-1") {
+  return renderHook(() => useRunDetail(id), { wrapper: ({ children }) => <MemoryRouter>{children}</MemoryRouter> });
 }
 
 beforeEach(() => {
@@ -62,6 +65,7 @@ beforeEach(() => {
   grants.fn = () => Promise.resolve([]);
   audit.calls = [];
   audit.fn = () => Promise.resolve([]);
+  asks.fn = () => Promise.resolve([]);
 });
 afterEach(() => {
   audit.fn = () => Promise.resolve([]);
@@ -284,6 +288,40 @@ describe("useRunDetail ending facts", () => {
     const { result } = hook();
     await waitFor(() => expect(result.current.outcomeReady).toBe(true));
     expect(result.current.killAgain).toBe(true);
+  });
+});
+describe("useRunDetail approvals", () => {
+  it("two pages shown at once each show only their own run's approvals", async () => {
+    asks.fn = (runId) => Promise.resolve([ask(`ask-${runId}`, runId)]);
+    const one = hook("run-1");
+    await waitFor(() => expect(one.result.current.approvals.map((a) => a.id)).toEqual(["ask-run-1"]));
+    const two = hook("run-2");
+    await waitFor(() => expect(two.result.current.approvals.map((a) => a.id)).toEqual(["ask-run-2"]));
+    expect(one.result.current.approvals.map((a) => a.id)).toEqual(["ask-run-1"]);
+    await act(async () => {
+      await one.result.current.load(false);
+    });
+    await settle();
+    expect(one.result.current.pending.map((a) => a.id)).toEqual(["ask-run-1"]);
+    expect(two.result.current.pending.map((a) => a.id)).toEqual(["ask-run-2"]);
+  });
+
+  it("a poll that cancels the first approvals read still out keeps the rows empty, and its own answer shows", async () => {
+    const answers: ((rows: unknown[]) => void)[] = [];
+    asks.fn = () => new Promise((res) => answers.push(res));
+    const { result } = hook();
+    await waitFor(() => expect(answers).toHaveLength(1));
+    // With no answer yet, the tick cancels the read that is out (the query goes back to holding nothing) and starts its own.
+    act(() => void result.current.load(false));
+    await waitFor(() => expect(answers).toHaveLength(2));
+    await settle();
+    expect(result.current.approvals).toEqual([]);
+    expect(result.current.pending).toEqual([]);
+    await act(async () => answers[0]([ask("old", "run-1")]));
+    await settle();
+    expect(result.current.approvals).toEqual([]);
+    await act(async () => answers[1]([ask("new", "run-1")]));
+    await waitFor(() => expect(result.current.approvals.map((a) => a.id)).toEqual(["new"]));
   });
 });
 void React;
