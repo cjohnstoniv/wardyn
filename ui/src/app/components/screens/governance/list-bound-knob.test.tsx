@@ -6,12 +6,18 @@
 // A unit's knob a list source keeps (governance mock States 24 and 26): it renders read-only with its source and
 // revision, a failing source says the last list stays in force and never shows the failure's class, and an unkept
 // knob is edited as before.
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../../lib/api/runs", () => ({
   runs: { gradePolicy: vi.fn().mockResolvedValue({ overall_risk: "medium", risk_assessment: [] }) },
 }));
+
+const updateProfileMock = vi.fn();
+vi.mock("../../../lib/api/governance", async () => {
+  const actual = await vi.importActual<typeof import("../../../lib/api/governance")>("../../../lib/api/governance");
+  return { ...actual, governance: { ...actual.governance, updateProfile: (...a: unknown[]) => updateProfileMock(...a) } };
+});
 
 const getSetupStatusMock = vi.fn();
 vi.mock("../../../lib/api/setup", () => ({
@@ -20,6 +26,7 @@ vi.mock("../../../lib/api/setup", () => ({
 
 import type { GovernanceUnit, ListBinding } from "../../../lib/api/governance";
 import { GOVERNANCE as GOV } from "../../../lib/governance-copy";
+import { setField } from "../../../../test/set-field";
 import { baseStatus } from "../../../lib/test-fixtures";
 import { aheadByHours } from "../../../lib/test-clock";
 import { mediumDate, shortTime } from "../../../lib/format";
@@ -55,6 +62,7 @@ function renderEditor(profile: GovernanceUnit) {
 
 beforeEach(() => {
   getSetupStatusMock.mockReset().mockResolvedValue(baseStatus());
+  updateProfileMock.mockReset();
 });
 
 describe("listBindingLines", () => {
@@ -98,5 +106,32 @@ describe("ProfileEditor with a kept knob", () => {
     const toggle = within(row).getByRole("switch", { name: `denied_domains ${GOV.OVERLAY_NARROW}` });
     expect(toggle).toBeEnabled();
     expect(within(row).queryByTestId("list-bound-note")).toBeNull();
+  });
+});
+
+describe("a standalone unit with a kept knob", () => {
+  const standalone: GovernanceUnit = { ...BASE, id: "u2", name: "Solo", parent_id: undefined, list_bindings: [KEPT] };
+
+  async function openSource() {
+    renderEditor(standalone);
+    await screen.findByTestId("governance-ceiling-allowed_domains-kept");
+    fireEvent.click(await screen.findByRole("button", { name: "Edit policy" }));
+    return (await screen.findAllByRole("textbox")).find((t) => t.id === "policy-spec-policies") as HTMLElement;
+  }
+
+  it("leaves the kept knob out of the editable source and keeps the other fields", async () => {
+    const source = await openSource();
+    const text = (source as HTMLTextAreaElement).value;
+    expect(text).not.toContain("allowed_domains");
+    expect(text).toContain("first_use_approval");
+  });
+
+  it("saves the stored list for the kept knob even when the source is given another", async () => {
+    updateProfileMock.mockResolvedValue({ profile: standalone, warnings: [] });
+    const source = await openSource();
+    setField(source, "allowed_domains: [evil.example.net]\nfirst_use_approval: deny_with_review\nmin_confinement_class: CC2\n");
+    fireEvent.click(screen.getByRole("button", { name: GOV.SAVE }));
+    await waitFor(() => expect(updateProfileMock).toHaveBeenCalled());
+    expect(updateProfileMock.mock.calls[0][1].ceiling.allowed_domains).toEqual(["*"]);
   });
 });
