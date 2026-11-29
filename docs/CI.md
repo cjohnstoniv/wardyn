@@ -106,7 +106,7 @@ plane request itself (auth/client/server/network), independent of what the run i
 | `3` | client — any other non-2xx response; see [below](#exit-3) |
 | `4` | server-5xx — the control plane returned a server error |
 | `5` | network — couldn't reach the control plane at all (DNS, connection refused, TLS) |
-| `124` | `run --wait` and `run wait-ready`: the wait timed out (the run keeps running); see [below](#exit-124) |
+| `124` | `run --wait` and `run wait-ready`: the wait timed out (the run is not ended); see [below](#exit-124) |
 | `1` | the invocation failed **locally**: a usage error, an unreadable `--policy-file`, and more; see [below](#exit-1) |
 | _task's own code_ | `run --wait`: the run ended `FAILED`. The exit is the task's own code from the `run.complete` audit event. When none was recorded, or it was `0`, the CLI says so and exits `1` (never `0` on `FAILED`) |
 | _ssh's own remote status_ | `wardyn run ssh` (once connected): ssh(1)'s own remote exit status; see [below](#sshs-own-remote-status) |
@@ -127,7 +127,7 @@ plane request itself (auth/client/server/network), independent of what the run i
 
 - `run --wait` (the run reached no terminal state in time) and `run wait-ready` (the run was not ready in time): the wait timed out, or `--timeout` was zero or negative (no request is made).
 - The timeout bounds the requests too, so a slow read is cut at the budget.
-- It does **not** stop the run: it keeps running, and holds its sandbox and credentials until it ends, so kill it ([ci-jobs-as-runs.md](ci-jobs-as-runs.md))
+- It does **not** end the run: a run already created stays queued or keeps running, and once started it holds its sandbox and credentials until it ends. Check it with `wardyn run get`, or kill it ([ci-jobs-as-runs.md](ci-jobs-as-runs.md)).
 
 #### Exit 1
 
