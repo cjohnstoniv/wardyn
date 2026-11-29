@@ -43,6 +43,7 @@
 | **v0.11.0-rc.3** | rc.3: every 0.10.5 fix carried into the 0.11.0 candidates, and git trusts the run's certificate bundle in container and Kubernetes runs. | **Shipped (pre-alpha)** — `v0.11.0-rc.3`, 2026-11-25 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.11.0-rc.4** | rc.4: extra containers beside a run's agent, organisation sites, team drives, machine snapshots, inbound workload federation, run previews, run-history retention, a salted audit hash, and sweeps shared across replicas. | **Shipped (pre-alpha)** — `v0.11.0-rc.4`, 2026-11-26 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.11.0-rc.5** | rc.5: scheduled runs, MCP servers in their own sandbox, outage terms, Windows VM sandboxes, browser lockdown, local folder walls, component request rules, Preview URLs, a Linux VM window, and identity narrowing. | **Shipped (pre-alpha)** — `v0.11.0-rc.5`, 2026-11-27 (see [CHANGELOG.md](CHANGELOG.md)) |
+| **v0.11.0-rc.6** | rc.6: pause any run, GPU container runs, runner walls, the AI composer's draft editor, MCP servers in their own sandbox, a held review push on unattended runs, and outage, issuer portal and SCIM fixes. | **Shipped (pre-alpha)** — `v0.11.0-rc.6`, 2026-11-29 (see [CHANGELOG.md](CHANGELOG.md)) |
 
 ## Planned
 
