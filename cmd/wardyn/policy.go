@@ -183,7 +183,7 @@ func policyRenderCmd() *cobra.Command {
 			var raw []byte
 			var err error
 			if renderFile == "-" {
-				raw, err = io.ReadAll(os.Stdin)
+				raw, err = io.ReadAll(cmd.InOrStdin())
 			} else {
 				raw, err = os.ReadFile(renderFile)
 			}
