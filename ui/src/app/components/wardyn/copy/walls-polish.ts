@@ -7,19 +7,19 @@
 // walls-view.ts and walls-citadel.ts.
 
 export const WALLS_POLISH = {
-  keysHome: "home", // PROPOSED
-  keysBack: "back", // PROPOSED
-  keysList: "list", // PROPOSED
-  keysMotion: "motion", // PROPOSED
-  keysSearch: "search", // PROPOSED
-  keysStep: "step", // PROPOSED
-  keysGates: "gates", // PROPOSED
-  keysNext: "next", // PROPOSED
-  keysHelp: "help", // PROPOSED
-  keysApprovals: "jump to the approvals link", // PROPOSED
-  helpTitle: "Keys and legend", // PROPOSED
-  qualityUltra: "Ultra", // PROPOSED
-  scrubPausedAt: (time: string) => `Paused at ${time}`, // PROPOSED
-  scrubBackToLive: "Back to live", // PROPOSED
-  scrubLabel: "Pick a moment in the last 15 minutes", // PROPOSED
+  keysHome: "home",
+  keysBack: "back",
+  keysList: "list",
+  keysMotion: "motion",
+  keysSearch: "search",
+  keysStep: "step",
+  keysGates: "gates",
+  keysNext: "next",
+  keysHelp: "help",
+  keysApprovals: "jump to the approvals link",
+  helpTitle: "Keys and legend",
+  qualityUltra: "Ultra",
+  scrubPausedAt: (time: string) => `Paused at ${time}`,
+  scrubBackToLive: "Back to live",
+  scrubLabel: "Pick a moment in the last 15 minutes",
 } as const;

@@ -107,7 +107,7 @@ function ListRowView({ row, cols }: { row: ListRow; cols: readonly ListColumn[] 
 // ---- one run
 
 const PATH_KIND: Record<string, string> = { host: C.KIND.HOST, wildcard: C.KIND.WILDCARD, allow_all: C.KIND.ALLOW_ALL };
-const INNER_KIND: Record<string, string> = {
+export const INNER_KIND: Record<string, string> = {
   internal_host: C.KIND.INTERNAL_HOST,
   redirect: C.KIND.REDIRECT,
   control_plane: C.KIND.CONTROL_PLANE,

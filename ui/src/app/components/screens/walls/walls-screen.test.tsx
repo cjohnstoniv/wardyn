@@ -277,7 +277,7 @@ describe("walls screen: a run", () => {
     const scene = make();
     setRun(projection, scene);
     renderAt(`/admin/walls/runs/${RUN}`);
-    expect(screen.getByRole("navigation", { name: C.BREADCRUMB_ROOT }).textContent).toContain(C.BREADCRUMB_ROOT);
+    expect(screen.getByRole("navigation", { name: WC.CRUMB_NAV }).textContent).toContain(C.BREADCRUMB_ROOT);
     const state = screen.getByTestId("walls-run-state");
     expect(state.textContent).toBe(runStateLabel("FAILED"));
     expect(state.className).toContain("text-muted-foreground");
@@ -377,6 +377,7 @@ describe("walls screen: the keys and the minimap", () => {
     const inner = scene.inner[0];
     fireEvent.click(container.querySelector(`[data-map-node="${inner.id}"]`) as Element);
     expect(screen.getByTestId("walls-inspector").textContent).toContain(C.SOURCE(inner.source));
+    expect(screen.getByTestId("walls-inspector").textContent).toContain(C.INNER_LINE(C.KIND.INTERNAL_HOST));
     fireEvent.keyDown(window, { key: "G" });
     for (const id of grouped) expect(container.querySelector(`[data-map-node="${id}"]`)).not.toBeNull();
     expect(container.querySelector("svg image, img")).toBeNull();

@@ -13,6 +13,7 @@ import type { RunWalls, WallsCounters, WallsRunItem, WallsTopology } from "../..
 import { queryClient } from "../../../lib/query-client";
 import type { RunnerView } from "../../../lib/types/runners";
 import { aheadByHours } from "../../../lib/test-clock";
+import { WALLS_CITADEL as WC } from "../../wardyn/copy/walls-citadel";
 import { WALLS_VIEW as C } from "../../wardyn/copy/walls-view";
 import { shortRunId } from "../../wardyn/run-ref";
 import { useOrgNav } from "./citadel-hud";
@@ -125,7 +126,7 @@ function mount(scene: RunScene) {
   );
 }
 
-const crumbNav = () => screen.getByRole("navigation", { name: C.BREADCRUMB_ROOT });
+const crumbNav = () => screen.getByRole("navigation", { name: WC.CRUMB_NAV });
 const crumbTexts = () => [...crumbNav().querySelectorAll("a, span:not([aria-hidden])")].map((e) => e.textContent);
 const probe = () => JSON.parse(screen.getByTestId("probe").textContent ?? "{}") as Record<string, unknown>;
 

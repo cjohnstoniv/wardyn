@@ -9,6 +9,7 @@
 
 import * as React from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { WALLS_CITADEL as WC } from "../../wardyn/copy/walls-citadel";
 import { WALLS_POLISH as P } from "../../wardyn/copy/walls-polish";
 import { WALLS_VIEW as C } from "../../wardyn/copy/walls-view";
 import { runStateLabel } from "../../wardyn/primitives";
@@ -19,6 +20,7 @@ import type { OrgModel } from "./org-model";
 import { Scrub, beatRows } from "./scrub";
 import { plinthLabels, type RunScene, type SceneNode } from "./walls-model";
 import { type RunBeat, useWallsOrg, type WallsPrefs, type WallsQuality } from "./walls-store";
+import { INNER_KIND } from "./walls-table";
 
 const QUALITIES: readonly { q: WallsQuality; label: string }[] = [
   { q: "ultra", label: P.qualityUltra },
@@ -109,7 +111,7 @@ export function HudBar({ scene, prefs, listView, setListView }: HudBarProps) {
   return (
     <header className="space-y-2 border-b border-border px-4 py-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <nav aria-label={C.BREADCRUMB_ROOT} className="text-body">
+        <nav aria-label={WC.CRUMB_NAV} className="text-body">
           <Link to="/admin/walls" className="text-muted-foreground underline-offset-2 hover:underline">
             {C.BREADCRUMB_ROOT}
           </Link>
@@ -230,7 +232,7 @@ export function Inspector({ node, linkRef }: { node: SceneNode | null; linkRef?:
             {node.label}
             {node.count !== undefined && <span className="ml-2 text-muted-foreground">{node.count}</span>}
           </p>
-          {[...(node.detail ?? []), ...(node.tags ?? [])].map((d, i) => (
+          {[...(node.detail ?? []).map((d, i) => (node.kind === "inner" && i === 0 ? C.INNER_LINE(INNER_KIND[d] ?? d) : d)), ...(node.tags ?? [])].map((d, i) => (
             <p key={`${i}:${d}`} className="text-muted-foreground">
               {d}
             </p>
