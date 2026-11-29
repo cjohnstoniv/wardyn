@@ -744,7 +744,8 @@ func TestBackgroundExecIsTheDoorsThirdException(t *testing.T) {
 		return out
 	}
 	for name, want := range map[string][]string{
-		"liveRunForExec": {"execFreshRun", "sshFreshRun", "startFresh"},
+		"liveRunForExec": {"execFreshRun", "sshFreshRun"},
+		"liveRunRead":    {"liveRunForExec", "startFresh"},
 		"execFreshRun":   {"handleRunExec"},
 	} {
 		if got := callers(name); !slices.Equal(got, want) {
