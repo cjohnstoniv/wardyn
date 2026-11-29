@@ -151,7 +151,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Known issues
 
-- With more than one Wardyn replica, an Azure DevOps list token staged on one replica is masked on the others within a minute, at their next mask pass. List tokens never enter runs or runners. Masking it on every replica as soon as it is staged is planned for 0.11.1.
+- With more than one replica, each replica masks a list token staged on another at its next mask pass that reads the token. The pass runs every minute, and a failed read is logged and retried at the next. List tokens never enter runs or runners. Masking on every replica at once is planned for 0.11.1.
 
 ## [0.11.0-rc.7] — 2026-11-29
 
