@@ -112,7 +112,7 @@ var destructiveCallCensus = map[destructiveSite]destructiveRow{
 	{"internal/api/runs_dispatch_start.go", "Server.prepareMacOSInteractive", "stopSandboxOrAudit"}:                  {1, "unguarded: K11, K12"},
 	{"internal/api/runs_dispatch_start.go", "Server.startAgentsOrIdle", "stopSandboxOrAudit"}:                        {3, "unguarded: K11, K12"},
 	{"internal/api/run_lease.go", "Server.leaseRun", "stopLostSandbox"}:                                              {1, "unguarded: K11, K14"},
-	{"internal/api/run_lost_at_gen.go", "Server.stopLostSandboxAtSuperseded", "stopLostSandbox"}:                     {2, "unguarded: K11, K14"},
+	{"internal/api/run_lost_at_gen.go", "Server.stopLostSandboxAtSuperseded", "stopLostSandbox"}:                     {2, "unguarded: a slower attempt after a lost lock, a stop after an unwritten lost mark"},
 	{"internal/api/run_lease.go", "Server.endRun", "endSandbox"}:                                                     {1, "unguarded: K11"},
 	{"internal/api/run_lease.go", "Server.leaseRun", "endSandbox"}:                                                   {1, "unguarded: K11"},
 	{"internal/api/run_lost.go", "Server.stopLostSandbox", "endSandbox"}:                                             {1, "unguarded: K11"},
