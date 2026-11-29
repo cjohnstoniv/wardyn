@@ -181,7 +181,7 @@ export const PROVIDER_EDITOR = {
     CLAIMS_LINK: "See everything the token says",
     CLAIMS_URL: "https://github.com/cjohnstoniv/wardyn/blob/main/docs/operations/ai-gateway.md#the-claims-a-gateway-receives",
     CHIP: "Token format 1",
-    MAY_CHANGE: "Within token format 1 claims are only added. The key address is stable through 0.11, and a format 2 is announced a minor release ahead.",
+    MAY_CHANGE: "Within token format 1 claims are only added. The key address is stable; a move, like a format 2, is announced a minor release ahead.",
     AUDIENCE: "Token audience",
     AUDIENCE_HINT: "The value your gateway looks for in each token. Use a different one for each provider.",
     ISSUER: "Issuer",

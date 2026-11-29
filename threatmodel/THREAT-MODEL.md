@@ -885,7 +885,7 @@ By default an agent starts before its proxy confirms the policy it loaded. With 
   - Adding every rendering is the REGISTERING side's job.
   - Proxy-side (`internal/egress/proxy`, the registry `Proxy.httpError` and the decision log consult) all four sites now do it through one definition.
     - `registerHeaderCredentialFor` / `registerBasicAuthCredential` (`inject.go`) and `upstreamProxy.maskValues` (`upstream.go`) — covering the formatted header value, the bare credential under a scheme prefix, and the decoded `user:pass` and password half behind a Basic rendering.
-  - An AI gateway route always scrubs its response: [AI gateway run identity](#ai-gateway-run-identity-opt-in-experimental).
+  - An AI gateway route always scrubs its response: [AI gateway run identity](#ai-gateway-run-identity-opt-in).
   - Not covered, and underivable from what the proxy holds: a `Format` that glues the secret to a suffix rather than a space-separated prefix, and hex-encoded or model-narrated forms, which no verbatim matcher catches.
 
 **Recording and masking boundaries.**
@@ -4325,10 +4325,10 @@ The labelled series, every label, and where its values come from:
 - Whoever can set the value runs a command on the computer of every person who connects, the same class as whoever sets the chart's image.
 - The card's copy-paste command and the `--print` and `--config` output are run by the person, so a person must read what they paste.
 
-### AI gateway run identity (opt-in, experimental)
+### AI gateway run identity (opt-in)
 
 - An admin can turn this on per model provider, so a gateway in front of a model learns whose call it is.
-- **It is off by default and experimental.** The token format is `1`, and the key set's address is stable through 0.11.
+- **It is off by default.** The token format is `1`. The key set's address is stable; a move is announced a minor release ahead.
 - The disclosure, word for word: "When on, each model call to this gateway carries a signed token naming the person, the run and the runner."
 - A `custom_endpoint` row may opt in, and so may an `anthropic_api_key` or `openai_api_key` row with a `base_url`, a `bedrock_bearer` row with a `bedrock.base_url`, and a `bedrock_sso` row while `WARDYN_AWS_SIGV4_AT_PROXY` is on. Every other kind is refused at save, `anthropic_subscription` included.
 - A `bedrock_sso` row's gateway must be on a name AWS does not own (`proxy.AWSProviderOwnedHost`), checked at save and again when the proxy loads its config, so the token never goes to AWS.

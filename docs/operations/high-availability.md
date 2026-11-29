@@ -38,7 +38,7 @@
 
 ## Before turning on AI gateway identity
 
-- Identity is off by default and experimental, so nothing in this section applies until an admin turns it on for a provider ([what it is](secrets-and-keys.md#the-ai-gateway-identity-key)).
+- Identity is off by default, so nothing in this section applies until an admin turns it on for a provider ([what it is](secrets-and-keys.md#the-ai-gateway-identity-key)).
 - Finish the rollout first. A call on a route that signs is refused, never sent unsigned, while any part below is older.
 
 | Still on the older version | What happens |

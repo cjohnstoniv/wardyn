@@ -5,13 +5,23 @@ package api
 
 import "testing"
 
-func TestIdentityNarrowing_DefaultIsAudit(t *testing.T) {
+func TestIdentityNarrowing_DefaultIsEnforce(t *testing.T) {
 	t.Setenv(envIdentityNarrowing, "")
-	if identityNarrowingEnforced() {
-		t.Fatal("unset must not enforce")
+	if !identityNarrowingEnforced() {
+		t.Fatal("unset must enforce")
 	}
-	if identityNarrowingDefault != "audit" {
-		t.Fatalf("default = %q, want audit", identityNarrowingDefault)
+	if identityNarrowingDefault != "enforce" {
+		t.Fatalf("default = %q, want enforce", identityNarrowingDefault)
+	}
+	if got := identityNarrowingMode(); got != "enforce" {
+		t.Fatalf("mode = %q, want enforce", got)
+	}
+}
+
+func TestIdentityNarrowing_AuditSelects(t *testing.T) {
+	t.Setenv(envIdentityNarrowing, "audit")
+	if identityNarrowingEnforced() {
+		t.Fatal("audit must not enforce")
 	}
 	if got := identityNarrowingMode(); got != "audit" {
 		t.Fatalf("mode = %q, want audit", got)
@@ -29,6 +39,19 @@ func TestIdentityNarrowing_ValidateRefusesOtherValues(t *testing.T) {
 		t.Setenv(envIdentityNarrowing, v)
 		if err := validateIdentityNarrowingSwitch(); err != nil {
 			t.Errorf("%q: %v", v, err)
+		}
+	}
+}
+
+// A value boot would refuse, read at request time, falls back to the default and enforces.
+func TestIdentityNarrowing_GarbageAtRequestEnforces(t *testing.T) {
+	for _, v := range []string{"treu", "off", "false", "AUDIT", " audit", "audit "} {
+		t.Setenv(envIdentityNarrowing, v)
+		if !identityNarrowingEnforced() {
+			t.Errorf("%q at request time: want enforce", v)
+		}
+		if got := identityNarrowingMode(); got != "enforce" {
+			t.Errorf("%q: mode = %q, want enforce", v, got)
 		}
 	}
 }

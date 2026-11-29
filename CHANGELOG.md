@@ -16,11 +16,25 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - `WARDYN_SERVICE_TOKEN_MAX_TTL` (flag `-service-token-max-ttl`) caps the tokens a sponsor mints for a service identity, both kinds, in place of `WARDYN_API_TOKEN_MAX_TTL`, so they may outlive a person's tokens, up to 90 days. Off by default, which keeps today's rule; boot refuses a negative value or one above 90 days. A person's tokens and tokens exchanged under an inbound trust do not change.
 - A service identity's token reads its own expiry from `GET /me`, as `token_expires_at` in the `service` block. A person's `/me` is unchanged.
 
+### Changed
+
+- `WARDYN_IDENTITY_NARROWING` is now `enforce` by default. A unit or group decider needs the host's `egress_host` grant to approve an egress host request, and restrictions on every user type a person's sign-in matches apply. Set `WARDYN_IDENTITY_NARROWING=audit` to keep recording them only (#4073).
+- The AI gateway run identity token is no longer experimental. Token format `1` is stable: within it claims are only added, never removed, renamed or given another type, and a gateway should ignore a claim it does not know. The key set keeps its address, `/.well-known/wardyn-experimental/gateway-jwks.json`, which is now stable; a move is announced a minor release ahead (#4071).
+
 ### Fixed
 
 - The Wardyn boundary's review table now has a row for the written reasons of broad allowlist entries. It names the entries whose reasons the draft adds, changes or clears, so a save that changes only reasons no longer reads as a review where every row is unchanged.
 - The reasons section now reads an allowlist entry as the proxy does, so `s3.amazonaws.com:443.` and `s3.amazonaws.com..` are treated as the shared host they are and ask for a reason, and a port outside 1 to 65535 is no longer taken off the entry.
 - A new unit's allowed-hosts section shows the title "Allowed hosts" until the unit has a name, with no trailing separator.
+
+### Before you upgrade
+
+- `WARDYN_IDENTITY_NARROWING` now defaults to `enforce`, which changes three things.
+  - An egress host approval by a unit or group decider without that host's `egress_host` grant is refused.
+  - A restriction on another user type a person's sign-in matches now narrows them.
+  - While any restriction names a user type other than a person's own, a person whose group snapshot is stale or truncated is refused (`403` `groups_snapshot_stale`), at launch and when reviving their own run. Under audit this was only an `unresolvable` alert row. The person refreshes their groups by signing in again or minting a new API token.
+- Before upgrading, read the `approval.authority.alert` and `governance.restriction.alert` rows: each names an approval or a person this changes. Coming from 0.10.x, these rows don't exist yet: start 0.11 with `WARDYN_IDENTITY_NARROWING=audit`, read the rows, then unset it.
+- To keep the audit-only behaviour, set `WARDYN_IDENTITY_NARROWING=audit` explicitly.
 
 ## [0.11.0-rc.7] — 2026-11-29
 
