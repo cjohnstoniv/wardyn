@@ -245,7 +245,7 @@ func (s *Server) handleCreateAssistantSession(w http.ResponseWriter, r *http.Req
 	// acts at.
 	s.recordAudit(r.Context(), s.auditEvent(sess.RunID, actorTypeFromRequest(r), prep.snap.Principal, assistantSessionStartAction, sess.ID.String(), "success",
 		mustJSON(map[string]any{"purpose": req.Purpose, "provider_id": prep.binding.ProviderID, "model": prep.binding.Model,
-			"run_id": sess.RunID, "target_kind": req.Target.Kind, "target_key": req.Target.ID, "preview_digest": prep.digest, "role": prep.role})))
+			"run_id": sess.RunID, "target_kind": prep.target.Kind, "target_key": prep.target.key(), "preview_digest": prep.digest, "role": prep.role})))
 	writeJSON(w, http.StatusCreated, assistantSessionView{ID: sess.ID, State: sess.State, RunID: sess.RunID,
 		Provider: providerDisplayName(prep.provider), Model: prep.binding.Model, Letters: prep.payload.Letters})
 }

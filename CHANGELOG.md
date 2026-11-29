@@ -125,6 +125,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - An assistant start whose run insert answered an error after the run was stored (a database reply lost after the commit) now fails that run and revokes its identity. Before, it revoked the identity and dropped the record of the owed revoke, but left the run pending with no session, counted as a live run until the never-dispatched check failed it about an hour later. When the run cannot be read back, the run watcher revokes the identity only if no run was stored (#4359).
 - When a member's home is the Default unit and they hold a temporary elevation, New run now offers both units, so they can switch back home after picking the elevation. The governance preview (`POST /governance/check`) also lists the Default unit alongside the elevation. A member with no live elevation sees the same choices as before.
 - The placement preview (`POST /governance/check`) now says, with `portal_pins_not_included`, when a previewed subject is an issuer portal's person: the preview leaves out the portal's unit pin, so a run through the portal may land in another unit.
+- An assistant session started with a target id in upper case, braces or another accepted uuid form now marks the save drafted in it; before, such a save was not marked.
 
 ### Corrections to earlier notes
 
