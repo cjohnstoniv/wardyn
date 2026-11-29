@@ -7,7 +7,7 @@
 // its source, revision and the reasons from the list; a kept blocked list replaces its box; an unkept one is edited
 // as before.
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 const getMock = vi.fn();
@@ -75,5 +75,22 @@ describe("BoundaryScreen with a list source", () => {
     expect(screen.queryByLabelText(BOUNDARY.BLOCKED_LABEL)).toBeNull();
     expect(kept).toHaveTextContent(C.FAILED("corp-deny", shortTime("2026-11-29T15:10:00Z"), C.AT(shortTime(FETCHED), mediumDate(FETCHED))));
     expect(screen.getByTestId("boundary-domain-reasons")).toBeInTheDocument();
+  });
+
+  it("fails closed when the sources cannot be read: the read error shows and no blocked-list box is offered", async () => {
+    listBindingsMock.mockRejectedValue(new Error("down"));
+    renderScreen();
+    expect(await screen.findByText(BOUNDARY.FETCH_FAILED_TITLE)).toBeInTheDocument();
+    expect(screen.queryByLabelText(BOUNDARY.BLOCKED_LABEL)).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it("fails closed while the sources are still being read: no blocked-list box is offered", async () => {
+    listBindingsMock.mockReturnValue(new Promise(() => {}));
+    renderScreen();
+    await waitFor(() => expect(getMock).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.queryByLabelText(BOUNDARY.BLOCKED_LABEL)).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
   });
 });
