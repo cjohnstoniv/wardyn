@@ -34,9 +34,9 @@ func (s PG) PutBoundary(ctx context.Context, b types.BoundaryWrite, by string) (
 // GetBoundaryQ is GetBoundary on q.
 func GetBoundaryQ(ctx context.Context, q Querier) (types.Boundary, error) {
 	var b types.Boundary
-	var spec, limits, contact, reasons []byte
-	err := q.QueryRow(ctx, `SELECT mode, spec, limits, contact, updated_by, updated_at, locked_knobs, domain_reasons FROM governance_boundary WHERE singleton`).
-		Scan(&b.Mode, &spec, &limits, &contact, &b.UpdatedBy, &b.UpdatedAt, &b.LockedKnobs, &reasons)
+	var spec, limits, contact, reasons, stamps []byte
+	err := q.QueryRow(ctx, `SELECT mode, spec, limits, contact, updated_by, updated_at, locked_knobs, domain_reasons, list_stamps FROM governance_boundary WHERE singleton`).
+		Scan(&b.Mode, &spec, &limits, &contact, &b.UpdatedBy, &b.UpdatedAt, &b.LockedKnobs, &reasons, &stamps)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return types.Boundary{Mode: types.BoundaryNoLimits}, nil
 	}
@@ -55,6 +55,9 @@ func GetBoundaryQ(ctx context.Context, q Querier) (types.Boundary, error) {
 		}
 	}
 	if b.DomainReasons, err = unmarshalDomainReasons(reasons); err != nil {
+		return types.Boundary{}, err
+	}
+	if b.ListStamps, err = unmarshalListStamps(stamps); err != nil {
 		return types.Boundary{}, err
 	}
 	return b, nil
