@@ -304,6 +304,20 @@ func TestGuardedFetchThroughProxyChecksEveryAddress(t *testing.T) {
 	}
 }
 
+// (c3) CheckHost refuses a host the boundary denies, in any case and with a trailing dot, and passes any other.
+func TestCheckHost(t *testing.T) {
+	ctx := context.Background()
+	denied := FetchOptions{DeniedDomains: []string{"api.github.com"}}
+	wantClass(t, CheckHost(ctx, "api.github.com", 443, denied), ClassFetchDeniedHost)
+	wantClass(t, CheckHost(ctx, "API.GitHub.com.", 443, denied), ClassFetchDeniedHost)
+	if err := CheckHost(ctx, "api.github.com", 443, FetchOptions{DeniedDomains: []string{"other.example"}}); err != nil {
+		t.Fatalf("an allowed host = %v", err)
+	}
+	if err := CheckHost(ctx, "api.github.com", 443, FetchOptions{}); err != nil {
+		t.Fatalf("no denied domains = %v", err)
+	}
+}
+
 // (d) No failure's text carries the URL, the body, the status text or a token.
 func TestFetchErrorsCarryNoUpstreamText(t *testing.T) {
 	const marker = "MARKER-7f3a"

@@ -265,6 +265,18 @@ func (g *guard) resolve(ctx context.Context, host string) ([]net.IP, error) {
 	return ips, nil
 }
 
+// CheckHost refuses host on port as GuardedTransport does before any lookup: fetch_denied_host when the boundary's
+// denied domains deny it. It is for a read whose client is built elsewhere, such as the GitHub App's.
+func CheckHost(ctx context.Context, host string, port int, opts FetchOptions) error {
+	if !asciiHost(host) {
+		return failure(ClassFetchRefusedAddress)
+	}
+	if newGuard(opts).denied(ctx, canonHost(host), port) {
+		return failure(ClassFetchDeniedHost)
+	}
+	return nil
+}
+
 // GuardedTransport clones base and puts the list fetch's rules in front of it, on the model of the image
 // admitter's guarded transport:
 //   - every request must be https, and a host the boundary denies fails before any lookup or dial;

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/testutil"
 )
@@ -212,6 +213,37 @@ func TestReadFile(t *testing.T) {
 	got, err = read("", "lists/big.txt")
 	if err != nil || !got.TooLarge || got.Text != "" {
 		t.Errorf("oversized file = %+v, %v; want TooLarge with no text", got, err)
+	}
+}
+
+// ReadFile's bound covers the token mint: a mint that never answers ends the read at the bound, not at the
+// client's own timeout.
+func TestReadFileBoundCoversTheMint(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/installation"):
+			_, _ = w.Write([]byte(`{"id": 42}`))
+		case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+	m := newMinterAgainst(t, srv.URL+"/")
+	prev := githubReadFileTimeout
+	githubReadFileTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { githubReadFileTimeout = prev })
+	start := time.Now()
+	_, err := m.ReadFile(context.Background(), "acme/widgets", "", "lists/egress.txt", 50)
+	if took := time.Since(start); err == nil || took > 5*time.Second {
+		t.Fatalf("ReadFile against a stalled mint = %v after %s; want an error within the bound", err, took)
 	}
 }
 

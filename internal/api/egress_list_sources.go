@@ -195,7 +195,18 @@ func (s *Server) fetchPlainListBody(ctx context.Context, b listSourceBody) ([]by
 		if !ok || rd == nil {
 			return nil, &egresslist.Error{Class: egresslist.ClassGitHubNotConfigured}
 		}
-		f, err := rd.ReadFile(ctx, b.Repo, b.Ref, b.Path, egresslist.MaxBodyBytes)
+		// The GitHub App's client is not built on the guarded transport, so its API host is checked against the
+		// boundary's denied hosts here, before any token is minted. The fetch bound covers the mint too.
+		opts, err := s.listFetchOptions(ctx)
+		if err != nil {
+			return nil, &listStoreError{err}
+		}
+		if err := egresslist.CheckHost(ctx, broker.GitHubAPIHost, 443, opts); err != nil {
+			return nil, err
+		}
+		rctx, cancel := context.WithTimeout(ctx, egresslist.FetchTimeout)
+		defer cancel()
+		f, err := rd.ReadFile(rctx, b.Repo, b.Ref, b.Path, egresslist.MaxBodyBytes)
 		switch {
 		case errors.Is(err, secretstore.ErrNotFound):
 			return nil, &egresslist.Error{Class: egresslist.ClassGitHubNotConfigured}
