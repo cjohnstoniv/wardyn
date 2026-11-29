@@ -473,12 +473,16 @@ func (s *Server) listCredPass(ctx context.Context, sweep bool) error {
 		}
 		if !s.listCreds.evictedName(c.SecretName) {
 			// A process that never held this value (a restart, another replica) masks it first, so the eviction
-			// keeps it masked through the grace as it does where the retirement ran.
+			// keeps it masked through the grace as it does where the retirement ran. A value it could not load is
+			// not evicted, so the next pass tries again.
+			loaded := true
 			if haveSecrets && c.SecretDeletedAt == nil && c.RetiredAt != nil && dbNow.Sub(*c.RetiredAt) < RunSecretGrace &&
 				!s.listCredMasked(c.SecretName) {
-				s.remaskListCred(ctx, sec, c)
+				loaded = s.remaskListCred(ctx, sec, c)
 			}
-			s.evictListCredMask(c.SecretName)
+			if loaded {
+				s.evictListCredMask(c.SecretName)
+			}
 		}
 		due := c.PutDeadline
 		if c.RetiredAt != nil && c.RetiredAt.After(due) {
@@ -527,26 +531,28 @@ func (s *Server) sweepRetireCred(ctx context.Context, c types.EgressListCredenti
 	return true, nil
 }
 
-// remaskListCred reads a live version this process has not masked and masks it. A writing version's secret may not
-// exist yet; its writer masked it itself.
-func (s *Server) remaskListCred(ctx context.Context, sec secretstore.Store, c types.EgressListCredential) {
+// remaskListCred reads a version this process has not masked and masks it, and reports whether it did. A writing
+// version's secret may not exist yet; its writer masked it itself. A version it could not mask is tried again by the
+// next pass.
+func (s *Server) remaskListCred(ctx context.Context, sec secretstore.Store, c types.EgressListCredential) bool {
 	gen := s.serviceGrantMaskGeneration(ctx)
 	raw, err := sec.Get(secretstore.WithPurpose(ctx, secretstore.PurposeEgressListMask), c.SecretName)
 	if err != nil {
 		if !errors.Is(err, secretstore.ErrNotFound) {
 			slog.WarnContext(ctx, "api: a list source credential could not be read to mask it; retried next sweep", slog.Any("err", err))
 		}
-		return
+		return false
 	}
 	var blob listCredBlob
 	if json.Unmarshal(raw, &blob) != nil || blob.Token == "" {
-		return
+		return false
 	}
 	if err := s.cfg.MaskRegistry.AddGlobal(gen, "", c.SecretName, s.cfg.Now(), []byte(blob.Token)); err != nil {
 		slog.WarnContext(ctx, "api: a list source credential could not be masked; retried next sweep", slog.Any("err", err))
-		return
+		return false
 	}
 	s.noteListCredMasked(c.SecretName)
+	return true
 }
 
 // heldListCredentials is the versions pending list-source changes name, which the sweep keeps.
