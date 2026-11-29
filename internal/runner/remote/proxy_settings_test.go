@@ -48,6 +48,9 @@ var proxySettingCases = map[string]func(*runner.ProxyConfig){
 	},
 	runnerwire.ProxySettingNoNetwork: func(pc *runner.ProxyConfig) { pc.NoNetwork = true },
 	runnerwire.ProxySettingOutage:    func(pc *runner.ProxyConfig) { pc.Outage = &proxy.OutageConfig{AllowanceS: 1800, Strict: true} },
+	runnerwire.ProxySettingEgressCandidate: func(pc *runner.ProxyConfig) {
+		pc.EgressCandidate = &proxy.EgressCandidateConfig{Revision: "sha256:00", AllowedDomains: []string{}}
+	},
 	runnerwire.ProxySettingRefuseIPLiterals: func(pc *runner.ProxyConfig) {
 		pc.Policy.RefuseIPLiterals, pc.Policy.AllowAllEgress = true, true
 	},
