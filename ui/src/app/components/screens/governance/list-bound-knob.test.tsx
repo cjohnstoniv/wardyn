@@ -132,6 +132,15 @@ describe("a standalone unit with a kept knob", () => {
     expect(screen.queryByTestId("governance-ceiling-allowed_domains-not-kept")).toBeNull();
   });
 
+  it("shows each field's entries between its label and its note, as the mock does", async () => {
+    renderEditor({ ...standalone, ceiling: { ...standalone.ceiling, denied_domains: ["tracker.example.net", "ads.example.net"] } });
+    const other = await screen.findByTestId("governance-ceiling-denied_domains-not-kept");
+    expect(within(other).getByTestId("governance-ceiling-denied_domains-entries")).toHaveTextContent("tracker.example.net, ads.example.net");
+    const kids = Array.from(other.children).map((e) => e.textContent);
+    expect(kids).toEqual(["Denied hosts", "tracker.example.net, ads.example.net", C.NOT_KEPT]);
+    expect(within(screen.getByTestId("governance-ceiling-allowed_domains-kept")).getByText("*")).toBeInTheDocument();
+  });
+
   it("leaves the kept knob out of the editable source and keeps the other fields", async () => {
     const source = await openSource();
     const text = (source as HTMLTextAreaElement).value;

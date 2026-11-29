@@ -429,6 +429,11 @@ export function ProfileEditor({
             return keptKnobs.length > 0 && (
               <div key={knob} className="mt-3 space-y-1" data-testid={`governance-ceiling-${knob}-not-kept`}>
                 <p className="text-body font-medium text-foreground">{LIST_SOURCE.KNOB[knob]}</p>
+                {entries && entries.length > 0 && (
+                  <p className="font-mono text-body text-foreground [overflow-wrap:anywhere]" data-testid={`governance-ceiling-${knob}-entries`}>
+                    {entries.join(", ")}
+                  </p>
+                )}
                 <p className="text-meta text-muted-foreground">{LIST_SOURCE.NOT_KEPT}</p>
               </div>
             );
