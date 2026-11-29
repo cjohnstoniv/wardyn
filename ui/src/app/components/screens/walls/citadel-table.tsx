@@ -144,7 +144,7 @@ export function CitadelTable({ model, selectedId, onSelect, onHover, visible }: 
                 {b.floors.map((f) => {
                   const r = floorRuns(f);
                   return (
-                    <FloorRows key={f.nodeId} f={f} runs={C.F_RUNS_VALUE(r.live, r.ended)} projection={p} selectedId={selectedId} onSelect={onSelect} onHover={onHover} />
+                    <FloorRows key={f.nodeId} f={f} runs={C.F_RUNS_LIVE(r.live)} projection={p} selectedId={selectedId} onSelect={onSelect} onHover={onHover} />
                   );
                 })}
               </tbody>

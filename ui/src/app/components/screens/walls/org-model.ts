@@ -21,7 +21,7 @@ import { shortRunId } from "../../wardyn/run-ref";
 import { WALLS_VIEW as V } from "../../wardyn/copy/walls-view";
 import { WALLS_CITADEL as C } from "../../wardyn/copy/walls-citadel";
 import { CITADEL, type CitadelInput } from "./canvas/layout/citadel";
-import { counterRows, ORG_EXIT_ID, runDoor, runShape, safeLabel, type CounterRow, type RunScene, type Tone } from "./walls-model";
+import { counterRows, ORG_EXIT_ID, plinthVm, runDoor, runShape, safeLabel, type CounterRow, type RunScene, type Tone } from "./walls-model";
 
 /** How runs group into buildings. A pool-first grouping is a later value here, decided in groupOf only. */
 export type OrgGrouping = "machine";
@@ -499,7 +499,7 @@ export function applyOrgFrame(model: OrgModel, frame: WallsFrame, nowMs: number)
     counts[j] = o.n;
   }
   marks.forEach((m, i) => {
-    if (counts[i] > 1) marks[i] = { ...m, label: C.MARK_MORE(m.label, counts[i]) };
+    if (counts[i] > 1) marks[i] = { ...m, label: C.MARK_MORE(counts[i], m.label) };
   });
   for (const b of model.buildings) live[b.key] = sums.has(b.key) ? sums.get(b.key)! : frame.overflow ? null : 0;
   return { live, marks, baseCurrent: true };
@@ -636,13 +636,12 @@ export function describeNode(model: OrgModel, nodeId: string): string {
     case "chip":
       return C.DESCRIBE(C.KIND_CHIP, C.FOLDED(n.f.folded!.count));
     case "queue":
-      return C.DESCRIBE(C.KIND_QUEUE, n.f ? C.QUEUE(n.n) : C.QUEUE_UNPLACED(n.n));
+      return C.DESCRIBE(C.KIND_QUEUE, n.f ? `${C.QUEUE(n.n)} · ${C.QUEUE_WAITING(n.f.label)}` : C.QUEUE_UNPLACED(n.n));
     case "road":
       return C.DESCRIBE(C.KIND_ROAD, gateText(model, n.gate));
   }
 }
 
-const runsValue = (live: number, ended: number): string => C.F_RUNS_VALUE(live, ended);
 const countsText = (rows: CounterRow[]): string => rows.map((r) => `${r.label} ${r.value}`).join(" · ");
 
 function buildingRuns(b: OrgBuilding): { live: number; ended: number } {
@@ -677,15 +676,10 @@ export function inspectNode(model: OrgModel, nodeId: string): OrgInspect {
   switch (n.kind) {
     case "org": {
       let live = 0;
-      let ended = 0;
-      for (const b of model.buildings) {
-        const r = buildingRuns(b);
-        live += r.live;
-        ended += r.ended;
-      }
+      for (const b of model.buildings) live += buildingRuns(b).live;
       const facts: OrgInspect["facts"] = [
         { label: C.F_BUILDINGS, value: String(model.buildings.length) },
-        { label: C.F_RUNS, value: runsValue(live, ended) },
+        { label: C.F_RUNS, value: C.F_RUNS_LIVE(live) },
       ];
       if (security && model.idle) {
         facts.push({ label: C.F_IDLE_MACHINES, value: String(model.idle.machines.length) }, { label: C.F_IDLE_DEVICES, value: String(model.idle.devices) });
@@ -708,7 +702,10 @@ export function inspectNode(model: OrgModel, nodeId: string): OrgInspect {
       const facts: OrgInspect["facts"] = [{ label: C.F_ROUTE, value: exit ? C.F_ROUTE_UNIT : C.F_ROUTE_OUT(n.gate.label) }];
       if (n.gate.addr) facts.push({ label: C.F_ADDR, value: n.gate.addr });
       if (n.gate.caTrusted) facts.push({ label: C.F_CA, value: V.CA_TRUSTED });
-      facts.push({ label: C.F_USED_BY, value: String(model.buildings.filter((b) => b.gates.includes(n.gate.id)).length) });
+      const roads = model.buildings.filter((b) => b.gates.includes(n.gate.id)).map((b) => C.F_USED_BY_ROAD(b.label, b.weight));
+      const shownRoads = roads.slice(0, MAX_SPAN_NAMES);
+      if (roads.length > MAX_SPAN_NAMES) shownRoads.push(C.MORE_NAMES(roads.length - MAX_SPAN_NAMES));
+      facts.push({ label: C.F_USED_BY, value: shownRoads.length ? shownRoads.join(" · ") : C.F_USED_BY_NONE });
       return { what: exit ? C.WHAT_ORG_EXIT : C.WHAT_GATE, facts, actions: [] };
     }
     case "building": {
@@ -717,7 +714,7 @@ export function inspectNode(model: OrgModel, nodeId: string): OrgInspect {
       const facts: OrgInspect["facts"] = [
         { label: C.F_KIND, value: !security && b.form === "tower" ? C.KEY_BUILDING_WHAT_UNIT : FORM_WORD[b.form] },
         { label: C.F_FLOORS, value: String(b.floors.length) },
-        { label: C.F_RUNS, value: runsValue(r.live, r.ended) },
+        { label: C.F_RUNS, value: C.F_RUNS_LIVE(r.live) },
       ];
       if (b.lamp) facts.push({ label: C.F_RUNNER, value: b.lamp.word });
       facts.push({ label: C.F_GATE, value: gateText(model, b.gates[0] ?? UNREPORTED_GATE) });
@@ -735,8 +732,8 @@ export function inspectNode(model: OrgModel, nodeId: string): OrgInspect {
       const facts: OrgInspect["facts"] = [
         { label: C.F_POOL, value: f.label },
         { label: C.F_SPANS, value: C.F_SPANS_VALUE(spans, shown.join(" · ")) },
-        { label: C.F_RUNS, value: runsValue(span.live, span.ended) },
-        { label: C.F_QUEUED, value: String(queued) },
+        { label: C.F_RUNS, value: C.F_RUNS_VALUE(span.live, span.ended) },
+        { label: C.F_QUEUED, value: C.F_QUEUED_VALUE(queued) },
       ];
       if (security) facts.push({ label: C.F_RUNNERS, value: span.runners === null ? V.NO_VALUE : String(span.runners) });
       const actions: OrgAction[] = [];
@@ -757,7 +754,7 @@ export function inspectNode(model: OrgModel, nodeId: string): OrgInspect {
         what: C.WHAT_ROOM,
         facts: [
           { label: C.F_STATE, value: r.state.text },
-          { label: C.F_CONFINEMENT, value: safeLabel(r.confinement).text },
+          { label: C.F_CONFINEMENT, value: C.F_CONFINEMENT_VALUE(safeLabel(r.confinement).text, V.SHAPE[r.shape], plinthVm(r.plinth)) },
           { label: C.F_MACHINE, value: n.b.label },
           { label: C.F_POOL, value: n.f.label },
           { label: C.F_UNIT, value: unit },
@@ -784,7 +781,7 @@ export function inspectNode(model: OrgModel, nodeId: string): OrgInspect {
       return {
         what: C.WHAT_QUEUE,
         facts: [
-          { label: C.F_QUEUED, value: String(n.n) },
+          { label: C.F_QUEUED, value: C.F_QUEUED_VALUE(n.n) },
           ...(n.f ? [{ label: C.F_POOL, value: n.f.label }] : []),
           { label: C.F_MACHINE, value: n.b ? n.b.label : C.F_NO_MACHINE },
         ],

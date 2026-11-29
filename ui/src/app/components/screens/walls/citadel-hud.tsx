@@ -279,7 +279,7 @@ export function CitadelHud({ model, nav, prefs, live, baseCurrent, children }: C
               {V.LIST_VIEW}
             </button>
             <button type="button" aria-pressed={keyOpen} className={`${SWITCH} max-sm:hidden`} onClick={() => setKeyOpen(true)}>
-              {C.KEY_TITLE}
+              {C.KEY_OPENER}
             </button>
           </div>
         </div>
@@ -331,7 +331,7 @@ export function CitadelHud({ model, nav, prefs, live, baseCurrent, children }: C
                   setTab(t);
                   setSheetOpen(true);
                 }}>
-                {t === "inspector" ? V.INSPECTOR : t === "counters" ? V.COUNTERS : C.KEY_TITLE}
+                {t === "inspector" ? V.INSPECTOR : t === "counters" ? V.COUNTERS : C.KEY_TAB}
               </button>
             ))}
           </div>

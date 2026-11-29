@@ -355,7 +355,7 @@ describe("org model", () => {
     expect(input.keepQueue).toBe(true);
     expect(input.buildings.find((b) => b.key === `runner:${R_A}`)!.floors.map((x) => x.queue)).toEqual([false, true, true]);
     expect(describeNode(m, UNPLACED_QUEUE_ID)).toBe(C.DESCRIBE(C.KIND_QUEUE, C.QUEUE_UNPLACED(1)));
-    expect(describeNode(m, queueNodeId(q1))).toBe(C.DESCRIBE(C.KIND_QUEUE, C.QUEUE(1)));
+    expect(describeNode(m, queueNodeId(q1))).toBe(C.DESCRIBE(C.KIND_QUEUE, `${C.QUEUE(1)} · ${C.QUEUE_WAITING(q1.label)}`));
     const f = fixture();
     expect(buildOrgModel(f.topo, f.items.filter((i) => i.state !== "QUEUED" || !!i.runner_id), "security", "machine").unplacedQueue).toBe(0);
 
@@ -549,7 +549,7 @@ describe("org model", () => {
     expect(org.what).toBe(C.WHAT_ORG);
     expect(org.facts).toEqual([
       { label: C.F_BUILDINGS, value: "5" },
-      { label: C.F_RUNS, value: C.F_RUNS_VALUE(8, 2) },
+      { label: C.F_RUNS, value: C.F_RUNS_LIVE(8) },
       { label: C.F_IDLE_MACHINES, value: "1" },
       { label: C.F_IDLE_DEVICES, value: "2" },
       { label: C.F_HOSTS, value: "h0.example · xn--bcher-kva.example · h2.example" },
@@ -571,7 +571,7 @@ describe("org model", () => {
       { label: C.F_POOL, value: PLANT.pool1 },
       { label: C.F_SPANS, value: C.F_SPANS_VALUE(3, [RUNNER_KIND.REMOTE, PLANT.runnerA, C.UNLISTED(U_1.slice(0, 8))].join(" · ")) },
       { label: C.F_RUNS, value: C.F_RUNS_VALUE(4, 2) },
-      { label: C.F_QUEUED, value: "0" },
+      { label: C.F_QUEUED, value: C.F_QUEUED_VALUE(0) },
       { label: C.F_RUNNERS, value: "2" },
     ]);
     expect(pool.actions).toEqual([
@@ -587,7 +587,7 @@ describe("org model", () => {
 
     const room = inspectNode(m, `run:${f.ids.a1}`);
     expect(room.facts.map((x) => x.label)).toEqual([C.F_STATE, C.F_CONFINEMENT, C.F_MACHINE, C.F_POOL, C.F_UNIT, C.F_STARTED_BY, C.F_STARTED, C.F_LAST_15]);
-    expect(room.facts.slice(0, 6).map((x) => x.value)).toEqual([runStateLabel("RUNNING"), "CC2", PLANT.runnerA, PLANT.pool1, "Payments", "Alice@Example.com"]);
+    expect(room.facts.slice(0, 6).map((x) => x.value)).toEqual([runStateLabel("RUNNING"), C.F_CONFINEMENT_VALUE("CC2", V.SHAPE.wall, null), PLANT.runnerA, PLANT.pool1, "Payments", "Alice@Example.com"]);
     expect(room.actions).toEqual([
       { kind: "fly", runId: f.ids.a1 },
       { kind: "open_run", runId: f.ids.a1 },
@@ -599,7 +599,7 @@ describe("org model", () => {
       { label: C.F_ROUTE, value: C.F_ROUTE_OUT(V.CORPORATE_PROXY(1)) },
       { label: C.F_ADDR, value: PLANT.addrSite },
       { label: C.F_CA, value: V.CA_TRUSTED },
-      { label: C.F_USED_BY, value: "1" },
+      { label: C.F_USED_BY, value: C.F_USED_BY_ROAD(RUNNER_KIND.REMOTE, m.buildings.find((b) => b.key === HOME_KEY)!.weight) },
     ]);
     expect(inspectNode(m, KEEP_NODE_ID).actions).toEqual([{ kind: "link", label: C.VIEW_AUDIT, href: "/admin/audit" }]);
     for (const id of ["gate:direct", UNPLACED_QUEUE_ID, queueNodeId(flr(m, `runner:${R_A}`, `pool:${P_3}`)), `spur:runner:${R_B}:${UNREPORTED_GATE}`]) {
@@ -698,9 +698,9 @@ describe("org model", () => {
     const refused = capped.marks.filter((x) => x.tone === "danger");
     const held = capped.marks.filter((x) => x.tone === "warning");
     expect([refused.length, held.length]).toEqual([MAX_MARKS, MAX_MARKS]);
-    expect(refused[MAX_MARKS - 1].label).toBe(C.MARK_MORE(V.REFUSED, 7));
+    expect(refused[MAX_MARKS - 1].label).toBe(C.MARK_MORE(7, V.REFUSED));
     expect(refused[MAX_MARKS - 2].label).toBe(V.REFUSED);
-    expect(held[MAX_MARKS - 1].label).toBe(C.MARK_MORE(V.HELD, 3));
+    expect(held[MAX_MARKS - 1].label).toBe(C.MARK_MORE(3, V.HELD));
     const u = unit(f);
     const unitCapped = applyOrgFrame(u, frame({ runs: [entry(f.ids.a1, 0, [...flood("refused", MAX_MARKS), ...flood("held", 5)])] }), 9);
     expect(unitCapped.marks.length).toBe(MAX_MARKS);
@@ -711,24 +711,24 @@ describe("org model", () => {
     const word = { refused: V.REFUSED, held: V.HELD };
     const stands = (x: { class: "refused" | "held"; label: string }): number => {
       if (x.label === word[x.class]) return 1;
-      for (let k = 2; k <= 1000; k++) if (x.label === C.MARK_MORE(word[x.class], k)) return k;
+      for (let k = 2; k <= 1000; k++) if (x.label === C.MARK_MORE(k, word[x.class])) return k;
       return NaN;
     };
     expect(unitCapped.marks.filter((x) => x.class === "refused").length).toBe(MAX_MARKS - 1);
-    expect(unitCapped.marks[0]).toEqual({ nodeId: `run:${f.ids.a1}`, class: "held", tone: "muted", label: C.MARK_MORE(V.HELD, 5), at: 9 });
-    expect(unitCapped.marks[MAX_MARKS - 1].label).toBe(C.MARK_MORE(V.REFUSED, 2));
+    expect(unitCapped.marks[0]).toEqual({ nodeId: `run:${f.ids.a1}`, class: "held", tone: "muted", label: C.MARK_MORE(5, V.HELD), at: 9 });
+    expect(unitCapped.marks[MAX_MARKS - 1].label).toBe(C.MARK_MORE(2, V.REFUSED));
     expect(unitCapped.marks.slice(1, MAX_MARKS - 1).every((x) => x.label === V.REFUSED)).toBe(true);
     expect(unitCapped.marks.reduce((t, x) => t + stands(x), 0)).toBe(MAX_MARKS + 5);
     const mirror = applyOrgFrame(u, frame({ runs: [entry(f.ids.a1, 0, flood("held", MAX_MARKS)), entry(f.ids.a4, 0, flood("refused", 3))] }), 9).marks;
     expect(mirror.length).toBe(MAX_MARKS);
     expect(mirror.filter((x) => x.class === "held").length).toBe(MAX_MARKS - 1);
-    expect(mirror[0]).toEqual({ nodeId: `run:${f.ids.a4}`, class: "refused", tone: "muted", label: C.MARK_MORE(V.REFUSED, 3), at: 9 });
-    expect(mirror[MAX_MARKS - 1].label).toBe(C.MARK_MORE(V.HELD, 2));
+    expect(mirror[0]).toEqual({ nodeId: `run:${f.ids.a4}`, class: "refused", tone: "muted", label: C.MARK_MORE(3, V.REFUSED), at: 9 });
+    expect(mirror[MAX_MARKS - 1].label).toBe(C.MARK_MORE(2, V.HELD));
     expect(mirror.reduce((t, x) => t + stands(x), 0)).toBe(MAX_MARKS + 3);
     expect(capped.marks.reduce((t, x) => t + stands(x), 0)).toBe(2 * MAX_MARKS + 8);
     const mixed = applyOrgFrame(u, frame({ runs: [entry(f.ids.a1, 0, [...flood("refused", MAX_MARKS - 4), ...flood("held", 10)])] }), 9).marks;
     expect(mixed.filter((x) => x.class === "refused").every((x) => x.label === V.REFUSED)).toBe(true);
-    expect(mixed.filter((x) => x.class === "held").map((x) => x.label)).toEqual([V.HELD, V.HELD, V.HELD, C.MARK_MORE(V.HELD, 7)]);
+    expect(mixed.filter((x) => x.class === "held").map((x) => x.label)).toEqual([V.HELD, V.HELD, V.HELD, C.MARK_MORE(7, V.HELD)]);
     expect(mixed.reduce((t, x) => t + stands(x), 0)).toBe(MAX_MARKS - 4 + 10);
 
     const fold = foldFixture(CITADEL.FOLD_K + 2);

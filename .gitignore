@@ -214,6 +214,8 @@ ds-bundle/
 !/docs/design/runs-filters-canon.md
 # walls-view-canon.md freezes the Walls view's run and list strings; walls-view.test.ts parses it.
 !/docs/design/walls-view-canon.md
+# walls-citadel-canon.md freezes the Walls view's organisation strings; walls-citadel.test.ts parses it.
+!/docs/design/walls-citadel-canon.md
 /test/e2e/campaign/
 /test/e2e/RESULTS.md
 

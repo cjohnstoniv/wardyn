@@ -85,7 +85,7 @@ function OrgStop() {
       {nav.listView ? (
         <ListStop />
       ) : (
-        <div data-testid="walls-slot" className="min-w-0">
+        <div data-testid="walls-slot" role={canvasOn ? "region" : undefined} aria-label={canvasOn ? C.SCENE_REGION_ORG : undefined} className="min-w-0">
           {canvasOn && (
             <React.Suspense fallback={null}>
               <CitadelCanvas
