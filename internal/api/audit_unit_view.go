@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -46,13 +47,17 @@ func unitViewServesTarget(action string) bool {
 // unitViewCode is the shape of a string the unit view serves under an allowed key: a code, a host, a time
 // or an id, with no space in it. Anything else, such as an error's text or a note a person wrote, is left
 // out, because what it says is not on the list. A repository also keeps '/' and '@' (owner/name, or a
-// clone address with its credentials already redacted). An allowed_domains entry is a code as long as a
-// host name with a port may be.
+// clone address with its credentials already redacted). An allowed_domains entry is what a candidate write
+// accepts (unitViewDomain).
 var (
-	unitViewCode   = regexp.MustCompile(`^[A-Za-z0-9*\[][A-Za-z0-9_.:+*\[\]-]{0,127}$`)
-	unitViewRepo   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:@/+-]{0,255}$`)
-	unitViewDomain = regexp.MustCompile(`^[A-Za-z0-9*\[][A-Za-z0-9_.:+*\[\]-]{0,262}$`)
+	unitViewCode = regexp.MustCompile(`^[A-Za-z0-9*\[][A-Za-z0-9_.:+*\[\]-]{0,127}$`)
+	unitViewRepo = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:@/+-]{0,255}$`)
 )
+
+// unitViewDomain reports an entry a candidate write accepts: the proxy's own entry check, within the length cap.
+func unitViewDomain(d string) bool {
+	return len(d) <= maxEgressCandidateEntry && proxy.ValidDomainEntry(d) == nil
+}
 
 // unitView is ev as the unit view serves it: its id and envelope, its target for the families above,
 // and its allow-listed data. The source address, the forwarding device and the chain hashes are left
@@ -119,7 +124,7 @@ func unitViewScalar(key string, v json.RawMessage) bool {
 	case "repo":
 		return unitViewRepo.MatchString(str)
 	case "allowed_domains":
-		return unitViewDomain.MatchString(str)
+		return unitViewDomain(str)
 	}
 	return unitViewCode.MatchString(str)
 }

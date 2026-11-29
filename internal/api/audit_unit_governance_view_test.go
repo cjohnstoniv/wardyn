@@ -229,17 +229,41 @@ func TestAuditUnitGovernanceValueShapes(t *testing.T) {
 	}
 }
 
-// TestAuditUnitGovernanceLongCandidateDomain: a candidate list keeps an entry as long as a host name with a port,
-// and drops a list holding an entry that is not a domain code.
+// egcHost is a host name of n characters in labels of 63, a dot after each.
+func egcHost(n int) string {
+	var b strings.Builder
+	for b.Len() < n {
+		if b.Len()%64 == 63 {
+			b.WriteByte('.')
+		} else {
+			b.WriteByte('a')
+		}
+	}
+	return b.String()
+}
+
+// TestAuditUnitGovernanceLongCandidateDomain: a candidate list is served when every entry is one a candidate
+// write accepts, up to the 263-character cap, and left out when any entry is not.
 func TestAuditUnitGovernanceLongCandidateDomain(t *testing.T) {
 	in := ugScope()
-	long := strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 53) + ".example:443"
-	ev := ugRow(t, auditEgressCandidateSet, "x", "", map[string]any{"allowed_domains": []string{"a.example", long}})
-	if got, _ := ugData(t, unitGovernanceView(ev, in))["allowed_domains"].([]any); len(got) != 2 || got[1] != long {
-		t.Errorf("allowed_domains with a %d-character entry = %v, want both entries", len(long), got)
-	}
-	ev = ugRow(t, auditEgressCandidateSet, "x", "", map[string]any{"allowed_domains": []string{"a.example", "a note, not a host"}})
-	if _, has := ugData(t, unitGovernanceView(ev, in))["allowed_domains"]; has {
-		t.Error("an allowed_domains list holding a sentence is served")
+	for _, c := range []struct {
+		entry string
+		serve bool
+	}{
+		{"::1", true},
+		{"-a.example", true},
+		{".a.example", true},
+		{"*." + egcHost(257) + ":443", true},
+		{egcHost(264), false},
+		{egcHost(308), false},
+		{egcHost(311), false},
+		{"*." + egcHost(270), false},
+		{"a note, not a host", false},
+	} {
+		ev := ugRow(t, auditEgressCandidateSet, "x", "", map[string]any{"allowed_domains": []string{"a.example", c.entry}})
+		got, has := ugData(t, unitGovernanceView(ev, in))["allowed_domains"].([]any)
+		if has != c.serve || (has && (len(got) != 2 || got[1] != c.entry)) {
+			t.Errorf("allowed_domains with %q (%d characters) = %v, want served %v", c.entry, len(c.entry), got, c.serve)
+		}
 	}
 }
