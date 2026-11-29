@@ -594,6 +594,7 @@ func (s *Server) remaskListCred(ctx context.Context, sec secretstore.Store, c ty
 	var row *secretstore.Row
 	if failedBefore {
 		rctx, row = secretstore.SiteAudited(ctx)
+		*row = secretstore.Row{Name: c.SecretName} // the version's name even when the store fails before it notes the row
 	}
 	raw, err := sec.Get(rctx, c.SecretName)
 	if errors.Is(err, secretstore.ErrNotFound) {

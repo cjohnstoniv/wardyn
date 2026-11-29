@@ -126,6 +126,7 @@ func (r *lsReadAudit) Record(_ context.Context, ev types.AuditEvent) error {
 		r.mu.Lock()
 		r.reads[ev.Outcome]++
 		r.reads[ev.Outcome+"/"+fmt.Sprint(d["purpose"])]++
+		r.reads[ev.Outcome+" of "+ev.Target]++
 		r.mu.Unlock()
 	}
 	return nil
@@ -142,7 +143,9 @@ func (r *lsReadAudit) count(outcome string) int {
 func TestListSourceCredMaskReadFailureRecordedOnce(t *testing.T) {
 	e := newLSADOEnv(t, false)
 	ctx := context.Background()
-	e.putSource(e.stage(e.alice, lsTokenA), lsUnit(e.unit.ID))
+	id := e.stage(e.alice, lsTokenA)
+	name := listCredSecretPrefix + id.String()
+	e.putSource(id, lsUnit(e.unit.ID))
 	fail := true
 	rec := &lsReadAudit{reads: map[string]int{}}
 	restarted := e.otherServer(func(c *Config) {
@@ -158,6 +161,9 @@ func TestListSourceCredMaskReadFailureRecordedOnce(t *testing.T) {
 	if f, s := rec.count("failure"), rec.count("success"); f != 1 || s != 0 {
 		t.Fatalf("two failing passes wrote %d failure and %d success secret.read rows, want 1 and 0", f, s)
 	}
+	if n := rec.count("failure of " + name); n != 1 {
+		t.Fatalf("the failure row names the version %d times, want once: a store that fails before it notes the row still names it", n)
+	}
 	fail = false
 	for range 2 {
 		if err := restarted.MaskListSourceCredentials(ctx); err != nil {
@@ -166,6 +172,9 @@ func TestListSourceCredMaskReadFailureRecordedOnce(t *testing.T) {
 	}
 	if f, s := rec.count("failure"), rec.count("success"); f != 1 || s != 1 {
 		t.Fatalf("after the store recovered: %d failure and %d success secret.read rows, want 1 and 1", f, s)
+	}
+	if n := rec.count("success of " + name); n != 1 {
+		t.Fatalf("the success row names the version %d times, want once", n)
 	}
 }
 
