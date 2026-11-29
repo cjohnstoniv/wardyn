@@ -32,12 +32,12 @@ tool="$(basename "$0")"
 D="${FAKE_DIR}"
 scen() { [[ " ${FAKE_SCEN:-} " == *" $1 "* ]]; }
 case "${tool}" in sha512sum | sha256sum)
-  for a in "$@"; do [[ "${a}" == -c ]] && { cat >/dev/null; echo "fake: OK"; exit 0; }; done
+  for a in "$@"; do [[ "${a}" == -c ]] && { cat >/dev/null; if scen sha-bad; then echo "fake: FAILED" >&2; exit 1; fi; echo "fake: OK"; exit 0; }; done
   exec "/usr/bin/${tool}" "$@" ;;
 esac
-printf '%s\t%s\tKC=%s\tHCH=%s\tHCA=%s\tHDA=%s\tHRC=%s\tHRP=%s\tPROXY=%s\tAGENT=%s\tNS=%s\tCLASS=%s\tSBX=%s\tRC=%s\tISO=%s\n' \
+printf '%s\t%s\tKC=%s\tHCH=%s\tHCA=%s\tHDA=%s\tHRC=%s\tHRP=%s\tPROXY=%s\tAGENT=%s\tNS=%s\tCLASS=%s\tSBX=%s\tRC=%s\tISO=%s\tGOFLAGS=%s\n' \
   "${tool}" "$*" "${KUBECONFIG-}" "${HELM_CONFIG_HOME-}" "${HELM_CACHE_HOME-}" "${HELM_DATA_HOME-}" "${HELM_REGISTRY_CONFIG-}" "${HELM_REPOSITORY_CONFIG-}" \
-  "${WARDYN_PROXY_IMAGE-}" "${WARDYN_TEST_K8S_AGENT_IMAGE-}" "${WARDYN_K8S_NAMESPACE-}" "${WARDYN_TEST_REQUIRE_CLASS-}" "${WARDYN_TEST_K8S_AGENT_SANDBOX-}" "${WARDYN_TEST_K8S_RUNTIMECLASS-}" "${WARDYN_TEST_K8S_ISOLATED_NODE-}" >>"${D}/log"
+  "${WARDYN_PROXY_IMAGE-}" "${WARDYN_TEST_K8S_AGENT_IMAGE-}" "${WARDYN_K8S_NAMESPACE-}" "${WARDYN_TEST_REQUIRE_CLASS-}" "${WARDYN_TEST_K8S_AGENT_SANDBOX-}" "${WARDYN_TEST_K8S_RUNTIMECLASS-}" "${WARDYN_TEST_K8S_ISOLATED_NODE-}" "${GOFLAGS-}" >>"${D}/log"
 imgid() { printf 'sha256:%s\n' "$(printf '%s' "$1" | /usr/bin/sha256sum | cut -c1-64)"; }
 ids() { printf '%064d\n' 1 2; if scen ids-differ && (($(cat "${D}/psq") >= 2)); then printf 'deadbeef%056d\n' 0; else printf '%064d\n' 3; fi; }
 pass_event() { jq -nc --arg p "$1" --arg t "$2" '{Action: "pass", Package: $p, Test: $t}'; }
@@ -49,25 +49,29 @@ docker)
   info) case "$*" in *Name*) if scen daemon-elsewhere; then echo other-vm; else uname -n; fi ;; *) echo '[[driver-type io.containerd.snapshotter.v1]]' ;; esac ;;
   version) echo 27.0.0 ;;
   ps) case " $* " in
-      *" -aq "*) ;;
-      *) n=$(($(cat "${D}/psq" 2>/dev/null || echo 0) + 1)); echo "${n}" >"${D}/psq"; ids ;;
+      *" --no-trunc "*) n=$(($(cat "${D}/psq" 2>/dev/null || echo 0) + 1)); echo "${n}" >"${D}/psq"; ids ;;
+      *) ;; # the leftover check and the check after kind delete: no container
       esac ;;
   port) echo 127.0.0.1:34567 ;;
+  build) if scen cc-build-fails && [[ "$*" == *claude-code* ]]; then echo "docker: build failed" >&2; exit 1; fi ;;
   image) imgid "${@: -1}" ;;
   exec) shift; while [[ "$1" == -* ]]; do shift; done; shift
     case "$1 ${2-}" in
     "crictl inspecti") jq -nc --arg id "$(imgid "${@: -1}")" '{status: {id: $id}}' ;;
-    containerd*) echo "containerd github.com/containerd/containerd v1.7.13 abc" ;;
+    containerd*) if scen containerd-3; then echo "containerd github.com/containerd/containerd v3.0.0 abc"; else echo "containerd github.com/containerd/containerd v1.7.13 abc"; fi ;;
     runsc*) echo "runsc version release-20260601.0" ;;
-    /opt/kata/bin/kata-runtime*) echo "kata-runtime : 3.32.0" ;;
+    /opt/kata/bin/kata-runtime*) if scen kata-version-fails; then echo "exec: no such file" >&2; exit 1; fi; echo "kata-runtime : 3.32.0" ;;
     sh*) cat >/dev/null ;;
     esac ;;
   esac ;;
 kind)
   case "$1" in
   version) echo "kind v0.23.0 go1.21.10 linux/amd64" ;;
-  get) if scen kind-has-name; then echo "${FAKE_NAME}"; else echo "No kind clusters found." >&2; fi ;;
-  create) while [[ "$1" != --kubeconfig ]]; do shift; done; echo "apiVersion: v1" >"$2" ;;
+  get) if scen kind-get-error; then echo "kind: cannot reach docker" >&2; exit 1; fi
+    if scen kind-has-name; then echo "${FAKE_NAME}"; else echo "No kind clusters found." >&2; fi ;;
+  create) if scen kind-create-fails; then echo "kind: node did not become ready" >&2; exit 1; fi
+    if scen kind-create-hang; then : >"${D}/marker"; sleep 30; fi
+    while [[ "$1" != --kubeconfig ]]; do shift; done; echo "apiVersion: v1" >"$2" ;;
   esac ;;
 curl)
   out="" url=""
@@ -84,7 +88,13 @@ helm)
   pull) while [[ "$1" != --destination ]]; do shift; done; : >"$2/kata-deploy-3.32.0.tgz"; printf 'Pulled: x\nDigest: %s\n' "${FAKE_KATA_DIGEST}" ;;
   get) printf 'kind: DaemonSet\nmetadata:\n  name: kata-deploy\n' ;;
   list) echo '[]' ;;
-  template) printf -- '---\nkind: ValidatingAdmissionPolicy\nmetadata:\n  name: wardyn-fake-policy\n# system:serviceaccount:wardyn:wardynd system:serviceaccount:agent-sandbox-system:agent-sandbox-controller\n---\nkind: ValidatingAdmissionPolicyBinding\nmetadata:\n  name: wardyn-fake-policy-binding\n' ;;
+  template) pols=(sandbox-pod-gate sandbox-pod-ungate keep-service keep-endpoints); ! scen vap-two || pols=(sandbox-pod-gate sandbox-pod-ungate)
+    for p in "${pols[@]}"; do
+      printf -- '---\nkind: ValidatingAdmissionPolicy\nmetadata:\n  name: wardyn-%s\n' "${p}"
+      [[ "${p}" != sandbox-pod-gate ]] || printf '# system:serviceaccount:wardyn:wardynd system:serviceaccount:agent-sandbox-system:agent-sandbox-controller\n'
+      printf -- '---\nkind: ValidatingAdmissionPolicyBinding\nmetadata:\n  name: wardyn-%s\n' "${p}"
+    done
+    ;;
   esac ;;
 kubectl)
   if [[ "$1" != --kubeconfig || "$(basename "$2")" != admin.kubeconfig || "$3" != --context || "$4" != "kind-${FAKE_NAME}" ]]; then
@@ -93,7 +103,8 @@ kubectl)
   shift 4
   case "$*" in
   "version --client -o json") echo '{"clientVersion":{"gitVersion":"v1.30.1"}}' ;;
-  "version -o json") echo '{"clientVersion":{"gitVersion":"v1.30.1"},"serverVersion":{"gitVersion":"v1.30.0"}}' ;;
+  "version -o json") echo "WARNING: version difference between client (1.30) and server (1.29)" >&2
+    echo '{"clientVersion":{"gitVersion":"v1.30.1"},"serverVersion":{"gitVersion":"v1.30.0"}}' ;;
   "config current-context") echo "kind-${FAKE_NAME}" ;;
   "config view --minify -o jsonpath={.clusters[0].cluster.server}") echo https://127.0.0.1:34567 ;;
   "config view --raw --minify --flatten -o json") echo '{"apiVersion":"v1","kind":"Config","clusters":[{"name":"c","cluster":{"server":"https://127.0.0.1:34567","certificate-authority-data":"ZmFrZQ=="}}],"users":[{"name":"admin","user":{}}],"contexts":[{"name":"x","context":{"cluster":"c","user":"admin"}}],"current-context":"x"}' ;;
@@ -104,7 +115,7 @@ kubectl)
       doc="$(cat)"
       if scen exists && grep -q 'kind: ValidatingAdmissionPolicy$' <<<"${doc}"; then
         echo "EXISTS-RETURNED" >>"${D}/log"
-        echo 'Error from server (AlreadyExists): error when creating "STDIN": validatingadmissionpolicies.admissionregistration.k8s.io "wardyn-fake-policy" already exists' >&2; exit 1
+        echo 'Error from server (AlreadyExists): error when creating "STDIN": validatingadmissionpolicies.admissionregistration.k8s.io "wardyn-sandbox-pod-gate" already exists' >&2; exit 1
       fi
       awk '/^---/{if(k!="")print k "\t" n; k="";n=""} /^kind:/{k=$2} /name:/&&n==""{s=$0; sub(/.*name: */,"",s); sub(/[,} ].*/,"",s); n=s} END{if(k!="")print k "\t" n}' <<<"${doc}" | items ;;
     *"calico.yaml"*) printf 'ConfigMap\tcalico-config\n' | items ;;
@@ -120,9 +131,10 @@ kubectl)
   *observedGeneration*) echo 1 ;;
   *expressionWarnings*) echo ;;
   "-n agent-sandbox-system get deployment"*) printf '%s' "${FAKE_CONTROLLER_IMAGE}" ;;
-  *"get pod qual-kata-proof"*) if scen kata-boot-fail; then echo Pending; else echo Succeeded; fi ;;
+  *"get pod qual-kata-proof"*) if scen kata-boot-fail || scen kata-events-other-pod; then echo Pending; else echo Succeeded; fi ;;
   *"get pod"*) echo Succeeded ;;
-  *"get events"*) echo '{"items":[{"reason":"FailedCreatePodSandBox","message":"Failed to create pod sandbox: failed to create shim task: qemu-system-x86_64: failed to boot the VM: could not access /dev/kvm"}]}' ;;
+  *"get events"*) who=qual-kata-proof; ! scen kata-events-other-pod || who=some-other-pod
+    jq -nc --arg w "${who}" '{items: [{involvedObject: {name: $w}, reason: "FailedCreatePodSandBox", message: "Failed to create pod sandbox: failed to create shim task: qemu-system-x86_64: failed to boot the VM: could not access /dev/kvm"}]}' ;;
   *"get runtimeclass"*) echo "kind: RuntimeClass" ;;
   *"logs qual-gvisor-proof"*) echo "[    0.000000] Starting gVisor..." ;;
   *"logs qual-kata-proof"*) echo "6.12.0-kata" ;;
@@ -148,12 +160,18 @@ make)
     if scen stray-file; then echo x >stray.txt; fi
     if scen commit; then git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m moved; fi
     if scen images-header-only; then head -n1 "${QUAL_EVIDENCE_DIR}/images.tsv" >"${QUAL_EVIDENCE_DIR}/images.hdr"; mv "${QUAL_EVIDENCE_DIR}/images.hdr" "${QUAL_EVIDENCE_DIR}/images.tsv"; fi
+    if scen images-four-rows && [[ ! -e "${D}/fourrows" ]]; then
+      : >"${D}/fourrows"
+      printf 'wardyn/extra:qual-%s\t%s' "${FAKE_SHA12}" "$(imgid extra)" >>"${QUAL_EVIDENCE_DIR}/images.tsv"
+      for _ in 1 2 3; do printf '\t%s' "$(imgid extra)" >>"${QUAL_EVIDENCE_DIR}/images.tsv"; done; echo >>"${QUAL_EVIDENCE_DIR}/images.tsv"
+    fi
+    if scen sleep-pass; then echo "$$" >"${D}/marker.pid"; : >"${D}/marker"; sleep 30; fi
     if scen mem-drop; then printf 'MemAvailable: 3145728 kB\n' >"${QUAL_MEMINFO}"; sleep 30; fi ;;
   esac ;;
 go)
   case " $* " in
   *" env GOMODCACHE "*) echo /nonexistent ;;
-  *' -run ^$ '*) ;;
+  *' -run ^$ '*) if scen mem-drop-compile; then printf 'MemAvailable: 3145728 kB\n' >"${QUAL_MEMINFO}"; sleep 30; fi ;;
   *TestMoveState_K8sExportImport*) for t in TestMoveState_K8sExportImport TestMoveImport_WritesOnlyBeneathRoots TestMoveImport_ProxyPolicyDenyAllUntilRevive; do pass_event "${MOVE}" "${t}"; done ;;
   *TestConformanceK8sKata*) if scen kata-json-missing; then rm -f "${QUAL_EVIDENCE_DIR}/CC3/kata/test-output.json"; else pass_event "${CONF}" TestConformanceK8sKata; fi ;;
   esac ;;
@@ -199,20 +217,21 @@ KATA_DIGEST="$(sed -n 's/^KATA_DIGEST="\(.*\)"$/\1/p' "${ROOT}/scripts/kind-agen
 [[ -n "${CONTROLLER_IMAGE}" && "${KATA_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "could not read the controller pin or the kata digest"
 
 # ── running one case ─────────────────────────────────────────────────────────
-c="" RC=0 MEM_KB=20971520 LOAD1=0.50 OPTIN=1 EXTRA=()
+c="" RC=0 MEM_KB=20971520 LOAD1=0.50 OPTIN=1 PRE_EVIDENCE=0 EXTRA=()
 run_case() { # <dir name> <scenarios>  (EXTRA, MEM_KB, LOAD1, OPTIN are read, then reset)
   c="${T}/$1"; local scen="$2"
   rm -rf "${c}"; mkdir -p "${c}/tmp"; cp -a "${TPL}" "${c}/repo"; : >"${c}/log"
-  printf 'MemAvailable: %s kB\n' "${MEM_KB}" >"${c}/meminfo"; printf '%s 0.40 0.30 1/100 123\n' "${LOAD1}" >"${c}/loadavg"
+  printf 'MemAvailable: %s kB\n' "${MEM_KB}" >"${c}/meminfo"; if [[ "${LOAD1}" == EMPTY ]]; then : >"${c}/loadavg"; else printf '%s 0.40 0.30 1/100 123\n' "${LOAD1}" >"${c}/loadavg"; fi
+  if [[ "${PRE_EVIDENCE}" == 1 ]]; then mkdir -p "${c}/evidence"; echo PASS >"${c}/evidence/RESULT"; fi
   local optin=()
   [[ "${OPTIN}" != 1 ]] || optin=(WARDYN_TEST_AGENT_SANDBOX_QUAL=1)
   RC=0
-  (cd "${c}/repo" && env HOME="${HOME_T}" TMPDIR="${c}/tmp" PATH="${BIN}:${PATH}" FAKE_DIR="${c}" FAKE_SCEN="${scen}" FAKE_NAME="${NAME}" \
+  (cd "${c}/repo" && env HOME="${HOME_T}" TMPDIR="${c}/tmp" PATH="${BIN}:${PATH}" FAKE_DIR="${c}" FAKE_SCEN="${scen}" FAKE_NAME="${NAME}" FAKE_SHA12="${SHA12}" \
     FAKE_CONTROLLER_IMAGE="${CONTROLLER_IMAGE}" FAKE_KATA_DIGEST="${KATA_DIGEST}" QUAL_EVIDENCE_DIR="${c}/evidence" \
     QUAL_MEMINFO="${c}/meminfo" QUAL_LOADAVG="${c}/loadavg" QUAL_DEVICES="/dev/null /dev/zero /dev/full" \
     QUAL_POLL_SECS=1 QUAL_POD_WAIT=2 QUAL_WATCH_SECS=1 DOCKER_HOST=unix:///nonexistent-qual.sock \
     ${optin[@]+"${optin[@]}"} ${EXTRA[@]+"${EXTRA[@]}"} bash scripts/kind-agent-sandbox-qual.sh >"${c}/out" 2>"${c}/err") || RC=$?
-  MEM_KB=20971520 LOAD1=0.50 OPTIN=1 EXTRA=()
+  MEM_KB=20971520 LOAD1=0.50 OPTIN=1 PRE_EVIDENCE=0 EXTRA=()
 }
 want_rc() { [[ "${RC}" == "$1" ]] || { echo "--- out" >&2; tail -n 15 "${c}/out" >&2; echo "--- err" >&2; tail -n 15 "${c}/err" >&2; fail "$2: exit ${RC}, wanted $1"; }; }
 tool_lines() { awk -F'\t' -v t="$1" '$1 == t' "${c}/log"; }
@@ -285,14 +304,14 @@ passed f "every kubectl call carries its own kubeconfig and context; no logged K
 
 # (g) an admission policy already exists
 run_case g "exists"
-want_rc 2 "(g)"; grep -q 'wardyn-fake-policy' "${c}/err" || fail "(g): the message does not name the policy"
+want_rc 2 "(g)"; grep -q 'wardyn-sandbox-pod-gate' "${c}/err" || fail "(g): the message does not name the policy"
 at="$(grep -n '^EXISTS-RETURNED' "${c}/log" | head -n1 | cut -d: -f1)"
 [[ -n "${at}" ]] || fail "(g): the fake never returned AlreadyExists"
 after="$(tail -n +"$((at + 1))" "${c}/log")"
 [[ -z "$(awk -F'\t' '$1 == "kubectl" && $2 ~ / (apply|patch|replace|edit|label|annotate|taint|delete)( |$)/' <<<"${after}")" ]] || fail "(g): a changing kubectl call followed AlreadyExists"
 ! grep -q 'wardyn-fake-policy' <<<"${after}" || fail "(g): a call touched the policy after AlreadyExists"
 grep -qE "^kind	delete cluster --name ${NAME} --kubeconfig .*/admin\.kubeconfig	" <<<"${after}" || fail "(g): the cluster was not deleted with its own kubeconfig"
-[[ "$(grep -c '^docker	ps -q --no-trunc' "${c}/log")" -ge 2 ]] || fail "(g): the container ids were not compared before the delete"
+[[ "$(grep -c '^docker	ps -aq --no-trunc' "${c}/log")" -ge 2 ]] || fail "(g): the container ids were not compared before the delete"
 passed g "AlreadyExists: rc 2, the object named, no further change, the cluster deleted with its own kubeconfig after the ids matched"
 
 # (h) a different container id at teardown
@@ -367,5 +386,160 @@ run_case o "mem-drop"
 want_rc 1 "(o)"; want_result ABORTED-MEMORY "(o)"
 [[ -n "$(awk -F'\t' '$1 == "kind" && $2 ~ /^delete cluster/' "${c}/log")" ]] || fail "(o): the cluster was not torn down after the abort"
 passed o "available memory below the abort floor: the pass is killed, ABORTED-MEMORY, rc 1, teardown ran"
+
+# (o2) the watchdog covers the compile too: no later step starts
+started=${SECONDS}
+run_case o2 "mem-drop-compile"
+((SECONDS - started < 25)) || fail "(o2): the run took $((SECONDS - started)) s: the watchdog did not kill the compile"
+want_rc 1 "(o2)"; want_result ABORTED-MEMORY "(o2)"
+[[ -z "$(awk -F'\t' '($1 == "kind" && $2 ~ /^(create|delete)/) || $1 == "make" || ($1 == "docker" && $2 ~ /^build/)' "${c}/log")" ]] || fail "(o2): a step after the abort started"
+passed o2 "memory below the floor during the compile: the compile is killed, ABORTED-MEMORY, and no cluster is made"
+
+# (p) a signal kills the running pass, then tears down; (p2) the same during the cluster create
+bg_signal() { # <dir> <scenarios>: starts the script, waits for the fake's marker, sends TERM, waits for exit
+  c="${T}/$1"; local scen="$2" pid i
+  rm -rf "${c}"; mkdir -p "${c}/tmp"; cp -a "${TPL}" "${c}/repo"; : >"${c}/log"
+  printf 'MemAvailable: 20971520 kB\n' >"${c}/meminfo"; printf '0.50 0.40 0.30 1/100 123\n' >"${c}/loadavg"
+  (cd "${c}/repo" && exec env HOME="${HOME_T}" TMPDIR="${c}/tmp" PATH="${BIN}:${PATH}" FAKE_DIR="${c}" FAKE_SCEN="${scen}" FAKE_NAME="${NAME}" FAKE_SHA12="${SHA12}" \
+    FAKE_CONTROLLER_IMAGE="${CONTROLLER_IMAGE}" FAKE_KATA_DIGEST="${KATA_DIGEST}" QUAL_EVIDENCE_DIR="${c}/evidence" \
+    QUAL_MEMINFO="${c}/meminfo" QUAL_LOADAVG="${c}/loadavg" QUAL_DEVICES="/dev/null /dev/zero /dev/full" QUAL_KILL_GRACE=3 \
+    QUAL_POLL_SECS=1 QUAL_POD_WAIT=2 QUAL_WATCH_SECS=1 DOCKER_HOST=unix:///nonexistent-qual.sock WARDYN_TEST_AGENT_SANDBOX_QUAL=1 \
+    bash scripts/kind-agent-sandbox-qual.sh >"${c}/out" 2>"${c}/err") &
+  pid=$!
+  for i in $(seq 100); do [[ -e "${c}/marker" ]] && break; sleep 0.2; done
+  [[ -e "${c}/marker" ]] || { kill "${pid}" 2>/dev/null; fail "$1: the fake step never started"; }
+  kill -TERM "${pid}"
+  started=${SECONDS}; RC=0; wait "${pid}" || RC=$?
+  ((SECONDS - started < 25)) || fail "$1: the script took $((SECONDS - started)) s to stop"
+}
+bg_signal p "sleep-pass"
+[[ "${RC}" == 143 ]] || fail "(p): exit ${RC}, wanted 143"
+sleep 0.5
+! kill -0 "$(cat "${c}/marker.pid")" 2>/dev/null || { kill -KILL "$(cat "${c}/marker.pid")" 2>/dev/null; fail "(p): the running pass is still alive"; }
+[[ -n "$(awk -F'\t' '$1 == "kind" && $2 ~ /^delete cluster/' "${c}/log")" ]] || fail "(p): the cluster was not torn down"
+passed p "TERM during a pass: the pass's process group is killed, the cluster is torn down, rc 143"
+bg_signal p2 "kind-create-hang"
+[[ "${RC}" == 143 ]] || fail "(p2): exit ${RC}, wanted 143"
+[[ -n "$(awk -F'\t' '$1 == "kind" && $2 ~ /^delete cluster/' "${c}/log")" ]] || fail "(p2): the half-made cluster was not torn down"
+passed p2 "TERM during kind create: the cluster is torn down by name and rc is 143"
+
+# (q) a create that fails with nodes left over still tears them down
+run_case q "kind-create-fails"
+want_rc 2 "(q)"
+[[ -n "$(awk -F'\t' '$1 == "kind" && $2 ~ /^delete cluster/' "${c}/log")" ]] || fail "(q): the nodes left by the failed create were not deleted"
+passed q "a failed kind create: rc 2 and the leftover nodes are deleted"
+
+# (r) a fourth image row fails (the other row predicates all hold for it)
+run_case r "images-four-rows"
+want_rc 1 "(r)"; result_has 'images.tsv has 4 image rows' "(r)"
+passed r "a four-row images.tsv writes FAIL"
+
+# (s) another pod's boot-failure events are not the Kata pod's: not outcome B
+run_case s "kata-events-other-pod"
+want_rc 2 "(s)"
+passed s "boot-failure events of another object do not make outcome B"
+
+# (t) a calico.yaml that does not match its pin is never created
+run_case t "sha-bad"
+want_rc 2 "(t)"
+[[ -z "$(awk -F'\t' '$1 == "kubectl" && $2 ~ /create/ && $2 ~ /calico/' "${c}/log")" ]] || fail "(t): a manifest that failed its sha256 was created"
+passed t "a manifest that fails its pinned sha256: rc 2, nothing is created from it"
+
+# (u) kind or docker erroring is not "no cluster"; an unreadable load average is not "no load"; a used bundle dir is refused
+run_case u1 "kind-get-error"
+want_rc 2 "(u1)"
+[[ -z "$(awk -F'\t' '$1 == "kind" && $2 ~ /^(create|delete)/' "${c}/log")" ]] || fail "(u1): a kind create or delete was called"
+LOAD1=EMPTY run_case u2 ""
+want_rc 75 "(u2)"; want_no_log '^(docker|kind|kubectl)$' "(u2)"
+PRE_EVIDENCE=1
+run_case u3 ""
+want_rc 2 "(u3)"; want_result PASS "(u3)"
+[[ -z "$(awk -F'\t' '($1 == "kind" && $2 ~ /^create/) || $1 == "make" || $1 == "go"' "${c}/log")" ]] || fail "(u3): a step ran in a used bundle dir"
+passed u "a failing kind get, an empty load field, and a non-empty bundle dir each refuse before anything is made"
+
+# (w) a Kata version that cannot be read fails the run; (x) a containerd major with no known table is refused
+run_case w "kata-version-fails"
+want_rc 2 "(w)"; [[ "$(cat "${c}/evidence/RESULT" 2>/dev/null)" != PASS ]] || fail "(w): RESULT is PASS"
+run_case x "containerd-3"
+want_rc 2 "(x)"; grep -q 'containerd major 3' "${c}/err" || fail "(x): the refusal does not name the containerd major"
+passed w "an unreadable kata-runtime version: rc 2, no PASS; an unknown containerd major: rc 2"
+
+# (y) an image tag is queued for removal only after its build succeeded
+run_case y "cc-build-fails"
+want_rc 2 "(y)"
+rmi="$(awk -F'\t' '$1 == "docker" && $2 ~ /^rmi /' "${c}/log")"
+[[ -n "${rmi}" && "${rmi}" != *agent-claude-code* && "${rmi}" == *wardyn-proxy* ]] || fail "(y): docker rmi should name the two built tags only: ${rmi}"
+passed y "a failed build's tag is not removed; the two built tags are"
+
+# (z) the chart renders two policies, not four: FAIL naming the missing ones
+run_case z "vap-two"
+want_rc 1 "(z)"; result_has 'ValidatingAdmissionPolicy row named <release>-keep-service' "(z)"
+passed z "two of the four policies created: FAIL naming the missing policy"
+
+# (v) the suite pass carries -count=1
+suite="$(awk -F'\t' '$1 == "make" && $2 ~ /test-conformance-k8s/' "${T}/base/log")"
+[[ -n "${suite}" && -z "$(awk -F'\t' '$16 !~ /-count=1/' <<<"${suite}")" ]] || fail "(v): a suite pass lacks -count=1 in GOFLAGS"
+passed v "the suite passes run with -count=1"
+
+# ── the bundle, read the way the release evidence check reads it ─────────────
+# MUST MATCH sandbox-ga-evidence.sh, bundle_checks and version_checks (head.txt, cluster.txt, images.tsv, created.tsv
+# and versions/). It returns 0 when every one of those readers is satisfied, else prints each miss.
+bundle_formats() { # <bundle> <sha> <tree>
+  local b=$1 commit=$2 tree=$3 hs ht nodes nm rows cnt img line id name c want sha12=${2:0:12} miss=0 f got
+  m() { echo "format: $*"; miss=1; }
+  read -r hs ht _ < <(tr '\n' ' ' <"${b}/head.txt" 2>/dev/null) || true
+  [[ "${hs:-}" == "${commit}" ]] || m "head.txt sha '${hs:-missing}' is not the commit"
+  [[ "${ht:-}" == "${tree}" ]] || m "head.txt tree '${ht:-missing}' is not the tree"
+  nodes="$(sed -n 's/^node: \([^[:space:]]\{1,\}\)$/\1/p' "${b}/cluster.txt" 2>/dev/null | sort -u)"
+  nm="wardyn-sandbox-qual-${commit:0:8}"
+  [[ "${nodes}" == "$(printf '%s\n' "${nm}-control-plane" "${nm}-worker" "${nm}-worker2" | sort)" ]] || m "cluster.txt nodes are not the three nodes of ${nm}"
+  rows="$(tail -n +2 "${b}/images.tsv" | sed '/^$/d')"; cnt="$(grep -c . <<<"${rows}")"; [[ -n "${rows}" ]] || cnt=0
+  [[ "${cnt}" == 3 ]] || m "images.tsv has ${cnt} image rows, want 3"
+  for img in wardyn/wardyn-proxy wardyn/conformance-agent wardyn/agent-claude-code; do
+    line="$(awk -F'\t' -v i="${img}" 'index($1, i ":") == 1' <<<"${rows}")"
+    if [[ -z "${line}" || "$(grep -c . <<<"${line}")" != 1 ]]; then m "images.tsv has no single row for ${img}"; continue; fi
+    [[ "$(cut -f1 <<<"${line}")" == "${img}:qual-${sha12}" ]] || m "images.tsv: ${img} is not tagged qual-${sha12}"
+    id="$(cut -f2 <<<"${line}")"
+    [[ "${id}" =~ ^sha256:[0-9a-f]{64}$ ]] || m "images.tsv: ${img} id '${id}' is not sha256:<64 hex>"
+    while IFS= read -r name; do
+      [[ -n "${name}" ]] || continue
+      c="$(awk -F'\t' -v n="${name}" 'NR == 1 { for (i = 3; i <= NF; i++) if ($i == n) col = i } END { print col + 0 }' "${b}/images.tsv")"
+      if [[ "${c}" == 0 ]]; then m "images.tsv has no column for node ${name}"; continue; fi
+      want="$(cut -f"${c}" <<<"${line}")"; [[ "${want}" == "${id}" ]] || m "images.tsv: ${img} on ${name} has '${want}', not ${id}"
+    done <<<"${nodes}"
+  done
+  rows="$(tail -n +2 "${b}/created.tsv" | sed '/^$/d')"
+  [[ -z "$(awk -F'\t' 'NF < 4 || $4 == "" { print NR }' <<<"${rows}")" ]] || m "created.tsv: a row has no UID"
+  for want in "RuntimeClass wardyn-qual-gvisor" "RuntimeClass wardyn-qual-kata" "Namespace wardyn-conformance"; do
+    awk -F'\t' -v k="${want%% *}" -v n="${want#* }" '$1 == k && $3 == n { f = 1 } END { exit !f }' <<<"${rows}" || m "created.tsv has no ${want} row"
+  done
+  for want in sandbox-pod-gate sandbox-pod-ungate keep-service keep-endpoints; do
+    awk -F'\t' -v p="${want}" '$1 == "ValidatingAdmissionPolicy" && ($3 == p || (length($3) > length(p) && substr($3, length($3) - length(p)) == "-" p)) { f = 1 } END { exit !f }' <<<"${rows}" \
+      || m "created.tsv has no ValidatingAdmissionPolicy row named <release>-${want}"
+  done
+  f="${b}/versions"
+  got="$(awk 'NR == 1 { print $2 }' "${f}/kind-version.txt" 2>/dev/null)"; [[ -n "${got}" ]] || m "versions/kind-version.txt has no kind version"
+  got="$(jq -r '.serverVersion.gitVersion // empty' "${f}/kubectl-version.json" 2>/dev/null)"; [[ -n "${got}" ]] || m "versions/kubectl-version.json is not JSON with a server version"
+  got="$(grep -oE 'release-[0-9]{8}' "${f}/runsc-version.txt" 2>/dev/null | head -n 1)"; [[ -n "${got}" ]] || m "versions/runsc-version.txt has no release-YYYYMMDD"
+  got="$(grep -E '^kata-runtime' "${f}/kata-runtime-version.txt" 2>/dev/null | head -n 1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)"; [[ -n "${got}" ]] || m "versions/kata-runtime-version.txt has no kata-runtime version"
+  return "${miss}"
+}
+TREE_T="$(git -C "${TPL}" rev-parse 'HEAD^{tree}')"
+bundle_formats "${T}/base/evidence" "${SHA}" "${TREE_T}" || fail "a bundle the script wrote does not satisfy the release evidence readers"
+# The readers have teeth: each of the old shapes, and the stderr in the JSON, is a miss.
+mut() { rm -rf "${T}/mut"; cp -a "${T}/base/evidence" "${T}/mut"; }
+mut; grep -v 'keep-endpoints' "${T}/base/evidence/created.tsv" >"${T}/mut/created.tsv"
+! bundle_formats "${T}/mut" "${SHA}" "${TREE_T}" >/dev/null || fail "format: a bundle with three of the four policies was accepted"
+mut; sed -i 's/-worker2/-worker3/' "${T}/mut/cluster.txt"
+! bundle_formats "${T}/mut" "${SHA}" "${TREE_T}" >/dev/null || fail "format: wrong node names in cluster.txt were accepted"
+mut; printf 'sha=%s\ntree=%s\n' "${SHA}" "${TREE_T}" >"${T}/mut/head.txt"
+! bundle_formats "${T}/mut" "${SHA}" "${TREE_T}" >/dev/null || fail "format: sha=/tree= in head.txt was accepted"
+mut; sed -i '1s/.*/image\ttag\tdocker_id\tcrictl:a\tcrictl:b\tcrictl:c/' "${T}/mut/images.tsv"
+! bundle_formats "${T}/mut" "${SHA}" "${TREE_T}" >/dev/null || fail "format: the old images.tsv header was accepted"
+mut; awk 'NR == 2' "${T}/mut/images.tsv" >>"${T}/mut/images.tsv"
+! bundle_formats "${T}/mut" "${SHA}" "${TREE_T}" >/dev/null || fail "format: a fourth image row was accepted"
+mut; { echo "WARNING: version difference"; cat "${T}/mut/versions/kubectl-version.json"; } >"${T}/mut/kv" && mv "${T}/mut/kv" "${T}/mut/versions/kubectl-version.json"
+! bundle_formats "${T}/mut" "${SHA}" "${TREE_T}" >/dev/null || fail "format: a stderr warning inside kubectl-version.json was accepted"
+passed formats "the bundle satisfies the release evidence readers, and each of the old shapes is a miss"
 
 echo "test-kind-agent-sandbox-qual: all cases passed"

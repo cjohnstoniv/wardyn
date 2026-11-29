@@ -29,7 +29,14 @@ cd "${ROOT}"
 # shellcheck source=scripts/lib/common.sh
 . "${ROOT}/scripts/lib/common.sh"
 
-say() { printf 'qual: %s\n' "$*"; }
+# abort_if: once the watchdog has seen memory below the floor, no later step starts.
+abort_if() {
+  [[ -e "${STATE:-/nonexistent}/aborted" ]] || return 0
+  [[ ! -d "${BUNDLE:-}" ]] || echo ABORTED-MEMORY >"${BUNDLE}/RESULT"
+  echo "qual: the memory watchdog stopped the run (available memory fell below ${ABORT_GB} GB)" >&2
+  exit 1
+}
+say() { abort_if; printf 'qual: %s\n' "$*"; }
 # refuse: a refusal or setup error (exit 2). Never call it inside $( ... ): that exits the subshell only.
 refuse() { printf 'qual: REFUSED: %s\n' "$*" >&2; exit 2; }
 
@@ -54,12 +61,25 @@ MEMINFO="${QUAL_MEMINFO:-/proc/meminfo}" LOADAVG="${QUAL_LOADAVG:-/proc/loadavg}
 POLL="${QUAL_POLL_SECS:-3}" POD_WAIT="${QUAL_POD_WAIT:-240}"
 NS="wardyn-conformance"
 CI=".github/workflows/ci.yml" NIGHTLY=".github/workflows/nightly.yml"
-keep_state=0 created=0 outcome_b=0 built_tags=() fails=() NODES=() LEDGER_IDS="" WATCH_PID=""
+keep_state=0 created=0 ledger_pending=0 outcome_b=0 built_tags=() fails=() NODES=() LEDGER_IDS="" WATCH_PID=""
 
 # ── 15. teardown, from the trap, only when this process made the cluster ─────
+# kill_tracked: stop the process group of the step now running (recorded by `tracked`): TERM, a grace period, KILL.
+kill_tracked() {
+  local pg t=0
+  [[ -s "${STATE}/pgid" ]] || return 0
+  pg="$(cat "${STATE}/pgid")"
+  kill -TERM -- "-${pg}" 2>/dev/null
+  while kill -0 -- "-${pg}" 2>/dev/null && ((t < ${QUAL_KILL_GRACE:-5})); do sleep 1; t=$((t + 1)); done
+  kill -KILL -- "-${pg}" 2>/dev/null
+  return 0
+}
 teardown() {
   local now
-  now="$(docker ps -q --no-trunc --filter "label=io.x-k8s.kind.cluster=${NAME}" | sort)"
+  # -a: a stopped or OOM-killed node still carries the label and is still removed.
+  now="$(docker ps -aq --no-trunc --filter "label=io.x-k8s.kind.cluster=${NAME}" | sort)" || { echo "qual: teardown: docker ps failed; deleting nothing" >&2; return 1; }
+  # A create that did not finish: step 4 saw no container with this label, so what carries it now is this run's.
+  [[ "${ledger_pending}" != 1 ]] || LEDGER_IDS="${now}"
   if [[ "${now}" != "${LEDGER_IDS}" ]]; then
     printf 'qual: teardown REFUSED: the containers now labelled for %s are [%s], the ledger has [%s]; deleting nothing\n' \
       "${NAME}" "$(tr '\n' ' ' <<<"${now}")" "$(tr '\n' ' ' <<<"${LEDGER_IDS}")" >&2
@@ -77,6 +97,7 @@ on_exit() {
   local rc=$?
   trap - EXIT INT TERM
   [[ -z "${WATCH_PID}" ]] || kill "${WATCH_PID}" 2>/dev/null
+  kill_tracked
   local keep=0
   if [[ "${created}" == 1 ]]; then teardown || { keep=1; [[ "${rc}" != 0 ]] || rc=1; }; fi
   # Only the three tags this run built, and only those.
@@ -93,6 +114,7 @@ avail_kb() { awk '/^MemAvailable:/{print $2}' "${MEMINFO}"; }
 check_resources() {
   local kb load
   kb="$(avail_kb)"; load="$(awk '{print $1}' "${LOADAVG}")"
+  [[ -n "${load}" ]] || { echo "qual: the load average could not be read from ${LOADAVG}; nothing was made" >&2; exit 75; }
   if [[ -z "${kb}" ]] || ((kb < MIN_GB * 1048576)); then
     echo "qual: only ${kb:-0} kB of memory available, ${MIN_GB} GB needed; nothing was made" >&2; exit 75
   fi
@@ -113,6 +135,7 @@ NAME="wardyn-sandbox-qual-${SHA:0:8}"
 # kubectl is asked for its client version only, and still carries the kubeconfig and context flags.
 KIND_V="$(kind version | awk '{print $2}')"
 KUBECTL_V="$(kubectl --kubeconfig "${ADMIN_KC}" --context "kind-${NAME}" version --client -o json | jq -r .clientVersion.gitVersion)"
+# No cluster is reached by this helm call, nor by `helm pull` and `helm template` below: they read no kubeconfig.
 HELM_V="$(helm version --template '{{.Version}}')"
 DOCKER_V="$(docker version -f '{{.Server.Version}}')"
 ver_ge "${KIND_V}" v0.23.0 || refuse "kind ${KIND_V} is older than v0.23.0"
@@ -126,16 +149,22 @@ done
 # ── 4. head and name ─────────────────────────────────────────────────────────
 [[ -z "$(git status --porcelain)" ]] || refuse "the worktree is not clean (git status --porcelain is not empty)"
 TREE="$(git rev-parse 'HEAD^{tree}')"
-if kind get clusters 2>/dev/null | grep -qxF "${NAME}" || [[ -n "$(docker ps -aq --filter "label=io.x-k8s.kind.cluster=${NAME}")" ]]; then
+# An error from kind or docker is not "none": the check would pass over a cluster it could not see.
+clusters="$(kind get clusters 2>"${STATE}/kind-get.err")" || refuse "kind get clusters failed: $(head -n2 "${STATE}/kind-get.err")"
+leftover="$(docker ps -aq --filter "label=io.x-k8s.kind.cluster=${NAME}")" || refuse "docker ps failed while looking for an earlier ${NAME}"
+if grep -qxF "${NAME}" <<<"${clusters}" || [[ -n "${leftover}" ]]; then
   printf 'qual: REFUSED: a cluster or container named %s exists from an earlier run; this run never reuses or deletes it.\nqual: delete it by hand: kind delete cluster --name %s --kubeconfig %s\n' \
     "${NAME}" "${NAME}" "${ADMIN_KC}" >&2
   keep_state=1; exit 2
 fi
 BUNDLE="${QUAL_EVIDENCE_DIR:-${ROOT}/local/evidence/agent-sandbox-qual/${SHA}-$(date -u +%Y%m%dT%H%M%SZ)}"
+# A bundle is one run's: an earlier RESULT or file in the directory would be read as this run's.
+[[ ! -d "${BUNDLE}" || -z "$(ls -A "${BUNDLE}")" ]] || refuse "${BUNDLE} exists and is not empty"
 mkdir -p "${BUNDLE}/versions" || refuse "cannot make ${BUNDLE}"
+ERRLOG="${BUNDLE}/stderr.txt"
 NODES=("${NAME}-control-plane" "${NAME}-worker" "${NAME}-worker2")
 PROXY_IMG="wardyn/wardyn-proxy:qual-${SHA12}" CONF_IMG="wardyn/conformance-agent:qual-${SHA12}" CC_IMG="wardyn/agent-claude-code:qual-${SHA12}"
-printf 'sha=%s\ntree=%s\n' "${SHA}" "${TREE}" >"${BUNDLE}/head.txt"
+printf '%s %s\n' "${SHA}" "${TREE}" >"${BUNDLE}/head.txt"
 {
   printf 'kind=%s\nkubectl=%s\nhelm=%s\ndocker=%s\nkernel=%s\nnested=%s\n' "${KIND_V}" "${KUBECTL_V}" "${HELM_V}" "${DOCKER_V}" "$(uname -r)" "${nested:-unknown}"
   printf 'devices=%s\n' "${QUAL_DEVICES:-/dev/kvm /dev/vhost-vsock /dev/vhost-net}"
@@ -159,6 +188,10 @@ SP='[[:space:]]'
 CONTROLLER_IMAGE="$(one 'AGENT_SANDBOX_CONTROLLER_IMAGE pin' "^${SP}+AGENT_SANDBOX_CONTROLLER_IMAGE:${SP}+([^[:space:]]+)${SP}*\$")" || exit 2
 NODE_IMAGE="$(one 'node_image pin' "^${SP}+node_image:${SP}+([^[:space:]]+)${SP}*\$")" || exit 2
 CALICO_URL="$(one 'Calico manifest' "kubectl apply -f (https://raw\.githubusercontent\.com/projectcalico/calico/v[0-9.]+/manifests/calico\.yaml)")" || exit 2
+# The manifest ci.yml applies by version only; here it is pinned by content too. The version must be ci.yml's.
+CALICO_VERSION="v3.28.0" CALICO_SHA256="93e7f39c3f93f9dc67ee2386aa7240d8d13ff62e54535a2f5f6432e8c6c0f24f"
+[[ "${CALICO_URL}" == "https://raw.githubusercontent.com/projectcalico/calico/${CALICO_VERSION}/manifests/calico.yaml" ]] \
+  || refuse "ci.yml applies ${CALICO_URL}, not Calico ${CALICO_VERSION}: update CALICO_VERSION and CALICO_SHA256 with it"
 SUITE_TIMEOUT="$(one 'CONFORMANCE_K8S_TIMEOUT' "make test-conformance-k8s CONFORMANCE_K8S_TIMEOUT=([0-9]+m)")" || exit 2
 MOVE_TIMEOUT="$(one 'move step -timeout' "go test -tags k8s -json -timeout ([0-9hms]+) -run '\^\(TestMoveState_K8sExportImport")" || exit 2
 [[ "$(grep -cE "^      - name: Fetch agent-sandbox v[0-9.]+ " <<<"${BLOCK}")" == 1 ]] || refuse "${BLOCK_FROM}: expected exactly one Fetch agent-sandbox step"
@@ -180,7 +213,7 @@ KATA_DIGEST="sha256:1dd6588beb6fc76dbdc429c4b4c2e316971630a6486ff91ae585b92ea541
 CHART_VALUES=(--set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true
   --set serviceAccount.automount=true --set k8s.enabled=true --set "k8s.proxyImage=${PROXY_IMG}")
 {
-  printf 'controller_image=%s\nnode_image=%s\ncalico_url=%s\nsuite_timeout=%s\nmove_timeout=%s\n' "${CONTROLLER_IMAGE}" "${NODE_IMAGE}" "${CALICO_URL}" "${SUITE_TIMEOUT}" "${MOVE_TIMEOUT}"
+  printf 'controller_image=%s\nnode_image=%s\ncalico_url=%s\ncalico_sha256=%s\nsuite_timeout=%s\nmove_timeout=%s\n' "${CONTROLLER_IMAGE}" "${NODE_IMAGE}" "${CALICO_URL}" "${CALICO_SHA256}" "${SUITE_TIMEOUT}" "${MOVE_TIMEOUT}"
   printf 'agent_sandbox_url=%s\nagent_sandbox_sha256=%s\nrunsc_release=%s\nrunsc_sha512=%s\nrunsc_shim_sha512=%s\n' "${AS_URL}" "${AS_SHA256}" "${RUNSC_RELEASE}" "${RUNSC_SHA512}" "${RUNSC_SHIM_SHA512}"
   printf 'kata_chart=%s\nkata_version=%s\nkata_digest=%s\n' "${KATA_CHART}" "${KATA_VERSION}" "${KATA_DIGEST}"
 } >"${BUNDLE}/pins.txt"
@@ -188,25 +221,7 @@ TESTS_SENTINEL_EXTRA="TestAgentSandboxRuntimeIsReal"
 MOVE_CASES=(TestMoveState_K8sExportImport TestMoveImport_WritesOnlyBeneathRoots TestMoveImport_ProxyPolicyDenyAllUntilRevive)
 CONF_PKG="github.com/cjohnstoniv/wardyn/test/conformance" MOVE_PKG="github.com/cjohnstoniv/wardyn/internal/runner/k8s"
 
-# ── 5. compile and build first, so the compile peak and the cluster never overlap ─
-export GOFLAGS="${GOFLAGS:--p=1}" GOGC="${GOGC:-50}" GOMAXPROCS="${GOMAXPROCS:-8}"
-say "compiling the k8s test binaries (no tests run)"
-go test -tags k8s -count=1 -timeout "${SUITE_TIMEOUT}" -run '^$' ./test/conformance/ ./internal/runner/k8s/ || refuse "the k8s test packages do not compile"
-# The images are built at this head, tagged with it, and their ids recorded.
-say "building the three images at ${SHA12}"
-built_tags+=("${PROXY_IMG}" "${CONF_IMG}" "${CC_IMG}")
-( export WARDYN_BUILD_GOMODCACHE="$(go env GOMODCACHE)"
-  # shellcheck source=scripts/lib/image-build.sh
-  . scripts/lib/image-build.sh
-  wardyn_go_image_build -f deploy/compose/Dockerfile.proxy -t "${PROXY_IMG}" . ) || refuse "the proxy image did not build"
-make build-conformance-agent-image "CONFORMANCE_AGENT_IMAGE=${CONF_IMG}" || refuse "the conformance agent image did not build"
-docker build -f deploy/images/claude-code/Dockerfile -t "${CC_IMG}" . || refuse "the claude-code image did not build"
-IMAGES=("${PROXY_IMG}" "${CONF_IMG}" "${CC_IMG}")
-declare -A IMG_ID
-for i in "${IMAGES[@]}"; do IMG_ID[$i]="$(docker image inspect -f '{{.Id}}' "${i}")"; done
-check_resources
-
-# ── 14. watchdog ─────────────────────────────────────────────────────────────
+# ── 14. watchdog, over the whole run ─────────────────────────────────────────
 start_watchdog() {
   local abort_kb=$((ABORT_GB * 1048576)) every="${QUAL_WATCH_SECS:-10}"
   (
@@ -214,29 +229,55 @@ start_watchdog() {
       kb="$(awk '/^MemAvailable:/{print $2}' "${MEMINFO}")"
       if [[ -n "${kb}" ]] && ((kb < abort_kb)); then
         echo aborted >"${STATE}/aborted"
-        if [[ -s "${STATE}/pgid" ]]; then
-          pg="$(cat "${STATE}/pgid")"
-          kill -TERM -- "-${pg}" 2>/dev/null; sleep 5; kill -KILL -- "-${pg}" 2>/dev/null
-        fi
+        kill_tracked
         exit 0
       fi
     done
   ) &
   WATCH_PID=$!
 }
-# run_pass <stdout file> <cmd...>: runs the command in its own process group, recorded for the watchdog.
-run_pass() {
-  local out=$1; shift
-  setsid bash -c 'echo "$$" >"$1"; shift; exec "$@"' _ "${STATE}/pgid" "$@" >"${out}" 2>"${out}.err" &
-  PASS_PID=$!
-  wait "${PASS_PID}"; PASS_RC=$?
+# tracked <stdout file> <stderr file> <cmd...>: runs the command in its own process group, recorded for the
+# watchdog and for teardown (never pkill -f). TRACK_RC is its exit code. A step that follows an abort never starts.
+tracked() {
+  local out=$1 err=$2; shift 2
+  abort_if
+  setsid bash -c 'echo "$$" >"$1"; shift; exec "$@"' _ "${STATE}/pgid" "$@" >"${out}" 2>"${err}" &
+  wait "$!"; TRACK_RC=$?
   rm -f "${STATE}/pgid"
-  if [[ -e "${STATE}/aborted" ]]; then
-    echo ABORTED-MEMORY >"${BUNDLE}/RESULT"
-    echo "qual: the memory watchdog stopped the pass (available memory fell below ${ABORT_GB} GB)" >&2
-    exit 1
-  fi
+  abort_if
+  return "${TRACK_RC}"
 }
+# run_logged <what> <cmd...>: tracked, with one log; a failure names the log's tail.
+run_logged() {
+  local what=$1; shift
+  tracked "${STATE}/${what}.log" "${STATE}/${what}.log" "$@" || { tail -n 15 "${STATE}/${what}.log" >&2; refuse "${what} failed"; }
+}
+run_pass() { # <stdout file> <cmd...>
+  local out=$1; shift
+  tracked "${out}" "${out}.err" "$@"; PASS_RC=$?
+}
+start_watchdog
+
+# ── 5. compile and build first, so the compile peak and the cluster never overlap ─
+export GOFLAGS="${GOFLAGS:--p=1}" GOGC="${GOGC:-50}" GOMAXPROCS="${GOMAXPROCS:-8}"
+say "compiling the k8s test binaries (no tests run)"
+run_logged compile go test -tags k8s -count=1 -timeout "${SUITE_TIMEOUT}" -run '^$' ./test/conformance/ ./internal/runner/k8s/
+# The images are built at this head, tagged with it, and their ids recorded. A tag is queued for removal only
+# after its build succeeded.
+say "building the three images at ${SHA12}"
+run_logged build-proxy bash -c 'export WARDYN_BUILD_GOMODCACHE="$(go env GOMODCACHE)"
+  # shellcheck source=scripts/lib/image-build.sh
+  . scripts/lib/image-build.sh
+  wardyn_go_image_build -f deploy/compose/Dockerfile.proxy -t "$1" .' _ "${PROXY_IMG}"
+built_tags+=("${PROXY_IMG}")
+run_logged build-conformance make build-conformance-agent-image "CONFORMANCE_AGENT_IMAGE=${CONF_IMG}"
+built_tags+=("${CONF_IMG}")
+run_logged build-code-agent docker build -f deploy/images/claude-code/Dockerfile -t "${CC_IMG}" .
+built_tags+=("${CC_IMG}")
+IMAGES=("${PROXY_IMG}" "${CONF_IMG}" "${CC_IMG}")
+declare -A IMG_ID
+for i in "${IMAGES[@]}"; do IMG_ID[$i]="$(docker image inspect -f '{{.Id}}' "${i}")" || refuse "cannot read the id of ${i}"; done
+check_resources
 
 # ── 7. the context guard ─────────────────────────────────────────────────────
 guard() {
@@ -292,17 +333,21 @@ nodes:
       - {hostPath: /dev/vhost-net, containerPath: /dev/vhost-net}
 YAML
 say "creating ${NAME}"
-kind create cluster --name "${NAME}" --config "${STATE}/kind.yaml" --kubeconfig "${ADMIN_KC}" --wait 180s || { created=1; refuse "kind could not create ${NAME}"; }
-created=1
-LEDGER_IDS="$(docker ps -q --no-trunc --filter "label=io.x-k8s.kind.cluster=${NAME}" | sort)"
+# Set before the create, so a signal during it, or a create that fails with nodes left over, still tears down
+# by name: until the create returns, the ledger is "whatever carries the label", which step 4 found empty.
+created=1 ledger_pending=1
+run_logged kind-create kind create cluster --name "${NAME}" --config "${STATE}/kind.yaml" --kubeconfig "${ADMIN_KC}" --wait 180s
+LEDGER_IDS="$(docker ps -aq --no-trunc --filter "label=io.x-k8s.kind.cluster=${NAME}" | sort)" || refuse "docker ps failed after the create"
+ledger_pending=0
 [[ -n "${LEDGER_IDS}" ]] || refuse "no container carries the label of ${NAME}; teardown will refuse to delete it"
 while read -r id; do printf 'KindNode\t-\t%s\t%s\n' "${NAME}" "${id}" >>"${BUNDLE}/created.tsv"; done <<<"${LEDGER_IDS}"
-start_watchdog
 guard || refuse "the context guard failed"
 
 # ── 8. create-only installs ──────────────────────────────────────────────────
 say "Calico"
-create_obj "Calico" -f "${CALICO_URL}"
+curl -fsSL --proto '=https' -o "${STATE}/dl/calico.yaml" "${CALICO_URL}" || refuse "cannot download ${CALICO_URL}"
+(cd "${STATE}/dl" && echo "${CALICO_SHA256}  calico.yaml" | sha256sum -c -) || refuse "calico.yaml does not match its pinned sha256"
+create_obj "Calico" -f "${STATE}/dl/calico.yaml"
 K -n kube-system rollout status daemonset/calico-node --timeout=180s || refuse "calico-node did not roll out"
 K -n kube-system rollout status deployment/calico-kube-controllers --timeout=180s || refuse "calico-kube-controllers did not roll out"
 K wait --for=condition=Ready nodes --all --timeout=180s || refuse "the nodes are not Ready"
@@ -316,11 +361,19 @@ for f in runsc containerd-shim-runsc-v1; do
   docker cp "${STATE}/dl/${f}" "${NAME}-worker:/usr/local/bin/${f}" || refuse "cannot copy ${f} to ${NAME}-worker"
   docker exec "${NAME}-worker" chmod 0755 "/usr/local/bin/${f}" || refuse "cannot chmod ${f}"
 done
-cv="$(docker exec "${NAME}-worker" containerd --version)"; say "${NAME}-worker runs: ${cv}"
-# containerd 2.x names the CRI runtime plugin differently from 1.x.
-if [[ "${cv}" =~ containerd[^0-9]*v?2\. ]]; then crit="plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runsc"; else crit="plugins.\"io.containerd.grpc.v1.cri\".containerd.runtimes.runsc"; fi
+cv="$(docker exec "${NAME}-worker" containerd --version)" || refuse "cannot read containerd's version on ${NAME}-worker"
+say "${NAME}-worker runs: ${cv}"
+# MUST MATCH ci.yml conformance-k8s-agent-sandbox, step "Install gVisor runsc in the kind node": containerd 1.x
+# reads the CRI plugin's table from grpc.v1.cri, 2.x from cri.v1.runtime, and any other major is refused.
+[[ "${cv}" =~ v?([0-9]+)\.[0-9]+\.[0-9]+ ]] || refuse "no containerd version in: ${cv}"
+case "${BASH_REMATCH[1]}" in
+  1) crit='plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runsc' ;;
+  2) crit="plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runsc" ;;
+  *) refuse "containerd major ${BASH_REMATCH[1]}: no CRI table known for it" ;;
+esac
 printf '\n[%s]\n  runtime_type = "io.containerd.runsc.v1"\n' "${crit}" | docker exec -i "${NAME}-worker" sh -c 'cat >>/etc/containerd/config.toml' || refuse "cannot extend containerd's config on ${NAME}-worker"
 docker exec "${NAME}-worker" systemctl restart containerd || refuse "containerd did not restart on ${NAME}-worker"
+docker exec "${NAME}-worker" systemctl is-active containerd || refuse "containerd is not active on ${NAME}-worker after the restart"
 K wait --for=condition=Ready "node/${NAME}-worker" --timeout=120s || refuse "${NAME}-worker is not Ready after the containerd restart"
 K label node "${NAME}-worker2" pool=isolated || refuse "cannot label ${NAME}-worker2"
 step_row "runsc-install" "${RUNSC_RELEASE}"
@@ -425,9 +478,11 @@ who="$(curl -fsS --cacert "${STATE}/ca.pem" -H "Authorization: Bearer ${token}" 
 # ── 10 (second half). load the images; every node must hold the id docker has ─
 say "loading the images"
 kind load docker-image "${IMAGES[@]}" --name "${NAME}" || refuse "kind load failed"
-printf 'image\ttag\tdocker_id' >"${BUNDLE}/images.tsv"; for n in "${NODES[@]}"; do printf '\tcrictl:%s' "${n}" >>"${BUNDLE}/images.tsv"; done; echo >>"${BUNDLE}/images.tsv"
+# The format the release evidence check reads: header "image<TAB>id<TAB><node>...", then one row per image,
+# "<repo>:qual-<sha12><TAB><docker id><TAB><crictl id on each node, in header order>".
+{ printf 'image\tid'; for n in "${NODES[@]}"; do printf '\t%s' "${n}"; done; echo; } >"${BUNDLE}/images.tsv"
 for i in "${IMAGES[@]}"; do
-  printf '%s\t%s\t%s' "${i%%:*}" "${i#*:}" "${IMG_ID[$i]}" >>"${BUNDLE}/images.tsv"
+  printf '%s\t%s' "${i}" "${IMG_ID[$i]}" >>"${BUNDLE}/images.tsv"
   for n in "${NODES[@]}"; do
     cid="$(docker exec "${n}" crictl inspecti -o json "${i}" | jq -r .status.id)"
     printf '\t%s' "${cid}" >>"${BUNDLE}/images.tsv"
@@ -467,8 +522,8 @@ else
   K -n default get events -o json >"${BUNDLE}/kata-proof-events.json" 2>&1
   K -n default describe pod qual-kata-proof >"${BUNDLE}/kata-proof-describe.txt" 2>&1
   K -n kube-system logs daemonset/kata-deploy --tail=300 >"${BUNDLE}/kata-deploy.log" 2>&1
-  # The pod's own sandbox failed with a VM, hypervisor or KVM message: the VM does not boot on this host.
-  if jq -r '.items[] | select(.reason == "FailedCreatePodSandBox" or .reason == "Failed") | .message' "${BUNDLE}/kata-proof-events.json" 2>/dev/null \
+  # The Kata proof pod's own events (not the namespace's) show a VM, hypervisor or KVM failure: the VM does not boot here.
+  if jq -r '.items[] | select(.involvedObject.name == "qual-kata-proof" and (.reason == "FailedCreatePodSandBox" or .reason == "Failed")) | .message' "${BUNDLE}/kata-proof-events.json" 2>/dev/null \
     | grep -qiE 'qemu|hypervisor|vsock|kvm|boot|shim|vm '; then
     outcome_b=1; say "outcome B: the Kata VM did not boot; the CC2 pass is kept and CC3 is skipped"
   else
@@ -484,12 +539,15 @@ fi
   echo '--- runtimeclasses'; K get runtimeclass wardyn-qual-gvisor wardyn-qual-kata -o yaml
   echo '--- kata-deploy'; echo "chart=${KATA_CHART} version=${KATA_VERSION} digest=${KATA_DIGEST}"
   echo '--- controller'; K -n agent-sandbox-system get deployment agent-sandbox-controller -o 'jsonpath={.spec.template.spec.containers[0].image}'; echo
-} >"${BUNDLE}/cluster.txt" 2>&1
-kind version >"${BUNDLE}/versions/kind-version.txt" 2>&1
-K version -o json >"${BUNDLE}/versions/kubectl-version.json" 2>&1
-docker exec "${NAME}-worker" runsc --version >"${BUNDLE}/versions/runsc-version.txt" 2>&1
-H list --all-namespaces -o json >"${BUNDLE}/versions/helm-list.json" 2>&1
-docker exec "${NAME}-worker2" /opt/kata/bin/kata-runtime --version >"${BUNDLE}/versions/kata-runtime-version.txt" 2>&1 || true
+} >"${BUNDLE}/cluster.txt" 2>>"${ERRLOG}"
+# The versions/ files are stdout only (kubectl prints a version-skew warning to stderr, which would otherwise land
+# inside the JSON); stderr goes to ${ERRLOG}. A read that fails fails the run.
+kind version >"${BUNDLE}/versions/kind-version.txt" 2>>"${ERRLOG}" || refuse "kind version failed"
+K version -o json >"${BUNDLE}/versions/kubectl-version.json" 2>>"${ERRLOG}" || refuse "kubectl version failed"
+docker exec "${NAME}-worker" runsc --version >"${BUNDLE}/versions/runsc-version.txt" 2>>"${ERRLOG}" || refuse "runsc --version failed on ${NAME}-worker"
+H list --all-namespaces -o json >"${BUNDLE}/versions/helm-list.json" 2>>"${ERRLOG}" || refuse "helm list failed"
+docker exec "${NAME}-worker2" /opt/kata/bin/kata-runtime --version >"${BUNDLE}/versions/kata-runtime-version.txt" 2>>"${ERRLOG}" \
+  || refuse "/opt/kata/bin/kata-runtime --version failed on ${NAME}-worker2 (the version is read from the runtime kata-deploy installed, never from the chart)"
 
 # ── bundle predicates (over the raw files) ────────────────────────────
 add_fail() { local f; for f in "${fails[@]:-}"; do [[ "${f}" != "$1" ]] || return 0; done; fails+=("$1"); }
@@ -558,7 +616,8 @@ do_pass() { # <CLASS> <runtimeclass>
   mapfile -t base < <(pass_base "${class}" "${rcname}")
   say "${class}: the conformance suite"
   rm -rf test/reports/go/conformance-k8s
-  run_pass "${dir}/suite/make.log" env "${base[@]}" make test-conformance-k8s "CONFORMANCE_K8S_TIMEOUT=${SUITE_TIMEOUT}"
+  # GOFLAGS carries -count=1 so no cached result stands in for a live suite (the Makefile target takes no flag for it).
+  run_pass "${dir}/suite/make.log" env "${base[@]}" "GOFLAGS=${GOFLAGS} -count=1" make test-conformance-k8s "CONFORMANCE_K8S_TIMEOUT=${SUITE_TIMEOUT}"
   echo "make test-conformance-k8s rc=${PASS_RC}" >"${dir}/suite/rc.txt"
   cp test/reports/go/conformance-k8s/test-output.json "${dir}/suite/test-output.json" 2>/dev/null
   [[ "${PASS_RC}" == 0 ]] || add_fail "${class}: the suite exited ${PASS_RC}"
@@ -586,20 +645,34 @@ check_resources_after() { local kb; kb="$(avail_kb)"; ((kb >= ABORT_GB * 1048576
 check_resources_after
 
 # ── 13. the bundle checks, then RESULT ───────────────────────────────────────
-rows="$(tail -n +2 "${BUNDLE}/images.tsv" | wc -l)"
-[[ "${rows}" == 3 ]] || add_fail "images.tsv has ${rows} rows, not 3"
-while IFS=$'\t' read -r img tag did rest; do
-  [[ -z "${img}" ]] && continue
-  [[ "${tag}" == "qual-${SHA12}" ]] || add_fail "images.tsv: ${img} is tagged ${tag}"
-  [[ "${did}" =~ ^sha256:[0-9a-f]{64}$ ]] || add_fail "images.tsv: ${img} has docker id '${did}'"
-  [[ "$(tr '\t' '\n' <<<"${rest}" | grep -cxF "${did}")" == "${#NODES[@]}" ]] || add_fail "images.tsv: ${img} is not the docker id on every node"
-done < <(tail -n +2 "${BUNDLE}/images.tsv")
+# images.tsv, read the way the release evidence check reads it: three rows, each "<repo>:qual-<sha12>" with a
+# sha256 id, and, in the column named for each node of cluster.txt, the same id.
+cnodes="$(sed -n 's/^node: \([^[:space:]]\{1,\}\)$/\1/p' "${BUNDLE}/cluster.txt" | sort -u)"
+irows="$(tail -n +2 "${BUNDLE}/images.tsv" | sed '/^$/d')"
+n_irows=0; [[ -z "${irows}" ]] || n_irows="$(grep -c . <<<"${irows}")"
+[[ "${n_irows}" == 3 ]] || add_fail "images.tsv has ${n_irows} image rows, not 3"
 for want in wardyn/wardyn-proxy wardyn/conformance-agent wardyn/agent-claude-code; do
-  cut -f1 "${BUNDLE}/images.tsv" | grep -qxF "${want}" || add_fail "images.tsv has no row for ${want}"
+  line="$(awk -F'\t' -v i="${want}" 'index($1, i ":") == 1' <<<"${irows}")"
+  if [[ -z "${line}" || "$(grep -c . <<<"${line}")" != 1 ]]; then add_fail "images.tsv has no single row for ${want}"; continue; fi
+  [[ "$(cut -f1 <<<"${line}")" == "${want}:qual-${SHA12}" ]] || add_fail "images.tsv: ${want} is not tagged qual-${SHA12}"
+  did="$(cut -f2 <<<"${line}")"
+  [[ "${did}" =~ ^sha256:[0-9a-f]{64}$ ]] || add_fail "images.tsv: ${want} has id '${did}'"
+  while IFS= read -r nn; do
+    [[ -n "${nn}" ]] || continue
+    col="$(awk -F'\t' -v n="${nn}" 'NR == 1 { for (i = 3; i <= NF; i++) if ($i == n) col = i } END { print col + 0 }' "${BUNDLE}/images.tsv")"
+    if [[ "${col}" == 0 ]]; then add_fail "images.tsv has no column for node ${nn}"; continue; fi
+    [[ "$(cut -f"${col}" <<<"${line}")" == "${did}" ]] || add_fail "images.tsv: ${want} on node ${nn} is not ${did}"
+  done <<<"${cnodes}"
 done
+[[ "$(grep -c . <<<"${cnodes}")" == 3 ]] || add_fail "cluster.txt does not name three nodes"
 [[ -z "$(awk -F'\t' 'NR > 1 && $4 == ""' "${BUNDLE}/created.tsv")" ]] || add_fail "created.tsv has a row with an empty uid"
-for want in "RuntimeClass.*wardyn-qual-gvisor" "RuntimeClass.*wardyn-qual-kata" "Namespace.*${NS}" "ValidatingAdmissionPolicy"; do
+for want in "RuntimeClass.*wardyn-qual-gvisor" "RuntimeClass.*wardyn-qual-kata" "Namespace.*${NS}"; do
   grep -qE "${want}" "${BUNDLE}/created.tsv" || add_fail "created.tsv has no row for ${want}"
+done
+# The chart's two policy templates render four policies, named <helm fullname>-<suffix>; each must be a created row.
+for pol in sandbox-pod-gate sandbox-pod-ungate keep-service keep-endpoints; do
+  awk -F'\t' -v p="${pol}" '$1 == "ValidatingAdmissionPolicy" && length($3) > length(p) && substr($3, length($3) - length(p)) == "-" p { f = 1 } END { exit !f }' "${BUNDLE}/created.tsv" \
+    || add_fail "created.tsv has no ValidatingAdmissionPolicy row named <release>-${pol}"
 done
 # The head must be the one step 4 saw (the evidence is for this commit).
 if [[ "$(git rev-parse HEAD)" != "${SHA}" || "$(git rev-parse 'HEAD^{tree}')" != "${TREE}" || -n "$(git status --porcelain)" ]]; then
