@@ -423,7 +423,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	reasonPatterns, err := egressReasonPatternsFromEnv(os.Getenv("WARDYN_EGRESS_REASON_PATTERNS"))
+	if err != nil {
+		return err
+	}
 	srv := api.New(api.Config{
+		EgressReasonPatterns:  reasonPatterns,
 		PortalIssuers:         portalIssuers,
 		PortalRefreshFailures: portalFailures,
 		ImageAdmissionConfig:  api.ImageAdmissionConfig{ImageAdmitter: imageAdmission},

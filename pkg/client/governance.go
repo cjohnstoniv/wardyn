@@ -47,6 +47,8 @@ type GovernanceUnitRequest struct {
 	// LockedKnobs replaces the knobs the unit locks for the units below it; nil keeps the stored
 	// locks. ApplyGovernance sends an empty list when it must clear them.
 	LockedKnobs *[]string `json:"locked_knobs,omitempty"`
+	// DomainReasons replaces the unit's allowlist reasons; nil keeps the stored ones. ApplyGovernance sends {} to clear.
+	DomainReasons *map[string]string `json:"domain_reasons,omitempty"`
 }
 
 // withComposition sets the request's composition members from p. Nothing is sent when neither p nor
@@ -315,6 +317,9 @@ func governanceUnitChangedFields(existing, p GovernanceUnit) []string {
 	}
 	if !slices.Equal(sortedKnobs(existing.LockedKnobs), sortedKnobs(p.LockedKnobs)) {
 		fields = append(fields, "locked_knobs")
+	}
+	if domainReasonsDiffer(existing.DomainReasons, p.DomainReasons) {
+		fields = append(fields, "domain_reasons")
 	}
 	return fields
 }
@@ -759,6 +764,7 @@ func (c *Client) applyMembership(ctx context.Context, plan membershipPlan, a Gov
 func (c *Client) writeGovernanceUnit(ctx context.Context, p GovernanceUnit, replacing *GovernanceUnit) (GovernanceUnit, []string, *GovernanceChange, error) {
 	req := GovernanceUnitRequest{Name: p.Name, Ceiling: p.Ceiling, Limits: p.Limits, Contact: p.Contact, Mode: p.Mode}
 	req.withComposition(p, replacing)
+	req.withDomainReasons(p, replacing)
 	// The document's locks replace the stored ones; none sent keeps them, so an empty list clears.
 	if len(p.LockedKnobs) > 0 || (replacing != nil && len(replacing.LockedKnobs) > 0) {
 		knobs := append([]string{}, p.LockedKnobs...)

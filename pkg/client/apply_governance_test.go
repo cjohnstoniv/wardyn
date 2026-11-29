@@ -218,3 +218,69 @@ func TestApplyGovernanceResult_PartialFailureReportsStepsSoFar(t *testing.T) {
 		t.Fatalf("assignment step = %+v, want a failed upsert with its error", asg)
 	}
 }
+
+// TestApplyGovernance_DomainReasons: the apply carries a unit's allowlist reasons, sends {} when the document
+// empties a stored map, and the plan names a reason change and nothing for an unchanged round trip. The old code
+// sends no domain_reasons and plans no change for a reason edit.
+func TestApplyGovernance_DomainReasons(t *testing.T) {
+	id := uuid.New()
+	ceiling := client.RunPolicySpec{AllowedDomains: []string{"api.example.com", "*.example.com"}, MinConfinementClass: client.CC1}
+	stored := client.GovernanceUnit{ID: id, Name: "kept", Ceiling: ceiling, DomainReasons: map[string]string{"*.example.com": "mirrors"}}
+	key := "PUT /api/v1/governance/units/" + id.String()
+	sent := func(t *testing.T, g *govServer) *map[string]string {
+		t.Helper()
+		var req struct {
+			DomainReasons *map[string]string `json:"domain_reasons"`
+		}
+		if err := json.Unmarshal(g.bodies[key], &req); err != nil {
+			t.Fatalf("body %s: %v", g.bodies[key], err)
+		}
+		return req.DomainReasons
+	}
+
+	t.Run("a new wildcard's reason rides the write", func(t *testing.T) {
+		before := stored
+		before.Ceiling.AllowedDomains, before.DomainReasons = []string{"api.example.com"}, nil
+		g, c := newGovServer(t, client.GovernanceDocument{Units: []client.GovernanceUnit{before}})
+		in := client.GovernanceUnit{Name: "kept", Ceiling: ceiling, DomainReasons: map[string]string{"*.example.com": "mirrors"}}
+		if _, err := c.ApplyGovernance(context.Background(), client.GovernanceDocument{Units: []client.GovernanceUnit{in}}, false); err != nil {
+			t.Fatal(err)
+		}
+		if got := sent(t, g); got == nil || (*got)["*.example.com"] != "mirrors" {
+			t.Fatalf("domain_reasons sent = %v, want the wildcard's reason", got)
+		}
+	})
+
+	t.Run("an emptied map is sent as {}", func(t *testing.T) {
+		g, c := newGovServer(t, client.GovernanceDocument{Units: []client.GovernanceUnit{stored}})
+		in := client.GovernanceUnit{Name: "kept", Ceiling: ceiling}
+		if _, err := c.ApplyGovernance(context.Background(), client.GovernanceDocument{Units: []client.GovernanceUnit{in}}, false); err != nil {
+			t.Fatal(err)
+		}
+		if got := sent(t, g); got == nil || len(*got) != 0 {
+			t.Fatalf("domain_reasons sent = %v, want {}", got)
+		}
+		// The server then stores {}, which GET serves as no map: a second plan changes nothing.
+		cleared := stored
+		cleared.DomainReasons = nil
+		_, c2 := newGovServer(t, client.GovernanceDocument{Units: []client.GovernanceUnit{cleared}})
+		plan, err := c2.PlanGovernance(context.Background(), client.GovernanceDocument{Units: []client.GovernanceUnit{in}}, false)
+		if err != nil || len(plan.Steps) != 0 {
+			t.Fatalf("second plan = %+v (%v), want no steps", plan.Steps, err)
+		}
+	})
+
+	t.Run("the plan names a reason-only change and nothing for a round trip", func(t *testing.T) {
+		_, c := newGovServer(t, client.GovernanceDocument{Units: []client.GovernanceUnit{stored}})
+		edited := stored
+		edited.DomainReasons = map[string]string{"*.example.com": "new text"}
+		plan, err := c.PlanGovernance(context.Background(), client.GovernanceDocument{Units: []client.GovernanceUnit{edited}}, false)
+		if err != nil || len(plan.Steps) != 1 || len(plan.Steps[0].Fields) != 1 || plan.Steps[0].Fields[0] != "domain_reasons" {
+			t.Fatalf("plan = %+v (%v), want one update naming domain_reasons", plan.Steps, err)
+		}
+		plan, err = c.PlanGovernance(context.Background(), client.GovernanceDocument{Units: []client.GovernanceUnit{stored}}, false)
+		if err != nil || len(plan.Steps) != 0 {
+			t.Fatalf("round-trip plan = %+v (%v), want no steps", plan.Steps, err)
+		}
+	})
+}
