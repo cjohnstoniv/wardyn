@@ -1642,7 +1642,7 @@ curl -fsS -H "Authorization: Bearer $WARDYN_TOKEN" "$WARDYN_URL/api/v1/audit/cha
   - `audit_ensure_partitions(12)` runs at every boot, before the listener, and daily on the sweeper leader (so with
     several replicas exactly one runs it).
   - An audit write into a month with no partition fails and waits in the spool until one exists.
-  - So `wardyn_audit_partitions_ahead` (months past the current one that have a partition) is exported on `/metrics`,
+  - So `wardyn_audit_partitions_ahead` (months past the current one with an attached partition, up to the first gap) is exported on `/metrics`,
     and `/setup/status` carries an `audit_partitions` warning below 3.
   - A warning that stays means the leader sweeper is not running or cannot reach the database.
   - The catch-up is bounded by the distance to the latest audit row, not by the look-ahead. A database clock excursion far into the future that landed one row makes the next ensure create one empty partition per month up to that row's month, plus the look-ahead.
@@ -1866,7 +1866,7 @@ erases one person's retained records by explicit scope, in one audited act
 - A sealed field is stored as `seal2.<handle>.<ciphertext>`: the handle is a random id of the key (migration
   `0131_principal_key_handles` adds it to `principal_keys`), not derived from the person, and the erasure clears it
   from the key table,
-  - so neither the row nor any copy of it (spool, SIEM sink, export, federation push) holds anything in the field that
+  - so neither the row nor any copy of it (spool, SIEM sink, an export that carries the ciphertext, federation push) holds anything in the field that
     names the person, in any encoding,
   - and after the erasure nothing maps the handle back to them.
 - A SIEM sink holds ciphertext for a sealed field, so after `audit_personal_fields` it holds nothing readable either.
@@ -1895,7 +1895,7 @@ erases one person's retained records by explicit scope, in one audited act
   from the sign-in token and the role map.
 - It is off until `WARDYN_SCIM_TOKEN` is set, and it mounts only on a single-tenant, commercial-cloud Entra issuer.
 - A SCIM request naming a user by id answers not found for a user of another issuer or tenant; group requests ignore such a user named as a member.
-- A group `DELETE` is the one exception: before the group goes, it cuts the browser sessions and revokes the group-holding API tokens of every member it removes, a user of another issuer or tenant included. Until every cut is recorded the group stays, and the answer is a 5xx the identity provider retries.
+- A group `DELETE` is the one exception: before the group goes, it cuts the browser sessions and revokes the group-holding API tokens of every member it removes, a user of another issuer or tenant included. Until every cut is recorded the group stays, and the answer is a 5xx the identity provider retries. After the group is deleted, the sweeper also finishes the owed removal audit row of such a member; it cuts no session and revokes no token.
 - `GET /scim/status` lists only the people of its own SCIM issuer and tenant, and never a person an issuer portal introduced: that person's stuck steps are on [the portal's own status view](operations/api-tokens.md#suspend-reactivate-and-purge-a-portals-person).
 - A group lookup by `displayName` compares the whole name, spaces included, ignoring case. One that matches more than 100 groups answers 400 `tooMany` rather than a list that claims to be complete; narrow it by `externalId`.
 - A group `PATCH` whose earlier member operation failed answers that failure first, as a 5xx the identity provider retries. A member add that reaches a group being deleted answers 404 only when nothing earlier failed.
@@ -2370,7 +2370,7 @@ enforces, not a re-derivation:
 | Mark | Meaning |
 |---|---|
 | Inspected | Wardyn opens this traffic to add a credential or check it, so the sandbox must trust Wardyn's certificate. |
-| Partly inspected | Wardyn opens only the destinations listed with it, so the sandbox must trust Wardyn's certificate for them. The rest of what this entry allows passes through unread. |
+| Partly inspected | Wardyn opens only the destinations listed with it, so the sandbox must trust Wardyn's certificate for them. The rest of what this entry allows passes through unread. With no destinations listed: Wardyn opens some of the destinations this entry allows, and this record does not list which. The sandbox must trust Wardyn's certificate for those. The rest passes through unread. |
 | Tunnel only | Wardyn passes this traffic through without reading it. It sees only the host name. Wardyn leaves the TLS connection intact, but a corporate upstream proxy that inspects traffic can still break an app that pins its certificate. |
 
 **Who can read it.**
@@ -4594,6 +4594,7 @@ image digests in `wardyn.env`, not a re-run of anything
 - `0297` (`0297_portal_team_drives`) lets `user_drive_grants` (`0054`'s table, whose subject-type check `0079` last replaced) hold a `portal` allocation: a team drive given to an issuer portal, named by the portal's id in canonical lowercase form, with no directory name. It adds `agent_runs.portal_drives` (`0001`'s table), not null, default false, marking a run that mounted a portal's drive, and a check that such a run names the portal that created it, applied to new and changed rows only. Existing rows are unchanged. It creates no table, so no grant changes.
 - `0298` (`0298_deprovision_event_payload`) adds four nullable columns to `deprovision_jobs` (`0127`'s table) for a portal person's suspension and purge: `audit_event_payload`, the actor and data of the audit event a step's first attempt pinned beside `0196`'s id and time, held sealed under a person's audit key so erasing the key erases it, and cleared when the step finishes; and `kill_claimed_at`, `kill_claim_id` and `kill_from`, the claim on one run's kill and the state it was killed from. No grant changes.
 - `0300` (`0300_agent_runs_end_time_idx`) adds `agent_runs_end_time_idx` on `agent_runs` (`0001`'s table): the end time the Runs board orders and windows ended runs by, then `id`. It is built without `CONCURRENTLY`, so writes to `agent_runs` wait while it builds. On a large table, run `CREATE INDEX CONCURRENTLY IF NOT EXISTS agent_runs_end_time_idx ON agent_runs ((CASE WHEN lost_reason = 'ended' THEN lost_at ELSE ended_at END) DESC, id DESC);` before you upgrade, and the migration finds it built. No grant changes. If that build fails, drop the index and run it again.
+- `0301` (`0301_run_lost_cut`) adds `agent_runs.lost_gen` (not null, default 0) and the nullable `agent_runs.lost_cut_gen` (`0001`'s table): how many times a run was marked lost, and the mark whose network cut the server has not yet seen confirmed. A run already kept lost when it runs starts at generation 1 with its cut pending, so its copy-out door opens only after the next confirmed stop. No grant changes.
 - `0400` (`0400_governance_change_approvals`) adds `required_approvals` and `require_security` to `governance_changes` (`0126`'s table) and the nullable `roles` to `principal_groups`, and creates `governance_change_approvals` (each person's approval of a held change) and `governance_approval_counts` (a kind's own count). The migration grants `SELECT, INSERT, UPDATE, DELETE` on both new tables to every role granted `UPDATE` on `governance_changes`, other than that table's owner.
 - `0401` (`0401_assistant_sessions`) creates `assistant_sessions`, a row for each assistant session with the person it acts as, its target, provider and model, state and draft, and `assistant_session_events`, its transcript. Both are granted to the roles that write `run_attach_leases`.
 - `0402` (`0402_attach_ticket_purpose`) adds `attach_tickets.purpose` (not null, default empty) and the nullable `attach_tickets.ports` (`0026`'s table): the one door a ticket opens, and the ports a forwarding ticket may reach. No grant changes.

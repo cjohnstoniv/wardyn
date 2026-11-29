@@ -190,7 +190,7 @@ a new login ends the last.
 - **Lifetimes.** A session lasts 30 days (`WARDYN_CLI_SESSION_TTL`, 1 hour to 90 days) and ends after 7 days
   without a renewal (`WARDYN_CLI_SESSION_IDLE`). One kept in a file lasts at most 7 days, and
   `WARDYN_CLI_FILE_STORE=false` refuses the file. The access token lasts 1 hour, or `WARDYN_API_TOKEN_MAX_TTL` when
-  that is shorter.
+  that is shorter, and never past the sign-in's idle end.
 - **Every renewal re-checks.** A revoke, a sessions cut, deactivation, a stale role stamp and a lost `api_token`
   feature each refuse it, so a role or feature change reaches the CLI within the hour. Each renewal rotates the
   secret; an old secret presented again ends the session (`cli.session.reuse_detected`).
@@ -199,8 +199,8 @@ a new login ends the last.
   leaves the person's personal API tokens and SSH keys working; `session.revoke` counts `cli_sessions_ended`.
   The CLI then says why only when the sign-in was signed out, reached its lifetime or went unused past its idle
   lifetime; every other end reads the same.
-- **Admins.** An admin's CLI acts as role `user`. `wardyn login --admin` asks for a fresh approval and gives a 1-hour
-  `cli_admin` token with the real role, never renewed, which ends with the session.
+- **Admins.** An admin's CLI acts as role `user`. `wardyn login --admin` asks for a fresh approval and gives a
+  `cli_admin` token with the real role that lasts 1 hour at most and never past the sign-in's idle end, is never renewed, and ends with the session.
 - **No browser.** `WARDYN_CLI_PASTE_SIGN_IN=true` lets the person paste a code back instead; the code lasts 5
   minutes and the request 10. Off by default, because a pasted code is easier to phish.
 - CLI tokens count toward the 20 live tokens per person and show in `GET /me/tokens` as `CLI: <computer>`.
@@ -311,7 +311,7 @@ Both replace a token an admin created for someone else, and nothing that works t
 - **The invitation holds no secret.**
   - Only the target, signed in as themselves, can claim it, so a forwarded link reaches nothing.
   - Anyone else who is signed in, an admin included, gets `404` `invitation_not_found`, the answer for a missing id.
-  - The target's own claim of a dead invitation is `409` `invitation_not_pending`, with its `state`.
+  - The target's own claim of a dead invitation is `409` `invitation_not_pending`, with its `state` when it could be read.
   - The target's own `wdn_` token may list their pending invitations (`GET /me/invitations`); only a signed-in claim mints.
 - **A claim is a self-mint.**
   - The token carries the claimer's own role, user type and groups, exactly as `POST /me/tokens` does, and has no `minted_by`.
@@ -596,6 +596,7 @@ actor_token_type=urn:ietf:params:oauth:token-type:access_token     (required wit
 | The admission rule changed mid-exchange | 503 `temporarily_unavailable` | `portal_admission_changed` |
 | Identity deactivated or purged, or the session revoked | 400 `invalid_grant`, nothing minted | `identity_deactivated`, `session_revoked` |
 | A read failed | 503 `temporarily_unavailable` | `failure` row: the reply's code, `cause` names the step |
+| The grant ended before the reply | 503 `temporarily_unavailable` | `failure` row: `cause` is `grant_reply`, with the `grant` the `success` row named |
 | The sign-in record write failed | 503 `temporarily_unavailable` | `failure` row: `cause` is `sign_in_record_write` |
 | The identity or grant write failed unexpectedly | 500 `server_error` | `failure` row: `cause` is `issue_portal_identity` or `mint_portal_grant` |
 

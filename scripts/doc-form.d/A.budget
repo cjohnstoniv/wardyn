@@ -1,7 +1,7 @@
-# AUDIT-ACTIONS.md 60157 measured at the rc.17 w4a merge of lane/017-ado-pr-split: both sides' additions together.
-# AUDIT-ACTIONS.md 60157 measured at the VCS-CAP lane's merge of lane/017-ado-pr-split: both sides' additions together.
-# AUDIT-ACTIONS.md 60153 measured at the rc.17 w4a merge of lane/017-context-pins: both sides' additions together.
-# AUDIT-ACTIONS.md 60064 measured at the rc.17 w4a merge of lane/017-run-end-guard: both sides' additions together.
+# AUDIT-ACTIONS.md 60157 measured at the rc.17 w4a merge of the ado pr split work: both sides' additions together.
+# AUDIT-ACTIONS.md 60157 measured at the VCS-CAP lane's merge of the ado pr split work: both sides' additions together.
+# AUDIT-ACTIONS.md 60153 measured at the rc.17 w4a merge of the context pins work: both sides' additions together.
+# AUDIT-ACTIONS.md 60064 measured at the rc.17 w4a merge of the run end guard work: both sides' additions together.
 # AUDIT-ACTIONS.md 60047 measured at the rc.16 w3d fix of the hosted reds: +25 (the `note` verb; the run.create row names the proxy-config store failure and its emit file).
 # AUDIT-ACTIONS.md 60022 measured at the rc.16 w3d merge of w3c 1c56b7f55: both sides' additions together.
 # AUDIT-ACTIONS.md 59890 measured at the rc.16 w3c merge of w3b 77927a3c4: both sides' additions together.
@@ -67,7 +67,7 @@
 # docs/AUDIT-ACTIONS.md 42664 measured after train 13: DS2-S3 merge.
 # docs/AUDIT-ACTIONS.md 42448 measured after H13 merge-prep 2.
 # docs/AUDIT-ACTIONS.md 42738 measured after train 14: H13 merge.
-# docs/AUDIT-ACTIONS.md 42798 measured after merge batch/090 into DS1-S1b.
+# docs/AUDIT-ACTIONS.md 42798 measured after merge the 0.9 batch into DS1-S1b.
 # docs/AUDIT-ACTIONS.md 42313 adds 42 over 42271 (0.9 B-limits): `resources_applied` on run.create.
 # docs/AUDIT-ACTIONS.md 42840 measured after B-limits merge (train 18).
 # docs/AUDIT-ACTIONS.md 42861 adds 21 over 42840 (0.9 local-enable): the run.create pool binding fields D-117 writes, and the sandbox-ref emit site citation.
@@ -118,29 +118,29 @@
 # docs/AUDIT-ACTIONS.md 45807 adds 7 (the per-key bound on SSH refusal rows that name a registered key).
 # docs/AUDIT-ACTIONS.md 45838 adds 31 (the refused session.attach row at the per-run session cap).
 # docs/AUDIT-ACTIONS.md 45840 measured at merge: the terminal session cap's own bullet and the session.attach max field.
-# docs/AUDIT-ACTIONS.md 41847 measured after merging batch/090 into S-revseq (its sign-out sentence and citation in the `session.revoke` row).
+# docs/AUDIT-ACTIONS.md 41847 measured after merging the 0.9 batch into S-revseq (its sign-out sentence and citation in the `session.revoke` row).
 # docs/AUDIT-ACTIONS.md 45020 measured after merging the batch into S-revseq (31 over 44989: the same sign-out sentence and citation).
 # docs/AUDIT-ACTIONS.md 45375 measured after merging the batch into S-revseq (31 over 45344: the same sign-out sentence and citation).
-# docs/AUDIT-ACTIONS.md 45576 adds 31 over 45545 (0.9 S-revseq, after merging batch-090-local); measured at merge.
-# docs/AUDIT-ACTIONS.md 45871 adds 31 over 45840 (0.9 S-revseq, after merging batch-090-local); measured at merge.
+# docs/AUDIT-ACTIONS.md 45576 adds 31 over 45545 (0.9 S-revseq, after merging the local 0.9 batch); measured at merge.
+# docs/AUDIT-ACTIONS.md 45871 adds 31 over 45840 (0.9 S-revseq, after merging the local 0.9 batch); measured at merge.
 # docs/AUDIT-ACTIONS.md 44127 measured after merging S-revseq into S-clockstep.
 # docs/AUDIT-ACTIONS.md 41929 adds 57 over 41872 (0.9 RS-7): the purge's unproved refusal on person.deprovision, the also_named definition, and the unproved exception to the person.erasure retry.
 # docs/AUDIT-ACTIONS.md 45042 measured after merging the batch into RS-7 (59 over 44983: the same three rows).
 # docs/AUDIT-ACTIONS.md 45073 measured after merging S-clockstep into RS-7 (the batch at 44983, 31 and 59).
 # docs/AUDIT-ACTIONS.md 45432 measured after merging S-clockstep into RS-7 (57 over its 45375: the same three rows).
-# docs/AUDIT-ACTIONS.md 45633 adds 57 over 45576 (0.9 RS-7, after merging lane/090-S-clockstep); measured at merge.
-# docs/AUDIT-ACTIONS.md 45928 adds 57 over 45871 (0.9 RS-7, after merging lane/090-S-clockstep); measured at merge.
+# docs/AUDIT-ACTIONS.md 45633 adds 57 over 45576 (0.9 RS-7, after merging the clock step work); measured at merge.
+# docs/AUDIT-ACTIONS.md 45928 adds 57 over 45871 (0.9 RS-7, after merging the clock step work); measured at merge.
 # docs/AUDIT-ACTIONS.md 45648 measured at merge: the final docs pass over the runner limits, pool words and Azure CLI lanes.
 # docs/AUDIT-ACTIONS.md 45736 measured after merging the batch into the lane (88 over its 45648: the lane's sign-out, purge and erasure rows).
-# docs/AUDIT-ACTIONS.md 45942 adds 14 over 45928 (0.9 RS-12, after merging lane/090-RS-11); measured at merge.
+# docs/AUDIT-ACTIONS.md 45942 adds 14 over 45928 (0.9 RS-12, after merging RS-11); measured at merge.
 # docs/AUDIT-ACTIONS.md 45601 adds 169 over 45432 (0.9 member drives): the member drive rows; measured after merging RS-7 into DS4-M5.
-# docs/AUDIT-ACTIONS.md 45802 adds 169 over 45633 (0.9 DS4-M5, after merging lane/090-RS-7); measured at merge.
-# docs/AUDIT-ACTIONS.md 46111 adds 169 over 45942 (0.9 DS4-M5, after merging lane/090-RS-12); measured at merge.
+# docs/AUDIT-ACTIONS.md 45802 adds 169 over 45633 (0.9 DS4-M5, after merging RS-7); measured at merge.
+# docs/AUDIT-ACTIONS.md 46111 adds 169 over 45942 (0.9 DS4-M5, after merging RS-12); measured at merge.
 # docs/AUDIT-ACTIONS.md 45694 adds 93 over 45601 (0.9 member drives, erasure): the member_drives scope and the purge's drive fields; measured after merging DS4-M5 into DS4-M6.
-# docs/AUDIT-ACTIONS.md 45895 adds 93 over 45802 (0.9 DS4-M6, after merging lane/090-DS4-M5); measured at merge.
-# docs/AUDIT-ACTIONS.md 46204 adds 93 over 46111 (0.9 DS4-M6, after merging lane/090-DS4-M5); measured at merge.
+# docs/AUDIT-ACTIONS.md 45895 adds 93 over 45802 (0.9 DS4-M6, after merging DS4-M5); measured at merge.
+# docs/AUDIT-ACTIONS.md 46204 adds 93 over 46111 (0.9 DS4-M6, after merging DS4-M5); measured at merge.
 # docs/AUDIT-ACTIONS.md 45802 measured after merging the Files-step seam lane (RP-3 and RP-4 runner words) into E6b-pdc over the member drives chain's 45601.
-# docs/AUDIT-ACTIONS.md 46204 adds 93 over 46111 (0.9 E6b-pdc, after merging lane/090-DS4-M8); measured at merge.
+# docs/AUDIT-ACTIONS.md 46204 adds 93 over 46111 (0.9 E6b-pdc, after merging DS4-M8); measured at merge.
 # docs/AUDIT-ACTIONS.md 46379 adds 175 over 46204 (0.9.1 L8), measured: 36 for the run.create placement and pool fields (L7), the rest the AWS SSO refusal fields code and description, the refused reauth reason and the me.runners.tokens target.
 # docs/AUDIT-ACTIONS.md 46423 adds 13 over 46410, measured at the rc.2 merge of C onto the rc.1 batch.
 # docs/AUDIT-ACTIONS.md 46519 adds 109 over 46410, measured (0.9.3 ADO): run.ado_lane.skip and the Outcomes paragraph.
@@ -160,7 +160,7 @@
 # docs/AUDIT-ACTIONS.md 46899 = 46750 + 149 (K3a), measured at the wave-A merge.
 # docs/AUDIT-ACTIONS.md 46558 adds 26 (0.9.3 C2), measured: recording.upload refuses recording_off for a runner_declined run.
 # docs/AUDIT-ACTIONS.md 46925 = 46899 + 26 (C2), measured at the rc.2 into final merge.
-# docs/AUDIT-ACTIONS.md 46561 adds 25 over 46536, measured at the merge of lane/093-RV2 into RR-K10: RV2's branch-list purpose next to RR-b's runner-resident text.
+# docs/AUDIT-ACTIONS.md 46561 adds 25 over 46536, measured at the merge of RV2 into the runner-resident batch: RV2's branch-list purpose next to RR-b's runner-resident text.
 # docs/AUDIT-ACTIONS.md 46634 adds 73 over 46561, measured (0.9.3 RR-K10): the runner.retire row.
 # docs/AUDIT-ACTIONS.md 46660 adds 26 over 46634, measured (0.9.3 RR-K10 review fixes): the runner.retire row names the retire caps gate, successor rows and the unclaimed-runner reason.
 # docs/AUDIT-ACTIONS.md 47174 = 46925 + 249 (RR-K10), measured at the wave-B merge.
@@ -380,37 +380,37 @@
 # docs/AUDIT-ACTIONS.md=55645 adds 51 over 55594, measured (rc.10 service lease, #3760): the run.end.set row says a refused or unanswerable renewal writes a denied row.
 # docs/AUDIT-ACTIONS.md 55698 adds 53 over 55645, measured: the ui.input.drop row and view_only on the desktop's ui.authorize, ui.open and ui.close rows.
 # docs/AUDIT-ACTIONS.md 55629 = 55594 + 35, measured: Azure DevOps push rules read the Git REST API (#3921)
-# docs/AUDIT-ACTIONS.md 55733 = ours 55698 + theirs 55629 - base 55594 at the 0.10 W7 merge of ado-push-paths.
+# docs/AUDIT-ACTIONS.md 55733 = ours 55698 + theirs 55629 - base 55594 at the 0.10 merge of the Azure DevOps push paths work.
 # docs/AUDIT-ACTIONS.md 55753 adds 11 over 55742, measured (0.10 rc.11 wave 2): new refusals and the one-line install's image steps.
 # docs/AUDIT-ACTIONS.md 55754 adds 1 over 55753, measured (0.10 rc.11 wave 2): a person's deny for a host and what a rule does after it.
 # docs/AUDIT-ACTIONS.md 55792 adds 38 over 55754, measured (0.10 rc.11): a watch of a background run's desktop on ui.authorize, ui.open and ui.close.
-# docs/AUDIT-ACTIONS.md 55812 = ours 55792 + theirs 55773 - base 55753 at the 0.10 W7 merge of rc11-w3.
-# docs/AUDIT-ACTIONS.md 55774 = ours 55754 + theirs 55773 - base 55753 at the 0.10 rc.11 merge of gateway-signer.
+# docs/AUDIT-ACTIONS.md 55812 = ours 55792 + theirs 55773 - base 55753 at the 0.10 merge of the rc.11 train.
+# docs/AUDIT-ACTIONS.md 55774 = ours 55754 + theirs 55773 - base 55753 at the 0.10 rc.11 merge of the gateway signer work.
 # docs/AUDIT-ACTIONS.md 55846 adds 72 over 55774, measured (0.10 rc.11 gateway identity): the gateway_identity.mint row and its model_provider.write datum.
-# docs/AUDIT-ACTIONS.md 55885 = ours 55812 + theirs 55846 - base 55773 at the 0.10 W7 merge of rc11-w4.
+# docs/AUDIT-ACTIONS.md 55885 = ours 55812 + theirs 55846 - base 55773 at the 0.10 merge of the rc.11 train.
 # docs/AUDIT-ACTIONS.md 55952 adds 106 over 55846, measured (joined logs): the gateway_call_id field on the egress.* row.
 # docs/AUDIT-ACTIONS.md 55974 adds 22 over 55952, measured (joined logs): the gateway_call_id sentence names the protocol-mismatch and not-relayed denies and the mint refusal.
-# docs/AUDIT-ACTIONS.md 56013 = ours 55885 + theirs 55974 - base 55846 at the 0.10 W7 merge of rc11-w4.
-# docs/AUDIT-ACTIONS.md 56132 = ours 56013 + theirs 55931 - base 55812 at the 0.10 W7 merge of rc11-w4.
+# docs/AUDIT-ACTIONS.md 56013 = ours 55885 + theirs 55974 - base 55846 at the 0.10 merge of the rc.11 train.
+# docs/AUDIT-ACTIONS.md 56132 = ours 56013 + theirs 55931 - base 55812 at the 0.10 merge of the rc.11 train.
 # docs/AUDIT-ACTIONS.md 56135 adds 3 over 56132, measured: person.walls.set names the new knobs it counts.
 # docs/AUDIT-ACTIONS.md 56296 = 56132 + the provider_oidc.signin.capture row and the model_provider.write oidc_unbound datum.
-# docs/AUDIT-ACTIONS.md 56300 = ours 56135 + theirs 56296 - base 56132 + 1 at the rc.12 w2 merge of oidc-core, measured.
-# docs/AUDIT-ACTIONS.md 56382 = 56300 + the mac_window takeover rows (window lanes), measured at the rc.12 w2 merge of window-remote.
+# docs/AUDIT-ACTIONS.md 56300 = ours 56135 + theirs 56296 - base 56132 + 1 at the rc.12 w2 merge of the OIDC core work, measured.
+# docs/AUDIT-ACTIONS.md 56382 = 56300 + the mac_window takeover rows (window lanes), measured at the rc.12 w2 merge of the window remote work.
 # docs/AUDIT-ACTIONS.md 56404 adds 22 over 56382 (rc.12): the secret.read purpose list names provider-signin.
 # docs/AUDIT-ACTIONS.md 56395 adds 13 over 56382, measured: the gateway_identity.mint row says it also covers an organisation MCP server and lists the mcp_server field.
-# docs/AUDIT-ACTIONS.md 56417 = ours 56404 + theirs 56395 - base 56382 at the rc.12 merge of gateway-mcp.
+# docs/AUDIT-ACTIONS.md 56417 = ours 56404 + theirs 56395 - base 56382 at the rc.12 merge of the gateway mcp work.
 # docs/AUDIT-ACTIONS.md 56427 adds 10 over 56417, measured (rc.12): provider-signin covers the client secret at a redemption, and a redemption reads the stored sign-in as ado-refresh.
 # docs/AUDIT-ACTIONS.md 56473 adds 46 over 56427, measured (rc.12): the brokered:git:push-capability row and its name in the carved-out refusal list.
 # docs/AUDIT-ACTIONS.md 56557 adds 130 over 56427, measured (rc.12): the three wall_preset.* rows, and wall presets in the run_setups erasure scope and counts.
-# docs/AUDIT-ACTIONS.md 56603 = ours 56473 + theirs 56557 - base 56427 at the rc.12 merge of presets-store.
+# docs/AUDIT-ACTIONS.md 56603 = ours 56473 + theirs 56557 - base 56427 at the rc.12 merge of the presets store work.
 # docs/AUDIT-ACTIONS.md 56606 adds 3 over 56603, measured at the merged rc.12 train head: the merged changes' rows together.
-# docs/AUDIT-ACTIONS.md 56605, measured at the rc.12 merge of presets-store into push-deny-all (ours 56473 + theirs 56557 - base 56427 = 56603 by arithmetic; the merged file measures 2 more).
+# docs/AUDIT-ACTIONS.md 56605, measured at the rc.12 merge of the presets store work into the push deny all work (ours 56473 + theirs 56557 - base 56427 = 56603 by arithmetic; the merged file measures 2 more).
 # docs/AUDIT-ACTIONS.md 56696 adds 91 over 56605, measured (rc.12): the brokered:git:push-deny-all row and its name in the carved-out refusal list, and the two push_deny_all_* refusals on run.create and run.revive.
-# docs/AUDIT-ACTIONS.md 56697, measured at the rc.12 train merge of push-deny-all (ours 56606, theirs 56696; both carry the wall preset rows once).
+# docs/AUDIT-ACTIONS.md 56697, measured at the rc.12 train merge of the push deny all work (ours 56606, theirs 56696; both carry the wall preset rows once).
 # docs/AUDIT-ACTIONS.md 56715 adds 19 over 56696, measured (rc.12): run.create's policy_source.wall_preset and the wall_preset key on run.ceiling.reassert.
-# docs/AUDIT-ACTIONS.md 56716, measured at the rc.12 merge of presets-apply into the keep-create lane (ours 56697, theirs 56715, base 56696).
+# docs/AUDIT-ACTIONS.md 56716, measured at the rc.12 merge of the presets apply work into the keep-create lane (ours 56697, theirs 56715, base 56696).
 # docs/AUDIT-ACTIONS.md 56964, measured: the machine.keep, machine.scrub and machine.delete rows and the kept-machine fields of person.deprovision and person.erasure.
-# docs/AUDIT-ACTIONS.md 57173, measured at the rc.12 merge of keep-refs into the keep-create lane (ours 56716, theirs 56964), plus the machine.create and machine.resume rows and the boot scrub on machine.scrub.
+# docs/AUDIT-ACTIONS.md 57173, measured at the rc.12 merge of the keep refs work into the keep-create lane (ours 56716, theirs 56964), plus the machine.create and machine.resume rows and the boot scrub on machine.scrub.
 # docs/AUDIT-ACTIONS.md 56760 adds 63 over 56697, measured (rc.12): the brokered:git:push-deny-all-forge rule_source row.
 # docs/AUDIT-ACTIONS.md 56725 adds 10 over 56715, measured (rc.12): the wall_preset key on run.queue.start.
 # docs/AUDIT-ACTIONS.md 56715 adds 18 over 56697, measured (rc.12): run.service.health source control_plane and its reasons.
@@ -420,34 +420,34 @@
 # docs/AUDIT-ACTIONS.md 57784 on gt-server: 57784 measured (+22: runner-cluster namespaces and lease end on the kernel downgrade reasons); 57762 measured (+76: data.node on kernel.sensor.ping and the three kernel downgrade reasons); 57686 measured (-15: the section index table; two duplicated notes on the CI guards go); earlier: 57701 measured (+86 at the w3 merge: access and other doc lines together); 57615 measured (+21 at the w3 merge: secrets and headers doc lines together); 57594 measured (+4: ui.clipboard.transfer carries no digest); 57590 measured at the rc.12 w5 merge of the w4 reds fix (ours 57588, theirs 57530, base 57528): +2 keep and scrub join the Grammar verbs; +10 (rc.12, measured 57588: the endKeptGraceRun source on the two expired rows); 57578 measured (rc.12 keep docs, +50 over 57528: cause on the two expired rows); 57528 measured at the rc.12 w4 train merge (the merged changes together, and deferred_to on llm.scan.*); +7 (rc.12, measured 56704: the identity_issuer_mismatch reason on the endpoint sign-in capture); +114 (rc.12, measured: macOS VM recording rows and fields)
 # docs/AUDIT-ACTIONS.md 59511 adds 169 over 59342, measured at the rc.16 w3 batch A train: the merged lanes' additions together.
 # docs/AUDIT-ACTIONS.md 59568 adds 57 over 59511, measured at the rc.16 w3 batch B train: the merged lanes' additions together.
-# docs/AUDIT-ACTIONS.md 59635 = ours 59568 + theirs 59374 - base 59307 at the 0.10 W7 merge of lane/016-file-review into the rc.16 w3 batch C train.
-# docs/AUDIT-ACTIONS.md 59871 = ours 59635 + theirs 59452 - base 59216 at the 0.10 W7 merge of lane/016-kube-approve into the rc.16 w3 batch C train.
-# docs/AUDIT-ACTIONS.md 59940 = ours 59871 + theirs 59376 - base 59307 at the 0.10 W7 merge of the 0.10 W7 merge of lane/016-approvers-docs into the rc.16 w3 batch D train.
+# docs/AUDIT-ACTIONS.md 59635 = ours 59568 + theirs 59374 - base 59307 at the 0.10 merge of the file review work into the rc.16 w3 batch C train.
+# docs/AUDIT-ACTIONS.md 59871 = ours 59635 + theirs 59452 - base 59216 at the 0.10 merge of the kube approve work into the rc.16 w3 batch C train.
+# docs/AUDIT-ACTIONS.md 59940 = ours 59871 + theirs 59376 - base 59307 at the 0.10 merge of the 0.10 merge of the approvers docs work into the rc.16 w3 batch D train.
 # docs/AUDIT-ACTIONS.md 59945 measured at the rc.16 w3 batch D train: the kube cluster, namespace, method and path fields and the file_download bypass clause set beside the deciders basis and rule.
-# docs/AUDIT-ACTIONS.md 59992 = ours 59945 + theirs 59263 - base 59216 at the 0.10 W7 merge of the 0.10 W7 merge of lane/016-d into the rc.16 w3 batch D train.
-# docs/AUDIT-ACTIONS.md 60003 = ours 59992 + theirs 59227 - base 59216 at the 0.10 W7 merge of the 0.10 W7 merge of lane/016-runner-trust into the rc.16 w3 batch D train.
+# docs/AUDIT-ACTIONS.md 59992 = ours 59945 + theirs 59263 - base 59216 at the 0.10 merge of the 0.10 merge of the batch D work into the rc.16 w3 batch D train.
+# docs/AUDIT-ACTIONS.md 60003 = ours 59992 + theirs 59227 - base 59216 at the 0.10 merge of the 0.10 merge of the runner trust work into the rc.16 w3 batch D train.
 # docs/AUDIT-ACTIONS.md 60197 adds 44 over 60153, measured: `data_out`: the run.data_out.denied row.
 # docs/AUDIT-ACTIONS.md 60499 adds 298 over 60201, measured: the four governance.elevation rows and the request row's sealed reason.
 # docs/AUDIT-ACTIONS.md 60734 adds 235 over 60499, measured: the three governance.image_request rows, the request row's sealed reason and the capability.grant.create sentence.
-# docs/AUDIT-ACTIONS.md 59636 measured (+68, unit admins read governance rows: the section and its data keys); earlier: 59342 measured (+126: the governance.change.note rows and the propose row fields); earlier: 59216 measured (+34: the scan:reroute-keys row); earlier: 59182 measured at the rc.14 W3 merge of merge/014-w2 (ours 59176, theirs 58804, base 58798); earlier: 59176 measured at the rc.14 W3 merge of audit-r4 (ours 59000, theirs 58973, base 58797); earlier: 59000 measured at the rc.14 W3 merge of imgadm-docs (ours 58916, theirs 58881, base 58797); earlier: 58916 measured at the rc.14 W3 merge of mcp-l3b (ours 58798, theirs 58915, base 58797); earlier: 58798 measured at the W2 merge (train/0.10.1-w5 fixes); earlier: 58797 measured at the W2 merge (audit-p1b); earlier: 58710 measured at the W2 merge (audit-r3); earlier: 58623 measured at the W2 merge (audit-r2); earlier: 58540 measured at the W2 merge (mcp-l3a); earlier: 58360 measured at the W2 merge (mcp-l4b); earlier: 58290 measured at the W2 merge (mcp-l2); earlier: 58152 measured at the 0.10.1 w5 merge of gt-server (ours 58054, theirs 57784); earlier: 58054 measured at the 0.10.1 w5 merge of api-e (ours 57878, theirs 57862); earlier: 57878 measured at the 0.10.1 w5 merge of id-6 (ours 57813, theirs 57751); earlier: +39 (rc.14, measured 57813: the six image admission fields on site_config.write); +88 (rc.14, measured 57774: the four actor refusals, the success row's actor and the data.via.actor note); 57686 measured (-15: the section index table; two duplicated notes on the CI guards go); earlier: 57701 measured (+86 at the w3 merge: access and other doc lines together); 57615 measured (+21 at the w3 merge: secrets and headers doc lines together); 57594 measured (+4: ui.clipboard.transfer carries no digest); 57590 measured at the rc.12 w5 merge of the w4 reds fix (ours 57588, theirs 57530, base 57528): +2 keep and scrub join the Grammar verbs; +10 (rc.12, measured 57588: the endKeptGraceRun source on the two expired rows); 57578 measured (rc.12 keep docs, +50 over 57528: cause on the two expired rows); 57528 measured at the rc.12 w4 train merge (the merged changes together, and deferred_to on llm.scan.*); +7 (rc.12, measured 56704: the identity_issuer_mismatch reason on the endpoint sign-in capture); +114 (rc.12, measured: macOS VM recording rows and fields)
+# docs/AUDIT-ACTIONS.md 59636 measured (+68, unit admins read governance rows: the section and its data keys); earlier: 59342 measured (+126: the governance.change.note rows and the propose row fields); earlier: 59216 measured (+34: the scan:reroute-keys row); earlier: 59182 measured at the rc.14 merge of merge/014-w2 (ours 59176, theirs 58804, base 58798); earlier: 59176 measured at the rc.14 merge of the audit batch (ours 59000, theirs 58973, base 58797); earlier: 59000 measured at the rc.14 merge of the image admin docs work (ours 58916, theirs 58881, base 58797); earlier: 58916 measured at the rc.14 merge of the MCP batch (ours 58798, theirs 58915, base 58797); earlier: 58798 measured at the W2 merge (the 0.10.1 train fixes); earlier: 58797 measured at the W2 merge (the audit batch); earlier: 58710 measured at the W2 merge (the audit batch); earlier: 58623 measured at the W2 merge (the audit batch); earlier: 58540 measured at the W2 merge (the MCP batch); earlier: 58360 measured at the W2 merge (the MCP batch); earlier: 58290 measured at the W2 merge (the MCP batch); earlier: 58152 measured at the 0.10.1 w5 merge of the git token server work (ours 58054, theirs 57784); earlier: 58054 measured at the 0.10.1 w5 merge of the API batch (ours 57878, theirs 57862); earlier: 57878 measured at the 0.10.1 w5 merge of the identity batch (ours 57813, theirs 57751); earlier: +39 (rc.14, measured 57813: the six image admission fields on site_config.write); +88 (rc.14, measured 57774: the four actor refusals, the success row's actor and the data.via.actor note); 57686 measured (-15: the section index table; two duplicated notes on the CI guards go); earlier: 57701 measured (+86 at the w3 merge: access and other doc lines together); 57615 measured (+21 at the w3 merge: secrets and headers doc lines together); 57594 measured (+4: ui.clipboard.transfer carries no digest); 57590 measured at the rc.12 w5 merge of the w4 reds fix (ours 57588, theirs 57530, base 57528): +2 keep and scrub join the Grammar verbs; +10 (rc.12, measured 57588: the endKeptGraceRun source on the two expired rows); 57578 measured (rc.12 keep docs, +50 over 57528: cause on the two expired rows); 57528 measured at the rc.12 w4 train merge (the merged changes together, and deferred_to on llm.scan.*); +7 (rc.12, measured 56704: the identity_issuer_mismatch reason on the endpoint sign-in capture); +114 (rc.12, measured: macOS VM recording rows and fields)
 # docs/AUDIT-ACTIONS.md 60802 measured with both sides merged: the governance.elevation and governance.image_request rows (60734) and the unit view's governance rows section and its data keys (+68).
 # docs/AUDIT-ACTIONS.md 60092 adds 89 over 60003, measured: the component.owning_unit.set row, the strict key on workspace.owning_unit.set and the component_unit_pinned reasons on the run.end.set, run.revive and credential.mint rows.
 # docs/AUDIT-ACTIONS.md 60007 = 60003 + 4, measured: the pull-request capability names on credential.capability.request.
 # docs/AUDIT-ACTIONS.md 60827 measured at the rc.17 w4a merge of the rc.16 w3d head fb07016bc: 60802 plus the w3d note verb (+25).
-# docs/AUDIT-ACTIONS.md 61325 = ours 61130 + theirs 61158 - base 60963 at the 0.10 W7 merge of lane/018-exec-and-strict-audit.
-# docs/AUDIT-ACTIONS.md 61352 = ours 61325 + theirs 60990 - base 60963 at the 0.10 W7 merge of zero-egress.
-# docs/AUDIT-ACTIONS.md 61434 = ours 61072 + theirs 61325 - base 60963 at the 0.10 W7 merge of train/018-w1b into dns-audit.
-# docs/AUDIT-ACTIONS.md 61527 = ours 61352 + theirs 61500 - base 61325 at the 0.10 W7 merge of dns-docker.
+# docs/AUDIT-ACTIONS.md 61325 = ours 61130 + theirs 61158 - base 60963 at the 0.10 merge of the exec and strict audit work.
+# docs/AUDIT-ACTIONS.md 61352 = ours 61325 + theirs 60990 - base 60963 at the 0.10 merge of the zero egress work.
+# docs/AUDIT-ACTIONS.md 61434 = ours 61072 + theirs 61325 - base 60963 at the 0.10 merge of the rc.18 train into the DNS audit work.
+# docs/AUDIT-ACTIONS.md 61527 = ours 61352 + theirs 61500 - base 61325 at the 0.10 merge of the DNS on Docker work.
 # docs/AUDIT-ACTIONS.md 61555 = ours 61527 + theirs 60991 - base 60963 at the 0.10 W7 merge of surface.
-# docs/AUDIT-ACTIONS.md 61597 = ours 61235 + theirs 61325 - base 60963 at the 0.10 W7 merge of merge of train/018-w1b 9fae2024b into host-rule-holds.
-# docs/AUDIT-ACTIONS.md 61959 = ours 61597 + theirs 61352 - base 60990 at the 0.10 W7 merge of merge of lane/018-host-rules 1a4cf692e into host-rule-holds.
-# docs/AUDIT-ACTIONS.md 62189 = ours 61555 + theirs 61959 - base 61325 at the 0.10 W7 merge of host-rule-holds.
-# docs/AUDIT-ACTIONS.md 61546 = ours 61184 + theirs 61325 - base 60963 at the 0.10 W7 merge of train/018-w1b 65af50988.
-# docs/AUDIT-ACTIONS.md 61827 = ours 61784 + theirs 61651 - base 61608 at the 0.10 W7 merge of lane/018-egress-readback 41ed4a578.
-# docs/AUDIT-ACTIONS.md 62718 = ours 62189 + theirs 61854 - base 61325 at the 0.10 W7 merge of egress-edit.
-# docs/AUDIT-ACTIONS.md 62770 = ours 62718 + theirs 61906 - base 61854 at the 0.10 W7 merge of egress-edit.
-# docs/AUDIT-ACTIONS.md 62852 = ours 62770 + theirs 61988 - base 61906 at the 0.10 W7 merge of egress-edit.
-# docs/AUDIT-ACTIONS.md 62898 = ours 62852 + theirs 62034 - base 61988 at the 0.10 W7 merge of egress-edit.
+# docs/AUDIT-ACTIONS.md 61597 = ours 61235 + theirs 61325 - base 60963 at the 0.10 merge of merge of the rc.18 train 9fae2024b into the host rule holds work.
+# docs/AUDIT-ACTIONS.md 61959 = ours 61597 + theirs 61352 - base 60990 at the 0.10 merge of merge of the host rules work 1a4cf692e into the host rule holds work.
+# docs/AUDIT-ACTIONS.md 62189 = ours 61555 + theirs 61959 - base 61325 at the 0.10 merge of the host rule holds work.
+# docs/AUDIT-ACTIONS.md 61546 = ours 61184 + theirs 61325 - base 60963 at the 0.10 merge of the rc.18 train 65af50988.
+# docs/AUDIT-ACTIONS.md 61827 = ours 61784 + theirs 61651 - base 61608 at the 0.10 merge of the egress readback work 41ed4a578.
+# docs/AUDIT-ACTIONS.md 62718 = ours 62189 + theirs 61854 - base 61325 at the 0.10 merge of the egress edit work.
+# docs/AUDIT-ACTIONS.md 62770 = ours 62718 + theirs 61906 - base 61854 at the 0.10 merge of the egress edit work.
+# docs/AUDIT-ACTIONS.md 62852 = ours 62770 + theirs 61988 - base 61906 at the 0.10 merge of the egress edit work.
+# docs/AUDIT-ACTIONS.md 62898 = ours 62852 + theirs 62034 - base 61988 at the 0.10 merge of the egress edit work.
 # docs/AUDIT-ACTIONS.md 63867 = ours 63867 + theirs 63762 - base 63762 at the 0.10 W7 merge of rc.20 train merge of d2da2a9b5e.
 # docs/AUDIT-ACTIONS.md 63908 = ours 63867 + theirs 63803 - base 63762 at the 0.10 W7 merge of rc.20 train merge of live-deny-k8s.
 # docs/AUDIT-ACTIONS.md 73091 measured at the v0.10.5 merge into 0.11.0-rc.3.
@@ -532,7 +532,8 @@
 # docs/AUDIT-ACTIONS.md=78371 share=8 # 78371 measured at the rc.6 join merge of the output ownership and repair audit fixes (ours 78326, theirs 76531).
 # docs/AUDIT-ACTIONS.md=78558 share=8 # 78558 measured at the merge of the rc.6 join into the 0.11 pause credential lane (ours 77844, theirs 78326); older measurements are in Git history
 # docs/AUDIT-ACTIONS.md=78603 share=8 # 78603 measured at the rc.6 join merge of the pause credential boundary lane (ours 78371, theirs 78558).
-docs/AUDIT-ACTIONS.md=78981 share=8 # 78981 measured at the 0.10.6 patch train merge into the 0.11 line (+246 over 78735: that train's doc changes); earlier: 78735 measured (+35, the run_token_prior_epoch reason) over 78700 measured at the rc.6 join merge of the output gap and recording fixes (ours 78603, theirs 78468).
+docs/AUDIT-ACTIONS.md=79057 share=8 # 79057 measured at the merge of the 0.10.6 notes and the lost-cut backport into the 0.11 line (+76 over 78981: their doc lines); earlier: 78981 measured at the 0.10.6 patch train merge into the 0.11 line (+246 over 78735: that train's doc changes); earlier: 78735 measured (+35, the run_token_prior_epoch reason) over 78700 measured at the rc.6 join merge of the output gap and recording fixes (ours 78603, theirs 78468).
+# docs/AUDIT-ACTIONS.md 63908 = ours 63867 + theirs 63803 - base 63762 at the 0.10 merge of rc.20 train merge of the Kubernetes live deny work.
 # docs/AUDIT-ACTIONS.md 50827 = ours 50175 + theirs 50556 - base 49904 at the 0.10 merge of main (W4a) into the W4b train.
 # docs/AUDIT-ACTIONS.md 39938 adds 1 (0.9 H7): the `placement_component_self_defined` reason in the authz.denied vocabulary.
 # 0.9 H10 r1: docs/AUDIT-ACTIONS.md 40113 adds 65 over 40048 for the token-revoke join, the off semantics and the pending connect/disconnect rows.

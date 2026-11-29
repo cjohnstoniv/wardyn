@@ -34,10 +34,10 @@
 # docs/ENV.md 36823 measured at merge: the final docs pass over the runner limits, pool words and Azure CLI lanes.
 # docs/ENV.md 36870 adds 47 over 36823: 0.9 final docs pass 3, measured: the governance targets held under the second-human switch.
 # docs/ENV.md 36804 adds 13 over 36791 (WARDYN_USER_WRITABLE_DENY): a writable mount may not contain a denied path; measured.
-# docs/ENV.md 36900 adds 13 over 36887 (0.9 RS-10, after merging lane/090-RS-9); measured at merge.
+# docs/ENV.md 36900 adds 13 over 36887 (0.9 RS-10, after merging RS-9); measured at merge.
 # docs/ENV.md 36904 measured after merging the batch into the lane (34 over its 36870: the WARDYN_VAULT_ADDR redirect line).
-# docs/ENV.md 36921 adds 17 over 36904 (0.9 RS-11, after merging lane/090-RS-9); measured at merge.
-# docs/ENV.md 36934 adds 13 over 36921 (0.9 RS-11, after merging lane/090-RS-10); measured at merge.
+# docs/ENV.md 36921 adds 17 over 36904 (0.9 RS-11, after merging RS-9); measured at merge.
+# docs/ENV.md 36934 adds 13 over 36921 (0.9 RS-11, after merging RS-10); measured at merge.
 # docs/ENV.md 36939 adds 5 over 36934 (0.9 release text for the fix sets merged at release); measured.
 # docs/ENV.md 36975 adds 36 over 36939 (0.9.1 L2): the WARDYN_RELAY_LISTEN row, which the env-doc guard requires; measured.
 # docs/ENV.md 37032 adds 57 over 36975 (0.9.1 L8), measured: the multi-arch rule on WARDYN_AGENT_IMAGES, WARDYN_TOKEN read by setup --claim, the proxy-inject placeholder on WARDYN_AWS_SSO_CONFIG_B64 and the bedrock_sso refusal with it off.
@@ -187,15 +187,15 @@
 # docs/ENV.md 45168 = ours 45134 + theirs 45134 - base 45100 at the 0.10 rc2 wave-1 train merge of the proxy-ready lane; tightened to 45164, measured.
 # docs/ENV.md 46007 = ours 45977 + theirs 45975 - base 45945 at the 0.10 W7 merge of rc.10 W1.
 # docs/ENV.md 46018 adds 4 over 46014, measured (0.10 rc.11 wave 2): new refusals and the one-line install's image steps.
-# docs/ENV.md 46876 adds 42 over 46834, measured (usage-store-api): the WARDYN_MODEL_USAGE row
-# docs/ENV.md 46874 measured (usage-store-api), 2 under 46876 after the opt-out row named the hybrid laptop runner
+# docs/ENV.md 46876 adds 42 over 46834, measured (the usage store api work): the WARDYN_MODEL_USAGE row
+# docs/ENV.md 46874 measured (the usage store api work), 2 under 46876 after the opt-out row named the hybrid laptop runner
 # docs/ENV.md 47078 adds 14 over 47064, measured at the rc.16 w3 batch A train: the merged lanes' additions together.
-# docs/ENV.md 47193 = ours 47078 + theirs 47179 - base 47064 at the 0.10 W7 merge of lane/016-kube-approve into the rc.16 w3 batch C train.
+# docs/ENV.md 47193 = ours 47078 + theirs 47179 - base 47064 at the 0.10 merge of the kube approve work into the rc.16 w3 batch C train.
 # docs/ENV.md 47226 adds 33 over 47193, measured at the rc.16 w3 batch C train: the kube_call deciders rule sentence.
-# docs/ENV.md 47287 = ours 47226 + theirs 47029 - base 46968 at the 0.10 W7 merge of the 0.10 W7 merge of lane/016-approvers-docs into the rc.16 w3 batch D train.
-# docs/ENV.md 47371 = ours 47327 + theirs 47344 - base 47300 at the 0.10 W7 merge of lane/018-exec-and-strict-audit.
-# docs/ENV.md 47498 = ours 47371 + theirs 47427 - base 47300 at the 0.10 W7 merge of lane/018-sandbox-templates.
-# docs/ENV.md 47533 = ours 47335 + theirs 47498 - base 47300 at the 0.10 W7 merge of train/018-w1b into dns-audit.
+# docs/ENV.md 47287 = ours 47226 + theirs 47029 - base 46968 at the 0.10 merge of the 0.10 merge of the approvers docs work into the rc.16 w3 batch D train.
+# docs/ENV.md 47371 = ours 47327 + theirs 47344 - base 47300 at the 0.10 merge of the exec and strict audit work.
+# docs/ENV.md 47498 = ours 47371 + theirs 47427 - base 47300 at the 0.10 merge of the sandbox templates work.
+# docs/ENV.md 47533 = ours 47335 + theirs 47498 - base 47300 at the 0.10 merge of the rc.18 train into the DNS audit work.
 # docs/ENV.md 47565 = ours 47537 + theirs 47328 - base 47300 at the 0.10 W7 merge of surface.
 # docs/ENV.md 47513 = ours 47315 + theirs 47498 - base 47300 at the 0.10 W7 merge of merge of train/018-w1b 9fae2024b into host-rule-holds.
 # docs/ENV.md 47580 = ours 47565 + theirs 47513 - base 47498 at the 0.10 W7 merge of host-rule-holds.
@@ -242,6 +242,8 @@
 # docs/ENV.md=55637 share=5 # 55637 measured (+44: the autodrop waits for the sweeper leader to record its retention window).
 # docs/ENV.md=55634 share=5 # 55634 measured (+41, the WARDYN_HARNESS_RESUME_ID row) over 55593 measured (+3: the GPU row names the deployment's own Docker runner, not a retired pool word).
 docs/ENV.md=55708 share=5 # 55708 measured at the 0.10.6 patch train merge into the 0.11 line (+30 over 55678: that train's doc changes); earlier: 55678 measured at the rc.6 join: the autodrop sentence (+44) and the WARDYN_HARNESS_RESUME_ID row (+41) over 55593.
+# docs/ENV.md 47513 = ours 47315 + theirs 47498 - base 47300 at the 0.10 merge of merge of the rc.18 train 9fae2024b into the host rule holds work.
+# docs/ENV.md 47580 = ours 47565 + theirs 47513 - base 47498 at the 0.10 merge of the host rule holds work.
 # docs/ENV.md 42259 = ours + theirs - base at the 0.10 HYB-C merge of main onto VM-A, measured.
 # docs/ENV.md 41191 adds 520 over 40671 (0.10 FEAT-1MCP), measured: the WARDYN_MCP_LOCAL_SERVERS row and details with its before-you-upgrade lines and its setup-status feature bit, and the WARDYN_MCP_STDIO_TOML row and details, which the env-doc guard requires.
 # docs/ENV.md 41208 adds 17 over 41191 (0.10 FEAT-1MCP review): the npx pin applies to the npx form only; an absolute program is trusted as the image is.

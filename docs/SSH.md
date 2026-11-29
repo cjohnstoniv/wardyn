@@ -546,6 +546,7 @@ ssh <host> 'mkdir -p ~/.mutagen && ln -sfn ~/.mutagen .mutagen'
   console session is in the user view (member mode) can register a key; it is
   stored with `capped = true` (migration `0070_ssh_key_view_capped`) and role
   `user`.
+  - A key registered with a CLI sign-in's access token is capped the same way.
   - A capped key never gains the admin override: the sign-in re-stamp
     (`RefreshSSHKeyRoles`) refreshes its `role_checked_at` but leaves its role
     `user`, the database refuses a capped row that reads `admin`.

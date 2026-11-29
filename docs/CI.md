@@ -47,7 +47,7 @@ scripts/ci-run.sh
 | `WARDYN_CI_MODEL_PROVIDER` | with `WARDYN_URL`, harness mode: the model provider the run uses, checked before launch | **required** there |
 | `WARDYN_CI_TIMEOUT` | `wardyn run --wait` bound | `30m` |
 | `WARDYN_CI_IDEMPOTENCY_KEY` | with `WARDYN_URL`: passed to the launch as `wardyn run --idempotency-key`; see "[Retrying a launch](#driving-an-existing-control-plane-instead)" | unset |
-| `WARDYN_CI_OUT` | artifact dir (`run.json`, `audit.json`, `run.log`, `session.cast` — the run's terminal recording, when it has one) | `./ci-artifacts` |
+| `WARDYN_CI_OUT` | artifact dir (`run.json`, `audit.json` (or `audit.incomplete.json` when the trail was not read to its end, `audit.unpaged.json` without jq), `run.log`, `session.cast` — the run's terminal recording, when it has one) | `./ci-artifacts` |
 | `WARDYN_CI_KEEP` | throwaway stack: `1` = leave it up for debugging | unset |
 | `WARDYN_CI_SKIP_BUILD` | throwaway stack: `1` = reuse existing local images | unset |
 | `WARDYN_SETUP_RUNNER_DISK_GB` | throwaway stack: GB of disk free for runs, where this host cannot see Docker's data root (Docker Desktop); the stack's runner takes no run without it there | measured on this host |

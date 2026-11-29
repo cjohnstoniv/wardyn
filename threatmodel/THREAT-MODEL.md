@@ -4190,10 +4190,15 @@ What protects it:
   per-computer sign-out also end the session and stop its access and admin tokens at once, in the same transaction as
   the cut, so nothing waits for the hour.
 - A session lasts 30 days by default (`WARDYN_CLI_SESSION_TTL`, at most 90), ends after 7 days without a refresh
-  (`WARDYN_CLI_SESSION_IDLE`), and the file store is capped at 7 days. The access token lasts 1 hour, so a role or
-  feature change reaches a live CLI within the hour.
+  (`WARDYN_CLI_SESSION_IDLE`), and the file store is capped at 7 days. The access token lasts 1 hour at most and never past
+  the sign-in's idle end, so a role or feature change reaches a live CLI within the hour, and a computer that goes
+  idle stops being accepted at its idle end.
+- A CLI token is accepted only while its sign-in is live: not signed out, not past its lifetime and not idle. The
+  check reads the sign-in on each request made with a CLI token. A deadline that passes while one request is in
+  flight is not stopped.
 - An admin's `cli_access` token acts as role `user`. Admin work needs `wardyn login --admin`: a fresh browser approval
-  that gives a 1-hour `cli_admin` token, never renewed, which ends with its session.
+  that gives a `cli_admin` token of at most 1 hour (never past the sign-in's idle end), never renewed, which ends
+  with its session.
 - A CLI token cannot mint an API token or approve another sign-in: the mint guards refuse token callers.
 
 What it does not stop:

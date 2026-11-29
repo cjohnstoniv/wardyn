@@ -1407,7 +1407,7 @@ start.
 | `mint_no_human` | `POST /people/{principal}/tokens`'s OWN "needs a signed-in human" sentence — NOT shared with `api_token_no_human` below: same shape, different door, different wording, so a different reason. It answers before `person_token_mint_removed`. |
 | `api_token_from_api_token` | Shared, byte-identical, between `POST /people/{principal}/tokens`, `POST /api/v1/tokens` (self-service), `POST /me/invitations/{id}/claim` and the sponsor's `POST /me/service-identities/{name}/tokens`: an API token may not mint another. |
 | `cli_sign_in_rate_limited` | `429` from `POST /cli/sign-ins`, `POST /cli/sign-ins/{id}/token` and `POST /cli/sessions/{id}/refresh`: too many from this address, or too many refreshes of one session. |
-| `cli_sign_in_invalid_request` | `400` from `POST /cli/sign-ins`: the body is malformed; the message names the field. |
+| `cli_sign_in_invalid_request` | `400` from `POST /cli/sign-ins`: the body is malformed; the message names the field. And `400` from `POST /me/cli-sign-ins/{id}/approve` when `WARDYN_CLI_SIGN_IN_REQUIRE_CODE` is on and the typed code is missing or wrong. |
 | `cli_paste_sign_in_off` | `403` from `POST /cli/sign-ins`: a paste-back sign-in while `WARDYN_CLI_PASTE_SIGN_IN` is off. |
 | `cli_file_store_off` | `403` from `POST /cli/sign-ins`: the CLI reports the file store while `WARDYN_CLI_FILE_STORE` is off. |
 | `cli_sign_in_pending_cap` | `429` from `POST /cli/sign-ins`: too many sign-ins wait for approval deployment-wide. |
@@ -1421,7 +1421,7 @@ start.
 | `token_lookup_unavailable` | The API-token and delegated-token authentication middlewares' shared shape: the revocation store could not be read to authenticate the bearer. |
 | `invitation_target_invalid` / `invitation_target_unknown` / `invitation_replaces_invalid` / `invitation_ttl_invalid` / `invitation_cap_reached` | `POST /people/{principal}/invitations`: the target is reserved or unknown, `replaces_token_id` is not their admin-minted token, a lifetime is out of range, or ten are pending. |
 | `invitation_list_param_invalid` | `GET /invitations`: `state` is not `pending`, `claimed`, `expired` or `revoked`. |
-| `invitation_not_found` / `invitation_not_pending` | `POST /me/invitations/{id}/claim`: someone else's or a missing id (one body); `invitation_not_pending` is the target's own, with `state`. `DELETE /invitations/{id}` answers `invitation_not_found` unless pending. |
+| `invitation_not_found` / `invitation_not_pending` | `POST /me/invitations/{id}/claim`: someone else's or a missing id (one body); `invitation_not_pending` is the target's own, with `state` when it could be read. `DELETE /invitations/{id}` answers `invitation_not_found` unless pending. |
 | `service_identity_name_invalid` / `service_identity_name_taken` / `service_identity_description_invalid` / `service_identity_user_type_unknown` / `service_identity_patch_empty` | `POST /service-identities` and `PATCH`: the name is not `^[a-z][a-z0-9-]{2,62}$` or a principal-keyed table already holds it (`409`), the description is over 200 characters, the user type does not exist, or the `PATCH` names nothing. |
 | `token_move_invalid` | `POST /tokens/{id}/move`: the token is revoked, expired or not minted by an admin for someone else, or `service_identity` is missing, unknown or retired. |
 | `service_identity_sponsor_invalid` | The sponsor is not exactly the principal of a bound, non-deactivated person; an email or `entra:` alias is refused. |
@@ -1518,7 +1518,7 @@ sending `error` alone — completing the sweep this issue tracks:
 | `attach_ticket_purpose_invalid` / `attach_ticket_ports_invalid` | `POST /runs/{id}/attach/ticket` (`attach_ticket_purpose.go`), `400`: `purpose` starts `ssh-` but is not `ssh-shell`, `ssh-exec`, `ssh-forward`, `ssh-editor`, `ssh-sync` or `ssh-sync-git`; `ports` is not 1 to 16 distinct ports from 1 to 65535, is missing on `ssh-forward` or `attach-forward`, or rides a purpose that takes none. |
 | `ssh_ticket_unsupported_caller` / `ssh_gateway_off` / `ssh_tickets_off` / `ssh_ticket_channel_off` | `POST /runs/{id}/attach/ticket` with an `ssh-*` purpose (`attach_ticket_purpose.go`): the caller is a portal, a device or a service, not a person signed in directly (`403`); the SSH gateway is off (`WARDYN_SSH_LISTEN`), `WARDYN_SSH_TICKETS` is off, or `WARDYN_SSH_CHANNELS` leaves out a kind the purpose needs (`409`). |
 | `ssh_gateway_unavailable` / `ssh_gateway_busy` / `ssh_ticket_unverifiable` | `GET /runs/{id}/ssh` (`sshgateway_ticket.go`), `503`: the gateway is not serving on this replica yet; the gateway's handshake bounds are full; the run or its governance profile could not be read. The door also answers `ssh_tickets_off` and `ssh_gateway_off` (`409`), a bad ticket as the terminal does (`403` `ui_gateway_ticket_invalid`), `run_owner_only`, `run_background_only` and `governance_unit`. |
-| `audit_unavailable` | Strict audit (`WARDYN_AUDIT_STRICT`, `audit_strict.go`), `503`: a covered change was refused because its audit intent row could not be written first. Nothing was changed; try again. |
+| `audit_unavailable` | Strict audit (`WARDYN_AUDIT_STRICT`, `audit_strict.go`), `503`: a covered change was refused because its audit intent row could not be written first. Nothing was changed; try again. Also `GET /runs/{id}/recording-chain`, `503` with `Retry-After`: an admin's check of another person's recording whose `recording.read` row neither the audit store nor its spool accepted; no result was returned. |
 | `run_output_tail_invalid` / `run_output_interactive` / `run_output_not_captured` / `run_output_off` / `run_output_not_kept` / `run_output_expired` / `run_output_erased` | `GET /runs/{id}/output` (`run_output.go`): `?tail=` is not a positive number of bytes (`400`); the run is interactive with no pane snapshot (`409`): with recording off the sentence says nothing was kept, with it on it points at the recording; the runner exposes no direct stdout and no authorized recording-derived output is available (`409`); this deployment keeps none, or refuses stored rows (`WARDYN_EXEC_OUTPUT_TAIL=off`, `409`); no output is kept for the run — it finished before output was persisted, its runner captures none and no recording arrived, or it is still being captured and a later read serves it (`409`); a sign-in run is interactive and answers `run_output_interactive`; the in-memory tail outlived `WARDYN_EXEC_OUTPUT_TAIL_TTL`, or the run ended longer ago than `WARDYN_RUN_OUTPUT_RETENTION_DAYS` and its row was deleted (`410`); the run's output was erased (`404`). |
 | `run_sign_in_not_aws` / `run_sign_in_unreadable` | `GET /runs/{id}/sign-in` (`run_sign_in.go`): the run is not an AWS sign-in run (`409`); the sign-in pane, or the capture's audit row, could not be read in time — a read a moment later may answer (`503`). |
 | `run_resume_not_running` / `run_resume_failed` | `POST /runs/{id}/resume` (`run_pause.go`): the run is not in a resumable state, or thawing it for exec failed. A resume refused by its owner check answers that check's own reason instead (such as `identity_deactivated` or `placement_denied`). |
@@ -1906,9 +1906,9 @@ applied only once another approver approves it. The SDK never reads it as a save
 - `PutUnitDeciders` (`PUT /governance/units/{id}/deciders`) is `wardyn governance deciders set <unit> --file`; the file is `{"rules": [...]}`, and a unit admin's write is always held.
 - A held change and a dry-run report list `approvers`: who could decide it. `GET /me`'s `unit_admin_of` names the caller's granted units.
 - `MoveGovernanceMembership` (`PUT /governance/memberships/{id}`) and `PromoteGovernanceMembership` (`POST …/promote`, a legacy one becomes a context) follow the second-human switch ([governance writes](operations/governance-writes.md)).
-- `CheckGovernance` (`POST /governance/check`, `wardyn governance check`) takes `RunIn`: returns `contexts` (each with its `path`), `dormant` memberships and the chosen or home context's `effective` walls with `provenance` and admin-only `path_provenance`, which path unit changed each knob (on `GET /governance` units, not SDK ones).
+- `CheckGovernance` (`POST /governance/check`, `wardyn governance check`) takes `RunIn`: returns `contexts` (each with its `path`), `dormant` memberships and the chosen or home context's `effective` walls with `provenance` and admin-only `path_provenance`, which path unit changed each knob (on `GET /governance` units, not SDK ones). It sets `portal_pins_not_included` when a previewed subject is an issuer portal's person: the answer leaves out the portal's unit pin.
 - `GovernanceDryRun` (`POST /governance/dry-run`, `wardyn governance dry-run`) takes a `target`: `boundary` (the default), `unit` (a unit body plus `id`) or `membership_move` (`{id, unit_id}`); the last two report `{target, people, live_runs}`.
-- `CreateRunRequest.RunIn` (`run_in`, `wardyn run --run-in`) names one of the caller's units, by id or exact name. `GET /policies/default` takes `?run_in=`, returning `contexts` (absent for a member no unit places) and `unit_path` (security admin only).
+- `CreateRunRequest.RunIn` (`run_in`, `wardyn run --run-in`) names one of the caller's units, by id or exact name. `GET /policies/default` takes `?run_in=`, returning `contexts` (absent for a member the Default unit places who holds no live elevation) and `unit_path` (security admin only).
 - A run's `provenance`, and the check's, marks a knob `locked` when a unit above the run's unit, or the boundary in `hard_limits`, locks it, naming the nearest locker; a ceiling refusal on that knob sets `policy.locked`.
 - `GovernanceApplyResult.Steps` lists an apply's writes in order, each `applied`, `pending`
   or `failed`. On a failed write `ApplyGovernanceResult` returns the steps so far with the error.
@@ -2071,7 +2071,7 @@ curl -sN -H 'Authorization: Bearer demo-admin-token' \
   `workspace.egress.approve` audit row.
 - `GET /api/v1/approvals`
   accepts the same opt-in `?view=user`, scoping the queue to the caller's own runs'
-  approvals for every caller.
+  approvals for every caller. `view=user` lists the caller's own runs. With `run_id` it lists that run only when the caller created it; an administrator naming another person's run gets an empty list.
 - `GET /api/v1/approvals?decidable_by=me`
   lists the `PENDING` approvals the caller may decide now, second human included (a row's `decidable` leaves that
   out), newest first, at most 500; `X-Wardyn-Truncated: true` marks more. Requests answered by taking over or
@@ -2144,7 +2144,7 @@ or use `action_prefix` (`--action-prefix`). Its `Order` field takes `"desc"` to 
 - The Go client's
   `AuditEventsPage` returns the same signal as a `truncated bool` instead of a
   header a caller has to remember to check; [`scripts/ci-run.sh`](../scripts/ci-run.sh) loops it so a CI
-  run's `audit.json` artifact is never a silently-truncated prefix.
+  run's `audit.json` artifact is never a silently-truncated prefix: a trail not read to its end is written as `audit.incomplete.json` instead.
 - Everything
   else here is one method on the Go client above, or one `wardyn` CLI command.
 

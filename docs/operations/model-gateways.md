@@ -102,7 +102,9 @@
 - The URL is the full `/analyze` address. Wardyn sends `{text, language: "en", score_threshold: 0.5}` and names no entities, so your recognizers decide what is found.
 - `block` mode needs `block_min_severity` of at least `medium`. Names, locations, organisations, nationality, religious and political groups, dates, URLs, UUIDs, MAC and IP addresses and US driver licences are `low`; other entities are `high` from a score of `0.85` and `medium` below it.
 - A Presidio outage lets the request through. Set `on_scanner_error: block` when an outage must block it.
-- Every hit is category `pii` with detector `sidecar:<entity type>`. A finding carries no content and no name of the secret.
+- Every hit is category `pii` with detector `sidecar:<entity type>` when the type is 1 to 64 ASCII letters, digits, `_`, `.` or `-`, else `sidecar:finding`.
+  - That check bounds the type's length and characters, not its meaning: a recognizer whose entity type is matched text of that shape (one word, an unbroken number) puts that text in the detector name.
+  - Apart from that type, a finding carries no content and no name of the secret.
 
 ## Pinned versions
 
