@@ -9,7 +9,8 @@
 
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RunWalls, WallsCounters, WallsRunItem, WallsTopology, WallsUnitCounters } from "../../../lib/api/walls-view";
 import { WALLS_CITADEL as WC } from "../../wardyn/copy/walls-citadel";
