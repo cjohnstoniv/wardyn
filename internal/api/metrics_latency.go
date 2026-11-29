@@ -130,10 +130,10 @@ func (m *metrics) runStarted(created, dispatched, createStart, createEnd, runnin
 	h.observe(s, startPhaseTotal, running.Sub(created))
 }
 
-// decisionRecorded records one egress decision row's time from the proxy's request stamp to its record. A row with
-// no stamp, or a decision outside the closed set, is not counted.
-func (m *metrics) decisionRecorded(d egress.Decision, taken, recorded time.Time) {
-	if taken.IsZero() || !slices.Contains(decisionRecordSeconds.values, string(d)) {
+// decisionRecorded records one egress decision row's time from the proxy's request stamp to its record. A row that
+// was not kept, a row with no stamp, or a decision outside the closed set, is not counted.
+func (m *metrics) decisionRecorded(kept bool, d egress.Decision, taken, recorded time.Time) {
+	if !kept || taken.IsZero() || !slices.Contains(decisionRecordSeconds.values, string(d)) {
 		return
 	}
 	m.latency.decisionRecord.observe(&decisionRecordSeconds, string(d), recorded.Sub(taken))
