@@ -67,7 +67,8 @@ docker)
 kind)
   case "$1" in
   version) echo "kind v0.23.0 go1.21.10 linux/amd64" ;;
-  get) if scen kind-get-error; then echo "kind: cannot reach docker" >&2; exit 1; fi
+  get) if scen leftover-late; then n=$(($(cat "${D}/getn" 2>/dev/null || echo 0) + 1)); echo "${n}" >"${D}/getn"; if ((n >= 2)); then echo "${FAKE_NAME}"; exit 0; fi; fi
+    if scen kind-get-error; then echo "kind: cannot reach docker" >&2; exit 1; fi
     if scen kind-has-name; then echo "${FAKE_NAME}"; else echo "No kind clusters found." >&2; fi ;;
   create) if scen kind-create-fails; then echo "kind: node did not become ready" >&2; exit 1; fi
     if scen kind-create-hang; then : >"${D}/marker"; sleep 30; fi
@@ -88,7 +89,17 @@ helm)
   pull) while [[ "$1" != --destination ]]; do shift; done; : >"$2/kata-deploy-3.32.0.tgz"; printf 'Pulled: x\nDigest: %s\n' "${FAKE_KATA_DIGEST}" ;;
   get) printf 'kind: DaemonSet\nmetadata:\n  name: kata-deploy\n' ;;
   list) echo '[]' ;;
-  template) pols=(sandbox-pod-gate sandbox-pod-ungate keep-service keep-endpoints); ! scen vap-two || pols=(sandbox-pod-gate sandbox-pod-ungate)
+  template) # The real chart refuses k8s.enabled without a runs namespace, and renders the policies only when both agent-sandbox values are on.
+    case " $* " in
+    *" k8s.runsNamespace=wardyn-conformance "*) ;;
+    *) echo "Error: execution error at (wardyn/templates/validate.tpl): k8s.enabled is set with an empty k8s.runsNamespace" >&2; exit 1 ;;
+    esac
+    case " $* " in
+    *" k8s.agentSandbox.enabled=true "*" k8s.agentSandbox.keep.enabled=true "*) ;;
+    *) echo "Error: the agent-sandbox policies are not rendered without k8s.agentSandbox.enabled and keep.enabled" >&2; exit 1 ;;
+    esac
+    if scen helm-render-fails; then echo "Error: render failed" >&2; exit 1; fi
+    pols=(sandbox-pod-gate sandbox-pod-ungate keep-service keep-endpoints); ! scen vap-two || pols=(sandbox-pod-gate sandbox-pod-ungate)
     for p in "${pols[@]}"; do
       printf -- '---\nkind: ValidatingAdmissionPolicy\nmetadata:\n  name: wardyn-%s\n' "${p}"
       [[ "${p}" != sandbox-pod-gate ]] || printf '# system:serviceaccount:wardyn:wardynd system:serviceaccount:agent-sandbox-system:agent-sandbox-controller\n'
@@ -396,8 +407,8 @@ want_rc 1 "(o2)"; want_result ABORTED-MEMORY "(o2)"
 passed o2 "memory below the floor during the compile: the compile is killed, ABORTED-MEMORY, and no cluster is made"
 
 # (p) a signal kills the running pass, then tears down; (p2) the same during the cluster create
-bg_signal() { # <dir> <scenarios>: starts the script, waits for the fake's marker, sends TERM, waits for exit
-  c="${T}/$1"; local scen="$2" pid i
+bg_signal() { # <dir> <scenarios> [signal]: starts the script, waits for the fake's marker, signals it, waits for exit
+  c="${T}/$1"; local scen="$2" sig="${3:-TERM}" pid i
   rm -rf "${c}"; mkdir -p "${c}/tmp"; cp -a "${TPL}" "${c}/repo"; : >"${c}/log"
   printf 'MemAvailable: 20971520 kB\n' >"${c}/meminfo"; printf '0.50 0.40 0.30 1/100 123\n' >"${c}/loadavg"
   (cd "${c}/repo" && exec env HOME="${HOME_T}" TMPDIR="${c}/tmp" PATH="${BIN}:${PATH}" FAKE_DIR="${c}" FAKE_SCEN="${scen}" FAKE_NAME="${NAME}" FAKE_SHA12="${SHA12}" \
@@ -408,7 +419,7 @@ bg_signal() { # <dir> <scenarios>: starts the script, waits for the fake's marke
   pid=$!
   for i in $(seq 100); do [[ -e "${c}/marker" ]] && break; sleep 0.2; done
   [[ -e "${c}/marker" ]] || { kill "${pid}" 2>/dev/null; fail "$1: the fake step never started"; }
-  kill -TERM "${pid}"
+  kill -"${sig}" "${pid}"
   started=${SECONDS}; RC=0; wait "${pid}" || RC=$?
   ((SECONDS - started < 25)) || fail "$1: the script took $((SECONDS - started)) s to stop"
 }
@@ -475,6 +486,33 @@ passed y "a failed build's tag is not removed; the two built tags are"
 run_case z "vap-two"
 want_rc 1 "(z)"; result_has 'ValidatingAdmissionPolicy row named <release>-keep-service' "(z)"
 passed z "two of the four policies created: FAIL naming the missing policy"
+
+# (aa) the chart render happens before anything is made, so a refused render costs nothing
+run_case aa "helm-render-fails"
+want_rc 2 "(aa)"
+[[ -z "$(awk -F'\t' '($1 == "kind" && $2 ~ /^(create|delete)/) || $1 == "make" || $1 == "go" || ($1 == "docker" && $2 ~ /^build/)' "${c}/log")" ]] || fail "(aa): a compile, build or cluster step ran before the render failed"
+grep -q 'helm template of the policies failed' "${c}/err" || fail "(aa): the refusal does not name the render"
+passed aa "a failing chart render: rc 2 before any compile, build or cluster"
+
+# (ab) a cluster that appears between the first look and the create is not touched; (ac) HUP tears down like TERM
+run_case ab "leftover-late"
+want_rc 2 "(ab)"
+[[ -z "$(awk -F'\t' '$1 == "kind" && $2 ~ /^(create|delete)/' "${c}/log")" ]] || fail "(ab): kind create or delete ran over a cluster that appeared late"
+passed ab "a cluster of this name that appears just before the create: rc 2, no create, no delete"
+bg_signal ac "sleep-pass" HUP
+[[ "${RC}" == 129 ]] || fail "(ac): exit ${RC}, wanted 129"
+[[ -n "$(awk -F'\t' '$1 == "kind" && $2 ~ /^delete cluster/' "${c}/log")" ]] || fail "(ac): the cluster was not torn down after HUP"
+passed ac "HUP during a pass: rc 129 and the cluster is torn down"
+
+# (ad) kill_tracked signals only a recorded value that is a number above 1 (the function, taken from the script)
+KT="$(sed -n '/^kill_tracked() {/,/^}/p' "${ROOT}/scripts/kind-agent-sandbox-qual.sh")"
+for bad in 0 1 -5 abc "" "12 34"; do
+  r="$(STATE="${T}/kt" bash -c 'mkdir -p "${STATE}"; printf "%s\n" "$1" >"${STATE}/pgid"; kill() { echo "KILL $*"; return 1; }; sleep() { :; }; '"${KT}"'; kill_tracked' _ "${bad}" 2>&1)"
+  [[ "${r}" != *KILL* ]] || fail "(ad): kill_tracked signalled for the recorded value '${bad}': ${r}"
+done
+r="$(STATE="${T}/kt" bash -c 'printf "%s\n" 4242 >"${STATE}/pgid"; kill() { echo "KILL $*"; return 1; }; sleep() { :; }; '"${KT}"'; kill_tracked' 2>&1)"
+[[ "${r}" == *"KILL -TERM -- -4242"* ]] || fail "(ad): kill_tracked did not signal a good pgid: ${r}"
+passed ad "kill_tracked signals a pgid above 1 and nothing else (0, 1, -5, text, empty, two numbers)"
 
 # (v) the suite pass carries -count=1
 suite="$(awk -F'\t' '$1 == "make" && $2 ~ /test-conformance-k8s/' "${T}/base/log")"

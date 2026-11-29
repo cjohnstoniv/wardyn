@@ -69,6 +69,8 @@ kill_tracked() {
   local pg t=0
   [[ -s "${STATE}/pgid" ]] || return 0
   pg="$(cat "${STATE}/pgid")"
+  # A recorded value that is not a number above 1 is never signalled: kill -- -0 and -1 reach far more than this step.
+  [[ "${pg}" =~ ^[0-9]+$ ]] && ((pg > 1)) || { echo "qual: the recorded process group '${pg}' is not a pid above 1; killing nothing" >&2; return 0; }
   kill -TERM -- "-${pg}" 2>/dev/null
   while kill -0 -- "-${pg}" 2>/dev/null && ((t < ${QUAL_KILL_GRACE:-5})); do sleep 1; t=$((t + 1)); done
   kill -KILL -- "-${pg}" 2>/dev/null
@@ -95,7 +97,7 @@ teardown() {
 }
 on_exit() {
   local rc=$?
-  trap - EXIT INT TERM
+  trap - EXIT INT TERM HUP
   [[ -z "${WATCH_PID}" ]] || kill "${WATCH_PID}" 2>/dev/null
   kill_tracked
   local keep=0
@@ -108,6 +110,7 @@ on_exit() {
 trap on_exit EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 # ── 2. resources ─────────────────────────────────────────────────────────────
 avail_kb() { awk '/^MemAvailable:/{print $2}' "${MEMINFO}"; }
@@ -150,13 +153,17 @@ done
 [[ -z "$(git status --porcelain)" ]] || refuse "the worktree is not clean (git status --porcelain is not empty)"
 TREE="$(git rev-parse 'HEAD^{tree}')"
 # An error from kind or docker is not "none": the check would pass over a cluster it could not see.
-clusters="$(kind get clusters 2>"${STATE}/kind-get.err")" || refuse "kind get clusters failed: $(head -n2 "${STATE}/kind-get.err")"
-leftover="$(docker ps -aq --filter "label=io.x-k8s.kind.cluster=${NAME}")" || refuse "docker ps failed while looking for an earlier ${NAME}"
-if grep -qxF "${NAME}" <<<"${clusters}" || [[ -n "${leftover}" ]]; then
-  printf 'qual: REFUSED: a cluster or container named %s exists from an earlier run; this run never reuses or deletes it.\nqual: delete it by hand: kind delete cluster --name %s --kubeconfig %s\n' \
-    "${NAME}" "${NAME}" "${ADMIN_KC}" >&2
-  keep_state=1; exit 2
-fi
+# It runs here and again just before the create, since the host is shared and the run is long.
+no_leftover() {
+  clusters="$(kind get clusters 2>"${STATE}/kind-get.err")" || refuse "kind get clusters failed: $(head -n2 "${STATE}/kind-get.err")"
+  leftover="$(docker ps -aq --filter "label=io.x-k8s.kind.cluster=${NAME}")" || refuse "docker ps failed while looking for an earlier ${NAME}"
+  if grep -qxF "${NAME}" <<<"${clusters}" || [[ -n "${leftover}" ]]; then
+    printf 'qual: REFUSED: a cluster or container named %s exists from an earlier run; this run never reuses or deletes it.\nqual: delete it by hand: kind delete cluster --name %s --kubeconfig %s\n' \
+      "${NAME}" "${NAME}" "${ADMIN_KC}" >&2
+    keep_state=1; exit 2
+  fi
+}
+no_leftover
 BUNDLE="${QUAL_EVIDENCE_DIR:-${ROOT}/local/evidence/agent-sandbox-qual/${SHA}-$(date -u +%Y%m%dT%H%M%SZ)}"
 # A bundle is one run's: an earlier RESULT or file in the directory would be read as this run's.
 [[ ! -d "${BUNDLE}" || -z "$(ls -A "${BUNDLE}")" ]] || refuse "${BUNDLE} exists and is not empty"
@@ -209,9 +216,25 @@ RUNSC_SHIM_SHA512="03db6ad270bf0500bca64a4a664faa09b996b06992846d37c8224c2c21bcf
 # kata-deploy: a released chart, by version and by the digest of its OCI manifest (read from the registry).
 KATA_CHART="oci://ghcr.io/kata-containers/kata-deploy-charts/kata-deploy" KATA_VERSION="3.32.0"
 KATA_DIGEST="sha256:1dd6588beb6fc76dbdc429c4b4c2e316971630a6486ff91ae585b92ea5410c2d"
-# MUST MATCH ci.yml conformance-k8s-agent-sandbox, step "Install the chart's agent-sandbox admission policies".
+# MUST MATCH ci.yml conformance-k8s-agent-sandbox, WARDYN_CHART_VALUES: the values the chart renders k8s and the
+# agent-sandbox policies with. The three that make the render legal are read from ci.yml, each exactly once;
+# the chart refuses "k8s.enabled" without a runs namespace.
+BLOCK="$(job_block "${CI}" "${JOB}")" BLOCK_FROM="${CI} job ${JOB}"
+RUNS_NS_SET="$(one 'k8s.runsNamespace' '--set (k8s\.runsNamespace=[^[:space:]]+)')" || exit 2
+AS_ENABLED_SET="$(one 'k8s.agentSandbox.enabled' '--set (k8s\.agentSandbox\.enabled=[^[:space:]]+)')" || exit 2
+KEEP_ENABLED_SET="$(one 'k8s.agentSandbox.keep.enabled' '--set (k8s\.agentSandbox\.keep\.enabled=[^[:space:]]+)')" || exit 2
+[[ "${RUNS_NS_SET}" == "k8s.runsNamespace=${NS}" ]] || refuse "ci.yml renders the chart with ${RUNS_NS_SET}, not the namespace ${NS} this script prepares"
+[[ "${AS_ENABLED_SET}" == k8s.agentSandbox.enabled=true && "${KEEP_ENABLED_SET}" == k8s.agentSandbox.keep.enabled=true ]] \
+  || refuse "ci.yml sets ${AS_ENABLED_SET} and ${KEEP_ENABLED_SET}, not both true"
 CHART_VALUES=(--set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true
-  --set serviceAccount.automount=true --set k8s.enabled=true --set "k8s.proxyImage=${PROXY_IMG}")
+  --set serviceAccount.automount=true --set k8s.enabled=true --set "k8s.proxyImage=${PROXY_IMG}"
+  --set "${RUNS_NS_SET}" --set "${AS_ENABLED_SET}" --set "${KEEP_ENABLED_SET}")
+# Rendered here, before anything is built or created, so a render the chart refuses costs nothing.
+# MUST MATCH ci.yml conformance-k8s-agent-sandbox, step "Install the chart's agent-sandbox admission policies".
+policies="$(helm template wardyn deploy/helm/wardyn -n wardyn "${CHART_VALUES[@]}" --set serviceAccount.name=wardynd \
+  --show-only templates/agent-sandbox-policy.yaml --show-only templates/agent-sandbox-keep-policy.yaml)" || refuse "helm template of the policies failed"
+grep -qF "system:serviceaccount:wardyn:wardynd" <<<"${policies}" || refuse "the rendered policies do not name wardyn/wardynd"
+grep -qF "system:serviceaccount:agent-sandbox-system:agent-sandbox-controller" <<<"${policies}" || refuse "the rendered policies do not name the controller"
 {
   printf 'controller_image=%s\nnode_image=%s\ncalico_url=%s\ncalico_sha256=%s\nsuite_timeout=%s\nmove_timeout=%s\n' "${CONTROLLER_IMAGE}" "${NODE_IMAGE}" "${CALICO_URL}" "${CALICO_SHA256}" "${SUITE_TIMEOUT}" "${MOVE_TIMEOUT}"
   printf 'agent_sandbox_url=%s\nagent_sandbox_sha256=%s\nrunsc_release=%s\nrunsc_sha512=%s\nrunsc_shim_sha512=%s\n' "${AS_URL}" "${AS_SHA256}" "${RUNSC_RELEASE}" "${RUNSC_SHA512}" "${RUNSC_SHIM_SHA512}"
@@ -236,12 +259,16 @@ start_watchdog() {
   ) &
   WATCH_PID=$!
 }
-# tracked <stdout file> <stderr file> <cmd...>: runs the command in its own process group, recorded for the
+# tracked <stdout file> <stderr file, or &1 for the same file> <cmd...>: runs the command in its own process group, recorded for the
 # watchdog and for teardown (never pkill -f). TRACK_RC is its exit code. A step that follows an abort never starts.
 tracked() {
   local out=$1 err=$2; shift 2
   abort_if
-  setsid bash -c 'echo "$$" >"$1"; shift; exec "$@"' _ "${STATE}/pgid" "$@" >"${out}" 2>"${err}" &
+  if [[ "${err}" == '&1' ]]; then
+    setsid bash -c 'echo "$$" >"$1"; shift; exec "$@"' _ "${STATE}/pgid" "$@" >"${out}" 2>&1 &
+  else
+    setsid bash -c 'echo "$$" >"$1"; shift; exec "$@"' _ "${STATE}/pgid" "$@" >"${out}" 2>"${err}" &
+  fi
   wait "$!"; TRACK_RC=$?
   rm -f "${STATE}/pgid"
   abort_if
@@ -250,7 +277,7 @@ tracked() {
 # run_logged <what> <cmd...>: tracked, with one log; a failure names the log's tail.
 run_logged() {
   local what=$1; shift
-  tracked "${STATE}/${what}.log" "${STATE}/${what}.log" "$@" || { tail -n 15 "${STATE}/${what}.log" >&2; refuse "${what} failed"; }
+  tracked "${STATE}/${what}.log" '&1' "$@" || { tail -n 15 "${STATE}/${what}.log" >&2; refuse "${what} failed"; }
 }
 run_pass() { # <stdout file> <cmd...>
   local out=$1; shift
@@ -335,6 +362,7 @@ YAML
 say "creating ${NAME}"
 # Set before the create, so a signal during it, or a create that fails with nodes left over, still tears down
 # by name: until the create returns, the ledger is "whatever carries the label", which step 4 found empty.
+no_leftover
 created=1 ledger_pending=1
 run_logged kind-create kind create cluster --name "${NAME}" --config "${STATE}/kind.yaml" --kubeconfig "${ADMIN_KC}" --wait 180s
 LEDGER_IDS="$(docker ps -aq --no-trunc --filter "label=io.x-k8s.kind.cluster=${NAME}" | sort)" || refuse "docker ps failed after the create"
@@ -449,11 +477,6 @@ metadata:
     pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/enforce-version: v1.30
 YAML
-# MUST MATCH ci.yml conformance-k8s-agent-sandbox, step "Install the chart's agent-sandbox admission policies".
-policies="$(helm template wardyn deploy/helm/wardyn -n wardyn "${CHART_VALUES[@]}" --set serviceAccount.name=wardynd \
-  --show-only templates/agent-sandbox-policy.yaml --show-only templates/agent-sandbox-keep-policy.yaml)" || refuse "helm template of the policies failed"
-grep -qF "system:serviceaccount:wardyn:wardynd" <<<"${policies}" || refuse "the rendered policies do not name wardyn/wardynd"
-grep -qF "system:serviceaccount:agent-sandbox-system:agent-sandbox-controller" <<<"${policies}" || refuse "the rendered policies do not name the controller"
 create_obj "admission policies" -f - <<<"${policies}"
 while IFS=$'\t' read -r kind _ pname _; do
   [[ "${kind}" == ValidatingAdmissionPolicy ]] || continue
