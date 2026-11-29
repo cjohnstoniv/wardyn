@@ -13,11 +13,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Added
 
-- A unit's or the boundary's allowed or denied hosts can be kept from a file: an https URL, a GitHub repository or an Azure DevOps repository, refreshed on an interval. A field kept this way is read-only, a failed refresh keeps the last good list, and the console row and the `wardyn_egress_list_sources_failing` gauge show it ([docs/operations/egress-list-sources.md](docs/operations/egress-list-sources.md)).
-
-### Security
-
-- Egress list sources are hardened before release. Scheduled list refreshes and the clean-up of retired list credentials now run on the elected sweep leader. An Azure DevOps list credential is masked in every form it is sent or stored in (the token, its encoded credential and its Basic header) before its first use, including on a replica that has just restarted, and a retired one stays masked through its grace; the clean-up no longer retires a staged credential that a pending change names, and a failed secret write logs its kind, never the store's text. A repository URL that carries credentials is refused. Fetches through a proxy and GitHub fetches honour the boundary's host rules and the ten-second bound. The console keeps the fields a list keeps read-only.
+- A unit's or the boundary's allowed or denied hosts can be kept from a file: an https URL, a GitHub repository or an Azure DevOps repository, refreshed on an interval. A field kept this way is read-only, a failed refresh keeps the last good list, and the console row and the `wardyn_egress_list_sources_failing` gauge show it. Scheduled refreshes and the clean-up of retired list credentials run on the elected sweep leader. A repository URL that carries credentials is refused. Fetches through a proxy and GitHub fetches honour the boundary's host rules and the ten-second bound, and the console keeps the fields a list keeps read-only ([docs/operations/egress-list-sources.md](docs/operations/egress-list-sources.md)).
+- An Azure DevOps list credential is masked in every form it is sent or stored in (the token, its encoded credential and its Basic header) before its first use, including on a replica that has just restarted, and a retired one stays masked through its grace. The clean-up never retires a staged credential that a pending change names, and a failed secret write logs its kind, never the store's text.
 
 ### Before you upgrade
 
