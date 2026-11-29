@@ -328,6 +328,10 @@ func TestKeptDeleteAndExpiryRefuseARecordThatDoesNotShowItsMachine(t *testing.T)
 		{"a folder that is a link", func(t *testing.T, dir string, A uuid.UUID, expired []byte) string {
 			real := filepath.Join(t.TempDir(), "m")
 			keptFolderWith(t, real, expired)
+			// dir's parent, the kept root, is made by the first folder written into it; here no folder is.
+			if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+				t.Fatal(err)
+			}
 			if err := os.Symlink(real, dir); err != nil {
 				t.Fatal(err)
 			}
