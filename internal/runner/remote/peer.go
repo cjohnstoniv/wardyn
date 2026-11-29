@@ -890,13 +890,23 @@ func (r *peerRelay) relayStream(ctx context.Context, id, x uint32) (*runnerwire.
 	return tw, st, true
 }
 
-// peerCopy copies src to dst: an end of src closes dst for writes, and an error resets dst.
+// peerCopy copies src to dst: an end of src closes dst for writes, and an error resets dst with src's own reset, or
+// cancelled when src has none (passedReset).
 func peerCopy(dst, src *runnerwire.Stream) {
 	if _, err := io.Copy(dst, src); err != nil {
-		dst.Abort(runnerwire.ResetCancelled)
+		dst.Abort(passedReset(src))
 		return
 	}
 	_ = dst.CloseWrite()
+}
+
+// passedReset is the code a failed copy resets the other stream with: s's own reset code when s was reset, so a
+// refusal or a replaced connection reaches the other side as it was, and ResetCancelled otherwise.
+func passedReset(s *runnerwire.Stream) uint32 {
+	if re := (*runnerwire.ResetError)(nil); errors.As(s.Err(), &re) {
+		return re.Code
+	}
+	return runnerwire.ResetCancelled
 }
 
 // heldSessions is every session this hub holds with its link up, by session id, each read as one snapshot under

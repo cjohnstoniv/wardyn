@@ -190,6 +190,7 @@ type effectivePolicyDatum struct {
 	// HostMarks is which allowed hosts the run's proxy opens (run_host_marks.go). Nil on an envelope
 	// recorded before it existed, which means unknown.
 	HostMarks *hostMarks `json:"host_marks,omitempty"`
+	dispatchEgressCandidateField
 }
 
 // applyEphemeralDisk is where the org and profile maximums bind a run's ephemeral scratch size at
@@ -989,12 +990,4 @@ func narrowCeilingBedrockLane(w withholding, llm *llmTransport, mitmHosts *[]str
 		*injections = kept
 	}
 	return []string{bedrockCeilingLane}, droppedInjection
-}
-
-// nonNilStrings returns s, or an empty slice for nil, so it marshals as [].
-func nonNilStrings(s []string) []string {
-	if s == nil {
-		return []string{}
-	}
-	return s
 }

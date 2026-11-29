@@ -10,6 +10,7 @@ import type {
   ApiToken,
   ClaimInvitationRequest,
   Invitation,
+  MintMyTokenRequest,
   MintServiceTokenRequest,
   ServiceIdentity,
 } from "../types/service-identities";
@@ -42,7 +43,7 @@ export const serviceIdentities = {
   },
 
   // POST /api/v1/me/tokens -> 201 with the caller's own new token, `token` holding the plaintext.
-  async mintMyToken(body: MintServiceTokenRequest): Promise<ApiToken> {
+  async mintMyToken(body: MintMyTokenRequest): Promise<ApiToken> {
     return asJson<ApiToken>(await wfetch("/me/tokens", { method: "POST", asPerson: true, body: JSON.stringify(body) }));
   },
 

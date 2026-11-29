@@ -58,6 +58,7 @@ import {
 import { ProfileCeilingPolicy } from "./profile-ceiling-policy";
 import { ProfileRubric } from "./profile-rubric";
 import { UnitDeciders } from "./unit-deciders";
+import { UnitEgressCandidate } from "./unit-egress-candidate";
 import { DECIDERS } from "../../wardyn/copy/deciders";
 import type { GovernanceDeciders } from "../../../lib/api/deciders";
 
@@ -615,6 +616,7 @@ export function ProfileEditor({
       {profile?.overlay && composed && <EffectiveView profile={profile} />}
 
       <UnitDeciders profile={profile} profiles={profiles} deciders={deciders} supported={decidersSupported} unitNames={unitNames} disabled={readOnly} onChanged={onDecidersChanged} profileSaving={saving} onDirtyChange={setDecidersDirty} />
+      <UnitEgressCandidate profile={profile} profiles={profiles} disabled={readOnly} onChanged={onDecidersChanged} />
       <section id="governance-section-contact" className="mt-6 scroll-mt-4" data-testid="governance-profile-contact">
         <h4 className="text-body font-medium text-foreground">{GOV.CONTACT_TITLE}</h4>
         <p className="mt-0.5 max-w-[62ch] text-xs text-muted-foreground">{GOV.CONTACT_LEAD}</p>

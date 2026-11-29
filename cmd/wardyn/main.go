@@ -426,6 +426,7 @@ func rootCmd() *cobra.Command {
 		invitationCmd(client),
 		serviceIdentityCmd(client),
 		tokenCmd(client),
+		assistantCmd(),
 		wallsCmd(client),
 		deviceCmd(client),
 		runnerCmd(client, sess),

@@ -287,3 +287,47 @@ func TestOwningUnitQueued(t *testing.T) {
 		t.Errorf("queued start on a pinned workspace: unit %s end %+v, want the owning unit", unitIDOf(c), end)
 	}
 }
+
+// TestOwningUnitQueuedRepinsAtStart: the start reads the attached workspace's pin as it stands. An unchanged pin
+// starts in the unit the launch did; a pin made strict while the run waited refuses a member whose unit is above it,
+// as a new launch would; a pin moved to another branch ends the run queue_profile_changed.
+func TestOwningUnitQueuedRepinsAtStart(t *testing.T) {
+	e := newGovEnvOn(t, throwawayPGPool(t))
+	top := treeChild(t, e, `{"name":"or-top","mode":"pass_through","parent_id":"`+store.DefaultUnitID.String()+`"}`)
+	low := treeChild(t, e, `{"name":"or-low","mode":"pass_through","parent_id":"`+top.ID.String()+`"}`)
+	side := treeChild(t, e, `{"name":"or-side","mode":"pass_through","parent_id":"`+top.ID.String()+`"}`)
+	treeMember(t, e, top, types.CapabilitySubjectUser, "sub-or", 0, true)
+	ws := seedPinnableWorkspace(t, e, "or-ws")
+	if _, err := e.pg.SetWorkspaceOwningUnit(context.Background(), ws.ID, &low.ID); err != nil {
+		t.Fatal(err)
+	}
+	auth, _ := json.Marshal(queueAuthority{Sub: "sub-or", Role: "user", UserType: types.UserTypeStandard, Groups: []string{}})
+	req := createRunRequest{Agent: "claude-code", WorkspaceID: &ws.ID}
+	rawReq, _ := json.Marshal(req)
+	raw, _ := json.Marshal(queuedLaunch{Request: rawReq, UnitID: &low.ID, OwningUnits: []uuid.UUID{low.ID}})
+	start := func() (governanceCeiling, *queueEnd) {
+		t.Helper()
+		run := types.AgentRun{ID: uuid.New(), Agent: "claude-code", CreatedBy: "sub-or"}
+		st, err := newQueuedStart(context.Background(), context.Background(), store.PromotedRun{Run: run, Entry: store.RunQueueEntry{Authority: auth, Launch: raw}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e.srv.queueGovernance(st, req)
+	}
+
+	if c, end := start(); end != nil || unitIDOf(c) != low.ID {
+		t.Fatalf("unchanged pin: unit %s end %+v, want the launch's unit", unitIDOf(c), end)
+	}
+	if err := store.SetWorkspaceOwningUnitQ(t.Context(), e.pool, ws.ID, &low.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, end := start(); end == nil || end.token != reasonWorkspaceUnitNotYours {
+		t.Errorf("pin made strict while queued: end %+v, want %s", end, reasonWorkspaceUnitNotYours)
+	}
+	if err := store.SetWorkspaceOwningUnitQ(t.Context(), e.pool, ws.ID, &side.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, end := start(); end == nil || end.token != string(types.RunEndQueueProfileChanged) {
+		t.Errorf("pin moved to another branch while queued: end %+v, want %s", end, types.RunEndQueueProfileChanged)
+	}
+}

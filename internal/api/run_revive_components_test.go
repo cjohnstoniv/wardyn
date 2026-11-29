@@ -215,8 +215,8 @@ func TestRevive_NoComponentRowsIsALegacyRunAndAnUnreadableSnapshotRefuses(t *tes
 			cs.org[reviveOrgComponent] = true
 			breakIt(cs)
 			code, body := f.reviveAs(t, true)
-			if code != http.StatusServiceUnavailable || !strings.Contains(body, reasonReviveOwnerAuthorityUnreadable) {
-				t.Fatalf("revive = %d %s, want 503 %s", code, body, reasonReviveOwnerAuthorityUnreadable)
+			if code != http.StatusServiceUnavailable || !strings.Contains(body, reasonOwnerUnitUnreadable) {
+				t.Fatalf("revive = %d %s, want 503 %s", code, body, reasonOwnerUnitUnreadable)
 			}
 			if strings.Contains(body, "connection refused") {
 				t.Errorf("revive body carries the store's error text: %s", body)

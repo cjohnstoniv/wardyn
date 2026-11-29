@@ -38,7 +38,10 @@ func TestRecheckLiveSessionRefusesACutSession(t *testing.T) {
 			c.cut(rev)
 
 			err := s.recheckApprover(r.Context(), r, &govCovQuerier{}, governanceChangeKinds[govKindGrant])
-			_, tokenErr := s.recheckLiveToken(r.Context(), &govCovQuerier{})
+			tok, tokenErr := s.recheckLiveToken(r.Context(), &govCovQuerier{})
+			if tok != nil {
+				t.Fatalf("recheckLiveToken returned a token %+v for a session caller, want nil", tok)
+			}
 			if c.wantStatus == 0 {
 				if err != nil || tokenErr != nil {
 					t.Fatalf("intact session: recheckApprover = %v, recheckLiveToken = %v, want nil and nil", err, tokenErr)
@@ -56,8 +59,14 @@ func TestRecheckLiveSessionRefusesACutSession(t *testing.T) {
 					t.Errorf("%s answered %d %q, want %d %q", name, w.Code, errorReason(w), c.wantStatus, c.wantReason)
 				}
 			}
-			if n := len(govCovAudits(h, "auth.fail")); n < 1 {
-				t.Errorf("auth.fail rows = %d, want at least 1", n)
+			rows := govCovAudits(h, "auth.fail")
+			if len(rows) < 1 {
+				t.Errorf("auth.fail rows = %d, want at least 1", len(rows))
+			}
+			for _, ev := range rows {
+				if got, _ := leaseAuditData(t, ev)["reason"].(string); got != c.wantReason {
+					t.Errorf("auth.fail row reason = %q, want %q", got, c.wantReason)
+				}
 			}
 		})
 	}

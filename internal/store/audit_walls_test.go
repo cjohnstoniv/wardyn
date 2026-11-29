@@ -98,6 +98,18 @@ func auditWallsGoldenCases(base time.Time) []auditWallsGoldenCase {
 			"host": "llm.example", "port": 443, "method": "POST", "path": "/v1/chat", "rule_source": "policy", "approval_id": nil,
 			"sponsor": "alice@corp.example",
 		}},
+		{name: "an allow checked against a candidate", action: "egress.allow", actor: agent, recordedAt: time.Second, data: map[string]any{
+			"host": "d.example", "port": 443, "method": "CONNECT", "path": "", "rule_source": "policy:allowed", "approval_id": nil,
+			"candidate_rev": "sha256:0123", "candidate_verdict": "would_deny",
+		}},
+		{name: "a runner-spooled allow checked against a candidate", action: "egress.allow", actor: runner, recordedAt: time.Second, data: spooled(map[string]any{
+			"host": "a.example", "port": 443, "method": "CONNECT", "path": "", "rule_source": "policy:allowed", "approval_id": nil,
+			"candidate_rev": "sha256:0123", "candidate_verdict": "listed",
+		}, -5*time.Second)},
+		{name: "an allow whose candidate verdict is unknown", action: "egress.allow", actor: agent, recordedAt: time.Second, data: map[string]any{
+			"host": "a.example", "port": 443, "method": "CONNECT", "path": "", "rule_source": "policy:allowed", "approval_id": nil,
+			"candidate_rev": "sha256:0123", "candidate_verdict": "maybe",
+		}},
 	}
 }
 
@@ -131,6 +143,8 @@ func auditWallsRender(b *strings.Builder, name string, base time.Time, r store.D
 	str("owner", r.Owner)
 	str("sponsor", r.Sponsor)
 	str("workload", r.Workload)
+	str("candidate_rev", r.CandidateRev)
+	str("candidate_verdict", r.CandidateVerdict)
 	fmt.Fprintf(b, "format: %d\n", r.Format)
 	fmt.Fprintf(b, "seq: %d\n", r.Seq)
 	fmt.Fprintf(b, "time: %s\n", r.Time.Sub(base))

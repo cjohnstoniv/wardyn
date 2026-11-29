@@ -85,7 +85,7 @@ func localStoredSpec(c proxy.Config) runner.SandboxSpec {
 		ScrubResponses: c.ScrubResponses, CanonicalPushRepos: c.CanonicalPushRepos, PushHoldRemovals: c.PushHoldRemovals, Attribution: c.Attribution,
 		PushRuleSets: c.PushRuleSets, PushRuleBase: c.PushRuleBase, ForgeHosts: c.ForgeHosts, HarnessToolRules: c.HarnessToolRules, HarnessCredentials: c.HarnessCredentials, ViaOrgRoutes: c.ViaOrgRoutes,
 		MCPServers: c.MCPServers, MCPBindings: c.MCPBindings, MCPApproveEach: c.MCPApproveEach, ActivityIgnoreHosts: c.ActivityIgnoreHosts,
-		VM: c.VM, PortRule: c.PortRule, DesktopSignins: c.SigninListen != "", NoNetwork: c.NoNetwork, Outage: c.Outage,
+		VM: c.VM, PortRule: c.PortRule, EgressCandidate: c.EgressCandidate, DesktopSignins: c.SigninListen != "", NoNetwork: c.NoNetwork, Outage: c.Outage,
 	}
 	for _, in := range c.Injection {
 		pc.Injection = append(pc.Injection, runner.InjectionGrant{GrantID: in.GrantID, Rule: in.InjectionRule})
@@ -216,7 +216,7 @@ func (s *Server) reviveCeiling(ctx context.Context, run types.AgentRun, actorTyp
 		// A workspace or component the run records could not be read.
 		return ownerCeiling{}, reviveRefused(ref.status, reasonReviveOwnerAuthorityUnreadable, ref.msg)
 	}
-	if ref != nil && ref.reason == reasonUnitMembershipGone {
+	if ref != nil && (ref.reason == reasonUnitMembershipGone || ref.reason == reasonOwnerComponentGone) {
 		s.recordAudit(ctx, s.auditEvent(&run.ID, actorType, actor, "run.revive", run.ID.String(), "denied",
 			mustJSON(map[string]any{"subject": run.CreatedBy, "reason": ref.reason, "unit_id": run.UnitID, "arm": ref.arm})))
 	}

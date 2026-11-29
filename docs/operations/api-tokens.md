@@ -10,6 +10,7 @@ it honest, tokens for a person who never signs in, and the portals that act for 
 | Automation that acts as you | [A per-user token](#per-user-api-tokens-stop-sharing-the-admin-token) |
 | Automation under its own name | [A service identity](#service-identities) |
 | A caller of a run's inbound port | [An inbound token](#inbound-tokens) |
+| Your own agent, to run the assistant's read-only tools | [An assistant token](#assistant-tokens) |
 | A machine with a token from its own organization's identity provider | [Inbound federation](inbound-federation.md) |
 | The CLI signed in as you | [`wardyn login`](#cli-sign-in-wardyn-login) |
 | A portal acting for a group | [A delegated token](#delegated-run-management-portals) |
@@ -161,7 +162,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/jso
 | `POST /api/v1/me/tokens` with `{"kind":"inbound"}` | any signed-in human | an inbound token for yourself, as the person you are |
 | `POST /api/v1/me/service-identities/{name}/tokens` with `{"kind":"inbound"}` | the identity's sponsor | an inbound token for the service identity, which a `service:<name>` caller entry names |
 
-- `kind` is `api` when omitted. Any value other than `api` or `inbound` is a `400`.
+- `kind` is `api` when omitted, or `inbound`. `POST /api/v1/me/tokens` from a signed-in console session also accepts `assistant` (an assistant token); the service identity door does not. Any other value is a `400`.
 - Every guard of an ordinary mint applies, because it is the same door: the `api_token` [feature](capabilities.md#feature), the show-once answer, and the cap of `20` live tokens per principal, inbound ones counted.
   - A token [exchanged under a trust](inbound-federation.md) comes through another door: it counts against its trust's `max_live`, not the `20`, and lives at most an hour.
 - **It must expire.**
@@ -175,6 +176,15 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/jso
 - **Groups are the ones stamped on the token.** A `group:` caller entry matches a person's token by its stored groups: those of the mint, refreshed each time its owner signs in again. A group change reaches the token at that sign-in, not at once.
 - Revoking a person's sessions revokes their inbound tokens with the rest. Changing a service identity's sponsor revokes its tokens, inbound ones included. Deleting a trust, or turning [inbound federation](inbound-federation.md) off, revokes the tokens exchanged under it.
 - The token never reaches the sandbox, which sees the caller as `X-Wardyn-Caller`. Wardyn does not bind it to a network.
+
+## Assistant tokens
+
+- An **assistant token** is a `wdn_` token of kind `assistant`. It lets your own agent list and run the assistant's read-only tools as you and read whether the assistant is available to you, and reaches nothing else. [The assistant](../ASSISTANT.md#your-own-agent) says how it is used.
+- It is minted with `POST /api/v1/me/tokens` and `{"kind":"assistant"}` from a signed-in console session, or from the console's token dialog, where it is the third kind. The service identity door does not take it, and a request made with another token, or from the CLI, cannot mint one.
+- It is minted only while the assistant is on for you. It lives 7 days when no lifetime is asked for, at most 30 days, or `WARDYN_API_TOKEN_MAX_TTL` when that is lower.
+- It reaches `GET /api/v1/assistant/tools`, `POST /api/v1/assistant/tools/{name}` and `GET /api/v1/me/assistant`. Any other route, a tool name that is not lower-case letters, digits, `_` and `-`, and a percent-encoded path answer `403` `assistant_scope`.
+- `wardyn assistant` reads the token from `--token` or `WARDYN_ASSISTANT_TOKEN` only, never from your sign-in or an admin token.
+- It counts toward the cap of `20` live tokens per principal.
 
 ## CLI sign-in (`wardyn login`)
 
@@ -574,7 +584,7 @@ actor_token_type=urn:ietf:params:oauth:token-type:access_token     (required wit
 
 - The pin is the person's place to run. Through that portal, the pin unit and every unit under it are their contexts, at the `user` role, with no membership needed.
 - With no `run_in`, a run lands in the pin unit, unless the person holds a home membership in the pin unit or a unit under it, which wins. A membership outside the pin is never picked by default. A workspace the run attaches can move it to the workspace's unit, as for a member.
-- A strict workspace, or an organisation component with a unit pin, still needs a membership of the person's own in that unit or a unit under it. The portal's pin does not satisfy it: without one, the launch answers 403 `workspace_unit_not_yours` or `component_unit_pinned`. A run that needs one keeps needing it, judged against the resource as it stands now: without it, an extension, resume or revive is refused `unit_membership_gone`. So is a run the pin alone keeps whose attached workspace has since been deleted.
+- A strict workspace, or an organisation component with a unit pin, still needs a membership of the person's own in that unit or a unit under it. The portal's pin does not satisfy it: without one, the launch answers 403 `workspace_unit_not_yours` or `component_unit_pinned`. A run that needs one keeps needing it, judged against the resource as it stands now: without a membership in the resource's unit or a unit under it, an extension, lease renewal, resume, revive or admin restart is refused `unit_membership_gone` and a move to another runner `move_destination_refused`, even when the person keeps one in a unit above it. A recorded workspace that has been deleted refuses a run the same way (start a new run without it), and a deleted organisation component is refused `component_gone`.
 - `run_in` may name the pin unit or any unit under it. A unit outside the pin answers 403 `unit_not_a_context`, or 403 `portal_unit_scope` when the person holds a membership there.
 - The unit's walls and the restrictions that cover the person apply as they do for a member.
 - While the portal stays registered, its grant can extend, end, kill and attach to such a run, which resumes a paused one. A revoked portal's grant reaches nothing.

@@ -244,6 +244,8 @@ var namespaceCensusExempt = map[string]string{
 	"workspaces.record_results":                 "workspace, source and image content; the owner is a TEXT column the census reads",
 	"workspaces.requirements":                   "workspace, source and image content; the owner is a TEXT column the census reads",
 	"workspaces.sources":                        "workspace, source and image content; the owner is a TEXT column the census reads",
+
+	"governance_unit_egress_candidates.allowed_domains": "host patterns of a candidate egress allowlist; no person list",
 }
 
 // censusKeyShape is what a k is: 26 characters of lowercase base32.

@@ -454,6 +454,7 @@ func (p *Proxy) evaluate(ctx context.Context, host string, port int, method stri
 			log.RuleSource = ruleSourceEgressRedirect
 		}
 		markPortDryRun(&log, portDryRun)
+		p.markCandidate(&log, host, port)
 		return egress.Allow, target, &log
 	}
 	target, ruleSource, terr := p.egressTarget(host, port)
@@ -487,6 +488,7 @@ func (p *Proxy) evaluate(ctx context.Context, host string, port int, method stri
 		log.RuleSource = ruleSource
 	}
 	markPortDryRun(&log, portDryRun)
+	p.markCandidate(&log, host, port)
 	return egress.Allow, target, &log
 }
 

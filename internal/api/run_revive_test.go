@@ -69,16 +69,6 @@ func (s *reviveStore) ListMembershipsFor(context.Context, []string, []string, st
 	return out, nil
 }
 
-// GetWorkspace serves the workspaces the run records, unpinned, as the owner re-check reads them (runStrictPins).
-func (s *reviveStore) GetWorkspace(_ context.Context, id uuid.UUID) (types.Workspace, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if slices.Contains(s.run.WorkspaceIDs, id) || (s.run.WorkspaceID != nil && *s.run.WorkspaceID == id) {
-		return types.Workspace{ID: id, Name: "owner-ws"}, nil
-	}
-	return types.Workspace{}, store.ErrNotFound
-}
-
 func (s *reviveStore) PutRunProxyConfig(_ context.Context, id uuid.UUID, sealed []byte) error {
 	plain, err := kek.Open(s.key, sealed, runProxyConfigAAD(id))
 	if err != nil {
@@ -154,6 +144,16 @@ func (s *reviveStore) GetRun(ctx context.Context, id uuid.UUID) (types.AgentRun,
 
 func (s *reviveStore) ListGovernanceUnits(context.Context) ([]types.GovernanceUnit, error) {
 	return s.profiles, nil
+}
+
+// GetWorkspace serves the workspaces the run records, unpinned, as the owner re-check reads them (runStrictPins).
+func (s *reviveStore) GetWorkspace(_ context.Context, id uuid.UUID) (types.Workspace, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if slices.Contains(s.run.WorkspaceIDs, id) || (s.run.WorkspaceID != nil && *s.run.WorkspaceID == id) {
+		return types.Workspace{ID: id, Name: "owner-ws"}, nil
+	}
+	return types.Workspace{}, store.ErrNotFound
 }
 
 // CountNonTerminalRuns: the deployment's one other run fills the cap when capFull;

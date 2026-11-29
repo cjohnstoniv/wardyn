@@ -72,15 +72,16 @@ type governanceUnitRequest struct {
 
 // unitReadOnly is the server-set fields of a unit as GET /governance shows it (governanceUnitView).
 type unitReadOnly struct {
-	ID             json.RawMessage `json:"id,omitempty"`
-	CreatedAt      json.RawMessage `json:"created_at,omitempty"`
-	UpdatedAt      json.RawMessage `json:"updated_at,omitempty"`
-	CreatedBy      json.RawMessage `json:"created_by,omitempty"`
-	Kind           json.RawMessage `json:"kind,omitempty"`
-	Depth          json.RawMessage `json:"depth,omitempty"`
-	Effective      json.RawMessage `json:"effective,omitempty"`
-	People         json.RawMessage `json:"people,omitempty"`
-	PathProvenance json.RawMessage `json:"path_provenance,omitempty"`
+	ID              json.RawMessage `json:"id,omitempty"`
+	CreatedAt       json.RawMessage `json:"created_at,omitempty"`
+	UpdatedAt       json.RawMessage `json:"updated_at,omitempty"`
+	CreatedBy       json.RawMessage `json:"created_by,omitempty"`
+	Kind            json.RawMessage `json:"kind,omitempty"`
+	Depth           json.RawMessage `json:"depth,omitempty"`
+	Effective       json.RawMessage `json:"effective,omitempty"`
+	People          json.RawMessage `json:"people,omitempty"`
+	PathProvenance  json.RawMessage `json:"path_provenance,omitempty"`
+	EgressCandidate json.RawMessage `json:"egress_candidate,omitempty"`
 }
 
 // compositionRequest is the parsed composition members. Each pair is (set, value): not set keeps the
@@ -117,6 +118,9 @@ type governanceUnitView struct {
 	// person homed in this unit (contextWalls). Absent on the unit write responses, to a caller below
 	// the security tier (a unit admin), and when the unit has no effective walls.
 	PathProvenance knobProvenance `json:"path_provenance,omitempty"`
+	// EgressCandidate is, on GET /governance only, the unit's candidate allowlist (governance_egress_candidate.go).
+	// Absent on the unit write responses and when the unit has none.
+	EgressCandidate *unitEgressCandidateView `json:"egress_candidate,omitempty"`
 }
 
 // governanceEffective is a profile's composed content. Warnings and Error carry base-level detail

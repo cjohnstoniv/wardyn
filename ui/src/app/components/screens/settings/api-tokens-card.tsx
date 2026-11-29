@@ -4,10 +4,10 @@
  */
 
 // Your account: "Your API tokens" (r15 T2-d). A person mints, lists and revokes their own tokens here, through the
-// shared token dialog, whose Use choice makes one for the Wardyn API or for calling inbound ports. The card
-// renders nothing where there is no person (the admin token, local mode). Without the api_token feature it hides
-// Mint, the server's wall at mint, and keeps any tokens listed with Revoke: listing and revoking a person's own
-// tokens need no feature. With neither the feature nor a token to list, it renders nothing.
+// shared token dialog, whose Use choice makes one for the Wardyn API, for calling inbound ports or for an assistant's
+// read-only tools. The card renders nothing where there is no person (the admin token, local mode). Without the
+// api_token feature it hides Mint, the server's wall at mint, and keeps any tokens listed with Revoke: listing and
+// revoking a person's own tokens need no feature. With neither the feature nor a token to list, it renders nothing.
 import * as React from "react";
 import { toast } from "sonner";
 import { HttpError } from "../../../lib/api/core";

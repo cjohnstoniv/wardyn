@@ -98,8 +98,9 @@ func checkAgentSandboxTemplate(cfg Config) error {
 
 // bootAgentSandbox refuses to boot the backend under runnerd, beside either NetworkPolicy override
 // (before any API call), on a cluster that does not serve Sandboxes at the one API version Wardyn was
-// tested with, or for a service account missing any verb in agentSandboxAccess in a runs namespace. A
-// named template must be readable and acceptable in every runs namespace. A failed check refuses too.
+// tested with (checkAgentSandboxAPI reads the served groups, versions and resources), or for a service
+// account missing any verb in agentSandboxAccess in a runs namespace. A named template must be readable
+// and acceptable in every runs namespace. A failed check refuses too.
 // Otherwise it builds the dynamic client. New also requires the canary's verdict to be enforced
 // (errAgentSandboxNetPol).
 func bootAgentSandbox(ctx context.Context, cs kubernetes.Interface, restCfg *rest.Config, cfg Config) (dynamic.Interface, error) {
@@ -124,12 +125,8 @@ func bootAgentSandbox(ctx context.Context, cs kubernetes.Interface, restCfg *res
 	if cfg.AgentSandboxKeep {
 		access = append(slices.Clone(access), runAddressAccess...)
 	}
-	served, err := cs.Discovery().ServerResourcesForGroupVersion(agentSandboxAPIVersion)
-	if err != nil {
-		return nil, fmt.Errorf("k8s: refusing to boot: WARDYN_K8S_AGENT_SANDBOX is on, but the cluster does not serve %s (install agent-sandbox, or unset it): %w", agentSandboxAPIVersion, err)
-	}
-	if !slices.ContainsFunc(served.APIResources, func(r metav1.APIResource) bool { return r.Name == sandboxesGVR.Resource }) {
-		return nil, fmt.Errorf("k8s: refusing to boot: WARDYN_K8S_AGENT_SANDBOX is on, but %s serves no sandboxes resource", agentSandboxAPIVersion)
+	if err := checkAgentSandboxAPI(ctx, cs.Discovery(), cfg.AgentSandboxTemplate != ""); err != nil {
+		return nil, err
 	}
 	for _, ns := range cfg.Namespaces {
 		for _, ra := range access {
@@ -163,7 +160,7 @@ func bootAgentSandbox(ctx context.Context, cs kubernetes.Interface, restCfg *res
 func readSandboxTemplate(ctx context.Context, dyn dynamic.Interface, ns, name string) (sandboxTemplateBase, error) {
 	obj, err := dyn.Resource(sandboxTemplatesGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
-		return sandboxTemplateBase{}, fmt.Errorf("SandboxTemplate %s/%s could not be read (the CRD is agent-sandbox v1.0.9's, from extensions.yaml): %w", ns, name, err)
+		return sandboxTemplateBase{}, fmt.Errorf("SandboxTemplate %s/%s could not be read (the CRD is agent-sandbox %s's, from extensions.yaml): %w", ns, name, agentSandboxRelease, err)
 	}
 	base, err := parseSandboxTemplate(obj.Object)
 	if err != nil {
@@ -206,7 +203,8 @@ func (d *Driver) createAgentSandbox(ctx context.Context, clock *startClock, pod 
 	if err != nil {
 		return err
 	}
-	created, err := d.dynamic.Resource(sandboxesGVR).Namespace(pod.Namespace).Create(ctx, sb, metav1.CreateOptions{})
+	// Strict: the v1.0.9 CRDs carry a full pod schema with no x-kubernetes-preserve-unknown-fields, so the default (Warn) drops an unknown field and the read-back may not compare it, while strict refuses and names it.
+	created, err := d.dynamic.Resource(sandboxesGVR).Namespace(pod.Namespace).Create(ctx, sb, metav1.CreateOptions{FieldValidation: metav1.FieldValidationStrict})
 	if err != nil {
 		// AlreadyExists is a Sandbox this run did not make: it is left alone and the run fails.
 		return fmt.Errorf("k8s: create agent sandbox: %w", err)

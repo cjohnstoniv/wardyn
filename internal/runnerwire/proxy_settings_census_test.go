@@ -72,6 +72,8 @@ var proxySettingOfField = map[string]string{
 	"NoNetwork":  ProxySettingNoNetwork,
 	// Dropped, the run's proxy keeps the default outage terms: a longer allowance than the policy set, or not strict.
 	"Outage": ProxySettingOutage,
+	// Dropped, the run's proxy labels no allowed request and the unit's candidate counts miss the run.
+	"EgressCandidate": ProxySettingEgressCandidate,
 }
 
 // proxyNestedSettings maps each setting that gates a field inside a top-level one to that field.

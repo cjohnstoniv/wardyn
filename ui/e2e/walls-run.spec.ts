@@ -112,6 +112,8 @@ test.describe("walls: the list view", () => {
     await mockWalls(page, { projection: "security" });
     await gotoConsole(page, "admin");
     await navToRoute(page, "/admin/walls");
+    // The org stop opens first; the run list is one click away.
+    await page.getByRole("button", { name: C.LIST_VIEW, exact: true }).click();
     const rows = page.locator('tr[data-row="run"]');
     await expect(rows).toHaveCount(WALLS_LIST_RUN_IDS.length);
     await rows.locator(`a[href$="/admin/walls/runs/${WALLS_RUN_ID}"]`).click();

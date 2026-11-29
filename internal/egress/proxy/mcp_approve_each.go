@@ -127,9 +127,6 @@ type mcpCalls struct {
 type mcpCallKey struct {
 	id    uuid.UUID     // the current approval; uuid.Nil when there is none
 	state approvalState // what id came to: apPending, apApproved or apDenied
-	live  int           // calls of this key holding a waiting slot
-	gates int           // gate calls of this key in flight (gateEnter), which hold no waiting slot
-	spent map[uuid.UUID]bool
 	// own is the other approvals a call of this key raised for itself (install), by what the proxy has read of
 	// each: apPending until an answer is read, apApproved once a yes is read (its raiser's to claim, once). A row
 	// leaves only on an answer the proxy read: a no for the run (it becomes key's), a claimed yes, a spent once-no,
@@ -138,6 +135,9 @@ type mcpCallKey struct {
 	own map[uuid.UUID]approvalState
 	// raising is the raises of this key in flight, each holding room for one own row (reserve).
 	raising int
+	live    int // calls of this key holding a waiting slot
+	gates   int // gate calls of this key in flight (gateEnter), which hold no waiting slot
+	spent   map[uuid.UUID]bool
 }
 
 // admit files key and takes a waiting slot. A call whose current approval is approved spends it

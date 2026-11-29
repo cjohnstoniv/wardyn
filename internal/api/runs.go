@@ -159,10 +159,11 @@ func (s *Server) warnWorkspaceCollision(r *http.Request, runID uuid.UUID, worksp
 // mints the run identity, and (if a runner is wired) dispatches the sandbox.
 // Without a runner the run stays PENDING with a clear status message (headless
 // API-only operation is allowed for v0).
-// refuseCreatedRun answers a run insert that failed: it revokes the identity minted for the run, then
-// answers a pool refusal when the insert lost to a pool change, or a server error.
+// refuseCreatedRun answers a run insert that failed: it settles the run the insert may have stored and the
+// identity minted for it (settleRefusedInsert), then answers a pool refusal when the insert lost to a pool
+// change, or a server error.
 func (s *Server) refuseCreatedRun(w http.ResponseWriter, r *http.Request, runID uuid.UUID, pool types.ResolvedRunnerPool, err error) {
-	s.cfg.Identity.RevokeRun(context.WithoutCancel(r.Context()), runID) //nolint:errcheck // best-effort cleanup of the minted-but-unused token
+	s.settleRefusedInsert(r.Context(), runID, err, createRunInternalError)
 	// A later request took this one's Idempotency-Key over, so its run is the key's.
 	if errors.Is(err, store.ErrRunCreateKeySuperseded) {
 		writeRunCreateKeyInFlight(w)
@@ -475,6 +476,7 @@ type runRowInput struct {
 func newRunRow(ctx context.Context, in runRowInput) types.AgentRun {
 	req, f, placed := in.req, in.f, in.placed
 	operatorOwned := operatorOwnedRequest(ctx)
+	governed := !f.ceiling.Operator
 	service, _ := frozenRunService(req.Service)                               // serviceRefusal has already held it valid
 	imageInput := f.windowsImageInput(createDigestInput(req, f.carriedImage)) // what the digest rule was asked about, for a revive to ask again
 	return types.AgentRun{
@@ -522,6 +524,7 @@ func newRunRow(ctx context.Context, in runRowInput) types.AgentRun {
 		Preset:          req.Preset,
 		PresetVersion:   req.PresetVersion,
 		OperatorOwned:   operatorOwned,
+		LaunchGoverned:  &governed,
 		BreakGlass:      breakGlassReason(ctx) != "",
 		CreatedVia:      createdVia(ctx),
 		CreatedViaActor: createdViaActor(ctx),

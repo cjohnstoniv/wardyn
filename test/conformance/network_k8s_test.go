@@ -133,6 +133,7 @@ func testAgentCannotReachAnythingButTheProxy(t *testing.T, r runner.Runner, agen
 		if err != nil {
 			t.Fatalf("CreateSandbox (%s): %v", what, err)
 		}
+		checkClass(t, cs, ns, suiteRuntimes(), spec, sb)
 		t.Cleanup(func() {
 			stopCtx, stop := context.WithTimeout(context.Background(), time.Minute)
 			defer stop()
@@ -307,6 +308,7 @@ func testNoNetworkProxyPodReachesOnlyWardyn(t *testing.T, r runner.Runner, agent
 		if err != nil {
 			t.Fatalf("CreateSandbox (%s): %v", what, err)
 		}
+		checkClass(t, cs, ns, suiteRuntimes(), spec, sb)
 		t.Cleanup(func() {
 			stopCtx, stop := context.WithTimeout(context.Background(), time.Minute)
 			defer stop()

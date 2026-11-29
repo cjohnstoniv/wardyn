@@ -389,8 +389,8 @@ func (s *Server) capAllowedForSub(ctx context.Context, sub, userType, kind, valu
 // when it no longer exists (its walls cannot be known), when it cannot be read (a base included:
 // never a partial chain), when a composition nothing satisfies leaves it with no valid policy, and
 // when the owner no longer holds a membership placing them in it (ownerMembershipRefusal). A run
-// that captured none (an owner in the Default unit, or a super admin) passes unless a workspace or
-// organisation component it recorded is gone.
+// that captured none (an owner in the Default unit, or a super admin) passes unless a recorded resource is gone or,
+// for a run launched governed, a strict resource's pin has no membership at or below it.
 func (s *Server) ownerUnit(ctx context.Context, run types.AgentRun) (*ResolvedUnit, *ownerRefusal) {
 	var p *ResolvedUnit
 	if run.UnitID != nil {
@@ -408,8 +408,8 @@ func (s *Server) ownerUnit(ctx context.Context, run types.AgentRun) (*ResolvedUn
 				msg: loggedMsg(ctx, "resolve the owner's governance profile", err)}
 		}
 	}
-	// A run with no unit, or in the Default unit a restriction put it in, needs no membership to be placed; the
-	// workspaces and components it recorded are still read.
+	// A run with no unit, or in the Default unit a restriction put it in, needs no membership to be placed; its
+	// recorded resources are still read, and a governed launch's strict ones still need one.
 	placed := p
 	if restrictionDefaultUnit(p) {
 		placed = nil

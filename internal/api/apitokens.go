@@ -177,6 +177,11 @@ func (s *Server) apiTokenAuth(next, fallback http.Handler) http.Handler {
 			ctx = withCLISessionID(ctx, *t.CLISessionID)
 		}
 		ctx = context.WithValue(ctx, apiTokenKindCtxKey{}, t.Kind)
+		// An assistant token reaches only its allow-list. The check runs here, after the person is published,
+		// so a refusal is recorded as the person's.
+		if t.Kind == types.APITokenKindAssistant && !s.assistantScopeHolds(w, r.WithContext(ctx)) {
+			return
+		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -188,8 +193,9 @@ type createAPITokenRequest struct {
 	// means the deployment's WARDYN_API_TOKEN_MAX_TTL when one is set, else no
 	// expiry; above that cap it is clamped to it; negative is a 400.
 	TTLSeconds int64 `json:"ttl_seconds,omitempty"`
-	// Kind is "api" (the default when omitted) or "inbound", a token that calls the inbound ports naming
-	// its owner and nothing on the API; an inbound token always expires (serviceTokenLifetime's rule).
+	// Kind is "api" (the default when omitted), "inbound" or "assistant". An inbound token calls the inbound ports
+	// naming its owner and nothing on the API, and always expires (serviceTokenLifetime's rule). An assistant token
+	// reaches only the assistant's read-only tools, always expires, and is accepted from a signed-in console session.
 	Kind string `json:"kind,omitempty"`
 }
 
@@ -296,14 +302,25 @@ func (s *Server) handleCreateAPIToken(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	kind, ok := apiTokenMintKind(w, req.Kind)
+	kind, ok := apiTokenPersonKind(w, req.Kind)
 	if !ok {
 		return
 	}
+	// An assistant token is minted only while the assistant is on for this person.
+	if kind == types.APITokenKindAssistant {
+		if ref := s.assistantPersonSwitch(r.Context(), types.AssistantCompose, types.AssistantReview); ref != nil {
+			ref.write(w, r)
+			return
+		}
+	}
 	// An inbound token always expires: at most 90 days, or the deployment's cap when lower, as a service token.
+	// An assistant token always expires too: 7 days by default, at most 30.
 	lifetimeOf := s.apiTokenLifetime
-	if kind == types.APITokenKindInbound {
+	switch kind {
+	case types.APITokenKindInbound:
 		lifetimeOf = s.serviceTokenLifetime
+	case types.APITokenKindAssistant:
+		lifetimeOf = s.assistantTokenLifetime
 	}
 	lifetime, clampedFrom, ok := lifetimeOf(w, req.TTLSeconds)
 	if !ok {

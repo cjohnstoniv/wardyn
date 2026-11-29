@@ -108,6 +108,19 @@ type WallsUnit struct {
 	Runs  *WallsUnitRuns `json:"runs,omitempty"`
 	// Egress is the unit's counters: *WallsCounters for the security tier and *WallsUnitCounters for a unit admin.
 	Egress any `json:"egress,omitempty"`
+	// Candidate is how the allowed requests of the unit's runs fared against the unit's current candidate allowlist
+	// (governance_egress_candidate.go): only rows checked against that revision count. Absent when the unit has none.
+	Candidate *WallsUnitCandidate `json:"candidate,omitempty"`
+}
+
+// WallsUnitCandidate is the counts of a candidate allowlist's verdicts: Listed and WouldDeny are the requests the
+// host check allowed that the list does and does not match, Brokered the ones a Wardyn broker allowed on a route
+// the host allowlist does not decide. A security caller's counts are weighted, a unit admin's are one per row.
+type WallsUnitCandidate struct {
+	Revision  string `json:"revision"`
+	Listed    int64  `json:"listed"`
+	WouldDeny int64  `json:"would_deny"`
+	Brokered  int64  `json:"brokered"`
 }
 
 // WallsSubject is one membership's subject (types.GovernanceMembership): a person or a group.

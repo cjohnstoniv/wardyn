@@ -157,9 +157,13 @@ func (s *Server) runHasStrictResource(ctx context.Context, run types.AgentRun) (
 	return gone != nil || len(pins) > 0, err
 }
 
-// runLaunchedUngoverned is whether the run's launch stood outside governance: an operator-owned run, or one with no
-// unit. Such a launch was held to no pin, so its run meets none later, whoever asks. A gone resource still refuses it
-// (runStrictPins).
+// runLaunchedUngoverned is whether the run's launch stood outside governance (AgentRun.LaunchGoverned false) or, on a
+// row from before that was recorded, is operator-owned or has no unit. Such a launch was held to no pin, so its run
+// meets none later, whoever asks: the run row, not the caller, says how it was launched. A gone resource still
+// refuses it (runStrictPins).
 func runLaunchedUngoverned(run types.AgentRun) bool {
+	if run.LaunchGoverned != nil {
+		return !*run.LaunchGoverned
+	}
 	return run.OperatorOwned || run.UnitID == nil
 }

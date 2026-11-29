@@ -1626,9 +1626,9 @@ These risks are **not closed by v1 Wardyn**.
 
 | Area | Residuals |
 |---|---|
-| Model channel and egress | 1, 2, 3, 42, 43, 46, 54, 66, 93, 99 |
+| Model channel and egress | 1, 2, 3, 42, 43, 46, 54, 66, 93, 99, 102 |
 | Isolation and confinement | 4, 5, 6, 10, 12, 47, 53, 74 |
-| Identity, tokens and approvals | 7, 8, 11, 17, 38, 39, 44, 60, 61, 78, 100 |
+| Identity, tokens and approvals | 7, 8, 11, 17, 38, 39, 44, 60, 61, 78, 100, 101, 103 |
 | Admin reach and authorization | 9, 14, 15, 16, 20, 23, 24, 27, 30, 31, 55, 92 |
 | Images and install | 13, 32, 56 |
 | UI-sandbox gateway and apps | 18, 19, 21, 22, 98 |
@@ -3379,6 +3379,35 @@ These risks are **not closed by v1 Wardyn**.
     - The exchange answers every refused provider token with one `401`. While a trusted provider cannot be reached it answers `503` instead, only for a token whose unverified issuer, audience and subject match a trust. At any time, a matching token also takes longer to answer, since its signature is checked. A caller who can write those three values can learn the trust exists, and gets no token.
     - A trust may not name an issuer on one of this Wardyn's own hosts, a run's own UI-sandbox host included, where the run's app answers.
     - The per-address rate limit bounds the attempts, and the denied rows record each one with the caller's address.
+
+    </details>
+
+101. **A person's own agent that also holds a credential able to approve is outside what the `assistant` token limits.**
+    <details><summary>Details</summary>
+
+    - The `assistant` token reaches the tool list, one tool call and `GET /me/assistant`, and nothing else. Any other route answers `403` `assistant_scope`.
+    - That limit covers the token, not the agent. An agent given the token and also a credential that can approve, such as the person's own sign-in or another token, can approve with that credential.
+    - Keep the approving credential out of the agent's shell. The review skill and `wardyn assistant` read only `--token` or `WARDYN_ASSISTANT_TOKEN`, but a shell that holds both can use both.
+
+    </details>
+
+102. **Assistant text can mislead.**
+    <details><summary>Details</summary>
+
+    - The model's words are a suggestion, written from records an author of a change can influence. A change's note, a name or a build file is labelled untrusted, and a model can still be talked into a wrong summary.
+    - The verdict, the risk and the approval count shown beside the assistant's text stay rule-based. They come from Wardyn's checks, not from the model.
+    - The chat renders no images or links: a message is characters, and a URL in it stays text.
+    - A person who approves on the strength of the summary alone has delegated the reading. Read the change itself.
+
+    </details>
+
+103. **"Drafted with AI" is informational, and its absence is not proof.**
+    <details><summary>Details</summary>
+
+    - A save is marked from the console's header, or from a matching session the server finds. The mark changes nothing about the save.
+    - The server's own match reads a session only while it is live or for two hours after it ended, and only if it holds an edit by the person after a proposal. A draft copied out of the chat by hand leaves no such edit.
+    - A save made without the console is marked only if its client sends the header for the person's own session on that target, or the server finds a matching session.
+    - A reader must not take an unmarked save to mean no assistant was involved.
 
     </details>
 

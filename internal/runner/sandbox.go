@@ -269,6 +269,7 @@ func ProxyConfigOf(runID uuid.UUID, pc ProxyConfig, port int) proxy.Config {
 		ActivityIgnoreHosts:  pc.ActivityIgnoreHosts,
 		VM:                   pc.VM,
 		PortRule:             pc.PortRule,
+		EgressCandidate:      pc.EgressCandidate,
 		NoNetwork:            pc.NoNetwork,
 	}
 	if pc.DesktopSignins {
@@ -287,6 +288,7 @@ func ProxySettingsOf(c proxy.Config) ProxyConfig {
 		ScrubResponses:     c.ScrubResponses,
 		VM:                 c.VM,
 		PortRule:           c.PortRule,
+		EgressCandidate:    c.EgressCandidate,
 		LocalModels:        c.LocalModels,
 		KubeAPI:            c.KubeAPI,
 		CanonicalPushRepos: c.CanonicalPushRepos,

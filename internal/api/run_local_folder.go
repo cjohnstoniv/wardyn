@@ -122,6 +122,18 @@ func (s *Server) localFolderPassed(ctx context.Context, runID uuid.UUID, princip
 	s.recordAudit(ctx, s.auditEvent(&runID, types.ActorHuman, principal, "run.seed", runID.String(), outcome, mustJSON(data)))
 }
 
+// localFolderAwaited reports whether runID holds its agent for its local folder's first sync (holdForLocalFolder):
+// the run has a local folder, and that sync has no outcome yet. A store that keeps no local folder, or a read that
+// fails, reports false, so a sync then goes where it went before.
+func (s *Server) localFolderAwaited(ctx context.Context, runID uuid.UUID) bool {
+	st, ok := s.cfg.Store.(store.RunLocalFolders)
+	if !ok {
+		return false
+	}
+	folder, seed, err := st.RunLocalFolderSeed(ctx, runID)
+	return err == nil && folder != nil && seed.SeededAt == nil && seed.Error == ""
+}
+
 // localFolderSeedError is the client's error text as the run keeps it: one
 // line, no control characters, at most maxLocalFolderSeedError runes.
 func localFolderSeedError(s string) string { return localFolderErrorText(s, maxLocalFolderSeedError) }

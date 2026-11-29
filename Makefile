@@ -738,6 +738,7 @@ test-scripts: ## Daemon-free shell regression tests (scripts/test-*.sh)
 	./scripts/lib/nightly_ssh_e2e_test.sh
 	./scripts/lib/up_doctor_ports_test.sh
 	./scripts/lib/walk_api_test.sh
+	./scripts/test-agent-sandbox-class-check.sh
 	./scripts/test-check-managed-settings-drift.sh
 	./scripts/test-ci-cache-prune.sh
 	./scripts/test-ci-candidate-marker.sh
@@ -773,6 +774,7 @@ test-scripts: ## Daemon-free shell regression tests (scripts/test-*.sh)
 	./scripts/test-fetch-gate-tools.sh
 	./scripts/test-fixture-dates.sh
 	./scripts/test-forward-port-check.sh
+	./scripts/test-forward-port-arrive.sh
 	./scripts/test-gaps.sh --self-test
 	./scripts/test-gpl-source-offer.sh
 	./scripts/test-green-by-tree.sh

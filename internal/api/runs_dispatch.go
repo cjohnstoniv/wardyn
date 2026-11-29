@@ -162,6 +162,15 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 		s.failAndRevoke(ctx, run.ID, types.RunStarting, "This run was not launched: its credential grants could not be read. Launch it again.")
 		return
 	}
+	// The unit's candidate allowlist (governance_egress_candidate.go) is read once, with the grants: a read that
+	// fails fails the dispatch, so a run never starts unchecked against a list its unit set.
+	candidate, err := s.runEgressCandidate(ctx, run)
+	if err != nil {
+		s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create",
+			run.ID.String(), "failure", mustJSON(map[string]any{"error": auditStep(ctx, auditStepReadEgressCandidate, err, slog.String("run_id", run.ID.String()))})))
+		s.failAndRevoke(ctx, run.ID, types.RunStarting, "This run was not launched: its unit's candidate allowlist could not be read. Launch it again.")
+		return
+	}
 	p.PATAPI = patAPIDoor(grantRows)
 	var brokeredPATIDs []uuid.UUID
 	if p.PATBroker {
@@ -452,6 +461,9 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 			// without a policy fails closed (no egress at all).
 			Policy:    proxyPolicy,
 			Injection: injections,
+			// The unit's candidate allowlist: every allow is checked against it and labelled, nothing is refused
+			// because of it. No key when the unit has none, so the config bytes are unchanged.
+			EgressCandidate: egressCandidateProxyConfig(candidate),
 			// Per-run TLS-MITM CA (empty unless intercept_tls): private key to the
 			// proxy only; the sandbox trusts the public cert via the agent env.
 			MITMCACertPEM: plan.mitmCACertPEM,
@@ -536,7 +548,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 			Unattended:         runUnattended(p, policy),
 			ScrubResponses:     s.cfg.ScrubProxyResponses,
 			CanonicalPushRepos: s.cfg.CanonicalPushRepos,
-			PushHoldRemovals:   s.cfg.PushHoldRemovals,
+			PushHoldRemovals:   pushHoldRemovalsFor(s.cfg.PushHoldRemovals, policy, p.PushRuleSets),
 			PushRuleSets:       p.PushRuleSets,
 			PushRuleBase:       pushRuleBase(policy, p.PushRuleSets),
 			// The code hosts the proxy refuses while deny_all is in force (nil
@@ -600,6 +612,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	envelope := effectivePolicyDatum{
 		RunPolicySpec: auditablePolicy(policy), DiskMiBFilled: diskSoft, DiskMiBBasis: p.MainDrive.basis(), DiskMiBDefaultSource: p.MainDrive.defaultSource(),
 		Provenance: p.Provenance, LocalFolderLayers: p.LocalFolderLayers,
+		dispatchEgressCandidateField: dispatchEgressCandidateField{EgressCandidate: egressCandidateDatum(candidate)},
 	}
 
 	// Held BEFORE CreateSandbox, not after: the row still carries the

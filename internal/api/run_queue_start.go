@@ -191,12 +191,6 @@ func (st *queuedStart) bind(a queueAuthority) error {
 	return nil
 }
 
-// rechoose puts c on the start's contexts and request in place of the choice bind stamped from the queue row.
-func (st *queuedStart) rechoose(c contextChoice) {
-	st.ctx = withContextChoice(st.ctx, c)
-	st.r = st.r.WithContext(st.ctx)
-}
-
 // bindAuthority puts a on ctx with the memos a request carries, so a launch made without the owner's
 // session resolves the ceiling, the capability rows and the pool catalogue for a as a request of theirs
 // would. ctx must carry no other caller's identity. The queue start binds its stored authority with it,
@@ -404,13 +398,9 @@ func (s *Server) queueOwnerStanding(st *queuedStart) *queueEnd {
 // under, and the launch doors the run went through are still open to them. The owner's pool, run
 // type and barrier are the fold's.
 func (s *Server) queueGovernance(st *queuedStart, req createRunRequest) (governanceCeiling, *queueEnd) {
-	// The strict pins are read again, as a launch reads them: a workspace made strict, or a component pin
-	// granted, while the run waited is judged at the start, not replayed from the queue row.
-	_, strict, err := s.owningUnitFromRequest(st.ctx, req)
-	if err != nil {
-		return governanceCeiling{}, &queueEnd{hint: queueStartFailedHint}
+	if end := s.queueRepin(st, req); end != nil {
+		return governanceCeiling{}, end
 	}
-	st.rechoose(contextChoice{RunIn: st.launch.RunIn, OwningUnits: st.launch.OwningUnits, StrictPins: strict})
 	cur, err := s.effectiveCeiling(st.ctx)
 	if err != nil {
 		ceilingRunRefusal(err).write(s, st.cw, st.r)
@@ -437,6 +427,23 @@ func (s *Server) queueGovernance(st *queuedStart, req createRunRequest) (governa
 		return governanceCeiling{}, &queueEnd{token: ref.reason, hint: ref.msg}
 	}
 	return ceiling, nil
+}
+
+// queueRepin reads the pins of the workspaces and components the launch attaches again, as they stand now
+// (owningUnitFromRequest), and binds them on the start, so a pin set, moved or made strict while the run waited is
+// judged as a new launch would judge it: refused, or a different unit that ends the run queue_profile_changed. RunIn
+// stays the one the launch resolved to an id.
+func (s *Server) queueRepin(st *queuedStart, req createRunRequest) *queueEnd {
+	owning, strict, err := s.owningUnitFromRequest(st.ctx, req)
+	if err != nil {
+		slog.ErrorContext(st.base, queueStartFailedLogName+": read the launch's pins", slog.String("run_id", st.run.ID.String()), slog.Any("err", err))
+		return &queueEnd{hint: queueStartFailedHint}
+	}
+	st.launch.OwningUnits, st.launch.StrictPins = owning, strict
+	if err := st.bind(st.auth); err != nil {
+		return &queueEnd{hint: queueStartFailedHint}
+	}
+	return nil
 }
 
 // sameUnit reports whether ceiling resolved to the profile the launch recorded (nil for none).
@@ -546,6 +553,8 @@ func (s *Server) queueLaunch(st *queuedStart, req createRunRequest, ceiling gove
 		return &queueEnd{hint: queueStartFailedHint}
 	}
 	imageInput := createDigestInput(req, f.carriedImage) // what this start's fold held to the digest rule, for a revive
+	// The start's own ceiling (queueGovernance) decides, not the enqueue's record.
+	governed := !ceiling.Operator
 	started, ok, err := qs.StartQueuedRun(st.ctx, run.ID, store.QueueStart{
 		SPIFFEID: id.SPIFFEID, TokenJTI: id.JTI, ConfinementClass: f.enforced, ModelProviderID: f.mpChoice.provider.ID, AutonomyLevel: f.autonomy.Level, InnerWalls: f.innerWalls,
 		EndsAt: anchor.EndsAt, WaitBudgetSec: anchor.WaitBudgetSec, RunLimits: anchor.RunLimits, UnitID: anchor.UnitID, RestrictionIDs: anchor.RestrictionIDs,
@@ -554,6 +563,7 @@ func (s *Server) queueLaunch(st *queuedStart, req createRunRequest, ceiling gove
 		EvidenceSource: placed.EvidenceSource, RunnerPoolExecutor: placed.RunnerPoolExecutor, RunnerFallbacks: f.place.otherRunners(f.enforced, placed.RunnerID),
 		RemoteFallbacks: f.place.otherRemotes(f.enforced, placed.RunnerPoolExecutor), Reserved: f.place.reserved(f.mainDrive),
 		ImageInput:     &imageInput,
+		LaunchGoverned: &governed,
 		ImageAdmission: f.admission,  // the start checked the image again; it dispatches under this verdict
 		Containers:     f.containers, // the start checked each extra's image again; it dispatches under these verdicts
 		WallPreset:     f.source.wallPreset,
