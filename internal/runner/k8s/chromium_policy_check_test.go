@@ -18,6 +18,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
@@ -32,8 +33,9 @@ var (
 )
 
 // assertChromiumPolicyCheck checks that pod's init containers are want, in order, and that the
-// image check, when it is there, runs the run's image as the agent with nothing of the run.
-func assertChromiumPolicyCheck(t *testing.T, pod *corev1.Pod, image string, want []string) {
+// image check, when it is there, runs spec's image as the agent with nothing of the run, under the
+// agent's own hardening and resources.
+func assertChromiumPolicyCheck(t *testing.T, pod *corev1.Pod, spec runner.SandboxSpec, want []string) {
 	t.Helper()
 	var got []string
 	for _, c := range pod.Spec.InitContainers {
@@ -48,15 +50,21 @@ func assertChromiumPolicyCheck(t *testing.T, pod *corev1.Pod, image string, want
 	c := pod.Spec.InitContainers[0]
 	sc := c.SecurityContext
 	switch {
-	case c.Image != image:
-		t.Errorf("the check runs %q, want the run's image %q", c.Image, image)
+	case c.Image != spec.Image:
+		t.Errorf("the check runs %q, want the run's image %q", c.Image, spec.Image)
 	case !slices.Equal(c.Command, []string{"sh", "-c", chromiumPolicyCheckScript, chromiumPolicyCheckName, "", "0"}):
 		t.Errorf("the check's command = %q, want the script on the image's own root, owned by uid 0", c.Command)
 	case len(c.VolumeMounts) > 0 || len(c.Env) > 0 || len(c.EnvFrom) > 0:
 		t.Errorf("the check has mounts %+v or env; it must read the image's own directories and nothing of the run", c.VolumeMounts)
 	case sc == nil || sc.RunAsUser == nil || *sc.RunAsUser != runner.AgentUID || sc.RunAsNonRoot == nil || !*sc.RunAsNonRoot ||
-		sc.AllowPrivilegeEscalation == nil || *sc.AllowPrivilegeEscalation:
+		sc.AllowPrivilegeEscalation == nil || *sc.AllowPrivilegeEscalation || sc.Capabilities == nil ||
+		!slices.Equal(sc.Capabilities.Drop, []corev1.Capability{"ALL"}) || sc.SeccompProfile == nil ||
+		sc.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault:
 		t.Errorf("the check's security context = %+v, want the agent's", sc)
+	case !apiequality.Semantic.DeepEqual(sc, agentSecurityContext()):
+		t.Errorf("the check's security context = %+v, want agentSecurityContext()'s: every capability dropped, RuntimeDefault seccomp", sc)
+	case !apiequality.Semantic.DeepEqual(c.Resources, resourceRequirements(spec.Resources)):
+		t.Errorf("the check's resources = %+v, want the agent's own, %+v", c.Resources, resourceRequirements(spec.Resources))
 	case c.TerminationMessagePolicy != corev1.TerminationMessageFallbackToLogsOnError:
 		t.Errorf("the check's termination message policy = %q, want its refusal kept as the message", c.TerminationMessagePolicy)
 	}
@@ -89,7 +97,7 @@ func TestCreateSandbox_ChecksTheImageBeforeTheChromiumPolicy(t *testing.T) {
 			if err != nil {
 				t.Fatalf("get agent pod: %v", err)
 			}
-			assertChromiumPolicyCheck(t, pod, spec.Image, tc.want)
+			assertChromiumPolicyCheck(t, pod, spec, tc.want)
 		})
 	}
 }
@@ -104,7 +112,7 @@ func TestImportedAgentPod_ChecksTheImageBeforeTheChromiumPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("importedAgentPod: %v", err)
 	}
-	assertChromiumPolicyCheck(t, pod, spec.Image, []string{chromiumPolicyCheckName, stageAgentSecretsName})
+	assertChromiumPolicyCheck(t, pod, spec, []string{chromiumPolicyCheckName, stageAgentSecretsName})
 }
 
 // The check's script, driven on the host's own file system: a tree the test makes stands for the
