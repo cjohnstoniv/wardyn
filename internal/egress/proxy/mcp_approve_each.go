@@ -623,6 +623,14 @@ func (x *mcpExchange) ask(ctx context.Context, w http.ResponseWriter, c approveE
 		if got := x.p.mcp.calls.install(mcpTableKey(c.scope), id); got != uuid.Nil {
 			return got
 		}
+		if c.scope.OperationKey != "" {
+			// A keyed call whose raise named an approval already spent: the call that spent it holds this call's key
+			// and is the only one that may send this operation, so asking again would put a second request in front
+			// of a person for an operation that is already sent.
+			x.record(egress.Deny, ruleSourceMCPApprovalSent, id, "an identical call waiting at the same time took the approval")
+			writeToolError(w, c.id, fmt.Sprintf(mcpCallTakenTogetherText, id))
+			return uuid.Nil
+		}
 	}
 	x.record(egress.Deny, ruleSourceMCPApprovalRefused, uuid.Nil, "the request for an approval named one already used")
 	writeToolError(w, c.id, mcpCallNoAskText)

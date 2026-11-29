@@ -92,11 +92,11 @@ func TestConformanceK8s(t *testing.T) {
 			Namespace: cmp.Or(os.Getenv("WARDYN_K8S_NAMESPACE"), "default"),
 			PodLabels: map[string]string{standInLabelKey: standInLabelValue},
 		},
-		// ConfinementRuntimes deliberately nil: this suite proves CC1 (the
-		// unconditional floor); CC2/CC3 need a RuntimeClass pin this
-		// throwaway conformance cluster does not provision (see A1's
-		// Config.ConfinementRuntimes doc — a RuntimeClass name carries no
-		// guessable platform convention).
+		// ConfinementRuntimes deliberately nil here: a RuntimeClass name carries no
+		// guessable platform convention (see A1's Config.ConfinementRuntimes doc), so
+		// this suite proves CC1 (the unconditional floor) unless a leg names a stronger
+		// class. k8sSuiteConfig pins the leg's class when WARDYN_TEST_REQUIRE_CLASS
+		// names CC2 or CC3.
 	}))
 	if err != nil {
 		// Construction itself IS the positive canary-direction proof: k8s.New
@@ -112,11 +112,15 @@ func TestConformanceK8s(t *testing.T) {
 	// Exercise the assembled production path: the orchestrator over the k8s
 	// substrate is what the control plane actually runs.
 	r := orchestrator.New(sub)
+	requireStrongestClass(t, r)
 	cs, ns := conformanceClientset(t)
 
 	conformance.Run(t, r, conformance.Options{
 		SandboxImage: agentImage,
 		Timeout:      3 * time.Minute,
+		AfterCreate: func(t *testing.T, spec runner.SandboxSpec, sb runner.Sandbox) {
+			checkClass(t, cs, ns, suiteRuntimes(), spec, sb)
+		},
 		// The conformance-agent image's sh can exit with an explicit code;
 		// the Wait conformance case Execs this and asserts Wait returns the
 		// same code. It runs through recordCmd's wardyn-rec wrapper like
@@ -319,6 +323,7 @@ func closedOffAfter(t *testing.T, r runner.Runner, cs kubernetes.Interface, ns, 
 	if err != nil {
 		t.Fatalf("CreateSandbox: %v", err)
 	}
+	checkClass(t, cs, ns, suiteRuntimes(), spec, sb)
 	t.Cleanup(func() {
 		stopCtx, stop := context.WithTimeout(context.Background(), time.Minute)
 		defer stop()
@@ -465,6 +470,8 @@ func testAgentCannotReachAPIServer(t *testing.T, r runner.Runner, agentImage str
 		t.Fatalf("CreateSandbox: %v", err)
 	}
 	defer func() { _ = r.StopSandbox(context.Background(), sb.Ref) }()
+	cs, ns := conformanceClientset(t)
+	checkClass(t, cs, ns, suiteRuntimes(), spec, sb)
 
 	if _, err := r.Exec(ctx, sb.Ref, []string{"sh", "-c", apiServerProbeScript}); err != nil {
 		t.Fatalf("Exec(apiserver probe): %v", err)
@@ -539,6 +546,8 @@ func testExecIsAcceptedWithADiskBudget(t *testing.T, r runner.Runner, agentImage
 		t.Fatalf("CreateSandbox with DiskMiB %d: %v", spec.Resources.DiskMiB, err)
 	}
 	defer func() { _ = r.StopSandbox(context.Background(), sb.Ref) }()
+	cs, ns := conformanceClientset(t)
+	checkClass(t, cs, ns, suiteRuntimes(), spec, sb)
 
 	if _, err := r.Exec(ctx, sb.Ref, []string{"sh", "-c", scratchWritableScript}); err != nil {
 		t.Fatalf("Exec on a sandbox with disk_mib set: %v — the apiserver REFUSED the ephemeral container. "+
@@ -580,7 +589,7 @@ func testAnEndedAgentsFolderIsReadFromTheMainContainer(t *testing.T, r runner.Ru
 	if len(caps.ConfinementClasses) == 0 {
 		t.Skip("no ConfinementClasses declared; cannot create a sandbox")
 	}
-	sb, err := r.CreateSandbox(ctx, runner.SandboxSpec{
+	spec := runner.SandboxSpec{
 		RunID:            uuid.New(),
 		Image:            agentImage,
 		ConfinementClass: caps.ConfinementClasses[len(caps.ConfinementClasses)-1],
@@ -588,11 +597,14 @@ func testAnEndedAgentsFolderIsReadFromTheMainContainer(t *testing.T, r runner.Ru
 		// A disk size mounts the work folder as a volume the main container shares (ephemeralScratchVolumes).
 		Resources:   runner.Resources{DiskMiB: 512},
 		ProxyConfig: conformance.LoadableProxyConfig(),
-	})
+	}
+	sb, err := r.CreateSandbox(ctx, spec)
 	if err != nil {
 		t.Fatalf("CreateSandbox: %v", err)
 	}
 	defer func() { _ = r.StopSandbox(context.Background(), sb.Ref) }()
+	cs, ns := conformanceClientset(t)
+	checkClass(t, cs, ns, suiteRuntimes(), spec, sb)
 
 	if _, err := r.Exec(ctx, sb.Ref, []string{"sh", "-c", "echo agent-wrote > " + endedAgentFile}); err != nil {
 		t.Fatalf("Exec: %v", err)

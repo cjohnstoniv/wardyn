@@ -22,9 +22,11 @@
 // a hole in the grid.
 import * as React from "react";
 import { Gauge } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
 import { runs as runsApi } from "../../../../lib/api/runs";
 import { HttpError } from "../../../../lib/api/core";
 import type { ModelUsage, ModelUsageModel } from "../../../../lib/types";
+import { queryClient } from "../../../../lib/query-client";
 import { usePoll } from "../../../../lib/use-poll";
 import { MODEL_USAGE } from "../../../wardyn/copy";
 import { WidgetCard } from "../../../wardyn/primitives";
@@ -52,45 +54,90 @@ function failureKind(err: unknown): "unsupported" | "unavailable" | "transient" 
 }
 
 export function ModelUsageWidget({ runId, live }: { runId: string; live: boolean }) {
-  const [state, setState] = React.useState<UsageState>({ kind: "loading" });
+  // One key per run: another run is another key with no data, so it shows the skeleton as before.
+  const key = React.useMemo(() => ["run", runId, "model-usage"], [runId]);
+  const keyStr = JSON.stringify(key);
+  const q = useQuery({ queryKey: key, queryFn: () => runsApi.getModelUsage(runId) }, queryClient);
+  const { refetch } = q;
+  React.useEffect(
+    () => () => {
+      if (queryClient.getQueryCache().find({ queryKey: key, exact: true })?.getObserversCount() === 0) queryClient.removeQueries({ queryKey: key, exact: true });
+    },
+    [key],
+  );
+
   const [busy, setBusy] = React.useState(false);
-  const seq = React.useRef(0);
-  const shownRun = React.useRef(runId);
-
-  const load = React.useCallback(() => {
-    const mine = ++seq.current;
-    // Returned for usePoll's in-flight guard.
-    return runsApi
-      .getModelUsage(runId)
-      .then((data) => {
-        if (mine === seq.current) setState({ kind: "ready", data, stale: false });
-      })
-      .catch((err) => {
-        if (mine !== seq.current) return;
-        const kind = failureKind(err);
-        if (kind !== "transient") setState({ kind });
-        else setState((prev) => (prev.kind === "ready" ? { ...prev, stale: true } : { kind: "error" }));
-      });
-  }, [runId]);
-
-  // On mount, for another run, and when the run stops being live: the last reading of a run that just ended.
+  const [retrying, setRetrying] = React.useState<string | null>(null);
+  const [held, setHeld] = React.useState<{ key: string; error: unknown } | null>(null);
+  const [dropped, setDropped] = React.useState<string | null>(null);
+  const [heldFor, setHeldFor] = React.useState(keyStr);
+  if (heldFor !== keyStr) {
+    setHeldFor(keyStr);
+    setHeld(null);
+    setDropped(null);
+  }
   React.useEffect(() => {
-    if (shownRun.current !== runId) {
-      shownRun.current = runId;
-      setState({ kind: "loading" });
+    if (q.isSuccess) {
+      setHeld(null);
+      setDropped(null);
+    } else if (q.isError) {
+      setHeld({ key: keyStr, error: q.error });
+      if (failureKind(q.error) !== "transient") setDropped(keyStr);
     }
-    void load();
-  }, [load, runId, live]);
+  }, [q.isSuccess, q.isError, q.error, keyStr]);
+
+  const err = q.isError ? q.error : q.isSuccess ? null : held?.key === keyStr ? held.error : null;
+  const data = q.isSuccess ? q.data : dropped === keyStr ? undefined : q.data;
+  const state: UsageState =
+    retrying === keyStr
+      ? { kind: "loading" }
+      : err !== null && failureKind(err) !== "transient"
+        ? { kind: failureKind(err) as "unsupported" | "unavailable" }
+        : data !== undefined
+          ? { kind: "ready", data, stale: q.isError }
+          : err !== null
+            ? { kind: "error" }
+            : { kind: "loading" };
+
+  const seen = React.useRef({ runId, live });
+  React.useEffect(() => {
+    const s = seen.current;
+    seen.current = { runId, live };
+    if (s.runId !== runId || s.live === live) return;
+    void (queryClient.getQueryData(["run", runId, "model-usage"]) === undefined
+      ? queryClient.cancelQueries({ queryKey: ["run", runId, "model-usage"], exact: true }).then(() => refetch())
+      : refetch());
+  }, [runId, live, refetch]);
 
   // A finished run stops polling, but usage a runner held back can still arrive, and a failed final read must be
   // repeatable: the person asks again here, and the last reading stays on screen while the read is out.
   const refresh = React.useCallback(() => {
     setBusy(true);
-    void load().finally(() => setBusy(false));
-  }, [load]);
+    void refetch().finally(() => setBusy(false));
+  }, [refetch]);
 
   const stopped = state.kind === "unsupported" || state.kind === "unavailable";
-  usePoll(load, POLL_MS, !live || stopped);
+  // With no data a read in flight is cancelled, not joined, so a hung first read never holds the card on loading.
+  // During a Retry the tick joins the Retry's read instead, so the Retry's loading lasts until its answer.
+  const tick = () =>
+    retrying === keyStr
+      ? refetch({ cancelRefetch: false })
+      : queryClient.getQueryData(key) === undefined
+        ? queryClient.cancelQueries({ queryKey: key, exact: true }).then(() => refetch())
+        : refetch({ cancelRefetch: false });
+  usePoll(tick, POLL_MS, !live || stopped);
+
+  const retry = () => {
+    setHeld(null);
+    setRetrying(keyStr);
+    void queryClient
+      .cancelQueries({ queryKey: key, exact: true })
+      .then(() => refetch())
+      .then((r) => {
+        if (r.isError) setHeld({ key: keyStr, error: r.error });
+      })
+      .finally(() => setRetrying(null));
+  };
 
   const showLive = live && state.kind === "ready" && !state.stale;
   const right =
@@ -105,10 +152,7 @@ export function ModelUsageWidget({ runId, live }: { runId: string; live: boolean
 
   return (
     <WidgetCard title={MODEL_USAGE.title} Icon={Gauge} right={right}>
-      {renderBody(state, live, busy, refresh, () => {
-        setState({ kind: "loading" });
-        void load();
-      })}
+      {renderBody(state, live, busy, refresh, retry)}
     </WidgetCard>
   );
 }

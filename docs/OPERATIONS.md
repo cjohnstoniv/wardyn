@@ -1310,7 +1310,7 @@ wardyn audit verify receipt.json --keys keys.json; echo $?
 
 - `wardyn audit receipt <event-id>...` does the same for named events. A row is receiptable once its checkpoint is signed, about a minute after it is written; `--wait` asks again until then (`409 audit_receipt_pending`; a row the chain never covered is `audit_receipt_unchained`).
 - A run's receipt is a page: at most 1,000 events, cut at that cap or at the first row not yet checkpointed. When it ends early the CLI names the next `--after-seq`. Explicit events past a cap get 413. Caps: 10 checkpoints carry their row hashes (at most 100,000 hashes in all), 500 more between them carry only the signed statement so the `prev` chain verifies, and an export page holds 1,000 checkpoints.
-- `wardyn audit checkpoints` downloads the signed checkpoints alone. `verify` reports that as "signature checked, inclusion not checked": it shows none was removed, not that a row is in the log. Only a receipt checks inclusion.
+- `wardyn audit checkpoints` downloads the signed checkpoints alone. `verify` reports that as "signature checked, inclusion not checked": it shows that each checkpoint in the file is signed and that none is missing between the first and the last, not that a row is in the log. It cannot show that a checkpoint was left off the start or the end of the file: compare the file's last checkpoint with a head you pinned earlier. Only a receipt checks inclusion.
 - Both commands need an administrator or `security_admin`. An administrator's receipt carries every field. A `security_admin` gets host detail withheld from some events; they stay linked into the signed list, but their content is unchecked, which is exit 3.
 - `verify` never fetches. Exit 0: every receipted row is what was signed. 1: a check failed, with the seq and reason. 2: bad usage, or an unreadable file or keys. 3: nothing failed but some events were withheld; the first line says how many. A complete verified report that could not be written exits 2. A failed check keeps exit 1, and withheld events keep exit 3.
 - A receipt that carries a run's policy rows also reports each stamped row's `policy_digest` as `linked` (a verified `run.policy.resolve` or `run.policy.generation` row in the bundle has matching policy content), `unlinked`, or `masked` (the row it would link to is host-masked); `unknown` stamps are never a mismatch. The match is by equal digest only. It does not prove the run was enforced under that policy.
@@ -1347,12 +1347,13 @@ This checks the signature, the two digests and so that each seq belongs to its r
 > - A checkpoint is evidence from the moment it is signed. Rows a database owner rewrote before it was signed are signed as rewritten; the off-box copy of earlier statements is the control.
 
 > [!WARNING]
-> **A break is permanent.**
+> **A break stays until its rows are dropped.**
 
 - The sweep stops at the first broken row and the log is append-only, so every later sweep reports that same
-  `broken_seq` forever — no repair, no "acknowledge" cursor.
-- `ok: false` is a one-way latch: treat the first occurrence as the incident and preserve the row range, because the
-  alert will not clear.
+  `broken_seq` while its partition is retained — no repair, no "acknowledge" cursor.
+- `ok: false` is not stored: each sweep walks the rows still retained. Treat the first occurrence as the incident and
+  preserve the row range at once. Once retention drops the partition that holds the break, a later sweep can
+  report `ok: true` over the history that is left, and that does not clear the incident.
 
 - **After the audit log was partitioned (0.8.6): what verify checks beyond the chain.**
   - The sweep runs in one repeatable-read snapshot and still re-hashes every retained row.
@@ -1580,7 +1581,7 @@ pending policy.
   - `audit_retention_drop(partition, digest, actor, actor_type)` removes a partition only if it is the oldest retained,
     - is closed (nothing can be appended to it any more),
     - is past the effective window,
-    - and holds no row of a run that is still live (a `PENDING`, `STARTING`, `RUNNING` or
+    - and holds no row of a run that is still live (a `QUEUED`, `PENDING`, `STARTING`, `RUNNING` or
       `WAITING_FOR_CONFIRMATION` run: revocation reads its `credential.mint` rows, and its provenance is its own audit
       trail).
   - It then recomputes the partition's digest and refuses unless it equals the one you supplied.
@@ -1641,7 +1642,7 @@ curl -fsS -H "Authorization: Bearer $WARDYN_TOKEN" "$WARDYN_URL/api/v1/audit/cha
   - `audit_ensure_partitions(12)` runs at every boot, before the listener, and daily on the sweeper leader (so with
     several replicas exactly one runs it).
   - An audit write into a month with no partition fails and waits in the spool until one exists.
-  - So `wardyn_audit_partitions_ahead` (months past the current one that have a partition) is exported on `/metrics`,
+  - So `wardyn_audit_partitions_ahead` (months past the current one with an attached partition, up to the first gap) is exported on `/metrics`,
     and `/setup/status` carries an `audit_partitions` warning below 3.
   - A warning that stays means the leader sweeper is not running or cannot reach the database.
   - The catch-up is bounded by the distance to the latest audit row, not by the look-ahead. A database clock excursion far into the future that landed one row makes the next ensure create one empty partition per month up to that row's month, plus the look-ahead.
@@ -1865,7 +1866,7 @@ erases one person's retained records by explicit scope, in one audited act
 - A sealed field is stored as `seal2.<handle>.<ciphertext>`: the handle is a random id of the key (migration
   `0131_principal_key_handles` adds it to `principal_keys`), not derived from the person, and the erasure clears it
   from the key table,
-  - so neither the row nor any copy of it (spool, SIEM sink, export, federation push) holds anything in the field that
+  - so neither the row nor any copy of it (spool, SIEM sink, an export that carries the ciphertext, federation push) holds anything in the field that
     names the person, in any encoding,
   - and after the erasure nothing maps the handle back to them.
 - A SIEM sink holds ciphertext for a sealed field, so after `audit_personal_fields` it holds nothing readable either.
@@ -1894,7 +1895,7 @@ erases one person's retained records by explicit scope, in one audited act
   from the sign-in token and the role map.
 - It is off until `WARDYN_SCIM_TOKEN` is set, and it mounts only on a single-tenant, commercial-cloud Entra issuer.
 - A SCIM request naming a user by id answers not found for a user of another issuer or tenant; group requests ignore such a user named as a member.
-- A group `DELETE` is the one exception: before the group goes, it cuts the browser sessions and revokes the group-holding API tokens of every member it removes, a user of another issuer or tenant included. Until every cut is recorded the group stays, and the answer is a 5xx the identity provider retries.
+- A group `DELETE` is the one exception: before the group goes, it cuts the browser sessions and revokes the group-holding API tokens of every member it removes, a user of another issuer or tenant included. Until every cut is recorded the group stays, and the answer is a 5xx the identity provider retries. After the group is deleted, the sweeper also finishes the owed removal audit row of such a member; it cuts no session and revokes no token.
 - `GET /scim/status` lists only the people of its own SCIM issuer and tenant, and never a person an issuer portal introduced: that person's stuck steps are on [the portal's own status view](operations/api-tokens.md#suspend-reactivate-and-purge-a-portals-person).
 - A group lookup by `displayName` compares the whole name, spaces included, ignoring case. One that matches more than 100 groups answers 400 `tooMany` rather than a list that claims to be complete; narrow it by `externalId`.
 - A group `PATCH` whose earlier member operation failed answers that failure first, as a 5xx the identity provider retries. A member add that reaches a group being deleted answers 404 only when nothing earlier failed.
@@ -1931,9 +1932,11 @@ erases one person's retained records by explicit scope, in one audited act
    - A SCIM group removal revokes a person's API tokens only when the token's login-time group snapshot holds that
      `externalId` (compared in lower case).
    - It also takes that `externalId` (compared in lower case) out of the groups Wardyn recorded at the last sign-in of the person the SCIM user is bound to. A group whose `externalId` is blank takes every group out and marks the record partial. It does the same for their last token exchange through each portal. A running run whose owner held a component only through that group is then refused credentials at its next mint or redeem. Only the person's next sign-in, or their next exchange through that portal, adds a group back.
-   - If the app emits group names instead of object ids, no token matches: the removal cuts the person's browser
-     sessions only, their API tokens keep the removed group's grants until the next sign-in or
-     `WARDYN_ROLE_STAMP_TTL`, and `scim.group.member_remove` reports `tokens_revoked: 0`.
+   - If the app emits group names instead of object ids, a token whose login-time group snapshot is complete does not
+     match: the removal cuts the person's browser sessions, and that token keeps the removed group's grants until the
+     next sign-in or `WARDYN_ROLE_STAMP_TTL`. A token whose snapshot was truncated or never recorded is still revoked,
+     and a group whose `externalId` is blank matches every token of the person. `scim.group.member_remove`'s
+     `tokens_revoked` says how many were.
 6. Check a test user: suspend them from the provisioning job, then confirm a `scim.user.deactivate` row and a
    `person.deprovision` row in the audit log ([AUDIT-ACTIONS.md](AUDIT-ACTIONS.md)).
 
@@ -2001,7 +2004,7 @@ lose access now, do not wait for it:
 
 - **A stolen SCIM token is a deprovisioning weapon.**
   - It can suspend everyone, and a `DELETE` erases credentials at once; the purge delay does not apply to `DELETE`.
-  - HTTPS only, per-replica rate limiting, an audit row per write and rotation without downtime are the mitigations.
+  - HTTPS only, per-replica rate limiting, an audit row per SCIM user write and per group member removal, and rotation without downtime are the mitigations. A group create, a rename and a member add write no audit row ([AUDIT-ACTIONS.md](AUDIT-ACTIONS.md)).
   - Rate limits are per replica, so an HA install's effective limit is the per-replica limit times the replica count.
 - **Email recycling.**
   - For a person a sign-in has bound, an email alias widens the session cutoff only while no other principal holds
@@ -2103,7 +2106,7 @@ and, with `hmac_secret` set, `X-Wardyn-Signature`. Only these fields are ever se
 | `approval.id`, `approval.kind`, `approval.requested_at` | the approval |
 | `approval.sla_due_at` | when the next tier is due; omitted when no later tier is scheduled |
 | `run.id` | the run that raised it |
-| `profile.id`, `profile.name` | the run's governance profile, when it has one |
+| `unit.id`, `unit.name` | the run's governance unit, when it has one |
 | `requester.principal`, `requester.email` | the run's owner; omitted on a channel with `redact_requester` |
 | `recipients[]` | `{role, email}` for each `notify` target of the tier that resolved to an address |
 | `console_url` | `<console_url>/approvals`, when configured |
@@ -2175,8 +2178,8 @@ at tier 0. With `routes` set, the first route that matches an approval chooses i
 ```
 
 - A route matches on `kinds` (`credential`, `egress_domain`, `tool_call`, `credential_reauth`,
-  `push_content`) and `profiles` (governance profile **ids**, never names, so a rename cannot re-route).
-  The profile is the run's leaf profile as bound at dispatch. An absent key matches anything; no match
+  `push_content`) and `units` (governance unit **ids**, never names, so a rename cannot re-route).
+  The unit is the run's leaf unit as bound at dispatch. An absent key matches anything; no match
   means no notification.
 - A route has 1 to 5 tiers, and `after` (a duration such as `30m`) is zero or more and strictly ascending.
   - Every tier's rows are written when the approval is raised, due `after` past its request time, and a tier is sent
@@ -2367,7 +2370,7 @@ enforces, not a re-derivation:
 | Mark | Meaning |
 |---|---|
 | Inspected | Wardyn opens this traffic to add a credential or check it, so the sandbox must trust Wardyn's certificate. |
-| Partly inspected | Wardyn opens only the destinations listed with it, so the sandbox must trust Wardyn's certificate for them. The rest of what this entry allows passes through unread. |
+| Partly inspected | Wardyn opens only the destinations listed with it, so the sandbox must trust Wardyn's certificate for them. The rest of what this entry allows passes through unread. With no destinations listed: Wardyn opens some of the destinations this entry allows, and this record does not list which. The sandbox must trust Wardyn's certificate for those. The rest passes through unread. |
 | Tunnel only | Wardyn passes this traffic through without reading it. It sees only the host name. Wardyn leaves the TLS connection intact, but a corporate upstream proxy that inspects traffic can still break an app that pins its certificate. |
 
 **Who can read it.**
@@ -4364,6 +4367,7 @@ curl -fsS http://127.0.0.1:8080/healthz                  # or your WARDYN_UP_POR
 - There are no `down` migrations, so re-running an OLDER installer against a
   database a newer wardynd has already migrated is unsupported — and `install.sh`
   refuses it.
+- Installers already published compare major.minor.patch only, so they do not refuse installing a release candidate over the final release of the same version.
 - A downgrade is a refusal that writes nothing, so restore the dump
   onto the older version instead.
 - `wardyn --version` says what CLI you have and `/healthz`'s `version` field
@@ -4590,6 +4594,7 @@ image digests in `wardyn.env`, not a re-run of anything
 - `0297` (`0297_portal_team_drives`) lets `user_drive_grants` (`0054`'s table, whose subject-type check `0079` last replaced) hold a `portal` allocation: a team drive given to an issuer portal, named by the portal's id in canonical lowercase form, with no directory name. It adds `agent_runs.portal_drives` (`0001`'s table), not null, default false, marking a run that mounted a portal's drive, and a check that such a run names the portal that created it, applied to new and changed rows only. Existing rows are unchanged. It creates no table, so no grant changes.
 - `0298` (`0298_deprovision_event_payload`) adds four nullable columns to `deprovision_jobs` (`0127`'s table) for a portal person's suspension and purge: `audit_event_payload`, the actor and data of the audit event a step's first attempt pinned beside `0196`'s id and time, held sealed under a person's audit key so erasing the key erases it, and cleared when the step finishes; and `kill_claimed_at`, `kill_claim_id` and `kill_from`, the claim on one run's kill and the state it was killed from. No grant changes.
 - `0300` (`0300_agent_runs_end_time_idx`) adds `agent_runs_end_time_idx` on `agent_runs` (`0001`'s table): the end time the Runs board orders and windows ended runs by, then `id`. It is built without `CONCURRENTLY`, so writes to `agent_runs` wait while it builds. On a large table, run `CREATE INDEX CONCURRENTLY IF NOT EXISTS agent_runs_end_time_idx ON agent_runs ((CASE WHEN lost_reason = 'ended' THEN lost_at ELSE ended_at END) DESC, id DESC);` before you upgrade, and the migration finds it built. No grant changes. If that build fails, drop the index and run it again.
+- `0301` (`0301_run_lost_cut`) adds `agent_runs.lost_gen` (not null, default 0) and the nullable `agent_runs.lost_cut_gen` (`0001`'s table): how many times a run was marked lost, and the mark whose network cut the server has not yet seen confirmed. A run already kept lost when it runs starts at generation 1 with its cut pending, so its copy-out door opens only after the next confirmed stop. No grant changes.
 - `0400` (`0400_governance_change_approvals`) adds `required_approvals` and `require_security` to `governance_changes` (`0126`'s table) and the nullable `roles` to `principal_groups`, and creates `governance_change_approvals` (each person's approval of a held change) and `governance_approval_counts` (a kind's own count). The migration grants `SELECT, INSERT, UPDATE, DELETE` on both new tables to every role granted `UPDATE` on `governance_changes`, other than that table's owner.
 - `0401` (`0401_assistant_sessions`) creates `assistant_sessions`, a row for each assistant session with the person it acts as, its target, provider and model, state and draft, and `assistant_session_events`, its transcript. Both are granted to the roles that write `run_attach_leases`.
 - `0402` (`0402_attach_ticket_purpose`) adds `attach_tickets.purpose` (not null, default empty) and the nullable `attach_tickets.ports` (`0026`'s table): the one door a ticket opens, and the ports a forwarding ticket may reach. No grant changes.
@@ -4612,7 +4617,7 @@ image digests in `wardyn.env`, not a re-run of anything
 - `0427` (`0427_windows_licences`) creates `windows_licence_pools`, `windows_licence_holders`, `windows_images` and `windows_licence_leases` for Windows VM sandboxes. Each lease names its run in `agent_runs` (`0001`'s table), and a run that holds a lease cannot be deleted. The migration first takes back every grant on `windows_licence_leases` but its owner's, one from step 4's `ALTER DEFAULT PRIVILEGES` included. It then grants `SELECT, INSERT, UPDATE, DELETE` on the first three, and `SELECT` only on `windows_licence_leases`, to every role granted `DELETE` on `run_attach_leases`, other than that table's owner. A split-role install whose app role is not one of those, nor a member of one, grants it by hand, since step 4 covers only the first three.
 - `0428` (`0428_windows_vm_kind`) drops and re-adds the CHECK on `agent_runs.machine_kind` (`0001`'s table) to admit `windows_vm`. It runs `CREATE OR REPLACE FUNCTION` for three triggers on `agent_runs`. One takes a Windows licence seat in the statement that inserts a `windows_vm` run, and refuses the run unless site config turns Windows VMs on. One frees the seat when the run ends. One refuses an update that changes such a run's kind, creator or image, or brings an ended one back. The functions run as the migrator, so the app role never writes a seat. No grant changes.
 - `0429` (`0429_run_mcp_sandboxes`) creates `run_mcp_sandboxes`: one row per MCP server of a run that starts from a command, which runs in a sandbox of its own. It holds the server's state, the cause of its last stop, its restart window, its policy digest, the CPU and memory it holds, its proxy's sealed config, its relay address and the SHA-256 of its relay token (never the token), and the jti of its proxy's control-plane token. A run's rows are deleted with the run. The migration grants `SELECT, INSERT, UPDATE, DELETE` on it to every role granted `UPDATE` on `agent_runs`, other than that table's owner. A split-role install whose app role is not one of those, nor a member of one, nor covered by step 4's `ALTER DEFAULT PRIVILEGES`, grants it by hand; until then no run with an MCP server that starts from a command can start.
-- `0430` (`0430_governance_change_drafted_with`) adds the nullable `governance_changes.drafted_with_session` (`0126`'s table): the assistant session a held change was drafted in. It has no foreign key, because a session's events are swept and its person's fields blanked, and the change must outlive both. Additive and idempotent.
+- `0430` (`0430_governance_change_drafted_with`) adds the nullable `governance_changes.drafted_with_session` (`0126`'s table): the assistant session a held change was drafted in. It has no foreign key, because a session's events are swept and its person's fields blanked, and the change must outlive both. It also adds the index `assistant_sessions_draft_lookup` on `assistant_sessions (principal, purpose, target_kind, target_key)` (`0401`'s table), which the server's draft match reads. Additive and idempotent.
 - `0439` (`0439_runner_walls`) creates `runner_walls`: one walls document per registered runner (`runners`, `0139`'s table), with a version and who last wrote it. The migration grants `SELECT, INSERT, UPDATE, DELETE` on it to every role that was granted `UPDATE` on `runners`, other than that table's owner; an app role outside those needs the same grant by hand on a split-role install. Without it saving or reading a runner's walls fails.
 - `0431` (`0431_run_lost_cut`) adds `agent_runs.lost_gen` (not null, default 0) and the nullable `agent_runs.lost_cut_gen` (`0001`'s table): how many times a run was marked lost, and the mark whose network cut the server has not yet seen confirmed. A run already kept lost when it runs starts at generation 1 with its cut pending, so its copy-out door opens only after the next confirmed stop. No grant changes.
 - `0432` (`0432_run_retention_receipts`) creates `run_retention_receipts`, one row holding the count of runs the run-history retention sweep deleted and has not yet written an audit row for; alters no table; grants `SELECT, INSERT, UPDATE` on it to every role granted `UPDATE` on `agent_runs`, other than its owner.
@@ -4623,7 +4628,10 @@ image digests in `wardyn.env`, not a re-run of anything
 - `0438` (`0438_principal_groups_email_verified`) adds the nullable `principal_groups.email_verified_at` (`0290`'s table): the time of the sign-in that proved a verified email. It also creates the function `principal_groups_clear_stale_email_proof()` and a `BEFORE UPDATE` trigger on `principal_groups` that clears that time on any update that does not set a new one. Existing rows stay NULL, so no sign-in from before the upgrade counts as proof. If sign-in requires a verified email or limits sign-in to listed email domains, each sponsor of a service identity with `sponsor_cap` must sign in once after the upgrade before that identity's requests pass, and again after a sign-in recorded by an older replica during a rollback. No grant; idempotent.
 - `0440` (`0440_run_gpu`) adds `agent_runs.gpu` (`0001`'s table) and the restricted `feature` value `gpu` to `capability_restrictions`.
 - `0444` (`0444_pending_identity_revokes`) creates `pending_identity_revokes`: a run identity an assistant start owes a revoke, written before the mint and kept until its run row is stored or a revoke succeeds, with no link to `agent_runs`; alters no table; grants `SELECT, INSERT, UPDATE, DELETE` to every role granted `DELETE` on `run_attach_leases`, other than its owner.
-- `0449` (`0449_assistant_token_kind`) admits `assistant` in `api_tokens.kind`'s CHECK (`0239`'s list) and lets an `assistant` token, like an `api` one, carry no CLI session (`api_tokens_cli_session_kind`); no row or grant changes.
+- `0445` (`0445_governance_unit_egress_candidates`) creates `governance_unit_egress_candidates`: a unit's candidate egress allowlist (`governance_units`, `0208`'s table), one row per unit, deleted with the unit, with its revision and who last set it. The migration grants `SELECT, INSERT, UPDATE, DELETE` on it to every role that was granted `UPDATE` on `governance_units`, other than that table's owner; an app role outside those needs the same grant by hand on a split-role install. Without it setting, clearing and reading a candidate fails, and so does starting any run. `set_by` is not in the person-erasure scope, as `governance_units.created_by` is not: an erasure leaves the name of the person who last set a candidate.
+- `0446` (`0446_governance_domain_reasons`) adds `domain_reasons` (JSONB, not null, default `{}`) to `governance_units` (`0208`'s table) and `governance_boundary` (`0200`'s table): the written reason for each wildcard or shared-host allowlist entry, keyed by the entry. A column on an existing table needs no grants. Every existing entry has no reason and keeps working ([reasons](POLICIES.md#allowed_domains)). Upgrade note: a held unit or boundary change that was waiting at upgrade and adds a wildcard or shared-host entry is refused when approved (`domain_reason_required`). Propose it again with a reason.
+- `0447` (`0447_run_launch_governed`) adds the nullable `agent_runs.launch_governed` (`0001`'s table): whether a run's launch was governed, written by the launch and again by a queued run's start. NULL on every run created before it, which the owner checks read as a launch outside governance only for an operator-owned run or one with no unit. No grant changes.
+- `0448` (`0448_assistant_token_kind`) admits `assistant` in `api_tokens.kind`'s CHECK (`0239`'s list) and lets an `assistant` token, like an `api` one, carry no CLI session (`api_tokens_cli_session_kind`); no row or grant changes.
 - `0436` (`0436_user_type_incarnation`) adds `user_types.incarnation` (`0071`'s table), not null with a fresh `gen_random_uuid()` default, so every existing row gets its own value as the column is added: it marks one making of a type, which an edit never changes, so a token exchange can tell a type deleted and made again at the same id from the one it chose. No grant changes.
 - `0441` (`0441_retired_governance_units`) creates `retired_governance_units` (`unit_id` primary key, `retired_at`): a unit delete records the id there in its own transaction, under the profile graph lock, and no unit is made at a recorded id again, so a run, a saved schedule's request or a pool use policy that still names a deleted unit is never governed by a new one. Ids of units deleted before it are still refused while something names them. Every role that was granted `DELETE` on the governance profiles table, other than its owner, gets `SELECT` and `INSERT` on the new table. Additive and idempotent.
 - `0443` (`0443_runner_session_holders`) creates `runner_session_holders`, the replica that holds each registered runner's session (deleted with the runner in `runners`, `0139`'s table), `runner_peer_replicas`, each server process's replica and internal address, and `run_output_repair_audits`, the audit events owed for complete output rows that replaced incomplete ones; alters no table; grants `SELECT, INSERT, UPDATE, DELETE` on all three to every role granted `UPDATE` on `runner_inventories`, other than its owner.
@@ -4998,8 +5006,9 @@ $ kubectl -n wardyn logs deploy/wardyn | grep -c "applied migration"
 > **Take a dump first; the audit conversion is one-way.**
 
 - Upgrading needs Postgres 13 or newer:
-  `0107_pg13_floor` refuses an older server by name and records nothing, so the database stays as the previous
-  release left it.
+  `0107_pg13_floor` refuses an older server by name. Migrations commit one file at a time, so on an upgrade that
+  skips releases the files numbered before it commit first, and the previous release then will not start against
+  them. Check the server (`SELECT version();`) and take a dump before you upgrade.
 - The default path is already a stopped-writer path.
 - The chart's `Recreate` strategy tears the old pod down, which
   releases its single-instance lock, before the new pod starts and migrates; compose does the same with
@@ -5018,8 +5027,9 @@ kubectl -n wardyn scale deploy/wardyn --replicas=0
 #    Values that pin image.digest: run it from ghcr.io/cjohnstoniv/wardynd@<new-digest>,
 #    the digest verified as above.
 # 3. Upgrade the release; the new pod finds nothing left to migrate. Values that
-#    pin image.digest add --set image.digest=<new-digest>, the digest step 2 ran.
-helm -n wardyn upgrade wardyn ./deploy/helm/wardyn -f your-values.yaml --set image.tag=<new-tag> --wait --timeout 5m
+#    pin image.digest must pass the digest step 2 ran, or the old digest still wins:
+helm -n wardyn upgrade wardyn ./deploy/helm/wardyn -f your-values.yaml --set image.tag=<new-tag> --set image.digest=<new-digest> --wait --timeout 5m
+#    Values that pin no digest drop --set image.digest.
 ```
 
 - `-migrate-only` exits `0` after migrating, `1` when the migration fails (or no database is configured), and `3`
@@ -6269,8 +6279,9 @@ What the switch needs, and refuses to render or boot without:
   in-process goroutine blocked on `Runner.Wait`
   ([`internal/api/runs_dispatch.go`](../internal/api/runs_dispatch.go)), but it refreshes a Postgres lease every 30s and
   every replica sweeps for stale leases every 60s, so a run orphaned by a pod that
-  never comes back is adopted by any live replica within **90–150 s** instead of
-  stranding forever — real latency, not instant, and slower than the same-pod
+  never comes back is adopted by one live replica that can serve it, usually within **90–150 s**: a stale lease
+  is claimed by the next sweep, and a runner's run only by the replica that holds that runner's session, so it
+  waits while no replica holds one — real latency, not instant, and slower than the same-pod
   restart case `ReconcileOnBoot` handles alone); **session recordings** (migration
   0028 — the process default is the Postgres-backed `pg` store, readable from any
   replica; `WARDYN_RECORDING_STORE=fs` still selects the old per-pod directory); and

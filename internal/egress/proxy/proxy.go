@@ -140,12 +140,13 @@ func newProxy(opts Options) *Proxy {
 	// directDial dials the vetted IP carried on the request context and never
 	// re-resolves — the ORIGINAL behavior, and the ONLY behavior of the
 	// control-plane transport (which must never traverse the corp proxy).
-	directDial := func(ctx context.Context, network, _ string) (net.Conn, error) {
+	directDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
 		target, ok := ctx.Value(vettedIPKey{}).(string)
 		if !ok || target == "" {
 			return nil, errors.New("proxy: missing vetted dial target")
 		}
-		return p.dial(ctx, network, target)
+		h, _ := splitHostPort(addr, 443)
+		return p.dialVetted(ctx, network, target, h)
 	}
 	// egressDial is directDial UNLESS an upstream corp proxy is configured, in
 	// which case a forward-egress dial is chained through it via CONNECT. In
@@ -171,7 +172,7 @@ func newProxy(opts Options) *Proxy {
 			if reqHost, _ := splitHostPort(addr, 443); p.bypassUpstream(reqHost) {
 				// Bypassed: dial the target egressTarget already resolved and
 				// vetted, exactly as directDial does (no re-resolution).
-				return p.dial(ctx, network, target)
+				return p.dialVetted(ctx, network, target, reqHost)
 			}
 			host, port := splitHostPort(target, 443)
 			return p.dialThroughUpstream(ctx, host, port)
@@ -453,6 +454,7 @@ func (p *Proxy) evaluate(ctx context.Context, host string, port int, method stri
 			log.RuleSource = ruleSourceEgressRedirect
 		}
 		markPortDryRun(&log, portDryRun)
+		p.markCandidate(&log, host, port)
 		return egress.Allow, target, &log
 	}
 	target, ruleSource, terr := p.egressTarget(host, port)
@@ -486,6 +488,7 @@ func (p *Proxy) evaluate(ctx context.Context, host string, port int, method stri
 		log.RuleSource = ruleSource
 	}
 	markPortDryRun(&log, portDryRun)
+	p.markCandidate(&log, host, port)
 	return egress.Allow, target, &log
 }
 
@@ -640,7 +643,7 @@ func (p *Proxy) openTunnel(w http.ResponseWriter, r *http.Request, host string, 
 	} else if p.upstream != nil && !p.bypassUpstream(host) {
 		upstream, err = p.dialThroughUpstream(r.Context(), host, port)
 	} else {
-		upstream, err = p.dial(r.Context(), "tcp", target)
+		upstream, err = p.dialVetted(r.Context(), "tcp", target, host)
 	}
 	if err != nil {
 		// Dial failed: report a DENY (not the earlier-computed allow) so a failed

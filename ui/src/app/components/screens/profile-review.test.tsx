@@ -43,10 +43,11 @@ vi.mock("../../lib/api/permissions", async () => {
   };
 });
 
-import { HttpError, setExpectedPrincipal } from "../../lib/api/core";
+import { HttpError, PendingChangeError, setExpectedPrincipal } from "../../lib/api/core";
 import { AVAILABILITY } from "../../lib/availability-copy";
 import { ProfileReview } from "./profile-review";
 import { setField } from "../../../test/set-field";
+import { aheadByHours } from "../../lib/test-clock";
 
 function proposal(overrides: Partial<ProfileProposal> = {}): ProfileProposal {
   return {
@@ -288,6 +289,39 @@ describe("ProfileReview", () => {
     expect(onClose).not.toHaveBeenCalled();
     await waitFor(() => expect(getAvailabilityMock).toHaveBeenCalledWith("policy", "pol-1"));
     expect(createPolicyMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("a held audience reads as waiting for approval, not as refused", async () => {
+    createPolicyMock.mockResolvedValue({ id: "pol-1" });
+    upsertGrantMock.mockRejectedValue(
+      new PendingChangeError({
+        id: "c1",
+        target_kind: "capability_grant",
+        op: "set",
+        target_key: "policy/pol-1",
+        state: "pending",
+        proposed_by: "ana",
+        proposed_at: aheadByHours(-1),
+        expires_at: aheadByHours(20),
+        diff: { changed: ["grant"] },
+      }),
+    );
+    render(<ProfileReview runId="run-1" suggestedName="acme-api-build-test" onClose={vi.fn()} />);
+    await screen.findByText("Overall risk");
+
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await user.click(screen.getByRole("button", { name: /^save as policy$/i }));
+    const dialog = await screen.findByRole("dialog", { name: "Save as policy" });
+    await user.click(within(dialog).getByRole("radio", { name: AVAILABILITY.ONLY }));
+    setField(within(dialog).getByPlaceholderText(AVAILABILITY.ADD_PLACEHOLDER), "team-docs");
+    await user.click(within(dialog).getByRole("button", { name: AVAILABILITY.ADD_CTA }));
+    await user.click(within(dialog).getByRole("button", { name: /^save policy$/i }));
+
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent(AVAILABILITY.CREATE_HELD_TITLE);
+    expect(alert).toHaveTextContent(AVAILABILITY.CREATE_HELD_LIST("team-docs"));
+    expect(alert).toHaveTextContent(AVAILABILITY.CREATE_HELD_RESTRICTED);
+    expect(alert).not.toHaveTextContent(AVAILABILITY.CREATE_PARTIAL_RESTRICTED);
   });
 });
 

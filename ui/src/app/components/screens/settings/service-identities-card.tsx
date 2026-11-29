@@ -338,7 +338,7 @@ function ServiceRow({
 
 function TokenRow({ t, svc, onRevoke }: { t: ApiToken; svc: string; onRevoke: (t: ApiToken) => void }) {
   const expired = !!t.expires_at && Date.parse(t.expires_at) <= Date.now();
-  const live = !t.revoked_at && !expired;
+  const live = !t.revoked_at; // revocable until revoked: the browser clock may run ahead of the server's
   return (
     <TableRow>
       <TableCell>

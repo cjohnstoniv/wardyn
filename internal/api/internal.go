@@ -82,7 +82,7 @@ func (s *Server) handlePostDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kept := s.recordAuditDurably(ctx, *primary)
-	s.decisionAfter(ctx, dl)
+	s.decisionAfter(ctx, dl, kept)
 	for _, ev := range extra {
 		s.recordAudit(ctx, ev)
 	}

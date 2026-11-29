@@ -348,6 +348,9 @@ type Config struct {
 	// the allows the rule would refuse are marked) or "on". wardynd's
 	// WARDYN_EGRESS_PORT_RULE; any other value refuses to start.
 	PortRule string `json:"port_rule,omitempty"`
+	// EgressCandidate is the candidate allowlist of the run's unit (candidate.go): every allow is checked against it
+	// and labelled, and nothing is refused or held because of it. Unset on a run whose unit has none.
+	EgressCandidate *EgressCandidateConfig `json:"egress_candidate,omitempty"`
 	// Attribution names the policy that governs this run, for the refusals the
 	// policy decided (refusal_attribution.go). Control-plane-authored at dispatch
 	// for a run under a governance profile, or any run when the site sets
@@ -563,6 +566,9 @@ func LoadConfigBytes(b []byte) (*Config, error) {
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	if err := c.validateHostRules(); err != nil {
+		return nil, err
+	}
+	if err := c.EgressCandidate.validate(); err != nil {
 		return nil, err
 	}
 	if err := types.ValidateHarnessToolRules(c.HarnessToolRules); err != nil {

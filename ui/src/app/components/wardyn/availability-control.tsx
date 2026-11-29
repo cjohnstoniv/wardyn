@@ -276,9 +276,21 @@ export function AvailabilityDraft({
   );
 }
 
+// Thrown by writeAvailability when audiences were held for a second person's approval (202): the resource is
+// saved, every audience was sent, and the held ones join its list once approved.
+export class AvailabilityHeldError extends Error {
+  held: string[];
+  constructor(held: string[]) {
+    super(AVAILABILITY.CREATE_HELD_LIST(held.join(", ")));
+    this.name = "AvailabilityHeldError";
+    this.held = held;
+  }
+}
+
 // writeAvailability writes a creation form's choice once the resource has its
 // value, in the mock's order: the list, then Only these. Throws the first
-// refusal; what landed before it stays. `person` is getExpectedPrincipal() as
+// refusal; what landed before it stays. A held audience does not stop the others: they are all sent, then
+// AvailabilityHeldError names the held ones. `person` is getExpectedPrincipal() as
 // read before the form's first request, so every write names the person who
 // saved, never whoever signed in while the resource was being created.
 // createdRestricted: the create already restricted the value (?restricted=true), so only the list is written.
@@ -289,10 +301,17 @@ export async function writeAvailability(
   person: string,
   createdRestricted = false,
 ): Promise<void> {
+  const held: string[] = [];
   for (const a of draft.audiences) {
-    await api.upsertGrant({ subject_type: a.subject_type, subject: a.subject, capability: kind, value, effect: "allow" }, person);
+    try {
+      await api.upsertGrant({ subject_type: a.subject_type, subject: a.subject, capability: kind, value, effect: "allow" }, person);
+    } catch (e) {
+      if (!(e instanceof PendingChangeError)) throw e;
+      held.push(a.subject);
+    }
   }
   if (draft.restricted && !createdRestricted) await api.putAvailability(kind, value, true, person);
+  if (held.length > 0) throw new AvailabilityHeldError(held);
 }
 
 function AvailabilityFields({

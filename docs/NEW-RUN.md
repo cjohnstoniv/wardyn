@@ -8,9 +8,11 @@ Open **New run** (`/runs/new`) for three cards.
 
 | Card | What it does |
 |---|---|
-| **AI composer** | Marked **Coming soon**. It cannot be opened. |
+| **AI composer** (**Assisted**) | Describe the run, and the assistant drafts it with your own model credential. You accept each part and launch it yourself. **Start composing** stays off, with the reason beside it, until the assistant is ready for you. |
 | **Guided setup** (**Fastest**) | Opens step 1, Shape. Your organisation's defaults fill what you skip. |
 | **YAML / JSON** (**Advanced**) | Opens the [run document](#the-run-document) editor. |
+
+The AI composer shows you what will be sent before it starts, and it never saves or launches anything for you. [The assistant](ASSISTANT.md) says how an admin turns it on, what it sends, and what each audit row means.
 
 The other starting points sit outside the Start screen's cards.
 

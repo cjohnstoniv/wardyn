@@ -108,7 +108,7 @@ func (s *Server) approvalNotifyCheck(ctx context.Context) (SetupCheck, bool) {
 	chk := SetupCheck{ID: "approval_notify", Label: "Approval notifications", Status: "ok", Detail: "No channel has failed in the last hour."}
 	if failed > 0 {
 		chk.Status = "warn"
-		chk.Detail = fmt.Sprintf("%d approval notifications failed in the last hour. The approvals still wait in the console.", failed)
+		chk.Detail = fmt.Sprintf("%d approval notifications failed in the last hour. Check Approvals for any requests that still need a decision.", failed)
 		chk.Fix = "See Settings → Approval notifications for each channel's last error."
 	}
 	return chk, true

@@ -85,7 +85,7 @@ func localStoredSpec(c proxy.Config) runner.SandboxSpec {
 		ScrubResponses: c.ScrubResponses, CanonicalPushRepos: c.CanonicalPushRepos, PushHoldRemovals: c.PushHoldRemovals, Attribution: c.Attribution,
 		PushRuleSets: c.PushRuleSets, PushRuleBase: c.PushRuleBase, ForgeHosts: c.ForgeHosts, HarnessToolRules: c.HarnessToolRules, HarnessCredentials: c.HarnessCredentials, ViaOrgRoutes: c.ViaOrgRoutes,
 		MCPServers: c.MCPServers, MCPBindings: c.MCPBindings, MCPApproveEach: c.MCPApproveEach, ActivityIgnoreHosts: c.ActivityIgnoreHosts,
-		VM: c.VM, PortRule: c.PortRule, DesktopSignins: c.SigninListen != "", NoNetwork: c.NoNetwork, Outage: c.Outage,
+		VM: c.VM, PortRule: c.PortRule, EgressCandidate: c.EgressCandidate, DesktopSignins: c.SigninListen != "", NoNetwork: c.NoNetwork, Outage: c.Outage,
 	}
 	for _, in := range c.Injection {
 		pc.Injection = append(pc.Injection, runner.InjectionGrant{GrantID: in.GrantID, Rule: in.InjectionRule})
@@ -195,8 +195,28 @@ type ownerCeiling struct {
 // A captured profile that no longer exists is refused: its walls cannot be
 // known.
 func (s *Server) reviveCeiling(ctx context.Context, run types.AgentRun, actorType types.ActorType, actor string) (ownerCeiling, *reviveError) {
+	// The run's organisation components are answered as the owner re-check answers them (reviveOwnerRecheck), before
+	// ownerUnit reads them again: a deleted one is component_gone, and a snapshot or component that cannot be read
+	// refuses as an unreadable owner authority.
+	comps, err := s.runComponentSnapshot(ctx, run.ID)
+	var gone *ownerRefusal
+	if err == nil {
+		gone, err = s.componentGoneRefusal(ctx, comps)
+	}
+	if err != nil {
+		return ownerCeiling{}, reviveRefused(http.StatusServiceUnavailable, reasonReviveOwnerAuthorityUnreadable, loggedMsg(ctx, "re-check the run owner's authority", err))
+	}
+	if gone != nil {
+		s.recordAudit(ctx, s.auditEvent(&run.ID, actorType, actor, "run.revive", run.ID.String(), "denied",
+			mustJSON(map[string]any{"subject": run.CreatedBy, "reason": gone.reason})))
+		return ownerCeiling{}, reviveRefused(gone.status, gone.reason, gone.msg)
+	}
 	p, ref := s.ownerUnit(ctx, run)
-	if ref != nil && ref.reason == reasonUnitMembershipGone {
+	if ref != nil && ref.reason == reasonOwnerUnverifiable {
+		// A workspace or component the run records could not be read.
+		return ownerCeiling{}, reviveRefused(ref.status, reasonReviveOwnerAuthorityUnreadable, ref.msg)
+	}
+	if ref != nil && (ref.reason == reasonUnitMembershipGone || ref.reason == reasonOwnerComponentGone) {
 		s.recordAudit(ctx, s.auditEvent(&run.ID, actorType, actor, "run.revive", run.ID.String(), "denied",
 			mustJSON(map[string]any{"subject": run.CreatedBy, "reason": ref.reason, "unit_id": run.UnitID, "arm": ref.arm})))
 	}

@@ -198,7 +198,7 @@ func macWindowAuthorityFrom(ctx context.Context, actor types.ActorType, principa
 var errMacWindowNoBinding = errors.New("the window's grant names no token or CLI session")
 
 // macWindowCredentialGone is whether the token or CLI session a's window is bound to has ended: a token revoked or
-// expired, a CLI session ended or past its lifetime. A store that cannot say is an error.
+// expired, a CLI session ended, past its lifetime or idle. A store that cannot say is an error.
 func (s *Server) macWindowCredentialGone(ctx context.Context, a macWindowAuthority) (bool, error) {
 	switch {
 	case a.CLISessionID != uuid.Nil:
@@ -215,7 +215,7 @@ func (s *Server) macWindowCredentialGone(ctx context.Context, a macWindowAuthori
 		if err != nil {
 			return false, err
 		}
-		return sess.EndedAt != nil || !s.cfg.Now().Before(sess.ExpiresAt), nil
+		return s.cliSessionEnded(sess, s.cfg.Now()) != "", nil
 	case a.TokenID != uuid.Nil:
 		tr, ok := s.cfg.Store.(store.LiveAPITokenReader)
 		if !ok {

@@ -740,6 +740,34 @@ func (s *Server) stripRevivedModelInjections(ctx context.Context, run types.Agen
 	return nil
 }
 
+// errReviveLifetimeEnded is the cause a revive records when the run's cap or end passed after its claim.
+var errReviveLifetimeEnded = errors.New("api: the run reached its lifetime cap or its end during the revive")
+
+// reviveLifetimeEnded reports whether run reached its lifetime cap or its end by now, the database's clock.
+func reviveLifetimeEnded(run types.AgentRun, now time.Time) bool {
+	return pastLifetimeCap(run, now) || (run.EndsAt != nil && !now.Before(*run.EndsAt))
+}
+
+// reviveDeadlineHolds is a revive's check of the run's deadline before its agent starts: it reads the run's row as
+// it stands now, then the database's clock, so an end the owner or a re-clamp shortened after the revive read the
+// run, or a cap or end that passed during the proxy's replacement or a lease slot's wait, keeps the agent stopped.
+// A row or a clock it cannot read keeps it stopped too. The row is read before the clock, so the clock is never
+// earlier than the row. It returns that row: what starts the agent, and the lease a runner gets, use it.
+func (s *Server) reviveDeadlineHolds(ctx context.Context, runID uuid.UUID) (types.AgentRun, error) {
+	cur, err := s.cfg.Store.GetRun(ctx, runID)
+	if err != nil {
+		return types.AgentRun{}, fmt.Errorf("api: read the run before starting its agent: %w", err)
+	}
+	now, err := s.dbNow(ctx)
+	if err != nil {
+		return types.AgentRun{}, fmt.Errorf("api: read the database's clock before starting the agent: %w", err)
+	}
+	if reviveLifetimeEnded(cur, now) {
+		return types.AgentRun{}, errReviveLifetimeEnded
+	}
+	return cur, nil
+}
+
 // reviveEligible: a RUNNING run with a sandbox, inside its lease, that is live,
 // lost to an outage, or (startAgent) lost to a reboot, or an interactive run
 // its own end stopped, extended since and still inside its files grace (#1061).

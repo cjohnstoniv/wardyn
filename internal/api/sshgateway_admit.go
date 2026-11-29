@@ -5,10 +5,12 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -167,27 +169,37 @@ var sshLiveRunWords = liveRunWords{
 // RUNNING with a sandbox and not kept (an owner's words, copyOutFor, may open a kept run: keptCopyOutRefusal). It holds the nil-Runner guard: under `-runner none` s.cfg.Runner is a nil
 // interface, and any method call on it panics. It does not refuse a background run: each caller decides that.
 func (s *Server) liveRunForExec(ctx context.Context, runID uuid.UUID, words liveRunWords) (types.AgentRun, string) {
+	run, msg, _ := s.liveRunRead(ctx, runID, words)
+	return run, msg
+}
+
+// liveRunRead is liveRunForExec with a failed read told apart from a missing run: err is the read's own failure
+// (msg is then words.notFound, as liveRunForExec has always answered), nil when the run was read or is absent.
+func (s *Server) liveRunRead(ctx context.Context, runID uuid.UUID, words liveRunWords) (types.AgentRun, string, error) {
 	if s.cfg.Runner == nil {
-		return types.AgentRun{}, words.noRunner
+		return types.AgentRun{}, words.noRunner, nil
 	}
 	run, err := s.cfg.Store.GetRun(ctx, runID)
 	if err != nil {
-		return types.AgentRun{}, words.notFound
+		if errors.Is(err, store.ErrNotFound) {
+			return types.AgentRun{}, words.notFound, nil
+		}
+		return types.AgentRun{}, words.notFound, err
 	}
 	if run.State != types.RunRunning || run.SandboxRef == "" {
-		return types.AgentRun{}, fmt.Sprintf(words.notRunning, run.State)
+		return types.AgentRun{}, fmt.Sprintf(words.notRunning, run.State), nil
 	}
 	// A kept run is RUNNING with nothing to attach to, except on an owner's door into a run its Kubernetes runner
 	// keeps with its agent running (keptCopyOutRefusal).
 	if runIsKept(run) {
 		if words.copyOutBy == "" {
-			return types.AgentRun{}, words.ended
+			return types.AgentRun{}, words.ended, nil
 		}
 		if msg := s.keptCopyOutRefusal(ctx, run, words.copyOutBy, words.ended); msg != "" {
-			return types.AgentRun{}, msg
+			return types.AgentRun{}, msg, nil
 		}
 	}
-	return run, ""
+	return run, "", nil
 }
 
 // thawForCommand thaws run before an exec into it: "" when the exec may go on, else thawRefusal's words. Every

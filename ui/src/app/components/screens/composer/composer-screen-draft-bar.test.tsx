@@ -10,6 +10,7 @@ import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { assistant, type AssistantEvent, type AssistantSessionView } from "../../../lib/api/assistant";
+import { workspaces } from "../../../lib/api/workspaces";
 import { composerHref } from "../../../lib/composer-url";
 import { ASSISTANT as T } from "../../wardyn/copy/assistant";
 import { OperatorProvider } from "../../wardyn/operator-context";
@@ -47,6 +48,7 @@ beforeEach(() => {
   seq = 0;
   FakeSource.all = [];
   vi.stubGlobal("EventSource", FakeSource);
+  vi.spyOn(workspaces, "listWorkspaces").mockResolvedValue([]);
   Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 390 });
   vi.stubGlobal("matchMedia", (q: string) => ({ matches: q.includes("max-width"), addEventListener() {}, removeEventListener() {} }));
   vi.spyOn(assistant, "getMyAssistant").mockResolvedValue({ state: "ready", provider_name: "Org provider", model: "model-name" });

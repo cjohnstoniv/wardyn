@@ -18,6 +18,7 @@ import (
 // BSD file flags (chflags(2)), as darwin's st_flags carries them. Elsewhere statFlags reads none.
 const (
 	flagUserImmutable   = 0x2     // UF_IMMUTABLE, uchg
+	flagUserAppend      = 0x4     // UF_APPEND, uappnd
 	flagSystemImmutable = 0x20000 // SF_IMMUTABLE, schg
 )
 

@@ -251,14 +251,14 @@ describe("RunFailureBlock", () => {
     expect(screen.getByTestId("run-failure-block")).toHaveAttribute("data-evidence", "partial");
   });
 
-  // A kill whose sandbox was still stopping when it finished: the credentials are revoked, and the stop's
+  // A kill whose sandbox was still stopping when it finished: the stop's
   // result lands later on a run.kill.confirm row. No state before that row proves the stop says it stopped.
   describe("killed with the sandbox stop still being confirmed", () => {
     const confirming = ev("run.kill", "success", { actor: "alice", actor_type: "human", data: { sandbox_stop: "confirming" } });
     const C1 =
-      "An operator killed this run 26m 0s in, and its credentials are revoked. The sandbox was still stopping when the kill finished, so Wardyn is confirming the stop. Until it does, the sandbox may still be live.";
+      "An operator killed this run 26m 0s in. The sandbox was still stopping when the kill finished, so Wardyn is confirming the stop. Until it does, the sandbox may still be live.";
     const C2 =
-      "An operator killed this run 26m 0s in, and its credentials are revoked, but Wardyn has no record that the sandbox stopped. The state is KILLED, but teardown is not confirmed: the sandbox may still be live, and a credential it held may still work.";
+      "An operator killed this run 26m 0s in, but Wardyn has no record that the sandbox stopped. The state is KILLED, but teardown is not confirmed: the sandbox may still be live, and a credential it held may still work.";
     const C3 = "The run.kill.confirm row names the step that failed — read it before treating this run as contained.";
     const SCRATCH = "Whether scratch files remain is not confirmed. Files written to a mounted workspace are still on the host.";
     const RETRY = "Ending it again re-runs the same teardown; the cascade is safe to repeat.";
@@ -266,6 +266,7 @@ describe("RunFailureBlock", () => {
     it("C1: no result yet says Wardyn is confirming the stop, never that it stopped", () => {
       render(<RunFailureBlock run={run("KILLED")} audit={[confirming]} held={{ readable: false }} onGoAudit={vi.fn()} />);
       expect(screen.getByText(C1)).toBeInTheDocument();
+      expect(screen.queryByText(/credentials are revoked/)).not.toBeInTheDocument();
       expect(screen.getByText("This page updates when Wardyn records the result (run.kill.confirm in the audit log).")).toBeInTheDocument();
       expect(screen.getByText(SCRATCH)).toBeInTheDocument();
       expect(screen.getByText(UNREADABLE_LINE)).toBeInTheDocument();
@@ -277,12 +278,26 @@ describe("RunFailureBlock", () => {
     it("C2: no result once the page's wait is over says teardown is not confirmed", () => {
       render(<RunFailureBlock run={run("KILLED")} audit={[confirming]} killConfirmWaitOver onGoAudit={vi.fn()} />);
       expect(screen.getByText(C2)).toBeInTheDocument();
+      expect(screen.queryByText(/credentials are revoked/)).not.toBeInTheDocument();
       expect(
         screen.getByText("The run.kill row says the stop was still being confirmed, and no run.kill.confirm row records a result."),
       ).toBeInTheDocument();
       expect(screen.getByText(RETRY)).toBeInTheDocument();
       expect(screen.getByText(SCRATCH)).toBeInTheDocument();
       expect(screen.queryByText(/stopped and removed|scratch is gone/)).not.toBeInTheDocument();
+      expect(screen.getByTestId("run-failure-block")).toHaveAttribute("data-evidence", "unconfirmed");
+    });
+
+    it("C2r: a failed run.kill.confirm read says the page has not confirmed the stop, not that no row exists", () => {
+      render(<RunFailureBlock run={run("KILLED")} audit={[confirming]} killConfirmWaitOver killConfirmReadFailed onGoAudit={vi.fn()} />);
+      expect(
+        screen.getByText(
+          "An operator killed this run 26m 0s in, and this page could not read whether Wardyn recorded the sandbox stop. Until it can, treat the sandbox as possibly live, and a credential it held as possibly working.",
+        ),
+      ).toBeInTheDocument();
+      expect(screen.getByText("This page has not confirmed that the sandbox stopped. Read the audit log or try again.")).toBeInTheDocument();
+      expect(screen.queryByText(/no run\.kill\.confirm row records a result/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/credentials are revoked/)).not.toBeInTheDocument();
       expect(screen.getByTestId("run-failure-block")).toHaveAttribute("data-evidence", "unconfirmed");
     });
 

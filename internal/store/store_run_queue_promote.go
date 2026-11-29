@@ -570,16 +570,19 @@ type QueueStart struct {
 	SPIFFEID string
 	// TokenJTI is the id of the token the start minted. The start stamps it with token_renewed_at=now(),
 	// so a run that waited in the queue does not start with the stamp of its enqueue.
-	TokenJTI          string
-	ConfinementClass  types.ConfinementClass
-	ModelProviderID   string
-	AutonomyLevel     types.AutonomyLevel
-	InnerWalls        *types.HarnessInnerWalls
-	EndsAt            *time.Time
-	WaitBudgetSec     int
-	RunLimits         types.RunLimits
-	UnitID            *uuid.UUID
-	RestrictionIDs    []uuid.UUID
+	TokenJTI         string
+	ConfinementClass types.ConfinementClass
+	ModelProviderID  string
+	AutonomyLevel    types.AutonomyLevel
+	InnerWalls       *types.HarnessInnerWalls
+	EndsAt           *time.Time
+	WaitBudgetSec    int
+	RunLimits        types.RunLimits
+	UnitID           *uuid.UUID
+	RestrictionIDs   []uuid.UUID
+	// LaunchGoverned is whether the start's ceiling was governed (types.AgentRun.LaunchGoverned); nil keeps the
+	// stored one.
+	LaunchGoverned    *bool
 	LifetimeCapAt     *time.Time
 	LifetimeCapSource types.LimitSource
 	Placement         types.Placement
@@ -682,14 +685,14 @@ func startQueuedRun(ctx context.Context, q Querier, id uuid.UUID, st QueueStart,
 			placement=$12, placement_filled=$13, runner_id=$14, evidence_source=$15, runner_pool_executor=$16, updated_at=now(),
 			reserved_cpu_millis=$18, reserved_memory_mib=$19, reserved_disk_mib=$20, inner_walls=$21, restriction_ids=$22,
 			image_input=COALESCE($23, image_input), wall_preset=$24, image_admission=$25,
-			token_renewed_at=now(), token_jti=NULLIF($26, ''), token_prev_jti=NULL
+			token_renewed_at=now(), token_jti=NULLIF($26, ''), token_prev_jti=NULL, launch_governed=COALESCE($27, launch_governed)
 		WHERE id=$1 AND state=$17 AND admitted_at IS NOT NULL AND sandbox_ref = '' AND tasks_erased_at IS NULL
 		RETURNING `+runCols,
 		id, st.SPIFFEID, string(st.ConfinementClass), st.ModelProviderID, string(st.AutonomyLevel), st.EndsAt,
 		st.WaitBudgetSec, limits, st.UnitID, st.LifetimeCapAt, string(st.LifetimeCapSource),
 		string(st.Placement), st.PlacementFilled, st.RunnerID, string(st.EvidenceSource), st.RunnerPoolExecutor,
 		string(types.RunPending), st.Reserved.CPUMillis, st.Reserved.MemoryMiB, st.Reserved.DiskMiB, walls, restrictionIDsParam(st.RestrictionIDs),
-		st.ImageInput, wallPreset, imageAdmission, st.TokenJTI))
+		st.ImageInput, wallPreset, imageAdmission, st.TokenJTI, st.LaunchGoverned))
 	if errors.Is(err, ErrNotFound) {
 		// Nothing matched: a kill or another end moved the run, or the erasure marked it.
 		var marked bool
@@ -835,28 +838,29 @@ func (s PG) ExitQueuedRun(ctx context.Context, id uuid.UUID, to types.RunState, 
 }
 
 // cancelPoolQueue ends every run waiting for poolID as KILLED with the removal reason, deleting the
-// queue rows with them, inside the caller's transaction, and returns the run ids. The pool delete runs
-// it under the pool row's lock, so no enqueue can add a run behind it.
-func cancelPoolQueue(ctx context.Context, q Querier, poolID uuid.UUID, detail, hint string) ([]uuid.UUID, error) {
+// queue rows with them, inside the caller's transaction, and returns each run with the time it queued and the
+// time this statement ended it. The pool delete runs it under the pool row's lock, so no enqueue can add a
+// run behind it.
+func cancelPoolQueue(ctx context.Context, q Querier, poolID uuid.UUID, detail, hint string) ([]CancelledRun, error) {
 	rows, err := q.Query(ctx, `
 		WITH moved AS (
-			UPDATE agent_runs SET state=$2, updated_at=now(), ended_at=now(), status_detail=$3, failure_hint=$4
-			WHERE state=$5 AND id IN (SELECT run_id FROM run_queue WHERE pool_id=$1) RETURNING id),
+			UPDATE agent_runs a SET state=$2, updated_at=now(), ended_at=now(), status_detail=$3, failure_hint=$4
+			FROM run_queue rq WHERE rq.pool_id=$1 AND a.id=rq.run_id AND a.state=$5 RETURNING a.id, rq.queued_at, a.ended_at),
 		gone AS (DELETE FROM run_queue WHERE pool_id=$1 RETURNING run_id),
 		held AS (`+keptDriveHoldSQL+`)
-		SELECT id FROM moved`,
+		SELECT id, queued_at, ended_at FROM moved`,
 		poolID, string(types.RunKilled), detail, hint, string(types.RunQueued))
 	if err != nil {
 		return nil, fmt.Errorf("store: cancel pool queue: %w", err)
 	}
 	defer rows.Close()
-	var ids []uuid.UUID
+	var cancelled []CancelledRun
 	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
+		var c CancelledRun
+		if err := rows.Scan(&c.ID, &c.QueuedAt, &c.EndedAt); err != nil {
 			return nil, fmt.Errorf("store: cancel pool queue: %w", err)
 		}
-		ids = append(ids, id)
+		cancelled = append(cancelled, c)
 	}
-	return ids, rows.Err()
+	return cancelled, rows.Err()
 }

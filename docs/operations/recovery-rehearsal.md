@@ -100,7 +100,7 @@ spec:
   restartPolicy: Never
   containers:
     - name: rehearse
-      image: ghcr.io/cjohnstoniv/wardynd:0.9.0
+      image: ghcr.io/cjohnstoniv/wardynd:<version>
       args: ["-recovery-rehearse", "-recovery-set", "/set"]
       envFrom:
         - secretRef: {name: wardyn-keys}
@@ -118,6 +118,7 @@ spec:
       persistentVolumeClaim: {claimName: restored-recovery-set, readOnly: true}
 ```
 
+- `<version>` is the release that took the backup: the restored database, the manifest and the binary must agree on the newest migration, so another release's binary refuses the set.
 - `WARDYN_PG_DSN` is the live database: the target checks probe it, and the two audit rows are written to it. Both `secretKeyRef` entries name the DSN Secret, under `postgres.dsn.key` and `age-key`; an external DSN Secret holds `age-key` only with `secrets.ageKeyFromSecret`, so use the `secrets.ageKeySecretRef` Secret for `WARDYN_AGE_KEY` if you set one.
 - `envFrom` takes the keys of the Secret `wardyn-keys` as they are named, so that Secret must use `WARDYN_*` key names. The chart does not create it, and it sets the key settings as `env` on the live `wardynd` container instead.
 - Copy from that container's `env` into the pod's `env:` block each key setting the deployment uses:
@@ -135,7 +136,7 @@ spec:
 | Pairing | The restored database is at the manifest's audit head and the spool files are the recorded bytes | That nothing was written between the dump and the manifest; that case refuses, naming `audit head` |
 | Audit chain | Every audit row's hash chain verifies | |
 | Key use | The keys in this process open every `secrets` row (pre-envelope rows included) and every live principal key. Unwrapping through Vault Transit or Azure Key Vault is the code path in use; this release's tests do not exercise it | Values held in an external store, counted `external` and never read. The run masking records, which it does not open (see below) |
-| Recordings | Each cast parses, and under `fs` the tree equals the manifest's | That a recording is the one a person remembers |
+| Recordings | Each recording that begins like an asciicast parses, and under `fs` the tree equals the manifest's. One that does not is counted as a plain log, not parsed; an empty one, or one starting with a NUL byte, fails | That a recording is the one a person remembers; that a plain log, or a cast damaged at its start so that it reads as one, is whole |
 | Drives | Each staged drive object equals the manifest's digest, and no drive object is in the set that the manifest does not list | Homes that were never staged: the manifest records the homes in the set, and a drive with none |
 
 - The run masking records are sealed under principal keys. The rehearsal does not read them: wardynd opens each as it loads it, and refuses to relay or store a run's output while it cannot open that run's record.

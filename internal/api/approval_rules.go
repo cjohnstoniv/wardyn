@@ -432,8 +432,9 @@ func (s *Server) approvalRuleDryRun(ctx context.Context, rule types.ApprovalRule
 	cutoff := s.boundNow(ctx).Add(-approvalRuleHistory) // requested_at is the database's stamp
 	// One bounded read, newest first, not OFFSET pages: a request raised during the scan lands at the head of the feed
 	// and would shift every later page by one, reading a row twice or skipping one. The row past the bound says the
-	// look back was cut short.
-	page, err := pager.ListApprovalsPage(ctx, "", store.Page{Limit: approvalRuleHistoryScan + 1})
+	// look back was cut short. The seven days are asked of the database; the cutoff check below stays for a store
+	// that ignores Since.
+	page, err := pager.ListApprovalsPage(ctx, "", store.Page{Limit: approvalRuleHistoryScan + 1, Since: cutoff})
 	if err != nil {
 		return report, err
 	}

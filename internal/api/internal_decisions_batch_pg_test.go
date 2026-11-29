@@ -153,6 +153,32 @@ func retryCases() []egress.DecisionLog {
 	}
 }
 
+// TestBatchDecisions_RetryKeepsTheCandidate_PG: a retried batch whose allow carries a candidate verdict stores the
+// row once, and the stored row keeps candidate_rev and candidate_verdict.
+func TestBatchDecisions_RetryKeepsTheCandidate_PG(t *testing.T) {
+	chain := &pgBatchChain{pool: throwawayBarePGPool(t)}
+	srv, _, tok, _ := pgDoor(t, chain)
+	rev := egress.ListRevision([]string{"a.example.com"})
+	allow := retryCases()[0]
+	allow.Candidate = &egress.CandidateVerdict{Rev: rev, Verdict: egress.CandidateListed}
+	body, ids := batchBody(t, time.Now().UTC(), allow)
+	for attempt := range 2 {
+		if code := postDecisionBatch(t, srv, tok, body, false); code != http.StatusAccepted {
+			t.Fatalf("attempt %d = %d", attempt+1, code)
+		}
+	}
+	if got := rowsByID(t, chain.pool, ids...); got[ids[0]] != 1 {
+		t.Fatalf("the allow was stored %d times, want once", got[ids[0]])
+	}
+	var gotRev, gotVerdict string
+	if err := chain.pool.QueryRow(t.Context(), `SELECT data->>'candidate_rev', data->>'candidate_verdict' FROM audit_events WHERE id = $1`, ids[0]).Scan(&gotRev, &gotVerdict); err != nil {
+		t.Fatal(err)
+	}
+	if gotRev != rev || gotVerdict != egress.CandidateListed {
+		t.Fatalf("stored candidate = %q %q, want %q listed", gotRev, gotVerdict, rev)
+	}
+}
+
 // TestBatchDecisions_RetryIsIdempotent_PG: the same batch, an allow, a policy deny and a scanned record, posted
 // twice stores every row once, the scan row included, and the second post's rows are held with the hashes the
 // first stored.

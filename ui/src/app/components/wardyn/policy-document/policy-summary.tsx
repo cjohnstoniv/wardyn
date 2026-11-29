@@ -162,6 +162,44 @@ function localFolderLines(w: Bag, layers: Record<string, LocalFolderWallLayer> |
   return out;
 }
 
+// A host as the server normalises it (domainmatch.Classify, which reads an allowlist entry and a terminated host
+// alike): lower case, no surrounding space or trailing dots, an IPv6 literal in its canonical form.
+function normalHost(h: string): string {
+  const t = h.trim().toLowerCase().replace(/\.+$/, "");
+  if (!t.includes(":")) return t;
+  try {
+    return new URL(`http://[${t}]`).hostname.slice(1, -1);
+  } catch {
+    return t;
+  }
+}
+
+// A host, and its port when it names a valid one (0 for none): "host", "host:443" or "[v6]:443".
+function hostAndPort(s: string): { host: string; port: number } {
+  const t = s.trim().toLowerCase().replace(/\.+$/, "");
+  const m = /^\[(.*)\]:(\d+)$/.exec(t) ?? /^([^:]+):(\d+)$/.exec(t);
+  const port = m ? Number(m[2]) : 0;
+  return m && port >= 1 && port <= 65535 ? { host: normalHost(m[1]), port } : { host: normalHost(t), port: 0 };
+}
+
+// How the server reads an Inspected entry of a record with no `partial` (scopedHostMarks), without wildcard
+// matching: a host and port is opened whole, and so is a host with no port that `terminated` lists with no port;
+// else it is opened in part, on the `terminated` entries of that host (none for a wildcard, whose hosts cannot be
+// told from here). Both sides are normalised as the server does. cmd/wardyn/run_policy.go reads it the same way.
+function legacyOpened(entry: string, terminated: readonly string[] | undefined): { whole: boolean; sub: string[] } {
+  if (entry.trim().startsWith("*")) return { whole: false, sub: [] };
+  const want = hostAndPort(entry);
+  if (want.port !== 0) return { whole: true, sub: [] };
+  const sub: string[] = [];
+  for (const t of terminated ?? []) {
+    const got = hostAndPort(t);
+    if (got.host !== want.host) continue;
+    if (got.port === 0) return { whole: true, sub: [] };
+    sub.push(t);
+  }
+  return { whole: false, sub };
+}
+
 export function cpuText(millis?: number): string {
   return millis ? SUMMARY.cpuValue(String(Number((millis / 1000).toFixed(2)))) : SUMMARY.standardLimit;
 }
@@ -266,15 +304,20 @@ function summarize(
   } else if (allowed || outside.length > 0) {
     const inspected = new Set(hostMarks?.inspected);
     const partial = hostMarks?.partial ?? {};
+    let partlyListed = false;
+    let partlyUnlisted = false;
     // An entry opened only in part is followed by a quieter line naming the destinations that are opened.
     const hosts = entries(allowed ?? [], "allowed_domains").flatMap((v): Value[] => {
       if (!hostMarks || !v.text || v.mark === "removed") return [v];
       const subset = Object.prototype.hasOwnProperty.call(partial, v.text) ? partial[v.text] : undefined;
-      // A wildcard in an older server's inspected list (it recorded no partial) names hosts the proxy may not
-      // open, so it reads as opened in part, which destinations unknown.
-      const legacyWildcard = hostMarks.partial === undefined && inspected.has(v.text) && v.text.startsWith("*");
-      if (subset || legacyWildcard) {
-        const opened = subset?.length ? [text(SUMMARY.opens(subset.join(", ")), { note: true })] : [];
+      // A record with no `partial` (an older server, or a current one with no partly-opened entry) lists an entry as
+      // inspected when the proxy opened any of it: read it by what `terminated` shows (legacyOpened).
+      const legacy = hostMarks.partial === undefined && inspected.has(v.text) ? legacyOpened(v.text, hostMarks.terminated) : undefined;
+      if (subset || (legacy && !legacy.whole)) {
+        const list = subset ?? legacy?.sub ?? [];
+        if (list.length > 0) partlyListed = true;
+        else partlyUnlisted = true;
+        const opened = list.length > 0 ? [text(SUMMARY.opens(list.join(", ")), { note: true })] : [];
         return [{ ...v, end: partlyChip }, ...opened];
       }
       return [{ ...v, end: hostChip(inspected.has(v.text)) }];
@@ -283,9 +326,8 @@ function summarize(
     if (hosts.concat(outside).some((v) => v.end?.label === SUMMARY.inspected)) {
       meanings.push({ chip: hostChip(true), text: SUMMARY.inspectedMeaning });
     }
-    if (hosts.some((v) => v.end?.label === SUMMARY.partlyInspected)) {
-      meanings.push({ chip: partlyChip, text: SUMMARY.partlyInspectedMeaning });
-    }
+    if (partlyListed) meanings.push({ chip: partlyChip, text: SUMMARY.partlyInspectedMeaning });
+    if (partlyUnlisted) meanings.push({ chip: partlyChip, text: SUMMARY.partlyInspectedUnlistedMeaning });
     if (hosts.some((v) => v.end?.label === SUMMARY.tunnelOnly)) {
       meanings.push({ chip: hostChip(false), text: SUMMARY.tunnelOnlyMeaning });
     }

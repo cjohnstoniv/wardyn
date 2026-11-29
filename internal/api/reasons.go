@@ -138,7 +138,7 @@ const (
 	reasonWorkspaceSeedUnreadable          = "workspace_seed_unreadable"            // the named workspace could not be read
 	reasonWorkspaceSeedSourceTargetInvalid = "workspace_seed_source_target_invalid" // a stored source's target fails the authored-target deny-list
 	reasonWorkspaceSeedNoBaseImage         = "workspace_seed_no_base_image"         // an exec run named a workspace with no base image and no --agent/--image
-	reasonWorkspaceSeedPolicyConflict      = "workspace_seed_policy_conflict"       // the seeded sources collide with the policy's own mount/repo targets
+	reasonWorkspaceSeedPolicyConflict      = "workspace_seed_policy_conflict"       // the seeded sources collide with the policy's own mount/repo targets, or a policy mount would land on files the server places itself
 	// The 0.9 New Run request contract (run_contract.go): fields the console's
 	// panels send beyond today's. The workspace refusals' sentences are
 	// workspace_refusals.go's, with a TypeScript twin.
@@ -376,6 +376,8 @@ const (
 	reasonWorkspaceOwningUnitDefault = "workspace_owning_unit_default" // the Default unit cannot be pinned: unpin the workspace with null instead
 	reasonBoundaryStale              = "boundary_stale"                // If-Match does not match the current boundary ETag
 	reasonBoundaryHost               = "boundary_host"                 // an egress approval would admit a host the Wardyn boundary does not allow
+	reasonDomainReasonRequired       = "domain_reason_required"        // a wildcard or shared-host allowlist entry of a unit or the boundary has no written reason
+	reasonDomainReasonInvalid        = "domain_reason_invalid"         // a domain_reasons value is empty, too long, or holds a line break or control character
 	reasonGrantWithheld              = "credential_withheld"           // a mint or redeem of a grant the run's profile, the Wardyn boundary or the owner's walls now withhold
 	reasonGrantWithheldUnread        = "credential_withheld_unread"    // the run, its grants, its profile or the boundary could not be read to check the mint
 	reasonBreakGlassReasonRequired   = "break_glass_reason_required"   // an admin-token break-glass run without a usable reason

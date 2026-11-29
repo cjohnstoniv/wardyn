@@ -8,17 +8,20 @@
 
 ## What is claimed
 
-- Experimental, off by default. Tested in CI on kind, Kubernetes v1.30.0 (kind v0.23.0, node image pinned by digest), Calico, confinement class CC1, with agent-sandbox v1.0.9 by digest, whose API is `v1beta1` (beta). Server mode only.
-- The CI job `conformance-k8s-agent-sandbox` runs on train pull requests and pushes to main only. It is not a required check. Its cluster is its own: this page says nothing about the Kubernetes version of Wardyn's plain `conformance-k8s` job.
+- Experimental, off by default. Tested in CI on kind, Kubernetes v1.30.0 (kind v0.23.0, node image pinned by digest), Calico, with agent-sandbox v1.0.9 by digest, whose API is `v1beta1` (beta). Server mode only.
+- The CI job `conformance-k8s-agent-sandbox` runs twice, at CC1 (runc) and at CC2 (gVisor, a RuntimeClass whose handler is `runsc`), on train pull requests, pull requests into a release branch, and pushes to main only. It is not a required check. Its cluster is its own: this page says nothing about the Kubernetes version of Wardyn's plain `conformance-k8s` job.
 - The job checks:
   - the plain conformance suite plus the backend's own cases, with the backend on. The job fails unless each backend case it names passes, the keep and warm-pool cases among them;
   - every decision of the two admission policies, on a real API server;
-  - each verb in the chart's Role, with `kubectl auth can-i` under a separate account.
+  - each verb in the chart's Role, with `kubectl auth can-i` under a separate account;
+  - at CC2, from inside the agent pod: gVisor's own boot log, and a kernel release that is not the node's;
+  - for every run the suite makes, the class it asked for and its pod's RuntimeClass, read back from the API server. `TestProxyHopTLSK8s` asks for CC1 on purpose and runs at CC1 on both legs;
+  - moving a kept run: export, import, writes only beneath the carried folders, and no network until revive.
 - The suite itself runs as the wardynd ServiceAccount, which is bound to cluster-admin. So the chart's Role is not proven end to end.
 - Not tested:
   - a controller rewriting a pod for real (fake clients only);
-  - RuntimeClass under real Kata;
-  - any other controller version;
+  - CC3 under a real Kata runtime (see [What remains](#what-remains-before-this-is-no-longer-experimental));
+  - any other controller version.
 
 ## How a run is made
 
@@ -38,8 +41,50 @@
 3. Replace the controller image tag with the digest: `registry.k8s.io/agent-sandbox/agent-sandbox-controller@sha256:ef1a1a3076afc996e711c44b388fbb7ffb7cd6858953d7e685166b299d77bd38`.
 4. Apply it and wait for the controller to roll out.
 
-- Wardyn is tested against v1.0.9 only. Its API is beta and has changed in patch releases. Another version is unsupported.
-- Wardyn's boot refuses when the cluster does not serve `agents.x-k8s.io/v1beta1` `sandboxes`.
+- Which releases are supported, and what boot checks: [Supported versions](#supported-versions).
+
+## Supported versions
+
+| Part | Supported |
+| --- | --- |
+| agent-sandbox release | `v1.0.9` only. It is the oldest supported release; earlier releases are not supported. |
+| API Wardyn uses | `agents.x-k8s.io/v1beta1` `sandboxes`, and with a [platform template](#a-platform-template) `extensions.agents.x-k8s.io/v1beta1` `sandboxtemplates`. Both are beta. |
+| Kubernetes | `v1.30` or later; tested on `v1.30.0`. |
+
+- Support is listed by release, never as a range: this beta API has changed in patch releases.
+- A release is added only after Wardyn's CI has run this backend's suite against it, in a Wardyn release whose notes name it.
+- A new API version, such as `v1`, is taken up in a Wardyn minor release. Its notes name the controller releases it supports.
+
+### What Wardyn relies on
+
+| Part | What Wardyn writes or reads |
+| --- | --- |
+| `Sandbox` spec | Writes `spec.podTemplate` (labels, annotations, pod spec), `spec.service: false` and `spec.failedPodPolicy: Retain`. Reads the template back at keep and revive. |
+| `Sandbox` metadata | Reads `uid`, `generation` and `deletionTimestamp`, and the pod's controlling owner. |
+| `Sandbox` status | Reads the `Ready` condition. `False` with reason `InvalidConfiguration` is the controller saying it could not make the pod. |
+| The controller | Makes one pod named for the `Sandbox`, owned by it, from its template. Makes it again when it is deleted. |
+
+### When the API changes
+
+| Change | What Wardyn does |
+| --- | --- |
+| The cluster does not serve `agents.x-k8s.io/v1beta1` | Boot refuses and names the versions of that group the cluster serves, or `no version`. |
+| `agents.x-k8s.io/v1beta1` is served, but its resources cannot be read or include no `sandboxes` | Boot refuses and names the missing resource. |
+| `agents.x-k8s.io` also serves, or prefers, another version | Boot logs a warning naming the served and preferred versions, and goes on. A controller release that serves it is not supported. |
+| A platform template is set | Boot checks `extensions.agents.x-k8s.io` the same three ways, for `sandboxtemplates`. Without a template it never reads that group, so another version there raises nothing. |
+| The served schema does not know a field Wardyn writes | The `Sandbox` create is refused with the field's name, before any pod exists. The field is never dropped. |
+| The controller makes a pod other than the one asked for | The run refuses at start: [What the read-back proves](#what-the-read-back-proves). |
+| The controller reports a refused pod under another `Ready` reason | The run still refuses when no pod appears within `30s`, but without the controller's own words. |
+
+> [!IMPORTANT]
+> Boot cannot see which controller release runs. The CRDs carry no release label, and the controller's Deployment is in a namespace Wardyn holds no rights in. Another release that serves the same `v1beta1` schema boots with no warning. The table above is what is supported, not the boot check.
+
+## What remains before this is no longer experimental
+
+- A run of this backend's suite at CC2 and CC3 at the release's commit, on a disposable kind cluster on a host with KVM, with gVisor and Kata Containers installed. CI has no node with KVM. If Kata cannot boot a guest there, the backend stays experimental.
+- Keep and the platform template are separate switches, and each stays experimental after the backend itself:
+  - keep, until its signed-in walk runs green every night and gates releases;
+  - the platform template, until CI installs its CRD and runs its cases on a real API server.
 
 ## Turn it on
 
@@ -211,6 +256,6 @@
 | Pause in place | Never offered. Wardyn never suspends a Sandbox. With keep on, a run is kept at its end and revived instead: [Keep and revive](#keep-and-revive). |
 | `linux_vm` | Refused as before. |
 | Revive, restart with current limits | With keep on, for a run that can be kept: [Keep and revive](#keep-and-revive). A run lost in an outage and kept: [Kubernetes keep](run-lifetime.md#kubernetes-keep-revive-restart-and-pause). Otherwise 409 `revive_unsupported`, as on the plain path. |
-| Controller versions other than v1.0.9 | Unsupported. |
+| Controller versions other than v1.0.9 | Unsupported: [Supported versions](#supported-versions). |
 
 - Other limits of the Kubernetes substrate are in [Kubernetes: known gaps](kubernetes-known-gaps.md).

@@ -85,7 +85,10 @@ export function RunStep({ go, deps }: NewRunScreenProps & { deps?: { load: LoadP
     dispatch({ type: "guided", patch: { runInCleared: verdict.notice } });
   }, [intent.run_in, runIn.status, runIn.choices, runIn.list, homeName, lastPicked, dispatch]);
   const picked = itemFor(runIn.choices, intent.run_in);
-  const runInName = picked && !(picked.group === "yours" && picked.home) ? picked.name : undefined;
+  const pickedName = lastPicked?.unitId === intent.run_in ? lastPicked?.name : undefined;
+  // A pick kept while the person's requests could not be read (RunInField draws it the same way) sets the limits too.
+  const unchecked = !!intent.run_in && !!runIn.choices && !runIn.choices.requestsRead && !picked;
+  const runInName = unchecked ? (pickedName ?? intent.run_in) : picked && !(picked.group === "yours" && picked.home) ? picked.name : undefined;
   // A VM is its own barrier: the container barriers give way to the VM's fixed line.
   const vm = isVMKind(intent.machine_kind);
   // A macOS VM starts its CPU and memory ask at the base's minimum; leaving macOS takes that back.
@@ -175,7 +178,7 @@ export function RunStep({ go, deps }: NewRunScreenProps & { deps?: { load: LoadP
           )}
         </CommandSection>
       )}
-      <RunInField run={runIn} runIn={intent.run_in} notice={draft.guided.runInCleared} homeFallbackName={list?.allowance?.unit_name} pickedName={lastPicked?.unitId === intent.run_in ? lastPicked?.name : undefined} dispatch={dispatch} />
+      <RunInField run={runIn} runIn={intent.run_in} notice={draft.guided.runInCleared} homeFallbackName={list?.allowance?.unit_name} pickedName={pickedName} dispatch={dispatch} />
       <QuestionBlock label={NR_RUN.WHERE_LABEL}>
         <MachineKindSection
           kind={intent.machine_kind ?? "container"}

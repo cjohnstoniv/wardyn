@@ -6,7 +6,7 @@
 #   V=X.Y.Z scripts/verify-release.sh      (or: scripts/verify-release.sh X.Y.Z)
 # Every release image is cosign-verified BY INDEX DIGEST against the release workflow run for THIS tag (an exact
 # certificate identity, so another tag's signature is refused), the asset NAMES are compared with the set that version shipped,
-# the SHA256SUMS blob is verified and every asset is checked against it, the install.sh URL is fetched and the helm chart is cosign-verified by digest against the
+# the SHA256SUMS blob is verified as the installers read it (SHA256SUMS.sig with SHA256SUMS.pem, required) and by its Sigstore bundle when the release has one, and every asset is checked against it, the install.sh URL is fetched and the helm chart is cosign-verified by digest against the
 # same exact identity (docs/VERIFY.md section 4) with its appVersion compared to $V. It never creates,
 # edits, deletes or retags a release or image.
 # The image list is derived from .github/workflows/release.yml (every `- name: <image>` matrix entry); the
@@ -14,7 +14,7 @@
 # list (that list includes the macOS runner package, wardyn-runnerd.pkg, which exists from 0.9.3, the licence tarball, wardyn-licenses.tar.gz, which exists from 0.9.4, and the CLI installers, install-cli.sh and install-cli.ps1, and the Windows CLI binaries, wardyn-windows-amd64.exe and wardyn-windows-arm64.exe, which exist from 0.10.0; older versions are checked without them), and wardyn-$V.tgz. A missing name AND an extra name are each a failure.
 # Every image index must also contain linux/amd64 and linux/arm64; a missing platform fails with the image name.
 # WSL law: an empty DOCKER_CONFIG so the desktop credential helper cannot break anonymous pulls of public packages.
-# From 0.10.0, the GitHub Latest label and :latest on every image release.yml floats must both name the highest published final release.
+# For every tag, the GitHub Latest label and :latest on every image release.yml floats must both name the highest published final release.
 # Exit status = the number of failures (capped at 255).
 set -uo pipefail
 V=${1:-${V:-}}; [ -n "$V" ] || { echo "usage: V=X.Y.Z $0   (or $0 X.Y.Z)" >&2; exit 2; }
@@ -88,23 +88,31 @@ if [ "$(printf '%s\n' "${V%%-*}" 0.10.0 | sort -V | head -1)" = 0.10.0 ]; then
   state=$(head -1 "$OUT/assets.txt" | sed -n 's/^\(prerelease=[^ ]* draft=[^ ]*\) .*/\1/p')
   want="prerelease=false draft=false"; [[ "$V" == *-* ]] && want="prerelease=true draft=false"
   if [[ "$state" == "$want" ]]; then echo "OK   release state ($state)"; else echo "FAIL release state: $state (want $want)"; fails=$((fails+1)); fi
-  # Latest names the highest published final across every line, whatever V is: a patch to an older line leaves
-  # it on the newer line's final, and an RC never takes it.
-  rels=$(gh release list --repo cjohnstoniv/wardyn --limit 100 --json tagName,isLatest,isDraft,isPrerelease --jq '.[] | "\(.tagName) \(.isLatest) \(.isDraft) \(.isPrerelease)"')
-  highest=$(awk '$3 == "false" && $4 == "false" && $1 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ { print $1 }' <<<"$rels" | sort -V | tail -1)
-  latest=$(awk '$2 == "true" { print $1 }' <<<"$rels" | head -1)
-  if [ -z "$highest" ]; then echo "FAIL latest release: no published final among the newest 100 releases"; fails=$((fails+1))
-  elif [ "$latest" = "$highest" ]; then echo "OK   latest release ($latest)"
-  else echo "FAIL latest release: ${latest:-none} (want $highest, the highest published final)"; fails=$((fails+1)); fi
-  # :latest on every image release.yml floats is that same final's image (anonymous reads: DOCKER_CONFIG is empty).
-  for img in $FLOATS; do
-    [ -n "$highest" ] || break
-    dl=$(docker buildx imagetools inspect "ghcr.io/cjohnstoniv/$img:latest" --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"')
-    dh=$(docker buildx imagetools inspect "ghcr.io/cjohnstoniv/$img:${highest#v}" --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"')
-    if [[ -n "$dh" && "$dl" == "$dh" ]]; then echo "OK   $img:latest is $highest's image ($dh)"
-    else echo "FAIL $img:latest is ${dl:-unreadable}, not $highest's image (${dh:-unreadable})"; fails=$((fails+1)); fi
-  done
 fi
+# Latest names the highest published final across every line, whatever V is: a patch to an older line leaves
+# it on the newer line's final, and an RC never takes it. gh release list returns at most --limit releases, so
+# the list is read again with twice the limit until a read returns fewer than it asked for: that read reached the
+# last page and holds every release. A failed read fails the check, and a partial list never stands in for the whole.
+limit=100 relrc=0
+while :; do
+  rels=$(gh release list --repo cjohnstoniv/wardyn --limit "$limit" --json tagName,isLatest,isDraft,isPrerelease --jq '.[] | "\(.tagName) \(.isLatest) \(.isDraft) \(.isPrerelease)"' 2>"$OUT/releases.err") || { relrc=$?; rels=""; break; }
+  [ "$(grep -c . <<<"$rels")" -lt "$limit" ] && break
+  limit=$((limit * 2))
+done
+highest=$(awk '$3 == "false" && $4 == "false" && $1 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ { print $1 }' <<<"$rels" | sort -V | tail -1)
+latest=$(awk '$2 == "true" { print $1 }' <<<"$rels" | head -1)
+if [ "$relrc" != 0 ]; then echo "FAIL latest release: the release list could not be read (gh release list --limit $limit exited $relrc)"; tail -3 "$OUT/releases.err"; fails=$((fails+1))
+elif [ -z "$highest" ]; then echo "FAIL latest release: no published final release found"; fails=$((fails+1))
+elif [ "$latest" = "$highest" ]; then echo "OK   latest release ($latest)"
+else echo "FAIL latest release: ${latest:-none} (want $highest, the highest published final)"; fails=$((fails+1)); fi
+# :latest on every image release.yml floats is that same final's image (anonymous reads: DOCKER_CONFIG is empty).
+for img in $FLOATS; do
+  [ -n "$highest" ] || break
+  dl=$(docker buildx imagetools inspect "ghcr.io/cjohnstoniv/$img:latest" --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"')
+  dh=$(docker buildx imagetools inspect "ghcr.io/cjohnstoniv/$img:${highest#v}" --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"')
+  if [[ -n "$dh" && "$dl" == "$dh" ]]; then echo "OK   $img:latest is $highest's image ($dh)"
+  else echo "FAIL $img:latest is ${dl:-unreadable}, not $highest's image (${dh:-unreadable})"; fails=$((fails+1)); fi
+done
 expected=$({ for img in $IMAGES; do echo "sbom-$img.cdx.json"; done; echo "$WANT"; echo "wardyn-$V.tgz"; } | sort -u)
 have=$(tail -n +2 "$OUT/assets.txt" | sort -u)
 for name in $(comm -23 <(echo "$expected") <(echo "$have")); do echo "FAIL missing asset: $name"; fails=$((fails+1)); done
@@ -119,13 +127,15 @@ ls "$OUT/dl"
 if [[ -f "$OUT/dl/SHA256SUMS" ]]; then
   bundle=$(ls "$OUT/dl"/SHA256SUMS.* 2>/dev/null | head -5 | tr '\n' ' ')
   echo "signature material: $bundle"
-  if [[ -f "$OUT/dl/SHA256SUMS.sigstore.json" ]]; then
-    cosign verify-blob "$OUT/dl/SHA256SUMS" --bundle "$OUT/dl/SHA256SUMS.sigstore.json" --certificate-identity "$ID" --certificate-oidc-issuer "$ISS" && echo "OK   SHA256SUMS verify-blob (bundle)" || { echo "FAIL verify-blob"; fails=$((fails+1)); }
-  elif [[ -f "$OUT/dl/SHA256SUMS.bundle" ]]; then
-    cosign verify-blob "$OUT/dl/SHA256SUMS" --bundle "$OUT/dl/SHA256SUMS.bundle" --certificate-identity "$ID" --certificate-oidc-issuer "$ISS" && echo "OK   SHA256SUMS verify-blob (bundle)" || { echo "FAIL verify-blob"; fails=$((fails+1)); }
-  elif [[ -f "$OUT/dl/SHA256SUMS.sig" && -f "$OUT/dl/SHA256SUMS.pem" ]]; then
-    cosign verify-blob "$OUT/dl/SHA256SUMS" --signature "$OUT/dl/SHA256SUMS.sig" --certificate "$OUT/dl/SHA256SUMS.pem" --certificate-identity "$ID" --certificate-oidc-issuer "$ISS" && echo "OK   SHA256SUMS verify-blob (sig+pem)" || { echo "FAIL verify-blob"; fails=$((fails+1)); }
-  else echo "FAIL no signature material for SHA256SUMS"; fails=$((fails+1)); fi
+  # The CLI installers (install-cli.sh, install-cli.ps1) verify SHA256SUMS.sig with SHA256SUMS.pem and nothing else, so
+  # that pair is required and verified for every release; a Sigstore bundle, when the release has one, is verified too.
+  if [[ -f "$OUT/dl/SHA256SUMS.sig" && -f "$OUT/dl/SHA256SUMS.pem" ]]; then
+    cosign verify-blob "$OUT/dl/SHA256SUMS" --signature "$OUT/dl/SHA256SUMS.sig" --certificate "$OUT/dl/SHA256SUMS.pem" --certificate-identity "$ID" --certificate-oidc-issuer "$ISS" && echo "OK   SHA256SUMS verify-blob (sig+pem)" || { echo "FAIL verify-blob (sig+pem)"; fails=$((fails+1)); }
+  else echo "FAIL SHA256SUMS.sig and SHA256SUMS.pem are required: the CLI installers verify only that pair"; fails=$((fails+1)); fi
+  for b in SHA256SUMS.sigstore.json SHA256SUMS.bundle; do
+    [[ -f "$OUT/dl/$b" ]] || continue
+    cosign verify-blob "$OUT/dl/SHA256SUMS" --bundle "$OUT/dl/$b" --certificate-identity "$ID" --certificate-oidc-issuer "$ISS" && echo "OK   SHA256SUMS verify-blob ($b)" || { echo "FAIL verify-blob ($b)"; fails=$((fails+1)); }
+  done
   # No ignore-missing flag: a file SHA256SUMS lists that was not downloaded is a failure, and so is a
   # release asset (other than the signature material) that SHA256SUMS does not list.
   (cd "$OUT/dl" && sha256sum -c SHA256SUMS) || { echo "FAIL checksum"; fails=$((fails+1)); }

@@ -35,7 +35,12 @@ func (s PG) ListUnitAdmins(ctx context.Context) ([]types.GovernanceUnitAdmin, er
 }
 
 func (s PG) ListUnitAdminOf(ctx context.Context, users, groups []string) ([]types.GovernanceUnitAdmin, error) {
-	return collect(ctx, s.Pool, "list", "unit admins of a caller", `SELECT `+unitAdminCols+` FROM governance_unit_admins
+	return ListUnitAdminOfQ(ctx, s.Pool, users, groups)
+}
+
+// ListUnitAdminOfQ is ListUnitAdminOf on q.
+func ListUnitAdminOfQ(ctx context.Context, q Querier, users, groups []string) ([]types.GovernanceUnitAdmin, error) {
+	return collect(ctx, q, "list", "unit admins of a caller", `SELECT `+unitAdminCols+` FROM governance_unit_admins
 		WHERE (subject_type = 'user' AND subject = ANY($1::text[])) OR (subject_type = 'group' AND subject = ANY($2::text[]))
 		ORDER BY unit_id, subject_type, subject`, []any{nonNil(users), nonNil(groups)}, scanUnitAdmin)
 }

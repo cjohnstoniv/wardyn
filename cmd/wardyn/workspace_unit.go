@@ -34,8 +34,8 @@ func workspaceSetUnitCmd(client clientFn) *cobra.Command {
 				unit = &u
 			}
 			ws, err := client().SetWorkspaceOwningUnit(cmd.Context(), id, unit)
-			if err != nil {
-				return err
+			if held, err := heldForApproval(cmd, err); held || err != nil {
+				return err // a held change is stored for a second approver: exit 0
 			}
 			if ws.OwningUnitID == nil {
 				fmt.Fprintf(cmd.OutOrStdout(), "workspace %s is not pinned to a unit\n", args[0])

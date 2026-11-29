@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -53,6 +54,12 @@ type DecisionRow struct {
 	Sponsor     string        // data.sponsor (audit.StampSponsor)
 	Workload    string        // data.run_workload, else Actor on an agent row (handlePostDecision)
 	Format      int           // the key set's version: 1
+
+	// CandidateRev and CandidateVerdict are data.candidate_rev and data.candidate_verdict on an allow checked against a
+	// unit's candidate allowlist (egress.DecisionLog.Candidate). Both are empty on a row not checked, and on one whose
+	// verdict is not one of egress.CandidateListed, CandidateWouldDeny and CandidateBrokered.
+	CandidateRev     string
+	CandidateVerdict string
 }
 
 // Late is a row recorded more than 45 s after it was decided: RecordedAt - DecidedAt > 45 s.
@@ -99,6 +106,12 @@ func DecodeDecisionRow(ev types.AuditEvent, recordedAt time.Time, seq int64) (De
 		r.Workload = ev.Actor
 	}
 	r.Weight = auditWallsWeight(d)
+	if d.CandidateRev != "" {
+		switch d.CandidateVerdict {
+		case egress.CandidateListed, egress.CandidateWouldDeny, egress.CandidateBrokered:
+			r.CandidateRev, r.CandidateVerdict = d.CandidateRev, d.CandidateVerdict
+		}
+	}
 	return r, nil
 }
 
@@ -139,6 +152,9 @@ type auditWallsData struct {
 	Via           string    `json:"via"`
 	Sponsor       string    `json:"sponsor"`
 	RunWorkload   string    `json:"run_workload"`
+
+	CandidateRev     string `json:"candidate_rev"`
+	CandidateVerdict string `json:"candidate_verdict"`
 }
 
 // auditWallsWeight is how many decisions one row stands for, never below 1.

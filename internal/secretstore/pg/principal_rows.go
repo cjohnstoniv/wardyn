@@ -102,6 +102,28 @@ func (s *Store) sealPrincipal(ctx context.Context, owner, name string, value []b
 	return sealedRow{pkVersion, pkKekID(version), wrapped, ct}, nil
 }
 
+// lockLiveCredentialKey share-locks the principal key generation a v3 row is
+// sealed under until the write's transaction ends, and refuses one already
+// destroyed. Destroy's UPDATE of that generation waits for the commit, and
+// its in-use check (DestroyCredentialKey) then sees the row; a Destroy that
+// committed first is seen here. A v1 row has nothing to lock.
+func lockLiveCredentialKey(ctx context.Context, tx pgx.Tx, owner, name string, r sealedRow) error {
+	if r.version != pkVersion {
+		return nil
+	}
+	version, _ := pkVersionOf(r.kekID)
+	var live bool
+	err := tx.QueryRow(ctx, `SELECT destroyed_at IS NULL FROM principal_keys
+        WHERE owner=$1 AND purpose=$2 AND version=$3 FOR SHARE`, owner, subjectkey.PurposeCred, version).Scan(&live)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !live) {
+		return fmt.Errorf("pg secretstore: put %s: the owner's credential key was destroyed while the value was sealed (the person was erased): %w", rowRef(owner, name), secretstore.ErrGenerationChanged)
+	}
+	if err != nil {
+		return fmt.Errorf("pg secretstore: put %s: check the owner's credential key: %w: %w", rowRef(owner, name), secretstore.ErrUnavailable, err)
+	}
+	return nil
+}
+
 // openPrincipal opens a v3 row: the owner's key generation (a durable
 // destroyed_at check on every use), then the data key, then the value. A
 // destroyed key is a definitive refusal naming it, never not-found.
@@ -141,9 +163,20 @@ func (s *Store) openPrincipal(ctx context.Context, e envelope) ([]byte, error) {
 // DestroyCredentialKey destroys every generation of owner's credential key:
 // the rows sealed under it become unreadable on every replica at its next use.
 // It is secretstore.CredentialKeyDestroyer, which EraseOwner calls after the
-// owner's rows are deleted.
+// owner's rows are deleted. A v3 row written since (its Put held the key's
+// share lock, so it committed first) keeps the key, and the erase is asked
+// to run again.
 func (s *Store) DestroyCredentialKey(ctx context.Context, owner string) ([]int, error) {
-	return s.subjects.Destroy(ctx, owner, subjectkey.PurposeCred)
+	return s.subjects.DestroyUnless(ctx, owner, subjectkey.PurposeCred, func(ctx context.Context, tx pgx.Tx) error {
+		var n int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM secrets WHERE owned_by=$1 AND enc_version=$2`, owner, pkVersion).Scan(&n); err != nil {
+			return fmt.Errorf("pg secretstore: count the credentials of %q under its key: %w: %w", owner, secretstore.ErrUnavailable, err)
+		}
+		if n > 0 {
+			return fmt.Errorf("pg secretstore: %d credentials of %q were written under its key while the erase ran, so the key is kept; erase again", n, owner)
+		}
+		return nil
+	})
 }
 
 // SealToPrincipalKeysResult is what SealToPrincipalKeys did.

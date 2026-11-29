@@ -51,4 +51,18 @@ describe("Erase someone's data: the scopes", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Erase data" }));
     expect([...erasePersonMock.mock.calls[0][1]].sort()).toEqual([...goScopes].sort());
   });
+
+  it("a multi-scope receipt keeps the credentials recovery period", async () => {
+    erasePersonMock.mockResolvedValue({
+      person: "sub-ana",
+      scopes: ["credentials", "audit_personal_fields"],
+      outcome: {},
+      detail: { credentials: { count: 2, store: "azurekv", purged: false, recoverable_days: 7 } },
+    });
+    render(<EraseDataDialog open onOpenChange={() => {}} onErased={() => {}} />);
+    const dialog = screen.getByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText(ERASE.FIELD), "ana@example.com");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Erase data" }));
+    expect(await within(dialog).findByText(ERASE.KEY_VAULT_RECOVERABLE(7))).toBeInTheDocument();
+  });
 });

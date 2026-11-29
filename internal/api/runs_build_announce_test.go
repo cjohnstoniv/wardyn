@@ -109,7 +109,7 @@ func TestBuildAnnounce_EveryBuildSiteWritesOnMissAndNothingOnHit(t *testing.T) {
 	genProfile := workspacescan.WorkspaceProfile{
 		Languages: []string{"Go"}, Confidence: workspacescan.ConfidenceHigh, Source: workspacescan.SourceDeterministic,
 	}
-	repoSrc := []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeRepo, Source: "https://github.com/acme/widgets", Ref: "main"}}
+	repoSrc := []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeRepo, Source: "https://github.com/acme/widgets"}}
 	baseImg := &types.WorkspaceBaseImage{Kind: "custom", Image: "ghcr.io/acme/base:1"}
 	const cached = "wardyn-workspace/cached:abc"
 
@@ -134,7 +134,7 @@ func TestBuildAnnounce_EveryBuildSiteWritesOnMissAndNothingOnHit(t *testing.T) {
 			want: []string{buildingLine, "build:BuildDevcontainer"}},
 		{name: "workspace repo devcontainer, hit",
 			ws: &types.Workspace{Sources: repoSrc, Profile: mustJSON(devProfile), ImageRef: cached,
-				BuiltProfileHash: repoDevcontainerCacheKey(repoCloneURL(repoSrc[0].Source), repoSrc[0].Ref)},
+				BuiltProfileHash: repoDevcontainerCacheKey(repoCloneURL(repoSrc[0].Source), "")},
 			want: nil},
 		{name: "workspace generated devcontainer, miss",
 			ws:   &types.Workspace{Profile: mustJSON(genProfile)},

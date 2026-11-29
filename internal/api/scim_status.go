@@ -33,8 +33,8 @@ type scimStatus struct {
 	// Configured is whether wardynd mounts the SCIM routes. When false every other field is empty.
 	Configured bool `json:"configured"`
 	// LastTokenSlot is the bearer slot of the newest SCIM user write or group member removal that names one
-	// ("primary" or "next"), or "" before the first one. It is the latest update only: another provisioning job
-	// may use the other slot.
+	// ("primary" or "next") in the last 365 days, or "" before the first one. It is the latest update only: another
+	// provisioning job may use the other slot.
 	LastTokenSlot string `json:"last_token_slot"`
 	// PurgeAfterSeconds is WARDYN_SCIM_PURGE_AFTER; zero means only a DELETE purges.
 	PurgeAfterSeconds int64 `json:"purge_after_seconds"`
@@ -181,12 +181,13 @@ func (s *Server) scimAuditRows(ctx context.Context, f store.AuditFilter) ([]type
 // whose data names either bearer, newest first by audit sequence, so the scan limit applies only to rows that
 // name a bearer and the sweeper's rows (which name the sweeper) can never crowd a real update out of it, and
 // two rows with the same timestamp are told apart by the order they were written in.
-// It reads the last 30 days first and the whole table only when they hold no such row: the newest row is in
-// the window whenever the window has one, so the answer is the same and a store in use pays for one bounded
-// read. Empty means no row of the scan names either bearer.
+// It reads the last 30 days first and the last 365 only when they hold no such row: the newest row is in the
+// first window whenever it has one, so the answer is the same, and no read covers the whole table. Empty means no
+// row of either window names a bearer.
 func (s *Server) scimLastTokenSlot(ctx context.Context) (string, error) {
 	slots := string(mustJSON([]map[string]string{{"slot": scimSlotPrimary}, {"slot": scimSlotNext}}))
-	for _, since := range []time.Time{s.cfg.Now().Add(-scimSlotRecent), {}} {
+	now := s.cfg.Now()
+	for _, since := range []time.Time{now.Add(-scimSlotRecent), now.Add(-scimSlotHistory)} {
 		rows, err := s.scimAuditRows(ctx, store.AuditFilter{ActionPrefix: "scim.", DataContainsAny: slots, Since: since})
 		if err != nil {
 			return "", err
@@ -208,6 +209,9 @@ func (s *Server) scimLastTokenSlot(ctx context.Context) (string, error) {
 
 // scimSlotRecent is the window scimLastTokenSlot reads first.
 const scimSlotRecent = 30 * 24 * time.Hour
+
+// scimSlotHistory bounds scimLastTokenSlot's second read: a bearer last used before it reads as none.
+const scimSlotHistory = 365 * 24 * time.Hour
 
 // scimDrivesToReclaim is the drives the purges listed that still need their purged person's storage
 // reclaimed, newest purge first. A purge lists a person's drives in its person.deprovision row and leaves

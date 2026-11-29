@@ -467,6 +467,7 @@ function ResolvedPreview({ snapshot }: { snapshot: GovernanceSnapshot }) {
         ) : (
           <Note>{GOV.PREVIEW_RESULT_DEFAULT}</Note>
         ))}
+      {result && !("error" in result) && result.answer.portal_pins_not_included && <Note>{GOV.PREVIEW_PORTAL_PINS}</Note>}
       <p className="mt-3 text-xs text-muted-foreground">{GOV.PREVIEW_NOT_SAVED}</p>
     </section>
   );

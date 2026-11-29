@@ -34,6 +34,14 @@ import (
 // moveKindTimeout bounds each wait of these cases.
 const moveKindTimeout = 3 * time.Minute
 
+// moveKindClass is the class the leg runs at: WARDYN_TEST_REQUIRE_CLASS, CC1 when unset.
+func moveKindClass() types.ConfinementClass {
+	if c := os.Getenv("WARDYN_TEST_REQUIRE_CLASS"); c != "" {
+		return types.ConfinementClass(c)
+	}
+	return types.CC1
+}
+
 // liveMoveDriver is the keep driver on the current kubeconfig, with wardynd's own pods named as a No network proxy's
 // peer.
 func liveMoveDriver(t *testing.T) (*keepDriver, string) {
@@ -42,10 +50,15 @@ func liveMoveDriver(t *testing.T) (*keepDriver, string) {
 	if os.Getenv("WARDYN_TEST_K8S") != "1" || os.Getenv("WARDYN_TEST_K8S_AGENT_SANDBOX") != "1" || ns == "" || proxyImage == "" || agentImage == "" {
 		t.Skip("WARDYN_TEST_K8S=1, WARDYN_TEST_K8S_AGENT_SANDBOX=1, WARDYN_K8S_NAMESPACE, WARDYN_PROXY_IMAGE and WARDYN_TEST_K8S_AGENT_IMAGE not all set")
 	}
-	d, err := New(Config{
+	cfg := Config{
 		Namespaces: []string{ns}, ProxyImage: proxyImage, AgentSandbox: true, AgentSandboxKeep: true,
 		ControlPlanePeer: &ControlPlanePeer{Namespace: ns, PodLabels: map[string]string{"app": "wardyn-move-kind"}},
-	})
+	}
+	// The leg's class, as test/conformance reads the same two variables: CC2 or CC3 with a RuntimeClass name pins it.
+	if c, name := moveKindClass(), os.Getenv("WARDYN_TEST_K8S_RUNTIMECLASS"); name != "" && (c == types.CC2 || c == types.CC3) {
+		cfg.ConfinementRuntimes = map[types.ConfinementClass]string{c: name}
+	}
+	d, err := New(cfg)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -61,7 +74,7 @@ func moveKindSpec(t *testing.T, k *keepDriver, runID uuid.UUID, image string) ru
 		_ = k.clientset.CoreV1().PersistentVolumeClaims(k.defaultNamespace()).Delete(context.Background(), claim, metav1.DeleteOptions{})
 	})
 	return runner.SandboxSpec{
-		RunID: runID, Image: image, Interactive: true,
+		RunID: runID, Image: image, Interactive: true, ConfinementClass: moveKindClass(),
 		Labels:      map[string]string{labelAgent: "claude-code"},
 		ProxyConfig: runner.ProxyConfig{ControlPlaneURL: "http://127.0.0.1:9", RunToken: "move-kind"},
 		Resources:   runner.Resources{CPUMillis: 250, MemoryMiB: 128},
