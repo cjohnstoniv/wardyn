@@ -510,6 +510,9 @@ describe("the organisation scene's builders", () => {
       expect(poseAt(room, org, 0.5, "out").position[1]).toBeCloseTo(0.25 * 9 + 0.5 * 111.82 * 1.05 + 0.25 * 111.82, 6);
       expect(poseAt(room, org, 0.5, "out").position[1]).toBeGreaterThan(poseAt(room, org, 0.5).position[1]);
       expect(poseAt(room, org, 0.5, "in").position[1]).toBe(poseAt(room, org, 0.5).position[1]);
+      // The control point sits .55 of the way from the start on a fly in, and .45 on a fly out.
+      expect(poseAt(org, room, 0.5).position[2]).toBeCloseTo(0.25 * 141.84 + 0.5 * (141.84 * 0.45 + 13 * 0.55) + 0.25 * 13, 6);
+      expect(poseAt(room, org, 0.5, "out").position[2]).toBeCloseTo(0.25 * 13 + 0.5 * (13 * 0.55 + 141.84 * 0.45) + 0.25 * 141.84, 6);
     });
 
     it("citadel build 13: ease is cubic in and out", () => {
