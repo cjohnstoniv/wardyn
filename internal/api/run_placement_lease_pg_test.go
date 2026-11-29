@@ -219,7 +219,9 @@ func (s *stallingSub) ReplaceProxyHashedAt(ctx context.Context, ref string, cfg 
 
 func newRunnerLeaseFixture(t *testing.T, shape ...func(*Config)) *runnerLeaseFixture {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	// Two minutes: a peer test that waits out an ended session's holder row (endedOfflineWithin) and then
+	// reconnects and revokes runs past one.
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	t.Cleanup(cancel)
 	st := store.NewPG(throwawayPGPool(t))
 	rn, key := claimedLeaseRunner(t, ctx, st)
@@ -305,6 +307,7 @@ func runnerProcessFor(t *testing.T, ctx context.Context, st store.PG, srv *Serve
 	f.streams = streams
 	m := f.manager
 	m.ReleaseSettledOutput(streams.ReleaseOutput)
+	streams.HoldSandboxes(m.HoldsSandbox) // attach and exec reach only the sandboxes it holds, as wardyn-runnerd wires them
 	dispatcher, err := runneragent.New(runneragent.Config{RunnerID: id.String(), Substrate: f.sub, HoldsSandbox: m.HoldsSandbox,
 		BeforeCreate: m.BeforeCreate, Created: m.Created, CreateFailed: m.CreateFailed,
 		BeforeRefCall: m.BeforeRefCall, AfterRefCall: m.AfterRefCall, MutationFinished: m.MutationFinished, ExecutionResult: m.ExecutionResult,
@@ -355,7 +358,9 @@ func runnerProcessFor(t *testing.T, ctx context.Context, st store.PG, srv *Serve
 			if err != nil {
 				return err
 			}
-			data, err := runnerwire.Marshal(runnerwire.Caps{Support: support, Version: "test", BYOISelftest: dispatcher.Selftests() && !f.oldRunner.Load(), Retire: !f.oldCaps.Load(), ProxyFence: true})
+			// A capacity, as wardyn-runnerd reports its host's; without one the runner's size reads unknown (Advertised).
+			data, err := runnerwire.Marshal(runnerwire.Caps{Support: support, Version: "test", BYOISelftest: dispatcher.Selftests() && !f.oldRunner.Load(), Retire: !f.oldCaps.Load(), ProxyFence: true,
+				Capacity: placement.Capacity{CPUMillisMax: types.RunnerPoolCPUMillisMax, MemoryMiBMax: types.RunnerPoolMemoryMiBMax}})
 			if err != nil {
 				return err
 			}

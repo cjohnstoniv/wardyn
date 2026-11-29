@@ -124,6 +124,9 @@ type mcpFixture struct {
 	relay   *mcpUpstream // docs's MCP proxy
 	mu      sync.Mutex
 	targets []string
+	// route, when set, names the address a dial of target goes to instead (a test's own server); "" keeps the
+	// usual one.
+	route func(target string) string
 }
 
 // mcpRelayAddr and mcpRelayToken are docs's relay address and token in these tests.
@@ -145,7 +148,13 @@ func newMCPFixture(t *testing.T, spec types.RunPolicySpec, res resolver, urls ma
 		Dial: func(ctx context.Context, network, target string) (net.Conn, error) {
 			f.mu.Lock()
 			f.targets = append(f.targets, target)
+			route := f.route
 			f.mu.Unlock()
+			if route != nil {
+				if to := route(target); to != "" {
+					return (&net.Dialer{}).DialContext(ctx, network, to)
+				}
+			}
 			if target == mcpRelayAddr {
 				return (&net.Dialer{}).DialContext(ctx, network, upstreamAddr(f.relay.srv))
 			}

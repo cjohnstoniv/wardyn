@@ -209,7 +209,12 @@ func (s *hubSession) ready(link *Link, peer *runnerwire.Peer) error {
 	if s.hub == nil {
 		return link.Ready(peer)
 	}
-	return link.readyIf(peer, func() bool { return s.hub.authorized(peer) })
+	err := link.readyIf(peer, func() bool { return s.hub.authorized(peer) })
+	if err != nil && s.hub.authorityLapsed(s, peer) {
+		// The expiry's reset may close the peer before this READY; the refusal is still its lapsed authority.
+		return errAuthorityLapsed
+	}
+	return err
 }
 
 // authorized reports whether peer is tracked and its authority deadline is still ahead.

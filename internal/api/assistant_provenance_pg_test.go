@@ -334,11 +334,17 @@ func TestPG_AssistantProvenanceValue(t *testing.T) {
 // POST /assistant/preview and POST /assistant/sessions, as the console opens one.
 func draftUnitEnv(t *testing.T, secondHuman bool) *assistantPGEnv {
 	t.Helper()
-	return newAssistantPGEnv(t, newUnitAdminEnv(t, secondHuman, func(c *Config) {
+	a := newAssistantPGEnv(t, newUnitAdminEnv(t, secondHuman, func(c *Config) {
 		c.Runner = &fakeRunner{}
 		c.Secrets = &memSecrets{m: map[string][]byte{}}
 		c.MaskRegistry = secretmask.NewRegistry()
 	}))
+	// The assistant acts at the security tier only for a person whose last sign-in record still holds it, so
+	// alice, a security admin who reads a unit through no grant, needs the record a real sign-in leaves.
+	if err := a.pg.PutPrincipalGroups(context.Background(), govSubAlice, "", "alice@corp.example", []string{}, false, time.Time{}); err != nil {
+		t.Fatalf("seed alice's sign-in record: %v", err)
+	}
+	return a
 }
 
 // openUnitSession opens c's compose session on unit key through the routes the console calls: the preview, then
@@ -366,20 +372,58 @@ func openUnitSession(t *testing.T, a *assistantPGEnv, c *http.Cookie, key string
 	return sess.ID
 }
 
-// unitWriteRow is the data of the governance.unit.write row on id.
-func unitWriteRow(t *testing.T, a *assistantPGEnv, id uuid.UUID) map[string]any {
-	t.Helper()
-	for _, ev := range a.audits("governance.unit.write") {
-		if ev.Target == id.String() {
+// unitWriteRowAfter is the data of the governance.unit.write row on id among rows[before:], the rows written
+// after a save was sent. A row before that, such as the fixture's own create of the unit, never answers for it,
+// so a save that wrote no row is an error here, not another save's row.
+func unitWriteRowAfter(rows []types.AuditEvent, before int, id uuid.UUID) (map[string]any, error) {
+	if before < 0 || before > len(rows) {
+		return nil, fmt.Errorf("the recorder holds %d rows, not %d", len(rows), before)
+	}
+	for i := len(rows) - 1; i >= before; i-- {
+		if rows[i].Target == id.String() {
 			row := map[string]any{}
-			if err := json.Unmarshal(ev.Data, &row); err != nil {
-				t.Fatalf("decode the row: %v", err)
+			if err := json.Unmarshal(rows[i].Data, &row); err != nil {
+				return nil, fmt.Errorf("decode the row: %w", err)
 			}
-			return row
+			return row, nil
 		}
 	}
-	t.Fatalf("no governance.unit.write row on %s", id)
-	return nil
+	return nil, fmt.Errorf("no governance.unit.write row on %s after the first %d", id, before)
+}
+
+// unitWriteCount is how many governance.unit.write rows are recorded: the position to read a save's row from.
+func unitWriteCount(a *assistantPGEnv) int { return len(a.audits("governance.unit.write")) }
+
+// unitWriteRow is the row the save on id wrote after the first before rows, which unitWriteCount read just
+// before the save was sent.
+func unitWriteRow(t *testing.T, a *assistantPGEnv, id uuid.UUID, before int) map[string]any {
+	t.Helper()
+	row, err := unitWriteRowAfter(a.audits("governance.unit.write"), before, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return row
+}
+
+// The row of a save is found only among the rows written after it: omit the update's own row and the create the
+// fixture wrote earlier must not answer for it.
+func TestUnitWriteRowAfterNeverTakesAnEarlierRow(t *testing.T) {
+	id, other := uuid.New(), uuid.New()
+	event := func(target uuid.UUID, data string) types.AuditEvent {
+		return types.AuditEvent{Action: "governance.unit.write", Target: target.String(), Data: json.RawMessage(data)}
+	}
+	create, otherSave := event(id, `{"op":"create"}`), event(other, `{"op":"update"}`)
+	before := 1 // the create is recorded, then the update is sent
+	if _, err := unitWriteRowAfter([]types.AuditEvent{create}, before, id); err == nil {
+		t.Error("an update that wrote no row took the create's row")
+	}
+	if _, err := unitWriteRowAfter([]types.AuditEvent{create, otherSave}, before, id); err == nil {
+		t.Error("an update that wrote no row took another unit's row")
+	}
+	row, err := unitWriteRowAfter([]types.AuditEvent{create, event(id, `{"op":"update"}`)}, before, id)
+	if err != nil || row["op"] != "update" {
+		t.Errorf("the update's own row = %v, %v, want op update", row, err)
+	}
 }
 
 // draftMarked checks an audit row's mark: by is empty for none.
@@ -402,11 +446,12 @@ func draftMarked(t *testing.T, row map[string]any, session uuid.UUID, by string)
 func TestPG_AssistantProvenanceDirectWrite(t *testing.T) {
 	update := func(t *testing.T, a *assistantPGEnv, c *http.Cookie, header string, id uuid.UUID, body string) map[string]any {
 		t.Helper()
+		before := unitWriteCount(a)
 		w := doSSOHeader(t, a.srv, http.MethodPut, "/api/v1/governance/units/"+id.String(), c, header, body)
 		if w.Code != http.StatusOK {
 			t.Fatalf("direct unit save = %d %s, want 200", w.Code, w.Body)
 		}
-		return unitWriteRow(t, a, id)
+		return unitWriteRow(t, a, id, before)
 	}
 	t.Run("switch-off-header-own-unit", func(t *testing.T) {
 		a := draftUnitEnv(t, false)
@@ -469,12 +514,13 @@ func TestPG_AssistantProvenanceNewUnit(t *testing.T) {
 	}
 	direct := func(t *testing.T, a *assistantPGEnv, header string) map[string]any {
 		t.Helper()
+		before := unitWriteCount(a)
 		w := post(t, a, a.adminA, header, uaUnitBody(a.fresh("ua-new"), a.a.ID, map[string]any{}, nil))
 		var body governanceUnitResponse
 		if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &body) != nil || body.Unit.ID == uuid.Nil {
 			t.Fatalf("a unit admin's new unit = %d %s, want 201", w.Code, w.Body)
 		}
-		return unitWriteRow(t, a, body.Unit.ID)
+		return unitWriteRow(t, a, body.Unit.ID, before)
 	}
 	t.Run("held-create-own-new-unit-session", func(t *testing.T) {
 		a := draftUnitEnv(t, true)

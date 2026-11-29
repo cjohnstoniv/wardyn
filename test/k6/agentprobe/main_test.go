@@ -82,13 +82,8 @@ func TestH2watchRefusedAfterConnect(t *testing.T) {
 }
 
 func TestH2watchDialFailure(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	_ = ln.Close() // nothing listens here now
-	out, code := runProbe(t, addr, "1")
+	// Nothing listens on port 1; a freed port 0 pick could be taken by another process before the dial.
+	out, code := runProbe(t, "127.0.0.1:1", "1")
 	if code != 2 {
 		t.Fatalf("exit %d, want 2: %s", code, out)
 	}

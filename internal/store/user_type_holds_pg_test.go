@@ -155,7 +155,8 @@ func TestPG_UserType_ProposalWaitsOnADelete(t *testing.T) {
 			if kind == types.GovernanceTargetRunnerPoolUsePolicy {
 				ids = []string{keep, gone}
 			}
-			tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+			// Held on a connection outside pool: waitForAdvisoryWaiter polls through pool on this goroutine (WARDYN_TEST_POOL_GUARD).
+			tx, err := outsideConn(t, pool).BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 			if err != nil {
 				t.Fatal(err)
 			}

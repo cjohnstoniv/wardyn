@@ -56,7 +56,7 @@ func (a *assistantPGEnv) session(person, role, userType string, purpose types.As
 	ctx, now := context.Background(), time.Now().UTC()
 	// One live session per person and purpose: a later case of the same person replaces the earlier one.
 	if old, err := a.pg.LiveAssistantSession(ctx, person, purpose); err == nil {
-		if _, err := a.pg.EndAssistantSession(ctx, old.ID, types.AssistantEndPerson); err != nil {
+		if _, _, err := a.pg.EndAssistantSession(ctx, old.ID, types.AssistantEndPerson); err != nil {
 			a.t.Fatal(err)
 		}
 	}

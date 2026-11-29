@@ -185,7 +185,18 @@ func TestKeepGPUExecutors(t *testing.T) {
 		}
 		return out
 	}
-	ids := func(ts []poolTarget) []string { return eligibleIDs(runPlacement{eligible: ts}) }
+	// gpuPlace's registered runner has its own id as its target id: it is named "runner" here.
+	ids := func(ts []poolTarget) []string {
+		var out []string
+		for _, tg := range ts {
+			if tg.runnerID != nil {
+				out = append(out, "runner")
+				continue
+			}
+			out = append(out, tg.id)
+		}
+		return out
+	}
 	for name, tc := range map[string]struct {
 		req        createRunRequest
 		kinds      map[types.Placement][]poolTarget
@@ -271,7 +282,8 @@ func TestStepGPU_RefusalsGiveAWayForward(t *testing.T) {
 
 // The granted path is TestPG_GPURunLandsOnTheExecutorThatOffersIt's, where a pool places the run.
 func TestStepGPU_RefusedWithoutTheGrantLeavesNoRow(t *testing.T) {
-	const body = `"shape":"application","experience":"interactive",` + noRepos + `,"startup":{"kind":"command","command":"npm run dev"},"gpu":"nvidia"`
+	const body = `"shape":"application","experience":"interactive",` + noRepos + `,"startup":{"kind":"command","command":"npm run dev"},` +
+		`"inline_policy":{"ui_apps":[{"name":"web","port":3000}]},"gpu":"nvidia"`
 	c := assignedStore(limitsProfile("open", types.GovernanceLimits{}))
 	c.restricted = gpuRestricted
 	srv, st, _ := govEscapeFixture(t, c)

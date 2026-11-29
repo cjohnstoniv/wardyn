@@ -57,6 +57,8 @@ export function ScopeMenu({
   maxScope,
   latestCap,
   triggerClassName,
+  disabled,
+  onMenuLost,
   onPick,
 }: {
   verb: "approve" | "deny";
@@ -71,6 +73,10 @@ export function ScopeMenu({
   // The cap as of the newest answer received, which a pick is checked against instead of the last render's.
   latestCap: () => ApprovalScope | undefined;
   triggerClassName?: string;
+  // The row's own button state (who may act, walls, a decision outstanding): the caret follows it and an open menu closes.
+  disabled: boolean;
+  // Called when an open menu is taken away (its row turned off, or left the strip), so the strip can place focus.
+  onMenuLost: () => void;
   onPick: (scope: ApprovalScope, until?: string) => void;
 }) {
   const [open, setOpen] = React.useState(false);
@@ -108,9 +114,42 @@ export function ScopeMenu({
     setCustomUntil(null);
   }, [untilCapped]);
 
+  // Set when this menu is taken away rather than dismissed, so Radix does not also move focus on close.
+  const lost = React.useRef(false);
+  const openNow = React.useRef(false);
+  const onLost = React.useRef(onMenuLost);
+  React.useLayoutEffect(() => {
+    openNow.current = open;
+    onLost.current = onMenuLost;
+  });
+  // A menu open when its row leaves the strip: the strip places focus, since the trigger leaves with the row.
+  React.useLayoutEffect(
+    () => () => {
+      if (!openNow.current) return;
+      lost.current = true;
+      onLost.current();
+    },
+    [],
+  );
+  // A row that turns off under an open menu takes the menu away, with any half-picked time.
+  React.useEffect(() => {
+    if (!disabled) return;
+    if (openNow.current) {
+      lost.current = true;
+      onLost.current();
+    }
+    setOpen(false);
+    setUntilMode(false);
+    setCustomUntil(null);
+    setStale(false);
+  }, [disabled]);
+
   const pick = (scope: ApprovalScope, until?: string) => {
     // A pick above the newest cap received does nothing, even when no render has shown that cap yet.
-    if (aboveCap(scope, latestCap())) return;
+    if (disabled || aboveCap(scope, latestCap())) return;
+    // A pick closes the menu as its row turns busy: the strip places focus, since the trigger is about to be disabled.
+    lost.current = true;
+    onLost.current();
     setOpen(false);
     setUntilMode(false);
     setCustomUntil(null);
@@ -133,14 +172,24 @@ export function ScopeMenu({
       <PopoverTrigger asChild>
         {/* Deliberately not named "…approve…"/"…deny…" — see the row comment
             above this component's two mount sites. */}
-        <Button size="sm" variant={verb === "approve" ? "info" : "outline"} className={cn("h-7 w-6 p-0", triggerClassName)} aria-label="More options">
+        <Button size="sm" variant={verb === "approve" ? "info" : "outline"} className={cn("h-7 w-6 p-0", triggerClassName)} aria-label="More options" disabled={disabled}>
           <ChevronDown className="size-3.5" />
         </Button>
       </PopoverTrigger>
       {/* review finding 6: PopoverContent renders role="dialog" with no
           accessible name by default — label it to match the trigger it
           opens from. */}
-      <PopoverContent align="end" className="w-64 space-y-0.5 p-1" aria-label="More options">
+      <PopoverContent
+        align="end"
+        className="w-64 space-y-0.5 p-1"
+        aria-label="More options"
+        onCloseAutoFocus={(e) => {
+          if (lost.current) {
+            lost.current = false;
+            e.preventDefault();
+          }
+        }}
+      >
         {!untilMode ? (
           <>
             {(["once", "run"] as const).map((s) => (

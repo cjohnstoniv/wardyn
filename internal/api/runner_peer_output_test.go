@@ -23,6 +23,13 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
+// discardChunks takes every chunk write and keeps nothing.
+type discardChunks struct{ store.RunOutputChunkStore }
+
+func (discardChunks) AppendRunOutputChunk(context.Context, uuid.UUID, string, []byte, int) (bool, error) {
+	return true, nil
+}
+
 // R23e (api): a yield while the tail's finaliser waits in awaitDrains on an open drain writes no row. The api
 // answers remote.Options.OutputYielded with fenceRunOutput, then the remote sink finishes the drain with its yield
 // error: the finaliser writes neither a final nor a gap row, the tail is gone and its chunk queue is stopped. A yield
@@ -35,7 +42,9 @@ func TestPeerYieldDuringDrainWritesNoRow(t *testing.T) {
 	if tail == nil {
 		t.Fatal("no tail for the run")
 	}
-	q := &chunkQueue{s: f.srv, run: f.run.ID}
+	// The queue's loop may flush before the yield stops it (runOutputChunkEvery is the sleep below), so it has a
+	// store to write to.
+	q := &chunkQueue{s: f.srv, run: f.run.ID, st: discardChunks{}}
 	tail.mw.mu.Lock()
 	tail.sink.q = q
 	tail.mw.mu.Unlock()

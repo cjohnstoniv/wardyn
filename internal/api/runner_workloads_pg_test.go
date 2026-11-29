@@ -523,6 +523,9 @@ func TestPG_WorkloadStatus_FollowsTheRunsCurrentHealth(t *testing.T) {
 	ctx := context.Background()
 	_, run := e.k8sWorkloadWithRun(t, "web", "uid-web")
 	e.placeRunsOnTheRunner(t)
+	// One replica: the session held here is the online answer. The sweep pushes only the statuses of the
+	// runners whose session this replica holds (runnerHeldHere), and attachRunner links the runner around the hub.
+	e.h.srv.runnerStreams.heldHere = e.h.srv.runnerOnline
 	if _, err := e.pool.Exec(ctx, `UPDATE agent_runs SET state = 'RUNNING' WHERE id = $1`, run); err != nil {
 		t.Fatal(err)
 	}

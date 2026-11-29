@@ -160,7 +160,8 @@ func TestPG_UserType_MintAndDelete(t *testing.T) {
 	d := consolePortal(t, st, "race")
 
 	ut := getType(t, st, seedSubjectUserType(t, st, "mint-wait"))
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	// Held on a connection outside pool: waitForAdvisoryWaiter polls through pool on this goroutine (WARDYN_TEST_POOL_GUARD).
+	tx, err := outsideConn(t, pool).BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		t.Fatal(err)
 	}

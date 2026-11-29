@@ -134,6 +134,8 @@ func newResidentFix(t *testing.T, posture *types.RunnerPosture, policy string) *
 	f.cfg.Secrets = &memSecrets{m: map[string][]byte{}}
 	f.cfg.MaskRegistry = secretmask.NewRegistry()
 	f.srv = New(f.cfg)
+	// One replica: the session held here is the online answer, and delivery and erase reach the runner only through one.
+	f.srv.runnerStreams.heldHere = f.srv.runnerOnline
 	f.attach(t)
 	return f
 }
