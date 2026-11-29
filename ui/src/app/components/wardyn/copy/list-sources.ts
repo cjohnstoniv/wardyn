@@ -12,4 +12,6 @@ export const LIST_SOURCE = {
   REASON_HINT: "Reason, from the list",
   AT: (clock: string, day: string) => `${clock} on ${day}`,
   WHEN: (day: string, clock: string) => `${day}, ${clock}`,
+  KNOB: { allowed_domains: "Allowed hosts", denied_domains: "Denied hosts" },
+  NOT_KEPT: "Not kept from a list: edited here as before.",
 } as const;

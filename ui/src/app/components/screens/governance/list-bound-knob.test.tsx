@@ -120,6 +120,17 @@ describe("a standalone unit with a kept knob", () => {
     return (await screen.findAllByRole("textbox")).find((t) => t.id === "policy-spec-policies") as HTMLElement;
   }
 
+  it("names the kept knob and says the other is edited here, in the mock's words", async () => {
+    renderEditor(standalone);
+    const kept = await screen.findByTestId("governance-ceiling-allowed_domains-kept");
+    expect(within(kept).getByText("Allowed hosts")).toBeInTheDocument();
+    expect(within(kept).queryByText("allowed_domains")).toBeNull();
+    const other = screen.getByTestId("governance-ceiling-denied_domains-not-kept");
+    expect(within(other).getByText("Denied hosts")).toBeInTheDocument();
+    expect(within(other).getByText("Not kept from a list: edited here as before.")).toBeInTheDocument();
+    expect(screen.queryByTestId("governance-ceiling-allowed_domains-not-kept")).toBeNull();
+  });
+
   it("leaves the kept knob out of the editable source and keeps the other fields", async () => {
     const source = await openSource();
     const text = (source as HTMLTextAreaElement).value;
@@ -134,5 +145,15 @@ describe("a standalone unit with a kept knob", () => {
     fireEvent.click(screen.getByRole("button", { name: GOV.SAVE }));
     await waitFor(() => expect(updateProfileMock).toHaveBeenCalled());
     expect(updateProfileMock.mock.calls[0][1].ceiling.allowed_domains).toEqual(["*"]);
+  });
+});
+
+describe("the list source copy", () => {
+  it("is the governance mock's text, byte for byte", () => {
+    expect(C.KNOB.allowed_domains).toBe("Allowed hosts");
+    expect(C.KNOB.denied_domains).toBe("Denied hosts");
+    expect(C.NOT_KEPT).toBe("Not kept from a list: edited here as before.");
+    expect(C.KEPT("corp-allow")).toBe("Kept from the list corp-allow. Change the list, not this field.");
+    expect(C.UPDATED("29 Nov 2026, 14:05", "9f3a1c07d2be")).toBe("Last updated 29 Nov 2026, 14:05 (revision 9f3a1c07d2be)");
   });
 });

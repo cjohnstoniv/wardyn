@@ -61,6 +61,7 @@ import { UnitDeciders } from "./unit-deciders";
 import { UnitEgressCandidate } from "./unit-egress-candidate";
 import { DomainReasons, reasonsToSend, refusedEntries, sendsReasons } from "./domain-reasons";
 import { DOMAIN_REASONS } from "../../wardyn/copy/domain-reasons";
+import { LIST_SOURCE } from "../../wardyn/copy/list-sources";
 import { bindingFor, ListBoundKnob, ListReasons } from "./list-bound-knob";
 import { DECIDERS } from "../../wardyn/copy/deciders";
 import type { GovernanceDeciders } from "../../../lib/api/deciders";
@@ -422,7 +423,16 @@ export function ProfileEditor({
         {LIST_KNOBS.map((knob) => {
           const kept = bindingFor(profile?.list_bindings, knob);
           const entries = knob === "allowed_domains" ? profile?.ceiling.allowed_domains : profile?.ceiling.denied_domains;
-          return kept && <ListBoundKnob key={knob} label={knob} entries={entries ?? []} binding={kept} testId={`governance-ceiling-${knob}-kept`} />;
+          if (!kept) {
+            // Beside a kept knob, the other one says it is still edited here (the mock's State 24).
+            return keptKnobs.length > 0 && (
+              <div key={knob} className="mt-3 space-y-1" data-testid={`governance-ceiling-${knob}-not-kept`}>
+                <p className="text-body font-medium text-foreground">{LIST_SOURCE.KNOB[knob]}</p>
+                <p className="text-meta text-muted-foreground">{LIST_SOURCE.NOT_KEPT}</p>
+              </div>
+            );
+          }
+          return <ListBoundKnob key={knob} label={LIST_SOURCE.KNOB[knob]} entries={entries ?? []} binding={kept} testId={`governance-ceiling-${knob}-kept`} />;
         })}
         <fieldset disabled={saving} className="m-0 min-w-0 border-0 p-0">
         <ProfileCeilingPolicy
