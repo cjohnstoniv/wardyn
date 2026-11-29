@@ -404,6 +404,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_COMPUTER_FOLDERS` | bool | `false` | let a run take a folder from its creator's own folder-only runner (flag `-computer-folders`). [Details](#wardyn_computer_folders) |
 | `WARDYN_SSH_ROLE_TTL` | duration | `24h` | how stale a registered SSH key's admin-override stamp may be before `sshAuth` refuses the override (flag `-ssh-role-ttl`); since 0.8.5 it bounds only runs with no personal owner. [Details](#wardyn_ssh_role_ttl) |
 | `WARDYN_API_TOKEN_MAX_TTL` | duration | (unset: no cap) | longest lifetime a newly minted per-user API token may have (flag `-api-token-max-ttl`); with no cap set, an omitted TTL means the token never expires. [Details](#wardyn_api_token_max_ttl) |
+| `WARDYN_SERVICE_TOKEN_MAX_TTL` | duration | (unset: off) | longest lifetime a newly minted service identity token may have, in place of `WARDYN_API_TOKEN_MAX_TTL` and possibly above it, at most 90 days (flag `-service-token-max-ttl`). [Details](#wardyn_service_token_max_ttl) |
 | `WARDYN_CLI_SIGN_IN` | bool | `false` | lets `wardyn login` sign a CLI in through the console (flag `-cli-sign-in`); needs SSO. [Details](#wardyn_cli_sign_in) |
 | `WARDYN_CLI_PASTE_SIGN_IN` | bool | `false` | lets `wardyn login --no-browser` sign in by pasting a code from the console, for a computer with no browser (flag `-cli-paste-sign-in`). [Details](#wardyn_cli_paste_sign_in) |
 | `WARDYN_CLI_FILE_STORE` | bool | `true` | lets a computer with no keychain keep its CLI sign-in in a file only its owner can read, capped at 7 days; `false` refuses those sign-ins (flag `-cli-file-store`). [Details](#wardyn_cli_file_store) |
@@ -2191,6 +2192,17 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - With no cap set, an omitted TTL means the token never expires.
 - Applies to tokens minted after it is set and never shortens an existing one; `0` or unset means no cap.
 - An expired token is refused with the same `401` as a revoked one — see [OPERATIONS.md](OPERATIONS.md), "Per-user API tokens: stop sharing the admin token".
+- A service identity's tokens take `WARDYN_SERVICE_TOKEN_MAX_TTL` in its place when that is set.
+
+### `WARDYN_SERVICE_TOKEN_MAX_TTL`
+
+- Longest lifetime a newly minted service identity token may have (flag `-service-token-max-ttl`), for both kinds its sponsor mints at `POST /me/service-identities/{name}/tokens`.
+- Unset or `0` (the default) keeps the rule a service token has always had: 90 days, or `WARDYN_API_TOKEN_MAX_TTL` when that is lower.
+- Set, it caps those tokens in place of `WARDYN_API_TOKEN_MAX_TTL`, so it may be longer than the personal cap.
+- A mint with no `ttl_seconds` gets it, one that asks for more is clamped to it and the `service_identity.token.create` row records the clamp.
+- Boot refuses a negative value or one above `2160h` (90 days), the most a service token can live.
+- A service token is a bearer, bound to no workload or network: a longer lifetime than your people's tokens is a deliberate widening.
+- A person's tokens, inbound ones included, and tokens exchanged under an inbound trust do not read it. It never changes a token already minted.
 
 ### `WARDYN_CLI_SIGN_IN`
 

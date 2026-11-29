@@ -194,7 +194,7 @@ type createAPITokenRequest struct {
 	// expiry; above that cap it is clamped to it; negative is a 400.
 	TTLSeconds int64 `json:"ttl_seconds,omitempty"`
 	// Kind is "api" (the default when omitted), "inbound" or "assistant". An inbound token calls the inbound ports
-	// naming its owner and nothing on the API, and always expires (serviceTokenLifetime's rule). An assistant token
+	// naming its owner and nothing on the API, and always expires (inboundTokenLifetime's rule). An assistant token
 	// reaches only the assistant's read-only tools, always expires, and is accepted from a signed-in console session.
 	Kind string `json:"kind,omitempty"`
 }
@@ -313,12 +313,12 @@ func (s *Server) handleCreateAPIToken(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// An inbound token always expires: at most 90 days, or the deployment's cap when lower, as a service token.
-	// An assistant token always expires too: 7 days by default, at most 30.
+	// An inbound token always expires: at most 90 days, or the deployment's cap when lower. A person's never
+	// takes the service tokens' own cap. An assistant token always expires too: 7 days by default, at most 30.
 	lifetimeOf := s.apiTokenLifetime
 	switch kind {
 	case types.APITokenKindInbound:
-		lifetimeOf = s.serviceTokenLifetime
+		lifetimeOf = s.inboundTokenLifetime
 	case types.APITokenKindAssistant:
 		lifetimeOf = s.assistantTokenLifetime
 	}

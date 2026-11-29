@@ -460,6 +460,9 @@ type bootFlags struct {
 	// apiTokenMaxTTL caps a newly minted API token's lifetime — see
 	// api.Config.APITokenMaxTTL.
 	apiTokenMaxTTL *time.Duration
+	// serviceTokenMaxTTL caps a service identity's newly minted tokens in place of apiTokenMaxTTL when
+	// set — see api.Config.ServiceTokenMaxTTL. Zero is off.
+	serviceTokenMaxTTL *time.Duration
 	// roleStampTTL bounds how old an API token's or console session's role
 	// stamp may be — see api.Config.RoleStampTTL. Zero is off.
 	roleStampTTL *time.Duration
@@ -804,6 +807,7 @@ func parseBootFlags() *bootFlags {
 		computerFolders:        flagBool("computer-folders", "WARDYN_COMPUTER_FOLDERS", false, "let a run take a folder from its creator's own folder-only runner ('wardyn-runnerd serve --substrate folders'), which Wardyn seeds before the agent starts (default false)"),
 		sshRoleTTL:             flagDuration("ssh-role-ttl", "WARDYN_SSH_ROLE_TTL", 24*time.Hour, "how stale a registered SSH key's admin-override stamp may be before the gateway refuses it (duration)"),
 		apiTokenMaxTTL:         flagDuration("api-token-max-ttl", "WARDYN_API_TOKEN_MAX_TTL", 0, "longest lifetime a newly minted API token may have; a mint that asks for none gets this, one that asks for more is clamped to it (duration; 0 = no cap)"),
+		serviceTokenMaxTTL:     flagDuration("service-token-max-ttl", "WARDYN_SERVICE_TOKEN_MAX_TTL", 0, "longest lifetime a token minted for a service identity may have, in place of -api-token-max-ttl, which it may exceed (duration; 0 = off; at most 2160h, 90 days)"),
 		allowUnknownMigrations: flagBool("allow-unknown-migrations", "WARDYN_ALLOW_UNKNOWN_MIGRATIONS", false, "BREAK-GLASS: boot even though the database records migrations this wardynd does not ship (a newer wardynd migrated it). Normally refused — a downgrade is unsupported; restore the pre-upgrade dump instead"),
 	}
 	flag.Parse()
@@ -838,6 +842,24 @@ func finalizeBootFlags(f *bootFlags) {
 	exitOnBadDesktopSignins(f)
 	exitOnBadBrowserLockdown(f)
 	exitOnBadStartAfterReadback(f)
+	exitOnBadServiceTokenMaxTTL(f)
+}
+
+// exitOnBadServiceTokenMaxTTL exits on a WARDYN_SERVICE_TOKEN_MAX_TTL validateServiceTokenMaxTTL refuses.
+func exitOnBadServiceTokenMaxTTL(f *bootFlags) {
+	if err := validateServiceTokenMaxTTL(orZero(f.serviceTokenMaxTTL)); err != nil {
+		slog.Error("wardynd: fatal", slog.Any("err", err))
+		os.Exit(1)
+	}
+}
+
+// validateServiceTokenMaxTTL refuses a negative WARDYN_SERVICE_TOKEN_MAX_TTL and one above the 90-day maximum
+// a service token can have; 0 is off.
+func validateServiceTokenMaxTTL(d time.Duration) error {
+	if d < 0 || d > api.MaxServiceTokenTTL {
+		return fmt.Errorf("refusing to start: WARDYN_SERVICE_TOKEN_MAX_TTL is %s; it must be 0 (off) or positive and at most 2160h (90 days)", d)
+	}
+	return nil
 }
 
 // exitOnBadSecretFiles is parseBootFlags' <VAR>_FILE resolution, extracted

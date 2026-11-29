@@ -11,6 +11,11 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- `WARDYN_SERVICE_TOKEN_MAX_TTL` (flag `-service-token-max-ttl`) caps the tokens a sponsor mints for a service identity, both kinds, in place of `WARDYN_API_TOKEN_MAX_TTL`, so they may outlive a person's tokens, up to 90 days. Off by default, which keeps today's rule; boot refuses a negative value or one above 90 days. A person's tokens and tokens exchanged under an inbound trust do not change.
+- A service identity's token reads its own expiry from `GET /me`, as `token_expires_at` in the `service` block. A person's `/me` is unchanged.
+
 ## [0.11.0-rc.7] — 2026-11-29
 
 ### Added

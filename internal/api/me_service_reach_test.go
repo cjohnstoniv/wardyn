@@ -37,7 +37,8 @@ func TestMeServiceReach(t *testing.T) {
 	}
 	e.mustCreateTyped(t, svcName, svcSponsor, svcType)
 	e.mustCreateTyped(t, svcName2, svcSponsor2, svcType2)
-	tok := e.mustMint(t, e.sponsor, svcName).Token
+	minted := e.mustMint(t, e.sponsor, svcName)
+	tok := minted.Token
 	get := func(path string) *httptest.ResponseRecorder { return e.as(t, tok, http.MethodGet, path, "") }
 
 	for name, uts := range map[string][]string{
@@ -131,16 +132,24 @@ func TestMeServiceReach(t *testing.T) {
 		}
 	})
 	// The service's /me bytes for the 200 and each error arm, taken from the handler before meServiceReach
-	// stopped taking the ResponseWriter (the 200 plus unit_admin_of, which GET /me gained later);
-	// workspace ids are written WS_OPEN and WS_OWN.
+	// stopped taking the ResponseWriter (the 200 plus unit_admin_of and token_expires_at, which GET /me
+	// gained later); workspace ids are written WS_OPEN and WS_OWN, and the token's expiry EXPIRES.
 	golden := func(t *testing.T, arm string, w *httptest.ResponseRecorder) {
 		t.Helper()
-		got := strings.NewReplacer(wsOpen.String(), "WS_OPEN", wsOwn.String(), "WS_OWN").Replace(fmt.Sprintf("%d %s", w.Code, w.Body.String()))
+		got := strings.NewReplacer(wsOpen.String(), "WS_OPEN", wsOwn.String(), "WS_OWN",
+			minted.ExpiresAt.UTC().Format(time.RFC3339Nano), "EXPIRES").Replace(fmt.Sprintf("%d %s", w.Code, w.Body.String()))
 		if want := meServiceGoldens[arm]; got != want {
 			t.Errorf("service GET /me (%s) =\n%s\nwant\n%s", arm, got, want)
 		}
 	}
 	t.Run("golden_200", func(t *testing.T) { golden(t, "200", get("/api/v1/me")) })
+	// The block carries the calling token's own expiry, the one its mint answered (an hour, mustMint's ttl).
+	t.Run("token_expires_at_is_the_minted_expiry", func(t *testing.T) {
+		got := reachOf(t).TokenExpiresAt
+		if minted.ExpiresAt == nil || got == nil || !got.Equal(*minted.ExpiresAt) || minted.ExpiresAt.Sub(minted.CreatedAt) != time.Hour {
+			t.Fatalf("service GET /me token_expires_at = %v, want the minted token's expires_at %v, an hour after %v", got, minted.ExpiresAt, minted.CreatedAt)
+		}
+	})
 	t.Run("person_has_no_service_key", func(t *testing.T) {
 		for who, w := range map[string]*httptest.ResponseRecorder{
 			"sponsor":     doSSO(t, e.h.srv, http.MethodGet, "/api/v1/me", e.sponsor, ""),
@@ -192,7 +201,7 @@ func TestMeServiceReach(t *testing.T) {
 
 // meServiceGoldens are TestMeServiceReach's service /me answers ("<status> <body>"), by arm.
 var meServiceGoldens = map[string]string{
-	"200":            `200 {"email":"","governance_contact":{"source":"deployment"},"member_local_dir_root":null,"method":"token","name":"","operator":false,"principal":"service:ci-bot","role":"user","security_operator":false,"service":{"name":"ci-bot","sponsor":"sponsor-sub","routes":["DELETE /api/v1/model-providers/{id}/credential","DELETE /api/v1/workloads/{name}","DELETE /api/v1/workloads/{name}/policy-pin","GET /api/v1/audit","GET /api/v1/me","GET /api/v1/presets","GET /api/v1/presets/{name}","GET /api/v1/runs","GET /api/v1/runs/{id}","GET /api/v1/runs/{id}/events","GET /api/v1/runs/{id}/output","GET /api/v1/setup/status","GET /api/v1/workloads","GET /api/v1/workloads/{name}","GET /api/v1/workspaces","PATCH /api/v1/runs/{id}","POST /api/v1/runs","POST /api/v1/runs/preflight","POST /api/v1/runs/{id}/kill","POST /api/v1/templates/import","POST /api/v1/workloads/{name}/preview","POST /api/v1/workloads/{name}/restart","PUT /api/v1/model-providers/{id}/credential","PUT /api/v1/workloads/{name}","PUT /api/v1/workloads/{name}/policy-pin"],"presets":[{"name":"open-all","version":1},{"name":"open-ci","version":1}],"workspaces":[{"id":"WS_OWN","name":"service-owned"},{"id":"WS_OPEN","name":"operator-open"}]},"unit_admin_of":[],"user_drive":null,"user_drive_denied_by_unit":"","user_drive_unavailable":"","user_preview_available":false,"user_type":{"id":"ci","name":"CI"},"user_view":false,"user_view_dropped":null,"user_view_no_credential":false,"user_view_preselect_type":"","user_view_types":null}` + "\n",
+	"200":            `200 {"email":"","governance_contact":{"source":"deployment"},"member_local_dir_root":null,"method":"token","name":"","operator":false,"principal":"service:ci-bot","role":"user","security_operator":false,"service":{"name":"ci-bot","sponsor":"sponsor-sub","token_expires_at":"EXPIRES","routes":["DELETE /api/v1/model-providers/{id}/credential","DELETE /api/v1/workloads/{name}","DELETE /api/v1/workloads/{name}/policy-pin","GET /api/v1/audit","GET /api/v1/me","GET /api/v1/presets","GET /api/v1/presets/{name}","GET /api/v1/runs","GET /api/v1/runs/{id}","GET /api/v1/runs/{id}/events","GET /api/v1/runs/{id}/output","GET /api/v1/setup/status","GET /api/v1/workloads","GET /api/v1/workloads/{name}","GET /api/v1/workspaces","PATCH /api/v1/runs/{id}","POST /api/v1/runs","POST /api/v1/runs/preflight","POST /api/v1/runs/{id}/kill","POST /api/v1/templates/import","POST /api/v1/workloads/{name}/preview","POST /api/v1/workloads/{name}/restart","PUT /api/v1/model-providers/{id}/credential","PUT /api/v1/workloads/{name}","PUT /api/v1/workloads/{name}/policy-pin"],"presets":[{"name":"open-all","version":1},{"name":"open-ci","version":1}],"workspaces":[{"id":"WS_OWN","name":"service-owned"},{"id":"WS_OPEN","name":"operator-open"}]},"unit_admin_of":[],"user_drive":null,"user_drive_denied_by_unit":"","user_drive_unavailable":"","user_preview_available":false,"user_type":{"id":"ci","name":"CI"},"user_view":false,"user_view_dropped":null,"user_view_no_credential":false,"user_view_preselect_type":"","user_view_types":null}` + "\n",
 	"503":            `503 {"error":"the site configuration could not be read; try again","reason":"roster_unreadable"}` + "\n",
 	"500 presets":    `500 {"error":"list presets","reason":"internal_error"}` + "\n",
 	"500 workspaces": `500 {"error":"list workspaces","reason":"internal_error"}` + "\n",

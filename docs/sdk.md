@@ -919,6 +919,11 @@ The run's `machine` request field is `RunMachine`:
 
 `GatewayIdentityBedrockSSO` (`gateway_identity_bedrock_sso`) is true when a `bedrock_sso` provider can send run identity on this install, which needs `WARDYN_AWS_SIGV4_AT_PROXY` on.
 
+## A service token's own expiry
+
+`Client.Me` (`GET /api/v1/me`) returns raw JSON. For a service identity's token it carries a `service` block, and that
+block's `token_expires_at` (RFC 3339) is when the calling token stops authenticating. A person's `/me` has no `service` key.
+
 ## Idempotent run create
 
 `POST /api/v1/runs` honours an `Idempotency-Key` header. Send a new value, such as a UUID, for each run you mean

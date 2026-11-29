@@ -725,6 +725,11 @@ type Config struct {
 	// asks for no TTL gets this one; a mint that asks for more is clamped to it.
 	// It never touches a token already minted.
 	APITokenMaxTTL time.Duration
+	// ServiceTokenMaxTTL is WARDYN_SERVICE_TOKEN_MAX_TTL: when above zero, the longest lifetime a token
+	// minted at a service identity's door may have, of either kind, in place of APITokenMaxTTL; it may be
+	// above APITokenMaxTTL and is held to the 90-day maximum (boot refuses more). Zero, the default, leaves
+	// those tokens under APITokenMaxTTL. Exchanged and personal tokens never read it.
+	ServiceTokenMaxTTL time.Duration
 	// CLISignIn is CLI sign-in (wardyn login, cli_sign_in.go); the zero value is off.
 	CLISignIn CLISignInConfig
 	// RoleStampTTL is WARDYN_ROLE_STAMP_TTL: the oldest an API token's role and

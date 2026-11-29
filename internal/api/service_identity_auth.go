@@ -171,7 +171,7 @@ func (s *Server) serviceTokenAuth(w http.ResponseWriter, r *http.Request, t type
 	// sequence rides the request as an API token's does, so a queued launch, an event stream or a terminal
 	// this request opens is ordered against the sponsor's cuts by that sequence and not by two clocks.
 	ctx := oidc.WithRevocationSeq(withHumanIdentity(r.Context(), t.Principal, "", oidc.RoleUser, si.UserType, []string{}, false), t.Principal, t.RevSeq)
-	r = r.WithContext(withAPITokenID(withServiceAdmitted(ctx, si), t.ID))
+	r = r.WithContext(withServiceTokenExpiry(withAPITokenID(withServiceAdmitted(ctx, si), t.ID), t.ExpiresAt))
 	if rctx := chi.RouteContext(r.Context()); rctx == nil || !serviceAllowed[r.Method+" "+rctx.RoutePattern()] {
 		d := authz.Deny(authz.ReasonServiceScope, r.URL.Path, serviceScopeRefusal)
 		writeErrorReason(w, d.Status, string(d.Reason), d.Sentence)
@@ -179,6 +179,27 @@ func (s *Server) serviceTokenAuth(w http.ResponseWriter, r *http.Request, t type
 		return
 	}
 	next.ServeHTTP(w, r)
+}
+
+// serviceTokenExpiryCtxKey carries the expiry of the service token that authenticated the request
+// (serviceTokenAuth). Only GET /me's service block reads it, so a token's bearer learns its own expiry
+// and nothing else does.
+type serviceTokenExpiryCtxKey struct{}
+
+// withServiceTokenExpiry records exp, the service token's expiry, on ctx; nil records nothing.
+func withServiceTokenExpiry(ctx context.Context, exp *time.Time) context.Context {
+	if exp == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, serviceTokenExpiryCtxKey{}, exp.UTC())
+}
+
+// serviceTokenExpiryFromContext is the expiry withServiceTokenExpiry recorded, nil when none was.
+func serviceTokenExpiryFromContext(ctx context.Context) *time.Time {
+	if exp, ok := ctx.Value(serviceTokenExpiryCtxKey{}).(time.Time); ok {
+		return &exp
+	}
+	return nil
 }
 
 // isServicePrincipal reports whether p is spelled as a service identity's principal.

@@ -167,6 +167,7 @@ export interface Me {
 export interface ServiceReach {
   name: string;
   sponsor: string;
+  token_expires_at?: string;
   routes: string[];
   presets: ServiceReachPreset[];
   workspaces: ServiceReachWorkspace[];
