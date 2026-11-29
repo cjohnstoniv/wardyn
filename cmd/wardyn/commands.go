@@ -757,11 +757,14 @@ func parseDecisionUntil(s string) (time.Time, error) {
 // ever gains rows at the front and loses them at the far end, and stops at the
 // first event it printed before: everything past that point is older and was
 // printed with it.
-// ponytail: seen grows with the run's events (UUIDs only); prune by age if a
-// follow session ever runs long enough to matter.
+// It keeps the newest logTailSeenMax printed ids: the trail is read newest first and only gains rows at the front, so the newest event printed is always among them, and a long follow stays bounded.
 type logTail struct {
-	seen map[uuid.UUID]bool
+	seen  map[uuid.UUID]bool
+	order []uuid.UUID // seen's ids, oldest printed first
 }
+
+// logTailSeenMax is how many printed ids a follow keeps: the server's per-run page cap.
+const logTailSeenMax = 1000
 
 // logFetch reads one page of a run's audit trail newest first, from offset events in.
 type logFetch func(offset int) (page []types.AuditEvent, truncated bool, err error)
@@ -800,6 +803,13 @@ func (t *logTail) poll(fetch logFetch) ([]types.AuditEvent, error) {
 	slices.Reverse(fresh)
 	for _, e := range fresh {
 		t.seen[e.ID] = true
+		t.order = append(t.order, e.ID)
+	}
+	if over := len(t.order) - logTailSeenMax; over > 0 {
+		for _, id := range t.order[:over] {
+			delete(t.seen, id)
+		}
+		t.order = slices.Clone(t.order[over:])
 	}
 	return fresh, nil
 }
