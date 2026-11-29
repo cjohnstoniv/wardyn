@@ -27,7 +27,7 @@ type destroyHookStore struct {
 	before func()
 }
 
-func (h destroyHookStore) DestroyCredentialKey(ctx context.Context, owner string) ([]int, error) {
+func (h *destroyHookStore) DestroyCredentialKey(ctx context.Context, owner string) ([]int, error) {
 	if f := h.before; f != nil {
 		h.before = nil
 		f()
@@ -48,7 +48,7 @@ func TestEraseOwner_WriteBeforeKeyDestroyKeepsTheKey(t *testing.T) {
 	}
 	mustPut(t, s, owner, "old", "existing-value-00")
 	var lateErr error
-	hooked := destroyHookStore{Store: s, before: func() {
+	hooked := &destroyHookStore{Store: s, before: func() {
 		late, ok, err := secretstore.BeginWrite(t.Context(), owner, s.For(owner))
 		if err != nil || !ok {
 			t.Errorf("BeginWrite before the key destroy = ok %v, %v", ok, err)
@@ -91,6 +91,13 @@ func TestPut_AfterKeyDestroyedIsRefused(t *testing.T) {
 	} else {
 		clear(key)
 	}
+	// The lock-wait poll reads on a pool of its own: this goroutine holds tx's connection, and a
+	// second acquire from that pool is the nested acquire the pool guard refuses.
+	watch, err := db.Connect(ctx, os.Getenv("WARDYN_TEST_PG"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(watch.Close)
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -108,7 +115,7 @@ func TestPut_AfterKeyDestroyedIsRefused(t *testing.T) {
 		default:
 		}
 		var n int
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()
+		if err := watch.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()
 			AND pid <> pg_backend_pid() AND wait_event_type='Lock' AND query LIKE '%principal_keys%'`).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
