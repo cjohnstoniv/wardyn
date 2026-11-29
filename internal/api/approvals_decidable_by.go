@@ -99,8 +99,7 @@ func (s *Server) listDecidableByMe(w http.ResponseWriter, r *http.Request) bool 
 // decidableCandidates is every PENDING approval the caller could possibly decide: all of them for a security
 // admin, and for anyone else those on runs they created plus those on runs launched in a unit a deciders rule
 // governs. mayDecide narrows it. A backend that cannot scope the read refuses (never an unscoped list), and a
-// deciders read that fails leaves the caller's own runs, whose rows mayDecide then refuses for the same
-// failure, as the decision does.
+// deciders read that fails is an error, never the caller's own runs alone.
 func (s *Server) decidableCandidates(w http.ResponseWriter, r *http.Request) ([]types.ApprovalRequest, bool) {
 	ctx := r.Context()
 	if s.isSecurityOperator(ctx) {
@@ -122,7 +121,12 @@ func (s *Server) decidableCandidates(w http.ResponseWriter, r *http.Request) ([]
 		return nil, false
 	}
 	tree, err := s.deciderTree(ctx)
-	if err != nil || tree == nil {
+	if err != nil {
+		// Not "no rules": answering the caller's own runs here would read as nothing waiting.
+		writeServerError(w, r, "read the deciders rules", err)
+		return nil, false
+	}
+	if tree == nil {
 		return own, true
 	}
 	units := tree.governedUnits()

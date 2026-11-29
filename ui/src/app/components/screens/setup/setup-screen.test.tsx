@@ -103,6 +103,7 @@ vi.mock("../../wardyn/console-view", async (importOriginal) => ({
 import { SetupScreen, setupDismissed, dismissSetup } from "./setup-screen";
 import { baseStatus as sharedBaseStatus } from "../../../lib/test-fixtures";
 import { DRIVES } from "../../../lib/user-drives-copy";
+import { PROVIDERS } from "../../../lib/workspace-providers-copy";
 
 
 // The Integrations step embeds IntegrationsScreen, and its own "Manage in
@@ -564,5 +565,24 @@ describe("SetupScreen", { timeout: 20_000 }, () => {
     const btn = within(nav).getByRole("button", { name: /^secrets/i });
     expect(await within(btn).findByText("Optional")).toBeInTheDocument();
     expect(within(btn).queryByText(/connected/)).not.toBeInTheDocument();
+  });
+
+  // A failed refresh after a good read is "unknown", not "zero": the rail keeps the last count.
+  it("the Providers badge keeps its count when a later read fails", async () => {
+    getWorkspaceProvidersMock
+      .mockReset()
+      .mockResolvedValueOnce({ providers: { git: [{ id: "git-1", host: "git.example.com", disabled: false }] }, etag: null })
+      .mockRejectedValue(new Error("boom"));
+    renderScreen(<SetupScreen onDone={() => {}} />);
+    await screen.findByText("Fence");
+    const navs = screen.getAllByRole("navigation", { name: /setup steps/i });
+    const rail = within(navs[navs.length - 1]);
+    const btn = rail.getByRole("button", { name: new RegExp(`^${PROVIDERS.STEP_LABEL}`) });
+    expect(await within(btn).findByText(PROVIDERS.STEP_BADGE_READY(1))).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /^re-check$/i }));
+    await waitFor(() => expect(getWorkspaceProvidersMock).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(getSetupStatusMock).toHaveBeenCalledTimes(2));
+    expect(within(btn).getByText(PROVIDERS.STEP_BADGE_READY(1))).toBeInTheDocument();
   });
 });

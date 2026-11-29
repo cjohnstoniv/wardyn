@@ -67,10 +67,13 @@ try {
   if (-not $base.StartsWith('https://')) { Stop-Install "the artifact base must be an https:// URL, got: $base" }
   if ($Org -and $Org -notmatch '^https?://[^\s"''`$;&|<>\\()]+$') { Stop-Install "-Org must be an http:// or https:// URL, got: $Org" }
 
-  switch ($env:PROCESSOR_ARCHITECTURE) {
+  # A 32-bit PowerShell on 64-bit Windows sees x86 in PROCESSOR_ARCHITECTURE; the OS's own is in PROCESSOR_ARCHITEW6432.
+  $osArch = $env:PROCESSOR_ARCHITEW6432
+  if (-not $osArch) { $osArch = $env:PROCESSOR_ARCHITECTURE }
+  switch ($osArch) {
     'AMD64' { $arch = 'amd64' }
     'ARM64' { $arch = 'arm64' }
-    default { Stop-Install "no wardyn CLI is published for $($env:PROCESSOR_ARCHITECTURE) (published: amd64 and arm64)" }
+    default { Stop-Install "no wardyn CLI is published for $osArch (published: amd64 and arm64)" }
   }
   $asset = "wardyn-windows-$arch.exe"
   $rel = "$base/v$Version"

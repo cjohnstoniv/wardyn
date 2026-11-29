@@ -7,6 +7,7 @@
 // The anonymous half (create, token, refresh) belongs to the CLI and is not here.
 import type {
   CLISession,
+  CLISignInApproveRequest,
   CLISignInApproveResponse,
   CLISignInDenyResponse,
   CLISignInView,
@@ -22,8 +23,12 @@ export const cliSignIn = {
   },
 
   // POST .../approve runs mintGuards, so it is refused to a token, in the user view, and without the api_token feature.
-  async approve(id: string): Promise<CLISignInApproveResponse> {
-    return asJson<CLISignInApproveResponse>(await wfetch(`${signInPath(id)}/approve`, { method: "POST", asPerson: true }));
+  // userCode is the code the person typed, sent only when the page asked for it (the operator requires the code).
+  async approve(id: string, userCode?: string): Promise<CLISignInApproveResponse> {
+    const body: CLISignInApproveRequest | undefined = userCode === undefined ? undefined : { user_code: userCode };
+    return asJson<CLISignInApproveResponse>(
+      await wfetch(`${signInPath(id)}/approve`, { method: "POST", asPerson: true, body: body && JSON.stringify(body) }),
+    );
   },
 
   async deny(id: string): Promise<CLISignInDenyResponse> {

@@ -13,12 +13,12 @@ import { Loader2, RotateCw } from "lucide-react";
 import { accountToast, signInGeneration } from "../../../lib/account-toasts";
 import { people as peopleApi } from "../../../lib/api/people";
 import { getErrorMessage, relativeTime } from "../../../lib/format";
-import type { PersonSummary, PersonToken, PortalUsed } from "../../../lib/types";
+import type { PersonSummary, PersonToken, PortalPersonView, PortalUsed } from "../../../lib/types";
 import { useDeferredBusy } from "../../../lib/use-deferred-busy";
 import { PEOPLE_PAGE as P } from "../../wardyn/copy/people";
 import { Chip } from "../../wardyn/primitives";
 import { answeredSentence, STATES } from "../../wardyn/states";
-import { personState, roleLabel, STATE_LABEL, STATE_TONE } from "./people-format";
+import { personState, roleLabel, STATE_LABEL, STATE_TONE, type PersonState } from "./people-format";
 import { Button } from "../../ui/button";
 import {
   AlertDialog,
@@ -76,7 +76,7 @@ export function PersonDrawer({
   // The answer carries the person it is for: until this person's read answers, nothing of an earlier person's
   // answer (or an empty list) is shown, not even for the render before the effect starts the read.
   const [portalRead, setPortalRead] = React.useState<
-    { for: string; failed: false; portals: PortalUsed[] } | { for: string; failed: true; error: unknown } | null
+    { for: string; failed: false; portals: PortalUsed[]; state: PortalPersonView["state"] } | { for: string; failed: true; error: unknown } | null
   >(null);
   const thisPortalRead = portalRead?.for === portalPrincipal ? portalRead : null;
   const portalState = !thisPortalRead ? "loading" : thisPortalRead.failed ? "error" : "ready";
@@ -117,7 +117,7 @@ export function PersonDrawer({
       .portals(portalPrincipal)
       .then((v) => {
         if (!live) return;
-        setPortalRead({ for: portalPrincipal, failed: false, portals: v.portals_used });
+        setPortalRead({ for: portalPrincipal, failed: false, portals: v.portals_used, state: v.state });
       })
       .catch((e: unknown) => {
         if (!live) return;
@@ -129,6 +129,8 @@ export function PersonDrawer({
   }, [portalPrincipal, portalAttempt]);
 
   if (!person) return null;
+  // A purge leaves deactivated_at, so only the portals read, which carries the server's state, can say purged.
+  const shown: PersonState = thisPortalRead && !thisPortalRead.failed && thisPortalRead.state === "purged" ? "purged" : personState(person);
   const label = person.email || person.principal;
   const message: Record<Action, { title: string; confirm: string; run: () => Promise<unknown>; button: string; done: (result: unknown) => string }> = {
     sign_out: {
@@ -182,7 +184,7 @@ export function PersonDrawer({
             <dl className="grid grid-cols-[8rem_minmax(0,1fr)] gap-x-4 border-b border-border py-3 text-body">
               <dt className="text-muted-foreground">{P.COL_STATE}</dt>
               <dd>
-                <Chip tone={STATE_TONE[personState(person)]}>{STATE_LABEL[personState(person)]}</Chip>
+                <Chip tone={STATE_TONE[shown]}>{STATE_LABEL[shown]}</Chip>
               </dd>
             </dl>
             {person.issuer && (
@@ -273,8 +275,16 @@ export function PersonDrawer({
                 {P.CREDS_ERASE}
               </Button>
             </Section>
-            <Section label={P.RUNS} value={P.RUNNING_COUNT(person.active_runs)}>
-              <Link to={`/admin/runs?q=${encodeURIComponent(person.principal)}`} className="text-body text-info hover:underline">
+            <Section
+              label={P.RUNS}
+              value={
+                <>
+                  <span className="block">{P.RUNNING_COUNT(person.active_runs)}</span>
+                  <span className="block">{P.RUNS_LINK_HINT}</span>
+                </>
+              }
+            >
+              <Link to={`/admin/runs?q=${encodeURIComponent(person.principal)}`} title={P.RUNS_LINK_HINT} className="text-body text-info hover:underline">
                 {P.RUNS_LINK} →
               </Link>
             </Section>

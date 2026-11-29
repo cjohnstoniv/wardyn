@@ -166,7 +166,14 @@ func (s *Server) supportMayEnter(ctx context.Context, run types.AgentRun, princi
 	if !ok {
 		return store.SupportGrant{}, unavailable
 	}
-	if principal == "" || run.CreatedBy == principal || s.supportRunIneligible(run) != "" {
+	if principal == "" || run.CreatedBy == principal {
+		return store.SupportGrant{}, gone
+	}
+	if s.supportRunIneligible(run) != "" {
+		if grant == uuid.Nil {
+			// A stopped run: a former helper is told the help ended, anyone else keeps the owner rule's refusal.
+			return store.SupportGrant{}, supportHelperEnded(ctx, st, run.ID, principal)
+		}
 		return store.SupportGrant{}, gone
 	}
 	// An SSH auth that governance then refuses is not presence, so sshAuth alone does not stamp last_seen_at;

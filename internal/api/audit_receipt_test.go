@@ -484,6 +484,18 @@ func TestAuditReceipt_CheckpointsAndKeys(t *testing.T) {
 	if len(b2.Checkpoints) != 1 || b2.NextAfterSeq != 0 {
 		t.Fatalf("page 2 = %+v next %d, want the last checkpoint alone", b2.Bundle, b2.NextAfterSeq)
 	}
+	// An exactly full last page carries no cursor: nothing follows it.
+	for _, q := range []string{"?after_seq=6&limit=1", "?limit=3"} {
+		rec = doSSO(t, srv, http.MethodGet, "/api/v1/audit/checkpoints"+q, sec, "")
+		full := decodeReceipt(t, rec)
+		want := 3
+		if q == "?after_seq=6&limit=1" {
+			want = 1
+		}
+		if rec.Code != http.StatusOK || len(full.Checkpoints) != want || full.NextAfterSeq != 0 {
+			t.Fatalf("%s = %d, %d checkpoints next %d; want %d and no next_after_seq", q, rec.Code, len(full.Checkpoints), full.NextAfterSeq, want)
+		}
+	}
 	if rep := auditreceipt.VerifyBundle(b.Bundle, w.keys()); !rep.Complete() || rep.Checkpoints[0].Inclusion {
 		t.Fatalf("export: failures %+v checkpoints %+v; want signed, inclusion not checked", rep.Failures, rep.Checkpoints)
 	}

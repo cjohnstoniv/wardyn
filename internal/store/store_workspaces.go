@@ -504,16 +504,32 @@ func (s PG) SetWorkspaceImportState(ctx context.Context, id uuid.UUID,
 	return ws, true, nil
 }
 
-// DeleteWorkspace removes a workspace by id. Returns ErrNotFound when no row matched.
-func (s PG) DeleteWorkspace(ctx context.Context, id uuid.UUID) error {
-	tag, err := s.Pool.Exec(ctx, `DELETE FROM workspaces WHERE id=$1`, id)
-	if err != nil {
-		return fmt.Errorf("store: delete workspace: %w", err)
+// ErrWorkspaceDeleteUnchecked is DeleteWorkspace's answer to a nil check: a delete is always decided on the row it removes.
+var ErrWorkspaceDeleteUnchecked = errors.New("store: a workspace delete needs a check")
+
+// DeleteWorkspace — see Store. The row is read FOR UPDATE OF workspaces (the owning-unit name is a scalar
+// subquery and is not locked) and judged in the same transaction as the DELETE, so an owner change or a run
+// claim (both UPDATEs of this row) either commits first and is what check sees, or waits for the delete and
+// then finds no row.
+func (s PG) DeleteWorkspace(ctx context.Context, id uuid.UUID, check func(cur types.Workspace) error) (types.Workspace, error) {
+	if check == nil {
+		return types.Workspace{}, ErrWorkspaceDeleteUnchecked
 	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
+	var cur types.Workspace
+	err := s.inTx(ctx, func(q Querier) error {
+		var err error
+		if cur, err = scanWorkspace(q.QueryRow(ctx, `SELECT `+wsReadCols+` FROM workspaces WHERE id=$1 FOR UPDATE OF workspaces`, id)); err != nil {
+			return err
+		}
+		if err := check(cur); err != nil {
+			return err
+		}
+		if _, err := q.Exec(ctx, `DELETE FROM workspaces WHERE id=$1`, id); err != nil {
+			return fmt.Errorf("store: delete workspace: %w", err)
+		}
+		return nil
+	})
+	return cur, err
 }
 
 // hydrateIfOK hydrates ws when err is nil — the mixed-return writers' shim.

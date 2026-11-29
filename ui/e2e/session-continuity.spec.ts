@@ -74,4 +74,42 @@ test.describe("session continuity (#1995)", () => {
     await expect(menu.getByTestId("signed-in-until")).toHaveText(signedInUntil(expiry));
     await expect(menu.getByText(SESSION_MENU.SIGN_OUT_HINT)).toBeVisible();
   });
+
+  test("the account menu names what sign-out ends for organisation sign-in", async ({ page }) => {
+    await page.route("**/api/v1/me", async (route) => {
+      const res = await route.fetch();
+      const me = (await res.json()) as Record<string, unknown>;
+      await route.fulfill({ response: res, json: { ...me, method: "sso" } });
+    });
+    await gotoConsole(page);
+    await page.locator('header button[aria-haspopup="menu"]').click();
+    const menu = page.getByRole("menu");
+    await expect(menu.getByText(SESSION_MENU.SIGN_OUT_HINT_SSO)).toBeVisible();
+    await expect(menu.getByText(SESSION_MENU.SIGN_OUT_HINT)).toHaveCount(0);
+  });
+
+  test("two ordinary users, no broadcast received: focus reloads the tab without the previous person's screens or query", async ({ page }) => {
+    let who = "alice@e2e.example";
+    await page.route("**/api/v1/me", async (route) => {
+      const res = await route.fetch();
+      const me = (await res.json()) as Record<string, unknown>;
+      await route.fulfill({
+        response: res,
+        json: { ...me, principal: who, method: "sso", role: "user", operator: false, security_operator: false, user_view: false },
+      });
+    });
+    await page.goto("/runs?q=alice-task");
+    await expect(sidebarLink(page, "Runs")).toBeVisible();
+    await expect(page).toHaveURL(/[?&]q=alice-task/);
+    await page.evaluate(() => {
+      (window as unknown as { __before?: boolean }).__before = true;
+    });
+    // One tab, so no announcement of the second sign-in reaches it.
+    who = "bob@e2e.example";
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(page).toHaveURL(/\/runs$/);
+    await expect(sidebarLink(page, "Runs")).toBeVisible();
+    // A new page: nothing of the first person's screens is left.
+    expect(await page.evaluate(() => (window as unknown as { __before?: boolean }).__before ?? false)).toBe(false);
+  });
 });

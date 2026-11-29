@@ -70,7 +70,7 @@ vi.mock("../../../lib/api/user-types", () => ({
 import { HttpError } from "../../../lib/api/core";
 import type { UserDriveListItem, UserDrivesSnapshot } from "../../../lib/api/drives";
 import { GOVERNANCE as GOV } from "../../../lib/governance-copy";
-import { DRIVES, PERM, PREVIEW } from "../../../lib/user-drives-copy";
+import { DRIVES, PEOPLE, PERM, PREVIEW } from "../../../lib/user-drives-copy";
 import { DrivesScreen } from "./drives-screen";
 import { question, sizeText } from "./display";
 import { aheadByHours } from "../../../lib/test-clock";
@@ -231,7 +231,7 @@ describe("DrivesScreen — allocations", () => {
     expect(grid!.className).not.toContain("lg:grid-cols-");
   });
 
-  it("an upsert that repointed an existing row says so inline — and a fresh one does not", async () => {
+  it("a confirmed replacement that repointed a row says so inline, and Allocate's update of a held row does not", async () => {
     upsertGrantMock.mockResolvedValueOnce({ grant: {}, replaced: true });
     renderScreen();
     await screen.findByText(DRIVES.ALLOC_TITLE);
@@ -239,7 +239,8 @@ describe("DrivesScreen — allocations", () => {
     await userEvent.type(screen.getByRole("textbox", { name: PERM.FIELD_WHO }), "wardyn.platform");
     await userEvent.click(screen.getByRole("combobox", { name: DRIVES.FIELD_DRIVE }));
     await userEvent.click(await screen.findByRole("option", { name: SCRATCH.name }));
-    await userEvent.click(screen.getByRole("button", { name: DRIVES.ADD_CTA }));
+    await userEvent.click(screen.getByRole("button", { name: DRIVES.REPLACE_CTA }));
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: DRIVES.REPLACE_CTA }));
 
     expect(await screen.findByText(DRIVES.ALLOC_REPLACED)).toBeInTheDocument();
     // "Same as the drive" is the wire's absent *bool, so no key is sent at all
@@ -253,11 +254,12 @@ describe("DrivesScreen — allocations", () => {
       enabled: true,
     });
 
-    upsertGrantMock.mockResolvedValueOnce({ grant: {}, replaced: false });
+    upsertGrantMock.mockResolvedValueOnce({ grant: {}, replaced: true });
     await userEvent.type(screen.getByRole("textbox", { name: PERM.FIELD_WHO }), "wardyn.other");
     await userEvent.click(screen.getByRole("button", { name: DRIVES.ADD_CTA }));
-    expect(await screen.findByText(DRIVES.ADD_TITLE)).toBeInTheDocument();
-    expect(screen.queryByText(DRIVES.ALLOC_REPLACED)).not.toBeInTheDocument();
+    await waitFor(() => expect(upsertGrantMock).toHaveBeenCalledTimes(2));
+    expect(upsertGrantMock.mock.calls[1][0]).toMatchObject({ subject: "wardyn.other", additional: true });
+    await waitFor(() => expect(screen.queryByText(DRIVES.ALLOC_REPLACED)).not.toBeInTheDocument());
   });
 
   // UT-7a: a user type is a bounded, admin-authored set — no directory search,
@@ -382,6 +384,7 @@ describe("DrivesScreen — the allocation form's wire shapes", () => {
     priority: 0,
     size_mib_override: 0,
     enabled: true,
+    additional: true,
   };
 
   // Name a subject and pick a drive — the two fields Allocate is gated on.
@@ -426,6 +429,67 @@ describe("DrivesScreen — the allocation form's wire shapes", () => {
     await allocate();
     expect(upsertGrantMock).toHaveBeenCalledWith({ ...base, enabled: false });
     expect(deleteGrantMock).not.toHaveBeenCalled();
+  });
+
+  // A held pair the page does not show: the table is empty and the total says two exist. Allocate never consults
+  // the page, so the pause is sent as additional and the server changes that one row.
+  it("pausing a pair the page does not show is sent as additional, so nothing else is removed", async () => {
+    renderScreen(snapshot({ grants: [], grant_total: 2 }));
+    await screen.findByText(DRIVES.ALLOC_TITLE);
+    await userEvent.click(screen.getByRole("button", { name: PERM.SUBJECT_USER }));
+    await fill("alice@corp.example");
+    await userEvent.click(screen.getByRole("switch", { name: DRIVES.FIELD_ENABLED }));
+    await allocate();
+    expect(upsertGrantMock).toHaveBeenCalledWith({ ...base, subject_type: "user", subject: "alice@corp.example", enabled: false });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(deleteGrantMock).not.toHaveBeenCalled();
+  });
+
+  it("making a drive their only one is its own action, confirmed before any write", async () => {
+    renderScreen();
+    await fill();
+    await userEvent.click(screen.getByRole("button", { name: DRIVES.REPLACE_CTA }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText(question(DRIVES.REPLACE_CONFIRM("wardyn.platform", SCRATCH.name))[0])).toBeInTheDocument();
+    expect(upsertGrantMock).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole("button", { name: PEOPLE.CANCEL }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(upsertGrantMock).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole("button", { name: DRIVES.REPLACE_CTA }));
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: DRIVES.REPLACE_CTA }));
+    await waitFor(() => expect(upsertGrantMock).toHaveBeenCalledTimes(1));
+    expect(upsertGrantMock.mock.calls[0][0]).not.toHaveProperty("additional");
+    expect(upsertGrantMock).toHaveBeenCalledWith({
+      subject_type: "group",
+      subject: "wardyn.platform",
+      drive_id: SCRATCH.id,
+      priority: 0,
+      size_mib_override: 0,
+      enabled: true,
+    });
+  });
+
+  // A grant added after load: the page shows alice on Corporate homes only; her Scratch row arrived later.
+  it("editing a grant added after the page loaded is sent as additional", async () => {
+    renderScreen(
+      snapshot({
+        grants: [
+          { id: "g9", subject_type: "user", subject: "alice@corp.example", drive_id: HOMES.id, priority: 0, enabled: true, created_at: aheadByHours(-1) },
+        ],
+      }),
+    );
+    await screen.findByText(DRIVES.ALLOC_TITLE);
+    await userEvent.click(screen.getByRole("button", { name: PERM.SUBJECT_USER }));
+    await fill("alice@corp.example");
+    await userEvent.click(screen.getByRole("button", { name: DRIVES.MODE_RO }));
+    await allocate();
+    expect(upsertGrantMock).toHaveBeenCalledWith({
+      ...base,
+      subject_type: "user",
+      subject: "alice@corp.example",
+      writable_override: false,
+    });
   });
 
   // home_override is a POINTER on the wire, and the store writes the column

@@ -1310,7 +1310,7 @@ wardyn audit verify receipt.json --keys keys.json; echo $?
 
 - `wardyn audit receipt <event-id>...` does the same for named events. A row is receiptable once its checkpoint is signed, about a minute after it is written; `--wait` asks again until then (`409 audit_receipt_pending`; a row the chain never covered is `audit_receipt_unchained`).
 - A run's receipt is a page: at most 1,000 events, cut at that cap or at the first row not yet checkpointed. When it ends early the CLI names the next `--after-seq`. Explicit events past a cap get 413. Caps: 10 checkpoints carry their row hashes (at most 100,000 hashes in all), 500 more between them carry only the signed statement so the `prev` chain verifies, and an export page holds 1,000 checkpoints.
-- `wardyn audit checkpoints` downloads the signed checkpoints alone. `verify` reports that as "signature checked, inclusion not checked": it shows none was removed, not that a row is in the log. Only a receipt checks inclusion.
+- `wardyn audit checkpoints` downloads the signed checkpoints alone. `verify` reports that as "signature checked, inclusion not checked": it shows that each checkpoint in the file is signed and that none is missing between the first and the last, not that a row is in the log. It cannot show that a checkpoint was left off the start or the end of the file: compare the file's last checkpoint with a head you pinned earlier. Only a receipt checks inclusion.
 - Both commands need an administrator or `security_admin`. An administrator's receipt carries every field. A `security_admin` gets host detail withheld from some events; they stay linked into the signed list, but their content is unchecked, which is exit 3.
 - `verify` never fetches. Exit 0: every receipted row is what was signed. 1: a check failed, with the seq and reason. 2: bad usage, or an unreadable file or keys. 3: nothing failed but some events were withheld; the first line says how many. A complete verified report that could not be written exits 2. A failed check keeps exit 1, and withheld events keep exit 3.
 - A receipt that carries a run's policy rows also reports each stamped row's `policy_digest` as `linked` (a verified `run.policy.resolve` or `run.policy.generation` row in the bundle has matching policy content), `unlinked`, or `masked` (the row it would link to is host-masked); `unknown` stamps are never a mismatch. The match is by equal digest only. It does not prove the run was enforced under that policy.
@@ -1347,12 +1347,13 @@ This checks the signature, the two digests and so that each seq belongs to its r
 > - A checkpoint is evidence from the moment it is signed. Rows a database owner rewrote before it was signed are signed as rewritten; the off-box copy of earlier statements is the control.
 
 > [!WARNING]
-> **A break is permanent.**
+> **A break stays until its rows are dropped.**
 
 - The sweep stops at the first broken row and the log is append-only, so every later sweep reports that same
-  `broken_seq` forever — no repair, no "acknowledge" cursor.
-- `ok: false` is a one-way latch: treat the first occurrence as the incident and preserve the row range, because the
-  alert will not clear.
+  `broken_seq` while its partition is retained — no repair, no "acknowledge" cursor.
+- `ok: false` is not stored: each sweep walks the rows still retained. Treat the first occurrence as the incident and
+  preserve the row range at once. Once retention drops the partition that holds the break, a later sweep can
+  report `ok: true` over the history that is left, and that does not clear the incident.
 
 - **After the audit log was partitioned (0.8.6): what verify checks beyond the chain.**
   - The sweep runs in one repeatable-read snapshot and still re-hashes every retained row.
@@ -1580,7 +1581,7 @@ pending policy.
   - `audit_retention_drop(partition, digest, actor, actor_type)` removes a partition only if it is the oldest retained,
     - is closed (nothing can be appended to it any more),
     - is past the effective window,
-    - and holds no row of a run that is still live (a `PENDING`, `STARTING`, `RUNNING` or
+    - and holds no row of a run that is still live (a `QUEUED`, `PENDING`, `STARTING`, `RUNNING` or
       `WAITING_FOR_CONFIRMATION` run: revocation reads its `credential.mint` rows, and its provenance is its own audit
       trail).
   - It then recomputes the partition's digest and refuses unless it equals the one you supplied.
@@ -1931,9 +1932,11 @@ erases one person's retained records by explicit scope, in one audited act
    - A SCIM group removal revokes a person's API tokens only when the token's login-time group snapshot holds that
      `externalId` (compared in lower case).
    - It also takes that `externalId` (compared in lower case) out of the groups Wardyn recorded at the last sign-in of the person the SCIM user is bound to. A group whose `externalId` is blank takes every group out and marks the record partial. It does the same for their last token exchange through each portal. A running run whose owner held a component only through that group is then refused credentials at its next mint or redeem. Only the person's next sign-in, or their next exchange through that portal, adds a group back.
-   - If the app emits group names instead of object ids, no token matches: the removal cuts the person's browser
-     sessions only, their API tokens keep the removed group's grants until the next sign-in or
-     `WARDYN_ROLE_STAMP_TTL`, and `scim.group.member_remove` reports `tokens_revoked: 0`.
+   - If the app emits group names instead of object ids, a token whose login-time group snapshot is complete does not
+     match: the removal cuts the person's browser sessions, and that token keeps the removed group's grants until the
+     next sign-in or `WARDYN_ROLE_STAMP_TTL`. A token whose snapshot was truncated or never recorded is still revoked,
+     and a group whose `externalId` is blank matches every token of the person. `scim.group.member_remove`'s
+     `tokens_revoked` says how many were.
 6. Check a test user: suspend them from the provisioning job, then confirm a `scim.user.deactivate` row and a
    `person.deprovision` row in the audit log ([AUDIT-ACTIONS.md](AUDIT-ACTIONS.md)).
 
@@ -2001,7 +2004,7 @@ lose access now, do not wait for it:
 
 - **A stolen SCIM token is a deprovisioning weapon.**
   - It can suspend everyone, and a `DELETE` erases credentials at once; the purge delay does not apply to `DELETE`.
-  - HTTPS only, per-replica rate limiting, an audit row per write and rotation without downtime are the mitigations.
+  - HTTPS only, per-replica rate limiting, an audit row per SCIM user write and per group member removal, and rotation without downtime are the mitigations. A group create, a rename and a member add write no audit row ([AUDIT-ACTIONS.md](AUDIT-ACTIONS.md)).
   - Rate limits are per replica, so an HA install's effective limit is the per-replica limit times the replica count.
 - **Email recycling.**
   - For a person a sign-in has bound, an email alias widens the session cutoff only while no other principal holds
@@ -2103,7 +2106,7 @@ and, with `hmac_secret` set, `X-Wardyn-Signature`. Only these fields are ever se
 | `approval.id`, `approval.kind`, `approval.requested_at` | the approval |
 | `approval.sla_due_at` | when the next tier is due; omitted when no later tier is scheduled |
 | `run.id` | the run that raised it |
-| `profile.id`, `profile.name` | the run's governance profile, when it has one |
+| `unit.id`, `unit.name` | the run's governance unit, when it has one |
 | `requester.principal`, `requester.email` | the run's owner; omitted on a channel with `redact_requester` |
 | `recipients[]` | `{role, email}` for each `notify` target of the tier that resolved to an address |
 | `console_url` | `<console_url>/approvals`, when configured |
@@ -2175,8 +2178,8 @@ at tier 0. With `routes` set, the first route that matches an approval chooses i
 ```
 
 - A route matches on `kinds` (`credential`, `egress_domain`, `tool_call`, `credential_reauth`,
-  `push_content`) and `profiles` (governance profile **ids**, never names, so a rename cannot re-route).
-  The profile is the run's leaf profile as bound at dispatch. An absent key matches anything; no match
+  `push_content`) and `units` (governance unit **ids**, never names, so a rename cannot re-route).
+  The unit is the run's leaf unit as bound at dispatch. An absent key matches anything; no match
   means no notification.
 - A route has 1 to 5 tiers, and `after` (a duration such as `30m`) is zero or more and strictly ascending.
   - Every tier's rows are written when the approval is raised, due `after` past its request time, and a tier is sent
@@ -4364,6 +4367,7 @@ curl -fsS http://127.0.0.1:8080/healthz                  # or your WARDYN_UP_POR
 - There are no `down` migrations, so re-running an OLDER installer against a
   database a newer wardynd has already migrated is unsupported — and `install.sh`
   refuses it.
+- Installers already published compare major.minor.patch only, so they do not refuse installing a release candidate over the final release of the same version.
 - A downgrade is a refusal that writes nothing, so restore the dump
   onto the older version instead.
 - `wardyn --version` says what CLI you have and `/healthz`'s `version` field
@@ -4997,8 +5001,9 @@ $ kubectl -n wardyn logs deploy/wardyn | grep -c "applied migration"
 > **Take a dump first; the audit conversion is one-way.**
 
 - Upgrading needs Postgres 13 or newer:
-  `0107_pg13_floor` refuses an older server by name and records nothing, so the database stays as the previous
-  release left it.
+  `0107_pg13_floor` refuses an older server by name. Migrations commit one file at a time, so on an upgrade that
+  skips releases the files numbered before it commit first, and the previous release then will not start against
+  them. Check the server (`SELECT version();`) and take a dump before you upgrade.
 - The default path is already a stopped-writer path.
 - The chart's `Recreate` strategy tears the old pod down, which
   releases its single-instance lock, before the new pod starts and migrates; compose does the same with
@@ -5017,8 +5022,9 @@ kubectl -n wardyn scale deploy/wardyn --replicas=0
 #    Values that pin image.digest: run it from ghcr.io/cjohnstoniv/wardynd@<new-digest>,
 #    the digest verified as above.
 # 3. Upgrade the release; the new pod finds nothing left to migrate. Values that
-#    pin image.digest add --set image.digest=<new-digest>, the digest step 2 ran.
-helm -n wardyn upgrade wardyn ./deploy/helm/wardyn -f your-values.yaml --set image.tag=<new-tag> --wait --timeout 5m
+#    pin image.digest must pass the digest step 2 ran, or the old digest still wins:
+helm -n wardyn upgrade wardyn ./deploy/helm/wardyn -f your-values.yaml --set image.tag=<new-tag> --set image.digest=<new-digest> --wait --timeout 5m
+#    Values that pin no digest drop --set image.digest.
 ```
 
 - `-migrate-only` exits `0` after migrating, `1` when the migration fails (or no database is configured), and `3`
@@ -6268,8 +6274,9 @@ What the switch needs, and refuses to render or boot without:
   in-process goroutine blocked on `Runner.Wait`
   ([`internal/api/runs_dispatch.go`](../internal/api/runs_dispatch.go)), but it refreshes a Postgres lease every 30s and
   every replica sweeps for stale leases every 60s, so a run orphaned by a pod that
-  never comes back is adopted by any live replica within **90–150 s** instead of
-  stranding forever — real latency, not instant, and slower than the same-pod
+  never comes back is adopted by one live replica that can serve it, usually within **90–150 s**: a stale lease
+  is claimed by the next sweep, and a runner's run only by the replica that holds that runner's session, so it
+  waits while no replica holds one — real latency, not instant, and slower than the same-pod
   restart case `ReconcileOnBoot` handles alone); **session recordings** (migration
   0028 — the process default is the Postgres-backed `pg` store, readable from any
   replica; `WARDYN_RECORDING_STORE=fs` still selects the old per-pod directory); and

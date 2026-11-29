@@ -970,6 +970,9 @@ type GovernanceCheckResult struct {
 	Contexts    []GovernanceCheckContext      `json:"contexts"`
 	Dormant     []GovernanceDormantMembership `json:"dormant"`
 	Effective   *GovernanceEffectiveWalls     `json:"effective"`
+	// PortalPinsNotIncluded is true when a previewed subject is an issuer portal's person: the answer
+	// leaves out the portal's unit pin, so a run through the portal may land elsewhere.
+	PortalPinsNotIncluded bool `json:"portal_pins_not_included,omitempty"`
 }
 
 // CheckGovernance answers which units a person with req's claims may run in,

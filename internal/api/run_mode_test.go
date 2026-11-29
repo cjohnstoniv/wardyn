@@ -745,7 +745,8 @@ func TestBackgroundExecIsTheDoorsThirdException(t *testing.T) {
 	}
 	for name, want := range map[string][]string{
 		// handleAttachForward refuses a background run first; attachForwardRecheck re-reads the run it opened.
-		"liveRunForExec": {"attachForwardRecheck", "execFreshRun", "handleAttachForward", "sshFreshRun", "startFresh"},
+		"liveRunForExec": {"attachForwardRecheck", "execFreshRun", "handleAttachForward", "sshFreshRun"},
+		"liveRunRead":    {"liveRunForExec", "startFresh"},
 		"execFreshRun":   {"handleRunExec"},
 	} {
 		if got := callers(name); !slices.Equal(got, want) {

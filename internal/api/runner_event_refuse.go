@@ -54,7 +54,7 @@ type runnerEventRefusals struct {
 func (r *runnerEventRefusals) allowWorkload(runnerID uuid.UUID, now time.Time) bool {
 	r.mu.Lock()
 	if r.workloads == nil {
-		r.workloads = &principalLimiter{rate: workloadEventRatePerSec, burst: workloadEventBurst, max: workloadEventMaxRunners}
+		r.workloads = &principalLimiter{rate: workloadEventRatePerSec, burst: workloadEventBurst, max: workloadEventMaxRunners, authenticated: true}
 	}
 	l := r.workloads
 	r.mu.Unlock()

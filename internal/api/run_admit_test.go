@@ -12,6 +12,7 @@ import (
 	"go/token"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -418,7 +419,7 @@ func TestAbortQueuedRun_AFailedKillIsTriedAgain(t *testing.T) {
 
 // TestStartFresh_AHungLastReadFreesTheStartLock: a start's last read of the run under its start lock runs on the
 // start's context, which may have no deadline (an SSH channel, a request). A read that never answers ends at
-// uiDesktopRecheckWait: the start is refused as a failed read, nothing is started, and the run's start lock is free,
+// uiDesktopRecheckWait: the start fails as a failed read, not a refusal, nothing is started, and the run's start lock is free,
 // so an end of the run does not wait out the fence. Catches: the read on the hold's own context.
 func TestStartFresh_AHungLastReadFreesTheStartLock(t *testing.T) {
 	f := newPauseFixture(t, time.Minute)
@@ -441,14 +442,73 @@ func TestStartFresh_AHungLastReadFreesTheStartLock(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("a start whose last read never answers held the run's start lock past its bound")
 	}
-	if err == nil || err.Error() != execLiveRunWords.notFound || started.Load() {
-		t.Fatalf("start = %v, started %v; want refused unstarted as a failed read (%q)", err, started.Load(), execLiveRunWords.notFound)
+	if err == nil || errors.As(err, new(startRefused)) || !errors.Is(err, errStartReadFailed) || errors.Is(err, runner.ErrSandboxGone) || started.Load() {
+		t.Fatalf("start = %v, started %v; want a failed read (not a refusal), unstarted", err, started.Load())
 	}
 	_, release, ok, lerr := f.srv.locker().TryLock(context.Background(), runStartKey(f.run.ID))
 	if lerr != nil || !ok {
 		t.Fatalf("the run's start lock is still held after the refused start (ok %v, err %v)", ok, lerr)
 	}
 	release()
+}
+
+// failGetPauseStore is pauseStore whose run read answers err.
+type failGetPauseStore struct {
+	*pauseStore
+	err error
+}
+
+func (s *failGetPauseStore) GetRun(context.Context, uuid.UUID) (types.AgentRun, error) {
+	return types.AgentRun{}, s.err
+}
+
+// TestStartFresh_AFailedLastReadIsNotARefusal: a last read of the run that fails is not read as the run gone: the
+// start fails with the read's own error, nothing is started, and the start lock is free. A run the store does not
+// hold is still refused in the door's words.
+func TestStartFresh_AFailedLastReadIsNotARefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		err         error
+		wantRefused bool
+	}{
+		{"a failed read", errors.New("database down"), false},
+		{"a missing run", store.ErrNotFound, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPauseFixture(t, time.Minute)
+			f.srv.cfg.Store = &failGetPauseStore{f.st, tc.err}
+			var started atomic.Bool
+			_, err := startFresh(f.srv, context.Background(), f.run.ID, execLiveRunWords, execStartBudget, func(context.Context, types.AgentRun) (int, error) {
+				started.Store(true)
+				return 0, nil
+			}, func(int) {})
+			if err == nil || started.Load() {
+				t.Fatalf("start = %v, started %v; want an error, unstarted", err, started.Load())
+			}
+			if refused := errors.As(err, new(startRefused)); refused != tc.wantRefused {
+				t.Errorf("start = %v: refused %v, want %v", err, refused, tc.wantRefused)
+			}
+			if gone := errors.Is(err, runner.ErrSandboxGone); gone != tc.wantRefused {
+				t.Errorf("start = %v: reads as the sandbox gone %v, want %v", err, gone, tc.wantRefused)
+			}
+			if failed := errors.Is(err, errStartReadFailed); failed == tc.wantRefused {
+				t.Errorf("start = %v: reads as a failed read %v, want %v", err, failed, !tc.wantRefused)
+			}
+			if !tc.wantRefused {
+				if msg := sshExecStreamErrorMessage(err); strings.Contains(msg, "database down") || startCut(err) == false {
+					t.Errorf("an SSH client reads %q (cut %v), want the fixed sentence with no store text, read as a cut", msg, startCut(err))
+				}
+			}
+			if tc.wantRefused && err.Error() != execLiveRunWords.notFound {
+				t.Errorf("a missing run answers %q, want %q", err, execLiveRunWords.notFound)
+			}
+			_, release, ok, lerr := f.srv.locker().TryLock(context.Background(), runStartKey(f.run.ID))
+			if lerr != nil || !ok {
+				t.Fatalf("the run's start lock is still held after the failed start (ok %v, err %v)", ok, lerr)
+			}
+			release()
+		})
+	}
 }
 
 // runEndWrites are the store writes that end a RUNNING run or mark it kept, called from internal/api and

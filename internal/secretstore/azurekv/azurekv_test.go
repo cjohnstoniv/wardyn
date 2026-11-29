@@ -530,11 +530,51 @@ func TestPut_DisableFailureIsRowNotWritten(t *testing.T) {
 		}
 	}
 	f.mu.Unlock()
-	if _, err := s.Put(ctx, "", "k", ref, []byte("new"), false); !errors.Is(err, secretstore.ErrRowNotWritten) {
+	partial, err := s.Put(ctx, "", "k", ref, []byte("new"), false)
+	if !errors.Is(err, secretstore.ErrRowNotWritten) {
 		t.Fatalf("Put with the disable refused = %v; want ErrRowNotWritten", err)
+	}
+	if partial == "" {
+		t.Fatal("Put with the disable refused returned no ref; the caller cannot say which object serves the value")
 	}
 	if v, err := s.Get(ctx, "", "k", ref); err != nil || string(v) != "new" {
 		t.Fatalf("Get through the unchanged row = (%q, %v); want the new value", v, err)
+	}
+	next, err := s.Put(ctx, "", "k", partial, []byte("newer"), false)
+	if err != nil || secretstore.RefObject(next) != secretstore.RefObject(partial) {
+		t.Fatalf("following Put = (%q, %v); want the object %q the partial save named", next, err, secretstore.RefObject(partial))
+	}
+}
+
+// Once the vault has accepted the new version, the caller's context ending
+// must not stop the earlier version from being disabled.
+func TestPut_RetirementOutlivesTheCallersCancel(t *testing.T) {
+	f := newFakeKV(t)
+	s := newFakeStore(t, f)
+	ctx := t.Context()
+	ref, err := s.Put(ctx, "", "k", "", []byte("old"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	f.mu.Lock()
+	f.after = func(r *http.Request) { // the first PATCH, before its reply
+		if r.Method == http.MethodPatch {
+			f.mu.Lock()
+			f.after = nil
+			f.mu.Unlock()
+			cancel()
+		}
+	}
+	f.mu.Unlock()
+	next, err := s.Put(cctx, "", "k", ref, []byte("new"), false)
+	if err != nil || next == "" {
+		t.Fatalf("Put whose context ended during the retirement = (%q, %v); want the ref and no error", next, err)
+	}
+	sn, _, _, _ := s.parse("", "k", next)
+	if enabled, total := f.liveVersions(sn); enabled != 1 || total != 2 {
+		t.Fatalf("versions: %d enabled of %d; want 1 of 2", enabled, total)
 	}
 }
 

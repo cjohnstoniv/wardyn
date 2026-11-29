@@ -53,9 +53,10 @@ var (
 	}
 	decisionRecordSeconds = histogramSpec{
 		name: "wardyn_egress_decision_record_seconds",
-		help: "Time from a run's proxy taking a request to wardynd recording its egress decision, by decision, for " +
-			"proxies that post to wardynd directly (a runner's spooled rows are not counted). A held request's wait " +
-			"for its approval is included. Clocks that disagree read as 0.",
+		help: "Time from a run's proxy taking a request to wardynd saving its egress decision row (written to the " +
+			"audit log, or kept in the audit spool to be written later), by decision, for proxies that post to wardynd " +
+			"directly (a runner's spooled rows are not counted). A decision whose row could not be saved is not " +
+			"counted. A held request's wait for its approval is included. Clocks that disagree read as 0.",
 		label:   "decision",
 		buckets: []float64{0.01, 0.05, 0.25, 1, 5, 30, 120},
 		values:  []string{string(egress.Allow), string(egress.Deny), string(egress.Pending)},
@@ -129,10 +130,10 @@ func (m *metrics) runStarted(created, dispatched, createStart, createEnd, runnin
 	h.observe(s, startPhaseTotal, running.Sub(created))
 }
 
-// decisionRecorded records one egress decision row's time from the proxy's request stamp to its record. A row with
-// no stamp, or a decision outside the closed set, is not counted.
-func (m *metrics) decisionRecorded(d egress.Decision, taken, recorded time.Time) {
-	if taken.IsZero() || !slices.Contains(decisionRecordSeconds.values, string(d)) {
+// decisionRecorded records one egress decision row's time from the proxy's request stamp to its record. A row that
+// was not kept, a row with no stamp, or a decision outside the closed set, is not counted.
+func (m *metrics) decisionRecorded(kept bool, d egress.Decision, taken, recorded time.Time) {
+	if !kept || taken.IsZero() || !slices.Contains(decisionRecordSeconds.values, string(d)) {
 		return
 	}
 	m.latency.decisionRecord.observe(&decisionRecordSeconds, string(d), recorded.Sub(taken))
@@ -151,11 +152,14 @@ func (m *metrics) writeLatency(w io.Writer) {
 func (s *Server) timeRoute(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
+		// In a defer, so a request whose handler panicked is timed too, ErrAbortHandler's re-panic included.
+		defer func() {
+			route := "unmatched"
+			if rctx := chi.RouteContext(r.Context()); rctx != nil && rctx.RoutePattern() != "" {
+				route = rctx.RoutePattern()
+			}
+			s.metrics.latency.route.observe(&routeSeconds, route, time.Since(start))
+		}()
 		next.ServeHTTP(w, r)
-		route := "unmatched"
-		if rctx := chi.RouteContext(r.Context()); rctx != nil && rctx.RoutePattern() != "" {
-			route = rctx.RoutePattern()
-		}
-		s.metrics.latency.route.observe(&routeSeconds, route, time.Since(start))
 	})
 }

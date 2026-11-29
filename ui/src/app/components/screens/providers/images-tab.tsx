@@ -33,6 +33,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import {
   AvailabilityControl,
   AvailabilityDraft,
+  AvailabilityHeldError,
   AvailabilityUserTypes,
   writeAvailability,
   type AvailabilityDraftValue,
@@ -243,7 +244,7 @@ function AddImageDialog({
   const [draft, setDraft] = React.useState<AvailabilityDraftValue>(START);
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
-  const [partial, setPartial] = React.useState<{ entry: BaseImageEntry; message: string } | null>(null);
+  const [partial, setPartial] = React.useState<{ entry: BaseImageEntry; message: string; held: boolean } | null>(null);
   const { showSpinner } = useDeferredBusy(saving);
 
   React.useEffect(() => {
@@ -277,7 +278,7 @@ function AddImageDialog({
       await writeAvailability("image", entry.image, draft, person);
       onOpenChange(false);
     } catch (e) {
-      setPartial({ entry, message: getErrorMessage(e) });
+      setPartial({ entry, message: getErrorMessage(e), held: e instanceof AvailabilityHeldError });
     } finally {
       setSaving(false);
       onAdded();
@@ -298,9 +299,9 @@ function AddImageDialog({
         {partial ? (
           <div className="space-y-4">
             <div className="flex flex-col gap-1 rounded-lg bg-danger-subtle p-3 text-body text-danger">
-              <b className="font-semibold">{AVAILABILITY.CREATE_PARTIAL_TITLE}</b>
+              <b className="font-semibold">{partial.held ? AVAILABILITY.CREATE_HELD_TITLE : AVAILABILITY.CREATE_PARTIAL_TITLE}</b>
               <span>{partial.message}</span>
-              <span>{AVAILABILITY.CREATE_PARTIAL_IMAGE}</span>
+              <span>{partial.held ? AVAILABILITY.CREATE_HELD_IMAGE : AVAILABILITY.CREATE_PARTIAL_IMAGE}</span>
             </div>
             <div className="border-t border-border pt-4">
               <AvailabilityControl kind="image" value={partial.entry.image} adminsOnly />

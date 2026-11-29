@@ -62,6 +62,9 @@ type CLISignInConfig struct {
 	// SessionTTL and SessionIdle are WARDYN_CLI_SESSION_TTL and WARDYN_CLI_SESSION_IDLE; zero is the
 	// default. Boot bounds them (MinCLISessionTTL..MaxCLISessionTTL, idle at most the TTL).
 	SessionTTL, SessionIdle time.Duration
+	// RequireCode is WARDYN_CLI_SIGN_IN_REQUIRE_CODE: approving needs the code the terminal shows typed on the page,
+	// which then does not show it. Off by default in 0.10.x.
+	RequireCode bool
 	// Origin is the organisation URL a device proof signs (types.CLIProofMessage): the SSO redirect
 	// URL's scheme, host and base path, which is where the CLI signed in.
 	Origin string
@@ -158,6 +161,31 @@ func newUserCode() string {
 		out = append(out, userCodeAlphabet[int(c)%len(userCodeAlphabet)])
 	}
 	return string(out)
+}
+
+// normUserCode is a typed code in the form newUserCode makes: upper case, without spaces or hyphens.
+func normUserCode(code string) string {
+	return strings.ToUpper(strings.NewReplacer(" ", "", "-", "").Replace(code))
+}
+
+// cliUserCodeTyped is WARDYN_CLI_SIGN_IN_REQUIRE_CODE's check on the approve call: the body carries the code the
+// terminal shows, and it matches si's. False after writing the 400; the sign-in stays pending.
+func (s *Server) cliUserCodeTyped(w http.ResponseWriter, r *http.Request, si store.CLISignIn) bool {
+	var req types.CLISignInApproveRequest
+	if r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0 && !decodeStrict(w, r, &req) {
+		return false
+	}
+	typed := normUserCode(req.UserCode)
+	if typed == "" {
+		writeErrorReason(w, http.StatusBadRequest, reasonCLISignInInvalidRequest, "type the code your terminal shows to approve this sign-in")
+		return false
+	}
+	if subtle.ConstantTimeCompare([]byte(typed), []byte(normUserCode(si.UserCode))) != 1 {
+		writeErrorReason(w, http.StatusBadRequest, reasonCLISignInInvalidRequest,
+			"that code does not match the one your terminal shows: check it and try again")
+		return false
+	}
+	return true
 }
 
 // cliSignInRequestRefusal is the 400 sentence for a malformed create body, by field.
@@ -284,7 +312,12 @@ func (s *Server) handleGetCLISignIn(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := s.cfg.CLISignIn
 	approver := requestAddress(r)
-	writeJSON(w, http.StatusOK, types.CLISignInView{ID: si.ID, Machine: si.Machine, UserCode: si.UserCode, Mode: si.Mode,
+	// With the code check on the page does not show the code: the person types the one the terminal shows.
+	userCode := si.UserCode
+	if cfg.RequireCode {
+		userCode = ""
+	}
+	writeJSON(w, http.StatusOK, types.CLISignInView{ID: si.ID, Machine: si.Machine, UserCode: userCode, Mode: si.Mode,
 		Store: si.Store, Admin: si.Admin, RequestAddress: si.RequestAddr, ApproverAddress: approver,
 		AddressMatch: si.RequestAddr == approver, CreatedAt: si.CreatedAt, ExpiresAt: si.ExpiresAt,
 		SessionTTLSeconds: int64(cfg.sessionTTL(si.Store) / time.Second), SessionIdleSeconds: int64(cfg.sessionIdle(si.Store) / time.Second),
@@ -301,6 +334,9 @@ func (s *Server) handleApproveCLISignIn(w http.ResponseWriter, r *http.Request) 
 	}
 	si, ok := s.pendingCLISignIn(w, r)
 	if !ok {
+		return
+	}
+	if s.cfg.CLISignIn.RequireCode && !s.cliUserCodeTyped(w, r, si) {
 		return
 	}
 	ctx := r.Context()
@@ -349,7 +385,7 @@ func (s *Server) cliAdminSessionOK(w http.ResponseWriter, r *http.Request, si st
 		writeServerError(w, r, "read cli session", err)
 		return false
 	}
-	if err != nil || sess.EndedAt != nil || !s.cfg.Now().Before(sess.ExpiresAt) || sess.Identity.Principal != sub ||
+	if err != nil || s.cliSessionEnded(sess, s.cfg.Now()) != "" || sess.Identity.Principal != sub ||
 		subtle.ConstantTimeCompare(sess.PublicKey, si.PublicKey) != 1 {
 		writeErrorReason(w, http.StatusConflict, reasonCLIAdminNeedsSession,
 			"admin access needs a live CLI sign-in of yours on that computer: run wardyn login there first")

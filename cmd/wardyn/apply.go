@@ -344,6 +344,7 @@ func workloadDiffCmd(client clientFn) *cobra.Command {
 		},
 	}
 	fileFlag(cmd, &file)
+	usageExitsTwo(cmd)
 	return cmd
 }
 

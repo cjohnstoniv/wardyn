@@ -594,7 +594,14 @@ phase_publish() {
   else
     nightly_fresh "$nrun" || die "refusing to push $RB: the nightly went stale"
     git merge-base --is-ancestor "origin/$RB" "$sha" || die "$RB moved: origin/$RB is not an ancestor of ${sha:0:12}. Prepare the candidate again"
-    git push origin "$sha:refs/heads/$RB" || die "the push to $RB was rejected: it moved. Nothing is forced"
+    # A refused push is a move only when git says so: a pre-push hook, a branch rule or a server hook refuses it too,
+    # and prints why just above.
+    if ! perr="$(git push origin "$sha:refs/heads/$RB" 2>&1)"; then
+      printf '%s\n' "$perr" >&2
+      grep -qE '\((non-fast-forward|fetch first)\)' <<<"$perr" && die "the push to $RB was rejected: it moved. Nothing is forced"
+      die "the push to $RB was refused, and not because it moved: git's output above says why (a pre-push hook, a branch protection rule or a server hook). Running this again fails the same way until that is fixed. Nothing is forced"
+    fi
+    printf '%s\n' "$perr" >&2
     finish ok
   fi
 

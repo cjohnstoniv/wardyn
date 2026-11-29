@@ -441,7 +441,7 @@ export function SetupScreen({
     return providersApi
       .getWorkspaceProviders()
       .then(({ providers }) => setProviderCount((providers.git ?? []).filter((r) => !r.disabled).length))
-      .catch(() => setProviderCount(0));
+      .catch(() => {}); // a failed read keeps the last count: unknown is not zero
   }, [adminReads]);
 
   // R-09: the last host_proxy payload this screen has seen, serialized. The
