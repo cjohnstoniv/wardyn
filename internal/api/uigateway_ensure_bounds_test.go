@@ -41,11 +41,11 @@ func (r ctxBoundRunner) ExecStream(ctx context.Context, ref string, spec runner.
 
 // TestUIGateway_AWaiterProbesWithItsOwnBound: a connection that waited on another's probe, which then failed,
 // runs its own probe under a fresh bound, and answers with its launcher's message, not that the other
-// connection's start did not finish in time. The first probe holds 250 ms of a 300 ms bound, so the waiter's
-// 100 ms probe fits only if the wait is not taken from it.
+// connection's start did not finish in time. Each probe holds 1.2 s of a 2 s bound, so the waiter's
+// probe fits only if the wait is not taken from it (2.4 s > 2 s), and under -race it still has 0.8 s to spare.
 func TestUIGateway_AWaiterProbesWithItsOwnBound(t *testing.T) {
 	prev := uiEnsureTimeout
-	uiEnsureTimeout = 300 * time.Millisecond
+	uiEnsureTimeout = 2 * time.Second
 	t.Cleanup(func() { uiEnsureTimeout = prev })
 
 	h := newUIHarness(t, okBackend())
@@ -57,9 +57,9 @@ func TestUIGateway_AWaiterProbesWithItsOwnBound(t *testing.T) {
 		if spec.Argv[0] != "sh" {
 			return inner(spec)
 		}
-		wait, code := 100*time.Millisecond, 4 // the waiter's own probe: the launcher ran and nothing listened
+		wait, code := 1200*time.Millisecond, 4 // the waiter's own probe: the launcher ran and nothing listened
 		if probes.Add(1) == 1 {
-			wait, code = 250*time.Millisecond, 3 // the first connection's probe: it fails after a slow answer
+			wait, code = 1200*time.Millisecond, 3 // the first connection's probe: it fails after a slow answer
 			close(firstRunning)
 		}
 		return &runner.ExecSession{Wait: func() (int, error) { time.Sleep(wait); return code, nil }}, nil
