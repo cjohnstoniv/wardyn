@@ -21,13 +21,14 @@ import {
 } from "three";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Tone } from "../../walls-model";
-import { type MaterialUse, materialFor, setWallsMotion, WALLS_MOTION, WALLS_PALETTE, WALLS_SCENE, WALLS_TIME } from "../materials";
+import { type MaterialUse, materialFor, setWallsMotion, tickWallsTime, WALLS_MOTION, WALLS_PALETTE, WALLS_SCENE, WALLS_TIME } from "../materials";
 import { GLASS_FRAGMENT, GLASS_VERTEX } from "./fresnel";
 import { GROUND_FRAGMENT, GROUND_VERTEX } from "./grid";
 import { PLINTH_FRAGMENT, SLIT_FRAGMENT, SLIT_FRAGMENT_PARS, SLIT_VERTEX, SLIT_VERTEX_PARS, type SlitUniforms } from "./windows";
 
 const TONES: Tone[] = ["primary", "cyan", "danger", "warning", "muted", "border", "violet", "info", "foreground"];
 const USES: MaterialUse[] = ["solid", "line", "glow", "glass", "slits", "plinth", "ground"];
+const SHADED = ["glass", "slits", "plinth", "ground"] as const;
 const SOURCES: Record<string, string> = { GLASS_VERTEX, GLASS_FRAGMENT, GROUND_VERTEX, GROUND_FRAGMENT, SLIT_VERTEX_PARS, SLIT_VERTEX, SLIT_FRAGMENT_PARS, SLIT_FRAGMENT, PLINTH_FRAGMENT };
 
 const count = (s: string, part: string): number => s.split(part).length - 1;
@@ -130,6 +131,7 @@ describe("walls shaders", () => {
     vi.spyOn(performance, "now").mockImplementation(() => now);
     const glass = materialFor("primary", "glass") as ShaderMaterial;
     const slits = materialFor("foreground", "slits");
+    for (const tone of TONES) for (const use of SHADED) expect(materialFor(tone, use).onBeforeRender, `${tone} ${use}`).toBe(tickWallsTime);
     const tick = (m: Material) => (m.onBeforeRender as () => void)();
     tick(glass);
     let before = WALLS_TIME.value;
@@ -165,12 +167,11 @@ describe("walls shaders", () => {
     const TWO_PI = 6.2832;
     let hits = 0;
     for (const [name, src] of Object.entries(SOURCES)) {
-      for (const arg of sinArgs(src)) {
-        for (const [, k] of arg.matchAll(/uTime\s*\*\s*([\w.]+)/g)) {
-          hits++;
-          if (k === "uRate") continue;
-          expect(Number(k), `${name} ${arg}`).toBeLessThanOrEqual(TWO_PI);
-        }
+      for (const arg of sinArgs(src).filter((a) => a.includes("uTime"))) {
+        const k = /^\s*uTime \* (uRate|[0-9.]+) \+ \w+\s*$/.exec(arg)?.[1];
+        expect(k, `${name} sin(${arg})`).toBeDefined();
+        hits++;
+        if (k !== "uRate") expect(Number(k), `${name} ${arg}`).toBeLessThanOrEqual(TWO_PI);
       }
     }
     expect(hits).toBeGreaterThan(0);
@@ -183,5 +184,28 @@ describe("walls shaders", () => {
     const m = materialFor("cyan", "solid");
     expect(m).toBeInstanceOf(MeshBasicMaterial);
     expect((m as MeshBasicMaterial).color.equals(new Color(WALLS_PALETTE.cyan))).toBe(true);
+  });
+
+  it("walls shaders 9: the uniforms and parameters are the look recipe's", () => {
+    for (const tone of TONES) {
+      const u = (materialFor(tone, "glass") as ShaderMaterial).uniforms;
+      expect(u.uColor.value.equals(new Color(WALLS_PALETTE[tone]).multiplyScalar(1.6)), tone).toBe(true);
+      expect(u.uBase.value, tone).toBe(0.05);
+      expect(u.uPatAmt.value, tone).toBe(0.16);
+      expect([u.uRepeat.value.x, u.uRepeat.value.y], tone).toEqual([90, 2]);
+      const amp = tone === "foreground" ? 0.22 : tone === "warning" ? 0.25 : 0;
+      expect(slitOf(materialFor(tone, "slits")).uAmp.value, tone).toBe(amp);
+      const plinth = materialFor(tone, "plinth") as MeshStandardMaterial;
+      expect(slitOf(plinth).uSlit.value.equals(new Color(WALLS_SCENE.grid)), tone).toBe(true);
+      expect(slitOf(plinth).uAmp.value, tone).toBe(0);
+      expect(plinth.color.equals(new Color(WALLS_SCENE.plinth)), tone).toBe(true);
+      expect(plinth.roughness, tone).toBe(0.85);
+      expect(plinth.metalness, tone).toBe(0.1);
+      const ground = materialFor(tone, "ground") as ShaderMaterial;
+      expect(ground.fog, tone).toBe(true);
+      expect(ground.uniforms.uBase.value.equals(new Color(WALLS_SCENE.ground)), tone).toBe(true);
+      expect(ground.uniforms.uLine.value.equals(new Color(WALLS_SCENE.grid)), tone).toBe(true);
+      expect(ground.uniforms.uGlow.value.equals(new Color(WALLS_PALETTE.primary)), tone).toBe(true);
+    }
   });
 });
