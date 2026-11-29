@@ -148,7 +148,7 @@ export function RunTables({ scene, selectedId, onSelect }: RunTablesProps) {
   const byId = new Map(sceneNodes(scene).map((n) => [n.id, n]));
   const nameOf = (id: string | undefined): string => {
     if (!id) return C.NO_VALUE;
-    if (id === DOOR_ID) return C.EXIT_DOOR;
+    if (id === DOOR_ID) return C.EXIT_DOOR[scene.run.door];
     return byId.get(id)?.label ?? C.NO_VALUE;
   };
   const row = (n: SceneNode, cells: ReactNode) => (

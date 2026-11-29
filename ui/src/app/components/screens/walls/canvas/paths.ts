@@ -99,7 +99,7 @@ export function sceneLayout(scene: RunScene): SceneLayout {
     const room = new Vector3(sx * 0.5, door.y, ROOM_FRONT);
     const atDoor = new Vector3(sx, door.y, door.z);
     const out = new Vector3(sx, PATH_Y, corridorZ);
-    const fan = !!w.tags?.includes(C.MAY_GO_HERE);
+    const fan = !!w.tags?.some((t) => t === C.MAY_GO_HERE || t === C.MAY_GO_HERE_ALLOW_ALL);
     const target = w.to && w.to !== DOOR_ID ? nodes.get(w.to) : undefined;
     const via = w.via ? nodes.get(w.via) : undefined;
     let points: Vector3[];
