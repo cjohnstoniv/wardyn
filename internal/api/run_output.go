@@ -377,14 +377,9 @@ func (s *Server) handleRunOutput(w http.ResponseWriter, r *http.Request) {
 	if s.refuseDataOutReader(w, r, run, "output", dataOutKeepsOutputMsg, s.isSecurityOperator(r.Context())) {
 		return
 	}
-	limit := s.cfg.RunOutputTailBytes
-	if v := r.URL.Query().Get("tail"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n <= 0 {
-			writeErrorReason(w, http.StatusBadRequest, reasonRunOutputTailInvalid, "tail must be a positive number of bytes")
-			return
-		}
-		limit = min(n, s.cfg.RunOutputTailBytes)
+	limit, ok := s.runOutputTailLimit(w, r)
+	if !ok {
+		return
 	}
 	row, found, err := s.readStoredRunOutput(r.Context(), id)
 	switch {
@@ -460,24 +455,48 @@ func (s *Server) handleRunOutput(w http.ResponseWriter, r *http.Request) {
 	if (!run.State.IsTerminal() || s.tailUnsealed(id)) && s.refuseUncovered(w, r, id, "runs.output") {
 		return
 	}
-	v, kept := s.readExecOutput(id, limit, run.State.IsTerminal())
-	// No tail in this process: the replica that holds it has been writing it to run_output_chunks.
-	if !kept && s.readSharedOutput(w, r, run, limit) {
-		return
-	}
-	if kept {
-		if v.expired {
-			writeErrorReason(w, http.StatusGone, reasonRunOutputExpired,
-				"this run's output has expired: it is kept for WARDYN_EXEC_OUTPUT_TAIL_TTL after the run's last output")
-			return
-		}
-		s.writeRunOutput(w, r, id, runOutputResponse{
-			Output: string(v.out), Truncated: v.truncated, Complete: v.complete, Source: "stdout", Incomplete: v.incomplete,
-			MaskScope: s.liveMaskScope(v.uncovered),
-		})
+	if s.serveLiveOutput(w, r, id, run, limit) {
 		return
 	}
 	s.refuseNoRunOutput(w, r, run, row, found, reader)
+}
+
+// runOutputTailLimit is the byte limit of a run output read: the configured tail, or the request's smaller
+// ?tail=. ok is false once a ?tail= that is not a positive number has been answered 400.
+func (s *Server) runOutputTailLimit(w http.ResponseWriter, r *http.Request) (limit int, ok bool) {
+	limit = s.cfg.RunOutputTailBytes
+	if v := r.URL.Query().Get("tail"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			writeErrorReason(w, http.StatusBadRequest, reasonRunOutputTailInvalid, "tail must be a positive number of bytes")
+			return 0, false
+		}
+		limit = min(n, s.cfg.RunOutputTailBytes)
+	}
+	return limit, true
+}
+
+// serveLiveOutput answers a read from the tail this process holds, or from the chunks another replica
+// has written, and reports whether it answered; an expired tail is answered 410.
+func (s *Server) serveLiveOutput(w http.ResponseWriter, r *http.Request, id uuid.UUID, run types.AgentRun, limit int) bool {
+	v, kept := s.readExecOutput(id, limit, run.State.IsTerminal())
+	// No tail in this process: the replica that holds it has been writing it to run_output_chunks.
+	if !kept && s.readSharedOutput(w, r, run, limit) {
+		return true
+	}
+	if !kept {
+		return false
+	}
+	if v.expired {
+		writeErrorReason(w, http.StatusGone, reasonRunOutputExpired,
+			"this run's output has expired: it is kept for WARDYN_EXEC_OUTPUT_TAIL_TTL after the run's last output")
+		return true
+	}
+	s.writeRunOutput(w, r, id, runOutputResponse{
+		Output: string(v.out), Truncated: v.truncated, Complete: v.complete, Source: "stdout", Incomplete: v.incomplete,
+		MaskScope: s.liveMaskScope(v.uncovered),
+	})
+	return true
 }
 
 // auditRunOutputRead is an operator's read of another person's terminal text through a run's output: the
