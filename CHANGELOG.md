@@ -11,6 +11,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+## [0.11.0-rc.7] — 2026-11-29
+
 ### Added
 
 - The AI assistant drafts runs, unit changes and templates from a chat, and explains a change waiting for approval, using each person's own model credential when the provider takes one (#1993).
