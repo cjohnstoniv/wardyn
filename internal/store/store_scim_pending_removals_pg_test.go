@@ -27,6 +27,12 @@ func TestPG_PendingGroupRemovals_ADeletedGroupsRowIsListedForAnyIssuer(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A second group stays stored throughout, with a foreign person's removal of its own: the deleted group's
+	// rows are listed because that group is gone, not because some group is, and this one is never listed.
+	other, err := st.CreateScimGroup(ctx, "ops", "Operations", now)
+	if err != nil {
+		t.Fatal(err)
+	}
 	// The ids sort foreign issuer, foreign tenant, own.
 	fIssuer := uuid.MustParse("00000000-0000-4000-8000-000000000001")
 	fTenant := uuid.MustParse("00000000-0000-4000-8000-000000000002")
@@ -50,6 +56,19 @@ func TestPG_PendingGroupRemovals_ADeletedGroupsRowIsListedForAnyIssuer(t *testin
 			if err := st.FinishDeprovisionJob(ctx, p.id, store.JobKindGroupRemove, store.JobKey{Step: step, Target: grp.ID.String()}, nil); err != nil {
 				t.Fatal(err)
 			}
+		}
+	}
+	otherPerson := uuid.MustParse("00000000-0000-4000-8000-000000000003")
+	if _, err := pool.Exec(ctx, `INSERT INTO principal_identities (id, principal, issuer, tenant_id, email_lower) VALUES ($1, $2, $3, $4, $5)`,
+		otherPerson, "sub-op", "https://idp.other.example", tenant, "sub-op@corp.example"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.StartGroupRemoval(ctx, other.ID, otherPerson); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []string{store.GroupStepSessions, store.GroupStepTokens} {
+		if err := st.FinishDeprovisionJob(ctx, otherPerson, store.JobKindGroupRemove, store.JobKey{Step: step, Target: other.ID.String()}, nil); err != nil {
+			t.Fatal(err)
 		}
 	}
 	listed := func(limit int) []uuid.UUID {
