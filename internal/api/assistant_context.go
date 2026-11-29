@@ -116,6 +116,9 @@ func (s *Server) assistantResolveTarget(tr *http.Request, t types.AssistantTarge
 	if err != nil {
 		return out, assistantRefusalFor(http.StatusBadRequest, reasonInvalidRequestBody, "The target id is not valid.")
 	}
+	// uuid.Parse also takes upper-case, braced, urn:uuid: and undashed forms. The session stores the target's key and the
+	// draft-mark lookup compares the canonical form, so the key is stored canonical.
+	out.ID = id.String()
 	switch t.Kind {
 	case types.AssistantTargetUnit:
 		in, err := s.unitScopeEvery(ctx, false, id)
