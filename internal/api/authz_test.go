@@ -479,6 +479,9 @@ var routeMatrix = map[string]classifiedRoute{
 	// The checks strip and the replay: the signed-in person's own checks, with no session and no model.
 	"POST /api/v1/assistant/checks": {class: classMember},
 	"POST /api/v1/assistant/replay": {class: classMember},
+	// The tools for a person's own agent, on a session or an assistant token: the signed-in person's own reads.
+	"GET /api/v1/assistant/tools":         {class: classMember},
+	"POST /api/v1/assistant/tools/{name}": {class: classMember},
 	// Model providers (0.8): gateway addresses, the AWS access portal and
 	// account pins. SUPER for the agent roster's reason; the member tier is
 	// served SetupStatus.model_providers instead, which carries none of them.

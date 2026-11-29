@@ -60,6 +60,11 @@
     "sentence": "userViewLaunchRefusal(typeID)"
   },
   {
+    "reason": "assistant_scope",
+    "target": "r.URL.Path",
+    "sentence": "assistantScopeRefusal"
+  },
+  {
     "reason": "attach_ticket_foreign_run",
     "target": "run.ID.String()",
     "sentence": "\"approval not found\""

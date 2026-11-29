@@ -798,6 +798,8 @@ func TestMemberMode_AssistantSessionsAreAMemberRoute(t *testing.T) {
 		{http.MethodDelete, session, ""},
 		{http.MethodPost, "/api/v1/assistant/checks", `{"target_kind":"run","draft":{}}`},
 		{http.MethodPost, "/api/v1/assistant/replay", `{"target_kind":"run","draft":{}}`},
+		{http.MethodGet, "/api/v1/assistant/tools", ""},
+		{http.MethodPost, "/api/v1/assistant/tools/read", `{"purpose":"compose","target":{"kind":"run","id":"new"},"args":{"kind":"templates"}}`},
 	} {
 		w := doSSO(t, srv, c.method, c.path, on, c.body)
 		if w.Code == http.StatusUnauthorized || w.Code == http.StatusForbidden {
