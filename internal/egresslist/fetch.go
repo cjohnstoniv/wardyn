@@ -280,7 +280,8 @@ func CheckHost(ctx context.Context, host string, port int, opts FetchOptions) er
 // GuardedTransport clones base and puts the list fetch's rules in front of it, on the model of the image
 // admitter's guarded transport:
 //   - every request must be https, and a host the boundary denies fails before any lookup or dial;
-//   - the proxy is chosen once per request, and the target is checked before the proxy is told about it;
+//   - the proxy is chosen once per request, the target is checked before the proxy is told about it, and the
+//     proxy is asked to CONNECT to a checked address, with TLS verified against the name;
 //   - a direct dial resolves the host, refuses it when any answer is refused, and connects to a checked address,
 //     which the dialer's Control checks again.
 func GuardedTransport(base *http.Transport, opts FetchOptions) http.RoundTripper {
@@ -366,13 +367,44 @@ func (rt *guardedRT) RoundTrip(req *http.Request) (*http.Response, error) {
 	if pu == nil {
 		return rt.tr.RoundTrip(req)
 	}
-	// The proxy is given the host name and resolves it itself, so the address it connects to cannot be pinned.
-	// The guard checks every address the name resolves to here and refuses the fetch when the name does not
-	// resolve or any address is refused.
-	if _, err := rt.g.resolve(req.Context(), req.URL.Hostname()); err != nil {
+	// The guard checks every address the name resolves to and refuses the fetch when the name does not resolve or
+	// any address is refused. The proxy is then asked to CONNECT to a checked address, never to the name, so it
+	// cannot resolve the name again and reach an address the guard never saw. TLS still verifies the name and
+	// sends it as SNI, and the Host header keeps it. The trade-off: a proxy that refuses CONNECT to an IP address
+	// fails the fetch as fetch_proxy_refused rather than falling back to the name.
+	host := req.URL.Hostname()
+	ips, err := rt.g.resolve(req.Context(), host)
+	if err != nil {
 		return nil, err
 	}
-	return rt.tr.RoundTrip(req.WithContext(context.WithValue(req.Context(), proxyChoiceKey{}, pu)))
+	tr := rt.tr.Clone()
+	tr.DisableKeepAlives = true // this clone serves one request; it keeps no idle connection
+	if tr.TLSClientConfig == nil {
+		tr.TLSClientConfig = &tls.Config{}
+	}
+	tr.TLSClientConfig.ServerName = host
+	tr.OnProxyConnectResponse = func(_ context.Context, _ *url.URL, _ *http.Request, res *http.Response) error {
+		if res.StatusCode != http.StatusOK {
+			return failure(ClassFetchProxyRefused)
+		}
+		return nil
+	}
+	ctx := context.WithValue(req.Context(), proxyChoiceKey{}, pu)
+	var last error
+	for _, ip := range ips {
+		out := req.Clone(ctx)
+		out.URL.Host = net.JoinHostPort(ip.String(), strconv.Itoa(port))
+		out.Host = cmp.Or(req.Host, req.URL.Host)
+		resp, err := tr.RoundTrip(out)
+		if err == nil {
+			resp.Request = req
+			return resp, nil
+		}
+		if last = err; ctx.Err() != nil {
+			break
+		}
+	}
+	return nil, last
 }
 
 // CloseIdleConnections lets a client built on this transport drop its idle connections.

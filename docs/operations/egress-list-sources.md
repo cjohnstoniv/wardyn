@@ -48,6 +48,7 @@ To move the source to another location, stage a token for the new location and n
 ## Fetch rules
 
 - Wardyn fetches through the daemon's proxy, at most 256 KiB, within 10 seconds, and follows no redirect.
+- Through a proxy, Wardyn sends the CONNECT to a checked IP address and verifies TLS against the host name. The upstream proxy must accept CONNECT to an IP address. One that refuses fails the fetch as `fetch_proxy_refused`.
 - A private address is reached only through the site's internal hosts list. That includes an Azure DevOps Server on a private network.
 - The boundary's denied hosts are never contacted.
 

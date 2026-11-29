@@ -215,12 +215,22 @@ func TestGuardedFetchAddressRules(t *testing.T) {
 // connectProxy is a forward proxy that counts CONNECTs and tunnels each one to the list server.
 func connectProxy(t *testing.T, target string, connects *atomic.Int32) *url.URL {
 	t.Helper()
+	return connectProxyWith(t, target, func(string) bool { connects.Add(1); return true })
+}
+
+// connectProxyWith is a forward proxy that hands each CONNECT's target to onConnect and tunnels it to the list
+// server when onConnect returns true. Otherwise it answers 403.
+func connectProxyWith(t *testing.T, target string, onConnect func(connectTarget string) bool) *url.URL {
+	t.Helper()
 	p := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodConnect {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		connects.Add(1)
+		if !onConnect(r.Host) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
 		up, err := net.Dial("tcp", target)
 		if err != nil {
 			w.WriteHeader(http.StatusBadGateway)
@@ -301,6 +311,47 @@ func TestGuardedFetchThroughProxyChecksEveryAddress(t *testing.T) {
 	}
 	if connects.Load() != 0 || hs.dials.Load() != 0 {
 		t.Fatalf("connects %d, direct dials %d for refused targets; want 0 and 0", connects.Load(), hs.dials.Load())
+	}
+}
+
+// (c2b) Through a proxy, the CONNECT names the address the guard checked, never the name, and TLS still verifies
+// the name: the test certificate carries the name, not the address. A proxy that refuses CONNECT to an address
+// fails the fetch as fetch_proxy_refused, with no direct dial.
+func TestGuardedFetchThroughProxyConnectsToCheckedAddress(t *testing.T) {
+	hs := newHarness(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "a.example\n") })
+	var mu sync.Mutex
+	var targets []string
+	refuse := false
+	pu := connectProxyWith(t, hs.srv.Listener.Addr().String(), func(target string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		targets = append(targets, target)
+		return !refuse
+	})
+	o := hs.opts()
+	base := o.Base.Clone()
+	base.Proxy = http.ProxyURL(pu)
+	o.Base = base
+
+	body, err := FetchHTTPS(context.Background(), listURL, o)
+	if err != nil || string(body) != "a.example\n" {
+		t.Fatalf("through the proxy: %q, %v", body, err)
+	}
+	want := net.JoinHostPort(publicIP.String(), "443")
+	mu.Lock()
+	got := append([]string(nil), targets...)
+	refuse, targets = true, nil
+	mu.Unlock()
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("CONNECT targets %q; want only the checked address %q", got, want)
+	}
+
+	_, err = FetchHTTPS(context.Background(), listURL, o)
+	wantClass(t, err, ClassFetchProxyRefused)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(targets) != 1 || targets[0] != want || hs.dials.Load() != 0 {
+		t.Errorf("refused: CONNECT targets %q, direct dials %d; want only %q and 0", targets, hs.dials.Load(), want)
 	}
 }
 

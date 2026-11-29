@@ -1,2 +1,2 @@
 # Asserted against every cap in scripts/doc-form.sh (strict tier).
-docs/operations/egress-list-sources.md=628 share=8 # 628 measured: the list sources task page, with the replica masking limit
+docs/operations/egress-list-sources.md=665 share=8 # 665 measured: the list sources task page, with the replica masking limit and the proxy CONNECT rule
