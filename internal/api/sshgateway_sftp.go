@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"path"
 	"strings"
 
 	"github.com/google/uuid"
@@ -50,6 +51,15 @@ func (s *Server) execSFTPServer(ctx context.Context, run types.AgentRun, fence *
 		err  error
 	)
 	if fence != nil {
+		// A person's channel names its folder (its "-d" path) only while the run holds its agent for its local folder's
+		// first sync (localFolderAwaited). On Kubernetes the agent's container does not exist yet, so the copy runs in
+		// the pod's main container, and a folder on none of the volumes the agent's container will mount is refused
+		// (runner.ErrAgentDirNotMounted). The sftp channel's "%d" is not a path and names none. At any other time the
+		// exec goes where it always went: an interactive run never gets an agent container, and its main container is
+		// the one a person works in.
+		if len(args) >= 2 && args[0] == "-d" && path.IsAbs(args[1]) && s.localFolderAwaited(ctx, run.ID) {
+			spec.AgentDir = args[1]
+		}
 		sess, err = s.execFresh(ctx, run.ID, *fence, spec)
 	} else {
 		// A computer folder's pass works only in its folder: its "-d" argument comes first, and a read-closed
