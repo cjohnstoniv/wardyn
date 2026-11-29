@@ -43,6 +43,12 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Before upgrading, read the `approval.authority.alert` and `governance.restriction.alert` rows: each names an approval or a person this changes. Coming from 0.10.x, these rows don't exist yet: start 0.11 with `WARDYN_IDENTITY_NARROWING=audit`, read the rows, then unset it.
 - To keep the audit-only behaviour, set `WARDYN_IDENTITY_NARROWING=audit` explicitly.
 
+### Known issues
+
+- A registered runner cannot be drained in this release. Until draining comes in 0.11.1, remove the runner from its pools before maintenance, as the Many clusters page describes.
+- Runners and pools have no labels in this release, so a pool cannot be chosen or required by a label. Labels come in 0.11.1.
+- An organisation's own cluster runner cannot mount a drive that is a persistent volume claim (PVC) in this release; it takes only runs whose drives are bound to it. Drives of that kind for organisation runners come in 0.11.1.
+
 ### Corrections to earlier notes
 
 - Correction to the 0.11.0-rc.7 notes on high availability: they said replica clocks must agree to within 30 seconds. The limit is 10 seconds: a peer token expires 20 seconds ahead on the sender's clock, and the receiver refuses one more than 30 seconds ahead on its own.
