@@ -28,6 +28,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A new unit's allowed-hosts section shows the title "Allowed hosts" until the unit has a name, with no trailing separator.
 - On Kubernetes, the "Downloading the image" step now lights while a run's image is pulled for a setup step that runs before the agent: the staging of a delivered secret, or the browser lockdown's image check that this release adds. Before, a run with a delivered secret read "Setting up the container" for the whole download.
 
+### Documentation
+
+- A new Many clusters page gives one reference layout for one control plane and many runner clusters, with its limits. The SDK page states the run-create size limits, and the warm pool pages say a warmed pod is never handed to a run while the start check needs a held pod.
+
 ### Before you upgrade
 
 - `WARDYN_IDENTITY_NARROWING` now defaults to `enforce`, which changes three things.

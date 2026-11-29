@@ -924,6 +924,34 @@ The run's `machine` request field is `RunMachine`:
 `Client.Me` (`GET /api/v1/me`) returns raw JSON. For a service identity's token it carries a `service` block, and that
 block's `token_expires_at` (RFC 3339) is when the calling token stops authenticating. A person's `/me` has no `service` key.
 
+## Limits on a run create
+
+`POST /api/v1/runs` and `POST /api/v1/runs/preflight` refuse a request that is over a size limit, so know them before you send.
+
+| Limit | Value | Refusal |
+|---|---|---|
+| Request body | 1 MiB | `400` `invalid_request_body`; the message ends "request body too large" |
+| `title` | 200 characters | `400` `run_field_too_long` |
+| `description` | 2000 characters | `400` `run_field_too_long` |
+| `repo` and `devcontainer_repo` | 512 characters each | `400` `run_field_too_long` |
+| `task` | 32000 characters | `400` `run_field_too_long` |
+| `agent` | 128 characters | `400` `run_field_too_long` |
+
+- Lengths count characters, not bytes. The message names the field, its length and its maximum.
+- A control character in any of these fields is `400` `run_field_control_char`. Only `description` and `task` may hold newlines and tabs.
+- For input larger than a task can hold, do not send it inline. Name an onboarded workspace in `workspace_id`, commit the input to the repository the run clones, or put it on a [drive](operations/user-drives.md), and name its path in the task.
+- `workspace_id` is the first choice. The run starts from the workspace's stored source, its approved egress and its credentials. A workspace with a stored base image sets the run's `image` from it, and the same image checks apply as for an explicit `image`: a custom image is refused when the server has no image builder.
+
+```json
+{
+  "agent": "claude-code",
+  "workspace_id": "6f1c1d0e-2b7a-4c53-9a54-0e5c5f0b8a11",
+  "task": "Read docs/input/report.md and summarise it in SUMMARY.md"
+}
+```
+
+In the Go SDK this is `CreateRunRequest.WorkspaceID`, a `*uuid.UUID`.
+
 ## Idempotent run create
 
 `POST /api/v1/runs` honours an `Idempotency-Key` header. Send a new value, such as a UUID, for each run you mean
