@@ -327,6 +327,17 @@ describe("walls store: the run stream", () => {
     expect(result.current.scene!.counters).toEqual(before);
   });
 
+  it("an unchanged base read still rebuilds the scene, so a hold's wait moves on", async () => {
+    const held = { ...runBody(), holds: [{ id: "h1", kind: "egress", requested_at: new Date().toISOString() }] };
+    respond = (url) => (ROUTE_B.test(url) ? json(held) : json(topology()));
+    const { result } = renderHook(() => useWallsRun(RUN));
+    await tick(0);
+    const first = result.current.scene!.holds[0].wait;
+    expect(first).toBe("00:00");
+    await tick(WALLS_BASE_MS + 100);
+    expect(result.current.scene!.holds[0].wait).not.toBe(first);
+  });
+
   it("a frame adds one beat to the scrub's ring, from the frame's own entry for the run", async () => {
     // A beat for another run empties the ring the file's earlier frames filled.
     recordBeat("other", "security", frame());

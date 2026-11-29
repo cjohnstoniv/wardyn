@@ -536,6 +536,8 @@ export function useWallsRun(id: string): WallsRunStore {
       staleTime: STALE_MS,
       refetchInterval: stopped ? false : WALLS_BASE_MS,
       refetchOnWindowFocus: false,
+      // Each base read is a new object, so an unchanged answer still rebuilds the scene and a hold's wait moves on.
+      structuralSharing: false,
     },
     queryClient,
   );
