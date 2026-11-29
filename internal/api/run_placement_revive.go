@@ -196,7 +196,7 @@ type ownerCeiling struct {
 // known.
 func (s *Server) reviveCeiling(ctx context.Context, run types.AgentRun, actorType types.ActorType, actor string) (ownerCeiling, *reviveError) {
 	p, ref := s.ownerUnit(ctx, run)
-	if ref != nil && ref.reason == reasonUnitMembershipGone {
+	if ref != nil && (ref.reason == reasonUnitMembershipGone || ref.reason == reasonOwnerComponentGone) {
 		s.recordAudit(ctx, s.auditEvent(&run.ID, actorType, actor, "run.revive", run.ID.String(), "denied",
 			mustJSON(map[string]any{"subject": run.CreatedBy, "reason": ref.reason, "unit_id": run.UnitID, "arm": ref.arm})))
 	}
