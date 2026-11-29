@@ -114,17 +114,19 @@ func (e *serverLostEnv) startRun(ctx context.Context, t *testing.T) (uuid.UUID, 
 		t.Skip("no ConfinementClasses declared; cannot create a sandbox")
 	}
 	runID := uuid.New()
-	sb, err := e.r.CreateSandbox(ctx, runner.SandboxSpec{
+	spec := runner.SandboxSpec{
 		RunID:            runID,
 		Image:            e.agentImage,
 		ConfinementClass: caps.ConfinementClasses[len(caps.ConfinementClasses)-1],
 		Labels:           map[string]string{"wardyn.conformance": "true"},
 		ProxyConfig:      runner.ProxyConfig{ControlPlaneURL: "http://127.0.0.1:9", RunToken: "conformance"},
 		Resources:        runner.Resources{CPUMillis: 250, MemoryMiB: 128},
-	})
+	}
+	sb, err := e.r.CreateSandbox(ctx, spec)
 	if err != nil {
 		t.Fatalf("CreateSandbox: %v", err)
 	}
+	checkClass(t, e.cs, e.ns, suiteRuntimes(), spec, sb)
 	t.Cleanup(func() {
 		stopCtx, stop := context.WithTimeout(context.Background(), serverLostStopWait)
 		defer stop()
