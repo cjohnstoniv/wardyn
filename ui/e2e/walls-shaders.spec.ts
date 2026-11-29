@@ -7,10 +7,11 @@ import type { Locator, Page } from "@playwright/test";
 import { expect, gotoConsole, navToRoute, test } from "./fixtures";
 import { WALLS_VIEW as C } from "../src/app/components/wardyn/copy/walls-view";
 import { WALLS_RUN_ID, mockWalls } from "./walls-fixtures";
+import { mockWallsOrg } from "./walls-org-fixtures";
 
-// Every shader the run scene builds compiles and links: three logs a failed compile or link as a console error
-// ("THREE.WebGLProgram: Shader Error ..."). The runs cover the security and unit scenes at High and Low, and the
-// reduced-motion path. Materials these fixtures never draw, and real GPU drivers, are outside what this proves.
+// Every shader the run scene and the org city build compiles and links: three logs a failed compile or link as a
+// console error ("THREE.WebGLProgram: Shader Error ..."). The runs cover the security and unit scenes at High and
+// Low, the reduced-motion path, and the security city at High. Materials these fixtures never draw, and real GPU drivers, are outside what this proves.
 
 const RUN_PATH = `/admin/walls/runs/${WALLS_RUN_ID}`;
 const SHADER_ERROR = /THREE\.WebGL(Program|Shader)/;
@@ -76,6 +77,15 @@ test.describe("walls: shaders compile", () => {
     await mockWalls(page, { projection: "security" });
     await gotoConsole(page, "admin");
     await navToRoute(page, RUN_PATH);
+    await drawn(page, "high", 14);
+    expect(errs).toEqual([]);
+  });
+
+  test("the Citadel at High", async ({ page }) => {
+    const errs = collectShaderErrors(page);
+    await mockWallsOrg(page, { projection: "security" });
+    await gotoConsole(page, "admin");
+    await navToRoute(page, "/admin/walls");
     await drawn(page, "high", 14);
     expect(errs).toEqual([]);
   });

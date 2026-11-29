@@ -91,7 +91,7 @@ function OrgStop() {
               <CitadelCanvas
                 model={model}
                 layout={layout}
-                quality={prefs.quality === "low" ? "low" : "high"}
+                quality={prefs.quality === "2d" ? "high" : prefs.quality}
                 reducedMotion={prefs.reducedMotion}
                 live={stream.live === "open"}
                 liveRef={stream.liveRef}

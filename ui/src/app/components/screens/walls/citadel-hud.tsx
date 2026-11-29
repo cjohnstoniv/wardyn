@@ -10,18 +10,20 @@
 // one function.
 
 import * as React from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { lsGet, lsSet } from "../../../lib/storage";
 import { runPath } from "../../wardyn/console-view";
+import { WALLS_POLISH as P } from "../../wardyn/copy/walls-polish";
 import { WALLS_VIEW as V } from "../../wardyn/copy/walls-view";
 import { WALLS_CITADEL as C } from "../../wardyn/copy/walls-citadel";
-import { TONE_TEXT } from "./legend";
+import { GlassPanel, TONE_TEXT } from "./legend";
 import { describeNode, inspectNode, ORG_NODE_ID, queueNodeId, searchOrg, UNPLACED_QUEUE_ID, type OrgAction, type OrgBuilding, type OrgFloor, type OrgModel, type OrgRoom } from "./org-model";
 import type { WallsLive, WallsPrefs, WallsQuality } from "./walls-store";
 
 const KEY_SEEN = "walls-citadel-key-seen";
 const SWITCH = "rounded border border-border px-2 py-0.5 text-meta text-foreground aria-pressed:bg-accent aria-checked:bg-accent";
 const QUALITIES: readonly { q: WallsQuality; label: string }[] = [
+  { q: "ultra", label: P.qualityUltra },
   { q: "high", label: V.QUALITY_HIGH },
   { q: "low", label: V.QUALITY_LOW },
   { q: "2d", label: V.QUALITY_2D },
@@ -87,11 +89,22 @@ export interface OrgNav {
   back(): void;
 }
 
+/** Where a run page's crumb asks the org stop to open: its router state's `buildingKey` or `poolKey`, when it is a
+ *  non-empty string. Any other state opens the city. */
+function startOf(state: unknown): { buildingKey: string | null; poolKey: string | null } {
+  const s = typeof state === "object" && state !== null ? (state as Record<string, unknown>) : {};
+  const key = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
+  return { buildingKey: key(s.buildingKey), poolKey: key(s.poolKey) };
+}
+
 export function useOrgNav(model: OrgModel | null, canvasOn: boolean): OrgNav {
   const navigate = useNavigate();
-  const [stop, setStop] = React.useState<"org" | "building">("org");
-  const [buildingKey, setBuildingKey] = React.useState<string | null>(null);
-  const [poolKey, setPoolKey] = React.useState<string | null>(null);
+  const location = useLocation();
+  // Read once, on mount: the stops below are this hook's own state from then on.
+  const [start] = React.useState(() => startOf(location.state));
+  const [stop, setStop] = React.useState<"org" | "building">(start.buildingKey ? "building" : "org");
+  const [buildingKey, setBuildingKey] = React.useState<string | null>(start.buildingKey);
+  const [poolKey, setPoolKey] = React.useState<string | null>(start.poolKey);
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   const [hoverId, setHoverId] = React.useState<string | null>(null);
   const [listView, setListView] = React.useState(false);
@@ -255,7 +268,7 @@ export function CitadelHud({ model, nav, prefs, live, baseCurrent, children }: C
               {C.STOP_RUN}
             </button>
           </div>
-          <div className="ml-auto flex flex-wrap items-center gap-2">
+          <GlassPanel as="div" className="ml-auto flex flex-wrap items-center gap-2 px-2 py-1">
             <select aria-label={C.POOL_PICKER} value={nav.poolKey ?? ""} className="rounded border border-border bg-background px-2 py-0.5 text-meta text-foreground max-sm:hidden" onChange={(e) => nav.pickPool(e.target.value || null)}>
               <option value="">{C.ALL_POOLS}</option>
               {pools.map((p) => (
@@ -281,7 +294,7 @@ export function CitadelHud({ model, nav, prefs, live, baseCurrent, children }: C
             <button type="button" aria-pressed={keyOpen} className={`${SWITCH} max-sm:hidden`} onClick={() => setKeyOpen(true)}>
               {C.KEY_TITLE}
             </button>
-          </div>
+          </GlassPanel>
         </div>
         <div className="flex flex-wrap items-start gap-2">
           <input
@@ -339,7 +352,7 @@ export function CitadelHud({ model, nav, prefs, live, baseCurrent, children }: C
             <InspectorPanel model={model} nodeId={nav.selectedId ?? ORG_NODE_ID} nav={nav} />
           </div>
           <div className={phone("counters")}>
-            <section aria-label={V.LAST_15_MIN}>
+            <GlassPanel aria-label={V.LAST_15_MIN} className="p-3">
               <h2 className="label-eyebrow">{V.LAST_15_MIN}</h2>
               <ul className="mt-2 space-y-1 text-body">
                 {model.counters.map((r) => (
@@ -350,7 +363,7 @@ export function CitadelHud({ model, nav, prefs, live, baseCurrent, children }: C
                   </li>
                 ))}
               </ul>
-            </section>
+            </GlassPanel>
           </div>
           {keyOpen && (
             <div className={phone("key")}>
@@ -377,26 +390,28 @@ function InspectorPanel({ model, nodeId, nav }: { model: OrgModel; nodeId: strin
     );
   };
   return (
-    <section aria-label={V.INSPECTOR} data-testid="walls-inspector" className="space-y-2 text-body">
-      <h2 className="label-eyebrow">{V.INSPECTOR}</h2>
-      <h3 className="text-meta text-muted-foreground">{C.INSPECT_WHAT}</h3>
-      <p className="text-foreground">{info.what}</p>
-      {info.facts.length > 0 && (
-        <>
-          <h3 className="text-meta text-muted-foreground">{C.INSPECT_STATE}</h3>
-          <dl className="space-y-1">
-            {info.facts.map((f, i) => (
-              <div key={`${i}:${f.label}`} className="flex flex-wrap justify-between gap-x-2">
-                <dt className="text-muted-foreground">{f.label}</dt>
-                <dd className="text-foreground">{f.value}</dd>
-              </div>
-            ))}
-          </dl>
-        </>
-      )}
-      <h3 className="text-meta text-muted-foreground">{C.INSPECT_CAN}</h3>
-      {info.actions.length === 0 ? <p className="text-muted-foreground">{C.NOTHING_TO_DO}</p> : <div className="flex flex-wrap items-center gap-2">{info.actions.map(act)}</div>}
-    </section>
+    <GlassPanel aria-label={V.INSPECTOR} data-testid="walls-inspector" className="p-3 text-body">
+      <div className="space-y-2">
+        <h2 className="label-eyebrow">{V.INSPECTOR}</h2>
+        <h3 className="text-meta text-muted-foreground">{C.INSPECT_WHAT}</h3>
+        <p className="text-foreground">{info.what}</p>
+        {info.facts.length > 0 && (
+          <>
+            <h3 className="text-meta text-muted-foreground">{C.INSPECT_STATE}</h3>
+            <dl className="space-y-1">
+              {info.facts.map((f, i) => (
+                <div key={`${i}:${f.label}`} className="flex flex-wrap justify-between gap-x-2">
+                  <dt className="text-muted-foreground">{f.label}</dt>
+                  <dd className="text-foreground">{f.value}</dd>
+                </div>
+              ))}
+            </dl>
+          </>
+        )}
+        <h3 className="text-meta text-muted-foreground">{C.INSPECT_CAN}</h3>
+        {info.actions.length === 0 ? <p className="text-muted-foreground">{C.NOTHING_TO_DO}</p> : <div className="flex flex-wrap items-center gap-2">{info.actions.map(act)}</div>}
+      </div>
+    </GlassPanel>
   );
 }
 
@@ -416,20 +431,22 @@ function KeyPanel({ security, onHide }: { security: boolean; onHide(): void }) {
     [C.KEY_ROOM, C.KEY_ROOM_WHAT],
   ];
   return (
-    <section aria-label={C.KEY_TITLE} data-testid="walls-key" className="space-y-2 text-body">
-      <h2 className="label-eyebrow">{C.KEY_TITLE}</h2>
-      <p className="text-muted-foreground">{C.KEY_INTRO}</p>
-      <dl className="space-y-1">
-        {rows.map(([k, what]) => (
-          <div key={k} className="flex flex-wrap gap-x-2">
-            <dt className="text-foreground">{k}</dt>
-            <dd className="text-muted-foreground">{what}</dd>
-          </div>
-        ))}
-      </dl>
-      <button type="button" className={SWITCH} onClick={onHide}>
-        {C.KEY_HIDE}
-      </button>
-    </section>
+    <GlassPanel aria-label={C.KEY_TITLE} data-testid="walls-key" className="p-3 text-body">
+      <div className="space-y-2">
+        <h2 className="label-eyebrow">{C.KEY_TITLE}</h2>
+        <p className="text-muted-foreground">{C.KEY_INTRO}</p>
+        <dl className="space-y-1">
+          {rows.map(([k, what]) => (
+            <div key={k} className="flex flex-wrap gap-x-2">
+              <dt className="text-foreground">{k}</dt>
+              <dd className="text-muted-foreground">{what}</dd>
+            </div>
+          ))}
+        </dl>
+        <button type="button" className={SWITCH} onClick={onHide}>
+          {C.KEY_HIDE}
+        </button>
+      </div>
+    </GlassPanel>
   );
 }
