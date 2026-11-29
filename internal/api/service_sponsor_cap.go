@@ -50,9 +50,9 @@ const (
 	sponsorCauseNoSSO              = "no_single_sign_on"
 	sponsorCauseNoSignIn           = "no_sign_in"
 	sponsorCauseSignInRefused      = "sign_in_refused"
-	sponsorCauseGroupsStale        = "groups_snapshot_stale"
+	sponsorCauseGroupsStale        = string(authz.ReasonGroupsSnapshotStale)
 	sponsorCauseNotAContext        = "not_a_context"
-	sponsorCauseUserTypeUnknown    = "user_type_unknown"
+	sponsorCauseUserTypeUnknown    = string(authz.ReasonUserTypeUnknown)
 	sponsorCauseProfileUnsatisfied = "sponsor_profile_unsatisfiable"
 	sponsorCauseUnreadable         = "unreadable"
 )
@@ -227,8 +227,9 @@ func (s *Server) sponsorCapCeiling(ctx context.Context, c governanceCeiling) (go
 	return out, nil
 }
 
-// meetSponsorCeiling is c narrowed to what sponsor's own request would get. An ungoverned sponsor (an admin
-// while admin runs are not governed) bounds nothing, so c stands.
+// meetSponsorCeiling is c narrowed to what sponsor's own request would get, or narrower: push_rules.hold_unattended
+// is "refuse" unless the sponsor's ceiling holds (composer.OverlayOf). An ungoverned sponsor (an admin while admin
+// runs are not governed) bounds nothing, so c stands.
 func (s *Server) meetSponsorCeiling(ctx context.Context, sponsor string, c governanceCeiling) (governanceCeiling, error) {
 	id, err := s.resolveSponsorIdentity(ctx, sponsor)
 	if err != nil {
@@ -264,13 +265,18 @@ func (s *Server) meetSponsorCeiling(ctx context.Context, sponsor string, c gover
 	// The meet's result stands whether or not a knob below names it: a limit only the sponsor tightens (an exec
 	// denial, a numeric maximum) is in res.Limits and must reach the request's checks.
 	changes := boundaryChanges(c.Spec, res.Ceiling, c.Limits, res.Limits)
-	knobs := make(map[string]policyref.Provenance, len(c.restrictionKnobs)+len(changes))
+	// Going from unset to refuse narrows what a stored policy may choose, so it still puts a unit-less service in
+	// the Default unit below. Its warning and provenance are left out only because neither side named a push rule.
+	reported := slices.DeleteFunc(slices.Clone(changes), func(ch boundaryChange) bool {
+		return ch.Knob == "push_rules" && refuseOnlyPush(c.Spec.PushRules) && refuseOnlyPush(res.Ceiling.PushRules)
+	})
+	knobs := make(map[string]policyref.Provenance, len(c.restrictionKnobs)+len(reported))
 	for k, v := range c.restrictionKnobs {
 		knobs[k] = v
 	}
 	c.Warnings = slices.Clone(c.Warnings)
 	named := map[string]bool{}
-	for _, ch := range changes {
+	for _, ch := range reported {
 		named[ch.Knob] = true
 		c.Warnings = append(c.Warnings, "the sponsor cap narrowed "+ch.Knob)
 		if !strings.HasPrefix(ch.Knob, "limits.") {
@@ -458,4 +464,11 @@ func (s *Server) sponsorEgressHostAllowed(ctx context.Context, sponsor string, r
 	sctx, stop := sponsorContext(ctx, id, runContextChoice(run))
 	defer stop()
 	return s.newCapBatch(sctx).allowed(sctx, capEgressHost, host)
+}
+
+// refuseOnlyPush reports whether p sets no push rule but an unattended hold's refusal and the default hold: it
+// pushes as no rules do.
+func refuseOnlyPush(p *types.PushRulesSpec) bool {
+	return p == nil || (!p.IsSet() && (p.HoldSeconds == 0 || p.HoldSeconds == composer.DefaultPushHoldSec) &&
+		p.HoldUnattended != types.HoldUnattendedHold)
 }

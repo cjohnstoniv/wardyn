@@ -97,6 +97,14 @@ func TestMCPRestartWindowStopsAtLimit(t *testing.T) {
 	}
 }
 
+// atGeneration makes f's server a replica of the dispatching one whose store keeps the run's policy at generation
+// gen. The dispatching server's completion watcher goes on reading its own store, so no store is swapped under it.
+func (f *mcpDispatchFixture) atGeneration(gen int) {
+	cfg := f.srv.cfg
+	cfg.Store = &mcpGenStore{mcpDispatchStore: f.st, gen: gen}
+	f.srv = New(cfg)
+}
+
 // mcpGenStore is the restart fixture's store with the run's policy generation.
 type mcpGenStore struct {
 	*mcpDispatchStore
@@ -156,7 +164,7 @@ func TestMCPWatcherNoRestartAfterCut(t *testing.T) {
 		}, false},
 		{"unwritten mark, generation 0", func(f *mcpDispatchFixture) { f.srv.lostCuts.Store(f.run.ID, 0) }, false},
 		{"unwritten mark at generation 0, the run's generation past it", func(f *mcpDispatchFixture) {
-			f.srv.cfg.Store = &mcpGenStore{mcpDispatchStore: f.st, gen: 3}
+			f.atGeneration(3)
 			f.srv.lostCuts.Store(f.run.ID, 0) // lostCutHolds' g == 0 arm: an unfenced cut holds at every generation
 		}, false},
 		{"unwritten mark, then a revive that succeeded", func(f *mcpDispatchFixture) {
@@ -164,17 +172,17 @@ func TestMCPWatcherNoRestartAfterCut(t *testing.T) {
 			f.srv.lostCuts.Delete(f.run.ID) // reviveRunProxy's delete beside leaseEnded
 		}, true},
 		{"cut at the current generation", func(f *mcpDispatchFixture) {
-			f.srv.cfg.Store = &mcpGenStore{mcpDispatchStore: f.st, gen: 3}
+			f.atGeneration(3)
 			f.srv.lostCuts.Store(f.run.ID, 3)
 		}, false},
 		{"older cut, the run revived past it", func(f *mcpDispatchFixture) {
-			f.srv.cfg.Store = &mcpGenStore{mcpDispatchStore: f.st, gen: 3}
+			f.atGeneration(3)
 			f.srv.lostCuts.Store(f.run.ID, 2)
 		}, true},
 		{"revive in flight", func(f *mcpDispatchFixture) { f.srv.reviving.Store(f.run.ID, struct{}{}) }, false},
 		{"containment pending", func(f *mcpDispatchFixture) {
 			f.setRun(func(r *types.AgentRun, _ *types.RunState) { r.Placement, r.RunnerID = types.PlacementLocal, &runner1 })
-			f.st.pending = true
+			f.st.pending.Store(true)
 		}, false},
 		{"running, no cut", func(*mcpDispatchFixture) {}, true},
 	} {
@@ -202,7 +210,7 @@ func TestMCPWatcherNoRestartAfterCut(t *testing.T) {
 	t.Run("store read error", func(t *testing.T) {
 		f := newMCPRestartFixture(t)
 		f.crash()
-		f.st.getRunErr = errors.New("database unavailable")
+		f.st.getRunErr.Store(true)
 		f.pass()
 		if _, ok := f.srv.mcpCreateAllowed(context.Background(), f.run); ok || f.sbx.count("create") != 1 {
 			t.Fatalf("a read error allowed a create (creates %d)", f.sbx.count("create"))
@@ -316,7 +324,7 @@ func TestMCPRestartRouteRefusedOnLostRun(t *testing.T) {
 		},
 		"containment pending": func(f *mcpDispatchFixture) {
 			f.setRun(func(r *types.AgentRun, _ *types.RunState) { r.Placement, r.RunnerID = types.PlacementLocal, &rn })
-			f.st.pending = true
+			f.st.pending.Store(true)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -615,7 +623,7 @@ func TestMCPWatcherTwoReplicas(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newMCPRestartFixture(t)
-			f.srv.cfg.Store = &mcpGenStore{mcpDispatchStore: f.st, gen: tc.gen}
+			f.atGeneration(tc.gen)
 			b := New(f.srv.cfg)
 			for _, g := range tc.a {
 				f.srv.lostCuts.Store(f.run.ID, g)

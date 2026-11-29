@@ -41,6 +41,7 @@ export interface ServiceIdentity {
   sponsor: string;
   sponsor_since: string;
   user_type: string;
+  sponsor_cap: boolean;
   created_by: string;
   created_at: string;
   suspended_at?: string;
@@ -101,4 +102,12 @@ export interface MintServiceTokenRequest {
   ttl_seconds?: number;
   /** Omitted means "api". */
   kind?: "api" | "inbound";
+}
+
+/** The POST /me/tokens body: the person's own mint, which also takes the assistant kind the service door refuses. */
+export interface MintMyTokenRequest {
+  name: string;
+  ttl_seconds?: number;
+  /** Omitted means "api". */
+  kind?: "api" | "inbound" | "assistant";
 }

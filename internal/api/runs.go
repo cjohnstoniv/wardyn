@@ -159,10 +159,11 @@ func (s *Server) warnWorkspaceCollision(r *http.Request, runID uuid.UUID, worksp
 // mints the run identity, and (if a runner is wired) dispatches the sandbox.
 // Without a runner the run stays PENDING with a clear status message (headless
 // API-only operation is allowed for v0).
-// refuseCreatedRun answers a run insert that failed: it revokes the identity minted for the run, then
-// answers a pool refusal when the insert lost to a pool change, or a server error.
+// refuseCreatedRun answers a run insert that failed: it settles the run the insert may have stored and the
+// identity minted for it (settleRefusedInsert), then answers a pool refusal when the insert lost to a pool
+// change, or a server error.
 func (s *Server) refuseCreatedRun(w http.ResponseWriter, r *http.Request, runID uuid.UUID, pool types.ResolvedRunnerPool, err error) {
-	s.cfg.Identity.RevokeRun(context.WithoutCancel(r.Context()), runID) //nolint:errcheck // best-effort cleanup of the minted-but-unused token
+	s.settleRefusedInsert(r.Context(), runID, err, createRunInternalError)
 	// A later request took this one's Idempotency-Key over, so its run is the key's.
 	if errors.Is(err, store.ErrRunCreateKeySuperseded) {
 		writeRunCreateKeyInFlight(w)

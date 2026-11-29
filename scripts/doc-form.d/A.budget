@@ -532,7 +532,7 @@
 # docs/AUDIT-ACTIONS.md=78371 share=8 # 78371 measured at the rc.6 join merge of the output ownership and repair audit fixes (ours 78326, theirs 76531).
 # docs/AUDIT-ACTIONS.md=78558 share=8 # 78558 measured at the merge of the rc.6 join into the 0.11 pause credential lane (ours 77844, theirs 78326); older measurements are in Git history
 # docs/AUDIT-ACTIONS.md=78603 share=8 # 78603 measured at the rc.6 join merge of the pause credential boundary lane (ours 78371, theirs 78558).
-docs/AUDIT-ACTIONS.md=78731 share=8 # 78731 measured (+31: a strict resource's unit or a deleted workspace refuses the owner check); earlier: 78700 measured at the rc.6 join merge of the output gap and recording fixes (ours 78603, theirs 78468).
+docs/AUDIT-ACTIONS.md=78800 share=8 # 78800 measured at the merge of the rc.7 train into the governance security lane; earlier: 78769 measured at the rc.7 train merge (ours 78745, theirs 78759); earlier: 78745 measured (+10: run.command.exec names a Kubernetes task run whose agent has not started); earlier: 78735 measured (+35, the run_token_prior_epoch reason) over 78700 measured at the rc.6 join merge of the output gap and recording fixes (ours 78603, theirs 78468).
 # docs/AUDIT-ACTIONS.md 50827 = ours 50175 + theirs 50556 - base 49904 at the 0.10 merge of main (W4a) into the W4b train.
 # docs/AUDIT-ACTIONS.md 39938 adds 1 (0.9 H7): the `placement_component_self_defined` reason in the authz.denied vocabulary.
 # 0.9 H10 r1: docs/AUDIT-ACTIONS.md 40113 adds 65 over 40048 for the token-revoke join, the off semantics and the pending connect/disconnect rows.

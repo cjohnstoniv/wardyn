@@ -118,6 +118,8 @@ type runMintedGrantsReader interface {
 var _ runMintedGrantsReader = store.PG{}
 
 // errMintedGrantsUnwired is mintAtDestination's answer on a store that cannot say which grants a run minted.
+//
+//lint:ignore U1000 The move's executor, a later change, calls mintAtDestination; until it lands nothing does.
 var errMintedGrantsUnwired = errors.New("api: this store cannot list the grants a run minted")
 
 // mintPlan is the destination's judgement of a moved run's grants: Keep and Drop together are exactly the run's
@@ -142,6 +144,8 @@ func (e *grantRefusal) Error() string { return e.Reason + ": " + e.Layer }
 // not need and the destination withholds is dropped, so the run narrows; every other grant is kept. It mints
 // nothing and never adds a grant: the destination's proxy mints lazily on the new lineage, and resident grants are
 // delivered at the destination's create.
+//
+//lint:ignore U1000 The move's executor, a later change, calls this; until it lands nothing does.
 func (s *Server) mintAtDestination(ctx context.Context, run types.AgentRun, dest withholding) (mintPlan, *grantRefusal, error) {
 	mr, ok := s.cfg.Store.(runMintedGrantsReader)
 	if !ok {

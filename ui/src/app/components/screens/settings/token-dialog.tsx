@@ -38,7 +38,7 @@ export interface TokenRequest {
   name: string;
   ttl_seconds?: number;
   /** Absent for a token that calls the Wardyn API. */
-  kind?: "inbound";
+  kind?: "inbound" | "assistant";
 }
 
 export interface TokenDialogProps {
@@ -70,6 +70,8 @@ interface Reveal {
   principal: string | null;
   role: string;
   clamped: boolean;
+  /** The minted token is an assistant token. */
+  assistant: boolean;
 }
 
 interface Refusal {
@@ -78,7 +80,9 @@ interface Refusal {
   final: boolean;
 }
 
-function lifetimeOptions(kind: "claim" | "mint", limit: number | undefined, wide = false): [number, string][] {
+function lifetimeOptions(kind: "claim" | "mint", limit: number | undefined, wide = false, assistant = false): [number, string][] {
+  // An assistant token lives at most 30 days.
+  if (assistant) return [[7 * DAY, T.OPT_7_DAYS], [30 * DAY, T.OPT_30_DAYS]];
   const base: [number, string][] = [
     [7 * DAY, T.OPT_7_DAYS],
     [30 * DAY, T.OPT_30_DAYS],
@@ -96,8 +100,9 @@ export function TokenDialog(props: TokenDialogProps) {
   const uid = React.useId();
   const [name, setName] = React.useState(initialName);
   const [ttl, setTtl] = React.useState(kind === "claim" && limitSeconds ? limitSeconds : DEFAULT_LIFETIME);
-  // What a minted token is for: the Wardyn API (the default) or calling inbound ports. A claim is always the API's.
-  const [use, setUse] = React.useState<"api" | "inbound">("api");
+  // What a minted token is for: the Wardyn API (the default), calling inbound ports, or an assistant's read-only tools
+  // (a person's own token only). A claim is always the API's.
+  const [use, setUse] = React.useState<"api" | "inbound" | "assistant">("api");
   const [phase, setPhase] = React.useState<"form" | "busy" | "reveal">("form");
   const [nameError, setNameError] = React.useState("");
   const [refusal, setRefusal] = React.useState<Refusal | null>(null);
@@ -131,7 +136,7 @@ export function TokenDialog(props: TokenDialogProps) {
     setRefusal(null);
     setPhase("busy");
     try {
-      const tok = await submit({ name: trimmed, ...(ttl > 0 && { ttl_seconds: ttl }), ...(use === "inbound" && { kind: "inbound" as const }) });
+      const tok = await submit({ name: trimmed, ...(ttl > 0 && { ttl_seconds: ttl }), ...(use !== "api" && { kind: use }) });
       const life = tok.expires_at ? Date.parse(tok.expires_at) - Date.parse(tok.created_at) : 0;
       setReveal({
         token: tok.token ?? "",
@@ -140,6 +145,7 @@ export function TokenDialog(props: TokenDialogProps) {
         principal: isClaim || own ? null : tok.principal,
         role: tok.role,
         clamped: ttl > 0 && life > 0 && life < ttl * 1000 - 1000,
+        assistant: use === "assistant",
       });
       setPhase("reveal");
       onCreated();
@@ -206,6 +212,7 @@ export function TokenDialog(props: TokenDialogProps) {
               <DialogDescription role={warned && !copied ? "alert" : undefined} className="text-foreground">
                 {warned && !copied ? T.REVEAL_UNCOPIED : T.REVEAL_WARNING}
               </DialogDescription>
+              {reveal.assistant && <p className="text-sm text-foreground">{T.REVEAL_ASSISTANT}</p>}
             </DialogHeader>
             <div
               role="textbox"
@@ -268,9 +275,11 @@ export function TokenDialog(props: TokenDialogProps) {
               <fieldset className="grid gap-2 rounded-md border border-border px-3 py-2.5" disabled={phase === "busy" || refusal?.final}>
                 <legend className="px-1 text-sm font-medium">{T.USE_LABEL}</legend>
                 <RadioGroup value={use} onValueChange={(v) => {
-                    setUse(v as "api" | "inbound");
+                    setUse(v as "api" | "inbound" | "assistant");
                     // Inbound keeps the 90-day options, so a longer pick falls back to the default.
                     if (v === "inbound" && (ttl === 0 || ttl > 90 * DAY)) setTtl(DEFAULT_LIFETIME);
+                    // An assistant token lives at most 30 days and is offered 7 by default.
+                    if (v === "assistant") setTtl(7 * DAY);
                   }} aria-label={T.USE_LABEL} className="gap-2">
                   <div className="flex items-center gap-2">
                     <RadioGroupItem id={`${uid}-use-api`} value="api" />
@@ -280,10 +289,21 @@ export function TokenDialog(props: TokenDialogProps) {
                     <RadioGroupItem id={`${uid}-use-inbound`} value="inbound" aria-describedby={use === "inbound" ? `${uid}-use-help` : undefined} />
                     <Label htmlFor={`${uid}-use-inbound`}>{T.USE_INBOUND}</Label>
                   </div>
+                  {own && (
+                    <div className="flex items-center gap-2">
+                      <RadioGroupItem id={`${uid}-use-assistant`} value="assistant" aria-describedby={use === "assistant" ? `${uid}-use-help` : undefined} />
+                      <Label htmlFor={`${uid}-use-assistant`}>{T.USE_ASSISTANT}</Label>
+                    </div>
+                  )}
                 </RadioGroup>
                 {use === "inbound" && (
                   <p id={`${uid}-use-help`} className="text-xs text-muted-foreground">
                     {T.INBOUND_HELP(own ? "you" : service)}
+                  </p>
+                )}
+                {use === "assistant" && (
+                  <p id={`${uid}-use-help`} className="text-xs text-muted-foreground">
+                    {T.ASSISTANT_HELP}
                   </p>
                 )}
               </fieldset>
@@ -319,14 +339,14 @@ export function TokenDialog(props: TokenDialogProps) {
             <Field
               label={T.EXPIRES_LABEL}
               htmlFor={`${uid}-ttl`}
-              hint={isClaim ? (limitSeconds ? T.CLAIM_HINT_LIMITED(lifetimeWords(limitSeconds)) : T.CLAIM_HINT_OPEN) : own && use === "api" ? T.CLAIM_HINT_OPEN : T.MINT_HINT}
+              hint={isClaim ? (limitSeconds ? T.CLAIM_HINT_LIMITED(lifetimeWords(limitSeconds)) : T.CLAIM_HINT_OPEN) : own && use === "api" ? T.CLAIM_HINT_OPEN : use === "assistant" ? T.ASSISTANT_HINT : T.MINT_HINT}
             >
               <Select value={String(ttl)} disabled={phase === "busy" || refusal?.final} onValueChange={(v) => setTtl(Number(v))}>
                 <SelectTrigger id={`${uid}-ttl`} aria-describedby={fieldHintId(`${uid}-ttl`)}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {lifetimeOptions(kind, limitSeconds, own && use === "api").map(([seconds, label]) => (
+                  {lifetimeOptions(kind, limitSeconds, own && use === "api", use === "assistant").map(([seconds, label]) => (
                     <SelectItem key={seconds} value={String(seconds)}>
                       {label}
                     </SelectItem>

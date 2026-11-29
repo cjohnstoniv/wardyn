@@ -17,6 +17,7 @@ import { RAIL_CHECK } from "../../../wardyn/copy/new-run-rail";
 import { releaseEdits } from "./edit-queue";
 import type { EditorProposal } from "./run-editor";
 import { UnitEditor } from "./unit-editor";
+import { aheadByHours } from "../../../../lib/test-clock";
 
 const NAME = { section: "name", value: "Payments" };
 const CEILING = { section: "ceiling", value: { allowed_domains: ["github.com"] } };
@@ -281,15 +282,17 @@ describe("a unit that moved after the draft read it", () => {
   });
 
   it("names the version of the read that found the unit as checked, so a change landing after it is refused", async () => {
-    read.mockResolvedValue({ profiles: [{ ...STORED, updated_at: "2026-11-01T00:00:00Z" }], assignments: [] } as never);
+    const older = aheadByHours(-48);
+    const newer = aheadByHours(-24);
+    read.mockResolvedValue({ profiles: [{ ...STORED, updated_at: older }], assignments: [] } as never);
     await open();
     press("name", T.PART_ACCEPT);
     await settle(400);
     // Someone saved the unit since, changing nothing the draft carries: the save names the newer version.
-    read.mockResolvedValue({ profiles: [{ ...STORED, updated_at: "2026-11-02T00:00:00Z" }], assignments: [] } as never);
+    read.mockResolvedValue({ profiles: [{ ...STORED, updated_at: newer }], assignments: [] } as never);
     fireEvent.click(proposeButton());
     await settle();
-    expect(sentBody()).toEqual({ name: "Payments", ceiling: STORED.ceiling, limits: STORED.limits, expected_updated_at: "2026-11-02T00:00:00Z" });
+    expect(sentBody()).toEqual({ name: "Payments", ceiling: STORED.ceiling, limits: STORED.limits, expected_updated_at: newer });
   });
 
   it("sends nothing for a unit deleted after the draft read it, and says so as it does for one that changed", async () => {

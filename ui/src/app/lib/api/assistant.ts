@@ -89,6 +89,8 @@ export interface AssistantSessionRequest {
   /** A repository draft: the workspace the person may use and one of its repository sources. Never a URL. */
   readonly workspace_id?: string;
   readonly repo?: string;
+  /** The live session this Start may replace: "" expects none; omitted replaces whichever is live. */
+  readonly expected_previous?: string;
 }
 
 /** One field the person changed in the draft, with its new value as text (assistant.Edit). */
@@ -126,7 +128,7 @@ export interface AssistantChecks {
 export interface AssistantChecksRequest {
   readonly target_kind: AssistantTarget["kind"];
   readonly target?: string;
-  readonly draft: Record<string, unknown>;
+  readonly draft?: Record<string, unknown>;
 }
 
 /**
@@ -215,7 +217,8 @@ export const assistant = {
       asJson<AssistantPreview>(r),
     ),
 
-  // POST /api/v1/assistant/sessions: Start. 409 assistant_preview_stale when what is sent changed since the preview.
+  // POST /api/v1/assistant/sessions: Start. 409 assistant_preview_stale when what is sent changed since the preview;
+  // 409 assistant_session_start_stale when expected_previous is not the live session (HttpError.liveSessionId names it).
   createSession: (body: AssistantSessionRequest): Promise<AssistantSessionView> =>
     wfetch("/assistant/sessions", { method: "POST", asPerson: true, body: JSON.stringify(body) }).then((r) => asJson<AssistantSessionView>(r)),
 

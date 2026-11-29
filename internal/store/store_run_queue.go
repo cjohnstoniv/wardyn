@@ -133,22 +133,12 @@ func (s PG) CreateQueuedRun(ctx context.Context, r types.AgentRun, e RunQueueEnt
 			return types.AgentRun{}, err
 		}
 	}
-	var locked uuid.UUID
-	if err := tx.QueryRow(ctx, `SELECT id FROM runner_pools WHERE id = $1 FOR NO KEY UPDATE`, *r.RunnerPoolID).Scan(&locked); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return types.AgentRun{}, ErrRunnerPoolStale
-		}
-		return types.AgentRun{}, fmt.Errorf("store: lock runner pool: %w", err)
+	if err := lockQueuePool(ctx, tx, *r.RunnerPoolID); err != nil {
+		return types.AgentRun{}, err
 	}
-	scheduleGone := false
-	if e.Schedule != nil {
-		var id uuid.UUID
-		switch err := tx.QueryRow(ctx, `SELECT id FROM run_schedules WHERE id = $1 FOR KEY SHARE`, *e.Schedule).Scan(&id); {
-		case errors.Is(err, pgx.ErrNoRows):
-			scheduleGone = true
-		case err != nil:
-			return types.AgentRun{}, fmt.Errorf("store: lock the booking's schedule: %w", err)
-		}
+	scheduleGone, err := lockBookingSchedule(ctx, tx, e.Schedule)
+	if err != nil {
+		return types.AgentRun{}, err
 	}
 	containers := r.Containers
 	if scheduleGone {
@@ -156,15 +146,8 @@ func (s PG) CreateQueuedRun(ctx context.Context, r types.AgentRun, e RunQueueEnt
 		keep = false
 		containers = withoutCommands(r.Containers)
 	}
-	if maxPerOwner > 0 {
-		var waiting int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM run_queue WHERE pool_id = $1 AND owner = $2`,
-			*r.RunnerPoolID, r.CreatedBy).Scan(&waiting); err != nil {
-			return types.AgentRun{}, fmt.Errorf("store: count waiting runs: %w", err)
-		}
-		if waiting >= maxPerOwner {
-			return types.AgentRun{}, ErrRunQueueFull
-		}
+	if err := checkOwnerQueueRoom(ctx, tx, *r.RunnerPoolID, r.CreatedBy, maxPerOwner); err != nil {
+		return types.AgentRun{}, err
 	}
 	anchor, err := db.CaptureAppClock(ctx, tx, s.now)
 	if err != nil {
@@ -197,30 +180,81 @@ func (s PG) CreateQueuedRun(ctx context.Context, r types.AgentRun, e RunQueueEnt
 			return types.AgentRun{}, err
 		}
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO run_queue (`+runQueueCols+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-		created.ID, *r.RunnerPoolID, r.CreatedBy, e.QueuedAt, e.DeadlineAt,
-		jsonOrEmpty(e.PolicyRef), jsonOrEmpty(e.Authority), jsonOrEmpty(e.Launch), e.StartAt); err != nil {
-		return types.AgentRun{}, fmt.Errorf("store: insert run queue row: %w", err)
-	}
-	if e.KeptDrive != nil {
-		if _, err := insertMemberDrive(ctx, tx, *e.KeptDrive, e.KeptDriveLimit); err != nil {
-			return types.AgentRun{}, err
-		}
-	}
-	if len(e.Components) > 0 {
-		if err := insertRunComponents(ctx, tx, created.ID, e.Components); err != nil {
-			return types.AgentRun{}, fmt.Errorf("store: put run components: %w", err)
-		}
-	}
-	if len(e.Harnesses) > 0 {
-		if err := insertRunHarnesses(ctx, tx, created.ID, e.Harnesses); err != nil {
-			return types.AgentRun{}, fmt.Errorf("store: put run harnesses: %w", err)
-		}
+	if err := insertQueueRowAndSnapshots(ctx, tx, created.ID, r, e); err != nil {
+		return types.AgentRun{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return types.AgentRun{}, err
 	}
 	return created, nil
+}
+
+// lockQueuePool takes the pool row FOR NO KEY UPDATE, the lock promotion takes first, or ErrRunnerPoolStale when it is gone.
+func lockQueuePool(ctx context.Context, tx pgx.Tx, poolID uuid.UUID) error {
+	var locked uuid.UUID
+	if err := tx.QueryRow(ctx, `SELECT id FROM runner_pools WHERE id = $1 FOR NO KEY UPDATE`, poolID).Scan(&locked); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrRunnerPoolStale
+		}
+		return fmt.Errorf("store: lock runner pool: %w", err)
+	}
+	return nil
+}
+
+// lockBookingSchedule takes FOR KEY SHARE on a booking's schedule and reports whether it is gone; no schedule is not gone.
+func lockBookingSchedule(ctx context.Context, tx pgx.Tx, schedule *uuid.UUID) (gone bool, err error) {
+	if schedule == nil {
+		return false, nil
+	}
+	var id uuid.UUID
+	switch err := tx.QueryRow(ctx, `SELECT id FROM run_schedules WHERE id = $1 FOR KEY SHARE`, *schedule).Scan(&id); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return true, nil
+	case err != nil:
+		return false, fmt.Errorf("store: lock the booking's schedule: %w", err)
+	}
+	return false, nil
+}
+
+// checkOwnerQueueRoom is ErrRunQueueFull when owner already has maxPerOwner runs waiting for poolID; maxPerOwner <= 0 is unlimited.
+func checkOwnerQueueRoom(ctx context.Context, tx pgx.Tx, poolID uuid.UUID, owner string, maxPerOwner int) error {
+	if maxPerOwner <= 0 {
+		return nil
+	}
+	var waiting int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM run_queue WHERE pool_id = $1 AND owner = $2`,
+		poolID, owner).Scan(&waiting); err != nil {
+		return fmt.Errorf("store: count waiting runs: %w", err)
+	}
+	if waiting >= maxPerOwner {
+		return ErrRunQueueFull
+	}
+	return nil
+}
+
+// insertQueueRowAndSnapshots writes the run's queue row, then e's kept drive and its component and harness snapshots.
+func insertQueueRowAndSnapshots(ctx context.Context, tx pgx.Tx, runID uuid.UUID, r types.AgentRun, e RunQueueEntry) error {
+	if _, err := tx.Exec(ctx, `INSERT INTO run_queue (`+runQueueCols+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		runID, *r.RunnerPoolID, r.CreatedBy, e.QueuedAt, e.DeadlineAt,
+		jsonOrEmpty(e.PolicyRef), jsonOrEmpty(e.Authority), jsonOrEmpty(e.Launch), e.StartAt); err != nil {
+		return fmt.Errorf("store: insert run queue row: %w", err)
+	}
+	if e.KeptDrive != nil {
+		if _, err := insertMemberDrive(ctx, tx, *e.KeptDrive, e.KeptDriveLimit); err != nil {
+			return err
+		}
+	}
+	if len(e.Components) > 0 {
+		if err := insertRunComponents(ctx, tx, runID, e.Components); err != nil {
+			return fmt.Errorf("store: put run components: %w", err)
+		}
+	}
+	if len(e.Harnesses) > 0 {
+		if err := insertRunHarnesses(ctx, tx, runID, e.Harnesses); err != nil {
+			return fmt.Errorf("store: put run harnesses: %w", err)
+		}
+	}
+	return nil
 }
 
 // QueueExit is what one exit from the queue writes besides the state. The zero value is UpdateRunStateIf(QUEUED, to).

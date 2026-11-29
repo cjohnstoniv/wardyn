@@ -308,8 +308,14 @@ func (s *workspaceStoreFake) UpdateWorkspace(_ context.Context, _ uuid.UUID, ws 
 	}
 	return ws, nil
 }
-func (s *workspaceStoreFake) DeleteWorkspace(context.Context, uuid.UUID) error {
-	return nil
+func (s *workspaceStoreFake) DeleteWorkspace(_ context.Context, _ uuid.UUID, check func(types.Workspace) error) (types.Workspace, error) {
+	if check == nil {
+		return types.Workspace{}, store.ErrWorkspaceDeleteUnchecked
+	}
+	if err := check(s.ws); err != nil {
+		return s.ws, err
+	}
+	return s.ws, nil
 }
 
 // TestUpdateWorkspace_ContentChangeClearsEveryReviewedField pins the reset a new

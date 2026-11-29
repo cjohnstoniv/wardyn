@@ -479,6 +479,9 @@ var routeMatrix = map[string]classifiedRoute{
 	// The checks strip and the replay: the signed-in person's own checks, with no session and no model.
 	"POST /api/v1/assistant/checks": {class: classMember},
 	"POST /api/v1/assistant/replay": {class: classMember},
+	// The tools for a person's own agent, on a session or an assistant token: the signed-in person's own reads.
+	"GET /api/v1/assistant/tools":         {class: classMember},
+	"POST /api/v1/assistant/tools/{name}": {class: classMember},
 	// Model providers (0.8): gateway addresses, the AWS access portal and
 	// account pins. SUPER for the agent roster's reason; the member tier is
 	// served SetupStatus.model_providers instead, which carries none of them.
@@ -2352,8 +2355,10 @@ func TestSecurityAdminRouteTier(t *testing.T) {
 	// The org sites add GET /org-sites/drives on the security tier and 8 admin-tier writes (= 121 SEC / 92 SUPER).
 	// Windows VM licences add the five /windows-images routes on the security tier, beside /base-images, and the nine
 	// /windows-licence-pools routes, its holders and seats, on the SUPER tier, beside the runner-pool writes (= 126 SEC / 101 SUPER).
-	if sec != 126 || super != 101 {
-		t.Errorf("tier split = %d security / %d admin, want 126 / 101 (PLUS the 5 /windows-images security routes and the 9 /windows-licence-pools SUPER routes, PLUS inbound federation's 6 switch and trust routes, PLUS GET /org-sites/drives, PLUS the 3 /agent-rules routes, PLUS the 2 /governance/approval-counts routes, PLUS the 2 /assistant/settings routes, PLUS the attach forward route, PLUS the 4 portal-person security routes and the portal reactivate and purge, PLUS the legacy Docker drive release, PLUS the 7 SUPER issuer-portal and service-grant routes, PLUS the 2 /governance/units/{id}/envelope writes, PLUS the 3 audit receipt, checkpoint and key reads, PLUS the 2 /machines/kept routes, PLUS the 3 /workload-bindings routes, PLUS final section 3's 4 /base-images routes, MINUS the 13 routes the unit-admin tier took, PLUS the 2 /governance/recording routes + the 3 /governance/restrictions routes and the workspace owning-unit pin + the component owning-unit pin + the membership move and promote + the 4 approval-rule routes + the 3 Wardyn boundary routes + the node record + the 2 organization pool runner routes + the 4 organization runner routes + the SUPER list and delete of people's drives + the 2 /remote-runners reads and the people-policy pair + the 2 /governance/credential-delivery routes + the token move + the 5 service-identity routes + the 4 invitation routes + the runner revoke + the runners list, detail, token list and revoke and switch read + the 2 /governance/egress-baseline routes + the 3 /key-domains routes + section B's 14 SEC + governance's 7 + section I's directory search + the device inventory and revoke + the enrolment-token list and revoke + the 4 /user-types routes + the credential erase + the SSH key removal + the 2 /permissions/availability routes + GET /permissions/explain + the credential inventory + #1157's 3 /people routes + #1142's portal list and revoke + the fleet capacity read + GET /people + the audit retention read and drop + the person erasure + the 4 /governance/changes routes + GET /approval-notify/status + the SCIM status read, MINUS record, PLUS #168's 3 moved /drives routes and the moved GET /drives; and 26 SUPER + /drives' 7 + record + the four operator-topology reads + 0.7.2's GET/PUT /workspace-providers and GET/PUT /agent-providers + the device enrolment-token mint + 0.8's GET/PUT /model-providers + #575's standing-runs pair + #166's POST /drives/{id}/reclaim + #1143's preset writes + #1125's branding writes + #1142's portal registration + #1428's org check + #1449's refusal read, MINUS the reclassified POST /setup/harness-login, MINUS #168's 3 moved /drives routes and the moved GET /drives, MINUS #548's retired paste and disconnect, PLUS the identity unbind, runner registration token mint, the runners switch write, 0.9's 6 runner-pool writes and the 3 template-group-admins routes and the 3 /shared-secrets routes and the remote-hosted runner rename, PLUS the member team drive write bit, PLUS the 7 site writes)", sec, super)
+	// An organisation runner's walls add GET, PUT and DELETE /runners/{id}/walls on the security tier, beside the org
+	// runner's limits and trust writes (= 129 SEC).
+	if sec != 129 || super != 101 {
+		t.Errorf("tier split = %d security / %d admin, want 129 / 101 (PLUS the 3 org runner /walls security routes, PLUS the 5 /windows-images security routes and the 9 /windows-licence-pools SUPER routes, PLUS inbound federation's 6 switch and trust routes, PLUS GET /org-sites/drives, PLUS the 3 /agent-rules routes, PLUS the 2 /governance/approval-counts routes, PLUS the 2 /assistant/settings routes, PLUS the attach forward route, PLUS the 4 portal-person security routes and the portal reactivate and purge, PLUS the legacy Docker drive release, PLUS the 7 SUPER issuer-portal and service-grant routes, PLUS the 2 /governance/units/{id}/envelope writes, PLUS the 3 audit receipt, checkpoint and key reads, PLUS the 2 /machines/kept routes, PLUS the 3 /workload-bindings routes, PLUS final section 3's 4 /base-images routes, MINUS the 13 routes the unit-admin tier took, PLUS the 2 /governance/recording routes + the 3 /governance/restrictions routes and the workspace owning-unit pin + the component owning-unit pin + the membership move and promote + the 4 approval-rule routes + the 3 Wardyn boundary routes + the node record + the 2 organization pool runner routes + the 4 organization runner routes + the SUPER list and delete of people's drives + the 2 /remote-runners reads and the people-policy pair + the 2 /governance/credential-delivery routes + the token move + the 5 service-identity routes + the 4 invitation routes + the runner revoke + the runners list, detail, token list and revoke and switch read + the 2 /governance/egress-baseline routes + the 3 /key-domains routes + section B's 14 SEC + governance's 7 + section I's directory search + the device inventory and revoke + the enrolment-token list and revoke + the 4 /user-types routes + the credential erase + the SSH key removal + the 2 /permissions/availability routes + GET /permissions/explain + the credential inventory + #1157's 3 /people routes + #1142's portal list and revoke + the fleet capacity read + GET /people + the audit retention read and drop + the person erasure + the 4 /governance/changes routes + GET /approval-notify/status + the SCIM status read, MINUS record, PLUS #168's 3 moved /drives routes and the moved GET /drives; and 26 SUPER + /drives' 7 + record + the four operator-topology reads + 0.7.2's GET/PUT /workspace-providers and GET/PUT /agent-providers + the device enrolment-token mint + 0.8's GET/PUT /model-providers + #575's standing-runs pair + #166's POST /drives/{id}/reclaim + #1143's preset writes + #1125's branding writes + #1142's portal registration + #1428's org check + #1449's refusal read, MINUS the reclassified POST /setup/harness-login, MINUS #168's 3 moved /drives routes and the moved GET /drives, MINUS #548's retired paste and disconnect, PLUS the identity unbind, runner registration token mint, the runners switch write, 0.9's 6 runner-pool writes and the 3 template-group-admins routes and the 3 /shared-secrets routes and the remote-hosted runner rename, PLUS the member team drive write bit, PLUS the 7 site writes)", sec, super)
 	}
 }
 
@@ -2771,7 +2776,19 @@ func (s *authzStore) SetWorkspaceScanResult(context.Context, uuid.UUID, json.Raw
 func (s *authzStore) MergeWorkspaceRequirements(context.Context, uuid.UUID, map[string]types.WorkspaceRequirement) (types.Workspace, error) {
 	return types.Workspace{}, store.ErrNotFound
 }
-func (s *authzStore) DeleteWorkspace(context.Context, uuid.UUID) error { return nil }
+func (s *authzStore) DeleteWorkspace(ctx context.Context, id uuid.UUID, check func(types.Workspace) error) (types.Workspace, error) {
+	if check == nil {
+		return types.Workspace{}, store.ErrWorkspaceDeleteUnchecked
+	}
+	ws, err := s.GetWorkspace(ctx, id)
+	if err != nil {
+		return types.Workspace{}, err
+	}
+	if err := check(ws); err != nil {
+		return ws, err
+	}
+	return ws, nil
+}
 
 func (s *authzStore) UpsertSource(_ context.Context, src types.Source) (types.Source, error) {
 	if src.ID == uuid.Nil {

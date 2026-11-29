@@ -105,6 +105,7 @@ var ungovernedCallerCensus = map[string]struct {
 	"run_schedule_repeat.go:handlePauseRunSchedule":            {1, "authz-only: who may pause a schedule; a pause admits no run"},
 	"run_schedule_repeat.go:handleDeleteRunSchedule":           {1, "authz-only: who may delete a schedule; a delete admits no run"},
 	"run_schedule_repeat.go:scheduleResumeDoorRefusal":         {1, "R: the scheduled-runs decision at resume; every booking meets the door again at create"},
+	"org_sites.go:visibleOrgSites":                             {1, "authz-only: a site read's pool ids on a store with no pool storage; a security admin or an admin keeps the stored ids, every pool their catalogue shows anyway (permittedPools' oversight), and anyone else gets none. Every reader gets the same sites, and it admits no run policy"},
 	"person_suspend.go:handleSuspendPortalPerson":              {1, "authz-only: a suspend that sets a purge deadline is the super admin's, as the purge route is; a security admin is refused before anything is written, and it admits no run policy"},
 	"policies.go:handleGetDefaultPolicy":                       {1, "authz-only: the unit_path of the default policy is a security admin's; a member reads the leaf's name alone"},
 	"policies.go:handleGetPolicy":                              {1, "authz-only: a policy read"},

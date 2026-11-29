@@ -428,8 +428,13 @@ func TestMCPStartAfterKillRefused(t *testing.T) {
 			return false, nil, nil
 		})
 		_, cerr := d.CreateMCPSandbox(bg, spec)
-		if kerr := <-killed; kerr != nil {
-			t.Fatalf("Kill: %v", kerr)
+		select {
+		case kerr := <-killed:
+			if kerr != nil {
+				t.Fatalf("Kill: %v", kerr)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("the kill never ran: Create (%v) never reached its secret", cerr)
 		}
 		if cerr == nil {
 			ctx, cancel := context.WithTimeout(bg, 3*time.Second)

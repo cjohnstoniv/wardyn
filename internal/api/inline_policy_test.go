@@ -53,6 +53,11 @@ func (createRunUnconfiguredStore) CreateRun(context.Context, types.AgentRun) (ty
 	return types.AgentRun{}, errCreateRunNoStoreConfigured
 }
 
+// UpdateRunStateIf finds no run: the refused insert stored none, so the read back of its state moves nothing.
+func (createRunUnconfiguredStore) UpdateRunStateIf(context.Context, uuid.UUID, types.RunState, types.RunState) (bool, error) {
+	return false, nil
+}
+
 // ListWorkspaces answers no onboarded workspaces: handleCreateRun's
 // referencedWorkspaces resolves them on EVERY create (workspace_run_launch.go),
 // not only a request that names a mount, ahead of the CreateRun call these

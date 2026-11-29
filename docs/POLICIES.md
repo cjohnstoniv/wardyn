@@ -1432,6 +1432,7 @@ An `approve_each` call can carry an operation key, the `_meta` member `wardyn.de
 - For 24 hours after the send, a later call with that key is not asked about or sent. The same call is told the request it was sent under, when, and whether the server's answer was recorded. Another call with that key is refused.
 - After those 24 hours, a call with that key is a new call: it needs an approval again, and its send replaces the record.
 - A call whose send cannot be recorded is not sent.
+- An approved call goes to its server at most once, even where a retry is usually safe. For a keyed call, Wardyn tries to record an answer once response headers arrive. If the connection fails before then, or that record cannot be updated, the send stays unanswered. A response cut short after its headers can still be marked answered.
 - The key is never sent to the MCP server and is not part of what a person approves. A key on a call no `approve_each` rule covers is not read: that call is sent as it is, key included.
 - An approved call that has not been sent has no deadline of its own: its approval holds until the run ends or its proxy is replaced, whichever comes first.
 - An operation key needs this release's run proxy. In a run with no `correlation_id`, an older proxy or runner drops it; a run with one does not start on either. A remote runner older than this release is refused such a run at create (`runner_proxy_setting_unsupported`); upgrade its wardyn-runnerd.
@@ -1678,7 +1679,7 @@ So an entry a pattern matches is judged one of two ways:
   - A run that checks out an older commit, or never pulls after a workflow changed on the default branch, can push a branch whose workflows are the older ones.
   - That includes one the default branch has since fixed.
   - The rule is that a push does not *change* a denied path relative to the commit it builds on — not that every branch carries the newest version of it.
-- **Removals are invisible.** These rules judge what a push *introduces*. With `WARDYN_PUSH_HOLD_REMOVALS` on, a review path also holds a removal (below).
+- **Removals are invisible.** These rules judge what a push *introduces*. Unless `WARDYN_PUSH_HOLD_REMOVALS` is set to `false`, a review path also holds a removal (below).
 
 **What the person pushing sees.**
 
@@ -1722,13 +1723,14 @@ So an entry a pattern matches is judged one of two ways:
   - The control plane admits the raise only when the run's effective policy says `hold`; otherwise it is refused `403` `push_content_unattended`.
   - The macOS VM refusal of holding tool rules is unchanged.
   - Without the knob, land such a push by removing those paths from it or by running the task interactively so an approver can decide it.
-- **By default, a push that removes a file at a review path is not held, on any forge.** That means deleting it, renaming it out, or replacing a directory or parent at or above the pattern with a file.
-  - These rules judge what a push introduces, so the push goes through. A `**` pattern does hold a push that replaces the directory itself with a file.
-  - The forge's own branch policy is what protects that file.
-  - With `WARDYN_PUSH_HOLD_REMOVALS` on, a push to GitHub or Azure DevOps that removes such a file from a branch it updates is held, or refused on an unattended run. That includes a GitHub force-push that rewinds the branch. A branch the push creates has no tip to compare with, so nothing is removed from it.
+- **A push that removes a file at a review path is held, on GitHub and Azure DevOps.** That means deleting it, renaming it out, or replacing a directory or parent at or above the pattern with a file. `WARDYN_PUSH_HOLD_REMOVALS` is on by default since 0.11.0; set it to `false` and a removal passes on every forge.
+  - An attended run waits for an approver. An unattended run is refused, unless its `push_rules.hold_unattended` is `hold`, and then it waits as an attended one does (above).
+  - With the switch off, these rules judge only what a push introduces, so the forge's own branch policy is what protects the file. A `**` pattern still holds a push that replaces the directory itself with a file.
+  - On any other forge a removal passes, whatever the switch says.
+  - A GitHub force-push that rewinds the branch and removes a review-path file is held. A branch the push creates has no tip to compare with, so nothing is removed from it.
   - A `git_pat` remote the broker cannot read is held, or refused on an unattended run, as a push whose paths could not be worked out. That is an Azure DevOps remote not spelled `<project>/_git/<repository>`, such as a `_git/_full/` form, or any Azure DevOps Server remote.
-  - On such a remote every push that moves an existing branch is held, whatever it changes, so an unattended run there can only create branches.
-  - Turn it on only when every runner is 0.10.4 or later: an older runner is refused each run (`runner_proxy_setting_unsupported`).
+  - On such a remote every push that moves an existing branch (a ref under `refs/heads/`) is held, whatever it changes, or refused when the run is unattended and its `hold_unattended` is not `hold`.
+  - The server sends the setting only to a run with review paths, in its policy or a push rule set. A revive of a run stored without it sends it too, including a run dispatched before 0.11.0. The organisation refuses such a run on a runner older than 0.10.4 (`runner_proxy_setting_unsupported`), and no other run is affected.
 - **On Azure DevOps a review pattern holds only a push that touches a matching path.**
   - What the pack does not carry is compared through the Git REST API, so a new branch that touches no matching path goes through, on an unattended run too.
   - When the comparison cannot be made, the push is still held or refused. Git prints the refusal as a remote rejection. It says the paths could not be worked out on this lane, and why, rather than that the push touches them. The listed paths are what could not be cleared. The audit row is the same `brokered:git:push-held-unattended` or `brokered:git:push-held`.
@@ -1801,6 +1803,7 @@ So an entry a pattern matches is judged one of two ways:
 | `deny_all` | `bool` | `false` | Refuses every push to every remote before it is read: content, ref updates and deletes, and Azure DevOps REST repository writes. Reads pass. A meet ORs it and a ceiling's `true` is kept. Read-only and Sealed set it. |
 | `require_review_paths` | `[]string` | `[]` | Path patterns whose match **holds** a push for an admin's `push_content` decision instead of refusing it — see **Held for review** above. |
 | `hold_seconds` | `int` | `0` | How long a held push waits for its decision before it is refused. `0`/absent means **120**. Bounded at write time to **0..600**, the proxy's own hold ceiling, which also clamps a stored value past it. |
+| `hold_unattended` | `string` | `""` | What a `require_review_paths` match does on an **unattended** run: `hold` waits for an approver, up to `hold_seconds`; `refuse`, or absent from the effective rules after inheritance (above), refuses at once. In a ceiling, `refuse` forbids `hold` below it. |
 
 - `max_inspect_pack_mib`: `0`/absent means **32 MiB**, deliberately below the maximum an operator may author so that raising the ceiling — the stated remedy for a `413` — is available. Bounded at write time to **0..64**.
 - `deny_all`:

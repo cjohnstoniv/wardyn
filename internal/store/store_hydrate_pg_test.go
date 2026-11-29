@@ -456,7 +456,7 @@ func TestPG_DeleteSourceInUse(t *testing.T) {
 	// them) — now nothing would be orphaned, and the SAME force-delete succeeds.
 	for _, name := range []string{"ws-a", "ws-b"} {
 		id := findWorkspaceIDByName(ctx, t, s, name)
-		if err := s.DeleteWorkspace(ctx, id); err != nil {
+		if _, err := s.DeleteWorkspace(ctx, id, acceptAnyWorkspace); err != nil {
 			t.Fatalf("delete %s: %v", name, err)
 		}
 	}

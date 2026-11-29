@@ -350,6 +350,30 @@ const withQuery = (path: string, q: URLSearchParams): string => {
   return s ? `${path}?${s}` : path;
 };
 
+// One EventSource on a walls stream path. A runtime with no EventSource reports a closed stream at once.
+function openStream(path: string, on: WallsStreamHandlers): () => void {
+  if (typeof EventSource === "undefined") {
+    on.error(true);
+    return () => {};
+  }
+  const es = new EventSource(apiURL(path));
+  const parsed = <T>(handle: (v: T) => void) => (ev: Event) => {
+    let v: T;
+    try {
+      v = JSON.parse((ev as MessageEvent<string>).data) as T;
+    } catch {
+      return;
+    }
+    handle(v);
+  };
+  es.addEventListener("frame", parsed<WallsFrame>((f) => on.frame(f)));
+  es.addEventListener("notice", parsed<WallsNotice>((n) => on.notice(n)));
+  es.addEventListener("gap", parsed<unknown>(() => on.gap()));
+  es.onopen = () => on.open();
+  es.onerror = () => on.error(es.readyState === EventSource.CLOSED);
+  return () => es.close();
+}
+
 export const wallsView = {
   // GET /api/v1/walls/topology: the first page of one snapshot.
   topology(q: WallsTopologyQuery = {}): Promise<WallsTopology> {
@@ -378,26 +402,12 @@ export const wallsView = {
   // session cookie and never a token, and its URL never carries one either. On an error the source is left to the
   // browser's own reconnect, which resends Last-Event-ID; only the returned function closes it.
   openRunStream(id: string, on: WallsStreamHandlers): () => void {
-    if (typeof EventSource === "undefined") {
-      on.error(true);
-      return () => {};
-    }
-    const es = new EventSource(apiURL(`/runs/${encodeURIComponent(id)}/walls/stream`));
-    const parsed = <T>(handle: (v: T) => void) => (ev: Event) => {
-      let v: T;
-      try {
-        v = JSON.parse((ev as MessageEvent<string>).data) as T;
-      } catch {
-        return;
-      }
-      handle(v);
-    };
-    es.addEventListener("frame", parsed<WallsFrame>((f) => on.frame(f)));
-    es.addEventListener("notice", parsed<WallsNotice>((n) => on.notice(n)));
-    es.addEventListener("gap", parsed<unknown>(() => on.gap()));
-    es.onopen = () => on.open();
-    es.onerror = () => on.error(es.readyState === EventSource.CLOSED);
-    return () => es.close();
+    return openStream(`/runs/${encodeURIComponent(id)}/walls/stream`, on);
+  },
+
+  // GET /api/v1/walls/stream: the organisation's stream, read and closed as a run's stream is.
+  openOrgStream(on: WallsStreamHandlers): () => void {
+    return openStream("/walls/stream", on);
   },
 };
 
