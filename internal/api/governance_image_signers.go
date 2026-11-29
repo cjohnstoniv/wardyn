@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -19,7 +20,9 @@ import (
 //
 // A signer removed from the site later is not found here: the members of such a profile fail closed at
 // create, naming the missing signer.
-func (s *Server) requiredImageSignersRefusal(ctx context.Context, field string, names []string) string {
+// q is the transaction a held change is applied in, so the site config is read on its connection; nil reads
+// it from the pool.
+func (s *Server) requiredImageSignersRefusal(ctx context.Context, q store.Querier, field string, names []string) string {
 	if len(names) == 0 {
 		return ""
 	}
@@ -27,6 +30,11 @@ func (s *Server) requiredImageSignersRefusal(ctx context.Context, field string, 
 		return field + ": " + err.Error()
 	}
 	sc, ok := s.siteConfigSnapshot(ctx)
+	if q != nil {
+		var err error
+		sc, err = store.GetSiteConfigQ(ctx, q)
+		ok = err == nil
+	}
 	if !ok {
 		return field + ": the site config could not be read to check the signer names — try again"
 	}
@@ -44,10 +52,10 @@ func (s *Server) requiredImageSignersRefusal(ctx context.Context, field string, 
 
 // unitRequiredSignersRefusal is why req names a required_image_signers signer the site does not define, or "": on
 // the profile's own limits and on its overlay.
-func (s *Server) unitRequiredSignersRefusal(ctx context.Context, req governanceUnitRequest) string {
-	msg := s.requiredImageSignersRefusal(ctx, "limits.required_image_signers", req.Limits.RequiredImageSigners)
+func (s *Server) unitRequiredSignersRefusal(ctx context.Context, q store.Querier, req governanceUnitRequest) string {
+	msg := s.requiredImageSignersRefusal(ctx, q, "limits.required_image_signers", req.Limits.RequiredImageSigners)
 	if ol := req.comp.overlayLimits; msg == "" && ol != nil && ol.RequiredImageSigners != nil {
-		msg = s.requiredImageSignersRefusal(ctx, "overlay_limits.required_image_signers", *ol.RequiredImageSigners)
+		msg = s.requiredImageSignersRefusal(ctx, q, "overlay_limits.required_image_signers", *ol.RequiredImageSigners)
 	}
 	return msg
 }

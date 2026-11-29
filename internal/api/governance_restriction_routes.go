@@ -331,7 +331,7 @@ func (s *Server) writeRestriction(w http.ResponseWriter, r *http.Request, id uui
 		return
 	}
 	if b := body.Limits.RequiredImageSigners; b != nil {
-		if msg := s.requiredImageSignersRefusal(r.Context(), "limits.required_image_signers", *b); msg != "" {
+		if msg := s.requiredImageSignersRefusal(r.Context(), nil, "limits.required_image_signers", *b); msg != "" {
 			writeErrorReason(w, http.StatusUnprocessableEntity, reasonRestrictionInvalid, msg)
 			return
 		}
@@ -522,7 +522,7 @@ func applyRestrictionChange(s *Server, r *http.Request, q store.Querier, ch type
 		return govApplied{}, writeRefusal(http.StatusUnprocessableEntity, reasonRestrictionInvalid, "%s", err.Error())
 	}
 	if b := held.Limits.RequiredImageSigners; b != nil {
-		if msg := s.requiredImageSignersRefusal(ctx, "limits.required_image_signers", *b); msg != "" {
+		if msg := s.requiredImageSignersRefusal(ctx, q, "limits.required_image_signers", *b); msg != "" {
 			return govApplied{}, writeRefusal(http.StatusUnprocessableEntity, reasonRestrictionInvalid, "%s", msg)
 		}
 	}
