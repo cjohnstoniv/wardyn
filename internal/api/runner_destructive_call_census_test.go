@@ -80,8 +80,8 @@ var destructiveCallCensus = map[destructiveSite]destructiveRow{
 	// after a lost mark that could not be written (loseWriteFailed).
 	{"internal/api/run_lost.go", "Server.stopLostSandbox", "StopProxy"}: {1, "unguarded: K11, K14"},
 	// The lost-run stops that name a policy generation: the runner refuses a call for an older proxy generation.
-	{"internal/api/run_lost_at_gen.go", "Server.stopLostSandboxAt", "StopProxyAt"}:  {1, guardFenced},
-	{"internal/api/run_lost_at_gen.go", "Server.stopLostSandboxAt", "EndSandboxAt"}: {1, guardFenced},
+	{"internal/api/run_lost_at_gen.go", "Server.stopLostSandboxAtSuperseded", "StopProxyAt"}:  {1, guardFenced},
+	{"internal/api/run_lost_at_gen.go", "Server.stopLostSandboxAtSuperseded", "EndSandboxAt"}: {1, guardFenced},
 	// The headless proxy stop of a run whose revive or edit failed (stopUnconfirmedProxyAt).
 	{"internal/api/run_proxy_readback.go", "Server.stopProxyOrAudit", "StopProxy"}: {1, "unguarded: K12"},
 	// The end's stop: the lock's loss and the end hold's deadline are asked before the call, not during it.
@@ -112,7 +112,7 @@ var destructiveCallCensus = map[destructiveSite]destructiveRow{
 	{"internal/api/runs_dispatch_start.go", "Server.prepareMacOSInteractive", "stopSandboxOrAudit"}:                  {1, "unguarded: K11, K12"},
 	{"internal/api/runs_dispatch_start.go", "Server.startAgentsOrIdle", "stopSandboxOrAudit"}:                        {3, "unguarded: K11, K12"},
 	{"internal/api/run_lease.go", "Server.leaseRun", "stopLostSandbox"}:                                              {1, "unguarded: K11, K14"},
-	{"internal/api/run_lost_at_gen.go", "Server.stopLostSandboxAt", "stopLostSandbox"}:                               {2, "unguarded: K11, K14"},
+	{"internal/api/run_lost_at_gen.go", "Server.stopLostSandboxAtSuperseded", "stopLostSandbox"}:                     {2, "unguarded: K11, K14"},
 	{"internal/api/run_lease.go", "Server.endRun", "endSandbox"}:                                                     {1, "unguarded: K11"},
 	{"internal/api/run_lease.go", "Server.leaseRun", "endSandbox"}:                                                   {1, "unguarded: K11"},
 	{"internal/api/run_lost.go", "Server.stopLostSandbox", "endSandbox"}:                                             {1, "unguarded: K11"},
