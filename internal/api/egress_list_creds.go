@@ -296,6 +296,10 @@ func (s *Server) handleStageListCredential(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusCreated, listCredViewOf(c))
 }
 
+// errListCredNoToken is a mask read whose secret was read but holds no token. The mask pass counts it as a failed
+// read, so a version whose secret stays unusable is recorded once per run, not at every pass.
+var errListCredNoToken = errors.New("api: the list source credential's secret holds no token")
+
 // listCredErrClass names a failed list credential step's cause (a stage, a mask read, a delete) by its kind only. A secret store's error can carry its
 // upstream's own text, which may echo the value the write carried, so that text is never logged.
 func listCredErrClass(err error) string {
@@ -312,6 +316,8 @@ func listCredErrClass(err error) string {
 		return "revision_changed"
 	case errors.Is(err, secretstore.ErrGenerationChanged):
 		return "generation_changed"
+	case errors.Is(err, errListCredNoToken):
+		return "no_token"
 	default:
 		return "other"
 	}
@@ -586,9 +592,9 @@ func (s *Server) sweepRetireCred(ctx context.Context, c types.EgressListCredenti
 func (s *Server) remaskListCred(ctx context.Context, sec secretstore.Store, c types.EgressListCredential) bool {
 	gen := s.serviceGrantMaskGeneration(ctx)
 	// The read is recorded by the audited store, except that a version whose last read here failed is read
-	// silently and records only its next success: this background pass records a run of failed reads once on each
-	// replica, so a store that stays down is not recorded by every replica at every pass. Reads a caller asks for
-	// (a source write's or an approval's fetch) are recorded each time.
+	// silently and records only its next usable read: this background pass records a run of failed reads (a secret
+	// that holds no token among them) once on each replica, so a store that stays down is not recorded by every
+	// replica at every pass. Reads a caller asks for (a source write's or an approval's fetch) are recorded each time.
 	failedBefore := s.listCreds.readFailedBefore(c.SecretName)
 	rctx := secretstore.WithPurpose(ctx, secretstore.PurposeEgressListMask)
 	var row *secretstore.Row
@@ -600,16 +606,16 @@ func (s *Server) remaskListCred(ctx context.Context, sec secretstore.Store, c ty
 	if errors.Is(err, secretstore.ErrNotFound) {
 		return false
 	}
+	var blob listCredBlob
+	if err == nil && (json.Unmarshal(raw, &blob) != nil || blob.Token == "") {
+		err = errListCredNoToken
+	}
 	s.listCreds.noteRead(c.SecretName, err)
 	if failedBefore && err == nil && s.cfg.Audit != nil {
 		secretstore.RecordRead(ctx, s.cfg.Audit, secretstore.PurposeEgressListMask, "", *row, nil)
 	}
 	if err != nil {
 		slog.WarnContext(ctx, "api: a list source credential could not be read to mask it; retried next sweep", slog.String("class", listCredErrClass(err)))
-		return false
-	}
-	var blob listCredBlob
-	if json.Unmarshal(raw, &blob) != nil || blob.Token == "" {
 		return false
 	}
 	if err := s.cfg.MaskRegistry.AddGlobal(gen, "", c.SecretName, s.cfg.Now(), listCredMaskValues(blob.Token)...); err != nil {

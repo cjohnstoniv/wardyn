@@ -178,6 +178,49 @@ func TestListSourceCredMaskReadFailureRecordedOnce(t *testing.T) {
 	}
 }
 
+// A version whose secret holds no token is a failed mask read: the background pass records it once per run on a
+// replica, not at every pass, and masks the version at the first pass that finds its token again.
+func TestListSourceCredNoTokenSecretRecordedOnce(t *testing.T) {
+	e := newLSADOEnv(t, false)
+	ctx := context.Background()
+	id := e.stage(e.alice, lsTokenA)
+	name := listCredSecretPrefix + id.String()
+	good, err := e.mem.Get(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.mem.Put(ctx, name, []byte("not a credential")); err != nil {
+		t.Fatal(err)
+	}
+	rec := &lsReadAudit{reads: map[string]int{}}
+	reg := secretmask.NewRegistry()
+	restarted := e.otherServer(func(c *Config) {
+		c.MaskRegistry = reg
+		c.Audit = rec
+		c.Secrets = secretstore.Audited(e.mem, rec)
+	})
+	for range 3 {
+		if err := restarted.MaskListSourceCredentials(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if f, s := rec.count("failure of "+name), rec.count("success of "+name); f+s != 1 {
+		t.Fatalf("three passes over a secret with no token wrote %d failure and %d success secret.read rows, want one row", f, s)
+	}
+	if err := e.mem.Put(ctx, name, good); err != nil {
+		t.Fatal(err)
+	}
+	if err := restarted.MaskListSourceCredentials(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if f, s := rec.count("failure of "+name), rec.count("success of "+name); f+s != 2 {
+		t.Fatalf("the pass that found the token again: %d failure and %d success rows in all, want two rows", f, s)
+	}
+	if strings.Contains(string(reg.JSONVariantMasker(uuid.Nil).Mask([]byte(lsTokenA))), lsTokenA) {
+		t.Fatal("the version is not masked once its secret holds a token again")
+	}
+}
+
 // The verification read sends the token with its mask already held. A stage refused at that read drops the mask at
 // once, since no version names the token, so the refused text masks nothing on this replica afterwards.
 func TestListSourceCredMaskedBeforeVerifyRead(t *testing.T) {
