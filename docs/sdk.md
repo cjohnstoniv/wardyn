@@ -919,6 +919,23 @@ The run's `machine` request field is `RunMachine`:
 
 `GatewayIdentityBedrockSSO` (`gateway_identity_bedrock_sso`) is true when a `bedrock_sso` provider can send run identity on this install, which needs `WARDYN_AWS_SIGV4_AT_PROXY` on.
 
+## Limits on a run create
+
+`POST /api/v1/runs` and `POST /api/v1/runs/preflight` refuse a request that is over a size limit, so know them before you send.
+
+| Limit | Value | Refusal |
+|---|---|---|
+| Request body | 1 MiB | `400` `invalid_request_body`; the message ends "request body too large" |
+| `title` | 200 characters | `400` `run_field_too_long` |
+| `description` | 2000 characters | `400` `run_field_too_long` |
+| `repo` and `devcontainer_repo` | 512 characters each | `400` `run_field_too_long` |
+| `task` | 32000 characters | `400` `run_field_too_long` |
+| `agent` | 128 characters | `400` `run_field_too_long` |
+
+- Lengths count characters, not bytes. The message names the field, its length and its maximum.
+- A control character in any of these fields is `400` `run_field_control_char`. Only `description` and `task` may hold newlines and tabs.
+- For input larger than a task can hold, do not send it inline. Commit it to the repository or workspace the run clones, or put it on a [drive](operations/user-drives.md), and name its path in the task.
+
 ## Idempotent run create
 
 `POST /api/v1/runs` honours an `Idempotency-Key` header. Send a new value, such as a UUID, for each run you mean

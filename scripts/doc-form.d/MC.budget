@@ -1,0 +1,2 @@
+# Prose-word budgets (scripts/doc-form.sh): path=N share=S. N is the measured prose words of the page, so growth fails.
+docs/operations/many-clusters.md=816 share=3 # 816 measured: the new many-clusters page.

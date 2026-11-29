@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Documentation
+
+- A new Many clusters page gives one reference layout for one control plane and many runner clusters, with its limits. The SDK page states the run-create size limits, and the warm pool pages say a warmed pod is never handed to a run.
+
 ## [0.11.0-rc.7] — 2026-11-29
 
 ### Added

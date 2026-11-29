@@ -134,12 +134,13 @@
 ### Claims and warm pools
 
 - Wardyn has its own warm pools and claim: idle placeholders that hold room on a node, and a run that removes one and prefers its node. See [Kubernetes: warm pools](kubernetes-warm-pools.md).
-- The upstream `SandboxWarmPool` and `SandboxClaim` are not used. A pod from an upstream warm pool cannot meet the gate claim:
+- A warmed pod is never handed to a run while the start check needs a held pod. The upstream `SandboxWarmPool` and `SandboxClaim` are not used, and neither are Wardyn's own placeholders handed over: a run only prefers the placeholder's node. A pod from an upstream warm pool cannot meet the gate claim, for these reasons:
   - its per-run parts are missing: env and Secret references, managed files, the proxy address and the run labels its NetworkPolicies select;
   - most of a pod's spec cannot change after create, so a claim cannot add them later;
   - it is already running when claimed, and the read-back checks a held pod;
   - the v1.0.9 `SandboxClaim` carries no scheduling gate, Secret reference or `hostAliases`;
   - its controller's ClusterRole adds NetworkPolicy write rights in every namespace.
+- No time saving from a warm pool has been measured. To measure your own cold and warm starts, read `wardyn_run_start_phase_seconds` ([Monitoring](monitoring.md)).
 
 ## What turning it on widens
 
