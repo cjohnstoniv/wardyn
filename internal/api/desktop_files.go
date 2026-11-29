@@ -38,6 +38,9 @@ import (
 // refused before that (a name that is not plain, no such file, a run it may not enter) writes no row.
 const (
 	desktopTransferFolder = "~/Transfers"
+	// desktopTransferDir is desktopTransferFolder as an absolute path, which an upload before the run's agent has
+	// started names to the substrate (runner.ExecSpec.AgentDir).
+	desktopTransferDir = runUserHome + "/Transfers"
 	// maxDesktopUploadBytes bounds one upload. The body streams into the sandbox; the bound is a
 	// stated limit on what a console upload is for, not a buffer size.
 	maxDesktopUploadBytes = 256 << 20
@@ -237,7 +240,16 @@ func (s *Server) desktopAdmit(w http.ResponseWriter, r *http.Request, run types.
 func (s *Server) desktopExec(ctx context.Context, run types.AgentRun, start startHold, script string, stdin io.Reader, out func(io.Reader) error, args ...string) (int, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	sess, err := s.execAdmitted(ctx, start, run.SandboxRef, runner.ExecSpec{Argv: append([]string{"sh", "-c", script, "sh"}, args...)})
+	spec := runner.ExecSpec{Argv: append([]string{"sh", "-c", script, "sh"}, args...)}
+	// An upload into a task run whose agent has not started (agentNotStarted) names the transfer folder. On Kubernetes
+	// the exec then runs in the pod's main container, so the sandbox refuses a folder on none of the volumes the agent's
+	// container will mount (runner.ErrAgentDirNotMounted); other substrates ignore the name. A list, a download and an
+	// upload once the agent has started name none and go where they always went: an interactive run's main container
+	// is the one its desktop and agent share.
+	if script == desktopUploadScript && agentNotStarted(run) {
+		spec.AgentDir = desktopTransferDir
+	}
+	sess, err := s.execAdmitted(ctx, start, run.SandboxRef, spec)
 	if err != nil {
 		return -1, err
 	}
@@ -376,6 +388,12 @@ func (s *Server) handleUploadDesktopFile(w http.ResponseWriter, r *http.Request)
 	digest := hex.EncodeToString(sum.Sum(nil))
 	if err != nil || code != 0 {
 		s.auditDesktopTransfer(r, run, "upload", "failure", r.ContentLength, "")
+		if errors.Is(err, runner.ErrAgentDirNotMounted) {
+			// Refused before the exec started, so no byte reached the sandbox.
+			writeErrorReason(w, http.StatusConflict, reasonDesktopTransferUnavailable, "the upload was refused: "+desktopTransferFolder+
+				" is on no volume the agent's container will mount, so a copy made before the agent starts would not reach it. Nothing was sent; upload it again once the agent has started.")
+			return
+		}
 		// Only the script's own exit 4 says the partial file is gone; a lost exit status proves nothing.
 		msg := "the upload to " + desktopTransferFolder + " failed, and some bytes may remain there."
 		switch code {

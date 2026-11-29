@@ -211,4 +211,51 @@ export const ASSISTANT = {
   REPLAY_TRUNCATED: (counted: number, inScope: number) => `Only ${counted} of ${inScope} runs were counted.`, // PROPOSED: not on the board
   REPLAY_RUN: "Run", // PROPOSED
   REPLAY_OUTCOME: "Would have been refused", // PROPOSED
+
+  // ---- the review page: the assistant for the person reading a change ----
+  // Each string below is drawn on the change-review board and marked PROPOSED until the mock check records its decision.
+  REVIEW_TITLE: "Review assistant", // PROPOSED: change-review board
+  REVIEW_STAMP: (provider: string, time: string) => `for you · ${provider} · ${time}`, // PROPOSED: change-review board
+  REVIEW_NOTE: "Suggestions only. The assistant never approves, rejects or edits. A person decides.", // PROPOSED: change-review board
+  REVIEW_AUDIT:
+    "Each answer gets an audit row: you, the provider, the model, digests of the question and answer, and the tools it called. The full conversation is kept with its run, for that run's retention.", // PROPOSED: change-review board
+  REVIEW_AUDIT_LINK: "Open the audit rows", // PROPOSED: change-review board
+  REVIEW_EXPLAIN: "Explain like I'm new", // PROPOSED: change-review board
+  REVIEW_ASK_PLACEHOLDER: "Ask about this change…", // PROPOSED: change-review board
+  REVIEW_TRY_ASKING: "Try asking", // PROPOSED: change-review board
+  REVIEW_Q_REFUSED: "How many runs were refused at these hosts in the last 30 days?", // PROPOSED: change-review board
+  REVIEW_Q_VAULT: "What does a Vault (CC3) floor change for runs?", // PROPOSED: change-review board
+  REVIEW_Q_NARROWER: "Is there a narrower way to do this?", // PROPOSED: change-review board
+  REVIEW_EMPTY:
+    "Nothing has been asked yet. The assistant writes only when you ask, with your own credential for a provider your organisation marked for assistants.", // PROPOSED: change-review board
+  REVIEW_READS: "Reads what you can read, never more than a security admin can.", // PROPOSED: not on the board (the board's longer line is reworded)
+  REVIEW_CAN_BE_WRONG: "Answers can be wrong. Check the fields it cites.", // PROPOSED: change-review board
+  REVIEW_SENT_TYPED: "What you type, as you type it", // PROPOSED: change-review board
+  REVIEW_SENT_CHECKS: "Check results: the verdict, risk and dry-run counts", // PROPOSED: change-review board
+  REVIEW_SENT_POLICY: "Policy text, cut at the security tier at most. Mount sources are never sent.", // PROPOSED: change-review board
+  REVIEW_SENT_CHANGE: "This change: its diff, note, ticket and names, marked as untrusted", // PROPOSED: change-review board
+  REVIEW_SENT_HISTORY: "Run history as counts per host and decision, last 30 days", // PROPOSED: change-review board
+  REVIEW_NEVER_LIST: "Secret values, credentials, mount sources, source files, audit trails, and rows about single runs or people", // PROPOSED: change-review board
+  REVIEW_ENDED: "The assistant has ended this conversation.", // PROPOSED: not on the board
+  REVIEW_OPEN: "Ask the review assistant", // PROPOSED: not on the board
+  REVIEW_CLOSE: "Close", // PROPOSED: not on the board
+
+  // ---- the review page: the replay against past runs ----
+  REPLAY_TITLE: (unit: string) => `Last 30 days of runs under ${unit}, replayed`, // PROPOSED: change-review board
+  REPLAY_LEAD: "Each run's recorded egress decisions checked against the change. Nothing runs again.", // PROPOSED: change-review board
+  // k is the number of hosts the change newly allows; with none, the sentence names no hosts.
+  REPLAY_SENTENCE: (n: number, k: number, m: number) =>
+    `${n} ${n === 1 ? "run" : "runs"} refused today${k > 0 ? ` at the ${k} new ${k === 1 ? "host" : "hosts"}` : ""} would be allowed; ${m} allowed today would be refused.`, // PROPOSED: change-review board
+  REPLAY_TILE_RUNS: "runs in 30 days", // PROPOSED: change-review board
+  REPLAY_TILE_ALLOWED: "runs refused today would be allowed", // PROPOSED: change-review board
+  REPLAY_TILE_REFUSED: "runs allowed today would be refused", // PROPOSED: change-review board
+  REPLAY_OWNER: "Run owner", // PROPOSED: change-review board
+  REPLAY_STARTED: "Started", // PROPOSED: change-review board
+  REPLAY_REFUSED_AT: (host: string) => `Refused at ${host}`, // PROPOSED: change-review board
+  REPLAY_ALLOWED: "Allowed", // PROPOSED: change-review board
+  // Every replay answer is counted with the proposed host rules alone (basis proposed_rules_only).
+  REPLAY_BASIS: "Counted with the proposed rules only, not each run's other limits.", // PROPOSED: not on the board
+
+  // ---- the review page: the chip on a change drafted in an assistant session ----
+  DRAFTED_BY_PROPOSER: "Drafted with AI by the proposer", // PROPOSED: composer board
 } as const;

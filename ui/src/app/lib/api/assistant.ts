@@ -128,7 +128,7 @@ export interface AssistantChecks {
 export interface AssistantChecksRequest {
   readonly target_kind: AssistantTarget["kind"];
   readonly target?: string;
-  readonly draft: Record<string, unknown>;
+  readonly draft?: Record<string, unknown>;
 }
 
 /**

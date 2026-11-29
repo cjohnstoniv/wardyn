@@ -332,8 +332,9 @@ type Config struct {
 	CanonicalPushRepos bool `json:"canonical_push_repos,omitempty"`
 	// PushHoldRemovals has the review rules also hold a push that removes a
 	// path they claim from a branch it updates (forgeRepo.removedFromTip), on
-	// a forge the broker reads. WARDYN_PUSH_HOLD_REMOVALS at dispatch; false
-	// (the default) judges only what a push introduces.
+	// a forge the broker reads. WARDYN_PUSH_HOLD_REMOVALS at dispatch, sent
+	// only for a run with review paths; false judges only what a push
+	// introduces.
 	PushHoldRemovals bool `json:"push_hold_removals,omitempty"`
 	// VM marks a run whose only client is wardyn-vmnet, the network relay of a
 	// desktop VM (vmnet_flows.go): the port rule is on whatever PortRule says,

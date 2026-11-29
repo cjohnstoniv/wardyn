@@ -239,7 +239,7 @@ function orgGates(topo: WallsTopology, security: boolean): { gates: OrgGate[]; r
   const shown = new Map<string, string>();
   upstream.forEach((g, i) => {
     if (i < MAX_UPSTREAM_GATES) {
-      gates.push(node(g.id, V.CORPORATE_PROXY(g.ordinal), g));
+      gates.push(node(g.id, V.CORPORATE_PROXY(num(g.ordinal)), g));
       shown.set(g.id, g.id);
     } else shown.set(g.id, MORE_GATE_ID);
   });
@@ -259,7 +259,7 @@ function roomOf(item: WallsRunItem, projection: OrgProjection): OrgRoom {
   const room: OrgRoom = {
     nodeId: `run:${item.id}`,
     runId: item.id,
-    state: { value: item.state, text: runStateLabel(item.state), tone: "muted" },
+    state: { value: item.state, text: safeLabel(runStateLabel(item.state) ?? "").text, tone: "muted" },
     live,
     shape,
     plinth,
@@ -339,8 +339,10 @@ export function buildOrgModel(topo: WallsTopology, items: WallsRunItem[], projec
     let label: { text: string; idn: boolean } = { text: "", idn: false };
     if (form === "tower") label.text = security ? C.HOME_SECURITY : C.HOME_UNIT;
     else if (form === "campus") label = safeLabel(view?.name ?? "");
-    else if (form === "house") label.text = C.DEVICE(runnerId!.slice(0, SHORT_ID));
-    else if (form === "unlisted") label.text = C.UNLISTED(runnerId!.slice(0, SHORT_ID));
+    else if (form === "house" || form === "unlisted") {
+      const id = safeLabel(runnerId!.slice(0, SHORT_ID));
+      label = { text: (form === "house" ? C.DEVICE : C.UNLISTED)(id.text), idn: id.idn };
+    }
     else label.text = C.MACHINE(machineRank.get(key) ?? 0);
     const lamp = form === "campus" ? (view?.online ? { tone: "info" as Tone, word: C.ONLINE } : { tone: "muted" as Tone, word: C.OFFLINE }) : null;
 
@@ -366,17 +368,21 @@ export function buildOrgModel(topo: WallsTopology, items: WallsRunItem[], projec
       let folded: OrgFloor["folded"] = null;
       if (foldedRooms.length) {
         const chip = `chip:${key}/${fk}`;
+        const unitIds = new Set<string>();
+        const people = new Set<string>();
         folded = { nodeId: chip, count: foldedRooms.length, live: 0, refused: 0, held: 0, unitIds: [], people: [] };
         for (const r of foldedRooms) {
-          if (r.unitId && !folded.unitIds.includes(r.unitId)) folded.unitIds.push(r.unitId);
-          if (!folded.people.includes(r.createdBy)) folded.people.push(r.createdBy);
+          if (r.unitId) unitIds.add(r.unitId);
+          people.add(r.createdBy);
           folded.live += r.live ? 1 : 0;
           folded.refused += r.ticks.refused;
           folded.held += r.ticks.held;
           runIndex[r.runId] = { building: key, nodeId: chip };
         }
+        folded.unitIds = [...unitIds];
+        folded.people = [...people];
       }
-      return { nodeId, key: fk, poolId, label: fl.text, idn: fl.idn, rooms, folded, queued: d.queued, runners: security && pool ? pool.runner_ids.length : null };
+      return { nodeId, key: fk, poolId, label: fl.text, idn: fl.idn, rooms, folded, queued: d.queued, runners: security && pool ? (pool.runner_ids ?? []).length : null };
     });
     return { nodeId: `building:${key}`, key, form, label: label.text, idn: label.idn, lamp, runnerIds: runnerId !== null ? [runnerId] : [], floors, gates: [route(key)], weight };
   });
@@ -406,7 +412,7 @@ export function buildOrgModel(topo: WallsTopology, items: WallsRunItem[], projec
     counters: counterRows(projection, sumCounters(items)),
     hosts: (topo.hosts ?? []).slice(0, MAX_HOSTS).map((h) => {
       const l = safeLabel(h.host);
-      return { label: l.text, idn: l.idn, port: h.port, allowed: num(h.counters?.allowed) };
+      return { label: l.text, idn: l.idn, port: num(h.port), allowed: num(h.counters?.allowed) };
     }),
     partial: !!topo.partial,
     runIndex,
@@ -709,7 +715,7 @@ export function inspectNode(model: OrgModel, nodeId: string): OrgInspect {
       const b = n.b;
       const r = buildingRuns(b);
       const facts: OrgInspect["facts"] = [
-        { label: C.F_KIND, value: FORM_WORD[b.form] },
+        { label: C.F_KIND, value: !security && b.form === "tower" ? C.KEY_BUILDING_WHAT_UNIT : FORM_WORD[b.form] },
         { label: C.F_FLOORS, value: String(b.floors.length) },
         { label: C.F_RUNS, value: runsValue(r.live, r.ended) },
       ];
@@ -751,7 +757,7 @@ export function inspectNode(model: OrgModel, nodeId: string): OrgInspect {
         what: C.WHAT_ROOM,
         facts: [
           { label: C.F_STATE, value: r.state.text },
-          { label: C.F_CONFINEMENT, value: r.confinement },
+          { label: C.F_CONFINEMENT, value: safeLabel(r.confinement).text },
           { label: C.F_MACHINE, value: n.b.label },
           { label: C.F_POOL, value: n.f.label },
           { label: C.F_UNIT, value: unit },

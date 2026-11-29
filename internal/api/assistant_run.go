@@ -153,9 +153,9 @@ func (s *Server) assistantNewRun(ctx context.Context, actor string, binding type
 	}
 	created, err := s.createRun(lctx, run)
 	if err != nil {
-		// No row holds the identity newStepRun minted, so it is released here, the person's limit included; ctx
-		// is already detached from the request.
-		s.releaseUnheldIdentity(ctx, run)
+		// The insert's error can come from a commit that landed with its reply lost, so the identity newStepRun
+		// minted is settled by whether the row was stored; ctx is already detached from the request.
+		s.settleRefusedRunIdentity(ctx, run, err)
 		return assistantLaunch{}, fmt.Errorf("create assistant run: %w", s.stepRunInsertRefusal(ctx, ceiling, err))
 	}
 	if owes {
@@ -186,6 +186,48 @@ func boundedStep(ctx context.Context, within time.Duration, f func(context.Conte
 	bctx, cancel := context.WithTimeout(ctx, within)
 	defer cancel()
 	return f(bctx)
+}
+
+// settleRefusedRunIdentity settles the identity minted for run once its insert answered ierr. A run insert returns
+// its commit's own error, and a commit whose reply was lost can still have landed, so the row is read back first, on
+// a bound of its own. With no row at the read, the identity is released (releaseUnheldIdentity; a commit still in
+// flight that lands afterwards leaves the run to finalizeUndispatchedRuns, as before), as it is when the read fails
+// on a store that keeps no owed revoke. A stored row owns it: that run, which no session will hold, is failed with
+// its revoke cascade (failAndRevoke), and its owed revoke is deleted. A read that fails decides nothing here: the
+// owed revoke is made due, and the run watcher revokes the identity only when no run row exists
+// (sweepPendingIdentityRevokes); a stored run is then ended by finalizeUndispatchedRuns.
+func (s *Server) settleRefusedRunIdentity(ctx context.Context, run types.AgentRun, ierr error) {
+	err := boundedStep(ctx, assistantRevokeWithin, func(c context.Context) error {
+		_, gerr := s.cfg.Store.GetRun(c, run.ID)
+		return gerr
+	})
+	pr, owed := s.cfg.Store.(store.PendingIdentityRevokes)
+	switch {
+	case errors.Is(err, store.ErrNotFound), err != nil && !owed:
+		s.releaseUnheldIdentity(ctx, run)
+	case err != nil:
+		slog.WarnContext(ctx, "wardynd: reading back a refused assistant run failed; the run watcher settles its identity",
+			slog.String("run_id", run.ID.String()), slog.Any("err", err), slog.Any("insert_err", ierr))
+		if derr := boundedStep(ctx, assistantRevokeWithin, func(c context.Context) error {
+			return pr.DuePendingIdentityRevoke(c, run.ID, run.SPIFFEID)
+		}); derr != nil {
+			slog.WarnContext(ctx, "wardynd: making a refused run's owed identity revoke due failed; the run watcher takes it once its grace ends",
+				slog.String("run_id", run.ID.String()), slog.Any("err", derr))
+		}
+	default:
+		slog.WarnContext(ctx, "wardynd: an assistant run's insert answered an error but its row was stored; the run is failed",
+			slog.String("run_id", run.ID.String()), slog.Any("insert_err", ierr))
+		s.failAndRevoke(ctx, run.ID, types.RunPending, "the assistant session could not start")
+		if !owed {
+			return
+		}
+		if derr := boundedStep(ctx, assistantRevokeWithin, func(c context.Context) error {
+			return pr.DeletePendingIdentityRevoke(c, run.ID)
+		}); derr != nil {
+			slog.WarnContext(ctx, "wardynd: deleting a stored assistant run's owed identity revoke failed; the run watcher deletes it",
+				slog.String("run_id", run.ID.String()), slog.Any("err", derr))
+		}
+	}
 }
 
 // releaseUnheldIdentity revokes the identity minted for run, whose row was refused. Its owed revoke, written
