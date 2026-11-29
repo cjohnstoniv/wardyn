@@ -20,11 +20,12 @@
 ## Set it up
 
 1. In each cluster, install one organisation runner and name it for its cluster: [Install](k8s-runners.md#install). Give the release a name such as `wr-<cluster>-<region>-<arch>`: the chart registers the runner under its full name, which is the release name unless `fullnameOverride` sets another.
-2. Make one organisation pool for each tier and add the runners: `wardyn runner pool create --name <name> --scope organization`, then `wardyn runner pool add <pool> <runner>...` ([Runner pools](runner-pools.md#runners-and-pools)).
-3. Narrow each pool's users with its use policy, `PUT /api/v1/runner-pools/{id}/use-policy`. It can name a unit, a person, a group or a user type.
-4. For the isolated pool, taint and label its nodes and pin the RuntimeClass: [An isolated pool for barrier runs](k8s-runners.md#an-isolated-pool-for-barrier-runs).
-5. Set `min_confinement_class` to CC2 or CC3 on the policies or profiles whose runs must stay isolated ([policy keys](../POLICIES.md), [Which barrier for which agent](../CONFINEMENT.md)).
-6. Optionally name places with [sites](sites.md), which group pools and admin drives and give a site a default pool.
+2. Make one organisation pool for each tier: `wardyn runner pool create --name <name> --scope organization`. A pool with no use policy admits everyone who may launch remote runs, so do not add runners yet.
+3. Narrow each pool's users with its use policy, `PUT /api/v1/runner-pools/{id}/use-policy`. It can name a unit, a person, a group or a user type. Under `WARDYN_GOVERNANCE_SECOND_HUMAN` the write only queues for a second human ([admin-only writes](admin-only-writes.md)): wait until it is approved and the pool shows the policy.
+4. Then add the runners: `wardyn runner pool add <pool> <runner>...` ([Runner pools](runner-pools.md#runners-and-pools)).
+5. For the isolated pool, taint and label its nodes and pin the RuntimeClass: [An isolated pool for barrier runs](k8s-runners.md#an-isolated-pool-for-barrier-runs).
+6. Set `min_confinement_class` to CC2 or CC3 on the policies or profiles whose runs must stay isolated ([policy keys](../POLICIES.md), [Which barrier for which agent](../CONFINEMENT.md)).
+7. Optionally name places with [sites](sites.md), which group pools and admin drives and give a site a default pool.
 
 ## Where isolated runs go
 
@@ -53,7 +54,7 @@
 
 A runner installed with `rbac.create=false` gets no RBAC from `helm upgrade`. Before any upgrade that adds a verb:
 
-1. Render what the new chart would apply: `helm template wardyn-runner deploy/helm/wardyn-runnerd -n wardyn-runner -f values.yaml --set rbac.create=true --show-only templates/rbac.yaml`.
+1. Render what the new chart would apply, with the release name, namespace and values you installed with: `helm template <release> deploy/helm/wardyn-runnerd -n <namespace> -f <your values file> --set rbac.create=true --show-only templates/rbac.yaml`. The binding's subject is the runner's ServiceAccount, named for the release's full name (`<release>-wardyn-runnerd`, or your `fullnameOverride`).
 2. Apply the ClusterRole, the ClusterRoleBinding and every Role and RoleBinding by hand: one Role per runs namespace, one in the runner's own namespace and one per `workloads.namespaces` entry.
 3. Then run `helm upgrade`. The runner refuses to start while a verb is missing and names it.
 
@@ -63,14 +64,17 @@ Do this in every cluster. Details: [RBAC order](k8s-runners.md#rbac-order).
 
 | Limit | What holds |
 |---|---|
-| Drives | A run with drives goes only to the pool's remote-hosted runners. |
-| Drive types | A `host_path` drive bound to one runner and a Mac disk drive mount on a registered runner. A PVC or Docker volume drive does not. |
-| PVC drives on organisation runners | Not in 0.11.0. They come in 0.11.1. |
-| Runner drain | There is no drain. Before cluster maintenance, remove its runner from its pools with `wardyn runner pool remove`, so no new run is placed on it, then wait for its running runs to end yourself. Runner drain comes in 0.11.1. |
+| Drives | A run with drives follows the placement rules below. |
+| Drive types | A `host_path` drive bound to one runner and a Mac disk drive mount on a registered runner. A PVC or Docker volume drive does not mount on one. |
+| Organisation cluster runners | They are registered runners, so they take no run with drives that are not bound to them. PVC drives on them come in 0.11.1. A team that needs a shared drive runs in the control plane's cluster. |
+| Runner drain | There is no drain. Maintenance steps are below. Runner drain comes in 0.11.1. |
 | Runner labels | Runners and pools have no labels, so a pool cannot be chosen or required by one. Runner labels come in 0.11.1. |
 | Kata | Not proven. Check egress from a CC3 run on a Kata pool yourself, and the PVC drive case under Kata is unknown: [known gaps](kubernetes-known-gaps.md). |
-| Replicas | With registered runners, keep one control-plane replica: [High availability](high-availability.md). |
+| Replicas | With `WARDYN_PEER_URL` set, see [High availability](high-availability.md) for what several replicas do with registered runners. Without it, keep one control-plane replica. |
 | Runs namespace | A runs namespace belongs to one runner and cannot be shared between releases. |
 
-- Remote-hosted runners are the control plane's own Docker host or Kubernetes cluster. A team that needs a shared drive runs in the control plane's cluster.
+- Remote-hosted runners are the control plane's own Docker host or Kubernetes cluster.
+- Placement of a run with drives: if all its drives are bound to one of the person's own runners in the pool, it stays on that runner. Any other run with drives keeps only remote-hosted runners, when the pool has them.
+- Before cluster maintenance, remove its runner from its pools with `wardyn runner pool remove`.
+- On a pool with a use policy under second-human governance, the removal can queue and return while the runner is still a member. Confirm in the pool's members that the runner is gone, then wait for its running runs to end yourself.
 - A cluster that refuses the runner's node list, or whose network plugin does not enforce NetworkPolicy, cannot host a runner: [Requirements](k8s-runners.md#requirements).
