@@ -578,15 +578,23 @@ func (s *Server) sweepRetireCred(ctx context.Context, c types.EgressListCredenti
 // next pass.
 func (s *Server) remaskListCred(ctx context.Context, sec secretstore.Store, c types.EgressListCredential) bool {
 	gen := s.serviceGrantMaskGeneration(ctx)
-	// The read records its own secret.read: each read of the value, and the first failure of a run of them, so a
-	// store that stays down is not recorded by every replica at every pass.
-	rctx, row := secretstore.SiteAudited(ctx)
+	// The read is recorded by the audited store, except that a version whose last read here failed is read
+	// silently and records only its next success: this background pass records a run of failed reads once on each
+	// replica, so a store that stays down is not recorded by every replica at every pass. Reads a caller asks for
+	// (a source write's or an approval's fetch) are recorded each time.
+	failedBefore := s.listCreds.readFailedBefore(c.SecretName)
+	rctx := secretstore.WithPurpose(ctx, secretstore.PurposeEgressListMask)
+	var row *secretstore.Row
+	if failedBefore {
+		rctx, row = secretstore.SiteAudited(ctx)
+	}
 	raw, err := sec.Get(rctx, c.SecretName)
 	if errors.Is(err, secretstore.ErrNotFound) {
 		return false
 	}
-	if s.listCreds.noteRead(c.SecretName, err) && s.cfg.Audit != nil {
-		secretstore.RecordRead(ctx, s.cfg.Audit, secretstore.PurposeEgressListMask, "", *row, err)
+	s.listCreds.noteRead(c.SecretName, err)
+	if failedBefore && err == nil && s.cfg.Audit != nil {
+		secretstore.RecordRead(ctx, s.cfg.Audit, secretstore.PurposeEgressListMask, "", *row, nil)
 	}
 	if err != nil {
 		slog.WarnContext(ctx, "api: a list source credential could not be read to mask it; retried next sweep", slog.Any("err", err))
@@ -674,21 +682,23 @@ type listCredRuntime struct {
 	readFailed map[string]bool
 }
 
-// noteRead notes the outcome of a mask read of name and reports whether to record it: a success always, a failure
-// only when the read before it did not fail.
-func (r *listCredRuntime) noteRead(name string, err error) bool {
+// readFailedBefore reports whether the last mask read of name failed.
+func (r *listCredRuntime) readFailedBefore(name string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.readFailed[name]
+}
+
+// noteRead notes the outcome of a mask read of name.
+func (r *listCredRuntime) noteRead(name string, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err == nil {
 		delete(r.readFailed, name)
-		return true
-	}
-	if r.readFailed[name] {
-		return false
+		return
 	}
 	if r.readFailed == nil {
 		r.readFailed = map[string]bool{}
 	}
 	r.readFailed[name] = true
-	return true
 }

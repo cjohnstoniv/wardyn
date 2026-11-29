@@ -6,7 +6,9 @@ package api
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -111,7 +113,7 @@ func TestListSourceCredStagePutErrorNotLogged(t *testing.T) {
 	}
 }
 
-// lsReadAudit counts the secret.read rows by outcome.
+// lsReadAudit counts the secret.read rows by outcome, and by outcome and purpose.
 type lsReadAudit struct {
 	mu    sync.Mutex
 	reads map[string]int
@@ -119,8 +121,11 @@ type lsReadAudit struct {
 
 func (r *lsReadAudit) Record(_ context.Context, ev types.AuditEvent) error {
 	if ev.Action == "secret.read" {
+		var d map[string]any
+		_ = json.Unmarshal(ev.Data, &d)
 		r.mu.Lock()
 		r.reads[ev.Outcome]++
+		r.reads[ev.Outcome+"/"+fmt.Sprint(d["purpose"])]++
 		r.mu.Unlock()
 	}
 	return nil
@@ -240,5 +245,27 @@ func TestListSourceCredRotationOnAReplicaThatNeverHeldTheOldToken(t *testing.T) 
 	}
 	if !other.listCreds.evictedName(name) {
 		t.Fatal("the old token's mask is not retired once the pass loaded it")
+	}
+}
+
+// Only the background mask pass bounds its failed reads. A read a caller asks for, a source write's fetch with its
+// token, writes a failure secret.read row each time it fails.
+func TestListSourceCredCallerReadFailuresEachRecorded(t *testing.T) {
+	e := newLSADOEnv(t, false)
+	a := e.stage(e.alice, lsTokenA)
+	e.putSource(a, lsUnit(e.unit.ID))
+	fail := true
+	rec := &lsReadAudit{reads: map[string]int{}}
+	srv := e.otherServer(func(c *Config) {
+		c.Audit = rec
+		c.Secrets = secretstore.Audited(lsFailGetSecrets{memSecrets: e.mem, fail: &fail}, rec)
+	})
+	for range 2 {
+		if w := doSSO(t, srv, http.MethodPut, lsPath, e.alice, lsADOBody(a, lsUnit(e.unit.ID))); w.Code == http.StatusOK {
+			t.Fatalf("a source write whose token cannot be read = 200 %s", w.Body)
+		}
+	}
+	if n := rec.count("failure/" + string(secretstore.PurposeEgressListRefresh)); n != 2 {
+		t.Fatalf("two failed fetch reads wrote %d failure secret.read rows, want 2", n)
 	}
 }
