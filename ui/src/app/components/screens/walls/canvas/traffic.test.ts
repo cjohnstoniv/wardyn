@@ -19,7 +19,7 @@ import { buildHolds, updateHolds } from "./holds";
 import { createImpactLayer, impactAnchor } from "./impacts";
 import { materialFor } from "./materials";
 import { buildPaths, sceneLayout } from "./paths";
-import { ARROW_DRAWS, COMET_BUDGET, COMET_CAPACITY, COMET_REFILL_PER_S, COMET_TRAVEL_MS, createTraffic, refillBudget } from "./traffic";
+import { ARROW_DRAWS, COMET_BUDGET, COMET_CAPACITY, COMET_REFILL_PER_S, COMET_SIZES, COMET_TRAVEL_MS, createTraffic, refillBudget } from "./traffic";
 import { aheadByHours } from "../../../../lib/test-clock";
 
 const VIEWPORT = { width: 1280, height: 720 };
@@ -162,7 +162,7 @@ describe("the animate flag", () => {
     const t0 = Date.now();
     expect(traffic.update(scene, t0, true)).toBe(false);
     expect(particles()).toBe(0);
-    // 10 a second for 1 s asks for 10; the full budget of 8 takes 8 of them and the in-flight limit drops the rest.
+    // 10 a second for 1 s asks for 10; the full budget of 8 takes 8 of them and the rest are dropped.
     const busy = live(scene, 10);
     expect(traffic.update(busy, t0, true)).toBe(false);
     expect(traffic.update(busy, t0 + 1000, true)).toBe(true);
@@ -245,6 +245,15 @@ describe("walls comets", () => {
     expect(traffic.budget).toBe(COMET_BUDGET);
     traffic.update(scene, t0 + 1000, true);
     expect(traffic.budget).toBe(COMET_BUDGET - 1);
+    // Drained by a flood, half a second with no traffic refills 3.5, half of the 7 a second.
+    const drained = createTraffic();
+    const quiet = buildRunModel(body());
+    const flood = applyFrame(quiet, beat([], 1000), t0).scene;
+    drained.update(flood, t0, true);
+    drained.update(flood, t0 + 100, true);
+    expect(drained.budget).toBe(0);
+    drained.update(quiet, t0 + 600, true);
+    expect(drained.budget).toBeCloseTo(3.5, 9);
   });
 
   it("walls comets 2: one comet mesh per tone present, the same meshes at 0, 1 and 8 comets", () => {
@@ -262,12 +271,14 @@ describe("walls comets", () => {
     traffic.update(one, t0 + 1000, true);
     const at1 = comets(traffic.group);
     expect(at1.reduce((n, m) => n + m.count, 0)).toBe(1);
-    // A flood fills the in-flight limit at once; 200 ms on, every particle of all eight is out.
+    // A flood spends the budget at once; 200 ms on, every particle of the eight out is drawn, and the 1.4 comets the
+    // refill bought since start one more, by its head alone.
     const flood = applyFrame(quiet, beat([], 1000), t0).scene;
     traffic.update(flood, t0 + 1050, true);
     traffic.update(flood, t0 + 1250, true);
     const at8 = comets(traffic.group);
-    expect(at8.reduce((n, m) => n + m.count, 0)).toBe(COMET_CAPACITY);
+    expect(at8.reduce((n, m) => n + m.count, 0)).toBe(8 * COMET_SIZES.length + 1);
+    expect(COMET_CAPACITY).toBe(92);
     expect(at1).toEqual(at0);
     expect(at8).toEqual(at0);
     for (let i = 0; i < at0.length; i++) {
@@ -277,8 +288,10 @@ describe("walls comets", () => {
     // A comet ends with its last particle: still out at the end of its path, gone a millisecond later.
     const span = COMET_TRAVEL_MS + 3 * 40;
     expect(traffic.update(quiet, t0 + 1050 + span, true)).toBe(true);
-    expect(comets(traffic.group).reduce((n, m) => n + m.count, 0)).toBe(7);
-    expect(traffic.update(quiet, t0 + 1050 + span + 1, true)).toBe(false);
+    expect(comets(traffic.group).reduce((n, m) => n + m.count, 0)).toBe(7 + COMET_SIZES.length);
+    expect(traffic.update(quiet, t0 + 1050 + span + 1, true)).toBe(true);
+    expect(comets(traffic.group).reduce((n, m) => n + m.count, 0)).toBe(COMET_SIZES.length);
+    expect(traffic.update(quiet, t0 + 1250 + span + 1, true)).toBe(false);
     expect(comets(traffic.group).reduce((n, m) => n + m.count, 0)).toBe(0);
   });
 
@@ -355,11 +368,69 @@ describe("walls comets", () => {
   it("walls comets 7: the traffic layer has exactly ARROW_DRAWS arrows meshes, as the paths grow too", () => {
     const traffic = createTraffic();
     expect(arrowsOf(traffic.group)).toHaveLength(ARROW_DRAWS);
+    const old = traffic.arrows();
+    const oldDispose = vi.spyOn(old, "dispose");
     const many = livePaths(200);
     traffic.update(many, Date.now(), false);
     expect(arrowsOf(traffic.group)).toHaveLength(ARROW_DRAWS);
     expect(traffic.arrows().count).toBe(sceneLayout(many).lines.length);
     expect(traffic.arrows().count).toBeGreaterThan(64);
     expect(arrowsOf(traffic.group)[0]).toBe(traffic.arrows());
+    // The arrows mesh that 200 paths outgrew was disposed once; the current one is, once, with the layer.
+    expect(oldDispose).toHaveBeenCalledTimes(1);
+    expect(traffic.arrows()).not.toBe(old);
+    const currentDispose = vi.spyOn(traffic.arrows(), "dispose");
+    traffic.dispose();
+    expect(currentDispose).toHaveBeenCalledTimes(1);
+    expect(oldDispose).toHaveBeenCalledTimes(1);
+  });
+
+  it("walls comets 8: 20 allowed a second for 3 s starts 8 + 7 a second, as a steady stream", () => {
+    const traffic = createTraffic();
+    const scene = applyFrame(buildRunModel(body()), beat([], 20), Date.now()).scene;
+    const start = sceneLayout(scene).lines.find((l) => l.comets)!.points[0];
+    const read = new Matrix4();
+    const pos = new Vector3();
+    const t0 = Date.now();
+    const born: number[] = [];
+    for (let ms = 0; ms <= 3000; ms += 1000 / 60) {
+      traffic.update(scene, t0 + ms, true);
+      // A comet's head is at the path's start only on the frame it starts (the matrices are float32).
+      for (const mesh of comets(traffic.group)) {
+        expect(mesh.count).toBeLessThanOrEqual(COMET_CAPACITY);
+        for (let i = 0; i < mesh.count; i++) {
+          mesh.getMatrixAt(i, read);
+          if (pos.setFromMatrixPosition(read).distanceTo(start) < 1e-4) born.push(ms);
+        }
+      }
+    }
+    // The 8 of the opening budget and 7 a second after it.
+    expect(Math.abs(born.length - (8 + 7 * 3))).toBeLessThanOrEqual(1);
+    for (const from of [1000, 2000]) {
+      const n = born.filter((ms) => ms >= from && ms < from + 1000).length;
+      expect(n, `${from} ms`).toBeGreaterThanOrEqual(6);
+      expect(n, `${from} ms`).toBeLessThanOrEqual(8);
+    }
+  });
+
+  it("walls comets 9: one arrow stands on every drawn line, fans and a path-less exit included", () => {
+    const fixture: RunWalls = {
+      ...body(),
+      paths: [
+        { entry: "api.github.com", kind: "host" },
+        { entry: "*.cdn.example", kind: "wildcard" },
+      ],
+      exits: [
+        { path: "api.github.com", route: "direct", gate: "direct", hairpin: false },
+        { path: "found.example", route: "direct", gate: "direct", hairpin: false },
+      ],
+    };
+    const scene = buildRunModel(fixture);
+    const lines = sceneLayout(scene).lines;
+    expect(lines.some((l) => l.cls === "fan")).toBe(true);
+    expect(lines.length).toBeGreaterThan(scene.paths.length);
+    const traffic = createTraffic();
+    traffic.update(scene, Date.now(), false);
+    expect(traffic.arrows().count).toBe(lines.length);
   });
 });
