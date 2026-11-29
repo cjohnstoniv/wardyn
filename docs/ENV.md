@@ -1852,6 +1852,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 
 - Two narrowings ([deciders](operations/deciders.md#who), [keeping the strictest floor](operations/governance-writes.md); `identityNarrowingEnforced`, [`internal/api/identity_narrowing.go`](../internal/api/identity_narrowing.go)), read per request.
 - `enforce` (the default): a person a unit's deciders rule names as `unit_admins` or `group:<name>` needs the `egress_host` grant on the host to approve an `egress_domain` hold, as the run's owner does. Restrictions on every user type a person's sign-in matches apply. Other approval kinds are unchanged.
+  - While a restriction names a user type other than a person's stamped one, a stale or truncated group snapshot is refused. The answer is `403` `groups_snapshot_stale`, at launch and when reviving their own run; under `audit` it is an `unresolvable` alert row. The person refreshes their groups by signing in again or minting a new API token.
 - `audit`: nothing is refused or narrowed. An approve the check would refuse writes `approval.authority.alert`, and a restriction it would add writes `governance.restriction.alert`, at most once a day per person and set of restrictions.
 - Without single sign-on there is no sign-in to derive user types from, and the restriction half changes nothing.
 - Env-only on purpose: an administrator it binds cannot switch it off from the console. Any value other than `audit` or `enforce` exits 2 at boot.

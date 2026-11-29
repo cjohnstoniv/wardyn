@@ -18,7 +18,12 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Before you upgrade
 
-- `WARDYN_IDENTITY_NARROWING` now defaults to `enforce`. An egress host approval by a unit or group decider without that host's `egress_host` grant is refused, and a restriction on another user type a person's sign-in matches now narrows them. Before upgrading, read the `approval.authority.alert` and `governance.restriction.alert` rows: each names an approval or a person this changes. To keep the audit-only behaviour, set `WARDYN_IDENTITY_NARROWING=audit` explicitly.
+- `WARDYN_IDENTITY_NARROWING` now defaults to `enforce`, which changes three things.
+  - An egress host approval by a unit or group decider without that host's `egress_host` grant is refused.
+  - A restriction on another user type a person's sign-in matches now narrows them.
+  - While any restriction names a user type other than a person's own, a person whose group snapshot is stale or truncated is refused (`403` `groups_snapshot_stale`), at launch and when reviving their own run. Under audit this was only an `unresolvable` alert row. The person refreshes their groups by signing in again or minting a new API token.
+- Before upgrading, read the `approval.authority.alert` and `governance.restriction.alert` rows: each names an approval or a person this changes. Coming from 0.10.x, these rows don't exist yet: start 0.11 with `WARDYN_IDENTITY_NARROWING=audit`, read the rows, then unset it.
+- To keep the audit-only behaviour, set `WARDYN_IDENTITY_NARROWING=audit` explicitly.
 
 ## [0.11.0-rc.7] — 2026-11-29
 

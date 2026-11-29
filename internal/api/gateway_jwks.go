@@ -70,8 +70,8 @@ func (s *Server) handleGatewayJWKS(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(body)
 }
 
-// gatewayClientCARoute is the client CA bundle's path, beside the key set and on
-// the same terms.
+// gatewayClientCARoute is the client CA bundle's path, beside the key set. Unlike
+// the key set's address, it carries no stability promise.
 const gatewayClientCARoute = wellKnownPrefix + "/wardyn-experimental/gateway-client-ca.pem"
 
 // handleGatewayClientCA serves the CA certificates a gateway that asks for a
