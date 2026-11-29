@@ -38,6 +38,8 @@ import { TokenDialog } from "./token-dialog";
 type Load = "loading" | "ready" | "error" | "hidden";
 
 const isLive = (t: ApiToken) => !t.revoked_at && !(t.expires_at && Date.parse(t.expires_at) <= Date.now());
+// The server accepts a revoke on any unrevoked row; the browser clock may run ahead of it.
+const canRevoke = (t: ApiToken) => !t.revoked_at;
 
 export function ApiTokensCard() {
   const [state, setState] = React.useState<Load>("loading");
@@ -212,7 +214,7 @@ function TokenRow({ t, onRevoke }: { t: ApiToken; onRevoke: (t: ApiToken) => voi
       </TableCell>
       <TableCell className="text-muted-foreground">{t.last_used_at ? inWords(t.last_used_at) : T.NEVER}</TableCell>
       <TableCell>
-        {isLive(t) && (
+        {canRevoke(t) && (
           <Button type="button" size="sm" variant="outline" aria-label={O.REVOKE_LABEL(t.name)} onClick={() => onRevoke(t)}>
             {T.REVOKE}
           </Button>

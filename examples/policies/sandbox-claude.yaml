@@ -44,4 +44,4 @@ eligible_grants:
     ttl_seconds: 3600
     requires_approval: false
 
-auto_stop_after_sec: 0   # 0 = platform default reaper
+auto_stop_after_sec: 0   # 0 = never idle-stop, unless the run's pool sets an idle stop

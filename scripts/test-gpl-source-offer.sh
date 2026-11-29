@@ -25,14 +25,14 @@ cp "$ROOT/scripts/gpl-source-offer.sh" "$TMP/scripts/"
 printf 'jobs:\n  publish:\n    strategy:\n      matrix:\n        include:\n          - name: wardynd\n' \
   > "$TMP/.github/workflows/release.yml"
 echo "## historical" > "$TMP/deploy/images/third-party-gpl-historical.md"
-echo '{"source":{"type":"image","metadata":{}},"artifacts":[]}' > "$TMP/sbom/04-sbom-wardynd-v0.0.1-amd64.json"
+echo '{"source":{"type":"image","metadata":{}},"artifacts":[{"name":"base-files","version":"12.4","licenses":[]}]}' > "$TMP/sbom/04-sbom-wardynd-v0.0.1-amd64.json"
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 # The script resolves its repo root from its own location, so running the COPY
 # writes $TMP/deploy/images/THIRD-PARTY-GPL.md and nothing else.
 write_local_sbom() { # LABELS-JSON
-  printf '{"source":{"type":"image","metadata":{"labels":%s}},"artifacts":[]}\n' "$1" \
+  printf '{"source":{"type":"image","metadata":{"labels":%s}},"artifacts":[{"name":"base-files","version":"12.4","licenses":[]}]}\n' "$1" \
     > "$TMP/sbom/local-sbom-agent-novnc.json"
 }
 run_offer() { (cd "$TMP" && BOOTSTRAP_IMAGES=agent-novnc ./scripts/gpl-source-offer.sh sbom v0.0.1 2>&1); }
@@ -67,6 +67,38 @@ echo "ok  missing build-commit label refused"
 write_local_sbom '{"org.opencontainers.image.revision":"abc1234"}'
 out="$(run_offer)" || fail "a scan-time dirty tree must not block a clean-built image. Got: $out"
 echo "ok  scan-time working tree ignored"
+
+# 6-12. An SBOM the offer cannot read whole is refused before anything is written: the last offer stays byte-identical
+#    and no temporary file is left behind.
+GOOD_WARDYND='{"source":{"type":"image","metadata":{}},"artifacts":[{"name":"base-files","version":"12.4","licenses":[]}]}'
+no_leftovers() { [ -z "$(find "$TMP/deploy/images" -name 'THIRD-PARTY-GPL.md.*' -print -quit)" ]; }
+refuses() { # NAME SBOM-JSON
+  cp "$TMP/deploy/images/THIRD-PARTY-GPL.md" "$TMP/before.md"
+  printf '%s\n' "$2" > "$TMP/sbom/04-sbom-wardynd-v0.0.1-amd64.json"
+  if out="$(run_offer)"; then printf '%s\n' "$GOOD_WARDYND" > "$TMP/sbom/04-sbom-wardynd-v0.0.1-amd64.json"; fail "$1 must be REFUSED. Got: $out"; fi
+  printf '%s\n' "$GOOD_WARDYND" > "$TMP/sbom/04-sbom-wardynd-v0.0.1-amd64.json"
+  case "$out" in *wardynd*) ;; *) fail "$1: the refusal must name wardynd. Got: $out" ;; esac
+  cmp -s "$TMP/before.md" "$TMP/deploy/images/THIRD-PARTY-GPL.md" || fail "$1: a refused run must not rewrite the offer"
+  no_leftovers || fail "$1: a refused run left a temporary file in deploy/images"
+  echo "ok  $1"
+}
+refuses "6. a malformed SBOM is refused" '{not json'
+refuses "7. a CycloneDX SBOM is refused" '{"components":[{"name":"x"}]}'
+refuses "8. an SBOM with no packages is refused" '{"source":{"type":"image","metadata":{}},"artifacts":[]}'
+# 9. a failure during the write leaves the last offer whole: the historical file is read inside the write.
+if [ "$(id -u)" = 0 ]; then echo "skip 9. a failure during the write (root reads a mode 000 file)"
+else
+  cp "$TMP/deploy/images/THIRD-PARTY-GPL.md" "$TMP/before.md"
+  chmod 000 "$TMP/deploy/images/third-party-gpl-historical.md"
+  if out="$(run_offer)"; then chmod 644 "$TMP/deploy/images/third-party-gpl-historical.md"; fail "9. an unreadable historical file must fail the run. Got: $out"; fi
+  chmod 644 "$TMP/deploy/images/third-party-gpl-historical.md"
+  cmp -s "$TMP/before.md" "$TMP/deploy/images/THIRD-PARTY-GPL.md" || fail "9. a failed write must leave the last offer whole"
+  no_leftovers || fail "9. a failed write left a temporary file in deploy/images"
+  echo "ok  9. a failure during the write leaves the last offer whole"
+fi
+refuses "10. an SBOM with an empty package entry is refused" '{"source":{"type":"image","metadata":{}},"artifacts":[{"name":"base-files","version":"12.4","licenses":[]},{}]}'
+refuses "11. a package whose licences are false is refused" '{"source":{"type":"image","metadata":{}},"artifacts":[{"name":"base-files","version":"12.4","licenses":[]},{"name":"x","version":"1","licenses":false}]}'
+refuses "12. a package whose version is false is refused" '{"source":{"type":"image","metadata":{}},"artifacts":[{"name":"base-files","version":"12.4","licenses":[]},{"name":"x","version":false,"licenses":[]}]}'
 
 # 5. check-image-pins.sh fails a "(not yet published)" section for an image the
 #    previous release tag already publishes (#2192), and only then. The block is
@@ -118,7 +150,7 @@ section() { awk -v h="## \`ghcr.io/cjohnstoniv/$2:v0.0.2\`" '/^## /{f = ($0 == h
 #     before the first repack carried). It is pinned in a fixture, not read from
 #     the live offer, because the live offer gains the modified preamble once a
 #     release ships a repacked package.
-matrix wardynd > "$M/.github/workflows/release.yml"; echo '{"source":{"type":"image","metadata":{}},"artifacts":[]}' > "$M/sbom/04-sbom-wardynd-v0.0.2-amd64.json"
+matrix wardynd > "$M/.github/workflows/release.yml"; echo '{"source":{"type":"image","metadata":{}},"artifacts":[{"name":"base-files","version":"12.4","licenses":[]}]}' > "$M/sbom/04-sbom-wardynd-v0.0.2-amd64.json"
 out="$(offer)" || fail "the generator must succeed with no repacked package"
 case "$out" in *"None of these packages are modified by Wardyn."*) ;; *) fail "with no repacked package the offer must keep its 'None of these packages are modified' sentence" ;; esac
 case "$out" in *"Modified by Wardyn"*) fail "with no repacked package the offer must not carry a modified-package section" ;; esac

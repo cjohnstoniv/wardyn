@@ -747,6 +747,8 @@ With the switch off nothing else on the screen changes.
 | `OVERRIDE_HOME(name)` | Directory · {name} |
 | `PAUSED_CHIP` | Paused |
 | `ALLOC_REPLACED` | This subject already had an allocation — it was replaced. |
+| `REPLACE_CTA` | Make it their only drive |
+| `REPLACE_CONFIRM(who, name)` | Make "{name}" the only drive allocated to {who}? Every other drive allocated to {who} is removed, including any this page doesn't show. Nothing on those drives is deleted — the directories stay until you reclaim them. |
 | `REMOVE_CONFIRM(who, name)` | Remove "{name}" from {who}? Their next run mounts whatever else matches them, or nothing. Nothing on the drive is deleted — the directory stays until you reclaim it. |
 | `EMPTY_ALLOC_TITLE` | No allocations yet |
 | `EMPTY_ALLOC_BODY` | A drive with no allocation is mounted by nobody. Allocate one to a group to start. |
@@ -830,8 +832,9 @@ name is therefore a digest string that appears nowhere in what was pasted.
 (a writable override, in the mode's own chip vocabulary), `OVERRIDE_HOME`, and `PAUSED_CHIP` for
 `enabled=false`; `OVERRIDES_NONE` when there are none and the row is enabled.
 `HOME_OVERRIDE_NA` replaces `HOME_OVERRIDE_HINT` under a disabled directory-name field when the
-subject type is not a user. `ALLOC_REPLACED` is an inline `plain` note after an upsert that
-repointed an existing row — not a toast: it is worth reading twice.
+subject type is not a user. `ALLOC_REPLACED` is an inline `plain` note after a confirmed
+replacement (`REPLACE_CTA`, `REPLACE_CONFIRM`) that repointed an existing row — not a toast: it is
+worth reading twice. Allocate itself is additive (`additional`) and removes nothing.
 
 ### 7.4 Write refusals and states
 

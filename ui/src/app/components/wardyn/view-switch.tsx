@@ -318,25 +318,42 @@ const RESYNC_MS = 60_000;
 export interface LoadedPosture {
   userTypeId: string;
   noCredential: boolean;
+  /** The person /me confirmed when this page loaded. */
+  principal: string;
 }
 
 /** §2.4: an SSO tab re-reads /me on focus, every minute, at once after any 403
- *  and when another tab says it switched. When the session's view, or the user type or no-credential posture
- *  inside it, is no longer the one this page loaded in, the tab reloads into it, quietly. `posture` is null
- *  until /me has answered; the first answer is kept for the life of the page, never the live meta, which
- *  follows the session and would always agree with it. */
-export function useViewResync(access: ViewAccess, loadedMemberMode: boolean, posture: LoadedPosture | null = null): void {
+ *  and when another tab says it switched. When someone else is signed in now, the tab reloads with the path alone,
+ *  so none of the first person's screens or query stays. When the session's view, or the user type or no-credential
+ *  posture inside it, is no longer the one this page loaded in, the tab reloads into it, quietly. An ordinary SSO
+ *  user (`ssoSession`, user-only) has one view, so only the person check runs for them. `posture` is null until /me
+ *  has answered; the first answer is kept for the life of the page, never the live meta, which follows the session
+ *  and would always agree with it. */
+export function useViewResync(access: ViewAccess, loadedMemberMode: boolean, posture: LoadedPosture | null = null, ssoSession = false): void {
   const active = access === "session-admin" || access === "session-user";
+  // An ordinary SSO user has no second view to follow, but another person can sign in on this browser with no
+  // announcement this tab hears, so the person check in `check` runs for them too.
+  const watch = active || (ssoSession && access === "user-only");
   const inFlight = React.useRef(false);
   const loaded = React.useRef<LoadedPosture | null>(null);
   if (loaded.current === null && posture !== null) loaded.current = posture;
   const check = React.useCallback(async () => {
-    if (!active || inFlight.current || isSwitching()) return;
+    if (!watch || inFlight.current || isSwitching()) return;
     inFlight.current = true;
     try {
       const me = await health.whoami();
       if (!me || isSwitching()) return;
       const was = loaded.current;
+      // Someone else is signed in now: nothing of the first person's page may stay, and its query (a search, a
+      // filter) is theirs too, so the reload carries the path alone, into the view the new person has (role "user"
+      // on /me is the User view, so an ordinary user is never sent to an Admin-view path). Compared on every
+      // answer, so a sign-in this tab never heard announced is still caught here on focus or the next minute.
+      if (was && me.principal !== was.principal) {
+        window.location.assign(appURL(viewTarget(me.user_view || me.role === "user" ? "user" : "admin", routerPath(), "")));
+        return;
+      }
+      // The view and posture rules below are for a principal with two views; an ordinary user stays user-only.
+      if (!active) return;
       const sameView = (me.user_view ?? false) === loadedMemberMode;
       // Inside the User view, a switched type or posture means every screen was fetched under the other one.
       const samePosture =
@@ -349,10 +366,10 @@ export function useViewResync(access: ViewAccess, loadedMemberMode: boolean, pos
     } finally {
       inFlight.current = false;
     }
-  }, [active, loadedMemberMode]);
-  usePoll(check, RESYNC_MS, !active);
+  }, [active, watch, loadedMemberMode]);
+  usePoll(check, RESYNC_MS, !watch);
   React.useEffect(() => {
-    if (!active) return;
+    if (!watch) return;
     const recheck = () => void check();
     const ch = viewChannel();
     window.addEventListener("focus", recheck);
@@ -363,5 +380,5 @@ export function useViewResync(access: ViewAccess, loadedMemberMode: boolean, pos
       ch?.removeEventListener("message", recheck);
       onForbidden(null);
     };
-  }, [active, check]);
+  }, [watch, check]);
 }

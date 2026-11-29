@@ -27,14 +27,14 @@ curl -fsS -X POST "$WARDYN_URL/api/v1/runs" -H "Authorization: Bearer $TOKEN" \
 | Stale version | `409` | `preset_version_changed` | `preset_version` pins a version the preset has since moved past |
 
 - The run records `preset` and `preset_version` it was launched from.
-- Deleting a preset and creating one under the same name starts its version at 1 again, so a `preset_version` pin or a run's recorded version from before the delete can name different content. Edit a preset in place to keep counting up.
+- Deleting a preset and creating one under the same name continues its version from the name's history on this deployment. A preset deleted at version 2 comes back at version 3, so a `preset_version` pin from before the delete is refused `409`. `wardyn preset set` carries the settings, and the deployment that receives them sets the version.
 
 ## Routes
 
 | Route | Who |
 | --- | --- |
 | `GET /presets`, `GET /presets/{name}` | Any signed-in person; a non-admin sees only the presets open to their user type (`user_types`, empty is every type) |
-| `PUT /presets/{name}` | Admin only. Creates the preset at version 1, or replaces it and moves the version by one; an identical body changes nothing, not even the version |
+| `PUT /presets/{name}` | Admin only. Creates the preset at version 1, or one past the last version a deleted preset of that name reached. An existing preset is replaced, moving its version by one; an identical body changes nothing, not even the version |
 | `DELETE /presets/{name}` | Admin only. Runs launched from it keep their stamp |
 
 - A write checks the name, the user types it names, and that the request is a well-formed create body with no per-launch field.

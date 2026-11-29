@@ -421,6 +421,23 @@ test.describe("governance — the resolved preview", () => {
     await expect(page.getByText(GOV.PREVIEW_NOT_SAVED)).toBeVisible();
   });
 
+  test("a portal person's preview says it checks membership only, and anyone else's does not", async ({ page }) => {
+    let portal = true;
+    await page.route("**/api/v1/governance/check", async (route) => {
+      await route.fulfill({ json: { contexts: [], dormant: [], effective: null, ...(portal ? { portal_pins_not_included: true } : {}) } });
+    });
+    await gotoConsole(page, "admin");
+    await navTo(page, "Governance");
+
+    await resolve(page, "delegate:person:k1:abc");
+    await expect(page.getByText(GOV.PREVIEW_PORTAL_PINS)).toBeVisible();
+
+    portal = false;
+    await resolve(page, "nobody@corp.example");
+    await expect(page.getByText(GOV.PREVIEW_RESULT_DEFAULT)).toBeVisible();
+    await expect(page.getByText(GOV.PREVIEW_PORTAL_PINS)).toHaveCount(0);
+  });
+
   test("claims nothing matches resolve to the deployment ceiling, not to a profile", async ({ page }) => {
     await gotoConsole(page, "admin");
     await navTo(page, "Governance");

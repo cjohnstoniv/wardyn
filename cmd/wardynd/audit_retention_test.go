@@ -110,7 +110,7 @@ func TestLeaderGo_AuditEnsureRunsOnOneReplica(t *testing.T) {
 		leader := db.NewSweeperLeader(r.pool, r.name)
 		go leader.Run(ctx)
 		leaderGo(ctx, leader, "audit.retention", func(c context.Context) {
-			runAuditRetentionSweeper(c, r.c, false, 20*time.Millisecond)
+			runAuditRetentionSweeper(c, r.c, 0, false, 20*time.Millisecond)
 		})
 	}
 	deadline := time.Now().Add(10 * time.Second)

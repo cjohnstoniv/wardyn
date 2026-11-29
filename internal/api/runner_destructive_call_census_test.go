@@ -54,6 +54,9 @@ var destructiveKnownIssues = map[string]string{
 	"K12": "If a headless run that is not on a laptop runner loses its database lock while a revive or live egress edit of it is failing",
 	"K14": "If a run's lost mark cannot be written after its database lock was lost, the server tries to stop its proxy anyway",
 	"K16": "A delayed end whose lock was lost can also remove a sandbox that another server was keeping to copy changes back",
+	// The same lines by a short name, the form the 0.11 line uses.
+	"a slower attempt after a lost lock":  "After a lost database lock, a slower attempt can still stop a newer revive's proxy or sandbox",
+	"a stop after an unwritten lost mark": "If a run's lost mark cannot be written after its database lock was lost, the server tries to stop its proxy anyway",
 }
 
 // destructiveCallCensus is every destructive runner call in internal/api and cmd/wardynd, frozen: a new one fails
@@ -80,8 +83,8 @@ var destructiveCallCensus = map[destructiveSite]destructiveRow{
 	// after a lost mark that could not be written (loseWriteFailed).
 	{"internal/api/run_lost.go", "Server.stopLostSandbox", "StopProxy"}: {1, "unguarded: K11, K14"},
 	// The lost-run stops that name a policy generation: the runner refuses a call for an older proxy generation.
-	{"internal/api/run_lost_at_gen.go", "Server.stopLostSandboxAt", "StopProxyAt"}:  {1, guardFenced},
-	{"internal/api/run_lost_at_gen.go", "Server.stopLostSandboxAt", "EndSandboxAt"}: {1, guardFenced},
+	{"internal/api/run_lost_at_gen.go", "Server.stopLostSandboxAtSuperseded", "StopProxyAt"}:  {1, guardFenced},
+	{"internal/api/run_lost_at_gen.go", "Server.stopLostSandboxAtSuperseded", "EndSandboxAt"}: {1, guardFenced},
 	// The headless proxy stop of a run whose revive or edit failed (stopUnconfirmedProxyAt).
 	{"internal/api/run_proxy_readback.go", "Server.stopProxyOrAudit", "StopProxy"}: {1, "unguarded: K12"},
 	// The end's stop: the lock's loss and the end hold's deadline are asked before the call, not during it.
@@ -112,7 +115,7 @@ var destructiveCallCensus = map[destructiveSite]destructiveRow{
 	{"internal/api/runs_dispatch_start.go", "Server.prepareMacOSInteractive", "stopSandboxOrAudit"}:                  {1, "unguarded: K11, K12"},
 	{"internal/api/runs_dispatch_start.go", "Server.startAgentsOrIdle", "stopSandboxOrAudit"}:                        {3, "unguarded: K11, K12"},
 	{"internal/api/run_lease.go", "Server.leaseRun", "stopLostSandbox"}:                                              {1, "unguarded: K11, K14"},
-	{"internal/api/run_lost_at_gen.go", "Server.stopLostSandboxAt", "stopLostSandbox"}:                               {2, "unguarded: K11, K14"},
+	{"internal/api/run_lost_at_gen.go", "Server.stopLostSandboxAtSuperseded", "stopLostSandbox"}:                     {2, "unguarded: a slower attempt after a lost lock, a stop after an unwritten lost mark"},
 	{"internal/api/run_lease.go", "Server.endRun", "endSandbox"}:                                                     {1, "unguarded: K11"},
 	{"internal/api/run_lease.go", "Server.leaseRun", "endSandbox"}:                                                   {1, "unguarded: K11"},
 	{"internal/api/run_lost.go", "Server.stopLostSandbox", "endSandbox"}:                                             {1, "unguarded: K11"},

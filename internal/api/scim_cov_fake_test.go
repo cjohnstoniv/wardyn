@@ -991,8 +991,9 @@ func (s *scimCovStore) DeleteScimGroup(_ context.Context, id uuid.UUID) error {
 }
 
 // PendingGroupRemovals answers nothing unless sweepRemovals is set; then it lists the pending group_remove
-// pairs of a person of the issuer and tenant the way the store does (a row with no tenant matches any),
-// ordered by identity id then group id, before the limit. The idle window is not modelled.
+// pairs of a person of the issuer and tenant the way the store does (a row with no tenant matches any, and a
+// group no longer stored lists every issuer's person unless the pair still has a sessions or tokens step
+// pending), ordered by identity id then group id, before the limit. The idle window is not modelled.
 func (s *scimCovStore) PendingGroupRemovals(_ context.Context, issuer, tenant string, _ time.Duration, limit int) ([]store.PendingGroupRemoval, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1003,8 +1004,10 @@ func (s *scimCovStore) PendingGroupRemovals(_ context.Context, issuer, tenant st
 	for _, j := range s.jobs {
 		g, err := uuid.Parse(j.Target)
 		i, known := s.idents[j.IdentityID]
+		_, stored := s.groups[g]
+		ownPerson := i.Issuer == issuer && (tenant == "" || i.TenantID == "" || i.TenantID == tenant)
 		if j.Kind != store.JobKindGroupRemove || j.Done || err != nil || !known || slices.Contains(s.members[g], j.IdentityID) ||
-			i.Issuer != issuer || (tenant != "" && i.TenantID != "" && i.TenantID != tenant) {
+			(!ownPerson && (stored || s.owesACut(j.IdentityID, j.Target))) {
 			continue
 		}
 		if p := (store.PendingGroupRemoval{GroupID: g, IdentityID: j.IdentityID}); !slices.Contains(out, p) {
@@ -1018,6 +1021,17 @@ func (s *scimCovStore) PendingGroupRemovals(_ context.Context, issuer, tenant st
 		out = out[:limit]
 	}
 	return out, nil
+}
+
+// owesACut is whether the person's removal from the group target still has its sessions or tokens step pending;
+// the caller holds the lock.
+func (s *scimCovStore) owesACut(id uuid.UUID, target string) bool {
+	for _, j := range s.listJobs(id, store.JobKindGroupRemove) {
+		if !j.Done && j.Target == target && (j.Step == store.GroupStepSessions || j.Step == store.GroupStepTokens) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *scimCovStore) GroupRemovalFailures(context.Context, int) ([]store.DeprovisionFailure, error) {

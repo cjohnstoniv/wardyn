@@ -866,6 +866,78 @@ func TestPG_GovernanceChanges_ApproverRevokedInsideTheTransactionIsRefused(t *te
 	}
 }
 
+// TestPG_GovernanceChanges_SessionCutInsideTheTransactionIsRefused: an approver's browser session signed out, revoked
+// or turned off after the request authenticated is refused inside the decision transaction, read on its connection,
+// and the change stays pending; an intact session applies it.
+func TestPG_GovernanceChanges_SessionCutInsideTheTransactionIsRefused(t *testing.T) {
+	var rev *pgTestRevocations
+	var hook func(ctx context.Context)
+	e := newGovEnv(t, func(c *Config) {
+		pool := c.Store.(store.PG).Pool
+		rev = &pgTestRevocations{pool: pool, st: store.NewPG(pool)}
+		c.SessionRevocations = rev
+		c.Store = beforeDecideStore{PG: store.NewPG(pool), hook: func(ctx context.Context) { hook(ctx) }}
+	})
+	p := e.seedProfile("p", "pypi.org")
+	ch := e.pending(e.call(e.alice, http.MethodPut, "/api/v1/governance/units/"+p.ID.String(), profileBody("p", "pypi.org", "github.com")))
+	approverCookie := func(sub string) *http.Cookie {
+		t.Helper()
+		seq, err := rev.RevocationSeq(t.Context())
+		if err != nil {
+			t.Fatalf("revocation seq: %v", err)
+		}
+		payload, err := json.Marshal(oidc.Session{
+			V: oidc.SessionCodecVersion, Sub: sub, Email: sub + "@corp.example", Role: oidc.RoleSecurityAdmin,
+			UserType: types.UserTypeStandard, Expiry: time.Now().UTC().Add(time.Hour), IssuedAt: time.Now().UTC(), RevocationSeq: seq,
+		})
+		if err != nil {
+			t.Fatalf("marshal session: %v", err)
+		}
+		return signedSessionCookie(payload)
+	}
+	assertRefused := func(name string, w *httptest.ResponseRecorder, wantStatus int, wantReason string) {
+		t.Helper()
+		if w.Code != wantStatus || errorReason(w) != wantReason {
+			t.Fatalf("%s: %d %q %s, want %d %q", name, w.Code, errorReason(w), w.Body, wantStatus, wantReason)
+		}
+		if st := e.changeState(ch.ID); st != types.GovernanceChangePending {
+			t.Errorf("%s: the change is %q, want pending", name, st)
+		}
+		if got := e.profile(p.ID); len(got.Ceiling.AllowedDomains) != 1 {
+			t.Errorf("%s: the target was written: %v", name, got.Ceiling.AllowedDomains)
+		}
+	}
+	cases := []struct {
+		name       string
+		sub        string
+		cut        func(ctx context.Context, sub string) error
+		wantReason string
+	}{
+		{"signed out", "sub-cut-out", func(ctx context.Context, sub string) error { return rev.CutSessions(ctx, sub) }, sessionRevoked},
+		{"revoked", "sub-cut-revoked", func(ctx context.Context, sub string) error { return rev.RevokeSub(ctx, sub) }, sessionRevoked},
+		{"turned off", "sub-cut-off", func(ctx context.Context, sub string) error {
+			_, err := e.pool.Exec(ctx, `INSERT INTO principal_identities (principal, issuer, deactivated_at) VALUES ($1, 'test-issuer', now())`, sub)
+			return err
+		}, sessionDeactivated},
+	}
+	for _, c := range cases {
+		cookie := approverCookie(c.sub)
+		hook = func(ctx context.Context) {
+			if err := c.cut(ctx, c.sub); err != nil {
+				t.Errorf("%s: cut: %v", c.name, err)
+			}
+		}
+		assertRefused(c.name, e.call(cookie, http.MethodPost, approvePath(ch.ID), ""), http.StatusUnauthorized, c.wantReason)
+	}
+
+	// Control: an intact session approves, so the refusals above were the cut and nothing else.
+	cookie := approverCookie("sub-cut-intact")
+	hook = func(context.Context) {}
+	if w := e.call(cookie, http.MethodPost, approvePath(ch.ID), ""); w.Code != http.StatusOK {
+		t.Fatalf("an intact approver session = %d %s, want 200", w.Code, w.Body)
+	}
+}
+
 // TestPG_GovernanceChanges_AssignmentGoesStaleWhenItsProfileChanges: an assignment change's base covers
 // the profile it references, so a rename after proposal makes the approval stale.
 func TestPG_GovernanceChanges_AssignmentGoesStaleWhenItsProfileChanges(t *testing.T) {

@@ -243,6 +243,7 @@ func (s *Server) portalExchange(w http.ResponseWriter, r *http.Request, d types.
 		}
 	}
 	raw := newBearer(delegatedTokenPrefix)
+	minting := s.cfg.Now()
 	grant, dbnow, err := pgs.MintPortalGrant(ctx, types.PortalGrant{
 		ID: uuid.New(), DelegateID: d.ID, Principal: subj.Principal, UserType: d.UserType, SubjectIssuedAt: subj.IssuedAt, RevSeq: issue.Seq,
 	}, raw, subj.GrantEnd, portalGrantTTL(d), d.AdmissionRev)
@@ -261,6 +262,13 @@ func (s *Server) portalExchange(w http.ResponseWriter, r *http.Request, d types.
 	if _, err := pgs.SweepExpiredPortalGrants(ctx, dbnow); err != nil {
 		slog.WarnContext(ctx, "api: sweep ended portal grants failed", "error", err)
 	}
+	s.answerPortalGrant(ctx, w, d, base, grant, raw, dbnow, minting)
+}
+
+// answerPortalGrant records the exchange's success row and returns the minted grant's bearer with its life at
+// the reply. A grant that ended before the reply returns no bearer and records a failure row after the success.
+func (s *Server) answerPortalGrant(ctx context.Context, w http.ResponseWriter, d types.Delegate, base map[string]any,
+	grant types.PortalGrant, raw string, dbnow, minting time.Time) {
 	data := map[string]any{
 		"grant": grant.ID, "expires_at": grant.ExpiresAt, "user_type": grant.UserType, "role": oidc.RoleUser,
 	}
@@ -268,13 +276,26 @@ func (s *Server) portalExchange(w http.ResponseWriter, r *http.Request, d types.
 		data[k] = v
 	}
 	s.recordAudit(ctx, s.auditEvent(nil, types.ActorSystem, delegateActor(d.ID), "delegation.exchange", grant.Principal, "success", mustJSON(data)))
+	// The grant's life at the reply: the mint's database clock plus every second spent since the mint was asked
+	// for (the stamp, the sweep and the audit above). Computed once, here, and used for both answers.
+	left := grant.ExpiresAt.Sub(dbnow) - s.cfg.Now().Sub(minting)
+	if left < time.Second {
+		// Minted but ended before it could be returned: no bearer leaves. The row after the success row says so.
+		data := map[string]any{"reason": "temporarily_unavailable", "cause": "grant_reply", "grant": grant.ID}
+		for k, v := range base {
+			data[k] = v
+		}
+		s.recordAudit(ctx, s.auditEvent(nil, types.ActorSystem, delegateActor(d.ID), "delegation.exchange", grant.Principal, "failure", mustJSON(data)))
+		writeOAuthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "the grant ended before it could be returned")
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"access_token":      raw,
 		"issued_token_type": tokenTypeAccessToken,
 		"token_type":        "Bearer",
-		// The grant's remaining life, never a constant: it ends by the token's own cutoff.
-		"expires_in": int(grant.ExpiresAt.Sub(dbnow) / time.Second),
+		// The grant's life at the reply (left above), never a constant and never the mint-time figure.
+		"expires_in": int(left / time.Second),
 	})
 }
 
@@ -526,7 +547,10 @@ func (s *Server) servePortalGrant(w http.ResponseWriter, r *http.Request, tok st
 	if !ok {
 		return false
 	}
-	g, err := pgs.GetPortalGrantByRaw(r.Context(), tok, s.cfg.Now().UTC())
+	// An event stream's opening bound starts here, before its bearer is read (runEventsOpeningStart).
+	actx, openingEnd, endAuth := runEventsOpeningStart(r)
+	defer endAuth()
+	g, err := pgs.GetPortalGrantByRaw(actx, tok, s.cfg.Now().UTC())
 	if errors.Is(err, store.ErrNotFound) {
 		return false
 	}
@@ -546,7 +570,7 @@ func (s *Server) servePortalGrant(w http.ResponseWriter, r *http.Request, tok st
 	// The person's own cutoff and identity, at epoch -1 as every credential lane asks: a suspended, purged
 	// or revoked person is refused at the next request.
 	if s.cfg.SessionRevocations != nil {
-		status, rerr := oidc.CheckSession(r.Context(), s.cfg.SessionRevocations, g.Principal, "", oidc.Issue{At: g.CreatedAt, Seq: g.RevSeq}, -1)
+		status, rerr := oidc.CheckSession(actx, s.cfg.SessionRevocations, g.Principal, "", oidc.Issue{At: g.CreatedAt, Seq: g.RevSeq}, -1)
 		if rerr != nil {
 			slog.ErrorContext(r.Context(), "api: session-revocation lookup failed; this portal grant could not be authenticated",
 				"error", rerr, "path", r.URL.Path)
@@ -559,7 +583,7 @@ func (s *Server) servePortalGrant(w http.ResponseWriter, r *http.Request, tok st
 			return true
 		}
 	}
-	ctx := withHumanIdentity(oidc.WithRevocationSeq(r.Context(), g.Principal, g.RevSeq), g.Principal, "", oidc.RoleUser, g.UserType, []string{}, false)
+	ctx := withHumanIdentity(oidc.WithRevocationSeq(withRunEventsOpening(r.Context(), openingEnd), g.Principal, g.RevSeq), g.Principal, "", oidc.RoleUser, g.UserType, []string{}, false)
 	r = r.WithContext(audit.WithDelegation(ctx, types.DelegationVia{Delegate: g.DelegateID, Grant: g.ID}))
 	if rctx := chi.RouteContext(r.Context()); rctx == nil || !delegationAllowed[r.Method+" "+rctx.RoutePattern()] {
 		d := authz.Deny(authz.ReasonDelegationScope, r.URL.Path, delegationRefusal)

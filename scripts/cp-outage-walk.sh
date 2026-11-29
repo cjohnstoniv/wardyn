@@ -68,17 +68,20 @@ ALLOWED_HOST="proxy.golang.org"
 EVIDENCE_DIR="${WARDYN_OUTAGE_EVIDENCE:-${ROOT}/local/evidence/cp-outage-walk-${LEG}}"
 mkdir -p "${EVIDENCE_DIR}"
 
-# The sandbox's traffic: one allowlisted fetch a second, logged as "<epoch> <CONNECT answer>", until a stop file
-# appears or four hours pass.
+# The sandbox's traffic: one allowlisted fetch a second, logged as "<epoch> <CONNECT answer> <HTTP status> <curl
+# exit>", until a stop file appears or four hours pass.
 FETCH_SCRIPT="$(cat <<'SH'
 i=0
 while [ "$i" -lt 14400 ] && [ ! -e /tmp/outage-fetch.stop ]; do
-  printf '%s %s\n' "$(date +%s)" "$(curl -sS -o /dev/null -m 5 -w '%{http_connect}' https://proxy.golang.org/ 2>/dev/null)" >>/tmp/outage-fetch.log
+  rc=0
+  out="$(curl -sS -o /dev/null -m 5 -w '%{http_connect} %{http_code}' https://proxy.golang.org/ 2>/dev/null)" || rc=$?
+  printf '%s %s %s\n' "$(date +%s)" "${out:-000 000}" "${rc}" >>/tmp/outage-fetch.log
   i=$((i + 1))
   sleep 1
 done
 SH
 )"
+FETCH_OK='$2 == "200" && $3 ~ /^[23][0-9][0-9]$/ && $4 == "0"' # a fetch counts only when the tunnel opened, the endpoint answered and curl exited 0
 
 # fetch_window LOG FROM TO: "<fetches> <failed> <longest gap without a success, s>" for the lines stamped FROM..TO.
 # The gap counts the stretch from FROM to the first success and from the last success to TO, so failures at the
@@ -86,7 +89,7 @@ SH
 fetch_window() {
   awk -v from="$2" -v to="$3" '$1 >= from && $1 <= to {
       n++
-      if ($2 == "200") { if ($1 - (ok ? prev : from) > gap) gap = $1 - (ok ? prev : from); prev = $1; ok = 1 } else f++
+      if ('"${FETCH_OK}"') { if ($1 - (ok ? prev : from) > gap) gap = $1 - (ok ? prev : from); prev = $1; ok = 1 } else f++
     } END { if (!ok) gap = to - from; else if (to - prev > gap) gap = to - prev; printf "%d %d %d\n", n, f, gap }' "$1"
 }
 
@@ -316,14 +319,19 @@ until_true() {
   shift
   t0="$(date +%s)"
   while [[ $(($(date +%s) - t0)) -le "${lim}" ]]; do
-    if "$@"; then echo "$(($(date +%s) - t0))"; return 0; fi
+    if "$@"; then
+      # Judged when the probe finished: one that started inside the limit and ended past it is too late.
+      [[ $(($(date +%s) - t0)) -le "${lim}" ]] || return 1
+      echo "$(($(date +%s) - t0))"; return 0
+    fi
     sleep 1
   done
   return 1
 }
-# fetch_log RUN: copy the run's fetch log into the evidence and print its path.
+# fetch_log RUN: copy the run's fetch log into the evidence and print its path. A log that cannot be read is
+# empty, so no count can pass on it.
 fetch_log() {
-  docker exec "wardyn-agent-$1" cat /tmp/outage-fetch.log >"${EVIDENCE_DIR}/fetch-$1.log" 2>&1
+  docker exec "wardyn-agent-$1" cat /tmp/outage-fetch.log >"${EVIDENCE_DIR}/fetch-$1.log" 2>"${EVIDENCE_DIR}/fetch-$1.err" || : >"${EVIDENCE_DIR}/fetch-$1.log"
   echo "${EVIDENCE_DIR}/fetch-$1.log"
 }
 # wait_out SECONDS WHAT RUN...: sleep through an outage, checking every 30 s that each RUN's agent container is
@@ -537,7 +545,7 @@ t_held() {
 # t5 MINUTES RUN [KILL_RUN]: the runner's link cut for MINUTES. KILL_RUN (10 minutes) is killed during the cut. After
 # 70 minutes RUN's lease has lapsed, and it must not get its network back.
 t5() {
-  local mins="$1" rid="$2" krun="${3:-}" code t_up took ok
+  local mins="$1" rid="$2" krun="${3:-}" code t_up took ok log_r tries oks
   step "T5: the runner's link cut ${mins} minutes"
   runner_link down || die "could not cut the runner's link (iptables)"
   if [[ -n "${krun}" ]]; then
@@ -562,9 +570,16 @@ t5() {
     done
     [[ -n "${ok}" ]] && pass "T5 (70 min): run ${rid}, lapsed during the cut, had no proxy in the 120 s after reconnect" \
       || fail "T5 (70 min): run ${rid}, lapsed during the cut, has a proxy again after reconnect"
-    [[ "$(awk -v t="${t_up}" '$1 > t && $2 == "200"' "$(fetch_log "${rid}")" | wc -l)" -eq 0 ]] \
-      && pass "T5 (70 min): run ${rid} made no successful fetch after reconnect" \
-      || fail "T5 (70 min): run ${rid} made a successful fetch after reconnect"
+    log_r="$(fetch_log "${rid}")"
+    tries="$(awk -v t="${t_up}" '$1 > t' "${log_r}" | wc -l)"
+    oks="$(awk -v t="${t_up}" '$1 > t && '"${FETCH_OK}" "${log_r}" | wc -l)"
+    if [[ "${tries}" -lt 10 ]]; then
+      fail "T5 (70 min): run ${rid}'s fetch log holds ${tries} attempts after reconnect (want at least 10), so it cannot show that none succeeded"
+    elif [[ "${oks}" -eq 0 ]]; then
+      pass "T5 (70 min): run ${rid} made ${tries} fetch attempts after reconnect and none succeeded"
+    else
+      fail "T5 (70 min): run ${rid} made ${oks} successful fetches after reconnect"
+    fi
   fi
   running "wardyn-agent-${rid}" && pass "T5 (${mins} min): runner run ${rid}'s sandbox kept" \
     || fail "T5 (${mins} min): runner run ${rid}'s agent container is gone or stopped"

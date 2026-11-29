@@ -7,6 +7,7 @@ import (
 	"context"
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -23,7 +24,8 @@ const (
 // keptCopyOutRefusal decides whether principal may open run, which is kept (runIsKept), to copy work out: "" when
 // the door opens, else the refusal. It opens only for the run's own owner, with no delegation, on a RUNNING run a
 // Kubernetes runner lost to an outage, whose agent still runs (agent_stopped_at unset and no containment pending
-// report), whose proxy stop the server holds confirmed (containment_error empty), before the run's end and its
+// report), whose proxy stop the server holds confirmed (containment_error empty, and the loss's own network cut
+// confirmed: store.RunLostCutter), before the run's end and its
 // lifetime cap on the database's clock. Any other caller or run gets ended, the door's own kept refusal, so nobody
 // else learns more than before. A read that fails refuses.
 func (s *Server) keptCopyOutRefusal(ctx context.Context, run types.AgentRun, principal, ended string) string {
@@ -46,6 +48,10 @@ func (s *Server) keptCopyOutRefusal(ctx context.Context, run types.AgentRun, pri
 	if _, ok := s.cfg.Store.(runContainmentStore); !ok {
 		return ended
 	}
+	cuts, ok := s.cfg.Store.(store.RunLostCutter)
+	if !ok {
+		return ended
+	}
 	now, err := s.dbNow(ctx)
 	if err != nil {
 		return keptCopyOutUnreadable
@@ -56,6 +62,14 @@ func (s *Server) keptCopyOutRefusal(ctx context.Context, run types.AgentRun, pri
 	// The server's last stop of this run's proxy was not confirmed (settleContainment): the door waits for the
 	// lease sweep's next confirmed stop, which clears containment_error.
 	if run.ContainmentError != "" {
+		return keptCopyOutNotCut
+	}
+	// The lost mark opened a network cut in its own write, and no stop of that loss has been seen to succeed yet
+	// (store.RunLostCutter): the proxy may still be up while the server's stop is outstanding.
+	switch pending, err := cuts.RunLostCutPending(ctx, run.ID); {
+	case err != nil:
+		return keptCopyOutUnreadable
+	case pending:
 		return keptCopyOutNotCut
 	}
 	switch stopped, err := stops.RunAgentStopped(ctx, run.ID); {

@@ -320,7 +320,10 @@ describe("the person drawer", () => {
     // #1477 refuses every admin-for-other mint, so the drawer offers none.
     expect(within(drawer).queryByRole("button", { name: /mint/i })).toBeNull();
     expect(within(drawer).getByText("0 running")).toBeInTheDocument();
-    expect(within(drawer).getByRole("link", { name: /View their runs/ })).toHaveAttribute("href", "/admin/runs?q=sub-ana");
+    const runsLink = within(drawer).getByRole("link", { name: new RegExp(P.RUNS_LINK) });
+    expect(runsLink).toHaveAttribute("href", "/admin/runs?q=sub-ana");
+    expect(runsLink).toHaveAttribute("title", P.RUNS_LINK_HINT);
+    expect(within(drawer).getByText(P.RUNS_LINK_HINT)).toBeInTheDocument();
     expect(within(drawer).getByRole("button", { name: "Erase" })).toBeDisabled();
   });
 

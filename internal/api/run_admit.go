@@ -103,7 +103,8 @@ func (e startUnfenced) Unwrap() error { return e.err }
 
 // startCut reports whether err is one of the start fence's own refusals, which a door may show as they read.
 func startCut(err error) bool {
-	return errors.As(err, new(startUnfenced)) || errors.Is(err, errStartTooSlow) || errors.Is(err, errStartLockLost)
+	return errors.As(err, new(startUnfenced)) || errors.Is(err, errStartTooSlow) || errors.Is(err, errStartLockLost) ||
+		errors.Is(err, errStartReadFailed)
 }
 
 // startRefused is a start refused at its last read, in the door's words for a run that cannot take a command. It is
@@ -112,6 +113,10 @@ type startRefused string
 
 func (e startRefused) Error() string        { return string(e) }
 func (e startRefused) Is(target error) bool { return target == runner.ErrSandboxGone }
+
+// errStartReadFailed is a start whose last read of the run failed: not a refusal (the run may be fine), so no door
+// reads it as the run gone.
+var errStartReadFailed = errors.New("the run could not be read before its start")
 
 // thawRefusal is a command door's answer to its thaw (thawForExec): "" for none, the lock's words when the run's
 // operation lock could not be taken (another operation holds the run), else the paused run's.
@@ -273,7 +278,8 @@ func (s *Server) execAdmitted(ctx context.Context, h startHold, ref string, spec
 }
 
 // startFresh runs start on run id as it stands under its start lock: the last read (liveRunForExec, in words)
-// refuses a run that cannot take a command now (startRefused), and the start is startAdmitted's.
+// refuses a run that cannot take a command now (startRefused; a read that fails is errStartReadFailed, never a
+// refusal), and the start is startAdmitted's.
 //
 // A start cutoff on ctx (runner.WithStartCutoff), zero for most callers, bounds the lock's wait and the start by
 // a time: after the last read the budget is the smaller of its own and the time left, and with none left the
@@ -285,7 +291,18 @@ func startFresh[T any](s *Server, ctx context.Context, id uuid.UUID, words liveR
 	if err != nil {
 		return zero, err
 	}
-	run, msg := startRead(s, h, func(ctx context.Context) (types.AgentRun, string) { return s.liveRunForExec(ctx, id, words) })
+	var readErr error
+	run, msg := startRead(s, h, func(ctx context.Context) (types.AgentRun, string) {
+		run, msg, err := s.liveRunRead(ctx, id, words)
+		readErr = err
+		return run, msg
+	})
+	if readErr != nil {
+		h.release()
+		// The cause stays in the server's log: a client (an SSH exec's stderr, an SFTP reply) must not read store text.
+		slog.ErrorContext(ctx, "wardynd: a start's last run read failed", "run_id", id, "err", readErr)
+		return zero, errStartReadFailed
+	}
 	if msg != "" {
 		h.release()
 		return zero, startRefused(msg)

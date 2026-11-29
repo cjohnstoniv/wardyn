@@ -48,7 +48,7 @@
 
 | Field | Type | Default | What it does |
 |---|---|---|---|
-| `allowed_domains` | `[]string` | `[]` (deny all) | L2 egress allowlist of exact hosts or `*.` wildcards, empty meaning nothing is reachable under default-deny, shape-checked and capped at 256 entries at write time; details in [`allowed_domains`](#allowed_domains). |
+| `allowed_domains` | `[]string` | `[]` (deny all) | L2 egress allowlist of exact hosts or `*.` wildcards, empty adding no hosts of its own under default-deny, shape-checked and capped at 256 entries at write time; details in [`allowed_domains`](#allowed_domains). |
 | `denied_domains` | `[]string` | `[]` | Always wins over `allowed_domains`, in both egress modes. Same entry-shape validation. **Dispatch appends its own** (four GitHub HTTPS hosts plus the forge's SSH endpoint) for any run carrying a `github_token` grant with repos — see the note below the table. |
 | `allow_all_egress` | `bool` | `false` | Switches egress from allowlist-only to deny-list-only, so any non-denied **public** host is allowed; the private-IP guard, the credential-injection rule and the GitHub-host denies still hold. See [`allow_all_egress`](#allow_all_egress). |
 | `refuse_ip_literals` | `bool` | `false` | Under `allow_all_egress`, refuses every IP-address host (`policy:ip-literal`). It only narrows. See [IP literals](#brokered-github-the-denies-you-did-not-write). |
@@ -89,7 +89,7 @@
 - Denying any Azure DevOps host, such as `dev.azure.com`, withdraws the person's Azure DevOps credential lane: its credentials and the hosts it added; hosts your policy allows itself stay reachable without the credential.
 - After a revive, a host your policy lists with exactly the same host:port spelling as one of these hosts also loses plain egress for that person's runs. This happens only if the Wardyn boundary's allowlist applied to the run at its start or at the revive. A bare host or a wildcard is not affected.
 - To wall off plain Azure DevOps egress, deny `dev.azure.com`, `*.dev.azure.com` and `*.visualstudio.com`.
-- Empty under default-deny: no egress.
+- Empty under default-deny: no hosts of its own.
 - Each entry must be a shape the proxy's matcher can match.
 - Writes reject a mid-label wildcard, a URL, a bad `:port`, a non-ASCII spelling or an IP address in a non-standard spelling (`134744072`, `010.0.0.1`).
 - Type internationalised hosts as punycode (`xn--…`).
@@ -1271,6 +1271,7 @@ Strictness runs `allow`, `hold`, `approve_each`, `deny`, and every layer keeps t
 - An interactive Claude Code run has no gate. Its managed settings carry the rule as `allow` for a remote server turned on for Claude Code, where the proxy asks, and as `deny` otherwise.
 
 An `approve_each` call can carry an operation key, the `_meta` member `wardyn.dev/operation-key`: 1 to 128 ASCII letters, digits or `. _ : / -`, such as the run's correlation ID joined to a step name. The key may not start with `call:`, which is reserved for the keys Wardyn makes. A call with a key is sent at most once in 24 hours.
+- An approved call, with a key or without, goes to its server at most once. If the connection fails after the call went out, Wardyn does not send it again, and a keyed call's send then reads as unanswered. Even the usually safe retries (a reused connection, a refused HTTP/2 stream, a GOAWAY) are refused on purpose.
 - Wardyn records the send before it sends the call and keeps the record on the server, so a revive or a new proxy keeps it.
 - The run proxy checks the server's host against the run's policy, resolves its address and reads its credential before the record, so a call refused there leaves no record. One refused after the record (its body scan or its gateway identity) leaves the record standing for 24 hours.
 - A key's namespace is the run's owner, within the run's correlation ID, else within the run.

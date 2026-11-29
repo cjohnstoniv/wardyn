@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"flag"
 	"log/slog"
 	"strings"
 	"testing"
@@ -89,5 +90,22 @@ func TestCLISignInWarnsWithoutSSO(t *testing.T) {
 				t.Errorf("warned = %v, want %v; log: %q", warned, tc.warns, out)
 			}
 		})
+	}
+}
+
+// Approving a CLI sign-in needs the typed code only when WARDYN_CLI_SIGN_IN_REQUIRE_CODE is true: off by default,
+// and on when the variable says so.
+func TestCLISignInFlags_RequireCodeOffByDefault(t *testing.T) {
+	prev := flag.CommandLine
+	t.Cleanup(func() { flag.CommandLine = prev })
+	resetFlags(t)
+	ensureUnset(t, "WARDYN_CLI_SIGN_IN_REQUIRE_CODE")
+	if cfg := registerCLISignInFlags().config(""); cfg.RequireCode {
+		t.Fatalf("config with the variable unset = %+v, want RequireCode false", cfg)
+	}
+	resetFlags(t)
+	t.Setenv("WARDYN_CLI_SIGN_IN_REQUIRE_CODE", "true")
+	if cfg := registerCLISignInFlags().config(""); !cfg.RequireCode {
+		t.Fatalf("config with WARDYN_CLI_SIGN_IN_REQUIRE_CODE=true = %+v, want RequireCode true", cfg)
 	}
 }

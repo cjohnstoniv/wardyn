@@ -11,8 +11,10 @@
 # reads in a row (a deleted run, a 404, a revoked token) fail the step naming
 # the last error, rather than holding a runner until the job timeout. A status
 # this script does not know (empty, or one GitHub adds) counts against the same
-# bound, so a run that never reads `completed` cannot hold it either. One line
-# is printed per poll.
+# bound, so a run that never reads `completed` cannot hold it either. The one
+# exception is `action_required`, a run waiting for someone to approve it: that
+# is a waiting state, so a run nobody approves waits until the job's timeout.
+# One line is printed per poll.
 #
 # Env: POLL_SECS (60) between status polls, RETRY_SECS (15) between conclusion
 # reads, MAX_READ_FAILS (10).
@@ -39,7 +41,7 @@ while :; do
     echo "run $id: status ${val:-unknown}"
     case "$val" in
       completed) break ;;
-      queued | in_progress | waiting | requested | pending) fails=0 ;;
+      queued | in_progress | waiting | requested | pending | action_required) fails=0 ;;
       *)
         fails=$((fails + 1))
         err="unknown status '${val}'"

@@ -137,10 +137,14 @@ func (s *Server) leaseRun(ctx context.Context, leaser store.RunLeaser, run types
 		if _, done := s.leaseEnded.LoadOrStore(run.ID, struct{}{}); !done {
 			s.revokeRunBroker(ctx, run.ID)
 		}
+		var cut int64
 		if ended {
 			_, err = s.endSandbox(ctx, run)
 		} else {
-			err = s.stopLostSandbox(ctx, run)
+			cut = s.lostCutOf(ctx, run.ID, *run.LostAt) // read under the run's lock, before the stop it confirms
+			if err = s.stopLostSandbox(ctx, run); err == nil {
+				s.confirmLostCut(ctx, run.ID, cut)
+			}
 		}
 		if errors.Is(err, runner.ErrEndUnsupported) {
 			// The substrate cannot keep a sandbox, for good: tear the run down

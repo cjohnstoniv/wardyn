@@ -16,7 +16,7 @@ Every run captures a **lease** at create:
 | End | `ends_at`; `null` is "no end," only where the ceiling allows it. |
 | Decision-wait budget | `wait_budget_sec`; it does not bound a run's start, see [Start deadlines](../OPERATIONS.md#the-start-deadlines). |
 
-- A run keeps the limits it captured at create even if the profile that produced them changes later; extending or shortening the lease is bounded by what was captured, not by the profile's current shape.
+- The limits a run captures at create are its ceiling: extending or shortening the lease is bounded by them, not by the profile's current shape. A profile tightened later reaches the run too: within about a minute, the run's limits, end and decision wait are cut to the tighter values, and a loosened profile never raises them.
 - A run's length is counted on the database's clock, and the lease sweep judges its end by that clock, so a server whose clock is off does not move that end.
 
 ## Extend
@@ -71,7 +71,7 @@ At the kill:
 | An Azure DevOps credential on the Entra lane, and a cluster token | Live only in the run's proxy and cut with it, not revoked; a cluster token lasts at most 10 minutes |
 
 - A queued run whose cap passed while it waited ends without starting.
-- A kept run past its cap cannot be revived.
+- A kept run past its cap cannot be revived. This holds when the cap passes while the revive is in progress.
 - A run in a unit its owner has left, an elevation's unit after the elevation ends for instance, cannot be revived or restarted from the queue.
 - An elevation revoked early does not end runs already started under it: they still end at the elevation's end.
 - Not recalled: env and file secrets already handed to the sandbox (they go with it) and anything a person copied out of the run.
@@ -237,7 +237,7 @@ The agent-sandbox backend with keep turned on is the exception for some runs ([K
 | --- | --- |
 | The run has reached its end or its maximum age | `409` `attach_run_kept`: "This run has reached its end, so work can no longer be copied out of it." |
 | Its agent was stopped | `409` `attach_run_kept`: "This run's agent has stopped, so there is nothing running to copy work out of." |
-| Wardyn has not confirmed that the network was cut | `409` `attach_run_kept`: "Wardyn has not confirmed that this run's network was cut, so it cannot be opened to copy work out yet. Try again in a minute." |
+| Wardyn has not confirmed that the network was cut, including while its stop of the run's proxy after the loss is still outstanding | `409` `attach_run_kept`: "Wardyn has not confirmed that this run's network was cut, so it cannot be opened to copy work out yet. Try again in a minute." |
 | Its runner could not confirm the network was cut, and removed the sandbox | `409` `attach_run_kept`: "This run's runner could not confirm that its network was cut, so it removed the run's sandbox. There is nothing left to copy out." |
 | Wardyn could not read the run's state | `409` `attach_run_kept`: "Wardyn could not check whether this run's agent is still running, so it cannot be opened to copy work out. Try again." |
 

@@ -126,14 +126,17 @@ helm install wardyn oci://ghcr.io/cjohnstoniv/charts/wardyn --version "${WARDYN_
 - `gh release download` is a GitHub CLI command too, so it needs the same sign-in; the assets are also plain downloads at `https://github.com/cjohnstoniv/wardyn/releases/download/v${WARDYN_VERSION}/<asset>`.
 
 ```sh
+set -eu   # in a script: a failed step ends it non-zero
 gh release download "v${WARDYN_VERSION}" --repo cjohnstoniv/wardyn
-sha256sum -c SHA256SUMS   # macOS: shasum -a 256 -c SHA256SUMS
 cosign verify-blob \
   --certificate SHA256SUMS.pem --signature SHA256SUMS.sig \
   --certificate-identity "https://github.com/cjohnstoniv/wardyn/.github/workflows/release.yml@refs/tags/v${WARDYN_VERSION}" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   SHA256SUMS
+sha256sum -c SHA256SUMS   # macOS: shasum -a 256 -c SHA256SUMS
 ```
+
+Run these lines as a script, not pasted into your own shell. `set -eu` stops at the first failed step, so a manifest that fails its signature check, or a file that fails its checksum, ends the script with a non-zero exit.
 
 From 0.10.0, `SHA256SUMS.sigstore.json` carries the same signature as a Sigstore bundle:
 

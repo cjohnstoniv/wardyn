@@ -154,6 +154,7 @@ vi.mock("../../lib/api/permissions", () => ({
 // since B4 the card above reads its STATE off that same fetch, so the tests
 // drive it from here.
 let mockRunState = "RUNNING";
+let mockRunWorkspaceIds: string[] | undefined;
 vi.mock("../../lib/api/runs", () => ({
   runs: {
     getRun: () =>
@@ -164,6 +165,7 @@ vi.mock("../../lib/api/runs", () => ({
         task: "Fix flaky auth tests",
         confinement_class: "CC2",
         state: mockRunState,
+        workspace_ids: mockRunWorkspaceIds,
       }),
   },
 }));
@@ -175,11 +177,13 @@ import { DENIED } from "../../lib/permissions-copy";
 import { HttpError } from "../../lib/api/core";
 import { STATES } from "../wardyn/states";
 import { APPROVAL, OPERATOR_ONLY_REASON, SECURITY_ONLY_REASON } from "../wardyn/copy";
+import { APPROVAL_SCOPE_LABEL } from "../wardyn/copy/approvals";
 
 // Every describe below assumes a LIVE run unless it says otherwise (B4 gates
 // the decision pair on the run's state), and no archived CANCELLED row.
 beforeEach(() => {
   mockRunState = "RUNNING";
+  mockRunWorkspaceIds = undefined;
   mockCancelledRow = false;
   mockCancelReason = undefined;
   mockExpiredPushRow = false;
@@ -354,6 +358,29 @@ describe("ApprovalsScreen — role-aware decide buttons", () => {
     expect(await screen.findByRole("button", { name: /^approve$/i })).not.toBeDisabled();
     expect(screen.getByRole("button", { name: /^deny$/i })).not.toBeDisabled();
     expect(screen.queryByText(/requires the admin role/i)).not.toBeInTheDocument();
+  });
+
+  // Always needs the run's recorded workspace (approvals.go answers 400 otherwise), and this list has no run in hand:
+  // the dialog reads the run when it opens.
+  it.each([
+    ["a run with no workspace", undefined, true],
+    ["a run with a workspace", ["ws-1"], false],
+  ])("security admin, egress_domain kind: Always for %s follows its recorded workspace", async (_name, workspaceIds, disabled) => {
+    mockPendingKind = "egress_domain";
+    mockRunWorkspaceIds = workspaceIds;
+    render(
+      <OperatorProvider operator={false} securityOperator={true}>
+        <MemoryRouter>
+          <ApprovalsScreen />
+        </MemoryRouter>
+      </OperatorProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: /^approve$/i }));
+    const dialog = await screen.findByRole("dialog");
+    const always = within(dialog).getByRole("radio", { name: new RegExp(`^${APPROVAL_SCOPE_LABEL.always}`) });
+    // Off until the run answers, and still off when it has no workspace; on only once it names one.
+    if (disabled) expect(always).toBeDisabled();
+    await waitFor(() => (disabled ? expect(always).toBeDisabled() : expect(always).toBeEnabled()));
   });
 
   // The decide-gate chip's fallback text must not be hardcoded to

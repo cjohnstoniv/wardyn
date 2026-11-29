@@ -4,6 +4,7 @@
 package recording
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -25,8 +26,16 @@ import (
 // recordings they may read. False means not served. An authorizer may write its own refusal to w; when it
 // writes nothing, Handler answers the same 404 an absent recording gets: no existence oracle for "not yours"
 // vs "never recorded". With true it may return served, the read's receipt: Handler calls it once the
-// recording has opened and before any of it is sent, and never for a refusal or a failed open.
-type Authorizer func(w http.ResponseWriter, r *http.Request, runIDPrefix string) (allowed bool, served func())
+// recording has opened and before any of it is sent, and never for a refusal or a failed open. A receipt
+// that answers an error was not put on record, and Handler then sends none of the recording (receiptFailedMsg).
+type Authorizer func(w http.ResponseWriter, r *http.Request, runIDPrefix string) (allowed bool, served func() error)
+
+// receiptFailedMsg is the 503 a replay gets when its receipt could not be put on record.
+const receiptFailedMsg = "Wardyn could not record this replay in the audit log, so the recording was not sent. Try again in a minute."
+
+// castHead is the first bytes of an asciicast: its header line's opening. The store keeps no declared format, so a
+// body that does not start with it is served as plain text.
+const castHead = `{"version"`
 
 // refusal holds an authorizer's answer so Handler can tell one that answered from one that said nothing, and
 // can write it to the client under a type it chose: a refusal is never served as HTML.
@@ -66,8 +75,8 @@ func (r *refusal) writeTo(w http.ResponseWriter) {
 	_, _ = w.Write(r.body.Bytes())
 }
 
-// Handler returns an http.Handler serving GET /{runID} as an asciicast
-// stream (Content-Type: application/x-asciicast); mount it under
+// Handler returns an http.Handler serving GET /{runID}: a stored asciicast as an asciicast
+// stream (Content-Type: application/x-asciicast), anything else as text/plain; mount it under
 // /api/v1/runs/{id}/recording.
 //
 // The {runID} param is the CAST KEY: a bare run id (a batch run's cast) or a
@@ -126,12 +135,31 @@ func Handler(store Store, authorize Authorizer) http.Handler {
 			return
 		}
 		defer rc.Close()
-		// The receipt goes on record before the first byte, and only for a recording that opened.
+		// The first read and the type come before the receipt: a recording that cannot be read is refused with no
+		// read put on record. The store keeps no declared format, so the type is the upload's own first-bytes rule
+		// (internal/api recordingMaskReader.isCast): only a body that opens like an asciicast is served as one.
+		br := bufio.NewReader(rc)
+		head, err := br.Peek(len(castHead))
+		if err != nil && !errors.Is(err, io.EOF) {
+			slog.ErrorContext(req.Context(), "recording: replay read failed before the first byte", "run", prefix, "error", err)
+			http.Error(w, "recording store error", http.StatusInternalServerError)
+			return
+		}
+		contentType := "text/plain; charset=utf-8"
+		if bytes.HasPrefix(head, []byte(castHead)) {
+			contentType = "application/x-asciicast"
+		}
+		// The receipt goes on record before any header or byte, and only for a recording that opened and could be read.
 		if served != nil {
-			served()
+			if err := served(); err != nil {
+				slog.ErrorContext(req.Context(), "recording: replay receipt not recorded; nothing sent", "run", prefix, "error", err)
+				w.Header().Set("Retry-After", "30")
+				http.Error(w, receiptFailedMsg, http.StatusServiceUnavailable)
+				return
+			}
 		}
 
-		w.Header().Set("Content-Type", "application/x-asciicast")
+		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusOK)
 		// Stream: ignore the copy error — client may disconnect mid-stream. A STORE read
@@ -140,7 +168,7 @@ func Handler(store Store, authorize Authorizer) http.Handler {
 		var readErr error
 		// The last write's deadline also covers the final flush; the server clears it before the next request.
 		_, _ = io.Copy(deadlineWriter{w: w, rc: http.NewResponseController(w)}, readerFunc(func(p []byte) (int, error) {
-			n, err := rc.Read(p)
+			n, err := br.Read(p)
 			if err != nil && !errors.Is(err, io.EOF) {
 				readErr = err
 			}

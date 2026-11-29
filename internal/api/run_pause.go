@@ -765,10 +765,11 @@ func (s *Server) nextIdleSamples(runs []types.AgentRun) []types.AgentRun {
 	return out
 }
 
-// pauseRun freezes run, then marks it paused. Freezing first and marking with a
-// compare on the presence clock means a keystroke, or the request closing,
-// between the sweep's read and the mark wins: the mark fails and the agent is
-// thawed again.
+// pauseRun freezes run, then marks it paused. Before the freeze it reads the run
+// again under the lock (pauseStillDue), so a command admitted since the sample is
+// not frozen at all. Freezing first and marking with a compare on the presence
+// clock means a keystroke, or the request closing, between the sweep's read and
+// the mark wins: the mark fails and the agent is thawed again.
 //
 // Under a SweeperLease a stale leader can run this beside the current one (a
 // failover releases the lock under the old leader), so a failed mark is not
@@ -802,6 +803,9 @@ func (s *Server) pauseRun(ctx context.Context, pauser store.RunPauser, run types
 		return
 	}
 	defer unlock()
+	if !pauseStillDue(ctx, pauser, run) {
+		return // the run moved since the sample: the next sweep judges it again
+	}
 	intent, wrote, ok := s.notePauseIntent(ctx, run.ID)
 	if !ok {
 		return
@@ -850,6 +854,26 @@ func (s *Server) pauseRun(ctx context.Context, pauser store.RunPauser, run types
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(pass), pauseCompensateTimeout)
 	defer cancel()
 	s.undoFreeze(cctx, ctx, f, run, reason, intent, wrote)
+}
+
+// pauseStillDue re-reads run under its operation lock, from the store the mark writes, and reports whether the
+// pause it was sampled for may still freeze it: RUNNING, not kept, not paused, and its presence clock where the
+// sample read it. A command admitted between the sample and the lock moved that clock (thawForExec stamps it
+// under this lock), so it is never frozen; the mark's compare after the freeze still guards a stamp that lands
+// later. A read that fails freezes nothing. A store that cannot read a run leaves only the mark's compare.
+func pauseStillDue(ctx context.Context, pauser store.RunPauser, run types.AgentRun) bool {
+	rd, ok := pauser.(interface {
+		GetRun(context.Context, uuid.UUID) (types.AgentRun, error)
+	})
+	if !ok {
+		return true
+	}
+	cur, err := heldRead(ctx, func(ctx context.Context) (types.AgentRun, error) { return rd.GetRun(ctx, run.ID) })
+	if err != nil {
+		return false
+	}
+	same := cur.ActiveAt == nil && run.ActiveAt == nil || cur.ActiveAt != nil && run.ActiveAt != nil && cur.ActiveAt.Equal(*run.ActiveAt)
+	return same && cur.PausedAt == nil && runLive(cur)
 }
 
 // handleResumeRun serves POST /runs/{id}/resume: the person presses Resume.

@@ -97,8 +97,17 @@ func (s *Server) reviveStartAgent(ctx, runnerCtx context.Context, starter runner
 	}
 	// Only now, behind the new proxy. A failed start is lost (reboot) again,
 	// which stops the new proxy with the agent.
-	if err := s.startRevivedAgent(runnerCtx, starter, run); err != nil {
+	// The deadline as it stands now, not as the revive first read it; the row it returns is what starts.
+	fresh, err := s.reviveDeadlineHolds(ctx, run.ID)
+	if err == nil {
+		err = s.startRevivedAgent(runnerCtx, starter, fresh)
+	}
+	if err != nil {
 		data["error"] = auditStepReviveStart
+		if errors.Is(err, errReviveLifetimeEnded) {
+			return s.reviveFailedAfterClaim(ctx, run, gen, data, actorType, actor, reasonReviveMaxAge,
+				"the run reached its maximum age or its end while it was revived, so its agent was not started", err)
+		}
 		return s.reviveFailedAfterClaim(ctx, run, gen, data, actorType, actor, reasonReviveAgentStartFailedLost,
 			"the run's agent could not be started, so the run is stopped and lost until revived", err)
 	}

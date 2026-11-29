@@ -2,7 +2,7 @@
 
 # Monitoring
 
-- `GET /metrics` (admin bearer required, next to the unauthenticated `/healthz`) serves Prometheus text exposition, stdlib-only, no client library.
+- `GET /metrics` on the console port needs operator access: an admin bearer or a signed-in operator's session. It sits next to the unauthenticated `/healthz` and serves Prometheus text exposition, stdlib-only, no client library. For a scraper with no credential, see [the dedicated listener](#scraping-without-a-credential-the-dedicated-listener).
 - `/healthz` stays the liveness/component surface; `/metrics` is the trend surface.
 - Audit sinks (`WARDYN_AUDIT_SINKS`, [ENV.md](../ENV.md)) are the event stream for SIEMs — metrics carry no per-run detail.
 
@@ -14,14 +14,14 @@
 | `wardyn_store_up` | Gauge, 1 when Postgres answers the same bounded ping `/readyz` makes. A ping, not proof of work: a reachable pool can still fail individual queries. |
 | `wardyn_runner_up` | Gauge, per replica: 1 when its last probe of the sandbox runner's substrate succeeded, 0 when not; absent with no runner. Not part of `/readyz`; the `substrate_health` row of `/setup/status` says which way it failed. |
 | `wardyn_sweep_last_tick_seconds{sweep,result}` | Gauge, Unix seconds. `result="attempt"` is when the sweep last started a tick, `result="success"` when it last finished one without error. A follower reports the leader's ticks. See [Substrate and sweep health](#substrate-and-sweep-health). |
-| `wardyn_audit_partitions_ahead` | Gauge. Months past the current one that already have an audit partition. A write into a month with none fails and waits in the spool; `/setup/status` warns (`audit_partitions`) below 3. See [Audit retention](../OPERATIONS.md#audit-retention-the-attested-partition-drop). |
+| `wardyn_audit_partitions_ahead` | Gauge. Months past the current one with an attached audit partition, counted up to the first missing month. A write into a month with none fails and waits in the spool; `/setup/status` warns (`audit_partitions`) below 3. See [Audit retention](../OPERATIONS.md#audit-retention-the-attested-partition-drop). |
 | `wardyn_audit_spool_lines` | Gauge. Audit events waiting in the local JSONL fallback spool. A value that never returns to 0 means the drain loop isn't working; mid-drain it can read lower than the file's line count. |
 | `wardyn_portal_issuer_refresh_failures_total{issuer_key,portal,source,cause}` | Counter. A failed refresh of an issuer portal's discovery document or keys. `portal` is the live portals' delegate id (empty if none), `source` is `scheduled` or `unknown_kid`; `cause` is the coarse cause. Meanwhile its exchanges answer 503. |
 | `wardyn_audit_spool_quarantined_total` | Events the store permanently refused, moved aside by the drain. Non-zero means the trail is missing those events even though the spool drained. |
 | `wardyn_audit_spool_torn_total` | Spool lines dropped as unparseable, such as a torn tail from an ENOSPC or a partial write. Distinct from a store refusal: these never parsed far enough to be replayed, so they are not in the quarantine count. |
 | `wardyn_audit_outcome_refused_total` | Audit events refused before the store because their `outcome` was not `success`, `failure` or `denied`, each also logged at error level with its action. Non-zero is a code defect: report the logged action. |
 | `wardyn_lock_holds_over_limit_total` | Counter, per replica. Holds of a run's lock past their 10-minute limit, each counted once and logged at WARN with the functions that took it. The watchdog never frees the lock or cancels the holder's work. |
-| `wardyn_audit_sink_drops_total{sink}` | Events an off-box SIEM sink dropped (buffer overflow or retry exhaustion), even though Postgres, the primary, still got the row. Non-zero means SIEM-side loss only. |
+| `wardyn_audit_sink_drops_total{sink}` | Events an off-box SIEM sink dropped (buffer overflow or retry exhaustion). Counts sink loss only: a row can reach a sink whether or not Postgres took it. For rows Postgres did not take, see the spool gauges above. |
 | `wardyn_otlp_metrics_push_failures_total` | OTLP metrics pushes that did not reach the collector: an encode error, a transport error or a non-2xx reply. Present only with an `otlp_metrics` block; per replica. See [OpenTelemetry metrics](#opentelemetry-metrics). |
 | `wardyn_audit_checkpoint_lag_rows` | Gauge. Audit rows appended since the last signed checkpoint, as of this replica's last signer tick. Process-local: only the replica that signs a tick updates it, so read it from every replica. Staying high means signing stopped or fell behind. |
 | `wardyn_audit_checkpoint_last_timestamp_seconds` | Gauge, Unix seconds this replica last wrote a signed checkpoint; 0 if it never did. Process-local. |
@@ -37,10 +37,10 @@
 | `wardyn_drive_refusals_total{reason}` | Runs refused their user drive, by reason. A signal for the drive-claim allocator, not the audit pipeline. |
 | `wardyn_drive_probe_errors_total` | Counter. Docker `host_path` drive agent-readability probes that could not run at all. The probe fails open: the caller falls back to "cannot tell" rather than refusing (`WARDYN_DRIVE_PROBE_IMAGE`, [ENV.md](../ENV.md)). |
 | `wardyn_runner_pool_queue_depth{pool_id}`, `wardyn_runner_pool_slots_used{pool_id}` | Gauges. Runs waiting in each runner pool's queue and runs holding a slot there, from a 15-second snapshot; aggregate with `max()` across replicas, never `sum()`. The label is the pool's id, never its name or an owner. |
-| `wardyn_runner_pool_queue_wait_seconds{outcome}` | Histogram. How long runs waited in a pool's queue, by how they left it: `started`, `timeout`, `cancelled` or `refused`. |
+| `wardyn_runner_pool_queue_wait_seconds{outcome}` | Histogram. How long runs waited in a pool's queue, by how they left it: `started`, `timeout`, `cancelled` or `refused`. A run cancelled by its pool's removal counts the time it waited. |
 | `wardyn_run_start_phase_seconds{phase}` | Histogram, for runs that reached RUNNING: `before_dispatch` (creation to dispatch, any pool queue wait included), `prepare`, `create` (the runner's sandbox create), `confirm` (the proxy's confirmation) and `total`. |
 | `wardyn_http_request_seconds{route}` | Histogram. Time to answer a request, by the route pattern it matched, or `unmatched`. An attach or stream counts its whole session, so read those routes apart. Per replica. |
-| `wardyn_egress_decision_record_seconds{decision}` | Histogram. From a proxy taking a request to wardynd recording its `allow`, `deny` or `hold` decision, for proxies that post directly; a runner's spooled rows are not counted. Includes any approval wait. Clock skew reads as 0. |
+| `wardyn_egress_decision_record_seconds{decision}` | Histogram. From a proxy taking a request to wardynd saving its `allow`, `deny` or `hold` decision row, for proxies that post directly. Unsaved rows and runners' spooled rows are not counted. Includes any approval wait. Clock skew reads as 0. |
 | `wardyn_run_start_wait_seconds{reason}` | Summary (sum and count). Time a sandbox still being created spent waiting on each substrate reason, such as pulling an image, waiting for a node, or a reference that will not pull. See [Start deadlines](../OPERATIONS.md#the-start-deadlines). |
 | `wardyn_sso_refresh_total{outcome}` | Control-plane AWS SSO `CreateToken` renewal attempts (`awssso_refresh.go`), by `success`, `spent`, `transport_error` or `unavailable`. It graphs the same distinction the `harness.credential.refresh` audit row's `spent` field and expiry check make. |
 | `wardyn_credential_reauth_total{outcome}` | Counter. Mid-run model-credential re-auth workflows, by outcome: `requested`, `resolved`, `expired`, `cancelled` or `timeout`. The timeout series is the one to watch for a sign-in nobody answered; the egress deny counter does not count it. |
@@ -57,6 +57,7 @@
 - The held figures are summed per runner kind, never across kinds: the basis is requests for `k8s` and caps for `docker`. They are configured reservations, not observed use.
 - `wardyn_sso_refresh_total{outcome="spent"}` increments once per refresh token AWS retires, at the `CreateToken` call that discovers it. Later dispatches on that token short-circuit uncounted, so the series reads how many sessions AWS retired, not how many times people hit a dead one.
 - A climbing `transport_error` or `unavailable` series means the SSO-OIDC endpoint itself is in trouble.
+- `wardyn_egress_decision_record_seconds` counts a decision once its row is saved: written to the audit log, or kept in the audit spool to be written later. A decision whose row could not be saved is not counted.
 - `wardyn_audit_partitions_ahead` is left out when wardynd cannot read it (`/setup/status` then warns that it could not be checked), so alert on its absence while `wardyn_store_up` is 1, as well as on a value below 3.
 
 ## Model token usage
@@ -80,7 +81,8 @@
 ## OpenTelemetry logs
 
 - The `otlp` audit sink sends each audit row to an OpenTelemetry collector as an OTLP/HTTP JSON log record; setup and the record shape are in [ENV.md](../ENV.md#opentelemetry-logs-otlp).
-- It is best-effort logs, not lossless: a full queue or a batch that fails every retry is dropped and shows in `wardyn_audit_sink_drops_total{sink="otlp"}`. Postgres keeps every row. A 2xx reply that reports rejected records in `partialSuccess` adds that count to the same counter; the accepted records are not resent and the collector's message is not logged.
+- It is best-effort logs, not lossless: a full queue or a batch that fails every retry is dropped and shows in `wardyn_audit_sink_drops_total{sink="otlp"}`. The drop says nothing about the database copy; the spool gauges do.
+- A 2xx reply that reports rejected records in `partialSuccess` adds that count to the same counter; the accepted records are not resent and the collector's message is not logged.
 - Spans are opt-in. With `"traces": true` on the sink, each run-scoped audit row also goes to `<endpoint>/v1/traces` as one zero-length span named for its action, with `wardyn.run_id`, `wardyn.correlation_id` and `wardyn.outcome`. The row's log record then carries the same `traceId` and `spanId`.
   - A correlation id that is a valid W3C `traceparent` puts the span in the caller's trace, under the caller's span. Valid means `00-<32 hex>-<16 hex>-<2 hex>`, lowercase, with a trace id and parent id that are not all zeros.
   - Any other correlation id gives a trace id derived from it. A run with none uses its run id. A row with no run has no span.

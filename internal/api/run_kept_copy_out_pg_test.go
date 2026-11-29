@@ -19,15 +19,95 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// keptCopyOutPG is newContainmentEnv with a Kubernetes runner's caps and the run lost to an outage.
+// keptCopyOutPG is newContainmentEnv with a Kubernetes runner's caps and the run lost to an outage, the loss's
+// network cut confirmed as a stop the server saw succeed confirms it.
 func keptCopyOutPG(t *testing.T) *containmentEnv {
+	t.Helper()
+	e := keptCopyOutPGCutPending(t)
+	if ok, err := e.pg.ConfirmRunLostCut(context.Background(), e.run.ID, e.lostCut()); err != nil || !ok {
+		t.Fatalf("ConfirmRunLostCut: %v %v", ok, err)
+	}
+	return e
+}
+
+// keptCopyOutPGCutPending is keptCopyOutPG with the loss's stop still outstanding: its cut is pending.
+func keptCopyOutPGCutPending(t *testing.T) *containmentEnv {
 	t.Helper()
 	e := newContainmentEnv(t, false)
 	seedRunnerCaps(t, e.srv, e.runnerID, runnerwire.Caps{EndsUnkept: true})
-	if ok, err := e.pg.MarkRunLost(context.Background(), e.run.ID, types.LostOutage, time.Now(), 0); err != nil || !ok {
-		t.Fatalf("MarkRunLost: %v %v", ok, err)
-	}
+	e.markLost()
 	return e
+}
+
+func (e *containmentEnv) markLost() {
+	e.t.Helper()
+	if ok, err := e.pg.MarkRunLost(context.Background(), e.run.ID, types.LostOutage, time.Now(), 0); err != nil || !ok {
+		e.t.Fatalf("MarkRunLost: %v %v", ok, err)
+	}
+}
+
+// lostCut is the generation of the pending cut of the run's current loss, read back at its stored lost mark.
+func (e *containmentEnv) lostCut() int64 {
+	e.t.Helper()
+	got, err := e.pg.GetRun(context.Background(), e.run.ID)
+	if err != nil || got.LostAt == nil {
+		e.t.Fatalf("GetRun: %v %+v", err, got.LostAt)
+	}
+	gen, err := e.pg.RunLostCut(context.Background(), e.run.ID, *got.LostAt)
+	if err != nil || gen <= 0 {
+		e.t.Fatalf("RunLostCut = %d %v, want a pending generation", gen, err)
+	}
+	return gen
+}
+
+func (e *containmentEnv) wantMintNotCut(what string) {
+	e.t.Helper()
+	if code, body := e.mint(e.person); code != http.StatusConflict || !strings.Contains(body, keptCopyOutNotCut) {
+		e.t.Fatalf("the owner's mint %s = %d %s, want 409 %q", what, code, body, keptCopyOutNotCut)
+	}
+	if e.keptCopyOutField(e.person) {
+		e.t.Fatalf("kept_copy_out is true %s", what)
+	}
+}
+
+func TestPG_KeptCopyOut_TheDoorWaitsForTheLossStopToBeConfirmed(t *testing.T) {
+	e := keptCopyOutPGCutPending(t)
+	// The lost mark is published and the server's stop of the proxy is still outstanding: the owner, a second
+	// reader of the run, finds no containment error, no pending report and no stopped agent, and is refused.
+	e.wantMintNotCut("while the loss's stop is outstanding")
+	if ok, err := e.pg.ConfirmRunLostCut(context.Background(), e.run.ID, e.lostCut()); err != nil || !ok {
+		t.Fatalf("ConfirmRunLostCut: %v %v", ok, err)
+	}
+	if code, body := e.mint(e.person); code != http.StatusOK {
+		t.Fatalf("the owner's mint after the stop was confirmed = %d %s, want 200", code, body)
+	}
+	if !e.keptCopyOutField(e.person) {
+		t.Fatal("kept_copy_out is false after the stop was confirmed")
+	}
+}
+
+func TestPG_KeptCopyOut_AnEarlierLossConfirmationLeavesANewerCutPending(t *testing.T) {
+	e := keptCopyOutPGCutPending(t)
+	stale := e.lostCut()
+	// A revive takes the run back, and the run is lost again before the first loss's stop is confirmed.
+	if _, err := e.pool.Exec(context.Background(), `UPDATE agent_runs SET lost_at = NULL, lost_reason = '' WHERE id = $1`, e.run.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.markLost()
+	newer := e.lostCut()
+	if newer <= stale {
+		t.Fatalf("the second loss's generation = %d, want above %d", newer, stale)
+	}
+	if ok, err := e.pg.ConfirmRunLostCut(context.Background(), e.run.ID, stale); err != nil || ok {
+		t.Fatalf("ConfirmRunLostCut(stale) = %v %v, want false", ok, err)
+	}
+	e.wantMintNotCut("after the earlier loss's stop was confirmed")
+	if ok, err := e.pg.ConfirmRunLostCut(context.Background(), e.run.ID, newer); err != nil || !ok {
+		t.Fatalf("ConfirmRunLostCut(newer): %v %v", ok, err)
+	}
+	if code, body := e.mint(e.person); code != http.StatusOK {
+		t.Fatalf("the owner's mint after the newer loss's stop was confirmed = %d %s, want 200", code, body)
+	}
 }
 
 func (e *containmentEnv) mint(c *http.Cookie) (int, string) {

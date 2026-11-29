@@ -806,7 +806,9 @@ fl_copies 13 "$(fl_copy_line agent-base "$D3")"
 fl_case2; fl_run "" v0.11.1 agent-base; fl_rc 14 2; fl_copies 14
 
 # The wiring in release.yml. (The two ui-sandbox jobs share their steps by a YAML anchor, so the one allowed line is read twice: sort -u.)
-[ "$(yq -r '.jobs["float-latest"].concurrency.group' "$WF")" = release-floating-aliases ] || fail "float-latest job is not in the release-floating-aliases group"
+# The group is the shared one only for a run that can write (preflight-green's writer step decides; test-repo-guards.sh guard 38 runs it).
+fl_group="\${{ needs.preflight-green.outputs.float_writer == 'true' && 'release-floating-aliases' || format('release-floating-aliases-plan-{0}', github.run_id) }}"
+[ "$(yq -r '.jobs["float-latest"].concurrency.group' "$WF")" = "$fl_group" ] || fail "float-latest job's concurrency group is not exactly the writer-only release-floating-aliases expression"
 [ "$(yq -r '.jobs["float-latest"].concurrency["cancel-in-progress"]' "$WF")" = false ] || fail "the float-latest group cancels in-progress runs"
 for j in preflight-green images promote; do
   [ "$(yq -r '.jobs["float-latest"].needs | contains(["'"$j"'"])' "$WF")" = true ] || fail "float-latest does not need $j"

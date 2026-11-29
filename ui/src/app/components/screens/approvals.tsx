@@ -16,12 +16,14 @@ import {
 import { toast } from "sonner";
 import {
   decisionArgs,
+  runHasWorkspace,
   type ApprovalKind,
   type ApprovalRequest,
   type ApprovalScope,
   type DecisionOptions,
 } from "../../lib/types";
 import { approvals as api } from "../../lib/api/approvals";
+import { runs } from "../../lib/api/runs";
 import { requests as elevationApi } from "../../lib/api/governance-requests";
 import type { GovernanceRequest, GovernanceRequestList } from "../../lib/types/governance-requests";
 import { anyCapabilityEnforced, useMyCapabilities } from "../../lib/capabilities";
@@ -368,7 +370,19 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
     action: "approve" | "deny";
     kind: ApprovalRequest["kind"];
     maxScope?: ApprovalScope;
+    runId: string;
   } | null>(null);
+  // Always needs the run's recorded workspace (approvals.go), and this list has no run in hand: read it when the
+  // dialog opens. Until it answers, or if it cannot be read, Always stays off, as ReasonDialog's default.
+  const [promptHasWorkspace, setPromptHasWorkspace] = React.useState(false);
+  const promptRun = prompt?.runId;
+  React.useEffect(() => {
+    setPromptHasWorkspace(false);
+    if (!promptRun) return;
+    let live = true;
+    runs.getRun(promptRun).then((r) => live && setPromptHasWorkspace(!!r && runHasWorkspace(r)), () => {});
+    return () => { live = false; };
+  }, [promptRun]);
 
   // Waiting on you: the pending requests this person may decide under a unit's deciders rule, other people's included.
   // A security operator never gets the tab (their Pending lists every request). Everyone else asks whether the
@@ -777,7 +791,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
         presetBlocked={presetRefused.has(a.id)}
         caps={caps}
         waiting={waiting}
-        onAct={(action) => setPrompt({ id: a.id, action, kind: a.kind, maxScope: a.max_scope })}
+        onAct={(action) => setPrompt({ id: a.id, action, kind: a.kind, maxScope: a.max_scope, runId: a.run_id })}
         onAdoDecide={decideAdoDirect}
         onPushDecide={decidePushDirect}
         onDecline={declineTakeover}
@@ -931,12 +945,9 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
         </>
       )}
 
-      {/* hasWorkspace: this standalone page never has the run in hand (no
-          getRun fetch backs the list), so — unlike the two mounts that DO
-          know a run's workspace_ids — it deliberately opts back into Always
-          being offered rather than inheriting the fail-safe-disabled default;
-          a member/no-workspace decide still gets the server's honest 400/403. */}
-      <ReasonDialog prompt={prompt} hasWorkspace onClose={() => setPrompt(null)} onSubmit={decide} />
+      {/* hasWorkspace: read from the run when the dialog opens (promptHasWorkspace), so Always is offered only for a
+          run with a recorded workspace; until that answers, or if it fails, Always stays off. */}
+      <ReasonDialog prompt={prompt} hasWorkspace={promptHasWorkspace} onClose={() => setPrompt(null)} onSubmit={decide} />
     </PageContainer>
   );
 }

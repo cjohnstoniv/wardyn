@@ -369,7 +369,7 @@ helm install wardyn oci://ghcr.io/cjohnstoniv/charts/wardyn --version "$WARDYN_V
   - Set `false` when a platform team provisions equivalent RBAC out-of-band (e.g. GitOps-managed roles on a managed cluster) and would rather this chart not manage its own copy;
     - you are then responsible for granting `serviceAccount.name` the exact verbs documented below.
 - `k8s.runsNamespace`: namespace every sandbox (Secret/NetworkPolicies/pods) is created in.
-  - **Required with `k8s.enabled=true`** — the chart refuses to render an empty value (it would put the k8s-runner Role, and every run's pods, in the CONTROL-PLANE namespace, where those verbs cover every other workload sharing it);
+  - **Required with `k8s.enabled=true`** — the chart refuses to render an empty value or the release namespace's own name (the Role and every run would land in the CONTROL-PLANE namespace);
     - `k8s.allowRunsInReleaseNamespace=true` is the explicit opt-out for a laptop demo.
   - The namespace must **already exist** — the chart never creates or labels it — and gets its own Role/RoleBinding plus an extra NetworkPolicy ingress peer
     - (matched on the namespace's built-in `kubernetes.io/metadata.name` label, since an operator-created namespace carries no chart labels)
@@ -1076,7 +1076,7 @@ uiSandbox:
   - **The chart default records nothing** until you set `env.WARDYN_RECORDING_STORE=pg` or turn on `persistence`; `wardyn setup status` shows it in the "Session recording" row.
   - With the store off, the console's Recordings screen shows "Session recording is disabled on this deployment".
   - wardynd's own default directory writes to the read-only root FS and would crash-loop the pod (it did, on 0.7.0's empty-dir spelling).
-  - The chart pins the store itself — not because `pg` is unsafe here (its casts are already readable from any replica), but because this chart is single-replica by policy (see `replicas` below),
+  - The chart pins the store itself — not because `pg` is unsafe here (its casts are already readable from any replica), but because one replica, the default, needs no shared store (see `replicas` below; `ha.enabled` requires `pg`),
     - so there is no HA reason to force the unbounded-by-default `pg` store on every install.
   - Without the pin, wardynd's own process default (`pg`) would win instead, ignoring `WARDYN_RECORDING_DIR` and persisting every PTY asciicast into the control-plane database with `WARDYN_RECORDING_RETENTION_DAYS` defaulting to keep-forever.
   - An operator who wants that anyway can opt in with one key: `env.WARDYN_RECORDING_STORE=pg` (leave `persistence` off — the `pg` store needs no PVC).

@@ -8,6 +8,11 @@ import { test, expect, gotoConsole } from "./fixtures";
 import { POOL_DRAWER, RUNNER_TRUST } from "../src/app/components/wardyn/copy/runner-pools";
 import { aheadByHours } from "../src/app/lib/test-clock";
 
+// #3392: the held-change test has hung on a first attempt on CI and passed on retry, and a retry-only trace never
+// shows the attempt that failed. This file alone keeps a failed attempt's trace, without the screencast: tracing every
+// file's attempts slowed the whole run (fed6a08ed3).
+if (process.env.CI) test.use({ trace: { mode: "retain-on-failure", screenshots: false } });
+
 // Admin -> Runners trust class (0.9.3, owner mock item 3, Q5). The harness has no registered runner, so the
 // runner routes are answered here with a person's runner and an organization's; what is pinned is the
 // console: the edit with its required reason, a change held for a second person that changes nothing, and

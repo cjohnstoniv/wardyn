@@ -139,6 +139,19 @@ func (s *Server) writeSCIMGroup(w http.ResponseWriter, r *http.Request, st scimS
 	writeSCIM(w, status, res)
 }
 
+// answerSCIMGroupChange answers a group change that has committed: the group as stored, or, when its members
+// cannot be read back, 204 No Content, which SCIM allows for a PATCH. A 5xx would tell the identity provider the
+// change failed and send it to retry one that happened.
+func (s *Server) answerSCIMGroupChange(w http.ResponseWriter, r *http.Request, st scimStore, g store.ScimGroup) {
+	res, err := scimGroupResource(r.Context(), st, g)
+	if err != nil {
+		slog.WarnContext(r.Context(), "api: scim: a group change committed but its members could not be read back; answering 204", slog.String("group", g.ID.String()), slog.Any("err", err))
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	writeSCIM(w, http.StatusOK, res)
+}
+
 // memberIdentities are the identity ids a members value names. A SCIM member's value is the id Wardyn
 // returned for the user; a value that is not one names nobody Wardyn knows.
 func memberIdentities(ms []scim.Member) []uuid.UUID {
@@ -307,7 +320,7 @@ memberOps:
 		}
 		g.DisplayName = displayName
 	}
-	s.writeSCIMGroup(w, r, st, g, http.StatusOK)
+	s.answerSCIMGroupChange(w, r, st, g)
 }
 
 // scimGroupDeletePasses bounds a group DELETE's cut-then-delete passes: each pass cuts the members a pass before it
@@ -350,8 +363,8 @@ func (s *Server) handleSCIMDeleteGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The cuts are recorded. A removal whose audit row is still owed is finished here before the 204; one that
-	// fails stays pending, and the 5xx says so. The sweeper finishes this issuer's; another issuer's member's owed
-	// row is left for an operator (/scim/status lists it).
+	// fails stays pending, and the 5xx says so. The sweeper finishes it later, another issuer's or tenant's member's
+	// included, since the group is gone (PendingGroupRemovals).
 	ids, err := st.GroupRemovalIdentities(ctx, g.ID)
 	if err == nil {
 		err = s.removeGroupMembers(ctx, st, g, ids, slot, true, true)
@@ -411,8 +424,8 @@ func (s *Server) removeGroupMember(ctx context.Context, st scimStore, g store.Sc
 	ctx = withActor(ctx, types.ActorSystem, scimActor)
 	// An absent identity is nobody to remove. One of another issuer or tenant is removed only by a group delete
 	// (anyIssuer); otherwise nothing is started, resumed, cut, revoked or audited for them, a pending ledger row
-	// they already hold is left as it is, and the sweeper does not select it (PendingGroupRemovals lists only this
-	// endpoint's own people).
+	// they already hold is left as it is, and the sweeper does not select it while the group exists
+	// (PendingGroupRemovals lists only this endpoint's own people then).
 	ident, ok, err := s.groupRemovalIdentity(ctx, st, identityID, anyIssuer)
 	if err != nil || !ok {
 		return err

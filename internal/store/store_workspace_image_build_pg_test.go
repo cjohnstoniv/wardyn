@@ -25,7 +25,7 @@ func imageBuildWorkspace(t *testing.T, pg store.PG, imageRef string) types.Works
 	if err != nil {
 		t.Fatalf("create workspace: %v", err)
 	}
-	t.Cleanup(func() { _ = pg.DeleteWorkspace(context.Background(), ws.ID) })
+	t.Cleanup(func() { _, _ = pg.DeleteWorkspace(context.Background(), ws.ID, acceptAnyWorkspace) })
 	return ws
 }
 
@@ -137,7 +137,7 @@ func TestPG_WorkspaceImageBuild_PreexistingRowReadsNil(t *testing.T) {
 		id, "ws-preexisting-"+id.String()); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = pg.DeleteWorkspace(context.Background(), id) })
+	t.Cleanup(func() { _, _ = pg.DeleteWorkspace(context.Background(), id, acceptAnyWorkspace) })
 
 	got, err := pg.GetWorkspace(ctx, id)
 	if err != nil {

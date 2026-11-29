@@ -178,10 +178,40 @@ func (d *Driver) swapProxy(ctx context.Context, ns string, runID uuid.UUID, svc 
 	if err != nil {
 		return fail("wait for the new proxy pod", err)
 	}
+	if ip, err = d.proxyIPForSlice(ctx, ns, runID, ip); err != nil {
+		return fail("read the new proxy pod's addresses", err)
+	}
 	if err := d.pointKeepEndpointsAt(ctx, ns, runID, svc, gen, ip); err != nil {
 		return fail("point the endpoint at the new proxy pod", err)
 	}
 	return nil
+}
+
+// proxyIPForSlice is the new proxy pod's address in the family of the run's EndpointSlice: ip, its primary, when that
+// matches, else the pod's address of that family from status.podIPs (a dual-stack pod lists both). The slice's family
+// is fixed when it is made, so a replacement whose primary is of the other family is still wired by the right one.
+// With no slice yet, or no address of its family, ip is kept, and the endpoint writer decides as before.
+func (d *Driver) proxyIPForSlice(ctx context.Context, ns string, runID uuid.UUID, ip string) (string, error) {
+	slice, err := d.clientset.DiscoveryV1().EndpointSlices(ns).Get(ctx, keepServiceName(runID), metav1.GetOptions{})
+	if isNotFound(err) {
+		return ip, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("k8s: keep: read the run's EndpointSlice: %w", err)
+	}
+	if addressFamily(ip) == slice.AddressType {
+		return ip, nil
+	}
+	pod, err := d.clientset.CoreV1().Pods(ns).Get(ctx, proxyPodName(runID), metav1.GetOptions{})
+	if err != nil {
+		return "", fmt.Errorf("k8s: keep: read the new proxy pod: %w", err)
+	}
+	for _, a := range pod.Status.PodIPs {
+		if a.IP != "" && addressFamily(a.IP) == slice.AddressType {
+			return a.IP, nil
+		}
+	}
+	return ip, nil
 }
 
 // ReplaceProxy is ReplaceProxyHashedAt for no generation.

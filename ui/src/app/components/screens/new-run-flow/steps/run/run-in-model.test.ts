@@ -50,6 +50,12 @@ describe("run in choices", () => {
     expect(c?.items.find((i) => i.group === "ask")).toMatchObject({ max: "4h", offer: BILLING });
   });
 
+  it("lists the elevation and the home unit for a person whose only membership is the elevation", () => {
+    const c = runInChoices([PAYMENTS, PLATFORM], listOf([request({})]), NOW);
+    expect(c?.items.map((i) => [i.group, i.name])).toEqual([["yours", "Platform"], ["elevated", "Payments"]]);
+    expect(c?.home).toMatchObject({ unitId: "u-plat", home: true });
+  });
+
   it("puts a unit whose elevation has lapsed under your units", () => {
     const c = runInChoices([PLATFORM, PAYMENTS], listOf([request({ ends_at: iso(-1) })]), NOW);
     expect(c?.items.map((i) => [i.group, i.name])).toEqual([["yours", "Platform"], ["yours", "Payments"]]);

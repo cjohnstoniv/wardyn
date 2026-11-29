@@ -279,6 +279,7 @@ export const GOVERNANCE = {
   MATCHED_ALL: "the everyone assignment",
   PREVIEW_RESULT_DEFAULT: "These claims resolve to the deployment ceiling — no assignment matches them.",
   PREVIEW_RESULT_UNKNOWN: "Couldn't resolve this — try again.",
+  PREVIEW_PORTAL_PINS: "This preview checks membership. A portal can choose a different unit for a run.",
   PREVIEW_NOT_SAVED: "Nothing here is saved.",
 
   // ---- §7.4 write refusals and the omission warning ----
