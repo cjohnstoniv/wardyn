@@ -283,4 +283,14 @@ func TestApplyGovernance_DomainReasons(t *testing.T) {
 			t.Fatalf("round-trip plan = %+v (%v), want no steps", plan.Steps, err)
 		}
 	})
+
+	t.Run("a reason with outer whitespace is the stored trimmed reason, not a change", func(t *testing.T) {
+		_, c := newGovServer(t, client.GovernanceDocument{Units: []client.GovernanceUnit{stored}})
+		padded := stored
+		padded.DomainReasons = map[string]string{"*.example.com": "  mirrors\n"}
+		plan, err := c.PlanGovernance(context.Background(), client.GovernanceDocument{Units: []client.GovernanceUnit{padded}}, false)
+		if err != nil || len(plan.Steps) != 0 {
+			t.Fatalf("plan = %+v (%v), want no steps", plan.Steps, err)
+		}
+	})
 }

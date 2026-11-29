@@ -3,7 +3,10 @@
 
 package client
 
-import "maps"
+import (
+	"maps"
+	"strings"
+)
 
 // withDomainReasons sets the request's reasons from p the way the locks are set: the document's map when it has
 // one or the replaced unit had one, so an emptied map is sent as {} and clears; nothing otherwise, which keeps them.
@@ -16,7 +19,17 @@ func (r *GovernanceUnitRequest) withDomainReasons(p GovernanceUnit, replacing *G
 	r.DomainReasons = &reasons
 }
 
-// domainReasonsDiffer reports whether two units' reasons differ, an absent map equal to an empty one.
+// domainReasonsDiffer reports whether two units' reasons differ, an absent map equal to an empty one. Reasons are
+// compared trimmed, as the server stores them, so a document reason with outer whitespace is not a change.
 func domainReasonsDiffer(a, b map[string]string) bool {
-	return !(len(a) == 0 && len(b) == 0) && !maps.Equal(a, b)
+	return !(len(a) == 0 && len(b) == 0) && !maps.Equal(trimmedReasons(a), trimmedReasons(b))
+}
+
+// trimmedReasons is m with each reason trimmed of outer whitespace.
+func trimmedReasons(m map[string]string) map[string]string {
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[k] = strings.TrimSpace(v)
+	}
+	return out
 }
