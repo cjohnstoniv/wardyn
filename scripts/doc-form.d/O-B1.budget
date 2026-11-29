@@ -293,7 +293,8 @@
 # docs/OPERATIONS.md=75749 # 75749 measured (+43, the drive object names in the state-store row and recovery table) over 75706 measured at the rc.6 join merge of the output gap and recording fixes (ours 75693, theirs 75627).
 # docs/OPERATIONS.md=75759 # 75706 measured at the rc.6 join merge of the output gap and recording fixes (ours 75693, theirs 75627).
 # docs/OPERATIONS.md=75802 # 75802 measured at the rc.6 join: the drive object names (75749) and the upgrade notes for 0435, stopped pauses and the shared MCP timeout.
-docs/OPERATIONS.md=75907 # 75907 measured: the rc.6 head merged into the candidate egress allowlist
+# docs/OPERATIONS.md=75907 # 75907 measured: the rc.6 head merged into the candidate egress allowlist
+docs/OPERATIONS.md=75988 # 75988 measured: the written reason for broad allowlist entries
 # docs/OPERATIONS.md=75706 # 75706 measured at the rc.6 join merge of the output gap and recording fixes (ours 75693, theirs 75627).
 # docs/OPERATIONS.md=75811 # 75811 measured: the candidate egress allowlist (dry run), +105
 # docs/OPERATIONS.md 61986 adds 26 over 61960, measured: the 0272 context-pins migration row.
