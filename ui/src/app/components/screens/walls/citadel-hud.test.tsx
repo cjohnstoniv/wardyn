@@ -7,7 +7,7 @@
 // pool picker and the inspector's actions. The fixtures go through the real org model, so what renders is what it built.
 
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WallsCounters, WallsRunItem, WallsTopology } from "../../../lib/api/walls-view";
 import type { RunnerView } from "../../../lib/types/runners";
@@ -98,12 +98,18 @@ function Harness({ model }: { model: OrgModel }) {
     </>
   );
 }
+const RunPage = () => (
+  <>
+    <p>RUN PAGE</p>
+    <output data-testid="where">{useLocation().pathname}</output>
+  </>
+);
 const mount = (model: OrgModel) =>
   render(
     <MemoryRouter initialEntries={["/admin/walls"]}>
       <Routes>
         <Route path="/admin/walls" element={<Harness model={model} />} />
-        <Route path="/admin/walls/runs/:id" element={<p>RUN PAGE</p>} />
+        <Route path="/admin/walls/runs/:id" element={<RunPage />} />
       </Routes>
     </MemoryRouter>,
   );
@@ -198,6 +204,7 @@ describe("citadel hud", () => {
     expect(screen.queryByText(C.OPEN_RUN)).toBeNull();
     fireEvent.click(screen.getByText(C.FLY_IN));
     expect(screen.getByText("RUN PAGE")).toBeTruthy();
+    expect(screen.getByTestId("where").textContent).toBe(`/admin/walls/runs/${firstRoom(unit).runId}`);
   });
 
   it("citadel hud 8: nothing is portalled and no string says district", () => {

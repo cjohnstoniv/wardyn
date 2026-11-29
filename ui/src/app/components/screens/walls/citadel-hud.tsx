@@ -255,7 +255,7 @@ export function CitadelHud({ model, nav, prefs, live, baseCurrent, children }: C
             </button>
           </div>
           <div className="ml-auto flex flex-wrap items-center gap-2">
-            <select aria-label={C.POOL_PICKER} value={nav.poolKey ?? ""} className="rounded border border-border bg-background px-2 py-0.5 text-meta text-foreground" onChange={(e) => nav.pickPool(e.target.value || null)}>
+            <select aria-label={C.POOL_PICKER} value={nav.poolKey ?? ""} className="rounded border border-border bg-background px-2 py-0.5 text-meta text-foreground max-sm:hidden" onChange={(e) => nav.pickPool(e.target.value || null)}>
               <option value="">{C.ALL_POOLS}</option>
               {pools.map((p) => (
                 <option key={p.key} value={p.key}>
@@ -263,7 +263,7 @@ export function CitadelHud({ model, nav, prefs, live, baseCurrent, children }: C
                 </option>
               ))}
             </select>
-            <button type="button" aria-pressed={prefs.reducedMotion} className={SWITCH} onClick={() => prefs.setReducedMotion(!prefs.reducedMotion)}>
+            <button type="button" aria-pressed={prefs.reducedMotion} className={`${SWITCH} max-sm:hidden`} onClick={() => prefs.setReducedMotion(!prefs.reducedMotion)}>
               {V.REDUCED_MOTION}
             </button>
             <div role="radiogroup" aria-label={V.QUALITY} className="flex items-center gap-1">
@@ -274,7 +274,7 @@ export function CitadelHud({ model, nav, prefs, live, baseCurrent, children }: C
                 </button>
               ))}
             </div>
-            <button type="button" aria-pressed={nav.listView} className={SWITCH} onClick={() => nav.setListView(!nav.listView)}>
+            <button type="button" aria-pressed={nav.listView} className={`${SWITCH} max-sm:hidden`} onClick={() => nav.setListView(!nav.listView)}>
               {V.LIST_VIEW}
             </button>
             <button type="button" aria-pressed={keyOpen} className={`${SWITCH} max-sm:hidden`} onClick={() => setKeyOpen(true)}>

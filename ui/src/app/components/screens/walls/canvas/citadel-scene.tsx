@@ -169,15 +169,16 @@ function labelsFor(model: OrgModel, layout: CitadelLayout, stop: "org" | "buildi
   };
   const mid = (r: Rect): [number, number] => [(r.x1 + r.x2) / 2, (r.z1 + r.z2) / 2];
   const placed = new Map(layout.buildings.map((b) => [b.key, b]));
+  const byKey = new Map(model.buildings.map((b) => [b.key, b]));
   const pushBuilding = (key: string): void => {
-    const b = model.buildings.find((x) => x.key === key);
+    const b = byKey.get(key);
     const lb = placed.get(key);
     if (!b || !lb) return;
     const [x, z] = mid(lb.label);
     push(b.label, b.idn, b.nodeId, x, LABEL_Y, z);
   };
 
-  const here = stop === "building" && buildingKey ? model.buildings.find((b) => b.key === buildingKey) : undefined;
+  const here = stop === "building" && buildingKey ? byKey.get(buildingKey) : undefined;
   const lhere = here ? placed.get(here.key) : undefined;
   if (here && lhere) {
     pushBuilding(here.key);
@@ -196,12 +197,16 @@ function labelsFor(model: OrgModel, layout: CitadelLayout, stop: "org" | "buildi
   }
   const gateNode = new Map(model.gates.map((g) => [g.id, g]));
   for (const g of layout.gates) {
+    if (out.length >= MAX_LABELS) break;
     const m = gateNode.get(g.id);
     if (m) push(m.label, false, m.nodeId, mid(g.label)[0], LABEL_Y, mid(g.label)[1]);
   }
   push(C.KEEP_NAME, false, KEEP_NODE_ID, mid(layout.keep.label)[0], LABEL_Y, mid(layout.keep.label)[1]);
   const size = (b: OrgModel["buildings"][number]): number => b.floors.reduce((n, f) => n + f.rooms.length + (f.folded?.count ?? 0), 0);
-  for (const b of [...model.buildings].sort((a, z) => size(z) - size(a))) pushBuilding(b.key);
+  for (const b of [...model.buildings].sort((a, z) => size(z) - size(a))) {
+    if (out.length >= MAX_LABELS) break;
+    pushBuilding(b.key);
+  }
   return out;
 }
 

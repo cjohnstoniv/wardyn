@@ -11,7 +11,6 @@
 
 import * as React from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { runPath } from "../../wardyn/console-view";
 import { WALLS_VIEW as C } from "../../wardyn/copy/walls-view";
 import { CitadelHud, orgStreamOn, type OrgNav, useOrgNav } from "./citadel-hud";
 import { CitadelTable } from "./citadel-table";
@@ -65,8 +64,8 @@ function OrgStop() {
   const base = useOrgNav(model, wanted);
   const canvasOn = wanted && !base.listView;
   // The canvas is off in the list view, where a fly-in has nowhere to draw: that Fly in goes straight to the run.
-  const nav: OrgNav = { ...base, canvasOn, fly: canvasOn ? base.fly : (runId) => void navigate(runPath("admin", runId)) };
-  const stream = useWallsOrgStream(orgStreamOn(nav.listView, prefs.quality, webgl), model);
+  const nav: OrgNav = { ...base, canvasOn, fly: canvasOn ? base.fly : (runId) => void navigate(`/admin/walls/runs/${encodeURIComponent(runId)}`) };
+  const stream = useWallsOrgStream(orgStreamOn(nav.listView, prefs.quality, webgl) && status.kind === "ready", model);
   useQualityMonitor(prefs, canvasOn && stream.live === "open" && !prefs.reducedMotion);
   const layout = React.useMemo(() => (model ? layoutCitadel(toLayoutInput(model)) : null), [model]);
   const { flyTo, setFlyTo } = base;
@@ -76,7 +75,7 @@ function OrgStop() {
   const arrive = React.useCallback(
     (runId: string) => {
       setFlyTo(null);
-      void navigate(runPath("admin", runId));
+      void navigate(`/admin/walls/runs/${encodeURIComponent(runId)}`);
     },
     [navigate, setFlyTo],
   );
