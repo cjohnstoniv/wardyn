@@ -51,8 +51,14 @@ func TestAgentSandbox_AnUnansweredGatePatchMayHaveStarted(t *testing.T) {
 			if got := strings.Contains(err.Error(), "did not start"); got != tc.wantNotStart {
 				t.Errorf("CreateSandbox err = %v; says it did not start = %v, want %v", err, got, tc.wantNotStart)
 			}
-			if n := sandboxActions(dyn, "delete"); n != 1 {
-				t.Errorf("Sandbox deletes = %d, want 1", n)
+			// The refused create deletes the Sandbox; when that delete fails, the run's teardown (deleteRunSandbox)
+			// tries it once more.
+			want := 1
+			if tc.failDelete {
+				want = 2
+			}
+			if n := sandboxActions(dyn, "delete"); n != want {
+				t.Errorf("Sandbox deletes = %d, want %d", n, want)
 			}
 		})
 	}
