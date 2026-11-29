@@ -115,9 +115,9 @@ func ValidReason(s string) error {
 	}
 	for _, r := range t {
 		switch {
-		case r == ' ' || r == ' ' || unicode.Is(unicode.Cc, r):
+		case r == '\u2028' || r == '\u2029' || unicode.Is(unicode.Cc, r):
 			return fmt.Errorf("the reason holds a line break or control character (U+%04X)", r)
-		case r == '‎' || r == '‏' || (r >= '‪' && r <= '‮') || (r >= '⁦' && r <= '⁩'):
+		case r == '\u200e' || r == '\u200f' || (r >= '\u202a' && r <= '\u202e') || (r >= '\u2066' && r <= '\u2069'):
 			return fmt.Errorf("the reason holds a text-direction control character (U+%04X)", r)
 		}
 	}
@@ -150,7 +150,7 @@ func (e *InvalidError) Error() string {
 //
 // Every entry of next that needs a reason must have a valid one, except an entry stored with none (legacy). An
 // entry stored with a reason that still needs one cannot lose it. A reason on an entry that needs none may stay
-// or go. Each kept reason must pass ValidReason.
+// or go. Each kept reason must pass ValidReason and is stored trimmed.
 func Check(stored []string, storedReasons map[string]string, next []string, nextReasons *map[string]string, patterns []string) (map[string]string, error) {
 	proposed := storedReasons
 	if nextReasons != nil {
@@ -171,7 +171,7 @@ func Check(stored []string, storedReasons map[string]string, next []string, next
 				}
 				continue
 			}
-			out[e] = r
+			out[e] = strings.TrimSpace(r)
 			continue
 		}
 		if !c.NeedsReason(e) {

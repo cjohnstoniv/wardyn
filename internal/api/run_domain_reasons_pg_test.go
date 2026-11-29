@@ -182,3 +182,39 @@ func TestDomainReasonsBoundaryOverlappingWriters(t *testing.T) {
 		})
 	}
 }
+
+// A unit admin reading GET /audit with no run_id gets the rows of a run they created in the member view,
+// and that view withholds the run.policy.resolve row's domain_reasons, as the owner's own trail does. The
+// same row of another person's run in the unit goes through the unit view, which never serves the key.
+// A security admin still reads the reasons.
+func TestDomainReasonsUnitFeedOwnRunWithheld(t *testing.T) {
+	e := newUnitAuditEnv(t)
+	record := map[string]any{"allowed_domains": []string{drWild},
+		"domain_reasons": []dispatchDomainReason{{Entry: drWild, Reasons: []dispatchDomainReasonLayer{{Layer: "unit", Reason: reasonSentinel}}}}}
+	e.seedRow(&e.runOwnA, "run.policy.resolve", e.runOwnA.String(), record)
+	e.seedRow(&e.runA, "run.policy.resolve", e.runA.String(), record)
+
+	w := e.call(e.adminA, http.MethodGet, "/api/v1/audit", "")
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), reasonSentinel) {
+		t.Fatalf("a unit admin's feed: %d, holds the reason = %v", w.Code, strings.Contains(w.Body.String(), reasonSentinel))
+	}
+	feed := uaRows(t, "/api/v1/audit", w)
+	for name, run := range map[string]uuid.UUID{"their own run": e.runOwnA, "another person's run": e.runA} {
+		row, ok := uaRow(feed, run, "run.policy.resolve")
+		if !ok {
+			t.Fatalf("%s: the unit feed has no run.policy.resolve row", name)
+		}
+		if _, has := uaDataKeys(t, row)["domain_reasons"]; has {
+			t.Errorf("%s: the unit feed serves domain_reasons: %s", name, row.Data)
+		}
+	}
+	if own, _ := uaRow(feed, e.runOwnA, "run.policy.resolve"); !strings.Contains(string(own.Data), drWild) {
+		t.Errorf("their own run's row lost the rest of the member view: %s", own.Data)
+	}
+	if body := e.call(e.adminA, http.MethodGet, "/api/v1/audit?run_id="+e.runOwnA.String(), "").Body.String(); strings.Contains(body, reasonSentinel) {
+		t.Errorf("a unit admin's own run's trail serves the reason")
+	}
+	if body := e.call(e.alice, http.MethodGet, "/api/v1/audit?run_id="+e.runOwnA.String(), "").Body.String(); !strings.Contains(body, reasonSentinel) {
+		t.Errorf("a security admin's read of the run lost the reason")
+	}
+}
