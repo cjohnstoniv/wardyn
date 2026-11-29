@@ -109,6 +109,20 @@
   --terminal-dot-minimize: #ffbd2e;
   --terminal-dot-zoom: #28c840;
 
+  /* The Walls 3D scene is near-black in both themes, so these are set here only and never in .dark.
+     WALLS_SCENE in materials.ts holds the same hex, and scene-tokens.test.ts keeps them equal. */
+  --walls-sky-top: #040506;
+  --walls-sky-horizon: #0b1315;
+  --walls-ground: #060708;
+  --walls-grid: #1d2c2e;
+  --walls-building: #1a262b;
+  --walls-plinth: #12191c;
+  --walls-window-dim: #0c1316;
+  --walls-window-run: #c9fbf3;
+  --walls-light-sky: #2c5258;
+  --walls-light-ground: #0b1012;
+  --walls-light-sun: #d5efeb;
+
   /* barrier tiers — Fence/Wall/Vault metal ramp (bronze/silver/gold).
      Teal (--primary) is the action color (buttons, links, active nav,
      selection) and the agent accent — never a barrier tier, so tier color

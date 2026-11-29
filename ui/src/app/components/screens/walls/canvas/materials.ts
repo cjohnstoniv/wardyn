@@ -23,6 +23,20 @@ export const WALLS_PALETTE: Record<Tone, string> = {
   foreground: "#ededed",
 };
 
+/** The scene's fixed colours; scene-tokens.test.ts holds them equal to the `--walls-*` tokens in theme.css `:root`. */
+export const WALLS_SCENE = { skyTop: "#040506", skyHorizon: "#0b1315", ground: "#060708", grid: "#1d2c2e", building: "#1a262b", plinth: "#12191c", windowDim: "#0c1316", windowRun: "#c9fbf3", lightSky: "#2c5258", lightGround: "#0b1012", lightSun: "#d5efeb" } as const;
+
+/** The shared scene clock: advances once per frame by the capped frame time, and stands still while motion is off. */
+export const WALLS_TIME = { value: 0 };
+export const WALLS_MOTION = { value: 1 };
+let lastTick = -1;
+export function setWallsMotion(on: boolean): void { WALLS_MOTION.value = on ? 1 : 0; }
+export function tickWallsTime(): void {
+  const t = performance.now() / 1000;
+  if (lastTick >= 0 && WALLS_MOTION.value === 1) WALLS_TIME.value += Math.min(0.05, t - lastTick);
+  lastTick = t;
+}
+
 export type MaterialUse = "solid" | "line" | "glow" | "glass" | "slits" | "plinth" | "ground";
 
 const cache = new Map<string, Material>();
