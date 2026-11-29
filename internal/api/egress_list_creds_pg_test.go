@@ -9,12 +9,14 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // lsFailGetSecrets fails every Get while *fail holds.
@@ -104,5 +106,58 @@ func TestListSourceCredStagePutErrorNotLogged(t *testing.T) {
 	}
 	if strings.Contains(out, lsTokenA) {
 		t.Errorf("a log line carries the token:\n%s", out)
+	}
+}
+
+// lsReadAudit counts the secret.read rows by outcome.
+type lsReadAudit struct {
+	mu    sync.Mutex
+	reads map[string]int
+}
+
+func (r *lsReadAudit) Record(_ context.Context, ev types.AuditEvent) error {
+	if ev.Action == "secret.read" {
+		r.mu.Lock()
+		r.reads[ev.Outcome]++
+		r.mu.Unlock()
+	}
+	return nil
+}
+
+func (r *lsReadAudit) count(outcome string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.reads[outcome]
+}
+
+// Mask passes whose read of a version fails write one failure secret.read row for the run of failures, not one per
+// pass; the pass that reads it writes its success row, and a version already masked is not read again.
+func TestListSourceCredMaskReadFailureRecordedOnce(t *testing.T) {
+	e := newLSADOEnv(t, false)
+	ctx := context.Background()
+	e.putSource(e.stage(e.alice, lsTokenA), lsUnit(e.unit.ID))
+	fail := true
+	rec := &lsReadAudit{reads: map[string]int{}}
+	restarted := e.otherServer(func(c *Config) {
+		c.MaskRegistry = secretmask.NewRegistry()
+		c.Audit = rec
+		c.Secrets = secretstore.Audited(lsFailGetSecrets{memSecrets: e.mem, fail: &fail}, rec)
+	})
+	for range 2 {
+		if err := restarted.MaskListSourceCredentials(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if f, s := rec.count("failure"), rec.count("success"); f != 1 || s != 0 {
+		t.Fatalf("two failing passes wrote %d failure and %d success secret.read rows, want 1 and 0", f, s)
+	}
+	fail = false
+	for range 2 {
+		if err := restarted.MaskListSourceCredentials(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if f, s := rec.count("failure"), rec.count("success"); f != 1 || s != 1 {
+		t.Fatalf("after the store recovered: %d failure and %d success secret.read rows, want 1 and 1", f, s)
 	}
 }

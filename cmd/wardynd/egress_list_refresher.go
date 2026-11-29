@@ -50,8 +50,8 @@ func runEgressListRefresher(ctx context.Context, srv egressListRefresher, interv
 	}
 }
 
-// maskListCreds is one mask pass over every live list-source credential version on this replica. It writes
-// nothing; a failed pass is logged and retried at the next.
+// maskListCreds is one mask pass over every live list-source credential version on this replica. It changes nothing
+// and records only the secret.read of a version it reads; a failed pass is logged and retried at the next.
 func maskListCreds(ctx context.Context, srv egressListRefresher) {
 	if err := srv.MaskListSourceCredentials(ctx); err != nil && ctx.Err() == nil {
 		slog.WarnContext(ctx, "wardynd: list source credential mask pass failed; retried at the next", slog.Any("err", err))

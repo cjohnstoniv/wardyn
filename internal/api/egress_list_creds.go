@@ -441,6 +441,7 @@ func (s *Server) evictListCredMask(name string) {
 	s.listCreds.mu.Lock()
 	defer s.listCreds.mu.Unlock()
 	delete(s.listCreds.masked, name)
+	delete(s.listCreds.readFailed, name)
 	if s.listCreds.evicted == nil {
 		s.listCreds.evicted = map[string]bool{}
 	}
@@ -455,8 +456,8 @@ func (s *Server) reconcileListSourceCredentials(ctx context.Context) error {
 	return s.listCredPass(ctx, true)
 }
 
-// listCredPass is reconcileListSourceCredentials with sweep, and with sweep false only the mask half: it writes
-// nothing, so every replica runs it.
+// listCredPass is reconcileListSourceCredentials with sweep, and with sweep false only the mask half: it changes
+// nothing, so every replica runs it, and records only the secret.read of a version it reads (remaskListCred).
 func (s *Server) listCredPass(ctx context.Context, sweep bool) error {
 	var creds []types.EgressListCredential
 	var dbNow time.Time
@@ -562,11 +563,18 @@ func (s *Server) sweepRetireCred(ctx context.Context, c types.EgressListCredenti
 // next pass.
 func (s *Server) remaskListCred(ctx context.Context, sec secretstore.Store, c types.EgressListCredential) bool {
 	gen := s.serviceGrantMaskGeneration(ctx)
-	raw, err := sec.Get(secretstore.WithPurpose(ctx, secretstore.PurposeEgressListMask), c.SecretName)
+	// The read records its own secret.read: each read of the value, and the first failure of a run of them, so a
+	// store that stays down is not recorded by every replica at every pass.
+	rctx, row := secretstore.SiteAudited(ctx)
+	raw, err := sec.Get(rctx, c.SecretName)
+	if errors.Is(err, secretstore.ErrNotFound) {
+		return false
+	}
+	if s.listCreds.noteRead(c.SecretName, err) && s.cfg.Audit != nil {
+		secretstore.RecordRead(ctx, s.cfg.Audit, secretstore.PurposeEgressListMask, "", *row, err)
+	}
 	if err != nil {
-		if !errors.Is(err, secretstore.ErrNotFound) {
-			slog.WarnContext(ctx, "api: a list source credential could not be read to mask it; retried next sweep", slog.Any("err", err))
-		}
+		slog.WarnContext(ctx, "api: a list source credential could not be read to mask it; retried next sweep", slog.Any("err", err))
 		return false
 	}
 	var blob listCredBlob
@@ -600,7 +608,8 @@ func (s *Server) heldListCredentials(ctx context.Context) (map[uuid.UUID]bool, e
 	return out, nil
 }
 
-// MaskListSourceCredentials is the mask half of reconcileListSourceCredentials, which writes nothing. The daemon runs
+// MaskListSourceCredentials is the mask half of reconcileListSourceCredentials, which changes nothing and records only
+// the secret.read of a version it reads. The daemon runs
 // it on every replica at boot and each minute, so each masks a version another replica staged: a mask is held per
 // process.
 func (s *Server) MaskListSourceCredentials(ctx context.Context) error {
@@ -646,4 +655,25 @@ type listCredRuntime struct {
 	mu      sync.Mutex
 	masked  map[string]bool
 	evicted map[string]bool
+	// readFailed is the versions whose last mask read failed, whose next failure is not recorded again.
+	readFailed map[string]bool
+}
+
+// noteRead notes the outcome of a mask read of name and reports whether to record it: a success always, a failure
+// only when the read before it did not fail.
+func (r *listCredRuntime) noteRead(name string, err error) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err == nil {
+		delete(r.readFailed, name)
+		return true
+	}
+	if r.readFailed[name] {
+		return false
+	}
+	if r.readFailed == nil {
+		r.readFailed = map[string]bool{}
+	}
+	r.readFailed[name] = true
+	return true
 }
