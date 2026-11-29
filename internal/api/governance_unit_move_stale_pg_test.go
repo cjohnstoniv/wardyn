@@ -30,9 +30,10 @@ func TestPG_GovernanceChanges_HeldMoveGoesStaleWhenTheOldParentTightens(t *testi
 		uaUnitBody("mv-moving", wide.ID, map[string]any{}, nil)))
 
 	// The parent it leaves loses an allowed domain while the move waits: a direct store write, so the moving
-	// profile's own row is untouched.
+	// profile's own row is untouched. A composed profile's authority is its overlay alone; its raw ceiling
+	// stays empty (governance_units_composed_has_no_raw_ceiling).
 	if _, err := e.pool.Exec(ctx, `UPDATE governance_units
-		SET overlay = '{"allowed_domains":["pypi.org"]}'::jsonb, ceiling = jsonb_set(ceiling, '{allowed_domains}', '["pypi.org"]'::jsonb)
+		SET overlay = '{"allowed_domains":["pypi.org"]}'::jsonb
 		WHERE id = $1`, old.ID); err != nil {
 		t.Fatal(err)
 	}
