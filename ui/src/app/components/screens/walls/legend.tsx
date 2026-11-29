@@ -7,6 +7,7 @@
 // draws what the model says and decides nothing; the unit projection's scene has no gates, credentials or doors, so
 // its legend has none either. Also the Tone-to-class maps the HUD and the tables share.
 
+import * as React from "react";
 import { WALLS_VIEW as C } from "../../wardyn/copy/walls-view";
 import type { CounterKey, CounterRow, NodeKind, RunScene, SceneNode, Tone } from "./walls-model";
 
@@ -125,18 +126,61 @@ export function legendRows(scene: RunScene): LegendRow[] {
   return rows;
 }
 
+/** A HUD panel: the glass fill, the hairline border, and four 12 px corner ticks. The caller adds its own padding. */
+export function GlassPanel({ as: Tag = "section", className = "", children, ...rest }: React.HTMLAttributes<HTMLElement> & { as?: "section" | "div" }) {
+  const tick = "pointer-events-none absolute size-3 border-border-strong";
+  return (
+    <Tag {...rest} className={`relative rounded-md border border-border bg-card/72 backdrop-blur-[14px] ${className}`}>
+      <span aria-hidden className={`${tick} -left-px -top-px border-l border-t`} />
+      <span aria-hidden className={`${tick} -right-px -top-px border-r border-t`} />
+      <span aria-hidden className={`${tick} -bottom-px -left-px border-b border-l`} />
+      <span aria-hidden className={`${tick} -bottom-px -right-px border-b border-r`} />
+      {children}
+    </Tag>
+  );
+}
+
+/** A glyph's stroke by tone. A tone with no entry reads in the muted foreground. */
+const GLYPH_STROKE: Partial<Record<Tone, string>> = {
+  danger: "stroke-danger",
+  warning: "stroke-warning",
+  cyan: "stroke-cyan",
+  muted: "stroke-muted-foreground",
+  border: "stroke-border",
+};
+
+/** A glyph's shape by traffic class, so the meaning does not rest on colour: refused a starburst, held two bars,
+ *  allowed an arrow, failed with the cause unknown a broken ring, not recorded a hatch, anything else a line. */
+const GLYPH_PATH: Record<string, string> = {
+  refused: "M12 1v10M7 6h10M8.5 2.5l7 7M15.5 2.5l-7 7",
+  held: "M8 2v8M16 2v8",
+  allowed: "M3 6h16M15 2l5 4-5 4",
+  fault: "M12 1.5A4.5 4.5 0 0 0 7.5 6M12 10.5A4.5 4.5 0 0 0 16.5 6",
+  unclassified: "M4 10l6-8M10 10l6-8M16 10l6-8",
+};
+const GLYPH_LINE = "M3 6h18";
+
+function Glyph({ tone, traffic }: { tone: Tone; traffic?: string }) {
+  return (
+    <svg aria-hidden viewBox="0 0 24 12" width={24} height={12} fill="none" strokeWidth={1.5} strokeLinecap="round" className={`mt-0.5 shrink-0 ${GLYPH_STROKE[tone] ?? "stroke-muted-foreground"}`}>
+      <path d={(traffic && GLYPH_PATH[traffic]) || GLYPH_LINE} />
+    </svg>
+  );
+}
+
 export function Legend({ scene }: { scene: RunScene }) {
   return (
-    <section aria-label={C.LEGEND_TITLE}>
+    <GlassPanel aria-label={C.LEGEND_TITLE} className="p-3">
       <h2 className="label-eyebrow">{C.LEGEND_TITLE}</h2>
       <ul className="mt-2 space-y-1 text-meta">
         {legendRows(scene).map((r) => (
           <li key={r.key} data-legend={r.key} data-traffic={r.traffic} className="flex items-start gap-2">
             <span aria-hidden className={`mt-1 inline-block size-2 shrink-0 rounded-full ${TONE_FILL[r.tone]}`} />
+            <Glyph tone={r.tone} traffic={r.traffic} />
             <span className="text-foreground">{r.text}</span>
           </li>
         ))}
       </ul>
-    </section>
+    </GlassPanel>
   );
 }
