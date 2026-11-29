@@ -32,7 +32,8 @@ test("the notice after revoking an unused registration token is gone at the sign
     listed = [];
     return route.fulfill({ status: 204 });
   });
-  await page.route("**/api/v1/runners/tokens", (route) => (route.request().method() === "GET" ? route.fulfill({ json: listed }) : route.fallback()));
+  // The list is read with ?limit=&offset= (runners.ts readAll), so a pattern that ends at /tokens never matches it.
+  await page.route(/\/api\/v1\/runners\/tokens\?/, (route) => (route.request().method() === "GET" ? route.fulfill({ json: listed }) : route.fallback()));
 
   await page.goto("/admin/runners");
   await page.getByRole("button", { name: RUNNERS.REVOKE_TOKEN }).click();
