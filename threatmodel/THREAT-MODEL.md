@@ -4328,7 +4328,7 @@ The labelled series, every label, and where its values come from:
 ### AI gateway run identity (opt-in)
 
 - An admin can turn this on per model provider, so a gateway in front of a model learns whose call it is.
-- **It is off by default.** The token format is `1`, and the key set's address is stable through 0.11.
+- **It is off by default.** The token format is `1`. The key set's address is stable; a move is announced a minor release ahead.
 - The disclosure, word for word: "When on, each model call to this gateway carries a signed token naming the person, the run and the runner."
 - A `custom_endpoint` row may opt in, and so may an `anthropic_api_key` or `openai_api_key` row with a `base_url`, a `bedrock_bearer` row with a `bedrock.base_url`, and a `bedrock_sso` row while `WARDYN_AWS_SIGV4_AT_PROXY` is on. Every other kind is refused at save, `anthropic_subscription` included.
 - A `bedrock_sso` row's gateway must be on a name AWS does not own (`proxy.AWSProviderOwnedHost`), checked at save and again when the proxy loads its config, so the token never goes to AWS.

@@ -14,7 +14,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Changed
 
 - `WARDYN_IDENTITY_NARROWING` is now `enforce` by default. A unit or group decider needs the host's `egress_host` grant to approve an egress host request, and restrictions on every user type a person's sign-in matches apply. Set `WARDYN_IDENTITY_NARROWING=audit` to keep recording them only (#4073).
-- The AI gateway run identity token is no longer experimental. Token format `1` is stable: within it claims are only added, never removed, renamed or given another type, and a gateway should ignore a claim it does not know (#4071).
+- The AI gateway run identity token is no longer experimental. Token format `1` is stable: within it claims are only added, never removed, renamed or given another type, and a gateway should ignore a claim it does not know. The key set keeps its address, `/.well-known/wardyn-experimental/gateway-jwks.json`, which is now stable; a move is announced a minor release ahead (#4071).
 
 ### Before you upgrade
 
