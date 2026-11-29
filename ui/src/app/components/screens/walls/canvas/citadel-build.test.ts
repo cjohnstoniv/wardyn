@@ -15,7 +15,7 @@ import type { RunnerView } from "../../../../lib/types/runners";
 import { applyHighlight, buildBuildings, MARK_CAPACITY, MARK_LIFE_MS, setMarks } from "./buildings";
 import { buildGround } from "./citadel-ground";
 import { type CitadelLayout, layoutCitadel, type Rect } from "./layout/citadel";
-import { buildingPose, FLY_MS, orgPose, type Pose, poolPose, poseAt, roomPose, scheduleArrive } from "./layout/flyin";
+import { buildingPose, ease, FLY_MS, orgPose, type Pose, poolPose, poseAt, roomPose, scheduleArrive } from "./layout/flyin";
 import { type MaterialUse, materialFor } from "./materials";
 import { buildOrgModel, KEEP_NODE_ID, type OrgBeat, type OrgModel, ORG_NODE_ID, queueNodeId, toLayoutInput, UNPLACED_QUEUE_ID } from "../org-model";
 import type { Tone } from "../walls-model";
@@ -386,7 +386,7 @@ describe("the organisation scene's builders", () => {
     expect(d[10]).toBe(0);
     // Ease in and out: slower than linear at the start, faster in the middle.
     expect(dist(poseAt(f, t, 0.1))).toBeGreaterThan(d[0] * 0.9);
-    expect(dist(poseAt(f, t, 0.5))).toBeCloseTo(d[0] / 2, 6);
+    for (const i of [0, 1, 2]) expect(poseAt(f, t, 0.5).target[i]).toBeCloseTo((f.target[i] + t.target[i]) / 2, 6);
   });
 
   it("citadel build 7: poolPose's target is the centre of the pool buildings' bounding box, and every pose fits its box", () => {
@@ -487,4 +487,34 @@ describe("the organisation scene's builders", () => {
       }
     }
   }, SLOW);
+
+  describe("the fly curve", () => {
+    const room: Pose = { target: [0, 0, 0], position: [0, 9, 13] };
+    const org: Pose = { target: [0, 1, 0], position: [0, 111.82, 141.84] };
+
+    it("citadel build 10: poseAt starts on its from pose and ends on its to pose", () => {
+      expect(poseAt(org, room, 0)).toEqual(org);
+      expect(poseAt(org, room, 1)).toEqual(room);
+    });
+
+    it("citadel build 11: both ways the curve's midpoint is no lower than the straight line's", () => {
+      const linear = (org.position[1] + room.position[1]) / 2;
+      expect(linear).toBeCloseTo(60.41, 6);
+      expect(poseAt(org, room, 0.5).position[1]).toBeGreaterThanOrEqual(60.4);
+      expect(poseAt(room, org, 0.5, "out").position[1]).toBeGreaterThanOrEqual(60.4);
+    });
+
+    it("citadel build 12: a fly out lifts over the higher end, and a fly in dips under it", () => {
+      // At e = .5 the height is a quarter of each end plus half the control point's.
+      expect(poseAt(org, room, 0.5).position[1]).toBeCloseTo(0.25 * 111.82 + 0.5 * 111.82 * 0.78 + 0.25 * 9, 6);
+      expect(poseAt(room, org, 0.5, "out").position[1]).toBeCloseTo(0.25 * 9 + 0.5 * 111.82 * 1.05 + 0.25 * 111.82, 6);
+      expect(poseAt(room, org, 0.5, "out").position[1]).toBeGreaterThan(poseAt(room, org, 0.5).position[1]);
+      expect(poseAt(room, org, 0.5, "in").position[1]).toBe(poseAt(room, org, 0.5).position[1]);
+    });
+
+    it("citadel build 13: ease is cubic in and out", () => {
+      expect(ease(0.5)).toBe(0.5);
+      expect(ease(0.25)).toBe(0.0625);
+    });
+  });
 });
