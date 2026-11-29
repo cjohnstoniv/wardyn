@@ -31,7 +31,7 @@ const hard = {
   limits: {},
   etag: '"b1"',
 };
-const allowed: ListBinding = { knob: "allowed_domains", source: "corp-boundary", revision: "4be07d91a6c3ffee", fetched_at: FETCHED };
+const allowed: ListBinding = { knob: "allowed_domains", source: "corp-boundary", revision: "sha256:4be07d91a6c3ffeefedcba9876543210fedcba9876543210fedcba9876543210", fetched_at: FETCHED };
 
 function renderScreen() {
   return render(
@@ -54,6 +54,7 @@ describe("BoundaryScreen with a list source", () => {
     const kept = await screen.findByTestId("boundary-allowed-kept");
     expect(kept).toHaveTextContent(C.KEPT("corp-boundary"));
     expect(kept).toHaveTextContent("(revision 4be07d91a6c3)");
+    expect(kept).not.toHaveTextContent("sha256");
     expect(kept).toHaveTextContent("Every internal service runs under the company domain.");
     expect(kept).toHaveTextContent(C.REASON_HINT);
     expect(kept.querySelector("input, textarea")).toBeNull();
@@ -68,7 +69,7 @@ describe("BoundaryScreen with a list source", () => {
   });
 
   it("a kept blocked list replaces its box, and a failing source says the last list is still in force", async () => {
-    listBindingsMock.mockResolvedValue([{ knob: "denied_domains", source: "corp-deny", revision: "77aa", fetched_at: FETCHED, failing_since: "2026-11-29T15:10:00Z" }]);
+    listBindingsMock.mockResolvedValue([{ knob: "denied_domains", source: "corp-deny", revision: `sha256:77aa${"0".repeat(60)}`, fetched_at: FETCHED, failing_since: "2026-11-29T15:10:00Z" }]);
     renderScreen();
     const kept = await screen.findByTestId("boundary-blocked-kept");
     expect(kept).toHaveTextContent("tracker.example.net");

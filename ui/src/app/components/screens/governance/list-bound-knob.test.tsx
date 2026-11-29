@@ -35,7 +35,7 @@ import { listBindingLines } from "./list-bound-knob";
 import { ProfileEditor } from "./profile-editor";
 
 const FETCHED = "2026-11-29T14:05:00Z";
-const KEPT: ListBinding = { knob: "allowed_domains", source: "corp-allow", revision: "9f3a1c07d2be55aa", fetched_at: FETCHED };
+const KEPT: ListBinding = { knob: "allowed_domains", source: "corp-allow", revision: "sha256:9f3a1c07d2be55aa0123456789abcdef0123456789abcdef0123456789abcdef", fetched_at: FETCHED };
 const FAILING: ListBinding = { ...KEPT, failing_since: "2026-11-29T15:10:00Z" };
 
 const BASE: GovernanceUnit = {
@@ -70,6 +70,7 @@ describe("listBindingLines", () => {
     const l = listBindingLines(KEPT);
     expect(l.kept).toBe(C.KEPT("corp-allow"));
     expect(l.updated).toBe(C.UPDATED(C.WHEN(mediumDate(FETCHED), shortTime(FETCHED)), "9f3a1c07d2be"));
+    expect(l.updated).not.toContain("sha256");
     expect(l.failed).toBeUndefined();
   });
 
