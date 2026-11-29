@@ -19,8 +19,8 @@ func TestMCPApproveEachKeyedLateRaiseOfASpentApprovalAsksNoOne(t *testing.T) {
 		t.Helper()
 		cp := &scriptCP{}
 		f, _ := newEachFixture(t)
-		setDur(t, &mcpApproveEachSecond, 20*time.Millisecond)
-		setDur(t, &holdPollInterval, time.Millisecond)
+		ownSet(t, &mcpApproveEachSecond, 20*time.Millisecond)
+		ownSet(t, &holdPollInterval, time.Millisecond)
 		f.p.mcp.setApproveEach(&MCPApproveEachConfig{Windows: map[string]int{"codex-cli": 90}})
 		newScriptCP(t, f.p, cp)
 		scope, err := f.p.callScope(f.p.mcp.server("linear"), "codex-cli", "delete_issue", json.RawMessage(`{"id":"ENG-1"}`), nil)
@@ -48,7 +48,9 @@ func TestMCPApproveEachKeyedLateRaiseOfASpentApprovalAsksNoOne(t *testing.T) {
 		if got := findDecision(t, f.buf, ruleSourceMCPApprovalSent).ApprovalID; got == nil || *got != a {
 			t.Errorf("the already-sent row names %v, want %v", got, a)
 		}
-		wantRaises(t, cp, 1)
+		if got := cp.raised(); got != 1 {
+			t.Errorf("raises = %d, want 1", got)
+		}
 		if n := f.up.hitCount(); n != 0 {
 			t.Errorf("the MCP server got %d call(s), want 0", n)
 		}
@@ -57,7 +59,9 @@ func TestMCPApproveEachKeyedLateRaiseOfASpentApprovalAsksNoOne(t *testing.T) {
 		f, cp, _ := run(t, "")
 		rec := f.post(t, mcpToken("codex-cli"), "linear", eachCall(1, "delete_issue", `{"id":"ENG-1"}`))
 		wantText(t, rec, mcpCallNoAskText)
-		wantRaises(t, cp, 2)
+		if got := cp.raised(); got != 2 {
+			t.Errorf("raises = %d, want 2", got)
+		}
 		if n := f.up.hitCount(); n != 0 {
 			t.Errorf("the MCP server got %d call(s), want 0", n)
 		}
