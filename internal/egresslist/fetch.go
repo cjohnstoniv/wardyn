@@ -52,10 +52,22 @@ type FetchOptions struct {
 func ValidateURL(rawURL string) (*url.URL, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Scheme != "https" || u.Opaque != "" || u.Hostname() == "" || u.User != nil ||
-		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" || strings.ContainsAny(rawURL, "?#") {
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" || strings.ContainsAny(rawURL, "?#") ||
+		!asciiHost(u.Hostname()) {
 		return nil, failure(ClassFetchRefusedAddress)
 	}
 	return u, nil
+}
+
+// asciiHost reports whether host is spelled in ASCII alone. The deny check reads the name as written while the
+// dial uses its punycode form, so a Unicode spelling of a denied xn-- name is refused rather than compared.
+func asciiHost(host string) bool {
+	for i := 0; i < len(host); i++ {
+		if host[i] >= 0x80 {
+			return false
+		}
+	}
+	return host != ""
 }
 
 // FetchHTTPS fetches one list: status 200 only, no redirect, at most MaxBodyBytes, within FetchTimeout, through
@@ -86,7 +98,7 @@ func FetchHTTPS(ctx context.Context, rawURL string, opts FetchOptions) ([]byte, 
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, classify(err)
+		return nil, Classify(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
@@ -94,7 +106,7 @@ func FetchHTTPS(ctx context.Context, rawURL string, opts FetchOptions) ([]byte, 
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxBodyBytes+1))
 	if err != nil {
-		return nil, classify(err)
+		return nil, Classify(err)
 	}
 	if len(body) > MaxBodyBytes {
 		return nil, failure(ClassFetchTooLarge)
@@ -102,8 +114,10 @@ func FetchHTTPS(ctx context.Context, rawURL string, opts FetchOptions) ([]byte, 
 	return body, nil
 }
 
-// classify turns a transport error into its class. The error itself, which can quote the URL, goes no further.
-func classify(err error) *Error {
+// Classify turns a transport or read error into its class: a guard refusal keeps its own, a deadline is
+// fetch_timeout, a certificate or handshake failure is fetch_tls, and anything else is fetch_failed. A caller
+// returns what Classify gives and drops err, which can quote the URL.
+func Classify(err error) *Error {
 	var own *Error
 	var netErr net.Error
 	var certErr *tls.CertificateVerificationError
@@ -242,7 +256,7 @@ func (g *guard) resolve(ctx context.Context, host string, viaProxy bool) ([]net.
 			return nil, nil
 		}
 		if ctx.Err() != nil {
-			return nil, classify(ctx.Err())
+			return nil, Classify(ctx.Err())
 		}
 		return nil, failure(ClassFetchFailed)
 	}
@@ -319,7 +333,7 @@ type guardedRT struct {
 }
 
 func (rt *guardedRT) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL.Scheme != "https" || req.URL.Hostname() == "" {
+	if req.URL.Scheme != "https" || !asciiHost(req.URL.Hostname()) {
 		return nil, failure(ClassFetchRefusedAddress)
 	}
 	port := 443

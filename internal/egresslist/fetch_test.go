@@ -142,6 +142,8 @@ func TestFetchHTTPSRefusesURLBeforeDial(t *testing.T) {
 		"https://" + listHost + "/l.txt#top",
 		"http://" + listHost + "/l.txt",
 		"https:///l.txt",
+		"https://bücher.example/l.txt",
+		"https://b%C3%BCcher.example/l.txt",
 	} {
 		_, err := FetchHTTPS(context.Background(), u, hs.opts())
 		wantClass(t, err, ClassFetchRefusedAddress)
@@ -340,4 +342,48 @@ func TestErrorText(t *testing.T) {
 	if got := ClassOf(errors.New("anything")); got != ClassFetchFailed {
 		t.Errorf("ClassOf(plain) = %q", got)
 	}
+}
+
+// A Unicode spelling of a denied punycode host is refused before the deny check could miss it, by the fetch and
+// by the transport another reader builds on.
+func TestGuardedFetchRefusesNonASCIIHost(t *testing.T) {
+	hs := newHarness(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "a.example\n") })
+	o := hs.opts()
+	o.DeniedDomains = []string{"xn--bcher-kva.example"}
+	for _, u := range []string{"https://bücher.example/l.txt", "https://b%C3%BCcher.example/l.txt"} {
+		if _, err := ValidateURL(u); err == nil {
+			t.Errorf("ValidateURL(%q) accepted a non-ASCII host", u)
+		}
+	}
+	_, err := FetchHTTPS(context.Background(), "https://bücher.example/l.txt", o)
+	wantClass(t, err, ClassFetchRefusedAddress)
+	_, err = FetchHTTPS(context.Background(), "https://xn--bcher-kva.example/l.txt", o)
+	wantClass(t, err, ClassFetchDeniedHost)
+	req, _ := http.NewRequest(http.MethodGet, "https://bücher.example/l.txt", nil)
+	_, err = GuardedTransport(o.Base, o).RoundTrip(req)
+	wantClass(t, err, ClassFetchRefusedAddress)
+	if hs.lookups.Load()+hs.dials.Load() != 0 {
+		t.Errorf("a refused host was looked up or dialled")
+	}
+}
+
+// Classify keeps a guard's class, and names a deadline and a certificate failure, so a reader that builds on
+// GuardedTransport answers with a class and never the transport's error.
+func TestClassify(t *testing.T) {
+	hs := newHarness(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "a.example\n") })
+	o := hs.opts()
+	o.Base = &http.Transport{}
+	client := &http.Client{Transport: GuardedTransport(o.Base, o)}
+	_, err := client.Get(listURL)
+	if got := Classify(err); got.Class != ClassFetchTLS || strings.Contains(got.Error(), listHost) {
+		t.Errorf("untrusted certificate = %v (from %v), want fetch_tls", got, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Nanosecond)
+	defer cancel()
+	<-ctx.Done()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
+	_, err = (&http.Client{Transport: GuardedTransport(hs.opts().Base, hs.opts())}).Do(req)
+	wantClass(t, Classify(err), ClassFetchTimeout)
+	wantClass(t, Classify(&Error{Class: ClassFetchDeniedHost}), ClassFetchDeniedHost)
+	wantClass(t, Classify(errors.New("x")), ClassFetchFailed)
 }
