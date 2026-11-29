@@ -422,7 +422,9 @@
 # docs/sdk.md=43599 share=21 # 43599 measured: the candidate egress allowlist (dry run), +99
 # docs/sdk.md=43637 share=21 # 43637 measured: the candidate egress allowlist (dry run) at the rc.6 head merge (+99 over 43538)
 # docs/sdk.md=43638 share=21 # 43638 measured: the candidate allowlist's runner requirement (+1 over 43637)
-docs/sdk.md=43775 share=21 # 43775 measured at the merge of the candidate allowlist lane: the written reason for broad allowlist entries
+# docs/sdk.md=43775 share=21 # 43775 measured at the merge of the candidate allowlist lane: the written reason for broad allowlist entries
+# docs/sdk.md=43643 share=21 # 43643 measured: the candidate entry cap (+5 over 43638)
+docs/sdk.md=43780 share=21 # 43780 measured at the merge of the candidate allowlist lane head: the written reason for broad allowlist entries
 # docs/sdk.md 28793 adds 34 over 28759, measured: the component_unit_pinned row and the two pin reasons beside the workspace pin's.
 # docs/sdk.md 20423 = ours 20195 + theirs 20288 - base 20060 at the 0.10 merge of main (W4a) into the W4b train.
 # docs/sdk.md 20315 = ours + theirs - base at the 0.10 HYB-C merge of main onto VM-A, measured.

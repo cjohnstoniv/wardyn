@@ -153,9 +153,13 @@ func TestEgressCandidateSetClearAndScope(t *testing.T) {
 	}
 	// What the proxy would refuse, and what is missing, is a 400 of its own reason.
 	for name, body := range map[string]string{
-		"an entry no request matches": egcBody("oidc.*.example.com"),
-		"a duplicate":                 egcBody("a.example", "A.example"),
-		"no key":                      `{}`,
+		"an entry no request matches":  egcBody("oidc.*.example.com"),
+		"a duplicate":                  egcBody("a.example", "A.example"),
+		"no key":                       `{}`,
+		"a 264-character entry":        egcBody(egcHost(264)),
+		"a 308-character entry":        egcBody(egcHost(308)),
+		"a 311-character entry":        egcBody(egcHost(311)),
+		"a wildcard of 272 characters": egcBody("*." + egcHost(270)),
 	} {
 		if w := e.call(e.alice, http.MethodPut, egcPath(e.a1), body); w.Code != http.StatusBadRequest || wireReason(t, w) != "egress_candidate_invalid" {
 			t.Errorf("%s = %d %s, want 400 egress_candidate_invalid", name, w.Code, w.Body)
@@ -233,9 +237,9 @@ func TestEgressCandidateReparentUnderLockRefused(t *testing.T) {
 	}
 }
 
-// TestEgressCandidateUnitAdminOnOneConnection: a unit admin's set and clear run every read on the write's own
-// transaction, so on a pool of one connection neither waits for a second one while it holds the graph lock. The
-// row still names the unit whose grant let them write.
+// TestEgressCandidateUnitAdminOnOneConnection: a unit admin's set and clear read the scope and prepare the row
+// before the transaction, and every read under the graph lock is on the write's own transaction, so on a pool of
+// one connection neither waits for a second one. The row still names the unit whose grant let them write.
 func TestEgressCandidateUnitAdminOnOneConnection(t *testing.T) {
 	e, sink := egcEnv(t, egcIdentityPrepare)
 	egcOneConnection(t, e, sink)
@@ -342,6 +346,92 @@ func (s failAfterFnStore) WriteGovernance(ctx context.Context, fn func(store.Que
 		}
 		return errors.New("injected failure before commit")
 	})
+}
+
+// movingState is the second writer of movingStore: before each of the next left writes it stores a new list.
+type movingState struct {
+	unit    uuid.UUID
+	left, n int
+	last    string // the revision it stored last
+}
+
+// movingStore changes the unit's stored candidate before the real write, as a second writer would between the
+// route's read and its locks.
+type movingStore struct {
+	store.PG
+	st *movingState
+}
+
+func (s movingStore) WriteGovernance(ctx context.Context, fn func(store.Querier) error) error {
+	if s.st.left > 0 {
+		s.st.left--
+		s.st.n++
+		list := []string{"moved-" + strings.Repeat("x", s.st.n) + ".example"}
+		raw, err := json.Marshal(list)
+		if err != nil {
+			return err
+		}
+		s.st.last = egress.ListRevision(list)
+		if _, err := s.Pool.Exec(ctx, `
+			INSERT INTO governance_unit_egress_candidates (unit_id, allowed_domains, revision, set_by) VALUES ($1, $2, $3, 'other')
+			ON CONFLICT (unit_id) DO UPDATE SET allowed_domains = EXCLUDED.allowed_domains, revision = EXCLUDED.revision,
+				set_by = EXCLUDED.set_by`, s.st.unit, json.RawMessage(raw), s.st.last); err != nil {
+			return err
+		}
+	}
+	return s.PG.WriteGovernance(ctx, fn)
+}
+
+// TestEgressCandidateMovedBeforeTheLock: a candidate that changes between a write's prepared row and its locks
+// fails that attempt. A write that finds it moved on all three attempts is refused 409 governance_change_stale
+// with no row of its own; one that finds it moved once is written once, its row naming the revision it replaced.
+func TestEgressCandidateMovedBeforeTheLock(t *testing.T) {
+	st := &movingState{}
+	e, sink := egcEnv(t, egcIdentityPrepare, func(c *Config) {
+		c.Store = movingStore{PG: c.Store.(store.PG), st: st}
+	})
+	st.unit = e.a1.ID
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		st.left = egressCandidateAttempts
+		body := egcBody("a.example")
+		if method == http.MethodDelete {
+			body = ""
+		}
+		w := e.call(e.alice, method, egcPath(e.a1), body)
+		if w.Code != http.StatusConflict || wireReason(t, w) != "governance_change_stale" {
+			t.Fatalf("%s moved on every attempt = %d %s, want 409 governance_change_stale", method, w.Code, w.Body)
+		}
+		if got, ok := e.egcStored(e.a1); !ok || got.Revision != st.last || st.left != 0 {
+			t.Errorf("%s after the refusal: stored %+v (%v), %d moves left, want the second writer's list %s", method, got, ok, st.left, st.last)
+		}
+	}
+	if len(e.egcRows("governance.egress_candidate.set"))+len(e.egcRows("governance.egress_candidate.clear")) != 0 || len(sink.sent()) != 0 {
+		t.Fatal("a refused write left a row or a sink copy")
+	}
+	st.left = 1
+	if w := e.call(e.alice, http.MethodPut, egcPath(e.a1), egcBody("b.example")); w.Code != http.StatusOK {
+		t.Fatalf("moved once = %d %s, want 200", w.Code, w.Body)
+	}
+	want := egress.ListRevision([]string{"b.example"})
+	rows := e.egcRows("governance.egress_candidate.set")
+	if len(rows) != 1 || rows[0].Data["was_revision"] != st.last || rows[0].Data["revision"] != want || len(sink.sent()) != 1 {
+		t.Fatalf("set rows = %+v, sent %d, want one replacing %s with %s", rows, len(sink.sent()), st.last, want)
+	}
+	if got, _ := e.egcStored(e.a1); got.Revision != want {
+		t.Errorf("stored %s, want %s", got.Revision, want)
+	}
+	st.left = 1
+	moved := st.n
+	if w := e.call(e.alice, http.MethodDelete, egcPath(e.a1), ""); w.Code != http.StatusNoContent {
+		t.Fatalf("clear moved once = %d %s, want 204", w.Code, w.Body)
+	}
+	rows = e.egcRows("governance.egress_candidate.clear")
+	if len(rows) != 1 || rows[0].Data["was_revision"] != st.last || st.n != moved+1 {
+		t.Fatalf("clear rows = %+v, want one naming was_revision %s", rows, st.last)
+	}
+	if _, ok := e.egcStored(e.a1); ok {
+		t.Error("a candidate is stored after the clear")
+	}
 }
 
 // TestEgressCandidateInterruptedWrites: the row commits with the list it records or not at all, and a retry

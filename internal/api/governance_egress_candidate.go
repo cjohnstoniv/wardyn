@@ -11,7 +11,8 @@ package api
 // Each write appends its own audit row on the write's transaction, so the row commits with the list it records
 // or not at all, and a retry after a stop between the commit and the answer finds the identical revision and
 // writes nothing. That append skips the recorder chain, so the row takes the chain's two steps by hand: the
-// request stamps, then cfg.RunnerAuditPrepare (masking and the seal policy), which runs on the transaction.
+// request stamps, then cfg.RunnerAuditPrepare (masking and the seal policy). Both run before the transaction,
+// since the seal reads through the pool; the transaction only inserts the prepared row (egressCandidateEvent).
 
 import (
 	"context"
@@ -66,12 +67,19 @@ func egressCandidateView(c store.UnitEgressCandidate) *unitEgressCandidateView {
 	return &unitEgressCandidateView{Revision: c.Revision, AllowedDomains: c.AllowedDomains, SetBy: c.SetBy, SetAt: c.SetAt}
 }
 
+// maxEgressCandidateEntry is the longest candidate entry: a wildcard over a 253-character host name with a port.
+const maxEgressCandidateEntry = 263
+
 // normalizeEgressCandidate is the entries trimmed, lower-cased and sorted, or the message naming the entry that
-// breaks the list: one no request can match, a duplicate, or the list past the entry limit.
+// breaks the list: one longer than maxEgressCandidateEntry, one no request can match, a duplicate, or the list
+// past the entry limit.
 func normalizeEgressCandidate(in []string) ([]string, string) {
 	list := make([]string, len(in))
 	for i, d := range in {
 		list[i] = strings.ToLower(strings.TrimSpace(d))
+		if len(list[i]) > maxEgressCandidateEntry {
+			return nil, fmt.Sprintf("allowed_domains[%d] is %d characters; an entry is at most %d", i, len(list[i]), maxEgressCandidateEntry)
+		}
 	}
 	if err := validateAllowedDomainsCount(list); err != nil {
 		return nil, err.Error()
