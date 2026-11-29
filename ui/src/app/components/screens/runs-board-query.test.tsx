@@ -30,6 +30,7 @@ vi.mock("../../lib/use-workspace-list", () => ({
 import { RunsScreen } from "./runs";
 import { baseStatus } from "../../lib/test-fixtures";
 import { makeRun } from "../../../test/factories";
+import { queryClient } from "../../lib/query-client";
 
 const run = (id: string, task: string): AgentRun => ({
   id,
@@ -241,5 +242,17 @@ describe("RunsScreen — the board's reads", () => {
     expect(screen.getByLabelText("Loading runs")).toBeInTheDocument();
     await act(async () => gate.resolve(answer([run("r1", "First board")])));
     expect((await screen.findAllByText("First board")).length).toBeGreaterThan(0);
+  });
+
+  it("three navigations leave one board key in the cache", async () => {
+    listRunsFilteredMock.mockResolvedValue(answer([run("r1", "First board")]));
+    renderBoard();
+    expect((await screen.findAllByText("First board")).length).toBeGreaterThan(0);
+    for (let i = 0; i < 3; i++) {
+      fireEvent.click(screen.getByText("go runs"));
+      await waitFor(() => expect(screen.queryByLabelText("Loading runs")).not.toBeInTheDocument());
+    }
+    expect(listRunsFilteredMock.mock.calls.length).toBeGreaterThanOrEqual(4);
+    expect(queryClient.getQueryCache().findAll({ queryKey: ["runs", "board"] })).toHaveLength(1);
   });
 });
