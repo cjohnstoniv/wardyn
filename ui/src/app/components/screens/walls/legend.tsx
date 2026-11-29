@@ -118,7 +118,7 @@ export function legendRows(scene: RunScene): LegendRow[] {
   for (const n of sceneNodes(scene)) {
     add({ key: `${n.kind}:${n.tone}`, tone: n.tone, text: nodeText(scene, n), traffic: n.kind === "hold" ? "held" : undefined });
     if (n.via) add({ key: "hairpin", tone: n.tone, text: C.LEGEND.HAIRPIN });
-    if (n.kind === "path" && n.tags?.includes(C.MAY_GO_HERE)) add({ key: "fan", tone: n.tone, text: C.LEGEND.FAN });
+    if (n.kind === "path" && n.tags?.some((t) => t === C.MAY_GO_HERE || t === C.MAY_GO_HERE_ALLOW_ALL)) add({ key: "fan", tone: n.tone, text: C.LEGEND.FAN });
   }
   for (const r of scene.counters) {
     if (TRAFFIC.includes(r.key)) add({ key: `traffic:${r.key}`, tone: r.tone, text: trafficText(r), traffic: r.key });

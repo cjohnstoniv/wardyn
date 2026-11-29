@@ -183,8 +183,8 @@ describe("walls model", () => {
     expect(shape({ confinement_class: "CC1", machine_kind: "macos_vm" })).toMatchObject({ shape: "vault", plinth: "macos" });
     expect(shape({ confinement_class: "CC3", machine_kind: "container" })).toMatchObject({ shape: "vault", plinth: null });
     expect(buildUnitRunModel(item({ confinement_class: "CC1", machine_kind: "macos_vm" }), units, [], [UNIT_A]).run).toMatchObject({ shape: "vault", plinth: "macos" });
-    expect(plinthLabels("macos")).toEqual([C.PLINTH_VM, C.PLINTH_MACOS]);
-    expect(plinthLabels("vm")).toEqual([C.PLINTH_VM]);
+    expect(plinthLabels("macos")).toEqual([C.PLINTH_VM(C.PLINTH_MACOS)]);
+    expect(plinthLabels("vm")).toEqual([C.PLINTH_VM("Linux VM")]);
     expect(plinthLabels(null)).toEqual([]);
   });
 
@@ -272,6 +272,7 @@ describe("walls model", () => {
     const freeze = s.strata.find((n) => n.label === `${C.LAYER.RESTRICTION} · Freeze`)!;
     expect(s.struck.find((n) => n.label === "evil.example")!.to).toBe(freeze.id);
     expect(s.struck.find((n) => n.label === "other.example")!.to).toBe(SEAM_ID);
+    expect(s.struck.find((n) => n.label === "other.example")!.detail).toEqual(["allowed_domains", "narrowed", C.NARROWED_BY_POLICY]);
     expect(s.strata.find((n) => n.id === SEAM_ID)).toMatchObject({ kind: "seam", label: C.NARROWED_BY_POLICY });
     expect(s.moreStruck).toBe(false);
     expect(buildRunModel(emptyBody({ next_cursor: "256" })).moreStruck).toBe(true);
@@ -306,6 +307,8 @@ describe("walls model", () => {
     expect(ex("registry.example")).toMatchObject({ to: "gate:direct" });
     expect(ex("registry.example").tags).toContain(C.DISCOVERED(C.DISCOVERED_BY.APPROVAL));
     expect(s.paths.find((p) => p.label === "api.github.com")!.to).toBe("gate:upstream-site");
+    expect(s.paths.find((p) => p.label === "*.npmjs.org")!.tags).toEqual([C.MAY_GO_HERE]);
+    expect(buildRunModel(emptyBody({ paths: [{ entry: "*", kind: "allow_all" }] })).paths[0].tags).toEqual([C.MAY_GO_HERE_ALLOW_ALL]);
   });
 
   it("rule 9: corporate proxies fold into one cluster with a count; addr and suffix only when the body has them", () => {
@@ -336,10 +339,12 @@ describe("walls model", () => {
     expect(h).toHaveLength(1);
     expect(h[0]).toMatchObject({ kind: "hold", tone: "warning", count: 2, to: DOOR_ID, href: `/admin/runs/${RUN}?tab=approvals` });
     expect(h[0].detail).toEqual([C.HELD_SINCE("3d ago")]);
+    expect(h[0].wait).toMatch(/^4320:0\d$/);
     expect(strings(h).some((t) => /\bin \d/.test(t))).toBe(false);
     expect(buildRunModel(emptyBody()).holds).toEqual([]);
     const ahead = buildRunModel(emptyBody({ holds: [{ id: "h3", kind: "egress", requested_at: new Date(Date.now() + 10 * 60_000).toISOString() }] })).holds;
     expect(ahead[0].detail).toEqual([C.HELD_SINCE(relativeTime(new Date().toISOString()))]);
+    expect(ahead[0].wait).toBe("00:00");
   });
 
   it("rule 12: doors in are only ui_app, through the floor in info", () => {

@@ -111,7 +111,7 @@ export function buildHolds(scene: RunScene, mats: typeof materialFor): Group {
     mesh.position.set(door.x, door.y + LINTEL.above, door.z + LINTEL.out);
     mesh.userData.nodeId = n.id;
     mesh.userData.pulse = true;
-    mesh.add(labelAnchor(C.HOLD_MARK(n.label, n.count ?? 1), n.idn, 0, LINTEL.h + 0.15, 0, n.id));
+    mesh.add(labelAnchor(C.HOLD_MARK(n.wait ?? "", Math.max(0, (n.count ?? 1) - 1)), n.idn, 0, LINTEL.h + 0.15, 0, n.id));
     g.add(mesh);
   }
   const iris = buildIris(scene, mats);

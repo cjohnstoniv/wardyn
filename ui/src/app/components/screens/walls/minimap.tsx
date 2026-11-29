@@ -60,7 +60,7 @@ export function Minimap({ scene, folded, selectedId, onSelect }: MinimapProps) {
           {C.SHAPE[scene.run.shape]}
         </text>
         <rect x={DOOR.x} y={DOOR.y} width={DOOR.w} height={DOOR.h} className="fill-foreground" data-door={scene.run.door}>
-          <title>{C.EXIT_DOOR}</title>
+          <title>{C.EXIT_DOOR[scene.run.door]}</title>
         </rect>
         {column(gates, 150).map(({ node, x, y }) => (
           <line key={`l:${node.id}`} x1={doorX} y1={doorY} x2={x} y2={y} className="stroke-border" strokeWidth={1} />

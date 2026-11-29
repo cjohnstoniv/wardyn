@@ -29,6 +29,7 @@ import { relativeTime } from "../../../lib/format";
 import { runPath } from "../../wardyn/console-view";
 import { runStateLabel } from "../../wardyn/primitives";
 import { shortRunId } from "../../wardyn/run-ref";
+import { RUN_VM_PAGE } from "../../wardyn/copy/run-cockpit";
 import { WALLS_VIEW as C } from "../../wardyn/copy/walls-view";
 
 export type Tone = "primary" | "cyan" | "danger" | "warning" | "muted" | "border" | "violet" | "info" | "foreground";
@@ -59,6 +60,8 @@ export interface SceneNode {
   idn: boolean;
   source: string;
   count?: number;
+  /** A hold's oldest wait as mm:ss, counted up from its requested_at when the scene was built. */
+  wait?: string;
   detail?: string[];
   /** The node a path, an exit or a struck stub ends on: a gate, an inner node, a stratum, the seam, the org exit,
    *  or DOOR_ID. */
@@ -226,10 +229,15 @@ export function projectionFor(securityOperator: boolean, scope?: "org" | "unit_s
   return securityOperator && (scope === undefined || scope === "org") ? "security" : "unit";
 }
 
-/** The words a run's plinth carries: a macOS VM's shows both. */
+/** The VM word a plinth names: the console's own machine words. */
+export function plinthVm(plinth: RunScene["run"]["plinth"]): string | null {
+  return plinth === "macos" ? C.PLINTH_MACOS : plinth === "vm" ? RUN_VM_PAGE.machineLinux : null;
+}
+
+/** The words a run's plinth carries. */
 export function plinthLabels(plinth: RunScene["run"]["plinth"]): string[] {
-  if (plinth === "macos") return [C.PLINTH_VM, C.PLINTH_MACOS];
-  return plinth === "vm" ? [C.PLINTH_VM] : [];
+  const vm = plinthVm(plinth);
+  return vm ? [C.PLINTH_VM(vm)] : [];
 }
 
 // ---- the run
@@ -310,6 +318,13 @@ function ownerLayer(projection: Projection, layer: string, name: string | undefi
   return projection === "owner" && layer === "restriction" ? { layer: "policy", name: undefined } : { layer, name };
 }
 
+/** mm:ss since `at`, counted up; a time stamped ahead of this clock, or none, reads 00:00. */
+function waitText(at: string): string {
+  const ms = Date.now() - Date.parse(at);
+  const s = Number.isFinite(ms) ? Math.max(0, Math.floor(ms / 1000)) : 0;
+  return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+}
+
 function layerText(layer: string): { text: string; idn: boolean } {
   return LAYER_LABEL[layer] !== undefined ? { text: LAYER_LABEL[layer], idn: false } : safeLabel(layer);
 }
@@ -380,7 +395,7 @@ export function buildRunModel(body: RunWalls): RunScene {
       seam = true;
     }
     const detail = [safeLabel(r.field).text, safeLabel(r.cause).text];
-    if (by) detail.push(C.REMOVED_BY(by.name ? `${layerText(by.layer).text} · ${safeLabel(by.name).text}` : layerText(by.layer).text));
+    if (by) detail.push(r.removed_by?.verified ? C.REMOVED_BY(by.name ? `${layerText(by.layer).text} · ${safeLabel(by.name).text}` : layerText(by.layer).text) : C.NARROWED_BY_POLICY);
     return { id: id(`struck:${r.entry}`), kind: "struck", tone: "muted", label: e.text, idn: e.idn, source: SRC.struck, detail, to };
   });
   if (seam) strata.push({ id: SEAM_ID, kind: "seam", tone: "border", label: C.NARROWED_BY_POLICY, idn: false, source: SRC.struck });
@@ -422,7 +437,7 @@ export function buildRunModel(body: RunWalls): RunScene {
     const l = safeLabel(p.entry);
     const i = exitsIn.findIndex((e) => e.path === p.entry);
     const landing = i >= 0 ? { to: exits[i].to, via: exits[i].via } : { to: DOOR_ID };
-    const tags = p.kind === "host" ? [] : [C.MAY_GO_HERE];
+    const tags = p.kind === "host" ? [] : [p.kind === "allow_all" ? C.MAY_GO_HERE_ALLOW_ALL : C.MAY_GO_HERE];
     return { id: id(`path:${p.entry}`), kind: "path", tone: "cyan", label: l.text, idn: l.idn, source: SRC.paths, detail: [p.kind], tags, ...landing };
   });
 
@@ -445,6 +460,7 @@ export function buildRunModel(body: RunWalls): RunScene {
       idn: false,
       source: SRC.holds,
       count: body.holds.length,
+      wait: waitText(oldest.requested_at),
       // A wait stamped ahead of this clock reads "just now", never as a time still to come.
       detail: [C.HELD_SINCE(relativeTime(Date.parse(oldest.requested_at) > Date.now() ? new Date().toISOString() : oldest.requested_at))],
       to: DOOR_ID,
