@@ -235,7 +235,7 @@ func (s *Server) handleStageListCredential(w http.ResponseWriter, r *http.Reques
 		if err := s.retireWritingCred(ctx, c, retireRow); err != nil {
 			slog.WarnContext(ctx, "api: a list source credential version could not be retired; the sweep retires it", slog.Any("err", err))
 		}
-		slog.WarnContext(ctx, "api: a list source credential could not be stored", slog.String("step", what), slog.Any("err", cause))
+		slog.WarnContext(ctx, "api: a list source credential could not be stored", slog.String("step", what), slog.String("class", listCredErrClass(cause)))
 		writeErrorReason(w, http.StatusServiceUnavailable, reasonAuditUnavailable, "the credential could not be stored; nothing was staged. Retry it")
 	}
 	if err := s.cfg.MaskRegistry.AddGlobal(gen, "", c.SecretName, now, []byte(req.Token)); err != nil {
@@ -272,6 +272,27 @@ func (s *Server) handleStageListCredential(w http.ResponseWriter, r *http.Reques
 	s.emitListAudit(ctx, *stageRow)
 	c.State = types.ListCredentialStaged
 	writeJSON(w, http.StatusCreated, listCredViewOf(c))
+}
+
+// listCredErrClass names a failed stage step's cause by its kind only. A secret store's error can carry its
+// upstream's own text, which may echo the value the write carried, so that text is never logged.
+func listCredErrClass(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, secretstore.ErrUnavailable):
+		return "unavailable"
+	case errors.Is(err, secretstore.ErrRowNotWritten):
+		return "row_not_written"
+	case errors.Is(err, secretstore.ErrRevisionChanged):
+		return "revision_changed"
+	case errors.Is(err, secretstore.ErrGenerationChanged):
+		return "generation_changed"
+	default:
+		return "other"
+	}
 }
 
 // retireWritingCred retires a version still writing, with its prepared row.

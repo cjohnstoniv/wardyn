@@ -5,6 +5,8 @@ package api
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -30,6 +32,18 @@ func (s lsFailGetSecrets) Get(ctx context.Context, name string) ([]byte, error) 
 		return nil, secretstore.ErrUnavailable
 	}
 	return s.memSecrets.Get(ctx, name)
+}
+
+// lsEchoPutSecrets fails every Put with an error whose text carries the value written, as an upstream store's
+// message can.
+type lsEchoPutSecrets struct{ *memSecrets }
+
+func (s lsEchoPutSecrets) For(owner string) secretstore.Store {
+	return lsEchoPutSecrets{memSecrets: s.memSecrets.For(owner).(*memSecrets)}
+}
+
+func (s lsEchoPutSecrets) Put(_ context.Context, name string, v []byte) error {
+	return errors.New("vault PUT secret/data/" + name + ": 400: invalid value " + string(v))
 }
 
 // A process that never held a retired version's value and cannot read it does not record the version's mask as
@@ -70,5 +84,25 @@ func TestListSourceCredRetiredMaskRetriedAfterFailedRead(t *testing.T) {
 	}
 	if !restarted.listCreds.evictedName(name) {
 		t.Fatal("A's mask is not retired once its value was loaded")
+	}
+}
+
+// A stage whose secret write fails logs the step and the error's kind, never the store's error text, which here
+// carries the token.
+func TestListSourceCredStagePutErrorNotLogged(t *testing.T) {
+	var logs lockedBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	e := newLSADOEnv(t, false)
+	srv := e.otherServer(func(c *Config) { c.Secrets = secretstore.Audited(lsEchoPutSecrets{memSecrets: e.mem}, e.reads) })
+	w := doSSO(t, srv, http.MethodPost, lsPath+"/credentials", e.alice, lsStageBody(lsTokenA, "allow.txt"))
+	lsWantReason(t, "secret write", w, http.StatusServiceUnavailable, reasonAuditUnavailable)
+	out := logs.String()
+	if !strings.Contains(out, "a list source credential could not be stored") || !strings.Contains(out, "class=other") {
+		t.Fatalf("the failed write is not logged with its class:\n%s", out)
+	}
+	if strings.Contains(out, lsTokenA) {
+		t.Errorf("a log line carries the token:\n%s", out)
 	}
 }
