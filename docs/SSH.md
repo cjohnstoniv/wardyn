@@ -318,6 +318,8 @@ Rules, enforced by the CLI (the gateway only relays bytes) and not overridable:
 
 Interactive runs, background-only runs, exec-less (krun) runtimes and deployments without an SSH gateway, or whose operator left `sftp` out of `WARDYN_SSH_CHANNELS` (the sync follows it), refuse `local_folder` (`local_folder_unsupported`). A Linux VM sandbox is held and synced the same way, through its guest agent ([Linux VM sandboxes](operations/linux-vm-sandboxes.md#what-a-run-gets)).
 
+On Kubernetes, while a run holds its agent, a sync is refused unless its folder is on a volume the agent's container will mount. Those are the work folder (`/home/agent/work`) of a run with a disk size (`disk_mib`), and drives. A refused sync of the held folder fails the run at once. A Kubernetes runner older than 0.11.0 still copies the folder where the agent never sees it.
+
 `rsync` works too, over `wardyn run ssh --config`'s `Host` block; add `--chmod=F644,D755` to pull. It applies none of the conflict, collision or size rules, so prefer `wardyn sync --pull`:
 
 ```sh
