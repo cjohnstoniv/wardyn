@@ -149,6 +149,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same as soon as the
   migration has run. Until then the `/governance/list-sources` routes fail.
 
+### Known issues
+
+- With more than one Wardyn replica, an Azure DevOps list token staged on one replica is masked on the others within a minute, at their next mask pass. List tokens never enter runs or runners. Masking it on every replica as soon as it is staged is planned for 0.11.1.
+
 ## [0.11.0-rc.7] — 2026-11-29
 
 ### Added

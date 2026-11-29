@@ -34,6 +34,7 @@ registry.npmjs.org:443
 - Create a token with **Code (Read)** only, for the one organisation, from an identity that can read only that repository.
 - Enter the token's expiry date. Wardyn stops using the token at the start of that day (UTC). The console warns seven days before.
 - The token reads that one file and nothing else. No run ever receives it, and it is masked in run output.
+- With more than one Wardyn replica, an Azure DevOps list token staged on one replica is masked on the others within a minute, at their next mask pass. List tokens never enter runs or runners. Masking it on every replica as soon as it is staged is planned for 0.11.1.
 - A staged token nobody uses is retired after an hour. A retired token's stored copy is removed about an hour after it is retired. That assumes your secret store applies a write within an hour of Wardyn sending it.
 
 To rotate a token before it expires:
