@@ -71,7 +71,7 @@ The preview, **What will be sent**, shows the records Wardyn adds to the first m
 | The change under review | Labelled untrusted |
 | Build files | For a repository draft only, labelled untrusted |
 
-- **People become letters.** A name in any record or tool answer becomes Person A, Person B and so on. Only your browser puts the names back.
+- **People become letters.** A name in any record or tool answer becomes Person A, Person B and so on. The mapping goes to your browser with the preview.
 - **Build files** come from a repository in your workspace, through that workspace's existing repository access. Only root files from a fixed list are read: container and dev setup files, toolchain pins, manifests and lockfiles. The Settings card shows the list.
 - A scan for well-known secret formats runs on each file, and a file that matches is held back. The scan finds known formats only, so a secret in any other format is not caught and is sent once you confirm.
 - The confirmation lists each file's name and size, not its contents. It is not a check for secrets.
@@ -148,4 +148,4 @@ Each row is in [AUDIT-ACTIONS.md](AUDIT-ACTIONS.md).
 
 - A session's events, draft and letters are removed once it has ended and the run-output retention window has passed. The audit rows stay. A live session is not swept, and a zero window keeps everything.
 - **Drafted with AI** is marked from the console's header, or from a matching session the server finds for your own compose session on that target.
-- A save is not marked when it comes more than two hours after the session ended, or when you never accepted a part of a proposal, such as a draft you copied by hand.
+- The server's own match looks only at a session that is live or ended less than two hours ago, and that holds an edit of yours after a proposal. A draft copied out of the chat by hand leaves no such edit, so it is not marked.

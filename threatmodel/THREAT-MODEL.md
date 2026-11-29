@@ -3395,7 +3395,7 @@ These risks are **not closed by v1 Wardyn**.
 
     - The model's words are a suggestion, written from records an author of a change can influence. A change's note, a name or a build file is labelled untrusted, and a model can still be talked into a wrong summary.
     - The verdict, the risk and the approval count shown beside the assistant's text stay rule-based. They come from Wardyn's checks, not from the model.
-    - The chat renders no images or links, so text cannot pull a fetch from a person's browser.
+    - The chat renders no images or links: a message is characters, and a URL in it stays text.
     - A person who approves on the strength of the summary alone has delegated the reading. Read the change itself.
 
     </details>
@@ -3404,8 +3404,8 @@ These risks are **not closed by v1 Wardyn**.
     <details><summary>Details</summary>
 
     - A save is marked from the console's header, or from a matching session the server finds. The mark changes nothing about the save.
-    - A save more than two hours after the session ended is not marked, and neither is a draft the person typed or copied by hand without accepting a part of a proposal.
-    - A request made without the console does not carry the header, and is marked only if the server finds a matching session.
+    - The server's own match reads a session only while it is live or for two hours after it ended, and only if it holds an edit by the person after a proposal. A draft copied out of the chat by hand leaves no such edit.
+    - A save made without the console carries no header, and is marked only if the server finds a matching session.
     - A reader must not take an unmarked save to mean no assistant was involved.
 
     </details>
