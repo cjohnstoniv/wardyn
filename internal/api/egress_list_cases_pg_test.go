@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cjohnstoniv/wardyn/internal/broker"
 	"github.com/cjohnstoniv/wardyn/internal/egresslist"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -482,5 +483,36 @@ func TestListSourceRefreshTick(t *testing.T) {
 	}
 	if n, err := e.srv.RefreshListSources(ctx); err != nil || n != 0 {
 		t.Fatalf("second tick = %d, %v; want nothing due", n, err)
+	}
+}
+
+// (m) A github source is refused fetch_denied_host when the boundary denies the GitHub API host, before the App
+// is asked for anything; with the host allowed, the same write reads the file once.
+func TestListSourceGitHubDeniedAPIHost(t *testing.T) {
+	e := newLSEnv(t, false)
+	gh := &broker.FakeGitHubMinter{RootFiles: []broker.File{{Name: "lists/allow.txt", Text: "a.example\n"}}}
+	e.srv.cfg.ListSourceFetch = nil
+	e.srv.cfg.GitHubBranches = gh
+	b, _ := json.Marshal(map[string]any{"kind": "github", "knob": "allowed_domains", "repo": "acme/lists",
+		"path": "lists/allow.txt", "bindings": []any{lsUnit(e.unit.ID)}})
+	boundary := func(host string) {
+		t.Helper()
+		body := `{"mode":"no_limits","spec":{"denied_domains":["` + host + `"]},"limits":{}}`
+		if w := e.call(e.alice, http.MethodPut, "/api/v1/governance/boundary", body); w.Code != http.StatusOK {
+			t.Fatalf("boundary denying %s = %d %s", host, w.Code, w.Body)
+		}
+	}
+	boundary(broker.GitHubAPIHost)
+	w := e.call(e.alice, http.MethodPut, lsPath, string(b))
+	if w.Code != http.StatusUnprocessableEntity || errorReason(w) != reasonListSourceFetchFailed ||
+		!strings.Contains(w.Body.String(), egresslist.ClassFetchDeniedHost) {
+		t.Fatalf("source write with the API host denied = %d %s; want 422 naming %s", w.Code, w.Body, egresslist.ClassFetchDeniedHost)
+	}
+	if len(gh.LastReadRepos) != 0 || gh.Calls != 0 {
+		t.Fatalf("the App was asked for %d reads and %d mints with its API host denied", len(gh.LastReadRepos), gh.Calls)
+	}
+	boundary("other.example")
+	if w := e.call(e.alice, http.MethodPut, lsPath, string(b)); w.Code != http.StatusOK || len(gh.LastReadRepos) != 1 {
+		t.Fatalf("source write with the API host allowed = %d %s, %d reads; want 200 and one read", w.Code, w.Body, len(gh.LastReadRepos))
 	}
 }

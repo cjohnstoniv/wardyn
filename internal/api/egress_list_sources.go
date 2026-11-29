@@ -100,6 +100,11 @@ func (s *Server) normalizeListSourceBody(b listSourceBody) (listSourceBody, erro
 		if b.ProviderRow == "" || !controlCharFree(b.ProviderRow) || !strings.HasPrefix(b.Repo, "https://") || !controlCharFree(b.Repo) {
 			return invalid("provider_row and repo: the Azure DevOps provider row and the repository's https URL")
 		}
+		// The URL is shown and audited as it is written, so a name, password, token or query in it is refused,
+		// and the refusal never repeats the URL.
+		if _, err := egresslist.ValidateURL(b.Repo); err != nil {
+			return invalid("repo: the repository's https URL with no user name, password, query or fragment")
+		}
 		if !listFilePathOK(b.Path) || (b.Ref != "" && !listRefOK(b.Ref)) {
 			return invalid("path or ref: a file path in the repository and an optional branch")
 		}
@@ -190,7 +195,18 @@ func (s *Server) fetchPlainListBody(ctx context.Context, b listSourceBody) ([]by
 		if !ok || rd == nil {
 			return nil, &egresslist.Error{Class: egresslist.ClassGitHubNotConfigured}
 		}
-		f, err := rd.ReadFile(ctx, b.Repo, b.Ref, b.Path, egresslist.MaxBodyBytes)
+		// The GitHub App's client is not built on the guarded transport, so its API host is checked against the
+		// boundary's denied hosts here, before any token is minted. The fetch bound covers the mint too.
+		opts, err := s.listFetchOptions(ctx)
+		if err != nil {
+			return nil, &listStoreError{err}
+		}
+		if err := egresslist.CheckHost(ctx, broker.GitHubAPIHost, 443, opts); err != nil {
+			return nil, err
+		}
+		rctx, cancel := context.WithTimeout(ctx, egresslist.FetchTimeout)
+		defer cancel()
+		f, err := rd.ReadFile(rctx, b.Repo, b.Ref, b.Path, egresslist.MaxBodyBytes)
 		switch {
 		case errors.Is(err, secretstore.ErrNotFound):
 			return nil, &egresslist.Error{Class: egresslist.ClassGitHubNotConfigured}

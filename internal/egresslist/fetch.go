@@ -241,8 +241,8 @@ func (g *guard) denied(ctx context.Context, host string, port int) bool {
 }
 
 // resolve returns the addresses host may be dialled at, refusing the host when any answer is refused. A name
-// this machine cannot resolve is a failure, except through the daemon proxy, which resolves names itself.
-func (g *guard) resolve(ctx context.Context, host string, viaProxy bool) ([]net.IP, error) {
+// this machine cannot resolve is a failure, through the daemon proxy too.
+func (g *guard) resolve(ctx context.Context, host string) ([]net.IP, error) {
 	host = canonHost(host)
 	if ip := net.ParseIP(host); ip != nil {
 		if g.addressRefused(host, ip) {
@@ -252,9 +252,6 @@ func (g *guard) resolve(ctx context.Context, host string, viaProxy bool) ([]net.
 	}
 	ips, err := g.lookup(ctx, host)
 	if err != nil || len(ips) == 0 {
-		if viaProxy {
-			return nil, nil
-		}
 		if ctx.Err() != nil {
 			return nil, Classify(ctx.Err())
 		}
@@ -266,6 +263,18 @@ func (g *guard) resolve(ctx context.Context, host string, viaProxy bool) ([]net.
 		}
 	}
 	return ips, nil
+}
+
+// CheckHost refuses host on port as GuardedTransport does before any lookup: fetch_denied_host when the boundary's
+// denied domains deny it. It is for a read whose client is built elsewhere, such as the GitHub App's.
+func CheckHost(ctx context.Context, host string, port int, opts FetchOptions) error {
+	if !asciiHost(host) {
+		return failure(ClassFetchRefusedAddress)
+	}
+	if newGuard(opts).denied(ctx, canonHost(host), port) {
+		return failure(ClassFetchDeniedHost)
+	}
+	return nil
 }
 
 // GuardedTransport clones base and puts the list fetch's rules in front of it, on the model of the image
@@ -294,7 +303,7 @@ func GuardedTransport(base *http.Transport, opts FetchOptions) http.RoundTripper
 		if err != nil {
 			return nil, failure(ClassFetchRefusedAddress)
 		}
-		ips, err := g.resolve(ctx, h, false)
+		ips, err := g.resolve(ctx, h)
 		if err != nil {
 			return nil, err
 		}
@@ -357,7 +366,10 @@ func (rt *guardedRT) RoundTrip(req *http.Request) (*http.Response, error) {
 	if pu == nil {
 		return rt.tr.RoundTrip(req)
 	}
-	if _, err := rt.g.resolve(req.Context(), req.URL.Hostname(), true); err != nil {
+	// The proxy is given the host name and resolves it itself, so the address it connects to cannot be pinned.
+	// The guard checks every address the name resolves to here and refuses the fetch when the name does not
+	// resolve or any address is refused.
+	if _, err := rt.g.resolve(req.Context(), req.URL.Hostname()); err != nil {
 		return nil, err
 	}
 	return rt.tr.RoundTrip(req.WithContext(context.WithValue(req.Context(), proxyChoiceKey{}, pu)))

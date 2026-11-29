@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	gh "github.com/google/go-github/v88/github"
 )
@@ -24,6 +25,13 @@ type File struct {
 // githubFilesTimeout bounds one read of a repository's root: the listing and each file, every call under its
 // own client timeout.
 const githubFilesTimeout = 4 * githubClientTimeout
+
+// GitHubAPIHost is the host the GitHub App's token mint and file reads contact.
+const GitHubAPIHost = "api.github.com"
+
+// githubReadFileTimeout bounds one ReadFile as a whole, the token mint included: the list fetch's ten seconds.
+// A variable so a test can shorten it.
+var githubReadFileTimeout = 10 * time.Second
 
 // ReadRootFiles reads the files of repo's ("owner/name") root that names lists, at the default branch, in the
 // order names gives them. Only an entry of type file counts: a symlink, a submodule or a directory with a
@@ -106,19 +114,20 @@ func (m *githubMinter) ReadRootFiles(ctx context.Context, repo string, names []s
 // with TooLarge and no text.
 //
 // It mints its own token as ReadRootFiles does: one repository, contents:read and nothing else, handed back
-// once the read is done. The token never leaves this function.
+// once the read is done. The token never leaves this function. githubReadFileTimeout bounds the mint and the
+// reads together.
 func (m *githubMinter) ReadFile(ctx context.Context, repo, ref, path string, maxBytes int) (File, error) {
 	owner, rnames, err := splitRepos([]string{repo})
 	if err != nil {
 		return File{}, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, githubReadFileTimeout)
+	defer cancel()
 	tok, _, err := m.MintInstallationToken(ctx, []string{repo}, map[string]string{"contents": "read"}, defaultMaxTTL)
 	if err != nil {
 		return File{}, githubRefusal(err)
 	}
 	defer func() { _ = m.Revoke(ctx, tok) }()
-	ctx, cancel := context.WithTimeout(ctx, githubFilesTimeout)
-	defer cancel()
 	opts := []gh.ClientOptionsFunc{gh.WithAuthToken(tok), gh.WithTimeout(m.timeout())}
 	if m.baseURL != "" {
 		opts = append(opts, gh.WithURLs(&m.baseURL, nil))

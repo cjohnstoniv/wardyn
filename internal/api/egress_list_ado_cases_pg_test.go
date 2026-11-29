@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -661,5 +662,56 @@ func TestListSourceADOExpiry(t *testing.T) {
 	}
 	if got, _ := e.source(); got.LastError != egresslist.ClassCredentialExpired || len(e.ado.requests()) != before {
 		t.Fatalf("refresh past expiry = %q, %d requests; want credential_expired and none", got.LastError, len(e.ado.requests())-before)
+	}
+}
+
+// (k) A repository URL carrying a name, password or query is refused 400 list_source_invalid by the source write and
+// by the credential stage, and neither answer repeats the secret in it. Nothing is stored.
+func TestListSourceADORepoURLCarriesNoSecret(t *testing.T) {
+	e := newLSADOEnv(t, false)
+	a := e.stage(e.alice, lsTokenA)
+	const secret = "repo-url-secret-marker-0003"
+	for _, repo := range []string{
+		"https://user:" + secret + "@dev.azure.com/contoso/proj/_git/app",
+		"https://" + secret + "@dev.azure.com/contoso/proj/_git/app",
+		lsADORepo + "?token=" + secret,
+		lsADORepo + "#" + secret,
+	} {
+		put := strings.Replace(lsADOBody(a, lsUnit(e.unit.ID)), `"`+lsADORepo+`"`, `"`+repo+`"`, 1)
+		stage := strings.Replace(lsStageBody(lsTokenB, "allow.txt"), `"`+lsADORepo+`"`, `"`+repo+`"`, 1)
+		for what, w := range map[string]*httptest.ResponseRecorder{
+			"source write": e.call(e.alice, http.MethodPut, lsPath, put),
+			"stage":        e.call(e.alice, http.MethodPost, lsPath+"/credentials", stage),
+		} {
+			if w.Code != http.StatusBadRequest || errorReason(w) != reasonListSourceInvalid || strings.Contains(w.Body.String(), secret) {
+				t.Fatalf("%s with %q = %d %s; want 400 list_source_invalid without the secret", what, repo, w.Code, w.Body)
+			}
+		}
+	}
+	if _, ok := e.source(); ok {
+		t.Fatal("a refused write stored the source")
+	}
+}
+
+// (k2) A read by a process that did not stage the version masks the token, its encoded credential and the Basic
+// authorization value sent with it.
+func TestListSourceADOReadMasksTheEncodedToken(t *testing.T) {
+	e := newLSADOEnv(t, false)
+	src := e.putSource(e.stage(e.alice, lsTokenA), lsUnit(e.unit.ID))
+	e.srv.listCreds.mu.Lock()
+	e.srv.listCreds.masked = nil
+	e.srv.listCreds.mu.Unlock()
+	before := len(e.ado.requests())
+	if err := e.srv.refreshListSource(context.Background(), src); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.ado.requests()) == before {
+		t.Fatal("the refresh did not read the file")
+	}
+	encoded := base64.StdEncoding.EncodeToString([]byte(":" + lsTokenA))
+	for _, v := range []string{lsTokenA, encoded, "Basic " + encoded} {
+		if !e.masked(v) {
+			t.Errorf("%q is not masked after the read", v)
+		}
 	}
 }
