@@ -128,7 +128,7 @@ func TestOwnerStrictPinNeedsMembershipAtThePin(t *testing.T) {
 		{"plain, parent only", []types.GovernanceUnit{f.pin}, f.run(&f.child.ID, f.plain), "", "", ""},
 		{"none, parent only", []types.GovernanceUnit{f.pin}, f.run(&f.child.ID), "", "", ""},
 		{"launched ungoverned, strict, parent only", []types.GovernanceUnit{f.pin}, ungovernedRun(f.strict), "", "", ""},
-		{"legacy row in a unit, strict, no rows", nil, legacyRun(f.strict), reasonUnitMembershipGone, "", ""},
+		{"legacy row in a unit, strict, parent only", []types.GovernanceUnit{f.pin}, legacyRun(f.strict), reasonUnitMembershipGone, "", ""},
 	}
 	for arm, ctx := range f.arms() {
 		for _, c := range cases {
