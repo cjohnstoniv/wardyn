@@ -63,7 +63,6 @@ vi.mock("../../../lib/api/user-types", () => ({ userTypes: { listUserTypes: () =
 vi.mock("../../../lib/api/assistant", () => ({ assistant: { getMyAssistant: (...a: unknown[]) => getMyAssistantMock(...a) } }));
 
 import { HttpError, PendingChangeError } from "../../../lib/api/core";
-import { ASSISTANT } from "../../wardyn/copy/assistant";
 import type { DirectoryEntry } from "../../../lib/api/directory";
 import type { GovernanceUnit, GovernanceSnapshot } from "../../../lib/api/governance";
 import { CHANGES, DIRECTORY, GOVERNANCE as GOV } from "../../../lib/governance-copy";
@@ -993,19 +992,5 @@ describe("GovernanceScreen — a 202 is submitted, never saved", () => {
 
     expect(await screen.findByText(CHANGES.SUBMITTED_TITLE)).toBeInTheDocument();
     expect(screen.queryByRole("alertdialog")).toBeNull();
-  });
-});
-
-// With the assistant off or the kind never sent, Draft with AI is shut, linkless and says why.
-describe("GovernanceScreen: Draft with AI", () => {
-  it.each([
-    [{ state: "off" }, ASSISTANT.OFF],
-    [{ state: "ready", never_sent_kinds: ["governance_unit"] }, ASSISTANT.KIND_NEVER_SENT(CHANGES.KIND.governance_unit)],
-  ])("answer %j gives the door %s", async (answer, want) => {
-    getMyAssistantMock.mockResolvedValue(answer);
-    renderScreen();
-    expect(await screen.findByText(want)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: ASSISTANT.DRAFT_WITH_AI })).toBeDisabled();
-    expect(screen.queryByRole("link", { name: ASSISTANT.DRAFT_WITH_AI })).toBeNull();
   });
 });

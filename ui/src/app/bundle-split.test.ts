@@ -317,3 +317,39 @@ describe("the walls 3D stack loads only in lazy chunks", () => {
     expect(inRoute, `3D stack in the walls route chunk: ${inRoute.join(", ")}`).toEqual([]);
   }, 180_000);
 });
+
+// The frame-time page is built only by vite.walls-perf.config.ts. Neither console build may carry it or its scale
+// fixtures, the console config must not name it, and its own build must still emit it.
+async function buildWallsPerf(): Promise<(Rollup.OutputChunk | Rollup.OutputAsset)[]> {
+  const prevNodeEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = "production";
+  try {
+    const result = (await build({
+      configFile: path.join(uiRoot, "vite.walls-perf.config.ts"),
+      root: uiRoot,
+      logLevel: "silent",
+      mode: "walls-perf",
+      build: { write: false },
+    })) as Rollup.RollupOutput | Rollup.RollupOutput[];
+    return (Array.isArray(result) ? result[0] : result).output;
+  } finally {
+    process.env.NODE_ENV = prevNodeEnv;
+  }
+}
+
+it("keeps walls-perf out of the production build", async () => {
+  const perfModule = /\/src\/walls-perf\/|\/screens\/walls\/fixtures\//;
+  for (const out of [await buildOnce(), await buildE2EOnce()]) {
+    expect(out.map((o) => o.fileName).filter((f) => /walls-perf/.test(f)), "a walls-perf output ships in a console build").toEqual([]);
+    expect(modulesOf(chunksOf(out)).filter((m) => perfModule.test(m)), "a walls-perf module ships in a console build").toEqual([]);
+  }
+  expect(readFileSync(path.join(uiRoot, "vite.config.ts"), "utf8"), "vite.config.ts names walls-perf").not.toMatch(/walls-perf/);
+
+  const perf = await buildWallsPerf();
+  const chunks = chunksOf(perf);
+  expect(perf.some((o) => o.type === "asset" && o.fileName === "walls-perf.html"), "no walls-perf.html asset").toBe(true);
+  expect(modulesOf(chunks).some((m) => /\/src\/walls-perf\/main\.tsx$/.test(m)), "no walls-perf main module").toBe(true);
+  expect(modulesOf(chunks).some((m) => /\/screens\/walls\/fixtures\//.test(m)), "no scale fixtures module").toBe(true);
+  const hits = chunks.filter((c) => STACK_3D_FORBIDDEN.test(c.code)).map((c) => c.fileName);
+  expect(hits, "a walls-perf chunk carries a forbidden pattern").toEqual([]);
+}, 240_000);

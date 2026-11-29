@@ -1967,9 +1967,11 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
   - a run whose runner does not deliver managed files;
   - a run on an exec-less runtime its runner cannot vouch for (krun);
   - on Docker, a run whose image's USER is root, whose `/etc/chromium` is not root-owned or is writable by group or others, or whose image ships `/etc/chromium/policies`.
+  - on Kubernetes, a run whose image ships `/etc/chromium/policies/managed`, or in which `/`, `/etc`, `/etc/chromium` or `/etc/chromium/policies` is a link, is not root-owned, is writable by group or others, or is closed to the agent.
 - A macOS VM run is accepted at create and fails at dispatch with the lockdown's hint, every such run while the lockdown is on.
 - Runs already started when the switch turns on keep running without the policy. It binds runs dispatched after wardynd restarts with it.
-- On Kubernetes the policy is mounted read-only, but Wardyn does not check the image. An image whose `/etc/chromium` the agent's user can write lets the agent move the policy aside, and an image's own `/etc/chromium/policies/managed` is hidden, not refused.
+- On Kubernetes the policy is mounted read-only. Before the agent starts, a check reads the image's own directories with its `sh` and `ls`, so an image without them is refused too.
+- A Kubernetes runner from a 0.11.0 release candidate that predates the check delivers the policy without it, and a 0.10 runner refuses the run. A run kept before the upgrade is revived from its saved template and starts without the check until it is started fresh.
 - Any other value exits 2 at boot, and so does `WARDYN_BROWSER_POLICY_FILE` set while this is `off`. Not a secret, so it has no `_FILE` twin.
 
 ### `WARDYN_BROWSER_POLICY_FILE`

@@ -45,6 +45,7 @@
 | **v0.11.0-rc.4** | rc.4: extra containers beside a run's agent, organisation sites, team drives, machine snapshots, inbound workload federation, run previews, run-history retention, a salted audit hash, and sweeps shared across replicas. | **Shipped (pre-alpha)** — `v0.11.0-rc.4`, 2026-11-26 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.11.0-rc.5** | rc.5: scheduled runs, MCP servers in their own sandbox, outage terms, Windows VM sandboxes, browser lockdown, local folder walls, component request rules, Preview URLs, a Linux VM window, and identity narrowing. | **Shipped (pre-alpha)** — `v0.11.0-rc.5`, 2026-11-27 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.11.0-rc.6** | rc.6: pause any run, GPU container runs, runner walls, the AI composer's draft editor, MCP servers in their own sandbox, a held review push on unattended runs, and outage, issuer portal and SCIM fixes. | **Shipped (pre-alpha)** — `v0.11.0-rc.6`, 2026-11-29 (see [CHANGELOG.md](CHANGELOG.md)) |
+| **v0.11.0-rc.7** | rc.7: the v0.10.6 fixes, a dry run of a unit's candidate egress allowlist, written reasons for broad allowlist entries, assistant drafts with their own token kind, and the browser lockdown on Kubernetes. | **Shipped (pre-alpha)** — `v0.11.0-rc.7`, 2026-11-29 (see [CHANGELOG.md](CHANGELOG.md)) |
 
 ## Planned
 

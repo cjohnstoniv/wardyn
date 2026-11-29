@@ -35,6 +35,8 @@ import { SECURITY_ONLY_REASON } from "../../wardyn/copy";
 import { EmptyState, TableSkeleton, loadFailStatus, type ScreenStatus } from "../../wardyn/states";
 import { Note } from "../governance/display";
 import { SubmittedNote } from "../governance/submitted-note";
+import { DomainReasons, reasonsToSend, refusedEntries, sendsReasons } from "../governance/domain-reasons";
+import { DOMAIN_REASONS } from "../../wardyn/copy/domain-reasons";
 import { DataOutCard } from "./data-out-card";
 import { DATA_OUT, type DataOutLevel } from "../../wardyn/copy/data-out";
 import { DesktopGroupCard, desktopLocksNow, desktopNow } from "./desktop-group-card";
@@ -50,6 +52,8 @@ interface Draft {
   data_out?: DataOutLevel;
   // The boundary's locked_knobs: the Desktop card edits its desktop ones, and the rest are kept.
   locks: string[];
+  // The written reasons for the allowlist's broad entries; this page edits the reasons, never the list.
+  reasons: Record<string, string>;
 }
 
 const lines = (text: string) =>
@@ -65,14 +69,17 @@ const draftFrom = (b: BoundaryWrite): Draft => ({
   desktop: b.spec.desktop,
   data_out: b.spec.data_out,
   locks: b.locked_knobs ?? [],
+  reasons: { ...(b.domain_reasons ?? {}) },
 });
 
 const sameLocks = (a: readonly string[], b: readonly string[]) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
 
 // The PUT body: the draft's knobs over the stored document, so knobs this page doesn't edit are kept. Locks
-// are sent only when the draft changes them; absent keeps the stored ones.
+// are sent only when the draft changes them; absent keeps the stored ones. The reasons are sent whole when there are
+// any to keep or to clear; absent keeps the stored ones.
 const bodyFrom = (d: Draft, stored: BoundaryWrite): BoundaryWrite => {
   const blocked = lines(d.blocked);
+  const reasons = reasonsToSend(stored.spec.allowed_domains ?? [], d.reasons);
   return {
     mode: d.mode,
     spec: {
@@ -85,6 +92,7 @@ const bodyFrom = (d: Draft, stored: BoundaryWrite): BoundaryWrite => {
     limits: stored.limits,
     ...(stored.contact ? { contact: stored.contact } : {}),
     ...(sameLocks(d.locks, stored.locked_knobs ?? []) ? {} : { locked_knobs: d.locks }),
+    ...(sendsReasons(reasons, stored.domain_reasons) ? { domain_reasons: reasons } : {}),
   };
 };
 
@@ -102,7 +110,9 @@ export function BoundaryScreen() {
   const securityOperator = useSecurityOperator();
   const [status, setStatus] = React.useState<ScreenStatus>(securityOperator ? "loading" : "forbidden");
   const [stored, setStored] = React.useState<BoundaryWrite>({ mode: "no_limits", spec: {}, limits: {} });
-  const [draft, setDraft] = React.useState<Draft>({ mode: "no_limits", blocked: "", floor: "", locks: [] });
+  const [draft, setDraft] = React.useState<Draft>({ mode: "no_limits", blocked: "", floor: "", locks: [], reasons: {} });
+  // The entries the last refusal said need a reason.
+  const [refused, setRefused] = React.useState<string[]>([]);
   const [report, setReport] = React.useState<ReportState | null>(null);
   const [outcome, setOutcome] = React.useState<Outcome>(null);
   const [busy, setBusy] = React.useState(false);
@@ -120,8 +130,10 @@ export function BoundaryScreen() {
       limits: doc.limits ?? {},
       ...(doc.contact ? { contact: doc.contact } : {}),
       ...(doc.locked_knobs ? { locked_knobs: doc.locked_knobs } : {}),
+      ...(doc.domain_reasons ? { domain_reasons: doc.domain_reasons } : {}),
     };
     setStored(b);
+    setRefused([]);
     setHeld(doc.save_held_for_approval === true);
     setDraft(draftFrom(b));
     etagRef.current = doc.etag ?? null;
@@ -192,6 +204,7 @@ export function BoundaryScreen() {
         setSubmittedJson(json);
         setOutcome({ kind: "submitted", change: e.change });
       } else {
+        setRefused(refusedEntries(e));
         setOutcome({ kind: "refused", message: e instanceof HttpError ? e.message : getErrorMessage(e) });
       }
     } finally {
@@ -333,6 +346,22 @@ export function BoundaryScreen() {
             <section data-testid="boundary-org" className="mt-4 flex flex-col gap-2 rounded-xl border border-dashed border-border px-5 py-4">
               <p className="text-body text-foreground">{BOUNDARY.ORG_PANEL}</p>
             </section>
+          )}
+
+          {(stored.spec.allowed_domains ?? []).length > 0 && (
+            <div data-testid="boundary-domain-reasons" className="mt-4 rounded-xl border border-border bg-card px-5 pb-4">
+              <DomainReasons
+                owner={BOUNDARY.TITLE}
+                placeholder={DOMAIN_REASONS.PLACEHOLDER_BOUNDARY}
+                entries={stored.spec.allowed_domains ?? []}
+                stored={stored.spec.allowed_domains ?? []}
+                storedReasons={stored.domain_reasons ?? {}}
+                reasons={draft.reasons}
+                refused={refused}
+                disabled={disabled}
+                onChange={(reasons) => edit({ reasons })}
+              />
+            </div>
           )}
 
           <section className="mt-4 flex flex-col gap-2 rounded-xl border border-border bg-card px-5 py-4 text-sm">

@@ -11,6 +11,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+## [0.11.0-rc.7] — 2026-11-29
+
 ### Added
 
 - The AI assistant drafts runs, unit changes and templates from a chat, and explains a change waiting for approval, using each person's own model credential when the provider takes one (#1993).
@@ -182,6 +184,15 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A held unit or boundary change that was waiting at upgrade and adds a wildcard or shared-host entry is refused when approved (`domain_reason_required`). Propose it again with a reason.
 - A live run whose recorded workspace has been deleted, pinned or not, can no longer be extended or resumed (`409` `unit_membership_gone`; a resumed run stays paused), have its service lease renewed (a denied `run.end.set` row, and the run ends at its lease), be revived or restarted (`409` `unit_membership_gone`, with `arm` `workspace_gone` on the `run.revive` row) or be moved to another runner (`403` `move_destination_refused`). Start a new run without that workspace. A run whose organisation component was deleted meets the same steps with `component_gone`, and a move with `move_destination_refused`.
 - Runs that use a strict workspace or an organisation component pinned to a unit are now held to a membership in that resource's unit or one under it, whatever unit the run is in (none and the Default unit included), and for a workspace the run's policy reaches through a source as well as one it attaches. This applies at extension, lease renewal, resume (an approval's, the sweep's or the owner's), revive, admin restart and a move to another runner. A run launched outside governance (the admin token, local mode, an admin while admin runs are not governed) is exempt from the pins. A run created before this release counts as outside governance only when it has no unit or is operator-owned; a governed person's older run in a unit is held to the pins. Before upgrading, find the live runs whose owner holds no such membership: they will need a new run. During a rolling upgrade, a queued run that a replica still on the older release starts keeps whatever its enqueue recorded, or nothing when an older replica queued it, so an admin demoted while it waited still counts as launched outside governance. Finishing the rollout governs the starts that follow; it never rewrites a record an older replica left, and a run with no record falls to the rule above for a run created before this release (outside governance only when it is operator-owned or has no unit).
+- During a rolling upgrade, a replica still on the earlier release cannot approve a held unit or boundary change that carries written reasons for its allowlist entries: it refuses the change as invalid. Finish the upgrade, or approve such changes on an upgraded replica.
+
+### Corrections to earlier notes
+
+- Correction to the 0.11.0-rc.6 notes on MCP servers in their own sandbox. A command (local) MCP server is refused with `mcp_own_sandbox_unsupported` on a site with an upstream proxy, and also on a macOS VM, a Linux VM or a person's own runner.
+- Missing from the 0.11.0-rc.6 notes: the Walls screen in the console (`/admin/walls`).
+- Missing from the 0.11.0-rc.6 notes: under high availability each server replica reaches the others at `WARDYN_PEER_URL` to serve a runner session another replica holds, using a peer key, and the replicas' clocks must agree to within 30 seconds. The chart sets it.
+- Missing from the 0.11.0-rc.6 notes: an assistant start can carry `expected_previous`, and a start that no longer matches is refused with `409` `assistant_session_start_stale`.
+- Correction to the 0.11.0-rc.6 notes: the removal of `WARDYN_MCP_LOCAL_SERVERS` and "MCP servers in their own sandbox" both shipped in 0.11.0-rc.5, not rc.6.
 
 ## [0.11.0-rc.6] — 2026-11-29
 
@@ -236,6 +247,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A user type can no longer be deleted while a runner pool's use policy or a pending change still names it, and a grant, assignment, pool use policy or held change that names a type checks that the type still exists in the same step as the write, so a type made later at the same id never gets them. An approval whose apply finishes after its change lapsed is now refused as expired and writes nothing, and a pending removal no longer keeps a type from being deleted.
 - A portal's token exchange for a person whose user type was deleted, or deleted and made again at the same id, after the exchange chose it is now refused as an unknown type, and a live delegated token now keeps its user type from being deleted or made again, as an API token does. Migration `0436_user_type_incarnation` adds `user_types.incarnation` for this.
 - With `WARDYN_GOVERNANCE_UNIT_PUT_EXISTING_ONLY` set off, a `PUT` that would create a governance profile at an id a deleted profile left behind (a portal pin, a run, a membership, a pool use policy, a saved schedule or workload, a governance change and the like still name it) is refused with the same `404` as when creating by `PUT` is off, and so is the approval of a held create at such an id; a create at an id nothing names still works. A deleted profile's id is now recorded, and no profile is ever made at it again, so a saved schedule's request that names it never runs under a new one. Migration `0441_retired_governance_units` adds the table for this. A runner pool use policy write now checks that each profile it names still exists in the same step as the write.
+- On Kubernetes, with `WARDYN_BROWSER_LOCKDOWN=on`, a run is now refused before its agent starts when its image ships `/etc/chromium/policies/managed`, or when `/`, `/etc`, `/etc/chromium` or `/etc/chromium/policies` in it is a link, is not owned by root, is writable by group or others, or is closed to the agent. Before, such an image let the agent move the browser policy aside, kept the policy from the browser, or had its own policy directory hidden. The check runs the image's own `sh` and `ls`, so an image without them is refused too (#2970).
 
 ### Fixed
 
@@ -275,6 +287,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Live approvals: the More options menus are now unavailable when the row's own buttons are, and a stale check no longer replaces a newer status.
 - With `WARDYN_AUDIT_RETENTION_AUTODROP` on, a failed write of `WARDYN_AUDIT_RETENTION_DAYS` no longer lets the sweeper drop audit partitions under the window stored before, which can be shorter. The sweeper leader writes the window at every daily sweep and drops only when that sweep's write lands.
 - An approved MCP tool call is now sent to its server at most once, including where a retry is usually safe: a reused connection, a refused HTTP/2 stream or a GOAWAY. For a call with an operation key, Wardyn tries to record an answer once it receives the server's response headers. If the connection fails before then, or that record cannot be updated, the send stays marked unanswered. A response cut short after its headers can still be marked answered.
+- On Kubernetes, a run whose agent pod fails in a setup step before the agent starts (staging a delivered secret, or pulling the image for it) now fails at once with that step's error, not at the start timeout.
 
 ### Corrections to earlier notes
 

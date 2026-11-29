@@ -501,8 +501,8 @@ func TestCreateSandbox_ASecretFileIsRefusedBesideAShareDrive(t *testing.T) {
 }
 
 // The browser lockdown's file rides the same delivery: one read-only Secret volume mounted at
-// runner.ChromiumPolicyDir itself, with one item, its content in the run Secret (#2970). Nothing
-// here checks the image's /etc/chromium; that limit is documented.
+// runner.ChromiumPolicyDir itself, with one item, its content in the run Secret (#2970). The image
+// check before it is chromiumPolicyCheck's (chromium_policy_check_test.go).
 func TestCreateSandbox_DeliversTheChromiumPolicyReadOnly(t *testing.T) {
 	d, cs := newTestDriver(t, Config{})
 	installProxyIPReactor(t, cs, "10.244.0.12")
