@@ -318,6 +318,9 @@ func (q queuedCreate) answer(s *Server, w http.ResponseWriter, r *http.Request) 
 		s.runQuotaDenial(r, q.f.ceiling, lim.Active).write(s, w, r)
 		return
 	}
+	if err != nil {
+		s.settleRefusedQueuedInsert(ctx, q.run.ID, err)
+	}
 	if writeQueuedInsertFailure(w, r, pool.Name, err) {
 		return
 	}
