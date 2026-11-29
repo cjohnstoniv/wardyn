@@ -782,6 +782,7 @@ test-scripts: ## Daemon-free shell regression tests (scripts/test-*.sh)
 	./scripts/test-install-sh-trust.sh
 	./scripts/test-install-sh.sh
 	./scripts/test-k6-rerun-rate.sh
+	./scripts/test-kind-agent-sandbox-qual.sh
 	./scripts/test-kind-follow-main.sh
 	./scripts/test-kind-server-outage-walk.sh
 	./scripts/test-kind-sso-walk-log.sh

@@ -1,0 +1,613 @@
+#!/usr/bin/env bash
+# Copyright 2026 The Wardyn Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# scripts/kind-agent-sandbox-qual.sh: the local CC2 and CC3 qualification of the agent-sandbox backend, on a
+# disposable kind cluster this run creates and deletes. It makes one cluster (a control plane, a worker with
+# gVisor and a worker with Kata), builds the three images at the head, proves both runtimes from inside a pod,
+# runs the conformance suite and the three move cases at CC2 and again at CC3, and writes one evidence bundle.
+#
+# Heavy: it needs about 14 GB of free memory, KVM and a docker daemon on this kernel. Run it from a worktree
+# at the release sha with an empty `git status`, inside a gate slot and the heavy slot, one run at a time.
+# It is opt-in: WARDYN_TEST_AGENT_SANDBOX_QUAL=1.
+#
+# It never reads or changes another cluster: every kubectl and helm call carries its own kubeconfig and
+# context and is checked against the cluster it made. Objects are made with `kubectl create` only; an
+# object that already exists refuses the run.
+#
+# Exit codes: 0 PASS (outcome A); 1 FAIL or ABORTED-MEMORY; 2 refusal or setup error; 3 KATA-UNAVAILABLE
+# (outcome B: the Kata VM does not boot here; the CC2 pass is kept); 75 memory or load not available, nothing
+# was made; 77 not opted in.
+#
+# Inputs, all optional: QUAL_MIN_AVAILABLE_GB (14), QUAL_MAX_LOAD1 (100), QUAL_ABORT_AVAILABLE_GB (6),
+# QUAL_EVIDENCE_DIR (local/evidence/agent-sandbox-qual/<sha>-<UTC stamp>). Test knobs: QUAL_MEMINFO,
+# QUAL_LOADAVG, QUAL_DEVICES, QUAL_POLL_SECS, QUAL_POD_WAIT, QUAL_WATCH_SECS.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "${ROOT}"
+# shellcheck source=scripts/lib/common.sh
+. "${ROOT}/scripts/lib/common.sh"
+
+say() { printf 'qual: %s\n' "$*"; }
+# refuse: a refusal or setup error (exit 2). Never call it inside $( ... ): that exits the subshell only.
+refuse() { printf 'qual: REFUSED: %s\n' "$*" >&2; exit 2; }
+
+[[ "${WARDYN_TEST_AGENT_SANDBOX_QUAL:-}" == "1" ]] || { say "set WARDYN_TEST_AGENT_SANDBOX_QUAL=1 to run the agent-sandbox qualification (not opted in)"; exit 77; }
+
+# ── 1. a clean environment ───────────────────────────────────────────────────
+STATE="$(mktemp -d "${TMPDIR:-/tmp}/wardyn-sandbox-qual.XXXXXX")"
+scrub_wardyn() { local v; while IFS= read -r v; do unset "${v}"; done < <(compgen -e | grep '^WARDYN_' || true); }
+scrub_wardyn
+ADMIN_KC="${STATE}/admin.kubeconfig"
+SUITE_KC="${STATE}/wardynd.kubeconfig"
+export KUBECONFIG="${ADMIN_KC}" KUBECACHEDIR="${STATE}/kubecache"
+export DOCKER_CONFIG="${STATE}/docker-config"
+export HELM_CONFIG_HOME="${STATE}/helm/config" HELM_CACHE_HOME="${STATE}/helm/cache" HELM_DATA_HOME="${STATE}/helm/data"
+export HELM_REGISTRY_CONFIG="${STATE}/helm/registry.json" HELM_REPOSITORY_CONFIG="${STATE}/helm/repositories.yaml"
+mkdir -p "${DOCKER_CONFIG}" "${STATE}/helm" "${STATE}/dl"
+wardyn_pick_docker_host
+scrub_wardyn # wardyn_pick_docker_host exports WARDYN_DOCKER_SOCK; the passes get exactly the env step 11 names
+
+MIN_GB="${QUAL_MIN_AVAILABLE_GB:-14}" MAX_LOAD1="${QUAL_MAX_LOAD1:-100}" ABORT_GB="${QUAL_ABORT_AVAILABLE_GB:-6}"
+MEMINFO="${QUAL_MEMINFO:-/proc/meminfo}" LOADAVG="${QUAL_LOADAVG:-/proc/loadavg}"
+POLL="${QUAL_POLL_SECS:-3}" POD_WAIT="${QUAL_POD_WAIT:-240}"
+NS="wardyn-conformance"
+CI=".github/workflows/ci.yml" NIGHTLY=".github/workflows/nightly.yml"
+keep_state=0 created=0 outcome_b=0 built_tags=() fails=() NODES=() LEDGER_IDS="" WATCH_PID=""
+
+# ── 15. teardown, from the trap, only when this process made the cluster ─────
+teardown() {
+  local now
+  now="$(docker ps -q --no-trunc --filter "label=io.x-k8s.kind.cluster=${NAME}" | sort)"
+  if [[ "${now}" != "${LEDGER_IDS}" ]]; then
+    printf 'qual: teardown REFUSED: the containers now labelled for %s are [%s], the ledger has [%s]; deleting nothing\n' \
+      "${NAME}" "$(tr '\n' ' ' <<<"${now}")" "$(tr '\n' ' ' <<<"${LEDGER_IDS}")" >&2
+    printf 'qual: to delete it by hand: kind delete cluster --name %s --kubeconfig %s\n' "${NAME}" "${ADMIN_KC}" >&2
+    return 1
+  fi
+  kind delete cluster --name "${NAME}" --kubeconfig "${ADMIN_KC}" || return 1
+  if [[ -n "$(docker ps -aq --filter "label=io.x-k8s.kind.cluster=${NAME}")" ]]; then
+    echo "qual: teardown: a container labelled for ${NAME} remains after kind delete" >&2
+    return 1
+  fi
+  return 0
+}
+on_exit() {
+  local rc=$?
+  trap - EXIT INT TERM
+  [[ -z "${WATCH_PID}" ]] || kill "${WATCH_PID}" 2>/dev/null
+  local keep=0
+  if [[ "${created}" == 1 ]]; then teardown || { keep=1; [[ "${rc}" != 0 ]] || rc=1; }; fi
+  # Only the three tags this run built, and only those.
+  if ((${#built_tags[@]})); then docker rmi "${built_tags[@]}" >/dev/null 2>&1 || true; fi
+  [[ "${keep}" == 1 || "${keep_state}" == 1 ]] || rm -rf "${STATE}"
+  exit "${rc}"
+}
+trap on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# ── 2. resources ─────────────────────────────────────────────────────────────
+avail_kb() { awk '/^MemAvailable:/{print $2}' "${MEMINFO}"; }
+check_resources() {
+  local kb load
+  kb="$(avail_kb)"; load="$(awk '{print $1}' "${LOADAVG}")"
+  if [[ -z "${kb}" ]] || ((kb < MIN_GB * 1048576)); then
+    echo "qual: only ${kb:-0} kB of memory available, ${MIN_GB} GB needed; nothing was made" >&2; exit 75
+  fi
+  if ! awk -v l="${load}" -v m="${MAX_LOAD1}" 'BEGIN{exit !(l < m)}'; then
+    echo "qual: load1 is ${load}, not below ${MAX_LOAD1}; nothing was made" >&2; exit 75
+  fi
+}
+check_resources
+
+# ── 3. host ──────────────────────────────────────────────────────────────────
+for need in docker kind kubectl helm git jq curl go make; do command -v "${need}" >/dev/null 2>&1 || refuse "${need} is not on PATH"; done
+for d in ${QUAL_DEVICES:-/dev/kvm /dev/vhost-vsock /dev/vhost-net}; do [[ -c "${d}" ]] || refuse "${d} is not a character device"; done
+[[ "$(docker info -f '{{.Name}}')" == "$(uname -n)" ]] || refuse "the docker daemon is in another VM (its name is not $(uname -n)): it cannot pass /dev/kvm through"
+ver_ge() { [[ "$(printf '%s\n%s\n' "${1#v}" "${2#v}" | sort -V | head -n1)" == "${2#v}" ]]; }
+SHA="$(git rev-parse HEAD)"; SHA12="${SHA:0:12}"
+NAME="wardyn-sandbox-qual-${SHA:0:8}"
+[[ "${NAME}" =~ ^wardyn-sandbox-qual-[0-9a-f]{8}$ ]] || refuse "the cluster name ${NAME} is not wardyn-sandbox-qual-<8 hex>"
+# kubectl is asked for its client version only, and still carries the kubeconfig and context flags.
+KIND_V="$(kind version | awk '{print $2}')"
+KUBECTL_V="$(kubectl --kubeconfig "${ADMIN_KC}" --context "kind-${NAME}" version --client -o json | jq -r .clientVersion.gitVersion)"
+HELM_V="$(helm version --template '{{.Version}}')"
+DOCKER_V="$(docker version -f '{{.Server.Version}}')"
+ver_ge "${KIND_V}" v0.23.0 || refuse "kind ${KIND_V} is older than v0.23.0"
+ver_ge "${KUBECTL_V}" v1.30 || refuse "kubectl ${KUBECTL_V} is older than v1.30"
+ver_ge "${HELM_V}" v3.8 || refuse "helm ${HELM_V} is older than v3.8 (OCI charts)"
+nested=""
+for m in kvm_intel kvm_amd; do
+  [[ -r "/sys/module/${m}/parameters/nested" ]] && nested="${nested}${m} nested=$(cat "/sys/module/${m}/parameters/nested") "
+done
+
+# ── 4. head and name ─────────────────────────────────────────────────────────
+[[ -z "$(git status --porcelain)" ]] || refuse "the worktree is not clean (git status --porcelain is not empty)"
+TREE="$(git rev-parse 'HEAD^{tree}')"
+if kind get clusters 2>/dev/null | grep -qxF "${NAME}" || [[ -n "$(docker ps -aq --filter "label=io.x-k8s.kind.cluster=${NAME}")" ]]; then
+  printf 'qual: REFUSED: a cluster or container named %s exists from an earlier run; this run never reuses or deletes it.\nqual: delete it by hand: kind delete cluster --name %s --kubeconfig %s\n' \
+    "${NAME}" "${NAME}" "${ADMIN_KC}" >&2
+  keep_state=1; exit 2
+fi
+BUNDLE="${QUAL_EVIDENCE_DIR:-${ROOT}/local/evidence/agent-sandbox-qual/${SHA}-$(date -u +%Y%m%dT%H%M%SZ)}"
+mkdir -p "${BUNDLE}/versions" || refuse "cannot make ${BUNDLE}"
+NODES=("${NAME}-control-plane" "${NAME}-worker" "${NAME}-worker2")
+PROXY_IMG="wardyn/wardyn-proxy:qual-${SHA12}" CONF_IMG="wardyn/conformance-agent:qual-${SHA12}" CC_IMG="wardyn/agent-claude-code:qual-${SHA12}"
+printf 'sha=%s\ntree=%s\n' "${SHA}" "${TREE}" >"${BUNDLE}/head.txt"
+{
+  printf 'kind=%s\nkubectl=%s\nhelm=%s\ndocker=%s\nkernel=%s\nnested=%s\n' "${KIND_V}" "${KUBECTL_V}" "${HELM_V}" "${DOCKER_V}" "$(uname -r)" "${nested:-unknown}"
+  printf 'devices=%s\n' "${QUAL_DEVICES:-/dev/kvm /dev/vhost-vsock /dev/vhost-net}"
+} >"${BUNDLE}/host.txt"
+printf 'kind\tnamespace\tname\tuid\n' >"${BUNDLE}/created.tsv"
+
+# ── pins, read from the workflows (never edited here) ────────────────────────
+job_block() { awk -v j="  $2:" '$0 == j {on=1; next} on && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ {exit} on' "$1"; }
+# one <text> <regex with one capture group>: the capture of the one line of $BLOCK that matches, else an error.
+one() {
+  local n
+  n="$(grep -cE -- "$2" <<<"${BLOCK}")"
+  [[ "${n}" == 1 ]] || { echo "qual: REFUSED: expected exactly one ${1} in ${BLOCK_FROM}, found ${n}" >&2; return 1; }
+  # The match becomes its own line (the capture) between what came before and after it on the line.
+  sed -nE "s#$2#\n\1\n#p" <<<"${BLOCK}" | sed -n 2p
+}
+JOB="conformance-k8s-agent-sandbox"
+BLOCK="$(job_block "${CI}" "${JOB}")" BLOCK_FROM="${CI} job ${JOB}"
+[[ -n "${BLOCK}" ]] || refuse "${CI} has no job ${JOB}"
+SP='[[:space:]]'
+CONTROLLER_IMAGE="$(one 'AGENT_SANDBOX_CONTROLLER_IMAGE pin' "^${SP}+AGENT_SANDBOX_CONTROLLER_IMAGE:${SP}+([^[:space:]]+)${SP}*\$")" || exit 2
+NODE_IMAGE="$(one 'node_image pin' "^${SP}+node_image:${SP}+([^[:space:]]+)${SP}*\$")" || exit 2
+CALICO_URL="$(one 'Calico manifest' "kubectl apply -f (https://raw\.githubusercontent\.com/projectcalico/calico/v[0-9.]+/manifests/calico\.yaml)")" || exit 2
+SUITE_TIMEOUT="$(one 'CONFORMANCE_K8S_TIMEOUT' "make test-conformance-k8s CONFORMANCE_K8S_TIMEOUT=([0-9]+m)")" || exit 2
+MOVE_TIMEOUT="$(one 'move step -timeout' "go test -tags k8s -json -timeout ([0-9hms]+) -run '\^\(TestMoveState_K8sExportImport")" || exit 2
+[[ "$(grep -cE "^      - name: Fetch agent-sandbox v[0-9.]+ " <<<"${BLOCK}")" == 1 ]] || refuse "${BLOCK_FROM}: expected exactly one Fetch agent-sandbox step"
+BLOCK="$(awk '/^      - name: Fetch agent-sandbox v[0-9.]+ /{on=1; next} on && /^      - name:/{exit} on' <<<"${BLOCK}")" BLOCK_FROM="the Fetch agent-sandbox step of ${CI}"
+AS_URL="$(one 'url' "^${SP}+url:${SP}+(https://[^[:space:]]+/sandbox\.yaml)${SP}*\$")" || exit 2
+AS_SHA256="$(one 'sha256' "^${SP}+sha256:${SP}+([0-9a-f]{64})${SP}*\$")" || exit 2
+AS_VERSION="$(sed -nE 's|.*/download/(v[0-9.]+)/sandbox\.yaml|\1|p' <<<"${AS_URL}")"
+[[ -n "${AS_VERSION}" ]] || refuse "no version in ${AS_URL}"
+BLOCK="$(job_block "${NIGHTLY}" gvisor-cc2-live)" BLOCK_FROM="${NIGHTLY} job gvisor-cc2-live"
+RUNSC_RELEASE="$(one 'RUNSC_RELEASE' "^${SP}+RUNSC_RELEASE:${SP}+\"([0-9]+)\"${SP}*\$")" || exit 2
+RUNSC_SHA512="$(one 'RUNSC_SHA512' "^${SP}+RUNSC_SHA512:${SP}+([0-9a-f]{128})${SP}*\$")" || exit 2
+# MUST MATCH ci.yml conformance-k8s-agent-sandbox: the sha512 published at
+# https://storage.googleapis.com/gvisor/releases/release/<RUNSC_RELEASE>/x86_64/containerd-shim-runsc-v1.sha512
+RUNSC_SHIM_SHA512="03db6ad270bf0500bca64a4a664faa09b996b06992846d37c8224c2c21bcfe9234a5f3b3a0edd7b68bd39d28f69b303bc23f8179dc511923278296e90ec9b38d"
+# kata-deploy: a released chart, by version and by the digest of its OCI manifest (read from the registry).
+KATA_CHART="oci://ghcr.io/kata-containers/kata-deploy-charts/kata-deploy" KATA_VERSION="3.32.0"
+KATA_DIGEST="sha256:1dd6588beb6fc76dbdc429c4b4c2e316971630a6486ff91ae585b92ea5410c2d"
+# MUST MATCH ci.yml conformance-k8s-agent-sandbox, step "Install the chart's agent-sandbox admission policies".
+CHART_VALUES=(--set auth.adminToken.secretRef.name=wardyn-auth --set secrets.ageKeyFromSecret=true
+  --set serviceAccount.automount=true --set k8s.enabled=true --set "k8s.proxyImage=${PROXY_IMG}")
+{
+  printf 'controller_image=%s\nnode_image=%s\ncalico_url=%s\nsuite_timeout=%s\nmove_timeout=%s\n' "${CONTROLLER_IMAGE}" "${NODE_IMAGE}" "${CALICO_URL}" "${SUITE_TIMEOUT}" "${MOVE_TIMEOUT}"
+  printf 'agent_sandbox_url=%s\nagent_sandbox_sha256=%s\nrunsc_release=%s\nrunsc_sha512=%s\nrunsc_shim_sha512=%s\n' "${AS_URL}" "${AS_SHA256}" "${RUNSC_RELEASE}" "${RUNSC_SHA512}" "${RUNSC_SHIM_SHA512}"
+  printf 'kata_chart=%s\nkata_version=%s\nkata_digest=%s\n' "${KATA_CHART}" "${KATA_VERSION}" "${KATA_DIGEST}"
+} >"${BUNDLE}/pins.txt"
+TESTS_SENTINEL_EXTRA="TestAgentSandboxRuntimeIsReal"
+MOVE_CASES=(TestMoveState_K8sExportImport TestMoveImport_WritesOnlyBeneathRoots TestMoveImport_ProxyPolicyDenyAllUntilRevive)
+CONF_PKG="github.com/cjohnstoniv/wardyn/test/conformance" MOVE_PKG="github.com/cjohnstoniv/wardyn/internal/runner/k8s"
+
+# ── 5. compile and build first, so the compile peak and the cluster never overlap ─
+export GOFLAGS="${GOFLAGS:--p=1}" GOGC="${GOGC:-50}" GOMAXPROCS="${GOMAXPROCS:-8}"
+say "compiling the k8s test binaries (no tests run)"
+go test -tags k8s -count=1 -timeout "${SUITE_TIMEOUT}" -run '^$' ./test/conformance/ ./internal/runner/k8s/ || refuse "the k8s test packages do not compile"
+# The images are built at this head, tagged with it, and their ids recorded.
+say "building the three images at ${SHA12}"
+built_tags+=("${PROXY_IMG}" "${CONF_IMG}" "${CC_IMG}")
+( export WARDYN_BUILD_GOMODCACHE="$(go env GOMODCACHE)"
+  # shellcheck source=scripts/lib/image-build.sh
+  . scripts/lib/image-build.sh
+  wardyn_go_image_build -f deploy/compose/Dockerfile.proxy -t "${PROXY_IMG}" . ) || refuse "the proxy image did not build"
+make build-conformance-agent-image "CONFORMANCE_AGENT_IMAGE=${CONF_IMG}" || refuse "the conformance agent image did not build"
+docker build -f deploy/images/claude-code/Dockerfile -t "${CC_IMG}" . || refuse "the claude-code image did not build"
+IMAGES=("${PROXY_IMG}" "${CONF_IMG}" "${CC_IMG}")
+declare -A IMG_ID
+for i in "${IMAGES[@]}"; do IMG_ID[$i]="$(docker image inspect -f '{{.Id}}' "${i}")"; done
+check_resources
+
+# ── 14. watchdog ─────────────────────────────────────────────────────────────
+start_watchdog() {
+  local abort_kb=$((ABORT_GB * 1048576)) every="${QUAL_WATCH_SECS:-10}"
+  (
+    while sleep "${every}"; do
+      kb="$(awk '/^MemAvailable:/{print $2}' "${MEMINFO}")"
+      if [[ -n "${kb}" ]] && ((kb < abort_kb)); then
+        echo aborted >"${STATE}/aborted"
+        if [[ -s "${STATE}/pgid" ]]; then
+          pg="$(cat "${STATE}/pgid")"
+          kill -TERM -- "-${pg}" 2>/dev/null; sleep 5; kill -KILL -- "-${pg}" 2>/dev/null
+        fi
+        exit 0
+      fi
+    done
+  ) &
+  WATCH_PID=$!
+}
+# run_pass <stdout file> <cmd...>: runs the command in its own process group, recorded for the watchdog.
+run_pass() {
+  local out=$1; shift
+  setsid bash -c 'echo "$$" >"$1"; shift; exec "$@"' _ "${STATE}/pgid" "$@" >"${out}" 2>"${out}.err" &
+  PASS_PID=$!
+  wait "${PASS_PID}"; PASS_RC=$?
+  rm -f "${STATE}/pgid"
+  if [[ -e "${STATE}/aborted" ]]; then
+    echo ABORTED-MEMORY >"${BUNDLE}/RESULT"
+    echo "qual: the memory watchdog stopped the pass (available memory fell below ${ABORT_GB} GB)" >&2
+    exit 1
+  fi
+}
+
+# ── 7. the context guard ─────────────────────────────────────────────────────
+guard() {
+  local cur server port
+  cur="$(kubectl --kubeconfig "${ADMIN_KC}" --context "kind-${NAME}" config current-context 2>/dev/null)"
+  [[ "${cur}" == "kind-${NAME}" ]] || { echo "qual: context guard: the current context is '${cur}', not kind-${NAME}" >&2; return 1; }
+  server="$(kubectl --kubeconfig "${ADMIN_KC}" --context "kind-${NAME}" config view --minify -o 'jsonpath={.clusters[0].cluster.server}' 2>/dev/null)"
+  port="$(docker port "${NAME}-control-plane" 6443/tcp | head -n1 | sed 's/.*://')"
+  [[ -n "${port}" && "${server}" == "https://127.0.0.1:${port}" ]] || { echo "qual: context guard: the server is '${server}', not https://127.0.0.1:${port:-?}" >&2; return 1; }
+  : >"${STATE}/guard.ok"
+}
+K() {
+  [[ -e "${STATE}/guard.ok" ]] || guard || return 97
+  kubectl --kubeconfig "${ADMIN_KC}" --context "kind-${NAME}" "$@"
+}
+H() { helm --kubeconfig "${ADMIN_KC}" --kube-context "kind-${NAME}" "$@"; }
+# create_obj <what> <kubectl create args...>: create-only, and each created object goes into created.tsv.
+create_obj() {
+  local what=$1 out err="${STATE}/create.err"; shift
+  if ! out="$(K create "$@" -o json 2>"${err}")"; then
+    if grep -q 'AlreadyExists' "${err}"; then
+      refuse "${what}: $(grep -m1 -o '"[^"]*" already exists' "${err}") already exists (the line is: $(head -n1 "${err}")); create-only, so nothing more was changed"
+    fi
+    refuse "${what}: kubectl create failed: $(head -n3 "${err}")"
+  fi
+  jq -r '(if .kind == "List" then .items[] else . end) | [.kind, (.metadata.namespace // "-"), .metadata.name, .metadata.uid] | @tsv' <<<"${out}" >>"${BUNDLE}/created.tsv"
+}
+step_row() { printf 'Step\t-\t%s\t%s\n' "$1" "$2" >>"${BUNDLE}/created.tsv"; }
+wait_until() { # <seconds> <description> <cmd...>
+  local limit=$1 what=$2 start=${SECONDS}; shift 2
+  until "$@"; do
+    ((SECONDS - start < limit)) || return 1
+    sleep "${POLL}"
+  done
+}
+
+# ── 6. create ────────────────────────────────────────────────────────────────
+cat >"${STATE}/kind.yaml" <<YAML
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+networking:
+  disableDefaultCNI: true
+nodes:
+  - role: control-plane
+    image: ${NODE_IMAGE}
+  - role: worker
+    image: ${NODE_IMAGE}
+  - role: worker
+    image: ${NODE_IMAGE}
+    extraMounts:
+      - {hostPath: /dev/kvm, containerPath: /dev/kvm}
+      - {hostPath: /dev/vhost-vsock, containerPath: /dev/vhost-vsock}
+      - {hostPath: /dev/vhost-net, containerPath: /dev/vhost-net}
+YAML
+say "creating ${NAME}"
+kind create cluster --name "${NAME}" --config "${STATE}/kind.yaml" --kubeconfig "${ADMIN_KC}" --wait 180s || { created=1; refuse "kind could not create ${NAME}"; }
+created=1
+LEDGER_IDS="$(docker ps -q --no-trunc --filter "label=io.x-k8s.kind.cluster=${NAME}" | sort)"
+[[ -n "${LEDGER_IDS}" ]] || refuse "no container carries the label of ${NAME}; teardown will refuse to delete it"
+while read -r id; do printf 'KindNode\t-\t%s\t%s\n' "${NAME}" "${id}" >>"${BUNDLE}/created.tsv"; done <<<"${LEDGER_IDS}"
+start_watchdog
+guard || refuse "the context guard failed"
+
+# ── 8. create-only installs ──────────────────────────────────────────────────
+say "Calico"
+create_obj "Calico" -f "${CALICO_URL}"
+K -n kube-system rollout status daemonset/calico-node --timeout=180s || refuse "calico-node did not roll out"
+K -n kube-system rollout status deployment/calico-kube-controllers --timeout=180s || refuse "calico-kube-controllers did not roll out"
+K wait --for=condition=Ready nodes --all --timeout=180s || refuse "the nodes are not Ready"
+
+say "node prep: gVisor on ${NAME}-worker"
+K label node "${NAME}-worker" wardyn.dev/runtime=gvisor || refuse "cannot label ${NAME}-worker"
+for f in runsc containerd-shim-runsc-v1; do
+  curl -fsSL --proto '=https' -o "${STATE}/dl/${f}" "https://storage.googleapis.com/gvisor/releases/release/${RUNSC_RELEASE}/x86_64/${f}" || refuse "cannot download ${f}"
+  want="${RUNSC_SHA512}"; [[ "${f}" == runsc ]] || want="${RUNSC_SHIM_SHA512}"
+  (cd "${STATE}/dl" && echo "${want}  ${f}" | sha512sum -c -) || refuse "${f} does not match its pinned sha512"
+  docker cp "${STATE}/dl/${f}" "${NAME}-worker:/usr/local/bin/${f}" || refuse "cannot copy ${f} to ${NAME}-worker"
+  docker exec "${NAME}-worker" chmod 0755 "/usr/local/bin/${f}" || refuse "cannot chmod ${f}"
+done
+cv="$(docker exec "${NAME}-worker" containerd --version)"; say "${NAME}-worker runs: ${cv}"
+# containerd 2.x names the CRI runtime plugin differently from 1.x.
+if [[ "${cv}" =~ containerd[^0-9]*v?2\. ]]; then crit="plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runsc"; else crit="plugins.\"io.containerd.grpc.v1.cri\".containerd.runtimes.runsc"; fi
+printf '\n[%s]\n  runtime_type = "io.containerd.runsc.v1"\n' "${crit}" | docker exec -i "${NAME}-worker" sh -c 'cat >>/etc/containerd/config.toml' || refuse "cannot extend containerd's config on ${NAME}-worker"
+docker exec "${NAME}-worker" systemctl restart containerd || refuse "containerd did not restart on ${NAME}-worker"
+K wait --for=condition=Ready "node/${NAME}-worker" --timeout=120s || refuse "${NAME}-worker is not Ready after the containerd restart"
+K label node "${NAME}-worker2" pool=isolated || refuse "cannot label ${NAME}-worker2"
+step_row "runsc-install" "${RUNSC_RELEASE}"
+
+say "kata-deploy ${KATA_VERSION}"
+cat >"${STATE}/kata-values.yaml" <<YAML
+shims:
+  disableAll: true
+  qemu:
+    enabled: true
+    dropIn: |
+      [hypervisor.qemu]
+      default_memory = 512
+      default_vcpus = 1
+nodeSelector:
+  pool: isolated
+snapshotter:
+  setup: []
+YAML
+pulled="$(helm pull "${KATA_CHART}" --version "${KATA_VERSION}" --destination "${STATE}/dl")" || refuse "cannot pull the kata-deploy chart"
+[[ "$(sed -n 's/^Digest: //p' <<<"${pulled}")" == "${KATA_DIGEST}" ]] || refuse "the kata-deploy chart ${KATA_VERSION} is not the pinned digest ${KATA_DIGEST}: ${pulled}"
+H install kata-deploy "${STATE}/dl/kata-deploy-${KATA_VERSION}.tgz" -n kube-system -f "${STATE}/kata-values.yaml" || refuse "helm install of kata-deploy failed"
+step_row "kata-deploy-${KATA_VERSION}" "${KATA_DIGEST}"
+manifest="$(H get manifest kata-deploy -n kube-system)" || refuse "cannot read the kata-deploy manifest"
+K get -f - -o json <<<"${manifest}" | jq -r '.items[] | [.kind, (.metadata.namespace // "-"), .metadata.name, .metadata.uid] | @tsv' >>"${BUNDLE}/created.tsv"
+kata_labelled() { [[ "$(K get node "${NAME}-worker2" -o 'jsonpath={.metadata.labels.katacontainers\.io/kata-runtime}')" == true ]]; }
+wait_until 900 "kata-deploy" kata_labelled || refuse "${NAME}-worker2 never got katacontainers.io/kata-runtime=true"
+K taint node "${NAME}-worker2" isolated=true:NoSchedule || refuse "cannot taint ${NAME}-worker2"
+
+create_obj "RuntimeClass wardyn-qual-gvisor" -f - <<YAML
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata: {name: wardyn-qual-gvisor}
+handler: runsc
+overhead: {podFixed: {cpu: 50m, memory: 64Mi}}
+scheduling: {nodeSelector: {wardyn.dev/runtime: gvisor}}
+YAML
+create_obj "RuntimeClass wardyn-qual-kata" -f - <<YAML
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata: {name: wardyn-qual-kata}
+handler: kata-qemu
+overhead: {podFixed: {cpu: 250m, memory: 160Mi}}
+scheduling:
+  nodeSelector: {pool: isolated}
+  tolerations:
+    - {key: isolated, operator: Equal, value: "true", effect: NoSchedule}
+YAML
+
+say "agent-sandbox controller ${AS_VERSION}"
+curl -fsSL --proto '=https' -o "${STATE}/dl/sandbox.yaml" "${AS_URL}" || refuse "cannot download ${AS_URL}"
+(cd "${STATE}/dl" && echo "${AS_SHA256}  sandbox.yaml" | sha256sum -c -) || refuse "sandbox.yaml does not match its pinned sha256"
+# MUST MATCH ci.yml conformance-k8s-agent-sandbox, step "Pin the agent-sandbox controller by digest".
+tagged="registry.k8s.io/agent-sandbox/agent-sandbox-controller:${AS_VERSION}"
+[[ "$(grep -cF "image: ${tagged}" "${STATE}/dl/sandbox.yaml")" == 1 ]] || refuse "expected exactly one '${tagged}' image line in sandbox.yaml"
+sed -i "s|image: ${tagged}\$|image: ${CONTROLLER_IMAGE}|" "${STATE}/dl/sandbox.yaml"
+imgs="$(grep -E '^[[:space:]]*(- )?image:[[:space:]]*[^[:space:]]' "${STATE}/dl/sandbox.yaml")"
+if grep -v '@sha256:[0-9a-f]\{64\}$' <<<"${imgs}"; then refuse "an image above is not pinned by digest"; fi
+grep -qF "image: ${CONTROLLER_IMAGE}" "${STATE}/dl/sandbox.yaml" || refuse "the controller digest is not in sandbox.yaml"
+create_obj "agent-sandbox controller" -f "${STATE}/dl/sandbox.yaml"
+step_row "controller-install" "${CONTROLLER_IMAGE}"
+K -n agent-sandbox-system rollout status deployment/agent-sandbox-controller --timeout=180s || refuse "the agent-sandbox controller did not roll out"
+got="$(K -n agent-sandbox-system get deployment agent-sandbox-controller -o 'jsonpath={.spec.template.spec.containers[0].image}')"
+[[ "${got}" == "${CONTROLLER_IMAGE}" ]] || refuse "the controller runs ${got}"
+
+# MUST MATCH ci.yml conformance-k8s-agent-sandbox, step "Label a PSS-restricted namespace for runs".
+create_obj "namespace ${NS}" -f - <<YAML
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ${NS}
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v1.30
+YAML
+# MUST MATCH ci.yml conformance-k8s-agent-sandbox, step "Install the chart's agent-sandbox admission policies".
+policies="$(helm template wardyn deploy/helm/wardyn -n wardyn "${CHART_VALUES[@]}" --set serviceAccount.name=wardynd \
+  --show-only templates/agent-sandbox-policy.yaml --show-only templates/agent-sandbox-keep-policy.yaml)" || refuse "helm template of the policies failed"
+grep -qF "system:serviceaccount:wardyn:wardynd" <<<"${policies}" || refuse "the rendered policies do not name wardyn/wardynd"
+grep -qF "system:serviceaccount:agent-sandbox-system:agent-sandbox-controller" <<<"${policies}" || refuse "the rendered policies do not name the controller"
+create_obj "admission policies" -f - <<<"${policies}"
+while IFS=$'\t' read -r kind _ pname _; do
+  [[ "${kind}" == ValidatingAdmissionPolicy ]] || continue
+  observed() { [[ "$(K get validatingadmissionpolicy "${pname}" -o 'jsonpath={.status.observedGeneration}')" == 1 ]]; }
+  wait_until 60 "policy ${pname}" observed || refuse "policy ${pname} was not observed"
+  warn="$(K get validatingadmissionpolicy "${pname}" -o 'jsonpath={.status.typeChecking.expressionWarnings}')"
+  [[ -z "${warn}" ]] || refuse "policy ${pname} is not type-checked clean: ${warn}"
+done < <(tail -n +2 "${BUNDLE}/created.tsv")
+# MUST MATCH ci.yml conformance-k8s-agent-sandbox, step "Authenticate the suite as wardyn/wardynd".
+create_obj "namespace wardyn" namespace wardyn
+create_obj "serviceaccount wardynd" serviceaccount wardynd -n wardyn
+create_obj "clusterrolebinding wardyn-conformance-wardynd" clusterrolebinding wardyn-conformance-wardynd --clusterrole=cluster-admin --serviceaccount=wardyn:wardynd
+token="$(K -n wardyn create token wardynd --duration=2h)" || refuse "cannot make the wardynd token"
+base="$(K config view --raw --minify --flatten -o json)" || refuse "cannot read the cluster's connection"
+jq --arg t "${token}" '.users = [{name: "wardynd", user: {token: $t}}] | .contexts[0].context.user = "wardynd"' <<<"${base}" >"${SUITE_KC}" && chmod 600 "${SUITE_KC}"
+jq -r '.clusters[0].cluster["certificate-authority-data"]' <<<"${base}" | base64 -d >"${STATE}/ca.pem"
+server="$(jq -r '.clusters[0].cluster.server' <<<"${base}")"
+who="$(curl -fsS --cacert "${STATE}/ca.pem" -H "Authorization: Bearer ${token}" -H 'Content-Type: application/json' -X POST \
+  "${server}/apis/authentication.k8s.io/v1/selfsubjectreviews" -d '{"apiVersion":"authentication.k8s.io/v1","kind":"SelfSubjectReview"}' | jq -r .status.userInfo.username)"
+[[ "${who}" == system:serviceaccount:wardyn:wardynd ]] || refuse "the suite would run as '${who}'"
+
+# ── 10 (second half). load the images; every node must hold the id docker has ─
+say "loading the images"
+kind load docker-image "${IMAGES[@]}" --name "${NAME}" || refuse "kind load failed"
+printf 'image\ttag\tdocker_id' >"${BUNDLE}/images.tsv"; for n in "${NODES[@]}"; do printf '\tcrictl:%s' "${n}" >>"${BUNDLE}/images.tsv"; done; echo >>"${BUNDLE}/images.tsv"
+for i in "${IMAGES[@]}"; do
+  printf '%s\t%s\t%s' "${i%%:*}" "${i#*:}" "${IMG_ID[$i]}" >>"${BUNDLE}/images.tsv"
+  for n in "${NODES[@]}"; do
+    cid="$(docker exec "${n}" crictl inspecti -o json "${i}" | jq -r .status.id)"
+    printf '\t%s' "${cid}" >>"${BUNDLE}/images.tsv"
+    [[ "${cid}" == "${IMG_ID[$i]}" ]] || { docker info -f '{{.DriverStatus}}' >&2; refuse "${n} holds ${i} as ${cid}, docker has ${IMG_ID[$i]}"; }
+  done
+  echo >>"${BUNDLE}/images.tsv"
+done
+
+# ── 9. runtime proofs ────────────────────────────────────────────────────────
+proof_pod() { # <name> <runtimeclass>  <command...>
+  local pname=$1 rc=$2; shift 2
+  create_obj "proof pod ${pname}" -f - <<YAML
+apiVersion: v1
+kind: Pod
+metadata: {name: ${pname}, namespace: default}
+spec:
+  runtimeClassName: ${rc}
+  restartPolicy: Never
+  containers:
+    - {name: proof, image: "${CONF_IMG}", imagePullPolicy: Never, command: [$(printf '"%s", ' "$@" | sed 's/, $//')]}
+YAML
+}
+pod_done() { local ph; ph="$(K -n default get pod "$1" -o 'jsonpath={.status.phase}')"; [[ "${ph}" == Succeeded || "${ph}" == Failed ]]; }
+say "gVisor proof"
+proof_pod qual-gvisor-proof wardyn-qual-gvisor dmesg
+wait_until "${POD_WAIT}" gvisor-proof pod_done qual-gvisor-proof || refuse "the gVisor proof pod did not finish; see ${BUNDLE}/gvisor-proof.log"
+K -n default logs qual-gvisor-proof >"${BUNDLE}/gvisor-proof.log" 2>&1
+grep -q gVisor "${BUNDLE}/gvisor-proof.log" || refuse "dmesg under wardyn-qual-gvisor does not say gVisor"
+say "Kata proof"
+proof_pod qual-kata-proof wardyn-qual-kata uname -r
+if wait_until "${POD_WAIT}" kata-proof pod_done qual-kata-proof; then
+  K -n default logs qual-kata-proof >"${BUNDLE}/kata-proof.log" 2>&1
+  nodek="$(K get node "${NAME}-worker2" -o 'jsonpath={.status.nodeInfo.kernelVersion}')"
+  guestk="$(tr -d '[:space:]' <"${BUNDLE}/kata-proof.log")"
+  { [[ -n "${guestk}" && "${guestk}" != "${nodek}" ]] || refuse "the Kata pod's kernel (${guestk}) is the node's (${nodek}): it did not run in a VM"; }
+else
+  K -n default get events -o json >"${BUNDLE}/kata-proof-events.json" 2>&1
+  K -n default describe pod qual-kata-proof >"${BUNDLE}/kata-proof-describe.txt" 2>&1
+  K -n kube-system logs daemonset/kata-deploy --tail=300 >"${BUNDLE}/kata-deploy.log" 2>&1
+  # The pod's own sandbox failed with a VM, hypervisor or KVM message: the VM does not boot on this host.
+  if jq -r '.items[] | select(.reason == "FailedCreatePodSandBox" or .reason == "Failed") | .message' "${BUNDLE}/kata-proof-events.json" 2>/dev/null \
+    | grep -qiE 'qemu|hypervisor|vsock|kvm|boot|shim|vm '; then
+    outcome_b=1; say "outcome B: the Kata VM did not boot; the CC2 pass is kept and CC3 is skipped"
+  else
+    refuse "the Kata proof pod did not start, and its events do not show a VM boot failure (see ${BUNDLE}/kata-proof-events.json)"
+  fi
+fi
+
+# ── 13 (part). cluster and versions, while the cluster is up ─────────────────
+{
+  for n in "${NODES[@]}"; do echo "node: ${n}"; done
+  echo '--- kubectl version'; K version -o json
+  echo '--- nodes'; K get nodes -o json | jq '.items[] | {name: .metadata.name, nodeInfo: .status.nodeInfo, labels: .metadata.labels, taints: .spec.taints}'
+  echo '--- runtimeclasses'; K get runtimeclass wardyn-qual-gvisor wardyn-qual-kata -o yaml
+  echo '--- kata-deploy'; echo "chart=${KATA_CHART} version=${KATA_VERSION} digest=${KATA_DIGEST}"
+  echo '--- controller'; K -n agent-sandbox-system get deployment agent-sandbox-controller -o 'jsonpath={.spec.template.spec.containers[0].image}'; echo
+} >"${BUNDLE}/cluster.txt" 2>&1
+kind version >"${BUNDLE}/versions/kind-version.txt" 2>&1
+K version -o json >"${BUNDLE}/versions/kubectl-version.json" 2>&1
+docker exec "${NAME}-worker" runsc --version >"${BUNDLE}/versions/runsc-version.txt" 2>&1
+H list --all-namespaces -o json >"${BUNDLE}/versions/helm-list.json" 2>&1
+docker exec "${NAME}-worker2" /opt/kata/bin/kata-runtime --version >"${BUNDLE}/versions/kata-runtime-version.txt" 2>&1 || true
+
+# ── bundle predicates (over the raw files) ────────────────────────────
+add_fail() { local f; for f in "${fails[@]:-}"; do [[ "${f}" != "$1" ]] || return 0; done; fails+=("$1"); }
+json_ok() { [[ -s "$1" ]] && jq -c . "$1" >/dev/null 2>&1; }
+passed_of() { jq -r 'select(.Action == "pass" and .Test != null) | [.Package, .Test] | @tsv' "$1" 2>/dev/null; }
+evidence_lines() { jq -r 'select(.Output != null) | .Output' "$1" 2>/dev/null | sed -n 's/.*runtime evidence: //p'; }
+ev() { tr ' ' '\n' <<<"$2" | sed -n "s/^$1=//p" | head -n1; }
+
+verify_pass() { # <CLASS> <runtimeclass> <class label>
+  local class=$1 rcname=$2 dir="${BUNDLE}/$1" names name list line
+  local suite="${dir}/suite/test-output.json" move="${dir}/move/test-output.json"
+  : >"${dir}/sentinel.txt"
+  json_ok "${suite}" || add_fail "${class} suite/test-output.json is missing or does not parse"
+  json_ok "${move}" || add_fail "${class} move/test-output.json is missing or does not parse"
+  if names="$(bash scripts/agent-sandbox-class-check.sh --sentinels 2>"${dir}/sentinels.err")" && [[ -n "${names}" ]]; then
+    list="$(passed_of "${suite}")"; local movelist; movelist="$(passed_of "${move}")"
+    for name in ${names} "${TESTS_SENTINEL_EXTRA}"; do
+      if grep -qxF "${CONF_PKG}"$'\t'"${name}" <<<"${list}"; then echo "pass ${name}" >>"${dir}/sentinel.txt"
+      else echo "NOT-PASS ${name}" >>"${dir}/sentinel.txt"; add_fail "${class}: ${name} did not pass in the suite"; fi
+    done
+    for name in "${MOVE_CASES[@]}"; do
+      if grep -qxF "${MOVE_PKG}"$'\t'"${name}" <<<"${movelist}"; then echo "pass ${name}" >>"${dir}/sentinel.txt"
+      else echo "NOT-PASS ${name}" >>"${dir}/sentinel.txt"; add_fail "${class}: ${name} did not pass"; fi
+    done
+  else
+    echo "sentinel list unreadable" >>"${dir}/sentinel.txt"; add_fail "sentinel list unreadable"
+  fi
+  evidence_lines "${suite}" | grep "^class=${class} " >"${dir}/runtime-evidence.txt"
+  line="$(head -n1 "${dir}/runtime-evidence.txt")"
+  if [[ -z "${line}" ]]; then add_fail "${class}: no runtime evidence line in the suite output"
+  else
+    local handler marker gk nk owner rc node
+    handler="$(ev handler "${line}")" marker="$(ev marker "${line}")" gk="$(ev guest_kernel "${line}")" nk="$(ev node_kernel "${line}")"
+    owner="$(ev owner "${line}")" rc="$(ev runtimeclass "${line}")" node="$(ev node "${line}")"
+    [[ "${gk}" != "${nk}" && -n "${gk}" ]] || add_fail "${class}: guest kernel equals the node kernel"
+    [[ "${owner}" == Sandbox ]] || add_fail "${class}: runtime evidence owner is '${owner}'"
+    [[ "${rc}" == "${rcname}" ]] || add_fail "${class}: runtime evidence runtimeclass is '${rc}'"
+    if [[ "${class}" == CC2 ]]; then
+      [[ "${handler}" == runsc* && "${marker}" == gVisor ]] || add_fail "CC2: handler '${handler}' or marker '${marker}' is not runsc and gVisor"
+    else
+      [[ "${handler}" == kata* && "${marker}" == none && "${node}" == "${NAME}-worker2" ]] || add_fail "CC3: handler '${handler}', marker '${marker}' or node '${node}' is not kata, none and ${NAME}-worker2"
+    fi
+  fi
+  bash scripts/agent-sandbox-class-check.sh "${suite}" "${class}" "${rcname}" >"${dir}/class-evidence.txt" 2>&1 \
+    || add_fail "${class}: the class check failed (see ${class}/class-evidence.txt)"
+  if [[ "${class}" == CC3 ]]; then
+    grep -qxF "${CONF_PKG}"$'\t'"TestConformanceK8sIsolatedPool" <<<"$(passed_of "${suite}")" \
+      && echo "TestConformanceK8sIsolatedPool pass: scheduling proof only" >>"${dir}/sentinel.txt" \
+      || add_fail "CC3: TestConformanceK8sIsolatedPool did not pass"
+    if json_ok "${dir}/kata/test-output.json" && grep -qxF "${CONF_PKG}"$'\t'"TestConformanceK8sKata" <<<"$(passed_of "${dir}/kata/test-output.json")"; then
+      echo "TestConformanceK8sKata pass: cluster qualification only" >>"${dir}/sentinel.txt"
+    else add_fail "CC3: CC3/kata/test-output.json is missing, does not parse, or TestConformanceK8sKata did not pass"; fi
+  fi
+}
+
+# ── 11. passes ───────────────────────────────────────────────────────────────
+pass_base() { # <CLASS> <runtimeclass>: the env of all three invocations, one word per line
+  printf '%s\n' WARDYN_TEST_K8S=1 WARDYN_TEST_K8S_AGENT_SANDBOX=1 "WARDYN_K8S_NAMESPACE=${NS}" "WARDYN_PROXY_IMAGE=${PROXY_IMG}" \
+    "WARDYN_TEST_K8S_AGENT_IMAGE=${CONF_IMG}" "WARDYN_TEST_REQUIRE_CLASS=$1" "WARDYN_TEST_K8S_RUNTIMECLASS=$2" "KUBECONFIG=${SUITE_KC}"
+  [[ "$1" != CC3 ]] || echo "WARDYN_TEST_K8S_ISOLATED_NODE=${NAME}-worker2"
+}
+do_pass() { # <CLASS> <runtimeclass>
+  local class=$1 rcname=$2 dir="${BUNDLE}/$1" base
+  mkdir -p "${dir}/suite" "${dir}/move"
+  rm -f "${STATE}/guard.ok"; guard || refuse "the context guard failed before ${class}"
+  mapfile -t base < <(pass_base "${class}" "${rcname}")
+  say "${class}: the conformance suite"
+  rm -rf test/reports/go/conformance-k8s
+  run_pass "${dir}/suite/make.log" env "${base[@]}" make test-conformance-k8s "CONFORMANCE_K8S_TIMEOUT=${SUITE_TIMEOUT}"
+  echo "make test-conformance-k8s rc=${PASS_RC}" >"${dir}/suite/rc.txt"
+  cp test/reports/go/conformance-k8s/test-output.json "${dir}/suite/test-output.json" 2>/dev/null
+  [[ "${PASS_RC}" == 0 ]] || add_fail "${class}: the suite exited ${PASS_RC}"
+  say "${class}: the move cases"
+  local mbase=("${base[@]/#WARDYN_TEST_K8S_AGENT_IMAGE=*/WARDYN_TEST_K8S_AGENT_IMAGE=${CC_IMG}}")
+  run_pass "${dir}/move/test-output.json" env "${mbase[@]}" go test -tags k8s -json -count=1 -timeout "${MOVE_TIMEOUT}" \
+    -run "^($(IFS='|'; echo "${MOVE_CASES[*]}"))\$" ./internal/runner/k8s/
+  echo "go test (move) rc=${PASS_RC}" >"${dir}/move/rc.txt"
+  [[ "${PASS_RC}" == 0 ]] || add_fail "${class}: the move cases exited ${PASS_RC}"
+  if [[ "${class}" == CC3 ]]; then
+    say "CC3: the Kata cluster qualification"
+    mkdir -p "${dir}/kata"
+    local kbase=() w
+    for w in "${base[@]}"; do [[ "${w}" == WARDYN_TEST_K8S_AGENT_SANDBOX=* ]] || kbase+=("${w}"); done
+    run_pass "${dir}/kata/test-output.json" env "${kbase[@]}" WARDYN_TEST_K8S_KATA_RUNTIMECLASS=wardyn-qual-kata \
+      go test -tags k8s -json -count=1 -run '^TestConformanceK8sKata$' ./test/conformance/
+    echo "go test (kata) rc=${PASS_RC}" >"${dir}/kata/rc.txt"
+    [[ "${PASS_RC}" == 0 ]] || add_fail "CC3: the Kata case exited ${PASS_RC}"
+  fi
+  verify_pass "${class}" "${rcname}"
+}
+do_pass CC2 wardyn-qual-gvisor
+[[ "${outcome_b}" == 1 ]] || do_pass CC3 wardyn-qual-kata
+check_resources_after() { local kb; kb="$(avail_kb)"; ((kb >= ABORT_GB * 1048576)) || { echo ABORTED-MEMORY >"${BUNDLE}/RESULT"; exit 1; }; }
+check_resources_after
+
+# ── 13. the bundle checks, then RESULT ───────────────────────────────────────
+rows="$(tail -n +2 "${BUNDLE}/images.tsv" | wc -l)"
+[[ "${rows}" == 3 ]] || add_fail "images.tsv has ${rows} rows, not 3"
+while IFS=$'\t' read -r img tag did rest; do
+  [[ -z "${img}" ]] && continue
+  [[ "${tag}" == "qual-${SHA12}" ]] || add_fail "images.tsv: ${img} is tagged ${tag}"
+  [[ "${did}" =~ ^sha256:[0-9a-f]{64}$ ]] || add_fail "images.tsv: ${img} has docker id '${did}'"
+  [[ "$(tr '\t' '\n' <<<"${rest}" | grep -cxF "${did}")" == "${#NODES[@]}" ]] || add_fail "images.tsv: ${img} is not the docker id on every node"
+done < <(tail -n +2 "${BUNDLE}/images.tsv")
+for want in wardyn/wardyn-proxy wardyn/conformance-agent wardyn/agent-claude-code; do
+  cut -f1 "${BUNDLE}/images.tsv" | grep -qxF "${want}" || add_fail "images.tsv has no row for ${want}"
+done
+[[ -z "$(awk -F'\t' 'NR > 1 && $4 == ""' "${BUNDLE}/created.tsv")" ]] || add_fail "created.tsv has a row with an empty uid"
+for want in "RuntimeClass.*wardyn-qual-gvisor" "RuntimeClass.*wardyn-qual-kata" "Namespace.*${NS}" "ValidatingAdmissionPolicy"; do
+  grep -qE "${want}" "${BUNDLE}/created.tsv" || add_fail "created.tsv has no row for ${want}"
+done
+# The head must be the one step 4 saw (the evidence is for this commit).
+if [[ "$(git rev-parse HEAD)" != "${SHA}" || "$(git rev-parse 'HEAD^{tree}')" != "${TREE}" || -n "$(git status --porcelain)" ]]; then
+  fails=("head moved")
+fi
+if ((${#fails[@]})); then
+  { printf 'FAIL'; printf ' %s;' "${fails[@]}"; echo; } | sed 's/;$//' >"${BUNDLE}/RESULT"
+  cat "${BUNDLE}/RESULT"; exit 1
+elif [[ "${outcome_b}" == 1 ]]; then echo KATA-UNAVAILABLE >"${BUNDLE}/RESULT"; echo "qual: KATA-UNAVAILABLE (outcome B)"; exit 3
+fi
+echo PASS >"${BUNDLE}/RESULT"; echo "qual: PASS"; exit 0
