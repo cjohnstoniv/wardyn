@@ -408,7 +408,7 @@ func applyUnitChange(s *Server, r *http.Request, q store.Querier, ch types.Gover
 	if msg != "" {
 		return govApplied{}, writeRefusal(http.StatusBadRequest, reasonGovernanceUnitRequestInvalid, "%s", msg)
 	}
-	if msg := s.unitRequiredSignersRefusal(ctx, req); msg != "" {
+	if msg := s.unitRequiredSignersRefusal(ctx, q, req); msg != "" {
 		return govApplied{}, writeRefusal(http.StatusBadRequest, reasonGovernanceUnitRequestInvalid, "%s", msg)
 	}
 	var effective *ResolvedUnit
