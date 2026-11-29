@@ -536,14 +536,14 @@ f185_run "${md}" >/dev/null
 # A symlinked wardyn.env is judged by the file it points at: a link to a
 # root-owned 0644 file starts as it does today.
 md="$(f185_fixture 0600)"
-mkdir "${md}/real"; mv "${md}/wardyn.env" "${md}/real/wardyn.env"; ln -s real/wardyn.env "${md}/wardyn.env"
+mkdir "${md}/real"; chmod 0755 "${md}/real"; mv "${md}/wardyn.env" "${md}/real/wardyn.env"; ln -s real/wardyn.env "${md}/wardyn.env"
 f185_run "${md}" >/dev/null
 [ -e "${md}/PWNED" ] \
   || fail "a symlinked wardyn.env pointing at a root-owned 0644 file was refused — the check must follow the link"
 # ...but a link another account owns is refused by name: the link must be owned by the launcher's
 # uid, as the file it names must be. The launcher is run with an `id` that names a different uid than the link's owner.
 md="$(f185_fixture 0600)"
-mkdir "${md}/real"; mv "${md}/wardyn.env" "${md}/real/wardyn.env"; ln -s real/wardyn.env "${md}/wardyn.env"
+mkdir "${md}/real"; chmod 0755 "${md}/real"; mv "${md}/wardyn.env" "${md}/real/wardyn.env"; ln -s real/wardyn.env "${md}/wardyn.env"
 printf '#!/usr/bin/env bash\necho 4242\n' > "${F185_TMP}/bin/id"; chmod +x "${F185_TMP}/bin/id"
 out="$(f185_run "${md}")"; rm -f "${F185_TMP}/bin/id"
 grep -q 'wardyn.env is a symlink owned by uid' <<<"${out}" \
@@ -571,6 +571,27 @@ grep -q 'wardyn.env is a symlink in .*, a group/world-writable directory (mode 1
 if grep -q 'can replace the link' <<<"${out}"; then
   fail "the refusal of a link in a sticky directory owned by the launcher's uid still says another account can replace it"
 fi
+# ...and the directory of the file the link names gets the same rule: a link kept in a directory only the
+# launcher's uid writes, to a file in a directory another account can write, is refused by name.
+md="$(f185_fixture 0600)"
+mkdir "${md}/real"; mv "${md}/wardyn.env" "${md}/real/wardyn.env"; ln -s real/wardyn.env "${md}/wardyn.env"
+chmod 0777 "${md}/real"
+out="$(f185_run "${md}")"; chmod 0755 "${md}/real"
+[ ! -e "${md}/PWNED" ] \
+  || fail "wardyn-desktop.sh went on past a symlinked wardyn.env whose target sits in a world-writable directory"
+grep -q 'wardyn.env names .* group/world-writable' <<<"${out}" \
+  || fail "wardyn-desktop.sh did not refuse a symlinked wardyn.env whose target's directory another account can write. Got: $(printf '%s' "${out}" | tail -1)"
+# ...and so is a second link in such a directory: every hop's own directory is held to the rule, and the
+# refusal names the hop.
+md="$(f185_fixture 0600)"
+mkdir "${md}/real" "${md}/real2"; mv "${md}/wardyn.env" "${md}/real2/wardyn.env"
+ln -s ../real2/wardyn.env "${md}/real/hop"; ln -s real/hop "${md}/wardyn.env"
+chmod 0755 "${md}/real2"; chmod 0777 "${md}/real"
+out="$(f185_run "${md}")"; chmod 0755 "${md}/real"
+[ ! -e "${md}/PWNED" ] \
+  || fail "wardyn-desktop.sh went on past a symlinked wardyn.env whose second link sits in a world-writable directory"
+grep -q 'real/hop is a symlink in .* group/world-writable' <<<"${out}" \
+  || fail "wardyn-desktop.sh did not refuse a second link in a directory another account can write. Got: $(printf '%s' "${out}" | tail -1)"
 echo "test-desktop-profile: envelope file trust-boundary invariants PASS"
 
 # ── #1493: the published port the launcher probes is the one compose publishes ─
