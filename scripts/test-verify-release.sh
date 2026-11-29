@@ -334,12 +334,12 @@ LATEST_DIGEST="$d2" HISTORY="${hist}" run 0.9.5 v0.9.5 sigpem
   || fail "L9 an older tag did not check :latest: rc=${rc} $(printf '%s' "${out}" | grep ':latest' | head -4)"
 # gh returns at most --limit releases, so a final past the first read is found only by reading on to the last page.
 paged="$(for i in $(seq 1 100); do echo "v0.9.${i} false false false"; done; echo 'v0.10.0 true false false')"
-latest_case "L10 the highest final is on a later page" "${paged}" 0.10.0 0 'OK   latest release (v0.10.0)'
+latest_case "Lpage the highest final is on a later page" "${paged}" 0.10.0 0 'OK   latest release (v0.10.0)'
 # A failed read of a later page is propagated, never read as an empty or partial list.
 LIST_FAIL_ABOVE=100 RELEASES="${paged}" run 0.10.0 v0.10.0 bundle
 [ "${rc}" != 0 ] && printf '%s' "${out}" | grep -Fx 'FAIL latest release: the release list could not be read (gh release list --limit 200 exited 1)' >/dev/null \
   && printf '%s' "${out}" | grep -F 'HTTP 502' >/dev/null && ! printf '%s' "${out}" | grep -E '^OK   (latest release|.*:latest is)' >/dev/null \
-  || fail "L11 a failed read of a later page was not reported: rc=${rc} $(printf '%s' "${out}" | grep -iE 'latest|502' | head -4)"
+  || fail "Lfail a failed read of a later page was not reported: rc=${rc} $(printf '%s' "${out}" | grep -iE 'latest|502' | head -4)"
 pass "the Latest label and :latest on every floating image must name the highest published final"
 RELEASE_PRERELEASE=true run 0.9.5 v0.9.5 bundle
 [ "${rc}" = 0 ] || fail "V=0.9.5 (cut before the state was held) exited ${rc} over its state: $(printf '%s' "${out}" | tail -3)"
