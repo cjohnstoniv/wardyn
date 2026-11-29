@@ -3,20 +3,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// The Walls view's screen: /admin/walls (the list) and /admin/walls/runs/:id (one run). The scene is dark in both
-// themes, so the root carries the `dark` class and its subtree resolves the dark tokens. Before the data is read it
-// shows the data states; then the slot holds the list's Runs table, or the run's scene under its HUD: in 3D where
-// the browser has WebGL 2 and the quality is not 2D, else the run's 2D tables.
+// The Walls view's screen: /admin/walls (the organisation stop, with the list one click away) and
+// /admin/walls/runs/:id (one run). The scene is dark in both themes, so the root carries the `dark` class and its
+// subtree resolves the dark tokens. Before the data is read it shows the data states; then the slot holds the org
+// stop's 2D tables or the list's Runs table, or the run's scene under its HUD: in 3D where the browser has WebGL 2
+// and the quality is not 2D, else the run's 2D tables.
 
 import * as React from "react";
 import { useParams } from "react-router-dom";
 import { WALLS_VIEW as C } from "../../wardyn/copy/walls-view";
+import { CitadelHud, orgStreamOn, useOrgNav } from "./citadel-hud";
+import { CitadelTable } from "./citadel-table";
 import { CountersPanel, HudBar, Inspector, useHudKeys } from "./hud";
 import { Legend, sceneNodes } from "./legend";
 import { Minimap } from "./minimap";
 import { listRows, type RunScene } from "./walls-model";
 import { useQualityMonitor } from "./canvas/quality";
-import { type ImpactQueue, useWallsList, useWallsPrefs, useWallsRun, useWallsScope, type WallsLive, type WallsStatus } from "./walls-store";
+import { type ImpactQueue, useWallsList, useWallsOrg, useWallsOrgStream, useWallsPrefs, useWallsRun, useWallsScope, type WallsLive, type WallsStatus } from "./walls-store";
 import { RunTables, RunsTable } from "./walls-table";
 
 // The 3D scene is its own lazy chunk: the route loads it only when the run draws in 3D.
@@ -40,8 +43,30 @@ export function WallsScreen() {
   const { scope } = useWallsScope();
   // Keyed on the run and the viewer's scope: a run's read stops for good on a not-found or an error, so another
   // run, or the same run for another scope, mounts its own read rather than inheriting that stop.
-  const run = id ? <RunStop key={`${scope}\n${id}`} id={id} /> : <ListStop />;
+  // The org stop is keyed on the scope as well, so a scope change mounts a fresh stop, HUD and stream.
+  const run = id ? <RunStop key={`${scope}\n${id}`} id={id} /> : <OrgStop key={scope} />;
   return <div className="dark min-h-full bg-background text-foreground">{run}</div>;
+}
+
+// The default stop: the org city's HUD over its 2D tables (the canvas is a later part), or RUN's list under the same HUD.
+function OrgStop() {
+  const { model, status } = useWallsOrg();
+  // The one prefs value: the HUD, the stream and, later, the canvas read this, never the hook again.
+  const prefs = useWallsPrefs();
+  const nav = useOrgNav(model, false);
+  const stream = useWallsOrgStream(orgStreamOn(nav.listView, prefs.quality, hasWebGL2()), model);
+  if (status.kind !== "ready" || !model) return <States status={status} />;
+  return (
+    <CitadelHud model={model} nav={nav} prefs={prefs} live={stream.live} baseCurrent={stream.baseCurrent}>
+      {nav.listView ? (
+        <ListStop />
+      ) : (
+        <div data-testid="walls-slot" className="min-w-0">
+          <CitadelTable model={model} selectedId={nav.selectedId} onSelect={nav.onPick} onHover={nav.setHoverId} visible={!nav.canvasOn} />
+        </div>
+      )}
+    </CitadelHud>
+  );
 }
 
 function ListStop() {

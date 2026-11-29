@@ -16,6 +16,7 @@ import { WALLS_VIEW as C } from "../../wardyn/copy/walls-view";
 import { runStateLabel } from "../../wardyn/primitives";
 import { LIST_COLUMNS, LIST_HEADINGS, buildRunModel, buildUnitRunModel, withBase, type RunScene } from "./walls-model";
 import { createImpactQueue, type WallsListStore, type WallsRunStore } from "./walls-store";
+import { buildOrgModel } from "./org-model";
 import { WallsScreen } from "./walls-screen";
 import { drawnNodes } from "./legend";
 
@@ -24,6 +25,12 @@ vi.mock("./walls-store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./walls-store")>()),
   useWallsList: () => store.list,
   useWallsRun: () => store.run,
+  // The org stop reads the list fixture: its model is built from the same topology, and it has no stream.
+  useWallsOrg: () => {
+    const l = store.list as WallsListStore;
+    return { model: l.topology ? buildOrgModel(l.topology, l.topology.runs.items, l.projection, "machine") : null, status: l.status, error: null };
+  },
+  useWallsOrgStream: () => ({ live: null, liveRef: { current: {} }, marksRef: { current: [] }, onBeatRef: { current: null }, baseCurrent: true }),
 }));
 
 const RUN = "r1";
@@ -184,6 +191,7 @@ describe("walls screen: the list", () => {
   it("renders the security rows with the mock's columns", () => {
     setList({ projection: "security", status: ready, topology: securityTopology() });
     const { container } = renderAt("/admin/walls");
+    fireEvent.click(screen.getByText(C.LIST_VIEW));
     const slot = screen.getByTestId("walls-slot");
     expect(headings(slot)).toEqual(LIST_COLUMNS.security.map((k) => LIST_HEADINGS[k]));
     const rows = slot.querySelectorAll('tr[data-row="run"]');
@@ -197,6 +205,7 @@ describe("walls screen: the list", () => {
   it("renders the unit rows with the unit columns, the elsewhere line, and no red or amber", () => {
     setList({ projection: "unit", status: ready, topology: unitTopology() });
     const { container } = renderAt("/admin/walls");
+    fireEvent.click(screen.getByText(C.LIST_VIEW));
     const slot = screen.getByTestId("walls-slot");
     expect(headings(slot)).toEqual(LIST_COLUMNS.unit.map((k) => LIST_HEADINGS[k]));
     expect(slot.querySelectorAll('tr[data-row="run"]')).toHaveLength(2);

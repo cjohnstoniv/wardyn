@@ -178,6 +178,8 @@ const asUnitAdmin = () => {
 };
 /** The topology key asUnitAdmin's reads sit under. */
 const UNIT_SCOPE = wallsScope(false, ["u1"]);
+// The org stop is the default at /admin/walls; the list it replaced is one click on List view away.
+const showList = () => act(() => [...document.querySelectorAll("button")].find((b) => b.textContent === C.LIST_VIEW)?.click());
 
 describe("walls store: what each projection calls", () => {
   it("a unit admin never calls GET /runs/{id}/walls, after notice, gap and reopen too", async () => {
@@ -446,6 +448,7 @@ describe("walls store: a list refused after it was read", () => {
       ),
     );
     await tick(0);
+    showList();
     expect(seen.at(-1)).toEqual({ kind: "ready", rows: 1 });
     expect(document.querySelectorAll('[data-row="run"]')).toHaveLength(1);
     respond = () => {
@@ -589,6 +592,7 @@ describe("walls store: a unit admin who loses one of two units on the same route
       );
     const screen = render(tree());
     await tick(0);
+    if (view !== "the run view") showList();
     // The A+B response is in the cache and on the screen.
     expect(seen.at(-1)!.kind).toBe("ready");
     expect(document.body.textContent).toMatch(OF_A);
@@ -788,9 +792,7 @@ describe("walls store: impacts and picks", () => {
     expect([result.current.quality, result.current.manualQuality]).toEqual(["high", true]);
   });
 });
-
 // ---- the organisation stop
-
 const ORG_SCOPE = wallsScope(true, []);
 const cursorOf = (u: string) => new URL(u, "http://x").searchParams.get("cursor");
 const pageOf = (n: number, last: number, o: Partial<WallsTopology> = {}): WallsTopology =>
@@ -823,8 +825,7 @@ describe("walls store: the organisation stop", () => {
     asUnitAdmin();
     respond = paged(3);
     const seen: { run?: WallsRunStore } = {};
-    const Org = () => (useWallsOrg(), null);
-    const Run = () => ((seen.run = useWallsRun(RUN)), null);
+    const [Org, Run] = [() => (useWallsOrg(), null), () => ((seen.run = useWallsRun(RUN)), null)];
     const view = render(React.createElement(Org));
     await tick(0);
     expect(calls).toHaveLength(3);
@@ -934,8 +935,7 @@ describe("walls store: the organisation stop", () => {
     asUnitAdmin();
     queryClient.setQueryData(WALLS_KEYS.full(UNIT_SCOPE), topology({ runs: { items: [item({ id: "r0" })], next_cursor: "c2" } }));
     respond = (u) => (isTopology(u) ? limited("40") : json({ ...topology(), edges: { run_host: [] } }));
-    const Org = () => (useWallsOrg(), null);
-    const Both = () => (useWallsOrg(), useWallsRun(RUN), null);
+    const [Org, Both] = [() => (useWallsOrg(), null), () => (useWallsOrg(), useWallsRun(RUN), null)];
     const view = render(React.createElement(Org));
     await tick(31_000);
     expect(count(isTopology)).toBe(1);
@@ -957,8 +957,7 @@ describe("walls store: the organisation stop", () => {
     expect(() => source().emit("frame", orgFrame("p1", samples("b", 2)))).not.toThrow();
   });
   it("org store: a stream opened under scope A+B is closed when the scope becomes B alone, and a new one opens", () => {
-    who.security = false;
-    who.adminOf = [{ unit_id: "u1", unit_name: "Payments" }, { unit_id: "u2", unit_name: "Bravo" }];
+    Object.assign(who, { security: false, adminOf: [{ unit_id: "u1", unit_name: "Payments" }, { unit_id: "u2", unit_name: "Bravo" }] });
     const { rerender } = renderHook(() => useWallsOrgStream(true, null));
     expect(FakeSource.all).toHaveLength(1);
     who.adminOf = [{ unit_id: "u2", unit_name: "Bravo" }];
