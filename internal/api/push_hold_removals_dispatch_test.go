@@ -185,6 +185,9 @@ func TestReviveRun_RestrictionAddingReviewPathsRaisesPushHoldRemovals(t *testing
 // paths, on a connected runner whose wardyn-runnerd lacks it, is refused 409 runner_proxy_setting_unsupported at the
 // revive with the switch on, before the claim, so no proxy is replaced. The stored config passed the first runner
 // check (it sets nothing); only the check after the raise sees the setting. A runner that carries it revives.
+// The run is bound to the runner by RunnerID alone, which is all the runner check reads, and keeps the fixture's
+// placement: a local run's revive also re-reads the class it was admitted at and re-sends its lease, which this
+// store cannot answer.
 func TestReviveRun_RaisedPushHoldRemovalsNeedsARunnerThatCarriesIt(t *testing.T) {
 	without := slices.DeleteFunc(slices.Clone(runnerwire.ProxySettings), func(s string) bool { return s == runnerwire.ProxySettingPushHoldRemovals })
 	for _, tc := range []struct {
@@ -199,7 +202,7 @@ func TestReviveRun_RaisedPushHoldRemovalsNeedsARunnerThatCarriesIt(t *testing.T)
 			f := newReviveFixture(t)
 			f.srv.cfg.PushHoldRemovals = true
 			id := uuid.New()
-			f.st.run.Placement, f.st.run.RunnerID = types.PlacementLocal, &id
+			f.st.run.RunnerID = &id
 			f.run = f.st.run
 			data, err := json.Marshal(runnerwire.Caps{ProxySettings: tc.settings, ProxyFence: true, Version: "test"})
 			if err != nil {
