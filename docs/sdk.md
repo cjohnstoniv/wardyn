@@ -846,7 +846,7 @@ no control for them: set them in the run document. A copy of a run that did not 
 
 ### A runner's NetworkPolicy verdict
 
-`RunnerView.NetworkPolicy` and `NetworkPolicyCheckedAt` are a Kubernetes runner's own verdict and check time, as the runner reports them. Both are absent when the runner sent none or this replica holds no caps for it.
+`RunnerView.NetworkPolicy` and `NetworkPolicyCheckedAt` are a Kubernetes runner's own verdict and check time, as the runner reports them. Both are absent when the runner sent none or this replica holds no caps for it. `NetworkPolicyCheckedAt` alone is left out, and the verdict kept, when the check time is zero or more than an hour ahead of the server's clock.
 
 ## Kept machines
 

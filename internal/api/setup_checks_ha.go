@@ -46,7 +46,7 @@ func (s *Server) haChecks(ctx context.Context) []SetupCheck {
 
 // registeredRunnersHACheck says how a runner is reached with several replicas. A runner holds its connection
 // to one replica; with a peer address and the internal TLS listener (peered) any replica passes a call for it
-// to that one, so the row is information. Without either a replica serves only the runners it holds, and the
+// to that one, so the row is information. With either missing a replica serves only the runners it holds, and the
 // row warns. It has no Fix: the setting is a boot flag, and the other way is the replica count.
 func registeredRunnersHACheck(peered bool) SetupCheck {
 	if peered {

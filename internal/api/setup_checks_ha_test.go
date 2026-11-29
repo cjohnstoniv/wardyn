@@ -112,6 +112,7 @@ func TestSetupStatus_RegisteredRunnersHARow(t *testing.T) {
 		{"runners on, no peer address", &types.RunnerSettings{Enabled: true}, nil, nil, "ca", &warn},
 		{"runners on, peer address", &types.RunnerSettings{Enabled: true}, nil, &remote.PeerConfig{}, "ca", &info},
 		{"runners on, peer address, no internal CA", &types.RunnerSettings{Enabled: true}, nil, &remote.PeerConfig{}, "", &warn},
+		{"runners on, no peer address, no internal CA", &types.RunnerSettings{Enabled: true}, nil, nil, "", &warn},
 		{"runners off", &types.RunnerSettings{}, nil, &remote.PeerConfig{}, "ca", nil},
 		{"runners unset", nil, nil, nil, "", nil},
 		{"switch unreadable", &types.RunnerSettings{Enabled: true}, errors.New("config failed"), &remote.PeerConfig{}, "ca", nil},
