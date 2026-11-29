@@ -19,13 +19,15 @@
 
 ## Set it up
 
-1. In each cluster, install one organisation runner and name it for its cluster: [Install](k8s-runners.md#install). Give the release a name such as `wr-<cluster>-<region>-<arch>`: the chart registers the runner under its full name, which is the release name unless `fullnameOverride` sets another.
+1. In each cluster, install one organisation runner: [Install](k8s-runners.md#install). Set `fullnameOverride` to a name for that cluster, such as `wr-<cluster>-<region>-<arch>`, because the Install sample's value would register every cluster under one name.
 2. Make one organisation pool for each tier: `wardyn runner pool create --name <name> --scope organization`. A pool with no use policy admits everyone who may launch remote runs, so do not add runners yet.
 3. Narrow each pool's users with its use policy, `PUT /api/v1/runner-pools/{id}/use-policy`. It can name a unit, a person, a group or a user type. Under `WARDYN_GOVERNANCE_SECOND_HUMAN` the write only queues for a second human ([admin-only writes](admin-only-writes.md)): wait until it is approved and the pool shows the policy.
 4. Then add the runners: `wardyn runner pool add <pool> <runner>...` ([Runner pools](runner-pools.md#runners-and-pools)).
 5. For the isolated pool, taint and label its nodes and pin the RuntimeClass: [An isolated pool for barrier runs](k8s-runners.md#an-isolated-pool-for-barrier-runs).
 6. Set `min_confinement_class` to CC2 or CC3 on the policies or profiles whose runs must stay isolated ([policy keys](../POLICIES.md), [Which barrier for which agent](../CONFINEMENT.md)).
 7. Optionally name places with [sites](sites.md), which group pools and admin drives and give a site a default pool.
+
+- The runner registers under the chart's full name. That is `fullnameOverride` when set. Otherwise it is `<release>-wardyn-runnerd`, or the release name alone when that already contains `wardyn-runnerd`.
 
 ## Where isolated runs go
 
@@ -69,7 +71,7 @@ Do this in every cluster. Details: [RBAC order](k8s-runners.md#rbac-order).
 | Organisation cluster runners | They are registered runners, so they take no run with drives that are not bound to them. PVC drives on them come in 0.11.1. A team that needs a shared drive runs in the control plane's cluster. |
 | Runner drain | There is no drain. Maintenance steps are below. Runner drain comes in 0.11.1. |
 | Runner labels | Runners and pools have no labels, so a pool cannot be chosen or required by one. Runner labels come in 0.11.1. |
-| Kata | Not proven. Check egress from a CC3 run on a Kata pool yourself, and the PVC drive case under Kata is unknown: [known gaps](kubernetes-known-gaps.md). |
+| Kata | Not proven. Check egress from a CC3 run on a Kata pool yourself ([known gaps](kubernetes-known-gaps.md)). The chart README lists shared (ReadWriteMany) drives under Kata as unknown: [Kubernetes runner substrate](../../deploy/helm/wardyn/README.md#kubernetes-runner-substrate-k8senabled). |
 | Replicas | With `WARDYN_PEER_URL` set, see [High availability](high-availability.md) for what several replicas do with registered runners. Without it, keep one control-plane replica. |
 | Runs namespace | A runs namespace belongs to one runner and cannot be shared between releases. |
 

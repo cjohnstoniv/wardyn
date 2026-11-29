@@ -49,7 +49,7 @@
 ## What it saves, and when it does not
 
 - Expected: the image download and the wait for room or a new node. No time saving has been measured.
-- A warmed pod is never handed to a run. The start check needs a pod it holds before it runs, and a running placeholder cannot meet that: see [Claims and warm pools](kubernetes-agent-sandbox.md#claims-and-warm-pools) for the reasons.
+- A warmed pod is never handed to a run while the start check needs a held pod, and a running placeholder is not held: see [Claims and warm pools](kubernetes-agent-sandbox.md#claims-and-warm-pools) for the reasons.
 - `wardyn_run_start_phase_seconds` ([Monitoring](monitoring.md)) counts only runs that reached RUNNING, and has no label for a claimed placeholder. Turning pools on or off does not show which start was warm. Count the starts that claimed a placeholder, and the starts that failed, separately, and read the histogram beside them.
 - It does not help when the run's pods land on another node: the room was taken first, or the placement's required rules leave out the placeholder's node.
 - The run's pods are still made new and checked before start. It is not instant.
