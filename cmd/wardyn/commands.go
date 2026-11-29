@@ -390,48 +390,7 @@ func waitForRun(ctx context.Context, errW io.Writer, c *sdk.Client, runID uuid.U
 					fmt.Fprintf(errW, "run %s finished: state %s\n  reason: %s\n", runID, run.State, sentence)
 					return &exitError{code: 1, err: fmt.Errorf("run %s FAILED: %s", runID, sentence)}
 				}
-				code, known := agentExitCode(waitCtx, c, runID)
-				if run.State == types.RunFailed && (!known || code == 0) {
-					// The terminal state commits just before the run.complete
-					// audit write; one retry covers that tiny window. The sleep
-					// ends at the deadline too; the read after it is then cut,
-					// and the fallback 1 below applies.
-					select {
-					case <-waitCtx.Done():
-					case <-time.After(waitPollInterval):
-					}
-					code, known = agentExitCode(waitCtx, c, runID)
-				}
-				if known {
-					fmt.Fprintf(errW, "run %s finished: state %s, agent exit code %d\n", runID, run.State, code)
-				} else {
-					fmt.Fprintf(errW, "run %s finished: state %s, no agent exit code recorded\n", runID, run.State)
-				}
-				switch run.State {
-				case types.RunCompleted:
-					return nil
-				case types.RunFailed:
-					// Surface WHY, not just the exit code — a dispatch/image-pull
-					// failure has no agent exit and would otherwise read as an
-					// opaque "FAILED (agent exit code 1)".
-					if reason := runFailureReason(waitCtx, c, run); reason != "" {
-						fmt.Fprintf(errW, "  reason: %s\n", reason)
-					}
-					switch {
-					case !known:
-						return &exitError{code: 1, err: fmt.Errorf("run %s FAILED (no agent exit code recorded; exiting 1)", runID)}
-					case code == 0:
-						return &exitError{code: 1, err: fmt.Errorf("run %s FAILED (agent exit code 0; exiting 1)", runID)}
-					}
-					return &exitError{code: code, err: fmt.Errorf("run %s FAILED (agent exit code %d)", runID, code)}
-				default: // KILLED / STOPPED / ARCHIVED: lifecycle termination, not an agent result
-					// A kill the platform made (a removed pool, a lifetime end) carries its reason.
-					if sentence := types.RunEndReason(run.StatusReason).Sentence(); sentence != "" {
-						fmt.Fprintf(errW, "  reason: %s\n", sentence)
-						return &exitError{code: 2, err: fmt.Errorf("run %s terminated: %s: %s", runID, run.State, sentence)}
-					}
-					return &exitError{code: 2, err: fmt.Errorf("run %s terminated: %s", runID, run.State)}
-				}
+				return endOfRun(waitCtx, errW, c, runID, run)
 			}
 		}
 		if time.Now().After(deadline) {
@@ -468,6 +427,53 @@ func queueEndSentence(run types.AgentRun) string {
 		return ""
 	}
 	return types.RunEndReason(run.StatusReason).Sentence()
+}
+
+// endOfRun reports how a run that reached a terminal state ended and returns the exit for it: nil for a
+// COMPLETED run, the agent's own code for a FAILED one, and 2 for a lifecycle termination.
+func endOfRun(waitCtx context.Context, errW io.Writer, c *sdk.Client, runID uuid.UUID, run types.AgentRun) error {
+	code, known := agentExitCode(waitCtx, c, runID)
+	if run.State == types.RunFailed && (!known || code == 0) {
+		// The terminal state commits just before the run.complete
+		// audit write; one retry covers that tiny window. The sleep
+		// ends at the deadline too; the read after it is then cut,
+		// and the fallback 1 below applies.
+		select {
+		case <-waitCtx.Done():
+		case <-time.After(waitPollInterval):
+		}
+		code, known = agentExitCode(waitCtx, c, runID)
+	}
+	if known {
+		fmt.Fprintf(errW, "run %s finished: state %s, agent exit code %d\n", runID, run.State, code)
+	} else {
+		fmt.Fprintf(errW, "run %s finished: state %s, no agent exit code recorded\n", runID, run.State)
+	}
+	switch run.State {
+	case types.RunCompleted:
+		return nil
+	case types.RunFailed:
+		// Surface WHY, not just the exit code — a dispatch/image-pull
+		// failure has no agent exit and would otherwise read as an
+		// opaque "FAILED (agent exit code 1)".
+		if reason := runFailureReason(waitCtx, c, run); reason != "" {
+			fmt.Fprintf(errW, "  reason: %s\n", reason)
+		}
+		switch {
+		case !known:
+			return &exitError{code: 1, err: fmt.Errorf("run %s FAILED (no agent exit code recorded; exiting 1)", runID)}
+		case code == 0:
+			return &exitError{code: 1, err: fmt.Errorf("run %s FAILED (agent exit code 0; exiting 1)", runID)}
+		}
+		return &exitError{code: code, err: fmt.Errorf("run %s FAILED (agent exit code %d)", runID, code)}
+	default: // KILLED / STOPPED / ARCHIVED: lifecycle termination, not an agent result
+		// A kill the platform made (a removed pool, a lifetime end) carries its reason.
+		if sentence := types.RunEndReason(run.StatusReason).Sentence(); sentence != "" {
+			fmt.Fprintf(errW, "  reason: %s\n", sentence)
+			return &exitError{code: 2, err: fmt.Errorf("run %s terminated: %s: %s", runID, run.State, sentence)}
+		}
+		return &exitError{code: 2, err: fmt.Errorf("run %s terminated: %s", runID, run.State)}
+	}
 }
 
 // agentExitCode reads the agent's real exit code from the last run.complete
