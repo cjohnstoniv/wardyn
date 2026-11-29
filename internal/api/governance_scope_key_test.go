@@ -22,7 +22,7 @@ func TestScopeIdentityNeverCollides(t *testing.T) {
 			t.Errorf("pair %d: %v and %v share the key %q", i, p[0], p[1], a)
 		}
 	}
-	if scopeIdentity([]string{"x"}, []string{"y"}) != scopeIdentity([]string{"x"}, []string{"y"}) {
+	if a, b := scopeIdentity([]string{"x"}, []string{"y"}), scopeIdentity([]string{"x"}, []string{"y"}); a != b {
 		t.Error("the same identity gave two keys")
 	}
 }

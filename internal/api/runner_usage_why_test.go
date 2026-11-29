@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -32,7 +33,8 @@ func (m measuringRunner) Measure(context.Context) (types.RunnerAmounts, error) {
 // can hold the Kubernetes API's own error text.
 func TestRemoteUsageCarriesWhyAnAmountIsUnknown(t *testing.T) {
 	const why = "no ResourceQuota in runs and k8s.readNodes is off"
-	s := &Server{cfg: Config{Runner: measuringRunner{fakeRunner: &fakeRunner{}, err: errors.New(why)}}}
+	// Now as New sets it: usage also asks the substrate probe, whose cache stamps its answer with the clock.
+	s := &Server{cfg: Config{Runner: measuringRunner{fakeRunner: &fakeRunner{}, err: errors.New(why)}, Now: time.Now}}
 	rr := types.RemoteRunner{ID: "k8s"}
 	operator := operatorCtx("admin", "admin@corp.example", oidc.RoleAdmin)
 	member := operatorCtx("alice", "alice@corp.example", oidc.RoleUser)

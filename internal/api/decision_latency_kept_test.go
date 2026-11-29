@@ -27,7 +27,8 @@ func (failingAuditRecorder) Record(context.Context, types.AuditEvent) error {
 }
 
 // TestDecisionLatency_OnlyAcceptedRowsAreTimed: a decision whose audit row was not accepted answers 503 and is
-// not in wardyn_egress_decision_record_seconds; one the audit spool holds, and one written, are.
+// not in wardyn_egress_decision_record_seconds; one the audit spool holds, and one written, answer 202
+// (answerDecisionPost) and are.
 func TestDecisionLatency_OnlyAcceptedRowsAreTimed(t *testing.T) {
 	post := func(h *harness) int {
 		t.Helper()
@@ -49,8 +50,8 @@ func TestDecisionLatency_OnlyAcceptedRowsAreTimed(t *testing.T) {
 		want     bool
 	}{
 		{"row not accepted", failingAuditRecorder{}, http.StatusServiceUnavailable, false},
-		{"row held by the spool", &spoolOnlyRecorder{}, http.StatusOK, true},
-		{"row written", nil, http.StatusOK, true},
+		{"row held by the spool", &spoolOnlyRecorder{}, http.StatusAccepted, true},
+		{"row written", nil, http.StatusAccepted, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)

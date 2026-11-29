@@ -29,8 +29,9 @@ func TestOwningUnitQueuedSeesAPinMadeStrictWhileWaiting(t *testing.T) {
 	auth, _ := json.Marshal(queueAuthority{Sub: "sub-oqs", Role: "user", UserType: types.UserTypeStandard, Groups: []string{}})
 	req := createRunRequest{Agent: "claude-code", WorkspaceID: &ws.ID}
 	rawReq, _ := json.Marshal(req)
-	// The queue row as written while the pin was plain: no strict pins on it.
-	raw, _ := json.Marshal(queuedLaunch{Request: rawReq, UnitID: &top.ID, OwningUnits: []uuid.UUID{owner.ID}})
+	// The queue row as written while the pin was plain: no strict pins on it, and the unit the launch resolved
+	// to, the owning unit, since a plain pin maps the person's oqs-top context down to it (pinCandidates).
+	raw, _ := json.Marshal(queuedLaunch{Request: rawReq, UnitID: &owner.ID, OwningUnits: []uuid.UUID{owner.ID}})
 	run := types.AgentRun{ID: uuid.New(), Agent: "claude-code", CreatedBy: "sub-oqs"}
 	promoted := store.PromotedRun{Run: run, Entry: store.RunQueueEntry{Authority: auth, Launch: raw}}
 
