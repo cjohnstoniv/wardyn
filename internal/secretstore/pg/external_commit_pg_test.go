@@ -7,7 +7,6 @@ package pg
 // configured store no longer derives. Guarded by WARDYN_TEST_PG.
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -17,29 +16,36 @@ import (
 )
 
 // A store-mode Put whose COMMIT reaches the server while its reply is lost (the
-// caller's deadline ends mid-commit) keeps the value its committed row points
-// to (#2812). It answers at once that whether the row was written is unknown:
-// the recheck runs after it returns.
+// store's own bound on the row write ends mid-commit) keeps the value its
+// committed row points to (#2812). It answers at once that whether the row was
+// written is unknown: the recheck runs after it returns, under the row's lock.
 func TestPutExternal_ALostCommitReplyKeepsTheCommittedValue(t *testing.T) {
 	pool := rekeyDatabase(t)
 	ext := newMemExt("vaultkv")
 	s := mixedStore(t, pool, mustIdentity(t), false, ext, true)
-	// A deferred trigger holds the COMMIT past the caller's deadline, and outlasts
-	// the cancel request pgx sends as it closes the connection: the commit
-	// lands, its reply never arrives.
+	// Once the store holds the value, the row write and its commit run on the
+	// store's bound (six of these, 3 s), not the caller's deadline. Set before
+	// any call reads it.
+	s.extTimeout = 500 * time.Millisecond
+	// A deferred trigger holds the COMMIT on the test's lock past that bound, and
+	// outlasts the cancel request pgx may send as it closes the connection: the
+	// commit lands once the test lets it, and its reply never arrives.
+	release := holdTestLock(t, pool)
 	if _, err := pool.Exec(t.Context(), `
-		CREATE FUNCTION slow_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-			BEGIN PERFORM pg_sleep(2); EXCEPTION WHEN query_canceled THEN PERFORM pg_sleep(1); END;
+		CREATE FUNCTION held_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+			BEGIN PERFORM pg_advisory_xact_lock(7357, 1); EXCEPTION WHEN query_canceled THEN PERFORM pg_advisory_xact_lock(7357, 1); END;
 			RETURN NULL; END $$;
-		CREATE CONSTRAINT TRIGGER slow_commit AFTER INSERT ON secrets DEFERRABLE INITIALLY DEFERRED
-			FOR EACH ROW WHEN (NEW.name = 'slow') EXECUTE FUNCTION slow_commit();`); err != nil {
+		CREATE CONSTRAINT TRIGGER held_commit AFTER INSERT ON secrets DEFERRABLE INITIALLY DEFERRED
+			FOR EACH ROW WHEN (NEW.name = 'slow') EXECUTE FUNCTION held_commit();`); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
-	defer cancel()
-	if err := s.For("bob").Put(ctx, "slow", []byte("the-value")); !errors.Is(err, secretstore.ErrRowNotWritten) || !strings.Contains(err.Error(), "is unknown") {
+	if err := s.For("bob").Put(t.Context(), "slow", []byte("the-value")); !errors.Is(err, secretstore.ErrRowNotWritten) || !strings.Contains(err.Error(), "is unknown") {
 		t.Fatalf("Put whose commit reply was lost = %v; want ErrRowNotWritten saying whether the row was written is unknown", err)
 	}
+	// The recheck waits on the row's lock, which the held commit still holds;
+	// then the commit lands and the recheck finds the row naming the value.
+	waitRowLock(t, pool, "bob", "slow", false)
+	release()
 	WaitForCleanUps(t.Context())
 	if n := ext.deletes(); n != 0 {
 		t.Fatalf("%d external deletes; want none — the committed row points to the value", n)
