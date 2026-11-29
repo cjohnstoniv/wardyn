@@ -115,7 +115,7 @@
 ### Candidate allowlist (dry run)
 
 - Try an allowlist under the unit's current egress mode before enforcing it.
-- A security admin, or a unit admin for a unit in their scope, sets it on the unit: `PUT /governance/units/{id}/egress-candidate` with `{"allowed_domains": [...]}`, and `DELETE` on the same route clears it.
+- A security admin, or a unit admin for a unit in their scope, sets it on the unit: `PUT /governance/units/{id}/egress-candidate` with `{"allowed_domains": [...]}`, and `DELETE` on the same route clears it. A write whose stored list keeps changing while it is prepared is refused `409` `governance_change_stale`, with nothing written; send it again.
 - It changes nothing: no run's egress, no refusal, no hold and no approval is changed by it.
 - It applies to the runs whose unit is that unit, whatever the unit's egress mode. Units below it do not inherit it.
 - The entries are the shapes `allowed_domains` takes, and they match as they would once enforced: exact host, `*.suffix`, and a `:port` qualifier.
