@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// The composer's tone mapping and size, on three's real passes: Low leaves the renderer flat; High maps tones and
-// sizes both targets and every pass from the renderer, at its pixel ratio.
+// The composer's tone mapping and size, on three's real passes: Low leaves the renderer flat; High and Ultra map tones
+// and size both targets and every pass from the renderer, at its pixel ratio.
 import { HalfFloatType, PerspectiveCamera, Scene, type Vector2, type WebGLRenderer } from "three";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
@@ -48,6 +48,21 @@ describe("the composer's tone mapping and size", () => {
     expect({ strength: bloom.strength, radius: bloom.radius, threshold: bloom.threshold }).toEqual(BLOOM.high);
     // Two blurs per mip, the bright pass, the composite and the blend back, then the output pass.
     expect(POST_CALLS).toBe(2 * bloom.nMips + 3 + 1);
+  });
+
+  it("at Ultra sizes both targets as High does, with Ultra's bloom and Neutral tone mapping", () => {
+    const fake = fakeGl();
+    const c = makeComposer(fake as never, scene, camera, "ultra");
+    expect(c).not.toBeNull();
+    if (!c) return;
+    for (const t of [c.renderTarget1, c.renderTarget2]) {
+      expect([t.width, t.height]).toEqual([1200, 900]);
+      expect(t.samples).toBe(4);
+    }
+    const bloom = c.passes[1] as UnrealBloomPass;
+    expect({ strength: bloom.strength, radius: bloom.radius, threshold: bloom.threshold }).toEqual(BLOOM.ultra);
+    expect(fake.toneMapping).toBe(7);
+    disposeComposer(c);
   });
 
   it("frees both composer targets and the bloom's bright target once", () => {

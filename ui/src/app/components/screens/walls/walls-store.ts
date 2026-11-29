@@ -634,7 +634,7 @@ export function useWallsRun(id: string): WallsRunStore {
 
 // ---- the viewer's picks
 
-export type WallsQuality = "high" | "low" | "2d";
+export type WallsQuality = "ultra" | "high" | "low" | "2d";
 
 export interface WallsPrefs {
   reducedMotion: boolean;
