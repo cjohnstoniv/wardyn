@@ -149,7 +149,7 @@ func TestPG_RunRetentionReceiptFailedAppendIsOwedAgain(t *testing.T) {
 	}()
 	waiting := false
 	for deadline := time.Now().Add(10 * time.Second); !waiting && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		if err := pool.QueryRow(context.Background(), `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+		if err := hold.QueryRow(context.Background(), `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
 			WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event = 'advisory')`).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
