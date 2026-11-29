@@ -18,6 +18,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
@@ -32,8 +33,9 @@ var (
 )
 
 // assertChromiumPolicyCheck checks that pod's init containers are want, in order, and that the
-// image check, when it is there, runs the run's image as the agent with nothing of the run.
-func assertChromiumPolicyCheck(t *testing.T, pod *corev1.Pod, image string, want []string) {
+// image check, when it is there, runs spec's image as the agent with nothing of the run, under the
+// agent's own hardening and resources.
+func assertChromiumPolicyCheck(t *testing.T, pod *corev1.Pod, spec runner.SandboxSpec, want []string) {
 	t.Helper()
 	var got []string
 	for _, c := range pod.Spec.InitContainers {
@@ -48,15 +50,21 @@ func assertChromiumPolicyCheck(t *testing.T, pod *corev1.Pod, image string, want
 	c := pod.Spec.InitContainers[0]
 	sc := c.SecurityContext
 	switch {
-	case c.Image != image:
-		t.Errorf("the check runs %q, want the run's image %q", c.Image, image)
+	case c.Image != spec.Image:
+		t.Errorf("the check runs %q, want the run's image %q", c.Image, spec.Image)
 	case !slices.Equal(c.Command, []string{"sh", "-c", chromiumPolicyCheckScript, chromiumPolicyCheckName, "", "0"}):
 		t.Errorf("the check's command = %q, want the script on the image's own root, owned by uid 0", c.Command)
 	case len(c.VolumeMounts) > 0 || len(c.Env) > 0 || len(c.EnvFrom) > 0:
 		t.Errorf("the check has mounts %+v or env; it must read the image's own directories and nothing of the run", c.VolumeMounts)
 	case sc == nil || sc.RunAsUser == nil || *sc.RunAsUser != runner.AgentUID || sc.RunAsNonRoot == nil || !*sc.RunAsNonRoot ||
-		sc.AllowPrivilegeEscalation == nil || *sc.AllowPrivilegeEscalation:
+		sc.AllowPrivilegeEscalation == nil || *sc.AllowPrivilegeEscalation || sc.Capabilities == nil ||
+		!slices.Equal(sc.Capabilities.Drop, []corev1.Capability{"ALL"}) || sc.SeccompProfile == nil ||
+		sc.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault:
 		t.Errorf("the check's security context = %+v, want the agent's", sc)
+	case !apiequality.Semantic.DeepEqual(sc, agentSecurityContext()):
+		t.Errorf("the check's security context = %+v, want agentSecurityContext()'s: every capability dropped, RuntimeDefault seccomp", sc)
+	case !apiequality.Semantic.DeepEqual(c.Resources, resourceRequirements(spec.Resources)):
+		t.Errorf("the check's resources = %+v, want the agent's own, %+v", c.Resources, resourceRequirements(spec.Resources))
 	case c.TerminationMessagePolicy != corev1.TerminationMessageFallbackToLogsOnError:
 		t.Errorf("the check's termination message policy = %q, want its refusal kept as the message", c.TerminationMessagePolicy)
 	}
@@ -89,7 +97,7 @@ func TestCreateSandbox_ChecksTheImageBeforeTheChromiumPolicy(t *testing.T) {
 			if err != nil {
 				t.Fatalf("get agent pod: %v", err)
 			}
-			assertChromiumPolicyCheck(t, pod, spec.Image, tc.want)
+			assertChromiumPolicyCheck(t, pod, spec, tc.want)
 		})
 	}
 }
@@ -104,7 +112,7 @@ func TestImportedAgentPod_ChecksTheImageBeforeTheChromiumPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("importedAgentPod: %v", err)
 	}
-	assertChromiumPolicyCheck(t, pod, spec.Image, []string{chromiumPolicyCheckName, stageAgentSecretsName})
+	assertChromiumPolicyCheck(t, pod, spec, []string{chromiumPolicyCheckName, stageAgentSecretsName})
 }
 
 // The check's script, driven on the host's own file system: a tree the test makes stands for the
@@ -270,6 +278,43 @@ func TestCreateSandbox_AFailedInitContainerEndsTheStartAtOnce(t *testing.T) {
 				t.Fatalf("CreateSandbox = %v, want the start ended with %q", err, tc.want)
 			}
 			assertRunObjectsGone(t, cs, spec.RunID)
+		})
+	}
+}
+
+// On a browser lockdown run the image check is the first container of the agent's image, so the
+// kubelet pulls the image for it, with the agent container still PodInitializing. That pull lights
+// the agent's "image: Pulling" step, as its own pull would. A pull for an init container of another
+// image does not, and the agent's own pull still does while it reads PodInitializing.
+func TestPullingDetail_ReadsTheImageCheckPull(t *testing.T) {
+	check := chromiumPolicyCheck([]runner.ManagedFile{testChromiumPolicy}, pullTestImage, corev1.ResourceRequirements{})
+	other := corev1.Container{Name: mcpInstallInit, Image: "wardyn/proxy:test"}
+	initEvent := func(reason, container string) corev1.Event {
+		e := kubeletEvent(reason, "")
+		e.InvolvedObject.FieldPath = "spec.initContainers{" + container + "}"
+		return e
+	}
+	for _, tc := range []struct {
+		name string
+		evs  []corev1.Event
+		want string
+	}{
+		{"the check pulls the same image", []corev1.Event{initEvent("Pulling", check.Name)}, "image: Pulling: " + pullTestImage},
+		{"the check pulled it", []corev1.Event{initEvent("Pulling", check.Name), initEvent("Pulled", check.Name)}, ""},
+		{"an init container of another image", []corev1.Event{initEvent("Pulling", other.Name)}, ""},
+		{"its own pull while PodInitializing", []corev1.Event{kubeletEvent("Pulling", "")}, "image: Pulling: " + pullTestImage},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, cs := newTestDriver(t, Config{})
+			cs.PrependReactor("list", "events", func(clienttesting.Action) (bool, runtime.Object, error) {
+				return true, &corev1.EventList{Items: tc.evs}, nil
+			})
+			pod := pullTestPodAt(testNamespace, false)
+			pod.Spec.InitContainers = []corev1.Container{*check, other}
+			pod.Status.ContainerStatuses[0].State = corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"}}
+			if got := d.pullingDetail(context.Background(), pod, mainContainerName, &pullWatch{}); got != tc.want {
+				t.Errorf("pullingDetail = %q, want %q", got, tc.want)
+			}
 		})
 	}
 }

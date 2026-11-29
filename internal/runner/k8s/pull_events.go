@@ -8,6 +8,7 @@ package k8s
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -21,8 +22,9 @@ import (
 const pullEventsEvery = time.Second
 
 // pullWatch is one wait's Events-reading state. The kubelet reports a pull as
-// `ContainerCreating`, the same word it uses for everything else a container
-// does before it starts; only the pod's Events say "Pulling" (#807).
+// `ContainerCreating`, or `PodInitializing` in a pod with init containers, the
+// words it uses for everything else before a container starts; only the pod's
+// Events say "Pulling" (#807).
 type pullWatch struct {
 	next time.Time // no Events read before this
 	last string    // the last read's answer, held between reads
@@ -65,22 +67,26 @@ func (d *Driver) pullingDetail(ctx context.Context, pod *corev1.Pod, container s
 	return w.last
 }
 
-// containerCreating reports whether container is Waiting in ContainerCreating —
-// the only state a pull happens in. Every other reason (ImagePullBackOff,
+// containerCreating reports whether container is Waiting in ContainerCreating,
+// or in PodInitializing, as a pod with init containers shows it until it starts:
+// the two states a pull for it happens in, its own or an init container's of the
+// same image (pullingFromEvents). Every other reason (ImagePullBackOff,
 // ErrImagePull, …) is already more specific than "Pulling" and must win.
 func containerCreating(pod *corev1.Pod, container string) bool {
 	for _, cs := range pod.Status.ContainerStatuses {
 		if cs.Name == container {
-			return cs.State.Waiting != nil && cs.State.Waiting.Reason == "ContainerCreating"
+			w := cs.State.Waiting
+			return w != nil && (w.Reason == "ContainerCreating" || w.Reason == "PodInitializing")
 		}
 	}
 	return false
 }
 
 // pullingFromEvents decides "pulling" from a pod's Events, and says so only when
-// the kubelet has reported Pulling for THIS pod's container and has reported
-// nothing else for it since. Any later kubelet event on that container (Pulled,
-// Failed, BackOff, Created, Started…) means the pull is over, so the answer is "".
+// the kubelet has reported Pulling for THIS pod's container, or for an init
+// container of the same image, and has reported nothing else for either since.
+// Any later kubelet event on one (Pulled, Failed, BackOff, Created, Started…)
+// means the pull is over, so the answer is "".
 //
 // Events are written by anything holding `events: create` in the namespace, so
 // nothing an Event says reaches the reader: the image ref comes from the pod's
@@ -105,11 +111,19 @@ func pullingFromEvents(pod *corev1.Pod, container string, evs []corev1.Event) st
 	if image == "" || pod.UID == "" {
 		return ""
 	}
-	fieldPath := "spec.containers{" + container + "}"
+	// An init container of the same image runs first, so the image is pulled for
+	// it: on a browser lockdown run the image check (chromiumPolicyCheck) pulls the
+	// agent's image while the agent container is still PodInitializing.
+	fieldPaths := []string{"spec.containers{" + container + "}"}
+	for _, c := range pod.Spec.InitContainers {
+		if c.Image == image {
+			fieldPaths = append(fieldPaths, "spec.initContainers{"+c.Name+"}")
+		}
+	}
 	pulling := false
 	for _, e := range evs {
 		o := e.InvolvedObject
-		if o.Kind != "Pod" || o.Name != pod.Name || o.UID != pod.UID || o.FieldPath != fieldPath {
+		if o.Kind != "Pod" || o.Name != pod.Name || o.UID != pod.UID || !slices.Contains(fieldPaths, o.FieldPath) {
 			continue
 		}
 		if e.Source.Component != "kubelet" && e.ReportingController != "kubelet" {

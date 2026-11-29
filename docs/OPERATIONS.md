@@ -3488,7 +3488,7 @@ The line is the substrate's own words, in the shape `<component>: <Reason>[: <me
 | `pod: Pending` | the pod exists and nothing has claimed it yet | yes |
 | `image: Building` | the control plane is building this run's sandbox image (a wrapped base image, a devcontainer, a workspace image), up to 30 minutes. | yes, up to the 30-minute build bound |
 | | Written only when a build actually starts, never on a cache hit, and carries no image or repo reference. Shown while the run is `PENDING` only | |
-| `image: Pulling: <ref>` | the image is downloading now. Docker: the host does not have it. Kubernetes (since 0.8, #807): the kubelet's latest Event for the agent container is `Pulling` | yes |
+| `image: Pulling: <ref>` | the image is downloading now. Docker: the host does not have it. Kubernetes (since 0.8, #807): the kubelet's latest Event for the agent container, or for an init container of the same image, is `Pulling` | yes |
 | `agent: ImagePullBackOff: <registry's message>` | the registry refused or the tag does not exist | **no** |
 | `agent: ErrImagePull: <registry's message>` | as above, first failure | **no** |
 | `agent: InvalidImageName: <message>` | the reference does not parse | **no** |
@@ -3609,17 +3609,17 @@ The pane waits; the runner does not. These are the bounds you size:
 
 - Every image tag changes at a version bump, so the first start on each node after an upgrade re-pulls. That is a two-minute wait.
 - The Docker substrate asserts a download outright, because `ensureImage` has just checked and the host does not have the image.
-- Kubernetes does too while the kubelet's `Pulling` Event is the latest thing it has said about the agent container.
-- Without that Event, or with the Events read refused, all Wardyn has is `ContainerCreating`, which the kubelet reports for a pull and for everything else it does before a container runs. The console then says a first start can take a couple of minutes while the image downloads.
+- Kubernetes does too while the kubelet's `Pulling` Event is the latest thing it has said about the agent container, or about an init container of the same image, which runs first.
+- Without that Event, or with the Events read refused, all Wardyn has is `ContainerCreating` or `PodInitializing`, which the kubelet reports for a pull and for everything else it does before a container runs. The console then says a first start can take a couple of minutes while the image downloads.
 - To avoid the wait, get the agent and `aws-sso` images onto every node at upgrade time: a DaemonSet that pulls the new tags, or the node cache of the cluster's registry mirror.
 
 **The chart change that reads the `Pulling` Event.**
 
 - Every other reason comes from `pods: get`, which the chart already grants. `Pulling` lives only in the pod's Events, so the namespaced k8s-runner Role grants `events: list`: `list` only (no `get`, no `watch`), never in the ClusterRole. `make helm-lint` fails a render that widens either.
-- The runner lists at most once a second, only while the agent container is `ContainerCreating`, field-selected on the pod's kind, name and UID.
+- The runner lists at most once a second, only while the agent container is `ContainerCreating` or `PodInitializing`, field-selected on the pod's kind, name and UID.
 - Under `k8s.allowRunsInReleaseNamespace=true` that verb reads every co-tenant workload's Events in that namespace, because a `fieldSelector` is a client convenience that RBAC cannot enforce. That sits inside the namespace blast radius the render-time fail in [`deploy/helm/wardyn/templates/rbac.yaml`](../deploy/helm/wardyn/templates/rbac.yaml) already names for that setting (exec into and delete any pod there, create or delete any Secret there).
 - Nothing an Event says is surfaced: the image ref comes from the pod spec, and the Event only chooses between two sentences Wardyn wrote.
-- If you write the Role yourself (`k8s.rbac.create=false`), add `events: list`. Without it the read fails closed: it is switched off for the rest of that start, the create goes on, and a pull reads as `agent: ContainerCreating`.
+- If you write the Role yourself (`k8s.rbac.create=false`), add `events: list`. Without it the read fails closed: it is switched off for the rest of that start, the create goes on, and a pull reads as `agent: ContainerCreating` or `agent: PodInitializing`.
 
 ### Telling an estate-side failure from a Wardyn one
 
