@@ -54,7 +54,7 @@ const (
 
 	hostCallHeldPrefix   = "Wardyn did not send this request: "
 	hostCallWaitingText  = hostCallHeldPrefix + "a host rule holds %s %s on %s until a person decides (approval %s). Send it again once it is approved."
-	hostCallDeclinedText = hostCallHeldPrefix + "a person declined %s %s on %s, so this proxy refuses it for the rest of the run."
+	hostCallDeclinedText = hostCallHeldPrefix + "a person declined %s %s on %s, so this proxy refuses it while it runs; a replaced proxy can ask again."
 	hostCallDeclinedOnce = hostCallHeldPrefix + "a person declined %s %s on %s for this request only. Send it again to ask again."
 	hostCallClosedText   = hostCallHeldPrefix + "its approval closed without a decision. Send it again to ask again."
 	hostCallNoAskText    = hostCallHeldPrefix + "Wardyn could not ask a person about it. Send it again to ask again."
