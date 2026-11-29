@@ -103,6 +103,16 @@ cosign verify \
   "ghcr.io/cjohnstoniv/charts/wardyn:${WARDYN_VERSION}"
 ```
 
+- The runner chart is signed by the same workflow, so verify it by digest the same way:
+
+```sh
+digest="$(docker buildx imagetools inspect "ghcr.io/cjohnstoniv/charts/wardyn-runnerd:${WARDYN_VERSION}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+cosign verify \
+  --certificate-identity "https://github.com/cjohnstoniv/wardyn/.github/workflows/release.yml@refs/tags/v${WARDYN_VERSION}" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  "ghcr.io/cjohnstoniv/charts/wardyn-runnerd@${digest}"
+```
+
 - Then install it directly — `oci://` is native Helm, no `helm repo add`:
 
 ```sh

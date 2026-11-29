@@ -7,7 +7,7 @@
 # Every release image is cosign-verified BY INDEX DIGEST against the release workflow run for THIS tag (an exact
 # certificate identity, so another tag's signature is refused), the asset NAMES are compared with the set that version shipped,
 # the SHA256SUMS blob is verified as the installers read it (SHA256SUMS.sig with SHA256SUMS.pem, required) and by its Sigstore bundle when the release has one, and every asset is checked against it, the install.sh URL is fetched and each helm chart (wardyn, and from 0.11.0-rc.8 also wardyn-runnerd) is cosign-verified by digest against the
-# same exact identity (docs/VERIFY.md section 4) with its name and appVersion compared to the chart and $V. It never creates,
+# same exact identity (docs/VERIFY.md section 4) with its name, version and appVersion compared to the chart and $V. It never creates,
 # edits, deletes or retags a release or image.
 # The image list is derived from .github/workflows/release.yml (every `- name: <image>` matrix entry); the
 # expected assets are one sbom-<image>.cdx.json per image, every name on the release-assets job's `for want in`
@@ -55,6 +55,8 @@ RUNNERD_CHART=
 case "$V" in 0.11.0-rc.[0-7]) ;; *) [ "$(printf '%s\n' "${V%%-*}" 0.11.0 | sort -V | head -1)" = 0.11.0 ] && RUNNERD_CHART=1 ;; esac
 # A release before that carries one chart; the runner chart's ref is not checked for it, nor is its package expected as an asset.
 [ -n "$RUNNERD_CHART" ] || CHART_REFS=$(grep -v '/wardyn-runnerd$' <<<"$CHART_REFS")
+# The server chart's ref is required on every tag by itself, so the runner chart's ref cannot stand in for it.
+grep -qx 'ghcr.io/cjohnstoniv/charts/wardyn' <<<"$CHART_REFS" || { echo "could not derive the server chart from $RELEASE_YML" >&2; exit 2; }
 [ -z "$RUNNERD_CHART" ] || grep -qx 'ghcr.io/cjohnstoniv/charts/wardyn-runnerd' <<<"$CHART_REFS" || { echo "could not derive the runner chart from $RELEASE_YML" >&2; exit 2; }
 [ -n "$IMAGES" ] && [ -n "$WANT" ] && [ -n "$CHART_REFS" ] && [ -n "$FLOATS" ] || { echo "could not derive the image, asset, chart or float list from $RELEASE_YML" >&2; exit 2; }
 OUT=$(mktemp -d)
@@ -166,6 +168,8 @@ for CHART_REF in $CHART_REFS; do
   helm show chart "oci://$CHART_REF@$cdigest" >"$OUT/chart-$cname.txt" 2>&1
   grep -E '^(version|appVersion|name):' "$OUT/chart-$cname.txt" || { echo "FAIL $label"; fails=$((fails+1)); }
   app=$(sed -n 's/^appVersion:[[:space:]]*//p' "$OUT/chart-$cname.txt" | tr -d "\"'")
+  cver=$(sed -n 's/^version:[[:space:]]*//p' "$OUT/chart-$cname.txt" | tr -d "\"'")
+  [[ "$cver" == "$V" ]] || { echo "FAIL $label version '$cver' is not $V"; fails=$((fails+1)); }
   [[ "$app" == "$V" ]] || { echo "FAIL $label appVersion '$app' is not $V"; fails=$((fails+1)); }
   # The name inside the verified bytes is the chart this ref names: a swapped chart under the runner's ref is refused.
   [[ "$(sed -n 's/^name:[[:space:]]*//p' "$OUT/chart-$cname.txt" | tr -d "\"'")" == "$cname" ]] || { echo "FAIL $label name is not $cname"; fails=$((fails+1)); }

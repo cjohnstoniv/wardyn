@@ -132,7 +132,7 @@ cat > "${bin}/helm" <<'STUB'
 #!/usr/bin/env bash
 echo "helm $*" >> "${LOG}"
 all="$*"; nm="${all##*/}"; nm="${nm%%@*}"
-printf 'name: %s\nversion: %s\nappVersion: %s\n' "${nm}" "${VER}" "${APP_VER:-${VER}}"
+printf 'name: %s\nversion: %s\nappVersion: %s\n' "${nm}" "${CHART_VER:-${VER}}" "${APP_VER:-${VER}}"
 STUB
 cat > "${bin}/curl" <<'STUB'
 #!/usr/bin/env bash
@@ -151,7 +151,7 @@ run() {
     case "${i}:$1" in wardyn-runnerd:0.9.3-rc.1|wardyn-runnerd:0.9.3-rc.2) continue ;; esac
     echo "${i}"
   done < "${dir}/images.txt" > "${dir}/images-ver.txt"
-  out="$(PATH="${bin}:${PATH}" REPOINT="${REPOINT:-}" NO_PKG="${NO_PKG:-}" NO_RUNNERD_TGZ="${NO_RUNNERD_TGZ:-}" NO_INSTALL_CLI="${NO_INSTALL_CLI:-}" CHART_UNSIGNED="${CHART_UNSIGNED:-}" BAD_SIG="${BAD_SIG:-}" BAD_BUNDLE="${BAD_BUNDLE:-}" OMIT="${OMIT:-}" DL_FAIL="${DL_FAIL:-}" TAMPER="${TAMPER:-}" UNLISTED="${UNLISTED:-}" RELEASE_TITLE="${RELEASE_TITLE-Wardyn v$1}" APP_VER="${APP_VER:-}" IMG_ERR="${IMG_ERR:-}" LOG="${dir}/log" DIR="${dir}" VER="$1" SIGNER_TAG="$2" SIGFORM="$3" "${VERIFY}" "$1" 2>&1)" || rc=$?
+  out="$(PATH="${bin}:${PATH}" REPOINT="${REPOINT:-}" NO_PKG="${NO_PKG:-}" NO_RUNNERD_TGZ="${NO_RUNNERD_TGZ:-}" NO_INSTALL_CLI="${NO_INSTALL_CLI:-}" CHART_UNSIGNED="${CHART_UNSIGNED:-}" BAD_SIG="${BAD_SIG:-}" BAD_BUNDLE="${BAD_BUNDLE:-}" OMIT="${OMIT:-}" DL_FAIL="${DL_FAIL:-}" TAMPER="${TAMPER:-}" UNLISTED="${UNLISTED:-}" RELEASE_TITLE="${RELEASE_TITLE-Wardyn v$1}" APP_VER="${APP_VER:-}" CHART_VER="${CHART_VER:-}" IMG_ERR="${IMG_ERR:-}" LOG="${dir}/log" DIR="${dir}" VER="$1" SIGNER_TAG="$2" SIGFORM="$3" "${VERIFY}" "$1" 2>&1)" || rc=$?
 }
 
 for form in bundle sigpem; do
@@ -416,6 +416,27 @@ for new in 0.11.0 0.11.0-rc.10 0.12.0; do
 done
 run 0.10.6 v0.10.6 bundle
 [ "${rc}" = 0 ] && ! grep -q 'charts/wardyn-runnerd@' "${dir}/log" || fail "R7 V=0.10.6 was asked for the runner chart: rc=${rc}"
+# The chart's own version must be the release too, for each chart.
+CHART_VER=0.11.0-rc.7 run 0.11.0-rc.8 v0.11.0-rc.8 bundle
+[ "${rc}" != 0 ] && printf '%s' "${out}" | grep -Fx "FAIL helm chart version '0.11.0-rc.7' is not 0.11.0-rc.8" >/dev/null \
+  && printf '%s' "${out}" | grep -Fx "FAIL helm chart wardyn-runnerd version '0.11.0-rc.7' is not 0.11.0-rc.8" >/dev/null \
+  || fail "R8 a chart whose version is another release was accepted: rc=${rc}"
+CHART_VER=0.8.2 run 0.8.3 v0.8.3 bundle
+[ "${rc}" != 0 ] && printf '%s' "${out}" | grep -Fx "FAIL helm chart version '0.8.2' is not 0.8.3" >/dev/null \
+  || fail "R8 a one-chart release with a chart of another version was accepted: rc=${rc}"
+# A release.yml that signs only the runner chart (or only the server chart) cannot verify at all: each ref is required by itself.
+for row in "0.11.0-rc.8 charts/wardyn@" "0.11.0-rc.7 charts/wardyn@" "0.11.0-rc.8 charts/wardyn-runnerd@"; do
+  read -r v drop <<<"${row}"
+  tree="${dir}/tree-${v}-${drop//[^a-z]/}"; mkdir -p "${tree}/scripts" "${tree}/.github/workflows"
+  cp "${VERIFY}" "${tree}/scripts/verify-release.sh"; grep -vF "cosign sign --yes \"ghcr.io/cjohnstoniv/${drop}" "${RELEASE_YML}" > "${tree}/.github/workflows/release.yml"
+  [ "$(grep -c 'cosign sign --yes .*charts/' "${tree}/.github/workflows/release.yml")" = "$(( $(grep -c 'cosign sign --yes .*charts/' "${RELEASE_YML}") - 1 ))" ] || fail "R9 the planted release.yml did not lose exactly the ${drop} signing line"
+  : > "${dir}/log"; rc=0
+  PATH="${bin}:${PATH}" LOG="${dir}/log" DIR="${dir}" VER="${v}" SIGNER_TAG="v${v}" SIGFORM=bundle "${tree}/scripts/verify-release.sh" "${v}" >"${dir}/r9.out" 2>&1 || rc=$?
+  case "${drop}" in
+    charts/wardyn@) [ "${rc}" = 2 ] && grep -q 'could not derive the server chart' "${dir}/r9.out" || fail "R9 V=${v} without the server chart's signing line did not stop with exit 2: rc=${rc} $(tail -2 "${dir}/r9.out")" ;;
+    *) [ "${rc}" = 2 ] && grep -q 'could not derive the runner chart' "${dir}/r9.out" || fail "R9 V=${v} without the runner chart's signing line did not stop with exit 2: rc=${rc} $(tail -2 "${dir}/r9.out")" ;;
+  esac
+done
 pass "the runner chart is verified from 0.11.0-rc.8 on, and an earlier release (one chart) still verifies"
 
 # 4. a malformed V exits 2 BEFORE any network call, and never reaches a regexp.

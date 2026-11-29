@@ -1456,6 +1456,22 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # Both charts' versions are checked against the tag before either is pushed or signed, so a
+      # mismatch in the second never leaves a half-published release.
+      - name: Check both chart versions against the tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          ver="${TAG#v}"
+          if [ "${{ github.ref_type }}" != "tag" ]; then
+            ver="$(grep -E '^version:' deploy/helm/wardyn/Chart.yaml | awk '{print $2}')"
+          fi
+          for chart in wardyn wardyn-runnerd; do
+            chart_ver="$(grep -E '^version:' "deploy/helm/$chart/Chart.yaml" | awk '{print $2}')"
+            test "$chart_ver" = "$ver" \
+              || { echo "$chart Chart.yaml version=$chart_ver but the tag is $ver — bump it (RELEASING.md step 1b)"; exit 1; }
+          done
       - name: Package and push
         id: push
         env:
@@ -1497,9 +1513,6 @@ jobs:
           if [ "${{ github.ref_type }}" != "tag" ]; then
             ver="$(grep -E '^version:' deploy/helm/wardyn-runnerd/Chart.yaml | awk '{print $2}')"
           fi
-          chart_ver="$(grep -E '^version:' deploy/helm/wardyn-runnerd/Chart.yaml | awk '{print $2}')"
-          test "$chart_ver" = "$ver" \
-            || { echo "wardyn-runnerd Chart.yaml version=$chart_ver but the tag is $ver — bump it (RELEASING.md step 1b)"; exit 1; }
           helm package deploy/helm/wardyn-runnerd -d dist/
           if [ "$PUBLISH" != "true" ]; then
             echo "not a release tag run, or a dry run: packaged dist/wardyn-runnerd-${ver}.tgz, not pushing"

@@ -94,7 +94,7 @@
    - The chart sets no readiness probe: a `Running` pod or a finished `kubectl rollout status` can still be waiting on the canary.
 10. Delete the registration Secret. The chart mounts it optional, so restarts keep working.
 
-- The chart is published with each release from 0.11.0-rc.8, beside the control-plane chart and signed the same way ([verify it](../VERIFY.md)). Its version is the release version without the `v`, and `image.tag` defaults to that same release, so `--version` pins both. Pin the same version on `helm upgrade`.
+- The chart is published with each release from 0.11.0-rc.8, beside the control-plane chart and signed the same way ([verify it](../VERIFY.md#4-verify-the-helm-chart)). Its version is the release version without the `v`, and `image.tag` defaults to that same release, so `--version` pins both. Pin the same version on `helm upgrade`.
 - Helm applies the `WardynWorkload` CRD from `crds/` once and never upgrades it. On each upgrade, apply the CRD from the release you move to by hand first: see [the WardynWorkload resource](workloads.md#kubernetes-the-wardynworkload-resource).
 - The registration token already fixes `owner_kind` as organisation, so the runner is `org_cluster` from registration. The claim records who bound it and when.
 - A break-glass mint (an admin API token under four-eyes) is audited `governance.change.bypass` and never counts as the second human. Claiming it is audited `runner.claim` with `break_glass` true.
