@@ -207,6 +207,8 @@ const SLOW = 30_000;
 function checkInstances(groups: Group[], m: OrgModel): void {
   const mat = new Matrix4();
   const p = new Vector3();
+  // The dots move every frame and the bounding sphere is computed once, so culling must stay off.
+  for (const g of groups) if (g.userData.dots) expect((g.userData.dots as InstancedMesh).frustumCulled, "roads:dots").toBe(false);
   for (const mesh of instanced(groups)) {
     expect(mesh.count, mesh.name).toBeLessThanOrEqual(mesh.instanceMatrix.count);
     expect((mesh.userData.instanceNodeIds as string[]).length, mesh.name).toBe(mesh.count);

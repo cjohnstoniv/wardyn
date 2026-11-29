@@ -6,10 +6,10 @@
 // The organisation scene's roads: one merged ribbon mesh for the served roads and one, dashed, for the roads whose
 // route is not reported, and the dots that run along a building's road while it has live traffic. A ribbon's width
 // follows the traffic the road carries; a hit on a ribbon names its road through the quad it landed on.
-import { BufferAttribute, BufferGeometry, Group, type InstancedMesh, Mesh } from "three";
+import { BufferAttribute, BufferGeometry, Group, type InstancedMesh, Matrix4, Mesh, Quaternion, Vector3 } from "three";
 import { type OrgBeat, type OrgModel, UNREPORTED_GATE } from "../org-model";
 import type { Tone } from "../walls-model";
-import { boxMatrix, type Instance, instancedOf, setInstances, unitBox } from "./buildings";
+import { type Instance, instancedOf, setInstances, unitBox } from "./buildings";
 import type { CitadelLayout } from "./layout/citadel";
 import { materialFor } from "./materials";
 
@@ -93,6 +93,8 @@ export function buildRoads(model: OrgModel, layout: CitadelLayout): Group {
   if (unreported.ids.length) group.add(ribbonMesh(unreported, "muted", true));
   const dots = instancedOf(unitBox(), "cyan", "glow", DOT_CAPACITY, "roads:dots");
   dots.frustumCulled = false;
+  // One record per dot the mesh can show, matrices included: `placeDots` rewrites them in place every frame.
+  dots.userData.dotPool = Array.from({ length: DOT_CAPACITY }, (): Instance => ({ nodeId: "", matrix: new Matrix4() }));
   group.add(dots);
   group.userData.dots = dots;
   return group;
@@ -127,36 +129,53 @@ function routesOf(layout: CitadelLayout): Map<string, Route> {
   return map;
 }
 
-function pointAt(route: Route, d: number): Point {
+const at: Point = [0, 0];
+const dotAt = new Vector3();
+const dotScale = new Vector3(DOT, DOT, DOT);
+const noTurn = new Quaternion();
+
+// The point `d` along the route, written into `out`.
+function pointAt(route: Route, d: number, out: Point): void {
   let left = d;
   for (let i = 0; i + 1 < route.points.length; i++) {
     const a = route.points[i];
     const b = route.points[i + 1];
     const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
-    if (left <= len && len > 0) return [a[0] + ((b[0] - a[0]) * left) / len, a[1] + ((b[1] - a[1]) * left) / len];
+    if (left <= len && len > 0) {
+      out[0] = a[0] + ((b[0] - a[0]) * left) / len;
+      out[1] = a[1] + ((b[1] - a[1]) * left) / len;
+      return;
+    }
     left -= len;
   }
-  return route.points[route.points.length - 1];
+  const end = route.points[route.points.length - 1];
+  out[0] = end[0];
+  out[1] = end[1];
 }
 
 /** Puts a building's dots on its road: a busier building gets more, up to MAX_DOTS_PER_BUILDING, spread along the
  *  route and moving with `tMs`. A null `live` (no beat, or a stale one) shows none. */
 export function placeDots(mesh: InstancedMesh, layout: CitadelLayout, model: OrgModel, live: OrgBeat["live"] | null, tMs: number): void {
-  const items: Instance[] = [];
+  const pool = mesh.userData.dotPool as Instance[];
+  let count = 0;
   if (live) {
     const byKey = routesOf(layout);
-    for (const [bi, b] of model.buildings.entries()) {
+    const buildings = model.buildings;
+    for (let bi = 0; bi < buildings.length; bi++) {
+      const b = buildings[bi];
       const v = live[b.key];
       const route = byKey.get(b.key);
       if (!route || !(route.length > 0) || typeof v !== "number" || !(v > 0)) continue;
       const n = Math.min(MAX_DOTS_PER_BUILDING, 1 + Math.floor(Math.log2(1 + v)));
       const shift = (bi % 7) / 7;
-      for (let i = 0; i < n && items.length < DOT_CAPACITY; i++) {
+      for (let i = 0; i < n && count < DOT_CAPACITY; i++) {
         const phase = (((tMs * DOT_SPEED) / 1000 / route.length + i / n + shift) % 1 + 1) % 1;
-        const [x, z] = pointAt(route, phase * route.length);
-        items.push({ nodeId: b.nodeId, matrix: boxMatrix(x - DOT / 2, z - DOT / 2, x + DOT / 2, z + DOT / 2, DOT_Y, DOT) });
+        pointAt(route, phase * route.length, at);
+        const dot = pool[count++];
+        dot.nodeId = b.nodeId;
+        dot.matrix.compose(dotAt.set(at[0], DOT_Y, at[1]), noTurn, dotScale);
       }
     }
   }
-  setInstances(mesh, items);
+  setInstances(mesh, pool, count);
 }

@@ -69,7 +69,7 @@ export function buildGround(model: OrgModel, layout: CitadelLayout): Group {
   plane.rotateX(-Math.PI / 2);
   plane.translate((w.x1 + w.x2) / 2, GROUND_Y, (w.z1 + w.z2) / 2);
   group.add(mesh(plane, "border", "ground", "ground", "ground"));
-  group.add(mesh(wallGeometry(w), "border", "solid", ORG_NODE_ID, "wall"));
+  group.add(mesh(wallGeometry(w), "border", "glass", ORG_NODE_ID, "wall"));
 
   const k = layout.keep.rect;
   group.add(mesh(new BoxGeometry(k.x2 - k.x1, KEEP_H, k.z2 - k.z1).translate((k.x1 + k.x2) / 2, KEEP_H / 2, (k.z1 + k.z2) / 2), "foreground", "glass", KEEP_NODE_ID, "keep"));

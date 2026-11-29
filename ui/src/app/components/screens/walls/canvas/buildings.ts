@@ -65,14 +65,19 @@ export function instancedOf(geometry: BufferGeometry, tone: Tone, use: MaterialU
   return mesh;
 }
 
-/** The one writer of instances. Items past the mesh's capacity are dropped. */
-export function setInstances(mesh: InstancedMesh, items: Instance[]): void {
-  const n = Math.min(items.length, mesh.instanceMatrix.count);
-  for (let i = 0; i < n; i++) mesh.setMatrixAt(i, items[i].matrix);
+/** The one writer of instances: the first `count` items (all of them by default); items past the mesh's capacity are
+ *  dropped. The node id list is rewritten in place, so a caller that reuses its items allocates nothing. */
+export function setInstances(mesh: InstancedMesh, items: Instance[], count = items.length): void {
+  const n = Math.min(count, items.length, mesh.instanceMatrix.count);
+  const ids = mesh.userData.instanceNodeIds as string[];
+  ids.length = n;
+  for (let i = 0; i < n; i++) {
+    mesh.setMatrixAt(i, items[i].matrix);
+    ids[i] = items[i].nodeId;
+  }
   mesh.count = n;
   mesh.instanceMatrix.needsUpdate = true;
   mesh.computeBoundingSphere();
-  mesh.userData.instanceNodeIds = items.slice(0, n).map((it) => it.nodeId);
 }
 
 interface FloorRec {
@@ -178,7 +183,7 @@ export function buildBuildings(model: OrgModel, layout: CitadelLayout): Group {
   }
 
   // Meshes that never move an instance hold exactly what they draw; a class that moves instances holds the class.
-  for (const [form, list] of plates) setInstances(make(`plate:${form}`, form === "unlisted" ? "muted" : "foreground", "glass", list.length), list);
+  for (const [form, list] of plates) setInstances(make(`plate:${form}`, form === "unlisted" ? "muted" : "foreground", "plinth", list.length), list);
   for (const [tone, list] of lamps) setInstances(make(`lamp:${tone}`, tone, "glow", list.length), list);
   if (chips.length) setInstances(make("chip", "muted", "solid", chips.length), chips);
   if (queues.length) setInstances(make("queue", "muted", "solid", queues.length), queues);
@@ -186,7 +191,7 @@ export function buildBuildings(model: OrgModel, layout: CitadelLayout): Group {
   if (floors.length) for (const tone of ["border", "info", "muted"] as const) make(`floor:${tone}`, tone, "solid", floors.length);
   for (const shape of SHAPES) {
     const n = rooms.filter((r) => r.shape === shape).length;
-    if (n) for (const tone of ["foreground", "muted"] as const) make(`room:${shape}:${tone}`, tone, "solid", n);
+    if (n) for (const tone of ["foreground", "muted"] as const) make(`room:${shape}:${tone}`, tone, "slits", n);
   }
   const plinthed = rooms.filter((r) => r.plinth).length;
   if (plinthed) for (const tone of ["foreground", "muted"] as const) make(`plinth:${tone}`, tone, "plinth", plinthed);
