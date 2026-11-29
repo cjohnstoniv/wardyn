@@ -1,7 +1,7 @@
 # AZURE-DEVOPS.md 12056 = 12013 + 43, measured: the disconnect's 200 when a token may still work, and how last_token says a token ended.
-# AZURE-DEVOPS.md 12013 measured at ci-guard-docs + w4a: both sides' additions together.
+# AZURE-DEVOPS.md 12013 measured at the CI guard docs merge: both sides' additions together.
 # AZURE-DEVOPS.md 11996 measured at w4a + VCS-CAP merge: both sides' additions together.
-# AZURE-DEVOPS.md 11981 measured at the rc.17 w4a merge of the ado pr split work: both sides' additions together.
+# AZURE-DEVOPS.md 11981 measured at the rc.17 merge of the ado pr split work: both sides' additions together.
 # AZURE-DEVOPS.md 11981 measured at the VCS-CAP lane's merge of the ado pr split work: both sides' additions together.
 # docs/AZURE-DEVOPS.md 10637 adds 25: the two 'never enters the sandbox' statements now say the sandbox holds an inert placeholder and link docs/CREDENTIALS.md (19 + 9 by the diff tool; the gate counts 25).
 # docs/AZURE-DEVOPS.md 10762 adds 125 (#475), the "On a laptop runner (local placement)" section: heading 6; connect bullet 22; local-run bullet 14; token_mode table 50 (header 9, own_pat row 29, minted_pat/bearer row 12); test-pin bullet 10; refusal bullet 5; where-each-thing-lives bullet 18.
