@@ -101,7 +101,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Live approvals: the More options menus are now unavailable when the row's own buttons are, and a stale check no longer replaces a newer status.
 - With `WARDYN_AUDIT_RETENTION_AUTODROP` on, a failed write of `WARDYN_AUDIT_RETENTION_DAYS` no longer lets the sweeper drop audit partitions under the window stored before, which can be shorter. The sweeper leader writes the window at every daily sweep and drops only when that sweep's write lands.
 - An approved MCP tool call is now sent to its server at most once, including where a retry is usually safe: a reused connection, a refused HTTP/2 stream or a GOAWAY. For a call with an operation key, Wardyn tries to record an answer once it receives the server's response headers. If the connection fails before then, or that record cannot be updated, the send stays marked unanswered. A response cut short after its headers can still be marked answered.
-- An assistant session started with a target id in upper case, braces or another accepted uuid form now marks the change it drafts; before, such a save was not marked.
+- An assistant session started with a target id in upper case, braces or another accepted uuid form now marks the save drafted in it; before, such a save was not marked.
 
 ### Corrections to earlier notes
 
