@@ -6,6 +6,7 @@
 // The scene's light and air: the three lights, the fog and its density rule, the sky and ground it adds, and what
 // dispose puts back.
 import {
+  BackSide,
   Color,
   DirectionalLight,
   Fog,
@@ -15,18 +16,23 @@ import {
   Mesh,
   type Object3D,
   PerspectiveCamera,
+  PlaneGeometry,
   Points,
   Scene,
+  ShaderMaterial,
+  SphereGeometry,
   Vector3,
 } from "three";
 import { describe, expect, it } from "vitest";
-import { mountAtmosphere, SKY_FRAGMENT } from "./atmosphere";
-import { WALLS_PALETTE, WALLS_SCENE } from "./materials";
+import { ATMOSPHERE_DRAWABLES, mountAtmosphere, SKY_FRAGMENT } from "./atmosphere";
+import { materialFor, WALLS_PALETTE, WALLS_SCENE } from "./materials";
 
 const hex = (c: Color) => `#${c.getHexString()}`;
 const target = new Vector3(0, 0.6, 3);
 const mount = (scene: Scene, ground = true) => mountAtmosphere(scene, { target, far: 200, ground });
 const isDrawable = (o: Object3D) => o instanceof Mesh || o instanceof Line || o instanceof Points;
+const skyOf = (scene: Scene) => scene.children.find((o): o is Mesh => o instanceof Mesh && o.geometry instanceof SphereGeometry);
+const groundOf = (scene: Scene) => scene.children.find((o): o is Mesh => o instanceof Mesh && o.geometry instanceof PlaneGeometry);
 const drawables = (scene: Scene) => {
   let n = 0;
   scene.traverse((o) => {
@@ -65,18 +71,42 @@ describe("the scene's atmosphere", () => {
     camera.position.copy(target).add(new Vector3(0, 0, 60));
     a.update(camera);
     expect(fog.density).toBeCloseTo(0.62 / 120, 10);
+    expect(skyOf(scene)?.position.toArray()).toEqual(camera.position.toArray());
     camera.position.copy(target).add(new Vector3(0, 0, 310));
     a.update(camera);
     expect(fog.density).toBeCloseTo(0.62 / 310, 10);
+    expect(skyOf(scene)?.position.toArray()).toEqual(camera.position.toArray());
   });
 
-  it("adds the sky and the ground as 2 drawables, and the sky alone without the ground", () => {
+  it("adds the sky and the ground as its drawables, and the sky alone without the ground", () => {
     const withGround = new Scene();
     mount(withGround, true);
-    expect(drawables(withGround)).toBe(2);
+    expect(drawables(withGround)).toBe(ATMOSPHERE_DRAWABLES);
     const without = new Scene();
     mount(without, false);
     expect(drawables(without)).toBe(1);
+  });
+
+  it("draws the sky behind everything around the camera, and the ground flat in the shared ground material", () => {
+    const scene = new Scene();
+    mount(scene);
+    const sky = skyOf(scene);
+    const ground = groundOf(scene);
+    if (!sky || !ground) throw new Error("no sky or ground");
+    const m = sky.material as ShaderMaterial;
+    expect(m).toBeInstanceOf(ShaderMaterial);
+    expect(m.side).toBe(BackSide);
+    expect(m.depthWrite).toBe(false);
+    expect(m.fog).toBe(false);
+    expect(sky.renderOrder).toBe(-10);
+    expect(sky.frustumCulled).toBe(false);
+    expect((sky.geometry as SphereGeometry).parameters.radius).toBeCloseTo(0.9 * 200, 10);
+    expect(ground.rotation.x).toBeCloseTo(-Math.PI / 2, 10);
+    expect(ground.rotation.y).toBe(0);
+    expect(ground.rotation.z).toBe(0);
+    expect(ground.material).toBe(materialFor("border", "ground"));
+    expect(sky.userData.nodeId).toBeUndefined();
+    expect(ground.userData.nodeId).toBeUndefined();
   });
 
   it("removes what it added and restores the prior fog on dispose", () => {
@@ -87,9 +117,21 @@ describe("the scene's atmosphere", () => {
     const before = scene.children.length;
     const a = mount(scene);
     expect(scene.children.length).toBeGreaterThan(before);
+    const sky = skyOf(scene);
+    const ground = groundOf(scene);
+    if (!sky || !ground) throw new Error("no sky or ground");
+    const freed = { skyGeometry: 0, groundGeometry: 0, skyMaterial: 0, groundMaterial: 0 };
+    sky.geometry.addEventListener("dispose", () => freed.skyGeometry++);
+    ground.geometry.addEventListener("dispose", () => freed.groundGeometry++);
+    (sky.material as ShaderMaterial).addEventListener("dispose", () => freed.skyMaterial++);
+    const shared = materialFor("border", "ground");
+    const onShared = () => freed.groundMaterial++;
+    shared.addEventListener("dispose", onShared);
     a.dispose();
+    shared.removeEventListener("dispose", onShared);
     expect(scene.children.length).toBe(before);
     expect(scene.fog).toBe(prior);
+    expect(freed).toEqual({ skyGeometry: 1, groundGeometry: 1, skyMaterial: 1, groundMaterial: 0 });
   });
 
   it("uses no state colour for any light or the fog", () => {

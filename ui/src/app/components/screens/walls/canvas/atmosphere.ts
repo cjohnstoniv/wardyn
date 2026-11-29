@@ -38,7 +38,7 @@ const FOG_SPAN = 0.62;
 const FOG_MIN_DISTANCE = 120;
 
 export interface Atmosphere {
-  /** Sets the fog density from the camera's distance to the target. */
+  /** Centres the sky on the camera and sets the fog density from the camera's distance to the target. */
   update(camera: Camera): void;
   /** Removes what it added and restores the scene's prior fog. The ground's material is shared and is kept. */
   dispose(): void;
@@ -79,6 +79,8 @@ export function mountAtmosphere(scene: Scene, opts: { target: Vector3; far: numb
 
   return {
     update(camera) {
+      // The sky follows the camera, so no pull-back reaches its shell; its gradient reads the object-space direction.
+      sky.position.copy(camera.position);
       fog.density = FOG_SPAN / Math.max(FOG_MIN_DISTANCE, camera.position.distanceTo(opts.target));
     },
     dispose() {
