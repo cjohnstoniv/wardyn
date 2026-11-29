@@ -29,6 +29,7 @@ vi.mock("../../lib/use-workspace-list", () => ({
 
 import { RunsScreen } from "./runs";
 import { baseStatus } from "../../lib/test-fixtures";
+import { makeRun } from "../../../test/factories";
 
 const run = (id: string, task: string): AgentRun => ({
   id,
@@ -197,13 +198,13 @@ describe("RunsScreen — the board's reads", () => {
   it("a Services poll between full reads keeps the older service the delta left out", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const service = (id: string, task: string, endedSecondsAgo?: number): AgentRun =>
-      ({
+      makeRun({
         ...run(id, task),
         shape: "application",
         agent: "",
         service: { restart: "on_failure" },
-        ...(endedSecondsAgo === undefined ? {} : { state: "COMPLETED", ended_at: new Date(Date.now() - endedSecondsAgo * 1000).toISOString() }),
-      }) as AgentRun;
+        ...(endedSecondsAgo === undefined ? {} : { state: "COMPLETED" as const, ended_at: new Date(Date.now() - endedSecondsAgo * 1000).toISOString() }),
+      });
     const liveService = service("s-live", "Live service");
     const newService = service("s-new", "Newly ended service", 5);
     const oldService = service("s-old", "Older ended service", 600);

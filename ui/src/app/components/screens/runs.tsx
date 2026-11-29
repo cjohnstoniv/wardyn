@@ -181,14 +181,17 @@ export function RunsScreen() {
     () => ["runs", "board", serverFilter, servicesPicked, location.key, attempt],
     [serverFilter, servicesPicked, location.key, attempt],
   );
-  const q = useQuery({ queryKey: key, queryFn: () => readBoard(serverFilter, servicesPicked, queryClient.getQueryData<RunsBoard>(key)) }, queryClient);
+  // gcTime Infinity: a board read leaves no collection timer behind (gcTime 0 sets one after every read). A key leaves
+  // the cache here instead: a key the board has moved off, once useQuery has moved to the new one (its effect runs
+  // before this one), and this key at the last unmount.
+  const q = useQuery({ queryKey: key, queryFn: () => readBoard(serverFilter, servicesPicked, queryClient.getQueryData<RunsBoard>(key)), gcTime: Infinity }, queryClient);
   const { refetch } = q;
-  React.useEffect(
-    () => () => {
+  React.useEffect(() => {
+    queryClient.removeQueries({ queryKey: ["runs", "board"], predicate: (old) => old.getObserversCount() === 0 });
+    return () => {
       if (queryClient.getQueryCache().find({ queryKey: key, exact: true })?.getObserversCount() === 0) queryClient.removeQueries({ queryKey: key, exact: true });
-    },
-    [key],
-  );
+    };
+  }, [key]);
   // The last answer that landed, under any key: while another key reads, or after it fails, the header, the segment
   // counts and the filter bar keep it.
   const [last, setLast] = React.useState<RunsBoard | null>(null);
