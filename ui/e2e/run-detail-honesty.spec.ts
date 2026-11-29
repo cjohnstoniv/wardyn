@@ -65,6 +65,8 @@ test.describe("Run detail: a kill whose sandbox stop is still being confirmed", 
 
   test("a failed read of the confirmation rows says the stop is not confirmed, not that no row exists", async ({ page }) => {
     const block = await open(page, 500);
+    // The page's two-minute kill wait starts when it first draws the block: jump the clock only after that.
+    await expect(block).toHaveAttribute("data-evidence", "confirming");
     await page.clock.fastForward(125_000);
     await page.waitForTimeout(500);
     await page.clock.fastForward(5_000);
