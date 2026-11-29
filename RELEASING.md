@@ -307,8 +307,9 @@ crash or a usage limit resumes with the same command:
      - `make release-check` hard-fails if `CHANGELOG.md` has no `## [Unreleased]` (`grep -q "## \[Unreleased\]" CHANGELOG.md || exit 1`), so renaming it away and not restoring it leaves the gate red for the *next* release —
        - which is a confusing failure to debug from the tag commit backwards.
      - Restore it in the same commit as the rename.
-   - 1b. **Bump the shipped version strings** to `X.Y.Z`, in the same commit as the CHANGELOG rename: [`internal/version/version.go`](internal/version/version.go) (`const Version`), [`deploy/helm/wardyn/Chart.yaml`](deploy/helm/wardyn/Chart.yaml) (both `version:` AND `appVersion:` —
-     - the chart-publish job now REFUSES to push if `version:` does not equal the tag, since `helm install --version` would otherwise resolve to a different chart than the release being cut), and [`ui/package.json`](ui/package.json) (`"version"`),
+   - 1b. **Bump the shipped version strings** to `X.Y.Z`, in the same commit as the CHANGELOG rename: [`internal/version/version.go`](internal/version/version.go) (`const Version`), [`deploy/helm/wardyn/Chart.yaml`](deploy/helm/wardyn/Chart.yaml) (both `version:` AND `appVersion:`) —
+     - the runner chart, [`deploy/helm/wardyn-runnerd/Chart.yaml`](deploy/helm/wardyn-runnerd/Chart.yaml), takes the same two bumps (`scripts/release-commit.sh` does both),
+     - the chart-publish job now REFUSES to push either chart if `version:` does not equal the tag, since `helm install --version` would otherwise resolve to a different chart than the release being cut), and [`ui/package.json`](ui/package.json) (`"version"`),
      - **the pinned `install.sh` release-asset URL in `README.md` and in `install.sh`'s own header comment** — those two point at the cosign-signed copy rather than tip-of-`main`,
      - so a missed bump hands new users the previous release's installer — and **the pinned wardyn checkout in [`docs/ci/github-actions.yml`](docs/ci/github-actions.yml) (`ref:`) and [`docs/ci/azure-pipelines.yml`](docs/ci/azure-pipelines.yml) (`--branch`)**,
      - which exist so a pasted pipeline does not execute tip-of-default-branch shell in a secret-bearing job ([docs/CI.md](docs/CI.md) "Pin the wardyn checkout").
@@ -572,7 +573,7 @@ JSON
   - Step 5's tag push
     is what triggers it.
   - It also attests a per-digest CycloneDX SBOM and build
-    provenance, publishes the Helm chart to `oci://ghcr.io/cjohnstoniv/charts`,
+    provenance, publishes the Helm charts `wardyn` and (from 0.11.0-rc.8) `wardyn-runnerd` to `oci://ghcr.io/cjohnstoniv/charts`, each cosign-signed by digest,
     - and uploads the SBOMs, notices, `install.sh`, `install-cli.sh` and `install-cli.ps1` (each stamped with the tag's version), the four `wardyn-<os>-<arch>`
       CLI binaries, the four `wardyn-runnerd-<os>-<arch>` runner binaries,
       `wardyn-runner-units.tar.gz`, `wardyn-licenses.tar.gz`, `wardyn-runnerd.pkg` and a cosign-signed `SHA256SUMS` to the Release —

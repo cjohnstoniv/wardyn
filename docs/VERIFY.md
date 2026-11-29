@@ -23,6 +23,7 @@
 | `ghcr.io/cjohnstoniv/agent-novnc` | agent-base + a minimal X/noVNC desktop, for the UI-sandbox relay |
 | `ghcr.io/cjohnstoniv/agent-novnc-signin` | agent-novnc plus desktop sign-ins (`WARDYN_DESKTOP_SIGNINS=on`) |
 | `ghcr.io/cjohnstoniv/charts/wardyn` | the Helm chart, as an OCI artifact |
+| `ghcr.io/cjohnstoniv/charts/wardyn-runnerd` | the Kubernetes runner chart, as an OCI artifact, signed the same way |
 
 > [!NOTE]
 > There is deliberately **no published image containing Anthropic's Claude Code CLI** — it is not open source, and its terms are not even readable from inside an image that bundles it.

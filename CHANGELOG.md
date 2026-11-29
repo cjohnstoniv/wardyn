@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- The Kubernetes runner chart, `wardyn-runnerd`, is now published as an OCI artifact beside the control-plane chart (`oci://ghcr.io/cjohnstoniv/charts/wardyn-runnerd`), signed by digest the same way, so each cluster can pin it with `--version`. `scripts/verify-release.sh` verifies both charts from 0.11.0-rc.8 and still verifies earlier releases, which carry one. The `WardynWorkload` CRD is still applied by hand on an upgrade.
+
 ## [0.11.0-rc.7] — 2026-11-29
 
 ### Added
