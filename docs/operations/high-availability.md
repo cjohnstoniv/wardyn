@@ -3,14 +3,14 @@
 # High availability: what a second replica still hits
 
 - High availability is supported on Kubernetes with the control plane's own Kubernetes runner: [turn it on](../OPERATIONS.md#turning-it-on).
-- **With registered runners, keep one replica** ([what that means](#running-one-replica)). A registered runner (an organisation runner or a laptop) holds its session with one replica, and the others read it offline.
+- **With registered runners, set `WARDYN_PEER_URL`**: a replica that does not hold a runner's session passes calls for it to the one that does ([doors](#what-b1-routes)). Without it, keep one replica ([what that means](#running-one-replica)).
 - This page lists every known blocker for a second replica, its state, and what to do until it is closed.
 
 ## Blockers
 
 | Id | Blocker | State | Meanwhile |
 |---|---|---|---|
-| B1 | A registered runner holds its session with one replica. A launch on another replica is refused `runner_offline`, or `runner_pool_no_eligible_member` in an organisation pool. Attach, exec, SSH, app gateway, desktop, folders and revive need the holding replica. | Open. Setup status warns with the row "Runners with several replicas" (`registered_runners_ha`) while `WARDYN_HA` is set and runners are on. | Keep one replica while you use runners. Runs on the control plane's own Kubernetes runner are not affected. |
+| B1 | A registered runner holds its session with one replica. With `WARDYN_PEER_URL` set, the other replicas pass calls for it to that replica. | Narrowed in 0.11.0. Without `WARDYN_PEER_URL`, a launch on another replica is refused `runner_offline` and Setup status warns. | Set `WARDYN_PEER_URL` on every replica (the chart does under `ha.enabled`). The [doors and residuals](#what-b1-routes) follow. |
 | B2 | A kill, end or stop_proxy served by a replica that does not hold the runner's session is queued for the runner. | Shortened in rc.8. The replica that holds the session now ends it when another queues an action, so the runner reconnects and reads the action at once. A lost notice costs the old wait, until the runner next reconnects. | The kill still revokes the run's credentials at once. Until the runner reads the action, the agent keeps the egress it has cached. |
 | B3 | High availability needs the control plane's own runner to be Kubernetes, even when every run goes to organisation runners. | By design. The Docker driver keeps per-process maps, and boot refuses `WARDYN_HA` with any other runner. | Use `k8s.enabled`. |
 | B4 | A registered runner's completion watcher is claimed only by the replica holding the runner's session. Any replica may still end a task run whose agent never started, or an interrupted macOS VM preparation. | Closed in 0.10.1 ([`store_watcher.go`](../../internal/store/store_watcher.go) `ClaimStaleRunWatchers`). | Nothing to do. B1 still applies. |
@@ -21,6 +21,15 @@
 | B9 | On a Postgres failover, advisory locks can overlap briefly, and a credential refresh in flight can be lost. | Residual, documented. | The person signs in again: [Residual risks](../OPERATIONS.md#residual-risks). |
 | B10 | Two small states are per replica: the live-revive rate bound and the Azure DevOps Entra access cache. | Minor, tracked in #3661 and #3663. | Nothing to do: each is a per-replica bound or cache. |
 | B11 | `wardyn-runnerd` is one replica, held by its state lock. | By design. Runner redundancy is a second runner in the pool. | [Organisation runners in a Kubernetes cluster](k8s-runners.md). |
+
+## What B1 routes
+
+- The holding replica runs these calls on the runner's session: a launch and its lease, attach, exec, SSH, app gateway connections, a desktop, a Mac or local window, a computer's folders and a revive.
+- Every replica reads the runner's capabilities and whether it is online from the holder. A replica that cannot reach the holder reads the runner as offline.
+- Each replica does these only for the runners it holds, so one waits for the holder's next pass. They are resident secret erase, workload status pushes, a kept Mac machine's delete, a Mac disk drive's delete and a run's runner retirement.
+- A desktop or pause for a VM another replica created is judged by either machine kind's capabilities.
+- Replica clocks must agree to within 30 seconds. A request outside that is refused as expired.
+- While the internal CA rotates, a call between replicas on different CAs fails and the runner reads as offline there. It ends when the last replica has restarted.
 
 ## The database
 

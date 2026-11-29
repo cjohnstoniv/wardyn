@@ -6084,7 +6084,7 @@ kubectl delete --raw /api/v1/namespaces/<runsNamespace>/persistentvolumeclaims/<
   is **not zero-downtime upgrades**.
 - The Deployment strategy stays `Recreate`, so an
   upgrade stops the old replicas before it starts the new ones.
-- With registered runners keep one replica: [High availability: what a second replica still hits](operations/high-availability.md).
+- With registered runners set `WARDYN_PEER_URL`: [High availability: what a second replica still hits](operations/high-availability.md).
 
 ### Turning it on
 

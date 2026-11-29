@@ -16,7 +16,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runner/remote"
+	"github.com/cjohnstoniv/wardyn/internal/runner/substrate"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -171,6 +173,69 @@ func TestRunnersPageCapsReadsEndWithTheRequest(t *testing.T) {
 	for _, row := range rows {
 		if n := h.readsOf(row.ID); n != 1 {
 			t.Errorf("runner %s: %d caps reads, want 1", row.ID, n)
+		}
+	}
+}
+
+// A runners page shows a Kubernetes runner's own NetworkPolicy verdict and its check time: present for caps that
+// carry one (an old check time too, left to the reader to age), the verdict alone when the check time is ahead of
+// this server's clock, and absent for a runner that is not a Kubernetes runner, one that sent no verdict, one whose
+// verdict this build does not know, and one whose caps this replica cannot read.
+func TestRunnersPageShowsEachRunnersNetworkPolicy(t *testing.T) {
+	srv, f, _ := newRunnerRegistrationServer(t)
+	srv.runnerStreams.subs = map[uuid.UUID]runnerEndpoint{}
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	srv.cfg.Now = func() time.Time { return now }
+	k8s := func(v string, at time.Time) runnerwire.Caps {
+		return runnerwire.Caps{RunsNamespaces: []string{"wardyn-runs"},
+			Support: substrate.ClassSupport{NetworkPolicyCheck: runner.NetPolCheck{Verdict: v, At: at}}}
+	}
+	fresh, old, ahead := now.Add(-time.Minute), now.Add(-72*time.Hour), now.Add(2*time.Hour)
+	cases := map[string]runnerwire.Caps{
+		"present":       k8s(runner.NetPolEnforced, fresh),
+		"stale":         k8s(runner.NetPolNotProven, old),
+		"ahead":         k8s(runner.NetPolRefused, ahead),
+		"no-verdict":    {RunsNamespaces: []string{"wardyn-runs"}},
+		"unknown":       k8s("something-new", fresh),
+		"not-k8s":       {Support: substrate.ClassSupport{NetworkPolicyCheck: runner.NetPolCheck{Verdict: runner.NetPolEnforced, At: fresh}}},
+		"no-caps-here":  {},
+		"away-unread":   {},
+		"present-again": k8s(runner.NetPolUnenforced, fresh),
+	}
+	ids := map[string]uuid.UUID{}
+	h := newCapsHolder(t, func(context.Context, uuid.UUID) error { return errors.New("the holder is unreachable") })
+	for name, caps := range cases {
+		row := f.addRunner(srv, "alice", name, types.RunnerClaimed, time.Hour)
+		ids[name] = row.ID
+		switch name {
+		case "away-unread":
+			h.hold(t, srv, row.ID)
+		case "no-caps-here":
+			// no endpoint: this replica holds nothing for it
+		default:
+			holdHere(t, srv, row.ID, caps)
+		}
+	}
+	alice := memberModeSSOSession(t, "alice", "alice@example.com", oidc.RoleUser, false)
+	views := viewIDs(runnerViewsOf(t, doSSO(t, srv, http.MethodGet, "/api/v1/me/runners", alice, "")))
+	want := map[string]struct {
+		verdict string
+		at      *time.Time
+	}{
+		"present": {runner.NetPolEnforced, &fresh}, "stale": {runner.NetPolNotProven, &old},
+		"ahead": {runner.NetPolRefused, nil}, "present-again": {runner.NetPolUnenforced, &fresh},
+		"no-verdict": {}, "unknown": {}, "not-k8s": {}, "no-caps-here": {}, "away-unread": {},
+	}
+	for name, w := range want {
+		v := views[ids[name]]
+		if v.NetworkPolicy != w.verdict {
+			t.Errorf("%s: network_policy %q, want %q", name, v.NetworkPolicy, w.verdict)
+		}
+		switch {
+		case w.at == nil && v.NetworkPolicyCheckedAt != nil:
+			t.Errorf("%s: network_policy_checked_at %v, want none", name, *v.NetworkPolicyCheckedAt)
+		case w.at != nil && (v.NetworkPolicyCheckedAt == nil || !v.NetworkPolicyCheckedAt.Equal(*w.at)):
+			t.Errorf("%s: network_policy_checked_at %v, want %v", name, v.NetworkPolicyCheckedAt, *w.at)
 		}
 	}
 }

@@ -628,6 +628,10 @@ A person's own walls are limits they set on every run they start; they only narr
 - `wardyn walls` prints your walls as YAML, `wardyn walls set --file walls.yaml` (`-` reads stdin) replaces them and `wardyn walls clear` removes them. The file holds the knobs at the top level, and one that names no limit is refused: use `clear`.
 - A run that your walls narrowed records `policy_source.personal_walls` on its `run.create` row, read back by `GET /runs/{id}/policy` as the cause `walls`.
 
+### A runner's NetworkPolicy verdict
+
+`RunnerView.NetworkPolicy` and `NetworkPolicyCheckedAt` are a Kubernetes runner's own verdict and check time, as the runner reports them. Both are absent when the runner sent none or this replica holds no caps for it.
+
 ### Walls for a runner
 
 A registered runner's walls bind every run placed on it ([POLICIES.md](POLICIES.md#walls-for-a-runner)). The client does not wrap these routes.

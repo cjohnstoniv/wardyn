@@ -81,6 +81,13 @@ type RunnerView struct {
 	// this package: whatever runnerwire.MacVMCaps carries reaches the console with no change here,
 	// except its Refusal sentence, which the runner inventory leaves out (runnerMacOSVM).
 	MacOSVM json.RawMessage `json:"macos_vm,omitempty"`
+	// NetworkPolicy is a Kubernetes runner's own NetworkPolicy verdict ("enforced", "acknowledged",
+	// "not_proven", "refused" or "unenforced") and NetworkPolicyCheckedAt the time of the check that
+	// produced it, both runner-reported and read like Capacity. They are absent for a runner that is not
+	// a Kubernetes runner, one that has sent no verdict, and one whose caps this replica cannot read;
+	// a check time later than this server's clock allows is left out and the verdict kept.
+	NetworkPolicy          string     `json:"network_policy,omitempty"`
+	NetworkPolicyCheckedAt *time.Time `json:"network_policy_checked_at,omitempty"`
 	// Kind is always RunnerKindSelfHosted: the one shape both kinds' reads share.
 	Kind RunnerKind `json:"kind"`
 	// Limits is what the runner's owner declared, which only they change; nil when not all of them are

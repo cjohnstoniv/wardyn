@@ -38,17 +38,25 @@ func (s *Server) haChecks(ctx context.Context) []SetupCheck {
 	// registered_runners_ha: absent unless runners are enabled; a failed
 	// enablement read counts as not enabled.
 	if s.runnersEnabled(ctx) == nil {
-		checks = append(checks, registeredRunnersHACheck())
+		checks = append(checks, registeredRunnersHACheck(s.cfg.RunnerPeer != nil))
 	}
 	return checks
 }
 
-// registeredRunnersHACheck warns that a runner holds its connection to one
-// replica. It has no Fix: there is no setting to change, only the replica count.
-func registeredRunnersHACheck() SetupCheck {
+// registeredRunnersHACheck says how a runner is reached with several replicas. A runner holds its connection
+// to one replica; with a peer address (peered) any replica passes a call for it to that one, so the row is
+// information. Without one (WARDYN_PEER_URL unset) a replica serves only the runners it holds, and the row
+// warns. It has no Fix: the setting is a boot flag, and the other way is the replica count.
+func registeredRunnersHACheck(peered bool) SetupCheck {
+	if peered {
+		return SetupCheck{
+			ID: "registered_runners_ha", Label: "Runners with several replicas", Status: "info",
+			Detail: "A runner holds its connection to one server replica, and the others pass a launch, terminal or revive for it to that replica. The replicas' clocks must agree to within 30 seconds.",
+		}
+	}
 	return SetupCheck{
 		ID: "registered_runners_ha", Label: "Runners with several replicas", Status: "warn",
-		Detail: "Runners connect to one server replica. A launch, terminal or revive that another replica serves finds the runner offline. Keep one replica while you use runners.",
+		Detail: "A runner holds its connection to one server replica, and this replica has no address (`WARDYN_PEER_URL`) for the others to reach it by. A launch, terminal or revive that another replica serves finds the runner offline. Set `WARDYN_PEER_URL`, or keep one replica while you use runners.",
 	}
 }
 
