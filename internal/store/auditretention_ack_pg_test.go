@@ -75,13 +75,18 @@ func TestPG_RetentionDrop_LostCommitAnswer(t *testing.T) {
 		}
 	})
 
-	t.Run("another actor's anchor", func(t *testing.T) {
+	// Each planted anchor differs from the caller's drop in one field only: the first has the chain's own digest
+	// and another actor, the second has this actor and another digest. Neither establishes this caller's drop,
+	// so dropping either filter of the receipt read alone lets one of them answer, and the drop reports success.
+	t.Run("another actor's anchor, and this actor's with another digest", func(t *testing.T) {
 		c := newRetChain(t)
-		c.exec(t, `INSERT INTO audit_chain_anchors (kind, partition_name, row_count, actor) VALUES ('drop', 'audit_events_legacy', 5, 'other@example.com')`)
+		digest := c.digest(t, partition)
+		c.exec(t, `INSERT INTO audit_chain_anchors (kind, partition_name, row_count, digest, actor) VALUES ('drop', $1, 5, $2, 'other@example.com')`, partition, digest)
+		c.exec(t, `INSERT INTO audit_chain_anchors (kind, partition_name, row_count, digest, actor) VALUES ('drop', $1, 5, 'deadbeef', $2)`, partition, actor)
 		defer store.SetAuditCallCommit(rollBack)()
 
-		if _, err := store.NewPG(c.pool).DropAuditPartition(context.Background(), partition, c.digest(t, partition), actor, types.ActorHuman); err == nil {
-			t.Fatal("drop = nil, want an anchor by someone else not to establish this caller's drop")
+		if _, err := store.NewPG(c.pool).DropAuditPartition(context.Background(), partition, digest, actor, types.ActorHuman); err == nil {
+			t.Fatal("drop = nil, want an anchor by someone else, or of another digest, not to establish this caller's drop")
 		}
 		if !c.hasPartition(t, partition) {
 			t.Error("the partition is gone")
