@@ -351,6 +351,17 @@ if [ "$RC" != 0 ] && out_has 'release/0\.8' && log_lacks push.log 'v0\.8\.4' && 
 else bad "H: stops when release/0.8 moved (rc=$RC)"; sed 's/^/      /' "$FIX/out.txt"; fi
 keep_pushes
 
+# ── H3. release/0.8 push refused by a hook, not because it moved ─────────────
+mkfix H3
+rp V=0.8.4 PHASE=prepare
+printf '#!/bin/sh\nwhile read -r lref lsha rref rsha; do\n  case "$rref" in refs/heads/release/*) echo "FAIL qualification evidence missing" >&2; exit 1 ;; esac\ndone\nexit 0\n' >"$WK/.git/hooks/pre-push"
+chmod +x "$WK/.git/hooks/pre-push"
+rp V=0.8.4 PHASE=publish
+rm -f "$WK/.git/hooks/pre-push"
+if [ "$RC" != 0 ] && out_has 'refused, and not because it moved' && ! out_has 'it moved' && out_has 'FAIL qualification evidence missing' && log_lacks push.log 'v0\.8\.4'; then ok "H3: a hook-refused release/0.8 push is not reported as a move"
+else bad "H3: a hook-refused release/0.8 push is not reported as a move (rc=$RC)"; sed 's/^/      /' "$FIX/out.txt"; fi
+keep_pushes
+
 # ── I. wait keeps waiting while a run is active ──────────────────────────────
 mkfix I
 printf '1\n1\n0\n' >"$FIX/green.seq"

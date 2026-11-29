@@ -42,6 +42,7 @@ cat > "${bin}/cosign" <<'STUB'
 #!/usr/bin/env bash
 echo "cosign $*" >> "${LOG}"
 [ -z "${CHART_UNSIGNED:-}" ] || [[ "$*" != */charts/* ]] || { echo "no matching signatures" >&2; exit 1; }
+[ -z "${BAD_SIG:-}" ] || [[ "$*" != *--signature* ]] || { echo "invalid signature" >&2; exit 1; }
 mode="" id="" re="" iss=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -87,8 +88,11 @@ case "$1 $2" in
     if [ -n "${NO_PKG:-}" ] || [ "$(printf '%s\n' "${VER%%-*}" 0.9.3 | sort -V | head -1)" != 0.9.3 ] || [ "${VER}" = 0.9.3-rc.1 ] || [ "${VER}" = 0.9.3-rc.2 ]; then grep -vx 'wardyn-runnerd.pkg' "${DIR}/want-ver.txt"; else cat "${DIR}/want-ver.txt"; fi
     echo "wardyn-${VER}.tgz" ;;
   "release list")
-    if [ -n "${RELEASES+x}" ]; then printf '%s\n' "${RELEASES}"
-    else case "${VER}" in *-*) echo "v${VER} false false true"; echo "v0.9.9 true false false" ;; *) echo "v${VER} true false false" ;; esac; fi ;;
+    # Like gh: at most --limit releases, newest first. LIST_FAIL_ABOVE=N fails a read that asks for more than N.
+    lim=30 prev=""; for a in "$@"; do [ "${prev}" = --limit ] && lim="${a}"; prev="${a}"; done
+    if [ -n "${LIST_FAIL_ABOVE:-}" ] && [ "${lim}" -gt "${LIST_FAIL_ABOVE}" ]; then echo "HTTP 502: Bad Gateway (https://api.github.com/graphql)" >&2; exit 1; fi
+    { if [ -n "${RELEASES+x}" ]; then printf '%s\n' "${RELEASES}"
+      else case "${VER}" in *-*) echo "v${VER} false false true"; echo "v0.9.9 true false false" ;; *) echo "v${VER} true false false" ;; esac; fi; } | head -n "${lim}" ;;
   "release download")
     pats=()
     while [ $# -gt 0 ]; do [ "$1" = "--dir" ] && out="$2"; [ "$1" = "--pattern" ] && pats+=("$2"); shift; done
@@ -105,8 +109,12 @@ case "$1 $2" in
     [ -z "${DL_FAIL:-}" ] || { echo "HTTP 502" >&2; exit 1; }
     [ -z "${TAMPER:-}" ] || echo "swapped bytes" > "${out}/${TAMPER}"
     if [ -n "${UNLISTED:-}" ]; then grep -v " ${UNLISTED}\$" "${out}/SHA256SUMS" > "${out}/.sums"; mv "${out}/.sums" "${out}/SHA256SUMS"; fi
-    if [ "${SIGFORM}" = bundle ]; then echo b > "${out}/SHA256SUMS.sigstore.json"
-    else echo s > "${out}/SHA256SUMS.sig"; echo p > "${out}/SHA256SUMS.pem"; fi
+    # release.yml publishes the bundle and the sig+pem pair together; `bundleonly` is a release with the bundle alone.
+    case "${SIGFORM}" in
+      bundle) echo b > "${out}/SHA256SUMS.sigstore.json"; echo s > "${out}/SHA256SUMS.sig"; echo p > "${out}/SHA256SUMS.pem" ;;
+      bundleonly) echo b > "${out}/SHA256SUMS.sigstore.json" ;;
+      *) echo s > "${out}/SHA256SUMS.sig"; echo p > "${out}/SHA256SUMS.pem" ;;
+    esac
     # Like gh: with --pattern, only the files that match one are downloaded.
     if [ "${#pats[@]}" -gt 0 ]; then
       for f in "${out}"/*; do
@@ -139,7 +147,7 @@ run() {
     case "${i}:$1" in wardyn-runnerd:0.9.3-rc.1|wardyn-runnerd:0.9.3-rc.2) continue ;; esac
     echo "${i}"
   done < "${dir}/images.txt" > "${dir}/images-ver.txt"
-  out="$(PATH="${bin}:${PATH}" REPOINT="${REPOINT:-}" NO_PKG="${NO_PKG:-}" NO_INSTALL_CLI="${NO_INSTALL_CLI:-}" CHART_UNSIGNED="${CHART_UNSIGNED:-}" OMIT="${OMIT:-}" DL_FAIL="${DL_FAIL:-}" TAMPER="${TAMPER:-}" UNLISTED="${UNLISTED:-}" RELEASE_TITLE="${RELEASE_TITLE-Wardyn v$1}" APP_VER="${APP_VER:-}" IMG_ERR="${IMG_ERR:-}" LOG="${dir}/log" DIR="${dir}" VER="$1" SIGNER_TAG="$2" SIGFORM="$3" "${VERIFY}" "$1" 2>&1)" || rc=$?
+  out="$(PATH="${bin}:${PATH}" REPOINT="${REPOINT:-}" NO_PKG="${NO_PKG:-}" NO_INSTALL_CLI="${NO_INSTALL_CLI:-}" CHART_UNSIGNED="${CHART_UNSIGNED:-}" BAD_SIG="${BAD_SIG:-}" OMIT="${OMIT:-}" DL_FAIL="${DL_FAIL:-}" TAMPER="${TAMPER:-}" UNLISTED="${UNLISTED:-}" RELEASE_TITLE="${RELEASE_TITLE-Wardyn v$1}" APP_VER="${APP_VER:-}" IMG_ERR="${IMG_ERR:-}" LOG="${dir}/log" DIR="${dir}" VER="$1" SIGNER_TAG="$2" SIGFORM="$3" "${VERIFY}" "$1" 2>&1)" || rc=$?
 }
 
 for form in bundle sigpem; do
@@ -158,7 +166,9 @@ for form in bundle sigpem; do
     || fail "(${form}) verify-blob did not pin the exact identity + OIDC issuer: $(grep verify-blob "${dir}/log")"
   ! grep -q -- '-regexp' "${dir}/log" || fail "(${form}) a -regexp identity form still reaches cosign: $(grep -- -regexp "${dir}/log" | head -1)"
   case "${form}" in
-    bundle) grep -q '^cosign verify-blob .*--bundle .*/SHA256SUMS\.sigstore\.json ' "${dir}/log" || fail "the bundle branch did not run verify-blob --bundle on SHA256SUMS.sigstore.json" ;;
+    bundle)
+      grep -q '^cosign verify-blob .*--bundle .*/SHA256SUMS\.sigstore\.json ' "${dir}/log" || fail "the bundle branch did not run verify-blob --bundle on SHA256SUMS.sigstore.json"
+      grep -q '^cosign verify-blob .*--signature' "${dir}/log" || fail "the bundle branch did not also run verify-blob --signature: the installers verify only the sig+pem pair" ;;
     sigpem) grep -q '^cosign verify-blob .*--signature' "${dir}/log" || fail "the sig+pem branch did not run verify-blob --signature" ;;
   esac
 
@@ -172,6 +182,16 @@ for form in bundle sigpem; do
   printf '%s' "${out}" | grep '^fails=[1-9]' >/dev/null || fail "(${form}) fails was not > 0 for the wrong signer tag"
 done
 pass "verify-release binds the signer to the requested tag (images, bundle blob, sig+pem blob)"
+
+# The CLI installers verify SHA256SUMS.sig with SHA256SUMS.pem and nothing else, so that pair is required, and a bad one
+# is refused even beside a good bundle.
+run 0.10.0 v0.10.0 bundleonly
+[ "${rc}" != 0 ] && printf '%s' "${out}" | grep -Fx 'FAIL SHA256SUMS.sig and SHA256SUMS.pem are required: the CLI installers verify only that pair' >/dev/null \
+  || fail "S1 a bundle alone was accepted: rc=${rc} $(printf '%s' "${out}" | grep -i 'verify-blob\|required' | head -3)"
+BAD_SIG=1 run 0.10.0 v0.10.0 bundle
+[ "${rc}" != 0 ] && printf '%s' "${out}" | grep -Fx 'FAIL verify-blob (sig+pem)' >/dev/null \
+  || fail "S2 a bad .sig beside a good bundle was accepted: rc=${rc} $(printf '%s' "${out}" | grep -i 'verify-blob' | head -3)"
+pass "the sig+pem pair the installers verify is required, and a bad one is refused beside a good bundle"
 
 # 2b. every asset is checksummed: a swapped binary, or an asset SHA256SUMS does not list, fails the run.
 for tamper in wardyn-darwin-arm64 wardyn-runnerd.pkg; do
@@ -305,6 +325,21 @@ for img in agent-base agent-codex-cli agent-aws-sso; do
 done
 run 0.10.0 v0.10.0 bundle
 printf '%s' "${out}" | grep '^OK   latest release (v0.10.0)$' >/dev/null || fail "V=0.10.0 as Latest did not report it: $(printf '%s' "${out}" | grep -i latest)"
+# An older tag is held to the same rule: a patch to an older line must leave Latest on the newest final.
+RELEASES=$'v0.10.5 false false false\nv0.9.5 true false false' HISTORY="${hist}" run 0.9.5 v0.9.5 sigpem
+[ "${rc}" != 0 ] && printf '%s' "${out}" | grep -Fx 'FAIL latest release: v0.9.5 (want v0.10.5, the highest published final)' >/dev/null \
+  || fail "L8 an older tag was not held to the Latest rule: rc=${rc} $(printf '%s' "${out}" | grep -i latest | head -3)"
+LATEST_DIGEST="$d2" HISTORY="${hist}" run 0.9.5 v0.9.5 sigpem
+[ "${rc}" != 0 ] && [ "$(printf '%s' "${out}" | grep -c '^FAIL .*:latest is ' || true)" = 3 ] \
+  || fail "L9 an older tag did not check :latest: rc=${rc} $(printf '%s' "${out}" | grep ':latest' | head -4)"
+# gh returns at most --limit releases, so a final past the first read is found only by reading on to the last page.
+paged="$(for i in $(seq 1 100); do echo "v0.9.${i} false false false"; done; echo 'v0.10.0 true false false')"
+latest_case "L10 the highest final is on a later page" "${paged}" 0.10.0 0 'OK   latest release (v0.10.0)'
+# A failed read of a later page is propagated, never read as an empty or partial list.
+LIST_FAIL_ABOVE=100 RELEASES="${paged}" run 0.10.0 v0.10.0 bundle
+[ "${rc}" != 0 ] && printf '%s' "${out}" | grep -Fx 'FAIL latest release: the release list could not be read (gh release list --limit 200 exited 1)' >/dev/null \
+  && printf '%s' "${out}" | grep -F 'HTTP 502' >/dev/null && ! printf '%s' "${out}" | grep -E '^OK   (latest release|.*:latest is)' >/dev/null \
+  || fail "L11 a failed read of a later page was not reported: rc=${rc} $(printf '%s' "${out}" | grep -iE 'latest|502' | head -4)"
 pass "the Latest label and :latest on every floating image must name the highest published final"
 RELEASE_PRERELEASE=true run 0.9.5 v0.9.5 bundle
 [ "${rc}" = 0 ] || fail "V=0.9.5 (cut before the state was held) exited ${rc} over its state: $(printf '%s' "${out}" | tail -3)"
