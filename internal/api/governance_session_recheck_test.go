@@ -59,8 +59,14 @@ func TestRecheckLiveSessionRefusesACutSession(t *testing.T) {
 					t.Errorf("%s answered %d %q, want %d %q", name, w.Code, errorReason(w), c.wantStatus, c.wantReason)
 				}
 			}
-			if n := len(govCovAudits(h, "auth.fail")); n < 1 {
-				t.Errorf("auth.fail rows = %d, want at least 1", n)
+			rows := govCovAudits(h, "auth.fail")
+			if len(rows) < 1 {
+				t.Errorf("auth.fail rows = %d, want at least 1", len(rows))
+			}
+			for _, ev := range rows {
+				if got, _ := leaseAuditData(t, ev)["reason"].(string); got != c.wantReason {
+					t.Errorf("auth.fail row reason = %q, want %q", got, c.wantReason)
+				}
 			}
 		})
 	}

@@ -5,6 +5,8 @@ package api
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -105,6 +107,11 @@ func TestOwnerStrictPinNeedsMembershipAtThePin(t *testing.T) {
 		r.LaunchGoverned = &ungoverned
 		return r
 	}
+	legacyRun := func(ids ...uuid.UUID) types.AgentRun {
+		r := f.run(&f.child.ID, ids...)
+		r.LaunchGoverned = nil // a row from before the launch was recorded
+		return r
+	}
 	cases := []struct {
 		name       string
 		rows       []types.GovernanceUnit
@@ -121,6 +128,7 @@ func TestOwnerStrictPinNeedsMembershipAtThePin(t *testing.T) {
 		{"plain, parent only", []types.GovernanceUnit{f.pin}, f.run(&f.child.ID, f.plain), "", "", ""},
 		{"none, parent only", []types.GovernanceUnit{f.pin}, f.run(&f.child.ID), "", "", ""},
 		{"launched ungoverned, strict, parent only", []types.GovernanceUnit{f.pin}, ungovernedRun(f.strict), "", "", ""},
+		{"legacy row in a unit, strict, no rows", nil, legacyRun(f.strict), reasonUnitMembershipGone, "", ""},
 	}
 	for arm, ctx := range f.arms() {
 		for _, c := range cases {
@@ -208,6 +216,15 @@ func TestOwnerStrictPinHoldsRunsWithNoUnit(t *testing.T) {
 				t.Errorf("a governed Default-unit run with a strict workspace and no membership = %+v, %v, want %s", ref, err, reasonUnitMembershipGone)
 			}
 		})
+		t.Run(arm+"/legacy row in the Default unit, strict, no rows", func(t *testing.T) {
+			f.holds()
+			run := f.run(&store.DefaultUnitID, f.strict)
+			run.LaunchGoverned = nil // a row from before the launch was recorded; it has a unit and is not operator-owned
+			ref, err := f.srv.ownerMembershipRefusal(ctx, run, nil)
+			if err != nil || ref == nil || ref.reason != reasonUnitMembershipGone {
+				t.Errorf("a legacy Default-unit run with a strict workspace and no membership = %+v, %v, want %s", ref, err, reasonUnitMembershipGone)
+			}
+		})
 	}
 }
 
@@ -231,5 +248,55 @@ func TestOwnerUnitRefusesAnOperatorRunWhoseComponentIsGone(t *testing.T) {
 		if _, ref := f.srv.ownerUnit(ctx, run); ref == nil || ref.reason != reasonOwnerComponentGone {
 			t.Errorf("%s, component removed: ownerUnit refusal = %+v, want %s", name, ref, reasonOwnerComponentGone)
 		}
+	}
+}
+
+// unreadableStrictPinStore fails the one read a case names, and answers every other as the fixture does.
+type unreadableStrictPinStore struct {
+	*ownerRowsStore
+	workspaceErr, unitsErr error
+}
+
+func (s *unreadableStrictPinStore) GetWorkspace(ctx context.Context, id uuid.UUID) (types.Workspace, error) {
+	if s.workspaceErr != nil {
+		return types.Workspace{}, s.workspaceErr
+	}
+	return s.ownerRowsStore.GetWorkspace(ctx, id)
+}
+
+func (s *unreadableStrictPinStore) ListGovernanceUnits(ctx context.Context) ([]types.GovernanceUnit, error) {
+	if s.unitsErr != nil {
+		return nil, s.unitsErr
+	}
+	return s.ownerRowsStore.ListGovernanceUnits(ctx)
+}
+
+// TestOwnerUnitRefusesAGovernedStrictRunWhoseReadFails: a read that fails other than as not-found, of the run's
+// workspace or of the unit outline its strict pin is judged against, refuses the run as unit_unreadable (503) and
+// admits nothing: it never reads as "no pin".
+func TestOwnerUnitRefusesAGovernedStrictRunWhoseReadFails(t *testing.T) {
+	for name, broken := range map[string]*unreadableStrictPinStore{
+		"workspace read":    {workspaceErr: errors.New("connection refused")},
+		"unit outline read": {unitsErr: errors.New("connection refused")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newStrictPinFixture(t)
+			f.holds(f.child) // a membership that would admit the run if its pin could be read
+			broken.ownerRowsStore = f.st
+			f.srv.cfg.Store = broken
+			p, ref := f.srv.ownerUnit(context.Background(), f.run(nil, f.strict))
+			if ref == nil {
+				t.Fatalf("ownerUnit = %v, nil, want a refusal", p)
+			}
+			if ref.status != http.StatusServiceUnavailable || ref.reason != reasonOwnerUnitUnreadable {
+				t.Errorf("refusal = %d %s, want 503 %s", ref.status, ref.reason, reasonOwnerUnitUnreadable)
+			}
+			if p != nil {
+				t.Errorf("ownerUnit admitted with unit %v", p)
+			}
+			if strings.Contains(ref.msg, "connection refused") {
+				t.Errorf("the refusal carries the store's error text: %s", ref.msg)
+			}
+		})
 	}
 }
