@@ -74,12 +74,14 @@
      hardDenyCIDRs: ["10.244.0.0/16", "10.96.0.0/12"]
    ```
 
-5. Install the chart from a checkout of the release you run.
+5. Install the chart for the release you run, from the registry or from a checkout of that release.
 
    ```sh
-   helm install wardyn-runner deploy/helm/wardyn-runnerd \
+   helm install wardyn-runner oci://ghcr.io/cjohnstoniv/charts/wardyn-runnerd --version <release> \
      --namespace wardyn-runner -f values.yaml
    ```
+
+   For a checkout, use `deploy/helm/wardyn-runnerd` in place of the `oci://` reference and drop `--version`.
 
 6. Read the fingerprint the init container printed.
 
@@ -93,7 +95,8 @@
    - The chart sets no readiness probe: a `Running` pod or a finished `kubectl rollout status` can still be waiting on the canary.
 10. Delete the registration Secret. The chart mounts it optional, so restarts keep working.
 
-- The chart is not published to a registry. A checkout's default `image.tag` is its own release.
+- The chart is published with each release from 0.11.0-rc.8, beside the control-plane chart and signed the same way ([verify it](../VERIFY.md#4-verify-the-helm-chart)). Its version is the release version without the `v`, and `image.tag` defaults to that same release, so `--version` pins both. Pin the same version on `helm upgrade`.
+- Helm applies the `WardynWorkload` CRD from `crds/` once and never upgrades it. On each upgrade, apply the CRD from the release you move to by hand first: see [the WardynWorkload resource](workloads.md#kubernetes-the-wardynworkload-resource).
 - The registration token already fixes `owner_kind` as organisation, so the runner is `org_cluster` from registration. The claim records who bound it and when.
 - A break-glass mint (an admin API token under four-eyes) is audited `governance.change.bypass` and never counts as the second human. Claiming it is audited `runner.claim` with `break_glass` true.
 - The init container runs `wardyn-runnerd register --substrate k8s --if-unregistered`. The Ed25519 key is generated on the volume and never leaves it.
@@ -214,7 +217,7 @@
 ## Upgrade
 
 1. Read the release notes for a verb added to the Roles. Apply that RBAC first when `rbac.create` is `false`.
-2. Run `helm upgrade` with the new `image.tag`. The chart pins runnerd and the proxy to one tag.
+2. Run `helm upgrade` with `--version <release>`, or from a checkout with the new `image.tag`. The chart pins runnerd and the proxy to one tag.
 3. `Recreate` stops the old pod before the new one starts. The organisation supports runnerd N and N-1.
 4. Runs survive the restart only if runnerd is READY again and each proxy renews before its deadline: see [Self-lapse](#self-lapse-and-outages).
 5. Confirm in *Admin → Runners* that the runner is Online again, with its architecture and trust class, as in install step 9. A `Running` pod does not show that the canary passed.

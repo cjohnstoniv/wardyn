@@ -23,6 +23,7 @@
 | `ghcr.io/cjohnstoniv/agent-novnc` | agent-base + a minimal X/noVNC desktop, for the UI-sandbox relay |
 | `ghcr.io/cjohnstoniv/agent-novnc-signin` | agent-novnc plus desktop sign-ins (`WARDYN_DESKTOP_SIGNINS=on`) |
 | `ghcr.io/cjohnstoniv/charts/wardyn` | the Helm chart, as an OCI artifact |
+| `ghcr.io/cjohnstoniv/charts/wardyn-runnerd` | the Kubernetes runner chart, as an OCI artifact, signed the same way |
 
 > [!NOTE]
 > There is deliberately **no published image containing Anthropic's Claude Code CLI** — it is not open source, and its terms are not even readable from inside an image that bundles it.
@@ -100,6 +101,16 @@ cosign verify \
   --certificate-identity "https://github.com/cjohnstoniv/wardyn/.github/workflows/release.yml@refs/tags/v${WARDYN_VERSION}" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   "ghcr.io/cjohnstoniv/charts/wardyn:${WARDYN_VERSION}"
+```
+
+- The runner chart is signed by the same workflow, so verify it by digest the same way:
+
+```sh
+digest="$(docker buildx imagetools inspect "ghcr.io/cjohnstoniv/charts/wardyn-runnerd:${WARDYN_VERSION}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+cosign verify \
+  --certificate-identity "https://github.com/cjohnstoniv/wardyn/.github/workflows/release.yml@refs/tags/v${WARDYN_VERSION}" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  "ghcr.io/cjohnstoniv/charts/wardyn-runnerd@${digest}"
 ```
 
 - Then install it directly — `oci://` is native Helm, no `helm repo add`:

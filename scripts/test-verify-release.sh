@@ -87,7 +87,9 @@ case "$1 $2" in
     # The CLI installers exist from 0.10.0 (and a test can leave them out).
     if [ -n "${NO_INSTALL_CLI:-}" ] || [ "$(printf '%s\n' "${VER%%-*}" 0.10.0 | sort -V | head -1)" != 0.10.0 ]; then grep -vE '^(install-cli\.|SHA256SUMS\.sigstore\.json$|wardyn-windows-)' "${DIR}/want-ver0.txt"; elif [ -n "${NO_WINDOWS:-}" ]; then grep -v '^wardyn-windows-' "${DIR}/want-ver0.txt"; else cat "${DIR}/want-ver0.txt"; fi > "${DIR}/want-ver.txt"
     if [ -n "${NO_PKG:-}" ] || [ "$(printf '%s\n' "${VER%%-*}" 0.9.3 | sort -V | head -1)" != 0.9.3 ] || [ "${VER}" = 0.9.3-rc.1 ] || [ "${VER}" = 0.9.3-rc.2 ]; then grep -vx 'wardyn-runnerd.pkg' "${DIR}/want-ver.txt"; else cat "${DIR}/want-ver.txt"; fi
-    echo "wardyn-${VER}.tgz" ;;
+    echo "wardyn-${VER}.tgz"
+    # The runner chart's package is on the release from 0.11.0-rc.8 (and a test can leave it out).
+    if [ -z "${NO_RUNNERD_TGZ:-}" ] && { [ "${VER}" = 0.11.0 ] || [[ "${VER}" =~ ^0\.11\.0-rc\.([0-9]+)$ && "${BASH_REMATCH[1]}" -ge 8 ]] || [ "$(printf '%s\n' "${VER%%-*}" 0.11.1 | sort -V | head -1)" = 0.11.1 ]; }; then echo "wardyn-runnerd-${VER}.tgz"; fi ;;
   "release list")
     # Like gh: at most --limit releases, newest first. LIST_FAIL_ABOVE=N fails a read that asks for more than N.
     lim=30 prev=""; for a in "$@"; do [ "${prev}" = --limit ] && lim="${a}"; prev="${a}"; done
@@ -129,7 +131,8 @@ STUB
 cat > "${bin}/helm" <<'STUB'
 #!/usr/bin/env bash
 echo "helm $*" >> "${LOG}"
-printf 'name: wardyn\nversion: %s\nappVersion: %s\n' "${VER}" "${APP_VER:-${VER}}"
+all="$*"; nm="${all##*/}"; nm="${CHART_NAME:-${nm%%@*}}"
+printf 'name: %s\nversion: %s\nappVersion: %s\n' "${nm}" "${CHART_VER:-${VER}}" "${APP_VER:-${VER}}"
 STUB
 cat > "${bin}/curl" <<'STUB'
 #!/usr/bin/env bash
@@ -148,7 +151,7 @@ run() {
     case "${i}:$1" in wardyn-runnerd:0.9.3-rc.1|wardyn-runnerd:0.9.3-rc.2) continue ;; esac
     echo "${i}"
   done < "${dir}/images.txt" > "${dir}/images-ver.txt"
-  out="$(PATH="${bin}:${PATH}" REPOINT="${REPOINT:-}" NO_PKG="${NO_PKG:-}" NO_INSTALL_CLI="${NO_INSTALL_CLI:-}" CHART_UNSIGNED="${CHART_UNSIGNED:-}" BAD_SIG="${BAD_SIG:-}" BAD_BUNDLE="${BAD_BUNDLE:-}" OMIT="${OMIT:-}" DL_FAIL="${DL_FAIL:-}" TAMPER="${TAMPER:-}" UNLISTED="${UNLISTED:-}" RELEASE_TITLE="${RELEASE_TITLE-Wardyn v$1}" APP_VER="${APP_VER:-}" IMG_ERR="${IMG_ERR:-}" LOG="${dir}/log" DIR="${dir}" VER="$1" SIGNER_TAG="$2" SIGFORM="$3" "${VERIFY}" "$1" 2>&1)" || rc=$?
+  out="$(PATH="${bin}:${PATH}" REPOINT="${REPOINT:-}" NO_PKG="${NO_PKG:-}" NO_RUNNERD_TGZ="${NO_RUNNERD_TGZ:-}" NO_INSTALL_CLI="${NO_INSTALL_CLI:-}" CHART_UNSIGNED="${CHART_UNSIGNED:-}" BAD_SIG="${BAD_SIG:-}" BAD_BUNDLE="${BAD_BUNDLE:-}" OMIT="${OMIT:-}" DL_FAIL="${DL_FAIL:-}" TAMPER="${TAMPER:-}" UNLISTED="${UNLISTED:-}" RELEASE_TITLE="${RELEASE_TITLE-Wardyn v$1}" APP_VER="${APP_VER:-}" CHART_VER="${CHART_VER:-}" CHART_NAME="${CHART_NAME:-}" IMG_ERR="${IMG_ERR:-}" LOG="${dir}/log" DIR="${dir}" VER="$1" SIGNER_TAG="$2" SIGFORM="$3" "${VERIFY}" "$1" 2>&1)" || rc=$?
 }
 
 for form in bundle sigpem; do
@@ -381,6 +384,65 @@ run 0.8.3 v0.8.3 bundle
 grep -q '^helm show chart oci://ghcr.io/cjohnstoniv/charts/wardyn@sha256:0*1$' "${dir}/log" \
   || fail "appVersion was not read from the cosign-verified digest: $(grep '^helm' "${dir}/log")"
 pass "the Helm chart's signature and appVersion are verified"
+
+# 3e. from 0.11.0-rc.8 the runner chart is verified too (signature by digest, name, appVersion, and its package asset);
+# 0.11.0-rc.7 and earlier carry one chart and are not asked for the second.
+id8='https://github.com/cjohnstoniv/wardyn/.github/workflows/release.yml@refs/tags/v0.11.0-rc.8'
+run 0.11.0-rc.8 v0.11.0-rc.8 bundle
+[ "${rc}" = 0 ] || fail "R1 V=0.11.0-rc.8 with both charts exited ${rc}: $(printf '%s' "${out}" | grep FAIL | head -3)"
+grep -q "^cosign verify ghcr.io/cjohnstoniv/charts/wardyn-runnerd@sha256:0*1 --certificate-identity ${id8} --certificate-oidc-issuer https://token.actions.githubusercontent.com\$" "${dir}/log" \
+  || fail "R1 the runner chart was not cosign-verified by digest with the exact identity: $(grep '/charts/' "${dir}/log" | head -3)"
+grep -q "^cosign verify ghcr.io/cjohnstoniv/charts/wardyn@sha256:0*1 " "${dir}/log" || fail "R1 the server chart was not verified beside the runner chart"
+grep -q '^helm show chart oci://ghcr.io/cjohnstoniv/charts/wardyn-runnerd@sha256:0*1$' "${dir}/log" || fail "R1 the runner chart's metadata was not read from its verified digest"
+printf '%s' "${out}" | grep -E '^OK   helm chart wardyn-runnerd@sha256:' >/dev/null || fail "R1 no OK line for the runner chart"
+CHART_UNSIGNED=1 run 0.11.0-rc.8 v0.11.0-rc.8 bundle
+[ "${rc}" != 0 ] && printf '%s' "${out}" | grep -Fx 'FAIL helm chart cosign verify' >/dev/null && printf '%s' "${out}" | grep -Fx 'FAIL helm chart wardyn-runnerd cosign verify' >/dev/null \
+  || fail "R2 unsigned charts were not both refused at rc.8: rc=${rc}"
+APP_VER=0.11.0-rc.7 run 0.11.0-rc.8 v0.11.0-rc.8 bundle
+[ "${rc}" != 0 ] && printf '%s' "${out}" | grep -Fx "FAIL helm chart wardyn-runnerd appVersion '0.11.0-rc.7' is not 0.11.0-rc.8" >/dev/null \
+  || fail "R3 a runner chart with another appVersion was accepted"
+NO_RUNNERD_TGZ=1 run 0.11.0-rc.8 v0.11.0-rc.8 bundle
+[ "${rc}" != 0 ] && printf '%s' "${out}" | grep -Fx 'FAIL missing asset: wardyn-runnerd-0.11.0-rc.8.tgz' >/dev/null \
+  || fail "R4 a release without the runner chart's package was accepted"
+for old in 0.11.0-rc.7 0.11.0-rc.1; do
+  run "${old}" "v${old}" bundle
+  [ "${rc}" = 0 ] || fail "R5 V=${old} (one chart) exited ${rc}: $(printf '%s' "${out}" | grep FAIL | head -3)"
+  ! grep -q 'charts/wardyn-runnerd@' "${dir}/log" || fail "R5 V=${old} was asked for the runner chart: $(grep 'charts/wardyn-runnerd@' "${dir}/log" | head -1)"
+done
+for new in 0.11.0 0.11.0-rc.10 0.12.0; do
+  run "${new}" "v${new}" bundle
+  [ "${rc}" = 0 ] || fail "R6 V=${new} exited ${rc}: $(printf '%s' "${out}" | grep FAIL | head -3)"
+  grep -q 'charts/wardyn-runnerd@' "${dir}/log" || fail "R6 V=${new} did not verify the runner chart"
+done
+run 0.10.6 v0.10.6 bundle
+[ "${rc}" = 0 ] && ! grep -q 'charts/wardyn-runnerd@' "${dir}/log" || fail "R7 V=0.10.6 was asked for the runner chart: rc=${rc}"
+# The chart's own version must be the release too, for each chart.
+CHART_VER=0.11.0-rc.7 run 0.11.0-rc.8 v0.11.0-rc.8 bundle
+[ "${rc}" != 0 ] && printf '%s' "${out}" | grep -Fx "FAIL helm chart version '0.11.0-rc.7' is not 0.11.0-rc.8" >/dev/null \
+  && printf '%s' "${out}" | grep -Fx "FAIL helm chart wardyn-runnerd version '0.11.0-rc.7' is not 0.11.0-rc.8" >/dev/null \
+  || fail "R8 a chart whose version is another release was accepted: rc=${rc}"
+CHART_VER=0.8.2 run 0.8.3 v0.8.3 bundle
+[ "${rc}" != 0 ] && printf '%s' "${out}" | grep -Fx "FAIL helm chart version '0.8.2' is not 0.8.3" >/dev/null \
+  || fail "R8 a one-chart release with a chart of another version was accepted: rc=${rc}"
+# A chart whose own name is not the one its ref names is refused, for each chart.
+CHART_NAME=other run 0.11.0-rc.8 v0.11.0-rc.8 bundle
+[ "${rc}" != 0 ] && printf '%s' "${out}" | grep -Fx 'FAIL helm chart name is not wardyn' >/dev/null \
+  && printf '%s' "${out}" | grep -Fx 'FAIL helm chart wardyn-runnerd name is not wardyn-runnerd' >/dev/null \
+  || fail "R10 a chart carrying another chart's name was accepted: rc=${rc}"
+# A release.yml that signs only the runner chart (or only the server chart) cannot verify at all: each ref is required by itself.
+for row in "0.11.0-rc.8 charts/wardyn@" "0.11.0-rc.7 charts/wardyn@" "0.11.0-rc.8 charts/wardyn-runnerd@"; do
+  read -r v drop <<<"${row}"
+  tree="${dir}/tree-${v}-${drop//[^a-z]/}"; mkdir -p "${tree}/scripts" "${tree}/.github/workflows"
+  cp "${VERIFY}" "${tree}/scripts/verify-release.sh"; grep -vF "cosign sign --yes \"ghcr.io/cjohnstoniv/${drop}" "${RELEASE_YML}" > "${tree}/.github/workflows/release.yml"
+  [ "$(grep -c 'cosign sign --yes .*charts/' "${tree}/.github/workflows/release.yml")" = "$(( $(grep -c 'cosign sign --yes .*charts/' "${RELEASE_YML}") - 1 ))" ] || fail "R9 the planted release.yml did not lose exactly the ${drop} signing line"
+  : > "${dir}/log"; rc=0
+  PATH="${bin}:${PATH}" LOG="${dir}/log" DIR="${dir}" VER="${v}" SIGNER_TAG="v${v}" SIGFORM=bundle "${tree}/scripts/verify-release.sh" "${v}" >"${dir}/r9.out" 2>&1 || rc=$?
+  case "${drop}" in
+    charts/wardyn@) [ "${rc}" = 2 ] && grep -q 'could not derive the server chart' "${dir}/r9.out" || fail "R9 V=${v} without the server chart's signing line did not stop with exit 2: rc=${rc} $(tail -2 "${dir}/r9.out")" ;;
+    *) [ "${rc}" = 2 ] && grep -q 'could not derive the runner chart' "${dir}/r9.out" || fail "R9 V=${v} without the runner chart's signing line did not stop with exit 2: rc=${rc} $(tail -2 "${dir}/r9.out")" ;;
+  esac
+done
+pass "the runner chart is verified from 0.11.0-rc.8 on, and an earlier release (one chart) still verifies"
 
 # 4. a malformed V exits 2 BEFORE any network call, and never reaches a regexp.
 for bad in '0.8.3.*' '0.8' 'v0.8.3' '0.8.3 ' '0.8.3/../x' '0.8.3;id' '..*'; do
