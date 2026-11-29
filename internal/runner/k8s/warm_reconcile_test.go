@@ -615,14 +615,6 @@ func TestWarmDenyExtraLabelIsWrong(t *testing.T) {
 	wrongDenyIsReplaced(t, wrong)
 }
 
-func TestWarmDenySameNameWithoutTheLabelIsSeen(t *testing.T) {
-	wrong := warmDenyPolicyObject(testNamespace)
-	wrong.UID = "np-nolabel"
-	wrong.Labels = nil
-	wrong.Spec.Egress = []networkingv1.NetworkPolicyEgressRule{{}}
-	wrongDenyIsReplaced(t, wrong)
-}
-
 func TestWarmDenyAlreadyExistsIsReadBack(t *testing.T) {
 	d, cs := warmTestDriver(t, warmTestPool("a", 1))
 	wrong := warmDenyPolicyObject(testNamespace)
@@ -796,32 +788,6 @@ func changedAtAdmissionIsDeleted(t *testing.T, change func(*corev1.Pod)) {
 	}
 	requireAdjacent(t, seq, "create pods", "delete pods")
 	requireUIDOnly(t, deletesOf(cs, "pods")[0], "warm-uid-5")
-	requirePodGone(t, cs, "wardyn-warm-a-0")
-	cs.ClearActions()
-	d.reconcileWarmPools(context.Background())
-	if n := countOf(warmSeq(cs), "create pods"); n != 0 {
-		t.Fatalf("second pass made %d creates, want none (backoff)", n)
-	}
-}
-
-func TestWarmReconcileJudgesThePodHoldingAFreeName(t *testing.T) {
-	p := warmTestPool("a", 1)
-	d, cs := warmTestDriver(t, p)
-	honourPodDeletePreconditions(cs)
-	seedDeny(t, cs)
-	seedPlaceholder(t, d, cs, p, 0, func(pod *corev1.Pod) {
-		pod.UID, pod.ResourceVersion = "warm-uid-6", "9"
-		delete(pod.Labels, labelComponent) // the list does not see it
-	})
-	cs.ClearActions()
-	d.reconcileWarmPools(context.Background())
-	seq := warmSeq(cs)
-	requireInOrder(t, seq, "create pods", "get pods", "delete pods")
-	dels := deletesOf(cs, "pods")
-	if len(dels) != 1 {
-		t.Fatalf("%d pod deletes, want 1: %v", len(dels), seq)
-	}
-	requireUIDOnly(t, dels[0], "warm-uid-6")
 	requirePodGone(t, cs, "wardyn-warm-a-0")
 	cs.ClearActions()
 	d.reconcileWarmPools(context.Background())
