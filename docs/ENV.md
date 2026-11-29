@@ -688,7 +688,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - Recorded at every boot through the database function `audit_retention_set_policy`, which decides what takes effect when.
 - An **increase** (including a finite window to `0`) applies at once, and a **decrease** (including `0` to a finite value) takes effect **30 days after the boot that first saw it**.
 - The pending value and its date are stored in the database, so a restart never moves the date and re-stating the same value at every boot changes nothing.
-- A boot that records a change writes an `audit.retention.set` audit row.
+- Every call that records a change writes an `audit.retention.set` audit row.
 - The window only makes the oldest closed monthly partition *eligible*: it is removed by an attested, digest-checked drop (`POST /audit/retention/drop`, `wardyn audit retention drop`) or by the autodrop below, never by this setting alone.
 - Set the same value on every replica.
 - 0..36500; see [`docs/OPERATIONS.md`](OPERATIONS.md), "Audit retention".
@@ -699,6 +699,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - **Unattested**: no operator exported or checked the partition first, and the chained `audit.retention.partition_dropped` event says `attested: false`.
 - Each drop is still a chained event and an anchor, and the chain still verifies.
 - It drops nothing inside the retention window, nothing holding a live run's rows, and nothing while the flag is off.
+- It drops nothing until the sweeper leader has recorded its own `WARDYN_AUDIT_RETENTION_DAYS`. A boot that could not record it leaves the stored window in force, which can be shorter. Each daily sweep then writes it again first, and drops start once a write lands.
 - Only the elected sweeper leader runs it, so with several replicas exactly one does.
 
 ### `WARDYN_EXEC_OUTPUT_TAIL`

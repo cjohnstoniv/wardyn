@@ -178,7 +178,7 @@ Exercised under `GODEBUG=fips140=only` on a kind cluster, with Transit custody a
 - the SSH gateway's handshake: it negotiates `ecdh-sha2-nistp256`, an `ssh-ed25519` host key, `aes128-ctr` and `hmac-sha2-256-etm@openssh.com`, and an unauthenticated client then gets the normal `Permission denied (publickey)`.
 
 > [!NOTE]
-> That is not a coverage claim. These were not run under `only`, so nothing is claimed for them: SSO and OIDC sign-in, the built-in TLS listener, Azure Key Vault, AWS KMS, store mode and session recording. The one path found to be refused is age's X25519, above.
+> That is not a coverage claim. These were not run under `only`, so nothing is claimed for them: SSO and OIDC sign-in, the built-in TLS listener, Azure Key Vault, AWS KMS, store mode and session recording. The one path that exercise found refused is age's X25519, above.
 
 Three names are still derived with SHA-1 under `only`: a kept work folder's drive id, the name of a macOS base job's Docker objects, and the AWS CLI's SSO cache file name. Wardyn switches the `only` check off for each of those calls alone (`crypto/fips140.WithoutEnforcement`), because the names must stay the ones earlier releases and the AWS CLI use. SHA-1 names these things and protects nothing, and it runs outside the validated module.
 

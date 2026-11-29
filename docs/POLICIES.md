@@ -1271,6 +1271,7 @@ Strictness runs `allow`, `hold`, `approve_each`, `deny`, and every layer keeps t
 - An interactive Claude Code run has no gate. Its managed settings carry the rule as `allow` for a remote server turned on for Claude Code, where the proxy asks, and as `deny` otherwise.
 
 An `approve_each` call can carry an operation key, the `_meta` member `wardyn.dev/operation-key`: 1 to 128 ASCII letters, digits or `. _ : / -`, such as the run's correlation ID joined to a step name. The key may not start with `call:`, which is reserved for the keys Wardyn makes. A call with a key is sent at most once in 24 hours.
+- An approved call, with a key or without, goes to its server at most once. If the connection fails after the call went out, Wardyn does not send it again, and a keyed call's send then reads as unanswered. Even the usually safe retries (a reused connection, a refused HTTP/2 stream, a GOAWAY) are refused on purpose.
 - Wardyn records the send before it sends the call and keeps the record on the server, so a revive or a new proxy keeps it.
 - The run proxy checks the server's host against the run's policy, resolves its address and reads its credential before the record, so a call refused there leaves no record. One refused after the record (its body scan or its gateway identity) leaves the record standing for 24 hours.
 - A key's namespace is the run's owner, within the run's correlation ID, else within the run.
