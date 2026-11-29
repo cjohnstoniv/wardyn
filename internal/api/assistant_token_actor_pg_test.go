@@ -46,7 +46,7 @@ func TestPG_AssistantTokenAnswersAsThePerson(t *testing.T) {
 	if _, err := a.pg.CreateAPIToken(ctx, types.APIToken{ID: uuid.New(), Principal: person, Email: email, Role: oidc.RoleUser,
 		UserType: "contractor", Groups: []string{}, GroupsTruncated: new(bool), Name: "agent", Kind: types.APITokenKindAssistant,
 		ExpiresAt: &exp}, raw); err != nil {
-		t.Fatalf("the assistant kind needs migration 0449: %v", err)
+		t.Fatalf("the assistant kind needs migration 0448: %v", err)
 	}
 	call := func(name, body string) *httptest.ResponseRecorder {
 		return do(t, a.srv, http.MethodPost, assistantToolsPath(name), raw, body)
