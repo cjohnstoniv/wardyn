@@ -5,8 +5,7 @@
 
 // The written reason for broad allowlist entries on a unit's editor: which entries get a box, the map a save sends,
 // the entries a refusal names, and an entry saved before reasons were required.
-import { render, screen, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const gradePolicyMock = vi.fn();
@@ -25,6 +24,7 @@ vi.mock("../../../lib/api/setup", () => ({
   setup: { getSetupStatus: (...a: unknown[]) => getSetupStatusMock(...a) },
 }));
 
+import { setField } from "../../../../test/set-field";
 import { HttpError } from "../../../lib/api/core";
 import type { GovernanceUnit } from "../../../lib/api/governance";
 import { GOVERNANCE as GOV } from "../../../lib/governance-copy";
@@ -109,9 +109,10 @@ describe("ProfileEditor — the allowlist with its reasons (mock State 22)", () 
   it("opens a legacy entry's box on a click and sends the whole map on save, the new reason trimmed", async () => {
     updateProfileMock.mockResolvedValue({ profile: PAYMENTS, warnings: [] });
     renderEditor();
-    await userEvent.click(screen.getByRole("button", { name: "*.legacy.example.net" }));
-    await userEvent.type(screen.getByLabelText("*.legacy.example.net"), " Old vendor mirrors. ");
-    await userEvent.click(screen.getByRole("button", { name: GOV.SAVE }));
+    fireEvent.click(screen.getByRole("button", { name: "*.legacy.example.net" }));
+    setField(screen.getByLabelText("*.legacy.example.net"), " Old vendor mirrors. ");
+    fireEvent.click(screen.getByRole("button", { name: GOV.SAVE }));
+    await waitFor(() => expect(updateProfileMock).toHaveBeenCalled());
     expect(updateProfileMock).toHaveBeenCalledWith(
       PAYMENTS.id,
       expect.objectContaining({
@@ -128,7 +129,8 @@ describe("ProfileEditor — the allowlist with its reasons (mock State 22)", () 
     updateProfileMock.mockResolvedValue({ profile: plain, warnings: [] });
     renderEditor(plain);
     expect(screen.getByTestId("governance-domain-reasons")).toHaveTextContent(C.SINGLE_HOST);
-    await userEvent.click(screen.getByRole("button", { name: GOV.SAVE }));
+    fireEvent.click(screen.getByRole("button", { name: GOV.SAVE }));
+    await waitFor(() => expect(updateProfileMock).toHaveBeenCalled());
     expect(updateProfileMock.mock.calls[0][1]).not.toHaveProperty("domain_reasons");
   });
 
@@ -139,7 +141,7 @@ describe("ProfileEditor — the allowlist with its reasons (mock State 22)", () 
     );
     renderEditor(shared);
     expect(screen.getByTestId("governance-domain-reasons")).toHaveTextContent(C.SINGLE_HOST);
-    await userEvent.click(screen.getByRole("button", { name: GOV.SAVE }));
+    fireEvent.click(screen.getByRole("button", { name: GOV.SAVE }));
     const row = (await screen.findByText(C.REQUIRED_TITLE)).closest("[data-testid=domain-reason-row]") as HTMLElement;
     expect(row).toHaveTextContent(C.REQUIRED_LINE("files.corp.example"));
     expect(within(row).getByLabelText("files.corp.example")).toHaveValue("");
