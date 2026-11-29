@@ -255,3 +255,38 @@ func TestHubResumedSessionKeepsCaps(t *testing.T) {
 	r.capsReach(t, func(c runnerwire.Caps) bool { return !hasProxySetting(c) })
 	r.end(t, s, p)
 }
+
+// A session attached without the hub (Link.AttachSession, then Start and Ready) is fresh: it starts with no caps,
+// and the caps it reports publish.
+func TestAttachSessionStartsWithNoCapsAndPublishesItsOwn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	link := &Link{}
+	r := &capsRig{ctx: ctx, link: link, sub: New("runner-1", link, Options{})}
+	attach := func() *runnerwire.Peer {
+		org, run := runnerwire.Loopback()
+		peer := link.AttachSession(org, runnerwire.PeerConfig{})
+		if err := peer.Start(ctx, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := link.Ready(peer); err != nil {
+			t.Fatal(err)
+		}
+		runnerPeer := runnerwire.NewPeer(run, runnerwire.PeerConfig{})
+		go func() { _ = runnerPeer.Run(ctx) }()
+		t.Cleanup(func() { peer.Close(); runnerPeer.Close() })
+		return runnerPeer
+	}
+	first := attach()
+	if err := first.Event(ctx, capsEvent(t, runnerwire.ProxySettingVM)); err != nil {
+		t.Fatal(err)
+	}
+	r.capsReach(t, hasProxySetting)
+
+	second := attach()
+	r.requireNoCapsYet(t)
+	if err := second.Event(ctx, capsEvent(t)); err != nil {
+		t.Fatal(err)
+	}
+	r.capsReach(t, func(c runnerwire.Caps) bool { return !hasProxySetting(c) })
+}
