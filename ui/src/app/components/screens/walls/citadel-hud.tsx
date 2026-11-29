@@ -200,7 +200,8 @@ export function CitadelHud({ model, nav, prefs, live, baseCurrent, children }: C
   if (!baseCurrent) banners.push(V.COUNTS_STALE);
   if (live === "unavailable") banners.push(V.LIVE_UNAVAILABLE);
   else if (live === "reconnecting") banners.push(V.LIVE_RECONNECTING);
-  if (!security && model.elsewhere && !nav.listView) banners.push(V.NOT_SHOWN_ELSEWHERE(model.elsewhere.runs));
+  const elsewhereRuns = model.elsewhere?.runs;
+  if (!security && (typeof elsewhereRuns === "number" || elsewhereRuns === "<5") && !nav.listView) banners.push(V.NOT_SHOWN_ELSEWHERE(elsewhereRuns));
   const hover = nav.hoverId ? describeNode(model, nav.hoverId) : "";
   const hideKey = () => {
     lsSet(KEY_SEEN, "1");

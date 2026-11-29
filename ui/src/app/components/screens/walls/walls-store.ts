@@ -284,10 +284,14 @@ export interface WallsOrgStore {
 /** The org stop: the same shared key as the list (`summary` for security, `full` for a unit admin), every page of it. */
 export function useWallsOrg(): WallsOrgStore {
   const { projection, status, topology, error } = useTopologyRead();
-  const model = React.useMemo(
-    () => (topology ? buildOrgModel(topology, topology.runs.items, projection, "machine") : null),
-    [topology, projection],
-  );
+  const { adminKey } = useWallsScope();
+  const adminIds = React.useMemo(() => (adminKey ? adminKey.split("\n") : []), [adminKey]);
+  // A unit admin's stop, like the run stop, shows only runs whose unit chain reaches one of the viewer's units.
+  const model = React.useMemo(() => {
+    if (!topology) return null;
+    const items = projection === "unit" ? topology.runs.items.filter((i) => unitRunInScope(i, topology.units, adminIds)) : topology.runs.items;
+    return buildOrgModel(topology, items, projection, "machine");
+  }, [topology, projection, adminIds]);
   return { model, status, error };
 }
 
