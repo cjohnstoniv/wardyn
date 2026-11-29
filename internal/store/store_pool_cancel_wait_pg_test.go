@@ -23,7 +23,7 @@ func TestPG_DeleteRunnerPoolReturnsEachRunsQueueAndEndStamps(t *testing.T) {
 	var ids []uuid.UUID
 	queued := map[uuid.UUID]time.Time{}
 	for i, owner := range []string{"alice", "bob"} {
-		r, err := enqueue(t, pg, p, owner, time.Now().UTC().Add(time.Duration(i)*time.Second - 5*time.Second), 0)
+		r, err := enqueue(t, pg, p, owner, time.Now().UTC().Add(time.Duration(i)*time.Second-5*time.Second), 0)
 		if err != nil {
 			t.Fatal(err)
 		}
