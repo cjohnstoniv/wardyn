@@ -842,6 +842,12 @@ Presets, run documents and a workload's `intent` carry `containers` like every o
 no control for them: set them in the run document. A copy of a run that did not keep its setup is made from its
 `run.create` row and does not carry them, as it does not carry `image`.
 
+## Runners
+
+### A runner's NetworkPolicy verdict
+
+`RunnerView.NetworkPolicy` and `NetworkPolicyCheckedAt` are a Kubernetes runner's own verdict and check time, as the runner reports them. Both are absent when the runner sent none or this replica holds no caps for it.
+
 ## Kept machines
 
 A kept machine is a person's macOS VM, kept on their own Mac between runs ([macOS VMs](operations/macos-vms.md#keeping-the-machine)). The refusal codes are in the [reason table](#reason-branch-on-this-never-on-errors-prose) as `kept_machine_*`.

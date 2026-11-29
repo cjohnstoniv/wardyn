@@ -13,6 +13,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Added
 
+- `GET /api/v1/runners` shows each Kubernetes runner's own NetworkPolicy verdict and check time (`network_policy`, `network_policy_checked_at`), as the runner reports them. They are absent when the answering replica holds no caps for the runner. The console does not show them yet.
+- High availability with registered runners is narrowed to what is left: with `WARDYN_PEER_URL` set, a launch, attach, exec, SSH, desktop, folders or revive served by a replica that does not hold the runner's session is passed to the one that does. The high availability page lists what stays on the holding replica. Tests with two replicas cover a launch, exec, attach and a capabilities read from a replica that does not hold the session; the other doors are checked by reading the code only. The setup row "Runners with several replicas" is information with `WARDYN_PEER_URL` set and the internal TLS listener on, and a warning without either.
 - `WARDYN_SERVICE_TOKEN_MAX_TTL` (flag `-service-token-max-ttl`) caps the tokens a sponsor mints for a service identity, both kinds, in place of `WARDYN_API_TOKEN_MAX_TTL`, so they may outlive a person's tokens, up to 90 days. Off by default, which keeps today's rule; boot refuses a negative value or one above 90 days. A person's tokens and tokens exchanged under an inbound trust do not change.
 - A service identity's token reads its own expiry from `GET /me`, as `token_expires_at` in the `service` block. A person's `/me` is unchanged.
 
@@ -41,6 +43,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   - While any restriction names a user type other than a person's own, a person whose group snapshot is stale or truncated is refused (`403` `groups_snapshot_stale`), at launch and when reviving their own run. Under audit this was only an `unresolvable` alert row. The person refreshes their groups by signing in again or minting a new API token.
 - Before upgrading, read the `approval.authority.alert` and `governance.restriction.alert` rows: each names an approval or a person this changes. Coming from 0.10.x, these rows don't exist yet: start 0.11 with `WARDYN_IDENTITY_NARROWING=audit`, read the rows, then unset it.
 - To keep the audit-only behaviour, set `WARDYN_IDENTITY_NARROWING=audit` explicitly.
+
+### Corrections to earlier notes
+
+- Correction to the 0.11.0-rc.7 notes on high availability: they said replica clocks must agree to within 30 seconds. The limit is 10 seconds: a peer token expires 20 seconds ahead on the sender's clock, and the receiver refuses one more than 30 seconds ahead on its own.
 
 ## [0.11.0-rc.7] — 2026-11-29
 

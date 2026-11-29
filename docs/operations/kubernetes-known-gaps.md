@@ -23,7 +23,7 @@
 | A default-deny NetworkPolicy already in `k8s.runsNamespace` | Refused | wardynd refuses to boot, unless the canary pod ran and could not connect. | See [the egress canary](#the-egress-canary). |
 | NetworkPolicy stops being enforced after boot | Refused for new sandboxes | The canary re-runs every 10 minutes; the first check that shows egress through a deny-all policy refuses new sandboxes in that namespace. Running sandboxes keep running. | Fix the CNI; see [re-checks after boot](#re-checks-after-boot). |
 | The proxy's DNS rule covers only `kube-dns` pods in `kube-system` | Partial | The per-run proxy NetworkPolicy admits DNS to its address range (cloud-metadata address excluded) and to pods labelled `k8s-app=kube-dns` in `kube-system` ([`internal/runner/k8s/sandbox.go`](../../internal/runner/k8s/sandbox.go)). | GKE Cloud DNS, NodeLocal DNSCache on the host network and DNS outside `kube-system` (OpenShift) need an operator-supplied NetworkPolicy. A No network run's proxy has no DNS rule. |
-| `replicas` stays 1 unless `ha.enabled` is set | Partial | HA is supported on Kubernetes only. | See [High availability](../OPERATIONS.md#high-availability) for what the replicas share, what stays per replica (caps multiply by the replica count) and the residual risks. With registered runners keep one replica: [what a second replica still hits](high-availability.md). |
+| `replicas` stays 1 unless `ha.enabled` is set | Partial | HA is supported on Kubernetes only. | See [High availability](../OPERATIONS.md#high-availability) for what the replicas share, what stays per replica (caps multiply by the replica count) and the residual risks. With registered runners set `WARDYN_PEER_URL`, or keep one replica: [what a second replica still hits](high-availability.md). |
 | NetworkPolicy inside an isolated pool | Not proven | The canary runs on the general nodes, not on a Kata pool. | Check egress from a CC3 run on the pool yourself. |
 | A Service address an MCP relay cannot use | Refused | A server's sandbox is not created when the cluster gives its Services a loopback, link-local, multicast or unspecified ClusterIP. | The relay refuses those addresses. The Services stay until the run ends. |
 
@@ -186,6 +186,7 @@ A managed, multi-tenant cluster may apply an ambient default-deny as its baselin
 - A Kubernetes runner reports its verdict when its session starts, and again after each re-check that changes the verdict or its time. On a runner, the refusal at create is what stops a new sandbox.
 - wardynd's `/healthz` shows the worst of its own verdict and every connected runner's, with `network_policy_source` set to `runner` when it is a runner's. The setup row shows wardynd's own.
 - Health reflects connected runners only. A runner's verdict reappears when it reconnects.
+- `GET /api/v1/runners` shows each runner's own verdict and check time (`network_policy`, `network_policy_checked_at`), runner-reported. The console does not show them yet.
 - A change on a runner writes a `k8s.netpol.update` row naming the runner. Its first verdict, when not `enforced`, writes `k8s.netpol.fail`.
 
 The canary's verdict is on the admin setup page's Environment step (`GET /setup/status`, the `k8s_egress_containment` check). The same step holds the Fence/Wall/Vault tier matrix for every driver.

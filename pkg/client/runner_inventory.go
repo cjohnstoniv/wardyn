@@ -14,7 +14,8 @@ import (
 )
 
 // RunnerView is a registered runner as the management routes show it. Posture and
-// everything else a runner says about itself is as reported, never verified.
+// everything else a runner says about itself is as reported, never verified, as are
+// NetworkPolicy and NetworkPolicyCheckedAt, a Kubernetes runner's own verdict and check time.
 type RunnerView = types.RunnerView
 
 // RunnerSettings is the runners on/off switch.

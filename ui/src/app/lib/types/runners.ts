@@ -80,6 +80,12 @@ export interface RunnerView {
   folders?: boolean;
   /** The macOS VM caps of the runner's last caps event, as the runner sent them; read like `capacity`, absent when it offers no macOS VM. */
   macos_vm?: MacVMCaps;
+  /**
+   * A Kubernetes runner's own NetworkPolicy verdict ("enforced", "acknowledged", "not_proven", "refused" or "unenforced")
+   * and the time of the check that produced it: runner-reported, read like `capacity`, absent for any other runner.
+   */
+  network_policy?: string;
+  network_policy_checked_at?: string;
   kind: "self_hosted";
   /**
    * What the owner declared; only they change it (PUT /me/runners/{id}). null while not all of it is
