@@ -298,7 +298,8 @@ func TestMoveImport_ProxyPolicyDenyAllUntilRevive(t *testing.T) {
 	if len(pols.Items) != 1 || pols.Items[0].Name != proxyHoldNetPolName(src.RunID) || len(pols.Items[0].Spec.Ingress)+len(pols.Items[0].Spec.Egress) != 0 {
 		t.Fatalf("proxy policies after the import = %+v, want only the hold with no rules", pols.Items)
 	}
-	cfg, err := runner.BuildProxyConfig(src.RunID, runner.ProxyConfig{ControlPlaneURL: "http://10.0.0.5:9", RunToken: "move-kind", NoNetwork: true}, runner.ProxyListenPort)
+	// Plain http loads only for a loopback host (hoptls.CheckURL); nothing listens there, so no control plane is reached.
+	cfg, err := runner.BuildProxyConfig(src.RunID, runner.ProxyConfig{ControlPlaneURL: "http://127.0.0.1:9", RunToken: "move-kind", NoNetwork: true}, runner.ProxyListenPort)
 	if err != nil {
 		t.Fatal(err)
 	}

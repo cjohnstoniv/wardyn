@@ -26,6 +26,11 @@ const eventRefuseRowsSQL = `SELECT count(*) FROM audit_events WHERE action='runn
 // and the same session stays up.
 func TestPG_RefusedExitDoesNotLivelock(t *testing.T) {
 	f := newAdmissionFixture(t)
+	// Runners switched on, as the stream route requires of every session (requireRunnersEnabled): the stored-row
+	// recheck, every 5 s, ends a session while runners read as switched off.
+	if _, err := f.st.PutSiteConfig(f.ctx, types.SiteConfig{Runners: &types.RunnerSettings{Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
 	s := f.connect(t, nil, f.liveRow())
 	if !f.waitReady(s) {
 		t.Fatalf("session never reached READY: %v", s.result())

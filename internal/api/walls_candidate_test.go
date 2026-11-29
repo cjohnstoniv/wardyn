@@ -239,6 +239,7 @@ func TestDispatchSendsTheUnitsCandidate(t *testing.T) {
 // A candidate read error fails the topology read.
 func TestWallsTopologyCandidateReadErrorFails(t *testing.T) {
 	h := newHarness(t)
+	h.srv.cfg.Store = &wallsTopoStore{} // newHarness wires no store, and the topology reads its units from one
 	read := func() (int, bool) {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodGet, "/api/v1/walls/topology", nil)
