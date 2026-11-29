@@ -46,6 +46,8 @@ import { PUSH } from "../wardyn/copy/push";
 import { APPROVAL_WALLS } from "../wardyn/copy/personal-walls";
 import { PolicyRemedy, personalOwn } from "../wardyn/policy-remedy";
 import { useOwnerName } from "../../lib/use-owner-name";
+import type { PolicyRef } from "../../lib/api/health";
+import { WHY_CARD } from "../../lib/why-card-copy";
 import { wallPresetApprovalSentence } from "./run-detail/wall-preset-run-lines";
 import { APPROVAL, APPROVAL_BANNER_LABEL, SECURITY_ONLY_REASON, approvalScopeBadge } from "../wardyn/copy";
 import { APPROVAL_ASKED, APPROVAL_ESCALATION } from "../wardyn/copy/approvals";
@@ -205,12 +207,35 @@ export function ApprovalCard({
   // Deny stays, and the sentence and Why card say whose walls they are. Drawn once the run read has settled, since
   // the owner is the run's creator and "Your walls" would otherwise flash on an approver who is not the owner.
   const wallsBlocked = !!item.walls_block && !runEnded;
-  // The run's wall preset, when it is what refused: named by the run read, which a non-owner reading a personal preset
-  // gets without a name. The card then speaks of the preset and its Why card says who chose it.
-  const presetName = presetBlocked ? run?.wall_preset?.name : undefined;
-  const wallsPolicy = presetBlocked && run?.wall_preset
-    ? ({ source: "wall_preset", layer: "wall_preset", owner: run.created_by, ...(presetName && { name: presetName }) } as const)
-    : ({ source: "personal", layer: "personal", owner: run?.created_by } as const);
+  // walls_block_layer names the walls that deny the host. Without it (an older server) the card guesses as before: the
+  // run's wall preset when that is what refused, else the run owner's walls. The preset is named by the run read,
+  // which a non-owner reading a personal preset gets without a name; the card then speaks of the preset and its Why
+  // card says who chose it.
+  const wallsLayer = item.walls_block_layer;
+  const blockPolicy = item.walls_block_policy;
+  const blockRunner = item.walls_block_runner;
+  // A unit or an agent's rules the row does not name draws no sentence, as a failed run read does: whose walls they
+  // are is not known. The server names both.
+  const wallsUnnamed = (wallsLayer === "unit" && !blockPolicy?.name) || (wallsLayer === "agent_rules" && !item.walls_block_name);
+  const presetLayer = wallsLayer ? wallsLayer === "preset" : presetBlocked;
+  const presetName = presetLayer ? run?.wall_preset?.name : undefined;
+  // owner_kind decides whose runner it is: an organisation's runner lists no owner, whatever the row says.
+  const runnerOwner = blockRunner?.owner_kind === "person" ? blockRunner.owner : undefined;
+  const wallsPolicy: PolicyRef =
+    wallsLayer === "runner" ? { source: "runner_walls", layer: "runner_walls", ...(runnerOwner && { owner: runnerOwner }) }
+    : wallsLayer === "agent_rules" ? { source: "agent_rules", layer: "agent_rules", name: item.walls_block_name }
+    : wallsLayer === "unit" ? (blockPolicy ?? { source: "unit", layer: "unit" })
+    : wallsLayer === "boundary" ? (blockPolicy ?? { source: "deployment", layer: "deployment" })
+    : presetLayer && run?.wall_preset ? { source: "wall_preset", layer: "wall_preset", owner: run.created_by, ...(presetName && { name: presetName }) }
+    : { source: "personal", layer: "personal", owner: run?.created_by };
+  // The sentence's two halves around the host, for the walls that are not the run owner's.
+  const wallsSentence =
+    wallsPolicy.layer === "runner_walls" ? [APPROVAL_WALLS.RUNNER_BEFORE, APPROVAL_WALLS.AFTER]
+    : wallsPolicy.layer === "agent_rules" ? [APPROVAL_WALLS.AGENT_RULES_BEFORE(wallsPolicy.name ?? ""), APPROVAL_WALLS.AFTER]
+    : wallsPolicy.layer === "unit" ? [APPROVAL_WALLS.UNIT_BEFORE(wallsPolicy.name ?? ""), APPROVAL_WALLS.UNIT_AFTER]
+    : wallsPolicy.layer === "deployment" ? [APPROVAL_WALLS.BOUNDARY_BEFORE, APPROVAL_WALLS.AFTER]
+    : null;
+  const boundary = wallsPolicy.layer === "deployment";
 
   // S10 — an Azure DevOps escalation (or the Entra-consent chain it can
   // raise) gets ITS OWN card, not this generic one: it needs fields
@@ -225,7 +250,7 @@ export function ApprovalCard({
   // on the wire), a plain identity comparison, not the model-access door's
   // own audience predicate.
   const principal = usePrincipal();
-  const wallsOwnerName = useOwnerName(wallsPolicy.owner, wallsBlocked && !personalOwn(wallsPolicy, principal));
+  const wallsOwnerName = useOwnerName(wallsPolicy.owner, wallsBlocked && !wallsSentence && !personalOwn(wallsPolicy, principal));
   // "approve" | "deny" while that decision is in flight, else null (#458) —
   // see AdoCapabilityCard's own `busy` doc for why a single boolean isn't
   // enough to spin only the pressed button. The push card follows the same rule.
@@ -553,9 +578,15 @@ export function ApprovalCard({
         </span>
       </div>
 
-      {wallsBlocked && host && run && (
+      {wallsBlocked && host && run && !wallsUnnamed && (
         <div className="mt-2.5 space-y-2" data-testid="approval-walls-block">
-          {presetName ? (
+          {wallsSentence ? (
+            <p className="text-sm text-foreground">
+              {wallsSentence[0]}
+              <span className="font-mono">{host}</span>
+              {wallsSentence[1]}
+            </p>
+          ) : presetName ? (
             <p className="text-sm text-foreground">
               {wallPresetApprovalSentence({ name: presetName, host, ownRun: personalOwn(wallsPolicy, principal), owner: wallsOwnerName }).map((part, i) => (i === 1 ? <span key={i} className="font-mono">{part}</span> : part))}
             </p>
@@ -566,7 +597,12 @@ export function ApprovalCard({
               {personalOwn(wallsPolicy, principal) ? APPROVAL_WALLS.OWN_AFTER : APPROVAL_WALLS.OTHER_AFTER}
             </p>
           )}
-          <PolicyRemedy policy={wallsPolicy} copyable />
+          <PolicyRemedy
+            policy={wallsPolicy}
+            canChange={boundary ? WHY_CARD.CAN_CHANGE_BOUNDARY : undefined}
+            ask={boundary ? WHY_CARD.ASK_BOUNDARY : undefined}
+            copyable
+          />
         </div>
       )}
 

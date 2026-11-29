@@ -196,4 +196,12 @@ export const APPROVAL_WALLS = {
   OWN_AFTER: ". Change them in Settings.",
   OTHER_BEFORE: (owner: string) => `${owner}'s walls block `,
   OTHER_AFTER: " for this run.",
+  // The walls that are not the run owner's, from the server's walls_block_layer: the runner's, a unit's (named by its
+  // restriction), the Wardyn boundary and an organisation's rules for an agent.
+  RUNNER_BEFORE: "This runner's walls block ",
+  UNIT_BEFORE: (name: string) => `${name} blocks `,
+  UNIT_AFTER: " for this run's owner.",
+  BOUNDARY_BEFORE: "The Wardyn boundary does not allow ",
+  AGENT_RULES_BEFORE: (name: string) => `Your organisation's rules for ${name} block `,
+  AFTER: ".",
 } as const;
