@@ -113,6 +113,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A launch that stored no row now revokes the identity it minted.
 - An assistant start whose run insert answered an error after the run was stored (a database reply lost after the commit) now fails that run and revokes its identity. Before, it revoked the identity and dropped the record of the owed revoke, but left the run pending with no session, counted as a live run until the never-dispatched check failed it about an hour later. When the run cannot be read back, the run watcher revokes the identity only if no run was stored (#4359).
 - AI composer: a new draft can now start from a repository. The composer's first page offers a workspace and one of its repositories, the build files the server fetched are listed by name and size, and nothing is sent to the provider until you press Send files. Before, neither step was shown, so a draft could not be made from a repository (#4435).
+- An approval for a host that the run's wall preset, a runner's walls, a unit's restriction, the Wardyn boundary or an organisation's rules for an agent block no longer says your walls block it. The card names the walls that do. Its Why card shows who owns them and, where known, who can change them or how to ask.
 
 ### Corrections to earlier notes
 
