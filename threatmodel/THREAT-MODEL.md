@@ -3405,7 +3405,7 @@ These risks are **not closed by v1 Wardyn**.
 
     - A save is marked from the console's header, or from a matching session the server finds. The mark changes nothing about the save.
     - The server's own match reads a session only while it is live or for two hours after it ended, and only if it holds an edit by the person after a proposal. A draft copied out of the chat by hand leaves no such edit.
-    - A save made without the console carries no header, and is marked only if the server finds a matching session.
+    - A save made without the console is marked only if its client sends the header for the person's own session on that target, or the server finds a matching session.
     - A reader must not take an unmarked save to mean no assistant was involved.
 
     </details>

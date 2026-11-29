@@ -8,7 +8,7 @@ Open **New run** (`/runs/new`) for three cards.
 
 | Card | What it does |
 |---|---|
-| **AI composer** (**Assisted**) | Describe the run, and the assistant drafts it with your own model credential. You accept each part and launch it yourself. **Start composing** stays off, with the reason beside it, until the assistant is on and you connect a credential. |
+| **AI composer** (**Assisted**) | Describe the run, and the assistant drafts it with your own model credential. You accept each part and launch it yourself. **Start composing** stays off, with the reason beside it, until the assistant is ready for you. |
 | **Guided setup** (**Fastest**) | Opens step 1, Shape. Your organisation's defaults fill what you skip. |
 | **YAML / JSON** (**Advanced**) | Opens the [run document](#the-run-document) editor. |
 

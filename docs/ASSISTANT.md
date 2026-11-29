@@ -1,6 +1,6 @@
 # The assistant
 
-The assistant drafts runs, unit changes and templates from a chat, and explains a change waiting for approval. A super admin turns it on, each person connects their own model credential, and people save and approve everything themselves.
+The assistant drafts runs, unit changes and templates from a chat, and explains a change waiting for approval. A super admin turns it on, each person connects their own credential for a provider that takes one, and people save and approve everything themselves.
 
 ## Where to start
 
@@ -27,17 +27,17 @@ The assistant drafts runs, unit changes and templates from a chat, and explains 
 6. Save.
 
 - A provider that leaves prompt inspection to its gateway cannot be marked. Neither can a Bedrock provider, because Wardyn can't inspect its prompts.
-- A change that widens what the assistant may do is held until a second super admin approves it. A change that only narrows applies at once.
+- A change that widens what the assistant may do is held until a second super admin approves it, or the shared admin token decides it. A change that only narrows applies at once.
 - Turning something off ends a live session on its next message or tool call.
 - A unit can only deny. Its model provider deny list and its allowed models narrow what its people may use, and a unit cannot add a provider.
 - In local mode a widening is refused unless the admin token makes it, because no second super admin can decide it.
 
 ## Credentials
 
-- Each person connects their own credential for a marked provider. It is stored for them alone.
+- Each person connects their own credential for a marked provider. It is stored for them alone. A local model provider set up with no token takes no credential.
 - Wardyn has no model of its own and shares no credential for the assistant.
 - Model use is billed by the provider to the owner of the credential.
-- Until you connect one, the composer says so and does not start.
+- Until you connect a credential the provider needs, the composer says so and does not start.
 
 ## How it runs
 
@@ -59,7 +59,7 @@ An assistant session runs as a run under your name, with a policy Wardyn writes.
 
 ## What is sent
 
-The preview, **What will be sent**, shows the records Wardyn adds to the first message. The harness adds its own instructions and tool list. The first turn sends exactly what you were shown.
+The preview, **What will be sent**, shows the records Wardyn adds to the first message. Wardyn also adds its own instructions and its list of tools. The first turn sends those records as the preview showed them, with what you typed. A repository draft adds the build files you confirmed, whose text the preview does not show.
 
 | Record | Notes |
 |---|---|
@@ -71,7 +71,9 @@ The preview, **What will be sent**, shows the records Wardyn adds to the first m
 | The change under review | Labelled untrusted |
 | Build files | For a repository draft only, labelled untrusted |
 
-- **People become letters.** A name in any record or tool answer becomes Person A, Person B and so on. The mapping goes to your browser with the preview.
+- **People become letters.** The people the records name become Person A, Person B and so on, in the records and in tool answers:
+  - a unit's admins, a run's owner, a change's proposer, and the people and e-mail addresses a change names.
+- A name written in other text, such as a template's first line, is not recognised and is sent as written. The mapping goes to your browser with the preview.
 - **Build files** come from a repository in your workspace, through that workspace's existing repository access. Only root files from a fixed list are read: container and dev setup files, toolchain pins, manifests and lockfiles. The Settings card shows the list.
 - A scan for well-known secret formats runs on each file, and a file that matches is held back. The scan finds known formats only, so a secret in any other format is not caught and is sent once you confirm.
 - The confirmation lists each file's name and size, not its contents. It is not a check for secrets.
@@ -90,7 +92,7 @@ These are records Wardyn keeps out of the first message and out of its tools.
 - Per-run and per-person rows.
 - Any record kind in your organisation's never-sent list.
 
-This list covers what Wardyn stores, not what passes through. Text you type is sent as typed, and confirmed build files are sent as they are, so either may carry a secret. The scan finds known secret formats only. A secret in any other format is not recognised and is sent.
+This list covers what Wardyn stores, not what passes through. Text you type is sent as typed, and confirmed build files are sent with their text unchanged, apart from names that become letters, so either may carry a secret. The scan finds known secret formats only. A secret in any other format is not recognised and is sent.
 
 ## The tools
 
@@ -123,10 +125,10 @@ A draft is checked against your unit's ceiling. What your limits refuse is left 
 With the assistant on, you can give your own agent the same read-only tools.
 
 - Mint an **assistant** token in the console under **Settings**, **API tokens**. It is the dialog's third kind. It is minted only from a signed-in console session, and never by another token or by the CLI.
-- The token lasts 7 days unless you ask for less, and at most 30 days, or the deployment's limit when that is lower.
+- The token lasts 7 days when you ask for no lifetime, and you can ask for any lifetime up to 30 days. A deployment limit that is lower replaces both.
 - `wardyn assistant tools` lists the tools and `wardyn assistant call <tool> --target <kind>:<id|new>` runs one. They take the token only from `--token` or `WARDYN_ASSISTANT_TOKEN`, never from your sign-in.
-- A request outside the tools is refused `403` with the reason `assistant_scope`. The token reaches the tool list, one tool call and `GET /me/assistant`.
-- The organisation's switch applies to the token too. With the purpose off, the tools answer `assistant_off`.
+- The token reaches the tool list, one tool call and `GET /me/assistant`. A request to any other route is refused `403` with the reason `assistant_scope`.
+- The organisation's switch applies to the token too. With the purpose off, a tool call answers `assistant_off`.
 - [The review skill](../.claude/skills/wardyn-review/SKILL.md) tells an agent how to explain a waiting change with these commands.
 
 A token's limit is in the [threat model](../threatmodel/THREAT-MODEL.md): an agent that also holds a credential able to approve is outside what the assistant token limits.
