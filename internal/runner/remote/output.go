@@ -494,8 +494,8 @@ func copyForward(runnerSt *runnerwire.Stream, r *readyForward) {
 // ServeOutputDoor is the launcher's end of one output open the runner's holder forwarded here for run: the org
 // end of a runnerwire peer over conn. Its first frame must be an OPEN of KindOutput naming run, answered against
 // this replica's own sink (ServeForwardedOutput). A call, a second OPEN, or an OPEN of anything else is told
-// "wrong_method" and closes the WebSocket, and no sink sees its bytes. The WebSocket closes once the stream it took
-// ends.
+// "wrong_method" and closes the WebSocket, and no sink sees its bytes. Once the stream it took ends, the WebSocket
+// closes when the holder closes its end, or forwardReadyFor later.
 func (s *Substrate) ServeOutputDoor(ctx context.Context, conn runnerwire.Conn, run uuid.UUID, refused func(class string)) error {
 	var ws *runnerwire.Peer
 	var first atomic.Bool
@@ -517,6 +517,14 @@ func (s *Substrate) ServeOutputDoor(ctx context.Context, conn runnerwire.Conn, r
 		go func() {
 			select {
 			case <-st.Done():
+				// A stream's RESET (a yield's refusal) is written after the stream is done, and Close drops one not
+				// yet written: the holder closes its end once it has passed the stream's end on (copyForward).
+				t := time.NewTimer(forwardReadyFor)
+				select {
+				case <-ws.Done():
+				case <-t.C:
+				}
+				t.Stop()
 			case <-ws.Done():
 			}
 			ws.Close()
