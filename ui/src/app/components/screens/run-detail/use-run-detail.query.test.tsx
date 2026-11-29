@@ -4,8 +4,8 @@
  */
 
 // The run page reads through TanStack Query: a read after an action or a Retry is answered by its own read, an answer
-// for another run never shows, the ending facts are read one set at a time and keep their last-good rows, each page
-// shows only its own approvals, and a remount starts from nothing.
+// for another run never shows, the ending facts are read one set at a time, keep their last-good rows and say when
+// their confirm read failed, each page shows only its own approvals, and a remount starts from nothing.
 import * as React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook, waitFor } from "@testing-library/react";
@@ -263,6 +263,20 @@ describe("useRunDetail ending facts", () => {
     await waitFor(() => expect(kills()).toBe(2));
     await settle();
     expect(result.current.endingEvents.map((e) => e.id)).toContain("k1");
+  });
+
+  it("say the confirm read failed while it fails, and stop saying so once it answers", async () => {
+    getRun.fn = runIn("KILLED");
+    audit.fn = (f) => (f?.action === "run.kill.confirm" ? Promise.reject(new Error("audit store down")) : Promise.resolve([]));
+    const { result } = hook();
+    expect(result.current.killConfirmReadFailed).toBe(false);
+    await waitFor(() => expect(result.current.killConfirmReadFailed).toBe(true));
+    audit.fn = () => Promise.resolve([]);
+    await act(async () => {
+      await result.current.load(false);
+    });
+    await waitFor(() => expect(kills()).toBe(2));
+    await waitFor(() => expect(result.current.killConfirmReadFailed).toBe(false));
   });
 
   it("a killed run offers nothing while its first ending read is out", async () => {
