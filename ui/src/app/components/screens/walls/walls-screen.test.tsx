@@ -30,8 +30,8 @@ vi.mock("./walls-store", async (importOriginal) => ({
   useWallsRun: () => store.run,
   // The org stop reads the list fixture: its model is built from the same topology, and it has no stream.
   useWallsOrg: () => {
-    const l = store.list as WallsListStore;
-    return { model: l.topology ? buildOrgModel(l.topology, l.topology.runs.items, l.projection, "machine") : null, status: l.status, error: null };
+    const l = store.list as WallsListStore | null;
+    return { model: l?.topology ? buildOrgModel(l.topology, l.topology.runs.items, l.projection, "machine") : null, status: l?.status ?? { kind: "loading" }, error: null };
   },
   useWallsOrgStream: () => ({ live: null, liveRef: { current: {} }, marksRef: { current: [] }, onBeatRef: { current: null }, baseCurrent: true }),
 }));

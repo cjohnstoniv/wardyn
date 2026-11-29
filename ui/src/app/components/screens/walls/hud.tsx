@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// The run's HUD: the breadcrumb, the run state, the switches, the banners, the keys strip, the counters panel and the
+// The run's HUD: the breadcrumb (the root, the run's machine and pool from the org model, the run), the run state, the switches, the banners, the keys strip, the counters panel and the
 // inspector, and the keys. Every control is a native button or radio group inside the screen's dark subtree; nothing is portalled.
 // The run state reads as muted text, and banners as info or muted: red and amber are refused and held traffic only.
 
@@ -15,9 +15,10 @@ import { runStateLabel } from "../../wardyn/primitives";
 import { shortRunId } from "../../wardyn/run-ref";
 import { HelpDialog, KBD, KEYS } from "./help";
 import { GlassPanel, TONE_TEXT, drawnNodes } from "./legend";
+import type { OrgModel } from "./org-model";
 import { Scrub, beatRows } from "./scrub";
-import { plinthLabels, type RunScene, type SceneNode } from "./walls-model";
-import type { RunBeat, WallsPrefs, WallsQuality } from "./walls-store";
+import { plinthLabels, safeLabel, type RunScene, type SceneNode } from "./walls-model";
+import { type RunBeat, useWallsOrg, type WallsPrefs, type WallsQuality } from "./walls-store";
 
 const QUALITIES: readonly { q: WallsQuality; label: string }[] = [
   { q: "ultra", label: P.qualityUltra },
@@ -41,6 +42,30 @@ const keyIgnored = (e: KeyboardEvent): boolean =>
   (e.target instanceof Element && e.target.closest('[role="dialog"], dialog[open]') !== null) ||
   document.querySelector("dialog[open]") !== null;
 
+interface Crumb {
+  label: string;
+  idn: boolean;
+  /** The router state the org stop opens at. */
+  state: { buildingKey: string } | { poolKey: string };
+}
+
+/** The run's machine, then its pool: its building and floor in the org model the viewer reads. A model of another
+ *  projection, or one that does not hold the run, gives no crumbs; a floor with no pool gives no pool crumb. */
+function runCrumbs(model: OrgModel | null, scene: RunScene): Crumb[] {
+  if (!model || model.projection !== scene.projection || !Object.prototype.hasOwnProperty.call(model.runIndex, scene.run.id)) return [];
+  const at = model.runIndex[scene.run.id];
+  const b = model.buildings.find((x) => x.key === at.building);
+  if (!b) return [];
+  const named = (label: string, idn: boolean) => {
+    const s = safeLabel(label);
+    return { label: s.text, idn: idn || s.idn };
+  };
+  const out: Crumb[] = [{ ...named(b.label, b.idn), state: { buildingKey: b.key } }];
+  const f = b.floors.find((x) => x.folded?.nodeId === at.nodeId || x.rooms.some((r) => r.nodeId === at.nodeId));
+  if (f && f.poolId !== null) out.push({ ...named(f.label, f.idn), state: { poolKey: f.key } });
+  return out;
+}
+
 export interface HudBarProps {
   scene: RunScene;
   prefs: WallsPrefs;
@@ -55,6 +80,9 @@ export function HudBar({ scene, prefs, listView, setListView }: HudBarProps) {
   const helpButton = React.useRef<HTMLButtonElement>(null);
   const latest = React.useRef({ prefs, listView, setListView, helpOpen });
   latest.current = { prefs, listView, setListView, helpOpen };
+  // The org stop's own read, on its shared key: a render reads the cache and asks for nothing.
+  const { model } = useWallsOrg();
+  const crumbs = React.useMemo(() => runCrumbs(model, scene), [model, scene]);
   const openHelp = React.useCallback(() => {
     opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setHelpOpen(true);
@@ -88,6 +116,21 @@ export function HudBar({ scene, prefs, listView, setListView }: HudBarProps) {
           <Link to="/admin/walls" className="text-muted-foreground underline-offset-2 hover:underline">
             {C.BREADCRUMB_ROOT}
           </Link>
+          {crumbs.map((c) => (
+            <React.Fragment key={"buildingKey" in c.state ? `b:${c.state.buildingKey}` : `p:${c.state.poolKey}`}>
+              <span aria-hidden className="px-1 text-muted-foreground">
+                ›
+              </span>
+              <Link
+                to="/admin/walls"
+                state={c.state}
+                title={c.idn ? C.IDN_NOTE : undefined}
+                className={`text-muted-foreground underline-offset-2 hover:underline${c.idn ? " italic" : ""}`}
+              >
+                {c.label}
+              </Link>
+            </React.Fragment>
+          ))}
           <span aria-hidden className="px-1 text-muted-foreground">
             ›
           </span>

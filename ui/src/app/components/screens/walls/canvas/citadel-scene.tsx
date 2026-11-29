@@ -4,7 +4,7 @@
  */
 
 // The organisation scene in 3D, loaded as its own lazy chunk by the walls screen's slot. It mounts the ground, building
-// and road groups, draws them with one priority-1 frame callback (so the canvas never renders by itself) and records
+// and road groups and the atmosphere (lights, fog and sky; the city has its own ground), draws them with one priority-1 frame callback (so the canvas never renders by itself) and records
 // that frame's draw calls on the wrapper as `data-walls-calls`. Labels are DOM elements over the canvas, moved each
 // frame through refs. It draws the model and decides nothing: every node, label and tone comes from the OrgModel, and
 // the pick, the stop and the fly-in are the screen's.
@@ -32,11 +32,14 @@ import { WALLS_CITADEL as C } from "../../../wardyn/copy/walls-citadel";
 import { WALLS_VIEW as V } from "../../../wardyn/copy/walls-view";
 import { KEEP_NODE_ID, type OrgBeat, type OrgModel, poolSpan } from "../org-model";
 import { applyHighlight, buildBuildings, FLOOR_H, MARK_LIFE_MS, PLATE_H, ROOM_LIVE_H, setMarks } from "./buildings";
+import { mountAtmosphere } from "./atmosphere";
 import { buildGround } from "./citadel-ground";
 import { createCallSampler } from "./draw-calls";
 import { buildingPose, FADE_MS, FLY_MS, orgPose, type Pose, poolPose, poseAt, roomPose, scheduleArrive, type Vec3 } from "./layout/flyin";
 import type { CitadelLayout, Rect } from "./layout/citadel";
-import { useComposer } from "./post";
+import { setWallsMotion } from "./materials";
+import { sizeComposer, useComposer } from "./post";
+import { ULTRA } from "./quality";
 import { buildRoads, dotsMesh, placeDots } from "./roads";
 
 CameraControls.install({ THREE: { Vector2, Vector3, Vector4, Quaternion, Matrix4, Spherical, Box3, Sphere, Raycaster } });
@@ -44,7 +47,7 @@ CameraControls.install({ THREE: { Vector2, Vector3, Vector4, Quaternion, Matrix4
 export interface CitadelCanvasProps {
   model: OrgModel;
   layout: CitadelLayout;
-  quality: "high" | "low";
+  quality: "ultra" | "high" | "low";
   reducedMotion: boolean;
   /** The org stream is open. */
   live: boolean;
@@ -119,6 +122,12 @@ interface PoseInput {
   stop: "org" | "building";
   buildingKey: string | null;
   poolKey: string | null;
+}
+
+// How deep a stop sits: the city 0, a building 1, a pool 2. Esc climbs one level at a time.
+function stopDepth(p: PoseInput): number {
+  if (p.poolKey) return 2;
+  return p.stop === "building" && p.buildingKey ? 1 : 0;
 }
 
 // The pose the stop asks for: the whole city, one building, or the buildings that hold the pool while one is set.
@@ -242,12 +251,13 @@ export default function CitadelCanvas(props: CitadelCanvasProps) {
   const world = useWorld(model, layout);
   const labels = React.useMemo(() => labelsFor(model, layout, stop, buildingKey), [model, layout, stop, buildingKey]);
   const always = live && !reducedMotion;
+  React.useEffect(() => setWallsMotion(!reducedMotion), [reducedMotion]);
 
   return (
     <div ref={wrapRef} className="relative h-[60vh] min-h-80 w-full overflow-hidden">
       <Canvas
         frameloop={always ? "always" : "demand"}
-        dpr={[1, 1.5]}
+        dpr={[1, quality === "ultra" ? ULTRA.dprMax : 1.5]}
         flat
         camera={{ fov: DEFAULT_FOV, near: 0.1, far: 2000 }}
         onCreated={({ gl }) => {
@@ -282,7 +292,7 @@ export default function CitadelCanvas(props: CitadelCanvasProps) {
           marksRef={props.marksRef}
           onBeatRef={props.onBeatRef}
         />
-        <Draw quality={quality} wrapRef={wrapRef} />
+        <Draw quality={quality} layout={layout} wrapRef={wrapRef} />
         <Redraw model={model} layout={layout} quality={quality} selectedId={selectedId} always={always} />
       </Canvas>
       <div data-walls-labels className="pointer-events-none absolute inset-0">
@@ -316,9 +326,10 @@ function Redraw(props: { model: OrgModel; layout: CitadelLayout; quality: string
   return null;
 }
 
-// The one render: the composer at High, the scene straight to the screen at Low. The renderer's counters are reset
-// here, not per render call, so a frame's draw calls are the sum over every pass.
-function Draw({ quality, wrapRef }: { quality: "high" | "low"; wrapRef: React.RefObject<HTMLDivElement | null> }) {
+// The one render: the composer at High and Ultra, the scene straight to the screen at Low. The renderer's counters are
+// reset here, not per render call, so a frame's draw calls are the sum over every pass. The atmosphere's fog thins with
+// the camera's distance to the city's centre.
+function Draw({ quality, layout, wrapRef }: { quality: "ultra" | "high" | "low"; layout: CitadelLayout; wrapRef: React.RefObject<HTMLDivElement | null> }) {
   const gl = useThree((s) => s.gl);
   const scene = useThree((s) => s.scene);
   const camera = useThree((s) => s.camera);
@@ -326,6 +337,9 @@ function Draw({ quality, wrapRef }: { quality: "high" | "low"; wrapRef: React.Re
   const dpr = useThree((s) => s.viewport.dpr);
   const invalidate = useThree((s) => s.invalidate);
   const composer = useComposer(gl, scene, camera, quality, invalidate);
+  const atmo = React.useRef<ReturnType<typeof mountAtmosphere> | null>(null);
+  // The org pose's target is the wall's centre, whatever the aspect and field of view.
+  const [tx, ty, tz] = orgPose(layout.wall, 1, DEFAULT_FOV).target;
   const sampler = React.useMemo(
     () =>
       createCallSampler((s) => {
@@ -336,12 +350,22 @@ function Draw({ quality, wrapRef }: { quality: "high" | "low"; wrapRef: React.Re
   );
 
   React.useEffect(() => {
-    composer.current?.setPixelRatio(dpr);
-    composer.current?.setSize(size.width, size.height);
+    const a = mountAtmosphere(scene, { target: new Vector3(tx, ty, tz), far: camera.far, ground: false });
+    atmo.current = a;
+    invalidate();
+    return () => {
+      a.dispose();
+      atmo.current = null;
+    };
+  }, [scene, camera, tx, ty, tz, invalidate]);
+
+  React.useEffect(() => {
+    if (composer.current) sizeComposer(composer.current, size.width, size.height, dpr);
     invalidate();
   }, [composer, quality, dpr, size, invalidate]);
 
   useFrame((state) => {
+    atmo.current?.update(state.camera);
     state.gl.info.reset();
     // The tier is what this frame drew: the composer exists only at High.
     const c = composer.current;
@@ -364,15 +388,17 @@ interface RigProps extends PoseInput {
 
 // The orbit rig, in the form of the run scene's. Its pointer input wakes a demand canvas, and the frame callback asks
 // for frames while the camera is still moving, so a move is drawn to its end and the canvas then rests. A new stop, a
-// pool, or the home signal sends the camera to the stop's pose; a fly-in tweens it to the run's room.
+// pool, or the home signal sends the camera to the stop's pose; a move up to a higher stop flies out on the curve over
+// FLY_MS, and a fly-in tweens it to the run's room. Under reduced motion both jump.
 function Rig(props: RigProps) {
   const camera = useThree((s) => s.camera);
   const el = useThree((s) => s.gl.domElement);
   const invalidate = useThree((s) => s.invalidate);
   const get = useThree((s) => s.get);
   const controls = React.useRef<CameraControls | null>(null);
-  const tween = React.useRef<{ from: Pose; to: Pose; start: number } | null>(null);
+  const tween = React.useRef<{ from: Pose; to: Pose; start: number; dir: "in" | "out" } | null>(null);
   const posed = React.useRef(false);
+  const depth = React.useRef(0);
   const latest = React.useRef(props);
   latest.current = props;
   const { stop, buildingKey, poolKey, homeSignal, flyTo, reducedMotion, wrapRef } = props;
@@ -396,7 +422,22 @@ function Rig(props: RigProps) {
     const { size } = get();
     const fov = camera instanceof PerspectiveCamera ? camera.fov : DEFAULT_FOV;
     const p = desiredPose(latest.current, size.width / Math.max(1, size.height), fov);
-    void c.setLookAt(...p.position, ...p.target, posed.current && !latest.current.reducedMotion);
+    const d = stopDepth(latest.current);
+    const out = posed.current && d < depth.current && !latest.current.reducedMotion;
+    depth.current = d;
+    if (out) {
+      // From where the camera is now, mid-move included, not where a running move would end.
+      const at = new Vector3();
+      const to = new Vector3();
+      tween.current = { from: { position: toVec(c.getPosition(at, false)), target: toVec(c.getTarget(to, false)) }, to: p, start: performance.now(), dir: "out" };
+      c.enabled = false;
+    } else {
+      if (tween.current?.dir === "out") {
+        tween.current = null;
+        c.enabled = true;
+      }
+      void c.setLookAt(...p.position, ...p.target, posed.current && !latest.current.reducedMotion);
+    }
     posed.current = true;
     invalidate();
   }, [stop, buildingKey, poolKey, homeSignal, camera, get, invalidate]);
@@ -426,7 +467,7 @@ function Rig(props: RigProps) {
     const at = new Vector3();
     const to = new Vector3();
     const from: Pose = { position: toVec(c.getPosition(at)), target: toVec(c.getTarget(to)) };
-    tween.current = { from, to: roomPose(rect), start: performance.now() };
+    tween.current = { from, to: roomPose(rect), start: performance.now(), dir: "in" };
     c.enabled = false;
     invalidate();
     const cancel = scheduleArrive(FLY_MS, arrive);
@@ -442,10 +483,13 @@ function Rig(props: RigProps) {
     const t = tween.current;
     if (t && c) {
       const k = (performance.now() - t.start) / FLY_MS;
-      const p = poseAt(t.from, t.to, k);
+      const p = poseAt(t.from, t.to, k, t.dir);
       void c.setLookAt(...p.position, ...p.target, false);
-      if (k >= 1) tween.current = null;
-      else invalidate();
+      if (k < 1) invalidate();
+      else {
+        tween.current = null;
+        if (t.dir === "out") c.enabled = true;
+      }
     }
     if (c?.update(delta)) invalidate();
   });
