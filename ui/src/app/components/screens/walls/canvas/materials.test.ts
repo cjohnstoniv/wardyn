@@ -8,6 +8,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { Tone } from "../walls-model";
+import { MeshStandardMaterial, ShaderMaterial } from "three";
 import { type MaterialUse, materialFor, WALLS_PALETTE } from "./materials";
 
 // The scene's palette is the dark theme's: each tone's hex equals its `.dark` token in theme.css.
@@ -31,7 +32,7 @@ const TOKEN: Record<Tone, string> = {
   foreground: "foreground",
 };
 const TONES = Object.keys(TOKEN) as Tone[];
-const SOLID_FOR_NOW: MaterialUse[] = ["glass", "slits", "plinth", "ground"];
+const SHADED: MaterialUse[] = ["glass", "slits", "plinth", "ground"];
 
 describe("the run scene's materials", () => {
   it("maps every tone to its .dark token", () => {
@@ -49,8 +50,18 @@ describe("the run scene's materials", () => {
     expect(WALLS_PALETTE.muted.toLowerCase()).not.toBe(token("muted")?.toLowerCase());
   });
 
-  it("draws glass, slits, plinth and ground as the tone's solid material", () => {
-    for (const tone of TONES) for (const use of SOLID_FOR_NOW) expect(materialFor(tone, use), `${tone} ${use}`).toBe(materialFor(tone, "solid"));
+  it("draws glass and ground as shader materials, and slits and plinth as standard ones, one per tone and use", () => {
+    for (const tone of TONES) {
+      for (const use of SHADED) {
+        expect(materialFor(tone, use), `${tone} ${use}`).toBe(materialFor(tone, use));
+        expect(materialFor(tone, use), `${tone} ${use}`).not.toBe(materialFor(tone, "solid"));
+      }
+      expect(materialFor(tone, "glass")).toBeInstanceOf(ShaderMaterial);
+      expect(materialFor(tone, "ground")).toBeInstanceOf(ShaderMaterial);
+      expect(materialFor(tone, "slits")).toBeInstanceOf(MeshStandardMaterial);
+      expect(materialFor(tone, "plinth")).toBeInstanceOf(MeshStandardMaterial);
+    }
+    for (const use of SHADED) expect(new Set(TONES.map((t) => materialFor(t, use))).size, use).toBe(TONES.length);
   });
 
   it("keeps one material per tone and use", () => {
