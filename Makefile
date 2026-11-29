@@ -734,11 +734,13 @@ test-scripts: ## Daemon-free shell regression tests (scripts/test-*.sh)
 	./scripts/test-codeql-sarif-drop.sh
 	./scripts/test-compose-cap-drop.sh
 	./scripts/test-compose-ns-registry-port.sh
+	./scripts/test-cp-outage-walk.sh
 	./scripts/test-dco.sh
 	./scripts/test-desktop-profile.sh
 	./scripts/test-runner-units.sh
 	./scripts/test-runner-pkg.sh
 	./scripts/test-runner-pkg-dry-run.sh
+	./scripts/test-runner-install-stage.sh
 	./scripts/test-pkg-postinstall.sh
 	./scripts/test-min-os-guard.sh
 	./scripts/test-runner-limits.sh
