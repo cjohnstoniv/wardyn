@@ -410,6 +410,10 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	// any container starts, so there's no window where the agent runs without them.
 	managedVols, managedMounts := managedFileVolumes(spec.RunID, spec.ManagedFiles)
 	addMainContainerVolumes(agentPod, managedVols, managedMounts)
+	// The browser lockdown's image check, first, so no other container starts on an image it refuses.
+	if check := chromiumPolicyCheck(spec.ManagedFiles, spec.Image, resourceRequirements(spec.Resources)); check != nil {
+		agentPod.Spec.InitContainers = append(agentPod.Spec.InitContainers, *check)
+	}
 	secretVols, stage, secretMount, wipe := agentSecretVolumes(spec.RunID, spec.ManagedFiles, spec.Image, resourceRequirements(spec.Resources))
 	if stage != nil {
 		agentPod.Spec.Volumes = append(agentPod.Spec.Volumes, secretVols...)
@@ -546,6 +550,18 @@ func (d *Driver) waitContainerRunning(ctx context.Context, clock *startClock, ns
 			lastReason = reason
 			if onWaiting != nil {
 				onWaiting(reason)
+			}
+		}
+		// RestartPolicyNever: a failed init container ends the pod before its containers start, the
+		// browser lockdown's image check (chromiumPolicyCheck) refusing the image among them. The
+		// first init container is also the first to pull the image, so a pull that cannot succeed
+		// shows on it, with the main container still PodInitializing.
+		for _, cs := range pod.Status.InitContainerStatuses {
+			if w := cs.State.Waiting; w != nil && terminalWaitingReasons[w.Reason] {
+				return false, room, fmt.Errorf("%s container stuck waiting (%s): %s: %s", containerName, w.Reason, cs.Name, w.Message)
+			}
+			if t := cs.State.Terminated; t != nil && t.ExitCode != 0 {
+				return false, room, fmt.Errorf("%s init container failed (exit code %d): %s", cs.Name, t.ExitCode, strings.TrimSpace(t.Message))
 			}
 		}
 		for _, cs := range pod.Status.ContainerStatuses {
