@@ -71,7 +71,7 @@ At the kill:
 | An Azure DevOps credential on the Entra lane, and a cluster token | Live only in the run's proxy and cut with it, not revoked; a cluster token lasts at most 10 minutes |
 
 - A queued run whose cap passed while it waited ends without starting.
-- A kept run past its cap cannot be revived.
+- A kept run past its cap cannot be revived. This holds when the cap passes while the revive is in progress.
 - A run in a unit its owner has left, an elevation's unit after the elevation ends for instance, cannot be revived or restarted from the queue.
 - An elevation revoked early does not end runs already started under it: they still end at the elevation's end.
 - Not recalled: env and file secrets already handed to the sandbox (they go with it) and anything a person copied out of the run.

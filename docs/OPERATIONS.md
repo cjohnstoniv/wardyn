@@ -1271,7 +1271,7 @@ takes effect when, from its own clock:
     every boot for 29 days leaves it where it was.
   - Restating the current value withdraws a pending decrease.
   - `GET /audit/retention` shows a decrease as pending only until its date. After that the new window is the effective one, though the sweeper may not yet have rewritten the stored row.
-- the boot that records a change writes an `audit.retention.set` audit row.
+- every call that records a change writes an `audit.retention.set` audit row.
 
 Set the same value on every replica. `GET /audit/retention` (`wardyn audit retention`) shows the effective and the
 pending policy.
@@ -1340,7 +1340,7 @@ curl -fsS -H "Authorization: Bearer $WARDYN_TOKEN" "$WARDYN_URL/api/v1/audit/cha
   - `audit_ensure_partitions(12)` runs at every boot, before the listener, and daily on the sweeper leader (so with
     several replicas exactly one runs it).
   - An audit write into a month with no partition fails and waits in the spool until one exists.
-  - So `wardyn_audit_partitions_ahead` (months past the current one that have a partition) is exported on `/metrics`,
+  - So `wardyn_audit_partitions_ahead` (months past the current one with an attached partition, up to the first gap) is exported on `/metrics`,
     and `/setup/status` carries an `audit_partitions` warning below 3.
   - A warning that stays means the leader sweeper is not running or cannot reach the database.
   - The catch-up is bounded by the distance to the latest audit row, not by the look-ahead. A database clock excursion far into the future that landed one row makes the next ensure create one empty partition per month up to that row's month, plus the look-ahead.
@@ -1564,7 +1564,7 @@ erases one person's retained records by explicit scope, in one audited act
 - A sealed field is stored as `seal2.<handle>.<ciphertext>`: the handle is a random id of the key (migration
   `0131_principal_key_handles` adds it to `principal_keys`), not derived from the person, and the erasure clears it
   from the key table,
-  - so neither the row nor any copy of it (spool, SIEM sink, export, federation push) holds anything in the field that
+  - so neither the row nor any copy of it (spool, SIEM sink, an export that carries the ciphertext, federation push) holds anything in the field that
     names the person, in any encoding,
   - and after the erasure nothing maps the handle back to them.
 - A SIEM sink holds ciphertext for a sealed field, so after `audit_personal_fields` it holds nothing readable either.
@@ -1593,7 +1593,7 @@ erases one person's retained records by explicit scope, in one audited act
   from the sign-in token and the role map.
 - It is off until `WARDYN_SCIM_TOKEN` is set, and it mounts only on a single-tenant, commercial-cloud Entra issuer.
 - A SCIM request naming a user by id answers not found for a user of another issuer or tenant; group requests ignore such a user named as a member.
-- A group `DELETE` is the one exception: before the group goes, it cuts the browser sessions and revokes the group-holding API tokens of every member it removes, a user of another issuer or tenant included. Until every cut is recorded the group stays, and the answer is a 5xx the identity provider retries.
+- A group `DELETE` is the one exception: before the group goes, it cuts the browser sessions and revokes the group-holding API tokens of every member it removes, a user of another issuer or tenant included. Until every cut is recorded the group stays, and the answer is a 5xx the identity provider retries. After the group is deleted, the sweeper also finishes the owed removal audit row of such a member; it cuts no session and revokes no token.
 - `GET /scim/status` lists only the people of its own SCIM issuer and tenant, and never a person an issuer portal introduced: that person's stuck steps are on [the portal's own status view](operations/api-tokens.md#suspend-reactivate-and-purge-a-portals-person).
 - A group lookup by `displayName` compares the whole name, spaces included, ignoring case. One that matches more than 100 groups answers 400 `tooMany` rather than a list that claims to be complete; narrow it by `externalId`.
 - A group `PATCH` whose earlier member operation failed answers that failure first, as a 5xx the identity provider retries. A member add that reaches a group being deleted answers 404 only when nothing earlier failed.
@@ -2068,7 +2068,7 @@ enforces, not a re-derivation:
 | Mark | Meaning |
 |---|---|
 | Inspected | Wardyn opens this traffic to add a credential or check it, so the sandbox must trust Wardyn's certificate. |
-| Partly inspected | Wardyn opens only the destinations listed with it, so the sandbox must trust Wardyn's certificate for them. The rest of what this entry allows passes through unread. |
+| Partly inspected | Wardyn opens only the destinations listed with it, so the sandbox must trust Wardyn's certificate for them. The rest of what this entry allows passes through unread. With no destinations listed: Wardyn opens some of the destinations this entry allows, and this record does not list which. The sandbox must trust Wardyn's certificate for those. The rest passes through unread. |
 | Tunnel only | Wardyn passes this traffic through without reading it. It sees only the host name. Wardyn leaves the TLS connection intact, but a corporate upstream proxy that inspects traffic can still break an app that pins its certificate. |
 
 **Who can read it.**

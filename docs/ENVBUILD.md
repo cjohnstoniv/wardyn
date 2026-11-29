@@ -10,13 +10,13 @@ The server must be started with an image builder wired (`-tags docker` +
 
 ```sh
 wardyn run --agent claude-code --task "…" \
-  --devcontainer-repo https://github.com/org/env-repo --devcontainer-ref main
+  --devcontainer-repo https://github.com/org/env-repo
 ```
 
 The equivalent API body (POST `/api/v1/runs`):
 
 ```json
-{"agent":"claude-code","devcontainer_repo":"https://github.com/org/env-repo","devcontainer_ref":"main"}
+{"agent":"claude-code","devcontainer_repo":"https://github.com/org/env-repo"}
 ```
 
 - **Unlike `--repo`, `--devcontainer-repo` takes a full clone URL verbatim — it does NOT expand a bare `<org>/<repo>` slug.**
@@ -203,7 +203,7 @@ A generated recipe is deterministic, not a lock: the base tag, the `:1` feature 
 | Variable | Meaning |
 |---|---|
 | ENVBUILDER_GIT_URL | repository URL to clone (git path only; omitted for the local-context path, which builds from a bind-mounted folder) |
-| ENVBUILDER_GIT_REF | branch/tag/SHA to check out (optional, default: main) |
+| ENVBUILDER_GIT_REF | not supported by the pinned builder; a build that names a ref is refused |
 | ENVBUILDER_DEVCONTAINER_PATH | path to devcontainer.json inside the repo (optional, default: .devcontainer/devcontainer.json) |
 | ENVBUILDER_WORKSPACE_FOLDER | build-context folder (local-context path: the bind-mounted generated files) |
 | ENVBUILDER_CACHE_REPO | OCI registry ref to push the built image to (required; delivery is via this push) |
