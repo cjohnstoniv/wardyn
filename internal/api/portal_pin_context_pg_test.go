@@ -361,6 +361,9 @@ func TestPortalPinContext_LifecycleStrictResourceGone_PG(t *testing.T) {
 // or another admin's restart, but is refused once its recorded workspace is deleted.
 func TestPortalPinContext_LifecycleStrictNoUnitOrDefault_PG(t *testing.T) {
 	e := newAuthorityEnv(t)
+	// Every owner here is an SSO person known only by the run row, whom any group row can hold (membershipCanMatchOwner):
+	// the fixture's group row in the pinned unit would hold them all, so only the memberships this test seeds count.
+	e.dropRow(t, e.teamMember)
 	ctx := context.Background()
 	newWorkspace := func(name string) types.Workspace {
 		ws, err := e.st.CreateWorkspace(ctx, types.Workspace{ID: uuid.New(), Name: name + "-" + uuid.NewString()[:8], Status: types.WorkspaceScanned,
