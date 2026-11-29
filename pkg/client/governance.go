@@ -318,7 +318,7 @@ func governanceUnitChangedFields(existing, p GovernanceUnit) []string {
 	if !slices.Equal(sortedKnobs(existing.LockedKnobs), sortedKnobs(p.LockedKnobs)) {
 		fields = append(fields, "locked_knobs")
 	}
-	if domainReasonsDiffer(existing.DomainReasons, p.DomainReasons) {
+	if domainReasonsDiffer(existing.DomainReasons, p) {
 		fields = append(fields, "domain_reasons")
 	}
 	return fields

@@ -293,4 +293,14 @@ func TestApplyGovernance_DomainReasons(t *testing.T) {
 			t.Fatalf("plan = %+v (%v), want no steps", plan.Steps, err)
 		}
 	})
+
+	t.Run("a reason for an entry the allowlist does not hold is not a change", func(t *testing.T) {
+		_, c := newGovServer(t, client.GovernanceDocument{Units: []client.GovernanceUnit{stored}})
+		extra := stored
+		extra.DomainReasons = map[string]string{"*.example.com": "mirrors", "gone.example.com": "dropped by the server"}
+		plan, err := c.PlanGovernance(context.Background(), client.GovernanceDocument{Units: []client.GovernanceUnit{extra}}, false)
+		if err != nil || len(plan.Steps) != 0 {
+			t.Fatalf("plan = %+v (%v), want no steps", plan.Steps, err)
+		}
+	})
 }

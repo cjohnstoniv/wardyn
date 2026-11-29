@@ -5,6 +5,7 @@ package client
 
 import (
 	"maps"
+	"slices"
 	"strings"
 )
 
@@ -19,10 +20,35 @@ func (r *GovernanceUnitRequest) withDomainReasons(p GovernanceUnit, replacing *G
 	r.DomainReasons = &reasons
 }
 
-// domainReasonsDiffer reports whether two units' reasons differ, an absent map equal to an empty one. Reasons are
-// compared trimmed, as the server stores them, so a document reason with outer whitespace is not a change.
-func domainReasonsDiffer(a, b map[string]string) bool {
-	return !(len(a) == 0 && len(b) == 0) && !maps.Equal(trimmedReasons(a), trimmedReasons(b))
+// domainReasonsDiffer reports whether p's reasons would change the stored ones, an absent map equal to an empty one.
+// It compares what the server keeps: reasons trimmed, and only those of entries in p's allowlist (the server drops a
+// key naming any other entry), so neither outer whitespace nor such a key reads as a change on every apply.
+func domainReasonsDiffer(stored map[string]string, p GovernanceUnit) bool {
+	kept := keptReasons(p)
+	return !(len(stored) == 0 && len(kept) == 0) && !maps.Equal(trimmedReasons(stored), kept)
+}
+
+// keptReasons is p's reasons as the server stores them: trimmed, for entries of p's allowlist only.
+func keptReasons(p GovernanceUnit) map[string]string {
+	listed := unitAllowlist(p)
+	out := map[string]string{}
+	for k, v := range p.DomainReasons {
+		if slices.Contains(listed, k) {
+			out[k] = strings.TrimSpace(v)
+		}
+	}
+	return out
+}
+
+// unitAllowlist is the list p's reasons are keyed by: the overlay's for a composed unit, the ceiling's otherwise.
+func unitAllowlist(p GovernanceUnit) []string {
+	if p.Overlay != nil {
+		if p.Overlay.AllowedDomains == nil {
+			return nil
+		}
+		return *p.Overlay.AllowedDomains
+	}
+	return p.Ceiling.AllowedDomains
 }
 
 // trimmedReasons is m with each reason trimmed of outer whitespace.
