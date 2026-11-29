@@ -124,7 +124,24 @@ export function ProfileEditor({
 }) {
   const [name, setName] = React.useState(profile?.name ?? "");
   // A composed profile stores `{}` as its ceiling; going standalone starts from the starter.
-  const [spec, setSpec] = React.useState(() => specText(profile && !profile.overlay ? profile.ceiling : STARTER_SPEC));
+  // A knob a list source keeps is not in the ceiling the admin edits: the list owns it, and Save sends the stored value.
+  const keptKnobs = LIST_KNOBS.filter((k) => bindingFor(profile?.list_bindings, k));
+  const keptCeiling = profile?.overlay ? profile.effective?.ceiling : profile?.ceiling;
+  const editableText = (c: RunPolicySpec): string => {
+    const rest = { ...c };
+    for (const k of keptKnobs) delete rest[k];
+    return specText(rest);
+  };
+  const withKept = (c: RunPolicySpec): RunPolicySpec => {
+    const out = { ...c };
+    for (const k of keptKnobs) {
+      const stored = keptCeiling?.[k];
+      if (stored != null) out[k] = stored;
+      else delete out[k];
+    }
+    return out;
+  };
+  const [spec, setSpec] = React.useState(() => editableText(profile && !profile.overlay ? profile.ceiling : STARTER_SPEC));
   const [format, setFormat] = React.useState<PolicySourceFormat>("yaml");
   // Composition: the base picker's value, and the two overlays as key-present-or-absent bags.
   const [base, setBase] = React.useState<string>(
@@ -136,7 +153,13 @@ export function ProfileEditor({
   }));
   const composed = base !== BASE_NONE;
   // A standalone profile saves what its source parses to NOW; one that does not parse cannot be saved.
-  const ceiling = React.useMemo(() => (composed ? null : parseSpec(spec, format)), [composed, spec, format]);
+  const ceiling = React.useMemo(() => {
+    if (composed) return null;
+    const r = parseSpec(spec, format);
+    return r.ok ? { ...r, spec: withKept(r.spec) } : r;
+    // withKept reads only the profile's kept knobs, which do not change while the editor is open
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [composed, spec, format]);
   const baseProfile = profiles.find((p) => p.id === base);
   // A profile built on the deployment ceiling is saved under the Default unit, so it inherits Default's
   // effective ceiling. GET /policies/default answers the signed-in person's own ceiling, which their own
@@ -364,7 +387,7 @@ export function ProfileEditor({
               // narrowing) into the standalone policy and limits; otherwise the save would
               // send the starter ceiling and empty limits, widening the profile silently.
               if (base !== BASE_NONE && next === BASE_NONE && profile?.overlay && profile.effective) {
-                setSpec(specText(profile.effective.ceiling));
+                setSpec(editableText(profile.effective.ceiling));
                 setLimits({ ...profile.effective.limits });
                 setLimitsFolded(true);
               }

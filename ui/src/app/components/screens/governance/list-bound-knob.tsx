@@ -6,13 +6,11 @@
 // A knob a list source keeps (egress_list_bound.go): its entries read-only, the source and revision it holds, and,
 // while the source's updates fail, that the last good list stays in force. The failure's class is never shown.
 import type { ListBinding } from "../../../lib/api/governance";
+import { shortRevision } from "../../../lib/api/egress-candidate";
 import { mediumDate as day, shortTime as clock } from "../../../lib/format";
 import { LIST_SOURCE as C } from "../../wardyn/copy/list-sources";
 import { Note, noteClass } from "./display";
 import { hasReason, looksBroad } from "./domain-reasons";
-
-/** The revision as the mock shows it: its first 12 characters. */
-export const shortRevision = (r: string) => r.slice(0, 12);
 
 /** The binding's note lines: kept, last updated, and the failure line while the source fails. */
 export function listBindingLines(b: ListBinding): { kept: string; updated: string; failed?: string } {

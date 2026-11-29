@@ -150,11 +150,11 @@ export function BoundaryScreen() {
       return;
     }
     setStatus("loading");
-    // A failed read of the sources shows every knob as editable; the server still refuses a change to a kept one.
-    void boundaryApi.listBindings().then(setKept, () => setKept([]));
-    boundaryApi
-      .get()
-      .then((doc) => {
+    // The page is ready only once both reads answer: a knob is editable only when no source is known to keep it,
+    // so a pending or failed read of the sources never leaves a kept field open for edits.
+    Promise.all([boundaryApi.listBindings(), boundaryApi.get()])
+      .then(([bindings, doc]) => {
+        setKept(bindings);
         adopt(doc);
         setStatus("ready");
       })
