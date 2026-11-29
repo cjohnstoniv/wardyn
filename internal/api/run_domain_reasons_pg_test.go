@@ -134,6 +134,7 @@ func TestDomainReasonsBoundaryOverlappingWriters(t *testing.T) {
 			}
 
 			done := make(chan *httptest.ResponseRecorder, 1)
+			h := panicFails(t, e.srv.Handler())
 			go func() {
 				r := httptest.NewRequest(http.MethodPut, "/api/v1/governance/boundary", strings.NewReader(drBoundaryBody(allowed, nil, 600))).WithContext(ctx)
 				if withIfMatch {
@@ -141,7 +142,7 @@ func TestDomainReasonsBoundaryOverlappingWriters(t *testing.T) {
 				}
 				r.AddCookie(e.alice)
 				w := httptest.NewRecorder()
-				e.srv.Handler().ServeHTTP(w, r)
+				h.ServeHTTP(w, r)
 				done <- w
 			}()
 			for waiting := false; !waiting; {

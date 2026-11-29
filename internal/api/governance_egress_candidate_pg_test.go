@@ -147,8 +147,8 @@ func TestEgressCandidateSetClearAndScope(t *testing.T) {
 	if len(rows) != 2 || rows[1].Data["was_revision"] != got.Revision {
 		t.Fatalf("set rows = %+v, want a second naming was_revision %s", rows, got.Revision)
 	}
-	// An empty list is a candidate that allows nothing.
-	if w := e.call(e.alice, http.MethodPut, egcPath(e.a1), egcBody()); w.Code != http.StatusOK {
+	// An empty list is a candidate that allows nothing. It is spelled out: egcBody() sends null, which is no key.
+	if w := e.call(e.alice, http.MethodPut, egcPath(e.a1), `{"allowed_domains":[]}`); w.Code != http.StatusOK {
 		t.Fatalf("[] = %d %s", w.Code, w.Body)
 	}
 	// What the proxy would refuse, and what is missing, is a 400 of its own reason.

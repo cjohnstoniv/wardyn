@@ -2173,8 +2173,8 @@ func TestSecurityAdminRouteTier(t *testing.T) {
 	})
 
 	// The unit-admin tier admits a security admin on every route (unitScope passes a security caller)
-	// and refuses a member at the door. 22 routes: GET /governance, the three unit writes, the two
-	// grant routes, the deciders write, the model-usage read, the three membership writes, check, the dry run, the seven change routes,
+	// and refuses a member at the door. 24 routes: GET /governance, the three unit writes, the two
+	// grant routes, the deciders write, the candidate allowlist's set and clear, the model-usage read, the three membership writes, check, the dry run, the seven change routes,
 	// and the Walls topology and stream.
 	var unit int
 	for key, rc := range routeMatrix {
@@ -2194,8 +2194,8 @@ func TestSecurityAdminRouteTier(t *testing.T) {
 		})
 		unit++
 	}
-	if unit != 22 {
-		t.Errorf("probed %d classUnit routes, want 22", unit)
+	if unit != 24 {
+		t.Errorf("probed %d classUnit routes, want 24", unit)
 	}
 
 	var sec, super int
