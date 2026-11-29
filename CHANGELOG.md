@@ -11,6 +11,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+## [0.10.6] — 2026-11-29
+
 ### Changed
 
 - A devcontainer build that names a git ref (a run's `devcontainer_ref`, or a workspace repository source with a ref) is now refused with an error saying the builder builds the repository's default branch. It used to build the default branch silently, whatever ref was asked for. A devcontainer path is refused the same way.
