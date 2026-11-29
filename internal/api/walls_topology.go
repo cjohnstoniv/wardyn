@@ -602,12 +602,14 @@ type wallsTopoFold struct {
 	unitHost  map[wallsTopoEdgeKey]*wallsTopoCount
 	runHost   map[wallsTopoEdgeKey]*wallsTopoCount
 	hostShown map[wallsTopoHostKey]bool // a unit admin's shape check, by destination
+	candidate map[wallsTopoCandidateKey]*WallsUnitCandidate
 }
 
 func wallsTopoNewFold(security bool, runs []types.AgentRun) *wallsTopoFold {
 	f := &wallsTopoFold{security: security, runs: runs, runByID: make(map[uuid.UUID]*types.AgentRun, len(runs)),
 		unit: map[uuid.UUID]*wallsTopoCount{}, run: map[uuid.UUID]*wallsTopoCount{}, host: map[wallsTopoHostKey]*wallsTopoCount{},
-		unitHost: map[wallsTopoEdgeKey]*wallsTopoCount{}, runHost: map[wallsTopoEdgeKey]*wallsTopoCount{}, hostShown: map[wallsTopoHostKey]bool{}}
+		unitHost: map[wallsTopoEdgeKey]*wallsTopoCount{}, runHost: map[wallsTopoEdgeKey]*wallsTopoCount{}, hostShown: map[wallsTopoHostKey]bool{},
+		candidate: map[wallsTopoCandidateKey]*WallsUnitCandidate{}}
 	for i := range runs {
 		f.runByID[runs[i].ID] = &runs[i]
 	}
@@ -672,6 +674,7 @@ func (f *wallsTopoFold) add(row store.DecisionRow) {
 	if hidden || row.Host == "" {
 		return
 	}
+	f.tallyCandidate(unit, row, n)
 	dest := wallsTopoHostKey{host: row.Host, port: row.Port}
 	if !f.security && !f.shown(dest) {
 		return
@@ -852,6 +855,11 @@ func (s *Server) wallsTopoUnits(w http.ResponseWriter, r *http.Request, sc walls
 		writeServerError(w, r, "list governance profiles", err)
 		return nil, false
 	}
+	candidates, err := s.unitEgressCandidates(ctx)
+	if err != nil {
+		writeServerError(w, r, "list unit egress candidates", err)
+		return nil, false
+	}
 	runs := fold.unitRuns()
 	var subjects map[uuid.UUID][]WallsSubject
 	if sc.security {
@@ -870,6 +878,9 @@ func (s *Server) wallsTopoUnits(w http.ResponseWriter, r *http.Request, sc walls
 			c = &wallsTopoCount{}
 		}
 		wu.Egress = c.wire(sc.security)
+		if cand, ok := candidates[u.Row.ID]; ok {
+			wu.Candidate = fold.candidateOf(u.Row.ID, cand.Revision)
+		}
 		if sc.security {
 			wu.Error, wu.Subjects = why, subjects[u.Row.ID]
 		}

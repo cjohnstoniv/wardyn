@@ -112,6 +112,26 @@
 - `first_use_approval` is inert under it.
 - It does **not** re-open the GitHub hosts a brokered run loses — the four HTTPS names plus that forge's SSH endpoint — a deny beats allow-all too.
 
+### Candidate allowlist (dry run)
+
+- Try an allowlist under the unit's current egress mode before enforcing it.
+- A security admin, or a unit admin for a unit in their scope, sets it on the unit: `PUT /governance/units/{id}/egress-candidate` with `{"allowed_domains": [...]}`, and `DELETE` on the same route clears it.
+- It changes nothing: no run's egress, no refusal, no hold and no approval is changed by it.
+- It applies to the runs whose unit is that unit, whatever the unit's egress mode. Units below it do not inherit it.
+- The entries are the shapes `allowed_domains` takes, and they match as they would once enforced: exact host, `*.suffix`, and a `:port` qualifier.
+- An empty list is valid: it allows nothing, so every host-checked request reads `would_deny`.
+- Every `egress.allow` row of such a run records `candidate_rev` and one `candidate_verdict`:
+
+| Verdict | Meaning |
+|---|---|
+| `listed` | the host check allowed the request and the candidate matches it |
+| `would_deny` | the host check allowed it and the candidate does not match it: once the list is enforced it is refused, or held for first-use review where that is on |
+| `brokered` | a Wardyn broker allowed it on a route the host allowlist does not decide (model, git, MCP and credential brokers), so enforcing the list would not refuse it |
+
+- Walls shows, per unit, the count of each verdict for the unit's **current** candidate. Rows checked against an older revision are not counted.
+- An older row stays explainable: `candidate_rev` names the list it was checked against, and the `governance.egress_candidate.set` and `…clear` rows record each revision's list.
+- It needs the proxy image and, on a runner, the wardyn-runnerd from this release. A pinned previous proxy or an older runner refuses the runs of a unit that has a candidate, and clearing the candidate undoes that. Runs of every other unit are unchanged.
+
 ### `allowed_methods`
 
 - Optional HTTP method restriction.

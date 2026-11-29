@@ -30,6 +30,7 @@ import type { GovernanceChangeApprover } from "../types/governance-change";
 import type { GovernanceEnvelope } from "../types/governance-envelope";
 import type { RestrictionLimits, RestrictionSpec, RestrictionView } from "./restrictions";
 import type { GovernanceDeciders } from "./deciders";
+import type { UnitEgressCandidate } from "./egress-candidate";
 import { USER_TYPE_STANDARD } from "../types/user-types";
 import { asJson, asNoContent, errEnvelope, errText, HttpError, throwIfPending, unwrapList, wfetch } from "./core";
 
@@ -277,6 +278,9 @@ export interface GovernanceUnit {
   path_provenance?: Record<string, PolicyProvenance>;
   // The knobs this unit locks for every unit below it, a narrowing included (0.10.0).
   locked_knobs?: string[];
+  // On GET /governance: the unit's candidate egress allowlist, checked against its runs' allowed requests and
+  // enforcing nothing; absent when it has none.
+  egress_candidate?: UnitEgressCandidate;
 }
 
 // types.GovernanceUnitAdmin — a person or an IdP group that governs a unit and every unit below it.

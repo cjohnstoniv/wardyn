@@ -311,11 +311,13 @@ func (p *Proxy) pollHostCall(ctx context.Context, r *http.Request, host string, 
 	}
 }
 
-// releaseHostCall writes the allow row of a held request approval id lets through, and reports true.
+// releaseHostCall writes the allow row of a held request approval id lets through, and reports true. The
+// request was held only after the host check allowed its host, so the row carries that host's candidate verdict.
 func (p *Proxy) releaseHostCall(r *http.Request, host string, port int, id uuid.UUID) bool {
 	if p.sink != nil {
 		log := decisionLog(p.reqOf(r, host, port), egress.Allow, ruleSourceHostRuleApprovalApproved)
 		log.ApprovalID = &id
+		p.markCandidate(&log, host, port)
 		p.sink.emit(log)
 	}
 	return true

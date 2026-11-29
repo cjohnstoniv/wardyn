@@ -896,3 +896,11 @@ func redactRequirementsForRead(reqs map[string]types.WorkspaceRequirement, tier 
 	}
 	return out
 }
+
+// nonNilStrings returns s, or an empty slice for nil, so it marshals as [].
+func nonNilStrings(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}

@@ -247,6 +247,11 @@ func (s *Server) decisionEvents(ctx context.Context, claims *identity.Claims, so
 	if dl.PortRule != "" {
 		fields["port_rule"] = dl.PortRule
 	}
+	// The unit's candidate allowlist's revision and this allow's verdict (egress.DecisionLog.Candidate); absent on
+	// a run whose unit has none, and on every row that is not an allow.
+	if dl.Candidate != nil {
+		fields["candidate_rev"], fields["candidate_verdict"] = dl.Candidate.Rev, dl.Candidate.Verdict
+	}
 	// The id the gateway's access log shares with this row; absent on a run with no gateway route.
 	if dl.GatewayCallID != "" {
 		fields["gateway_call_id"] = dl.GatewayCallID

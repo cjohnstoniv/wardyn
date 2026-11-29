@@ -937,6 +937,37 @@ td .sub{font-size:11.5px;color:var(--muted-foreground);display:block;margin-top:
   </div>
 </section>
 
+<!-- ===== STATE 21 ===== A unit's candidate egress allowlist: a dry run. Proposed in this round; no UI is built before the verdict. -->
+<section class="state">
+  <div class="tag"><span>State 21</span><b>Unit · candidate egress list (a dry run), set, with a clear</b></div>
+  <div class="frame">
+    <div class="pad" style="padding-bottom:6px">
+      <h3 class="sectitle">Candidate egress list · Payments</h3>
+      <p class="secsub" style="max-width:70ch">A candidate list changes nothing. Allowed requests are checked against it and counted in Walls.</p>
+    </div>
+    <div class="form" style="padding-top:0;grid-template-columns:1fr">
+      <div class="f">
+        <label>Allowed hosts</label>
+        <div class="spec">pkgs.example.org
+registry.npmjs.org
+*.github.com
+pypi.org:443</div>
+        <div class="hint" style="max-width:70ch">One host or <span class="mono">*.suffix</span> per line, with an optional port. Sorted and lower-cased when saved. An empty list is a valid candidate. With an empty list, every request checked against a host counts as unlisted. Brokered requests are counted separately.</div>
+      </div>
+      <div class="f">
+        <label>Revision</label>
+        <div class="ctl"><span class="mono">9f3a1c07d2be</span></div>
+        <div class="hint">The first 12 characters of the list's hash. Saving the same list keeps this revision.</div>
+      </div>
+    </div>
+    <hr class="rule">
+    <div class="pad" style="display:flex;gap:10px;justify-content:flex-end">
+      <button class="btn ghost" type="button">Clear</button>
+      <button class="btn primary" type="button">Save</button>
+    </div>
+  </div>
+</section>
+
 </div>
 
 <script>

@@ -342,6 +342,37 @@ func TestPG_RunnerSpoolDenyCarriesTheRefusal(t *testing.T) {
 	}
 }
 
+// A spooled allow checked against a unit's candidate allowlist carries candidate_rev and candidate_verdict onto the
+// audit row as the live door writes them (decisionEvents), and an allow with none carries neither key.
+func TestPG_RunnerSpoolAllowCarriesTheCandidateVerdict(t *testing.T) {
+	pool, st, rn, run, row := spoolPGFixture(t)
+	ctx := context.Background()
+	rev := egress.ListRevision([]string{"a.example"})
+	row.Decision.Decision = egress.Allow
+	row.Decision.RuleSource = egress.RuleSourcePolicyAllowed
+	row.Decision.Candidate = &egress.CandidateVerdict{Rev: rev, Verdict: egress.CandidateWouldDeny}
+	row = rehashSpoolRow(t, row)
+	if _, err := st.IngestRunnerDecision(ctx, rn.ID, row, prepareSpoolTest); err != nil {
+		t.Fatal(err)
+	}
+	row.Seq++
+	row.Decision.Candidate = nil
+	row = rehashSpoolRow(t, row)
+	if _, err := st.IngestRunnerDecision(ctx, rn.ID, row, prepareSpoolTest); err != nil {
+		t.Fatal(err)
+	}
+	var checked, bare int
+	if err := pool.QueryRow(ctx, `SELECT
+		count(*) FILTER (WHERE data->>'candidate_rev' = $2 AND data->>'candidate_verdict' = 'would_deny'),
+		count(*) FILTER (WHERE NOT data ? 'candidate_rev' AND NOT data ? 'candidate_verdict')
+		FROM audit_events WHERE run_id = $1 AND action = 'egress.allow'`, run.ID, rev).Scan(&checked, &bare); err != nil {
+		t.Fatal(err)
+	}
+	if checked != 1 || bare != 1 {
+		t.Fatalf("spooled allows: %d carry the verdict and %d carry neither key, want 1 and 1", checked, bare)
+	}
+}
+
 // A transient failure of the runners-row read is an error the replay survives, not a refusal: a refusal is
 // acknowledged and moves the run's cursor past the record, which would lose the original decision for good.
 // The fault is real: another transaction holds the runner row, so runnerSpoolRun's FOR SHARE meets lock_timeout.

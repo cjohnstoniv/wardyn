@@ -37,6 +37,7 @@
 | `GET /audit` | rows of runs in their subtrees, in the [unit view](#the-unit-view-of-audit-rows); it also serves the governance rows about their units |
 | `GET /governance/units/{id}/model-usage` | a unit in their units: the token usage of its runs and the runs of the units below it, up to 92 days (30 by default) |
 | `PUT /governance/units/{id}/deciders` | a unit strictly below one of theirs; always held ([deciders](deciders.md)) |
+| `PUT /governance/units/{id}/egress-candidate`, `DELETE …/egress-candidate` | a unit in their units; applied at once, never held: it enforces nothing ([candidate allowlist](../POLICIES.md#candidate-allowlist-dry-run)) |
 | `/governance/requests` and the decisions | elevation requests in their units: decide them under an `elevation` rule that names `unit_admins` ([elevations](deciders.md#elevations)) |
 
 - Anything else is refused `403`: the promotion, the boundary, the restrictions and every other admin route.

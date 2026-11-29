@@ -86,6 +86,17 @@ export interface WallsUnit {
   error?: string;
   runs?: WallsUnitRuns;
   egress?: WallsAnyCounters;
+  candidate?: WallsUnitCandidate;
+}
+
+/** A unit's candidate allowlist: the verdict counts of its runs' allowed requests under its current revision.
+ *  listed and would_deny are the requests the host check allowed that the list does and does not match; brokered
+ *  went through a Wardyn broker, which no allowlist decides. Weighted for a security caller, one per row otherwise. */
+export interface WallsUnitCandidate {
+  revision: string;
+  listed: number;
+  would_deny: number;
+  brokered: number;
 }
 
 export interface WallsSubject {
