@@ -30,7 +30,7 @@ import (
 
 const (
 	// serviceTokenMaxTTL is the default and the most a service token's lifetime can be; the deployment's
-	// own cap (WARDYN_API_TOKEN_MAX_TTL) applies when it is lower (D5), unless WARDYN_SERVICE_TOKEN_MAX_TTL
+	// own cap (WARDYN_API_TOKEN_MAX_TTL) applies when it is lower, unless WARDYN_SERVICE_TOKEN_MAX_TTL
 	// is set, which then caps the service door's tokens in its place.
 	serviceTokenMaxTTL = 90 * 24 * time.Hour
 	// MaxServiceTokenTTL is serviceTokenMaxTTL for boot, which refuses a WARDYN_SERVICE_TOKEN_MAX_TTL above it.
@@ -643,7 +643,7 @@ func (s *Server) serviceTokenLifetime(w http.ResponseWriter, requested int64) (l
 }
 
 // inboundTokenLifetime resolves a person's inbound token's lifetime: always an expiry, defaulting to and at
-// most 90 days, or the deployment's cap when that is lower (D5). WARDYN_SERVICE_TOKEN_MAX_TTL never reaches it.
+// most 90 days, or the deployment's cap when that is lower. WARDYN_SERVICE_TOKEN_MAX_TTL never reaches it.
 func (s *Server) inboundTokenLifetime(w http.ResponseWriter, requested int64) (life, clampedFrom time.Duration, ok bool) {
 	return expiringTokenLifetime(w, requested, s.personalExpiringLimit())
 }
