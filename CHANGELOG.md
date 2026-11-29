@@ -11,6 +11,15 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Changed
+
+- `WARDYN_IDENTITY_NARROWING` is now `enforce` by default. A unit or group decider needs the host's `egress_host` grant to approve an egress host request, and restrictions on every user type a person's sign-in matches apply. Set `WARDYN_IDENTITY_NARROWING=audit` to keep recording them only (#4073).
+- The AI gateway run identity token is no longer experimental. Token format `1` is stable: within it claims are only added, never removed, renamed or given another type, and a gateway should ignore a claim it does not know (#4071).
+
+### Before you upgrade
+
+- `WARDYN_IDENTITY_NARROWING` now defaults to `enforce`. An egress host approval by a unit or group decider without that host's `egress_host` grant is refused, and a restriction on another user type a person's sign-in matches now narrows them. Before upgrading, read the `approval.authority.alert` and `governance.restriction.alert` rows: each names an approval or a person this changes. To keep the audit-only behaviour, set `WARDYN_IDENTITY_NARROWING=audit` explicitly.
+
 ## [0.11.0-rc.7] — 2026-11-29
 
 ### Added

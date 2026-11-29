@@ -59,7 +59,7 @@ an operator follows to turn one on and run the queue.
 - Keeping the strictest floor:
   - Key a floor restriction on a group, not a user type. Restrictions on groups combine over every group a person holds, so a person in both a restrictive and a permissive group keeps the restrictive floor.
   - A person's sign-in can match several user types. Their session is stamped with the highest-priority one, and two types tied at the top refuse sign-in.
-  - With `WARDYN_IDENTITY_NARROWING=enforce`, restrictions keyed on every type the sign-in matches apply, as group restrictions combine. Under `audit` (the default) only the stamped type's apply, and the ones the others would add are recorded in `governance.restriction.alert`, at most once a day per person and set.
+  - With `WARDYN_IDENTITY_NARROWING=enforce` (the default), restrictions keyed on every type the sign-in matches apply, as group restrictions combine. Under `audit` only the stamped type's apply, and the ones the others would add are recorded in `governance.restriction.alert`, at most once a day per person and set.
   - The match reads the person's email and session groups, which hold the identity provider's roles claim too unless the snapshot is truncated. Without single sign-on, and for a service identity or a portal person, whose type is their row's, only the stamped type's apply.
   - Under `enforce`, while any restriction names a type other than the stamped one, an unusable group snapshot is refused: a stale or truncated snapshot, or a token from before snapshots.
 

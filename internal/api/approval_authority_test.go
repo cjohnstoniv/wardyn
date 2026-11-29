@@ -234,12 +234,13 @@ func TestApprovalAuthority_UnenforcedKindChangesNothing(t *testing.T) {
 	f.wantNoRows("authz.denied", ap)
 }
 
-func TestApprovalAuthority_DefaultModeAudits(t *testing.T) {
+func TestApprovalAuthority_DefaultModeEnforces(t *testing.T) {
 	t.Setenv(envIdentityNarrowing, "")
 	f := authorityFix(t, types.DeciderUnitAdmins)
 	ap := f.hold(types.DeciderKindEgressDomain)
-	f.wantStatus("unit admin approve", f.decide(dcMember(t, dcAdmin), ap, "approve", ""), http.StatusOK, "", ap)
-	f.wantAuthorityAlert(ap, dcAdmin, deciderBasisUnitAdminOf+f.team.ID.String())
+	w := f.decide(dcMember(t, dcAdmin), ap, "approve", "")
+	f.wantStatus("unit admin approve", w, http.StatusForbidden, "capability_egress_host", ap)
+	f.wantAuthorityRefusal(ap, deciderBasisUnitAdminOf+f.team.ID.String())
 }
 
 // grantsFaultStore is decidersStore whose capability grant read fails for one subject.

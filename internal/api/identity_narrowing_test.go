@@ -5,13 +5,23 @@ package api
 
 import "testing"
 
-func TestIdentityNarrowing_DefaultIsAudit(t *testing.T) {
+func TestIdentityNarrowing_DefaultIsEnforce(t *testing.T) {
 	t.Setenv(envIdentityNarrowing, "")
-	if identityNarrowingEnforced() {
-		t.Fatal("unset must not enforce")
+	if !identityNarrowingEnforced() {
+		t.Fatal("unset must enforce")
 	}
-	if identityNarrowingDefault != "audit" {
-		t.Fatalf("default = %q, want audit", identityNarrowingDefault)
+	if identityNarrowingDefault != "enforce" {
+		t.Fatalf("default = %q, want enforce", identityNarrowingDefault)
+	}
+	if got := identityNarrowingMode(); got != "enforce" {
+		t.Fatalf("mode = %q, want enforce", got)
+	}
+}
+
+func TestIdentityNarrowing_AuditSelects(t *testing.T) {
+	t.Setenv(envIdentityNarrowing, "audit")
+	if identityNarrowingEnforced() {
+		t.Fatal("audit must not enforce")
 	}
 	if got := identityNarrowingMode(); got != "audit" {
 		t.Fatalf("mode = %q, want audit", got)
