@@ -3,7 +3,7 @@
 # High availability: what a second replica still hits
 
 - High availability is supported on Kubernetes with the control plane's own Kubernetes runner: [turn it on](../OPERATIONS.md#turning-it-on).
-- **With registered runners, set `WARDYN_PEER_URL`**: a replica that does not hold a runner's session passes calls for it to the one that does ([doors](#what-b1-routes)). Without it, keep one replica ([what that means](#running-one-replica)). Keep one replica too if you rely on a Mac or local window's exclusive input ([why](#what-b1-routes)).
+- **With registered runners, set `WARDYN_PEER_URL`**: a replica that does not hold a runner's session passes calls for it to the one that does ([doors](#what-b1-routes)). Without it, or without the internal TLS listener (an https `WARDYN_CONTROL_PLANE_URL`), keep one replica ([what that means](#running-one-replica)). Keep one replica too if you rely on a Mac or local window's exclusive input ([why](#what-b1-routes)).
 - This page lists every known blocker for a second replica, its state, and what to do until it is closed.
 
 ## Blockers
