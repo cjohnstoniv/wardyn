@@ -50,28 +50,35 @@ func runEgressListRefresher(ctx context.Context, srv egressListRefresher, interv
 	}
 }
 
-// runListCredMasker masks, on this replica, every live list-source credential version, at once and then every
-// interval until ctx ends. A mask is held per process, so a version another replica staged is masked here by the
-// next pass. It writes nothing; a failed pass is logged and retried at the next.
+// maskListCreds is one mask pass over every live list-source credential version on this replica. It writes
+// nothing; a failed pass is logged and retried at the next.
+func maskListCreds(ctx context.Context, srv egressListRefresher) {
+	if err := srv.MaskListSourceCredentials(ctx); err != nil && ctx.Err() == nil {
+		slog.WarnContext(ctx, "wardynd: list source credential mask pass failed; retried at the next", slog.Any("err", err))
+	}
+}
+
+// runListCredMasker runs the mask pass every interval until ctx ends; the first pass is startEgressListRefresher's.
+// A mask is held per process, so a version another replica staged is masked here by the next pass.
 func runListCredMasker(ctx context.Context, srv egressListRefresher, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
-		if err := srv.MaskListSourceCredentials(ctx); err != nil && ctx.Err() == nil {
-			slog.WarnContext(ctx, "wardynd: list source credential mask pass failed; retried at the next", slog.Any("err", err))
-		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		}
+		maskListCreds(ctx, srv)
 	}
 }
 
 // startEgressListRefresher runs the refresher on the elected sweeper leader, like the other leader sweeps, and the
-// credential mask pass on every replica. A second leader for a moment writes nothing twice: each commit takes the
-// source's locks and re-reads it under them.
+// credential mask pass on every replica. The first mask pass runs before it returns, so a restarted replica holds
+// every live version's mask before boot goes on to serve. A second leader for a moment writes nothing twice: each
+// commit takes the source's locks and re-reads it under them.
 func startEgressListRefresher(ctx context.Context, leader *db.SweeperLeader, srv egressListRefresher, ticks *sweephealth.Tracker) {
+	maskListCreds(ctx, srv)
 	go goSafe("egress.list.masker", func() { runListCredMasker(ctx, srv, egressListRefreshInterval) })
 	leaderGo(ctx, leader, "egress.list.refresher", func(ctx context.Context) {
 		runEgressListRefresher(ctx, srv, egressListRefreshInterval, ticks)
