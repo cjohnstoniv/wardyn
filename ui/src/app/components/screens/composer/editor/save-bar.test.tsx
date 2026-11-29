@@ -17,6 +17,7 @@ import { CHANGE_NOTE } from "../../../wardyn/copy/change-note";
 import { NR_SAVE } from "../../../wardyn/copy/new-run/save";
 import { postEdit, releaseEdits } from "./edit-queue";
 import { SaveBar, type SaveBarProps } from "./save-bar";
+import { aheadByHours } from "../../../../lib/test-clock";
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const fetchMock = vi.fn();
@@ -172,15 +173,17 @@ describe("a unit change", () => {
 
   it("names the unit's version as the editor reads it once the guard has run, and nothing when it has none", async () => {
     fetchMock.mockImplementation(async () => json(200, { unit: { id: "u1" }, warnings: [] }));
-    let version = "2026-11-01T00:00:00Z";
+    const older = aheadByHours(-48);
+    const newer = aheadByHours(-24);
+    let version = older;
     const guard = vi.fn(async () => {
-      version = "2026-11-02T00:00:00Z";
+      version = newer;
       return true;
     });
     const { unmount } = bar({ guard, expectedUpdatedAt: () => version });
     propose();
     await screen.findByText(T.SAVED);
-    expect(sent()[0].body).toEqual({ ...UNIT, expected_updated_at: "2026-11-02T00:00:00Z" });
+    expect(sent()[0].body).toEqual({ ...UNIT, expected_updated_at: newer });
     unmount();
     bar({ expectedUpdatedAt: () => undefined });
     propose();

@@ -64,6 +64,7 @@ export interface TrailAudit {
   readonly purpose: string;
   readonly provider: string;
   readonly model: string;
+  /** The change the session reviews; empty for any other target, and then not shown. */
   readonly linked: string;
   readonly runHref: string | null;
 }
@@ -98,7 +99,7 @@ export function ComposerTrail({ tools, suggestion, audit }: { tools: readonly To
         {suggestion && row(T.AUDIT_PROMPT_DIGEST, suggestion.promptDigest)}
         {suggestion && row(T.AUDIT_OUTPUT_DIGEST, suggestion.outputDigest)}
         {suggestion && row(T.AUDIT_TOOLS, suggestion.tools.join(", "))}
-        {row(T.AUDIT_LINKED, audit.linked)}
+        {audit.linked !== "" && row(T.AUDIT_LINKED, audit.linked)}
       </dl>
       <p className="text-meta text-muted-foreground">{T.TRANSCRIPT_KEPT}</p>
       {audit.runHref && (

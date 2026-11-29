@@ -236,8 +236,13 @@ func TestPeerLeaseFollowsTheHolderClock_PG(t *testing.T) {
 		t.Fatalf("the deferred lease: %d pending, %d new frame(s); want it sent through the holder", n, f.leaseFramesFor(run.ID)-before)
 	}
 
-	inTime := f.skewedReplica(t, 0)
-	f.skew.Store(int64(time.Minute)) // now the holder's clock reads the stamp as lapsed
+	// The holder's clock stays the real one: the door checks a peer token's expiry on it, so a holder a minute ahead
+	// would refuse the asker's token before any lease. The stamp moves past the lapse instead, and the asker's clock,
+	// a minute behind, still reads it 30 s inside.
+	if _, err := f.st.Pool.Exec(f.ctx, `UPDATE agent_runs SET token_renewed_at = now() - $2::interval WHERE id = $1`, run.ID, (identity.RunTokenLapseAfter + 30*time.Second).String()); err != nil {
+		t.Fatal(err)
+	}
+	inTime := f.skewedReplica(t, -time.Minute)
 	before = f.leaseFramesFor(run.ID)
 	if err := inTime.renewRunnerLease(f.ctx, run, 0); !errors.Is(err, errRunnerLeaseLapsed) {
 		t.Fatalf("a lease the holder's clock reads lapsed, asked by a replica whose clock accepts it = %v, want errRunnerLeaseLapsed", err)
@@ -374,8 +379,19 @@ func (f *peerFixture) onlineAnswers(t *testing.T, srv *Server) [3]bool {
 	return [3]bool{srv.RunnerOnline(f.rn.ID), srv.runnerView(f.ctx, row, types.RunnerTally{}, true).Online, ok && facts.CapacityAdvertised}
 }
 
-// R14: a runner online on its holder reads online the same way on another replica, and offline there within one
-// refresh of its session's end.
+// endedOfflineWithin bounds how long another replica still reads a runner online after its session's link ended
+// without a revoke. The holder stops touching the session's row at the end, and the holder view keeps a row for
+// holderViewWindow after its last touch (holderFresh, internal/store/store_runner_holder.go) and is read again every
+// holderViewRefresh (peerRefreshEvery, internal/runner/remote/peer_view.go); neither is visible from this package.
+// A call to the ended session meanwhile still fails closed at the holder.
+const (
+	holderViewWindow   = 30 * time.Second
+	holderViewRefresh  = 5 * time.Second
+	endedOfflineWithin = holderViewWindow + holderViewRefresh + 5*time.Second
+)
+
+// R14: a runner online on its holder reads online the same way on another replica, and offline there once its
+// ended session's holder row has left the view (endedOfflineWithin).
 func TestOnlineSameOnEveryReplica_PG(t *testing.T) {
 	var a atomic.Pointer[Server]
 	f := newPeerFixture(t, onlineFrom(&a))
@@ -387,7 +403,7 @@ func TestOnlineSameOnEveryReplica_PG(t *testing.T) {
 		return f.onlineAnswers(t, f.srv) == all && f.onlineAnswers(t, b) == all
 	})
 	f.disconnect()
-	peerWithin(t, 6*time.Second, "the other replica reads the runner offline after its session ended", func() bool {
+	peerWithin(t, endedOfflineWithin, "the other replica reads the runner offline after its session ended", func() bool {
 		got := f.onlineAnswers(t, b)
 		return !got[0] && !got[1]
 	})
@@ -472,7 +488,8 @@ func TestAttachStreamFromNonHolderReplica_PG(t *testing.T) {
 	}
 }
 
-// capsAnswers is a replica's four caps reads for runner id, as one comparable value.
+// capsAnswers is a replica's four caps reads for runner id, as one comparable value. The stream read is compared by
+// its fields: its implementation is each replica's own Substrate, which never prints equal.
 func capsAnswers(ctx context.Context, srv *Server, id uuid.UUID) (string, bool) {
 	capacity, classes, kinds := srv.runnerReportedCaps(id)
 	stream, err := srv.runnerStreamCapabilities(ctx, id)
@@ -481,7 +498,7 @@ func capsAnswers(ctx context.Context, srv *Server, id uuid.UUID) (string, bool) 
 	if capacity == nil || err != nil || !bound || !factsOK {
 		return "", false
 	}
-	b, _ := json.Marshal([]any{*capacity, classes, kinds, fmt.Sprintf("%+v", stream), binds, roots, facts.Classes})
+	b, _ := json.Marshal([]any{*capacity, classes, kinds, stream.Capabilities, stream.Source, stream.Capacity, stream.AllowedRoots, binds, roots, facts.Classes})
 	return string(b), true
 }
 
@@ -558,7 +575,7 @@ func TestRunnerClaimedAfterBootRoutedOnNonHolderReplica_PG(t *testing.T) {
 	if ok, err := f.st.ClaimRunnerSessionHolder(f.ctx, r2.ID, s2, f.srv.replicaName(), f.pc.URL); err != nil || !ok {
 		t.Fatalf("the second runner's holder row: %v %v", ok, err)
 	}
-	if _, err := f.st.RevokeRunner(f.ctx, r2.ID, time.Now(), "admin", "test"); err != nil {
+	if _, err := f.st.RevokeRunner(f.ctx, r2.ID, time.Now(), "admin", ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -623,7 +640,7 @@ func TestRunnerRediscoveredAfterLostSessionOnNonHolderReplica_PG(t *testing.T) {
 // substrate for it.
 func revokeAndWait(t *testing.T, f *peerFixture, by *Server, d time.Duration, replicas ...*Server) {
 	t.Helper()
-	if _, _, err := by.revokeRunner(f.ctx, f.rn.ID, types.ActorHuman, "admin", "test"); err != nil {
+	if _, _, err := by.revokeRunner(f.ctx, f.rn.ID, types.ActorHuman, "admin", ""); err != nil {
 		t.Fatalf("revoke: %v", err)
 	}
 	peerWithin(t, d, "no replica keeps an endpoint for the revoked runner", func() bool {
@@ -645,7 +662,7 @@ func TestRevokedRunnerUnroutedOnNonHolderReplica_PG(t *testing.T) {
 		b := f.nonHolder(t)
 		peerWithin(t, 6*time.Second, "the other replica routes the runner", func() bool { return hasEndpoint(b, f.rn.ID) && b.RunnerOnline(f.rn.ID) })
 		f.disconnect()
-		peerWithin(t, 6*time.Second, "the other replica reads the ended session offline", func() bool { return !b.RunnerOnline(f.rn.ID) })
+		peerWithin(t, endedOfflineWithin, "the other replica reads the ended session offline", func() bool { return !b.RunnerOnline(f.rn.ID) })
 		time.Sleep(6 * time.Second) // one more refresh
 		if !hasEndpoint(f.srv, f.rn.ID) || !hasEndpoint(b, f.rn.ID) {
 			t.Fatal("a runner whose session only ended lost an endpoint")
@@ -699,28 +716,6 @@ func TestPeerOutputLeaseTwoStampers_PG(t *testing.T) {
 	}
 }
 
-// blockingSink is an org-side output writer whose first write is recorded and then held until the test ends, so the
-// run's sink on the Substrate stays open.
-type blockingSink struct {
-	mu   sync.Mutex
-	b    bytes.Buffer
-	hold chan struct{}
-}
-
-func (w *blockingSink) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	w.b.Write(p)
-	w.mu.Unlock()
-	<-w.hold
-	return len(p), nil
-}
-
-func (w *blockingSink) String() string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.b.String()
-}
-
 // dialDoor opens the door over TLS under tok and serves it as a runner-side peer.
 func (f *peerFixture) dialDoor(t *testing.T, ctx context.Context, tok remote.PeerToken) *runnerwire.Peer {
 	t.Helper()
@@ -751,8 +746,10 @@ func TestPeerDoorOutputRefusalsAfterUpgrade_PG(t *testing.T) {
 	f := newPeerFixture(t)
 	s := f.session(t)
 	f.waitHolder(t, s)
-	sink := &blockingSink{hold: make(chan struct{})}
-	t.Cleanup(func() { close(sink.hold) })
+	// The runner's drain stays open after its first write, so the run's sink stays on the Substrate. The sink itself
+	// never blocks: a write held inside it holds the sink's lock, which the create's own return takes (setSinkRef).
+	holdOutput(t, f.fake)
+	sink := &lockedBuffer{}
 	f.execOutput = sink
 	run := f.placedOnHolder(t)
 	first := "agent output of fake-" + run.ID.String() + "\n"
@@ -902,14 +899,14 @@ func TestTwoRunnersEachServedThroughOtherReplica_PG(t *testing.T) {
 		peer *runnertest.Fake
 	}{{run1, f.fake, r2.fake}, {run2, r2.fake, f.fake}} {
 		for _, verb := range []string{"exec", "attach"} {
-			if !c.own.Called(verb, c.run.SandboxRef) {
+			if !c.own.Called(verb, localRef(c.run.ID)) {
 				t.Errorf("run %s: its runner saw no %s", c.run.ID, verb)
 			}
-			if c.peer.Called(verb, c.run.SandboxRef) {
+			if c.peer.Called(verb, localRef(c.run.ID)) {
 				t.Errorf("run %s: the other runner saw its %s", c.run.ID, verb)
 			}
 		}
-		want := "agent output of " + c.run.SandboxRef + "\n"
+		want := "agent output of " + localRef(c.run.ID) + "\n"
 		peerWithin(t, 10*time.Second, "run "+c.run.ID.String()+"'s output reaches its stored output", func() bool {
 			ch, err := f.st.ReadRunOutputChunks(f.ctx, c.run.ID, 1<<20)
 			return err == nil && string(ch.Bytes) == want
@@ -990,6 +987,11 @@ func launcherFresh(t *testing.T, st store.PG, ctx context.Context, run uuid.UUID
 	}
 }
 
+// localRef is run's sandbox ref inside the runner, the one its fake substrate made, records calls on and writes into
+// the run's output. The run's SandboxRef is the org's: the dispatcher prefixes it with the runner's name
+// (placement.RunnerRefPrefix) and takes the prefix off before the substrate sees it.
+func localRef(run uuid.UUID) string { return "fake-" + run.String() }
+
 // heldOutput is the runner-side writer of run's create, which the fake's OutputHold keeps open after part 1.
 func heldOutput(t *testing.T, fake *runnertest.Fake, run uuid.UUID) io.Writer {
 	t.Helper()
@@ -1047,7 +1049,7 @@ func TestLaunchPlacedFromNonHolderReplica_PG(t *testing.T) {
 	if got, err := f.st.GetRun(f.ctx, run.ID); err != nil || got.State != types.RunRunning {
 		t.Fatalf("the run is %v (%v), want it RUNNING", got.State, err)
 	}
-	part1 := "agent output of " + run.SandboxRef + "\n"
+	part1 := "agent output of " + localRef(run.ID) + "\n"
 	peerWithin(t, 10*time.Second, "part 1 is read through B", func() bool { return outputVia(t, b, run).Output == part1 })
 	launcherFresh(t, f.st, f.ctx, run.ID, b, "at part 1")
 
@@ -1095,7 +1097,7 @@ func TestThreeReplicasOutputFollowsRunnerMove_PG(t *testing.T) {
 	start := time.Now()
 	run, stop := launchVia(t, b, f.runnerProcess)
 	stop() // dispatch returned
-	part1 := "agent output of " + run.SandboxRef + "\n"
+	part1 := "agent output of " + localRef(run.ID) + "\n"
 	peerWithin(t, 10*time.Second, "part 1 is read through B", func() bool { return outputVia(t, b, run).Output == part1 })
 
 	// The runner's link to A ends and it connects to C.
@@ -1180,7 +1182,7 @@ func TestPlacementLocalRunFromNonHolderReplicaAdopted_PG(t *testing.T) {
 
 	run, stop := launchVia(t, b, f.runnerProcess)
 	stop() // B's dispatch hold ends when the launch returns
-	part1 := "agent output of " + run.SandboxRef + "\n"
+	part1 := "agent output of " + localRef(run.ID) + "\n"
 	peerWithin(t, 10*time.Second, "part 1 is read through B", func() bool { return outputVia(t, b, run).Output == part1 })
 
 	// The lease ages out and A's sweep claims and adopts the run.

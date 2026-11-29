@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -85,11 +86,17 @@ func hopRootsPool(pem []byte) *x509.CertPool {
 // serveDoor serves srv's internal handler over TLS with a certificate for peerTestHost and sets pc.URL to it.
 func serveDoor(t *testing.T, srv *Server, pc *remote.PeerConfig) *httptest.Server {
 	t.Helper()
+	return serveDoorWith(t, srv.InternalHandler(), pc)
+}
+
+// serveDoorWith is serveDoor for handler h.
+func serveDoorWith(t *testing.T, h http.Handler, pc *remote.PeerConfig) *httptest.Server {
+	t.Helper()
 	cert, err := peerTestCA().ServingCert(peerTestHost, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	ts := httptest.NewUnstartedServer(srv.InternalHandler())
+	ts := httptest.NewUnstartedServer(h)
 	ts.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{"http/1.1"}, MinVersion: tls.VersionTLS13}
 	ts.StartTLS()
 	t.Cleanup(ts.Close)
@@ -240,8 +247,20 @@ type peerFixture struct {
 func newPeerFixture(t *testing.T, shape ...func(*Config)) *peerFixture {
 	t.Helper()
 	pc := newPeerConfig()
+	// The door is served, and pc.URL set, before the server is built and the runner connects: the replica copies
+	// its peer config when it first reads it, and the holder row the connect writes names that address, as a
+	// replica's boot sets its peer URL before it serves a runner. Until the server exists the door answers 503.
+	var door atomic.Pointer[http.Handler]
+	ts := serveDoorWith(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h := door.Load(); h != nil {
+			(*h).ServeHTTP(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}), pc)
 	f := newRunnerLeaseFixture(t, append([]func(*Config){peerShape(pc)}, shape...)...)
-	ts := serveDoor(t, f.srv, pc)
+	h := f.srv.InternalHandler()
+	door.Store(&h)
 	return &peerFixture{runnerLeaseFixture: f, pc: pc, ts: ts}
 }
 

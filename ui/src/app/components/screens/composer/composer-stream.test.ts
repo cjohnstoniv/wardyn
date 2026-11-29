@@ -296,6 +296,15 @@ describe("foldEvents", () => {
     expect(s.lastSeq).toBe(8);
   });
 
+  it("reads a turn end's usage from its nested counts, or the flat form's published counts, never its turn_seq", () => {
+    const s = foldEvents(EMPTY_COMPOSER, [
+      ev(1, "turn_end", { turn_seq: 17 }),
+      ev(2, "turn_end", { turn_seq: 18, input_tokens: 4, output_tokens: 2, cache_read_input_tokens: 1 }),
+      ev(3, "turn_end", { turn_seq: 19, usage: { input_tokens: 9 } }),
+    ]);
+    expect(s.turns.map((t) => t.usage)).toEqual([{}, { input_tokens: 4, output_tokens: 2, cache_read_input_tokens: 1 }, { input_tokens: 9 }]);
+  });
+
   it("keeps a proposal, replaces it with the next, and notes the provider error, the tools error and the end", () => {
     let s = foldEvents(EMPTY_COMPOSER, [ev(1, "proposal", { parts: [{ section: "image", value: "node-20-dev" }], dropped: [{ host: "a.example", unit: "Payments" }] })]);
     expect(s.proposal).toEqual({ parts: [{ section: "image", value: "node-20-dev" }], dropped: [{ host: "a.example", field: undefined, unit: "Payments" }] });

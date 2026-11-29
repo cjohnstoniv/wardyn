@@ -4,13 +4,15 @@
  */
 
 // The run page's MCP servers panel: a server that starts from a command, in a sandbox of its own, with its
-// Restart and Stop. The run itself is a real one launched on the hermetic backend; the panel's three routes are
+// Restart and Stop, on the run page's Output tab. The run itself is a real one launched on the hermetic backend; the panel's three routes are
 // stubbed, because the hermetic backend starts no MCP sandbox. Each row's buttons are found by role and
 // accessible name ("Restart docs-index"), never by position.
 import { test, expect, gotoConsole, launchRun, mockPreflightClear, openNewRun, walkGuidedToReview } from "./fixtures";
+import { aheadByHours } from "../src/app/lib/test-clock";
+import { RUN_OUTPUT } from "../src/app/components/wardyn/copy";
 import { MCP_CONFIRM, MCP_SERVERS } from "../src/app/components/wardyn/copy/run-detail/mcp-servers";
 
-const NOW = "2026-11-27T10:00:00Z";
+const NOW = aheadByHours(-2);
 const row = (key: string, state: string, extra: Record<string, unknown> = {}) => ({ key, state, restarts: 0, updated_at: NOW, ...extra });
 
 test.describe("Run page: MCP servers in their own sandbox", () => {
@@ -30,6 +32,8 @@ test.describe("Run page: MCP servers in their own sandbox", () => {
     await walkGuidedToReview(page);
     await launchRun(page, "e2e mcp restart");
 
+    // The panel leads the Output tab, which is not the page's first tab.
+    await page.getByRole("tab", { name: RUN_OUTPUT.tab }).click();
     const panel = page.getByTestId("mcp-servers-panel");
     await expect(panel.getByText(MCP_SERVERS.EYEBROW)).toBeVisible();
 

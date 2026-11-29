@@ -11,8 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const driveReclaimUnknownHoldersMigration = "0433"
-
 // TestMigration_DriveReclaimUnknownHolders_PG applies the snapshot over a database with runs already in it: every run
 // that has not ended is listed by id whatever its created_at (one is dated in the future, as a clock moved backwards
 // leaves it), an ended run is not, a run inserted after the migration is not, and the row goes with its run. The app

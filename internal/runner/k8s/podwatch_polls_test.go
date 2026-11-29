@@ -25,6 +25,19 @@ func steadyGets(t *testing.T, cs *fake.Clientset, w *podWatch, steady time.Durat
 	t.Helper()
 	w.start(testNamespace)
 	awaitPodActions(t, cs, "watch", 1, time.Second)
+	// The fake records the watch before run marks it live; a wait that sleeps in between takes its
+	// fallback interval and reads again, which is no poll of the watched path.
+	for deadline := time.Now().Add(time.Second); ; time.Sleep(5 * time.Millisecond) {
+		w.mu.Lock()
+		nw := w.nss[testNamespace]
+		w.mu.Unlock()
+		if nw != nil && nw.live.Load() {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the pod watch was not live a second after it opened")
+		}
+	}
 	before := len(podActions(cs, "get"))
 	go wait()
 	awaitPodActions(t, cs, "get", before+1, time.Second)
