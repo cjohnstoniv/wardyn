@@ -137,8 +137,13 @@ export const boundary = {
   // the revision the boundary holds.
   async listBindings(): Promise<ListBinding[]> {
     const r = await asJson<{ sources?: ListSourceRead[] }>(await wfetch("/governance/list-sources", { method: "GET" }));
-    return (r.sources ?? []).flatMap((s) =>
-      (s.bindings ?? [])
+    // The server always sends both arrays. A reply without them is not "nothing is kept": it is unread, and the
+    // caller fails closed on it like any other failed read.
+    if (!Array.isArray(r.sources) || r.sources.some((s) => !Array.isArray(s.bindings))) {
+      throw new Error("The list sources answered without their sources or bindings.");
+    }
+    return r.sources.flatMap((s) =>
+      s.bindings!
         .filter((b) => b.target === "boundary")
         .map((b) => ({ knob: b.knob, source: s.name, revision: b.revision || s.revision, fetched_at: s.fetched_at, ...(s.failing_since ? { failing_since: s.failing_since } : {}) })),
     );
