@@ -12,6 +12,7 @@ import (
 	"go/token"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -441,7 +442,7 @@ func TestStartFresh_AHungLastReadFreesTheStartLock(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("a start whose last read never answers held the run's start lock past its bound")
 	}
-	if err == nil || errors.As(err, new(startRefused)) || started.Load() {
+	if err == nil || errors.As(err, new(startRefused)) || !errors.Is(err, errStartReadFailed) || errors.Is(err, runner.ErrSandboxGone) || started.Load() {
 		t.Fatalf("start = %v, started %v; want a failed read (not a refusal), unstarted", err, started.Load())
 	}
 	_, release, ok, lerr := f.srv.locker().TryLock(context.Background(), runStartKey(f.run.ID))
@@ -489,6 +490,14 @@ func TestStartFresh_AFailedLastReadIsNotARefusal(t *testing.T) {
 			}
 			if gone := errors.Is(err, runner.ErrSandboxGone); gone != tc.wantRefused {
 				t.Errorf("start = %v: reads as the sandbox gone %v, want %v", err, gone, tc.wantRefused)
+			}
+			if failed := errors.Is(err, errStartReadFailed); failed == tc.wantRefused {
+				t.Errorf("start = %v: reads as a failed read %v, want %v", err, failed, !tc.wantRefused)
+			}
+			if !tc.wantRefused {
+				if msg := sshExecStreamErrorMessage(err); strings.Contains(msg, "database down") || startCut(err) == false {
+					t.Errorf("an SSH client reads %q (cut %v), want the fixed sentence with no store text, read as a cut", msg, startCut(err))
+				}
 			}
 			if tc.wantRefused && err.Error() != execLiveRunWords.notFound {
 				t.Errorf("a missing run answers %q, want %q", err, execLiveRunWords.notFound)
