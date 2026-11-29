@@ -1,0 +1,102 @@
+/**
+ * Copyright 2026 The Wardyn Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// A unit's knob a list source keeps (governance mock States 24 and 26): it renders read-only with its source and
+// revision, a failing source says the last list stays in force and never shows the failure's class, and an unkept
+// knob is edited as before.
+import { render, screen, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../../../lib/api/runs", () => ({
+  runs: { gradePolicy: vi.fn().mockResolvedValue({ overall_risk: "medium", risk_assessment: [] }) },
+}));
+
+const getSetupStatusMock = vi.fn();
+vi.mock("../../../lib/api/setup", () => ({
+  setup: { getSetupStatus: (...a: unknown[]) => getSetupStatusMock(...a) },
+}));
+
+import type { GovernanceUnit, ListBinding } from "../../../lib/api/governance";
+import { GOVERNANCE as GOV } from "../../../lib/governance-copy";
+import { baseStatus } from "../../../lib/test-fixtures";
+import { aheadByHours } from "../../../lib/test-clock";
+import { mediumDate, shortTime } from "../../../lib/format";
+import { LIST_SOURCE as C } from "../../wardyn/copy/list-sources";
+import { listBindingLines } from "./list-bound-knob";
+import { ProfileEditor } from "./profile-editor";
+
+const FETCHED = "2026-11-29T14:05:00Z";
+const KEPT: ListBinding = { knob: "allowed_domains", source: "corp-allow", revision: "9f3a1c07d2be55aa", fetched_at: FETCHED };
+const FAILING: ListBinding = { ...KEPT, failing_since: "2026-11-29T15:10:00Z" };
+
+const BASE: GovernanceUnit = {
+  id: "pb",
+  name: "Baseline",
+  ceiling: { allowed_domains: ["*"], first_use_approval: "deny_with_review", min_confinement_class: "CC2" },
+  limits: {},
+  created_at: aheadByHours(-1),
+  updated_at: aheadByHours(-1),
+};
+
+const unit = (bindings: ListBinding[]): GovernanceUnit => ({
+  ...BASE,
+  id: "u1",
+  name: "Payments",
+  parent_id: "pb",
+  overlay: { allowed_domains: ["api.example.com", "pkgs.example.org"] },
+  list_bindings: bindings,
+});
+
+function renderEditor(profile: GovernanceUnit) {
+  render(<ProfileEditor profile={profile} profiles={[BASE, profile]} disabled={false} onCancel={vi.fn()} onSaved={vi.fn()} onSubmitted={vi.fn()} />);
+}
+
+beforeEach(() => {
+  getSetupStatusMock.mockReset().mockResolvedValue(baseStatus());
+});
+
+describe("listBindingLines", () => {
+  it("reads the source, the update time in the reader's locale and a 12-character revision", () => {
+    const l = listBindingLines(KEPT);
+    expect(l.kept).toBe(C.KEPT("corp-allow"));
+    expect(l.updated).toBe(C.UPDATED(C.WHEN(mediumDate(FETCHED), shortTime(FETCHED)), "9f3a1c07d2be"));
+    expect(l.failed).toBeUndefined();
+  });
+
+  it("names the failure's day only when it is not the list's own", () => {
+    const from = C.AT(shortTime(FETCHED), mediumDate(FETCHED));
+    expect(listBindingLines(FAILING).failed).toBe(C.FAILED("corp-allow", shortTime(FAILING.failing_since!), from));
+    const later = "2026-12-02T12:00:00Z";
+    expect(listBindingLines({ ...KEPT, failing_since: later }).failed).toBe(C.FAILED("corp-allow", C.AT(shortTime(later), mediumDate(later)), from));
+  });
+});
+
+describe("ProfileEditor with a kept knob", () => {
+  it("renders a kept knob read-only, with its source and revision, and no switch to narrow it", async () => {
+    renderEditor(unit([KEPT]));
+    const row = await screen.findByTestId("governance-overlay-allowed_domains");
+    expect(row).toHaveTextContent("api.example.com");
+    expect(row).toHaveTextContent(C.KEPT("corp-allow"));
+    expect(row).toHaveTextContent("(revision 9f3a1c07d2be)");
+    expect(within(row).queryByRole("switch")).toBeNull();
+    expect(row.querySelector("input, textarea")).toBeNull();
+    expect(within(row).queryByTestId("list-bound-failed")).toBeNull();
+  });
+
+  it("a failing source says the last list is still in force, in plain words with no class", async () => {
+    renderEditor(unit([FAILING]));
+    const failed = await screen.findByTestId("list-bound-failed");
+    expect(failed.textContent).toBe(listBindingLines(FAILING).failed);
+    expect(failed.textContent).not.toMatch(/fetch_failed|_/);
+  });
+
+  it("control: an unkept knob keeps its switch and can be narrowed as before", async () => {
+    renderEditor(unit([KEPT]));
+    const row = await screen.findByTestId("governance-overlay-denied_domains");
+    const toggle = within(row).getByRole("switch", { name: `denied_domains ${GOV.OVERLAY_NARROW}` });
+    expect(toggle).toBeEnabled();
+    expect(within(row).queryByTestId("list-bound-note")).toBeNull();
+  });
+});

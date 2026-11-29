@@ -61,6 +61,7 @@ import { UnitDeciders } from "./unit-deciders";
 import { UnitEgressCandidate } from "./unit-egress-candidate";
 import { DomainReasons, reasonsToSend, refusedEntries, sendsReasons } from "./domain-reasons";
 import { DOMAIN_REASONS } from "../../wardyn/copy/domain-reasons";
+import { bindingFor, ListBoundKnob, ListReasons } from "./list-bound-knob";
 import { DECIDERS } from "../../wardyn/copy/deciders";
 import type { GovernanceDeciders } from "../../../lib/api/deciders";
 
@@ -72,6 +73,8 @@ const numberField = (v: number | undefined): number | "" => (v ? v : "");
 // RL-14: the run-limit fields are seconds on the wire (types.RunLimits) but
 // the packet's own examples are whole days/hours/minutes, so LimitDurationRow
 // below converts between the two rather than asking an admin to type seconds.
+// The knobs a list source can keep (egresslist.Knob).
+const LIST_KNOBS = ["allowed_domains", "denied_domains"] as const;
 const SEC_PER_MINUTE = 60;
 const SEC_PER_HOUR = 3600;
 const SEC_PER_DAY = 86400;
@@ -384,6 +387,7 @@ export function ProfileEditor({
               inherited={inheritedCeiling}
               disabled={disabled}
               onChange={setOverlay}
+              bound={profile?.list_bindings}
             />
           </>
         ) : (
@@ -392,6 +396,11 @@ export function ProfileEditor({
             floor the source carries), then the ceiling itself: read first,
             edited on "Edit policy". */}
         {/* The policy's own editor takes no disabled flag: the fieldset keeps it read-only while the save is in flight. */}
+        {LIST_KNOBS.map((knob) => {
+          const kept = bindingFor(profile?.list_bindings, knob);
+          const entries = knob === "allowed_domains" ? profile?.ceiling.allowed_domains : profile?.ceiling.denied_domains;
+          return kept && <ListBoundKnob key={knob} label={knob} entries={entries ?? []} binding={kept} testId={`governance-ceiling-${knob}-kept`} />;
+        })}
         <fieldset disabled={saving} className="m-0 min-w-0 border-0 p-0">
         <ProfileCeilingPolicy
           source={spec}
@@ -405,6 +414,9 @@ export function ProfileEditor({
         <p className="mt-2 text-xs text-muted-foreground">{GOV.GRADE_NOTE}</p>
           </>
         )}
+        {bindingFor(profile?.list_bindings, "allowed_domains") ? (
+          <ListReasons entries={storedAllowlist} reasons={profile?.domain_reasons ?? {}} />
+        ) : (
         <DomainReasons
           owner={name.trim() || (profile?.name ?? "")}
           placeholder={DOMAIN_REASONS.PLACEHOLDER_UNIT}
@@ -416,6 +428,7 @@ export function ProfileEditor({
           disabled={disabled}
           onChange={setReasons}
         />
+        )}
       </section>
 
       <section id="governance-section-limits" className="mt-6 scroll-mt-4">

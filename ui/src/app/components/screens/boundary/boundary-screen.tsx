@@ -37,6 +37,8 @@ import { Note } from "../governance/display";
 import { SubmittedNote } from "../governance/submitted-note";
 import { DomainReasons, reasonsToSend, refusedEntries, sendsReasons } from "../governance/domain-reasons";
 import { DOMAIN_REASONS } from "../../wardyn/copy/domain-reasons";
+import { bindingFor, ListBoundKnob, ListReasons } from "../governance/list-bound-knob";
+import type { ListBinding } from "../../../lib/api/governance";
 import { DataOutCard } from "./data-out-card";
 import { DATA_OUT, type DataOutLevel } from "../../wardyn/copy/data-out";
 import { DesktopGroupCard, desktopLocksNow, desktopNow } from "./desktop-group-card";
@@ -116,6 +118,8 @@ export function BoundaryScreen() {
   const [report, setReport] = React.useState<ReportState | null>(null);
   const [outcome, setOutcome] = React.useState<Outcome>(null);
   const [busy, setBusy] = React.useState(false);
+  // The knobs a list source keeps on the boundary: each renders read-only.
+  const [kept, setKept] = React.useState<ListBinding[]>([]);
   const [savedElsewhere, setSavedElsewhere] = React.useState<string | null>(null);
   const [held, setHeld] = React.useState(false);
   const [submittedJson, setSubmittedJson] = React.useState<string | null>(null);
@@ -146,6 +150,8 @@ export function BoundaryScreen() {
       return;
     }
     setStatus("loading");
+    // A failed read of the sources shows every knob as editable; the server still refuses a change to a kept one.
+    void boundaryApi.listBindings().then(setKept, () => setKept([]));
     boundaryApi
       .get()
       .then((doc) => {
@@ -157,6 +163,8 @@ export function BoundaryScreen() {
   React.useEffect(load, [load]);
 
   const body = React.useMemo(() => bodyFrom(draft, stored), [draft, stored]);
+  const keptAllowed = bindingFor(kept, "allowed_domains");
+  const keptDenied = bindingFor(kept, "denied_domains");
   const json = JSON.stringify(body);
   const dirty = json !== JSON.stringify(bodyFrom(draftFrom(stored), stored)) && json !== submittedJson;
 
@@ -294,6 +302,9 @@ export function BoundaryScreen() {
           {hard ? (
             <section data-testid="boundary-hard-limits" className="mt-4 flex flex-col gap-4 rounded-xl border border-border bg-card px-5 py-4">
               <h2 className="text-sm font-medium text-foreground">{BOUNDARY.HARD_HEADING}</h2>
+              {keptDenied ? (
+                <ListBoundKnob label={BOUNDARY.BLOCKED_LABEL} entries={stored.spec.denied_domains ?? []} binding={keptDenied} testId="boundary-blocked-kept" />
+              ) : (
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="boundary-blocked">{BOUNDARY.BLOCKED_LABEL}</Label>
                 <Textarea
@@ -309,6 +320,7 @@ export function BoundaryScreen() {
                   {BOUNDARY.BLOCKED_HINT}
                 </p>
               </div>
+              )}
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="boundary-floor">{BOUNDARY.FLOOR_LABEL}</Label>
                 <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -348,7 +360,13 @@ export function BoundaryScreen() {
             </section>
           )}
 
-          {(stored.spec.allowed_domains ?? []).length > 0 && (
+          {keptAllowed ? (
+            <div data-testid="boundary-allowed-kept" className="mt-4 rounded-xl border border-border bg-card px-5 py-4">
+              <h2 className="text-sm font-medium text-foreground">{DOMAIN_REASONS.TITLE(BOUNDARY.TITLE)}</h2>
+              <ListBoundKnob label={BOUNDARY_DRY_RUN.KNOB.allowed_domains} entries={stored.spec.allowed_domains ?? []} binding={keptAllowed} testId="boundary-allowed-kept-knob" />
+              <ListReasons entries={stored.spec.allowed_domains ?? []} reasons={stored.domain_reasons ?? {}} />
+            </div>
+          ) : (stored.spec.allowed_domains ?? []).length > 0 && (
             <div data-testid="boundary-domain-reasons" className="mt-4 rounded-xl border border-border bg-card px-5 pb-4">
               <DomainReasons
                 owner={BOUNDARY.TITLE}
