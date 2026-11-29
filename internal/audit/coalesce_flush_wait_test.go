@@ -51,7 +51,7 @@ func TestDenialCoalescerFlushWaitsForAClaimedSummary(t *testing.T) {
 	}{
 		{
 			name: "closed window",
-			c:    &DenialCoalescer{Window: time.Millisecond},
+			c:    &DenialCoalescer{Window: 50 * time.Millisecond}, // wide enough that both records land in one window under -race
 			trigger: func(t *testing.T, rec Recorder, ctx context.Context) func() {
 				for range 2 {
 					if err := rec.Record(ctx, denial("sub-a", "runs.image", "byoi_user")); err != nil {
