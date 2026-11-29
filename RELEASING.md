@@ -531,6 +531,8 @@ JSON
 - Two owner steps belong with #141, both after the FIRST real tag that runs `images-ui-sandbox`:
   - confirm `ghcr.io/cjohnstoniv/agent-vscode` and `ghcr.io/cjohnstoniv/agent-novnc` are PUBLIC packages (a newly-created GHCR package can default to private, which silently breaks every documented pull),
   - and re-check this section's PATCH body still matches `ci.yml`'s actual `trivy` jobs at that point.
+- `ghcr.io/cjohnstoniv/charts/wardyn-runnerd` (the runner chart, published from 0.11.0-rc.8) needs the same owner step after the FIRST real tag that carries it:
+  - confirm the package is PUBLIC, since a newly-created GHCR package can default to private, which breaks anonymous `helm install` and [`scripts/verify-release.sh`](scripts/verify-release.sh).
 - `ghcr.io/cjohnstoniv/agent-novnc-signin` (#2972, the desktop sign-in variant, `images-ui-sandbox-signin`) needs the
   same owner step after the FIRST real tag that builds it: confirm the package is PUBLIC.
 

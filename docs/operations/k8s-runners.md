@@ -216,7 +216,7 @@
 ## Upgrade
 
 1. Read the release notes for a verb added to the Roles. Apply that RBAC first when `rbac.create` is `false`.
-2. Run `helm upgrade` with the new `image.tag`. The chart pins runnerd and the proxy to one tag.
+2. Run `helm upgrade` with `--version <release>`, or from a checkout with the new `image.tag`. The chart pins runnerd and the proxy to one tag.
 3. `Recreate` stops the old pod before the new one starts. The organisation supports runnerd N and N-1.
 4. Runs survive the restart only if runnerd is READY again and each proxy renews before its deadline: see [Self-lapse](#self-lapse-and-outages).
 5. Confirm in *Admin → Runners* that the runner is Online again, with its architecture and trust class, as in install step 9. A `Running` pod does not show that the canary passed.

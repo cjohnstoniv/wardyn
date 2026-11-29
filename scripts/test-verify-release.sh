@@ -131,7 +131,7 @@ STUB
 cat > "${bin}/helm" <<'STUB'
 #!/usr/bin/env bash
 echo "helm $*" >> "${LOG}"
-all="$*"; nm="${all##*/}"; nm="${nm%%@*}"
+all="$*"; nm="${all##*/}"; nm="${CHART_NAME:-${nm%%@*}}"
 printf 'name: %s\nversion: %s\nappVersion: %s\n' "${nm}" "${CHART_VER:-${VER}}" "${APP_VER:-${VER}}"
 STUB
 cat > "${bin}/curl" <<'STUB'
@@ -151,7 +151,7 @@ run() {
     case "${i}:$1" in wardyn-runnerd:0.9.3-rc.1|wardyn-runnerd:0.9.3-rc.2) continue ;; esac
     echo "${i}"
   done < "${dir}/images.txt" > "${dir}/images-ver.txt"
-  out="$(PATH="${bin}:${PATH}" REPOINT="${REPOINT:-}" NO_PKG="${NO_PKG:-}" NO_RUNNERD_TGZ="${NO_RUNNERD_TGZ:-}" NO_INSTALL_CLI="${NO_INSTALL_CLI:-}" CHART_UNSIGNED="${CHART_UNSIGNED:-}" BAD_SIG="${BAD_SIG:-}" BAD_BUNDLE="${BAD_BUNDLE:-}" OMIT="${OMIT:-}" DL_FAIL="${DL_FAIL:-}" TAMPER="${TAMPER:-}" UNLISTED="${UNLISTED:-}" RELEASE_TITLE="${RELEASE_TITLE-Wardyn v$1}" APP_VER="${APP_VER:-}" CHART_VER="${CHART_VER:-}" IMG_ERR="${IMG_ERR:-}" LOG="${dir}/log" DIR="${dir}" VER="$1" SIGNER_TAG="$2" SIGFORM="$3" "${VERIFY}" "$1" 2>&1)" || rc=$?
+  out="$(PATH="${bin}:${PATH}" REPOINT="${REPOINT:-}" NO_PKG="${NO_PKG:-}" NO_RUNNERD_TGZ="${NO_RUNNERD_TGZ:-}" NO_INSTALL_CLI="${NO_INSTALL_CLI:-}" CHART_UNSIGNED="${CHART_UNSIGNED:-}" BAD_SIG="${BAD_SIG:-}" BAD_BUNDLE="${BAD_BUNDLE:-}" OMIT="${OMIT:-}" DL_FAIL="${DL_FAIL:-}" TAMPER="${TAMPER:-}" UNLISTED="${UNLISTED:-}" RELEASE_TITLE="${RELEASE_TITLE-Wardyn v$1}" APP_VER="${APP_VER:-}" CHART_VER="${CHART_VER:-}" CHART_NAME="${CHART_NAME:-}" IMG_ERR="${IMG_ERR:-}" LOG="${dir}/log" DIR="${dir}" VER="$1" SIGNER_TAG="$2" SIGFORM="$3" "${VERIFY}" "$1" 2>&1)" || rc=$?
 }
 
 for form in bundle sigpem; do
@@ -424,6 +424,11 @@ CHART_VER=0.11.0-rc.7 run 0.11.0-rc.8 v0.11.0-rc.8 bundle
 CHART_VER=0.8.2 run 0.8.3 v0.8.3 bundle
 [ "${rc}" != 0 ] && printf '%s' "${out}" | grep -Fx "FAIL helm chart version '0.8.2' is not 0.8.3" >/dev/null \
   || fail "R8 a one-chart release with a chart of another version was accepted: rc=${rc}"
+# A chart whose own name is not the one its ref names is refused, for each chart.
+CHART_NAME=other run 0.11.0-rc.8 v0.11.0-rc.8 bundle
+[ "${rc}" != 0 ] && printf '%s' "${out}" | grep -Fx 'FAIL helm chart name is not wardyn' >/dev/null \
+  && printf '%s' "${out}" | grep -Fx 'FAIL helm chart wardyn-runnerd name is not wardyn-runnerd' >/dev/null \
+  || fail "R10 a chart carrying another chart's name was accepted: rc=${rc}"
 # A release.yml that signs only the runner chart (or only the server chart) cannot verify at all: each ref is required by itself.
 for row in "0.11.0-rc.8 charts/wardyn@" "0.11.0-rc.7 charts/wardyn@" "0.11.0-rc.8 charts/wardyn-runnerd@"; do
   read -r v drop <<<"${row}"
