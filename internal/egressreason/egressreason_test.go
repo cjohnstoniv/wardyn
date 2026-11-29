@@ -47,8 +47,8 @@ func TestNeedsReason(t *testing.T) {
 }
 
 func TestValidReason(t *testing.T) {
-	refused := []string{"", "   ", strings.Repeat("a", 301), "two\nlines", "bell\u0007", "rtl‮override",
-		"isolate⁦x", "mark‏", "line sep"}
+	refused := []string{"", "   ", strings.Repeat("a", 301), "two\nlines", "bell\u0007", "rtl\u202eoverride",
+		"isolate\u2066x", "mark\u200f", "line\u2028sep"}
 	for _, s := range refused {
 		if ValidReason(s) == nil {
 			t.Errorf("ValidReason(%q) = nil, want a refusal", s)
@@ -101,6 +101,10 @@ func TestCheck(t *testing.T) {
 			want: map[string]string{narrow: "n"}},
 		{name: "shared host and pattern need reasons", next: []string{"s3.amazonaws.com", "files.example", narrow},
 			nextReasons: ptr(nil), wantRequired: []string{"files.example", "s3.amazonaws.com"}},
+		{name: "a reason is stored trimmed", next: []string{wild}, nextReasons: ptr(map[string]string{wild: "  ok\n"}),
+			want: map[string]string{wild: "ok"}},
+		{name: "trailing spaces past the cap are not stored", next: []string{wild},
+			nextReasons: ptr(map[string]string{wild: "x" + strings.Repeat(" ", 100000)}), want: map[string]string{wild: "x"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

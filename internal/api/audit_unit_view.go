@@ -130,7 +130,7 @@ func unitViewScalar(key string, v json.RawMessage) bool {
 }
 
 // unitAuditRows is how rows leave for a unit admin: sealed fields opened, the member view's node-record
-// and host stripping, then the unit view, except for a row of a run the caller created, which keeps the
+// host and governance-detail stripping, then the unit view, except for a row of a run the caller created, which keeps the
 // member view auditRowsFor gives its owner, in its order: its shared-secret references checked against
 // that run's grants, then the same stripping. Run owners are read once per run for the request; a store
 // that cannot list runs by id serves every row in the unit view. A row with no run is a governance row the
@@ -162,7 +162,7 @@ func (s *Server) unitAuditRows(r *http.Request, scope *unitAuditScope) func([]ty
 					return nil, err
 				}
 			}
-			row = withoutHostDetail(withoutNodeRecordSource(row))
+			row = withoutGovernanceDetail(withoutHostDetail(withoutNodeRecordSource(row)))
 			out[i] = row[0]
 			if refs == nil {
 				out[i] = unitView(row[0])
