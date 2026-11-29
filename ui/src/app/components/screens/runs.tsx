@@ -15,10 +15,12 @@ import * as React from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { FilterX, HeartPulse, Hexagon } from "lucide-react";
 import { toast } from "sonner";
+import { useQuery } from "@tanstack/react-query";
 import type { AgentRun, SetupStatus } from "../../lib/types";
 import { runs as api } from "../../lib/api/runs";
 import { LIST_LIMIT } from "../../lib/api/core";
-import type { RunsListFilteredResult } from "../../lib/api/runs";
+import type { RunsListFilter, RunsListFilteredResult } from "../../lib/api/runs";
+import { queryClient } from "../../lib/query-client";
 import { boardCut, mergeBoardDelta } from "./runs/board-delta";
 import { setup as setupApi } from "../../lib/api/setup";
 import { usePoll } from "../../lib/use-poll";
@@ -83,6 +85,48 @@ const POLL_MS = 3000;
 const COUNTS_EVERY_MS = 60_000;
 const SETUP_POLL_MS = 5000;
 
+// The board as last read for one key: the plain page and, on the Services segment, the service-only page, each joined
+// onto the last answer between full reads (runs/board-delta.ts), and the hidden counts as of the last read that took
+// them.
+type RunsBoard = {
+  res: RunsListFilteredResult;
+  svc: RunsListFilteredResult | null;
+  countsAt: number;
+  plainHidden: number;
+  hiddenOlder: number;
+  hiddenKilled: number;
+};
+const NO_RUNS: AgentRun[] = [];
+
+// One read of the board, given the key's last answer. A key's first read, and a read once a minute, takes the hidden
+// counts and reads whole; a poll between them keeps the last counts, sends each page's cut and joins the answer onto
+// the last.
+async function readBoard(filter: RunsListFilter, servicesPicked: boolean, prev: RunsBoard | undefined): Promise<RunsBoard> {
+  const skipCounts = prev !== undefined && Date.now() - prev.countsAt < COUNTS_EVERY_MS;
+  const last = skipCounts ? prev : undefined;
+  const since = (r: RunsListFilteredResult | null | undefined) => {
+    const cut = r ? boardCut(r) : undefined;
+    return cut ? { endedAfter: cut } : {};
+  };
+  // The segment counts and the "your runs" total read the plain page; the Services segment's rows, hidden
+  // counts and truncation read the service-only one.
+  const [read, svcRead] = await Promise.all([
+    api.listRunsFiltered({ ...filter, skipCounts, ...since(last?.res) }),
+    servicesPicked ? api.listRunsFiltered({ ...filter, service: true, skipCounts, ...since(last?.svc) }) : Promise.resolve(null),
+  ]);
+  const res = last ? mergeBoardDelta(last.res, read, LIST_LIMIT) : read;
+  const svc = svcRead && last?.svc ? mergeBoardDelta(last.svc, svcRead, LIST_LIMIT) : svcRead;
+  const shown = svc ?? res;
+  return {
+    res,
+    svc,
+    countsAt: res.countsRead ? Date.now() : (prev?.countsAt ?? 0),
+    plainHidden: res.countsRead ? res.hiddenOlder + res.hiddenKilled : (prev?.plainHidden ?? 0),
+    hiddenOlder: shown.countsRead ? shown.hiddenOlder : (prev?.hiddenOlder ?? 0),
+    hiddenKilled: shown.countsRead ? shown.hiddenKilled : (prev?.hiddenKilled ?? 0),
+  };
+}
+
 export function RunsScreen() {
   const navigate = useNavigate();
   const view = useConsoleMode();
@@ -103,27 +147,6 @@ export function RunsScreen() {
   }, [reloadWorkspaces]);
   const workspaceNames = React.useMemo(() => Object.fromEntries(workspaceList.map((w) => [w.id, w.name])), [workspaceList]);
 
-  const [runsList, setRunsList] = React.useState<AgentRun[]>([]);
-  const [hiddenOlder, setHiddenOlder] = React.useState(0);
-  const [hiddenKilled, setHiddenKilled] = React.useState(0);
-  const [truncated, setTruncated] = React.useState(false);
-  // Whether the plain page (the one the segment counts read) was cut short, apart from the service page's own flag.
-  const [plainTruncated, setPlainTruncated] = React.useState(false);
-  // The plain page's own hidden counts: the header's total is built from the plain rows, so it reads the plain
-  // page's counts and limit, never the service page's.
-  const [plainHidden, setPlainHidden] = React.useState(0);
-  // The Services segment's own page: the server keeps only service runs before it pages, so an old service
-  // is found under any other filter. Null on every other segment. Set in the same step as runsList.
-  const [serviceRuns, setServiceRuns] = React.useState<AgentRun[] | null>(null);
-  // Every run the caller owns, as of the last fetch no filter narrowed: a search, a status or a
-  // workspace filter changes the rows shown, not how many runs there are.
-  const [owned, setOwned] = React.useState<{ n: number; more: boolean } | null>(null);
-  const [status, setStatus] = React.useState<"loading" | "error" | "ready">("loading");
-  // whether ANY fetch has ever landed. Only the very first load
-  // shows the full-page skeleton (design.md §2.1's "Loading" state); every
-  // later one (a filter/search change, a view switch) is a REFETCH, and must
-  // not unmount the filter bar under it — see the render below.
-  const [loadedOnce, setLoadedOnce] = React.useState(false);
   const [earlierOpen, setEarlierOpen] = React.useState(false);
   // H-8: built-ins first, then whatever this browser has saved. Loaded once
   // (localStorage is synchronous) and refreshed locally on Save — no fetch,
@@ -136,10 +159,6 @@ export function RunsScreen() {
     ...loadSavedRunsViews(viewsOwner),
   ]);
 
-  // a slow response for an earlier keystroke's request must not
-  // land after, and overwrite, a newer one's. Each call gets the next id;
-  // only the fetch whose id is still current when it settles is applied.
-  const requestIdRef = React.useRef(0);
   const serverFilter = React.useMemo(
     () => ({
       view,
@@ -155,75 +174,65 @@ export function RunsScreen() {
     [view, adminView, filters.scope, filters.status, filters.endedWithin, filters.includeKilled, filters.workspace, filters.q],
   );
   const servicesPicked = filters.segment === "services";
-  const countsAtRef = React.useRef(0);
-  const plainHiddenRef = React.useRef(0);
-  // The last answers and the filter they were read for: a poll between full reads asks only for the live runs and the
-  // runs that ended past its cut, and joins the answer onto them (runs/board-delta.ts).
-  const lastRef = React.useRef<{ key: string; res: RunsListFilteredResult; svc: RunsListFilteredResult | null } | null>(null);
-  const boardKey = JSON.stringify([serverFilter, servicesPicked]);
-  const fetchRuns = React.useCallback(
-    (withCounts: boolean) => {
-      const id = ++requestIdRef.current;
-      const skipCounts = !withCounts && Date.now() - countsAtRef.current < COUNTS_EVERY_MS;
-      // A read that takes the counts (load, a filter change, once a minute) reads whole.
-      const last = skipCounts && lastRef.current?.key === boardKey ? lastRef.current : null;
-      const since = (r: RunsListFilteredResult | null | undefined) => {
-        const cut = r ? boardCut(r) : undefined;
-        return cut ? { endedAfter: cut } : {};
-      };
-      // The segment counts and the "your runs" total read the plain page; the Services segment's rows, hidden
-      // counts and truncation read the service-only one.
-      return Promise.all([
-        api.listRunsFiltered({ ...serverFilter, skipCounts, ...since(last?.res) }),
-        servicesPicked ? api.listRunsFiltered({ ...serverFilter, service: true, skipCounts, ...since(last?.svc) }) : Promise.resolve(null),
-      ]).then(
-        ([read, svcRead]) => {
-          if (requestIdRef.current !== id) return; // superseded — ignore
-          const res = last ? mergeBoardDelta(last.res, read, LIST_LIMIT) : read;
-          const svc = svcRead && last?.svc ? mergeBoardDelta(last.svc, svcRead, LIST_LIMIT) : svcRead;
-          lastRef.current = { key: boardKey, res, svc };
-          const shown = svc ?? res;
-          if (res.countsRead) {
-            countsAtRef.current = Date.now();
-            plainHiddenRef.current = res.hiddenOlder + res.hiddenKilled;
-          }
-          setRunsList(res.runs);
-          setServiceRuns(svc ? svc.runs : null);
-          if (shown.countsRead) {
-            setHiddenOlder(shown.hiddenOlder);
-            setHiddenKilled(shown.hiddenKilled);
-          }
-          setTruncated(shown.truncated);
-          setPlainTruncated(res.truncated);
-          setPlainHidden(plainHiddenRef.current);
-          if (!adminView && filters.q === "" && filters.status === "all" && filters.workspace === "all") {
-            setOwned({ n: res.runs.length + plainHiddenRef.current, more: res.truncated });
-          }
-          setStatus("ready");
-          setLoadedOnce(true);
-        },
-        (err) => {
-          if (requestIdRef.current !== id) return; // superseded — ignore too
-          throw err; // let load()'s own catch below turn this into "error"
-        },
-      );
-    },
-    [serverFilter, servicesPicked, boardKey, adminView, filters.q, filters.status, filters.workspace],
+  // One key per filter, per navigation to /runs (location.key changes on every navigation, the shell's "New run"
+  // coming back included) and per Retry: each reads whole with the counts, and no read begun before it answers for it.
+  const [attempt, setAttempt] = React.useState(0);
+  const key = React.useMemo(
+    () => ["runs", "board", serverFilter, servicesPicked, location.key, attempt],
+    [serverFilter, servicesPicked, location.key, attempt],
   );
-
-  const [loadMessage, setLoadMessage] = React.useState<string | undefined>();
-  const load = React.useCallback(() => {
-    setStatus("loading");
-    fetchRuns(true).catch((e) => {
-      setLoadMessage(failureSentence(e));
-      setStatus("error");
-    });
-  }, [fetchRuns]);
-
-  // Reload whenever the filters (i.e. the URL) or the view change, and on
-  // every navigation to /runs (location.key changes even same-path) — the
-  // shell's "New run" navigates back here after a create.
-  React.useEffect(load, [load, location.key]);
+  // gcTime Infinity: a board read leaves no collection timer behind (gcTime 0 sets one after every read). A key leaves
+  // the cache here instead: a key the board has moved off, once useQuery has moved to the new one (its effect runs
+  // before this one), and this key at the last unmount.
+  const q = useQuery({ queryKey: key, queryFn: () => readBoard(serverFilter, servicesPicked, queryClient.getQueryData<RunsBoard>(key)), gcTime: Infinity }, queryClient);
+  const { refetch } = q;
+  React.useEffect(() => {
+    queryClient.removeQueries({ queryKey: ["runs", "board"], predicate: (old) => old.getObserversCount() === 0 });
+    return () => {
+      if (queryClient.getQueryCache().find({ queryKey: key, exact: true })?.getObserversCount() === 0) queryClient.removeQueries({ queryKey: key, exact: true });
+    };
+  }, [key]);
+  // The last answer that landed, under any key: while another key reads, or after it fails, the header, the segment
+  // counts and the filter bar keep it.
+  const [last, setLast] = React.useState<RunsBoard | null>(null);
+  React.useEffect(() => {
+    if (q.data) setLast(q.data);
+  }, [q.data]);
+  const shown = q.data ?? last;
+  const runsList = shown?.res.runs ?? NO_RUNS;
+  // The Services segment's own page: the server keeps only service runs before it pages, so an old service
+  // is found under any other filter. Null on every other segment.
+  const serviceRuns = shown?.svc ? shown.svc.runs : null;
+  const hiddenOlder = shown?.hiddenOlder ?? 0;
+  const hiddenKilled = shown?.hiddenKilled ?? 0;
+  const truncated = shown ? (shown.svc ?? shown.res).truncated : false;
+  // Whether the plain page (the one the segment counts read) was cut short, apart from the service page's own flag.
+  const plainTruncated = shown?.res.truncated ?? false;
+  // The plain page's own hidden counts: the header's total is built from the plain rows, so it reads the plain
+  // page's counts and limit, never the service page's.
+  const plainHidden = shown?.plainHidden ?? 0;
+  // whether ANY fetch has ever landed. Only the very first load
+  // shows the full-page skeleton (the design's "Loading" state); every
+  // later one (a filter/search change, a view switch) is a REFETCH, and must
+  // not unmount the filter bar under it — see the render below.
+  const loadedOnce = shown !== null;
+  const status: "loading" | "error" | "ready" = q.data !== undefined ? "ready" : q.isError ? "error" : "loading";
+  const loadMessage = status === "error" ? failureSentence(q.error) : undefined;
+  // Every run the caller owns, as of the last fetch no filter narrowed: a search, a status or a
+  // workspace filter changes the rows shown, not how many runs there are. Read off this key's answer in render, so the
+  // header never shows another key's count for a frame; the state keeps the last unfiltered value.
+  const ownedNow =
+    q.data && !adminView && filters.q === "" && filters.status === "all" && filters.workspace === "all"
+      ? { n: q.data.res.runs.length + q.data.plainHidden, more: q.data.res.truncated }
+      : null;
+  const [owned, setOwned] = React.useState<{ n: number; more: boolean } | null>(null);
+  const ownedN = ownedNow?.n;
+  const ownedMore = ownedNow?.more;
+  React.useEffect(() => {
+    if (ownedN !== undefined) setOwned({ n: ownedN, more: !!ownedMore });
+  }, [ownedN, ownedMore]);
+  const ownedShown = ownedNow ?? owned;
+  const retry = React.useCallback(() => setAttempt((n) => n + 1), []);
 
   // #10/D14: workspace-detail's "Start a run" CTA lands here with route
   // state instead of a stale pre-seed promise — New run is its own page, so
@@ -236,11 +245,10 @@ export function RunsScreen() {
     void navigate("/runs/new", { replace: true });
   }, [location.state, navigate]);
 
-  const refresh = React.useCallback(() => fetchRuns(false).catch(() => {}), [fetchRuns]);
   // The page polls the filtered window instead of a flat 1000-row read
   // (design.md §4) — no manual-refresh control or "Live" chip; polling alone
   // carries the "alive" fact now.
-  usePoll(refresh, POLL_MS, status !== "ready");
+  usePoll(() => refetch({ cancelRefetch: false }), POLL_MS, status !== "ready");
 
   // Setup status backs RunsFirstRun's own content
   // (readiness/confinementClasses/secretNames) — NOT the true-first-run
@@ -292,7 +300,7 @@ export function RunsScreen() {
 
   // scope only ever narrows anything in the Admin view (H-4) — a stray
   // ?owner=me surviving a view switch must not read as an active filter in
-  // the User view, which ignores it entirely (fetchRuns above never sends it
+  // the User view, which ignores it entirely (serverFilter above never sends it
   // there either).
   const effectiveFilters = adminView ? filters : { ...filters, scope: "all" as const };
   const activeFilter =
@@ -312,7 +320,7 @@ export function RunsScreen() {
   const trueEmpty =
     status === "ready" && runsList.length === 0 && nothingHidden && runsFiltersAreDefault(effectiveFilters);
   // the full-page skeleton is for the FIRST load only. A later
-  // "loading" (a filter/search change re-running fetchRuns) is a refetch —
+  // "loading" (a filter/search change reading its new key) is a refetch —
   // the filter bar (and its focused input) stays mounted; `refetching` below
   // swaps in a rows-only skeleton under it instead.
   const firstLoad = status === "loading" && !loadedOnce;
@@ -335,7 +343,7 @@ export function RunsScreen() {
   // example (13 shown + 4 older + 1 killed = "Your runs · 18").
   const description = adminView
     ? "Every run, live — each confined behind its own barrier."
-    : `Your runs · ${owned?.n ?? runsList.length + plainHidden}${(owned?.more ?? plainTruncated) ? "+" : ""}`;
+    : `Your runs · ${ownedShown?.n ?? runsList.length + plainHidden}${(ownedShown?.more ?? plainTruncated) ? "+" : ""}`;
 
   const clearFilters = () => setFilters(DEFAULT_RUNS_FILTERS);
 
@@ -351,7 +359,7 @@ export function RunsScreen() {
 
       {status === "error" ? (
         <div className="mt-4 overflow-hidden rounded-xl border border-border bg-card">
-          <ErrorState message={loadMessage} onRetry={load} />
+          <ErrorState message={loadMessage} onRetry={retry} />
         </div>
       ) : firstLoad ? (
         <RunsLoadingSkeleton />
