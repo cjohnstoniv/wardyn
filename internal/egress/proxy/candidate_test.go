@@ -180,6 +180,23 @@ func TestCandidateOnApprovalReleasedAllow(t *testing.T) {
 	}
 }
 
+// (e) A request a host rule held after the host check allowed it, then released by an approval, writes an allow
+// row carrying the host's verdict, listed or would_deny, never brokered.
+func TestCandidateOnHostRuleReleasedAllow(t *testing.T) {
+	p, buf := newCandidateProxy(t, types.RunPolicySpec{AllowAllEgress: true}, candidateConfig("listed.example"), nil)
+	for host, want := range map[string]string{"listed.example": egress.CandidateListed, "unlisted.example": egress.CandidateWouldDeny} {
+		buf.Reset()
+		r := httptest.NewRequest(http.MethodGet, "http://"+host+"/x", nil)
+		if !p.releaseHostCall(r, host, 80, uuid.New()) {
+			t.Fatalf("%s: the release was refused", host)
+		}
+		rows := emitted(t, buf)
+		if len(rows) != 1 || rows[0].RuleSource != ruleSourceHostRuleApprovalApproved || rows[0].Candidate == nil || rows[0].Candidate.Verdict != want {
+			t.Errorf("%s: rows %+v, want one approval allow labelled %s", host, rows, want)
+		}
+	}
+}
+
 // (f) Config load refuses a revision that is not its list's, an entry nothing can match, and an MCP sandbox config
 // carrying the key.
 func TestConfigEgressCandidateValidated(t *testing.T) {

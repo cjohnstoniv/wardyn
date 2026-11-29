@@ -166,6 +166,18 @@ export const WALLS_VIEW = {
     SECRET_STORE: "Secret store", // PROPOSED
   },
 
+  // A unit's candidate allowlist (a dry run), under the list: the counts of its current revision. `checked` is
+  // listed plus would deny.
+  CANDIDATE_LIST: (rev: string) => `Candidate list · revision ${rev}`,
+  CANDIDATE_NONE: "No allowed requests seen under this candidate list yet",
+  CANDIDATE_CHECKED_LABEL: "Checked",
+  CANDIDATE_CHECKED: (wouldDeny: number, checked: number) => `${wouldDeny} of ${checked} requests the host check allowed are not on the candidate list`,
+  CANDIDATE_CHECKED_SUB: (listed: string, wouldDeny: string) => `listed ×${listed} · would deny ×${wouldDeny}`,
+  CANDIDATE_BROKERED_LABEL: "Not decided by the list",
+  CANDIDATE_BROKERED: (brokered: number) => `${brokered} more went through Wardyn's model, git and other brokers, which the list does not decide`,
+  CANDIDATE_BROKERED_SUB: "brokered",
+  CANDIDATE_NOTE: "A candidate list changes nothing. Allowed requests are checked against it and counted in Walls.",
+
   // The legend: one row per kind and tone the scene holds, then the traffic.
   LEGEND_TITLE: "Legend", // PROPOSED
   LEGEND: {

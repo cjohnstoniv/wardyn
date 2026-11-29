@@ -105,24 +105,43 @@ func (s *Server) writeEgressCandidateError(w http.ResponseWriter, r *http.Reques
 // lockEgressCandidate takes the graph lock and then the unit's candidate lock, the project's order, and then
 // checks on the write's own transaction that the caller still governs the unit and that the unit exists: a
 // re-parent between the route's precheck and this write cannot move it out of the caller's subtree unseen.
-func (s *Server) lockEgressCandidate(ctx context.Context, q store.Querier, unit uuid.UUID) error {
+// It returns the unit rows it read, for the audit row's scope.
+func (s *Server) lockEgressCandidate(ctx context.Context, q store.Querier, unit uuid.UUID) ([]types.GovernanceUnit, error) {
 	if err := store.LockGovernanceGraph(ctx, q); err != nil {
-		return err
+		return nil, err
 	}
 	if err := store.LockGovernanceTarget(ctx, q, govKindUnitEgressCandidate, unit.String()); err != nil {
-		return err
+		return nil, err
 	}
 	if err := s.requireUnitScopeQ(ctx, q, false, unit); err != nil {
-		return err
+		return nil, err
 	}
 	all, err := store.ListGovernanceUnitsQ(ctx, q)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if _, ok := unitsByID(all)[unit]; !ok {
-		return writeRefusal(http.StatusNotFound, reasonGovernanceUnitNotFoundByID, "governance unit not found")
+		return nil, writeRefusal(http.StatusNotFound, reasonGovernanceUnitNotFoundByID, "governance unit not found")
 	}
-	return nil
+	return all, nil
+}
+
+// egressCandidateScope is auditUnitScope read on the write's own transaction q, over the unit rows it already
+// read: a unit admin's write holds the graph lock, so it must not wait for a second connection. A read error
+// fails the write.
+func (s *Server) egressCandidateScope(ctx context.Context, q store.Querier, units []types.GovernanceUnit, unit uuid.UUID) (string, error) {
+	if s.isSecurityOperator(ctx) {
+		return "security", nil
+	}
+	users, groups := s.unitAdminSubjects(ctx)
+	if s.unitAdminStore() == nil || len(users)+len(groups) == 0 {
+		return "", nil
+	}
+	grants, err := store.ListUnitAdminOfQ(ctx, q, users, groups)
+	if err != nil {
+		return "", err
+	}
+	return nearestGrantingUnit(grants, units, unit, false), nil
 }
 
 // egressCandidatePrepare is the audit preparation of the serving chain, with a refusal marked so the route
@@ -137,10 +156,10 @@ func (s *Server) egressCandidatePrepare(ctx context.Context, ev types.AuditEvent
 
 // egressCandidateEvent is the set or clear row, stamped as every API-written row is and as the chain's dry-run
 // recorder marks it. The store prepares it on the transaction.
-func (s *Server) egressCandidateEvent(r *http.Request, action string, unit uuid.UUID, data map[string]any) types.AuditEvent {
+func (s *Server) egressCandidateEvent(r *http.Request, action string, unit uuid.UUID, scope string, data map[string]any) types.AuditEvent {
 	ctx := r.Context()
 	data["unit_id"] = unit.String()
-	data["unit_scope"] = s.auditUnitScope(ctx, unit, false)
+	data["unit_scope"] = scope
 	ev := s.stampAuditEvent(ctx, s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r), action, unit.String(), "success", mustJSON(data)))
 	ev.Data = audit.StampDryRun(ctx, ev.Data)
 	return ev
@@ -194,7 +213,8 @@ func (s *Server) handlePutUnitEgressCandidate(w http.ResponseWriter, r *http.Req
 	var ev types.AuditEvent
 	wrote := false
 	err := s.writeGovernance(ctx, func(q store.Querier) error {
-		if err := s.lockEgressCandidate(ctx, q, unit); err != nil {
+		units, err := s.lockEgressCandidate(ctx, q, unit)
+		if err != nil {
 			return err
 		}
 		cur, err := store.GetUnitEgressCandidateQ(ctx, q, unit, true)
@@ -209,7 +229,11 @@ func (s *Server) handlePutUnitEgressCandidate(w http.ResponseWriter, r *http.Req
 		if err == nil {
 			data["was_revision"] = cur.Revision
 		}
-		ev = s.egressCandidateEvent(r, auditEgressCandidateSet, unit, data)
+		scope, err := s.egressCandidateScope(ctx, q, units, unit)
+		if err != nil {
+			return err
+		}
+		ev = s.egressCandidateEvent(r, auditEgressCandidateSet, unit, scope, data)
 		if err := store.PutUnitEgressCandidateQ(ctx, q, cand, &ev, s.egressCandidatePrepare); err != nil {
 			return err
 		}
@@ -240,7 +264,8 @@ func (s *Server) handleDeleteUnitEgressCandidate(w http.ResponseWriter, r *http.
 	var ev types.AuditEvent
 	cleared := false
 	err := s.writeGovernance(ctx, func(q store.Querier) error {
-		if err := s.lockEgressCandidate(ctx, q, unit); err != nil {
+		units, err := s.lockEgressCandidate(ctx, q, unit)
+		if err != nil {
 			return err
 		}
 		cur, err := store.GetUnitEgressCandidateQ(ctx, q, unit, true)
@@ -250,7 +275,11 @@ func (s *Server) handleDeleteUnitEgressCandidate(w http.ResponseWriter, r *http.
 		case err != nil:
 			return err
 		}
-		ev = s.egressCandidateEvent(r, auditEgressCandidateClear, unit, map[string]any{"was_revision": cur.Revision})
+		scope, err := s.egressCandidateScope(ctx, q, units, unit)
+		if err != nil {
+			return err
+		}
+		ev = s.egressCandidateEvent(r, auditEgressCandidateClear, unit, scope, map[string]any{"was_revision": cur.Revision})
 		cleared, err = store.DeleteUnitEgressCandidateQ(ctx, q, unit, &ev, s.egressCandidatePrepare)
 		return err
 	})

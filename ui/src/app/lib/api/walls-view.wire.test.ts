@@ -58,6 +58,7 @@ const STRUCTS: [string, string[]][] = [
       "WallsEdge",
       "WallsHost",
       "WallsUnit",
+      "WallsUnitCandidate",
       "WallsSubject",
       "WallsUnitRuns",
       "WallsRunItem",

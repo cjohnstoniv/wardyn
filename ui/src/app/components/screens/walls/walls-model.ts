@@ -24,6 +24,7 @@ import type {
   WallsTopology,
   WallsUnit,
 } from "../../../lib/api/walls-view";
+import { shortRevision } from "../../../lib/api/egress-candidate";
 import type { RunState } from "../../../lib/types/runs";
 import { relativeTime } from "../../../lib/format";
 import { runPath } from "../../wardyn/console-view";
@@ -645,6 +646,39 @@ export function applyFrame(scene: RunScene, frame: WallsFrame, nowMs: number): {
 }
 
 // ---- the list view
+
+/** A unit's candidate allowlist as the list shows it: its short revision and the facts of its current counts. */
+export interface CandidateCard {
+  unitId: string;
+  name: { text: string; idn: boolean };
+  revision: string;
+  /** All three counts are 0: nothing was allowed under this revision yet. */
+  none: boolean;
+  facts: { label: string; value: string; sub: string }[];
+}
+
+const countText = (n: number): string => n.toLocaleString("en-US");
+
+/** The units that carry a candidate allowlist, in topology order. Brokered requests are counted apart from the
+ *  checked ones, so a unit whose traffic is all brokered never reads as nothing seen. */
+export function candidateCards(topo: WallsTopology): CandidateCard[] {
+  return topo.units.flatMap((u): CandidateCard[] => {
+    const c = u.candidate;
+    if (!c) return [];
+    const checked = num(c.listed) + num(c.would_deny);
+    const brokered = num(c.brokered);
+    const facts: CandidateCard["facts"] = [];
+    if (checked) {
+      facts.push({
+        label: C.CANDIDATE_CHECKED_LABEL,
+        value: C.CANDIDATE_CHECKED(num(c.would_deny), checked),
+        sub: C.CANDIDATE_CHECKED_SUB(countText(num(c.listed)), countText(num(c.would_deny))),
+      });
+    }
+    if (brokered) facts.push({ label: C.CANDIDATE_BROKERED_LABEL, value: C.CANDIDATE_BROKERED(brokered), sub: C.CANDIDATE_BROKERED_SUB });
+    return [{ unitId: u.id, name: safeLabel(u.name), revision: shortRevision(c.revision), none: !checked && !brokered, facts }];
+  });
+}
 
 function countCell(key: ListColumn, tone: Tone, c: WallsAnyCounters | undefined, field: string): ListCell {
   if (!c) return { key, text: C.NO_VALUE, tone };

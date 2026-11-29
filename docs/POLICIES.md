@@ -138,7 +138,7 @@
 
 - Walls shows, per unit, the count of each verdict for the unit's **current** candidate. Rows checked against an older revision are not counted.
 - An older row stays explainable: `candidate_rev` names the list it was checked against, and the `governance.egress_candidate.set` and `…clear` rows record each revision's list.
-- It needs the proxy image from this release. A pinned previous proxy refuses the runs of a unit that has a candidate, and clearing the candidate undoes that. Runs of every other unit are unchanged.
+- It needs the proxy image and, on a runner, the wardyn-runnerd from this release. A pinned previous proxy or an older runner refuses the runs of a unit that has a candidate, and clearing the candidate undoes that. Runs of every other unit are unchanged.
 
 ### `allowed_methods`
 
