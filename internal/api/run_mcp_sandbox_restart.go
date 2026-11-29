@@ -50,7 +50,8 @@ var (
 const mcpRestartRefused = "run_ended"
 
 // mcpCreateAllowed reports whether an MCP sandbox of run may be created now, with the run's
-// current policy generation it read: the run, read again, is RUNNING with no lost mark (so not kept), its
+// current policy generation it read: the run, read again, is RUNNING with no lost mark (so not kept) and not paused
+// with its agent stopped (only Resume brings a stopped pause's servers back, under fresh tokens), its
 // containment is not pending, no revive of it is in flight on this replica, and this replica's cut set does
 // not hold it (lostCutHolds). A read error answers false. A run read terminal or lost drops its cut entry: the
 // store refuses on every replica from then.
@@ -63,7 +64,7 @@ func (s *Server) mcpCreateAllowed(ctx context.Context, run types.AgentRun) (int,
 		s.lostCuts.Delete(run.ID)
 		return 0, false
 	}
-	if cur.State != types.RunRunning {
+	if cur.State != types.RunRunning || cur.PausedReason == types.PauseStopped {
 		return 0, false
 	}
 	if _, busy := s.reviving.Load(run.ID); busy {

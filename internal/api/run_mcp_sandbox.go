@@ -82,6 +82,7 @@ const (
 	mcpEndLost      = "lost"          // a lost path
 	mcpEndEnded     = "ended"         // the lease's end kept the run
 	mcpEndPerson    = "person"        // a person's Stop
+	mcpEndPaused    = "paused"        // a stopped pause (pauseStop, settleStopped); Resume starts it again
 	mcpEndLimit     = "restart_limit" // past mcpRestartMax restarts in mcpRestartWindow
 	mcpEndReplaced  = "superseded"    // a revive's keep or the settle found the row moved on, or its component is gone
 )

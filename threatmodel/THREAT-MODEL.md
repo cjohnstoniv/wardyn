@@ -2937,7 +2937,8 @@ These risks are **not closed by v1 Wardyn**.
       - **Echo.** The server's proxy masks every value of the server's own secrets from the answers it relays. A server can still return one encoded or transformed, which then reaches the agent, as for a remote server in item (p).
       - **Shared uid and held tools.** As in item (p): any process in the agent's sandbox can use any included harness's address and token, and a tool set to `hold` relies on the harness having asked.
       - **No shell.** Attach, exec and a shell refuse the server's container and its proxy (`refuseMCPRef`, [`internal/runner/docker/mcp_sandbox.go`](../internal/runner/docker/mcp_sandbox.go)), so a person cannot read the server's secrets that way.
-      - **Pause and activity.** Pausing a run freezes only its agent: a paused run's MCP servers keep their secrets and their egress until the run ends or the server is stopped. The server's egress is not the run's activity, so it keeps the run neither from idling out nor from pausing.
+      - **Pause and activity.** A pause that freezes the agent leaves its MCP servers running with their secrets and egress. A pause that stops the agent ends them before its credential revoke (`pauseStop`); while it holds, their tokens are refused on every route but the decision report (`refuseStoppedPauseMCPToken`) and a Restart starts nothing. Resume starts each again under a fresh token. The server's egress is not the run's activity, so it keeps the run neither from idling out nor from pausing.
+      - **Run certificate.** With `WARDYN_INTERNAL_MTLS` on, the server's token is held to the run's certificate, which its proxy does not have yet, so the server does not start (`internal_peer_required`).
 
     </details>
 

@@ -64,8 +64,9 @@ const resumeClaimReadBound = 2 * time.Second
 
 // pauseStop is the stop method for run, read under its lock held on ctx. The order is the invariant: the intent, then
 // the stopped mark (so a crash after it leaves a row settle converges by an end), the thaw of a frozen sandbox, the
-// flush that asks the agent to exit, the end that keeps the sandbox, the credential revoke (whatever the end returned,
-// so the proxy's last uploads land before its token stops working), and only then the record's clear and the row.
+// flush that asks the agent to exit, the end that keeps the sandbox, the end of the run's MCP servers (each proxy
+// drained first, whatever the agent's end returned), the credential revoke (whatever the ends returned, so the proxies'
+// last uploads land before their tokens stop working), and only then the record's clear and the row.
 // reason is the audit reason: manual for a person's pause.
 func (s *Server) pauseStop(ctx context.Context, run types.AgentRun, actorType types.ActorType, principal, reason string) (pauseReceipt, error) {
 	sp, ok := s.cfg.Store.(store.RunStopPauser)
@@ -109,6 +110,7 @@ func (s *Server) pauseStop(ctx context.Context, run types.AgentRun, actorType ty
 		data["harness"] = harnessAudit(harnessResume{}, atPauseNotRun)
 	}
 	wipeFailed, err := s.endStoppedSandbox(ctx, cur)
+	heldCall(ctx, mcpSandboxEndTimeout, func(ctx context.Context) { s.endRunMCPSandboxes(ctx, run.ID, mcpEndPaused) })
 	unsupportedExited := errors.Is(err, runner.ErrEndUnsupported) && exited
 	if unsupportedExited {
 		clearIntent() // the record is done; the revoke below still runs before the failure row
@@ -195,7 +197,7 @@ var errStopUnconfirmed = pauseRefused(http.StatusConflict, reasonRunResumeStopUn
 	"The agent's stop is not confirmed yet, so it is not started again; try again in a minute.")
 
 // settleStopped is settlePauseHeld for a stopped pause, with the lock held on lctx and mctx the runtime call's bound:
-// while the agent's start is owed, its sandbox is ended; once a start has landed, nothing is owed. Where the runtime
+// while the agent's start is owed, its sandbox and its MCP servers are ended; once a start has landed, nothing is owed. Where the runtime
 // cannot end the sandbox, the stop's flush runs again, and it is settled only once the flush saw the agent exit.
 func (s *Server) settleStopped(ctx, lctx, mctx context.Context, cur types.AgentRun) bool {
 	owed, err := s.agentStartOwed(lctx, cur.ID)
@@ -207,6 +209,7 @@ func (s *Server) settleStopped(ctx, lctx, mctx context.Context, cur types.AgentR
 		return db.LockHeld(lctx) == nil
 	}
 	_, err = s.endStoppedSandbox(mctx, cur)
+	heldCall(lctx, mcpSandboxEndTimeout, func(ctx context.Context) { s.endRunMCPSandboxes(ctx, cur.ID, mcpEndPaused) })
 	switch {
 	case errors.Is(err, runner.ErrEndUnsupported):
 		if flush, exited := s.flushAgent(lctx, cur, flushStop); !exited {
