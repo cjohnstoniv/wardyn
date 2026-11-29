@@ -56,6 +56,9 @@ literal_dates() {
 }
 
 declare -A ALLOWLIST=(
+  ["ui/src/app/components/screens/walls/canvas/citadel-build.test.ts"]=2 # ordering and label only: created_at orders the runs (org-model.ts) and as_of keys the snapshot, never compared to the clock
+  ["ui/src/app/components/screens/walls/citadel-hud.test.tsx"]=2 # ordering and label only: created_at orders the runs (org-model.ts) and as_of keys the snapshot, never compared to the clock
+  ["ui/src/app/components/screens/walls/canvas/scale-build.test.ts"]=1 # passthrough only: a beat's t, carried into the scene, never compared to the clock
   ["internal/api/uigateway_record_test.go"]=1 # injected clock only: srv.cfg.Now starts here and steps a second per call, never compared to the wall clock
   ["internal/recording/rfb_test.go"]=4 # injected clock only: the recorder's clock starts here and the test advances it, never compared to the wall clock
   ["cmd/wardyn-runnerd/proxy_image_wait_test.go"]=1 # passthrough only: status.json's next-try time, echoed in the stage detail, never compared to the clock

@@ -171,7 +171,7 @@ for hp in "del2.txt modify/delete" "del3.sh modify/delete" "bothadd.txt added on
 done
 has "forward-port-arrive: note: bothadd.txt blob changed on both sides: reviewed by hand" "GOOD both-sides note"
 grep -qxF 1.2.3 <(git show "$GOOD:VERSION") && fail "fixture: GOOD carries the tag's VERSION"
-git show "$GOOD:scripts/doc-form.d/A.budget" | grep -qxF 'budget 11' && fail "fixture: GOOD carries the tag's budget line"
+good_budget="$(git show "$GOOD:scripts/doc-form.d/A.budget")"; grep -qxF 'budget 11' <<<"$good_budget" && fail "fixture: GOOD carries the tag's budget line"
 
 want 1 "DROP-A: a tag-only file without a patch line" v1.2.3 "$BASE" "$DROPA"
 has "patch.txt: patch line did not arrive: two" "DROP-A"
