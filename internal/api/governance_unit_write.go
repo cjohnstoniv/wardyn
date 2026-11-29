@@ -71,6 +71,9 @@ type governanceUnitRequest struct {
 	// keepsSecrets: the write is served at the member tier, so keepSecretRefs puts back what that
 	// tier's read hid before the ceiling is judged in full.
 	keepsSecrets bool
+	// materialize is set only by materializeListSource: the one build that may change a knob a list source keeps.
+	// Being unexported, no request body or held payload can set it.
+	materialize *listMaterialize
 }
 
 // unitReadOnly is the server-set fields of a unit as GET /governance shows it (governanceUnitView).
@@ -124,6 +127,9 @@ type governanceUnitView struct {
 	// EgressCandidate is, on GET /governance only, the unit's candidate allowlist (governance_egress_candidate.go).
 	// Absent on the unit write responses and when the unit has none.
 	EgressCandidate *unitEgressCandidateView `json:"egress_candidate,omitempty"`
+	// ListBindings is, on GET /governance only, each knob a list source keeps (egress_list_sources.go), never the
+	// source's location. Absent on the unit write responses and when no source keeps a knob.
+	ListBindings []unitListBinding `json:"list_bindings,omitempty"`
 }
 
 // governanceEffective is a profile's composed content. Warnings and Error carry base-level detail
@@ -697,6 +703,9 @@ func (s *Server) buildGovernanceUnit(createdBy string, super bool, id uuid.UUID,
 	// The reason rule on the unit's own allowlist, against the stored row (internal/egressreason).
 	cur := unitsByID(all)[id]
 	if p.DomainReasons, err = s.checkDomainReasons(unitAllowlist(cur), cur.DomainReasons, unitAllowlist(p), req.DomainReasons); err != nil {
+		return p, nil, keep, err
+	}
+	if err := unitBoundKnobRefusal(cur, p, req.materialize); err != nil {
 		return p, nil, keep, err
 	}
 	p, res, err = s.checkLockedGraphWrite(p, all, b, limit)

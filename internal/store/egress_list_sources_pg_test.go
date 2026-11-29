@@ -153,8 +153,13 @@ func TestPG_EgressListSource_KnobUniqueAndShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := putAtomic(t, pool, listSourceFixture("b", "allowed_domains", boundaryBinding()), "ann"); pgCode(err) != "23505" {
-		t.Fatalf("a second source on the same boundary knob = %v, want a unique violation", err)
+	if _, err := putAtomic(t, pool, listSourceFixture("b", "allowed_domains", boundaryBinding()), "ann"); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("a second source on the same boundary knob = %v, want ErrConflict", err)
+	}
+	// A second source of the same name is ErrConflict, so two racing creates are told apart from a fault.
+	dup := listSourceFixture("a", "denied_domains")
+	if _, err := putAtomic(t, pool, dup, "ann"); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("a second source named a = %v, want ErrConflict", err)
 	}
 	if _, err := putAtomic(t, pool, listSourceFixture("b", "denied_domains", boundaryBinding(), unitBinding(u.ID)), "ann"); err != nil {
 		t.Fatalf("the other knob, and a unit, are free: %v", err)

@@ -197,8 +197,8 @@ func nullIfEmpty(s string) any {
 // src.Knob. A source with no row at src.ID (uuid.Nil generates one) is inserted with generation 1 and created_by =
 // by; otherwise the row is updated and its generation is raised by one. updated_by is by. The status columns are
 // written as given. The active credential is written only on insert: an update keeps it, except that a kind that
-// takes no credential clears it (SetEgressListSourceCredentialQ changes it). A knob another source already holds
-// fails on the unique index, and an unknown unit is ErrNotFound. It returns the row as stored, with its bindings.
+// takes no credential clears it (SetEgressListSourceCredentialQ changes it). A taken name, or a knob another source
+// already holds, is ErrConflict, and an unknown unit is ErrNotFound. It returns the row as stored, with its bindings.
 func PutEgressListSourceQ(ctx context.Context, q Querier, src types.EgressListSource, by string) (types.EgressListSource, error) {
 	if src.ID == uuid.Nil {
 		src.ID = uuid.New()
@@ -232,6 +232,9 @@ func PutEgressListSourceQ(ctx context.Context, q Querier, src types.EgressListSo
 	if isForeignKeyViolation(err) {
 		return types.EgressListSource{}, ErrNotFound
 	}
+	if isUniqueViolation(err) {
+		return types.EgressListSource{}, fmt.Errorf("%w: the list source name is taken", ErrConflict)
+	}
 	if err != nil {
 		return types.EgressListSource{}, fmt.Errorf("store: put egress list source: %w", err)
 	}
@@ -243,6 +246,9 @@ func PutEgressListSourceQ(ctx context.Context, q Querier, src types.EgressListSo
 			src.ID, b.Kind, units[i], src.Knob)
 		if isForeignKeyViolation(err) {
 			return types.EgressListSource{}, ErrNotFound
+		}
+		if isUniqueViolation(err) {
+			return types.EgressListSource{}, fmt.Errorf("%w: another list source holds the knob", ErrConflict)
 		}
 		if err != nil {
 			return types.EgressListSource{}, fmt.Errorf("store: bind egress list source: %w", err)
@@ -459,4 +465,14 @@ func TransitionListCredentialQ(ctx context.Context, q Querier, id uuid.UUID, fro
 		return ErrNotFound
 	}
 	return appendPreparedAuditTx(ctx, q, &ev, prepare)
+}
+
+// AppendPreparedAuditQ appends ev, already prepared before the transaction took its locks, on q's own transaction:
+// q must be a pgx.Tx. It runs no preparation, so nothing inside the transaction reads the pool.
+func AppendPreparedAuditQ(ctx context.Context, q Querier, ev *types.AuditEvent) error {
+	tx, ok := q.(pgx.Tx)
+	if !ok || ev == nil {
+		return errors.New("store: an audit row is appended on the write's own transaction")
+	}
+	return InsertAuditEventTx(ctx, tx, ev)
 }

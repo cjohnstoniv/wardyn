@@ -283,7 +283,17 @@ func (s *Server) checkBoundaryWrite(ctx context.Context, q store.Querier, r *htt
 			return boundaryWriteCheck{}, err
 		}
 	}
-	return s.boundaryReasons(body, cur, before)
+	return s.checkBoundaryContent(body, cur, before, nil)
+}
+
+// checkBoundaryContent is the reason rule, then the bound-knob refusal, on a boundary write that passed its other
+// checks. m is set only by materializeListSource.
+func (s *Server) checkBoundaryContent(body types.BoundaryWrite, cur types.Boundary, before types.BoundaryWrite, m *listMaterialize) (boundaryWriteCheck, error) {
+	chk, err := s.boundaryReasons(body, cur, before)
+	if err != nil {
+		return chk, err
+	}
+	return chk, boundaryBoundKnobRefusal(cur, chk.body, chk.reasons, m)
 }
 
 // boundaryReasons applies the reason rule to a boundary write that passed its other checks.
@@ -356,7 +366,7 @@ func applyBoundaryChange(s *Server, r *http.Request, q store.Querier, ch types.G
 	}
 	// The reason rule against the boundary stored now: a payload that omits the map (or predates it) keeps the
 	// stored reasons here, and the store writes the map this returns.
-	chk, err := s.boundaryReasons(held, cur, before)
+	chk, err := s.checkBoundaryContent(held, cur, before, nil)
 	if err != nil {
 		return govApplied{}, err
 	}

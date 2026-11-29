@@ -1,0 +1,655 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package api
+
+// List sources: an allowlist or denylist kept in a file outside Wardyn, fetched on a schedule and written into the
+// knob of each target it is bound to (a unit, or the boundary). The routes are securityOps (routes.go). A write
+// fetches and parses the list first, with no lock held, then is held for a second human or applied through the
+// plan-and-commit path in egress_list_commit.go.
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/broker"
+	"github.com/cjohnstoniv/wardyn/internal/egresslist"
+	"github.com/cjohnstoniv/wardyn/internal/secretstore"
+	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/types"
+)
+
+const (
+	listSourceWriteAction   = "governance.list_source.write"
+	listSourceDeleteAction  = "governance.list_source.delete"
+	listSourceUnbindAction  = "governance.list_source.unbind"
+	listSourceRefreshAction = "governance.list_source.refresh"
+
+	defaultListRefreshS = 3600
+	minListRefreshS     = 300
+	maxListRefreshS     = 86400
+)
+
+// listSourceBody is a PUT /governance/list-sources/{name} body, and the definition a held change stores. It never
+// carries a token.
+type listSourceBody struct {
+	Kind             string             `json:"kind"`
+	Knob             string             `json:"knob"`
+	URL              string             `json:"url,omitempty"`
+	Repo             string             `json:"repo,omitempty"`
+	ProviderRow      string             `json:"provider_row,omitempty"`
+	Ref              string             `json:"ref,omitempty"`
+	Path             string             `json:"path,omitempty"`
+	CredentialID     *uuid.UUID         `json:"credential_id,omitempty"`
+	RefreshIntervalS int                `json:"refresh_interval_s,omitempty"`
+	Bindings         []types.ListTarget `json:"bindings"`
+}
+
+// listSourceChange is a held list-source change's payload. Body is nil for a delete.
+type listSourceChange struct {
+	Name string          `json:"name"`
+	Body *listSourceBody `json:"body,omitempty"`
+}
+
+var githubRepoRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$`)
+
+// normalizeListSourceBody checks a body on its own: the kind, the knob, the location, the interval and the
+// bindings' shape. A refusal is 400 list_source_invalid. The bindings are judged against the units in plan.
+func (s *Server) normalizeListSourceBody(b listSourceBody) (listSourceBody, error) {
+	invalid := func(msg string) (listSourceBody, error) {
+		return listSourceBody{}, writeRefusal(http.StatusBadRequest, reasonListSourceInvalid, "invalid list source: %s", msg)
+	}
+	if b.Knob != string(egresslist.KnobAllowed) && b.Knob != string(egresslist.KnobDenied) {
+		return invalid(`knob: use "allowed_domains" or "denied_domains"`)
+	}
+	switch b.Kind {
+	case types.EgressListKindHTTPS:
+		if b.Repo != "" || b.ProviderRow != "" || b.Ref != "" || b.Path != "" {
+			return invalid("an https source takes url only")
+		}
+		u, err := egresslist.ValidateURL(b.URL)
+		if err != nil {
+			return invalid("url: an https URL with a host and no userinfo, query or fragment")
+		}
+		b.URL = u.String()
+	case types.EgressListKindGitHub:
+		if b.URL != "" || b.ProviderRow != "" {
+			return invalid("a github source takes repo, ref and path only")
+		}
+		if !githubRepoRE.MatchString(b.Repo) {
+			return invalid(`repo: "owner/name"`)
+		}
+		if !listFilePathOK(b.Path) || (b.Ref != "" && !listRefOK(b.Ref)) {
+			return invalid("path or ref: a file path in the repository and an optional branch, tag or commit")
+		}
+		if _, ok := s.cfg.GitHubBranches.(listFileReader); !ok {
+			return invalid(egresslist.ClassGitHubNotConfigured)
+		}
+	default:
+		return invalid(`kind: use "https" or "github"`)
+	}
+	if b.CredentialID != nil {
+		return invalid("credential_id: only an azure_devops source takes one")
+	}
+	if b.RefreshIntervalS == 0 {
+		b.RefreshIntervalS = defaultListRefreshS
+	}
+	if b.RefreshIntervalS < minListRefreshS || b.RefreshIntervalS > maxListRefreshS {
+		return invalid("refresh_interval_s: from 300 to 86400 seconds")
+	}
+	seen := map[string]bool{}
+	for _, t := range b.Bindings {
+		switch {
+		case t.Kind == types.ListTargetBoundary && t.UnitID == nil:
+		case t.Kind == types.ListTargetUnit && t.UnitID != nil && *t.UnitID != uuid.Nil:
+		default:
+			return invalid(`bindings: each is {"target": "boundary"} or {"target": "unit", "unit_id": <id>}`)
+		}
+		if seen[targetName(t)] {
+			return invalid("bindings: a target is named twice")
+		}
+		seen[targetName(t)] = true
+	}
+	if b.Bindings == nil {
+		b.Bindings = []types.ListTarget{}
+	}
+	return b, nil
+}
+
+func listFilePathOK(p string) bool {
+	if p == "" || len(p) > 1024 || strings.HasPrefix(p, "/") || !controlCharFree(p) {
+		return false
+	}
+	return !slices.ContainsFunc(strings.Split(p, "/"), func(seg string) bool { return seg == "" || seg == "." || seg == ".." })
+}
+
+func listRefOK(ref string) bool {
+	return len(ref) <= 255 && controlCharFree(ref) && !strings.ContainsAny(ref, " ~^:?*[\\")
+}
+
+// listSourceName checks the {name} path value: the approval-rule name shape.
+func listSourceName(w http.ResponseWriter, r *http.Request) (string, bool) {
+	name := r.PathValue("name")
+	if !approvalRuleNameRE.MatchString(name) {
+		writeErrorReason(w, http.StatusBadRequest, reasonListSourceInvalid,
+			"invalid list source: name: lower-case letters, digits and hyphens, starting with a letter or digit, at most 63")
+		return "", false
+	}
+	return name, true
+}
+
+// listFileReader is what a github source reads its file through; the minter satisfies it (cfg.GitHubBranches).
+type listFileReader interface {
+	ReadFile(ctx context.Context, repo, ref, path string, maxBytes int) (broker.File, error)
+}
+
+// fetchListBody reads a source's file. The error is an *egresslist.Error: its class only.
+func (s *Server) fetchListBody(ctx context.Context, b listSourceBody) ([]byte, error) {
+	if s.cfg.ListSourceFetch != nil {
+		return s.cfg.ListSourceFetch(ctx, b.Kind, b.URL, b.Repo, b.Ref, b.Path)
+	}
+	switch b.Kind {
+	case types.EgressListKindHTTPS:
+		opts, err := s.listFetchOptions(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return egresslist.FetchHTTPS(ctx, b.URL, opts)
+	case types.EgressListKindGitHub:
+		rd, ok := s.cfg.GitHubBranches.(listFileReader)
+		if !ok || rd == nil {
+			return nil, &egresslist.Error{Class: egresslist.ClassGitHubNotConfigured}
+		}
+		f, err := rd.ReadFile(ctx, b.Repo, b.Ref, b.Path, egresslist.MaxBodyBytes)
+		switch {
+		case errors.Is(err, secretstore.ErrNotFound):
+			return nil, &egresslist.Error{Class: egresslist.ClassGitHubNotConfigured}
+		case errors.Is(err, broker.ErrGitHubRefused):
+			return nil, &egresslist.Error{Class: egresslist.ClassGitHubRefused}
+		case err != nil:
+			return nil, egresslist.Classify(err)
+		case f.TooLarge:
+			return nil, &egresslist.Error{Class: egresslist.ClassFetchTooLarge}
+		}
+		return []byte(f.Text), nil
+	}
+	return nil, &egresslist.Error{Class: egresslist.ClassFetchFailed}
+}
+
+// listFetchOptions is the guard's configuration: the daemon transport, the site config's internal hosts and the
+// boundary's denied domains.
+func (s *Server) listFetchOptions(ctx context.Context) (egresslist.FetchOptions, error) {
+	sc, err := s.cfg.Store.GetSiteConfig(ctx)
+	if err != nil {
+		return egresslist.FetchOptions{}, err
+	}
+	b, err := s.governanceBoundary(ctx)
+	if err != nil {
+		return egresslist.FetchOptions{}, err
+	}
+	opts := egresslist.FetchOptions{InternalHosts: sc.InternalHosts}
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		opts.Base = base
+	}
+	if b.Spec.DeniedDomains != nil {
+		opts.DeniedDomains = *b.Spec.DeniedDomains
+	}
+	return opts, nil
+}
+
+// fetchList fetches and parses a source. A failure is an *egresslist.Error; a store error is returned as it is.
+func (s *Server) fetchList(ctx context.Context, b listSourceBody) (egresslist.List, error) {
+	raw, err := s.fetchListBody(ctx, b)
+	if err != nil {
+		var e *egresslist.Error
+		if !errors.As(err, &e) {
+			if errors.Is(err, context.Canceled) {
+				return egresslist.List{}, err
+			}
+			return egresslist.List{}, egresslist.Classify(err)
+		}
+		return egresslist.List{}, err
+	}
+	return egresslist.Parse(raw, egresslist.Knob(b.Knob), s.cfg.EgressReasonPatterns)
+}
+
+// listFetchRefusal is a failed fetch or parse as a write's refusal: status list_source_fetch_failed with the class.
+func listFetchRefusal(status int, err error) *unitWriteError {
+	return writeRefusal(status, reasonListSourceFetchFailed, "the list could not be fetched or parsed: %s", err.Error())
+}
+
+// listDefinition is a stored source as the body that would write it, without the credential version, which is
+// what a held change's base hash names, so a same-destination rotation does not make it stale.
+func listDefinition(src types.EgressListSource) listSourceBody {
+	b := listSourceBody{
+		Kind: src.Kind, Knob: src.Knob, URL: src.URL, Repo: src.Repo, ProviderRow: src.ProviderRow, Ref: src.Ref,
+		Path: src.Path, RefreshIntervalS: src.RefreshIntervalS, Bindings: []types.ListTarget{},
+	}
+	for _, x := range src.Bindings {
+		b.Bindings = append(b.Bindings, x.ListTarget)
+	}
+	return b
+}
+
+// listBaseHash is the hash a held change of name compares: the stored definition, or the absent marker.
+func listBaseHash(st listState, name string) string {
+	if cur, ok := st.source(name); ok {
+		return computeETag(listDefinition(cur))
+	}
+	return computeETag(nil)
+}
+
+// checkListBindings judges a body's bindings against the state: an existing unit that is not the Default unit and
+// not pass-through (400 list_source_invalid), and a knob no other source holds (409 knob_source_bound).
+func checkListBindings(st listState, name string, b listSourceBody) error {
+	units := unitsByID(st.units)
+	for _, t := range b.Bindings {
+		if t.Kind == types.ListTargetUnit {
+			u, ok := units[*t.UnitID]
+			switch {
+			case !ok:
+				return writeRefusal(http.StatusBadRequest, reasonListSourceInvalid, "invalid list source: bindings: no unit %s", t.UnitID)
+			case defaultUnitWriteRefusal(u.ID) != nil:
+				return writeRefusal(http.StatusBadRequest, reasonListSourceInvalid,
+					"invalid list source: bindings: the Default unit's walls are the deployment default")
+			case u.Mode == types.UnitModePassThrough:
+				return writeRefusal(http.StatusBadRequest, reasonListSourceInvalid,
+					"invalid list source: bindings: a pass-through unit has no walls of its own")
+			}
+		}
+		for _, other := range st.sources {
+			if other.Name == name {
+				continue
+			}
+			if slices.ContainsFunc(other.Bindings, func(x types.EgressListBinding) bool {
+				return x.Knob == b.Knob && targetName(x.ListTarget) == targetName(t)
+			}) {
+				return writeRefusal(http.StatusConflict, reasonKnobSourceBound,
+					"%s of %s is already kept from the list source %q", b.Knob, targetName(t), other.Name)
+			}
+		}
+	}
+	return nil
+}
+
+func listBindings(b listSourceBody) []types.EgressListBinding {
+	out := make([]types.EgressListBinding, 0, len(b.Bindings))
+	for _, t := range b.Bindings {
+		out = append(out, types.EgressListBinding{ListTarget: t, Knob: b.Knob})
+	}
+	return out
+}
+
+func listHoldsBoundary(bs []types.EgressListBinding) bool {
+	return slices.ContainsFunc(bs, func(b types.EgressListBinding) bool { return b.Kind == types.ListTargetBoundary })
+}
+
+// dropStamps removes src's stamps for pairs from the state a plan builds on, as the commit's unbind will.
+func dropStamps(st *listState, srcID uuid.UUID, pairs []types.EgressListBinding) {
+	for _, b := range pairs {
+		drop := func(stamps types.ListStamps) types.ListStamps {
+			if cur, ok := stamps[b.Knob]; ok && cur.SourceID == srcID {
+				out := types.ListStamps{}
+				for k, v := range stamps {
+					if k != b.Knob {
+						out[k] = v
+					}
+				}
+				return out
+			}
+			return stamps
+		}
+		if b.Kind == types.ListTargetBoundary {
+			st.boundary.ListStamps = drop(st.boundary.ListStamps)
+			continue
+		}
+		for i := range st.units {
+			if st.units[i].ID == *b.UnitID {
+				st.units[i].ListStamps = drop(st.units[i].ListStamps)
+			}
+		}
+	}
+}
+
+var systemListActor = listActor{actorType: types.ActorSystem, principal: "system"}
+
+// planListPut plans a source write from a read of the state: the source row, the binding change (WU3.11) and the
+// materialize of every added and kept pair.
+func (s *Server) planListPut(ctx context.Context, st listState, name string, b listSourceBody, list egresslist.List) (*listPlan, error) {
+	if err := checkListBindings(st, name, b); err != nil {
+		return nil, err
+	}
+	cur, exists := st.source(name)
+	now := s.cfg.Now().UTC()
+	src := types.EgressListSource{
+		ID: cur.ID, Name: name, Kind: b.Kind, Knob: b.Knob, URL: b.URL, Repo: b.Repo, ProviderRow: b.ProviderRow,
+		Ref: b.Ref, Path: b.Path, RefreshIntervalS: b.RefreshIntervalS, Revision: list.Revision,
+		Entries: listEntries(list), FetchedAt: now, LastAttemptAt: now, Bindings: listBindings(b),
+	}
+	if !exists {
+		src.ID = uuid.New()
+	}
+	p := &listPlan{state: st.hash(), sourceID: src.ID, exists: exists, gen: cur.Generation, put: &src}
+	p.touchesBoundary = listHoldsBoundary(cur.Bindings) || listHoldsBoundary(src.Bindings)
+	removed := diffBindings(cur.Bindings, src.Bindings)
+	if err := s.planUnbind(ctx, st, p, systemListActor, src, removed, "binding_removed"); err != nil {
+		return nil, err
+	}
+	dropStamps(&st, src.ID, removed)
+	if err := s.materializeListSource(ctx, &st, p, systemListActor, src, list, src.Bindings); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// planListDelete plans a source delete: every pair unbound with cause source_deleted, then the row removed.
+func (s *Server) planListDelete(ctx context.Context, st listState, name string) (*listPlan, error) {
+	cur, ok := st.source(name)
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	p := &listPlan{state: st.hash(), sourceID: cur.ID, exists: true, gen: cur.Generation, del: true}
+	p.touchesBoundary = listHoldsBoundary(cur.Bindings)
+	if err := s.planUnbind(ctx, st, p, systemListActor, cur, cur.Bindings, "source_deleted"); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func listWriteData(name string, b listSourceBody, gen int64, revision, was string) map[string]any {
+	return map[string]any{
+		"name": name, "kind": b.Kind, "knob": b.Knob, "location": listLocation(b), "refresh_interval_s": b.RefreshIntervalS,
+		"bindings": b.Bindings, "generation": gen, "revision": revision, "was_revision": was,
+	}
+}
+
+// listLocation is where a source reads from: its URL, or repo:path@ref.
+func listLocation(b listSourceBody) string {
+	if b.Kind == types.EgressListKindHTTPS {
+		return b.URL
+	}
+	loc := b.Repo + ":" + b.Path
+	if b.Ref != "" {
+		loc += "@" + b.Ref
+	}
+	return loc
+}
+
+// answerListError writes a plan or commit failure: a refusal as it is, a target refusal as 422
+// list_source_fetch_failed with class target_refused, an audit preparation as 503 audit_unavailable, the third moved
+// attempt as 409 governance_change_stale, and a refused lock as writeLockRefused answers it.
+func answerListError(w http.ResponseWriter, r *http.Request, what string, err error) {
+	var refusal *unitWriteError
+	var target *targetRefused
+	var lockErr *listLockError
+	switch {
+	case errors.As(err, &refusal):
+		writeErrorReason(w, refusal.status, refusal.reason, refusal.msg)
+	case errors.As(err, &target):
+		writeErrorReason(w, http.StatusUnprocessableEntity, reasonListSourceFetchFailed,
+			"the list could not be written to its targets: "+target.Error())
+	case errors.Is(err, errListAudit):
+		writeErrorReason(w, http.StatusServiceUnavailable, reasonAuditUnavailable, auditUnavailableMsg)
+	case errors.Is(err, errListMoved):
+		writeErrorReason(w, http.StatusConflict, reasonGovernanceChangeStale,
+			"the governance state kept changing while this write was checked; nothing was written. Retry it")
+	case errors.As(err, &lockErr):
+		writeLockRefused(w, r, lockErr.err)
+	case errors.Is(err, store.ErrNotFound):
+		writeErrorReason(w, http.StatusNotFound, reasonListSourceInvalid, "no such list source")
+	default:
+		writeServerError(w, r, what, err)
+	}
+}
+
+// handlePutListSource is PUT /governance/list-sources/{name}: 200 with the stored source, or 202 with the held change.
+func (s *Server) handlePutListSource(w http.ResponseWriter, r *http.Request) {
+	mode, ok := s.governanceWriteMode(w, r)
+	if !ok {
+		return
+	}
+	name, ok := listSourceName(w, r)
+	if !ok {
+		return
+	}
+	var raw listSourceBody
+	if !decodeStrict(w, r, &raw) {
+		return
+	}
+	body, err := s.normalizeListSourceBody(raw)
+	if err != nil {
+		answerListError(w, r, "write list source", err)
+		return
+	}
+	if !s.egressCandidateAuditReady(w) {
+		return
+	}
+	ctx := r.Context()
+	list, err := s.fetchList(ctx, body)
+	if err != nil {
+		var fe *egresslist.Error
+		if errors.As(err, &fe) {
+			answerListError(w, r, "write list source", listFetchRefusal(http.StatusUnprocessableEntity, fe))
+			return
+		}
+		writeServerError(w, r, "fetch list source", err)
+		return
+	}
+	if mode == govQueue {
+		s.holdListSource(w, r, name, &body)
+		return
+	}
+	var was string
+	p, err := s.runListPlan(ctx, principalFromRequest(r), true, func() (*listPlan, error) {
+		st, err := s.readListState(ctx)
+		if err != nil {
+			return nil, err
+		}
+		cur, _ := st.source(name)
+		was = cur.Revision
+		return s.planListPut(ctx, st, name, body, list)
+	}, nil)
+	if err != nil {
+		answerListError(w, r, "write list source", err)
+		return
+	}
+	s.recordAudit(ctx, s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r), listSourceWriteAction, name, "success",
+		mustJSON(listWriteData(name, body, p.gen+1, list.Revision, was))))
+	if mode == govBypass {
+		s.recordGovernanceBypass(r, govKindEgressListSource, name, "success", nil)
+	}
+	s.writeListSource(w, r, name)
+}
+
+// holdListSource stores a validated write or delete as a pending change. body is nil for a delete.
+func (s *Server) holdListSource(w http.ResponseWriter, r *http.Request, name string, body *listSourceBody) {
+	st, err := s.readListState(r.Context())
+	if err != nil {
+		writeServerError(w, r, "read list sources", err)
+		return
+	}
+	cur, exists := st.source(name)
+	if body == nil && !exists {
+		answerListError(w, r, "delete list source", store.ErrNotFound)
+		return
+	}
+	if body != nil {
+		if err := checkListBindings(st, name, *body); err != nil {
+			answerListError(w, r, "write list source", err)
+			return
+		}
+	}
+	var before, after, base any
+	if exists {
+		def := listDefinition(cur)
+		before, base = def, def
+	}
+	op := "delete"
+	if body != nil {
+		after, op = *body, "put"
+	}
+	s.proposeGovernanceChange(w, r, govProposal{
+		kind: govKindEgressListSource, op: op, key: name, payload: listSourceChange{Name: name, Body: body},
+		before: before, after: after, changed: changedPaths(before, after), baseState: base,
+	})
+}
+
+// handleDeleteListSource is DELETE /governance/list-sources/{name}: every target keeps its content, now editable by
+// hand. 204, or 202 with the held change.
+func (s *Server) handleDeleteListSource(w http.ResponseWriter, r *http.Request) {
+	mode, ok := s.governanceWriteMode(w, r)
+	if !ok {
+		return
+	}
+	name, ok := listSourceName(w, r)
+	if !ok || !s.egressCandidateAuditReady(w) {
+		return
+	}
+	if mode == govQueue {
+		s.holdListSource(w, r, name, nil)
+		return
+	}
+	ctx := r.Context()
+	var cur types.EgressListSource
+	_, err := s.runListPlan(ctx, principalFromRequest(r), true, func() (*listPlan, error) {
+		st, err := s.readListState(ctx)
+		if err != nil {
+			return nil, err
+		}
+		cur, _ = st.source(name)
+		return s.planListDelete(ctx, st, name)
+	}, nil)
+	if err != nil {
+		answerListError(w, r, "delete list source", err)
+		return
+	}
+	s.recordAudit(ctx, s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r), listSourceDeleteAction, name, "success",
+		mustJSON(map[string]any{"name": name, "bindings": listDefinition(cur).Bindings, "revision": cur.Revision})))
+	if mode == govBypass {
+		s.recordGovernanceBypass(r, govKindEgressListSource, name, "success", nil)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// listBindingView is one binding as GET serves it, with the revision its target is stamped with.
+type listBindingView struct {
+	types.ListTarget
+	Knob     string `json:"knob"`
+	Revision string `json:"revision,omitempty"`
+}
+
+// listSourceView is a source as GET /governance/list-sources serves it.
+type listSourceView struct {
+	Name             string            `json:"name"`
+	Kind             string            `json:"kind"`
+	Knob             string            `json:"knob"`
+	URL              string            `json:"url,omitempty"`
+	Repo             string            `json:"repo,omitempty"`
+	Ref              string            `json:"ref,omitempty"`
+	Path             string            `json:"path,omitempty"`
+	RefreshIntervalS int               `json:"refresh_interval_s"`
+	Generation       int64             `json:"generation"`
+	Revision         string            `json:"revision"`
+	EntryCount       int               `json:"entry_count"`
+	FetchedAt        time.Time         `json:"fetched_at"`
+	LastAttemptAt    time.Time         `json:"last_attempt_at"`
+	FailingSince     *time.Time        `json:"failing_since,omitempty"`
+	LastError        string            `json:"last_error,omitempty"`
+	Bindings         []listBindingView `json:"bindings"`
+}
+
+func listSourceViewOf(st listState, src types.EgressListSource) listSourceView {
+	v := listSourceView{
+		Name: src.Name, Kind: src.Kind, Knob: src.Knob, URL: src.URL, Repo: src.Repo, Ref: src.Ref, Path: src.Path,
+		RefreshIntervalS: src.RefreshIntervalS, Generation: src.Generation, Revision: src.Revision,
+		EntryCount: len(src.Entries), FetchedAt: src.FetchedAt, LastAttemptAt: src.LastAttemptAt,
+		FailingSince: src.FailingSince, LastError: src.LastError, Bindings: []listBindingView{},
+	}
+	units := unitsByID(st.units)
+	for _, b := range src.Bindings {
+		stamps := st.boundary.ListStamps
+		if b.Kind == types.ListTargetUnit {
+			stamps = units[*b.UnitID].ListStamps
+		}
+		bv := listBindingView{ListTarget: b.ListTarget, Knob: b.Knob}
+		if stamp, ok := stamps[b.Knob]; ok && stamp.SourceID == src.ID {
+			bv.Revision = stamp.Revision
+		}
+		v.Bindings = append(v.Bindings, bv)
+	}
+	return v
+}
+
+// handleListListSources is GET /governance/list-sources: every source with its status and bindings.
+func (s *Server) handleListListSources(w http.ResponseWriter, r *http.Request) {
+	st, err := s.readListState(r.Context())
+	if err != nil {
+		writeServerError(w, r, "read list sources", err)
+		return
+	}
+	out := make([]listSourceView, 0, len(st.sources))
+	for _, src := range st.sources {
+		out = append(out, listSourceViewOf(st, src))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sources": out})
+}
+
+func (s *Server) writeListSource(w http.ResponseWriter, r *http.Request, name string) {
+	st, err := s.readListState(r.Context())
+	if err != nil {
+		writeServerError(w, r, "read list source", err)
+		return
+	}
+	src, ok := st.source(name)
+	if !ok {
+		answerListError(w, r, "read list source", store.ErrNotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, listSourceViewOf(st, src))
+}
+
+// unitListBinding is one knob of a unit a list source keeps, as GET /governance serves it.
+type unitListBinding struct {
+	Knob         string     `json:"knob"`
+	Source       string     `json:"source"`
+	Revision     string     `json:"revision"`
+	FetchedAt    time.Time  `json:"fetched_at"`
+	FailingSince *time.Time `json:"failing_since,omitempty"`
+}
+
+// unitListBindings reads the sources once and returns the view of a unit's stamps. A store that keeps no sources
+// serves none.
+func (s *Server) unitListBindings(ctx context.Context) (func(types.ListStamps) []unitListBinding, error) {
+	ls, ok := s.cfg.Store.(store.ListSourceStore)
+	if !ok {
+		return func(types.ListStamps) []unitListBinding { return nil }, nil
+	}
+	sources, err := ls.ListEgressListSources(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byID := map[uuid.UUID]types.EgressListSource{}
+	for _, src := range sources {
+		byID[src.ID] = src
+	}
+	return func(stamps types.ListStamps) []unitListBinding {
+		var out []unitListBinding
+		for _, knob := range slices.Sorted(maps.Keys(stamps)) {
+			st := stamps[knob]
+			b := unitListBinding{Knob: knob, Source: st.Source, Revision: st.Revision}
+			if src, ok := byID[st.SourceID]; ok {
+				b.FetchedAt, b.FailingSince = src.FetchedAt, src.FailingSince
+			}
+			out = append(out, b)
+		}
+		return out
+	}, nil
+}

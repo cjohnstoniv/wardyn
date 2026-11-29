@@ -175,6 +175,14 @@ func (s *Server) handleGetGovernance(w http.ResponseWriter, r *http.Request) {
 			profiles[i].EgressCandidate = egressCandidateView(c)
 		}
 	}
+	bindings, err := s.unitListBindings(r.Context())
+	if err != nil {
+		writeServerError(w, r, "list list sources", err)
+		return
+	}
+	for i, p := range resolved {
+		profiles[i].ListBindings = bindings(p.Row.ListStamps)
+	}
 	admins := []types.GovernanceUnitAdmin{}
 	if st := s.unitAdminStore(); st != nil {
 		got, err := st.ListUnitAdmins(r.Context())

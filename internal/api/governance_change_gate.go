@@ -211,6 +211,7 @@ var governanceChangeKinds = map[string]govKind{
 	govKindRoleMapping:         {approver: operatorApprover, apply: applyRoleMappingChange},
 	govKindKeyDomain:           {approver: securityApprover, apply: applyKeyDomainAssignmentChange},
 	govKindEgressBaseline:      {approver: securityApprover, apply: applyEgressBaselineChange},
+	govKindEgressListSource:    {approver: securityApprover, apply: applyEgressListSourceChange},
 	govKindRunnerPoolUsePolicy: {approver: securityApprover, apply: applyRunnerPoolUsePolicyChange},
 	govKindRemoteRunnerPeople:  {approver: securityApprover, apply: applyRemoteRunnerPeopleChange},
 	govKindCredentialDelivery:  {approver: securityApprover, apply: applyCredentialDeliveryChange},

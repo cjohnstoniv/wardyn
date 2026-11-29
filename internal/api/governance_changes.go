@@ -382,23 +382,31 @@ func (s *Server) decideGovernanceChange(w http.ResponseWriter, r *http.Request, 
 	if !ok {
 		return
 	}
-	if approve && head.TargetKind == govKindUnit {
-		// The site-config lock before the decision transaction's graph lock, as writeGovernanceUnit
-		// takes them: applyUnitChange reads governance_max_depth, so a lowering cannot slip between.
-		var unlock func()
-		if r, unlock, ok = s.lockDoor(w, r, db.SiteConfigLockClass); !ok {
+	var applied govApplied
+	var out types.GovernanceChange
+	if approve && head.TargetKind == govKindEgressListSource {
+		// Its fetch runs before any lock, then each attempt plans, takes the site-config door lock and decides
+		// (egress_list_held.go).
+		if out, ok, err = s.decideListSourceApproval(w, r, id, head, kind, bypass, actorType, principal, email, ar, &applied); !ok {
 			return
 		}
-		defer unlock()
-		ctx = r.Context()
+	} else {
+		if approve && head.TargetKind == govKindUnit {
+			// The site-config lock before the decision transaction's graph lock, as writeGovernanceUnit
+			// takes them: applyUnitChange reads governance_max_depth, so a lowering cannot slip between.
+			var unlock func()
+			if r, unlock, ok = s.lockDoor(w, r, db.SiteConfigLockClass); !ok {
+				return
+			}
+			defer unlock()
+			ctx = r.Context()
+		}
+		decision := store.GovernanceDecision{To: types.GovernanceChangeApplied, By: principal, ByEmail: email}
+		if !approve {
+			decision.To, decision.Reason = types.GovernanceChangeRejected, reason
+		}
+		out, err = s.cfg.Store.DecideGovernanceChange(ctx, id, decision, s.decideInTx(ctx, r, kind, approve, bypass, withdraw, principal, email, ar, &applied))
 	}
-
-	decision := store.GovernanceDecision{To: types.GovernanceChangeApplied, By: principal, ByEmail: email}
-	if !approve {
-		decision.To, decision.Reason = types.GovernanceChangeRejected, reason
-	}
-	var applied govApplied
-	out, err := s.cfg.Store.DecideGovernanceChange(ctx, id, decision, s.decideInTx(ctx, r, kind, approve, bypass, withdraw, principal, email, ar, &applied))
 	if errors.Is(err, store.ErrGovernanceApprovalRecorded) {
 		s.answerRecordedApproval(w, r, out, ar, actorType)
 		return
