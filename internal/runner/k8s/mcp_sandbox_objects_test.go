@@ -34,6 +34,7 @@ import (
 	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
+	"github.com/cjohnstoniv/wardyn/internal/hoptls"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -45,7 +46,7 @@ import (
 
 const (
 	mcpTestDigest = "1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988"
-	mcpTestCPURL  = "http://wardyn.wardyn-system.svc:8443"
+	mcpTestCPURL  = "https://wardyn.wardyn-system.svc:8443"
 )
 
 var (
@@ -53,10 +54,24 @@ var (
 	sliceGVR  = schema.GroupVersionResource{Group: "discovery.k8s.io", Version: "v1", Resource: "endpointslices"}
 )
 
+// mcpTestCAPEM is the fixtures' control-plane CA: the proxy loads an https control_plane_url only with
+// control_plane_ca_pem beside it.
+var mcpTestCAPEM = sync.OnceValue(func() string {
+	blob, err := hoptls.NewCA(time.Now())
+	if err != nil {
+		panic(err)
+	}
+	ca, err := hoptls.ParseCA(blob)
+	if err != nil {
+		panic(err)
+	}
+	return string(ca.CertPEM)
+})
+
 // mcpTestConfig is an MCP proxy config as the control plane renders it.
 func mcpTestConfig(runID uuid.UUID) []byte {
 	b, err := json.Marshal(map[string]any{
-		"run_id": runID.String(), "control_plane_url": mcpTestCPURL, "run_token": "t",
+		"run_id": runID.String(), "control_plane_url": mcpTestCPURL, "control_plane_ca_pem": mcpTestCAPEM(), "run_token": "t",
 		"control_plane_audience": proxy.MCPSandboxAudience, "listen": ":3128",
 		"mcp_relay_inbound": map[string]any{"listen": ":3130", "token_sha256": mcpTestDigest, "upstream": "10.88.0.3:8765"},
 	})
@@ -470,7 +485,6 @@ func TestMCPProxyConfigRewritten(t *testing.T) {
 		t.Fatal(err)
 	}
 	in["listen"] = "127.0.0.1:3128"
-	in["note_kept"] = "yes"
 	raw, _ := json.Marshal(in)
 	c, err := decodeMCPProxyConfig(raw, mcpTestDigest)
 	if err != nil {
@@ -488,7 +502,7 @@ func TestMCPProxyConfigRewritten(t *testing.T) {
 	if got["listen"] != ":3128" || inbound["listen"] != ":3130" || inbound["upstream"] != "10.96.30.1:8765" {
 		t.Errorf("rewritten keys: listen %v, relay listen %v, upstream %v", got["listen"], inbound["listen"], inbound["upstream"])
 	}
-	for _, k := range []string{"run_id", "run_token", "control_plane_url", "control_plane_audience", "note_kept"} {
+	for _, k := range []string{"run_id", "run_token", "control_plane_url", "control_plane_ca_pem", "control_plane_audience"} {
 		if got[k] != in[k] {
 			t.Errorf("key %s = %v, want %v kept", k, got[k], in[k])
 		}
@@ -517,6 +531,7 @@ func TestMCPPodSpec(t *testing.T) {
 	spec.ID.Class = types.CC2
 	spec.ImageArches = []string{"arm64"}
 	spec.Resources.DiskMiB = 512
+	spec.Resources.LifetimeCap = time.Hour // the server's pod ends at its run's cap, as the agent's does
 	spec.ManagedFiles = []runner.ManagedFile{
 		{Path: runner.ManagedFileDir + "/managed-settings.json", Mode: 0o444, Content: []byte("{}")},
 		{Path: runner.ComponentSecretDir + "/files-token", Mode: 0o400, AgentOwned: true, Content: []byte("tok")},

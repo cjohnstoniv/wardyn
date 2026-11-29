@@ -355,7 +355,8 @@ func TestASecondSYNWhileTheFirstIsPendingDoesNotReplaceItsNumber(t *testing.T) {
 	}
 
 	send(1000)
-	waitFor(t, "the pending ask", opaqueIs(rl, 1))
+	// The relay counts the opaque slot before its ask reaches the proxy, so wait for both.
+	waitFor(t, "the pending ask", func() bool { asks, _, _ := h.snapshot(); return asks == asks0+1 && rl.opaque.Load() == 1 })
 	send(2000) // the same tuple while the first is pending: the forwarder ignores it
 	time.Sleep(100 * time.Millisecond)
 	if asks, _, _ := h.snapshot(); asks != asks0+1 || rl.opaque.Load() != 1 {

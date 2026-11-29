@@ -237,7 +237,7 @@ func TestPG_AuditPartition_ConvertsAPopulated085Chain(t *testing.T) {
 
 	// Indexes: the parent has the full set, and a partition created by audit_ensure_partitions has its own.
 	wantIdx := []string{"audit_events_action_seq_idx", "audit_events_chain_head_idx", "audit_events_device_origin_idx",
-		"audit_events_pkey", "audit_events_run_idx", "audit_events_run_seq_idx", "audit_events_time_idx"}
+		"audit_events_pkey", "audit_events_run_event_idx", "audit_events_run_idx", "audit_events_run_seq_idx", "audit_events_time_idx"}
 	parentIdx := auditIndexNames(t, f.owner, "audit_events")
 	if !slices.Equal(parentIdx, wantIdx) {
 		t.Errorf("parent indexes = %v, want %v", parentIdx, wantIdx)

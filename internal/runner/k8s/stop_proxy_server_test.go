@@ -686,6 +686,18 @@ func TestStopLostProxyAt_UnreadGenerationStopsNothing(t *testing.T) {
 	}
 }
 
+// joinedConflict reports whether an error in err's tree is an API conflict. apierrors.IsConflict reads only the first
+// API status it finds, and StopLostProxyAt joins the proxy step's error ahead of the agent's.
+func joinedConflict(err error) bool {
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		return slices.ContainsFunc(j.Unwrap(), joinedConflict)
+	}
+	if _, ok := err.(apierrors.APIStatus); ok || err == nil {
+		return apierrors.IsConflict(err)
+	}
+	return joinedConflict(errors.Unwrap(err))
+}
+
 // A newer revive that takes the same agent between the stop's agent read and its fallback delete keeps it: the delete
 // carries the UID and resourceVersion read, so it is refused, and the newer revive's agent and proxy stay.
 func TestStopLostProxy_AgentChangedSinceReadIsLeft(t *testing.T) {
@@ -721,7 +733,7 @@ func TestStopLostProxy_AgentChangedSinceReadIsLeft(t *testing.T) {
 			if err == nil || errors.Is(err, runner.ErrEndUnsupported) {
 				t.Fatalf("StopLostProxyAt = %v, want a plain error the next pass retries", err)
 			}
-			if !apierrors.IsConflict(err) || !strings.Contains(err.Error(), "changed since it was read") {
+			if !joinedConflict(err) || !strings.Contains(err.Error(), "changed since it was read") {
 				t.Errorf("StopLostProxyAt = %v, want the agent's delete refused as changed since it was read", err)
 			}
 			if got := getAgentPod(t, cs, runID); got.ResourceVersion != "101" {

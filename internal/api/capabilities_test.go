@@ -8,6 +8,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -239,6 +240,15 @@ type capStore struct {
 	grantsForReads int
 	enfReads       int
 	restrictReads  int
+	// readsMu guards the five read counters: a handler test can call the store from several goroutines.
+	readsMu sync.Mutex
+}
+
+// countRead adds one to the read counter n under readsMu.
+func (s *capStore) countRead(n *int) {
+	s.readsMu.Lock()
+	*n++
+	s.readsMu.Unlock()
 }
 
 func (s *capStore) ResolveUserDrive(context.Context, []string, []string, string) (
@@ -299,7 +309,7 @@ func (s *capStore) HasGroupTierMemberships(context.Context) (bool, error) {
 // answer, which is why this one is spelled out here rather than left to the
 // embed.
 func (s *capStore) ListCapabilityGrants(context.Context) ([]types.CapabilityGrant, error) {
-	s.fullTableReads++
+	s.countRead(&s.fullTableReads)
 	if s.err != nil {
 		return nil, s.err
 	}
@@ -311,7 +321,7 @@ func (s *capStore) ListCapabilityGrants(context.Context) ([]types.CapabilityGran
 // the full scan it replaced (TestCapUnresolvableGroupDenyMatchesFullScan).
 // fullReads counts the calls the resolver must no longer make.
 func (s *capStore) ListGroupDenyGrants(_ context.Context, capability string) ([]types.CapabilityGrant, error) {
-	s.groupDenyReads++
+	s.countRead(&s.groupDenyReads)
 	if s.err != nil {
 		return nil, s.err
 	}
@@ -325,7 +335,7 @@ func (s *capStore) ListGroupDenyGrants(_ context.Context, capability string) ([]
 }
 
 func (s *capStore) ListCapabilityGrantsFor(_ context.Context, users, groups []string, userType string) ([]types.CapabilityGrant, error) {
-	s.grantsForReads++
+	s.countRead(&s.grantsForReads)
 	if s.err != nil {
 		return nil, s.err
 	}
@@ -352,7 +362,7 @@ func (s *capStore) ListCapabilityGrantsFor(_ context.Context, users, groups []st
 }
 
 func (s *capStore) GetCapabilityEnforcement(context.Context) (map[string]bool, error) {
-	s.enfReads++
+	s.countRead(&s.enfReads)
 	if s.err != nil {
 		return nil, s.err
 	}
@@ -363,7 +373,7 @@ func (s *capStore) GetCapabilityEnforcement(context.Context) (map[string]bool, e
 }
 
 func (s *capStore) ListCapabilityRestrictions(context.Context) (map[string]map[string]bool, error) {
-	s.restrictReads++
+	s.countRead(&s.restrictReads)
 	if s.restrictErr != nil {
 		return nil, s.restrictErr
 	}

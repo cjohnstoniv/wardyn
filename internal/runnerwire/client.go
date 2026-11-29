@@ -204,8 +204,16 @@ func (c *Client) Run(ctx context.Context) error {
 	c.link.up, c.link.since = false, time.Now()
 	c.link.mu.Unlock()
 	watch, stopWatch := context.WithCancel(ctx)
-	defer stopWatch()
-	go c.link.logWhileOffline(watch)
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		c.link.logWhileOffline(watch)
+	}()
+	// Run returns only after the watch has: it never logs, or reads its interval, once Run is done.
+	defer func() {
+		stopWatch()
+		<-watchDone
+	}()
 	for ctx.Err() == nil {
 		started := time.Now()
 		err := c.Connect(ctx)

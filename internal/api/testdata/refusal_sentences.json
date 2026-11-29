@@ -191,6 +191,11 @@
   },
   {
     "reason": "capKinds[capFeature].reason",
+    "target": "\"runs.gpu\"",
+    "sentence": "gpuNotGranted"
+  },
+  {
+    "reason": "capKinds[capFeature].reason",
     "target": "\"runs.ssh_ticket\"",
     "sentence": "sshTicketFeatureRefusal"
   },

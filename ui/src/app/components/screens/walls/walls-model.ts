@@ -234,7 +234,7 @@ export function plinthLabels(plinth: RunScene["run"]["plinth"]): string[] {
 
 // ---- the run
 
-function runShape(item: WallsRunItem): Pick<RunScene["run"], "shape" | "plinth"> {
+export function runShape(item: WallsRunItem): Pick<RunScene["run"], "shape" | "plinth"> {
   if (item.machine_kind === "linux_vm") return { shape: "vault", plinth: "vm" };
   if (item.machine_kind === "macos_vm") return { shape: "vault", plinth: "macos" };
   // An unknown class draws as the least confined shape, never as a stronger one.
@@ -242,7 +242,7 @@ function runShape(item: WallsRunItem): Pick<RunScene["run"], "shape" | "plinth">
   return { shape, plinth: null };
 }
 
-function runDoor(item: WallsRunItem, projection: Projection): RunScene["run"]["door"] {
+export function runDoor(item: WallsRunItem, projection: Projection): RunScene["run"]["door"] {
   if (projection === "unit") return "closed";
   switch (item.egress) {
     case "sealed":
@@ -539,7 +539,7 @@ export function buildUnitRunModel(item: WallsRunItem, units: WallsUnit[], edges:
 
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 
-function counterRows(projection: Projection, c: WallsAnyCounters): CounterRow[] {
+export function counterRows(projection: Projection, c: WallsAnyCounters): CounterRow[] {
   const guest = num(c.guest);
   const refused: CounterRow = { key: "refused", label: C.REFUSED, tone: projection === "unit" ? "muted" : "danger", value: num(c.refused) };
   if (guest > 0) refused.sub = C.GUEST_OS(guest);

@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"runtime"
 	"sync"
@@ -25,11 +26,11 @@ type assistantOwedRow struct {
 	due time.Time
 }
 
-// assistantOwedStore keeps the owed identity revokes in memory on its own clock. Its run insert refuses at the
-// person's limit while refuse is set, and ends its goroutine before the insert while crash is set, as a server
-// that stops there does. While lostAck is set it stores the run and then answers an error, as an insert whose commit
-// landed with its reply lost does; readBack, when set, then fails the read of that run. addErr fails every record,
-// and the first delFail deletes fail.
+// assistantOwedStore keeps the owed identity revokes in memory on its own clock. While refuse is set, its run
+// insert refuses a run that carries a limit of one at the person's limit and fails any other run as unexpected.
+// While crash is set it ends its goroutine before the insert, as a server that stops there does. While lostAck is
+// set it stores the run and then answers an error, as an insert whose commit landed with its reply lost does;
+// readBack, when set, then fails the read of that run. addErr fails every record, and the first delFail deletes fail.
 type assistantOwedStore struct {
 	*govEscapeStore
 	mu       sync.Mutex
@@ -61,7 +62,10 @@ func (o *assistantOwedStore) CreateRun(ctx context.Context, run types.AgentRun) 
 		runtime.Goexit()
 	}
 	if refuse {
-		return types.AgentRun{}, &store.ConcurrentRunLimitError{Limit: 1, Active: 1}
+		if run.ConcurrentRunLimit != 1 {
+			return types.AgentRun{}, fmt.Errorf("unexpected insert of run %s with limit %d", run.ID, run.ConcurrentRunLimit)
+		}
+		return types.AgentRun{}, &store.ConcurrentRunLimitError{Limit: run.ConcurrentRunLimit, Active: 1}
 	}
 	if lostAck {
 		if _, err := o.govEscapeStore.CreateRun(ctx, run); err != nil {
@@ -85,6 +89,10 @@ func (o *assistantOwedStore) GetRun(ctx context.Context, id uuid.UUID) (types.Ag
 	}
 	return o.govEscapeStore.GetRun(ctx, id)
 }
+
+// CountActiveRunsBy is the count before the insert: it sees none going, so a refusing insert is the one that loses
+// at the person's limit.
+func (o *assistantOwedStore) CountActiveRunsBy(context.Context, string) (int, error) { return 0, nil }
 
 func (o *assistantOwedStore) AddPendingIdentityRevoke(_ context.Context, id uuid.UUID, grace time.Duration) error {
 	o.mu.Lock()
@@ -177,7 +185,13 @@ func (o *assistantOwedStore) set(f func(o *assistantOwedStore)) {
 // assistantOwedFixture is the assistant launch fixture over an assistantOwedStore and a revoke spy.
 func assistantOwedFixture(t *testing.T) (*Server, *assistantOwedStore, *assistantRevokeSpy) {
 	t.Helper()
-	srv, st, _ := govEscapeFixture(t, &capStore{})
+	return assistantOwedFixtureWith(t, &capStore{})
+}
+
+// assistantOwedFixtureWith is assistantOwedFixture over cs's governance answers.
+func assistantOwedFixtureWith(t *testing.T, cs *capStore) (*Server, *assistantOwedStore, *assistantRevokeSpy) {
+	t.Helper()
+	srv, st, _ := govEscapeFixture(t, cs)
 	srv.cfg.Runner = &fakeRunner{}
 	owed := newAssistantOwedStore(st)
 	srv.cfg.Store = owed
@@ -286,7 +300,9 @@ func TestAssistantStartPastItsDeadlineAtTheMintMintsNothing(t *testing.T) {
 // A refused assistant start makes its owed revoke due. A revoke that succeeds deletes the row; one that fails
 // leaves it, and the run watcher's retry revokes the same run again, bounded, and deletes it.
 func TestAssistantRefusedStartsRevokeIsRetriedUntilItSucceeds(t *testing.T) {
-	srv, owed, spy := assistantOwedFixture(t)
+	// The insert counts only a run that carries its creator's limit, which a step run does only under a profile
+	// that sets max_concurrent_runs: the person's profile holds them to one run.
+	srv, owed, spy := assistantOwedFixtureWith(t, assignedStore(limitsProfile("one-at-a-time", types.GovernanceLimits{MaxConcurrentRuns: 1})))
 	owed.set(func(o *assistantOwedStore) { o.refuse = true })
 	start := func() {
 		t.Helper()

@@ -417,11 +417,11 @@ func (s *Server) assistantEndAudit(ctx context.Context, ss store.AssistantSessio
 }
 
 // endAssistantSession ends sess once, writes assistant.session.end, and stops its run when stopRun is set and
-// no newer live session uses it. It reports whether this call ended it, and the error of an end or a stop that
-// failed.
+// no newer live session uses it. The run is the one the ended row held, which a confirmation may have attached
+// after sess was read. It reports whether this call ended it, and the error of an end or a stop that failed.
 func (s *Server) endAssistantSession(ctx context.Context, ss store.AssistantSessionStore, sess types.AssistantSession, reason string, stopRun bool) (bool, error) {
 	ctx = context.WithoutCancel(ctx)
-	ended, err := ss.EndAssistantSession(ctx, sess.ID, reason)
+	ended, run, err := ss.EndAssistantSession(ctx, sess.ID, reason)
 	if err != nil {
 		slog.WarnContext(ctx, "wardynd: could not end an assistant session", slog.String("session", sess.ID.String()), slog.Any("err", err))
 		return false, err
@@ -429,6 +429,7 @@ func (s *Server) endAssistantSession(ctx context.Context, ss store.AssistantSess
 	if !ended {
 		return false, nil
 	}
+	sess.RunID = run
 	s.assistantChanged(sess.ID, sess.RunID)
 	s.assistantEndAudit(ctx, ss, sess, reason)
 	if !stopRun {

@@ -1,3 +1,7 @@
+/**
+ * Copyright 2026 The Wardyn Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
 // MCP servers that start from a command, each in a sandbox of its own (features.mcp_own_sandbox): which access
 // rows are one, and what the deployment and the organisation allow.
 

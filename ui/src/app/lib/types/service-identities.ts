@@ -41,6 +41,7 @@ export interface ServiceIdentity {
   sponsor: string;
   sponsor_since: string;
   user_type: string;
+  sponsor_cap: boolean;
   created_by: string;
   created_at: string;
   suspended_at?: string;
