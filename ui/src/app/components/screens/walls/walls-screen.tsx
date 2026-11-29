@@ -19,10 +19,10 @@ import { Legend, sceneNodes } from "./legend";
 import { Minimap } from "./minimap";
 import { toLayoutInput } from "./org-model";
 import { layoutCitadel } from "./canvas/layout/citadel";
-import { listRows, type RunScene } from "./walls-model";
+import { candidateCards, listRows, type RunScene } from "./walls-model";
 import { useQualityMonitor } from "./canvas/quality";
 import { type ImpactQueue, useWallsList, useWallsOrg, useWallsOrgStream, useWallsPrefs, useWallsRun, useWallsScope, type WallsLive, type WallsStatus } from "./walls-store";
-import { RunTables, RunsTable } from "./walls-table";
+import { CandidateLists, RunTables, RunsTable } from "./walls-table";
 
 // The 3D scene is its own lazy chunk: the route loads it only when the run draws in 3D.
 const RunSceneCanvas = React.lazy(() => import("./canvas/run-scene"));
@@ -127,6 +127,7 @@ function ListStop() {
       <div data-testid="walls-slot" className="min-w-0">
         <RunsTable rows={rows} projection={projection} elsewhereRuns={elsewhere} />
       </div>
+      <CandidateLists cards={candidateCards(topology)} />
     </div>
   );
 }

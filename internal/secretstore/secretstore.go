@@ -107,7 +107,9 @@ type External interface {
 	// Put writes value for the row (owner, name) and returns the ref the row
 	// records. prev is the row's current ref ("" if none). createOnly refuses
 	// to overwrite a value already there (the migrator's guard against a
-	// racing concurrent Put).
+	// racing concurrent Put). An error wrapping ErrRowNotWritten with a non-empty
+	// ref means the value is already served from ref (an earlier version could
+	// not be retired): the caller writes its row to ref and still returns the error.
 	Put(ctx context.Context, owner, name, prev string, value []byte, createOnly bool) (ref string, err error)
 	// Get reads the value a pointer row names, refusing a ref not derived from
 	// (owner, name) or a value whose store-side owner/name differs from the
@@ -363,7 +365,7 @@ func EraseOwner(ctx context.Context, st Store, owner string) (EraseReport, error
 	}
 	if d, ok := st.(CredentialKeyDestroyer); ok && len(errs) == 0 {
 		if _, err := d.DestroyCredentialKey(ctx, owner); err != nil {
-			errs = append(errs, fmt.Errorf("destroy the credential key of %q (its rows are deleted; erase again to retry): %w", owner, err))
+			errs = append(errs, fmt.Errorf("destroy the credential key of %q (erase again to retry): %w", owner, err))
 		} else {
 			rep.CryptoErased = underKey
 		}

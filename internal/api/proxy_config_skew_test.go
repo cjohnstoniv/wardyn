@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/adoscope"
+	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/ghscope"
 	"github.com/cjohnstoniv/wardyn/internal/policyref"
@@ -121,6 +122,9 @@ func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 	portRuleDryRun.PortRule = proxy.PortRuleDryRun
 	vmRun := base
 	vmRun.VM = true
+	// Only a run whose unit has a candidate allowlist carries the key.
+	candidateOn := base
+	candidateOn.EgressCandidate = &proxy.EgressCandidateConfig{Revision: egress.ListRevision([]string{"a.example"}), AllowedDomains: []string{"a.example"}}
 
 	for _, tc := range []struct {
 		name string
@@ -146,6 +150,7 @@ func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 		{"port rule on", portRuleOn, "port_rule"},
 		{"port rule dry run", portRuleDryRun, "port_rule"},
 		{"a desktop VM run", vmRun, "vm"},
+		{"a unit's candidate allowlist", candidateOn, "egress_candidate"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw, err := runner.BuildProxyConfig(uuid.New(), tc.pc, runner.ProxyListenPort)

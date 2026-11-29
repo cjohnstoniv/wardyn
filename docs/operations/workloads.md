@@ -89,8 +89,9 @@ intent:
 | Exit | When |
 |---|---|
 | `0` | Every workload applied, with or without a new run |
-| `1` | A workload was refused (its spec is stored), or the file, a flag or the spec could not be used |
-| `2` to `5` | The request failed as for any `wardyn` command: auth, any other `4xx`, `5xx`, network. [Exit codes](../CI.md#exit-codes) |
+| `1` | A workload was refused (its spec is stored) |
+| `2` | A usage error: unknown flag, missing `-f`, unreadable file or invalid document |
+| `3` to `5` | The request failed as for any `wardyn` command: auth, any other `4xx`, `5xx`, network. [Exit codes](../CI.md#exit-codes) |
 | `124` | `--wait` timed out |
 | `--wait` outcome | The run's own exit, as `wardyn run --wait`. A service that ends before it is running exits `1` if FAILED, else `2` |
 

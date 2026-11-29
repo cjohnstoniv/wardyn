@@ -214,7 +214,14 @@ function BoundaryImpact({ report }: { report: BoundaryReport }) {
 // Who an affected assignment names: its kind and subject, or Everyone when it names no one.
 function subjectText(p: { subject_type: string; subject: string }): string {
   if (!p.subject) return CHANGE_REVIEW.SUBJECT_EVERYONE;
-  const kind = p.subject_type === "group" ? CHANGE_REVIEW.SUBJECT_GROUP : p.subject_type === "user" ? CHANGE_REVIEW.SUBJECT_PERSON : p.subject_type;
+  const kind =
+    p.subject_type === "group"
+      ? CHANGE_REVIEW.SUBJECT_GROUP
+      : p.subject_type === "user"
+        ? CHANGE_REVIEW.SUBJECT_PERSON
+        : p.subject_type === "user_type"
+          ? CHANGE_REVIEW.SUBJECT_USER_TYPE
+          : p.subject_type;
   return `${kind} · ${p.subject}`;
 }
 

@@ -141,7 +141,7 @@ func (s *macWindowStore) cliSession(f func(row *store.CLISessionRow)) uuid.UUID 
 	if s.cliSessions == nil {
 		s.cliSessions = map[uuid.UUID]store.CLISessionRow{}
 	}
-	row := store.CLISessionRow{ID: uuid.New(), ExpiresAt: time.Now().Add(24 * time.Hour)}
+	row := store.CLISessionRow{ID: uuid.New(), LastRefreshAt: time.Now(), ExpiresAt: time.Now().Add(24 * time.Hour)}
 	if f != nil {
 		f(&row)
 	}

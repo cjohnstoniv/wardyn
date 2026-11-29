@@ -65,7 +65,8 @@ func readKeptReserve(dir string) (keptReservation, bool) {
 }
 
 // keptMacBytes is the Mac's kept disk at its worst but except's, in one pass under the reservation lock:
-// every key a folder or a reservation names counts its reservation while there is one, else its record.
+// every key a folder or a reservation names counts its reservation while there is one, else its record, and
+// every old copy a failed tools update moved aside (isKeptOldGeneration) counts its own worst case.
 func (c *MacVMConfig) keptMacBytes(except string) (int64, error) {
 	des, err := os.ReadDir(c.Layout.KeptDir())
 	if errors.Is(err, fs.ErrNotExist) {
@@ -79,6 +80,10 @@ func (c *MacVMConfig) keptMacBytes(except string) (int64, error) {
 	var n int64
 	seen := map[string]bool{}
 	for _, de := range des {
+		if de.IsDir() && isKeptOldGeneration(de.Name()) {
+			n += keptWorstOf(filepath.Join(c.Layout.KeptDir(), de.Name())) // an old copy holds its disk until removed
+			continue
+		}
 		key, reserve := strings.CutSuffix(de.Name(), keptReserveSuffix)
 		dir := filepath.Join(c.Layout.KeptDir(), key)
 		if !isKeptKey(key) || !reserve && !de.IsDir() || seen[key] || dir == except {

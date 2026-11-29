@@ -37,8 +37,10 @@
 | `GET /audit` | rows of runs in their subtrees, in the [unit view](#the-unit-view-of-audit-rows); it also serves the governance rows about their units |
 | `GET /governance/units/{id}/model-usage` | a unit in their units: the token usage of its runs and the runs of the units below it, up to 92 days (30 by default) |
 | `PUT /governance/units/{id}/deciders` | a unit strictly below one of theirs; always held ([deciders](deciders.md)) |
+| `PUT /governance/units/{id}/egress-candidate`, `DELETE …/egress-candidate` | a unit in their units; applied at once, never held: it enforces nothing ([candidate allowlist](../POLICIES.md#candidate-allowlist-dry-run)) |
 | `/governance/requests` and the decisions | elevation requests in their units: decide them under an `elevation` rule that names `unit_admins` ([elevations](deciders.md#elevations)) |
 
+- Unit admins add the written reasons their own units' wildcard and shared-host allowlist entries need, in `domain_reasons` on `PUT /governance/units/{id}` ([reasons](../POLICIES.md#allowed_domains)). A reason changes no enforcement, so a save that changes only reasons applies directly.
 - Anything else is refused `403`: the promotion, the boundary, the restrictions and every other admin route.
   - The promotion is a security-tier route and answers `security_admin_surface`; the boundary dry-run target answers `unit_scope_denied`.
 - A caller with no grant at all is refused the same reason with "this needs a unit admin or a security admin".
@@ -65,6 +67,7 @@ A unit admin's widening is always held for a second human, whatever `WARDYN_GOVE
 |---|---|---|
 | a walls edit or re-parent | the subtree's effective walls only narrow, and no lock is removed | otherwise |
 | creating or deleting an empty unit; adding a lock | ✓ | — |
+| changing only the reasons of the unit's allowlist entries | ✓ | — |
 | adding a membership | — | always |
 | deleting a membership | the person keeps another membership in the unit admin's units | a legacy row that may make another unit someone's context |
 | moving a membership | the destination path narrows the source path, and the move activates or vacates no other legacy context | otherwise, for an approver who governs every unit involved |

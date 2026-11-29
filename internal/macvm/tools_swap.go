@@ -113,22 +113,39 @@ func keepOldGeneration(nb, what string) string {
 // oldGenerationSuffix is what keepOldGeneration adds to a staging dir's name: <dir>.update.old-<id>.
 const oldGenerationSuffix = ".old-"
 
+// OldGenerationInfix is what an old generation adds to its folder's name: <dir>.update.old-<id>.
+const OldGenerationInfix = ".update" + oldGenerationSuffix
+
+// OldGenerations lists, as full paths, the old generations of dir (a base or a kept machine's folder) that
+// keepOldGeneration moved aside. None is nil.
+func OldGenerations(dir string) ([]string, error) {
+	parent, prefix := filepath.Dir(dir), filepath.Base(dir)+OldGenerationInfix
+	des, err := os.ReadDir(parent)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, de := range des {
+		if strings.HasPrefix(de.Name(), prefix) {
+			out = append(out, filepath.Join(parent, de.Name()))
+		}
+	}
+	return out, nil
+}
+
 // RemoveOldGenerations deletes the old generations of dir (a base or a kept machine's folder) that
 // keepOldGeneration moved aside, so a kept machine's delete and expiry take its old disks with it.
 func RemoveOldGenerations(dir string) error {
-	parent, prefix := filepath.Dir(dir), filepath.Base(dir)+".update"+oldGenerationSuffix
-	des, err := os.ReadDir(parent)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
+	old, err := OldGenerations(dir)
 	if err != nil {
 		return err
 	}
-	for _, de := range des {
-		if strings.HasPrefix(de.Name(), prefix) {
-			if err := os.RemoveAll(filepath.Join(parent, de.Name())); err != nil {
-				return err
-			}
+	for _, p := range old {
+		if err := os.RemoveAll(p); err != nil {
+			return err
 		}
 	}
 	return nil

@@ -17,7 +17,7 @@
 // the console built on top of them.
 import { createHash, randomBytes } from "node:crypto";
 import type { APIRequestContext, Locator, Page } from "@playwright/test";
-import { ERASE_DATA, INVENTORY } from "../src/app/components/wardyn/copy/credentials";
+import { ERASE, ERASE_DATA, INVENTORY } from "../src/app/components/wardyn/copy/credentials";
 import { test, expect, ADMIN_TOKEN, asRealMember, asRealSecurityAdmin, consoleAPI, gotoConsole, navTo, sql } from "./fixtures";
 
 const auth = { Authorization: `Bearer ${ADMIN_TOKEN}` };
@@ -273,6 +273,28 @@ test.describe("Credentials (Admin view)", () => {
     await retryDialog.getByRole("button", { name: ERASE_DATA.CONFIRM }).click();
     await expect(retryDialog.getByText(/doesn't match anyone this deployment knows/i)).toBeVisible();
     await expect(retryDialog).toBeVisible();
+  });
+
+  test("a multi-scope erasure receipt shows the recovery period", async ({ page }) => {
+    await page.route("**/api/v1/people/*/erasure", async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      await route.fulfill({
+        status: 200,
+        json: {
+          person: "recovery-period@e2e.wardyn.invalid",
+          scopes: ["credentials", "audit_personal_fields"],
+          outcome: {},
+          detail: { credentials: { count: 2, store: "azurekv", purged: false, recoverable_days: 7 } },
+        },
+      });
+    });
+    await asRealSecurityAdmin(page);
+    await openCredentials(page);
+
+    const dialog = await openEraseFromMore(page);
+    await dialog.getByLabel("Email or subject").fill("recovery-period@e2e.wardyn.invalid");
+    await dialog.getByRole("button", { name: ERASE_DATA.CONFIRM }).click();
+    await expect(dialog.getByText(ERASE.KEY_VAULT_RECOVERABLE(7))).toBeVisible();
   });
 
   test("Escape while an erase is in flight keeps the dialog open so the result is seen", async ({ page }) => {

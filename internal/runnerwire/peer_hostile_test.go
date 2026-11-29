@@ -167,12 +167,17 @@ func TestSendingPastTheConnectionWindowClosesTheSession(t *testing.T) {
 	open, _ := json.Marshal(Open{Kind: KindRelay})
 	chunk := bytes.Repeat([]byte{1}, MaxDataFrame)
 	streams := ConnWindow/StreamWindow + 2 // every stream within its own window; the sum is not
+	// Once the sum passes the connection window the org closes the session, so any later write, an OPEN as
+	// much as a DATA, may find the link down: stop sending then.
+send:
 	for i := range streams {
 		id := uint32(2*i + 1)
-		r.write(t, Frame{Type: TypeOpen, Stream: id, Payload: open})
+		if err := r.raw.WriteFrame(ctxT(t), Frame{Type: TypeOpen, Stream: id, Payload: open}); err != nil {
+			break send
+		}
 		for range StreamWindow / MaxDataFrame {
 			if err := r.raw.WriteFrame(ctxT(t), Frame{Type: TypeData, Stream: id, Payload: chunk}); err != nil {
-				break // the org already closed the session
+				break send
 			}
 		}
 	}

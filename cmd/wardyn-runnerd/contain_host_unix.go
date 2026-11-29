@@ -31,7 +31,7 @@ func checkStateOwner(offlineDir string) error {
 }
 
 // probeServe reports whether a serve holds the lifecycle lock: a shared lock that cannot be taken means one does. A
-// lock taken is released at once; serve's own start retries its exclusive lock past this moment (offline.New).
+// lock taken is released at once; serve's own start retries its exclusive lock past this moment (offline.flockExclusive).
 func probeServe(offlineDir string) (bool, error) {
 	root, err := os.OpenRoot(offlineDir)
 	if err != nil {

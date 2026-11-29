@@ -283,6 +283,10 @@ const (
 	// is not the default one or whose terms are strict. Any other run writes no key and is not refused, one that
 	// only ends unattended runs included: that choice is the control plane's alone.
 	ProxySettingOutage = "outage"
+	// ProxySettingEgressCandidate is egress_candidate, the unit's candidate allowlist. Dropped, the run's proxy
+	// labels no allowed request, and the unit's Walls counts miss the run unseen, so such a runner is refused a run
+	// whose unit has one.
+	ProxySettingEgressCandidate = "egress_candidate"
 )
 
 // ProxySettingLocalModelRelay is no proxy.Config field: a Docker runner names it when it relays a
@@ -309,7 +313,7 @@ var ProxySettings = []string{
 	ProxySettingKubeAPI, ProxySettingCanonicalRepos, ProxySettingGatewayIdentity, ProxySettingGitPushWithheld,
 	ProxySettingForgeHosts, ProxySettingAllowedModels, ProxySettingAWSSigV4Gateways, ProxySettingMCPApproveEach,
 	ProxySettingMCPSendOnce, ProxySettingLLMHeaders, ProxySettingNoNetwork, ProxySettingRefuseIPLiterals,
-	ProxySettingHostRules, ProxySettingPushHoldRemovals, ProxySettingOutage,
+	ProxySettingHostRules, ProxySettingPushHoldRemovals, ProxySettingOutage, ProxySettingEgressCandidate,
 }
 
 // ProxySettingsSet names each of ProxySettings that pc sets, in that order; none for an unset config.
@@ -325,7 +329,8 @@ func ProxySettingsSet(pc runner.ProxyConfig) []string {
 		pc.Policy.RefuseIPLiterals && pc.Policy.AllowAllEgress,
 		len(pc.Policy.HostRules) != 0,
 		pc.PushHoldRemovals,
-		pc.Outage != nil} {
+		pc.Outage != nil,
+		pc.EgressCandidate != nil} {
 		if on {
 			out = append(out, ProxySettings[i])
 		}

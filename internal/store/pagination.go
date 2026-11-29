@@ -32,6 +32,9 @@ type Page struct {
 	// Newest asks a per-run audit read for the newest window first (ORDER BY seq DESC) instead of
 	// the oldest. No other query reads it.
 	Newest bool
+	// Since asks ListApprovalsPage for the rows requested at or after it; the zero time reads every row. No other
+	// query reads it.
+	Since time.Time
 }
 
 // appendTo appends " LIMIT $n [OFFSET $n+1]" to q, using positional args
@@ -533,8 +536,8 @@ func (s PG) ListCapabilityGrantsForPage(ctx context.Context, users, groups []str
 	return collect(ctx, s.Pool, "list", "capability grants for subject", q, args, scanCapabilityGrant)
 }
 
-// ListApprovalsPage returns approvals filtered by state (empty = all) in
-// reverse request order, bounded by p. The all-state feed rides
+// ListApprovalsPage returns approvals filtered by state (empty = all) and, with p.Since, requested at or after it,
+// in reverse request order, bounded by p. The all-state feed rides
 // approvals_requested_at_idx; a single-state filter rides
 // approvals_state_requested_at_idx, serving both WHERE and ORDER BY without a sort.
 func (s PG) ListApprovalsPage(ctx context.Context, stateFilter types.ApprovalState, p Page) ([]types.ApprovalRequest, error) {
@@ -542,11 +545,20 @@ func (s PG) ListApprovalsPage(ctx context.Context, stateFilter types.ApprovalSta
 		SELECT ` + approvalCols + `
 		FROM approvals`
 	var args []any
+	where := ""
 	if stateFilter != "" {
-		q += ` WHERE state=$1`
 		args = append(args, string(stateFilter))
+		where = ` WHERE state=$1`
 	}
-	q += ` ORDER BY requested_at DESC`
+	if !p.Since.IsZero() {
+		args = append(args, p.Since)
+		if where == "" {
+			where = fmt.Sprintf(` WHERE requested_at >= $%d`, len(args))
+		} else {
+			where += fmt.Sprintf(` AND requested_at >= $%d`, len(args))
+		}
+	}
+	q += where + ` ORDER BY requested_at DESC`
 	q, args = p.appendTo(q, args)
 	return collect(ctx, s.Pool, "list", "approvals", q, args, scanApproval)
 }

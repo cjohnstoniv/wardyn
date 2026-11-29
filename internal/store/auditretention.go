@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -14,6 +15,12 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
+
+// errAuditCommitUnanswered marks a commit whose answer did not arrive: the transaction may or may not have committed.
+var errAuditCommitUnanswered = errors.New("the commit's answer was lost")
+
+// retentionReceiptReadBound bounds the re-read of a drop's anchor after its commit answer was lost.
+const retentionReceiptReadBound = 5 * time.Second
 
 // SystemAuditActor is the actor an unattended retention drop (WARDYN_AUDIT_RETENTION_AUTODROP) records:
 // audit_retention_drop treats exactly this name as the system and marks the chained event unattested.
@@ -73,7 +80,7 @@ type AuditRetention interface {
 	SetAuditRetentionPolicy(ctx context.Context, days int) (AuditRetentionPolicyChange, error)
 	// EnsureAuditPartitions calls audit_ensure_partitions and returns how many months it created.
 	EnsureAuditPartitions(ctx context.Context, months int) (int, error)
-	// AuditPartitionsAhead is how many months past the current one already have a partition.
+	// AuditPartitionsAhead is how many months past the current one have an attached partition, counted from the current month up to the first gap.
 	AuditPartitionsAhead(ctx context.Context) (int, error)
 }
 
@@ -134,10 +141,38 @@ func (s PG) DropAuditPartition(ctx context.Context, partition, digest, actor str
 		return d.EventSeq, err
 	})
 	if err != nil {
+		if errors.Is(err, errAuditCommitUnanswered) {
+			// The commit may have landed. Its anchor is written in the same transaction, so an anchor that names
+			// this partition, digest and actor is the drop's receipt. Anything else stays unknown; the drop is never
+			// sent again.
+			if got, ok := s.dropReceipt(ctx, partition, digest, actor); ok {
+				return got, nil
+			}
+		}
 		return AuditRetentionDrop{}, retentionAnnotate(err, partition)
 	}
 	return d, nil
 }
+
+// dropReceipt re-reads a drop's anchor in its own read, bounded by retentionReceiptReadBound on a context the
+// caller's cancellation does not end. ok is false when no anchor names the partition, digest and actor, or when the read
+// fails: the drop's outcome is then unknown.
+func (s PG) dropReceipt(ctx context.Context, partition, digest, actor string) (AuditRetentionDrop, bool) {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), retentionReceiptReadBound)
+	defer cancel()
+	var d AuditRetentionDrop
+	err := s.Pool.QueryRow(rctx, `SELECT partition_name, COALESCE(row_count, 0), COALESCE(seq_lo, 0), COALESCE(seq_hi, 0),
+			COALESCE(digest, ''), COALESCE(event_seq, 0)
+		FROM audit_chain_anchors WHERE kind = 'drop' AND partition_name = $1 AND digest = lower($2) AND actor = $3 ORDER BY id DESC LIMIT 1`,
+		partition, digest, actor).Scan(&d.Partition, &d.Rows, &d.SeqLo, &d.SeqHi, &d.Digest, &d.EventSeq)
+	if err != nil {
+		return AuditRetentionDrop{}, false
+	}
+	return d, true
+}
+
+// auditCallCommit commits withDBAuditRow's transaction. A test replaces it to lose the commit's answer.
+var auditCallCommit = func(ctx context.Context, tx pgx.Tx) error { return tx.Commit(ctx) }
 
 // withDBAuditRow runs fn, a call to a database function that may write its own audit row through
 // audit_append, in one transaction. fn returns the seq of the row it wrote, 0 for none; once the
@@ -159,8 +194,8 @@ func (s PG) withDBAuditRow(ctx context.Context, fn func(tx pgx.Tx) (seq int64, e
 			return err
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("store: commit audit-writing call: %w", err)
+	if err := auditCallCommit(ctx, tx); err != nil {
+		return fmt.Errorf("store: commit audit-writing call: %w: %w", errAuditCommitUnanswered, err)
 	}
 	if seq > 0 && s.SIEM != nil {
 		_ = s.SIEM.Emit(context.WithoutCancel(ctx), ev)
@@ -273,13 +308,24 @@ func (s PG) EnsureAuditPartitions(ctx context.Context, months int) (int, error) 
 	return n, nil
 }
 
-// partitionsAheadSQL is the month distance, in UTC, from the current month to the newest partition's
-// upper bound, less the one month the upper bound itself sits past.
+// partitionsAheadSQL is the month distance, in UTC, from the current month to the upper bound of the last
+// attached partition reached from the one holding now() with no gap, less the one month that upper bound
+// sits past. A manifest entry whose table is not attached (an incomplete restore) ends the run, and so does a
+// missing month, so a partition far ahead never hides a hole the audit writes would fall into.
 const partitionsAheadSQL = `
+	WITH RECURSIVE present AS (
+	    SELECT (e->>'lo')::timestamptz AS lo, (e->>'hi')::timestamptz AS hi
+	      FROM audit_partition_meta m, jsonb_array_elements(m.manifest) e
+	     WHERE e->>'name' IN (SELECT c.relname::text FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+	                           WHERE i.inhparent = 'audit_events'::regclass)),
+	run(hi) AS (
+	    SELECT p.hi FROM present p WHERE p.lo <= now() AND p.hi > now()
+	    UNION
+	    SELECT p.hi FROM present p JOIN run r ON p.lo = r.hi)
 	SELECT COALESCE((
 	    SELECT ((extract(year FROM hi AT TIME ZONE 'UTC') * 12 + extract(month FROM hi AT TIME ZONE 'UTC'))
 	          - (extract(year FROM now() AT TIME ZONE 'UTC') * 12 + extract(month FROM now() AT TIME ZONE 'UTC')) - 1)::int
-	      FROM (SELECT max((e->>'hi')::timestamptz) AS hi FROM audit_partition_meta m, jsonb_array_elements(m.manifest) e) x
+	      FROM (SELECT max(hi) AS hi FROM run) x
 	     WHERE hi IS NOT NULL), 0)`
 
 func (s PG) AuditPartitionsAhead(ctx context.Context) (int, error) {

@@ -60,6 +60,12 @@ func repoDevcontainerCacheKey(url, ref string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// errWorkspaceRefUnsupported refuses a workspace repository source that names a ref, for the repository's own
+// devcontainer. The image builder builds the default branch whatever ref is asked, so an image cached under that ref
+// was built from the default branch too: the refusal comes before the cache, and the run fails rather than run on the
+// convention image.
+var errWorkspaceRefUnsupported = errors.New("a devcontainer build can't use a branch, tag or commit yet: the image builder always builds the repository's default branch. Remove the ref from the workspace's repository source to build its default branch")
+
 // repoDevcontainerImageCaveats fires when the session's image comes from the
 // repo's OWN devcontainer (resolveWorkspaceImage's repo-own-devcontainer
 // lane, source="repo-devcontainer"), which is built AS-IS from the repo's
@@ -274,8 +280,7 @@ type imageResolveResult struct {
 	Image          string
 	OK, Superseded bool
 	Record         *types.ImageBuild
-	// BaseErr is why wrapping the workspace's chosen base image failed; set on that failure only, so a
-	// caller that must not substitute the convention image can tell it from the lanes that may fall back.
+	// BaseErr is a refusal the caller must not replace with the convention image: the workspace's chosen base image failed to wrap, or its repository source names a ref the image builder cannot build. Set on those failures only, so a caller can tell them from the lanes that may fall back.
 	BaseErr error
 	// ImageArches are a ready prewrapped base image's checked architectures; nil for any other image.
 	ImageArches []string
@@ -297,6 +302,13 @@ func (s *Server) prewrappedWorkspaceImage(ctx context.Context, ref string) image
 		return imageResolveResult{BaseErr: errPrewrappedNotRegistered}
 	}
 	return imageResolveResult{Image: pw.Image, OK: true, ImageArches: pw.Check.AcceptedArches}
+}
+
+// byoiWrapCached reports whether primary's cached image is the wrap of the same base ref (byoiHash), still
+// present, and built from opts' pin, so a launch reuses it instead of wrapping again.
+func (s *Server) byoiWrapCached(ctx context.Context, primary types.Workspace, byoiHash string, opts imageResolveOpts) bool {
+	return !opts.Refresh && primary.ImageRef != "" && primary.BuiltProfileHash == byoiHash && s.cachedImageStillPresent(ctx, primary.ImageRef) &&
+		s.wrapBuiltFromPin(ctx, primary, opts.Pinned)
 }
 
 // resolveWorkspaceImageWith is resolveWorkspaceImage with opts, and the full answer.
@@ -355,8 +367,7 @@ func (s *Server) resolveWorkspaceImageWith(ctx context.Context, runID uuid.UUID,
 		// to a different base ref) always busts the cache instead of reading a
 		// stale image built for a different source.
 		byoiHash := byoiCacheKey(b.Kind, b.Image)
-		if !opts.Refresh && primary.ImageRef != "" && primary.BuiltProfileHash == byoiHash && s.cachedImageStillPresent(ctx, primary.ImageRef) &&
-			s.wrapBuiltFromPin(ctx, primary, opts.Pinned) {
+		if s.byoiWrapCached(ctx, primary, byoiHash, opts) {
 			hit := map[string]any{"source": "base_image:" + b.Kind, "base": b.Image, "image": primary.ImageRef, "cache_hit": true}
 			s.addCacheHitFields(ctx, primary, hit)
 			buildAudit("success", hit)
@@ -405,6 +416,12 @@ func (s *Server) resolveWorkspaceImageWith(ctx context.Context, runID uuid.UUID,
 	// image unless the operator's devcontainer installs it — deliberate.
 	if url := repoOwnDevcontainerURL(primary, p); url != "" {
 		repoSrc := primary.Sources[0]
+		if repoSrc.Ref != "" {
+			// SECURITY: before the cache too, since an image cached under this ref was built from the default branch.
+			// BaseErr, so the launch fails the run instead of substituting the convention image.
+			buildAudit("failure", map[string]any{"source": "repo-devcontainer", "ref": repoSrc.Ref, "error": errWorkspaceRefUnsupported.Error()})
+			return imageResolveResult{BaseErr: errWorkspaceRefUnsupported}
+		}
 		// Cache per (repo URL, ref), the same fix as the byoi branch above:
 		// without it, this lane would rebuild the repo's OWN devcontainer on
 		// every session (a fixed tag, but no cache-hit check before building

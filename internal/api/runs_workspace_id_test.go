@@ -471,7 +471,7 @@ func TestResolveWorkspaceImage_RepoOwnDevcontainerWinsVerbatim(t *testing.T) {
 		srv := New(cfg)
 		ws := types.Workspace{
 			ID:      uuid.New(),
-			Sources: []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeRepo, Source: "https://github.com/acme/widgets", Ref: "main"}},
+			Sources: []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeRepo, Source: "https://github.com/acme/widgets"}},
 			Profile: mustJSON(profile),
 		}
 
@@ -727,7 +727,7 @@ func TestResolveWorkspaceImage_RepoDevcontainerCachesAcrossSessions(t *testing.T
 	srv := New(cfg)
 	ws := types.Workspace{
 		ID:      uuid.New(),
-		Sources: []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeRepo, Source: "https://github.com/acme/widgets", Ref: "main"}},
+		Sources: []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeRepo, Source: "https://github.com/acme/widgets"}},
 		Profile: mustJSON(profile),
 	}
 

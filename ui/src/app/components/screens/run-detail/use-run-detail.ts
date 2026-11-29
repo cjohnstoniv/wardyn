@@ -138,8 +138,8 @@ async function readDetail(id: string, prev: DetailRead | undefined, onTerminal: 
 // guess ("no kill record" before the rows landed is a claim, not a loading
 // state). Best-effort: a failed read leaves the last-good rows, and a failed
 // mint read is "couldn't read which credentials". `rows` is null until the
-// three ending reads have all answered once.
-type EndingRead = { rows: AuditEvent[] | null; confirm: AuditEvent[]; minted: AuditEvent[] | null };
+// three ending reads have all answered once; `confirmFailed` is whether this read's run.kill.confirm read failed.
+type EndingRead = { rows: AuditEvent[] | null; confirm: AuditEvent[]; confirmFailed: boolean; minted: AuditEvent[] | null };
 
 async function readEnding(id: string, prev: EndingRead | undefined): Promise<EndingRead> {
   const [done, kill, autostop, minted, confirm] = await Promise.allSettled([
@@ -159,6 +159,7 @@ async function readEnding(id: string, prev: EndingRead | undefined): Promise<End
         ? [done.value, kill.value, autostop.value, confirmRows].flat()
         : (prev?.rows ?? null),
     confirm: confirmRows,
+    confirmFailed: confirm.status === "rejected",
     minted: minted.status === "fulfilled" ? minted.value : null,
   };
 }
@@ -278,6 +279,8 @@ export function useRunDetail(id: string) {
   // #1487: this run's credential.mint rows. undefined = not fetched yet; null = the fetch failed. Joined
   // to `grants` for the kind and host by held-credentials.ts.
   const mintAudit = ending === undefined ? undefined : ending.minted;
+  // The last read of this run's run.kill.confirm rows failed: no row is then not proof that none exists.
+  const killConfirmReadFailed = ending?.confirmFailed ?? false;
   const status: "loading" | "error" | "ready" = d !== undefined ? "ready" : dq.isError && dq.error !== OTHER_RUN ? "error" : "loading";
   const loadMessage = status === "error" ? failureSentence(dq.error) : undefined;
   // ?tab= opens the page on that tab (the Runs list's Review button lands on Approvals).
@@ -434,6 +437,6 @@ export function useRunDetail(id: string) {
   return {
     run, grants, egress, approvals, approvalsRef, audit, auditGap, recordingAudit, recordingIndex, status, loadMessage, tab, setTab,
     recording, recState, recRefusal, setRecState, recKey, setRecKey, recordingDisabled,
-    load, terminal, pending, endingEvents, held, killAgain, outcomeReady, killConfirmWaitOver,
+    load, terminal, pending, endingEvents, held, killAgain, outcomeReady, killConfirmWaitOver, killConfirmReadFailed,
   };
 }

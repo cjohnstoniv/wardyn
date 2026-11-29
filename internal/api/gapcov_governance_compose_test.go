@@ -97,6 +97,44 @@ func TestGapCovPreviewNamesTheBoundProfile(t *testing.T) {
 	}
 }
 
+// portalNoteStore places nobody and owns no workspace.
+type portalNoteStore struct{ gapCovResolveStore }
+
+func (*portalNoteStore) ListWorkspaces(context.Context) ([]types.Workspace, error) { return nil, nil }
+
+// The preview says it leaves out portal pins when a subject is an issuer portal's person, and says nothing
+// for any other subject.
+func TestPreviewNotesPortalPinsOnlyForPortalPeople(t *testing.T) {
+	for name, c := range map[string]struct {
+		users []string
+		want  bool
+	}{
+		"portal person":          {[]string{"delegate:person:k1:abc"}, true},
+		"portal person with one": {[]string{"alice@corp.example", "Delegate:Person:k1:abc"}, true},
+		"ordinary subject":       {[]string{"alice@corp.example", "sub-1"}, false},
+		"no subject":             {nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := New(baseTestConfig(newHarness(t), &portalNoteStore{}))
+			body, err := json.Marshal(governancePreviewRequest{UserSubjects: c.users, UserType: "dev"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := do(t, srv, http.MethodPost, "/api/v1/governance/check", adminToken, string(body))
+			if w.Code != http.StatusOK {
+				t.Fatalf("POST = %d %s, want 200", w.Code, w.Body)
+			}
+			var got map[string]json.RawMessage
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if _, has := got["portal_pins_not_included"]; has != c.want {
+				t.Errorf("portal_pins_not_included present = %v, want %v: %s", has, c.want, w.Body)
+			}
+		})
+	}
+}
+
 // A composition nothing satisfies is a 403 naming the profile, never a 500 and never its detail.
 func TestGapCovWriteCeilingErrorPrefixedAnswersAnUnsatisfiableOverlay(t *testing.T) {
 	w := httptest.NewRecorder()

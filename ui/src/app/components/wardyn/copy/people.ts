@@ -32,6 +32,8 @@ export const PEOPLE_PAGE = {
   STATE_ACTIVE: "Active",
   STATE_DEACTIVATED: "Deactivated",
   STATE_NEVER: "Never signed in",
+  // A portal person the server has permanently purged: shown from the portals read, since a summary cannot say it.
+  STATE_PURGED: "Purged",
   // The row's "Holds" cell: only what the person holds, "—" for nothing.
   HOLDS: (p: { sessions: number; tokens: number; keys: number; credentials: number; running: number }) => {
     const parts = [
@@ -99,6 +101,8 @@ export const PEOPLE_PAGE = {
   CREDS_ERASE_CONFIRM: (p: string) => `Erase every credential ${p} has stored? This can't be undone.`,
   RUNS: "Runs",
   RUNNING_COUNT: (n: number) => `${n} running`,
-  RUNS_LINK: "View their runs",
+  // The link searches runs for the person's sign-in subject; the server's owner filter takes no principal.
+  RUNS_LINK: "Search runs for this person",
+  RUNS_LINK_HINT: "Finds runs whose title, task, repository or creator contains this person's sign-in subject, so it can list other people's runs too.",
   SETUP_LINK: "Manage people any time under People in the admin view.",
 } as const;

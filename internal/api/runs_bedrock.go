@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"crypto/fips140"
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
@@ -389,7 +390,9 @@ const awsSSOConfigEnvVar = runner.AWSProfileRecordEnv
 // since the generated config always uses an sso-session block, chosen so one
 // name derives both the config block and the cache file unambiguously).
 func awsSSOCacheFileName(sessionName string) string {
-	sum := sha1.Sum([]byte(sessionName))
+	var sum [sha1.Size]byte
+	// The AWS CLI's file name, not a protection: it must be SHA-1 in every mode, GODEBUG=fips140=only included.
+	fips140.WithoutEnforcement(func() { sum = sha1.Sum([]byte(sessionName)) })
 	return hex.EncodeToString(sum[:])
 }
 

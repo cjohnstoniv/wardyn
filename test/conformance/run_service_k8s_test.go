@@ -62,6 +62,7 @@ func testRunService(t *testing.T, r runner.Runner, agentImage string) {
 	if err != nil {
 		t.Fatalf("CreateSandbox: %v", err)
 	}
+	checkClass(t, cs, ns, suiteRuntimes(), spec, sb)
 	stopped := false
 	t.Cleanup(func() {
 		if !stopped {

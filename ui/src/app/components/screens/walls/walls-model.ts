@@ -24,6 +24,7 @@ import type {
   WallsTopology,
   WallsUnit,
 } from "../../../lib/api/walls-view";
+import { shortRevision } from "../../../lib/api/egress-candidate";
 import type { RunState } from "../../../lib/types/runs";
 import { relativeTime } from "../../../lib/format";
 import { runPath } from "../../wardyn/console-view";
@@ -208,6 +209,12 @@ const stripped = (cp: number): boolean =>
   cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f) || cp === 0x200e || cp === 0x200f || (cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2066 && cp <= 0x2069);
 
 const LABEL_MAX = 64;
+
+/** A recorded reason as drawn: the characters safeLabel strips are dropped, and it is never cut short. */
+const reasonText = (s: string): string =>
+  Array.from(String(s ?? ""))
+    .filter((ch) => !stripped(ch.codePointAt(0)!))
+    .join("");
 
 /** A server string made safe to show as React text: control and bidi characters stripped, capped at 64 characters.
  *  `idn` marks text a person should not read as a plain ASCII name: punycode, any non-ASCII character, or anything
@@ -423,7 +430,13 @@ export function buildRunModel(body: RunWalls): RunScene {
     const i = exitsIn.findIndex((e) => e.path === p.entry);
     const landing = i >= 0 ? { to: exits[i].to, via: exits[i].via } : { to: DOOR_ID };
     const tags = p.kind === "host" ? [] : [C.MAY_GO_HERE];
-    return { id: id(`path:${p.entry}`), kind: "path", tone: "cyan", label: l.text, idn: l.idn, source: SRC.paths, detail: [p.kind], tags, ...landing };
+    // The security projection alone carries the reasons recorded when the run started; the owner's has neither field.
+    const reasons = !p.reason_required
+      ? []
+      : p.reasons?.length
+        ? p.reasons.map((r) => C.PATH_REASON(LAYER_LABEL[r.layer] ?? r.layer, reasonText(r.reason)))
+        : [C.PATH_NO_REASON];
+    return { id: id(`path:${p.entry}`), kind: "path", tone: "cyan", label: l.text, idn: l.idn, source: SRC.paths, detail: [p.kind, ...reasons], tags, ...landing };
   });
 
   const grants = body.grants.map((g): SceneNode => {
@@ -645,6 +658,39 @@ export function applyFrame(scene: RunScene, frame: WallsFrame, nowMs: number): {
 }
 
 // ---- the list view
+
+/** A unit's candidate allowlist as the list shows it: its short revision and the facts of its current counts. */
+export interface CandidateCard {
+  unitId: string;
+  name: { text: string; idn: boolean };
+  revision: string;
+  /** All three counts are 0: nothing was allowed under this revision yet. */
+  none: boolean;
+  facts: { label: string; value: string; sub: string }[];
+}
+
+const countText = (n: number): string => n.toLocaleString("en-US");
+
+/** The units that carry a candidate allowlist, in topology order. Brokered requests are counted apart from the
+ *  checked ones, so a unit whose traffic is all brokered never reads as nothing seen. */
+export function candidateCards(topo: WallsTopology): CandidateCard[] {
+  return topo.units.flatMap((u): CandidateCard[] => {
+    const c = u.candidate;
+    if (!c) return [];
+    const checked = num(c.listed) + num(c.would_deny);
+    const brokered = num(c.brokered);
+    const facts: CandidateCard["facts"] = [];
+    if (checked) {
+      facts.push({
+        label: C.CANDIDATE_CHECKED_LABEL,
+        value: C.CANDIDATE_CHECKED(num(c.would_deny), checked),
+        sub: C.CANDIDATE_CHECKED_SUB(countText(num(c.listed)), countText(num(c.would_deny))),
+      });
+    }
+    if (brokered) facts.push({ label: C.CANDIDATE_BROKERED_LABEL, value: C.CANDIDATE_BROKERED(brokered), sub: C.CANDIDATE_BROKERED_SUB });
+    return [{ unitId: u.id, name: safeLabel(u.name), revision: shortRevision(c.revision), none: !checked && !brokered, facts }];
+  });
+}
 
 function countCell(key: ListColumn, tone: Tone, c: WallsAnyCounters | undefined, field: string): ListCell {
   if (!c) return { key, text: C.NO_VALUE, tone };

@@ -54,7 +54,7 @@ const (
 
 	hostCallHeldPrefix   = "Wardyn did not send this request: "
 	hostCallWaitingText  = hostCallHeldPrefix + "a host rule holds %s %s on %s until a person decides (approval %s). Send it again once it is approved."
-	hostCallDeclinedText = hostCallHeldPrefix + "a person declined %s %s on %s, so this proxy refuses it for the rest of the run."
+	hostCallDeclinedText = hostCallHeldPrefix + "a person declined %s %s on %s, so this proxy refuses it while it runs; a replaced proxy can ask again."
 	hostCallDeclinedOnce = hostCallHeldPrefix + "a person declined %s %s on %s for this request only. Send it again to ask again."
 	hostCallClosedText   = hostCallHeldPrefix + "its approval closed without a decision. Send it again to ask again."
 	hostCallNoAskText    = hostCallHeldPrefix + "Wardyn could not ask a person about it. Send it again to ask again."
@@ -239,10 +239,10 @@ func (p *Proxy) askHostCall(ctx context.Context, scope types.HostCallScope) (uui
 //
 // A yes, kept for the run or spent once, is sent only when the key holds no no for the run and every other
 // undecided approval of the call was read just before (readOthers); one that could not be read keeps the
-// request waiting to the next tick. A yes for the run (decision_scope run, or none) is kept for the run. Any other yes is spent by the one
-// waiting request that claims it (mcpCalls.claim), never kept, so admitKept never passes a request on it; a
-// request that loses the claim asks again in what is left of its window. A no decided once is spent the
-// same way and refuses the requests waiting on it; any other no is kept for the run.
+// request waiting to the next tick. A yes for the run (decision_scope run, or none) is kept for the run. Any
+// other yes is spent by the one waiting request that claims it (mcpCalls.claimAs), never kept, so admitKept
+// never passes a request on it; a request that loses the claim asks again in what is left of its window. A no
+// decided once is spent the same way and refuses the requests waiting on it; any other no is kept for the run.
 func (p *Proxy) pollHostCall(ctx context.Context, r *http.Request, host string, port int, scope types.HostCallScope,
 	id uuid.UUID, declined func(uuid.UUID, string) *hostHoldAnswer) (bool, *hostHoldAnswer) {
 	key := scope.CallSHA256
@@ -311,11 +311,13 @@ func (p *Proxy) pollHostCall(ctx context.Context, r *http.Request, host string, 
 	}
 }
 
-// releaseHostCall writes the allow row of a held request approval id lets through, and reports true.
+// releaseHostCall writes the allow row of a held request approval id lets through, and reports true. The
+// request was held only after the host check allowed its host, so the row carries that host's candidate verdict.
 func (p *Proxy) releaseHostCall(r *http.Request, host string, port int, id uuid.UUID) bool {
 	if p.sink != nil {
 		log := decisionLog(p.reqOf(r, host, port), egress.Allow, ruleSourceHostRuleApprovalApproved)
 		log.ApprovalID = &id
+		p.markCandidate(&log, host, port)
 		p.sink.emit(log)
 	}
 	return true

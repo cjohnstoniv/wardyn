@@ -52,7 +52,7 @@ const (
 
 	kubeCallHeldPrefix   = "Wardyn did not send this Kubernetes change: "
 	kubeCallWaitingText  = kubeCallHeldPrefix + "it is waiting for a person's yes (approval %s). Run the same command again once it is approved; a different change asks again."
-	kubeCallDeclinedText = kubeCallHeldPrefix + "a person declined it. The same change is refused for the rest of the run; a different change asks again."
+	kubeCallDeclinedText = kubeCallHeldPrefix + "a person declined it. This proxy refuses the same change while it runs; a different change asks again."
 	kubeCallClosedText   = kubeCallHeldPrefix + "its approval closed without a decision. Run the command again to ask again."
 	kubeCallNoAskText    = kubeCallHeldPrefix + "Wardyn could not ask a person about it. Run the command again to ask again."
 	kubeCallRefusedText  = kubeCallHeldPrefix + "the control plane refused the request for a person's approval (%d)."

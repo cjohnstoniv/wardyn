@@ -716,8 +716,9 @@ func (s *Server) resolveCreateRunImage(ctx context.Context, req createRunRequest
 				origin = types.ImageOriginWorkspace // built from the workspace itself, not a base image it names
 			}
 		} else if res.BaseErr != nil {
-			// The chosen base image failed to wrap (the builder is wired): the same fail-closed answer as
-			// the workspace_id door, not the convention image under a 201. The resolver already wrote the one
+			// The chosen base image failed to wrap, or the workspace's repository source names a ref the image builder
+			// cannot build (the builder is wired): the same fail-closed answer as the workspace_id door, not the
+			// convention image under a 201. The resolver already wrote the one
 			// run.build failure row, so only the run is failed here.
 			failCtx, cancel := context.WithTimeout(ctx, killCascadeTimeout)
 			defer cancel()

@@ -10,6 +10,7 @@ it honest, tokens for a person who never signs in, and the portals that act for 
 | Automation that acts as you | [A per-user token](#per-user-api-tokens-stop-sharing-the-admin-token) |
 | Automation under its own name | [A service identity](#service-identities) |
 | A caller of a run's inbound port | [An inbound token](#inbound-tokens) |
+| Your own agent, to run the assistant's read-only tools | [An assistant token](#assistant-tokens) |
 | A machine with a token from its own organization's identity provider | [Inbound federation](inbound-federation.md) |
 | The CLI signed in as you | [`wardyn login`](#cli-sign-in-wardyn-login) |
 | A portal acting for a group | [A delegated token](#delegated-run-management-portals) |
@@ -176,6 +177,15 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/jso
 - Revoking a person's sessions revokes their inbound tokens with the rest. Changing a service identity's sponsor revokes its tokens, inbound ones included. Deleting a trust, or turning [inbound federation](inbound-federation.md) off, revokes the tokens exchanged under it.
 - The token never reaches the sandbox, which sees the caller as `X-Wardyn-Caller`. Wardyn does not bind it to a network.
 
+## Assistant tokens
+
+- An **assistant token** is a `wdn_` token of kind `assistant`. It lets your own agent list and run the assistant's read-only tools as you and read whether the assistant is available to you, and reaches nothing else. [The assistant](../ASSISTANT.md#your-own-agent) says how it is used.
+- It is minted with `POST /api/v1/me/tokens` and `{"kind":"assistant"}` from a signed-in console session, or from the console's token dialog, where it is the third kind. The service identity door does not take it, and a request made with another token, or from the CLI, cannot mint one.
+- It is minted only while the assistant is on for you. It lives 7 days when no lifetime is asked for, at most 30 days, or `WARDYN_API_TOKEN_MAX_TTL` when that is lower.
+- It reaches `GET /api/v1/assistant/tools`, `POST /api/v1/assistant/tools/{name}` and `GET /api/v1/me/assistant`. Any other route, a tool name that is not lower-case letters, digits, `_` and `-`, and a percent-encoded path answer `403` `assistant_scope`.
+- `wardyn assistant` reads the token from `--token` or `WARDYN_ASSISTANT_TOKEN` only, never from your sign-in or an admin token.
+- It counts toward the cap of `20` live tokens per principal.
+
 ## CLI sign-in (`wardyn login`)
 
 Off unless the operator sets `WARDYN_CLI_SIGN_IN=true`; it needs SSO. The CLI half: `wardyn login`, `whoami`, `logout`;
@@ -190,7 +200,7 @@ a new login ends the last.
 - **Lifetimes.** A session lasts 30 days (`WARDYN_CLI_SESSION_TTL`, 1 hour to 90 days) and ends after 7 days
   without a renewal (`WARDYN_CLI_SESSION_IDLE`). One kept in a file lasts at most 7 days, and
   `WARDYN_CLI_FILE_STORE=false` refuses the file. The access token lasts 1 hour, or `WARDYN_API_TOKEN_MAX_TTL` when
-  that is shorter.
+  that is shorter, and never past the sign-in's idle end.
 - **Every renewal re-checks.** A revoke, a sessions cut, deactivation, a stale role stamp and a lost `api_token`
   feature each refuse it, so a role or feature change reaches the CLI within the hour. Each renewal rotates the
   secret; an old secret presented again ends the session (`cli.session.reuse_detected`).
@@ -199,8 +209,8 @@ a new login ends the last.
   leaves the person's personal API tokens and SSH keys working; `session.revoke` counts `cli_sessions_ended`.
   The CLI then says why only when the sign-in was signed out, reached its lifetime or went unused past its idle
   lifetime; every other end reads the same.
-- **Admins.** An admin's CLI acts as role `user`. `wardyn login --admin` asks for a fresh approval and gives a 1-hour
-  `cli_admin` token with the real role, never renewed, which ends with the session.
+- **Admins.** An admin's CLI acts as role `user`. `wardyn login --admin` asks for a fresh approval and gives a
+  `cli_admin` token with the real role that lasts 1 hour at most and never past the sign-in's idle end, is never renewed, and ends with the session.
 - **No browser.** `WARDYN_CLI_PASTE_SIGN_IN=true` lets the person paste a code back instead; the code lasts 5
   minutes and the request 10. Off by default, because a pasted code is easier to phish.
 - CLI tokens count toward the 20 live tokens per person and show in `GET /me/tokens` as `CLI: <computer>`.
@@ -311,7 +321,7 @@ Both replace a token an admin created for someone else, and nothing that works t
 - **The invitation holds no secret.**
   - Only the target, signed in as themselves, can claim it, so a forwarded link reaches nothing.
   - Anyone else who is signed in, an admin included, gets `404` `invitation_not_found`, the answer for a missing id.
-  - The target's own claim of a dead invitation is `409` `invitation_not_pending`, with its `state`.
+  - The target's own claim of a dead invitation is `409` `invitation_not_pending`, with its `state` when it could be read.
   - The target's own `wdn_` token may list their pending invitations (`GET /me/invitations`); only a signed-in claim mints.
 - **A claim is a self-mint.**
   - The token carries the claimer's own role, user type and groups, exactly as `POST /me/tokens` does, and has no `minted_by`.
@@ -574,12 +584,13 @@ actor_token_type=urn:ietf:params:oauth:token-type:access_token     (required wit
 
 - The pin is the person's place to run. Through that portal, the pin unit and every unit under it are their contexts, at the `user` role, with no membership needed.
 - With no `run_in`, a run lands in the pin unit, unless the person holds a home membership in the pin unit or a unit under it, which wins. A membership outside the pin is never picked by default. A workspace the run attaches can move it to the workspace's unit, as for a member.
-- A strict workspace, or an organisation component with a unit pin, still needs a membership of the person's own in that unit or a unit under it. The portal's pin does not satisfy it: without one, the launch answers 403 `workspace_unit_not_yours` or `component_unit_pinned`. A run that needs one keeps needing it, judged against the resource as it stands now: without it, an extension, resume or revive is refused `unit_membership_gone`. So is a run the pin alone keeps whose attached workspace has since been deleted.
+- A strict workspace, or an organisation component with a unit pin, still needs a membership of the person's own in that unit or a unit under it. The portal's pin does not satisfy it: without one, the launch answers 403 `workspace_unit_not_yours` or `component_unit_pinned`. A run that needs one keeps needing it, judged against the resource as it stands now: without a membership in the resource's unit or a unit under it, an extension, lease renewal, resume, revive or admin restart is refused `unit_membership_gone` and a move to another runner `move_destination_refused`, even when the person keeps one in a unit above it. A recorded workspace that has been deleted refuses a run the same way (start a new run without it), and a deleted organisation component is refused `component_gone`.
 - `run_in` may name the pin unit or any unit under it. A unit outside the pin answers 403 `unit_not_a_context`, or 403 `portal_unit_scope` when the person holds a membership there.
 - The unit's walls and the restrictions that cover the person apply as they do for a member.
 - While the portal stays registered, its grant can extend, end, kill and attach to such a run, which resumes a paused one. A revoked portal's grant reaches nothing.
 - A revive or an admin restart is not a portal action. When an operator revives or restarts a run outside the Default unit, Wardyn checks that its owner still holds the unit: through the pin of the live portal that started it, or else through a membership. A run in the Default unit needs neither.
 - This holds for an issuer portal's own people only. A console portal and a console sign-in take their contexts from memberships alone.
+- `POST /governance/check` checks memberships only. For a portal's person it does not show the pin unit they run in, and its answer carries `portal_pins_not_included: true` to say so.
 
 **Exchange.** `POST /api/v1/token`, with the portal's id and `wdi_` credential as HTTP Basic, as above.
 
@@ -595,6 +606,7 @@ actor_token_type=urn:ietf:params:oauth:token-type:access_token     (required wit
 | The admission rule changed mid-exchange | 503 `temporarily_unavailable` | `portal_admission_changed` |
 | Identity deactivated or purged, or the session revoked | 400 `invalid_grant`, nothing minted | `identity_deactivated`, `session_revoked` |
 | A read failed | 503 `temporarily_unavailable` | `failure` row: the reply's code, `cause` names the step |
+| The grant ended before the reply | 503 `temporarily_unavailable` | `failure` row: `cause` is `grant_reply`, with the `grant` the `success` row named |
 | The sign-in record write failed | 503 `temporarily_unavailable` | `failure` row: `cause` is `sign_in_record_write` |
 | The identity or grant write failed unexpectedly | 500 `server_error` | `failure` row: `cause` is `issue_portal_identity` or `mint_portal_grant` |
 

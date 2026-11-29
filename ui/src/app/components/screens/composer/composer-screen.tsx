@@ -9,7 +9,7 @@
 import * as React from "react";
 import { Loader2, Sparkles } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { assistant, type AssistantAvailability as AvailabilityAnswer, type AssistantPreview, type AssistantSessionView, type AssistantTarget } from "../../../lib/api/assistant";
+import { assistant, type AssistantAvailability as AvailabilityAnswer, type AssistantConfirmedView, type AssistantPreview, type AssistantSessionView, type AssistantTarget } from "../../../lib/api/assistant";
 import { HttpError } from "../../../lib/api/core";
 import { composerPurpose, composerTarget } from "../../../lib/composer-url";
 import { getErrorMessage } from "../../../lib/format";
@@ -21,7 +21,8 @@ import { Chip } from "../../wardyn/primitives";
 import { usePrincipal } from "../../wardyn/operator-context";
 import { ComposerChat } from "./composer-chat";
 import { ComposerDraftPanel, draftEditable, draftLines } from "./composer-draft-panel";
-import { afterEdits, onEditsEnded, releaseEdits } from "./editor/edit-queue";
+import { afterEdits, flushEdits, onEditsEnded, releaseEdits } from "./editor/edit-queue";
+import { RepoConfirm, RepoPicker, repoSessionRequest, type RepoPick } from "./editor/repo-confirm";
 import { carryKept, releaseKept } from "./editor/run-editor";
 import { PhoneDraftBar, PhoneDraftSheet, useIsPhone } from "./composer-phone";
 import { ComposerPreview, kindLabel } from "./composer-preview";
@@ -68,8 +69,10 @@ type Phase =
   | { name: "loading" }
   | { name: "unavailable"; why: Unavailable }
   | { name: "failed"; message: string }
-  | { name: "preview"; preview: AssistantPreview; changed: boolean; busy: boolean; error: string | null; live: string | null }
-  | { name: "session"; session: AssistantSessionView };
+  // `pick` is the repository the last Start named, so a takeover asks for the same one.
+  | { name: "preview"; preview: AssistantPreview; changed: boolean; busy: boolean; error: string | null; live: string | null; pick?: RepoPick }
+  // `previewDigest` is the digest of the preview the Start was made from, which Send files names.
+  | { name: "session"; session: AssistantSessionView; previewDigest: string };
 
 export function ComposerScreen() {
   const location = useLocation();
@@ -146,14 +149,15 @@ export function ComposerScreen() {
     if (owed) void s.end();
   }, []);
 
+  // `error` is said above the preview: a refused Send files returns here with the server's sentence.
   const loadPreview = React.useCallback(
-    async (changed: boolean) => {
+    async (changed: boolean, error: string | null = null) => {
       const mine = gen.current;
       try {
         const preview = await assistant.postPreview(purpose, target);
         if (gen.current !== mine) return;
         setLetters(preview.letters ?? {});
-        setPhase({ name: "preview", preview, changed, busy: false, error: null, live: null });
+        setPhase({ name: "preview", preview, changed, busy: false, error, live: null });
       } catch (e) {
         if (gen.current !== mine) return;
         const why = unavailableFrom(e, target);
@@ -211,72 +215,81 @@ export function ComposerScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.search]);
 
-  // `takeOver` is the live session a stale answer named, sent only when the person chose to end it and start.
-  const start = async (takeOver?: string) => {
+  // Puts a session the server made on screen and reads its events from its start: a Start's, or the one a confirm of
+  // build files answered with in place of the fetching one. One made after the person left belongs to nobody, so it
+  // ends; a null `mine` says that outright. `fallback` is the letters to show when the answer carries none.
+  const attach = (session: AssistantSessionView, mine: number | null, previewDigest: string, fallback: Readonly<Record<string, string>>) => {
+    let closeReads: () => void = () => undefined;
+    const s = new SessionLifecycle<EndedWhy>(session.id, {
+      retire: () => releaseEdits(session.id),
+      stopReads: () => closeReads(),
+      changed: lifecycleChanged,
+      askEnd: () => assistant.endSession(session.id),
+    });
+    if (mine === null || gen.current !== mine) {
+      // The person left, or the address changed, while the session was being made: nobody owns it, so it ends.
+      s.signal("left");
+      void s.end();
+      releaseKept(session.id);
+      return;
+    }
+    current.current = s;
+    made.current.add(session.id);
+    lastMade.current = session.id;
+    // A session that took over from another (Try again) keeps what the person accepted and edited.
+    const from = takesOver.current;
+    takesOver.current = null;
+    if (from) {
+      carryKept(from, session.id);
+      // What is carried has moved, so the session taken over keeps nothing here, and a retry chain no ids or clocks.
+      releaseKept(from);
+      made.current.delete(from);
+    }
+    setLetters(session.letters ?? fallback);
+    setPhase({ name: "session", session, previewDigest });
+    const read = (after: number) => {
+      closeReads = openComposerStream({
+        sessionId: session.id,
+        after,
+        onEvents: (events) => setFold((f) => foldEvents(f, events)),
+        onEnding: () => s.signal("ended"),
+        onEnded: () => s.signal("drained"),
+        onLetters: (l) => Object.keys(l ?? {}).length > 0 && setLetters(l),
+        onFailed: (e, at) => {
+          if (isTerminalAnswer(e)) {
+            s.signal("ended", whyOf(e));
+            s.signal("drained");
+          } else if (current.current === s) {
+            // Without its reads the chat, or the starting view, would wait for updates that never come.
+            const reconnect = () => {
+              setStreamFailed(null);
+              if (s.life !== "over") read(at);
+            };
+            setStreamFailed({ message: getErrorMessage(e), reconnect });
+          }
+        },
+      });
+    };
+    read(0);
+  };
+
+  // `takeOver` is the live session a stale answer named, sent only when the person chose to end it and start. `pick` is
+  // a repository draft's workspace and repository: the server fetches its build files before the assistant starts.
+  const start = async (takeOver?: string, pick?: RepoPick) => {
     if (phase.name !== "preview" || phase.busy) return;
     const { preview } = phase;
+    const was = { ...phase, pick };
     const mine = gen.current;
-    setPhase({ ...phase, busy: true, error: null, live: null });
+    setPhase({ ...was, busy: true, error: null, live: null });
     try {
-      const session = await assistant.createSession({ purpose, target, preview_digest: preview.digest, expected_previous: takeOver ?? lastMade.current ?? "" });
-      let closeReads: () => void = () => undefined;
-      const s = new SessionLifecycle<EndedWhy>(session.id, {
-        retire: () => releaseEdits(session.id),
-        stopReads: () => closeReads(),
-        changed: lifecycleChanged,
-        askEnd: () => assistant.endSession(session.id),
-      });
-      if (gen.current !== mine) {
-        // The person left, or the address changed, while the session was being made: nobody owns it, so it ends.
-        s.signal("left");
-        void s.end();
-        releaseKept(session.id);
-        return;
-      }
-      current.current = s;
-      made.current.add(session.id);
-      lastMade.current = session.id;
-      // A session that took over from another (Try again) keeps what the person accepted and edited.
-      const from = takesOver.current;
-      takesOver.current = null;
-      if (from) {
-        carryKept(from, session.id);
-        // What is carried has moved, so the session taken over keeps nothing here, and a retry chain no ids or clocks.
-        releaseKept(from);
-        made.current.delete(from);
-      }
-      setLetters(session.letters ?? preview.letters ?? {});
-      setPhase({ name: "session", session });
-      const read = (after: number) => {
-        closeReads = openComposerStream({
-          sessionId: session.id,
-          after,
-          onEvents: (events) => setFold((f) => foldEvents(f, events)),
-          onEnding: () => s.signal("ended"),
-          onEnded: () => s.signal("drained"),
-          onLetters: (l) => Object.keys(l ?? {}).length > 0 && setLetters(l),
-          onFailed: (e, at) => {
-            if (isTerminalAnswer(e)) {
-              s.signal("ended", whyOf(e));
-              s.signal("drained");
-            } else if (current.current === s) {
-              // Without its reads the chat, or the starting view, would wait for updates that never come.
-              const reconnect = () => {
-                setStreamFailed(null);
-                if (s.life !== "over") read(at);
-              };
-              setStreamFailed({ message: getErrorMessage(e), reconnect });
-            }
-          },
-        });
-      };
-      read(0);
+      const base = { purpose, target, preview_digest: preview.digest, expected_previous: takeOver ?? lastMade.current ?? "" };
+      attach(await assistant.createSession(pick ? repoSessionRequest(base, pick) : base), mine, preview.digest, preview.letters ?? {});
     } catch (e) {
       if (gen.current !== mine) return;
       if (e instanceof HttpError && e.reason === "assistant_session_start_stale") {
         // Another session is live: nothing was ended and nothing is asked again on its own. Start retries as before;
         // a named live session is taken over only by the person's own choice.
-        setPhase({ ...phase, busy: false, error: getErrorMessage(e), live: e.liveSessionId ?? null });
+        setPhase({ ...was, busy: false, error: getErrorMessage(e), live: e.liveSessionId ?? null });
         return;
       }
       if (e instanceof HttpError && e.reason === "assistant_preview_stale") {
@@ -286,8 +299,45 @@ export function ComposerScreen() {
       }
       const why = unavailableFrom(e, target);
       if (why) setPhase({ name: "unavailable", why });
-      else setPhase({ ...phase, busy: false, error: getErrorMessage(e), live: null });
+      else setPhase({ ...was, busy: false, error: getErrorMessage(e), live: null });
     }
+  };
+
+  // Send files was taken for the fetching session `from`. The answer is the session that now starts: the same one, or
+  // a new one that replaced it, which the server has ended. That one is let go with nothing to end, and the new one is
+  // read from its start, keeping what the person accepted and the chat, as a Try again does. An answer that comes after
+  // the screen let `from` go belongs to nobody.
+  const filesSent = (from: string, confirmed: AssistantConfirmedView) => {
+    const s = current.current;
+    if (!s || s.id !== from) {
+      // Nobody reads a new session it names, so it ends as a Start's does once the person has left: asked until taken.
+      if (confirmed.id !== from) attach(confirmed, null, confirmed.preview_digest, letters);
+      return;
+    }
+    if (confirmed.id === from) {
+      setPhase((p) => (p.name === "session" && p.session.id === from ? { ...p, session: confirmed } : p));
+      // A draft Try again carried in was refused while the files waited (409 assistant_build_files_pending): it goes now.
+      void flushEdits(from);
+      return;
+    }
+    current.current = null;
+    s.signal("left");
+    takesOver.current = from;
+    setFold((f) => ({ ...EMPTY_COMPOSER, gen: f.gen + 1, proposal: f.proposal, items: f.items, turns: f.turns }));
+    setStreamFailed(null);
+    attach(confirmed, gen.current, confirmed.preview_digest, letters);
+  };
+
+  // Any other refusal of Send files: the fetching session is let go, and the entry shows again with the server's sentence.
+  // The next Start carries what the person accepted, as a Try again does.
+  const filesReturned = (from: string, message: string) => {
+    if (current.current?.id !== from) return;
+    takesOver.current = from;
+    letGo();
+    // The next session's seqs start at 1 again and these files wait no longer: the fold keeps only what was carried in.
+    setFold((f) => ({ ...EMPTY_COMPOSER, gen: f.gen + 1, proposal: f.proposal, items: f.items, turns: f.turns }));
+    setStreamFailed(null);
+    void loadPreview(false, message);
   };
 
   const send = async (text: string) => {
@@ -386,7 +436,7 @@ export function ComposerScreen() {
     const { why } = phase;
     body = <AssistantAvailability state={why.state} providerId={why.providerId} providerName={why.providerName} kindLabel={why.kindLabel} onRetry={() => void begin(EMPTY_COMPOSER)} />;
   } else if (phase.name === "preview") {
-    const live = phase.live;
+    const { live, pick } = phase;
     body = (
       <>
         <ComposerPreview
@@ -399,11 +449,13 @@ export function ComposerScreen() {
         />
         {live && (
           <div>
-            <Button type="button" variant="outline" disabled={phase.busy} onClick={() => void start(live)}>
+            <Button type="button" variant="outline" disabled={phase.busy} onClick={() => void start(live, pick)}>
               {T.TAKE_OVER}
             </Button>
           </div>
         )}
+        {/* A new draft may start from a repository: the server fetches its build files, and the person confirms them. */}
+        {purpose === "compose" && <RepoPicker busy={phase.busy} onFetch={(p) => void start(undefined, p)} />}
       </>
     );
   } else {
@@ -423,10 +475,23 @@ export function ComposerScreen() {
           : life && !life.writable && !fold.providerError
             ? "ended"
             : null;
-    if (!ready && ending === null && !fold.providerError && !fold.items.length) {
+    if (!ready && ending === null && !fold.providerError && (session.state === "fetching" || !fold.items.length)) {
       body = (
         <>
           <ComposerStarting provider={session.provider} runId={session.run_id} fetching={session.state === "fetching"} />
+          {session.state === "fetching" && fold.buildFiles && (
+            <RepoConfirm
+              key={session.id}
+              sessionId={session.id}
+              provider={`${session.provider} · ${session.model}`}
+              files={fold.buildFiles}
+              previewDigest={phase.previewDigest}
+              purpose={purpose}
+              target={target}
+              onSent={(confirmed) => filesSent(session.id, confirmed)}
+              onReturn={(message) => filesReturned(session.id, message)}
+            />
+          )}
           {endAlert}
           {readsAlert}
         </>

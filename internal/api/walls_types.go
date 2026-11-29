@@ -108,6 +108,19 @@ type WallsUnit struct {
 	Runs  *WallsUnitRuns `json:"runs,omitempty"`
 	// Egress is the unit's counters: *WallsCounters for the security tier and *WallsUnitCounters for a unit admin.
 	Egress any `json:"egress,omitempty"`
+	// Candidate is how the allowed requests of the unit's runs fared against the unit's current candidate allowlist
+	// (governance_egress_candidate.go): only rows checked against that revision count. Absent when the unit has none.
+	Candidate *WallsUnitCandidate `json:"candidate,omitempty"`
+}
+
+// WallsUnitCandidate is the counts of a candidate allowlist's verdicts: Listed and WouldDeny are the requests the
+// host check allowed that the list does and does not match, Brokered the ones a Wardyn broker allowed on a route
+// the host allowlist does not decide. A security caller's counts are weighted, a unit admin's are one per row.
+type WallsUnitCandidate struct {
+	Revision  string `json:"revision"`
+	Listed    int64  `json:"listed"`
+	WouldDeny int64  `json:"would_deny"`
+	Brokered  int64  `json:"brokered"`
 }
 
 // WallsSubject is one membership's subject (types.GovernanceMembership): a person or a group.
@@ -285,6 +298,18 @@ type RunWallsLayer struct {
 type RunWallsPath struct {
 	Entry string `json:"entry"` // an allowed_domains entry as written, or "*" for allow-all
 	Kind  string `json:"kind"`  // "host", "wildcard" (a *. entry) or "allow_all"
+	// ReasonRequired and Reasons are, in the security projection only, whether the entry needed a written reason when
+	// the run started and each governance layer's reason for it then (run.policy.resolve's domain_reasons). Both are
+	// absent for the owner, for a run recorded before reasons existed, and for an entry that record does not cover.
+	ReasonRequired bool                 `json:"reason_required,omitempty"`
+	Reasons        []RunWallsPathReason `json:"reasons,omitempty"`
+}
+
+// RunWallsPathReason is one governance layer's recorded reason for a path's entry.
+type RunWallsPathReason struct {
+	Layer  string     `json:"layer"`             // "boundary" or "unit"
+	UnitID *uuid.UUID `json:"unit_id,omitempty"` // the unit, for a unit layer
+	Reason string     `json:"reason"`
 }
 
 // RunWallsStruck is one entry the run's policy removed or denied, with the explain cause and, when the re-fold

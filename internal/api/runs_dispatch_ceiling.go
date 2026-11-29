@@ -123,6 +123,8 @@ type dispatchCeiling struct {
 	// modelLimit is the assigned profile's effective allowed_models list and the profile that set it
 	// (run_allowed_models.go); the zero value, no limit, for an operator and a member with no profile.
 	modelLimit allowedModelsLimit
+	// reasonLayers are the governance layers' stored domain reasons, for run.policy.resolve (dispatchDomainReasons).
+	reasonLayers []domainReasonLayer
 }
 
 // ceilingForDispatch is the ONE translation from a resolved ceiling into the
@@ -150,7 +152,7 @@ func ceilingForDispatch(c governanceCeiling, ado adoEntraGrade, bedrock bedrockC
 	standing := adoStandingFor(c)
 	if c.Unit == nil {
 		return dispatchCeiling{resolved: true, adoEntra: ado, bedrock: bedrock, adoStanding: standing,
-			recording: c.Spec.Recording, recordingBound: !c.Operator}
+			recording: c.Spec.Recording, recordingBound: !c.Operator, reasonLayers: domainReasonLayersOf(c)}
 	}
 	return dispatchCeiling{
 		resolved: true, deny: c.Spec.DeniedDomains, profile: c.Unit.Name, denyPlacements: c.Limits.DenyPlacements,
@@ -159,7 +161,7 @@ func ceilingForDispatch(c governanceCeiling, ado adoEntraGrade, bedrock bedrockC
 		maxMemoryMiB: memberBound(c.Limits.MaxMemoryMiB, c.memberSize().MemoryMiB), adoEntra: ado, bedrock: bedrock, adoStanding: standing,
 		agentGuardrailLocks: c.Limits.AutonomyRubric != nil && c.Limits.AutonomyRubric.AgentGuardrailLocks,
 		recording:           c.Spec.Recording, recordingBound: !c.Operator,
-		modelLimit: modelLimitOf(c),
+		modelLimit: modelLimitOf(c), reasonLayers: domainReasonLayersOf(c),
 	}
 }
 
@@ -190,6 +192,8 @@ type effectivePolicyDatum struct {
 	// HostMarks is which allowed hosts the run's proxy opens (run_host_marks.go). Nil on an envelope
 	// recorded before it existed, which means unknown.
 	HostMarks *hostMarks `json:"host_marks,omitempty"`
+	dispatchEgressCandidateField
+	dispatchDomainReasonsField
 }
 
 // applyEphemeralDisk is where the org and profile maximums bind a run's ephemeral scratch size at
@@ -989,12 +993,4 @@ func narrowCeilingBedrockLane(w withholding, llm *llmTransport, mitmHosts *[]str
 		*injections = kept
 	}
 	return []string{bedrockCeilingLane}, droppedInjection
-}
-
-// nonNilStrings returns s, or an empty slice for nil, so it marshals as [].
-func nonNilStrings(s []string) []string {
-	if s == nil {
-		return []string{}
-	}
-	return s
 }

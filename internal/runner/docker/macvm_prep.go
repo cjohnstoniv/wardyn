@@ -7,6 +7,7 @@ package docker
 
 import (
 	"context"
+	"crypto/fips140"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -44,7 +45,10 @@ const componentMacPrep = "macos-prep"
 
 // macPrepID names the Docker objects of the stage-2 network of the job holding ledger entry entryID.
 func macPrepID(entryID string) uuid.UUID {
-	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("wardyn-macos-prep:"+entryID))
+	var id uuid.UUID
+	// A name, not a protection: the same name in every mode, so a sweep after a restart into fips140=only still finds a crash's leftovers.
+	fips140.WithoutEnforcement(func() { id = uuid.NewSHA1(uuid.NameSpaceOID, []byte("wardyn-macos-prep:"+entryID)) })
+	return id
 }
 
 // StartMacPrepNet brings up the stage-2 network of a prepare or a tools update (design 3.6): an internal

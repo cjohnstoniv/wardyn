@@ -224,7 +224,7 @@ func (s *Server) auditRowsFor(r *http.Request, scope *uuid.UUID) func([]types.Au
 		if evs, err = refs.events(evs); err != nil {
 			return nil, err
 		}
-		return withoutHostDetail(withoutNodeRecordSource(evs)), nil
+		return withoutGovernanceDetail(withoutHostDetail(withoutNodeRecordSource(evs))), nil
 	}
 }
 

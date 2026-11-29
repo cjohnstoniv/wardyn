@@ -37,7 +37,8 @@ import { runs as runsApi } from "../../lib/api/runs";
 import { approvals as approvalsApi } from "../../lib/api/approvals";
 import { mcpSandboxOf } from "../../lib/api/run-mcp";
 import { canonicalAuditAction, exitCodeFromAudit, gatewayCallId } from "../../lib/api/audit";
-import { isAlreadyDecided, LIST_LIMIT } from "../../lib/api/core";
+import { HttpError, isAlreadyDecided, LIST_LIMIT } from "../../lib/api/core";
+import { LAUNCH_INTENT_NOT_FOUND } from "../../lib/types/launch-intents";
 import { appURL } from "../../lib/base-path";
 import { useCopyToClipboard } from "../../lib/use-copy-to-clipboard";
 import { absoluteTime, clockTime, getErrorMessage } from "../../lib/format";
@@ -106,6 +107,9 @@ import { COULDNT_END, ENDING, toastRunName } from "../wardyn/copy/run-lifetime";
 const RUN_TAB =
   "h-7 gap-1.5 text-xs text-muted-foreground data-[state=active]:border-border data-[state=active]:bg-muted data-[state=active]:text-foreground";
 
+// Run again could not read the saved setup of a run that kept one (not the 404 of a run that kept none).
+const RUN_AGAIN_UNREADABLE = "Couldn't read this run's saved setup, so Run again was not opened. Try again.";
+
 export function RunDetailScreen() {
   const { id = "" } = useParams();
   return <RunDetailPage key={id} id={id} />;
@@ -120,7 +124,7 @@ function RunDetailPage({ id }: { id: string }) {
   const {
     run, grants, egress, approvals, approvalsRef, audit, auditGap, recordingAudit, recordingIndex, status, loadMessage, tab, setTab,
     recording, recState, recRefusal, setRecState, recKey, setRecKey, recordingDisabled,
-    load, terminal, pending, endingEvents, held, killAgain, outcomeReady, killConfirmWaitOver,
+    load, terminal, pending, endingEvents, held, killAgain, outcomeReady, killConfirmWaitOver, killConfirmReadFailed,
   } = useRunDetail(id);
   const workload = useRunWorkload(run?.id);
   // Support sessions: nothing is read or drawn unless the setup answer carries support_sessions.
@@ -135,7 +139,7 @@ function RunDetailPage({ id }: { id: string }) {
   const [profileRunId, setProfileRunId] = React.useState<string | null>(null);
 
   const { copyAsync } = useCopyToClipboard(1400);
-  const { refused, wallsRefused, presetRefused, noteRefusal } = useRefusedApprovals();
+  const { refused, presetRefused, noteRefusal, withWallsRefusal } = useRefusedApprovals();
   const [decide, setDecide] = React.useState<{
     id: string;
     action: "approve" | "deny";
@@ -193,17 +197,22 @@ function RunDetailPage({ id }: { id: string }) {
     }
   };
 
-  // The header's clone door. A run that kept its setup opens through Run again;
-  // any other run falls back to what its row and audit trail hold, and with no
-  // run.create row there is nothing honest to clone: it toasts and stays.
+  // The header's clone door. A run that kept its setup opens through Run again; a failed read of a kept
+  // setup toasts and stays. Only a run that kept none falls back to what its row and audit trail hold,
+  // and with no run.create row there is nothing honest to clone: it toasts and stays.
   const onClone = async () => {
     if (!run) return;
     try {
       await launchIntentSource.read(run.id);
       void navigate(newRunHref({ screen: "review", view: "pretty" }, { again: run.id }));
       return;
-    } catch {
-      // Kept no setup, or it could not be read: the audit trail answers below.
+    } catch (err) {
+      // Only a run that kept no setup falls back to its audit trail: that draft carries no egress overrides, so a
+      // failed read of a kept setup stays here and says so, and the next click reads it again.
+      if (!(err instanceof HttpError && err.status === 404 && err.reason === LAUNCH_INTENT_NOT_FOUND)) {
+        toast.error(RUN_AGAIN_UNREADABLE, { description: getErrorMessage(err) });
+        return;
+      }
     }
     const prefill = cloneFromAudit(run, audit);
     if (!prefill) {
@@ -431,6 +440,7 @@ function RunDetailPage({ id }: { id: string }) {
               held={held}
               outcomeReady={outcomeReady}
               killConfirmWaitOver={killConfirmWaitOver}
+              killConfirmReadFailed={killConfirmReadFailed}
               pending={pending}
               recording={recording}
               recState={recState}
@@ -445,7 +455,7 @@ function RunDetailPage({ id }: { id: string }) {
 
           <TabsContent value="approvals" className="scroll-thin mt-0 min-h-[12rem] flex-1 overflow-y-auto p-4">
             <ApprovalsTab
-              approvals={approvals.map((a) => (wallsRefused.has(a.id) || presetRefused.has(a.id) ? { ...a, walls_block: true } : a))}
+              approvals={approvals.map(withWallsRefusal)}
               presetRefused={presetRefused}
               run={run}
               viewerBlocked={viewerBlockedOnDecision(pending, securityOperator, run.created_by === principal)}

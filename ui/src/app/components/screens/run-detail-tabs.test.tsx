@@ -11,6 +11,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { HttpError } from "../../lib/api/core";
 
 const getRunMock = vi.fn();
 const getPolicyMock = vi.fn();
@@ -31,7 +32,7 @@ vi.mock("../../lib/api/runs", () => ({
   },
 }));
 // Run again: a run that kept its setup opens by id; the default is "kept none".
-const readIntentMock = vi.fn().mockRejectedValue(new Error("launch_intent_not_found"));
+const readIntentMock = vi.fn().mockRejectedValue(new HttpError(404, "no setup", "launch_intent_not_found"));
 vi.mock("./new-run-flow/steps/shape/shape-sources", () => ({
   launchIntentSource: { read: (...a: unknown[]) => readIntentMock(...a) },
 }));
@@ -286,6 +287,31 @@ describe("RunDetailScreen — onClone refuses on an unreadable audit row (review
     await user.click(await screen.findByRole("button", { name: "Start a run like this one" }));
 
     expect(await screen.findByText(`/runs/new?again=${RUN.id}&step=review`)).toBeInTheDocument();
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
+
+  it("a failed read of a kept setup stays on the page and says so, never the audit clone", async () => {
+    getRunMock.mockResolvedValue({ ...RUN, state: "COMPLETED" });
+    readIntentMock.mockRejectedValueOnce(new HttpError(503, "unavailable"));
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={["/runs/run-1"]}>
+        <Routes>
+          <Route path="/runs/:id" element={<RunDetailScreen />} />
+          <Route path="/runs/new" element={<div>NEW RUN PAGE</div>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await user.click(await screen.findByRole("button", { name: "Start a run like this one" }));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "Couldn't read this run's saved setup, so Run again was not opened. Try again.",
+        expect.anything(),
+      ),
+    );
+    expect(screen.queryByText("NEW RUN PAGE")).not.toBeInTheDocument();
     expect(toast.warning).not.toHaveBeenCalled();
   });
 });

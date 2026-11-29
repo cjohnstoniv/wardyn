@@ -10,6 +10,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import type { CLISignInView } from "../../lib/types/cli-sign-in";
+import { setField } from "../../../test/set-field";
 import { SIGN_IN as T } from "../wardyn/copy/cli-sign-in";
 import { CliSignInScreen, isLoopbackCallback } from "./cli-sign-in";
 
@@ -237,6 +238,41 @@ describe("Approve", () => {
     mount();
     await user.click(await screen.findByRole("button", { name: T.APPROVE }));
     expect(await screen.findByRole("alert")).toHaveTextContent("admin access needs a live CLI sign-in of yours on that computer");
+  });
+});
+
+describe("with the code check on", () => {
+  // The server hides the code (user_code is "") when it needs the person to type it.
+  const typedCodeView = () => json(view({ user_code: "" }));
+
+  it("with the code check on, Approve waits for the typed code and sends it", async () => {
+    answers[`GET /api/v1/me/cli-sign-ins/${ID}`] = typedCodeView;
+    answers[approvePath] = () => json({ code: "abc123", code_expires_in: 60, redirect_url: CALLBACK });
+    mount();
+    const input = await screen.findByTestId("cli-user-code-input");
+    expect(screen.queryByTestId("cli-user-code")).toBeNull();
+    expect(screen.getByText(T.CODE_INPUT_NOTE)).toBeVisible();
+    expect(screen.getByRole("textbox", { name: T.CODE_INPUT_LABEL })).toBe(input);
+    expect(screen.getByRole("button", { name: T.APPROVE })).toBeDisabled();
+    setField(input, "kq7m-2xjd");
+    await user.click(screen.getByRole("button", { name: T.APPROVE }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(CALLBACK));
+    const post = vi.mocked(fetch).mock.calls.find(([p, init]) => String(p).endsWith("/approve") && (init as RequestInit | undefined)?.method === "POST");
+    expect(JSON.parse(String((post?.[1] as RequestInit).body))).toEqual({ user_code: "kq7m-2xjd" });
+  });
+
+  it("a wrong code keeps the page and says so", async () => {
+    answers[`GET /api/v1/me/cli-sign-ins/${ID}`] = typedCodeView;
+    answers[approvePath] = () =>
+      refuse(400, "cli_sign_in_invalid_request", "that code does not match the one your terminal shows: check it and try again");
+    mount();
+    const input = await screen.findByTestId("cli-user-code-input");
+    setField(input, "WRONG-CODE");
+    await user.click(screen.getByRole("button", { name: T.APPROVE }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("that code does not match the one your terminal shows");
+    expect(screen.getByTestId("cli-user-code-input")).toHaveValue("WRONG-CODE");
+    expect(screen.getByRole("button", { name: T.APPROVE })).toBeEnabled();
+    expect(assign).not.toHaveBeenCalled();
   });
 });
 

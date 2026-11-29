@@ -49,7 +49,7 @@
 
 | Field | Type | Default | What it does |
 |---|---|---|---|
-| `allowed_domains` | `[]string` | `[]` (deny all) | L2 egress allowlist of exact hosts or `*.` wildcards, empty meaning nothing is reachable under default-deny, shape-checked and capped at 256 entries at write time; details in [`allowed_domains`](#allowed_domains). |
+| `allowed_domains` | `[]string` | `[]` (deny all) | L2 egress allowlist of exact hosts or `*.` wildcards, empty adding no hosts of its own under default-deny, shape-checked and capped at 256 entries at write time; details in [`allowed_domains`](#allowed_domains). |
 | `denied_domains` | `[]string` | `[]` | Always wins over `allowed_domains`, in both egress modes. Same entry-shape validation. **Dispatch appends its own** (four GitHub HTTPS hosts plus the forge's SSH endpoint) for any run carrying a `github_token` grant with repos — see the note below the table. |
 | `allow_all_egress` | `bool` | `false` | Switches egress from allowlist-only to deny-list-only, so any non-denied **public** host is allowed; the private-IP guard, the credential-injection rule and the GitHub-host denies still hold. See [`allow_all_egress`](#allow_all_egress). |
 | `refuse_ip_literals` | `bool` | `false` | Under `allow_all_egress`, refuses every IP-address host (`policy:ip-literal`). It only narrows. See [IP literals](#brokered-github-the-denies-you-did-not-write). |
@@ -92,7 +92,7 @@
 - Denying any Azure DevOps host, such as `dev.azure.com`, withdraws the person's Azure DevOps credential lane: its credentials and the hosts it added; hosts your policy allows itself stay reachable without the credential.
 - After a revive, a host your policy lists with exactly the same host:port spelling as one of these hosts also loses plain egress for that person's runs. This happens only if the Wardyn boundary's allowlist applied to the run at its start or at the revive. A bare host or a wildcard is not affected.
 - To wall off plain Azure DevOps egress, deny `dev.azure.com`, `*.dev.azure.com` and `*.visualstudio.com`.
-- Empty under default-deny: no egress.
+- Empty under default-deny: no hosts of its own.
 - Each entry must be a shape the proxy's matcher can match.
 - Writes reject a mid-label wildcard, a URL, a bad `:port`, a non-ASCII spelling or an IP address in a non-standard spelling (`134744072`, `010.0.0.1`).
 - Type internationalised hosts as punycode (`xn--…`).
@@ -103,6 +103,14 @@
 - It matters most on `denied_domains`: it denies nothing.
 - Capped at **256 entries**, a hostile-input ceiling; more is a write-time `400`.
 
+**A written reason for broad entries.** On a unit's own allowlist (`ceiling.allowed_domains`, or `overlay.allowed_domains` when composed) and on the Wardyn boundary's (`spec.allowed_domains`), some entries need a reason in `domain_reasons`, a map keyed by the entry as written.
+- A wildcard needs one, with or without a port: it allows every host under a name.
+- So does a shared host, where one tenant's allow lets runs reach any tenant's content on it. The built-in list is `s3.amazonaws.com`, `storage.googleapis.com`, `raw.githubusercontent.com` and `gist.githubusercontent.com`; [`WARDYN_EGRESS_REASON_PATTERNS`](ENV.md#wardyn_egress_reason_patterns) adds more.
+- A save that adds such an entry without a reason is refused with `400` `domain_reason_required`, naming every entry. A reason is 1 to 300 characters on one line; anything else is `400` `domain_reason_invalid`.
+- Existing entries keep working until their reason is added: an entry saved before it needed a reason is shown as "No reason recorded". A kept entry's reason may change but not be removed.
+- A save that leaves `domain_reasons` out keeps the stored reasons; `{}` clears those that may go. A held change is checked again when it is approved.
+- Reasons are shown to security admins only, never to the run's owner. A run keeps the reasons it started with: later edits do not change what its record and its walls show.
+
 ### `allow_all_egress`
 
 - Switches egress from allowlist-only to deny-list-only: any non-denied **public** host is allowed.
@@ -111,6 +119,26 @@
 - Credential injection still requires an exact `allowed_domains` entry — allow-all never widens where a secret may go.
 - `first_use_approval` is inert under it.
 - It does **not** re-open the GitHub hosts a brokered run loses — the four HTTPS names plus that forge's SSH endpoint — a deny beats allow-all too.
+
+### Candidate allowlist (dry run)
+
+- Try an allowlist under the unit's current egress mode before enforcing it.
+- A security admin, or a unit admin for a unit in their scope, sets it on the unit: `PUT /governance/units/{id}/egress-candidate` with `{"allowed_domains": [...]}`, and `DELETE` on the same route clears it. A write whose stored list changes while it is prepared is tried again, three attempts in all, and is then refused `409` `governance_change_stale` with nothing written; send it again.
+- It changes nothing: no run's egress, no refusal, no hold and no approval is changed by it.
+- It applies to the runs whose unit is that unit, whatever the unit's egress mode. Units below it do not inherit it.
+- The entries are the shapes `allowed_domains` takes, and they match as they would once enforced: exact host, `*.suffix`, and a `:port` qualifier. An entry is at most 263 characters.
+- An empty list is valid: it allows nothing, so every host-checked request reads `would_deny`.
+- Every `egress.allow` row of such a run records `candidate_rev` and one `candidate_verdict`:
+
+| Verdict | Meaning |
+|---|---|
+| `listed` | the host check allowed the request and the candidate matches it |
+| `would_deny` | the host check allowed it and the candidate does not match it: once the list is enforced it is refused, or held for first-use review where that is on |
+| `brokered` | a Wardyn broker allowed it on a route the host allowlist does not decide (model, git, MCP and credential brokers), so enforcing the list would not refuse it |
+
+- Walls shows, per unit, the count of each verdict for the unit's **current** candidate. Rows checked against an older revision are not counted.
+- An older row stays explainable: `candidate_rev` names the list it was checked against, and the `governance.egress_candidate.set` and `…clear` rows record each revision's list.
+- It needs the proxy image and, on a runner, the wardyn-runnerd from this release. A pinned previous proxy or an older runner refuses the runs of a unit that has a candidate, and clearing the candidate undoes that. Runs of every other unit are unchanged.
 
 ### `allowed_methods`
 
@@ -627,9 +655,9 @@ What the check does and does not settle:
   - `push_rules.deny_all`: every push refused;
   - `recording`: a floor for the recording level.
 - A write that names any other walls knob is refused `422` `runner_walls_unenforced`, naming it. A wider value is refused `400` `walls_invalid`.
-- Who writes them, and where:
-  - a person's runner: its owner, in the User view's Settings under **My runner**, or through `/api/v1/me/runners/{id}/walls`. Anyone else gets `404`;
-  - an organisation's runner: an admin or a security admin, in the Admin view's **Runners**, or through `/api/v1/runners/{id}/walls`. That route refuses a person's runner with the same `404`.
+- They are set through the API. Who writes them:
+  - a person's runner: its owner, through `/api/v1/me/runners/{id}/walls`. Anyone else gets `404`;
+  - an organisation's runner: an admin or a security admin, through `/api/v1/runners/{id}/walls`. That route refuses a person's runner with the same `404`.
 - A write names the version it replaces, and a stale one is refused `409` `runner_walls_conflict`. Writes and deletes are audited as `runner.walls.set` and `runner.walls.delete`, with the knob names only, never the lists.
 - At dispatch, at revive and at the credential mint door they are applied after the run owner's walls and before the run's wall preset. Dispatch also raises the recording level to their floor.
 - An egress approval for a host they deny is refused for every approver, `403` `runner_walls_host`.
@@ -1424,6 +1452,7 @@ Strictness runs `allow`, `hold`, `approve_each`, `deny`, and every layer keeps t
 - An interactive Claude Code run has no gate. Its managed settings carry the rule as `allow` for a remote server turned on for Claude Code, where the proxy asks, and as `deny` otherwise.
 
 An `approve_each` call can carry an operation key, the `_meta` member `wardyn.dev/operation-key`: 1 to 128 ASCII letters, digits or `. _ : / -`, such as the run's correlation ID joined to a step name. The key may not start with `call:`, which is reserved for the keys Wardyn makes. A call with a key is sent at most once in 24 hours.
+- An approved call, with a key or without, goes to its server at most once. If the connection fails after the call went out, Wardyn does not send it again, and a keyed call's send then reads as unanswered. Even the usually safe retries (a reused connection, a refused HTTP/2 stream, a GOAWAY) are refused on purpose.
 - Wardyn records the send before it sends the call and keeps the record on the server, so a revive or a new proxy keeps it.
 - The run proxy checks the server's host against the run's policy, resolves its address and reads its credential before the record, so a call refused there leaves no record. One refused after the record (its body scan or its gateway identity) leaves the record standing for 24 hours.
 - A key's namespace is the run's owner, within the run's correlation ID, else within the run.

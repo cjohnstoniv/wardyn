@@ -12,6 +12,8 @@
 #     extraEnv, and the metrics listener in extraEnv;
 #   - the all-on render repeats no name, and an unrelated extraEnv entry adds exactly itself to the default env;
 #   - the probes' scheme is HTTPS exactly when WARDYN_TLS_CERT and WARDYN_TLS_KEY are both set by a value or a valueFrom;
+#   - the last extraEnv entry of WARDYN_TLS_CERT or WARDYN_TLS_KEY is refused when its valueFrom is optional; an earlier
+#     entry of the name, which the pod never gets, is not;
 #   - when BASE is a git rev, the default and all-on renders are byte-identical to that commit's chart.
 # `make helm-lint` runs it. Needs helm and yq (mikefarah v4).
 set -euo pipefail
@@ -127,6 +129,40 @@ for c in "default:none:- - -" "both in env:both:HTTPS HTTPS HTTPS" "cert only:ce
   render "${args[@]}" >"$TMP/probe.out"
   [[ "$(probe_schemes "$TMP/probe.out")" == "$want" ]] || die "probe schemes ($label) are $(probe_schemes "$TMP/probe.out"), want $want"
   ok "probe schemes, $label: $want"
+done
+
+# An optional reference on the entry that wins for a TLS name is refused: a missing key leaves the variable empty in the
+# pod while the probes render HTTPS. An earlier entry the last one replaces never reaches the pod, so it is not checked.
+for ref in secretKeyRef configMapKeyRef; do
+  opt() { # <index> [name]
+    printf '%s\n' --set "extraEnv[$1].name=${2:-WARDYN_TLS_KEY}" --set "extraEnv[$1].valueFrom.$ref.name=wardyn-tls" \
+      --set "extraEnv[$1].valueFrom.$ref.key=key-path" --set "extraEnv[$1].valueFrom.$ref.optional=true"
+  }
+  req() { printf '%s\n' --set "extraEnv[$1].name=WARDYN_TLS_KEY" --set "extraEnv[$1].valueFrom.$ref.name=wardyn-tls" \
+      --set "extraEnv[$1].valueFrom.$ref.key=key-path"; }
+  lit() { printf '%s\n' --set "extraEnv[$1].name=WARDYN_TLS_KEY" --set "extraEnv[$1].value=/certs/tls.key"; }
+  for c in "optional alone:opt 0" "required then optional:req 0 opt 1" "literal then optional:lit 0 opt 1"; do
+    label=${c%%:*}; read -r -a steps <<<"${c#*:}"
+    args=("${BASAL[@]}" "${tls_cert[@]}")
+    for ((j = 0; j < ${#steps[@]}; j += 2)); do
+      mapfile -t part < <("${steps[j]}" "${steps[j + 1]}")
+      args+=("${part[@]}")
+    done
+    if render "${args[@]}" >/dev/null 2>"$TMP/opt.err"; then die "an optional $ref on the winning WARDYN_TLS_KEY entry ($label) renders"; fi
+    grep -q "takes its value from an optional reference" "$TMP/opt.err" \
+      || die "the optional $ref refusal ($label) does not name the reason: $(cat "$TMP/opt.err")"
+    ok "optional $ref refused, $label"
+  done
+  for c in "optional then required:WARDYN_TLS_KEY:req:HTTPS HTTPS HTTPS" "optional then literal:WARDYN_TLS_KEY:lit:HTTPS HTTPS HTTPS" \
+           "optional other name:WARDYN_EXAMPLE_OPTIONAL::- - -"; do
+    IFS=: read -r label name later want <<<"$c"
+    args=("${BASAL[@]}" "${tls_cert[@]}")
+    mapfile -t part < <(opt 0 "$name"); args+=("${part[@]}")
+    if [[ -n "$later" ]]; then mapfile -t part < <("$later" 1); args+=("${part[@]}"); fi
+    render "${args[@]}" >"$TMP/probe.out" || die "$ref, $label: a replaced or unrelated optional entry no longer renders"
+    [[ "$(probe_schemes "$TMP/probe.out")" == "$want" ]] || die "probe schemes ($ref, $label) are $(probe_schemes "$TMP/probe.out"), want $want"
+    ok "optional $ref, $label: $want"
+  done
 done
 
 # Byte-identity to the commit before this change, when the caller names one.

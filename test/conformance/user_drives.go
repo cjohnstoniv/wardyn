@@ -184,6 +184,7 @@ func testUserDrives(t *testing.T, r runner.Runner, opts Options) {
 			withDrive(rd.Mount)(&spec)
 			sb, err := r.CreateSandbox(ctx, spec)
 			if err == nil {
+				opts.afterCreate(t, spec, sb)
 				stopCtx, stop := context.WithTimeout(context.Background(), conformanceCleanupTimeout)
 				defer stop()
 				_ = r.StopSandbox(stopCtx, sb.Ref)
@@ -237,6 +238,7 @@ func testTwoDrives(t *testing.T, ctx context.Context, r runner.Runner, caps runn
 		withDrive(fx.Mount, same)(&spec)
 		sb, err := r.CreateSandbox(ctx, spec)
 		if err == nil {
+			opts.afterCreate(t, spec, sb)
 			stopCtx, stop := context.WithTimeout(context.Background(), conformanceCleanupTimeout)
 			defer stop()
 			_ = r.StopSandbox(stopCtx, sb.Ref)

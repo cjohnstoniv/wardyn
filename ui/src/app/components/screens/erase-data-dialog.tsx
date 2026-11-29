@@ -14,7 +14,7 @@
 // listed has no second field. Opt-in scopes stay unticked (OPT_IN).
 import * as React from "react";
 import { Loader2 } from "lucide-react";
-import { credentials as credentialsApi, ErasureIncomplete, type ErasureScope, tokensNotRevoked } from "../../lib/api/credentials";
+import { credentials as credentialsApi, ErasureIncomplete, type EraseResult, type ErasureScope, tokensNotRevoked } from "../../lib/api/credentials";
 import { HttpError } from "../../lib/api/core";
 import { people as peopleApi } from "../../lib/api/people";
 import { getErrorMessage } from "../../lib/format";
@@ -89,6 +89,7 @@ type Result =
       complete: boolean;
       notErased: string[];
       tokensNotRevoked?: string;
+      recoverableDays?: number;
     }
   | {
       kind: "credentials";
@@ -194,7 +195,11 @@ export function EraseDataDialog({
         const res = await credentialsApi.erasePerson(principal, chosen);
         const notErased = res.not_erased?.subjects ?? [];
         const tokens = tokensNotRevoked(res.detail?.credentials);
-        setResult({ kind: "scopes", person: label, erased: new Set(chosen), chosen, complete: true, notErased, tokensNotRevoked: tokens });
+        // The credentials scope's own report: a soft-deleting store keeps them recoverable for a while, as the
+        // credentials-only receipt says below.
+        const cred = res.detail?.credentials as EraseResult | undefined;
+        const recoverableDays = cred && cred.count > 0 && cred.store && !cred.purged ? cred.recoverable_days : undefined;
+        setResult({ kind: "scopes", person: label, erased: new Set(chosen), chosen, complete: true, notErased, tokensNotRevoked: tokens, recoverableDays });
       }
     } catch (e) {
       if (e instanceof ErasureIncomplete) {
@@ -262,6 +267,7 @@ export function EraseDataDialog({
               <p className="text-body text-foreground">{ERASE.NOT_ERASED(result.notErased.join(", "))}</p>
             )}
             {result.tokensNotRevoked && <p className="text-body text-foreground">{result.tokensNotRevoked}</p>}
+            {!!result.recoverableDays && <p className="text-body text-muted-foreground">{ERASE.KEY_VAULT_RECOVERABLE(result.recoverableDays)}</p>}
             <p className="text-body text-muted-foreground">{ERASE_DATA.DONE_AUDIT}</p>
             <DialogFooter>
               <Button variant="ghost" onClick={() => close(true)}>

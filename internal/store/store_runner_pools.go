@@ -107,7 +107,15 @@ type RunnerPoolDeletion struct {
 	OrgDefaultsBefore *types.RunnerPoolDefaults
 	OrgDefaultsAfter  *types.RunnerPoolDefaults
 	// CancelledRuns are the runs that were waiting for the pool and were ended KILLED with it.
-	CancelledRuns []uuid.UUID
+	CancelledRuns []CancelledRun
+}
+
+// CancelledRun is a run a pool's removal ended while it waited: when it joined the queue, and the removal's own
+// stamp of its end (the same statement's now()), so its wait is read on one clock.
+type CancelledRun struct {
+	ID       uuid.UUID
+	QueuedAt time.Time
+	EndedAt  time.Time
 }
 
 const runnerPoolCols = `id, name, scope, COALESCE(owner, ''), state, revision, limits, created_at, updated_at, recording`
