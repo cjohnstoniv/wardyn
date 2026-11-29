@@ -47,6 +47,7 @@ import { HttpError, isAlreadyDecided } from "../../lib/api/core";
 import { getErrorMessage } from "../../lib/format";
 import { usePoll } from "../../lib/use-poll";
 import { useDeferredBusy } from "../../lib/use-deferred-busy";
+import { WALLS_REFUSAL_LAYER } from "../../lib/hooks/use-refused-approvals";
 import { Button } from "../ui/button";
 import {
   AlertDialog,
@@ -198,6 +199,10 @@ export function LiveApprovals({
   // (#637).
   adminView = false,
   carryCredentialKinds,
+  // The run page's walls refusals (useRefusedApprovals) and where a new one goes. The page holds them above its tabs,
+  // so they outlast this strip when the Overview tab unmounts it, and its Approvals tab reads the same ones.
+  wallsHeld,
+  onWallsRefusal,
 }: {
   runId: string;
   reasonApprove?: string;
@@ -210,6 +215,8 @@ export function LiveApprovals({
   // git_pat approval; the run page leaves it unset, so stripCarries alone decides there. A row admitted this way
   // shows the /approvals what and blast lines under its title.
   carryCredentialKinds?: readonly string[];
+  wallsHeld?: ReadonlySet<string>;
+  onWallsRefusal?: (id: string, e: unknown) => void;
 }) {
   const { status: setupStatus } = useShellSetupStatus();
   // Decides here go straight to the API with no ReasonDialog stop, so this is
@@ -278,10 +285,20 @@ export function LiveApprovals({
   // it). The ref is what a send checks, written before the in-flight id clears; the state mirrors it for the render.
   const refusedAt = React.useRef(new Map<string, number>());
   const [adminOnly, setAdminOnly] = React.useState<ReadonlyMap<string, number>>(new Map());
+  // Rows whose approve a walls layer refused: Approve stays off and Deny on, as for a row the list marks walls_block.
+  // No read lifts it, since a layer the list could not read leaves the row unmarked while the approve still refuses.
+  // Ref and state as above. On the run page, the page's copy (wallsHeld) outlasts this one across a tab switch.
+  const wallsRefusedIds = React.useRef(new Set<string>());
+  const [wallsRefused, setWallsRefused] = React.useState<ReadonlySet<string>>(new Set());
   const noteRefusal = (id: string, e: unknown) => {
-    if (e instanceof HttpError && e.status === 403 && e.reason === "capability_egress_host") {
+    if (!(e instanceof HttpError) || e.status !== 403) return;
+    if (e.reason === "capability_egress_host") {
       refusedAt.current.set(id, refreshSeq.current);
       setAdminOnly(new Map(refusedAt.current));
+    } else if (WALLS_REFUSAL_LAYER.has(e.reason)) {
+      wallsRefusedIds.current.add(id);
+      setWallsRefused(new Set(wallsRefusedIds.current));
+      onWallsRefusal?.(id, e);
     }
   };
   const latestCap = (id: string): ApprovalScope | undefined => latestRows.current.find((x) => x.id === id)?.max_scope;
@@ -403,7 +420,7 @@ export function LiveApprovals({
   // Checked at the moment of sending: the newest answer's row, the refusal map and the outstanding decisions, not the last render.
   const actableNow = (id: string, approve: boolean): boolean => {
     const r = latestRows.current.find((x) => x.id === id);
-    if (!r || refusedAt.current.has(id) || inFlight.current.has(id) || (approve && r.walls_block)) return false;
+    if (!r || refusedAt.current.has(id) || inFlight.current.has(id) || (approve && (r.walls_block || wallsRefusedIds.current.has(id) || wallsHeld?.has(id)))) return false;
     return r.decidable ?? canDecideApproval(securityOperator, r.kind, r);
   };
   // scope is undefined for the bare Approve, which sends no scope and leaves the choice to the server.
@@ -699,7 +716,8 @@ export function LiveApprovals({
           return <ReauthRow key={a.id} request={a} adminView={adminView} runId={runId} />;
         }
         // One state per verb for the bare button and its caret, so a menu never offers what its button refuses.
-        const approveOff = !canDecide(a) || !!a.walls_block || busyRows.has(a.id);
+        const walled = !!a.walls_block || wallsRefused.has(a.id) || !!wallsHeld?.has(a.id);
+        const approveOff = !canDecide(a) || walled || busyRows.has(a.id);
         const denyOff = !canDecide(a) || busyRows.has(a.id);
         return (
           <div
@@ -754,7 +772,7 @@ export function LiveApprovals({
               size="sm"
               variant="info"
               // Squared on the right only when the scope caret is drawn next to it.
-              className={scoped && !a.walls_block ? "h-7 rounded-r-none border-r-0" : "h-7"}
+              className={scoped && !walled ? "h-7 rounded-r-none border-r-0" : "h-7"}
               disabled={approveOff}
               onClick={() => decide(a, true)}
             >
@@ -765,7 +783,7 @@ export function LiveApprovals({
               )}{" "}
               Approve
             </Button>
-            {scoped && !a.walls_block && (
+            {scoped && !walled && (
               <ScopeMenu
                 verb="approve"
                 hasWorkspace={hasWorkspace}

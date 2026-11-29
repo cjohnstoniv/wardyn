@@ -66,6 +66,8 @@ export function Cockpit({
   onGoRecording,
   onGoOutput,
   onGoApprovals,
+  wallsHeld,
+  onWallsRefusal,
 }: {
   run: RunDetail;
   view: ConsoleView; // M-7: no relaunch/SSH/credential door in admin view.
@@ -95,6 +97,9 @@ export function Cockpit({
   onGoRecording: () => void;
   onGoOutput: () => void;
   onGoApprovals: () => void;
+  /** The page's walls refusals and where a new one goes, for the live strip (LiveApprovals). */
+  wallsHeld?: ReadonlySet<string>;
+  onWallsRefusal?: (id: string, e: unknown) => void;
 }) {
   const principal = usePrincipal();
   // The run's REQUEST-scoped facts, off its run.create audit row — the only
@@ -183,7 +188,7 @@ export function Cockpit({
               {VIEWER_APPROVAL_BLOCKS_NOTE}
             </p>
           )}
-          <LiveApprovals runId={run.id} hasWorkspace={runHasWorkspace(run)} run={run} adminView={view === "admin"} />
+          <LiveApprovals runId={run.id} hasWorkspace={runHasWorkspace(run)} run={run} adminView={view === "admin"} wallsHeld={wallsHeld} onWallsRefusal={onWallsRefusal} />
         </div>
       )}
     </>

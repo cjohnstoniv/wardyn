@@ -139,7 +139,7 @@ function RunDetailPage({ id }: { id: string }) {
   const [profileRunId, setProfileRunId] = React.useState<string | null>(null);
 
   const { copyAsync } = useCopyToClipboard(1400);
-  const { refused, presetRefused, noteRefusal, withWallsRefusal } = useRefusedApprovals();
+  const { refused, presetRefused, wallsHeld, noteRefusal, withWallsRefusal } = useRefusedApprovals();
   const [decide, setDecide] = React.useState<{
     id: string;
     action: "approve" | "deny";
@@ -450,6 +450,8 @@ function RunDetailPage({ id }: { id: string }) {
               onGoRecording={() => setTab("recording")}
               onGoOutput={() => setTab("output")}
               onGoApprovals={() => setTab("approvals")}
+              wallsHeld={wallsHeld}
+              onWallsRefusal={noteRefusal}
             />
           </TabsContent>
 

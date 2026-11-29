@@ -908,6 +908,39 @@ test.describe("F-12 — LiveApprovals row gate mirrors canDecideApproval, not a 
     }
   });
 
+  test("a walls refusal keeps the row's Approve off past the next read, and Deny stays on", async ({ page }) => {
+    clearPending();
+    const runId = await memberRunningRun(page);
+    const marker = uniqueMarker("walls-strip");
+    const id = seedPending({ kind: "egress_domain", runId, scope: { host: marker, port: 443 } });
+    // The e2e install has no runner walls, so the refusal is stubbed and no read of the list marks the row.
+    await page.route(`**/api/v1/approvals/${id}/approve`, (route) =>
+      route.fulfill({
+        status: 403,
+        json: { error: `The walls of the runner this run is on block ${marker}, so no approval can admit it.`, reason: "runner_walls_host" },
+      }),
+    );
+    try {
+      await page.goto(`/runs/${runId}`);
+      const row = page.getByTestId("live-approval-row").filter({ hasText: markerRe(marker) });
+      await expect(row.getByRole("button", { name: "Approve" })).toBeEnabled();
+
+      await row.getByRole("button", { name: "Approve" }).click();
+      await expect(row.getByRole("button", { name: "Approve" })).toBeDisabled();
+      await expect(row.getByRole("button", { name: "Deny" })).toBeEnabled();
+      // Two list reads, so at least one started after the refusal.
+      for (let i = 0; i < 2; i++) await page.waitForResponse((r) => r.url().includes("/api/v1/approvals?") && r.request().method() === "GET");
+      await expect(row.getByRole("button", { name: "Approve" })).toBeDisabled();
+      // A tab switch unmounts the strip. The run page still holds the refusal, for its Approvals tab and for the strip.
+      await page.getByRole("tab", { name: /^Approvals/ }).click();
+      await expect(page.getByRole("region", { name: APPROVALS_TAB.WAITING }).getByRole("button", { name: "Approve" })).toBeDisabled();
+      await page.getByRole("tab", { name: /^Overview/ }).click();
+      await expect(row.getByRole("button", { name: "Approve" })).toBeDisabled();
+    } finally {
+      deleteApproval(id);
+    }
+  });
+
   // #3438: the Approvals page card and the run's Approvals tab close on the same refusal the strip does.
   async function refuseFromDialog(page: Page, scope: ReturnType<Page["locator"]>, marker: string, id: string): Promise<void> {
     await page.route(`**/api/v1/approvals/${id}/approve`, (route) =>
@@ -952,6 +985,32 @@ test.describe("F-12 — LiveApprovals row gate mirrors canDecideApproval, not a 
       await page.goto(`/runs/${runId}`);
       await page.getByRole("tab", { name: /^Approvals/ }).click();
       await refuseFromDialog(page, page.getByRole("region", { name: APPROVALS_TAB.WAITING }), marker, id);
+    } finally {
+      deleteApproval(id);
+    }
+  });
+
+  test("a boundary refusal turns the Approvals page card's Approve off, and Deny stays on", async ({ page }) => {
+    clearPending();
+    const runId = await memberRunningRun(page);
+    const marker = uniqueMarker("walls-card");
+    const id = seedPending({ kind: "egress_domain", runId, scope: { host: marker, port: 443 } });
+    // The e2e install has no boundary that denies a host, so the refusal is stubbed.
+    await page.route(`**/api/v1/approvals/${id}/approve`, (route) =>
+      route.fulfill({ status: 403, json: { error: `The Wardyn boundary does not allow ${marker}.`, reason: "boundary_host" } }),
+    );
+    try {
+      await page.goto("/approvals");
+      await expect(page.getByRole("heading", { name: "Approvals", level: 1 })).toBeVisible();
+      const card = page.locator("div.rounded-xl").filter({ hasText: markerRe(marker) }).filter({ has: page.getByRole("button", { name: "Approve" }) }).last();
+      await expect(card.getByRole("button", { name: "Approve" })).toBeEnabled();
+      await card.getByRole("button", { name: "Approve" }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("button", { name: "Approve", exact: true }).click();
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      await expect(dialog).toHaveCount(0);
+      await expect(card.getByRole("button", { name: "Approve" })).toBeDisabled();
+      await expect(card.getByRole("button", { name: "Deny" })).toBeEnabled();
     } finally {
       deleteApproval(id);
     }

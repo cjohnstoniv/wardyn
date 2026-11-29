@@ -27,6 +27,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - The reasons section now reads an allowlist entry as the proxy does, so `s3.amazonaws.com:443.` and `s3.amazonaws.com..` are treated as the shared host they are and ask for a reason, and a port outside 1 to 65535 is no longer taken off the entry.
 - A new unit's allowed-hosts section shows the title "Allowed hosts" until the unit has a name, with no trailing separator.
 - On Kubernetes, the "Downloading the image" step now lights while a run's image is pulled for a setup step that runs before the agent: the staging of a delivered secret, or the browser lockdown's image check that this release adds. Before, a run with a delivered secret read "Setting up the container" for the whole download.
+- When an approve is refused because walls block the host, the run page's live approvals strip now keeps Approve off for that request, and Deny on, until you leave the run page, whether the refusal came on the strip or on the run's Approvals tab. Before, Approve stayed on until the list marked the host, for good when the list did not mark it, and again after a switch of tabs. Approvals and a run's Approvals tab now do the same for a refusal by the Wardyn boundary, a unit's restriction or an organisation's rules for an agent, and a run's Approvals tab also for a refusal made on the strip.
 
 ### Documentation
 

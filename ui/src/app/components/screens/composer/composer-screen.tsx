@@ -325,7 +325,8 @@ export function ComposerScreen() {
     takesOver.current = from;
     setFold((f) => ({ ...EMPTY_COMPOSER, gen: f.gen + 1, proposal: f.proposal, items: f.items, turns: f.turns }));
     setStreamFailed(null);
-    attach(confirmed, gen.current, confirmed.preview_digest, letters);
+    // The new session's letters are its own: an answer with none names nobody, never the replaced session's people.
+    attach(confirmed, gen.current, confirmed.preview_digest, {});
   };
 
   // Any other refusal of Send files: the fetching session is let go, and the entry shows again with the server's sentence.
@@ -337,6 +338,8 @@ export function ComposerScreen() {
     // The next session's seqs start at 1 again and these files wait no longer: the fold keeps only what was carried in.
     setFold((f) => ({ ...EMPTY_COMPOSER, gen: f.gen + 1, proposal: f.proposal, items: f.items, turns: f.turns }));
     setStreamFailed(null);
+    // The session is let go: the screen waits for the entry, and no longer says that session's files are fetched.
+    setPhase({ name: "loading" });
     void loadPreview(false, message);
   };
 
