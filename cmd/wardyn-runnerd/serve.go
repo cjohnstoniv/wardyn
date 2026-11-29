@@ -156,6 +156,13 @@ func newServeCommand(build runnerHooksBuilder) *cobra.Command {
 			return err
 		}
 		defer unlock()
+		opts.offline = newOfflineLog(stateDir, urlSecrets(opts.upstreamProxy))
+		// The status file from here, so a refusal at start is on record in it before serve exits.
+		status := newStatusWriter(stateDir)
+		defer status.stopped()
+		opts.offline.reportTo(status)
+		// From here a refusal is this serve's to record: the lock is held, so status.json is no other serve's.
+		refuse := func(err error) error { opts.offline.startFailed(err); return err }
 		// A pinned image (the flag, whose default is the environment) outranks everything. Otherwise
 		// the organisation's answer at each connect wins; until the first connect, the image it named
 		// at registration, else this binary's release image, else an unmarked image an earlier setup left.
@@ -166,28 +173,23 @@ func newServeCommand(build runnerHooksBuilder) *cobra.Command {
 			warnPinnedProxyImageSkew(opts.proxyImage, buildVersion())
 		}
 		if err := trustedCAAtStartup(cmd.Context(), &opts, stateDir); err != nil {
-			return err
+			return refuse(err)
 		}
 		// The org-only roots stay in this function: opts goes to the runtime that builds the sandboxes' trust.
 		orgCA, orgCAs, err := loadOrgCA(opts.orgCAFile)
 		if err != nil {
-			return err
+			return refuse(err)
 		}
 		if orgCA != "" {
 			slog.InfoContext(cmd.Context(), "organisation-only CA trust configured", "file", opts.orgCAFile, "cert_count", orgCAs)
 		}
 		if err := proxy.ValidUpstreamProxyURL(opts.upstreamProxy); err != nil {
-			return fmt.Errorf("--upstream-proxy / WARDYN_UPSTREAM_PROXY / runnerd.json upstream_proxy (%s): %w (the URL is not repeated here: it may hold a credential)", cfg.field("upstream_proxy").Source, err)
+			return refuse(fmt.Errorf("--upstream-proxy / WARDYN_UPSTREAM_PROXY / runnerd.json upstream_proxy (%s): %w (the URL is not repeated here: it may hold a credential)", cfg.field("upstream_proxy").Source, err))
 		}
 		opts.orgURL = org
 		if build == nil {
-			return errors.New("runner execution and durable offline handlers are unavailable")
+			return refuse(errors.New("runner execution and durable offline handlers are unavailable"))
 		}
-		opts.offline = newOfflineLog(stateDir, urlSecrets(opts.upstreamProxy))
-		// The status file from here, so a refusal at start is on record in it before serve exits.
-		status := newStatusWriter(stateDir)
-		defer status.stopped()
-		opts.offline.reportTo(status)
 		runtime, err := build(cmd.Context(), identity, stateDir, opts)
 		if err != nil {
 			opts.offline.startFailed(err)
