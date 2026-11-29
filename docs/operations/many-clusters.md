@@ -49,11 +49,23 @@
 | Security operators | Minting the runner's token, claiming the runner by its fingerprint, and the barrier floors. |
 | Each team that launches | Its runs, inside the pool its use policy admits. |
 
+## Upgrading a runner with manual RBAC
+
+A runner installed with `rbac.create=false` gets no RBAC from `helm upgrade`. Before any upgrade that adds a verb:
+
+1. Render what the new chart would apply: `helm template wardyn-runner deploy/helm/wardyn-runnerd -n wardyn-runner -f values.yaml --set rbac.create=true --show-only templates/rbac.yaml`.
+2. Apply the ClusterRole, the ClusterRoleBinding and every Role and RoleBinding by hand: one Role per runs namespace, one in the runner's own namespace and one per `workloads.namespaces` entry.
+3. Then run `helm upgrade`. The runner refuses to start while a verb is missing and names it.
+
+Do this in every cluster. Details: [RBAC order](k8s-runners.md#rbac-order).
+
 ## Limits
 
 | Limit | What holds |
 |---|---|
-| Drives | A run with drives goes only to the pool's remote-hosted runners. A drive does not mount on an organisation runner in another cluster. Drives on organisation cluster runners come in 0.11.1. |
+| Drives | A run with drives goes only to the pool's remote-hosted runners. |
+| Drive types | A `host_path` drive bound to one runner and a Mac disk drive mount on a registered runner. A PVC or Docker volume drive does not. |
+| PVC drives on organisation runners | Not in 0.11.0. They come in 0.11.1. |
 | Runner drain | There is no drain. Before cluster maintenance, remove its runner from its pools with `wardyn runner pool remove`, so no new run is placed on it, then wait for its running runs to end yourself. Runner drain comes in 0.11.1. |
 | Runner labels | Runners and pools have no labels, so a pool cannot be chosen or required by one. Runner labels come in 0.11.1. |
 | Kata | Not proven. Check egress from a CC3 run on a Kata pool yourself, and the PVC drive case under Kata is unknown: [known gaps](kubernetes-known-gaps.md). |
