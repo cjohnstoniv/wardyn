@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -254,5 +255,55 @@ func TestRunnerView_LabelsSetByOnAdminRoutesOnly_PG(t *testing.T) {
 	admin := e.call(e.alice, http.MethodGet, "/api/v1/runners/"+id.String(), "")
 	if v := decodeJSON[types.RunnerView](t, admin); admin.Code != http.StatusOK || v.LabelsSetBy != govSubAlice || v.LabelsSetAt == nil {
 		t.Fatalf("an administrator's read = %d %s, want labels_set_by", admin.Code, admin.Body)
+	}
+}
+
+// Two first operator writes at once on a runner with no label row: the runner row's lock runs them one at a
+// time, so one sees no set and the other sees exactly what the first wrote, for unequal and for equal sets.
+// The route's audit before-image is that returned set.
+func TestRunnerLabels_ConcurrentFirstWrites_PG(t *testing.T) {
+	e := newOrgRunnerEnv(t, false)
+	cases := []struct {
+		name string
+		a, b map[string]string
+	}{
+		{"unequal", map[string]string{"cluster": "a"}, map[string]string{"cluster": "b"}},
+		{"equal", map[string]string{"cluster": "same"}, map[string]string{"cluster": "same"}},
+	}
+	for _, c := range cases {
+		for round := range 5 {
+			id := e.claimedRunner("sub-person")
+			sets := []map[string]string{c.a, c.b}
+			befores := make([]map[string]string, 2)
+			errs := make([]error, 2)
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			for i := range 2 {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					<-start
+					befores[i], errs[i] = e.pg.SetRunnerLabels(context.Background(), id, types.RunnerLabelsOperator, sets[i], "sub-person", time.Now().UTC())
+				}()
+			}
+			close(start)
+			wg.Wait()
+			if errs[0] != nil || errs[1] != nil {
+				t.Fatalf("%s round %d: errs = %v, %v", c.name, round, errs[0], errs[1])
+			}
+			first, second := 0, 1
+			if befores[0] != nil {
+				first, second = 1, 0
+			}
+			if befores[first] != nil {
+				t.Fatalf("%s round %d: both writes saw a prior set: %v, %v", c.name, round, befores[0], befores[1])
+			}
+			if !maps.Equal(befores[second], sets[first]) {
+				t.Fatalf("%s round %d: the second write saw %v, want the first's %v", c.name, round, befores[second], sets[first])
+			}
+			if got := e.labelSets(id)[types.RunnerLabelsOperator]; !maps.Equal(got, sets[second]) {
+				t.Fatalf("%s round %d: stored %v, want the second write's %v", c.name, round, got, sets[second])
+			}
+		}
 	}
 }
