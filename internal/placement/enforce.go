@@ -267,6 +267,14 @@ var gates = map[string]func(LocalPlan) *Refusal{
 				}
 				continue
 			}
+			if d.Namespace != "" {
+				// An administrator's claim kept on an organisation cluster runner: verified only on that runner, in the
+				// namespace its place names, and never on a person's own runner.
+				if d.Backend != types.DriveBackendK8sPVCStatic || p.OwnerKind != types.RunnerOwnerOrg || !p.VerifiedLocalPaths[path] {
+					return refuse(ReasonPlacementCapability, path, "drive is not kept on this organisation runner")
+				}
+				continue
+			}
 			if d.Backend != types.DriveBackendHostPath {
 				return refuse(ReasonPlacementCapability, path, "organisation storage cannot be sent to a local runner")
 			}
