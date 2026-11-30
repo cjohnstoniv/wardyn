@@ -415,6 +415,16 @@ func ClearListStampQ(ctx context.Context, q Querier, t types.ListTarget, knob st
 	return tag.RowsAffected() > 0, nil
 }
 
+// MarkListWriteQ marks q's transaction as a list source's commit, the one writer the database lets change a knob
+// a source keeps (the bound-knob trigger of migration 0450_egress_list_source_writes). The mark is
+// transaction-local, so it ends with q's transaction; q must be a pgx.Tx.
+func MarkListWriteQ(ctx context.Context, q Querier) error {
+	if _, err := q.Exec(ctx, `SELECT set_config('wardyn.list_write', 'on', true)`); err != nil {
+		return fmt.Errorf("store: mark the list write: %w", err)
+	}
+	return nil
+}
+
 // unmarshalListStamps reads a stored list_stamps column; an empty object reads as nil.
 func unmarshalListStamps(raw []byte) (types.ListStamps, error) {
 	if len(raw) == 0 {
@@ -431,7 +441,7 @@ func unmarshalListStamps(raw []byte) (types.ListStamps, error) {
 }
 
 // InsertEgressListCredentialQ stores a new credential version in state writing. A nil ID is generated, the secret
-// name is wardyn-egress-list-cred-<id>, and created_at is the database's. It returns the row as stored.
+// name is types.EgressListCredentialSecretName(id), and created_at is the database's. It returns the row as stored.
 func InsertEgressListCredentialQ(ctx context.Context, q Querier, c types.EgressListCredential) (types.EgressListCredential, error) {
 	if c.ID == uuid.Nil {
 		c.ID = uuid.New()
@@ -442,7 +452,7 @@ func InsertEgressListCredentialQ(ctx context.Context, q Querier, c types.EgressL
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'writing', $11, $12)
 		RETURNING `+egressListCredentialCols,
 		c.ID, c.SourceName, c.ProviderRow, c.Base, c.Project, c.Repository, c.Ref, c.Path,
-		"wardyn-egress-list-cred-"+c.ID.String(), c.ExpiresOn, c.CreatedBy, c.PutDeadline))
+		types.EgressListCredentialSecretName(c.ID), c.ExpiresOn, c.CreatedBy, c.PutDeadline))
 	if err != nil {
 		return types.EgressListCredential{}, fmt.Errorf("store: insert egress list credential: %w", err)
 	}

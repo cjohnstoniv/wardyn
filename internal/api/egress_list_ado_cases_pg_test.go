@@ -220,7 +220,7 @@ func TestListSourceADOStoppedAfterPut(t *testing.T) {
 	id := uuid.New()
 	b, err := store.InsertEgressListCredentialQ(ctx, e.pool, types.EgressListCredential{
 		ID: id, SourceName: "corp-allow", ProviderRow: ownPATRowID, Base: adoOwnPATAPIBase + "/contoso", Project: "proj",
-		Repository: "app", Ref: "main", Path: "allow.txt", SecretName: listCredSecretPrefix + id.String(),
+		Repository: "app", Ref: "main", Path: "allow.txt", SecretName: types.EgressListCredentialSecretName(id),
 		ExpiresOn: time.Now().UTC().AddDate(0, 1, 0).Truncate(24 * time.Hour), CreatedBy: "seed", PutDeadline: time.Now().Add(-time.Minute),
 	})
 	if err != nil {
@@ -329,7 +329,7 @@ func TestListSourceADOLateStage(t *testing.T) {
 			if w.Code != http.StatusServiceUnavailable || e.cred(id).State != types.ListCredentialRetired {
 				t.Fatalf("stage = %d %s, version %s; want 503 and the version retired", w.Code, w.Body, e.cred(id).State)
 			}
-			name := listCredSecretPrefix + id.String()
+			name := types.EgressListCredentialSecretName(id)
 			if _, stored := e.mem.m[name]; stored != late || hold.puts.Load() != map[bool]int32{false: 0, true: 1}[late] {
 				t.Fatalf("stored %v after %d writes; want a write only when applied late", stored, hold.puts.Load())
 			}
@@ -432,7 +432,7 @@ func TestListSourceADOTokenNeverShown(t *testing.T) {
 	if strings.Contains(logs.String(), "listsrc-marker-token") {
 		t.Errorf("a log line carries a token:\n%s", logs.String())
 	}
-	name := listCredSecretPrefix + b.String()
+	name := types.EgressListCredentialSecretName(b)
 	lsWantReason(t, "generic secret write of a version's name", e.call(e.alice, http.MethodPut, "/api/v1/secrets/"+name,
 		`{"value":"sk-test-a-long-enough-value"}`), http.StatusForbidden, reasonSecretNameReserved)
 	if w := e.call(e.alice, http.MethodDelete, "/api/v1/secrets/"+name, ""); w.Code != http.StatusForbidden {

@@ -27,9 +27,9 @@ import (
 )
 
 const (
-	listCredStageAction    = "governance.list_source.credential_stage"
-	listCredActivateAction = "governance.list_source.credential_activate"
-	listCredRetireAction   = "governance.list_source.credential_retire"
+	listCredStageAction    = "governance.list_source_credential.stage"
+	listCredActivateAction = "governance.list_source_credential.activate"
+	listCredRetireAction   = "governance.list_source_credential.retire"
 )
 
 func requestListActor(r *http.Request) listActor {
@@ -148,6 +148,24 @@ func listCredInvalid(w http.ResponseWriter, msg string) {
 	writeErrorReason(w, http.StatusBadRequest, reasonListSourceInvalid, "invalid list source credential: "+msg)
 }
 
+// listCredRequestRefusal checks a stage request on its own, in this order: the token, the path and ref, then the
+// expiry against now. It returns now, the expiry date, and a refusal's message or "".
+func (s *Server) listCredRequestRefusal(req listCredRequest) (now, expiresOn time.Time, msg string) {
+	switch {
+	case req.Token == "" || len(req.Token) > adoOwnPATMaxTokenLen || strings.ContainsFunc(req.Token, isSpaceOrControl) || !maskableServiceSecret(req.Token):
+		return now, expiresOn, "token: an Azure DevOps personal access token"
+	case !listFilePathOK(req.Path) || (req.Ref != "" && !listRefOK(req.Ref)):
+		return now, expiresOn, "path or ref: a file path in the repository and an optional branch"
+	}
+	now = s.cfg.Now().UTC()
+	expiresOn, err := time.Parse(time.DateOnly, strings.TrimSpace(req.ExpiresOn))
+	today := now.Truncate(24 * time.Hour)
+	if err != nil || !expiresOn.After(today) || expiresOn.After(today.AddDate(0, 0, listCredMaxDays)) {
+		return now, expiresOn, fmt.Sprintf("expires_on: a date after today and at most %d days ahead", listCredMaxDays)
+	}
+	return now, expiresOn, ""
+}
+
 // handleStageListCredential is POST /governance/list-sources/{name}/credentials: a new version, verified with one
 // read of its destination, stored once and staged. The source may not exist yet. 201 with the version, never the
 // token.
@@ -160,19 +178,9 @@ func (s *Server) handleStageListCredential(w http.ResponseWriter, r *http.Reques
 	if !decodeStrict(w, r, &req) {
 		return
 	}
-	switch {
-	case req.Token == "" || len(req.Token) > adoOwnPATMaxTokenLen || strings.ContainsFunc(req.Token, isSpaceOrControl) || !maskableServiceSecret(req.Token):
-		listCredInvalid(w, "token: an Azure DevOps personal access token")
-		return
-	case !listFilePathOK(req.Path) || (req.Ref != "" && !listRefOK(req.Ref)):
-		listCredInvalid(w, "path or ref: a file path in the repository and an optional branch")
-		return
-	}
-	now := s.cfg.Now().UTC()
-	expiresOn, err := time.Parse(time.DateOnly, strings.TrimSpace(req.ExpiresOn))
-	today := now.Truncate(24 * time.Hour)
-	if err != nil || !expiresOn.After(today) || expiresOn.After(today.AddDate(0, 0, listCredMaxDays)) {
-		listCredInvalid(w, fmt.Sprintf("expires_on: a date after today and at most %d days ahead", listCredMaxDays))
+	now, expiresOn, msg := s.listCredRequestRefusal(req)
+	if msg != "" {
+		listCredInvalid(w, msg)
 		return
 	}
 	sec, ok := s.serviceGrantOperatorSecrets()
@@ -195,9 +203,11 @@ func (s *Server) handleStageListCredential(w http.ResponseWriter, r *http.Reques
 	// name it (a refused verification, a refused preparation) drops the mask at once; one whose row write failed
 	// retires it, held through the grace, since that row may still have been written.
 	// The name is new for every version: the mask pass treats a name whose mask this process retired as retired for
-	// good and never reads it again (claimRead), which is safe only while no name is reused.
+	// good and never reads it again (claimRead), which is safe only while no name is reused. Earlier releases reserve
+	// the name too (types.EgressListCredentialSecretName), so no replica's secrets API or sink treats it as an
+	// ordinary secret.
 	id := uuid.New()
-	secretName := listCredSecretPrefix + id.String()
+	secretName := types.EgressListCredentialSecretName(id)
 	gen := s.serviceGrantMaskGeneration(ctx)
 	if err := s.cfg.MaskRegistry.AddGlobal(gen, "", secretName, now, listCredMaskValues(req.Token)...); err != nil {
 		slog.WarnContext(ctx, "api: a list source credential could not be stored", slog.String("step", "mask"), slog.String("class", listCredErrClass(err)))
@@ -233,7 +243,7 @@ func (s *Server) handleStageListCredential(w http.ResponseWriter, r *http.Reques
 		Ref: req.Ref, Path: req.Path, ExpiresOn: expiresOn, CreatedBy: a.principal,
 		PutDeadline: now.Add(credentialPutBound + time.Minute),
 	}
-	c.SecretName = listCredSecretPrefix + c.ID.String()
+	c.SecretName = secretName
 	stageRow, err := s.prepareCredRow(ctx, a, listCredStageAction, name, map[string]any{
 		"credential_id": c.ID.String(), "destination": listCredDestination(c), "expires_on": req.ExpiresOn,
 	})
@@ -272,11 +282,11 @@ func (s *Server) handleStageListCredential(w http.ResponseWriter, r *http.Reques
 		fail("encode", err)
 		return
 	}
-	if err := s.putOwned(wctx, "", func(pctx context.Context) error {
+	if err := s.putOwned(secretstore.WithIfRevision(wctx, ""), "", func(pctx context.Context) error {
 		if err := pctx.Err(); err != nil {
 			return err // nothing is sent once the deadline passed
 		}
-		return sec.Put(secretstore.WithIfRevision(pctx, ""), c.SecretName, raw)
+		return sec.Put(pctx, c.SecretName, raw)
 	}); err != nil {
 		fail("put", err)
 		return
@@ -572,19 +582,7 @@ func (s *Server) listCredPass(ctx context.Context, sweep bool) error {
 			}
 			continue
 		}
-		if !s.listCreds.evictedName(c.SecretName) {
-			// A process that never held this value (a restart, another replica) masks it first, so the eviction
-			// keeps it masked through the grace as it does where the retirement ran. A value it could not load is
-			// not evicted, so the next pass tries again.
-			loaded := true
-			if haveSecrets && c.SecretDeletedAt == nil && c.RetiredAt != nil && dbNow.Sub(*c.RetiredAt) < RunSecretGrace &&
-				!s.listCredMasked(c.SecretName) {
-				loaded = s.remaskListCred(ctx, sec, c)
-			}
-			if loaded {
-				s.evictListCredMask(c.SecretName)
-			}
-		}
+		s.evictRetiredListCredMask(ctx, sec, haveSecrets, c, dbNow)
 		due := c.PutDeadline
 		if c.RetiredAt != nil && c.RetiredAt.After(due) {
 			due = *c.RetiredAt
@@ -603,6 +601,23 @@ func (s *Server) listCredPass(ctx context.Context, sweep bool) error {
 		}
 	}
 	return nil
+}
+
+// evictRetiredListCredMask retires the mask of retired version c unless this process already did. A process that
+// never held the value (a restart, another replica) masks it first, so the eviction keeps it masked through the grace
+// as it does where the retirement ran. A value it could not load is not evicted, so the next pass tries again.
+func (s *Server) evictRetiredListCredMask(ctx context.Context, sec secretstore.Store, haveSecrets bool, c types.EgressListCredential, dbNow time.Time) {
+	if s.listCreds.evictedName(c.SecretName) {
+		return
+	}
+	loaded := true
+	if haveSecrets && c.SecretDeletedAt == nil && c.RetiredAt != nil && dbNow.Sub(*c.RetiredAt) < RunSecretGrace &&
+		!s.listCredMasked(c.SecretName) {
+		loaded = s.remaskListCred(ctx, sec, c)
+	}
+	if loaded {
+		s.evictListCredMask(c.SecretName)
+	}
 }
 
 // evictUnlistedListCreds retires, with its grace, the mask of each name masked here before the pass's read that the

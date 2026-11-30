@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
@@ -349,7 +351,8 @@ func TestListSourceHeldApprovalFetchFails(t *testing.T) {
 }
 
 // The refresh: a fence drop writes nothing; a failure enters failing with one row and a second writes none; a
-// recovery that finds a target changed by hand outside the API repairs it and says so.
+// store write of the bound knob outside the list is refused by the database; a recovery that finds a target
+// changed outside the API repairs it and says so.
 func TestListSourceRefresh(t *testing.T) {
 	e := newLSEnv(t, false)
 	if w := e.call(e.alice, http.MethodPut, lsPath, lsBody("allowed_domains", lsUnit(e.unit.ID))); w.Code != http.StatusOK {
@@ -367,7 +370,8 @@ func TestListSourceRefresh(t *testing.T) {
 	}
 	e.files.fail["https://lists.example.com/allow.txt"] = &egresslist.Error{Class: egresslist.ClassFetchStatus}
 	for range 2 {
-		if err := e.srv.refreshListSource(ctx, src); err != nil {
+		cur, _ := e.source() // the second reads the first's attempt, as the next tick does
+		if err := e.srv.refreshListSource(ctx, cur); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -396,7 +400,21 @@ func TestListSourceRefresh(t *testing.T) {
 	delete(e.files.fail, "https://lists.example.com/allow.txt")
 	u := e.profile(e.unit.ID)
 	u.Ceiling.AllowedDomains = []string{"z.example"}
-	if _, err := e.pg.UpsertGovernanceUnit(ctx, u); err != nil {
+	// The store write an older release would make is refused by the database's bound-knob guard; the change below
+	// is one the guard lets through, standing in for a write made with the guard off.
+	var pe *pgconn.PgError
+	if _, err := e.pg.UpsertGovernanceUnit(ctx, u); !errors.As(err, &pe) || pe.ConstraintName != "egress_list_bound_knob" {
+		t.Fatalf("an unmarked write of the bound knob = %v, want the bound-knob refusal", err)
+	}
+	if err := e.pg.WriteGovernance(ctx, func(q store.Querier) error {
+		if err := store.MarkListWriteQ(ctx, q); err != nil {
+			return err
+		}
+		_, err := store.WriteGovernanceUnitQ(ctx, q, u.ID, func([]types.GovernanceUnit, []types.GovernanceMembership) (types.GovernanceUnit, error) {
+			return u, nil
+		})
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.srv.refreshListSource(ctx, got); err != nil {

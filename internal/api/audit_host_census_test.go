@@ -91,6 +91,7 @@ var auditHostReviewed = map[string]auditHostKeep{
 	"governance.approval_rule.delete":            {[]string{"spec"}, keepRule},
 	"governance.approval_rule.write":             {[]string{"spec"}, keepRule},
 	"governance.egress_baseline.write":           {[]string{"after", "before"}, "the baseline egress host sets, which the security tier writes"},
+	"governance.list_source.unbind":              {[]string{"source_id"}, "the list source's own id, a uuid Wardyn minted; it names no host, path or URL"},
 	"governance.unit.write":                      {[]string{"contact_request_url"}, "the contact link a profile shows its members"},
 	"harness.login.start":                        {[]string{"sso_start_url"}, "the identity provider's sign-in start URL, an egress destination"},
 	"llm.scan.*":                                 {[]string{"host"}, keepEgress},

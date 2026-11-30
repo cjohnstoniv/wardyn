@@ -21,13 +21,14 @@ vi.mock("../../wardyn/model-access-context", () => ({
   useShellSetupStatus: () => ({ status: shell.harnesses ? { harnesses: shell.harnesses } : null, refresh: () => undefined }),
 }));
 
+import { aheadByHours } from "../../../lib/test-clock";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { PolicyTab } from "./policy-tab";
 
 const RUN = {
   id: "run-1",
-  created_at: "2026-09-29T14:00:00Z",
-  updated_at: "2026-09-29T14:00:00Z",
+  created_at: aheadByHours(-1),
+  updated_at: aheadByHours(-1),
   created_by: "dana@acme.example",
   agent: "claude-code",
   repo: "acme/widgets",

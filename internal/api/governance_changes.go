@@ -462,23 +462,27 @@ func (s *Server) decideGovernanceChange(w http.ResponseWriter, r *http.Request, 
 		s.answerFailedDecision(w, r, head, approve, bypass, actorType, principal, err)
 		return
 	}
+	tokensNotRevoked, runsNotEnded := s.auditDecision(r, out, applied, approve, bypass, actorType, principal, email, reason)
+	s.answerDecided(w, r, out, tokensNotRevoked, runsNotEnded)
+}
 
-	if tokensNotRevoked, runsNotEnded := s.auditDecision(r, out, applied, approve, bypass, actorType, principal, email, reason); tokensNotRevoked || runsNotEnded {
-		// An approved role-mapping change whose revocation failed says so, as the direct write does; so does an
-		// approved service identity suspension that could not end every live run.
-		detail := roleTokensNotReached
-		if runsNotEnded {
-			detail = serviceRunsNotEnded
-		}
-		writeJSON(w, http.StatusOK, struct {
-			types.GovernanceChange
-			TokensRevocationFailed bool   `json:"tokens_revocation_failed,omitempty"`
-			RunsEndFailed          bool   `json:"runs_end_failed,omitempty"`
-			Detail                 string `json:"detail"`
-		}{s.changeForRead(r, out), tokensNotRevoked, runsNotEnded, detail})
+// answerDecided is a decided change's 200. An approved role-mapping change whose revocation failed says so, as the
+// direct write does; so does an approved service identity suspension that could not end every live run.
+func (s *Server) answerDecided(w http.ResponseWriter, r *http.Request, out types.GovernanceChange, tokensNotRevoked, runsNotEnded bool) {
+	if !tokensNotRevoked && !runsNotEnded {
+		writeJSON(w, http.StatusOK, s.changeForRead(r, out))
 		return
 	}
-	writeJSON(w, http.StatusOK, s.changeForRead(r, out))
+	detail := roleTokensNotReached
+	if runsNotEnded {
+		detail = serviceRunsNotEnded
+	}
+	writeJSON(w, http.StatusOK, struct {
+		types.GovernanceChange
+		TokensRevocationFailed bool   `json:"tokens_revocation_failed,omitempty"`
+		RunsEndFailed          bool   `json:"runs_end_failed,omitempty"`
+		Detail                 string `json:"detail"`
+	}{s.changeForRead(r, out), tokensNotRevoked, runsNotEnded, detail})
 }
 
 // decideInTx is the decision transaction's body: a proposer's withdraw re-reads their token and

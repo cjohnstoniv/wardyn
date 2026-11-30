@@ -300,6 +300,42 @@ type SetupPlatform struct {
 	KVM bool `json:"kvm"`
 }
 
+// operatorSetupRows is the rows only an operator's status call reads, in the order the wizard renders them.
+func (s *Server) operatorSetupRows(ctx context.Context, rnr SetupRunner, siteCfg types.SiteConfig, siteCfgOK bool) []SetupCheck {
+	var checks []SetupCheck
+	if chk, ok := s.substrateHealthRow(ctx); ok {
+		checks = append(checks, chk)
+	}
+	// egress_list_sources: list sources whose refresh fails or whose token expires soon. Never Blocking.
+	if chk, ok := s.listSourcesSetupRow(ctx); ok {
+		checks = append(checks, chk)
+	}
+	// runner_limits (runners that take no run until limits are set) and credential_delivery (stored
+	// delivery rows the server cannot build), and default_barrier_unset. Never Blocking.
+	checks = append(checks, s.runnerPolicyRows(ctx, rnr)...)
+	// recording: whether session recording is on, and how to turn it on. Never Blocking.
+	checks = append(checks, s.recordingRows()...)
+	// runner_arch_images: image keys with no image for a registered runner's architecture. Never Blocking.
+	if chk, ok := s.runnerArchImagesRow(ctx); ok {
+		checks = append(checks, chk)
+	}
+	// k8s_isolated_pool and k8s_class_any_node: where barrier pods and general pods can share nodes. Never Blocking.
+	checks = append(checks, s.classPoolRows(ctx, rnr.untaintedPools, rnr.anyNodeClasses)...)
+	// self_host_runner_grant and defaults_changed: what an upgrade changed on this deployment's own
+	// configuration. Never Blocking. Both need the site config; a failed read leaves them out.
+	if siteCfgOK {
+		checks = append(checks, s.upgradeChecks(ctx, siteCfg)...)
+		// private_ip_refusals: hosts a run's proxy refused for resolving into liftable private space. Never Blocking.
+		checks = append(checks, s.privateIPRefusalsRows(ctx, siteCfg)...)
+	}
+	// High availability rows: present only while WARDYN_HA is on, and read
+	// Postgres, so they share this operator-only gate.
+	if s.cfg.HA {
+		checks = append(checks, s.haChecks(ctx)...)
+	}
+	return checks
+}
+
 // llmPathExists is LLMReady: at least one enabled model provider serves an
 // agent. A deployment fact, never a person's.
 func llmPathExists(sc types.SiteConfig) bool {
@@ -383,36 +419,7 @@ func (s *Server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 	// discarded below and a member's poll must not trigger or wait on a
 	// substrate call. Never Blocking; see substrateHealthCheck.
 	if s.isOperator(ctx) {
-		if chk, ok := s.substrateHealthRow(ctx); ok {
-			checks = append(checks, chk)
-		}
-		// egress_list_sources: list sources whose refresh fails or whose token expires soon. Never Blocking.
-		if chk, ok := s.listSourcesSetupRow(ctx); ok {
-			checks = append(checks, chk)
-		}
-		// runner_limits (runners that take no run until limits are set) and credential_delivery (stored
-		// delivery rows the server cannot build), and default_barrier_unset. Never Blocking.
-		checks = append(checks, s.runnerPolicyRows(ctx, rnr)...)
-		// recording: whether session recording is on, and how to turn it on. Never Blocking.
-		checks = append(checks, s.recordingRows()...)
-		// runner_arch_images: image keys with no image for a registered runner's architecture. Never Blocking.
-		if chk, ok := s.runnerArchImagesRow(ctx); ok {
-			checks = append(checks, chk)
-		}
-		// k8s_isolated_pool and k8s_class_any_node: where barrier pods and general pods can share nodes. Never Blocking.
-		checks = append(checks, s.classPoolRows(ctx, rnr.untaintedPools, rnr.anyNodeClasses)...)
-		// self_host_runner_grant and defaults_changed: what an upgrade changed on this deployment's own
-		// configuration. Never Blocking. Both need the site config; a failed read leaves them out.
-		if siteCfgOK {
-			checks = append(checks, s.upgradeChecks(ctx, siteCfg)...)
-			// private_ip_refusals: hosts a run's proxy refused for resolving into liftable private space. Never Blocking.
-			checks = append(checks, s.privateIPRefusalsRows(ctx, siteCfg)...)
-		}
-		// High availability rows: present only while WARDYN_HA is on, and read
-		// Postgres, so they share this operator-only gate.
-		if s.cfg.HA {
-			checks = append(checks, s.haChecks(ctx)...)
-		}
+		checks = append(checks, s.operatorSetupRows(ctx, rnr, siteCfg, siteCfgOK)...)
 	}
 	// k8s_egress_containment: the boot-time NetworkPolicy canary verdict —
 	// absent (no row) on a non-k8s driver; see k8sEgressContainmentCheck.
