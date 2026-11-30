@@ -218,6 +218,18 @@ print(sum(1 for e in json.load(sys.stdin) if ${pred}))
 " 2>/dev/null || echo 0
 }
 
+# wait_policy_enforced RUN_ID: a run goes RUNNING before its proxy's report confirms the start, and an
+# approval cannot be raised until it does. Wait up to 30 s for the run.policy.enforced audit row.
+wait_policy_enforced() {
+  local rid="$1" i
+  for i in $(seq 1 30); do
+    [[ "$(audit_count "${rid}" 'e.get("action")=="run.policy.enforced"')" -ge 1 ]] && return 0
+    sleep 1
+  done
+  bad "the run's proxy start did not confirm within 30 s"
+  return 1
+}
+
 # ── preflight ─────────────────────────────────────────────────────────────────
 command -v docker     >/dev/null 2>&1 || die "docker not found"
 command -v python3    >/dev/null 2>&1 || die "python3 not found (used for JSON parsing)"
@@ -457,6 +469,7 @@ if run_section 4; then
 
   if [[ -n "${S4_RUN_ID}" ]]; then
     S4_CTR="wardyn-agent-${S4_RUN_ID}"
+    wait_policy_enforced "${S4_RUN_ID}" || true
     S4_DOMAIN="td-s4-$(date +%s).example.com"
     note "section 4: probing domain ${S4_DOMAIN} (will trigger first-use approval)"
 

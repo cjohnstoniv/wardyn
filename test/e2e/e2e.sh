@@ -147,6 +147,19 @@ e2e_wardyn() {
   "${COMPOSE[@]}" exec -T -e WARDYN_URL="${IN_BASE}" -e WARDYN_ADMIN_TOKEN="${ADMIN_TOKEN}" \
     wardynd /usr/local/bin/wardyn "$@"
 }
+# wait_policy_enforced RUN_ID: a run goes RUNNING before its proxy's report confirms the start, and an
+# approval cannot be raised until it does. Wait up to 30 s for the run.policy.enforced audit row.
+wait_policy_enforced() {
+  local rid="$1" i n
+  for i in $(seq 1 30); do
+    n="$(hc -H "Authorization: Bearer ${ADMIN_TOKEN}" "${BASE}/api/v1/audit?run_id=${rid}" \
+      | python3 -c 'import sys,json;print(sum(1 for e in json.load(sys.stdin) if e.get("action")=="run.policy.enforced"))' 2>/dev/null || echo 0)"
+    [[ "${n}" -ge 1 ]] && return 0
+    sleep 1
+  done
+  bad "the run's proxy start did not confirm within 30 s"
+  return 1
+}
 run_state() {
   hc -H "Authorization: Bearer ${ADMIN_TOKEN}" "${BASE}/api/v1/runs/$1" \
     | python3 -c 'import sys,json;print(json.load(sys.stdin).get("state",""))' 2>/dev/null
@@ -499,6 +512,7 @@ ALLOW_CODE="$(docker exec "${AGENT}" curl -sS -o /dev/null -m 20 --connect-timeo
 if [[ "${ALLOW_CODE}" == "200" ]]; then ok "(d) allow-listed proxy.golang.org tunnelled by the proxy (CONNECT 200)";
 else bad "(d) allow-listed proxy.golang.org was not tunnelled (http_connect=${ALLOW_CODE})"; fi
 
+wait_policy_enforced "${RUN_ID}" || true
 DENY="$(docker exec "${AGENT}" curl -sS -m 12 --connect-timeout 8 \
          -x http://wardyn-proxy:3128 https://evil.example.com/ 2>&1)"
 if echo "${DENY}" | grep '403' >/dev/null; then ok "(c) unknown evil.example.com HELD by proxy (403, first-use approval)";
@@ -727,6 +741,7 @@ fi
 # server-side mint when agent-run cloned through /wardyn/gh/ at run start.
 log "(ii-b) credential ApprovalRequest raised by the broker's server-side mint (kind=credential, PENDING)"
 CRED_APID=""
+wait_policy_enforced "${CC_RUN_ID}" || true
 for _ in $(seq 1 15); do
   CRED_APID="$(hc -H "Authorization: Bearer ${ADMIN_TOKEN}" "${BASE}/api/v1/approvals?state=PENDING" \
     | python3 -c 'import sys,json
