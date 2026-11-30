@@ -436,9 +436,10 @@ func TestHostExactQ8Instance(t *testing.T) {
 	}
 }
 
-// TestHostExactChunkedSentAsContentLength: a body of unknown length is bound by the bytes read and sent with that
-// Content-Length, no Transfer-Encoding, no trailer and no way to replay it.
-func TestHostExactChunkedSentAsContentLength(t *testing.T) {
+// TestHostExactChunkedHandedOnWithItsLength: a body of unknown length is bound by the bytes read and handed on with
+// that length, no Transfer-Encoding, no trailer and no way to replay it. These are the request's fields; what goes on
+// the wire, for an empty body and a non-empty one, is TestHostExactSendWireFraming.
+func TestHostExactChunkedHandedOnWithItsLength(t *testing.T) {
 	p, _, cp := hxProxy(t, types.HostRuleApproveEach)
 	cp.newState = types.ApprovalApproved
 	payload := []byte(`{"items":[1,2,3]}`)

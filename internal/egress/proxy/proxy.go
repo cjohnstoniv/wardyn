@@ -209,6 +209,9 @@ func newProxy(opts Options) *Proxy {
 		return tapHeads(ctx, c), nil
 	})
 	p.offerHTTP2(egressDial, opts.TLSClientConfig)
+	t := p.transport.Clone()
+	t.DisableKeepAlives = true
+	p.exactTransport = t
 	p.kube.bindTransport(p.transport)
 	p.gatewayHolders, p.gatewayCert = newGatewayHolders(opts.RunID, opts.GatewayIdentity)
 	p.controlTransport = mkTransport(directDial)

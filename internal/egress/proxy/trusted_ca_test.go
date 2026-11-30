@@ -225,11 +225,11 @@ func TestNewServer_WiresTrustedCAPEM(t *testing.T) {
 		t.Fatal("NewServer did not wire Config.TrustedCAPEM into the forward transport's TLSClientConfig.RootCAs")
 	}
 
-	// Negative control: unset leaves the transport's TLSClientConfig nil —
-	// byte-identical to a Config with no trusted_ca_pem key at all.
+	// Negative control: unset adds no trust of its own — no TLSClientConfig, or one with no RootCAs. net/http
+	// fills in the HTTP/2 NextProtos on the transport's first use or Clone, so the config itself may exist.
 	unset := newSrv(t, "")
-	if unset.proxy.transport.TLSClientConfig != nil {
-		t.Fatalf("unset Config.TrustedCAPEM: TLSClientConfig = %#v, want nil", unset.proxy.transport.TLSClientConfig)
+	if c := unset.proxy.transport.TLSClientConfig; c != nil && c.RootCAs != nil {
+		t.Fatalf("unset Config.TrustedCAPEM: TLSClientConfig.RootCAs = %v, want nil", c.RootCAs)
 	}
 }
 
