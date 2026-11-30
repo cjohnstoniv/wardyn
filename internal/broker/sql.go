@@ -86,6 +86,13 @@ type liveApproval struct {
 	unstamped bool   // raised before the stamp existed: no generation, digest or key
 }
 
+// namesAnotherSubject reports whether the row is an answer for a subject other than the raiser's: an APPROVED row
+// or a PENDING one current for its stamp, carrying a stamp whose subject key is not the raiser's.
+func (l liveApproval) namesAnotherSubject(stamp types.ApprovalPolicyStamp) bool {
+	answers := l.ap.State == types.ApprovalApproved || (l.ap.State == types.ApprovalPending && l.current)
+	return answers && !l.unstamped && l.mcp != stamp.MCPServer
+}
+
 // readLiveCredentialApproval runs selectLiveCredentialApproval; found is false when the grant has no live row.
 func readLiveCredentialApproval(ctx context.Context, tx Tx, grantID, runID uuid.UUID) (live liveApproval, found bool, err error) {
 	ap := &live.ap
@@ -210,8 +217,10 @@ func (b *Broker) ensureApproval(ctx context.Context, grantID, runID uuid.UUID, s
 			subjectProved = true
 		}
 		switch {
-		case found && live.ap.State == types.ApprovalPending && live.current && live.mcp != stamp.MCPServer:
-			// Current, but another subject's hold: its id is not this raiser's to hold or poll.
+		case found && live.namesAnotherSubject(stamp):
+			// A stamped approval, or a hold current for its own subject, names that subject: its id, and a
+			// mint of it, are not another subject's. A wholly unstamped APPROVED row has no subject on it, and
+			// the grant proof above stands for it. A same-subject row of an older digest still passes.
 			return types.ApprovalRequest{}, types.ErrApprovalPolicyUnknown
 		case found && (live.ap.State != types.ApprovalPending || live.current):
 			return finish(live.ap)
