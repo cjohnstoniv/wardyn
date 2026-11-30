@@ -804,10 +804,10 @@ func (s *Server) stepDriveEligibility(f *runFold, rec *foldRecorder) bool {
 	macOS := types.MachineKind(f.req.MachineKind).IsMacOSVM()
 	at := drivePlace{macOS: macOS}
 	if mountsDrives(f.drives, f.keep) && f.place.pooled && f.place.placement == types.PlacementLocal {
-		at.runner = f.place.placedRunner()
+		at.runner, at.namespace = f.place.placedRunner(), f.place.placedNamespace()
 		msg := ""
 		for _, d := range f.drives {
-			if msg = s.driveOnRunner(f.r.Context(), d.resolved.Drive, at.runner, macOS); msg != "" {
+			if msg = s.runDriveOnRunner(f.r.Context(), d, at); msg != "" {
 				break
 			}
 		}
@@ -818,9 +818,8 @@ func (s *Server) stepDriveEligibility(f *runFold, rec *foldRecorder) bool {
 			return !driveDenied(authz.Deny(authz.ReasonDriveNotInPool, "runs.drive", msg), msg).write(s, f.w, f.r)
 		}
 	}
-	// A disk drive in a run not placed on one person's own runner is refused here, with the reason it gets on the wrong one.
-	if i := slices.IndexFunc(f.drives, func(d runDrive) bool { return d.resolved.Drive.Backend == types.DriveBackendMacDisk }); i >= 0 && at.runner == nil {
-		msg := s.driveOnRunner(f.r.Context(), f.drives[i].resolved.Drive, nil, macOS)
+	// A disk drive off one person's own runner, or a drive kept on an organisation runner off its place (driveOffItsPlaceMsg).
+	if msg := s.driveOffItsPlaceMsg(f.r.Context(), f.drives, at); msg != "" {
 		return !driveDenied(authz.Deny(authz.ReasonDriveNotInPool, "runs.drive", msg), msg).write(s, f.w, f.r)
 	}
 	if f.keep.onMac() {
@@ -833,7 +832,7 @@ func (s *Server) stepDriveEligibility(f *runFold, rec *foldRecorder) bool {
 	if f.mode == foldPreview {
 		return true
 	}
-	if !slices.ContainsFunc(f.drives, func(d runDrive) bool { return driveBoundRunnerOf(d.resolved.Drive) != nil }) {
+	if !slices.ContainsFunc(f.drives, func(d runDrive) bool { return d.boundRunner() != nil }) {
 		return true
 	}
 	var ok bool

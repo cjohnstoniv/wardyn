@@ -357,7 +357,7 @@ func (s *Server) driveBindFailureHere(ctx context.Context, resolved types.Resolv
 //	NARROW-ONLY means, and it matches WorkspaceSelection.ReadOnly exactly.
 func (s *Server) driveMountFor(ctx context.Context, w http.ResponseWriter, d runDrive, at drivePlace) (*types.DriveMount, bool) {
 	resolved := d.resolved
-	if !s.driveIsMountableHere(ctx, w, resolved, at) {
+	if !s.runDriveMountableHere(ctx, w, d, at) {
 		return nil, false
 	}
 	// On a person's own runner the mount carries the drive's stored binding, read before the swap, never the
@@ -365,7 +365,11 @@ func (s *Server) driveMountFor(ctx context.Context, w http.ResponseWriter, d run
 	// run's own, a second check beside driveBindFailureHere's.
 	// A disk drive has no second place: it carries the Mac it is kept on.
 	var bound *uuid.UUID
+	var namespace string
 	switch {
+	case d.place != nil:
+		// Kept on an organisation runner: the same claim, on that runner, in its place's namespace (run_drive_places.go).
+		bound, namespace = &d.place.RunnerID, d.place.RunsNamespace
 	case resolved.Drive.Backend == types.DriveBackendMacDisk:
 		bound = resolved.Drive.HomeRunnerID
 	case at.runner != nil && resolved.Tier == types.DriveSubjectPortal:
@@ -425,6 +429,7 @@ func (s *Server) driveMountFor(ctx context.Context, w http.ResponseWriter, d run
 		Enforcement: resolved.Enforcement,
 		Team:        resolved.Team,
 		RunnerID:    bound,
+		Namespace:   namespace,
 	}, true
 }
 

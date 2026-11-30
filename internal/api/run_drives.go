@@ -36,6 +36,8 @@ type runDrive struct {
 	macOS bool
 	// portal marks a drive the run's issuer portal was allocated (run_drives_portal.go).
 	portal bool
+	// place is the organisation runner the drive is kept on (run_drive_places.go), nil for none.
+	place *types.DriveRunnerPlace
 }
 
 // shownTarget is the path a person is told the drive is at: the guest's on a
@@ -100,6 +102,9 @@ func (s *Server) authorizeRequestDrives(r *http.Request, req createRunRequest, c
 		if resolved == nil {
 			return nil, refusal
 		}
+		if refusal := s.legacyDrivePlaceRefusal(r.Context(), resolved.Drive); refusal != nil {
+			return nil, refusal
+		}
 		return []runDrive{{resolved: *resolved, target: runner.DriveTargetFor(*resolved, true), narrow: req.Drive.ReadOnly, legacy: true, macOS: macOS}}, nil
 	}
 	if refusal := s.driveDoorsRefusal(r, ceiling); refusal != nil {
@@ -137,6 +142,8 @@ func (s *Server) authorizeRequestDrives(r *http.Request, req createRunRequest, c
 			return nil, driveRunError(d.err)
 		case d.resolved.Paused:
 			return nil, drivePausedRefusal(d.winner.Drive.Name)
+		case d.placeOff:
+			return nil, runError(http.StatusUnprocessableEntity, string(authz.ReasonDriveNotInPool), drivePlacedOffMsg(d.winner.Drive.Name))
 		case d.target() == "":
 			return nil, driveRunError(fmt.Errorf("%w: drive: this deployment cannot mount drive %s (its name gives it no folder; ask an admin to rename it)",
 				errDriveUnmountable, d.winner.Drive.Name))
@@ -149,7 +156,7 @@ func (s *Server) authorizeRequestDrives(r *http.Request, req createRunRequest, c
 		if viaPortal {
 			narrow = portalDriveModeCap(r.Context(), a.DriveID, narrow)
 		}
-		out = append(out, runDrive{resolved: *d.resolved, target: d.target(), narrow: narrow, legacy: d.legacy, id: a.DriveID, macOS: macOS, portal: viaPortal})
+		out = append(out, runDrive{resolved: *d.resolved, target: d.target(), narrow: narrow, legacy: d.legacy, id: a.DriveID, macOS: macOS, portal: viaPortal, place: d.place})
 	}
 	if refusal := s.macDiskHeldRefusal(r.Context(), out); refusal != nil {
 		return nil, refusal
@@ -239,7 +246,7 @@ func (s *Server) seedRequestDrives(w http.ResponseWriter, r *http.Request,
 	// A run with a drive that has a second place, or a disk drive, mounts its drives
 	// where placement puts it (stepDriveEligibility builds them then); every other
 	// run builds them here, as it always has.
-	if slices.ContainsFunc(drives, func(d runDrive) bool { return driveBoundRunnerOf(d.resolved.Drive) != nil }) {
+	if slices.ContainsFunc(drives, func(d runDrive) bool { return d.boundRunner() != nil }) {
 		return drives, nil, true
 	}
 	mounts, ok := s.driveMountsAt(w, r, drives, drivePlace{})

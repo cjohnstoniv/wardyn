@@ -36,6 +36,10 @@ type reachableDrive struct {
 	// legacyHeld marks a person's drive that existed when migration 0299 ran and is not yet settled
 	// (types.UserDrive.LegacyUnsettled): listed, but a run cannot attach it, and refuses with legacyDriveHeldMsg.
 	legacyHeld bool
+	// place is the organisation runner the drive is kept on (attachDrivePlaces), nil for none; placeOff marks a place
+	// that holds while features.org_runner_drives is off, so the drive mounts nowhere.
+	place    *types.DriveRunnerPlace
+	placeOff bool
 }
 
 // target is where this drive mounts (runner.DriveTargetFor).
@@ -114,7 +118,13 @@ func (s *Server) reachableDrives(ctx context.Context, profileMaxDriveMiB int) ([
 	if out, err = s.memberReachableDrives(ctx, out, ceiling); err != nil {
 		return nil, err
 	}
-	return s.memberTeamReachableDrives(ctx, out, ceiling)
+	if out, err = s.memberTeamReachableDrives(ctx, out, ceiling); err != nil {
+		return nil, err
+	}
+	if err := s.attachDrivePlaces(ctx, out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // handleListMeDrives is GET /me/drives: the drive catalogue New Run attaches
@@ -204,6 +214,9 @@ func (s *Server) driveUnavailableHere(ctx context.Context, d reachableDrive, poo
 			return client.MeDriveUnavailableNotInPool
 		}
 		return ""
+	case d.place != nil:
+		// A drive kept on an organisation runner mounts on that runner alone (run_drive_places.go).
+		return s.placedDriveAvailability(ctx, d, pool, checked)
 	case checked && driveOnPoolRunner(pool, d.winner.Drive):
 		// A run in this pool goes to the bound runner (kindTargets) and mounts the
 		// second place, so the first place's checks do not decide it.

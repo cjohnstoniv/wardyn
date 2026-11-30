@@ -80,7 +80,7 @@ func (s *Server) portalReachableDrives(ctx context.Context, portal uuid.UUID, pr
 		}
 		out = append(out, d)
 	}
-	return out, nil
+	return out, s.attachDrivePlaces(ctx, out)
 }
 
 // portalResolvedDrive finishes a portal allocation's resolution beside teamResolvedDrive: ONE folder per portal and
