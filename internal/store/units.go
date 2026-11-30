@@ -27,10 +27,10 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-const governanceUnitCols = `id, name, ceiling, limits, created_at, updated_at, created_by, contact, parent_id, overlay, overlay_limits, kind, mode, depth, locked_knobs, domain_reasons`
+const governanceUnitCols = `id, name, ceiling, limits, created_at, updated_at, created_by, contact, parent_id, overlay, overlay_limits, kind, mode, depth, locked_knobs, domain_reasons, list_stamps`
 
 // governanceUnitColsP is governanceUnitCols qualified for a join or a recursive term.
-const governanceUnitColsP = `p.id, p.name, p.ceiling, p.limits, p.created_at, p.updated_at, p.created_by, p.contact, p.parent_id, p.overlay, p.overlay_limits, p.kind, p.mode, p.depth, p.locked_knobs, p.domain_reasons`
+const governanceUnitColsP = `p.id, p.name, p.ceiling, p.limits, p.created_at, p.updated_at, p.created_by, p.contact, p.parent_id, p.overlay, p.overlay_limits, p.kind, p.mode, p.depth, p.locked_knobs, p.domain_reasons, p.list_stamps`
 
 // DefaultUnitID is the one Default unit's fixed id (unit-tree migration). Its walls are the deployment
 // default, read at resolve; the row stores none.
@@ -852,9 +852,9 @@ func scanGovernanceUnit(row pgx.Row) (types.GovernanceUnit, error) {
 // function so the ceiling/limits unmarshal never forks.
 func scanGovernanceUnitPrefixed(row pgx.Row, prefix ...any) (types.GovernanceUnit, error) {
 	var p types.GovernanceUnit
-	var ceilingRaw, limitsRaw, contactRaw, overlayRaw, overlayLimitsRaw, reasonsRaw []byte
+	var ceilingRaw, limitsRaw, contactRaw, overlayRaw, overlayLimitsRaw, reasonsRaw, stampsRaw []byte
 	dest := append(prefix, &p.ID, &p.Name, &ceilingRaw, &limitsRaw,
-		&p.CreatedAt, &p.UpdatedAt, &p.CreatedBy, &contactRaw, &p.ParentID, &overlayRaw, &overlayLimitsRaw, &p.Kind, &p.Mode, &p.Depth, &p.LockedKnobs, &reasonsRaw)
+		&p.CreatedAt, &p.UpdatedAt, &p.CreatedBy, &contactRaw, &p.ParentID, &overlayRaw, &overlayLimitsRaw, &p.Kind, &p.Mode, &p.Depth, &p.LockedKnobs, &reasonsRaw, &stampsRaw)
 	err := row.Scan(dest...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return types.GovernanceUnit{}, ErrNotFound
@@ -869,6 +869,9 @@ func scanGovernanceUnitPrefixed(row pgx.Row, prefix ...any) (types.GovernanceUni
 		return types.GovernanceUnit{}, fmt.Errorf("store: unmarshal governance limits: %w", err)
 	}
 	if p.DomainReasons, err = unmarshalDomainReasons(reasonsRaw); err != nil {
+		return types.GovernanceUnit{}, err
+	}
+	if p.ListStamps, err = unmarshalListStamps(stampsRaw); err != nil {
 		return types.GovernanceUnit{}, err
 	}
 	// An overlay is authority, so unlike a contact one that will not decode is an error: the

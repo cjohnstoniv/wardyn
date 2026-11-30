@@ -282,8 +282,7 @@ func (r *Registry) setGlobalLocal(owner, name string, now time.Time, merge bool,
 		r.retireLocked(k, keep, now)
 	}
 	r.current[k] = keep
-	// A value that comes back is current again, not waiting to be swept.
-	r.retired = slices.DeleteFunc(r.retired, func(rv retiredValue) bool { return containsValue(keep, rv.value) })
+	// A value that comes back is current again; its retired entry keeps its own grace (dropRetiredLocked).
 	r.reflattenLocked()
 }
 
@@ -355,19 +354,21 @@ func (r *Registry) RetireOwnerGlobals(ctx context.Context, owner string, now tim
 	return nil
 }
 
-// SweepGlobals drops the values retired before cutoff, and the current values
-// whose expiry (AddGlobalUntil) is before cutoff, and reports how many it
-// dropped. The production caller is api.Server.SweepRunSecrets, with the same
-// grace a finished run's corpus gets.
+// SweepGlobals drops the values retired before cutoff, the current values
+// whose expiry (AddGlobalUntil) is before cutoff, and the committed rows whose
+// retirement or expiry is before cutoff. It reports one for each expired
+// current value and each dropped row, plus one for each distinct retired value
+// it dropped that no current, retired or row entry still masks. The production
+// caller is api.Server.SweepRunSecrets, with the same grace a finished run's
+// corpus gets, and it does not read the count.
 func (r *Registry) SweepGlobals(cutoff time.Time) int {
 	if r == nil {
 		return 0
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	dropped := len(r.retired)
-	r.retired = slices.DeleteFunc(r.retired, func(rv retiredValue) bool { return rv.at.Before(cutoff) })
-	dropped -= len(r.retired)
+	gone := r.dropRetiredLocked(cutoff)
+	dropped := 0
 	for k, vs := range r.current {
 		n := len(vs)
 		vs = slices.DeleteFunc(vs, func(gv globalValue) bool { return !gv.until.IsZero() && gv.until.Before(cutoff) })
@@ -388,6 +389,7 @@ func (r *Registry) SweepGlobals(cutoff time.Time) int {
 			dropped++
 		}
 	}
+	dropped += r.unmaskedLocked(gone)
 	r.reflattenLocked()
 	return dropped
 }

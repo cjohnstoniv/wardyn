@@ -98,6 +98,7 @@
 | Narrow what a member's own run may reach | [operations/member-runs.md](operations/member-runs.md) + [operations/capabilities.md](operations/capabilities.md) |
 | Turn a governance write into a two-human decision | [operations/governance-writes.md](operations/governance-writes.md) |
 | Set the Wardyn boundary around every run, and use break-glass | [operations/boundary.md](operations/boundary.md) |
+| Keep a unit's or the boundary's allowed or denied hosts from a file | [operations/egress-list-sources.md](operations/egress-list-sources.md) |
 | Let a security admin's rule approve a service identity's held requests | [operations/approval-rules.md](operations/approval-rules.md) |
 | See who may consent to what, for how long, and when a running run loses it | [operations/delegation.md](operations/delegation.md) |
 | Stop sharing the admin token: a token per person, and for service use | [operations/api-tokens.md](operations/api-tokens.md) |

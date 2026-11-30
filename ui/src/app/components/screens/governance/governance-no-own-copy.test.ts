@@ -26,5 +26,6 @@ describe("Governance components render no copy of their own", () => {
     "review-assistant-stamp.tsx",
     "review-replay-panel.tsx",
     "drafted-with-ai-chip.tsx",
+    "list-bound-knob.tsx",
   ]);
 });

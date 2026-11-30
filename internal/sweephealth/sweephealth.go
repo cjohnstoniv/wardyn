@@ -40,13 +40,14 @@ const (
 	RunSchedule        = "run_schedule"
 	AWSSSORenewal      = "aws_sso_renewal"
 	RunRetention       = "run_retention"
+	EgressListRefresh  = "egress_list_refresh"
 )
 
 // Names lists every sweep, in the order the status output uses.
 var Names = []string{
 	IdleReaper, TerminalSandbox, ApprovalExpiry, RunSecret,
 	CredentialExpiry, RecordingRetention, RunWatcher, RunMove, OrphanedBuild, RunOutput, RunQueue, RunSchedule, AWSSSORenewal,
-	RunRetention,
+	RunRetention, EgressListRefresh,
 }
 
 // StaleAfterIntervals is how many of its own intervals a sweep may go without a

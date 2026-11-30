@@ -1,0 +1,2 @@
+# Asserted against every cap in scripts/doc-form.sh (strict tier).
+docs/operations/egress-list-sources.md=869 share=8 # 869 measured: the list sources task page, with the replica masking limit, the proxy rules scoped by kind, the clone URL user part, the private address rule scoped by kind, the revive rule, the boundary mode a binding keeps and the stored mode an upgrade preserves

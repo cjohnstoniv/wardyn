@@ -113,18 +113,19 @@ func TestSweepHealth_DefaultInstallRegistersItsSweepsAtDefaultIntervals(t *testi
 	}, clk)
 
 	want := map[string]time.Duration{
-		sweephealth.IdleReaper:       time.Minute,
-		sweephealth.ApprovalExpiry:   10 * time.Minute,
-		sweephealth.TerminalSandbox:  5 * time.Minute,
-		sweephealth.RunSecret:        15 * time.Minute,
-		sweephealth.CredentialExpiry: 24 * time.Hour,
-		sweephealth.RunWatcher:       time.Minute,
-		sweephealth.RunMove:          time.Minute,
-		sweephealth.OrphanedBuild:    30 * time.Minute,
-		sweephealth.RunOutput:        time.Minute,
-		sweephealth.RunQueue:         10 * time.Second,
-		sweephealth.RunSchedule:      30 * time.Second,
-		sweephealth.AWSSSORenewal:    time.Minute,
+		sweephealth.IdleReaper:        time.Minute,
+		sweephealth.ApprovalExpiry:    10 * time.Minute,
+		sweephealth.TerminalSandbox:   5 * time.Minute,
+		sweephealth.RunSecret:         15 * time.Minute,
+		sweephealth.CredentialExpiry:  24 * time.Hour,
+		sweephealth.RunWatcher:        time.Minute,
+		sweephealth.RunMove:           time.Minute,
+		sweephealth.OrphanedBuild:     30 * time.Minute,
+		sweephealth.RunOutput:         time.Minute,
+		sweephealth.RunQueue:          10 * time.Second,
+		sweephealth.RunSchedule:       30 * time.Second,
+		sweephealth.AWSSSORenewal:     time.Minute,
+		sweephealth.EgressListRefresh: time.Minute,
 	}
 	got := map[string]time.Duration{}
 	for _, s := range tr.Registered() {
@@ -226,6 +227,8 @@ type failingSweeps struct{ err error }
 func (f failingSweeps) SweepRunSecrets(context.Context) (int, error)         { return 0, f.err }
 func (f failingSweeps) SweepExpiredCredentials(context.Context) (int, error) { return 0, f.err }
 func (f failingSweeps) RenewAWSSSOCredentials(context.Context) (int, error)  { return 0, f.err }
+func (f failingSweeps) RefreshListSources(context.Context) (int, error)      { return 0, f.err }
+func (f failingSweeps) MaskListSourceCredentials(context.Context) error      { return f.err }
 func (f failingSweeps) Sweep(time.Duration) (int, error)                     { return 0, f.err }
 func (f failingSweeps) SweepTerminalSandboxesAfter(context.Context, store.RunCursor, int) (int, int, store.RunCursor, error) {
 	return 0, 0, store.RunCursor{}, f.err
@@ -244,6 +247,9 @@ func TestSweepers_ErroringTickIsAnAttemptNotASuccess(t *testing.T) {
 		},
 		sweephealth.AWSSSORenewal: func(ctx context.Context, tr *sweephealth.Tracker, f failingSweeps) {
 			runAWSSSORenewer(ctx, f, time.Millisecond, tr)
+		},
+		sweephealth.EgressListRefresh: func(ctx context.Context, tr *sweephealth.Tracker, f failingSweeps) {
+			runEgressListRefresher(ctx, f, time.Millisecond, tr)
 		},
 		sweephealth.RecordingRetention: func(ctx context.Context, tr *sweephealth.Tracker, f failingSweeps) {
 			runRecordingSweeper(ctx, f, nil, time.Millisecond, time.Hour, tr)

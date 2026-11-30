@@ -39,6 +39,9 @@ type Boundary struct {
 	// DomainReasons is the written reason for each wildcard or shared-host entry of spec.allowed_domains, keyed by
 	// the entry as stored there (internal/egressreason).
 	DomainReasons map[string]string `json:"domain_reasons,omitempty"`
+	// ListStamps names the list source and revision each bound knob holds. It is read from the row and set only by
+	// the store's stamp writes, never by a boundary write, so it is not part of the JSON.
+	ListStamps ListStamps `json:"-"`
 	// SaveHeldForApproval is set on the read: this caller's save would be held for a second human, not applied
 	// (WARDYN_GOVERNANCE_SECOND_HUMAN on, the caller is not the admin token and the server is not in local mode,
 	// which refuses the write instead), so the editor words its submit as a request. Never stored.

@@ -211,6 +211,7 @@ var governanceChangeKinds = map[string]govKind{
 	govKindRoleMapping:         {approver: operatorApprover, apply: applyRoleMappingChange},
 	govKindKeyDomain:           {approver: securityApprover, apply: applyKeyDomainAssignmentChange},
 	govKindEgressBaseline:      {approver: securityApprover, apply: applyEgressBaselineChange},
+	govKindEgressListSource:    {approver: securityApprover, apply: applyEgressListSourceChange},
 	govKindRunnerPoolUsePolicy: {approver: securityApprover, apply: applyRunnerPoolUsePolicyChange},
 	govKindRemoteRunnerPeople:  {approver: securityApprover, apply: applyRemoteRunnerPeopleChange},
 	govKindCredentialDelivery:  {approver: securityApprover, apply: applyCredentialDeliveryChange},
@@ -371,6 +372,9 @@ func (s *Server) proposeGovernanceChange(w http.ResponseWriter, r *http.Request,
 		writeJSON(w, http.StatusConflict, body)
 		return
 	case unknownUserTypeIf(w, err):
+		return
+	case errors.Is(err, store.ErrListCredentialNotLive): // the version was retired after the request's own check
+		writeErrorReason(w, http.StatusBadRequest, reasonListSourceInvalid, "invalid list source: credential_id: not a staged version of this source, nor its active one")
 		return
 	case err != nil:
 		writeServerError(w, r, "hold governance change", err)

@@ -34,6 +34,7 @@ import type { OrgCeiling } from "../../lib/ado-ceilings";
 import type { PolicySourceEditResult } from "../../lib/policy-document";
 import type { RunPolicySpec, SetupModelProvider } from "../../lib/types";
 import { POLICY_TEMPLATE_COPY as C } from "./copy/policy-templates";
+import { LIST_SOURCE } from "./copy/list-sources";
 import { templateProviders } from "./policy-template-providers";
 import { Button } from "../ui/button";
 import { cn } from "../ui/utils";
@@ -265,6 +266,11 @@ export interface PolicyPanelProps {
   adoCeiling?: readonly string[];
   /** The panel edits a profile's ceiling: the Recording section says what a level does to a macOS VM run. */
   ceiling?: boolean;
+  /** Fields a list source keeps, each with the list's name: Save discards an edit to them, so Insert is held and
+   *  a template leaves them out. */
+  keptFields?: Readonly<Record<string, string>>;
+  /** The spec Save will send for the one typed: the preview and the grade read it, so they never describe a list Save will discard. */
+  asSaved?: (spec: RunPolicySpec) => RunPolicySpec;
   /** Each of the person's Azure DevOps organisations' ceilings, when there are several (#2146): a capability only
    *  some allow stays open and is hinted with the ones that refuse it. */
   adoOrgCeilings?: readonly OrgCeiling[];
@@ -303,6 +309,8 @@ export function PolicyPanel({
   interactive,
   adoCeiling,
   ceiling,
+  keptFields,
+  asSaved,
   adoOrgCeilings,
   modelProviders,
   serverError,
@@ -316,12 +324,20 @@ export function PolicyPanel({
   const parsed = React.useMemo(() => parseSpec(value, fmt), [value, fmt]);
   // A structured edit the parser refused: said beside the controls, source untouched.
   const [refused, setRefused] = React.useState<PolicySourceError | null>(null);
-  const egress = parsed.ok ? egressSummary(parsed.spec) : null;
+  const saved = parsed.ok ? (asSaved ? asSaved(parsed.spec) : parsed.spec) : null;
+  const egress = saved ? egressSummary(saved) : null;
   const mode: PolicyMode = policyMode?.mode ?? "custom";
   const specId = `policy-spec-${instance}`;
   const fields = (Object.keys(FIELD_HELP) as (keyof RunPolicySpec)[]).filter(
     (k) => instance === "policies" || !HIDDEN_ON_RUN.includes(k),
   );
+
+  // A template never brings back a field a list source keeps: Save would discard it.
+  const withoutKept = (t: PolicyTemplate): PolicyTemplate => {
+    const spec: Record<string, unknown> = { ...t.spec };
+    for (const k of Object.keys(keptFields ?? {})) delete spec[k];
+    return { ...t, spec: spec as unknown as RunPolicySpec };
+  };
 
   const setSource = (next: string) => {
     setRefused(null);
@@ -403,7 +419,7 @@ export function PolicyPanel({
               </>
             )
           }
-          toolbarLead={<PolicyTemplateMenu templates={templates} onPick={(t) => setSource(templateText(t, fmt))} />}
+          toolbarLead={<PolicyTemplateMenu templates={templates} onPick={(t) => setSource(templateText(withoutKept(t), fmt))} />}
           toolbarNote={
             providerNames.length > 0 ? <p className="text-meta text-muted-foreground">{C.FROM_PROVIDERS(providerNames)}</p> : undefined
           }
@@ -427,12 +443,12 @@ export function PolicyPanel({
               {parsed.ok && <RecordingSection spec={parsed.spec} onSpecChange={onSpecChange} ceiling={ceiling} />}
               {parsed.ok && <DataOutSection spec={parsed.spec} onSpecChange={onSpecChange} ceiling={ceiling} />}
 
-              {/* The safety meter grades the DOCUMENT as typed (debounced, advisory),
+              {/* The safety meter grades the DOCUMENT as Save will send it (debounced, advisory),
                   distinct from the run instance's Preflight of the RESOLVED run — so
                   on the run instance the meter's title says the difference. A parse
                   failure passes null, which dims it. */}
               <SafetyMeter
-                spec={parsed.ok ? parsed.spec : null}
+                spec={saved}
                 interactive={interactive}
                 note={instance === "run" ? "Preflight grades the resolved run" : undefined}
               />
@@ -459,7 +475,8 @@ export function PolicyPanel({
                             size="sm"
                             className="ml-auto h-6 px-2 text-meta"
                             aria-label={`Insert ${key}`}
-                            disabled={!parsed.ok}
+                            disabled={!parsed.ok || !!keptFields?.[key]}
+                            title={keptFields?.[key] ? LIST_SOURCE.KEPT(keptFields[key]) : undefined}
                             onClick={() => write(setSpecKey(value, fmt, key, help.snippet))}
                           >
                             <Plus className="size-3" />

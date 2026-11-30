@@ -11,8 +11,9 @@ import (
 )
 
 // auditGovernanceWithheld is every run.policy.resolve data key a reader below the security tier is not served.
-// domain_reasons is written by admins of units whose names the run's owner may not see.
-var auditGovernanceWithheld = []string{"domain_reasons"}
+// domain_reasons is written by admins of units whose names the run's owner may not see; list_revisions names the
+// chain's units and the list sources that keep their knobs.
+var auditGovernanceWithheld = []string{"domain_reasons", "list_revisions"}
 
 // withoutGovernanceDetail is evs as a reader below the security tier is served them: each run.policy.resolve row
 // (its legacy name included) without the auditGovernanceWithheld keys, which are named in redacted_fields. It

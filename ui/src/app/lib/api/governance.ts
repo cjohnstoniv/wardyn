@@ -283,6 +283,17 @@ export interface GovernanceUnit {
   // On GET /governance: the unit's candidate egress allowlist, checked against its runs' allowed requests and
   // enforcing nothing; absent when it has none.
   egress_candidate?: UnitEgressCandidate;
+  // On GET /governance: each knob a list source keeps, with the revision it holds; absent when none is kept.
+  list_bindings?: ListBinding[];
+}
+
+// unitListBinding: a knob a list source keeps. failing_since is set while the source's updates fail.
+export interface ListBinding {
+  knob: string;
+  source: string;
+  revision: string;
+  fetched_at: string;
+  failing_since?: string;
 }
 
 // types.GovernanceUnitAdmin — a person or an IdP group that governs a unit and every unit below it.

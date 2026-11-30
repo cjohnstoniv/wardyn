@@ -33,6 +33,7 @@ var sweepFamilies = map[string]string{
 	"approval.sweeper":         db.SweeperFamilyRecords,
 	"recording.sweeper":        db.SweeperFamilyRecords,
 	"governance.units.walk":    db.SweeperFamilyRecords,
+	"egress.list.refresher":    db.SweeperFamilyRecords,
 }
 
 // sweepFamily is the sweep family of the leader sweep name.

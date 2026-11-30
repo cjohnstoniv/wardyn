@@ -10,6 +10,7 @@ import { asJson, wfetch } from "./core";
 import type { ConfinementClass } from "../types/runs";
 import type { DesktopControls, GrantSpec, LocalFolderRules } from "../types/policy";
 import type { PolicyContact } from "../types/site";
+import type { ListBinding } from "./governance";
 
 export type BoundaryMode = "no_limits" | "hard_limits";
 
@@ -104,6 +105,15 @@ export interface BoundaryReport {
   provider_rows: BoundaryProviderCap[];
 }
 
+/** listSourceView, only the fields the boundary page reads. */
+interface ListSourceRead {
+  name: string;
+  revision: string;
+  fetched_at: string;
+  failing_since?: string;
+  bindings?: { target: "boundary" | "unit"; unit_id?: string; knob: string; revision?: string }[];
+}
+
 const withEtag = async (res: Response): Promise<BoundarySnapshot> => ({ ...(await asJson<Boundary>(res)), etag: res.headers.get("ETag") });
 
 export const boundary = {
@@ -120,6 +130,22 @@ export const boundary = {
         headers: etag ? { "If-Match": etag } : {},
         body: JSON.stringify(body),
       }),
+    );
+  },
+
+  // GET /api/v1/governance/list-sources (securityOps), narrowed to the knobs a source keeps on the boundary, with
+  // the revision the boundary holds.
+  async listBindings(): Promise<ListBinding[]> {
+    const r = await asJson<{ sources?: ListSourceRead[] }>(await wfetch("/governance/list-sources", { method: "GET" }));
+    // The server always sends both arrays. A reply without them is not "nothing is kept": it is unread, and the
+    // caller fails closed on it like any other failed read.
+    if (!Array.isArray(r.sources) || r.sources.some((s) => !Array.isArray(s.bindings))) {
+      throw new Error("The list sources answered without their sources or bindings.");
+    }
+    return r.sources.flatMap((s) =>
+      s.bindings!
+        .filter((b) => b.target === "boundary")
+        .map((b) => ({ knob: b.knob, source: s.name, revision: b.revision || s.revision, fetched_at: s.fetched_at, ...(s.failing_since ? { failing_since: s.failing_since } : {}) })),
     );
   },
 

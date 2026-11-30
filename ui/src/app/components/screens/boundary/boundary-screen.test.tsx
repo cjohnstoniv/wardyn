@@ -21,7 +21,7 @@ vi.mock("../../../lib/api/health", async () => {
   return { ...actual, health: { ...actual.health, whoami: (...a: unknown[]) => whoamiMock(...a) } };
 });
 vi.mock("../../../lib/api/boundary", () => ({
-  boundary: { get: () => getMock(), put: (...a: unknown[]) => putMock(...a), dryRun: (...a: unknown[]) => dryRunMock(...a) },
+  boundary: { get: () => getMock(), put: (...a: unknown[]) => putMock(...a), dryRun: (...a: unknown[]) => dryRunMock(...a), listBindings: () => Promise.resolve([]) },
 }));
 
 import { setField } from "../../../../test/set-field";

@@ -17,6 +17,7 @@ type Server struct {
 	// mdmCRL is the MDM device CRL cache, made on first use (runner_device_cert.go).
 	mdmCRL          atomic.Pointer[mdmCRLCache]
 	svcGrant        serviceGrantRuntime
+	listCreds       listCredRuntime
 	runnerStreams   runnerStreamState
 	gatewayIdentity gatewayIdentityState
 	cfg             Config

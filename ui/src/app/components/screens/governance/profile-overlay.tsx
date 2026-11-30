@@ -15,7 +15,7 @@
 // Every product string comes from governance-copy.ts. The only literals here
 // are the field names themselves (wire keys, rendered mono) and On/Off.
 import * as React from "react";
-import type { CeilingOverlay, GovernanceLimits, GovernanceUnit } from "../../../lib/api/governance";
+import type { CeilingOverlay, GovernanceLimits, GovernanceUnit, ListBinding } from "../../../lib/api/governance";
 import { ALLOWED_MODELS, BACKGROUND_WATCH_DOOR, GOVERNANCE as GOV, LIMITS_CHIP, MEMBER_DRIVE_DOOR } from "../../../lib/governance-copy";
 import type { ConfinementClass } from "../../../lib/types";
 import { CC_ORDER } from "../../../lib/types";
@@ -33,6 +33,7 @@ import { Segmented } from "../../wardyn/segmented";
 import { DENY_KEYS, DenyListStrip } from "./deny-list-strip";
 import { ALLOWED_MODELS_KEY, ModelHintText, ModelReadsNote, NarrowEmptyError, ProviderModelStrip } from "./allowed-models";
 import { limitChips, limitsBoundNothing } from "./limit-chips";
+import { bindingFor, ListBoundKnob } from "./list-bound-knob";
 
 // ---- the base graph -------------------------------------------------------
 
@@ -260,6 +261,7 @@ export function OverlayRows({
   disabled,
   onChange,
   idPrefix,
+  bound,
 }: {
   fields: Field[];
   value: Bag;
@@ -267,6 +269,8 @@ export function OverlayRows({
   disabled: boolean;
   onChange: (next: Bag) => void;
   idPrefix: string;
+  /** The knobs a list source keeps: each renders read-only, and its value is sent back as stored. */
+  bound?: readonly ListBinding[];
 }) {
   const set = (key: string, v: unknown) => onChange({ ...value, [key]: v });
   const clear = (key: string) => {
@@ -278,6 +282,15 @@ export function OverlayRows({
       {fields.map((f) => {
         const on = f.key in value;
         const id = `${idPrefix}-${f.key}`;
+        const kept = bindingFor(bound, f.key);
+        if (kept) {
+          const v = value[f.key];
+          return (
+            <div key={f.key} className="mt-3 border-t border-border pt-3 first-of-type:border-t-0" data-testid={id}>
+              <ListBoundKnob label={f.label} entries={Array.isArray(v) ? (v as string[]) : []} binding={kept} testId={`${id}-kept`} />
+            </div>
+          );
+        }
         return (
           <div key={f.key} className="mt-3 border-t border-border pt-3 first-of-type:border-t-0" data-testid={id}>
             <div className="flex items-start gap-3">

@@ -82,6 +82,8 @@ type unitLink struct {
 	Contact *policyref.Contact
 	// DomainReasons is the unit's stored reasons for its own allowlist's entries, which dispatch records.
 	DomainReasons map[string]string
+	// ListStamps names the list source and revision each of the unit's bound knobs holds, which dispatch records.
+	ListStamps types.ListStamps
 }
 
 // overlayUnsatisfiableError is a composition the meet refuses: no value satisfies both the base and
@@ -295,7 +297,8 @@ func (s *Server) composeChainObserved(chain []types.GovernanceUnit, obs wallsObs
 	leaf := chain[0]
 	out := &ResolvedUnit{ID: leaf.ID, Name: leaf.Name, Contact: leaf.Contact, Composed: leaf.Composed()}
 	for _, r := range chain {
-		out.Chain = append(out.Chain, unitLink{ID: r.ID, Name: r.Name, Locked: r.LockedKnobs, Contact: r.Contact, DomainReasons: r.DomainReasons})
+		out.Chain = append(out.Chain, unitLink{ID: r.ID, Name: r.Name, Locked: r.LockedKnobs, Contact: r.Contact, DomainReasons: r.DomainReasons,
+			ListStamps: r.ListStamps})
 	}
 	root := len(chain) - 1
 	var base composer.Authority

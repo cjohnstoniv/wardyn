@@ -34,6 +34,7 @@
 | `wardyn_approval_notify_failed_total{channel}` | Approval notifications dead on a channel: five failed sends, a non-retryable response, or still unsent an hour after due. Each also writes an `approval.notify.failed` audit row. Present only while `WARDYN_APPROVAL_NOTIFY` is set; per replica. |
 | `wardyn_approval_notify_suppressed_total{channel}` | Approval raises that created no notification because their route's past hour held too many tier-0 outbox rows for them. The approval itself still exists and shows in the console. Only present while `WARDYN_APPROVAL_NOTIFY` is set; per replica. See [Approval notifications](../OPERATIONS.md#approval-notifications). |
 | `wardyn_runs_active{state}`, `wardyn_runs_unschedulable`, `wardyn_runs_cpu_millis_held{runner}`, `wardyn_runs_memory_mib_held{runner}`, `wardyn_runs_oldest_active_seconds` | Gauges. The fleet from a 15-second snapshot per replica, with no owner label. Aggregate with `max()` across replicas, never `sum()`. A scrape whose snapshot cannot refresh omits them, never writes zero (read `wardyn_store_up`). |
+| `wardyn_egress_list_sources_failing` | Gauge. The list sources whose last refresh failed, from the same 15-second snapshot. Aggregate with `max()`. A scrape whose snapshot cannot refresh omits it, never writes zero. The OTLP metrics push carries it unchanged. |
 | `wardyn_drive_refusals_total{reason}` | Runs refused their user drive, by reason. A signal for the drive-claim allocator, not the audit pipeline. |
 | `wardyn_drive_probe_errors_total` | Counter. Docker `host_path` drive agent-readability probes that could not run at all. The probe fails open: the caller falls back to "cannot tell" rather than refusing (`WARDYN_DRIVE_PROBE_IMAGE`, [ENV.md](../ENV.md)). |
 | `wardyn_runner_pool_queue_depth{pool_id}`, `wardyn_runner_pool_slots_used{pool_id}` | Gauges. Runs waiting in each runner pool's queue and runs holding a slot there, from a 15-second snapshot; aggregate with `max()` across replicas, never `sum()`. The label is the pool's id, never its name or an owner. |
@@ -140,6 +141,7 @@ Each sweep and its interval:
 | `run_output` | 1m | `WARDYN_RUN_OUTPUT_PERSIST` is on (the default): deletes run output past `WARDYN_RUN_OUTPUT_RETENTION_DAYS` and resolves abandoned pending rows. Runs on the sweeper leader; with persistence off the retention delete still runs but is not reported |
 | `run_queue` | 10s | Always: ends waiting runs past their wait, fails promoted runs whose start died, and promotes for every pool with waiting runs. Runs on the sweeper leader |
 | `aws_sso_renewal` | 1m | Always: renews a live run's captured AWS SSO session inside `WARDYN_AWS_SSO_REFRESH_SKEW` of its expiry. Runs on the sweeper leader |
+| `egress_list_refresh` | 1m | Always: retires stale list-source credential versions and refreshes each list source whose interval has passed. A source's fetch failure is its own status, not a failed tick. Runs on the sweeper leader |
 
 - Every replica registers every sweep whose condition holds, whichever replica holds the sweeper lock, so a follower notices a stopped leader.
 - A sweep whose condition does not hold has no series and can never be stale.
@@ -150,6 +152,8 @@ Alert on:
 - `wardyn_runner_up == 0` on any replica. Each replica probes for itself, so one replica with a bad token or a network fault shows alone.
 - `time() - wardyn_sweep_last_tick_seconds{result="success"}` exceeding the sweep's interval from the table, with margin for one missed tick.
 - The console row warns at three intervals. A sweep with no `success` sample has not finished a tick yet, so alert on `absent` only after its first three intervals.
+- `max(wardyn_egress_list_sources_failing) > 0 for 15m`: a list source keeps failing, and its last good list stays in force. Wardyn ships no alert rules, so configure this one yourself.
+- The same gauge absent while `wardyn_store_up` is 1. A stalled refresher shows as a stale `egress_list_refresh` sweep.
 
 ## Per-node sensor health
 

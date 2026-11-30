@@ -206,6 +206,9 @@ type Config struct {
 	TrustedCAPEM string
 	// ServiceGrantTransport carries a provider service grant's token request only; nil is the daemon transport.
 	ServiceGrantTransport http.RoundTripper
+	// ListSourceFetch, when set, reads a list source's file in place of the guarded fetch and the GitHub read: a
+	// test's stand-in for the network. nil (every deployment) is the guarded path.
+	ListSourceFetch func(ctx context.Context, kind, url, repo, ref, path string) ([]byte, error)
 	// EgressPortRule is WARDYN_EGRESS_PORT_RULE for container runs: "" (off, the default), "dry_run" or "on"
 	// (80/443 plus host:port entries); off leaves a bare allowlist host open on every port. Desktop VM runs always have it on.
 	EgressPortRule     string

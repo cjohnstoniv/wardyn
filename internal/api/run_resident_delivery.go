@@ -178,6 +178,12 @@ func (s *Server) readResidentValue(ctx context.Context, run types.AgentRun, gran
 	if class == "" || grant.Delivery != types.GrantDeliveryResident || grant.RunID != run.ID || run.RunnerID == nil || s.cfg.Secrets == nil {
 		return residentValue{}, errors.New("api: the grant cannot be delivered runner_resident")
 	}
+	// A name the value sinks refuse (nameSinkReservedSecret: the platform-internal keys, every model-provider
+	// credential, every egress list credential) is never read into a run or its runner, whatever a stored grant
+	// names: refused before the read, as a missing secret is.
+	if nameSinkReservedSecret(secretName) {
+		return residentValue{}, errors.New("api: the grant names a reserved platform-internal secret, which is never delivered runner_resident")
+	}
 	// The organisation's row is read here, so a ref bound to a person's own
 	// row is never served (an operator-owned run's own row is that one).
 	if grant.Spec.OwnerOnlyFor(secretName) && !run.OperatorOwned {

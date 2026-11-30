@@ -25,6 +25,9 @@ type fleetSnapshot struct {
 	mu   sync.Mutex
 	at   time.Time
 	data store.RunCapacity
+	// lists is the number of failing list sources; listsOK is false when the store keeps none or the read failed.
+	lists   int
+	listsOK bool
 }
 
 // get returns the snapshot, refreshing it when older than the TTL. ok is false when the store
@@ -34,6 +37,17 @@ func (f *fleetSnapshot) get(ctx context.Context, reader runCapacityReader, kind 
 	defer f.mu.Unlock()
 	if !f.at.IsZero() && time.Since(f.at) < fleetSnapshotTTL {
 		return f.data, true
+	}
+	f.lists, f.listsOK = 0, false
+	if r, ok := reader.(listHealthReader); ok {
+		if hs, err := r.EgressListSourceHealth(ctx); err == nil {
+			f.listsOK = true
+			for _, h := range hs {
+				if h.FailingSince != nil {
+					f.lists++
+				}
+			}
+		}
 	}
 	c, err := reader.RunCapacity(ctx, store.RunCapacityOpts{
 		Now: time.Now().UTC(), CurrentKind: kind, UnschedulableReason: capacityBlockerReason,
@@ -81,4 +95,11 @@ func (s *Server) writeFleetGauges(ctx context.Context, w io.Writer) {
 	}
 	fmt.Fprintf(w, "# HELP wardyn_runs_oldest_active_seconds Age of the oldest active run.\n"+
 		"# TYPE wardyn_runs_oldest_active_seconds gauge\nwardyn_runs_oldest_active_seconds %d\n", c.OldestActiveSeconds)
+	s.fleet.mu.Lock()
+	lists, listsOK := s.fleet.lists, s.fleet.listsOK
+	s.fleet.mu.Unlock()
+	if listsOK {
+		fmt.Fprintf(w, "# HELP wardyn_egress_list_sources_failing List sources whose last refresh failed, from the same 15-second snapshot. Aggregate across replicas with max(), never sum().\n"+
+			"# TYPE wardyn_egress_list_sources_failing gauge\nwardyn_egress_list_sources_failing %d\n", lists)
+	}
 }

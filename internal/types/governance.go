@@ -421,6 +421,9 @@ type GovernanceUnit struct {
 	// (ceiling.allowed_domains, or overlay.allowed_domains when composed), keyed by the entry as stored there
 	// (internal/egressreason). An entry stored before reasons existed may have none.
 	DomainReasons map[string]string `json:"domain_reasons,omitempty"`
+	// ListStamps names the list source and revision each bound knob holds. It is read from the row and set only by
+	// the store's stamp writes, never by a unit write, so it is not part of the JSON.
+	ListStamps ListStamps `json:"-"`
 }
 
 // GovernanceUnitAdmin makes a person (a user subject: sub or email) or an IdP group the admin of one
