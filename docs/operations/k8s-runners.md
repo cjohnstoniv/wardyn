@@ -255,7 +255,8 @@
 - A drive whose `object_scheme` is `slug` (rows older than per-id claim names) names its claim from its name. Renaming it, which needs `?confirm=rehome` while it is allocated, points its place at the claim of the new name, so create that claim first. A drive whose scheme is `id` names its claim from its id, and a rename never changes it.
 - Wardyn decides which runs ask for a claim. It does not separate pods that share a namespace. A pod can mount only a claim in its own namespace, so each cluster's runs namespace is the boundary.
 - Inside that namespace, a pod that any runner serving the namespace creates can mount any claim there, with or without `drives.enabled`: Kubernetes checks no permission on a claim a pod names (R18).
-- Give teams that must not read each other's drives their own runs namespace in each cluster, and keep only drive claims in a runs namespace. Never register two runners that serve such teams on one namespace of one cluster. runnerd itself mounts only claims named `wardyn-drive-<drive-id-hex>-<home>`, `wardyn-drive-<drive-slug>-<home>` or `wardyn-portal-…`.
+- Give teams that must not read each other's drives their own runs namespace in each cluster, and keep only drive claims in a runs namespace. Never register two runners that serve such teams on one namespace of one cluster.
+- runnerd checks only a claim name's drive or portal prefix. Wardyn names drive claims `wardyn-drive-<drive-id-hex>-<home>` or `wardyn-drive-<drive-slug>-<home>`, and portal claims `wardyn-portal-…`.
 - Linux VM sandboxes refuse drives. PVC drives under Kata are untested: a cluster that advertises a Kata runtime class is not a tested combination.
 
 ## Upgrade
