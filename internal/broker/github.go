@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -112,7 +113,7 @@ func (m *githubMinter) client(ctx context.Context) (*gh.Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("broker: build github apps transport: %w", err)
 	}
-	opts := []gh.ClientOptionsFunc{gh.WithHTTPClient(&http.Client{Transport: atr, Timeout: m.timeout(), CheckRedirect: sameHostRedirect})}
+	opts := []gh.ClientOptionsFunc{gh.WithHTTPClient(&http.Client{Transport: cappedAnswers{atr}, Timeout: m.timeout(), CheckRedirect: sameHostRedirect})}
 	if m.baseURL != "" {
 		opts = append(opts, gh.WithURLs(&m.baseURL, nil))
 	}
@@ -219,14 +220,61 @@ func sameHostRedirect(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
-// tokenClient is a GitHub client authenticated as token, on the sameHostRedirect rule.
+// tokenClient is a GitHub client authenticated as token, on the sameHostRedirect rule, its answers capped as the
+// App client's are.
 func (m *githubMinter) tokenClient(token string) (*gh.Client, error) {
-	sameHost := &http.Client{CheckRedirect: sameHostRedirect}
+	sameHost := &http.Client{Transport: cappedAnswers{http.DefaultTransport}, CheckRedirect: sameHostRedirect}
 	opts := []gh.ClientOptionsFunc{gh.WithHTTPClient(sameHost), gh.WithAuthToken(token), gh.WithTimeout(m.timeout())}
 	if m.baseURL != "" {
 		opts = append(opts, gh.WithURLs(&m.baseURL, nil))
 	}
 	return gh.NewClient(opts...)
+}
+
+// githubMaxAnswerBytes bounds the body of every answer the App client and the token clients read, so no answer
+// GitHub or anything posing as it sends can hold more than this in memory. The largest real answer these calls get
+// is a token answer, which repeats each repository the token covers as a full repository object: about 6 KiB
+// each, and a token covers at most 500, so about 3 MiB. A root listing stops at 1,000 entries of under 1 KiB, and
+// a repository, an installation, a page of 100 branches or of 100 branch rules is tens of KiB. 16 MiB is over five
+// times the largest of them. ReadFile's own cap on a contents answer is far below it and still applies first.
+const githubMaxAnswerBytes = 16 << 20
+
+// errGitHubAnswerTooLarge fails the read of an answer whose body passes githubMaxAnswerBytes.
+var errGitHubAnswerTooLarge = errors.New("broker: github answer is larger than any answer this client reads")
+
+// cappedAnswers is a transport whose answers fail their read with errGitHubAnswerTooLarge once their body passes
+// githubMaxAnswerBytes. The read stops there, and the client closes the connection rather than read the rest.
+type cappedAnswers struct{ base http.RoundTripper }
+
+func (t cappedAnswers) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if err == nil && resp.Body != nil {
+		resp.Body = &cappedBody{ReadCloser: resp.Body, left: githubMaxAnswerBytes}
+	}
+	return resp, err
+}
+
+// cappedBody passes on at most left bytes of its body, and fails every read once the body has more.
+type cappedBody struct {
+	io.ReadCloser
+	left int64
+	over bool
+}
+
+func (b *cappedBody) Read(p []byte) (int, error) {
+	if b.over {
+		return 0, errGitHubAnswerTooLarge
+	}
+	if int64(len(p)) > b.left+1 {
+		p = p[:b.left+1]
+	}
+	n, err := b.ReadCloser.Read(p)
+	if int64(n) > b.left {
+		b.over = true
+		return int(b.left), errGitHubAnswerTooLarge
+	}
+	b.left -= int64(n)
+	return n, err
 }
 
 // ErrGitHubRefused marks a GitHub answer that refused the App (401, 403, 404
