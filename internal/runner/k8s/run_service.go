@@ -41,8 +41,9 @@ func (d *Driver) runService(ctx context.Context, ns string, runID uuid.UUID, lab
 
 // pointRunService waits for the run's proxy pod to be Ready and points the run's EndpointSlice at it as soon as the pod
 // has its IP. That is before Ready, so the cluster's Service routing has the proxy's own start to take up the endpoint,
-// and the first exec, which waits for CreateSandbox, does not race it. The slice is written again only when the pod's
-// address changes between reads. It returns the pod's primary IP at Ready.
+// and the first exec, which waits for CreateSandbox, does not race it. CreateSandbox calls it after the agent pod's
+// create, or before it for a run with extra containers, whose commands start with the pod. The slice is written again
+// only when the pod's address changes between reads. It returns the pod's primary IP at Ready.
 func (d *Driver) pointRunService(ctx context.Context, clock *startClock, ns string, spec runner.SandboxSpec, svc *corev1.Service) (string, error) {
 	// The empty slice took the Service's family, and writeKeepEndpoints refuses an address of the other, so on a
 	// dual-stack cluster the slice names the proxy pod's address of the Service's family, not its primary one.

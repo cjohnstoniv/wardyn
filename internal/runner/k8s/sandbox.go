@@ -343,7 +343,9 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 
 	// (4) Proxy pod. With no run Service (a runner, or the switch off) it then polls until the pod is ready and has its
 	// CNI-assigned IP, which the agent pins, before the agent pod exists (startProxyPod: a runner redraws a fenced IP).
-	// With the run's Service the agent pod is created next and the wait is at (5b).
+	// With the run's Service and no extra container the agent pod is created next and the wait is at (5b). A run with
+	// extra containers waits here, with its EndpointSlice naming the proxy, before its agent pod exists: an extra
+	// container's command starts with the pod, and its first dial must reach a Ready proxy.
 	proxyPod, err := d.buildProxyPod(proxyPodInputs{
 		RunID: spec.RunID, Namespace: ns, SecretName: secretName(spec.RunID),
 		Deadline: d.podDeadline(spec.Resources.LifetimeCap), ControlPlaneURL: spec.ProxyConfig.ControlPlaneURL,
@@ -354,19 +356,10 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	}
 	preferNode(proxyPod, warmNode)
 	clock := d.newStartClock()
-	var createdProxy *corev1.Pod
 	var held *heldPod
-	var proxyIP, proxyAddr string
-	if runSvc == nil {
-		if createdProxy, proxyIP, err = d.startProxyPod(ctx, clock, spec, proxyPod); err != nil {
-			return fail(err)
-		}
-		proxyAddr = proxyIP
-	} else {
-		if createdProxy, err = d.createPod(ctx, spec.RunID, componentProxy, proxyPod); err != nil {
-			return fail(fmt.Errorf("k8s: create proxy pod: %w", err))
-		}
-		proxyAddr = runSvc.Spec.ClusterIP
+	createdProxy, proxyIP, proxyAddr, err := d.createRunProxy(ctx, clock, ns, spec, proxyPod, runSvc)
+	if err != nil {
+		return fail(err)
 	}
 
 	// (5) Agent pod: idle main container, hostAliases pinning "wardyn-proxy" (and the sandbox proxy URL's own
@@ -475,9 +468,9 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 		return fail(fmt.Errorf("k8s: create agent pod: %w", err))
 	}
 
-	// (5b) With the run's Service: its EndpointSlice names the proxy pod once it has its IP; then the proxy must be Ready.
-	// Until then the agent's one address leads nowhere.
-	if runSvc != nil {
+	// (5b) With the run's Service and no extra container: its EndpointSlice names the proxy pod once it has its IP; then
+	// the proxy must be Ready. Until then the agent's one address leads nowhere. A run with extras did this at (4).
+	if runSvc != nil && len(spec.Containers) == 0 {
 		if proxyIP, err = d.pointRunService(ctx, clock, ns, spec, runSvc); err != nil {
 			return fail(err)
 		}
@@ -507,6 +500,26 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	}
 	sb.Where = d.agentPodWhere(ctx, ns, spec.RunID, runtimeClassName, runtimeHandler)
 	return sb, nil
+}
+
+// createRunProxy creates the run's proxy pod at CreateSandbox's step (4) and returns it, the proxy pod's IP when it was
+// waited for here, and the address the agent pins. With no run Service the pod is waited for until Ready and the agent
+// pins its IP. With the run's Service the agent pins the Service's address, and only a run with extra containers waits
+// here (pointRunService), since their commands start with the agent pod; any other run waits at step (5b).
+func (d *Driver) createRunProxy(ctx context.Context, clock *startClock, ns string, spec runner.SandboxSpec, proxyPod *corev1.Pod, runSvc *corev1.Service) (*corev1.Pod, string, string, error) {
+	if runSvc == nil {
+		created, ip, err := d.startProxyPod(ctx, clock, spec, proxyPod)
+		return created, ip, ip, err
+	}
+	created, err := d.createPod(ctx, spec.RunID, componentProxy, proxyPod)
+	if err != nil {
+		return nil, "", "", fmt.Errorf("k8s: create proxy pod: %w", err)
+	}
+	if len(spec.Containers) == 0 {
+		return created, "", runSvc.Spec.ClusterIP, nil
+	}
+	ip, err := d.pointRunService(ctx, clock, ns, spec, runSvc)
+	return created, ip, runSvc.Spec.ClusterIP, err
 }
 
 // ownedByPod is the ownerReference list that makes a pod owned by owner, or nil when the API
