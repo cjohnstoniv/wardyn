@@ -18,6 +18,12 @@ import (
 // NetworkPolicy and NetworkPolicyCheckedAt, a Kubernetes runner's own verdict and check time.
 type RunnerView = types.RunnerView
 
+// RunnerDrain is an administrator's drain of a runner, and RunnerDrainRequest the body that sets one.
+type (
+	RunnerDrain        = types.RunnerDrain
+	RunnerDrainRequest = types.RunnerDrainRequest
+)
+
 // RunnerSettings is the runners on/off switch.
 type RunnerSettings = types.RunnerSettings
 

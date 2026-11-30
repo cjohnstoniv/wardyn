@@ -69,7 +69,7 @@ Do this in every cluster. Details: [RBAC order](k8s-runners.md#rbac-order).
 | Drives | A run with drives follows the placement rules below. |
 | Drive types | A `host_path` drive bound to one runner and a Mac disk drive mount on a registered runner. A PVC or Docker volume drive does not mount on one. |
 | Organisation cluster runners | They are registered runners, so they take no run with drives that are not bound to them. PVC drives on them come in 0.11.1. A team that needs a shared drive runs in the control plane's cluster. |
-| Runner drain | There is no drain. Maintenance steps are below. Runner drain comes in 0.11.1. |
+| Runner drain | `wardyn runner drain` stops new runs on a runner and leaves its running runs alone: [the maintenance steps](k8s-runners.md#upgrade). |
 | Runner labels | Runners and pools have no labels, so a pool cannot be chosen or required by one. Runner labels come in 0.11.1. |
 | Kata | Not proven. Check egress from a CC3 run on a Kata pool yourself ([known gaps](kubernetes-known-gaps.md)). The chart README lists shared (ReadWriteMany) drives under Kata as unknown: [Kubernetes runner substrate](../../deploy/helm/wardyn/README.md#kubernetes-runner-substrate-k8senabled). |
 | Replicas | With `WARDYN_PEER_URL` set and an https `WARDYN_CONTROL_PLANE_URL`, a replica passes calls for a registered runner to the replica that holds its session: [what stays on that replica](high-availability.md#what-b1-routes). With either missing, keep one control-plane replica. |
@@ -77,6 +77,6 @@ Do this in every cluster. Details: [RBAC order](k8s-runners.md#rbac-order).
 
 - Remote-hosted runners are the control plane's own Docker host or Kubernetes cluster.
 - Placement of a run with drives: if all its drives are bound to one of the person's own runners in the pool, it stays on that runner. Any other run with drives keeps only remote-hosted runners, when the pool has them.
-- Before cluster maintenance, remove its runner from its pools with `wardyn runner pool remove`.
+- Before cluster maintenance, drain its runner with `wardyn runner drain`, and undrain it afterwards.
 - On a pool with a use policy under second-human governance, the removal can queue and return while the runner is still a member. Confirm in the pool's members that the runner is gone, then wait for its running runs to end yourself.
 - A cluster that refuses the runner's node list, or whose network plugin does not enforce NetworkPolicy, cannot host a runner: [Requirements](k8s-runners.md#requirements).

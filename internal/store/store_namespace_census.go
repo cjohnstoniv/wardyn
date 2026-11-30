@@ -157,6 +157,7 @@ var namespaceCensusExempt = map[string]string{
 	"run_clone_status.repos":                    "a run's own repository folders and clone outcomes; no person list",
 	"run_support_grants.owner_email":            "an email address; a principal is never stored in it",
 	"run_mcp_sandboxes.reserved":                "an MCP sandbox's CPU and memory; never a principal",
+	"runner_drains.created_by":                  "the administrator who drained a runner; it confers and restricts nothing about that person",
 	"runner_pending_actions.subject":            "the action's subject kind (run or asserted), not a person",
 	"runner_registration_tokens.owner_kind":     "a kind word, not a principal",
 	"runners.owner_kind":                        "a kind word, not a principal",
