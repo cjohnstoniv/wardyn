@@ -128,6 +128,10 @@ type injEntry struct {
 	// Another caller serves the header meanwhile if it is still good, or waits on it with its own ctx.
 	// Guarded by reMu (resolveCtx, reresolve).
 	refreshing chan struct{}
+	// pubSeq counts the credentials a capability approval published onto this entry (publishResolved). A refresh
+	// or a sign-in hold notes it when it starts and installs only if it is unchanged, so a delayed older answer
+	// never replaces a newer publication. Guarded by reMu.
+	pubSeq uint64
 }
 
 // stillGood reports whether e's header may still be sent: there is one, and neither its lease nor the
@@ -135,6 +139,13 @@ type injEntry struct {
 func (e *injEntry) stillGood(now time.Time) bool {
 	return e.header.value != "" && now.Before(time.UnixMilli(e.expiresAt)) &&
 		(e.credExpiresAt == 0 || now.Before(time.UnixMilli(e.credExpiresAt)))
+}
+
+// servable reports whether e's header may be sent now without a re-resolve: there is one, and it is not
+// past its refresh point (or it is static, or riding out an outage). Caller holds reMu.
+func (e *injEntry) servable(now time.Time) bool {
+	return e.header.value != "" &&
+		(e.expiresAt == 0 || now.Before(time.UnixMilli(e.expiresAt).Add(-injectRefreshMargin)) || now.Before(e.retryAt))
 }
 
 // install writes a re-resolved credential onto e, pacing like an outage if the answer is already
@@ -280,8 +291,7 @@ func (i *injector) resolveCtx(ctx context.Context, host string) (injectedHeader,
 		e.reMu.Lock()
 		now := time.Now()
 		// A dropped header (empty) is never served: it re-resolves whatever its expiry says.
-		if e.header.value != "" &&
-			(e.expiresAt == 0 || now.Before(time.UnixMilli(e.expiresAt).Add(-injectRefreshMargin)) || now.Before(e.retryAt)) {
+		if e.servable(now) {
 			h := e.header
 			e.reMu.Unlock()
 			return h, true, nil // static, dynamic and still fresh, or riding out an outage
@@ -295,6 +305,13 @@ func (i *injector) resolveCtx(ctx context.Context, host string) (injectedHeader,
 				e.reMu.Unlock()
 				continue
 			}
+			if wf.owner == e && wf.seq != e.pubSeq {
+				// Opened before a credential an approval has published since: its result is older than the entry's
+				// and would be discarded, so do not wait on it. The creator still holds it.
+				e.reauth = nil
+				e.reMu.Unlock()
+				continue
+			}
 			// A hold is open: join it rather than make a second control-plane call for one lapse; reMu released first.
 			e.reMu.Unlock()
 			resolved, err := wf.await(ctx)
@@ -302,7 +319,10 @@ func (i *injector) resolveCtx(ctx context.Context, host string) (injectedHeader,
 				e.dropIfFinished(wf)
 				return injectedHeader{}, true, fmt.Errorf("re-resolve injection for %q: %w", key, err)
 			}
-			return i.installHeader(e, wf, resolved), true, nil
+			if h, ok := i.installHeader(e, wf, resolved, wf.seq); ok {
+				return h, true, nil
+			}
+			continue // a newer credential is on the entry and is not usable now: start over
 		}
 
 		// One re-resolve is out: serve the header while it is still good, otherwise wait with the caller's ctx.
@@ -329,14 +349,17 @@ func (i *injector) resolveCtx(ctx context.Context, host string) (injectedHeader,
 			query = url.Values{"stale_jti": {e.staleJTI}}
 		}
 		e.refreshing = make(chan struct{})
+		seq := e.pubSeq
 		e.reMu.Unlock()
-		return i.reresolve(ctx, e, key, query)
+		return i.reresolve(ctx, e, key, query, seq)
 	}
 }
 
 // reresolve asks the control plane for e's credential with reMu released. The caller has opened e.refreshing;
 // reresolve closes it once the answer is on the entry, before any re-auth wait, so later callers join that hold.
-func (i *injector) reresolve(ctx context.Context, e *injEntry, key string, query url.Values) (injectedHeader, bool, error) {
+// seq is the entry's pubSeq when the flight opened: an answer is installed only if no capability publication
+// has landed since, else the entry keeps the newer credential (the flight still ends).
+func (i *injector) reresolve(ctx context.Context, e *injEntry, key string, query url.Values, seq uint64) (injectedHeader, bool, error) {
 	landed := false
 	defer func() {
 		if !landed { // the ask panicked: end the flight, or every later caller waits on it for good
@@ -362,10 +385,18 @@ func (i *injector) reresolve(ctx context.Context, e *injEntry, key string, query
 	landed = true
 	close(e.refreshing)
 	e.refreshing = nil
+	superseded := e.pubSeq != seq
 	if err == nil {
 		// Masked before the header is visible to any other caller.
 		registerHeaderCredentialFor(i.maskKey, resolved.Value)
-		e.install(resolved, time.Now())
+		if !superseded {
+			e.install(resolved, time.Now())
+		} else if !e.servable(time.Now()) {
+			// An approval published a credential while this ask was out; it is the entry's, but it has since been
+			// refused or has run out, and this older answer must not stand in for it: ask again.
+			e.reMu.Unlock()
+			return i.resolveCtx(ctx, key)
+		}
 		h := e.header
 		e.reMu.Unlock()
 		return h, true, nil
@@ -384,7 +415,11 @@ func (i *injector) reresolve(ctx context.Context, e *injEntry, key string, query
 		return h, true, nil
 	}
 	// Definitive, or grace spent: drop the header now so nothing later serves it as last-good (a 423 counts).
-	e.header, e.retryAt = injectedHeader{}, time.Time{}
+	// Not when an approval published it while this ask was out: the cache keeps the newer credential, and the
+	// refusal still reaches this caller below.
+	if !superseded {
+		e.header, e.retryAt = injectedHeader{}, time.Time{}
+	}
 	var pending errReauthPending
 	if !errors.As(err, &pending) {
 		e.reMu.Unlock()
@@ -398,7 +433,7 @@ func (i *injector) reresolve(ctx context.Context, e *injEntry, key string, query
 		return injectedHeader{}, true, fmt.Errorf("re-resolve injection for %q: %w", key,
 			errReauthEnded{reason: "this proxy has no re-auth hold lane"})
 	}
-	wf, fresh, admitted := i.reauth.admit(pending.approvalID, holdCap(ctx, credentialReauthBudget()))
+	wf, fresh, admitted := i.reauth.admitFor(pending.approvalID, holdCap(ctx, credentialReauthBudget()), e, seq)
 	if !admitted {
 		e.reMu.Unlock()
 		return injectedHeader{}, true, fmt.Errorf("re-resolve injection for %q: %w", key, errReauthCapped)
@@ -415,7 +450,10 @@ func (i *injector) reresolve(ctx context.Context, e *injEntry, key string, query
 		e.dropIfFinished(wf)
 		return injectedHeader{}, true, fmt.Errorf("re-resolve injection for %q: %w", key, herr)
 	}
-	return i.installHeader(e, wf, held), true, nil
+	if h, ok := i.installHeader(e, wf, held, seq); ok {
+		return h, true, nil
+	}
+	return i.resolveCtx(ctx, key) // a newer credential is on the entry and is not usable now: start over
 }
 
 // dropStale drops host's header after Azure DevOps refused the credential named jti, so the host's
@@ -470,16 +508,25 @@ func (e *injEntry) dropIfFinished(wf *reauthWorkflow) {
 }
 
 // installHeader writes a hold's resolved credential onto the entry, taking reMu only for the write so the wait above holds no lock.
-func (i *injector) installHeader(e *injEntry, wf *reauthWorkflow, resolved types.ResolvedInjection) injectedHeader {
+// The result is bound to the entry's pubSeq when the hold's workflow was opened (wf.seq; seq for a hold with no
+// workflow): if an approval has published a credential since, the entry keeps it and the older one is discarded,
+// though the hold is over either way. ok is false when it was discarded and the entry's credential cannot be sent
+// now, so the caller must resolve again rather than answer with an empty or stale header.
+func (i *injector) installHeader(e *injEntry, wf *reauthWorkflow, resolved types.ResolvedInjection, seq uint64) (h injectedHeader, ok bool) {
 	registerHeaderCredentialFor(i.maskKey, resolved.Value) // masked before any request can read it off the entry
 	e.reMu.Lock()
-	e.install(resolved, time.Now())
-	if e.reauth == wf {
-		e.reauth = nil // the hold is over and its credential is installed
+	defer e.reMu.Unlock()
+	if wf != nil && wf.owner == e {
+		seq = wf.seq
 	}
-	h := e.header
-	e.reMu.Unlock()
-	return h
+	current := e.pubSeq == seq
+	if current {
+		e.install(resolved, time.Now())
+	}
+	if e.reauth == wf {
+		e.reauth = nil // the hold is over
+	}
+	return e.header, current || e.servable(time.Now())
 }
 
 // requiresTLS reports whether host's injection rule declares require_tls, without minting or

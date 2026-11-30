@@ -26,6 +26,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/adoscope"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -869,5 +870,40 @@ func TestServerListen_TracksEveryListener(t *testing.T) {
 		}
 		s.live.closeAll()
 		ln.Close()
+	}
+}
+
+// An applied request ends the Azure DevOps standing capabilities and moves the proxy's epoch, whether or not
+// the list changed; a probe and a refused request leave both alone.
+func TestNarrow_AppliedRequestEndsADOStandingAndMovesTheEpoch(t *testing.T) {
+	e := newNarrowEnv(t, shortDir(t))
+	c := newReauthCoordinator()
+	e.p.inject = &injector{reauth: c}
+	e.start()
+	c.mu.Lock()
+	c.addStandingLocked(adoscope.CapWorkWrite)
+	c.mu.Unlock()
+	state := func() (bool, uint64) { return c.holds(adoscope.CapWorkWrite), c.epochNow() }
+
+	for _, tc := range []struct {
+		name      string
+		do        func()
+		wantHeld  bool
+		wantEpoch uint64
+	}{
+		{"probe", func() { e.mustAsk(narrowBody()) }, true, 0},
+		{"refused", func() { ask(t, e.dir, narrowBody("bad host")) }, true, 0},
+		{"applied, changed", func() { e.mustAsk(narrowBody("tls.test")) }, false, 1},
+		{"applied, unchanged", func() { e.mustAsk(narrowBody("tls.test")) }, false, 2},
+	} {
+		if tc.name == "applied, unchanged" {
+			c.mu.Lock()
+			c.addStandingLocked(adoscope.CapWorkWrite)
+			c.mu.Unlock()
+		}
+		tc.do()
+		if held, epoch := state(); held != tc.wantHeld || epoch != tc.wantEpoch {
+			t.Errorf("%s: standing=%v epoch=%d, want %v %d", tc.name, held, epoch, tc.wantHeld, tc.wantEpoch)
+		}
 	}
 }

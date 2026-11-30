@@ -157,6 +157,12 @@ type reauthWorkflow struct {
 	query url.Values
 	// onceTaken is claimed by the ONE waiter that forwards on a `once` approval.
 	onceTaken atomic.Bool
+	// owner and seq name the entry this workflow was opened for and that entry's publication count then (the
+	// re-auth hold only): a result is installed on that entry only while the count is unchanged.
+	owner *injEntry
+	seq   uint64
+	// epoch is the coordinator's epoch at the ask whose 423 admitted this workflow (capability holds only).
+	epoch uint64
 }
 
 // finished reports whether the workflow already has its terminal result.
@@ -232,6 +238,9 @@ type reauthCoordinator struct {
 	// standing is what a person approved "for this run" mid-run, on top of the
 	// run's dispatch-time grant. Only ever grows.
 	standing map[adoscope.Capability]bool
+	// epoch counts the live egress edits this proxy has taken. An answer is honoured only under the
+	// epoch of the ask that produced it. Guarded by mu, which is also the edit's lock.
+	epoch uint64
 }
 
 // holdBudget is the hold time one request on a via_org engine may spend in all: the relay's idle
@@ -305,22 +314,36 @@ func (c *reauthCoordinator) stop() {
 // created it and must start its goroutine. ok=false means the per-run cap
 // refuses a NEW lifecycle; an EXISTING one is always joinable.
 func (c *reauthCoordinator) admit(approvalID uuid.UUID, budget time.Duration) (wf *reauthWorkflow, fresh, ok bool) {
-	return c.admitWith(approvalID, budget, nil)
+	return c.admitWith(approvalID, budget, nil, 0, nil, 0)
+}
+
+// admitFor is admit for entry's re-auth hold, which opened at the entry's publication count seq: a workflow
+// already named by this approval id that was opened for the same entry at an earlier count is superseded, so
+// it is replaced rather than joined (its result could be older than a credential an approval published since).
+func (c *reauthCoordinator) admitFor(approvalID uuid.UUID, budget time.Duration, entry *injEntry, seq uint64) (wf *reauthWorkflow, fresh, ok bool) {
+	return c.admitWith(approvalID, budget, nil, 0, entry, seq)
 }
 
 // admitCapability is admit for an Azure DevOps escalation: its own budget, and
 // the re-resolve ask the workflow ends with.
-func (c *reauthCoordinator) admitCapability(ctx context.Context, approvalID uuid.UUID, query url.Values) (wf *reauthWorkflow, fresh, ok bool) {
-	return c.admitWith(approvalID, holdCap(ctx, capabilityHoldBudget()), query)
+// epoch is the epoch of the ask that came back 423: an edit since then refuses the admission.
+func (c *reauthCoordinator) admitCapability(ctx context.Context, approvalID uuid.UUID, query url.Values, epoch uint64) (wf *reauthWorkflow, fresh, ok bool) {
+	return c.admitWith(approvalID, holdCap(ctx, capabilityHoldBudget()), query, epoch, nil, 0)
 }
 
-func (c *reauthCoordinator) admitWith(approvalID uuid.UUID, budget time.Duration, query url.Values) (wf *reauthWorkflow, fresh, ok bool) {
+func (c *reauthCoordinator) admitWith(approvalID uuid.UUID, budget time.Duration, query url.Values, epoch uint64,
+	owner *injEntry, seq uint64) (wf *reauthWorkflow, fresh, ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if query != nil && epoch != c.epoch {
+		return nil, false, false // an edit landed since the ask: nothing is counted
+	}
 	if existing, found := c.workflows[approvalID]; found {
 		// A capability hold that ended without a credential is not sticky: a
 		// retry behind this id waits again, counted against maxCapabilityHolds.
-		if query == nil || !existing.finished() || existing.err == nil {
+		// A workflow of an older epoch is replaced the same way.
+		superseded := owner != nil && existing.owner == owner && existing.seq != seq
+		if !superseded && (query == nil || (existing.epoch == c.epoch && (!existing.finished() || existing.err == nil))) {
 			return existing, false, true
 		}
 	}
@@ -334,20 +357,37 @@ func (c *reauthCoordinator) admitWith(approvalID uuid.UUID, budget time.Duration
 	*counter++
 	wf = &reauthWorkflow{
 		approvalID: approvalID, deadline: time.Now().Add(budget),
-		done: make(chan struct{}), poll: holdPollInterval, stop: c.quit, query: query,
+		done: make(chan struct{}), poll: holdPollInterval, stop: c.quit, query: query, epoch: c.epoch, owner: owner, seq: seq,
 	}
 	c.workflows[approvalID] = wf
 	return wf, true, true
 }
 
-// widen records a capability approved for the rest of this run.
-func (c *reauthCoordinator) widen(capability adoscope.Capability) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+// addStandingLocked records a capability approved for the rest of this run. The caller holds c.mu.
+func (c *reauthCoordinator) addStandingLocked(capability adoscope.Capability) {
 	if c.standing == nil {
 		c.standing = map[adoscope.Capability]bool{}
 	}
 	c.standing[capability] = true
+}
+
+// endStanding is a live egress edit: it moves the epoch, so every answer to an earlier ask is refused,
+// and empties the run's standing capabilities. Safe on a nil coordinator.
+func (c *reauthCoordinator) endStanding() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.epoch++
+	c.standing = nil
+}
+
+// epochNow is the epoch an ask taken now carries.
+func (c *reauthCoordinator) epochNow() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.epoch
 }
 
 // holds reports whether capability was approved for the rest of this run.

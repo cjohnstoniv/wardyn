@@ -677,3 +677,74 @@ func TestADOGitBroker_HostedPathOutsideGitIsRefused(t *testing.T) {
 		})
 	}
 }
+
+// A live egress edit between the push's ask and its 423: the git door refuses in git's terms, no workflow is
+// admitted and no pack leaves.
+func TestADOGitBroker_EditBetweenTheAskAnd423RefusesThePush(t *testing.T) {
+	h := newADOGitHarness(t, adoscope.CapCodeRead)
+	cp := newCapControlPlane(t)
+	h.withHold(t, cp, &fakeApprovalReader{steps: steps(types.ApprovalPending, types.ApprovalApproved)})
+	cp.setOnAsk(editOnce(h.p, isFirstAsk))
+	dir := h.clone(t, "https://dev.azure.com/acme/proj/_git/app")
+
+	out, err := h.push(t, dir, h.runBranch())
+	mustBeGitRefusal(t, out, err, policyChangedWords)
+	c := h.p.inject.reauth
+	c.mu.Lock()
+	workflows, counted := len(c.workflows), c.capCounted
+	c.mu.Unlock()
+	if n := h.countEndpoint(adofake.EndpointGitReceivePack, ""); n != 0 || workflows != 0 || counted != 0 {
+		t.Errorf("pack uploads=%d workflows=%d capCounted=%d, want 0 0 0", n, workflows, counted)
+	}
+	h.finish(t)
+}
+
+// A live egress edit during the immediate 200 to a push's ask: refused, nothing standing, no pack.
+func TestADOGitBroker_EditDuringTheImmediate200RefusesThePush(t *testing.T) {
+	h := newADOGitHarness(t, adoscope.CapCodeRead)
+	cp := newCapControlPlane(t)
+	h.withHold(t, cp, &fakeApprovalReader{steps: steps(types.ApprovalApproved)})
+	cp.mu.Lock()
+	cp.grantFirst = true
+	cp.mu.Unlock()
+	cp.setOnAsk(editOnce(h.p, isFirstAsk))
+	dir := h.clone(t, "https://dev.azure.com/acme/proj/_git/app")
+
+	out, err := h.push(t, dir, h.runBranch())
+	mustBeGitRefusal(t, out, err, policyChangedWords)
+	if n := h.countEndpoint(adofake.EndpointGitReceivePack, ""); n != 0 || h.p.inject.reauth.holds(adoscope.CapCodeWrite) {
+		t.Errorf("pack uploads=%d standing=%v, want 0 false", n, h.p.inject.reauth.holds(adoscope.CapCodeWrite))
+	}
+	h.finish(t)
+}
+
+// A live egress edit during the held re-resolve, once and run: refused, the once is not spent, no pack.
+func TestADOGitBroker_EditDuringTheHeldReResolveRefusesThePush(t *testing.T) {
+	for _, forRun := range []bool{true, false} {
+		name := map[bool]string{true: "run", false: "once"}[forRun]
+		t.Run(name, func(t *testing.T) {
+			h := newADOGitHarness(t, adoscope.CapCodeRead)
+			cp := newCapControlPlane(t)
+			h.withHold(t, cp, &fakeApprovalReader{steps: steps(types.ApprovalPending, types.ApprovalApproved)})
+			cp.mu.Lock()
+			cp.forRun = forRun
+			cp.mu.Unlock()
+			cp.setOnAsk(editOnce(h.p, isReResolve))
+			dir := h.clone(t, "https://dev.azure.com/acme/proj/_git/app")
+
+			out, err := h.push(t, dir, h.runBranch())
+			mustBeGitRefusal(t, out, err, policyChangedWords)
+			c := h.p.inject.reauth
+			c.mu.Lock()
+			spent := false
+			for _, wf := range c.workflows {
+				spent = spent || wf.onceTaken.Load()
+			}
+			c.mu.Unlock()
+			if n := h.countEndpoint(adofake.EndpointGitReceivePack, ""); n != 0 || spent || c.holds(adoscope.CapCodeWrite) {
+				t.Errorf("pack uploads=%d onceTaken=%v standing=%v, want 0 false false", n, spent, c.holds(adoscope.CapCodeWrite))
+			}
+			h.finish(t)
+		})
+	}
+}

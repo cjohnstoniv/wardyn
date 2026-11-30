@@ -40,6 +40,8 @@ const (
 	adoHoldEndedRefusal  = "Wardyn held this Azure DevOps request for an approval, and the hold ended without one."
 	adoHoldCappedRefusal = "Wardyn refused this Azure DevOps request: this run has asked for more access too many " +
 		"times, and no further approval will be requested."
+	adoPolicyChangedRefusal = "Wardyn refused this Azure DevOps request: the run's policy changed while it was being " +
+		"approved. Retry to ask again under the new policy."
 	adoHoldOnceSpentRefusal = "Wardyn refused this Azure DevOps request: the approval it waited for was for one " +
 		"request, and another request used it. Retry to ask again."
 )
@@ -122,6 +124,8 @@ func (p *Proxy) awaitADOCapability(ctx context.Context, host string, v adoscope.
 	if inj == nil || inj.reauth == nil || inj.approvals == nil {
 		return false, fallback
 	}
+	// The epoch of this ask: an answer is honoured only while no live egress edit has moved it.
+	epoch := inj.reauth.epochNow()
 	// A run-scoped widening is cached; the live ceiling is re-checked at each
 	// ask, so a narrowed row stops the NEXT escalation, not one already widened.
 	if inj.reauth.holds(v.Capability) {
@@ -151,8 +155,9 @@ func (p *Proxy) awaitADOCapability(ctx context.Context, host string, v adoscope.
 		if !adoscope.HasName(out.Capabilities, v.Capability) {
 			return false, fallback
 		}
-		inj.installResolved(host, out)
-		inj.reauth.widen(v.Capability)
+		if !inj.publishResolved(host, epoch, out, func() bool { inj.reauth.addStandingLocked(v.Capability); return true }) {
+			return false, adoPolicyChangedRefusal
+		}
 		return true, ""
 	}
 	var pending errReauthPending
@@ -163,8 +168,11 @@ func (p *Proxy) awaitADOCapability(ctx context.Context, host string, v adoscope.
 	if pending.state == capabilityPendingState {
 		hq.Set("approval", pending.approvalID.String())
 	}
-	wf, fresh, admitted := inj.reauth.admitCapability(ctx, pending.approvalID, hq)
+	wf, fresh, admitted := inj.reauth.admitCapability(ctx, pending.approvalID, hq, epoch)
 	if !admitted {
+		if inj.reauth.epochNow() != epoch {
+			return false, adoPolicyChangedRefusal
+		}
 		return false, adoHoldCappedRefusal
 	}
 	if fresh {
@@ -179,14 +187,26 @@ func (p *Proxy) awaitADOCapability(ctx context.Context, host string, v adoscope.
 	case herr != nil:
 		return false, adoHoldEndedRefusal
 	case adoscope.HasName(res.Capabilities, v.Capability):
-		inj.installResolved(host, res)
-		inj.reauth.widen(v.Capability)
+		if !inj.publishResolved(host, wf.epoch, res, func() bool { inj.reauth.addStandingLocked(v.Capability); return true }) {
+			return false, adoPolicyChangedRefusal
+		}
 		return true, ""
-	case !wf.onceTaken.CompareAndSwap(false, true):
+	}
+	if !inj.publishResolved(host, wf.epoch, res, func() bool { return wf.onceTaken.CompareAndSwap(false, true) }) {
+		if inj.reauth.epochNow() != wf.epoch {
+			return false, adoPolicyChangedRefusal
+		}
 		return false, adoHoldOnceSpentRefusal
 	}
-	inj.installResolved(host, res)
 	return true, ""
+}
+
+// endADOStanding is a live egress edit taken: standing Azure DevOps capabilities end and every ask
+// still in flight is refused when it answers.
+func (p *Proxy) endADOStanding() {
+	if p.inject != nil {
+		p.inject.reauth.endStanding()
+	}
 }
 
 // adoControlPlaneRefusal is the control plane's own refusal sentence (a 403
@@ -216,21 +236,30 @@ func (i *injector) grantIDFor(host string) (uuid.UUID, bool) {
 	return e.grantID, true
 }
 
-// installResolved puts the credential a capability resolve answered onto host's entry: the control
-// plane minted a union PAT at that resolve, and both doors read the entry, so the approved request
-// must carry it, not the narrower one cached before the approval.
-func (i *injector) installResolved(host string, resolved types.ResolvedInjection) {
-	if resolved.Value == "" || resolved.Header == "" {
-		return
-	}
+// publishResolved puts the credential a capability resolve answered onto host's entry, if the ask that
+// produced it is still current: the control plane minted a union PAT at that resolve, and both doors read
+// the entry, so the approved request must carry it, not the narrower one cached before the approval.
+// The epoch check, claim (the standing set or a `once`) and the install are one step, under the entry's
+// reMu and, inside it, the coordinator's mu (the edit's lock; the reauth hold takes them in this order
+// too). So an edit either precedes the whole decision, which is refused, or follows it. Every publication
+// on an entry is ordered by reMu: a later one waits for this one and never overwrites a newer value.
+// claim runs under the coordinator's mu. It reports whether the request may go on.
+func (i *injector) publishResolved(host string, epoch uint64, resolved types.ResolvedInjection, claim func() bool) bool {
 	i.mu.Lock()
 	e, ok := i.byHost[hostKey(host)]
 	i.mu.Unlock()
-	if !ok {
-		return
+	install := ok && resolved.Value != "" && resolved.Header != ""
+	if install {
+		registerHeaderCredentialFor(i.maskKey, resolved.Value) // masked before any request can read it off the entry
+		e.reMu.Lock()
+		defer e.reMu.Unlock()
 	}
-	registerHeaderCredentialFor(i.maskKey, resolved.Value) // masked before any request can read it off the entry
-	e.reMu.Lock()
-	e.install(resolved, time.Now())
-	e.reMu.Unlock()
+	i.reauth.mu.Lock()
+	granted := i.reauth.epoch == epoch && claim()
+	i.reauth.mu.Unlock()
+	if granted && install {
+		e.pubSeq++
+		e.install(resolved, time.Now())
+	}
+	return granted
 }

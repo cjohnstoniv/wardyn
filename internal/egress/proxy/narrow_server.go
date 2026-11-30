@@ -306,6 +306,7 @@ func (n *narrowing) handle(deny []string) *NarrowAnswer {
 		return n.refused(fmt.Errorf("persist the live deny list: %w", err))
 	}
 	n.set = next
+	n.s.proxy.endADOStanding()
 	if changed {
 		n.s.proxy.policy.live.set(next)
 		n.s.live.closeAll()
