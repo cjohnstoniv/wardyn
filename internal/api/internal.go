@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/groundtruth"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
@@ -574,6 +575,7 @@ type internalApprovalRequest struct {
 // The two answers of the approval policy stamp (the design's UI text, read by proxies and the console).
 const (
 	approvalPolicyChangedBody = "Wardyn closed this request because it could not verify a current policy match. A later attempt needs a new approval."
+	approvalPolicyDryRunBody  = "This rule would skip the request because Wardyn could not verify a current policy match."
 	approvalPolicyUnknownBody = "Wardyn could not verify this proxy's policy for the request. No approval was raised. Retry in a moment."
 )
 
@@ -786,7 +788,14 @@ func (s *Server) handleInternalGetApproval(w http.ResponseWriter, r *http.Reques
 		writeServerError(w, r, "get approval", err)
 		return
 	}
-	if ap.RunID != claims.RunID || !mcpRowMatchesCaller(r.Context(), ap) {
+	visible := ap.RunID == claims.RunID
+	if visible {
+		if visible, err = s.approvalSubjectIs(r.Context(), ap, audit.MCPSandboxOf(r.Context())); err != nil {
+			writeServerError(w, r, "read the approval's subject", err)
+			return
+		}
+	}
+	if !visible {
 		// Do not confirm existence of another run's approval.
 		writeErrorReason(w, http.StatusNotFound, reasonApprovalNotFound, "approval not found")
 		return
@@ -829,13 +838,13 @@ func (s *Server) pollPolicyStamp(w http.ResponseWriter, r *http.Request, runID u
 		writeServerError(w, r, "read the approval's policy", err)
 		return ap, false
 	}
-	subject, err := s.approvalPolicySubject(r.Context(), ap)
+	own, err := s.approvalSubjectIs(r.Context(), ap, stamp.MCPServer)
 	if err != nil {
 		writeServerError(w, r, "read the approval's policy subject", err)
 		return ap, false
 	}
 	// Before anything is closed or serialised: only the row's own subject sees it.
-	if subject != stamp.MCPServer {
+	if !own {
 		writeErrorReason(w, http.StatusNotFound, reasonApprovalNotFound, "approval not found")
 		return ap, false
 	}
@@ -855,26 +864,31 @@ func (s *Server) pollPolicyStamp(w http.ResponseWriter, r *http.Request, runID u
 	return closed, true
 }
 
-// approvalPolicySubject is the MCP server a bound approval belongs to, "" for the run's proxy. A stamped row's subject
-// is its stamp's key. A wholly unstamped row, raised before stamps, takes its key from its mcp_sandbox label, or, for a
-// credential row, from the server whose sandbox holds its grant.
-func (s *Server) approvalPolicySubject(ctx context.Context, ap types.ApprovalRequest) (string, error) {
-	if ap.PolicyGeneration >= 1 || ap.PolicyDigest != "" || ap.PolicyMCPServer != "" {
-		return ap.PolicyMCPServer, nil
-	}
-	if key := mcpSandboxKeyOf(ap); key != "" || ap.GrantID == nil {
-		return key, nil
+// approvalSubjectIs reports whether caller, an MCP server's key or "" for the run's proxy, is the subject of the
+// approval. The row's own record decides, in this order: its mcp_sandbox label, which the server's own request
+// writes (a stamp that also names a key must agree), then its stamp's key. A credential row with neither, raised
+// before stamps, belongs to the server whose own sandbox holds its grant, as the broker rules, and to the run's
+// proxy only when no sandbox of the run holds it; the caller's sandbox decides, never the order of the run's
+// sandboxes. Any other row is the run's proxy's.
+func (s *Server) approvalSubjectIs(ctx context.Context, ap types.ApprovalRequest, caller string) (bool, error) {
+	label := mcpSandboxKeyOf(ap)
+	stamped := ap.PolicyGeneration >= 1 || ap.PolicyDigest != "" || ap.PolicyMCPServer != ""
+	switch {
+	case label != "":
+		return label == caller && (!stamped || ap.PolicyMCPServer == caller), nil
+	case stamped:
+		return ap.PolicyMCPServer == caller, nil
+	case ap.Kind != types.ApprovalCredential || ap.GrantID == nil:
+		return caller == "", nil
 	}
 	rows, err := s.mcpSandboxRowsOf(ctx, ap.RunID)
 	if err != nil {
-		return "", err
+		return false, err
 	}
-	for _, row := range rows {
-		if slices.Contains(row.GrantIDs, *ap.GrantID) {
-			return row.ServerKey, nil
-		}
-	}
-	return "", nil
+	held := slices.ContainsFunc(rows, func(row store.RunMCPSandbox) bool {
+		return (caller == "" || row.ServerKey == caller) && slices.Contains(row.GrantIDs, *ap.GrantID)
+	})
+	return held == (caller != ""), nil
 }
 
 // sandboxApproval is the approval as the sandbox reads it: only what the sidecar and

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/approval"
+	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -26,6 +28,7 @@ import (
 // The two sentences the console and the proxies read, pinned by their bytes (the design's UI text).
 const (
 	policyStampChangedText = "Wardyn closed this request because it could not verify a current policy match. A later attempt needs a new approval."
+	policyStampDryRunText  = "This rule would skip the request because Wardyn could not verify a current policy match."
 	policyStampUnknownText = "Wardyn could not verify this proxy's policy for the request. No approval was raised. Retry in a moment."
 )
 
@@ -257,9 +260,6 @@ func TestPolicyStampPoll(t *testing.T) {
 			callerStamp: run1, reconcileTo: types.ApprovalCancelled, wantCode: 200, wantState: types.ApprovalCancelled, wantStampCalls: 1, wantCloses: 1},
 		{name: "a legacy credential row of an MCP-held grant, polled by the run's proxy: not found, nothing closed", kind: types.ApprovalCredential,
 			state: types.ApprovalPending, changed: true, grant: true, heldBy: "files", callerStamp: run1, wantCode: 404, wantStampCalls: 1},
-		{name: "a legacy credential row of an MCP-held grant, polled by that server's proxy, is closed", kind: types.ApprovalCredential,
-			state: types.ApprovalPending, changed: true, grant: true, heldBy: "files", callerStamp: types.ApprovalPolicyStamp{Digest: "m1", MCPServer: "files"},
-			reconcileTo: types.ApprovalCancelled, wantCode: 200, wantState: types.ApprovalCancelled, wantStampCalls: 1, wantCloses: 1},
 		{name: "a legacy credential row of a grant no sandbox holds, polled by the run's proxy, is closed", kind: types.ApprovalCredential,
 			state: types.ApprovalPending, changed: true, grant: true, callerStamp: run1, reconcileTo: types.ApprovalCancelled, wantCode: 200,
 			wantState: types.ApprovalCancelled, wantStampCalls: 1, wantCloses: 1},
@@ -325,6 +325,166 @@ func TestPolicyStampPoll(t *testing.T) {
 			}
 		})
 	}
+}
+
+// policyStampMCPCaller is one MCP server of a run for the real-caller poll tests: its key, its proxy's token and whether
+// its sandbox holds the row's grant.
+type policyStampMCPCaller struct {
+	key  string
+	tok  string
+	held bool
+}
+
+// policyStampMCPPoll serves a run whose MCP servers are keys, in that order (the order of their rows, as the store
+// lists them by ordinal), through the real MCP door. The approval service answers each caller's stamp from the request
+// the door built: an MCP key for an MCP proxy's token, the run's own for the agent's. grantHeldBy names the servers
+// whose sandbox holds the row's grant. It returns the server, the agent's token, the callers and the service.
+func policyStampMCPPoll(t *testing.T, keys, grantHeldBy []string) (*mcpAuthFixture, map[string]policyStampMCPCaller, *policyStampApprovals) {
+	t.Helper()
+	var svc *policyStampApprovals
+	var grant uuid.UUID
+	f := newMCPAuthFixtureWith(t, func(cfg *Config, f *mcpAuthFixture) {
+		svc = &policyStampApprovals{fakeApprovals: f.h.approvals}
+		svc.stamp = func(ctx context.Context, _ uuid.UUID, _ types.ApprovalKind) (types.ApprovalPolicyStamp, error) {
+			if key := audit.MCPSandboxOf(ctx); key != "" {
+				return types.ApprovalPolicyStamp{Digest: "m1", MCPServer: key}, nil
+			}
+			return types.ApprovalPolicyStamp{Generation: 2, Digest: "d2"}, nil
+		}
+		svc.reconcile = func(ap types.ApprovalRequest) (types.ApprovalRequest, error) {
+			ap.State = types.ApprovalCancelled
+			return ap, nil
+		}
+		cfg.Approvals = svc
+		grant = f.grant
+	})
+	callers := map[string]policyStampMCPCaller{}
+	f.rows.rows = nil
+	for i, key := range keys {
+		id := mcpProxyToken(t, f.h, f.runID)
+		row := store.RunMCPSandbox{RunID: f.runID, Ordinal: i, ServerKey: key, State: store.MCPSandboxReady, CPTokenJTI: id.JTI}
+		held := slices.Contains(grantHeldBy, key)
+		if held {
+			row.GrantIDs = []uuid.UUID{grant}
+		}
+		f.rows.rows = append(f.rows.rows, row)
+		callers[key] = policyStampMCPCaller{key: key, tok: id.Token, held: held}
+	}
+	return f, callers, svc
+}
+
+// TestPolicyStampMCPCredentialPoll: the poll of a credential row through the real MCP door. A normally stored row
+// carries no mcp_sandbox label, so the grant assignment names its subject: each server whose own sandbox holds the
+// grant sees it, whichever the ordinal order of the run's servers, and the run's proxy and every other server get
+// not found with no close. A stamped row is its stamp's server's, and an exempt kind is the run's proxy's.
+func TestPolicyStampMCPCredentialPoll(t *testing.T) {
+	grantHolders := [][]string{{"files"}, {"files", "other"}}
+	for _, order := range [][]string{{"files", "other", "third"}, {"third", "other", "files"}} {
+		for _, holders := range grantHolders {
+			t.Run(fmt.Sprintf("servers %v, grant held by %v", order, holders), func(t *testing.T) {
+				f, callers, svc := policyStampMCPPoll(t, order, holders)
+				id := uuid.New()
+				row := types.ApprovalRequest{ID: id, RunID: f.runID, GrantID: &f.grant, Kind: types.ApprovalCredential, State: types.ApprovalPending,
+					RequestedScope: json.RawMessage(`{"lane":"env_secret"}`), RequestedAt: time.Now().UTC(), PolicyChanged: true}
+				f.h.approvals.byID[id] = row
+				path := "/api/v1/internal/approvals/" + id.String()
+				for _, key := range order {
+					c := callers[key]
+					before := svc.reconcileCalls.Load()
+					w := do(t, f.srv, http.MethodGet, path, c.tok, "")
+					wantCode, wantCloses := http.StatusNotFound, int32(0)
+					if c.held {
+						wantCode, wantCloses = http.StatusOK, 1
+					}
+					if w.Code != wantCode || svc.reconcileCalls.Load()-before != wantCloses {
+						t.Errorf("%s (holds the grant: %v): %d %s, closes %d; want %d and %d closes",
+							key, c.held, w.Code, w.Body.String(), svc.reconcileCalls.Load()-before, wantCode, wantCloses)
+					}
+					if c.held {
+						var got sandboxApproval
+						if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.State != types.ApprovalCancelled {
+							t.Errorf("%s: state = %q (%v), want the closed row", key, got.State, err)
+						}
+					}
+				}
+				before := svc.reconcileCalls.Load()
+				if w := do(t, f.srv, http.MethodGet, path, f.agent, ""); w.Code != http.StatusNotFound || svc.reconcileCalls.Load() != before {
+					t.Errorf("the run's proxy: %d %s, closes %d; want 404 with no close while a sandbox holds the grant",
+						w.Code, w.Body.String(), svc.reconcileCalls.Load()-before)
+				}
+			})
+		}
+	}
+
+	t.Run("a grant no sandbox holds is the run's proxy's", func(t *testing.T) {
+		f, callers, svc := policyStampMCPPoll(t, []string{"files", "other"}, nil)
+		id := uuid.New()
+		f.h.approvals.byID[id] = types.ApprovalRequest{ID: id, RunID: f.runID, GrantID: &f.grant, Kind: types.ApprovalCredential,
+			State: types.ApprovalPending, RequestedScope: json.RawMessage(`{"lane":"env_secret"}`), RequestedAt: time.Now().UTC(), PolicyChanged: true}
+		path := "/api/v1/internal/approvals/" + id.String()
+		for key, c := range callers {
+			if w := do(t, f.srv, http.MethodGet, path, c.tok, ""); w.Code != http.StatusNotFound {
+				t.Errorf("%s: %d, want 404", key, w.Code)
+			}
+		}
+		if n := svc.reconcileCalls.Load(); n != 0 {
+			t.Fatalf("closes by a server = %d, want 0", n)
+		}
+		if w := do(t, f.srv, http.MethodGet, path, f.agent, ""); w.Code != http.StatusOK || svc.reconcileCalls.Load() != 1 {
+			t.Errorf("the run's proxy: %d %s, closes %d; want 200 and one close", w.Code, w.Body.String(), svc.reconcileCalls.Load())
+		}
+	})
+
+	t.Run("a stamped row is its stamp's server's, whatever the grant assignment", func(t *testing.T) {
+		f, callers, svc := policyStampMCPPoll(t, []string{"files", "other"}, []string{"other"})
+		id := uuid.New()
+		f.h.approvals.byID[id] = types.ApprovalRequest{ID: id, RunID: f.runID, GrantID: &f.grant, Kind: types.ApprovalCredential,
+			State: types.ApprovalPending, RequestedScope: json.RawMessage(`{"lane":"env_secret"}`), RequestedAt: time.Now().UTC(),
+			PolicyDigest: "old", PolicyMCPServer: "files", PolicyChanged: true}
+		path := "/api/v1/internal/approvals/" + id.String()
+		if w := do(t, f.srv, http.MethodGet, path, callers["other"].tok, ""); w.Code != http.StatusNotFound {
+			t.Errorf("the server the grant is assigned to: %d, want 404", w.Code)
+		}
+		if w := do(t, f.srv, http.MethodGet, path, f.agent, ""); w.Code != http.StatusNotFound {
+			t.Errorf("the run's proxy: %d, want 404", w.Code)
+		}
+		if n := svc.reconcileCalls.Load(); n != 0 {
+			t.Fatalf("closes by another subject = %d, want 0", n)
+		}
+		if w := do(t, f.srv, http.MethodGet, path, callers["files"].tok, ""); w.Code != http.StatusOK || svc.reconcileCalls.Load() != 1 {
+			t.Errorf("the stamped server: %d %s, closes %d; want 200 and one close", w.Code, w.Body.String(), svc.reconcileCalls.Load())
+		}
+	})
+
+	t.Run("an exempt kind is the run's proxy's, and no server reaches it", func(t *testing.T) {
+		f, callers, svc := policyStampMCPPoll(t, []string{"files"}, []string{"files"})
+		id := uuid.New()
+		f.h.approvals.byID[id] = types.ApprovalRequest{ID: id, RunID: f.runID, Kind: types.ApprovalFileDownload, State: types.ApprovalPending,
+			RequestedScope: json.RawMessage(`{"url":"https://example.com/x"}`), RequestedAt: time.Now().UTC()}
+		path := "/api/v1/internal/approvals/" + id.String()
+		if w := do(t, f.srv, http.MethodGet, path, callers["files"].tok, ""); w.Code != http.StatusNotFound {
+			t.Errorf("an MCP server: %d %s, want 404", w.Code, w.Body.String())
+		}
+		if w := do(t, f.srv, http.MethodGet, path, f.agent, ""); w.Code != http.StatusOK {
+			t.Errorf("the run's proxy: %d %s, want 200", w.Code, w.Body.String())
+		}
+		if n := svc.stampCalls.Load(); n != 0 {
+			t.Errorf("gate calls = %d, want none for an exempt kind", n)
+		}
+	})
+
+	t.Run("another run's credential row is not found for any caller", func(t *testing.T) {
+		f, callers, _ := policyStampMCPPoll(t, []string{"files"}, []string{"files"})
+		id := uuid.New()
+		f.h.approvals.byID[id] = types.ApprovalRequest{ID: id, RunID: uuid.New(), GrantID: &f.grant, Kind: types.ApprovalCredential,
+			State: types.ApprovalPending, RequestedScope: json.RawMessage(`{"lane":"env_secret"}`), RequestedAt: time.Now().UTC()}
+		path := "/api/v1/internal/approvals/" + id.String()
+		for name, tok := range map[string]string{"files": callers["files"].tok, "the run's proxy": f.agent} {
+			if w := do(t, f.srv, http.MethodGet, path, tok, ""); w.Code != http.StatusNotFound {
+				t.Errorf("%s: %d, want 404", name, w.Code)
+			}
+		}
+	})
 }
 
 // TestPolicyStampPollWithoutTheMethods: a service without the optional methods answers a poll as it did before.
@@ -458,6 +618,20 @@ func TestPolicyStampDryRunOnAStaleRow(t *testing.T) {
 			}
 			if n := len(f.rows("approval.policy.would_approve")); n != tc.wantRows {
 				t.Errorf("would_approve rows = %d, want %d", n, tc.wantRows)
+			}
+			if tc.stale {
+				// The dry run's text says what the rule would do, not that Wardyn closed the request.
+				d := &policyDecider{rule: rule, m: m, dryRun: true, report: tc.report}
+				req := httptest.NewRequest(http.MethodPost, "/api/v1/approvals/"+created.ID.String()+"/approve", nil).
+					WithContext(withPolicyDecider(context.Background(), d))
+				w := httptest.NewRecorder()
+				if !f.srv.policyDryRunStop(w, req, ap, "") || w.Code != http.StatusConflict {
+					t.Fatalf("dry run stop: %d %s; want 409", w.Code, w.Body.String())
+				}
+				var body errorBody
+				if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Reason != "approval_policy_changed" || body.Error != policyStampDryRunText {
+					t.Errorf("dry run body = %s; want approval_policy_changed with %q", w.Body.String(), policyStampDryRunText)
+				}
 			}
 			if s := f.state(created.ID); s != types.ApprovalPending || f.aps.decides != 0 || len(f.rows("approval.cancel")) != 0 || len(f.rows("approval.decide")) != 0 {
 				t.Errorf("a dry run changed the row: state %s, %d decides, %d cancel rows, %d decide rows; want none", s, f.aps.decides, len(f.rows("approval.cancel")), len(f.rows("approval.decide")))
@@ -616,12 +790,19 @@ func (e *policyStampEnv) wantReason(w *httptest.ResponseRecorder, code int, reas
 type policyStampDecider struct {
 	name string
 	rule bool
-	call func(e *policyStampEnv, id uuid.UUID) *httptest.ResponseRecorder
+	// actor and actorType are who the audit rows name for a non-rule decider.
+	actor     string
+	actorType types.ActorType
+	call      func(e *policyStampEnv, id uuid.UUID) *httptest.ResponseRecorder
 }
 
 func policyStampDeciders() []policyStampDecider {
 	verb := func(who, v string) policyStampDecider {
-		return policyStampDecider{name: who + " " + v, call: func(e *policyStampEnv, id uuid.UUID) *httptest.ResponseRecorder {
+		actor, actorType := govSubAlice, types.ActorHuman
+		if who == "the admin token" {
+			actor, actorType = adminTokenPrincipal, types.ActorSystem
+		}
+		return policyStampDecider{name: who + " " + v, actor: actor, actorType: actorType, call: func(e *policyStampEnv, id uuid.UUID) *httptest.ResponseRecorder {
 			path := "/api/v1/approvals/" + id.String() + "/" + v
 			if who == "the admin token" {
 				return do(e.t, e.srv, http.MethodPost, path, adminToken, "")
@@ -763,8 +944,8 @@ func TestPG_PolicyStampRefusalAuditEvidence(t *testing.T) {
 				if d.rule && (fail.Actor != "policy:"+rule.ID.String() || fail.ActorType != types.ActorSystem) {
 					t.Errorf("failure row by %s %q; want system policy:%s", fail.ActorType, fail.Actor, rule.ID)
 				}
-				if !d.rule && (fail.Actor == "" || strings.HasPrefix(fail.Actor, "policy:")) {
-					t.Errorf("failure row actor %q; want the person or the admin token", fail.Actor)
+				if !d.rule && (fail.Actor != d.actor || fail.ActorType != d.actorType) {
+					t.Errorf("failure row by %s %q; want %s %q", fail.ActorType, fail.Actor, d.actorType, d.actor)
 				}
 				subject := `"current_policy_generation":2`
 				if mcp {
@@ -970,14 +1151,23 @@ func TestPG_PolicyStampTakeoverRoutesAcrossAPolicyChange(t *testing.T) {
 	run := policyStampRun{ruleRowsRun: ruleRowsRun{id: id}}
 	run.tok, run.jti = e.mint(id)
 	svc := policyStampPGService{pgApprovalService{PG: e.pg, rec: e.cfg.Audit}}
-	raise := func() uuid.UUID {
-		ap, err := svc.Request(ctx, types.ApprovalRequest{ID: uuid.New(), RunID: id, Kind: types.ApprovalHumanTakeover, RequestedScope: json.RawMessage(`{"reason":"the sign-in sends a code to a phone"}`)})
+	raise := func(reason string) uuid.UUID {
+		ap, err := svc.Request(ctx, types.ApprovalRequest{ID: uuid.New(), RunID: id, Kind: types.ApprovalHumanTakeover, RequestedScope: json.RawMessage(`{"reason":"` + reason + `"}`)})
 		if err != nil {
 			t.Fatalf("raise the takeover request: %v", err)
 		}
 		return ap.ID
 	}
-	accept, decline := raise(), raise()
+	// Two requests of one run with one scope would be one row; their reasons differ so each is its own request.
+	accept, decline := raise("the sign-in sends a code to a phone"), raise("the page asks for a hardware key")
+	if accept == decline {
+		t.Fatalf("both raises returned %s; want two requests", accept)
+	}
+	for _, apID := range []uuid.UUID{accept, decline} {
+		if row := e.row(apID); row.State != types.ApprovalPending {
+			t.Fatalf("takeover %s starts %s, want PENDING", apID, row.State)
+		}
+	}
 	e.revive(run)
 
 	owner := ssoSession(t, takeoverOwnerSub, "owner@corp.example", oidc.RoleUser)
