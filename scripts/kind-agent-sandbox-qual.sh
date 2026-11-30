@@ -102,28 +102,49 @@ kill_tracked() {
       echo "qual: the recorded process group '${pg}' is not a pid above 1; killing nothing" >&2
     fi
   fi
-  [[ ! -s "${STATE}/run.cid" ]] || docker kill "$(cat "${STATE}/run.cid")" >/dev/null 2>&1 || true
+  [[ ! -s "${STATE}/run.cid" ]] || timeout --kill-after=2 "${QUAL_KILL_DOCKER_WAIT:-10}" docker kill "$(cat "${STATE}/run.cid")" >/dev/null 2>&1 || true
   return 0
 }
-# runner_stop: the step's container is stopped on the daemon, whatever became of its docker client and its process group
-# (which `tracked` forgets when the client exits, and the memory watchdog may be killed before it gets to the container).
-# docker kill, repeated, until `docker inspect` says the container is gone or not running, for QUAL_STOP_WAIT seconds
-# (30). Only then is the recorded id discarded. A container that cannot be shown stopped sets RUNNER_UNSTOPPED to its id.
-RUNNER_UNSTOPPED=""
+# runner_stop: the step's container is stopped on the daemon, whatever became of its docker client and process group (`tracked`
+# forgets the group when the client exits). One wall-clock deadline, QUAL_STOP_WAIT s (30), covers every docker call, each under
+# `timeout`. docker kill, repeated, until `docker inspect` gives evidence, and only then is the recorded id dropped:
+#   stopped: inspect exits 0 and its stdout is exactly `false`;
+#   absent:  `docker version` answered in the same pass, inspect exited non-zero, and its stderr is the daemon's own one-line
+#            not-found message for THIS id (a socket or dial error is not one).
+# Otherwise run.cid stays, the id is appended to unstopped.cids, and runner_stop returns 1.
+RUNNER_UNSTOPPED="" IN_EXIT=0 STOP_DEADLINE=0
+stop_call() { local rem=$((STOP_DEADLINE - SECONDS)); ((rem >= 1)) || rem=1; timeout --kill-after=2 "${rem}" "$@"; }
 runner_stop() {
-  local cid out rc t=0 wait_s="${QUAL_STOP_WAIT:-30}"
+  local cid why="" out err ver rc m wait_s="${QUAL_STOP_WAIT:-30}"
   [[ -s "${STATE}/run.cid" ]] || return 0
-  cid="$(cat "${STATE}/run.cid")"
+  cid="$(cat "${STATE}/run.cid")"; STOP_DEADLINE=$((SECONDS + wait_s))
   while :; do
-    docker kill "${cid}" >/dev/null 2>&1 || true
-    out="$(docker inspect -f '{{.State.Running}}' "${cid}" 2>&1)"; rc=$?
-    if ((rc != 0)) && grep -qi 'no such' <<<"${out}"; then rm -f "${STATE}/run.cid"; return 0; fi
-    if ((rc == 0)) && [[ "${out}" != true ]]; then rm -f "${STATE}/run.cid"; return 0; fi
-    ((t < wait_s)) || break
-    sleep 1; t=$((t + 1))
+    stop_call docker kill "${cid}" >/dev/null 2>&1 || true
+    stop_call docker inspect -f '{{.State.Running}}' "${cid}" >"${STATE}/stop.out" 2>"${STATE}/stop.err"; rc=$?
+    out="$(cat "${STATE}/stop.out")"; err="$(cat "${STATE}/stop.err")" # $(...) drops one trailing newline
+    if ((rc == 0)); then
+      if [[ "${out}" == false ]]; then rm -f "${STATE}/run.cid"; return 0; fi
+      why="inspect said '${out:0:80}' (rc 0)"
+    else
+      ver="$(stop_call docker version --format '{{.Server.Version}}' 2>/dev/null)"
+      for m in object container; do # the not-found message of this id, exactly
+        [[ -n "${ver}" && ( "${err}" == "Error: No such ${m}: ${cid}" || "${err}" == "Error response from daemon: No such ${m}: ${cid}" ) ]] \
+          && { rm -f "${STATE}/run.cid"; return 0; }
+      done
+      why="inspect rc ${rc}: ${err:0:160}; daemon version '${ver}'"
+    fi
+    ((SECONDS < STOP_DEADLINE)) || break; sleep 1
   done
-  RUNNER_UNSTOPPED="${cid}"
-  echo "qual: the runner container ${cid} could not be shown stopped after ${wait_s} s (docker inspect said: ${out:0:200})" >&2
+  RUNNER_UNSTOPPED="${cid}"; grep -qxF -- "${cid}" "${STATE}/unstopped.cids" 2>/dev/null || echo "${cid}" >>"${STATE}/unstopped.cids"
+  echo "qual: the runner container ${cid} could not be shown stopped within ${wait_s} s (${why})" >&2
+  return 1
+}
+# fresh_cid: before a step writes a new run.cid (docker run --cidfile refuses an existing file), the last container is settled. An
+# id is never dropped unproven: a step refuses; on exit the id is already in unstopped.cids, so run.cid is released.
+fresh_cid() {
+  [[ -s "${STATE}/run.cid" ]] || { rm -f "${STATE}/run.cid"; return 0; }
+  runner_stop && return 0
+  [[ "${IN_EXIT}" != 1 ]] || { rm -f "${STATE}/run.cid"; return 0; }
   return 1
 }
 teardown() {
@@ -148,21 +169,22 @@ teardown() {
   return 0
 }
 on_exit() {
-  local rc=$?
-  trap - EXIT INT TERM HUP
+  local rc=$? ids keep=0
+  trap - EXIT INT TERM HUP; IN_EXIT=1
   [[ -z "${WATCH_PID}" ]] || kill "${WATCH_PID}" 2>/dev/null
   kill_tracked
-  local keep=0
-  # Independent of the process group and of the watchdog: the container of the last step is stopped, and seen stopped, before the
-  # cluster is torn down. If that cannot be shown, the run is not a clean one, whatever RESULT said.
-  if ! runner_stop; then
-    keep=1; [[ "${rc}" != 0 ]] || rc=1
-    if [[ -d "${BUNDLE:-}" ]]; then
-      printf 'qual: the runner container %s could not be shown stopped\n' "${RUNNER_UNSTOPPED}" >>"${ERRLOG:-/dev/null}"
-      printf 'FAIL the runner container %s could not be shown stopped (RESULT was: %s)\n' "${RUNNER_UNSTOPPED}" "$(cat "${BUNDLE}/RESULT" 2>/dev/null)" >"${BUNDLE}/RESULT"
-    fi
-  fi
+  # Independent of the process group and of the watchdog: the last container is stopped, and seen stopped, before teardown. One
+  # not shown stopped is already in unstopped.cids, so run.cid is released and teardown's kind runs cannot overwrite the record.
+  runner_stop || rm -f "${STATE}/run.cid"
   if [[ "${created}" == 1 ]]; then teardown || { keep=1; [[ "${rc}" != 0 ]] || rc=1; }; fi
+  runner_stop || rm -f "${STATE}/run.cid" # the client of teardown's own kind call, if it did not exit 0
+  # Any container that was ever left unconfirmed makes the run a failure, whatever RESULT said, and keeps the state.
+  if [[ -s "${STATE}/unstopped.cids" ]]; then
+    keep=1; [[ "${rc}" != 0 ]] || rc=1
+    ids="$(sort -u "${STATE}/unstopped.cids" | tr '\n' ' ')"
+    printf 'qual: runner containers not shown stopped: %s\nqual: to inspect them: docker -H unix://%s inspect %s\n' "${ids}" "${DOCKER_SOCK}" "${ids}" | tee -a "${ERRLOG:-/dev/null}" >&2
+    [[ ! -d "${BUNDLE:-}" ]] || printf 'FAIL the runner containers %scould not be shown stopped (RESULT was: %s)\n' "${ids}" "$(cat "${BUNDLE}/RESULT" 2>/dev/null)" >"${BUNDLE}/RESULT"
+  fi
   # Only the three tags this run built, and only those.
   if ((${#built_tags[@]})); then docker rmi "${built_tags[@]}" >/dev/null 2>&1 || true; fi
   [[ "${keep}" == 1 || "${keep_state}" == 1 ]] || rm -rf "${STATE}"
@@ -293,7 +315,6 @@ helm_run() {
 # the worktree read-only, a build's output directory, a kubeconfig. A killed step's container is found by id so it can be
 # kill it (kill_tracked), since killing the docker client alone does not stop it: --cidfile records the container's own
 # id, and the caller removes a stale file first (fresh_cid).
-fresh_cid() { rm -f "${STATE}/run.cid"; } # docker run --cidfile refuses an existing file
 GOARGV=()
 go_cmd() {
   local net=$1; shift
@@ -336,9 +357,10 @@ done
 SOCK_GID="$(stat -c %g "${QUAL_SOCK_STAT:-${DOCKER_SOCK}}" 2>/dev/null)" && [[ "${SOCK_GID}" =~ ^[0-9]+$ ]] || refuse "cannot read the group of ${QUAL_SOCK_STAT:-${DOCKER_SOCK}}"
 # The go runner: every go command below runs in GO_IMAGE. Check it works before anything is pulled, built or made.
 go_cmd none go version
-fresh_cid
+fresh_cid || refuse "the runner container ${RUNNER_UNSTOPPED} could not be shown stopped"
 go_v="$("${GOARGV[@]}" 2>"${STATE}/go-runner.err")" && [[ "${go_v}" == "go version go"* ]] \
   || refuse "the go runner (the container image ${GO_IMAGE}) cannot run 'go version': $(head -n2 "${STATE}/go-runner.err") ${go_v}"
+rm -f "${STATE}/run.cid" # the client exited 0: its container has exited
 docker image inspect "${CLI_IMAGE}" >/dev/null 2>&1 || docker pull -q "${CLI_IMAGE}" >/dev/null || refuse "the image ${CLI_IMAGE} is not on the docker daemon at ${DOCKER_HOST} and cannot be pulled"
 ver_ge() { [[ "$(printf '%s\n%s\n' "${1#v}" "${2#v}" | sort -V | head -n1)" == "${2#v}" ]]; }
 SHA="$(git rev-parse HEAD)"; SHA12="${SHA:0:12}"
@@ -351,13 +373,15 @@ NAME="wardyn-sandbox-qual-${SHA:0:8}"
 KIND_CMD=(docker -H "unix://${DOCKER_SOCK}" run --rm --cidfile "${STATE}/run.cid" --pull=never --network none --read-only --user "${UIDGID}" --group-add "${SOCK_GID}"
   -e "HOME=${STATE}/home" -e "TMPDIR=${STATE}/tmp" -e DOCKER_HOST=unix:///var/run/docker.sock -e "DOCKER_CONFIG=${DOCKER_CONFIG}"
   -v "${DOCKER_SOCK}:/var/run/docker.sock" -v "${STATE}:${STATE}" -w "${STATE}" --entrypoint "${STATE}/bin/kind" "${CLI_IMAGE}")
-kind_run() { fresh_cid; "${KIND_CMD[@]}" "$@"; } # a kind call that is not a tracked step
+# A client that exits 0 has seen its container exit, so its id is released; any other end leaves it for fresh_cid to settle.
+kind_run() { local rc; fresh_cid || return 1; "${KIND_CMD[@]}" "$@"; rc=$?; ((rc != 0)) || rm -f "${STATE}/run.cid"; return "${rc}"; } # a kind call that is not a tracked step
 # kind is built once, from its pinned release, in the go runner on the default bridge (the module download is the
 # only network use), mounting only <state>/go and the output directory <state>/bin. Nothing builds or runs a kind on PATH.
 go_cmd bridge -v "${STATE}/bin:${STATE}/bin" -e "GOBIN=${STATE}/bin" -e CGO_ENABLED=0 go install "sigs.k8s.io/kind@${KIND_VERSION}"
-fresh_cid
+fresh_cid || refuse "the runner container ${RUNNER_UNSTOPPED} could not be shown stopped"
 "${GOARGV[@]}" >"${STATE}/kind-build.log" 2>&1 \
   || { tail -n 15 "${STATE}/kind-build.log" >&2; refuse "cannot build kind ${KIND_VERSION}"; }
+rm -f "${STATE}/run.cid"
 [[ -x "${STATE}/bin/kind" ]] || refuse "the kind build left no ${STATE}/bin/kind"
 KIND_V="$(kind_run version | awk '{print $2}')"
 KUBECTL_V="$(kubectl --kubeconfig "${ADMIN_KC}" --context "kind-${NAME}" version --client -o json | j_client_version)"
@@ -490,7 +514,7 @@ start_watchdog() {
 tracked() {
   local out=$1 err=$2; shift 2
   abort_if
-  fresh_cid
+  fresh_cid || refuse "the runner container ${RUNNER_UNSTOPPED} could not be shown stopped, so the next step does not start"
   if [[ "${err}" == '&1' ]]; then
     setsid bash -c 'echo "$$" >"$1"; shift; exec "$@"' _ "${STATE}/pgid" "$@" >"${out}" 2>&1 &
   else

@@ -121,6 +121,8 @@ do_kind() {
   esac
 }
 do_suite() { # bash scripts/test-report.sh conformance-k8s ...: the suite, writing under the mounted test/reports
+  # suite-detached: the first suite client exits 1 with its container still alive on the "daemon"
+  if scen suite-detached && [[ ! -e "${D}/detached.done" ]]; then : >"${D}/detached.done"; daemon_job; echo "fake: client lost" >&2; exit 1; fi
     class="${WARDYN_TEST_REQUIRE_CLASS}"; out="${REPORTS_SRC}/go/conformance-k8s/test-output.json"; mkdir -p "$(dirname "${out}")"
   if [[ "${class}" == CC2 ]]; then
     line="class=CC2 runtimeclass=wardyn-qual-gvisor handler=runsc node=${FAKE_NAME}-worker node_kernel=6.6.87-node node_runtime=containerd guest_kernel=4.4.0 marker=gVisor owner=Sandbox"
@@ -168,7 +170,7 @@ docker)
   [[ "$1" != -H ]] || shift 2
   case "$1" in
   info) case "$*" in *Name*) if scen daemon-elsewhere; then echo other-vm; else uname -n; fi ;; *) echo '[[driver-type io.containerd.snapshotter.v1]]' ;; esac ;;
-  version) echo 27.0.0 ;;
+  version) if scen sock-gone && compgen -G "${D}/job.*" >/dev/null; then echo "Cannot connect to the Docker daemon at unix:///run/wardyn-docker.sock" >&2; exit 1; fi; echo 27.0.0 ;;
   ps) case " $* " in
       *" --no-trunc "*) n=$(($(cat "${D}/psq" 2>/dev/null || echo 0) + 1)); echo "${n}" >"${D}/psq"; ids ;;
       *) ;; # the leftover check and the check after kind delete: no container
@@ -177,9 +179,14 @@ docker)
   build) if scen cc-build-fails && [[ "$*" == *claude-code* ]]; then echo "docker: build failed" >&2; exit 1; fi ;;
   kill) echo "$2" >>"${D}/killed"
     if ! scen kill-fails && [[ -s "${D}/job.$2" ]]; then kill "$(cat "${D}/job.$2")" 2>/dev/null; sleep 0.2; fi ;;
-  inspect) # docker inspect -f {{.State.Running}} <cid>: a container the "daemon" does not hold is "No such"
+  inspect) # docker inspect -f {{.State.Running}} <cid>; the answers a real daemon gives, or the lies and failures a case asks for
     cid="${@: -1}"
-    if [[ ! -e "${D}/job.${cid}" ]]; then echo "Error response from daemon: No such container: ${cid}" >&2; exit 1; fi
+    if [[ ! -e "${D}/job.${cid}" ]]; then echo "Error: No such object: ${cid}" >&2; exit 1; fi
+    if scen insp-hang; then exec sleep 30; fi
+    if scen sock-gone; then echo "Cannot connect: dial unix /run/wardyn-docker.sock: connect: no such file or directory" >&2; exit 1; fi
+    if scen insp-other-id; then echo "Error: No such object: other-${cid}" >&2; exit 1; fi
+    if scen insp-true-diag; then echo true; echo "WARNING: slow daemon" >&2; exit 0; fi
+    if scen insp-true-warn; then printf 'true\nwarning\n'; exit 0; fi
     if job_alive "${cid}"; then echo true; else echo false; printf 'STOPPED\t%s\n' "${cid}" >>"${D}/log"; fi ;;
   pull) if scen cli-pull-fails; then echo "docker: pull failed" >&2; exit 1; fi; : >"${D}/pulled" ;;
   image) # the pinned tool images: absent on request, and the docker CLI image only until it is pulled
@@ -499,59 +506,8 @@ run_case n3 ""
 want_rc 1 "(n3)"; want_result "FAIL sentinel list unreadable" "(n3)"
 passed n "a listed name that did not pass names it; a failing or empty --sentinels is FAIL sentinel list unreadable"
 
-# job_stopped <label>: the fake daemon's job of this case (one container, made by the client that was killed) was docker-killed
-# by its own id, was read as stopped by docker inspect, and is not alive; no other id was killed. Leaves the job's id in JOBCID.
-JOBCID=""
-job_stopped() {
-  local jf n pid
-  jf=("${c}"/job.*); [[ ${#jf[@]} == 1 && -s "${jf[0]}" ]] || fail "$1: the fake daemon did not hold exactly one job"
-  JOBCID="${jf[0]##*/job.}"; pid="$(cat "${jf[0]}")"
-  [[ -s "${c}/killed" && -z "$(grep -vxF "${JOBCID}" "${c}/killed")" ]] || fail "$1: the ids docker-killed are not only the job's ${JOBCID}: $(cat "${c}/killed" 2>/dev/null)"
-  [[ -n "$(awk -F'\t' -v id="${JOBCID}" '$1 == "STOPPED" && $2 == id' "${c}/log")" ]] || fail "$1: docker inspect never read the job ${JOBCID} as stopped"
-  [[ ! -d "/proc/${pid}" || "$(awk '{print $3}' "/proc/${pid}/stat" 2>/dev/null)" == Z ]] || fail "$1: the job ${JOBCID} (pid ${pid}) is still alive after the run"
-}
-# stopped_before_delete <label>: the stop was seen before the cluster was torn down
-stopped_before_delete() {
-  local at del
-  at="$(awk -F'\t' -v id="${JOBCID}" '$1 == "STOPPED" && $2 == id {print NR; exit}' "${c}/log")"
-  del="$(awk -F'\t' '$1 == "kind" && $2 ~ /^delete cluster/ {print NR; exit}' "${c}/log")"
-  [[ -n "${at}" && -n "${del}" ]] && ((at < del)) || fail "$1: the job was not seen stopped (log line '${at}') before kind delete (line '${del}')"
-}
-
-# (o) the memory watchdog stops the running pass; the pass's container lives on the daemon after its client is killed, and is
-# stopped there (killed by id, read as stopped) before the cluster is torn down
-started=${SECONDS}
-run_case o "mem-drop daemon-job"
-((SECONDS - started < 25)) || fail "(o): the run took $((SECONDS - started)) s: the watchdog did not kill the pass (the fake pass sleeps 30 s)"
-want_rc 1 "(o)"; want_result ABORTED-MEMORY "(o)"
-[[ -n "$(awk -F'\t' '$1 == "kind" && $2 ~ /^delete cluster/' "${c}/log")" ]] || fail "(o): the cluster was not torn down after the abort"
-job_stopped "(o)"; stopped_before_delete "(o)"
-passed o "available memory below the abort floor: the pass is killed, its daemon-side container is stopped by id and seen stopped before teardown, ABORTED-MEMORY, rc 1"
-
-# (o2) the watchdog covers the compile too: no later step starts
-started=${SECONDS}
-run_case o2 "mem-drop-compile daemon-job"
-((SECONDS - started < 25)) || fail "(o2): the run took $((SECONDS - started)) s: the watchdog did not kill the compile"
-want_rc 1 "(o2)"; want_result ABORTED-MEMORY "(o2)"
-job_stopped "(o2)"
-[[ -z "$(awk -F'\t' '($1 == "kind" && $2 ~ /^(create|delete)/) || ($1 == "go" && $2 ~ /^(bash|go build)/) || ($1 == "docker" && $2 ~ /^build/)' "${c}/log")" ]] || fail "(o2): a step after the abort started"
-passed o2 "memory below the floor during the compile: the compile is killed, its container stopped by id and seen stopped, ABORTED-MEMORY, and no cluster is made"
-
-# (o3) a container that cannot be shown stopped is never a clean abort: RESULT is a FAIL naming it, rc 1, the state kept
-started=${SECONDS}
-EXTRA=(QUAL_STOP_WAIT=2)
-run_case o3 "mem-drop daemon-job kill-fails"
-want_rc 1 "(o3)"
-jf=("${c}"/job.*); [[ ${#jf[@]} == 1 && -s "${jf[0]}" ]] || fail "(o3): the fake daemon did not hold exactly one job"
-JOBCID="${jf[0]##*/job.}"; jpid="$(cat "${jf[0]}")"
-[[ -d "/proc/${jpid}" ]] && kill "${jpid}" 2>/dev/null # the fake's job was refused its kill; the case ends it
-[[ "$(head -c4 "${c}/evidence/RESULT")" == FAIL ]] || fail "(o3): RESULT is '$(cat "${c}/evidence/RESULT")', not a FAIL"
-grep -qF "${JOBCID}" "${c}/evidence/RESULT" && grep -q 'could not be shown stopped' "${c}/evidence/RESULT" || fail "(o3): RESULT does not name the container: $(cat "${c}/evidence/RESULT")"
-! grep -qx ABORTED-MEMORY "${c}/evidence/RESULT" || fail "(o3): a clean ABORTED-MEMORY with a live container"
-grep -qF "${JOBCID}" "${c}/err" || fail "(o3): stderr does not name the container"
-grep -qF "${JOBCID}" "${c}/evidence/"*.err* 2>/dev/null || grep -rqF "${JOBCID}" "${c}/evidence" || fail "(o3): the evidence bundle does not name the container"
-[[ "$(grep -cxF "${JOBCID}" "${c}/killed")" -ge 2 ]] || fail "(o3): the stop was not retried within its wait"
-passed o3 "a container that survives docker kill: RESULT is FAIL naming its id (not ABORTED-MEMORY), rc 1, stderr and the bundle name it"
+# (o, o2, o3 and the stop-confirmation cases: a sibling file that shares this one's fakes and helpers)
+. "${ROOT}/scripts/test-kind-agent-sandbox-qual-stop.sh"
 
 # (p) a signal kills the running pass, then tears down; (p2) the same during the cluster create
 bg_signal() { # <dir> <scenarios> [signal]: starts the script, waits for the fake's marker, signals it, waits for exit
