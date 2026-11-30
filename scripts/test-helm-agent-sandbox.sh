@@ -27,7 +27,8 @@
 #     explicit value overrides it, and the 1.30 refusal applies only when the policies render;
 #   - k8s.runService.enabled=false with MCP own-sandbox off renders no policy and no services or endpointslices rule,
 #     whatever admissionPolicies.create says, and sets WARDYN_K8S_RUN_SERVICE=off; the defaults set it on;
-#   - with MCP own-sandbox on (k8s.mcpOwnSandbox.enabled, or WARDYN_MCP_OWN_SANDBOX on or valueFrom in env or extraEnv)
+#   - with MCP own-sandbox on (k8s.mcpOwnSandbox.enabled, or WARDYN_MCP_OWN_SANDBOX on, a valueFrom, or a $(VAR)
+#     reference in env or extraEnv)
 #     the two Service rules and both policies render whatever k8s.runService.enabled says; both off renders neither;
 #     the value writes WARDYN_MCP_OWN_SANDBOX=true over env and extraEnv, and off it writes nothing;
 #   - the chart's WARDYN_K8S_RUN_SERVICE is the only one in the container, over an env or extraEnv entry of that name;
@@ -398,7 +399,7 @@ ok "runService.enabled=false (any admissionPolicies.create): no policy, no Servi
 
 # MCP servers in their own sandbox get a Service and an EndpointSlice whatever the run Service setting, so the Service
 # rules and both policies follow k8s.runService.enabled or MCP own-sandbox (k8s.mcpOwnSandbox.enabled, or
-# WARDYN_MCP_OWN_SANDBOX on in env or extraEnv, or set there through valueFrom).
+# WARDYN_MCP_OWN_SANDBOX on in env or extraEnv, or set there through valueFrom or a $(VAR) reference the kubelet expands).
 # extraEnv[1]: the all-on values file already holds extraEnv[0], and --set merges into it.
 mcpall() { y 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "WARDYN_MCP_OWN_SANDBOX") | .value' "$1" | tr '\n' ' '; }
 svcrules() { y -o=json -I=0 "$k8srole | .rules[] | select((.resources | any_c(. == \"services\" or . == \"endpointslices\")))" "$1"; }
@@ -406,7 +407,9 @@ svcrules "$TMP/key-absent.out" >"$TMP/svcrules-default"
 [[ -z "$(mcpall "$TMP/key-absent.out")" ]] || die "defaults: WARDYN_MCP_OWN_SANDBOX rendered, want none (off, as in wardynd)"
 for args in "--set k8s.mcpOwnSandbox.enabled=true" "--set-string env.WARDYN_MCP_OWN_SANDBOX=on" \
   "--set extraEnv[1].name=WARDYN_MCP_OWN_SANDBOX --set-string extraEnv[1].value=true" \
-  "--set extraEnv[1].name=WARDYN_MCP_OWN_SANDBOX --set extraEnv[1].valueFrom.configMapKeyRef.name=cm --set extraEnv[1].valueFrom.configMapKeyRef.key=k"; do
+  "--set extraEnv[1].name=WARDYN_MCP_OWN_SANDBOX --set extraEnv[1].valueFrom.configMapKeyRef.name=cm --set extraEnv[1].valueFrom.configMapKeyRef.key=k" \
+  "--set-string env.WARDYN_MCP_OWN_SANDBOX=\$(OTHER_VAR)" \
+  "--set extraEnv[1].name=WARDYN_MCP_OWN_SANDBOX --set-string extraEnv[1].value=\$(OTHER_VAR)"; do
   for ap in "" "--set k8s.rbac.create=false --set k8s.admissionPolicies.create=true"; do
     # shellcheck disable=SC2086
     render -f "$ALLON" --set k8s.runService.enabled=false $args $ap >"$TMP/mcp.out"
@@ -437,7 +440,8 @@ render -f "$ALLON" --set k8s.runService.enabled=false --set k8s.mcpOwnSandbox.en
 ok "runService off with MCP own-sandbox on and admissionPolicies.create=false: the Service rules, no policy"
 
 for args in "--set k8s.mcpOwnSandbox.enabled=false" "--set k8s.mcpOwnSandbox=null" "--set-string env.WARDYN_MCP_OWN_SANDBOX=off" \
-  "--set extraEnv[1].name=WARDYN_MCP_OWN_SANDBOX --set-string extraEnv[1].value=false"; do
+  "--set extraEnv[1].name=WARDYN_MCP_OWN_SANDBOX --set-string extraEnv[1].value=false" \
+  "--set extraEnv[1].name=WARDYN_MCP_OWN_SANDBOX --set-string extraEnv[1].value=off"; do
   # shellcheck disable=SC2086
   render -f "$ALLON" --set k8s.runService.enabled=false $args >"$TMP/mcp-off.out"
   [[ -z "$(keepvaps "$TMP/mcp-off.out")" ]] || die "runService off, $args: a Service policy rendered"
