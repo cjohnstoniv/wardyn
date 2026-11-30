@@ -124,7 +124,7 @@ func (e *keKept) keDrive(name, subject string) types.UserDrive {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	if _, err := e.pg.UpsertUserDriveGrant(ctx, *grantFixture(d.ID, func(g *types.UserDriveGrant) { g.Subject = subject }), true); err != nil {
+	if _, err := e.pg.AddUserDriveGrant(ctx, *grantFixture(d.ID, func(g *types.UserDriveGrant) { g.Subject = subject }), true); err != nil {
 		e.t.Fatal(err)
 	}
 	return d
@@ -139,7 +139,7 @@ func (e *keKept) keVolume(name, subject string) types.UserDrive {
 		e.t.Fatal(err)
 	}
 	if subject != "" {
-		if _, err := e.pg.UpsertUserDriveGrant(ctx, *grantFixture(d.ID, func(g *types.UserDriveGrant) { g.Subject = subject }), true); err != nil {
+		if _, err := e.pg.AddUserDriveGrant(ctx, *grantFixture(d.ID, func(g *types.UserDriveGrant) { g.Subject = subject }), true); err != nil {
 			e.t.Fatal(err)
 		}
 	}
@@ -154,9 +154,9 @@ func (e *keKept) kePlace(d types.UserDrive, id uuid.UUID) {
 	}
 }
 
-// keBody is a launch of the kept drive into pool, with extra request fields after a comma.
+// keBody is a background launch of the kept drive into pool, with extra request fields.
 func (e *keKept) keBody(pool types.RunnerPool, extra string) string {
-	return runBody(`"drives":[{"drive_id":"` + e.drive.ID.String() + `"}],"runner_pool_id":"` + pool.ID.String() + `"` + extra)
+	return memberDriveLaunch(pool, e.drive, extra)
 }
 
 // keSandboxes is how many sandboxes the deployment's runner was asked to create, on any target.
@@ -298,6 +298,10 @@ func TestKeptDrive_HomeSiteNeverMovesIt(t *testing.T) {
 	office := e.sitePool("Office", "beta", 5)
 	e.orgDefaults(`{"pool_id":"` + e.cpool.ID.String() + `"}`)
 	site, plain := e.orgSiteAt("Leeds office", office)
+	// orgSiteAt allocates by replacing the person's allocation, so the kept drive is allocated again beside it.
+	if _, err := e.pg.AddUserDriveGrant(context.Background(), *grantFixture(e.drive.ID, func(g *types.UserDriveGrant) { g.Subject = e.personP }), true); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := e.pg.SetDriveSite(context.Background(), e.drive.ID, site.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -397,7 +401,7 @@ func TestKeptDrive_UnallocatedMemberCannotAttach(t *testing.T) {
 	e := keNew(t, 50)
 	twin := e.keVolume("Twin share", "")
 	body := func(d types.UserDrive) string {
-		return runBody(`"drives":[{"drive_id":"` + d.ID.String() + `"}],"runner_pool_id":"` + e.cpool.ID.String() + `"`)
+		return memberDriveLaunch(e.cpool, d, "")
 	}
 	other := e.keVolume("Other team share", e.otherP)
 	for _, held := range []string{"no allocation", "an allocation of another drive"} {

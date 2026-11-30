@@ -271,7 +271,7 @@ func TestDrivePlace_PutValidates(t *testing.T) {
 		{name: "an unknown runner", body: func(f *dpFixture) string { return f.body(uuid.New(), "team-a") },
 			code: 422, reason: reasonDrivePlaceRefused, want: "drive place: no runner "},
 		{name: "an unknown drive", drive: func(*dpFixture) string { return uuid.NewString() },
-			code: 404, reason: reasonUserDriveNotFound, want: "no user drive"},
+			code: 404, reason: reasonUserDriveNotFound, want: "user drive not found"},
 		{name: "an empty namespace", body: func(f *dpFixture) string { return f.body(f.runner.ID, "") },
 			code: 400, reason: reasonDrivePlaceInvalid, want: drivePlaceNamespaceMsg},
 		{name: "a capitalised namespace", body: func(f *dpFixture) string { return f.body(f.runner.ID, "Team") },

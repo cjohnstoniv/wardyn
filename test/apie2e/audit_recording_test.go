@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/recording"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/pkg/client"
 )
@@ -120,6 +121,7 @@ func TestAudit_ApprovalDecisionRecorded(t *testing.T) {
 
 	runID := uuid.New()
 	seedRun(t, h, runID)
+	ctx = approvaltest.RaiseCtx(ctx, t, h.pool, runID)
 	scopeJSON := []byte(`{"repos":["acme/widgets"]}`)
 	grantID := seedGrant(t, h, runID, types.GrantSpec{
 		Kind: types.GrantGitHubToken, Scope: scopeJSON, RequiresApproval: true, TTLSeconds: 600,
