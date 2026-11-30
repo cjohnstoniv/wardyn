@@ -139,7 +139,7 @@ func TestGatedCreateForAVMIsRefused(t *testing.T) {
 	var calls gatedCalls
 	vm := &runnerwire.VMCaps{MachineType: "pc-q35-10.0", CPUModel: "Haswell-v4", QEMUVersion: "10.0.13"}
 	org := gatedOrg(t, rid, gatedCaps(true, vm), &calls, gatedNeverAnswer)
-	_, err := org.CreateSandbox(ctxT(t), gatedHoldSpec(func(s *runner.SandboxSpec) { s.MachineKind = types.MachineLinuxVM }))
+	_, err := org.CreateSandbox(ctxT(t), gatedHoldSpec(func(s *runner.SandboxSpec) { s.MachineKind = types.MachineKind("linux_vm") }))
 	if !errors.Is(err, runner.ErrGatedStartUnsupported) {
 		t.Fatalf("held VM create = %v; want ErrGatedStartUnsupported", err)
 	}

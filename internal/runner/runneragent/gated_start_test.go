@@ -122,7 +122,7 @@ func gatedRefused(err error) bool {
 // The dispatcher starts a held agent only for create_gated, and refuses every other pairing before
 // anything is recorded or created.
 func TestGatedCreateIsAcceptedOnlyUnderCreateGated(t *testing.T) {
-	vm := func(s *runner.SandboxSpec) { s.MachineKind = types.MachineLinuxVM }
+	vm := func(s *runner.SandboxSpec) { s.MachineKind = types.MachineKind("linux_vm") }
 	plain := func(s *runner.SandboxSpec) { s.GateAgent = false }
 	cases := []struct {
 		name   string
