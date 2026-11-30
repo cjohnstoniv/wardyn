@@ -215,10 +215,22 @@ const pauseMCPUnconfirmedMsg = "The agent was stopped, but not every MCP server 
 var errStopUnconfirmed = pauseRefused(http.StatusConflict, reasonRunResumeStopUnconfirmed,
 	"The agent's stop is not confirmed yet, so it is not started again; try again in a minute, or end the run to give up on it.")
 
-// stopMCPUnconfirmed is Resume's answer for a stopped pause whose MCP servers in left are not confirmed gone.
+// stopMCPUnconfirmed is Resume's answer for a stopped pause whose MCP servers in left are not confirmed gone: each
+// entry names a server, or is a sentence (mcpRowsUnread, mcpUnkillable) that stands on its own.
 func stopMCPUnconfirmed(left []string) error {
-	return pauseRefused(http.StatusConflict, reasonRunResumeStopUnconfirmed, "These MCP servers of the run are not confirmed stopped yet: "+
-		strings.Join(left, ", ")+". The agent is not started again; try again in a minute, or end the run to give up on it.")
+	var names, said []string
+	for _, l := range left {
+		if l == mcpRowsUnread || l == mcpUnkillable {
+			said = append(said, l+".")
+		} else {
+			names = append(names, l)
+		}
+	}
+	if len(names) > 0 {
+		said = append(said, "These MCP servers of the run are not confirmed stopped yet: "+strings.Join(names, ", ")+".")
+	}
+	return pauseRefused(http.StatusConflict, reasonRunResumeStopUnconfirmed, strings.Join(said, " ")+
+		" The agent is not started again; try again in a minute, or end the run to give up on it.")
 }
 
 // settleStopped is settlePauseHeld for a stopped pause, with the lock held on lctx and mctx the runtime call's bound:

@@ -239,7 +239,9 @@ func (s *Server) endMCPSandbox(ctx context.Context, run types.AgentRun, row stor
 			slog.WarnContext(ctx, "wardynd: recording an MCP server's failed kill failed", slog.String("run_id", run.ID.String()),
 				slog.String("server", row.ServerKey), slog.Any("err", werr))
 		}
-		if moved { // only the failure that moves the row is recorded: a kill that keeps failing would write a row each pass
+		// Only the failure that moves the row is recorded, so a kill that keeps failing writes one row, not one a pass. A
+		// write that failed may leave the row up, so its failure is recorded too: a one-shot caller never retries.
+		if moved || werr != nil {
 			s.auditMCPSandboxEnd(ctx, run.ID, types.ActorSystem, "wardynd", &row, "failure", cause)
 		}
 		return false
