@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -47,7 +48,7 @@ func TestPG_MCPSandboxApprovalSQLMatchesGo(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("%s: create run: %v", c.name, err)
 		}
-		ap, err := pg.CreateApproval(ctx, types.ApprovalRequest{ID: uuid.New(), RunID: id, Kind: c.kind,
+		ap, err := pg.CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, id), types.ApprovalRequest{ID: uuid.New(), RunID: id, Kind: c.kind,
 			RequestedScope: json.RawMessage(c.scope), State: types.ApprovalPending, RequestedAt: now})
 		if err != nil {
 			t.Fatalf("%s: create approval: %v", c.name, err)

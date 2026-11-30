@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -23,7 +24,7 @@ import (
 func TestAuditUnitViewAndExportServeNoPushPaths(t *testing.T) {
 	e := newUnitAuditEnv(t)
 	ctx := context.Background()
-	ap, err := e.pg.CreateApproval(ctx, types.ApprovalRequest{ID: uuid.New(), RunID: e.runA, Kind: types.ApprovalPushContent,
+	ap, err := e.pg.CreateApproval(approvaltest.RaiseCtx(ctx, t, e.pool, e.runA), types.ApprovalRequest{ID: uuid.New(), RunID: e.runA, Kind: types.ApprovalPushContent,
 		State: types.ApprovalPending, RequestedAt: time.Now().UTC(), RequestedScope: json.RawMessage(`{}`)})
 	if err != nil {
 		t.Fatalf("create approval: %v", err)
