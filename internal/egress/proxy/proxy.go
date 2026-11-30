@@ -403,8 +403,9 @@ func (p *Proxy) evaluate(ctx context.Context, host string, port int, method stri
 				// fall through to method + IP vetting.
 				approvalID, givenBack = r.ApprovalID, r.GivenBack
 				// The wait is over: the destination's deny is read again before the request goes on.
-				if p.deniedNow(ctx, req) {
+				if d := p.denialAfterWait(ctx, req); d != nil {
 					log := decisionLog(req, egress.Deny, "policy:denied")
+					log.Cause = d.cause
 					id := r.ApprovalID
 					log.ApprovalID = &id
 					return egress.Deny, "", &log

@@ -151,9 +151,8 @@ func (p *Proxy) outboundHostCall(req *http.Request, host string, port int) (*htt
 	}
 	if hostCallAdmitted(req.Context(), scope) {
 		// A lane released this request after a wait: the deny is read once more, the last step before a transport.
-		if p.deniedNow(req.Context(), p.reqOf(req, host, port)) {
-			denied := hostHoldAnswer{egress.Deny, "policy:denied", uuid.Nil, "the run's policy denied the host while the request waited",
-				hostCallHeldPrefix + "the run's policy now denies this host."}
+		if d := p.denialAfterWait(req.Context(), p.reqOf(req, host, port)); d != nil {
+			denied := hostHoldAnswer{egress.Deny, "policy:denied", uuid.Nil, d.cause, d.detail}
 			return req, &hostRuleRefusal{log: p.emitHostHold(req, host, port, denied), hold: &denied}
 		}
 		return req, nil
@@ -322,9 +321,8 @@ func (p *Proxy) pollHostCall(ctx context.Context, r *http.Request, host string, 
 // The destination's deny is read again first: a policy that now denies the host (or a verdict that cannot be
 // read) refuses the request with no allow row, and a once yes the request claimed stays spent.
 func (p *Proxy) releaseHostCall(r *http.Request, host string, port int, id uuid.UUID) (bool, *hostHoldAnswer) {
-	if p.deniedNow(r.Context(), p.reqOf(r, host, port)) {
-		return false, &hostHoldAnswer{egress.Deny, "policy:denied", id, "the run's policy denied the host while the request waited",
-			hostCallHeldPrefix + "the run's policy now denies this host."}
+	if d := p.denialAfterWait(r.Context(), p.reqOf(r, host, port)); d != nil {
+		return false, &hostHoldAnswer{egress.Deny, "policy:denied", id, d.cause, d.detail}
 	}
 	if p.sink != nil {
 		log := decisionLog(p.reqOf(r, host, port), egress.Allow, ruleSourceHostRuleApprovalApproved)
