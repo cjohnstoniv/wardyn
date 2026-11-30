@@ -364,14 +364,16 @@ func TestKeptDrive_WaitingRunStartsOnlyOnItsRunner(t *testing.T) {
 
 // A waiting run whose kept drive's runner left the pool ends even when an earlier refusal than the drive's own would
 // answer its placement: the runner was the pool's last member, so the pool offers no target at all, or the launch asks
-// for the local kind and only a remote-hosted executor is left. It ends before anything is minted or created.
+// for the local kind and only a remote-hosted executor is left. It ends with that earlier refusal before anything is
+// minted or created, and its row still names the runner the launch was placed on when it queued: the promotion binds
+// it to none.
 func TestKeptDrive_WithdrawnRunnerEndsTheWaitingRun(t *testing.T) {
 	for _, tc := range []struct {
-		name, extra string
-		lastMember  bool
+		name, extra, detail string
+		lastMember          bool
 	}{
-		{name: "the runner was the pool's last member", lastMember: true},
-		{name: "the launch asks for the local kind", extra: `"placement":"local"`},
+		{name: "the runner was the pool's last member", lastMember: true, detail: "queue: runner_pool_no_eligible_member"},
+		{name: "the launch asks for the local kind", extra: `"placement":"local"`, detail: "queue: runner_pool_member_mismatch"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := keNew(t, 1)
@@ -386,14 +388,17 @@ func TestKeptDrive_WithdrawnRunnerEndsTheWaitingRun(t *testing.T) {
 			if err := json.Unmarshal(w.Body.Bytes(), &queued); err != nil || w.Code != http.StatusCreated || queued.State != types.RunQueued {
 				t.Fatalf("launch into the full pool = %d %.300s; want 201 QUEUED", w.Code, w.Body.String())
 			}
+			if r := e.run(queued.ID); r.RunnerID == nil || *r.RunnerID != e.cluster {
+				t.Fatalf("the waiting run is placed on runner %v, want the kept drive's runner %s", r.RunnerID, e.cluster)
+			}
 			sandboxes := e.keSandboxes()
 			if w := e.admin(http.MethodDelete, orgRunnerPath(e.cpool.ID, e.cluster), ""); w.Code != http.StatusNoContent {
 				t.Fatalf("remove the runner from the pool = %d %s", w.Code, w.Body)
 			}
 			e.free(occupant)
 			e.eventually("the waiting run to fail", func() bool { return e.run(queued.ID).State == types.RunFailed })
-			if r := e.run(queued.ID); r.SPIFFEID != "" || r.RunnerID != nil {
-				t.Errorf("the run is %s %q on runner %v minted=%v; want FAILED with no runner and nothing minted", r.State, r.StatusDetail, r.RunnerID, r.SPIFFEID != "")
+			if r := e.run(queued.ID); r.SPIFFEID != "" || r.StatusDetail != tc.detail || r.RunnerID == nil || *r.RunnerID != e.cluster {
+				t.Errorf("the run is %s %q on runner %v minted=%v; want FAILED %q, still naming %s, nothing minted", r.State, r.StatusDetail, r.RunnerID, r.SPIFFEID != "", tc.detail, e.cluster)
 			}
 			if n := e.keSandboxes(); n != sandboxes {
 				t.Errorf("%d sandbox(es) asked, want %d", n, sandboxes)
