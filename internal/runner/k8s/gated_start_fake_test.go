@@ -250,9 +250,11 @@ func newGateDriver(t *testing.T, cfg Config) (*Driver, *fake.Clientset, *gateFak
 	return d, cs, g
 }
 
-// gateHeldSpec is a run with two extra containers whose agent pod is created held.
+// gateHeldSpec is a run with two extra containers whose agent pod is created held. The run is sized
+// so the agent keeps more than its floor once the extras are taken out.
 func gateHeldSpec() runner.SandboxSpec {
 	spec := testSandboxSpec()
+	spec.Resources.MemoryMiB = 1024
 	spec.Containers = twoExtras()
 	spec.GateAgent = true
 	return spec
