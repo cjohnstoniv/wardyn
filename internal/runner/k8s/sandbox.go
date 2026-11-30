@@ -180,8 +180,8 @@ func (d *Driver) placeAgentPod(pod *corev1.Pod, spec runner.SandboxSpec) error {
 // Secret, in server mode the run's Service and its empty EndpointSlice, the
 // proxy pod and, in server mode with no wait between them, the agent pod;
 // the slice is pointed at the proxy pod once it has its IP, and it returns
-// once the proxy is Ready and the agent is Running. A runner creates the
-// agent pod only once its proxy is Ready. Fail-closed with full rollback on
+// once the proxy is Ready and the agent is Running. A runner, and a server-mode
+// run with extra containers, creates the agent pod only once its proxy is Ready. Fail-closed with full rollback on
 // any error (mirrors the docker driver's LIFO teardown-closure shape). Kept as one
 // linear ordered sequence in one scope so the rollback compensations stay
 // verifiably complete — hence the funlen nolint below.
