@@ -174,7 +174,8 @@ func (s *Server) moveRunnerDest(ctx context.Context, to types.MoveDestination, i
 	return moveDest{To: to, Placement: types.PlacementLocal, RunnerID: &rn.ID, Runner: rn, Filled: filled}, nil
 }
 
-// moveLaptopDest is the owner's own claimed runner that is connected and serves moves, the first one listed.
+// moveLaptopDest is the owner's own claimed runner that is connected and serves moves: the first one listed that is
+// not drained, else the first one listed.
 func (s *Server) moveLaptopDest(ctx context.Context, owner string, to types.MoveDestination) (moveDest, error) {
 	rs, ok := s.cfg.Store.(interface {
 		ListRunnersByOwner(context.Context, string) ([]types.Runner, error)
@@ -186,20 +187,43 @@ func (s *Server) moveLaptopDest(ctx context.Context, owner string, to types.Move
 	if err != nil {
 		return moveDest{}, err
 	}
+	var cands []moveDest
 	for _, rn := range rows {
 		if rn.OwnerKind == types.RunnerOwnerOrg || rn.State != types.RunnerClaimed {
 			continue
 		}
 		if c, ok := s.moveRunnerCaps(rn.ID); ok && c.MoveState {
-			return moveDest{To: to, Placement: types.PlacementLocal, RunnerID: &rn.ID, Runner: rn, Filled: true}, nil
+			cands = append(cands, moveDest{To: to, Placement: types.PlacementLocal, RunnerID: &rn.ID, Runner: rn, Filled: true})
 		}
 	}
-	return moveDest{}, errMoveNoDestination
+	return s.moveUndrainedFirst(ctx, cands)
+}
+
+// moveUndrainedFirst is the first of cands whose runner is not drained, else the first of them, which the
+// destination judgement then refuses as drained (runner_draining). errMoveNoDestination when cands is empty.
+func (s *Server) moveUndrainedFirst(ctx context.Context, cands []moveDest) (moveDest, error) {
+	if len(cands) == 0 {
+		return moveDest{}, errMoveNoDestination
+	}
+	ids := make([]uuid.UUID, 0, len(cands))
+	for _, d := range cands {
+		ids = append(ids, *d.RunnerID)
+	}
+	drains, err := s.runnerDrainsOf(ctx, ids)
+	if err != nil {
+		return moveDest{}, err
+	}
+	for _, d := range cands {
+		if drains[*d.RunnerID] == nil {
+			return d, nil
+		}
+	}
+	return cands[0], nil
 }
 
 // movePoolDest resolves a pool in the owner's catalogue to its first target: one of its executors, else one of its
-// runners that is connected and serves moves. A pool the owner sees but whose use policy does not admit them is
-// returned refused, for the destination judgement to name.
+// runners that is connected and serves moves, one that is not drained first. A pool the owner sees but whose use
+// policy does not admit them is returned refused, for the destination judgement to name.
 func (s *Server) movePoolDest(ctx context.Context, owner string, to types.MoveDestination) (moveDest, error) {
 	ps, ok := s.cfg.Store.(store.RunnerPoolStore)
 	if !ok {
@@ -233,6 +257,7 @@ func (s *Server) movePoolDest(ctx context.Context, owner string, to types.MoveDe
 			ids = append(ids, rid)
 		}
 	}
+	var cands []moveDest
 	for _, rid := range ids {
 		if c, ok := s.moveRunnerCaps(rid); !ok || !c.MoveState {
 			continue
@@ -245,9 +270,9 @@ func (s *Server) movePoolDest(ctx context.Context, owner string, to types.MoveDe
 			return moveDest{}, err
 		}
 		rd.PoolID, rd.PoolRevision, rd.PoolSelection = d.PoolID, d.PoolRevision, d.PoolSelection
-		return rd, nil
+		cands = append(cands, rd)
 	}
-	return moveDest{}, errMoveNoDestination
+	return s.moveUndrainedFirst(ctx, cands)
 }
 
 // moveCapsRefusal is step 1's runner terms, judged before anything is stopped: both runners serve moves, a runner
@@ -459,16 +484,27 @@ func moveNarrowing(src, dst types.RunPolicySpec, ownerDeny []string) (moveNarrow
 }
 
 // judgeMoveDestination is the destination judgement (step 2), with no runner call that changes anything: the
-// owner's current ceiling and its placement denies, the pool's use policy, the destination's keep of a stopped
-// sandbox, a folder bound to another runner, the image's architecture, the run's class, a team or read-only drive,
-// the managed files, a local destination's placement and trust classification, the policy narrowing and the
-// grants. A refusal names its layer; an error is a read the judgement needs that failed.
+// destination runner's drain, the owner's current ceiling and its placement denies, the pool's use policy, the
+// destination's keep of a stopped sandbox, a folder bound to another runner, the image's architecture, the run's
+// class, a team or read-only drive, the managed files, a local destination's placement and trust classification,
+// the policy narrowing and the grants. A refusal names its layer; an error is a read the judgement needs that failed.
 func (s *Server) judgeMoveDestination(ctx context.Context, run types.AgentRun, rec runSandboxSpecRecord, d moveDest,
 	caps runner.Capabilities, sc types.SiteConfig,
 ) (moveDestPlan, *moveRefusal, error) {
 	destRun := moveDestRun(run, d, "")
 	refused := func(layer, msg string) (moveDestPlan, *moveRefusal, error) {
 		return moveDestPlan{}, refuseMoveAt(reasonMoveDestinationRefused, layer, msg), nil
+	}
+	// A drained runner takes no new sandbox, a moved run's included; like placement, the drain is judged first. The
+	// judgement runs again before commit, so a drain set while the run is moving fails the move there.
+	if d.RunnerID != nil {
+		drains, err := s.runnerDrainsOf(ctx, []uuid.UUID{*d.RunnerID})
+		if err != nil {
+			return moveDestPlan{}, nil, err
+		}
+		if drains[*d.RunnerID] != nil {
+			return refused(string(placement.ReasonRunnerDraining), "The destination runner is drained for maintenance, so no run moves onto it now. Choose another destination, or move the run once the runner is undrained.")
+		}
 	}
 	c, rerr := s.reviveCeilingAdmitting(ctx, destRun, types.ActorSystem, "wardynd")
 	if rerr != nil {

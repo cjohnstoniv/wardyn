@@ -78,5 +78,5 @@ Do this in every cluster. Details: [RBAC order](k8s-runners.md#rbac-order).
 - Remote-hosted runners are the control plane's own Docker host or Kubernetes cluster.
 - Placement of a run with drives: if all its drives are bound to one of the person's own runners in the pool, it stays on that runner. Any other run with drives keeps only remote-hosted runners, when the pool has them.
 - Before cluster maintenance, drain its runner with `wardyn runner drain`, and undrain it afterwards.
-- On a pool with a use policy under second-human governance, the removal can queue and return while the runner is still a member. Confirm in the pool's members that the runner is gone, then wait for its running runs to end yourself.
+- A drain takes effect at once, with no second-human hold. Removing it from a pool instead can queue under second-human governance of the pool's use policy, and returns while it is still a member: check the pool's members.
 - A cluster that refuses the runner's node list, or whose network plugin does not enforce NetworkPolicy, cannot host a runner: [Requirements](k8s-runners.md#requirements).

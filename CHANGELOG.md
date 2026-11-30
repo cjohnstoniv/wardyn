@@ -23,9 +23,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - An administrator can drain a registered runner before maintenance (`wardyn runner drain <runner> --reason <text>`,
   `PUT /api/v1/runners/{id}/drain`) and undrain it afterwards (`wardyn runner undrain <runner>`, `DELETE` on the same
   path). A drained runner stays in its pools but takes no new run: a new run that could go only there, a run pinned to
-  it and a lost run's revive on it are refused with `runner_draining`, and a queued run waits for another runner. Its
-  running runs go on, with attach, exec and SSH. The runner lists and a runner's detail show the drain (`drain`).
-  Migration `0453_runner_drains` adds the `runner_drains` table, one row for each drained runner.
+  it and a lost run's revive on it are refused with `runner_draining`, and a queued run waits for another runner. A
+  moved run goes to another of the destination's runners, and a move onto the drained runner itself is refused
+  (`move_destination_refused`, layer `runner_draining`). Its running runs go on, with attach, exec and SSH. The runner lists and a runner's detail show the drain (`drain`).
+  Migration `0452_runner_drains` adds the `runner_drains` table, one row for each drained runner.
 
 ### Changed
 
@@ -191,7 +192,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same as soon as the
   migration has run. Until then the `/governance/list-sources` routes fail, `GET /governance` answers 500, a warning is
   logged each minute, and the `wardyn_egress_list_sources_failing` gauge is absent.
-- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0453_runner_drains` grants `SELECT, INSERT, DELETE` on
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0452_runner_drains` grants `SELECT, INSERT, DELETE` on
   `runner_drains` to every role that was granted `UPDATE` on the runners table, other than its owner. If the app role is
   not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step
   in Operations, grant it the same on the table as soon as the migration has run. Until then no run can be placed on a

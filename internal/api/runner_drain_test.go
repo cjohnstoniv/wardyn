@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/placement"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runnerpool"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -201,7 +202,7 @@ func TestRunnerDrain_KeptMachineResumeRefused(t *testing.T) {
 }
 
 // Attach, exec, SSH, folders, the gateway and a live run's proxy refresh never read a drain: only the
-// placement targets, the revive check and the inventory do.
+// placement targets, a move's destination, the revive check and the inventory do.
 func TestRunnerDrain_AttachAndExecUnaffected(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
@@ -220,7 +221,7 @@ func TestRunnerDrain_AttachAndExecUnaffected(t *testing.T) {
 			readers = append(readers, f)
 		}
 	}
-	want := []string{"run_placement_targets.go", "runner_drain.go", "runner_inventory.go"}
+	want := []string{"run_move_policy.go", "run_placement_targets.go", "runner_drain.go", "runner_inventory.go"}
 	if !slices.Equal(readers, want) {
 		t.Fatalf("files that read a runner's drain = %v, want %v: a door that reads it must be named here and in the drain's docs", readers, want)
 	}
@@ -242,5 +243,56 @@ func TestRunnerDrain_ReviveRunProxyCallsRefusal(t *testing.T) {
 	call, mark := strings.Index(body, "s.reviveDrainRefusal(ctx, run, actorType, actor)"), strings.Index(body, "s.markReviving(run)")
 	if call < 0 || mark < 0 || call > mark {
 		t.Fatalf("reviveRunProxy calls reviveDrainRefusal at %d and markReviving at %d; the refusal must come first", call, mark)
+	}
+}
+
+// moveDrains is the move fixture's store with drains on the runners in rows.
+type moveDrains struct {
+	*moveStore
+	rows map[uuid.UUID]types.RunnerDrain
+}
+
+func (moveDrains) DrainRunner(context.Context, uuid.UUID, types.RunnerDrain) (types.RunnerDrain, bool, error) {
+	return types.RunnerDrain{}, false, nil
+}
+func (moveDrains) UndrainRunner(context.Context, uuid.UUID) (types.RunnerDrain, bool, error) {
+	return types.RunnerDrain{}, false, nil
+}
+func (d moveDrains) RunnerDrains(context.Context, []uuid.UUID) (map[uuid.UUID]types.RunnerDrain, error) {
+	return d.rows, nil
+}
+
+// A move's laptop destination passes over a drained runner. With every runner drained it resolves to the first,
+// and the destination judgement, which runs again before commit, refuses it and a named drained runner alike
+// (move_destination_refused, layer runner_draining). An undrained runner is chosen again.
+func TestRunnerDrain_MoveDestinationPassesOverOrRefuses(t *testing.T) {
+	f := newMoveFixture(t)
+	first := f.addRunner(t, f.run.CreatedBy, types.RunnerOwnerPerson, moveCapsAll)
+	other := f.addRunner(t, f.run.CreatedBy, types.RunnerOwnerPerson, moveCapsAll)
+	if other.String() < first.String() {
+		first, other = other, first // the owner's runners are listed by id
+	}
+	ds := moveDrains{moveStore: f.ms, rows: map[uuid.UUID]types.RunnerDrain{first: {Reason: "upgrade"}}}
+	f.srv.cfg.Store = ds
+	ctx, sc := withOIDCHuman(context.Background(), "admin@example.com"), f.ms.site
+	laptop := types.MoveDestination{Kind: types.MoveToLaptop}
+	d, ref, err := f.srv.resolveMoveDestination(ctx, f.run, laptop, sc)
+	if err != nil || ref != nil || d.RunnerID == nil || *d.RunnerID != other {
+		t.Fatalf("laptop with %s drained = %+v %+v %v, want the other runner %s", first, d.RunnerID, ref, err, other)
+	}
+	ds.rows[other] = types.RunnerDrain{Reason: "upgrade"}
+	d, ref, err = f.srv.resolveMoveDestination(ctx, f.run, laptop, sc)
+	if err != nil || ref != nil || d.RunnerID == nil || *d.RunnerID != first {
+		t.Fatalf("laptop with both drained = %+v %+v %v, want the first runner %s for the judgement to refuse", d.RunnerID, ref, err, first)
+	}
+	for _, dest := range []moveDest{d, {Placement: types.PlacementLocal, RunnerID: &other}} {
+		_, ref, err := f.srv.judgeMoveDestination(ctx, f.run, runSandboxSpecRecord{}, dest, runner.Capabilities{}, sc)
+		if err != nil || ref == nil || ref.status != http.StatusForbidden || ref.reason != reasonMoveDestinationRefused || ref.layer != string(placement.ReasonRunnerDraining) {
+			t.Errorf("judgement of drained %s = %+v %v, want 403 move_destination_refused layer runner_draining", *dest.RunnerID, ref, err)
+		}
+	}
+	delete(ds.rows, other)
+	if d, ref, err := f.srv.resolveMoveDestination(ctx, f.run, laptop, sc); err != nil || ref != nil || d.RunnerID == nil || *d.RunnerID != other {
+		t.Errorf("laptop after %s's undrain = %+v %+v %v, want it", other, d.RunnerID, ref, err)
 	}
 }
