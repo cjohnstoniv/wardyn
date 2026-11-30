@@ -224,18 +224,6 @@ func listEntries(l egresslist.List) []types.EgressListEntry {
 	return out
 }
 
-// listFromEntries is a stored list as the materialize reads it.
-func listFromEntries(revision string, entries []types.EgressListEntry) egresslist.List {
-	l := egresslist.List{Revision: revision, Reasons: map[string]string{}}
-	for _, e := range entries {
-		l.Entries = append(l.Entries, e.Entry)
-		if e.Reason != "" {
-			l.Reasons[e.Entry] = e.Reason
-		}
-	}
-	return l
-}
-
 // prepareListRow stamps ev as every API-written row is and runs the serving preparation on it. It runs before any
 // lock: the preparation may read the pool.
 func (s *Server) prepareListRow(ctx context.Context, ev types.AuditEvent) (types.AuditEvent, error) {
