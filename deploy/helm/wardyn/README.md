@@ -381,7 +381,7 @@ helm install wardyn oci://ghcr.io/cjohnstoniv/charts/wardyn --version "$WARDYN_V
 - `k8s.mcpOwnSandbox.enabled`: run MCP servers that start from a command, each in a sandbox of its own (`WARDYN_MCP_OWN_SANDBOX`).
   - Default `false`, as in wardynd. The organisation's Local MCP servers setting must be on too.
   - Each such server and its proxy get a Service and an EndpointSlice, whatever `k8s.runService.enabled` says. While this is on, the Role keeps its `services` and `endpointslices` rules and the chart renders both run Service policies.
-  - Off, the chart writes no `WARDYN_MCP_OWN_SANDBOX`. An env or extraEnv entry of that name that is on, or uses `valueFrom`, counts as on.
+  - Off, the chart writes no `WARDYN_MCP_OWN_SANDBOX`. An env or extraEnv entry of that name that is on, uses `valueFrom`, or holds a `$(VAR)` reference counts as on.
 - `k8s.admissionPolicies.create`: render the two run Service admission policies and their bindings.
   - Unset (the default), it follows `k8s.rbac.create`. Set `false` when a platform team applies equivalent policies itself. Set `true` to render them with `k8s.rbac.create=false`; a 0.11.0-rc.4 install with `k8s.rbac.create=false` sets it before upgrading, or it loses the policies it has.
   - On an existing release, the platform team's policies and bindings take names other than the chart's: the upgrade to `false` deletes the chart's four objects, and an object of the same name with them. The chart's own names suit only a fresh install.

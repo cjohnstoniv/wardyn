@@ -136,6 +136,8 @@ describe("the run view's scrub", () => {
     fill([0, 1, 2, 3, 4, 5].map((s) => frame(s, fullCounters())));
     vi.setSystemTime(at(min(61)));
     recordBeat(RUN, "security", frame(min(61), fullCounters()));
+    // Read with an earlier clock, so only the write path can have dropped them.
+    expect(beatRing(RUN, "security", Date.parse(at(5)))).toHaveLength(1);
     expect(beatRing(RUN, "security").map((b) => b.t)).toEqual([at(min(61))]);
     render(<CountersPanel scene={securityScene()} />);
     expect(document.querySelectorAll("[data-beat]")).toHaveLength(1);
