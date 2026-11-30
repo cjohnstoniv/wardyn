@@ -356,6 +356,23 @@ export function isKubeCallRequest<T extends Pick<ApprovalRequest, "kind" | "gran
 // in normal form (no query, no dot segments). call_sha256 is HostCallKey(host, method, path); hold_seconds is how long
 // the proxy holds the open request. accepts_once, set by the server alone, says the proxy that raised it spends a
 // "once" decision on the one held request, so the row may be decided once; absent, only the run is offered.
+// exact is present on an approve_each hold only (Go: types.HostExactCall): the origin, the proxy instance that would send
+// the request, and the hashes and byte counts of what it carries, never the query or body text. Every key is always
+// written. Such a row is approved once, for that one request; it has no run choice and accepts_once does not apply.
+export interface HostExactCall {
+  scheme: string;
+  port: number;
+  instance: string;
+  query_sha256: string;
+  query_bytes: number;
+  media_type: string;
+  content_type_sha256: string;
+  content_type_bytes: number;
+  content_encoding: string;
+  body_sha256: string;
+  body_bytes: number;
+}
+
 export interface HostCallScope {
   host: string;
   method: string;
@@ -363,6 +380,7 @@ export interface HostCallScope {
   call_sha256: string;
   hold_seconds?: number;
   accepts_once?: boolean;
+  exact?: HostExactCall;
 }
 
 // Structural, like the server's isHostCallRow: a tool_call with no grant whose scope carries a call_sha256 and a

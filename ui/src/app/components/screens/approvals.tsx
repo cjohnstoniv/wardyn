@@ -50,7 +50,7 @@ import { ADO } from "../../lib/ado-entra-copy";
 import { NEEDS_YOU } from "../wardyn/copy/needs-you";
 import { APPROVALS } from "../../lib/approvals-copy";
 import { PUSH } from "../wardyn/copy/push";
-import { APPROVALS_TAB, APPROVAL_MCP_CALL } from "../wardyn/copy/approvals";
+import { APPROVALS_TAB, APPROVAL_MCP_CALL, APPROVAL_POLICY } from "../wardyn/copy/approvals";
 import { FILE_DOWNLOAD_CARD, HOST_CALL_CARD, KUBE_CALL_CARD } from "../wardyn/copy/files-review";
 import { DECIDERS_INBOX } from "../wardyn/copy/deciders-inbox";
 import { escapeUnsafeRunes } from "../../lib/escape-runes";
@@ -689,6 +689,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
     if (err.reason === "not_a_decider") toast.error(DECIDERS_INBOX.TOAST_NOT_A_DECIDER, { description: err.message });
     else if (err.reason === "decision_scope_above_rule") toast.error(DECIDERS_INBOX.TOAST_SCOPE_ABOVE_RULE, { description: err.message });
     else if (err.reason === "deciders_unreadable") toast.error(DECIDERS_INBOX.TOAST_UNREADABLE, { description: DECIDERS_INBOX.TOAST_UNREADABLE_BODY });
+    else if (err.reason === "approval_policy_changed") { toast.error(APPROVAL_POLICY.TOAST_CHANGED); void fetchAllRef.current().catch(() => undefined); }
     else return false;
     return true;
   };

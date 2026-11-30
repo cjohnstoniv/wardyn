@@ -351,3 +351,45 @@ export const APPROVAL_MCP_CALL = {
   CANNOT_DECIDE: "Only the run's owner or an admin can decide this.",
   LIST_TITLE: (tool: string, server: string) => `Call ${tool} on ${server}`,
 } as const;
+
+// The policy a bound approval was raised under, and what a changed policy does to it (console frames 1-4). The run line
+// reads "Assigned" because option (ii) of the stamp's start rule stamps the generation Wardyn assigned, not one the
+// proxy confirmed; the digest part is dropped when none was recorded.
+export const APPROVAL_POLICY = {
+  STAMP_RUN: (generation: number, digest12: string) =>
+    `Assigned policy generation ${generation}${digest12 ? ` (sha256 ${digest12}…)` : ""}`,
+  STAMP_MCP_PRE: "Raised under the policy of MCP server ",
+  STAMP_MCP_POST: (digest12: string) => ` (sha256 ${digest12}…)`,
+  STAMP_UNKNOWN: "Policy at request time unknown",
+  COPY_DIGEST: "Copy the policy's SHA-256",
+  BANNER: "Wardyn can't verify that this approval matches the current policy. You can no longer decide it.",
+  TOAST_CHANGED: "Wardyn closed this request because it could not verify a current policy match. A later attempt needs a new approval.",
+  CLOSED: "Closed because Wardyn could not verify a current policy match. Nobody approved or denied this request.",
+} as const;
+
+// An exact request hold's card (wardyn/host-call-card.tsx, effect approve_each): the origin, the proxy instance and the
+// fingerprints of what the request carries. The query and body text are never shown.
+export const APPROVAL_HOST_EXACT = {
+  TITLE: "Approve one request to one host",
+  BADGE: "This exact request, once",
+  APPROVE: "Approve this request once",
+  INSTANCE: (hex12: string) => `Proxy instance: ${hex12}…`,
+  COPY_INSTANCE: "Copy the full proxy instance id",
+  QUERY_NONE: "Query: none",
+  QUERY: (bytes: string, hex12: string) => `Query: ${bytes} bytes · sha256 ${hex12}…`,
+  COPY_QUERY: "Copy the query's SHA-256",
+  BODY_EMPTY: "Body: empty",
+  BODY: (bytes: string, rounded: string, media: string, hex12: string) =>
+    `Body: ${bytes} bytes${rounded ? ` (${rounded})` : ""}${media ? ` · ${media}` : ""} · sha256 ${hex12}…`,
+  COPY_BODY: "Copy the body's SHA-256",
+  CONTENT_TYPE_NONE: "Content-Type: none",
+  CONTENT_TYPE: (bytes: string, hex12: string) => `Content-Type: ${bytes} bytes · sha256 ${hex12}…`,
+  COPY_CONTENT_TYPE: "Copy the Content-Type's SHA-256",
+  ENCODING: (encoding: string) => `Content-Encoding: ${encoding || "none"}`,
+  WHAT: (method: string, path: string, authority: string) =>
+    `Allow this proxy instance to send one matching ${method} to ${path} on ${authority}.`,
+  BLAST: "Wardyn hides the query and body. Approval lets this proxy send at most one matching request. Other headers are outside this approval and may differ.",
+  CHECKED: "Checked before sending: scheme, host, port, method, path, query, body, Content-Type, Content-Encoding, and the proxy that sends it.",
+  WAIT_NOTE: (seconds: number) => `The proxy waits up to ${seconds} seconds for this attempt. After that, approval cannot resume this attempt.`,
+  DENY_NOTE: "Deny blocks matching requests in this proxy instance for the rest of the run. Another instance can ask again.",
+} as const;
