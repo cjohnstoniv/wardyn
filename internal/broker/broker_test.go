@@ -456,7 +456,7 @@ func (tx *fakeTx) QueryRow(_ context.Context, sql string, args ...any) Row {
 		}
 		return &loadGrantRow{g: g}
 
-	case strings.Contains(sql, "json_agg(t ORDER BY t.requested_at DESC)"):
+	case strings.Contains(sql, "json_agg(t ORDER BY t.requested_at DESC, t.id DESC)"):
 		// selectLiveCredentialApprovals: the grant's live approvals, newest first, as one JSON array. The predicates
 		// are read off the statement text, as the single-row lookup's are.
 		skipExpired := strings.Contains(sql, "state <> 'EXPIRED'")
@@ -893,6 +893,15 @@ func seedGrant(db *fakeDB, runID uuid.UUID, spec types.GrantSpec) uuid.UUID {
 }
 
 func seedApproval(db *fakeDB, runID, grantID uuid.UUID, scope json.RawMessage, state types.ApprovalState) uuid.UUID {
+	// The schema holds one PENDING credential row per grant, whatever its generation (approvals_pending_credential_uniq).
+	// A fixture the database would refuse is a fixture that proves nothing.
+	if state == types.ApprovalPending {
+		for _, a := range db.approvals {
+			if a.grantID == grantID && a.kind == "credential" && a.state == types.ApprovalPending {
+				panic("fixture: a second PENDING credential approval for one grant; approvals_pending_credential_uniq refuses it")
+			}
+		}
+	}
 	aid := uuid.New()
 	db.nextSeq++
 	// Raised under the fake run's one generation, which is the current one.
