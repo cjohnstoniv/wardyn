@@ -63,15 +63,20 @@ func (h *holder) end(stmt string) {
 	h.exec(stmt)
 }
 
-// untilBlockedBy returns once n sessions wait on the session with backend pid, as Postgres reports it, and gives up after
-// fifteen seconds. It asks from a session of its own: the test goroutine holds nothing from the pool.
+// untilBlockedBy returns once n sessions wait behind the session with backend pid, as Postgres reports it, and gives
+// up after fifteen seconds. A waiter counts when it waits on that session directly or behind another waiter: two
+// updates of one row queue as a chain (the first on the holder, the second on the first's tuple lock). It asks from a session of its own: the test goroutine holds nothing from the pool.
 func (f *gateFixture) untilBlockedBy(pid, n int) {
 	f.t.Helper()
 	watch := testutil.PGConn(f.t, f.pool)
 	deadline := time.Now().Add(15 * time.Second)
 	got := 0
 	for time.Now().Before(deadline) {
-		if err := watch.QueryRow(f.ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))`, pid).Scan(&got); err != nil {
+		if err := watch.QueryRow(f.ctx, `WITH RECURSIVE w(pid) AS (
+				SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))
+				UNION
+				SELECT a.pid FROM pg_stat_activity a JOIN w ON w.pid = ANY(pg_blocking_pids(a.pid)) WHERE a.datname = current_database())
+			SELECT count(*) FROM w`, pid).Scan(&got); err != nil {
 			f.t.Fatalf("count the sessions waiting on %d: %v", pid, err)
 		}
 		if got >= n {
@@ -184,6 +189,7 @@ func TestPG_ApprovalGate_ConcurrentRaisersOfOneSubjectOnAStaleRow(t *testing.T) 
 			}
 			f.wantClosedForPolicy(gid, stale)
 			f.wantRaised(gid, ids[0], c.want)
+			f.wantNoMint(gid)
 			if n := len(f.rows(gid)); n != 2 {
 				t.Fatalf("%d rows, want the closed one and the one raise", n)
 			}
@@ -282,6 +288,7 @@ func TestPG_ApprovalGate_InsertLosesToAStaleWinner(t *testing.T) {
 			}
 			f.wantClosedForPolicy(gid, winner)
 			f.wantRaised(gid, pend.ApprovalID, c.stamp)
+			f.wantNoMint(gid)
 			if n := len(f.rows(gid)); n != 2 {
 				t.Fatalf("%d rows, want the closed winner and the one raise", n)
 			}
@@ -310,6 +317,7 @@ func TestPG_ApprovalGate_DifferentSubjectsOnOneGrant(t *testing.T) {
 			t.Fatalf("the loser: outcome %s, id %s; want unknown and no id", got, pend.ApprovalID)
 		}
 		f.wantRaised(gid, winner, stampFiles)
+		f.wantNoMint(gid)
 		if n := len(f.rows(gid)); n != 1 || len(f.cancels()) != 0 {
 			t.Fatalf("%d rows, %d cancel rows; want the winner's row alone, untouched", n, len(f.cancels()))
 		}
@@ -353,6 +361,7 @@ func TestPG_ApprovalGate_DifferentSubjectsOnOneGrant(t *testing.T) {
 			if len(winners) != 1 || len(p) != 1 || p[0].ID != pendingID || p[0].Key != winners[0] || len(f.rows(gid)) != 1 || len(f.cancels()) != 0 {
 				t.Fatalf("round %d: winners %v, PENDING rows %+v, %d rows, %d cancel rows; want one winner and its one row", round, winners, p, len(f.rows(gid)), len(f.cancels()))
 			}
+			f.wantNoMint(gid)
 		}
 	})
 }

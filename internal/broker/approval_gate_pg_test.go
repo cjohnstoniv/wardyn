@@ -373,6 +373,7 @@ func TestPG_ApprovalGate_GrantSubjectTable(t *testing.T) {
 			case !own && (got != "unknown" || len(rows) != 0):
 				t.Fatalf("%s: outcome %s, %d rows; want unknown and no row", name, got, len(rows))
 			}
+			f.wantNoMint(gid)
 		}
 	}
 }
@@ -466,9 +467,7 @@ func TestPG_ApprovalGate_OwnersApprovedRowMints(t *testing.T) {
 			if minted.ApprovalID != id || f.rowByID(gid, id).MintedJTI != minted.JTI {
 				t.Fatalf("minted approval %s jti %q; stored %q, want approval %s", minted.ApprovalID, minted.JTI, f.rowByID(gid, id).MintedJTI, id)
 			}
-			if len(f.pendingRows(gid)) != 0 || len(f.cancels()) != 0 {
-				t.Fatalf("a mint of an APPROVED row raised or closed another row")
-			}
+			f.wantOnlyRow(gid)
 		})
 	}
 }
@@ -483,9 +482,7 @@ func TestPG_ApprovalGate_RunProxyApprovedBeforeReviveMints(t *testing.T) {
 	id := f.row(gid, rowSpec{state: types.ApprovalApproved, stamp: gateStamp{1, "run-d0", ""}})
 	_, err := f.b.MintForGrant(f.proxy(), callerFor(f.runID), gid)
 	f.wantMinted(gid, id, err)
-	if len(f.rows(gid)) != 1 || len(f.cancels()) != 0 {
-		t.Fatalf("a mint of an APPROVED row raised or closed another row")
-	}
+	f.wantOnlyRow(gid)
 }
 
 // TestPG_ApprovalGate_UnstampedApprovedRowMints (P3): a wholly unstamped legacy APPROVED row has no subject on
@@ -499,6 +496,7 @@ func TestPG_ApprovalGate_UnstampedApprovedRowMints(t *testing.T) {
 		id := f.row(gid, rowSpec{state: types.ApprovalApproved, stamp: stampLegacy})
 		_, err := f.b.MintForGrant(f.proxy(), callerFor(f.runID), gid)
 		f.wantMinted(gid, id, err)
+		f.wantOnlyRow(gid)
 	})
 	t.Run("the owning server", func(t *testing.T) {
 		f := newGateFixture(t)
@@ -507,6 +505,7 @@ func TestPG_ApprovalGate_UnstampedApprovedRowMints(t *testing.T) {
 		id := f.row(gid, rowSpec{state: types.ApprovalApproved, stamp: stampLegacy})
 		_, err := f.b.MintForGrant(f.mcp("files"), callerFor(f.runID), gid)
 		f.wantMinted(gid, id, err)
+		f.wantOnlyRow(gid)
 	})
 }
 
@@ -567,6 +566,7 @@ func TestPG_ApprovalGate_LegacyPendingRowWhereASandboxHoldsTheGrant(t *testing.T
 		}
 		f.wantClosedForPolicy(gid, legacy)
 		f.wantRaised(gid, pend.ApprovalID, gateStamp{0, gateMCPDigest, "files"})
+		f.wantNoMint(gid)
 	})
 	t.Run("the run's proxy", func(t *testing.T) {
 		f := newGateFixture(t)
@@ -591,6 +591,7 @@ func TestPG_ApprovalGate_LegacyPendingRowWhereNoSandboxHoldsTheGrant(t *testing.
 		}
 		f.wantClosedForPolicy(gid, legacy)
 		f.wantRaised(gid, pend.ApprovalID, gateStamp{1, gateRunDigest, ""})
+		f.wantNoMint(gid)
 	})
 	t.Run("an MCP caller", func(t *testing.T) {
 		f := newGateFixture(t)
@@ -618,5 +619,13 @@ func (f *gateFixture) wantRaised(grant, id uuid.UUID, want gateStamp) {
 	p := f.pendingRows(grant)
 	if len(p) != 1 || p[0].ID != id || (gateStamp{p[0].Gen, p[0].Digest, p[0].Key}) != want {
 		f.t.Fatalf("PENDING rows = %+v, want one: %s stamped %+v", p, id, want)
+	}
+}
+
+// wantOnlyRow checks that a mint of an APPROVED row left the one row: none raised, none closed.
+func (f *gateFixture) wantOnlyRow(grant uuid.UUID) {
+	f.t.Helper()
+	if n := len(f.rows(grant)); n != 1 || len(f.cancels()) != 0 {
+		f.t.Fatalf("%d rows, %d approval.cancel rows; want the one approved row and no close", n, len(f.cancels()))
 	}
 }
