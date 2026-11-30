@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -763,5 +764,312 @@ func TestLease_CancelStaysUnpreparedTwiceFailsClosed(t *testing.T) {
 	}
 	if sent, _ := sink.snapshot(); len(sent) != 0 || db.openTx != 0 {
 		t.Fatalf("%d events sent, %d transactions open; want none", len(sent), db.openTx)
+	}
+}
+
+// TestLease_TwoStaleRowsOfOneGrantBothEnd: a stable history with a newer stale PENDING row and an older stale run
+// lease of the same grant (the schema makes only PENDING unique). The close loop ends both, so both are prepared
+// before the transaction: two distinct cancel rows reach the store and the sink, equal to each other, after two prepares
+// (a rollback and retry would make four), and exactly one replacement is raised.
+func TestLease_TwoStaleRowsOfOneGrantBothEnd(t *testing.T) {
+	b, db, prep, sink, ctx, runID, gid := cancelLeaseFixture(t, false)
+	lease := seededLease(t, db)
+	newer := seedApproval(db, runID, gid, lease.scope, types.ApprovalPending)
+	_, err := b.MintForGrant(ctx, callerFor(runID), gid)
+	var pend ErrApprovalPending
+	if !errors.As(err, &pend) || pend.ApprovalID == lease.id || pend.ApprovalID == newer {
+		t.Fatalf("MintForGrant = %v, want pending on a replacement of neither row", err)
+	}
+	if len(prep.calls) != 2 || prep.inTx {
+		t.Fatalf("prepare called %d times, in a transaction: %t; want twice, outside any", len(prep.calls), prep.inTx)
+	}
+	pendings := 0
+	for _, a := range db.approvals {
+		if a.state == types.ApprovalPending {
+			pendings++
+		}
+	}
+	if len(db.approvals) != 3 || pendings != 1 || db.approvals[lease.id].state != types.ApprovalCancelled || db.approvals[newer].state != types.ApprovalCancelled {
+		t.Fatalf("approvals %d, pending %d; want 3 rows, both old rows CANCELLED and one pending", len(db.approvals), pendings)
+	}
+	stored, sent := db.auditEvents("approval.cancel"), func() []types.AuditEvent { e, _ := sink.snapshot(); return e }()
+	if len(stored) != 2 || len(sent) != 2 {
+		t.Fatalf("%d stored rows, %d sent; want 2 and 2", len(stored), len(sent))
+	}
+	ids := map[any]bool{}
+	for i := range stored {
+		sd, od := decodedData(t, stored[i].Data), decodedData(t, sent[i].Data)
+		ids[sd["approval_id"]] = true
+		if !reflect.DeepEqual(sd, od) || sd["prepared"] != true || stored[i].RowHash == "" || stored[i].RowHash != sent[i].RowHash || stored[i].PrevHash != sent[i].PrevHash {
+			t.Fatalf("row %d stored %v (%q), sent %v (%q); want equal and prepared", i, sd, stored[i].RowHash, od, sent[i].RowHash)
+		}
+	}
+	if len(ids) != 2 || !ids[lease.id.String()] || !ids[newer.String()] {
+		t.Fatalf("cancel rows name approvals %v, want the lease and the newer row, once each", ids)
+	}
+}
+
+// seedStaleHistory adds n stale rows of lease's grant newer than it, oldest first: run leases (APPROVED, run scope),
+// and, when lastPending, a newest PENDING one. A grant holds one PENDING credential row at a time
+// (approvals_pending_credential_uniq), so lastPending is for a history with no PENDING row behind it.
+func seedStaleHistory(db *fakeDB, lease *fakeApproval, n int, lastPending bool) []uuid.UUID {
+	var ids []uuid.UUID
+	for i := 0; i < n; i++ {
+		state := types.ApprovalApproved
+		if lastPending && i == n-1 {
+			state = types.ApprovalPending
+		}
+		id := seedApproval(db, lease.runID, lease.grantID, lease.scope, state)
+		if state == types.ApprovalApproved {
+			db.approvals[id].decScope = types.ScopeRun
+		}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// wantCancelsFor fails unless exactly the approvals in ids were closed with a prepared cancel row each: prepare ran
+// once per row (no retry), and the store and the sink hold the same distinct rows.
+func wantCancelsFor(t *testing.T, db *fakeDB, sink *recordingSink, prep *cancelPrep, ids []uuid.UUID) {
+	t.Helper()
+	stored, sent := db.auditEvents("approval.cancel"), func() []types.AuditEvent { e, _ := sink.snapshot(); return e }()
+	if len(prep.calls) != len(ids) || len(stored) != len(ids) || len(sent) != len(ids) || prep.inTx || db.openTx != 0 {
+		t.Fatalf("%d prepares (in a transaction: %t), %d stored, %d sent, %d open; want %d of each and none open", len(prep.calls), prep.inTx, len(stored), len(sent), db.openTx, len(ids))
+	}
+	want := map[string]bool{}
+	for _, id := range ids {
+		want[id.String()] = true
+		if st := db.approvals[id].state; st != types.ApprovalCancelled {
+			t.Fatalf("approval %s is %s, want CANCELLED", id, st)
+		}
+	}
+	got := map[any]bool{}
+	for i := range stored {
+		sd, od := decodedData(t, stored[i].Data), decodedData(t, sent[i].Data)
+		got[sd["approval_id"]] = true
+		if !reflect.DeepEqual(sd, od) || sd["prepared"] != true || stored[i].RowHash == "" || stored[i].RowHash != sent[i].RowHash || stored[i].PrevHash != sent[i].PrevHash {
+			t.Fatalf("row %d stored %v (%q), sent %v (%q); want equal and prepared", i, sd, stored[i].RowHash, od, sent[i].RowHash)
+		}
+	}
+	if len(got) != len(ids) {
+		t.Fatalf("cancel rows name %d distinct approvals, want %d", len(got), len(ids))
+	}
+	for id := range want {
+		if !got[id] {
+			t.Fatalf("no cancel row for approval %s", id)
+		}
+	}
+}
+
+// TestLease_FiveStaleRowsEndInOneStep: four older stale run leases and a newer stale PENDING row of one grant (nothing
+// bounds APPROVED rows in the schema). The mint ends all five in one step, with five distinct prepared cancels stored and
+// sent, one replacement, and no retry: five prepares, not ten.
+func TestLease_FiveStaleRowsEndInOneStep(t *testing.T) {
+	b, db, prep, sink, ctx, runID, gid := cancelLeaseFixture(t, false)
+	lease := seededLease(t, db)
+	ids := append([]uuid.UUID{lease.id}, seedStaleHistory(db, lease, 4, true)...)
+	_, err := b.MintForGrant(ctx, callerFor(runID), gid)
+	var pend ErrApprovalPending
+	if !errors.As(err, &pend) || slices.Contains(ids, pend.ApprovalID) {
+		t.Fatalf("MintForGrant = %v, want pending on a replacement of none of the five", err)
+	}
+	if len(db.approvals) != 6 {
+		t.Fatalf("%d approvals, want 6 (five closed and one replacement)", len(db.approvals))
+	}
+	wantCancelsFor(t, db, sink, prep, ids)
+}
+
+// TestLease_StaleRowsAheadOfAStopperEndAndTheStopperIsHonoured: stale rows newer than a row the close stops at. They end,
+// with events for them only, and the older row answers as it stands: a current PENDING row is returned (no replacement),
+// a person's denial and a run-end cancel are refusals.
+func TestLease_StaleRowsAheadOfAStopperEndAndTheStopperIsHonoured(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		shape func(a *fakeApproval)
+		want  string
+	}{
+		{"a current PENDING row", func(a *fakeApproval) {
+			a.state, a.decScope, a.policyGen, a.policyDigest = types.ApprovalPending, "", 2, "d2"
+		}, "pending"},
+		{"a person's denial", func(a *fakeApproval) {
+			a.state, a.decScope, a.decidedBy, a.reason = types.ApprovalDenied, "", "alice", "no"
+		}, "denied"},
+		{"a run-end cancel", func(a *fakeApproval) {
+			a.state, a.decScope, a.decidedBy, a.reason = types.ApprovalCancelled, "", "system", "run_killed"
+		}, "denied"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b, db, prep, sink, ctx, runID, gid := cancelLeaseFixture(t, false)
+			stopper := seededLease(t, db)
+			c.shape(stopper)
+			ids := seedStaleHistory(db, stopper, 3, c.want != "pending")
+			_, err := b.MintForGrant(ctx, callerFor(runID), gid)
+			got, pend := resultOf(t, err)
+			if got != c.want || (c.want == "pending" && pend.ApprovalID != stopper.id) {
+				t.Fatalf("MintForGrant = %s %v (%v), want %s on the older row", got, pend, err, c.want)
+			}
+			if len(db.approvals) != 4 || hasStmt(db, "insert") {
+				t.Fatalf("%d approvals, insert: %t; want 4 and no replacement", len(db.approvals), hasStmt(db, "insert"))
+			}
+			wantCancelsFor(t, db, sink, prep, ids)
+		})
+	}
+}
+
+// TestLease_CandidateLostToAnotherWriterEndsNothingPastIt: the close is one statement, and each row it names is judged on
+// its own, so a row that went terminal (or is another subject's) between the re-read and the statement is skipped
+// while the older rows behind it would still end. A close that did not end every row of the prefix commits nothing: it
+// is rolled back and the history is read afresh, once; the older lease is only ended where no newer row outranks it.
+func TestLease_CandidateLostToAnotherWriterEndsNothingPastIt(t *testing.T) {
+	runEnded := func(db *fakeDB, id uuid.UUID) func() {
+		return func() {
+			a := db.approvals[id]
+			a.state, a.decidedBy, a.reason = types.ApprovalCancelled, "system", "run_killed"
+		}
+	}
+	untouchedOlder := func(t *testing.T, db *fakeDB, sink *recordingSink, lease *fakeApproval, wantCancels int) {
+		t.Helper()
+		sent, _ := sink.snapshot()
+		if lease.state != types.ApprovalApproved || len(db.auditEvents("approval.cancel")) != wantCancels || len(sent) != wantCancels || db.openTx != 0 {
+			t.Fatalf("the older lease is %s, %d cancel rows stored, %d sent, %d open; want it APPROVED, %d of each and none open",
+				lease.state, len(db.auditEvents("approval.cancel")), len(sent), db.openTx, wantCancels)
+		}
+	}
+	t.Run("the top candidate turns terminal", func(t *testing.T) {
+		b, db, _, sink, ctx, runID, gid := cancelLeaseFixture(t, false)
+		oldest := seededLease(t, db)
+		ids := seedStaleHistory(db, oldest, 1, false)
+		db.beforeClose = runEnded(db, ids[0])
+		_, err := b.MintForGrant(ctx, callerFor(runID), gid)
+		if got, _ := resultOf(t, err); got != "denied" {
+			t.Fatalf("MintForGrant = %v, want the run-end refusal that won", err)
+		}
+		untouchedOlder(t, db, sink, oldest, 0)
+	})
+	t.Run("a candidate in the middle turns terminal", func(t *testing.T) {
+		b, db, _, sink, ctx, runID, gid := cancelLeaseFixture(t, false)
+		oldest := seededLease(t, db)
+		middle := seedApproval(db, runID, gid, oldest.scope, types.ApprovalPending)
+		newest := seedApproval(db, runID, gid, oldest.scope, types.ApprovalApproved)
+		db.approvals[newest].decScope = types.ScopeRun
+		db.beforeClose = runEnded(db, middle)
+		_, err := b.MintForGrant(ctx, callerFor(runID), gid)
+		if got, _ := resultOf(t, err); got != "denied" {
+			t.Fatalf("MintForGrant = %v, want the run-end refusal that won", err)
+		}
+		untouchedOlder(t, db, sink, oldest, 1)
+		if st := db.approvals[newest].state; st != types.ApprovalCancelled || decodedData(t, db.auditEvents("approval.cancel")[0].Data)["approval_id"] != newest.String() {
+			t.Fatalf("the newest lease is %s; want it the one row ended, with its cancel row", st)
+		}
+	})
+	t.Run("a candidate of another subject is not passed", func(t *testing.T) {
+		b, db, _, sink, ctx, runID, gid := cancelLeaseFixture(t, false)
+		oldest := seededLease(t, db)
+		other := seedApproval(db, runID, gid, oldest.scope, types.ApprovalPending)
+		db.approvals[other].policyGen, db.approvals[other].policyDigest, db.approvals[other].policyMCP = 0, "mcp-d0", "other"
+		_, err := b.MintForGrant(ctx, callerFor(runID), gid)
+		if got, _ := resultOf(t, err); got != "unknown" || db.approvals[other].state != types.ApprovalPending {
+			t.Fatalf("MintForGrant = %v, other subject's row %s; want ErrApprovalPolicyUnknown and the row open", err, db.approvals[other].state)
+		}
+		untouchedOlder(t, db, sink, oldest, 0)
+	})
+}
+
+// TestLease_StopperAfterPreparationKeepsTheOlderRows: after the cancel rows are prepared, a stopper outranks the rows
+// the close would end. A newer current PENDING row arrives, so the older stale lease stays as it was with no cancel row
+// written; and an older row in the middle of a prepared prefix turns current, so only the rows ahead of it end.
+func TestLease_StopperAfterPreparationKeepsTheOlderRows(t *testing.T) {
+	t.Run("a newer current row arrives", func(t *testing.T) {
+		b, db, prep, sink, ctx, runID, gid := cancelLeaseFixture(t, false)
+		lease := seededLease(t, db)
+		var newer uuid.UUID
+		prep.hook = func(call int) {
+			if call != 1 {
+				return
+			}
+			db.mu.Lock()
+			defer db.mu.Unlock()
+			newer = seedApproval(db, runID, gid, lease.scope, types.ApprovalPending)
+			db.approvals[newer].policyGen, db.approvals[newer].policyDigest = 2, "d2" // current under the edited run
+		}
+		_, err := b.MintForGrant(ctx, callerFor(runID), gid)
+		var pend ErrApprovalPending
+		if !errors.As(err, &pend) || pend.ApprovalID != newer {
+			t.Fatalf("MintForGrant = %v, want pending on the newer row %s", err, newer)
+		}
+		if st := lease.state; st != types.ApprovalApproved || len(db.approvals) != 2 || len(db.auditEvents("approval.cancel")) != 0 {
+			t.Fatalf("the older lease is %s, %d approvals, %d cancel rows; want it untouched, 2 and 0", st, len(db.approvals), len(db.auditEvents("approval.cancel")))
+		}
+		if sent, _ := sink.snapshot(); len(sent) != 0 || db.openTx != 0 {
+			t.Fatalf("%d events sent, %d transactions open; want none", len(sent), db.openTx)
+		}
+	})
+	t.Run("a row in the middle turns current", func(t *testing.T) {
+		b, db, prep, sink, ctx, runID, gid := cancelLeaseFixture(t, false)
+		oldest := seededLease(t, db)
+		middle := seedApproval(db, runID, gid, oldest.scope, types.ApprovalPending)
+		newest := seedApproval(db, runID, gid, oldest.scope, types.ApprovalApproved)
+		db.approvals[newest].decScope = types.ScopeRun
+		prep.hook = func(call int) {
+			if call != 1 {
+				return
+			}
+			db.mu.Lock()
+			defer db.mu.Unlock()
+			db.approvals[middle].policyGen, db.approvals[middle].policyDigest = 2, "d2"
+		}
+		_, err := b.MintForGrant(ctx, callerFor(runID), gid)
+		var pend ErrApprovalPending
+		if !errors.As(err, &pend) || pend.ApprovalID != middle {
+			t.Fatalf("MintForGrant = %v, want pending on the middle row %s", err, middle)
+		}
+		if oldest.state != types.ApprovalApproved || db.approvals[middle].state != types.ApprovalPending || len(db.approvals) != 3 {
+			t.Fatalf("oldest %s, middle %s, %d approvals; want the two older rows untouched", oldest.state, db.approvals[middle].state, len(db.approvals))
+		}
+		stored, sent := db.auditEvents("approval.cancel"), func() []types.AuditEvent { e, _ := sink.snapshot(); return e }()
+		if db.approvals[newest].state != types.ApprovalCancelled || len(stored) != 1 || len(sent) != 1 ||
+			decodedData(t, stored[0].Data)["approval_id"] != newest.String() {
+			t.Fatalf("newest %s, %d stored, %d sent; want it the only one ended, with one cancel row", db.approvals[newest].state, len(stored), len(sent))
+		}
+	})
+}
+
+// TestLease_LongHistoryEndsABatchAtATime: seventy stale run leases of one grant. The first raise ends the newest
+// maxStaleHistory of them with their prepared cancels, commits, and answers the retryable unknown-policy error with no
+// replacement; the second ends the rest and raises the one replacement. Every row has its own prepared cancel, sent once.
+func TestLease_LongHistoryEndsABatchAtATime(t *testing.T) {
+	b, db, prep, sink, ctx, runID, gid := cancelLeaseFixture(t, false)
+	lease := seededLease(t, db)
+	ids := append([]uuid.UUID{lease.id}, seedStaleHistory(db, lease, 69, false)...)
+	_, err := b.MintForGrant(ctx, callerFor(runID), gid)
+	if !errors.Is(err, errStaleHistoryContinues) || !errors.Is(err, types.ErrApprovalPolicyUnknown) {
+		t.Fatalf("first raise = %v, want the retryable unknown-policy answer", err)
+	}
+	if n, sent := len(db.auditEvents("approval.cancel")), func() int { e, _ := sink.snapshot(); return len(e) }(); n != maxStaleHistory || sent != maxStaleHistory ||
+		len(prep.calls) != maxStaleHistory || len(db.approvals) != 70 || hasStmt(db, "insert") {
+		t.Fatalf("after one raise: %d cancel rows, %d sent, %d prepares, %d approvals; want %d, %d, %d and 70 with no replacement",
+			n, sent, len(prep.calls), len(db.approvals), maxStaleHistory, maxStaleHistory, maxStaleHistory)
+	}
+	_, err = b.MintForGrant(ctx, callerFor(runID), gid)
+	var pend ErrApprovalPending
+	if !errors.As(err, &pend) || slices.Contains(ids, pend.ApprovalID) {
+		t.Fatalf("second raise = %v, want pending on a replacement", err)
+	}
+	if len(db.approvals) != 71 || len(prep.calls) != 70 || db.openTx != 0 {
+		t.Fatalf("%d approvals, %d prepares; want 71 and 70", len(db.approvals), len(prep.calls))
+	}
+	stored := db.auditEvents("approval.cancel")
+	seen := map[any]bool{}
+	for _, e := range stored {
+		seen[decodedData(t, e.Data)["approval_id"]] = true
+	}
+	sent, _ := sink.snapshot()
+	if len(stored) != 70 || len(seen) != 70 || len(sent) != 70 {
+		t.Fatalf("%d cancel rows naming %d approvals, %d sent; want 70 distinct and sent once each", len(stored), len(seen), len(sent))
+	}
+	for _, id := range ids {
+		if db.approvals[id].state != types.ApprovalCancelled {
+			t.Fatalf("approval %s is %s, want CANCELLED", id, db.approvals[id].state)
+		}
 	}
 }

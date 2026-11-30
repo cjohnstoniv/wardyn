@@ -456,6 +456,71 @@ func (tx *fakeTx) QueryRow(_ context.Context, sql string, args ...any) Row {
 		}
 		return &loadGrantRow{g: g}
 
+	case strings.Contains(sql, "json_agg(t ORDER BY t.requested_at DESC, t.id DESC)"):
+		// selectLiveCredentialApprovals: the grant's live approvals, newest first, as one JSON array. The predicates
+		// are read off the statement text, as the single-row lookup's are.
+		skipExpired := strings.Contains(sql, "state <> 'EXPIRED'")
+		skipPolicyClose := strings.Contains(sql, "state = 'CANCELLED' AND decided_by = 'system' AND reason = 'policy_changed'")
+		var live []*fakeApproval
+		for _, a := range tx.db.approvals {
+			if a.grantID != args[0].(uuid.UUID) || a.kind != "credential" ||
+				(skipExpired && a.state == types.ApprovalExpired) ||
+				(skipPolicyClose && a.state == types.ApprovalCancelled && a.decidedBy == "system" && a.reason == "policy_changed") {
+				continue
+			}
+			live = append(live, a)
+		}
+		slices.SortFunc(live, func(x, y *fakeApproval) int { return y.seq - x.seq })
+		if len(live) > 65 {
+			live = live[:65]
+		}
+		type histRow struct {
+			ID             uuid.UUID           `json:"id"`
+			State          types.ApprovalState `json:"state"`
+			RequestedScope json.RawMessage     `json:"requested_scope"`
+			MintedJTI      string              `json:"minted_jti"`
+			Reason         string              `json:"reason"`
+			Current        bool                `json:"is_current"`
+			MCP            string              `json:"mcp"`
+			Unstamped      bool                `json:"unstamped"`
+			DecisionScope  types.ApprovalScope `json:"decision_scope"`
+		}
+		rows := make([]histRow, 0, len(live))
+		for _, a := range live {
+			rows = append(rows, histRow{a.id, a.state, a.scope, a.mintedJTI, a.reason, tx.db.approvalCurrent(a), a.policyMCP,
+				a.policyGen == 0 && a.policyDigest == "" && a.policyMCP == "", a.decScope})
+		}
+		out, _ := json.Marshal(rows)
+		return stringRow{v: string(out)}
+
+	case strings.Contains(sql, "UPDATE approvals SET state = 'CANCELLED'") && strings.Contains(sql, "RETURNING id"):
+		// closeStaleCredentialHistory: args[0]=grant id, args[1]=the raiser's MCP key, args[2]=the approval ids. The
+		// statement's predicates are the single close's, for each named row: PENDING (or a run-scoped APPROVED
+		// lease, when the text says so) of the raiser's subject or unstamped, whose stamp is not current.
+		tx.db.stmts = append(tx.db.stmts, "close")
+		if h := tx.db.beforeClose; h != nil {
+			tx.db.beforeClose = nil
+			h()
+		}
+		var got []string
+		for _, id := range args[2].([]string) {
+			a := tx.db.approvals[uuid.MustParse(id)]
+			if a == nil || a.grantID != args[0].(uuid.UUID) || a.kind != "credential" {
+				continue
+			}
+			moves := a.state == types.ApprovalPending ||
+				(strings.Contains(sql, "state = 'APPROVED' AND decision_scope = 'run'") && a.state == types.ApprovalApproved && a.decScope == types.ScopeRun)
+			unstamped := a.policyGen == 0 && a.policyDigest == "" && a.policyMCP == ""
+			if !moves || !(a.policyMCP == args[1].(string) || unstamped) || tx.db.approvalCurrent(a) {
+				continue
+			}
+			before := *a
+			tx.undo = append(tx.undo, func() { *a = before })
+			a.state, a.decidedBy, a.reason = types.ApprovalCancelled, "system", "policy_changed"
+			got = append(got, id)
+		}
+		return stringsRow{v: got}
+
 	case strings.Contains(sql, "FROM approvals") && strings.Contains(sql, "grant_id = $1"):
 		// ensureApproval select: args[0]=grantID. The `state <> 'EXPIRED'`
 		// filter is read OFF THE QUERY TEXT, never hardcoded: a fake that
@@ -738,6 +803,14 @@ func (r mcpGateRow) Scan(dest ...any) error {
 	return nil
 }
 
+// stringsRow answers a text[] column.
+type stringsRow struct{ v []string }
+
+func (r stringsRow) Scan(dest ...any) error {
+	*dest[0].(*[]string) = r.v
+	return nil
+}
+
 type ensureApprovalRow struct {
 	a       *fakeApproval
 	current bool
@@ -820,6 +893,15 @@ func seedGrant(db *fakeDB, runID uuid.UUID, spec types.GrantSpec) uuid.UUID {
 }
 
 func seedApproval(db *fakeDB, runID, grantID uuid.UUID, scope json.RawMessage, state types.ApprovalState) uuid.UUID {
+	// The schema holds one PENDING credential row per grant, whatever its generation (approvals_pending_credential_uniq).
+	// A fixture the database would refuse is a fixture that proves nothing.
+	if state == types.ApprovalPending {
+		for _, a := range db.approvals {
+			if a.grantID == grantID && a.kind == "credential" && a.state == types.ApprovalPending {
+				panic("fixture: a second PENDING credential approval for one grant; approvals_pending_credential_uniq refuses it")
+			}
+		}
+	}
 	aid := uuid.New()
 	db.nextSeq++
 	// Raised under the fake run's one generation, which is the current one.

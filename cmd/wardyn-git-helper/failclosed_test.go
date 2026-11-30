@@ -306,27 +306,40 @@ func TestMintWithApproval_NoReplacementWithoutARealPendingAnswer(t *testing.T) {
 		_, _ = w.Write([]byte(policyClosedPoll))
 	}
 	for _, c := range []struct {
-		name string
-		body pendingResponse
+		name  string
+		body  pendingResponse
+		first func(canonical string) string // how the first answer spells the current id: nil as it is
 	}{
-		{"pending and denied", pendingResponse{Code: mintConflictPending, ApprovalID: replacementB, Denied: true, Reason: "no"}},
-		{"an unknown code", pendingResponse{Code: "something_else", ApprovalID: replacementB}},
-		{"no code", pendingResponse{ApprovalID: replacementB}},
-		{"the zero id", pendingResponse{Code: mintConflictPending, ApprovalID: zero}},
-		{"the same id", pendingResponse{Code: mintConflictPending, ApprovalID: "CURRENT"}},
-		{"an id that is not a uuid", pendingResponse{Code: mintConflictPending, ApprovalID: "ap-second"}},
-		{"no id", pendingResponse{Code: mintConflictPending}},
+		{"pending and denied", pendingResponse{Code: mintConflictPending, ApprovalID: replacementB, Denied: true, Reason: "no"}, nil},
+		{"an unknown code", pendingResponse{Code: "something_else", ApprovalID: replacementB}, nil},
+		{"no code", pendingResponse{ApprovalID: replacementB}, nil},
+		{"the zero id", pendingResponse{Code: mintConflictPending, ApprovalID: zero}, nil},
+		{"the same id", pendingResponse{Code: mintConflictPending, ApprovalID: "CURRENT"}, nil},
+		{"the same id, the first spelled compact", pendingResponse{Code: mintConflictPending, ApprovalID: "CURRENT"},
+			func(c string) string { return strings.ReplaceAll(c, "-", "") }},
+		{"the same id, the first spelled as a URN", pendingResponse{Code: mintConflictPending, ApprovalID: "CURRENT"},
+			func(c string) string { return "urn:uuid:" + c }},
+		{"an id that is not a uuid", pendingResponse{Code: mintConflictPending, ApprovalID: "ap-second"}, nil},
+		{"no id", pendingResponse{Code: mintConflictPending}, nil},
 	} {
 		for _, path := range []string{"approved", "policy closed"} {
 			t.Run(c.name+"/"+path, func(t *testing.T) {
 				t.Parallel()
-				current, poll, want := replacementA, pollState(replacementA, "APPROVED"), "re-mint after approval returned no token"
+				canonical, want := replacementA, "re-mint after approval returned no token"
 				if path == "policy closed" {
-					current, poll, want = policyClosedApprovalID, closedPoll, "was cancelled: the run ended before anyone decided it"
+					canonical, want = policyClosedApprovalID, "was cancelled: the run ended before anyone decided it"
+				}
+				current := canonical
+				if c.first != nil {
+					current = c.first(canonical)
+				}
+				poll := pollState(current, "APPROVED")
+				if path == "policy closed" {
+					poll = closedPoll
 				}
 				body := c.body
 				if body.ApprovalID == "CURRENT" {
-					body.ApprovalID = current
+					body.ApprovalID = canonical // the 409 names the same approval in its canonical spelling
 				}
 				polls := map[string]http.HandlerFunc{current: poll}
 				if body.ApprovalID != "" && body.ApprovalID != current {

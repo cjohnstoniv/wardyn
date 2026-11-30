@@ -334,6 +334,191 @@ func TestPG_Lease_PreparedCancelRowIsStored(t *testing.T) {
 	}
 }
 
+// TestPG_Lease_TwoStaleRowsBothEnd: a stable history of one grant with an older stale run lease and a newer stale PENDING
+// row (the schema makes only PENDING unique). The close ends both with a prepared cancel row each, in one transaction,
+// and exactly one replacement is raised: no rollback, no retry.
+func TestPG_Lease_TwoStaleRowsBothEnd(t *testing.T) {
+	f, gid := newLeasePG(t)
+	prepares := 0
+	f.b.WithAuditPrepare(func(_ context.Context, ev types.AuditEvent) (types.AuditEvent, error) {
+		prepares++
+		var m map[string]any
+		if err := json.Unmarshal(ev.Data, &m); err != nil {
+			return ev, err
+		}
+		m["prepared"] = true
+		ev.Data, _ = json.Marshal(m)
+		return ev, nil
+	})
+	old := f.lease(gid, stampRun, types.ScopeRun, true)
+	newer := f.row(gid, rowSpec{state: types.ApprovalPending, stamp: stampRun})
+	f.edit(false)
+	kind, pend := f.outcome(f.proxy(), gid)
+	if kind != "pending" || pend.ApprovalID == old || pend.ApprovalID == newer || prepares != 2 {
+		t.Fatalf("MintForGrant = %s %v after %d prepares; want pending on a replacement after 2", kind, pend, prepares)
+	}
+	for _, id := range []uuid.UUID{old, newer} {
+		if r := f.rowByID(gid, id); r.State != types.ApprovalCancelled {
+			t.Fatalf("row %s = %+v, want CANCELLED", id, r)
+		}
+	}
+	var n, prepared int
+	if err := f.pool.QueryRow(f.ctx, `SELECT count(*), count(*) FILTER (WHERE data->>'prepared' = 'true') FROM audit_events
+		WHERE run_id = $1 AND action = 'approval.cancel'`, f.runID).Scan(&n, &prepared); err != nil || n != 2 || prepared != 2 {
+		t.Fatalf("cancel rows %d, prepared %d (%v); want 2 and 2", n, prepared, err)
+	}
+	if got := len(f.rows(gid)); got != 3 {
+		t.Fatalf("%d approvals, want 3 (the two closed and one replacement)", got)
+	}
+}
+
+// TestPG_Lease_StaleHistoryEndsInOneStep: a grant's history of stale rows, nothing bounding its APPROVED ones: four
+// older stale run leases and a newer stale PENDING row (a longer history than the close loop has passes), alone and ahead of
+// a person's denial, and five stale leases ahead of a current PENDING row (one PENDING per grant). The stale rows all end in one step with a prepared cancel row
+// each, five prepares and no retry, and the older row answers as it stands: a replacement only when nothing does.
+func TestPG_Lease_StaleHistoryEndsInOneStep(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		older func(f *gateFixture, gid uuid.UUID) uuid.UUID // an older row the history stops at, or nothing
+		want  string
+		// leasesOnly makes all five stale rows run leases: a grant holds one PENDING credential row at a time
+		// (approvals_pending_credential_uniq), so a PENDING stopper leaves no room for a stale PENDING row.
+		leasesOnly bool
+	}{
+		{name: "nothing behind it: raised again", want: "pending"},
+		{name: "a current PENDING row behind it", want: "pending", leasesOnly: true,
+			older: func(f *gateFixture, gid uuid.UUID) uuid.UUID {
+				return f.row(gid, rowSpec{state: types.ApprovalPending, stamp: gateStamp{2, "run-d2", ""}, age: time.Hour})
+			}},
+		{name: "a person's denial behind it", want: "denied",
+			older: func(f *gateFixture, gid uuid.UUID) uuid.UUID {
+				return f.row(gid, rowSpec{state: types.ApprovalDenied, stamp: stampRun, decidedBy: "alice", reason: "no", age: time.Hour})
+			}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, gid := newLeasePG(t)
+			prepares := 0
+			f.b.WithAuditPrepare(func(_ context.Context, ev types.AuditEvent) (types.AuditEvent, error) {
+				prepares++
+				var m map[string]any
+				if err := json.Unmarshal(ev.Data, &m); err != nil {
+					return ev, err
+				}
+				m["prepared"] = true
+				ev.Data, _ = json.Marshal(m)
+				return ev, nil
+			})
+			var stale []uuid.UUID
+			var stopper uuid.UUID
+			if c.older != nil {
+				stopper = c.older(f, gid)
+			}
+			for range 4 {
+				stale = append(stale, f.lease(gid, stampRun, types.ScopeRun, true))
+			}
+			if c.leasesOnly {
+				stale = append(stale, f.lease(gid, stampRun, types.ScopeRun, true))
+			} else {
+				stale = append(stale, f.row(gid, rowSpec{state: types.ApprovalPending, stamp: stampRun}))
+			}
+			f.edit(false)
+			kind, pend := f.outcome(f.proxy(), gid)
+			wantRows := len(stale) + 1 // the older row, or the replacement
+			if kind != c.want || prepares != 5 || len(f.rows(gid)) != wantRows {
+				t.Fatalf("MintForGrant = %s %v after %d prepares with %d rows; want %s after 5 with %d", kind, pend, prepares, len(f.rows(gid)), c.want, wantRows)
+			}
+			if c.want == "pending" && c.older != nil && pend.ApprovalID != stopper {
+				t.Fatalf("pending on %s, want the older current row %s", pend.ApprovalID, stopper)
+			}
+			for _, id := range stale {
+				if r := f.rowByID(gid, id); r.State != types.ApprovalCancelled {
+					t.Fatalf("stale row %s = %+v, want CANCELLED", id, r)
+				}
+			}
+			var n, prepared int
+			if err := f.pool.QueryRow(f.ctx, `SELECT count(*), count(*) FILTER (WHERE data->>'prepared' = 'true') FROM audit_events
+				WHERE run_id = $1 AND action = 'approval.cancel'`, f.runID).Scan(&n, &prepared); err != nil || n != 5 || prepared != 5 {
+				t.Fatalf("cancel rows %d, prepared %d (%v); want 5 and 5", n, prepared, err)
+			}
+		})
+	}
+}
+
+// leasePrepareMarker is a stand-in for the daemon's mask and seal: it marks the data and counts the calls, running hook,
+// when set, first with the call's number.
+func leasePrepareMarker(prepares *int, hook func(call int)) AuditPrepare {
+	return func(_ context.Context, ev types.AuditEvent) (types.AuditEvent, error) {
+		*prepares++
+		if hook != nil {
+			hook(*prepares)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(ev.Data, &m); err != nil {
+			return ev, err
+		}
+		m["prepared"] = true
+		ev.Data, _ = json.Marshal(m)
+		return ev, nil
+	}
+}
+
+// TestPG_Lease_StopperAfterPreparationKeepsTheOlderRows: an older row in the middle of the prepared rows turns current
+// after they were prepared. Only the row ahead of it ends; it and the oldest lease behind it stay as they were, with no
+// cancel row of their own.
+func TestPG_Lease_StopperAfterPreparationKeepsTheOlderRows(t *testing.T) {
+	f, gid := newLeasePG(t)
+	var middle uuid.UUID
+	prepares := 0
+	f.b.WithAuditPrepare(leasePrepareMarker(&prepares, func(call int) {
+		if call == 1 {
+			f.exec(`UPDATE approvals SET policy_generation = 2, policy_digest = 'run-d2' WHERE id = $1`, middle)
+		}
+	}))
+	oldest := f.lease(gid, stampRun, types.ScopeRun, true)
+	middle = f.row(gid, rowSpec{state: types.ApprovalPending, stamp: stampRun})
+	newest := f.lease(gid, stampRun, types.ScopeRun, true)
+	f.edit(false)
+	kind, pend := f.outcome(f.proxy(), gid)
+	if kind != "pending" || pend.ApprovalID != middle || prepares != 3 {
+		t.Fatalf("MintForGrant = %s %v after %d prepares; want pending on the middle row after 3", kind, pend, prepares)
+	}
+	for id, want := range map[uuid.UUID]types.ApprovalState{oldest: types.ApprovalApproved, middle: types.ApprovalPending, newest: types.ApprovalCancelled} {
+		if r := f.rowByID(gid, id); r.State != want {
+			t.Fatalf("row %s = %+v, want %s", id, r, want)
+		}
+	}
+	var n int
+	if err := f.pool.QueryRow(f.ctx, `SELECT count(*) FROM audit_events WHERE run_id = $1 AND action = 'approval.cancel'`, f.runID).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("cancel rows %d (%v), want 1", n, err)
+	}
+}
+
+// TestPG_Lease_LongHistoryEndsABatchAtATime: more stale leases than one close ends. The first raise ends the newest
+// maxStaleHistory with their cancel rows, commits, and is refused as an unknown policy with no replacement; the second ends
+// the rest and raises the replacement.
+func TestPG_Lease_LongHistoryEndsABatchAtATime(t *testing.T) {
+	f, gid := newLeasePG(t)
+	prepares := 0
+	f.b.WithAuditPrepare(leasePrepareMarker(&prepares, nil))
+	const total = maxStaleHistory + 3
+	for range total {
+		f.lease(gid, stampRun, types.ScopeRun, true)
+	}
+	f.edit(false)
+	cancels := func() (n int) {
+		if err := f.pool.QueryRow(f.ctx, `SELECT count(*) FROM audit_events WHERE run_id = $1 AND action = 'approval.cancel'`, f.runID).Scan(&n); err != nil {
+			t.Fatalf("count the cancel rows: %v", err)
+		}
+		return n
+	}
+	if kind, _ := f.outcome(f.proxy(), gid); kind != "unknown" || cancels() != maxStaleHistory || len(f.rows(gid)) != total {
+		t.Fatalf("first raise: %d cancel rows, %d approvals; want the retryable unknown-policy answer, %d cancel rows and %d approvals", cancels(), len(f.rows(gid)), maxStaleHistory, total)
+	}
+	if kind, _ := f.outcome(f.proxy(), gid); kind != "pending" || cancels() != total || len(f.rows(gid)) != total+1 || prepares != total {
+		t.Fatalf("second raise: %d cancel rows, %d approvals, %d prepares; want pending, %d, %d and %d", cancels(), len(f.rows(gid)), prepares, total, total+1, total)
+	}
+}
+
 // TestPG_Lease_AbandonOrder: a close before an abandon stays closed, and no APPROVED row comes back; an abandon
 // before any raise leaves the lease current, so it mints and closes nothing.
 func TestPG_Lease_AbandonOrder(t *testing.T) {

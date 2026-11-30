@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -53,16 +54,62 @@ func (b *Broker) loadGrant(ctx context.Context, grantID uuid.UUID) (types.GrantS
 // raw decision scope.
 // The skipped close is the system's alone (no person can write that triple), so an older DENIED row it hides
 // reads as denied again.
-const selectLiveCredentialApproval = `
+const selectLiveCredentialApproval = liveCredentialApprovalSelect + liveCredentialApprovalOrder
+
+const liveCredentialApprovalSelect = `
 	SELECT id, state, requested_scope, minted_jti, reason,
 	       approval_policy_current(run_id, kind, policy_generation, policy_digest, policy_mcp_server),
 	       policy_mcp_server,
 	       (policy_generation = 0 AND policy_digest = '' AND policy_mcp_server = ''),
 	       decision_scope
 	  FROM approvals
-	 WHERE grant_id = $1 AND kind = 'credential' AND state <> 'EXPIRED'
-	   AND NOT (state = 'CANCELLED' AND decided_by = 'system' AND reason = 'policy_changed')
-	 ORDER BY requested_at DESC
+	 WHERE ` + liveCredentialApprovalWhere
+
+// liveCredentialApprovalWhere is the live-approval predicate shared by the lookup and the history read.
+const liveCredentialApprovalWhere = `grant_id = $1 AND kind = 'credential' AND state <> 'EXPIRED'
+	   AND NOT (state = 'CANCELLED' AND decided_by = 'system' AND reason = 'policy_changed')`
+
+// maxStaleHistory bounds the stale approvals of one grant a single close ends, and so the cancel rows one transaction
+// prepares and writes. A run that piles up more than this on one grant is pathological (each is a decided lease or an
+// unanswered request the run kept asking past a policy change). The raise then ends the newest maxStaleHistory of them
+// with their prepared cancels, commits, and answers errStaleHistoryContinues, a fail-closed answer that is retryable: the
+// next raise continues with the rest, and raises a replacement once none is left.
+const maxStaleHistory = 64
+
+// errStaleHistoryContinues is the answer of a raise that ended maxStaleHistory stale approvals and found more behind them.
+// It is types.ErrApprovalPolicyUnknown, as any raise the policy has outrun is, and asking again makes progress.
+var errStaleHistoryContinues = fmt.Errorf("broker: stale approvals of the grant were ended and more remain; ask again: %w", types.ErrApprovalPolicyUnknown)
+
+// selectLiveCredentialApprovals reads the grant's live approvals, newest first, as one JSON array of the columns of
+// selectLiveCredentialApproval: the history a close would walk, without a lock. It reads one row past maxStaleHistory. Equal requested_at orders by id, as the single lookup does.
+const selectLiveCredentialApprovals = `
+	SELECT COALESCE(json_agg(t ORDER BY t.requested_at DESC, t.id DESC), '[]'::json)::text FROM (
+	  SELECT id, state, requested_scope, minted_jti, reason,
+	         approval_policy_current(run_id, kind, policy_generation, policy_digest, policy_mcp_server) AS is_current,
+	         policy_mcp_server AS mcp,
+	         (policy_generation = 0 AND policy_digest = '' AND policy_mcp_server = '') AS unstamped,
+	         decision_scope, requested_at
+	    FROM approvals
+	   WHERE ` + liveCredentialApprovalWhere + `
+	   ORDER BY requested_at DESC, id DESC
+	   LIMIT 65) t`
+
+// closeStaleCredentialHistory is closeStaleCredentialApproval for a set: it cancels, in one statement, the named ($3)
+// approvals of the grant ($1) that are still PENDING, or run-scoped APPROVED, and whose stamp is no longer current,
+// and answers the ids it cancelled. $2 is the raiser's subject: the rows of its own MCP key, and wholly unstamped
+// ones, which have no subject of their own. It runs under the subject's lock, so the stale test is judged as the
+// single close judges it, and it changes nothing of a row another writer moved first.
+const closeStaleCredentialHistory = `WITH c AS (
+	UPDATE approvals SET state = 'CANCELLED', decided_at = now(), decided_by = 'system', reason = 'policy_changed'
+	 WHERE grant_id = $1 AND kind = 'credential' AND id::text = ANY($3::text[])
+	   AND (state = 'PENDING' OR (state = 'APPROVED' AND decision_scope = 'run'))
+	   AND (policy_mcp_server = $2 OR (policy_generation = 0 AND policy_digest = '' AND policy_mcp_server = ''))
+	   AND NOT approval_policy_current(run_id, kind, policy_generation, policy_digest, policy_mcp_server)
+	 RETURNING id)
+	SELECT COALESCE(array_agg(id::text), '{}') FROM c`
+
+const liveCredentialApprovalOrder = `
+	 ORDER BY requested_at DESC, id DESC
 	 LIMIT 1`
 
 // closeStaleCredentialApproval is the compare-and-set that cancels a PENDING row, or a run-scoped APPROVED one (a
@@ -137,17 +184,29 @@ func checkGrantSubject(ctx context.Context, tx Tx, stamp types.ApprovalPolicySta
 // raiser's own subject is the raiser's to close, and so is a wholly unstamped row, which has no subject of its
 // own: the caller has proved the raiser is the grant's subject (checkGrantSubject). Any other row belongs to
 // another subject: the raiser cannot name it, so nothing is closed and nothing is returned
-// (types.ErrApprovalPolicyUnknown). closedNow is false when another writer moved the row first; the caller
-// re-reads it.
-func closeStaleCredential(ctx context.Context, tx Tx, live liveApproval, stamp types.ApprovalPolicyStamp) (closedNow bool, err error) {
+// (types.ErrApprovalPolicyUnknown). It answers the row when it closed it, and nothing when another writer moved
+// the row first; the caller re-reads it.
+func closeStaleCredential(ctx context.Context, tx Tx, live liveApproval, stamp types.ApprovalPolicyStamp) ([]types.ApprovalRequest, error) {
 	if !live.unstamped && live.mcp != stamp.MCPServer {
-		return false, types.ErrApprovalPolicyUnknown
+		return nil, types.ErrApprovalPolicyUnknown
 	}
 	n, err := tx.Exec(ctx, closeStaleCredentialApproval, live.ap.ID, live.mcp)
 	if err != nil {
-		return false, fmt.Errorf("broker: close the stale approval: %w", err)
+		return nil, fmt.Errorf("broker: close the stale approval: %w", err)
 	}
-	return n > 0, nil
+	if n == 0 {
+		return nil, nil
+	}
+	return []types.ApprovalRequest{live.ap}, nil
+}
+
+// proveSubjectAndEndHistory is checkGrantSubject, then closeStaleHistory: the history is ended only for a raiser proved
+// to be the grant's subject.
+func proveSubjectAndEndHistory(ctx context.Context, tx Tx, stamp types.ApprovalPolicyStamp, grantID, runID uuid.UUID, spec types.GrantSpec, h *staleHistory) ([]types.ApprovalRequest, bool, error) {
+	if err := checkGrantSubject(ctx, tx, stamp, grantID, runID); err != nil {
+		return nil, false, err
+	}
+	return closeStaleHistory(ctx, tx, grantID, runID, spec, stamp.MCPServer, h)
 }
 
 // ensureApproval finds the credential approval for a grant or creates a
@@ -160,7 +219,9 @@ func closeStaleCredential(ctx context.Context, tx Tx, live liveApproval, stamp t
 //
 // A PENDING row raised under an earlier policy is closed and raised again under the policy now in force, and so
 // is a git_pat lease (an APPROVED, run-scoped decision of this grant's scope) whose stamp is no longer current,
-// minted or not (endedLease); the close and its approval.cancel row commit together. The read takes no row lock, so the close is a compare-and-set and every change of the row is judged again: after a
+// minted or not (endedLease); the close and its approval.cancel row commit together. The whole stale history of the grant, found
+// before the transaction (staleHistory), is ended in one statement once the raiser is proved the grant's subject, so a
+// long history costs no passes; the passes below only meet another writer. The read takes no row lock, so the close is a compare-and-set and every change of the row is judged again: after a
 // close that changed nothing, after a close that did (an older denial may now be the newest row), and after the
 // insert (a concurrent winner may hold the grant's one PENDING slot). A DENIED or CANCELLED row is returned as
 // it stands to every raiser. Before any other answer, and before any raise, the raiser must be the grant's
@@ -172,7 +233,7 @@ func closeStaleCredential(ctx context.Context, tx Tx, live liveApproval, stamp t
 // gate), then approvals. A raiser the gate cannot name gets
 // types.ErrApprovalPolicyUnknown and no row.
 func (b *Broker) ensureApproval(ctx context.Context, grantID, runID uuid.UUID, spec types.GrantSpec) (types.ApprovalRequest, error) {
-	prep, err := b.prepareCancels(ctx, grantID, runID, spec)
+	hist, err := b.staleHistory(ctx, grantID, runID, spec)
 	if err != nil {
 		return types.ApprovalRequest{}, err
 	}
@@ -200,25 +261,15 @@ func (b *Broker) ensureApproval(ctx context.Context, grantID, runID uuid.UUID, s
 	var closed []types.ApprovalRequest // rows this call closed: one approval.cancel row each, committed with the close
 	var afterCommit []func(context.Context)
 	subjectProved := false
+	var then error // what finish answers after the commit, when the commit is not the whole answer
 	finish := func(ap types.ApprovalRequest) (types.ApprovalRequest, error) {
-		if len(closed) == 0 && len(afterCommit) == 0 {
-			committed = true // read-only; nothing to commit but keep tx tidy
-			_ = tx.Commit(ctx)
-			return ap, nil
-		}
-		events, err := insertPolicyCancels(ctx, tx, closed, prep) // the close and its audit rows commit together
+		events, err := commitRaise(ctx, tx, closed, afterCommit, hist)
 		if err != nil {
 			return types.ApprovalRequest{}, err
 		}
-		if err := tx.Commit(ctx); err != nil {
-			return types.ApprovalRequest{}, fmt.Errorf("broker: commit approval: %w", err)
-		}
 		committed = true
-		for _, f := range afterCommit {
-			f(ctx)
-		}
 		b.emitSIEM(ctx, events)
-		return ap, nil
+		return ap, then
 	}
 	for range maxRaiseAttempts {
 		live, found, err := readLiveCredentialApproval(ctx, tx, grantID, runID)
@@ -229,10 +280,20 @@ func (b *Broker) ensureApproval(ctx context.Context, grantID, runID uuid.UUID, s
 			return finish(live.ap) // a refusal is decisive for every raiser
 		}
 		if !subjectProved {
-			if err := checkGrantSubject(ctx, tx, stamp, grantID, runID); err != nil {
+			// The raiser is proved the grant's subject, and only then is the stale history ended, in one step; the
+			// passes after it only meet contention.
+			ended, more, err := proveSubjectAndEndHistory(ctx, tx, stamp, grantID, runID, spec, hist)
+			if err != nil {
 				return types.ApprovalRequest{}, err
 			}
 			subjectProved = true
+			if closed = append(closed, ended...); more {
+				then = errStaleHistoryContinues // a long history ends a batch at a time: commit this one, ask again
+				return finish(types.ApprovalRequest{})
+			}
+			if len(ended) > 0 {
+				continue
+			}
 		}
 		switch {
 		case found && live.namesAnotherSubject(stamp):
@@ -243,13 +304,11 @@ func (b *Broker) ensureApproval(ctx context.Context, grantID, runID uuid.UUID, s
 		case found && ((live.ap.State != types.ApprovalPending && !live.endedLease(spec)) || live.current):
 			return finish(live.ap)
 		case found:
-			closedNow, err := closeStaleCredential(ctx, tx, live, stamp)
+			ended, err := closeStaleCredential(ctx, tx, live, stamp)
 			if err != nil {
 				return types.ApprovalRequest{}, err
 			}
-			if closedNow {
-				closed = append(closed, live.ap)
-			}
+			closed = append(closed, ended...)
 		default:
 			// PENDING insert; a concurrent double-insert loses via DO NOTHING, and the next read judges the winner.
 			after, err := insertPendingApproval(ctx, tx, uuid.New(), runID, grantID, []byte(spec.Scope), stamp)
@@ -262,16 +321,35 @@ func (b *Broker) ensureApproval(ctx context.Context, grantID, runID uuid.UUID, s
 	return types.ApprovalRequest{}, fmt.Errorf("broker: the credential approval of grant %s kept changing under the raise", grantID)
 }
 
-// errCancelUnprepared ends a close whose approval.cancel rows were not all prepared for what the transaction found: a
-// row it closed has no prepared event, or the run's policy stamp is no longer the one they were prepared under.
-// Nothing is written or sent. MintForGrant asks again once, and a second time it is an unknown policy.
-var errCancelUnprepared = fmt.Errorf("broker: the approval.cancel row was not prepared for this close: %w", types.ErrApprovalPolicyUnknown)
+// commitRaise commits the raise: the rows it closed with their approval.cancel rows (the close and its audit rows commit
+// together), then the work that follows a commit. It answers the audit events as stored, for emitSIEM. A raise that wrote
+// nothing only ends its read.
+func commitRaise(ctx context.Context, tx Tx, closed []types.ApprovalRequest, afterCommit []func(context.Context), hist *staleHistory) ([]types.AuditEvent, error) {
+	if len(closed) == 0 && len(afterCommit) == 0 {
+		_ = tx.Commit(ctx)
+		return nil, nil
+	}
+	events, err := insertPolicyCancels(ctx, tx, closed, hist)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("broker: commit approval: %w", err)
+	}
+	for _, f := range afterCommit {
+		f(ctx)
+	}
+	return events, nil
+}
 
-// preparedCancels are the approval.cancel events prepared before a close's transaction, by approval id, with the
-// run's policy stamp datum they were prepared under. nil when the broker has no prepare func.
-type preparedCancels struct {
-	events map[uuid.UUID]types.AuditEvent
-	datum  string
+// staleHistory is what a close of one grant's live approvals would end, found before its transaction: the rows, newest
+// first, and, when the broker has a prepare func, their approval.cancel events prepared under the run's policy stamp
+// datum, by approval id.
+type staleHistory struct {
+	rows     []types.ApprovalRequest
+	events   map[uuid.UUID]types.AuditEvent
+	datum    string
+	prepared bool
 }
 
 // runPolicyDatum is the policy stamp (policy_digest and policy_generation, as stampPolicyDigestTx writes them) the
@@ -281,75 +359,162 @@ func runPolicyDatum(ctx context.Context, q Querier, runID uuid.UUID) (string, er
 	return string(data), err
 }
 
-// prepareCancels builds and prepares, outside any transaction, the approval.cancel event of the row a close of this
-// grant's live approval would end: the policy-stale PENDING row or ended lease. The read tx is over before the prepare
-// func reads the database on its own connections. The event's id, action and data (run identity, policy stamp) are
-// fixed before the call, and the prepared event is inserted unchanged. A row that is not closed after all costs
-// nothing: its event is dropped. With no prepare func it answers nil. A prepare error is types.ErrApprovalPolicyUnknown,
-// with nothing closed.
-func (b *Broker) prepareCancels(ctx context.Context, grantID, runID uuid.UUID, spec types.GrantSpec) (*preparedCancels, error) {
-	if b.prepare == nil {
-		return nil, nil
-	}
+// staleHistory walks the grant's live approvals newest first in one read, without a lock, as the close walks them:
+// every policy-stale PENDING row and ended lease, up to the first row it would stop at (a current row, a refusal, an
+// answer). With a prepare func it then builds and prepares, outside any transaction, each one's approval.cancel
+// event: id, action and data (run identity, policy stamp) fixed before the call and inserted unchanged. The read tx
+// is over before the prepare func reads the database on its own connections. A row that is not closed after all costs
+// nothing: its event is dropped. At most maxStaleHistory rows are taken, the newest, the rest left for the next raise. A
+// prepare error is types.ErrApprovalPolicyUnknown, with nothing closed.
+func (b *Broker) staleHistory(ctx context.Context, grantID, runID uuid.UUID, spec types.GrantSpec) (*staleHistory, error) {
 	tx, err := b.db.BeginReadCommitted(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("broker: begin tx: %w", err)
 	}
-	live, found, err := readLiveCredentialApproval(ctx, tx, grantID, runID)
-	stale := err == nil && found && !live.current && (live.ap.State == types.ApprovalPending || live.endedLease(spec))
-	var datum string
-	if stale {
-		datum, err = runPolicyDatum(ctx, tx, runID)
+	h := &staleHistory{prepared: b.prepare != nil}
+	h.rows, _, err = stalePrefix(ctx, tx, grantID, runID, spec)
+	if err == nil && len(h.rows) > 0 && h.prepared {
+		h.datum, err = runPolicyDatum(ctx, tx, runID)
 	}
 	_ = tx.Rollback(ctx) // read-only: no connection is held across the prepare
 	if err != nil {
-		return nil, fmt.Errorf("broker: read the approval to prepare its cancel row: %w", err)
+		return nil, err
 	}
-	p := &preparedCancels{events: map[uuid.UUID]types.AuditEvent{}, datum: datum}
-	if !stale {
-		return p, nil
-	}
-	ev := policyCancelEvent(ctx, live.ap)
-	if id, ok := audit.RunIdentityFrom(ctx); ok {
-		ev.Data = audit.StampRunIdentity(ev.Data, id)
+	if !h.prepared || len(h.rows) == 0 {
+		return h, nil
 	}
 	var stamp struct {
 		Digest     string `json:"policy_digest"`
 		Generation int    `json:"policy_generation"`
 	}
-	if json.Unmarshal([]byte(datum), &stamp) != nil {
-		return nil, fmt.Errorf("broker: read the policy stamp of the cancel row: %w", types.ErrApprovalPolicyUnknown)
+	if json.Unmarshal([]byte(h.datum), &stamp) != nil {
+		return nil, fmt.Errorf("broker: read the policy stamp of the cancel rows: %w", types.ErrApprovalPolicyUnknown)
 	}
-	ev.Data = audit.StampPolicy(ev.Data, types.PolicyStamp{Digest: stamp.Digest, Generation: stamp.Generation})
-	out, err := b.prepare(ctx, ev)
-	if err != nil || out.ID != ev.ID || out.Action != ev.Action {
-		return nil, fmt.Errorf("%w: prepare the approval.cancel row: %v", types.ErrApprovalPolicyUnknown, err)
+	h.events = make(map[uuid.UUID]types.AuditEvent, len(h.rows))
+	for _, ap := range h.rows {
+		ev := policyCancelEvent(ctx, ap)
+		if id, ok := audit.RunIdentityFrom(ctx); ok {
+			ev.Data = audit.StampRunIdentity(ev.Data, id)
+		}
+		ev.Data = audit.StampPolicy(ev.Data, types.PolicyStamp{Digest: stamp.Digest, Generation: stamp.Generation})
+		out, perr := b.prepare(ctx, ev)
+		if perr != nil || out.ID != ev.ID || out.Action != ev.Action {
+			return nil, fmt.Errorf("%w: prepare the approval.cancel row: %v", types.ErrApprovalPolicyUnknown, perr)
+		}
+		h.events[ap.ID] = out
 	}
-	p.events[live.ap.ID] = out
-	return p, nil
+	return h, nil
 }
+
+// stalePrefix reads the grant's live approvals newest first (selectLiveCredentialApprovals) and answers the
+// policy-stale PENDING rows and ended leases ahead of the first row a close stops at (a current row, a refusal, an
+// answer): the rows a close may end, in the order it meets them, at most maxStaleHistory of them. more reports that
+// further stale rows follow the ones answered. Rows behind the stopper are never in it: they stay as they are.
+func stalePrefix(ctx context.Context, q Querier, grantID, runID uuid.UUID, spec types.GrantSpec) (rows []types.ApprovalRequest, more bool, err error) {
+	var raw string
+	if err := q.QueryRow(ctx, selectLiveCredentialApprovals, grantID).Scan(&raw); err != nil {
+		return nil, false, fmt.Errorf("broker: read the approvals to prepare their cancel rows: %w", err)
+	}
+	var live []struct {
+		ID             uuid.UUID           `json:"id"`
+		State          types.ApprovalState `json:"state"`
+		RequestedScope json.RawMessage     `json:"requested_scope"`
+		MintedJTI      string              `json:"minted_jti"`
+		Reason         string              `json:"reason"`
+		Current        bool                `json:"is_current"`
+		MCP            string              `json:"mcp"`
+		Unstamped      bool                `json:"unstamped"`
+		DecisionScope  types.ApprovalScope `json:"decision_scope"`
+	}
+	if err := json.Unmarshal([]byte(raw), &live); err != nil {
+		return nil, false, fmt.Errorf("broker: decode the approvals to prepare their cancel rows: %w", err)
+	}
+	for _, r := range live {
+		l := liveApproval{current: r.Current, mcp: r.MCP, unstamped: r.Unstamped, decisionScope: r.DecisionScope}
+		l.ap = types.ApprovalRequest{ID: r.ID, State: r.State, RequestedScope: r.RequestedScope, MintedJTI: r.MintedJTI, Reason: r.Reason,
+			RunID: runID, GrantID: &grantID, Kind: types.ApprovalCredential}
+		if l.current || (l.ap.State != types.ApprovalPending && !l.endedLease(spec)) {
+			return rows, false, nil // the first row the close stops at: it and everything behind it stay as they are
+		}
+		if len(rows) == maxStaleHistory {
+			return rows, true, nil
+		}
+		rows = append(rows, l.ap)
+	}
+	return rows, false, nil
+}
+
+// closeStaleHistory ends, in one statement, the stale rows of the history staleHistory prepared, judged again under
+// the lock the caller holds: the rows are read afresh and only the prefix ahead of the first row a close stops at is
+// closed, so a stopper that arrived since (a newer current row, or an older row turned current) keeps everything
+// behind it as it was. A stale row now in that prefix with no prepared event is errCancelUnprepared, before anything is
+// closed. It answers the rows it ended (newest first) and whether more stale rows remain behind them. The subject rule
+// is the single close's own: the raiser's MCP key, or an unstamped row. If any row of the prefix is not ended (lost to
+// another writer, or another subject's) nothing past it may be: that is errCloseMoved, and the transaction rolls back.
+func closeStaleHistory(ctx context.Context, tx Tx, grantID, runID uuid.UUID, spec types.GrantSpec, mcp string, h *staleHistory) ([]types.ApprovalRequest, bool, error) {
+	if len(h.rows) == 0 {
+		return nil, false, nil
+	}
+	rows, more, err := stalePrefix(ctx, tx, grantID, runID, spec)
+	if err != nil || len(rows) == 0 {
+		return nil, false, err
+	}
+	ids := make([]string, len(rows))
+	for i, ap := range rows {
+		if _, ok := h.events[ap.ID]; h.prepared && !ok {
+			return nil, false, errCancelUnprepared
+		}
+		ids[i] = ap.ID.String()
+	}
+	var got []string
+	if err := tx.QueryRow(ctx, closeStaleCredentialHistory, grantID, mcp, ids).Scan(&got); err != nil {
+		return nil, false, fmt.Errorf("broker: close the stale approvals: %w", err)
+	}
+	// Every row of the prefix must have been ended. A row the statement skipped (another writer moved it first, or it is
+	// another subject's) is a stopper no later than itself, and rows behind it must not be ended past it: nothing is
+	// committed, and the one retry reads the history afresh.
+	for _, ap := range rows {
+		if !slices.Contains(got, ap.ID.String()) {
+			return nil, false, errCloseMoved
+		}
+	}
+	return rows, more, nil
+}
+
+// errCloseMoved ends a close in which a row of the prefix was not ended as read: its writer won, or its subject is not the
+// raiser's. It is errCancelUnprepared, so the transaction rolls back and MintForGrant reads again once.
+var errCloseMoved = fmt.Errorf("broker: a stale approval moved before the close reached it: %w", errCancelUnprepared)
+
+// errCancelUnprepared ends a close whose approval.cancel rows were not all prepared for what the transaction found: a
+// row it closed has no prepared event, or the run's policy stamp is no longer the one they were prepared under.
+// Nothing is written or sent. MintForGrant asks again once, and a second time it is an unknown policy.
+var errCancelUnprepared = fmt.Errorf("broker: the approval.cancel row was not prepared for this close: %w", types.ErrApprovalPolicyUnknown)
 
 // insertPolicyCancels writes the approval.cancel row of each closed credential approval on tx, so a row that cannot
 // be written rolls the close back with it. It answers the events as stored (policy stamp and chain hashes), for
 // emitSIEM after the commit. With prepared events, every closed row must have one, made under the policy stamp the
 // run holds now (else errCancelUnprepared), and each is inserted unchanged; events of rows nobody closed here are
 // dropped. Without, the row carries the run's workload only.
-func insertPolicyCancels(ctx context.Context, tx Tx, closed []types.ApprovalRequest, prep *preparedCancels) ([]types.AuditEvent, error) {
+func insertPolicyCancels(ctx context.Context, tx Tx, closed []types.ApprovalRequest, h *staleHistory) ([]types.AuditEvent, error) {
 	events := make([]types.AuditEvent, 0, len(closed))
+	datumRead := false
 	for _, c := range closed {
 		var stored types.AuditEvent
 		var err error
-		if prep != nil {
-			pe, ok := prep.events[c.ID]
+		if h.prepared {
+			pe, ok := h.events[c.ID]
 			if !ok {
 				return nil, errCancelUnprepared
 			}
-			datum, derr := runPolicyDatum(ctx, tx, c.RunID)
-			if derr != nil {
-				return nil, derr
-			}
-			if datum != prep.datum {
-				return nil, errCancelUnprepared
+			if !datumRead {
+				datum, derr := runPolicyDatum(ctx, tx, c.RunID)
+				if derr != nil {
+					return nil, derr
+				}
+				if datum != h.datum {
+					return nil, errCancelUnprepared
+				}
+				datumRead = true
 			}
 			stored, err = appendAuditEventTx(ctx, tx, pe)
 		} else {

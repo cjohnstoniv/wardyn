@@ -114,11 +114,11 @@ func TestRevokeRun_NamesTheRunUnderTheConfiguredTrustDomain(t *testing.T) {
 func TestRevokeRun_LeasedGitPAT_EmitsOneRevokePerMint(t *testing.T) {
 	b, db, au, runID, gid := leaseFixture(t, types.ScopeRun)
 
-	first, err := b.MintForGrant(context.Background(), callerFor(runID), gid)
+	first, err := b.MintForGrant(gateCtx(runID), callerFor(runID), gid)
 	if err != nil {
 		t.Fatalf("first leased mint: %v", err)
 	}
-	second, err := b.MintForGrant(context.Background(), callerFor(runID), gid)
+	second, err := b.MintForGrant(gateCtx(runID), callerFor(runID), gid)
 	if err != nil {
 		t.Fatalf("second leased mint: %v", err)
 	}
@@ -153,7 +153,7 @@ func TestRevokeRun_NotePerGrantKind(t *testing.T) {
 		// Every credential in this run is a git_pat: the approval's pre-seeded
 		// burn plus the leased mint. NO row may carry the GitHub note.
 		b, _, au, runID, gid := leaseFixture(t, types.ScopeRun)
-		minted, err := b.MintForGrant(context.Background(), callerFor(runID), gid)
+		minted, err := b.MintForGrant(gateCtx(runID), callerFor(runID), gid)
 		if err != nil {
 			t.Fatalf("git_pat mint: %v", err)
 		}

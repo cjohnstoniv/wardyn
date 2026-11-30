@@ -779,7 +779,7 @@ func interpretMint(status int, respBody []byte) (token, username, approvalID str
 }
 
 // replacementID is the approval a re-mint's 409 names as the replacement of approvalID: only the real pending
-// answer counts (code pending, no denial) with a valid, nonzero approval_id that is not approvalID. Anything else,
+// answer counts (code pending, no denial) with a valid, nonzero approval_id that is not approvalID (as a parsed UUID). Anything else,
 // including a first-mint shape that is accepted without a code, is no replacement and keeps today's error.
 func replacementID(status int, body []byte, approvalID string) string {
 	if status != http.StatusConflict {
@@ -790,7 +790,12 @@ func replacementID(status int, body []byte, approvalID string) string {
 		return ""
 	}
 	id, err := uuid.Parse(pr.ApprovalID)
-	if err != nil || id == uuid.Nil || strings.EqualFold(id.String(), approvalID) {
+	if err != nil || id == uuid.Nil {
+		return ""
+	}
+	// The same approval in another spelling (compact, URN, upper case) is not a replacement. An id of the first
+	// answer that is no UUID at all is compared as written.
+	if cur, cerr := uuid.Parse(approvalID); (cerr == nil && id == cur) || strings.EqualFold(id.String(), approvalID) {
 		return ""
 	}
 	return id.String()
