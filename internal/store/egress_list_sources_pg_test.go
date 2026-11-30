@@ -300,7 +300,7 @@ func TestPG_EgressListCredential_VersionRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c1.State != types.ListCredentialWriting || c1.SecretName != "wardyn-egress-list-cred-"+c1.ID.String() || c1.CreatedAt.IsZero() {
+	if c1.State != types.ListCredentialWriting || c1.SecretName != types.EgressListCredentialSecretName(c1.ID) || c1.CreatedAt.IsZero() {
 		t.Fatalf("inserted = %+v, want writing and the derived secret name", c1)
 	}
 	c2, err := store.InsertEgressListCredentialQ(ctx, pool, credentialFixture("ado-src"))

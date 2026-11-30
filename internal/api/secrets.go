@@ -91,7 +91,7 @@ func reservedSecret(name string) bool {
 		return true
 	}
 	return strings.HasPrefix(name, "wardyn-harness-") && strings.HasSuffix(name, "-oauth") ||
-		providerSignInSecret(name) || cliSignInSecret(name) || strings.HasPrefix(name, listCredSecretPrefix)
+		providerSignInSecret(name) || cliSignInSecret(name)
 }
 
 // ReservedPlatformSecret reports whether name is one of this package's

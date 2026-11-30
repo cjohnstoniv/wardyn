@@ -203,9 +203,11 @@ func (s *Server) handleStageListCredential(w http.ResponseWriter, r *http.Reques
 	// name it (a refused verification, a refused preparation) drops the mask at once; one whose row write failed
 	// retires it, held through the grace, since that row may still have been written.
 	// The name is new for every version: the mask pass treats a name whose mask this process retired as retired for
-	// good and never reads it again (claimRead), which is safe only while no name is reused.
+	// good and never reads it again (claimRead), which is safe only while no name is reused. Earlier releases reserve
+	// the name too (types.EgressListCredentialSecretName), so no replica's secrets API or sink treats it as an
+	// ordinary secret.
 	id := uuid.New()
-	secretName := listCredSecretPrefix + id.String()
+	secretName := types.EgressListCredentialSecretName(id)
 	gen := s.serviceGrantMaskGeneration(ctx)
 	if err := s.cfg.MaskRegistry.AddGlobal(gen, "", secretName, now, listCredMaskValues(req.Token)...); err != nil {
 		slog.WarnContext(ctx, "api: a list source credential could not be stored", slog.String("step", "mask"), slog.String("class", listCredErrClass(err)))
@@ -241,7 +243,7 @@ func (s *Server) handleStageListCredential(w http.ResponseWriter, r *http.Reques
 		Ref: req.Ref, Path: req.Path, ExpiresOn: expiresOn, CreatedBy: a.principal,
 		PutDeadline: now.Add(credentialPutBound + time.Minute),
 	}
-	c.SecretName = listCredSecretPrefix + c.ID.String()
+	c.SecretName = secretName
 	stageRow, err := s.prepareCredRow(ctx, a, listCredStageAction, name, map[string]any{
 		"credential_id": c.ID.String(), "destination": listCredDestination(c), "expires_on": req.ExpiresOn,
 	})
