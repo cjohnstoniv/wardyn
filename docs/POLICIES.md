@@ -1034,7 +1034,7 @@ What a person approves:
 - No other header is bound. The agent can change them between the approval and the send. A request with a method or path override header is still refused, as under any host rule.
 - The console card shows the origin, method and path, the query and body sizes with the start of each SHA-256 and a copy button, the media type, the encoding and the proxy instance. It never shows the query or body text.
 - The card says: "Wardyn hides the query and body. Approval lets this proxy send at most one matching request. Other headers are outside this approval and may differ."
-- **The reviewer approves a request they cannot read: Wardyn guarantees it is this one request, once, not what it says.** A person who needs to know what it says has to get that from the agent's owner and compare the hashes.
+- **A person approves a request they cannot read: Wardyn guarantees it is this one request, once, not what it says.** A person who needs to know what it says has to get that from the agent's owner and compare the hashes.
 - A different query, body, Content-Type value, encoding, scheme, port or proxy instance is another request and asks again, as does the same bytes after a `once` was spent.
 
 How it is decided:
