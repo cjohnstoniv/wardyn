@@ -7,7 +7,7 @@
 # gVisor and a worker with Kata), builds the three images at the head, proves both runtimes from inside a pod,
 # runs the conformance suite and the three move cases at CC2 and again at CC3, and writes one evidence bundle.
 #
-# Heavy: it needs about 14 GB of free memory, KVM and a docker daemon on this kernel. Run it from a worktree
+# Heavy: it needs about 15 GB of free memory, KVM and a docker daemon on this kernel. Run it from a worktree
 # at the release sha with an empty `git status`, inside a gate slot and the heavy slot, one run at a time.
 # It is opt-in: WARDYN_TEST_AGENT_SANDBOX_QUAL=1.
 #
@@ -25,7 +25,7 @@
 # (outcome B: the Kata VM does not boot here; the CC2 pass is kept); 75 memory or load not available, nothing
 # was made; 77 not opted in.
 #
-# Inputs, all optional: QUAL_MIN_AVAILABLE_GB (14), QUAL_MAX_LOAD1 (100), QUAL_ABORT_AVAILABLE_GB (6),
+# Inputs, all optional: QUAL_MIN_AVAILABLE_GB (15), QUAL_MAX_LOAD1 (100), QUAL_ABORT_AVAILABLE_GB (6),
 # QUAL_EVIDENCE_DIR (local/evidence/agent-sandbox-qual/<sha>-<UTC stamp>). Test knobs: QUAL_MEMINFO,
 # QUAL_LOADAVG, QUAL_DEVICES, QUAL_SOCK_STAT (the file whose group --group-add reads), QUAL_POLL_SECS, QUAL_POD_WAIT,
 # QUAL_WATCH_SECS.
@@ -79,7 +79,7 @@ KIND_VERSION="v0.23.0"
 UIDGID="$(id -u):$(id -g)"
 HELM_KC="${STATE}/helm.kubeconfig"
 
-MIN_GB="${QUAL_MIN_AVAILABLE_GB:-14}" MAX_LOAD1="${QUAL_MAX_LOAD1:-100}" ABORT_GB="${QUAL_ABORT_AVAILABLE_GB:-6}"
+MIN_GB="${QUAL_MIN_AVAILABLE_GB:-15}" MAX_LOAD1="${QUAL_MAX_LOAD1:-100}" ABORT_GB="${QUAL_ABORT_AVAILABLE_GB:-6}"
 MEMINFO="${QUAL_MEMINFO:-/proc/meminfo}" LOADAVG="${QUAL_LOADAVG:-/proc/loadavg}"
 POLL="${QUAL_POLL_SECS:-3}" POD_WAIT="${QUAL_POD_WAIT:-240}"
 NS="wardyn-conformance"
