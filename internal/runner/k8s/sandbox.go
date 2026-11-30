@@ -239,6 +239,9 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 		}
 		return runner.Sandbox{}, err
 	}
+	if spec.GateAgent { // a held start rolls back only its own objects, keeping whatever holds the agent's name
+		fail = d.gatedFail(spec.RunID, gatedHoldName(ns, spec.RunID))
+	}
 
 	// (2) BOTH NetworkPolicies, before any pod AND before the Secret.
 	//
