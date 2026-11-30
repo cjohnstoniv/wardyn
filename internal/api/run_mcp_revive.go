@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -243,6 +244,20 @@ func (s *Server) failMCPRecreate(mcpCtx context.Context, run types.AgentRun, row
 	s.auditMCPSandboxCreate(wctx, row, "failure", cause)
 }
 
+// mcpPausedTokenLapsed is the previous-token expiry a Resume's re-create writes: long past on any clock, so the token
+// the server held before its stopped pause matches no row again (mcpSandboxRowFor).
+var mcpPausedTokenLapsed = time.Unix(0, 0).UTC()
+
+// mcpPrevTokenUntil is how long a re-created row keeps serving its old token: terminalUploadGrace from now, so the
+// last posts of a lost server's proxy still land, but never for a Resume of a stopped pause, whose servers were ended
+// before the pause's credential revoke and whose old tokens are of the epoch before it.
+func mcpPrevTokenUntil(mcpCtx context.Context, now time.Time) time.Time {
+	if fromPauseResume(mcpCtx) {
+		return mcpPausedTokenLapsed
+	}
+	return now.Add(terminalUploadGrace)
+}
+
 // reviveMCPRow re-creates one row (the steps of reviveMCPSandboxes). false stops the phase.
 func (s *Server) reviveMCPRow(mcpCtx context.Context, run types.AgentRun, srv mcpServer, row store.RunMCPSandbox, b mcpPolicyBase,
 	grants []types.CredentialGrant, w withholding, gen int) bool {
@@ -255,7 +270,7 @@ func (s *Server) reviveMCPRow(mcpCtx context.Context, run types.AgentRun, srv mc
 		return true
 	}
 	_ = m.KillMCPSandbox(mcpCtx, id)
-	opened, err := st.ReopenMCPSandboxIfLive(mcpCtx, run.ID, row.Ordinal, row.UpdatedAt, rc.built.jti, s.cfg.Now().Add(terminalUploadGrace))
+	opened, err := st.ReopenMCPSandboxIfLive(mcpCtx, run.ID, row.Ordinal, row.UpdatedAt, rc.built.jti, mcpPrevTokenUntil(mcpCtx, s.cfg.Now()))
 	if err != nil {
 		return false // the store cannot record a container: nothing more is created
 	}

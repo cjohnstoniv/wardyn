@@ -24,6 +24,11 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - `WARDYN_IDENTITY_NARROWING` is now `enforce` by default. A unit or group decider needs the host's `egress_host` grant to approve an egress host request, and restrictions on every user type a person's sign-in matches apply. Set `WARDYN_IDENTITY_NARROWING=audit` to keep recording them only (#4073).
 - The AI gateway run identity token is no longer experimental. Token format `1` is stable: within it claims are only added, never removed, renamed or given another type, and a gateway should ignore a claim it does not know. The key set keeps its address, `/.well-known/wardyn-experimental/gateway-jwks.json`, which is now stable; a move is announced a minor release ahead (#4071).
 
+### Security
+
+- With `WARDYN_INTERNAL_MTLS` on, the proxy of an MCP server that starts from a command was served on its five control-plane routes, its credential lookups and token renewal among them, without the run's certificate. That proxy now presents the run's own X.509-SVID, from a second SPIRE entry per run that is created and deleted with the first, and its requests are held to that certificate in the same order and with the same refusals as the agent's proxy's. A pinned earlier proxy image refuses that config, so the server does not start until the proxy image is this release's.
+- A pause that stops the agent left the run's MCP servers that start from a command running, with their secrets, their egress and a token that still resolved their credentials. The pause now ends each server's sandbox and proxy before its credential revoke. The pause also revokes the servers' tokens, which fail on every route once the revoke lands; until then they are refused (`run_token_prior_epoch`) on every route but the decision report. A Restart starts nothing while the pause holds. Resume starts each server again under a fresh token, and the token from before the pause is not served again.
+
 ### Fixed
 
 - The Wardyn boundary's review table now has a row for the written reasons of broad allowlist entries. It names the entries whose reasons the draft adds, changes or clears, so a save that changes only reasons no longer reads as a review where every row is unchanged.
@@ -44,6 +49,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   - While any restriction names a user type other than a person's own, a person whose group snapshot is stale or truncated is refused (`403` `groups_snapshot_stale`), at launch and when reviving their own run. Under audit this was only an `unresolvable` alert row. The person refreshes their groups by signing in again or minting a new API token.
 - Before upgrading, read the `approval.authority.alert` and `governance.restriction.alert` rows: each names an approval or a person this changes. Coming from 0.10.x, these rows don't exist yet: start 0.11 with `WARDYN_IDENTITY_NARROWING=audit`, read the rows, then unset it.
 - To keep the audit-only behaviour, set `WARDYN_IDENTITY_NARROWING=audit` explicitly.
+- `WARDYN_SPIRE_SELECTORS` now takes only the four run-entry selectors. A hand-set value with any other k8s selector, which earlier releases accepted, refuses boot; remove the extra selectors before you upgrade.
 
 ### Known issues
 

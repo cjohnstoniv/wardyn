@@ -39,7 +39,7 @@ func (p *Provider) MintRunIdentity(ctx context.Context, runID uuid.UUID, humanSu
 }
 
 // MintWorkloadRunIdentity has the SPIRE Server sign a JWT-SVID for the run's SPIFFE ID, registering the
-// run's entry on its first mint, then writes the token's binding row. No row, no token. The host
+// run's two entries on its first mint, then writes the token's binding row. No row, no token. The host
 // sensor's uuid.Nil mint registers no entry: no proxy ever presents an X.509-SVID for it.
 func (p *Provider) MintWorkloadRunIdentity(ctx context.Context, runID uuid.UUID, w identity.Workload, humanSub, sponsor, audience string, operatorOwned bool) (identity.RunIdentity, error) {
 	if humanSub == "" || audience == "" {
@@ -64,7 +64,8 @@ func (p *Provider) MintWorkloadRunIdentity(ctx context.Context, runID uuid.UUID,
 func (p *Provider) mint(ctx context.Context, runID uuid.UUID, id spiffeid.ID, humanSub, sponsor, audience string, operatorOwned bool) (identity.RunIdentity, error) {
 	if runID != uuid.Nil {
 		if err := p.ensureEntry(ctx, runID, id); err != nil {
-			return identity.RunIdentity{}, err
+			// A create that failed after another succeeded leaves an entry: a revoked run's is deleted again.
+			return identity.RunIdentity{}, errors.Join(err, p.refuseRevokedRun(ctx, runID))
 		}
 		if err := p.refuseRevokedRun(ctx, runID); err != nil {
 			return identity.RunIdentity{}, err
@@ -103,26 +104,40 @@ func mintedExpiry(token string, id spiffeid.ID) (exp time.Time, err error) {
 	return c.Expiry.Time(), nil
 }
 
-// ensureEntry registers the run's entry unless one already carries the run's selector, so a renew or a
-// revive creates none.
+// ensureEntry registers the run's two entries, each unless it is there already, so a renew or a revive
+// creates none: the run's proxy's, and its MCP servers' proxies', which differs only in its component
+// selector (mcpProxySelectors) and names the same SPIFFE ID. Both carry the run's selector, so deleteEntries
+// deletes the pair together. A run whose first mint came before the second entry existed gets it at its next
+// mint.
 func (p *Provider) ensureEntry(ctx context.Context, runID uuid.UUID, id spiffeid.ID) error {
-	sels := runSelectors(p.cfg.selectors, runID.String())
 	ids, err := p.server.FindEntries(ctx, runSelector(runID))
 	if err != nil {
 		return fmt.Errorf("spire identity: find entry for run %s: %w", runID, err)
 	}
-	if len(ids) > 0 {
+	if len(ids) >= 2 {
 		return nil
 	}
-	if err := p.server.CreateEntry(ctx, Entry{SPIFFEID: id, ParentID: p.cfg.parentID, Selectors: sels, X509SVIDTTL: entryX509SVIDTTL}); err != nil {
-		return fmt.Errorf("spire identity: create entry for run %s: %w", runID, err)
+	sels := runSelectors(p.cfg.selectors, runID.String())
+	for _, s := range [][]Selector{sels, mcpProxySelectors(sels)} {
+		if len(ids) > 0 {
+			have, err := p.server.FindEntries(ctx, runSelector(runID), componentSelector(s))
+			if err != nil {
+				return fmt.Errorf("spire identity: find entry for run %s: %w", runID, err)
+			}
+			if len(have) > 0 {
+				continue
+			}
+		}
+		if err := p.server.CreateEntry(ctx, Entry{SPIFFEID: id, ParentID: p.cfg.parentID, Selectors: s, X509SVIDTTL: entryX509SVIDTTL}); err != nil {
+			return fmt.Errorf("spire identity: create entry for run %s: %w", runID, err)
+		}
 	}
 	return nil
 }
 
-// refuseRevokedRun is checked after ensureEntry: a mint that raced the run's RevokeRun (a renew or a
+// refuseRevokedRun is checked after ensureEntry, whether or not it succeeded: a mint that raced the run's RevokeRun (a renew or a
 // queued start against a stop) must not leave an entry that the revoke already deleted re-created. When
-// the run is revoked, or the denylist cannot say, the run's entry is deleted again and the mint refused.
+// the run is revoked, or the denylist cannot say, the run's entries are deleted again and the mint refused.
 func (p *Provider) refuseRevokedRun(ctx context.Context, runID uuid.UUID) error {
 	revoked, err := p.revocations.IsRevoked(ctx, "", runID)
 	if err == nil && !revoked {
@@ -135,7 +150,7 @@ func (p *Provider) refuseRevokedRun(ctx context.Context, runID uuid.UUID) error 
 	return errors.Join(refusal, p.deleteEntries(ctx, runID))
 }
 
-// runSelector is the one selector only runID's entry carries.
+// runSelector is the one selector only runID's two entries carry.
 func runSelector(runID uuid.UUID) Selector {
 	return Selector{Type: "k8s", Value: selRunPrefix + runID.String()}
 }
@@ -239,7 +254,7 @@ func (p *Provider) checkTime(c tokenClaims, runID uuid.UUID) error {
 	return fmt.Errorf("spire identity: validate claims: %w", err)
 }
 
-// RevokeRun writes the denylist first, then deletes the run's entry (one already gone counts as deleted),
+// RevokeRun writes the denylist first, then deletes the run's two entries (one already gone counts as deleted),
 // then prunes lapsed bindings. Either of the first two failing returns an error, which the stop cascade
 // retries. The run's own binding rows stay until they lapse, so Verify can still name the run.
 func (p *Provider) RevokeRun(ctx context.Context, runID uuid.UUID) error {

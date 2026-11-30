@@ -82,6 +82,7 @@ const (
 	mcpEndLost      = "lost"          // a lost path
 	mcpEndEnded     = "ended"         // the lease's end kept the run
 	mcpEndPerson    = "person"        // a person's Stop
+	mcpEndPaused    = "paused"        // a stopped pause (pauseStop, settleStopped); Resume starts it again
 	mcpEndLimit     = "restart_limit" // past mcpRestartMax restarts in mcpRestartWindow
 	mcpEndReplaced  = "superseded"    // a revive's keep or the settle found the row moved on, or its component is gone
 )
@@ -534,8 +535,9 @@ func (s *Server) mintMCPSandboxToken(ctx context.Context, run types.AgentRun) (i
 const mcpRelayListen = ":3130"
 
 // renderMCPProxyConfig is one MCP sandbox's proxy config: only the fields an MCP sandbox's proxy may carry
-// (the proxy refuses any other), its policy, its token, its own CA, its header injections and the values
-// its relay scrubs.
+// (the proxy refuses any other), its policy, its token, its own CA, its header injections, the values
+// its relay scrubs, and the run's own SPIFFE ID as its client certificate where the run's proxy gets one
+// (proxyPeerID), so the MCP door's certificate check passes for it as internalAuth's does for the run's.
 func (s *Server) renderMCPProxyConfig(run types.AgentRun, pol types.RunPolicySpec, token string, caCert, caKey []byte, relaySHA string, own mcpOwn) ([]byte, error) {
 	inj := make([]proxy.InjectionConfig, 0, len(own.inject))
 	for _, g := range own.inject {
@@ -543,7 +545,7 @@ func (s *Server) renderMCPProxyConfig(run types.AgentRun, pol types.RunPolicySpe
 	}
 	return json.Marshal(proxy.Config{
 		RunID: run.ID, ControlPlaneURL: s.cfg.ControlPlaneURL, ControlPlaneCAPEM: s.cfg.ControlPlaneCAPEM,
-		RunToken: token, ControlPlaneAudience: mcpSandboxAudience, Policy: pol, Injection: inj,
+		ControlPlanePeerID: s.proxyPeerID(run), RunToken: token, ControlPlaneAudience: mcpSandboxAudience, Policy: pol, Injection: inj,
 		Listen: ":" + strconv.Itoa(runner.ProxyListenPort), MITMCACertPEM: string(caCert), MITMCAKeyPEM: string(caKey),
 		MITMHosts: own.mitm, MCPRelayInbound: &proxy.MCPRelayInboundConfig{Listen: mcpRelayListen, TokenSHA256: relaySHA},
 		RelayScrubValues: own.values,

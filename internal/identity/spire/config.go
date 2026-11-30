@@ -6,6 +6,7 @@ package spire
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
@@ -22,7 +23,7 @@ const (
 	envProxySA       = "WARDYN_K8S_SPIFFE_PROXY_SERVICE_ACCOUNT"
 )
 
-// runIDPlaceholder is replaced by the run's id in every selector of a run's entry.
+// runIDPlaceholder is replaced by the run's id in every selector of a run's two entries.
 const runIDPlaceholder = "{run_id}"
 
 // The selectors every run entry must carry, each exactly once: the runs namespace, the proxy's own
@@ -32,8 +33,12 @@ const (
 	selNSPrefix  = "ns:"
 	selSAPrefix  = "sa:"
 	selComponent = "pod-label:wardyn.component:proxy"
-	selRunLabel  = "pod-label:wardyn.run-id:" + runIDPlaceholder
-	selRunPrefix = "pod-label:wardyn.run-id:"
+	// selMCPComponent takes selComponent's place in a run's second entry, which attests the proxies of the
+	// run's MCP servers that start from a command (the Kubernetes runner's "mcp-proxy" component) for the
+	// same SPIFFE ID; no other selector of the entry differs.
+	selMCPComponent = "pod-label:wardyn.component:mcp-proxy"
+	selRunLabel     = "pod-label:wardyn.run-id:" + runIDPlaceholder
+	selRunPrefix    = "pod-label:wardyn.run-id:"
 )
 
 type config struct {
@@ -97,7 +102,7 @@ func parseSelectors(raw string) ([]Selector, error) {
 	return out, nil
 }
 
-// checkRunSelectors requires each run-entry selector exactly once, and the namespace and account values
+// checkRunSelectors requires each run-entry selector exactly once and no other, and the namespace and account values
 // to be byte-equal to this install's runs namespace and proxy account.
 func checkRunSelectors(sels []Selector, runsNS, proxySA string) error {
 	ns, sa, comp, run := pick(sels, selNSPrefix), pick(sels, selSAPrefix), exact(sels, selComponent), exact(sels, selRunLabel)
@@ -112,6 +117,8 @@ func checkRunSelectors(sels []Selector, runsNS, proxySA string) error {
 		return fmt.Errorf("spire identity: %s needs the selector k8s:%s exactly once", envSelectors, selComponent)
 	case run != 1:
 		return fmt.Errorf("spire identity: %s needs the selector k8s:%s exactly once", envSelectors, selRunLabel)
+	case len(sels) != 4:
+		return fmt.Errorf("spire identity: %s takes only the four run-entry selectors, and has %d", envSelectors, len(sels))
 	}
 	if err := equalsVar("k8s:"+ns[0], strings.TrimPrefix(ns[0], selNSPrefix), envRunsNamespace, runsNS); err != nil {
 		return err
@@ -159,6 +166,27 @@ func exact(sels []Selector, value string) int {
 		}
 	}
 	return n
+}
+
+// mcpProxySelectors is a run entry's selectors with the proxy component swapped for the MCP proxy's.
+func mcpProxySelectors(sels []Selector) []Selector {
+	out := slices.Clone(sels)
+	for i := range out {
+		if out[i].Value == selComponent {
+			out[i].Value = selMCPComponent
+		}
+	}
+	return out
+}
+
+// componentSelector is the selector of sels that names the component, the zero Selector when none does.
+func componentSelector(sels []Selector) Selector {
+	for _, s := range sels {
+		if s.Value == selComponent || s.Value == selMCPComponent {
+			return s
+		}
+	}
+	return Selector{}
 }
 
 // runSelectors is sels with {run_id} filled in for one run.

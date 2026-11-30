@@ -33,8 +33,8 @@ type Entry struct {
 type Server interface {
 	// MintJWTSVID has the server sign a JWT-SVID for id with one audience and ttl.
 	MintJWTSVID(ctx context.Context, id spiffeid.ID, audience string, ttl time.Duration) (string, error)
-	// FindEntries returns the IDs of the entries whose selectors include sel.
-	FindEntries(ctx context.Context, sel Selector) ([]string, error)
+	// FindEntries returns the IDs of the entries whose selectors include every one of sels.
+	FindEntries(ctx context.Context, sels ...Selector) ([]string, error)
 	// CreateEntry registers e (its ID is ignored).
 	CreateEntry(ctx context.Context, e Entry) error
 	// DeleteEntries deletes the entries; one already gone counts as deleted.

@@ -61,6 +61,8 @@ func TestSpire_ConstructorRefusals(t *testing.T) {
 		{"sa_default", sel("k8s:ns:runs,k8s:sa:default," + comp + "," + run), good, "k8s:sa:default"},
 		{"no_component", sel("k8s:ns:runs,k8s:sa:wardyn-proxy," + run), good, "wardyn.component:proxy"},
 		{"no_run_id", sel("k8s:ns:runs,k8s:sa:wardyn-proxy," + comp), good, "{run_id}"},
+		{"extra_mcp_component", sel("k8s:ns:runs,k8s:sa:wardyn-proxy," + comp + "," + run + ",k8s:pod-label:wardyn.component:mcp-proxy"), good, "only the four run-entry selectors, and has 5"},
+		{"extra_label", sel("k8s:ns:runs,k8s:sa:wardyn-proxy," + comp + "," + run + ",k8s:pod-label:app:x"), good, "only the four run-entry selectors, and has 5"},
 		{"docker", sel("k8s:ns:runs,k8s:sa:wardyn-proxy," + comp + "," + run + ",docker:label:a:b"), good, "docker:label:a:b"},
 		{"ns_other", sel("k8s:ns:other,k8s:sa:wardyn-proxy," + comp + "," + run), good, "k8s:ns:other does not equal WARDYN_K8S_NAMESPACE (runs)"},
 		{"ns_var_unset", set("WARDYN_K8S_NAMESPACE", ""), good, "k8s:ns:runs needs WARDYN_K8S_NAMESPACE"},

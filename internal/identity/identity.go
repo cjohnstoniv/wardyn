@@ -5,8 +5,8 @@
 // embedded (the default), a SPIFFE-shaped JWT issuer (sub-ms mint, denylist+TTL revocation,
 // runner-asserted attestation, a strict SPIFFE subset via go-spiffe — no custom attestation
 // or federation); and spire (experimental, off by default, Kubernetes only), which has a
-// SPIRE Server sign each run token as a JWT-SVID and registers one SPIRE entry per run so
-// only that run's proxy is attested for its X.509-SVID.
+// SPIRE Server sign each run token as a JWT-SVID and registers two SPIRE entries per run so
+// only that run's proxy and its MCP servers' proxies are attested for its X.509-SVID.
 //
 // INVARIANT (Confinement gating): cloud STS federation is not built; every provider must
 // refuse to mint identities whose grants include types.GrantCloudSTS.

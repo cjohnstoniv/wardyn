@@ -218,12 +218,17 @@ type recIdentity struct {
 	jtis      []string
 	runWide   int
 	revokeErr error
+	failJTI   string // when set, only this jti's revoke fails, with failErr
+	failErr   error
 }
 
 func (p *recIdentity) RevokeJTI(_ context.Context, jti string, _ uuid.UUID) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.jtis = append(p.jtis, jti)
+	if p.failJTI != "" && jti == p.failJTI {
+		return p.failErr
+	}
 	return p.revokeErr
 }
 

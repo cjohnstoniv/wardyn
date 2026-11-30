@@ -1686,8 +1686,8 @@ These risks are **not closed by v1 Wardyn**.
      token with no sealed copy, or one GitHub never accepts back, keeps the window.
 
 8. **Per-run SPIRE registration-entry churn at scale.**
-   - The experimental `spire` provider (off by default, Kubernetes only) writes one SPIRE entry per run at its first mint and deletes it in the stop cascade. The host sensor's token makes none.
-   - Its bounds are configured, not measured at scale: boot waits at most 10 s for SPIRE, a run's X.509-SVID lives at most 10 minutes after its entry goes, and a run token at most 1 hour.
+   - The experimental `spire` provider (off by default, Kubernetes only) writes two SPIRE entries per run at its first mint (the run's proxy and its MCP servers' proxies, one SPIFFE ID) and deletes both in the stop cascade. The host sensor's token makes none.
+   - Its bounds are configured, not measured at scale: boot waits at most 10 s for SPIRE, a run's X.509-SVID lives at most 10 minutes after its entries go, and a run token at most 1 hour.
    - Entry churn, mint latency on the task-start path and cascade timing under load are not yet measured. An explicit engineering risk, not a solved property.
 
 9. **Compromised platform operator / admin (insider-admin).**
@@ -2937,7 +2937,8 @@ These risks are **not closed by v1 Wardyn**.
       - **Echo.** The server's proxy masks every value of the server's own secrets from the answers it relays. A server can still return one encoded or transformed, which then reaches the agent, as for a remote server in item (p).
       - **Shared uid and held tools.** As in item (p): any process in the agent's sandbox can use any included harness's address and token, and a tool set to `hold` relies on the harness having asked.
       - **No shell.** Attach, exec and a shell refuse the server's container and its proxy (`refuseMCPRef`, [`internal/runner/docker/mcp_sandbox.go`](../internal/runner/docker/mcp_sandbox.go)), so a person cannot read the server's secrets that way.
-      - **Pause and activity.** Pausing a run freezes only its agent: a paused run's MCP servers keep their secrets and their egress until the run ends or the server is stopped. The server's egress is not the run's activity, so it keeps the run neither from idling out nor from pausing.
+      - **Pause and activity.** A pause that freezes the agent leaves its MCP servers running with their secrets and egress. A pause that stops the agent ends them before its credential revoke (`pauseStop`); it revokes their tokens (`revokeMCPTokensAtPause`), which then fail on every route; until the revoke lands they are refused on every route but the decision report (`refuseStoppedPauseMCPToken`). A Restart starts nothing while the pause holds. Resume starts each again under a fresh token. The server's egress is not the run's activity, so it keeps the run neither from idling out nor from pausing.
+      - **Run certificate.** With `WARDYN_INTERNAL_MTLS` on, the server's proxy presents the run's own X.509-SVID, from the run's second SPIRE entry, and its token is held to it as the agent's proxy's is. The certificate admits nothing alone: no other internal door accepts the server's token.
 
     </details>
 
@@ -4889,7 +4890,7 @@ The **explicit kill** path (`handleKillRun`) runs this fixed order:
 - Any of steps 2-4 failing is audited loudly (one `run.kill` event carrying the aggregate outcome,
   plus a distinct `run.revoke` failure event) instead of reporting containment — NOT fully
   contained, retry the kill.
-- Under the experimental `spire` provider, revocation also deletes the run's SPIRE entry 🟢 **[shipped]**. Its X.509-SVID
+- Under the experimental `spire` provider, revocation also deletes the run's two SPIRE entries 🟢 **[shipped]**. Its X.509-SVID
   is not revoked and lives out its 10-minute life, so the bearer and the deny-list stay the authority. The kill queues each sealed GitHub
   installation token for hand-back to GitHub; one with no sealed copy lasts until it expires (residual #7). The proxy's stop hands its GitHub CLI tokens back.
 - **A run on an offline runner [0.9].** Step 2 waits as a pending action that the runner applies on reconnect, before any relay (`runner_action_pending`). Steps 3–4 run at once, and the Azure DevOps PATs Wardyn created for the run are revoked then. The runner's proxy stops adding API keys and Git broker tokens within 30 minutes of its last contact with the server (residual #77). Wardyn's kill queues each sealed GitHub App token for hand-back at GitHub, which the control plane makes whether or not the runner is connected; one with no sealed copy stays valid there until it expires (residual #7). A person's kill records the waiting stop as `runner_error`; only the lifetime kill records `sandbox_stop: queued`.

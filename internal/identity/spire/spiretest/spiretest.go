@@ -15,6 +15,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -52,6 +53,8 @@ type Server struct {
 	events  []string
 	// ControlPlane is what ListEntriesByID returns for any ID.
 	ControlPlane []spire.Entry
+	// CreateErr, when set, is what CreateEntry returns for an entry instead of storing it, when it returns non-nil.
+	CreateErr func(spire.Entry) error
 }
 
 var _ spire.Server = (*Server)(nil)
@@ -133,7 +136,7 @@ func (s *Server) MintJWTSVID(_ context.Context, id spiffeid.ID, audience string,
 	return s.Sign(id.String(), audience, now, now.Add(ttl))
 }
 
-func (s *Server) FindEntries(_ context.Context, sel spire.Selector) ([]string, error) {
+func (s *Server) FindEntries(_ context.Context, sels ...spire.Selector) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls.Find++
@@ -142,11 +145,8 @@ func (s *Server) FindEntries(_ context.Context, sel spire.Selector) ([]string, e
 	}
 	var ids []string
 	for id, e := range s.entries {
-		for _, x := range e.Selectors {
-			if x == sel {
-				ids = append(ids, id)
-				break
-			}
+		if !slices.ContainsFunc(sels, func(sel spire.Selector) bool { return !slices.Contains(e.Selectors, sel) }) {
+			ids = append(ids, id)
 		}
 	}
 	return ids, nil
@@ -158,6 +158,11 @@ func (s *Server) CreateEntry(_ context.Context, e spire.Entry) error {
 	s.calls.Create++
 	if s.down {
 		return ErrDown
+	}
+	if s.CreateErr != nil {
+		if err := s.CreateErr(e); err != nil {
+			return err
+		}
 	}
 	s.next++
 	e.ID = "entry-" + strconv.Itoa(s.next)

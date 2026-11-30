@@ -146,7 +146,8 @@ func mcpSandboxKeyOfRows(rows []store.RunMCPSandbox, jti string) string {
 
 // mcpSandboxAuth serves an MCP proxy's token on its five routes. For that token on one of them it never calls
 // next: it verifies the token for the MCP audience, refuses a relayed request (no run reached through a
-// runner has an MCP sandbox), holds the run to internalAuth's liveness and relay gates, matches the token to
+// runner has an MCP sandbox), holds the run to internalAuth's liveness, relay and certificate gates in its
+// order, then to the stopped pause's epoch gate (refuseStoppedPauseMCPToken), matches the token to
 // its server's row, then calls the route's handler with the claims, the run and the row's key in context. The
 // run's server rows are read once, before the gates, so the rows the gates write are labelled with the key of
 // the row that holds the token's jti: they are the server's, not the agent's (record_evidence.go). When the
@@ -179,7 +180,10 @@ func (s *Server) mcpSandboxAuth(next http.Handler) http.Handler {
 			r = r.WithContext(audit.WithMCPSandbox(r.Context(), key))
 		}
 		run, ok := s.refuseTerminalRun(s.decisionGate(w, r, claims), r, claims)
-		if !ok || s.refuseRelayBinding(s.decisionGate(w, r, claims), r, claims, run) {
+		if !ok || s.refuseRelayBinding(s.decisionGate(w, r, claims), r, claims, run) || s.refuseUnverifiedPeer(s.decisionGate(w, r, claims), r, claims) {
+			return
+		}
+		if s.refuseStoppedPauseMCPToken(w, r, run) {
 			return
 		}
 		row, ok := s.mcpSandboxRowFor(w, r, claims, rows, rowsErr)
@@ -189,6 +193,22 @@ func (s *Server) mcpSandboxAuth(next http.Handler) http.Handler {
 		ctx := context.WithValue(audit.WithMCPSandbox(contextWithLiveRun(r.Context(), run), row.ServerKey), mcpSandboxRowKey{}, row)
 		handler(s, w, r.WithContext(ctx))
 	})
+}
+
+// refuseStoppedPauseMCPToken is the MCP door's epoch gate. A stopped pause ends the run's MCP servers and no
+// server is made again until Resume (mcpCreateAllowed), so while run is paused with its agent stopped every MCP
+// proxy token is from before that pause: it is refused 401 run_token_prior_epoch at every route but the exempt
+// ones (epochExemptDoors), as refusePriorEpochToken refuses the agent's, whether or not the server's kill
+// landed. Resume re-creates each server under a fresh token and serves the old one no longer (reviveMCPRow). A run
+// the liveness gate did not read (nil) is not judged. It writes its own refusal and returns true once it has.
+func (s *Server) refuseStoppedPauseMCPToken(w http.ResponseWriter, r *http.Request, run *types.AgentRun) bool {
+	if run == nil || run.PausedReason != types.PauseStopped || (r.URL.RawPath == "" && epochExemptDoors[r.Method+" "+r.URL.Path]) {
+		return false
+	}
+	s.auditAuthFailedAs(r, internalAuthActor, reasonRunTokenPriorEpoch)
+	writeErrorReason(w, http.StatusUnauthorized, reasonRunTokenPriorEpoch,
+		"MCP proxy token is from before the run's stopped pause; Resume starts the server again with a new one")
+	return true
 }
 
 // mcpSandboxRowFor is the run's server row the token names: the one whose current jti it is, or whose previous
@@ -254,7 +274,7 @@ func (s *Server) handleMCPSandboxInjection(w http.ResponseWriter, r *http.Reques
 // handleInternalMCPTokenRenew renews an MCP proxy's token: it mints the MCP audience again under the run's
 // SPIFFE ID and moves the row to it, keeping the old jti until the old token's expiry, so posts the proxy
 // queued under it still land. It refuses as the run token's renewal does (a run that is over, kept or
-// containment pending) and refuses a row that stopped or moved on. It never stamps the agent's token lineage.
+// containment pending), a run paused with its agent stopped, and a row that stopped or moved on. It never stamps the agent's token lineage.
 func (s *Server) handleInternalMCPTokenRenew(w http.ResponseWriter, r *http.Request) {
 	claims, err := claimsFromContext(r)
 	row, inRow := mcpSandboxRowFrom(r.Context())
@@ -307,7 +327,8 @@ func (s *Server) handleInternalMCPTokenRenew(w http.ResponseWriter, r *http.Requ
 }
 
 // mcpRenewRun is the run an MCP token's renewal is for, after the run token renewal's own refusals: a run
-// that is terminal, past its lifetime cap, kept, or containment pending. It writes its own refusal and
+// that is terminal, past its lifetime cap, kept, paused with its agent stopped (the MCP door's epoch gate, which
+// the renewal route's own liveness read skips), or containment pending. It writes its own refusal and
 // returns false once it has.
 func (s *Server) mcpRenewRun(w http.ResponseWriter, r *http.Request, claims *identity.Claims) (types.AgentRun, bool) {
 	run, err := s.cfg.Store.GetRun(r.Context(), claims.RunID)
@@ -340,6 +361,9 @@ func (s *Server) mcpRenewRun(w http.ResponseWriter, r *http.Request, claims *ide
 	}
 	if runIsKept(run) {
 		return refuse("run_lost:"+string(run.LostReason), string(authz.ReasonRunKept), "run is lost")
+	}
+	if s.refuseStoppedPauseMCPToken(w, r, &run) {
+		return run, false
 	}
 	pending, perr := s.runContainmentPending(r.Context(), run)
 	if perr != nil {

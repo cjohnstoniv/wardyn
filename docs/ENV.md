@@ -125,7 +125,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_SPIRE_AGENT_SOCKET` | string | (unset) | experimental, `WARDYN_IDENTITY=spire` only: wardynd's SPIRE Workload API address, e.g. `unix:///spiffe-workload-api/spire-agent.sock`. Required under spire. [SPIRE identity](operations/spire.md) |
 | `WARDYN_SPIRE_SERVER_ADDRESS` | `host:port` | (unset) | spire only: the SPIRE server, reached over mTLS as `spiffe://<trust domain>/spire/server`. Required under spire. |
 | `WARDYN_SPIRE_PARENT_ID` | SPIFFE ID | (unset) | spire only: the node alias that parents every run entry. It must select this cluster's agents only. Required under spire. |
-| `WARDYN_SPIRE_SELECTORS` | comma list | (unset) | spire only: run-entry selectors, each exactly once: `k8s:ns:` equal to `WARDYN_K8S_NAMESPACE`, `k8s:sa:` equal to `WARDYN_K8S_SPIFFE_PROXY_SERVICE_ACCOUNT`, `k8s:pod-label:wardyn.component:proxy`, `k8s:pod-label:wardyn.run-id:{run_id}`. Anything else refuses boot. |
+| `WARDYN_SPIRE_SELECTORS` | comma list | (unset) | spire only: run-entry selectors, each exactly once: `k8s:ns:` equal to `WARDYN_K8S_NAMESPACE`, `k8s:sa:` equal to `WARDYN_K8S_SPIFFE_PROXY_SERVICE_ACCOUNT`, `k8s:pod-label:wardyn.component:proxy`, `k8s:pod-label:wardyn.run-id:{run_id}`. Anything else refuses boot. A second entry per run swaps the component for `mcp-proxy`. |
 | `WARDYN_POD_SERVICE_ACCOUNT` | string | (unset) | spire only: wardynd's own service account; never `default` or the proxy account. Its SPIRE admin entry must select on it. The chart sets it from the pod spec. |
 | `WARDYN_POD_MANAGED_BY` | string | (unset) | Set by the Helm chart from its pod's `app.kubernetes.io/managed-by` label, so `Helm`; no flag, and nothing else sets it. `wardynd -recovery-inventory` reports a Helm install only when it reads `Helm` here. |
 | `WARDYN_SECRET_STORE` | string | `pg` | secret store seam (flag `-secret-store`): `pg`, `vaultkv` or `azurekv`; store mode keeps each value in the organisation's external store. [Details](#wardyn_secret_store) |
@@ -1693,6 +1693,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - The bearer and the denylist are always checked; a certificate never admits a request on its own.
 - With it on, a run on an organization pool's remote-hosted runner is refused `internal_peer_required` at its proxy's first control-plane call, because that proxy has no run certificate. Estates with remote-hosted runners leave it off.
 - A run already running when the switch is turned on has a proxy with no run certificate, so it is refused the same way.
+- The proxy of an MCP server that starts from a command presents the run's certificate too, from the run's second SPIRE entry, and its five routes hold it to the same check.
 - Certificates are not revoked at the kill: a certificate lasts until it expires, and the denied run token is what stops the run.
 - A run's last upload after it ends also needs an unexpired certificate, so one sent more than the certificate lifetime (`x509_svid_ttl`) after the kill is refused.
 - The handshake is checked by unit tests in this release; it has not been run end to end on a cluster.
