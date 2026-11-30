@@ -5,14 +5,15 @@
 
 // Frames 2 to 4: the policy line, the banner on a row whose policy changed, and the 409 toast.
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import type { ApprovalKind, ApprovalRequest, MeCapabilities, RunDetail, SetupStatus } from "../../lib/types";
 import { makeApproval } from "../../../test/factories";
 import { SCENARIO_HARNESSES } from "../../lib/new-run-fixtures/scenarios/harnesses";
 import { HttpError } from "../../lib/api/core";
-import { APPROVAL_POLICY as P } from "./copy/approvals";
+import { APPROVAL_HOST_EXACT as E, APPROVAL_MCP_CALL, APPROVAL_POLICY as P } from "./copy/approvals";
+import { SECURITY_ONLY_REASON } from "./copy";
 import { ModelAccessProvider } from "./model-access-context";
 import { ApprovalCard, DecidedRow } from "../screens/approvals-cards";
 import { isApprovalPolicyChanged, PolicyChangedBanner, PolicyGate, PolicyStampLine, policyStale } from "./policy-changed-banner";
@@ -259,5 +260,198 @@ describe("the 409 toast on the Approvals screen", () => {
     expect(approveMock).toHaveBeenCalledWith("apr_exact", "approved", { scope: "once" });
     expect(toastError).toHaveBeenCalledWith(P.TOAST_CHANGED);
     await vi.waitFor(() => expect(listApprovalsMock.mock.calls.length).toBeGreaterThan(reads));
+  });
+});
+
+// The exact wire row the server sends for a stale row: policy_changed true and decidable false, for any viewer.
+const exactWire = (over: Partial<ApprovalRequest> = {}): ApprovalRequest =>
+  makeApproval({
+    id: "apr_exact",
+    run_id: "r1",
+    kind: "tool_call",
+    state: "PENDING",
+    requested_at: new Date(Date.now() - 12_000).toISOString(),
+    policy_generation: 3,
+    policy_digest: DIGEST,
+    requested_scope: {
+      host: "api.example.com",
+      method: "POST",
+      path: "/v1/items",
+      call_sha256: "a".repeat(64),
+      hold_seconds: 90,
+      exact: {
+        scheme: "https", port: 8443, instance: "5be14c09a7d2" + "0".repeat(20), query_sha256: "3".repeat(64), query_bytes: 214, media_type: "application/json",
+        content_type_sha256: "7".repeat(64), content_type_bytes: 31, content_encoding: "", body_sha256: "e".repeat(64), body_bytes: 1229,
+      },
+    },
+    ...over,
+  });
+
+describe("the live strip", () => {
+  beforeEach(() => {
+    listApprovalsMock.mockReset();
+    approveMock.mockReset();
+    toastError.mockReset();
+  });
+  const mountLive = (rows: ApprovalRequest[], securityOperator: boolean) => {
+    listApprovalsMock.mockResolvedValue(rows);
+    return render(
+      <OperatorProvider operator={securityOperator} securityOperator={securityOperator} principal="dana@acme.example">
+        <LiveApprovals runId="r1" hasWorkspace />
+      </OperatorProvider>,
+    );
+  };
+
+  it("a generic row carries its run stamp, its MCP stamp, or the unknown fallback", async () => {
+    mountLive(
+      [
+        row({ id: "g1", requested_scope: { host: "one.example.com" }, policy_generation: 3, policy_digest: DIGEST }),
+        row({ id: "g2", requested_scope: { host: "two.example.com", mcp_sandbox: "github" }, policy_mcp_server: "github", policy_digest: MCP_DIGEST }),
+        row({ id: "g3", requested_scope: { host: "three.example.com" } }),
+      ],
+      true,
+    );
+    await screen.findAllByTestId("live-approval-row");
+    fireEvent.click(await screen.findByTestId("live-approvals-show-all"));
+    const rows = await screen.findAllByTestId("live-approval-row");
+    expect(rows).toHaveLength(3);
+    const lines = rows.map((r) => within(r).getByTestId("policy-stamp").textContent);
+    expect(lines).toEqual([
+      "Assigned policy generation 3 (sha256 9f2c41ab07e3…)",
+      "Raised under the policy of MCP server github (sha256 51d0a8c43f9e…)",
+      "Policy at request time unknown",
+    ]);
+  });
+
+  it("a stale generic row keeps its stamp beside the banner, and the strip does not call it admin-only", async () => {
+    mountLive([row({ policy_generation: 3, policy_digest: DIGEST, policy_changed: true, decidable: false })], false);
+    const rowEl = await screen.findByTestId("live-approval-row");
+    expect(within(rowEl).getByTestId("policy-stamp")).toHaveTextContent("Assigned policy generation 3");
+    expect(within(rowEl).getByTestId("policy-changed-banner")).toBeInTheDocument();
+    expect(screen.queryByText(SECURITY_ONLY_REASON)).toBeNull();
+  });
+
+  it.each([
+    ["an admin", true],
+    ["an observer", false],
+  ])("a stale exact row with decidable false (%s): inert controls, the exact notes, and no role statement", async (_who, securityOperator) => {
+    mountLive([exactWire({ policy_changed: true, decidable: false })], securityOperator);
+    const card = await screen.findByTestId("host-call-card");
+    expect(within(card).getByTestId("policy-changed-banner")).toHaveTextContent(P.BANNER);
+    expect(within(card).getByRole("button", { name: E.APPROVE })).toBeDisabled();
+    expect(within(card).getByRole("button", { name: "Deny" })).toBeDisabled();
+    expect(card).toHaveTextContent(E.DENY_NOTE);
+    expect(card).not.toHaveTextContent(APPROVAL_MCP_CALL.CANNOT_DECIDE);
+    expect(screen.queryByText(SECURITY_ONLY_REASON)).toBeNull();
+  });
+
+  it("a current exact row with decidable false still says who can decide it", async () => {
+    mountLive([exactWire({ decidable: false })], false);
+    const card = await screen.findByTestId("host-call-card");
+    expect(card).toHaveTextContent(APPROVAL_MCP_CALL.CANNOT_DECIDE);
+  });
+});
+
+describe("a policy-closed 409 on the Approvals screen holds the row until a read lands", () => {
+  const later = <T,>() => {
+    let resolve!: (v: T) => void;
+    let reject!: (e: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  };
+  const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+  const mountScreen = () =>
+    render(
+      <OperatorProvider operator={false} securityOperator principal="admin@acme.example">
+        <MemoryRouter initialEntries={["/approvals"]}>
+          <ModelAccessProvider status={null} onRefresh={() => {}}>
+            <ApprovalsScreen />
+          </ModelAccessProvider>
+        </MemoryRouter>
+      </OperatorProvider>,
+    );
+  const noLiveButton = (name: string | RegExp) => {
+    for (const b of screen.queryAllByRole("button", { name })) expect(b).toBeDisabled();
+  };
+  const closed = () => new HttpError(409, "The run's policy changed.", "approval_policy_changed");
+
+  beforeEach(() => {
+    listApprovalsMock.mockReset();
+    approveMock.mockReset();
+    toastError.mockReset();
+  });
+
+  it("a delayed read keeps the card, off, until it lands", async () => {
+    const reads = [later<ApprovalRequest[]>()];
+    let n = 0;
+    listApprovalsMock.mockImplementation(async (state: unknown) => {
+      if (state !== "PENDING") return [];
+      n += 1;
+      return n === 1 ? [exactWire()] : reads[0].promise;
+    });
+    approveMock.mockRejectedValue(closed());
+    mountScreen();
+    await userEvent.click(await screen.findByRole("button", { name: E.APPROVE }));
+    await flush();
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(toastError).toHaveBeenCalledWith(P.TOAST_CHANGED);
+    expect(n).toBeGreaterThan(1);
+    noLiveButton(E.APPROVE);
+    noLiveButton("Deny");
+    // A second click while the read is out sends nothing.
+    for (const b of screen.queryAllByRole("button", { name: E.APPROVE })) await userEvent.click(b);
+    expect(approveMock).toHaveBeenCalledTimes(1);
+    await act(async () => reads[0].resolve([]));
+    await flush();
+    expect(screen.queryByTestId("host-call-card")).toBeNull();
+  });
+
+  it("a failed read keeps the original card, off, and sends no second decision", async () => {
+    let n = 0;
+    listApprovalsMock.mockImplementation(async (state: unknown) => {
+      if (state !== "PENDING") return [];
+      n += 1;
+      if (n === 1) return [exactWire()];
+      throw new Error("network");
+    });
+    approveMock.mockRejectedValue(closed());
+    mountScreen();
+    await userEvent.click(await screen.findByRole("button", { name: E.APPROVE }));
+    await flush();
+    await flush();
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("host-call-card")).toBeInTheDocument();
+    noLiveButton(E.APPROVE);
+    noLiveButton("Deny");
+    for (const b of screen.queryAllByRole("button", { name: E.APPROVE })) await userEvent.click(b);
+    expect(approveMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("through the reason dialog: one toast, the dialog closes, and the card stays off over a delayed read", async () => {
+    const hold = later<ApprovalRequest[]>();
+    const egress = row({ id: "e1", requested_scope: { host: "registry.npmjs.org" } });
+    let n = 0;
+    listApprovalsMock.mockImplementation(async (state: unknown) => {
+      if (state !== "PENDING") return [];
+      n += 1;
+      return n === 1 ? [egress] : hold.promise;
+    });
+    approveMock.mockRejectedValue(closed());
+    mountScreen();
+    fireEvent.click(await screen.findByRole("button", { name: /^approve$/i }));
+    await flush();
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: /^approve$/i }));
+    await flush();
+    expect(approveMock).toHaveBeenCalledTimes(1);
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(toastError).toHaveBeenCalledWith(P.TOAST_CHANGED);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    noLiveButton(/^approve$/i);
+    await act(async () => hold.resolve([]));
+    await flush();
+    expect(screen.queryByText("Reach registry.npmjs.org")).toBeNull();
   });
 });

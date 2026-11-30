@@ -689,7 +689,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
     if (err.reason === "not_a_decider") toast.error(DECIDERS_INBOX.TOAST_NOT_A_DECIDER, { description: err.message });
     else if (err.reason === "decision_scope_above_rule") toast.error(DECIDERS_INBOX.TOAST_SCOPE_ABOVE_RULE, { description: err.message });
     else if (err.reason === "deciders_unreadable") toast.error(DECIDERS_INBOX.TOAST_UNREADABLE, { description: DECIDERS_INBOX.TOAST_UNREADABLE_BODY });
-    else if (err.reason === "approval_policy_changed") { toast.error(APPROVAL_POLICY.TOAST_CHANGED); void fetchAllRef.current().catch(() => undefined); }
+    else if (err.reason === "approval_policy_changed") toast.error(APPROVAL_POLICY.TOAST_CHANGED);
     else return false;
     return true;
   };
@@ -702,13 +702,13 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
       .catch(() => undefined) // transient refresh failure: the decision itself already succeeded
       .then(() => holdUntilRead(id, list, after));
   };
-  // The server's 409 for a request that is no longer pending: someone else decided it, or it ended. The card on screen
+  // The server's 409 for a request no longer pending: someone else decided it, it ended, or its policy changed. The card on screen
   // is stale, so the lists are read again at once, and the caller waits for that read. The request then stays held
   // until a read of its list that began after the 409 has landed, or for READ_HOLD_MS (useReadHold), as after a
   // decision that went through: a read that fails frees nothing. Any other error answers false, and the caller frees
   // the request itself.
   const refreshIfDecided = async (id: string, err: unknown): Promise<boolean> => {
-    if (!isAlreadyDecided(err)) return false;
+    if (!isAlreadyDecided(err) && !(err instanceof HttpError && err.reason === "approval_policy_changed")) return false;
     const after = newestRead();
     onChanged?.();
     await fetchAllRef.current().catch(() => {
@@ -752,6 +752,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
         );
       }
       // The dialog is for a request that is decided, so it closes with the card, which stays held (refreshIfDecided).
+      if (err instanceof HttpError && err.reason === "approval_policy_changed") setPrompt((cur) => (cur?.id === id ? null : cur));
       if (await refreshIfDecided(id, err)) setPrompt((cur) => (cur?.id === id ? null : cur));
       else releaseDeciding(id);
       return false;
@@ -774,7 +775,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
       onChanged?.();
     } catch (err) {
       if (refusalToast(err)) {
-        releaseDeciding(id);
+        if (!(await refreshIfDecided(id, err))) releaseDeciding(id);
         return;
       }
       toast.error(approve ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED, {

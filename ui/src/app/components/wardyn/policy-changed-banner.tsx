@@ -79,7 +79,7 @@ export function PolicyChangedBanner({ item, className = "" }: { item: Stamped; c
     <div
       role="status"
       data-testid="policy-changed-banner"
-      className={`flex items-start gap-2.5 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2.5 text-[13px] leading-relaxed text-foreground ${className}`}
+      className={`flex items-start gap-2.5 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2.5 text-body leading-relaxed text-foreground ${className}`}
     >
       <CircleAlert className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
       <p>{C.BANNER}</p>

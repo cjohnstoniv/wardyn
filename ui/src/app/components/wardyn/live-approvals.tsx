@@ -84,7 +84,7 @@ export function stripCarries(a: ApprovalRequest): boolean {
 import { Chip, SectionLabel } from "./primitives";
 import { useSecurityOperator, usePrincipal } from "./operator-context";
 import { APPROVAL_ASKED, APPROVAL_POLICY } from "./copy/approvals";
-import { isApprovalPolicyChanged, PolicyChangedBanner, PolicyGate, policyStale } from "./policy-changed-banner";
+import { isApprovalPolicyChanged, PolicyChangedBanner, PolicyGate, PolicyStampLine, policyStale } from "./policy-changed-banner";
 import { useAgentName } from "./use-agent-name";
 import { attentionRank } from "./run-state-glyph";
 import {
@@ -418,6 +418,10 @@ export function LiveApprovals({
   // The server's per-row `decidable` (egress_host grant applied) leads; role+kind is only the guess for an
   // unstamped row. A 403 capability_egress_host still turns that row off, for a grant withdrawn since the list.
   const canDecide = (a: ApprovalRequest) => (a.decidable ?? canDecideApproval(securityOperator, a.kind, a)) && !adminOnly.has(a.id);
+  // The server sends decidable=false on a row whose policy changed, whoever the viewer is, so on such a row the flag says
+  // nothing about the viewer's role. The card is drawn as for anyone who could decide it, its controls inert under the
+  // banner, and says nothing about roles; only a refusal this strip has seen (adminOnly) turns the controls off.
+  const canDecideCard = (a: ApprovalRequest) => (policyStale(a) ? !adminOnly.has(a.id) : canDecide(a));
   // Checked at the moment of sending: the newest answer's row, the refusal map and the outstanding decisions, not the last render.
   const actableNow = (id: string, approve: boolean): boolean => {
     const r = latestRows.current.find((x) => x.id === id);
@@ -620,7 +624,7 @@ export function LiveApprovals({
             // decide it — with or without a `run` object in hand. Without
             // this, a run's own owner read "requires the admin role" on a row
             // their own card lets them decide, on the very same strip.
-            (a) => a.kind !== "credential_reauth" && !canDecide(a) && !isAdoCapabilityRequest(a),
+            (a) => a.kind !== "credential_reauth" && !policyStale(a) && !canDecide(a) && !isAdoCapabilityRequest(a),
           ) && (
           <span className="ml-auto text-meta font-normal normal-case text-muted-foreground">
             {SECURITY_ONLY_REASON}
@@ -686,7 +690,7 @@ export function LiveApprovals({
             <PolicyGate key={a.id} item={a}>
             <McpCallCard
               item={a}
-              canDecide={canDecide(a)}
+              canDecide={canDecideCard(a)}
               run={run}
               busy={busy === a.id ? busyAction : null}
               onApprove={() => decidePush(a, true)}
@@ -702,7 +706,7 @@ export function LiveApprovals({
             <HostCallCard
               key={a.id}
               item={a}
-              canDecide={canDecide(a)}
+              canDecide={canDecideCard(a)}
               run={run}
               busy={busy === a.id ? busyAction : null}
               onApprove={(scope) => decideAdo(a, true, scope ? [{ scope }] : [])}
@@ -837,6 +841,7 @@ export function LiveApprovals({
               />
             )}
             </div>
+            <PolicyStampLine item={a} className="basis-full pl-[22px]" />
             <PolicyChangedBanner item={a} className="basis-full" />
             {banner && (
               <div className="basis-full pl-[22px]" data-testid={`live-approval-banner-${a.id}`}>
