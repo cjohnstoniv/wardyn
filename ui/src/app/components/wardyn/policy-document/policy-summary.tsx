@@ -380,7 +380,8 @@ function summarize(
   ];
   if (hostRuleValues.length > 0) {
     network.push(row(HOST_RULES.label, hostRuleValues, "host_rules"));
-    const has = (effect: string) => (hostRules ?? []).some((s) => s.rules.some((r) => r.effect === effect));
+    // A struck-through (removed) line keeps its meaning too, so the effects come from the current and the removed sets.
+    const has = (effect: string) => [...(hostRules ?? []), ...removedSets].some((s) => s.rules.some((r) => r.effect === effect));
     meanings.push(
       { text: HOST_RULE_PATH_MEANING },
       ...(has("hold") ? [{ text: HOST_RULE_HOLD_MEANING }] : []),

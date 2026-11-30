@@ -707,6 +707,22 @@ describe("PolicySummary: the Host rules row", () => {
     expect(items[2]).toHaveTextContent("files.example.com: allows GET within /downloads. Any other request is refused.Removed at start");
   });
 
+  it.each([
+    ["a Hold rule changed to Approve each", "hold", "approve_each", true, true],
+    ["the last Approve each rule removed", "approve_each", "allow", false, true],
+  ])("keeps the meaning of a removed effect on a comparison: %s", (_n, was, now, hold, each) => {
+    const OLD = { rules: [{ host: "api.example.com", effect: was, methods: ["POST"] }] };
+    const NOW = { rules: [{ host: "api.example.com", effect: now, methods: ["POST"] }] };
+    const sets = [NOW] as never as import("../../../lib/types").HostRuleSet[];
+    const marks: PolicyChangeMarks = {
+      of: (field, entry) => (field === "host_rules" && entry === hostRuleSetKey(sets[0]) ? "added" : undefined),
+      removed: (field) => (field === "host_rules" ? [JSON.stringify(OLD)] : []),
+    };
+    render(<PolicySummary spec={withRules(sets)} marks={marks} />);
+    expect(screen.queryAllByText(HOLD_MEANING)).toHaveLength(hold ? 1 : 0);
+    expect(screen.queryAllByText(EACH_MEANING)).toHaveLength(each ? 1 : 0);
+  });
+
   it("a host whose words did not change in an edited set carries no mark and is not listed again as removed", () => {
     const FILES = { host: "files.example.com", effect: "allow", methods: ["GET"], paths: ["/downloads"] };
     const REG = { host: "registry.example.com", effect: "allow", methods: ["GET", "HEAD"] };
