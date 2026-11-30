@@ -47,7 +47,7 @@ To move the source to another location, stage a token for the new location and n
 
 ## Fetch rules
 
-- Every kind is fetched through the daemon's proxy, at most 256 KiB, within 10 seconds, with no redirect followed.
+- Every kind is fetched through the daemon's proxy, at most 256 KiB, within 10 seconds. An `https` or `azure_devops` fetch follows no redirect, and a `github` fetch follows one only within the GitHub API host.
 - For `https` and `azure_devops` sources behind an upstream proxy, the daemon host must still resolve the list host itself, or the fetch fails as `fetch_failed`.
 - For those two kinds, Wardyn sends the proxy's CONNECT to a checked IP address and verifies TLS against the list host name. The proxy must accept CONNECT to an IP address. One that refuses fails the fetch as `fetch_proxy_refused`. `github` sources use the GitHub App's own client.
 - An Azure DevOps clone URL often starts `https://org@dev.azure.com/`. Drop the `org@` user part from `repo`: a repository URL with a user name is refused.
