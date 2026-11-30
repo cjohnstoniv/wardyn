@@ -13,11 +13,13 @@ package k6_test
 // switch off, no place, no pool, no older server.
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/http"
@@ -284,14 +286,10 @@ func gkOldPod(t *testing.T, o *orgEnv) gkOldProc {
 // with the org's CA and the org's name verified: the Service has no NodePort. stop ends the forward.
 func gkForward(t *testing.T, o *orgEnv) (client *http.Client, stop func()) {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := l.Addr().String()
-	_, port, _ := net.SplitHostPort(addr)
-	_ = l.Close()
-	cmd := exec.Command("kubectl", "--kubeconfig", o.adminKC, "-n", o.orgNS, "port-forward", "--address", "127.0.0.1", "service/"+gkOldName, port+":8080")
+	// kubectl picks a free local port and names it on stdout, so no port is freed and then reused.
+	pr, pw := io.Pipe()
+	cmd := exec.Command("kubectl", "--kubeconfig", o.adminKC, "-n", o.orgNS, "port-forward", "--address", "127.0.0.1", "service/"+gkOldName, ":8080")
+	cmd.Stdout = pw
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start the port-forward: %v", err)
 	}
@@ -300,7 +298,30 @@ func gkForward(t *testing.T, o *orgEnv) (client *http.Client, stop func()) {
 		once.Do(func() {
 			_ = cmd.Process.Kill()
 			_ = cmd.Wait()
+			_ = pw.Close()
 		})
+	}
+	ports := make(chan string, 1)
+	go func() {
+		sc := bufio.NewScanner(pr)
+		for sc.Scan() {
+			rest, ok := strings.CutPrefix(sc.Text(), "Forwarding from 127.0.0.1:")
+			if p, _, cut := strings.Cut(rest, " "); ok && cut {
+				select {
+				case ports <- p:
+				default:
+				}
+			}
+		}
+		_, _ = io.Copy(io.Discard, pr)
+	}()
+	var addr string
+	select {
+	case p := <-ports:
+		addr = net.JoinHostPort("127.0.0.1", p)
+	case <-time.After(30 * time.Second):
+		stop()
+		t.Fatalf("the port-forward to service/%s never named its local port", gkOldName)
 	}
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(time.Second) {
 		if c, err := net.DialTimeout("tcp", addr, time.Second); err == nil {
