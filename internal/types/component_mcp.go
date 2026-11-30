@@ -243,12 +243,12 @@ func mcpSandboxSpecSetKnob(spec *RunPolicySpec) string {
 	return ""
 }
 
-// mcpSandboxNoHold refuses a host rule whose effect is hold.
+// mcpSandboxNoHold refuses a host rule whose effect is hold or approve_each.
 func mcpSandboxNoHold(field string, sets []HostRuleSet) error {
 	for i, set := range sets {
 		for j, r := range set.Rules {
-			if r.Effect == HostRuleHold {
-				return fmt.Errorf("%s.host_rules[%d].rules[%d].effect: hold is not allowed in an MCP sandbox's policy; use allow or deny", field, i, j)
+			if r.Effect == HostRuleHold || r.Effect == HostRuleApproveEach {
+				return fmt.Errorf("%s.host_rules[%d].rules[%d].effect: %s is not allowed in an MCP sandbox's policy; use allow or deny", field, i, j, r.Effect)
 			}
 		}
 	}

@@ -118,7 +118,7 @@ func TestValidateHostRuleSets(t *testing.T) {
 		sets []HostRuleSet
 		want string
 	}{
-		"unknown effect":  {with(func(r *HostRule) { r.Effect = "maybe" }), "effects: allow, deny, hold"},
+		"unknown effect":  {with(func(r *HostRule) { r.Effect = "maybe" }), "effects: allow, deny, hold, approve_each"},
 		"uppercase host":  {with(func(r *HostRule) { r.Host = "API.example.com" }), "lowercase"},
 		"wildcard host":   {with(func(r *HostRule) { r.Host = "*.example.com" }), "wildcard"},
 		"host with port":  {with(func(r *HostRule) { r.Host = "api.example.com:443" }), "no port"},
@@ -180,5 +180,43 @@ func TestEvalHostRulesRefusesACaseOnlyMatchOfADeny(t *testing.T) {
 		if d.Effect != tc.want || tc.normalForm != strings.Contains(d.Cause, "not in normal form") {
 			t.Errorf("%s %s = %+v, want %s (normal-form refusal %v)", tc.method, tc.path, d, tc.want, tc.normalForm)
 		}
+	}
+}
+
+// TestEvalHostRulesApproveEachRank: across sets a deny wins, then approve_each, then hold, else allow; an
+// effect this build does not know denies, with a cause naming its set and rule.
+func TestEvalHostRulesApproveEachRank(t *testing.T) {
+	set := func(e HostRuleEffect) HostRuleSet {
+		return HostRuleSet{Rules: []HostRule{{Host: "h.example", Effect: e}}}
+	}
+	for _, tc := range []struct {
+		name string
+		sets []HostRuleSet
+		want HostRuleEffect
+		set  int
+	}{
+		{"deny and approve_each", []HostRuleSet{set(HostRuleDeny), set(HostRuleApproveEach)}, HostRuleDeny, 0},
+		{"approve_each and deny", []HostRuleSet{set(HostRuleApproveEach), set(HostRuleDeny)}, HostRuleDeny, 1},
+		{"approve_each and hold", []HostRuleSet{set(HostRuleApproveEach), set(HostRuleHold)}, HostRuleApproveEach, 0},
+		{"hold and approve_each", []HostRuleSet{set(HostRuleHold), set(HostRuleApproveEach)}, HostRuleApproveEach, 1},
+		{"hold and allow", []HostRuleSet{set(HostRuleHold), set(HostRuleAllow)}, HostRuleHold, 0},
+		{"allow", []HostRuleSet{set(HostRuleAllow)}, HostRuleAllow, -1},
+		{"approve_each alone", []HostRuleSet{set(HostRuleApproveEach)}, HostRuleApproveEach, 0},
+		{"unknown", []HostRuleSet{set("maybe")}, HostRuleDeny, 0},
+		{"unknown after allow", []HostRuleSet{set(HostRuleAllow), set("maybe")}, HostRuleDeny, 1},
+	} {
+		d := EvalHostRules(tc.sets, "h.example", "GET", "/x")
+		if d.Effect != tc.want || d.Set != tc.set {
+			t.Errorf("%s: %+v, want %s from set %d", tc.name, d, tc.want, tc.set)
+		}
+		if tc.name == "unknown" && d.Cause != "rule set 0 rule 0 has an effect this build does not know" {
+			t.Errorf("unknown effect cause = %q", d.Cause)
+		}
+	}
+	if d := EvalHostRules([]HostRuleSet{set(HostRuleApproveEach)}, "other.example", "GET", "/x"); d.Effect != HostRuleAllow || d.Named {
+		t.Errorf("a set that names no such host: %+v, want allow, unnamed", d)
+	}
+	if err := ValidateHostRuleSets([]HostRuleSet{set(HostRuleApproveEach)}); err != nil {
+		t.Errorf("an approve_each rule was refused: %v", err)
 	}
 }
