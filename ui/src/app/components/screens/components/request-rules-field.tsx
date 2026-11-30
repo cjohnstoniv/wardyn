@@ -41,7 +41,7 @@ export const REQUEST_RULES = {
   PATHS: "Paths",
   PATHS_PLACEHOLDER: "Any path",
   APPROVE_EACH_HINT: "A matching request needs a person's approval before this proxy can send it. Each approval permits at most one matching request. Each attempt waits up to 90 seconds. A query or body over 1 MiB is refused before review.",
-  HOLD_HINT: "Hold waits for a person to decide, and their answer stands for the rest of the run. Refused if nobody decides in time.",
+  HOLD_HINT: "Hold waits for a person to decide, once or for the run. A run decision applies to that host, method and path in this proxy instance. Refused if nobody decides in time.",
   HOST_OF: (n: number) => `Host for rule ${n}`,
   EFFECT_OF: (n: number) => `Effect for rule ${n}`,
   METHODS_OF: (n: number) => `Methods for rule ${n}`,

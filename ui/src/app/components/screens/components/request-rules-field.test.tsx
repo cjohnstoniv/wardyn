@@ -92,6 +92,10 @@ describe("RequestRulesField: switch on", () => {
     expect(screen.queryByText(T.EMPTY)).toBeNull();
   });
 
+  it("says a Hold decision is once or for the run, in this proxy instance", () => {
+    expect(T.HOLD_HINT).toBe("Hold waits for a person to decide, once or for the run. A run decision applies to that host, method and path in this proxy instance. Refused if nobody decides in time.");
+  });
+
   it("offers every effect in the union and shows a saved approve_each rule with that choice selected", () => {
     const wire = /export type HostRuleEffect =([^;]+);/.exec(readFileSync(resolve(__dirname, "../../../lib/types/policy.ts"), "utf8"))?.[1] ?? "";
     const members = [...wire.matchAll(/"([a-z_]+)"/g)].map((m) => m[1]);
