@@ -163,7 +163,7 @@ func apRead(t *testing.T, ctx context.Context, pg store.PG, id uuid.UUID) types.
 	return ap
 }
 
-// TestPG_ApprovalPolicyCurrentTable: approval_policy_current over the design's value list (P1), run and MCP rows
+// TestPG_ApprovalPolicyCurrentTable: approval_policy_current over its value list, run and MCP rows
 // and the exempt kinds.
 func TestPG_ApprovalPolicyCurrentTable(t *testing.T) {
 	pool := runsPGPool(t)
@@ -254,7 +254,7 @@ func TestPG_ApprovalPolicyParityWithGo(t *testing.T) {
 	}
 }
 
-// TestPG_ApprovalPolicyFenceFiresOnlyOnADecision (P1t): on a stale row the fence refuses PENDING to APPROVED or
+// TestPG_ApprovalPolicyFenceFiresOnlyOnADecision: on a stale row the fence refuses PENDING to APPROVED or
 // DENIED (WA001, the row stays PENDING) and lets every other write pass: the sweep's EXPIRED, a CANCELLED, a
 // rejoin stamp, and APPROVED to APPROVED (a takeover's holder change).
 func TestPG_ApprovalPolicyFenceFiresOnlyOnADecision(t *testing.T) {
@@ -296,10 +296,10 @@ func TestPG_ApprovalPolicyFenceFiresOnlyOnADecision(t *testing.T) {
 	}
 }
 
-// TestPG_ApprovalRaiseGateRunProxy (P2g, the run's proxy): the gate over P2's rows, each a run of its own, in both
+// TestPG_ApprovalRaiseGateRunProxy: the gate over every generations-and-start case, each a run of its own, in both
 // of its modes: the plain read (ApprovalPolicyStamp) and the locked one inside CreateApproval. A row that passes
 // stamps the current generation and its digest; one that does not is ErrApprovalPolicyUnknown, and nothing is
-// written. The rows that differ under decision 9 read types.StampAssignedUnconfirmed.
+// written. The two rows with no confirmed start read types.StampAssignedUnconfirmed.
 func TestPG_ApprovalRaiseGateRunProxy(t *testing.T) {
 	pool := runsPGPool(t)
 	ctx := context.Background()
@@ -308,7 +308,7 @@ func TestPG_ApprovalRaiseGateRunProxy(t *testing.T) {
 	edit3 := []string{"1:T1", "2:T2", "3:edit-a"}
 	split4 := []string{"1:T1", "2:T2", "3:edit-a,T2", "4:T4"}
 	split4a := []string{"1:T1", "2:T2", "3:edit-a,T2", "4:T4!"}
-	unconfirmed := types.StampAssignedUnconfirmed // decision 9: (ii) true stamps the one assigned generation
+	unconfirmed := types.StampAssignedUnconfirmed // true stamps the one assigned generation; false refuses
 	for _, r := range []struct {
 		name   string
 		gens   []string
@@ -369,9 +369,9 @@ func TestPG_ApprovalRaiseGateRunProxy(t *testing.T) {
 	}
 }
 
-// TestPG_ApprovalRaiseGateMCP (P2g, an MCP server's proxy): the MCP arm stamps (0, digest, key) only when every row
+// TestPG_ApprovalRaiseGateMCP: the MCP arm stamps (0, digest, key) only when every row
 // of the key is ready with a digest and the presenting token is its current one. Each run also has a confirmed
-// one-generation start, so the run's own arm passes for the very same token: the answer is the MCP arm's (D1).
+// one-generation start, so the run's own arm passes for the very same token: the answer is the MCP arm's.
 func TestPG_ApprovalRaiseGateMCP(t *testing.T) {
 	pool := runsPGPool(t)
 	ctx := context.Background()
@@ -411,7 +411,7 @@ func TestPG_ApprovalRaiseGateMCP(t *testing.T) {
 	}
 }
 
-// TestPG_ApprovalRaiseGateAttribution (P2g): a bound raise needs this run's token or an MCP key with a token;
+// TestPG_ApprovalRaiseGateAttribution: a bound raise needs this run's token or an MCP key with a token;
 // another run's token, no token, or a key with no token is refused for every bound kind on a run whose own proxy
 // would pass. The exempt kinds stamp nothing under any context, a pending start included, and are never refused.
 func TestPG_ApprovalRaiseGateAttribution(t *testing.T) {
@@ -451,7 +451,7 @@ func TestPG_ApprovalRaiseGateAttribution(t *testing.T) {
 	}
 }
 
-// TestPG_ApprovalRaiseGateRefusesTheOutgoingProxy (P2g, N1): after a confirmed revive the outgoing proxy (T1)
+// TestPG_ApprovalRaiseGateRefusesTheOutgoingProxy: after a confirmed revive the outgoing proxy (T1)
 // raises the scope the new proxy (T2) already has pending. It fails the gate in every mode: no stamp, no join (the
 // new row's last_rejoined_at stays unset) and no insert.
 func TestPG_ApprovalRaiseGateRefusesTheOutgoingProxy(t *testing.T) {
@@ -481,7 +481,7 @@ func TestPG_ApprovalRaiseGateRefusesTheOutgoingProxy(t *testing.T) {
 	}
 }
 
-// TestPG_ApprovalPollRejoinOwnRows (P3): for a raiser that passes the gate, its own PENDING current row stays open
+// TestPG_ApprovalPollRejoinOwnRows: for a raiser that passes the gate, its own PENDING current row stays open
 // on a poll and is joined on a rejoin; its own stale row closes on a poll and on a rejoin (with the refusal), once;
 // its own decided row is returned to the poll as it is and never joined.
 func TestPG_ApprovalPollRejoinOwnRows(t *testing.T) {
@@ -536,7 +536,7 @@ func TestPG_ApprovalPollRejoinOwnRows(t *testing.T) {
 	}
 }
 
-// TestPG_ApprovalPollRejoinRefusedAndExempt (P3): a raiser that fails the gate gets ErrApprovalPolicyUnknown from
+// TestPG_ApprovalPollRejoinRefusedAndExempt: a raiser that fails the gate gets ErrApprovalPolicyUnknown from
 // the plain read, the poll's close and the rejoin, and the row stays open; a poll whose plain read passed and whose
 // locked read then fails (a revive in between) is refused too. An exempt row is today's: current whatever the run's
 // generations, joined and decided with no token.
@@ -604,7 +604,7 @@ func TestPG_ApprovalPollRejoinRefusedAndExempt(t *testing.T) {
 	}
 }
 
-// TestPG_ApprovalPollRejoinAnotherSubjectsStampedRow (P3): a stamped row is closed and joined only by its own
+// TestPG_ApprovalPollRejoinAnotherSubjectsStampedRow: a stamped row is closed and joined only by its own
 // subject. The run's proxy leaves a stale MCP-stamped row alone, and the MCP server's proxy a stale run-stamped
 // row, though each passes the gate; each row's own subject then closes it, once.
 func TestPG_ApprovalPollRejoinAnotherSubjectsStampedRow(t *testing.T) {
@@ -646,7 +646,7 @@ func TestPG_ApprovalPollRejoinAnotherSubjectsStampedRow(t *testing.T) {
 	}
 }
 
-// TestPG_ApprovalTwoGenerationsPendingCoexist (P4 and the index): a (1, d1) row made stale by an in-place edit and
+// TestPG_ApprovalTwoGenerationsPendingCoexist: a (1, d1) row made stale by an in-place edit and
 // the same proxy's fresh raise of the same scope under (2, d2) are two PENDING rows; the index admits both, the new
 // one is current and joins, and the old one reads policy_changed.
 func TestPG_ApprovalTwoGenerationsPendingCoexist(t *testing.T) {
@@ -774,7 +774,7 @@ func TestPG_ApprovalOldWriterIsFenced(t *testing.T) {
 	}
 }
 
-// TestPG_ApprovalDecideWithoutClaimsClosesStaleRows (P8, store half): a decision with no run claims and no MCP key
+// TestPG_ApprovalDecideWithoutClaimsClosesStaleRows: a decision with no run claims and no MCP key
 // in its context (a person, the admin token, an approval rule) on a stale run row and on an MCP row whose sandbox
 // took a new digest returns the CANCELLED row and the refusal: the run's generations, or the sandbox's digest and
 // key. Each row closes once; a second decision finds it decided.

@@ -230,7 +230,7 @@ func TestPG_ApprovalMCPDigestWriteWaitsForADecide(t *testing.T) {
 	}
 }
 
-// TestPG_ApprovalFenceTakesTheSubjectLock (P1t): the fence itself takes the subject's share lock. A bare UPDATE of
+// TestPG_ApprovalFenceTakesTheSubjectLock: the fence itself takes the subject's share lock. A bare UPDATE of
 // a current row to APPROVED, with no lock of its own, waits behind a writer holding the run row (a run-proxy row)
 // or the server's sandbox rows (an MCP row), and lands once that writer commits.
 func TestPG_ApprovalFenceTakesTheSubjectLock(t *testing.T) {
@@ -281,7 +281,7 @@ func apFenceWaitsBehind(t *testing.T, ctx context.Context, pool *pgxpool.Pool, n
 	}
 }
 
-// TestPG_ApprovalAbandonBeforeTheCloseLeavesItOpen (P3): an abandon holding the run row makes a stale (1, d1) row
+// TestPG_ApprovalAbandonBeforeTheCloseLeavesItOpen: an abandon holding the run row makes a stale (1, d1) row
 // current again; the raiser's poll waits for it, and its close then finds the row current and leaves it open. A
 // decision after it lands.
 func TestPG_ApprovalAbandonBeforeTheCloseLeavesItOpen(t *testing.T) {
@@ -340,7 +340,7 @@ func apRaceN(n int, f func(i int)) {
 	wg.Wait()
 }
 
-// TestPG_ApprovalConcurrentRaisesOneStamp (P4): two raises of one scope under one stamp, racing, write one row:
+// TestPG_ApprovalConcurrentRaisesOneStamp: two raises of one scope under one stamp, racing, write one row:
 // the other meets the PENDING index (23505, ErrDuplicatePending).
 func TestPG_ApprovalConcurrentRaisesOneStamp(t *testing.T) {
 	pool := runsPGPool(t)
@@ -365,7 +365,7 @@ func TestPG_ApprovalConcurrentRaisesOneStamp(t *testing.T) {
 	}
 }
 
-// TestPG_ApprovalConcurrentRaisesAcrossSubjects (P4, the index): the run's proxy and two MCP servers whose digests
+// TestPG_ApprovalConcurrentRaisesAcrossSubjects: the run's proxy and two MCP servers whose digests
 // all equal d1 raise identical scope bytes at once. The stamps differ in generation or key, so every raise writes
 // its own row and none meets the index.
 func TestPG_ApprovalConcurrentRaisesAcrossSubjects(t *testing.T) {
@@ -392,7 +392,7 @@ func TestPG_ApprovalConcurrentRaisesAcrossSubjects(t *testing.T) {
 	}
 }
 
-// TestPG_ApprovalRacingStaleDecides (P8): two decisions with no run claims race on one stale row. One returns the
+// TestPG_ApprovalRacingStaleDecides: two decisions with no run claims race on one stale row. One returns the
 // CANCELLED row with the refusal, the other ErrAlreadyDecided, and the row closes once.
 func TestPG_ApprovalRacingStaleDecides(t *testing.T) {
 	pool := runsPGPool(t)
@@ -424,7 +424,7 @@ func TestPG_ApprovalRacingStaleDecides(t *testing.T) {
 	}
 }
 
-// TestPG_ApprovalExemptRaiseTakesNoLock (P2g): with the run row held FOR NO KEY UPDATE (which an insert's foreign
+// TestPG_ApprovalExemptRaiseTakesNoLock: with the run row held FOR NO KEY UPDATE (which an insert's foreign
 // key check does not wait on, and a share lock does), an exempt raise lands at once, unstamped, on a run whose start
 // is pending. A bound raise on the same run queues behind the holder, then is refused.
 func TestPG_ApprovalExemptRaiseTakesNoLock(t *testing.T) {
