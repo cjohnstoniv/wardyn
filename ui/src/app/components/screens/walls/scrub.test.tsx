@@ -8,7 +8,7 @@
 // panel until Back to live.
 
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunWalls, WallsAnyCounters, WallsCounters, WallsFrame, WallsRunItem, WallsUnitCounters } from "../../../lib/api/walls-view";
 import { clockTime } from "../../../lib/format";
 import { aheadByHours } from "../../../lib/test-clock";
@@ -16,7 +16,7 @@ import { WALLS_POLISH as P } from "../../wardyn/copy/walls-polish";
 import { WALLS_VIEW as C } from "../../wardyn/copy/walls-view";
 import { CountersPanel } from "./hud";
 import { buildRunModel, buildUnitRunModel, withBase, type Projection, type RunScene } from "./walls-model";
-import { BEAT_RING_MAX, beatRing, recordBeat } from "./walls-store";
+import { BEAT_RING_MAX, BEAT_WINDOW_MS, beatRing, recordBeat } from "./walls-store";
 
 const RUN = "r1";
 
@@ -91,6 +91,12 @@ const slider = () => screen.getByRole("slider", { name: P.scrubLabel });
 const column = (s: number) => document.querySelector(`[data-beat="${at(s)}"]`) as HTMLElement;
 const countOf = (key: string) => document.querySelector(`li[data-traffic="${key}"]`)?.lastChild?.textContent ?? "";
 
+// The scrub reads the ring against the clock, so the clock sits at the frames' own time.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(at(0));
+});
+
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
@@ -110,6 +116,7 @@ describe("the run view's scrub", () => {
     expect(beatRing(RUN, "security")[BEAT_RING_MAX - 1].counters?.allowed).toBe(7);
 
     vi.useFakeTimers();
+    vi.setSystemTime(at(0));
     fill([frame(0, fullCounters())]);
     render(<CountersPanel scene={securityScene()} />);
     expect(document.querySelectorAll("[data-beat]")).toHaveLength(1);
@@ -117,6 +124,37 @@ describe("the run view's scrub", () => {
     expect(document.querySelectorAll("[data-beat]")).toHaveLength(1);
     act(() => void vi.advanceTimersByTime(1000));
     expect(document.querySelectorAll("[data-beat]")).toHaveLength(2);
+  });
+
+  it("the scrub offers only the last 15 minutes, after a gap in the stream too", () => {
+    const min = (m: number) => m * 60;
+    // A run reopened an hour later: the old beats go with the first new one, on the write path.
+    fill([0, 1, 2, 3, 4, 5].map((s) => frame(s, fullCounters())));
+    recordBeat(RUN, "security", frame(min(61), fullCounters()));
+    expect(beatRing(RUN, "security").map((b) => b.t)).toEqual([at(min(61))]);
+    vi.setSystemTime(at(min(61)));
+    render(<CountersPanel scene={securityScene()} />);
+    expect(document.querySelectorAll("[data-beat]")).toHaveLength(1);
+    expect(column(min(61))).toBeTruthy();
+    expect(column(5)).toBeNull();
+    expect((slider() as HTMLInputElement).max).toBe("0");
+    cleanup();
+
+    // Beats across 14 minutes are all kept.
+    fill([0, 1, 2, min(7), min(14)].map((s) => frame(s, fullCounters())));
+    expect(beatRing(RUN, "security")).toHaveLength(5);
+    // The edge: a beat exactly the window old stays, one a second older goes.
+    const w = BEAT_WINDOW_MS / 1000;
+    fill([0, 1, w].map((s) => frame(s, fullCounters())));
+    expect(beatRing(RUN, "security")).toHaveLength(3);
+    fill([0, 1, w + 1].map((s) => frame(s, fullCounters())));
+    expect(beatRing(RUN, "security").map((b) => b.t)).toEqual([at(1), at(w + 1)]);
+
+    // The read path: the stream goes quiet, the clock moves on, and the beats that aged out are gone with no new frame.
+    fill([0, 1, min(10)].map((s) => frame(s, fullCounters())));
+    expect(beatRing(RUN, "security")).toHaveLength(3);
+    expect(beatRing(RUN, "security", Date.parse(at(min(16)))).map((b) => b.t)).toEqual([at(min(10))]);
+    expect(beatRing(RUN, "security", Date.parse(at(min(26)))).map((b) => b.t)).toEqual([]);
   });
 
   it("a beat with late rows draws a striped tick", () => {

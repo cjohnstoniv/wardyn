@@ -6,6 +6,9 @@
 // The Walls view's polish strings: the keys strip, the keys and legend help, the Ultra quality and the run view's scrub. The rest of the view's words live in
 // walls-view.ts and walls-citadel.ts.
 
+/** How far back the run view's scrub reaches, in minutes. The store keeps no older beat, and the label says it. */
+export const SCRUB_WINDOW_MIN = 15;
+
 export const WALLS_POLISH = {
   keysHome: "home",
   keysBack: "back",
@@ -21,5 +24,5 @@ export const WALLS_POLISH = {
   qualityUltra: "Ultra",
   scrubPausedAt: (time: string) => `Paused at ${time}`,
   scrubBackToLive: "Back to live",
-  scrubLabel: "Pick a moment in the last 15 minutes",
+  scrubLabel: `Pick a moment in the last ${SCRUB_WINDOW_MIN} minutes`,
 } as const;

@@ -55,9 +55,9 @@ export interface ScrubProps {
 export function Scrub({ scene, picked, onPick }: ScrubProps) {
   const runId = scene.run.id;
   const projection = scene.projection;
-  const [beats, setBeats] = React.useState(() => [...beatRing(runId, projection)]);
+  const [beats, setBeats] = React.useState(() => [...beatRing(runId, projection, Date.now())]);
   React.useEffect(() => {
-    const timer = window.setInterval(() => setBeats([...beatRing(runId, projection)]), READ_MS);
+    const timer = window.setInterval(() => setBeats([...beatRing(runId, projection, Date.now())]), READ_MS);
     return () => window.clearInterval(timer);
   }, [runId, projection]);
   const last = Math.max(0, beats.length - 1);
