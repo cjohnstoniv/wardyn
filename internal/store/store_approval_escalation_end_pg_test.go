@@ -191,7 +191,158 @@ func assertSentAsCommitted(t *testing.T, pool *pgxpool.Pool, got []types.AuditEv
 }
 
 // TestPG_EndPolicyStaleEscalation_RefusalsWriteAndEmitNothing: a gate refusal and an event that fails before the
-// database leave the row open, write no cancel row and send nothing to the SIEM. The failure inside audit_append is
+// database leave the row open, write no cancel row and send nothing to the SIEM. The failure inside the audit
+// insert is TestPG_EndPolicyStaleEscalation_AuditAppendFailureRollsBack.
+func TestPG_EndPolicyStaleEscalation_RefusalsWriteAndEmitNothing(t *testing.T) {
+	pool := runsPGPool(t)
+	for name, c := range map[string]struct {
+		ctx func(*escRun) context.Context
+		ev  func(types.ApprovalRequest) types.AuditEvent
+		is  error
+	}{
+		"gate refusal": {
+			ctx: func(*escRun) context.Context { return context.Background() },
+			ev:  approval.PolicyCancelEvent, is: types.ErrApprovalPolicyUnknown,
+		},
+		"an event that cannot be serialised": {
+			ctx: func(r *escRun) context.Context { return r.ctx },
+			ev: func(ap types.ApprovalRequest) types.AuditEvent {
+				ev := approval.PolicyCancelEvent(ap)
+				ev.Data = json.RawMessage(`{`) // not JSON: the append fails after the UPDATE, so the end rolls back
+				return ev
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, ap := escCase{scope: types.ScopeRun, stale: true}.seed(t, pool)
+			sink := &captureSink{}
+			pg := r.pg
+			pg.SIEM = sink
+			ended, err := pg.EndPolicyStaleEscalation(c.ctx(r), ap.ID, r.runID, c.ev(ap))
+			if ended || err == nil || (c.is != nil && !errors.Is(err, c.is)) {
+				t.Fatalf("EndPolicyStaleEscalation = (%v, %v), want (false, an error matching %v)", ended, err, c.is)
+			}
+			after := apRead(t, context.Background(), pg, ap.ID)
+			if after.State != types.ApprovalApproved || r.cancelRows(t, ap.ID) != 0 || len(sink.take()) != 0 {
+				t.Fatalf("a refused end changed the row or emitted: state %s", after.State)
+			}
+		})
+	}
+}
+
+// TestPG_EndPolicyStaleEscalation_AbandonOrder: an abandon of generation 2 that holds the run row first makes the row
+// current again, so the end waits, then answers (false, nil) and writes nothing; an end that commits first stays
+// ended through a later abandon.
+func TestPG_EndPolicyStaleEscalation_AbandonOrder(t *testing.T) {
+	pool := runsPGPool(t)
+	ctx := context.Background()
+
+	t.Run("abandon before end", func(t *testing.T) {
+		r, ap := escCase{scope: types.ScopeRun, stale: true}.seed(t, pool)
+		st, _, err := r.pg.RunPolicyState(ctx, r.runID)
+		if err != nil {
+			t.Fatalf("read the run's state: %v", err)
+		}
+		abandoned := st.Abandon(2)
+		out, _ := json.Marshal(abandoned.Generations)
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM agent_runs WHERE id = $1 FOR UPDATE`, r.runID); err != nil {
+			t.Fatalf("lock the run row: %v", err)
+		}
+		var ended bool
+		var eerr error
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			ended, eerr = r.pg.EndPolicyStaleEscalation(r.ctx, ap.ID, r.runID, approval.PolicyCancelEvent(ap))
+		}()
+		apAwaitBlocked(t, ctx, tx, done, "the end")
+		if _, err := tx.Exec(ctx, `UPDATE agent_runs SET policy_digest = $2, policy_generations = $3 WHERE id = $1`,
+			r.runID, abandoned.Digest, out); err != nil {
+			t.Fatalf("abandon generation 2: %v", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit the abandon: %v", err)
+		}
+		<-done
+		// Generation 1 is current again and T1's lineage is its own, so the gate names (1, d1): the row is current.
+		if eerr != nil || ended {
+			t.Fatalf("the end after the abandon = (%v, %v), want (false, nil)", ended, eerr)
+		}
+		if after := apRead(t, ctx, r.pg, ap.ID); after.State != types.ApprovalApproved || r.cancelRows(t, ap.ID) != 0 {
+			t.Fatalf("the row after the abandon: %s with %d cancel rows, want APPROVED with 0", after.State, r.cancelRows(t, ap.ID))
+		}
+	})
+
+	t.Run("end before abandon", func(t *testing.T) {
+		r, ap := escCase{scope: types.ScopeRun, stale: true}.seed(t, pool)
+		if ended, err := r.pg.EndPolicyStaleEscalation(r.ctx, ap.ID, r.runID, approval.PolicyCancelEvent(ap)); err != nil || !ended {
+			t.Fatalf("the end = (%v, %v), want (true, nil)", ended, err)
+		}
+		if err := r.pg.AbandonRunPolicyGeneration(ctx, r.runID, 2, nil); err != nil {
+			t.Fatalf("abandon: %v", err)
+		}
+		if after := apRead(t, ctx, r.pg, ap.ID); after.State != types.ApprovalCancelled || r.cancelRows(t, ap.ID) != 1 {
+			t.Fatalf("after the abandon: %s with %d cancel rows, want CANCELLED with 1", after.State, r.cancelRows(t, ap.ID))
+		}
+	})
+}
+
+// TestPG_SpendApprovalOnce_ValueTable is F4-P5: a `once` row is spent only by its own run's raiser, on the policy
+// in force, for its own subject; a refused gate is an error and writes nothing.
+func TestPG_SpendApprovalOnce_ValueTable(t *testing.T) {
+	pool := runsPGPool(t)
+	ctx := context.Background()
+	for _, c := range []escCase{
+		{name: "once unspent, current", scope: types.ScopeOnce, want: true},
+		{name: "once unspent, stale", scope: types.ScopeOnce, stale: true},
+		{name: "once unspent, another key", scope: types.ScopeOnce, otherKey: true},
+		{name: "once spent", scope: types.ScopeOnce, minted: "jti-x"},
+		{name: "run scope", scope: types.ScopeRun},
+		{name: "empty scope", scope: ""},
+		{name: "no grant", scope: types.ScopeOnce, noGrant: true},
+		{name: "pending", state: types.ApprovalPending},
+		{name: "file_download", kind: types.ApprovalFileDownload, scope: types.ScopeOnce, noGrant: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, ap := c.seed(t, pool)
+			spent, err := r.pg.SpendApprovalOnce(r.ctx, ap.ID, r.runID, "jti-new")
+			if err != nil || spent != c.want {
+				t.Fatalf("SpendApprovalOnce = (%v, %v), want (%v, nil)", spent, err, c.want)
+			}
+			want := c.minted
+			if c.want {
+				want = "jti-new"
+			}
+			if got := apRead(t, ctx, r.pg, ap.ID); got.MintedJTI != want {
+				t.Fatalf("minted_jti = %q, want %q", got.MintedJTI, want)
+			}
+		})
+	}
+
+	t.Run("another run's id", func(t *testing.T) {
+		r, ap := escCase{scope: types.ScopeOnce}.seed(t, pool)
+		other := newEscRun(t, pool)
+		if spent, err := r.pg.SpendApprovalOnce(other.ctx, ap.ID, other.runID, "jti-new"); err != nil || spent {
+			t.Fatalf("another run's spend = (%v, %v), want (false, nil)", spent, err)
+		}
+	})
+	t.Run("gate refusal", func(t *testing.T) {
+		r, ap := escCase{scope: types.ScopeOnce}.seed(t, pool)
+		spent, err := r.pg.SpendApprovalOnce(ctx, ap.ID, r.runID, "jti-new")
+		if spent || !errors.Is(err, types.ErrApprovalPolicyUnknown) {
+			t.Fatalf("a spend with no run token = (%v, %v), want (false, ErrApprovalPolicyUnknown)", spent, err)
+		}
+		if got := apRead(t, ctx, r.pg, ap.ID); got.MintedJTI != "" {
+			t.Fatalf("a refused spend wrote minted_jti %q", got.MintedJTI)
+		}
+	})
+}
+
 // TestPG_EndPolicyStaleEscalation_AuditAppendFailureRollsBack: a valid, serialisable event that the insert inside
 // audit_append refuses, an actor type outside audit_events_actor_type_check (SQLSTATE 23514), rolls the end back: the
 // row is still APPROVED, no approval.cancel row exists and the SIEM got nothing.
