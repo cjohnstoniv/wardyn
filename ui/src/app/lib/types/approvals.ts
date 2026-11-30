@@ -69,6 +69,13 @@ export interface ApprovalRequest {
   decided_at?: string;
   decided_by?: string;
   minted_jti?: string;
+  // The policy the approval was raised under (internal/types/types.go ApprovalRequest). policy_generation and
+  // policy_digest name the run's proxy policy; policy_mcp_server is set instead for an MCP server's. All three
+  // are absent on a kind no proxy policy judges. policy_changed is true on a PENDING row whose policy has changed.
+  policy_generation?: number;
+  policy_digest?: string;
+  policy_mcp_server?: string;
+  policy_changed?: boolean;
   reason?: string;
   // The two fields below are named `decision_*` ON THE WIRE deliberately —
   // NOT `scope`/`expires_at` — because `scope` would collide with
