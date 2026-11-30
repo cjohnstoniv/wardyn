@@ -2,7 +2,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- An approval raised by a run's proxy or an MCP server's proxy names the policy it was raised under, so a
--- decision made after that policy changed can be refused instead of applied to bytes the reviewer never saw.
+-- decision made after that policy changed can be refused instead of applied to bytes the person deciding never saw.
 -- This migration adds the stamp (policy_generation and policy_digest for the run's proxy, policy_mcp_server
 -- for an MCP server's) and the two functions that judge it. Nothing reads or writes them yet: every
 -- existing row keeps generation 0, digest '' and no server, and no trigger or index depends on them.
