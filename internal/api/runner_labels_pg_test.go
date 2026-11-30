@@ -11,6 +11,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/placement"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -122,6 +124,10 @@ func TestRunnerLabels_Route_PG(t *testing.T) {
 	}
 	if code, got := e.putLabels(e.alice, revoked, body); code != http.StatusNotFound || !strings.Contains(got, "runner_not_found") {
 		t.Fatalf("labels on a revoked runner = %d %s, want 404 runner_not_found", code, got)
+	}
+	// The store write holds its own condition, so a revoke between the route's check and the write still refuses.
+	if _, err := e.pg.SetRunnerLabels(context.Background(), revoked, types.RunnerLabelsOperator, map[string]string{"cluster": "east"}, "sub-person", time.Now().UTC()); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("operator labels written on a revoked runner: err = %v, want store.ErrNotFound", err)
 	}
 	lapsed := e.registerWith(e.mintOrg(e.alice).Token)
 	if _, err := e.pool.Exec(context.Background(), `UPDATE runners SET created_at = $2 WHERE id = $1`, lapsed, time.Now().Add(-types.RunnerUnclaimedTTL-time.Hour)); err != nil {

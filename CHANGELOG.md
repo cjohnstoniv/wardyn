@@ -187,7 +187,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   migration has run. Until then the `/governance/list-sources` routes fail, `GET /governance` answers 500, a warning is
   logged each minute, and the `wardyn_egress_list_sources_failing` gauge is absent.
 - Set the runner chart's `labels` only after the control plane runs this release: an older one refuses the registration.
-- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0452_runner_labels` grants `SELECT, INSERT, UPDATE, DELETE` on
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0451_runner_labels` grants `SELECT, INSERT, UPDATE, DELETE` on
   `runner_labels` to every role that was granted `UPDATE` on `runners`, other than that table's owner. If the app role is
   not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step
   in Operations, grant it the same on the table as soon as the migration has run. Until then the runner list and a

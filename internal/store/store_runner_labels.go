@@ -34,10 +34,23 @@ type RunnerLabelSet struct {
 
 var _ RunnerLabelStore = PG{}
 
-// SetRunnerLabels replaces runnerID's set of source in one transaction; ErrNotFound for an unknown runner.
+// SetRunnerLabels replaces runnerID's set of source in one transaction; ErrNotFound for an unknown runner. An
+// operator set is written only while the runner is claimed and not revoked: its row is held FOR SHARE for the
+// write, so a revoke that lands after the caller's own check waits for it or wins, and the write answers
+// ErrNotFound.
 func (s PG) SetRunnerLabels(ctx context.Context, runnerID uuid.UUID, source types.RunnerLabelSource, labels map[string]string, by string, at time.Time) (map[string]string, error) {
 	var before map[string]string
 	err := s.inTx(ctx, func(q Querier) error {
+		if source == types.RunnerLabelsOperator {
+			var claimed bool
+			err := q.QueryRow(ctx, `SELECT true FROM runners WHERE id = $1 AND state = 'claimed' AND revoked_at IS NULL FOR SHARE`, runnerID).Scan(&claimed)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound
+			}
+			if err != nil {
+				return err
+			}
+		}
 		var raw []byte
 		err := q.QueryRow(ctx, `SELECT labels FROM runner_labels WHERE runner_id = $1 AND source = $2 FOR UPDATE`, runnerID, string(source)).Scan(&raw)
 		switch {
@@ -63,7 +76,7 @@ func (s PG) SetRunnerLabels(ctx context.Context, runnerID uuid.UUID, source type
 			runnerID, string(source), enc, by, at)
 		return err
 	})
-	if isForeignKeyViolation(err) {
+	if isForeignKeyViolation(err) || errors.Is(err, ErrNotFound) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
