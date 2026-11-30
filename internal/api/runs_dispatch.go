@@ -910,7 +910,8 @@ func redirectPlanScope(sc types.SiteConfig, preDomains []string, probe *types.Eg
 
 // sandboxConfirmed checks that a held start was held as asked, records the sandbox's confirmed start and, with
 // WARDYN_START_AFTER_READBACK=on, waits for its proxy's report, then releases a held agent (run_gated_release.go);
-// false means the run was failed and its sandbox stopped.
+// false means the run must not start: a failure and a stop were attempted, and a store or runner failure can
+// leave the run STARTING or its stop unconfirmed.
 func (s *Server) sandboxConfirmed(ctx, createCtx context.Context, run types.AgentRun, spec runner.SandboxSpec, sb *runner.Sandbox, start proxyStartRec, p dispatchParams) bool {
 	return s.gateHonoured(ctx, run, spec, *sb) && s.recordConfirmedSandbox(ctx, run, *sb, start) &&
 		s.awaitStartReadback(ctx, run, sb.Ref, start) && s.releaseGatedStart(ctx, createCtx, run, sb, start, p)

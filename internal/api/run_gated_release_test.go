@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -79,6 +80,7 @@ type gateFake struct {
 	releases   []runner.GateRelease
 	awaits     int
 	stops      int
+	stopErrs   int // how many more stops fail
 	releaseErr error
 	// late makes ReleaseGate answer only once its caller's deadline passed: "confirmed" answers nil then,
 	// "unknown" answers the deadline's error and "applies" just after.
@@ -148,8 +150,15 @@ func (f *gateFake) AwaitGatedStart(ctx context.Context, rel runner.GateRelease, 
 func (f *gateFake) StopSandbox(ctx context.Context, _ string) error {
 	f.mu.Lock()
 	f.stops++
+	fail := f.stopErrs > 0
+	if fail {
+		f.stopErrs--
+	}
 	f.mu.Unlock()
 	f.tr.add(ctx, "stop")
+	if fail {
+		return errors.New("the runner did not answer the stop")
+	}
 	return nil
 }
 
@@ -164,11 +173,22 @@ var _ runner.GateReleaser = (*gateFake)(nil)
 // gateStore is the readback dispatch store with each run-state write traced, and faults a test can set.
 type gateStore struct {
 	*readbackDispatchStore
-	tr       *gateTrace
-	mu       sync.Mutex
-	failEnds int   // how many more STARTING-to-FAILED writes fail
-	getErrs  int   // how many more GetRun reads fail
-	startErr error // ActiveProxyStart fails with it
+	tr        *gateTrace
+	mu        sync.Mutex
+	failEnds  int   // how many more STARTING-to-FAILED writes fail
+	getErrs   int   // how many more GetRun reads fail
+	startErr  error // ActiveProxyStart fails with it
+	setRefErr error // SetSandboxRef fails with it
+}
+
+func (s *gateStore) SetSandboxRef(ctx context.Context, id uuid.UUID, ref string) error {
+	s.mu.Lock()
+	err := s.setRefErr
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return s.readbackDispatchStore.SetSandboxRef(ctx, id, ref)
 }
 
 func (s *gateStore) UpdateRunStateIf(ctx context.Context, id uuid.UUID, from, to types.RunState) (bool, error) {
@@ -239,6 +259,7 @@ func (a *gateAudit) Record(ctx context.Context, ev types.AuditEvent) error {
 type gateLocker struct {
 	*db.LocalLocker
 	key     db.LockKey // the run's lock; only its Lock calls are counted, hooked or refused
+	tr      *gateTrace // records each release of the run's lock as an "unlock" step
 	mu      sync.Mutex
 	locks   int
 	refuse  bool
@@ -261,15 +282,23 @@ func (l *gateLocker) Lock(ctx context.Context, k db.LockKey, wait time.Duration)
 		return ctx, nil, fmt.Errorf("%w: %v", db.ErrLockBusy, k)
 	}
 	lctx, release, err := l.LocalLocker.Lock(ctx, k, wait)
-	if err == nil {
-		l.mu.Lock()
-		l.release = release
-		l.mu.Unlock()
+	if err != nil {
+		return lctx, release, err
 	}
-	return lctx, release, err
+	l.mu.Lock()
+	l.release = release
+	l.mu.Unlock()
+	var once sync.Once
+	return lctx, func() {
+		once.Do(func() {
+			release()
+			l.tr.add(context.Background(), "unlock")
+		})
+	}, nil
 }
 
-// drop releases the last lock given out: its context is cancelled and another taker gets the lock.
+// drop releases the last lock given out, with no "unlock" step: its context is cancelled and another taker gets
+// the lock.
 func (l *gateLocker) drop() {
 	l.mu.Lock()
 	r := l.release
@@ -311,7 +340,7 @@ func newGateRig(t *testing.T, mode string, enforced bool) *gateRig {
 	rn := &gateFake{fakeRunner: &fakeRunner{}, tr: tr}
 	gst := &gateStore{readbackDispatchStore: d.st, tr: tr}
 	key := db.NewLockKey(db.RunOpLockClass, d.run.ID.String())
-	locks := &gateLocker{LocalLocker: db.NewLocalLocker(), key: key}
+	locks := &gateLocker{LocalLocker: db.NewLocalLocker(), key: key, tr: tr}
 	d.srv.cfg.Runner, d.srv.cfg.Store, d.srv.cfg.StartAfterReadback = rn, gst, true
 	d.srv.cfg.Audit = &gateAudit{recRecorder: d.audit, tr: tr}
 	d.srv.locks.override = locks
@@ -402,8 +431,8 @@ func (g *gateRig) wantAborted(t *testing.T, ok bool, why string) {
 
 // wantFailedRelease asserts P12's order for a release that was sent and did not count: false, one release
 // call (sent), no Await (unless awaited), the first STARTING-to-FAILED write before the run.create row (gate) before
-// the one stop, the row written with the lock free, and no RUNNING write.
-func (g *gateRig) wantFailedRelease(t *testing.T, ok bool, gate string, sent, awaited int) (cas gateStep) {
+// the one stop, the run's lock released before the row, and no RUNNING write.
+func (g *gateRig) wantFailedRelease(t *testing.T, ok bool, gate string, sent, awaited int) (cas, unlock gateStep) {
 	t.Helper()
 	if ok {
 		t.Fatal("releaseGatedStart = true, want false")
@@ -419,13 +448,16 @@ func (g *gateRig) wantFailedRelease(t *testing.T, ok bool, gate string, sent, aw
 	if cas.seq == 0 || cas.seq >= rowStep.seq || rowStep.seq >= stop.seq {
 		t.Errorf("order: FAILED write %d, run.create row %d, stop %d; want them in that order", cas.seq, rowStep.seq, stop.seq)
 	}
+	if unlock = g.tr.first("unlock"); unlock.seq == 0 || unlock.seq >= rowStep.seq {
+		t.Errorf("the run's lock released at step %d, the run.create row at %d; want the unlock first", unlock.seq, rowStep.seq)
+	}
 	if rowStep.locked || stop.locked {
 		t.Error("the row or the stop ran while the run's lock was still held")
 	}
 	if len(g.tr.all("cas:RUNNING")) != 0 || len(g.tr.all("drive")) != 0 {
 		t.Error("a failed release wrote RUNNING or a drive-mount row")
 	}
-	return cas
+	return cas, unlock
 }
 
 // P3: the runner held the agent exactly when asked. Both mismatches fail the run with its sandbox stopped
@@ -462,8 +494,8 @@ func TestGatedRelease_P3HoldMatchesTheAsk(t *testing.T) {
 	}
 }
 
-// P3 through dispatch: a runner that holds a pod nobody asked to hold fails the run before its ref is recorded
-// or any release is asked for.
+// P3 through dispatch: a runner that holds a pod nobody asked to hold fails the run, with its ref recorded and
+// before its readback or any release is asked for.
 func TestGatedRelease_P3UnaskedHoldFailsDispatch(t *testing.T) {
 	d := newDispatchReadback(t, fakeProxyConfigSHA256, false)
 	d.srv.cfg.StartAfterReadback = true
@@ -483,6 +515,50 @@ func TestGatedRelease_P3UnaskedHoldFailsDispatch(t *testing.T) {
 	if rn.execCount() != 0 {
 		t.Error("the agent was started")
 	}
+}
+
+// P3, both ways, with a first stop that fails: the ref is on the run before the abort, so the run is FAILED
+// with its ref kept and the terminal-sandbox sweep's retry stops it. A ref that cannot be recorded is the
+// created-sandbox failure it is elsewhere. Never a release, an Await or an exec.
+func TestGatedRelease_P3MismatchKeepsTheRefForTheSweep(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct{ ask, held bool }{{ask: true}, {held: true}} {
+		t.Run(fmt.Sprintf("ask=%t,held=%t", c.ask, c.held), func(t *testing.T) {
+			g := newGateRig(t, store.ProxyStartExpected, true)
+			g.d.st.dispatchTestStore.run.SandboxRef = ""
+			if !c.held {
+				g.sb.GateUID = ""
+			}
+			g.rn.stopErrs = 1
+			if g.srv.gateHonoured(ctx, g.d.run, runner.SandboxSpec{GateAgent: c.ask}, g.sb) {
+				t.Fatal("gateHonoured = true for a mismatch")
+			}
+			cur, _ := g.st.GetRun(ctx, g.d.run.ID)
+			if cur.State != types.RunFailed || cur.SandboxRef != g.sb.Ref {
+				t.Fatalf("after the failed stop: state %s, ref %q; want FAILED with ref %q", cur.State, cur.SandboxRef, g.sb.Ref)
+			}
+			if !g.srv.sweepTerminalSandboxRun(ctx, cur) {
+				t.Error("the terminal-sandbox sweep did not stop the sandbox")
+			}
+			if r, a, s := g.rn.counts(); r != 0 || a != 0 || s != 2 || g.rn.execCount() != 0 {
+				t.Errorf("releases, awaits, stops, execs = %d, %d, %d, %d; want 0, 0, 2, 0", r, a, s, g.rn.execCount())
+			}
+		})
+	}
+	t.Run("ref not recorded", func(t *testing.T) {
+		g := newGateRig(t, store.ProxyStartExpected, true)
+		g.st.setRefErr = errors.New("database blip")
+		if g.srv.gateHonoured(ctx, g.d.run, runner.SandboxSpec{GateAgent: true}, runner.Sandbox{Ref: g.sb.Ref}) {
+			t.Fatal("gateHonoured = true for a mismatch")
+		}
+		ev := findAudit(g.d.audit.snapshot(), g.d.run.ID, "run.create", "failure")
+		if ev == nil || !strings.Contains(string(ev.Data), `"set_sandbox_ref_error"`) {
+			t.Fatalf("run.create failure row = %v, want the unrecorded-ref row", ev)
+		}
+		if r, a, s := g.rn.counts(); r != 0 || a != 0 || s != 1 || g.d.st.State() != types.RunFailed {
+			t.Errorf("releases, awaits, stops = %d, %d, %d, state %s; want 0, 0, 1, FAILED", r, a, s, g.d.st.State())
+		}
+	})
 }
 
 // Readback off: dispatch asks for no hold and calls no release, as before.
@@ -773,9 +849,10 @@ func TestGatedRelease_P12ReleaseCountsOnlyConfirmedAndFenced(t *testing.T) {
 				gateLoseHeldLocks(t)
 			}
 			ok := g.release()
-			cas := g.wantFailedRelease(t, ok, c.gate, c.sent, c.awaits)
-			if cas.onHold != c.inLock || (c.inLock && !cas.locked) {
-				t.Errorf("FAILED write: on the hold %t, locked %t; want inside the lock %t", cas.onHold, cas.locked, c.inLock)
+			cas, unlock := g.wantFailedRelease(t, ok, c.gate, c.sent, c.awaits)
+			if cas.onHold != c.inLock || cas.locked != c.inLock || (cas.seq < unlock.seq) != c.inLock {
+				t.Errorf("FAILED write at %d (on the hold %t, locked %t), the unlock at %d; want inside the lock, before the unlock: %t",
+					cas.seq, cas.onHold, cas.locked, unlock.seq, c.inLock)
 			}
 			if got := g.d.st.State(); got != types.RunFailed || g.d.st.FailureHint() == "" {
 				t.Errorf("run state = %s, hint %q; want FAILED with a hint", got, g.d.st.FailureHint())
@@ -809,9 +886,10 @@ func TestGatedRelease_S13CallDeadline(t *testing.T) {
 	for late, g := range rigs {
 		t.Run(late, func(t *testing.T) {
 			gate := map[string]string{"confirmed": "released", "unknown": "unknown"}[late]
-			cas := g.wantFailedRelease(t, oks[late], gate, 1, 0)
-			if !cas.onHold || !cas.locked {
-				t.Errorf("FAILED write: on the hold %t, locked %t; want inside the lock", cas.onHold, cas.locked)
+			cas, unlock := g.wantFailedRelease(t, oks[late], gate, 1, 0)
+			if !cas.onHold || !cas.locked || cas.seq >= unlock.seq {
+				t.Errorf("FAILED write at %d (on the hold %t, locked %t), the unlock at %d; want inside the lock, before the unlock",
+					cas.seq, cas.onHold, cas.locked, unlock.seq)
 			}
 			if late == "unknown" {
 				time.Sleep(50 * time.Millisecond) // the release applies after its caller gave up

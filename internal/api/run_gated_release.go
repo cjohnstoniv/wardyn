@@ -48,13 +48,20 @@ func (s *Server) auditCreatedDrives(ctx context.Context, run types.AgentRun, spe
 }
 
 // gateHonoured reports whether the runner held the agent exactly when dispatch asked it to. A held pod for a
-// start that asked for none, or none for one that asked, fails the run with its sandbox stopped.
+// start that asked for none, or none for one that asked, fails the run with its sandbox stopped. The sandbox's
+// ref is recorded on the run first, so a stop that fails leaves the terminal-sandbox sweep a ref to retry; that
+// records only the handle, and certifies neither its proxy nor its start. A ref that cannot be recorded is
+// handled as for any created sandbox (abortUnrecordedSandbox).
 func (s *Server) gateHonoured(ctx context.Context, run types.AgentRun, spec runner.SandboxSpec, sb runner.Sandbox) bool {
-	if spec.GateAgent != (sb.GateUID != "") {
-		s.abortUnconfirmedSandbox(ctx, run.ID, sb.Ref, proxyStartRec{}, "gate_not_honoured", nil)
+	if spec.GateAgent == (sb.GateUID != "") {
+		return true
+	}
+	if err := s.recordSandboxRef(ctx, run.ID, sb.Ref); err != nil {
+		s.abortUnrecordedSandbox(ctx, run.ID, sb.Ref, err)
 		return false
 	}
-	return true
+	s.abortUnconfirmedSandbox(ctx, run.ID, sb.Ref, proxyStartRec{}, "gate_not_honoured", nil)
+	return false
 }
 
 // gateLeftStarting is a held start whose create was cancelled before its release. true, with no lock and no
@@ -97,8 +104,9 @@ func (s *Server) gateStartHeld(lctx context.Context, runID uuid.UUID, ref string
 // start; true at once for a sandbox that is not held. The release is sent only under the run's lock, after
 // reads in that lock show the run STARTING with this sandbox and its start enforced, so every writer that
 // ends or supersedes the start is fully before or fully after it. It counts only when the runner confirmed it
-// and the lock was held throughout the call, within the call's deadline; anything else fails the run with
-// its sandbox stopped (failGatedRelease). false means the run was failed and its sandbox stopped.
+// and the lock was held throughout the call, within the call's deadline; anything else attempts to fail the
+// run and stop its sandbox (failGatedRelease). false means the run must not start: a failure and a stop were
+// attempted, and a store or runner failure can leave the run STARTING or its stop unconfirmed.
 func (s *Server) releaseGatedStart(ctx, createCtx context.Context, run types.AgentRun, sb *runner.Sandbox, start proxyStartRec, p dispatchParams) bool {
 	if sb.GateUID == "" {
 		return true
@@ -150,11 +158,13 @@ func (s *Server) releaseGatedStart(ctx, createCtx context.Context, run types.Age
 }
 
 // failGatedRelease fails a held start whose release was not both confirmed and fenced, or whose start after
-// the release failed (step auditStepAwaitGate). The order is the contract: FAILED from STARTING first (inside
-// the lock while it is still held, so it is serialized with every writer that supersedes the start), the
-// unlock, the run.create failure row with what the pod did (gate), the stop, and, after a write that did not
-// win, FAILED from STARTING once more: a run another writer ended loses again with no effects, and one whose
-// first write errored is ended now. Always false.
+// the release failed (step auditStepAwaitGate). The order is the contract. While the hold is live and the lock
+// verified held, FAILED from STARTING is written first, inside the lock on a bound of its own, so it is
+// serialized with every writer that supersedes the start, and the lock is released after it. A hold that was
+// lost or ended is released first, then FAILED from STARTING is written on ctx. Then the run.create failure
+// row with what the pod did (gate), the stop, and, after a write that did not win, FAILED from STARTING once
+// more: a run another writer ended loses again with no effects, and one whose first write errored is tried
+// again. Always false.
 func (s *Server) failGatedRelease(ctx, lctx context.Context, unlock func(), lost bool, run types.AgentRun, sb *runner.Sandbox, err error, step string) bool {
 	gate := "unknown"
 	switch {
@@ -168,14 +178,16 @@ func (s *Server) failGatedRelease(ctx, lctx context.Context, unlock func(), lost
 		cause = errGateFenceLost
 	}
 	hint, reason := sandboxCreateFailure(cause)
-	fctx := ctx
+	var won bool
 	if lctx.Err() == nil && !lost {
-		var cancel context.CancelFunc
-		fctx, cancel = context.WithTimeout(lctx, keepRebootedRunTimeout)
-		defer cancel()
+		fctx, cancel := context.WithTimeout(lctx, keepRebootedRunTimeout)
+		won = s.failAndRevoke(fctx, run.ID, types.RunStarting, hint)
+		cancel()
+		unlock()
+	} else {
+		unlock() // a lost or ended hold still holds its connection until it is released
+		won = s.failAndRevoke(ctx, run.ID, types.RunStarting, hint)
 	}
-	won := s.failAndRevoke(fctx, run.ID, types.RunStarting, hint)
-	unlock()
 	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create", run.ID.String(), "failure",
 		mustJSON(map[string]any{"sandbox_ref": sb.Ref, "error": auditStep(ctx, step, cause, slog.String("run_id", run.ID.String())), "reason": reason, "gate": gate})))
 	s.stopSandboxOrAudit(ctx, run.ID, sb.Ref, "run.create")
