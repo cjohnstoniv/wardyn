@@ -629,6 +629,9 @@ func (s *Server) sweepRunWatchers(ctx context.Context) error {
 	var reattached, finalized int
 	runs = s.failInterruptedMacPreps(ctx, runs) // a macOS VM run whose prep a restart cut short is ended, not adopted
 	for _, run := range runs {
+		if s.endInterruptedGatedStart(ctx, run, &finalized) { // a start held for the policy readback (run_gated_strand.go)
+			continue
+		}
 		// Strand guard: a crash between SetSandboxRef and Exec
 		// leaves a non-interactive task run with a sandbox_ref but no persisted
 		// agent_exec_id — no agent was ever exec'd and none ever will be. Probing the
@@ -662,6 +665,9 @@ func (s *Server) sweepRunWatchers(ctx context.Context) error {
 			continue
 		}
 		st, serr := s.probeAgent(ctx, run.SandboxRef, run.AgentExecID)
+		if serr == nil && s.endGatedSample(ctx, run, st, &finalized) { // a held start first seen on this probe
+			continue
+		}
 		if errors.Is(serr, runner.ErrRunnerOffline) && onRunner(run.SandboxRef) {
 			// The session to the run's runner ended after the claim. Attach no watcher: the claim's
 			// lease goes stale, and a later sweep, on whichever replica then holds it, adopts it.
@@ -861,6 +867,7 @@ func (s *Server) reconcileWatch(ctx context.Context, runID uuid.UUID, ref, agent
 	defer tick.Stop()
 	backoff := baseInterval
 	var firstErr time.Time // when the current run of consecutive errors began
+	gateChecked := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -894,6 +901,12 @@ func (s *Server) reconcileWatch(ctx context.Context, runID uuid.UUID, ref, agent
 				firstErr = time.Time{}
 				backoff = baseInterval
 				tick.Reset(baseInterval)
+			}
+			switch s.watchGatedStart(ctx, runID, ref, agentExecID, st, &gateChecked) {
+			case gatedWatchStop:
+				return
+			case gatedWatchRetry:
+				continue // a held start still undecided: no other handling of st until it is
 			}
 			if isTerminalRunState(st.State) {
 				run, gerr := s.cfg.Store.GetRun(ctx, runID)
