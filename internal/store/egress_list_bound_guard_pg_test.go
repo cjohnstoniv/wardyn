@@ -98,6 +98,7 @@ func TestPG_ListBoundKnobGuard(t *testing.T) {
 	passed("commit", tx.Commit(ctx))
 	_, err = conn.Exec(ctx, `UPDATE governance_units SET ceiling = jsonb_set(ceiling, '{allowed_domains}', '["z.example"]') WHERE id = $1`, u.ID)
 	refused("an unmarked write on the same connection after the marked commit", err)
+	conn.Release() // the writes below take their own connections; the deferred Release is then a no-op
 
 	// A composed unit: its overlay keeps the knob, so an overlay that leaves it out takes it away; a move to a
 	// standalone row that keeps the entries in its ceiling keeps it.
