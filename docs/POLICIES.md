@@ -968,7 +968,21 @@ A policy-bound approval records the assigned run generation or sealed MCP policy
 - If the gate cannot confirm the current policy, every bound raise is refused with `503` while the current generation remains unconfirmed. This happens after a revive on a runner or image that cannot confirm starts.
 - A start from such a runner or image can stay unconfirmed throughout. The gate is checked on each request, so a later confirmation with a valid token lineage passes. A new run on an upgraded runner or image does not have this limit.
 
-<!-- F4: run leases and standing ADO capabilities end on a policy change; text follows -->
+**A lease or standing capability ends when the policy changes.** What was approved under an earlier policy stops allowing anything, and the next use asks again.
+
+- **A git credential lease.** A `run`-scope approval of a `git_pat` grant is a lease: the grant mints again under it for the rest of the run. A lease whose stamp is no longer current has ended, minted or not. That includes a lease approved before the upgrade, which has no stamp.
+- Wardyn closes it as `CANCELLED`, decided by the system, with reason `policy_changed`. Its `approval.cancel` row commits in the same transaction, and a copy goes to the SIEM after the commit.
+- A mint that meets an ended lease raises once more. It answers `409` with the replacement approval's id. The proxy's git route and the sandbox's git helper follow that id and keep waiting within the deadline they started with.
+- If the replacement ends under the same retry, the answer is `503` `approval_policy_unknown`.
+- A deny, an expiry and any other cancel keep their own answers. A git credential already minted works until it expires, since Wardyn cannot expire one.
+- **Stale history.** A grant can hold many stale requests and ended leases. A raise ends them newest first, ahead of the first current, refused or live approval, 64 at a time. Each gets its own `approval.cancel` row.
+- When more remain, the raise ends 64, commits, and answers `503` `approval_policy_unknown`: ask again. Each further ask continues, and once none is left it raises the replacement.
+- **Azure DevOps capabilities.** A `run` capability, and a `once` capability not yet spent, count only while their stamp is current for the caller's own subject. A request that finds one stale ends it with an `approval.cancel` row that carries the run's policy stamp, committed with the end. It then asks again.
+- If the end cannot be recorded, the answer is `503` `approval_policy_unknown` and nothing is honoured. With no policy gate at all, only the capabilities the run was dispatched with stand.
+- A `once` capability is spent only past the same check. If another request spent it first, or it is stale, this request is a new attempt.
+- **The proxy.** Each live egress edit the proxy takes ends its standing Azure DevOps capabilities, and an answer is honoured only if no edit came after the ask that produced it. Otherwise the request is refused with "Wardyn refused this Azure DevOps request: the run's policy changed while it was being approved. Retry to ask again under the new policy."
+- A request is decided only on its own ask's answer. A sign-in or consent request only waits, and the request then asks again for its own capability. A replacement escalation, raised because the one waited on was spent, is redeemed as itself.
+- A lease or capability raised on a run whose policy start Wardyn could not confirm carries the generation Wardyn assigned, as the stamp section above says. Wardyn did not confirm that the proxy loaded it.
 
 What the stamp does not cover:
 
