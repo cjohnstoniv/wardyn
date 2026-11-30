@@ -686,7 +686,9 @@ export function DecidedRow({
       <PolicyStampLine item={item} className="basis-full" />
       {item.state === "CANCELLED" && (
         <p className="basis-full text-xs text-muted-foreground">
-          {item.reason === "policy_changed" ? APPROVAL_POLICY.CLOSED : APPROVAL.cancelledBody(item.reason)}
+          {item.reason === "policy_changed"
+            ? (item.decision_scope ? APPROVAL_POLICY.ENDED : APPROVAL_POLICY.CLOSED)
+            : APPROVAL.cancelledBody(item.reason)}
         </p>
       )}
       {/* How the decision was made, under the row like the sentences above and below it. */}

@@ -365,6 +365,7 @@ export const APPROVAL_POLICY = {
   BANNER: "Wardyn can't verify that this approval matches the current policy. You can no longer decide it.",
   TOAST_CHANGED: "Wardyn closed this request because it could not verify a current policy match. A later attempt needs a new approval.",
   CLOSED: "Closed because Wardyn could not verify a current policy match. Nobody approved or denied this request.",
+  ENDED: "Wardyn ended this earlier approval because it could not verify a current policy match. A later attempt needs a new approval.",
 } as const;
 
 // An exact request hold's card (wardyn/host-call-card.tsx, effect approve_each): the origin, the proxy instance and the
