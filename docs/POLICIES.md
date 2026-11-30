@@ -957,6 +957,10 @@ A policy-bound approval records the assigned run generation or sealed MCP policy
 - Nothing sweeps at boot.
 - If none of that happens, as when no current proxy of that subject asks again, the approval may expire or be cancelled when the run ends.
 - **A proxy Wardyn cannot place raises nothing.** When a proxy has not shown it enforces the run's current policy, its policy-bound raise, rejoin or poll, or a mint that waits on an approval, answers `503` with reason `approval_policy_unknown`. The message reads: "Wardyn could not verify this proxy's policy for the request. No approval was raised. Retry in a moment."
+- The tool-call approval deadline goes through the same check. At the deadline the tool gate asks the control plane to expire the approval, which runs the poll's checks first.
+- A proxy that fails the policy check gets `503` `approval_policy_unknown`. An authenticated request whose verified subject differs from the approval's gets the approval-not-found answer, `404`. Neither is told the approval's state, and the tool gate treats either as not approved.
+- A refusal at the first check leaves the row as it was. The check runs again before the state is answered, and a refusal there withholds the state even if the approval was already expired.
+- So an approval decided under an earlier policy is not honoured at its deadline by such a proxy.
 - That covers the seconds after a revive, an in-place edit or the first start, until the new proxy confirms its policy, and a proxy a revive has replaced.
 - An MCP server's proxy is tested on its own: its sandbox must be ready, on its current token, with one sealed policy.
 - A grant that needs no approval mints without this check.
@@ -991,7 +995,9 @@ What the stamp does not cover:
 
 - It names the proxy's policy generation or the MCP server's sandbox policy. It does not name everything in force. Walls and withholding apply at once, with no generation, and are checked again at use.
 - An ordinary egress `once` yes (not an Azure DevOps one) decided under one policy and not yet spent can be spent by the same proxy after an in-place edit. That is safe because an edit only adds denies, and the proxy reads the destination's deny again when the approval releases the request ([A host rule hold](#a-host-rule-hold-effect-hold)).
-- An approved credential that is not a `git_pat` run lease, and has not yet minted, can mint once after a revive. The mint is spent once, and it checks again only the run's live withholding. Nothing else of the new policy is checked then.
+- An `egress_domain` `run` or `until` yes that the same proxy already holds keeps applying after an in-place edit, for the same reason. The proxy's cache revalidates it when it is next used and due, and the control plane returns a decided approval unchanged once the gate and subject checks pass, whatever its stamp.
+- An `until` deadline and the current deny rules still apply to it. The edit clears only the proxy's local standing Azure DevOps capability cache.
+- An approved credential that is not a `git_pat` run lease, and has not yet minted, can mint once after a revive or an in-place edit. The mint is spent once, and it checks again only the run's live withholding. Nothing else of the new policy is checked then.
 - With replicas of two versions running together, or after a break-glass downgrade, a proxy can act on an approval decided under a newer policy than the one it enforces. [High availability](operations/high-availability.md) (B7) gives the cases.
 - A proxy reads a `503` during a start as "not yet". A brokered git credential waits the seconds out. A proxy from before this release fails that git operation with `502`, as it fails any refused credential.
 
