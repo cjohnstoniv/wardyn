@@ -137,7 +137,7 @@ claim still recomputes.
 
 **Verbs:** `accept` `activate` `add` `admit` `alert` `allow` `apply` `approval` `approve` `assign` `attach` `authenticate` `authorize` `autostop` `begin` `block` `build` `bypass` `cancel` `capture` `change` `claim` `clear` `close` `coalesce` `collide` `complete` `configure` `confine` `confirm` `connect` `create` `deactivate` `decide` `decline` `delete` `deny` `deprovision` `detach` `disconnect` `dispatch` `drop` `edit` `end` `ending_soon` `enrol` `erase` `exchange` `exec` `expire` `fail` `fetch` `finalize` `fire` `fork` `forward` `grant` `hold` `ingest` `inject` `keep` `kill` `launch` `list` `member_remove` `migrate` `mint` `mount` `move` `note` `open` `park` `pause` `ping` `promote` `propose` `purge` `quarantine` `reactivate` `read` `reassert` `reassign` `reclaim` `reconcile` `record` `recover` `redirect` `refresh` `refuse` `register` `rehearse` `reject` `rekey` `release` `remove` `renew` `replace` `replay` `request` `reset` `restart` `resolve` `resume` `retire` `retract` `revive` `revoke` `rewrap` `scan` `scrub` `seed` `selftest` `set` `skip` `snapshot` `start` `store` `suspend` `sweep` `synthesize` `takeover` `test` `transfer` `unassign` `unbind` `update` `upload` `veto` `write`
 
-Thirty-two exceptions, listed in that test's `auditActionGrammarAllow`:
+Thirty-four exceptions, listed in that test's `auditActionGrammarAllow`:
 
 - `authz.denied` keeps its past tense (see ["Renamed in 0.8"](#renamed-in-08) below for why — the single heaviest-cited action in the tree and a compatibility surface OPERATIONS.md already commits to by name).
 - `run.ended`, `run.ended.expired` (the lease's end-of-run rows, #568) and `auth.signin_unserialized` (the sign-in lock's no-capacity row) landed on main after this grammar did.
@@ -158,6 +158,7 @@ Thirty-two exceptions, listed in that test's `auditActionGrammarAllow`:
 - `run.policy.enforced`, `run.policy.unconfirmed` and `run.policy.report_stale` are the proxy-start readback rows (0.10), named by the policy readback design before they met this grammar; each says what a start's check found, or that a report came too late to count, rather than an act to ask for.
 - `run.dns.query` is a sandbox's DNS lookup row (0.10), named before it met this grammar; `query` is a noun, the lookup the run made.
 - `portal_issuers.activate_override` and `portal_issuers.old_client_seen` are the issuer portal switch's two companion rows (0.10.2): the first is the override that rides with `portal_issuers.activate`, the second a status, the older database client an alarm found; neither is an imperative act, and each keeps the name consumers already key on.
+- `drive.place.old_client_seen` is the drive place fence's alarm row (0.11), named after the issuer portal's `portal_issuers.old_client_seen`, which it mirrors: a status, the older database client a server's sample found while drives are kept on runners, not an imperative act.
 - `model_provider.service_grant.secret_write` and `model_provider.service_grant.secret_delete` end in a compound of the secret and the act on it (0.10.2), the one two-word suffix each, so the secret stays the thing the row is about; they are exceptions rather than new verbs so no other action may end in a compound.
 
 A `rule_source` value (the two tables under the `egress.*` row) is

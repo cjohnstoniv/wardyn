@@ -769,6 +769,10 @@ var auditActionGrammarAllow = map[string]bool{
 	// to ask for. Neither joins the shared verb list, which would let any action end in a past tense.
 	"portal_issuers.activate_override": true,
 	"portal_issuers.old_client_seen":   true,
+	// The drive place fence's alarm row (0.11): "old_client_seen" is a status, the older database client its sample
+	// found while drives are kept on runners, named after the issuer portal's alarm row it mirrors. It is not an act to
+	// ask for, and does not join the shared verb list.
+	"drive.place.old_client_seen": true,
 	// The model provider service grant's secret rows (0.10.2): the suffix is the secret and the act on it, one compound
 	// each, so it is an exception here and not a verb every action may end in.
 	"model_provider.service_grant.secret_write":  true,
