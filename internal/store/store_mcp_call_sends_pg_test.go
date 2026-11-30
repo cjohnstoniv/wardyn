@@ -28,9 +28,10 @@ func sendRunWithApprovals(t *testing.T, pool *pgxpool.Pool, st store.PG, owner s
 	if _, err := st.CreateRun(ctx, run); err != nil {
 		t.Fatalf("create run: %v", err)
 	}
+	raise := approvaltest.RaiseCtx(ctx, t, pool, run.ID)
 	ids := make([]uuid.UUID, n)
 	for i := range ids {
-		ap, err := st.CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, run.ID), types.ApprovalRequest{ID: uuid.New(), RunID: run.ID, Kind: types.ApprovalToolCall,
+		ap, err := st.CreateApproval(raise, types.ApprovalRequest{ID: uuid.New(), RunID: run.ID, Kind: types.ApprovalToolCall,
 			State: types.ApprovalPending, RequestedAt: time.Now().UTC(), RequestedScope: json.RawMessage(`{"tool":"t-` + uuid.NewString() + `"}`)})
 		if err != nil {
 			t.Fatalf("create approval: %v", err)
