@@ -221,11 +221,12 @@
 - An administrator can keep a drive on this runner: a claim you create (`k8s_pvc_static`) in one of its runs namespaces. Runs that attach the drive then go to this runner, in that namespace, and nowhere else. runnerd never creates, lists or deletes a claim.
 - It is off by default in two places: `features.org_runner_drives.enabled` in the site config, and `drives.enabled` in this chart.
 
-1. Create the claim in the runs namespace under the name Wardyn derives. `POST /api/v1/drives/preview` prints a person's or a team folder's name, and a portal allocation's response gives its `object_name`. Use `ReadOnlyMany` or `ReadWriteMany` when runs on several nodes mount it.
+1. Create the claim in the runs namespace under the name Wardyn derives. `POST /api/v1/drives/preview` prints a person's or a team folder's name, and a portal allocation's response gives its `object_name`. Use `ReadOnlyMany` or `ReadWriteMany` for several nodes. On a control plane not on Kubernetes, keep the drive first (step 4); the preview answers 422 until it has a place.
 2. Set `drives.enabled=true` and run `helm upgrade`. Each runs-namespace Role gains `persistentvolumeclaims: get`, and runnerd's boot access review requires it.
 3. Add the runner to the pool with the namespace named, even when it is the runner's default: `wardyn runner pool add <pool> <runner> --runs-namespace <namespace>`. A membership that leaves the namespace out cannot hold a place.
 4. Keep the drive there (super admin). There is no CLI command for it yet:
    - `PUT /api/v1/drives/{id}/place` with `{"runner_id": "<runner id>", "runs_namespace": "<namespace>"}` answers `200` with the place: `{"drive_id": "…", "runner_id": "…", "runs_namespace": "…", "placed_at": "…"}`.
+   - Every place write also needs `"old_servers_stopped": true`: your statement that every control-plane replica runs this release (below).
    - `DELETE /api/v1/drives/{id}/place` removes it and answers `204`.
    - `GET /api/v1/drives/places` answers `{"places": [ … ]}`, one place as above for each kept drive.
 
@@ -241,8 +242,17 @@
 
 - Allocations, the read-only rule and portal folders are unchanged: the place decides where a drive mounts, not who mounts it. A place has no read-only setting and no claim name of its own: the allocation sets the mode, and Wardyn derives the name.
 - A place names a claim, not data. Moving it with `PUT` points every allocation of the drive at the claim in the new place, with whatever that claim already holds; nothing is copied.
-- Deleting or moving a place, or turning the switch off, does not stop a retry or revive of a run admitted before: that run keeps the mount it was admitted with, on its runner. Stop the run to end it.
+- Deleting or moving a place, or turning the switch off, does not stop a dispatch retry of a run admitted before: it keeps its mount, on its runner. Stop the run to end it. A place gives no revive.
 - Place writes are a super admin's, recorded by `drive.place.write` and `drive.place.delete`. They are not held for a second person. `run.drive.mount` records each mount with the claim as `object`.
+- Every place write is refused `409 drive_place_sample_warming` until the server that answers has watched the database's sessions for two minutes. An older `wardynd` reads no place, and would mount a kept drive as if it had none.
+- The chart's `Recreate` strategy stops every older replica before a new one starts; with any other rollout, stop them first. A write is refused `409 drive_place_old_server`, which nothing overrides, while the server has seen in that time a `wardynd` before this release or one whose label cannot be read.
+- A write is refused `409 drive_place_unknown_sessions` while the server has seen a session on its own database login that names no release, such as a `psql` session. Check each one, then resend with `"confirm_sessions_digest"` set to the answer's `sessions_digest`, which the audit row records.
+- If you resend a digest and the sessions have changed, the answer is `409 drive_place_sessions_changed` with a new digest while some are still unknown; check the new set. If none is left, the write goes through. A server that has newly seen an older `wardynd` answers `drive_place_old_server` instead.
+- While any drive has a place, each server records `drive.place.old_client_seen` once each UTC day for each distinct application label it sees.
+- The fence guards place writes, not runs. An older `wardynd` that serves while a drive has a place still takes runs, and can mount that drive as if it had none.
+- Never boot one while any drive has a place, `WARDYN_ALLOW_UNKNOWN_MIGRATIONS` included; remove every place first.
+- If `drive.place.old_client_seen` names a server, stop that process at once and check that it has ended: it can still dispatch queued and scheduled runs with no request arriving. Then stop or review the runs it started. Taking it out of its Service cuts its traffic while you stop it, and never replaces stopping it.
+- A drive whose `object_scheme` is `slug` (rows older than per-id claim names) names its claim from its name. Renaming it, which needs `?confirm=rehome` while it is allocated, points its place at the claim of the new name, so create that claim first. A drive whose scheme is `id` names its claim from its id, and a rename never changes it.
 - Wardyn decides which runs ask for a claim. It does not separate pods that share a namespace. A pod can mount only a claim in its own namespace, so each cluster's runs namespace is the boundary.
 - Inside that namespace, a pod that any runner serving the namespace creates can mount any claim there, with or without `drives.enabled`: Kubernetes checks no permission on a claim a pod names (R18).
 - Give teams that must not read each other's drives their own runs namespace in each cluster, and keep only drive claims in a runs namespace. Never register two runners that serve such teams on one namespace of one cluster. runnerd itself mounts only claims named `wardyn-drive-…` or `wardyn-portal-…`.

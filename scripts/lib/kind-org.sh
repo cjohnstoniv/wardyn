@@ -153,6 +153,8 @@ EOF
   kubectl -n "$ORG_NS" create secret tls org-tls --cert="$WORK/tls.crt" --key="$WORK/tls.key" >/dev/null
   kubectl -n "$ORG_NS" rollout status deployment/postgres --timeout=180s >/dev/null
   if want workload; then deploy_dex || return 1; fi
+  # A caller that must run something against the database before the org's wardynd first migrates it defines org_before_migration.
+  if declare -F org_before_migration >/dev/null; then org_before_migration || return 1; fi
   sed "s#NODE_CIDR#$node_cidr#" "$WORK/org-values.yaml" >"$WORK/org-values-$VERSION.yaml"
   helm install "$ORG_RELEASE" deploy/helm/wardyn -n "$ORG_NS" -f "$WORK/org-values-$VERSION.yaml" "${ORG_OIDC[@]}" >/dev/null
   patch_https_probes "$ORG_FULL" "$ORG_NS"

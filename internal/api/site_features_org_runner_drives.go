@@ -14,7 +14,7 @@ func init() {
 
 // orgRunnerDrivesReachable turns on with the commit that holds a kept drive to its runner end to end; the
 // Before-you-upgrade line lands with it.
-const orgRunnerDrivesReachable = false
+const orgRunnerDrivesReachable = true
 
 // orgRunnerDrivesOn reads features.org_runner_drives. A deployment with no store reads off; an unreadable site config is
 // an error, which its callers refuse on.

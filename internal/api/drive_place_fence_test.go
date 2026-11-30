@@ -19,6 +19,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
+	"github.com/cjohnstoniv/wardyn/internal/version"
 )
 
 // gaWarm records clean samples over a full window ending at the server's clock, so a place write it precedes is
@@ -580,5 +581,13 @@ func gaStated(digest string) func(f *dpFixture) string {
 	return func(f *dpFixture) string {
 		b, _ := json.Marshal(map[string]any{"runner_id": f.runner.ID, "runs_namespace": "team-a", "old_servers_stopped": true, "confirm_sessions_digest": digest})
 		return string(b)
+	}
+}
+
+// TestDrivePlaceFloor_BuildMeetsFloor pins the fence's floor to the build: a wardynd older than drivePlaceFloor
+// reads no drive place, so the release that ships the fence must not be labelled below it, or it would fence itself.
+func TestDrivePlaceFloor_BuildMeetsFloor(t *testing.T) {
+	if !releaseAtLeast(version.Version, drivePlaceFloor) {
+		t.Fatalf("version %q is below drivePlaceFloor %q", version.Version, drivePlaceFloor)
 	}
 }

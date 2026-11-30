@@ -95,6 +95,11 @@ func TestSSHGateway_MaxConnectionsConfigurableAndCounted(t *testing.T) {
 		t.Fatalf("first session: %v", err)
 	}
 	defer first.Close()
+	// The server takes the slot after the client's handshake returns, so wait until the first session is
+	// served: otherwise the second connection's server side can take the one slot first.
+	if !sshServed(first) {
+		t.Fatal("first session was not served")
+	}
 	second, err := sshDial(t, h, runID.String(), priv)
 	if err != nil {
 		t.Fatalf("second dial: %v", err)
