@@ -35,6 +35,7 @@ func selftestUnsupported(err error) bool {
 // keeps the cause of. Each is a phrase a person reads, so each starts with a capital.
 const (
 	auditStepAttachOpen         = "Open attach exec"
+	auditStepAwaitGate          = "Start held sandbox"
 	auditStepAWSSSORedeem       = "Redeem AWS SSO refresh token"
 	auditStepBedrockInjectGrant = "Record Bedrock bearer inject grant"
 	auditStepBuildRunImage      = "Build run image"
@@ -63,6 +64,7 @@ const (
 	auditStepReadRunFiles       = "Read run files"
 	auditStepReadRunResources   = "Read run resources"
 	auditStepRecordGrant        = "Record redirect grant"
+	auditStepReleaseGate        = "Release held sandbox"
 	auditStepResumeAgent        = "Resume agent"
 	auditStepRevokeToken        = "Revoke Azure DevOps run token"
 	auditStepSelftestExec       = "Run selftest exec"

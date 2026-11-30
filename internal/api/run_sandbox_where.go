@@ -17,8 +17,9 @@ var sandboxWhereValue = regexp.MustCompile(`^[a-z0-9]([a-z0-9._-]{0,251}[a-z0-9]
 
 // auditSandboxStart writes run.sandbox.start: the node a sandbox was scheduled on, and the RuntimeClass and
 // handler it runs under, as its runner reported them. It is written once the create answered, before the
-// readback, so a start that then fails still says where it ran. No row when the runner reported nothing
-// (Docker, an older runner) or nothing valid.
+// readback, so a start that then fails still says where it ran. A held start (SandboxSpec.GateAgent) reports no
+// place at create; its row is written at the release, after the readback (releaseGatedStart). No row when the
+// runner reported nothing (Docker, an older runner) or nothing valid.
 func (s *Server) auditSandboxStart(ctx context.Context, run types.AgentRun, sb runner.Sandbox) {
 	if sb.Where == nil {
 		return
