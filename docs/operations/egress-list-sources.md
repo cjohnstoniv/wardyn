@@ -84,5 +84,6 @@ To move the source to another location, stage a token for the new location and n
 To roll back:
 
 1. While this release still serves, remove every binding: write each source with no bindings, or delete it. Each field keeps its last list and becomes editable by hand.
-2. Check that `GET /api/v1/governance/list-sources` shows no bindings.
-3. Roll back.
+2. Retire each Azure DevOps token version and wait out its grace, or revoke the token in Azure DevOps (see the credential section above).
+3. Check that `GET /api/v1/governance/list-sources` shows no bindings.
+4. Roll back.
