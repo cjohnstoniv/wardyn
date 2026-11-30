@@ -232,9 +232,9 @@ func TestPG_EnsureApproval_RoutesByTheRunsLeafProfileAndEnqueuesEveryTier(t *tes
 
 	profiled, plain := uuid.New(), uuid.New()
 	seedRun(ctx, t, pool, profiled)
-	ctx = approvaltest.RaiseCtx(ctx, t, pool, profiled)
+	profiledCtx := approvaltest.RaiseCtx(ctx, t, pool, profiled)
 	seedRun(ctx, t, pool, plain)
-	ctx = approvaltest.RaiseCtx(ctx, t, pool, plain)
+	plainCtx := approvaltest.RaiseCtx(ctx, t, pool, plain)
 	if _, err := pool.Exec(ctx, `INSERT INTO governance_units (id, name, ceiling) VALUES ($1, $2, '{}')`, profileID, "routed-"+profileID.String()); err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +243,7 @@ func TestPG_EnsureApproval_RoutesByTheRunsLeafProfileAndEnqueuesEveryTier(t *tes
 	}
 
 	grantID, spec := gatedGrant(ctx, t, pool, profiled)
-	ap, err := b.ensureApproval(ctx, grantID, profiled, spec)
+	ap, err := b.ensureApproval(profiledCtx, grantID, profiled, spec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +269,7 @@ func TestPG_EnsureApproval_RoutesByTheRunsLeafProfileAndEnqueuesEveryTier(t *tes
 	}
 
 	grantID, spec = gatedGrant(ctx, t, pool, plain)
-	if _, err := b.ensureApproval(ctx, grantID, plain, spec); err != nil {
+	if _, err := b.ensureApproval(plainCtx, grantID, plain, spec); err != nil {
 		t.Fatal(err)
 	}
 	if n := outboxRows(ctx, t, pool, plain); n != 0 {
