@@ -15,7 +15,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/cjohnstoniv/wardyn/internal/authz"
 	"github.com/cjohnstoniv/wardyn/internal/runnerpool"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -132,6 +131,11 @@ func (s *Server) queueAdmit(ctx context.Context, pool types.RunnerPool, e store.
 	var auth queueAuthority
 	_ = json.Unmarshal(e.Authority, &auth) //nolint:errcheck // an unreadable authority fails the start's own checks
 	octx := withQueueRunners(withQueueOwner(auth.context(ctx), e.Owner, e.Authority), e)
+	// A run whose drives are kept on a runner the pool no longer lists can start nowhere here: it is admitted
+	// with no runner, so the start ends it with the create's own refusal before anything is minted.
+	if gone, err := s.keptRunnerWithdrawn(octx, pool.ID, launch); err != nil || gone {
+		return store.QueueVerdict{Admit: gone}, err
+	}
 	room, err := s.queueRunnerFree(octx, pool, launch)
 	if err != nil {
 		return store.QueueVerdict{}, err
@@ -151,6 +155,38 @@ func (s *Server) queueAdmit(ctx context.Context, pool types.RunnerPool, e store.
 		return store.QueueVerdict{}, nil
 	}
 	return store.QueueVerdict{Admit: true, Runners: room.runners, Remotes: room.remotes, Needs: room.needs}, nil
+}
+
+// keptRunnerWithdrawn reports whether the launch's drives are kept on an organisation runner that pool, by its
+// member rows read now, no longer lists. It is decided by rows alone, never by an empty candidate list, a kind
+// filter or the runner switch: a runner that is still a member (offline, full, in another namespace, or with
+// runners switched off or unreadable) is false, and the run is judged as any other. A launch with no such drive, a
+// runner that is gone or is not the organisation's, or a store that keeps no runners is false too. A read that
+// failed is an error, and the run keeps its place.
+func (s *Server) keptRunnerWithdrawn(ctx context.Context, poolID uuid.UUID, launch queuedLaunch) (bool, error) {
+	if !launch.Drives || launch.DriveRunner == nil || launch.MountRunner != nil {
+		return false, nil
+	}
+	rs, okRunners := s.cfg.Store.(store.RunnerStore)
+	ps, okPools := s.cfg.Store.(store.RunnerPoolStore)
+	if !okRunners || !okPools {
+		return false, nil
+	}
+	rn, err := rs.GetRunner(ctx, *launch.DriveRunner)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("read the drive's runner: %w", err)
+	}
+	if rn.OwnerKind != types.RunnerOwnerOrg {
+		return false, nil
+	}
+	members, err := ps.ListRunnerPoolMembers(ctx, poolID)
+	if err != nil {
+		return false, fmt.Errorf("list the pool's members: %w", err)
+	}
+	return !slices.ContainsFunc(members, func(m types.RunnerPoolMember) bool { return m.RunnerID != nil && *m.RunnerID == rn.ID }), nil
 }
 
 // queueRoom is queueRunnerFree's answer: why the run cannot start now ("" when it can), whether it names
@@ -235,7 +271,7 @@ func (s *Server) queueRunnerFree(ctx context.Context, pool types.RunnerPool, lau
 	}
 	kinds, refusal := s.kindTargets(ctx, in, row.Pool, targets)
 	if refusal != nil {
-		out.wait = kindRefusalWait(refusal)
+		out.wait = runnerpool.WaitNoRunnerFree
 		return out, nil
 	}
 	// Room is read here without a lock, by each runner's declared limits and In use, for the size the
@@ -284,16 +320,6 @@ func (s *Server) queueRunnerFree(ctx context.Context, pool types.RunnerPool, lau
 	// same queueHoldKey) can start here.
 	out.ownerWide = out.wait != "" && !out.pinned && !roomForARun(targets, fits)
 	return out, nil
-}
-
-// kindRefusalWait is what a waiting run waits for when the kind filter refused it, "" for nothing: a drive kept on a
-// runner the pool no longer holds, or holds only as another kind, has no runner here to wait for, so it counts as free
-// and the start ends the run with that reason. Any other refusal waits for a runner.
-func kindRefusalWait(refusal *runRefusal) runnerpool.WaitReason {
-	if refusal.err == nil && refusal.body.Reason == string(authz.ReasonDriveNotInPool) {
-		return ""
-	}
-	return runnerpool.WaitNoRunnerFree
 }
 
 // roomForARun reports whether one of targets is online, serves its namespace and has room for a run of
