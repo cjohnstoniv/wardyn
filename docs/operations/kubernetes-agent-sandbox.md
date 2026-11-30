@@ -240,7 +240,7 @@
 
 - A Sandbox left behind keeps the controller watching it. If its pod is ever replaced, the controller makes the replacement from the template, which carries the gate, so it stays held and never starts.
 - Switching off also removes the backend's two pod admission policies with the chart. After that, a replacement stays held only because the controller copies the template; no policy checks it.
-- The per-run Service and EndpointSlice policies stay: they render with `k8s.enabled` and either `k8s.runService.enabled` or `k8s.mcpOwnSandbox.enabled`, unless `k8s.admissionPolicies.create` is false (unset, it follows `k8s.rbac.create`).
+- The per-run Service and EndpointSlice policies stay: they render with `k8s.enabled` and either `k8s.runService.enabled` or MCP own-sandbox on (`k8s.mcpOwnSandbox.enabled`, or a `WARDYN_MCP_OWN_SANDBOX` env or extraEnv entry), unless `k8s.admissionPolicies.create` is false (unset, it follows `k8s.rbac.create`).
 
 - Turning keep off tears kept runs down at the next lease pass, about a minute later. A run started with keep on that is still running keeps using its Service, and the Service owns its agent: deleting the Service ends that run. Teardown deletes each run's Service whether keep is on or off.
 - After a rollback to an earlier release with keep off, a run started on this release leaves its Service and EndpointSlice when it ends. Once that run has ended, delete them with `kubectl delete services,endpointslices -l wardyn.run-id=<run id>` in the runs namespace. Never delete a live run's Service: its agent reaches its proxy only through it, and a kept run's agent is owned by it.

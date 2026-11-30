@@ -361,7 +361,7 @@ helm install wardyn oci://ghcr.io/cjohnstoniv/charts/wardyn --version "$WARDYN_V
 - `k8s.enabled`: turns on the wiring below.
   - Renders two `ValidatingAdmissionPolicy` objects with bindings, `<release>-wardyn-keep-service` and `-keep-endpoints`, for the runs namespace. They hold wardynd's creates, updates and deletes to a run's own ClusterIP Service, named for the run, with no selector and no external IPs, and to EndpointSlices labelled for such a Service.
     - They need Kubernetes 1.30+ serving `admissionregistration.k8s.io/v1` and fail closed; the chart refuses to render otherwise. They select wardynd's ServiceAccount only.
-    - They render only with `k8s.admissionPolicies.create` and either `k8s.runService.enabled` or `k8s.mcpOwnSandbox.enabled`, below.
+    - They render only with `k8s.admissionPolicies.create` and either `k8s.runService.enabled` or MCP own-sandbox on: `k8s.mcpOwnSandbox.enabled`, or a `WARDYN_MCP_OWN_SANDBOX` env or extraEnv entry. See below.
   - **Requires `serviceAccount.automount=true`** — the chart refuses to render otherwise (the substrate drives the API server directly via client-go, which needs the pod's own projected ServiceAccount token;
     - `automount=false` is the chart's own default, since a non-k8s wardynd calls no API server at all).
   - The substrate advertises only `[CC1]` until a RuntimeClass is pinned,

@@ -51,6 +51,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - Before upgrading, read the `approval.authority.alert` and `governance.restriction.alert` rows: each names an approval or a person this changes. Coming from 0.10.x, these rows don't exist yet: start 0.11 with `WARDYN_IDENTITY_NARROWING=audit`, read the rows, then unset it.
 - To keep the audit-only behaviour, set `WARDYN_IDENTITY_NARROWING=audit` explicitly.
 - `WARDYN_SPIRE_SELECTORS` now takes only the four run-entry selectors. A hand-set value with any other k8s selector, which earlier releases accepted, refuses boot; remove the extra selectors before you upgrade.
+- Kubernetes below 1.30: an install with `k8s.runService.enabled=false` that turns on `WARDYN_MCP_OWN_SANDBOX` in `env` or `extraEnv` now renders the two Service admission policies, so the chart refuses to render. Upgrade the cluster first, or set `k8s.admissionPolicies.create=false` and apply equivalent policies yourself.
 
 ### Known issues
 

@@ -664,7 +664,8 @@ k8s:
     enabled: false
   # The two cluster-scoped ValidatingAdmissionPolicies and their bindings (<fullname>-keep-service and
   # <fullname>-keep-endpoints) that hold wardynd's Service and EndpointSlice writes and deletes to a run's own
-  # Service and to MCP servers' Services. They render only with runService.enabled or mcpOwnSandbox.enabled. create
+  # Service and to MCP servers' Services. They render only with runService.enabled or MCP own-sandbox on
+  # (mcpOwnSandbox.enabled, or a WARDYN_MCP_OWN_SANDBOX env or extraEnv entry). create
   # unset, the default, follows k8s.rbac.create; set false where a platform team applies equivalent policies itself,
   # or true to render them with rbac.create=false. On an existing release the platform team's copies take names other
   # than the chart's, and both bindings enforce Deny, before the upgrade to false: Helm then deletes the chart's names,
