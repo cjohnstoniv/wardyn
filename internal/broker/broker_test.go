@@ -469,9 +469,13 @@ func (tx *fakeTx) QueryRow(_ context.Context, sql string, args ...any) Row {
 		skipExpired := strings.Contains(sql, "state <> 'EXPIRED'")
 		skipPolicyClose := strings.Contains(sql, "state = 'CANCELLED' AND decided_by = 'system' AND reason = 'policy_changed'")
 		grantID := args[0].(uuid.UUID)
+		var except []string // the ids a statement with the "id::text <> ALL($2::text[])" predicate passes over
+		if strings.Contains(sql, "id::text <> ALL($2::text[])") {
+			except = args[1].([]string)
+		}
 		var newest *fakeApproval
 		for _, a := range tx.db.approvals {
-			if a.grantID != grantID || a.kind != "credential" {
+			if a.grantID != grantID || a.kind != "credential" || slices.Contains(except, a.id.String()) {
 				continue
 			}
 			if skipExpired && a.state == types.ApprovalExpired {

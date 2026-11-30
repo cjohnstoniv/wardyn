@@ -765,3 +765,45 @@ func TestLease_CancelStaysUnpreparedTwiceFailsClosed(t *testing.T) {
 		t.Fatalf("%d events sent, %d transactions open; want none", len(sent), db.openTx)
 	}
 }
+
+// TestLease_TwoStaleRowsOfOneGrantBothEnd: a stable history with a newer stale PENDING row and an older stale run
+// lease of the same grant (the schema makes only PENDING unique). The close loop ends both, so both are prepared
+// before the transaction: two distinct cancel rows reach the store and the sink, equal to each other, after two prepares
+// (a rollback and retry would make four), and exactly one replacement is raised.
+func TestLease_TwoStaleRowsOfOneGrantBothEnd(t *testing.T) {
+	b, db, prep, sink, ctx, runID, gid := cancelLeaseFixture(t, false)
+	lease := seededLease(t, db)
+	newer := seedApproval(db, runID, gid, lease.scope, types.ApprovalPending)
+	_, err := b.MintForGrant(ctx, callerFor(runID), gid)
+	var pend ErrApprovalPending
+	if !errors.As(err, &pend) || pend.ApprovalID == lease.id || pend.ApprovalID == newer {
+		t.Fatalf("MintForGrant = %v, want pending on a replacement of neither row", err)
+	}
+	if len(prep.calls) != 2 || prep.inTx {
+		t.Fatalf("prepare called %d times, in a transaction: %t; want twice, outside any", len(prep.calls), prep.inTx)
+	}
+	pendings := 0
+	for _, a := range db.approvals {
+		if a.state == types.ApprovalPending {
+			pendings++
+		}
+	}
+	if len(db.approvals) != 3 || pendings != 1 || db.approvals[lease.id].state != types.ApprovalCancelled || db.approvals[newer].state != types.ApprovalCancelled {
+		t.Fatalf("approvals %d, pending %d; want 3 rows, both old rows CANCELLED and one pending", len(db.approvals), pendings)
+	}
+	stored, sent := db.auditEvents("approval.cancel"), func() []types.AuditEvent { e, _ := sink.snapshot(); return e }()
+	if len(stored) != 2 || len(sent) != 2 {
+		t.Fatalf("%d stored rows, %d sent; want 2 and 2", len(stored), len(sent))
+	}
+	ids := map[any]bool{}
+	for i := range stored {
+		sd, od := decodedData(t, stored[i].Data), decodedData(t, sent[i].Data)
+		ids[sd["approval_id"]] = true
+		if !reflect.DeepEqual(sd, od) || sd["prepared"] != true || stored[i].RowHash == "" || stored[i].RowHash != sent[i].RowHash || stored[i].PrevHash != sent[i].PrevHash {
+			t.Fatalf("row %d stored %v (%q), sent %v (%q); want equal and prepared", i, sd, stored[i].RowHash, od, sent[i].RowHash)
+		}
+	}
+	if len(ids) != 2 || !ids[lease.id.String()] || !ids[newer.String()] {
+		t.Fatalf("cancel rows name approvals %v, want the lease and the newer row, once each", ids)
+	}
+}

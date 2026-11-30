@@ -334,6 +334,44 @@ func TestPG_Lease_PreparedCancelRowIsStored(t *testing.T) {
 	}
 }
 
+// TestPG_Lease_TwoStaleRowsBothEnd: a stable history of one grant with an older stale run lease and a newer stale PENDING
+// row (the schema makes only PENDING unique). The close ends both with a prepared cancel row each, in one transaction,
+// and exactly one replacement is raised: no rollback, no retry.
+func TestPG_Lease_TwoStaleRowsBothEnd(t *testing.T) {
+	f, gid := newLeasePG(t)
+	prepares := 0
+	f.b.WithAuditPrepare(func(_ context.Context, ev types.AuditEvent) (types.AuditEvent, error) {
+		prepares++
+		var m map[string]any
+		if err := json.Unmarshal(ev.Data, &m); err != nil {
+			return ev, err
+		}
+		m["prepared"] = true
+		ev.Data, _ = json.Marshal(m)
+		return ev, nil
+	})
+	old := f.lease(gid, stampRun, types.ScopeRun, true)
+	newer := f.row(gid, rowSpec{state: types.ApprovalPending, stamp: stampRun})
+	f.edit(false)
+	kind, pend := f.outcome(f.proxy(), gid)
+	if kind != "pending" || pend.ApprovalID == old || pend.ApprovalID == newer || prepares != 2 {
+		t.Fatalf("MintForGrant = %s %v after %d prepares; want pending on a replacement after 2", kind, pend, prepares)
+	}
+	for _, id := range []uuid.UUID{old, newer} {
+		if r := f.rowByID(gid, id); r.State != types.ApprovalCancelled {
+			t.Fatalf("row %s = %+v, want CANCELLED", id, r)
+		}
+	}
+	var n, prepared int
+	if err := f.pool.QueryRow(f.ctx, `SELECT count(*), count(*) FILTER (WHERE data->>'prepared' = 'true') FROM audit_events
+		WHERE run_id = $1 AND action = 'approval.cancel'`, f.runID).Scan(&n, &prepared); err != nil || n != 2 || prepared != 2 {
+		t.Fatalf("cancel rows %d, prepared %d (%v); want 2 and 2", n, prepared, err)
+	}
+	if got := len(f.rows(gid)); got != 3 {
+		t.Fatalf("%d approvals, want 3 (the two closed and one replacement)", got)
+	}
+}
+
 // TestPG_Lease_AbandonOrder: a close before an abandon stays closed, and no APPROVED row comes back; an abandon
 // before any raise leaves the lease current, so it mints and closes nothing.
 func TestPG_Lease_AbandonOrder(t *testing.T) {

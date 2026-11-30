@@ -53,7 +53,14 @@ func (b *Broker) loadGrant(ctx context.Context, grantID uuid.UUID) (types.GrantS
 // raw decision scope.
 // The skipped close is the system's alone (no person can write that triple), so an older DENIED row it hides
 // reads as denied again.
-const selectLiveCredentialApproval = `
+const selectLiveCredentialApproval = liveCredentialApprovalSelect + liveCredentialApprovalOrder
+
+// selectLiveCredentialApprovalExcept is the same lookup past the rows whose ids ($2, as text) are already known:
+// the dry run of ensureApproval's close loop (prepareCancels), which walks the rows the loop would close one by one.
+const selectLiveCredentialApprovalExcept = liveCredentialApprovalSelect + `
+	   AND id::text <> ALL($2::text[])` + liveCredentialApprovalOrder
+
+const liveCredentialApprovalSelect = `
 	SELECT id, state, requested_scope, minted_jti, reason,
 	       approval_policy_current(run_id, kind, policy_generation, policy_digest, policy_mcp_server),
 	       policy_mcp_server,
@@ -61,7 +68,9 @@ const selectLiveCredentialApproval = `
 	       decision_scope
 	  FROM approvals
 	 WHERE grant_id = $1 AND kind = 'credential' AND state <> 'EXPIRED'
-	   AND NOT (state = 'CANCELLED' AND decided_by = 'system' AND reason = 'policy_changed')
+	   AND NOT (state = 'CANCELLED' AND decided_by = 'system' AND reason = 'policy_changed')`
+
+const liveCredentialApprovalOrder = `
 	 ORDER BY requested_at DESC
 	 LIMIT 1`
 
@@ -106,8 +115,13 @@ func (l liveApproval) namesAnotherSubject(stamp types.ApprovalPolicyStamp) bool 
 
 // readLiveCredentialApproval runs selectLiveCredentialApproval; found is false when the grant has no live row.
 func readLiveCredentialApproval(ctx context.Context, tx Tx, grantID, runID uuid.UUID) (live liveApproval, found bool, err error) {
+	return scanLiveCredentialApproval(tx.QueryRow(ctx, selectLiveCredentialApproval, grantID), grantID, runID)
+}
+
+// scanLiveCredentialApproval reads one row of either live-approval statement.
+func scanLiveCredentialApproval(row Row, grantID, runID uuid.UUID) (live liveApproval, found bool, err error) {
 	ap := &live.ap
-	err = tx.QueryRow(ctx, selectLiveCredentialApproval, grantID).
+	err = row.
 		Scan(&ap.ID, &ap.State, &ap.RequestedScope, &ap.MintedJTI, &ap.Reason, &live.current, &live.mcp, &live.unstamped, &live.decisionScope)
 	if errors.Is(err, errNoRow) {
 		return liveApproval{}, false, nil
@@ -281,8 +295,8 @@ func runPolicyDatum(ctx context.Context, q Querier, runID uuid.UUID) (string, er
 	return string(data), err
 }
 
-// prepareCancels builds and prepares, outside any transaction, the approval.cancel event of the row a close of this
-// grant's live approval would end: the policy-stale PENDING row or ended lease. The read tx is over before the prepare
+// prepareCancels builds and prepares, outside any transaction, the approval.cancel event of every row a close of this
+// grant's live approvals would end: each policy-stale PENDING row and ended lease the close loop would walk. The read tx is over before the prepare
 // func reads the database on its own connections. The event's id, action and data (run identity, policy stamp) are
 // fixed before the call, and the prepared event is inserted unchanged. A row that is not closed after all costs
 // nothing: its event is dropped. With no prepare func it answers nil. A prepare error is types.ErrApprovalPolicyUnknown,
@@ -295,37 +309,55 @@ func (b *Broker) prepareCancels(ctx context.Context, grantID, runID uuid.UUID, s
 	if err != nil {
 		return nil, fmt.Errorf("broker: begin tx: %w", err)
 	}
-	live, found, err := readLiveCredentialApproval(ctx, tx, grantID, runID)
-	stale := err == nil && found && !live.current && (live.ap.State == types.ApprovalPending || live.endedLease(spec))
+	// The dry run of the close loop: the rows it would close, newest first, stopping at the first it would not.
+	// The same lookup and predicates as the loop, without the lock, so the transaction's own reads stay
+	// authoritative; a row listed here that the loop does not close costs nothing.
+	var stale []types.ApprovalRequest
+	seen := []string{}
 	var datum string
-	if stale {
+	for range maxRaiseAttempts {
+		row := tx.QueryRow(ctx, selectLiveCredentialApprovalExcept, grantID, seen)
+		live, found, rerr := scanLiveCredentialApproval(row, grantID, runID)
+		if rerr != nil {
+			err = rerr
+			break
+		}
+		if !found || live.current || (live.ap.State != types.ApprovalPending && !live.endedLease(spec)) {
+			break
+		}
+		stale = append(stale, live.ap)
+		seen = append(seen, live.ap.ID.String())
+	}
+	if err == nil && len(stale) > 0 {
 		datum, err = runPolicyDatum(ctx, tx, runID)
 	}
 	_ = tx.Rollback(ctx) // read-only: no connection is held across the prepare
 	if err != nil {
-		return nil, fmt.Errorf("broker: read the approval to prepare its cancel row: %w", err)
+		return nil, fmt.Errorf("broker: read the approvals to prepare their cancel rows: %w", err)
 	}
 	p := &preparedCancels{events: map[uuid.UUID]types.AuditEvent{}, datum: datum}
-	if !stale {
+	if len(stale) == 0 {
 		return p, nil
-	}
-	ev := policyCancelEvent(ctx, live.ap)
-	if id, ok := audit.RunIdentityFrom(ctx); ok {
-		ev.Data = audit.StampRunIdentity(ev.Data, id)
 	}
 	var stamp struct {
 		Digest     string `json:"policy_digest"`
 		Generation int    `json:"policy_generation"`
 	}
 	if json.Unmarshal([]byte(datum), &stamp) != nil {
-		return nil, fmt.Errorf("broker: read the policy stamp of the cancel row: %w", types.ErrApprovalPolicyUnknown)
+		return nil, fmt.Errorf("broker: read the policy stamp of the cancel rows: %w", types.ErrApprovalPolicyUnknown)
 	}
-	ev.Data = audit.StampPolicy(ev.Data, types.PolicyStamp{Digest: stamp.Digest, Generation: stamp.Generation})
-	out, err := b.prepare(ctx, ev)
-	if err != nil || out.ID != ev.ID || out.Action != ev.Action {
-		return nil, fmt.Errorf("%w: prepare the approval.cancel row: %v", types.ErrApprovalPolicyUnknown, err)
+	for _, ap := range stale {
+		ev := policyCancelEvent(ctx, ap)
+		if id, ok := audit.RunIdentityFrom(ctx); ok {
+			ev.Data = audit.StampRunIdentity(ev.Data, id)
+		}
+		ev.Data = audit.StampPolicy(ev.Data, types.PolicyStamp{Digest: stamp.Digest, Generation: stamp.Generation})
+		out, perr := b.prepare(ctx, ev)
+		if perr != nil || out.ID != ev.ID || out.Action != ev.Action {
+			return nil, fmt.Errorf("%w: prepare the approval.cancel row: %v", types.ErrApprovalPolicyUnknown, perr)
+		}
+		p.events[ap.ID] = out
 	}
-	p.events[live.ap.ID] = out
 	return p, nil
 }
 
