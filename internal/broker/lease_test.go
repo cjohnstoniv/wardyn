@@ -173,7 +173,7 @@ func seededLease(t *testing.T, db *fakeDB) *fakeApproval {
 	return nil
 }
 
-// TestLease_EndedLeaseTable is F4-P1 and the mint's lease rule (F4-P3) end to end over the fake. "stale" means
+// TestLease_EndedLeaseTable is the lease rule of ensureApproval and of the hinted mint, end to end over the fake. "stale" means
 // the run's egress was edited in place after the row was decided, so the row's stamp is no longer current.
 func TestLease_EndedLeaseTable(t *testing.T) {
 	const (
