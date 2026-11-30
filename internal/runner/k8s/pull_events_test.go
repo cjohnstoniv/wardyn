@@ -216,29 +216,50 @@ func TestPullingFromEvents(t *testing.T) {
 	}
 }
 
-// TestPullingFromEvents_LatestEventPerContainer pins that the label follows each
-// container's newest Event by its time, not the list order: an init container of
-// the agent's image that has already pulled and started must not hide the agent
-// container's later pull. Every sequence also runs reversed.
-func TestPullingFromEvents_LatestEventPerContainer(t *testing.T) {
+// TestPullingFromEvents_LatestEvent pins that the label follows the single
+// newest matching Event across the agent container and every init container of
+// its image, by the Event's time and not the list order: an init container that
+// has already pulled and started must not hide the agent container's later pull.
+// Every sequence also runs reversed.
+func TestPullingFromEvents_LatestEvent(t *testing.T) {
 	pod := pullTestPodAt(testNamespace, false)
-	pod.Spec.InitContainers = []corev1.Container{{Name: "image-check", Image: pullTestImage}}
+	pod.Spec.InitContainers = []corev1.Container{
+		{Name: "image-check", Image: pullTestImage},
+		{Name: "second-check", Image: pullTestImage},
+	}
 	want := "image: Pulling: " + pullTestImage
 	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	at := func(sec int, init bool, reason string) corev1.Event {
+	tm := func(sec int) metav1.Time { return metav1.NewTime(base.Add(time.Duration(sec) * time.Second)) }
+	mt := func(sec int) metav1.MicroTime { return metav1.NewMicroTime(base.Add(time.Duration(sec) * time.Second)) }
+	// path is "" for the agent container, else an init container's name.
+	at := func(sec int, path, reason string) corev1.Event {
 		e := kubeletEvent(reason, "")
-		if init {
-			e.InvolvedObject.FieldPath = "spec.initContainers{image-check}"
+		if path != "" {
+			e.InvolvedObject.FieldPath = "spec.initContainers{" + path + "}"
 		}
-		e.LastTimestamp = metav1.NewTime(base.Add(time.Duration(sec) * time.Second))
+		e.LastTimestamp = tm(sec)
 		return e
 	}
-	eventTimeOnly := at(5, false, "Pulling")
+	untimed := func(path, reason string) corev1.Event {
+		e := at(0, path, reason)
+		e.LastTimestamp = metav1.Time{}
+		return e
+	}
+	series := func(e corev1.Event, lastSec int) corev1.Event {
+		e.Series = &corev1.EventSeries{LastObservedTime: mt(lastSec)}
+		return e
+	}
+	eventTimeOnly := at(5, "", "Pulling")
 	eventTimeOnly.LastTimestamp = metav1.Time{}
-	eventTimeOnly.EventTime = metav1.NewMicroTime(base.Add(5 * time.Second))
-	firstOnly := at(0, true, "Pulled")
+	eventTimeOnly.EventTime = mt(5)
+	firstOnly := at(0, "image-check", "Pulled")
 	firstOnly.LastTimestamp = metav1.Time{}
-	firstOnly.FirstTimestamp = metav1.NewTime(base.Add(6 * time.Second))
+	firstOnly.FirstTimestamp = tm(6)
+	// A series whose first occurrence (eventTime) is old but last is newest.
+	repeated := at(0, "", "Pulling")
+	repeated.LastTimestamp = metav1.Time{}
+	repeated.EventTime = mt(1)
+	repeated = series(repeated, 9)
 
 	cases := []struct {
 		name string
@@ -246,25 +267,47 @@ func TestPullingFromEvents_LatestEventPerContainer(t *testing.T) {
 		want string
 	}{
 		{"init pulled and started, then the agent pulls",
-			[]corev1.Event{at(1, true, "Pulled"), at(2, true, "Started"), at(3, false, "Pulling")}, want},
+			[]corev1.Event{at(1, "image-check", "Pulled"), at(2, "image-check", "Started"), at(3, "", "Pulling")}, want},
 		{"the agent's pull finished too",
-			[]corev1.Event{at(1, true, "Pulled"), at(2, true, "Started"), at(3, false, "Pulling"), at(4, false, "Pulled")}, ""},
-		{"the init container pulls", []corev1.Event{at(1, true, "Pulling")}, want},
-		{"the init container pulled, nothing else", []corev1.Event{at(1, true, "Pulling"), at(2, true, "Pulled")}, ""},
+			[]corev1.Event{at(1, "image-check", "Pulled"), at(2, "image-check", "Started"), at(3, "", "Pulling"), at(4, "", "Pulled")}, ""},
+		{"the init container pulls", []corev1.Event{at(1, "image-check", "Pulling")}, want},
+		{"the init container pulled, nothing else", []corev1.Event{at(1, "image-check", "Pulling"), at(2, "image-check", "Pulled")}, ""},
+		{"three paths: init A pulling, init B started, then the agent pulls",
+			[]corev1.Event{at(1, "image-check", "Pulling"), at(2, "second-check", "Started"), at(3, "", "Pulling")}, want},
+		{"three paths: the agent pulled last",
+			[]corev1.Event{at(1, "image-check", "Pulling"), at(2, "second-check", "Started"), at(3, "", "Pulling"), at(4, "", "Pulled")}, ""},
 		{"the agent pulling is older than the init container's start",
-			[]corev1.Event{at(1, false, "Pulling"), at(2, true, "Started")}, ""},
+			[]corev1.Event{at(1, "", "Pulling"), at(2, "image-check", "Started")}, ""},
 		{"same second: the non-pulling event wins",
-			[]corev1.Event{at(2, true, "Started"), at(2, false, "Pulling")}, ""},
+			[]corev1.Event{at(2, "image-check", "Started"), at(2, "", "Pulling")}, ""},
+		{"same second, two pulls and a start",
+			[]corev1.Event{at(2, "image-check", "Pulling"), at(2, "second-check", "Started"), at(2, "", "Pulling")}, ""},
 		{"eventTime orders an events.k8s.io Event",
-			[]corev1.Event{at(1, true, "Started"), eventTimeOnly}, want},
+			[]corev1.Event{at(1, "image-check", "Started"), eventTimeOnly}, want},
 		{"firstTimestamp orders an Event with no other time",
-			[]corev1.Event{firstOnly, at(5, false, "Pulling")}, ""},
+			[]corev1.Event{firstOnly, at(5, "", "Pulling")}, ""},
+		{"a repeated series is dated by its last observation",
+			[]corev1.Event{at(5, "image-check", "Started"), repeated}, want},
+		{"a repeated series older than another container's last event",
+			[]corev1.Event{series(at(0, "", "Pulling"), 3), at(4, "image-check", "Started")}, ""},
+		{"an Event with no time is older than a timed one",
+			[]corev1.Event{untimed("", "Pulling"), at(1, "image-check", "Started")}, ""},
+		{"an Event with no time does not hide a timed pull",
+			[]corev1.Event{at(1, "", "Pulling"), untimed("image-check", "Started")}, want},
+		{"events with no time at all go by list order: pulled last",
+			[]corev1.Event{untimed("", "Pulling"), untimed("", "Pulled")}, ""},
 	}
+	// Events with no time at all have only list order to go by, so the reversed
+	// run flips them: it is checked for the sequences that carry a time.
+	listOrderOnly := map[string]bool{"events with no time at all go by list order: pulled last": true}
 	for _, c := range cases {
-		forward := c.evs
 		reversed := slices.Clone(c.evs)
 		slices.Reverse(reversed)
-		for dir, evs := range map[string][]corev1.Event{"listed in order": forward, "listed reversed": reversed} {
+		runs := map[string][]corev1.Event{"listed in order": c.evs}
+		if !listOrderOnly[c.name] {
+			runs["listed reversed"] = reversed
+		}
+		for dir, evs := range runs {
 			t.Run(c.name+"/"+dir, func(t *testing.T) {
 				if got := pullingFromEvents(pod, mainContainerName, evs); got != c.want {
 					t.Errorf("pullingFromEvents = %q, want %q", got, c.want)
