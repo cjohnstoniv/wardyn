@@ -176,6 +176,10 @@ func TestConformanceK8s(t *testing.T) {
 		testExtraContainerReachesOnlyTheProxy(t, r, agentImage)
 	})
 
+	t.Run("GatedStartHoldsEveryContainer", func(t *testing.T) {
+		testGatedStartHoldsEveryContainer(t, r, cs, ns, agentImage)
+	})
+
 	t.Run("ClosedOffAfterTeardown", func(t *testing.T) {
 		testClosedOffAfterTeardown(t, r, cs, ns, agentImage)
 	})
