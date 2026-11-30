@@ -6,6 +6,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -100,12 +101,17 @@ func (s PG) EndPolicyStaleEscalation(ctx context.Context, id, runID uuid.UUID, e
 	return true, nil
 }
 
+// runApprovalsPage is how many approvals RunApprovalsUnderPolicy reads per round trip, the page the injection doors
+// read the run's approvals by (injection_awssso.go).
+const runApprovalsPage = 200
+
 // RunApprovalsUnderPolicy reads runID's tool_call and credential_reauth approvals together with the policy the raiser
 // in ctx enforces, in one transaction that holds the subject's share lock (raiseStampTx) to its end. An abandon of a
 // generation, which takes that row exclusively, cannot land between the stamp and the rows, so a row read as
 // APPROVED is judged against a policy that stays the one in force for the whole read; an end that committed before
-// the read shows as CANCELLED. The raiser the store cannot tie to the policy in force gets
-// types.ErrApprovalPolicyUnknown and no rows. Newest first, like ListApprovalsKeysetByRun.
+// the read shows as CANCELLED. The rows come in bounded keyset pages (newest first, like ListApprovalsKeysetByRun)
+// on that one transaction. The raiser the store cannot tie to the policy in force gets types.ErrApprovalPolicyUnknown
+// and no rows.
 //
 // Not part of the Store interface (see SpendApprovalOnce): the api package type-asserts for it.
 func (s PG) RunApprovalsUnderPolicy(ctx context.Context, runID uuid.UUID) ([]types.ApprovalRequest, types.ApprovalPolicyStamp, error) {
@@ -118,12 +124,27 @@ func (s PG) RunApprovalsUnderPolicy(ctx context.Context, runID uuid.UUID) ([]typ
 	if err != nil {
 		return nil, types.ApprovalPolicyStamp{}, err
 	}
-	rows, err := collect(ctx, tx, "list", "run approvals under policy", `
-		SELECT `+approvalCols+`
-		FROM approvals WHERE run_id = $1 AND kind = ANY($2) ORDER BY requested_at DESC, id DESC`,
-		[]any{runID, []string{string(types.ApprovalToolCall), string(types.ApprovalCredentialReauth)}}, scanApproval)
-	if err != nil {
-		return nil, types.ApprovalPolicyStamp{}, err
+	kinds := []string{string(types.ApprovalToolCall), string(types.ApprovalCredentialReauth)}
+	var out []types.ApprovalRequest
+	var afterAt time.Time
+	var afterID uuid.UUID
+	for {
+		q := `SELECT ` + approvalCols + ` FROM approvals WHERE run_id = $1 AND kind = ANY($2)`
+		args := []any{runID, kinds}
+		if afterID != uuid.Nil {
+			args = append(args, afterAt, afterID)
+			q += ` AND (requested_at, id) < ($3, $4)`
+		}
+		page, err := collect(ctx, tx, "list", "run approvals under policy",
+			q+fmt.Sprintf(` ORDER BY requested_at DESC, id DESC LIMIT %d`, runApprovalsPage), args, scanApproval)
+		if err != nil {
+			return nil, types.ApprovalPolicyStamp{}, err
+		}
+		out = append(out, page...)
+		if len(page) < runApprovalsPage {
+			return out, stamp, nil
+		}
+		last := page[len(page)-1]
+		afterAt, afterID = last.RequestedAt, last.ID
 	}
-	return rows, stamp, nil
 }
