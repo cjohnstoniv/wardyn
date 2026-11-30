@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
@@ -40,18 +41,27 @@ var gatedStartStartedEvents = []string{"Pulling", "Pulled", "Created", "Started"
 // testGatedStartHoldsEveryContainer proves that a run created with GateAgent holds every container of the agent pod
 // until ReleaseGate, and that a kill during the hold removes the pod before the NetworkPolicies.
 //
-// Nothing starts before the release. The agent pod is created with two extra containers. From the create, a poller reads the pod and its events
-// every 200 ms, and keeps each answer with the time it arrived on this test's own clock. Every answer that arrived
+// Nothing starts before the release. The agent pod is created with two extra containers. From the create, a poller
+// reads the pod and its events every 200 ms, and keeps each answer with the time it arrived on this test's own clock. Every answer that arrived
 // before ReleaseGate was called must show all of these: the one gate wardyn.dev/readback; the SchedulingGated
 // condition; no node, no start time and no pod IP; no container, init container or ephemeral container status; no
 // Pulling, Pulled, Created or Started event for the pod; and the annotation reading held. The pod is watched for
 // at least 5 s. Then ReleaseGate is called with a generation, then AwaitGatedStart. Every container is then
 // running, an extra's file is in the work folder, and the annotation reads released-<generation>.
 //
-// A kill during the hold. A second run is created held and killed. A sampler lists the run's NetworkPolicies and then its pods, over
-// and over, from before the kill until after it returned. The policies are listed first, so a sample with none
-// listed and a pod still listed proves the pod outlived its policies. A ReleaseGate for the killed pod then fails
-// with an error that is not ErrGateNotReleased: the substrate no longer knows the pod, so the outcome is unknown.
+// A kill during the hold. A second run is created held. Its agent pod and proxy pod are each protected by their own
+// NetworkPolicy, and the case captures both policies' names and UIDs, and both pods, before the kill: a baseline
+// missing either is a failure, never a pass. A sampler then lists the run's NetworkPolicies and then its pods, over
+// and over, from before the kill until after it returned. In every sample, each pod listed must have its own
+// policy listed under the captured UID, and the last sample must list nothing. The policies are listed first, so
+// a sample that lists a pod without its policy proves the pod outlived that policy. A ReleaseGate for the killed
+// pod then fails with an error that is not ErrGateNotReleased: the substrate no longer knows the pod, so the
+// outcome is unknown.
+//
+// The sampling resolution is what bounds this proof: samples are about 20 ms apart plus the two list calls, so it
+// proves only the orders it observed. A policy deleted and a pod deleted within one interval with no sample between
+// them is not shown in order. The case logs the sample count, the longest gap and how many samples fell between the
+// kill's start and its return.
 //
 // The order is proved by the sequence of observations on one clock, never by timestamps compared across
 // machines. The full-stack order (the control plane releases only after the proxy's readback, inside the run's
@@ -64,15 +74,20 @@ func testGatedStartHoldsEveryContainer(t *testing.T, r runner.Runner, cs kuberne
 	if err != nil {
 		t.Fatalf("Capabilities: %v", err)
 	}
-	if len(caps.ConfinementClasses) == 0 {
-		t.Skip("no ConfinementClasses declared; cannot create a sandbox")
-	}
-	if !caps.ExtraContainers || !caps.GatedStart {
+	// A runner that declares a held start must implement it, whatever else it declares: this needs no pod, so it
+	// comes before every skip.
+	if !caps.GatedStart {
 		t.Skip("the runner does not hold an agent pod until a release")
 	}
 	gr, ok := r.(runner.GateReleaser)
 	if !ok {
 		t.Fatal("the runner declares GatedStart but does not implement runner.GateReleaser")
+	}
+	if !caps.ExtraContainers {
+		t.Skip("the runner runs no extra containers, which this case holds with the agent pod")
+	}
+	if len(caps.ConfinementClasses) == 0 {
+		t.Skip("no ConfinementClasses declared; cannot create a sandbox")
 	}
 	create := func(extras []runner.ExtraContainer) (runner.Sandbox, uuid.UUID) {
 		t.Helper()
@@ -193,44 +208,59 @@ echo done=1
 		}
 	})
 
-	t.Run("AKillDuringTheHoldRemovesThePodBeforeThePolicies", func(t *testing.T) {
+	t.Run("AKillDuringTheHoldRemovesThePodsBeforeTheirPolicies", func(t *testing.T) {
 		sb, runID := create(nil)
 		podName := gatedStartAgentPod(t, ctx, cs, ns, runID)
 		runSel := metav1.ListOptions{LabelSelector: "wardyn.run-id=" + runID.String()}
-		sampler := gatedStartSample(ctx, cs, ns, runSel)
+		want := gatedStartPolicies(t, ctx, cs, ns, runID)
+		sampler := gatedStartSample(ctx, cs, ns, runSel, want)
 		defer sampler.stop()
 
 		deadline := time.Now().Add(time.Minute)
-		for sampler.last().policies == 0 || sampler.last().pods == 0 {
+		for !sampler.last().baseline() {
 			if time.Now().After(deadline) || ctx.Err() != nil {
-				t.Fatalf("the held run never showed both a pod and a NetworkPolicy (last sample %+v): the positive control for the order is missing", sampler.last())
+				t.Fatalf("the held run never showed its agent pod, its proxy pod and both policies together (last sample %+v): the positive control for the order is missing", sampler.last())
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
 		time.Sleep(time.Second)
+		killStart := time.Now()
 		if err := r.KillSandbox(ctx, sb.Ref); err != nil {
 			t.Fatalf("KillSandbox during the hold: %v", err)
 		}
+		killEnd := time.Now()
 		time.Sleep(500 * time.Millisecond)
 		samples := sampler.stop()
 
-		var wasPod, wasPolicy bool
+		var sawBaseline bool
+		var maxGap time.Duration
+		var during int
 		for i, s := range samples {
-			wasPod, wasPolicy = wasPod || s.pods > 0, wasPolicy || s.policies > 0
 			if s.err != nil {
 				t.Fatalf("sample %d could not list: %v", i, s.err)
 			}
-			if s.policies == 0 && s.pods > 0 {
-				t.Errorf("sample %d: no NetworkPolicy listed and %d pod(s) still listed: the policies went before the pod", i, s.pods)
+			sawBaseline = sawBaseline || s.baseline()
+			if i > 0 {
+				maxGap = max(maxGap, s.at.Sub(samples[i-1].at))
+			}
+			if !s.at.Before(killStart) && !s.at.After(killEnd) {
+				during++
+			}
+			if s.agentPods > 0 && !s.agentPolicy {
+				t.Errorf("sample %d: %d agent pod(s) listed without the agent's NetworkPolicy: the policy went before its pod", i, s.agentPods)
+			}
+			if s.proxyPods > 0 && !s.proxyPolicy {
+				t.Errorf("sample %d: %d proxy pod(s) listed without the proxy's NetworkPolicy: the policy went before its pod", i, s.proxyPods)
 			}
 		}
-		if !wasPod || !wasPolicy {
-			t.Fatalf("the samples never listed a pod and a policy (%d samples)", len(samples))
+		if !sawBaseline {
+			t.Fatalf("no sample listed the agent pod, the proxy pod and both policies together (%d samples)", len(samples))
 		}
 		if end := samples[len(samples)-1]; end.pods != 0 || end.policies != 0 {
 			t.Errorf("after KillSandbox returned: %d pod(s) and %d NetworkPolicy(ies) still listed for the run", end.pods, end.policies)
 		}
-		t.Logf("%d samples across the kill; the pod %s was never listed after its policies", len(samples), podName)
+		t.Logf("%d samples, longest gap %s, %d during the kill; the pod %s was never listed after its own policy",
+			len(samples), maxGap.Round(time.Millisecond), during, podName)
 
 		err := gr.ReleaseGate(ctx, runner.GateRelease{Ref: sb.Ref, PodUID: sb.GateUID, PolicyGeneration: gatedStartGen})
 		switch {
@@ -240,6 +270,28 @@ echo done=1
 			t.Errorf("ReleaseGate for a killed pod answered ErrGateNotReleased, but the substrate no longer knows the pod, so the outcome is unknown: %v", err)
 		}
 	})
+}
+
+// gatedStartPolicyUIDs are the UIDs of a run's agent and proxy NetworkPolicies.
+type gatedStartPolicyUIDs struct{ agent, proxy types.UID }
+
+// gatedStartPolicies waits for both of the run's NetworkPolicies, by their names, and returns their UIDs.
+func gatedStartPolicies(t *testing.T, ctx context.Context, cs kubernetes.Interface, ns string, runID uuid.UUID) gatedStartPolicyUIDs {
+	t.Helper()
+	get := func(name string) types.UID {
+		deadline := time.Now().Add(time.Minute)
+		for {
+			np, err := cs.NetworkingV1().NetworkPolicies(ns).Get(ctx, name, metav1.GetOptions{})
+			if err == nil {
+				return np.UID
+			}
+			if time.Now().After(deadline) || ctx.Err() != nil {
+				t.Fatalf("the run's NetworkPolicy %s: %v", name, err)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	return gatedStartPolicyUIDs{agent: get("wardyn-agent-netpol-" + runID.String()), proxy: get("wardyn-proxy-netpol-" + runID.String())}
 }
 
 // gatedStartAgentPod waits for the run's one agent pod to be listed and returns its name.
@@ -373,8 +425,17 @@ func gatedStartRead(ctx context.Context, cs kubernetes.Interface, ns, podName, u
 
 // gatedStartSampleResult is one listing of a run's NetworkPolicies and then its pods.
 type gatedStartSampleResult struct {
-	policies, pods int
-	err            error
+	at time.Time
+	// agentPolicy and proxyPolicy: the policy of that name is listed under the UID captured before the kill.
+	agentPolicy, proxyPolicy bool
+	// policies and pods count everything listed for the run; agentPods and proxyPods count its pods by component.
+	policies, pods, agentPods, proxyPods int
+	err                                  error
+}
+
+// baseline is a sample with both pods and both policies listed.
+func (s gatedStartSampleResult) baseline() bool {
+	return s.err == nil && s.agentPods > 0 && s.proxyPods > 0 && s.agentPolicy && s.proxyPolicy
 }
 
 // gatedStartSampler lists a run's NetworkPolicies and then its pods in a tight loop until stop.
@@ -386,7 +447,7 @@ type gatedStartSampler struct {
 	once    sync.Once
 }
 
-func gatedStartSample(ctx context.Context, cs kubernetes.Interface, ns string, sel metav1.ListOptions) *gatedStartSampler {
+func gatedStartSample(ctx context.Context, cs kubernetes.Interface, ns string, sel metav1.ListOptions, want gatedStartPolicyUIDs) *gatedStartSampler {
 	sctx, cancel := context.WithCancel(ctx)
 	s := &gatedStartSampler{cancel: cancel, done: make(chan struct{})}
 	go func() {
@@ -400,6 +461,18 @@ func gatedStartSample(ctx context.Context, cs kubernetes.Interface, ns string, s
 				var pods *corev1.PodList
 				if pods, err = cs.CoreV1().Pods(ns).List(sctx, sel); err == nil {
 					res = gatedStartSampleResult{policies: len(nps.Items), pods: len(pods.Items)}
+					for _, np := range nps.Items {
+						res.agentPolicy = res.agentPolicy || (np.UID == want.agent && strings.HasPrefix(np.Name, "wardyn-agent-netpol-"))
+						res.proxyPolicy = res.proxyPolicy || (np.UID == want.proxy && strings.HasPrefix(np.Name, "wardyn-proxy-netpol-"))
+					}
+					for _, p := range pods.Items {
+						switch p.Labels["wardyn.component"] {
+						case "agent":
+							res.agentPods++
+						case "proxy":
+							res.proxyPods++
+						}
+					}
 				}
 			}
 			if err != nil {
@@ -408,6 +481,7 @@ func gatedStartSample(ctx context.Context, cs kubernetes.Interface, ns string, s
 				}
 				res.err = err
 			}
+			res.at = time.Now()
 			s.mu.Lock()
 			s.samples = append(s.samples, res)
 			s.mu.Unlock()
