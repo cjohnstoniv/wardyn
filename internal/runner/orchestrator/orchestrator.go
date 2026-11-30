@@ -378,7 +378,7 @@ func (o *Orchestrator) Capabilities(ctx context.Context) (runner.Capabilities, e
 	locals := o.locals()
 	drives := len(locals) > 0
 	managed := len(locals) > 0
-	extras := len(locals) > 0
+	extras, gated := len(locals) > 0, len(locals) > 0
 	var enforcement types.StorageEnforcement
 	var mcpKinds []types.MachineKind // intersected: one executor without a kind takes it from all (mcp_sandbox.go)
 	seen := map[types.ConfinementClass]bool{}
@@ -415,7 +415,7 @@ func (o *Orchestrator) Capabilities(ctx context.Context) (runner.Capabilities, e
 		caps.AnyNodeClasses = append(caps.AnyNodeClasses, cs.AnyNodeClasses...)
 		drives = drives && cs.UserDrives
 		managed = managed && cs.ManagedFiles
-		extras = extras && cs.ExtraContainers
+		extras, gated = extras && cs.ExtraContainers, gated && cs.GatedStart
 		mcpKinds = intersectMCPKinds(i, mcpKinds, cs.MCPSandboxKinds)
 		if i == 0 || ephemeralRank(cs.EphemeralDiskEnforcement) < ephemeralRank(enforcement) {
 			enforcement = cs.EphemeralDiskEnforcement
@@ -423,7 +423,7 @@ func (o *Orchestrator) Capabilities(ctx context.Context) (runner.Capabilities, e
 	}
 	caps.UserDrives = drives
 	caps.ManagedFiles = managed
-	caps.ExtraContainers = extras
+	caps.ExtraContainers, caps.GatedStart = extras, gated
 	caps.MCPSandboxKinds = mcpKinds
 	caps.EphemeralDiskEnforcement = enforcement
 	// Strongest last regardless of substrate order.
@@ -567,6 +567,9 @@ func (o *Orchestrator) ExecOutputUncapturedFor(ctx context.Context, ref string, 
 
 // createOn creates the sandbox on sub and records ref->substrate.
 func (o *Orchestrator) createOn(ctx context.Context, sub substrate.Substrate, spec runner.SandboxSpec) (runner.Sandbox, error) {
+	if err := o.refuseUngatable(ctx, sub, spec); err != nil {
+		return runner.Sandbox{}, err
+	}
 	sb, err := sub.CreateSandbox(ctx, spec)
 	if err != nil {
 		return runner.Sandbox{}, err
