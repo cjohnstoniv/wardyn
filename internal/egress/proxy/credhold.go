@@ -140,11 +140,14 @@ const reauthEndedSentence = "wardyn asked this AWS SSO credential request's owne
 // the same approval id. It owns its own goroutine rather than running the
 // poll loop under the entry's reMu, so a caller hanging up is free and a
 // retry joins the same wait instead of opening a fresh counted workflow.
+// The sign-in hold (query nil) is ONLY the approval wait: one approval may stand behind several host
+// entries, so it resolves no credential, and each waiting entry resolves its own grant once it is approved.
+// Its budget slot, deadline and timeout report are the approval's and never change.
 type reauthWorkflow struct {
 	approvalID uuid.UUID
 	deadline   time.Time
 	done       chan struct{}
-	// resolved/err are written ONCE by run(), before done is closed.
+	// resolved/err are written ONCE by run(), before done is closed. resolved stays empty on the sign-in hold.
 	resolved types.ResolvedInjection
 	err      error
 	// poll is the tick this workflow uses, snapshot at creation (a test seam).
@@ -157,10 +160,6 @@ type reauthWorkflow struct {
 	query url.Values
 	// onceTaken is claimed by the ONE waiter that forwards on a `once` approval.
 	onceTaken atomic.Bool
-	// owner and seq name the entry this workflow was opened for and that entry's publication count then (the
-	// re-auth hold only): a result is installed on that entry only while the count is unchanged.
-	owner *injEntry
-	seq   uint64
 	// epoch is the coordinator's epoch at the ask whose 423 admitted this workflow (capability holds only).
 	epoch uint64
 }
@@ -314,25 +313,17 @@ func (c *reauthCoordinator) stop() {
 // created it and must start its goroutine. ok=false means the per-run cap
 // refuses a NEW lifecycle; an EXISTING one is always joinable.
 func (c *reauthCoordinator) admit(approvalID uuid.UUID, budget time.Duration) (wf *reauthWorkflow, fresh, ok bool) {
-	return c.admitWith(approvalID, budget, nil, 0, nil, 0)
-}
-
-// admitFor is admit for entry's re-auth hold, which opened at the entry's publication count seq: a workflow
-// already named by this approval id that was opened for the same entry at an earlier count is superseded, so
-// it is replaced rather than joined (its result could be older than a credential an approval published since).
-func (c *reauthCoordinator) admitFor(approvalID uuid.UUID, budget time.Duration, entry *injEntry, seq uint64) (wf *reauthWorkflow, fresh, ok bool) {
-	return c.admitWith(approvalID, budget, nil, 0, entry, seq)
+	return c.admitWith(approvalID, budget, nil, 0)
 }
 
 // admitCapability is admit for an Azure DevOps escalation: its own budget, and
 // the re-resolve ask the workflow ends with.
 // epoch is the epoch of the ask that came back 423: an edit since then refuses the admission.
 func (c *reauthCoordinator) admitCapability(ctx context.Context, approvalID uuid.UUID, query url.Values, epoch uint64) (wf *reauthWorkflow, fresh, ok bool) {
-	return c.admitWith(approvalID, holdCap(ctx, capabilityHoldBudget()), query, epoch, nil, 0)
+	return c.admitWith(approvalID, holdCap(ctx, capabilityHoldBudget()), query, epoch)
 }
 
-func (c *reauthCoordinator) admitWith(approvalID uuid.UUID, budget time.Duration, query url.Values, epoch uint64,
-	owner *injEntry, seq uint64) (wf *reauthWorkflow, fresh, ok bool) {
+func (c *reauthCoordinator) admitWith(approvalID uuid.UUID, budget time.Duration, query url.Values, epoch uint64) (wf *reauthWorkflow, fresh, ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if query != nil && epoch != c.epoch {
@@ -341,9 +332,9 @@ func (c *reauthCoordinator) admitWith(approvalID uuid.UUID, budget time.Duration
 	if existing, found := c.workflows[approvalID]; found {
 		// A capability hold that ended without a credential is not sticky: a
 		// retry behind this id waits again, counted against maxCapabilityHolds.
-		// A workflow of an older epoch is replaced the same way.
-		superseded := owner != nil && existing.owner == owner && existing.seq != seq
-		if !superseded && (query == nil || (existing.epoch == c.epoch && (!existing.finished() || existing.err == nil))) {
+		// A workflow of an older epoch is replaced the same way. A sign-in hold
+		// (query nil) is always joined: it is the approval's one wait.
+		if query == nil || (existing.epoch == c.epoch && (!existing.finished() || existing.err == nil)) {
 			return existing, false, true
 		}
 	}
@@ -357,7 +348,7 @@ func (c *reauthCoordinator) admitWith(approvalID uuid.UUID, budget time.Duration
 	*counter++
 	wf = &reauthWorkflow{
 		approvalID: approvalID, deadline: time.Now().Add(budget),
-		done: make(chan struct{}), poll: holdPollInterval, stop: c.quit, query: query, epoch: c.epoch, owner: owner, seq: seq,
+		done: make(chan struct{}), poll: holdPollInterval, stop: c.quit, query: query, epoch: c.epoch,
 	}
 	c.workflows[approvalID] = wf
 	return wf, true, true
@@ -404,10 +395,11 @@ type approvalReader interface {
 }
 
 // holdForReauth polls the APPROVAL until answered, the budget ends, or the
-// caller disconnects, then re-resolves the injection exactly once. query is
-// the capability hold's re-resolve ask (nil = the re-auth hold): a re-resolve
-// there may answer a NEW 423, and the loop then polls that request under the
-// same deadline.
+// caller disconnects. query is the capability hold's re-resolve ask, made
+// exactly once on approval: it may answer a NEW 423, and the loop then polls
+// that request under the same deadline. The re-auth hold (query nil) resolves
+// nothing: an approval answers an empty result, and each waiting entry
+// resolves its own grant.
 func holdForReauth(ctx context.Context, poll time.Duration, stop <-chan struct{},
 	base string, token *tokenSource, grantID uuid.UUID, query url.Values,
 	client *http.Client, approvals approvalReader, approvalID uuid.UUID,
@@ -444,6 +436,9 @@ func holdForReauth(ctx context.Context, poll time.Duration, stop <-chan struct{}
 		notFound = 0
 		switch state {
 		case types.ApprovalApproved:
+			if query == nil {
+				return types.ResolvedInjection{}, nil
+			}
 			// Its own short bound, not the budget ctx: a deadline landing
 			// mid-call would leave a mint success the proxy discards as expired.
 			rctx, rcancel := context.WithTimeout(context.Background(), reauthFinalResolveTimeout)

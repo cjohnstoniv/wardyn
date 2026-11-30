@@ -763,13 +763,17 @@ func TestCapabilityHold_AdmissionIsBoundToTheAskingEpoch(t *testing.T) {
 }
 
 // stagedRefresh is an injector whose one entry has run out and whose control plane answers each resolve from a
-// script: the Nth resolve signals started[N], waits for release[N], then answers script[N].
+// script: the Nth resolve signals started[N], waits for release[N], then answers script[N]. A nil step answers
+// from byGrant, by the grant that asked; asked records that grant for every resolve, in order.
 type stagedRefresh struct {
 	inj     *injector
 	entry   *injEntry
 	started chan int
 	release []chan struct{}
 	script  []func(w http.ResponseWriter)
+	byGrant map[uuid.UUID]func(w http.ResponseWriter)
+	mu      sync.Mutex
+	asked   []uuid.UUID
 }
 
 func newStagedRefresh(t *testing.T, script ...func(w http.ResponseWriter)) *stagedRefresh {
@@ -779,16 +783,19 @@ func newStagedRefresh(t *testing.T, script ...func(w http.ResponseWriter)) *stag
 	for range script {
 		s.release = append(s.release, make(chan struct{}))
 	}
-	var mu sync.Mutex
-	n := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		mu.Lock()
-		i := n
-		n++
-		mu.Unlock()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		grant := uuid.MustParse(r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:])
+		s.mu.Lock()
+		i := len(s.asked)
+		s.asked = append(s.asked, grant)
+		answer := s.byGrant[grant]
+		s.mu.Unlock()
 		s.started <- i
 		<-s.release[i]
-		s.script[i](w)
+		if s.script[i] != nil {
+			answer = s.script[i]
+		}
+		answer(w)
 	}))
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { // runs before srv.Close: a failed test must not leave a staged resolve blocked
@@ -813,6 +820,41 @@ func newStagedRefresh(t *testing.T, script ...func(w http.ResponseWriter)) *stag
 	return s
 }
 
+// addEntry adds a second run-out entry for host, with its own grant, answered by its own credential when a
+// script step is nil.
+func (s *stagedRefresh) addEntry(host string, own types.ResolvedInjection) *injEntry {
+	e := &injEntry{grantID: uuid.New(), header: injectedHeader{name: "Authorization", value: "Bearer expired"},
+		expiresAt: time.Now().Add(-time.Hour).UnixMilli()}
+	s.inj.mu.Lock()
+	s.inj.byHost[hostKey(host)] = e
+	s.inj.mu.Unlock()
+	s.answerFor(e.grantID, own)
+	return e
+}
+
+// answerFor answers grant's resolves with own where a script step is nil.
+func (s *stagedRefresh) answerFor(grant uuid.UUID, own types.ResolvedInjection) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.byGrant == nil {
+		s.byGrant = map[uuid.UUID]func(w http.ResponseWriter){}
+	}
+	s.byGrant[grant] = answerWith(own)
+}
+
+// askedBy counts the resolves grant made.
+func (s *stagedRefresh) askedBy(grant uuid.UUID) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, g := range s.asked {
+		if g == grant {
+			n++
+		}
+	}
+	return n
+}
+
 func answerWith(r types.ResolvedInjection) func(w http.ResponseWriter) {
 	return func(w http.ResponseWriter) { _ = json.NewEncoder(w).Encode(r) }
 }
@@ -832,9 +874,14 @@ type resolved struct {
 
 // resolveAsync runs the injector's resolve for the entry on ctx and delivers its answer.
 func (s *stagedRefresh) resolveAsync(ctx context.Context) <-chan resolved {
+	return s.resolveHostAsync(ctx, "dev.azure.test")
+}
+
+// resolveHostAsync is resolveAsync for host's entry.
+func (s *stagedRefresh) resolveHostAsync(ctx context.Context, host string) <-chan resolved {
 	out := make(chan resolved, 1)
 	go func() {
-		h, _, err := s.inj.resolveCtx(ctx, "dev.azure.test")
+		h, _, err := s.inj.resolveCtx(ctx, host)
 		out <- resolved{h, err}
 	}()
 	return out
@@ -1007,64 +1054,225 @@ func TestADOHold_ASupersededSuccessNeverAnswersAnInvalidatedEntry(t *testing.T) 
 	}
 }
 
-// A caller joins an outstanding sign-in hold after a publication and an invalidation: the hold's older
-// credential is never installed, and the joiner asks afresh instead of waiting on it.
-func TestADOHold_AJoinAfterAPublicationAndInvalidationNeverInstallsTheObsoleteHold(t *testing.T) {
-	obsolete, fresh := resolvedBearer(), resolvedBearer()
+// gatedSignIn is a sign-in approval that stays pending until open is closed, then answers state. polled closes
+// at the first read: the hold's workflow is running.
+type gatedSignIn struct {
+	open, polled chan struct{}
+	once         sync.Once
+	state        types.ApprovalState
+}
+
+func newGatedSignIn(state types.ApprovalState) *gatedSignIn {
+	return &gatedSignIn{open: make(chan struct{}), polled: make(chan struct{}), state: state}
+}
+
+func (g *gatedSignIn) readApproval(context.Context, uuid.UUID) (types.ApprovalState, int, error) {
+	g.once.Do(func() { close(g.polled) })
+	select {
+	case <-g.open:
+		return g.state, http.StatusOK, nil
+	default:
+		return types.ApprovalPending, http.StatusOK, nil
+	}
+}
+
+func (g *gatedSignIn) waitPolled(t *testing.T) {
+	t.Helper()
+	select {
+	case <-g.polled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the sign-in hold never polled its approval")
+	}
+}
+
+// untilTrue yields until cond holds, failing after 10 s.
+func untilTrue(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !cond(); runtime.Gosched() {
+		if time.Now().After(deadline) {
+			t.Fatalf("never: %s", what)
+		}
+	}
+}
+
+// holdOf is the sign-in hold e has joined, and e's counter when it joined.
+func holdOf(e *injEntry) (*reauthWorkflow, uint64) {
+	e.reMu.Lock()
+	defer e.reMu.Unlock()
+	return e.reauth, e.reauthSeq
+}
+
+// publishThenRefuse publishes a newer credential onto host's entry, which Azure DevOps then refuses: the entry's
+// counter has moved and it needs a refresh.
+func (s *stagedRefresh) publishThenRefuse(t *testing.T, host string) {
+	t.Helper()
 	newer := resolvedBearer()
-	newer.JTI = "newer-jti"
-	s := newStagedRefresh(t, answerReauthPending(uuid.New()), answerWith(obsolete), answerWith(fresh))
+	newer.JTI = uuid.NewString()
+	if !s.inj.publishResolved(host, s.inj.reauth.epochNow(), newer, granted) {
+		t.Fatal("the publication was refused")
+	}
+	s.inj.dropStale(host, newer.JTI)
+}
+
+// A caller arriving at a pending sign-in hold after a publication and an invalidation asks afresh instead of
+// waiting on a person, and the hold's owner, once approved, is served the entry's credential with no further ask.
+func TestADOHold_AJoinAfterAPublicationAndInvalidationAsksAfresh(t *testing.T) {
+	fresh := resolvedBearer()
+	s := newStagedRefresh(t, answerReauthPending(uuid.New()), answerWith(fresh))
+	gate := newGatedSignIn(types.ApprovalApproved)
+	s.inj.approvals = gate
+	close(s.release[0])
 	owner := s.resolveAsync(context.Background())
 	s.waitStarted(t)
-	close(s.release[0])
-	s.waitStarted(t) // the hold's own re-resolve is outstanding
-	s.inj.reauth.endStanding()
-	s.inj.publishResolved("dev.azure.test", s.inj.reauth.epochNow(), newer, granted)
-	s.inj.dropStale("dev.azure.test", newer.JTI)
+	gate.waitPolled(t) // the hold is open and pending
+	s.publishThenRefuse(t, "dev.azure.test")
 	joiner := s.resolveAsync(context.Background())
-	s.waitStarted(t) // the joiner asked for itself, not on the old hold
-	close(s.release[2])
+	s.waitStarted(t) // the joiner asked for itself while the hold is still pending
+	close(s.release[1])
 	if h := awaitHeader(t, joiner); h.value != fresh.Value {
 		t.Fatalf("joiner served %q, want the fresh %q", h.value, fresh.Value)
 	}
-	close(s.release[1]) // the old hold ends last, and its credential is discarded
+	close(gate.open)
 	if h := awaitHeader(t, owner); h.value != fresh.Value {
 		t.Fatalf("the hold's owner served %q, want the entry's fresh %q", h.value, fresh.Value)
 	}
-	if v := entryBearer(s.entry); v != fresh.Value {
-		t.Fatalf("entry holds %q, want %q; the obsolete %q must never be installed", v, fresh.Value, obsolete.Value)
+	if n := s.askedBy(s.entry.grantID); n != 2 {
+		t.Fatalf("the entry was resolved %d times, want 2 (the 423 and the joiner's own ask)", n)
 	}
 }
 
-// The coordinator does not hand a superseded workflow of the same entry to a later hold.
-func TestCapabilityHold_AReauthWorkflowIsNotReusedAcrossAPublication(t *testing.T) {
-	c := newReauthCoordinator()
-	e := &injEntry{}
+// One sign-in approval stands behind two host entries of one owner and provider (the control plane joins them).
+// A opens the hold; B, after a newer publication of its own that has since needed a refresh, joins it, and so
+// does a second caller on B. Approved, each entry resolves its own grant: B never holds A's credential, whether
+// or not the two entries' counters are numerically equal.
+func TestADOHold_ASignInSharedByTwoHostsResolvesEachEntrysOwnCredential(t *testing.T) {
+	const hostB = "vssps.dev.azure.test"
+	for _, tc := range []struct {
+		name       string
+		publishOnA bool
+	}{{"distinct counters", false}, {"equal counters", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := uuid.New()
+			s := newStagedRefresh(t, answerReauthPending(id), answerReauthPending(id), nil, nil)
+			for _, ch := range s.release {
+				close(ch)
+			}
+			gate := newGatedSignIn(types.ApprovalApproved)
+			s.inj.approvals = gate
+			credA, credB := resolvedBearer(), resolvedBearer()
+			s.answerFor(s.entry.grantID, credA)
+			b := s.addEntry(hostB, credB)
+			if tc.publishOnA {
+				s.publishThenRefuse(t, "dev.azure.test")
+			}
+			a := s.resolveAsync(context.Background())
+			s.waitStarted(t)
+			gate.waitPolled(t) // A's 423 opened the hold
+			s.publishThenRefuse(t, hostB)
+			b1 := s.resolveHostAsync(context.Background(), hostB)
+			s.waitStarted(t) // B's 423 names the same approval
+			untilTrue(t, "B joins A's hold", func() bool {
+				wa, _ := holdOf(s.entry)
+				wb, seqB := holdOf(b)
+				return wb != nil && wb == wa && seqB == 1
+			})
+			if _, seqA := holdOf(s.entry); tc.publishOnA != (seqA == 1) {
+				t.Fatalf("A joined at counter %d, want the case's", seqA)
+			}
+			b2 := s.resolveHostAsync(context.Background(), hostB)
+			close(gate.open)
+			if h := awaitHeader(t, a); h.value != credA.Value {
+				t.Fatalf("A served %q, want its own %q", h.value, credA.Value)
+			}
+			for n, ch := range []<-chan resolved{b1, b2} {
+				if h := awaitHeader(t, ch); h.value != credB.Value {
+					t.Fatalf("B caller %d served %q, want B's own %q (A's is %q)", n+1, h.value, credB.Value, credA.Value)
+				}
+			}
+			if va, vb := entryBearer(s.entry), entryBearer(b); va != credA.Value || vb != credB.Value {
+				t.Fatalf("entries hold A=%q B=%q, want each its own", va, vb)
+			}
+			if na, nb := s.askedBy(s.entry.grantID), s.askedBy(b.grantID); na != 2 || nb != 2 {
+				t.Fatalf("resolves A=%d B=%d, want 2 each (the 423 and one own resolve after the sign-in)", na, nb)
+			}
+			s.inj.reauth.mu.Lock()
+			counted := s.inj.reauth.counted
+			s.inj.reauth.mu.Unlock()
+			if counted != 1 {
+				t.Fatalf("counted holds = %d, want the one shared approval", counted)
+			}
+		})
+	}
+}
+
+// An approval already counted stays the one hold at the cap after its entry's counter moved: the next ask naming
+// it joins, with no new slot and the original deadline, and its two observers report its expiry exactly once.
+func TestADOHold_ARepeatedSignInAtTheCapKeepsItsSlotDeadlineAndOneReport(t *testing.T) {
+	shrinkReauthFloor(t, 500*time.Millisecond)
+	shortBudget(t, "1ms") // clamped up to the shrunk floor
 	id := uuid.New()
-	wf, fresh, _ := c.admitFor(id, time.Second, e, 0)
-	if again, fresh, _ := c.admitFor(id, time.Second, e, 0); fresh || again != wf {
-		t.Fatal("the same generation did not join its workflow")
+	s := newStagedRefresh(t, answerReauthPending(id), answerReauthPending(id))
+	for _, ch := range s.release {
+		close(ch)
 	}
-	if next, fresh, ok := c.admitFor(id, time.Second, e, 1); !ok || !fresh || next == wf || next.seq != 1 {
-		t.Fatalf("a later generation reused the superseded workflow (fresh=%v ok=%v)", fresh, ok)
+	gate := newGatedSignIn(types.ApprovalApproved) // never opened: the hold runs out
+	s.inj.approvals = gate
+	c := s.inj.reauth
+	first := s.resolveAsync(context.Background())
+	s.waitStarted(t)
+	gate.waitPolled(t)
+	wf, _ := holdOf(s.entry)
+	deadline := wf.deadline
+	for {
+		c.mu.Lock()
+		full := c.counted >= maxReauthHolds
+		c.mu.Unlock()
+		if full {
+			break
+		}
+		c.admit(uuid.New(), time.Second)
 	}
-	_ = fresh
+	s.publishThenRefuse(t, "dev.azure.test")
+	second := s.resolveAsync(context.Background())
+	s.waitStarted(t) // its 423 names the counted approval
+	untilTrue(t, "the second ask joins the hold", func() bool { w, seq := holdOf(s.entry); return w == wf && seq == 1 })
+	c.mu.Lock()
+	counted, same := c.counted, c.workflows[id] == wf
+	c.mu.Unlock()
+	if counted != maxReauthHolds || !same || !wf.deadline.Equal(deadline) {
+		t.Fatalf("counted=%d same workflow=%v deadline moved=%v, want no new slot, the same hold and its deadline",
+			counted, same, !wf.deadline.Equal(deadline))
+	}
+	reports := 0
+	for n, ch := range []<-chan resolved{first, second} {
+		r := awaitResolved(t, ch)
+		if !errors.Is(r.err, errReauthTimedOut) {
+			t.Fatalf("observer %d: %v, want the hold's expiry", n+1, r.err)
+		}
+		if !errors.Is(r.err, errReauthTimedOutAgain) {
+			reports++
+		}
+	}
+	if reports != 1 {
+		t.Fatalf("the expiry was reported %d times, want once", reports)
+	}
 }
 
-// A hold's result is bound to the generation its workflow opened at, whatever generation the caller noted:
-// it is discarded once a publication has landed, and when the entry's credential is then unusable the caller is
-// told to resolve again instead of being handed an empty header.
-func TestADOHold_AHoldResultIsBoundToItsWorkflowsGeneration(t *testing.T) {
-	obsolete, newer := resolvedBearer(), resolvedBearer()
-	newer.JTI = "newer-jti"
-	i, e := publishInjector(t)
-	wf := &reauthWorkflow{owner: e, seq: 0}
-	i.publishResolved("dev.azure.test", 0, newer, granted) // pubSeq 1
-	if h, ok := i.installHeader(e, wf, obsolete, 1); !ok || h.value != newer.Value || entryBearer(e) != newer.Value {
-		t.Fatalf("installHeader = %q, %v; entry %q, want the newer credential kept and served", h.value, ok, entryBearer(e))
+// A sign-in approved but answered by a further 423 for the entry ends the caller with the resolve refusal
+// rather than holding again on the same, already approved, sign-in.
+func TestADOHold_AnApprovedSignInAskedAgainEndsRatherThanHoldsAgain(t *testing.T) {
+	id := uuid.New()
+	s := newStagedRefresh(t, answerReauthPending(id), answerReauthPending(id))
+	for _, ch := range s.release {
+		close(ch)
 	}
-	i.dropStale("dev.azure.test", newer.JTI)
-	if h, ok := i.installHeader(e, wf, obsolete, 1); ok || h.value != "" || entryBearer(e) != "" {
-		t.Fatalf("installHeader = %q, %v; entry %q, want nothing installed and not ok", h.value, ok, entryBearer(e))
+	got := s.resolveAsync(context.Background())
+	s.waitStarted(t)
+	s.waitStarted(t)
+	if r := awaitResolved(t, got); !errors.Is(r.err, reauthEndedResolve) || r.h.value != "" {
+		t.Fatalf("answer = %q, %v, want the resolve refusal", r.h.value, r.err)
+	}
+	if n := s.askedBy(s.entry.grantID); n != 2 {
+		t.Fatalf("the entry was resolved %d times, want 2", n)
 	}
 }

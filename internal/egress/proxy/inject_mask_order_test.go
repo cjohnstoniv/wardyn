@@ -22,7 +22,6 @@ func TestInjectInstallMasksBeforeTheHeaderIsReadable(t *testing.T) {
 		name    string
 		install func(i *injector, e *injEntry, r types.ResolvedInjection)
 	}{
-		{"installHeader", func(i *injector, e *injEntry, r types.ResolvedInjection) { i.installHeader(e, nil, r, 0) }},
 		{"publishResolved", func(i *injector, _ *injEntry, r types.ResolvedInjection) {
 			i.publishResolved("dev.azure.test", 0, r, func() bool { return true })
 		}},
