@@ -26,6 +26,7 @@ vi.mock("../../../lib/api/setup", () => ({
 }));
 
 import type { GovernanceUnit, ListBinding } from "../../../lib/api/governance";
+import { runs } from "../../../lib/api/runs";
 import { GOVERNANCE as GOV } from "../../../lib/governance-copy";
 import { setField } from "../../../../test/set-field";
 import { baseStatus } from "../../../lib/test-fixtures";
@@ -62,6 +63,7 @@ function renderEditor(profile: GovernanceUnit) {
 }
 
 beforeEach(() => {
+  vi.mocked(runs.gradePolicy).mockClear();
   getSetupStatusMock.mockReset().mockResolvedValue(baseStatus());
   updateProfileMock.mockReset();
 });
@@ -171,6 +173,19 @@ describe("a standalone unit with a kept knob", () => {
     fireEvent.click(screen.getByRole("button", { name: GOV.SAVE }));
     await waitFor(() => expect(updateProfileMock).toHaveBeenCalled());
     expect(updateProfileMock.mock.calls[0][1].ceiling.allowed_domains).toEqual(["*"]);
+  });
+
+  it("grades the stored list for the kept knob, not the one typed", async () => {
+    const source = await openSource();
+    setField(source, "allowed_domains: [evil.example.net]\nfirst_use_approval: deny_with_review\nmin_confinement_class: CC2\n");
+    const grade = vi.mocked(runs.gradePolicy);
+    // The initial editor omits the kept list, so the stored one is graded from the start; the typed one never is.
+    await waitFor(() => expect(grade).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 700));
+    const graded = grade.mock.calls.map((c) => (c[0] as { allowed_domains?: string[] }).allowed_domains);
+    expect(graded.length).toBeGreaterThan(0);
+    expect(graded).not.toContainEqual(["evil.example.net"]);
+    expect(graded[graded.length - 1]).toEqual(["*"]);
   });
 });
 

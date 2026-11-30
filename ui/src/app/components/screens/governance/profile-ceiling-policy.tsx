@@ -10,7 +10,7 @@
 import * as React from "react";
 import { GOVERNANCE } from "../../../lib/governance-copy";
 import { TIER_PICKER } from "../../../lib/tier-picker-copy";
-import type { ConfinementClass, SetupModelProvider } from "../../../lib/types";
+import type { ConfinementClass, RunPolicySpec, SetupModelProvider } from "../../../lib/types";
 import { CC_ORDER } from "../../../lib/types";
 import { Button } from "../../ui/button";
 import { CC_META } from "../../wardyn/cc-meta";
@@ -39,6 +39,7 @@ export function ProfileCeilingPolicy({
   disabled,
   modelProviders,
   keptFields,
+  asSaved,
 }: {
   /** The ceiling as typed. What is saved is what it parses to at Save. */
   source: string;
@@ -49,6 +50,8 @@ export function ProfileCeilingPolicy({
   modelProviders?: readonly SetupModelProvider[];
   /** Fields a list source keeps, each with the list's name. */
   keptFields?: Readonly<Record<string, string>>;
+  /** The spec Save will send for the one typed; the summary and the grade show it. */
+  asSaved?: (spec: RunPolicySpec) => RunPolicySpec;
 }) {
   const [view, setView] = React.useState<PolicyView>("summary");
   const [editing, setEditingState] = React.useState(false);
@@ -59,7 +62,7 @@ export function ProfileCeilingPolicy({
       <AllowedBarriersField source={source} format={format} parsed={parsed} onChange={onSourceChange} disabled={disabled} />
       <PolicyDocument
         className="mt-3"
-        spec={parsed.ok ? parsed.spec : null}
+        spec={parsed.ok ? (asSaved ? asSaved(parsed.spec) : parsed.spec) : null}
         view={view}
         onViewChange={setView}
         source={{ text: source, format }}
@@ -91,6 +94,7 @@ export function ProfileCeilingPolicy({
             onDone={() => setEditing(false)}
             modelProviders={modelProviders}
             keptFields={keptFields}
+            asSaved={asSaved}
           />
         </div>
       )}

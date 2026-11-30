@@ -449,6 +449,7 @@ export function ProfileEditor({
           disabled={disabled}
           modelProviders={modelProviders}
           keptFields={keptFields}
+          asSaved={withKept}
         />
         </fieldset>
         <p className="mt-2 text-xs text-muted-foreground">{GOV.GRADE_NOTE}</p>
