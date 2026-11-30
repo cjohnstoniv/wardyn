@@ -6,11 +6,18 @@
 package k8s
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"io"
+	"net"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -19,7 +26,10 @@ import (
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/tools/remotecommand"
 
+	"github.com/cjohnstoniv/wardyn/internal/hoptls"
 	"github.com/cjohnstoniv/wardyn/internal/movepack"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -283,6 +293,95 @@ func TestMoveImport_WritesOnlyBeneathRoots(t *testing.T) {
 	}
 }
 
+// moveKindControlPlane runs test/conformance/hopfake, the conformance suite's stand-in for wardynd's proxy-facing
+// listener, in a pod with liveMoveDriver's control-plane peer labels, and answers its https URL and the CA that signed
+// its certificate. A revived proxy serves only once a token renewal lands (proxy.FirstRenewGateEnv), and a No network
+// proxy's one way out is that peer, so its renewal crosses the real policy. The certificate names the pod's IP, known
+// only once the pod runs, so the pod idles until exec lands the binary, its key pair and a sentinel: tar sets a file's
+// mode before it writes the content, so the binary's mode is no sign that it is whole.
+func moveKindControlPlane(ctx context.Context, t *testing.T, k *keepDriver, image string) (string, string) {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "hopfake")
+	build := exec.CommandContext(ctx, "go", "build", "-o", bin, "github.com/cjohnstoniv/wardyn/test/conformance/hopfake")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+runtime.GOARCH)
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build hopfake: %v\n%s", err, out)
+	}
+	binBytes, err := os.ReadFile(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns, name := k.defaultNamespace(), "wardyn-move-kind-cp-"+uuid.NewString()[:8]
+	pods := k.clientset.CoreV1().Pods(ns)
+	if _, err := pods.Create(ctx, &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: k.cfg.ControlPlanePeer.PodLabels},
+		Spec: corev1.PodSpec{
+			RestartPolicy: corev1.RestartPolicyNever, AutomountServiceAccountToken: boolPtr(false),
+			Containers: []corev1.Container{{
+				Name: "hopfake", Image: image, SecurityContext: agentSecurityContext(),
+				Command: []string{"sh", "-c", "while [ ! -e /tmp/.ready ]; do sleep 0.2; done; . /tmp/hopfake.env; exec /tmp/hopfake"},
+			}},
+		},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("create the control-plane stand-in: %v", err)
+	}
+	t.Cleanup(func() { _ = pods.Delete(context.Background(), name, metav1.DeleteOptions{}) })
+	var ip string
+	if err := wait.PollUntilContextCancel(ctx, time.Second, true, func(ctx context.Context) (bool, error) {
+		p, err := pods.Get(ctx, name, metav1.GetOptions{})
+		if err == nil && p.Status.Phase == corev1.PodRunning {
+			ip = p.Status.PodIP
+		}
+		return ip != "", nil
+	}); err != nil {
+		t.Fatalf("the control-plane stand-in never ran: %v", err)
+	}
+	blob, err := hoptls.NewCA(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := hoptls.ParseCA(blob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := ca.ServingCert(ip, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := x509.MarshalPKCS8PrivateKey(cert.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := "export HOPFAKE_CERT_PEM=" + shQuote(string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]}))) +
+		"\nexport HOPFAKE_KEY_PEM=" + shQuote(string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}))) + "\n"
+	var files bytes.Buffer
+	tw := tar.NewWriter(&files)
+	for _, f := range []struct {
+		name string
+		mode int64
+		data []byte
+	}{{"hopfake", 0o755, binBytes}, {"hopfake.env", 0o644, []byte(env)}} {
+		if err := tw.WriteHeader(&tar.Header{Name: f.name, Mode: f.mode, Size: int64(len(f.data)), ModTime: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(f.data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ex, err := k.newExecutor(ns, name, "hopfake", []string{"sh", "-c", "cd /tmp && tar -xf - && touch /tmp/.ready"}, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	if err := ex.StreamWithContext(ctx, remotecommand.StreamOptions{Stdin: &files, Stdout: io.Discard, Stderr: &stderr}); err != nil {
+		t.Fatalf("copy hopfake into the control-plane stand-in: %v\n%s", err, stderr.String())
+	}
+	return "https://" + net.JoinHostPort(ip, "8443"), string(ca.CertPEM)
+}
+
 func TestMoveImport_ProxyPolicyDenyAllUntilRevive(t *testing.T) {
 	k, image := liveMoveDriver(t)
 	src, srcRef := moveKindSource(t, k, image)
@@ -298,13 +397,14 @@ func TestMoveImport_ProxyPolicyDenyAllUntilRevive(t *testing.T) {
 	if len(pols.Items) != 1 || pols.Items[0].Name != proxyHoldNetPolName(src.RunID) || len(pols.Items[0].Spec.Ingress)+len(pols.Items[0].Spec.Egress) != 0 {
 		t.Fatalf("proxy policies after the import = %+v, want only the hold with no rules", pols.Items)
 	}
-	// Plain http loads only for a loopback host (hoptls.CheckURL); nothing listens there, so no control plane is reached.
-	cfg, err := runner.BuildProxyConfig(src.RunID, runner.ProxyConfig{ControlPlaneURL: "http://127.0.0.1:9", RunToken: "move-kind", NoNetwork: true}, runner.ProxyListenPort)
+	// The stand-in's start, the revive and the agent's start share one wait.
+	rctx, cancel := context.WithTimeout(ctx, moveKindTimeout)
+	defer cancel()
+	cpURL, cpCA := moveKindControlPlane(rctx, t, k, image)
+	cfg, err := runner.BuildProxyConfig(src.RunID, runner.ProxyConfig{ControlPlaneURL: cpURL, ControlPlaneCAPEM: cpCA, RunToken: "move-kind", NoNetwork: true}, runner.ProxyListenPort)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rctx, cancel := context.WithTimeout(ctx, moveKindTimeout)
-	defer cancel()
 	if _, err := k.ReplaceProxyHashedAt(rctx, sb.Ref, cfg, 0); err != nil {
 		t.Fatalf("ReplaceProxyHashedAt: %v", err)
 	}
