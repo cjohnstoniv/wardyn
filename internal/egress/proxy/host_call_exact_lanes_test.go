@@ -208,10 +208,11 @@ func (l *hxlLog) Write(p []byte) (int, error) {
 	return l.b.Write(p)
 }
 
-func (l *hxlLog) has(s string) bool {
+// count is how many times s appears in the rows so far.
+func (l *hxlLog) count(s string) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return strings.Contains(l.b.String(), s)
+	return strings.Count(l.b.String(), s)
 }
 
 // hxlWatch points p's decision mirror at a log the test can read.
@@ -572,8 +573,8 @@ func hxlWantNotAnswered(t *testing.T, label string, res hxlRes) {
 // hxlWantRefusedBy fails unless the client was refused with a row from ruleSource: a 403 carrying it. A client that
 // wrote its body to a connection the proxy had already answered and closed may get the connection's end instead; that
 // is accepted only from a lane with a decision log (log), only as a reset, a broken pipe or an end of stream, and only
-// once the log holds the refusal's row.
-func hxlWantRefusedBy(t *testing.T, label string, res hxlRes, ruleSource string, log *hxlLog) {
+// once the log holds a new row of that source, past the rowsBefore it held when the request was sent.
+func hxlWantRefusedBy(t *testing.T, label string, res hxlRes, ruleSource string, log *hxlLog, rowsBefore int) {
 	t.Helper()
 	row := `"rule_source":"` + ruleSource + `"`
 	if res.err != nil {
@@ -581,7 +582,7 @@ func hxlWantRefusedBy(t *testing.T, label string, res hxlRes, ruleSource string,
 			t.Errorf("%s: err %v; want a 403 from %s", label, res.err, ruleSource)
 			return
 		}
-		hcWait(t, label+": the refusal's decision row", func() bool { return log.has(row) })
+		hcWait(t, label+": the refusal's decision row", func() bool { return log.count(row) > rowsBefore })
 		return
 	}
 	if res.status != http.StatusForbidden || !strings.Contains(res.body, row) {
@@ -673,9 +674,14 @@ func hxlOverCap(t *testing.T, g *hxlRig) {
 	hxlWantEcho(t, "a body of exactly the cap", g.send(g.ctx, hxlReq{method: http.MethodPost, path: g.post, body: at, chunked: true}), at, 1)
 	g.slotsBack(t)
 	over := hxlJSON(types.MaxHostExactBytes+1, "o")
-	for _, chunked := range []bool{true, false} {
+	row := `"rule_source":"` + ruleSourceHostRuleExactRefused + `"`
+	for _, chunked := range []bool{false, true} { // each must leave a refusal row of its own
+		before := 0
+		if g.log != nil {
+			before = g.log.count(row)
+		}
 		res := g.send(g.ctx, hxlReq{method: http.MethodPost, path: g.post, body: over, chunked: chunked})
-		hxlWantRefusedBy(t, fmt.Sprintf("a body over the cap, chunked=%v", chunked), res, ruleSourceHostRuleExactRefused, hxlTolerated(!chunked, g.log))
+		hxlWantRefusedBy(t, fmt.Sprintf("a body over the cap, chunked=%v", chunked), res, ruleSourceHostRuleExactRefused, hxlTolerated(!chunked, g.log), before)
 		g.slotsBack(t)
 	}
 	if rows, raises := g.asked(); rows != 1 || raises != 1 || len(g.up.received()) != 1 {
@@ -731,7 +737,7 @@ func hxlDeniedWhileHeld(t *testing.T, g *hxlRig) {
 	hxlRowsAre(t, g.cp, 1)
 	g.p.policy.live.set([]string{g.host})
 	hxlDecideRow(g.cp, 0, types.ApprovalApproved)
-	hxlWantRefusedBy(t, "a request whose host was denied while it waited", c.result(t), "policy:denied", nil)
+	hxlWantRefusedBy(t, "a request whose host was denied while it waited", c.result(t), "policy:denied", nil, 0)
 	g.slotsBack(t)
 	if got := g.up.received(); len(got) != 0 || g.conns() != 0 {
 		t.Errorf("upstream received %+v on %d connection(s); want none", got, g.conns())
@@ -854,7 +860,7 @@ func TestHostExactLanesTwoEngines(t *testing.T) {
 		t.Errorf("third row %+v is %s, upstream received %d; want B's key, pending, and two copies", scopes[2], third, len(up.received()))
 	}
 	hxlDecideRow(cp, 2, types.ApprovalDenied)
-	hxlWantRefusedBy(t, "the waiter that lost the yes", other.result(t), ruleSourceHostRuleApprovalDenied, nil)
+	hxlWantRefusedBy(t, "the waiter that lost the yes", other.result(t), ruleSourceHostRuleApprovalDenied, nil, 0)
 	hcWait(t, "engine B's slots given back", func() bool { return len(pb.exactSlots) == 0 })
 	if got := up.received(); len(got) != 2 {
 		t.Errorf("upstream received %d copies, want 2: one for each engine's yes", len(got))
