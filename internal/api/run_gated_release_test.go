@@ -418,6 +418,9 @@ func (g *gateRig) wantAborted(t *testing.T, ok bool, why string) {
 	if row := g.createRow(t); row == nil || row["readback"] != why {
 		t.Fatalf("run.create failure row = %v, want readback %s", row, why)
 	}
+	if hint := g.d.st.FailureHint(); hint != gateAbortHint(why, true) || strings.Contains(hint, "did not confirm the policy") {
+		t.Errorf("failure hint %q, want %q, which never says the proxy did not confirm its policy", hint, gateAbortHint(why, true))
+	}
 	if r, a, s := g.rn.counts(); r != 0 || a != 0 || s != 1 {
 		t.Errorf("releases, awaits, stops = %d, %d, %d; want 0, 0, 1", r, a, s)
 	}
@@ -490,6 +493,13 @@ func TestGatedRelease_P3HoldMatchesTheAsk(t *testing.T) {
 				return
 			}
 			g.wantAborted(t, ok, "gate_not_honoured")
+			// One sentence for both directions: it names each, and a start only for the missing hold.
+			hint := g.d.st.FailureHint()
+			for _, want := range []string{"held a pod Wardyn did not ask it to hold", "did not hold one Wardyn asked it to hold", "only in that second case may the containers have started"} {
+				if !strings.Contains(hint, want) {
+					t.Errorf("ask=%t, held=%t: failure hint %q lacks %q", c.ask, c.held, hint, want)
+				}
+			}
 		})
 	}
 }
@@ -835,6 +845,7 @@ func TestGatedRelease_P12ReleaseCountsOnlyConfirmedAndFenced(t *testing.T) {
 		awaits int
 	}{
 		"refused":                   {set: func(g *gateRig) { g.rn.releaseErr = fmt.Errorf("%w: pod gone", runner.ErrGateNotReleased) }, gate: "not_released", inLock: true, sent: 1},
+		"refused, hold lost":        {set: func(g *gateRig) { g.rn.releaseErr = gateHoldLostErr }, gate: "not_held", inLock: true, sent: 1},
 		"other error":               {set: func(g *gateRig) { g.rn.releaseErr = errors.New("connection reset") }, gate: "unknown", inLock: true, sent: 1},
 		"lock dropped, error":       {set: func(g *gateRig) { g.rn.beforeRelease, g.rn.releaseErr = g.locks.drop, errors.New("connection reset") }, gate: "unknown", sent: 1},
 		"lock dropped, confirmed":   {set: func(g *gateRig) { g.rn.beforeRelease = g.locks.drop }, gate: "released", sent: 1},
@@ -859,6 +870,56 @@ func TestGatedRelease_P12ReleaseCountsOnlyConfirmedAndFenced(t *testing.T) {
 			}
 			if n := len(g.tr.all("cas:FAILED")); n != 1 {
 				t.Errorf("FAILED writes = %d, want 1 after a won first write", n)
+			}
+		})
+	}
+}
+
+// A held start that failed at its release check gets a hint of its own cause, stopped or not, never the
+// unconfirmed-proxy hint: its proxy had confirmed. Any other readback reason keeps that hint.
+func TestGatedRelease_AbortHintPerReason(t *testing.T) {
+	for why, cause := range map[string]string{
+		"gate_not_honoured":        "did not hold the run's agent pod for the policy readback as Wardyn asked",
+		"gate_release_busy":        "the run's lock stayed busy",
+		"gate_release_unconfirmed": "could not confirm the run was still starting",
+	} {
+		for _, stopped := range []bool{true, false} {
+			hint := gateAbortHint(why, stopped)
+			if !strings.Contains(hint, cause) || strings.Contains(hint, "did not confirm the policy") || strings.Contains(hint, "not confirmed yet") == stopped {
+				t.Errorf("%s, stopped %t: hint %q, want its cause %q and the stop's state, and no unconfirmed-proxy text", why, stopped, hint, cause)
+			}
+		}
+	}
+	for _, stopped := range []bool{true, false} {
+		if got := gateAbortHint("start_superseded", stopped); got != unconfirmedHint(stopped) {
+			t.Errorf("start_superseded, stopped %t: hint %q, want %q", stopped, got, unconfirmedHint(stopped))
+		}
+	}
+}
+
+// gateHoldLostErr is the k8s driver's refusal of a release whose held pod no longer showed its hold.
+var gateHoldLostErr = fmt.Errorf("k8s: release gate: %w: %w (spec.nodeName)", runner.ErrGateNotReleased, runner.ErrGateHoldLost)
+
+// A refused release whose pod no longer showed its hold records gate not_held, and the run's hint says the
+// containers may have started before Wardyn checked it. A refusal with the hold intact keeps not_released and
+// says nothing of a start, as does ErrGateHoldLost without ErrGateNotReleased, which is an unknown outcome.
+func TestGatedRelease_HoldLostRecordsNotHeld(t *testing.T) {
+	for name, c := range map[string]struct {
+		err     error
+		gate    string
+		started bool
+	}{
+		"hold lost":           {err: gateHoldLostErr, gate: "not_held", started: true},
+		"hold intact":         {err: fmt.Errorf("k8s: release gate: %w: the held pod is not as it was created (metadata.labels)", runner.ErrGateNotReleased), gate: "not_released"},
+		"hold lost, no class": {err: fmt.Errorf("release: %w", runner.ErrGateHoldLost), gate: "unknown", started: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newGateRig(t, store.ProxyStartExpected, true)
+			g.rn.releaseErr = c.err
+			g.wantFailedRelease(t, g.release(), c.gate, 1, 0)
+			hint := g.d.st.FailureHint()
+			if got := strings.Contains(hint, "the containers may have started before Wardyn checked it"); got != c.started {
+				t.Errorf("failure hint %q says the containers may have started: %t, want %t", hint, got, c.started)
 			}
 		})
 	}

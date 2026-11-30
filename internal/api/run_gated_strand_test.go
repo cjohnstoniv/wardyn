@@ -300,17 +300,21 @@ func strandGateSweep(t *testing.T, srv *Server, fake *strandGateStore) {
 }
 
 // strandGateEnded checks the run was ended by the held-start rule: FAILED from STARTING through the one guarded
-// write, its hint and run.reconcile row written, its credentials revoked and its sandbox stopped once.
+// write, its hint and run.reconcile row written with the reason for the gate state the runner answers, its
+// credentials revoked and its sandbox stopped once.
 func strandGateEnded(t *testing.T, h *harness, rn *strandGateRunner, fake *strandGateStore, run types.AgentRun) {
 	t.Helper()
 	seen := fake.seen()
 	if seen.run.State != types.RunFailed || seen.cas != 1 || seen.everRunning {
 		t.Fatalf("state %s after %d guarded writes (ever RUNNING %v), want FAILED from STARTING by one", seen.run.State, seen.cas, seen.everRunning)
 	}
-	if seen.hint != gatedStartInterrupted {
-		t.Errorf("hint %q, want %q", seen.hint, gatedStartInterrupted)
+	rn.mu.Lock()
+	reason := gatedStartInterrupted(rn.st.GateState)
+	rn.mu.Unlock()
+	if seen.hint != reason {
+		t.Errorf("hint %q, want %q", seen.hint, reason)
 	}
-	if n := strandGateRows(h, run.ID, "run.reconcile", "success", gatedStartInterrupted); n != 1 {
+	if n := strandGateRows(h, run.ID, "run.reconcile", "success", reason); n != 1 {
 		t.Errorf("%d run.reconcile rows naming the interrupted start, want 1", n)
 	}
 	if !strandGateRevoked(h, run.ID) {
@@ -450,6 +454,24 @@ func TestGatedStrand_S11bInteractiveRunDispatcherLost(t *testing.T) {
 			srv, rn, fake, h := strandGateFixture(t, run, st)
 			strandGateSweep(t, srv, fake)
 			strandGateEnded(t, h, rn, fake, run)
+		})
+	}
+}
+
+// TestGatedStrand_ReasonFollowsGateState: the run.reconcile row and the hint say the sandbox was held only when
+// the probe read it held; a released pod's reason says it was released, and no other state claims either.
+func TestGatedStrand_ReasonFollowsGateState(t *testing.T) {
+	for _, gate := range []string{"held", "released", "unexpected"} {
+		t.Run(gate, func(t *testing.T) {
+			run := strandGateRun(false, "")
+			srv, rn, fake, h := strandGateFixture(t, run, runner.Status{State: types.RunStarting, GateState: gate})
+			strandGateSweep(t, srv, fake)
+			strandGateEnded(t, h, rn, fake, run)
+			held := strandGateRows(h, run.ID, "run.reconcile", "success", "while its sandbox was held")
+			released := strandGateRows(h, run.ID, "run.reconcile", "success", "was released from the policy readback hold")
+			if (held == 1) != (gate == "held") || (released == 1) != (gate == "released") {
+				t.Errorf("rows saying held %d, released %d, for a probe that read %q", held, released, gate)
+			}
 		})
 	}
 }
@@ -764,7 +786,7 @@ func TestGatedStrand_EndGatedStartOutcomes(t *testing.T) {
 			run := strandGateRun(true, "")
 			srv, rn, fake, _ := strandGateFixture(t, run, runner.Status{State: types.RunStarting, GateState: "held"})
 			release := tc.prep(t, srv, fake)
-			got := srv.endGatedStart(context.Background(), run.ID, run.SandboxRef, run.AgentExecID)
+			got := srv.endGatedStart(context.Background(), run.ID, run.SandboxRef, run.AgentExecID, "held")
 			release()
 			_, stops := rn.seen()
 			if got != tc.want || fake.seen().run.State != tc.state || (len(stops) != 0) != (tc.want == gatedEndEnded) {

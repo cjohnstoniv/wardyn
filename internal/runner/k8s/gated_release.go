@@ -49,11 +49,39 @@ func (d *Driver) gateReleasable(pod *corev1.Pod, e *heldPod, runID uuid.UUID, po
 		return "metadata.deletionTimestamp"
 	case len(pod.Spec.SchedulingGates) != 1 || pod.Spec.SchedulingGates[0].Name != readbackGate:
 		return "spec.schedulingGates"
+	}
+	if field := gateHoldLost(pod); field != "" {
+		return field
+	}
+	switch {
+	case pod.Status.Phase != corev1.PodPending: // an empty or unknown phase: no proof of a start, but no release
+		return "status.phase"
+	case !hasAgentLabels(pod.Labels, runID):
+		return "metadata.labels"
+	case !slices.Equal(containerImages(pod.Spec.InitContainers), e.initImages):
+		return "spec.initContainers"
+	case !slices.Equal(containerImages(pod.Spec.Containers), e.images):
+		return "spec.containers"
+	case now.After(bound):
+		return "the hold's time bound"
+	}
+	return ""
+}
+
+// gateHoldLost reports the first field that positively shows the pod is no longer held, so its containers
+// may have started: the readback gate or the hold annotation gone, a node bound, a phase of Running,
+// Succeeded or Failed, PodScheduled true, or a container running or ended. "" when nothing shows that.
+// Another gate beside the readback gate, a deletion, an empty or unknown phase, a label, an image and the
+// time bound only refuse the release.
+func gateHoldLost(pod *corev1.Pod) string {
+	switch {
+	case !slices.ContainsFunc(pod.Spec.SchedulingGates, func(g corev1.PodSchedulingGate) bool { return g.Name == readbackGate }):
+		return "spec.schedulingGates"
 	case pod.Annotations[gateAnnotation] != gateHeld:
 		return "metadata.annotations"
 	case pod.Spec.NodeName != "":
 		return "spec.nodeName"
-	case pod.Status.Phase != corev1.PodPending:
+	case pod.Status.Phase == corev1.PodRunning || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed:
 		return "status.phase"
 	case slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
 		return c.Type == corev1.PodScheduled && c.Status == corev1.ConditionTrue
@@ -63,14 +91,6 @@ func (d *Driver) gateReleasable(pod *corev1.Pod, e *heldPod, runID uuid.UUID, po
 		return s.State.Running != nil || s.State.Terminated != nil
 	}):
 		return "status.containerStatuses"
-	case !hasAgentLabels(pod.Labels, runID):
-		return "metadata.labels"
-	case !slices.Equal(containerImages(pod.Spec.InitContainers), e.initImages):
-		return "spec.initContainers"
-	case !slices.Equal(containerImages(pod.Spec.Containers), e.images):
-		return "spec.containers"
-	case now.After(bound):
-		return "the hold's time bound"
 	}
 	return ""
 }
@@ -166,6 +186,12 @@ func notReleased(format string, args ...any) error {
 	return fmt.Errorf("k8s: release gate: %w: "+format, append([]any{runner.ErrGateNotReleased}, args...)...)
 }
 
+// holdLost is the error of a release that sent no patch because the pod this process created no longer
+// shows its hold (field, gateHoldLost): not released, and the containers may have started before it was read.
+func holdLost(field string) error {
+	return fmt.Errorf("k8s: release gate: %w: %w (%s)", runner.ErrGateNotReleased, runner.ErrGateHoldLost, field)
+}
+
 // ReleaseGate removes the held pod's gate, once, if it is still the pod this process created and held.
 // The answer follows runner.GateReleaser: ErrGateNotReleased only when no patch of this process can have
 // applied. One call owns the entry for the whole release; an overlapping call answers an unknown outcome
@@ -217,6 +243,9 @@ func (d *Driver) releaseAttempt(ctx context.Context, runID uuid.UUID, e *heldPod
 		return false, notReleased("read the held pod: %w", err)
 	}
 	if field := d.gateReleasable(pod, e, runID, rel.PodUID, e.clock.now()); field != "" {
+		if lost := gateHoldLost(pod); lost != "" && string(pod.UID) == e.uid {
+			return false, holdLost(lost)
+		}
 		return false, notReleased("the held pod is not as it was created (%s)", field)
 	}
 	patch, err := json.Marshal([]jsonPatchOp{
@@ -345,6 +374,9 @@ func (d *Driver) AwaitGatedStart(ctx context.Context, rel runner.GateRelease, on
 	if !handedOff { // the entry is no longer this run's: a teardown that completed took it, and cleaned up
 		return nil, fmt.Errorf("%w: the held pod's entry was removed", runner.ErrGateGone)
 	}
+	// The held pod's bracket (runner mode) ends here, at the handoff, or with a teardown (heldPod.completed);
+	// an Await refused before the release keeps it for the release and the wait that follow.
+	d.brackets.Delete(e.name)
 	return d.agentPodWhere(ctx, e.ns, runID, e.runtimeClassName, e.runtimeHandler), nil
 }
 
