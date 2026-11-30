@@ -299,8 +299,7 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 		return reviveResult{}, rerr
 	}
 	cfg.RunToken = id.Token
-	freshJTI := id.JTI
-	s.recordRevivedSecretFacts(ctx, run, cfg, freshJTI)
+	s.recordRevivedSecretFacts(ctx, run, cfg, id.JTI)
 	cfgJSON, rerr := encodeRevivedConfig(ctx, cfg) // loaded as the new proxy will load it, before the claim
 	if rerr != nil {
 		return reviveResult{}, rerr
@@ -367,8 +366,8 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 	// The old proxy's renewed token ids are read before the new proxy starts, in the same statement
 	// that makes the fresh token the only one a renewal may present: a renewal by the old proxy after
 	// it is refused, so it can mint no token this list misses, and the new one renews at once.
-	renewed := s.retireRunTokenLineage(ctx, run.ID, freshJTI)
-	gen, start, rerr := s.reviveAdvanceHeld(ctx, lockCtx, run, fate, data, actorType, actor, corpus.restoredOn(cfg.Policy), retiring, renewed, freshJTI, expected, storedJSON, source)
+	renewed := s.retireRunTokenLineage(ctx, run.ID, id.JTI)
+	gen, start, rerr := s.reviveAdvanceHeld(ctx, lockCtx, run, fate, data, actorType, actor, corpus.restoredOn(cfg.Policy), retiring, renewed, id.JTI, expected, storedJSON, source)
 	if rerr != nil {
 		return reviveResult{}, rerr
 	}
@@ -376,12 +375,12 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 	proxyHash, err := s.replaceRevivedProxyHashed(replaceCtx, rv, run, cfgJSON, start) // abandons start on an error
 	endReplace()
 	if err != nil {
-		return s.reviveReplaceFailed(ctx, run, data, actorType, actor, gen, source, retiring, freshJTI, renewed, err)
+		return s.reviveReplaceFailed(ctx, run, data, actorType, actor, gen, source, retiring, id.JTI, renewed, err)
 	}
 	// The new proxy is up behind the fresh token: the retiring one is no
 	// longer needed (O2), and only NOW is it safe to revoke (F4) — every
 	// return above this point leaves the old proxy running unrevoked.
-	stored, rerr := s.storeAndSettleRevived(ctx, run, data, actorType, actor, gen, start, proxyHash, retiring, renewed, freshJTI, storedJSON)
+	stored, rerr := s.storeAndSettleRevived(ctx, run, data, actorType, actor, gen, start, proxyHash, retiring, renewed, id.JTI, storedJSON)
 	if rerr != nil {
 		return reviveResult{generation: gen, stored: stored}, rerr // the start an edit waits on for its containment
 	}
