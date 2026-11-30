@@ -247,9 +247,24 @@ func TestKeptDrive_MoveNeverLeavesItsRunner(t *testing.T) {
 		t.Fatalf("a move to the organisation's executors = %d %s, want 403 %s layer drive", code, body, reasonMoveDestinationRefused)
 	}
 	f.wantNotStopped(t)
+	// The same run, asked to move onto another runner of its owner's, through the same door: refused the same way,
+	// before anything is stopped, copied or created.
+	own := f.addRunner(t, f.run.CreatedBy, types.RunnerOwnerPerson, moveCapsAll)
+	code, body = f.move(t, "runner:"+own.String())
+	reason, layer = moveAnswer(t, body)
+	if code != http.StatusForbidden || reason != reasonMoveDestinationRefused || layer != "drive" {
+		t.Fatalf("a move onto another runner = %d %s, want 403 %s layer drive", code, body, reasonMoveDestinationRefused)
+	}
+	f.wantNotStopped(t)
+	f.mr.mu.Lock()
+	creates := f.mr.createCalls
+	f.mr.mu.Unlock()
+	if creates != 0 {
+		t.Errorf("the refused moves asked the runner for %d sandbox(es), want none", creates)
+	}
 	moves, _ := f.ms.ListRunMoves(context.Background(), f.run.ID)
-	if len(moves) == 0 {
-		t.Fatal("the refusal left no move row")
+	if len(moves) != 2 {
+		t.Fatalf("the refusals left %d move row(s), want one for each door call", len(moves))
 	}
 	for _, mv := range moves {
 		if mv.State != types.MoveRefused || mv.Failure != reasonMoveDestinationRefused {
@@ -458,12 +473,14 @@ func TestKeptDrive_RunnerRevokedAfterThePlace(t *testing.T) {
 	if _, err := e.pg.RevokeRunner(context.Background(), e.cluster, time.Now(), "admin", ""); err != nil {
 		t.Fatal(err)
 	}
-	e.online[e.cluster] = false
+	// The runner stays online, so only the revoke can be the cause: a revoked runner is no candidate of its pool, and
+	// the drive's runner is then one the pool does not have.
+	if !e.online[e.cluster] {
+		t.Fatal("the revoked runner must still be online, or the refusal could be its being offline")
+	}
+	want := drivePlacedNotInPoolMsg(e.cpool.Name)
 	for _, door := range []string{"/api/v1/runs/preflight", "/api/v1/runs"} {
-		w := e.call(e.person, http.MethodPost, door, e.keBody(e.cpool, ""))
-		if w.Code < http.StatusBadRequest || w.Code >= http.StatusInternalServerError {
-			t.Fatalf("%s for a revoked runner's drive = %d %s, want a refusal", door, w.Code, w.Body)
-		}
+		e.keRefused(door+" for a revoked runner's drive", e.call(e.person, http.MethodPost, door, e.keBody(e.cpool, "")), string(authz.ReasonDriveNotInPool), want)
 	}
 	if n, runs := e.keSandboxes(), e.keRuns(); n != 0 || runs != 0 {
 		t.Errorf("a refused launch asked for %d sandbox(es) and left %d run(s)", n, runs)
