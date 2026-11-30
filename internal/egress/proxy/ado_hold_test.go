@@ -1220,14 +1220,10 @@ func TestADOHold_ARepeatedSignInAtTheCapKeepsItsSlotDeadlineAndOneReport(t *test
 	first := s.resolveAsync(context.Background())
 	s.waitStarted(t)
 	untilTrue(t, "the first ask joins the hold", func() bool { w, seq := holdOf(s.entry); return w == wf && seq == 0 })
-	for {
-		c.mu.Lock()
-		full := c.counted >= maxReauthHolds
-		c.mu.Unlock()
-		if full {
-			break
+	for n := 1; n < maxReauthHolds; n++ { // the held sign-in has the first slot
+		if _, fresh, ok := c.admit(uuid.New(), time.Second); !ok || !fresh {
+			t.Fatalf("prefill admission %d: fresh=%v ok=%v; want a fresh counted hold", n, fresh, ok)
 		}
-		c.admit(uuid.New(), time.Second)
 	}
 	s.publishThenRefuse(t, "dev.azure.test")
 	second := s.resolveAsync(context.Background())
@@ -1851,6 +1847,7 @@ func nearlySpent(signIn uuid.UUID) *adoWait {
 // it is left when the ask's budget ends, not after a fresh one, while the escalation hold keeps its own
 // lifetime for anyone else. The escalation is never approved, and its lifetime outlasts the test.
 func TestADOHold_AnEscalationAfterASignInKeepsTheAsksOneBudget(t *testing.T) {
+	shortBudget(t, "10m")
 	esc := uuid.New()
 	h, _, _, a, _ := mixedHarness(t, func(uuid.UUID, url.Values) func(w http.ResponseWriter) {
 		return escalationPending(esc)
@@ -1981,21 +1978,20 @@ func TestADOHold_ADelayedAskNamingAReplacedEscalationFollowsItToTheReplacement(t
 		}
 		return escalationPending(escA)
 	})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock) // registered after mixedHarness, so a failed watchdog frees the handler before the server closes
 	c := h.p.inject.reauth
-	for {
-		c.mu.Lock()
-		full := c.capCounted >= maxCapabilityHolds-2 // A and B take the last two slots
-		c.mu.Unlock()
-		if full {
-			break
+	for n := 0; n < maxCapabilityHolds-2; n++ { // A and B take the last two slots
+		if _, fresh, ok := c.admitCapability(context.Background(), uuid.New(), url.Values{}, c.epochNow(), uuid.Nil); !ok || !fresh {
+			t.Fatalf("prefill admission %d: fresh=%v ok=%v; want a fresh counted hold", n, fresh, ok)
 		}
-		c.admitCapability(context.Background(), uuid.New(), url.Values{}, c.epochNow(), uuid.Nil)
 	}
 	reader.let(escA)
 	first := askCapabilityAt(context.Background(), h, adoHost, adoscope.CapWorkWrite, "/1")
 	second := askCapabilityAt(context.Background(), h, adoHost, adoscope.CapWorkWrite, "/2")
 	untilTrue(t, "B's hold opens", func() bool { return workflowFor(h.p.inject, escB) != nil })
-	close(release)
+	unblock()
 	untilTrue(t, "the delayed ask is answered", func() bool {
 		cp.mu.Lock()
 		defer cp.mu.Unlock()
