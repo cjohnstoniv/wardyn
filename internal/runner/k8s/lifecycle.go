@@ -43,6 +43,16 @@ func (d *Driver) Status(ctx context.Context, ref string) (runner.Status, error) 
 		}
 		return runner.Status{}, fmt.Errorf("k8s: status: get pod: %w", err)
 	}
+	st, err := d.podStatus(ctx, ns, pod)
+	if err != nil {
+		return runner.Status{}, err
+	}
+	st.GateState = gateStateOf(pod) // on the kept, replaced and plain answers alike
+	return st, nil
+}
+
+// podStatus is Status's answer for the pod it read: a kept run's, a replaced pod's, or the pod's own.
+func (d *Driver) podStatus(ctx context.Context, ns string, pod *corev1.Pod) (runner.Status, error) {
 	kept, isKept, err := d.keptPodStatus(ctx, ns, pod)
 	if err != nil {
 		return runner.Status{}, fmt.Errorf("k8s: status: %w", err)
@@ -346,15 +356,47 @@ func (d *Driver) teardownByRunID(ctx context.Context, runID uuid.UUID, gracePeri
 // by its name, whose label no longer names the run. It is deleted by name with its UID as a
 // precondition, so no other pod is touched, and the NetworkPolicies stay until it is gone as well.
 // Runner mode reaches each pod by its name already, and refuses one without the run's labels.
+//
+// A run whose agent pod this process created held is torn down through its entry (teardownRunHeld).
+// The entry is loaded, never removed here: only a teardown that completed removes it.
 func (d *Driver) teardownRun(ctx context.Context, runID uuid.UUID, drifted *corev1.Pod, gracePeriodSeconds *int64) error {
+	v, _ := d.gates.Load(runID)
+	held, _ := v.(*heldPod)
+	return d.teardownRunHeld(ctx, runID, drifted, held, gracePeriodSeconds)
+}
+
+// teardownRunHeld is teardownRun's body. With held set it first marks the teardown begun, so no release
+// is sent after it, and deletes the agent pod only once, in the recorded namespace by the recorded name
+// under the created UID, whatever drifted was. The pods' bulk delete leaves out the recorded name
+// whatever its labels say, and every other pod labelled as the run's agent; the wait for the run's pods
+// still covers them all, so a pod with the run's label and another UID keeps the NetworkPolicies. An
+// entry with no UID (gatedHoldName) deletes no agent pod at all. The entry is removed only once this
+// returns nil.
+//
+// The bulk delete selects, among the run-labelled pods: none under the recorded name (labels intact, the
+// component label dropped or changed, or a replacement); none labelled as the agent; every other one.
+func (d *Driver) teardownRunHeld(ctx context.Context, runID uuid.UUID, drifted *corev1.Pod, held *heldPod, gracePeriodSeconds *int64) error {
+	podOpts := metav1.ListOptions{LabelSelector: labelRun + "=" + runID.String()}
+	if held != nil {
+		held.beginTeardown()
+		drifted = held.createdPod()
+		podOpts.LabelSelector += "," + labelComponent + "!=" + componentAgent
+		podOpts.FieldSelector = "metadata.name!=" + held.name
+	}
 	if d.runnerMode() {
+		if held != nil && held.uid == "" { // a held start that made no agent pod keeps whatever holds the name
+			return d.teardownRunnerKeepingName(ctx, runID, held, gracePeriodSeconds)
+		}
 		// Runner mode: completion evidence per pod in the one order, NetworkPolicies held until
 		// both pods are proven stopped (design K1 §3.1, stop_proxy.go).
-		return d.teardownRunner(ctx, runID, gracePeriodSeconds)
+		return held.completed(d, runID, d.teardownRunner(ctx, runID, gracePeriodSeconds))
 	}
 	ns, err := d.runNamespace(ctx, runID)
 	if err != nil {
 		return fmt.Errorf("k8s: teardown: %w", err)
+	}
+	if held != nil {
+		ns = held.ns // where the held pod was created, with the rest of the run
 	}
 	listOpts := metav1.ListOptions{LabelSelector: labelRun + "=" + runID.String()}
 	// Never a force delete here either: a zero grace removes the pods without
@@ -372,7 +414,7 @@ func (d *Driver) teardownRun(ctx context.Context, runID uuid.UUID, drifted *core
 
 	// A run's MCP sandboxes: no Start of this process goes on, and their slices name no pod before the pods go.
 	hasMCP := d.teardownMCPFirst(ctx, ns, runID)
-	if err := d.clientset.CoreV1().Pods(ns).DeleteCollection(ctx, metav1.DeleteOptions{GracePeriodSeconds: gracePeriodSeconds}, listOpts); err != nil && !isNotFound(err) {
+	if err := d.clientset.CoreV1().Pods(ns).DeleteCollection(ctx, metav1.DeleteOptions{GracePeriodSeconds: gracePeriodSeconds}, podOpts); err != nil && !isNotFound(err) {
 		return fmt.Errorf("k8s: teardown: delete pods: %w", err)
 	}
 	if drifted != nil {
@@ -433,7 +475,7 @@ func (d *Driver) teardownRun(ctx context.Context, runID uuid.UUID, drifted *core
 		return fmt.Errorf("k8s: teardown: delete network policies: %w", err)
 	}
 	d.runNamespaces.Delete(runID)
-	return nil
+	return held.completed(d, runID, nil)
 }
 
 // waitDriftedPodGone waits for the drifted agent pod, when set, to be gone before the NetworkPolicies are dropped.
