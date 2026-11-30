@@ -24,7 +24,8 @@ import (
 // its locks in one order, skipping those it does not need: the run's pool row (CreateRunUnderCap,
 // lockPoolForRevive, promoteAdmitted), then the deployment cap's advisory lock (lockAndCountActiveRuns),
 // then self-hosted runner rows in id order, then remote-hosted runner rows in id order
-// (lockRunnerRooms). A promoted run's start takes runner rows only.
+// (lockRunnerRooms). A promoted run's start takes runner rows only. A drain (DrainRunner) takes its one
+// runner row alone, and lockRunnerRooms reads the drain under the same lock, so the two serialize.
 //
 // A runner is named by its key: a self-hosted runner's id as text, or a remote-hosted runner's id,
 // which never reads as a UUID (0173's check), so one key space holds both kinds.
@@ -147,6 +148,9 @@ type runnerRoom struct {
 	name   string
 	limits *types.RunnerLimits
 	used   types.RunnerTally
+	// drained: an administrator drained the runner, read under its row lock (lockedDrains). Only a new
+	// sandbox is refused there; a run that already holds its place on the runner is not.
+	drained bool
 }
 
 func (r runnerRoom) fits(need types.RunnerAmounts) bool {
@@ -179,7 +183,8 @@ func (r runnerRoom) refusal(need types.RunnerAmounts) error {
 
 // lockRunnerRooms locks the runners keys name, self-hosted rows then remote-hosted rows, each FOR NO KEY
 // UPDATE in id order (so two writers locking several never deadlock), and sums what each one's
-// slot-holders other than except reserve. q must be a pgx.Tx. A runner that no longer exists is absent.
+// slot-holders other than except reserve. It reads each self-hosted runner's drain under that lock, the lock
+// DrainRunner takes too. q must be a pgx.Tx. A runner that no longer exists is absent.
 func lockRunnerRooms(ctx context.Context, q Querier, keys []string, except uuid.UUID) (map[string]runnerRoom, error) {
 	runners, remotes := splitRunnerKeys(keys)
 	slices.SortFunc(runners, func(a, b uuid.UUID) int { return slices.Compare(a[:], b[:]) })
@@ -219,9 +224,15 @@ func lockRunnerRooms(ctx context.Context, q Querier, keys []string, except uuid.
 	if err != nil {
 		return nil, err
 	}
+	drained := map[string]bool{}
+	if len(runners) > 0 {
+		if drained, err = lockedDrains(ctx, q, runners); err != nil {
+			return nil, err
+		}
+	}
 	out := make(map[string]runnerRoom, len(rows))
 	for _, l := range rows {
-		l.room.used = used[l.key]
+		l.room.used, l.room.drained = used[l.key], drained[l.key]
 		out[l.key] = l.room
 	}
 	return out, nil
@@ -229,18 +240,24 @@ func lockRunnerRooms(ctx context.Context, q Querier, keys []string, except uuid.
 
 // admitOnFirstRunner locks the runners keys name and returns the first, in keys' order, that has room
 // for a run reserving need beside its slot-holders other than except; a RunnerAtCapacityError naming
-// the first that still exists when none has room. q must be a pgx.Tx.
-func admitOnFirstRunner(ctx context.Context, q Querier, keys []string, need types.RunnerAmounts, except uuid.UUID) (string, error) {
+// the first that still exists when none has room. A drained runner is passed over unless it is held, the
+// runner the run already holds its place on; ErrRunnerDraining when every one that exists was passed over
+// for that. q must be a pgx.Tx.
+func admitOnFirstRunner(ctx context.Context, q Querier, keys []string, need types.RunnerAmounts, except uuid.UUID, held string) (string, error) {
 	rooms, err := lockRunnerRooms(ctx, q, keys, except)
 	if err != nil {
 		return "", err
 	}
 	first := keys[0]
-	named := false
+	named, drained := false, false
 	for _, k := range keys {
 		room, ok := rooms[k]
 		if !ok {
 			continue // deleted since the candidates were read
+		}
+		if room.drained && k != held {
+			drained = true
+			continue
 		}
 		if room.fits(need) {
 			return k, nil
@@ -248,6 +265,9 @@ func admitOnFirstRunner(ctx context.Context, q Querier, keys []string, need type
 		if !named {
 			first, named = k, true
 		}
+	}
+	if !named && drained {
+		return "", ErrRunnerDraining
 	}
 	return "", rooms[first].refusal(need)
 }

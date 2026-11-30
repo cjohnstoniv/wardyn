@@ -14,6 +14,14 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Added
 
 - Runners carry labels: proposed by the runner at registration (`wardyn-runnerd register --label key=value`, the runner chart's `labels`), confirmed by a security operator (`wardyn runner label`, `PUT /runners/{id}/labels`, audited as `runner.label.write`). `run.create` and `run.queue.start` record the confirmed ones as `runner_labels`, the run read shows them, and the OTLP export carries them as `wardyn.runner_label.<key>`. A runner's proposed labels are shown, never recorded. Labels choose and restrict no placement in this release.
+- An administrator can drain a registered runner before maintenance (`wardyn runner drain <runner> --reason <text>`,
+  `PUT /api/v1/runners/{id}/drain`) and undrain it afterwards (`wardyn runner undrain <runner>`, `DELETE` on the same
+  path). A drained runner stays in its pools but takes no new run: a new run that could go only there, a run pinned to
+  it and a lost run's revive on it are refused with `runner_draining`, and a queued run waits for another runner. Its
+  running runs go on, with attach, exec and SSH. The drain waits for any launch that is placing a run on the runner,
+  so once it returns, In use counts every run that will start there. The runner lists and a runner's detail show
+  the drain (`drain`).
+  Migration `0452_runner_drains` adds the `runner_drains` table, one row for each drained runner.
 
 ### Before you upgrade
 
@@ -23,6 +31,14 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step
   in Operations, grant it the same on the table as soon as the migration has run. Until then the runner list and a
   label write fail with a server error; runs are not affected.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0452_runner_drains` grants `SELECT, INSERT, DELETE` on
+  `runner_drains` to every role that was granted `UPDATE` on the runners table, other than its owner. If the app role is
+  not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step
+  in Operations, grant it the same on the table as soon as the migration has run. Until then no run can be placed on a
+  registered runner, the runner lists and a runner's detail answer 500, a lost run's revive answers 503, and a drain
+  cannot be set.
+- Drain a runner only after every control-plane replica runs this release: a replica of an earlier release does not read
+  drains and still places new runs on a drained runner.
 
 ### Known issues
 

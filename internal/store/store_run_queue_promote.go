@@ -375,9 +375,9 @@ func queuedRunPlace(a admittedRun, rooms map[string]runnerRoom, needOn func(stri
 	return bind, remote, key, sized, true
 }
 
-// roomiest is the runner of keys that fits the run at the size it reserves there (need) with the most
-// runs left, the first of them on a tie, a self-hosted runner before any remote-hosted one, "" when none
-// fits: a pass spreads its runs over the runners rather than filling the first.
+// roomiest is the runner of keys, drained ones passed over, that fits the run at the size it reserves there
+// (need) with the most runs left, the first of them on a tie, a self-hosted runner before any remote-hosted
+// one, "" when none fits: a pass spreads its runs over the runners rather than filling the first.
 func roomiest(keys []string, rooms map[string]runnerRoom, need func(key string) types.RunnerAmounts) string {
 	best := ""
 	for _, remote := range []bool{false, true} {
@@ -386,6 +386,9 @@ func roomiest(keys []string, rooms map[string]runnerRoom, need func(key string) 
 				continue
 			}
 			room := rooms[k]
+			if room.drained {
+				continue // a drained runner takes no promotion; the run waits for another
+			}
 			if room.fits(need(k)) && (best == "" || room.runsLeft() > rooms[best].runsLeft()) {
 				best = k
 			}
@@ -647,14 +650,24 @@ func (s PG) StartQueuedRun(ctx context.Context, id uuid.UUID, st QueueStart) (ru
 			for _, f := range st.RunnerFallbacks {
 				keys = append(keys, f.String())
 			}
-			chosen, err := admitOnFirstRunner(ctx, q, keys, st.Reserved, id)
+			// The runner the promotion bound the run to holds its place, taken before any drain since; a
+			// drained fallback is a new sandbox there and is passed over.
+			var held *uuid.UUID
+			if err := q.QueryRow(ctx, `SELECT runner_id FROM agent_runs WHERE id = $1`, id).Scan(&held); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("store: read promoted runner: %w", err)
+			}
+			heldKey := ""
+			if held != nil {
+				heldKey = held.String()
+			}
+			chosen, err := admitOnFirstRunner(ctx, q, keys, st.Reserved, id, heldKey)
 			if err != nil {
 				return err
 			}
 			bound := uuid.MustParse(chosen)
 			st.RunnerID = &bound
 		case st.RunnerPoolExecutor != "":
-			chosen, err := admitOnFirstRunner(ctx, q, append([]string{st.RunnerPoolExecutor}, st.RemoteFallbacks...), st.Reserved, id)
+			chosen, err := admitOnFirstRunner(ctx, q, append([]string{st.RunnerPoolExecutor}, st.RemoteFallbacks...), st.Reserved, id, "")
 			if err != nil {
 				return err
 			}

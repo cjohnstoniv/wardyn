@@ -199,10 +199,15 @@ func startSizeOn(unbound types.RunnerAmounts, l *types.RunnerLimits) types.Runne
 }
 
 // insertRoomRefusal answers the insert's own refusal under the runner's row lock, nil for any other
-// error: another launch took the runner's last room after placement read it (runner_at_capacity), or
-// the runner's limits were lowered under the run's size since, so it could never take it
-// (placement_capability).
+// error: another launch took the runner's last room after placement read it (runner_at_capacity), the
+// runner's limits were lowered under the run's size since, so it could never take it
+// (placement_capability), or an administrator drained it since (runner_draining). The insert has the one
+// runner placement chose and no fallback, so a drain is refused rather than placed elsewhere.
 func insertRoomRefusal(err error, pool types.ResolvedRunnerPool) *runRefusal {
+	if errors.Is(err, store.ErrRunnerDraining) {
+		return runError(placement.ReasonRunnerDraining.Status(), string(placement.ReasonRunnerDraining),
+			"The runner this run was placed on in "+pool.Name+" was drained for maintenance as the run started. Launch it again: placement passes a drained runner over.")
+	}
 	var full *store.RunnerAtCapacityError
 	if !errors.As(err, &full) {
 		return nil

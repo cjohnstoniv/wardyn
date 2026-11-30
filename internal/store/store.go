@@ -206,7 +206,7 @@ func (s PG) CreateRunUnderCap(ctx context.Context, r types.AgentRun, limit int) 
 		}
 	}
 	if holdsRunnerSlot(r) {
-		if err := admitOnRunner(ctx, tx, runnerKeyOf(r.RunnerID, r.RunnerPoolExecutor), r.Reserved, uuid.Nil); err != nil {
+		if err := admitNewOnRunner(ctx, tx, runnerKeyOf(r.RunnerID, r.RunnerPoolExecutor), r.Reserved); err != nil {
 			return types.AgentRun{}, err
 		}
 	}
