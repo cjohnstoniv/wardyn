@@ -306,10 +306,14 @@ func (s *Server) handleCreateAPIToken(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// An assistant token is minted only while the assistant is on for this person.
+	// An assistant token is minted only while the assistant is on for this person, and, on every install, only while
+	// no database session this server can see may be a server that does not hold it to its scope.
 	if kind == types.APITokenKindAssistant {
 		if ref := s.assistantPersonSwitch(r.Context(), types.AssistantCompose, types.AssistantReview); ref != nil {
 			ref.write(w, r)
+			return
+		}
+		if s.refuseAssistantMintPeers(w, r) {
 			return
 		}
 	}

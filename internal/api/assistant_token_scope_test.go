@@ -69,7 +69,8 @@ func newAssistantTokenEnv(t *testing.T) *assistantTokenEnv {
 	spy := &assistantToolSpy{assistantFake: newAssistantFake(site)}
 	srv, h := assistantSessionServer(t, spy.assistantFake)
 	st := &assistantTokenStore{assistantToolSpy: spy, tok: newTokenMemStore()}
-	srv.cfg.Store = st
+	// The assistant token mint reads the database's other sessions (assistant_token_peers.go); here there are none.
+	srv.cfg.Store = &assistantPeerStore{assistantTokenStore: st}
 	return &assistantTokenEnv{t: t, srv: srv, st: st, h: h}
 }
 

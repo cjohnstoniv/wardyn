@@ -486,6 +486,10 @@ const (
 	reasonAPITokenMemberModeMint     = "api_token_member_mode_mint"     // a member-mode session cannot mint a token that would outlive the view
 	reasonAPITokenNameInvalid        = "api_token_name_invalid"         // name exceeds the length cap or has a control character
 	reasonAPITokenTTLInvalid         = "api_token_ttl_invalid"          // ttl_seconds is negative or implausibly large
+	// An assistant token's mint, on every install (assistant_token_peers.go): a connected server may be of a release
+	// that takes the token as an ordinary API token, or the database's sessions could not be read.
+	reasonAssistantTokenPeerTooOld      = "assistant_token_peer_too_old"     // 409: a server before 0.11.0-rc.7, an unreadable server label, or an own-login session with no release
+	reasonAssistantTokenPeersUnreadable = "assistant_token_peers_unreadable" // 503: the database sessions could not be read
 
 	// CLI sign-in (cli_sign_in.go, cli_sessions.go). cli_sign_in_invalid is one answer for every refusal of the token
 	// call, and cli_session_invalid one reason and sentence for every refusal of a refresh, so neither is an oracle.

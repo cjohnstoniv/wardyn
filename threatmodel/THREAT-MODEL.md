@@ -3389,6 +3389,9 @@ These risks are **not closed by v1 Wardyn**.
     - The `assistant` token reaches the tool list, one tool call and `GET /me/assistant`, and nothing else. Any other route answers `403` `assistant_scope`.
     - That limit covers the token, not the agent. An agent given the token and also a credential that can approve, such as the person's own sign-in or another token, can approve with that credential.
     - Keep the approving credential out of the agent's shell. The review skill and `wardyn assistant` read only `--token` or `WARDYN_ASSISTANT_TOKEN`, but a shell that holds both can use both.
+    - A replica older than 0.11.0-rc.7 does not know the kind and accepts the token as an ordinary API token with the person's whole role. That release cannot change. A replica of 0.11.0-rc.8 or later refuses to mint the token while it sees such a server among the database's connections, or a connection under its own database login that names no release, but that is a check at the mint only.
+    - It does not stop a 0.11.0-rc.7 replica minting. It does not see a replica that is disconnected at that moment, in a database outage or a failover, or that starts later, in a rollback. It does not see a replica older than 0.10.2, which names no release, under another database login. The connection of a pod killed outright can hold the mint refused until the database drops it at its TCP keepalive.
+    - So the rule stays: create no assistant token until every replica runs 0.11.0-rc.7 or later, and revoke every one before rolling any replica back.
 
     </details>
 
