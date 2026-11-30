@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -24,13 +25,14 @@ func TestPG_ListApprovalsPageSince(t *testing.T) {
 	pg := store.NewPG(pool)
 	run := persistRun(t, ctx, pool, newRun(types.RunRunning))
 	now := time.Now().UTC().Truncate(time.Microsecond)
+	raise := approvaltest.RaiseCtx(ctx, t, pool, run.ID)
 
 	ids := map[string]uuid.UUID{}
 	for i, age := range []struct {
 		name string
 		by   time.Duration
 	}{{"ten days", 10 * 24 * time.Hour}, {"three days", 3 * 24 * time.Hour}, {"an hour", time.Hour}} {
-		ap, err := pg.CreateApproval(ctx, types.ApprovalRequest{
+		ap, err := pg.CreateApproval(raise, types.ApprovalRequest{
 			ID: uuid.New(), RunID: run.ID, Kind: types.ApprovalToolCall, RequestedScope: []byte(fmt.Sprintf(`{"n":%d}`, i)),
 			State: types.ApprovalPending, RequestedAt: now.Add(-age.by),
 		})

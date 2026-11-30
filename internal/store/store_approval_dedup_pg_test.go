@@ -22,6 +22,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/approval"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -69,6 +70,7 @@ func TestPG_RequestApproval_ConcurrentDedupOneRow(t *testing.T) {
 		}
 	}
 
+	raise := approvaltest.RaiseCtx(ctx, t, pool, runID) // once, before the writers start
 	const n = 8
 	var wg sync.WaitGroup
 	ids := make([]uuid.UUID, n)
@@ -79,7 +81,7 @@ func TestPG_RequestApproval_ConcurrentDedupOneRow(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			<-start // release all goroutines together to maximize the race
-			got, err := approval.RequestApproval(ctx, st, mkReq())
+			got, err := approval.RequestApproval(raise, st, mkReq())
 			ids[i], errs[i] = got.ID, err
 		}(i)
 	}
@@ -125,14 +127,15 @@ func TestPG_CreateApproval_LargeScopeKeepsDedup(t *testing.T) {
 		}
 		return `{"cmd":"` + hex.EncodeToString(b) + `"}`
 	}
+	raise := approvaltest.RaiseCtx(ctx, t, pool, run.ID)
 	scope := big()
-	if _, err := st.CreateApproval(ctx, pendingApproval(run.ID, types.ApprovalToolCall, scope)); err != nil {
+	if _, err := st.CreateApproval(raise, pendingApproval(run.ID, types.ApprovalToolCall, scope)); err != nil {
 		t.Fatalf("4 KiB scope must insert: %v", err)
 	}
-	if _, err := st.CreateApproval(ctx, pendingApproval(run.ID, types.ApprovalToolCall, scope)); !errors.Is(err, store.ErrDuplicatePending) {
+	if _, err := st.CreateApproval(raise, pendingApproval(run.ID, types.ApprovalToolCall, scope)); !errors.Is(err, store.ErrDuplicatePending) {
 		t.Fatalf("identical pending scope = %v, want ErrDuplicatePending", err)
 	}
-	if _, err := st.CreateApproval(ctx, pendingApproval(run.ID, types.ApprovalToolCall, big())); err != nil {
+	if _, err := st.CreateApproval(raise, pendingApproval(run.ID, types.ApprovalToolCall, big())); err != nil {
 		t.Fatalf("a different scope must insert: %v", err)
 	}
 }
@@ -164,6 +167,7 @@ func TestPG_RequestApproval_ValueEqualSpellingsOneRow(t *testing.T) {
 	ctx := context.Background()
 	run := persistRun(t, ctx, pool, newRun(types.RunRunning))
 
+	raise := approvaltest.RaiseCtx(ctx, t, pool, run.ID) // once, before the writers start
 	spellings := []string{"443", "443.0", "4.43e2", "4430e-1", "443.00"}
 	var read, done sync.WaitGroup
 	read.Add(len(spellings))
@@ -174,7 +178,7 @@ func TestPG_RequestApproval_ValueEqualSpellingsOneRow(t *testing.T) {
 		go func() {
 			defer done.Done()
 			st := &readBarrierStore{approvalStore: approvalStore{store.NewPG(pool)}, read: &read}
-			got, err := approval.RequestApproval(ctx, st, types.ApprovalRequest{RunID: run.ID, Kind: types.ApprovalEgressDomain,
+			got, err := approval.RequestApproval(raise, st, types.ApprovalRequest{RunID: run.ID, Kind: types.ApprovalEgressDomain,
 				RequestedScope: json.RawMessage(`{"domain":"example.com","port":` + n + `}`)})
 			ids[i], errs[i] = got.ID, err
 		}()
@@ -193,11 +197,12 @@ func TestPG_RequestApproval_ValueEqualSpellingsOneRow(t *testing.T) {
 	}
 
 	other := persistRun(t, ctx, pool, newRun(types.RunRunning))
-	old, err := store.NewPG(pool).CreateApproval(ctx, pendingApproval(other.ID, types.ApprovalEgressDomain, `{"domain":"example.com","port":443.0}`))
+	raiseOther := approvaltest.RaiseCtx(ctx, t, pool, other.ID)
+	old, err := store.NewPG(pool).CreateApproval(raiseOther, pendingApproval(other.ID, types.ApprovalEgressDomain, `{"domain":"example.com","port":443.0}`))
 	if err != nil {
 		t.Fatalf("seed a row in the old spelling: %v", err)
 	}
-	got, err := approval.RequestApproval(ctx, approvalStore{store.NewPG(pool)}, types.ApprovalRequest{RunID: other.ID, Kind: types.ApprovalEgressDomain,
+	got, err := approval.RequestApproval(raiseOther, approvalStore{store.NewPG(pool)}, types.ApprovalRequest{RunID: other.ID, Kind: types.ApprovalEgressDomain,
 		RequestedScope: json.RawMessage(`{"domain":"example.com","port":443}`)})
 	if err != nil || got.ID != old.ID {
 		t.Fatalf("raise over an old-spelling row = %s, %v; want the old row %s", got.ID, err, old.ID)

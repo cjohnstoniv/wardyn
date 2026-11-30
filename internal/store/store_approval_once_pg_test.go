@@ -19,6 +19,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/approval"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -41,9 +42,10 @@ func TestPG_SpendApprovalOnce_ExactlyOnceUnderConcurrency(t *testing.T) {
 	}
 	scope := json.RawMessage(`{"lane":"azure_devops","provider_id":"ado-row-1","org":"contoso","grant_id":"` +
 		grantID.String() + `","capability":"pr","repo":"app","ref_class":"","tool":"Azure DevOps","cmd":"x"}`)
+	raiseCtx := approvaltest.RaiseCtx(ctx, t, pool, run.ID)
 	raise := func() types.ApprovalRequest {
 		t.Helper()
-		ap, err := approval.RequestApproval(ctx, st, types.ApprovalRequest{
+		ap, err := approval.RequestApproval(raiseCtx, st, types.ApprovalRequest{
 			RunID: run.ID, GrantID: &grantID, Kind: types.ApprovalToolCall, RequestedScope: scope,
 		})
 		if err != nil {
