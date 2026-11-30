@@ -865,13 +865,17 @@ func (s *Server) pollPolicyStamp(w http.ResponseWriter, r *http.Request, runID u
 }
 
 // approvalSubjectIs reports whether caller, an MCP server's key or "" for the run's proxy, is the subject of the
-// approval. The row's own record decides, in this order: its mcp_sandbox label, which the server's own request
-// writes (a stamp that also names a key must agree), then its stamp's key. A credential row with neither, raised
-// before stamps, belongs to the server whose own sandbox holds its grant, as the broker rules, and to the run's
-// proxy only when no sandbox of the run holds it; the caller's sandbox decides, never the order of the run's
-// sandboxes. Any other row is the run's proxy's.
+// approval. The row's own record decides, in this order: an egress hold's mcp_sandbox label, which the server's own
+// request writes (a stamp that also names a key must agree), then its stamp's key. No other kind is labelled by
+// its scope, and a credential's scope is the grant's own, so a member shaped like the label names no subject. A
+// credential row with neither label nor stamp, raised before stamps, belongs to the server whose own sandbox holds
+// its grant, as the broker rules, and to the run's proxy only when no sandbox of the run holds it; the caller's
+// sandbox decides, never the order of the run's sandboxes. Any other row is the run's proxy's.
 func (s *Server) approvalSubjectIs(ctx context.Context, ap types.ApprovalRequest, caller string) (bool, error) {
-	label := mcpSandboxKeyOf(ap)
+	label := ""
+	if ap.Kind == types.ApprovalEgressDomain { // only an MCP proxy's egress hold is labelled by its server; any other kind's scope is not ours
+		label = mcpSandboxKeyOf(ap)
+	}
 	stamped := ap.PolicyGeneration >= 1 || ap.PolicyDigest != "" || ap.PolicyMCPServer != ""
 	switch {
 	case label != "":

@@ -248,18 +248,16 @@ func TestPolicyStampPoll(t *testing.T) {
 			wantCode: 503, wantStampCalls: 1},
 		{name: "the gate's other errors are 500", kind: types.ApprovalEgressDomain, state: types.ApprovalPending, gateErr: errors.New("database down"),
 			wantCode: 500, wantStampCalls: 1},
-		{name: "a run row, polled by an MCP proxy", kind: types.ApprovalEgressDomain, state: types.ApprovalPending, gen: 1, digest: "d1",
+		{name: "a run row, mismatched gate result: the gate names an MCP server for a run token", kind: types.ApprovalEgressDomain, state: types.ApprovalPending, gen: 1, digest: "d1",
 			callerStamp: types.ApprovalPolicyStamp{Digest: "m1", MCPServer: "files"}, wantCode: 404, wantStampCalls: 1},
-		{name: "an MCP row, polled by the run's proxy", kind: types.ApprovalEgressDomain, state: types.ApprovalApproved, digest: "m1", mcp: "files",
-			callerStamp: run1, wantCode: 404, wantStampCalls: 1},
-		{name: "an MCP row, polled by another server's proxy", kind: types.ApprovalEgressDomain, state: types.ApprovalPending, digest: "m1", mcp: "files",
-			callerStamp: types.ApprovalPolicyStamp{Digest: "m2", MCPServer: "other"}, wantCode: 404, wantStampCalls: 1},
-		{name: "an unstamped run row, polled by an MCP proxy", kind: types.ApprovalEgressDomain, state: types.ApprovalPending, changed: true,
+		{name: "an MCP row, polled by the run's proxy: refused before the gate", kind: types.ApprovalEgressDomain, state: types.ApprovalApproved, digest: "m1", mcp: "files",
+			callerStamp: run1, wantCode: 404},
+		{name: "an unstamped run row, mismatched gate result: the gate names an MCP server for a run token", kind: types.ApprovalEgressDomain, state: types.ApprovalPending, changed: true,
 			callerStamp: types.ApprovalPolicyStamp{Digest: "m1", MCPServer: "files"}, wantCode: 404, wantStampCalls: 1},
 		{name: "an unstamped run row, polled by the run's proxy, is closed", kind: types.ApprovalEgressDomain, state: types.ApprovalPending, changed: true,
 			callerStamp: run1, reconcileTo: types.ApprovalCancelled, wantCode: 200, wantState: types.ApprovalCancelled, wantStampCalls: 1, wantCloses: 1},
 		{name: "a legacy credential row of an MCP-held grant, polled by the run's proxy: not found, nothing closed", kind: types.ApprovalCredential,
-			state: types.ApprovalPending, changed: true, grant: true, heldBy: "files", callerStamp: run1, wantCode: 404, wantStampCalls: 1},
+			state: types.ApprovalPending, changed: true, grant: true, heldBy: "files", callerStamp: run1, wantCode: 404},
 		{name: "a legacy credential row of a grant no sandbox holds, polled by the run's proxy, is closed", kind: types.ApprovalCredential,
 			state: types.ApprovalPending, changed: true, grant: true, callerStamp: run1, reconcileTo: types.ApprovalCancelled, wantCode: 200,
 			wantState: types.ApprovalCancelled, wantStampCalls: 1, wantCloses: 1},
@@ -453,6 +451,76 @@ func TestPolicyStampMCPCredentialPoll(t *testing.T) {
 		}
 		if w := do(t, f.srv, http.MethodGet, path, callers["files"].tok, ""); w.Code != http.StatusOK || svc.reconcileCalls.Load() != 1 {
 			t.Errorf("the stamped server: %d %s, closes %d; want 200 and one close", w.Code, w.Body.String(), svc.reconcileCalls.Load())
+		}
+	})
+
+	t.Run("an MCP server's egress hold is that server's, whichever caller polls it", func(t *testing.T) {
+		f, callers, svc := policyStampMCPPoll(t, []string{"files", "other"}, nil)
+		id := uuid.New()
+		f.h.approvals.byID[id] = types.ApprovalRequest{ID: id, RunID: f.runID, Kind: types.ApprovalEgressDomain, State: types.ApprovalPending,
+			RequestedScope: json.RawMessage(`{"host":"pkg.example.com","mode":"wait_for_review","mcp_sandbox":"files"}`), RequestedAt: time.Now().UTC(),
+			PolicyDigest: "m1", PolicyMCPServer: "files"}
+		path := "/api/v1/internal/approvals/" + id.String()
+		for name, tok := range map[string]string{"another server": callers["other"].tok, "the run's proxy": f.agent} {
+			if w := do(t, f.srv, http.MethodGet, path, tok, ""); w.Code != http.StatusNotFound {
+				t.Errorf("%s: %d, want 404", name, w.Code)
+			}
+		}
+		if n := svc.stampCalls.Load(); n != 0 {
+			t.Errorf("gate calls after the refusals = %d, want 0: the outer check refuses first", n)
+		}
+		if w := do(t, f.srv, http.MethodGet, path, callers["files"].tok, ""); w.Code != http.StatusOK {
+			t.Errorf("its own server: %d %s, want 200", w.Code, w.Body.String())
+		}
+	})
+
+	// A credential's scope is the grant's own, so a member shaped like an MCP label decides nothing: the stamp, or
+	// for a row with none the grant assignment, does.
+	t.Run("an mcp_sandbox-shaped member of a credential's scope names no subject", func(t *testing.T) {
+		const scope = `{"repo":"acme/app","mcp_sandbox":"%s"}`
+		for _, tc := range []struct {
+			name         string
+			label        string
+			stamp        bool
+			holders      []string
+			owner        string // "" is the run's proxy
+			wantRefusing []string
+		}{
+			{"stamped for files, scope names another server", "other", true, nil, "files", []string{"other", ""}},
+			{"stamped for files, scope names the run's own", "", true, nil, "files", []string{"other", ""}},
+			{"stamped for files, scope names files", "files", true, nil, "files", []string{"other", ""}},
+			{"legacy, held by files, scope names another server", "other", false, []string{"files"}, "files", []string{"other", ""}},
+			{"legacy, held by files, scope names the run's own", "", false, []string{"files"}, "files", []string{"other", ""}},
+			{"legacy, held by nobody, scope names files", "files", false, nil, "", []string{"files", "other"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f, callers, svc := policyStampMCPPoll(t, []string{"files", "other"}, tc.holders)
+				id := uuid.New()
+				row := types.ApprovalRequest{ID: id, RunID: f.runID, GrantID: &f.grant, Kind: types.ApprovalCredential, State: types.ApprovalPending,
+					RequestedScope: json.RawMessage(fmt.Sprintf(scope, tc.label)), RequestedAt: time.Now().UTC(), PolicyChanged: true}
+				if tc.stamp {
+					row.PolicyDigest, row.PolicyMCPServer = "old", tc.owner
+				}
+				f.h.approvals.byID[id] = row
+				path := "/api/v1/internal/approvals/" + id.String()
+				tokOf := func(key string) string {
+					if key == "" {
+						return f.agent
+					}
+					return callers[key].tok
+				}
+				for _, key := range tc.wantRefusing {
+					if w := do(t, f.srv, http.MethodGet, path, tokOf(key), ""); w.Code != http.StatusNotFound {
+						t.Errorf("caller %q: %d %s, want 404", key, w.Code, w.Body.String())
+					}
+				}
+				if n := svc.reconcileCalls.Load(); n != 0 {
+					t.Fatalf("closes by a caller that is not the subject = %d, want 0", n)
+				}
+				if w := do(t, f.srv, http.MethodGet, path, tokOf(tc.owner), ""); w.Code != http.StatusOK || svc.reconcileCalls.Load() != 1 {
+					t.Errorf("the owner %q: %d %s, closes %d; want 200 and one close", tc.owner, w.Code, w.Body.String(), svc.reconcileCalls.Load())
+				}
+			})
 		}
 	})
 
