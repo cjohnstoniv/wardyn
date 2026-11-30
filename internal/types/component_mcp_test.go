@@ -230,6 +230,7 @@ func TestComponentMCP_Sandbox(t *testing.T) {
 	stdio := func() types.ComponentDefinition { return localMCP("npx", "@example/mcp-server@1.4.2") }
 	hosts := []string{"docs.example.com"}
 	hold := []types.HostRuleSet{{Rules: []types.HostRule{{Host: "docs.example.com", Effect: types.HostRuleAllow}, {Host: "x.example.com", Effect: types.HostRuleHold}}}}
+	approveEach := []types.HostRuleSet{{Rules: []types.HostRule{{Host: "docs.example.com", Effect: types.HostRuleAllow}, {Host: "x.example.com", Effect: types.HostRuleApproveEach}}}}
 	allowDeny := []types.HostRuleSet{{Rules: []types.HostRule{{Host: "docs.example.com", Effect: types.HostRuleAllow}, {Host: "x.example.com", Effect: types.HostRuleDeny}}}}
 	ok := map[string]types.ComponentDefinition{
 		"no block":                 stdio(),
@@ -256,6 +257,10 @@ func TestComponentMCP_Sandbox(t *testing.T) {
 		"spec on narrower":   {with(stdio(), types.ComponentMCPSandboxPolicy{Mode: types.ComponentMCPSandboxNarrower, Spec: &types.RunPolicySpec{}}), "mcp.sandbox.policy.spec: "},
 		"spec, hold rule": {with(stdio(), types.ComponentMCPSandboxPolicy{Mode: types.ComponentMCPSandboxOwn,
 			Spec: &types.RunPolicySpec{HostRules: hold}}), "mcp.sandbox.policy.spec.host_rules[0].rules[1].effect: "},
+		"spec, approve_each rule": {with(stdio(), types.ComponentMCPSandboxPolicy{Mode: types.ComponentMCPSandboxOwn,
+			Spec: &types.RunPolicySpec{HostRules: approveEach}}), "mcp.sandbox.policy.spec.host_rules[0].rules[1].effect: approve_each is not allowed in an MCP sandbox's policy; use allow or deny"},
+		"overlay, approve_each rule": {with(stdio(), types.ComponentMCPSandboxPolicy{Mode: types.ComponentMCPSandboxNarrower,
+			Overlay: &types.CeilingOverlay{HostRules: &approveEach}}), "mcp.sandbox.policy.overlay.host_rules[0].rules[1].effect: approve_each is not allowed in an MCP sandbox's policy; use allow or deny"},
 		"overlay, hold rule": {with(stdio(), types.ComponentMCPSandboxPolicy{Mode: types.ComponentMCPSandboxNarrower,
 			Overlay: &types.CeilingOverlay{HostRules: &hold}}), "mcp.sandbox.policy.overlay.host_rules[0].rules[1].effect: "},
 		"overlay, resources": {with(stdio(), types.ComponentMCPSandboxPolicy{Mode: types.ComponentMCPSandboxNarrower,
