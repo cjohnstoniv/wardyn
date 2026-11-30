@@ -382,7 +382,33 @@ func (rt *guardedRT) RoundTrip(req *http.Request) (*http.Response, error) {
 	if tr.TLSClientConfig == nil {
 		tr.TLSClientConfig = &tls.Config{}
 	}
+	// TLSClientConfig serves the origin hop inside the tunnel, so it carries the list name: the dial address is
+	// the checked IP, and an empty ServerName would verify that. Go's transport also uses TLSClientConfig for an
+	// https proxy's own handshake unless DialTLSContext is set, and DialTLSContext is used only for that first
+	// hop when a proxy is in play. So an https proxy gets its own handshake here, verified against its own name.
+	proxyTLS := tr.TLSClientConfig.Clone()
 	tr.TLSClientConfig.ServerName = host
+	if pu.Scheme == "https" {
+		proxyTLS.ServerName, proxyTLS.NextProtos = pu.Hostname(), nil // CONNECT is HTTP/1.1
+		dial := tr.DialContext
+		tr.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			c, err := dial(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			if d := tr.TLSHandshakeTimeout; d > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, d)
+				defer cancel()
+			}
+			tc := tls.Client(c, proxyTLS)
+			if err := tc.HandshakeContext(ctx); err != nil {
+				_ = c.Close()
+				return nil, err
+			}
+			return tc, nil
+		}
+	}
 	tr.OnProxyConnectResponse = func(_ context.Context, _ *url.URL, _ *http.Request, res *http.Response) error {
 		if res.StatusCode != http.StatusOK {
 			return failure(ClassFetchProxyRefused)
