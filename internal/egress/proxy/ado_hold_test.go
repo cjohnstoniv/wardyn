@@ -760,3 +760,172 @@ func TestCapabilityHold_AdmissionIsBoundToTheAskingEpoch(t *testing.T) {
 		t.Fatalf("older workflow named at the new epoch: fresh=%v ok=%v epoch=%d capCounted=%d", fresh, ok, again.epoch, c.capCounted)
 	}
 }
+
+// stagedRefresh is an injector whose one entry has run out and whose control plane answers each resolve from a
+// script: the Nth resolve signals started[N], waits for release[N], then answers script[N].
+type stagedRefresh struct {
+	inj     *injector
+	entry   *injEntry
+	started chan int
+	release []chan struct{}
+	script  []func(w http.ResponseWriter)
+}
+
+func newStagedRefresh(t *testing.T, script ...func(w http.ResponseWriter)) *stagedRefresh {
+	t.Helper()
+	fastPolls(t, 5*time.Millisecond)
+	s := &stagedRefresh{started: make(chan int, len(script)), script: script}
+	for range script {
+		s.release = append(s.release, make(chan struct{}))
+	}
+	var mu sync.Mutex
+	n := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		i := n
+		n++
+		mu.Unlock()
+		s.started <- i
+		<-s.release[i]
+		s.script[i](w)
+	}))
+	t.Cleanup(srv.Close)
+	tok := &tokenSource{}
+	tok.Set("run-token")
+	s.entry = &injEntry{
+		grantID: uuid.New(),
+		header:  injectedHeader{name: "Authorization", value: "Bearer expired"},
+		// The lease ran out an hour ago and the credential's own stated expiry with it: it re-resolves.
+		expiresAt: time.Now().Add(-time.Hour).UnixMilli(),
+	}
+	s.inj = &injector{
+		byHost: map[string]*injEntry{hostKey("dev.azure.test"): s.entry}, maskKey: uuid.New(),
+		reauth: newReauthCoordinator(), approvals: &fakeApprovalReader{steps: steps(types.ApprovalApproved)},
+		base: srv.URL, token: tok, client: srv.Client(),
+	}
+	t.Cleanup(func() { procRegistry.Evict(s.inj.maskKey); s.inj.reauth.stop() })
+	return s
+}
+
+func answerWith(r types.ResolvedInjection) func(w http.ResponseWriter) {
+	return func(w http.ResponseWriter) { _ = json.NewEncoder(w).Encode(r) }
+}
+
+func answerReauthPending(id uuid.UUID) func(w http.ResponseWriter) {
+	return func(w http.ResponseWriter) {
+		w.WriteHeader(http.StatusLocked)
+		_ = json.NewEncoder(w).Encode(map[string]string{"state": "reauth_pending", "approval_id": id.String()})
+	}
+}
+
+// resolveAsync runs the injector's resolve for the entry and delivers its header.
+func (s *stagedRefresh) resolveAsync(t *testing.T) <-chan injectedHeader {
+	t.Helper()
+	out := make(chan injectedHeader, 1)
+	go func() {
+		h, _, err := s.inj.resolveCtx(context.Background(), "dev.azure.test")
+		if err != nil {
+			t.Errorf("resolve: %v", err)
+		}
+		out <- h
+	}()
+	return out
+}
+
+func awaitHeader(t *testing.T, ch <-chan injectedHeader) injectedHeader {
+	t.Helper()
+	select {
+	case h := <-ch:
+		return h
+	case <-time.After(10 * time.Second):
+		t.Fatal("the resolve did not finish")
+		return injectedHeader{}
+	}
+}
+
+// A refresh opened before the edit and answered after a post-edit capability publication: the newer
+// credential stays on the entry, the flight ends, and the request is served the newer credential.
+func TestADOHold_ADelayedRefreshNeverReplacesALaterCapabilityPublication(t *testing.T) {
+	older, newer := resolvedBearer(), resolvedBearer()
+	s := newStagedRefresh(t, answerWith(older))
+	got := s.resolveAsync(t)
+	<-s.started // the refresh is out, with the entry's lock free
+	s.inj.reauth.endStanding()
+	if !s.inj.publishResolved("dev.azure.test", s.inj.reauth.epochNow(), newer, granted) {
+		t.Fatal("the post-edit publication was refused")
+	}
+	close(s.release[0])
+	if h := awaitHeader(t, got); h.value != newer.Value {
+		t.Fatalf("the request was served %q, want the newer %q", h.value, newer.Value)
+	}
+	s.entry.reMu.Lock()
+	value, flight := s.entry.header.value, s.entry.refreshing
+	s.entry.reMu.Unlock()
+	if value != newer.Value || flight != nil {
+		t.Fatalf("entry holds %q flight open=%v, want the newer value and the flight ended", value, flight != nil)
+	}
+}
+
+// The same for a sign-in hold: the owner's sign-in completes after a later capability publication.
+func TestADOHold_ADelayedSignInNeverReplacesALaterCapabilityPublication(t *testing.T) {
+	older, newer := resolvedBearer(), resolvedBearer()
+	s := newStagedRefresh(t, answerReauthPending(uuid.New()), answerWith(older))
+	got := s.resolveAsync(t)
+	<-s.started // the 423 is answered once released
+	close(s.release[0])
+	<-s.started // the hold's own re-resolve is out
+	s.inj.reauth.endStanding()
+	if !s.inj.publishResolved("dev.azure.test", s.inj.reauth.epochNow(), newer, granted) {
+		t.Fatal("the post-edit publication was refused")
+	}
+	close(s.release[1])
+	if h := awaitHeader(t, got); h.value != newer.Value {
+		t.Fatalf("the request was served %q, want the newer %q", h.value, newer.Value)
+	}
+	s.entry.reMu.Lock()
+	value, hold := s.entry.header.value, s.entry.reauth
+	s.entry.reMu.Unlock()
+	if value != newer.Value || hold != nil {
+		t.Fatalf("entry holds %q, hold open=%v, want the newer value and the hold cleared", value, hold != nil)
+	}
+}
+
+// With no publication in between, a refresh and a sign-in hold install as ever.
+func TestADOHold_AnOrdinaryRefreshAndSignInStillInstall(t *testing.T) {
+	refreshed, signedIn := resolvedBearer(), resolvedBearer()
+	s := newStagedRefresh(t, answerWith(refreshed), answerReauthPending(uuid.New()), answerWith(signedIn))
+	got := s.resolveAsync(t)
+	<-s.started
+	close(s.release[0])
+	if h := awaitHeader(t, got); h.value != refreshed.Value {
+		t.Fatalf("refresh served %q, want %q", h.value, refreshed.Value)
+	}
+	s.entry.reMu.Lock()
+	s.entry.expiresAt = time.Now().Add(-time.Hour).UnixMilli() // it runs out again
+	s.entry.reMu.Unlock()
+	got = s.resolveAsync(t)
+	<-s.started
+	close(s.release[1])
+	<-s.started
+	close(s.release[2])
+	if h := awaitHeader(t, got); h.value != signedIn.Value {
+		t.Fatalf("sign-in served %q, want %q", h.value, signedIn.Value)
+	}
+	if v := entryBearer(s.entry); v != signedIn.Value {
+		t.Fatalf("entry holds %q, want %q", v, signedIn.Value)
+	}
+}
+
+// A refresh that FAILS after a later capability publication does not drop the newer credential either.
+func TestADOHold_ADelayedRefreshFailureKeepsALaterCapabilityPublication(t *testing.T) {
+	newer := resolvedBearer()
+	s := newStagedRefresh(t, func(w http.ResponseWriter) { w.WriteHeader(http.StatusForbidden) })
+	got := s.resolveAsync(t)
+	<-s.started
+	s.inj.reauth.endStanding()
+	s.inj.publishResolved("dev.azure.test", s.inj.reauth.epochNow(), newer, granted)
+	close(s.release[0])
+	if h := awaitHeader(t, got); h.value != newer.Value || entryBearer(s.entry) != newer.Value {
+		t.Fatalf("served %q, entry %q, want the newer %q kept", h.value, entryBearer(s.entry), newer.Value)
+	}
+}

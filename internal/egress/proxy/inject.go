@@ -128,6 +128,10 @@ type injEntry struct {
 	// Another caller serves the header meanwhile if it is still good, or waits on it with its own ctx.
 	// Guarded by reMu (resolveCtx, reresolve).
 	refreshing chan struct{}
+	// pubSeq counts the credentials a capability approval published onto this entry (publishResolved). A refresh
+	// or a sign-in hold notes it when it starts and installs only if it is unchanged, so a delayed older answer
+	// never replaces a newer publication. Guarded by reMu.
+	pubSeq uint64
 }
 
 // stillGood reports whether e's header may still be sent: there is one, and neither its lease nor the
@@ -296,13 +300,14 @@ func (i *injector) resolveCtx(ctx context.Context, host string) (injectedHeader,
 				continue
 			}
 			// A hold is open: join it rather than make a second control-plane call for one lapse; reMu released first.
+			seq := e.pubSeq
 			e.reMu.Unlock()
 			resolved, err := wf.await(ctx)
 			if err != nil {
 				e.dropIfFinished(wf)
 				return injectedHeader{}, true, fmt.Errorf("re-resolve injection for %q: %w", key, err)
 			}
-			return i.installHeader(e, wf, resolved), true, nil
+			return i.installHeader(e, wf, resolved, seq), true, nil
 		}
 
 		// One re-resolve is out: serve the header while it is still good, otherwise wait with the caller's ctx.
@@ -329,14 +334,17 @@ func (i *injector) resolveCtx(ctx context.Context, host string) (injectedHeader,
 			query = url.Values{"stale_jti": {e.staleJTI}}
 		}
 		e.refreshing = make(chan struct{})
+		seq := e.pubSeq
 		e.reMu.Unlock()
-		return i.reresolve(ctx, e, key, query)
+		return i.reresolve(ctx, e, key, query, seq)
 	}
 }
 
 // reresolve asks the control plane for e's credential with reMu released. The caller has opened e.refreshing;
 // reresolve closes it once the answer is on the entry, before any re-auth wait, so later callers join that hold.
-func (i *injector) reresolve(ctx context.Context, e *injEntry, key string, query url.Values) (injectedHeader, bool, error) {
+// seq is the entry's pubSeq when the flight opened: an answer is installed only if no capability publication
+// has landed since, else the entry keeps the newer credential (the flight still ends).
+func (i *injector) reresolve(ctx context.Context, e *injEntry, key string, query url.Values, seq uint64) (injectedHeader, bool, error) {
 	landed := false
 	defer func() {
 		if !landed { // the ask panicked: end the flight, or every later caller waits on it for good
@@ -365,7 +373,16 @@ func (i *injector) reresolve(ctx context.Context, e *injEntry, key string, query
 	if err == nil {
 		// Masked before the header is visible to any other caller.
 		registerHeaderCredentialFor(i.maskKey, resolved.Value)
-		e.install(resolved, time.Now())
+		if e.pubSeq == seq {
+			e.install(resolved, time.Now())
+		}
+		h := e.header
+		e.reMu.Unlock()
+		return h, true, nil
+	}
+	if e.pubSeq != seq {
+		// A capability approval published a credential while this ask was out: a failure of the older ask must
+		// not drop it, and the newer credential answers this request.
 		h := e.header
 		e.reMu.Unlock()
 		return h, true, nil
@@ -415,7 +432,7 @@ func (i *injector) reresolve(ctx context.Context, e *injEntry, key string, query
 		e.dropIfFinished(wf)
 		return injectedHeader{}, true, fmt.Errorf("re-resolve injection for %q: %w", key, herr)
 	}
-	return i.installHeader(e, wf, held), true, nil
+	return i.installHeader(e, wf, held, seq), true, nil
 }
 
 // dropStale drops host's header after Azure DevOps refused the credential named jti, so the host's
@@ -470,10 +487,14 @@ func (e *injEntry) dropIfFinished(wf *reauthWorkflow) {
 }
 
 // installHeader writes a hold's resolved credential onto the entry, taking reMu only for the write so the wait above holds no lock.
-func (i *injector) installHeader(e *injEntry, wf *reauthWorkflow, resolved types.ResolvedInjection) injectedHeader {
+// seq is the entry's pubSeq when the hold was joined or opened: if a capability publication landed since, the entry
+// keeps it and the hold's older credential is discarded, though the hold itself is over either way.
+func (i *injector) installHeader(e *injEntry, wf *reauthWorkflow, resolved types.ResolvedInjection, seq uint64) injectedHeader {
 	registerHeaderCredentialFor(i.maskKey, resolved.Value) // masked before any request can read it off the entry
 	e.reMu.Lock()
-	e.install(resolved, time.Now())
+	if e.pubSeq == seq {
+		e.install(resolved, time.Now())
+	}
 	if e.reauth == wf {
 		e.reauth = nil // the hold is over and its credential is installed
 	}

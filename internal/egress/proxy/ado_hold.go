@@ -258,6 +258,7 @@ func (i *injector) publishResolved(host string, epoch uint64, resolved types.Res
 	granted := i.reauth.epoch == epoch && claim()
 	i.reauth.mu.Unlock()
 	if granted && install {
+		e.pubSeq++
 		e.install(resolved, time.Now())
 	}
 	return granted
