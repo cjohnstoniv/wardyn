@@ -753,3 +753,72 @@ func TestListSourceCredMaskReadTargetIsAuditText(t *testing.T) {
 			secretstore.AuditText(name), n, rec.count("success of "+name))
 	}
 }
+
+// lsPassOrderPG runs afterRead once, right after the next credential read a pass makes, and beforeWrite before
+// every governance write while it is set, so a test can put a stage between a pass's snapshot and its read, or a
+// pass between a stage's note and its commit.
+type lsPassOrderPG struct {
+	store.PG
+	afterRead, beforeWrite *func()
+}
+
+func (p lsPassOrderPG) DryRunGovernance(ctx context.Context, fn func(store.Querier) error) error {
+	err := p.PG.DryRunGovernance(ctx, fn)
+	if f := *p.afterRead; f != nil {
+		*p.afterRead = nil
+		f()
+	}
+	return err
+}
+
+func (p lsPassOrderPG) WriteGovernance(ctx context.Context, fn func(store.Querier) error) error {
+	if f := *p.beforeWrite; f != nil {
+		f()
+	}
+	return p.PG.WriteGovernance(ctx, fn)
+}
+
+// A version staged after a pass read the versions, and noted masked before the pass goes on, is not in the pass's
+// snapshot, which it took before the read. The pass leaves its mask current.
+func TestListSourceCredStagedDuringAPassKeepsItsMask(t *testing.T) {
+	e := newLSADOEnv(t, false)
+	ctx := context.Background()
+	var staged uuid.UUID
+	afterRead, beforeWrite := func() { staged = e.stage(e.alice, lsTokenA) }, (func())(nil)
+	e.srv.cfg.Store = lsPassOrderPG{PG: e.served, afterRead: &afterRead, beforeWrite: &beforeWrite}
+	if err := e.srv.MaskListSourceCredentials(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if staged == uuid.Nil {
+		t.Fatal("the stage did not run between the pass's read and the rest of the pass")
+	}
+	name := listCredSecretPrefix + staged.String()
+	if !e.srv.listCredMasked(name) || e.srv.listCreds.evictedName(name) {
+		t.Fatalf("a version staged during a pass: masked %v, retired %v; want its mask current", e.srv.listCredMasked(name), e.srv.listCreds.evictedName(name))
+	}
+}
+
+// A stage notes its version masked only after the version's row commits. A pass that runs before any write of the
+// stage therefore never holds the name in its snapshot without the row in its read, and leaves the mask current.
+func TestListSourceCredPassDuringAStageKeepsItsMask(t *testing.T) {
+	e := newLSADOEnv(t, false)
+	ctx := context.Background()
+	afterRead := (func())(nil)
+	passes := 0
+	beforeWrite := func() {
+		passes++
+		if err := e.srv.MaskListSourceCredentials(ctx); err != nil {
+			t.Error(err)
+		}
+	}
+	e.srv.cfg.Store = lsPassOrderPG{PG: e.served, afterRead: &afterRead, beforeWrite: &beforeWrite}
+	id := e.stage(e.alice, lsTokenA)
+	beforeWrite = nil
+	if passes == 0 {
+		t.Fatal("no pass ran inside the stage")
+	}
+	name := listCredSecretPrefix + id.String()
+	if !e.srv.listCredMasked(name) || e.srv.listCreds.evictedName(name) {
+		t.Fatalf("a version staged while passes ran: masked %v, retired %v; want its mask current", e.srv.listCredMasked(name), e.srv.listCreds.evictedName(name))
+	}
+}
