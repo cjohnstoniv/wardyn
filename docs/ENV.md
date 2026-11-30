@@ -1994,7 +1994,11 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - The run fails with its sandbox stopped when the readback fails or is not in within 60 seconds, the runner or proxy image is older than 0.10.0-rc.18, or the store keeps no readback.
 - An interactive run's task, its starting prompt or startup command, waits in the sandbox until the proxy confirms the policy, then starts. This needs a Wardyn agent image from 0.11.0 or later, or an image built on one; with an older image the run fails with its sandbox stopped.
 - An interactive VM run with a task is still refused, since its task starts as the machine boots.
-- A run with [extra containers](sdk.md#extra-containers) is refused: at create with `request_field_unavailable` (`field` `containers`), and at dispatch for a run created before the change. An extra container's command starts with the sandbox, with the work folder and the run's drives, and nothing holds it until the readback.
+- A run with [extra containers](sdk.md#extra-containers) is held on Kubernetes 1.30 or later. Wardyn creates its pod unscheduled and releases it only after the proxy confirms the run's policy, so the pod's whole startup, extras included, comes after the readback.
+- If anything else removes that hold, the run is failed and its sandbox stopped; its containers may have started first.
+- If the answer to Wardyn's release is lost or comes too late, the run does not go on and its sandbox is stopped; its containers may have started, after the readback, before the stop.
+- The run's MCP servers that start in a sandbox of their own start before the readback, as for every run.
+- Where the pod cannot be held (Docker, the agent-sandbox backend, an older cluster, a service account without `pods: patch`, a runner older than this release), the run is refused at create and at dispatch.
 - The sandbox's own startup still runs before the readback: the CA install, and an interactive run's workspace preparation.
 - Takes effect for runs dispatched after the change. Any other value exits 2 at boot. Not a secret, so it has no `_FILE` twin.
 
