@@ -197,3 +197,58 @@ func TestPG_PromotedRunStartsOnItsDrainedRunner(t *testing.T) {
 		t.Fatalf("a start offered its own runner too = %v %v on %v, want it on %s", ok, err, started.RunnerID, held)
 	}
 }
+
+// A promotion that binds a run to no runner clears the runner, or the remote-hosted executor, the run's create placed
+// it on while it queued: that was a preference, not a place the promotion took, so the run's start gets no drained
+// runner's exemption there and lands on a fallback that is not drained. The bound promotion above keeps the exemption.
+func TestPG_UnboundPromotionHoldsNoRunner(t *testing.T) {
+	ctx := context.Background()
+	pg := store.NewPG(runsPGPoolIsolated(t))
+	p := cappedPool(t, pg, 10)
+	preferred, fresh := claimedRunnerOf(t, pg, "alice"), claimedRunnerOf(t, pg, "alice")
+	remote := "rp3-unbound"
+	remoteRunner(t, pg, remote, sizedLimits(types.RemoteRunnerMaxRunsCeiling, 2))
+	queued := poolRun(p, types.RunQueued, "alice")
+	queued.RunnerID = &preferred
+	onRemote := poolRun(p, types.RunQueued, "alice")
+	onRemote.RunnerPoolExecutor = remote
+	for _, r := range []types.AgentRun{queued, onRemote} {
+		if _, err := pg.CreateQueuedRun(ctx, r, store.RunQueueEntry{QueuedAt: time.Now().UTC(), DeadlineAt: time.Now().UTC().Add(time.Hour)}, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r := runState(t, pg, queued.ID); r.RunnerID == nil || *r.RunnerID != preferred {
+		t.Fatalf("the waiting run names runner %v, want its preference %s", r.RunnerID, preferred)
+	}
+	if r := runState(t, pg, onRemote.ID); r.RunnerPoolExecutor != remote {
+		t.Fatalf("the waiting run names executor %q, want its preference %s", r.RunnerPoolExecutor, remote)
+	}
+	got, _, err := pg.PromoteRunQueue(ctx, pass(p), admitAll)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("promoted %+v, %v; want both runs", got, err)
+	}
+	for _, g := range got {
+		if g.Run.RunnerID != nil || g.Run.RunnerPoolExecutor != "" {
+			t.Errorf("run %s promoted onto runner %v executor %q, want none", g.Run.ID, g.Run.RunnerID, g.Run.RunnerPoolExecutor)
+		}
+	}
+	for _, id := range []uuid.UUID{queued.ID, onRemote.ID} {
+		if r := runState(t, pg, id); r.RunnerID != nil || r.RunnerPoolExecutor != "" {
+			t.Errorf("the promoted row %s names runner %v executor %q, want none", id, r.RunnerID, r.RunnerPoolExecutor)
+		}
+	}
+	if _, _, err := pg.DrainRunner(ctx, preferred, types.RunnerDrain{CreatedBy: "admin", CreatedAt: time.Now().UTC(), Reason: "upgrade"}); err != nil {
+		t.Fatal(err)
+	}
+	start := func(runners ...uuid.UUID) (types.AgentRun, bool, error) {
+		return pg.StartQueuedRun(ctx, queued.ID, store.QueueStart{RunnerID: &runners[0], RunnerFallbacks: runners[1:],
+			Placement: types.PlacementLocal, ConfinementClass: types.CC2})
+	}
+	if _, _, err := start(preferred); !errors.Is(err, store.ErrRunnerDraining) {
+		t.Fatalf("a start onto the drained preference alone = %v, want ErrRunnerDraining", err)
+	}
+	started, ok, err := start(preferred, fresh)
+	if err != nil || !ok || started.RunnerID == nil || *started.RunnerID != fresh {
+		t.Fatalf("a start offered a runner that is not drained too = %v %v on %v, want it on %s", ok, err, started.RunnerID, fresh)
+	}
+}

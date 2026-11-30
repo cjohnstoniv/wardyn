@@ -24,6 +24,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/authz"
+	"github.com/cjohnstoniv/wardyn/internal/federation"
 	"github.com/cjohnstoniv/wardyn/internal/hostcapacity"
 	"github.com/cjohnstoniv/wardyn/internal/placement"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
@@ -364,14 +365,16 @@ func TestKeptDrive_WaitingRunStartsOnlyOnItsRunner(t *testing.T) {
 
 // A waiting run whose kept drive's runner left the pool ends even when an earlier refusal than the drive's own would
 // answer its placement: the runner was the pool's last member, so the pool offers no target at all, or the launch asks
-// for the local kind and only a remote-hosted executor is left. It ends before anything is minted or created.
+// for the local kind and only a remote-hosted executor is left. It ends with that earlier refusal before anything is
+// minted or created. While it waits its row names the runner the launch was placed on; the promotion binds it to none
+// and clears that preference, so the ended row names no runner.
 func TestKeptDrive_WithdrawnRunnerEndsTheWaitingRun(t *testing.T) {
 	for _, tc := range []struct {
-		name, extra string
-		lastMember  bool
+		name, extra, detail string
+		lastMember          bool
 	}{
-		{name: "the runner was the pool's last member", lastMember: true},
-		{name: "the launch asks for the local kind", extra: `"placement":"local"`},
+		{name: "the runner was the pool's last member", lastMember: true, detail: "queue: runner_pool_no_eligible_member"},
+		{name: "the launch asks for the local kind", extra: `"placement":"local"`, detail: "queue: runner_pool_member_mismatch"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := keNew(t, 1)
@@ -386,14 +389,17 @@ func TestKeptDrive_WithdrawnRunnerEndsTheWaitingRun(t *testing.T) {
 			if err := json.Unmarshal(w.Body.Bytes(), &queued); err != nil || w.Code != http.StatusCreated || queued.State != types.RunQueued {
 				t.Fatalf("launch into the full pool = %d %.300s; want 201 QUEUED", w.Code, w.Body.String())
 			}
+			if r := e.run(queued.ID); r.RunnerID == nil || *r.RunnerID != e.cluster {
+				t.Fatalf("the waiting run is placed on runner %v, want the kept drive's runner %s", r.RunnerID, e.cluster)
+			}
 			sandboxes := e.keSandboxes()
 			if w := e.admin(http.MethodDelete, orgRunnerPath(e.cpool.ID, e.cluster), ""); w.Code != http.StatusNoContent {
 				t.Fatalf("remove the runner from the pool = %d %s", w.Code, w.Body)
 			}
 			e.free(occupant)
 			e.eventually("the waiting run to fail", func() bool { return e.run(queued.ID).State == types.RunFailed })
-			if r := e.run(queued.ID); r.SPIFFEID != "" || r.RunnerID != nil {
-				t.Errorf("the run is %s %q on runner %v minted=%v; want FAILED with no runner and nothing minted", r.State, r.StatusDetail, r.RunnerID, r.SPIFFEID != "")
+			if r := e.run(queued.ID); r.SPIFFEID != "" || r.StatusDetail != tc.detail || r.RunnerID != nil {
+				t.Errorf("the run is %s %q on runner %v minted=%v; want FAILED %q on no runner, nothing minted", r.State, r.StatusDetail, r.RunnerID, r.SPIFFEID != "", tc.detail)
 			}
 			if n := e.keSandboxes(); n != sandboxes {
 				t.Errorf("%d sandbox(es) asked, want %d", n, sandboxes)
@@ -402,6 +408,56 @@ func TestKeptDrive_WithdrawnRunnerEndsTheWaitingRun(t *testing.T) {
 				t.Errorf("the run was created on executor(s) %v, want none", calls)
 			}
 		})
+	}
+}
+
+// A waiting run promoted with no runner because its kept drive's runner had left the pool, whose runner is back in
+// the pool but drained by the time its start replays the launch, is never started on that runner: the runner it was
+// placed on while it queued was not a place its promotion took, so it gets no drained runner's exemption there.
+func TestKeptDrive_WithdrawnRunnerBackButDrainedIsNotUsed(t *testing.T) {
+	e := keNew(t, 1)
+	ctx := context.Background()
+	var restored atomic.Bool
+	restoreErr := make(chan error, 1)
+	// Installed before the launch, so nothing running reads the field while it is written.
+	e.srv.queueRace = func(point string) {
+		if point != queueRaceStartAfterPrecheck || !restored.CompareAndSwap(false, true) {
+			return
+		}
+		_, _, _, err := e.pg.AddOrgRunnerToPool(ctx, e.cpool.ID, e.cluster, federation.OrgURLSHA256(poolTestOrgURL), keNS)
+		if err == nil {
+			_, _, err = e.pg.DrainRunner(ctx, e.cluster, types.RunnerDrain{CreatedBy: "admin", CreatedAt: time.Now().UTC(), Reason: "upgrade"})
+		}
+		restoreErr <- err
+	}
+	occupant := e.occupy(e.cpool)
+	w := e.call(e.person, http.MethodPost, "/api/v1/runs", e.keBody(e.cpool, ""))
+	var queued queuedLaunchAnswer
+	if err := json.Unmarshal(w.Body.Bytes(), &queued); err != nil || w.Code != http.StatusCreated || queued.State != types.RunQueued {
+		t.Fatalf("launch into the full pool = %d %.300s; want 201 QUEUED", w.Code, w.Body.String())
+	}
+	if r := e.run(queued.ID); r.RunnerID == nil || *r.RunnerID != e.cluster {
+		t.Fatalf("the waiting run is placed on runner %v, want the kept drive's runner %s", r.RunnerID, e.cluster)
+	}
+	sandboxes := e.keSandboxes()
+	if w := e.admin(http.MethodDelete, orgRunnerPath(e.cpool.ID, e.cluster), ""); w.Code != http.StatusNoContent {
+		t.Fatalf("remove the runner from the pool = %d %s", w.Code, w.Body)
+	}
+	e.free(occupant)
+	select {
+	case err := <-restoreErr:
+		if err != nil {
+			t.Fatalf("put the runner back in the pool and drain it: %v", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("timed out waiting for the withdrawn run's start")
+	}
+	e.eventually("the start to finish", func() bool { return e.run(queued.ID).State != types.RunPending })
+	if r := e.run(queued.ID); r.SPIFFEID != "" || (r.RunnerID != nil && *r.RunnerID == e.cluster) {
+		t.Errorf("the run is %s %q on runner %v minted=%v; want it neither started nor placed on the drained runner", r.State, r.StatusDetail, r.RunnerID, r.SPIFFEID != "")
+	}
+	if n := e.keSandboxes(); n != sandboxes {
+		t.Errorf("%d sandbox(es) asked, want %d", n, sandboxes)
 	}
 }
 

@@ -424,9 +424,11 @@ func reservedOf(ctx context.Context, q Querier, ids []uuid.UUID) (map[uuid.UUID]
 
 // promoteQueuedRun is the promotion CAS: QUEUED to PENDING, admitted_at and the watcher lease stamped,
 // the runner it now holds a place on written when runner or remote is set (and the other kind's cleared, so
-// the run is counted on that one runner alone), its reservation set to the size it was admitted at there
-// (sized) when the promotion sized it, and the run_queue row deleted in the
-// same statement, the run row before its queue row as every exit from the queue takes them. ok is false
+// the run is counted on that one runner alone), and both cleared when the promotion bound it to none: the
+// runner its create placed it on while it queued is a preference, not a place the promotion took, so its
+// start never holds it as its own (a drained runner's exemption, StartQueuedRun). Its reservation is set
+// to the size it was admitted at there (sized) when the promotion sized it, and the run_queue row deleted
+// in the same statement, the run row before its queue row as every exit from the queue takes them. ok is false
 // when another exit won first, or an erasure marked the run (tasks_erased_at) since the pass read it.
 func promoteQueuedRun(ctx context.Context, q Querier, id uuid.UUID, owner string, runner *uuid.UUID, remote string, sized *types.RunnerAmounts) (types.AgentRun, bool, error) {
 	var cpu, mem, disk *int64
@@ -436,8 +438,7 @@ func promoteQueuedRun(ctx context.Context, q Querier, id uuid.UUID, owner string
 	run, err := scanRun(q.QueryRow(ctx, `
 		WITH moved AS (
 			UPDATE agent_runs SET state=$2, updated_at=now(), admitted_at=now(), watcher_owner=$3, watcher_heartbeat=now(),
-				runner_id=CASE WHEN $6 <> '' THEN NULL ELSE COALESCE($5, runner_id) END,
-				runner_pool_executor=CASE WHEN $5::uuid IS NOT NULL THEN '' ELSE COALESCE(NULLIF($6, ''), runner_pool_executor) END,
+				runner_id=$5::uuid, runner_pool_executor=$6,
 				reserved_cpu_millis=COALESCE($7, reserved_cpu_millis), reserved_memory_mib=COALESCE($8, reserved_memory_mib),
 				reserved_disk_mib=COALESCE($9, reserved_disk_mib)
 			WHERE id=$1 AND state=$4 AND tasks_erased_at IS NULL RETURNING `+runCols+`),
