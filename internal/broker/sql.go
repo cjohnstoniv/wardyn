@@ -49,25 +49,27 @@ func (b *Broker) loadGrant(ctx context.Context, grantID uuid.UUID) (types.GrantS
 
 // selectLiveCredentialApproval is ensureApproval's ONE lookup spelling (newest non-EXPIRED approval,
 // skipping a close for a changed policy). The columns after the scope fields are: whether the row's stamp is
-// current, its subject's MCP key, and whether it is wholly unstamped (a row raised before the stamp existed).
+// current, its subject's MCP key, whether it is wholly unstamped (a row raised before the stamp existed), and its
+// raw decision scope.
 // The skipped close is the system's alone (no person can write that triple), so an older DENIED row it hides
 // reads as denied again.
 const selectLiveCredentialApproval = `
 	SELECT id, state, requested_scope, minted_jti, reason,
 	       approval_policy_current(run_id, kind, policy_generation, policy_digest, policy_mcp_server),
 	       policy_mcp_server,
-	       (policy_generation = 0 AND policy_digest = '' AND policy_mcp_server = '')
+	       (policy_generation = 0 AND policy_digest = '' AND policy_mcp_server = ''),
+	       decision_scope
 	  FROM approvals
 	 WHERE grant_id = $1 AND kind = 'credential' AND state <> 'EXPIRED'
 	   AND NOT (state = 'CANCELLED' AND decided_by = 'system' AND reason = 'policy_changed')
 	 ORDER BY requested_at DESC
 	 LIMIT 1`
 
-// closeStaleCredentialApproval is the compare-and-set that cancels a PENDING row whose stamp is no longer
-// current, under the subject's lock the caller holds ($2 is the row's own subject: its MCP key, empty for the
-// run's proxy). It changes nothing when another writer moved the row first.
+// closeStaleCredentialApproval is the compare-and-set that cancels a PENDING row, or a run-scoped APPROVED one (a
+// lease), whose stamp is no longer current, under the subject's lock the caller holds ($2 is the row's own
+// subject: its MCP key, empty for the run's proxy). It changes nothing when another writer moved the row first.
 const closeStaleCredentialApproval = `UPDATE approvals SET state = 'CANCELLED', decided_at = now(), decided_by = 'system', reason = 'policy_changed'
-	 WHERE id = $1 AND state = 'PENDING' AND policy_mcp_server = $2
+	 WHERE id = $1 AND (state = 'PENDING' OR (state = 'APPROVED' AND decision_scope = 'run')) AND policy_mcp_server = $2
 	   AND NOT approval_policy_current(run_id, kind, policy_generation, policy_digest, policy_mcp_server)`
 
 // mcpHoldsGrantSQL asks whether a sandbox of the run holds the grant: the sandboxes' stored grant ids are the
@@ -84,6 +86,15 @@ type liveApproval struct {
 	current   bool   // its stamp is the policy in force
 	mcp       string // the MCP key of its subject, empty for the run's proxy
 	unstamped bool   // raised before the stamp existed: no generation, digest or key
+	// decisionScope is approvals.decision_scope AS STORED, never Normalize()d (see leaseCoversRemint).
+	decisionScope types.ApprovalScope
+}
+
+// endedLease reports whether the row is a git_pat lease (an APPROVED, run-scoped decision of this grant's own
+// scope) whose stamp is no longer current. It has ended, minted or not, and is closed and asked again.
+func (l liveApproval) endedLease(spec types.GrantSpec) bool {
+	return !l.current && spec.Kind == types.GrantGitPAT && l.ap.State == types.ApprovalApproved &&
+		l.decisionScope == types.ScopeRun && jsonScopeEqual(l.ap.RequestedScope, spec.Scope)
 }
 
 // namesAnotherSubject reports whether the row is an answer for a subject other than the raiser's: an APPROVED row
@@ -97,7 +108,7 @@ func (l liveApproval) namesAnotherSubject(stamp types.ApprovalPolicyStamp) bool 
 func readLiveCredentialApproval(ctx context.Context, tx Tx, grantID, runID uuid.UUID) (live liveApproval, found bool, err error) {
 	ap := &live.ap
 	err = tx.QueryRow(ctx, selectLiveCredentialApproval, grantID).
-		Scan(&ap.ID, &ap.State, &ap.RequestedScope, &ap.MintedJTI, &ap.Reason, &live.current, &live.mcp, &live.unstamped)
+		Scan(&ap.ID, &ap.State, &ap.RequestedScope, &ap.MintedJTI, &ap.Reason, &live.current, &live.mcp, &live.unstamped, &live.decisionScope)
 	if errors.Is(err, errNoRow) {
 		return liveApproval{}, false, nil
 	}
@@ -147,14 +158,15 @@ func closeStaleCredential(ctx context.Context, tx Tx, live liveApproval, stamp t
 // and stay mapped to ErrApprovalDenied, except a close for a changed policy,
 // which is skipped like an expired row.
 //
-// A PENDING row raised under an earlier policy is closed and raised again under the policy now in force. The
-// read takes no row lock, so the close is a compare-and-set and every change of the row is judged again: after a
+// A PENDING row raised under an earlier policy is closed and raised again under the policy now in force, and so
+// is a git_pat lease (an APPROVED, run-scoped decision of this grant's scope) whose stamp is no longer current,
+// minted or not (endedLease); the close and its approval.cancel row commit together. The read takes no row lock, so the close is a compare-and-set and every change of the row is judged again: after a
 // close that changed nothing, after a close that did (an older denial may now be the newest row), and after the
 // insert (a concurrent winner may hold the grant's one PENDING slot). A DENIED or CANCELLED row is returned as
 // it stands to every raiser. Before any other answer, and before any raise, the raiser must be the grant's
-// subject (checkGrantSubject). An APPROVED row, or a PENDING one current for the raiser's own subject, is then
-// returned as it stands, even after a generation change; a stale PENDING row the raiser may not close is never
-// returned.
+// subject (checkGrantSubject). An APPROVED row that is not an ended lease, or a PENDING one current for the
+// raiser's own subject, is then returned as it stands, even after a generation change; a stale PENDING row the
+// raiser may not close is never returned.
 //
 // Lock order: the run's notification budget lock, then the subject's rows (the
 // gate), then approvals. A raiser the gate cannot name gets
@@ -181,7 +193,7 @@ func (b *Broker) ensureApproval(ctx context.Context, grantID, runID uuid.UUID, s
 		return types.ApprovalRequest{}, err
 	}
 
-	var closed []types.ApprovalRequest // rows this call closed: one approval.cancel row each, after commit
+	var closed []types.ApprovalRequest // rows this call closed: one approval.cancel row each, committed with the close
 	var afterCommit []func(context.Context)
 	subjectProved := false
 	finish := func(ap types.ApprovalRequest) (types.ApprovalRequest, error) {
@@ -190,6 +202,10 @@ func (b *Broker) ensureApproval(ctx context.Context, grantID, runID uuid.UUID, s
 			_ = tx.Commit(ctx)
 			return ap, nil
 		}
+		events, err := insertPolicyCancels(ctx, tx, closed) // the close and its audit rows commit together
+		if err != nil {
+			return types.ApprovalRequest{}, err
+		}
 		if err := tx.Commit(ctx); err != nil {
 			return types.ApprovalRequest{}, fmt.Errorf("broker: commit approval: %w", err)
 		}
@@ -197,9 +213,7 @@ func (b *Broker) ensureApproval(ctx context.Context, grantID, runID uuid.UUID, s
 		for _, f := range afterCommit {
 			f(ctx)
 		}
-		for _, c := range closed {
-			b.auditPolicyCancel(ctx, c)
-		}
+		b.emitSIEM(ctx, events)
 		return ap, nil
 	}
 	for range maxRaiseAttempts {
@@ -222,7 +236,7 @@ func (b *Broker) ensureApproval(ctx context.Context, grantID, runID uuid.UUID, s
 			// mint of it, are not another subject's. A wholly unstamped APPROVED row has no subject on it, and
 			// the grant proof above stands for it. A same-subject row of an older digest still passes.
 			return types.ApprovalRequest{}, types.ErrApprovalPolicyUnknown
-		case found && (live.ap.State != types.ApprovalPending || live.current):
+		case found && ((live.ap.State != types.ApprovalPending && !live.endedLease(spec)) || live.current):
 			return finish(live.ap)
 		case found:
 			closedNow, err := closeStaleCredential(ctx, tx, live, stamp)
@@ -244,10 +258,35 @@ func (b *Broker) ensureApproval(ctx context.Context, grantID, runID uuid.UUID, s
 	return types.ApprovalRequest{}, fmt.Errorf("broker: the credential approval of grant %s kept changing under the raise", grantID)
 }
 
-// auditPolicyCancel records the one approval.cancel row of a credential approval closed for a changed policy,
-// in CancelForRun's shape. It runs after the mint's transaction ended: the Recorder takes its own connection,
-// and a close that did not commit writes no row.
-func (b *Broker) auditPolicyCancel(ctx context.Context, ap types.ApprovalRequest) {
+// insertPolicyCancels writes the approval.cancel row of each closed credential approval on tx, so a row that cannot
+// be written rolls the close back with it. It answers the events, for emitSIEM after the commit.
+func insertPolicyCancels(ctx context.Context, tx Tx, closed []types.ApprovalRequest) ([]types.AuditEvent, error) {
+	events := make([]types.AuditEvent, 0, len(closed))
+	for _, c := range closed {
+		ev := policyCancelEvent(ctx, c)
+		if err := insertAuditEventTx(ctx, tx, ev); err != nil {
+			return nil, err
+		}
+		events = append(events, ev)
+	}
+	return events, nil
+}
+
+// emitSIEM fans committed events out to the SIEM sinks, best effort, the primary store not written again. The
+// credential is not at stake, but a client hanging up must not cost the record, so the context is detached.
+func (b *Broker) emitSIEM(ctx context.Context, events []types.AuditEvent) {
+	if b.siem == nil {
+		return
+	}
+	for _, ev := range events {
+		_ = b.siem.Emit(context.WithoutCancel(ctx), ev)
+	}
+}
+
+// policyCancelEvent is the one approval.cancel row of a credential approval closed for a changed policy, in
+// CancelForRun's shape. ensureApproval writes it in the close's own transaction and sends its SIEM copy after
+// the commit.
+func policyCancelEvent(ctx context.Context, ap types.ApprovalRequest) types.AuditEvent {
 	data, _ := json.Marshal(map[string]any{
 		"approval_id": ap.ID.String(),
 		"run_id":      ap.RunID.String(),
@@ -255,7 +294,7 @@ func (b *Broker) auditPolicyCancel(ctx context.Context, ap types.ApprovalRequest
 		"count":       1,
 		"by_kind":     map[string]int{string(types.ApprovalCredential): 1},
 	})
-	ev := types.AuditEvent{
+	return types.AuditEvent{
 		ID:        uuid.New(),
 		Time:      time.Now().UTC(),
 		RunID:     &ap.RunID,
@@ -265,9 +304,6 @@ func (b *Broker) auditPolicyCancel(ctx context.Context, ap types.ApprovalRequest
 		Target:    ap.RunID.String(),
 		Outcome:   "success",
 		Data:      audit.StampMCPSandbox(ctx, data),
-	}
-	if err := b.audit.Record(ctx, ev); err != nil {
-		audit.LogWriteFailure(ctx, ev, err)
 	}
 }
 
@@ -402,13 +438,19 @@ func selectGrantApprovalForUpdate(ctx context.Context, tx Tx, grantID, approvalH
 		reqScope  []byte
 		mintedJTI *string
 		decScope  *string
+		policyMCP *string
+		current   *bool
+		closed    *bool
 	)
 	// FOR UPDATE OF g locks only the grant row (Postgres forbids locking the
 	// nullable side of an outer join); single-use instead relies on the
 	// rows-affected check on broker.mint's conditional minted_jti UPDATE.
 	const q = `
 		SELECT g.id, g.run_id, g.spec,
-		       a.id, a.run_id, a.state, a.requested_scope, a.minted_jti, a.decision_scope
+		       a.id, a.run_id, a.state, a.requested_scope, a.minted_jti, a.decision_scope,
+		       a.policy_mcp_server,
+		       approval_policy_current(a.run_id, a.kind, a.policy_generation, a.policy_digest, a.policy_mcp_server),
+		       (a.state = 'CANCELLED' AND a.decided_by = 'system' AND a.reason = 'policy_changed')
 		  FROM credential_grants g
 		  LEFT JOIN approvals a
 		         ON a.grant_id = g.id
@@ -425,7 +467,7 @@ func selectGrantApprovalForUpdate(ctx context.Context, tx Tx, grantID, approvalH
 		hint = approvalHint
 	}
 	err := tx.QueryRow(ctx, q, grantID, hint).
-		Scan(&r.grantID, &r.grantRunID, &specRaw, &apID, &apRunID, &apState, &reqScope, &mintedJTI, &decScope)
+		Scan(&r.grantID, &r.grantRunID, &specRaw, &apID, &apRunID, &apState, &reqScope, &mintedJTI, &decScope, &policyMCP, &current, &closed)
 	if err != nil {
 		if errors.Is(err, errNoRow) {
 			return grantApprovalRow{}, ErrGrantNotFound
@@ -452,6 +494,11 @@ func selectGrantApprovalForUpdate(ctx context.Context, tx Tx, grantID, approvalH
 		if decScope != nil {
 			r.decisionScope = types.ApprovalScope(*decScope)
 		}
+		if policyMCP != nil {
+			r.policyMCP = *policyMCP
+		}
+		r.policyCurrent = current != nil && *current
+		r.policyClosed = closed != nil && *closed
 	}
 	return r, nil
 }

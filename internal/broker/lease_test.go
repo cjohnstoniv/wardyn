@@ -4,6 +4,7 @@
 package broker
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -131,5 +133,384 @@ func TestLease_BoundedByScopeKindAndState(t *testing.T) {
 	db4.revokedRuns[runID4] = true
 	if _, err := b4.MintForGrant(gateCtx(runID4), callerFor(runID4), gid4); !errors.Is(err, ErrRunRevoked) {
 		t.Fatalf("leased re-mint on a revoked run: err=%v, want ErrRunRevoked", err)
+	}
+}
+
+// ---- a lease ends when the policy it was decided under is no longer in force ----
+
+// leaseOutcome names what a mint answered, so one table reads across every kind of error.
+func leaseOutcome(err error) string {
+	var pend ErrApprovalPending
+	var den ErrApprovalDenied
+	switch {
+	case err == nil:
+		return "minted"
+	case errors.As(err, &pend):
+		return "pending"
+	case errors.As(err, &den):
+		return "denied"
+	case errors.Is(err, ErrAlreadyMinted):
+		return "already_minted"
+	case errors.Is(err, ErrScopeMismatch):
+		return "scope_mismatch"
+	case errors.Is(err, ErrNotApproved):
+		return "not_approved"
+	case errors.Is(err, types.ErrApprovalPolicyUnknown):
+		return "policy_unknown"
+	}
+	return "other: " + err.Error()
+}
+
+// seededLease is leaseFixture's one approval, and its id.
+func seededLease(t *testing.T, db *fakeDB) *fakeApproval {
+	t.Helper()
+	if len(db.approvals) != 1 {
+		t.Fatalf("the fixture holds %d approvals, want 1", len(db.approvals))
+	}
+	for _, a := range db.approvals {
+		return a
+	}
+	return nil
+}
+
+// TestLease_EndedLeaseTable is F4-P1 and the mint's lease rule (F4-P3) end to end over the fake. "stale" means
+// the run's egress was edited in place after the row was decided, so the row's stamp is no longer current.
+func TestLease_EndedLeaseTable(t *testing.T) {
+	const (
+		gitPAT      = "git_pat"
+		githubToken = "github_token"
+	)
+	for _, c := range []struct {
+		name       string
+		kind       string
+		state      types.ApprovalState
+		decScope   types.ApprovalScope
+		stale      bool
+		minted     bool
+		unstamped  bool // raised before the stamp existed (generation 0)
+		scopeDrift bool
+		want       string
+		wantCancel int
+	}{
+		{name: "lease, current, minted: a leased re-mint", kind: gitPAT, state: types.ApprovalApproved, decScope: types.ScopeRun, minted: true, want: "minted"},
+		{name: "lease, current, unminted: the first mint", kind: gitPAT, state: types.ApprovalApproved, decScope: types.ScopeRun, want: "minted"},
+		{name: "lease, stale, minted: closed and asked again", kind: gitPAT, state: types.ApprovalApproved, decScope: types.ScopeRun, stale: true, minted: true, want: "pending", wantCancel: 1},
+		{name: "lease, stale, unminted: closed and asked again", kind: gitPAT, state: types.ApprovalApproved, decScope: types.ScopeRun, stale: true, want: "pending", wantCancel: 1},
+		{name: "lease, unstamped (generation 0), minted: closed and asked again", kind: gitPAT, state: types.ApprovalApproved, decScope: types.ScopeRun, unstamped: true, minted: true, want: "pending", wantCancel: 1},
+		{name: "run-scoped, another scope, stale: not a lease", kind: gitPAT, state: types.ApprovalApproved, decScope: types.ScopeRun, stale: true, scopeDrift: true, want: "scope_mismatch"},
+		{name: "once, stale, unminted: mints once", kind: gitPAT, state: types.ApprovalApproved, decScope: types.ScopeOnce, stale: true, want: "minted"},
+		{name: "once, stale, minted: already minted", kind: gitPAT, state: types.ApprovalApproved, decScope: types.ScopeOnce, stale: true, minted: true, want: "already_minted"},
+		{name: "empty scope, stale, unminted: mints once", kind: gitPAT, state: types.ApprovalApproved, decScope: "", stale: true, want: "minted"},
+		{name: "empty scope, stale, minted: already minted", kind: gitPAT, state: types.ApprovalApproved, decScope: "", stale: true, minted: true, want: "already_minted"},
+		{name: "github_token run-scoped, stale, unminted: mints once", kind: githubToken, state: types.ApprovalApproved, decScope: types.ScopeRun, stale: true, want: "minted"},
+		{name: "github_token run-scoped, stale, minted: already minted", kind: githubToken, state: types.ApprovalApproved, decScope: types.ScopeRun, stale: true, minted: true, want: "already_minted"},
+		{name: "PENDING, stale: closed and asked again", kind: gitPAT, state: types.ApprovalPending, stale: true, want: "pending", wantCancel: 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b, db, _, _ := newTestBroker(t)
+			sec := newMemSecrets()
+			sec.m["ado-pat"] = []byte("pat-value-1234567890")
+			b.secrets = sec
+			runID := uuid.New()
+			spec := gitPATSpec("dev.azure.com", "ado-pat", "")
+			if c.kind == githubToken {
+				spec = githubGrantSpec(t, true)
+			}
+			spec.RequiresApproval = true
+			gid := seedGrant(db, runID, spec)
+			aid := seedApproval(db, runID, gid, spec.Scope, c.state)
+			ap := db.approvals[aid]
+			ap.decScope = c.decScope
+			if c.minted {
+				ap.mintedJTI = "jti-from-the-first-mint"
+			}
+			if c.unstamped {
+				ap.policyGen, ap.policyDigest = 0, ""
+			}
+			if c.scopeDrift {
+				ap.scope = json.RawMessage(`{"host":"gitlab.com","secret_name":"other-pat"}`)
+			}
+			if c.stale {
+				db.runs[runID] = editedRun()
+			}
+
+			_, err := b.MintForGrant(gateCtx(runID), callerFor(runID), gid)
+			if got := leaseOutcome(err); got != c.want {
+				t.Fatalf("MintForGrant = %s (%v), want %s", got, err, c.want)
+			}
+			cancels := db.auditEvents("approval.cancel")
+			if len(cancels) != c.wantCancel {
+				t.Fatalf("approval.cancel rows = %d, want %d", len(cancels), c.wantCancel)
+			}
+			if c.wantCancel == 0 {
+				if ap.state != c.state {
+					t.Fatalf("the row moved to %s, want it untouched", ap.state)
+				}
+				return
+			}
+			if ap.state != types.ApprovalCancelled || ap.decidedBy != "system" || ap.reason != "policy_changed" {
+				t.Fatalf("the old row = %+v, want CANCELLED by the system for policy_changed", ap)
+			}
+			var pend ErrApprovalPending
+			if !errors.As(err, &pend) || pend.ApprovalID == aid {
+				t.Fatalf("answer = %v, want the replacement's id, not the closed %s", err, aid)
+			}
+			want := types.ApprovalPolicyStamp{Generation: 1, Digest: "d1"} // the fake run's one policy
+			if c.stale {
+				want = types.ApprovalPolicyStamp{Generation: 2, Digest: "d2"}
+			}
+			if got := stampOf(t, db, gid); got != want {
+				t.Fatalf("the replacement's stamp = %+v, want %+v", got, want)
+			}
+			assertPolicyCancelRow(t, cancels, runID, aid)
+			for _, r := range db.auditRows {
+				if r.action == "approval.cancel" && !r.preCommit {
+					t.Fatalf("the approval.cancel row was written after the commit, want it in the close's transaction")
+				}
+			}
+			if n := len(db.mintAudits()); n != 0 {
+				t.Fatalf("credential.mint rows = %d, want 0", n)
+			}
+		})
+	}
+}
+
+// TestLease_StaleLeaseSIEMAfterCommit: the SIEM copy of the close goes out after the commit, once, and not at all
+// when the audit row could not be written (the close then rolls back and the lease stays as it was).
+func TestLease_StaleLeaseSIEMAfterCommit(t *testing.T) {
+	b, db, _, runID, gid := leaseFixture(t, types.ScopeRun)
+	sink := &recordingSink{}
+	b.WithSIEM(sink)
+	db.runs[runID] = editedRun()
+	if _, err := b.MintForGrant(gateCtx(runID), callerFor(runID), gid); leaseOutcome(err) != "pending" {
+		t.Fatalf("MintForGrant = %v, want pending", err)
+	}
+	events, _ := sink.snapshot()
+	if len(events) != 1 || events[0].Action != "approval.cancel" {
+		t.Fatalf("SIEM events = %+v, want exactly one approval.cancel", events)
+	}
+
+	// An audit append failure in the close's transaction.
+	b2, db2, _, runID2, gid2 := leaseFixture(t, types.ScopeRun)
+	sink2 := &recordingSink{}
+	b2.WithSIEM(sink2)
+	db2.journal, db2.failAudit = true, "approval.cancel"
+	db2.runs[runID2] = editedRun()
+	lease := seededLease(t, db2)
+	_, err := b2.MintForGrant(gateCtx(runID2), callerFor(runID2), gid2)
+	if err == nil || leaseOutcome(err) == "pending" || errors.Is(err, types.ErrApprovalPolicyUnknown) {
+		t.Fatalf("MintForGrant = %v, want the audit write's error", err)
+	}
+	if lease.state != types.ApprovalApproved || lease.decidedBy != "" || lease.reason != "" {
+		t.Fatalf("the lease = %+v, want it untouched", lease)
+	}
+	if len(db2.approvals) != 1 || len(db2.auditEvents("approval.cancel")) != 0 {
+		t.Fatalf("%d approvals, %d cancel rows; want the lease alone and 0 rows", len(db2.approvals), len(db2.auditEvents("approval.cancel")))
+	}
+	if events, _ := sink2.snapshot(); len(events) != 0 {
+		t.Fatalf("SIEM events = %d, want 0 for a close that rolled back", len(events))
+	}
+}
+
+// TestLease_PauseOrAbandonFirst: a lease a pause already ended (EXPIRED) gets a fresh PENDING row and no cancel
+// row; a policy change that was abandoned before the raise leaves the lease current, and it mints.
+func TestLease_PauseOrAbandonFirst(t *testing.T) {
+	b, db, _, runID, gid := leaseFixture(t, types.ScopeRun)
+	seededLease(t, db).state = types.ApprovalExpired
+	db.runs[runID] = editedRun()
+	if _, err := b.MintForGrant(gateCtx(runID), callerFor(runID), gid); leaseOutcome(err) != "pending" || len(db.approvals) != 2 || len(db.auditEvents("approval.cancel")) != 0 {
+		t.Fatalf("a pause first: err %v, %d rows, %d cancel rows; want pending, 2, 0", err, len(db.approvals), len(db.auditEvents("approval.cancel")))
+	}
+
+	b2, db2, _, runID2, gid2 := leaseFixture(t, types.ScopeRun)
+	abandoned := editedRun()
+	abandoned.gens[1].Abandoned = true
+	db2.runs[runID2] = abandoned
+	if _, err := b2.MintForGrant(gateCtx(runID2), callerFor(runID2), gid2); err != nil || len(db2.auditEvents("approval.cancel")) != 0 {
+		t.Fatalf("an abandon first: err %v, %d cancel rows; want a leased re-mint and 0", err, len(db2.auditEvents("approval.cancel")))
+	}
+}
+
+// replacementPending is the other request's work between B's raise and B's mint: the policy changes, A closes the
+// lease and raises the replacement. It runs inside the fake's lock, so it only edits maps.
+func replacementPending(db *fakeDB, lease *fakeApproval, replacement types.ApprovalState) (id uuid.UUID) {
+	db.runs[lease.runID] = editedRun()
+	lease.state, lease.decidedBy, lease.reason = types.ApprovalCancelled, "system", "policy_changed"
+	data, _ := json.Marshal(map[string]any{"approval_id": lease.id.String(), "run_id": lease.runID.String(), "reason": "policy_changed",
+		"count": 1, "by_kind": map[string]int{"credential": 1}})
+	runID := lease.runID
+	db.auditRows = append(db.auditRows, auditRow{runID: &runID, actorType: types.ActorSystem, actor: "wardyn/approval-cancel",
+		action: "approval.cancel", target: runID.String(), outcome: "success", data: string(data)})
+	db.nextSeq++
+	id = uuid.New()
+	db.approvals[id] = &fakeApproval{id: id, runID: runID, grantID: lease.grantID, kind: "credential", scope: lease.scope,
+		state: replacement, seq: db.nextSeq, policyGen: 2, policyDigest: "d2"}
+	if replacement == types.ApprovalApproved {
+		db.approvals[id].decScope = types.ScopeRun
+	}
+	return id
+}
+
+// TestLease_EndsUnderTheMint (CX-2113): the lease is current when B raises and ended when B mints.
+func TestLease_EndsUnderTheMint(t *testing.T) {
+	t.Run("another request closed it and raised the replacement", func(t *testing.T) {
+		b, db, _, runID, gid := leaseFixture(t, types.ScopeRun)
+		lease := seededLease(t, db)
+		var replacement uuid.UUID
+		db.beforeGrantJoin = func() { replacement = replacementPending(db, lease, types.ApprovalPending) }
+		_, err := b.MintForGrant(gateCtx(runID), callerFor(runID), gid)
+		var pend ErrApprovalPending
+		if !errors.As(err, &pend) || pend.ApprovalID != replacement || replacement == uuid.Nil {
+			t.Fatalf("MintForGrant = %v, want ErrApprovalPending for the replacement %s", err, replacement)
+		}
+		if hasStmt(db, "insert") || len(db.approvals) != 2 {
+			t.Fatalf("B inserted a row of its own: %d approvals, statements %v", len(db.approvals), db.stmtOrder())
+		}
+		assertPolicyCancelRow(t, db.auditEvents("approval.cancel"), runID, lease.id)
+		if n := len(db.mintAudits()); n != 0 {
+			t.Fatalf("credential.mint rows = %d, want 0", n)
+		}
+	})
+
+	t.Run("a stale lease nobody closed", func(t *testing.T) {
+		b, db, _, runID, gid := leaseFixture(t, types.ScopeRun)
+		lease := seededLease(t, db)
+		db.beforeGrantJoin = func() { db.runs[runID] = editedRun() }
+		_, err := b.MintForGrant(gateCtx(runID), callerFor(runID), gid)
+		var pend ErrApprovalPending
+		if !errors.As(err, &pend) || pend.ApprovalID == lease.id || len(db.approvals) != 2 {
+			t.Fatalf("MintForGrant = %v with %d approvals, want ErrApprovalPending for a new row", err, len(db.approvals))
+		}
+		assertPolicyCancelRow(t, db.auditEvents("approval.cancel"), runID, lease.id)
+		if lease.state != types.ApprovalCancelled || lease.reason != "policy_changed" {
+			t.Fatalf("the lease = %+v, want CANCELLED for policy_changed", lease)
+		}
+	})
+
+	t.Run("two ends in a row answer 503", func(t *testing.T) {
+		b, db, _, runID, gid := leaseFixture(t, types.ScopeRun)
+		lease := seededLease(t, db)
+		db.beforeGrantJoin = func() {
+			replacementPending(db, lease, types.ApprovalApproved) // the replacement is decided at once...
+			db.beforeGrantJoin = func() {                         // ...and the policy changes again before it mints
+				third := editedRun()
+				third.gens = append(third.gens, types.PolicyGeneration{Generation: 3, Digest: "d3", TokenIDs: []string{types.InPlaceEditMarkerPrefix + "b"}})
+				db.runs[runID] = third
+			}
+		}
+		_, err := b.MintForGrant(gateCtx(runID), callerFor(runID), gid)
+		if !errors.Is(err, errLeaseEnded) || !errors.Is(err, types.ErrApprovalPolicyUnknown) {
+			t.Fatalf("MintForGrant = %v, want errLeaseEnded, which answers 503 approval_policy_unknown", err)
+		}
+		if n := len(db.mintAudits()); n != 0 {
+			t.Fatalf("credential.mint rows = %d, want 0", n)
+		}
+	})
+}
+
+// TestLease_HintedMintFailClosed: the hinted mint tells the system's policy close apart from every other end.
+func TestLease_HintedMintFailClosed(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		state     types.ApprovalState
+		decidedBy string
+		reason    string
+		minted    bool
+		want      error
+	}{
+		{name: "CANCELLED policy_changed by the system", state: types.ApprovalCancelled, decidedBy: "system", reason: "policy_changed", want: errLeaseEnded},
+		{name: "CANCELLED policy_changed by the system, minted", state: types.ApprovalCancelled, decidedBy: "system", reason: "policy_changed", minted: true, want: errLeaseEnded},
+		{name: "CANCELLED policy_changed by a person", state: types.ApprovalCancelled, decidedBy: "alice", reason: "policy_changed", want: ErrNotApproved},
+		{name: "CANCELLED run_killed", state: types.ApprovalCancelled, decidedBy: "system", reason: "run_killed", want: ErrNotApproved},
+		{name: "CANCELLED run_killed, minted", state: types.ApprovalCancelled, decidedBy: "system", reason: "run_killed", minted: true, want: ErrAlreadyMinted},
+		{name: "EXPIRED (a pause)", state: types.ApprovalExpired, want: ErrNotApproved},
+		{name: "EXPIRED (a pause), minted", state: types.ApprovalExpired, minted: true, want: ErrAlreadyMinted},
+		{name: "DENIED", state: types.ApprovalDenied, decidedBy: "alice", reason: "no", want: ErrNotApproved},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b, db, _, runID, gid := leaseFixture(t, types.ScopeRun)
+			lease := seededLease(t, db)
+			lease.state, lease.decidedBy, lease.reason = c.state, c.decidedBy, c.reason
+			if !c.minted {
+				lease.mintedJTI = ""
+			}
+			if _, err := b.mint(gateCtx(runID), callerFor(runID), gid, lease.id); !errors.Is(err, c.want) {
+				t.Fatalf("mint = %v, want %v", err, c.want)
+			}
+			if n := len(db.mintAudits()); n != 0 {
+				t.Fatalf("credential.mint rows = %d, want 0", n)
+			}
+		})
+	}
+
+	// A denial reaches MintForGrant as a denial, and a person's policy_changed cancel is the person's.
+	b, db, _, runID, gid := leaseFixture(t, types.ScopeRun)
+	lease := seededLease(t, db)
+	lease.state, lease.decidedBy, lease.reason = types.ApprovalDenied, "alice", "no"
+	if _, err := b.MintForGrant(gateCtx(runID), callerFor(runID), gid); leaseOutcome(err) != "denied" {
+		t.Fatalf("a denied lease: %v, want ErrApprovalDenied", err)
+	}
+}
+
+// TestLease_AnotherSubjectFailsClosed: a lease stamped for an MCP server is not the run's proxy's to mint or
+// to close, whether the policy changed or not, and the answer is not asked again.
+func TestLease_AnotherSubjectFailsClosed(t *testing.T) {
+	for _, stale := range []bool{false, true} {
+		b, db, _, runID, gid := leaseFixture(t, types.ScopeRun)
+		lease := seededLease(t, db)
+		lease.policyMCP, lease.policyGen, lease.policyDigest = "files", 0, "mcp-d1"
+		db.mcp["files"] = []fakeMCPRow{{state: "ready", digest: "mcp-d1", jti: fakeRunJTI, grants: []uuid.UUID{gid}}}
+		if stale {
+			db.mcp["files"][0].digest = "mcp-d2"
+		}
+		// The run's proxy is not the grant's subject: the MCP sandbox holds it.
+		_, err := b.MintForGrant(gateCtx(runID), callerFor(runID), gid)
+		if !errors.Is(err, types.ErrApprovalPolicyUnknown) || errors.Is(err, errLeaseEnded) {
+			t.Fatalf("stale=%v: MintForGrant = %v, want ErrApprovalPolicyUnknown from the subject check", stale, err)
+		}
+		if lease.state != types.ApprovalApproved || len(db.approvals) != 1 || len(db.auditEvents("approval.cancel")) != 0 || len(db.mintAudits()) != 0 {
+			t.Fatalf("stale=%v: the lease = %+v, %d approvals, %d cancels, %d mints; want nothing changed", stale, lease, len(db.approvals), len(db.auditEvents("approval.cancel")), len(db.mintAudits()))
+		}
+	}
+
+	// At the commit: a hinted mint by a caller whose stamp names another subject is refused, nothing minted.
+	b, db, _, runID, gid := leaseFixture(t, types.ScopeRun)
+	lease := seededLease(t, db)
+	lease.policyMCP, lease.policyGen, lease.policyDigest = "files", 0, "mcp-d1"
+	if _, err := b.mint(gateCtx(runID), callerFor(runID), gid, lease.id); !errors.Is(err, types.ErrApprovalPolicyUnknown) || errors.Is(err, errLeaseEnded) {
+		t.Fatalf("a lease of another subject at the commit: %v, want ErrApprovalPolicyUnknown", err)
+	}
+	if n := len(db.mintAudits()); n != 0 {
+		t.Fatalf("credential.mint rows = %d, want 0", n)
+	}
+}
+
+// TestLease_MCPServerOwnLease: the holding MCP server's own lease follows its sandbox digest: current it re-mints,
+// moved it ends and is asked again, and the run's proxy meets ErrApprovalPolicyUnknown, closing nothing.
+func TestLease_MCPServerOwnLease(t *testing.T) {
+	mcpCtx := func(runID uuid.UUID) context.Context { return audit.WithMCPSandbox(gateCtx(runID), "files") }
+	for _, c := range []struct {
+		name   string
+		digest string // the sandbox rows' digest now
+		want   string
+	}{
+		{name: "digest unchanged: a leased re-mint", digest: "mcp-d1", want: "minted"},
+		{name: "digest moved: closed and asked again", digest: "mcp-d2", want: "pending"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b, db, _, runID, gid := leaseFixture(t, types.ScopeRun)
+			lease := seededLease(t, db)
+			lease.policyMCP, lease.policyGen, lease.policyDigest = "files", 0, "mcp-d1"
+			db.mcp["files"] = []fakeMCPRow{{state: "ready", digest: c.digest, jti: fakeRunJTI, grants: []uuid.UUID{gid}}}
+			_, err := b.MintForGrant(mcpCtx(runID), callerFor(runID), gid)
+			if got := leaseOutcome(err); got != c.want {
+				t.Fatalf("MintForGrant = %s (%v), want %s", got, err, c.want)
+			}
+			if c.want == "pending" {
+				if st := stampOf(t, db, gid); st.MCPServer != "files" || st.Digest != "mcp-d2" {
+					t.Fatalf("the replacement's stamp = %+v, want the server's new digest", st)
+				}
+			}
+		})
 	}
 }

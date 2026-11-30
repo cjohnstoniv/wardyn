@@ -12,6 +12,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/identity"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/google/uuid"
 )
 
@@ -33,6 +34,19 @@ func (b *Broker) commitMint(ctx context.Context, caller *identity.Claims, grantI
 			b.discardMinted(ctx, caller.RunID, grantID, minted)
 		}
 	}()
+
+	if leaseCoversRemint(prepared) {
+		// Read the lease's stamp under its subject's share lock, held to commit: a policy change either commits
+		// first, and this read refuses, or waits for this mint. The subject is locked before the grant row, as
+		// CommitRunMove does. A caller of another subject stays fail-closed.
+		stamp, err := raiseStampTx(ctx, tx, caller.RunID)
+		if err != nil {
+			return Minted{}, err
+		}
+		if stamp.MCPServer != prepared.policyMCP {
+			return Minted{}, types.ErrApprovalPolicyUnknown
+		}
+	}
 
 	row, leased, err := b.checkedMintRow(ctx, tx, caller, grantID, approvalHint)
 	if errors.Is(err, ErrAlreadyMinted) && prepared.hasApproval {

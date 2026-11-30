@@ -418,6 +418,11 @@ type grantApprovalRow struct {
 	// decisionScope is approvals.decision_scope AS STORED — deliberately RAW,
 	// never types.ApprovalScope.Normalize()d. See leaseCoversRemint.
 	decisionScope types.ApprovalScope
+	// policyMCP is the approval's subject key, policyCurrent whether its stamp is the policy in force (the
+	// approval_policy_current function), and policyClosed whether the system closed it for a changed policy.
+	policyMCP     string
+	policyCurrent bool
+	policyClosed  bool
 }
 
 // MintForGrant is the public entry point. It verifies the caller's run owns the
@@ -453,26 +458,33 @@ func (b *Broker) MintForGrant(ctx context.Context, caller *identity.Claims, gran
 		return b.mint(ctx, caller, grantID, uuid.Nil)
 	}
 
-	// Approval-gated: find or create the approval, inspect its state.
-	ap, err := b.ensureApproval(ctx, grantID, grantRunID, spec)
-	if err != nil {
-		return Minted{}, err
-	}
-	switch ap.State {
-	case types.ApprovalPending:
-		return Minted{}, ErrApprovalPending{ApprovalID: ap.ID}
-	case types.ApprovalDenied, types.ApprovalExpired, types.ApprovalCancelled:
-		// CANCELLED joins the deny arm so the message an in-sandbox helper sees
-		// is honest: the run ended and the approval carries reason=run_killed
-		// (or run_completed/...), which ErrApprovalDenied surfaces verbatim. It
-		// is NOT a default-case fallthrough — that arm errors as "unexpected
-		// approval state", which would read as a Wardyn bug rather than as the
-		// run's own end.
-		return Minted{}, ErrApprovalDenied{ApprovalID: ap.ID, Reason: ap.Reason}
-	case types.ApprovalApproved:
-		return b.mint(ctx, caller, grantID, ap.ID)
-	default:
-		return Minted{}, fmt.Errorf("broker: unexpected approval state %q", ap.State)
+	// Approval-gated: find or create the approval, inspect its state. A lease that ends under the mint is asked
+	// again once, and the second pass answers with its replacement; two ends in a row are errLeaseEnded.
+	for pass := 0; ; pass++ {
+		ap, err := b.ensureApproval(ctx, grantID, grantRunID, spec)
+		if err != nil {
+			return Minted{}, err
+		}
+		switch ap.State {
+		case types.ApprovalPending:
+			return Minted{}, ErrApprovalPending{ApprovalID: ap.ID}
+		case types.ApprovalDenied, types.ApprovalExpired, types.ApprovalCancelled:
+			// CANCELLED joins the deny arm so the message an in-sandbox helper sees
+			// is honest: the run ended and the approval carries reason=run_killed
+			// (or run_completed/...), which ErrApprovalDenied surfaces verbatim. It
+			// is NOT a default-case fallthrough — that arm errors as "unexpected
+			// approval state", which would read as a Wardyn bug rather than as the
+			// run's own end.
+			return Minted{}, ErrApprovalDenied{ApprovalID: ap.ID, Reason: ap.Reason}
+		case types.ApprovalApproved:
+			out, err := b.mint(ctx, caller, grantID, ap.ID)
+			if pass == 0 && errors.Is(err, errLeaseEnded) {
+				continue // the lease ended under this mint: the raise closes it if it is still open and answers with its replacement
+			}
+			return out, err
+		default:
+			return Minted{}, fmt.Errorf("broker: unexpected approval state %q", ap.State)
+		}
 	}
 }
 

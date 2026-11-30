@@ -909,12 +909,15 @@ type sandboxApproval struct {
 	Held              bool                `json:"held,omitempty"`
 	HeldUntil         *time.Time          `json:"held_until,omitempty"`
 	HandedBackAt      *time.Time          `json:"handed_back_at,omitempty"`
+	// PolicyClosed: a credential approval the system cancelled for a changed policy (a bare flag; no identity or reason).
+	PolicyClosed bool `json:"policy_closed,omitempty"`
 }
 
 func sandboxApprovalView(ap types.ApprovalRequest) sandboxApproval {
 	return sandboxApproval{ID: ap.ID, Kind: ap.Kind, State: ap.State, DecisionScope: ap.DecisionScope,
 		DecisionExpiresAt: ap.DecisionExpiresAt, ExpiresAt: ap.ExpiresAt, Held: ap.Held, HeldUntil: ap.HeldUntil,
-		HandedBackAt: ap.HandedBackAt}
+		HandedBackAt: ap.HandedBackAt,
+		PolicyClosed: ap.Kind == types.ApprovalCredential && ap.State == types.ApprovalCancelled && ap.DecidedBy == "system" && ap.Reason == "policy_changed"}
 }
 
 // handleInternalExpireApproval lets wardyn-toolgate close its OWN tool_call
