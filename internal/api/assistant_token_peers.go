@@ -19,15 +19,17 @@ import (
 // release cannot be changed: refusing the mint while one is live is the only lever.
 const assistantScopeFloor = "0.11.0-rc.7"
 
-// refuseAssistantMintPeers refuses an assistant token's mint under high availability while a database session may
-// be a replica that does not hold the token to its scope, and when the sessions cannot be read. It writes its own
-// refusal and returns true once it has. Without WARDYN_HA the single-instance lock keeps any other server off the
-// database, so the mint goes on as before. A replica that starts after this check is a rollback, which the release
-// notes cover: revoke assistant tokens first.
+// assistantPeerTooOldMsg is the body of every assistant_token_peer_too_old refusal. It names no replica, release or
+// database label: those go to the server's log only, for the administrator the person is sent to.
+const assistantPeerTooOldMsg = "An older or unidentified server is connected to the database, so no assistant token is minted; ask an administrator"
+
+// refuseAssistantMintPeers refuses an assistant token's mint while a database session may be a replica that does
+// not hold the token to its scope, and when the sessions cannot be read. It writes its own refusal and returns true
+// once it has. It runs on every install: a replica started with WARDYN_HA never takes the single-instance lock, so
+// that lock does not keep one off the database. It is a check this replica makes when it mints; it cannot stop an
+// older replica's own mint, and it cannot see a replica that is not connected at that moment or starts later, which
+// is why the release notes keep the upgrade rule and the revoke before a rollback.
 func (s *Server) refuseAssistantMintPeers(w http.ResponseWriter, r *http.Request) bool {
-	if !s.cfg.HA {
-		return false
-	}
 	var (
 		sessions []store.DBClientSession
 		err      = errors.New("the store cannot list database sessions")
@@ -41,36 +43,35 @@ func (s *Server) refuseAssistantMintPeers(w http.ResponseWriter, r *http.Request
 			"No assistant token is minted while the releases of the other replicas cannot be read; try again")
 		return true
 	}
-	if msg, stale := assistantStalePeer(sessions); stale {
-		slog.WarnContext(r.Context(), "api: assistant token mint refused: "+msg)
-		writeErrorReason(w, http.StatusConflict, reasonAssistantTokenPeerTooOld, msg)
+	if detail, stale := assistantStalePeer(sessions); stale {
+		slog.WarnContext(r.Context(), "api: assistant token mint refused: "+detail+": a release before "+assistantScopeFloor+
+			" accepts an assistant token as an ordinary API token. Finish the upgrade, or close a session that is not a replica")
+		writeErrorReason(w, http.StatusConflict, reasonAssistantTokenPeerTooOld, assistantPeerTooOldMsg)
 		return true
 	}
 	return false
 }
 
-// assistantStalePeer names the first session that may be a replica of a release before assistantScopeFloor. A
-// server label names its release. A label that begins as one but is not, and a session of wardynd's own role whose
-// label names no wardynd release (a wardynd before 0.10.2 sets none), count as too old. A subcommand's label and
-// another role's client are not replicas.
+// assistantStalePeer describes, for the log, the first session that may be a replica of a release before
+// assistantScopeFloor. A server label names its release, whatever role holds it. A label that begins as one but is
+// not, and a session of wardynd's own role whose label names no wardynd release (a wardynd before 0.10.2 sets none),
+// count as too old. A subcommand's label and another role's unlabelled client are not judged.
 func assistantStalePeer(sessions []store.DBClientSession) (string, bool) {
-	const refused = "No assistant token is minted while "
-	const why = ": a release before " + assistantScopeFloor + " accepts it as an ordinary API token. Finish the upgrade, then mint it"
 	for _, c := range sessions {
 		kind, release, replica := store.ParseDBLabel(c.Label)
 		switch {
 		case kind == store.DBLabelServer:
 			if !releaseAtLeast(release, assistantScopeFloor) {
-				return fmt.Sprintf(refused+"replica %s runs %s"+why, replica, release), true
+				return fmt.Sprintf("replica %s runs %s", replica, release), true
 			}
 		case kind == store.DBLabelMalformed:
-			return fmt.Sprintf(refused+"a replica's database label %q names no release that can be read"+why, c.Label), true
+			return fmt.Sprintf("the database label %q names no release that can be read", c.Label), true
 		case kind == store.DBLabelOther && c.SameRole:
 			label := strconv.Quote(c.Label)
 			if c.LabelNull {
 				label = "that cannot be read"
 			}
-			return fmt.Sprintf(refused+"a database session as this server's role, labelled %s, names no release (a replica before 0.10.2 names none)"+why, label), true
+			return fmt.Sprintf("a database session as this server's login, labelled %s, names no release", label), true
 		}
 	}
 	return "", false

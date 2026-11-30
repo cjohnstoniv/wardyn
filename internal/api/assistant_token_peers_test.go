@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -30,83 +31,105 @@ func peerSession(label string) store.DBClientSession {
 	return store.DBClientSession{Label: label, SameRole: true}
 }
 
-// TestAssistantTokenMint_PeerReleases pins the mint's replica check: under WARDYN_HA an assistant token is refused
-// while a database session is a replica before 0.11.0-rc.7 or names no release, and when the sessions cannot be
-// read; an all-new replica set, and an install without WARDYN_HA, mint as before.
+// TestAssistantTokenMint_PeerReleases pins the mint's replica check, with and without WARDYN_HA alike: an assistant
+// token is refused while a database session is a server before 0.11.0-rc.7 under any login, carries a server label
+// that cannot be read, or is a session of the server's own login that names no release, and when the sessions
+// cannot be read; an all-new set mints. The refusal's body names nothing; the log line names the session.
 func TestAssistantTokenMint_PeerReleases(t *testing.T) {
 	self := peerSession("wardynd/0.11.0-rc.8/wardyn-0-aaaa1111")
 	cases := []struct {
 		name       string
-		ha         bool
 		sessions   []store.DBClientSession
 		err        error
 		wantStatus int
 		wantReason string
-		wantText   string // a part of the refusal's sentence
+		wantDetail string // a part of assistantStalePeer's log detail
 	}{
-		{name: "single replica", ha: true, sessions: []store.DBClientSession{self}, wantStatus: http.StatusCreated},
-		{name: "no WARDYN_HA, never read", sessions: []store.DBClientSession{peerSession("wardynd/0.11.0-rc.6/old-bbbb2222")}, err: errors.New("unused"), wantStatus: http.StatusCreated},
-		{name: "all new", ha: true, sessions: []store.DBClientSession{
+		{name: "single replica", sessions: []store.DBClientSession{self}, wantStatus: http.StatusCreated},
+		{name: "all new", sessions: []store.DBClientSession{
 			self, peerSession("wardynd/0.11.0-rc.7/wardyn-1-cccc3333"), peerSession("wardynd/0.11.0/wardyn-2-dddd4444"), peerSession("wardynd/0.12.0-rc.1/wardyn-3-eeee5555"),
-			peerSession("wardynd-migrate/0.10.6"), // a subcommand serves no request
-			{Label: "psql", SameRole: false},      // another role's client
-			{LabelNull: true, SameRole: false},    // another role's client whose label is masked
+			{Label: "wardynd/0.11.0-rc.8/wardyn-4-abcd0000", SameRole: false}, // a new server under another login
+			peerSession("wardynd-migrate/0.10.6"),                             // a subcommand serves no request
+			{Label: "wardynd-migrate/0.10.6", SameRole: false},                // nor under another login
+			{Label: "psql", SameRole: false},                                  // another login's client
+			{Label: "", SameRole: false},                                      // another login's unlabelled client
+			{LabelNull: true, SameRole: false},                                // another login's client whose label is masked
 		}, wantStatus: http.StatusCreated},
-		{name: "stale peer", ha: true, sessions: []store.DBClientSession{self, peerSession("wardynd/0.11.0-rc.6/wardyn-1-ffff6666")},
-			wantStatus: http.StatusConflict, wantReason: reasonAssistantTokenPeerTooOld, wantText: "replica wardyn-1-ffff6666 runs 0.11.0-rc.6"},
-		{name: "0.10 peer", ha: true, sessions: []store.DBClientSession{peerSession("wardynd/0.10.6/wardyn-1-abab0000"), self},
-			wantStatus: http.StatusConflict, wantReason: reasonAssistantTokenPeerTooOld, wantText: "runs 0.10.6"},
-		{name: "malformed server label", ha: true, sessions: []store.DBClientSession{self, peerSession("wardynd/dev/wardyn-1")},
-			wantStatus: http.StatusConflict, wantReason: reasonAssistantTokenPeerTooOld, wantText: "names no release that can be read"},
-		{name: "own role, no wardynd label", ha: true, sessions: []store.DBClientSession{self, peerSession("")},
-			wantStatus: http.StatusConflict, wantReason: reasonAssistantTokenPeerTooOld, wantText: `labelled ""`},
-		{name: "own role, label unreadable", ha: true, sessions: []store.DBClientSession{self, {LabelNull: true, SameRole: true}},
-			wantStatus: http.StatusConflict, wantReason: reasonAssistantTokenPeerTooOld, wantText: "labelled that cannot be read"},
-		{name: "sessions unreadable", ha: true, err: errors.New("permission denied"),
+		{name: "stale peer", sessions: []store.DBClientSession{self, peerSession("wardynd/0.11.0-rc.6/wardyn-1-ffff6666")},
+			wantStatus: http.StatusConflict, wantReason: reasonAssistantTokenPeerTooOld, wantDetail: "replica wardyn-1-ffff6666 runs 0.11.0-rc.6"},
+		{name: "stale peer under another login", sessions: []store.DBClientSession{self, {Label: "wardynd/0.11.0-rc.6/wardyn-1-eeee7777", SameRole: false}},
+			wantStatus: http.StatusConflict, wantReason: reasonAssistantTokenPeerTooOld, wantDetail: "replica wardyn-1-eeee7777 runs 0.11.0-rc.6"},
+		{name: "0.10 peer", sessions: []store.DBClientSession{peerSession("wardynd/0.10.6/wardyn-1-abab0000"), self},
+			wantStatus: http.StatusConflict, wantReason: reasonAssistantTokenPeerTooOld, wantDetail: "runs 0.10.6"},
+		{name: "malformed server label", sessions: []store.DBClientSession{self, peerSession("wardynd/dev/wardyn-1")},
+			wantStatus: http.StatusConflict, wantReason: reasonAssistantTokenPeerTooOld, wantDetail: "names no release that can be read"},
+		{name: "malformed server label under another login", sessions: []store.DBClientSession{self, {Label: "wardynd/dev/wardyn-1", SameRole: false}},
+			wantStatus: http.StatusConflict, wantReason: reasonAssistantTokenPeerTooOld, wantDetail: "names no release that can be read"},
+		{name: "own login, no wardynd label", sessions: []store.DBClientSession{self, peerSession("")},
+			wantStatus: http.StatusConflict, wantReason: reasonAssistantTokenPeerTooOld, wantDetail: `labelled ""`},
+		{name: "own login, psql", sessions: []store.DBClientSession{self, peerSession("psql")},
+			wantStatus: http.StatusConflict, wantReason: reasonAssistantTokenPeerTooOld, wantDetail: `labelled "psql"`},
+		{name: "own login, label unreadable", sessions: []store.DBClientSession{self, {LabelNull: true, SameRole: true}},
+			wantStatus: http.StatusConflict, wantReason: reasonAssistantTokenPeerTooOld, wantDetail: "labelled that cannot be read"},
+		{name: "sessions unreadable", err: errors.New("permission denied"),
 			wantStatus: http.StatusServiceUnavailable, wantReason: reasonAssistantTokenPeersUnreadable},
 	}
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			e := newAssistantTokenEnv(t)
-			st := &assistantPeerStore{assistantTokenStore: e.st, sessions: tc.sessions, err: tc.err}
-			e.srv.cfg.Store = st
-			e.srv.cfg.HA = tc.ha
-			_, cookie := e.person()
-			w := e.mintKind(cookie, "assistant")
-			if tc.wantReason == "" {
-				if w.Code != tc.wantStatus {
-					t.Fatalf("mint = %d %s, want %d", w.Code, w.Body, tc.wantStatus)
+		for _, ha := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, ha=%v", tc.name, ha), func(t *testing.T) {
+				detail, stale := assistantStalePeer(tc.sessions)
+				if stale != (tc.wantReason == reasonAssistantTokenPeerTooOld) || !strings.Contains(detail, tc.wantDetail) {
+					t.Errorf("assistantStalePeer = %q, %v; want stale %v saying %q", detail, stale, tc.wantReason == reasonAssistantTokenPeerTooOld, tc.wantDetail)
 				}
-			} else {
-				body := wantReason(t, w, tc.wantStatus, tc.wantReason)
-				if !strings.Contains(body.Error, tc.wantText) {
-					t.Errorf("refusal %q does not say %q", body.Error, tc.wantText)
+				e := newAssistantTokenEnv(t)
+				st := &assistantPeerStore{assistantTokenStore: e.st, sessions: tc.sessions, err: tc.err}
+				e.srv.cfg.Store = st
+				e.srv.cfg.HA = ha
+				_, cookie := e.person()
+				w := e.mintKind(cookie, "assistant")
+				if st.reads != 1 {
+					t.Errorf("sessions read %d times, want 1", st.reads)
 				}
-				if n := countAction(e.h.audit, "token.create"); n != 0 {
-					t.Errorf("%d token.create rows after a refused mint, want 0", n)
+				if tc.wantReason == "" {
+					if w.Code != tc.wantStatus {
+						t.Fatalf("mint = %d %s, want %d", w.Code, w.Body, tc.wantStatus)
+					}
+				} else {
+					body := wantReason(t, w, tc.wantStatus, tc.wantReason)
+					if tc.wantReason == reasonAssistantTokenPeerTooOld && body.Error != assistantPeerTooOldMsg {
+						t.Errorf("refusal = %q, want the generic %q", body.Error, assistantPeerTooOldMsg)
+					}
+					for _, c := range tc.sessions {
+						if c.Label != "" && strings.Contains(w.Body.String(), c.Label) {
+							t.Errorf("refusal body names the label %q: %s", c.Label, w.Body)
+						}
+					}
+					if n := countAction(e.h.audit, "token.create"); n != 0 {
+						t.Errorf("%d token.create rows after a refused mint, want 0", n)
+					}
 				}
-			}
-			if !tc.ha && st.reads != 0 {
-				t.Errorf("sessions read %d times without WARDYN_HA, want 0", st.reads)
-			}
-			// An api token's mint never reads the sessions.
-			before := st.reads
-			if w := e.mintKind(cookie, "api"); w.Code != http.StatusCreated {
-				t.Fatalf("api mint = %d %s, want 201", w.Code, w.Body)
-			}
-			if st.reads != before {
-				t.Errorf("an api token's mint read the sessions")
-			}
-		})
+				// An api token's mint never reads the sessions.
+				before := st.reads
+				if w := e.mintKind(cookie, "api"); w.Code != http.StatusCreated {
+					t.Fatalf("api mint = %d %s, want 201", w.Code, w.Body)
+				}
+				if st.reads != before {
+					t.Errorf("an api token's mint read the sessions")
+				}
+			})
+		}
 	}
 }
 
-// Under WARDYN_HA a store that cannot list the database sessions refuses the mint as unreadable.
+// A store that cannot list the database sessions refuses the mint as unreadable, with or without WARDYN_HA.
 func TestAssistantTokenMint_PeerReaderMissing(t *testing.T) {
-	e := newAssistantTokenEnv(t)
-	e.srv.cfg.HA = true
-	_, cookie := e.person()
-	wantReason(t, e.mintKind(cookie, "assistant"), http.StatusServiceUnavailable, reasonAssistantTokenPeersUnreadable)
+	for _, ha := range []bool{false, true} {
+		e := newAssistantTokenEnv(t)
+		e.srv.cfg.Store = e.st // no DBClientSessions
+		e.srv.cfg.HA = ha
+		_, cookie := e.person()
+		wantReason(t, e.mintKind(cookie, "assistant"), http.StatusServiceUnavailable, reasonAssistantTokenPeersUnreadable)
+	}
 }
 
 // TestReleaseAtLeastScopeFloor pins the order against the assistant scope's floor, 0.11.0-rc.7: an rc.N
