@@ -17,12 +17,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/authz"
+	"github.com/cjohnstoniv/wardyn/internal/hostcapacity"
 	"github.com/cjohnstoniv/wardyn/internal/placement"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
@@ -403,6 +405,33 @@ func TestKeptDrive_WithdrawnRunnerEndsTheWaitingRun(t *testing.T) {
 	}
 }
 
+// A waiting run whose kept drive's runner left the pool is still held by the host's capacity as any run is: while the
+// host is full it keeps its place, and only once the host has room is it promoted and ended, with nothing minted.
+func TestKeptDrive_WithdrawnRunnerStillWaitsForTheHost(t *testing.T) {
+	e := keNew(t, 1)
+	occupant := e.occupy(e.cpool)
+	w := e.call(e.person, http.MethodPost, "/api/v1/runs", e.keBody(e.cpool, ""))
+	var queued queuedLaunchAnswer
+	if err := json.Unmarshal(w.Body.Bytes(), &queued); err != nil || w.Code != http.StatusCreated || queued.State != types.RunQueued {
+		t.Fatalf("launch into the full pool = %d %.300s; want 201 QUEUED", w.Code, w.Body.String())
+	}
+	if w := e.admin(http.MethodDelete, orgRunnerPath(e.cpool.ID, e.cluster), ""); w.Code != http.StatusNoContent {
+		t.Fatalf("remove the runner from the pool = %d %s", w.Code, w.Body)
+	}
+	e.srv.cfg.HostCapacity = hostcapacity.New(hostcapacity.Limits{MinAvailableMiB: 1 << 20}, func() (int, float64, error) { return 100, 0, nil })
+	e.free(occupant)
+	e.sweep()
+	if r := e.run(queued.ID); r.State != types.RunQueued {
+		t.Fatalf("a promotion while the host is full moved the withdrawn run to %s %q; want it QUEUED", r.State, r.StatusDetail)
+	}
+	e.srv.cfg.HostCapacity = nil
+	e.sweep()
+	e.eventually("the waiting run to fail", func() bool { return e.run(queued.ID).State == types.RunFailed })
+	if r := e.run(queued.ID); r.SPIFFEID != "" {
+		t.Errorf("the withdrawn run was minted for: %s %q", r.State, r.StatusDetail)
+	}
+}
+
 // keWithdrawStore answers the runner and pool member reads keptRunnerWithdrawn makes, and fails every read of the
 // runner switch.
 type keWithdrawStore struct {
@@ -460,6 +489,53 @@ func TestKeptDrive_WithdrawnOnlyByTheMemberRows(t *testing.T) {
 		if gone != tc.gone || (err != nil) != tc.wantErr {
 			t.Errorf("%s: withdrawn = %v, %v; want %v, error %v", tc.name, gone, err, tc.gone, tc.wantErr)
 		}
+	}
+}
+
+// keCountedReads is keWithdrawStore counting its runner and member reads.
+type keCountedReads struct {
+	keWithdrawStore
+	runnerReads, memberReads *atomic.Int64
+}
+
+func (s keCountedReads) GetRunner(ctx context.Context, id uuid.UUID) (types.Runner, error) {
+	s.runnerReads.Add(1)
+	return s.keWithdrawStore.GetRunner(ctx, id)
+}
+
+func (s keCountedReads) ListRunnerPoolMembers(ctx context.Context, id uuid.UUID) ([]types.RunnerPoolMember, error) {
+	s.memberReads.Add(1)
+	return s.keWithdrawStore.ListRunnerPoolMembers(ctx, id)
+}
+
+// Within one judging the withdrawal check reads each runner once and each pool's members once, whatever the number of
+// waiting runs that name them; outside a judging every check reads again.
+func TestKeptDrive_WithdrawnReadsOncePerJudging(t *testing.T) {
+	kept, second := uuid.New(), uuid.New()
+	st := keCountedReads{keWithdrawStore: keWithdrawStore{runner: types.Runner{ID: kept, OwnerKind: types.RunnerOwnerOrg}},
+		runnerReads: &atomic.Int64{}, memberReads: &atomic.Int64{}}
+	s := &Server{cfg: Config{Store: st}}
+	poolA, poolB := uuid.New(), uuid.New()
+	check := func(ctx context.Context, pool, rid uuid.UUID) {
+		t.Helper()
+		if _, err := s.keptRunnerWithdrawn(ctx, pool, queuedLaunch{Drives: true, DriveRunner: &rid}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	judging := withQueueJudging(context.Background())
+	for range 3 {
+		check(judging, poolA, kept)
+	}
+	check(judging, poolA, second)
+	check(judging, poolB, kept)
+	if r, m := st.runnerReads.Load(), st.memberReads.Load(); r != 2 || m != 2 {
+		t.Errorf("one judging read runners %d and member lists %d times, want 2 and 2 (one per runner, one per pool)", r, m)
+	}
+	for range 3 {
+		check(context.Background(), poolA, kept)
+	}
+	if r, m := st.runnerReads.Load(), st.memberReads.Load(); r != 5 || m != 5 {
+		t.Errorf("outside a judging the reads are %d and %d, want 5 and 5 (every check reads)", r, m)
 	}
 }
 

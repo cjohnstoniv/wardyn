@@ -131,17 +131,21 @@ func (s *Server) queueAdmit(ctx context.Context, pool types.RunnerPool, e store.
 	var auth queueAuthority
 	_ = json.Unmarshal(e.Authority, &auth) //nolint:errcheck // an unreadable authority fails the start's own checks
 	octx := withQueueRunners(withQueueOwner(auth.context(ctx), e.Owner, e.Authority), e)
-	// A run whose drives are kept on a runner the pool no longer lists can start nowhere here: it is admitted
+	// A run whose drives are kept on a runner the pool no longer lists has no runner here to wait for: it skips
+	// only the runner check, is held to the owner, host and quota checks below as any run is, and is admitted
 	// with no runner, so the start ends it with the create's own refusal before anything is minted.
-	if gone, err := s.keptRunnerWithdrawn(octx, pool.ID, launch); err != nil || gone {
-		return store.QueueVerdict{Admit: gone}, err
-	}
-	room, err := s.queueRunnerFree(octx, pool, launch)
+	gone, err := s.keptRunnerWithdrawn(octx, pool.ID, launch)
 	if err != nil {
 		return store.QueueVerdict{}, err
 	}
-	if room.wait != "" {
-		return store.QueueVerdict{Wait: string(room.wait), Owner: room.ownerWide}, nil
+	var room queueRoom
+	if !gone {
+		if room, err = s.queueRunnerFree(octx, pool, launch); err != nil {
+			return store.QueueVerdict{}, err
+		}
+		if room.wait != "" {
+			return store.QueueVerdict{Wait: string(room.wait), Owner: room.ownerWide}, nil
+		}
 	}
 	if wait := s.queueOwnerSignIn(octx, e, launch); wait != "" {
 		return store.QueueVerdict{Wait: string(wait)}, nil
@@ -158,7 +162,8 @@ func (s *Server) queueAdmit(ctx context.Context, pool types.RunnerPool, e store.
 }
 
 // keptRunnerWithdrawn reports whether the launch's drives are kept on an organisation runner that pool, by its
-// member rows read now, no longer lists. It is decided by rows alone, never by an empty candidate list, a kind
+// member rows read now, no longer lists; within a judging the runner and the member rows are read once
+// (queueKeptRunner, queuePoolMembers). It is decided by rows alone, never by an empty candidate list, a kind
 // filter or the runner switch: a runner that is still a member (offline, full, in another namespace, or with
 // runners switched off or unreadable) is false, and the run is judged as any other. A launch with no such drive, a
 // runner that is gone or is not the organisation's, or a store that keeps no runners is false too. A read that
@@ -172,7 +177,7 @@ func (s *Server) keptRunnerWithdrawn(ctx context.Context, poolID uuid.UUID, laun
 	if !okRunners || !okPools {
 		return false, nil
 	}
-	rn, err := rs.GetRunner(ctx, *launch.DriveRunner)
+	rn, err := queueKeptRunner(ctx, rs, *launch.DriveRunner)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return false, nil
@@ -182,7 +187,7 @@ func (s *Server) keptRunnerWithdrawn(ctx context.Context, poolID uuid.UUID, laun
 	if rn.OwnerKind != types.RunnerOwnerOrg {
 		return false, nil
 	}
-	members, err := ps.ListRunnerPoolMembers(ctx, poolID)
+	members, err := queuePoolMembers(ctx, ps, poolID)
 	if err != nil {
 		return false, fmt.Errorf("list the pool's members: %w", err)
 	}
