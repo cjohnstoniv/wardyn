@@ -186,7 +186,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   migration has run. Until then the `/governance/list-sources` routes fail, `GET /governance` answers 500, a warning is
   logged each minute, and the `wardyn_egress_list_sources_failing` gauge is absent.
 - Migration `0450_egress_list_source_writes` lets a held change record the `put` operation, so a list source write that needs approval can be proposed. It also makes the database refuse a write that would change a field a list source keeps unless the list makes it, so a replica of an older release, during a rolling upgrade or after a rollback, cannot change that field: its edit fails. It adds no table and needs no grant, on a split-role install too.
-- Before rolling any replica back to a release without list sources, remove every list source binding while this release still serves: write each source with no bindings, or delete it. The older release cannot unbind a field, and the database keeps a bound field read-only to it ([docs/operations/egress-list-sources.md](docs/operations/egress-list-sources.md#rolling-back)).
+- Going back to a release without list sources means restoring the pre-upgrade dump, as for any forward-only migration; first retire or revoke each Azure DevOps list token while this release still serves. A replica of an older release still running during the upgrade, or one booted on the migrated database with `WARDYN_ALLOW_UNKNOWN_MIGRATIONS=true`, cannot unbind a field, and the database keeps a bound field read-only to it, so remove every binding before such a boot ([docs/operations/egress-list-sources.md](docs/operations/egress-list-sources.md#rolling-back)).
 
 ### Known issues
 

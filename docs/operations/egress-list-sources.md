@@ -4,7 +4,7 @@
 
 - A list source keeps one unit's or the boundary's `allowed_domains` or `denied_domains` from a file you already maintain, and refreshes it on an interval.
 - A field a source keeps is read-only everywhere else. Units below it still narrow it as before.
-- The database refuses every other write to that field too, including one from a replica of an older release during a rolling upgrade or after a rollback. Before a rollback, read [Rolling back](#rolling-back).
+- The database refuses every other write to that field too, including one from a replica of an older release still running during a rolling upgrade. Before a rollback, read [Rolling back](#rolling-back).
 - The routes are under `/api/v1/governance/list-sources` ([docs/sdk.md](../sdk.md)); the audit rows are the `governance.list_source.*` and `governance.list_source_credential.*` actions in [docs/AUDIT-ACTIONS.md](../AUDIT-ACTIONS.md).
 
 ## The file
@@ -78,12 +78,13 @@ To move the source to another location, stage a token for the new location and n
 
 ## Rolling back
 
-- A release without list sources cannot unbind a field, and the database keeps the field read-only to it.
-- Rolled back with a binding left in place? The older release's edits to that field fail, and nothing refreshes it. Upgrade again, remove the bindings, then roll back.
+- Migrations are forward-only, so an older release refuses to boot on a database this release migrated. The supported way back is the pre-upgrade dump ([Upgrades](../OPERATIONS.md#upgrades), [Restore them](../OPERATIONS.md#restore-them)).
+- A restored dump predates list sources: it holds no source, binding or token row, and the database guard is not in it.
+- The guard matters while the database stays migrated: for an older replica still running during a rolling upgrade, or an older release booted on it with the break-glass `WARDYN_ALLOW_UNKNOWN_MIGRATIONS=true` ([ENV.md](../ENV.md#wardyn_allow_unknown_migrations)). Such a release cannot unbind a field, its edits to a bound field fail, and nothing refreshes it.
+- A token outlives either path wherever it is kept outside the database: in Azure DevOps, and in an external secret store.
 
 To roll back:
 
-1. While this release still serves, remove every binding: write each source with no bindings, or delete it. Each field keeps its last list and becomes editable by hand.
-2. Retire each Azure DevOps token version and wait out its grace, or revoke the token in Azure DevOps (see the credential section above).
-3. Check that `GET /api/v1/governance/list-sources` shows no bindings.
-4. Roll back.
+1. While this release still serves, retire each Azure DevOps token version and wait out its grace, or revoke the token in Azure DevOps (see the credential section above).
+2. Restore the pre-upgrade dump, then run the older release. This is the supported way.
+3. Only to keep the migrated database instead (break-glass): first remove every binding while this release still serves. Write each source with no bindings, or delete it; each field keeps its last list and becomes editable by hand. Check that `GET /api/v1/governance/list-sources` shows no bindings, then boot the older release with `WARDYN_ALLOW_UNKNOWN_MIGRATIONS=true`.
