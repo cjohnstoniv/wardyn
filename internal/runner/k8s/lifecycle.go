@@ -43,6 +43,16 @@ func (d *Driver) Status(ctx context.Context, ref string) (runner.Status, error) 
 		}
 		return runner.Status{}, fmt.Errorf("k8s: status: get pod: %w", err)
 	}
+	st, err := d.podStatus(ctx, ns, pod)
+	if err != nil {
+		return runner.Status{}, err
+	}
+	st.GateState = gateStateOf(pod) // on the kept, replaced and plain answers alike
+	return st, nil
+}
+
+// podStatus is Status's answer for the pod it read: a kept run's, a replaced pod's, or the pod's own.
+func (d *Driver) podStatus(ctx context.Context, ns string, pod *corev1.Pod) (runner.Status, error) {
 	kept, isKept, err := d.keptPodStatus(ctx, ns, pod)
 	if err != nil {
 		return runner.Status{}, fmt.Errorf("k8s: status: %w", err)

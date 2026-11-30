@@ -469,6 +469,7 @@ func newWithClient(ctx context.Context, cs kubernetes.Interface, restCfg *rest.C
 			return nil, err
 		}
 	}
+	d.gatedStart = d.gatedStartSupported(ctx)
 	return d, nil
 }
 
@@ -575,6 +576,8 @@ func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 		// Runs SandboxSpec.Containers in the agent pod (extra_containers.go). True only while that path
 		// exists; TestCreateSandbox_ExtraContainersShape pins the two together.
 		ExtraContainers: true,
+		// Holds an extra-container run's agent pod until its release (gated_start.go), where boot found the cluster can.
+		GatedStart: d.gatedStart,
 		// A run's disk_mib becomes the agent container's
 		// resources.limits[ephemeral-storage]; the kubelet enforces it by
 		// EVICTING the pod (measured periodically; the write is never
