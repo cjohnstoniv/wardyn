@@ -64,7 +64,16 @@ do_helm() {
   while [[ "${1-}" == --kubeconfig || "${1-}" == --kube-context ]]; do shift 2; done
   case "$1" in
   version) echo v3.17.2 ;;
-  pull) while [[ "$1" != --destination ]]; do shift; done; : >"$2/kata-deploy-3.32.0.tgz"; printf 'Pulled: x\nDigest: %s\n' "${FAKE_KATA_DIGEST}" ;;
+  pull) while [[ "$1" != --destination ]]; do shift; done
+    if scen pull-fails; then echo "Error: failed to pull" >&2; exit 1; fi
+    echo fake >"$2/kata-deploy-3.32.0.tgz"
+    { # helm 3.17 prints these two lines on stderr
+      echo "Pulled: ghcr.io/kata-containers/kata-deploy-charts/kata-deploy:3.32.0"
+      if scen pull-no-digest; then :
+      elif scen pull-digest-mismatch; then echo "Digest: sha256:$(printf '%064d' 7)"
+      elif scen pull-two-digests; then echo "Digest: ${FAKE_KATA_DIGEST}"; echo "Digest: ${FAKE_KATA_DIGEST}"
+      else echo "Digest: ${FAKE_KATA_DIGEST}"; fi
+    } >&2 ;;
   get) printf 'kind: DaemonSet\nmetadata:\n  name: kata-deploy\n' ;;
   list) echo '[]' ;;
   template) # The real chart refuses k8s.enabled without a runs namespace, and renders the policies only when both agent-sandbox values are on.
@@ -98,12 +107,55 @@ do_kind() {
     if scen kind-get-error; then echo "kind: cannot reach docker" >&2; exit 1; fi
     if scen kind-has-name; then echo "${FAKE_NAME}"; else echo "No kind clusters found." >&2; fi ;;
   create) if scen kind-create-fails; then echo "kind: node did not become ready" >&2; exit 1; fi
-    if scen kind-create-hang; then : >"${D}/marker"; sleep 30; fi
+    for a in "$@"; do [[ "${prev-}" != --config ]] || cp "${a}" "${D}/kind.yaml.seen"; prev="${a}"; done
+    if scen kind-create-hang; then cp "${cidf}" "${D}/marker.cid"; : >"${D}/marker"; sleep 30; fi
     while [[ "$1" != --kubeconfig ]]; do shift; done; echo "apiVersion: v1" >"$2" ;;
   esac
 }
+do_suite() { # bash scripts/test-report.sh conformance-k8s ...: the suite, writing under the mounted test/reports
+    class="${WARDYN_TEST_REQUIRE_CLASS}"; out="${REPORTS_SRC}/go/conformance-k8s/test-output.json"; mkdir -p "$(dirname "${out}")"
+  if [[ "${class}" == CC2 ]]; then
+    line="class=CC2 runtimeclass=wardyn-qual-gvisor handler=runsc node=${FAKE_NAME}-worker node_kernel=6.6.87-node node_runtime=containerd guest_kernel=4.4.0 marker=gVisor owner=Sandbox"
+  else
+    line="class=CC3 runtimeclass=wardyn-qual-kata handler=kata-qemu node=${FAKE_NAME}-worker2 node_kernel=6.6.87-node node_runtime=containerd guest_kernel=6.12.0 marker=none owner=Sandbox"
+  fi
+  {
+    for t in TestFakeA TestFakeB TestFakeC TestAgentSandboxRuntimeIsReal; do
+      { [[ "${t}" == TestFakeB ]] && scen sentinel-not-pass; } || pass_event "${CONF}" "${t}"
+    done
+    [[ "${class}" != CC3 ]] || pass_event "${CONF}" TestConformanceK8sIsolatedPool
+    py 'import sys, json
+print(json.dumps({"Action": "output", "Package": "github.com/cjohnstoniv/wardyn/test/conformance", "Test": "TestAgentSandboxRuntimeIsReal", "Output": sys.argv[1]}, separators=(",", ":")))' "    x_test.go:1: runtime evidence: ${line}"$'\n'
+  } >"${out}"
+  if scen stray-file; then echo x >stray.txt; fi
+  if scen commit; then git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m moved; fi
+  if scen images-header-only; then head -n1 "${QUAL_EVIDENCE_DIR}/images.tsv" >"${QUAL_EVIDENCE_DIR}/images.hdr"; mv "${QUAL_EVIDENCE_DIR}/images.hdr" "${QUAL_EVIDENCE_DIR}/images.tsv"; fi
+  if scen images-four-rows && [[ ! -e "${D}/fourrows" ]]; then
+    : >"${D}/fourrows"
+    printf 'wardyn/extra:qual-%s\t%s' "${FAKE_SHA12}" "$(imgid extra)" >>"${QUAL_EVIDENCE_DIR}/images.tsv"
+    for _ in 1 2 3; do printf '\t%s' "$(imgid extra)" >>"${QUAL_EVIDENCE_DIR}/images.tsv"; done; echo >>"${QUAL_EVIDENCE_DIR}/images.tsv"
+  fi
+  if scen sleep-pass; then echo "$$" >"${D}/marker.pid"; cp "${cidf}" "${D}/marker.cid"; : >"${D}/marker"; sleep 30; fi
+  if scen mem-drop; then printf 'MemAvailable: 3145728 kB\n' >"${QUAL_MEMINFO}"; sleep 30; fi
+}
+do_go() { # a command of the go runner container
+  if [[ "$1" == bash ]]; then do_suite; return; fi
+  case " $* " in
+  *" version "*) if scen go-runner-broken; then echo "docker: Error response from daemon: cannot start the go runner" >&2; exit 125; fi; echo "go version go1.27.3 linux/amd64" ;;
+  *" install "*) # the build of kind: a file at GOBIN
+    if scen kind-build-fails; then echo "go: module download failed" >&2; exit 1; fi
+    : >"${GOBIN}/kind"; chmod +x "${GOBIN}/kind" ;;
+  *" build "*) while [[ "$1" != -o ]]; do shift; done; echo fake >"$2" ;; # wardyn-rec
+  *' -run ^$ '*) if scen mem-drop-compile; then printf 'MemAvailable: 3145728 kB\n' >"${QUAL_MEMINFO}"; sleep 30; fi ;;
+  *TestMoveState_K8sExportImport*) for t in TestMoveState_K8sExportImport TestMoveImport_WritesOnlyBeneathRoots TestMoveImport_ProxyPolicyDenyAllUntilRevive; do pass_event "${MOVE}" "${t}"; done ;;
+  *TestConformanceK8sKata*) if scen kata-json-missing; then rm -f "${QUAL_EVIDENCE_DIR}/CC3/kata/test-output.json"; else pass_event "${CONF}" TestConformanceK8sKata; fi ;;
+  esac
+}
 case "${tool}" in
-kind | helm | jq) echo "VIOLATION: ${tool} was run from PATH: $*" >>"${D}/log"; echo "fake ${tool}: violation" >&2; exit 99 ;;
+kind | helm | jq | go | make) # none runs from PATH. go also refuses what the box's go shim refuses: a -tags k8s test compile.
+  echo "VIOLATION: ${tool} was run from PATH: $*" >>"${D}/log"
+  case " $* " in *" -tags k8s "* | *" -tags=k8s "*) echo "go: refused: a -tags k8s compile is heavy" >&2 ;; esac
+  echo "fake ${tool}: violation" >&2; exit 99 ;;
 docker)
   [[ "$1" != -H ]] || shift 2
   case "$1" in
@@ -115,16 +167,18 @@ docker)
       esac ;;
   port) echo 127.0.0.1:34567 ;;
   build) if scen cc-build-fails && [[ "$*" == *claude-code* ]]; then echo "docker: build failed" >&2; exit 1; fi ;;
+  kill) echo "$2" >>"${D}/killed" ;;
   pull) if scen cli-pull-fails; then echo "docker: pull failed" >&2; exit 1; fi; : >"${D}/pulled" ;;
   image) # the pinned tool images: absent on request, and the docker CLI image only until it is pulled
     case "${@: -1}" in
     alpine/helm*) ! scen no-helm-image || exit 1 ;;
     golang@*) ! scen no-go-image || exit 1 ;;
+    kindest/node*) ! scen no-node-image || exit 1 ;;
     docker:*) if scen cli-image-absent && [[ ! -e "${D}/pulled" ]]; then exit 1; fi ;;
     esac
     imgid "${@: -1}" ;;
   run) shift
-    args=("$@") net="" ent="" img="" vols=() i=0 menv=()
+    args=("$@") net="" ent="" img="" vols=() i=0 menv=() cidf=""
     while ((i < ${#args[@]})); do
       a="${args[i]}"
       case "${a}" in
@@ -132,19 +186,26 @@ docker)
       --entrypoint) ent="${args[i + 1]}"; i=$((i + 2)) ;;
       -e) menv+=("${args[i + 1]}"); i=$((i + 2)) ;;
       -v) vols+=("${args[i + 1]}"); i=$((i + 2)) ;;
+      --cidfile) cidf="${args[i + 1]}"; i=$((i + 2)) ;;
       -w | --user | --group-add | --tmpfs | --name) i=$((i + 2)) ;;
       -*) i=$((i + 1)) ;;
       *) img="${a}"; i=$((i + 1)); break ;;
       esac
     done
     rest=("${args[@]:i}")
+    # a container's environment is only what -e gave it
+    unset KUBECONFIG KUBECACHEDIR HELM_CONFIG_HOME HELM_CACHE_HOME HELM_DATA_HOME HELM_REGISTRY_CONFIG HELM_REPOSITORY_CONFIG GOFLAGS DOCKER_HOST DOCKER_CONFIG
+    for e in $(compgen -e | grep '^WARDYN_' || true); do unset "${e}"; done
     for e in ${menv[@]+"${menv[@]}"}; do export "${e?}"; done
+    if [[ -n "${cidf}" ]]; then # the container's id, as docker writes it: an existing file is an error
+      if [[ -e "${cidf}" ]]; then echo "docker: Error response from daemon: container ID file found, make sure the other container isn't running or delete ${cidf}" >&2; exit 125; fi
+      printf 'cid%s%s' "$$" "${RANDOM}" >"${cidf}"; cat "${cidf}" >>"${D}/cids"; echo >>"${D}/cids"
+    fi
+    REPORTS_SRC=""; for v in ${vols[@]+"${vols[@]}"}; do [[ "${v}" != *:*/test/reports ]] || REPORTS_SRC="${v%%:*}"; done
     LOG_TAIL="$(printf '\tNET=%s\tVOL=%s' "${net}" "${vols[*]-}")"
     case "${img}" in
     alpine/helm:3.17.2@sha256:*) logline helm "${rest[@]}"; do_helm "${rest[@]}" ;;
-    golang@sha256:*) # the build of kind: a file at GOBIN
-      if scen kind-build-fails; then echo "go: module download failed" >&2; exit 1; fi
-      : >"${GOBIN}/kind"; chmod +x "${GOBIN}/kind" ;;
+    golang@sha256:*) logline go "${rest[@]}"; do_go "${rest[@]}" ;;
     docker:*-cli@sha256:*) [[ "${ent}" == */bin/kind ]] || { echo "VIOLATION: the docker CLI image run without the kind entrypoint: ${args[*]}" >>"${D}/log"; exit 99; }
       logline kind "${rest[@]}"; do_kind "${rest[@]}" ;;
     *) echo "VIOLATION: docker run of an image no fake answers: ${img}" >>"${D}/log"; exit 99 ;;
@@ -213,41 +274,6 @@ print(json.dumps({"items": [{"involvedObject": {"name": sys.argv[1]}, "reason": 
   *"logs daemonset/kata-deploy"*) echo "kata-deploy: installing" ;;
   *describe*) echo "Name: qual-kata-proof" ;;
   esac ;;
-make)
-  case "$*" in
-  *test-conformance-k8s*)
-    class="${WARDYN_TEST_REQUIRE_CLASS}"; out=test/reports/go/conformance-k8s/test-output.json; mkdir -p "$(dirname "${out}")"
-    if [[ "${class}" == CC2 ]]; then
-      line="class=CC2 runtimeclass=wardyn-qual-gvisor handler=runsc node=${FAKE_NAME}-worker node_kernel=6.6.87-node node_runtime=containerd guest_kernel=4.4.0 marker=gVisor owner=Sandbox"
-    else
-      line="class=CC3 runtimeclass=wardyn-qual-kata handler=kata-qemu node=${FAKE_NAME}-worker2 node_kernel=6.6.87-node node_runtime=containerd guest_kernel=6.12.0 marker=none owner=Sandbox"
-    fi
-    {
-      for t in TestFakeA TestFakeB TestFakeC TestAgentSandboxRuntimeIsReal; do
-        { [[ "${t}" == TestFakeB ]] && scen sentinel-not-pass; } || pass_event "${CONF}" "${t}"
-      done
-      [[ "${class}" != CC3 ]] || pass_event "${CONF}" TestConformanceK8sIsolatedPool
-      py 'import sys, json
-print(json.dumps({"Action": "output", "Package": "github.com/cjohnstoniv/wardyn/test/conformance", "Test": "TestAgentSandboxRuntimeIsReal", "Output": sys.argv[1]}, separators=(",", ":")))' "    x_test.go:1: runtime evidence: ${line}"$'\n'
-    } >"${out}"
-    if scen stray-file; then echo x >stray.txt; fi
-    if scen commit; then git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m moved; fi
-    if scen images-header-only; then head -n1 "${QUAL_EVIDENCE_DIR}/images.tsv" >"${QUAL_EVIDENCE_DIR}/images.hdr"; mv "${QUAL_EVIDENCE_DIR}/images.hdr" "${QUAL_EVIDENCE_DIR}/images.tsv"; fi
-    if scen images-four-rows && [[ ! -e "${D}/fourrows" ]]; then
-      : >"${D}/fourrows"
-      printf 'wardyn/extra:qual-%s\t%s' "${FAKE_SHA12}" "$(imgid extra)" >>"${QUAL_EVIDENCE_DIR}/images.tsv"
-      for _ in 1 2 3; do printf '\t%s' "$(imgid extra)" >>"${QUAL_EVIDENCE_DIR}/images.tsv"; done; echo >>"${QUAL_EVIDENCE_DIR}/images.tsv"
-    fi
-    if scen sleep-pass; then echo "$$" >"${D}/marker.pid"; : >"${D}/marker"; sleep 30; fi
-    if scen mem-drop; then printf 'MemAvailable: 3145728 kB\n' >"${QUAL_MEMINFO}"; sleep 30; fi ;;
-  esac ;;
-go)
-  case " $* " in
-  *" env GOMODCACHE "*) echo /nonexistent ;;
-  *' -run ^$ '*) if scen mem-drop-compile; then printf 'MemAvailable: 3145728 kB\n' >"${QUAL_MEMINFO}"; sleep 30; fi ;;
-  *TestMoveState_K8sExportImport*) for t in TestMoveState_K8sExportImport TestMoveImport_WritesOnlyBeneathRoots TestMoveImport_ProxyPolicyDenyAllUntilRevive; do pass_event "${MOVE}" "${t}"; done ;;
-  *TestConformanceK8sKata*) if scen kata-json-missing; then rm -f "${QUAL_EVIDENCE_DIR}/CC3/kata/test-output.json"; else pass_event "${CONF}" TestConformanceK8sKata; fi ;;
-  esac ;;
 esac
 exit 0
 FAKE
@@ -301,7 +327,7 @@ run_case() { # <dir name> <scenarios>  (EXTRA, MEM_KB, LOAD1, OPTIN are read, th
   RC=0
   (cd "${c}/repo" && env HOME="${HOME_T}" TMPDIR="${c}/tmp" PATH="${BIN}:/usr/local/bin:/usr/bin:/bin" FAKE_DIR="${c}" FAKE_SCEN="${scen}" FAKE_NAME="${NAME}" FAKE_SHA12="${SHA12}" \
     FAKE_CONTROLLER_IMAGE="${CONTROLLER_IMAGE}" FAKE_KATA_DIGEST="${KATA_DIGEST}" QUAL_EVIDENCE_DIR="${c}/evidence" \
-    QUAL_MEMINFO="${c}/meminfo" QUAL_LOADAVG="${c}/loadavg" QUAL_DEVICES="/dev/null /dev/zero /dev/full" \
+    QUAL_MEMINFO="${c}/meminfo" QUAL_LOADAVG="${c}/loadavg" QUAL_DEVICES="/dev/null /dev/zero /dev/full" QUAL_SOCK_STAT="${c}/meminfo" \
     QUAL_POLL_SECS=1 QUAL_POD_WAIT=2 QUAL_WATCH_SECS=1 DOCKER_HOST=unix:///nonexistent-qual.sock \
     ${optin[@]+"${optin[@]}"} ${EXTRA[@]+"${EXTRA[@]}"} bash scripts/kind-agent-sandbox-qual.sh >"${c}/out" 2>"${c}/err") || RC=$?
   MEM_KB=20971520 LOAD1=0.50 OPTIN=1 PRE_EVIDENCE=0 EXTRA=()
@@ -372,7 +398,7 @@ state="$(state_of)"
 ! grep -q VIOLATION "${c}/log" || fail "(f): a kubectl call without its own kubeconfig and context"
 [[ -z "$(awk -F'\t' -v pre="--kubeconfig ${state}/admin.kubeconfig --context kind-${NAME} " '$1 == "kubectl" && index($2, pre) != 1' "${c}/log")" ]] || fail "(f): a kubectl call lacks --kubeconfig <state>/admin.kubeconfig --context kind-<name>"
 [[ -n "$(tool_lines kubectl)" ]] || fail "(f): no kubectl call was logged"
-[[ -z "$(awk -F'\t' -v a="KC=${state}/admin.kubeconfig" -v w="KC=${state}/wardynd.kubeconfig" 'NF > 2 && $3 != a && $3 != w' "${c}/log")" ]] || fail "(f): a logged KUBECONFIG is not the state's admin or wardynd file"
+[[ -z "$(awk -F'\t' -v a="KC=${state}/admin.kubeconfig" -v w="KC=${state}/wardynd.kubeconfig" 'NF > 2 && $3 != "KC=" && $3 != a && $3 != w' "${c}/log")" ]] || fail "(f): a logged KUBECONFIG is not the state's admin or wardynd file"
 [[ "$(sha256sum "${HOME_T}/.kube/config")" == "${HOME_SUM}" ]] || fail "(f): the scratch ~/.kube/config changed"
 passed f "every kubectl call carries its own kubeconfig and context; no logged KUBECONFIG is the caller's or empty; ~/.kube/config is unchanged"
 
@@ -398,8 +424,8 @@ passed h "a different id at teardown: no kind delete, rc ${RC}, the id named"
 # (i) the Kata VM does not boot
 run_case i "kata-boot-fail"
 want_rc 3 "(i)"; want_result KATA-UNAVAILABLE "(i)"
-[[ "$(awk -F'\t' '$1 == "make" && $2 ~ /test-conformance-k8s/' "${c}/log" | wc -l)" == 1 ]] || fail "(i): the suite did not run exactly once"
-[[ -z "$(awk -F'\t' '$1 == "make" && $2 ~ /test-conformance-k8s/ && $12 != "CLASS=CC2"' "${c}/log")" ]] || fail "(i): the suite ran at another class than CC2"
+[[ "$(awk -F'\t' '$1 == "go" && $2 ~ /^bash scripts\/test-report.sh conformance-k8s/' "${c}/log" | wc -l)" == 1 ]] || fail "(i): the suite did not run exactly once"
+[[ -z "$(awk -F'\t' '$1 == "go" && $2 ~ /^bash scripts\/test-report.sh conformance-k8s/ && $12 != "CLASS=CC2"' "${c}/log")" ]] || fail "(i): the suite ran at another class than CC2"
 [[ -z "$(awk -F'\t' '$1 == "go" && $2 ~ /TestConformanceK8sKata/' "${c}/log")" ]] || fail "(i): the Kata case ran"
 passed i "the Kata VM does not boot: rc 3, KATA-UNAVAILABLE, the suite ran once at CC2 and never at CC3"
 
@@ -407,7 +433,7 @@ passed i "the Kata VM does not boot: rc 3, KATA-UNAVAILABLE, the suite ran once 
 EXTRA=(WARDYN_PROXY_IMAGE=evil/proxy:x WARDYN_TEST_K8S_AGENT_IMAGE=evil/agent:x WARDYN_K8S_NAMESPACE=evil WARDYN_TEST_K8S_ISOLATED_NODE=evil-node)
 run_case j ""
 want_rc 0 "(j)"
-runs="$(awk -F'\t' '($1 == "make" && $2 ~ /test-conformance-k8s/) || ($1 == "go" && $2 ~ / -json /)' "${c}/log")"
+runs="$(awk -F'\t' '($1 == "go" && $2 ~ /^bash scripts\/test-report.sh conformance-k8s/) || ($1 == "go" && $2 ~ / -json /)' "${c}/log")"
 [[ "$(wc -l <<<"${runs}")" == 5 ]] || fail "(j): expected 5 pass invocations (CC2: suite, move; CC3: suite, move, kata), got $(wc -l <<<"${runs}")"
 bad="$(awk -F'\t' -v p="PROXY=wardyn/wardyn-proxy:qual-${SHA12}" -v n="NS=wardyn-conformance" -v conf="AGENT=wardyn/conformance-agent:qual-${SHA12}" -v cc="AGENT=wardyn/agent-claude-code:qual-${SHA12}" \
   '{ want = ($2 ~ /TestMoveState_K8sExportImport/) ? cc : conf; if ($9 != p || $11 != n || $10 != want) print }' <<<"${runs}")"
@@ -466,7 +492,7 @@ started=${SECONDS}
 run_case o2 "mem-drop-compile"
 ((SECONDS - started < 25)) || fail "(o2): the run took $((SECONDS - started)) s: the watchdog did not kill the compile"
 want_rc 1 "(o2)"; want_result ABORTED-MEMORY "(o2)"
-[[ -z "$(awk -F'\t' '($1 == "kind" && $2 ~ /^(create|delete)/) || $1 == "make" || ($1 == "docker" && $2 ~ /^build/)' "${c}/log")" ]] || fail "(o2): a step after the abort started"
+[[ -z "$(awk -F'\t' '($1 == "kind" && $2 ~ /^(create|delete)/) || ($1 == "go" && $2 ~ /^(bash|go build)/) || ($1 == "docker" && $2 ~ /^build/)' "${c}/log")" ]] || fail "(o2): a step after the abort started"
 passed o2 "memory below the floor during the compile: the compile is killed, ABORTED-MEMORY, and no cluster is made"
 
 # (p) a signal kills the running pass, then tears down; (p2) the same during the cluster create
@@ -476,7 +502,7 @@ bg_signal() { # <dir> <scenarios> [signal]: starts the script, waits for the fak
   printf 'MemAvailable: 20971520 kB\n' >"${c}/meminfo"; printf '0.50 0.40 0.30 1/100 123\n' >"${c}/loadavg"
   (cd "${c}/repo" && exec env HOME="${HOME_T}" TMPDIR="${c}/tmp" PATH="${BIN}:/usr/local/bin:/usr/bin:/bin" FAKE_DIR="${c}" FAKE_SCEN="${scen}" FAKE_NAME="${NAME}" FAKE_SHA12="${SHA12}" \
     FAKE_CONTROLLER_IMAGE="${CONTROLLER_IMAGE}" FAKE_KATA_DIGEST="${KATA_DIGEST}" QUAL_EVIDENCE_DIR="${c}/evidence" \
-    QUAL_MEMINFO="${c}/meminfo" QUAL_LOADAVG="${c}/loadavg" QUAL_DEVICES="/dev/null /dev/zero /dev/full" QUAL_KILL_GRACE=3 \
+    QUAL_MEMINFO="${c}/meminfo" QUAL_LOADAVG="${c}/loadavg" QUAL_DEVICES="/dev/null /dev/zero /dev/full" QUAL_KILL_GRACE=3 QUAL_SOCK_STAT="${c}/meminfo" \
     QUAL_POLL_SECS=1 QUAL_POD_WAIT=2 QUAL_WATCH_SECS=1 DOCKER_HOST=unix:///nonexistent-qual.sock WARDYN_TEST_AGENT_SANDBOX_QUAL=1 \
     bash scripts/kind-agent-sandbox-qual.sh >"${c}/out" 2>"${c}/err") &
   pid=$!
@@ -528,7 +554,7 @@ want_rc 75 "(u2)"; want_no_log '^(docker|kind|kubectl)$' "(u2)"
 PRE_EVIDENCE=1
 run_case u3 ""
 want_rc 2 "(u3)"; want_result PASS "(u3)"
-[[ -z "$(awk -F'\t' '($1 == "kind" && $2 ~ /^create/) || $1 == "make" || $1 == "go"' "${c}/log")" ]] || fail "(u3): a step ran in a used bundle dir"
+[[ -z "$(awk -F'\t' '($1 == "kind" && $2 ~ /^create/) || $1 == "make" || ($1 == "go" && $2 !~ /^go (version|install)/)' "${c}/log")" ]] || fail "(u3): a step ran in a used bundle dir"
 passed u "a failing kind get, an empty load field, and a non-empty bundle dir each refuse before anything is made"
 
 # (w) a Kata version that cannot be read fails the run; (x) a containerd major with no known table is refused
@@ -553,7 +579,7 @@ passed z "two of the four policies created: FAIL naming the missing policy"
 # (aa) the chart render happens before anything is made, so a refused render costs nothing
 run_case aa "helm-render-fails"
 want_rc 2 "(aa)"
-[[ -z "$(awk -F'\t' '($1 == "kind" && $2 ~ /^(create|delete)/) || $1 == "make" || $1 == "go" || ($1 == "docker" && $2 ~ /^build/)' "${c}/log")" ]] || fail "(aa): a compile, build or cluster step ran before the render failed"
+[[ -z "$(awk -F'\t' '($1 == "kind" && $2 ~ /^(create|delete)/) || $1 == "make" || ($1 == "go" && $2 !~ /^go (version|install)/) || ($1 == "docker" && $2 ~ /^build/)' "${c}/log")" ]] || fail "(aa): a compile, build or cluster step ran before the render failed"
 grep -q 'helm template of the policies failed' "${c}/err" || fail "(aa): the refusal does not name the render"
 passed aa "a failing chart render: rc 2 before any compile, build or cluster"
 
@@ -578,7 +604,7 @@ r="$(STATE="${T}/kt" bash -c 'printf "%s\n" 4242 >"${STATE}/pgid"; kill() { echo
 passed ad "kill_tracked signals a pgid above 1 and nothing else (0, 1, -5, text, empty, two numbers)"
 
 # (v) the suite pass carries -count=1
-suite="$(awk -F'\t' '$1 == "make" && $2 ~ /test-conformance-k8s/' "${T}/base/log")"
+suite="$(awk -F'\t' '$1 == "go" && $2 ~ /^bash scripts\/test-report.sh conformance-k8s/' "${T}/base/log")"
 [[ -n "${suite}" && -z "$(awk -F'\t' '$16 !~ /-count=1/' <<<"${suite}")" ]] || fail "(v): a suite pass lacks -count=1 in GOFLAGS"
 passed v "the suite passes run with -count=1"
 
@@ -643,36 +669,63 @@ mut; { echo "WARNING: version difference"; cat "${T}/mut/versions/kubectl-versio
 ! bundle_formats "${T}/mut" "${SHA}" "${TREE_T}" >/dev/null || fail "format: a stderr warning inside kubectl-version.json was accepted"
 passed formats "the bundle satisfies the release evidence readers, and each of the old shapes is a miss"
 
-# ── the tools run in containers: helm, kind, the go build of kind, and python for the JSON ──
+# ── the tools run in containers: helm, go, kind, and python for the JSON ──
 SOCK=unix:///run/wardyn-docker.sock
 HELM_IMG="alpine/helm:3.17.2@sha256:b80eb190fca14707e94a5090235a3f1bf2f206f26761f2890d16a1e570386236"
 GO_IMG="golang@sha256:fa3d596898d9f126af7c01d14ee7597bab3f39cccf392ef36b69fe77cd681f18"
 CLI_IMG="docker:28.5.2-cli@sha256:625d9431a9f54c5a2bc90f24f0e1c3d55b1349fd857dd85035f98c2c9acbdd4d"
+UG="$(id -u):$(id -g)"
 
-# (ha) each helm call has the network its kind of work needs: none for a local render, the kind network for the
-# cluster, and the default bridge only for the one pull of the chart
+# runs_of <image>: the docker run lines of an image, one per line
+runs_of() { awk -F'\t' -v i="$1" '$1 == "docker" && index($2, i) && $2 ~ / run / { print $2 }' "${c}/log"; }
+# every_run_has <what> <image> <flag>...: each docker run of the image carries every flag, as a whole word group
+every_run_has() {
+  local what=$1 img=$2 line f n=0; shift 2
+  while IFS= read -r line; do
+    n=$((n + 1))
+    for f in "$@"; do [[ " ${line} " == *" ${f} "* ]] || fail "${what}: a run of ${img##*/} lacks '${f}': ${line:0:400}"; done
+  done < <(runs_of "${img}")
+  ((n > 0)) || fail "${what}: no docker run of ${img##*/}"
+}
+# no_run_has <what> <image> <regex>: no docker run of the image matches
+no_run_has() { ! grep -qE -- "$3" <<<"$(runs_of "$2")" || fail "$1: a run of ${2##*/} matches $3"; }
+# vols_are <what> <tool> <regex of the call> <network> <mount>...: every logged call matching has exactly these mounts, no more
+vols_are() {
+  local what=$1 tool=$2 re=$3 net=$4 line got want n=0; shift 4
+  want="$(printf '%s\n' "$@" | sort)"
+  while IFS=$'\t' read -r gnet vol; do
+    n=$((n + 1))
+    got="$(tr ' ' '\n' <<<"${vol#VOL=}" | sort)"
+    [[ "${got}" == "${want}" ]] || { printf 'want:\n%s\ngot:\n%s\n' "${want}" "${got}" >&2; fail "${what}: the mounts are not exactly the expected set"; }
+    [[ "${gnet}" == "NET=${net}" ]] || fail "${what}: the network is ${gnet}, wanted NET=${net}"
+  done < <(awk -F'\t' -v t="${tool}" -v re="${re}" '$1 == t && $2 ~ re { print $18 "\t" $19 }' "${c}/log")
+  ((n > 0)) || fail "${what}: no ${tool} call matches ${re}"
+}
+
+# (ha) every helm call has the network and the mounts its own work needs, exactly: no kubeconfig reaches the chart
+# download, no worktree reaches a call that does not render the chart, and nothing is writable but <state>/helm
+# (and the download directory for the pull)
 run_case ha ""
 want_rc 0 "(ha)"
 state="$(state_of)"; repo="${c}/repo"
-helm_col() { awk -F'\t' -v re="$1" -v col="$2" '$1 == "helm" && $2 ~ re { print $col }' "${c}/log"; }
-[[ "$(helm_col '^version ' 18)" == NET=none ]] || fail "(ha): helm version is not on --network none"
-[[ "$(helm_col '^template ' 18)" == NET=none ]] || fail "(ha): helm template is not on --network none"
-[[ "$(helm_col '^pull ' 18)" == NET=bridge ]] || fail "(ha): helm pull is not the one call on the default bridge"
-[[ "$(helm_col ' (install|get|list) ' 18 | sort -u)" == NET=kind && "$(helm_col ' (install|get|list) ' 18 | wc -l)" -ge 3 ]] || fail "(ha): install, get and list are not all on the kind network"
-[[ -z "$(awk -F'\t' '$1 == "helm" && $18 !~ /^NET=(none|kind|bridge)$/' "${c}/log")" ]] || fail "(ha): a helm call has no network"
-[[ -z "$(awk -F'\t' '$1 == "helm" && $18 == "NET=bridge" && $2 !~ /^pull /' "${c}/log")" ]] || fail "(ha): a helm call other than pull has egress"
-[[ "$(helm_col '^pull ' 2)" == *"--version 3.32.0 "* ]] || fail "(ha): the pull is not pinned to the kata version"
-grep -qF "${repo}:${repo}:ro" <<<"$(helm_col '^template ' 19)" || fail "(ha): the worktree is not mounted read-only for helm template"
-[[ -z "$(awk -F'\t' -v r="${repo}" '$1 == "helm" && $2 !~ /^template / && index($19, r)' "${c}/log")" ]] || fail "(ha): the worktree is mounted into a call that does not render the chart"
-grep -qF "${state}/dl:${state}/dl" <<<"$(helm_col '^pull ' 19)" || fail "(ha): the pull has no writable download directory"
-[[ -z "$(awk -F'\t' '$1 == "helm" && $2 !~ /^pull / && index($19, "/dl:")' "${c}/log")" ]] || fail "(ha): a call other than pull can write the download directory"
-[[ -z "$(awk -F'\t' -v s="${state}:${state}:ro" '$1 == "helm" && index($19, s) == 0' "${c}/log")" ]] || fail "(ha): the state directory is not mounted read-only into every helm call"
-[[ -z "$(awk -F'\t' -v k="--kubeconfig ${state}/helm.kubeconfig " '$1 == "helm" && $18 == "NET=kind" && index($2, k) != 1' "${c}/log")" ]] || fail "(ha): a call to the cluster does not carry the run's internal kubeconfig"
+H_="${state}/helm:${state}/helm" KC_="${state}/helm.kubeconfig:${state}/helm.kubeconfig:ro"
+vols_are "(ha) helm version" helm '^version ' none "${H_}"
+vols_are "(ha) helm template" helm '^template ' none "${H_}" "${repo}/deploy/helm/wardyn:${repo}/deploy/helm/wardyn:ro"
+vols_are "(ha) helm pull" helm '^pull ' bridge "${H_}" "${state}/chart:${state}/chart"
+vols_are "(ha) helm install" helm ' install ' kind "${H_}" "${KC_}" "${state}/chart:${state}/chart:ro" "${state}/kata-values.yaml:${state}/kata-values.yaml:ro"
+vols_are "(ha) helm get" helm ' get ' kind "${H_}" "${KC_}"
+vols_are "(ha) helm list" helm ' list ' kind "${H_}" "${KC_}"
+[[ "$(awk -F'\t' '$1 == "helm"' "${c}/log" | wc -l)" == 6 ]] || fail "(ha): expected 6 helm calls, got $(awk -F'\t' '$1 == "helm"' "${c}/log" | wc -l)"
+[[ "$(awk -F'\t' '$1 == "helm" && $18 == "NET=bridge" && $2 !~ /^pull /' "${c}/log" | wc -l)" == 0 ]] || fail "(ha): a helm call other than pull has egress"
+[[ "$(awk -F'\t' '$1 == "helm" && $2 ~ /^pull /' "${c}/log" | grep -c -- '--version 3.32.0 ')" == 1 ]] || fail "(ha): the pull is not pinned to the kata version"
+[[ -z "$(awk -F'\t' '$1 == "helm" && $18 == "NET=kind" && index($2, "--kubeconfig '"${state}"'/helm.kubeconfig ") != 1' "${c}/log")" ]] || fail "(ha): a call to the cluster does not carry the run's internal kubeconfig"
 [[ -z "$(awk -F'\t' '$1 == "helm" && $18 != "NET=kind" && $2 ~ /--kubeconfig/' "${c}/log")" ]] || fail "(ha): a local call carries a kubeconfig"
-# every docker run of helm: the daemon pinned, the image pinned by digest and never pulled
-[[ "$(awk -F'\t' -v i="${HELM_IMG}" '$1 == "docker" && index($2, i) && $2 ~ / run / { n++ } END { print n + 0 }' "${c}/log")" -ge 6 ]] || fail "(ha): too few docker runs of the pinned helm image"
-[[ -z "$(awk -F'\t' -v i="${HELM_IMG}" -v s="-H ${SOCK} run " '$1 == "docker" && index($2, i) && $2 ~ / run / && (index($2, s) != 1 || index($2, "--pull=never") == 0)' "${c}/log")" ]] || fail "(ha): a helm container is not run on the pinned daemon with --pull=never"
-passed ha "helm: version and template on no network, install/get/list on the kind network only, the one pull on the bridge, all from the pinned image"
+[[ -z "$(awk -F'\t' '$1 == "helm" && $3 != "KC="' "${c}/log")" ]] || fail "(ha): a helm container got a KUBECONFIG in its environment"
+[[ -z "$(awk -F'\t' '$1 == "helm" && $17 != "DH="' "${c}/log")" ]] || fail "(ha): a helm container got a DOCKER_HOST (no daemon reaches it)"
+# the image, the daemon, the root, the user, the temp: the same on every helm run
+every_run_has "(ha)" "${HELM_IMG}" "-H ${SOCK} run" --rm --pull=never --read-only "--tmpfs /tmp" "--user ${UG}"
+[[ "$(runs_of "${HELM_IMG}" | wc -l)" == 6 ]] || fail "(ha): expected 6 docker runs of the helm image"
+passed ha "helm: each call has exactly its own mounts and network (the pull has no kubeconfig and no worktree), read-only root, the caller's user"
 
 # (hb) a tool image that is not on the daemon refuses before anything is made, and is never pulled
 for sc in no-helm-image no-go-image; do
@@ -681,7 +734,11 @@ for sc in no-helm-image no-go-image; do
   grep -q 'is not on the docker daemon at .*never pulls it' "${c}/err" || fail "(hb ${sc}): the refusal does not say the image is absent: $(head -n3 "${c}/err")"
   [[ -z "$(awk -F'\t' '($1 == "docker" && ($2 ~ /(^| )run / || $2 ~ /^(-H [^ ]+ )?pull/)) || $1 == "kind" || $1 == "helm"' "${c}/log")" ]] || fail "(hb ${sc}): a container ran or an image was pulled"
 done
-passed hb "an absent helm or go image: rc 2, the message says it is never pulled, no container runs"
+run_case hb-node "no-node-image"
+want_rc 2 "(hb node)"
+grep -q "kindest/node.* is not on the docker daemon at .*never pulls it" "${c}/err" || fail "(hb node): the refusal does not name the node image: $(head -n3 "${c}/err")"
+[[ -z "$(awk -F'\t' '($1 == "kind" && $2 ~ /^create/) || ($1 == "docker" && $2 ~ /(^| )pull .*kindest/)' "${c}/log")" ]] || fail "(hb node): a cluster was made or the node image pulled"
+passed hb "an absent helm, go or node image: rc 2, the message says it is never pulled, no cluster"
 
 # (hc) the docker CLI image kind needs is pulled by digest when absent; a failed pull refuses
 run_case hc1 "cli-image-absent"
@@ -691,30 +748,29 @@ run_case hc2 "cli-image-absent cli-pull-fails"
 want_rc 2 "(hc2)"; want_no_log '^kind$' "(hc2)"
 passed hc "an absent kind CLI image is pulled by digest; a failed pull refuses"
 
-# (hd) the one daemon: whatever DOCKER_HOST the caller had, every docker, kind and helm call carries the pinned one
+# (hd) the one daemon: whatever DOCKER_HOST the caller had, every docker call carries the pinned one; no container but kind's
+# gets any, and kind's reaches only the mounted socket
 run_case hd ""
 want_rc 0 "(hd)"
-[[ -z "$(awk -F'\t' '($1 == "docker" || $1 == "helm") && $17 != "DH=unix:///run/wardyn-docker.sock"' "${c}/log")" ]] || fail "(hd): a docker or helm call did not carry DOCKER_HOST=${SOCK}"
-# kind runs inside a container whose only daemon is that socket, mounted at the default path (checked in (he))
+[[ -z "$(awk -F'\t' '$1 == "docker" && $17 != "DH=unix:///run/wardyn-docker.sock"' "${c}/log")" ]] || fail "(hd): a docker call did not carry DOCKER_HOST=${SOCK}"
+[[ -z "$(awk -F'\t' '($1 == "helm" || $1 == "go") && $17 != "DH="' "${c}/log")" ]] || fail "(hd): a helm or go container got a DOCKER_HOST"
 [[ -z "$(awk -F'\t' '$1 == "kind" && $17 != "DH=unix:///var/run/docker.sock"' "${c}/log")" ]] || fail "(hd): a kind call does not reach the daemon through the mounted socket"
 [[ "$(awk -F'\t' '$1 == "kind"' "${c}/log" | wc -l)" -ge 5 ]] || fail "(hd): too few kind calls were logged"
-passed hd "DOCKER_HOST is the wardyn socket for every docker and helm call, over the caller's nonexistent one; kind reaches only that socket"
+passed hd "DOCKER_HOST is the wardyn socket for every docker call, over the caller's nonexistent one; helm and go containers get none; kind reaches only the mounted socket"
 
-# (he) kind: built once in the go image (the only egress of the build), then run from a docker CLI image with no network
-state="$(state_of)"
-build="$(awk -F'\t' -v i="${GO_IMG}" '$1 == "docker" && index($2, i) && $2 ~ / run /' "${c}/log")"
-[[ "$(wc -l <<<"${build}")" == 1 ]] || fail "(he): the go image did not run exactly once"
-for want in "--network bridge" "--pull=never" "--read-only" "-v ${state}:${state} " "GOBIN=${state}/bin" "CGO_ENABLED=0" "go install sigs.k8s.io/kind@v0.23.0"; do
-  [[ "${build}" == *"${want}"* ]] || fail "(he): the kind build lacks '${want}': ${build}"
+# (he) kind: built once in the go runner (the only network use of the build), then run from a docker CLI image with no network
+state="$(state_of)"; repo="${c}/repo"; sockgid="$(stat -c %g "${c}/meminfo")"; G_="${state}/go:${state}/go"
+vols_are "(he) kind build" go '^go install sigs.k8s.io/kind@v0.23.0$' bridge "${G_}" "${state}/bin:${state}/bin"
+[[ "$(awk -F'\t' '$1 == "go" && $2 ~ /^go install /' "${c}/log" | wc -l)" == 1 ]] || fail "(he): kind was not built exactly once"
+every_run_has "(he) kind runs" "${CLI_IMG}" "-H ${SOCK} run" --rm --pull=never --read-only --network none "--user ${UG}" "--group-add ${sockgid}" "--entrypoint ${state}/bin/kind"
+# the kind runs mount exactly the daemon's socket and the state directory
+for l in $(seq "$(runs_of "${CLI_IMG}" | wc -l)"); do
+  line="$(runs_of "${CLI_IMG}" | sed -n "${l}p")"
+  got="$(grep -oE -- ' -v [^ ]+' <<<"${line}" | sed 's/^ -v //' | sort)"
+  want="$(printf '%s\n' "/run/wardyn-docker.sock:/var/run/docker.sock" "${state}:${state}" | sort)"
+  [[ "${got}" == "${want}" ]] || fail "(he): a kind run's mounts are not exactly the socket and the state directory: ${got}"
 done
-[[ "$(grep -o ' -v ' <<<"${build}" | wc -l)" == 1 ]] || fail "(he): the kind build mounts more than the state directory"
-kruns="$(awk -F'\t' -v i="${CLI_IMG}" '$1 == "docker" && index($2, i) && $2 ~ / run /' "${c}/log")"
-[[ "$(wc -l <<<"${kruns}")" -ge 6 ]] || fail "(he): too few runs of the kind CLI image"
-while IFS= read -r l; do
-  for want in "--network none" "--pull=never" "-v /run/wardyn-docker.sock:/var/run/docker.sock" "--entrypoint ${state}/bin/kind" "-v ${state}:${state} "; do
-    [[ "${l}" == *"${want}"* ]] || fail "(he): a kind run lacks '${want}': ${l}"
-  done
-done <<<"${kruns}"
+[[ "$(runs_of "${CLI_IMG}" | wc -l)" -ge 6 ]] || fail "(he): too few runs of the kind CLI image"
 grep -qE -- "--image kindest/node:v1.30.0@sha256:[0-9a-f]{64} --config ${state}/kind.yaml --kubeconfig ${state}/admin.kubeconfig " <<<"$(awk -F'\t' '$1 == "kind" && $2 ~ /^create cluster /' "${c}/log")" || fail "(he): kind create does not pass the pinned node image and the run's own kubeconfig"
 [[ "$(awk -F'\t' '$1 == "kind" && $2 ~ /^get kubeconfig --internal --name /' "${c}/log" | wc -l)" == 1 ]] || fail "(he): the internal kubeconfig was not read once"
 [[ "$(awk -F'\t' '$1 == "kind" && $2 ~ /^version/' "${c}/log" | wc -l)" -ge 2 ]] || fail "(he): kind version was not read before and after"
@@ -723,7 +779,98 @@ want_rc 2 "(he2)"; grep -q "internal kubeconfig's server is not" "${c}/err" || f
 run_case he3 "kind-build-fails"
 want_rc 2 "(he3)"; grep -q 'cannot build kind v0.23.0' "${c}/err" || fail "(he3): the refusal does not name the build"
 [[ -z "$(awk -F'\t' '$1 == "kind" || ($1 == "docker" && $2 ~ /^build/)' "${c}/log")" ]] || fail "(he3): a step ran after the failed kind build"
-passed he "kind: pinned go image and release, one mount, egress for the build only; every kind call in the CLI image, no network, the pinned node image"
+passed he "kind: built once in the go runner, one extra mount; every kind run has a read-only root, the caller's user, the socket's group and exactly the socket and state mounts, no network"
+
+# (hg) every go command runs in the pinned go image, never from the host: the host go is a fake that logs a
+# violation (and refuses -tags k8s, as the box's shim does); each go container has exactly its mounts
+run_case hg ""
+want_rc 0 "(hg)"
+state="$(state_of)"; repo="${c}/repo"; G_="${state}/go:${state}/go"; R_="${repo}:${repo}:ro"
+[[ "$(awk -F'\t' '$1 == "go"' "${c}/log" | wc -l)" == "$(runs_of "${GO_IMG}" | wc -l)" ]] || fail "(hg): a go call was not a run of the pinned go image"
+[[ "$(awk -F'\t' '$1 == "go"' "${c}/log" | wc -l)" -ge 9 ]] || fail "(hg): too few go calls"
+every_run_has "(hg)" "${GO_IMG}" "-H ${SOCK} run" --rm --pull=never --read-only "--user ${UG}" "-e GOTOOLCHAIN=local" "-e GOFLAGS=-modcacherw"
+no_run_has "(hg)" "${GO_IMG}" '-v [^ ]*docker\.sock|--group-add|--privileged|--network host'
+vols_are "(hg) go version" go '^go version$' none "${G_}"
+vols_are "(hg) compile" go '^go test -tags k8s -count=1 -timeout ' bridge "${G_}" "${R_}"
+vols_are "(hg) wardyn-rec build" go '^go build ' bridge "${G_}" "${R_}" "${state}/rec:${state}/rec"
+T_="${state}/go/reports:${repo}/test/reports" S_="${state}/wardynd.kubeconfig:${state}/wardynd.kubeconfig:ro"
+vols_are "(hg) suite" go '^bash scripts/test-report.sh conformance-k8s ' kind "${G_}" "${R_}" "${T_}" "${S_}"
+vols_are "(hg) move and kata" go ' -json ' kind "${G_}" "${R_}" "${T_}" "${S_}"
+[[ "$(awk -F'\t' '$1 == "go" && $2 ~ /^(bash|go test .* -json )/' "${c}/log" | wc -l)" == 5 ]] || fail "(hg): expected 5 test runs"
+[[ -z "$(awk -F'\t' '$1 == "go" && $2 ~ /^go test .* -tags k8s / && $2 !~ / -run \^\$ / && $2 !~ / -json /' "${c}/log")" ]] || fail "(hg): a go test of another shape"
+[[ -z "$(awk -F'\t' '$1 == "go" && $3 != "KC=" && $3 != "KC='"${state}"'/wardynd.kubeconfig"' "${c}/log")" ]] || fail "(hg): a go container has another kubeconfig than the suite's"
+# the module download is on the default bridge; the kind network is the cluster's
+[[ -z "$(awk -F'\t' '$1 == "go" && $2 ~ /^(go install|go build|go test .* -run \^\$ )/ && $18 != "NET=bridge"' "${c}/log")" ]] || fail "(hg): a build is not on the default bridge"
+# the script's own text: no go command of the host (the continuation lines of a go_cmd call are its arguments)
+code="$(grep -vE '^[[:space:]]*#' "${ROOT}/scripts/kind-agent-sandbox-qual.sh" | sed -E 's/[[:space:]]#[[:space:]].*$//' | awk 'prev ~ /\\$/ { prev = $0; next } { print; prev = $0 }')"
+[[ "$(grep -cE '(^|[;&|(]|\$\()[[:space:]]*(go|make)[[:space:]]' <<<"${code}")" == 0 ]] || fail "(hg) the script runs go or make bare: $(grep -E '(^|[;&|(]|\$\()[[:space:]]*(go|make)[[:space:]]' <<<"${code}" | head -n1)"
+[[ "$(grep -cE 'for need in .*\b(go|make|helm|kind|jq)\b' <<<"${code}")" == 0 ]] || fail "(hg) the host PATH loop still names go, make, helm, kind or jq"
+passed hg "every go command runs in the pinned go image with exactly its mounts; the host go is never called; the PATH loop no longer names go"
+
+# (hh) the go runner is checked before anything is pulled, built or made; a runner that does not start refuses by name
+run_case hh "go-runner-broken"
+want_rc 2 "(hh)"
+grep -q "the go runner (the container image ${GO_IMG}) cannot run 'go version'" "${c}/err" || fail "(hh): the refusal does not name the go runner image: $(head -n3 "${c}/err")"
+[[ -z "$(awk -F'\t' '$1 == "kind" || $1 == "helm" || ($1 == "docker" && ($2 ~ /(^| )pull / || $2 ~ /(^| )build / || ($2 ~ / run / && index($2, "'"${GO_IMG}"'") == 0)))' "${c}/log")" ]] || fail "(hh): something was pulled, built or made before the go runner was checked"
+[[ ! -e "${c}/evidence/RESULT" ]] || fail "(hh): a bundle was begun"
+passed hh "a go runner that cannot run go version: rc 2 naming the image, before any pull, build or cluster"
+
+# (hi) helm pull: Helm prints Pulled and Digest on stderr. Exactly one Digest line, the pinned one, and the pull's own
+# exit status; a refusal keeps the stderr in the bundle and names it, and nothing is installed
+for sc in pull-no-digest pull-digest-mismatch pull-two-digests pull-fails; do
+  run_case "hi-${sc}" "${sc}"
+  want_rc 2 "(hi ${sc})"
+  [[ -s "${c}/evidence/helm-pull.err" ]] || fail "(hi ${sc}): the pull's stderr is not in the bundle"
+  grep -qF "${c}/evidence/helm-pull.err" "${c}/err" || fail "(hi ${sc}): the refusal does not name the kept stderr: $(tail -n2 "${c}/err")"
+  [[ -z "$(awk -F'\t' '$1 == "helm" && $2 ~ / install /' "${c}/log")" ]] || fail "(hi ${sc}): helm install ran after a refused pull"
+done
+run_case hi-n "pull-no-digest"; grep -q 'printed 0 Digest lines' "${c}/err" || fail "(hi): no digest line is not named"
+run_case hi-m "pull-digest-mismatch"; grep -q 'is not the pinned digest' "${c}/err" || fail "(hi): a mismatching digest is not named"
+run_case hi-t "pull-two-digests"; grep -q 'printed 2 Digest lines, not one' "${c}/err" || fail "(hi): two digest lines are not named"
+run_case hi-ok ""; [[ ! -e "${c}/evidence/helm-pull.err" ]] || fail "(hi): a good pull left diagnostics in the bundle"
+passed hi "the pull's stderr digest: none, a wrong one, two, or a failed pull each refuse (rc 2) with the stderr kept in the bundle and no install"
+
+# (hj) the API server's address and port are chosen on the host and written into kind.yaml (kind has no network to test a port)
+run_case hj ""
+want_rc 0 "(hj)"
+seen="${c}/kind.yaml.seen"
+[[ -s "${seen}" ]] || fail "(hj): the fake kind saw no config"
+grep -qx '  apiServerAddress: 127.0.0.1' "${seen}" || fail "(hj): kind.yaml has no apiServerAddress 127.0.0.1"
+grep -qE '^  apiServerPort: [0-9]+$' "${seen}" || fail "(hj): kind.yaml has no numeric apiServerPort"
+port="$(sed -n 's/^  apiServerPort: //p' "${seen}")"; ((port > 1023 && port < 65536)) || fail "(hj): the port ${port} is not an unprivileged port"
+grep -qx '  disableDefaultCNI: true' "${seen}" || fail "(hj): the config lost disableDefaultCNI"
+passed hj "kind.yaml carries apiServerAddress 127.0.0.1 and a host-picked apiServerPort"
+
+# (hk) every runner container is found by its own --cidfile (never a name); a stale file is removed before each run;
+# a step killed mid-run is docker-killed by that id
+run_case hk ""
+want_rc 0 "(hk)"
+state="$(state_of)"
+no_run_has "(hk)" "${GO_IMG}" ' --name |-runner'
+no_run_has "(hk)" "${CLI_IMG}" '-runner'
+every_run_has "(hk)" "${GO_IMG}" "--cidfile ${state}/run.cid"
+every_run_has "(hk)" "${CLI_IMG}" "--cidfile ${state}/run.cid"
+[[ "$(wc -l <"${c}/cids")" -ge 12 ]] || fail "(hk): the fake wrote too few container ids: a stale cid file must have been refused"
+for sc in p p2; do
+  [[ -s "${T}/${sc}/killed" && -s "${T}/${sc}/marker.cid" ]] || fail "(hk ${sc}): no container was killed by id"
+  [[ "$(tail -n1 "${T}/${sc}/killed")" == "$(cat "${T}/${sc}/marker.cid")" ]] || fail "(hk ${sc}): the killed id is not the interrupted step's own container"
+done
+passed hk "runner containers carry --cidfile and no name; a killed step's container is docker-killed by its own id"
+
+# (hl) the socket's group is read or the run refuses (never group 0 by default)
+EXTRA=(QUAL_SOCK_STAT=/nonexistent/qual-sock)
+run_case hl ""
+want_rc 2 "(hl)"; grep -q 'cannot read the group of /nonexistent/qual-sock' "${c}/err" || fail "(hl): the refusal does not name the socket: $(head -n2 "${c}/err")"
+[[ -z "$(awk -F'\t' '$1 == "kind" || ($1 == "docker" && $2 ~ / run /)' "${c}/log")" ]] || fail "(hl): a container ran with no group read"
+passed hl "an unreadable socket group refuses, with no container started"
+
+# (hm) the hand-delete hint names the daemon and the labelled containers, not a kind on PATH
+run_case hm "kind-has-name"
+want_rc 2 "(hm)"
+grep -q 'docker rm -f \$(docker ps -aq --filter label=io.x-k8s.kind.cluster=' "${c}/err" || fail "(hm): the hint is not the docker form: $(tail -n2 "${c}/err")"
+! grep -q 'kind delete' "${c}/err" || fail "(hm): the hint still tells a person to run kind"
+grep -q 'DOCKER_HOST=unix:///run/wardyn-docker.sock' "${c}/err" || fail "(hm): the hint does not name the daemon"
+passed hm "the manual cleanup hint is docker rm -f of the cluster's labelled containers on the wardyn socket"
 
 # (hf) the JSON the script reads: each former jq program's fixture through its python form, against the output
 # jq gave (recorded here as literals, not produced by running jq)
@@ -776,6 +923,7 @@ kc_want='{
   "current-context": "x"
 }'
 same "suite kubeconfig" "${kc_want}"$'\n' "${kc_in}" j_suite_kubeconfig tok
+same "suite kubeconfig, server replaced" "${kc_want/https:\/\/127.0.0.1:34567/https://kind-control-plane:6443}"$'\n' "${kc_in}" j_suite_kubeconfig tok https://kind-control-plane:6443
 ev_in='{"items":[{"involvedObject":{"name":"other"},"reason":"Failed","message":"not this pod"},{"involvedObject":{"name":"qual-kata-proof"},"reason":"Pulled","message":"not a failure"},{"involvedObject":{"name":"qual-kata-proof"},"reason":"Failed","message":"boot failed: qemu"},{"involvedObject":{"name":"qual-kata-proof"},"reason":"FailedCreatePodSandBox"}]}'
 same "kata events" $'boot failed: qemu\nnull\n' "${ev_in}" j_kata_events
 nodes_in='{"items":[{"metadata":{"name":"n1","labels":{"a":"b"}},"spec":{"taints":[{"key":"k","effect":"NoSchedule"}]},"status":{"nodeInfo":{"kernelVersion":"6.6"}}},{"metadata":{"name":"n2"},"spec":{},"status":{}}]}'

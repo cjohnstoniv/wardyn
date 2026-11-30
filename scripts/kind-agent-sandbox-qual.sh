@@ -15,10 +15,11 @@
 # context and is checked against the cluster it made. Objects are made with `kubectl create` only; an
 # object that already exists refuses the run.
 #
-# Tools. helm, kind and the go build of kind run in containers from images pinned by digest, on the one docker
-# daemon at /run/wardyn-docker.sock (this script sets DOCKER_HOST to it, whatever the caller had): nothing runs
-# from ~/.local/bin. JSON is read with /usr/bin/python3 (standard library only), not jq. `go` is still the one on
-# PATH: the caller first puts the directory of its go shim first on PATH.
+# Tools. helm, kind and every go command (the test compiles, the move and Kata cases, the suite, the kind build, the
+# wardyn-rec build) run in containers from images pinned by digest, on the one docker daemon at
+# /run/wardyn-docker.sock (this script sets DOCKER_HOST to it, whatever the caller had). No go, helm, kind or jq is
+# run from PATH or from ~/.local/bin, and the script needs no go on the host. JSON is read with /usr/bin/python3
+# (standard library only). Each container gets only the mounts its call needs (see helm_run and go_cmd).
 #
 # Exit codes: 0 PASS (outcome A); 1 FAIL or ABORTED-MEMORY; 2 refusal or setup error; 3 KATA-UNAVAILABLE
 # (outcome B: the Kata VM does not boot here; the CC2 pass is kept); 75 memory or load not available, nothing
@@ -26,7 +27,8 @@
 #
 # Inputs, all optional: QUAL_MIN_AVAILABLE_GB (14), QUAL_MAX_LOAD1 (100), QUAL_ABORT_AVAILABLE_GB (6),
 # QUAL_EVIDENCE_DIR (local/evidence/agent-sandbox-qual/<sha>-<UTC stamp>). Test knobs: QUAL_MEMINFO,
-# QUAL_LOADAVG, QUAL_DEVICES, QUAL_POLL_SECS, QUAL_POD_WAIT, QUAL_WATCH_SECS.
+# QUAL_LOADAVG, QUAL_DEVICES, QUAL_SOCK_STAT (the file whose group --group-add reads), QUAL_POLL_SECS, QUAL_POD_WAIT,
+# QUAL_WATCH_SECS.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -57,7 +59,9 @@ export KUBECONFIG="${ADMIN_KC}" KUBECACHEDIR="${STATE}/kubecache"
 export DOCKER_CONFIG="${STATE}/docker-config"
 export HELM_CONFIG_HOME="${STATE}/helm/config" HELM_CACHE_HOME="${STATE}/helm/cache" HELM_DATA_HOME="${STATE}/helm/data"
 export HELM_REGISTRY_CONFIG="${STATE}/helm/registry.json" HELM_REPOSITORY_CONFIG="${STATE}/helm/repositories.yaml"
-mkdir -p "${DOCKER_CONFIG}" "${STATE}/helm" "${STATE}/dl" "${STATE}/bin" "${STATE}/home" "${STATE}/tmp" "${STATE}/gopath" "${STATE}/gocache"
+GO_DIR="${STATE}/go"
+mkdir -p "${DOCKER_CONFIG}" "${STATE}/helm" "${STATE}/chart" "${STATE}/dl" "${STATE}/bin" "${STATE}/home" "${STATE}/tmp" "${STATE}/rec" \
+  "${GO_DIR}/mod" "${GO_DIR}/cache" "${GO_DIR}/tmp" "${GO_DIR}/home" "${GO_DIR}/path" "${GO_DIR}/reports"
 # One daemon for everything. kind, the helm container and every docker call below use this socket: the "kind"
 # docker network a helm container joins must be the one kind made. A DOCKER_HOST the caller had is replaced.
 DOCKER_SOCK=/run/wardyn-docker.sock
@@ -72,7 +76,7 @@ HELM_IMAGE="alpine/helm:3.17.2@sha256:b80eb190fca14707e94a5090235a3f1bf2f206f267
 GO_IMAGE="golang@sha256:fa3d596898d9f126af7c01d14ee7597bab3f39cccf392ef36b69fe77cd681f18"
 CLI_IMAGE="docker:28.5.2-cli@sha256:625d9431a9f54c5a2bc90f24f0e1c3d55b1349fd857dd85035f98c2c9acbdd4d"
 KIND_VERSION="v0.23.0"
-UIDGID="$(id -u):$(id -g)" SOCK_GID="$(stat -c %g "${DOCKER_SOCK}" 2>/dev/null || echo 0)"
+UIDGID="$(id -u):$(id -g)"
 HELM_KC="${STATE}/helm.kubeconfig"
 
 MIN_GB="${QUAL_MIN_AVAILABLE_GB:-14}" MAX_LOAD1="${QUAL_MAX_LOAD1:-100}" ABORT_GB="${QUAL_ABORT_AVAILABLE_GB:-6}"
@@ -93,6 +97,8 @@ kill_tracked() {
   kill -TERM -- "-${pg}" 2>/dev/null
   while kill -0 -- "-${pg}" 2>/dev/null && ((t < ${QUAL_KILL_GRACE:-5})); do sleep 1; t=$((t + 1)); done
   kill -KILL -- "-${pg}" 2>/dev/null
+  # A killed docker client leaves its container running: kill the step's own container, by the id it wrote.
+  [[ ! -s "${STATE}/run.cid" ]] || docker kill "$(cat "${STATE}/run.cid")" >/dev/null 2>&1 || true
   return 0
 }
 teardown() {
@@ -104,10 +110,10 @@ teardown() {
   if [[ "${now}" != "${LEDGER_IDS}" ]]; then
     printf 'qual: teardown REFUSED: the containers now labelled for %s are [%s], the ledger has [%s]; deleting nothing\n' \
       "${NAME}" "$(tr '\n' ' ' <<<"${now}")" "$(tr '\n' ' ' <<<"${LEDGER_IDS}")" >&2
-    printf 'qual: to delete it by hand: kind delete cluster --name %s --kubeconfig %s\n' "${NAME}" "${ADMIN_KC}" >&2
+    printf 'qual: to delete it by hand: DOCKER_HOST=%s docker rm -f $(docker ps -aq --filter label=io.x-k8s.kind.cluster=%s)\n' "${DOCKER_HOST}" "${NAME}" >&2
     return 1
   fi
-  "${KIND_CMD[@]}" delete cluster --name "${NAME}" --kubeconfig "${ADMIN_KC}" || return 1
+  kind_run delete cluster --name "${NAME}" --kubeconfig "${ADMIN_KC}" || return 1
   if [[ -n "$(docker ps -aq --filter "label=io.x-k8s.kind.cluster=${NAME}")" ]]; then
     echo "qual: teardown: a container labelled for ${NAME} remains after kind delete" >&2
     return 1
@@ -187,12 +193,15 @@ for d in vals():
         ns = g(r, "metadata", "namespace")
         out("\t".join([cell(g(r, "kind")), cell("-" if ns is None or ns is False else ns), cell(g(r, "metadata", "name")), cell(g(r, "metadata", "uid"))]))' "$1"
 }
-# j_suite_kubeconfig <token>: the kubeconfig on stdin, its one user replaced by a token user, pretty-printed.
+# j_suite_kubeconfig <token> [server]: the kubeconfig on stdin, its one user replaced by a token user (and, with a
+# server, its first cluster's server replaced), pretty-printed.
 j_suite_kubeconfig() {
   pyj 'for d in vals():
     d["users"] = [{"name": "wardynd", "user": {"token": sys.argv[1]}}]
     d["contexts"][0].setdefault("context", {})["user"] = "wardynd"
-    out(pretty(d))' "$1"
+    if len(sys.argv) > 2:
+        d["clusters"][0]["cluster"]["server"] = sys.argv[2]
+    out(pretty(d))' "$@"
 }
 j_kata_events() { # the messages of the Kata proof pod's failure events
   pyj 'for d in vals():
@@ -216,34 +225,52 @@ j_output() { pyj 'for d in vals():
         out(raw(g(d, "Output")))'; } # jq -r 'select(.Output != null) | .Output'
 # json-lib-end
 
-# ── containers: helm, and kind with the go build of it ──────────────────────
-# helm_run <none|render|kind|egress> <helm args...>: helm in its own container, never from PATH. The network is the call's:
-#   none    a call that reads nothing outside the state directory (version): no network;
-#   render  the same, with the worktree mounted read-only, to render the chart (template);
-#   kind    a call to the cluster: the "kind" docker network only, with a kubeconfig whose server is the control
-#           plane's name on that network (HELM_KC);
-#   egress  the one pull of the kata-deploy chart: the default bridge network, and the download directory writable.
-# The state directory is mounted read-only with <state>/helm (where the five HELM_* paths are) writable.
+# ── containers: helm, go and kind ───────────────────────────────────────────
+# helm_run <mode> <helm args...>: helm in its own container, never from PATH. Each mode has the network and the
+# mounts its call needs, and no more; every one gets <state>/helm (the five HELM_* paths) writable. "kind" below is the
+# docker network kind made for this cluster (selected by name; this script has not checked that it blocks egress).
+#   none        version: no network, nothing else mounted;
+#   render      template: no network; only the chart directory deploy/helm/wardyn, read-only;
+#   kind        get manifest, list: the kind network, and the internal kubeconfig (HELM_KC) read-only;
+#   kind-chart  install: the same, plus the downloaded chart and the values file, read-only;
+#   egress      pull: the default bridge, and the chart download directory writable. No kubeconfig, no worktree.
 helm_run() {
   local net=$1; shift
-  local a=(--rm --pull=never --read-only --tmpfs /tmp --user "${UIDGID}" -e HOME=/tmp
+  local a=(--rm --pull=never --read-only --tmpfs /tmp --user "${UIDGID}" -e HOME=/tmp -w /tmp
     -e "HELM_CONFIG_HOME=${HELM_CONFIG_HOME}" -e "HELM_CACHE_HOME=${HELM_CACHE_HOME}" -e "HELM_DATA_HOME=${HELM_DATA_HOME}"
     -e "HELM_REGISTRY_CONFIG=${HELM_REGISTRY_CONFIG}" -e "HELM_REPOSITORY_CONFIG=${HELM_REPOSITORY_CONFIG}"
-    -v "${STATE}:${STATE}:ro" -v "${STATE}/helm:${STATE}/helm")
+    -v "${STATE}/helm:${STATE}/helm")
   case "${net}" in
-  none) a+=(--network none -w "${STATE}") ;;
-  render) a+=(--network none -v "${ROOT}:${ROOT}:ro" -w "${ROOT}") ;;
-  kind) a+=(--network kind -w "${STATE}") ;;
-  egress) a+=(--network bridge -v "${STATE}/dl:${STATE}/dl" -w "${STATE}") ;;
-  *) echo "qual: helm_run: unknown network '${net}'" >&2; return 2 ;;
+  none) a+=(--network none) ;;
+  render) a+=(--network none -v "${ROOT}/deploy/helm/wardyn:${ROOT}/deploy/helm/wardyn:ro" -w "${ROOT}") ;;
+  kind) a+=(--network kind -v "${HELM_KC}:${HELM_KC}:ro") ;;
+  kind-chart) a+=(--network kind -v "${HELM_KC}:${HELM_KC}:ro" -v "${STATE}/chart:${STATE}/chart:ro" -v "${STATE}/kata-values.yaml:${STATE}/kata-values.yaml:ro") ;;
+  egress) a+=(--network bridge -v "${STATE}/chart:${STATE}/chart") ;;
+  *) echo "qual: helm_run: unknown mode '${net}'" >&2; return 2 ;;
   esac
   docker -H "unix://${DOCKER_SOCK}" run "${a[@]}" "${HELM_IMAGE}" "$@"
 }
-# KIND_CMD: the kind CLI (built into <state>/bin below) in a container with a docker CLI, the daemon's socket mounted
-# and no network. It writes the kubeconfig into the state directory, which is mounted at its own path.
-KIND_CMD=(docker -H "unix://${DOCKER_SOCK}" run --rm --pull=never --network none --read-only --user "${UIDGID}" --group-add "${SOCK_GID}"
-  -e "HOME=${STATE}/home" -e "TMPDIR=${STATE}/tmp" -e DOCKER_HOST=unix:///var/run/docker.sock -e "DOCKER_CONFIG=${DOCKER_CONFIG}"
-  -v "${DOCKER_SOCK}:/var/run/docker.sock" -v "${STATE}:${STATE}" -w "${STATE}" --entrypoint "${STATE}/bin/kind" "${CLI_IMAGE}")
+# go_cmd <network> [-v <mount> | -e <env> | -w <dir>]... <command...>: sets GOARGV to a docker run of the pinned go image
+# (never a go on the host), to run as "${GOARGV[@]}" (an array, so `tracked` can exec it). Always: the caller's uid:gid,
+# a read-only root, GOMODCACHE, GOCACHE, GOPATH and the temp dir under <state>/go (the one mount every call has,
+# with GOFLAGS=-modcacherw so the state dir can be removed), no docker socket, no home mount. The caller adds the rest:
+# the worktree read-only, a build's output directory, a kubeconfig. A killed step's container is found by id so it can be
+# kill it (kill_tracked), since killing the docker client alone does not stop it: --cidfile records the container's own
+# id, and the caller removes a stale file first (fresh_cid).
+fresh_cid() { rm -f "${STATE}/run.cid"; } # docker run --cidfile refuses an existing file
+GOARGV=()
+go_cmd() {
+  local net=$1; shift
+  GOARGV=(docker -H "unix://${DOCKER_SOCK}" run --rm --cidfile "${STATE}/run.cid" --pull=never --read-only --user "${UIDGID}" --network "${net}"
+    -e "HOME=${GO_DIR}/home" -e "TMPDIR=${GO_DIR}/tmp" -e "GOPATH=${GO_DIR}/path" -e "GOMODCACHE=${GO_DIR}/mod" -e "GOCACHE=${GO_DIR}/cache"
+    -e GOTOOLCHAIN=local -e "GOFLAGS=${GOFLAGS_RUN}" -e "GOGC=${GOGC_RUN}" -e "GOMAXPROCS=${GOMAXPROCS_RUN}"
+    -v "${GO_DIR}:${GO_DIR}" -w "${GO_DIR}")
+  while (($#)) && [[ "$1" == -v || "$1" == -e || "$1" == -w ]]; do GOARGV+=("$1" "$2"); shift 2; done
+  GOARGV+=("${GO_IMAGE}" "$@")
+}
+GOFLAGS_RUN="-modcacherw" GOGC_RUN="50" GOMAXPROCS_RUN="8"
+# The worktree, read-only, as the working directory: for every go call that reads the source.
+SRC_MOUNT=(-v "${ROOT}:${ROOT}:ro" -w "${ROOT}")
 
 # ── 2. resources ─────────────────────────────────────────────────────────────
 avail_kb() { awk '/^MemAvailable:/{print $2}' "${MEMINFO}"; }
@@ -261,7 +288,7 @@ check_resources() {
 check_resources
 
 # ── 3. host ──────────────────────────────────────────────────────────────────
-for need in docker kubectl git curl go make; do command -v "${need}" >/dev/null 2>&1 || refuse "${need} is not on PATH"; done
+for need in docker kubectl git curl; do command -v "${need}" >/dev/null 2>&1 || refuse "${need} is not on PATH"; done
 [[ -x "${PYJ}" ]] || refuse "${PYJ} is not there (it reads the JSON)"
 for d in ${QUAL_DEVICES:-/dev/kvm /dev/vhost-vsock /dev/vhost-net}; do [[ -c "${d}" ]] || refuse "${d} is not a character device"; done
 [[ "$(docker info -f '{{.Name}}')" == "$(uname -n)" ]] || refuse "the docker daemon is in another VM (its name is not $(uname -n)): it cannot pass /dev/kvm through"
@@ -269,20 +296,34 @@ for d in ${QUAL_DEVICES:-/dev/kvm /dev/vhost-vsock /dev/vhost-net}; do [[ -c "${
 for img in "${HELM_IMAGE}" "${GO_IMAGE}"; do
   docker image inspect "${img}" >/dev/null 2>&1 || refuse "the image ${img} is not on the docker daemon at ${DOCKER_HOST}; this script never pulls it (load it first)"
 done
+# The socket's group, for --group-add: a container user that is not root needs it to use the socket.
+SOCK_GID="$(stat -c %g "${QUAL_SOCK_STAT:-${DOCKER_SOCK}}" 2>/dev/null)" && [[ "${SOCK_GID}" =~ ^[0-9]+$ ]] || refuse "cannot read the group of ${QUAL_SOCK_STAT:-${DOCKER_SOCK}}"
+# The go runner: every go command below runs in GO_IMAGE. Check it works before anything is pulled, built or made.
+go_cmd none go version
+fresh_cid
+go_v="$("${GOARGV[@]}" 2>"${STATE}/go-runner.err")" && [[ "${go_v}" == "go version go"* ]] \
+  || refuse "the go runner (the container image ${GO_IMAGE}) cannot run 'go version': $(head -n2 "${STATE}/go-runner.err") ${go_v}"
 docker image inspect "${CLI_IMAGE}" >/dev/null 2>&1 || docker pull -q "${CLI_IMAGE}" >/dev/null || refuse "the image ${CLI_IMAGE} is not on the docker daemon at ${DOCKER_HOST} and cannot be pulled"
 ver_ge() { [[ "$(printf '%s\n%s\n' "${1#v}" "${2#v}" | sort -V | head -n1)" == "${2#v}" ]]; }
 SHA="$(git rev-parse HEAD)"; SHA12="${SHA:0:12}"
 NAME="wardyn-sandbox-qual-${SHA:0:8}"
 [[ "${NAME}" =~ ^wardyn-sandbox-qual-[0-9a-f]{8}$ ]] || refuse "the cluster name ${NAME} is not wardyn-sandbox-qual-<8 hex>"
 # kubectl is asked for its client version only, and still carries the kubeconfig and context flags.
-# kind is built once, from its pinned release, in a container with the one network call of the build (the module
-# download); the kind CLI then runs in KIND_CMD, with no network. Nothing here builds or runs a kind on PATH.
-docker -H "unix://${DOCKER_SOCK}" run --rm --pull=never --read-only --network bridge --user "${UIDGID}" -v "${STATE}:${STATE}" -w "${STATE}" \
-  -e "HOME=${STATE}/home" -e "TMPDIR=${STATE}/tmp" -e "GOPATH=${STATE}/gopath" -e "GOCACHE=${STATE}/gocache" -e "GOBIN=${STATE}/bin" \
-  -e CGO_ENABLED=0 -e GOTOOLCHAIN=local -e GOFLAGS=-modcacherw "${GO_IMAGE}" go install "sigs.k8s.io/kind@${KIND_VERSION}" >"${STATE}/kind-build.log" 2>&1 \
+# KIND_CMD: the kind CLI (built just below into <state>/bin) in a container with a docker CLI, the daemon's socket
+# mounted and no network. It mounts the whole state directory at its own path because it must write the kubeconfig
+# there (ADMIN_KC and its lock file), read kind.yaml and use a temp directory for `kind load`; it has no network.
+KIND_CMD=(docker -H "unix://${DOCKER_SOCK}" run --rm --cidfile "${STATE}/run.cid" --pull=never --network none --read-only --user "${UIDGID}" --group-add "${SOCK_GID}"
+  -e "HOME=${STATE}/home" -e "TMPDIR=${STATE}/tmp" -e DOCKER_HOST=unix:///var/run/docker.sock -e "DOCKER_CONFIG=${DOCKER_CONFIG}"
+  -v "${DOCKER_SOCK}:/var/run/docker.sock" -v "${STATE}:${STATE}" -w "${STATE}" --entrypoint "${STATE}/bin/kind" "${CLI_IMAGE}")
+kind_run() { fresh_cid; "${KIND_CMD[@]}" "$@"; } # a kind call that is not a tracked step
+# kind is built once, from its pinned release, in the go runner on the default bridge (the module download is the
+# only network use), mounting only <state>/go and the output directory <state>/bin. Nothing builds or runs a kind on PATH.
+go_cmd bridge -v "${STATE}/bin:${STATE}/bin" -e "GOBIN=${STATE}/bin" -e CGO_ENABLED=0 go install "sigs.k8s.io/kind@${KIND_VERSION}"
+fresh_cid
+"${GOARGV[@]}" >"${STATE}/kind-build.log" 2>&1 \
   || { tail -n 15 "${STATE}/kind-build.log" >&2; refuse "cannot build kind ${KIND_VERSION}"; }
 [[ -x "${STATE}/bin/kind" ]] || refuse "the kind build left no ${STATE}/bin/kind"
-KIND_V="$("${KIND_CMD[@]}" version | awk '{print $2}')"
+KIND_V="$(kind_run version | awk '{print $2}')"
 KUBECTL_V="$(kubectl --kubeconfig "${ADMIN_KC}" --context "kind-${NAME}" version --client -o json | j_client_version)"
 # No cluster is reached by this helm call, nor by `helm pull` and `helm template` below: they read no kubeconfig.
 HELM_V="$(helm_run none version --template '{{.Version}}')"
@@ -301,11 +342,11 @@ TREE="$(git rev-parse 'HEAD^{tree}')"
 # An error from kind or docker is not "none": the check would pass over a cluster it could not see.
 # It runs here and again just before the create, since the host is shared and the run is long.
 no_leftover() {
-  clusters="$("${KIND_CMD[@]}" get clusters 2>"${STATE}/kind-get.err")" || refuse "kind get clusters failed: $(head -n2 "${STATE}/kind-get.err")"
+  clusters="$(kind_run get clusters 2>"${STATE}/kind-get.err")" || refuse "kind get clusters failed: $(head -n2 "${STATE}/kind-get.err")"
   leftover="$(docker ps -aq --filter "label=io.x-k8s.kind.cluster=${NAME}")" || refuse "docker ps failed while looking for an earlier ${NAME}"
   if grep -qxF "${NAME}" <<<"${clusters}" || [[ -n "${leftover}" ]]; then
-    printf 'qual: REFUSED: a cluster or container named %s exists from an earlier run; this run never reuses or deletes it.\nqual: delete it by hand: kind delete cluster --name %s --kubeconfig %s\n' \
-      "${NAME}" "${NAME}" "${ADMIN_KC}" >&2
+    printf 'qual: REFUSED: a cluster or container named %s exists from an earlier run; this run never reuses or deletes it.\nqual: delete it by hand: DOCKER_HOST=%s docker rm -f $(docker ps -aq --filter label=io.x-k8s.kind.cluster=%s)\n' \
+      "${NAME}" "${DOCKER_HOST}" "${NAME}" >&2
     keep_state=1; exit 2
   fi
 }
@@ -340,6 +381,8 @@ BLOCK="$(job_block "${CI}" "${JOB}")" BLOCK_FROM="${CI} job ${JOB}"
 SP='[[:space:]]'
 CONTROLLER_IMAGE="$(one 'AGENT_SANDBOX_CONTROLLER_IMAGE pin' "^${SP}+AGENT_SANDBOX_CONTROLLER_IMAGE:${SP}+([^[:space:]]+)${SP}*\$")" || exit 2
 NODE_IMAGE="$(one 'node_image pin' "^${SP}+node_image:${SP}+([^[:space:]]+)${SP}*\$")" || exit 2
+# kind create is given this image by name, and must find it on the daemon: it is never pulled implicitly.
+docker image inspect "${NODE_IMAGE}" >/dev/null 2>&1 || refuse "the image ${NODE_IMAGE} is not on the docker daemon at ${DOCKER_HOST}; this script never pulls it (load it first)"
 CALICO_URL="$(one 'Calico manifest' "kubectl apply -f (https://raw\.githubusercontent\.com/projectcalico/calico/v[0-9.]+/manifests/calico\.yaml)")" || exit 2
 # The manifest ci.yml applies by version only; here it is pinned by content too. The version must be ci.yml's.
 CALICO_VERSION="v3.28.0" CALICO_SHA256="93e7f39c3f93f9dc67ee2386aa7240d8d13ff62e54535a2f5f6432e8c6c0f24f"
@@ -410,6 +453,7 @@ start_watchdog() {
 tracked() {
   local out=$1 err=$2; shift 2
   abort_if
+  fresh_cid
   if [[ "${err}" == '&1' ]]; then
     setsid bash -c 'echo "$$" >"$1"; shift; exec "$@"' _ "${STATE}/pgid" "$@" >"${out}" 2>&1 &
   else
@@ -432,18 +476,27 @@ run_pass() { # <stdout file> <cmd...>
 start_watchdog
 
 # ── 5. compile and build first, so the compile peak and the cluster never overlap ─
-export GOFLAGS="${GOFLAGS:--p=1}" GOGC="${GOGC:-50}" GOMAXPROCS="${GOMAXPROCS:-8}"
+GOFLAGS_RUN="-modcacherw ${GOFLAGS:--p=1}" GOGC_RUN="${GOGC:-50}" GOMAXPROCS_RUN="${GOMAXPROCS:-8}"
+mkdir -p test/reports # the mount point of <state>/go/reports in the go runner (git ignores it)
 say "compiling the k8s test binaries (no tests run)"
-run_logged compile go test -tags k8s -count=1 -timeout "${SUITE_TIMEOUT}" -run '^$' ./test/conformance/ ./internal/runner/k8s/
+# On the default bridge: the module download. The packages compiled here include internal/api and internal/store
+# (the runner/k8s tests import them), so this is the peak of memory use; ./test/conformance/ does not.
+go_cmd bridge "${SRC_MOUNT[@]}" go test -tags k8s -count=1 -timeout "${SUITE_TIMEOUT}" -run '^$' ./test/conformance/ ./internal/runner/k8s/
+run_logged compile "${GOARGV[@]}"
 # The images are built at this head, tagged with it, and their ids recorded. A tag is queued for removal only
 # after its build succeeded.
 say "building the three images at ${SHA12}"
-run_logged build-proxy bash -c 'export WARDYN_BUILD_GOMODCACHE="$(go env GOMODCACHE)"
+run_logged build-proxy bash -c 'export WARDYN_BUILD_GOMODCACHE="$2"
   # shellcheck source=scripts/lib/image-build.sh
   . scripts/lib/image-build.sh
-  wardyn_go_image_build -f deploy/compose/Dockerfile.proxy -t "$1" .' _ "${PROXY_IMG}"
+  wardyn_go_image_build -f deploy/compose/Dockerfile.proxy -t "$1" .' _ "${PROXY_IMG}" "${GO_DIR}/mod"
 built_tags+=("${PROXY_IMG}")
-run_logged build-conformance make build-conformance-agent-image "CONFORMANCE_AGENT_IMAGE=${CONF_IMG}"
+# MUST MATCH the Makefile target build-conformance-agent-image: wardyn-rec built for linux with no cgo, staged alone as the
+# build context of deploy/kind/Dockerfile.conformance-agent. The go build runs in the go runner, writing only <state>/rec
+# (-buildvcs=false: the worktree's .git is a file pointing outside the mounted tree).
+go_cmd bridge "${SRC_MOUNT[@]}" -v "${STATE}/rec:${STATE}/rec" -e CGO_ENABLED=0 -e GOOS=linux go build -buildvcs=false -o "${STATE}/rec/wardyn-rec" ./cmd/wardyn-rec
+run_logged build-wardyn-rec "${GOARGV[@]}"
+run_logged build-conformance docker build -f deploy/kind/Dockerfile.conformance-agent -t "${CONF_IMG}" "${STATE}/rec"
 built_tags+=("${CONF_IMG}")
 run_logged build-code-agent docker build -f deploy/images/claude-code/Dockerfile -t "${CC_IMG}" .
 built_tags+=("${CC_IMG}")
@@ -488,11 +541,17 @@ wait_until() { # <seconds> <description> <cmd...>
 }
 
 # ── 6. create ────────────────────────────────────────────────────────────────
+# kind runs with no network, so it cannot test which host port is free: the API server's address and port are chosen
+# here, on the host, and written into the config.
+API_PORT="$("${PYJ}" -I -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')" || refuse "cannot pick a free port for the API server"
+[[ "${API_PORT}" =~ ^[0-9]+$ ]] || refuse "the free port '${API_PORT}' is not a number"
 cat >"${STATE}/kind.yaml" <<YAML
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 networking:
   disableDefaultCNI: true
+  apiServerAddress: 127.0.0.1
+  apiServerPort: ${API_PORT}
 nodes:
   - role: control-plane
     image: ${NODE_IMAGE}
@@ -517,7 +576,7 @@ ledger_pending=0
 while read -r id; do printf 'KindNode\t-\t%s\t%s\n' "${NAME}" "${id}" >>"${BUNDLE}/created.tsv"; done <<<"${LEDGER_IDS}"
 guard || refuse "the context guard failed"
 # helm runs in a container on the "kind" network: the same cluster's own kubeconfig, its server the control plane's name there.
-"${KIND_CMD[@]}" get kubeconfig --internal --name "${NAME}" >"${HELM_KC}" || refuse "cannot read the internal kubeconfig of ${NAME}"
+kind_run get kubeconfig --internal --name "${NAME}" >"${HELM_KC}" || refuse "cannot read the internal kubeconfig of ${NAME}"
 chmod 600 "${HELM_KC}"
 grep -qE "^[[:space:]]+server: https://${NAME}-control-plane:6443\$" "${HELM_KC}" || refuse "the internal kubeconfig's server is not https://${NAME}-control-plane:6443"
 
@@ -571,9 +630,17 @@ nodeSelector:
 snapshotter:
   setup: []
 YAML
-pulled="$(helm_run egress pull "${KATA_CHART}" --version "${KATA_VERSION}" --destination "${STATE}/dl")" || refuse "cannot pull the kata-deploy chart"
-[[ "$(sed -n 's/^Digest: //p' <<<"${pulled}")" == "${KATA_DIGEST}" ]] || refuse "the kata-deploy chart ${KATA_VERSION} is not the pinned digest ${KATA_DIGEST}: ${pulled}"
-H install kata-deploy "${STATE}/dl/kata-deploy-${KATA_VERSION}.tgz" -n kube-system -f "${STATE}/kata-values.yaml" || refuse "helm install of kata-deploy failed"
+# Helm 3.17 writes the "Pulled:" and "Digest:" lines of an OCI pull to stderr, so stderr is read: into a private file, kept
+# in the bundle when the pull is refused. The pull must exit 0 and print exactly one Digest line, the pinned one.
+pull_err="${STATE}/helm-pull.err"
+pull_refused() { cp "${pull_err}" "${BUNDLE}/helm-pull.err" 2>/dev/null; refuse "$1 (the pull's stderr is kept in ${BUNDLE}/helm-pull.err)"; }
+helm_run egress pull "${KATA_CHART}" --version "${KATA_VERSION}" --destination "${STATE}/chart" >"${STATE}/helm-pull.out" 2>"${pull_err}" \
+  || pull_refused "cannot pull the kata-deploy chart"
+mapfile -t pull_digests < <(sed -n 's/^Digest: //p' "${pull_err}")
+((${#pull_digests[@]} == 1)) || pull_refused "the pull printed ${#pull_digests[@]} Digest lines, not one"
+[[ "${pull_digests[0]}" == "${KATA_DIGEST}" ]] || pull_refused "the kata-deploy chart ${KATA_VERSION} is not the pinned digest ${KATA_DIGEST}: it is ${pull_digests[0]}"
+[[ -s "${STATE}/chart/kata-deploy-${KATA_VERSION}.tgz" ]] || pull_refused "the pull left no kata-deploy-${KATA_VERSION}.tgz"
+helm_run kind-chart --kubeconfig "${HELM_KC}" --kube-context "kind-${NAME}" install kata-deploy "${STATE}/chart/kata-deploy-${KATA_VERSION}.tgz" -n kube-system -f "${STATE}/kata-values.yaml" || refuse "helm install of kata-deploy failed"
 step_row "kata-deploy-${KATA_VERSION}" "${KATA_DIGEST}"
 manifest="$(H get manifest kata-deploy -n kube-system)" || refuse "cannot read the kata-deploy manifest"
 K get -f - -o json <<<"${manifest}" | j_rows items >>"${BUNDLE}/created.tsv"
@@ -641,7 +708,8 @@ create_obj "serviceaccount wardynd" serviceaccount wardynd -n wardyn
 create_obj "clusterrolebinding wardyn-conformance-wardynd" clusterrolebinding wardyn-conformance-wardynd --clusterrole=cluster-admin --serviceaccount=wardyn:wardynd
 token="$(K -n wardyn create token wardynd --duration=2h)" || refuse "cannot make the wardynd token"
 base="$(K config view --raw --minify --flatten -o json)" || refuse "cannot read the cluster's connection"
-j_suite_kubeconfig "${token}" <<<"${base}" >"${SUITE_KC}" && chmod 600 "${SUITE_KC}"
+# The suite runs in the go runner on the kind network, so its kubeconfig's server is the control plane's name there.
+j_suite_kubeconfig "${token}" "https://${NAME}-control-plane:6443" <<<"${base}" >"${SUITE_KC}" && chmod 600 "${SUITE_KC}"
 j_ca <<<"${base}" | base64 -d >"${STATE}/ca.pem"
 server="$(j_server <<<"${base}")"
 who="$(curl -fsS --cacert "${STATE}/ca.pem" -H "Authorization: Bearer ${token}" -H 'Content-Type: application/json' -X POST \
@@ -650,7 +718,7 @@ who="$(curl -fsS --cacert "${STATE}/ca.pem" -H "Authorization: Bearer ${token}" 
 
 # ── 10 (second half). load the images; every node must hold the id docker has ─
 say "loading the images"
-"${KIND_CMD[@]}" load docker-image "${IMAGES[@]}" --name "${NAME}" || refuse "kind load failed"
+kind_run load docker-image "${IMAGES[@]}" --name "${NAME}" || refuse "kind load failed"
 # The format the release evidence check reads: header "image<TAB>id<TAB><node>...", then one row per image,
 # "<repo>:qual-<sha12><TAB><docker id><TAB><crictl id on each node, in header order>".
 { printf 'image\tid'; for n in "${NODES[@]}"; do printf '\t%s' "${n}"; done; echo; } >"${BUNDLE}/images.tsv"
@@ -715,7 +783,7 @@ fi
 } >"${BUNDLE}/cluster.txt" 2>>"${ERRLOG}"
 # The versions/ files are stdout only (kubectl prints a version-skew warning to stderr, which would otherwise land
 # inside the JSON); stderr goes to ${ERRLOG}. A read that fails fails the run.
-"${KIND_CMD[@]}" version >"${BUNDLE}/versions/kind-version.txt" 2>>"${ERRLOG}" || refuse "kind version failed"
+kind_run version >"${BUNDLE}/versions/kind-version.txt" 2>>"${ERRLOG}" || refuse "kind version failed"
 K version -o json >"${BUNDLE}/versions/kubectl-version.json" 2>>"${ERRLOG}" || refuse "kubectl version failed"
 docker exec "${NAME}-worker" runsc --version >"${BUNDLE}/versions/runsc-version.txt" 2>>"${ERRLOG}" || refuse "runsc --version failed on ${NAME}-worker"
 H list --all-namespaces -o json >"${BUNDLE}/versions/helm-list.json" 2>>"${ERRLOG}" || refuse "helm list failed"
@@ -787,26 +855,35 @@ do_pass() { # <CLASS> <runtimeclass>
   mkdir -p "${dir}/suite" "${dir}/move"
   rm -f "${STATE}/guard.ok"; guard || refuse "the context guard failed before ${class}"
   mapfile -t base < <(pass_base "${class}" "${rcname}")
+  # The go runner's mounts for a pass beyond the worktree: where test-report.sh writes, and the suite's own kubeconfig (read-only).
+  local tvols=(-v "${GO_DIR}/reports:${ROOT}/test/reports" -v "${SUITE_KC}:${SUITE_KC}:ro") tenv=() w
+  for w in "${base[@]}"; do tenv+=(-e "${w}"); done
   say "${class}: the conformance suite"
-  rm -rf test/reports/go/conformance-k8s
-  # GOFLAGS carries -count=1 so no cached result stands in for a live suite (the Makefile target takes no flag for it).
-  run_pass "${dir}/suite/make.log" env "${base[@]}" "GOFLAGS=${GOFLAGS} -count=1" make test-conformance-k8s "CONFORMANCE_K8S_TIMEOUT=${SUITE_TIMEOUT}"
-  echo "make test-conformance-k8s rc=${PASS_RC}" >"${dir}/suite/rc.txt"
-  cp test/reports/go/conformance-k8s/test-output.json "${dir}/suite/test-output.json" 2>/dev/null
+  rm -rf "${GO_DIR}/reports/go/conformance-k8s"
+  # What `make test-conformance-k8s` runs, in the go runner: GOFLAGS carries -count=1 so no cached result stands in for a live
+  # suite. The worktree is read-only there, so test/reports is the one writable mount (<state>/go/reports).
+  go_cmd kind "${SRC_MOUNT[@]}" "${tvols[@]}" "${tenv[@]}" -e WARDYN_TEST_K8S=1 -e WARDYN_TEST_REPORT_COVER=0 -e "GOFLAGS=${GOFLAGS_RUN} -count=1" \
+    bash scripts/test-report.sh conformance-k8s -tags k8s -timeout "${SUITE_TIMEOUT}" ./test/conformance/...
+  run_pass "${dir}/suite/make.log" "${GOARGV[@]}"
+  echo "suite (test-report.sh conformance-k8s) rc=${PASS_RC}" >"${dir}/suite/rc.txt"
+  cp "${GO_DIR}/reports/go/conformance-k8s/test-output.json" "${dir}/suite/test-output.json" 2>/dev/null
   [[ "${PASS_RC}" == 0 ]] || add_fail "${class}: the suite exited ${PASS_RC}"
   say "${class}: the move cases"
-  local mbase=("${base[@]/#WARDYN_TEST_K8S_AGENT_IMAGE=*/WARDYN_TEST_K8S_AGENT_IMAGE=${CC_IMG}}")
-  run_pass "${dir}/move/test-output.json" env "${mbase[@]}" go test -tags k8s -json -count=1 -timeout "${MOVE_TIMEOUT}" \
+  local mbase=("${base[@]/#WARDYN_TEST_K8S_AGENT_IMAGE=*/WARDYN_TEST_K8S_AGENT_IMAGE=${CC_IMG}}") menv=() w
+  for w in "${mbase[@]}"; do menv+=(-e "$w"); done
+  go_cmd kind "${SRC_MOUNT[@]}" "${tvols[@]}" "${menv[@]}" go test -tags k8s -json -count=1 -timeout "${MOVE_TIMEOUT}" \
     -run "^($(IFS='|'; echo "${MOVE_CASES[*]}"))\$" ./internal/runner/k8s/
+  run_pass "${dir}/move/test-output.json" "${GOARGV[@]}"
   echo "go test (move) rc=${PASS_RC}" >"${dir}/move/rc.txt"
   [[ "${PASS_RC}" == 0 ]] || add_fail "${class}: the move cases exited ${PASS_RC}"
   if [[ "${class}" == CC3 ]]; then
     say "CC3: the Kata cluster qualification"
     mkdir -p "${dir}/kata"
-    local kbase=() w
-    for w in "${base[@]}"; do [[ "${w}" == WARDYN_TEST_K8S_AGENT_SANDBOX=* ]] || kbase+=("${w}"); done
-    run_pass "${dir}/kata/test-output.json" env "${kbase[@]}" WARDYN_TEST_K8S_KATA_RUNTIMECLASS=wardyn-qual-kata \
+    local kenv=()
+    for w in "${base[@]}"; do [[ "${w}" == WARDYN_TEST_K8S_AGENT_SANDBOX=* ]] || kenv+=(-e "${w}"); done
+    go_cmd kind "${SRC_MOUNT[@]}" "${tvols[@]}" "${kenv[@]}" -e WARDYN_TEST_K8S_KATA_RUNTIMECLASS=wardyn-qual-kata \
       go test -tags k8s -json -count=1 -run '^TestConformanceK8sKata$' ./test/conformance/
+    run_pass "${dir}/kata/test-output.json" "${GOARGV[@]}"
     echo "go test (kata) rc=${PASS_RC}" >"${dir}/kata/rc.txt"
     [[ "${PASS_RC}" == 0 ]] || add_fail "CC3: the Kata case exited ${PASS_RC}"
   fi
