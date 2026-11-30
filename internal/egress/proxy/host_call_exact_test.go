@@ -201,6 +201,7 @@ func TestHostExactQ2RefusedBeforeAsking(t *testing.T) {
 		{"a host remembered as speaking HTTP/2 unasked", "https", nil, func(p *Proxy, _ *http.Request) {
 			p.h2.hosts.Store(memoKey(hrHost, "443"), true)
 		}, exactH2Text},
+		{"a Content-Type of 1 MiB + 1 bytes", "", nil, func(_ *Proxy, r *http.Request) { r.Header.Set("Content-Type", hxContentType(maxB+1)) }, exactHeaderText},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, _, cp := hxProxy(t, types.HostRuleApproveEach)
@@ -233,11 +234,13 @@ func TestHostExactQ2RefusedBeforeAsking(t *testing.T) {
 			body   func() io.Reader
 			noBody bool
 			n      int
+			ct     string
 		}{
-			{"a body of exactly 1 MiB", "", func() io.Reader { return io.LimitReader(zeroReader{}, maxB) }, false, maxB},
-			{"a query of exactly 1 MiB", strings.Repeat("q", maxB), func() io.Reader { return nil }, false, 0},
-			{"a nil body", "", func() io.Reader { return nil }, false, 0},
-			{"http.NoBody", "", func() io.Reader { return nil }, true, 0},
+			{"a body of exactly 1 MiB", "", func() io.Reader { return io.LimitReader(zeroReader{}, maxB) }, false, maxB, ""},
+			{"a query of exactly 1 MiB", strings.Repeat("q", maxB), func() io.Reader { return nil }, false, 0, ""},
+			{"a nil body", "", func() io.Reader { return nil }, false, 0, ""},
+			{"http.NoBody", "", func() io.Reader { return nil }, true, 0, ""},
+			{"a Content-Type of exactly 1 MiB", "", func() io.Reader { return nil }, false, 0, hxContentType(maxB)},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				p, _, cp := hxProxy(t, types.HostRuleApproveEach)
@@ -250,6 +253,9 @@ func TestHostExactQ2RefusedBeforeAsking(t *testing.T) {
 				if tc.noBody {
 					req.Body = http.NoBody
 				}
+				if tc.ct != "" {
+					req.Header.Set("Content-Type", tc.ct)
+				}
 				out, err := p.outboundHostRuleRefused(req)
 				if err != nil || !isExactSend(out) {
 					t.Fatalf("err = %v, exact send %v, want admitted", err, err == nil && isExactSend(out))
@@ -259,13 +265,28 @@ func TestHostExactQ2RefusedBeforeAsking(t *testing.T) {
 					t.Fatalf("sent body %T, length %d, GetBody set %v; want an exactBody of %d", out.Body, out.ContentLength, out.GetBody != nil, tc.n)
 				}
 				e := cp.hxScopes()[0].Exact
-				if e.BodyBytes != tc.n || e.QueryBytes != len(tc.query) || (tc.n == 0 && e.BodySHA256 != hxSum(nil)) {
+				if e.BodyBytes != tc.n || e.QueryBytes != len(tc.query) || (tc.n == 0 && e.BodySHA256 != hxSum(nil)) || e.ContentTypeBytes != len(tc.ct) {
 					t.Errorf("bound body %d %s, query %d; want %d and %d", e.BodyBytes, e.BodySHA256, e.QueryBytes, tc.n, len(tc.query))
 				}
 				_ = body.Close()
 			})
 		}
 	})
+}
+
+// hxContentType is a valid Content-Type of exactly n bytes: application/json with one long parameter.
+func hxContentType(n int) string {
+	const head = "application/json; p="
+	return head + strings.Repeat("a", n-len(head))
+}
+
+// hxDetached reports whether b was released and holds no bytes, and a Read of it gives none.
+func hxDetached(b *exactBody) bool {
+	b.mu.Lock()
+	gone := b.released && b.buf == nil
+	b.mu.Unlock()
+	n, err := b.Read(make([]byte, 8))
+	return gone && n == 0 && err != nil
 }
 
 // zeroReader reads zeros forever.
@@ -323,6 +344,33 @@ func TestHostExactQ5SecondLook(t *testing.T) {
 			t.Fatalf("err %v, raises %d; want it held", err, raises(cp))
 		}
 		_ = out.Body.Close()
+	})
+	t.Run("admitted reader closed unread", func(t *testing.T) {
+		p, _, cp, out := admit(t)
+		_ = out.Body.Close()
+		if _, err := p.outboundHostRuleRefused(out); hxRefusedBy(err) != ruleSourceHostRuleExactRefused || raises(cp) != 1 {
+			t.Fatalf("err = %v, raises %d; want %s and no new ask", err, raises(cp), ruleSourceHostRuleExactRefused)
+		}
+		if !hxDetached(out.Body.(*exactBody)) || len(p.exactSlots) != 0 {
+			t.Errorf("a reader closed unread still holds its bytes or its slot")
+		}
+	})
+	t.Run("host remembered as speaking HTTP/2 since admission", func(t *testing.T) {
+		p, _, cp := hxProxy(t, types.HostRuleApproveEach)
+		cp.newState = types.ApprovalApproved
+		out, err := p.outboundHostRuleRefused(hxReq(t, t.Context(), http.MethodPost, "https://"+hrHost+hxPath, strings.NewReader(`{"a":1}`)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.h2.hosts.Store(memoKey(hrHost, "443"), true)
+		_, err = p.outboundHostRuleRefused(out)
+		var hr *hostRuleRefusal
+		if !errors.As(err, &hr) || hr.log.RuleSource != ruleSourceHostRuleExactRefused || hr.hold.detail != exactH2Text {
+			t.Fatalf("err = %v, want %s with the HTTP/2 text", err, ruleSourceHostRuleExactRefused)
+		}
+		if !hxDetached(out.Body.(*exactBody)) || len(p.exactSlots) != 0 {
+			t.Errorf("the refused second look kept its bytes or its slot")
+		}
 	})
 	t.Run("a deny since the release", func(t *testing.T) {
 		p, buf, _, out := admit(t)
@@ -633,4 +681,130 @@ func TestLoadConfigRefusesAnUnknownHostRuleEffect(t *testing.T) {
 			t.Errorf("effect %q: err = %v, want refused %v", effect, err, wantErr)
 		}
 	}
+}
+
+// TestHostExactSlowResponseDetachesPayload: once the upstream has the whole body and its response is still
+// streaming, the slots are back and the request keeps no payload: the reader is released, reads no byte and is
+// not admitted again.
+func TestHostExactSlowResponseDetachesPayload(t *testing.T) {
+	p, _, cp := hxProxy(t, types.HostRuleApproveEach)
+	cp.newState = types.ApprovalApproved
+	payload := bytes.Repeat([]byte("x"), 64<<10)
+	uploaded, hold := make(chan int64, 1), make(chan struct{})
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n, _ := io.Copy(io.Discard, r.Body)
+		uploaded <- n
+		_, _ = w.Write([]byte("first"))
+		w.(http.Flusher).Flush()
+		<-hold
+	}))
+	defer up.Close()
+	defer close(hold)
+	out, err := p.outboundHostRuleRefused(hxReq(t, t.Context(), http.MethodPost, "http://"+hrHost+hxPath, bytes.NewReader(payload)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", up.Listener.Addr().String())
+	}}
+	defer tr.CloseIdleConnections()
+	resp, err := tr.RoundTrip(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if n := <-uploaded; n != int64(len(payload)) {
+		t.Fatalf("upstream read %d bytes, want %d", n, len(payload))
+	}
+	if first := make([]byte, 5); func() bool { _, err := io.ReadFull(resp.Body, first); return err != nil }() {
+		t.Fatal("the response's first bytes did not arrive")
+	}
+	hcWait(t, "the slots back while the response streams", func() bool { return len(p.exactSlots) == 0 && len(exactProcessSlots) == 0 })
+	b := out.Body.(*exactBody)
+	if !hxDetached(b) {
+		t.Error("the sent reader still holds its payload while the response streams")
+	}
+	if rb, ok := resp.Request.Body.(*exactBody); ok && !hxDetached(rb) {
+		t.Error("the response's request still reaches the payload")
+	}
+	if _, err := p.outboundHostRuleRefused(out); hxRefusedBy(err) != ruleSourceHostRuleExactRefused {
+		t.Errorf("a released reader was admitted again: %v", err)
+	}
+}
+
+// hxExactScope is the scope the gate binds for an exact POST of body to hxPath on p.
+func hxExactScope(t *testing.T, p *Proxy, body string) types.HostCallScope {
+	t.Helper()
+	scope, bad := hostCallScopeOf(hrHost, http.MethodPost, hxPath)
+	e, bad2 := p.exactHeadOf(hxReq(t, t.Context(), http.MethodPost, "http://"+hrHost+hxPath, nil), 80)
+	if bad != nil || bad2 != nil {
+		t.Fatal(bad, bad2)
+	}
+	return exactScope(scope, e, &exactBody{sum: hxSum([]byte(body)), n: len(body)})
+}
+
+// TestHostExactIndirectDenyHoldsForTheRun: a no decided once on another approval of an exact key, read while
+// claiming a yes or while reserving room on a full key, holds for the run as the direct poll's does: the request
+// is refused, nothing is released, and a later identical request is refused without asking.
+func TestHostExactIndirectDenyHoldsForTheRun(t *testing.T) {
+	const body = "same"
+	send := func(t *testing.T, p *Proxy) error {
+		out, err := p.outboundHostRuleRefused(hxReq(t, t.Context(), http.MethodPost, "http://"+hrHost+hxPath, strings.NewReader(body)))
+		if err == nil {
+			_ = out.Body.Close()
+		}
+		return err
+	}
+	check := func(t *testing.T, p *Proxy, buf *bytes.Buffer, cp *hcCP) {
+		t.Helper()
+		if err := send(t, p); hxRefusedBy(err) != ruleSourceHostRuleApprovalDenied {
+			t.Fatalf("err = %v, want %s", err, ruleSourceHostRuleApprovalDenied)
+		}
+		_, before, _ := cp.counts()
+		if err := send(t, p); hxRefusedBy(err) != ruleSourceHostRuleApprovalDenied {
+			t.Fatalf("a later identical request: %v, want it refused for the run", err)
+		}
+		if _, after, _ := cp.counts(); after != before {
+			t.Errorf("a later identical request asked again (%d raises)", after-before)
+		}
+		if got := hcRowIDs(t, buf, ruleSourceHostRuleApprovalApproved); len(got) != 0 {
+			t.Errorf("released on %v, want no release", got)
+		}
+	}
+	t.Run("read while claiming a yes", func(t *testing.T) {
+		p, buf, cp := hxProxy(t, types.HostRuleApproveEach)
+		scope := hxExactScope(t, p, body)
+		key, yes, no := scope.CallSHA256, uuid.New(), uuid.New()
+		p.hostCalls.admitKept(key)
+		p.hostCalls.install(key, yes) // the current approval, which the request rejoins
+		p.hostCalls.install(key, no)  // another approval of the key, still unread here
+		p.hostCalls.leave(key)
+		cp.mu.Lock()
+		cp.rows = append(cp.rows, &hcRow{id: no, scope: scope, state: types.ApprovalDenied, decided: types.ScopeOnce},
+			&hcRow{id: yes, scope: scope, state: types.ApprovalApproved, decided: types.ScopeOnce})
+		cp.mu.Unlock()
+		check(t, p, buf, cp)
+	})
+	t.Run("read while reserving a full key", func(t *testing.T) {
+		p, buf, cp := hxProxy(t, types.HostRuleApproveEach)
+		cp.newState = types.ApprovalApproved
+		scope := hxExactScope(t, p, body)
+		key, closed := scope.CallSHA256, uuid.New()
+		p.hostCalls.admitKept(key)
+		p.hostCalls.install(key, closed)
+		cp.mu.Lock()
+		for i := range maxMCPOwnRows {
+			id, state, decided := uuid.New(), types.ApprovalPending, types.ApprovalScope("")
+			if i == 0 {
+				state, decided = types.ApprovalDenied, types.ScopeOnce
+			}
+			p.hostCalls.install(key, id)
+			cp.rows = append(cp.rows, &hcRow{id: id, scope: scope, state: state, decided: decided})
+		}
+		cp.mu.Unlock()
+		p.hostCalls.update(key, closed, apNone) // the current approval closed: the next request asks, on a full key
+		p.hostCalls.leave(key)
+		check(t, p, buf, cp)
+	})
 }

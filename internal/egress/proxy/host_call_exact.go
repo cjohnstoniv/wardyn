@@ -16,7 +16,6 @@ package proxy
 // buffer read to its end, its Close and the end of the request's context, so every way out releases it.
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -28,7 +27,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"github.com/google/uuid"
 
@@ -77,34 +75,56 @@ type exactAdmission struct {
 	body *exactBody
 }
 
-// exactBody is the gate's buffer of an exact request's body. Its release gives the slots back once, at the
-// first of EOF, Close and the end of the request's context.
+// exactBody is the gate's buffer of an exact request's body. Its release runs once, at the first of the last
+// byte read, Close and the end of the request's context: it gives the slots back and drops the bytes, so a
+// response still streaming holds no payload, and a released reader is never admitted again. Read, Close and
+// the context's end are serialised by mu.
 type exactBody struct {
-	r       *bytes.Reader
-	sum     string
-	n       int
-	touched atomic.Bool // a Read was called: the reader is no longer the unread one a person approved
-	once    sync.Once
-	release func()
-	stop    atomic.Pointer[func() bool]
+	sum string // the hex SHA-256 of the bytes, kept after release for the second look's key
+	n   int
+
+	mu       sync.Mutex
+	buf      []byte // nil once released
+	off      int
+	touched  bool // a Read was called: the reader is no longer the unread one a person approved
+	released bool
+	release  func()
+	stop     func() bool
 }
+
+// errExactBodyReleased is a Read of an exact body released before its last byte was read.
+var errExactBodyReleased = errors.New("wardyn: the approved body was released before it was sent")
 
 // newExactBody wraps buf, releasing through release, and at the end of ctx at the latest.
 func newExactBody(ctx context.Context, buf []byte, release func()) *exactBody {
 	sum := sha256.Sum256(buf)
-	b := &exactBody{r: bytes.NewReader(buf), sum: hex.EncodeToString(sum[:]), n: len(buf), release: release}
+	b := &exactBody{sum: hex.EncodeToString(sum[:]), n: len(buf), buf: buf, release: release}
 	stop := context.AfterFunc(ctx, b.done)
-	b.stop.Store(&stop)
+	b.mu.Lock()
+	b.stop = stop
+	b.mu.Unlock()
 	return b
 }
 
+// Read returns the buffer's bytes, and io.EOF with the last of them, releasing then.
 func (b *exactBody) Read(p []byte) (int, error) {
-	b.touched.Store(true)
-	n, err := b.r.Read(p)
-	if errors.Is(err, io.EOF) {
-		b.done()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.touched = true
+	switch {
+	case b.off >= b.n:
+		b.releaseLocked()
+		return 0, io.EOF
+	case b.released:
+		return 0, errExactBodyReleased
 	}
-	return n, err
+	n := copy(p, b.buf[b.off:])
+	b.off += n
+	if b.off >= b.n {
+		b.releaseLocked()
+		return n, io.EOF
+	}
+	return n, nil
 }
 
 func (b *exactBody) Close() error {
@@ -113,12 +133,28 @@ func (b *exactBody) Close() error {
 }
 
 func (b *exactBody) done() {
-	b.once.Do(func() {
-		if stop := b.stop.Load(); stop != nil {
-			(*stop)()
-		}
-		b.release()
-	})
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.releaseLocked()
+}
+
+// releaseLocked gives the slots back and drops the bytes, once. The caller holds b.mu.
+func (b *exactBody) releaseLocked() {
+	if b.released {
+		return
+	}
+	b.released, b.buf = true, nil
+	if b.stop != nil {
+		b.stop()
+	}
+	b.release()
+}
+
+// unread reports whether b is still the unread, unreleased reader a person approved.
+func (b *exactBody) unread() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return !b.touched && !b.released
 }
 
 // takeExactSlot takes this proxy's slot, then the process's, without waiting: the release, or the busy answer
@@ -162,11 +198,15 @@ func (p *Proxy) outboundExactCall(req *http.Request, host string, port int) (*ht
 	}
 	if adm, ok := req.Context().Value(exactAdmittedKey{}).(exactAdmission); ok {
 		if b, same := req.Body.(*exactBody); same && b == adm.body {
-			if b.touched.Load() {
+			if !b.unread() {
 				b.done()
-				return refuse(exactRefusal("the approved body of an exact request was already read", exactDrainedText))
+				return refuse(exactRefusal("the approved body of an exact request was already read or released", exactDrainedText))
 			}
 			if exactScope(scope, e, b).CallSHA256 == adm.key {
+				if p.exactH2Unasked(req) { // remembered since it was admitted: it could not be sent as approved
+					b.done()
+					return refuse(exactRefusal("an exact request to a host that speaks HTTP/2 without negotiating it", exactH2Text))
+				}
 				return p.exactAdmittedPass(req, host, port, b)
 			}
 		}
@@ -268,13 +308,13 @@ func headerLines(h http.Header, name string) []string {
 }
 
 // exactContentType is the raw Content-Type and its lowercased media type ("" and "" when absent); false for two
-// or more lines, an empty one, or one whose media type cannot be read or shown.
+// or more lines, an empty one, one over MaxHostExactBytes, or one whose media type cannot be read or shown.
 func exactContentType(h http.Header) (raw, mediaType string, ok bool) {
 	vs := headerLines(h, "Content-Type")
 	switch {
 	case len(vs) == 0:
 		return "", "", true
-	case len(vs) > 1 || vs[0] == "":
+	case len(vs) > 1 || vs[0] == "" || len(vs[0]) > types.MaxHostExactBytes: // the scope binds at most that many bytes
 		return "", "", false
 	}
 	mt, _, err := mime.ParseMediaType(vs[0])

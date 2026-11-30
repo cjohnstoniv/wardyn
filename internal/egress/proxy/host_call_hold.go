@@ -215,7 +215,8 @@ func hostCallRefused(cause, text string) *hostHoldAnswer {
 // askHostCall raises the hold's approval and files it: the approval to wait on, or the refusal.
 func (p *Proxy) askHostCall(ctx context.Context, scope types.HostCallScope) (uuid.UUID, *hostHoldAnswer) {
 	key := scope.CallSHA256
-	if no, ok := p.reserveRow(ctx, &p.hostCalls, key, p.hostCalls.settler(key, "", true)); !ok {
+	// An exact request's no holds for the run on its key, read here or by its poll: never spent as a once no.
+	if no, ok := p.reserveRow(ctx, &p.hostCalls, key, p.hostCalls.settler(key, "", scope.Exact == nil)); !ok {
 		if no != uuid.Nil { // a read of the full key's rows found a no for the run
 			return uuid.Nil, &hostHoldAnswer{egress.Deny, ruleSourceHostRuleApprovalDenied, no, "a declined host call, refused for the run",
 				fmt.Sprintf(hostCallDeclinedText, scope.Method, scope.Path, scope.Host)}
@@ -251,7 +252,7 @@ func (p *Proxy) askHostCall(ctx context.Context, scope types.HostCallScope) (uui
 func (p *Proxy) pollHostCall(ctx context.Context, r *http.Request, host string, port int, scope types.HostCallScope,
 	id uuid.UUID, declined func(uuid.UUID, string) *hostHoldAnswer) (bool, *hostHoldAnswer) {
 	key := scope.CallSHA256
-	settle := p.hostCalls.settler(key, "", true)
+	settle := p.hostCalls.settler(key, "", scope.Exact == nil) // as askHostCall's: an exact no holds for the run
 	tick := time.NewTicker(holdPollInterval)
 	defer tick.Stop()
 	for {
