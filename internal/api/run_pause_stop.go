@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -112,8 +113,9 @@ func (s *Server) pauseStop(ctx context.Context, run types.AgentRun, actorType ty
 		data["harness"] = harnessAudit(harnessResume{}, atPauseNotRun)
 	}
 	wipeFailed, err := s.endStoppedSandbox(ctx, cur)
-	mcpGone := false
-	heldCall(ctx, mcpSandboxEndTimeout, func(ctx context.Context) { mcpGone = s.endRunMCPSandboxes(ctx, run.ID, mcpEndPaused) })
+	mcpLeft := []string{mcpRowsUnread} // until the end answers
+	heldCall(ctx, mcpSandboxEndTimeout, func(ctx context.Context) { mcpLeft = s.endRunMCPSandboxes(ctx, run.ID, mcpEndPaused) })
+	mcpGone := len(mcpLeft) == 0
 	unsupportedExited := errors.Is(err, runner.ErrEndUnsupported) && exited
 	if unsupportedExited && mcpGone {
 		clearIntent() // the record is done; the revoke below still runs before the failure row
@@ -135,7 +137,9 @@ func (s *Server) pauseStop(ctx context.Context, run types.AgentRun, actorType ty
 	case !mcpGone:
 		// An MCP server's sandbox may still run: the record stays, so settle ends the servers again, and Resume
 		// confirms they are gone before it starts the agent.
-		data["error"] = "mcp_servers_unconfirmed"
+		data["error"], data["mcp_unconfirmed"] = "mcp_servers_unconfirmed", mcpLeft
+		slog.WarnContext(ctx, "wardynd: a stopped pause could not confirm its MCP servers are gone; it stays pending",
+			slog.String("run_id", run.ID.String()), slog.Any("servers", mcpLeft))
 		s.recordAuditHeld(ctx, s.auditEvent(&run.ID, actorType, principal, "run.pause", run.ID.String(), "failure", mustJSON(data)))
 		return pauseReceipt{}, pauseRefused(http.StatusConflict, reasonRunPauseStopUnconfirmed, pauseMCPUnconfirmedMsg)
 	case unsupportedExited:
@@ -203,47 +207,57 @@ const pauseStopUnconfirmedMsg = "This runtime could not stop the sandbox, and th
 
 // pauseMCPUnconfirmedMsg is the answer for a stop whose run's MCP servers are not all confirmed gone.
 const pauseMCPUnconfirmedMsg = "The agent was stopped, but not every MCP server of the run could be confirmed stopped. " +
-	"The run is marked paused while Wardyn stops them again; Resume confirms they are stopped before it starts the agent."
+	"The run is marked paused while Wardyn stops them again; Resume confirms they are stopped before it starts the agent. " +
+	"End the run to give up on it."
 
-// errStopUnconfirmed is Resume's answer for a stopped pause whose agent's exit is still not confirmed.
+// errStopUnconfirmed is Resume's answer for a stopped pause whose agent's exit is still not confirmed. Ending the run
+// gives up on it: a settle of a run that is no longer running is done (settlePauseHeld).
 var errStopUnconfirmed = pauseRefused(http.StatusConflict, reasonRunResumeStopUnconfirmed,
-	"The agent's stop is not confirmed yet, so it is not started again; try again in a minute.")
+	"The agent's stop is not confirmed yet, so it is not started again; try again in a minute, or end the run to give up on it.")
+
+// stopMCPUnconfirmed is Resume's answer for a stopped pause whose MCP servers in left are not confirmed gone.
+func stopMCPUnconfirmed(left []string) error {
+	return pauseRefused(http.StatusConflict, reasonRunResumeStopUnconfirmed, "These MCP servers of the run are not confirmed stopped yet: "+
+		strings.Join(left, ", ")+". The agent is not started again; try again in a minute, or end the run to give up on it.")
+}
 
 // settleStopped is settlePauseHeld for a stopped pause, with the lock held on lctx and mctx the runtime call's bound:
 // while the agent's start is owed, its sandbox and its MCP servers are ended; once a start has landed, nothing is owed. Where the runtime
 // cannot end the sandbox, the stop's flush runs again, and it is settled only once the flush saw the agent exit. It is
-// settled only once every MCP server is confirmed gone too; the revoke runs either way.
-func (s *Server) settleStopped(ctx, lctx, mctx context.Context, cur types.AgentRun) bool {
+// settled only once every MCP server is confirmed gone too; the revoke runs either way. mcpLeft names the servers
+// not confirmed gone (endRunMCPSandboxes).
+func (s *Server) settleStopped(ctx, lctx, mctx context.Context, cur types.AgentRun) (settled bool, mcpLeft []string) {
 	owed, err := s.agentStartOwed(lctx, cur.ID)
 	if err != nil {
 		slog.WarnContext(ctx, "wardynd: settling a stopped pause could not read its agent's start", slog.String("run_id", cur.ID.String()), slog.Any("err", err))
-		return false
+		return false, nil
 	}
 	if !owed {
-		return db.LockHeld(lctx) == nil
+		return db.LockHeld(lctx) == nil, nil
 	}
 	_, err = s.endStoppedSandbox(mctx, cur)
-	mcpGone := false
-	heldCall(lctx, mcpSandboxEndTimeout, func(ctx context.Context) { mcpGone = s.endRunMCPSandboxes(ctx, cur.ID, mcpEndPaused) })
+	mcpLeft = []string{mcpRowsUnread} // until the end answers
+	heldCall(lctx, mcpSandboxEndTimeout, func(ctx context.Context) { mcpLeft = s.endRunMCPSandboxes(ctx, cur.ID, mcpEndPaused) })
 	switch {
 	case errors.Is(err, runner.ErrEndUnsupported):
 		if flush, exited := s.flushAgent(lctx, cur, flushStop); !exited {
 			slog.WarnContext(ctx, "wardynd: a stopped pause's runtime cannot end its sandbox and its agent's exit is not confirmed",
 				slog.String("run_id", cur.ID.String()), slog.String("flush", flush))
-			return false
+			return false, nil
 		}
 	case err != nil:
 		slog.WarnContext(ctx, "wardynd: settling a stopped pause could not end its sandbox", slog.String("run_id", cur.ID.String()), slog.Any("err", err))
-		return false
+		return false, nil
 	}
 	revoked := s.settleRevoke(ctx, lctx, cur) // whether or not the servers are gone: their tokens stop working
-	if !mcpGone {
-		slog.WarnContext(ctx, "wardynd: settling a stopped pause could not confirm its MCP servers are gone", slog.String("run_id", cur.ID.String()))
+	if len(mcpLeft) > 0 {
+		slog.WarnContext(ctx, "wardynd: settling a stopped pause could not confirm its MCP servers are gone",
+			slog.String("run_id", cur.ID.String()), slog.Any("servers", mcpLeft))
 	}
-	if !revoked || !mcpGone {
-		return false
+	if !revoked || len(mcpLeft) > 0 {
+		return false, mcpLeft
 	}
-	return db.LockHeld(lctx) == nil
+	return db.LockHeld(lctx) == nil, nil
 }
 
 // answerResumeStopped is handleResumeRun for a stopped pause (resumeStopped).
@@ -395,7 +409,8 @@ func (s *Server) claimStoppedResume(ctx context.Context, sp store.RunStopPauser,
 
 // reconcileStoppedResume settles a stopped pause's owed record before Resume claims it, under the run's lock held on
 // ctx and on any runtime: a stop whose agent's exit was never confirmed is confirmed (settleStopped) before Resume starts
-// the agent, and errStopUnconfirmed answers one it still cannot confirm. A settled record is cleared.
+// the agent, and errStopUnconfirmed, or stopMCPUnconfirmed naming the servers, answers one it still cannot confirm.
+// A settled record is cleared.
 func (s *Server) reconcileStoppedResume(ctx context.Context, cur types.AgentRun) error {
 	st, ok := s.cfg.Store.(store.PauseSettler)
 	if !ok {
@@ -407,7 +422,10 @@ func (s *Server) reconcileStoppedResume(ctx context.Context, cur types.AgentRun)
 	}
 	mctx, cancel := context.WithTimeout(ctx, pauseRuntimeCallTimeout)
 	defer cancel()
-	if !s.settleStopped(ctx, ctx, mctx, cur) {
+	if settled, mcpLeft := s.settleStopped(ctx, ctx, mctx, cur); !settled {
+		if len(mcpLeft) > 0 {
+			return stopMCPUnconfirmed(mcpLeft)
+		}
 		return errStopUnconfirmed
 	}
 	s.clearPauseSettle(ctx, cur.ID, due)
@@ -467,7 +485,9 @@ func (s *Server) clearResumed(ctx context.Context, sp store.RunStopPauser, id uu
 
 // resumeStoppedOn starts the agent of run's stopped pause at generation gen on sandboxRef, for a move whose destination
 // already holds it, and clears the pause. It refuses errPauseGenMoved unless the row is still that stopped pause on
-// that sandbox; the agent is started only while its start is still owed.
+// that sandbox; the agent is started only while its start is still owed. Before a move may reach it (moveReachable is
+// false today), it must pass the settle check Resume makes (reconcileStoppedResume), so it starts nothing while the
+// stop's MCP servers are not confirmed gone.
 func (s *Server) resumeStoppedOn(ctx context.Context, run types.AgentRun, sandboxRef string, gen int64) error {
 	sp, ok := s.cfg.Store.(store.RunStopPauser)
 	if !ok {

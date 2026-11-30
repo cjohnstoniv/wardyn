@@ -142,16 +142,17 @@ func (s *Server) mcpSandboxIDOf(ctx context.Context, run types.AgentRun, row sto
 // It runs on its own bound and is not fenced: a newer revive's servers are ended too, which costs availability
 // only. When the rows cannot be read it kills every MCP object of the run by listing, so no container or secret
 // outlives the cut; the rows keep their state until a later end or the watcher's kill. It is idempotent.
-// confirmed reports whether every sandbox it tried to kill is gone: false when a kill, or the kill by listing,
-// failed. A stopped pause waits for it (pauseStop, settleStopped); every other caller leaves it to the watcher
-// and the kill confirm.
-func (s *Server) endRunMCPSandboxes(ctx context.Context, runID uuid.UUID, cause string) (confirmed bool) {
-	st, m, ok := s.mcpSandboxSeams()
-	if !ok {
-		return true
-	}
+// unconfirmed names each server whose sandbox is not confirmed gone, with where it runs: nil only when the rows were
+// read and every kill worked. Rows that cannot be read are unconfirmed whatever the kill by listing answered, since
+// that kill reaches only this server's own executors. A stopped pause waits for nil (pauseStop, settleStopped);
+// every other caller leaves it to the watcher and the kill confirm.
+func (s *Server) endRunMCPSandboxes(ctx context.Context, runID uuid.UUID, cause string) (unconfirmed []string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mcpSandboxEndTimeout)
 	defer cancel()
+	st, m, ok := s.mcpSandboxSeams()
+	if !ok {
+		return mcpRowsUnkillable(ctx, st, runID)
+	}
 	rows, err := st.ListRunMCPSandboxes(ctx, runID)
 	var run types.AgentRun
 	if err == nil && len(rows) > 0 {
@@ -159,22 +160,60 @@ func (s *Server) endRunMCPSandboxes(ctx context.Context, runID uuid.UUID, cause 
 	}
 	if err != nil {
 		kerr := m.KillRunMCPSandboxes(ctx, runID)
-		slog.WarnContext(ctx, "wardynd: a run's MCP servers could not be read at its end; every one found was killed",
-			slog.String("run_id", runID.String()), slog.Any("err", err), slog.Any("kill_err", kerr))
-		s.auditMCPSandboxEnd(ctx, runID, types.ActorSystem, "wardynd", nil, "failure", cause)
-		return kerr == nil
+		slog.WarnContext(ctx, "wardynd: a run's MCP servers could not be read at its end; every one this server's executors found was killed, "+
+			"and they stay unconfirmed until the rows are read", slog.String("run_id", runID.String()), slog.Any("err", err), slog.Any("kill_err", kerr))
+		if _, seen := s.mcpRowsUnreadAudited.LoadOrStore(runID, struct{}{}); !seen {
+			s.auditMCPSandboxEnd(ctx, runID, types.ActorSystem, "wardynd", nil, "failure", cause)
+		}
+		return []string{mcpRowsUnread}
 	}
-	confirmed = true
+	s.mcpRowsUnreadAudited.Delete(runID)
 	for _, row := range rows {
+		id, gone := mcpSandboxIDIn(run, rows, row), true
 		if mcpRowUp(row) {
-			confirmed = s.endMCPSandbox(ctx, run, row, cause) && confirmed
-		} else if kerr := m.KillMCPSandbox(ctx, mcpSandboxIDIn(run, rows, row)); kerr != nil {
-			confirmed = false
+			gone = s.endMCPSandbox(ctx, run, row, cause)
+		} else if kerr := m.KillMCPSandbox(ctx, id); kerr != nil {
+			gone = false
 			slog.WarnContext(ctx, "wardynd: killing a stopped MCP server's sandbox failed", slog.String("run_id", runID.String()),
 				slog.String("server", row.ServerKey), slog.Any("err", kerr))
 		}
+		if !gone {
+			unconfirmed = append(unconfirmed, mcpSandboxWhere(row.ServerKey, id))
+		}
 	}
-	return confirmed
+	return unconfirmed
+}
+
+// mcpRowsUnread and mcpUnkillable are endRunMCPSandboxes' entries for rows it could not read, and for rows a
+// runtime that cannot kill an MCP sandbox leaves.
+const (
+	mcpRowsUnread = "The run's MCP servers could not be read"
+	mcpUnkillable = "The runtime cannot kill an MCP sandbox"
+)
+
+// mcpRowsUnkillable is endRunMCPSandboxes on a server without both MCP seams. A store that keeps no MCP rows has
+// none: the one row write is createRunMCPSandboxes' InsertRunMCPSandbox, through store.RunMCPSandboxStore. A store that
+// keeps them, beside a runtime that cannot kill, is confirmed only when it reads the run's rows and finds none.
+func mcpRowsUnkillable(ctx context.Context, st store.RunMCPSandboxStore, runID uuid.UUID) []string {
+	if st == nil {
+		return nil
+	}
+	rows, err := st.ListRunMCPSandboxes(ctx, runID)
+	switch {
+	case err != nil:
+		return []string{mcpRowsUnread}
+	case len(rows) > 0:
+		return []string{mcpUnkillable}
+	}
+	return nil
+}
+
+// mcpSandboxWhere names server with where its sandbox runs: its pool executor, else its class's substrate.
+func mcpSandboxWhere(server string, id runner.MCPSandboxID) string {
+	if id.Executor != "" {
+		return fmt.Sprintf("%s (executor %q)", server, id.Executor)
+	}
+	return fmt.Sprintf("%s (class %s)", server, id.Class)
 }
 
 // mcpRowUp reports whether a row is not stopped.
@@ -185,7 +224,8 @@ func mcpRowUp(row store.RunMCPSandbox) bool { return row.State != store.MCPSandb
 // another writer stopped first keeps its cause and writes no second row. A kill that failed moves an up row to
 // failed with cause, with a failure row: it is not stopped, so the run's containment lists it and the kill
 // confirm ends it again, and the watcher's kill of a failed row whose sandbox is live retries it on a run that
-// is lost or kept. The watcher never restarts a failed row. gone reports whether the kill succeeded.
+// is lost or kept. The watcher never restarts a failed row. Only the failure that moves the row writes its row, so a
+// kill retried every pass writes one. gone reports whether the kill succeeded.
 func (s *Server) endMCPSandbox(ctx context.Context, run types.AgentRun, row store.RunMCPSandbox, cause string) (gone bool) {
 	st, m, ok := s.mcpSandboxSeams()
 	if !ok {
@@ -194,11 +234,14 @@ func (s *Server) endMCPSandbox(ctx context.Context, run types.AgentRun, row stor
 	if kerr := m.KillMCPSandbox(ctx, s.mcpSandboxIDOf(ctx, run, row)); kerr != nil {
 		slog.WarnContext(ctx, "wardynd: killing an MCP server's sandbox failed", slog.String("run_id", run.ID.String()),
 			slog.String("server", row.ServerKey), slog.Any("err", kerr))
-		if _, werr := st.FailMCPSandboxIfUp(ctx, run.ID, row.Ordinal, cause); werr != nil {
+		moved, werr := st.FailMCPSandboxIfUp(ctx, run.ID, row.Ordinal, cause)
+		if werr != nil {
 			slog.WarnContext(ctx, "wardynd: recording an MCP server's failed kill failed", slog.String("run_id", run.ID.String()),
 				slog.String("server", row.ServerKey), slog.Any("err", werr))
 		}
-		s.auditMCPSandboxEnd(ctx, run.ID, types.ActorSystem, "wardynd", &row, "failure", cause)
+		if moved { // only the failure that moves the row is recorded: a kill that keeps failing would write a row each pass
+			s.auditMCPSandboxEnd(ctx, run.ID, types.ActorSystem, "wardynd", &row, "failure", cause)
+		}
 		return false
 	}
 	stopped, werr := st.StopMCPSandboxRow(ctx, run.ID, row.Ordinal, cause)
