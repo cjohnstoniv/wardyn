@@ -112,6 +112,11 @@ type fakeDB struct {
 	// readCommitted counts BeginReadCommitted calls — the fake's only way to
 	// witness that the broker asked for the isolation pin at all.
 	readCommitted int
+	// stampsRuns makes the fake answer stampPolicyDigestTx's run read from the run it models, so rows carry its
+	// policy stamp.
+	stampsRuns bool
+	// openTx is the number of transactions begun and not yet committed or rolled back.
+	openTx int
 
 	// runs overrides a run's policy state for the gate; mcp overrides an MCP server key's sandbox rows (an
 	// empty slice is no row at all). A run or key not named gets the defaults on fakeRun and fakeMCPRow.
@@ -251,6 +256,7 @@ func (db *fakeDB) BeginReadCommitted(_ context.Context) (Tx, error) {
 	}
 	db.mu.Lock()
 	db.readCommitted++
+	db.openTx++
 	db.mu.Unlock()
 	return &fakeTx{db: db}, nil
 }
@@ -310,13 +316,25 @@ func (db *fakeDB) MintedCredentials(_ context.Context, runID uuid.UUID) ([]Minte
 type fakeTx struct {
 	db        *fakeDB
 	committed bool
+	ended     bool
 	undo      []func() // run newest first by a Rollback, when db.journal
+}
+
+// end counts the transaction as over, once.
+func (tx *fakeTx) end() {
+	tx.db.mu.Lock()
+	defer tx.db.mu.Unlock()
+	if !tx.ended {
+		tx.ended = true
+		tx.db.openTx--
+	}
 }
 
 func (tx *fakeTx) Commit(_ context.Context) error {
 	if tx.db.commitErr != nil {
 		return tx.db.commitErr
 	}
+	tx.end()
 	tx.committed = true
 	if tx.db.onCommit != nil {
 		tx.db.onCommit()
@@ -324,6 +342,7 @@ func (tx *fakeTx) Commit(_ context.Context) error {
 	return nil
 }
 func (tx *fakeTx) Rollback(_ context.Context) error {
+	tx.end()
 	if tx.committed || !tx.db.journal {
 		return nil
 	}
@@ -353,8 +372,14 @@ func (tx *fakeTx) QueryRow(_ context.Context, sql string, args ...any) Row {
 		return errRow{errNoRow}
 
 	case strings.Contains(sql, "policy_digest, policy_generations"):
-		// insertAuditEventTx stamps the mint row with the run's policy; the fake holds none.
-		return errRow{errNoRow}
+		// stampPolicyDigestTx stamps a row with the run's policy; the fake holds none unless stampsRuns says to answer
+		// the run it models.
+		if !tx.db.stampsRuns {
+			return errRow{errNoRow}
+		}
+		r := tx.db.runOf(args[0].(uuid.UUID))
+		gens, _ := json.Marshal(append([]types.PolicyGeneration{}, r.gens...))
+		return runGateRow{gens: gens, jti: r.tokenJTI}
 
 	case strings.Contains(sql, "EXISTS (SELECT 1 FROM run_proxy_starts"):
 		tx.db.stmts = append(tx.db.stmts, "starts-any")

@@ -172,6 +172,10 @@ func closeStaleCredential(ctx context.Context, tx Tx, live liveApproval, stamp t
 // gate), then approvals. A raiser the gate cannot name gets
 // types.ErrApprovalPolicyUnknown and no row.
 func (b *Broker) ensureApproval(ctx context.Context, grantID, runID uuid.UUID, spec types.GrantSpec) (types.ApprovalRequest, error) {
+	prep, err := b.prepareCancels(ctx, grantID, runID, spec)
+	if err != nil {
+		return types.ApprovalRequest{}, err
+	}
 	tx, err := b.db.BeginReadCommitted(ctx)
 	if err != nil {
 		return types.ApprovalRequest{}, fmt.Errorf("broker: begin tx: %w", err)
@@ -202,7 +206,7 @@ func (b *Broker) ensureApproval(ctx context.Context, grantID, runID uuid.UUID, s
 			_ = tx.Commit(ctx)
 			return ap, nil
 		}
-		events, err := insertPolicyCancels(ctx, tx, closed) // the close and its audit rows commit together
+		events, err := insertPolicyCancels(ctx, tx, closed, prep) // the close and its audit rows commit together
 		if err != nil {
 			return types.ApprovalRequest{}, err
 		}
@@ -258,19 +262,104 @@ func (b *Broker) ensureApproval(ctx context.Context, grantID, runID uuid.UUID, s
 	return types.ApprovalRequest{}, fmt.Errorf("broker: the credential approval of grant %s kept changing under the raise", grantID)
 }
 
+// errCancelUnprepared ends a close whose approval.cancel rows were not all prepared for what the transaction found: a
+// row it closed has no prepared event, or the run's policy stamp is no longer the one they were prepared under.
+// Nothing is written or sent. MintForGrant asks again once, and a second time it is an unknown policy.
+var errCancelUnprepared = fmt.Errorf("broker: the approval.cancel row was not prepared for this close: %w", types.ErrApprovalPolicyUnknown)
+
+// preparedCancels are the approval.cancel events prepared before a close's transaction, by approval id, with the
+// run's policy stamp datum they were prepared under. nil when the broker has no prepare func.
+type preparedCancels struct {
+	events map[uuid.UUID]types.AuditEvent
+	datum  string
+}
+
+// runPolicyDatum is the policy stamp (policy_digest and policy_generation, as stampPolicyDigestTx writes them) the
+// run's rows carry on q now, as a JSON object.
+func runPolicyDatum(ctx context.Context, q Querier, runID uuid.UUID) (string, error) {
+	data, err := stampPolicyDigestTx(ctx, q, types.AuditEvent{RunID: &runID, Data: json.RawMessage(`{}`)})
+	return string(data), err
+}
+
+// prepareCancels builds and prepares, outside any transaction, the approval.cancel event of the row a close of this
+// grant's live approval would end: the policy-stale PENDING row or ended lease. The read tx is over before the prepare
+// func reads the database on its own connections. The event's id, action and data (run identity, policy stamp) are
+// fixed before the call, and the prepared event is inserted unchanged. A row that is not closed after all costs
+// nothing: its event is dropped. With no prepare func it answers nil. A prepare error is types.ErrApprovalPolicyUnknown,
+// with nothing closed.
+func (b *Broker) prepareCancels(ctx context.Context, grantID, runID uuid.UUID, spec types.GrantSpec) (*preparedCancels, error) {
+	if b.prepare == nil {
+		return nil, nil
+	}
+	tx, err := b.db.BeginReadCommitted(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("broker: begin tx: %w", err)
+	}
+	live, found, err := readLiveCredentialApproval(ctx, tx, grantID, runID)
+	stale := err == nil && found && !live.current && (live.ap.State == types.ApprovalPending || live.endedLease(spec))
+	var datum string
+	if stale {
+		datum, err = runPolicyDatum(ctx, tx, runID)
+	}
+	_ = tx.Rollback(ctx) // read-only: no connection is held across the prepare
+	if err != nil {
+		return nil, fmt.Errorf("broker: read the approval to prepare its cancel row: %w", err)
+	}
+	p := &preparedCancels{events: map[uuid.UUID]types.AuditEvent{}, datum: datum}
+	if !stale {
+		return p, nil
+	}
+	ev := policyCancelEvent(ctx, live.ap)
+	if id, ok := audit.RunIdentityFrom(ctx); ok {
+		ev.Data = audit.StampRunIdentity(ev.Data, id)
+	}
+	var stamp struct {
+		Digest     string `json:"policy_digest"`
+		Generation int    `json:"policy_generation"`
+	}
+	if json.Unmarshal([]byte(datum), &stamp) != nil {
+		return nil, fmt.Errorf("broker: read the policy stamp of the cancel row: %w", types.ErrApprovalPolicyUnknown)
+	}
+	ev.Data = audit.StampPolicy(ev.Data, types.PolicyStamp{Digest: stamp.Digest, Generation: stamp.Generation})
+	out, err := b.prepare(ctx, ev)
+	if err != nil || out.ID != ev.ID || out.Action != ev.Action {
+		return nil, fmt.Errorf("%w: prepare the approval.cancel row: %v", types.ErrApprovalPolicyUnknown, err)
+	}
+	p.events[live.ap.ID] = out
+	return p, nil
+}
+
 // insertPolicyCancels writes the approval.cancel row of each closed credential approval on tx, so a row that cannot
 // be written rolls the close back with it. It answers the events as stored (policy stamp and chain hashes), for
-// emitSIEM after the commit.
-func insertPolicyCancels(ctx context.Context, tx Tx, closed []types.ApprovalRequest) ([]types.AuditEvent, error) {
+// emitSIEM after the commit. With prepared events, every closed row must have one, made under the policy stamp the
+// run holds now (else errCancelUnprepared), and each is inserted unchanged; events of rows nobody closed here are
+// dropped. Without, the row carries the run's workload only.
+func insertPolicyCancels(ctx context.Context, tx Tx, closed []types.ApprovalRequest, prep *preparedCancels) ([]types.AuditEvent, error) {
 	events := make([]types.AuditEvent, 0, len(closed))
 	for _, c := range closed {
-		ev := policyCancelEvent(ctx, c)
-		// Only the workload, as on a mint row: this row goes into the chain on the broker's own transaction, which
-		// has no sealer, so the run's owner and sponsor are not written here.
-		if id, ok := audit.RunIdentityFrom(ctx); ok {
-			ev.Data = audit.StampRunIdentity(ev.Data, audit.RunIdentity{Workload: id.Workload})
+		var stored types.AuditEvent
+		var err error
+		if prep != nil {
+			pe, ok := prep.events[c.ID]
+			if !ok {
+				return nil, errCancelUnprepared
+			}
+			datum, derr := runPolicyDatum(ctx, tx, c.RunID)
+			if derr != nil {
+				return nil, derr
+			}
+			if datum != prep.datum {
+				return nil, errCancelUnprepared
+			}
+			stored, err = appendAuditEventTx(ctx, tx, pe)
+		} else {
+			ev := policyCancelEvent(ctx, c)
+			// Only the workload, as on a mint row: with no prepare func nothing here can seal an owner or sponsor.
+			if id, ok := audit.RunIdentityFrom(ctx); ok {
+				ev.Data = audit.StampRunIdentity(ev.Data, audit.RunIdentity{Workload: id.Workload})
+			}
+			stored, err = insertStoredAuditEventTx(ctx, tx, ev)
 		}
-		stored, err := insertStoredAuditEventTx(ctx, tx, ev)
 		if err != nil {
 			return nil, err
 		}

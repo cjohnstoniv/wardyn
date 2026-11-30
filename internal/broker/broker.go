@@ -320,7 +320,15 @@ type Broker struct {
 	// (RunGitHubTokenRevokes) can return it to GitHub after RevokeRun queues it; revokeKick wakes that worker.
 	tokenSeal  *TokenSeal
 	revokeKick chan struct{}
+	// prepare, when non-nil, masks and seals an approval.cancel row before the close's transaction begins. Sealing
+	// reads the database on connections of its own, so it must not run inside the transaction.
+	prepare AuditPrepare
 }
+
+// AuditPrepare readies an audit row for the chain as the daemon's recorder does: masks it and seals its personal
+// fields. It reads the database, so the broker runs it outside any transaction, and a row it returns reaches the
+// chain unchanged: its id, action and every sealed field are fixed before the call.
+type AuditPrepare func(context.Context, types.AuditEvent) (types.AuditEvent, error)
 
 // envRequireRefRuleset opts IN to refusing a github_token mint whose repo is not
 // confined by a GitHub repository ruleset (VerifyRefRuleset).
@@ -382,6 +390,14 @@ func (b *Broker) WithMaskRegistry(reg *secretmask.Registry) *Broker {
 // primary store. A nil sink is accepted (no-op). Call before the Broker is used.
 func (b *Broker) WithSIEM(sink audit.Sink) *Broker {
 	b.siem = sink
+	return b
+}
+
+// WithAuditPrepare attaches the func that prepares the approval.cancel row of a credential approval closed for a
+// changed policy. A nil func is accepted: the row then carries the run's workload only and nothing sealed. Call
+// before the Broker is used.
+func (b *Broker) WithAuditPrepare(p AuditPrepare) *Broker {
+	b.prepare = p
 	return b
 }
 
@@ -463,6 +479,9 @@ func (b *Broker) MintForGrant(ctx context.Context, caller *identity.Claims, gran
 	for pass := 0; ; pass++ {
 		ap, err := b.ensureApproval(ctx, grantID, grantRunID, spec)
 		if err != nil {
+			if pass == 0 && errors.Is(err, errCancelUnprepared) {
+				continue // the close was rolled back: the policy or the rows moved after the cancel row was prepared
+			}
 			return Minted{}, err
 		}
 		switch ap.State {
@@ -897,6 +916,13 @@ func insertStoredAuditEventTx(ctx context.Context, tx Querier, ev types.AuditEve
 		return types.AuditEvent{}, err
 	}
 	ev.Data = stamped
+	return appendAuditEventTx(ctx, tx, ev)
+}
+
+// appendAuditEventTx writes ev through audit_append exactly as it is, with no stamp of its own, and answers it with
+// the two chain hashes: the insert for a row prepared (masked and sealed) before the transaction began, whose fields
+// must reach the chain unchanged.
+func appendAuditEventTx(ctx context.Context, tx Querier, ev types.AuditEvent) (types.AuditEvent, error) {
 	dataJSON, err := json.Marshal(ev.Data)
 	if err != nil {
 		return types.AuditEvent{}, fmt.Errorf("broker: marshal mint audit data: %w", err)

@@ -570,3 +570,198 @@ func TestLease_CancelRowIsSentAsStored(t *testing.T) {
 		})
 	}
 }
+
+// cancelPrep is a prepare func that seals the run's owner, as the daemon's seal does: the owner becomes a sealed
+// marker and a field of its own says the row was prepared. It records each event it was handed and whether a
+// transaction was open at the time; hook, when set, runs first with the call's number.
+type cancelPrep struct {
+	db    *fakeDB
+	calls []types.AuditEvent
+	inTx  bool
+	hook  func(call int)
+	err   error
+}
+
+func (p *cancelPrep) prepare(_ context.Context, ev types.AuditEvent) (types.AuditEvent, error) {
+	p.calls = append(p.calls, ev)
+	p.db.mu.Lock()
+	p.inTx = p.inTx || p.db.openTx > 0
+	p.db.mu.Unlock()
+	if p.hook != nil {
+		p.hook(len(p.calls))
+	}
+	if p.err != nil {
+		return ev, p.err
+	}
+	var m map[string]any
+	if err := json.Unmarshal(ev.Data, &m); err != nil {
+		return ev, err
+	}
+	if owner, ok := m[audit.RunOwnerKey].(string); ok {
+		m[audit.RunOwnerKey] = "sealed:" + owner
+	}
+	m["prepared"] = true
+	data, _ := json.Marshal(m)
+	ev.Data = data
+	return ev, nil
+}
+
+// cancelLeaseFixture is a stale lease (or stale PENDING row) of a run under an edited policy, a broker holding
+// prep and a sink, and a context carrying the run's identity.
+func cancelLeaseFixture(t *testing.T, pending bool) (*Broker, *fakeDB, *cancelPrep, *recordingSink, context.Context, uuid.UUID, uuid.UUID) {
+	t.Helper()
+	b, db, _, runID, gid := leaseFixture(t, types.ScopeRun)
+	db.journal, db.stampsRuns = true, true
+	sink := &recordingSink{}
+	prep := &cancelPrep{db: db}
+	b.WithSIEM(sink).WithAuditPrepare(prep.prepare)
+	lease := seededLease(t, db)
+	if pending {
+		lease.state, lease.decScope = types.ApprovalPending, ""
+	}
+	db.runs[runID] = editedRun()
+	return b, db, prep, sink, audit.WithRunIdentity(gateCtx(runID), "alice", "", "wl-1"), runID, gid
+}
+
+// TestLease_PreparedCancelRowIsSentAsStored: with a prepare func the row is prepared before the transaction (the
+// identity and policy stamp already on it), inserted unchanged, and sent unchanged: the DB copy and the sink copy are
+// the same bytes, sealed marker included. A lease close and a stale PENDING close both.
+func TestLease_PreparedCancelRowIsSentAsStored(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		t.Run(map[bool]string{false: "a lease close", true: "a stale PENDING close"}[pending], func(t *testing.T) {
+			b, db, prep, sink, ctx, runID, gid := cancelLeaseFixture(t, pending)
+			if _, err := b.MintForGrant(ctx, callerFor(runID), gid); leaseOutcome(err) != "pending" {
+				t.Fatalf("MintForGrant = %v, want pending", err)
+			}
+			if len(prep.calls) != 1 || prep.inTx {
+				t.Fatalf("prepare called %d times, in a transaction: %t; want once, outside any", len(prep.calls), prep.inTx)
+			}
+			before := decodedData(t, prep.calls[0].Data)
+			if before[audit.RunOwnerKey] != "alice" || before[audit.RunWorkloadKey] != "wl-1" || before[audit.PolicyDigestDatum] == nil {
+				t.Fatalf("data handed to prepare = %v, want the run identity and the policy stamp already on it", before)
+			}
+			stored, sent := db.auditEvents("approval.cancel"), func() []types.AuditEvent { e, _ := sink.snapshot(); return e }()
+			if len(stored) != 1 || len(sent) != 1 {
+				t.Fatalf("%d stored rows, %d sent; want 1 and 1", len(stored), len(sent))
+			}
+			if sent[0].ID != prep.calls[0].ID {
+				t.Fatalf("sent id %s, prepared id %s; want the prepared event's", sent[0].ID, prep.calls[0].ID)
+			}
+			sd, od := decodedData(t, stored[0].Data), decodedData(t, sent[0].Data)
+			if !reflect.DeepEqual(sd, od) || sd[audit.RunOwnerKey] != "sealed:alice" || sd["prepared"] != true {
+				t.Fatalf("stored data %v, sent data %v; want them equal, owner sealed", sd, od)
+			}
+			if sd[audit.PolicyDigestDatum] != before[audit.PolicyDigestDatum] || sd[audit.PolicyGenerationDatum] != before[audit.PolicyGenerationDatum] {
+				t.Fatalf("policy stamp changed between prepare and insert: %v then %v", before, sd)
+			}
+			if stored[0].PrevHash == "" || stored[0].RowHash == "" || stored[0].RowHash != sent[0].RowHash || stored[0].PrevHash != sent[0].PrevHash {
+				t.Fatalf("hashes stored (%q, %q), sent (%q, %q); want both set and equal", stored[0].PrevHash, stored[0].RowHash, sent[0].PrevHash, sent[0].RowHash)
+			}
+		})
+	}
+}
+
+// TestLease_PrepareErrorClosesNothing: a prepare that fails refuses the mint as an unknown policy, with the lease
+// still open, no cancel row and nothing sent.
+func TestLease_PrepareErrorClosesNothing(t *testing.T) {
+	b, db, prep, sink, ctx, runID, gid := cancelLeaseFixture(t, false)
+	prep.err = errors.New("sealing keys unavailable")
+	_, err := b.MintForGrant(ctx, callerFor(runID), gid)
+	if !errors.Is(err, types.ErrApprovalPolicyUnknown) {
+		t.Fatalf("MintForGrant = %v, want ErrApprovalPolicyUnknown", err)
+	}
+	if st := seededLease(t, db).state; st != types.ApprovalApproved {
+		t.Fatalf("the lease is %s, want it still APPROVED", st)
+	}
+	if n := len(db.auditEvents("approval.cancel")); n != 0 {
+		t.Fatalf("%d cancel rows written, want 0", n)
+	}
+	if sent, _ := sink.snapshot(); len(sent) != 0 || db.openTx != 0 {
+		t.Fatalf("%d events sent, %d transactions open; want none", len(sent), db.openTx)
+	}
+}
+
+// TestLease_CancelPreparedUnderAnotherStampIsRedone: the run's policy stamp moves between the prepare and the
+// transaction. The first attempt rolls back with nothing written or sent; the one retry prepares again under the new
+// stamp and its row carries that stamp.
+func TestLease_CancelPreparedUnderAnotherStampIsRedone(t *testing.T) {
+	b, db, prep, sink, ctx, runID, gid := cancelLeaseFixture(t, false)
+	prep.hook = func(call int) {
+		if call == 1 {
+			db.mu.Lock()
+			db.runs[runID].gens[0].Digest = "d1-moved"
+			db.mu.Unlock()
+		}
+	}
+	if _, err := b.MintForGrant(ctx, callerFor(runID), gid); leaseOutcome(err) != "pending" {
+		t.Fatalf("MintForGrant = %v, want pending", err)
+	}
+	if len(prep.calls) != 2 {
+		t.Fatalf("prepare called %d times, want 2 (the retry prepares again)", len(prep.calls))
+	}
+	stored, sent := db.auditEvents("approval.cancel"), func() []types.AuditEvent { e, _ := sink.snapshot(); return e }()
+	if len(stored) != 1 || len(sent) != 1 {
+		t.Fatalf("%d stored rows, %d sent; want 1 and 1 (the first attempt left nothing)", len(stored), len(sent))
+	}
+	if d := decodedData(t, stored[0].Data); d[audit.PolicyDigestDatum] != "d1-moved" || d["prepared"] != true {
+		t.Fatalf("stored data %v, want the moved stamp and a prepared row", d)
+	}
+	if sent[0].ID != prep.calls[1].ID {
+		t.Fatalf("sent id %s, want the retry's prepared id %s", sent[0].ID, prep.calls[1].ID)
+	}
+}
+
+// TestLease_CancelOfAnUnpreparedRowIsRedone: the row the transaction closes is not the one that was prepared (another
+// writer changed the grant's live row after the prepare). The first attempt rolls back; the retry prepares the new
+// row's event, and only that one is written.
+func TestLease_CancelOfAnUnpreparedRowIsRedone(t *testing.T) {
+	b, db, prep, sink, ctx, runID, gid := cancelLeaseFixture(t, false)
+	lease := seededLease(t, db)
+	var other uuid.UUID
+	prep.hook = func(call int) {
+		if call != 1 {
+			return
+		}
+		db.mu.Lock()
+		defer db.mu.Unlock()
+		lease.state, lease.decidedBy, lease.reason = types.ApprovalCancelled, "system", "policy_changed"
+		other = seedApproval(db, runID, gid, lease.scope, types.ApprovalPending)
+	}
+	if _, err := b.MintForGrant(ctx, callerFor(runID), gid); leaseOutcome(err) != "pending" {
+		t.Fatalf("MintForGrant = %v, want pending", err)
+	}
+	if len(prep.calls) != 2 {
+		t.Fatalf("prepare called %d times, want 2", len(prep.calls))
+	}
+	stored := db.auditEvents("approval.cancel")
+	if len(stored) != 1 || decodedData(t, stored[0].Data)["approval_id"] != other.String() || decodedData(t, stored[0].Data)["prepared"] != true {
+		t.Fatalf("stored cancel rows %v; want one, prepared, for approval %s", stored, other)
+	}
+	if sent, _ := sink.snapshot(); len(sent) != 1 || db.openTx != 0 {
+		t.Fatalf("%d events sent, %d transactions open; want 1 and 0", len(sent), db.openTx)
+	}
+}
+
+// TestLease_CancelStaysUnpreparedTwiceFailsClosed: when the retry is unprepared too, the mint is an unknown policy and
+// nothing is written or sent: no unprepared row is ever written.
+func TestLease_CancelStaysUnpreparedTwiceFailsClosed(t *testing.T) {
+	b, db, prep, sink, ctx, runID, gid := cancelLeaseFixture(t, false)
+	prep.hook = func(call int) {
+		db.mu.Lock()
+		db.runs[runID].gens[0].Digest = "d1-moved-" + string(rune('a'+call))
+		db.mu.Unlock()
+	}
+	_, err := b.MintForGrant(ctx, callerFor(runID), gid)
+	if !errors.Is(err, types.ErrApprovalPolicyUnknown) {
+		t.Fatalf("MintForGrant = %v, want ErrApprovalPolicyUnknown", err)
+	}
+	if n := len(db.auditEvents("approval.cancel")); n != 0 {
+		t.Fatalf("%d cancel rows written, want 0", n)
+	}
+	if st := seededLease(t, db).state; st != types.ApprovalApproved {
+		t.Fatalf("the lease is %s, want it still APPROVED", st)
+	}
+	if sent, _ := sink.snapshot(); len(sent) != 0 || db.openTx != 0 {
+		t.Fatalf("%d events sent, %d transactions open; want none", len(sent), db.openTx)
+	}
+}

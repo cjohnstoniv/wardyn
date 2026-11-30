@@ -4,6 +4,7 @@
 package broker
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -283,6 +284,51 @@ func TestPG_Lease_CancelRowIsSentAsStored(t *testing.T) {
 			}
 			if sd[audit.PolicyDigestDatum] == nil || sd[audit.RunWorkloadKey] != "wl-pg" || sd[audit.RunOwnerKey] != nil {
 				t.Fatalf("data %s, want the policy stamp and the workload, and no owner", d)
+			}
+		})
+	}
+}
+
+// TestPG_Lease_PreparedCancelRowIsStored: with a prepare func (a stand-in for the daemon's mask and seal), the stale
+// PENDING close and the lease close both store the prepared row, unchanged: the sealed marker sits in audit_events and
+// in the sink copy, and the policy stamp is the one the row was prepared under.
+func TestPG_Lease_PreparedCancelRowIsStored(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pending=%t", pending), func(t *testing.T) {
+			f, gid := newLeasePG(t)
+			sink := &recordingSink{}
+			prepares := 0
+			f.b.WithSIEM(sink).WithAuditPrepare(func(_ context.Context, ev types.AuditEvent) (types.AuditEvent, error) {
+				prepares++
+				var m map[string]any
+				if err := json.Unmarshal(ev.Data, &m); err != nil {
+					return ev, err
+				}
+				m[audit.RunOwnerKey], m["prepared"] = "sealed:"+fmt.Sprint(m[audit.RunOwnerKey]), true
+				ev.Data, _ = json.Marshal(m)
+				return ev, nil
+			})
+			if pending {
+				f.row(gid, rowSpec{state: types.ApprovalPending, stamp: stampRun})
+			} else {
+				f.lease(gid, stampRun, types.ScopeRun, true)
+			}
+			f.edit(false)
+			ctx := audit.WithRunIdentity(f.proxy(), "alice", "", "wl-pg")
+			if kind, _ := f.outcome(ctx, gid); kind != "pending" {
+				t.Fatalf("MintForGrant = %s, want pending", kind)
+			}
+			var d string
+			if err := f.pool.QueryRow(f.ctx, `SELECT data::text FROM audit_events WHERE run_id = $1 AND action = 'approval.cancel'`, f.runID).Scan(&d); err != nil {
+				t.Fatalf("read the stored cancel row: %v", err)
+			}
+			var sd, od map[string]any
+			sent, _ := sink.snapshot()
+			if len(sent) != 1 || prepares != 1 || json.Unmarshal([]byte(d), &sd) != nil || json.Unmarshal(sent[0].Data, &od) != nil || !reflect.DeepEqual(sd, od) {
+				t.Fatalf("stored %s, sent %v, %d prepares; want one prepare and equal copies", d, sent, prepares)
+			}
+			if sd[audit.RunOwnerKey] != "sealed:alice" || sd["prepared"] != true || sd[audit.PolicyDigestDatum] == nil {
+				t.Fatalf("stored data %s, want the prepared marker, the sealed owner and the policy stamp", d)
 			}
 		})
 	}
