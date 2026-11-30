@@ -56,6 +56,9 @@ literal_dates() {
 }
 
 declare -A ALLOWLIST=(
+  ["internal/api/runner_inventory_peer_test.go"]=1 # injected clock only: srv.cfg.Now answers this instant and the check times are set from it, never compared to the wall clock
+  ["ui/src/app/components/screens/run-detail/policy-tab.runner-walls.test.tsx"]=2 # passthrough only: the run row's created_at and updated_at, never compared to the clock
+  ["ui/src/app/components/screens/walls/scrub.test.tsx"]=1 # label only: a beat's t keys its column and shows as the paused time (scrub.tsx), never compared to the clock
   ["ui/src/app/components/screens/walls/canvas/citadel-build.test.ts"]=2 # ordering and label only: created_at orders the runs (org-model.ts) and as_of keys the snapshot, never compared to the clock
   ["ui/src/app/components/screens/walls/citadel-hud.test.tsx"]=2 # ordering and label only: created_at orders the runs (org-model.ts) and as_of keys the snapshot, never compared to the clock
   ["ui/src/app/components/screens/walls/canvas/scale-build.test.ts"]=1 # passthrough only: a beat's t, carried into the scene, never compared to the clock
