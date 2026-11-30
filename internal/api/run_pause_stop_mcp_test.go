@@ -86,8 +86,9 @@ func TestRevokeAtPause_RevokesMCPTokens(t *testing.T) {
 	rows.mu.Lock()
 	rows.rows[0].PrevCPTokenJTI = "prev-files"
 	rows.mu.Unlock()
+	jti, prev := f.ep.jti, f.ep.prev // the lineage before the stop: its cut moves the run to the cut marker
 	f.stop(t)
-	for _, j := range []string{"jti-files", "prev-files", f.ep.jti, f.ep.prev} {
+	for _, j := range []string{"jti-files", "prev-files", jti, prev} {
 		if !slices.Contains(f.idp.jtis, j) {
 			t.Errorf("single-token revokes %v lack %s", f.idp.jtis, j)
 		}
