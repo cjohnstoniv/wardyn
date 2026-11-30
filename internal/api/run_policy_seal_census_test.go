@@ -36,7 +36,9 @@ import (
 // call: a path that wants that shape has to be listed by hand, which is the
 // point of making it fail first. A call qualified by a name the file imports
 // (uuid.New, errors.New) is the imported package's function and never one
-// declared here, so it is no edge (importQualified).
+// declared here, so it is no edge (importQualified), unless the function or
+// the package declares that name too: a receiver, parameter or local that
+// shadows an import keeps its method calls' edges.
 
 // lateAddCensus is every late host addition in the package, as
 // "file function" and how many it holds. A new one is only listed once it runs
@@ -162,16 +164,81 @@ func importNames(f *ast.File) map[string]bool {
 	return out
 }
 
-// importQualified reports whether call is pkg.F for a name pkg the file imports: the imported package's F, never
-// this package's (uuid.New is not the server's New). A local variable that shadows an import's name loses its
-// method calls' edges, as a function value does.
-func importQualified(call *ast.CallExpr, pkgs map[string]bool) bool {
+// importQualified reports whether call is pkg.F for a name pkg the file imports and declared does not hold: the
+// imported package's F, never this package's (uuid.New is not the server's New). A name the enclosing function or
+// the package declares shadows the import there, so a call on it keeps its edge.
+func importQualified(call *ast.CallExpr, pkgs, declared map[string]bool) bool {
 	sel, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok {
 		return false
 	}
 	x, ok := sel.X.(*ast.Ident)
-	return ok && pkgs[x.Name]
+	return ok && pkgs[x.Name] && !declared[x.Name]
+}
+
+// packageNames are the names the files declare at package level: functions, variables, constants and types.
+func packageNames(files map[string]*ast.File) map[string]bool {
+	out := map[string]bool{}
+	for _, f := range files {
+		for _, d := range f.Decls {
+			switch d := d.(type) {
+			case *ast.FuncDecl:
+				if d.Recv == nil {
+					out[d.Name.Name] = true
+				}
+			case *ast.GenDecl:
+				for _, s := range d.Specs {
+					switch s := s.(type) {
+					case *ast.ValueSpec:
+						for _, id := range s.Names {
+							out[id.Name] = true
+						}
+					case *ast.TypeSpec:
+						out[s.Name.Name] = true
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// declaredIn is top plus every name fn declares anywhere: its receiver, type parameters, parameters and results,
+// and each name a :=, a var, const or type statement, a range clause or a function literal's fields bind. One scope
+// for the whole function keeps more edges than Go's nested scopes would, the safe error.
+func declaredIn(fn *ast.FuncDecl, top map[string]bool) map[string]bool {
+	out := maps.Clone(top)
+	bind := func(es ...ast.Expr) {
+		for _, e := range es {
+			if id, ok := e.(*ast.Ident); ok {
+				out[id.Name] = true
+			}
+		}
+	}
+	ast.Inspect(fn, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.Field:
+			for _, id := range n.Names {
+				out[id.Name] = true
+			}
+		case *ast.ValueSpec:
+			for _, id := range n.Names {
+				out[id.Name] = true
+			}
+		case *ast.TypeSpec:
+			out[n.Name.Name] = true
+		case *ast.AssignStmt:
+			if n.Tok == token.DEFINE {
+				bind(n.Lhs...)
+			}
+		case *ast.RangeStmt:
+			if n.Tok == token.DEFINE {
+				bind(n.Key, n.Value)
+			}
+		}
+		return true
+	})
+	return out
 }
 
 // proxySinks are the calls that hand a policy to a proxy or a runner.
@@ -303,6 +370,7 @@ func runSealCensus(fset *token.FileSet, files map[string]*ast.File) sealCensus {
 	declFile := map[*ast.FuncDecl]string{}
 	calls := map[string]map[string]bool{}
 	callers := map[string][]callSite{}
+	top := packageNames(files)
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		f := files[name]
 		c.adds = append(c.adds, lateAddsIn(fset, name, f)...)
@@ -324,11 +392,12 @@ func runSealCensus(fset *token.FileSet, files map[string]*ast.File) sealCensus {
 				return true
 			})
 			// A detached flow (a go statement, goBackground) carries another run, not this policy.
+			declared := declaredIn(fn, top)
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
 				if _, ok := n.(*ast.GoStmt); ok {
 					return false
 				}
-				if call, ok := n.(*ast.CallExpr); ok && !importQualified(call, pkgs) {
+				if call, ok := n.(*ast.CallExpr); ok && !importQualified(call, pkgs, declared) {
 					if calleeName(call) == "goBackground" {
 						return false
 					}
@@ -658,6 +727,18 @@ func (s *Server) completeSpecKeepFinal(p *types.RunPolicySpec) { p.AllowedDomain
 func (s *Server) dispatchRun(policy types.RunPolicySpec) { s.sealRunPolicy(); s.reassertCeilingDenies(); s.audit(policy) }
 func (s *Server) audit(p types.RunPolicySpec) { _ = uuid.New(); s.cfg.New(p) }
 func New(p types.RunPolicySpec) { unionAllowedDomains(&p, nil) }`},
+		{"a parameter named like an import still reaches a union", `import "github.com/cjohnstoniv/wardyn/internal/store"
+func (s *Server) dispatchRun(policy types.RunPolicySpec) { s.sealRunPolicy(); s.reassertCeilingDenies(); s.audit(policy, nil) }
+func (s *Server) audit(p types.RunPolicySpec, store *widener) { store.widen(&p) }
+func (w *widener) widen(p *types.RunPolicySpec) { unionAllowedDomains(p, nil) }`},
+		{"a receiver named like an import still reaches a union", `import "github.com/cjohnstoniv/wardyn/internal/store"
+func (s *Server) dispatchRun(policy types.RunPolicySpec) { s.sealRunPolicy(); s.reassertCeilingDenies(); s.w.audit(policy) }
+func (store *widener) audit(p types.RunPolicySpec) { store.widen(&p) }
+func (w *widener) widen(p *types.RunPolicySpec) { unionAllowedDomains(p, nil) }`},
+		{"a local named like an import still reaches a union", `import "github.com/cjohnstoniv/wardyn/internal/types"
+func (s *Server) dispatchRun(policy types.RunPolicySpec) { s.sealRunPolicy(); s.reassertCeilingDenies(); s.audit(policy) }
+func (s *Server) audit(p types.RunPolicySpec) { if types := s.w; types != nil { types.widen(&p) } }
+func (w *widener) widen(p *types.RunPolicySpec) { unionAllowedDomains(p, nil) }`},
 		{"a re-assertion before the seal", `func (s *Server) dispatchRun() { s.reassertCeilingDenies(); s.sealRunPolicy() }`},
 		{"no seal", `func (s *Server) dispatchRun() { s.reassertCeilingDenies() }`},
 		{"no re-assertion", `func (s *Server) dispatchRun() { s.sealRunPolicy() }`},
@@ -683,6 +764,7 @@ import "github.com/google/uuid"
 func (s *Server) dispatchRun(policy types.RunPolicySpec) { s.sealRunPolicy(); s.reassertCeilingDenies(); s.audit(policy) }
 func (s *Server) reviveRunProxy() { s.sealRunPolicy(); reassertProxyCeiling() }
 func (s *Server) audit(p types.RunPolicySpec) { _ = uuid.New() }
+func (s *Server) other(uuid *Server) { uuid.audit(types.RunPolicySpec{}) }
 func New(p types.RunPolicySpec) { unionAllowedDomains(&p, nil) }
 `
 		fset := token.NewFileSet()
