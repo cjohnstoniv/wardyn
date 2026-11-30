@@ -27,6 +27,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - The reasons section now reads an allowlist entry as the proxy does, so `s3.amazonaws.com:443.` and `s3.amazonaws.com..` are treated as the shared host they are and ask for a reason, and a port outside 1 to 65535 is no longer taken off the entry.
 - A new unit's allowed-hosts section shows the title "Allowed hosts" until the unit has a name, with no trailing separator.
 - On Kubernetes, the "Downloading the image" step now lights while a run's image is pulled for a setup step that runs before the agent: the staging of a delivered secret, or the browser lockdown's image check that this release adds. Before, a run with a delivered secret read "Setting up the container" for the whole download.
+- Helm: with `k8s.runService.enabled=false`, the chart no longer drops the runs Role's `services` and `endpointslices` verbs and the two Service admission policies while MCP servers run in their own sandbox. Each such server and its proxy get a Service and an EndpointSlice whatever the run Service setting, so on the chart's own Role those servers failed. The new value `k8s.mcpOwnSandbox.enabled` (default `false`) sets `WARDYN_MCP_OWN_SANDBOX`; with it on, or with that name on in `env` or `extraEnv`, the chart keeps the verbs and renders both policies.
 
 ### Documentation
 
@@ -40,6 +41,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   - While any restriction names a user type other than a person's own, a person whose group snapshot is stale or truncated is refused (`403` `groups_snapshot_stale`), at launch and when reviving their own run. Under audit this was only an `unresolvable` alert row. The person refreshes their groups by signing in again or minting a new API token.
 - Before upgrading, read the `approval.authority.alert` and `governance.restriction.alert` rows: each names an approval or a person this changes. Coming from 0.10.x, these rows don't exist yet: start 0.11 with `WARDYN_IDENTITY_NARROWING=audit`, read the rows, then unset it.
 - To keep the audit-only behaviour, set `WARDYN_IDENTITY_NARROWING=audit` explicitly.
+
+### Corrections to earlier notes
+
+- Correction to the 0.11.0-rc.5 notes on `k8s.runService.enabled`. With it off, the runs Role still needs the `services` and `endpointslices` verbs, and the two Service admission policies are still needed, while `WARDYN_MCP_OWN_SANDBOX` is on: each MCP server in its own sandbox gets a Service and an EndpointSlice. Only with both off does an install need none of them. The chart now follows both.
 
 ## [0.11.0-rc.7] — 2026-11-29
 
