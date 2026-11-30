@@ -351,7 +351,7 @@ func replacementPending(db *fakeDB, lease *fakeApproval, replacement types.Appro
 	return id
 }
 
-// TestLease_EndsUnderTheMint (CX-2113): the lease is current when B raises and ended when B mints.
+// TestLease_EndsUnderTheMint: the lease is current when B raises and ended when B mints.
 func TestLease_EndsUnderTheMint(t *testing.T) {
 	t.Run("another request closed it and raised the replacement", func(t *testing.T) {
 		b, db, _, runID, gid := leaseFixture(t, types.ScopeRun)
