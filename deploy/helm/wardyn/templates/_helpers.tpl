@@ -281,7 +281,8 @@ default true; a release whose values predate the key keeps it on).
 {{/*
 wardyn.mcpOwnSandbox is "true" when MCP servers that start from a command may run, each in a sandbox of its own
 (WARDYN_MCP_OWN_SANDBOX): k8s.mcpOwnSandbox.enabled, default false as in wardynd, or an env or extraEnv entry of that
-name that is on or that the chart cannot read (valueFrom). The last extraEnv entry wins, as in the pod.
+name that is on or that the chart cannot read: a valueFrom, or a value holding a $(VAR) reference, which the kubelet
+expands at pod start. The last extraEnv entry wins, as in the pod.
 */}}
 {{- define "wardyn.mcpOwnSandbox" -}}
 {{- $m := .Values.k8s.mcpOwnSandbox | default dict -}}
@@ -297,6 +298,7 @@ name that is on or that the chart cannot read (valueFrom). The last extraEnv ent
 {{- if .valueFrom }}{{ $v = "<valueFrom>" }}{{ else }}{{ $v = .value | default "" | toString }}{{ end -}}
 {{- end -}}
 {{- end -}}
+{{- if contains "$(" $v }}{{ $v = "<valueFrom>" }}{{ end -}}
 {{- if or (and (kindIs "bool" $m.enabled) $m.enabled) (has ($v | trim | lower) (list "1" "true" "yes" "on" "<valuefrom>")) }}true{{ end -}}
 {{- end -}}
 
