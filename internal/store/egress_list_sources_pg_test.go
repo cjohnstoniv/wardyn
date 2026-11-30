@@ -275,10 +275,15 @@ func TestPG_ListStamps(t *testing.T) {
 
 func ptr[T any](v T) *T { return &v }
 
+// listCredentialExpiry is a UTC date (the expires_on column is a DATE) the given number of years after today.
+func listCredentialExpiry(years int) time.Time {
+	return time.Now().UTC().Truncate(24*time.Hour).AddDate(years, 0, 0)
+}
+
 func credentialFixture(source string) types.EgressListCredential {
 	return types.EgressListCredential{
 		SourceName: source, ProviderRow: "ado", Base: "https://dev.azure.com/org", Project: "p", Repository: "r",
-		Ref: "", Path: "/allow.txt", ExpiresOn: time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC),
+		Ref: "", Path: "/allow.txt", ExpiresOn: listCredentialExpiry(1),
 		CreatedBy: "ann", PutDeadline: time.Now().Add(time.Hour).UTC().Truncate(time.Microsecond),
 	}
 }
@@ -319,7 +324,7 @@ func TestPG_EgressListCredential_VersionRules(t *testing.T) {
 	}
 	frozen := map[string]any{
 		"id": uuid.New(), "source_name": "other", "secret_name": "other", "provider_row": "x", "base": "x", "project": "x",
-		"repository": "x", "ref": "main", "path": "/other.txt", "expires_on": time.Date(2028, 1, 1, 0, 0, 0, 0, time.UTC),
+		"repository": "x", "ref": "main", "path": "/other.txt", "expires_on": listCredentialExpiry(2),
 		"created_by": "eve", "created_at": time.Now().Add(-time.Hour), "put_deadline": time.Now().Add(time.Hour),
 	}
 	for col, v := range frozen {

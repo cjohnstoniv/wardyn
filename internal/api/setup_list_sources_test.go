@@ -16,7 +16,7 @@ import (
 // The egress_list_sources row: a warn naming each failing source with its class and since, a warn naming the
 // sources whose token expires within seven days, a warn when the read fails, and no row while all are healthy.
 func TestListSourcesCheck(t *testing.T) {
-	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	since := now.Add(-time.Hour)
 	soon, later := now.AddDate(0, 0, 6), now.AddDate(0, 0, 8)
 	if _, ok := listSourcesCheck([]store.EgressListHealth{{Name: "ok", ExpiresOn: &later}}, nil, now); ok {
@@ -25,7 +25,7 @@ func TestListSourcesCheck(t *testing.T) {
 	chk, ok := listSourcesCheck([]store.EgressListHealth{{Name: "a", FailingSince: &since, LastError: "fetch_status"}, {Name: "b", ExpiresOn: &soon}}, nil, now)
 	if !ok || chk.Status != "warn" || chk.Cause != causeListSourcesFailing || chk.Blocking ||
 		!strings.Contains(chk.Detail, "1 list source(s) are failing. The last good list stays in force") ||
-		!strings.Contains(chk.Detail, "`a` (fetch_status, since 2026-11-29T11:00:00Z)") || !strings.Contains(chk.Detail, "`b`") ||
+		!strings.Contains(chk.Detail, "`a` (fetch_status, since "+since.Format(time.RFC3339)+")") || !strings.Contains(chk.Detail, "`b`") ||
 		!strings.Contains(chk.Fix, "GET /api/v1/governance/list-sources") || !strings.Contains(chk.Fix, "docs/operations/egress-list-sources.md") {
 		t.Fatalf("failing and expiring = %+v", chk)
 	}

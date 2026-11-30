@@ -10,6 +10,7 @@ import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { BOUNDARY } from "../../../lib/boundary-copy";
+import { aheadByHours } from "../../../lib/test-clock";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { BoundaryScreen } from "./boundary-screen";
 
@@ -39,7 +40,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe("BoundaryScreen with a malformed list-sources reply", () => {
   it.each([
     ["no sources array", {}],
-    ["a source with no bindings array", { sources: [{ name: "corp-deny", revision: "r1", fetched_at: "2026-11-29T13:50:00Z" }] }],
+    ["a source with no bindings array", { sources: [{ name: "corp-deny", revision: "r1", fetched_at: aheadByHours(-3) }] }],
   ])("%s: the read error shows and no blocked-list box is offered", async (_name, reply) => {
     serve(reply);
     renderScreen();

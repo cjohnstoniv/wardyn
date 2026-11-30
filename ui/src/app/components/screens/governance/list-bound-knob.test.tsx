@@ -36,9 +36,16 @@ import { LIST_SOURCE as C } from "../../wardyn/copy/list-sources";
 import { listBindingLines } from "./list-bound-knob";
 import { ProfileEditor } from "./profile-editor";
 
-const FETCHED = "2026-11-29T14:05:00Z";
+// Today at local noon plus `hours`: a clock-relative instant that keeps the fetch and the failure on one local day
+// (and a later one on another), whatever time the test runs.
+const noonPlus = (hours: number) => {
+  const d = new Date();
+  d.setHours(12, 0, 0, 0);
+  return new Date(d.getTime() + hours * 3_600_000).toISOString();
+};
+const FETCHED = noonPlus(-2);
 const KEPT: ListBinding = { knob: "allowed_domains", source: "corp-allow", revision: "sha256:9f3a1c07d2be55aa0123456789abcdef0123456789abcdef0123456789abcdef", fetched_at: FETCHED };
-const FAILING: ListBinding = { ...KEPT, failing_since: "2026-11-29T15:10:00Z" };
+const FAILING: ListBinding = { ...KEPT, failing_since: noonPlus(0) };
 
 const BASE: GovernanceUnit = {
   id: "pb",
@@ -80,7 +87,7 @@ describe("listBindingLines", () => {
   it("names the failure's day only when it is not the list's own", () => {
     const from = C.AT(shortTime(FETCHED), mediumDate(FETCHED));
     expect(listBindingLines(FAILING).failed).toBe(C.FAILED("corp-allow", shortTime(FAILING.failing_since!), from));
-    const later = "2026-12-02T12:00:00Z";
+    const later = noonPlus(72);
     expect(listBindingLines({ ...KEPT, failing_since: later }).failed).toBe(C.FAILED("corp-allow", C.AT(shortTime(later), mediumDate(later)), from));
   });
 });

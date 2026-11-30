@@ -23,7 +23,15 @@ import { LIST_SOURCE as C } from "../../wardyn/copy/list-sources";
 import { OperatorProvider } from "../../wardyn/operator-context";
 import { BoundaryScreen } from "./boundary-screen";
 
-const FETCHED = "2026-11-29T13:50:00Z";
+// Today at local noon plus `hours`: a clock-relative instant that keeps the fetch and the failure on one local day
+// (and a later one on another), whatever time the test runs.
+const noonPlus = (hours: number) => {
+  const d = new Date();
+  d.setHours(12, 0, 0, 0);
+  return new Date(d.getTime() + hours * 3_600_000).toISOString();
+};
+const FETCHED = noonPlus(-2);
+const FAILING_SINCE = noonPlus(0);
 const hard = {
   mode: "hard_limits",
   spec: { allowed_domains: ["*.corp.example.com", "github.com"], denied_domains: ["tracker.example.net"] },
@@ -69,12 +77,12 @@ describe("BoundaryScreen with a list source", () => {
   });
 
   it("a kept blocked list replaces its box, and a failing source says the last list is still in force", async () => {
-    listBindingsMock.mockResolvedValue([{ knob: "denied_domains", source: "corp-deny", revision: `sha256:77aa${"0".repeat(60)}`, fetched_at: FETCHED, failing_since: "2026-11-29T15:10:00Z" }]);
+    listBindingsMock.mockResolvedValue([{ knob: "denied_domains", source: "corp-deny", revision: `sha256:77aa${"0".repeat(60)}`, fetched_at: FETCHED, failing_since: FAILING_SINCE }]);
     renderScreen();
     const kept = await screen.findByTestId("boundary-blocked-kept");
     expect(kept).toHaveTextContent("tracker.example.net");
     expect(screen.queryByLabelText(BOUNDARY.BLOCKED_LABEL)).toBeNull();
-    expect(kept).toHaveTextContent(C.FAILED("corp-deny", shortTime("2026-11-29T15:10:00Z"), C.AT(shortTime(FETCHED), mediumDate(FETCHED))));
+    expect(kept).toHaveTextContent(C.FAILED("corp-deny", shortTime(FAILING_SINCE), C.AT(shortTime(FETCHED), mediumDate(FETCHED))));
     expect(screen.getByTestId("boundary-domain-reasons")).toBeInTheDocument();
   });
 
