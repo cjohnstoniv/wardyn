@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -514,5 +515,20 @@ func TestListSourceGitHubDeniedAPIHost(t *testing.T) {
 	boundary("other.example")
 	if w := e.call(e.alice, http.MethodPut, lsPath, string(b)); w.Code != http.StatusOK || len(gh.LastReadRepos) != 1 {
 		t.Fatalf("source write with the API host allowed = %d %s, %d reads; want 200 and one read", w.Code, w.Body, len(gh.LastReadRepos))
+	}
+}
+
+// A GitHub answer over the client's cap, on the way to the file (the installation lookup, the token, the
+// repository), fails the fetch as fetch_too_large, as a file over the list cap does, not as fetch_failed.
+func TestListSourceGitHubAnswerTooLargeIsFetchTooLarge(t *testing.T) {
+	e := newLSEnv(t, false)
+	e.srv.cfg.ListSourceFetch = nil
+	e.srv.cfg.GitHubBranches = &broker.FakeGitHubMinter{RootFilesErr: fmt.Errorf("read: %w", broker.ErrGitHubAnswerTooLarge)}
+	b, _ := json.Marshal(map[string]any{"kind": "github", "knob": "allowed_domains", "repo": "acme/lists",
+		"path": "lists/allow.txt", "bindings": []any{lsUnit(e.unit.ID)}})
+	w := e.call(e.alice, http.MethodPut, lsPath, string(b))
+	if w.Code != http.StatusUnprocessableEntity || errorReason(w) != reasonListSourceFetchFailed ||
+		!strings.Contains(w.Body.String(), egresslist.ClassFetchTooLarge) {
+		t.Fatalf("source write whose GitHub answer is over the cap = %d %s; want 422 naming %s", w.Code, w.Body, egresslist.ClassFetchTooLarge)
 	}
 }

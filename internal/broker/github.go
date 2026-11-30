@@ -239,19 +239,27 @@ func (m *githubMinter) tokenClient(token string) (*gh.Client, error) {
 // times the largest of them. ReadFile's own cap on a contents answer is far below it and still applies first.
 const githubMaxAnswerBytes = 16 << 20
 
-// errGitHubAnswerTooLarge fails the read of an answer whose body passes githubMaxAnswerBytes.
-var errGitHubAnswerTooLarge = errors.New("broker: github answer is larger than any answer this client reads")
+// ErrGitHubAnswerTooLarge fails the read of an answer whose body passes githubMaxAnswerBytes.
+var ErrGitHubAnswerTooLarge = errors.New("broker: github answer is larger than any answer this client reads")
 
-// cappedAnswers is a transport whose answers fail their read with errGitHubAnswerTooLarge once their body passes
-// githubMaxAnswerBytes. The read stops there, and the client closes the connection rather than read the rest.
+// cappedAnswers is a transport whose answers fail their read with ErrGitHubAnswerTooLarge once their body passes
+// githubMaxAnswerBytes. The read stops there, and the client closes the connection rather than read the rest. An
+// answer whose Content-Length passes the cap fails before any of its body is read, so it fails even when the
+// decoder would finish a value before the cap and leave the rest unread. An answer with no length is judged by
+// what is read of it.
 type cappedAnswers struct{ base http.RoundTripper }
 
 func (t cappedAnswers) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := t.base.RoundTrip(req)
-	if err == nil && resp.Body != nil {
-		resp.Body = &cappedBody{ReadCloser: resp.Body, left: githubMaxAnswerBytes}
+	if err != nil || resp.Body == nil {
+		return resp, err
 	}
-	return resp, err
+	if resp.ContentLength > githubMaxAnswerBytes {
+		_ = resp.Body.Close()
+		return nil, ErrGitHubAnswerTooLarge
+	}
+	resp.Body = &cappedBody{ReadCloser: resp.Body, left: githubMaxAnswerBytes}
+	return resp, nil
 }
 
 // cappedBody passes on at most left bytes of its body, and fails every read once the body has more.
@@ -263,7 +271,7 @@ type cappedBody struct {
 
 func (b *cappedBody) Read(p []byte) (int, error) {
 	if b.over {
-		return 0, errGitHubAnswerTooLarge
+		return 0, ErrGitHubAnswerTooLarge
 	}
 	if int64(len(p)) > b.left+1 {
 		p = p[:b.left+1]
@@ -271,7 +279,7 @@ func (b *cappedBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	if int64(n) > b.left {
 		b.over = true
-		return int(b.left), errGitHubAnswerTooLarge
+		return int(b.left), ErrGitHubAnswerTooLarge
 	}
 	b.left -= int64(n)
 	return n, err

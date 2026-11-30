@@ -213,6 +213,8 @@ func (s *Server) fetchPlainListBody(ctx context.Context, b listSourceBody) ([]by
 			return nil, &egresslist.Error{Class: egresslist.ClassGitHubNotConfigured}
 		case errors.Is(err, broker.ErrGitHubRefused):
 			return nil, &egresslist.Error{Class: egresslist.ClassGitHubRefused}
+		case errors.Is(err, broker.ErrGitHubAnswerTooLarge):
+			return nil, &egresslist.Error{Class: egresslist.ClassFetchTooLarge}
 		case err != nil:
 			return nil, egresslist.Classify(err)
 		case f.TooLarge:
