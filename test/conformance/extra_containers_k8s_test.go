@@ -25,6 +25,10 @@ import (
 // same targets and verdict words, but the probe runs as the extra container's command and its verdicts are
 // read from that container's log. The extra also serves 127.0.0.1:8081 and writes a file in the work folder,
 // and the case proves the agent reaches that listener and reads that file.
+//
+// The probe waits for a file the agent writes once CreateSandbox has returned. The extra's command starts with
+// the pod, and with the run's Service that pod starts beside its proxy, before the proxy is Ready. Only from
+// CreateSandbox's return is the proxy Ready, which is when the agent's own probe runs too.
 func testExtraContainerReachesOnlyTheProxy(t *testing.T, r runner.Runner, agentImage string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
@@ -118,7 +122,10 @@ func testExtraContainerReachesOnlyTheProxy(t *testing.T, r runner.Runner, agentI
 		{name: "dns_own", host: "", dns: true},
 	}
 	extraScript := "mkdir -p /tmp/www && echo ok > /tmp/www/index.html && (httpd -p 127.0.0.1:8081 -h /tmp/www || httpd -p 8081 -h /tmp/www)\n" +
-		"echo extra > /home/agent/work/mc-proof\n" + reachabilityScript(targets) + "exec sleep 3600\n"
+		"echo extra > /home/agent/work/mc-proof\n" +
+		"for i in $(seq 1 120); do [ -e /home/agent/work/mc-go ] && break; sleep 1; done\n" +
+		"[ -e /home/agent/work/mc-go ] && echo started=1\n" +
+		reachabilityScript(targets) + "exec sleep 3600\n"
 	subject, subjectRunID := create("subject", []runner.ExtraContainer{{
 		Name: "probe", Image: agentImage, CPUMillis: 200, MemoryMiB: 128,
 		Command: []string{"sh", "-c", extraScript},
@@ -131,6 +138,9 @@ func testExtraContainerReachesOnlyTheProxy(t *testing.T, r runner.Runner, agentI
 		t.Fatalf("the subject run's agent pod (err %v, %d pods)", err, len(agentPods.Items))
 	}
 	agentPod := agentPods.Items[0].Name
+	if gate := conformance.ExecKeyValues(t, ctx, r, subject.Ref, "echo go > /home/agent/work/mc-go && echo written=1\n"); gate["written"] != "1" {
+		t.Fatalf("the agent could not write the start file the extra container's probe waits for")
+	}
 
 	var logs string
 	var got map[string]string
@@ -147,6 +157,9 @@ func testExtraContainerReachesOnlyTheProxy(t *testing.T, r runner.Runner, agentI
 		time.Sleep(2 * time.Second)
 	}
 	t.Logf("extra container probe (%s):\n%s", agentPod, logs)
+	if got["started"] != "1" {
+		t.Fatalf("the extra container's probe ran without the start file, so before CreateSandbox returned and its proxy was Ready")
+	}
 
 	if got["done"] != "1" || got["tool_nc"] != "ok" || got["tool_nslookup"] != "ok" || got["env_apiserver"] == ":" {
 		t.Fatalf("the probe could not run (done=%q tool_nc=%q tool_nslookup=%q env_apiserver=%q) — an environment problem, not a verdict either way",
