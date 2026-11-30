@@ -3514,10 +3514,10 @@ jobs:
         env:
           # The -tags docker pass filled RAM and the 8 GB swap and was killed (143) three times running.
           # A soft limit makes staticcheck collect harder before that; empty (unset) for the other gates.
-          # 10GiB is the figure scripts/ci-api-prebuild.sh measured for internal/api's compile, the pass's peak.
+          # 10GiB is a soft limit per Go process, below the runner's 16 GB.
           GOMEMLIMIT: ${{ startsWith(matrix.gate, 'staticcheck') && '10GiB' || '' }}
           # The staticcheck targets compile internal/api first, one worker (see the Makefile), without DWARF as
-          # the go job's prebuild does (11.0 GiB against 13.9). Their own go list and staticcheck's loader read
+          # the go job's prebuild does (its one test compile: 11.0 GiB against 13.9). Their go list and staticcheck's loader read
           # this variable too, so the build cache is shared; empty (unset) for the other gates.
           GOFLAGS: ${{ startsWith(matrix.gate, 'staticcheck') && '-gcflags=github.com/cjohnstoniv/wardyn/internal/api=-dwarf=false' || '' }}
         run: |
