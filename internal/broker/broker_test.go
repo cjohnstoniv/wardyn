@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -85,6 +86,8 @@ type fakeRun struct {
 // ready, with a digest and cp_token_jti equal to fakeRunJTI.
 type fakeMCPRow struct {
 	state, digest, jti string
+	// grants are the grant ids the sandbox row stores (run_mcp_sandboxes.grant_ids).
+	grants []uuid.UUID
 }
 
 // gateCtx is the context of a gated mint from the run's own proxy: it carries the run token. The broker's gate
@@ -114,6 +117,9 @@ type fakeDB struct {
 	// empty slice is no row at all). A run or key not named gets the defaults on fakeRun and fakeMCPRow.
 	runs map[uuid.UUID]*fakeRun
 	mcp  map[string][]fakeMCPRow
+	// beforeClose and beforeInsert run once, inside the statement they name and before it takes effect, as a
+	// concurrent writer committing first would. They run with the fake's lock held: they only edit its maps.
+	beforeClose, beforeInsert func()
 	// stmts is the gate's statements in the order the broker issued them, one label each.
 	stmts []string
 	// nextSeq numbers the approvals rows.
@@ -328,6 +334,16 @@ func (tx *fakeTx) QueryRow(_ context.Context, sql string, args ...any) Row {
 		}
 		return stringRow{v: r.startState}
 
+	case strings.Contains(sql, "FROM run_mcp_sandboxes") && strings.Contains(sql, "ANY(grant_ids)"):
+		// mcpOwnsGrantSQL: args[0]=runID, args[1]=server key, args[2]=grant id
+		tx.db.stmts = append(tx.db.stmts, "mcp-grants")
+		for _, r := range tx.db.mcpRows(args[1].(string)) {
+			if slices.Contains(r.grants, args[2].(uuid.UUID)) {
+				return boolRow{v: true}
+			}
+		}
+		return boolRow{v: false}
+
 	case strings.Contains(sql, "FROM run_mcp_sandboxes") && strings.Contains(sql, "FOR SHARE"):
 		// mcpRaiseStampTx: args[0]=runID, args[1]=server key, args[2]=the presenting jti. The aggregate is the
 		// statement's own: every row ready, the lowest and highest digest, every row's jti is the presenting one.
@@ -471,6 +487,10 @@ func (tx *fakeTx) Exec(_ context.Context, sql string, args ...any) (int64, error
 		// closeStaleCredentialApproval: args[0]=approval id, args[1]=the subject's MCP key. The compare-and-set
 		// moves a PENDING row of that subject whose stamp is not current, and nothing else.
 		tx.db.stmts = append(tx.db.stmts, "close")
+		if h := tx.db.beforeClose; h != nil {
+			tx.db.beforeClose = nil
+			h()
+		}
 		a := tx.db.approvals[args[0].(uuid.UUID)]
 		if a == nil || a.state != types.ApprovalPending || a.policyMCP != args[1].(string) || tx.db.approvalCurrent(a) {
 			return 0, nil
@@ -481,6 +501,10 @@ func (tx *fakeTx) Exec(_ context.Context, sql string, args ...any) (int64, error
 		// args: id, run_id, grant_id, requested_scope, policy_generation, policy_digest, policy_mcp_server.
 		// ON CONFLICT (grant_id) WHERE PENDING DO NOTHING: a grant's PENDING row loses the insert.
 		tx.db.stmts = append(tx.db.stmts, "insert")
+		if h := tx.db.beforeInsert; h != nil {
+			tx.db.beforeInsert = nil
+			h()
+		}
 		id := args[0].(uuid.UUID)
 		runID := args[1].(uuid.UUID)
 		grantID := args[2].(uuid.UUID)
@@ -609,7 +633,8 @@ type ensureApprovalRow struct {
 	current bool
 }
 
-// Scan mirrors ensureApproval's dest: id, state, requested_scope, minted_jti, reason, current
+// Scan mirrors ensureApproval's dest: id, state, requested_scope, minted_jti, reason, current, the subject's
+// MCP key, wholly unstamped
 func (r *ensureApprovalRow) Scan(dest ...any) error {
 	*dest[0].(*uuid.UUID) = r.a.id
 	*dest[1].(*types.ApprovalState) = r.a.state
@@ -617,6 +642,8 @@ func (r *ensureApprovalRow) Scan(dest ...any) error {
 	*dest[3].(*string) = r.a.mintedJTI
 	*dest[4].(*string) = r.a.reason
 	*dest[5].(*bool) = r.current
+	*dest[6].(*string) = r.a.policyMCP
+	*dest[7].(*bool) = r.a.policyGen == 0 && r.a.policyDigest == "" && r.a.policyMCP == ""
 	return nil
 }
 
@@ -1581,4 +1608,227 @@ func TestEnsureApproval_MCPRowGoesStaleWithItsSandboxDigest(t *testing.T) {
 		t.Fatalf("the stale MCP row = %+v, want CANCELLED policy_changed", a)
 	}
 	assertPolicyCancelRow(t, au.byAction("approval.cancel"), runID, stale)
+}
+
+// resultOf names what a mint's error means for a credential approval.
+func resultOf(t *testing.T, err error) (kind string, pending ErrApprovalPending) {
+	t.Helper()
+	var den ErrApprovalDenied
+	switch {
+	case err == nil:
+		return "minted", pending
+	case errors.As(err, &pending):
+		return "pending", pending
+	case errors.As(err, &den):
+		return "denied", pending
+	case errors.Is(err, types.ErrApprovalPolicyUnknown):
+		return "unknown", pending
+	}
+	t.Fatalf("MintForGrant: %v", err)
+	return "", pending
+}
+
+// hasStmt reports whether the fake saw a statement labelled l.
+func hasStmt(db *fakeDB, l string) bool { return slices.Contains(db.stmtOrder(), l) }
+
+// TestEnsureApproval_FailedCloseRereadsTheWinner: the live read takes no row lock, so a close that changes
+// nothing means another writer moved the row first. The broker judges the row again before it replaces anything:
+// a terminal cancel or a denial that won is kept, one an old close uncovered is kept, and a row that turned
+// current is returned as it is. A replacement is raised only when the old state is proven supersedable.
+func TestEnsureApproval_FailedCloseRereadsTheWinner(t *testing.T) {
+	type rowSeed struct {
+		state             types.ApprovalState
+		decidedBy, reason string
+	}
+	moved := func(db *fakeDB, id uuid.UUID, to rowSeed) func() {
+		return func() {
+			a := db.approvals[id]
+			a.state, a.decidedBy, a.reason = to.state, to.decidedBy, to.reason
+		}
+	}
+	for _, c := range []struct {
+		name       string
+		older      *rowSeed // a row older than the stale PENDING one
+		race       func(db *fakeDB, runID, stale uuid.UUID) func()
+		want       string
+		wantRows   int
+		wantInsert bool
+		wantCancel int // approval.cancel rows this call wrote
+	}{
+		{name: "a terminal cancel wins the race", want: "denied", wantRows: 1,
+			race: func(db *fakeDB, _, stale uuid.UUID) func() {
+				return moved(db, stale, rowSeed{types.ApprovalCancelled, "system", "run_killed"})
+			}},
+		{name: "a person's denial wins the race", want: "denied", wantRows: 1,
+			race: func(db *fakeDB, _, stale uuid.UUID) func() {
+				return moved(db, stale, rowSeed{types.ApprovalDenied, "alice", "no"})
+			}},
+		{name: "another writer's policy close wins, an older denial behind it", want: "denied", wantRows: 2,
+			older: &rowSeed{types.ApprovalDenied, "alice", "no"},
+			race: func(db *fakeDB, _, stale uuid.UUID) func() {
+				return moved(db, stale, rowSeed{types.ApprovalCancelled, "system", "policy_changed"})
+			}},
+		{name: "another writer's policy close wins, nothing behind it: raised again", want: "pending", wantRows: 2, wantInsert: true,
+			race: func(db *fakeDB, _, stale uuid.UUID) func() {
+				return moved(db, stale, rowSeed{types.ApprovalCancelled, "system", "policy_changed"})
+			}},
+		{name: "the row turned current between the read and the close", want: "pending", wantRows: 1,
+			race: func(db *fakeDB, runID, _ uuid.UUID) func() { return func() { delete(db.runs, runID) } }},
+		{name: "our close wins, an older denial behind it", want: "denied", wantRows: 2, wantCancel: 1,
+			older: &rowSeed{types.ApprovalDenied, "alice", "no"}},
+		{name: "our close wins, an older run-end cancel behind it", want: "denied", wantRows: 2, wantCancel: 1,
+			older: &rowSeed{types.ApprovalCancelled, "system", "run_killed"}},
+		{name: "our close wins, nothing behind it: raised again", want: "pending", wantRows: 2, wantInsert: true, wantCancel: 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b, db, au, _ := newTestBroker(t)
+			runID := uuid.New()
+			gid, spec := fakeGatedGrant(t, db, runID)
+			db.runs[runID] = revivedRun()
+			if c.older != nil {
+				id := seedApproval(db, runID, gid, spec.Scope, c.older.state)
+				db.approvals[id].decidedBy, db.approvals[id].reason = c.older.decidedBy, c.older.reason
+			}
+			stale := seedApproval(db, runID, gid, spec.Scope, types.ApprovalPending)
+			if c.race != nil {
+				db.beforeClose = c.race(db, runID, stale)
+			}
+			_, err := b.MintForGrant(gateCtx(runID), callerFor(runID), gid)
+			if got, _ := resultOf(t, err); got != c.want {
+				t.Fatalf("result = %s (%v), want %s", got, err, c.want)
+			}
+			if len(db.approvals) != c.wantRows || hasStmt(db, "insert") != c.wantInsert {
+				t.Fatalf("approvals rows = %d (want %d), insert = %v (want %v)", len(db.approvals), c.wantRows, hasStmt(db, "insert"), c.wantInsert)
+			}
+			if n := len(au.byAction("approval.cancel")); n != c.wantCancel {
+				t.Fatalf("approval.cancel rows = %d, want %d", n, c.wantCancel)
+			}
+		})
+	}
+}
+
+// legacyRow makes the approval a row raised before the stamp existed.
+func legacyRow(db *fakeDB, id uuid.UUID) {
+	a := db.approvals[id]
+	a.policyGen, a.policyDigest, a.policyMCP = 0, "", ""
+}
+
+// TestEnsureApproval_LegacyPendingRow: a PENDING credential row raised before the stamp has no generation,
+// digest or MCP key, and its scope is the grant's own, so nothing on the row names its subject. The run's proxy
+// closes it as before. An MCP raiser closes it only when the sandbox's stored grant ids assign it the grant, and
+// then raises under its own subject. Any other MCP raiser gets no row and no id.
+func TestEnsureApproval_LegacyPendingRow(t *testing.T) {
+	ready := func(grants ...uuid.UUID) []fakeMCPRow {
+		return []fakeMCPRow{{state: "ready", digest: "mcp-d1", jti: fakeRunJTI, grants: grants}}
+	}
+	for _, c := range []struct {
+		name       string
+		ctx        func(runID uuid.UUID) context.Context
+		owns       bool // the server's sandbox row stores the grant
+		want       string
+		wantStamp  types.ApprovalPolicyStamp
+		wantClosed bool
+	}{
+		{name: "the run's proxy", ctx: gateCtx, want: "pending", wantStamp: types.ApprovalPolicyStamp{Generation: 1, Digest: "d1"}, wantClosed: true},
+		{name: "the owning MCP server", ctx: mcpCtx("files"), owns: true, want: "pending",
+			wantStamp: types.ApprovalPolicyStamp{Digest: "mcp-d1", MCPServer: "files"}, wantClosed: true},
+		{name: "an MCP server the grant is not assigned to", ctx: mcpCtx("files"), want: "unknown"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b, db, au, _ := newTestBroker(t)
+			runID := uuid.New()
+			gid, spec := fakeGatedGrant(t, db, runID)
+			legacy := seedApproval(db, runID, gid, spec.Scope, types.ApprovalPending)
+			legacyRow(db, legacy)
+			if c.owns {
+				db.mcp["files"] = ready(gid)
+			} else {
+				db.mcp["files"] = ready(uuid.New()) // it holds some other grant
+			}
+			_, err := b.MintForGrant(c.ctx(runID), callerFor(runID), gid)
+			got, pend := resultOf(t, err)
+			if got != c.want {
+				t.Fatalf("result = %s (%v), want %s", got, err, c.want)
+			}
+			if !c.wantClosed {
+				if a := db.approvals[legacy]; a.state != types.ApprovalPending || len(db.approvals) != 1 || len(au.byAction("approval.cancel")) != 0 {
+					t.Fatalf("a refused raiser changed state: row %+v, %d rows, %d cancel rows", a, len(db.approvals), len(au.byAction("approval.cancel")))
+				}
+				return
+			}
+			if pend.ApprovalID == legacy || pend.ApprovalID == uuid.Nil {
+				t.Fatalf("pending id = %s: the legacy row's id came back, or none", pend.ApprovalID)
+			}
+			if a := db.approvals[legacy]; a.state != types.ApprovalCancelled || a.decidedBy != "system" || a.reason != "policy_changed" {
+				t.Fatalf("the legacy row = %+v, want CANCELLED by the system for policy_changed", a)
+			}
+			if got := stampOf(t, db, gid); got != c.wantStamp {
+				t.Fatalf("stamp = %+v, want %+v", got, c.wantStamp)
+			}
+			assertPolicyCancelRow(t, au.byAction("approval.cancel"), runID, legacy)
+		})
+	}
+}
+
+// TestEnsureApproval_StaleConflictingWinner: the raise finds no row, but a concurrent raiser takes the grant's
+// one PENDING slot first, and its row is stale. The broker never returns that row's id unverified: it closes a
+// winner it may close and raises again, and refuses when the winner belongs to another subject.
+func TestEnsureApproval_StaleConflictingWinner(t *testing.T) {
+	winner := func(db *fakeDB, runID, gid uuid.UUID, spec types.GrantSpec, mod func(a *fakeApproval)) (func(), *uuid.UUID) {
+		id := uuid.New()
+		return func() {
+			db.nextSeq++
+			a := &fakeApproval{id: id, runID: runID, grantID: gid, kind: "credential", scope: spec.Scope,
+				state: types.ApprovalPending, seq: db.nextSeq, policyGen: 1, policyDigest: "d1"}
+			mod(a)
+			db.approvals[id] = a
+		}, &id
+	}
+	t.Run("a stale winner of the raiser's own subject is closed, then the raise lands", func(t *testing.T) {
+		b, db, au, _ := newTestBroker(t)
+		runID := uuid.New()
+		gid, spec := fakeGatedGrant(t, db, runID)
+		db.runs[runID] = revivedRun()
+		hook, id := winner(db, runID, gid, spec, func(*fakeApproval) {})
+		db.beforeInsert = hook
+		_, err := b.MintForGrant(gateCtx(runID), callerFor(runID), gid)
+		got, pend := resultOf(t, err)
+		if got != "pending" || pend.ApprovalID == *id || len(db.approvals) != 2 {
+			t.Fatalf("result = %s, pending id %s (the winner's %s), %d rows; want a fresh pending row beside the closed winner", got, pend.ApprovalID, *id, len(db.approvals))
+		}
+		if got, want := stampOf(t, db, gid), (types.ApprovalPolicyStamp{Generation: 2, Digest: "d2"}); got != want {
+			t.Fatalf("stamp = %+v, want %+v", got, want)
+		}
+		assertPolicyCancelRow(t, au.byAction("approval.cancel"), runID, *id)
+	})
+	t.Run("a stale winner of another subject is neither returned nor closed", func(t *testing.T) {
+		b, db, au, _ := newTestBroker(t)
+		runID := uuid.New()
+		gid, spec := fakeGatedGrant(t, db, runID)
+		hook, id := winner(db, runID, gid, spec, func(a *fakeApproval) { a.policyGen, a.policyDigest, a.policyMCP = 0, "mcp-d0", "other" })
+		db.beforeInsert = hook
+		_, err := b.MintForGrant(gateCtx(runID), callerFor(runID), gid)
+		if got, pend := resultOf(t, err); got != "unknown" || pend.ApprovalID != uuid.Nil {
+			t.Fatalf("result = %s (%v); want ErrApprovalPolicyUnknown and no id", got, err)
+		}
+		if a := db.approvals[*id]; a.state != types.ApprovalPending || len(au.byAction("approval.cancel")) != 0 {
+			t.Fatalf("the other subject's row = %+v, cancel rows %d; want it untouched", a, len(au.byAction("approval.cancel")))
+		}
+	})
+	t.Run("a stale winner of the raiser's own subject that turns terminal is kept", func(t *testing.T) {
+		b, db, _, _ := newTestBroker(t)
+		runID := uuid.New()
+		gid, spec := fakeGatedGrant(t, db, runID)
+		db.runs[runID] = revivedRun()
+		hook, id := winner(db, runID, gid, spec, func(*fakeApproval) {})
+		db.beforeInsert = hook
+		db.beforeClose = func() {
+			a := db.approvals[*id]
+			a.state, a.decidedBy, a.reason = types.ApprovalCancelled, "system", "run_killed"
+		}
+		_, err := b.MintForGrant(gateCtx(runID), callerFor(runID), gid)
+		if got, _ := resultOf(t, err); got != "denied" || len(db.approvals) != 1 {
+			t.Fatalf("result = %s (%v), %d rows; want denied and no new row", got, err, len(db.approvals))
+		}
+	})
 }

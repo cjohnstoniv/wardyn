@@ -48,12 +48,15 @@ func (b *Broker) loadGrant(ctx context.Context, grantID uuid.UUID) (types.GrantS
 }
 
 // selectLiveCredentialApproval is ensureApproval's ONE lookup spelling (newest non-EXPIRED approval,
-// skipping a close for a changed policy), shared by the pre-insert read and post-insert re-select. The last
-// column says whether the row's stamp is current. The skipped close is the system's alone (no person can write
-// that triple), so an older DENIED row it hides reads as denied again.
+// skipping a close for a changed policy). The columns after the scope fields are: whether the row's stamp is
+// current, its subject's MCP key, and whether it is wholly unstamped (a row raised before the stamp existed).
+// The skipped close is the system's alone (no person can write that triple), so an older DENIED row it hides
+// reads as denied again.
 const selectLiveCredentialApproval = `
 	SELECT id, state, requested_scope, minted_jti, reason,
-	       approval_policy_current(run_id, kind, policy_generation, policy_digest, policy_mcp_server)
+	       approval_policy_current(run_id, kind, policy_generation, policy_digest, policy_mcp_server),
+	       policy_mcp_server,
+	       (policy_generation = 0 AND policy_digest = '' AND policy_mcp_server = '')
 	  FROM approvals
 	 WHERE grant_id = $1 AND kind = 'credential' AND state <> 'EXPIRED'
 	   AND NOT (state = 'CANCELLED' AND decided_by = 'system' AND reason = 'policy_changed')
@@ -61,29 +64,80 @@ const selectLiveCredentialApproval = `
 	 LIMIT 1`
 
 // closeStaleCredentialApproval is the compare-and-set that cancels a PENDING row whose stamp is no longer
-// current, under the subject's lock the caller holds ($2 is that subject's MCP key, empty for the run's proxy).
+// current, under the subject's lock the caller holds ($2 is the row's own subject: its MCP key, empty for the
+// run's proxy). It changes nothing when another writer moved the row first.
 const closeStaleCredentialApproval = `UPDATE approvals SET state = 'CANCELLED', decided_at = now(), decided_by = 'system', reason = 'policy_changed'
 	 WHERE id = $1 AND state = 'PENDING' AND policy_mcp_server = $2
 	   AND NOT approval_policy_current(run_id, kind, policy_generation, policy_digest, policy_mcp_server)`
 
-// scanLiveCredentialApproval runs selectLiveCredentialApproval and fills ap; current is the row's stamp verdict.
-func scanLiveCredentialApproval(ctx context.Context, tx Tx, grantID, runID uuid.UUID, ap *types.ApprovalRequest) (current bool, err error) {
+// mcpOwnsGrantSQL asks whether the MCP server's sandbox rows hold the grant: the sandbox's stored grant ids are
+// the trusted assignment of a grant to a server ($1 run, $2 server key, $3 grant).
+const mcpOwnsGrantSQL = `SELECT EXISTS (SELECT 1 FROM run_mcp_sandboxes WHERE run_id = $1 AND server_key = $2 AND $3::uuid = ANY(grant_ids))`
+
+// maxRaiseAttempts bounds ensureApproval's re-read loop. A raise normally needs three passes (read, close, raise).
+const maxRaiseAttempts = 6
+
+// liveApproval is the newest live credential approval of a grant and what the broker needs to judge it.
+type liveApproval struct {
+	ap        types.ApprovalRequest
+	current   bool   // its stamp is the policy in force
+	mcp       string // the MCP key of its subject, empty for the run's proxy
+	unstamped bool   // raised before the stamp existed: no generation, digest or key
+}
+
+// readLiveCredentialApproval runs selectLiveCredentialApproval; found is false when the grant has no live row.
+func readLiveCredentialApproval(ctx context.Context, tx Tx, grantID, runID uuid.UUID) (live liveApproval, found bool, err error) {
+	ap := &live.ap
 	err = tx.QueryRow(ctx, selectLiveCredentialApproval, grantID).
-		Scan(&ap.ID, &ap.State, &ap.RequestedScope, &ap.MintedJTI, &ap.Reason, &current)
+		Scan(&ap.ID, &ap.State, &ap.RequestedScope, &ap.MintedJTI, &ap.Reason, &live.current, &live.mcp, &live.unstamped)
+	if errors.Is(err, errNoRow) {
+		return liveApproval{}, false, nil
+	}
 	ap.RunID = runID
 	ap.GrantID = &grantID
 	ap.Kind = types.ApprovalCredential
-	return current, err
+	return live, err == nil, err
+}
+
+// closeStaleCredential closes a PENDING row raised under an earlier policy, when the raiser may. A row of the
+// raiser's own subject is the raiser's to close. A wholly unstamped row has no subject of its own, so an MCP
+// raiser may close it only when the sandbox's stored grant ids assign the grant to its server. Any other row
+// belongs to another subject: the raiser cannot name it, so nothing is closed and nothing is returned
+// (types.ErrApprovalPolicyUnknown). closedNow is false when another writer moved the row first; the caller
+// re-reads it.
+func closeStaleCredential(ctx context.Context, tx Tx, live liveApproval, stamp types.ApprovalPolicyStamp, grantID, runID uuid.UUID) (closedNow bool, err error) {
+	if live.mcp != stamp.MCPServer {
+		if !live.unstamped || stamp.MCPServer == "" {
+			return false, types.ErrApprovalPolicyUnknown
+		}
+		var owns bool
+		if err := tx.QueryRow(ctx, mcpOwnsGrantSQL, runID, stamp.MCPServer, grantID).Scan(&owns); err != nil {
+			return false, fmt.Errorf("broker: read the MCP server's grants: %w", err)
+		}
+		if !owns {
+			return false, types.ErrApprovalPolicyUnknown
+		}
+	}
+	n, err := tx.Exec(ctx, closeStaleCredentialApproval, live.ap.ID, live.mcp)
+	if err != nil {
+		return false, fmt.Errorf("broker: close the stale approval: %w", err)
+	}
+	return n > 0, nil
 }
 
 // ensureApproval finds the credential approval for a grant or creates a
 // PENDING one (requested_scope = the grant spec scope), via the partial
 // unique index approvals_pending_credential_uniq (racing SELECT-then-INSERT,
-// ON CONFLICT DO NOTHING, re-select the winner). EXPIRED rows are skipped so
+// ON CONFLICT DO NOTHING). EXPIRED rows are skipped so
 // a swept approval re-raises as fresh PENDING; DENIED/CANCELLED are terminal
 // and stay mapped to ErrApprovalDenied, except a close for a changed policy,
-// which is skipped like an expired row. A PENDING row raised under an earlier
-// policy is closed and raised again under the policy now in force.
+// which is skipped like an expired row.
+//
+// A PENDING row raised under an earlier policy is closed and raised again under the policy now in force. The
+// read takes no row lock, so the close is a compare-and-set and every change of the row is judged again: after a
+// close that changed nothing, after a close that did (an older denial may now be the newest row), and after the
+// insert (a concurrent winner may hold the grant's one PENDING slot). A row that is terminal, or still PENDING
+// and current, is returned as it stands; a stale PENDING row the raiser may not close is never returned.
 //
 // Lock order: the run's notification budget lock, then the subject's rows (the
 // gate), then approvals. A raiser the gate cannot name gets
@@ -110,44 +164,49 @@ func (b *Broker) ensureApproval(ctx context.Context, grantID, runID uuid.UUID, s
 		return types.ApprovalRequest{}, err
 	}
 
-	var ap types.ApprovalRequest
-	var closed *types.ApprovalRequest
-	current, err := scanLiveCredentialApproval(ctx, tx, grantID, runID, &ap)
-	switch {
-	case err == nil && (ap.State != types.ApprovalPending || current):
-		committed = true // read-only; nothing to commit but keep tx tidy
-		_ = tx.Commit(ctx)
-		return ap, nil
-	case err == nil:
-		// A PENDING row raised under an earlier policy: close it, then raise again below.
-		n, err := tx.Exec(ctx, closeStaleCredentialApproval, ap.ID, stamp.MCPServer)
+	var closed []types.ApprovalRequest // rows this call closed: one approval.cancel row each, after commit
+	var afterCommit []func(context.Context)
+	for range maxRaiseAttempts {
+		live, found, err := readLiveCredentialApproval(ctx, tx, grantID, runID)
 		if err != nil {
-			return types.ApprovalRequest{}, fmt.Errorf("broker: close the stale approval: %w", err)
+			return types.ApprovalRequest{}, fmt.Errorf("broker: select approval: %w", err)
 		}
-		if n > 0 {
-			c := ap
-			closed = &c
+		switch {
+		case found && (live.ap.State != types.ApprovalPending || live.current):
+			if len(closed) == 0 && len(afterCommit) == 0 {
+				committed = true // read-only; nothing to commit but keep tx tidy
+				_ = tx.Commit(ctx)
+				return live.ap, nil
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return types.ApprovalRequest{}, fmt.Errorf("broker: commit approval: %w", err)
+			}
+			committed = true
+			for _, f := range afterCommit {
+				f(ctx)
+			}
+			for _, c := range closed {
+				b.auditPolicyCancel(ctx, c)
+			}
+			return live.ap, nil
+		case found:
+			closedNow, err := closeStaleCredential(ctx, tx, live, stamp, grantID, runID)
+			if err != nil {
+				return types.ApprovalRequest{}, err
+			}
+			if closedNow {
+				closed = append(closed, live.ap)
+			}
+		default:
+			// PENDING insert; a concurrent double-insert loses via DO NOTHING, and the next read judges the winner.
+			after, err := insertPendingApproval(ctx, tx, uuid.New(), runID, grantID, []byte(spec.Scope), stamp)
+			if err != nil {
+				return types.ApprovalRequest{}, err
+			}
+			afterCommit = append(afterCommit, after)
 		}
-	case !errors.Is(err, errNoRow):
-		return types.ApprovalRequest{}, fmt.Errorf("broker: select approval: %w", err)
 	}
-	// PENDING insert; a concurrent double-insert loses via DO NOTHING.
-	afterCommit, err := insertPendingApproval(ctx, tx, uuid.New(), runID, grantID, []byte(spec.Scope), stamp)
-	if err != nil {
-		return types.ApprovalRequest{}, err
-	}
-	if _, err = scanLiveCredentialApproval(ctx, tx, grantID, runID, &ap); err != nil {
-		return types.ApprovalRequest{}, fmt.Errorf("broker: re-select approval after insert: %w", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return types.ApprovalRequest{}, fmt.Errorf("broker: commit approval insert: %w", err)
-	}
-	committed = true
-	afterCommit(ctx)
-	if closed != nil {
-		b.auditPolicyCancel(ctx, *closed)
-	}
-	return ap, nil
+	return types.ApprovalRequest{}, fmt.Errorf("broker: the credential approval of grant %s kept changing under the raise", grantID)
 }
 
 // auditPolicyCancel records the one approval.cancel row of a credential approval closed for a changed policy,
