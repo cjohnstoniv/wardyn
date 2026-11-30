@@ -62,18 +62,57 @@ func TestWallsCandidateCountsTheCurrentRevisionOnly(t *testing.T) {
 	}
 }
 
-// A unit admin's count leaves out a hidden row, and a row with no host; a row not checked counts nowhere.
-func TestWallsCandidateLeavesOutHiddenAndUncheckedRows(t *testing.T) {
-	f, unit, run := candidateFold(false)
-	hidden := candidateRow(run, "sha256:new", egress.CandidateBrokered, 1)
-	hidden.RuleSource = "builtin:upstream-proxy" // the upstream hop's row: a configuration row, never a request
-	hostless := candidateRow(run, "sha256:new", egress.CandidateBrokered, 1)
-	hostless.Host = ""
-	f.add(hidden)
-	f.add(hostless)
-	f.add(candidateRow(run, "", "", 1))
-	if got := *f.candidateOf(unit, "sha256:new"); got != (WallsUnitCandidate{Revision: "sha256:new"}) {
-		t.Errorf("counts %+v, want none", got)
+// A configuration row is no request and a row not checked counts nowhere, for either caller; a hostless allow
+// that was checked still counts, at the unit level only.
+func TestWallsCandidateLeavesOutConfigAndUncheckedRows(t *testing.T) {
+	for _, security := range []bool{true, false} {
+		f, unit, run := candidateFold(security)
+		config := candidateRow(run, "sha256:new", egress.CandidateBrokered, 1)
+		config.RuleSource = "builtin:upstream-proxy" // the upstream hop's row: a configuration row, never a request
+		f.add(config)
+		f.add(candidateRow(run, "", "", 1))
+		if got := *f.candidateOf(unit, "sha256:new"); got != (WallsUnitCandidate{Revision: "sha256:new"}) {
+			t.Errorf("security=%v: counts %+v, want none", security, got)
+		}
+		hostless := candidateRow(run, "sha256:new", egress.CandidateListed, 1)
+		hostless.Host = ""
+		f.add(hostless)
+		if got := *f.candidateOf(unit, "sha256:new"); got != (WallsUnitCandidate{Revision: "sha256:new", Listed: 1}) {
+			t.Errorf("security=%v: hostless counts %+v, want listed 1", security, got)
+		}
+		if hosts, _ := f.hosts(); len(hosts) != 0 {
+			t.Errorf("security=%v: hosts %+v, want none", security, hosts)
+		}
+	}
+}
+
+// A broker's allow to Wardyn's own control plane carries the brokered verdict, so the count includes it, while
+// its host stays out of the topology.
+func TestWallsCandidateCountsControlPlaneBrokered(t *testing.T) {
+	for _, security := range []bool{true, false} {
+		f, unit, run := candidateFold(security)
+		f.add(candidateRow(run, "sha256:new", egress.CandidateListed, 1))
+		wd := candidateRow(run, "sha256:new", egress.CandidateWouldDeny, 1)
+		wd.Host = "other.example"
+		f.add(wd)
+		for _, src := range []string{"brokered:recording", "brokered:approvals", "brokered:mint"} {
+			cp := candidateRow(run, "sha256:new", egress.CandidateBrokered, 1)
+			cp.Host, cp.Port, cp.RuleSource = "wardyn.control.example", 8080, src
+			f.add(cp)
+		}
+		got := *f.candidateOf(unit, "sha256:new")
+		if want := (WallsUnitCandidate{Revision: "sha256:new", Listed: 1, WouldDeny: 1, Brokered: 3}); got != want {
+			t.Errorf("security=%v: counts %+v, want %+v", security, got, want)
+		}
+		hosts, _ := f.hosts()
+		for _, h := range hosts {
+			if strings.Contains(h.Host, "wardyn.control") {
+				t.Errorf("security=%v: control-plane host %q reached the topology", security, h.Host)
+			}
+		}
+		if len(hosts) != 2 {
+			t.Errorf("security=%v: %d hosts, want the 2 non-control hosts", security, len(hosts))
+		}
 	}
 }
 

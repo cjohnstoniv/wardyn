@@ -661,20 +661,24 @@ func (f *wallsTopoFold) add(row store.DecisionRow) {
 	}
 	v := wallsClassify(row)
 	hidden := v.controlPlaneHost() || v.Class == wallsConfig
-	if hidden && !f.security {
-		return
-	}
 	n := int64(1)
 	if f.security {
 		n = row.Weight
 	}
 	unit := wallsTopoUnitOf(run)
+	// The candidate counts follow the audit rows: a broker's allow to Wardyn's own control plane carries a verdict
+	// too, so it is counted here though its host never reaches the topology. A configuration row is no request.
+	if v.Class != wallsConfig {
+		f.tallyCandidate(unit, row, n)
+	}
+	if hidden && !f.security {
+		return
+	}
 	wallsTopoTally(f.unit, unit).add(v, n, f.security)
 	wallsTopoTally(f.run, run.ID).add(v, n, f.security)
 	if hidden || row.Host == "" {
 		return
 	}
-	f.tallyCandidate(unit, row, n)
 	dest := wallsTopoHostKey{host: row.Host, port: row.Port}
 	if !f.security && !f.shown(dest) {
 		return
