@@ -654,6 +654,8 @@ func wallsTopoEdgeTally(m map[wallsTopoEdgeKey]*wallsTopoCount, k wallsTopoEdgeK
 // add counts one row. A security caller's counts are weighted and keep every class; the control plane's own
 // host and the upstream start rows still never reach hosts or edges. A unit admin's counts are one per row and
 // leave those rows out entirely, and a host reaches them only in the shape GET /audit's unit view serves it.
+// The candidate totals are the one exception to dropping a hidden row: they count every checked allow, the control
+// plane's brokered calls included, for either caller.
 func (f *wallsTopoFold) add(row store.DecisionRow) {
 	run := f.runByID[row.RunID]
 	if run == nil {

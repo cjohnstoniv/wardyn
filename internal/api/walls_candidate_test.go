@@ -7,8 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -28,6 +30,16 @@ func candidateRow(run uuid.UUID, rev, verdict string, weight int64) store.Decisi
 	return store.DecisionRow{ID: uuid.New(), RunID: run, Action: "egress.allow", Host: "h.example", Port: 443,
 		RuleSource: egress.RuleSourcePolicyAllowed, Weight: weight, CandidateRev: rev, CandidateVerdict: verdict,
 		Time: now, RecordedAt: now, DecidedAt: now}
+}
+
+// foldHosts is the host map's destinations as host:port, in the order the topology serves them.
+func foldHosts(f *wallsTopoFold) []string {
+	hosts, _ := f.hosts()
+	out := make([]string, len(hosts))
+	for i, h := range hosts {
+		out[i] = fmt.Sprintf("%s:%d", h.Host, h.Port)
+	}
+	return out
 }
 
 func candidateFold(security bool) (*wallsTopoFold, uuid.UUID, uuid.UUID) {
@@ -74,14 +86,20 @@ func TestWallsCandidateLeavesOutConfigAndUncheckedRows(t *testing.T) {
 		if got := *f.candidateOf(unit, "sha256:new"); got != (WallsUnitCandidate{Revision: "sha256:new"}) {
 			t.Errorf("security=%v: counts %+v, want none", security, got)
 		}
+		// The unchecked row above is an ordinary allow of h.example:443, so the host map holds exactly that host
+		// before the hostless row; the hostless row counts at the unit level and adds no host, not even a blank one.
+		before := foldHosts(f)
+		if len(before) != 1 || before[0] != "h.example:443" {
+			t.Fatalf("security=%v: hosts before the hostless row %v, want [h.example:443]", security, before)
+		}
 		hostless := candidateRow(run, "sha256:new", egress.CandidateListed, 1)
 		hostless.Host = ""
 		f.add(hostless)
 		if got := *f.candidateOf(unit, "sha256:new"); got != (WallsUnitCandidate{Revision: "sha256:new", Listed: 1}) {
 			t.Errorf("security=%v: hostless counts %+v, want listed 1", security, got)
 		}
-		if hosts, _ := f.hosts(); len(hosts) != 0 {
-			t.Errorf("security=%v: hosts %+v, want none", security, hosts)
+		if after := foldHosts(f); !slices.Equal(after, before) {
+			t.Errorf("security=%v: hosts %v after the hostless row, want %v", security, after, before)
 		}
 	}
 }
@@ -104,14 +122,10 @@ func TestWallsCandidateCountsControlPlaneBrokered(t *testing.T) {
 		if want := (WallsUnitCandidate{Revision: "sha256:new", Listed: 1, WouldDeny: 1, Brokered: 3}); got != want {
 			t.Errorf("security=%v: counts %+v, want %+v", security, got, want)
 		}
-		hosts, _ := f.hosts()
-		for _, h := range hosts {
-			if strings.Contains(h.Host, "wardyn.control") {
-				t.Errorf("security=%v: control-plane host %q reached the topology", security, h.Host)
-			}
-		}
-		if len(hosts) != 2 {
-			t.Errorf("security=%v: %d hosts, want the 2 non-control hosts", security, len(hosts))
+		// Both ordinary hosts reach the host map (the security projection keeps every host; the unit view serves
+		// both names), each with count 1 so they order by host. The control-plane host is hidden, so it is absent.
+		if got := foldHosts(f); !slices.Equal(got, []string{"h.example:443", "other.example:443"}) {
+			t.Errorf("security=%v: hosts %v, want [h.example:443 other.example:443]", security, got)
 		}
 	}
 }
