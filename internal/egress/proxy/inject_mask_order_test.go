@@ -23,10 +23,12 @@ func TestInjectInstallMasksBeforeTheHeaderIsReadable(t *testing.T) {
 		install func(i *injector, e *injEntry, r types.ResolvedInjection)
 	}{
 		{"installHeader", func(i *injector, e *injEntry, r types.ResolvedInjection) { i.installHeader(e, nil, r) }},
-		{"installResolved", func(i *injector, _ *injEntry, r types.ResolvedInjection) { i.installResolved("dev.azure.test", r) }},
+		{"publishResolved", func(i *injector, _ *injEntry, r types.ResolvedInjection) {
+			i.publishResolved("dev.azure.test", 0, r, func() bool { return true })
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			i := &injector{byHost: map[string]*injEntry{}, maskKey: uuid.New()}
+			i := &injector{byHost: map[string]*injEntry{}, maskKey: uuid.New(), reauth: newReauthCoordinator()}
 			t.Cleanup(func() { procRegistry.Evict(i.maskKey) })
 			e := &injEntry{}
 			i.byHost[hostKey("dev.azure.test")] = e

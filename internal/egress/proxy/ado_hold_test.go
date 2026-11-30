@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -57,6 +58,10 @@ type capControlPlane struct {
 	firstAskOK bool
 	// value is the Authorization value a resolve answers with; empty is the REST harness's own token.
 	value string
+	// onAsk, when set, runs on every resolve as it arrives, outside mu: a test's live egress edit.
+	onAsk func(url.Values)
+	// grantFirst answers a first ask 200 with the capability it asked for (a standing grant).
+	grantFirst bool
 }
 
 // credential is the Authorization value a resolve answers with. Caller holds cp.mu.
@@ -71,12 +76,24 @@ func newCapControlPlane(t *testing.T) *capControlPlane {
 	t.Helper()
 	cp := &capControlPlane{}
 	cp.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		cp.mu.Lock()
+		onAsk := cp.onAsk
+		cp.mu.Unlock()
+		if onAsk != nil {
+			onAsk(q)
+		}
 		cp.mu.Lock()
 		defer cp.mu.Unlock()
-		q := r.URL.Query()
 		cp.asks = append(cp.asks, q)
 		w.Header().Set("Content-Type", "application/json")
 		if q.Get("approval") == "" {
+			if cp.grantFirst {
+				_ = json.NewEncoder(w).Encode(types.ResolvedInjection{
+					Header: "Authorization", Value: cp.credential(), Capabilities: []string{"code_read", q.Get("capability")},
+				})
+				return
+			}
 			if cp.firstAskOK {
 				_ = json.NewEncoder(w).Encode(types.ResolvedInjection{
 					Header: "Authorization", Value: cp.credential(), Capabilities: []string{"code_read"},
@@ -255,7 +272,7 @@ func TestADOHold_BudgetIsItsOwn(t *testing.T) {
 	h := newADOHoldHarness(t, cp, &fakeApprovalReader{steps: steps(types.ApprovalApproved)})
 	coord := h.p.inject.reauth
 	coord.counted = maxReauthHolds // the sign-in budget spent does not block an escalation
-	if _, _, ok := coord.admitCapability(context.Background(), uuid.New(), url.Values{}); !ok {
+	if _, _, ok := coord.admitCapability(context.Background(), uuid.New(), url.Values{}, 0); !ok {
 		t.Fatal("a spent sign-in budget refused a capability hold")
 	}
 	coord.capCounted = maxCapabilityHolds
@@ -372,12 +389,12 @@ func TestADOHold_ATimedOutHoldIsNotStickyForTheRetry(t *testing.T) {
 		wf.err = errReauthTimedOut
 		close(wf.done)
 	}
-	wf, fresh, ok := coord.admitCapability(context.Background(), id, url.Values{})
+	wf, fresh, ok := coord.admitCapability(context.Background(), id, url.Values{}, 0)
 	if !fresh || !ok {
 		t.Fatal("first admit")
 	}
 	expire(wf)
-	again, fresh, ok := coord.admitCapability(context.Background(), id, url.Values{})
+	again, fresh, ok := coord.admitCapability(context.Background(), id, url.Values{}, 0)
 	if !ok || !fresh || again == wf || coord.capCounted != 2 {
 		t.Fatalf("retry after a timeout joined the dead hold (fresh=%v counted=%d)", fresh, coord.capCounted)
 	}
@@ -514,5 +531,232 @@ func TestADOHold_ApprovedWideningPATReachesTheApprovedRequest(t *testing.T) {
 	}
 	if _, raised := cp.snapshot(); len(raised) != 1 {
 		t.Errorf("raised %d approvals, want 1", len(raised))
+	}
+}
+
+// setOnAsk installs the hook that runs on every resolve as it arrives.
+func (cp *capControlPlane) setOnAsk(f func(url.Values)) {
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	cp.onAsk = f
+}
+
+// editOnce is an onAsk hook that takes one live egress edit on the first resolve for which when is true.
+func editOnce(p *Proxy, when func(url.Values) bool) func(url.Values) {
+	var once sync.Once
+	return func(q url.Values) {
+		if when(q) {
+			once.Do(p.endADOStanding)
+		}
+	}
+}
+
+func isFirstAsk(q url.Values) bool       { return q.Get("approval") == "" }
+func isReResolve(q url.Values) bool      { return q.Get("approval") != "" }
+func entryBearer(e *injEntry) string     { e.reMu.Lock(); defer e.reMu.Unlock(); return e.header.value }
+func capsHeld(c *reauthCoordinator) bool { return c.holds(adoscope.CapWorkWrite) }
+
+const policyChangedWords = "policy changed while it was being approved"
+
+// An edit between the first request and its 423: the ask carried the old epoch, so the 423 admits no
+// workflow, counts nothing, and a retry is a fresh ask under the new policy.
+func TestADOHold_EditBetweenTheFirstAskAnd423RefusesAndTheRetryAsksAgain(t *testing.T) {
+	cp := newCapControlPlane(t)
+	h := newADOHoldHarness(t, cp, &fakeApprovalReader{steps: steps(types.ApprovalPending, types.ApprovalApproved)})
+	cp.setOnAsk(editOnce(h.p, isFirstAsk))
+	rec := h.patchWorkItem(t)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), policyChangedWords) {
+		t.Fatalf("status %d body %s, want the policy-changed refusal", rec.Code, rec.Body.String())
+	}
+	c := h.p.inject.reauth
+	c.mu.Lock()
+	workflows, counted := len(c.workflows), c.capCounted
+	c.mu.Unlock()
+	if workflows != 0 || counted != 0 || len(h.fake.Requests()) != 0 {
+		t.Fatalf("workflows=%d capCounted=%d upstream=%d, want 0 0 0", workflows, counted, len(h.fake.Requests()))
+	}
+	if rec := h.patchWorkItem(t); rec.Code != http.StatusOK {
+		t.Fatalf("retry: status %d body %s, want a fresh ask that is held and forwarded", rec.Code, rec.Body.String())
+	}
+	if asks, raised := cp.snapshot(); len(raised) != 2 || asks[len(asks)-1].Get("approval") != raised[1].String() {
+		t.Fatalf("asks=%v raised=%v, want the retry to raise its own approval", asks, raised)
+	}
+}
+
+// An edit during the immediate 200: refused, no standing capability, and the entry keeps its credential.
+func TestADOHold_EditDuringTheImmediate200RefusesAndPublishesNothing(t *testing.T) {
+	cp := newCapControlPlane(t)
+	cp.grantFirst, cp.value = true, "Bearer pat-b-"+uuid.NewString()
+	h := newADOHoldHarness(t, cp, &fakeApprovalReader{steps: steps(types.ApprovalApproved)})
+	cp.setOnAsk(editOnce(h.p, isFirstAsk))
+	rec := h.patchWorkItem(t)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), policyChangedWords) {
+		t.Fatalf("status %d body %s, want the policy-changed refusal", rec.Code, rec.Body.String())
+	}
+	inj := h.p.inject
+	if capsHeld(inj.reauth) || entryBearer(inj.byHost[adoHost]) != "Bearer "+adoToken || len(h.fake.Requests()) != 0 {
+		t.Fatalf("standing=%v entry=%q upstream=%d, want none, the old credential, 0", capsHeld(inj.reauth),
+			entryBearer(inj.byHost[adoHost]), len(h.fake.Requests()))
+	}
+}
+
+// An edit during the held re-resolve, for a run approval and for a once approval: nothing is installed and
+// the once is not spent.
+func TestADOHold_EditDuringTheHeldReResolveRefusesAndClaimsNothing(t *testing.T) {
+	for _, forRun := range []bool{true, false} {
+		name := map[bool]string{true: "run", false: "once"}[forRun]
+		t.Run(name, func(t *testing.T) {
+			cp := newCapControlPlane(t)
+			cp.forRun, cp.value = forRun, "Bearer pat-b-"+uuid.NewString()
+			h := newADOHoldHarness(t, cp, &fakeApprovalReader{steps: steps(types.ApprovalPending, types.ApprovalApproved)})
+			cp.setOnAsk(editOnce(h.p, isReResolve))
+			rec := h.patchWorkItem(t)
+			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), policyChangedWords) {
+				t.Fatalf("status %d body %s, want the policy-changed refusal", rec.Code, rec.Body.String())
+			}
+			inj := h.p.inject
+			inj.reauth.mu.Lock()
+			var spent bool
+			for _, wf := range inj.reauth.workflows {
+				spent = spent || wf.onceTaken.Load()
+			}
+			n := len(inj.reauth.workflows)
+			inj.reauth.mu.Unlock()
+			if n != 1 || spent || capsHeld(inj.reauth) || entryBearer(inj.byHost[adoHost]) != "Bearer "+adoToken || len(h.fake.Requests()) != 0 {
+				t.Fatalf("workflows=%d onceTaken=%v standing=%v entry=%q upstream=%d, want 1 false false old 0",
+					n, spent, capsHeld(inj.reauth), entryBearer(inj.byHost[adoHost]), len(h.fake.Requests()))
+			}
+		})
+	}
+}
+
+// publishInjector is an injector holding one empty entry, for the publication-order tests.
+func publishInjector(t *testing.T) (*injector, *injEntry) {
+	t.Helper()
+	i := &injector{byHost: map[string]*injEntry{}, maskKey: uuid.New(), reauth: newReauthCoordinator()}
+	t.Cleanup(func() { procRegistry.Evict(i.maskKey) })
+	e := &injEntry{}
+	i.byHost[hostKey("dev.azure.test")] = e
+	return i, e
+}
+
+func resolvedBearer() types.ResolvedInjection {
+	return types.ResolvedInjection{Header: "Authorization", Value: "Bearer " + uuid.NewString()}
+}
+
+func granted() bool { return true }
+
+// Completion order (i): a newer-epoch answer publishes, then the older one completes. The older is refused,
+// its claim never runs, and the entry keeps the newer value.
+func TestADOHold_AnOlderCompletionNeverOverwritesANewerPublication(t *testing.T) {
+	i, e := publishInjector(t)
+	older, newer := resolvedBearer(), resolvedBearer()
+	askedAt := i.reauth.epochNow()
+	i.reauth.endStanding() // the edit
+	if !i.publishResolved("dev.azure.test", i.reauth.epochNow(), newer, granted) {
+		t.Fatal("the answer to the newer ask was refused")
+	}
+	claimed := false
+	if i.publishResolved("dev.azure.test", askedAt, older, func() bool { claimed = true; return true }) || claimed {
+		t.Fatalf("the older completion was honoured (claimed=%v)", claimed)
+	}
+	if got := entryBearer(e); got != newer.Value {
+		t.Fatalf("the entry holds %q, want the newer %q", got, newer.Value)
+	}
+}
+
+// Completion order (ii): the older completion is waiting on the entry's reMu when the edit lands; it is
+// refused when it gets the lock and the entry is unchanged.
+func TestADOHold_AnOlderCompletionWaitingOnTheEntryIsRefusedByTheEdit(t *testing.T) {
+	i, e := publishInjector(t)
+	older := resolvedBearer()
+	claimed := false
+	e.reMu.Lock()
+	got := make(chan bool, 1)
+	go func() {
+		got <- i.publishResolved("dev.azure.test", 0, older, func() bool { claimed = true; return true })
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	// The value is masked just before the lock is taken, so a masked value means the completion is at it.
+	for strings.Contains(string(procRegistry.Masker(i.maskKey).Mask([]byte("x "+older.Value+" y"))), older.Value) {
+		if time.Now().After(deadline) {
+			e.reMu.Unlock()
+			t.Fatal("the completion never reached the entry's lock")
+		}
+		runtime.Gosched()
+	}
+	i.reauth.endStanding() // the edit lands while the completion waits
+	e.reMu.Unlock()
+	select {
+	case ok := <-got:
+		if ok || claimed {
+			t.Fatalf("the older completion was honoured (ok=%v claimed=%v)", ok, claimed)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the completion never finished")
+	}
+	if got := entryBearer(e); got != "" {
+		t.Fatalf("the entry holds %q, want it unchanged", got)
+	}
+}
+
+// The other order: the decision is under the edit's lock, so an edit that arrives during it waits, follows
+// the whole decision, and then ends the standing capability the decision granted.
+func TestADOHold_AnEditWaitsForTheDecisionAlreadyUnderWay(t *testing.T) {
+	i, e := publishInjector(t)
+	first := resolvedBearer()
+	entered, release, result := make(chan struct{}), make(chan struct{}), make(chan bool, 1)
+	go func() {
+		result <- i.publishResolved("dev.azure.test", 0, first, func() bool {
+			i.reauth.addStandingLocked(adoscope.CapWorkWrite)
+			close(entered)
+			<-release
+			return true
+		})
+	}()
+	<-entered
+	if i.reauth.mu.TryLock() {
+		i.reauth.mu.Unlock()
+		t.Fatal("the edit's lock was free during the decision")
+	}
+	edited := make(chan struct{})
+	go func() { i.reauth.endStanding(); close(edited) }()
+	close(release)
+	if !<-result {
+		t.Fatal("a decision taken before the edit was refused")
+	}
+	<-edited
+	if got := entryBearer(e); got != first.Value {
+		t.Fatalf("the entry holds %q, want the decided publication %q", got, first.Value)
+	}
+	if capsHeld(i.reauth) || i.reauth.epochNow() != 1 {
+		t.Fatalf("standing=%v epoch=%d, want the edit to have ended the standing capability", capsHeld(i.reauth), i.reauth.epochNow())
+	}
+	if i.publishResolved("dev.azure.test", 0, resolvedBearer(), granted) {
+		t.Fatal("a publication under the old epoch was honoured after the edit")
+	}
+}
+
+// Admission: an ask that carries an old epoch admits nothing and counts nothing; a finished workflow of an
+// older epoch, named again at the current epoch, is a fresh counted workflow; the same epoch still joins.
+func TestCapabilityHold_AdmissionIsBoundToTheAskingEpoch(t *testing.T) {
+	c := newReauthCoordinator()
+	id := uuid.New()
+	wf, fresh, ok := c.admitCapability(context.Background(), id, url.Values{}, 0)
+	if !ok || !fresh || wf.epoch != 0 {
+		t.Fatalf("first admit: fresh=%v ok=%v epoch=%d", fresh, ok, wf.epoch)
+	}
+	wf.resolved = types.ResolvedInjection{Header: "Authorization", Value: "x"}
+	close(wf.done) // finished with a credential: sticky within its epoch
+	if same, fresh, ok := c.admitCapability(context.Background(), id, url.Values{}, 0); !ok || fresh || same != wf {
+		t.Fatalf("same epoch: fresh=%v ok=%v same=%v, want the finished workflow", fresh, ok, same == wf)
+	}
+	c.endStanding()
+	if _, _, ok := c.admitCapability(context.Background(), uuid.New(), url.Values{}, 0); ok || c.capCounted != 1 {
+		t.Fatalf("a stale ask was admitted or counted (ok=%v capCounted=%d)", ok, c.capCounted)
+	}
+	again, fresh, ok := c.admitCapability(context.Background(), id, url.Values{}, c.epochNow())
+	if !ok || !fresh || again == wf || again.epoch != 1 || c.capCounted != 2 {
+		t.Fatalf("older workflow named at the new epoch: fresh=%v ok=%v epoch=%d capCounted=%d", fresh, ok, again.epoch, c.capCounted)
 	}
 }
