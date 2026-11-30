@@ -120,6 +120,12 @@ type mcpAuthStore struct {
 
 var _ store.RunMCPSandboxStore = mcpAuthStore{}
 
+// ListGrantsByRun answers the injection door's withheld check with no grants, so the broker is the door for the
+// row's own grant, as with no store (TestMCPTokenResolvesOnlyItsGrants).
+func (mcpAuthStore) ListGrantsByRun(context.Context, uuid.UUID) ([]types.CredentialGrant, error) {
+	return nil, nil
+}
+
 // mcpAuthFixture is a live run whose MCP server files holds grant, with its proxy's token and the agent's.
 type mcpAuthFixture struct {
 	h          *harness

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,8 +50,11 @@ func mcpDoorRefusal(w *httptest.ResponseRecorder) string {
 // their auth.fail row, and the run's own is served.
 func TestMCPDoorRunCertificate(t *testing.T) {
 	ca, stranger := newMTLSCA(t, mtlsTrustDomain), newMTLSCA(t, mtlsTrustDomain)
+	clock := &atomic.Int64{} // the server's clock, moved on before each case so its rows are not held back by the last case's
+	clock.Store(time.Now().UTC().UnixNano())
 	f := newMCPAuthFixtureWith(t, func(cfg *Config, _ *mcpAuthFixture) {
 		cfg.InternalMTLS = &InternalMTLS{Bundles: &mtlsBundles{Source: x509bundle.NewSet(ca.bundle())}, TrustDomain: mtlsTrustDomain}
+		cfg.Now = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
 	})
 	now := time.Now().UTC()
 	leaf := func(c *mtlsCA, id string) *tls.ConnectionState {
@@ -69,6 +73,9 @@ func TestMCPDoorRunCertificate(t *testing.T) {
 		{"a certificate that is not a run's", leaf(ca, "spiffe://"+mtlsTrustDomain+"/wardyn/control-plane"), http.StatusForbidden, reasonInternalPeerNotARun},
 		{"another run's certificate", leaf(ca, other.SPIFFEID), http.StatusForbidden, reasonInternalPeerMismatch},
 	} {
+		// Each case's five refusals spend the auth.fail limiter's burst (authFailedLimiter), so the next case
+		// starts once it has refilled.
+		clock.Add(int64(authFailedBurst / authFailedRatePerSec * float64(time.Second)))
 		t.Run(tc.name, func(t *testing.T) {
 			for _, rq := range f.fiveRequests() {
 				w := mcpDoorCall(t, f.srv, rq, f.tok, tc.cs)
