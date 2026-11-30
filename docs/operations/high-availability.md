@@ -31,11 +31,13 @@
 
 ## Mixed versions and rollback (B7)
 
-- This applies when you override `Recreate` and replicas of two versions run together.
-- An older replica's decision on an approval raised under an earlier policy fails, and the approval stays pending.
-- An older replica's raise carries no stamp. A non-exempt approval it raises can never be decided.
+- This applies when you override `Recreate` and replicas of two versions run together. The events run in this order.
+- First, an older replica takes a raise from the outgoing proxy and searches the run's pending approvals for a match. It does not check the stamp.
+- If it finds an existing pending approval stamped for the current policy, it hands that row to the outgoing proxy. If it finds none, it inserts a new row with no stamp. A non-exempt row with no stamp can never be decided.
+- Second, a person decides the reused row. This release's server accepts it, since the row is current.
+- Third, the older replica's poll returns that answer to the outgoing proxy. For the length of the rollout, that proxy can spend an approval while it still enforces the previous policy.
 - An older replica's rejoin and poll close nothing.
-- An older replica can match an outgoing proxy's request to an approval already decided under the current policy. For the length of the rollout, that proxy can spend an approval while it still enforces the previous policy.
+- An older replica's own decision on an approval raised under an earlier policy is rejected by the database (`WA001`). The approval stays pending and no `approval.cancel` row is written.
 - The break-glass switch `WARDYN_ALLOW_UNKNOWN_MIGRATIONS=true` boots an older binary on the new schema. After a break-glass downgrade, a non-exempt approval the old binary newly inserts can never be decided; the three exempt kinds are unaffected, and rows from before the downgrade keep their stamps.
 - The exempt kinds are `credential_reauth`, `human_takeover` and `file_download`. The supported rollback is to restore the pre-upgrade dump.
 

@@ -944,29 +944,33 @@ A run Wardyn starts itself (a harness sign-in capture, a source scan, a workspac
 
 ### An approval is bound to the policy it was raised under
 
-An approval a proxy raises names the policy that proxy enforces. A decision lands only while that policy is still in force, so a person never decides a request under rules they did not see.
+A policy-bound approval records the assigned run generation or sealed MCP policy; Wardyn checks that stamp at decision. The stamp shows which configuration Wardyn assigned. It is not proof that the proxy enforced it, and not a record of the rules a person saw.
 
 - **What names the policy.** A run's proxy is named by the run's policy generation: a number that rises on every revive and every in-place egress edit, and is never reused. An MCP server's proxy is named by its own sandbox's sealed policy.
 - Wardyn reads which proxy is asking from the token it presented, never from the request body.
-- **A changed policy refuses the decision.** Approve and deny both answer `409` with reason `approval_policy_changed`: "Wardyn closed this request because it could not verify a current policy match. A later attempt needs a new approval." A person, the admin token, an approval rule and a takeover decline are all refused alike.
-- Wardyn closes the approval as `CANCELLED` with reason `policy_changed` and writes one `approval.cancel` row. The agent's next attempt asks again.
-- The database refuses the same decision from any writer, a wardynd from before this release included.
-- **A stale approval shows as closed.** `GET /approvals` marks the row `policy_changed`, and the console turns Approve and Deny off. The first decision attempt closes it, as does its own proxy's next poll or rejoin, or a credential's retry.
-- If the proxy that raised it never returns, as with one a revive replaced, the approval stays pending with both buttons off until it expires.
-- **A proxy Wardyn cannot place raises nothing.** A raise, rejoin, poll or credential mint from a proxy that has not shown it enforces the run's current policy answers `503` with reason `approval_policy_unknown`: "Wardyn could not verify this proxy's policy for the request. No approval was raised. Retry in a moment."
+- **A changed policy refuses the decision.** Approve and deny both answer `409` with reason `approval_policy_changed`: "Wardyn closed this request because it could not verify a current policy match. A later attempt needs a new approval." A person, the admin token and an approval rule are refused alike.
+- Wardyn then closes the approval as `CANCELLED` with reason `policy_changed` and writes an `approval.cancel` row when the audit store takes it. The agent's next attempt asks again.
+- The database rejects the same decision from any writer, a wardynd from before this release included, with SQLSTATE `WA001`. An older writer's rejected update closes nothing and writes no `approval.cancel` row: the approval stays pending.
+- **A stale approval still shows as pending.** `GET /approvals` sets `policy_changed` on it, and the console turns Approve and Deny off.
+- This release's server closes it when an authorised person decides it, or when the proxy that raised it polls it, rejoins it or retries a credential for it and passes the policy check below. Nothing else closes it, and nothing sweeps at boot.
+- If none of that happens, as when the proxy a revive replaced never returns, the approval expires as any approval does.
+- **A proxy Wardyn cannot place raises nothing.** When a proxy has not shown it enforces the run's current policy, its policy-bound raise, rejoin or poll, or a mint that waits on an approval, answers `503` with reason `approval_policy_unknown`. The message reads: "Wardyn could not verify this proxy's policy for the request. No approval was raised. Retry in a moment."
 - That covers the seconds after a revive, an in-place edit or the first start, until the new proxy confirms its policy, and a proxy a revive has replaced.
+- An MCP server's proxy is tested on its own: its sandbox must be ready, on its current token, with one sealed policy.
+- A grant that needs no approval mints without this check.
 - A host rule hold whose raise gets this `503` is refused, with `policy:host-rule:approval-refused`. A proxy reads a `503` on a poll as still pending, so a request already waiting is not dropped.
-- **Three kinds carry no stamp and are never refused:** `credential_reauth`, `human_takeover` and `file_download`. No proxy policy judges them.
+- **Three kinds bypass this fence:** `credential_reauth`, `human_takeover` and `file_download`. They carry no stamp and are never refused for a changed policy, though their own rules may still refuse them.
 - **A run whose start Wardyn cannot confirm.** A runner or proxy image older than `0.10.0-rc.18` cannot confirm its start, and a run dispatched before starts were recorded has none. For such a run that has only ever had one policy, an approval is stamped with the one policy Wardyn assigned; Wardyn did not confirm the proxy loaded it.
 - The console card then reads "Assigned policy generation N". The stamp proves which configuration Wardyn assigned, not what the proxy loaded.
-- A run of that kind that is revived has a second policy no start confirms. Every raise except the three kinds above is then refused with `503` for the rest of that run. A new run on an upgraded runner or image does not have this limit.
+- After a revive the run has a second policy. A raise is stamped only when that current policy's start is confirmed and the proxy's token belongs to it. A current start that is confirmed, with a valid token lineage, passes.
+- If the gate cannot confirm the current policy, as after a revive on a runner or image that cannot confirm starts, every bound raise is refused with `503` for the rest of that run. A new run on an upgraded runner or image does not have this limit.
 
 <!-- F4: run leases and standing ADO capabilities end on a policy change; text follows -->
 
 What the stamp does not cover:
 
 - It names the proxy's policy generation or the MCP server's sandbox policy. It does not name everything in force. Walls and withholding apply at once, with no generation, and are checked again at use.
-- A `once` yes decided under one policy and not yet spent can be spent by the same proxy after an in-place edit. That is safe because an edit only adds denies, and the proxy reads the destination's deny again before it sends ([A host rule hold](#a-host-rule-hold-effect-hold)).
+- A `once` yes decided under one policy and not yet spent can be spent by the same proxy after an in-place edit. That is safe because an edit only adds denies, and the proxy reads the destination's deny again when the approval releases the request ([A host rule hold](#a-host-rule-hold-effect-hold)).
 - A credential approved under one policy can be minted after a revive. The mint is spent once, and it checks again only the run's live withholding. Nothing else of the new policy is checked then.
 - With replicas of two versions running together, or after a break-glass downgrade, a proxy can act on an approval decided under a newer policy than the one it enforces. [High availability](operations/high-availability.md) (B7) gives the cases.
 - A proxy reads a `503` during a start as "not yet". A brokered git credential waits the seconds out. A proxy from before this release fails that git operation with `502`, as it fails any refused credential.
@@ -987,13 +991,18 @@ A `host_rules` rule with `effect: hold` makes the proxy hold a matching request 
 - A request a brokered route or an API door sends is held the same way, on the method and path its host receives. A request a lane already held and let through is not asked about again when it is sent.
 - The approval names no port or scheme. It covers that host, method and path on any port, over HTTP or HTTPS.
 - A hold never outranks a deny. Each request is judged afresh: if any rule set denies it, or names the host and matches nothing, it is refused, approved or not. An approval answers only the hold.
-- A request that waited is judged against the run's denies again when a person's yes releases it, and once more just before it is sent. A domain's first-use approval is judged again when it is released.
-- A live egress edit that denies the host while the request waits stops it, with `403` and `rule_source` `policy:denied`. A `once` yes the request had claimed stays spent.
-- A deny that lands while the request is being sent does not stop it. The window runs from that last look to the connection.
+- Every other set must still allow the request. A plain-HTTP request to a host the policy does not allow is refused without asking anyone.
+- A request that waited is judged against the run's denies again at these points:
+  - a domain's first-use approval, when the approval releases it;
+  - a host rule hold, when its approval releases it;
+  - a forward a lane already held and let through, at the outbound gate before it is sent;
+  - an `approve_each` forward, at the outbound gate again on its second look.
+- Some holds are first waited on at that outbound gate itself. They are checked when their approval releases them there.
+- A live egress edit that denies the host while the request waits stops it at the next of those points, with `403` and `rule_source` `policy:denied`. A `once` yes the request had claimed stays spent.
+- A deny that lands after a request's last check does not stop it. The window runs from that check to the connection.
 - This covers host rule holds, `approve_each` holds and a domain's first-use approval, on proxies and engines built with this release. It does not cover the kubectl write, MCP `approve_each`, push, Azure DevOps and credential holds.
 - On a run started before this upgrade, a request already waiting for a person when a live egress edit denies its host can still be sent once approved. Sidecar proxies started after the upgrade re-check the deny. Revive or restart older runs if you need that at once.
 - With more than one wardynd replica, a request already waiting at the organisation's engine on another replica can still be sent once approved, until that replica sees the edit (normally within seconds).
-- Every other set must still allow the request. A plain-HTTP request to a host the policy does not allow is refused without asking anyone.
 - On the lanes the run-wide [`allowed_methods`](#allowed_methods) covers, a method it refuses is refused without asking anyone. The git routes `/wardyn/gh/` and `/wardyn/git/` ignore `allowed_methods`, so a held request there is asked about whatever its method.
 - It fails closed. If the control plane refuses or cannot take the request for an approval, or the proxy cannot read the answer, the request is not sent.
 - At most 16 held requests wait at once, and a retry of a waiting call counts.
@@ -1027,11 +1036,11 @@ What a person approves:
 | Request line | The method and the path in normal form. |
 | Query | Its size and the SHA-256 of the raw query. An empty query is size 0. |
 | Body | Its size and the SHA-256 of the exact bytes sent. No body is the empty body. |
-| Content-Type | The SHA-256 of the whole value, charset and boundary included, and its `type/subtype`, lowercase, as text. |
+| Content-Type | The SHA-256 of the raw value, at most 1 MiB, and its `type/subtype`, lowercase, as text. A valid media type may carry parameters such as a charset or boundary. Their raw bytes are hashed with the value and never shown. |
 | Content-Encoding | The value, when it is a short list of lowercase coding names such as `gzip` or `gzip, br`. |
 | Proxy instance | A random id each proxy, and each organisation relay engine, makes when it starts. |
 
-- No other header is bound. The agent can change them between the approval and the send. A request with a method or path override header is still refused, as under any host rule.
+- No other header is bound. The agent can change them between the approval and the send. A request with a path override header is still refused, as under any host rule, and so is one with a method override that names another method than the request line. An override naming the same method is allowed.
 - The console card shows the origin, method and path, the query and body sizes with the start of each SHA-256 and a copy button, the media type, the encoding and the proxy instance. It never shows the query or body text.
 - The card says: "Wardyn hides the query and body. Approval lets this proxy send at most one matching request. Other headers are outside this approval and may differ."
 - **A person approves a request they cannot read: Wardyn guarantees it is this one request, once, not what it says.** A person who needs to know what it says has to get that from the agent's owner and compare the hashes.
@@ -1051,16 +1060,21 @@ At most one delivery:
 - An approved request reaches the host at most once. The proxy sends the buffer a person approved, on a connection used for that request alone, with no replay and no HTTP/2 fallback.
 - This is not a promise that nothing below the proxy tries again. Go's HTTP/2 library may retry a request whose connection proved unusable before the request began. Nothing reached the host in that case.
 - After an error before or after a byte was written, the proxy does not send it again. The approval is spent, and the agent's next attempt asks again.
-- A TLS host the proxy knows speaks HTTP/2 without negotiating it is refused before anyone is asked, since an exact request is never sent that way.
+- An exact request is never sent over HTTP/2 unless the host negotiated it. A TLS host the proxy already knows speaks HTTP/2 without negotiating it is refused before anyone is asked. One the proxy learns of after approval is refused then, nothing is sent and the approval is spent.
 
 Refused before anyone is asked, with `rule_source` `policy:host-rule:exact-refused`:
 
-- a query or body over 1 MiB each, and a declared `Content-Length` over that, which is refused before the body is read;
+- a raw query over 1 MiB, or a body over 1 MiB. Each is limited on its own, not the request as a whole. A declared `Content-Length` over the limit is refused before the body is read;
+- a raw Content-Type over 1 MiB, one that is repeated or empty, or one that is not a valid `type/subtype` media type;
+- a Content-Encoding that is repeated, empty, over 64 bytes or not a short list of lowercase coding names;
 - a trailer;
-- two or more Content-Type or Content-Encoding lines, or one that is empty;
-- a Content-Type that is not a plain `type/subtype`, or a Content-Encoding that is not a short list of lowercase coding names;
-- a body that cannot be read, or one already read when it reaches the send;
-- a TLS host the proxy knows speaks HTTP/2 without negotiating it.
+- a body that cannot be read;
+- a TLS host the proxy already knows speaks HTTP/2 without negotiating it.
+
+Refused after approval, with the same `rule_source`, nothing sent and the approval spent:
+
+- an approved body that was already read or released when the request reaches its last check;
+- a TLS host the proxy has learned since approval speaks HTTP/2 without negotiating it.
 
 A size refusal reads: "Wardyn did not send this request: a request that needs a person's yes for its exact bytes must have a query and a body of at most 1 MiB each."
 
@@ -1074,11 +1088,11 @@ Slots and memory:
 What `approve_each` does not cover or costs:
 
 - It does not cover the three requests the proxy sends for itself: handing a GitHub token back, the AWS portal's role credentials and the push check's reads of the forge.
-- A route's work before the send runs before a person decides: minting a credential, scans and queuing the body. So three things follow.
+- A route's work before the send runs before a person decides: minting a credential, scans and queuing the body. On a request matching `approve_each`, three things follow.
 - One request on a grant that needs approval can need two approvals: one for the credential and one for the exact request.
 - A declined or unsent request can leave a minted single-use credential unused, with a `credential.mint` row and no send.
-- A request over 1 MiB on an `approve_each` host is refused without asking. That includes a push pack and a large model request.
-- A request already approved is judged against the run's denies again before it is sent, as a hold's is.
+- A query or body over 1 MiB on a request matching `approve_each` is refused without asking. That includes a push pack and a large model request.
+- An approved request is judged against the run's denies again at the outbound gate on its second look, as the hold section lists.
 
 ## `eligible_grants[]` — `GrantSpec`
 
