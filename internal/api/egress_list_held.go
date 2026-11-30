@@ -338,12 +338,12 @@ func (s *Server) refreshListSource(ctx context.Context, src types.EgressListSour
 		}
 		cur := st.sources[i]
 		if class != "" {
-			return fenced(s.planListFailure(ctx, st, cur, class))(fence)
+			return withListFence(s.planListFailure(ctx, st, cur, class))(fence)
 		}
 		p, err := s.planListContent(ctx, st, cur, list)
 		var target *targetRefused
 		if errors.As(err, &target) {
-			return fenced(s.planListFailure(ctx, st, cur, target.Error()))(fence)
+			return withListFence(s.planListFailure(ctx, st, cur, target.Error()))(fence)
 		}
 		if p != nil {
 			p.fence = fence
@@ -362,8 +362,8 @@ func (s *Server) refreshListSource(ctx context.Context, src types.EgressListSour
 	return err
 }
 
-// fenced sets the fence on a planned refresh.
-func fenced(p *listPlan, err error) func(*listFence) (*listPlan, error) {
+// withListFence sets the list fence on a planned refresh.
+func withListFence(p *listPlan, err error) func(*listFence) (*listPlan, error) {
 	return func(f *listFence) (*listPlan, error) {
 		if p != nil {
 			p.fence = f

@@ -27,9 +27,9 @@ import (
 )
 
 const (
-	listCredStageAction    = "governance.list_source.credential_stage"
-	listCredActivateAction = "governance.list_source.credential_activate"
-	listCredRetireAction   = "governance.list_source.credential_retire"
+	listCredStageAction    = "governance.list_source_credential.stage"
+	listCredActivateAction = "governance.list_source_credential.activate"
+	listCredRetireAction   = "governance.list_source_credential.retire"
 )
 
 func requestListActor(r *http.Request) listActor {
@@ -272,11 +272,11 @@ func (s *Server) handleStageListCredential(w http.ResponseWriter, r *http.Reques
 		fail("encode", err)
 		return
 	}
-	if err := s.putOwned(wctx, "", func(pctx context.Context) error {
+	if err := s.putOwned(secretstore.WithIfRevision(wctx, ""), "", func(pctx context.Context) error {
 		if err := pctx.Err(); err != nil {
 			return err // nothing is sent once the deadline passed
 		}
-		return sec.Put(secretstore.WithIfRevision(pctx, ""), c.SecretName, raw)
+		return sec.Put(pctx, c.SecretName, raw)
 	}); err != nil {
 		fail("put", err)
 		return

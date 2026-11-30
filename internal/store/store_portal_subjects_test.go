@@ -163,6 +163,8 @@ var unruledWrites = map[string]string{
 	"EraseServiceIdentityAttributionOf": "erases a person's name from rows; removal is never ruled",
 	"RetireServiceIdentity":             "retires the identity; the sponsor is unchanged",
 	"RenameGovernanceUnitQ":             "writes the unit's name only",
+	"SetListStampQ":                     "writes the unit's list_stamps only: a list source's id, name and revision, never a subject",
+	"ClearListStampQ":                   "removes one knob's stamp from the unit's list_stamps; removal is never ruled",
 	"WriteGovernanceUnitQ":              "recomputes the depth of every unit through refreshUnitDepths; the unit's own document is written by upsertGovernanceUnitTx, which rules it",
 	"replaceUserDriveGrantOn":           "repoints the drive of a subject's existing row, then writes the grant through upsertUserDriveGrant, which rules it",
 }

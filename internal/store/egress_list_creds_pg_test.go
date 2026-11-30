@@ -35,7 +35,7 @@ func TestPG_RetireUnheldStagedListCredential(t *testing.T) {
 		}
 		return c
 	}
-	action := "governance.list_source.credential_retire." + uuid.NewString()
+	action := "governance.list_source_credential.retire." + uuid.NewString()
 	auditRows := func() int {
 		var n int
 		if err := pool.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE action = $1`, action).Scan(&n); err != nil {
