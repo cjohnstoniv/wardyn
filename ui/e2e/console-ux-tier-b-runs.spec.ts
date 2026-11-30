@@ -161,8 +161,8 @@ test.describe("Tier B run header", () => {
     const id = await seedRun(page);
     sql(`UPDATE agent_runs SET state = 'WAITING_FOR_CONFIRMATION' WHERE id = '${id}'`);
     sql(
-      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at) VALUES
-       ('${randomUUID()}','${id}','tool_call','{"tool":"Bash","cmd":"ls"}'::jsonb,'PENDING',now())`,
+      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, policy_generation) VALUES
+       ('${randomUUID()}','${id}','tool_call','{"tool":"Bash","cmd":"ls"}'::jsonb,'PENDING',now(), 1)`,
     );
     await navToRoute(page, `/runs/${id}`);
     const chip = page.getByTestId("pending-approval-chip-text");
@@ -310,8 +310,8 @@ test.describe("Tier B run tabs at 390px", () => {
     const id = await seedRun(page);
     sql(`UPDATE agent_runs SET state = 'WAITING_FOR_CONFIRMATION' WHERE id = '${id}'`);
     sql(
-      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at) VALUES
-       ('${randomUUID()}','${id}','tool_call','{"tool":"Bash","command":"rm -rf node_modules && pnpm install --frozen-lockfile"}'::jsonb,'PENDING',now())`,
+      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, policy_generation) VALUES
+       ('${randomUUID()}','${id}','tool_call','{"tool":"Bash","command":"rm -rf node_modules && pnpm install --frozen-lockfile"}'::jsonb,'PENDING',now(), 1)`,
     );
     await page.setViewportSize(PHONE);
     await navToRoute(page, `/runs/${id}`);

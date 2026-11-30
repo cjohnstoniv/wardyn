@@ -32,8 +32,8 @@ function seedPending(marker: string): string {
   const id = randomUUID();
   const scopeJson = JSON.stringify({ domain: marker, port: 443 });
   sql(
-    `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at)
-     VALUES ('${id}', '${anyRunId()}', 'egress_domain', '${scopeJson}'::jsonb, 'PENDING', now())`,
+    `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, policy_generation)
+     VALUES ('${id}', '${anyRunId()}', 'egress_domain', '${scopeJson}'::jsonb, 'PENDING', now(), 1)`,
   );
   return id;
 }

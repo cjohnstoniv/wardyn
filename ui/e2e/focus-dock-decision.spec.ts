@@ -22,8 +22,8 @@ async function holdRun(): Promise<string> {
   const id = sql("SELECT id FROM agent_runs ORDER BY created_at LIMIT 1");
   sql(`UPDATE agent_runs SET state = 'RUNNING' WHERE id = '${id}'`);
   if (sql(`SELECT count(*) FROM approvals WHERE run_id = '${id}' AND state = 'PENDING'`) === "0") {
-    sql(`INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at)
-         VALUES ('${randomUUID()}', '${id}', 'tool_call', '${JSON.stringify({ tool: "bash.exec", cmd: CMD })}'::jsonb, 'PENDING', now() - interval '5 min')`);
+    sql(`INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, policy_generation)
+         VALUES ('${randomUUID()}', '${id}', 'tool_call', '${JSON.stringify({ tool: "bash.exec", cmd: CMD })}'::jsonb, 'PENDING', now() - interval '5 min', 1)`);
   }
   return id;
 }

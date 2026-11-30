@@ -287,8 +287,8 @@ test.describe("Runs landing — real hold-timing edges reaching the row (#509, #
     const solo = await createNamedRun(page, "e2e long-held solo", "long-held solo run");
     sql(`UPDATE agent_runs SET state = 'WAITING_FOR_CONFIRMATION' WHERE id = '${solo}'`);
     sql(
-      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at) VALUES
-       ('${randomUUID()}','${solo}','tool_call','{"tool":"Bash","cmd":"rm -rf build"}'::jsonb,'PENDING',now() - interval '23 hours')`,
+      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, policy_generation) VALUES
+       ('${randomUUID()}','${solo}','tool_call','{"tool":"Bash","cmd":"rm -rf build"}'::jsonb,'PENDING',now() - interval '23 hours', 1)`,
     );
 
     try {
@@ -318,8 +318,8 @@ test.describe("Runs landing — real hold-timing edges reaching the row (#509, #
     const solo = await createNamedRun(page, "e2e long-held reauth", "long-held reauth run");
     sql(`UPDATE agent_runs SET state = 'RUNNING' WHERE id = '${solo}'`);
     sql(
-      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at) VALUES
-       ('${randomUUID()}','${solo}','credential_reauth','{}'::jsonb,'PENDING',now() - interval '23 hours')`,
+      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, policy_generation) VALUES
+       ('${randomUUID()}','${solo}','credential_reauth','{}'::jsonb,'PENDING',now() - interval '23 hours', 0)`,
     );
 
     try {

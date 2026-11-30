@@ -25,8 +25,8 @@ async function seedRequest(page: Page, task: string): Promise<{ run: string; ap:
   const ap = randomUUID();
   const scope = JSON.stringify({ reason: REASON }).replace(/'/g, "''");
   sql(
-    `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at) VALUES
-     ('${ap}','${run}','human_takeover','${scope}'::jsonb,'PENDING',now() - interval '2 minutes')`,
+    `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, policy_generation) VALUES
+     ('${ap}','${run}','human_takeover','${scope}'::jsonb,'PENDING',now() - interval '2 minutes', 0)`,
   );
   return { run, ap };
 }
