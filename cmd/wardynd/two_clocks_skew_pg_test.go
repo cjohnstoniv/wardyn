@@ -42,6 +42,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/api"
 	"github.com/cjohnstoniv/wardyn/internal/lifecycle"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -119,7 +120,7 @@ func TestPG_AFastClockCannotResurrectAnUndoneAlwaysApproval(t *testing.T) {
 		if _, err := pool.Exec(ctx, `UPDATE agent_runs SET workspace_id=$1 WHERE id=$2`, ws.ID, run.ID); err != nil {
 			t.Fatalf("link the run to the workspace: %v", err)
 		}
-		ap, err := pg.CreateApproval(ctx, types.ApprovalRequest{
+		ap, err := pg.CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, run.ID), types.ApprovalRequest{
 			ID: uuid.New(), RunID: run.ID, Kind: types.ApprovalEgressDomain,
 			RequestedScope: []byte(`{"host":"` + host + `"}`),
 			State:          types.ApprovalPending, RequestedAt: twoClocksFastClock(),

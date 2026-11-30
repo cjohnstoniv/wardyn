@@ -205,6 +205,8 @@ type apiDoor struct {
 	stream bool
 	// rt, when set, is the door's own upstream (a cluster's CA bundle); nil is the egress transport.
 	rt http.RoundTripper
+	// exactRT is the door's own upstream with keep-alives off, for a request approved by its exact bytes.
+	exactRT http.RoundTripper
 	// gateway, when set, is the identity route the request goes out on (aws_sigv4_gateway.go): the
 	// run's token is attached before sign runs, and the answer always comes back scrubbed.
 	gateway *GatewayIdentityRoute
@@ -230,7 +232,14 @@ func (p *Proxy) sendAPIDoor(d apiDoor, out *http.Request) (*http.Response, error
 	if err != nil {
 		return nil, err
 	}
-	return d.rt.RoundTrip(out)
+	if !isExactSend(out) {
+		return d.rt.RoundTrip(out)
+	}
+	if d.exactRT == nil {
+		_ = out.Body.Close() // gives the exact slot back
+		return nil, errExactNoTransport
+	}
+	return sendExactOn(d.exactRT, out)
 }
 
 // forwardAPIDoor is the forward half the API doors share (servePATAPI,

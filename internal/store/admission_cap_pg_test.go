@@ -16,6 +16,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/notify"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/testutil"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -63,15 +64,16 @@ func TestPG_AdmissionCap_TwoWritersForTheLastSlot(t *testing.T) {
 			defer cancel()
 			st := store.NewPG(pool)
 			run := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
-			if err := tc.write(ctx, st, run); err != nil {
+			raise := approvaltest.RaiseCtx(ctx, t, pool, run) // once, before the two writers; the approval case adds the cap to it
+			if err := tc.write(raise, st, run); err != nil {
 				t.Fatalf("the first row, one slot left: %v", err)
 			}
 			held, h := heldStoreAt(t, pool, tc.insert)
 			first := make(chan error, 1)
-			go func() { first <- tc.write(ctx, held, run) }()
+			go func() { first <- tc.write(raise, held, run) }()
 			waitHeld(ctx, t, h)
 			second := make(chan error, 1)
-			go func() { second <- tc.write(ctx, st, run) }()
+			go func() { second <- tc.write(raise, st, run) }()
 			waitLockWaiters(ctx, t, pool, "advisory", 1, second)
 			h.free()
 			if err := <-first; err != nil {

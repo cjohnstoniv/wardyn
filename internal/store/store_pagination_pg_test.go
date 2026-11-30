@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -231,7 +232,7 @@ func TestPG_ListApprovalsPageByRunCreator(t *testing.T) {
 			RequestedScope: []byte(`{"host":"example.com"}`),
 			State:          state, RequestedAt: at,
 		}
-		if _, err := pg.CreateApproval(ctx, ap); err != nil {
+		if _, err := pg.CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, ap.RunID), ap); err != nil {
 			t.Fatalf("create approval: %v", err)
 		}
 		t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM approvals WHERE id=$1`, ap.ID) })
@@ -336,7 +337,7 @@ func TestPG_ListApprovalsPageByRun(t *testing.T) {
 			RequestedScope: []byte(`{"host":"` + host + `"}`),
 			State:          state, RequestedAt: at,
 		}
-		if _, err := pg.CreateApproval(ctx, ap); err != nil {
+		if _, err := pg.CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, ap.RunID), ap); err != nil {
 			t.Fatalf("create approval: %v", err)
 		}
 		t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM approvals WHERE id=$1`, ap.ID) })
@@ -440,7 +441,7 @@ func TestPG_ListApprovalsPageByRunCreatorReadsTheWholeApprovalRow(t *testing.T) 
 		RequestedScope: []byte(`{"host":"example.com"}`),
 		State:          types.ApprovalPending, RequestedAt: time.Now().UTC(),
 	}
-	if _, err := pg.CreateApproval(ctx, ap); err != nil {
+	if _, err := pg.CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, ap.RunID), ap); err != nil {
 		t.Fatalf("create approval: %v", err)
 	}
 	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM approvals WHERE id=$1`, ap.ID) })

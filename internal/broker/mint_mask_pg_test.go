@@ -22,6 +22,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore/kek"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore/subjectkey/subjectkeytest"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -83,6 +84,7 @@ func TestPG_MintMaskFailureLeavesApprovalUnburnt(t *testing.T) {
 	defer cancel()
 	runID := uuid.New()
 	seedRun(ctx, t, pool, runID)
+	ctx = approvaltest.RaiseCtx(ctx, t, pool, runID)
 	scope := pgGithubScope(t)
 	grantID := pgSeedGrant(ctx, t, pool, runID, types.GrantSpec{Kind: types.GrantGitHubToken, Scope: scope, RequiresApproval: true, TTLSeconds: 600})
 	approvalID := pgSeedApproval(ctx, t, pool, runID, grantID, scope)
@@ -128,6 +130,7 @@ func TestPG_MintPartialMaskRegistration(t *testing.T) {
 	secrets.m["partial-key"], secrets.m["partial-kh"] = []byte(key), []byte(kh)
 	runID := uuid.New()
 	seedRun(ctx, t, pool, runID)
+	ctx = approvaltest.RaiseCtx(ctx, t, pool, runID)
 	spec := sshKeySpec("git.example.test", "partial-key", "", "partial-kh")
 	spec.RequiresApproval = true
 	grantID := pgSeedGrant(ctx, t, pool, runID, spec)
@@ -188,6 +191,7 @@ func TestPG_MintRevalidatesAfterMaskRegistration(t *testing.T) {
 			defer cancel()
 			runID := uuid.New()
 			seedRun(ctx, t, one, runID)
+			ctx = approvaltest.RaiseCtx(ctx, t, one, runID)
 			grantID := pgSeedGrant(ctx, t, one, runID, types.GrantSpec{Kind: types.GrantGitHubToken, Scope: scope, RequiresApproval: true, TTLSeconds: 600})
 			approvalID := pgSeedApproval(ctx, t, one, runID, grantID, scope)
 			reg, fb := faultMaskRegistry()
@@ -257,6 +261,7 @@ func TestPG_MintMasksOnSharedSingleConnection(t *testing.T) {
 	defer cancel()
 	runID := uuid.New()
 	seedRun(ctx, t, one, runID)
+	ctx = approvaltest.RaiseCtx(ctx, t, one, runID)
 	if _, err := one.Exec(ctx, `INSERT INTO run_mask_manifest (run_id, owner) VALUES ($1, 'tester')`, runID); err != nil {
 		t.Fatal(err)
 	}

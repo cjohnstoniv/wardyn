@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/audit"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -37,6 +38,7 @@ func TestAudit_MintRowCarriesRunIdentity_PG(t *testing.T) {
 			defer cancel()
 			runID := uuid.New()
 			seedRun(ctx, t, pool, runID)
+			ctx = approvaltest.RaiseCtx(ctx, t, pool, runID)
 			scope := pgGithubScope(t)
 			grantID := pgSeedGrant(ctx, t, pool, runID, types.GrantSpec{Kind: types.GrantGitHubToken, Scope: scope, RequiresApproval: true, TTLSeconds: 600})
 			pgSeedApproval(ctx, t, pool, runID, grantID, scope)

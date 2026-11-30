@@ -151,6 +151,11 @@ type Proxy struct {
 	kube *kubeAPIDoor
 	// hostCalls is the run's host rule holds and their answers (host_call_hold.go).
 	hostCalls mcpCalls
+	// exactInstance names this proxy in an exact request's key (host_call_exact.go): 32 lowercase hex, random at
+	// construction, so a yes raised by another proxy or engine is another key. exactSlots bounds the exact
+	// requests this proxy holds at once, each with its buffered body: 8, or 4 for a via_org engine.
+	exactInstance string
+	exactSlots    chan struct{}
 	// gitTokens caches minted installation tokens per grant so a single clone
 	// (info/refs + git-upload-pack) does not re-mint — mandatory for single-use
 	// approval-gated grants. Guarded by gitTokMu; each entry single-flights its
@@ -188,6 +193,9 @@ type Proxy struct {
 	// transport-side re-resolution) UNLESS an upstream corp proxy is configured,
 	// in which case it chains every forward-egress dial through that proxy.
 	transport *http.Transport
+	// exactTransport is transport's copy with keep-alives off: an exact request goes out on it alone
+	// (host_call_exact_send.go), on a connection no other request used and none will.
+	exactTransport *http.Transport
 	// controlTransport backs localClient (control-plane forwards). It ALWAYS
 	// dials the vetted IP directly and NEVER chains through the upstream corp
 	// proxy — the split that keeps the run token off the corp-proxy wire.

@@ -435,6 +435,10 @@ func (s *Server) writeMintError(w http.ResponseWriter, r *http.Request, err erro
 		writeErrorReason(w, http.StatusNotFound, reasonGrantNotFound, "grant not found")
 	case errors.Is(err, broker.ErrRequiresSPIRE):
 		writeErrorReason(w, http.StatusUnprocessableEntity, reasonGrantRequiresSPIRE, "grant requires the spire identity provider")
+	case errors.Is(err, types.ErrApprovalPolicyUnknown):
+		// The proxy has not proven it enforces the run's policy: not an error to retry blindly, a start window.
+		// Its own proxy reads this reason as "not yet" (the brokered git mint waits it out).
+		writeErrorReason(w, http.StatusServiceUnavailable, reasonApprovalPolicyUnknown, approvalPolicyUnknownBody)
 	case errors.Is(err, broker.ErrRunRevoked):
 		writeErrorReason(w, http.StatusForbidden, reasonGrantRunRevoked, "this run's credentials were revoked, so no credential is minted for it")
 	case errors.Is(err, broker.ErrNotApproved):

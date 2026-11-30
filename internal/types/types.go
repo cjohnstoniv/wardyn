@@ -534,6 +534,11 @@ var (
 	// ErrDuplicatePendingApproval: a partial unique index rejected a second open PENDING approval for
 	// the same dedup key — a dedup signal (re-read the winner), not a hard failure.
 	ErrDuplicatePendingApproval = errors.New("duplicate pending approval")
+	// ErrApprovalPolicyChanged: the approval was raised under a policy that is no longer in force, so it is
+	// refused a decision. ApprovalPolicyChangedError carries the two policies and matches this with errors.Is.
+	ErrApprovalPolicyChanged = errors.New("approval raised under an earlier policy")
+	// ErrApprovalPolicyUnknown: the raiser's policy cannot be named from the request, so nothing is raised.
+	ErrApprovalPolicyUnknown = errors.New("approval raiser's policy is unknown")
 )
 
 // ApprovalScope is how far a human's approve/deny decision reaches — orthogonal to FirstUseMode,
@@ -602,6 +607,17 @@ type ApprovalRequest struct {
 	// holds that rule. Both are stored with the decision and empty when no rule governed it.
 	DecisionBasis    string     `json:"decision_basis,omitempty"`
 	DecisionRuleUnit *uuid.UUID `json:"decision_rule_unit,omitempty"`
+	// PolicyGeneration is the policy generation of the run's proxy that raised this approval. A run stamp has it;
+	// an MCP stamp (PolicyMCPServer set) omits it, and an exempt or unstamped row has none of the three fields.
+	PolicyGeneration int `json:"policy_generation,omitempty"`
+	// PolicyDigest is the sha256 of the policy the approval was raised under: on a run stamp the run's policy
+	// digest, when one was recorded; on an MCP stamp the server's sandbox digest, always set beside its key.
+	PolicyDigest string `json:"policy_digest,omitempty"`
+	// PolicyMCPServer is the key of the MCP server whose proxy raised this approval, empty for the run's own proxy.
+	PolicyMCPServer string `json:"policy_mcp_server,omitempty"`
+	// PolicyChanged is true on a PENDING row whose policy is no longer the one in force, so a decision on it is
+	// refused. It is projected on read and never stored.
+	PolicyChanged bool `json:"policy_changed,omitempty"`
 	// ExpiresAt is when a PENDING request stops waiting: min(requested_at+WaitBudgetSec, EndsAt); computed on read, never stored.
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	Held      bool       `json:"held,omitempty"` // Held/HeldUntil project approval.Hold(this, now) at response time, never stored; both zero on a DECIDED row

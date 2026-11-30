@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -67,7 +68,7 @@ func TestPG_ApprovalExpiresAtFollowsTheRun(t *testing.T) {
 	raise := func(run types.AgentRun) types.ApprovalRequest {
 		t.Helper()
 		persistRun(t, ctx, pool, run)
-		ap, err := pg.CreateApproval(ctx, types.ApprovalRequest{
+		ap, err := pg.CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, run.ID), types.ApprovalRequest{
 			ID: uuid.New(), RunID: run.ID, Kind: types.ApprovalToolCall,
 			RequestedScope: []byte(`{"tool":"Bash"}`), State: types.ApprovalPending, RequestedAt: requested,
 		})

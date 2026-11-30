@@ -17,6 +17,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
 	secretstorepg "github.com/cjohnstoniv/wardyn/internal/secretstore/pg"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -76,6 +77,7 @@ func TestPG_ConcurrentStoredMintSingleConnection(t *testing.T) {
 	}
 	runID := uuid.New()
 	seedRun(ctx, t, pool, runID)
+	ctx = approvaltest.RaiseCtx(ctx, t, pool, runID)
 	raw, _ := json.Marshal(map[string]string{"host": "git.example.test", "secret_name": name})
 	spec := types.GrantSpec{Kind: types.GrantGitPAT, Scope: raw, RequiresApproval: true, TTLSeconds: 600}
 	grantID := pgSeedGrant(ctx, t, pool, runID, spec)
@@ -146,6 +148,7 @@ func TestPG_MintStoredSecretsSingleConnection(t *testing.T) {
 			spec := types.GrantSpec{Kind: kind, Scope: raw, RequiresApproval: true, TTLSeconds: 600}
 			runID := uuid.New()
 			seedRun(ctx, t, pool, runID)
+			ctx = approvaltest.RaiseCtx(ctx, t, pool, runID)
 			grantID := pgSeedGrant(ctx, t, pool, runID, spec)
 			approvalID := pgSeedApproval(ctx, t, pool, runID, grantID, raw)
 			b := New(NewPgxStore(pool), secrets, &fakeAudit{}, nil, nil)
@@ -197,6 +200,7 @@ func TestPG_MintRevalidatesAfterStoredPreparation(t *testing.T) {
 			defer cancel()
 			runID := uuid.New()
 			seedRun(ctx, t, pool, runID)
+			ctx = approvaltest.RaiseCtx(ctx, t, pool, runID)
 			id, err := age.GenerateX25519Identity()
 			if err != nil {
 				t.Fatal(err)

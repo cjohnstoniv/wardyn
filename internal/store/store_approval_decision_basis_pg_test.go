@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -26,7 +27,8 @@ func TestPG_DecideApprovalKeepsTheDecisionBasis(t *testing.T) {
 	unit := uuid.New()
 	basis := "unit_admin:" + unit.String()
 
-	ruled, err := st.CreateApproval(ctx, newApproval(run.ID, time.Now().UTC()))
+	raise := approvaltest.RaiseCtx(ctx, t, pool, run.ID)
+	ruled, err := st.CreateApproval(raise, newApproval(run.ID, time.Now().UTC()))
 	if err != nil {
 		t.Fatalf("create approval: %v", err)
 	}
@@ -47,7 +49,7 @@ func TestPG_DecideApprovalKeepsTheDecisionBasis(t *testing.T) {
 
 	second := newApproval(run.ID, time.Now().UTC())
 	second.RequestedScope = json.RawMessage(`{"n":1}`)
-	plain, err := st.CreateApproval(ctx, second)
+	plain, err := st.CreateApproval(raise, second)
 	if err != nil {
 		t.Fatalf("create approval: %v", err)
 	}

@@ -602,7 +602,7 @@ func (p *Proxy) serveMITMRequest(w http.ResponseWriter, r *http.Request, host st
 		}
 		// The organisation's engine judges the host rules. A request they hold waits there, up to the hold
 		// window, before its body is read, so the body's own read time starts after that wait.
-		if _, held := p.hostRuleVerdict(r, host, requestEscapedPath(r)); held {
+		if _, held, _ := p.hostRuleVerdict(r, host, requestEscapedPath(r)); held {
 			rearmBodyDeadlineAfter(w, r, hostCallWindow*hostCallSecond)
 		}
 		authority := r.Host

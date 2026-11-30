@@ -27,8 +27,8 @@ func (s PG) EraseApprovalDecisionPersonalFields(ctx context.Context, principals 
 	}
 	// One UPDATE, never two on one table: a row can be both decided by principals and raised in their
 	// run, and every SET reads the row as it was. A pending approval whose scope, with the key removed or
-	// the asker erased, equals another pending one of its run fails the statement
-	// (approvals_pending_noncred_hash_uniq), so nothing lands, and a retry once either is decided or
+	// the asker erased, equals another pending one of its run and policy stamp fails the statement
+	// (approvals_pending_noncred_stamp_hash_uniq), so nothing lands, and a retry once either is decided or
 	// cancelled finishes it.
 	tag, err := s.Pool.Exec(ctx, `
 		WITH theirs AS (SELECT id FROM agent_runs WHERE created_by = ANY($1))

@@ -15,7 +15,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -253,20 +255,43 @@ func TestMCPSandboxApprovalCapApartFromRun(t *testing.T) {
 	r := newRun(types.RunRunning)
 	persistRun(t, ctx, pool, r)
 	pg := store.NewPG(pool)
+	raised := approvaltest.RaiseCtx(ctx, t, pool, r.ID)
+	// A server's holds are raised by its own proxy: a ready sandbox row with a sealed digest, presented under
+	// its own cp token and key. The run-raised control rows below stay under the run's token.
+	mcpCtx := func(ordinal int, key string) context.Context {
+		t.Helper()
+		jti := "jti-" + key
+		if err := pg.InsertRunMCPSandbox(ctx, store.RunMCPSandbox{RunID: r.ID, Ordinal: ordinal, ServerKey: key,
+			CPTokenJTI: jti, PolicyDigest: "digest-" + key, RelayAddr: "10.0.0.3:8443"}); err != nil {
+			t.Fatalf("insert sandbox %s: %v", key, err)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE run_mcp_sandboxes SET state = 'ready' WHERE run_id = $1 AND server_key = $2`, r.ID, key); err != nil {
+			t.Fatalf("ready sandbox %s: %v", key, err)
+		}
+		return audit.WithPolicyToken(audit.WithMCPSandbox(ctx, key), r.ID, jti)
+	}
 	hold := func(host, key string) types.ApprovalRequest {
 		return pendingApproval(r.ID, types.ApprovalEgressDomain, `{"host":"`+host+`","mcp_sandbox":"`+key+`"}`)
 	}
-	files := store.WithMCPSandboxAdmissionCap(ctx, 1, "files")
-	if _, err := pg.CreateApproval(files, hold("a.test", "files")); err != nil {
+	files := store.WithMCPSandboxAdmissionCap(mcpCtx(0, "files"), 1, "files")
+	first, err := pg.CreateApproval(files, hold("a.test", "files"))
+	if err != nil {
 		t.Fatalf("the server's first hold: %v", err)
+	}
+	if first.PolicyMCPServer != "files" || first.PolicyDigest != "digest-files" {
+		t.Errorf("the files hold's stamp = %q/%q, want its server and sealed digest", first.PolicyMCPServer, first.PolicyDigest)
 	}
 	if _, err := pg.CreateApproval(files, hold("b.test", "files")); !errors.Is(err, store.ErrApprovalMCPSandboxCap) {
 		t.Fatalf("the server past its cap = %v, want %v", err, store.ErrApprovalMCPSandboxCap)
 	}
-	if _, err := pg.CreateApproval(store.WithMCPSandboxAdmissionCap(ctx, 1, "other"), hold("a.test", "other")); err != nil {
+	other, err := pg.CreateApproval(store.WithMCPSandboxAdmissionCap(mcpCtx(1, "other"), 1, "other"), hold("a.test", "other"))
+	if err != nil {
 		t.Fatalf("another server's first hold: %v", err)
 	}
-	run := store.WithAdmissionCap(ctx, 1)
+	if other.PolicyMCPServer != "other" || other.PolicyDigest != "digest-other" {
+		t.Errorf("the other hold's stamp = %q/%q, want its server and sealed digest", other.PolicyMCPServer, other.PolicyDigest)
+	}
+	run := store.WithAdmissionCap(raised, 1)
 	if _, err := pg.CreateApproval(run, pendingApproval(r.ID, types.ApprovalEgressDomain, `{"host":"a.test"}`)); err != nil {
 		t.Fatalf("the agent's first raise, with two servers' holds on the run: %v", err)
 	}

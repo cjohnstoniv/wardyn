@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -31,10 +32,11 @@ func TestPG_ListDecidedAlwaysEgressPage(t *testing.T) {
 	pg := store.NewPG(pool)
 	run := persistRun(t, ctx, pool, newRun(types.RunRunning))
 	base := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Hour)
+	raise := approvaltest.RaiseCtx(ctx, t, pool, run.ID)
 
 	seed := func(kind types.ApprovalKind, host string, requestedAt time.Time, state types.ApprovalState, scope types.ApprovalScope, reason string) uuid.UUID {
 		t.Helper()
-		ap, err := pg.CreateApproval(ctx, types.ApprovalRequest{
+		ap, err := pg.CreateApproval(raise, types.ApprovalRequest{
 			ID: uuid.New(), RunID: run.ID, Kind: kind,
 			RequestedScope: []byte(`{"host":"` + host + `"}`),
 			State:          types.ApprovalPending, RequestedAt: requestedAt,
@@ -128,10 +130,11 @@ func TestPG_ListDecidedAlwaysEgressPageSplitsATie(t *testing.T) {
 	pg := store.NewPG(pool)
 	run := persistRun(t, ctx, pool, newRun(types.RunRunning))
 	tied := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Hour)
+	raise := approvaltest.RaiseCtx(ctx, t, pool, run.ID)
 
 	var want []uuid.UUID
 	for _, host := range []string{"t1", "t2", "t3"} {
-		ap, err := pg.CreateApproval(ctx, types.ApprovalRequest{
+		ap, err := pg.CreateApproval(raise, types.ApprovalRequest{
 			ID: uuid.New(), RunID: run.ID, Kind: types.ApprovalEgressDomain,
 			RequestedScope: []byte(`{"host":"` + host + `.example.com"}`),
 			State:          types.ApprovalPending, RequestedAt: tied,

@@ -106,6 +106,7 @@ func (h serverHooks) start(out *Server, p *Proxy, ts *tokenSource, cfg *Config, 
 	p.maskKey, out.maskKey = h.maskKey, h.maskKey
 	if h.engine {
 		p.engine = true
+		p.exactSlots = make(chan struct{}, 4) // an engine's exact cap is set here: start runs inside newServer, before anything is served
 		p.localClient = client
 		return
 	}

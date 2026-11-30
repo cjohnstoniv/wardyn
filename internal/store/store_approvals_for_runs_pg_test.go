@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -37,7 +38,7 @@ func TestPG_ListPendingApprovalsForRuns(t *testing.T) {
 	// run+kind+scope, so two PENDING rows on the same run (wantPending,
 	// decided-before-it-is-decided) must not collide.
 	mk := func(runID uuid.UUID, state types.ApprovalState) types.ApprovalRequest {
-		ap, err := pg.CreateApproval(ctx, types.ApprovalRequest{
+		ap, err := pg.CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, runID), types.ApprovalRequest{
 			ID: uuid.New(), RunID: runID, Kind: types.ApprovalEgressDomain,
 			RequestedScope: json.RawMessage(`{"host":"h` + uuid.New().String() + `","mode":"wait_for_review"}`),
 			State:          types.ApprovalPending, RequestedAt: time.Now().UTC(),
@@ -95,7 +96,7 @@ func TestPG_ListPendingApprovalsByKind(t *testing.T) {
 	runA := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
 	runB := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
 	mk := func(runID uuid.UUID, kind types.ApprovalKind, decide types.ApprovalState) types.ApprovalRequest {
-		ap, err := pg.CreateApproval(ctx, types.ApprovalRequest{
+		ap, err := pg.CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, runID), types.ApprovalRequest{
 			ID: uuid.New(), RunID: runID, Kind: kind,
 			RequestedScope: json.RawMessage(`{"host":"h` + uuid.New().String() + `","mode":"wait_for_review"}`),
 			State:          types.ApprovalPending, RequestedAt: time.Now().UTC(),
@@ -156,7 +157,7 @@ func TestPG_CountPendingApprovals(t *testing.T) {
 	}
 
 	mkPending := func(runID uuid.UUID) types.ApprovalRequest {
-		ap, err := pg.CreateApproval(ctx, types.ApprovalRequest{
+		ap, err := pg.CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, runID), types.ApprovalRequest{
 			ID: uuid.New(), RunID: runID, Kind: types.ApprovalEgressDomain,
 			RequestedScope: json.RawMessage(`{"host":"h` + uuid.New().String() + `","mode":"wait_for_review"}`),
 			State:          types.ApprovalPending, RequestedAt: time.Now().UTC(),
@@ -200,7 +201,7 @@ func TestPG_CountPendingApprovalsByRunCreator(t *testing.T) {
 	foreignRun := persistRun(t, ctx, pool, func() types.AgentRun { r := newRun(types.RunRunning); r.CreatedBy = other; return r }()).ID
 
 	mk := func(runID uuid.UUID, state types.ApprovalState) {
-		ap, err := pg.CreateApproval(ctx, types.ApprovalRequest{
+		ap, err := pg.CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, runID), types.ApprovalRequest{
 			ID: uuid.New(), RunID: runID, Kind: types.ApprovalEgressDomain,
 			RequestedScope: json.RawMessage(`{"host":"h` + uuid.New().String() + `","mode":"wait_for_review"}`),
 			State:          types.ApprovalPending, RequestedAt: time.Now().UTC(),
@@ -251,7 +252,7 @@ func TestPG_ListExpiredPendingApprovals(t *testing.T) {
 	liveRunID := persistRun(t, ctx, pool, newRun(types.RunRunning)).ID
 
 	mk := func(runID uuid.UUID, at time.Time) uuid.UUID {
-		ap, err := pg.CreateApproval(ctx, types.ApprovalRequest{
+		ap, err := pg.CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, runID), types.ApprovalRequest{
 			ID: uuid.New(), RunID: runID, Kind: types.ApprovalEgressDomain,
 			RequestedScope: json.RawMessage(`{"host":"h` + uuid.New().String() + `"}`),
 			State:          types.ApprovalPending, RequestedAt: at,

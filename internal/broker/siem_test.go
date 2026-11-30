@@ -98,7 +98,7 @@ func TestMint_SIEMEmitSurvivesCallerHangupAfterCommit(t *testing.T) {
 	gid := seedGrant(db, runID, spec)
 	seedApproval(db, runID, gid, spec.Scope, types.ApprovalApproved)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(gateCtx(runID))
 	defer cancel()
 	db.onCommit = cancel
 
@@ -121,21 +121,28 @@ func TestMint_MCPServerMintRowsNameTheServer(t *testing.T) {
 			b, db, au, _ := newTestBroker(t)
 			sink := &recordingSink{}
 			b.WithSIEM(sink)
-			ctx := context.Background()
+			runID := uuid.New()
+			ctx := gateCtx(runID)
 			if key != "" {
 				ctx = audit.WithMCPSandbox(ctx, key)
 			}
-			runID := uuid.New()
 			spec := githubGrantSpec(t, true)
 			gid := seedGrant(db, runID, spec)
-			seedApproval(db, runID, gid, spec.Scope, types.ApprovalApproved)
+			ok := seedApproval(db, runID, gid, spec.Scope, types.ApprovalApproved)
+			refused := seedGrant(db, runID, spec)
+			if key != "" { // the server's sandbox row holds both grants, and its approvals are stamped as its own
+				db.mcp[key] = []fakeMCPRow{{state: "ready", digest: "mcp-d1", jti: fakeRunJTI, grants: []uuid.UUID{gid, refused}}}
+				mcpStamped(db.approvals[ok], key)
+			}
 			if _, err := b.MintForGrant(ctx, callerFor(runID), gid); err != nil {
 				t.Fatalf("MintForGrant: %v", err)
 			}
 			// A second grant whose approval widened its scope is refused through the recorder.
-			refused := seedGrant(db, runID, spec)
 			widened, _ := json.Marshal(githubScope{Repos: []string{"acme/widgets", "acme/secrets"}, Permissions: map[string]string{"contents": "write"}})
-			seedApproval(db, runID, refused, widened, types.ApprovalApproved)
+			widenedID := seedApproval(db, runID, refused, widened, types.ApprovalApproved)
+			if key != "" {
+				mcpStamped(db.approvals[widenedID], key)
+			}
 			if _, err := b.MintForGrant(ctx, callerFor(runID), refused); !errors.Is(err, ErrScopeMismatch) {
 				t.Fatalf("the widened mint = %v, want ErrScopeMismatch", err)
 			}

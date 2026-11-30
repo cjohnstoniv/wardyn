@@ -318,6 +318,9 @@ func (p *Proxy) roundTripUpstream(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
+	if isExactSend(req) {
+		return p.sendExactOnce(req)
+	}
 	key := memoKey(req.URL.Hostname(), cmp.Or(req.URL.Port(), "443"))
 	tlsLane := req.URL.Scheme == "https"
 	if v, seen := p.h2.hosts.Load(key); seen && v.(bool) && tlsLane {

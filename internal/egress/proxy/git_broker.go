@@ -472,7 +472,7 @@ func (p *Proxy) brokeredToken(ctx context.Context, grantID uuid.UUID, wireUser f
 // broker mints server-side with no caller able to retry, so it polls the SAME
 // approval itself here rather than 502ing the clone.
 func (p *Proxy) mintGitToken(ctx context.Context, grantID uuid.UUID) (token, username string, expMs int64, err error) {
-	tok, user, exp, status, body, err := p.callMintGit(ctx, grantID)
+	tok, user, exp, status, body, err := p.callMintGitAfterStart(ctx, grantID)
 	if err != nil {
 		return "", "", 0, err
 	}
@@ -487,6 +487,44 @@ func (p *Proxy) mintGitToken(ctx context.Context, grantID uuid.UUID) (token, use
 		return "", "", 0, fmt.Errorf("mint status 409 without approval_id")
 	}
 	return p.waitForGitApproval(ctx, grantID, *approvalID)
+}
+
+// reasonApprovalPolicyUnknown is the reason the control plane gives a 503 while the run's start is not
+// yet confirmed, so no approval can be raised. It means "not yet", not a failure.
+const reasonApprovalPolicyUnknown = "approval_policy_unknown"
+
+// callMintGitAfterStart is callMintGit that waits out the first-start window: a 503 whose body's reason
+// is approval_policy_unknown is asked again every gitApprovalPollInterval until another answer comes or
+// ctx ends. Any other answer, including any other 503, is returned as callMintGit gives it.
+func (p *Proxy) callMintGitAfterStart(ctx context.Context, grantID uuid.UUID) (token, username string, expMs int64, status int, body []byte, err error) {
+	waited := false
+	for {
+		token, username, expMs, status, body, err = p.callMintGit(ctx, grantID)
+		// An ask cut off by the budget after the window was seen reads as the window's timeout.
+		if err != nil && !(waited && ctx.Err() != nil) {
+			return
+		}
+		if err == nil && (status != http.StatusServiceUnavailable || !isPolicyUnknownBody(body)) {
+			return
+		}
+		waited = true
+		select {
+		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return "", "", 0, 0, nil, fmt.Errorf("timed out waiting for the run's start to be confirmed before a Git credential could be asked for: %w", ctx.Err())
+			}
+			return "", "", 0, 0, nil, ctx.Err()
+		case <-time.After(gitApprovalPollInterval):
+		}
+	}
+}
+
+// isPolicyUnknownBody reports whether a control-plane error body carries reason approval_policy_unknown.
+func isPolicyUnknownBody(body []byte) bool {
+	var eb struct {
+		Reason string `json:"reason"`
+	}
+	return json.Unmarshal(body, &eb) == nil && eb.Reason == reasonApprovalPolicyUnknown
 }
 
 // callMintGit issues ONE POST to the control-plane mint route: (token,
@@ -532,6 +570,7 @@ func (p *Proxy) callMintGit(ctx context.Context, grantID uuid.UUID) (token, user
 // transient poll error is retried, not fatal.
 func (p *Proxy) waitForGitApproval(ctx context.Context, grantID, approvalID uuid.UUID) (token, username string, expMs int64, err error) {
 	timeout := holdFor(ctx, gitApprovalBudget()) // under a via_org engine, what is left of this request's hold time
+	started := time.Now()
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 	ticker := time.NewTicker(gitApprovalPollInterval)
@@ -557,7 +596,9 @@ func (p *Proxy) waitForGitApproval(ctx context.Context, grantID, approvalID uuid
 		}
 		switch state {
 		case types.ApprovalApproved:
-			tok, user, exp, status, body, mErr := p.callMintGit(ctx, grantID)
+			mctx, mcancel := context.WithDeadline(ctx, started.Add(timeout))
+			tok, user, exp, status, body, mErr := p.callMintGitAfterStart(mctx, grantID)
+			mcancel()
 			if mErr != nil {
 				return "", "", 0, mErr
 			}

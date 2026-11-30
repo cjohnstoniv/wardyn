@@ -4,7 +4,6 @@
 package broker
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -41,7 +40,7 @@ func leaseFixture(t *testing.T, decScope types.ApprovalScope) (*Broker, *fakeDB,
 func TestLease_RunScopedDecisionReMints(t *testing.T) {
 	b, db, _, runID, gid := leaseFixture(t, types.ScopeRun)
 
-	minted, err := b.MintForGrant(context.Background(), callerFor(runID), gid)
+	minted, err := b.MintForGrant(gateCtx(runID), callerFor(runID), gid)
 	if err != nil {
 		t.Fatalf("run-scoped re-mint: %v, want a leased mint", err)
 	}
@@ -87,7 +86,7 @@ func TestLease_NormalizedLegacyDecisionIsNotALease(t *testing.T) {
 	}
 
 	b, _, _, runID, gid := leaseFixture(t, legacy)
-	if _, err := b.MintForGrant(context.Background(), callerFor(runID), gid); !errors.Is(err, ErrAlreadyMinted) {
+	if _, err := b.MintForGrant(gateCtx(runID), callerFor(runID), gid); !errors.Is(err, ErrAlreadyMinted) {
 		t.Fatalf("legacy empty decision_scope: err=%v, want ErrAlreadyMinted — Normalize()d it reads as `run`, and comparing it that way would lease every shipped approval", err)
 	}
 }
@@ -97,7 +96,7 @@ func TestLease_NormalizedLegacyDecisionIsNotALease(t *testing.T) {
 func TestLease_BoundedByScopeKindAndState(t *testing.T) {
 	// `once` — the human explicitly chose the tightest scope.
 	b, _, _, runID, gid := leaseFixture(t, types.ScopeOnce)
-	if _, err := b.MintForGrant(context.Background(), callerFor(runID), gid); !errors.Is(err, ErrAlreadyMinted) {
+	if _, err := b.MintForGrant(gateCtx(runID), callerFor(runID), gid); !errors.Is(err, ErrAlreadyMinted) {
 		t.Fatalf("once-scoped decision: err=%v, want ErrAlreadyMinted", err)
 	}
 
@@ -111,7 +110,7 @@ func TestLease_BoundedByScopeKindAndState(t *testing.T) {
 	aid2 := seedApproval(db2, runID2, gid2, ghSpec.Scope, types.ApprovalApproved)
 	db2.approvals[aid2].mintedJTI = "jti-1"
 	db2.approvals[aid2].decScope = types.ScopeRun
-	if _, err := b2.MintForGrant(context.Background(), callerFor(runID2), gid2); !errors.Is(err, ErrAlreadyMinted) {
+	if _, err := b2.MintForGrant(gateCtx(runID2), callerFor(runID2), gid2); !errors.Is(err, ErrAlreadyMinted) {
 		t.Fatalf("github_token with a run-scoped decision: err=%v, want ErrAlreadyMinted — the lease is git_pat only", err)
 	}
 
@@ -122,7 +121,7 @@ func TestLease_BoundedByScopeKindAndState(t *testing.T) {
 	for _, a := range db3.approvals {
 		a.scope = json.RawMessage(`{"host":"gitlab.com","secret_name":"other-pat"}`)
 	}
-	if _, err := b3.MintForGrant(context.Background(), callerFor(runID3), gid3); !errors.Is(err, ErrAlreadyMinted) {
+	if _, err := b3.MintForGrant(gateCtx(runID3), callerFor(runID3), gid3); !errors.Is(err, ErrAlreadyMinted) {
 		t.Fatalf("scope drift under a run-scoped decision: err=%v, want ErrAlreadyMinted", err)
 	}
 
@@ -130,7 +129,7 @@ func TestLease_BoundedByScopeKindAndState(t *testing.T) {
 	// property that makes "revoke at run end" true rather than aspirational.
 	b4, db4, _, runID4, gid4 := leaseFixture(t, types.ScopeRun)
 	db4.revokedRuns[runID4] = true
-	if _, err := b4.MintForGrant(context.Background(), callerFor(runID4), gid4); !errors.Is(err, ErrRunRevoked) {
+	if _, err := b4.MintForGrant(gateCtx(runID4), callerFor(runID4), gid4); !errors.Is(err, ErrRunRevoked) {
 		t.Fatalf("leased re-mint on a revoked run: err=%v, want ErrRunRevoked", err)
 	}
 }

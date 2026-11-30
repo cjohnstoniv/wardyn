@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -33,7 +34,7 @@ func TestPG_ApprovalErasureStripsOperationKey(t *testing.T) {
 			t.Fatalf("create run: %v", err)
 		}
 		scope := `{"tool":"t-` + uuid.NewString() + `","arguments":{"invoice":"7"},"operation_key":"` + key + `"}`
-		ap, err := st.CreateApproval(ctx, types.ApprovalRequest{ID: uuid.New(), RunID: run.ID, Kind: types.ApprovalToolCall,
+		ap, err := st.CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, run.ID), types.ApprovalRequest{ID: uuid.New(), RunID: run.ID, Kind: types.ApprovalToolCall,
 			State: types.ApprovalPending, RequestedAt: time.Now().UTC(), RequestedScope: json.RawMessage(scope)})
 		if err != nil {
 			t.Fatalf("create approval: %v", err)

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -128,6 +129,7 @@ func TestPG_RefusedMint_AuditsOnAPoolOfOne(t *testing.T) {
 			bg := context.Background()
 			runID := uuid.New()
 			seedRun(bg, t, wide, runID)
+			bg = approvaltest.RaiseCtx(bg, t, wide, runID)
 			defer func() { _, _ = wide.Exec(bg, `DELETE FROM agent_runs WHERE id=$1`, runID) }()
 			defer func() { _, _ = wide.Exec(bg, `DELETE FROM identity_revocations WHERE run_id=$1`, runID) }()
 			grantID := pgSeedGrant(bg, t, wide, runID, a.spec)

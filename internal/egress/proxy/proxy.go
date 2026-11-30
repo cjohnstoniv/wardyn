@@ -130,6 +130,8 @@ func newProxy(opts Options) *Proxy {
 		now:                  now,
 		viaOrgRoutes:         opts.ViaOrgRoutes,
 		maxTunnels:           maxOpenTunnels,
+		exactInstance:        newExactInstance(),
+		exactSlots:           make(chan struct{}, 8), // a via_org engine's is 4 (serverHooks.start)
 	}
 	if l := policyref.Layered(opts.Attribution); p.sink != nil && l != nil && l.Layer != "" {
 		p.sink.layer = l.Layer
@@ -207,6 +209,9 @@ func newProxy(opts Options) *Proxy {
 		return tapHeads(ctx, c), nil
 	})
 	p.offerHTTP2(egressDial, opts.TLSClientConfig)
+	t := p.transport.Clone()
+	t.DisableKeepAlives = true
+	p.exactTransport = t
 	p.kube.bindTransport(p.transport)
 	p.gatewayHolders, p.gatewayCert = newGatewayHolders(opts.RunID, opts.GatewayIdentity)
 	p.controlTransport = mkTransport(directDial)
@@ -402,6 +407,14 @@ func (p *Proxy) evaluate(ctx context.Context, host string, port int, method stri
 				// Released by approval: remember it for the Allow log below, then
 				// fall through to method + IP vetting.
 				approvalID, givenBack = r.ApprovalID, r.GivenBack
+				// The wait is over: the destination's deny is read again before the request goes on.
+				if d := p.denialAfterWait(ctx, req); d != nil {
+					log := decisionLog(req, egress.Deny, "policy:denied")
+					log.Cause = d.cause
+					id := r.ApprovalID
+					log.ApprovalID = &id
+					return egress.Deny, "", &log
+				}
 			case apDenied:
 				log := decisionLog(req, egress.Deny, "approval:denied")
 				return egress.Deny, "", &log

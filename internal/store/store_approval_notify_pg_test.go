@@ -18,6 +18,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/approval"
 	"github.com/cjohnstoniv/wardyn/internal/notify"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -59,9 +60,10 @@ func TestPG_CreateApproval_EveryKindWritesItsOutboxRows(t *testing.T) {
 	ctx := context.Background()
 	activateNotify(t)
 	run := persistRun(t, ctx, pool, newRun(types.RunRunning))
+	raiseCtx := approvaltest.RaiseCtx(ctx, t, pool, run.ID)
 	st := store.NewPG(pool)
 	for i, kind := range types.ApprovalKinds {
-		a, err := st.CreateApproval(ctx, pendingApproval(run.ID, kind, `{"n":`+string(rune('0'+i))+`}`))
+		a, err := st.CreateApproval(raiseCtx, pendingApproval(run.ID, kind, `{"n":`+string(rune('0'+i))+`}`))
 		if err != nil {
 			t.Fatalf("%s: CreateApproval: %v", kind, err)
 		}
@@ -78,7 +80,8 @@ func TestPG_CreateApproval_NotifyOffWritesNoRows(t *testing.T) {
 	ctx := context.Background()
 	notify.SetActive(nil, nil)
 	run := persistRun(t, ctx, pool, newRun(types.RunRunning))
-	if _, err := store.NewPG(pool).CreateApproval(ctx, pendingApproval(run.ID, types.ApprovalEgressDomain, `{"host":"a.example"}`)); err != nil {
+	raiseCtx := approvaltest.RaiseCtx(ctx, t, pool, run.ID)
+	if _, err := store.NewPG(pool).CreateApproval(raiseCtx, pendingApproval(run.ID, types.ApprovalEgressDomain, `{"host":"a.example"}`)); err != nil {
 		t.Fatal(err)
 	}
 	if n := countRows(t, pool, outboxForRun, run.ID); n != 0 {
@@ -98,9 +101,10 @@ func TestPG_CreateApproval_RunBudget(t *testing.T) {
 	notify.SetActive(cfg, nil)
 	t.Cleanup(func() { notify.SetActive(nil, nil) })
 	run := persistRun(t, ctx, pool, newRun(types.RunRunning))
+	raiseCtx := approvaltest.RaiseCtx(ctx, t, pool, run.ID)
 	st := store.NewPG(pool)
 	raise := func(i int) types.ApprovalRequest {
-		a, err := st.CreateApproval(ctx, pendingApproval(run.ID, types.ApprovalEgressDomain, `{"host":"h`+uuid.NewString()+`"}`))
+		a, err := st.CreateApproval(raiseCtx, pendingApproval(run.ID, types.ApprovalEgressDomain, `{"host":"h`+uuid.NewString()+`"}`))
 		if err != nil {
 			t.Fatalf("raise %d: %v", i, err)
 		}
@@ -137,9 +141,10 @@ func TestPG_CreateApproval_RunBudgetAdmitsAPlanOnlyIfItFits(t *testing.T) {
 	ctx := context.Background()
 	activateNotify(t)
 	run := persistRun(t, ctx, pool, newRun(types.RunRunning))
+	raiseCtx := approvaltest.RaiseCtx(ctx, t, pool, run.ID)
 	st := store.NewPG(pool)
 	raise := func(i int) types.ApprovalRequest {
-		a, err := st.CreateApproval(ctx, pendingApproval(run.ID, types.ApprovalEgressDomain, `{"host":"h`+uuid.NewString()+`"}`))
+		a, err := st.CreateApproval(raiseCtx, pendingApproval(run.ID, types.ApprovalEgressDomain, `{"host":"h`+uuid.NewString()+`"}`))
 		if err != nil {
 			t.Fatalf("raise %d: %v", i, err)
 		}
@@ -181,9 +186,10 @@ func TestPG_CreateApproval_RunBudgetStillSendsATierZeroWiderThanIt(t *testing.T)
 	notify.SetActive(cfg, nil)
 	t.Cleanup(func() { notify.SetActive(nil, nil) })
 	run := persistRun(t, ctx, pool, newRun(types.RunRunning))
+	raiseCtx := approvaltest.RaiseCtx(ctx, t, pool, run.ID)
 	st := store.NewPG(pool)
 	raise := func(i int) types.ApprovalRequest {
-		a, err := st.CreateApproval(ctx, pendingApproval(run.ID, types.ApprovalEgressDomain, `{"host":"h`+uuid.NewString()+`"}`))
+		a, err := st.CreateApproval(raiseCtx, pendingApproval(run.ID, types.ApprovalEgressDomain, `{"host":"h`+uuid.NewString()+`"}`))
 		if err != nil {
 			t.Fatalf("raise %d: %v", i, err)
 		}
@@ -239,9 +245,10 @@ func TestPG_CreateApproval_RunBudgetCountsEachRouteApart(t *testing.T) {
 	notify.SetActive(cfg, nil)
 	t.Cleanup(func() { notify.SetActive(nil, nil) })
 	run := persistRun(t, ctx, pool, newRun(types.RunRunning))
+	raiseCtx := approvaltest.RaiseCtx(ctx, t, pool, run.ID)
 	st := store.NewPG(pool)
 	raise := func(kind types.ApprovalKind) int {
-		a, err := st.CreateApproval(ctx, pendingApproval(run.ID, kind, `{"host":"h`+uuid.NewString()+`"}`))
+		a, err := st.CreateApproval(raiseCtx, pendingApproval(run.ID, kind, `{"host":"h`+uuid.NewString()+`"}`))
 		if err != nil {
 			t.Fatalf("raise %s: %v", kind, err)
 		}
@@ -268,6 +275,7 @@ func TestPG_CreateApproval_ConcurrentDuplicateRaisesLeaveOneOutboxSet(t *testing
 	ctx := context.Background()
 	activateNotify(t)
 	run := persistRun(t, ctx, pool, newRun(types.RunRunning))
+	raiseCtx := approvaltest.RaiseCtx(ctx, t, pool, run.ID)
 	st := approvalStore{store.NewPG(pool)}
 	const racers = 12
 	var wg sync.WaitGroup
@@ -277,7 +285,7 @@ func TestPG_CreateApproval_ConcurrentDuplicateRaisesLeaveOneOutboxSet(t *testing
 		go func() {
 			defer wg.Done()
 			<-start
-			if _, err := approval.RequestApproval(ctx, st, types.ApprovalRequest{
+			if _, err := approval.RequestApproval(raiseCtx, st, types.ApprovalRequest{
 				RunID: run.ID, Kind: types.ApprovalEgressDomain, RequestedScope: json.RawMessage(`{"host":"dup.example"}`),
 			}); err != nil {
 				t.Errorf("RequestApproval: %v", err)
@@ -301,11 +309,12 @@ func TestPG_CreateApproval_DuplicateStillMapsToErrDuplicatePending(t *testing.T)
 	ctx := context.Background()
 	activateNotify(t)
 	run := persistRun(t, ctx, pool, newRun(types.RunRunning))
+	raiseCtx := approvaltest.RaiseCtx(ctx, t, pool, run.ID)
 	st := store.NewPG(pool)
-	if _, err := st.CreateApproval(ctx, pendingApproval(run.ID, types.ApprovalEgressDomain, `{"host":"x.example"}`)); err != nil {
+	if _, err := st.CreateApproval(raiseCtx, pendingApproval(run.ID, types.ApprovalEgressDomain, `{"host":"x.example"}`)); err != nil {
 		t.Fatal(err)
 	}
-	_, err := st.CreateApproval(ctx, pendingApproval(run.ID, types.ApprovalEgressDomain, `{"host":"x.example"}`))
+	_, err := st.CreateApproval(raiseCtx, pendingApproval(run.ID, types.ApprovalEgressDomain, `{"host":"x.example"}`))
 	if !errors.Is(err, store.ErrDuplicatePending) {
 		t.Fatalf("duplicate raise error = %v, want ErrDuplicatePending", err)
 	}
@@ -322,6 +331,7 @@ func TestPG_CreateApproval_InjectedFailuresLeaveNeitherRow(t *testing.T) {
 	ctx := context.Background()
 	activateNotify(t)
 	run := persistRun(t, ctx, pool, newRun(types.RunRunning))
+	raiseCtx := approvaltest.RaiseCtx(ctx, t, pool, run.ID)
 	st := store.NewPG(pool)
 	exec := func(q string) {
 		t.Helper()
@@ -338,7 +348,7 @@ func TestPG_CreateApproval_InjectedFailuresLeaveNeitherRow(t *testing.T) {
 	}
 	for _, c := range cases {
 		exec(c.create)
-		if _, err := st.CreateApproval(ctx, pendingApproval(run.ID, types.ApprovalEgressDomain, `{"host":"fail.example"}`)); err == nil {
+		if _, err := st.CreateApproval(raiseCtx, pendingApproval(run.ID, types.ApprovalEgressDomain, `{"host":"fail.example"}`)); err == nil {
 			t.Fatalf("%s: CreateApproval succeeded despite the injected failure", c.name)
 		}
 		exec(c.drop)
@@ -369,9 +379,10 @@ func TestPG_CreateApproval_RoutedTiersAreAllEnqueuedWithTheirDueAt(t *testing.T)
 	notify.SetActive(cfg, nil)
 	t.Cleanup(func() { notify.SetActive(nil, nil) })
 	run := persistRun(t, ctx, pool, newRun(types.RunRunning))
+	raiseCtx := approvaltest.RaiseCtx(ctx, t, pool, run.ID)
 	st := store.NewPG(pool)
 
-	a, err := st.CreateApproval(ctx, pendingApproval(run.ID, types.ApprovalPushContent, `{"n":1}`))
+	a, err := st.CreateApproval(raiseCtx, pendingApproval(run.ID, types.ApprovalPushContent, `{"n":1}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +420,7 @@ func TestPG_CreateApproval_RoutedTiersAreAllEnqueuedWithTheirDueAt(t *testing.T)
 		}
 	}
 
-	other, err := st.CreateApproval(ctx, pendingApproval(run.ID, types.ApprovalEgressDomain, `{"n":2}`))
+	other, err := st.CreateApproval(raiseCtx, pendingApproval(run.ID, types.ApprovalEgressDomain, `{"n":2}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -479,9 +490,10 @@ func TestPG_CreateApproval_ConcurrentDistinctRaisesStayWithinTheRunBudget(t *tes
 	notify.SetActive(cfg, rec)
 	t.Cleanup(func() { notify.SetActive(nil, nil) })
 	run := persistRun(t, ctx, pool, newRun(types.RunRunning))
+	raiseCtx := approvaltest.RaiseCtx(ctx, t, pool, run.ID)
 	st := store.NewPG(pool)
 	raise := func() (types.ApprovalRequest, error) {
-		return st.CreateApproval(ctx, pendingApproval(run.ID, types.ApprovalEgressDomain, `{"host":"h`+uuid.NewString()+`"}`))
+		return st.CreateApproval(raiseCtx, pendingApproval(run.ID, types.ApprovalEgressDomain, `{"host":"h`+uuid.NewString()+`"}`))
 	}
 	for i := range notify.RunBudget - 1 {
 		if _, err := raise(); err != nil {

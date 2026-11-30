@@ -118,6 +118,7 @@ export const HOST_RULES = {
   allow: (methods: string, where: string) => `allows ${methods} ${where}`,
   deny: (methods: string, where: string) => `refuses ${methods} ${where}`,
   hold: (methods: string, where: string) => `holds ${methods} ${where} for a person to decide`,
+  approve_each: (methods: string, where: string) => `holds ${methods} ${where} for a person to approve each request by its exact bytes`,
   anyMethod: "any method",
   within: (paths: string) => `within ${paths}`,
   anywhere: "anywhere",
@@ -130,7 +131,6 @@ export const HOST_RULES = {
   setItem: (i: number, clauses: string) => `Set ${i}: ${clauses}.`,
   moreHosts: (n: number) => `and ${n} more hosts with rules`,
   moreOne: "and 1 more host with rules",
-  meaning: "A path covers itself and every path under it. A person's answer to a held request stands for that host, method and path for this proxy; a new proxy asks again.",
   narrows: "Host rules only narrow a host: a request must also pass the rest of the network settings.",
 } as const;
 

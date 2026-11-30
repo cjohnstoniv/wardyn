@@ -158,8 +158,8 @@ test.describe("member why-denied (mocked /me role, real enforcement)", () => {
     expect(runId, "no seeded runs found — is the backend up and seeded?").not.toBe("");
     sql(`DELETE FROM approvals WHERE state = 'PENDING'`);
     sql(
-      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at)
-       VALUES ('${randomUUID()}', '${runId}', 'egress_domain', '{"host":"registry.npmjs.org"}'::jsonb, 'PENDING', now())`,
+      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, policy_generation)
+       VALUES ('${randomUUID()}', '${runId}', 'egress_domain', '{"host":"registry.npmjs.org"}'::jsonb, 'PENDING', now(), 1)`,
     );
 
     await mockMemberRole(page);

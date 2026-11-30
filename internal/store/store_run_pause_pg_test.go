@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -53,7 +54,7 @@ func TestPG_RunPause(t *testing.T) {
 
 	// An open tool-call request: listed as open and waiting, and the waiting
 	// pause lands exactly once.
-	ap, err := pg.CreateApproval(ctx, newApproval(run.ID, time.Now().UTC()))
+	ap, err := pg.CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, run.ID), newApproval(run.ID, time.Now().UTC()))
 	if err != nil {
 		t.Fatalf("create approval: %v", err)
 	}
@@ -314,7 +315,7 @@ func TestPG_RunPause_ListsARequestDecidedSincePause(t *testing.T) {
 		}
 	}
 
-	before, err := pg.CreateApproval(ctx, newApproval(run.ID, time.Now().UTC()))
+	before, err := pg.CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, run.ID), newApproval(run.ID, time.Now().UTC()))
 	if err != nil {
 		t.Fatalf("create approval: %v", err)
 	}
@@ -327,7 +328,7 @@ func TestPG_RunPause_ListsARequestDecidedSincePause(t *testing.T) {
 	}
 	since("decided before the pause", false)
 
-	after, err := pg.CreateApproval(ctx, newApproval(run.ID, time.Now().UTC()))
+	after, err := pg.CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, run.ID), newApproval(run.ID, time.Now().UTC()))
 	if err != nil {
 		t.Fatalf("create approval: %v", err)
 	}

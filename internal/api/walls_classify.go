@@ -86,7 +86,7 @@ var wallsClassifyRefusal = wallsClassifySet(
 	"policy:denied", "policy:default-deny", "policy:method", "policy:port", "policy:require-tls",
 	"policy:no-network", "policy:ip-literal", "policy:host-rule", "policy:host-rule-needs-inspection",
 	"policy:host-rule:approval-denied", "policy:host-rule:approval-closed",
-	"policy:host-rule:approval-refused", "policy:host-rule:approval-busy",
+	"policy:host-rule:approval-refused", "policy:host-rule:approval-busy", "policy:host-rule:exact-refused",
 	// Built-in guards.
 	"builtin:private-ip", "builtin:tunnel-limit", "builtin:ip-spelling", "builtin:non-ascii-host",
 	"builtin:signin-via-org", "builtin:gateway-vet-failed", "builtin:audit-record-too-large",

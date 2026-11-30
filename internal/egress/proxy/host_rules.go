@@ -81,21 +81,25 @@ func (p *Proxy) hostRuleUninspected(ctx context.Context, host string, port int) 
 // hostRuleVerdict is the one judgement both gates (hostRuleRefused, outboundHostRuleRefused) make of a
 // request to host with the escaped path rawPath: "" when the host is no rule host or its rules allow the
 // request, otherwise the refusal's cause. held reports a request the rules hold for a person
-// (host_call_hold.go): no set denies it, it carries no override, and its cause is "".
-func (p *Proxy) hostRuleVerdict(r *http.Request, host, rawPath string) (cause string, held bool) {
+// (host_call_hold.go): no set denies it, it carries no override, and its cause is "". exact, only with held,
+// reports one a person decides by its exact bytes (approve_each), which the outbound gate holds alone
+// (host_call_exact.go).
+func (p *Proxy) hostRuleVerdict(r *http.Request, host, rawPath string) (cause string, held, exact bool) {
 	if !p.policy.namesRuleHost(host) {
-		return "", false
+		return "", false, false
 	}
 	if cause := routeOverrideCause(r); cause != "" {
-		return cause, false
+		return cause, false, false
 	}
 	switch d := types.EvalHostRules(p.policy.hostRules, host, r.Method, rawPath); d.Effect {
 	case types.HostRuleAllow:
-		return "", false
+		return "", false, false
 	case types.HostRuleHold:
-		return "", true
+		return "", true, false
+	case types.HostRuleApproveEach:
+		return "", true, true
 	default:
-		return hostRuleCause(d), false
+		return hostRuleCause(d), false, false
 	}
 }
 
@@ -130,9 +134,15 @@ func declaredOverrideTrailerCause(r *http.Request) string {
 // hostRuleRefused judges one request to host (inside a terminated tunnel or on the plain lane), writes
 // the refusal when the rules do not allow it, and reports whether it did. A request the rules hold waits
 // for a person's answer to its host, method and path (host_call_hold.go); the request it returns carries
-// an approved hold's admission to the outbound gate, so the lane forwards that one.
+// an approved hold's admission to the outbound gate, so the lane forwards that one. A request a person decides
+// by its exact bytes goes on unheld, to be held once at the outbound gate on the bytes the host receives; its
+// body's read time starts now, so a stalled body cannot hold the gate's read open.
 func (p *Proxy) hostRuleRefused(w http.ResponseWriter, r *http.Request, host string, port int) (*http.Request, bool) {
-	cause, held := p.hostRuleVerdict(r, host, requestEscapedPath(r))
+	cause, held, exact := p.hostRuleVerdict(r, host, requestEscapedPath(r))
+	if held && exact {
+		rearmBodyDeadline(w, r)
+		return r, false
+	}
 	if held {
 		r, ok := p.holdHostCall(w, r, host, port)
 		return r, !ok
@@ -211,13 +221,17 @@ func (p *Proxy) answerHostRuleRefusal(w http.ResponseWriter, shape errShape, err
 // The brokered routes (model, git, git credential, MCP) and the API doors re-originate outside the CONNECT
 // and plain lanes, so this is where their requests are judged, on the method and path the host receives.
 // A refusal writes the policy:host-rule row and returns errHostRuleRefused. A forward the rules hold is
-// held as the lanes hold one (outboundHostCall); the request returned carries an approval's admission.
+// held as the lanes hold one (outboundHostCall), and one a person decides by its exact bytes is held here
+// only (outboundExactCall); the request returned carries an approval's admission.
 func (p *Proxy) outboundHostRuleRefused(req *http.Request) (*http.Request, error) {
 	if req.URL == nil || req.Context().Value(proxyOwnSend{}) != nil {
 		return req, nil
 	}
 	host, port := splitHostPort(req.URL.Host, defaultPortForScheme(req.URL.Scheme))
-	cause, held := p.hostRuleVerdict(req, host, req.URL.EscapedPath())
+	cause, held, exact := p.hostRuleVerdict(req, host, req.URL.EscapedPath())
+	if held && exact {
+		return p.outboundExactCall(req, host, port)
+	}
 	if held {
 		return p.outboundHostCall(req, host, port)
 	}

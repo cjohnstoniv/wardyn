@@ -630,7 +630,9 @@ describe("PolicySummary: the wall preset's notes (P-63, P-62b)", () => {
 
 describe("PolicySummary: the Host rules row", () => {
   // The board's text (RN-3), written out in full.
-  const MEANING = "A path covers itself and every path under it. A person's answer to a held request stands for that host, method and path for this proxy; a new proxy asks again.";
+  const PATH_MEANING = "A path covers itself and every path under it.";
+  const HOLD_MEANING = "For a Hold rule, a person can decide once or for the run. A run decision applies to that host, method and path in this proxy instance.";
+  const EACH_MEANING = "For an Approve each rule: Each approval permits at most one matching request. Deny blocks matching requests in this proxy instance for the rest of the run. Another instance can ask again.";
   const NARROWS = "Host rules only narrow a host: a request must also pass the rest of the network settings.";
   const API = { rules: [{ host: "api.example.com", effect: "allow", methods: ["GET"], paths: ["/public"] }] };
   const API_LINE = "api.example.com: allows GET within /public. Any other request is refused.";
@@ -642,7 +644,9 @@ describe("PolicySummary: the Host rules row", () => {
     expect(r).toHaveTextContent(API_LINE);
     expect(within(r).getByText("api.example.com")).toHaveClass("font-mono");
     expect(screen.queryByText("host_rules")).toBeNull();
-    expect(section("Network")).toHaveTextContent(MEANING);
+    expect(section("Network")).toHaveTextContent(PATH_MEANING);
+    expect(section("Network")).not.toHaveTextContent(HOLD_MEANING);
+    expect(section("Network")).not.toHaveTextContent(EACH_MEANING);
     expect(section("Network")).toHaveTextContent(NARROWS);
   });
 
@@ -658,11 +662,25 @@ describe("PolicySummary: the Host rules row", () => {
     expect(items[9]).toHaveTextContent("h9.example.com: holds POST anywhere for a person to decide. Any other request is refused.");
   });
 
+  it.each([
+    ["Hold only", ["hold"], true, false],
+    ["Approve each only", ["approve_each"], false, true],
+    ["a mix of Hold and Approve each", ["hold", "approve_each"], true, true],
+  ])("shows the meaning of each effect it displays, and no other: %s", (_n, effects, hold, each) => {
+    const sets = [{ rules: effects.map((effect, i) => ({ host: `h${i}.example.com`, effect, methods: ["POST"] })) }];
+    render(<PolicySummary spec={withRules(sets)} />);
+    const n = section("Network");
+    expect(n).toHaveTextContent(PATH_MEANING);
+    expect(n).toHaveTextContent(NARROWS);
+    expect(screen.queryAllByText(HOLD_MEANING)).toHaveLength(hold ? 1 : 0);
+    expect(screen.queryAllByText(EACH_MEANING)).toHaveLength(each ? 1 : 0);
+  });
+
   it.each([["absent", undefined], ["empty", []]])("shows no row and no meaning lines when host_rules is %s", (_n, v) => {
     render(<PolicySummary spec={withRules(v)} />);
     expect(screen.queryByText("Host rules")).toBeNull();
     expect(screen.queryByText("host_rules")).toBeNull();
-    expect(screen.queryByText(MEANING)).toBeNull();
+    expect(screen.queryByText(PATH_MEANING)).toBeNull();
     expect(screen.queryByText(NARROWS)).toBeNull();
   });
 
@@ -687,6 +705,22 @@ describe("PolicySummary: the Host rules row", () => {
     expect(items[0]).not.toHaveTextContent("at start");
     expect(items[1]).toHaveTextContent("registry.example.com: allows GET, HEAD anywhere. Any other request is refused.Added at start");
     expect(items[2]).toHaveTextContent("files.example.com: allows GET within /downloads. Any other request is refused.Removed at start");
+  });
+
+  it.each([
+    ["a Hold rule changed to Approve each", "hold", "approve_each", true, true],
+    ["the last Approve each rule removed", "approve_each", "allow", false, true],
+  ])("keeps the meaning of a removed effect on a comparison: %s", (_n, was, now, hold, each) => {
+    const OLD = { rules: [{ host: "api.example.com", effect: was, methods: ["POST"] }] };
+    const NOW = { rules: [{ host: "api.example.com", effect: now, methods: ["POST"] }] };
+    const sets = [NOW] as never as import("../../../lib/types").HostRuleSet[];
+    const marks: PolicyChangeMarks = {
+      of: (field, entry) => (field === "host_rules" && entry === hostRuleSetKey(sets[0]) ? "added" : undefined),
+      removed: (field) => (field === "host_rules" ? [JSON.stringify(OLD)] : []),
+    };
+    render(<PolicySummary spec={withRules(sets)} marks={marks} />);
+    expect(screen.queryAllByText(HOLD_MEANING)).toHaveLength(hold ? 1 : 0);
+    expect(screen.queryAllByText(EACH_MEANING)).toHaveLength(each ? 1 : 0);
   });
 
   it("a host whose words did not change in an edited set carries no mark and is not listed again as removed", () => {
