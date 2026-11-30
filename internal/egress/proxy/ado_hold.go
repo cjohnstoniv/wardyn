@@ -171,28 +171,42 @@ func (p *Proxy) awaitADOCapability(ctx context.Context, host string, v adoscope.
 	}
 }
 
-// adoWait is one capability ask's waits on shared approvals: each id at most once (an approved sign-in the
-// control plane still asks for ends the ask), all within one capability hold budget from the first.
+// adoWait is one capability ask's holds: each approval id at most once (an approved approval the control
+// plane still asks for ends the ask), all within one capability hold budget from the first. Each hold keeps
+// its own lifetime; only this ask leaves it at end.
 type adoWait struct {
 	waited map[uuid.UUID]bool
 	end    time.Time
 }
 
-// waitADOApproval waits on approval id for an ask taken at epoch, sharing the approval's one wait; known is
-// the workflow already admitted under id, if any. It answers "" when approved, else the refusal sentence.
-func (p *Proxy) waitADOApproval(ctx context.Context, epoch uint64, id uuid.UUID, known *reauthWorkflow, w *adoWait) string {
-	inj := p.inject
+// start takes id for this ask, starting the ask's budget at its first hold; false for an id seen before.
+func (w *adoWait) start(ctx context.Context, id uuid.UUID) bool {
 	if w.waited[id] {
-		return adoHoldEndedRefusal
+		return false
 	}
 	w.waited[id] = true
 	if w.end.IsZero() {
 		w.end = time.Now().Add(holdCap(ctx, capabilityHoldBudget()))
 	}
+	return true
+}
+
+// left is what is left of the ask's budget, never 0 (which waitOnly reads as no bound).
+func (w *adoWait) left() time.Duration { return max(time.Until(w.end), time.Nanosecond) }
+
+// waitADOApproval waits on approval id for an ask taken at epoch, sharing the approval's one wait; known is
+// the workflow already admitted under id (and taken by w), if any. A wait this ask opens gets a sign-in's own
+// lifetime, not this ask's remainder, so a later sign-in caller is not cut short. It answers "" when
+// approved, else the refusal sentence.
+func (p *Proxy) waitADOApproval(ctx context.Context, epoch uint64, id uuid.UUID, known *reauthWorkflow, w *adoWait) string {
+	inj := p.inject
 	wf := known
 	if wf == nil {
+		if !w.start(ctx, id) {
+			return adoHoldEndedRefusal
+		}
 		var fresh, admitted bool
-		wf, fresh, admitted = inj.reauth.admitWait(id, time.Until(w.end), epoch)
+		wf, fresh, admitted = inj.reauth.admitWait(id, holdCap(ctx, credentialReauthBudget()), epoch)
 		if !admitted {
 			if inj.reauth.epochNow() != epoch {
 				return adoPolicyChangedRefusal
@@ -203,7 +217,7 @@ func (p *Proxy) waitADOApproval(ctx context.Context, epoch uint64, id uuid.UUID,
 			go wf.run(inj.base, inj.token, uuid.Nil, inj.client, inj.approvals)
 		}
 	}
-	_, herr := wf.awaitWithin(ctx, max(time.Until(w.end), time.Nanosecond))
+	_, herr := wf.waitOnly(ctx, w.left())
 	return adoHoldRefusal(herr)
 }
 
@@ -221,12 +235,16 @@ func adoHoldRefusal(herr error) string {
 }
 
 // holdADOEscalation holds a request whose ask raised (or named) the escalation id, on that escalation's own
-// workflow. It is one grant's: a workflow of another kind or grant under the id is only waited on, and the
-// request then asks again for its own capability, naming the escalation, with no once of its own to claim.
+// workflow, leaving it when the ask's budget (w) is spent. It is one grant's: a workflow of another kind or
+// grant under the id is only waited on, and the request then asks again for its own capability, naming the
+// escalation, with no once of its own to claim.
 func (p *Proxy) holdADOEscalation(ctx context.Context, host string, grantID uuid.UUID, epoch uint64,
 	v adoscope.Verdict, q url.Values, id uuid.UUID, w *adoWait, fallback string,
 ) (bool, string) {
 	inj := p.inject
+	if !w.start(ctx, id) {
+		return false, adoHoldEndedRefusal
+	}
 	hq := maps.Clone(q)
 	hq.Set("approval", id.String())
 	wf, fresh, admitted := inj.reauth.admitCapability(ctx, id, hq, epoch, grantID)
@@ -249,7 +267,13 @@ func (p *Proxy) holdADOEscalation(ctx context.Context, host string, grantID uuid
 	if fresh {
 		go wf.run(inj.base, inj.token, grantID, inj.client, inj.approvals)
 	}
-	res, herr := wf.await(ctx)
+	res, herr := wf.waitOnly(ctx, w.left())
+	var next errReauthPending
+	if errors.As(herr, &next) && next.state == capabilityPendingState {
+		// Replaced (this escalation was spent meanwhile): the replacement is redeemed as itself, on its own one
+		// hold, which every request waiting on it shares, within this ask's budget.
+		return p.holdADOEscalation(ctx, host, grantID, epoch, v, q, next.approvalID, w, fallback)
+	}
 	if refusal := adoHoldRefusal(herr); refusal != "" {
 		return false, refusal
 	}
