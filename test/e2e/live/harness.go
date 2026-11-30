@@ -470,6 +470,14 @@ func (h *harness) gradeExit(image, taskDir, wsDir string) (int, string) {
 	if image == "" {
 		image = "alpine:3.20"
 	}
+	// The image is pulled under its own bound first: a cold pull from the registry
+	// can take most of a minute, and counted against the grader's bound it ended a
+	// correct run as a failure. The 60s below is the grader's alone.
+	pctx, pcancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer pcancel()
+	if out, err := exec.CommandContext(pctx, "docker", "pull", "-q", image).CombinedOutput(); err != nil {
+		return -1, "pull " + image + ": " + string(out)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "docker", "run", "--rm",
