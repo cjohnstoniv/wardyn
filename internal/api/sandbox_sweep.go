@@ -135,7 +135,8 @@ func (s *Server) sweepTerminalSandboxRun(ctx context.Context, run types.AgentRun
 	pctx, pcancel := context.WithTimeout(ctx, sweepProbeBound)
 	st, serr := s.cfg.Runner.Status(pctx, run.SandboxRef)
 	pcancel()
-	if serr != nil || st.State != types.RunRunning {
+	// A terminal run's held or released sandbox is stopped too, running or not: its stop at the run's end may have failed.
+	if serr != nil || (st.State != types.RunRunning && st.GateState == "") {
 		if serr == nil {
 			s.forgetFolderRecordRow(run.ID, sandboxSweepAction) // the sandbox is gone, and any row it owed with it
 		}
