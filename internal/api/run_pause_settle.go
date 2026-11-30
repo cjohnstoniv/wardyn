@@ -395,7 +395,7 @@ func (s *Server) settlePauseHeld(ctx, lctx context.Context, f runner.Freezer, id
 	defer cancel()
 	switch cur.PausedReason {
 	case types.PauseStopped: // its sandbox moves to its row by an end, never by a freeze
-		return s.settleStopped(ctx, lctx, mctx, cur)
+		return s.settleStopped(ctx, lctx, mctx, cur).settled
 	case types.PauseResuming: // its sandbox is the Resume's in flight, which settled before its claim
 		return db.LockHeld(lctx) == nil
 	}

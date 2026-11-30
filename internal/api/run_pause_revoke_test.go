@@ -520,8 +520,8 @@ func TestRevokeAtPause_NilBrokerCompletes(t *testing.T) {
 
 // TestRevokeAtPause_BrokerWithoutEpochRevokeFailsClosed: a non-nil broker without the epoch revoke is a failed
 // revoke, never a skipped one. The lineage is cut and the receipt stays incomplete; Resume answers 503
-// run_pause_revoke_failed with no start and no proxy replace; and settle keeps the record owed, so the stop is not
-// confirmed and Resume refuses for that too.
+// run_pause_revoke_failed with no start and no proxy replace; and settle keeps the record owed, so Resume keeps
+// refusing with the same answer until the revoke completes.
 func TestRevokeAtPause_BrokerWithoutEpochRevokeFailsClosed(t *testing.T) {
 	f := newStopFixture(t)
 	f.srv.cfg.Broker = &fakeBroker{}
@@ -543,9 +543,11 @@ func TestRevokeAtPause_BrokerWithoutEpochRevokeFailsClosed(t *testing.T) {
 	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), reasonRunPauseRevokeFailed) {
 		t.Fatalf("resume = %d %s; want 503 %s", w.Code, w.Body.String(), reasonRunPauseRevokeFailed)
 	}
+	// The stop's record stays while its revoke is owed, so Resume settles first and may end the stopped sandbox again;
+	// it never starts the agent, replaces the proxy or claims the run.
 	for _, c := range f.log.snapshot()[before:] {
-		if c == "start" || c == "end" || c == "resuming" || strings.HasPrefix(c, "replace:") || strings.HasPrefix(c, "flush:") {
-			t.Fatalf("resume calls %v; want no runtime call and no resuming mark", f.log.snapshot()[before:])
+		if c == "start" || c == "resuming" || strings.HasPrefix(c, "replace:") {
+			t.Fatalf("resume calls %v; want no start, no proxy replace and no resuming mark", f.log.snapshot()[before:])
 		}
 	}
 	if len(f.sr.starts()) != 0 || len(f.rr.replaced) != 0 {
@@ -573,8 +575,8 @@ func TestRevokeAtPause_BrokerWithoutEpochRevokeFailsClosed(t *testing.T) {
 	if r, complete, _ := g.ss.epoch().PauseRevokeFor(context.Background(), g.run.ID, pauseGen(types.AgentRun{PausedAt: &at})); !r.Cut || complete {
 		t.Fatalf("settle's receipt %+v complete %v; want the lineage cut and the receipt incomplete", r, complete)
 	}
-	if w := g.post(t, "resume", ""); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), reasonRunResumeStopUnconfirmed) {
-		t.Fatalf("resume after the failed settle = %d %s; want 409 %s", w.Code, w.Body.String(), reasonRunResumeStopUnconfirmed)
+	if w := g.post(t, "resume", ""); w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), reasonRunPauseRevokeFailed) {
+		t.Fatalf("resume after the failed settle = %d %s; want 503 %s", w.Code, w.Body.String(), reasonRunPauseRevokeFailed)
 	}
 	if len(g.sr.starts()) != 0 || len(g.rr.replaced) != 0 {
 		t.Fatalf("starts %v replaced %d; want none", g.sr.starts(), len(g.rr.replaced))
@@ -926,5 +928,77 @@ func TestAgentRunAtPause_ServerReadsExit(t *testing.T) {
 		if at != c.want || h.Resumable != c.resumable {
 			t.Fatalf("exit %d %q = %+v %s; want %s resumable %v", c.code, out, h, at, c.want, c.resumable)
 		}
+	}
+}
+
+// TestPauseStop_RevokeFailedKeepsIntent: a stop whose agent and sandbox stopped but whose revoke failed keeps its
+// record, so the pause sweep's next pass revokes and only then clears it.
+func TestPauseStop_RevokeFailedKeepsIntent(t *testing.T) {
+	f := newRevokeFixture(t)
+	f.idp.setRevokeErr(errors.New("revocation store down"))
+	f.stop(t)
+	at, _, _ := f.ss.row()
+	gen := pauseGen(types.AgentRun{PausedAt: at})
+	if _, complete, _ := f.ep.PauseRevokeFor(context.Background(), f.run.ID, gen); complete || !f.ss.owing() || f.log.has("clear-intent") {
+		t.Fatalf("receipt complete %v, owing %v, calls %v; want the revoke owed and the record kept", complete, f.ss.owing(), f.log.snapshot())
+	}
+	f.idp.setRevokeErr(nil)
+	f.srv.settlePauses(context.Background(), f.sr)
+	if _, complete, _ := f.ep.PauseRevokeFor(context.Background(), f.run.ID, gen); !complete || f.ss.owing() {
+		t.Fatalf("after the sweep: receipt complete %v, owing %v; want the revoke done and the record cleared", complete, f.ss.owing())
+	}
+}
+
+// TestSettleStopped_RevokesWhileEndFails: a stopped row a crash left before its revoke, whose sandbox's end keeps
+// failing or whose agent's exit stays unconfirmed, is revoked on the settle's first pass; the record stays for the end
+// and settles once the end works.
+func TestSettleStopped_RevokesWhileEndFails(t *testing.T) {
+	shortFlushBound(t)
+	for name, fail := range map[string]func(*revokeFixture){
+		"end fails":             func(f *revokeFixture) { f.sr.endErr = errors.New("runtime down") },
+		"unsupported, not exit": func(f *revokeFixture) { f.sr.endErr, f.sr.flushOut = runner.ErrEndUnsupported, "left: 5\n" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newRevokeFixture(t)
+			fail(f)
+			at := microNow()
+			f.ss.setRow(&at, types.PauseStopped, true)
+			f.ss.settles[f.run.ID] = time.Now().Add(-time.Hour)
+			gen := pauseGen(types.AgentRun{PausedAt: &at})
+			for pass := 1; pass <= 2; pass++ {
+				if f.srv.settlePause(context.Background(), f.sr, f.run.ID) {
+					t.Fatalf("pass %d settled with the end failing", pass)
+				}
+				if _, complete, _ := f.ep.PauseRevokeFor(context.Background(), f.run.ID, gen); !complete || !f.ss.owing() {
+					t.Fatalf("pass %d: receipt complete %v, owing %v; want the revoke done and the record kept", pass, complete, f.ss.owing())
+				}
+			}
+			f.sr.endErr, f.sr.flushOut = nil, ""
+			f.srv.settlePauses(context.Background(), f.sr)
+			if f.ss.owing() {
+				t.Fatal("the record is still owed after the end worked")
+			}
+		})
+	}
+}
+
+// TestPauseStop_EndUnsupportedExitedRevokeFailedKeepsIntent: a runtime that cannot end the sandbox, after a flush that
+// saw the agent exit, with a revoke that failed, keeps the record until a settle's revoke completes.
+func TestPauseStop_EndUnsupportedExitedRevokeFailedKeepsIntent(t *testing.T) {
+	f := newRevokeFixture(t)
+	f.sr.endErr = runner.ErrEndUnsupported
+	f.idp.setRevokeErr(errors.New("revocation store down"))
+	if w := f.post(t, "pause", `{"stop":true}`); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), reasonRunPauseUnsupported) ||
+		!strings.Contains(w.Body.String(), "has stopped") {
+		t.Fatalf("pause = %d %s, want 409 run_pause_unsupported saying the agent stopped", w.Code, w.Body.String())
+	}
+	if !f.ss.owing() || f.log.has("clear-intent") {
+		t.Fatalf("calls %v: the record was cleared with the revoke owed", f.log.snapshot())
+	}
+	f.idp.setRevokeErr(nil)
+	f.srv.settlePauses(context.Background(), f.sr)
+	at, _, _ := f.ss.row()
+	if _, complete, _ := f.ep.PauseRevokeFor(context.Background(), f.run.ID, pauseGen(types.AgentRun{PausedAt: at})); !complete || f.ss.owing() {
+		t.Fatalf("after the sweep: receipt complete %v, owing %v; want the revoke done and the record cleared", complete, f.ss.owing())
 	}
 }

@@ -67,6 +67,10 @@ type runLeaseState struct {
 	// mcpWatching holds the id of every run whose MCP watcher runs in this process (run_mcp_sandbox_restart.go),
 	// so a re-arm starts no second one. Cleared when the watcher ends.
 	mcpWatching sync.Map
+	// mcpRowsUnreadAudited holds the id of every run whose MCP rows an end could not read and whose failure row this
+	// process wrote (endRunMCPSandboxes), so a stopped pause that retries every pass writes one, not one a pass.
+	// Cleared by the next end that reads them.
+	mcpRowsUnreadAudited sync.Map
 	// lapseHoldOpen is whether this replica has an open outage episode: the lapse sweep has written its
 	// run.lapse_sweep.hold row and no later pass has closed the episode (run_lapse_class.go).
 	lapseHoldOpen atomic.Bool
