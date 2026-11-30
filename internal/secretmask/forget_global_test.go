@@ -45,3 +45,37 @@ func TestForgetGlobal_DropsAtOnceAndOnlyThatCredential(t *testing.T) {
 		t.Fatal("forgetting a committed credential's values was not refused")
 	}
 }
+
+// Forgetting a value registered ahead of a refused check does not end the grace of the same bytes retired earlier
+// under another credential: they stay masked until that retirement's grace ends, then go.
+func TestForgetGlobal_KeepsARetiredValueThroughItsGrace(t *testing.T) {
+	r := NewRegistry()
+	const v = "retired-then-restaged-0004-dddd"
+	masked := func() bool {
+		return !bytes.Contains(r.Masker(uuid.New()).Mask([]byte("x "+v+" y")), []byte(v))
+	}
+	retiredAt := time.Now()
+	if err := r.AddGlobal(0, "", "old", retiredAt, []byte(v)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.EvictGlobal("", "old", retiredAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.AddGlobal(0, "", "tentative", retiredAt, []byte(v)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ForgetGlobal("", "tentative"); err != nil {
+		t.Fatal(err)
+	}
+	if !masked() {
+		t.Fatal("forgetting a tentative registration ended the grace of the same value retired under another credential")
+	}
+	r.SweepGlobals(retiredAt)
+	if !masked() {
+		t.Fatal("a sweep inside the retirement's grace dropped the value")
+	}
+	r.SweepGlobals(retiredAt.Add(time.Second))
+	if masked() {
+		t.Fatal("the value is still masked after its retirement's grace ended")
+	}
+}

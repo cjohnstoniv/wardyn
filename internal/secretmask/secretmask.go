@@ -282,8 +282,7 @@ func (r *Registry) setGlobalLocal(owner, name string, now time.Time, merge bool,
 		r.retireLocked(k, keep, now)
 	}
 	r.current[k] = keep
-	// A value that comes back is current again, not waiting to be swept.
-	r.retired = slices.DeleteFunc(r.retired, func(rv retiredValue) bool { return containsValue(keep, rv.value) })
+	// A value that comes back is current again; its retired entry keeps its own grace (dropRetiredLocked).
 	r.reflattenLocked()
 }
 
@@ -365,9 +364,8 @@ func (r *Registry) SweepGlobals(cutoff time.Time) int {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	dropped := len(r.retired)
-	r.retired = slices.DeleteFunc(r.retired, func(rv retiredValue) bool { return rv.at.Before(cutoff) })
-	dropped -= len(r.retired)
+	gone := r.dropRetiredLocked(cutoff)
+	dropped := 0
 	for k, vs := range r.current {
 		n := len(vs)
 		vs = slices.DeleteFunc(vs, func(gv globalValue) bool { return !gv.until.IsZero() && gv.until.Before(cutoff) })
@@ -378,6 +376,7 @@ func (r *Registry) SweepGlobals(cutoff time.Time) int {
 			r.current[k] = vs
 		}
 	}
+	dropped += r.notCurrentLocked(gone)
 	for id, row := range r.rows {
 		at := row.retiredAt
 		if at.IsZero() {

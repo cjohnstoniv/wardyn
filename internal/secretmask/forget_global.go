@@ -7,8 +7,10 @@ import "errors"
 
 // ForgetGlobal drops the current values of the credential (owner, name) from this process at once, without the
 // grace EvictGlobal keeps: for values registered ahead of a check that then refused them, which were never stored
-// or handed out. A value another credential holds stays masked under that one. It forgets this process's cache
-// only, so a credential whose values a Backend committed (a non-empty owner) is refused and stays masked.
+// or handed out. A value another credential holds stays masked under that one, and a value still in a retirement's
+// grace stays masked until that grace ends, even when it has the same bytes as a value forgotten here. It forgets
+// this process's cache only, so a credential whose values a Backend committed (a non-empty owner) is refused and
+// stays masked.
 func (r *Registry) ForgetGlobal(owner, name string) error {
 	if r == nil {
 		return nil
