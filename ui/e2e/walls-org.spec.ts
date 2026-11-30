@@ -128,7 +128,10 @@ test.describe("walls: the organisation stop", () => {
     const hits = await search(page, `run:${ORG_FLY_RUN_ID.slice(0, 8)}`);
     await hits.getByRole("button").first().click();
     await inspector(page).getByRole("button", { name: C.FLY_IN, exact: true }).click();
-    await expect(page).toHaveURL(new RegExp(`/admin/walls/runs/${WALLS_RUN_ID}$`), { timeout: 5_000 });
+    // Not toHaveURL: each of its polls runs in the page, and the run scene's first frames hold the page's thread for
+    // seconds under software GL, so a poll that falls after the arrival can miss a URL that has long changed. This reads
+    // the browser's own record of the URL.
+    await page.waitForURL(new RegExp(`/admin/walls/runs/${WALLS_RUN_ID}$`), { timeout: 5_000, waitUntil: "commit" });
   });
 
   test("a unit admin sees no red or amber, no runner or pool name, the org exit, and never reads a run's walls route", async ({ page }) => {
