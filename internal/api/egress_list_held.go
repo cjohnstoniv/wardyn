@@ -310,11 +310,24 @@ func entryDiff(stored []types.EgressListEntry, list egresslist.List) (added, rem
 	return added, len(old)
 }
 
+// errListRefreshStale drops a refresh's result, with nothing written: the source is gone, or it is no longer the
+// source the fetch started from (sameRefreshAttempt).
+var errListRefreshStale = errors.New("api: the list source changed since its refresh read it")
+
+// sameRefreshAttempt reports whether cur is still the source a refresh read before its fetch: the same generation,
+// credential version and last attempt. Every refresh that commits, good or failed, sets last_attempt_at, so a fetch
+// that started before another refresh of the source committed (a second sweep leader's, for a moment) is dropped.
+func sameRefreshAttempt(cur, read types.EgressListSource) bool {
+	return cur.Generation == read.Generation && sameUUIDPtr(cur.CredentialID, read.CredentialID) &&
+		cur.LastAttemptAt.Equal(read.LastAttemptAt)
+}
+
 // refreshListSource fetches src as it was read, with no lock held, and commits the result through the fence: the
-// result is dropped, with nothing written, when the source is gone or its generation or credential version is not
-// the one the fetch started with. A fetch or parse failure is the source's status, not an error; a store error, a
-// refused audit preparation and the third moved attempt are errors, and leave the source for its next interval
-// with no status change.
+// result is dropped, with nothing written, when the source is gone or is not the source the fetch started from
+// (sameRefreshAttempt), judged when the plan is read and again under the source's row lock at the commit, so no
+// refresh ever commits over a newer one. A fetch or parse failure is the source's status, not an error; a store
+// error, a refused audit preparation and the third moved attempt are errors, and leave the source for its next
+// interval with no status change.
 func (s *Server) refreshListSource(ctx context.Context, src types.EgressListSource) error {
 	def := listDefinition(src)
 	ado := src.Kind == types.EgressListKindAzureDevOps
@@ -337,9 +350,8 @@ func (s *Server) refreshListSource(ctx context.Context, src types.EgressListSour
 			return nil, err
 		}
 		i := slices.IndexFunc(st.sources, func(x types.EgressListSource) bool { return x.ID == src.ID })
-		if i < 0 || st.sources[i].Generation != src.Generation || !sameUUIDPtr(st.sources[i].CredentialID, src.CredentialID) {
-			slog.DebugContext(ctx, "api: a list source changed during its refresh; the result is dropped", slog.String("name", src.Name))
-			return nil, nil
+		if i < 0 || !sameRefreshAttempt(st.sources[i], src) {
+			return nil, errListRefreshStale
 		}
 		cur := st.sources[i]
 		if class != "" {
@@ -354,7 +366,16 @@ func (s *Server) refreshListSource(ctx context.Context, src types.EgressListSour
 			p.fence = fence
 		}
 		return p, err
-	}, nil)
+	}, func(cur types.EgressListSource, exists bool) error {
+		if !exists || !sameRefreshAttempt(cur, src) {
+			return errListRefreshStale
+		}
+		return nil
+	})
+	if errors.Is(err, errListRefreshStale) {
+		slog.DebugContext(ctx, "api: a list source changed during its refresh; the result is dropped", slog.String("name", src.Name))
+		return nil
+	}
 	var fe *listFenceError
 	if errors.As(err, &fe) {
 		slog.DebugContext(ctx, "api: a list source's destination changed during its refresh; the result is dropped",
