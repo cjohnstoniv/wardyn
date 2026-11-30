@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -88,10 +89,47 @@ func (d *Driver) heldEntry(rel runner.GateRelease) (uuid.UUID, *heldPod) {
 	return runID, e
 }
 
-// failHeld tears the held run down through its entry after a failure of its release or start, on the
-// bound failGated gives it, and returns err.
-func (d *Driver) failHeld(ctx context.Context, runID uuid.UUID, e *heldPod, err error) error {
-	if terr := d.failGated(ctx, runID, e); terr != nil {
+// gateFailWithin is how long a failed release or start has to tear its sandbox down, once the failure is
+// seen. A test shortens it.
+var gateFailWithin = gateFailTimeout
+
+// gateClaim names one operation (a release or an await) on one held pod's entry.
+type gateClaim struct {
+	e  *heldPod
+	op string
+}
+
+// gateClaims holds the operations in flight, one per entry and kind. An operation owns its entry from
+// before it reads the pod until its failure teardown returns, so two calls for one pod never overlap:
+// the second answers at once and leaves the outcome, and any teardown, to the owner.
+var gateClaims sync.Map // gateClaim -> struct{}
+
+// claimGate takes the run's entry e for op; ok is false when another op of that kind owns it, or when e
+// is no longer the run's stored entry: a start was reported or a teardown completed after the caller
+// loaded it, and its owner has gone.
+func (d *Driver) claimGate(runID uuid.UUID, e *heldPod, op string) (done func(), ok bool) {
+	k := gateClaim{e, op}
+	if _, loaded := gateClaims.LoadOrStore(k, struct{}{}); loaded {
+		return nil, false
+	}
+	if cur, _ := d.gates.Load(runID); cur != e {
+		gateClaims.Delete(k)
+		return nil, false
+	}
+	return func() { gateClaims.Delete(k) }, true
+}
+
+// failHeld tears the held run down through its entry after a failure of its release or start, and
+// returns err. The teardown ends by limit, which the caller's cancellation does not cut; a zero limit is
+// gateFailWithin from now. It leaves the entry stored: only a teardown that completed removes it.
+func (d *Driver) failHeld(ctx context.Context, runID uuid.UUID, e *heldPod, err error, limit time.Time) error {
+	if limit.IsZero() {
+		limit = time.Now().Add(gateFailWithin)
+	}
+	fctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), limit)
+	defer cancel()
+	zero := int64(0)
+	if terr := d.teardownRunHeld(fctx, runID, nil, e, &zero); terr != nil {
 		slog.Error("wardynd: k8s substrate: a held sandbox that failed to start was not fully torn down",
 			slog.String("run_id", runID.String()), slog.String("error", err.Error()), slog.String("teardown_err", terr.Error()))
 	}
@@ -105,12 +143,18 @@ func notReleased(format string, args ...any) error {
 
 // ReleaseGate removes the held pod's gate, once, if it is still the pod this process created and held.
 // The answer follows runner.GateReleaser: ErrGateNotReleased only when no patch of this process can have
-// applied; every error after the entry is found has torn the sandbox down first.
+// applied; every error after the entry is found has torn the sandbox down first. One call owns the entry
+// for the whole release; an overlapping call answers an unknown outcome and leaves everything to it.
 func (d *Driver) ReleaseGate(ctx context.Context, rel runner.GateRelease) error {
 	runID, e := d.heldEntry(rel)
 	if e == nil {
 		return fmt.Errorf("k8s: release gate: no sandbox held under %q with this pod UID is recorded here", rel.Ref)
 	}
+	done, ok := d.claimGate(runID, e, "release")
+	if !ok {
+		return fmt.Errorf("k8s: release gate: another release of %q is in progress, or its pod is no longer held here; the owner learns the outcome", rel.Ref)
+	}
+	defer done()
 	e.mu.Lock()
 	released, patchUnknown, ending := e.released, e.patchUnknown, e.ending
 	e.mu.Unlock()
@@ -118,13 +162,14 @@ func (d *Driver) ReleaseGate(ctx context.Context, rel runner.GateRelease) error 
 	case released || patchUnknown:
 		return fmt.Errorf("k8s: release gate: %q was already released, or a release of it is unanswered", rel.Ref)
 	case ending:
-		return d.failHeld(ctx, runID, e, notReleased("a teardown of %q has begun", rel.Ref))
+		return d.failHeld(ctx, runID, e, notReleased("a teardown of %q has begun", rel.Ref), time.Time{})
 	}
+	var limit time.Time
 	for attempt := 1; ; attempt++ {
-		retry, err := d.releaseAttempt(ctx, runID, e, rel, attempt)
+		retry, err := d.releaseAttempt(ctx, runID, e, rel, attempt, &limit)
 		switch {
 		case err != nil:
-			return d.failHeld(ctx, runID, e, err)
+			return d.failHeld(ctx, runID, e, err, limit)
 		case !retry:
 			return nil
 		}
@@ -133,8 +178,9 @@ func (d *Driver) ReleaseGate(ctx context.Context, rel runner.GateRelease) error 
 
 // releaseAttempt reads the pod, checks it (gateReleasable) and sends one patch, under the entry's mutex
 // from the flag check until the patch answers. retry is a definite refusal of this patch with attempts
-// left: the caller reads and checks the pod again.
-func (d *Driver) releaseAttempt(ctx context.Context, runID uuid.UUID, e *heldPod, rel runner.GateRelease, attempt int) (retry bool, err error) {
+// left: the caller reads and checks the pod again. limit is set when the patch's answer is lost: the time
+// the read that settles it and the failure teardown must both end by.
+func (d *Driver) releaseAttempt(ctx context.Context, runID uuid.UUID, e *heldPod, rel runner.GateRelease, attempt int, limit *time.Time) (retry bool, err error) {
 	pod, err := d.readPod(ctx, e.ns, e.name)
 	if err != nil {
 		return false, notReleased("read the held pod: %w", err)
@@ -156,12 +202,12 @@ func (d *Driver) releaseAttempt(ctx context.Context, runID uuid.UUID, e *heldPod
 
 	e.mu.Lock()
 	switch {
+	case e.released || e.patchUnknown: // an applied or unanswered patch outranks a teardown that began since
+		e.mu.Unlock()
+		return false, fmt.Errorf("k8s: release gate: %q was already released, or a release of it is unanswered", rel.Ref)
 	case e.ending:
 		e.mu.Unlock()
 		return false, notReleased("a teardown of %q has begun", rel.Ref)
-	case e.released || e.patchUnknown:
-		e.mu.Unlock()
-		return false, fmt.Errorf("k8s: release gate: %q was already released, or a release of it is unanswered", rel.Ref)
 	}
 	_, perr := d.clientset.CoreV1().Pods(e.ns).Patch(ctx, e.name, k8stypes.JSONPatchType, patch, metav1.PatchOptions{})
 	switch {
@@ -181,14 +227,16 @@ func (d *Driver) releaseAttempt(ctx context.Context, runID uuid.UUID, e *heldPod
 	}
 	e.patchUnknown = true
 	e.mu.Unlock()
-	return false, d.releaseOutcome(ctx, e, rel, perr)
+	*limit = time.Now().Add(gateFailWithin)
+	return false, d.releaseOutcome(ctx, e, rel, perr, *limit)
 }
 
 // releaseOutcome settles an ambiguous patch (a timeout, a 5xx, a dropped link, the context's end) with
-// one fresh read on a bound of its own: nil when the pod is ours with the release's annotation, which can
-// come after ctx's deadline, else the patch's error, whose outcome stays unknown.
-func (d *Driver) releaseOutcome(ctx context.Context, e *heldPod, rel runner.GateRelease, perr error) error {
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), gateReadBound)
+// one fresh read, on a context that the caller's cancellation does not cut and that ends by limit, the
+// time the failure teardown ends by too. It answers nil when the pod is ours with the release's
+// annotation, which can come after ctx's deadline, else the patch's error, whose outcome stays unknown.
+func (d *Driver) releaseOutcome(ctx context.Context, e *heldPod, rel runner.GateRelease, perr error, limit time.Time) error {
+	rctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), gateEarlier(limit, time.Now().Add(gateReadBound)))
 	defer cancel()
 	got, err := d.readPod(rctx, e.ns, e.name)
 	if err == nil && string(got.UID) == e.uid && got.Annotations[gateAnnotation] == gateReleasedPrefix+strconv.Itoa(rel.PolicyGeneration) {
@@ -200,46 +248,68 @@ func (d *Driver) releaseOutcome(ctx context.Context, e *heldPod, rel runner.Gate
 	return fmt.Errorf("k8s: release gate: the patch's answer did not arrive, so the release may have applied: %w", errors.Join(perr, err))
 }
 
+// gateEarlier is the earlier of two times.
+func gateEarlier(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
+}
+
 // AwaitGatedStart waits for the released pod's containers to run, then reports where it runs and hands the
 // run to the ordinary teardown. It answers ErrGateGone, tearing nothing down, when no entry shows this
-// process released that pod; every other error tears the sandbox down first.
+// process released that pod, or when another await of it owns the entry; every other error tears the
+// sandbox down first. One call owns the entry from before it touches the start clock until it returns,
+// so the clock resumes once and only the owner hands off or cleans up. A teardown may still run at any
+// time: it meets the owner at the entry's mutex.
 func (d *Driver) AwaitGatedStart(ctx context.Context, rel runner.GateRelease, onWaiting func(detail string)) (*runner.SandboxWhere, error) {
 	runID, e := d.heldEntry(rel)
 	if e == nil {
 		return nil, fmt.Errorf("%w: no sandbox held under %q with this pod UID is recorded here", runner.ErrGateGone, rel.Ref)
 	}
+	done, ok := d.claimGate(runID, e, "await")
+	if !ok {
+		return nil, fmt.Errorf("%w: another wait for %q is in progress, or its pod is no longer held here", runner.ErrGateGone, rel.Ref)
+	}
+	defer done()
 	e.mu.Lock()
-	released := e.released
+	released, ending := e.released, e.ending
 	e.mu.Unlock()
-	if !released {
+	switch {
+	case !released:
 		return nil, fmt.Errorf("%w: %q was not released here", runner.ErrGateGone, rel.Ref)
+	case ending: // a failed stop, or an earlier failed wait: the clock has been resumed once or never
+		return nil, d.failHeld(ctx, runID, e, fmt.Errorf("%w: a teardown of the held pod has begun", runner.ErrGateGone), time.Time{})
 	}
 
 	// The hold does not consume the start budget: one clock is used for both ends of the wait.
 	e.clock.begin = e.clock.begin.Add(e.clock.now().Sub(e.pausedAt))
 	if err := d.waitAgentContainers(ctx, e.clock, e.ns, runID, e.extras, onWaiting); err != nil {
-		return nil, d.failHeld(ctx, runID, e, err)
+		return nil, d.failHeld(ctx, runID, e, err, time.Time{})
 	}
 	if err := d.recheckHeldDrives(ctx, e); err != nil {
-		return nil, d.failHeld(ctx, runID, e, err)
+		return nil, d.failHeld(ctx, runID, e, err, time.Time{})
 	}
 
 	// The handoff, linearized with a teardown at the entry's mutex: the read shows the created pod under
 	// its name, so the waits read it; and no teardown began, so removing the entry loses no cleanup.
 	pod, err := d.readPod(ctx, e.ns, e.name)
 	if err != nil {
-		return nil, d.failHeld(ctx, runID, e, err)
+		return nil, d.failHeld(ctx, runID, e, err, time.Time{})
 	}
 	if pod.UID != k8stypes.UID(e.uid) {
-		return nil, d.failHeld(ctx, runID, e, fmt.Errorf("%w: another pod holds the held pod's name", runner.ErrGateGone))
+		return nil, d.failHeld(ctx, runID, e, fmt.Errorf("%w: another pod holds the held pod's name", runner.ErrGateGone), time.Time{})
 	}
 	e.mu.Lock()
 	if e.ending {
 		e.mu.Unlock()
-		return nil, d.failHeld(ctx, runID, e, fmt.Errorf("%w: a teardown of the held pod has begun", runner.ErrGateGone))
+		return nil, d.failHeld(ctx, runID, e, fmt.Errorf("%w: a teardown of the held pod has begun", runner.ErrGateGone), time.Time{})
 	}
-	d.gates.CompareAndDelete(runID, e)
+	handedOff := d.gates.CompareAndDelete(runID, e)
 	e.mu.Unlock()
+	if !handedOff { // the entry is no longer this run's: a teardown that completed took it, and cleaned up
+		return nil, fmt.Errorf("%w: the held pod's entry was removed", runner.ErrGateGone)
+	}
 	return d.agentPodWhere(ctx, e.ns, runID, e.runtimeClassName, e.runtimeHandler), nil
 }
 

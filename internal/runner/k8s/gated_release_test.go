@@ -10,7 +10,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -528,61 +530,130 @@ func TestReleaseGate_PatchOutcomes(t *testing.T) {
 	}
 }
 
-// gateRelStall is a clientset whose pod deletes stand for an API server that never answers:
-// it records the context it was given and fails at once, so the test does not wait out the bound.
-type gateRelStall struct {
+// gateRelCall is one pod read or delete the driver sent, with the context it was given.
+type gateRelCall struct {
+	kind         string // "get", "delete" or "delete-collection"
+	at, deadline time.Time
+	hasDeadline  bool
+	ctxErr       error
+	afterPatch   bool
+}
+
+// gateRelRecorder is a clientset that records the context of every pod read and delete. A delete answers
+// as an API server that does not: at once with an error, or, when pending, only when its context ends. A
+// read after the patch can be made slow.
+type gateRelRecorder struct {
 	kubernetes.Interface
-	seen func(ctx context.Context)
+	mu         sync.Mutex
+	calls      []gateRelCall
+	afterPatch bool
+	pending    bool
+	getDelay   time.Duration
 }
 
-func (s gateRelStall) CoreV1() corev1client.CoreV1Interface {
-	return gateRelStallCore{s.Interface.CoreV1(), s.seen}
+func (g *gateRelRecorder) record(ctx context.Context, kind string) (afterPatch bool) {
+	dl, ok := ctx.Deadline()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.calls = append(g.calls, gateRelCall{kind: kind, at: time.Now(), deadline: dl, hasDeadline: ok, ctxErr: ctx.Err(), afterPatch: g.afterPatch})
+	return g.afterPatch
 }
 
-type gateRelStallCore struct {
+// answer is a delete's answer: the context's end when pending, else an immediate error.
+func (g *gateRelRecorder) answer(ctx context.Context) error {
+	if g.pending {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return errors.New("the API server did not answer")
+}
+
+// patched marks the patch as sent, for the calls that follow.
+func (g *gateRelRecorder) patched() {
+	g.mu.Lock()
+	g.afterPatch = true
+	g.mu.Unlock()
+}
+
+// kinds lists the calls of the given kinds, after the patch or before it.
+func (g *gateRelRecorder) kinds(after bool, kinds ...string) []gateRelCall {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var out []gateRelCall
+	for _, c := range g.calls {
+		if c.afterPatch == after && slices.Contains(kinds, c.kind) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (g *gateRelRecorder) CoreV1() corev1client.CoreV1Interface {
+	return gateRelRecCore{g.Interface.CoreV1(), g}
+}
+
+type gateRelRecCore struct {
 	corev1client.CoreV1Interface
-	seen func(ctx context.Context)
+	g *gateRelRecorder
 }
 
-func (c gateRelStallCore) Pods(ns string) corev1client.PodInterface {
-	return gateRelStallPods{c.CoreV1Interface.Pods(ns), c.seen}
+func (c gateRelRecCore) Pods(ns string) corev1client.PodInterface {
+	return gateRelRecPods{c.CoreV1Interface.Pods(ns), c.g}
 }
 
-type gateRelStallPods struct {
+type gateRelRecPods struct {
 	corev1client.PodInterface
-	seen func(ctx context.Context)
+	g *gateRelRecorder
 }
 
-func (p gateRelStallPods) DeleteCollection(ctx context.Context, _ metav1.DeleteOptions, _ metav1.ListOptions) error {
-	p.seen(ctx)
-	return errors.New("the API server did not answer")
+func (p gateRelRecPods) Get(ctx context.Context, name string, opts metav1.GetOptions) (*corev1.Pod, error) {
+	if p.g.record(ctx, "get") && p.g.getDelay > 0 {
+		time.Sleep(p.g.getDelay)
+	}
+	return p.PodInterface.Get(ctx, name, opts)
 }
 
-func (p gateRelStallPods) Delete(ctx context.Context, _ string, _ metav1.DeleteOptions) error {
-	p.seen(ctx)
-	return errors.New("the API server did not answer")
+func (p gateRelRecPods) DeleteCollection(ctx context.Context, _ metav1.DeleteOptions, _ metav1.ListOptions) error {
+	p.g.record(ctx, "delete-collection")
+	return p.g.answer(ctx)
 }
 
-// TestReleaseGate_FailTeardownIsBounded is S14's stalled teardown: the teardown after an error runs on
-// a context of its own that the caller's cancellation does not cut and gateFailTimeout bounds, so the
-// release returns within its own deadline plus that bound whatever the API server does.
+func (p gateRelRecPods) Delete(ctx context.Context, _ string, _ metav1.DeleteOptions) error {
+	p.g.record(ctx, "delete")
+	return p.g.answer(ctx)
+}
+
+// record installs a recorder under the rig's driver.
+func (r *gateRelRig) record() *gateRelRecorder {
+	rec := &gateRelRecorder{Interface: r.d.clientset}
+	r.d.clientset = rec
+	return rec
+}
+
+// gateRelCheckDeletes fails the test unless there is a delete, each on a live context that ends within
+// gateFailTimeout of the moment the delete observed it. It returns them.
+func gateRelCheckDeletes(t *testing.T, rec *gateRelRecorder, after bool) []gateRelCall {
+	t.Helper()
+	dels := rec.kinds(after, "delete", "delete-collection")
+	if len(dels) == 0 {
+		t.Fatal("the teardown never reached a pod delete")
+	}
+	for _, c := range dels {
+		if left := c.deadline.Sub(c.at); c.ctxErr != nil || !c.hasDeadline || left <= 0 || left > gateFailTimeout {
+			t.Errorf("a pod %s ran on a context with error %v, deadline %v away (set %v); want a live one ending within %v",
+				c.kind, c.ctxErr, left, c.hasDeadline, gateFailTimeout)
+		}
+	}
+	return dels
+}
+
+// TestReleaseGate_FailTeardownIsBounded is S14's stalled teardown: the teardown after an error runs on a
+// context of its own that the caller's cancellation does not cut and gateFailTimeout bounds, measured at
+// the delete that observes it, and the whole call stays inside that bound.
 func TestReleaseGate_FailTeardownIsBounded(t *testing.T) {
 	r := newGateRelRig(t)
 	r.change(func(p *corev1.Pod) { p.Spec.NodeName = "node-1" }) // P5 fails, so the release tears down
-	var calls int
-	var deadline time.Time
-	hasDeadline, ctxErr := true, error(nil)
-	r.d.clientset = gateRelStall{Interface: r.d.clientset, seen: func(ctx context.Context) {
-		dl, ok := ctx.Deadline()
-		if calls == 0 || dl.Before(deadline) {
-			deadline = dl
-		}
-		hasDeadline = hasDeadline && ok
-		if err := ctx.Err(); err != nil {
-			ctxErr = err
-		}
-		calls++
-	}}
+	rec := r.record()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // the caller's deadline has passed
 
@@ -591,18 +662,144 @@ func TestReleaseGate_FailTeardownIsBounded(t *testing.T) {
 	if !gateRelNotReleased(err) {
 		t.Errorf("ReleaseGate = %v, want ErrGateNotReleased", err)
 	}
-	if calls == 0 {
-		t.Fatal("the teardown never reached a pod delete")
-	}
-	if ctxErr != nil {
-		t.Errorf("the teardown's context was cut by the caller's cancellation: %v", ctxErr)
-	}
-	if left := deadline.Sub(start); !hasDeadline || left <= 0 || left > gateFailTimeout {
-		t.Errorf("the teardown's deadline is %v away (set %v), want within %v", left, hasDeadline, gateFailTimeout)
+	gateRelCheckDeletes(t, rec, false)
+	if took := time.Since(start); took > gateFailTimeout {
+		t.Errorf("ReleaseGate took %v, want within %v", took, gateFailTimeout)
 	}
 	if gateEntry(r.d, r.spec.RunID) != r.e {
 		t.Error("the entry was removed by a teardown that failed")
 	}
+}
+
+// TestReleaseGate_PendingDeleteIsCut: a delete that never answers is cut by the teardown's own deadline,
+// not by the caller's cancellation, and the release returns when it passes. The bound is shortened.
+func TestReleaseGate_PendingDeleteIsCut(t *testing.T) {
+	prev := gateFailWithin
+	gateFailWithin = 300 * time.Millisecond
+	t.Cleanup(func() { gateFailWithin = prev })
+	r := newGateRelRig(t)
+	r.change(func(p *corev1.Pod) { p.Spec.NodeName = "node-1" })
+	rec := r.record()
+	rec.pending = true
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	start := time.Now()
+	err := r.d.ReleaseGate(ctx, r.rel)
+	took := time.Since(start)
+	if !gateRelNotReleased(err) {
+		t.Errorf("ReleaseGate = %v, want ErrGateNotReleased", err)
+	}
+	dels := rec.kinds(false, "delete", "delete-collection")
+	if len(dels) == 0 || dels[0].ctxErr != nil {
+		t.Fatalf("pod deletes %+v, want one on a live context", dels)
+	}
+	if took < 250*time.Millisecond || took > 10*time.Second {
+		t.Errorf("ReleaseGate took %v with a delete that never answers, want it cut at about %v", took, gateFailWithin)
+	}
+}
+
+// TestReleaseGate_LostAnswerSharesOneDeadline is the bound across the caller's deadline: a patch that
+// ends at the caller's deadline, the fresh read that settles it and the failure teardown all end by one
+// absolute time, the caller's deadline plus gateFailTimeout, even when the read is slow.
+func TestReleaseGate_LostAnswerSharesOneDeadline(t *testing.T) {
+	r := newGateRelRig(t)
+	rec := r.record()
+	rec.getDelay = 1500 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	r.g.set(func(g *gateFake) {
+		g.patchErr = context.DeadlineExceeded // the patch ends at the caller's deadline, not applied
+		g.beforePatch = func() { <-ctx.Done(); rec.patched() }
+	})
+
+	err := r.d.ReleaseGate(ctx, r.rel)
+	if err == nil || gateRelNotReleased(err) {
+		t.Fatalf("ReleaseGate = %v, want an unknown outcome", err)
+	}
+	reads := rec.kinds(true, "get")
+	if len(reads) == 0 || reads[0].ctxErr != nil {
+		t.Fatalf("reads after the patch %+v, want one on a live context", reads)
+	}
+	dels := gateRelCheckDeletes(t, rec, true)
+	for _, d := range dels {
+		if over := d.deadline.Sub(deadline) - gateFailTimeout; over > 200*time.Millisecond {
+			t.Errorf("a delete may run %v past the caller's deadline plus %v, want one shared deadline", over, gateFailTimeout)
+		}
+		if reads[0].deadline.After(d.deadline) {
+			t.Errorf("the settling read ends at %v, after the teardown's %v", reads[0].deadline, d.deadline)
+		}
+	}
+}
+
+// TestReleaseGate_OverlappingCalls: one call owns the release. An overlapping call answers an unknown
+// outcome, sends no patch and tears nothing down, whether the owner's patch applies or is unresolved.
+func TestReleaseGate_OverlappingCalls(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		script       func(g *gateFake)
+		wantOwnerNil bool
+		wantReleased bool
+		wantTorn     bool
+	}{
+		{"the first patch applies", func(*gateFake) {}, true, true, false},
+		{"the first patch is unresolved", func(g *gateFake) { g.patchErr = apierrors.NewInternalError(errors.New("etcd is down")) }, false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newGateRelRig(t)
+			var second error
+			r.g.set(func(g *gateFake) {
+				tc.script(g)
+				g.beforePatch = func() { second = r.d.ReleaseGate(context.Background(), r.rel) } // while the first patch is out
+			})
+			err := r.d.ReleaseGate(context.Background(), r.rel)
+			if (err == nil) != tc.wantOwnerNil || gateRelNotReleased(err) {
+				t.Errorf("the first ReleaseGate = %v, want nil %v and not ErrGateNotReleased", err, tc.wantOwnerNil)
+			}
+			if second == nil || gateRelNotReleased(second) {
+				t.Errorf("the overlapping ReleaseGate = %v, want an unknown outcome", second)
+			}
+			if n := r.patches(); n != 1 {
+				t.Errorf("%d patches sent, want 1", n)
+			}
+			if released, _, ending := r.flags(); released != tc.wantReleased || ending != tc.wantTorn {
+				t.Errorf("released = %v, ending = %v; want %v, %v", released, ending, tc.wantReleased, tc.wantTorn)
+			}
+			if tc.wantReleased && gatePodUID(t, r.cs, r.sb.Ref) != gateUID(1) {
+				t.Error("a call tore down the pod that was released")
+			}
+		})
+	}
+
+	t.Run("concurrent callers", func(t *testing.T) {
+		r := newGateRelRig(t)
+		const callers = 8
+		errs := make([]error, callers)
+		var wg sync.WaitGroup
+		for i := range errs {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				errs[i] = r.d.ReleaseGate(context.Background(), r.rel)
+			}()
+		}
+		wg.Wait()
+		nils := 0
+		for _, err := range errs {
+			if err == nil {
+				nils++
+			} else if gateRelNotReleased(err) {
+				t.Errorf("a call answered ErrGateNotReleased for a pod that was released: %v", err)
+			}
+		}
+		if nils != 1 || r.patches() != 1 {
+			t.Errorf("%d calls answered nil with %d patches, want one of each", nils, r.patches())
+		}
+		if released, _, ending := r.flags(); !released || ending || gatePodUID(t, r.cs, r.sb.Ref) != gateUID(1) {
+			t.Errorf("released = %v, ending = %v; want released and left standing", released, ending)
+		}
+	})
 }
 
 // await is AwaitGatedStart for the rig's pod, with no waiting callback.
@@ -840,4 +1037,83 @@ func TestAwaitGatedStart_DriveClaimsRechecked(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAwaitGatedStart_OverlappingAwaits: one await owns the entry. An overlapping await answers
+// ErrGateGone at once: it does not resume the clock, hand off or clean up, so the clock resumes once and
+// the owner's start is reported.
+func TestAwaitGatedStart_OverlappingAwaits(t *testing.T) {
+	t.Run("one waiter is blocked in its waits", func(t *testing.T) {
+		r := newGateRelRig(t)
+		r.release()
+		r.running()
+		const used, hold = 20 * time.Second, 10 * time.Minute
+		base := time.Now()
+		now := base.Add(used + hold)
+		r.e.clock.now = func() time.Time { return now }
+		r.e.clock.begin, r.e.pausedAt = base, base.Add(used)
+
+		var second error
+		var secondWhere *runner.SandboxWhere
+		var beginAtSecond, beginAfterSecond time.Time
+		r.onGet(1, func() error { // the owner's first wait is reading the pod
+			beginAtSecond = r.e.clock.begin
+			secondWhere, second = r.d.AwaitGatedStart(context.Background(), r.rel, nil)
+			beginAfterSecond = r.e.clock.begin
+			return nil
+		})
+		if _, err := r.await(); err != nil {
+			t.Fatalf("the owner's AwaitGatedStart = %v, want a start", err)
+		}
+		if !errors.Is(second, runner.ErrGateGone) || secondWhere != nil {
+			t.Errorf("the overlapping AwaitGatedStart = %v, %v; want ErrGateGone and no start", secondWhere, second)
+		}
+		if !beginAtSecond.Equal(beginAfterSecond) {
+			t.Error("the overlapping await moved the start clock")
+		}
+		if elapsed := r.e.clock.now().Sub(r.e.clock.begin); elapsed != used {
+			t.Errorf("elapsed on the start clock = %v, want %v: the clock resumed more than once", elapsed, used)
+		}
+		if gateEntry(r.d, r.spec.RunID) != nil {
+			t.Error("the entry stayed after the owner's start was reported")
+		}
+		if gatePodUID(t, r.cs, r.sb.Ref) != gateUID(1) {
+			t.Error("the overlapping await tore the started pod down")
+		}
+		if _, _, ending := r.flags(); ending {
+			t.Error("a teardown ran through the entry")
+		}
+	})
+
+	t.Run("concurrent callers", func(t *testing.T) {
+		r := newGateRelRig(t)
+		r.release()
+		r.running()
+		const callers = 8
+		errs := make([]error, callers)
+		var wg sync.WaitGroup
+		for i := range errs {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, errs[i] = r.await()
+			}()
+		}
+		wg.Wait()
+		starts := 0
+		for _, err := range errs {
+			switch {
+			case err == nil:
+				starts++
+			case !errors.Is(err, runner.ErrGateGone):
+				t.Errorf("an await answered %v, want a start or ErrGateGone", err)
+			}
+		}
+		if starts != 1 {
+			t.Errorf("%d awaits reported a start, want 1", starts)
+		}
+		if _, _, ending := r.flags(); ending || gatePodUID(t, r.cs, r.sb.Ref) != gateUID(1) || gateEntry(r.d, r.spec.RunID) != nil {
+			t.Error("the awaits tore the started pod down, or left its entry")
+		}
+	})
 }
