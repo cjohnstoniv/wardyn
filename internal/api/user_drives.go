@@ -79,6 +79,9 @@ func (s *Server) mountUserDriveRoutes(operatorOnly, securityOps chi.Router) {
 	operatorOnly.Delete("/drives/{id}", s.handleDeleteUserDrive)
 	securityOps.Post("/drives/grants", s.handleUpsertUserDriveGrant)
 	securityOps.Delete("/drives/grants/{id}", s.handleDeleteUserDriveGrant)
+	operatorOnly.Get("/drives/places", s.handleListDrivePlaces)
+	operatorOnly.Put("/drives/{id}/place", s.handlePutDrivePlace)
+	operatorOnly.Delete("/drives/{id}/place", s.handleDeleteDrivePlace)
 	securityOps.Post("/drives/preview", s.handlePreviewUserDrive)
 }
 
@@ -379,11 +382,14 @@ func (s *Server) decodeUserDriveRequest(w http.ResponseWriter, r *http.Request, 
 		AltHostRoot:  req.AltHostRoot,
 		AltRunnerID:  req.AltRunnerID,
 	}
-	if err := types.ValidateUserDrive(&d, s.cfg.RunnerTarget); err != nil {
+	if err := types.ValidateUserDrive(&d, s.driveWriteTarget(r.Context(), d.Backend)); err != nil {
 		return types.UserDrive{}, http.StatusBadRequest, "", "invalid drive: " + err.Error()
 	}
 	if code, msg := s.driveSecondPlaceRefusal(r.Context(), &d); msg != "" {
 		return types.UserDrive{}, code, "", msg
+	}
+	if code, reason, msg := s.drivePlaceEditRefusal(r.Context(), d); msg != "" {
+		return types.UserDrive{}, code, reason, msg
 	}
 	// The org switch and the deployment ceiling, in the same arm as the env
 	// host_root ceiling below and for the same reason — both are facts about the
@@ -457,6 +463,10 @@ func (s *Server) writeUserDrive(w http.ResponseWriter, r *http.Request, id uuid.
 		writeErrorReason(w, http.StatusConflict, reasonUserDriveAllocatedConflict, "somebody was allocated this drive while you were editing it, and this change "+
 			"re-homes them: their next run would mount a different object and the one holding their work would be left "+
 			"behind with nothing in Wardyn naming it. Nothing was written — send the same request again to see what moves.")
+		return
+	}
+	if errors.Is(err, store.ErrDriveKept) {
+		writeErrorReason(w, http.StatusUnprocessableEntity, reasonDrivePlaceRefused, drivePlaceEditMsg(d))
 		return
 	}
 	if errors.Is(err, store.ErrDriveSlugConflict) {

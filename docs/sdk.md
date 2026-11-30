@@ -994,6 +994,11 @@ to launch, and the same value when you retry that launch.
 - While sites are on, a run that names no pool goes to the default pool of the one site its homed drives are at. Its `runner_pool_selection` is then `site_default` (`client.RunnerPoolSelectedSite`), and it carries `site_id`.
 - The Go client has no site methods yet: call the routes over HTTP. See [Sites](operations/sites.md).
 
+## Drives kept on an organisation runner
+
+- A super admin keeps an admin drive on one organisation Kubernetes runner, in one of its runs namespaces: `PUT /drives/{id}/place` with `{"runner_id": "<id>", "runs_namespace": "<namespace>"}` answers `200` with `{"drive_id", "runner_id", "runs_namespace", "placed_at"}`. `DELETE` on the same path answers `204`, and `GET /drives/places` answers `{"places": [...]}`. There is no client method for them yet.
+- A run that attaches a kept drive goes to that runner, in that namespace, or is refused `drive_not_in_pool`; so is every new run with it while `features.org_runner_drives` is off, until its place is removed.
+
 ## Error handling
 
 Non-2xx responses are returned as `*client.APIError`:
@@ -1366,6 +1371,10 @@ start.
 | `org_sites_off` | `403` from a site write that adds (`POST /org-sites`, `PUT /org-sites/{id}`, `PUT /runner-pools/{id}/site`, `PUT /drives/{id}/site`) while `features.org_sites` is off. Taking a pool or a drive off a site, and deleting a site, still work. |
 | `org_site_not_found` | `404`: no such site. A write that names a deleted site gets it too; `GET /org-sites/{id}` answers a deleted site `200` with `state` `deleted`. |
 | `org_site_invalid` | `400`: a site name or storage note that breaks the site rules, such as a storage link with a user name, password, query or fragment. |
+| `org_runner_drives_off` | `403` from `PUT /drives/{id}/place` while `features.org_runner_drives` is off. `DELETE /drives/{id}/place` and `GET /drives/places` still work. |
+| `drive_place_invalid` | `400` from `PUT /drives/{id}/place`: the body is not a runner id and a runs namespace name. |
+| `drive_place_refused` | `422` from `PUT /drives/{id}/place`: the drive is not an organisation `k8s_pvc_static` drive without a second place, the runner is not a claimed organisation cluster runner, or the runner reports that it does not mount drives in that namespace. Also from a drive write that would change a kept drive's backend or add a second place. |
+| `drive_place_unavailable` | `500` when a drive's place cannot be read or written; `501` when this deployment cannot keep drives on runners. |
 | `org_site_name_taken` | `409`: a live site already has that name. |
 | `org_site_stale` | `409` on `PUT /org-sites/{id}`: the `revision` sent is not the site's. Read it again and retry. |
 | `org_site_in_use` | `409` on `DELETE /org-sites/{id}`: a pool or a drive is still at the site. |
