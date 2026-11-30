@@ -119,7 +119,7 @@ type RunnerView struct {
 	// one-runner read only; absent for none.
 	ParkedExits int `json:"parked_exits,omitempty"`
 	// Labels are the operator labels, written by a security operator: the only labels run.create, the run
-	// read, the audit export and placement rules read. AssertedLabels are what the runner proposed at
+	// read and the audit export read; no placement decision reads labels. AssertedLabels are what the runner proposed at
 	// registration (runner_asserted): shown, never trusted. LabelsSetBy and LabelsSetAt name the operator
 	// labels' last writer, on the administrators' routes only.
 	Labels         map[string]string `json:"labels,omitempty"`

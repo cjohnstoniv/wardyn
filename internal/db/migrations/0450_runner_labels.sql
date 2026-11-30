@@ -3,8 +3,8 @@
 
 -- A runner's labels, one row per runner and source (types.RunnerLabelSource):
 --   runner_asserted  what the runner proposed at registration; shown, never trusted
---   operator         what a security operator wrote; the only set run.create, the run read, the audit export
---                    and placement rules read
+--   operator         what a security operator wrote; the only set run.create, the run read and the audit
+--                    export read; no placement decision reads either set
 -- labels is a JSON object of Kubernetes-syntax labels, at most 16 (types.ValidateRunnerLabels checks the syntax;
 -- the size check here is a backstop). created_by is "runner:<id>" for runner_asserted, else the operator.
 -- A revoke leaves the rows (a revoke is an UPDATE of runners); a revoked runner takes no run, so they are inert.

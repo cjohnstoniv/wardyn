@@ -111,7 +111,7 @@ export interface RunnerView {
   relay_status?: RunnerRelayStatus;
   /** One-runner reads only: how many of its exit receipts the organisation parked (refused on every try, no longer retried); absent for none. */
   parked_exits?: number;
-  /** The operator labels a security operator confirmed: the only labels audit rows, the export and placement rules read. */
+  /** The operator labels a security operator confirmed: the only labels audit rows and the export read. */
   labels?: Record<string, string>;
   /** What the runner proposed at registration: shown, never trusted. */
   asserted_labels?: Record<string, string>;
