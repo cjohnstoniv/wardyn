@@ -96,10 +96,18 @@ got="$(keep "$tmp/pseudo3.err" <<<"k8s.io/utils,Unknown,Apache-2.0")"
 err_for k8s.io/utils v0.1.0-rc-be93311217bd > "$tmp/pseudo4.err"
 got="$(keep "$tmp/pseudo4.err" <<<"k8s.io/utils,Unknown,Apache-2.0")"
 [ "$got" = "k8s.io/utils,Unknown,Apache-2.0" ] || { echo "FAIL: a release tag ending in a commit-shaped part was taken for a pseudo-version; got: $got"; exit 1; }
-printf '| `k8s.io/vend` | MIT | https://github.com/x/vend/blob/aaaaaaaaaaaa/vendor/be93311217bd/LICENSE |\n' >> "$tmp/committed.md"
+printf '| `k8s.io/vend` | MIT | https://github.com/x/vend/blob/aaaaaaaaaaaa/vendor/blob/be93311217bd/LICENSE |\n' >> "$tmp/committed.md"
 err_for k8s.io/vend v0.0.0-20251102033043-be93311217bd > "$tmp/pseudo5.err"
 got="$(keep "$tmp/pseudo5.err" <<<"k8s.io/vend,Unknown,MIT")"
 [ "$got" = "k8s.io/vend,Unknown,MIT" ] || { echo "FAIL: a pseudo-version commit matched a path folder, not the URL revision; got: $got"; exit 1; }
+# A release tag that ends in a time and a commit is not a pseudo-version: it matches as the whole tag.
+printf '| `k8s.io/tagged` | MIT | https://github.com/x/tagged/blob/be93311217bd/LICENSE |\n| `k8s.io/tagged2` | MIT | https://github.com/x/tagged2/blob/v1.2.3-rc.20260626114624-be93311217bd/LICENSE |\n' >> "$tmp/committed.md"
+err_for k8s.io/tagged v1.2.3-rc.20260626114624-be93311217bd > "$tmp/tag1.err"
+got="$(keep "$tmp/tag1.err" <<<"k8s.io/tagged,Unknown,MIT")"
+[ "$got" = "k8s.io/tagged,Unknown,MIT" ] || { echo "FAIL: a release tag ending in a time and commit kept a commit URL; got: $got"; exit 1; }
+err_for k8s.io/tagged2 v1.2.3-rc.20260626114624-be93311217bd > "$tmp/tag2.err"
+got="$(keep "$tmp/tag2.err" <<<"k8s.io/tagged2,Unknown,MIT")"
+[ "$got" = "k8s.io/tagged2,https://github.com/x/tagged2/blob/v1.2.3-rc.20260626114624-be93311217bd/LICENSE,MIT" ] || { echo "FAIL: a release tag ending in a time and commit did not keep its tag URL; got: $got"; exit 1; }
 # The darwin dedupe keys an Unknown URL by module: a darwin-only module survives next to a first-pass Unknown.
 mkdir "$tmp/d1"
 printf '%s\n' "gopkg.in/inf.v0,Unknown,BSD-3-Clause" > "$tmp/d1/go.csv"
