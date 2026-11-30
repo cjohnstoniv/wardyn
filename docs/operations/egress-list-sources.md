@@ -4,6 +4,7 @@
 
 - A list source keeps one unit's or the boundary's `allowed_domains` or `denied_domains` from a file you already maintain, and refreshes it on an interval.
 - A field a source keeps is read-only everywhere else. Units below it still narrow it as before.
+- The database refuses every other write to that field too, including one from a replica of an older release during a rolling upgrade or after a rollback. Before a rollback, read [Rolling back](#rolling-back).
 - The routes are under `/api/v1/governance/list-sources` ([docs/sdk.md](../sdk.md)); the audit rows are the `governance.list_source.*` and `governance.list_source_credential.*` actions in [docs/AUDIT-ACTIONS.md](../AUDIT-ACTIONS.md).
 
 ## The file
@@ -73,3 +74,14 @@ To move the source to another location, stage a token for the new location and n
 - The console's `egress_list_sources` setup row shows each failing source with its class.
 - `wardyn_egress_list_sources_failing` counts them; [monitoring.md](monitoring.md) has the alert rule to configure.
 - One `governance.list_source.refresh` row is written on entering failure and one on recovery, and both reach every configured audit sink.
+
+## Rolling back
+
+- A release without list sources cannot unbind a field, and the database keeps the field read-only to it.
+- Rolled back with a binding left in place? The older release's edits to that field fail, and nothing refreshes it. Upgrade again, remove the bindings, then roll back.
+
+To roll back:
+
+1. While this release still serves, remove every binding: write each source with no bindings, or delete it. Each field keeps its last list and becomes editable by hand.
+2. Check that `GET /api/v1/governance/list-sources` shows no bindings.
+3. Roll back.

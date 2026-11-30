@@ -591,8 +591,12 @@ func checkListFence(st listState, f *listFence) error {
 	return nil
 }
 
-// writeListPlan runs the planned writes and the prepared inserts, under the locks commitListPlan took.
+// writeListPlan runs the planned writes and the prepared inserts, under the locks commitListPlan took. It first
+// marks the transaction as the list's, which the database's bound-knob guard lets change a knob a source keeps.
 func (s *Server) writeListPlan(ctx context.Context, q store.Querier, p *listPlan, by string) error {
+	if err := store.MarkListWriteQ(ctx, q); err != nil {
+		return err
+	}
 	for _, b := range p.unbinds {
 		if _, err := store.ClearListStampQ(ctx, q, b.ListTarget, b.Knob, p.sourceID); err != nil {
 			return err

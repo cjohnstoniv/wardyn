@@ -415,6 +415,16 @@ func ClearListStampQ(ctx context.Context, q Querier, t types.ListTarget, knob st
 	return tag.RowsAffected() > 0, nil
 }
 
+// MarkListWriteQ marks q's transaction as a list source's commit, the one writer the database lets change a knob
+// a source keeps (the bound-knob trigger of migration 0450_egress_list_source_writes). The mark is
+// transaction-local, so it ends with q's transaction; q must be a pgx.Tx.
+func MarkListWriteQ(ctx context.Context, q Querier) error {
+	if _, err := q.Exec(ctx, `SELECT set_config('wardyn.list_write', 'on', true)`); err != nil {
+		return fmt.Errorf("store: mark the list write: %w", err)
+	}
+	return nil
+}
+
 // unmarshalListStamps reads a stored list_stamps column; an empty object reads as nil.
 func unmarshalListStamps(raw []byte) (types.ListStamps, error) {
 	if len(raw) == 0 {
