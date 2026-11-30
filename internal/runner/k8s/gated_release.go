@@ -104,27 +104,52 @@ type gateClaim struct {
 // the second answers at once and leaves the outcome, and any teardown, to the owner.
 var gateClaims sync.Map // gateClaim -> struct{}
 
-// claimGate takes the run's entry e for op; ok is false when another op of that kind owns it, or when e
-// is no longer the run's stored entry: a start was reported or a teardown completed after the caller
-// loaded it, and its owner has gone.
-func (d *Driver) claimGate(runID uuid.UUID, e *heldPod, op string) (done func(), ok bool) {
+// errGateBusy is the answer of a call that finds another call of its kind owning the held pod's entry: the
+// pod is intact, and the owner learns the outcome. It is not ErrGateGone, which says the pod is gone.
+var errGateBusy = errors.New("another call for this held sandbox is in progress")
+
+// gateClaimState is what claimGate found.
+type gateClaimState int
+
+const (
+	gateClaimed gateClaimState = iota // the caller owns the entry
+	gateBusy                          // another call of the kind owns an entry that is still stored
+	gateRemoved                       // e is no longer the run's stored entry: a start was reported or a teardown completed
+)
+
+// claimGate takes the run's entry e for op.
+func (d *Driver) claimGate(runID uuid.UUID, e *heldPod, op string) (done func(), state gateClaimState) {
+	if cur, _ := d.gates.Load(runID); cur != e {
+		return nil, gateRemoved
+	}
 	k := gateClaim{e, op}
 	if _, loaded := gateClaims.LoadOrStore(k, struct{}{}); loaded {
-		return nil, false
+		return nil, gateBusy
 	}
-	if cur, _ := d.gates.Load(runID); cur != e {
+	if cur, _ := d.gates.Load(runID); cur != e { // removed after the first look, by an owner that has since gone
 		gateClaims.Delete(k)
-		return nil, false
+		return nil, gateRemoved
 	}
-	return func() { gateClaims.Delete(k) }, true
+	return func() { gateClaims.Delete(k) }, gateClaimed
+}
+
+// gateLimit is the time a failure teardown, and the read that settles a lost answer, must end by: the
+// allowance after the failure is seen, or after the caller's deadline when that has already passed. The
+// cleanup context built on it is not the caller's, so the caller's cancellation does not cut it.
+func gateLimit(ctx context.Context) time.Time {
+	from := time.Now()
+	if dl, ok := ctx.Deadline(); ok && dl.Before(from) {
+		from = dl
+	}
+	return from.Add(gateFailWithin)
 }
 
 // failHeld tears the held run down through its entry after a failure of its release or start, and
 // returns err. The teardown ends by limit, which the caller's cancellation does not cut; a zero limit is
-// gateFailWithin from now. It leaves the entry stored: only a teardown that completed removes it.
+// gateLimit(ctx). It leaves the entry stored: only a teardown that completed removes it.
 func (d *Driver) failHeld(ctx context.Context, runID uuid.UUID, e *heldPod, err error, limit time.Time) error {
 	if limit.IsZero() {
-		limit = time.Now().Add(gateFailWithin)
+		limit = gateLimit(ctx)
 	}
 	fctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), limit)
 	defer cancel()
@@ -143,16 +168,22 @@ func notReleased(format string, args ...any) error {
 
 // ReleaseGate removes the held pod's gate, once, if it is still the pod this process created and held.
 // The answer follows runner.GateReleaser: ErrGateNotReleased only when no patch of this process can have
-// applied; every error after the entry is found has torn the sandbox down first. One call owns the entry
-// for the whole release; an overlapping call answers an unknown outcome and leaves everything to it.
+// applied. One call owns the entry for the whole release; an overlapping call answers an unknown outcome
+// and leaves everything to it, tearing nothing down. The owner attempts a teardown of the sandbox before
+// it returns an error that follows the entry's discovery, on a bound of its own; that teardown can fail
+// (the error is logged, and the entry stays for the next stop), and it is not attempted at all when the
+// call found no entry or another call owns it.
 func (d *Driver) ReleaseGate(ctx context.Context, rel runner.GateRelease) error {
 	runID, e := d.heldEntry(rel)
 	if e == nil {
 		return fmt.Errorf("k8s: release gate: no sandbox held under %q with this pod UID is recorded here", rel.Ref)
 	}
-	done, ok := d.claimGate(runID, e, "release")
-	if !ok {
-		return fmt.Errorf("k8s: release gate: another release of %q is in progress, or its pod is no longer held here; the owner learns the outcome", rel.Ref)
+	done, state := d.claimGate(runID, e, "release")
+	switch state {
+	case gateBusy:
+		return fmt.Errorf("k8s: release gate: %q: %w; its owner learns the outcome", rel.Ref, errGateBusy)
+	case gateRemoved:
+		return fmt.Errorf("k8s: release gate: the sandbox held under %q is no longer held here", rel.Ref)
 	}
 	defer done()
 	e.mu.Lock()
@@ -227,7 +258,7 @@ func (d *Driver) releaseAttempt(ctx context.Context, runID uuid.UUID, e *heldPod
 	}
 	e.patchUnknown = true
 	e.mu.Unlock()
-	*limit = time.Now().Add(gateFailWithin)
+	*limit = gateLimit(ctx)
 	return false, d.releaseOutcome(ctx, e, rel, perr, *limit)
 }
 
@@ -258,8 +289,9 @@ func gateEarlier(a, b time.Time) time.Time {
 
 // AwaitGatedStart waits for the released pod's containers to run, then reports where it runs and hands the
 // run to the ordinary teardown. It answers ErrGateGone, tearing nothing down, when no entry shows this
-// process released that pod, or when another await of it owns the entry; every other error tears the
-// sandbox down first. One call owns the entry from before it touches the start clock until it returns,
+// process released that pod or the entry has been removed; a call that finds another await owning the
+// intact entry answers errGateBusy, also tearing nothing down, and leaves the start to the owner. Every
+// other error tears the sandbox down first, and that teardown can fail. One call owns the entry from before it touches the start clock until it returns,
 // so the clock resumes once and only the owner hands off or cleans up. A teardown may still run at any
 // time: it meets the owner at the entry's mutex.
 func (d *Driver) AwaitGatedStart(ctx context.Context, rel runner.GateRelease, onWaiting func(detail string)) (*runner.SandboxWhere, error) {
@@ -267,9 +299,12 @@ func (d *Driver) AwaitGatedStart(ctx context.Context, rel runner.GateRelease, on
 	if e == nil {
 		return nil, fmt.Errorf("%w: no sandbox held under %q with this pod UID is recorded here", runner.ErrGateGone, rel.Ref)
 	}
-	done, ok := d.claimGate(runID, e, "await")
-	if !ok {
-		return nil, fmt.Errorf("%w: another wait for %q is in progress, or its pod is no longer held here", runner.ErrGateGone, rel.Ref)
+	done, state := d.claimGate(runID, e, "await")
+	switch state {
+	case gateBusy: // the pod is intact and the owner learns the start: not "gone"
+		return nil, fmt.Errorf("k8s: await gated start: %q: %w", rel.Ref, errGateBusy)
+	case gateRemoved:
+		return nil, fmt.Errorf("%w: the sandbox held under %q is no longer held here", runner.ErrGateGone, rel.Ref)
 	}
 	defer done()
 	e.mu.Lock()

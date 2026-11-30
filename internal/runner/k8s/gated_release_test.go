@@ -757,8 +757,8 @@ func TestReleaseGate_OverlappingCalls(t *testing.T) {
 			if (err == nil) != tc.wantOwnerNil || gateRelNotReleased(err) {
 				t.Errorf("the first ReleaseGate = %v, want nil %v and not ErrGateNotReleased", err, tc.wantOwnerNil)
 			}
-			if second == nil || gateRelNotReleased(second) {
-				t.Errorf("the overlapping ReleaseGate = %v, want an unknown outcome", second)
+			if !errors.Is(second, errGateBusy) || gateRelNotReleased(second) {
+				t.Errorf("the overlapping ReleaseGate = %v, want the in-progress error, an unknown outcome", second)
 			}
 			if n := r.patches(); n != 1 {
 				t.Errorf("%d patches sent, want 1", n)
@@ -1039,8 +1039,9 @@ func TestAwaitGatedStart_DriveClaimsRechecked(t *testing.T) {
 	}
 }
 
-// TestAwaitGatedStart_OverlappingAwaits: one await owns the entry. An overlapping await answers
-// ErrGateGone at once: it does not resume the clock, hand off or clean up, so the clock resumes once and
+// TestAwaitGatedStart_OverlappingAwaits: one await owns the entry. An overlapping await answers the
+// in-progress error at once, not ErrGateGone, which is for a pod that is gone (answered once the entry is
+// removed): it does not resume the clock, hand off or clean up, so the clock resumes once and
 // the owner's start is reported.
 func TestAwaitGatedStart_OverlappingAwaits(t *testing.T) {
 	t.Run("one waiter is blocked in its waits", func(t *testing.T) {
@@ -1065,8 +1066,8 @@ func TestAwaitGatedStart_OverlappingAwaits(t *testing.T) {
 		if _, err := r.await(); err != nil {
 			t.Fatalf("the owner's AwaitGatedStart = %v, want a start", err)
 		}
-		if !errors.Is(second, runner.ErrGateGone) || secondWhere != nil {
-			t.Errorf("the overlapping AwaitGatedStart = %v, %v; want ErrGateGone and no start", secondWhere, second)
+		if !errors.Is(second, errGateBusy) || errors.Is(second, runner.ErrGateGone) || secondWhere != nil {
+			t.Errorf("the overlapping AwaitGatedStart = %v, %v; want the in-progress error, not ErrGateGone, and no start", secondWhere, second)
 		}
 		if !beginAtSecond.Equal(beginAfterSecond) {
 			t.Error("the overlapping await moved the start clock")
@@ -1082,6 +1083,21 @@ func TestAwaitGatedStart_OverlappingAwaits(t *testing.T) {
 		}
 		if _, _, ending := r.flags(); ending {
 			t.Error("a teardown ran through the entry")
+		}
+	})
+
+	t.Run("after the start was reported", func(t *testing.T) {
+		r := newGateRelRig(t)
+		r.release()
+		r.running()
+		if _, err := r.await(); err != nil {
+			t.Fatalf("AwaitGatedStart = %v, want a start", err)
+		}
+		if _, err := r.await(); !errors.Is(err, runner.ErrGateGone) || errors.Is(err, errGateBusy) {
+			t.Errorf("a second AwaitGatedStart after the handoff = %v, want ErrGateGone", err)
+		}
+		if gatePodUID(t, r.cs, r.sb.Ref) != gateUID(1) {
+			t.Error("the second await tore the started pod down")
 		}
 	})
 
@@ -1105,8 +1121,8 @@ func TestAwaitGatedStart_OverlappingAwaits(t *testing.T) {
 			switch {
 			case err == nil:
 				starts++
-			case !errors.Is(err, runner.ErrGateGone):
-				t.Errorf("an await answered %v, want a start or ErrGateGone", err)
+			case !errors.Is(err, runner.ErrGateGone) && !errors.Is(err, errGateBusy):
+				t.Errorf("an await answered %v, want a start, the in-progress error or ErrGateGone", err)
 			}
 		}
 		if starts != 1 {
@@ -1116,4 +1132,50 @@ func TestAwaitGatedStart_OverlappingAwaits(t *testing.T) {
 			t.Error("the awaits tore the started pod down, or left its entry")
 		}
 	})
+}
+
+// TestReleaseGate_OverdueDeadlineBoundsCleanup: when the caller's deadline has already passed by the time a
+// failure is seen, the read that settles a lost answer and the failure teardown both end by that deadline
+// plus the allowance, not by the allowance from the time of the failure. The teardown's context is still
+// its own: live, and not cut by the caller's cancellation.
+func TestReleaseGate_OverdueDeadlineBoundsCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		script func(r *gateRelRig, rec *gateRelRecorder)
+	}{
+		{"a field of the pod is wrong", func(r *gateRelRig, _ *gateRelRecorder) {
+			r.change(func(p *corev1.Pod) { p.Spec.NodeName = "node-1" })
+		}},
+		{"the patch's answer is lost", func(r *gateRelRig, rec *gateRelRecorder) {
+			r.g.set(func(g *gateFake) {
+				g.patchErr = context.DeadlineExceeded
+				g.beforePatch = rec.patched
+			})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newGateRelRig(t)
+			rec := r.record()
+			tc.script(r, rec)
+			overdue := time.Now().Add(-10 * time.Second)
+			ctx, cancel := context.WithDeadline(context.Background(), overdue)
+			defer cancel()
+
+			if err := r.d.ReleaseGate(ctx, r.rel); err == nil {
+				t.Fatal("ReleaseGate = nil, want an error")
+			}
+			wantLimit := overdue.Add(gateFailTimeout)
+			dels := gateRelCheckDeletes(t, rec, tc.name != "a field of the pod is wrong")
+			for _, d := range dels {
+				if !d.deadline.Equal(wantLimit) {
+					t.Errorf("a pod %s ends at %v, want the overdue deadline plus %v = %v", d.kind, d.deadline, gateFailTimeout, wantLimit)
+				}
+			}
+			for _, rd := range rec.kinds(true, "get") {
+				if rd.deadline.After(wantLimit) {
+					t.Errorf("a read ends at %v, after %v", rd.deadline, wantLimit)
+				}
+			}
+		})
+	}
 }
