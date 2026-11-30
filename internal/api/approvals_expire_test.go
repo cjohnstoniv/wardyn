@@ -4,7 +4,10 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -221,5 +224,84 @@ func TestInternalApprovalTellsTheSandboxAboutAHandBack(t *testing.T) {
 	h.approvals.byID[id] = ap
 	if row := read("handed back"); row.State != "APPROVED" || row.HandedBackAt == nil || !row.HandedBackAt.Equal(back) {
 		t.Errorf("handed back = %+v, want APPROVED with handed_back_at %s (the command returns)", row, back)
+	}
+}
+
+// TestHandleInternalExpireApproval_PolicyGate: the expire door runs the poll's gate and subject steps before the
+// row moves and again before its state is answered. A caller the poll would not serve, such as a proxy outgoing
+// after a revive, gets the poll's answer and no row state, so a row approved under the older generation is never
+// answered APPROVED to it; a current caller is answered as before.
+func TestHandleInternalExpireApproval_PolicyGate(t *testing.T) {
+	current := types.ApprovalPolicyStamp{Generation: 2, Digest: "d2"}
+	unknown := fmt.Errorf("store: %w", types.ErrApprovalPolicyUnknown)
+	for _, tc := range []struct {
+		name       string
+		kind       types.ApprovalKind
+		state      types.ApprovalState
+		caller     types.ApprovalPolicyStamp
+		gateErr    error
+		failSecond bool // the gate passes before the expire and fails after it (a revive in between)
+		wantCode   int
+		wantState  types.ApprovalState // the answered state on 200, else the row's state after the call
+		wantStamps int32
+		wantMoved  int
+	}{
+		{name: "approved under the older generation, caller fails the gate", kind: types.ApprovalToolCall, state: types.ApprovalApproved,
+			gateErr: unknown, wantCode: 503, wantState: types.ApprovalApproved, wantStamps: 1},
+		{name: "pending, caller fails the gate: left to the sweep", kind: types.ApprovalToolCall, state: types.ApprovalPending,
+			gateErr: unknown, wantCode: 503, wantState: types.ApprovalPending, wantStamps: 1},
+		{name: "the gate's other errors are 500", kind: types.ApprovalToolCall, state: types.ApprovalApproved,
+			gateErr: errors.New("database down"), wantCode: 500, wantState: types.ApprovalApproved, wantStamps: 1},
+		{name: "another subject's row is not found", kind: types.ApprovalToolCall, state: types.ApprovalApproved,
+			caller: types.ApprovalPolicyStamp{Digest: "m1", MCPServer: "files"}, wantCode: 404, wantState: types.ApprovalApproved, wantStamps: 1},
+		{name: "the gate fails between the expire and the answer", kind: types.ApprovalToolCall, state: types.ApprovalPending,
+			caller: current, failSecond: true, wantCode: 503, wantState: types.ApprovalExpired, wantStamps: 2, wantMoved: 1},
+		{name: "a current caller's approved row is honoured", kind: types.ApprovalToolCall, state: types.ApprovalApproved,
+			caller: current, wantCode: 200, wantState: types.ApprovalApproved, wantStamps: 2},
+		{name: "a current caller's pending row expires", kind: types.ApprovalToolCall, state: types.ApprovalPending,
+			caller: current, wantCode: 200, wantState: types.ApprovalExpired, wantStamps: 2, wantMoved: 1},
+		{name: "a take over is exempt from the gate", kind: types.ApprovalHumanTakeover, state: types.ApprovalPending,
+			gateErr: unknown, wantCode: 200, wantState: types.ApprovalExpired, wantMoved: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, svc := policyStampHarness(t)
+			runID := uuid.New()
+			tok := h.mintRunToken(t, runID)
+			id := uuid.New()
+			h.approvals.byID[id] = types.ApprovalRequest{ID: id, RunID: runID, Kind: tc.kind, State: tc.state,
+				RequestedScope: json.RawMessage(`{}`), RequestedAt: time.Now().UTC(), PolicyGeneration: 1, PolicyDigest: "d1"}
+			svc.stamp = func(context.Context, uuid.UUID, types.ApprovalKind) (types.ApprovalPolicyStamp, error) {
+				if tc.failSecond && svc.stampCalls.Load() > 1 {
+					return types.ApprovalPolicyStamp{}, unknown
+				}
+				return tc.caller, tc.gateErr
+			}
+			w := do(t, h.srv, http.MethodPost, "/api/v1/internal/approvals/"+id.String()+"/expire", tok, "")
+			if w.Code != tc.wantCode {
+				t.Fatalf("expire: %d %s; want %d", w.Code, w.Body.String(), tc.wantCode)
+			}
+			switch tc.wantCode {
+			case http.StatusOK:
+				if got := decodeState(t, w.Body.Bytes()); got != tc.wantState {
+					t.Fatalf("answered state = %s, want %s", got, tc.wantState)
+				}
+			default:
+				if strings.Contains(w.Body.String(), `"state"`) || strings.Contains(w.Body.String(), string(types.ApprovalApproved)) {
+					t.Fatalf("a refused expire carries row state: %s", w.Body.String())
+				}
+				if got := h.approvals.byID[id].State; got != tc.wantState {
+					t.Fatalf("row state after the refusal = %s, want %s", got, tc.wantState)
+				}
+			}
+			if tc.wantCode == http.StatusServiceUnavailable && policyStampReason(t, w) != reasonApprovalPolicyUnknown {
+				t.Errorf("503 reason = %q, want %s", policyStampReason(t, w), reasonApprovalPolicyUnknown)
+			}
+			if n := svc.stampCalls.Load(); n != tc.wantStamps {
+				t.Errorf("gate reads = %d, want %d", n, tc.wantStamps)
+			}
+			if n := len(h.approvals.expiredCalls()); n != tc.wantMoved {
+				t.Errorf("rows moved = %d, want %d", n, tc.wantMoved)
+			}
+		})
 	}
 }
