@@ -253,7 +253,7 @@ func (s *Server) handlePreviewUserDrive(w http.ResponseWriter, r *http.Request) 
 	// driveBindFailure.body() is the one spelling both audiences write — because
 	// an admin checking why a member cannot mount a drive must read the sentence
 	// that member reads.
-	if !resolved.Paused {
+	if !resolved.Paused && !s.drivePlacedForPreview(r.Context(), resolved.Drive) {
 		if f := s.driveBindFailureHere(r.Context(), *resolved, drivePlace{}); f != nil {
 			// #656: the same reason the real enforcement door would send
 			// (refuseDrive) — this IS that door's verdict, just written by the
