@@ -107,6 +107,8 @@ func TestMintSSHKey_FailsClosed(t *testing.T) {
 	secrets.m["bedrock-api-key"] = []byte("bedrock-bearer-token-value")
 	const cliSignIn = cliSecretPrefix + "6f0c1d2e-0000-4000-8000-0000000c0a05-sso"
 	secrets.m[cliSignIn] = []byte(`{"access_token":"planted","refresh_token":"planted"}`)
+	const listCred = listCredSecretPrefix + "3c9b1f0e-0000-4000-8000-0000000e1c01"
+	secrets.m[listCred] = []byte(`{"token":"planted-list-token"}`)
 
 	cases := []struct {
 		name string
@@ -131,6 +133,8 @@ func TestMintSSHKey_FailsClosed(t *testing.T) {
 		{"reserved-github-app-key-as-known-hosts", sshKeySpec("github.com", "real-key", "", "github-app-key")},
 		{"reserved-cli-sign-in-as-keyref", sshKeySpec("github.com", cliSignIn, "", "")},
 		{"reserved-cli-sign-in-as-known-hosts", sshKeySpec("github.com", "real-key", "", cliSignIn)},
+		{"reserved-list-credential-as-keyref", sshKeySpec("github.com", listCred, "", "")},
+		{"reserved-list-credential-as-known-hosts", sshKeySpec("github.com", "real-key", "", listCred)},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

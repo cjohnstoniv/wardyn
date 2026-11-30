@@ -19,6 +19,7 @@ const (
 	ClassFetchStatus         = "fetch_status"
 	ClassFetchTooLarge       = "fetch_too_large"
 	ClassFetchFailed         = "fetch_failed"
+	ClassFetchProxyRefused   = "fetch_proxy_refused"
 
 	ClassGitHubRefused       = "github_refused"
 	ClassGitHubNotConfigured = "github_not_configured"
