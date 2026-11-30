@@ -449,7 +449,8 @@ func stalePrefix(ctx context.Context, q Querier, grantID, runID uuid.UUID, spec 
 // closed, so a stopper that arrived since (a newer current row, or an older row turned current) keeps everything
 // behind it as it was. A stale row now in that prefix with no prepared event is errCancelUnprepared, before anything is
 // closed. It answers the rows it ended (newest first) and whether more stale rows remain behind them. The subject rule
-// is the single close's own: the raiser's MCP key, or an unstamped row; rows it leaves open are met by the passes that follow.
+// is the single close's own: the raiser's MCP key, or an unstamped row. If any row of the prefix is not ended (lost to
+// another writer, or another subject's) nothing past it may be: that is errCloseMoved, and the transaction rolls back.
 func closeStaleHistory(ctx context.Context, tx Tx, grantID, runID uuid.UUID, spec types.GrantSpec, mcp string, h *staleHistory) ([]types.ApprovalRequest, bool, error) {
 	if len(h.rows) == 0 {
 		return nil, false, nil
@@ -469,14 +470,20 @@ func closeStaleHistory(ctx context.Context, tx Tx, grantID, runID uuid.UUID, spe
 	if err := tx.QueryRow(ctx, closeStaleCredentialHistory, grantID, mcp, ids).Scan(&got); err != nil {
 		return nil, false, fmt.Errorf("broker: close the stale approvals: %w", err)
 	}
-	var ended []types.ApprovalRequest
+	// Every row of the prefix must have been ended. A row the statement skipped (another writer moved it first, or it is
+	// another subject's) is a stopper no later than itself, and rows behind it must not be ended past it: nothing is
+	// committed, and the one retry reads the history afresh.
 	for _, ap := range rows {
-		if slices.Contains(got, ap.ID.String()) {
-			ended = append(ended, ap)
+		if !slices.Contains(got, ap.ID.String()) {
+			return nil, false, errCloseMoved
 		}
 	}
-	return ended, more, nil
+	return rows, more, nil
 }
+
+// errCloseMoved ends a close in which a row of the prefix was not ended as read: its writer won, or its subject is not the
+// raiser's. It is errCancelUnprepared, so the transaction rolls back and MintForGrant reads again once.
+var errCloseMoved = fmt.Errorf("broker: a stale approval moved before the close reached it: %w", errCancelUnprepared)
 
 // errCancelUnprepared ends a close whose approval.cancel rows were not all prepared for what the transaction found: a
 // row it closed has no prepared event, or the run's policy stamp is no longer the one they were prepared under.

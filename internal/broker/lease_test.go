@@ -916,6 +916,65 @@ func TestLease_StaleRowsAheadOfAStopperEndAndTheStopperIsHonoured(t *testing.T) 
 	}
 }
 
+// TestLease_CandidateLostToAnotherWriterEndsNothingPastIt: the close is one statement, and each row it names is judged on
+// its own, so a row that went terminal (or is another subject's) between the re-read and the statement is skipped
+// while the older rows behind it would still end. A close that did not end every row of the prefix commits nothing: it
+// is rolled back and the history is read afresh, once; the older lease is only ended where no newer row outranks it.
+func TestLease_CandidateLostToAnotherWriterEndsNothingPastIt(t *testing.T) {
+	runEnded := func(db *fakeDB, id uuid.UUID) func() {
+		return func() {
+			a := db.approvals[id]
+			a.state, a.decidedBy, a.reason = types.ApprovalCancelled, "system", "run_killed"
+		}
+	}
+	untouchedOlder := func(t *testing.T, db *fakeDB, sink *recordingSink, lease *fakeApproval, wantCancels int) {
+		t.Helper()
+		sent, _ := sink.snapshot()
+		if lease.state != types.ApprovalApproved || len(db.auditEvents("approval.cancel")) != wantCancels || len(sent) != wantCancels || db.openTx != 0 {
+			t.Fatalf("the older lease is %s, %d cancel rows stored, %d sent, %d open; want it APPROVED, %d of each and none open",
+				lease.state, len(db.auditEvents("approval.cancel")), len(sent), db.openTx, wantCancels)
+		}
+	}
+	t.Run("the top candidate turns terminal", func(t *testing.T) {
+		b, db, _, sink, ctx, runID, gid := cancelLeaseFixture(t, false)
+		oldest := seededLease(t, db)
+		ids := seedStaleHistory(db, oldest, 1, false)
+		db.beforeClose = runEnded(db, ids[0])
+		_, err := b.MintForGrant(ctx, callerFor(runID), gid)
+		if got, _ := resultOf(t, err); got != "denied" {
+			t.Fatalf("MintForGrant = %v, want the run-end refusal that won", err)
+		}
+		untouchedOlder(t, db, sink, oldest, 0)
+	})
+	t.Run("a candidate in the middle turns terminal", func(t *testing.T) {
+		b, db, _, sink, ctx, runID, gid := cancelLeaseFixture(t, false)
+		oldest := seededLease(t, db)
+		middle := seedApproval(db, runID, gid, oldest.scope, types.ApprovalPending)
+		newest := seedApproval(db, runID, gid, oldest.scope, types.ApprovalApproved)
+		db.approvals[newest].decScope = types.ScopeRun
+		db.beforeClose = runEnded(db, middle)
+		_, err := b.MintForGrant(ctx, callerFor(runID), gid)
+		if got, _ := resultOf(t, err); got != "denied" {
+			t.Fatalf("MintForGrant = %v, want the run-end refusal that won", err)
+		}
+		untouchedOlder(t, db, sink, oldest, 1)
+		if st := db.approvals[newest].state; st != types.ApprovalCancelled || decodedData(t, db.auditEvents("approval.cancel")[0].Data)["approval_id"] != newest.String() {
+			t.Fatalf("the newest lease is %s; want it the one row ended, with its cancel row", st)
+		}
+	})
+	t.Run("a candidate of another subject is not passed", func(t *testing.T) {
+		b, db, _, sink, ctx, runID, gid := cancelLeaseFixture(t, false)
+		oldest := seededLease(t, db)
+		other := seedApproval(db, runID, gid, oldest.scope, types.ApprovalPending)
+		db.approvals[other].policyGen, db.approvals[other].policyDigest, db.approvals[other].policyMCP = 0, "mcp-d0", "other"
+		_, err := b.MintForGrant(ctx, callerFor(runID), gid)
+		if got, _ := resultOf(t, err); got != "unknown" || db.approvals[other].state != types.ApprovalPending {
+			t.Fatalf("MintForGrant = %v, other subject's row %s; want ErrApprovalPolicyUnknown and the row open", err, db.approvals[other].state)
+		}
+		untouchedOlder(t, db, sink, oldest, 0)
+	})
+}
+
 // TestLease_StopperAfterPreparationKeepsTheOlderRows: after the cancel rows are prepared, a stopper outranks the rows
 // the close would end. A newer current PENDING row arrives, so the older stale lease stays as it was with no cancel row
 // written; and an older row in the middle of a prepared prefix turns current, so only the rows ahead of it end.
