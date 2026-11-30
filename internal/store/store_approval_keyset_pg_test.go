@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -26,12 +27,16 @@ func TestPG_ListApprovalsKeysetByRun(t *testing.T) {
 	run := persistRun(t, ctx, pool, newRun(types.RunRunning))
 	other := persistRun(t, ctx, pool, newRun(types.RunRunning))
 	base := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Hour)
+	raise := map[uuid.UUID]context.Context{
+		run.ID:   approvaltest.RaiseCtx(ctx, t, pool, run.ID),
+		other.ID: approvaltest.RaiseCtx(ctx, t, pool, other.ID),
+	}
 
 	n := 0
 	seed := func(runID uuid.UUID, kind types.ApprovalKind, at time.Time) uuid.UUID {
 		t.Helper()
 		n++ // a distinct scope each time: an identical pending request is refused as a duplicate
-		ap, err := pg.CreateApproval(ctx, types.ApprovalRequest{
+		ap, err := pg.CreateApproval(raise[runID], types.ApprovalRequest{
 			ID: uuid.New(), RunID: runID, Kind: kind, RequestedScope: []byte(fmt.Sprintf(`{"n":%d}`, n)),
 			State: types.ApprovalPending, RequestedAt: at,
 		})

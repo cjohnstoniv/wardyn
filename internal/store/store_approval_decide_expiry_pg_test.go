@@ -15,6 +15,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/approval"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -30,12 +31,13 @@ func TestPG_DecideApprovalRefusesAPastExpiry(t *testing.T) {
 		r.WaitBudgetSec = 60
 		return r
 	}())
+	raise := approvaltest.RaiseCtx(ctx, t, pool, run.ID)
 	n := 0
 	decide := func(state types.ApprovalState, requestedAgo time.Duration) error {
 		req := newApproval(run.ID, time.Now().UTC().Add(-requestedAgo))
 		req.RequestedScope = json.RawMessage(fmt.Sprintf(`{"n":%d}`, n))
 		n++
-		ap, err := st.CreateApproval(ctx, req)
+		ap, err := st.CreateApproval(raise, req)
 		if err != nil {
 			t.Fatalf("create approval: %v", err)
 		}
@@ -76,7 +78,7 @@ func TestPG_CancelForRunCancelsPastTheRunsEnd(t *testing.T) {
 		r.EndsAt = &end
 		return r
 	}())
-	ap, err := st.CreateApproval(ctx, newApproval(run.ID, time.Now().UTC().Add(-time.Hour)))
+	ap, err := st.CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, run.ID), newApproval(run.ID, time.Now().UTC().Add(-time.Hour)))
 	if err != nil {
 		t.Fatalf("create approval: %v", err)
 	}

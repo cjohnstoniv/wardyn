@@ -18,6 +18,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/approval"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -111,7 +112,7 @@ func TestPG_SpendFileDownloadApproval_OtherKindRefused(t *testing.T) {
 	run := persistRun(t, ctx, pool, newRun(types.RunRunning))
 	want := fdScope("report.csv", fdSum, 17)
 	raw, _ := json.Marshal(want)
-	ap, err := approval.RequestApproval(ctx, st, types.ApprovalRequest{RunID: run.ID, Kind: types.ApprovalToolCall, RequestedScope: raw})
+	ap, err := approval.RequestApproval(approvaltest.RaiseCtx(ctx, t, pool, run.ID), st, types.ApprovalRequest{RunID: run.ID, Kind: types.ApprovalToolCall, RequestedScope: raw})
 	if err != nil {
 		t.Fatalf("raise: %v", err)
 	}

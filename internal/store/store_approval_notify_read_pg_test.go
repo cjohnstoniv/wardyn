@@ -13,6 +13,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/notify"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -35,8 +36,9 @@ func TestPG_ApprovalEscalations_MatchesOutboxRows(t *testing.T) {
 	notify.SetActive(nil, nil) // seed the approvals without letting the store write its own outbox rows
 	run := persistRun(t, ctx, pool, newRun(types.RunRunning))
 	st := store.NewPG(pool)
+	raise := approvaltest.RaiseCtx(ctx, t, pool, run.ID)
 	mk := func(scope string) uuid.UUID {
-		a, err := st.CreateApproval(ctx, pendingApproval(run.ID, types.ApprovalEgressDomain, scope))
+		a, err := st.CreateApproval(raise, pendingApproval(run.ID, types.ApprovalEgressDomain, scope))
 		if err != nil {
 			t.Fatalf("CreateApproval: %v", err)
 		}
@@ -84,8 +86,9 @@ func TestPG_ApprovalNotifyChannelStats(t *testing.T) {
 	notify.SetActive(nil, nil)
 	run := persistRun(t, ctx, pool, newRun(types.RunRunning))
 	st := store.NewPG(pool)
+	raise := approvaltest.RaiseCtx(ctx, t, pool, run.ID)
 	mk := func(scope string) uuid.UUID {
-		a, err := st.CreateApproval(ctx, pendingApproval(run.ID, types.ApprovalEgressDomain, scope))
+		a, err := st.CreateApproval(raise, pendingApproval(run.ID, types.ApprovalEgressDomain, scope))
 		if err != nil {
 			t.Fatalf("CreateApproval: %v", err)
 		}
