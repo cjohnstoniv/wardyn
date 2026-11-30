@@ -1585,12 +1585,13 @@ sending `error` alone — completing the sweep this issue tracks:
 | `run_pause_already_stopped` | `POST /runs/{id}/pause`, `409`: the run is already paused with its agent stopped. |
 | `run_paused_by_person` | The refusal a person's pause gives a door that would resume the run on presence (`run_pause_person.go`, `409`): only `POST /runs/{id}/resume` resumes it. The ssh gateway shows its sentence; the attach, desktop and in-sandbox UI doors answer their own resume failure. |
 | `run_pause_failed` | `POST /runs/{id}/pause`, `502`: a freeze, the sandbox's stop or a store call failed; try again. A failed flush alone is not one: the pause answers `200`, and its `flush` is `ok` only when `sync` exited 0, else `timeout`, `failed` or `unsupported`. |
+| `run_pause_stop_unconfirmed` | `POST /runs/{id}/pause` with its agent stopped, `409`: an MCP server of the run could not be confirmed stopped. The run stays paused while Wardyn stops it again; Resume starts nothing until then. |
 | `run_pause_changed` | `POST /runs/{id}/resume`, `409`: the run's pause changed while Resume was starting; resume it again. |
 | `resume_move_in_flight` | `POST /runs/{id}/resume`, `409`: a move holds the run; it resumes at its destination. |
 | `run_resume_move_unreadable` | `POST /runs/{id}/resume`, `503`: whether a move holds the run could not be read; try again. |
 | `run_resume_in_progress` | `POST /runs/{id}/resume`, `409`: A recent request claimed this run for resume. Check the run again in a minute. |
 | `run_resume_local_contained` | `POST /runs/{id}/resume` of a stopped pause, `409`: a local operator contained the run on its runner; end it and start a new one. |
-| `run_resume_stop_unconfirmed` | `POST /runs/{id}/resume` of a stopped pause, `409`: the agent's exit is not confirmed yet, so it is not started again; try again in a minute. |
+| `run_resume_stop_unconfirmed` | `POST /runs/{id}/resume` of a stopped pause, `409`: the agent's exit, or its MCP servers' stop, is not confirmed yet, so it is not started again; try again in a minute. |
 | `run_pause_revoke_failed` | `POST /runs/{id}/resume` of a stopped pause, `503`: the credentials minted before the pause could not all be revoked, so the agent is not started again and the run stays paused; try again in a minute. |
 | `move_unavailable` | `409` on `POST /runs/{id}/move` and `GET /runs/{id}/placements`: moving a run is off in site config, or this release cannot turn it on. |
 | `move_not_running` | `409` on `POST /runs/{id}/move`: the run is not running, a Resume holds it, or it is still stopped where a move left it. |

@@ -66,7 +66,9 @@ const resumeClaimReadBound = 2 * time.Second
 // the stopped mark (so a crash after it leaves a row settle converges by an end), the thaw of a frozen sandbox, the
 // flush that asks the agent to exit, the end that keeps the sandbox, the end of the run's MCP servers (each proxy
 // drained first, whatever the agent's end returned), the credential revoke (whatever the ends returned, so the proxies'
-// last uploads land before their tokens stop working), and only then the record's clear and the row.
+// last uploads land before their tokens stop working), and only then the record's clear and the row. While an MCP
+// server is not confirmed gone the record stays and the answer says so (reasonRunPauseStopUnconfirmed): settle ends
+// the servers again, and Resume settles first (reconcileStoppedResume), so it starts nothing until they are gone.
 // reason is the audit reason: manual for a person's pause.
 func (s *Server) pauseStop(ctx context.Context, run types.AgentRun, actorType types.ActorType, principal, reason string) (pauseReceipt, error) {
 	sp, ok := s.cfg.Store.(store.RunStopPauser)
@@ -110,9 +112,10 @@ func (s *Server) pauseStop(ctx context.Context, run types.AgentRun, actorType ty
 		data["harness"] = harnessAudit(harnessResume{}, atPauseNotRun)
 	}
 	wipeFailed, err := s.endStoppedSandbox(ctx, cur)
-	heldCall(ctx, mcpSandboxEndTimeout, func(ctx context.Context) { s.endRunMCPSandboxes(ctx, run.ID, mcpEndPaused) })
+	mcpGone := false
+	heldCall(ctx, mcpSandboxEndTimeout, func(ctx context.Context) { mcpGone = s.endRunMCPSandboxes(ctx, run.ID, mcpEndPaused) })
 	unsupportedExited := errors.Is(err, runner.ErrEndUnsupported) && exited
-	if unsupportedExited {
+	if unsupportedExited && mcpGone {
 		clearIntent() // the record is done; the revoke below still runs before the failure row
 	}
 	var rerr error
@@ -121,6 +124,20 @@ func (s *Server) pauseStop(ctx context.Context, run types.AgentRun, actorType ty
 	}
 	data["revoke"] = revokeAudit(rec.Revoke, rerr)
 	switch {
+	case errors.Is(err, runner.ErrEndUnsupported) && !exited:
+		// Neither the flush nor the runtime shows the agent stopped: the record stays, so settle checks again, and
+		// Resume confirms the stop before it starts the agent.
+		data["error"] = "end_unsupported_stop_unconfirmed"
+		s.recordAuditHeld(ctx, s.auditEvent(&run.ID, actorType, principal, "run.pause", run.ID.String(), "failure", mustJSON(data)))
+		return pauseReceipt{}, pauseRefused(http.StatusConflict, reasonRunPauseUnsupported, pauseStopUnconfirmedMsg)
+	case err != nil && !unsupportedExited:
+		return pauseReceipt{}, err // the record stays: settle ends the sandbox of a stopped row
+	case !mcpGone:
+		// An MCP server's sandbox may still run: the record stays, so settle ends the servers again, and Resume
+		// confirms they are gone before it starts the agent.
+		data["error"] = "mcp_servers_unconfirmed"
+		s.recordAuditHeld(ctx, s.auditEvent(&run.ID, actorType, principal, "run.pause", run.ID.String(), "failure", mustJSON(data)))
+		return pauseReceipt{}, pauseRefused(http.StatusConflict, reasonRunPauseStopUnconfirmed, pauseMCPUnconfirmedMsg)
 	case unsupportedExited:
 		// The flush saw every process but PID 1 exit (whether or not its sync did), so the row keeps its stopped mark and its owed start, and
 		// the record is done.
@@ -128,14 +145,6 @@ func (s *Server) pauseStop(ctx context.Context, run types.AgentRun, actorType ty
 		s.recordAuditHeld(ctx, s.auditEvent(&run.ID, actorType, principal, "run.pause", run.ID.String(), "failure", mustJSON(data)))
 		return pauseReceipt{}, pauseRefused(http.StatusConflict, reasonRunPauseUnsupported,
 			"The agent was asked to exit and has stopped, but this runtime could not stop the sandbox. The run stays paused; Resume starts the agent again.")
-	case errors.Is(err, runner.ErrEndUnsupported):
-		// Neither the flush nor the runtime shows the agent stopped: the record stays, so settle checks again, and
-		// Resume confirms the stop before it starts the agent.
-		data["error"] = "end_unsupported_stop_unconfirmed"
-		s.recordAuditHeld(ctx, s.auditEvent(&run.ID, actorType, principal, "run.pause", run.ID.String(), "failure", mustJSON(data)))
-		return pauseReceipt{}, pauseRefused(http.StatusConflict, reasonRunPauseUnsupported, pauseStopUnconfirmedMsg)
-	case err != nil:
-		return pauseReceipt{}, err // the record stays: settle ends the sandbox of a stopped row
 	}
 	if wipeFailed != "" {
 		data["wipe_failed"] = wipeFailed
@@ -192,13 +201,18 @@ func (s *Server) agentStartOwed(ctx context.Context, id uuid.UUID) (bool, error)
 const pauseStopUnconfirmedMsg = "This runtime could not stop the sandbox, and the agent's exit could not be confirmed. " +
 	"The run is marked paused while Wardyn checks again; Resume confirms the stop before it starts the agent."
 
+// pauseMCPUnconfirmedMsg is the answer for a stop whose run's MCP servers are not all confirmed gone.
+const pauseMCPUnconfirmedMsg = "The agent was stopped, but not every MCP server of the run could be confirmed stopped. " +
+	"The run is marked paused while Wardyn stops them again; Resume confirms they are stopped before it starts the agent."
+
 // errStopUnconfirmed is Resume's answer for a stopped pause whose agent's exit is still not confirmed.
 var errStopUnconfirmed = pauseRefused(http.StatusConflict, reasonRunResumeStopUnconfirmed,
 	"The agent's stop is not confirmed yet, so it is not started again; try again in a minute.")
 
 // settleStopped is settlePauseHeld for a stopped pause, with the lock held on lctx and mctx the runtime call's bound:
 // while the agent's start is owed, its sandbox and its MCP servers are ended; once a start has landed, nothing is owed. Where the runtime
-// cannot end the sandbox, the stop's flush runs again, and it is settled only once the flush saw the agent exit.
+// cannot end the sandbox, the stop's flush runs again, and it is settled only once the flush saw the agent exit. It is
+// settled only once every MCP server is confirmed gone too; the revoke runs either way.
 func (s *Server) settleStopped(ctx, lctx, mctx context.Context, cur types.AgentRun) bool {
 	owed, err := s.agentStartOwed(lctx, cur.ID)
 	if err != nil {
@@ -209,7 +223,8 @@ func (s *Server) settleStopped(ctx, lctx, mctx context.Context, cur types.AgentR
 		return db.LockHeld(lctx) == nil
 	}
 	_, err = s.endStoppedSandbox(mctx, cur)
-	heldCall(lctx, mcpSandboxEndTimeout, func(ctx context.Context) { s.endRunMCPSandboxes(ctx, cur.ID, mcpEndPaused) })
+	mcpGone := false
+	heldCall(lctx, mcpSandboxEndTimeout, func(ctx context.Context) { mcpGone = s.endRunMCPSandboxes(ctx, cur.ID, mcpEndPaused) })
 	switch {
 	case errors.Is(err, runner.ErrEndUnsupported):
 		if flush, exited := s.flushAgent(lctx, cur, flushStop); !exited {
@@ -221,7 +236,11 @@ func (s *Server) settleStopped(ctx, lctx, mctx context.Context, cur types.AgentR
 		slog.WarnContext(ctx, "wardynd: settling a stopped pause could not end its sandbox", slog.String("run_id", cur.ID.String()), slog.Any("err", err))
 		return false
 	}
-	if !s.settleRevoke(ctx, lctx, cur) {
+	revoked := s.settleRevoke(ctx, lctx, cur) // whether or not the servers are gone: their tokens stop working
+	if !mcpGone {
+		slog.WarnContext(ctx, "wardynd: settling a stopped pause could not confirm its MCP servers are gone", slog.String("run_id", cur.ID.String()))
+	}
+	if !revoked || !mcpGone {
 		return false
 	}
 	return db.LockHeld(lctx) == nil
