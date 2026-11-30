@@ -93,7 +93,13 @@ const asBool = (v: unknown) => (typeof v === "boolean" ? v : undefined);
 const asStrings = (v: unknown) => (Array.isArray(v) && v.every((x) => typeof x === "string") ? (v as string[]) : undefined);
 const asBags = (v: unknown) => (Array.isArray(v) && v.every(isBag) ? (v as Bag[]) : undefined);
 const asBag = (v: unknown) => (isBag(v) ? v : undefined);
-const isEffect = (v: unknown) => v === "allow" || v === "deny" || v === "hold";
+// The Host rules meaning lines, one per effect shown (mock v9 rows 26 and 34, the once-or-run wording of the build notes).
+const HOST_RULE_PATH_MEANING = "A path covers itself and every path under it.";
+const HOST_RULE_HOLD_MEANING =
+  "For a Hold rule, a person can decide once or for the run. A run decision applies to that host, method and path in this proxy instance.";
+const HOST_RULE_APPROVE_EACH_MEANING =
+  "For an Approve each rule: Each approval permits at most one matching request. Deny blocks matching requests in this proxy instance for the rest of the run. Another instance can ask again.";
+const isEffect = (v: unknown) => v === "allow" || v === "deny" || v === "hold" || v === "approve_each";
 const asHostRuleSets = (v: unknown): HostRuleSet[] | undefined =>
   Array.isArray(v) &&
   v.every(
@@ -374,7 +380,14 @@ function summarize(
   ];
   if (hostRuleValues.length > 0) {
     network.push(row(HOST_RULES.label, hostRuleValues, "host_rules"));
-    meanings.push({ text: HOST_RULES.meaning }, { text: HOST_RULES.narrows });
+    // A struck-through (removed) line keeps its meaning too, so the effects come from the current and the removed sets.
+    const has = (effect: string) => [...(hostRules ?? []), ...removedSets].some((s) => s.rules.some((r) => r.effect === effect));
+    meanings.push(
+      { text: HOST_RULE_PATH_MEANING },
+      ...(has("hold") ? [{ text: HOST_RULE_HOLD_MEANING }] : []),
+      ...(has("approve_each") ? [{ text: HOST_RULE_APPROVE_EACH_MEANING }] : []),
+      { text: HOST_RULES.narrows },
+    );
   }
   // The wire still accepts the legacy boolean here.
   const firstUse = take("first_use_approval", (v) => (typeof v === "string" || typeof v === "boolean" ? v : undefined));

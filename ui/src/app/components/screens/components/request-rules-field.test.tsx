@@ -6,6 +6,8 @@
 // The request-rules field in each state the approved frames draw: empty, several rules, adding,
 // a refused rule, the limit, no host to put a rule on, and the remove-only row while the switch is off.
 import * as React from "react";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -88,6 +90,22 @@ describe("RequestRulesField: switch on", () => {
     expect(within(card(2)).getByText(T.HOLD_HINT)).toBeTruthy();
     expect(screen.getByText("3 of 64 rules")).toBeTruthy();
     expect(screen.queryByText(T.EMPTY)).toBeNull();
+  });
+
+  it("says a Hold decision is once or for the run, in this proxy instance", () => {
+    expect(T.HOLD_HINT).toBe("Hold waits for a person to decide, once or for the run. A run decision applies to that host, method and path in this proxy instance. Refused if nobody decides in time.");
+  });
+
+  it("offers every effect in the union and shows a saved approve_each rule with that choice selected", () => {
+    const wire = /export type HostRuleEffect =([^;]+);/.exec(readFileSync(resolve(__dirname, "../../../lib/types/policy.ts"), "utf8"))?.[1] ?? "";
+    const members = [...wire.matchAll(/"([a-z_]+)"/g)].map((m) => m[1]);
+    render(<Harness initial={[{ host: "api.example.com", effect: "approve_each" }]} />);
+    const group = within(card(1)).getByRole("group", { name: T.EFFECT_OF(1) });
+    expect(within(group).getAllByRole("button")).toHaveLength(members.length);
+    expect(members).toContain("approve_each");
+    expect(within(group).getByRole("button", { name: T.APPROVE_EACH }).getAttribute("aria-pressed")).toBe("true");
+    expect(within(card(1)).getByText(T.APPROVE_EACH_HINT)).toBeTruthy();
+    expect(screen.queryByText(T.HOLD_HINT)).toBeNull();
   });
 
   it("changing the effect shows the Hold line for a Hold rule and sends the new effect", async () => {

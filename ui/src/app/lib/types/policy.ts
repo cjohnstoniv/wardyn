@@ -164,7 +164,7 @@ export interface ToolRule {
 // sets, one per layer: every set that names a host must allow a request on it, by first match inside
 // that set. Empty methods or paths match all. "hold" waits for a person to decide the request's host,
 // method and path (a host_call approval).
-export type HostRuleEffect = "allow" | "deny" | "hold";
+export type HostRuleEffect = "allow" | "deny" | "hold" | "approve_each";
 
 export interface HostRule {
   host: string;

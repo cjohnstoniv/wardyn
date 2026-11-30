@@ -34,12 +34,14 @@ export const REQUEST_RULES = {
   EFFECT: "Effect",
   ALLOW: "Allow",
   HOLD: "Hold",
+  APPROVE_EACH: "Approve each",
   DENY: "Deny",
   METHODS: "Methods",
   METHODS_PLACEHOLDER: "Any method",
   PATHS: "Paths",
   PATHS_PLACEHOLDER: "Any path",
-  HOLD_HINT: "Hold waits for a person to decide, and their answer stands for the rest of the run. Refused if nobody decides in time.",
+  APPROVE_EACH_HINT: "A matching request needs a person's approval before this proxy can send it. Each approval permits at most one matching request. Each attempt waits up to 90 seconds. A query or body over 1 MiB is refused before review.",
+  HOLD_HINT: "Hold waits for a person to decide, once or for the run. A run decision applies to that host, method and path in this proxy instance. Refused if nobody decides in time.",
   HOST_OF: (n: number) => `Host for rule ${n}`,
   EFFECT_OF: (n: number) => `Effect for rule ${n}`,
   METHODS_OF: (n: number) => `Methods for rule ${n}`,
@@ -58,6 +60,7 @@ export const REQUEST_RULES = {
 const EFFECTS: { value: HostRuleEffect; label: string }[] = [
   { value: "allow", label: REQUEST_RULES.ALLOW },
   { value: "hold", label: REQUEST_RULES.HOLD },
+  { value: "approve_each", label: REQUEST_RULES.APPROVE_EACH },
   { value: "deny", label: REQUEST_RULES.DENY },
 ];
 
@@ -188,6 +191,9 @@ function RuleCard({
         </Field>
       </div>
       {row.effect === "hold" && <p className="text-xs leading-snug text-muted-foreground">{REQUEST_RULES.HOLD_HINT}</p>}
+      {row.effect === "approve_each" && (
+        <p className="text-xs leading-snug text-muted-foreground">{REQUEST_RULES.APPROVE_EACH_HINT}</p>
+      )}
     </div>
   );
 }
