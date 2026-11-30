@@ -57,7 +57,8 @@ func registeredRunnersHACheck(peered bool) SetupCheck {
 	}
 	return SetupCheck{
 		ID: "registered_runners_ha", Label: "Runners with several replicas", Status: "warn",
-		Detail: "A runner holds its connection to one server replica, and the others cannot reach this replica for it: that needs an address (`WARDYN_PEER_URL`) and the internal TLS listener (an https `WARDYN_CONTROL_PLANE_URL`). A launch, terminal or revive that another replica serves finds the runner offline. Set both, or keep one replica while you use runners.",
+		Detail: "A runner holds its connection to one server replica, and the others cannot reach this replica for it: " +
+			"that needs an address (`WARDYN_PEER_URL`) and the internal TLS listener (an https `WARDYN_CONTROL_PLANE_URL`). A launch, terminal or revive that another replica serves finds the runner offline. Set both, or keep one replica while you use runners.",
 	}
 }
 
