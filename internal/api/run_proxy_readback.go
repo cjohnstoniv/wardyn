@@ -642,6 +642,27 @@ const (
 	unconfirmedStopPendingHint = "The run's proxy did not confirm the policy it loaded; stopping it is not confirmed yet and is retried" + unconfirmedImageCause
 )
 
+// gateAbortCauses is the failure hint's cause for a held start that failed at its release check (readback
+// why), when its proxy had confirmed its policy.
+var gateAbortCauses = map[string]string{
+	"gate_not_honoured":        "The runner did not hold the run's agent pod for the policy readback as Wardyn asked: it held a pod Wardyn did not ask it to hold, or did not hold one Wardyn asked it to hold, and only in that second case may the containers have started before the readback",
+	"gate_release_busy":        "The run's held agent pod was not released: the run's lock stayed busy with another operation",
+	"gate_release_unconfirmed": "The run's held agent pod was not released: Wardyn could not confirm the run was still starting with the policy its proxy confirmed",
+}
+
+// gateAbortHint is abortUnconfirmedSandbox's failure hint: a held start's own cause for its why, with the
+// stop's state; unconfirmedHint for any other why.
+func gateAbortHint(why string, stopped bool) string {
+	cause, ok := gateAbortCauses[why]
+	switch {
+	case !ok:
+		return unconfirmedHint(stopped)
+	case stopped:
+		return cause + ". The run's sandbox was stopped"
+	}
+	return cause + ". Stopping the run's sandbox is not confirmed yet and is retried"
+}
+
 // unconfirmedHint is the failure hint for a stop that was (stopped) or was not confirmed.
 func unconfirmedHint(stopped bool) string {
 	if stopped {
@@ -915,7 +936,7 @@ func (s *Server) abortUnconfirmedSandbox(ctx context.Context, runID uuid.UUID, r
 	if !stopped {
 		stopErr = errProxyStopUnconfirmed.Error()
 	}
-	s.failAndRevoke(ctx, runID, types.RunStarting, unconfirmedHint(stopped))
+	s.failAndRevoke(ctx, runID, types.RunStarting, gateAbortHint(why, stopped))
 	if failed != nil {
 		c := proxyContainment{Contained: stopped}
 		if !stopped {

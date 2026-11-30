@@ -555,7 +555,7 @@ func runnerRuntimeWith(ctx context.Context, identity runneridentity.Identity, st
 			}
 			return manager.BeforeRefCall(ctx, method, ref, generation)
 		},
-		AfterRefCall: manager.AfterRefCall, CheckSelftest: manager.CheckSelftest,
+		AfterRefCall: manager.AfterRefCall, CheckSelftest: manager.CheckSelftest, CheckRelease: manager.CheckRelease,
 		MutationFinished: manager.MutationFinished,
 		ExecutionResult:  manager.ExecutionResult,
 		Streams:          streams.Call, Output: streams.Output, BindOutput: streams.BindOutput, ForgetOutput: streams.ForgetOutput,

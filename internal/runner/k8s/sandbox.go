@@ -111,6 +111,9 @@ func proxyConfigStagedPath() string { return proxyConfigStagedMountDir + "/" + p
 // under, and the class enforced.
 func (d *Driver) createPreflight(ctx context.Context, spec runner.SandboxSpec) (runtimeClassName, runtimeHandler string, enforced types.ConfinementClass, err error) {
 	enforced = spec.ConfinementClass
+	if spec.GateAgent && (d.cfg.AgentSandbox || !d.gatedStart) {
+		return "", "", "", fmt.Errorf("k8s: %w", runner.ErrGatedStartUnsupported)
+	}
 	if spec.MachineKind.Normalize() != "" {
 		if len(spec.Containers) > 0 {
 			return "", "", "", fmt.Errorf("k8s: a VM sandbox: %w", runner.ErrExtraContainersUnsupported)
@@ -210,7 +213,14 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	proxyOnly := d.noNetworkProxyOnly(spec, ns)
 	d.noteNamespace(spec.RunID, ns)
 	defer d.brackets.Delete(proxyPodName(spec.RunID))
-	defer d.brackets.Delete(agentPodName(spec.RunID))
+	// A held agent pod binds only after its release, so a held sandbox returned keeps the agent's bracket:
+	// AwaitGatedStart or the held pod's teardown (heldPod.completed) ends it.
+	keepAgentBracket := false
+	defer func() {
+		if !keepAgentBracket {
+			d.brackets.Delete(agentPodName(spec.RunID))
+		}
+	}()
 	// The drives come LAST in preflight since it's the only step that
 	// writes; their PVCs outlive the run on purpose and carry no
 	// wardyn.run-id label, so rollback can never delete the person's storage.
@@ -235,6 +245,9 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 				slog.String("run_id", spec.RunID.String()), slog.String("create_err", err.Error()), slog.String("teardown_err", terr.Error()))
 		}
 		return runner.Sandbox{}, err
+	}
+	if spec.GateAgent { // a held start rolls back only its own objects, keeping whatever holds the agent's name
+		fail = d.gatedFail(ctx, spec.RunID, gatedHoldName(ns, spec.RunID))
 	}
 
 	// (2) BOTH NetworkPolicies, before any pod AND before the Secret.
@@ -342,6 +355,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	preferNode(proxyPod, warmNode)
 	clock := d.newStartClock()
 	var createdProxy *corev1.Pod
+	var held *heldPod
 	var proxyIP, proxyAddr string
 	if runSvc == nil {
 		if createdProxy, proxyIP, err = d.startProxyPod(ctx, clock, spec, proxyPod); err != nil {
@@ -451,6 +465,12 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 		if err := d.createAgentSandbox(ctx, clock, agentPod); err != nil {
 			return fail(err)
 		}
+	} else if spec.GateAgent {
+		hc := heldCreate{clock: clock, ns: ns, spec: spec, pod: agentPod, claims: claims, runtimeClassName: runtimeClassName, runtimeHandler: runtimeHandler}
+		if held, err = d.createHeldAgent(ctx, hc, fail); err != nil {
+			return runner.Sandbox{}, err // createHeldAgent cleaned up
+		}
+		fail = d.gatedFail(ctx, spec.RunID, held)
 	} else if _, err := d.createPod(ctx, spec.RunID, componentAgent, agentPod); err != nil {
 		return fail(fmt.Errorf("k8s: create agent pod: %w", err))
 	}
@@ -462,18 +482,17 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 			return fail(err)
 		}
 	}
+	if spec.GateAgent {
+		keepAgentBracket = true
+		return d.heldSandbox(spec, held, enforced, runtimeHandler, proxy.ConfigSHA256(proxyJSON), proxyIP, proxyOnly)
+	}
 
 	// (6) Wait for the main container to actually be Running before handing
 	// the sandbox out: a k8s Pod Create is purely declarative, unlike
 	// docker's ContainerStart, so a caller racing straight into
 	// Attach/ExecStream would hit "container not found" against a pod still Pending.
-	if err := d.waitContainerRunning(ctx, clock, ns, agentPodName(spec.RunID), mainContainerName, spec.NotifyWaiting); err != nil {
-		return fail(fmt.Errorf("k8s: agent pod's main container never started: %w", err))
-	}
-	for _, c := range spec.Containers {
-		if err := d.waitContainerRunning(ctx, clock, ns, agentPodName(spec.RunID), c.Name, spec.NotifyWaiting); err != nil {
-			return fail(fmt.Errorf("k8s: extra container %q never started: %w", c.Name, err))
-		}
+	if err := d.waitAgentContainers(ctx, clock, ns, spec.RunID, extraNames(spec.Containers), spec.NotifyWaiting); err != nil {
+		return fail(err)
 	}
 	if err := recheckDriveClaims(ctx, d.clientset, ns, spec.Drives, claims); err != nil {
 		return fail(err)

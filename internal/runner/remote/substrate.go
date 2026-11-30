@@ -342,6 +342,11 @@ func (s *Substrate) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) 
 			return runner.Sandbox{}, runner.ErrExtraContainersUnsupported
 		}
 	}
+	if spec.GateAgent {
+		if c, ok := s.Caps(); !ok || !c.Support.GatedStart {
+			return runner.Sandbox{}, runner.ErrGatedStartUnsupported
+		}
+	}
 	if err := s.checkProxySettings(spec.ProxyConfig); err != nil {
 		return runner.Sandbox{}, err
 	}
@@ -350,9 +355,15 @@ func (s *Substrate) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) 
 		return runner.Sandbox{}, err
 	}
 	method := runnerwire.MethodCreateSandbox
+	if spec.GateAgent {
+		method = runnerwire.MethodCreateGated
+	}
 	if spec.MachineKind.IsVM() {
 		if err := s.checkVMCaps(spec); err != nil {
 			return runner.Sandbox{}, err
+		}
+		if spec.GateAgent {
+			return runner.Sandbox{}, runner.ErrGatedStartUnsupported
 		}
 		method = runnerwire.MethodCreateVM
 	}

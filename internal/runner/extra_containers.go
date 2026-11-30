@@ -23,3 +23,12 @@ type ExtraContainer struct {
 // control plane sends such a spec only where Capabilities.ExtraContainers is true; this is the
 // substrate's own fail-closed backstop.
 var ErrExtraContainersUnsupported = errors.New("runner: this sandbox cannot run extra containers")
+
+// ErrGatedStartUnsupported is a substrate's refusal of a spec with GateAgent set that it cannot hold.
+var ErrGatedStartUnsupported = errors.New("this sandbox cannot hold its agent until the run's proxy confirms its policy")
+
+// ErrGateNotReleased: the release provably did not apply (GateReleaser). Any other release error is an unknown outcome.
+var ErrGateNotReleased = errors.New("the held sandbox was not released")
+
+// ErrGateGone is AwaitGatedStart's answer when no released pod is held under the reference and pod UID.
+var ErrGateGone = errors.New("no released sandbox is held under this reference and pod")

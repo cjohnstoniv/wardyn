@@ -436,6 +436,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 		// on a runner that cannot deliver them.
 		ManagedFiles: slices.Concat(agentPolicy.files, codexFiles, credFiles, mcp.files, browserFiles),
 		Containers:   extras,
+		GateAgent:    s.holdsExtras(extras),
 		// nil for an operator run (the driver then behaves exactly as it does
 		// today); non-nil marks a member-owned-workspace run whose MEMBER-AUTHORED
 		// binds (stamped above by buildRunMounts) the driver re-checks against
@@ -701,7 +702,8 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// that the very next event — `run.create` `failure` — contradicted. Nothing
 	// downstream of here can refuse the drive, so this row is now true when it
 	// is written.
-	s.auditDriveMount(ctx, run.ID, run.CreatedBy, run.MachineKind, p.Drives, p.PortalDrives)
+	// A held start's row is written at its release instead (releaseGatedStart).
+	s.auditCreatedDrives(ctx, run, spec, sb, p)
 	auditAgentPolicy := func() { s.auditAgentPolicy(ctx, run, agentPolicy, spec) }
 	if !agentPolicy.execLess {
 		auditAgentPolicy()
@@ -728,7 +730,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 	// The sandbox's ref, then the driver's hash of the bytes its proxy was handed: a start that must
 	// confirm and cannot is stopped here, before the run goes RUNNING (run_proxy_readback.go). With
 	// WARDYN_START_AFTER_READBACK=on the run also waits here for its proxy's report (run_start_after_readback.go).
-	if !s.sandboxConfirmed(ctx, run, sb, start) {
+	if !s.sandboxConfirmed(ctx, createCtx, run, spec, &sb, start, p) {
 		return
 	}
 
@@ -906,10 +908,13 @@ func redirectPlanScope(sc types.SiteConfig, preDomains []string, probe *types.Eg
 	return sc, redirectPublicHosts(*probe)
 }
 
-// sandboxConfirmed records the sandbox's confirmed start and, with WARDYN_START_AFTER_READBACK=on, waits for its
-// proxy's report; false means the run was failed and its sandbox stopped.
-func (s *Server) sandboxConfirmed(ctx context.Context, run types.AgentRun, sb runner.Sandbox, start proxyStartRec) bool {
-	return s.recordConfirmedSandbox(ctx, run, sb, start) && s.awaitStartReadback(ctx, run, sb.Ref, start)
+// sandboxConfirmed checks that a held start was held as asked, records the sandbox's confirmed start and, with
+// WARDYN_START_AFTER_READBACK=on, waits for its proxy's report, then releases a held agent (run_gated_release.go);
+// false means the run must not start: a failure and a stop were attempted, and a store or runner failure can
+// leave the run STARTING or its stop unconfirmed.
+func (s *Server) sandboxConfirmed(ctx, createCtx context.Context, run types.AgentRun, spec runner.SandboxSpec, sb *runner.Sandbox, start proxyStartRec, p dispatchParams) bool {
+	return s.gateHonoured(ctx, run, spec, *sb) && s.recordConfirmedSandbox(ctx, run, *sb, start) &&
+		s.awaitStartReadback(ctx, run, sb.Ref, start) && s.releaseGatedStart(ctx, createCtx, run, sb, start, p)
 }
 
 // createRunSandbox is dispatch's create: a fresh start's reset mark (keptMachineResetting), then

@@ -309,6 +309,11 @@ type Driver struct {
 
 	// runNamespaces maps a run ID to the namespace its objects live in (namespaces.go).
 	runNamespaces sync.Map
+	// gates maps a run ID to the *heldPod of its agent pod created held (gated_start.go): its cleanup identity,
+	// kept from the create until a teardown in this process completes or the held pod's start is reported.
+	gates sync.Map
+	// gatedStart: this cluster can hold an agent pod until its release (gatedStartSupported), read once at boot.
+	gatedStart bool
 	// runLocks serialise each run's evidence read-modify-write (runner mode).
 	runLocks sync.Map
 	// redrawing holds each run replacing a fenced proxy draw (proxy_redraw.go), from its first retire until
@@ -464,6 +469,7 @@ func newWithClient(ctx context.Context, cs kubernetes.Interface, restCfg *rest.C
 			return nil, err
 		}
 	}
+	d.gatedStart = d.gatedStartSupported(ctx)
 	return d, nil
 }
 
@@ -570,6 +576,8 @@ func (d *Driver) Classes(ctx context.Context) (substrate.ClassSupport, error) {
 		// Runs SandboxSpec.Containers in the agent pod (extra_containers.go). True only while that path
 		// exists; TestCreateSandbox_ExtraContainersShape pins the two together.
 		ExtraContainers: true,
+		// Holds an extra-container run's agent pod until its release (gated_start.go), where boot found the cluster can.
+		GatedStart: d.gatedStart,
 		// A run's disk_mib becomes the agent container's
 		// resources.limits[ephemeral-storage]; the kubelet enforces it by
 		// EVICTING the pod (measured periodically; the write is never

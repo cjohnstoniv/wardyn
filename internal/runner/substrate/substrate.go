@@ -49,6 +49,9 @@ type ClassSupport struct {
 	// ExtraContainers is CONJUNCTION-aggregated like UserDrives: can this substrate run
 	// SandboxSpec.Containers. False fail-closed.
 	ExtraContainers bool
+	// GatedStart is CONJUNCTION-aggregated like ExtraContainers: can this substrate create an agent pod
+	// held and start it only on ReleaseGate (SandboxSpec.GateAgent). False fail-closed.
+	GatedStart bool
 	// EphemeralDiskEnforcement names what binds runner.Resources.DiskMiB —
 	// `filesystem`, `eviction`, or `none`/empty. Aggregated as the WEAKEST.
 	EphemeralDiskEnforcement types.StorageEnforcement

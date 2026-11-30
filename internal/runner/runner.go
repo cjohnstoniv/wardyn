@@ -39,6 +39,8 @@ type Capabilities struct {
 	UserDrives      bool `json:"user_drives,omitempty"`
 	ManagedFiles    bool `json:"managed_files,omitempty"`    // can deliver SandboxSpec.ManagedFiles: root-owned ceilings the agent cannot modify, and agent-owned secret files (ManagedFile.AgentOwned)
 	ExtraContainers bool `json:"extra_containers,omitempty"` // fail-closed like UserDrives, AND-aggregated: runs SandboxSpec.Containers (extra_containers.go)
+	// GatedStart: the substrate can create a run's agent pod held and start it only on ReleaseGate (GateReleaser).
+	GatedStart bool `json:"gated_start,omitempty"`
 	// MCPSandboxKinds are the machine kinds whose runs can have MCP sandboxes (MCPSandboxer). Fail closed: absent means none.
 	MCPSandboxKinds []types.MachineKind `json:"mcp_sandbox_kinds,omitempty"`
 	// EphemeralDiskEnforcement names what binds Resources.DiskMiB:
@@ -112,6 +114,9 @@ type SandboxSpec struct {
 	// Capabilities.ManagedFiles MUST refuse rather than start without them.
 	ManagedFiles []ManagedFile
 	Containers   []ExtraContainer `json:"containers,omitempty"` // beside the agent; omitted when empty, so an older runner gets the bytes it always did (extra_containers.go)
+	// GateAgent asks for the agent pod held until ReleaseGate; CreateSandbox then returns without waiting for it.
+	// Omitted when false. A substrate that cannot hold refuses (ErrGatedStartUnsupported); an older runner is never sent it.
+	GateAgent bool `json:"gate_agent,omitempty"`
 	// OnWaiting, non-nil, reports WHY the sandbox isn't up yet, each time the
 	// reason CHANGES. Called SYNCHRONOUSLY on CreateSandbox's own goroutine
 	// (must not block). Call NotifyWaiting, never the field.
@@ -463,6 +468,7 @@ type Sandbox struct {
 	// Empty for any other run, and from a driver or runner that predates it.
 	NoNetworkProxyOnly string        `json:",omitempty"`
 	Where              *SandboxWhere `json:",omitempty"` // where it runs (sandbox_where.go); nil from other drivers and older runners
+	GateUID            string        `json:",omitempty"` // the held agent pod's UID from the create; non-empty means the pod is held until ReleaseGate
 }
 
 // ErrRunnerOffline is the answer for a call to a registered runner whose link
@@ -697,6 +703,52 @@ var ErrLocalAttachUnsupported = errors.New("runner: this runner does not support
 type SandboxStarter interface {
 	StartSandbox(ctx context.Context, ref string) error
 }
+
+// GateRelease names one held agent pod and the start whose enforced policy readback releases it.
+type GateRelease struct {
+	Ref              string `json:"ref"`
+	PodUID           string `json:"pod_uid"`
+	PolicyGeneration int    `json:"policy_generation"`
+}
+
+// GateReleaser is a substrate that can start an agent pod it created held (SandboxSpec.GateAgent).
+//
+// The control plane calls ReleaseGate only under the run's operation lock, after re-reading the run
+// (STARTING, the same ref) and its proxy start (enforced, at PolicyGeneration) under that lock.
+// ReleaseGate releases only the pod whose UID is PodUID, only while it is still held, with a patch that
+// tests that identity and records PolicyGeneration in the pod in the same write. It does not wait for
+// the containers. It returns nil once the release applied; that answer is about the pod, and may come
+// after ctx's deadline or after the caller lost its lock, so the caller decides from its own lock and
+// deadline whether the run may go on.
+//
+// An error wraps ErrGateNotReleased only when the release provably did not apply: this process created
+// the pod, has not released it, has no earlier patch of its outstanding, and every patch it sent for
+// this call was refused with a definite answer, or none was sent. Any other error means the outcome is
+// unknown (no record of the pod here, a second release, an answer that did not arrive), and the caller
+// treats the pod as possibly released. On any error after it finds the pod, ReleaseGate tears the
+// sandbox down first, on a bound of its own (30 s) that the caller's cancellation does not cut. An
+// uncertain patch can also spend up to 5 s on one follow-up read of the pod, on a bound of its own,
+// before that teardown. So an error returns within its context's deadline plus up to 5 s plus 30 s.
+//
+// AwaitGatedStart waits for a released pod's containers to run and reports where it runs, or answers
+// ErrGateGone when no pod released under rel is held here, when another pod holds its name, or when a
+// teardown of it has begun in this process. In the process that created the pod, the pod's name and UID
+// stay recorded until a teardown there completes or AwaitGatedStart reports the start. Until then, in
+// server mode, every teardown there, overlapping ones and retries included, deletes the pod by name
+// under that UID, deletes no other agent pod of the run, and keeps the run's NetworkPolicies until it,
+// and every pod with the run's label, is gone. In runner mode a teardown reaches each pod by name and
+// refuses one without the run's labels; it keeps the policies until both pods are proven stopped, but
+// it does not promise to leave another agent pod alone.
+type GateReleaser interface {
+	ReleaseGate(ctx context.Context, rel GateRelease) error
+	AwaitGatedStart(ctx context.Context, rel GateRelease, onWaiting func(detail string)) (*SandboxWhere, error)
+}
+
+// ErrGateHoldLost is carried beside ErrGateNotReleased by a release that sent no patch because the held pod
+// was no longer held when it was read: its gate or hold annotation gone, or the pod bound, past Pending,
+// scheduled, or with a container running or ended. The release did not apply, but the containers may have
+// started before Wardyn checked it. It has no wire code: across a runner it reads as ErrGateNotReleased alone.
+var ErrGateHoldLost = errors.New("the held sandbox was no longer held, so the containers may have started before Wardyn checked it")
 
 // Freezer is an OPTIONAL Runner capability: pause and resume the AGENT
 // container in place. FreezeSandbox pauses the agent process — memory, disk

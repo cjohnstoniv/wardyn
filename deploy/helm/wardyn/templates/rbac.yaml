@@ -13,6 +13,9 @@ canary,driver}.go. In particular:
     operator-written one under k8s.rbac.create=false) is not an error: the waits poll as before and
     wardynd logs one warning per namespace. Like list, the verb is namespace-wide: RBAC does not
     enforce a label selector.
+  - pods: patch, only when the agent-sandbox backend is on or WARDYN_START_AFTER_READBACK is on (or the chart
+    cannot read it): with the readback on, a run with extra containers is created held and released with one patch
+    once the proxy confirms the run's policy. Without the verb such a run is refused at create.
   - ephemeral-storage: NO new verbs. A run's disk cap is a FIELD on the pod this
     substrate already creates (naming.go's resourceRequirements), and the
     kubelet's eviction verdict comes back through pods: get (lifecycle.go's
@@ -168,7 +171,7 @@ it working. Fix what breaks the install, then what widens its blast radius.
 */}}
 {{- $runsNS := .Values.k8s.runsNamespace | default .Release.Namespace -}}
 {{- if and .Values.serviceAccount.automount .Values.k8s.proxyImage (eq ($runsNS | toString) .Release.Namespace) (not .Values.k8s.allowRunsInReleaseNamespace) -}}
-{{- fail (printf "wardyn: k8s.enabled is set with an empty k8s.runsNamespace or one equal to the release namespace (%s), so every run's pods land in the CONTROL-PLANE namespace and the k8s-runner Role is created there. Its verbs then apply to every OTHER workload sharing that namespace: wardynd can exec into any pod there, delete any pod there, create or delete any Secret and NetworkPolicy there, create a Service there (the chart's admission policies hold it to a run's own selector-less ClusterIP Service) and delete a run's Service or EndpointSlices there, and list every other workload's Events there (#807) — not only the objects it created for a run. RBAC cannot narrow it: a run's object names are derived per-run from its UUID, so resourceNames cannot enumerate them, which makes the namespace itself the blast radius. Set k8s.runsNamespace to a dedicated, pre-existing namespace that holds nothing else and the chart moves the Role, the RoleBinding and the control-plane NetworkPolicy's callback peer there with it. Sharing the namespace deliberately (a laptop demo, or a cluster where wardynd is the only workload): set k8s.allowRunsInReleaseNamespace=true to render anyway and accept that." .Release.Namespace) -}}
+{{- fail (printf "wardyn: k8s.enabled is set with an empty k8s.runsNamespace or one equal to the release namespace (%s), so every run's pods land in the CONTROL-PLANE namespace and the k8s-runner Role is created there. Its verbs then apply to every OTHER workload sharing that namespace: wardynd can exec into any pod there, delete any pod there, patch any pod there when WARDYN_START_AFTER_READBACK is on or unreadable (to release a held run's scheduling gate) or the agent-sandbox backend is on, create or delete any Secret and NetworkPolicy there, create a Service there (the chart's admission policies hold it to a run's own selector-less ClusterIP Service) and delete a run's Service or EndpointSlices there, and list every other workload's Events there (#807) — not only the objects it created for a run. RBAC cannot narrow it: a run's object names are derived per-run from its UUID, so resourceNames cannot enumerate them, which makes the namespace itself the blast radius. Set k8s.runsNamespace to a dedicated, pre-existing namespace that holds nothing else and the chart moves the Role, the RoleBinding and the control-plane NetworkPolicy's callback peer there with it. Sharing the namespace deliberately (a laptop demo, or a cluster where wardynd is the only workload): set k8s.allowRunsInReleaseNamespace=true to render anyway and accept that." .Release.Namespace) -}}
 {{- end -}}
 {{/*
 k8s.rbac.create=false skips the four objects below — for a platform team
@@ -241,7 +244,8 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: ["pods"]
-    verbs: ["create", "get", "list", "watch", "delete", "deletecollection"{{ if $agentSandbox.enabled }}, "patch"{{ end }}]
+    # patch: see the verb rationale at the top (agent-sandbox, or WARDYN_START_AFTER_READBACK on or unreadable).
+    verbs: ["create", "get", "list", "watch", "delete", "deletecollection"{{ if or $agentSandbox.enabled (include "wardyn.startAfterReadback" . | eq "true") }}, "patch"{{ end }}]
 {{- if $agentSandbox.enabled }}
   # Experimental agent-sandbox backend (#3863): the dynamic client creates, reads and removes the Sandbox that
   # owns the agent pod (pods: patch above releases the pod's scheduling gate once read-back passes). No watch,
