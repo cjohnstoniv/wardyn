@@ -112,7 +112,7 @@ func (m *githubMinter) client(ctx context.Context) (*gh.Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("broker: build github apps transport: %w", err)
 	}
-	opts := []gh.ClientOptionsFunc{gh.WithHTTPClient(&http.Client{Transport: atr, Timeout: m.timeout()})}
+	opts := []gh.ClientOptionsFunc{gh.WithHTTPClient(&http.Client{Transport: atr, Timeout: m.timeout(), CheckRedirect: sameHostRedirect})}
 	if m.baseURL != "" {
 		opts = append(opts, gh.WithURLs(&m.baseURL, nil))
 	}
@@ -204,19 +204,24 @@ func (m *githubMinter) revokeWithin(ctx context.Context, token string) error {
 	return nil
 }
 
-// errGitHubRedirect is a GitHub answer that sent a call made with an installation token to another host.
+// errGitHubRedirect is a GitHub answer that sent a call made with the App's key or an installation token to
+// another host.
 var errGitHubRedirect = errors.New("broker: github redirected to another host, which is not followed")
 
-// tokenClient is a GitHub client authenticated as token that follows a redirect only within the host it first
-// called (GitHub answers a renamed repository with one). Its transport sets the token on every request it sends,
-// so a redirect to any other host would hand the token to whatever host the answer names.
+// sameHostRedirect is the redirect rule of every GitHub client here: follow one only within the scheme and host the
+// first request called (GitHub answers a renamed repository with one), and at most ten. The App client's transport
+// signs every request it sends with the App's key, and a token client's sets the token on each, so a redirect to
+// any other host would hand that credential to whatever host the answer names.
+func sameHostRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 || req.URL.Scheme != via[0].URL.Scheme || req.URL.Host != via[0].URL.Host {
+		return errGitHubRedirect
+	}
+	return nil
+}
+
+// tokenClient is a GitHub client authenticated as token, on the sameHostRedirect rule.
 func (m *githubMinter) tokenClient(token string) (*gh.Client, error) {
-	sameHost := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 10 || req.URL.Scheme != via[0].URL.Scheme || req.URL.Host != via[0].URL.Host {
-			return errGitHubRedirect
-		}
-		return nil
-	}}
+	sameHost := &http.Client{CheckRedirect: sameHostRedirect}
 	opts := []gh.ClientOptionsFunc{gh.WithHTTPClient(sameHost), gh.WithAuthToken(token), gh.WithTimeout(m.timeout())}
 	if m.baseURL != "" {
 		opts = append(opts, gh.WithURLs(&m.baseURL, nil))

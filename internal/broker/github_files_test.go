@@ -425,3 +425,125 @@ func TestTokenReadsFollowARedirectWithinTheHost(t *testing.T) {
 		t.Fatalf("ListBranches through a same-host redirect = %v, %q, %v; want [main], main, nil", names, def, err)
 	}
 }
+
+// The App client follows no redirect to another host while minting either: the installation lookup and the token
+// request carry the App's signed key, so that host never hears from the minter, and the read fails.
+func TestReadFileMintFollowsNoRedirectElsewhere(t *testing.T) {
+	for _, step := range []string{"/installation", "/access_tokens"} {
+		t.Run(step, func(t *testing.T) {
+			var elsewhere atomic.Int32
+			other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				elsewhere.Add(1)
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(`{"id": 42, "token":"ghs_other","expires_at":"` + testutil.FutureRFC3339(24) + `"}`))
+			}))
+			t.Cleanup(other.Close)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, step):
+					http.Redirect(w, r, other.URL+r.URL.Path, http.StatusFound)
+				case r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/installation/token"):
+					w.WriteHeader(http.StatusNoContent)
+				case strings.HasSuffix(r.URL.Path, "/installation"):
+					_, _ = w.Write([]byte(`{"id": 42}`))
+				case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+					w.WriteHeader(http.StatusCreated)
+					_, _ = w.Write([]byte(`{"token":"ghs_here","expires_at":"` + testutil.FutureRFC3339(24) + `"}`))
+				default:
+					_, _ = w.Write([]byte(`{"type":"file","name":"egress.txt","path":"lists/egress.txt","size":10,"encoding":"base64","content":"YS5leGFtcGxlCg=="}`))
+				}
+			}))
+			t.Cleanup(srv.Close)
+			m := newMinterAgainst(t, srv.URL+"/")
+			got, err := m.ReadFile(context.Background(), "acme/widgets", "main", "lists/egress.txt", 50)
+			if err == nil || got.Text != "" {
+				t.Fatalf("a read whose mint is redirected = %+v, %v; want an error and no text", got, err)
+			}
+			if n := elsewhere.Load(); n != 0 {
+				t.Fatalf("the redirect target got %d requests; want none", n)
+			}
+		})
+	}
+}
+
+// A redirect of the token request within the API host is still followed, method and body kept, and the read goes on.
+func TestReadFileMintFollowsARedirectWithinTheHost(t *testing.T) {
+	var moved atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/installation/token"):
+			w.WriteHeader(http.StatusNoContent)
+		case strings.HasSuffix(r.URL.Path, "/installation"):
+			_, _ = w.Write([]byte(`{"id": 42}`))
+		case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			http.Redirect(w, r, "/moved/access_tokens/here", http.StatusTemporaryRedirect)
+		case r.URL.Path == "/moved/access_tokens/here":
+			if b, _ := io.ReadAll(r.Body); r.Method == http.MethodPost && strings.Contains(string(b), `"repositories":["widgets"]`) {
+				moved.Add(1)
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"token":"ghs_moved","expires_at":"` + testutil.FutureRFC3339(24) + `"}`))
+		case strings.Contains(r.URL.Path, "/contents/"):
+			_, _ = w.Write([]byte(`{"type":"file","name":"egress.txt","path":"lists/egress.txt","size":10,"encoding":"base64","content":"YS5leGFtcGxlCg=="}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	m := newMinterAgainst(t, srv.URL+"/")
+	got, err := m.ReadFile(context.Background(), "acme/widgets", "main", "lists/egress.txt", 50)
+	if err != nil || got.Text != "a.example\n" {
+		t.Fatalf("a read whose mint is redirected within the host = %+v, %v; want the file", got, err)
+	}
+	if moved.Load() != 1 {
+		t.Errorf("the moved token request got %d POSTs with the body; want 1", moved.Load())
+	}
+}
+
+// ReadFile stops reading an answer once it is longer than a file of maxBytes could make it: a server streaming far
+// more comes back TooLarge, and the server's writes fail long before it has sent it all.
+func TestReadFileStopsReadingAnOversizedAnswer(t *testing.T) {
+	const total = 64 << 20
+	var written atomic.Int64
+	var writeFailed atomic.Bool
+	done := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/installation/token"):
+			w.WriteHeader(http.StatusNoContent)
+		case strings.HasSuffix(r.URL.Path, "/installation"):
+			_, _ = w.Write([]byte(`{"id": 42}`))
+		case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"token":"ghs_big","expires_at":"` + testutil.FutureRFC3339(24) + `"}`))
+		case strings.Contains(r.URL.Path, "/contents/"):
+			defer close(done)
+			_, _ = w.Write([]byte(`{"type":"file","name":"egress.txt","path":"lists/egress.txt","size":10,"encoding":"base64","content":"`))
+			chunk := []byte(strings.Repeat("A", 32<<10))
+			for written.Load() < total {
+				if _, err := w.Write(chunk); err != nil {
+					writeFailed.Store(true)
+					return
+				}
+				written.Add(int64(len(chunk)))
+			}
+			_, _ = w.Write([]byte(`"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	m := newMinterAgainst(t, srv.URL+"/")
+	got, err := m.ReadFile(context.Background(), "acme/widgets", "main", "lists/egress.txt", 50)
+	if err != nil || !got.TooLarge || got.Text != "" {
+		t.Fatalf("an oversized answer = %+v, %v; want TooLarge with no text", got, err)
+	}
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the server was still writing 10s after the read ended")
+	}
+	if !writeFailed.Load() || written.Load() >= total/2 {
+		t.Fatalf("the server wrote %d of %d bytes (write failed: %v); want the read stopped early", written.Load(), total, writeFailed.Load())
+	}
+}
