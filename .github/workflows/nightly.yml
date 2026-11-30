@@ -690,7 +690,9 @@ jobs:
   # internal/envbuild's integration_test.go) actually exercise a live daemon.
   docker-tagged-live:
     runs-on: ubuntu-26.04
-    timeout-minutes: 45
+    # Green runs on 0.11 took 42 and 43 minutes (about 12 for the api coverage prebuild and 24 for the suite), and
+    # three slower ones were cut at the old 45-minute limit, so the limit is 70.
+    timeout-minutes: 70
     env:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
     steps:
