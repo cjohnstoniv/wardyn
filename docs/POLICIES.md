@@ -128,7 +128,7 @@
 - It applies to the runs whose unit is that unit, whatever the unit's egress mode. Units below it do not inherit it.
 - The entries are the shapes `allowed_domains` takes, and they match as they would once enforced: exact host, `*.suffix`, and a `:port` qualifier. An entry is at most 263 characters.
 - An empty list is valid: it allows nothing, so every host-checked request reads `would_deny`.
-- Every `egress.allow` row of such a run records `candidate_rev` and one `candidate_verdict`:
+- Every allowed request of such a run records `candidate_rev` and one `candidate_verdict`; the proxy's start-up row for its upstream hop is configuration, not a request, and records neither.
 
 | Verdict | Meaning |
 |---|---|

@@ -7,8 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -28,6 +30,16 @@ func candidateRow(run uuid.UUID, rev, verdict string, weight int64) store.Decisi
 	return store.DecisionRow{ID: uuid.New(), RunID: run, Action: "egress.allow", Host: "h.example", Port: 443,
 		RuleSource: egress.RuleSourcePolicyAllowed, Weight: weight, CandidateRev: rev, CandidateVerdict: verdict,
 		Time: now, RecordedAt: now, DecidedAt: now}
+}
+
+// foldHosts is the host map's destinations as host:port, in the order the topology serves them.
+func foldHosts(f *wallsTopoFold) []string {
+	hosts, _ := f.hosts()
+	out := make([]string, len(hosts))
+	for i, h := range hosts {
+		out[i] = fmt.Sprintf("%s:%d", h.Host, h.Port)
+	}
+	return out
 }
 
 func candidateFold(security bool) (*wallsTopoFold, uuid.UUID, uuid.UUID) {
@@ -62,18 +74,59 @@ func TestWallsCandidateCountsTheCurrentRevisionOnly(t *testing.T) {
 	}
 }
 
-// A unit admin's count leaves out a hidden row, and a row with no host; a row not checked counts nowhere.
-func TestWallsCandidateLeavesOutHiddenAndUncheckedRows(t *testing.T) {
-	f, unit, run := candidateFold(false)
-	hidden := candidateRow(run, "sha256:new", egress.CandidateBrokered, 1)
-	hidden.RuleSource = "builtin:upstream-proxy" // the upstream hop's row: a configuration row, never a request
-	hostless := candidateRow(run, "sha256:new", egress.CandidateBrokered, 1)
-	hostless.Host = ""
-	f.add(hidden)
-	f.add(hostless)
-	f.add(candidateRow(run, "", "", 1))
-	if got := *f.candidateOf(unit, "sha256:new"); got != (WallsUnitCandidate{Revision: "sha256:new"}) {
-		t.Errorf("counts %+v, want none", got)
+// A configuration row is no request and a row not checked counts nowhere, for either caller; a hostless allow
+// that was checked still counts, at the unit level only.
+func TestWallsCandidateLeavesOutConfigAndUncheckedRows(t *testing.T) {
+	for _, security := range []bool{true, false} {
+		f, unit, run := candidateFold(security)
+		config := candidateRow(run, "sha256:new", egress.CandidateBrokered, 1)
+		config.RuleSource = "builtin:upstream-proxy" // the upstream hop's row: a configuration row, never a request
+		f.add(config)
+		f.add(candidateRow(run, "", "", 1))
+		if got := *f.candidateOf(unit, "sha256:new"); got != (WallsUnitCandidate{Revision: "sha256:new"}) {
+			t.Errorf("security=%v: counts %+v, want none", security, got)
+		}
+		// The unchecked row above is an ordinary allow of h.example:443, so the host map holds exactly that host
+		// before the hostless row; the hostless row counts at the unit level and adds no host, not even a blank one.
+		before := foldHosts(f)
+		if len(before) != 1 || before[0] != "h.example:443" {
+			t.Fatalf("security=%v: hosts before the hostless row %v, want [h.example:443]", security, before)
+		}
+		hostless := candidateRow(run, "sha256:new", egress.CandidateListed, 1)
+		hostless.Host = ""
+		f.add(hostless)
+		if got := *f.candidateOf(unit, "sha256:new"); got != (WallsUnitCandidate{Revision: "sha256:new", Listed: 1}) {
+			t.Errorf("security=%v: hostless counts %+v, want listed 1", security, got)
+		}
+		if after := foldHosts(f); !slices.Equal(after, before) {
+			t.Errorf("security=%v: hosts %v after the hostless row, want %v", security, after, before)
+		}
+	}
+}
+
+// A broker's allow to Wardyn's own control plane carries the brokered verdict, so the count includes it, while
+// its host stays out of the topology.
+func TestWallsCandidateCountsControlPlaneBrokered(t *testing.T) {
+	for _, security := range []bool{true, false} {
+		f, unit, run := candidateFold(security)
+		f.add(candidateRow(run, "sha256:new", egress.CandidateListed, 1))
+		wd := candidateRow(run, "sha256:new", egress.CandidateWouldDeny, 1)
+		wd.Host = "other.example"
+		f.add(wd)
+		for _, src := range []string{"brokered:recording", "brokered:approvals", "brokered:mint"} {
+			cp := candidateRow(run, "sha256:new", egress.CandidateBrokered, 1)
+			cp.Host, cp.Port, cp.RuleSource = "wardyn.control.example", 8080, src
+			f.add(cp)
+		}
+		got := *f.candidateOf(unit, "sha256:new")
+		if want := (WallsUnitCandidate{Revision: "sha256:new", Listed: 1, WouldDeny: 1, Brokered: 3}); got != want {
+			t.Errorf("security=%v: counts %+v, want %+v", security, got, want)
+		}
+		// Both ordinary hosts reach the host map (the security projection keeps every host; the unit view serves
+		// both names), each with count 1 so they order by host. The control-plane host is hidden, so it is absent.
+		if got := foldHosts(f); !slices.Equal(got, []string{"h.example:443", "other.example:443"}) {
+			t.Errorf("security=%v: hosts %v, want [h.example:443 other.example:443]", security, got)
+		}
 	}
 }
 
