@@ -110,7 +110,8 @@ kill_tracked() {
 # `timeout`. docker kill, repeated, until `docker inspect` gives evidence, and only then is the recorded id dropped:
 #   stopped: inspect exits 0 and its stdout is exactly `false`;
 #   absent:  `docker version` answered in the same pass, inspect exited non-zero, and its stderr is the daemon's own one-line
-#            not-found message for THIS id (a socket or dial error is not one).
+#            not-found message for THIS id (a socket or dial error is not one). Measured on docker client and server 29.6.1:
+#            `error: no such object: <id>` (lowercase, rc 1, nothing on stdout); older forms are accepted too.
 # Otherwise run.cid stays, the id is appended to unstopped.cids, and runner_stop returns 1.
 RUNNER_UNSTOPPED="" IN_EXIT=0 STOP_DEADLINE=0
 stop_call() { local rem=$((STOP_DEADLINE - SECONDS)); ((rem >= 1)) || rem=1; timeout --kill-after=2 "${rem}" "$@"; }
@@ -128,7 +129,7 @@ runner_stop() {
     else
       ver="$(stop_call docker version --format '{{.Server.Version}}' 2>/dev/null)"
       for m in object container; do # the not-found message of this id, exactly
-        [[ -n "${ver}" && ( "${err}" == "Error: No such ${m}: ${cid}" || "${err}" == "Error response from daemon: No such ${m}: ${cid}" ) ]] \
+        [[ -n "${ver}" && ( "${err}" == "error: no such object: ${cid}" || "${err}" == "Error: No such ${m}: ${cid}" || "${err}" == "Error response from daemon: No such ${m}: ${cid}" ) ]] \
           && { rm -f "${STATE}/run.cid"; return 0; }
       done
       why="inspect rc ${rc}: ${err:0:160}; daemon version '${ver}'"

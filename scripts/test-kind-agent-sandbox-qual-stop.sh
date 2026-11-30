@@ -2,7 +2,7 @@
 # Copyright 2025 The Wardyn Authors
 # SPDX-License-Identifier: Apache-2.0
 #
-# The cases of test-kind-agent-sandbox-qual.sh about stopping a runner container on the daemon (o, o2, o3, oa, ob, oc, od). It is sourced by that test, which supplies the fakes (a "daemon" job per container that outlives its killed client,
+# The cases of test-kind-agent-sandbox-qual.sh about stopping a runner container on the daemon (o, o2, o3, oa, ob, oc, od, oe). It is sourced by that test, which supplies the fakes (a "daemon" job per container that outlives its killed client,
 # docker kill and docker inspect), run_case, want_rc, want_result, passed and fail. It does nothing by itself.
 [[ "${BASH_SOURCE[0]}" != "$0" ]] || { echo "test-kind-agent-sandbox-qual-stop.sh is sourced by test-kind-agent-sandbox-qual.sh" >&2; exit 2; }
 
@@ -105,3 +105,13 @@ unconfirmed "(od)" 2
 grep -q 'REFUSED' "${c}/err" || fail "(od): the move step did not refuse"
 [[ "$(sort -u "${SD[0]}/unstopped.cids")" == "${JOBCID}" ]] || fail "(od): unstopped.cids was overwritten: $(cat "${SD[0]}/unstopped.cids")"
 passed od "an unconfirmed old container: the next step refuses, rc 2, RESULT FAIL names it, unstopped.cids keeps it through teardown"
+
+# (oe) a container that is really gone is confirmed absent: a failed step leaves its cid and no job, and the daemon's not-found
+# line is the one docker 29.6.1 prints (default) or an older one (old-notfound); neither makes the run a stop failure
+for sc in "" old-notfound; do
+  run_case "oe${sc}" "kind-create-fails ${sc}"
+  ! grep -q 'could not be shown stopped' "${c}/err" || fail "(oe ${sc:-measured}): a gone container was read as unconfirmed: $(grep 'could not be shown stopped' "${c}/err")"
+  [[ ! -s "${c}/evidence/RESULT" ]] || ! grep -q 'could not be shown stopped' "${c}/evidence/RESULT" || fail "(oe ${sc:-measured}): RESULT names a stop failure"
+  [[ -s "${c}/killed" ]] || fail "(oe ${sc:-measured}): the leftover container was never docker-killed (no stop ran)"
+done
+passed oe "a gone container's not-found line, as docker 29.6.1 prints it and in the older form, is confirmed absent"

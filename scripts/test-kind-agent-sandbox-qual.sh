@@ -181,10 +181,11 @@ docker)
     if ! scen kill-fails && [[ -s "${D}/job.$2" ]]; then kill "$(cat "${D}/job.$2")" 2>/dev/null; sleep 0.2; fi ;;
   inspect) # docker inspect -f {{.State.Running}} <cid>; the answers a real daemon gives, or the lies and failures a case asks for
     cid="${@: -1}"
-    if [[ ! -e "${D}/job.${cid}" ]]; then echo "Error: No such object: ${cid}" >&2; exit 1; fi
+    if [[ ! -e "${D}/job.${cid}" ]]; then # the form docker 29.6.1 prints (measured), or an older one on request
+      if scen old-notfound; then echo "Error response from daemon: No such container: ${cid}" >&2; else echo "error: no such object: ${cid}" >&2; fi; exit 1; fi
     if scen insp-hang; then exec sleep 30; fi
     if scen sock-gone; then echo "Cannot connect: dial unix /run/wardyn-docker.sock: connect: no such file or directory" >&2; exit 1; fi
-    if scen insp-other-id; then echo "Error: No such object: other-${cid}" >&2; exit 1; fi
+    if scen insp-other-id; then echo "error: no such object: other-${cid}" >&2; exit 1; fi
     if scen insp-true-diag; then echo true; echo "WARNING: slow daemon" >&2; exit 0; fi
     if scen insp-true-warn; then printf 'true\nwarning\n'; exit 0; fi
     if job_alive "${cid}"; then echo true; else echo false; printf 'STOPPED\t%s\n' "${cid}" >>"${D}/log"; fi ;;
