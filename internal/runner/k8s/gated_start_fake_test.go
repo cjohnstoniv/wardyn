@@ -17,6 +17,8 @@ import (
 	authzv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stypes "k8s.io/apimachinery/pkg/types"
@@ -29,9 +31,10 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 )
 
-// gateFake makes the fake clientset answer an agent pod's create and JSON patch as an API server does.
-// The fake alone stores a dry-run create, stamps no UID, and answers a failed patch test op with a
-// plain error, not Invalid.
+// gateFake makes the fake clientset answer an agent pod's create and JSON patch, and a pods
+// delete-collection with a field selector, as an API server does. The fake alone stores a dry-run
+// create, stamps no UID, answers a failed patch test op with a plain error, not Invalid, and ignores a
+// delete-collection's field selector.
 type gateFake struct {
 	cs *fake.Clientset
 
@@ -39,6 +42,8 @@ type gateFake struct {
 	// dryRun adjusts the dry-run create's answer (what admission would store). created adjusts the
 	// real create's pod before it is stored and answered.
 	dryRun, created func(*corev1.Pod)
+	// dryRunErr is the dry-run create's error.
+	dryRunErr error
 	// createErr is the real create's error. With createCommits the pod is stored first: a create
 	// that committed and whose answer was lost. noUID answers the stored pod without its UID.
 	createErr     error
@@ -50,6 +55,8 @@ type gateFake struct {
 	beforePatch       func()
 
 	dryRuns, creates, patches int
+	// bulkDeleted names each pod a delete-collection with a field selector deleted, in order.
+	bulkDeleted []string
 }
 
 // installGateFake prepends gateFake's reactors; every other object falls through to the fake.
@@ -57,6 +64,7 @@ func installGateFake(cs *fake.Clientset) *gateFake {
 	g := &gateFake{cs: cs}
 	cs.PrependReactor("create", "pods", g.create)
 	cs.PrependReactor("patch", "pods", g.patch)
+	cs.PrependReactor("delete-collection", "pods", g.deleteCollection)
 	return g
 }
 
@@ -77,6 +85,9 @@ func (g *gateFake) create(a clienttesting.Action) (bool, runtime.Object, error) 
 	out := in.DeepCopy()
 	if len(ca.CreateOptions.DryRun) > 0 {
 		g.dryRuns++
+		if g.dryRunErr != nil {
+			return true, nil, g.dryRunErr
+		}
 		if g.dryRun != nil {
 			g.dryRun(out)
 		}
@@ -134,6 +145,45 @@ func (g *gateFake) patch(a clienttesting.Action) (bool, runtime.Object, error) {
 		return true, nil, late
 	}
 	return true, obj, nil
+}
+
+// deleteCollection deletes the pods both selectors match; one with no field selector falls through.
+func (g *gateFake) deleteCollection(a clienttesting.Action) (bool, runtime.Object, error) {
+	dc, ok := a.(clienttesting.DeleteCollectionActionImpl)
+	if !ok || dc.GetListOptions().FieldSelector == "" {
+		return false, nil, nil
+	}
+	lsel, err := labels.Parse(dc.GetListOptions().LabelSelector)
+	if err != nil {
+		return true, nil, err
+	}
+	fsel, err := fields.ParseSelector(dc.GetListOptions().FieldSelector)
+	if err != nil {
+		return true, nil, err
+	}
+	obj, err := g.cs.Tracker().List(podsGVR, corev1.SchemeGroupVersion.WithKind("Pod"), a.GetNamespace())
+	if err != nil {
+		return true, nil, err
+	}
+	for _, p := range obj.(*corev1.PodList).Items {
+		if !lsel.Matches(labels.Set(p.Labels)) || !fsel.Matches(fields.Set{"metadata.name": p.Name, "metadata.namespace": p.Namespace}) {
+			continue
+		}
+		if err := g.cs.Tracker().Delete(podsGVR, p.Namespace, p.Name); err != nil {
+			return true, nil, err
+		}
+		g.mu.Lock()
+		g.bulkDeleted = append(g.bulkDeleted, p.Name)
+		g.mu.Unlock()
+	}
+	return true, nil, nil
+}
+
+// bulk lists the pods deleted by a delete-collection with a field selector.
+func (g *gateFake) bulk() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.bulkDeleted...)
 }
 
 // counts reads the create and patch counts.

@@ -51,7 +51,7 @@ const (
 // heldPod is the cleanup identity of an agent pod this process created held. Every field but the
 // three flags is set once, at the create, before the entry is stored in Driver.gates; pausedAt is set
 // before the sandbox is returned. The entry stays stored until a teardown that used it completes, or
-// the start is reported.
+// the start is reported. An entry with no UID (gatedHoldName) is never stored.
 type heldPod struct {
 	ns, name, uid string
 	// initImages and images are the create response's containers, in order, as containerImages lists them.
@@ -76,8 +76,11 @@ func (e *heldPod) beginTeardown() {
 	e.mu.Unlock()
 }
 
-// createdPod is the created pod's identity, which teardown deletes by name under its UID.
+// createdPod is the created pod's identity, which teardown deletes by name under its UID; nil with no UID.
 func (e *heldPod) createdPod() *corev1.Pod {
+	if e.uid == "" {
+		return nil
+	}
 	return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: e.ns, Name: e.name, UID: k8stypes.UID(e.uid)}}
 }
 
@@ -97,6 +100,13 @@ func (d *Driver) failGated(ctx context.Context, runID uuid.UUID, e *heldPod) err
 	defer cancel()
 	zero := int64(0)
 	return d.teardownRunHeld(fctx, runID, nil, e, &zero)
+}
+
+// gatedHoldName is the teardown identity of a held start before its agent pod exists: the agent's name
+// only, so a rollback deletes only this attempt's own objects and keeps whatever already holds that name,
+// and its NetworkPolicies while a pod with the run's label survives.
+func gatedHoldName(ns string, runID uuid.UUID) *heldPod {
+	return &heldPod{ns: ns, name: agentPodName(runID)}
 }
 
 // heldCreate is the create's state a held agent pod's entry records: CreateSandbox's locals.
@@ -172,8 +182,8 @@ func (d *Driver) gatedStartRefusal(ctx context.Context) string {
 
 // createHeldAgent creates hc.pod held. A dry run comes first, so admission's answer is checked before any
 // agent pod exists; then the real create, whose entry is stored from the answer before the answer is
-// checked, so every teardown in this process finds it. fail is the create's closure, for a failure
-// before the entry exists. Every error is returned after its cleanup.
+// checked, so every teardown in this process finds it. fail is the create's closure for a held start
+// (gatedHoldName), for a failure before the entry exists. Every error is returned after its cleanup.
 func (d *Driver) createHeldAgent(ctx context.Context, hc heldCreate, fail func(error) (runner.Sandbox, error)) (*heldPod, error) {
 	pod := hc.pod
 	pod.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: readbackGate}}
@@ -253,7 +263,8 @@ func (d *Driver) heldSandbox(spec runner.SandboxSpec, e *heldPod, enforced types
 
 // gateHeldAt checks an answer to the held agent pod's create: exactly the readback gate, the held
 // annotation and no node; for the real create also a UID and a phase not past Pending. A container
-// admission added is accepted: it is held with the rest, and the entry records it.
+// admission added is accepted: it is held with the rest, and the entry records it. A dry run that fails
+// made no pod, so that run did not start; a real create that fails may have, before Wardyn read it.
 func gateHeldAt(pod *corev1.Pod, created bool) error {
 	var what string
 	switch {
@@ -270,7 +281,10 @@ func gateHeldAt(pod *corev1.Pod, created bool) error {
 	default:
 		return nil
 	}
-	return fmt.Errorf("k8s: agent pod: this run did not start: the cluster did not hold its pod for Wardyn's policy check (%s). Ask your administrator", what)
+	if !created {
+		return fmt.Errorf("k8s: agent pod: this run did not start: the cluster's admission would not keep its pod held for Wardyn's policy check (%s), so Wardyn did not create it. Ask your administrator", what)
+	}
+	return fmt.Errorf("k8s: agent pod: the cluster did not keep this run's pod held for Wardyn's policy check (%s), so it may have started before Wardyn checked it. Wardyn tried to remove it. Ask your administrator", what)
 }
 
 // gateStateOf is Status's GateState: "held" or "released" from the pod's gate annotation, else "".

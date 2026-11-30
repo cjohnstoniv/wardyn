@@ -81,17 +81,37 @@ func gatePodLabelDeletes(cs *fake.Clientset) []string {
 	return out
 }
 
-// gateSparesAgents fails the test when a pods delete-collection could reach an agent pod.
+// gateSparesAgents fails the test when a pods delete-collection could reach an agent pod: each must leave
+// out the agent label and the agent's name.
 func gateSparesAgents(t *testing.T, cs *fake.Clientset) {
 	t.Helper()
-	sels := gatePodLabelDeletes(cs)
-	if len(sels) == 0 {
+	n := 0
+	for _, a := range cs.Actions() {
+		if a.GetVerb() != "delete-collection" || a.GetResource().Resource != "pods" {
+			continue
+		}
+		n++
+		opts := a.(clienttesting.DeleteCollectionActionImpl).GetListOptions()
+		if !strings.Contains(opts.LabelSelector, labelComponent+"!="+componentAgent) || !strings.HasPrefix(opts.FieldSelector, "metadata.name!="+agentPodNamePrefix) {
+			t.Errorf("pods delete-collection %q / %q reaches agent pods", opts.LabelSelector, opts.FieldSelector)
+		}
+	}
+	if n == 0 {
 		t.Fatal("no pods delete-collection ran")
 	}
-	for _, sel := range sels {
-		if !strings.Contains(sel, labelComponent+"!="+componentAgent) {
-			t.Errorf("pods delete-collection selector %q reaches agent pods", sel)
-		}
+}
+
+// gateDropComponent removes the component label from the pod under name, keeping the run's label.
+func gateDropComponent(t *testing.T, cs *fake.Clientset, name string) {
+	t.Helper()
+	obj, err := cs.Tracker().Get(podsGVR, testNamespace, name)
+	if err != nil {
+		t.Fatalf("get %s: %v", name, err)
+	}
+	pod := obj.(*corev1.Pod).DeepCopy()
+	delete(pod.Labels, labelComponent)
+	if err := cs.Tracker().Update(podsGVR, pod, testNamespace); err != nil {
+		t.Fatalf("relabel %s: %v", name, err)
 	}
 }
 
@@ -334,6 +354,9 @@ func TestCreateSandbox_HeldDryRunChecked(t *testing.T) {
 			if err == nil || creates != 0 {
 				t.Fatalf("CreateSandbox = %v with %d real creates, want an error and none", err, creates)
 			}
+			if !strings.Contains(err.Error(), "this run did not start") || !strings.Contains(err.Error(), "Wardyn did not create it") {
+				t.Errorf("error %q, want it to say the run did not start and no pod was created", err)
+			}
 			if pods, policies := gateRunObjects(t, cs, spec.RunID); pods != 0 || policies != 0 {
 				t.Errorf("left %d pods and %d NetworkPolicies, want the label teardown to remove them", pods, policies)
 			}
@@ -350,18 +373,20 @@ func TestCreateSandbox_HeldCreateChecked(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		script func(*gateFake)
+		// checked: the hold check of the real answer failed, so the pod may have started.
+		checked bool
 	}{
-		{name: "gate stripped", script: func(g *gateFake) { g.created = func(p *corev1.Pod) { p.Spec.SchedulingGates = nil } }},
-		{name: "foreign gate added", script: func(g *gateFake) {
+		{name: "gate stripped", checked: true, script: func(g *gateFake) { g.created = func(p *corev1.Pod) { p.Spec.SchedulingGates = nil } }},
+		{name: "foreign gate added", checked: true, script: func(g *gateFake) {
 			g.created = func(p *corev1.Pod) {
 				p.Spec.SchedulingGates = append(p.Spec.SchedulingGates, corev1.PodSchedulingGate{Name: "example.com/other"})
 			}
 		}},
-		{name: "node name set", script: func(g *gateFake) { g.created = func(p *corev1.Pod) { p.Spec.NodeName = "node-a" } }},
-		{name: "annotation not held", script: func(g *gateFake) {
+		{name: "node name set", checked: true, script: func(g *gateFake) { g.created = func(p *corev1.Pod) { p.Spec.NodeName = "node-a" } }},
+		{name: "annotation not held", checked: true, script: func(g *gateFake) {
 			g.created = func(p *corev1.Pod) { p.Annotations[gateAnnotation] = "released-1" }
 		}},
-		{name: "phase past pending", script: func(g *gateFake) { g.created = func(p *corev1.Pod) { p.Status.Phase = corev1.PodRunning } }},
+		{name: "phase past pending", checked: true, script: func(g *gateFake) { g.created = func(p *corev1.Pod) { p.Status.Phase = corev1.PodRunning } }},
 		{name: "no UID in the answer", script: func(g *gateFake) { g.noUID = true }},
 		{name: "ambiguous create found ours", script: func(g *gateFake) {
 			g.createErr, g.createCommits = apierrors.NewTimeoutError("the create's answer was lost", 1), true
@@ -373,8 +398,12 @@ func TestCreateSandbox_HeldCreateChecked(t *testing.T) {
 			g.set(tc.script)
 			spec := gateHeldSpec()
 			cs.ClearActions()
-			if _, err := d.CreateSandbox(context.Background(), spec); err == nil {
+			_, err := d.CreateSandbox(context.Background(), spec)
+			if err == nil {
 				t.Fatal("CreateSandbox = nil, want an error")
+			}
+			if tc.checked && (strings.Contains(err.Error(), "did not start") || !strings.Contains(err.Error(), "may have started before Wardyn checked it")) {
+				t.Errorf("error %q, want it to say the pod may have started, never that the run did not", err)
 			}
 			podDelete, policyDelete := gateDeleteOrder(cs, gateUID(1))
 			if podDelete < 0 || policyDelete < podDelete {
@@ -541,6 +570,15 @@ func TestHeldTeardown_Cleanup(t *testing.T) {
 			}
 			return ""
 		}},
+		{name: "component label dropped on the created pod", byUID: true, before: func(t *testing.T, _ *Driver, cs *fake.Clientset, _ runner.SandboxSpec, sb runner.Sandbox) string {
+			gateDropComponent(t, cs, sb.Ref)
+			return ""
+		}},
+		{name: "component label dropped on a same-label replacement", wantErr: true, policies: true, entry: true, before: func(t *testing.T, _ *Driver, cs *fake.Clientset, _ runner.SandboxSpec, sb runner.Sandbox) string {
+			gateReplaceAgentPod(t, cs, sb.Ref, true)
+			gateDropComponent(t, cs, sb.Ref)
+			return sb.Ref
+		}},
 		{name: "drifted-label pod with another UID under the name", before: func(t *testing.T, _ *Driver, cs *fake.Clientset, _ runner.SandboxSpec, sb runner.Sandbox) string {
 			gateReplaceAgentPod(t, cs, sb.Ref, false)
 			return sb.Ref
@@ -559,7 +597,7 @@ func TestHeldTeardown_Cleanup(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gateShortTeardownWait(t)
-			d, cs, _ := newGateDriver(t, Config{})
+			d, cs, g := newGateDriver(t, Config{})
 			spec := gateHeldSpec()
 			sb := gateCreateHeld(t, d, cs, spec)
 			spares := tc.before(t, d, cs, spec, sb)
@@ -571,6 +609,9 @@ func TestHeldTeardown_Cleanup(t *testing.T) {
 			}
 			if hadEntry {
 				gateSparesAgents(t, cs)
+				if slices.Contains(g.bulk(), sb.Ref) {
+					t.Errorf("the bulk delete reached the held pod's name: %v", g.bulk())
+				}
 			} else if sels := gatePodLabelDeletes(cs); len(sels) == 0 || strings.Contains(sels[0], "!=") {
 				t.Errorf("with no entry the pods delete-collection selectors are %v, want today's run label", sels)
 			}
@@ -618,4 +659,76 @@ func TestHeldTeardown_Cleanup(t *testing.T) {
 			t.Error("the entry stayed after both teardowns completed")
 		}
 	})
+}
+
+// TestCreateSandbox_HeldConflictKeepsTheName: a create refused because a pod of the run's agent labels
+// already holds the agent's name, at the dry run or at the real create, rolls back only this attempt's
+// objects. That pod is kept, and so are the NetworkPolicies while it exists.
+func TestCreateSandbox_HeldConflictKeepsTheName(t *testing.T) {
+	for _, tc := range []string{"dry run conflicts", "real create conflicts"} {
+		t.Run(tc, func(t *testing.T) {
+			gateShortTeardownWait(t)
+			d, cs, g := newGateDriver(t, Config{})
+			installProxyIPReactor(t, cs, "10.244.0.31")
+			spec := gateHeldSpec()
+			name := agentPodName(spec.RunID)
+			there := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace, UID: "there-uid", Labels: wardynLabels(spec.RunID, componentAgent, nil)}}
+			if err := cs.Tracker().Create(podsGVR, there, testNamespace); err != nil {
+				t.Fatalf("create the pod holding the name: %v", err)
+			}
+			if tc == "dry run conflicts" {
+				g.set(func(g *gateFake) { g.dryRunErr = apierrors.NewAlreadyExists(podsGVR.GroupResource(), name) })
+			}
+			cs.ClearActions()
+			if _, err := d.CreateSandbox(context.Background(), spec); err == nil {
+				t.Fatal("CreateSandbox = nil, want the conflict")
+			}
+			if got := gatePodUID(t, cs, name); got != "there-uid" {
+				t.Errorf("pod under the agent's name has UID %q, want the one already there kept", got)
+			}
+			if got := gatePodUID(t, cs, proxyPodName(spec.RunID)); got != "" {
+				t.Errorf("this attempt's proxy pod is still there (UID %q)", got)
+			}
+			if _, policies := gateRunObjects(t, cs, spec.RunID); policies == 0 {
+				t.Error("the NetworkPolicies were deleted while a pod of the run's agent labels exists")
+			}
+			gateSparesAgents(t, cs)
+			if gateEntry(d, spec.RunID) != nil {
+				t.Error("an entry was stored for a pod this attempt did not create")
+			}
+		})
+	}
+}
+
+// TestHeldTeardown_RunnerDriftKeepsEntryAndPolicies: in runner mode the teardown through the entry is
+// teardownRunner, which refuses an agent pod without this runner's labels; the failed teardown keeps the
+// NetworkPolicies and the entry, marked ending.
+func TestHeldTeardown_RunnerDriftKeepsEntryAndPolicies(t *testing.T) {
+	h := newRunnerHarness(t)
+	h.createRunObjects(t)
+	h.agentPod(t)
+	ctx := context.Background()
+	ref := agentPodName(h.runID)
+	pod, err := h.cs.CoreV1().Pods(testNamespace).Get(ctx, ref, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(pod.Labels, runner.LabelRunnerID)
+	if _, err := h.cs.CoreV1().Pods(testNamespace).Update(ctx, pod, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	e := &heldPod{ns: testNamespace, name: ref, uid: string(pod.UID)}
+	h.d.gates.Store(h.runID, e)
+	gateShortTeardownWait(t)
+	h.cs.ClearActions()
+	if err := h.d.KillSandbox(ctx, ref); err == nil {
+		t.Fatal("KillSandbox = nil for an agent pod without this runner's labels")
+	}
+	noPoliciesDropped(t, h)
+	if n, err := h.cs.NetworkingV1().NetworkPolicies(testNamespace).List(ctx, metav1.ListOptions{}); err != nil || len(n.Items) != 2 {
+		t.Errorf("NetworkPolicies after the refused teardown: %v, %v; want both kept", n, err)
+	}
+	if gateEntry(h.d, h.runID) != e || !e.ending {
+		t.Error("the entry was removed, or not marked ending, by a teardown that failed")
+	}
 }
