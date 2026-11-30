@@ -150,6 +150,11 @@ func (p *Proxy) outboundHostCall(req *http.Request, host string, port int) (*htt
 		return req, &hostRuleRefusal{log: p.emitHostHold(req, host, port, *bad), hold: bad}
 	}
 	if hostCallAdmitted(req.Context(), scope) {
+		// A lane released this request after a wait: the deny is read once more, the last step before a transport.
+		if d := p.denialAfterWait(req.Context(), p.reqOf(req, host, port)); d != nil {
+			denied := hostHoldAnswer{egress.Deny, "policy:denied", uuid.Nil, d.cause, d.detail}
+			return req, &hostRuleRefusal{log: p.emitHostHold(req, host, port, denied), hold: &denied}
+		}
 		return req, nil
 	}
 	ok, refusal := p.awaitHostCall(req, host, port, scope)
@@ -174,7 +179,7 @@ func (p *Proxy) awaitHostCall(r *http.Request, host string, port int, scope type
 	id, state, why := p.hostCalls.admitKept(key)
 	switch {
 	case state == apApproved: // kept for the run, and no waiting slot taken
-		return p.releaseHostCall(r, host, port, id), nil
+		return p.releaseHostCall(r, host, port, id)
 	case state == apDenied:
 		return false, declined(id, "a declined host call, refused for the run")
 	case why != "":
@@ -258,7 +263,7 @@ func (p *Proxy) pollHostCall(ctx context.Context, r *http.Request, host string, 
 			case ar.State == types.ApprovalApproved && forRun:
 				did, v := p.hostCalls.keep(key, id, p.readOthers(ctx, &p.hostCalls, key, id, settle))
 				if v == verdictSend {
-					return p.releaseHostCall(r, host, port, id), nil
+					return p.releaseHostCall(r, host, port, id)
 				}
 				if v == verdictNo { // a no for the run came first (keep)
 					return false, declined(did, "a declined host call, refused for the run")
@@ -270,7 +275,7 @@ func (p *Proxy) pollHostCall(ctx context.Context, r *http.Request, host string, 
 			case ar.State == types.ApprovalApproved:
 				did, v := p.hostCalls.claimAs(key, id, p.readOthers(ctx, &p.hostCalls, key, id, settle))
 				if v == verdictSend {
-					return p.releaseHostCall(r, host, port, id), nil
+					return p.releaseHostCall(r, host, port, id)
 				}
 				if v == verdictNo { // a no for the run came first (claim)
 					return false, declined(did, "a declined host call, refused for the run")
@@ -313,14 +318,19 @@ func (p *Proxy) pollHostCall(ctx context.Context, r *http.Request, host string, 
 
 // releaseHostCall writes the allow row of a held request approval id lets through, and reports true. The
 // request was held only after the host check allowed its host, so the row carries that host's candidate verdict.
-func (p *Proxy) releaseHostCall(r *http.Request, host string, port int, id uuid.UUID) bool {
+// The destination's deny is read again first: a policy that now denies the host (or a verdict that cannot be
+// read) refuses the request with no allow row, and a once yes the request claimed stays spent.
+func (p *Proxy) releaseHostCall(r *http.Request, host string, port int, id uuid.UUID) (bool, *hostHoldAnswer) {
+	if d := p.denialAfterWait(r.Context(), p.reqOf(r, host, port)); d != nil {
+		return false, &hostHoldAnswer{egress.Deny, "policy:denied", id, d.cause, d.detail}
+	}
 	if p.sink != nil {
 		log := decisionLog(p.reqOf(r, host, port), egress.Allow, ruleSourceHostRuleApprovalApproved)
 		log.ApprovalID = &id
 		p.markCandidate(&log, host, port)
 		p.sink.emit(log)
 	}
-	return true
+	return true, nil
 }
 
 // raiseHostCall posts the hold's tool_call approval, or rejoins the pending one when rejoin is set. It says

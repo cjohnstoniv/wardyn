@@ -191,7 +191,7 @@ func TestCandidateOnHostRuleReleasedAllow(t *testing.T) {
 	for host, want := range map[string]string{"listed.example": egress.CandidateListed, "unlisted.example": egress.CandidateWouldDeny} {
 		buf.Reset()
 		r := httptest.NewRequest(http.MethodGet, "http://"+host+"/x", nil)
-		if !p.releaseHostCall(r, host, 80, uuid.New()) {
+		if ok, _ := p.releaseHostCall(r, host, 80, uuid.New()); !ok {
 			t.Fatalf("%s: the release was refused", host)
 		}
 		rows := emitted(t, buf)
