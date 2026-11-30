@@ -82,6 +82,8 @@ type kubeAPIDoor struct {
 	calls       mcpCalls
 	roots       *x509.CertPool // nil: the egress transport's own trust
 	rt          http.RoundTripper
+	// exactRT is rt with keep-alives off, for a write approved by its exact bytes (host_call_exact_send.go).
+	exactRT http.RoundTripper
 }
 
 // newKubeAPIDoor compiles the grant and adds the server to the MITM-eligible
@@ -118,6 +120,9 @@ func (d *kubeAPIDoor) bindTransport(base *http.Transport) {
 	cfg.RootCAs, cfg.NextProtos = d.roots, nil
 	t.TLSClientConfig, t.DialTLSContext, t.ForceAttemptHTTP2 = cfg, nil, false
 	d.rt = t
+	e := t.Clone()
+	e.DisableKeepAlives = true
+	d.exactRT = e
 }
 
 // isKubeAPIHost reports whether host is the door's on a run that has one.
@@ -282,7 +287,7 @@ func (p *Proxy) serveKubeAPI(w http.ResponseWriter, r *http.Request, host string
 	}
 	rearmBodyDeadline(w, r)
 	p.forwardAPIDoor(w, r, host, port, apiDoor{allow: ruleSourceKubeAPI, denied: ruleSourceKubeAPIRefused,
-		mintFailed: "cluster credential", upstream: "kubernetes", rt: p.kube.rt, approvalID: approvalID,
+		mintFailed: "cluster credential", upstream: "kubernetes", rt: p.kube.rt, exactRT: p.kube.exactRT, approvalID: approvalID,
 		credential: func(context.Context) (string, string, error) { return hdr.name, hdr.value, nil }})
 }
 
