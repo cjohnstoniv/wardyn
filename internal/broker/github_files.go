@@ -51,11 +51,7 @@ func (m *githubMinter) ReadRootFiles(ctx context.Context, repo string, names []s
 	defer func() { _ = m.Revoke(ctx, tok) }()
 	ctx, cancel := context.WithTimeout(ctx, githubFilesTimeout)
 	defer cancel()
-	opts := []gh.ClientOptionsFunc{gh.WithAuthToken(tok), gh.WithTimeout(m.timeout())}
-	if m.baseURL != "" {
-		opts = append(opts, gh.WithURLs(&m.baseURL, nil))
-	}
-	c, err := gh.NewClient(opts...)
+	c, err := m.tokenClient(tok)
 	if err != nil {
 		return nil, fmt.Errorf("broker: build github client: %w", err)
 	}

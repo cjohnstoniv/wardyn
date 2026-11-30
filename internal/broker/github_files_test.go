@@ -248,7 +248,7 @@ func TestReadFileBoundCoversTheMint(t *testing.T) {
 	}
 }
 
-// ReadFile follows no redirect: an answer that sends the read to another host fails it, and that host never
+// ReadFile follows no redirect to another host: an answer that sends the read there fails it, and that host never
 // hears from the reader, so it never sees the token.
 func TestReadFileFollowsNoRedirect(t *testing.T) {
 	var mu sync.Mutex
@@ -348,5 +348,80 @@ func TestReadFileFake(t *testing.T) {
 	}
 	if !slices.Equal(fk.LastReadRepos, []string{"acme/widgets", "acme/widgets", "acme/widgets"}) {
 		t.Errorf("reads = %v", fk.LastReadRepos)
+	}
+}
+
+// The other token reads follow no redirect to another host either: that host never hears from them, so it never
+// sees the token.
+func TestTokenReadsFollowNoRedirectElsewhere(t *testing.T) {
+	var mu sync.Mutex
+	var elsewhere []string
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		elsewhere = append(elsewhere, r.URL.Path+" "+r.Header.Get("Authorization"))
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"default_branch":"main"}`))
+	}))
+	t.Cleanup(other.Close)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/installation/token"):
+			w.WriteHeader(http.StatusNoContent)
+		case strings.HasSuffix(r.URL.Path, "/installation"):
+			_, _ = w.Write([]byte(`{"id": 42}`))
+		case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"token":"ghs_elsewhere","expires_at":"` + testutil.FutureRFC3339(24) + `"}`))
+		case strings.HasPrefix(r.URL.Path, "/repos/acme/widgets"):
+			http.Redirect(w, r, other.URL+r.URL.Path, http.StatusFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	m := newMinterAgainst(t, srv.URL+"/")
+	ctx := context.Background()
+	if _, _, _, err := m.ListBranches(ctx, "acme/widgets", 10); err == nil {
+		t.Error("ListBranches through a redirect to another host succeeded; want an error")
+	}
+	if _, err := m.ReadRootFiles(ctx, "acme/widgets", []string{"README.md"}, 50); err == nil {
+		t.Error("ReadRootFiles through a redirect to another host succeeded; want an error")
+	}
+	if ok, _, err := m.VerifyRefRuleset(ctx, "acme/widgets"); err == nil && ok {
+		t.Error("VerifyRefRuleset through a redirect to another host reported the repository confined")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(elsewhere) != 0 {
+		t.Fatalf("the redirect target got %d requests (%q); want none", len(elsewhere), elsewhere)
+	}
+}
+
+// A redirect within the API host is still followed, as GitHub answers a renamed repository with one.
+func TestTokenReadsFollowARedirectWithinTheHost(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/installation/token"):
+			w.WriteHeader(http.StatusNoContent)
+		case strings.HasSuffix(r.URL.Path, "/installation"):
+			_, _ = w.Write([]byte(`{"id": 42}`))
+		case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"token":"ghs_renamed","expires_at":"` + testutil.FutureRFC3339(24) + `"}`))
+		case r.URL.Path == "/repos/acme/widgets":
+			http.Redirect(w, r, "/repositories/7", http.StatusMovedPermanently)
+		case r.URL.Path == "/repositories/7":
+			_, _ = w.Write([]byte(`{"default_branch":"main"}`))
+		case r.URL.Path == "/repos/acme/widgets/branches":
+			_, _ = w.Write([]byte(`[{"name":"main"}]`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	m := newMinterAgainst(t, srv.URL+"/")
+	names, def, _, err := m.ListBranches(context.Background(), "acme/widgets", 10)
+	if err != nil || def != "main" || len(names) != 1 || names[0] != "main" {
+		t.Fatalf("ListBranches through a same-host redirect = %v, %q, %v; want [main], main, nil", names, def, err)
 	}
 }

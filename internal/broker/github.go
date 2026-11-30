@@ -204,14 +204,20 @@ func (m *githubMinter) revokeWithin(ctx context.Context, token string) error {
 	return nil
 }
 
-// errGitHubRedirect is a GitHub answer that redirected a call made with an installation token.
-var errGitHubRedirect = errors.New("broker: github answered with a redirect, which is not followed")
+// errGitHubRedirect is a GitHub answer that sent a call made with an installation token to another host.
+var errGitHubRedirect = errors.New("broker: github redirected to another host, which is not followed")
 
-// tokenClient is a GitHub client authenticated as token that follows no redirect. Its transport sets the token
-// on every request it sends, so a followed redirect would hand the token to whatever host the answer names.
+// tokenClient is a GitHub client authenticated as token that follows a redirect only within the host it first
+// called (GitHub answers a renamed repository with one). Its transport sets the token on every request it sends,
+// so a redirect to any other host would hand the token to whatever host the answer names.
 func (m *githubMinter) tokenClient(token string) (*gh.Client, error) {
-	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return errGitHubRedirect }}
-	opts := []gh.ClientOptionsFunc{gh.WithHTTPClient(noRedirect), gh.WithAuthToken(token), gh.WithTimeout(m.timeout())}
+	sameHost := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 || req.URL.Scheme != via[0].URL.Scheme || req.URL.Host != via[0].URL.Host {
+			return errGitHubRedirect
+		}
+		return nil
+	}}
+	opts := []gh.ClientOptionsFunc{gh.WithHTTPClient(sameHost), gh.WithAuthToken(token), gh.WithTimeout(m.timeout())}
 	if m.baseURL != "" {
 		opts = append(opts, gh.WithURLs(&m.baseURL, nil))
 	}
@@ -244,11 +250,7 @@ func (m *githubMinter) ListBranches(ctx context.Context, repo string, limit int)
 	defer func() { _ = m.Revoke(ctx, tok) }()
 	ctx, cancel := context.WithTimeout(ctx, m.timeout())
 	defer cancel()
-	opts := []gh.ClientOptionsFunc{gh.WithAuthToken(tok), gh.WithTimeout(m.timeout())}
-	if m.baseURL != "" {
-		opts = append(opts, gh.WithURLs(&m.baseURL, nil))
-	}
-	c, err := gh.NewClient(opts...)
+	c, err := m.tokenClient(tok)
 	if err != nil {
 		return nil, "", false, fmt.Errorf("broker: build github client: %w", err)
 	}

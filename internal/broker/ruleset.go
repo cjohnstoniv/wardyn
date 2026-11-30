@@ -92,11 +92,7 @@ func (m *githubMinter) VerifyRefRuleset(ctx context.Context, repo string) (bool,
 	if err != nil {
 		return false, "", fmt.Errorf("broker: mint metadata token for ruleset read: %w", err)
 	}
-	opts := []gh.ClientOptionsFunc{gh.WithAuthToken(tok)}
-	if m.baseURL != "" {
-		opts = append(opts, gh.WithURLs(&m.baseURL, nil))
-	}
-	c, err := gh.NewClient(opts...)
+	c, err := m.tokenClient(tok)
 	if err != nil {
 		return false, "", fmt.Errorf("broker: build github client: %w", err)
 	}
