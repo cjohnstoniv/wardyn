@@ -60,7 +60,8 @@ To move the source to another location, stage a token for the new location and n
 - A source keeps one knob. A knob is kept by at most one source. The Default unit takes no source.
 - A running run keeps the policy it started with; the next run gets the new list.
 - A revive or an admin restart re-applies the run owner's current denies. It never widens the run, and it can refuse it.
-- Binding a source to the boundary changes only that field; the boundary keeps its mode. In the default `no_limits` mode the field is a draft that binds no run. With `allow_all_egress: true`, the boundary refuses an `allowed_domains` list, and a `denied_domains` list leaves every other host open. To enforce a list, set the boundary to `hard_limits`.
+- Binding a source to the boundary changes only that field; the boundary keeps its mode. In `no_limits` the field is a draft that binds no run, so set `hard_limits` to enforce it. A fresh install starts in `hard_limits`; an older install stays in `no_limits` until a person writes the boundary. Read `GET /api/v1/governance/boundary` first.
+- With `allow_all_egress: true`, the boundary refuses an `allowed_domains` list, and a `denied_domains` list leaves every other host open.
 - Deleting a source leaves the last content in place, unbound, and retires every token stored for it.
 
 ## When a refresh fails
