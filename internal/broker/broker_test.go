@@ -1199,7 +1199,7 @@ func TestRevokeRun_ErrorArms(t *testing.T) {
 	})
 }
 
-// ---- the raise gate and the credential approval table (§2.6, P5) ------------
+// ---- the raise gate and the credential approval table ------------
 
 // revivedRun is a run that revived once: generation 2 is current and its start is confirmed. The proxy that
 // presents fakeRunJTI is the live one (no generation names the token, and it is the run's token_jti).
@@ -1375,7 +1375,7 @@ type credentialRow struct {
 	decidedBy, reason string
 }
 
-// TestMintForGrant_CredentialApprovalTable is the §2.6 table over the broker's fake querier, end to end.
+// TestMintForGrant_CredentialApprovalTable is the credential approval table over the broker's fake querier, end to end.
 func TestMintForGrant_CredentialApprovalTable(t *testing.T) {
 	const (
 		pending = "pending"
@@ -1399,7 +1399,7 @@ func TestMintForGrant_CredentialApprovalTable(t *testing.T) {
 		{name: "CANCELLED policy_changed alone (the retry): a fresh PENDING",
 			rows: []credentialRow{{state: types.ApprovalCancelled, decidedBy: "system", reason: "policy_changed"}}, want: pending, wantRows: 2},
 		{name: "DENIED: denied", rows: []credentialRow{{state: types.ApprovalDenied, decidedBy: "alice", reason: "no"}}, want: denied, wantRows: 1},
-		{name: "DENIED under a newer policy_changed cancel (N7): denied",
+		{name: "DENIED under a newer policy_changed cancel: denied",
 			rows: []credentialRow{
 				{state: types.ApprovalDenied, decidedBy: "alice", reason: "no"},
 				{state: types.ApprovalCancelled, decidedBy: "system", reason: "policy_changed"},
@@ -1407,7 +1407,7 @@ func TestMintForGrant_CredentialApprovalTable(t *testing.T) {
 		{name: "a person's CANCELLED with the same reason is not the system's close",
 			rows: []credentialRow{{state: types.ApprovalCancelled, decidedBy: "alice", reason: "policy_changed"}}, want: denied, wantRows: 1},
 		{name: "APPROVED: mint", rows: []credentialRow{{state: types.ApprovalApproved}}, want: minted, wantRows: 1},
-		{name: "APPROVED, then the run revived: mint (N7 residual)", run: revivedRun(),
+		{name: "APPROVED, then the run revived: mint", run: revivedRun(),
 			rows: []credentialRow{{state: types.ApprovalApproved}}, want: minted, wantRows: 1},
 		{name: "EXPIRED: a fresh PENDING", rows: []credentialRow{{state: types.ApprovalExpired}}, want: pending, wantRows: 2},
 	} {
