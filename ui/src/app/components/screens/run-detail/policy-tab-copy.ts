@@ -233,7 +233,6 @@ export const SUMMARY = {
   allowAllEgress: "Allow-all egress",
   holdTime: "Hold time for any other host",
   resources: "Resources",
-  githubAccess: "GitHub access",
   ownBranch: "Only this run's own branch",
   // S-44
   cpu: "CPU",
@@ -257,8 +256,8 @@ export const SUMMARY = {
 } as const;
 
 // The label a caption under a Summary group gives each field whose source it names ("<label>: changed by <source>."):
-// every top-level field of types.RunPolicySpec, in the Go struct's order (the order captions stack in), plus the nested
-// resources keys the change list uses. A caption names a whole field, so the labels differ field by field: one a row
+// every top-level field of types.RunPolicySpec, in the Go struct's order (the order captions stack in); provenance keys
+// are top-level only. A caption names a whole field, so the labels differ field by field: one a row
 // label already names reuses it, a field that has no row of its own of that name has its own word, and a field the
 // Summary shows only under "Other settings" keeps its raw key, as that section does. Pinned against the Go struct by
 // policy-summary.captions.test.tsx.
@@ -280,15 +279,11 @@ export const CAPTION_LABEL: Record<string, string> = {
   llm_inspection: SUMMARY.traffic,
   ui_apps: POLICY_UI_APPS.label,
   resources: SUMMARY.resources,
-  "resources.cpu_millis": SUMMARY.cpu,
-  "resources.memory_mib": SUMMARY.memory,
-  "resources.pids_limit": SUMMARY.processes,
-  "resources.disk_mib": SUMMARY.disk,
   tool_rules: SUMMARY.toolRules,
   git_push_any_branch: SUMMARY.anyBranch,
   push_rules: PUSH.RAIL_TITLE,
   azure_devops_capabilities: SUMMARY.ado,
-  github_capabilities: SUMMARY.githubAccess,
+  github_capabilities: FIELD_LABEL.github_capabilities,
   harness_inner_walls: "harness_inner_walls",
   desktop: "desktop",
   outage: "outage",

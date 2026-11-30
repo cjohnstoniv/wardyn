@@ -272,7 +272,9 @@ function summarize(
   const groups: Group[] = [];
   const add = (heading: string, rows: Row[]) => {
     if (rows.length === 0) return false;
-    for (const r of rows) for (const f of r.fields ?? []) drives.set(f, heading);
+    // A raw "Other settings" row only repeats a key a named row may also read (github_capabilities, in Pushes), so it
+    // never takes the caption from that row.
+    for (const r of rows) for (const f of r.fields ?? []) if (heading !== D.OTHER_SETTINGS || !drives.has(f)) drives.set(f, heading);
     return groups.push({ heading, rows });
   };
   // A row names the spec fields it is built from, so a field's source caption lands in the group of its last row.
@@ -521,11 +523,11 @@ function summarize(
   const memory = asNumber(res.memory_mib);
   const pids = asNumber(res.pids_limit);
   const disk = asNumber(res.disk_mib);
-  // The seal records the whole `resources` field; the change list names each size, so a record may too.
-  if (cpu) limits.push(row(SUMMARY.cpu, [text(cpuText(cpu))], "resources", "resources.cpu_millis"));
-  if (memory) limits.push(row(SUMMARY.memory, [text(mibText(memory))], "resources", "resources.memory_mib"));
-  if (pids) limits.push(row(SUMMARY.processes, [text(String(pids))], "resources", "resources.pids_limit"));
-  if (disk) limits.push(row(SUMMARY.disk, [text(mibText(disk))], "resources", "resources.disk_mib"));
+  // Provenance records the whole `resources` field, so the four sizes share one caption.
+  if (cpu) limits.push(row(SUMMARY.cpu, [text(cpuText(cpu))], "resources"));
+  if (memory) limits.push(row(SUMMARY.memory, [text(mibText(memory))], "resources"));
+  if (pids) limits.push(row(SUMMARY.processes, [text(String(pids))], "resources"));
+  if (disk) limits.push(row(SUMMARY.disk, [text(mibText(disk))], "resources"));
   const stop = take("auto_stop_after_sec", asNumber);
   if (stop && stop > 0) limits.push(row(SUMMARY.idle, [text(D.STOPS_AFTER(Math.max(1, Math.round(stop / 60))))], "auto_stop_after_sec"));
   add(SUMMARY.limits, limits);

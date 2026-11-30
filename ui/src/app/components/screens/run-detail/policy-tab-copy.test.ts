@@ -143,12 +143,7 @@ describe("Policy tab copy (S-1..S-48)", () => {
     expect(SUMMARY.changedBy("Blocked hosts", RUNNER_WALLS.RUN_SOURCE)).toBe("Blocked hosts: changed by this runner's walls.");
     expect(SUMMARY.changedBy("Allowed hosts", WALL_PRESETS.RUN_SOURCE("Docs triage"))).toBe("Allowed hosts: changed by the Docs triage wall preset.");
     expect(SUMMARY.changedBy("Tool rules", AGENT_RULES.RUN_SOURCE("Release agent"))).toBe("Tool rules: changed by Release agent's rules.");
-    expect([SUMMARY.allowAllEgress, SUMMARY.holdTime, SUMMARY.resources, SUMMARY.githubAccess]).toEqual([
-      "Allow-all egress",
-      "Hold time for any other host",
-      "Resources",
-      "GitHub access",
-    ]);
+    expect([SUMMARY.allowAllEgress, SUMMARY.holdTime, SUMMARY.resources]).toEqual(["Allow-all egress", "Hold time for any other host", "Resources"]);
   });
 
   it("S-48: the identity row's link", () => {

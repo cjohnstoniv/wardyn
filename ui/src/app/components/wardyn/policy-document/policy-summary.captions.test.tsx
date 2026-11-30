@@ -18,16 +18,26 @@ afterEach(cleanup);
 const captions = () => [...document.querySelectorAll("p")].map((p) => p.textContent ?? "").filter((t) => t.includes(": changed by "));
 const SEALED = "the Sealed wall preset";
 
+// The json names of `RunPolicySpec`'s fields: the struct's own closing brace is the one at column 0.
+function runPolicySpecFields(go: string): string[] {
+  const body = /type RunPolicySpec struct \{\n([\s\S]*?)\n\}\n/.exec(go)?.[1] ?? "";
+  return [...body.matchAll(/`json:"([a-z0-9_]+)[,"]/g)].map((m) => m[1]);
+}
+
 describe("CAPTION_LABEL", () => {
   it("has a label for every json field of types.RunPolicySpec", () => {
     const go = readFileSync(join(__dirname, "../../../../../../internal/types/policy.go"), "utf8");
-    const body = /type RunPolicySpec struct \{([\s\S]*?)\n\}/.exec(go)?.[1] ?? "";
-    const fields = [...body.matchAll(/`json:"([a-z_]+)[,"]/g)].map((m) => m[1]);
+    const fields = runPolicySpecFields(go);
     // The struct is read, not assumed: the first and the last of its fields are there.
     expect(fields).toContain("allowed_domains");
     expect(fields).toContain("local_folders");
     expect(fields.length).toBeGreaterThan(20);
     expect(fields.filter((f) => !(f in CAPTION_LABEL))).toEqual([]);
+  });
+
+  it("reads a field whose json name has a digit, and stops at the struct's closing brace", () => {
+    const fake = "type RunPolicySpec struct {\n\tA string `json:\"allowed_domains\"`\n\tS3 string `json:\"s3_bucket,omitempty\"`\n}\n\ntype Other struct {\n\tY int `json:\"other\"`\n}\n";
+    expect(runPolicySpecFields(fake)).toEqual(["allowed_domains", "s3_bucket"]);
   });
 
   it("gives no two fields the same label", () => {
@@ -46,14 +56,37 @@ describe("PolicySummary: captions", () => {
     expect(captions()).toEqual([`Allowed hosts: changed by ${SEALED}.`, `Allow-all egress: changed by ${SEALED}.`]);
   });
 
-  it("the four resources each have their own label", () => {
+  it("the resources field has one caption under Limits, whichever sizes it sets", () => {
     render(
       <PolicySummary
         spec={{ resources: { cpu_millis: 2000, memory_mib: 4096, pids_limit: 512, disk_mib: 10240 } } as unknown as RunPolicySpec}
-        notes={{ sources: new Map([["resources.cpu_millis", SEALED], ["resources.memory_mib", SEALED], ["resources.pids_limit", SEALED], ["resources.disk_mib", SEALED]]) }}
+        notes={{ sources: new Map([["resources", SEALED]]) }}
       />,
     );
-    expect(captions()).toEqual(["CPU", "Memory", "Processes", "Disk"].map((l) => `${l}: changed by ${SEALED}.`));
+    expect(captions()).toEqual([`Resources: changed by ${SEALED}.`]);
+    expect(within(screen.getByRole("heading", { name: "Limits", level: 3 }).parentElement!).getByText(`Resources: changed by ${SEALED}.`)).toBeInTheDocument();
+  });
+
+  it("GitHub and Azure DevOps access both from a preset: both captions under Tools and pushes, after Pushes, none under Other settings", () => {
+    render(
+      <PolicySummary
+        spec={{ github_capabilities: ["code_read"], azure_devops_capabilities: ["code_read"], git_push_any_branch: false } as unknown as RunPolicySpec}
+        notes={{ sources: new Map([["azure_devops_capabilities", SEALED], ["github_capabilities", SEALED]]) }}
+      />,
+    );
+    expect(captions()).toEqual([`Azure DevOps access: changed by ${SEALED}.`, `GitHub access: changed by ${SEALED}.`]);
+    const tools = screen.getByRole("heading", { name: "Tools and pushes", level: 3 }).parentElement!;
+    const pushes = within(tools).getByText("Pushes", { selector: "dt" });
+    for (const c of captions()) expect(pushes.compareDocumentPosition(within(tools).getByText(c)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("with no Pushes row to read github_capabilities, its caption stays with the raw row that shows the list", () => {
+    render(
+      <PolicySummary spec={{ github_capabilities: ["code_read", "code_write"] } as unknown as RunPolicySpec} notes={{ sources: new Map([["github_capabilities", SEALED]]) }} />,
+    );
+    const other = screen.getByRole("heading", { name: "Other settings", level: 3 }).parentElement!;
+    expect(within(other).getByText("github_capabilities", { selector: "dt" })).toBeInTheDocument();
+    expect(within(other).getByText(`GitHub access: changed by ${SEALED}.`)).toBeInTheDocument();
   });
 
   it("names a field with no row of its own in the group of the row it drives, with its own word", () => {
