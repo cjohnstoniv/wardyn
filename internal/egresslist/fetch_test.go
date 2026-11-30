@@ -116,12 +116,11 @@ func TestFetchHTTPSStatusCapAndTimeout(t *testing.T) {
 	_, err = FetchHTTPS(context.Background(), listURL, big.opts())
 	wantClass(t, err, ClassFetchTooLarge)
 
-	stall := newHarness(t, func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-r.Context().Done():
-		case <-time.After(5 * time.Second):
-		}
-	})
+	// The stalled server answers nothing until the test ends: a handler that returned when the request's context
+	// ended would send an empty 200, which can reach the client before its own deadline does.
+	hold := make(chan struct{})
+	stall := newHarness(t, func(http.ResponseWriter, *http.Request) { <-hold })
+	t.Cleanup(func() { close(hold) }) // runs before the server's Close, which waits for this handler
 	o := stall.opts()
 	o.timeout = 200 * time.Millisecond
 	start := time.Now()
@@ -372,17 +371,19 @@ func TestCheckHost(t *testing.T) {
 // (d) No failure's text carries the URL, the body, the status text or a token.
 func TestFetchErrorsCarryNoUpstreamText(t *testing.T) {
 	const marker = "MARKER-7f3a"
+	hold := make(chan struct{}) // the stall answers nothing until the test ends, as in the timeout test
 	hs := newHarness(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/big-" + marker:
 			_, _ = io.WriteString(w, marker+strings.Repeat("a", MaxBodyBytes))
 		case "/stall-" + marker:
-			<-r.Context().Done()
+			<-hold
 		default:
 			w.Header().Set("X-Note", marker)
 			http.Error(w, marker+" refused", http.StatusForbidden)
 		}
 	})
+	t.Cleanup(func() { close(hold) })
 	stall := hs.opts()
 	stall.timeout = 200 * time.Millisecond
 	untrusted := hs.opts()
