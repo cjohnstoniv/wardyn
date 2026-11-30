@@ -309,6 +309,11 @@ type Driver struct {
 
 	// runNamespaces maps a run ID to the namespace its objects live in (namespaces.go).
 	runNamespaces sync.Map
+	// gates maps a run ID to the *heldPod of its agent pod created held (gated_start.go): its cleanup identity,
+	// kept from the create until a teardown in this process completes or the held pod's start is reported.
+	gates sync.Map
+	// gatedStart: this cluster can hold an agent pod until its release (gatedStartSupported), read once at boot.
+	gatedStart bool
 	// runLocks serialise each run's evidence read-modify-write (runner mode).
 	runLocks sync.Map
 	// redrawing holds each run replacing a fenced proxy draw (proxy_redraw.go), from its first retire until
