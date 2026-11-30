@@ -34,7 +34,9 @@ import (
 // Calls resolve by name, so a method sharing a widening function's name counts
 // as one (the safe error), and a function passed as a value is not seen as a
 // call: a path that wants that shape has to be listed by hand, which is the
-// point of making it fail first.
+// point of making it fail first. A call qualified by a name the file imports
+// (uuid.New, errors.New) is the imported package's function and never one
+// declared here, so it is no edge (importQualified).
 
 // lateAddCensus is every late host addition in the package, as
 // "file function" and how many it holds. A new one is only listed once it runs
@@ -75,6 +77,7 @@ var lateAddCensus = map[string]int{
 	"workspace_egress.go unionWorkspaceEgress":                  3,
 	"workspace_egress_github.go unionDirectGitHubEgress":        1,
 	"workload_policy_pin.go launchPolicyDigest":                 1, // the pin's digest form of a copy of the fold's spec; it returns a digest, never a policy
+	"egress_list_commit.go unitMaterializePayload":              1, // a unit's stored ceiling rewritten to its list source's entries, for the governance write; no run's policy
 }
 
 // unionHelpers are the allowlist and denylist unions; their bodies, and the seal's own, are not sites.
@@ -142,6 +145,33 @@ func paramAt(fn *ast.FuncDecl, i int) string {
 		pos += n
 	}
 	return ""
+}
+
+// importNames are the names f calls its imports by: the import's own name, else its path's last element. A package
+// whose name differs from that element keeps its calls as edges, the safe error.
+func importNames(f *ast.File) map[string]bool {
+	out := map[string]bool{}
+	for _, imp := range f.Imports {
+		path := strings.Trim(imp.Path.Value, "\"`")
+		name := path[strings.LastIndex(path, "/")+1:]
+		if imp.Name != nil {
+			name = imp.Name.Name
+		}
+		out[name] = true
+	}
+	return out
+}
+
+// importQualified reports whether call is pkg.F for a name pkg the file imports: the imported package's F, never
+// this package's (uuid.New is not the server's New). A local variable that shadows an import's name loses its
+// method calls' edges, as a function value does.
+func importQualified(call *ast.CallExpr, pkgs map[string]bool) bool {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	x, ok := sel.X.(*ast.Ident)
+	return ok && pkgs[x.Name]
 }
 
 // proxySinks are the calls that hand a policy to a proxy or a runner.
@@ -276,6 +306,7 @@ func runSealCensus(fset *token.FileSet, files map[string]*ast.File) sealCensus {
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		f := files[name]
 		c.adds = append(c.adds, lateAddsIn(fset, name, f)...)
+		pkgs := importNames(f)
 		for _, d := range f.Decls {
 			fn, ok := d.(*ast.FuncDecl)
 			if !ok || fn.Body == nil {
@@ -297,7 +328,7 @@ func runSealCensus(fset *token.FileSet, files map[string]*ast.File) sealCensus {
 				if _, ok := n.(*ast.GoStmt); ok {
 					return false
 				}
-				if call, ok := n.(*ast.CallExpr); ok {
+				if call, ok := n.(*ast.CallExpr); ok && !importQualified(call, pkgs) {
 					if calleeName(call) == "goBackground" {
 						return false
 					}
@@ -623,6 +654,10 @@ func (s *Server) widenLate(p *types.RunPolicySpec) { unionAllowedDomains(p, []st
 func (s *Server) completeSpecKeepFinal(p types.RunPolicySpec) { kept = p }`},
 		{"a sealed handover with a site of its own", `func (s *Server) dispatchRun(policy types.RunPolicySpec) { s.sealRunPolicy(); s.reassertCeilingDenies(); s.completeSpecKeepFinal(&policy) }
 func (s *Server) completeSpecKeepFinal(p *types.RunPolicySpec) { p.AllowedDomains = append(p.AllowedDomains, "x"); s.read(p) }`},
+		{"a method named like an imported function still reaches a union", `import "github.com/google/uuid"
+func (s *Server) dispatchRun(policy types.RunPolicySpec) { s.sealRunPolicy(); s.reassertCeilingDenies(); s.audit(policy) }
+func (s *Server) audit(p types.RunPolicySpec) { _ = uuid.New(); s.cfg.New(p) }
+func New(p types.RunPolicySpec) { unionAllowedDomains(&p, nil) }`},
 		{"a re-assertion before the seal", `func (s *Server) dispatchRun() { s.reassertCeilingDenies(); s.sealRunPolicy() }`},
 		{"no seal", `func (s *Server) dispatchRun() { s.reassertCeilingDenies() }`},
 		{"no re-assertion", `func (s *Server) dispatchRun() { s.sealRunPolicy() }`},
@@ -642,6 +677,23 @@ func (s *Server) completeSpecKeepFinal(p *types.RunPolicySpec) { p.AllowedDomain
 			}
 		})
 	}
+	t.Run("a call qualified by an import is no edge into a same-named function here", func(t *testing.T) {
+		const src = `package api
+import "github.com/google/uuid"
+func (s *Server) dispatchRun(policy types.RunPolicySpec) { s.sealRunPolicy(); s.reassertCeilingDenies(); s.audit(policy) }
+func (s *Server) reviveRunProxy() { s.sealRunPolicy(); reassertProxyCeiling() }
+func (s *Server) audit(p types.RunPolicySpec) { _ = uuid.New() }
+func New(p types.RunPolicySpec) { unionAllowedDomains(&p, nil) }
+`
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, "planted.go", src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c := runSealCensus(fset, map[string]*ast.File{"planted.go": f}); len(c.violations) != 0 {
+			t.Errorf("violations = %v, want none", c.violations)
+		}
+	})
 }
 
 // dispatchRunCallers is every function that calls dispatchRun, as "file function", and how many
