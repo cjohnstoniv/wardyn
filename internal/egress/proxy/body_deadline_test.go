@@ -260,6 +260,7 @@ func TestNetworkBodyUnread(t *testing.T) {
 func TestBodyDeadlineRearmCallers(t *testing.T) {
 	want := []string{
 		"aws_sigv4.go:serveAWSSigV4", "azure_arm_door.go:serveAzureARM", "gateway_identity.go:attachGatewayIdentity",
+		"host_rules.go:hostRuleRefused",
 		"kube_api_door.go:serveKubeAPI", "mitm.go:rearmBodyDeadline", "mitm.go:serveAdmittedMITMRequest",
 		"mitm.go:serveMITMRequest", "via_org.go:ServeBroker", "via_org.go:ServeInjected",
 		"via_org.go:interruptBodyReadOnCancel",
