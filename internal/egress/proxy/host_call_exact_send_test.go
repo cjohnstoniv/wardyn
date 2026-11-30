@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -218,6 +219,41 @@ func TestHostExactSendEmptyPostIsOneChunkedEmptyRequest(t *testing.T) {
 	}
 }
 
+// TestHostExactSendWireFraming: a chunked exact POST as the upstream receives it. A non-empty body goes out with its
+// Content-Length and no Transfer-Encoding; an empty one goes out chunked and empty, since its body is never nil and
+// net/http does not know it is empty.
+func TestHostExactSendWireFraming(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		body   string
+		length []string
+		te     []string
+	}{
+		{"0 bytes", "", nil, []string{"chunked"}},
+		{"17 bytes", `{"items":[1,2,3]}`, []string{"17"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			up := newHXSUpstream(t)
+			d := &hxsDialer{addr: up.srv.Listener.Addr().String()}
+			p, _ := hxsProxy(t, d.dial)
+			req := hxsReq(t, http.MethodPost, "http://"+hrHost+hxPath, io.MultiReader(strings.NewReader(tc.body)))
+			req.ContentLength, req.TransferEncoding = -1, []string{"chunked"}
+			if err := hxsRoundTrip(t, p, req); err != nil {
+				t.Fatal(err)
+			}
+			hxsSlotsBack(t, p)
+			seen := up.requests()
+			if len(seen) != 1 {
+				t.Fatalf("upstream saw %+v, want one request", seen)
+			}
+			if e := seen[0]; !slices.Equal(e.length, tc.length) || !slices.Equal(e.te, tc.te) || e.body != len(tc.body) {
+				t.Errorf("arrived with Content-Length %v, Transfer-Encoding %v, %d body bytes; want %v, %v, %d",
+					e.length, e.te, e.body, tc.length, tc.te, len(tc.body))
+			}
+		})
+	}
+}
+
 // TestHostExactSendDroppedAfterTheBody: Q9's third row. The upstream reads the whole 1 KiB body, then drops the
 // connection without answering: one received copy, an error, no second connection.
 func TestHostExactSendDroppedAfterTheBody(t *testing.T) {
@@ -290,45 +326,53 @@ func TestHostExactSendHTTP2StreamReset(t *testing.T) {
 }
 
 // TestHostExactSendHTTP2Unasked: Q9's fifth and sixth rows. A peer that speaks HTTP/2 unasked is refused as a
-// mismatch and never resent: sniffed before a write it receives nothing; answering after the request head it
-// received one copy. Either way the host is remembered, and a later exact request to it is refused unasked.
+// mismatch and never resent. Sniffed before a write, it receives no application byte on the one connection; answering
+// after the request head, it received one copy. Each peer reports when its connection closes. Either way the host is
+// remembered, and a later exact request to it is refused unasked, with no dial and no raise.
 func TestHostExactSendHTTP2Unasked(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		serve  func(*tls.Conn, *atomic.Int32)
-		copies int32
+		name  string
+		serve func(*tls.Conn) int64 // what the connection received, reported once it closes
+		want  int64
 	}{
-		{"sniffed before a write", func(c *tls.Conn, n *atomic.Int32) {
-			var h h2Counts
-			serveH2Unasked(&h)(c)
-			n.Add(h.h1.Load() + h.h2.Load())
+		{"sniffed before a write: application bytes", func(c *tls.Conn) int64 {
+			if http2.NewFramer(c, nil).WriteSettings() != nil {
+				return -1
+			}
+			n, _ := io.Copy(io.Discard, c)
+			return n
 		}, 0},
-		{"a preface after the request head", func(c *tls.Conn, n *atomic.Int32) {
+		{"a preface after the request head: copies", func(c *tls.Conn) int64 {
 			br := bufio.NewReader(c)
 			if !awaitRequest(br) {
-				return
+				return 0
 			}
-			n.Add(1)
 			if _, err := c.Write([]byte(fieldReportFrames)); err == nil {
 				drain(c, br)
 			}
+			return 1
 		}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var copies atomic.Int32
-			d := &hxsDialer{addr: startTLSPeer(t, noALPNConfig(t), func(c *tls.Conn) { tc.serve(c, &copies) })}
+			got := make(chan int64, 4)
+			d := &hxsDialer{addr: startTLSPeer(t, noALPNConfig(t), func(c *tls.Conn) { got <- tc.serve(c) })}
 			p, cp := hxsProxy(t, d.dial)
 			err := hxsRoundTrip(t, p, hxsReq(t, http.MethodGet, "https://"+hrHost+hxPath, nil))
 			if mm := hxsMismatch(t, err); !mm.notResent || mm.h2Err != nil {
 				t.Errorf("mismatch notResent=%v h2Err=%v; want not resent", mm.notResent, mm.h2Err)
 			}
 			hxsSlotsBack(t, p)
-			if d.n.Load() != 1 || copies.Load() != tc.copies {
-				t.Errorf("%d connections, %d copies; want 1 and %d", d.n.Load(), copies.Load(), tc.copies)
+			select {
+			case n := <-got:
+				if n != tc.want {
+					t.Errorf("the connection received %d, want %d", n, tc.want)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the peer's connection did not close")
 			}
 			err = hxsRoundTrip(t, p, hxsReq(t, http.MethodGet, "https://"+hrHost+hxPath, nil))
-			if _, raises, _ := cp.counts(); hxRefusedBy(err) != ruleSourceHostRuleExactRefused || raises != 1 || d.n.Load() != 1 {
-				t.Errorf("the next exact request: %v, %d raises, %d connections; want refused unasked", err, raises, d.n.Load())
+			if _, raises, _ := cp.counts(); hxRefusedBy(err) != ruleSourceHostRuleExactRefused || raises != 1 || d.n.Load() != 1 || len(got) != 0 {
+				t.Errorf("the next exact request: %v, %d raises, %d dials, %d more connections; want refused unasked", err, raises, d.n.Load(), len(got))
 			}
 		})
 	}
