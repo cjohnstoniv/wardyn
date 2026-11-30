@@ -68,9 +68,9 @@ Do this in every cluster. Details: [RBAC order](k8s-runners.md#rbac-order).
 |---|---|
 | Drives | A run with drives follows the placement rules below. |
 | Drive types | A `host_path` drive bound to one runner and a Mac disk drive mount on a registered runner. A PVC or Docker volume drive does not mount on one. |
-| Organisation cluster runners | They are registered runners, so they take no run with drives that are not bound to them. PVC drives on them come in 0.11.1. A team that needs a shared drive runs in the control plane's cluster. |
-| Runner drain | There is no drain. Maintenance steps are below. Runner drain comes in 0.11.1. |
-| Runner labels | Runners and pools have no labels, so a pool cannot be chosen or required by one. Runner labels come in 0.11.1. |
+| Organisation cluster runners | They are registered runners, so they take no run with drives that are not bound to them. PVC drives on them come in 0.11.0-rc.9. A team that needs a shared drive runs in the control plane's cluster. |
+| Runner drain | There is no drain. Maintenance steps are below. Runner drain comes in 0.11.0-rc.9. |
+| Runner labels | Runners and pools have no labels, so a pool cannot be chosen or required by one. Runner labels come in 0.11.0-rc.9. |
 | Kata | Not proven. Check egress from a CC3 run on a Kata pool yourself ([known gaps](kubernetes-known-gaps.md)). The chart README lists shared (ReadWriteMany) drives under Kata as unknown: [Kubernetes runner substrate](../../deploy/helm/wardyn/README.md#kubernetes-runner-substrate-k8senabled). |
 | Replicas | With `WARDYN_PEER_URL` set and an https `WARDYN_CONTROL_PLANE_URL`, a replica passes calls for a registered runner to the replica that holds its session: [what stays on that replica](high-availability.md#what-b1-routes). With either missing, keep one control-plane replica. |
 | Runs namespace | A runs namespace belongs to one runner and cannot be shared between releases. |

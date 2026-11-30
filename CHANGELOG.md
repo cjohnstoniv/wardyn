@@ -13,7 +13,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Added
 
-- `GET /api/v1/runners` shows each Kubernetes runner's own NetworkPolicy verdict and check time (`network_policy`, `network_policy_checked_at`), as the runner reports them. They are absent when the answering replica holds no caps for the runner. The console does not show them yet.
+- `GET /api/v1/runners` shows each Kubernetes runner's own NetworkPolicy verdict and check time (`network_policy`, `network_policy_checked_at`), as the runner reports them. They are absent when the answering replica cannot read the runner's caps. The console does not show them yet.
 - High availability with registered runners is narrowed to what is left: with `WARDYN_PEER_URL` set, a launch, attach, exec, SSH, desktop, folders or revive served by a replica that does not hold the runner's session is passed to the one that does. The high availability page lists what stays on the holding replica. Tests with two replicas cover a launch, exec, attach and a capabilities read from a replica that does not hold the session; the other doors are checked by reading the code only. The setup row "Runners with several replicas" is information with `WARDYN_PEER_URL` set and the internal TLS listener on, and a warning with either missing.
 - `WARDYN_SERVICE_TOKEN_MAX_TTL` (flag `-service-token-max-ttl`) caps the tokens a sponsor mints for a service identity, both kinds, in place of `WARDYN_API_TOKEN_MAX_TTL`, so they may outlive a person's tokens, up to 90 days. Off by default, which keeps today's rule; boot refuses a negative value or one above 90 days. A person's tokens and tokens exchanged under an inbound trust do not change.
 - A service identity's token reads its own expiry from `GET /me`, as `token_expires_at` in the `service` block. A person's `/me` is unchanged.
@@ -189,9 +189,9 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Known issues
 
-- A registered runner cannot be drained in this release. Until draining comes in 0.11.1, remove the runner from its pools before maintenance, as the Many clusters page describes.
-- Runners and pools have no labels in this release, so a pool cannot be chosen or required by a label. Labels come in 0.11.1.
-- An organisation's own cluster runner cannot mount a drive that is a persistent volume claim (PVC) in this release; it takes only runs whose drives are bound to it. Drives of that kind for organisation runners come in 0.11.1.
+- A registered runner cannot be drained in this release. Until draining comes in 0.11.0-rc.9, remove the runner from its pools before maintenance, as the Many clusters page describes.
+- Runners and pools have no labels in this release, so a pool cannot be chosen or required by a label. Labels come in 0.11.0-rc.9.
+- An organisation's own cluster runner cannot mount a drive that is a persistent volume claim (PVC) in this release; it takes only runs whose drives are bound to it. Drives of that kind for organisation runners come in 0.11.0-rc.9.
 - With more than one replica, each replica masks a list token staged on another at its next mask pass that reads the token. A pass that cannot read the token retries at the next pass, which runs every minute. List tokens never enter runs or runners. Masking on every replica at once is planned for 0.11.1.
 
 ### Corrections to earlier notes
