@@ -531,12 +531,14 @@ func (s *Server) reconcileListSourceCredentials(ctx context.Context) error {
 func (s *Server) listCredPass(ctx context.Context, sweep bool) error {
 	var creds []types.EgressListCredential
 	var dbNow time.Time
+	maskedBefore := s.listCreds.maskedNames()
 	if err := s.cfg.Store.DryRunGovernance(ctx, func(q store.Querier) (err error) {
 		creds, dbNow, err = store.ListEgressListCredentialsSweepQ(ctx, q)
 		return err
 	}); err != nil {
 		return err
 	}
+	s.evictUnlistedListCreds(maskedBefore, creds)
 	named, err := s.heldListCredentials(ctx)
 	if err != nil {
 		return err
@@ -596,6 +598,35 @@ func (s *Server) listCredPass(ctx context.Context, sweep bool) error {
 	return nil
 }
 
+// evictUnlistedListCreds retires, with its grace, the mask of each name masked here before the pass's read that the
+// read no longer returns: a retired version whose secret is gone, retired and deleted by passes this process missed.
+// Every name is masked here only after its version's row exists, so a name masked before the read and absent from
+// it is not live.
+func (s *Server) evictUnlistedListCreds(maskedBefore []string, creds []types.EgressListCredential) {
+	listed := make(map[string]bool, len(creds))
+	for _, c := range creds {
+		listed[c.SecretName] = true
+	}
+	for _, name := range maskedBefore {
+		if !listed[name] {
+			s.evictListCredMask(name)
+		}
+	}
+}
+
+// maskedNames is the names masked here now.
+func (r *listCredRuntime) maskedNames() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]string, 0, len(r.masked))
+	for name, ok := range r.masked {
+		if ok {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 func (r *listCredRuntime) evictedName(name string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -630,29 +661,23 @@ func (s *Server) sweepRetireCred(ctx context.Context, c types.EgressListCredenti
 }
 
 // remaskListCred reads a version this process has not masked and masks it, and reports whether it did. A writing
-// version's secret may not exist yet; its writer masked it itself. A version it could not mask is tried again by the
-// next pass.
+// version's secret may not exist yet; its writer masked it itself. A version it could not mask, or one another pass
+// here is reading at that moment, is tried again by the next pass.
 func (s *Server) remaskListCred(ctx context.Context, sec secretstore.Store, c types.EgressListCredential) bool {
 	gen := s.serviceGrantMaskGeneration(ctx)
-	// The read is recorded by the audited store, except that a version whose last read here failed is read
-	// silently and records only its next usable read: this background pass records a run of failed reads (a secret
-	// that holds no token among them) once on each replica, so a store that stays down is not recorded by every
-	// replica at every pass. Reads a caller asks for (a source write's or an approval's fetch) are recorded each time.
-	failedBefore := s.listCreds.readFailedBefore(c.SecretName)
-	var (
-		raw []byte
-		err error
-		row *secretstore.Row
-	)
-	if failedBefore {
-		// Each read's context is marked once, where it is made, so the read-audit guard sees each mark.
-		sctx, sited := secretstore.SiteAudited(ctx)
-		*sited = secretstore.Row{Name: c.SecretName} // the version's name even when the store fails before it notes the row
-		row = sited
-		raw, err = sec.Get(sctx, c.SecretName)
-	} else {
-		raw, err = sec.Get(secretstore.WithPurpose(ctx, secretstore.PurposeEgressListMask), c.SecretName)
+	// This background pass records its own secret.read: the first read of a run of failed reads (a secret that holds
+	// no token among them, recorded as a failure) once on each replica, then the next usable read, so a store that
+	// stays down is not recorded by every replica at every pass. Reads a caller asks for (a source write's or an
+	// approval's fetch) are recorded by the audited store each time. One pass at a time reads a name here, so two
+	// overlapping passes never both record the same failure or recovery.
+	failedBefore, claimed := s.listCreds.claimRead(c.SecretName)
+	if !claimed {
+		return false
 	}
+	defer s.listCreds.releaseRead(c.SecretName)
+	sctx, row := secretstore.SiteAudited(ctx)
+	*row = secretstore.Row{Store: sec.Name(), Name: c.SecretName} // the version's name even when the store fails before it notes the row
+	raw, err := sec.Get(sctx, c.SecretName)
 	if errors.Is(err, secretstore.ErrNotFound) {
 		return false
 	}
@@ -661,8 +686,13 @@ func (s *Server) remaskListCred(ctx context.Context, sec secretstore.Store, c ty
 		err = errListCredNoToken
 	}
 	s.listCreds.noteRead(c.SecretName, err)
-	if failedBefore && err == nil && s.cfg.Audit != nil {
-		secretstore.RecordRead(ctx, s.cfg.Audit, secretstore.PurposeEgressListMask, "", *row, nil)
+	if !failedBefore || err == nil {
+		outcome := "success"
+		if err != nil {
+			outcome = "failure"
+		}
+		data := withStoreRow(map[string]any{"purpose": string(secretstore.PurposeEgressListMask), "owner": ""}, row)
+		s.recordAudit(ctx, s.auditEvent(nil, types.ActorSystem, "wardynd", "secret.read", c.SecretName, outcome, mustJSON(data)))
 	}
 	if err != nil {
 		slog.WarnContext(ctx, "api: a list source credential could not be read to mask it; retried next sweep", slog.String("class", listCredErrClass(err)))
@@ -744,13 +774,29 @@ type listCredRuntime struct {
 	evicted map[string]time.Time
 	// readFailed is the versions whose last mask read failed, whose next failure is not recorded again.
 	readFailed map[string]bool
+	// reading is the versions a mask pass is reading now.
+	reading map[string]bool
 }
 
-// readFailedBefore reports whether the last mask read of name failed.
-func (r *listCredRuntime) readFailedBefore(name string) bool {
+// claimRead claims the mask read of name for one pass and reports whether the last one failed. claimed is false
+// while another pass holds the claim; releaseRead ends it.
+func (r *listCredRuntime) claimRead(name string) (failedBefore, claimed bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.readFailed[name]
+	if r.reading[name] {
+		return false, false
+	}
+	if r.reading == nil {
+		r.reading = map[string]bool{}
+	}
+	r.reading[name] = true
+	return r.readFailed[name], true
+}
+
+func (r *listCredRuntime) releaseRead(name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.reading, name)
 }
 
 // noteRead notes the outcome of a mask read of name.

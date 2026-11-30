@@ -583,7 +583,10 @@ func TestListSourceADOSweep(t *testing.T) {
 		t.Fatalf("secret_deleted_at = %v, %v", deleted, err)
 	}
 	reg := secretmask.NewRegistry()
-	restarted := e.otherServer(func(c *Config) { c.MaskRegistry = reg })
+	restarted := e.otherServer(func(c *Config) {
+		c.MaskRegistry = reg
+		c.Audit = e.reads // the mask pass records its own secret.read
+	})
 	if err := restarted.reconcileListSourceCredentials(ctx); err != nil {
 		t.Fatal(err)
 	}

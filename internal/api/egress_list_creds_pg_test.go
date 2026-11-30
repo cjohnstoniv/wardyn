@@ -206,8 +206,8 @@ func TestListSourceCredNoTokenSecretRecordedOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if f, s := rec.count("failure of "+name), rec.count("success of "+name); f+s != 1 {
-		t.Fatalf("three passes over a secret with no token wrote %d failure and %d success secret.read rows, want one row", f, s)
+	if f, s := rec.count("failure of "+name), rec.count("success of "+name); f != 1 || s != 0 {
+		t.Fatalf("three passes over a secret with no token wrote %d failure and %d success secret.read rows, want 1 and 0", f, s)
 	}
 	if err := e.mem.Put(ctx, name, good); err != nil {
 		t.Fatal(err)
@@ -215,8 +215,8 @@ func TestListSourceCredNoTokenSecretRecordedOnce(t *testing.T) {
 	if err := restarted.MaskListSourceCredentials(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if f, s := rec.count("failure of "+name), rec.count("success of "+name); f+s != 2 {
-		t.Fatalf("the pass that found the token again: %d failure and %d success rows in all, want two rows", f, s)
+	if f, s := rec.count("failure of "+name), rec.count("success of "+name); f != 1 || s != 1 {
+		t.Fatalf("the pass that found the token again: %d failure and %d success rows in all, want 1 and 1", f, s)
 	}
 	if strings.Contains(string(reg.JSONVariantMasker(uuid.Nil).Mask([]byte(lsTokenA))), lsTokenA) {
 		t.Fatal("the version is not masked once its secret holds a token again")
@@ -530,6 +530,118 @@ func TestListSourceCredLateFetchMaskEndsWithTheEviction(t *testing.T) {
 	reg.SweepGlobals(other.cfg.Now().Add(time.Hour))
 	if masked(lsTokenA) {
 		t.Fatal("the late fetch's registration outlived the eviction: the retired token is still masked past its grace")
+	}
+	if !masked(lsTokenB) {
+		t.Fatal("the active token is not masked")
+	}
+}
+
+// lsGateFailSecrets is lsFailGetSecrets whose first Get of the armed gate's name waits for the gate's release.
+type lsGateFailSecrets struct {
+	lsFailGetSecrets
+	gate *atomic.Pointer[lsGetGate]
+}
+
+func (s lsGateFailSecrets) For(owner string) secretstore.Store {
+	return lsGateFailSecrets{lsFailGetSecrets: s.lsFailGetSecrets.For(owner).(lsFailGetSecrets), gate: s.gate}
+}
+
+func (s lsGateFailSecrets) Get(ctx context.Context, name string) ([]byte, error) {
+	if g := s.gate.Load(); g != nil && name == g.name && g.taken.CompareAndSwap(false, true) {
+		close(g.entered)
+		<-g.release
+	}
+	return s.lsFailGetSecrets.Get(ctx, name)
+}
+
+// The leader runs the mask pass and the reconcile at once. While one pass reads a version, the other skips it, so
+// the run of failures and the recovery after it are each one secret.read row, not one per pass.
+func TestListSourceCredOverlappingMaskPassesRecordOnce(t *testing.T) {
+	e := newLSADOEnv(t, false)
+	ctx := context.Background()
+	id := e.stage(e.alice, lsTokenA)
+	name := listCredSecretPrefix + id.String()
+	e.putSource(id, lsUnit(e.unit.ID))
+	fail := true
+	rec := &lsReadAudit{reads: map[string]int{}}
+	var gate atomic.Pointer[lsGetGate]
+	reg := secretmask.NewRegistry()
+	srv := e.otherServer(func(c *Config) {
+		c.MaskRegistry = reg
+		c.Audit = rec
+		c.Secrets = secretstore.Audited(lsGateFailSecrets{lsFailGetSecrets: lsFailGetSecrets{memSecrets: e.mem, fail: &fail}, gate: &gate}, rec)
+	})
+	overlap := func() {
+		t.Helper()
+		g := &lsGetGate{name: name, entered: make(chan struct{}), release: make(chan struct{})}
+		gate.Store(g)
+		done := make(chan error, 1)
+		go func() { done <- srv.MaskListSourceCredentials(ctx) }()
+		<-g.entered // the mask pass is reading the version
+		err := srv.reconcileListSourceCredentials(ctx)
+		close(g.release)
+		if aerr := <-done; aerr != nil {
+			t.Fatal(aerr)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	overlap()
+	if f, s := rec.count("failure of "+name), rec.count("success of "+name); f != 1 || s != 0 {
+		t.Fatalf("two overlapping failing passes wrote %d failure and %d success secret.read rows, want 1 and 0", f, s)
+	}
+	fail = false
+	overlap()
+	if f, s := rec.count("failure of "+name), rec.count("success of "+name); f != 1 || s != 1 {
+		t.Fatalf("two overlapping passes after the store recovered: %d failure and %d success rows in all, want 1 and 1", f, s)
+	}
+	if strings.Contains(string(reg.JSONVariantMasker(uuid.Nil).Mask([]byte("x "+lsTokenA+" y"))), lsTokenA) {
+		t.Fatal("the version is not masked after the store recovered")
+	}
+}
+
+// A replica that masked a version and missed every pass from its retirement to its secret's deletion no longer
+// finds it in the pass's read. Its mask is retired with the grace, not kept current for the life of the process.
+func TestListSourceCredMaskOfAVersionGoneUnseenIsRetired(t *testing.T) {
+	e := newLSADOEnv(t, false)
+	ctx := context.Background()
+	a := e.stage(e.alice, lsTokenA)
+	e.putSource(a, lsUnit(e.unit.ID))
+	name := listCredSecretPrefix + a.String()
+	reg := secretmask.NewRegistry()
+	other := e.otherServer(func(c *Config) { c.MaskRegistry = reg })
+	if err := other.MaskListSourceCredentials(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !other.listCredMasked(name) {
+		t.Fatal("the other replica did not mask the live version")
+	}
+	if w := e.activate(e.stage(e.alice, lsTokenB)); w.Code != http.StatusOK {
+		t.Fatalf("activate = %d %s", w.Code, w.Body)
+	}
+	e.lsBackdate(a)
+	if err := e.srv.reconcileListSourceCredentials(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !e.secretDeleted(a) {
+		t.Fatal("the retired version's secret was not deleted")
+	}
+	if err := other.MaskListSourceCredentials(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if other.listCredMasked(name) || !other.listCreds.evictedName(name) {
+		t.Fatalf("a version the pass no longer reads: masked %v, retired %v; want its mask retired", other.listCredMasked(name), other.listCreds.evictedName(name))
+	}
+	masked := func(v string) bool {
+		return !strings.Contains(string(reg.JSONVariantMasker(uuid.Nil).Mask([]byte("x "+v+" y"))), v)
+	}
+	if !masked(lsTokenA) {
+		t.Fatal("the retired token is not masked inside its grace")
+	}
+	reg.SweepGlobals(other.cfg.Now().Add(RunSecretGrace + time.Minute))
+	if masked(lsTokenA) {
+		t.Fatal("the retired token is still masked past its grace: its mask stayed current")
 	}
 	if !masked(lsTokenB) {
 		t.Fatal("the active token is not masked")

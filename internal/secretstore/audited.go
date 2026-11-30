@@ -128,8 +128,8 @@ func WithPurpose(ctx context.Context, p Purpose) context.Context {
 // secret.read (the injection sinks, with grant_id and jti): Audited stays
 // silent for every Get under it, so each read is recorded once by the site.
 // The list-credential mask pass is the one site that records less: it reads
-// under this mark after a failed read and records only the next success. The returned
-// Row is filled by those Gets, so the site's event can name the store and ref.
+// under this mark and records the first read of a run of failed reads and the
+// next usable one, not the failures between. The returned Row is filled by those Gets, so the site's event can name the store and ref.
 func SiteAudited(ctx context.Context) (context.Context, *Row) {
 	r := &Row{}
 	return context.WithValue(ctx, markKey{}, mark{site: true, row: r}), r
