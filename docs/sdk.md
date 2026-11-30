@@ -833,12 +833,12 @@ With `WARDYN_START_AFTER_READBACK=on`, Wardyn holds the run's pod unscheduled un
 |---|---|
 | `400` `run_containers_invalid` | An entry breaks a rule above; `field` names it |
 | `422` `run_containers_over_budget` | The containers leave the agent under its floor |
-| `422` `placement_capability`, `field` `containers` | The run lands on Docker or on a runner older than this release |
+| `422` `placement_capability`, `field` `containers` | The run lands on a placement without extra-container support: Docker, or a runner too old to have it |
 | `422` `request_field_unavailable` | A VM `machine_kind` |
 | `403`, as an ungranted `image` is | A member's image is not granted |
 | `403` `governance_unit` | Your governance profile refuses commands nobody supervises (`deny_task_mode_exec`) |
 | `422` `request_field_unavailable`, `field` `containers` | Your organisation requires recording: `recording: required` on the organisation or the run's pool, or a recording level locked on. A governance profile's own recording level does not refuse them |
-| `422` `request_field_unavailable`, `field` `containers` | The deployment starts an agent only after the run's proxy confirms its policy ([`WARDYN_START_AFTER_READBACK=on`](ENV.md#wardyn_start_after_readback)), and the pod cannot be held: Docker, the agent-sandbox backend, a cluster older than 1.30, a service account without `pods: patch`, or a runner older than this release. A run with extras created before the setting was turned on fails at dispatch with no sandbox created |
+| `422` `request_field_unavailable`, `field` `containers` | The deployment starts an agent only after the run's proxy confirms its policy ([`WARDYN_START_AFTER_READBACK=on`](ENV.md#wardyn_start_after_readback)), and the placement supports extra containers but cannot hold the pod: the agent-sandbox backend, a cluster older than 1.30, a service account without `pods: patch`, or a runner that has extra containers but not the held start. A queued run is checked again at dispatch, under the setting and capabilities then current, and only one that cannot be held fails there, before any sandbox is created |
 
 Presets, run documents and a workload's `intent` carry `containers` like every other field. The New Run screens have
 no control for them: set them in the run document. A copy of a run that did not keep its setup is made from its

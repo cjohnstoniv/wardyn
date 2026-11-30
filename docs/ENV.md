@@ -1998,8 +1998,9 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - If anything else removes that hold, the run is failed and its sandbox stopped; its containers may have started first.
 - If the answer to Wardyn's release is lost or comes too late, the run does not go on and its sandbox is stopped; its containers may have started, after the readback, before the stop.
 - The run's MCP servers that start in a sandbox of their own start before the readback, as for every run.
-- Where the pod cannot be held (Docker, the agent-sandbox backend, an older cluster, a service account without `pods: patch`, a runner older than this release), the run is refused at create and at dispatch.
-- The sandbox's own startup still runs before the readback: the CA install, and an interactive run's workspace preparation.
+- Where the pod cannot be held (Docker, the agent-sandbox backend, an older cluster, a service account without `pods: patch`, a runner older than this release), a new run is refused at create.
+- A queued run is checked again at dispatch, under the setting and capabilities then current. Only one that cannot be held fails there, before any sandbox is created.
+- On the ordinary path, which a held run does not take, the sandbox's own startup still runs before the readback: the CA install, and an interactive run's workspace preparation.
 - Takes effect for runs dispatched after the change. Any other value exits 2 at boot. Not a secret, so it has no `_FILE` twin.
 
 ### `WARDYN_APPROVAL_RULES`
