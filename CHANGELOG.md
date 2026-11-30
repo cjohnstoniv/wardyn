@@ -11,6 +11,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+## [0.11.0-rc.9] — 2026-11-30
+
 ### Added
 
 - With `WARDYN_START_AFTER_READBACK=on`, a run with extra containers is held on Kubernetes 1.30 or later: Wardyn creates its pod unscheduled and releases it only after the proxy confirms the run's policy, so the pod's startup, extras included, comes after the readback. If anything else removes that hold, the run is failed and its sandbox stopped; its containers may have started first, and the `run.create` row records `gate` `not_held` with a hint that says so (on a runner the row records `not_released`, and the hint still says so). If the answer to the release is lost or comes too late, the run does not go on and its sandbox is stopped; its containers may have started, after the readback, before the stop. On a registered runner the release is refused before it is made, so nothing is released, while the runner would start nothing on the run: it is contained by the organisation or by a local operator on the runner's host, quarantined, failing or past its lease, the runner is offline or revoked, or the runner's own state is not yet saved. If the runner finds one of these conditions when the release, or the wait for the start, returns, it refuses to confirm success; the release may already have applied and the containers may have started. Either way the run does not go on and Wardyn then tries to stop its sandbox. The run's MCP servers that start in a sandbox of their own start before the readback, as for every run. Where the pod cannot be held (Docker, the agent-sandbox backend, a cluster older than 1.30, a service account without `pods: patch`, a runner older than this release), a new run is refused at create. A queued run is checked again at dispatch, under the setting and capabilities then current, and only one that cannot be held fails there, before any sandbox is created.
@@ -25,6 +27,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   Migration `0452_runner_drains` adds the `runner_drains` table, one row for each drained runner.
 - An administrator can keep a drive on an organisation Kubernetes runner: a pre-provisioned claim in one of
   its runs namespaces, which runs then mount on that runner alone (`PUT /api/v1/drives/{id}/place`). Off by default.
+
+<!-- G9 entries land here -->
 
 ### Before you upgrade
 
@@ -189,6 +193,15 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Known issues
 
 - A runner's labels do not choose or restrict where a run is placed in this release, and pools have none, so a pool cannot be chosen or required by a label.
+- With the Kubernetes agent-sandbox runtime (`k8s.agentSandbox.enabled`), the hold that starts a run's extra containers only after the proxy has confirmed the run's policy does not apply yet: that backend cannot hold the agent pod, so a deployment with `WARDYN_START_AFTER_READBACK=on` refuses such a run with `422` `request_field_unavailable` (field `containers`) instead of starting it held. The agent-sandbox path is planned for 0.11.1.
+
+### Corrections to the 0.11.0-rc.8 notes
+
+- Correction to the 0.11.0-rc.8 notes on the "Downloading the image" step: the browser lockdown's image check came in 0.11.0-rc.7, not in 0.11.0-rc.8. On Kubernetes the step lights while a run's image is pulled for a setup step that runs before the agent: the staging of a delivered secret, or that image check. Before, a run with a delivered secret read "Setting up the container" for the whole download.
+- Correction to the 0.11.0-rc.8 notes on the Service admission policies: with the Kubernetes backend enabled and `k8s.runService.enabled=false`, the two Service admission policies are still needed when `k8s.mcpOwnSandbox.enabled=true` or when `WARDYN_MCP_OWN_SANDBOX` in `env` or `extraEnv` is enabled or cannot be resolved at render time. When the chart manages the policies (`k8s.admissionPolicies.create` defaults to `k8s.rbac.create`), rendering now requires Kubernetes 1.30 or later serving `admissionregistration.k8s.io/v1`, so an upgrade of such an install on an older cluster stops at render. Upgrade the cluster first, or apply equivalent policies under different names before setting `k8s.admissionPolicies.create=false`.
+- Correction to the 0.11.0-rc.8 notes on rolling back: before restoring the pre-upgrade database dump, revoke each Azure DevOps list token in Azure DevOps, or retire each version in Wardyn and keep this release running until the retired copies have been removed after their grace period (about an hour). Restoring the dump is the supported rollback. For a break-glass boot on the migrated database, also remove every binding while this release still serves and verify that none remain. If you unbind by updating an Azure DevOps source, do so before retiring its token because the update fetches the list again. An older release cannot unbind a field, and the database keeps a bound field read-only to it. See [Rolling back](docs/operations/egress-list-sources.md#rolling-back).
+- Correction to the 0.11.0-rc.8 notes on `WARDYN_INTERNAL_MTLS`: an MCP server that was already running at the upgrade keeps a proxy with no certificate, so its requests are refused (`internal_peer_required`) until the server is restarted.
+- Correction to the 0.11.0-rc.8 notes on `GET /api/v1/runners`: `network_policy` and `network_policy_checked_at` are also absent for a runner that has sent no verdict, and a check time more than one hour ahead of the answering replica's clock is left out.
 
 ## [0.11.0-rc.8] — 2026-11-30
 
