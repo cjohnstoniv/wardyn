@@ -45,7 +45,33 @@ func (m *Manager) CoversRef(localRef string) bool {
 // local attach share: the runner offline or revoked, or the run failed, contained (by the org or by a local
 // operator on this host), quarantined, mid-failure or past its lease. Callers hold m.mu.
 func (m *Manager) refusesExecution(id uuid.UUID, r localRun) bool {
-	return !m.online || m.state.Revoked || r.FailedCreation || r.ContainmentOnly || r.Quarantine != nil || r.Containment != nil || r.MutationFailure != nil || r.LocalContain != nil || m.expired(id)
+	return m.executionRefusal(id, r) != ""
+}
+
+// executionRefusal is why refusesExecution refuses the run, or "" when it does not: the first of its
+// conditions that holds, in plain words. Callers hold m.mu.
+func (m *Manager) executionRefusal(id uuid.UUID, r localRun) string {
+	switch {
+	case !m.online:
+		return "the runner is offline"
+	case m.state.Revoked:
+		return "the runner is revoked"
+	case r.FailedCreation:
+		return "its creation failed"
+	case r.ContainmentOnly:
+		return "it is held for containment only"
+	case r.Quarantine != nil:
+		return "it is quarantined"
+	case r.Containment != nil:
+		return "the organisation contained it"
+	case r.MutationFailure != nil:
+		return "it is failing: a change to it did not complete"
+	case r.LocalContain != nil:
+		return "a local operator contained it on this host"
+	case m.expired(id):
+		return "its lease is past"
+	}
+	return ""
 }
 
 // refusedAfterCall is the recheck after an execution, start or proxy replacement returned: refusesExecution's
@@ -142,6 +168,25 @@ func (m *Manager) CheckSelftest(ctx context.Context, ref string, generation uuid
 	}
 	if generation == uuid.Nil || r.Lease.ExecutionGeneration != generation || r.Executions[generation] != "" {
 		return errors.New("selftest generation is not the lease's unattempted execution")
+	}
+	return nil
+}
+
+// CheckRelease is runneragent.Config.CheckRelease: it admits a release_gate or await_gated_start on ref
+// only while the run could be given an execution (refusesExecution), and otherwise refuses, naming why. It
+// records nothing: the record of a release is the held pod's own annotation.
+func (m *Manager) CheckRelease(ctx context.Context, ref string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	id, r, ok := m.findRef(ref)
+	if !ok {
+		return runnerwire.Refuse("runner reference has no durable binding")
+	}
+	if why := m.executionRefusal(id, r); why != "" {
+		return runnerwire.Refuse("this run may not start its agent: %s", why)
 	}
 	return nil
 }

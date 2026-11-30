@@ -38,12 +38,13 @@ func (d *Dispatcher) refuseGatedCreate(ctx context.Context, method string, spec 
 	return nil
 }
 
-// gate serves release_gate and await_gated_start. The ref must be this runner's and one it holds, and the
-// substrate must be a runner.GateReleaser. Neither verb is a journaled mutation: the record of a release is
-// the held pod's own annotation. A substrate's ErrGateNotReleased (release) and ErrGateGone (await) are
-// answered under their own codes, which the organisation reads back as those errors and only then. Every
-// other answer, a ref or journal refusal, a missing GateReleaser and any substrate error included, is a
-// refusal or a plain error, which the organisation reads as an unknown outcome.
+// gate serves release_gate and await_gated_start. The ref must be this runner's and one it holds, Config's
+// CheckRelease must admit it, and the substrate must be a runner.GateReleaser. Neither verb is a journaled
+// mutation: the record of a release is the held pod's own annotation. A substrate's ErrGateNotReleased
+// (release) and ErrGateGone (await) are answered under their own codes, which the organisation reads back
+// as those errors and only then. Every other answer, a ref or journal refusal, a missing GateReleaser and
+// any substrate error included, is a refusal or a plain error, which the organisation reads as an unknown
+// outcome.
 func (d *Dispatcher) gate(ctx context.Context, peer *runnerwire.Peer, id uint32, method string, args json.RawMessage) (any, error) {
 	var rel runner.GateRelease
 	if err := runnerwire.Unmarshal(args, &rel); err != nil {
@@ -55,6 +56,13 @@ func (d *Dispatcher) gate(ctx context.Context, peer *runnerwire.Peer, id uint32,
 	}
 	if err := d.owned(ctx, ref); err != nil {
 		return nil, err
+	}
+	// A run the runner would give no execution (offline, revoked, contained, quarantined, failing, lease
+	// past) starts no held agent either, and is not awaited as started.
+	if d.cfg.CheckRelease != nil {
+		if err := d.cfg.CheckRelease(ctx, ref); err != nil {
+			return nil, err
+		}
 	}
 	releaser, ok := d.cfg.Substrate.(runner.GateReleaser)
 	if !ok {
