@@ -493,6 +493,13 @@ func TestGatedRelease_P3HoldMatchesTheAsk(t *testing.T) {
 				return
 			}
 			g.wantAborted(t, ok, "gate_not_honoured")
+			// One sentence for both directions: it names each, and a start only for the missing hold.
+			hint := g.d.st.FailureHint()
+			for _, want := range []string{"held a pod Wardyn did not ask it to hold", "did not hold one Wardyn asked it to hold", "only in that second case may the containers have started"} {
+				if !strings.Contains(hint, want) {
+					t.Errorf("ask=%t, held=%t: failure hint %q lacks %q", c.ask, c.held, hint, want)
+				}
+			}
 		})
 	}
 }
@@ -872,7 +879,7 @@ func TestGatedRelease_P12ReleaseCountsOnlyConfirmedAndFenced(t *testing.T) {
 // unconfirmed-proxy hint: its proxy had confirmed. Any other readback reason keeps that hint.
 func TestGatedRelease_AbortHintPerReason(t *testing.T) {
 	for why, cause := range map[string]string{
-		"gate_not_honoured":        "did not hold the run's agent pod",
+		"gate_not_honoured":        "did not hold the run's agent pod for the policy readback as Wardyn asked",
 		"gate_release_busy":        "the run's lock stayed busy",
 		"gate_release_unconfirmed": "could not confirm the run was still starting",
 	} {

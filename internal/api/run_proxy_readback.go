@@ -645,7 +645,7 @@ const (
 // gateAbortCauses is the failure hint's cause for a held start that failed at its release check (readback
 // why), when its proxy had confirmed its policy.
 var gateAbortCauses = map[string]string{
-	"gate_not_honoured":        "The runner did not hold the run's agent pod for the policy readback as Wardyn asked; a pod that was never held may have started before the readback",
+	"gate_not_honoured":        "The runner did not hold the run's agent pod for the policy readback as Wardyn asked: it held a pod Wardyn did not ask it to hold, or did not hold one Wardyn asked it to hold, and only in that second case may the containers have started before the readback",
 	"gate_release_busy":        "The run's held agent pod was not released: the run's lock stayed busy with another operation",
 	"gate_release_unconfirmed": "The run's held agent pod was not released: Wardyn could not confirm the run was still starting with the policy its proxy confirmed",
 }

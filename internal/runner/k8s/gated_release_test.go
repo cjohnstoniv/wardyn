@@ -161,7 +161,12 @@ func TestGateReleasable_ValueList(t *testing.T) {
 		}},
 		{"bound to a node", "spec.nodeName", true, func(r *gateRelRig) { r.change(func(p *corev1.Pod) { p.Spec.NodeName = "node-1" }) }},
 		{"phase past Pending", "status.phase", true, func(r *gateRelRig) { r.change(func(p *corev1.Pod) { p.Status.Phase = corev1.PodRunning }) }},
-		{"phase unset", "status.phase", true, func(r *gateRelRig) { r.change(func(p *corev1.Pod) { p.Status.Phase = "" }) }},
+		{"phase unset", "status.phase", false, func(r *gateRelRig) { r.change(func(p *corev1.Pod) { p.Status.Phase = "" }) }},
+		{"phase unset and bound", "spec.nodeName", true, func(r *gateRelRig) {
+			r.change(func(p *corev1.Pod) { p.Status.Phase, p.Spec.NodeName = "", "node-1" })
+		}},
+		{"phase Unknown", "status.phase", false, func(r *gateRelRig) { r.change(func(p *corev1.Pod) { p.Status.Phase = corev1.PodUnknown }) }},
+		{"phase Succeeded", "status.phase", true, func(r *gateRelRig) { r.change(func(p *corev1.Pod) { p.Status.Phase = corev1.PodSucceeded }) }},
 		{"PodScheduled true", "status.conditions", true, func(r *gateRelRig) {
 			r.change(func(p *corev1.Pod) {
 				p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionTrue}}
@@ -1196,12 +1201,16 @@ func TestReleaseGate_OverdueDeadlineBoundsCleanup(t *testing.T) {
 
 // runnerHeldCreate is a held create on a runner of a run with no extra containers, against a stand-in proxy,
 // its agent pod then stored as an API server stores one: Pending, with a creation time and a resourceVersion.
-func runnerHeldCreate(t *testing.T) (*runnerHarness, runner.GateRelease) {
+// A node named node is in the cluster before the create, when set.
+func runnerHeldCreate(t *testing.T, node string) (*runnerHarness, runner.GateRelease) {
 	t.Helper()
 	gateShortTeardownWait(t)
 	px := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(px.Close)
 	h := newRunnerHarness(t)
+	if node != "" {
+		h.node(t, node, "uid-"+node, "m1", "s1", "10.0.0.5")
+	}
 	h.d.cfg.ProxyImage = "registry.example/wardyn-proxy:pinned"
 	h.d.cfg.Sink = &fakeSink{h: h}
 	h.d.cfg.ControlPlaneRelay = func(*url.URL) (string, error) { return "10.96.0.40", nil }
@@ -1229,11 +1238,11 @@ func hasBracket(d *Driver, name string) bool {
 }
 
 // TestHeldBracket_RunnerLifetime: on a runner, the held agent pod's node-evidence bracket outlives the held
-// create, so the release and the wait read the pod through it while it binds. The start's handoff, a refused
-// release and a teardown each end it.
+// create, so the release and the wait read the pod through it while it binds; an await refused before the
+// release keeps it. The start's handoff, a refused release and a teardown each end it.
 func TestHeldBracket_RunnerLifetime(t *testing.T) {
 	t.Run("through the release to the handoff", func(t *testing.T) {
-		h, rel := runnerHeldCreate(t)
+		h, rel := runnerHeldCreate(t, "")
 		if !hasBracket(h.d, rel.Ref) {
 			t.Fatal("no bracket for the held agent pod once the create returned")
 		}
@@ -1258,8 +1267,34 @@ func TestHeldBracket_RunnerLifetime(t *testing.T) {
 		}
 	})
 
+	t.Run("an await before the release keeps it for the binding", func(t *testing.T) {
+		h, rel := runnerHeldCreate(t, "n1")
+		if _, err := h.d.AwaitGatedStart(context.Background(), rel, nil); !errors.Is(err, runner.ErrGateGone) {
+			t.Fatalf("AwaitGatedStart before the release = %v, want ErrGateGone", err)
+		}
+		if !hasBracket(h.d, rel.Ref) || gateEntry(h.d, h.runID) == nil {
+			t.Fatal("an await refused before the release ended the bracket or the entry")
+		}
+		if err := h.d.ReleaseGate(context.Background(), rel); err != nil {
+			t.Fatalf("ReleaseGate = %v, want nil", err)
+		}
+		changeAgentPod(t, h.cs, rel.Ref, func(p *corev1.Pod) {
+			p.Spec.NodeName, p.Status.Phase = "n1", corev1.PodRunning
+			p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: mainContainerName, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}}
+		})
+		if _, err := h.d.AwaitGatedStart(context.Background(), rel, nil); err != nil {
+			t.Fatalf("AwaitGatedStart = %v, want a start", err)
+		}
+		if pe := h.ev.get(t, h.runID).Pods[componentAgent]; pe == nil || pe.NodeName != "n1" || pe.PostBind == nil {
+			t.Errorf("agent pod evidence %+v; want the binding to n1 read through the bracket", pe)
+		}
+		if hasBracket(h.d, rel.Ref) {
+			t.Error("the handoff left the bracket")
+		}
+	})
+
 	t.Run("a refused release", func(t *testing.T) {
-		h, rel := runnerHeldCreate(t)
+		h, rel := runnerHeldCreate(t, "")
 		changeAgentPod(t, h.cs, rel.Ref, func(p *corev1.Pod) { p.Labels = map[string]string{"app": "relabelled"} })
 		if err := h.d.ReleaseGate(context.Background(), rel); !gateRelNotReleased(err) {
 			t.Fatalf("ReleaseGate = %v, want ErrGateNotReleased", err)
@@ -1270,7 +1305,7 @@ func TestHeldBracket_RunnerLifetime(t *testing.T) {
 	})
 
 	t.Run("a teardown during the hold", func(t *testing.T) {
-		h, rel := runnerHeldCreate(t)
+		h, rel := runnerHeldCreate(t, "")
 		_ = h.d.KillSandbox(context.Background(), rel.Ref) // the bracket ends whatever the teardown answers
 		if hasBracket(h.d, rel.Ref) {
 			t.Error("the teardown left the bracket")

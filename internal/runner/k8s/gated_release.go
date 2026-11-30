@@ -54,6 +54,8 @@ func (d *Driver) gateReleasable(pod *corev1.Pod, e *heldPod, runID uuid.UUID, po
 		return field
 	}
 	switch {
+	case pod.Status.Phase != corev1.PodPending: // an empty or unknown phase: no proof of a start, but no release
+		return "status.phase"
 	case !hasAgentLabels(pod.Labels, runID):
 		return "metadata.labels"
 	case !slices.Equal(containerImages(pod.Spec.InitContainers), e.initImages):
@@ -66,10 +68,11 @@ func (d *Driver) gateReleasable(pod *corev1.Pod, e *heldPod, runID uuid.UUID, po
 	return ""
 }
 
-// gateHoldLost reports the first field that shows the pod is no longer held, so its containers may have
-// started: the readback gate or the hold annotation gone, a node bound, a phase past Pending, PodScheduled
-// true, or a container running or ended. "" when the pod still shows its hold. Another gate beside the
-// readback gate, a deletion, a label, an image and the time bound only refuse the release.
+// gateHoldLost reports the first field that positively shows the pod is no longer held, so its containers
+// may have started: the readback gate or the hold annotation gone, a node bound, a phase of Running,
+// Succeeded or Failed, PodScheduled true, or a container running or ended. "" when nothing shows that.
+// Another gate beside the readback gate, a deletion, an empty or unknown phase, a label, an image and the
+// time bound only refuse the release.
 func gateHoldLost(pod *corev1.Pod) string {
 	switch {
 	case !slices.ContainsFunc(pod.Spec.SchedulingGates, func(g corev1.PodSchedulingGate) bool { return g.Name == readbackGate }):
@@ -78,7 +81,7 @@ func gateHoldLost(pod *corev1.Pod) string {
 		return "metadata.annotations"
 	case pod.Spec.NodeName != "":
 		return "spec.nodeName"
-	case pod.Status.Phase != corev1.PodPending:
+	case pod.Status.Phase == corev1.PodRunning || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed:
 		return "status.phase"
 	case slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
 		return c.Type == corev1.PodScheduled && c.Status == corev1.ConditionTrue
@@ -333,7 +336,6 @@ func (d *Driver) AwaitGatedStart(ctx context.Context, rel runner.GateRelease, on
 		return nil, fmt.Errorf("%w: the sandbox held under %q is no longer held here", runner.ErrGateGone, rel.Ref)
 	}
 	defer done()
-	defer d.brackets.Delete(e.name) // the held pod's bracket (runner mode) ends with the owner's wait, whatever its outcome
 	e.mu.Lock()
 	released, ending := e.released, e.ending
 	e.mu.Unlock()
@@ -372,6 +374,9 @@ func (d *Driver) AwaitGatedStart(ctx context.Context, rel runner.GateRelease, on
 	if !handedOff { // the entry is no longer this run's: a teardown that completed took it, and cleaned up
 		return nil, fmt.Errorf("%w: the held pod's entry was removed", runner.ErrGateGone)
 	}
+	// The held pod's bracket (runner mode) ends here, at the handoff, or with a teardown (heldPod.completed);
+	// an Await refused before the release keeps it for the release and the wait that follow.
+	d.brackets.Delete(e.name)
 	return d.agentPodWhere(ctx, e.ns, runID, e.runtimeClassName, e.runtimeHandler), nil
 }
 
