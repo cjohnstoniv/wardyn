@@ -50,6 +50,7 @@
 - `placement: local` or `placement: remote` (`wardyn run --placement`) fixes the kind, and `runner_id` (`--runner`) pins one of your own runners. A pool with no runner of that kind is refused `runner_pool_member_mismatch`.
 - A governance profile's `deny_placements` holds each kind of runner in a pool, not the pool as a whole; see [the three roles](three-roles.md).
 - A run with drives goes to the pool's remote-hosted runners.
+- A run with a drive kept on an organisation runner goes to that runner alone, in the runs namespace the drive is kept in, or is refused: [Drives kept on this runner](k8s-runners.md#drives-kept-on-this-runner).
 - A runner takes the run only when it is online, enforces the run's barrier, declares limits that hold the run's size, and has room.
 
 ## Run types
