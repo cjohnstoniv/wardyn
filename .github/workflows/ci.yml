@@ -2845,14 +2845,14 @@ jobs:
   # before (a HIGH finding) — only the nightly `integration-pg` job exercised
   # it. Mirrors that job's postgres service (postgres:17, matching compose/prod).
   #
-  # Five shards, each with its OWN Postgres service, so the ~12-minute suite and
+  # Six shards, each with its OWN Postgres service, so the ~12-minute suite and
   # the ~5-minute race proofs stop queueing behind each other. -p 1 stays inside
   # each shard: its packages still share ONE database whose singleton state
   # (site_config) internal/api and test/apie2e both mutate. The shard package
   # lists are the old `make test-report-pg` list split in two; with
   # `make test-race-pg` (both race shards together) they run exactly what the single job ran.
   #   api-1, api-2, api-3 — the Postgres-gated tests of internal/api and test/apie2e, three
-  #           slices (two reached the 40m go test -timeout) balanced by the recorded seconds in test/pg-test-weights.tsv (make
+  #           slices (the two-shard split reached the 40m go test -timeout) balanced by the recorded seconds in test/pg-test-weights.tsv (make
   #           test-report-pg-api; scripts/pg-test-select.sh picks them, the go unit run proves the pick misses none). Each slice
   #           also runs every skip-floor probe. The ~4400 other tests run in `go`.
   #   store — the Postgres-gated tests of store, db, secretstore, broker, recording,
