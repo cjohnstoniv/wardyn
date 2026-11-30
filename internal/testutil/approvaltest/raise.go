@@ -19,8 +19,8 @@ import (
 // RaiseCtx is ctx with the run token of runID added: the token the run's own proxy raises an approval
 // under, for a test (agent_runs.token_jti, or "test-proxy" when it is unset). Every value ctx already
 // carries is kept. When the run has no proxy start row at all it also records an enforced start of the
-// run's current generation, so the raise gate stamps the row under either choice of decision 9 (G9
-// design §5). Call it on the test's goroutine, once per run, before any concurrent writer starts.
+// run's current generation, so the raise gate stamps the row whether or not it requires a confirmed
+// start. Call it on the test's goroutine, once per run, before any concurrent writer starts.
 func RaiseCtx(ctx context.Context, t testing.TB, pool *pgxpool.Pool, runID uuid.UUID) context.Context {
 	t.Helper()
 	var jti string
