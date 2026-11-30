@@ -1207,22 +1207,19 @@ func TestADOHold_ASignInSharedByTwoHostsResolvesEachEntrysOwnCredential(t *testi
 
 // An approval already counted stays the one hold at the cap after its entry's counter moved: the next ask naming
 // it joins, with no new slot and the original deadline, and its two observers report its expiry exactly once.
+// The test holds the sign-in wait (no goroutine runs it) until both asks have joined, then ends it itself.
 func TestADOHold_ARepeatedSignInAtTheCapKeepsItsSlotDeadlineAndOneReport(t *testing.T) {
-	shrinkReauthFloor(t, 500*time.Millisecond)
-	shortBudget(t, "1ms") // clamped up to the shrunk floor
 	id := uuid.New()
 	s := newStagedRefresh(t, answerReauthPending(id), answerReauthPending(id))
 	for _, ch := range s.release {
 		close(ch)
 	}
-	gate := newGatedSignIn(types.ApprovalApproved) // never opened: the hold runs out
-	s.inj.approvals = gate
 	c := s.inj.reauth
+	wf, _, _ := c.admit(id, time.Hour) // counted, and held open by the test
+	deadline := wf.deadline
 	first := s.resolveAsync(context.Background())
 	s.waitStarted(t)
-	gate.waitPolled(t)
-	wf, _ := holdOf(s.entry)
-	deadline := wf.deadline
+	untilTrue(t, "the first ask joins the hold", func() bool { w, seq := holdOf(s.entry); return w == wf && seq == 0 })
 	for {
 		c.mu.Lock()
 		full := c.counted >= maxReauthHolds
@@ -1243,6 +1240,8 @@ func TestADOHold_ARepeatedSignInAtTheCapKeepsItsSlotDeadlineAndOneReport(t *test
 		t.Fatalf("counted=%d same workflow=%v deadline moved=%v, want no new slot, the same hold and its deadline",
 			counted, same, !wf.deadline.Equal(deadline))
 	}
+	wf.err = errReauthTimedOut // the hold's own expiry, as its goroutine would publish it
+	close(wf.done)
 	reports := 0
 	for n, ch := range []<-chan resolved{first, second} {
 		r := awaitResolved(t, ch)
