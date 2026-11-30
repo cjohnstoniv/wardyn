@@ -669,14 +669,17 @@ func (s *Server) sweepRetireCred(ctx context.Context, c types.EgressListCredenti
 
 // remaskListCred reads a version this process has not masked and masks it, and reports whether it did. A writing
 // version's secret may not exist yet; its writer masked it itself. A version it could not mask, or one another pass
-// here is reading at that moment, is tried again by the next pass.
+// here is reading at that moment, is tried again by the next pass; one whose mask this process retired is not read
+// again.
 func (s *Server) remaskListCred(ctx context.Context, sec secretstore.Store, c types.EgressListCredential) bool {
 	gen := s.serviceGrantMaskGeneration(ctx)
 	// This background pass records its own secret.read: the first read of a run of failed reads (a secret that holds
 	// no token among them, recorded as a failure) once on each replica, then the next usable read, so a store that
 	// stays down is not recorded by every replica at every pass. Reads a caller asks for (a source write's or an
-	// approval's fetch) are recorded by the audited store each time. One pass at a time reads a name here, so two
-	// overlapping passes never both record the same failure or recovery.
+	// approval's fetch) are recorded by the audited store each time. One pass at a time claims a name here, and a
+	// claim is refused once another pass masked the name or retired its mask (claimRead), so a pass that found the
+	// name unmasked and reaches it after another pass read it reads nothing: two overlapping passes never both record
+	// the same failure or recovery.
 	failedBefore, masked, claimed := s.listCreds.claimRead(c.SecretName)
 	if !claimed {
 		return masked

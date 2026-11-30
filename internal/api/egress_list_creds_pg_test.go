@@ -679,6 +679,46 @@ func TestListSourceCredLateClaimAfterAnotherPassMaskedReadsNothing(t *testing.T)
 	}
 }
 
+// A pass that found a retired version unmasked inside its grace can reach its read after another pass read it,
+// recorded the read and retired its mask. Its claim then finds the mask retired and reads nothing, so the read is
+// one secret.read row and the value stays masked through the grace.
+func TestListSourceCredLateClaimAfterAnotherPassRetiredReadsNothing(t *testing.T) {
+	e := newLSADOEnv(t, false)
+	ctx := context.Background()
+	a := e.stage(e.alice, lsTokenA)
+	name := listCredSecretPrefix + a.String()
+	e.putSource(a, lsUnit(e.unit.ID))
+	if w := e.activate(e.stage(e.alice, lsTokenB)); w.Code != http.StatusOK {
+		t.Fatalf("activate = %d %s", w.Code, w.Body)
+	}
+	late := e.cred(a) // what the late pass read: retired, inside its grace, unmasked here
+	if late.State != types.ListCredentialRetired {
+		t.Fatalf("A is %s after B's activation, want retired", late.State)
+	}
+	rec := &lsReadAudit{reads: map[string]int{}}
+	reg := secretmask.NewRegistry()
+	srv := e.otherServer(func(c *Config) {
+		c.MaskRegistry = reg
+		c.Audit = rec
+		c.Secrets = secretstore.Audited(e.mem, rec)
+	})
+	if err := srv.MaskListSourceCredentials(ctx); err != nil { // the other pass reads, records, masks and retires A
+		t.Fatal(err)
+	}
+	if !srv.listCreds.evictedName(name) {
+		t.Fatal("the pass did not retire A's mask")
+	}
+	if srv.remaskListCred(ctx, srv.cfg.Secrets.For(""), late) {
+		t.Fatal("the late pass reports a name another pass retired as masked")
+	}
+	if s := rec.count("success of " + name); s != 1 {
+		t.Fatalf("a late claim after another pass retired the name: %d success rows, want 1", s)
+	}
+	if strings.Contains(string(reg.JSONVariantMasker(uuid.Nil).Mask([]byte("x "+lsTokenA+" y"))), lsTokenA) {
+		t.Fatal("the retired token is not masked inside its grace")
+	}
+}
+
 // A stored token too short to mask is a failed mask read, as a stage refuses it: it writes a failure row, the
 // name is not noted masked, and the pass that finds a usable token again masks that token.
 func TestListSourceCredUnmaskableStoredTokenIsAFailedRead(t *testing.T) {
