@@ -236,7 +236,7 @@ fails_with() { # <label> <json> <class> <runtimeclass> <rule> <test name> [extra
   out="$(bash "$CHECK" "${@:7}" "$2" "$3" "$4" 2>&1)" || rc=$?
   [ "$rc" = 1 ] || fail "$1: exit $rc, want 1: $out"
   grep -qF "FAIL rule ($5)" <<<"$out" || fail "$1: no \"FAIL rule ($5)\" in: $out"
-  grep -F "FAIL rule ($5)" <<<"$out" | grep -qF "$6" || fail "$1: no rule ($5) line names $6 in: $out"
+  rule_lines="$(grep -F "FAIL rule ($5)" <<<"$out" || true)"; grep -qF "$6" <<<"$rule_lines" || fail "$1: no rule ($5) line names $6 in: $out"
   ok "$1: exit 1, rule ($5) naming $6"
 }
 # without <test> <file>: the file without the class lines of the test and its subtests.
