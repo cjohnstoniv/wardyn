@@ -367,7 +367,8 @@ func TestListSourceRefresh(t *testing.T) {
 	}
 	e.files.fail["https://lists.example.com/allow.txt"] = &egresslist.Error{Class: egresslist.ClassFetchStatus}
 	for range 2 {
-		if err := e.srv.refreshListSource(ctx, src); err != nil {
+		cur, _ := e.source() // the second reads the first's attempt, as the next tick does
+		if err := e.srv.refreshListSource(ctx, cur); err != nil {
 			t.Fatal(err)
 		}
 	}
