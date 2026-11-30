@@ -957,6 +957,9 @@ A policy-bound approval records the assigned run generation or sealed MCP policy
 - Nothing sweeps at boot.
 - If none of that happens, as when no current proxy of that subject asks again, the approval may expire or be cancelled when the run ends.
 - **A proxy Wardyn cannot place raises nothing.** When a proxy has not shown it enforces the run's current policy, its policy-bound raise, rejoin or poll, or a mint that waits on an approval, answers `503` with reason `approval_policy_unknown`. The message reads: "Wardyn could not verify this proxy's policy for the request. No approval was raised. Retry in a moment."
+- The tool-call approval deadline goes through the same check. At the deadline the tool gate asks the control plane to expire the approval, which runs the poll's checks first.
+- A proxy that fails the policy check gets `503` `approval_policy_unknown`. A proxy of another subject gets `404`. Neither is told the approval's state, a pending row is left for the sweep, and the tool gate treats either as not approved.
+- So an approval decided under an earlier policy is not honoured at its deadline by such a proxy.
 - That covers the seconds after a revive, an in-place edit or the first start, until the new proxy confirms its policy, and a proxy a revive has replaced.
 - An MCP server's proxy is tested on its own: its sandbox must be ready, on its current token, with one sealed policy.
 - A grant that needs no approval mints without this check.
