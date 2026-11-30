@@ -17,6 +17,6 @@ export const RUNNER_WALLS = {
   SAVE_FAILED: "Couldn't save this runner's walls.",
   /** Record at least with No minimum: the form's line when the runner sets none. */
   RECORDING_UNSET: "Runs on this runner are recorded at the level their policy or organisation sets.",
-  /** The Policy tab's chip on a summary row the runner's walls decided. */
-  RUN_CHIP: "This runner's walls",
+  /** The Policy tab's caption names this as the source of a setting the runner's walls changed. */
+  RUN_SOURCE: "this runner's walls",
 } as const;

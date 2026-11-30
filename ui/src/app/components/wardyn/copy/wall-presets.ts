@@ -118,7 +118,8 @@ export const WALL_PRESETS = {
   QUEUED_CHANGED: (name: string, queued: string | number, now: string | number) =>
     `The run was queued with the ${name} wall preset, version ${queued}. It was at version ${now} when the run would have started.`,
   QUEUED_GONE: (name: string, queued: string | number) => `The run was queued with the ${name} wall preset, version ${queued}. It was no longer available to this run when it would have started.`,
-  CHIP: (name: string) => `Wall preset: ${name}`,
+  /** The Policy tab's caption names this as the source of a setting the preset changed. */
+  RUN_SOURCE: (name: string) => `the ${name} wall preset`,
   CHANGE_HEADING: (name: string) => `Wall preset: ${name}`,
   // The Why card's wall_preset arm.
   WHY_SET_BY: (name: string) => `Wall preset: ${name}`,

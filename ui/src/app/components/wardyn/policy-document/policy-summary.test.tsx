@@ -597,20 +597,21 @@ describe("PolicySummary: the wall preset's notes (P-63, P-62b)", () => {
     allowed_domains: ["a.example.com"], denied_domains: ["paste.example.net"], first_use_approval: "always_deny",
     push_rules: { deny_all: true }, git_push_any_branch: false,
   } as unknown as RunPolicySpec;
-  const chip = { label: "Wall preset: Sealed", fields: new Set(["allowed_domains", "push_rules"]) };
-  const chipsIn = (group: string, label: string) => within(row(group, label)).queryAllByText("Wall preset: Sealed");
+  const sources = new Map([["allowed_domains", "the Sealed wall preset"], ["push_rules", "the Sealed wall preset"]]);
+  const captions = () => [...document.querySelectorAll("p")].map((p) => p.textContent ?? "").filter((t) => t.includes(": changed by "));
 
-  it("puts the preset's chip on the rows built from fields it decided, and only those", () => {
-    render(<PolicySummary spec={spec} notes={{ chip }} />);
-    expect(chipsIn("Network", "Allowed hosts")).toHaveLength(1);
-    expect(chipsIn("Tools and pushes", "Pushes")).toHaveLength(1);
-    expect(chipsIn("Network", "Blocked hosts")).toHaveLength(0);
-    expect(chipsIn("Network", "Any other host")).toHaveLength(0);
+  it("names the preset in a caption for each field it decided, under the group of that field's last row, and puts no chip on a row", () => {
+    render(<PolicySummary spec={spec} notes={{ sources }} />);
+    expect(captions()).toEqual(["Allowed hosts: changed by the Sealed wall preset.", "Push rules: changed by the Sealed wall preset."]);
+    expect(within(section("Network")).getByText("Allowed hosts: changed by the Sealed wall preset.")).toBeInTheDocument();
+    expect(within(section("Tools and pushes")).getByText("Push rules: changed by the Sealed wall preset.")).toBeInTheDocument();
+    expect(screen.queryByText("Wall preset: Sealed")).toBeNull();
+    for (const dd of document.querySelectorAll("dd")) expect(dd.textContent).not.toContain("changed by");
   });
 
-  it("draws no chip without notes, or for a chip with no fields", () => {
-    render(<PolicySummary spec={spec} notes={{ chip: { ...chip, fields: new Set() } }} />);
-    expect(screen.queryByText("Wall preset: Sealed")).toBeNull();
+  it("draws no caption without notes, or for a field with no source", () => {
+    render(<PolicySummary spec={spec} notes={{ sources: new Map() }} />);
+    expect(captions()).toEqual([]);
   });
 
   it("reads Pushes can't be stopped on this install when the server says so, ahead of the no-write and branch lines", () => {

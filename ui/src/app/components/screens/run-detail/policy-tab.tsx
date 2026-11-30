@@ -122,21 +122,20 @@ export function PolicyTab({ run }: { run: RunDetail }) {
   );
 }
 
-// The wall preset's notes on the summary: its chip on the rows it decided (the provenance's wall_preset layer), none
-// for a personal preset a non-owner reads (no name), the runner's walls chip on the rows they decided, and the
-// unstoppable-push line when the server says so.
+// The summary's notes from the policy view's provenance: the source phrase of each field whose last recorded layer is
+// the runner's walls, the run's wall preset (only when it has a name: a personal preset a non-owner reads has none) or
+// an agent's rules (named by the harness's display name), which the summary draws as one caption per field; and the
+// unstoppable-push line when the server says so. Provenance names the last layer to change a whole field, never which
+// value it changed, so no value carries a source. A layer with no phrase gets no caption.
 function presetNotes(view: RunPolicyView, harnessNames: ReadonlyMap<string, string>): PolicyPresetNotes | undefined {
-  const name = view.wall_preset?.name;
-  const fields = new Set(Object.entries(view.provenance ?? {}).filter(([, p]) => p.layer === "wall_preset").map(([field]) => field));
-  const chip = name && fields.size > 0 ? { label: WALL_PRESETS.CHIP(name), fields } : undefined;
-  // One chip per agent whose rules decided a field (provenance layer agent_rules, named by the harness id).
-  const byAgent = new Map<string, Set<string>>();
-  for (const [field, p] of Object.entries(view.provenance ?? {})) if (p.layer === "agent_rules" && p.name) byAgent.set(p.name, (byAgent.get(p.name) ?? new Set<string>()).add(field));
-  const agentRulesChips = [...byAgent].map(([harness, f]) => ({ label: AGENT_RULES.RUN_CHIP(harnessNames.get(harness) ?? harness), fields: f }));
-  // The runner's walls are no change group (the server records no runner cause): they show only as a chip on the rows they decided.
-  const runnerFields = new Set(Object.entries(view.provenance ?? {}).filter(([, p]) => p.layer === "runner_walls").map(([field]) => field));
-  const runnerWallsChip = runnerFields.size > 0 ? { label: RUNNER_WALLS.RUN_CHIP, fields: runnerFields } : undefined;
-  return chip || runnerWallsChip || agentRulesChips.length > 0 || view.pushes_unstoppable ? { chip, runnerWallsChip, agentRulesChips, pushesUnstoppable: view.pushes_unstoppable } : undefined;
+  const presetName = view.wall_preset?.name;
+  const sources = new Map<string, string>();
+  for (const [field, p] of Object.entries(view.provenance ?? {})) {
+    if (p.layer === "runner_walls") sources.set(field, RUNNER_WALLS.RUN_SOURCE);
+    else if (p.layer === "wall_preset" && presetName) sources.set(field, WALL_PRESETS.RUN_SOURCE(presetName));
+    else if (p.layer === "agent_rules" && p.name) sources.set(field, AGENT_RULES.RUN_SOURCE(harnessNames.get(p.name) ?? p.name));
+  }
+  return sources.size > 0 || view.pushes_unstoppable ? { sources, pushesUnstoppable: view.pushes_unstoppable } : undefined;
 }
 
 function sourceText(s: RunPolicySource): string {

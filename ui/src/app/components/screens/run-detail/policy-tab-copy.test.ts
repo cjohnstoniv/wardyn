@@ -9,7 +9,10 @@
 // drifting. S-36, S-39's values, S-42's labels, S-43, S-44's idle value and S-46
 // are reused from their existing sources and pinned where they live.
 import { describe, it, expect } from "vitest";
+import { AGENT_RULES } from "../../wardyn/copy/agent-rules";
 import { POLICY_DOCUMENT } from "../../wardyn/copy/policy-document";
+import { RUNNER_WALLS } from "../../wardyn/copy/runner-walls";
+import { WALL_PRESETS } from "../../wardyn/copy/wall-presets";
 import { CHANGE_HEADING, IDENTITY_POLICY_VIEW, POLICY_TAB, SUMMARY } from "./policy-tab-copy";
 
 describe("Policy tab copy (S-1..S-48)", () => {
@@ -134,6 +137,13 @@ describe("Policy tab copy (S-1..S-48)", () => {
     ]);
     expect([SUMMARY.cpuValue("2"), SUMMARY.mibValue(4096)]).toEqual(["2 CPU", "4096 MiB"]);
     expect([SUMMARY.off, SUMMARY.on, SUMMARY.none]).toEqual(["Off", "On", "None"]);
+  });
+
+  it("the source captions under a Summary group", () => {
+    expect(SUMMARY.changedBy("Blocked hosts", RUNNER_WALLS.RUN_SOURCE)).toBe("Blocked hosts: changed by this runner's walls.");
+    expect(SUMMARY.changedBy("Allowed hosts", WALL_PRESETS.RUN_SOURCE("Docs triage"))).toBe("Allowed hosts: changed by the Docs triage wall preset.");
+    expect(SUMMARY.changedBy("Tool rules", AGENT_RULES.RUN_SOURCE("Release agent"))).toBe("Tool rules: changed by Release agent's rules.");
+    expect([SUMMARY.allowAllEgress, SUMMARY.holdTime, SUMMARY.resources]).toEqual(["Allow-all egress", "Hold time for any other host", "Resources"]);
   });
 
   it("S-48: the identity row's link", () => {

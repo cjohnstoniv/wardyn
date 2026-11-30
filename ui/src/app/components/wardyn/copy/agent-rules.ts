@@ -38,5 +38,6 @@ export const AGENT_RULES = {
   ADD_LEDE: "Choose the agent these rules apply to. An agent that already has rules can't be added again.",
   ADD_REASON: "Already has rules. Edit them instead.",
   LOAD_FAILED_TITLE: "Couldn't load agent rules",
-  RUN_CHIP: (name: string) => `Agent rules: ${name}`,
+  /** The Policy tab's caption names this as the source of a setting the agent's rules changed. */
+  RUN_SOURCE: (name: string) => `${name}'s rules`,
 } as const;
