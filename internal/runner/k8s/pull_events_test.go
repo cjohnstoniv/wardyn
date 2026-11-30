@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -212,5 +213,63 @@ func TestPullingFromEvents(t *testing.T) {
 	blank.InvolvedObject.UID = ""
 	if got := pullingFromEvents(noUID, mainContainerName, []corev1.Event{blank}); got != "" {
 		t.Errorf("a pod with no UID matched an Event: %q", got)
+	}
+}
+
+// TestPullingFromEvents_LatestEventPerContainer pins that the label follows each
+// container's newest Event by its time, not the list order: an init container of
+// the agent's image that has already pulled and started must not hide the agent
+// container's later pull. Every sequence also runs reversed.
+func TestPullingFromEvents_LatestEventPerContainer(t *testing.T) {
+	pod := pullTestPodAt(testNamespace, false)
+	pod.Spec.InitContainers = []corev1.Container{{Name: "image-check", Image: pullTestImage}}
+	want := "image: Pulling: " + pullTestImage
+	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	at := func(sec int, init bool, reason string) corev1.Event {
+		e := kubeletEvent(reason, "")
+		if init {
+			e.InvolvedObject.FieldPath = "spec.initContainers{image-check}"
+		}
+		e.LastTimestamp = metav1.NewTime(base.Add(time.Duration(sec) * time.Second))
+		return e
+	}
+	eventTimeOnly := at(5, false, "Pulling")
+	eventTimeOnly.LastTimestamp = metav1.Time{}
+	eventTimeOnly.EventTime = metav1.NewMicroTime(base.Add(5 * time.Second))
+	firstOnly := at(0, true, "Pulled")
+	firstOnly.LastTimestamp = metav1.Time{}
+	firstOnly.FirstTimestamp = metav1.NewTime(base.Add(6 * time.Second))
+
+	cases := []struct {
+		name string
+		evs  []corev1.Event
+		want string
+	}{
+		{"init pulled and started, then the agent pulls",
+			[]corev1.Event{at(1, true, "Pulled"), at(2, true, "Started"), at(3, false, "Pulling")}, want},
+		{"the agent's pull finished too",
+			[]corev1.Event{at(1, true, "Pulled"), at(2, true, "Started"), at(3, false, "Pulling"), at(4, false, "Pulled")}, ""},
+		{"the init container pulls", []corev1.Event{at(1, true, "Pulling")}, want},
+		{"the init container pulled, nothing else", []corev1.Event{at(1, true, "Pulling"), at(2, true, "Pulled")}, ""},
+		{"the agent pulling is older than the init container's start",
+			[]corev1.Event{at(1, false, "Pulling"), at(2, true, "Started")}, ""},
+		{"same second: the non-pulling event wins",
+			[]corev1.Event{at(2, true, "Started"), at(2, false, "Pulling")}, ""},
+		{"eventTime orders an events.k8s.io Event",
+			[]corev1.Event{at(1, true, "Started"), eventTimeOnly}, want},
+		{"firstTimestamp orders an Event with no other time",
+			[]corev1.Event{firstOnly, at(5, false, "Pulling")}, ""},
+	}
+	for _, c := range cases {
+		forward := c.evs
+		reversed := slices.Clone(c.evs)
+		slices.Reverse(reversed)
+		for dir, evs := range map[string][]corev1.Event{"listed in order": forward, "listed reversed": reversed} {
+			t.Run(c.name+"/"+dir, func(t *testing.T) {
+				if got := pullingFromEvents(pod, mainContainerName, evs); got != c.want {
+					t.Errorf("pullingFromEvents = %q, want %q", got, c.want)
+				}
+			})
+		}
 	}
 }
