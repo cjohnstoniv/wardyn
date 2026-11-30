@@ -38,6 +38,7 @@ export function ProfileCeilingPolicy({
   onFormatChange,
   disabled,
   modelProviders,
+  keptFields,
 }: {
   /** The ceiling as typed. What is saved is what it parses to at Save. */
   source: string;
@@ -46,6 +47,8 @@ export function ProfileCeilingPolicy({
   onFormatChange: (format: PolicySourceFormat) => void;
   disabled: boolean;
   modelProviders?: readonly SetupModelProvider[];
+  /** Fields a list source keeps, each with the list's name. */
+  keptFields?: Readonly<Record<string, string>>;
 }) {
   const [view, setView] = React.useState<PolicyView>("summary");
   const [editing, setEditingState] = React.useState(false);
@@ -87,6 +90,7 @@ export function ProfileCeilingPolicy({
             onFormatChange={onFormatChange}
             onDone={() => setEditing(false)}
             modelProviders={modelProviders}
+            keptFields={keptFields}
           />
         </div>
       )}

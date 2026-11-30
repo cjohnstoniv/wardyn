@@ -8,6 +8,7 @@
 // knob is edited as before.
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
 
 vi.mock("../../../lib/api/runs", () => ({
   runs: { gradePolicy: vi.fn().mockResolvedValue({ overall_risk: "medium", risk_assessment: [] }) },
@@ -131,11 +132,36 @@ describe("a standalone unit with a kept knob", () => {
     expect(screen.queryByTestId("governance-ceiling-allowed_domains-not-kept")).toBeNull();
   });
 
+  it("shows each field's entries between its label and its note, as the mock does", async () => {
+    renderEditor({ ...standalone, ceiling: { ...standalone.ceiling, denied_domains: ["tracker.example.net", "ads.example.net"] } });
+    const other = await screen.findByTestId("governance-ceiling-denied_domains-not-kept");
+    expect(within(other).getByTestId("governance-ceiling-denied_domains-entries")).toHaveTextContent("tracker.example.net, ads.example.net");
+    const kids = Array.from(other.children).map((e) => e.textContent);
+    expect(kids).toEqual(["Denied hosts", "tracker.example.net, ads.example.net", C.NOT_KEPT]);
+    expect(within(screen.getByTestId("governance-ceiling-allowed_domains-kept")).getByText("*")).toBeInTheDocument();
+  });
+
   it("leaves the kept knob out of the editable source and keeps the other fields", async () => {
     const source = await openSource();
     const text = (source as HTMLTextAreaElement).value;
     expect(text).not.toContain("allowed_domains");
     expect(text).toContain("first_use_approval");
+  });
+
+  it("holds Insert for the kept knob and a template does not bring it back", async () => {
+    const source = await openSource();
+    const insert = screen.getByRole("button", { name: "Insert allowed_domains" });
+    expect(insert).toBeDisabled();
+    expect(insert).toHaveAttribute("title", C.KEPT("corp-allow"));
+    expect(screen.getByRole("button", { name: "Insert denied_domains" })).toBeEnabled();
+    fireEvent.click(insert);
+    expect((source as HTMLTextAreaElement).value).not.toContain("allowed_domains");
+
+    await userEvent.click(screen.getByTestId("policy-template-menu"));
+    await userEvent.click(await screen.findByTestId("policy-template-model-provider"));
+    const text = (source as HTMLTextAreaElement).value;
+    expect(text).not.toContain("allowed_domains");
+    expect(text).toContain("denied_domains");
   });
 
   it("saves the stored list for the kept knob even when the source is given another", async () => {

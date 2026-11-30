@@ -127,6 +127,7 @@ export function ProfileEditor({
   // A composed profile stores `{}` as its ceiling; going standalone starts from the starter.
   // A knob a list source keeps is not in the ceiling the admin edits: the list owns it, and Save sends the stored value.
   const keptKnobs = LIST_KNOBS.filter((k) => bindingFor(profile?.list_bindings, k));
+  const keptFields = Object.fromEntries(keptKnobs.map((k) => [k, bindingFor(profile?.list_bindings, k)!.source]));
   const keptCeiling = profile?.overlay ? profile.effective?.ceiling : profile?.ceiling;
   const editableText = (c: RunPolicySpec): string => {
     const rest = { ...c };
@@ -428,6 +429,11 @@ export function ProfileEditor({
             return keptKnobs.length > 0 && (
               <div key={knob} className="mt-3 space-y-1" data-testid={`governance-ceiling-${knob}-not-kept`}>
                 <p className="text-body font-medium text-foreground">{LIST_SOURCE.KNOB[knob]}</p>
+                {entries && entries.length > 0 && (
+                  <p className="font-mono text-body text-foreground [overflow-wrap:anywhere]" data-testid={`governance-ceiling-${knob}-entries`}>
+                    {entries.join(", ")}
+                  </p>
+                )}
                 <p className="text-meta text-muted-foreground">{LIST_SOURCE.NOT_KEPT}</p>
               </div>
             );
@@ -442,6 +448,7 @@ export function ProfileEditor({
           onFormatChange={setFormat}
           disabled={disabled}
           modelProviders={modelProviders}
+          keptFields={keptFields}
         />
         </fieldset>
         <p className="mt-2 text-xs text-muted-foreground">{GOV.GRADE_NOTE}</p>
