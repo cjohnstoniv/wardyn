@@ -263,7 +263,10 @@ func (t cappedAnswers) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-// cappedBody passes on at most left bytes of its body, and fails every read once the body has more.
+// cappedBody passes on at most left bytes of its body, and fails every read once the body has more. Each read
+// fills p unless the body ends or fails first. The SDK's JSON decoder moves its whole unread buffer on each short
+// read while a value is still open, so short reads of one large value cost time that grows with the square of its
+// size; under the race detector a value near the cap then takes longer than the read's deadline.
 type cappedBody struct {
 	io.ReadCloser
 	left int64
@@ -277,7 +280,13 @@ func (b *cappedBody) Read(p []byte) (int, error) {
 	if int64(len(p)) > b.left+1 {
 		p = p[:b.left+1]
 	}
-	n, err := b.ReadCloser.Read(p)
+	var n int
+	var err error
+	for n < len(p) && err == nil {
+		var k int
+		k, err = b.ReadCloser.Read(p[n:])
+		n += k
+	}
 	if int64(n) > b.left {
 		b.over = true
 		return int(b.left), ErrGitHubAnswerTooLarge

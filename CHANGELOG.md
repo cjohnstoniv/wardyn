@@ -185,6 +185,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same as soon as the
   migration has run. Until then the `/governance/list-sources` routes fail, `GET /governance` answers 500, a warning is
   logged each minute, and the `wardyn_egress_list_sources_failing` gauge is absent.
+- Migration `0450_governance_change_list_source_op` lets a held change record the `put` operation, so a list source write that needs approval can be proposed. It adds no table and needs no grant.
 
 ### Known issues
 
