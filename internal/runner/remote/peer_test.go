@@ -1168,6 +1168,8 @@ func TestPeerOutputOpenNeverBlocksReadLoop(t *testing.T) {
 			t.Fatalf("a call while the attempt hangs: %v", err)
 		}
 	}
+	// The attempt dials on its own goroutine, so the opens above can all be answered before it is counted.
+	waitUntil(t, "the hanging attempt dials", func() bool { return r.dials.Load() >= 1 })
 	if n := r.dials.Load(); n != 1 {
 		t.Fatalf("%d attempts while one hangs, want 1", n)
 	}
