@@ -242,7 +242,7 @@
 
 - Allocations, the read-only rule and portal folders are unchanged: the place decides where a drive mounts, not who mounts it. A place has no read-only setting and no claim name of its own: the allocation sets the mode, and Wardyn derives the name.
 - A place names a claim, not data. Moving it with `PUT` points every allocation of the drive at the claim in the new place, with whatever that claim already holds; nothing is copied.
-- Deleting or moving a place, or turning the switch off, does not stop a retry or revive of a run admitted before: that run keeps the mount it was admitted with, on its runner. Stop the run to end it.
+- Deleting or moving a place, or turning the switch off, does not stop a dispatch retry of a run admitted before: it keeps its mount, on its runner. Stop the run to end it. A place gives no revive.
 - Place writes are a super admin's, recorded by `drive.place.write` and `drive.place.delete`. They are not held for a second person. `run.drive.mount` records each mount with the claim as `object`.
 - Every place write is refused `409 drive_place_sample_warming` until the server that answers has watched the database's sessions for two minutes. An older `wardynd` reads no place, and would mount a kept drive as if it had none.
 - The chart's `Recreate` strategy stops every older replica before a new one starts; with any other rollout, stop them first. A write is refused `409 drive_place_old_server`, which nothing overrides, while the server has seen in that time a `wardynd` before this release or one whose label cannot be read.
