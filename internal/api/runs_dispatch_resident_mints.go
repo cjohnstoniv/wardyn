@@ -128,9 +128,10 @@ func grantMapNames(raw string, id uuid.UUID) bool {
 // namespace its key is read from, recorded as secret.read with purpose
 // runner-resident. It is public host-key material, so it goes inline on the
 // mint and is not masked; a read that fails skips the grant, as the broker's
-// mint fails without it.
+// mint fails without it. A name the value sinks refuse (nameSinkReservedSecret)
+// is refused before the read, as readResidentValue refuses one.
 func (s *Server) readResidentKnownHosts(ctx context.Context, run types.AgentRun, row types.CredentialGrant, name string) (string, bool) {
-	if s.cfg.Secrets == nil || run.RunnerID == nil || (row.Spec.OwnerOnlyFor(name) && !run.OperatorOwned) {
+	if s.cfg.Secrets == nil || run.RunnerID == nil || nameSinkReservedSecret(name) || (row.Spec.OwnerOnlyFor(name) && !run.OperatorOwned) {
 		return "", false
 	}
 	data := map[string]any{"purpose": string(secretstore.PurposeRunnerResident), "grant_id": row.ID, "runner_id": *run.RunnerID,
