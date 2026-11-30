@@ -549,6 +549,23 @@ func TestReadFileStopsReadingAnOversizedAnswer(t *testing.T) {
 	}
 }
 
+// A contents answer whose Content-Length passes the client's answer cap is TooLarge, as one that streams past
+// ReadFile's own cap is: the value ends long before the cap, so only the length shows the rest.
+func TestReadFileAnswerOverTheCapByItsLengthIsTooLarge(t *testing.T) {
+	value := `{"type":"file","name":"egress.txt","path":"lists/egress.txt","size":10,"encoding":"base64","content":"YS5leGFtcGxlCg=="}`
+	m := capServer(t, "/contents/lists/egress.txt", func(w http.ResponseWriter) {
+		w.Header().Set("Content-Length", strconv.Itoa(githubMaxAnswerBytes+1))
+		if _, err := w.Write([]byte(value)); err != nil {
+			return
+		}
+		_, _ = w.Write([]byte(strings.Repeat(" ", githubMaxAnswerBytes+1-len(value))))
+	})
+	got, err := m.ReadFile(context.Background(), "acme/widgets", "main", "lists/egress.txt", 50)
+	if err != nil || !got.TooLarge || got.Text != "" {
+		t.Fatalf("a contents answer whose length passes the cap = %+v, %v; want TooLarge with no text", got, err)
+	}
+}
+
 // createdWriter answers 201 Created at its first write, so an answer can still set its headers before it writes.
 type createdWriter struct {
 	http.ResponseWriter

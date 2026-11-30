@@ -236,7 +236,8 @@ func (m *githubMinter) tokenClient(token string) (*gh.Client, error) {
 // is a token answer, which repeats each repository the token covers as a full repository object: about 6 KiB
 // each, and a token covers at most 500, so about 3 MiB. A root listing stops at 1,000 entries of under 1 KiB, and
 // a repository, an installation, a page of 100 branches or of 100 branch rules is tens of KiB. 16 MiB is over five
-// times the largest of them. ReadFile's own cap on a contents answer is far below it and still applies first.
+// times the largest of them. ReadFile's own cap on a contents answer's body is far below it and still applies
+// first; ReadFile reports a contents answer either cap refuses as TooLarge (readContents).
 const githubMaxAnswerBytes = 16 << 20
 
 // ErrGitHubAnswerTooLarge fails the read of an answer whose body passes githubMaxAnswerBytes.

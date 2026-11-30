@@ -186,7 +186,9 @@ var errGitHubTooLarge = errors.New("broker: github answer is larger than the fil
 
 // readContents is GetContents for one path at ref, reading at most what the answer for a file of maxBytes can
 // take: the file base64 encoded with GitHub's line breaks, the path and ref in each of its links, and 16 KiB for
-// the rest. A longer answer stops the read with errGitHubTooLarge. A directory's answer comes back as nil.
+// the rest. A longer answer stops the read with errGitHubTooLarge, as does one the client's own answer cap refuses
+// (ErrGitHubAnswerTooLarge: its declared length or its body passes githubMaxAnswerBytes), so how large the answer
+// says it is never changes the result. A directory's answer comes back as nil.
 func readContents(ctx context.Context, c *gh.Client, owner, repo, path, ref string, maxBytes int) (*gh.RepositoryContent, error) {
 	u := fmt.Sprintf("repos/%v/%v/contents/%v", owner, repo, (&url.URL{Path: strings.TrimSuffix(path, "/")}).String())
 	if ref != "" {
@@ -199,8 +201,8 @@ func readContents(ctx context.Context, c *gh.Client, owner, repo, path, ref stri
 	enc := base64.StdEncoding.EncodedLen(maxBytes)
 	body := &cappedBuffer{limit: enc + enc/30 + 16*(len(path)+len(ref)) + 16<<10}
 	if _, err := c.Do(req, body); err != nil {
-		if errors.Is(err, errGitHubTooLarge) {
-			return nil, err
+		if errors.Is(err, errGitHubTooLarge) || errors.Is(err, ErrGitHubAnswerTooLarge) {
+			return nil, errGitHubTooLarge
 		}
 		return nil, githubRefusal(err)
 	}
