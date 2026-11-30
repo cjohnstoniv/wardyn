@@ -491,9 +491,12 @@ export interface RunBeat {
   t: string;
   counters: WallsAnyCounters | null;
   stale: boolean;
+  /** When this browser received the frame (Date.now()). The window is counted from it, never from `t`, which is the
+   *  server's clock and serves display and order only. */
+  rx: number;
 }
 
-/** The scrub's reach: the beats older than this, before the newest beat or the clock a reader gives, are dropped. */
+/** The scrub's reach: a beat received longer ago than this is dropped. */
 export const BEAT_WINDOW_MS = SCRUB_WINDOW_MIN * 60_000;
 
 /** The window's worth of one-second beats. */
@@ -503,35 +506,35 @@ export const BEAT_RING_MAX = BEAT_WINDOW_MS / 1000;
 // by itself.
 let ring: { runId: string; projection: Projection; beats: RunBeat[] } | null = null;
 
-// Drops the beats older than BEAT_WINDOW_MS before `until`, in place. A time that does not parse keeps its beat.
-function dropOld(beats: RunBeat[], until: number): void {
-  const from = until - BEAT_WINDOW_MS;
+// Drops the beats received more than BEAT_WINDOW_MS before `now`, in place. Arrival times only grow, so they are a prefix.
+function dropOld(beats: RunBeat[], now: number): void {
+  const from = now - BEAT_WINDOW_MS;
   let old = 0;
-  while (old < beats.length && Date.parse(beats[old].t) < from) old++;
+  while (old < beats.length && beats[old].rx < from) old++;
   if (old > 0) beats.splice(0, old);
 }
 
 /** The run's last BEAT_RING_MAX beats under the projection, oldest first, or none for any other run or projection. The
- *  array changes as frames arrive. None is older than BEAT_WINDOW_MS before the newest beat or, with `now`, before the
- *  later of the two, so a read after the stream went quiet drops what has aged out. */
-export function beatRing(runId: string, projection: Projection, now?: number): readonly RunBeat[] {
+ *  array changes as frames arrive. None was received more than BEAT_WINDOW_MS before `now` (the clock by default), so a
+ *  read after the stream went quiet drops what has aged out. */
+export function beatRing(runId: string, projection: Projection, now: number = Date.now()): readonly RunBeat[] {
   if (ring?.runId !== runId || ring.projection !== projection) return [];
-  const last = ring.beats[ring.beats.length - 1];
-  if (last) dropOld(ring.beats, Math.max(Date.parse(last.t) || 0, now ?? 0));
+  dropOld(ring.beats, now);
   return ring.beats;
 }
 
 /** Adds one frame's beat for the run under the projection. A new run id or projection drops the last beats; a frame
- *  at the last beat's time replaces it; past BEAT_RING_MAX, or older than BEAT_WINDOW_MS before this frame, the oldest go. */
-export function recordBeat(runId: string, projection: Projection, f: WallsFrame): void {
+ *  at the last beat's time replaces it; past BEAT_RING_MAX, or received more than BEAT_WINDOW_MS before `now` (the clock
+ *  by default), the oldest go. */
+export function recordBeat(runId: string, projection: Projection, f: WallsFrame, now: number = Date.now()): void {
   if (ring?.runId !== runId || ring.projection !== projection) ring = { runId, projection, beats: [] };
   const entry = f.stale ? undefined : f.runs.find((r) => r.run_id === runId);
-  const beat: RunBeat = { t: f.t, counters: entry?.counters ?? null, stale: !!f.stale };
+  const beat: RunBeat = { t: f.t, counters: entry?.counters ?? null, stale: !!f.stale, rx: now };
   const beats = ring.beats;
   if (beats.length > 0 && beats[beats.length - 1].t === f.t) beats[beats.length - 1] = beat;
   else beats.push(beat);
   if (beats.length > BEAT_RING_MAX) beats.splice(0, beats.length - BEAT_RING_MAX);
-  dropOld(beats, Date.parse(f.t) || 0);
+  dropOld(beats, now);
 }
 
 /** /admin/walls/runs/:id. The security tier reads GET /runs/{id}/walls; a unit admin reads the run from the

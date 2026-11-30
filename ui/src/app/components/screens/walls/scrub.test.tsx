@@ -81,10 +81,14 @@ const frame = (s: number, counters: WallsAnyCounters | null, stale = false): Wal
   runs: counters ? [{ run_id: RUN, counters, hosts: [], samples: [] }] : [],
 });
 
-// Starts the run's ring afresh under the projection: a beat for another run drops it.
+// Starts the run's ring afresh under the projection: a beat for another run drops it. Each frame arrives when its own
+// time says, so the clock follows the frames.
 function fill(frames: WallsFrame[], projection: Projection = "security") {
   recordBeat("other", projection, frame(0, null));
-  for (const f of frames) recordBeat(RUN, projection, f);
+  for (const f of frames) {
+    vi.setSystemTime(Date.parse(f.t));
+    recordBeat(RUN, projection, f);
+  }
 }
 
 const slider = () => screen.getByRole("slider", { name: P.scrubLabel });
@@ -130,9 +134,9 @@ describe("the run view's scrub", () => {
     const min = (m: number) => m * 60;
     // A run reopened an hour later: the old beats go with the first new one, on the write path.
     fill([0, 1, 2, 3, 4, 5].map((s) => frame(s, fullCounters())));
+    vi.setSystemTime(at(min(61)));
     recordBeat(RUN, "security", frame(min(61), fullCounters()));
     expect(beatRing(RUN, "security").map((b) => b.t)).toEqual([at(min(61))]);
-    vi.setSystemTime(at(min(61)));
     render(<CountersPanel scene={securityScene()} />);
     expect(document.querySelectorAll("[data-beat]")).toHaveLength(1);
     expect(column(min(61))).toBeTruthy();
@@ -143,7 +147,7 @@ describe("the run view's scrub", () => {
     // Beats across 14 minutes are all kept.
     fill([0, 1, 2, min(7), min(14)].map((s) => frame(s, fullCounters())));
     expect(beatRing(RUN, "security")).toHaveLength(5);
-    // The edge: a beat exactly the window old stays, one a second older goes.
+    // The edge: a beat received exactly the window ago stays, one a second older goes.
     const w = BEAT_WINDOW_MS / 1000;
     fill([0, 1, w].map((s) => frame(s, fullCounters())));
     expect(beatRing(RUN, "security")).toHaveLength(3);
@@ -153,8 +157,35 @@ describe("the run view's scrub", () => {
     // The read path: the stream goes quiet, the clock moves on, and the beats that aged out are gone with no new frame.
     fill([0, 1, min(10)].map((s) => frame(s, fullCounters())));
     expect(beatRing(RUN, "security")).toHaveLength(3);
-    expect(beatRing(RUN, "security", Date.parse(at(min(16)))).map((b) => b.t)).toEqual([at(min(10))]);
-    expect(beatRing(RUN, "security", Date.parse(at(min(26)))).map((b) => b.t)).toEqual([]);
+    vi.setSystemTime(at(min(16)));
+    expect(beatRing(RUN, "security").map((b) => b.t)).toEqual([at(min(10))]);
+    vi.setSystemTime(at(min(26)));
+    expect(beatRing(RUN, "security").map((b) => b.t)).toEqual([]);
+  });
+
+  it("a browser clock apart from the server's neither empties the window nor widens it", () => {
+    const min = (m: number) => m * 60;
+    // The frame's time is the server's: `skew` minutes off the browser's clock at the arrival.
+    const received = (arrival: number, skew: number) => {
+      vi.setSystemTime(Date.parse(at(arrival)));
+      recordBeat(RUN, "security", frame(arrival + min(skew), fullCounters()));
+    };
+    for (const skew of [30, -30]) {
+      recordBeat("other", "security", frame(0, null));
+      // Three beats received over the last 14 minutes by a clock 30 minutes ahead of (or behind) the server's.
+      received(0, skew);
+      received(min(7), skew);
+      received(min(14), skew);
+      expect(beatRing(RUN, "security")).toHaveLength(3);
+      // Fifteen minutes after the first arrival it is still there; a second later it is gone, whatever the frame says.
+      vi.setSystemTime(at(min(15)));
+      expect(beatRing(RUN, "security")).toHaveLength(3);
+      vi.setSystemTime(at(min(15) + 1));
+      expect(beatRing(RUN, "security")).toHaveLength(2);
+      render(<CountersPanel scene={securityScene()} />);
+      expect(document.querySelectorAll("[data-beat]")).toHaveLength(2);
+      cleanup();
+    }
   });
 
   it("a beat with late rows draws a striped tick", () => {
