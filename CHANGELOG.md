@@ -11,6 +11,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+## [0.11.0-rc.8] — 2026-11-30
+
 ### Added
 
 - `GET /api/v1/runners` shows each Kubernetes runner's own NetworkPolicy verdict and check time (`network_policy`, `network_policy_checked_at`), as the runner reports them. They are absent when the answering replica cannot read the runner's caps. The console does not show them yet.
