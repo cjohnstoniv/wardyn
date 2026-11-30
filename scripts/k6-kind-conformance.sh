@@ -18,7 +18,7 @@
 #     placement case;
 #   - runs TestK6Org and TestK6OrgDrives (test/k6) against that org and the live runnerd (the drives case
 #     keeps a static claim on the runner and runs an older published wardynd beside the org's, see
-#     gk_stage_drives), then scales runnerd down and
+#     org_before_migration), then scales runnerd down and
 #     runs TestK6, which drives the same runner identity's Driver in process under runnerd's own
 #     ServiceAccount token, never cluster-admin;
 #   - deletes the cluster, and every image it built, on any exit (trap).
@@ -58,6 +58,8 @@ for s in $SUITES; do
   case "$s" in org | inproc | workload) ;; *) die "K6_SUITES names '$s', want org, inproc and/or workload" ;; esac
 done
 want() { case " $SUITES " in *" $1 "*) return 0 ;; esac; return 1; }
+# gk_drives_wanted: the org suite runs TestK6OrgDrives (a K6_ORG_RUN that names TestK6Org alone, development only, does not).
+gk_drives_wanted() { want org && case "${K6_ORG_RUN:-drives}" in *rives*) return 0 ;; esac; return 1; }
 CALICO_VERSION="${K6_CALICO_VERSION:-v3.28.0}"
 CLUSTER="wardyn-k6-$$"
 TAG="k6-$$"
@@ -105,6 +107,7 @@ cleanup() {
   local rc=$?
   set +e
   [ -n "${SAMPLER:-}" ] && kill "$SAMPLER" 2>/dev/null
+  [ -z "${GK_OLD_STAGED:-}" ] || gk_cleanup_old || echo "k6: the older wardynd could not be removed on exit" >&2
   if [ "${K6_KEEP:-}" = 1 ]; then
     echo "K6_KEEP=1: kept cluster '${CREATED:-none}', work dir $WORK and the $TAG images; remove them with:"
     echo "  kind delete cluster --name $CLUSTER; docker rmi $RUNNERD_IMAGE $PROXY_IMAGE $WARDYND_IMAGE $PG_IMAGE $AGENT_IMAGE; rm -rf $WORK"
@@ -206,6 +209,10 @@ env:
 extraVolumes: [{name: org-tls, secret: {secretName: org-tls}}]
 extraVolumeMounts: [{name: org-tls, mountPath: /etc/wardyn/org-tls, readOnly: true}]
 EOF
+
+# The older wardynd that TestK6OrgDrives runs across the org's migration holds the database's single-instance lock, so the org's
+# own wardynd runs in high-availability mode (it takes no lock), on the one replica its chart allows.
+if gk_drives_wanted; then printf 'ha:\n  enabled: true\n' >>"$WORK/org-values.yaml"; fi
 
 # The workload suite's people sign in through Dex (a binding is made by a signed-in person, never an API
 # token), so the org gets OIDC on top of its admin token, trusting the CA above for Dex's TLS. Dex reuses
@@ -383,59 +390,145 @@ gk_old_release() {
     | (max_by(.k) | .t) // empty'
 }
 
-# gk_stage_old starts the older wardynd beside the org's, in the org's namespace, against the org's database:
-# a copy of the org's Deployment with its own labels and Service, the newest published image below the floor
-# of internal/api/drive_place_fence.go, and WARDYN_HA (the org holds the single-instance lock) and the
-# unknown-migration break-glass (the org migrated the database past this release, so it cannot migrate it first).
-# It leaves GK_OLD_ERR set, and the older Deployment possibly half up, when it cannot.
-gk_stage_old() {
-  local floor ver img port
+# gk_old_names are the older wardynd's objects, fixed so a cleanup knows them before anything is created: a Deployment and a
+# ClusterIP Service in the org's namespace, and the Secret holding the admin token it serves with.
+GK_OLD=k6-old-wardynd
+GK_OLD_AUTH=k6-old-wardynd-auth
+GK_OLD_STAGED=""
+
+# gk_cleanup_old removes the older wardynd and proves it gone: no Deployment, Service, Secret or pod of its name is left,
+# so no older sweeper survives into later cases. Every error is printed. It returns 1 when anything is left or a command failed.
+gk_cleanup_old() {
+  local bad=0 out left i
+  out="$(kubectl --kubeconfig "$WORK/admin.kc" -n "$ORG_NS" delete "deployment/$GK_OLD" "service/$GK_OLD" "secret/$GK_OLD_AUTH" \
+    --ignore-not-found --wait=true --timeout=120s 2>&1)" || { echo "k6: deleting the older wardynd: $out" >&2; bad=1; }
+  left="x"
+  for i in $(seq 1 30); do
+    left="$(kubectl --kubeconfig "$WORK/admin.kc" -n "$ORG_NS" get "deployment/$GK_OLD" "service/$GK_OLD" "secret/$GK_OLD_AUTH" -o name --ignore-not-found 2>&1)" || true
+    left+="$(kubectl --kubeconfig "$WORK/admin.kc" -n "$ORG_NS" get pods -l "app=$GK_OLD" -o name 2>&1)" || true
+    [ -z "$left" ] && break
+    sleep 2
+  done
+  if [ -n "$left" ]; then echo "k6: the older wardynd is not gone: $left" >&2; bad=1; fi
+  [ "$bad" = 0 ] && GK_OLD_STAGED=""
+  return "$bad"
+}
+
+# gk_stage_old_first starts the older wardynd on the org's database before the org's own wardynd first migrates it: the newest
+# published release below the floor of internal/api/drive_place_fence.go, serving the pre-0453 schema it migrated itself. It
+# records the ready pod's UID and restart count and that 0453 is absent, which the case compares after the org's wardynd has
+# migrated the database. It is built by hand (a runner of none, a ClusterIP Service, no NodePort): the org's chart is not
+# installed yet. Break-glass is not set; only the case's later restart sets it.
+gk_stage_old_first() {
+  local floor img pod mig
   floor="$(sed -n 's/^const drivePlaceFloor = "\(.*\)"$/\1/p' internal/api/drive_place_fence.go)"
-  [ -n "$floor" ] || { GK_OLD_ERR="drivePlaceFloor is not in internal/api/drive_place_fence.go"; return 0; }
-  ver="$(gk_old_release "$floor")" || ver=""
-  [ -n "$ver" ] || { GK_OLD_ERR="no published wardynd release below $floor could be listed from ghcr.io anonymously"; return 0; }
-  img="ghcr.io/cjohnstoniv/wardynd:$ver"
+  [ -n "$floor" ] || { GK_OLD_ERR="drivePlaceFloor is not in internal/api/drive_place_fence.go"; return 1; }
+  GK_OLD_VER="$(gk_old_release "$floor")" || GK_OLD_VER=""
+  [ -n "$GK_OLD_VER" ] || { GK_OLD_ERR="no published wardynd release below $floor could be listed from ghcr.io anonymously"; return 1; }
+  img="ghcr.io/cjohnstoniv/wardynd:$GK_OLD_VER"
   if ! docker exec "$CLUSTER-control-plane" crictl pull "$img" >"$WORK/gk-pull.log" 2>&1; then
     tail -5 "$WORK/gk-pull.log" >&2
     GK_OLD_ERR="the kind node could not pull $img anonymously"
-    return 0
+    return 1
   fi
-  kubectl -n "$ORG_NS" get deployment "$ORG_FULL" -o json | jq --arg img "$img" --arg name "$GK_OLD" '
-    .metadata.namespace as $ns
-    | .metadata = {name: $name, namespace: $ns}
-    | .spec.replicas = 1
-    | .spec.selector = {matchLabels: {app: $name}}
-    | .spec.template.metadata = {labels: {app: $name}}
-    | .spec.template.spec.containers[0].image = $img
-    | .spec.template.spec.containers[0].imagePullPolicy = "IfNotPresent"
-    | .spec.template.spec.containers[0].env += [{name: "WARDYN_HA", value: "true"}, {name: "WARDYN_ALLOW_UNKNOWN_MIGRATIONS", value: "true"}]
-    | del(.status)' | kubectl apply -f - >/dev/null || { GK_OLD_ERR="applying the older Deployment failed"; return 0; }
-  kubectl -n "$ORG_NS" get svc "$ORG_FULL" -o json | jq --arg name "$GK_OLD" '
-    .metadata.namespace as $ns
-    | .metadata = {name: $name, namespace: $ns}
-    | .spec = {type: "NodePort", selector: {app: $name}, ports: (.spec.ports | map(del(.nodePort)))}' \
-    | kubectl apply -f - >/dev/null || { GK_OLD_ERR="applying the older Service failed"; return 0; }
+  GK_OLD_STAGED=1
+  kubectl -n "$ORG_NS" create secret generic "$GK_OLD_AUTH" --from-literal=admin-token="$ADMIN_TOKEN" >/dev/null \
+    || { GK_OLD_ERR="creating the older wardynd's Secret failed"; return 1; }
+  kubectl apply -f - >/dev/null <<OLD || { GK_OLD_ERR="applying the older wardynd failed"; return 1; }
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: $GK_OLD, namespace: $ORG_NS}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: $GK_OLD}}
+  template:
+    metadata: {labels: {app: $GK_OLD}}
+    spec:
+      ${CP_PLACE//$'\n'/$'\n'      }
+      containers:
+        - name: wardynd
+          image: $img
+          imagePullPolicy: IfNotPresent
+          args: ["-listen=:8080"]
+          env:
+            - {name: WARDYN_PG_DSN, valueFrom: {secretKeyRef: {name: wardyn-postgres-dsn, key: dsn}}}
+            - {name: WARDYN_AGE_KEY, valueFrom: {secretKeyRef: {name: wardyn-postgres-dsn, key: age-key}}}
+            - {name: WARDYN_ADMIN_TOKEN, valueFrom: {secretKeyRef: {name: $GK_OLD_AUTH, key: admin-token}}}
+            - {name: WARDYN_TLS_CERT, value: /etc/wardyn/org-tls/tls.crt}
+            - {name: WARDYN_TLS_KEY, value: /etc/wardyn/org-tls/tls.key}
+            - {name: WARDYN_RECORDING_STORE, value: "off"}
+            - {name: WARDYN_AUDIT_SPOOL, value: /tmp/audit-spool.jsonl}
+          ports: [{containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /healthz, port: 8080, scheme: HTTPS}, periodSeconds: 3}
+          volumeMounts:
+            - {name: org-tls, mountPath: /etc/wardyn/org-tls, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: org-tls, secret: {secretName: org-tls}}
+        - {name: tmp, emptyDir: {}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: $GK_OLD, namespace: $ORG_NS}
+spec:
+  type: ClusterIP
+  selector: {app: $GK_OLD}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+OLD
   if ! kubectl -n "$ORG_NS" rollout status "deployment/$GK_OLD" --timeout=240s >/dev/null; then
     kubectl -n "$ORG_NS" describe pods -l "app=$GK_OLD" | tail -30 || true
     kubectl -n "$ORG_NS" logs "deployment/$GK_OLD" --tail=40 || true
-    GK_OLD_ERR="the older wardynd $ver did not become ready beside the org's"
-    return 0
+    GK_OLD_ERR="the older wardynd $GK_OLD_VER did not become ready on the pre-migration database"
+    return 1
   fi
-  port="$(kubectl -n "$ORG_NS" get svc "$GK_OLD" -o jsonpath='{.spec.ports[?(@.name=="http")].nodePort}')"
-  printf 'K6_OLD_VERSION=%s\nK6_OLD_ADDR=%s:%s\nK6_OLD_DEPLOY=%s\n' "$ver" "$CP_IP" "$port" "$GK_OLD" >>"$WORK/env-$VERSION.list"
+  pod="$(kubectl -n "$ORG_NS" get pods -l "app=$GK_OLD" -o json | jq -c '[.items[] | select(.status.phase == "Running")] | if length == 1 then .[0] | {uid: .metadata.uid, restarts: ([.status.containerStatuses[].restartCount] | add)} else empty end')" \
+    || pod=""
+  GK_OLD_UID="$(jq -r '.uid // empty' <<<"$pod")"
+  GK_OLD_RESTARTS="$(jq -r '.restarts // empty' <<<"$pod")"
+  [ -n "$GK_OLD_UID" ] && [ -n "$GK_OLD_RESTARTS" ] || { GK_OLD_ERR="the older wardynd has not exactly one running pod"; return 1; }
+  # It booted on this database: it applied its own migrations, and 0453 is not among them.
+  mig="$(kubectl -n "$ORG_NS" exec deploy/postgres -- psql -U wardyn -d wardyn -qtAc \
+    "SELECT count(*) FILTER (WHERE filename = '0453_drive_runner_places.sql') || ' ' || count(*) FROM schema_migrations")" \
+    || { GK_OLD_ERR="reading schema_migrations before the org's wardynd started failed"; return 1; }
+  case "$mig" in
+    "0 "[1-9]*) ;;
+    *) GK_OLD_ERR="before the org's wardynd started, schema_migrations has '$mig' (0453 count, rows): the older release did not migrate it, or 0453 is already there"; return 1 ;;
+  esac
+  GK_OLD_MIG_BEFORE=absent
+  return 0
 }
 
-# gk_stage_drives readies TestK6OrgDrives: the org keeps one administrator drive on a static claim, allocated to the
-# security operator the suite runs as, and the claim is seeded in the runs namespace under the name POST /drives/preview
-# prints. The seed file is the one the member's run reads. A step that fails sets GK_DRIVE_ERR, which the case reports.
+# org_before_migration is the hook deploy_org (scripts/lib/kind-org.sh) calls once postgres is up and before the org's wardynd
+# first starts. Here it stages the older wardynd, or records why it could not; a failure removes what was created.
+org_before_migration() {
+  GK_OLD_ERR="" GK_OLD_VER="" GK_OLD_UID="" GK_OLD_RESTARTS="" GK_OLD_MIG_BEFORE=""
+  gk_drives_wanted || return 0
+  if ! gk_stage_old_first; then
+    [ -n "$GK_OLD_ERR" ] || GK_OLD_ERR="staging the older wardynd failed"
+    [ -z "$GK_OLD_STAGED" ] || gk_cleanup_old || GK_OLD_ERR="$GK_OLD_ERR; and removing it failed"
+  fi
+  return 0
+}
+
+# gk_stage_drives readies TestK6OrgDrives: the org keeps one administrator drive on a static claim, allocated to an ordinary
+# member (an api token of role user, minted here for the run), and the claim is seeded in the runs namespace under the name
+# POST /drives/preview prints. The seed file is the one the member's run reads. A step that fails sets GK_DRIVE_ERR, which
+# the case reports.
 gk_stage_drives() {
   local code claim seed pv
+  GK_MEMBER_TOKEN="wdn_$(openssl rand -hex 32)"
+  kubectl -n "$ORG_NS" exec deploy/postgres -- psql -U wardyn -d wardyn -qtAc "INSERT INTO api_tokens
+    (id, principal, email, role, user_type, groups, groups_truncated, name, token_sha256) VALUES (gen_random_uuid(),
+    'k6-member', 'k6-member@k6.wardyn.invalid', 'user', 'standard', '[]', false, 'k6 member',
+    '$(printf '%s' "$GK_MEMBER_TOKEN" | sha256sum | cut -d' ' -f1)')" >/dev/null \
+    || { GK_DRIVE_ERR="minting the member's token failed"; return 0; }
   code="$(api "$ADMIN_TOKEN" POST /api/v1/drives '{"name":"k6-kept","backend":"k8s_pvc_static","home_template":"hash"}')"
   [ "$code" = 201 ] || { GK_DRIVE_ERR="creating the drive answered $code $(head -c 300 "$WORK/resp.json")"; return 0; }
   GK_DRIVE_ID="$(jq -r '.id // empty' "$WORK/resp.json")"
-  code="$(api "$ADMIN_TOKEN" POST /api/v1/drives/grants "{\"subject_type\":\"user\",\"subject\":\"k6-security\",\"drive_id\":\"$GK_DRIVE_ID\"}")"
+  code="$(api "$ADMIN_TOKEN" POST /api/v1/drives/grants "{\"subject_type\":\"user\",\"subject\":\"k6-member\",\"drive_id\":\"$GK_DRIVE_ID\"}")"
   case "$code" in 200 | 201) ;; *) GK_DRIVE_ERR="allocating the drive answered $code $(head -c 300 "$WORK/resp.json")"; return 0 ;; esac
-  code="$(api "$ADMIN_TOKEN" POST /api/v1/drives/preview '{"user_subjects":["k6-security","k6-security@k6.wardyn.invalid"]}')"
+  code="$(api "$ADMIN_TOKEN" POST /api/v1/drives/preview '{"user_subjects":["k6-member","k6-member@k6.wardyn.invalid"]}')"
   claim="$(jq -r '.object_name // empty' "$WORK/resp.json")"
   { [ "$code" = 200 ] && [ -n "$claim" ]; } || { GK_DRIVE_ERR="the drive preview answered $code $(head -c 300 "$WORK/resp.json")"; return 0; }
   seed="seeded-by-k6-$(openssl rand -hex 4)"
@@ -467,19 +560,21 @@ spec:
   volumeName: $pv
   resources: {requests: {storage: 1Gi}}
 DRIVE
-  printf 'K6_ORGDRIVE_ID=%s\nK6_ORGDRIVE_CLAIM=%s\nK6_ORGDRIVE_SEED=%s\nK6_ORGDRIVE_SEED_FILE=seed.txt\n' "$GK_DRIVE_ID" "$claim" "$seed" >>"$WORK/env-$VERSION.list"
-  # The older wardynd is staged only when the run includes the drives case; a failure there is that case's, not this one's.
-  gk_stage_old
+  printf 'K6_ORGDRIVE_ID=%s\nK6_ORGDRIVE_CLAIM=%s\nK6_ORGDRIVE_SEED=%s\nK6_ORGDRIVE_SEED_FILE=seed.txt\nK6_ORG_MEMBER_TOKEN=%s\n' \
+    "$GK_DRIVE_ID" "$claim" "$seed" "$GK_MEMBER_TOKEN" >>"$WORK/env-$VERSION.list"
 }
 
-# gk_stage runs both and hands their errors to the case through the env file (one line each).
+# gk_stage stages the drive and hands both stagings' errors to the cases through the env file (one line each).
 gk_stage() {
-  GK_DRIVE_ERR="" GK_OLD_ERR=""
+  GK_DRIVE_ERR=""
   gk_stage_drives
-  printf 'K6_ORGDRIVE_ERR=%s\nK6_OLD_ERR=%s\n' "$(tr -d '\n' <<<"$GK_DRIVE_ERR")" "$(tr -d '\n' <<<"$GK_OLD_ERR")" >>"$WORK/env-$VERSION.list"
+  if [ -z "${GK_OLD_ERR:-}" ] && [ -n "${GK_OLD_UID:-}" ]; then
+    printf 'K6_OLD_VERSION=%s\nK6_OLD_DEPLOY=%s\nK6_OLD_POD_UID=%s\nK6_OLD_RESTARTS=%s\nK6_OLD_MIG_BEFORE=%s\n' \
+      "$GK_OLD_VER" "$GK_OLD" "$GK_OLD_UID" "$GK_OLD_RESTARTS" "$GK_OLD_MIG_BEFORE" >>"$WORK/env-$VERSION.list"
+  fi
+  printf 'K6_ORGDRIVE_ERR=%s\nK6_OLD_ERR=%s\n' "$(tr -d '\n' <<<"$GK_DRIVE_ERR")" "$(tr -d '\n' <<<"${GK_OLD_ERR:-}")" >>"$WORK/env-$VERSION.list"
 }
 
-GK_OLD=k6-old-wardynd
 
 for image in $NODE_IMAGES; do
   VERSION="${image##*:}"
@@ -629,10 +724,24 @@ EOF
     if [ -n "${K6_KEEP_LOGS:-}" ]; then cp "$WORK/test-$1-$VERSION.log" "$K6_KEEP_LOGS/" || true; fi
   }
   if want org && [ "$hub" = PASS ]; then
-    # A run narrowed to TestK6Org alone (K6_ORG_RUN, development only) skips the staging and its older wardynd.
-    case "${K6_ORG_RUN:-drives}" in *rives*) gk_stage ;; esac
-    log "[$VERSION] org cases (TestK6Org and TestK6OrgDrives, against the org and the live runnerd)"
-    suite org "${K6_ORG_RUN:-^TestK6Org(Drives)?\$}"
+    if gk_drives_wanted; then gk_stage; fi
+    if [ -n "${K6_ORG_RUN:-}" ]; then
+      log "[$VERSION] org cases (K6_ORG_RUN ${K6_ORG_RUN})"
+      suite org "$K6_ORG_RUN"
+      if [ -n "$GK_OLD_STAGED" ] && ! gk_cleanup_old; then case_line drives-old-wardynd-cleanup FAIL "the older wardynd could not be removed (see the output above)"; rc=1; fi
+    else
+      # Two invocations, so neither depends on the other's order: the drives case ends with the older wardynd gone and the
+      # org's pool free, and TestK6Org then runs, ending with the runner revoked.
+      log "[$VERSION] drive cases (TestK6OrgDrives, against the org and the live runnerd)"
+      suite org-drives '^TestK6OrgDrives$'
+      if [ -n "$GK_OLD_STAGED" ] && ! gk_cleanup_old; then
+        case_line drives-old-wardynd-cleanup FAIL "the older wardynd is still there or could not be removed (see the output above); TestK6Org did not run"
+        rc=1
+      else
+        log "[$VERSION] org cases (TestK6Org, against the org and the live runnerd)"
+        suite org '^TestK6Org$'
+      fi
+    fi
   fi
   if want workload && [ "$hub" = PASS ]; then
     log "[$VERSION] workload case (TestK6Workload, Dex sign-ins against the org and the live runnerd)"
