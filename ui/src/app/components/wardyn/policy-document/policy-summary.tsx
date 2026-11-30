@@ -93,7 +93,7 @@ const asBool = (v: unknown) => (typeof v === "boolean" ? v : undefined);
 const asStrings = (v: unknown) => (Array.isArray(v) && v.every((x) => typeof x === "string") ? (v as string[]) : undefined);
 const asBags = (v: unknown) => (Array.isArray(v) && v.every(isBag) ? (v as Bag[]) : undefined);
 const asBag = (v: unknown) => (isBag(v) ? v : undefined);
-const isEffect = (v: unknown) => v === "allow" || v === "deny" || v === "hold";
+const isEffect = (v: unknown) => v === "allow" || v === "deny" || v === "hold" || v === "approve_each";
 const asHostRuleSets = (v: unknown): HostRuleSet[] | undefined =>
   Array.isArray(v) &&
   v.every(

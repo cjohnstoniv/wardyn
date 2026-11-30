@@ -118,6 +118,7 @@ export const HOST_RULES = {
   allow: (methods: string, where: string) => `allows ${methods} ${where}`,
   deny: (methods: string, where: string) => `refuses ${methods} ${where}`,
   hold: (methods: string, where: string) => `holds ${methods} ${where} for a person to decide`,
+  approve_each: (methods: string, where: string) => `holds ${methods} ${where} for a person to approve each request by its exact bytes`,
   anyMethod: "any method",
   within: (paths: string) => `within ${paths}`,
   anywhere: "anywhere",
