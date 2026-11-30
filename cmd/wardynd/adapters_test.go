@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cjohnstoniv/wardyn/internal/api"
+	"github.com/cjohnstoniv/wardyn/internal/approval"
 	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -377,3 +378,15 @@ func TestSpoolingRecorderMarksASpooledRow(t *testing.T) {
 		t.Errorf("row with no spool: err %v, want the store's error and not ErrSpooled", err)
 	}
 }
+
+// The approval service and its store carry the optional policy methods the api handlers and the FSM look for, so a
+// rename on either side breaks the build, not the raise gate at run time.
+var (
+	_ approval.PolicyStamper    = approvalStore{}
+	_ approval.RejoinStamper    = approvalStore{}
+	_ approval.PolicyReconciler = approvalStore{}
+	_ interface {
+		ApprovalPolicyStamp(context.Context, uuid.UUID, types.ApprovalKind) (types.ApprovalPolicyStamp, error)
+		ReconcilePolicyStale(context.Context, types.ApprovalRequest) (types.ApprovalRequest, error)
+	} = (*approvalService)(nil)
+)

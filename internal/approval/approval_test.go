@@ -1397,3 +1397,554 @@ func TestDecideAuditCarriesCallFields(t *testing.T) {
 		}
 	}
 }
+
+// policyStore is a fake store with the three optional policy methods the raise gate and the poll use. It
+// mirrors what the PG store answers: CreateApproval writes the raiser's stamp, the rejoin gates on stamp, state
+// and policy_changed, and a stale row is closed (CANCELLED) and returned with the refusal.
+type policyStore struct {
+	*fakeStore
+	stamp      types.ApprovalPolicyStamp // what the raiser in ctx enforces now
+	stampErr   error                     // the gate's refusal, when set
+	beforeJoin func(*policyStore)        // runs between the dedup list and the rejoin
+	dupFirst   *types.ApprovalRequest    // a concurrent raiser's row, inserted just before the first create fails with 23505
+	closed     int                       // rows ReconcilePolicyStale closed
+	reconcile  bool                      // ReconcilePolicyStale closes a PolicyChanged row
+}
+
+func (p *policyStore) ApprovalPolicyStamp(context.Context, uuid.UUID, types.ApprovalKind) (types.ApprovalPolicyStamp, error) {
+	return p.stamp, p.stampErr
+}
+
+func (p *policyStore) CreateApproval(ctx context.Context, a types.ApprovalRequest) (types.ApprovalRequest, error) {
+	if p.dupFirst != nil {
+		w := *p.dupFirst
+		p.dupFirst = nil
+		p.fakeStore.records = append(p.fakeStore.records, w)
+		return types.ApprovalRequest{}, types.ErrDuplicatePendingApproval
+	}
+	a.PolicyGeneration, a.PolicyDigest, a.PolicyMCPServer = p.stamp.Generation, p.stamp.Digest, p.stamp.MCPServer
+	return p.fakeStore.CreateApproval(ctx, a)
+}
+
+func (p *policyStore) ListPendingApprovalsForRuns(ctx context.Context, runIDs []uuid.UUID) ([]types.ApprovalRequest, error) {
+	rows, err := p.fakeStore.ListPendingApprovalsForRuns(ctx, runIDs)
+	if p.beforeJoin != nil && len(rows) > 0 {
+		hook := p.beforeJoin
+		p.beforeJoin = nil
+		defer hook(p) // after the list has been read, before the rejoin
+	}
+	return rows, err
+}
+
+func (p *policyStore) StampApprovalRejoin(_ context.Context, id, runID uuid.UUID, kind types.ApprovalKind) (types.ApprovalRequest, bool, error) {
+	if p.stampErr != nil {
+		return types.ApprovalRequest{}, false, p.stampErr
+	}
+	for i, a := range p.records {
+		if a.ID != id || a.RunID != runID || a.Kind != kind || a.State != types.ApprovalPending {
+			continue
+		}
+		raised := types.ApprovalPolicyStamp{Generation: a.PolicyGeneration, Digest: a.PolicyDigest, MCPServer: a.PolicyMCPServer}
+		if a.PolicyChanged {
+			p.records[i].State, p.records[i].Reason = types.ApprovalCancelled, "policy_changed"
+			return p.records[i], false, &types.ApprovalPolicyChangedError{RaisedGeneration: a.PolicyGeneration, CurrentGeneration: p.stamp.Generation}
+		}
+		if raised != p.stamp {
+			return types.ApprovalRequest{}, false, nil
+		}
+		at := time.Now().UTC()
+		p.records[i].LastRejoinedAt = &at
+		return p.records[i], true, nil
+	}
+	return types.ApprovalRequest{}, false, nil
+}
+
+func (p *policyStore) ReconcilePolicyStale(_ context.Context, id, runID uuid.UUID, kind types.ApprovalKind) (types.ApprovalRequest, bool, error) {
+	if p.stampErr != nil {
+		return types.ApprovalRequest{}, false, p.stampErr
+	}
+	for i, a := range p.records {
+		if a.ID == id && a.RunID == runID && a.Kind == kind {
+			if p.reconcile && a.State == types.ApprovalPending && a.PolicyChanged {
+				p.records[i].State, p.records[i].Reason = types.ApprovalCancelled, "policy_changed"
+				p.closed++
+				return p.records[i], true, nil
+			}
+			return a, false, nil
+		}
+	}
+	return types.ApprovalRequest{}, false, types.ErrApprovalPolicyUnknown
+}
+
+var (
+	_ approval.PolicyStamper    = (*policyStore)(nil)
+	_ approval.RejoinStamper    = (*policyStore)(nil)
+	_ approval.PolicyReconciler = (*policyStore)(nil)
+)
+
+// pendingRow puts a PENDING row of runID, stamped s, into st and returns it.
+func pendingRow(st *fakeStore, runID uuid.UUID, scope json.RawMessage, s types.ApprovalPolicyStamp) types.ApprovalRequest {
+	row := types.ApprovalRequest{
+		ID: uuid.New(), RunID: runID, Kind: types.ApprovalEgressDomain, State: types.ApprovalPending, RequestedScope: scope,
+		PolicyGeneration: s.Generation, PolicyDigest: s.Digest, PolicyMCPServer: s.MCPServer, RequestedAt: time.Now().UTC(),
+	}
+	st.records = append(st.records, row)
+	return row
+}
+
+func cancelRows(st *fakeStore) []types.AuditEvent {
+	var out []types.AuditEvent
+	for _, ev := range st.audit {
+		if ev.Action == "approval.cancel" {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+// P4: a raise joins a PENDING row only when its run, kind, scope and whole stamp match, the row is not stale, and the
+// store's rejoin agrees. Every row of the design's table is a case.
+func TestRequestApproval_PolicyStampDedup(t *testing.T) {
+	scope := json.RawMessage(`{"host":"api.github.com","mode":"wait_for_review"}`)
+	d1 := types.ApprovalPolicyStamp{Generation: 1, Digest: "d1"}
+	d2 := types.ApprovalPolicyStamp{Generation: 2, Digest: "d2"}
+	cases := []struct {
+		name       string
+		row        types.ApprovalPolicyStamp // the PENDING row's stamp
+		changed    bool                      // the row is stale
+		raiser     types.ApprovalPolicyStamp
+		wantJoined bool // the answer is the existing row
+		wantRows   int  // rows in the store afterwards
+	}{
+		{"same stamp, current", d1, false, d1, true, 1},
+		{"stale row, raiser at a new generation", d1, true, d2, false, 2},
+		{"stale row flagged policy_changed, same stamp", d1, true, d1, false, 2},
+		{"mcp server A vs server B", types.ApprovalPolicyStamp{Digest: "m1", MCPServer: "srvA"}, false, types.ApprovalPolicyStamp{Digest: "m1", MCPServer: "srvB"}, false, 2},
+		{"run stamp vs mcp stamp with equal digests", d1, false, types.ApprovalPolicyStamp{Digest: "d1", MCPServer: "srvA"}, false, 2},
+		{"mcp stamp vs run stamp with equal digests", types.ApprovalPolicyStamp{Digest: "d1", MCPServer: "srvA"}, false, d1, false, 2},
+		{"unstamped row, stamped raiser", types.ApprovalPolicyStamp{}, false, d1, false, 2},
+		{"same digest, other generation", d1, false, types.ApprovalPolicyStamp{Generation: 2, Digest: "d1"}, false, 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &policyStore{fakeStore: &fakeStore{}, stamp: tc.raiser}
+			runID := uuid.New()
+			row := pendingRow(st.fakeStore, runID, scope, tc.row)
+			st.records[0].PolicyChanged = tc.changed
+			got, err := approval.RequestApproval(context.Background(), st, newReq(runID, types.ApprovalEgressDomain, scope))
+			if err != nil {
+				t.Fatalf("raise: %v", err)
+			}
+			if (got.ID == row.ID) != tc.wantJoined {
+				t.Fatalf("joined = %v, want %v (got %s, existing %s)", got.ID == row.ID, tc.wantJoined, got.ID, row.ID)
+			}
+			if len(st.records) != tc.wantRows {
+				t.Fatalf("rows = %d, want %d", len(st.records), tc.wantRows)
+			}
+			if tc.wantJoined && got.LastRejoinedAt == nil {
+				t.Fatal("a joined row was not rejoined through the store")
+			}
+			if !tc.wantJoined {
+				want := types.ApprovalPolicyStamp{Generation: got.PolicyGeneration, Digest: got.PolicyDigest, MCPServer: got.PolicyMCPServer}
+				if want != tc.raiser {
+					t.Fatalf("new row stamp = %+v, want the raiser's %+v", want, tc.raiser)
+				}
+			}
+		})
+	}
+}
+
+// A caller's own stamp fields never survive: the store names the policy.
+func TestRequestApproval_CallerStampIsIgnored(t *testing.T) {
+	st := &policyStore{fakeStore: &fakeStore{}, stamp: types.ApprovalPolicyStamp{Generation: 3, Digest: "real"}}
+	req := newReq(uuid.New(), types.ApprovalEgressDomain, json.RawMessage(`{"host":"a.example"}`))
+	req.PolicyGeneration, req.PolicyDigest, req.PolicyMCPServer, req.PolicyChanged = 9, "forged", "srv", true
+	got, err := approval.RequestApproval(context.Background(), st, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PolicyGeneration != 3 || got.PolicyDigest != "real" || got.PolicyMCPServer != "" || got.PolicyChanged {
+		t.Fatalf("stamp = %d %q %q changed=%v, want the store's", got.PolicyGeneration, got.PolicyDigest, got.PolicyMCPServer, got.PolicyChanged)
+	}
+}
+
+// A raiser that fails the gate joins nothing and inserts nothing, and the row it matches is untouched.
+func TestRequestApproval_GateRefusalJoinsAndInsertsNothing(t *testing.T) {
+	scope := json.RawMessage(`{"host":"api.github.com"}`)
+	d1 := types.ApprovalPolicyStamp{Generation: 1, Digest: "d1"}
+	st := &policyStore{fakeStore: &fakeStore{}, stamp: d1, stampErr: types.ErrApprovalPolicyUnknown}
+	runID := uuid.New()
+	row := pendingRow(st.fakeStore, runID, scope, d1)
+	_, err := approval.RequestApproval(context.Background(), st, newReq(runID, types.ApprovalEgressDomain, scope))
+	if !errors.Is(err, types.ErrApprovalPolicyUnknown) {
+		t.Fatalf("err = %v, want ErrApprovalPolicyUnknown", err)
+	}
+	if len(st.records) != 1 || st.records[0].LastRejoinedAt != nil || st.records[0].State != types.ApprovalPending || st.records[0].ID != row.ID {
+		t.Fatalf("the matching row was touched or a row was added: %+v", st.records)
+	}
+}
+
+// An advance that lands between the list and the rejoin: the rejoin closes the row (one cancel row), and the raise
+// inserts a new row under the new stamp.
+func TestRequestApproval_AdvanceBetweenListAndRejoin(t *testing.T) {
+	scope := json.RawMessage(`{"host":"api.github.com"}`)
+	d1 := types.ApprovalPolicyStamp{Generation: 1, Digest: "d1"}
+	d2 := types.ApprovalPolicyStamp{Generation: 2, Digest: "d2"}
+	st := &policyStore{fakeStore: &fakeStore{}, stamp: d1}
+	runID := uuid.New()
+	old := pendingRow(st.fakeStore, runID, scope, d1)
+	st.beforeJoin = func(p *policyStore) { p.stamp = d2; p.records[0].PolicyChanged = true }
+	got, err := approval.RequestApproval(context.Background(), st, newReq(runID, types.ApprovalEgressDomain, scope))
+	if err != nil {
+		t.Fatalf("raise: %v", err)
+	}
+	if got.ID == old.ID || got.PolicyGeneration != 2 || got.PolicyDigest != "d2" || got.State != types.ApprovalPending {
+		t.Fatalf("raise = %+v, want a new PENDING row under (2, d2)", got)
+	}
+	if st.records[0].State != types.ApprovalCancelled {
+		t.Fatalf("old row state = %s, want CANCELLED", st.records[0].State)
+	}
+	cancels := cancelRows(st.fakeStore)
+	if len(cancels) != 1 || cancels[0].Target != old.ID.String() || cancels[0].ActorType != types.ActorSystem {
+		t.Fatalf("cancel rows = %+v, want exactly one for the old row", cancels)
+	}
+	var data map[string]any
+	_ = json.Unmarshal(cancels[0].Data, &data)
+	if data["reason"] != "policy_changed" || data["count"] != float64(1) || data["approval_id"] != old.ID.String() {
+		t.Fatalf("cancel data = %v", data)
+	}
+	if byKind, _ := data["by_kind"].(map[string]any); byKind[string(types.ApprovalEgressDomain)] != float64(1) {
+		t.Fatalf("by_kind = %v", data["by_kind"])
+	}
+}
+
+// A row decided between the list and the rejoin is no longer PENDING: the raise inserts a fresh row.
+func TestRequestApproval_DecidedBetweenListAndRejoin(t *testing.T) {
+	scope := json.RawMessage(`{"host":"api.github.com"}`)
+	d1 := types.ApprovalPolicyStamp{Generation: 1, Digest: "d1"}
+	st := &policyStore{fakeStore: &fakeStore{}, stamp: d1}
+	runID := uuid.New()
+	old := pendingRow(st.fakeStore, runID, scope, d1)
+	st.beforeJoin = func(p *policyStore) { p.records[0].State = types.ApprovalApproved }
+	got, err := approval.RequestApproval(context.Background(), st, newReq(runID, types.ApprovalEgressDomain, scope))
+	if err != nil {
+		t.Fatalf("raise: %v", err)
+	}
+	if got.ID == old.ID || got.State != types.ApprovalPending || len(st.records) != 2 {
+		t.Fatalf("raise = %+v with %d rows, want a new PENDING row", got, len(st.records))
+	}
+	if n := len(cancelRows(st.fakeStore)); n != 0 {
+		t.Fatalf("a decided row wrote %d cancel rows", n)
+	}
+}
+
+// A concurrent raise wins the insert (23505): the winner is joined through the rejoin. When the rejoin closes the
+// winner as stale, the raise returns the create error, as today.
+func TestRequestApproval_RacedInsertJoinsThroughTheRejoin(t *testing.T) {
+	scope := json.RawMessage(`{"host":"api.github.com"}`)
+	d1 := types.ApprovalPolicyStamp{Generation: 1, Digest: "d1"}
+	for _, stale := range []bool{false, true} {
+		st := &policyStore{fakeStore: &fakeStore{}, stamp: d1}
+		runID := uuid.New()
+		winner := types.ApprovalRequest{
+			ID: uuid.New(), RunID: runID, Kind: types.ApprovalEgressDomain, State: types.ApprovalPending,
+			RequestedScope: scope, PolicyGeneration: 1, PolicyDigest: "d1",
+		}
+		st.dupFirst = &winner
+		if stale { // current when the re-read lists it, stale by the time the rejoin runs
+			st.beforeJoin = func(p *policyStore) { p.records[0].PolicyChanged = true }
+		}
+		got, err := approval.RequestApproval(context.Background(), st, newReq(runID, types.ApprovalEgressDomain, scope))
+		if !stale {
+			if err != nil || got.ID != winner.ID || got.LastRejoinedAt == nil {
+				t.Fatalf("current winner: %+v, %v; want the winner, rejoined", got, err)
+			}
+			continue
+		}
+		if err == nil || !errors.Is(err, types.ErrDuplicatePendingApproval) || got.ID != uuid.Nil {
+			t.Fatalf("stale winner: %+v, %v; want the create error", got, err)
+		}
+		if n := len(cancelRows(st.fakeStore)); n != 1 {
+			t.Fatalf("stale winner wrote %d cancel rows, want 1", n)
+		}
+	}
+}
+
+// A store with the rejoin but no gate (an older fake) dedups on the zero stamp, and one with neither as today.
+func TestRequestApproval_StoreWithoutPolicyMethodsDedupsAsToday(t *testing.T) {
+	scope := json.RawMessage(`{"host":"api.github.com"}`)
+	for _, st := range []approval.Store{&fakeStore{}, rejoinStore{&fakeStore{}}} {
+		runID := uuid.New()
+		first, err := approval.RequestApproval(context.Background(), st, newReq(runID, types.ApprovalEgressDomain, scope))
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := approval.RequestApproval(context.Background(), st, newReq(runID, types.ApprovalEgressDomain, scope))
+		if err != nil || second.ID != first.ID {
+			t.Fatalf("second raise = %+v, %v; want the first row", second, err)
+		}
+	}
+}
+
+// Rejoin returns the store's error with the row, and a policy_changed close writes the cancel row.
+func TestRejoin_PolicyErrors(t *testing.T) {
+	scope := json.RawMessage(`{"host":"api.github.com"}`)
+	d1 := types.ApprovalPolicyStamp{Generation: 1, Digest: "d1"}
+	ctx := context.Background()
+	runID := uuid.New()
+
+	st := &policyStore{fakeStore: &fakeStore{}, stamp: types.ApprovalPolicyStamp{Generation: 2, Digest: "d2"}}
+	row := pendingRow(st.fakeStore, runID, scope, d1)
+	st.records[0].PolicyChanged = true
+	got, ok, err := approval.Rejoin(ctx, st, row.ID, runID, types.ApprovalEgressDomain)
+	if ok || !errors.Is(err, types.ErrApprovalPolicyChanged) || got.ID != row.ID || got.State != types.ApprovalCancelled {
+		t.Fatalf("Rejoin = %+v, %v, %v; want the closed row, false, ErrApprovalPolicyChanged", got, ok, err)
+	}
+	var changed *types.ApprovalPolicyChangedError
+	if !errors.As(err, &changed) {
+		t.Fatal("the refusal does not unwrap to *ApprovalPolicyChangedError")
+	}
+	if n := len(cancelRows(st.fakeStore)); n != 1 {
+		t.Fatalf("cancel rows = %d, want 1", n)
+	}
+
+	st2 := &policyStore{fakeStore: &fakeStore{}, stamp: d1, stampErr: types.ErrApprovalPolicyUnknown}
+	row2 := pendingRow(st2.fakeStore, runID, scope, d1)
+	if _, ok, err := approval.Rejoin(ctx, st2, row2.ID, runID, types.ApprovalEgressDomain); ok || !errors.Is(err, types.ErrApprovalPolicyUnknown) {
+		t.Fatalf("Rejoin = %v, %v; want false, ErrApprovalPolicyUnknown", ok, err)
+	}
+	if n := len(cancelRows(st2.fakeStore)); n != 0 {
+		t.Fatalf("a gate refusal wrote %d cancel rows", n)
+	}
+}
+
+// ReconcilePolicyStale: a close writes one cancel row; a row an abandon made current again writes none; the gate's
+// error is returned; a store without the method gives the row back.
+func TestReconcilePolicyStale(t *testing.T) {
+	scope := json.RawMessage(`{"host":"api.github.com"}`)
+	d1 := types.ApprovalPolicyStamp{Generation: 1, Digest: "d1"}
+	ctx := context.Background()
+	runID := uuid.New()
+
+	st := &policyStore{fakeStore: &fakeStore{}, stamp: d1, reconcile: true}
+	row := pendingRow(st.fakeStore, runID, scope, d1)
+	st.records[0].PolicyChanged = true
+	got, err := approval.ReconcilePolicyStale(ctx, st, row)
+	if err != nil || got.State != types.ApprovalCancelled || got.ID != row.ID || st.closed != 1 {
+		t.Fatalf("close = %+v, %v (closed %d)", got, err, st.closed)
+	}
+	if n := len(cancelRows(st.fakeStore)); n != 1 {
+		t.Fatalf("cancel rows = %d, want 1", n)
+	}
+
+	st2 := &policyStore{fakeStore: &fakeStore{}, stamp: d1, reconcile: true}
+	row2 := pendingRow(st2.fakeStore, runID, scope, d1) // current again: PolicyChanged false
+	got, err = approval.ReconcilePolicyStale(ctx, st2, row2)
+	if err != nil || got.State != types.ApprovalPending || len(cancelRows(st2.fakeStore)) != 0 {
+		t.Fatalf("an open row: %+v, %v, %d cancel rows", got, err, len(cancelRows(st2.fakeStore)))
+	}
+
+	st3 := &policyStore{fakeStore: &fakeStore{}, stamp: d1, stampErr: types.ErrApprovalPolicyUnknown, reconcile: true}
+	row3 := pendingRow(st3.fakeStore, runID, scope, d1)
+	if _, err := approval.ReconcilePolicyStale(ctx, st3, row3); !errors.Is(err, types.ErrApprovalPolicyUnknown) {
+		t.Fatalf("err = %v, want ErrApprovalPolicyUnknown", err)
+	}
+
+	plain := &fakeStore{}
+	if got, err := approval.ReconcilePolicyStale(ctx, plain, row); err != nil || got.ID != row.ID || len(plain.audit) != 0 {
+		t.Fatalf("a store without the method: %+v, %v", got, err)
+	}
+}
+
+// decideData decides ap APPROVED through st and returns the decide row's data.
+func decideData(t *testing.T, st *fakeStore, ap types.ApprovalRequest) map[string]any {
+	t.Helper()
+	if _, err := approval.Decide(context.Background(), st, ap.ID, types.ActorHuman, types.ApprovalDecision{State: types.ApprovalApproved, DecidedBy: "alice"}); err != nil {
+		t.Fatalf("decide: %v", err)
+	}
+	var data map[string]any
+	if err := json.Unmarshal(st.audit[len(st.audit)-1].Data, &data); err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// The decide row names the policy the row was raised under: a run stamp, an MCP stamp, and nothing for an
+// unstamped or exempt row.
+func TestDecide_RaisedPolicyKeys(t *testing.T) {
+	scope := json.RawMessage(`{"host":"api.github.com"}`)
+	cases := []struct {
+		name      string
+		stamp     types.ApprovalPolicyStamp
+		wantKeys  bool
+		wantGen   float64
+		wantDig   string
+		wantMCP   string
+		wantMCPIn bool
+	}{
+		{"run stamp", types.ApprovalPolicyStamp{Generation: 2, Digest: "d2"}, true, 2, "d2", "", false},
+		{"mcp stamp", types.ApprovalPolicyStamp{Digest: "m1", MCPServer: "srvA"}, true, 0, "m1", "srvA", true},
+		{"unstamped", types.ApprovalPolicyStamp{}, false, 0, "", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &fakeStore{}
+			ap := pendingRow(st, uuid.New(), scope, tc.stamp)
+			data := decideData(t, st, ap)
+			gen, hasGen := data["raised_policy_generation"]
+			dig, hasDig := data["raised_policy_digest"]
+			srv, hasSrv := data["raised_policy_mcp_server"]
+			if hasGen != tc.wantKeys || hasDig != tc.wantKeys || hasSrv != tc.wantMCPIn {
+				t.Fatalf("keys gen=%v digest=%v mcp=%v in %v", hasGen, hasDig, hasSrv, data)
+			}
+			if tc.wantKeys && (gen != tc.wantGen || dig != tc.wantDig) {
+				t.Fatalf("raised = %v %v, want %v %q", gen, dig, tc.wantGen, tc.wantDig)
+			}
+			if tc.wantMCPIn && srv != tc.wantMCP {
+				t.Fatalf("raised_policy_mcp_server = %v", srv)
+			}
+		})
+	}
+}
+
+// The host arm names every Exact field of an approve_each hold, and none on an ordinary hold.
+func TestDecide_HostCallAuditNamesTheExactRequest(t *testing.T) {
+	exact := &types.HostExactCall{
+		Scheme: "https", Port: 443, Instance: strings.Repeat("a", 32), QuerySHA256: "q", QueryBytes: 3, MediaType: "application/json",
+		ContentTypeSHA256: "ct", ContentTypeBytes: 16, ContentEncoding: "gzip", BodySHA256: "b", BodyBytes: 7,
+	}
+	for _, withExact := range []bool{true, false} {
+		scope := types.HostCallScope{Host: "api.example.com", Method: "POST", Path: "/v1", CallSHA256: "abc"}
+		if withExact {
+			scope.Exact = exact
+		}
+		raw, _ := json.Marshal(scope)
+		st := &fakeStore{}
+		ap := pendingRow(st, uuid.New(), raw, types.ApprovalPolicyStamp{Generation: 1, Digest: "d1"})
+		st.records[0].Kind = types.ApprovalToolCall
+		data := decideData(t, st, ap)
+		want := map[string]any{
+			"scheme": "https", "port": float64(443), "instance": exact.Instance, "query_sha256": "q", "query_bytes": float64(3),
+			"media_type": "application/json", "content_type_sha256": "ct", "content_type_bytes": float64(16),
+			"content_encoding": "gzip", "body_sha256": "b", "body_bytes": float64(7),
+		}
+		for k, v := range want {
+			got, has := data[k]
+			if has != withExact || (withExact && got != v) {
+				t.Errorf("exact=%v: data[%q] = %v (present %v), want %v", withExact, k, got, has, v)
+			}
+		}
+		if data["host"] != "api.example.com" || data["call_sha256"] != "abc" {
+			t.Errorf("host fields lost: %v", data)
+		}
+	}
+}
+
+// A decision the store refuses for a changed policy writes the failure row and the cancel row, and returns the error.
+func TestDecide_PolicyChangedWritesFailureAndCancelRows(t *testing.T) {
+	scope := json.RawMessage(`{"host":"api.github.com"}`)
+	for _, mcp := range []string{"", "srvA"} {
+		st := &fakeStore{}
+		runID := uuid.New()
+		stamp := types.ApprovalPolicyStamp{Generation: 1, Digest: "d1"}
+		if mcp != "" {
+			stamp = types.ApprovalPolicyStamp{Digest: "m1", MCPServer: mcp}
+		}
+		row := pendingRow(st, runID, scope, stamp)
+		closed := row
+		closed.State = types.ApprovalCancelled
+		refusal := &types.ApprovalPolicyChangedError{RaisedGeneration: stamp.Generation, RaisedDigest: stamp.Digest, MCPServer: mcp, CurrentDigest: "now"}
+		if mcp == "" {
+			refusal.CurrentGeneration = 2
+		}
+		dec := &decideRefuser{fakeStore: st, row: closed, err: refusal}
+		_, err := approval.Decide(context.Background(), dec, row.ID, types.ActorHuman, types.ApprovalDecision{State: types.ApprovalApproved, DecidedBy: "alice"})
+		var got *types.ApprovalPolicyChangedError
+		if !errors.Is(err, types.ErrApprovalPolicyChanged) || !errors.As(err, &got) || got != refusal {
+			t.Fatalf("err = %v, want the refusal", err)
+		}
+		if len(st.audit) != 2 || st.audit[0].Action != "approval.decide" || st.audit[0].Outcome != "failure" || st.audit[1].Action != "approval.cancel" {
+			t.Fatalf("audit rows = %+v, want a decide failure then a cancel", st.audit)
+		}
+		var data map[string]any
+		_ = json.Unmarshal(st.audit[0].Data, &data)
+		for k, want := range map[string]any{
+			"approval_id": row.ID.String(), "decision": "APPROVED", "error": "approval_policy_changed",
+			"raised_policy_generation": float64(stamp.Generation), "raised_policy_digest": stamp.Digest,
+			"current_policy_generation": float64(refusal.CurrentGeneration), "current_policy_digest": "now",
+		} {
+			if data[k] != want {
+				t.Errorf("mcp=%q: failure data[%q] = %v, want %v", mcp, k, data[k], want)
+			}
+		}
+		_, hasRaisedSrv := data["raised_policy_mcp_server"]
+		_, hasCurSrv := data["current_policy_mcp_server"]
+		if hasRaisedSrv != (mcp != "") || hasCurSrv != (mcp != "") || (mcp != "" && data["current_policy_mcp_server"] != mcp) {
+			t.Errorf("mcp=%q: server keys in %v", mcp, data)
+		}
+		if st.audit[0].Actor != "alice" || st.audit[0].ActorType != types.ActorHuman || st.audit[1].Target != row.ID.String() {
+			t.Errorf("rows = %+v", st.audit)
+		}
+	}
+}
+
+// decideRefuser answers every decision with the fence's refusal and the closed row.
+type decideRefuser struct {
+	*fakeStore
+	row types.ApprovalRequest
+	err error
+}
+
+func (d *decideRefuser) DecideApproval(context.Context, uuid.UUID, types.ApprovalDecision) (types.ApprovalRequest, error) {
+	return d.row, d.err
+}
+
+// stampOnlyStore has the gate but no rejoin, so the dedup's own stamp match is the only thing that can refuse a join.
+type stampOnlyStore struct {
+	*fakeStore
+	stamp types.ApprovalPolicyStamp
+}
+
+func (s stampOnlyStore) ApprovalPolicyStamp(context.Context, uuid.UUID, types.ApprovalKind) (types.ApprovalPolicyStamp, error) {
+	return s.stamp, nil
+}
+
+func (s stampOnlyStore) CreateApproval(ctx context.Context, a types.ApprovalRequest) (types.ApprovalRequest, error) {
+	a.PolicyGeneration, a.PolicyDigest, a.PolicyMCPServer = s.stamp.Generation, s.stamp.Digest, s.stamp.MCPServer
+	return s.fakeStore.CreateApproval(ctx, a)
+}
+
+// findPendingDup's own predicate: run, kind, scope, not stale, and each of the three stamp fields. Each row changes
+// one field from a matching pair, so a missing comparison fails exactly its row.
+func TestRequestApproval_DedupComparesEveryStampField(t *testing.T) {
+	scope := json.RawMessage(`{"host":"api.github.com"}`)
+	base := types.ApprovalPolicyStamp{Generation: 1, Digest: "d1", MCPServer: "srvA"}
+	cases := []struct {
+		name    string
+		row     types.ApprovalPolicyStamp
+		changed bool
+		want    bool // joined
+	}{
+		{"identical", base, false, true},
+		{"generation differs", types.ApprovalPolicyStamp{Generation: 2, Digest: "d1", MCPServer: "srvA"}, false, false},
+		{"digest differs", types.ApprovalPolicyStamp{Generation: 1, Digest: "d2", MCPServer: "srvA"}, false, false},
+		{"mcp server differs", types.ApprovalPolicyStamp{Generation: 1, Digest: "d1", MCPServer: "srvB"}, false, false},
+		{"mcp server absent on the row", types.ApprovalPolicyStamp{Generation: 1, Digest: "d1"}, false, false},
+		{"identical but stale", base, true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := stampOnlyStore{fakeStore: &fakeStore{}, stamp: base}
+			runID := uuid.New()
+			row := pendingRow(st.fakeStore, runID, scope, tc.row)
+			st.records[0].PolicyChanged = tc.changed
+			got, err := approval.RequestApproval(context.Background(), st, newReq(runID, types.ApprovalEgressDomain, scope))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if joined := got.ID == row.ID; joined != tc.want {
+				t.Fatalf("joined = %v, want %v", joined, tc.want)
+			}
+		})
+	}
+}
