@@ -154,12 +154,17 @@ const mcpCurrentDigestSQL = `SELECT CASE WHEN count(DISTINCT policy_digest) = 1 
 // holds the subject's lock. A row an abandon made current again, committed first, stays open. ok is false
 // when nothing was closed.
 func closePolicyStaleTx(ctx context.Context, tx pgx.Tx, id uuid.UUID, mcp string) (types.ApprovalRequest, bool, error) {
-	const q = `
+	return closePolicyStaleBy(ctx, tx, id, approvalPolicySubjectSQL, mcp)
+}
+
+// closePolicyStaleBy is closePolicyStaleTx with the row's subject read by subjectSQL.
+func closePolicyStaleBy(ctx context.Context, tx pgx.Tx, id uuid.UUID, subjectSQL, subject string) (types.ApprovalRequest, bool, error) {
+	q := `
 		UPDATE approvals SET state='CANCELLED', decided_at=now(), decided_by='system', reason='policy_changed'
-		WHERE id=$1 AND state='PENDING' AND ` + approvalPolicySubjectSQL + ` = $2
+		WHERE id=$1 AND state='PENDING' AND ` + subjectSQL + ` = $2
 		  AND NOT approval_policy_current(run_id, kind, policy_generation, policy_digest, policy_mcp_server)
 		RETURNING ` + approvalCols
-	ap, err := scanApproval(tx.QueryRow(ctx, q, id, mcp))
+	ap, err := scanApproval(tx.QueryRow(ctx, q, id, subject))
 	if errors.Is(err, ErrNotFound) {
 		return types.ApprovalRequest{}, false, nil
 	}
@@ -167,6 +172,30 @@ func closePolicyStaleTx(ctx context.Context, tx pgx.Tx, id uuid.UUID, mcp string
 		return types.ApprovalRequest{}, false, fmt.Errorf("store: close an approval raised under an earlier policy: %w", err)
 	}
 	return ap, true, nil
+}
+
+// mcpHoldsGrantSQL asks whether a sandbox of the run holds the grant: the sandboxes' stored grant ids are the
+// trusted assignment of a grant to a server ($1 run, $2 server key or the empty string for any server of the
+// run, $3 grant).
+const mcpHoldsGrantSQL = `SELECT EXISTS (SELECT 1 FROM run_mcp_sandboxes
+	WHERE run_id = $1 AND ($2::text = '' OR server_key = $2) AND $3::uuid = ANY(grant_ids))`
+
+// unstampedCredential reports a credential row raised before stamps: no generation, digest or key, and a grant.
+// Such a row carries no subject of its own; the sandboxes' grant assignment is the only record of whose it is.
+func unstampedCredential(ap types.ApprovalRequest) bool {
+	return ap.Kind == types.ApprovalCredential && ap.GrantID != nil &&
+		ap.PolicyGeneration == 0 && ap.PolicyDigest == "" && ap.PolicyMCPServer == ""
+}
+
+// credentialRaiserOwns reports whether the raiser (an MCP server key, "" for the run's proxy) is the subject of a
+// wholly unstamped credential row, the broker's grant rule: an MCP server owns it when its own sandbox holds the
+// grant, and the run's proxy owns it only when no sandbox of the run does.
+func credentialRaiserOwns(ctx context.Context, tx pgx.Tx, ap types.ApprovalRequest, mcp string) (bool, error) {
+	var held bool
+	if err := tx.QueryRow(ctx, mcpHoldsGrantSQL, ap.RunID, mcp, *ap.GrantID).Scan(&held); err != nil {
+		return false, fmt.Errorf("store: read the MCP sandboxes' grants: %w", err)
+	}
+	return held == (mcp != ""), nil
 }
 
 // decideApprovalTx is DecideApproval's transaction: the subject's share lock (unless the kind is exempt), then
@@ -299,7 +328,20 @@ func (s PG) ReconcilePolicyStale(ctx context.Context, id, runID uuid.UUID, kind 
 	if err != nil {
 		return types.ApprovalRequest{}, false, err
 	}
-	closed, ok, err := closePolicyStaleTx(ctx, tx, id, stamp.MCPServer)
+	subjectSQL, subject := approvalPolicySubjectSQL, stamp.MCPServer
+	if unstampedCredential(row) {
+		// The row names no subject: it is the raiser's when the grant assignment says so, and its own key ('') is
+		// then what the close matches.
+		owns, err := credentialRaiserOwns(ctx, tx, row, stamp.MCPServer)
+		if err != nil {
+			return types.ApprovalRequest{}, false, err
+		}
+		if !owns {
+			return row, false, nil
+		}
+		subjectSQL, subject = "policy_mcp_server", ""
+	}
+	closed, ok, err := closePolicyStaleBy(ctx, tx, id, subjectSQL, subject)
 	if err != nil {
 		return types.ApprovalRequest{}, false, err
 	}
