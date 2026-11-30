@@ -60,6 +60,8 @@ notices_keep_url() {
         # Keep the URL only for the version that failed: a bumped module must still show as drift.
         v = ""
         if (match(errs[i], /ModuleInfo\(ctx, "[^"]*", "[^"]*"\)/)) { split(substr(errs[i], RSTART, RLENGTH), q, "\""); v = q[4] }
+        # A pseudo-version (v0.0.0-<date>-<12-hex commit>) appears in the URL as its commit only.
+        np = split(v, vp, "-"); if (np >= 3 && length(vp[np]) == 12 && vp[np] ~ /^[0-9a-f]+$/) v = vp[np]
         if (v == "" || !index(url[$1], "/" v "/")) continue
         print "WARNING: notices: could not check the licence URL of " $1 " (go-licenses could not reach it); keeping the committed URL." > "/dev/stderr"
         $2 = url[$1]
