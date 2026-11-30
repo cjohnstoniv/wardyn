@@ -652,15 +652,16 @@ govulncheck: ## Scan for known vulnerabilities (tagless + -tags docker + -tags d
 staticcheck: staticcheck-tagless staticcheck-docker staticcheck-k8s ## Static analysis (tagless + -tags docker + -tags docker,k8s)
 
 # staticcheck asks `go list -export` to compile the whole tree before it analyses anything. With a cold build cache
-# that most likely puts internal/api's package and its test variant (about 11 GiB each, measured in
-# scripts/ci-api-prebuild.sh) in memory at once: on a 16 GB runner the passing attempts swapped for 20 of their 37
-# minutes, with the analysis after it using about 4 GB. This compiles internal/api and what it imports first, one
-# worker, through the same `go list` the loader runs, so the loader finds it all in the build cache. The same
-# packages, tags and checks run. CI gives both steps the same GOFLAGS (a different value is another cache key).
+# that may put internal/api's package and its test variant in memory at once (one race/coverage test compile of it
+# peaks at about 14 GiB, 11 without DWARF, in scripts/ci-api-prebuild.sh): on a 16 GB runner the passing attempts
+# swapped for 20 of their 37 minutes, with the analysis after it using about 4 GB. This compiles internal/api and
+# what it imports first, one worker, through the same `go list` the loader runs, so the loader finds it all in the
+# build cache. It runs without -e, so a failed compile stops here with its error. The same packages, tags and checks
+# run. CI gives both steps the same GOFLAGS (a different value is another cache key).
 comma := ,
 define staticcheck_prebuild
 @echo "Compiling internal/api first, one worker..."
-go list -e -export -deps -test -compiled -find=false -pgo=off -buildvcs=false -p 1 $(1) -f '{{.ImportPath}}' ./internal/api/ >/dev/null
+go list -export -deps -test -compiled -find=false -pgo=off -buildvcs=false -p 1 $(1) -f '{{.ImportPath}}' ./internal/api/ >/dev/null
 endef
 
 # One target per tag set, so CI can give each whole-tree pass a runner of its own: the three in one job
