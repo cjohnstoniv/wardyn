@@ -318,6 +318,15 @@ func (e extrasRunner) Capabilities(ctx context.Context) (runner.Capabilities, er
 	return c, err
 }
 
+// holdingRunner is a fakeRunner whose substrate runs extra containers and holds its agent pod until the readback.
+type holdingRunner struct{ *fakeRunner }
+
+func (h holdingRunner) Capabilities(ctx context.Context) (runner.Capabilities, error) {
+	c, err := h.fakeRunner.Capabilities(ctx)
+	c.ExtraContainers, c.GatedStart = true, true
+	return c, err
+}
+
 // capsUnread fails the test when its capabilities are read.
 type capsUnread struct {
 	*fakeRunner
@@ -566,42 +575,134 @@ func TestRunCreateContainersMarkAnOperatorRunExempt(t *testing.T) {
 	}
 }
 
-// With WARDYN_START_AFTER_READBACK on, extras are refused at every door: nothing holds their commands until the
-// proxy confirms the run's policy. Off, or with none, the step passes.
-func TestStepContainersReadback(t *testing.T) {
+// With WARDYN_START_AFTER_READBACK on, extras are refused at create wherever the placement cannot hold the agent
+// pod until the readback (P1). Off, with none, or where every target can hold, the request passes.
+func TestContainersPlacementRefusalReadback(t *testing.T) {
+	ask := createRunRequest{Placement: types.PlacementRemote, Containers: twoExtras()}
+	heldRunners := laptopCaps(types.CC1)
+	heldRunners.Support.ExtraContainers, heldRunners.Support.GatedStart = true, true
+	extrasOnly := laptopCaps(types.CC1)
+	extrasOnly.Support.ExtraContainers = true
+	pool := func(ids ...uuid.UUID) runPlacement {
+		p := runPlacement{pooled: true, placement: types.PlacementLocal}
+		for _, id := range ids {
+			p.eligible = append(p.eligible, poolTarget{runnerID: &id})
+		}
+		return p
+	}
 	for _, tc := range []struct {
 		name   string
 		on     bool
-		extras bool
-		refuse bool
+		req    createRunRequest
+		server func(t *testing.T) (*Server, runPlacement)
+		status int    // 0: passes
+		reason string // of the refusal
 	}{
-		{name: "on with extras", on: true, extras: true, refuse: true},
-		{name: "on without extras", on: true},
-		{name: "off with extras", extras: true},
+		{name: "off with extras", req: ask, server: func(*testing.T) (*Server, runPlacement) {
+			return capsServer(extrasRunner{&fakeRunner{}}), runPlacement{}
+		}},
+		{name: "on with none", on: true, req: createRunRequest{Placement: types.PlacementRemote}, server: func(t *testing.T) (*Server, runPlacement) {
+			return capsServer(capsUnread{&fakeRunner{}, t}), runPlacement{}
+		}},
+		{name: "on, extras, a placement that can hold", on: true, req: ask, server: func(*testing.T) (*Server, runPlacement) {
+			return capsServer(holdingRunner{&fakeRunner{}}), runPlacement{}
+		}},
+		{name: "on, extras, no gated start", on: true, req: ask, status: http.StatusUnprocessableEntity, reason: reasonRequestFieldUnavailable,
+			server: func(*testing.T) (*Server, runPlacement) {
+				return capsServer(extrasRunner{&fakeRunner{}}), runPlacement{}
+			}},
+		{name: "on, extras, Docker", on: true, req: ask, status: http.StatusUnprocessableEntity, reason: string(placement.ReasonPlacementCapability),
+			server: func(*testing.T) (*Server, runPlacement) { return capsServer(&fakeRunner{}), runPlacement{} }},
+		{name: "on, extras, -runner none", on: true, req: ask, status: http.StatusUnprocessableEntity, reason: string(placement.ReasonPlacementCapability),
+			server: func(*testing.T) (*Server, runPlacement) { return capsServer(nil), runPlacement{} }},
+		{name: "on, extras, a read error", on: true, req: ask, status: http.StatusInternalServerError,
+			server: func(*testing.T) (*Server, runPlacement) {
+				return capsServer(&fakeRunner{capsErr: errors.New("caps down")}), runPlacement{}
+			}},
+		{name: "on, extras, a pool whose runners all hold", on: true, req: ask, server: func(t *testing.T) (*Server, runPlacement) {
+			s := capsServer(&fakeRunner{})
+			return s, pool(installRunner(t, s, true, heldRunners), installRunner(t, s, true, heldRunners))
+		}},
+		{name: "on, extras, a pool with one runner that cannot hold", on: true, req: ask, status: http.StatusUnprocessableEntity,
+			reason: reasonRequestFieldUnavailable, server: func(t *testing.T) (*Server, runPlacement) {
+				s := capsServer(&fakeRunner{})
+				return s, pool(installRunner(t, s, true, heldRunners), installRunner(t, s, true, extrasOnly))
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := capsServer(&fakeRunner{})
+			s, place := tc.server(t)
 			s.cfg.StartAfterReadback = tc.on
-			req := createRunRequest{}
-			if tc.extras {
-				req.Containers = twoExtras()
-			}
-			w := httptest.NewRecorder()
-			f := &runFold{w: w, r: httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil).WithContext(capsCtx), req: &req}
-			ok := s.stepContainersReadback(f, nil)
-			if !tc.refuse {
-				if !ok {
-					t.Fatalf("refused: %d %s", w.Code, w.Body.String())
+			ref := s.containersPlacementRefusal(capsCtx, tc.req, place)
+			if tc.status == 0 {
+				if ref != nil {
+					t.Fatalf("refused: %+v", ref)
 				}
 				return
 			}
-			var b errorBody
-			if ok || w.Code != http.StatusUnprocessableEntity {
-				t.Fatalf("ok=%v %d %s, want 422", ok, w.Code, w.Body.String())
+			if ref == nil {
+				t.Fatalf("passed, want %d", tc.status)
 			}
-			if err := json.Unmarshal(w.Body.Bytes(), &b); err != nil || b.Reason != reasonRequestFieldUnavailable || b.Field != "containers" {
-				t.Errorf("body %s (%v), want %s field containers", w.Body.String(), err, reasonRequestFieldUnavailable)
+			if tc.status == http.StatusInternalServerError {
+				if ref.err == nil {
+					t.Errorf("refusal %+v, want a server error", ref)
+				}
+				return
+			}
+			if ref.status != tc.status || ref.body.Reason != tc.reason || ref.body.Field != "containers" {
+				t.Errorf("refusal %d %q field %q, want %d %q field containers", ref.status, ref.body.Reason, ref.body.Field, tc.status, tc.reason)
 			}
 		})
+	}
+}
+
+// The held-start refusal names the sandbox that cannot hold, and the setting.
+func TestContainersPlacementRefusalReadbackNamesTheDriver(t *testing.T) {
+	s := capsServer(extrasRunner{&fakeRunner{}})
+	s.cfg.StartAfterReadback = true
+	ref := s.containersPlacementRefusal(capsCtx, createRunRequest{Containers: twoExtras()}, runPlacement{})
+	if ref == nil || !strings.Contains(ref.body.Error, "(fake)") || !strings.Contains(ref.body.Error, "WARDYN_START_AFTER_READBACK=on") {
+		t.Errorf("refusal %+v, want a sentence naming the driver and the setting", ref)
+	}
+}
+
+// A recording-required organisation still refuses extras where the placement can hold them until the readback.
+func TestStepContainersRecordingStillRefusesWhereHoldable(t *testing.T) {
+	s := capsServer(holdingRunner{&fakeRunner{}})
+	s.cfg.StartAfterReadback = true
+	s.cfg.Store = &macRecordingStore{ownedRunners: s.cfg.Store.(ownedRunners), org: types.RunnerPoolDefaults{Recording: types.RecordingRequired}}
+	req := createRunRequest{Containers: twoExtras()}
+	if ref := s.containersPlacementRefusal(capsCtx, req, runPlacement{}); ref != nil {
+		t.Fatalf("the placement can hold, yet refused %+v", ref)
+	}
+	w := httptest.NewRecorder()
+	f := &runFold{w: w, r: httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil).WithContext(capsCtx), req: &req,
+		ceiling: governanceCeiling{Unit: &ResolvedUnit{Name: "Platform"}}}
+	if s.stepContainersRecording(f, nil) || w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("recording step passed or answered %d %s, want 422", w.Code, w.Body.String())
+	}
+	var b errorBody
+	if err := json.Unmarshal(w.Body.Bytes(), &b); err != nil || b.Reason != reasonRequestFieldUnavailable || b.Field != "containers" {
+		t.Errorf("body %s (%v), want %s field containers", w.Body.String(), err, reasonRequestFieldUnavailable)
+	}
+}
+
+// TestIntersectCapabilitiesGatedStart: a pool holds an agent pod until the readback only when every placement in it
+// can, and a runner's own report carries the flag.
+func TestIntersectCapabilitiesGatedStart(t *testing.T) {
+	with := placementCaps{Capabilities: runner.Capabilities{Driver: "k8s", ExtraContainers: true, GatedStart: true}}
+	without := placementCaps{Capabilities: runner.Capabilities{Driver: "k8s", ExtraContainers: true}}
+	if !intersectCapabilities(with, with).GatedStart {
+		t.Error("two placements that can hold lost the flag")
+	}
+	if intersectCapabilities(with, without).GatedStart || intersectCapabilities(without, with).GatedStart {
+		t.Error("a placement that cannot hold kept the flag")
+	}
+	s := capsServer(&fakeRunner{})
+	reported := laptopCaps(types.CC1)
+	reported.Support.ExtraContainers, reported.Support.GatedStart = true, true
+	id := installRunner(t, s, true, reported)
+	pc, err := s.placementCapabilities(capsCtx, types.PlacementLocal, id)
+	if err != nil || !pc.GatedStart {
+		t.Errorf("a runner reporting a gated start: caps %+v, err %v", pc.Capabilities, err)
 	}
 }
