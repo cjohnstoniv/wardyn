@@ -1309,13 +1309,6 @@ type perIDApproval struct {
 
 func (a *perIDApproval) let(id uuid.UUID) { a.mu.Lock(); a.open[id] = true; a.mu.Unlock() }
 
-// polled is how many times id has been read.
-func (a *perIDApproval) polled(id uuid.UUID) int {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.polls[id]
-}
-
 func (a *perIDApproval) readApproval(_ context.Context, id uuid.UUID) (types.ApprovalState, int, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
