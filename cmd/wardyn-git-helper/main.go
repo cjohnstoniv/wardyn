@@ -128,6 +128,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/cjohnstoniv/wardyn/internal/cliutil"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -548,16 +550,22 @@ type pendingResponse struct {
 	Error      string `json:"error"`
 }
 
-// approvalResponse is the poll shape for GET /wardyn/v1/approvals/{id}.
+// approvalResponse is the poll shape for GET /wardyn/v1/approvals/{id}. PolicyClosed is the control plane's flag
+// for a credential approval the system cancelled because the policy it was decided under changed.
 type approvalResponse struct {
-	ID    string `json:"id"`
-	State string `json:"state"`
+	ID           string `json:"id"`
+	State        string `json:"state"`
+	PolicyClosed bool   `json:"policy_closed,omitempty"`
 }
 
 // mintWithApproval calls POST {proxy}/wardyn/v1/credentials/mint and handles
 // the 409 approval-pending loop. It never persists the returned credential.
 // Returns (token, username, err); username is the git_pat username (empty for
 // github_token, whose caller falls back to x-access-token).
+//
+// An approval that ends for a changed policy does not end the wait: a re-mint that answers 409 with another approval's
+// id, or a CANCELLED poll answer flagged policy_closed (after which the re-mint raises the replacement), moves the wait
+// to the replacement. The deadline is the original one, for the timer and for every request.
 func mintWithApproval(ctx context.Context, client *http.Client, proxyURL, grantID string, approvalTimeout time.Duration, stderr io.Writer) (string, string, error) {
 	token, username, approvalID, err := callMint(ctx, client, proxyURL, grantID)
 	if err != nil {
@@ -576,6 +584,18 @@ func mintWithApproval(ctx context.Context, client *http.Client, proxyURL, grantI
 		approvalID, approvalTimeout)
 
 	deadline := time.Now().Add(approvalTimeout)
+	parent := ctx
+	ctx, cancel := context.WithDeadline(parent, deadline)
+	defer cancel()
+	// follow moves the wait to the approval that replaced approvalID, when a re-mint named one.
+	follow := func(next string) bool {
+		if next == "" {
+			return false
+		}
+		fmt.Fprintf(stderr, "wardyn-git-helper: approval %s was closed because the policy changed; waiting on %s\n", approvalID, next)
+		approvalID = next
+		return true
+	}
 	for {
 		if time.Now().After(deadline) {
 			return "", "", fmt.Errorf("timed out waiting for approval %s — a human approval is still pending in the Wardyn UI", approvalID)
@@ -583,25 +603,35 @@ func mintWithApproval(ctx context.Context, client *http.Client, proxyURL, grantI
 
 		select {
 		case <-ctx.Done():
-			return "", "", ctx.Err()
+			if parent.Err() != nil {
+				return "", "", parent.Err()
+			}
+			return "", "", fmt.Errorf("timed out waiting for approval %s — a human approval is still pending in the Wardyn UI", approvalID)
 		case <-time.After(pollInterval):
 		}
 
-		state, err := pollApproval(ctx, client, proxyURL, approvalID)
+		ar, err := pollApproval(ctx, client, proxyURL, approvalID)
 		if err != nil {
 			// Transient poll error: log and keep waiting.
 			fmt.Fprintf(stderr, "wardyn-git-helper: poll approval %s: %v (retrying)\n", approvalID, err)
 			continue
 		}
 
-		switch strings.ToUpper(state) {
+		switch strings.ToUpper(ar.State) {
 		case "APPROVED":
 			// Re-mint now that approval is granted.
-			token, username, _, err := callMint(ctx, client, proxyURL, grantID)
+			status, body, err := postMint(ctx, client, proxyURL, grantID)
+			if err != nil {
+				return "", "", fmt.Errorf("re-mint after approval: %w", err)
+			}
+			token, username, _, err := interpretMint(status, body)
 			if err != nil {
 				return "", "", fmt.Errorf("re-mint after approval: %w", err)
 			}
 			if token == "" {
+				if follow(replacementID(status, body, approvalID)) {
+					continue // the approval ended for a changed policy under this mint: wait on its replacement
+				}
 				return "", "", fmt.Errorf("re-mint after approval returned no token")
 			}
 			return token, username, nil
@@ -612,6 +642,20 @@ func mintWithApproval(ctx context.Context, client *http.Client, proxyURL, grantI
 		case "CANCELLED":
 			// Terminal: the default arm keeps polling to the deadline, so without
 			// this a killed run's git operation would block for the whole timeout.
+			// The one exception is the system's close for a changed policy: asking again raises the replacement.
+			if ar.PolicyClosed {
+				status, body, perr := postMint(ctx, client, proxyURL, grantID)
+				if perr != nil && ctx.Err() != nil {
+					continue // the deadline or the caller ended the request: the top of the loop answers
+				}
+				if perr == nil {
+					if token, username, _, err := interpretMint(status, body); err == nil && token != "" {
+						return token, username, nil
+					} else if err == nil && follow(replacementID(status, body, approvalID)) {
+						continue
+					}
+				}
+			}
 			return "", "", fmt.Errorf("credential approval %s was cancelled: the run ended before anyone decided it", approvalID)
 		default:
 			// Still PENDING: keep polling.
@@ -623,37 +667,51 @@ func mintWithApproval(ctx context.Context, client *http.Client, proxyURL, grantI
 // nil) on success, ("", "", approvalID, nil) on 409-pending, or ("", "", "",
 // err) on all other error conditions.
 func callMint(ctx context.Context, client *http.Client, proxyURL, grantID string) (token, username, approvalID string, err error) {
+	status, body, err := postMint(ctx, client, proxyURL, grantID)
+	if err != nil {
+		return "", "", "", err
+	}
+	return interpretMint(status, body)
+}
+
+// postMint sends the mint request and answers the status and the (capped) body.
+func postMint(ctx context.Context, client *http.Client, proxyURL, grantID string) (int, []byte, error) {
 	// Origin form: a path-only URL against the proxy host itself. The proxy
 	// serves its /wardyn/ routes locally ONLY for these, never for an
 	// absolute-URI forward request (internal/egress/proxy/proxy.go ServeHTTP).
 	mintURL, err := url.JoinPath(proxyURL, "/wardyn/v1/credentials/mint")
 	if err != nil {
-		return "", "", "", fmt.Errorf("build mint URL: %w", err)
+		return 0, nil, fmt.Errorf("build mint URL: %w", err)
 	}
 
 	body, err := json.Marshal(map[string]string{"grant_id": grantID})
 	if err != nil {
-		return "", "", "", fmt.Errorf("marshal mint request: %w", err)
+		return 0, nil, fmt.Errorf("marshal mint request: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, mintURL, bytes.NewReader(body))
 	if err != nil {
-		return "", "", "", fmt.Errorf("build mint request: %w", err)
+		return 0, nil, fmt.Errorf("build mint request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", "", "", fmt.Errorf("mint request: %w", err)
+		return 0, nil, fmt.Errorf("mint request: %w", err)
 	}
 	defer func() { _, _ = io.Copy(io.Discard, resp.Body); _ = resp.Body.Close() }()
 
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 	if err != nil {
-		return "", "", "", fmt.Errorf("read mint response: %w", err)
+		return 0, nil, fmt.Errorf("read mint response: %w", err)
 	}
 
-	switch resp.StatusCode {
+	return resp.StatusCode, respBody, nil
+}
+
+// interpretMint reads a mint answer as callMint returns it.
+func interpretMint(status int, respBody []byte) (token, username, approvalID string, err error) {
+	switch status {
 	case http.StatusOK:
 		var mr mintResponse
 		if err := json.Unmarshal(respBody, &mr); err != nil {
@@ -714,39 +772,57 @@ func callMint(ctx context.Context, client *http.Client, proxyURL, grantID string
 			Error string `json:"error"`
 		}
 		if json.Unmarshal(respBody, &refusal) == nil && refusal.Error != "" {
-			return "", "", "", fmt.Errorf("mint refused (%d): %s", resp.StatusCode, refusal.Error)
+			return "", "", "", fmt.Errorf("mint refused (%d): %s", status, refusal.Error)
 		}
-		return "", "", "", fmt.Errorf("unexpected mint status %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		return "", "", "", fmt.Errorf("unexpected mint status %d: %s", status, strings.TrimSpace(string(respBody)))
 	}
 }
 
+// replacementID is the approval a re-mint's 409 names as the replacement of approvalID: only the real pending
+// answer counts (code pending, no denial) with a valid, nonzero approval_id that is not approvalID. Anything else,
+// including a first-mint shape that is accepted without a code, is no replacement and keeps today's error.
+func replacementID(status int, body []byte, approvalID string) string {
+	if status != http.StatusConflict {
+		return ""
+	}
+	var pr pendingResponse
+	if json.Unmarshal(body, &pr) != nil || pr.Code != mintConflictPending || pr.Denied {
+		return ""
+	}
+	id, err := uuid.Parse(pr.ApprovalID)
+	if err != nil || id == uuid.Nil || strings.EqualFold(id.String(), approvalID) {
+		return ""
+	}
+	return id.String()
+}
+
 // pollApproval calls GET {proxy}/wardyn/v1/approvals/{id} and returns the
-// approval state string (PENDING / APPROVED / DENIED / EXPIRED).
-func pollApproval(ctx context.Context, client *http.Client, proxyURL, approvalID string) (string, error) {
+// approval's state (PENDING / APPROVED / DENIED / EXPIRED / CANCELLED) and its policy_closed flag.
+func pollApproval(ctx context.Context, client *http.Client, proxyURL, approvalID string) (approvalResponse, error) {
 	pollURL, err := url.JoinPath(proxyURL, "/wardyn/v1/approvals/"+approvalID)
 	if err != nil {
-		return "", fmt.Errorf("build poll URL: %w", err)
+		return approvalResponse{}, fmt.Errorf("build poll URL: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pollURL, nil)
 	if err != nil {
-		return "", fmt.Errorf("build poll request: %w", err)
+		return approvalResponse{}, fmt.Errorf("build poll request: %w", err)
 	}
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("poll request: %w", err)
+		return approvalResponse{}, fmt.Errorf("poll request: %w", err)
 	}
 	defer func() { _, _ = io.Copy(io.Discard, resp.Body); _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return "", fmt.Errorf("poll status %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+		return approvalResponse{}, fmt.Errorf("poll status %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
 	}
 
 	var ar approvalResponse
 	if err := json.NewDecoder(resp.Body).Decode(&ar); err != nil {
-		return "", fmt.Errorf("decode approval: %w", err)
+		return approvalResponse{}, fmt.Errorf("decode approval: %w", err)
 	}
-	return ar.State, nil
+	return ar, nil
 }

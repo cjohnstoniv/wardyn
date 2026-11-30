@@ -928,3 +928,225 @@ func TestGitBrokerForwardsOnlyTheServiceQueryAndNoMethodOverride(t *testing.T) {
 		}
 	}
 }
+
+// policyClosedPoll is the exact JSON the control plane's sandbox approval view gives for a credential approval the
+// system cancelled for a changed policy: internal/api TestSandboxApprovalView_PolicyClosed pins the same bytes.
+const (
+	policyClosedID   = "5e2f0c9a-6b1d-4a83-9c47-0d1e2f3a4b5c"
+	policyClosedPoll = `{"id":"` + policyClosedID + `","kind":"credential","state":"CANCELLED","policy_closed":true}`
+)
+
+// scriptedApprovalUpstream is a control plane whose mint and approval answers are scripted: each mint call and each
+// poll of an approval id takes the next answer, and the last one repeats.
+type scriptedApprovalUpstream struct {
+	srv *httptest.Server
+
+	mu        sync.Mutex
+	mints     []scriptedMint
+	polls     map[uuid.UUID][]string // poll bodies by approval id
+	mintCalls int
+	pollIDs   []uuid.UUID
+}
+
+type scriptedMint struct {
+	status int
+	body   string
+}
+
+func newScriptedApprovalUpstream(t *testing.T, mints []scriptedMint, polls map[uuid.UUID][]string) *scriptedApprovalUpstream {
+	t.Helper()
+	u := &scriptedApprovalUpstream{mints: mints, polls: polls}
+	u.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/v1/internal/credentials/mint":
+			m := u.mints[min(u.mintCalls, len(u.mints)-1)]
+			u.mintCalls++
+			w.WriteHeader(m.status)
+			_, _ = io.WriteString(w, m.body)
+		case strings.HasPrefix(r.URL.Path, "/api/v1/internal/approvals/"):
+			id := uuid.MustParse(strings.TrimPrefix(r.URL.Path, "/api/v1/internal/approvals/"))
+			n := 0
+			for _, p := range u.pollIDs {
+				if p == id {
+					n++
+				}
+			}
+			u.pollIDs = append(u.pollIDs, id)
+			script := u.polls[id]
+			_, _ = io.WriteString(w, script[min(n, len(script)-1)])
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(u.srv.Close)
+	return u
+}
+
+func (u *scriptedApprovalUpstream) calls() (mints int, polls []uuid.UUID) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.mintCalls, append([]uuid.UUID(nil), u.pollIDs...)
+}
+
+func pollBody(id uuid.UUID, state string) string {
+	return `{"id":"` + id.String() + `","kind":"credential","state":"` + state + `"}`
+}
+
+func pendingConflict(id uuid.UUID) scriptedMint {
+	return scriptedMint{http.StatusConflict, `{"code":"pending","approval_id":"` + id.String() + `"}`}
+}
+
+func tokenMint() scriptedMint {
+	exp := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	return scriptedMint{http.StatusOK, `{"kind":"git_pat","token":"pat-after-replacement","username":"u","expires_at":"` + exp + `"}`}
+}
+
+// waitScripted runs waitForGitApproval on approvalID against the scripted control plane, with a fast poll and the
+// given approval budget.
+func waitScripted(t *testing.T, up *scriptedApprovalUpstream, budget time.Duration, approvalID uuid.UUID) (token string, elapsed time.Duration, err error) {
+	t.Helper()
+	orig := gitApprovalPollInterval
+	gitApprovalPollInterval = 5 * time.Millisecond
+	t.Cleanup(func() { gitApprovalPollInterval = orig })
+	t.Setenv(envGitApprovalTimeout, budget.String())
+	p, _ := newGitBrokerProxy(t, map[string]uuid.UUID{"octocat/hello-world": uuid.New()}, upstreamAddr(up.srv))
+	start := time.Now()
+	token, _, _, err = p.waitForGitApproval(t.Context(), uuid.New(), approvalID)
+	return token, time.Since(start), err
+}
+
+// TestGitApproval_FollowsReplacementAfterApproved: the approval is APPROVED, but the re-mint finds it ended for a
+// changed policy and answers 409 with the replacement's id. The wait moves to the replacement and mints when it is
+// approved.
+func TestGitApproval_FollowsReplacementAfterApproved(t *testing.T) {
+	first, second := uuid.New(), uuid.New()
+	up := newScriptedApprovalUpstream(t,
+		[]scriptedMint{pendingConflict(second), tokenMint()},
+		map[uuid.UUID][]string{first: {pollBody(first, "APPROVED")}, second: {pollBody(second, "PENDING"), pollBody(second, "APPROVED")}})
+	tok, _, err := waitScripted(t, up, 30*time.Second, first)
+	mints, polls := up.calls()
+	if err != nil || tok != "pat-after-replacement" {
+		t.Fatalf("wait = %q, %v; want the token minted under the replacement", tok, err)
+	}
+	if mints != 2 || len(polls) != 3 || polls[0] != first || polls[1] != second || polls[2] != second {
+		t.Fatalf("mints %d, polls %v; want 2 mints and polls first, second, second", mints, polls)
+	}
+}
+
+// TestGitApproval_ReplacementStaysPendingEndsAtTheOriginalDeadline: following a replacement never restarts the
+// clock. The replacement is followed just before the original deadline, and a replacement nobody decides ends the wait
+// at that deadline: a reset would end it a whole budget later.
+func TestGitApproval_ReplacementStaysPendingEndsAtTheOriginalDeadline(t *testing.T) {
+	first, second := uuid.New(), uuid.New()
+	const budget = 600 * time.Millisecond
+	up := newScriptedApprovalUpstream(t,
+		[]scriptedMint{pendingConflict(second)},
+		map[uuid.UUID][]string{first: {pollBody(first, "PENDING")}, second: {pollBody(second, "PENDING")}})
+	// The first approval turns APPROVED only at 80% of the budget, so the 409 and the follow come late.
+	go func() {
+		time.Sleep(budget * 8 / 10)
+		up.mu.Lock()
+		up.polls[first] = []string{pollBody(first, "APPROVED")}
+		up.mu.Unlock()
+	}()
+	_, elapsed, err := waitScripted(t, up, budget, first)
+	if err == nil || !strings.Contains(err.Error(), "timed out after") || !strings.Contains(err.Error(), second.String()) {
+		t.Fatalf("wait = %v, want a timeout naming the replacement %s", err, second)
+	}
+	if _, polls := up.calls(); !slicesContains(polls, second) {
+		t.Fatalf("polls %v never reached the replacement; the test did not follow it", polls)
+	}
+	if elapsed < budget-60*time.Millisecond || elapsed > budget+200*time.Millisecond {
+		t.Fatalf("waited %s, want the original %s, not that plus a second budget", elapsed, budget)
+	}
+}
+
+func slicesContains(ids []uuid.UUID, id uuid.UUID) bool {
+	for _, x := range ids {
+		if x == id {
+			return true
+		}
+	}
+	return false
+}
+
+// TestGitApproval_OtherConflictsKeepToday: a 409 that names the same approval, names none, is a denial, or is not
+// the pending code keeps today's terminal error, even when it carries another id.
+func TestGitApproval_OtherConflictsKeepToday(t *testing.T) {
+	first, other := uuid.New(), uuid.New()
+	for _, c := range []struct{ name, body string }{
+		{"the same id", `{"code":"pending","approval_id":"` + first.String() + `"}`},
+		{"no id", `{"code":"pending"}`},
+		{"a denial with another id", `{"code":"denied","approval_id":"` + other.String() + `","denied":true,"reason":"no"}`},
+		{"already minted", `{"code":"already_minted","error":"credential already minted (single-use)"}`},
+		{"a body without the code", `{"approval_id":"` + other.String() + `"}`},
+		{"pending and denied", `{"code":"pending","denied":true,"approval_id":"` + other.String() + `"}`},
+		{"a generic id only", `{"code":"pending","id":"` + other.String() + `"}`},
+		{"the zero id", `{"code":"pending","approval_id":"00000000-0000-0000-0000-000000000000"}`},
+		{"an id that is not a uuid", `{"code":"pending","approval_id":"not-a-uuid"}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			up := newScriptedApprovalUpstream(t, []scriptedMint{{http.StatusConflict, c.body}},
+				map[uuid.UUID][]string{first: {pollBody(first, "APPROVED")}, other: {pollBody(other, "APPROVED")}})
+			_, _, err := waitScripted(t, up, 30*time.Second, first)
+			mints, polls := up.calls()
+			if err == nil || !strings.Contains(err.Error(), "re-mint after approval status 409") {
+				t.Fatalf("wait = %v, want today's re-mint error", err)
+			}
+			if mints != 1 || len(polls) != 1 {
+				t.Fatalf("mints %d, polls %v; want 1 and 1: nothing is followed", mints, polls)
+			}
+		})
+	}
+}
+
+// TestGitApproval_PolicyClosedCancelIsAskedAgain: a CANCELLED poll answer that carries policy_closed (the exact JSON
+// the control plane's view pins) makes the broker ask for the credential again: a 200 is the token, and a 409 with a new
+// id is followed. Every other CANCELLED answer keeps today's sentence and asks for nothing.
+func TestGitApproval_PolicyClosedCancelIsAskedAgain(t *testing.T) {
+	closedID := uuid.MustParse(policyClosedID)
+	replacement := uuid.New()
+	t.Run("a token", func(t *testing.T) {
+		up := newScriptedApprovalUpstream(t, []scriptedMint{tokenMint()}, map[uuid.UUID][]string{closedID: {policyClosedPoll}})
+		tok, _, err := waitScripted(t, up, 30*time.Second, closedID)
+		if mints, _ := up.calls(); err != nil || tok != "pat-after-replacement" || mints != 1 {
+			t.Fatalf("wait = %q, %v after %d mints; want the token from one re-mint", tok, err, mints)
+		}
+	})
+	t.Run("the replacement is followed", func(t *testing.T) {
+		up := newScriptedApprovalUpstream(t, []scriptedMint{pendingConflict(replacement), tokenMint()},
+			map[uuid.UUID][]string{closedID: {policyClosedPoll}, replacement: {pollBody(replacement, "APPROVED")}})
+		tok, _, err := waitScripted(t, up, 30*time.Second, closedID)
+		mints, polls := up.calls()
+		if err != nil || tok != "pat-after-replacement" || mints != 2 || len(polls) != 2 || polls[1] != replacement {
+			t.Fatalf("wait = %q, %v; mints %d, polls %v; want the replacement polled and a token", tok, err, mints, polls)
+		}
+	})
+	t.Run("another answer to the re-mint keeps today's error", func(t *testing.T) {
+		up := newScriptedApprovalUpstream(t, []scriptedMint{{http.StatusServiceUnavailable, `{"reason":"other"}`}},
+			map[uuid.UUID][]string{closedID: {policyClosedPoll}})
+		_, _, err := waitScripted(t, up, 30*time.Second, closedID)
+		if err == nil || !strings.Contains(err.Error(), "the run ended before anyone decided it") {
+			t.Fatalf("wait = %v, want today's CANCELLED sentence", err)
+		}
+	})
+	for name, body := range map[string]string{
+		"a run-end cancel":                         `{"id":"` + closedID.String() + `","kind":"credential","state":"CANCELLED"}`,
+		"the flag on a state that is not a cancel": `{"id":"` + closedID.String() + `","kind":"credential","state":"DENIED","policy_closed":true}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			up := newScriptedApprovalUpstream(t, []scriptedMint{tokenMint()}, map[uuid.UUID][]string{closedID: {body}})
+			_, _, err := waitScripted(t, up, 30*time.Second, closedID)
+			mints, _ := up.calls()
+			if err == nil || mints != 0 {
+				t.Fatalf("wait = %v after %d mints; want a terminal error and no mint", err, mints)
+			}
+			if strings.Contains(body, "CANCELLED") && !strings.Contains(err.Error(), "the run ended before anyone decided it") {
+				t.Fatalf("wait = %v, want today's CANCELLED sentence", err)
+			}
+		})
+	}
+}

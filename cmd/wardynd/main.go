@@ -323,7 +323,9 @@ func run() error {
 	// otherwise github_token grants fail closed at mint with a clear error.
 	// The broker shares maskedRec so its credential.* events fan out to SIEM.
 	gh := buildGitHubMinter(secrets)
-	brk := buildBroker(pool, secrets, maskedRec, idp, gh, maskReg, *f.trustDomain, fan)
+	brk := buildBroker(pool, secrets, maskedRec, idp, gh, maskReg, *f.trustDomain, fan, func(ctx context.Context, ev types.AuditEvent) (types.AuditEvent, error) {
+		return prepareRunnerAudit(ctx, ev, maskingRecorder{reg: maskReg, scope: maskScopes}, sealSrc)
+	})
 	// The rows the database writes itself (a key destroy here, the retention rows below) go to the
 	// same sinks after their commit.
 	siem := siemSink(fan)

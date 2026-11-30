@@ -568,6 +568,11 @@ func (p *Proxy) callMintGit(ctx context.Context, grantID uuid.UUID) (token, user
 // handleBrokerApproval forwards) until it reaches a terminal state or
 // gitApprovalTimeout elapses, re-minting exactly once on APPROVED. A
 // transient poll error is retried, not fatal.
+//
+// An approval that ends for a changed policy is not the end of the wait: a re-mint that answers 409 with another
+// approval's id, or a CANCELLED poll answer that says the system closed it for the policy (policy_closed), moves the
+// wait to the replacement. The deadline and the start time are the original ones, so a chain of replacements never
+// waits longer than one approval would have.
 func (p *Proxy) waitForGitApproval(ctx context.Context, grantID, approvalID uuid.UUID) (token, username string, expMs int64, err error) {
 	timeout := holdFor(ctx, gitApprovalBudget()) // under a via_org engine, what is left of this request's hold time
 	started := time.Now()
@@ -575,6 +580,16 @@ func (p *Proxy) waitForGitApproval(ctx context.Context, grantID, approvalID uuid
 	defer deadline.Stop()
 	ticker := time.NewTicker(gitApprovalPollInterval)
 	defer ticker.Stop()
+	// remint asks for the credential again under the original deadline: a token, or the replacement to wait on.
+	remint := func() (tok, user string, exp int64, next *uuid.UUID, status int, body []byte, mErr error) {
+		mctx, mcancel := context.WithDeadline(ctx, started.Add(timeout))
+		defer mcancel()
+		tok, user, exp, status, body, mErr = p.callMintGitAfterStart(mctx, grantID)
+		if mErr == nil && status == http.StatusConflict {
+			next = replacementApprovalID(body, approvalID)
+		}
+		return
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -590,53 +605,92 @@ func (p *Proxy) waitForGitApproval(ctx context.Context, grantID, approvalID uuid
 				"approve it in the Wardyn UI and re-run", timeout, approvalID)
 		case <-ticker.C:
 		}
-		state, perr := p.pollGitApproval(ctx, approvalID)
+		poll, perr := p.pollGitApproval(ctx, approvalID)
 		if perr != nil {
 			continue // transient: keep waiting until the deadline
 		}
-		switch state {
+		switch poll.State {
 		case types.ApprovalApproved:
-			mctx, mcancel := context.WithDeadline(ctx, started.Add(timeout))
-			tok, user, exp, status, body, mErr := p.callMintGitAfterStart(mctx, grantID)
-			mcancel()
-			if mErr != nil {
+			tok, user, exp, next, status, body, mErr := remint()
+			switch {
+			case mErr != nil:
 				return "", "", 0, mErr
-			}
-			if status != http.StatusOK {
+			case next != nil:
+				approvalID = *next // the approval ended for a changed policy under this mint: wait on its replacement
+			case status != http.StatusOK:
 				return "", "", 0, fmt.Errorf("re-mint after approval status %d: %s", status, strings.TrimSpace(string(body)))
+			default:
+				return tok, user, exp, nil
 			}
-			return tok, user, exp, nil
 		case types.ApprovalDenied:
 			return "", "", 0, fmt.Errorf("credential approval %s was denied by the operator", approvalID)
 		case types.ApprovalExpired:
 			return "", "", 0, fmt.Errorf("credential approval %s expired before a decision was made", approvalID)
 		case types.ApprovalCancelled:
-			// Terminal, like DENIED/EXPIRED — else a killed run would block the
-			// git operation for the whole timeout for no reason.
-			return "", "", 0, fmt.Errorf("credential approval %s was cancelled: the run ended before anyone decided it", approvalID)
+			// Terminal, like DENIED/EXPIRED — else a killed run would block the git operation for the whole timeout
+			// for no reason. The one exception is the system's close for a changed policy: asking again raises
+			// the replacement, and the wait moves to it.
+			if !poll.PolicyClosed {
+				return "", "", 0, fmt.Errorf("credential approval %s was cancelled: the run ended before anyone decided it", approvalID)
+			}
+			tok, user, exp, next, status, _, mErr := remint()
+			switch {
+			case mErr != nil:
+				return "", "", 0, mErr
+			case next != nil:
+				approvalID = *next
+			case status == http.StatusOK:
+				return tok, user, exp, nil
+			default:
+				return "", "", 0, fmt.Errorf("credential approval %s was cancelled: the run ended before anyone decided it", approvalID)
+			}
 		default: // still PENDING: keep polling
 		}
 	}
 }
 
+// replacementApprovalID is the replacement a 409 mint answer names: the real pending answer (code pending, no
+// denial) with a valid, nonzero approval_id other than cur, read from approval_id alone. nil for any other 409.
+func replacementApprovalID(body []byte, cur uuid.UUID) *uuid.UUID {
+	var m struct {
+		Code       string `json:"code"`
+		Denied     bool   `json:"denied"`
+		ApprovalID string `json:"approval_id"`
+	}
+	if json.Unmarshal(body, &m) != nil || m.Code != types.MintConflictPending || m.Denied {
+		return nil
+	}
+	if id, err := uuid.Parse(m.ApprovalID); err == nil && id != uuid.Nil && id != cur {
+		return &id
+	}
+	return nil
+}
+
+// gitApprovalPoll is the part of an approval poll answer the git broker reads.
+type gitApprovalPoll struct {
+	State types.ApprovalState `json:"state"`
+	// PolicyClosed is the control plane's flag for a credential approval the system cancelled for a changed policy.
+	PolicyClosed bool `json:"policy_closed"`
+}
+
 // pollGitApproval fetches one approval's current state via the same
 // control-plane route the sandbox-facing /wardyn/v1/approvals/{id} local
 // route forwards (handleBrokerApproval), run-token-authenticated.
-func (p *Proxy) pollGitApproval(ctx context.Context, id uuid.UUID) (types.ApprovalState, error) {
+func (p *Proxy) pollGitApproval(ctx context.Context, id uuid.UUID) (gitApprovalPoll, error) {
 	resp, err := p.forwardToControlPlane(ctx, http.MethodGet, "/api/v1/internal/approvals/"+id.String(), nil, "")
 	if err != nil {
-		return "", err
+		return gitApprovalPoll{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxBrokeredBody))
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("poll approval status %d", resp.StatusCode)
+		return gitApprovalPoll{}, fmt.Errorf("poll approval status %d", resp.StatusCode)
 	}
-	var ar types.ApprovalRequest
+	var ar gitApprovalPoll
 	if err := json.Unmarshal(body, &ar); err != nil {
-		return "", err
+		return gitApprovalPoll{}, err
 	}
-	return ar.State, nil
+	return ar, nil
 }
 
 // parseGitBrokerPath splits /wardyn/gh/<org>/<repo>[.git]/<rest...> into the

@@ -214,7 +214,31 @@ func (f *gateFixture) mintAudits() int {
 	return n
 }
 
-func (f *gateFixture) cancels() []types.AuditEvent { return f.au.byAction("approval.cancel") }
+// cancels reads the run's approval.cancel rows from audit_events, oldest first: the broker writes them in the
+// close's own transaction, so they are not on the fake recorder.
+func (f *gateFixture) cancels() []types.AuditEvent {
+	f.t.Helper()
+	rows, err := f.pool.Query(f.ctx, `SELECT actor_type, actor, target, outcome, data FROM audit_events
+		WHERE run_id = $1 AND action = 'approval.cancel' ORDER BY seq`, f.runID)
+	if err != nil {
+		f.t.Fatalf("read the approval.cancel rows: %v", err)
+	}
+	defer rows.Close()
+	var out []types.AuditEvent
+	for rows.Next() {
+		ev := types.AuditEvent{Action: "approval.cancel", RunID: &f.runID}
+		var actorType string
+		if err := rows.Scan(&actorType, &ev.Actor, &ev.Target, &ev.Outcome, &ev.Data); err != nil {
+			f.t.Fatalf("scan an approval.cancel row: %v", err)
+		}
+		ev.ActorType = types.ActorType(actorType)
+		out = append(out, ev)
+	}
+	if err := rows.Err(); err != nil {
+		f.t.Fatalf("read the approval.cancel rows: %v", err)
+	}
+	return out
+}
 
 func (f *gateFixture) mint(ctx context.Context, grant uuid.UUID) error {
 	_, err := f.b.MintForGrant(ctx, callerFor(f.runID), grant)

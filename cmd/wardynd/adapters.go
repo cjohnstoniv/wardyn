@@ -324,9 +324,9 @@ func siemSink(fan *sinks.Fanout) audit.Sink {
 // approvals, the mask registry and the trust domain. D29: the credential.mint SUCCESS event is written
 // in-tx (durable/atomic) and fanned to SIEM post-commit via fan — so keep SIEM continuity without
 // double-writing the primary store. Guarded: a typed-nil Fanout would be a non-nil interface that
-// panics on Emit.
-func buildBroker(pool *pgxpool.Pool, secrets secretstore.Store, rec audit.Recorder, idp identity.Provider, gh broker.GitHubMinter, maskReg *secretmask.Registry, trustDomain string, fan *sinks.Fanout) *broker.Broker {
-	brk := broker.New(broker.NewPgxStore(pool), secrets, rec, idp, gh).WithMaskRegistry(maskReg).WithTrustDomain(trustDomain)
+// panics on Emit. prepare masks and seals the approval.cancel row the broker writes on its own transaction.
+func buildBroker(pool *pgxpool.Pool, secrets secretstore.Store, rec audit.Recorder, idp identity.Provider, gh broker.GitHubMinter, maskReg *secretmask.Registry, trustDomain string, fan *sinks.Fanout, prepare broker.AuditPrepare) *broker.Broker {
+	brk := broker.New(broker.NewPgxStore(pool), secrets, rec, idp, gh).WithMaskRegistry(maskReg).WithTrustDomain(trustDomain).WithAuditPrepare(prepare)
 	if fan != nil {
 		brk = brk.WithSIEM(fan)
 	}

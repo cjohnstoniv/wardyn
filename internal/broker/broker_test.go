@@ -112,6 +112,11 @@ type fakeDB struct {
 	// readCommitted counts BeginReadCommitted calls — the fake's only way to
 	// witness that the broker asked for the isolation pin at all.
 	readCommitted int
+	// stampsRuns makes the fake answer stampPolicyDigestTx's run read from the run it models, so rows carry its
+	// policy stamp.
+	stampsRuns bool
+	// openTx is the number of transactions begun and not yet committed or rolled back.
+	openTx int
 
 	// runs overrides a run's policy state for the gate; mcp overrides an MCP server key's sandbox rows (an
 	// empty slice is no row at all). A run or key not named gets the defaults on fakeRun and fakeMCPRow.
@@ -120,6 +125,13 @@ type fakeDB struct {
 	// beforeClose and beforeInsert run once, inside the statement they name and before it takes effect, as a
 	// concurrent writer committing first would. They run with the fake's lock held: they only edit its maps.
 	beforeClose, beforeInsert func()
+	// journal makes Rollback undo what the rolled-back transaction closed, inserted and audited, so a test can prove
+	// that a failed commit leaves nothing behind. Off, a rollback changes nothing (the fake's older behaviour).
+	// failAudit is an action whose in-tx audit append fails.
+	journal   bool
+	failAudit string
+	// beforeGrantJoin runs once, inside the first mint-time read of the grant and its approval, before it takes effect.
+	beforeGrantJoin func()
 	// stmts is the gate's statements in the order the broker issued them, one label each.
 	stmts []string
 	// nextSeq numbers the approvals rows.
@@ -156,6 +168,22 @@ type auditRow struct {
 	// marker off it, so the fake stores what the statement actually bound
 	// rather than a re-derived guess.
 	data string
+	// prevHash and rowHash are the chain hashes the fake's audit_append hands back.
+	prevHash, rowHash string
+}
+
+// auditEvents returns the in-tx audit rows of one action as events, in the order they were written.
+func (db *fakeDB) auditEvents(action string) []types.AuditEvent {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	var out []types.AuditEvent
+	for _, r := range db.auditRows {
+		if r.action == action {
+			out = append(out, types.AuditEvent{Action: r.action, Actor: r.actor, ActorType: r.actorType, Outcome: r.outcome,
+				Target: r.target, RunID: r.runID, Data: json.RawMessage(r.data), PrevHash: r.prevHash, RowHash: r.rowHash})
+		}
+	}
+	return out
 }
 
 // mintAudits returns the credential.mint rows written on the tx.
@@ -228,6 +256,7 @@ func (db *fakeDB) BeginReadCommitted(_ context.Context) (Tx, error) {
 	}
 	db.mu.Lock()
 	db.readCommitted++
+	db.openTx++
 	db.mu.Unlock()
 	return &fakeTx{db: db}, nil
 }
@@ -287,19 +316,44 @@ func (db *fakeDB) MintedCredentials(_ context.Context, runID uuid.UUID) ([]Minte
 type fakeTx struct {
 	db        *fakeDB
 	committed bool
+	ended     bool
+	undo      []func() // run newest first by a Rollback, when db.journal
+}
+
+// end counts the transaction as over, once.
+func (tx *fakeTx) end() {
+	tx.db.mu.Lock()
+	defer tx.db.mu.Unlock()
+	if !tx.ended {
+		tx.ended = true
+		tx.db.openTx--
+	}
 }
 
 func (tx *fakeTx) Commit(_ context.Context) error {
 	if tx.db.commitErr != nil {
 		return tx.db.commitErr
 	}
+	tx.end()
 	tx.committed = true
 	if tx.db.onCommit != nil {
 		tx.db.onCommit()
 	}
 	return nil
 }
-func (tx *fakeTx) Rollback(_ context.Context) error { return nil }
+func (tx *fakeTx) Rollback(_ context.Context) error {
+	tx.end()
+	if tx.committed || !tx.db.journal {
+		return nil
+	}
+	tx.db.mu.Lock()
+	defer tx.db.mu.Unlock()
+	for i := len(tx.undo) - 1; i >= 0; i-- {
+		tx.undo[i]()
+	}
+	tx.undo = nil
+	return nil
+}
 
 func (tx *fakeTx) QueryRow(_ context.Context, sql string, args ...any) Row {
 	tx.db.mu.Lock()
@@ -318,8 +372,14 @@ func (tx *fakeTx) QueryRow(_ context.Context, sql string, args ...any) Row {
 		return errRow{errNoRow}
 
 	case strings.Contains(sql, "policy_digest, policy_generations"):
-		// insertAuditEventTx stamps the mint row with the run's policy; the fake holds none.
-		return errRow{errNoRow}
+		// stampPolicyDigestTx stamps a row with the run's policy; the fake holds none unless stampsRuns says to answer
+		// the run it models.
+		if !tx.db.stampsRuns {
+			return errRow{errNoRow}
+		}
+		r := tx.db.runOf(args[0].(uuid.UUID))
+		gens, _ := json.Marshal(append([]types.PolicyGeneration{}, r.gens...))
+		return runGateRow{gens: gens, jti: r.tokenJTI}
 
 	case strings.Contains(sql, "EXISTS (SELECT 1 FROM run_proxy_starts"):
 		tx.db.stmts = append(tx.db.stmts, "starts-any")
@@ -361,6 +421,10 @@ func (tx *fakeTx) QueryRow(_ context.Context, sql string, args ...any) Row {
 
 	case strings.Contains(sql, "FROM credential_grants g"):
 		// selectGrantApprovalForUpdate: args[0]=grantID, args[1]=approvalHint
+		if h := tx.db.beforeGrantJoin; h != nil {
+			tx.db.beforeGrantJoin = nil
+			h()
+		}
 		grantID := args[0].(uuid.UUID)
 		g := tx.db.grants[grantID]
 		if g == nil {
@@ -375,7 +439,13 @@ func (tx *fakeTx) QueryRow(_ context.Context, sql string, args ...any) Row {
 				}
 			}
 		}
-		return &grantJoinRow{g: g, grantID: grantID, ap: ap}
+		row := &grantJoinRow{g: g, grantID: grantID, ap: ap}
+		// The stamp columns are read off the statement text, as every predicate here is.
+		if ap != nil && strings.Contains(sql, "approval_policy_current(a.run_id") {
+			row.stamped, row.current = true, tx.db.approvalCurrent(ap)
+			row.closed = ap.state == types.ApprovalCancelled && ap.decidedBy == "system" && ap.reason == "policy_changed"
+		}
+		return row
 
 	case strings.Contains(sql, "FROM credential_grants WHERE id"):
 		// loadGrant: args[0]=grantID
@@ -443,8 +513,19 @@ func (tx *fakeTx) QueryRow(_ context.Context, sql string, args ...any) Row {
 		// D29 in-tx mint audit, written through the audit_append function (0111). args: id, time,
 		// run_id, actor_type, actor, action, target, outcome, source_ip, data. Record preCommit so
 		// the atomicity test can prove it rode the tx rather than a separate post-commit connection.
+		if tx.db.failAudit != "" && args[5].(string) == tx.db.failAudit {
+			return errRow{errors.New("fake: audit_append failed")}
+		}
 		runID, _ := args[2].(*uuid.UUID)
+		n := len(tx.db.auditRows)
+		tx.undo = append(tx.undo, func() { tx.db.auditRows = tx.db.auditRows[:n] })
+		prev := "genesis"
+		if n > 0 {
+			prev = tx.db.auditRows[n-1].rowHash
+		}
 		tx.db.auditRows = append(tx.db.auditRows, auditRow{
+			prevHash:  prev,
+			rowHash:   fmt.Sprintf("row-hash-%d", n+1),
 			runID:     runID,
 			actorType: types.ActorType(args[3].(string)),
 			actor:     args[4].(string),
@@ -454,7 +535,8 @@ func (tx *fakeTx) QueryRow(_ context.Context, sql string, args ...any) Row {
 			preCommit: !tx.committed,
 			data:      string(args[9].([]byte)),
 		})
-		return seqRow{seq: int64(len(tx.db.auditRows))}
+		last := tx.db.auditRows[len(tx.db.auditRows)-1]
+		return appendRow{seq: int64(len(tx.db.auditRows)), prev: last.prevHash, row: last.rowHash}
 	}
 	return errRow{errors.New("fakeTx: unhandled query: " + sql)}
 }
@@ -501,9 +583,13 @@ func (tx *fakeTx) Exec(_ context.Context, sql string, args ...any) (int64, error
 			h()
 		}
 		a := tx.db.approvals[args[0].(uuid.UUID)]
-		if a == nil || a.state != types.ApprovalPending || a.policyMCP != args[1].(string) || tx.db.approvalCurrent(a) {
+		moves := a != nil && (a.state == types.ApprovalPending ||
+			(strings.Contains(sql, "state = 'APPROVED' AND decision_scope = 'run'") && a.state == types.ApprovalApproved && a.decScope == types.ScopeRun))
+		if !moves || a.policyMCP != args[1].(string) || tx.db.approvalCurrent(a) {
 			return 0, nil
 		}
+		before := *a
+		tx.undo = append(tx.undo, func() { *a = before })
 		a.state, a.decidedBy, a.reason = types.ApprovalCancelled, "system", "policy_changed"
 		return 1, nil
 	case strings.Contains(sql, "INSERT INTO approvals"):
@@ -524,6 +610,7 @@ func (tx *fakeTx) Exec(_ context.Context, sql string, args ...any) (int64, error
 			}
 		}
 		tx.db.nextSeq++
+		tx.undo = append(tx.undo, func() { delete(tx.db.approvals, id) })
 		tx.db.approvals[id] = &fakeApproval{
 			id: id, runID: runID, grantID: grantID, kind: "credential",
 			scope: json.RawMessage(scope), state: types.ApprovalPending, seq: tx.db.nextSeq,
@@ -538,10 +625,16 @@ type errRow struct{ err error }
 
 func (r errRow) Scan(...any) error { return r.err }
 
-type seqRow struct{ seq int64 }
+// appendRow answers audit_append's seq, prev_hash and row_hash.
+type appendRow struct {
+	seq       int64
+	prev, row string
+}
 
-func (r seqRow) Scan(dest ...any) error {
+func (r appendRow) Scan(dest ...any) error {
 	*dest[0].(*int64) = r.seq
+	*dest[1].(*string) = r.prev
+	*dest[2].(*string) = r.row
 	return nil
 }
 
@@ -556,11 +649,13 @@ type grantJoinRow struct {
 	g       *fakeGrant
 	grantID uuid.UUID
 	ap      *fakeApproval
+	// stamped is whether the statement selected the policy columns; current and closed are their values.
+	stamped, current, closed bool
 }
 
 // Scan mirrors selectGrantApprovalForUpdate's dest order:
 // g.id, g.run_id, g.spec, a.id, a.run_id, a.state, a.requested_scope,
-// a.minted_jti, a.decision_scope
+// a.minted_jti, a.decision_scope, then (stamped) a.policy_mcp_server, the stamp's currency, the system's close
 func (r *grantJoinRow) Scan(dest ...any) error {
 	*dest[0].(*uuid.UUID) = r.grantID
 	*dest[1].(*uuid.UUID) = r.g.runID
@@ -576,6 +671,12 @@ func (r *grantJoinRow) Scan(dest ...any) error {
 		*dest[7].(**string) = &mj
 		ds := string(r.ap.decScope)
 		*dest[8].(**string) = &ds
+		if r.stamped {
+			mcp := r.ap.policyMCP
+			*dest[9].(**string) = &mcp
+			*dest[10].(**bool) = &r.current
+			*dest[11].(**bool) = &r.closed
+		}
 	}
 	return nil
 }
@@ -643,7 +744,7 @@ type ensureApprovalRow struct {
 }
 
 // Scan mirrors ensureApproval's dest: id, state, requested_scope, minted_jti, reason, current, the subject's
-// MCP key, wholly unstamped
+// MCP key, wholly unstamped, the raw decision scope
 func (r *ensureApprovalRow) Scan(dest ...any) error {
 	*dest[0].(*uuid.UUID) = r.a.id
 	*dest[1].(*types.ApprovalState) = r.a.state
@@ -653,6 +754,7 @@ func (r *ensureApprovalRow) Scan(dest ...any) error {
 	*dest[5].(*bool) = r.current
 	*dest[6].(*string) = r.a.policyMCP
 	*dest[7].(*bool) = r.a.policyGen == 0 && r.a.policyDigest == "" && r.a.policyMCP == ""
+	*dest[8].(*types.ApprovalScope) = r.a.decScope
 	return nil
 }
 
@@ -1246,6 +1348,18 @@ func revivedRun() *fakeRun {
 	}
 }
 
+// editedRun is a run whose egress was edited in place: generation 2 is current, its marker is the edit's, and
+// the proxy that presents fakeRunJTI is the live one.
+func editedRun() *fakeRun {
+	return &fakeRun{
+		gens: []types.PolicyGeneration{
+			{Generation: 1, Digest: "d1", TokenIDs: []string{fakeRunJTI}},
+			{Generation: 2, Digest: "d2", TokenIDs: []string{types.InPlaceEditMarkerPrefix + "a"}},
+		},
+		startState: string(types.ProxyStartEnforced), anyStart: true, tokenJTI: fakeRunJTI,
+	}
+}
+
 // fakeGatedGrant seeds a gated github grant of runID and returns it with its spec.
 func fakeGatedGrant(t *testing.T, db *fakeDB, runID uuid.UUID) (uuid.UUID, types.GrantSpec) {
 	t.Helper()
@@ -1448,7 +1562,7 @@ func TestMintForGrant_CredentialApprovalTable(t *testing.T) {
 		{name: "EXPIRED: a fresh PENDING", rows: []credentialRow{{state: types.ApprovalExpired}}, want: pending, wantRows: 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			b, db, au, _ := newTestBroker(t)
+			b, db, _, _ := newTestBroker(t)
 			runID := uuid.New()
 			gid, spec := fakeGatedGrant(t, db, runID)
 			if c.run != nil {
@@ -1480,7 +1594,7 @@ func TestMintForGrant_CredentialApprovalTable(t *testing.T) {
 			if len(db.approvals) != c.wantRows {
 				t.Fatalf("approvals rows = %d, want %d", len(db.approvals), c.wantRows)
 			}
-			cancels := au.byAction("approval.cancel")
+			cancels := db.auditEvents("approval.cancel")
 			if !c.wantClose {
 				if len(cancels) != 0 {
 					t.Fatalf("approval.cancel rows = %d, want 0", len(cancels))
@@ -1529,7 +1643,7 @@ func assertPolicyCancelRow(t *testing.T, cancels []types.AuditEvent, runID, appr
 // TestMintForGrant_RetryAfterPolicyChange: the run revives between two mints. The second request closes the
 // stale row, raises a fresh one under the new generation, and a third finds that one current, closing nothing.
 func TestMintForGrant_RetryAfterPolicyChange(t *testing.T) {
-	b, db, au, _ := newTestBroker(t)
+	b, db, _, _ := newTestBroker(t)
 	runID := uuid.New()
 	gid, _ := fakeGatedGrant(t, db, runID)
 	ids := make([]uuid.UUID, 0, 3)
@@ -1546,7 +1660,7 @@ func TestMintForGrant_RetryAfterPolicyChange(t *testing.T) {
 	if ids[0] == ids[1] || ids[1] != ids[2] {
 		t.Fatalf("pending ids = %v; want a new one after the change, then the same one again", ids)
 	}
-	assertPolicyCancelRow(t, au.byAction("approval.cancel"), runID, ids[0])
+	assertPolicyCancelRow(t, db.auditEvents("approval.cancel"), runID, ids[0])
 	if len(db.approvals) != 2 {
 		t.Fatalf("approvals rows = %d, want 2", len(db.approvals))
 	}
@@ -1603,7 +1717,7 @@ func TestEnsureApproval_MCPArm(t *testing.T) {
 // TestEnsureApproval_MCPRowGoesStaleWithItsSandboxDigest: a PENDING row stamped under an MCP server's earlier
 // digest is closed when the server's sealed policy changed, and the raise stamps the new digest.
 func TestEnsureApproval_MCPRowGoesStaleWithItsSandboxDigest(t *testing.T) {
-	b, db, au, _ := newTestBroker(t)
+	b, db, _, _ := newTestBroker(t)
 	runID := uuid.New()
 	gid, spec := fakeGatedGrant(t, db, runID)
 	db.mcp["files"] = []fakeMCPRow{{state: "ready", digest: "mcp-d1", jti: fakeRunJTI, grants: []uuid.UUID{gid}}}
@@ -1620,7 +1734,7 @@ func TestEnsureApproval_MCPRowGoesStaleWithItsSandboxDigest(t *testing.T) {
 	if a := db.approvals[stale]; a.state != types.ApprovalCancelled || a.reason != "policy_changed" {
 		t.Fatalf("the stale MCP row = %+v, want CANCELLED policy_changed", a)
 	}
-	assertPolicyCancelRow(t, au.byAction("approval.cancel"), runID, stale)
+	assertPolicyCancelRow(t, db.auditEvents("approval.cancel"), runID, stale)
 }
 
 // resultOf names what a mint's error means for a credential approval.
@@ -1694,7 +1808,7 @@ func TestEnsureApproval_FailedCloseRereadsTheWinner(t *testing.T) {
 		{name: "our close wins, nothing behind it: raised again", want: "pending", wantRows: 2, wantInsert: true, wantCancel: 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			b, db, au, _ := newTestBroker(t)
+			b, db, _, _ := newTestBroker(t)
 			runID := uuid.New()
 			gid, spec := fakeGatedGrant(t, db, runID)
 			db.runs[runID] = revivedRun()
@@ -1713,7 +1827,7 @@ func TestEnsureApproval_FailedCloseRereadsTheWinner(t *testing.T) {
 			if len(db.approvals) != c.wantRows || hasStmt(db, "insert") != c.wantInsert {
 				t.Fatalf("approvals rows = %d (want %d), insert = %v (want %v)", len(db.approvals), c.wantRows, hasStmt(db, "insert"), c.wantInsert)
 			}
-			if n := len(au.byAction("approval.cancel")); n != c.wantCancel {
+			if n := len(db.auditEvents("approval.cancel")); n != c.wantCancel {
 				t.Fatalf("approval.cancel rows = %d, want %d", n, c.wantCancel)
 			}
 		})
@@ -1749,7 +1863,7 @@ func TestEnsureApproval_LegacyPendingRow(t *testing.T) {
 		{name: "an MCP server the grant is not assigned to", ctx: mcpCtx("files"), want: "unknown"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			b, db, au, _ := newTestBroker(t)
+			b, db, _, _ := newTestBroker(t)
 			runID := uuid.New()
 			gid, spec := fakeGatedGrant(t, db, runID)
 			legacy := seedApproval(db, runID, gid, spec.Scope, types.ApprovalPending)
@@ -1765,8 +1879,8 @@ func TestEnsureApproval_LegacyPendingRow(t *testing.T) {
 				t.Fatalf("result = %s (%v), want %s", got, err, c.want)
 			}
 			if !c.wantClosed {
-				if a := db.approvals[legacy]; a.state != types.ApprovalPending || len(db.approvals) != 1 || len(au.byAction("approval.cancel")) != 0 {
-					t.Fatalf("a refused raiser changed state: row %+v, %d rows, %d cancel rows", a, len(db.approvals), len(au.byAction("approval.cancel")))
+				if a := db.approvals[legacy]; a.state != types.ApprovalPending || len(db.approvals) != 1 || len(db.auditEvents("approval.cancel")) != 0 {
+					t.Fatalf("a refused raiser changed state: row %+v, %d rows, %d cancel rows", a, len(db.approvals), len(db.auditEvents("approval.cancel")))
 				}
 				return
 			}
@@ -1779,7 +1893,7 @@ func TestEnsureApproval_LegacyPendingRow(t *testing.T) {
 			if got := stampOf(t, db, gid); got != c.wantStamp {
 				t.Fatalf("stamp = %+v, want %+v", got, c.wantStamp)
 			}
-			assertPolicyCancelRow(t, au.byAction("approval.cancel"), runID, legacy)
+			assertPolicyCancelRow(t, db.auditEvents("approval.cancel"), runID, legacy)
 		})
 	}
 }
@@ -1799,7 +1913,7 @@ func TestEnsureApproval_StaleConflictingWinner(t *testing.T) {
 		}, &id
 	}
 	t.Run("a stale winner of the raiser's own subject is closed, then the raise lands", func(t *testing.T) {
-		b, db, au, _ := newTestBroker(t)
+		b, db, _, _ := newTestBroker(t)
 		runID := uuid.New()
 		gid, spec := fakeGatedGrant(t, db, runID)
 		db.runs[runID] = revivedRun()
@@ -1813,10 +1927,10 @@ func TestEnsureApproval_StaleConflictingWinner(t *testing.T) {
 		if got, want := stampOf(t, db, gid), (types.ApprovalPolicyStamp{Generation: 2, Digest: "d2"}); got != want {
 			t.Fatalf("stamp = %+v, want %+v", got, want)
 		}
-		assertPolicyCancelRow(t, au.byAction("approval.cancel"), runID, *id)
+		assertPolicyCancelRow(t, db.auditEvents("approval.cancel"), runID, *id)
 	})
 	t.Run("a stale winner of another subject is neither returned nor closed", func(t *testing.T) {
-		b, db, au, _ := newTestBroker(t)
+		b, db, _, _ := newTestBroker(t)
 		runID := uuid.New()
 		gid, spec := fakeGatedGrant(t, db, runID)
 		hook, id := winner(db, runID, gid, spec, func(a *fakeApproval) { a.policyGen, a.policyDigest, a.policyMCP = 0, "mcp-d0", "other" })
@@ -1825,8 +1939,8 @@ func TestEnsureApproval_StaleConflictingWinner(t *testing.T) {
 		if got, pend := resultOf(t, err); got != "unknown" || pend.ApprovalID != uuid.Nil {
 			t.Fatalf("result = %s (%v); want ErrApprovalPolicyUnknown and no id", got, err)
 		}
-		if a := db.approvals[*id]; a.state != types.ApprovalPending || len(au.byAction("approval.cancel")) != 0 {
-			t.Fatalf("the other subject's row = %+v, cancel rows %d; want it untouched", a, len(au.byAction("approval.cancel")))
+		if a := db.approvals[*id]; a.state != types.ApprovalPending || len(db.auditEvents("approval.cancel")) != 0 {
+			t.Fatalf("the other subject's row = %+v, cancel rows %d; want it untouched", a, len(db.auditEvents("approval.cancel")))
 		}
 	})
 	t.Run("a stale winner of the raiser's own subject that turns terminal is kept", func(t *testing.T) {
@@ -1888,7 +2002,7 @@ func TestEnsureApproval_CurrentPendingRowOfAnotherSubject(t *testing.T) {
 			}
 		}
 		t.Run("read: "+c.name, func(t *testing.T) {
-			b, db, au, _ := newTestBroker(t)
+			b, db, _, _ := newTestBroker(t)
 			runID := uuid.New()
 			gid, spec := fakeGatedGrant(t, db, runID)
 			setup(db, gid)
@@ -1899,12 +2013,12 @@ func TestEnsureApproval_CurrentPendingRowOfAnotherSubject(t *testing.T) {
 			if got != c.want || (c.want == "pending") != (pend.ApprovalID == existing) {
 				t.Fatalf("result = %s, id %s (the row's %s), want %s", got, pend.ApprovalID, existing, c.want)
 			}
-			if hasStmt(db, "insert") || len(db.approvals) != 1 || len(au.byAction("approval.cancel")) != 0 || db.approvals[existing].state != types.ApprovalPending {
-				t.Fatalf("the row or its neighbours changed: %d rows, %d cancel rows, statements %v", len(db.approvals), len(au.byAction("approval.cancel")), db.stmtOrder())
+			if hasStmt(db, "insert") || len(db.approvals) != 1 || len(db.auditEvents("approval.cancel")) != 0 || db.approvals[existing].state != types.ApprovalPending {
+				t.Fatalf("the row or its neighbours changed: %d rows, %d cancel rows, statements %v", len(db.approvals), len(db.auditEvents("approval.cancel")), db.stmtOrder())
 			}
 		})
 		t.Run("insert conflict: "+c.name, func(t *testing.T) {
-			b, db, au, _ := newTestBroker(t)
+			b, db, _, _ := newTestBroker(t)
 			runID := uuid.New()
 			gid, spec := fakeGatedGrant(t, db, runID)
 			setup(db, gid)
@@ -1925,8 +2039,8 @@ func TestEnsureApproval_CurrentPendingRowOfAnotherSubject(t *testing.T) {
 			if got != c.want || (c.want == "pending") != (pend.ApprovalID == winner) {
 				t.Fatalf("result = %s, id %s (the winner's %s), want %s", got, pend.ApprovalID, winner, c.want)
 			}
-			if len(db.approvals) != 1 || len(au.byAction("approval.cancel")) != 0 {
-				t.Fatalf("%d rows, %d cancel rows; want the winner alone, untouched", len(db.approvals), len(au.byAction("approval.cancel")))
+			if len(db.approvals) != 1 || len(db.auditEvents("approval.cancel")) != 0 {
+				t.Fatalf("%d rows, %d cancel rows; want the winner alone, untouched", len(db.approvals), len(db.auditEvents("approval.cancel")))
 			}
 		})
 	}
@@ -1968,7 +2082,7 @@ func TestEnsureApproval_ApprovedRowSubject(t *testing.T) {
 			row: func(a *fakeApproval) { a.policyGen, a.policyDigest, a.policyMCP = 0, "", "" }, want: "minted"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			b, db, au, gh := newTestBroker(t)
+			b, db, _, gh := newTestBroker(t)
 			runID := uuid.New()
 			gid, spec := fakeGatedGrant(t, db, runID)
 			if c.files {
@@ -1983,7 +2097,7 @@ func TestEnsureApproval_ApprovedRowSubject(t *testing.T) {
 				t.Fatalf("result = %s (%v), want %s", got, err, c.want)
 			}
 			burned := db.approvals[id].mintedJTI != ""
-			if c.want == "unknown" && (burned || gh.Calls != 0 || len(db.mintAudits()) != 0 || len(au.byAction("approval.cancel")) != 0 || len(db.approvals) != 1) {
+			if c.want == "unknown" && (burned || gh.Calls != 0 || len(db.mintAudits()) != 0 || len(db.auditEvents("approval.cancel")) != 0 || len(db.approvals) != 1) {
 				t.Fatalf("a refused raiser minted or wrote: burned %v, %d token calls, %d mint rows", burned, gh.Calls, len(db.mintAudits()))
 			}
 			if c.want == "minted" && (!burned || gh.Calls != 1) {
@@ -2035,7 +2149,7 @@ func TestEnsureApproval_GrantSubject(t *testing.T) {
 		{name: "the wrong subject meets a run-end CANCELLED row", ctx: mcpCtx("files"), row: &seed{state: types.ApprovalCancelled}, want: "denied"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			b, db, au, gh := newTestBroker(t)
+			b, db, _, gh := newTestBroker(t)
 			runID := uuid.New()
 			gid, spec := fakeGatedGrant(t, db, runID)
 			if c.heldBy != "" {
@@ -2074,8 +2188,8 @@ func TestEnsureApproval_GrantSubject(t *testing.T) {
 				if len(db.approvals) != rowsBefore || hasStmt(db, "insert") || hasStmt(db, "close") {
 					t.Fatalf("a refused raiser wrote: %d rows (was %d), statements %v", len(db.approvals), rowsBefore, db.stmtOrder())
 				}
-				if gh.Calls != 0 || len(db.mintAudits()) != 0 || len(au.byAction("approval.cancel")) != 0 {
-					t.Fatalf("a refused raiser minted or cancelled: %d token calls, %d mint rows, %d cancel rows", gh.Calls, len(db.mintAudits()), len(au.byAction("approval.cancel")))
+				if gh.Calls != 0 || len(db.mintAudits()) != 0 || len(db.auditEvents("approval.cancel")) != 0 {
+					t.Fatalf("a refused raiser minted or cancelled: %d token calls, %d mint rows, %d cancel rows", gh.Calls, len(db.mintAudits()), len(db.auditEvents("approval.cancel")))
 				}
 				if c.row != nil && db.approvals[existing].mintedJTI != "" {
 					t.Fatalf("the single-use burn was written: %q", db.approvals[existing].mintedJTI)
