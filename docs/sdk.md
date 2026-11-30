@@ -996,7 +996,8 @@ to launch, and the same value when you retry that launch.
 
 ## Drives kept on an organisation runner
 
-- A super admin keeps an admin drive on one organisation Kubernetes runner, in one of its runs namespaces: `PUT /drives/{id}/place` with `{"runner_id": "<id>", "runs_namespace": "<namespace>"}` answers `200` with `{"drive_id", "runner_id", "runs_namespace", "placed_at"}`. `DELETE` on the same path answers `204`, and `GET /drives/places` answers `{"places": [...]}`. There is no client method for them yet.
+- A super admin keeps an admin drive on one organisation Kubernetes runner, in one of its runs namespaces: `PUT /drives/{id}/place` with `{"runner_id": "<id>", "runs_namespace": "<namespace>", "old_servers_stopped": true}` answers `200` with `{"drive_id", "runner_id", "runs_namespace", "placed_at"}`. `DELETE` on the same path answers `204`, and `GET /drives/places` answers `{"places": [...]}`. There is no client method for them yet.
+- Every place write needs `"old_servers_stopped": true`, the statement that every control-plane replica runs the first release that enforces places or later. When a session on the server's database login names no `wardynd` release, the write also needs `"confirm_sessions_digest"`, set to the `sessions_digest` of the answer that listed those sessions.
 - A run that attaches a kept drive goes to that runner, in that namespace, or is refused `drive_not_in_pool`; so is every new run with it while `features.org_runner_drives` is off, until its place is removed.
 
 ## Error handling
@@ -1378,6 +1379,11 @@ start.
 | `drive_place_invalid` | `400` from `PUT /drives/{id}/place`: the body is not a runner id and a runs namespace name. |
 | `drive_place_refused` | `422` from `PUT /drives/{id}/place`: the drive is not an organisation `k8s_pvc_static` drive without a second place, the runner is not a claimed organisation cluster runner, or the runner reports that it does not mount drives in that namespace. Also from a drive write that would change a kept drive's backend or add a second place. |
 | `drive_place_unavailable` | `500` when a drive's place cannot be read or written; `501` when this deployment cannot keep drives on runners. |
+| `drive_place_statement_required` | `422` from `PUT /drives/{id}/place` without `"old_servers_stopped": true`, which every place write needs. |
+| `drive_place_sample_warming` | `409` from `PUT /drives/{id}/place` until the server that answers has watched the database's sessions for two minutes. Retry after `Retry-After`. |
+| `drive_place_old_server` | `409` from `PUT /drives/{id}/place`: a `wardynd` before the first release that enforces places is connected, listed in `sessions`. Nothing overrides it; stop that replica. |
+| `drive_place_unknown_sessions` | `409` from `PUT /drives/{id}/place`: a session on the server's database login names no `wardynd` release, listed in `sessions`. Check each, then resend with `"confirm_sessions_digest"` set to the answer's `sessions_digest`. |
+| `drive_place_sessions_changed` | `409`: the sessions changed after the digest that was confirmed. The answer lists them with a new `sessions_digest`. |
 | `org_site_name_taken` | `409`: a live site already has that name. |
 | `org_site_stale` | `409` on `PUT /org-sites/{id}`: the `revision` sent is not the site's. Read it again and retry. |
 | `org_site_in_use` | `409` on `DELETE /org-sites/{id}`: a pool or a drive is still at the site. |

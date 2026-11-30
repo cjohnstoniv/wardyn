@@ -31,6 +31,12 @@ const (
 type drivePlaceRequest struct {
 	RunnerID      string `json:"runner_id"`
 	RunsNamespace string `json:"runs_namespace"`
+	// OldServersStopped is the operator's statement, on every place write, that every control-plane replica runs
+	// drivePlaceFloor or later (drivePlaceFence).
+	OldServersStopped bool `json:"old_servers_stopped"`
+	// ConfirmSessionsDigest overrides unknown sessions only: it must equal the sessions_digest of the 409 that listed
+	// them, and the set must not have changed since. It never clears a wardynd below the floor.
+	ConfirmSessionsDigest string `json:"confirm_sessions_digest"`
 }
 
 // handlePutDrivePlace keeps the admin drive {id} on one organisation runner, in one of its runs namespaces, replacing
@@ -95,6 +101,10 @@ func (s *Server) handlePutDrivePlace(w http.ResponseWriter, r *http.Request) {
 		writeErrorReason(w, http.StatusUnprocessableEntity, reasonDrivePlaceRefused, fmt.Sprintf("drive place: runner %s reports that it does not mount drives in namespace %q; set drives.enabled in its chart and list the namespace in its runs namespaces", runnerID, req.RunsNamespace))
 		return
 	}
+	overridden, ok := s.drivePlaceFence(w, req)
+	if !ok {
+		return
+	}
 	saved, prev, err := ps.PutDriveRunnerPlace(r.Context(), types.DriveRunnerPlace{DriveID: d.ID, RunnerID: runnerID, RunsNamespace: req.RunsNamespace})
 	var refused *store.DrivePlaceRefusedError
 	switch {
@@ -111,6 +121,9 @@ func (s *Server) handlePutDrivePlace(w http.ResponseWriter, r *http.Request) {
 	data := map[string]any{"drive_id": d.ID, "runner_id": saved.RunnerID, "runs_namespace": saved.RunsNamespace}
 	if prev != nil {
 		data["previous_runner_id"], data["previous_runs_namespace"] = prev.RunnerID, prev.RunsNamespace
+	}
+	if len(overridden) > 0 {
+		data["overridden_sessions"], data["sessions_digest"] = overridden, placeSuspectsDigest(overridden)
 	}
 	s.auditDrivePlace(r, auditDrivePlaceWrite, d.ID, data)
 	writeJSON(w, http.StatusOK, saved)
