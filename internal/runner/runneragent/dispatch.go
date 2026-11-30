@@ -69,6 +69,9 @@ type Config struct {
 	// CheckSelftest admits a BYOI selftest under the task's unattempted
 	// generation without spending it; nil refuses the selftest.
 	CheckSelftest func(context.Context, string, uuid.UUID) error
+	// CheckRelease admits a release_gate or await_gated_start on a local ref only while the runner would
+	// give the run an execution, and records nothing; nil admits every owned ref.
+	CheckRelease func(context.Context, string) error
 	// Resident is the runner_resident adapter; nil refuses both verbs and any
 	// create or proxy replacement that names a resident grant.
 	Resident *Resident
