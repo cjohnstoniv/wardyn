@@ -2851,8 +2851,8 @@ jobs:
   # (site_config) internal/api and test/apie2e both mutate. The shard package
   # lists are the old `make test-report-pg` list split in two; with
   # `make test-race-pg` (both race shards together) they run exactly what the single job ran.
-  #   api-1, api-2 — the Postgres-gated tests of internal/api and test/apie2e, two
-  #           slices balanced by the recorded seconds in test/pg-test-weights.tsv (make
+  #   api-1, api-2, api-3 — the Postgres-gated tests of internal/api and test/apie2e, three
+  #           slices (two reached the 40m go test -timeout) balanced by the recorded seconds in test/pg-test-weights.tsv (make
   #           test-report-pg-api; scripts/pg-test-select.sh picks them, the go unit run proves the pick misses none). Each slice
   #           also runs every skip-floor probe. The ~4400 other tests run in `go`.
   #   store — the Postgres-gated tests of store, db, secretstore, broker, recording,
@@ -2884,12 +2884,17 @@ jobs:
         include:
           - shard: api-1
             suite: pg-api-1
-            run: make test-report-pg-api PG_PART=1/2 PG_REPORT=pg-api-1
+            run: make test-report-pg-api PG_PART=1/3 PG_REPORT=pg-api-1
             superuser: "1"
             prebuild: plain
           - shard: api-2
             suite: pg-api-2
-            run: make test-report-pg-api PG_PART=2/2 PG_REPORT=pg-api-2
+            run: make test-report-pg-api PG_PART=2/3 PG_REPORT=pg-api-2
+            superuser: "1"
+            prebuild: plain
+          - shard: api-3
+            suite: pg-api-3
+            run: make test-report-pg-api PG_PART=3/3 PG_REPORT=pg-api-3
             superuser: "1"
             prebuild: plain
           - shard: store
