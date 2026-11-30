@@ -25,7 +25,8 @@ import (
 // same targets and verdict words, but the probe runs as the extra container's command and its verdicts are
 // read from that container's log. The extra also serves 127.0.0.1:8081 and writes a file in the work folder,
 // and the case proves the agent reaches that listener and reads that file. The probe runs from the extra's own
-// start, so its proxy line also proves that a run with extra containers starts its pod only once its proxy is Ready.
+// start, so its proxy line is the extra's own first dial to its proxy; the creation order itself is pinned by the
+// fake-clientset tests in internal/runner/k8s.
 func testExtraContainerReachesOnlyTheProxy(t *testing.T, r runner.Runner, agentImage string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
