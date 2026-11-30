@@ -24,6 +24,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -597,7 +598,7 @@ func TestPG_PushScopeWithoutUpdatesMatchesNoNewRaise(t *testing.T) {
 		t.Fatal(err)
 	}
 	delete(trimmed, "updates")
-	stored, err := pgApprovalService{PG: pg}.Request(ctx, types.ApprovalRequest{
+	stored, err := pgApprovalService{PG: pg}.Request(approvaltest.RaiseCtx(ctx, t, pg.Pool, runID), types.ApprovalRequest{
 		RunID: runID, Kind: types.ApprovalPushContent, RequestedScope: mustJSON(trimmed)})
 	if err != nil {
 		t.Fatal(err)

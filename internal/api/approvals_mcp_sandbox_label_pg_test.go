@@ -10,8 +10,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -47,7 +50,11 @@ func TestPG_MCPSandboxApprovalSQLMatchesGo(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("%s: create run: %v", c.name, err)
 		}
-		ap, err := pg.CreateApproval(ctx, types.ApprovalRequest{ID: uuid.New(), RunID: id, Kind: c.kind,
+		raiseCtx := approvaltest.RaiseCtx(ctx, t, pool, id)
+		if c.mcp {
+			raiseCtx = mcpRaiseCtx(ctx, t, pool, id, "files")
+		}
+		ap, err := pg.CreateApproval(raiseCtx, types.ApprovalRequest{ID: uuid.New(), RunID: id, Kind: c.kind,
 			RequestedScope: json.RawMessage(c.scope), State: types.ApprovalPending, RequestedAt: now})
 		if err != nil {
 			t.Fatalf("%s: create approval: %v", c.name, err)
@@ -55,6 +62,16 @@ func TestPG_MCPSandboxApprovalSQLMatchesGo(t *testing.T) {
 		back, err := pg.GetApproval(ctx, ap.ID)
 		if err != nil {
 			t.Fatalf("%s: read the approval back: %v", c.name, err)
+		}
+		var stampedServer, stampedDigest string
+		if err := pool.QueryRow(ctx, `SELECT policy_mcp_server, policy_digest FROM approvals WHERE id = $1`, ap.ID).Scan(&stampedServer, &stampedDigest); err != nil {
+			t.Fatalf("%s: read the stamp: %v", c.name, err)
+		}
+		switch {
+		case c.mcp && (stampedServer != "files" || stampedDigest != mcpLabelDigest):
+			t.Errorf("%s: stamp = (%q, %q), want the MCP server's (files, %q)", c.name, stampedServer, stampedDigest, mcpLabelDigest)
+		case !c.mcp && stampedServer != "":
+			t.Errorf("%s: policy_mcp_server = %q, want empty for a run raise", c.name, stampedServer)
 		}
 		if got := isMCPSandboxRow(back); got != c.mcp {
 			t.Errorf("%s: isMCPSandboxRow(%s) = %v, want %v", c.name, back.RequestedScope, got, c.mcp)
@@ -72,4 +89,19 @@ func TestPG_MCPSandboxApprovalSQLMatchesGo(t *testing.T) {
 			t.Errorf("%s: the server's count = %d, %v; want %d, as isMCPSandboxRow says", c.name, server, err, mcp)
 		}
 	}
+}
+
+// mcpLabelDigest is the sealed policy digest the seeded MCP sandbox carries.
+const mcpLabelDigest = "sha256:mcp-label-digest"
+
+// mcpRaiseCtx is ctx as the MCP door sets it for a raise from server key's sandbox: the run's claims carrying the
+// sandbox's own token, and the key. The sandbox row is ready, with a sealed digest and that token as its current one.
+func mcpRaiseCtx(ctx context.Context, t *testing.T, pool *pgxpool.Pool, runID uuid.UUID, key string) context.Context {
+	t.Helper()
+	jti := "mcp-" + runID.String()
+	if _, err := pool.Exec(ctx, `INSERT INTO run_mcp_sandboxes (run_id, ordinal, server_key, state, policy_digest, cp_token_jti)
+		VALUES ($1, 0, $2, 'ready', $3, $4)`, runID, key, mcpLabelDigest, jti); err != nil {
+		t.Fatalf("seed the MCP sandbox: %v", err)
+	}
+	return audit.WithMCPSandbox(audit.WithPolicyToken(ctx, runID, jti), key)
 }

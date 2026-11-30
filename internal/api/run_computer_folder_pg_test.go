@@ -22,6 +22,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -109,7 +110,7 @@ func TestPG_ComputerFolder_BringBackCancelsPendingApprovals(t *testing.T) {
 	if ok, err := e.pg.SetRunLocalFolderSeed(ctx, run, ""); !ok || err != nil {
 		t.Fatalf("seed: %v %v", ok, err)
 	}
-	ap, err := e.srv.cfg.Approvals.Request(ctx, types.ApprovalRequest{
+	ap, err := e.srv.cfg.Approvals.Request(approvaltest.RaiseCtx(ctx, t, e.pool, run), types.ApprovalRequest{
 		ID: uuid.New(), RunID: run, Kind: types.ApprovalEgressDomain,
 		RequestedScope: json.RawMessage(`{"host":"api.example.com"}`), RequestedAt: time.Now().UTC(),
 	})

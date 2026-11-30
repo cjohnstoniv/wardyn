@@ -31,6 +31,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/notify"
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -157,7 +158,7 @@ func (h *harness) raise(t *testing.T, runID uuid.UUID, scope, reason string) typ
 	if err := h.pool.QueryRow(context.Background(), `SELECT clock_timestamp()`).Scan(&requestedAt); err != nil {
 		t.Fatalf("read approval clock: %v", err)
 	}
-	a, err := store.NewPG(h.pool).CreateApproval(context.Background(), types.ApprovalRequest{
+	a, err := store.NewPG(h.pool).CreateApproval(approvaltest.RaiseCtx(context.Background(), t, h.pool, runID), types.ApprovalRequest{
 		ID: uuid.New(), RunID: runID, Kind: types.ApprovalEgressDomain, RequestedScope: json.RawMessage(scope),
 		State: types.ApprovalPending, RequestedAt: requestedAt, Reason: reason,
 	})
