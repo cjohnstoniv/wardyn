@@ -154,7 +154,7 @@ func (s *Server) projectDecidable(r *http.Request, rows []types.ApprovalRequest)
 		if err != nil && !operator {
 			continue
 		}
-		may := ap.Kind != types.ApprovalCredentialReauth && s.decidableKindAndOwner(r, ap, run)
+		may := ap.Kind != types.ApprovalCredentialReauth && !ap.PolicyChanged && s.decidableKindAndOwner(r, ap, run)
 		rows[i].Decidable = &may
 		rows[i].Deciders = v.deciderList()
 		if v.rule != nil {
@@ -192,6 +192,10 @@ func (s *Server) mayDecide(r *http.Request, ap types.ApprovalRequest, run types.
 	// decide()'s rule 3b: nobody decides a credential_reauth, security
 	// operator included — 409 on every tier, unconditionally.
 	if ap.Kind == types.ApprovalCredentialReauth {
+		return false
+	}
+	// A row raised under a policy that is no longer in force is closed by a decision, never decided (P6).
+	if ap.PolicyChanged {
 		return false
 	}
 	if s.helperBlocksDecision(r, ap.RunID, ap.RequestedAt) { // decide()'s support_helper_decision refusal

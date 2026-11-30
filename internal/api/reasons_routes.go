@@ -917,3 +917,9 @@ const (
 	reasonAssistantRepoUnreachable        = "assistant_repo_unreachable"         // the repository host could not be reached
 	reasonAssistantBuildFilesPending      = "assistant_build_files_pending"      // the session still waits for its build files to be confirmed
 )
+
+// The approval policy stamp (approvals.go writeDecideError, internal.go, internal_mint.go).
+const (
+	reasonApprovalPolicyChanged = "approval_policy_changed" // a decision on an approval raised under a policy that is no longer in force
+	reasonApprovalPolicyUnknown = "approval_policy_unknown" // the raiser's policy could not be named, so nothing was raised, joined, polled or minted
+)

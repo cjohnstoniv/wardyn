@@ -302,6 +302,8 @@ func writeDecideError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, approval.ErrAlreadyDecided):
 		writeErrorReason(w, http.StatusConflict, reasonApprovalAlreadyDecided, "approval already decided")
+	case errors.Is(err, types.ErrApprovalPolicyChanged):
+		writeErrorReason(w, http.StatusConflict, reasonApprovalPolicyChanged, approvalPolicyChangedBody)
 	case errors.Is(err, store.ErrNotFound):
 		writeErrorReason(w, http.StatusNotFound, reasonApprovalNotFound, "approval not found")
 	default:

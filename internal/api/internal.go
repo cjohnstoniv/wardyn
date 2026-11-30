@@ -571,6 +571,24 @@ type internalApprovalRequest struct {
 	AcceptsOnce bool `json:"accepts_once"`
 }
 
+// The two answers of the approval policy stamp (the design's UI text, read by proxies and the console).
+const (
+	approvalPolicyChangedBody = "The run's policy changed after this request was raised, so it can no longer be decided. Wardyn closed it; the next attempt asks again."
+	approvalPolicyUnknownBody = "This proxy has not confirmed it enforces the run's current policy, so no approval was raised. Send the request again in a moment."
+)
+
+// approvalPolicyGate is the optional ApprovalService method that names the policy the caller in ctx enforces for a
+// raise of kind on runID, with plain reads. types.ErrApprovalPolicyUnknown means it cannot be named.
+type approvalPolicyGate interface {
+	ApprovalPolicyStamp(ctx context.Context, runID uuid.UUID, kind types.ApprovalKind) (types.ApprovalPolicyStamp, error)
+}
+
+// approvalPolicyReconciler is the optional ApprovalService method that closes a PENDING row raised under a policy
+// that is no longer in force, under the raiser's own gate, and returns the row as it stands.
+type approvalPolicyReconciler interface {
+	ReconcilePolicyStale(ctx context.Context, ap types.ApprovalRequest) (types.ApprovalRequest, error)
+}
+
 // approvalRejoiner is the optional ApprovalService method behind a raise's rejoin_id.
 type approvalRejoiner interface {
 	Rejoin(ctx context.Context, id, runID uuid.UUID, kind types.ApprovalKind) (types.ApprovalRequest, bool, error)
@@ -658,7 +676,16 @@ func (s *Server) handleInternalRequestApproval(w http.ResponseWriter, r *http.Re
 			return
 		}
 		ap, found, err := rj.Rejoin(r.Context(), *body.RejoinID, claims.RunID, body.Kind)
-		if err != nil {
+		switch {
+		case errors.Is(err, types.ErrApprovalPolicyUnknown):
+			writeErrorReason(w, http.StatusServiceUnavailable, reasonApprovalPolicyUnknown, approvalPolicyUnknownBody)
+			return
+		case errors.Is(err, types.ErrApprovalPolicyChanged):
+			// The row was raised under an earlier policy and is closed now (the FSM wrote the cancel row): the
+			// proxy raises again.
+			writeErrorReason(w, http.StatusNotFound, reasonApprovalNotFound, "no pending approval to rejoin")
+			return
+		case err != nil:
 			writeServerError(w, r, "rejoin approval", err)
 			return
 		}
@@ -704,6 +731,10 @@ func (s *Server) handleInternalRequestApproval(w http.ResponseWriter, r *http.Re
 		RequestedScope: body.RequestedScope,
 	}
 	created, err := s.cfg.Approvals.Request(capped, req)
+	if errors.Is(err, types.ErrApprovalPolicyUnknown) {
+		writeErrorReason(w, http.StatusServiceUnavailable, reasonApprovalPolicyUnknown, approvalPolicyUnknownBody)
+		return
+	}
 	if err != nil {
 		writeServerError(w, r, "request approval", err)
 		return
@@ -760,6 +791,10 @@ func (s *Server) handleInternalGetApproval(w http.ResponseWriter, r *http.Reques
 		writeErrorReason(w, http.StatusNotFound, reasonApprovalNotFound, "approval not found")
 		return
 	}
+	ap, ok = s.pollPolicyStamp(w, r, claims.RunID, ap)
+	if !ok {
+		return
+	}
 	// Reconcile-on-read for a mid-run credential re-auth: a PENDING row whose
 	// owner's stored credential was captured by a login run created after the
 	// raise IS resolved, it just has not been written down yet (the capture and
@@ -774,6 +809,44 @@ func (s *Server) handleInternalGetApproval(w http.ResponseWriter, r *http.Reques
 	ap = s.reconcileADOReauthOnRead(r.Context(), ap)
 	ap = s.reconcileAzureReauthOnRead(r.Context(), ap)
 	writeJSON(w, http.StatusOK, sandboxApprovalView(ap))
+}
+
+// pollPolicyStamp is the poll's policy steps for a bound row: the raiser's gate with plain reads, whatever the
+// row's state; a stamped row of another subject is not found; a PENDING row raised under a policy no longer in
+// force is closed under the raiser's own gate. On false it has answered. A service without the optional methods
+// answers as before.
+func (s *Server) pollPolicyStamp(w http.ResponseWriter, r *http.Request, runID uuid.UUID, ap types.ApprovalRequest) (types.ApprovalRequest, bool) {
+	gate, can := s.cfg.Approvals.(approvalPolicyGate)
+	if !can || types.PolicyExemptKind(ap.Kind) {
+		return ap, true
+	}
+	stamp, err := gate.ApprovalPolicyStamp(r.Context(), runID, ap.Kind)
+	if errors.Is(err, types.ErrApprovalPolicyUnknown) {
+		writeErrorReason(w, http.StatusServiceUnavailable, reasonApprovalPolicyUnknown, approvalPolicyUnknownBody)
+		return ap, false
+	}
+	if err != nil {
+		writeServerError(w, r, "read the approval's policy", err)
+		return ap, false
+	}
+	if (ap.PolicyGeneration >= 1 || ap.PolicyDigest != "") && ap.PolicyMCPServer != stamp.MCPServer {
+		writeErrorReason(w, http.StatusNotFound, reasonApprovalNotFound, "approval not found")
+		return ap, false
+	}
+	rec, can := s.cfg.Approvals.(approvalPolicyReconciler)
+	if !can || ap.State != types.ApprovalPending || !ap.PolicyChanged {
+		return ap, true
+	}
+	closed, err := rec.ReconcilePolicyStale(r.Context(), ap)
+	if errors.Is(err, types.ErrApprovalPolicyUnknown) {
+		writeErrorReason(w, http.StatusServiceUnavailable, reasonApprovalPolicyUnknown, approvalPolicyUnknownBody)
+		return ap, false
+	}
+	if err != nil {
+		writeServerError(w, r, "close an approval raised under an earlier policy", err)
+		return ap, false
+	}
+	return closed, true
 }
 
 // sandboxApproval is the approval as the sandbox reads it: only what the sidecar and
