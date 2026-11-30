@@ -773,3 +773,47 @@ func TestCreateSandbox_RunnerHeldConflictKeepsTheName(t *testing.T) {
 		})
 	}
 }
+
+// TestHeldTeardown_RunnerNameOnlyNeverDeletesAgent: a runner's rollback of a held start that made no agent
+// pod finds nothing at the agent's name at its first read, and a pod with this run's and this runner's
+// labels there at a later one. It sends no delete for that pod, and keeps it and the NetworkPolicies.
+func TestHeldTeardown_RunnerNameOnlyNeverDeletesAgent(t *testing.T) {
+	h := newRunnerHarness(t)
+	h.createRunObjects(t)
+	gateShortTeardownWait(t)
+	name := agentPodName(h.runID)
+	reads := 0
+	h.cs.PrependReactor("get", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		if a.(clienttesting.GetAction).GetName() != name {
+			return false, nil, nil
+		}
+		reads++
+		if reads > 1 {
+			return false, nil, nil
+		}
+		late := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace, UID: "uid-agent-late",
+			Labels: wardynLabels(h.runID, componentAgent, map[string]string{runner.LabelRunnerID: testRunnerID})}}
+		if err := h.cs.Tracker().Create(podsGVR, late, testNamespace); err != nil {
+			t.Errorf("create the late pod: %v", err)
+		}
+		return true, nil, apierrors.NewNotFound(podsGVR.GroupResource(), name)
+	})
+	h.cs.ClearActions()
+	zero := int64(0)
+	if err := h.d.teardownRunHeld(context.Background(), h.runID, nil, gatedHoldName(testNamespace, h.runID), &zero); err == nil {
+		t.Fatal("teardown = nil with a pod of the run's labels at the agent's name")
+	}
+	if reads == 0 {
+		t.Fatal("the rollback never read the agent's name")
+	}
+	for _, a := range h.cs.Actions() {
+		if (a.GetVerb() == "delete" && a.GetResource().Resource == "pods" && a.(clienttesting.DeleteAction).GetName() == name) ||
+			(a.GetVerb() == "delete-collection" && a.GetResource().Resource == "pods") {
+			t.Errorf("the rollback sent %s on pods (%v)", a.GetVerb(), a)
+		}
+	}
+	noPoliciesDropped(t, h)
+	if got := gatePodUID(t, h.cs, name); got != "uid-agent-late" {
+		t.Errorf("pod at the agent's name has UID %q, want the late one kept", got)
+	}
+}
