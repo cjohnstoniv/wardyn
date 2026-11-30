@@ -39,6 +39,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   cannot be set.
 - Drain a runner only after every control-plane replica runs this release: a replica of an earlier release does not read
   drains and still places new runs on a drained runner.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0453_drive_runner_places` grants `SELECT, INSERT, DELETE` on `drive_runner_places` to every role that was granted `UPDATE` on the runners table, other than that table's owner. If the app role is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same on the table as soon as the migration has run.
 
 ### Known issues
 
