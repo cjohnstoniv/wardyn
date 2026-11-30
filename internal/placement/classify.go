@@ -123,6 +123,7 @@ var Table = []Entry{
 	{Struct: StructSandboxSpec, Field: "Snapshot", Class: ClassExempt, Rule: RuleExempt, Variant: "a fork's snapshot id, image id and base stamp: no credential. Only a Linux VM reads it; a runner without Caps.Snapshots is never sent one"},
 	{Struct: StructSandboxSpec, Field: "ImageArches", Class: ClassExempt, Rule: RuleExempt, Variant: "a prewrapped image's checked architectures; only narrows where the agent pod lands"},
 	{Struct: StructSandboxSpec, Field: "Containers", Variant: "extra containers: names, digest-pinned images, argv and sizes; pulled with the runner's own registry credentials; no credential field", Class: ClassOwn, Rule: RuleAllow, Reason: ReasonPlacementCapability},
+	{Struct: StructSandboxSpec, Field: "GateAgent", Class: ClassExempt, Rule: RuleExempt, Variant: "a flag: hold the agent pod until its release; a runner that cannot hold refuses the create"},
 	{Struct: StructSandboxSpec, Field: "OnWaiting", Class: ClassExempt, Rule: RuleNotSent, Variant: "a callback; waiting events replace it"},
 	{Struct: StructSandboxSpec, Field: "ExecOutput", Class: ClassExempt, Rule: RuleNotSent, Variant: "a writer; the output stream replaces it"},
 	{Struct: StructSandboxSpec, Field: "ProxyConfig", Class: ClassComposite, Rule: RuleStrip, Variant: "classified field by field under ProxyConfig"},

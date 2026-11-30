@@ -52,6 +52,13 @@ const (
 	// method so a runner that predates VMs refuses it instead of reading it as create_sandbox and
 	// starting a container; every later verb on the VM's ref is the container one.
 	MethodCreateVM = "create_vm"
+	// MethodCreateGated creates a container sandbox whose agent pod is held (SandboxSpec.GateAgent). It is
+	// its own method, so an older runner refuses it rather than start the pod unheld.
+	MethodCreateGated = "create_gated"
+	// MethodReleaseGate and MethodAwaitGatedStart release a held agent pod and wait for it to run. Their
+	// args are runner.GateRelease.
+	MethodReleaseGate     = "release_gate"
+	MethodAwaitGatedStart = "await_gated_start"
 	// MethodListFolders, MethodSyncFolder and MethodSyncFolderWait are a
 	// folder-only runner's (Caps.Folders): the folders under its roots, and one
 	// `wardyn sync` pass between one of them and a run's sandbox.
@@ -207,6 +214,11 @@ type RefArgs struct {
 type AgentPauseArgs struct {
 	Ref        string `json:"ref"`
 	Generation int64  `json:"generation,omitempty"`
+}
+
+// AwaitGatedStartResult is MethodAwaitGatedStart's reply.
+type AwaitGatedStartResult struct {
+	Where *runner.SandboxWhere `json:"where,omitempty"`
 }
 
 // AgentPauseResult is their answer: FencedPause is the guest agent's. A runner that predates it
