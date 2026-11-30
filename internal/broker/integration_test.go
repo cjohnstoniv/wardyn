@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -32,6 +33,7 @@ func TestIntegration_MintWritesJTIInSameTx(t *testing.T) {
 
 	runID := uuid.New()
 	seedRun(ctx, t, pool, runID)
+	ctx = approvaltest.RaiseCtx(ctx, t, pool, runID)
 
 	scope, _ := json.Marshal(githubScope{
 		Repos:       []string{"acme/widgets"},
@@ -48,8 +50,8 @@ func TestIntegration_MintWritesJTIInSameTx(t *testing.T) {
 	}
 	approvalID := uuid.New()
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO approvals (id, run_id, grant_id, kind, requested_scope, state)
-		 VALUES ($1,$2,$3,'credential',$4,'APPROVED')`,
+		`INSERT INTO approvals (id, run_id, grant_id, kind, requested_scope, state, policy_generation)
+		 VALUES ($1,$2,$3,'credential',$4,'APPROVED',1)`,
 		approvalID, runID, grantID, []byte(scope)); err != nil {
 		t.Fatalf("insert approval: %v", err)
 	}

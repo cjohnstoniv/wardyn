@@ -31,6 +31,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/testutil"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -105,6 +106,7 @@ func TestPG_MintDoesNotForkTheAuditChainAtRepeatableRead(t *testing.T) {
 
 	runID := uuid.New()
 	seedRun(ctx, t, pool, runID)
+	ctx = approvaltest.RaiseCtx(ctx, t, pool, runID)
 	scope := pgGithubScope(t)
 	spec := types.GrantSpec{Kind: types.GrantGitHubToken, Scope: scope, RequiresApproval: true, TTLSeconds: 600}
 	grantID := pgSeedGrant(ctx, t, pool, runID, spec)

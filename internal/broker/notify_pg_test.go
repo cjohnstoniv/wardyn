@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cjohnstoniv/wardyn/internal/notify"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -53,6 +54,7 @@ func TestPG_EnsureApproval_EnqueuesOutboxInTheApprovalsStatement(t *testing.T) {
 	activateNotify(t)
 	runID := uuid.New()
 	seedRun(ctx, t, pool, runID)
+	ctx = approvaltest.RaiseCtx(ctx, t, pool, runID)
 	grantID, spec := gatedGrant(ctx, t, pool, runID)
 	b := New(NewPgxStore(pool), nil, &fakeAudit{}, nil, nil)
 
@@ -108,6 +110,7 @@ func TestPG_EnsureApproval_RunBudgetSuppressesThe26thRaise(t *testing.T) {
 	activateNotify(t)
 	runID := uuid.New()
 	seedRun(ctx, t, pool, runID)
+	ctx = approvaltest.RaiseCtx(ctx, t, pool, runID)
 	b := New(NewPgxStore(pool), nil, &fakeAudit{}, nil, nil)
 
 	raise := func() uuid.UUID {
@@ -163,6 +166,7 @@ func TestPG_EnsureApproval_RunBudgetAdmitsAPlanOnlyIfItFits(t *testing.T) {
 	t.Cleanup(func() { notify.SetActive(nil, nil) })
 	runID := uuid.New()
 	seedRun(ctx, t, pool, runID)
+	ctx = approvaltest.RaiseCtx(ctx, t, pool, runID)
 	b := New(NewPgxStore(pool), nil, &fakeAudit{}, nil, nil)
 	raise := func() uuid.UUID {
 		grantID, spec := gatedGrant(ctx, t, pool, runID)
@@ -195,6 +199,7 @@ func TestPG_EnsureApproval_NotifyOffWritesNoRows(t *testing.T) {
 	notify.SetActive(nil, nil)
 	runID := uuid.New()
 	seedRun(ctx, t, pool, runID)
+	ctx = approvaltest.RaiseCtx(ctx, t, pool, runID)
 	grantID, spec := gatedGrant(ctx, t, pool, runID)
 	b := New(NewPgxStore(pool), nil, &fakeAudit{}, nil, nil)
 	if _, err := b.ensureApproval(ctx, grantID, runID, spec); err != nil {
@@ -227,7 +232,9 @@ func TestPG_EnsureApproval_RoutesByTheRunsLeafProfileAndEnqueuesEveryTier(t *tes
 
 	profiled, plain := uuid.New(), uuid.New()
 	seedRun(ctx, t, pool, profiled)
+	ctx = approvaltest.RaiseCtx(ctx, t, pool, profiled)
 	seedRun(ctx, t, pool, plain)
+	ctx = approvaltest.RaiseCtx(ctx, t, pool, plain)
 	if _, err := pool.Exec(ctx, `INSERT INTO governance_units (id, name, ceiling) VALUES ($1, $2, '{}')`, profileID, "routed-"+profileID.String()); err != nil {
 		t.Fatal(err)
 	}
@@ -311,6 +318,7 @@ func TestPG_EnsureApproval_ConcurrentDistinctRaisesStayWithinTheRunBudget(t *tes
 	t.Cleanup(func() { notify.SetActive(nil, nil) })
 	runID := uuid.New()
 	seedRun(ctx, t, pool, runID)
+	ctx = approvaltest.RaiseCtx(ctx, t, pool, runID)
 	b := New(NewPgxStore(pool), nil, &fakeAudit{}, nil, nil)
 	raise := func() (types.ApprovalRequest, error) {
 		grantID, spec := gatedGrant(ctx, t, pool, runID)

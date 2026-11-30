@@ -19,6 +19,7 @@ import (
 	secretstorepg "github.com/cjohnstoniv/wardyn/internal/secretstore/pg"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore/subjectkey/subjectkeytest"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -61,7 +62,7 @@ func (f *sealFixture) pauseRevokedRows(t *testing.T) map[string][3]any {
 // nothing; a jti minted after it waits for the next stopped pause.
 func TestPG_RevokeEpoch_ScopedToPlacementEpoch(t *testing.T) {
 	f := newSealFixture(t, true)
-	ctx := t.Context()
+	ctx := approvaltest.RaiseCtx(t.Context(), t, f.pool, f.runID)
 	var before []string
 	for range 2 {
 		got, err := f.b.MintForGrant(ctx, callerFor(f.runID), f.grantID)
@@ -120,7 +121,7 @@ func TestPG_RevokeEpoch_ScopedToPlacementEpoch(t *testing.T) {
 func TestPG_RevokeEpoch_GitHubTargetRevoke(t *testing.T) {
 	logs := captureLog(t)
 	f := newSealFixture(t, true)
-	ctx := t.Context()
+	ctx := approvaltest.RaiseCtx(t.Context(), t, f.pool, f.runID)
 	hold := newGHServer(t, func(string, int) int { return 0 }) // every call hangs
 	b := f.workerBroker(t, hold)
 	live, err := f.b.MintForGrant(ctx, callerFor(f.runID), f.grantID)
@@ -239,7 +240,7 @@ func (s *epochHookStore) MarkEpochRevoked(ctx context.Context, runID uuid.UUID, 
 // revoked row and the count: never queued, and the worker gets nothing.
 func TestPG_RevokeEpoch_ExpiresBeforeQueue(t *testing.T) {
 	f := newSealFixture(t, true)
-	ctx := store.WithAuditReplay(t.Context())
+	ctx := approvaltest.RaiseCtx(store.WithAuditReplay(t.Context()), t, f.pool, f.runID)
 	live, err := f.b.MintForGrant(ctx, callerFor(f.runID), f.grantID)
 	if err != nil {
 		t.Fatal(err)
@@ -270,7 +271,7 @@ func TestPG_RevokeEpoch_ExpiresBeforeQueue(t *testing.T) {
 // queued on the retry, with the one audit row its first pass wrote: same id, same payload.
 func TestPG_RevokeEpoch_RetryAfterWorkerKeepsQueued(t *testing.T) {
 	f := newSealFixture(t, true)
-	ctx := store.WithAuditReplay(t.Context())
+	ctx := approvaltest.RaiseCtx(store.WithAuditReplay(t.Context()), t, f.pool, f.runID)
 	live, err := f.b.MintForGrant(ctx, callerFor(f.runID), f.grantID)
 	if err != nil {
 		t.Fatal(err)
@@ -389,7 +390,7 @@ func (l *epochMintLab) grant(t *testing.T, kind types.GrantKind, scope any, appr
 // listing reads, with its kind; that pause revokes each once, and the listing is then empty.
 func TestPG_EpochSet_CoversEveryMintPath(t *testing.T) {
 	l := newEpochMintLab(t)
-	ctx := store.WithAuditReplay(t.Context())
+	ctx := approvaltest.RaiseCtx(store.WithAuditReplay(t.Context()), t, l.pool, l.runID)
 	gh := map[string]any{"repos": []string{"acme/widgets"}, "permissions": map[string]string{"contents": "read"}}
 	grants := map[string]uuid.UUID{
 		"github_token":          l.grant(t, types.GrantGitHubToken, gh, false, false),
@@ -431,7 +432,7 @@ func TestPG_EpochSet_CoversEveryMintPath(t *testing.T) {
 // leaves the mint asking a person again, with a fresh PENDING approval.
 func TestPG_EndRunCredentialLeases_ReapprovalAskedAtNextMint(t *testing.T) {
 	l := newEpochMintLab(t)
-	ctx := t.Context()
+	ctx := approvaltest.RaiseCtx(t.Context(), t, l.pool, l.runID)
 	id := l.grant(t, types.GrantGitPAT, map[string]string{"host": "git.example.test", "secret_name": l.secret}, true, true)
 	if _, err := l.b.MintForGrant(ctx, callerFor(l.runID), id); err != nil {
 		t.Fatalf("mint on the lease = %v", err)
