@@ -221,13 +221,18 @@ print(sum(1 for e in json.load(sys.stdin) if ${pred}))
 # wait_policy_enforced RUN_ID: a run goes RUNNING before its proxy's report confirms the start, and an
 # approval cannot be raised until it does. Wait up to 30 s for the run.policy.enforced audit row.
 wait_policy_enforced() {
-  local rid="$1" start now left n
+  local rid="$1" start now left n out code
   start="$(date +%s)"
   while :; do
     now="$(date +%s)"; left=$((30 - (now - start)))
     [[ "${left}" -le 0 ]] && break
-    n="$(hc --max-time "${left}" -H "${ADMIN_HDR}" "${WARDYN_URL}/api/v1/audit?run_id=${rid}&action=run.policy.enforced&limit=1" \
-      | python3 -c 'import sys,json;print(len(json.load(sys.stdin)))' 2>/dev/null || echo 0)"
+    out="$(hc --max-time "${left}" -H "${ADMIN_HDR}" "${WARDYN_URL}/api/v1/audit?run_id=${rid}&action=run.policy.enforced&limit=1" -w '\n%{http_code}' 2>/dev/null || true)"
+    code="${out##*$'\n'}"
+    n=0
+    if [[ "${code}" == "200" ]]; then
+      n="$(printf '%s' "${out%$'\n'*}" \
+      | python3 -c 'import sys,json;d=json.load(sys.stdin);print(sum(1 for e in d if isinstance(e,dict) and e.get("action")=="run.policy.enforced") if isinstance(d,list) else 0)' 2>/dev/null || echo 0)"
+    fi
     [[ "${n}" -ge 1 ]] && return 0
     now="$(date +%s)"; left=$((30 - (now - start)))
     [[ "${left}" -le 0 ]] && break
