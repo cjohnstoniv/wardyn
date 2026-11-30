@@ -185,6 +185,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same as soon as the
   migration has run. Until then the `/governance/list-sources` routes fail, `GET /governance` answers 500, a warning is
   logged each minute, and the `wardyn_egress_list_sources_failing` gauge is absent.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0453_drive_runner_places` grants `SELECT, INSERT, DELETE` on `drive_runner_places` to every role that was granted `UPDATE` on the runners table, other than that table's owner. If the app role is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same on the table as soon as the migration has run.
 
 ### Known issues
 

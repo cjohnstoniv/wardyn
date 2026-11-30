@@ -210,6 +210,9 @@ func (s PG) UpsertUserDrive(ctx context.Context, d types.UserDrive, refuseIfAllo
 	if err := refuseEditOfPortalDrive(ctx, tx, d); err != nil {
 		return types.UserDrive{}, err
 	}
+	if err := refuseEditOfKeptDrive(ctx, tx, d); err != nil {
+		return types.UserDrive{}, err
+	}
 	out, err := s.upsertUserDriveOn(ctx, tx, d, refuseIfAllocated)
 	if err != nil {
 		return types.UserDrive{}, err
