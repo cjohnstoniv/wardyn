@@ -41,6 +41,7 @@ var uiSpecSites = map[string]uiSpecSite{
 	"boundaryReplayRefusal":       {exempt: "a BoundarySpec has no ui_apps field"},
 	"handleBoundaryDryRun":        {exempt: "a BoundarySpec has no ui_apps field"},
 	"checkBoundaryWrite":          {exempt: "a BoundarySpec has no ui_apps field"},
+	"materializeBoundary":         {exempt: "a BoundarySpec has no ui_apps field"},
 	"handleSynthesizeProfile":     {exempt: "answers the caller and stores nothing"},
 	"handleGradePolicy":           {exempt: "answers the caller and stores nothing"},
 }

@@ -4,7 +4,7 @@
 
 - A list source keeps one unit's or the boundary's `allowed_domains` or `denied_domains` from a file you already maintain, and refreshes it on an interval.
 - A field a source keeps is read-only everywhere else. Units below it still narrow it as before.
-- The routes are under `/api/v1/governance/list-sources` ([docs/sdk.md](../sdk.md)); the audit rows are the `governance.list_source.*` actions in [docs/AUDIT-ACTIONS.md](../AUDIT-ACTIONS.md).
+- The routes are under `/api/v1/governance/list-sources` ([docs/sdk.md](../sdk.md)); the audit rows are the `governance.list_source.*` and `governance.list_source_credential.*` actions in [docs/AUDIT-ACTIONS.md](../AUDIT-ACTIONS.md).
 
 ## The file
 
