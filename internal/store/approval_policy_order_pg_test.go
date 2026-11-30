@@ -60,6 +60,21 @@ func apAwaitBlocked(t *testing.T, ctx context.Context, tx pgx.Tx, done <-chan st
 	}
 }
 
+// apProbeApprovalUnlocked proves that a decision queued behind tx's subject lock is queued at its own subject lock,
+// not inside the fence. The fence also locks the subject, but only once the decision's UPDATE already holds the
+// approval row. So while the decision waits, tx locks that row with NOWAIT: success means the waiting decision does
+// not hold it yet, so it took the subject lock first. A decision that skipped its own subject lock would wait in
+// the fence holding the row, and the probe would fail with 55P03. Call it after apAwaitBlocked and before tx
+// releases the subject.
+func apProbeApprovalUnlocked(t *testing.T, ctx context.Context, tx pgx.Tx, id uuid.UUID, what string) {
+	t.Helper()
+	var one int
+	if err := tx.QueryRow(ctx, `SELECT 1 FROM approvals WHERE id = $1 FOR UPDATE NOWAIT`, id).Scan(&one); err != nil {
+		t.Fatalf("%s already holds the approval row while it waits on the subject (%s): %v; want it queued at the subject lock first",
+			what, apSQLState(err), err)
+	}
+}
+
 // apHoldDecide opens a transaction that decides approval id as DecideApproval does, and leaves it open: the
 // subject's share lock (lockSQL, with $1 the run), then the UPDATE, which the fence passes on a current row.
 func apHoldDecide(t *testing.T, ctx context.Context, pool *pgxpool.Pool, lockSQL string, runID, id uuid.UUID) pgx.Tx {
@@ -97,7 +112,8 @@ func apMCPRestartingRow(t *testing.T, ctx context.Context, pool *pgxpool.Pool) (
 }
 
 // TestPG_ApprovalDecideWaitsForARunAdvance: an advance holds the run row FOR UPDATE; a decision of a (1, d1) row
-// waits for it, then reads the committed generation 2 and is refused, the row closed.
+// waits for it at its own subject lock, not inside the fence, then reads the committed generation 2 and is refused,
+// the row closed.
 func TestPG_ApprovalDecideWaitsForARunAdvance(t *testing.T) {
 	pool := runsPGPool(t)
 	ctx := context.Background()
@@ -124,6 +140,7 @@ func TestPG_ApprovalDecideWaitsForARunAdvance(t *testing.T) {
 		got, derr = pg.DecideApproval(ctx, row.ID, apApprove)
 	}()
 	apAwaitBlocked(t, ctx, tx, done, "the decision")
+	apProbeApprovalUnlocked(t, ctx, tx, row.ID, "the decision")
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the advance: %v", err)
 	}
@@ -164,7 +181,8 @@ func TestPG_ApprovalAdvanceWaitsForADecide(t *testing.T) {
 }
 
 // TestPG_ApprovalDecideWaitsForAnMCPDigestWrite: RecordMCPSandboxCreated's UPDATE, held with a new digest m2, makes
-// a decision of a (0, m1, srvA) row wait; the decision then refuses with the sandbox's m2 and key.
+// a decision of a (0, m1, srvA) row wait at its own subject lock, not inside the fence; the decision then refuses
+// with the sandbox's m2 and key.
 func TestPG_ApprovalDecideWaitsForAnMCPDigestWrite(t *testing.T) {
 	pool := runsPGPool(t)
 	ctx := context.Background()
@@ -188,6 +206,7 @@ func TestPG_ApprovalDecideWaitsForAnMCPDigestWrite(t *testing.T) {
 		got, derr = pg.DecideApproval(ctx, row.ID, apDeny)
 	}()
 	apAwaitBlocked(t, ctx, tx, done, "the decision")
+	apProbeApprovalUnlocked(t, ctx, tx, row.ID, "the decision")
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the digest write: %v", err)
 	}
