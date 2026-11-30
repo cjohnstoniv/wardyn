@@ -114,6 +114,7 @@ do_kind() {
     if scen leftover-late; then n=$(($(cat "${D}/getn" 2>/dev/null || echo 0) + 1)); echo "${n}" >"${D}/getn"; if ((n >= 2)); then echo "${FAKE_NAME}"; exit 0; fi; fi
     if scen kind-get-error; then echo "kind: cannot reach docker" >&2; exit 1; fi
     if scen kind-has-name; then echo "${FAKE_NAME}"; else echo "No kind clusters found." >&2; fi ;;
+  delete) if scen delete-detached; then daemon_job; echo "kind: client lost" >&2; exit 1; fi ;; # its container lives on
   create) if scen kind-create-fails; then echo "kind: node did not become ready" >&2; exit 1; fi
     for a in "$@"; do [[ "${prev-}" != --config ]] || cp "${a}" "${D}/kind.yaml.seen"; prev="${a}"; done
     if scen kind-create-hang; then daemon_job; cp "${cidf}" "${D}/marker.cid"; : >"${D}/marker"; sleep 30; fi
@@ -172,7 +173,11 @@ docker)
   info) case "$*" in *Name*) if scen daemon-elsewhere; then echo other-vm; else uname -n; fi ;; *) echo '[[driver-type io.containerd.snapshotter.v1]]' ;; esac ;;
   version) if scen sock-gone && compgen -G "${D}/job.*" >/dev/null; then echo "Cannot connect to the Docker daemon at unix:///run/wardyn-docker.sock" >&2; exit 1; fi; echo 27.0.0 ;;
   ps) case " $* " in
-      *" --no-trunc "*) n=$(($(cat "${D}/psq" 2>/dev/null || echo 0) + 1)); echo "${n}" >"${D}/psq"; ids ;;
+      *" --no-trunc "*) # ps-stall: once a stop failure is recorded, teardown's first ps stalls, after saving what RESULT and unstopped.cids hold
+        if scen ps-stall && compgen -G "${TMPDIR}/wardyn-sandbox-qual.*/unstopped.cids" >/dev/null; then
+          cp "${QUAL_EVIDENCE_DIR}/RESULT" "${D}/result.at-ps"; cp "${TMPDIR}"/wardyn-sandbox-qual.*/unstopped.cids "${D}/unstopped.at-ps"; exec sleep 30
+        fi
+        n=$(($(cat "${D}/psq" 2>/dev/null || echo 0) + 1)); echo "${n}" >"${D}/psq"; ids ;;
       *) ;; # the leftover check and the check after kind delete: no container
       esac ;;
   port) echo 127.0.0.1:34567 ;;
@@ -305,7 +310,7 @@ for t in docker kubectl make go curl sha512sum sha256sum kind helm jq; do ln -s 
 TPL="${T}/tpl"
 mkdir -p "${TPL}/scripts/lib" "${TPL}/.github/workflows"
 cp "${ROOT}/scripts/kind-agent-sandbox-qual.sh" "${TPL}/scripts/"
-cp "${ROOT}/scripts/lib/common.sh" "${TPL}/scripts/lib/"
+cp "${ROOT}/scripts/lib/common.sh" "${ROOT}/scripts/lib/kind-qual-stop.sh" "${TPL}/scripts/lib/"
 cp "${ROOT}/.github/workflows/nightly.yml" "${TPL}/.github/workflows/"
 anchor='      - name: Controller log and runs-namespace events (on failure)'
 [[ "$(grep -cxF "${anchor}" "${ROOT}/.github/workflows/ci.yml")" == 1 ]] || fail "ci.yml has not exactly one '${anchor}' step to put the stand-in move step before"
@@ -817,7 +822,7 @@ vols_are "(hg) move and kata" go ' -json ' kind "${G_}" "${R_}" "${T_}" "${S_}"
 # the module download is on the default bridge; the kind network is the cluster's
 [[ -z "$(awk -F'\t' '$1 == "go" && $2 ~ /^(go install|go build|go test .* -run \^\$ )/ && $18 != "NET=bridge"' "${c}/log")" ]] || fail "(hg): a build is not on the default bridge"
 # the script's own text: no go command of the host (the continuation lines of a go_cmd call are its arguments)
-code="$(grep -vE '^[[:space:]]*#' "${ROOT}/scripts/kind-agent-sandbox-qual.sh" | sed -E 's/[[:space:]]#[[:space:]].*$//' | awk 'prev ~ /\\$/ { prev = $0; next } { print; prev = $0 }')"
+code="$(grep -hvE '^[[:space:]]*#' "${ROOT}/scripts/kind-agent-sandbox-qual.sh" "${ROOT}/scripts/lib/kind-qual-stop.sh" | sed -E 's/[[:space:]]#[[:space:]].*$//' | awk 'prev ~ /\\$/ { prev = $0; next } { print; prev = $0 }')"
 [[ "$(grep -cE '(^|[;&|(]|\$\()[[:space:]]*(go|make)[[:space:]]' <<<"${code}")" == 0 ]] || fail "(hg) the script runs go or make bare: $(grep -E '(^|[;&|(]|\$\()[[:space:]]*(go|make)[[:space:]]' <<<"${code}" | head -n1)"
 [[ "$(grep -cE 'for need in .*\b(go|make|helm|kind|jq)\b' <<<"${code}")" == 0 ]] || fail "(hg) the host PATH loop still names go, make, helm, kind or jq"
 passed hg "every go command runs in the pinned go image with exactly its mounts; the host go is never called; the PATH loop no longer names go"
@@ -921,7 +926,7 @@ same "valid stream" "" $'{"a":1}\n{"b":2}\n' j_valid
 same "empty is valid" "" "" j_valid
 [[ -z "$(printf '{"a":' | j_valid 2>/dev/null && echo accepted)" ]] || fail "(hf) an unterminated value was accepted"
 [[ -z "$(printf '{"a":1} x' | j_valid 2>/dev/null && echo accepted)" ]] || fail "(hf) trailing text was accepted"
-code="$(grep -vE '^[[:space:]]*#' "${ROOT}/scripts/kind-agent-sandbox-qual.sh" | sed -E 's/[[:space:]]#[[:space:]].*$//')"
+code="$(grep -hvE '^[[:space:]]*#' "${ROOT}/scripts/kind-agent-sandbox-qual.sh" "${ROOT}/scripts/lib/kind-qual-stop.sh" | sed -E 's/[[:space:]]#[[:space:]].*$//')"
 [[ "$(grep -cw jq <<<"${code}")" == 0 ]] || fail "(hf) the script still names jq"
 [[ "$(grep -cE '(^|[;&|(]|\$\()[[:space:]]*(kind|helm)[[:space:]]' <<<"${code}")" == 0 ]] || fail "(hf) the script runs kind or helm bare: $(grep -E '(^|[;&|(]|\$\()[[:space:]]*(kind|helm)[[:space:]]' <<<"${code}" | head -n1)"
 passed hf "each jq program replaced by its python form gives the recorded jq output, newlines included; no jq, bare kind or bare helm is left"

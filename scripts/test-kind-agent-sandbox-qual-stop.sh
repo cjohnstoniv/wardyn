@@ -2,7 +2,7 @@
 # Copyright 2025 The Wardyn Authors
 # SPDX-License-Identifier: Apache-2.0
 #
-# The cases of test-kind-agent-sandbox-qual.sh about stopping a runner container on the daemon (o, o2, o3, oa, ob, oc, od, oe). It is sourced by that test, which supplies the fakes (a "daemon" job per container that outlives its killed client,
+# The cases of test-kind-agent-sandbox-qual.sh about stopping a runner container on the daemon (o, o2, o3, oa-oe, oh, oi, ol). It is sourced by that test, which supplies the fakes (a "daemon" job per container that outlives its killed client,
 # docker kill and docker inspect), run_case, want_rc, want_result, passed and fail. It does nothing by itself.
 [[ "${BASH_SOURCE[0]}" != "$0" ]] || { echo "test-kind-agent-sandbox-qual-stop.sh is sourced by test-kind-agent-sandbox-qual.sh" >&2; exit 2; }
 
@@ -115,3 +115,43 @@ for sc in "" old-notfound; do
   [[ -s "${c}/killed" ]] || fail "(oe ${sc:-measured}): the leftover container was never docker-killed (no stop ran)"
 done
 passed oe "a gone container's not-found line, as docker 29.6.1 prints it and in the older form, is confirmed absent"
+
+# (oh) the failure is recorded before teardown's daemon calls: the container cannot be shown stopped, then teardown's first docker
+# ps stalls. The fake saves RESULT and unstopped.cids as the ps starts; the run ends within both budgets, the state path printed.
+started=${SECONDS}
+EXTRA=(QUAL_STOP_WAIT=2 QUAL_TEARDOWN_WAIT=4)
+run_case oh "mem-drop daemon-job kill-fails ps-stall"
+((SECONDS - started < 25)) || fail "(oh): the run took $((SECONDS - started)) s: a stalled docker ps outlasted the teardown budget"
+unconfirmed "(oh)"
+grep -qF "FAIL the runner containers ${JOBCID} could not be shown stopped" "${c}/result.at-ps" 2>/dev/null || fail "(oh): RESULT did not hold the FAIL line when the ps stalled: $(cat "${c}/result.at-ps" 2>/dev/null)"
+grep -qxF "${JOBCID}" "${c}/unstopped.at-ps" || fail "(oh): unstopped.cids did not hold the id when the ps stalled"
+grep -q "teardown stopped: .*state is kept at ${c}/tmp/wardyn-sandbox-qual\." "${c}/err" || fail "(oh): no teardown-stopped line with the state path: $(tail -n4 "${c}/err")"
+[[ -z "$(awk -F'\t' '$1 == "kind" && $2 ~ /^delete/' "${c}/log")" ]] || fail "(oh): kind delete ran after the ps stalled"
+passed oh "a stalled teardown docker ps: the FAIL, the id and the bundle were written first; the run ends inside the budgets, state path printed"
+
+# (oi) the daemon known unresponsive (inspect hung): teardown does not call it at all
+started=${SECONDS}
+EXTRA=(QUAL_STOP_WAIT=3 QUAL_TEARDOWN_WAIT=4)
+run_case oi "mem-drop daemon-job insp-hang ps-stall"
+((SECONDS - started < 25)) || fail "(oi): the run took $((SECONDS - started)) s"
+unconfirmed "(oi)"
+[[ ! -e "${c}/result.at-ps" ]] || fail "(oi): teardown called docker ps although the daemon had just timed out"
+grep -q "teardown stopped: .*state is kept at ${c}/tmp/wardyn-sandbox-qual\." "${c}/err" || fail "(oi): no teardown-stopped line with the state path"
+passed oi "an unresponsive daemon: teardown is skipped, the failure and the state path are reported"
+
+# (ol) teardown makes a second unconfirmed container (kind delete's client is lost, its container lives): its id is appended to
+# unstopped.cids and RESULT; the first failure text and the first id stay
+EXTRA=(QUAL_STOP_WAIT=2 QUAL_TEARDOWN_WAIT=20)
+run_case ol "mem-drop daemon-job kill-fails delete-detached"
+want_rc 1 "(ol)"
+jf=("${c}"/job.*); [[ ${#jf[@]} == 2 ]] || fail "(ol): the fake daemon holds ${#jf[@]} jobs, not 2"
+for f in "${jf[@]}"; do kill "$(cat "${f}")" 2>/dev/null; done
+res="$(cat "${c}/evidence/RESULT")"
+re='^FAIL the runner containers ([^ ]+) could not be shown stopped \(RESULT was: ABORTED-MEMORY\); also not shown stopped: ([^ ]+)$'
+[[ "${res}" =~ ${re} ]] || fail "(ol): RESULT is not the first failure with the second appended: ${res}"
+id1="${BASH_REMATCH[1]}" id2="${BASH_REMATCH[2]}"
+[[ "${id1}" != "${id2}" && -s "${c}/job.${id1}" && -s "${c}/job.${id2}" ]] || fail "(ol): RESULT's ids are not the two jobs': ${res}"
+SD=("${c}"/tmp/wardyn-sandbox-qual.*)
+[[ "$(sort "${SD[0]}/unstopped.cids")" == "$(printf '%s\n' "${id1}" "${id2}" | sort)" ]] || fail "(ol): unstopped.cids does not hold both: $(cat "${SD[0]}/unstopped.cids")"
+grep -qF "${id1}" "${c}/evidence/stderr.txt" && grep -qF "${id2}" "${c}/evidence/stderr.txt" || fail "(ol): the bundle's error log does not name both"
+passed ol "a second unconfirmed container made by teardown is appended to unstopped.cids and RESULT; the first failure text stays"

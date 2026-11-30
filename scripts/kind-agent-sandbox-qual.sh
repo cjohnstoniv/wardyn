@@ -28,13 +28,16 @@
 # Inputs, all optional: QUAL_MIN_AVAILABLE_GB (15), QUAL_MAX_LOAD1 (100), QUAL_ABORT_AVAILABLE_GB (6),
 # QUAL_EVIDENCE_DIR (local/evidence/agent-sandbox-qual/<sha>-<UTC stamp>). Test knobs: QUAL_MEMINFO,
 # QUAL_LOADAVG, QUAL_DEVICES, QUAL_SOCK_STAT (the file whose group --group-add reads), QUAL_POLL_SECS, QUAL_POD_WAIT,
-# QUAL_WATCH_SECS.
+# QUAL_WATCH_SECS. The stop and teardown budgets (scripts/lib/kind-qual-stop.sh): QUAL_STOP_WAIT (30 s),
+# QUAL_TEARDOWN_WAIT (120 s), QUAL_KILL_DOCKER_WAIT (10 s).
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT}"
 # shellcheck source=scripts/lib/common.sh
 . "${ROOT}/scripts/lib/common.sh"
+# shellcheck source=scripts/lib/kind-qual-stop.sh
+. "${ROOT}/scripts/lib/kind-qual-stop.sh"
 
 # abort_if: once the watchdog has seen memory below the floor, no later step starts.
 abort_if() {
@@ -105,89 +108,21 @@ kill_tracked() {
   [[ ! -s "${STATE}/run.cid" ]] || timeout --kill-after=2 "${QUAL_KILL_DOCKER_WAIT:-10}" docker kill "$(cat "${STATE}/run.cid")" >/dev/null 2>&1 || true
   return 0
 }
-# runner_stop: the step's container is stopped on the daemon, whatever became of its docker client and process group (`tracked`
-# forgets the group when the client exits). One wall-clock deadline, QUAL_STOP_WAIT s (30), covers every docker call, each under
-# `timeout`. docker kill, repeated, until `docker inspect` gives evidence, and only then is the recorded id dropped:
-#   stopped: inspect exits 0 and its stdout is exactly `false`;
-#   absent:  `docker version` answered in the same pass, inspect exited non-zero, and its stderr is the daemon's own one-line
-#            not-found message for THIS id (a socket or dial error is not one). Measured on docker client and server 29.6.1:
-#            `error: no such object: <id>` (lowercase, rc 1, nothing on stdout); older forms are accepted too.
-# Otherwise run.cid stays, the id is appended to unstopped.cids, and runner_stop returns 1.
-RUNNER_UNSTOPPED="" IN_EXIT=0 STOP_DEADLINE=0
-stop_call() { local rem=$((STOP_DEADLINE - SECONDS)); ((rem >= 1)) || rem=1; timeout --kill-after=2 "${rem}" "$@"; }
-runner_stop() {
-  local cid why="" out err ver rc m wait_s="${QUAL_STOP_WAIT:-30}"
-  [[ -s "${STATE}/run.cid" ]] || return 0
-  cid="$(cat "${STATE}/run.cid")"; STOP_DEADLINE=$((SECONDS + wait_s))
-  while :; do
-    stop_call docker kill "${cid}" >/dev/null 2>&1 || true
-    stop_call docker inspect -f '{{.State.Running}}' "${cid}" >"${STATE}/stop.out" 2>"${STATE}/stop.err"; rc=$?
-    out="$(cat "${STATE}/stop.out")"; err="$(cat "${STATE}/stop.err")" # $(...) drops one trailing newline
-    if ((rc == 0)); then
-      if [[ "${out}" == false ]]; then rm -f "${STATE}/run.cid"; return 0; fi
-      why="inspect said '${out:0:80}' (rc 0)"
-    else
-      ver="$(stop_call docker version --format '{{.Server.Version}}' 2>/dev/null)"
-      for m in object container; do # the not-found message of this id, exactly
-        [[ -n "${ver}" && ( "${err}" == "error: no such object: ${cid}" || "${err}" == "Error: No such ${m}: ${cid}" || "${err}" == "Error response from daemon: No such ${m}: ${cid}" ) ]] \
-          && { rm -f "${STATE}/run.cid"; return 0; }
-      done
-      why="inspect rc ${rc}: ${err:0:160}; daemon version '${ver}'"
-    fi
-    ((SECONDS < STOP_DEADLINE)) || break; sleep 1
-  done
-  RUNNER_UNSTOPPED="${cid}"; grep -qxF -- "${cid}" "${STATE}/unstopped.cids" 2>/dev/null || echo "${cid}" >>"${STATE}/unstopped.cids"
-  echo "qual: the runner container ${cid} could not be shown stopped within ${wait_s} s (${why})" >&2
-  return 1
-}
-# fresh_cid: before a step writes a new run.cid (docker run --cidfile refuses an existing file), the last container is settled. An
-# id is never dropped unproven: a step refuses; on exit the id is already in unstopped.cids, so run.cid is released.
-fresh_cid() {
-  [[ -s "${STATE}/run.cid" ]] || { rm -f "${STATE}/run.cid"; return 0; }
-  runner_stop && return 0
-  [[ "${IN_EXIT}" != 1 ]] || { rm -f "${STATE}/run.cid"; return 0; }
-  return 1
-}
-teardown() {
-  local now
-  # -a: a stopped or OOM-killed node still carries the label and is still removed.
-  now="$(docker ps -aq --no-trunc --filter "label=io.x-k8s.kind.cluster=${NAME}" | sort)" || { echo "qual: teardown: docker ps failed; deleting nothing" >&2; return 1; }
-  # A create that did not finish: step 4 saw no container with this label, so what carries it now is this run's.
-  [[ "${ledger_pending}" != 1 ]] || LEDGER_IDS="${now}"
-  if [[ "${now}" != "${LEDGER_IDS}" ]]; then
-    printf 'qual: teardown REFUSED: the containers now labelled for %s are [%s], the ledger has [%s]; deleting nothing\n' \
-      "${NAME}" "$(tr '\n' ' ' <<<"${now}")" "$(tr '\n' ' ' <<<"${LEDGER_IDS}")" >&2
-    # Deleting is left to the operator once the two lists are reconciled: nothing here selects containers by label.
-    printf 'qual: to inspect them: docker -H unix://%s inspect %s\n' "${DOCKER_SOCK}" "$(tr '\n' ' ' <<<"${now}"$'\n'"${LEDGER_IDS}" | tr -s ' ' '\n' | sort -u | tr '\n' ' ')" >&2
-    printf 'qual: delete nothing until their identities match what this run made\n' >&2
-    return 1
-  fi
-  kind_run delete cluster --name "${NAME}" --kubeconfig "${ADMIN_KC}" || return 1
-  if [[ -n "$(docker ps -aq --filter "label=io.x-k8s.kind.cluster=${NAME}")" ]]; then
-    echo "qual: teardown: a container labelled for ${NAME} remains after kind delete" >&2
-    return 1
-  fi
-  return 0
-}
 on_exit() {
-  local rc=$? ids keep=0
+  local rc=$? keep=0
   trap - EXIT INT TERM HUP; IN_EXIT=1
   [[ -z "${WATCH_PID}" ]] || kill "${WATCH_PID}" 2>/dev/null
   kill_tracked
   # Independent of the process group and of the watchdog: the last container is stopped, and seen stopped, before teardown. One
-  # not shown stopped is already in unstopped.cids, so run.cid is released and teardown's kind runs cannot overwrite the record.
+  # not shown stopped is already in unstopped.cids, so run.cid is released. The failure is recorded (RESULT, the bundle, stderr)
+  # before any other daemon call, since teardown's calls may stall; a later unconfirmed id is appended to it, never replacing it.
   runner_stop || rm -f "${STATE}/run.cid"
+  if [[ -s "${STATE}/unstopped.cids" ]]; then keep=1; [[ "${rc}" != 0 ]] || rc=1; report_unstopped; fi
   if [[ "${created}" == 1 ]]; then teardown || { keep=1; [[ "${rc}" != 0 ]] || rc=1; }; fi
   runner_stop || rm -f "${STATE}/run.cid" # the client of teardown's own kind call, if it did not exit 0
-  # Any container that was ever left unconfirmed makes the run a failure, whatever RESULT said, and keeps the state.
-  if [[ -s "${STATE}/unstopped.cids" ]]; then
-    keep=1; [[ "${rc}" != 0 ]] || rc=1
-    ids="$(sort -u "${STATE}/unstopped.cids" | tr '\n' ' ')"
-    printf 'qual: runner containers not shown stopped: %s\nqual: to inspect them: docker -H unix://%s inspect %s\n' "${ids}" "${DOCKER_SOCK}" "${ids}" | tee -a "${ERRLOG:-/dev/null}" >&2
-    [[ ! -d "${BUNDLE:-}" ]] || printf 'FAIL the runner containers %scould not be shown stopped (RESULT was: %s)\n' "${ids}" "$(cat "${BUNDLE}/RESULT" 2>/dev/null)" >"${BUNDLE}/RESULT"
-  fi
-  # Only the three tags this run built, and only those.
-  if ((${#built_tags[@]})); then docker rmi "${built_tags[@]}" >/dev/null 2>&1 || true; fi
+  if [[ -s "${STATE}/unstopped.cids" ]]; then keep=1; [[ "${rc}" != 0 ]] || rc=1; report_unstopped; fi
+  # Only the three tags this run built, and only those; not while the daemon is known to be stalled.
+  if ((${#built_tags[@]})) && [[ "${DAEMON_DOWN}" != 1 && "${TD_STALLED}" != 1 ]]; then timeout --kill-after=2 30 docker rmi "${built_tags[@]}" >/dev/null 2>&1 || true; fi
   [[ "${keep}" == 1 || "${keep_state}" == 1 ]] || rm -rf "${STATE}"
   exit "${rc}"
 }
