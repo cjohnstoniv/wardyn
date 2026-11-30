@@ -132,7 +132,7 @@ func kjSpecOf(r *kjRig, id uuid.UUID) runner.SandboxSpec {
 // kjWantSpecMount fails unless spec mounts the claim on the kept runner in kdNS, in the namespace the sandbox runs in.
 func kjWantSpecMount(t *testing.T, r *kjRig, spec runner.SandboxSpec) {
 	t.Helper()
-	if len(spec.Drives) != 1 || spec.Drives[0].RunnerID == nil || *spec.Drives[0].RunnerID != r.rk || spec.Drives[0].Namespace != kdNS || spec.Namespace != kdNS {
+	if len(spec.Drives) != 1 || spec.Drives[0].RunnerID == nil || *spec.Drives[0].RunnerID != r.rk || spec.Drives[0].Namespace != kdNS || spec.Namespace != kdNS || spec.RunnerID != r.rk.String() {
 		t.Errorf("run %s mounts %+v in namespace %q, want the claim on the kept runner %s in %s", spec.RunID, spec.Drives, spec.Namespace, r.rk, kdNS)
 	}
 }
@@ -222,6 +222,9 @@ func TestKeptDrive_SwitchOffHoldsThePlace(t *testing.T) {
 	r.switchTo(false)
 	if w := r.del(); w.Code != http.StatusNoContent {
 		t.Errorf("DELETE place with the switch off = %d %s, want 204", w.Code, w.Body)
+	}
+	if w := r.admin(http.MethodGet, "/api/v1/drives/places", ""); w.Code != http.StatusOK || strings.Contains(w.Body.String(), r.drive.ID.String()) {
+		t.Errorf("GET /drives/places after the DELETE with the switch off = %d %s, want 200 without the drive %s", w.Code, w.Body, r.drive.ID)
 	}
 }
 

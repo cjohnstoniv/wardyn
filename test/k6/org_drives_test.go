@@ -760,6 +760,9 @@ func gkCaseSwitchOff(t *testing.T, o *orgEnv, g *gkCtx) {
 	if code != http.StatusUnprocessableEntity || refusal["reason"] != "drive_not_in_pool" {
 		t.Fatalf("POST /runs as the member with the kept drive and the switch off = %d %s, want 422 drive_not_in_pool", code, raw)
 	}
+	if msg, _ := refusal["error"].(string); !strings.Contains(msg, "drives kept on organisation runners are off") {
+		t.Fatalf("POST /runs refusal with the switch off = %q, want it to say drives kept on organisation runners are off", msg)
+	}
 	note(t, "switch off: PUT place 403 org_runner_drives_off, place still listed, the member's POST /runs %d %v", code, refusal["error"])
 }
 

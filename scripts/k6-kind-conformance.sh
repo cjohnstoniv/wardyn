@@ -734,6 +734,15 @@ EOF
       # org's pool free, and TestK6Org then runs, ending with the runner revoked.
       log "[$VERSION] drive cases (TestK6OrgDrives, against the org and the live runnerd)"
       suite org-drives '^TestK6OrgDrives$'
+      # A drive suite that skipped or never ran emits no rows, and its PASS would still read green: every row must be there.
+      if gk_drives_wanted; then
+        for c in drives-old-wardynd-fence drives-place-kept drives-member-run-reads-claim-read-only drives-place-unserved-namespace-refused drives-switch-off-refuses-run drives-runner-drives-off-refuses-place; do
+          if ! awk -F'\t' -v v="$VERSION" -v c="$c" '$1==v && $2==c{f=1} END{exit !f}' "$SUMMARY"; then
+            case_line "$c" FAIL "no row for this case: the drive suite did not run it (skipped or not invoked)"
+            rc=1
+          fi
+        done
+      fi
       if [ -n "$GK_OLD_STAGED" ] && ! gk_cleanup_old; then
         case_line drives-old-wardynd-cleanup FAIL "the older wardynd is still there or could not be removed (see the output above); TestK6Org did not run"
         rc=1

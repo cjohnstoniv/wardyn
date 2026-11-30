@@ -221,7 +221,7 @@
 - An administrator can keep a drive on this runner: a claim you create (`k8s_pvc_static`) in one of its runs namespaces. Runs that attach the drive then go to this runner, in that namespace, and nowhere else. runnerd never creates, lists or deletes a claim.
 - It is off by default in two places: `features.org_runner_drives.enabled` in the site config, and `drives.enabled` in this chart.
 
-1. Create the claim in the runs namespace under the name Wardyn derives. `POST /api/v1/drives/preview` prints a person's or a team folder's name, and a portal allocation's response gives its `object_name`. Use `ReadOnlyMany` or `ReadWriteMany` when runs on several nodes mount it.
+1. Create the claim in the runs namespace under the name Wardyn derives. `POST /api/v1/drives/preview` prints a person's or a team folder's name, and a portal allocation's response gives its `object_name`. Use `ReadOnlyMany` or `ReadWriteMany` for several nodes. On a control plane not on Kubernetes, keep the drive first (step 4); the preview answers 422 until it has a place.
 2. Set `drives.enabled=true` and run `helm upgrade`. Each runs-namespace Role gains `persistentvolumeclaims: get`, and runnerd's boot access review requires it.
 3. Add the runner to the pool with the namespace named, even when it is the runner's default: `wardyn runner pool add <pool> <runner> --runs-namespace <namespace>`. A membership that leaves the namespace out cannot hold a place.
 4. Keep the drive there (super admin). There is no CLI command for it yet:
