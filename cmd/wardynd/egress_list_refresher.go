@@ -59,7 +59,7 @@ func maskListCreds(ctx context.Context, srv egressListRefresher) {
 }
 
 // runListCredMasker runs the mask pass every interval until ctx ends; the first pass is startEgressListRefresher's.
-// A mask is held per process, so a version another replica staged is masked here by the next pass.
+// A mask is held per process, so a version another replica staged is masked here by the next pass that reads it.
 func runListCredMasker(ctx context.Context, srv egressListRefresher, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
