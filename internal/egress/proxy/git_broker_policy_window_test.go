@@ -5,6 +5,7 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -57,6 +58,12 @@ const (
 	windowOK      = `{"token":"tok-1","username":"x-access-token","expires_at":"2099-01-01T00:00:00Z"}`
 )
 
+func (u *windowUpstream) counts() (mints, polls int) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.mintCalls, u.pollCalls
+}
+
 func windowProxy(t *testing.T, up *windowUpstream) (*Proxy, uuid.UUID) {
 	t.Helper()
 	orig := gitApprovalPollInterval
@@ -82,8 +89,8 @@ func TestGitBrokerWindowThenApproval(t *testing.T) {
 	if err != nil || tok != "tok-1" {
 		t.Fatalf("tok=%q err=%v, want tok-1 and no error", tok, err)
 	}
-	if up.mintCalls != 4 || up.pollCalls != 1 {
-		t.Fatalf("mintCalls=%d pollCalls=%d, want 4 and 1", up.mintCalls, up.pollCalls)
+	if m, pl := up.counts(); m != 4 || pl != 1 {
+		t.Fatalf("mintCalls=%d pollCalls=%d, want 4 and 1", m, pl)
 	}
 }
 
@@ -96,14 +103,14 @@ func TestGitBrokerWindowUntilBudget(t *testing.T) {
 	defer cancel()
 	start := time.Now()
 	_, _, _, err := p.mintGitToken(ctx, grant)
-	if err == nil || !strings.Contains(err.Error(), "timed out") {
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("err=%v, want the timeout error", err)
 	}
 	if el := time.Since(start); el < budget-50*time.Millisecond {
 		t.Fatalf("returned after %s, want about the budget %s", el, budget)
 	}
-	if up.mintCalls < 3 {
-		t.Fatalf("mintCalls=%d, want repeated asks", up.mintCalls)
+	if m, _ := up.counts(); m < 3 {
+		t.Fatalf("mintCalls=%d, want repeated asks", m)
 	}
 }
 
@@ -123,8 +130,8 @@ func TestGitBrokerWindowOtherAnswersFailAtOnce(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "mint status") {
 				t.Fatalf("err=%v, want a mint status error", err)
 			}
-			if up.mintCalls != 1 {
-				t.Fatalf("mintCalls=%d, want 1", up.mintCalls)
+			if m, _ := up.counts(); m != 1 {
+				t.Fatalf("mintCalls=%d, want 1", m)
 			}
 		})
 	}
@@ -145,7 +152,7 @@ func TestGitBrokerWindowAfterApproval(t *testing.T) {
 	if err != nil || tok != "tok-1" {
 		t.Fatalf("tok=%q err=%v, want tok-1", tok, err)
 	}
-	if up.mintCalls != 3 {
-		t.Fatalf("mintCalls=%d, want 3", up.mintCalls)
+	if m, _ := up.counts(); m != 3 {
+		t.Fatalf("mintCalls=%d, want 3", m)
 	}
 }

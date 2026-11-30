@@ -150,12 +150,17 @@ e2e_wardyn() {
 # wait_policy_enforced RUN_ID: a run goes RUNNING before its proxy's report confirms the start, and an
 # approval cannot be raised until it does. Wait up to 30 s for the run.policy.enforced audit row.
 wait_policy_enforced() {
-  local rid="$1" i n
-  for i in $(seq 1 30); do
-    n="$(hc -H "Authorization: Bearer ${ADMIN_TOKEN}" "${BASE}/api/v1/audit?run_id=${rid}" \
-      | python3 -c 'import sys,json;print(sum(1 for e in json.load(sys.stdin) if e.get("action")=="run.policy.enforced"))' 2>/dev/null || echo 0)"
+  local rid="$1" start now left n
+  start="$(date +%s)"
+  while :; do
+    now="$(date +%s)"; left=$((30 - (now - start)))
+    [[ "${left}" -le 0 ]] && break
+    n="$(hc --max-time "${left}" -H "Authorization: Bearer ${ADMIN_TOKEN}" "${BASE}/api/v1/audit?run_id=${rid}&action=run.policy.enforced&limit=1" \
+      | python3 -c 'import sys,json;print(len(json.load(sys.stdin)))' 2>/dev/null || echo 0)"
     [[ "${n}" -ge 1 ]] && return 0
-    sleep 1
+    now="$(date +%s)"; left=$((30 - (now - start)))
+    [[ "${left}" -le 0 ]] && break
+    sleep $(( left < 1 ? left : 1 ))
   done
   bad "the run's proxy start did not confirm within 30 s"
   return 1
