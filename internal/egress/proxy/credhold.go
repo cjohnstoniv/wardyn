@@ -168,6 +168,9 @@ type reauthWorkflow struct {
 	// coord is the coordinator that admitted this workflow: a capability hold whose re-resolve answers a sign-in
 	// or consent joins that approval's one shared wait through it.
 	coord *reauthCoordinator
+	// signInLife is the lifetime a sign-in or consent wait this capability hold opens gets from its admission:
+	// a sign-in's budget under the asking request's engine ceiling, which the hold's own goroutine lacks.
+	signInLife time.Duration
 }
 
 // finished reports whether the workflow already has its terminal result.
@@ -256,7 +259,7 @@ func (w *reauthWorkflow) run(base string, token *tokenSource, grantID uuid.UUID,
 func (w *reauthWorkflow) waitOn(ctx context.Context, id uuid.UUID, base string, token *tokenSource,
 	client *http.Client, approvals approvalReader,
 ) error {
-	wait, fresh, ok := w.coord.admitWith(id, credentialReauthBudget(), holdAsk{capWait: true})
+	wait, fresh, ok := w.coord.admitWith(id, w.signInLife, holdAsk{capWait: true})
 	if !ok {
 		return errReauthCapped
 	}
@@ -386,6 +389,8 @@ type holdAsk struct {
 	// capWait is a wait opened from the capability arm: its 423 does not say whether it is a sign-in or a
 	// consent, which the control plane counts in different budgets, so it has its own (maxCapabilityWaits).
 	capWait bool
+	// signInLife is a capability hold's reauthWorkflow.signInLife.
+	signInLife time.Duration
 }
 
 // maxCapabilityWaits bounds the sign-in and consent waits the capability arm opens: the control plane admits
@@ -399,7 +404,9 @@ const maxCapabilityWaits = maxReauthHolds + maxCapabilityHolds
 // grant it resolves for.
 func (c *reauthCoordinator) admitCapability(ctx context.Context, approvalID uuid.UUID, query url.Values, epoch uint64,
 	grant uuid.UUID) (wf *reauthWorkflow, fresh, ok bool) {
-	return c.admitWith(approvalID, holdCap(ctx, capabilityHoldBudget()), holdAsk{query: query, grant: grant, epoch: epoch, bound: true})
+	return c.admitWith(approvalID, holdCap(ctx, capabilityHoldBudget()), holdAsk{
+		query: query, grant: grant, epoch: epoch, bound: true, signInLife: holdCap(ctx, credentialReauthBudget()),
+	})
 }
 
 func (c *reauthCoordinator) admitWith(approvalID uuid.UUID, budget time.Duration, ask holdAsk) (wf *reauthWorkflow, fresh, ok bool) {
@@ -417,9 +424,11 @@ func (c *reauthCoordinator) admitWith(approvalID uuid.UUID, budget time.Duration
 		}
 		// A capability hold that ended without a credential is not sticky: a
 		// retry behind this id waits again, counted against maxCapabilityHolds.
-		// A workflow of an older epoch is replaced the same way. A sign-in hold
-		// (query nil) is always joined: it is the approval's one wait.
-		if query == nil || (existing.epoch == c.epoch && (!existing.finished() || existing.err == nil)) {
+		// One that ended replaced by another escalation is: a later ask naming
+		// it follows it to the replacement. A workflow of an older epoch is
+		// replaced either way. A sign-in hold (query nil) is always joined: it
+		// is the approval's one wait.
+		if query == nil || (existing.epoch == c.epoch && (!existing.finished() || existing.err == nil || replaced(existing.err))) {
 			return existing, false, true
 		}
 	}
@@ -437,6 +446,7 @@ func (c *reauthCoordinator) admitWith(approvalID uuid.UUID, budget time.Duration
 	wf = &reauthWorkflow{
 		approvalID: approvalID, deadline: time.Now().Add(budget),
 		done: make(chan struct{}), poll: holdPollInterval, stop: c.quit, query: query, epoch: c.epoch, grant: ask.grant, coord: c,
+		signInLife: ask.signInLife,
 	}
 	c.workflows[approvalID] = wf
 	return wf, true, true
@@ -537,6 +547,12 @@ func holdForReauth(ctx context.Context, poll time.Duration, stop <-chan struct{}
 			return types.ResolvedInjection{}, reauthEndedAnswered
 		}
 	}
+}
+
+// replaced reports whether a capability hold ended replaced by another escalation (capabilityResolve).
+func replaced(err error) bool {
+	var next errReauthPending
+	return errors.As(err, &next) && next.state == capabilityPendingState
 }
 
 // capabilityResolve is the capability hold's re-resolve once approvalID is approved. A replacement escalation

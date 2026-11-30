@@ -1814,111 +1814,225 @@ func TestADOHold_CapabilityWaitsAndSignInsSpendSeparateBudgets(t *testing.T) {
 }
 
 // A capability request that leaves a shared sign-in at its own shorter bound claims none of the wait's one
-// timeout report: when the sign-in really expires, its ordinary caller writes that report.
+// timeout report: when the sign-in then expires, its ordinary caller writes that report. The test holds the
+// sign-in wait (no goroutine runs it) and ends it itself, after the capability request has left.
 func TestADOHold_ACapabilityRequestLeavingEarlyKeepsTheSignInsTimeoutReport(t *testing.T) {
-	shrinkReauthFloor(t, 300*time.Millisecond)
-	shortBudget(t, "1ms")
 	signIn := uuid.New()
 	h, _, _, a, _ := mixedHarness(t, func(uuid.UUID, url.Values) func(w http.ResponseWriter) {
 		return answerReauthPending(signIn)
 	})
+	wf, _, _ := h.p.inject.reauth.admit(signIn, time.Hour)
 	ordinary := make(chan resolved, 1)
 	go func() {
 		hdr, _, err := h.p.inject.resolveCtx(context.Background(), adoHost)
 		ordinary <- resolved{hdr, err}
 	}()
-	untilTrue(t, "the sign-in opens its hold", func() bool { w, _ := holdOf(a); return w != nil })
+	untilTrue(t, "the ordinary caller joins the sign-in", func() bool { w, _ := holdOf(a); return w == wf })
 	short := context.WithValue(context.Background(), holdBudgetKey{}, &holdBudget{ceiling: 30 * time.Millisecond})
 	if d := awaitDecided(t, askCapabilityAt(short, h, adoHost, adoscope.CapWorkWrite, "/x")); d.ok || d.refusal != adoHoldTimedOutRefusal {
 		t.Fatalf("capability request: %+v, want its own expiry", d)
 	}
-	if wf := workflowFor(h.p.inject, signIn); wf.finished() || wf.reported.Load() {
-		t.Fatalf("finished=%v reported=%v; want the sign-in still waiting with its report unclaimed", wf.finished(), wf.reported.Load())
+	if wf.reported.Load() {
+		t.Fatal("the capability request claimed the sign-in's timeout report")
 	}
+	wf.err = errReauthTimedOut // the sign-in's own expiry, as its goroutine would publish it
+	close(wf.done)
 	r := awaitResolved(t, ordinary)
 	if !errors.Is(r.err, errReauthTimedOut) || errors.Is(r.err, errReauthTimedOutAgain) {
 		t.Fatalf("ordinary caller: %v, want the one reportable expiry", r.err)
 	}
 }
 
-// One capability ask's budget covers every hold in it: after a sign-in that used most of it, the escalation
-// that follows is left when the ask's budget ends, not after a fresh one, while the escalation hold keeps its
-// own lifetime for anyone else.
+// nearlySpent is an ask that has already waited on a sign-in and has a moment of its budget left.
+func nearlySpent(signIn uuid.UUID) *adoWait {
+	return &adoWait{waited: map[uuid.UUID]bool{signIn: true}, end: time.Now().Add(30 * time.Millisecond)}
+}
+
+// One capability ask's budget covers every hold in it: an escalation that follows a sign-in which used most of
+// it is left when the ask's budget ends, not after a fresh one, while the escalation hold keeps its own
+// lifetime for anyone else. The escalation is never approved, and its lifetime outlasts the test.
 func TestADOHold_AnEscalationAfterASignInKeepsTheAsksOneBudget(t *testing.T) {
-	shrinkReauthFloor(t, time.Second)
-	shortBudget(t, "1ms")
-	signIn, esc := uuid.New(), uuid.New()
-	var mu sync.Mutex
-	signedIn := false
-	h, _, reader, _, _ := mixedHarness(t, func(_ uuid.UUID, q url.Values) func(w http.ResponseWriter) {
-		mu.Lock()
-		defer mu.Unlock()
-		if !signedIn {
-			return answerReauthPending(signIn)
-		}
+	esc := uuid.New()
+	h, _, _, a, _ := mixedHarness(t, func(uuid.UUID, url.Values) func(w http.ResponseWriter) {
 		return escalationPending(esc)
 	})
-	got := askCapability(h, adoHost, adoscope.CapWorkWrite)
-	untilTrue(t, "most of the ask's budget goes on the sign-in", func() bool { return reader.polled(signIn) >= 40 })
-	mu.Lock()
-	signedIn = true
-	mu.Unlock()
-	reader.let(signIn)
+	w := nearlySpent(uuid.New())
+	got := make(chan decided, 1)
+	go func() {
+		ok, refusal := h.p.holdADOEscalation(context.Background(), adoHost, a.grantID, h.p.inject.reauth.epochNow(),
+			adoscope.Verdict{Capability: adoscope.CapWorkWrite}, url.Values{"capability": {"work_write"}}, esc, w, "fallback")
+		got <- decided{ok, refusal}
+	}()
 	d := awaitDecided(t, got)
 	ew := workflowFor(h.p.inject, esc)
-	if d.ok || d.refusal != adoHoldTimedOutRefusal || ew == nil || ew.finished() {
-		t.Fatalf("decision %+v; escalation open=%v; want the ask's own expiry with the escalation hold still live", d, ew != nil && !ew.finished())
+	if d.ok || d.refusal != adoHoldTimedOutRefusal || ew == nil || ew.finished() || !ew.deadline.After(w.end.Add(time.Minute)) {
+		t.Fatalf("decision %+v; want the ask's own expiry, with the escalation hold live on its own lifetime", d)
 	}
 }
 
-// A wait the capability arm opens late in its ask keeps a sign-in's own lifetime: an ordinary caller that joins
-// it outlasts the capability request and is answered when it is approved.
+// A wait the capability arm opens late in its ask gets a sign-in's own lifetime from its admission, not the
+// ask's remainder: an ordinary caller that joins it outlasts the capability request and is answered when it
+// is approved.
 func TestADOHold_AWaitOpenedLateInAnAskKeepsItsOwnLifetime(t *testing.T) {
-	shrinkReauthFloor(t, time.Second)
-	shortBudget(t, "1ms")
-	signIn, consent := uuid.New(), uuid.New()
+	shortBudget(t, "10m")
+	consent := uuid.New()
 	var mu sync.Mutex
-	stage := 0
+	approved := false
 	cred := "Bearer " + uuid.NewString()
-	h, _, reader, _, b := mixedHarness(t, func(_ uuid.UUID, q url.Values) func(w http.ResponseWriter) {
+	h, _, reader, _, b := mixedHarness(t, func(uuid.UUID, url.Values) func(w http.ResponseWriter) {
 		mu.Lock()
 		defer mu.Unlock()
-		switch {
-		case stage == 0:
-			return answerReauthPending(signIn)
-		case stage == 1:
+		if !approved {
 			return answerReauthPending(consent)
 		}
 		return capAnswer(cred)
 	})
-	start := time.Now()
-	got := askCapability(h, adoHost, adoscope.CapWorkWrite)
-	untilTrue(t, "most of the ask's budget goes on the sign-in", func() bool { return reader.polled(signIn) >= 80 })
-	gap := time.Since(start)
-	mu.Lock()
-	stage = 1
-	mu.Unlock()
-	reader.let(signIn)
+	w := nearlySpent(uuid.New())
+	before := time.Now()
+	got := make(chan string, 1)
+	go func() {
+		got <- h.p.waitADOApproval(context.Background(), h.p.inject.reauth.epochNow(), consent, nil, w)
+	}()
 	untilTrue(t, "the consent wait opens", func() bool { return workflowFor(h.p.inject, consent) != nil })
+	after := time.Now()
 	wait := workflowFor(h.p.inject, consent)
-	if !wait.deadline.After(start.Add(time.Second + gap/2)) {
-		t.Fatalf("the consent wait ends %v after the ask began, want its own %v from when it opened", wait.deadline.Sub(start), time.Second)
+	life := credentialReauthBudget()
+	if wait.deadline.Before(before.Add(life)) || wait.deadline.After(after.Add(life)) {
+		t.Fatalf("the consent wait ends %v after it opened, want its own %v", wait.deadline.Sub(before), life)
 	}
 	ordinary := make(chan resolved, 1)
 	go func() {
 		hdr, _, err := h.p.inject.resolveCtx(context.Background(), mixedHostB)
 		ordinary <- resolved{hdr, err}
 	}()
-	untilTrue(t, "the other host joins the consent wait", func() bool { w, _ := holdOf(b); return w == wait })
-	if d := awaitDecided(t, got); d.ok || d.refusal != adoHoldTimedOutRefusal {
-		t.Fatalf("capability request: %+v, want its own expiry", d)
+	untilTrue(t, "the other host joins the consent wait", func() bool { wb, _ := holdOf(b); return wb == wait })
+	select {
+	case refusal := <-got:
+		if refusal != adoHoldTimedOutRefusal || wait.finished() {
+			t.Fatalf("capability request: %q, wait finished=%v; want its own expiry, the wait live", refusal, wait.finished())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the capability request did not leave at its budget")
 	}
 	mu.Lock()
-	stage = 2
+	approved = true
 	mu.Unlock()
 	reader.let(consent)
 	if r := awaitResolved(t, ordinary); r.err != nil || r.h.value != cred {
 		t.Fatalf("ordinary caller: %q, %v, want the credential after the approval", r.h.value, r.err)
+	}
+}
+
+// A consent an escalation's re-resolve answers is opened with a sign-in's lifetime under the asking request's
+// engine ceiling, from its own admission: not the longer configured sign-in budget, and not the escalation's
+// remaining time.
+func TestADOHold_AChainedConsentGetsTheEngineCappedSignInLifetime(t *testing.T) {
+	shortBudget(t, "30m")
+	esc, consent := uuid.New(), uuid.New()
+	var mu sync.Mutex
+	consented := false
+	h, _, reader, _, _ := mixedHarness(t, func(_ uuid.UUID, q url.Values) func(w http.ResponseWriter) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case q.Get("approval") == "":
+			return escalationPending(esc)
+		case !consented:
+			return answerReauthPending(consent)
+		}
+		return capAnswer("Bearer "+uuid.NewString(), "code_read")
+	})
+	ceiling := time.Minute
+	ctx := context.WithValue(context.Background(), holdBudgetKey{}, &holdBudget{ceiling: ceiling})
+	got := askCapabilityAt(ctx, h, adoHost, adoscope.CapWorkWrite, "/x")
+	untilTrue(t, "the escalation hold opens", func() bool { return workflowFor(h.p.inject, esc) != nil })
+	before := time.Now()
+	reader.let(esc)
+	untilTrue(t, "the consent wait opens", func() bool { return workflowFor(h.p.inject, consent) != nil })
+	after := time.Now()
+	child, parent := workflowFor(h.p.inject, consent), workflowFor(h.p.inject, esc)
+	life := min(ceiling, credentialReauthBudget())
+	if child.deadline.Before(before.Add(life)) || child.deadline.After(after.Add(life)) || !child.deadline.After(parent.deadline) {
+		t.Fatalf("the consent wait ends %v after the escalation's approval (escalation %v), want its own %v",
+			child.deadline.Sub(before), parent.deadline.Sub(before), life)
+	}
+	mu.Lock()
+	consented = true
+	mu.Unlock()
+	reader.let(consent)
+	if d := awaitDecided(t, got); !d.ok {
+		t.Fatalf("refused: %s", d.refusal)
+	}
+}
+
+// An ask whose original 423 named escalation A arrives after A was redeemed and replaced by B, with no hold
+// slots left: it follows A's finished redirect to B's existing hold, A is resolved once, and B's once goes to
+// exactly one of the two requests.
+func TestADOHold_ADelayedAskNamingAReplacedEscalationFollowsItToTheReplacement(t *testing.T) {
+	escA, escB := uuid.New(), uuid.New()
+	release := make(chan struct{})
+	h, cp, reader, _, _ := mixedHarness(t, func(_ uuid.UUID, q url.Values) func(w http.ResponseWriter) {
+		switch {
+		case q.Get("approval") == escB.String():
+			return capAnswer("Bearer "+uuid.NewString(), "code_read")
+		case q.Get("approval") == escA.String():
+			return escalationPending(escB)
+		case q.Get("path") == "/2":
+			<-release // the second ask's original reply, naming A, is delayed
+		}
+		return escalationPending(escA)
+	})
+	c := h.p.inject.reauth
+	for {
+		c.mu.Lock()
+		full := c.capCounted >= maxCapabilityHolds-2 // A and B take the last two slots
+		c.mu.Unlock()
+		if full {
+			break
+		}
+		c.admitCapability(context.Background(), uuid.New(), url.Values{}, c.epochNow(), uuid.Nil)
+	}
+	reader.let(escA)
+	first := askCapabilityAt(context.Background(), h, adoHost, adoscope.CapWorkWrite, "/1")
+	second := askCapabilityAt(context.Background(), h, adoHost, adoscope.CapWorkWrite, "/2")
+	untilTrue(t, "B's hold opens", func() bool { return workflowFor(h.p.inject, escB) != nil })
+	close(release)
+	untilTrue(t, "the delayed ask is answered", func() bool {
+		cp.mu.Lock()
+		defer cp.mu.Unlock()
+		for _, ask := range cp.asks {
+			if ask.q.Get("path") == "/2" {
+				return true
+			}
+		}
+		return false
+	})
+	reader.let(escB)
+	oks, spent := 0, 0
+	for _, ch := range []<-chan decided{first, second} {
+		switch d := awaitDecided(t, ch); {
+		case d.ok:
+			oks++
+		case d.refusal == adoHoldOnceSpentRefusal:
+			spent++
+		default:
+			t.Fatalf("refused: %s", d.refusal)
+		}
+	}
+	cp.mu.Lock()
+	namingA := 0
+	for _, ask := range cp.asks {
+		if ask.q.Get("approval") == escA.String() {
+			namingA++
+		}
+	}
+	cp.mu.Unlock()
+	c.mu.Lock()
+	counted := c.capCounted
+	c.mu.Unlock()
+	if oks != 1 || spent != 1 || namingA != 1 || counted != maxCapabilityHolds {
+		t.Fatalf("ok=%d once-spent=%d asks naming A=%d capCounted=%d, want B's once used once, A resolved once, no slot past the cap",
+			oks, spent, namingA, counted)
 	}
 }
 
