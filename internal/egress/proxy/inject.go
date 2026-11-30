@@ -109,6 +109,9 @@ type injEntry struct {
 	// reauth is the re-auth workflow open for this entry (single-flight stopping a second control-plane
 	// call for one lapse). Guarded by reMu; the wait happens with reMu released (resolveCtx).
 	reauth *reauthWorkflow
+	// reauthSeq is pubSeq when this entry's ask opened or joined reauth: a later caller does not wait on a
+	// hold opened before a newer publication. Guarded by reMu.
+	reauthSeq uint64
 	// requireTLS is the rule's transport declaration; immutable after buildInjector, so no lock needed.
 	requireTLS bool
 	// rule is the authored rule, kept for PinPath/PinQuery; immutable after buildInjector, so no lock needed.
@@ -129,8 +132,8 @@ type injEntry struct {
 	// Guarded by reMu (resolveCtx, reresolve).
 	refreshing chan struct{}
 	// pubSeq counts the credentials a capability approval published onto this entry (publishResolved). A refresh
-	// or a sign-in hold notes it when it starts and installs only if it is unchanged, so a delayed older answer
-	// never replaces a newer publication. Guarded by reMu.
+	// notes it when it starts and installs only if it is unchanged, so a delayed older answer never replaces a
+	// newer publication. Only this entry's own refreshes and sign-in waits compare against it. Guarded by reMu.
 	pubSeq uint64
 }
 
@@ -283,10 +286,15 @@ func (i *injector) resolveCtx(ctx context.Context, host string) (injectedHeader,
 	if !ok {
 		return injectedHeader{}, false, nil
 	}
+	return i.resolveEntry(ctx, e, key, false)
+}
 
-	// reMu guards the entry but is never held across a control-plane call or a HOLD: the re-resolve is a single
-	// flight (e.refreshing) that a caller with a still-good header does not wait for, and one whose header has
-	// run out waits for with its own ctx, so a hung-up SDK always leaves.
+// resolveEntry is resolveCtx for e. reMu guards the entry but is never held across a control-plane call or a
+// HOLD: the re-resolve is a single flight (e.refreshing) that a caller with a still-good header does not wait
+// for, and one whose header has run out waits for with its own ctx, so a hung-up SDK always leaves.
+// signedIn is a caller whose sign-in hold was approved: it resolves e's own grant and joins no hold, and an
+// answer asking for a sign-in again ends it (reauthEndedResolve) rather than holding round and round.
+func (i *injector) resolveEntry(ctx context.Context, e *injEntry, key string, signedIn bool) (injectedHeader, bool, error) {
 	for {
 		e.reMu.Lock()
 		now := time.Now()
@@ -296,7 +304,7 @@ func (i *injector) resolveCtx(ctx context.Context, host string) (injectedHeader,
 			e.reMu.Unlock()
 			return h, true, nil // static, dynamic and still fresh, or riding out an outage
 		}
-		if wf := e.reauth; wf != nil {
+		if wf := e.reauth; wf != nil && !signedIn {
 			if wf.finished() {
 				// Hold over: drop it and re-resolve (the owner may have signed in, or the control plane
 				// may name a new request). The coordinator still holds the old workflow by approval id
@@ -305,24 +313,20 @@ func (i *injector) resolveCtx(ctx context.Context, host string) (injectedHeader,
 				e.reMu.Unlock()
 				continue
 			}
-			if wf.owner == e && wf.seq != e.pubSeq {
-				// Opened before a credential an approval has published since: its result is older than the entry's
-				// and would be discarded, so do not wait on it. The creator still holds it.
+			if e.reauthSeq != e.pubSeq {
+				// This entry joined it before a credential an approval has published since: ask afresh rather than
+				// wait on a person for it. A 423 naming the same approval joins the same hold again.
 				e.reauth = nil
 				e.reMu.Unlock()
 				continue
 			}
 			// A hold is open: join it rather than make a second control-plane call for one lapse; reMu released first.
 			e.reMu.Unlock()
-			resolved, err := wf.await(ctx)
-			if err != nil {
+			if _, err := wf.await(ctx); err != nil {
 				e.dropIfFinished(wf)
 				return injectedHeader{}, true, fmt.Errorf("re-resolve injection for %q: %w", key, err)
 			}
-			if h, ok := i.installHeader(e, wf, resolved, wf.seq); ok {
-				return h, true, nil
-			}
-			continue // a newer credential is on the entry and is not usable now: start over
+			return i.afterSignIn(ctx, e, key, wf)
 		}
 
 		// One re-resolve is out: serve the header while it is still good, otherwise wait with the caller's ctx.
@@ -351,15 +355,27 @@ func (i *injector) resolveCtx(ctx context.Context, host string) (injectedHeader,
 		e.refreshing = make(chan struct{})
 		seq := e.pubSeq
 		e.reMu.Unlock()
-		return i.reresolve(ctx, e, key, query, seq)
+		return i.reresolve(ctx, e, key, query, seq, signedIn)
 	}
+}
+
+// afterSignIn ends e's part in the approved sign-in hold wf and resolves e's own credential. The hold resolved
+// nothing: an approval may stand behind several entries, and each resolves its own grant under its own fence.
+func (i *injector) afterSignIn(ctx context.Context, e *injEntry, key string, wf *reauthWorkflow) (injectedHeader, bool, error) {
+	e.reMu.Lock()
+	if e.reauth == wf {
+		e.reauth = nil // the hold is over
+	}
+	e.reMu.Unlock()
+	return i.resolveEntry(ctx, e, key, true)
 }
 
 // reresolve asks the control plane for e's credential with reMu released. The caller has opened e.refreshing;
 // reresolve closes it once the answer is on the entry, before any re-auth wait, so later callers join that hold.
 // seq is the entry's pubSeq when the flight opened: an answer is installed only if no capability publication
-// has landed since, else the entry keeps the newer credential (the flight still ends).
-func (i *injector) reresolve(ctx context.Context, e *injEntry, key string, query url.Values, seq uint64) (injectedHeader, bool, error) {
+// has landed since, else the entry keeps the newer credential (the flight still ends). signedIn is resolveEntry's.
+func (i *injector) reresolve(ctx context.Context, e *injEntry, key string, query url.Values, seq uint64,
+	signedIn bool) (injectedHeader, bool, error) {
 	landed := false
 	defer func() {
 		if !landed { // the ask panicked: end the flight, or every later caller waits on it for good
@@ -395,7 +411,7 @@ func (i *injector) reresolve(ctx context.Context, e *injEntry, key string, query
 			// An approval published a credential while this ask was out; it is the entry's, but it has since been
 			// refused or has run out, and this older answer must not stand in for it: ask again.
 			e.reMu.Unlock()
-			return i.resolveCtx(ctx, key)
+			return i.resolveEntry(ctx, e, key, signedIn)
 		}
 		h := e.header
 		e.reMu.Unlock()
@@ -420,6 +436,11 @@ func (i *injector) reresolve(ctx context.Context, e *injEntry, key string, query
 	if !superseded {
 		e.header, e.retryAt = injectedHeader{}, time.Time{}
 	}
+	if signedIn {
+		// The sign-in was approved and this entry's own credential still could not be resolved.
+		e.reMu.Unlock()
+		return injectedHeader{}, true, fmt.Errorf("re-resolve injection for %q: %w", key, reauthEndedResolve)
+	}
 	var pending errReauthPending
 	if !errors.As(err, &pending) {
 		e.reMu.Unlock()
@@ -433,27 +454,24 @@ func (i *injector) reresolve(ctx context.Context, e *injEntry, key string, query
 		return injectedHeader{}, true, fmt.Errorf("re-resolve injection for %q: %w", key,
 			errReauthEnded{reason: "this proxy has no re-auth hold lane"})
 	}
-	wf, fresh, admitted := i.reauth.admitFor(pending.approvalID, holdCap(ctx, credentialReauthBudget()), e, seq)
+	wf, fresh, admitted := i.reauth.admit(pending.approvalID, holdCap(ctx, credentialReauthBudget()))
 	if !admitted {
 		e.reMu.Unlock()
 		return injectedHeader{}, true, fmt.Errorf("re-resolve injection for %q: %w", key, errReauthCapped)
 	}
-	e.reauth = wf
+	e.reauth, e.reauthSeq = wf, seq
 	e.reMu.Unlock()
 	if fresh {
-		go wf.run(i.base, i.token, e.grantID, i.client, i.approvals)
+		// No grant: the sign-in hold only waits for the approval, and each entry behind it resolves its own.
+		go wf.run(i.base, i.token, uuid.Nil, i.client, i.approvals)
 	}
 	// Wait here, not around resolveCtx's loop: looping back would re-read the entry, see the terminal sticky
 	// workflow, drop it and re-resolve — round and round.
-	held, herr := wf.await(ctx)
-	if herr != nil {
+	if _, herr := wf.await(ctx); herr != nil {
 		e.dropIfFinished(wf)
 		return injectedHeader{}, true, fmt.Errorf("re-resolve injection for %q: %w", key, herr)
 	}
-	if h, ok := i.installHeader(e, wf, held, seq); ok {
-		return h, true, nil
-	}
-	return i.resolveCtx(ctx, key) // a newer credential is on the entry and is not usable now: start over
+	return i.afterSignIn(ctx, e, key, wf)
 }
 
 // dropStale drops host's header after Azure DevOps refused the credential named jti, so the host's
@@ -505,28 +523,6 @@ func (e *injEntry) dropIfFinished(wf *reauthWorkflow) {
 		e.reauth = nil // the next caller re-resolves
 	}
 	e.reMu.Unlock()
-}
-
-// installHeader writes a hold's resolved credential onto the entry, taking reMu only for the write so the wait above holds no lock.
-// The result is bound to the entry's pubSeq when the hold's workflow was opened (wf.seq; seq for a hold with no
-// workflow): if an approval has published a credential since, the entry keeps it and the older one is discarded,
-// though the hold is over either way. ok is false when it was discarded and the entry's credential cannot be sent
-// now, so the caller must resolve again rather than answer with an empty or stale header.
-func (i *injector) installHeader(e *injEntry, wf *reauthWorkflow, resolved types.ResolvedInjection, seq uint64) (h injectedHeader, ok bool) {
-	registerHeaderCredentialFor(i.maskKey, resolved.Value) // masked before any request can read it off the entry
-	e.reMu.Lock()
-	defer e.reMu.Unlock()
-	if wf != nil && wf.owner == e {
-		seq = wf.seq
-	}
-	current := e.pubSeq == seq
-	if current {
-		e.install(resolved, time.Now())
-	}
-	if e.reauth == wf {
-		e.reauth = nil // the hold is over
-	}
-	return e.header, current || e.servable(time.Now())
 }
 
 // requiresTLS reports whether host's injection rule declares require_tls, without minting or

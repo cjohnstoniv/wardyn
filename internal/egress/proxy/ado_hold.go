@@ -149,51 +149,162 @@ func (p *Proxy) awaitADOCapability(ctx context.Context, host string, v adoscope.
 		// pull request completed with bypassPolicy moves no ref and carries no class.
 		q.Set("ref_class", "outside_run_namespace")
 	}
-	out, err := resolveInjectionQuery(ctx, inj.base, inj.token.Get(), grantID, q, inj.client)
-	if err == nil {
-		// A 200 to a FIRST ask is a standing grant naming the capability; else refuse (an ignored ask).
-		if !adoscope.HasName(out.Capabilities, v.Capability) {
-			return false, fallback
+	w := adoWait{waited: map[uuid.UUID]bool{}}
+	for {
+		out, err := resolveInjectionQuery(ctx, inj.base, inj.token.Get(), grantID, q, inj.client)
+		if err == nil {
+			// A 200 to a FIRST ask is a standing grant naming the capability; else refuse (an ignored ask).
+			return p.publishADOCapability(host, epoch, v, out, nil, fallback)
 		}
-		if !inj.publishResolved(host, epoch, out, func() bool { inj.reauth.addStandingLocked(v.Capability); return true }) {
-			return false, adoPolicyChangedRefusal
+		var pending errReauthPending
+		if !errors.As(err, &pending) {
+			return false, adoControlPlaneRefusal(err, fallback)
 		}
-		return true, ""
+		if pending.state == capabilityPendingState {
+			return p.holdADOEscalation(ctx, host, grantID, epoch, v, q, pending.approvalID, &w, fallback)
+		}
+		// A sign-in or consent: one approval may stand behind several grants and requests, so this request
+		// shares only the wait, then asks again for its own capability.
+		if refusal := p.waitADOApproval(ctx, epoch, pending.approvalID, nil, &w); refusal != "" {
+			return false, refusal
+		}
 	}
-	var pending errReauthPending
-	if !errors.As(err, &pending) {
-		return false, adoControlPlaneRefusal(err, fallback)
+}
+
+// adoWait is one capability ask's holds: each approval id at most once (an approved approval the control
+// plane still asks for ends the ask), all within one capability hold budget from the first. Each hold keeps
+// its own lifetime; only this ask leaves it at end.
+type adoWait struct {
+	waited map[uuid.UUID]bool
+	end    time.Time
+}
+
+// start takes id for this ask, starting the ask's budget at its first hold; false for an id seen before.
+func (w *adoWait) start(ctx context.Context, id uuid.UUID) bool {
+	if w.waited[id] {
+		return false
+	}
+	w.waited[id] = true
+	if w.end.IsZero() {
+		w.end = time.Now().Add(holdCap(ctx, capabilityHoldBudget()))
+	}
+	return true
+}
+
+// left is what is left of the ask's budget, never 0 (which waitOnly reads as no bound).
+func (w *adoWait) left() time.Duration { return max(time.Until(w.end), time.Nanosecond) }
+
+// waitADOApproval waits on approval id for an ask taken at epoch, sharing the approval's one wait; known is
+// the workflow already admitted under id (and taken by w), if any. A wait this ask opens gets a sign-in's own
+// lifetime, not this ask's remainder, so a later sign-in caller is not cut short. It answers "" when
+// approved, else the refusal sentence.
+func (p *Proxy) waitADOApproval(ctx context.Context, epoch uint64, id uuid.UUID, known *reauthWorkflow, w *adoWait) string {
+	inj := p.inject
+	wf := known
+	if wf == nil {
+		if !w.start(ctx, id) {
+			return adoHoldEndedRefusal
+		}
+		var fresh, admitted bool
+		wf, fresh, admitted = inj.reauth.admitWait(id, holdCap(ctx, credentialReauthBudget()), epoch)
+		if !admitted {
+			if inj.reauth.epochNow() != epoch {
+				return adoPolicyChangedRefusal
+			}
+			return adoHoldCappedRefusal
+		}
+		if fresh {
+			go wf.run(inj.base, inj.token, uuid.Nil, inj.client, inj.approvals)
+		}
+	}
+	_, herr := wf.waitOnly(ctx, w.left())
+	return adoHoldRefusal(herr)
+}
+
+// adoHoldRefusal is the sentence for a hold that ended without an approval, or "" for one that was approved.
+func adoHoldRefusal(herr error) string {
+	switch {
+	case herr == nil:
+		return ""
+	case errors.Is(herr, errReauthTimedOut):
+		return adoHoldTimedOutRefusal
+	case errors.Is(herr, reauthEndedAnswered):
+		return adoHoldDeniedRefusal
+	}
+	return adoHoldEndedRefusal
+}
+
+// holdADOEscalation holds a request whose ask raised (or named) the escalation id, on that escalation's own
+// workflow, leaving it when the ask's budget (w) is spent. It is one grant's: a workflow of another kind or
+// grant under the id is only waited on, and the request then asks again for its own capability, naming the
+// escalation, with no once of its own to claim.
+func (p *Proxy) holdADOEscalation(ctx context.Context, host string, grantID uuid.UUID, epoch uint64,
+	v adoscope.Verdict, q url.Values, id uuid.UUID, w *adoWait, fallback string,
+) (bool, string) {
+	inj := p.inject
+	if !w.start(ctx, id) {
+		return false, adoHoldEndedRefusal
 	}
 	hq := maps.Clone(q)
-	if pending.state == capabilityPendingState {
-		hq.Set("approval", pending.approvalID.String())
-	}
-	wf, fresh, admitted := inj.reauth.admitCapability(ctx, pending.approvalID, hq, epoch)
+	hq.Set("approval", id.String())
+	wf, fresh, admitted := inj.reauth.admitCapability(ctx, id, hq, epoch, grantID)
 	if !admitted {
 		if inj.reauth.epochNow() != epoch {
 			return false, adoPolicyChangedRefusal
 		}
 		return false, adoHoldCappedRefusal
 	}
+	if wf.query == nil || wf.grant != grantID {
+		if refusal := p.waitADOApproval(ctx, epoch, id, wf, w); refusal != "" {
+			return false, refusal
+		}
+		out, err := resolveInjectionQuery(ctx, inj.base, inj.token.Get(), grantID, hq, inj.client)
+		if err != nil {
+			return false, adoHoldEndedRefusal
+		}
+		return p.publishADOCapability(host, epoch, v, out, nil, adoHoldEndedRefusal)
+	}
 	if fresh {
 		go wf.run(inj.base, inj.token, grantID, inj.client, inj.approvals)
 	}
-	res, herr := wf.await(ctx)
-	switch {
-	case errors.Is(herr, errReauthTimedOut):
-		return false, adoHoldTimedOutRefusal
-	case errors.Is(herr, reauthEndedAnswered):
-		return false, adoHoldDeniedRefusal
-	case herr != nil:
-		return false, adoHoldEndedRefusal
-	case adoscope.HasName(res.Capabilities, v.Capability):
-		if !inj.publishResolved(host, wf.epoch, res, func() bool { inj.reauth.addStandingLocked(v.Capability); return true }) {
+	res, herr := wf.waitOnly(ctx, w.left())
+	var next errReauthPending
+	if errors.As(herr, &next) && next.state == capabilityPendingState {
+		// Replaced (this escalation was spent meanwhile): the replacement is redeemed as itself, on its own one
+		// hold, which every request waiting on it shares, within this ask's budget.
+		return p.holdADOEscalation(ctx, host, grantID, epoch, v, q, next.approvalID, w, fallback)
+	}
+	if refusal := adoHoldRefusal(herr); refusal != "" {
+		return false, refusal
+	}
+	return p.publishADOCapability(host, wf.epoch, v, res, wf, fallback)
+}
+
+// publishADOCapability decides a request on a capability resolve this request's own ask answered (res), at
+// the ask's epoch: standing when it names the capability, else the escalation's one `once` (esc), else
+// refused with fallback. Only an answer that carries a credential decides anything: an empty result (a wait
+// that resolved nothing) never passes the once gate or publishes.
+func (p *Proxy) publishADOCapability(host string, epoch uint64, v adoscope.Verdict, res types.ResolvedInjection,
+	esc *reauthWorkflow, fallback string,
+) (bool, string) {
+	inj := p.inject
+	if res.Value == "" || res.Header == "" {
+		if esc != nil {
+			return false, adoHoldEndedRefusal
+		}
+		return false, fallback
+	}
+	if adoscope.HasName(res.Capabilities, v.Capability) {
+		if !inj.publishResolved(host, epoch, res, func() bool { inj.reauth.addStandingLocked(v.Capability); return true }) {
 			return false, adoPolicyChangedRefusal
 		}
 		return true, ""
 	}
-	if !inj.publishResolved(host, wf.epoch, res, func() bool { return wf.onceTaken.CompareAndSwap(false, true) }) {
-		if inj.reauth.epochNow() != wf.epoch {
+	if esc == nil {
+		return false, fallback
+	}
+	if !inj.publishResolved(host, epoch, res, func() bool { return esc.onceTaken.CompareAndSwap(false, true) }) {
+		if inj.reauth.epochNow() != epoch {
 			return false, adoPolicyChangedRefusal
 		}
 		return false, adoHoldOnceSpentRefusal
@@ -243,21 +354,22 @@ func (i *injector) grantIDFor(host string) (uuid.UUID, bool) {
 // reMu and, inside it, the coordinator's mu (the edit's lock; the reauth hold takes them in this order
 // too). So an edit either precedes the whole decision, which is refused, or follows it. Every publication
 // on an entry is ordered by reMu: a later one waits for this one and never overwrites a newer value.
-// claim runs under the coordinator's mu. It reports whether the request may go on.
+// claim runs under the coordinator's mu. It reports whether the request may go on: never for an answer with
+// no credential, or a host with no entry.
 func (i *injector) publishResolved(host string, epoch uint64, resolved types.ResolvedInjection, claim func() bool) bool {
 	i.mu.Lock()
 	e, ok := i.byHost[hostKey(host)]
 	i.mu.Unlock()
-	install := ok && resolved.Value != "" && resolved.Header != ""
-	if install {
-		registerHeaderCredentialFor(i.maskKey, resolved.Value) // masked before any request can read it off the entry
-		e.reMu.Lock()
-		defer e.reMu.Unlock()
+	if !ok || resolved.Value == "" || resolved.Header == "" {
+		return false // nothing to publish: no claim is made, so nothing goes through on it
 	}
+	registerHeaderCredentialFor(i.maskKey, resolved.Value) // masked before any request can read it off the entry
+	e.reMu.Lock()
+	defer e.reMu.Unlock()
 	i.reauth.mu.Lock()
 	granted := i.reauth.epoch == epoch && claim()
 	i.reauth.mu.Unlock()
-	if granted && install {
+	if granted {
 		e.pubSeq++
 		e.install(resolved, time.Now())
 	}
