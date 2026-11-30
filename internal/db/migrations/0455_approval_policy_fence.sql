@@ -16,7 +16,7 @@
 -- on its next decide, poll or rejoin. The function runs with the caller's own rights, as 0454's do.
 
 -- The fence every writer passes: no PENDING row moves to APPROVED or DENIED unless it is current. It takes the
--- subject's lock first (§2.4): the run row for the run's proxy, the server's sandbox rows for an MCP server.
+-- subject's lock first: the run row for the run's proxy, the server's sandbox rows for an MCP server.
 CREATE OR REPLACE FUNCTION approvals_policy_fence() RETURNS trigger LANGUAGE plpgsql AS $fn$
 BEGIN
   IF approval_policy_exempt(OLD.kind) THEN
