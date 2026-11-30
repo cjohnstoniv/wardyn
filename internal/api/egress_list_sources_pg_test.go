@@ -65,6 +65,9 @@ func newLSEnv(t *testing.T, secondHuman bool) *lsEnv {
 		pg := store.NewPG(c.Store.(store.PG).Pool)
 		pg.SIEM = sink
 		c.Store = pg
+		// A direct write's and an approval's governance.list_source.write row follows the commit through the audit
+		// recorder, not the commit's transaction, so the recorder writes the audit table, as production's does.
+		c.Audit = storedRecorder{pool: pg.Pool, mem: c.Audit.(*recRecorder)}
 		c.RunnerAuditPrepare = egcIdentityPrepare
 		c.ListSourceFetch = files.fetch
 	})
