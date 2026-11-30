@@ -15,6 +15,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/broker"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -49,6 +50,7 @@ func TestApprovals_ApproveThenMintInGatedTx(t *testing.T) {
 
 	runID := uuid.New()
 	seedRun(t, h, runID)
+	ctx = approvaltest.RaiseCtx(ctx, t, h.pool, runID)
 
 	scope := githubScope{
 		Repos:       []string{"acme/widgets"},
@@ -130,6 +132,7 @@ func TestApprovals_DenyRefusesMint(t *testing.T) {
 
 	runID := uuid.New()
 	seedRun(t, h, runID)
+	ctx = approvaltest.RaiseCtx(ctx, t, h.pool, runID)
 
 	scopeJSON, _ := json.Marshal(githubScope{
 		Repos:       []string{"acme/widgets"},
@@ -186,6 +189,7 @@ func TestApprovals_AlreadyDecided_409(t *testing.T) {
 
 	runID := uuid.New()
 	seedRun(t, h, runID)
+	ctx = approvaltest.RaiseCtx(ctx, t, h.pool, runID)
 	scopeJSON, _ := json.Marshal(githubScope{Repos: []string{"acme/widgets"}})
 	grantID := seedGrant(t, h, runID, types.GrantSpec{
 		Kind: types.GrantGitHubToken, Scope: scopeJSON, RequiresApproval: true, TTLSeconds: 600,

@@ -53,6 +53,15 @@ func (p *policyStampApprovals) ReconcilePolicyStale(_ context.Context, ap types.
 	return p.reconcile(ap)
 }
 
+// Get answers a missing row as store.ErrNotFound, as the store does: a raise that rejoins reads the row first.
+func (p *policyStampApprovals) Get(ctx context.Context, id uuid.UUID) (types.ApprovalRequest, error) {
+	ap, err := p.fakeApprovals.Get(ctx, id)
+	if errors.Is(err, errStoreNotFound) {
+		return ap, store.ErrNotFound
+	}
+	return ap, err
+}
+
 func (p *policyStampApprovals) Rejoin(ctx context.Context, id, runID uuid.UUID, kind types.ApprovalKind) (types.ApprovalRequest, bool, error) {
 	if p.rejoin == nil {
 		return p.fakeApprovals.Rejoin(ctx, id, runID, kind)
@@ -225,10 +234,15 @@ type policyStampPollRow struct {
 	heldBy string
 }
 
-// policyStampSandboxStore is a store whose only answer is the run's MCP sandbox rows.
+// policyStampSandboxStore is a store whose answers are the run's MCP sandbox rows and a live run: the /internal
+// liveness gate reads the run before any door.
 type policyStampSandboxStore struct {
 	store.PG
 	rows []store.RunMCPSandbox
+}
+
+func (s policyStampSandboxStore) GetRun(_ context.Context, id uuid.UUID) (types.AgentRun, error) {
+	return types.AgentRun{ID: id, State: types.RunRunning}, nil
 }
 
 func (s policyStampSandboxStore) ListRunMCPSandboxes(context.Context, uuid.UUID) ([]store.RunMCPSandbox, error) {

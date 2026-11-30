@@ -210,6 +210,12 @@ func (s *approvalService) Rejoin(ctx context.Context, id, runID uuid.UUID, kind 
 func (s *approvalService) Decide(ctx context.Context, id uuid.UUID, decidedByType types.ActorType, decision types.ApprovalDecision) (types.ApprovalRequest, error) {
 	return approval.Decide(ctx, s.st, id, decidedByType, decision)
 }
+func (s *approvalService) ApprovalPolicyStamp(ctx context.Context, runID uuid.UUID, kind types.ApprovalKind) (types.ApprovalPolicyStamp, error) {
+	return s.st.ApprovalPolicyStamp(ctx, runID, kind)
+}
+func (s *approvalService) ReconcilePolicyStale(ctx context.Context, ap types.ApprovalRequest) (types.ApprovalRequest, error) {
+	return approval.ReconcilePolicyStale(ctx, s.st, ap)
+}
 func (s *approvalService) Get(ctx context.Context, id uuid.UUID) (types.ApprovalRequest, error) {
 	return s.st.GetApproval(ctx, id)
 }
