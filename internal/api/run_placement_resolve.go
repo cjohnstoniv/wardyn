@@ -322,7 +322,8 @@ func (s *Server) offerKinds(ctx context.Context, f placementInput, pool types.Ru
 // kindTargets splits the pool's candidates by kind and keeps the kinds this run may use: the one its
 // request asks for (a pin asks for local), then none its owner's profile denies, since deny_placements
 // holds each kind, not the pool. A run whose drives are all bound to one of the person's own runners in
-// the pool keeps that runner alone of their own. Any other run with drives keeps only the remote-hosted
+// the pool keeps that runner alone of their own. A run whose drives are kept on an organisation runner keeps that
+// runner alone and never the remote-hosted kind (placedDriveKinds). Any other run with drives keeps only the remote-hosted
 // kind when the pool has it, as no other drive mounts on a person's own runner (a pin naming that runner is refused, not dropped); with none it stays on the person's own runners for
 // the drive step to refuse. A waiting run the local-eligibility step refused on the person's own runners
 // (noLocal) keeps only the remote-hosted kind the same way. A macOS VM run never keeps the remote-hosted
@@ -358,6 +359,10 @@ func (s *Server) kindTargets(ctx context.Context, f placementInput, pool types.R
 	}
 	if len(kinds) == 0 {
 		return nil, s.placementDeniedRefusal(ctx, refused, f.ceiling)
+	}
+	// A run whose drives are kept on an organisation runner goes to that runner alone (run_drive_places.go).
+	if placed, refusal, ok := s.placedDriveKinds(ctx, f, pool, targets, kinds); ok {
+		return placed, refusal
 	}
 	if f.mountRunner == nil {
 		keepGPUExecutors(f, kinds)

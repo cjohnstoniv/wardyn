@@ -120,6 +120,9 @@ func (s *Server) fillSandboxTarget(ctx context.Context, run types.AgentRun, spec
 		}
 		spec.ImageArches = run.ImageArches
 	}
+	if err := placedDriveTargetErr(run, *spec); err != nil { // a drive kept on a runner is created there or nowhere
+		return "", err
+	}
 	switch {
 	case run.RunnerID != nil && run.Task == harnessLoginTask:
 		// A provider sign-in runs on the server's own substrate, never a person's computer: it holds the
@@ -154,6 +157,9 @@ func (s *Server) fillSandboxTarget(ctx context.Context, run types.AgentRun, spec
 			return "", fmt.Errorf("%w: %q is not an executor of this deployment", runner.ErrExecutorUnavailable, run.RunnerPoolExecutor)
 		}
 		return run.RunnerPoolExecutor, nil
+	}
+	if err := placedDriveNamespaceErr(*spec); err != nil {
+		return "", err
 	}
 	return "", nil
 }
