@@ -197,3 +197,42 @@ func TestPG_PromotedRunStartsOnItsDrainedRunner(t *testing.T) {
 		t.Fatalf("a start offered its own runner too = %v %v on %v, want it on %s", ok, err, started.RunnerID, held)
 	}
 }
+
+// A promotion that binds a run to no runner clears the runner the run's create placed it on while it queued: that
+// runner was a preference, not a place the promotion took, so the run's start gets no drained runner's exemption
+// there and lands on a fallback that is not drained. The bound promotion above keeps the exemption.
+func TestPG_UnboundPromotionHoldsNoRunner(t *testing.T) {
+	ctx := context.Background()
+	pg := store.NewPG(runsPGPoolIsolated(t))
+	p := cappedPool(t, pg, 10)
+	preferred, fresh := claimedRunnerOf(t, pg, "alice"), claimedRunnerOf(t, pg, "alice")
+	queued := poolRun(p, types.RunQueued, "alice")
+	queued.RunnerID = &preferred
+	if _, err := pg.CreateQueuedRun(ctx, queued, store.RunQueueEntry{QueuedAt: time.Now().UTC(), DeadlineAt: time.Now().UTC().Add(time.Hour)}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if r := runState(t, pg, queued.ID); r.RunnerID == nil || *r.RunnerID != preferred {
+		t.Fatalf("the waiting run names runner %v, want its preference %s", r.RunnerID, preferred)
+	}
+	got, _, err := pg.PromoteRunQueue(ctx, pass(p), admitAll)
+	if err != nil || len(got) != 1 || got[0].Run.RunnerID != nil || got[0].Run.RunnerPoolExecutor != "" {
+		t.Fatalf("promoted %+v, %v; want one run bound to no runner", got, err)
+	}
+	if r := runState(t, pg, queued.ID); r.RunnerID != nil || r.RunnerPoolExecutor != "" {
+		t.Fatalf("the promoted row names runner %v executor %q, want none", r.RunnerID, r.RunnerPoolExecutor)
+	}
+	if _, _, err := pg.DrainRunner(ctx, preferred, types.RunnerDrain{CreatedBy: "admin", CreatedAt: time.Now().UTC(), Reason: "upgrade"}); err != nil {
+		t.Fatal(err)
+	}
+	start := func(runners ...uuid.UUID) (types.AgentRun, bool, error) {
+		return pg.StartQueuedRun(ctx, queued.ID, store.QueueStart{RunnerID: &runners[0], RunnerFallbacks: runners[1:],
+			Placement: types.PlacementLocal, ConfinementClass: types.CC2})
+	}
+	if _, _, err := start(preferred); !errors.Is(err, store.ErrRunnerDraining) {
+		t.Fatalf("a start onto the drained preference alone = %v, want ErrRunnerDraining", err)
+	}
+	started, ok, err := start(preferred, fresh)
+	if err != nil || !ok || started.RunnerID == nil || *started.RunnerID != fresh {
+		t.Fatalf("a start offered a runner that is not drained too = %v %v on %v, want it on %s", ok, err, started.RunnerID, fresh)
+	}
+}
