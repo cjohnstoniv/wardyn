@@ -952,8 +952,10 @@ A policy-bound approval records the assigned run generation or sealed MCP policy
 - Wardyn then closes the approval as `CANCELLED` with reason `policy_changed` and writes an `approval.cancel` row when the audit store takes it. The agent's next attempt asks again.
 - The database rejects the same decision from any writer, a wardynd from before this release included, with SQLSTATE `WA001`. An older writer's rejected update closes nothing and writes no `approval.cancel` row: the approval stays pending.
 - **A stale approval still shows as pending.** `GET /approvals` sets `policy_changed` on it, and the console turns Approve and Deny off.
-- This release's server closes it when an authorised person decides it, or when the proxy that raised it polls it, rejoins it or retries a credential for it and passes the policy check below. Nothing else closes it, and nothing sweeps at boot.
-- If none of that happens, as when the proxy a revive replaced never returns, the approval expires as any approval does.
+- This release's server closes it when an authorised person decides it.
+- It also closes it when a current proxy for the same run or MCP server, acting for the same subject, polls, rejoins or retries a credential for it and passes the policy check below.
+- Nothing sweeps at boot.
+- If none of that happens, as when no current proxy of that subject asks again, the approval may expire or be cancelled when the run ends.
 - **A proxy Wardyn cannot place raises nothing.** When a proxy has not shown it enforces the run's current policy, its policy-bound raise, rejoin or poll, or a mint that waits on an approval, answers `503` with reason `approval_policy_unknown`. The message reads: "Wardyn could not verify this proxy's policy for the request. No approval was raised. Retry in a moment."
 - That covers the seconds after a revive, an in-place edit or the first start, until the new proxy confirms its policy, and a proxy a revive has replaced.
 - An MCP server's proxy is tested on its own: its sandbox must be ready, on its current token, with one sealed policy.
@@ -963,7 +965,8 @@ A policy-bound approval records the assigned run generation or sealed MCP policy
 - **A run whose start Wardyn cannot confirm.** A runner or proxy image older than `0.10.0-rc.18` cannot confirm its start, and a run dispatched before starts were recorded has none. For such a run that has only ever had one policy, an approval is stamped with the one policy Wardyn assigned; Wardyn did not confirm the proxy loaded it.
 - The console card then reads "Assigned policy generation N". The stamp proves which configuration Wardyn assigned, not what the proxy loaded.
 - After a revive the run has a second policy. A raise is stamped only when that current policy's start is confirmed and the proxy's token belongs to it. A current start that is confirmed, with a valid token lineage, passes.
-- If the gate cannot confirm the current policy, as after a revive on a runner or image that cannot confirm starts, every bound raise is refused with `503` for the rest of that run. A new run on an upgraded runner or image does not have this limit.
+- If the gate cannot confirm the current policy, every bound raise is refused with `503` while the current generation remains unconfirmed. This happens after a revive on a runner or image that cannot confirm starts.
+- A start from such a runner or image can stay unconfirmed throughout. The gate is checked on each request, so a later confirmation with a valid token lineage passes. A new run on an upgraded runner or image does not have this limit.
 
 <!-- F4: run leases and standing ADO capabilities end on a policy change; text follows -->
 
