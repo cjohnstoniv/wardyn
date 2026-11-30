@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cjohnstoniv/wardyn/internal/db"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -81,8 +82,8 @@ func pgSeedApproval(ctx context.Context, t *testing.T, pool *pgxpool.Pool, runID
 	t.Helper()
 	approvalID := uuid.New()
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO approvals (id, run_id, grant_id, kind, requested_scope, state)
-		 VALUES ($1,$2,$3,'credential',$4,'APPROVED')`,
+		`INSERT INTO approvals (id, run_id, grant_id, kind, requested_scope, state, policy_generation)
+		 VALUES ($1,$2,$3,'credential',$4,'APPROVED',1)`,
 		approvalID, runID, grantID, []byte(scope)); err != nil {
 		t.Fatalf("insert approval: %v", err)
 	}
@@ -138,6 +139,7 @@ func TestPG_MintRevokeRoundTrip(t *testing.T) {
 
 	runID := uuid.New()
 	seedRun(ctx, t, pool, runID)
+	ctx = approvaltest.RaiseCtx(ctx, t, pool, runID)
 	defer func() { _, _ = pool.Exec(ctx, `DELETE FROM agent_runs WHERE id=$1`, runID) }()
 
 	scope := pgGithubScope(t)
@@ -204,6 +206,7 @@ func TestPG_RevokedRun_RefusesMint(t *testing.T) {
 
 	runID := uuid.New()
 	seedRun(ctx, t, pool, runID)
+	ctx = approvaltest.RaiseCtx(ctx, t, pool, runID)
 	defer func() { _, _ = pool.Exec(ctx, `DELETE FROM agent_runs WHERE id=$1`, runID) }()
 	defer func() { _, _ = pool.Exec(ctx, `DELETE FROM identity_revocations WHERE run_id=$1`, runID) }()
 
@@ -246,6 +249,7 @@ func TestPG_NoWidening_ScopeMismatch(t *testing.T) {
 
 	runID := uuid.New()
 	seedRun(ctx, t, pool, runID)
+	ctx = approvaltest.RaiseCtx(ctx, t, pool, runID)
 	defer func() { _, _ = pool.Exec(ctx, `DELETE FROM agent_runs WHERE id=$1`, runID) }()
 
 	// Grant scope: one repo. Approval scope: TWO repos (a widening attempt).
@@ -297,6 +301,7 @@ func TestPG_ConcurrentMint_ExactlyOnceWins(t *testing.T) {
 
 	runID := uuid.New()
 	seedRun(ctx, t, pool, runID)
+	ctx = approvaltest.RaiseCtx(ctx, t, pool, runID)
 	defer func() { _, _ = pool.Exec(ctx, `DELETE FROM agent_runs WHERE id=$1`, runID) }()
 
 	scope := pgGithubScope(t)
@@ -400,6 +405,7 @@ func TestPG_ConcurrentMint_AutoApprovalGrant_Independent(t *testing.T) {
 
 	runID := uuid.New()
 	seedRun(ctx, t, pool, runID)
+	ctx = approvaltest.RaiseCtx(ctx, t, pool, runID)
 	defer func() { _, _ = pool.Exec(ctx, `DELETE FROM agent_runs WHERE id=$1`, runID) }()
 
 	// api_key auto-mint: no approval row, secret never returned. Re-mintable.
@@ -478,6 +484,7 @@ func TestPG_ConcurrentMintOnApproval_ExactlyOnce(t *testing.T) {
 
 	runID := uuid.New()
 	seedRun(ctx, t, pool, runID)
+	ctx = approvaltest.RaiseCtx(ctx, t, pool, runID)
 	defer func() { _, _ = pool.Exec(ctx, `DELETE FROM agent_runs WHERE id=$1`, runID) }()
 
 	scope := pgGithubScope(t)
@@ -569,6 +576,7 @@ func TestPG_ExpiredApproval_ReRaisesPending(t *testing.T) {
 
 	runID := uuid.New()
 	seedRun(ctx, t, pool, runID)
+	ctx = approvaltest.RaiseCtx(ctx, t, pool, runID)
 	defer func() { _, _ = pool.Exec(ctx, `DELETE FROM agent_runs WHERE id=$1`, runID) }()
 
 	scope := pgGithubScope(t)
@@ -579,8 +587,8 @@ func TestPG_ExpiredApproval_ReRaisesPending(t *testing.T) {
 	// a re-raised PENDING is unambiguously the newer row.
 	swept := uuid.New()
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO approvals (id, run_id, grant_id, kind, requested_scope, state, requested_at, reason)
-		 VALUES ($1,$2,$3,'credential',$4,'EXPIRED', now() - interval '1 hour', 'stale')`,
+		`INSERT INTO approvals (id, run_id, grant_id, kind, requested_scope, state, requested_at, reason, policy_generation)
+		 VALUES ($1,$2,$3,'credential',$4,'EXPIRED', now() - interval '1 hour', 'stale', 1)`,
 		swept, runID, grantID, []byte(scope)); err != nil {
 		t.Fatalf("seed expired approval: %v", err)
 	}
