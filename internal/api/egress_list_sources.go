@@ -352,6 +352,18 @@ func checkListBindings(st listState, name string, b listSourceBody) error {
 	return nil
 }
 
+// listPutPrecheck is a source write's refusals that need the state but no fetched list, in holdListSource's order:
+// an azure_devops source's version rule, then the bindings (checkListBindings).
+func listPutPrecheck(st listState, name string, b listSourceBody) error {
+	if b.Kind == types.EgressListKindAzureDevOps {
+		cur, exists := st.source(name)
+		if _, err := pickListCredential(st, cur, exists, b, false); err != nil {
+			return err
+		}
+	}
+	return checkListBindings(st, name, b)
+}
+
 func listBindings(b listSourceBody) []types.EgressListBinding {
 	out := make([]types.EgressListBinding, 0, len(b.Bindings))
 	for _, t := range b.Bindings {
@@ -524,19 +536,17 @@ func (s *Server) handlePutListSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	if body.Kind == types.EgressListKindAzureDevOps {
-		// The version rule before the fetch: a version that is not staged for this source and its destination, or
-		// is not its active one, sends nothing.
-		st, err := s.readListState(ctx, name)
-		if err != nil {
-			writeServerError(w, r, "read list sources", err)
-			return
-		}
-		cur, exists := st.source(name)
-		if _, err := pickListCredential(st, cur, exists, body, false); err != nil {
-			answerListError(w, r, "write list source", err)
-			return
-		}
+	// Every refusal the state decides comes before the fetch, so a refused write sends nothing: the version rule (a
+	// version that is not staged for this source and its destination, or is not its active one), then the bindings.
+	// The plan and the hold judge both again on the state they read after the fetch.
+	st, err := s.readListState(ctx, name)
+	if err != nil {
+		writeServerError(w, r, "read list sources", err)
+		return
+	}
+	if err := listPutPrecheck(st, name, body); err != nil {
+		answerListError(w, r, "write list source", err)
+		return
 	}
 	list, fence, err := s.fetchList(ctx, name, body)
 	if err != nil {

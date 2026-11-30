@@ -310,8 +310,9 @@ func TestListSourceUnitAdmin(t *testing.T) {
 		c.RunnerAuditPrepare = egcIdentityPrepare
 		c.ListSourceFetch = files.fetch
 	})
+	// A widening within ua-a's walls: a unit admin's narrowing applies directly (TestUnitAdminNarrowingDirect).
 	held := e.pending(e.call(e.adminA1, http.MethodPut, "/api/v1/governance/units/"+e.a1.ID.String(),
-		e.restate(e.a1, map[string]any{"overlay": uaDomains("pypi.org")})))
+		e.restate(e.a1, map[string]any{"overlay": uaDomains("pypi.org", "github.com", "npmjs.org")})))
 	if w := e.admin(http.MethodPut, lsPath, lsBody("allowed_domains", lsUnit(e.a1.ID))); w.Code != http.StatusOK {
 		t.Fatalf("bind = %d %s", w.Code, w.Body)
 	}
@@ -349,17 +350,24 @@ func TestListSourceUnitAdmin(t *testing.T) {
 	}
 }
 
-// (l) A binding to a pass-through unit is refused 400 list_source_invalid.
+// (l) A binding to a pass-through unit is refused 400 list_source_invalid before any fetch. The unit is stored as
+// a pass-through row is: composed, with an empty overlay (the store keeps a row with no overlay as own_walls).
 func TestListSourcePassThroughBindingRefused(t *testing.T) {
 	e := newLSEnv(t, false)
 	pt, err := e.pg.UpsertGovernanceUnit(context.Background(), types.GovernanceUnit{
-		Name: "ls-pass", CreatedBy: "seed", ParentID: &e.unit.ID, Mode: types.UnitModePassThrough,
+		Name: "ls-pass", CreatedBy: "seed", ParentID: &e.unit.ID, Mode: types.UnitModePassThrough, Overlay: &types.CeilingOverlay{},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	if pt.Mode != types.UnitModePassThrough {
+		t.Fatalf("seeded unit mode = %q, want %q", pt.Mode, types.UnitModePassThrough)
+	}
 	lsWantReason(t, "pass-through unit", e.call(e.alice, http.MethodPut, lsPath, lsBody("allowed_domains", lsUnit(pt.ID))),
 		http.StatusBadRequest, reasonListSourceInvalid)
+	if e.files.calls != 0 {
+		t.Fatalf("the refused write fetched %d times, want none", e.files.calls)
+	}
 }
 
 // WU3.11 shrink: units A and B to B only unbinds A (its values kept, its stamp gone, one binding_removed row, its
