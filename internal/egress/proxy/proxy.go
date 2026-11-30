@@ -130,6 +130,8 @@ func newProxy(opts Options) *Proxy {
 		now:                  now,
 		viaOrgRoutes:         opts.ViaOrgRoutes,
 		maxTunnels:           maxOpenTunnels,
+		exactInstance:        newExactInstance(),
+		exactSlots:           make(chan struct{}, 8), // a via_org engine's is 4 (serverHooks.start)
 	}
 	if l := policyref.Layered(opts.Attribution); p.sink != nil && l != nil && l.Layer != "" {
 		p.sink.layer = l.Layer

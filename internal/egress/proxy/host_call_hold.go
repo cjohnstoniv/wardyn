@@ -72,7 +72,7 @@ var hostCallSecond = time.Second
 // the host: a request the rules hold is passed on, to be held in handlePlain only once evaluate allows
 // the host (a held request to a host the policy refuses never asks a person).
 func (p *Proxy) hostRuleRefusedNotHeld(w http.ResponseWriter, r *http.Request, host string, port int) bool {
-	if _, held := p.hostRuleVerdict(r, host, requestEscapedPath(r)); held {
+	if _, held, _ := p.hostRuleVerdict(r, host, requestEscapedPath(r)); held {
 		return false
 	}
 	_, refused := p.hostRuleRefused(w, r, host, port)
@@ -258,7 +258,8 @@ func (p *Proxy) pollHostCall(ctx context.Context, r *http.Request, host string, 
 		// Polled at once as well as on each tick: a request decided while nobody waited is answered
 		// without a delay. An answer that cannot be read is still pending.
 		if ar, ok := p.approval.fetch(ctx, id); ok {
-			forRun := ar.DecisionScope == "" || ar.DecisionScope == types.ScopeRun
+			// An exact request's yes is spent by the one request that claims it, whatever scope it reads.
+			forRun := scope.Exact == nil && (ar.DecisionScope == "" || ar.DecisionScope == types.ScopeRun)
 			switch {
 			case ar.State == types.ApprovalApproved && forRun:
 				did, v := p.hostCalls.keep(key, id, p.readOthers(ctx, &p.hostCalls, key, id, settle))
@@ -292,11 +293,11 @@ func (p *Proxy) pollHostCall(ctx context.Context, r *http.Request, host string, 
 					return false, hostCallRefused("the request for an approval named one this proxy cannot wait on", hostCallNoAskText)
 				}
 				continue
-			case ar.State == types.ApprovalDenied && ar.DecisionScope == types.ScopeOnce:
+			case ar.State == types.ApprovalDenied && ar.DecisionScope == types.ScopeOnce && scope.Exact == nil:
 				p.hostCalls.claim(key, id)
 				return false, &hostHoldAnswer{egress.Deny, ruleSourceHostRuleApprovalDenied, id, "declined by a person for this request",
 					fmt.Sprintf(hostCallDeclinedOnce, scope.Method, scope.Path, scope.Host)}
-			case ar.State == types.ApprovalDenied:
+			case ar.State == types.ApprovalDenied: // an exact request's no holds for the run on its key, whatever its scope
 				p.hostCalls.update(key, id, apDenied)
 				return false, declined(id, "declined by a person")
 			case ar.State == types.ApprovalExpired || ar.State == types.ApprovalCancelled:
