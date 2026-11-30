@@ -228,7 +228,7 @@ func TestPullingFromEvents_LatestEvent(t *testing.T) {
 		{Name: "second-check", Image: pullTestImage},
 	}
 	want := "image: Pulling: " + pullTestImage
-	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	base := time.Now().UTC().Truncate(time.Second)
 	tm := func(sec int) metav1.Time { return metav1.NewTime(base.Add(time.Duration(sec) * time.Second)) }
 	mt := func(sec int) metav1.MicroTime { return metav1.NewMicroTime(base.Add(time.Duration(sec) * time.Second)) }
 	// path is "" for the agent container, else an init container's name.
