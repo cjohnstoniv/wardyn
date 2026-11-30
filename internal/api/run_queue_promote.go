@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/authz"
 	"github.com/cjohnstoniv/wardyn/internal/runnerpool"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -234,7 +235,7 @@ func (s *Server) queueRunnerFree(ctx context.Context, pool types.RunnerPool, lau
 	}
 	kinds, refusal := s.kindTargets(ctx, in, row.Pool, targets)
 	if refusal != nil {
-		out.wait = runnerpool.WaitNoRunnerFree
+		out.wait = kindRefusalWait(refusal)
 		return out, nil
 	}
 	// Room is read here without a lock, by each runner's declared limits and In use, for the size the
@@ -283,6 +284,16 @@ func (s *Server) queueRunnerFree(ctx context.Context, pool types.RunnerPool, lau
 	// same queueHoldKey) can start here.
 	out.ownerWide = out.wait != "" && !out.pinned && !roomForARun(targets, fits)
 	return out, nil
+}
+
+// kindRefusalWait is what a waiting run waits for when the kind filter refused it, "" for nothing: a drive kept on a
+// runner the pool no longer holds, or holds only as another kind, has no runner here to wait for, so it counts as free
+// and the start ends the run with that reason. Any other refusal waits for a runner.
+func kindRefusalWait(refusal *runRefusal) runnerpool.WaitReason {
+	if refusal.err == nil && refusal.body.Reason == string(authz.ReasonDriveNotInPool) {
+		return ""
+	}
+	return runnerpool.WaitNoRunnerFree
 }
 
 // roomForARun reports whether one of targets is online, serves its namespace and has room for a run of
