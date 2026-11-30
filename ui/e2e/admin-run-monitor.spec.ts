@@ -115,8 +115,8 @@ test.describe("the admin run monitor (M-7)", () => {
     const id = await createRun(page, task, ME, "RUNNING");
     const scope = JSON.stringify({ mechanism: "bedrock_sso", credential_source: "per_user", owner: ME });
     sql(
-      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at) VALUES
-       ('${randomUUID()}','${id}','credential_reauth','${scope}'::jsonb,'PENDING',now())`,
+      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, policy_generation) VALUES
+       ('${randomUUID()}','${id}','credential_reauth','${scope}'::jsonb,'PENDING',now(), 0)`,
     );
     try {
       await asMe(page);

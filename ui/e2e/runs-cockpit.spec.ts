@@ -472,8 +472,8 @@ test.describe("Focus mode — Escape inside a Deny confirm", () => {
     // wait_for_review timing/mode.
     const approvalId = randomUUID();
     sql(
-      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at)
-       VALUES ('${approvalId}','${runId}','tool_call','{"tool":"f1f3-repro.exec"}'::jsonb,'PENDING',now())`,
+      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, policy_generation)
+       VALUES ('${approvalId}','${runId}','tool_call','{"tool":"f1f3-repro.exec"}'::jsonb,'PENDING',now(), 1)`,
     );
 
     try {

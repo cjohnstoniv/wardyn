@@ -81,8 +81,8 @@ function seedPending(opts: {
   const runId = opts.runId ?? anyRunId();
   const scopeJson = JSON.stringify(opts.scope).replace(/'/g, "''");
   sql(
-    `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at)
-     VALUES ('${id}', '${runId}', '${opts.kind}', '${scopeJson}'::jsonb, 'PENDING', now())`,
+    `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, policy_generation)
+     VALUES ('${id}', '${runId}', '${opts.kind}', '${scopeJson}'::jsonb, 'PENDING', now(), 1)`,
   );
   return id;
 }
@@ -123,11 +123,11 @@ async function gotoApprovals(page: Page): Promise<void> {
 function seedReadOnlyFixtures(): void {
   const runId = anyRunId();
   const rows = [
-    `('a0000000-0000-0000-0000-000000000001','${runId}','credential','{"audience":"github.com","scopes":["repo:read"],"ttl":"15m"}'::jsonb,'PENDING',now(),NULL,'','','',''),`,
-    `('a0000000-0000-0000-0000-000000000002','${runId}','egress_domain','{"domain":"ro-pending.example.com","port":443}'::jsonb,'PENDING',now(),NULL,'','','',''),`,
-    `('a0000000-0000-0000-0000-000000000003','${runId}','credential','{"audience":"ro-approved.example"}'::jsonb,'APPROVED',now()-interval '1 hour',now()-interval '50 min','admin@wardyn','jti-ro-approved','Verified scope is minimal','run'),`,
-    `('a0000000-0000-0000-0000-000000000004','${runId}','egress_domain','{"domain":"ro-denied.example.org"}'::jsonb,'DENIED',now()-interval '2 hour',now()-interval '110 min','admin@wardyn','','Domain not on allowlist','run'),`,
-    `('a0000000-0000-0000-0000-000000000005','${runId}','tool_call','{"tool":"ro-expired.exec"}'::jsonb,'EXPIRED',now()-interval '3 hour',now()-interval '2 hour','','','','')`,
+    `('a0000000-0000-0000-0000-000000000001','${runId}','credential','{"audience":"github.com","scopes":["repo:read"],"ttl":"15m"}'::jsonb,'PENDING',now(),NULL,'','','','', 1),`,
+    `('a0000000-0000-0000-0000-000000000002','${runId}','egress_domain','{"domain":"ro-pending.example.com","port":443}'::jsonb,'PENDING',now(),NULL,'','','','', 1),`,
+    `('a0000000-0000-0000-0000-000000000003','${runId}','credential','{"audience":"ro-approved.example"}'::jsonb,'APPROVED',now()-interval '1 hour',now()-interval '50 min','admin@wardyn','jti-ro-approved','Verified scope is minimal','run', 1),`,
+    `('a0000000-0000-0000-0000-000000000004','${runId}','egress_domain','{"domain":"ro-denied.example.org"}'::jsonb,'DENIED',now()-interval '2 hour',now()-interval '110 min','admin@wardyn','','Domain not on allowlist','run', 1),`,
+    `('a0000000-0000-0000-0000-000000000005','${runId}','tool_call','{"tool":"ro-expired.exec"}'::jsonb,'EXPIRED',now()-interval '3 hour',now()-interval '2 hour','','','','', 1)`,
   ].join("\n");
   sql(
     // decision_scope (migration 0039) MUST be listed explicitly: an omitted
@@ -140,7 +140,7 @@ function seedReadOnlyFixtures(): void {
     // means the badge never shows it (approvalScopeBadge is egress_domain-only
     // by design). Row 5 (EXPIRED) stays '' on purpose, matching ExpireStale's
     // own deliberate zero-scope write — an expiry is a sweep nobody decided.
-    `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, decided_at, decided_by, minted_jti, reason, decision_scope)
+    `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, decided_at, decided_by, minted_jti, reason, decision_scope, policy_generation)
      VALUES ${rows}
      ON CONFLICT (id) DO NOTHING`,
   );
@@ -679,13 +679,13 @@ test.describe("the egress widget's held chip and the Approvals tab badge count L
     // requested_scope.mode/timing (the egress_domain wait_for_review arm).
     const heldId = randomUUID();
     sql(
-      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at)
-       VALUES ('${heldId}','${runId}','tool_call','{"tool":"b3-held.exec"}'::jsonb,'PENDING',now())`,
+      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, policy_generation)
+       VALUES ('${heldId}','${runId}','tool_call','{"tool":"b3-held.exec"}'::jsonb,'PENDING',now(), 1)`,
     );
     const decidedId = randomUUID();
     sql(
-      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, decided_at, decided_by, minted_jti, reason, decision_scope)
-       VALUES ('${decidedId}','${runId}','credential','{"audience":"b3-decided.example"}'::jsonb,'APPROVED',now()-interval '5 min',now()-interval '4 min','admin@wardyn','jti-b3','ok','run')`,
+      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, decided_at, decided_by, minted_jti, reason, decision_scope, policy_generation)
+       VALUES ('${decidedId}','${runId}','credential','{"audience":"b3-decided.example"}'::jsonb,'APPROVED',now()-interval '5 min',now()-interval '4 min','admin@wardyn','jti-b3','ok','run', 1)`,
     );
 
     try {
@@ -724,8 +724,8 @@ test.describe("killing a run cancels its still-PENDING approvals", () => {
     const runId = runningRunId();
     const heldId = randomUUID();
     sql(
-      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at)
-       VALUES ('${heldId}','${runId}','tool_call','{"tool":"b4-kill.exec"}'::jsonb,'PENDING',now())`,
+      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, policy_generation)
+       VALUES ('${heldId}','${runId}','tool_call','{"tool":"b4-kill.exec"}'::jsonb,'PENDING',now(), 1)`,
     );
 
     try {
@@ -780,8 +780,8 @@ test.describe("T-68 — a seeded PENDING credential_reauth row on /approvals", (
     // so the door renders for this viewer without a second, per_user fixture.
     const reauthId = randomUUID();
     sql(
-      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at)
-       VALUES ('${reauthId}','${runId}','credential_reauth','{"credential_source":"shared"}'::jsonb,'PENDING',now())`,
+      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, policy_generation)
+       VALUES ('${reauthId}','${runId}','credential_reauth','{"credential_source":"shared"}'::jsonb,'PENDING',now(), 0)`,
     );
 
     try {
@@ -1165,8 +1165,8 @@ test.describe("the run page: Waiting on you, History and the Overview bar", () =
     const pendingId = seedPending({ kind: "credential", runId, scope: MINT_SCOPE });
     const decidedId = randomUUID();
     sql(
-      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, decided_at, decided_by, minted_jti, reason, decision_scope)
-       VALUES ('${decidedId}','${runId}','credential','{"audience":"history.example"}'::jsonb,'APPROVED',now()-interval '5 min',now()-interval '4 min','admin@wardyn','jti-hist','ok','run')`,
+      `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, decided_at, decided_by, minted_jti, reason, decision_scope, policy_generation)
+       VALUES ('${decidedId}','${runId}','credential','{"audience":"history.example"}'::jsonb,'APPROVED',now()-interval '5 min',now()-interval '4 min','admin@wardyn','jti-hist','ok','run', 1)`,
     );
     try {
       await gotoConsole(page);
