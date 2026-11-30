@@ -6,6 +6,7 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -790,6 +791,11 @@ func newStagedRefresh(t *testing.T, script ...func(w http.ResponseWriter)) *stag
 		s.script[i](w)
 	}))
 	t.Cleanup(srv.Close)
+	t.Cleanup(func() { // runs before srv.Close: a failed test must not leave a staged resolve blocked
+		for _, ch := range s.release {
+			func() { defer func() { _ = recover() }(); close(ch) }()
+		}
+	})
 	tok := &tokenSource{}
 	tok.Set("run-token")
 	s.entry = &injEntry{
@@ -818,28 +824,50 @@ func answerReauthPending(id uuid.UUID) func(w http.ResponseWriter) {
 	}
 }
 
-// resolveAsync runs the injector's resolve for the entry and delivers its header.
-func (s *stagedRefresh) resolveAsync(t *testing.T) <-chan injectedHeader {
-	t.Helper()
-	out := make(chan injectedHeader, 1)
+// resolved is what one resolve answered.
+type resolved struct {
+	h   injectedHeader
+	err error
+}
+
+// resolveAsync runs the injector's resolve for the entry on ctx and delivers its answer.
+func (s *stagedRefresh) resolveAsync(ctx context.Context) <-chan resolved {
+	out := make(chan resolved, 1)
 	go func() {
-		h, _, err := s.inj.resolveCtx(context.Background(), "dev.azure.test")
-		if err != nil {
-			t.Errorf("resolve: %v", err)
-		}
-		out <- h
+		h, _, err := s.inj.resolveCtx(ctx, "dev.azure.test")
+		out <- resolved{h, err}
 	}()
 	return out
 }
 
-func awaitHeader(t *testing.T, ch <-chan injectedHeader) injectedHeader {
+func awaitResolved(t *testing.T, ch <-chan resolved) resolved {
 	t.Helper()
 	select {
-	case h := <-ch:
-		return h
+	case r := <-ch:
+		return r
 	case <-time.After(10 * time.Second):
 		t.Fatal("the resolve did not finish")
-		return injectedHeader{}
+		return resolved{}
+	}
+}
+
+// awaitHeader is awaitResolved for an answer that must be a header.
+func awaitHeader(t *testing.T, ch <-chan resolved) injectedHeader {
+	t.Helper()
+	r := awaitResolved(t, ch)
+	if r.err != nil {
+		t.Fatalf("resolve: %v", r.err)
+	}
+	return r.h
+}
+
+// waitStarted waits for the control plane to receive the next staged resolve.
+func (s *stagedRefresh) waitStarted(t *testing.T) {
+	t.Helper()
+	select {
+	case <-s.started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the control plane never received the expected resolve")
 	}
 }
 
@@ -848,8 +876,8 @@ func awaitHeader(t *testing.T, ch <-chan injectedHeader) injectedHeader {
 func TestADOHold_ADelayedRefreshNeverReplacesALaterCapabilityPublication(t *testing.T) {
 	older, newer := resolvedBearer(), resolvedBearer()
 	s := newStagedRefresh(t, answerWith(older))
-	got := s.resolveAsync(t)
-	<-s.started // the refresh is out, with the entry's lock free
+	got := s.resolveAsync(context.Background())
+	s.waitStarted(t) // the refresh is out, with the entry's lock free
 	s.inj.reauth.endStanding()
 	if !s.inj.publishResolved("dev.azure.test", s.inj.reauth.epochNow(), newer, granted) {
 		t.Fatal("the post-edit publication was refused")
@@ -870,10 +898,10 @@ func TestADOHold_ADelayedRefreshNeverReplacesALaterCapabilityPublication(t *test
 func TestADOHold_ADelayedSignInNeverReplacesALaterCapabilityPublication(t *testing.T) {
 	older, newer := resolvedBearer(), resolvedBearer()
 	s := newStagedRefresh(t, answerReauthPending(uuid.New()), answerWith(older))
-	got := s.resolveAsync(t)
-	<-s.started // the 423 is answered once released
+	got := s.resolveAsync(context.Background())
+	s.waitStarted(t) // the 423 is answered once released
 	close(s.release[0])
-	<-s.started // the hold's own re-resolve is out
+	s.waitStarted(t) // the hold's own re-resolve is out
 	s.inj.reauth.endStanding()
 	if !s.inj.publishResolved("dev.azure.test", s.inj.reauth.epochNow(), newer, granted) {
 		t.Fatal("the post-edit publication was refused")
@@ -894,8 +922,8 @@ func TestADOHold_ADelayedSignInNeverReplacesALaterCapabilityPublication(t *testi
 func TestADOHold_AnOrdinaryRefreshAndSignInStillInstall(t *testing.T) {
 	refreshed, signedIn := resolvedBearer(), resolvedBearer()
 	s := newStagedRefresh(t, answerWith(refreshed), answerReauthPending(uuid.New()), answerWith(signedIn))
-	got := s.resolveAsync(t)
-	<-s.started
+	got := s.resolveAsync(context.Background())
+	s.waitStarted(t)
 	close(s.release[0])
 	if h := awaitHeader(t, got); h.value != refreshed.Value {
 		t.Fatalf("refresh served %q, want %q", h.value, refreshed.Value)
@@ -903,10 +931,10 @@ func TestADOHold_AnOrdinaryRefreshAndSignInStillInstall(t *testing.T) {
 	s.entry.reMu.Lock()
 	s.entry.expiresAt = time.Now().Add(-time.Hour).UnixMilli() // it runs out again
 	s.entry.reMu.Unlock()
-	got = s.resolveAsync(t)
-	<-s.started
+	got = s.resolveAsync(context.Background())
+	s.waitStarted(t)
 	close(s.release[1])
-	<-s.started
+	s.waitStarted(t)
 	close(s.release[2])
 	if h := awaitHeader(t, got); h.value != signedIn.Value {
 		t.Fatalf("sign-in served %q, want %q", h.value, signedIn.Value)
@@ -916,16 +944,127 @@ func TestADOHold_AnOrdinaryRefreshAndSignInStillInstall(t *testing.T) {
 	}
 }
 
-// A refresh that FAILS after a later capability publication does not drop the newer credential either.
-func TestADOHold_ADelayedRefreshFailureKeepsALaterCapabilityPublication(t *testing.T) {
+// A refresh refused (403) after a later capability publication: the entry keeps the newer header, and THIS
+// caller still gets the refusal rather than the cached header.
+func TestADOHold_ADelayedRefusalKeepsTheCacheButRefusesItsCaller(t *testing.T) {
 	newer := resolvedBearer()
 	s := newStagedRefresh(t, func(w http.ResponseWriter) { w.WriteHeader(http.StatusForbidden) })
-	got := s.resolveAsync(t)
-	<-s.started
+	got := s.resolveAsync(context.Background())
+	s.waitStarted(t)
 	s.inj.reauth.endStanding()
 	s.inj.publishResolved("dev.azure.test", s.inj.reauth.epochNow(), newer, granted)
 	close(s.release[0])
-	if h := awaitHeader(t, got); h.value != newer.Value || entryBearer(s.entry) != newer.Value {
-		t.Fatalf("served %q, entry %q, want the newer %q kept", h.value, entryBearer(s.entry), newer.Value)
+	r := awaitResolved(t, got)
+	var se injectionStatusError
+	if !errors.As(r.err, &se) || se.status != http.StatusForbidden || r.h.value != "" {
+		t.Fatalf("answer = %q, %v, want the 403 refusal and no header", r.h.value, r.err)
+	}
+	if v := entryBearer(s.entry); v != newer.Value {
+		t.Fatalf("entry holds %q, want the newer %q kept", v, newer.Value)
+	}
+}
+
+// A caller that hangs up while an older ask is out gets its cancellation, and the newer publication stays.
+func TestADOHold_ADelayedCancelledAskKeepsTheCacheAndEndsItsCaller(t *testing.T) {
+	newer := resolvedBearer()
+	s := newStagedRefresh(t, answerWith(resolvedBearer()))
+	ctx, cancel := context.WithCancel(context.Background())
+	got := s.resolveAsync(ctx)
+	s.waitStarted(t)
+	s.inj.reauth.endStanding()
+	s.inj.publishResolved("dev.azure.test", s.inj.reauth.epochNow(), newer, granted)
+	cancel()
+	r := awaitResolved(t, got)
+	close(s.release[0])
+	if !errors.Is(r.err, context.Canceled) || r.h.value != "" {
+		t.Fatalf("answer = %q, %v, want the caller's cancellation and no header", r.h.value, r.err)
+	}
+	if v := entryBearer(s.entry); v != newer.Value {
+		t.Fatalf("entry holds %q, want the newer %q kept", v, newer.Value)
+	}
+}
+
+// A superseded success whose newer credential was refused (dropStale) meanwhile does not answer with the
+// emptied entry or the older credential: it asks again and serves the fresh answer.
+func TestADOHold_ASupersededSuccessNeverAnswersAnInvalidatedEntry(t *testing.T) {
+	older, fresh := resolvedBearer(), resolvedBearer()
+	newer := resolvedBearer()
+	newer.JTI = "newer-jti"
+	s := newStagedRefresh(t, answerWith(older), answerWith(fresh))
+	got := s.resolveAsync(context.Background())
+	s.waitStarted(t)
+	s.inj.reauth.endStanding()
+	s.inj.publishResolved("dev.azure.test", s.inj.reauth.epochNow(), newer, granted)
+	s.inj.dropStale("dev.azure.test", newer.JTI) // Azure DevOps refused the published credential
+	close(s.release[0])
+	s.waitStarted(t) // the answer was not served: the entry is asked again
+	close(s.release[1])
+	if h := awaitHeader(t, got); h.value != fresh.Value {
+		t.Fatalf("served %q, want the fresh %q (never the older %q or an empty header)", h.value, fresh.Value, older.Value)
+	}
+	if v := entryBearer(s.entry); v != fresh.Value {
+		t.Fatalf("entry holds %q, want %q", v, fresh.Value)
+	}
+}
+
+// A caller joins an outstanding sign-in hold after a publication and an invalidation: the hold's older
+// credential is never installed, and the joiner asks afresh instead of waiting on it.
+func TestADOHold_AJoinAfterAPublicationAndInvalidationNeverInstallsTheObsoleteHold(t *testing.T) {
+	obsolete, fresh := resolvedBearer(), resolvedBearer()
+	newer := resolvedBearer()
+	newer.JTI = "newer-jti"
+	s := newStagedRefresh(t, answerReauthPending(uuid.New()), answerWith(obsolete), answerWith(fresh))
+	owner := s.resolveAsync(context.Background())
+	s.waitStarted(t)
+	close(s.release[0])
+	s.waitStarted(t) // the hold's own re-resolve is outstanding
+	s.inj.reauth.endStanding()
+	s.inj.publishResolved("dev.azure.test", s.inj.reauth.epochNow(), newer, granted)
+	s.inj.dropStale("dev.azure.test", newer.JTI)
+	joiner := s.resolveAsync(context.Background())
+	s.waitStarted(t) // the joiner asked for itself, not on the old hold
+	close(s.release[2])
+	if h := awaitHeader(t, joiner); h.value != fresh.Value {
+		t.Fatalf("joiner served %q, want the fresh %q", h.value, fresh.Value)
+	}
+	close(s.release[1]) // the old hold ends last, and its credential is discarded
+	if h := awaitHeader(t, owner); h.value != fresh.Value {
+		t.Fatalf("the hold's owner served %q, want the entry's fresh %q", h.value, fresh.Value)
+	}
+	if v := entryBearer(s.entry); v != fresh.Value {
+		t.Fatalf("entry holds %q, want %q; the obsolete %q must never be installed", v, fresh.Value, obsolete.Value)
+	}
+}
+
+// The coordinator does not hand a superseded workflow of the same entry to a later hold.
+func TestCapabilityHold_AReauthWorkflowIsNotReusedAcrossAPublication(t *testing.T) {
+	c := newReauthCoordinator()
+	e := &injEntry{}
+	id := uuid.New()
+	wf, fresh, _ := c.admitFor(id, time.Second, e, 0)
+	if again, fresh, _ := c.admitFor(id, time.Second, e, 0); fresh || again != wf {
+		t.Fatal("the same generation did not join its workflow")
+	}
+	if next, fresh, ok := c.admitFor(id, time.Second, e, 1); !ok || !fresh || next == wf || next.seq != 1 {
+		t.Fatalf("a later generation reused the superseded workflow (fresh=%v ok=%v)", fresh, ok)
+	}
+	_ = fresh
+}
+
+// A hold's result is bound to the generation its workflow opened at, whatever generation the caller noted:
+// it is discarded once a publication has landed, and when the entry's credential is then unusable the caller is
+// told to resolve again instead of being handed an empty header.
+func TestADOHold_AHoldResultIsBoundToItsWorkflowsGeneration(t *testing.T) {
+	obsolete, newer := resolvedBearer(), resolvedBearer()
+	newer.JTI = "newer-jti"
+	i, e := publishInjector(t)
+	wf := &reauthWorkflow{owner: e, seq: 0}
+	i.publishResolved("dev.azure.test", 0, newer, granted) // pubSeq 1
+	if h, ok := i.installHeader(e, wf, obsolete, 1); !ok || h.value != newer.Value || entryBearer(e) != newer.Value {
+		t.Fatalf("installHeader = %q, %v; entry %q, want the newer credential kept and served", h.value, ok, entryBearer(e))
+	}
+	i.dropStale("dev.azure.test", newer.JTI)
+	if h, ok := i.installHeader(e, wf, obsolete, 1); ok || h.value != "" || entryBearer(e) != "" {
+		t.Fatalf("installHeader = %q, %v; entry %q, want nothing installed and not ok", h.value, ok, entryBearer(e))
 	}
 }
