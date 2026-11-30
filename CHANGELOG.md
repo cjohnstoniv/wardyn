@@ -34,6 +34,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 <!-- G9 entries land here -->
 
+### Changed
+
+- On the server's Kubernetes cluster, a run with extra containers now creates its agent pod only once its proxy is ready, so an extra container's first connection reaches the proxy. A run without extra containers still starts its agent pod beside its proxy.
+
 ### Before you upgrade
 
 - Drives kept on organisation Kubernetes runners are new and off by default. Turn them on with `features.org_runner_drives.enabled` in site config, set `drives.enabled` in the `wardyn-runnerd` chart, and keep each drive on its runner and runs namespace with `PUT /api/v1/drives/{id}/place`. Only an administrator's pre-provisioned claim (`k8s_pvc_static`) can be kept, and a kept drive mounts on that runner alone. A place holds while the switch is off: the drive then mounts nowhere new until you turn the switch on again or remove the place. Any run in a runs namespace can mount any claim there, so keep only drive claims in it and give teams that must not read each other's drives their own runs namespaces. Migration `0453_drive_runner_places` adds the table `drive_runner_places`. Update the runner to a release that supports kept drives (0.11.0-rc.9 or later) and set `drives.enabled` on it first: an older runner is never sent a kept drive. The table is read whatever the switch says: on a split-role install whose app role misses the grant on `drive_runner_places`, every run with a drive, and the drive catalogue, fail from the upgrade on, switch on or off.
