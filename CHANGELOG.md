@@ -25,6 +25,146 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Before you upgrade
 
+- `WARDYN_IDENTITY_NARROWING` now defaults to `enforce`, which changes three things.
+  - An egress host approval by a unit or group decider without that host's `egress_host` grant is refused.
+  - A restriction on another user type a person's sign-in matches now narrows them.
+  - While any restriction names a user type other than a person's own, a person whose group snapshot is stale or truncated is refused (`403` `groups_snapshot_stale`), at launch and when reviving their own run. Under audit this was only an `unresolvable` alert row. The person refreshes their groups by signing in again or minting a new API token.
+- Before upgrading, read the `approval.authority.alert` and `governance.restriction.alert` rows: each names an approval or a person this changes. Coming from 0.10.x, these rows don't exist yet: start 0.11 with `WARDYN_IDENTITY_NARROWING=audit`, read the rows, then unset it.
+- To keep the audit-only behaviour, set `WARDYN_IDENTITY_NARROWING=audit` explicitly.
+- `WARDYN_SPIRE_SELECTORS` now takes only the four run-entry selectors. A hand-set value with any other k8s selector, which earlier releases accepted, refuses boot; remove the extra selectors before you upgrade.
+- Kubernetes below 1.30: an install with `k8s.runService.enabled=false` that turns on `WARDYN_MCP_OWN_SANDBOX` in `env` or `extraEnv` now renders the two Service admission policies, so the chart refuses to render. Upgrade the cluster first, or set `k8s.admissionPolicies.create=false` and apply equivalent policies yourself.
+
+- Create no `assistant` API token until every wardynd replica runs 0.11.0-rc.7 or later, and revoke every `assistant` token before rolling any replica back to an earlier release. A replica of an earlier release does not know the kind and accepts such a token with its owner's ordinary API permissions. From 0.11.0-rc.8 a replica refuses that mint (`409` `assistant_token_peer_too_old`) while it sees an older server connected to the database, but that check does not replace this rule: a 0.11.0-rc.7 replica still mints, and a replica that is disconnected at that moment, starts later, or is older than 0.10.2 under another database login is not seen.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on
+  `run_schedules` to every role that was granted `UPDATE` on `run_queue`, other than that table's owner. If the app role
+  is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES`
+  step in Operations, grant it the same on the table as soon as the migration has run. Until then no schedule can be made,
+  and a person's run tasks or credentials erasure fails until the grant is given.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE` on `run_outage_terms` (`UPDATE` on its `proxy_pauses` column only, which migration `0424_run_outage_proxy_pauses` adds). They grant it to every role that was granted `UPDATE` on `agent_runs`, other than that table's owner. If the app role is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same as soon as the migration has run. Until then a run whose outage terms are not the default ones is refused at start, and a run on a connected runner cannot be leased: it does not start, or it stops when its current lease runs out. Without the `proxy_pauses` grant no run starts, revives or narrows its egress. They also grant `SELECT, INSERT, UPDATE, DELETE` on `run_github_token_seals` and `SELECT, INSERT` on `run_local_containment` to the same roles. Without the first a GitHub token mint fails for a run with a masking manifest, and a run's revoke records `broker_error` and writes no `credential.revoke` rows; without the second the runner's STATE page that reports a local containment is refused.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, DELETE` on `identity_token_bindings` to every role that was granted `DELETE` on run_attach_leases, other than that table's owner.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE` on `cp_heartbeat`,
+  and `SELECT, INSERT, UPDATE, DELETE` on `outage_windows`, to every role that was granted `UPDATE` on `agent_runs`, other
+  than that table's owner. If the app role is not one of those roles or a member of one, and does not pick up new tables
+  through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same on each table as soon as the migration has
+  run. Until then, without the `cp_heartbeat` grants the control-plane heartbeat fails with a warning and no server
+  outage window is recorded. Without the `outage_windows` grants no outage window is recorded (each failure logs a
+  warning), and a remote runner's fresh session is refused when the runner connects, since starting it ends the runner's
+  link outage window; a session that resumes in its window with no actions pending skips that write and stays up. A
+  server with no remote runners loses only the windows.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on `agent_rules`
+  to every role that was granted `UPDATE` on `delegates`, other than that table's owner. If the app role is not one of those
+  roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations,
+  grant it the same on the table as soon as the migration has run. Until then agent rules cannot be read or written, and a
+  run that includes a harness is refused.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on `governance_approval_counts` to every role
+  that was granted `UPDATE` on `governance_changes`, other than that table's owner. If the app role is not one of those roles or a
+  member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the
+  same on the table as soon as the migration has run.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on `governance_change_approvals` to every role
+  that was granted `UPDATE` on `governance_changes`, other than that table's owner. If the app role is not one of those roles or a
+  member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the
+  same on the table as soon as the migration has run.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on `assistant_session_events` to every role
+  that was granted `DELETE` on `run_attach_leases`, other than that table's owner. If the app role is not one of those roles or a
+  member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the
+  same on the table as soon as the migration has run.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on `assistant_sessions` to every role
+  that was granted `DELETE` on `run_attach_leases`, other than that table's owner. If the app role is not one of those roles or a
+  member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the
+  same on the table as soon as the migration has run.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0404_runner_device_cert` only adds two columns to the existing runners table and creates no table, so it grants nothing and needs no grant by hand: the app role keeps the access to that table it already has.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0417_run_containers` grants `SELECT, INSERT, UPDATE, DELETE` on
+  `run_containers` to every role that was granted `UPDATE` on `agent_runs`, other than that table's owner. If the app
+  role is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT
+  PRIVILEGES` step in Operations, grant it the same on the table as soon as the migration has run. Until then no run
+  starts, a revive that re-checks image admission fails, and a person's run_tasks erasure fails; give the grant, then
+  run the erasure again.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on
+  `drive_reclaims`, and `SELECT, INSERT` on `drive_object_holds`, to every role that was granted `UPDATE` on the user
+  drives table, other than its owner. If the app role is not one of those roles or a member of one, and does not pick up
+  new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same on each table as soon as the
+  migration has run. Until then a drive reclaim is refused, and so is a run that names a Docker volume or claim drive.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, UPDATE` on `inbound_federation` to every role
+  that was granted `UPDATE` on `api_tokens`, other than that table's owner. If the app role is not one of those roles or a
+  member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the
+  same on the table as soon as the migration has run.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT` on `inbound_trust_tokens` to every role
+  that was granted `UPDATE` on `api_tokens`, other than that table's owner. If the app role is not one of those roles or a
+  member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the
+  same on the table as soon as the migration has run.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on `inbound_trusts` to every role
+  that was granted `UPDATE` on `api_tokens`, other than that table's owner. If the app role is not one of those roles or a
+  member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the
+  same on the table as soon as the migration has run.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0413_run_previews` grants `SELECT, INSERT, UPDATE, DELETE` on `run_previews` to every role
+  that was granted `DELETE` on `run_attach_leases`, other than that table's owner. If the app role is not one of those roles or a
+  member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the
+  same on the table as soon as the migration has run.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE` on `run_history_tombstones` to every role that was granted UPDATE on the runs table, other than its owner. If the app role is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same on the table as soon as the migration has run. Until then the unit admins' audit view, the device audit ingest and erasing a person's recordings fail.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE` on
+  `mac_disk_holds` to every role that was granted `UPDATE` on the user drives table, other than its owner. If the app
+  role is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT
+  PRIVILEGES` step in Operations, grant it the same on the table as soon as the migration has run. Until then a run that
+  names a disk drive is refused at create and at Review, because the server cannot read the table.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0416_machine_snapshots` grants `SELECT, INSERT` on `run_fork_sources`,
+  `SELECT, INSERT, DELETE` on `machine_snapshot_holds`, `SELECT, INSERT, UPDATE` on `run_dispatch_secret_facts`, and
+  `SELECT, INSERT, UPDATE, DELETE` on `machine_snapshots`, to every role that was granted `DELETE` on `run_attach_leases`,
+  other than that table's owner. If the app role is not one of those roles or a member of one, grant it the same on each
+  table as soon as the migration has run. The `ALTER DEFAULT PRIVILEGES` step in Operations does not cover the three
+  tables granted fewer verbs: the migrations take every other privilege on them away from every role but their owner.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on `org_sites`, `org_site_pools` and `org_site_drives` to every role that was granted `UPDATE` on `runner_pools`, other than that table's owner. An install that granted by hand grants the new tables to the role that updates runner pools.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, UPDATE` on
+  `sweeper_families` to every role that was granted `UPDATE` on `sweeper_leader`, other than that table's owner. If the
+  app role is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT
+  PRIVILEGES` step in Operations, grant it the same on the table as soon as the migration has run. Until then no
+  replica leads the sweeps that run once.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on
+  `run_clone_status` to every role that was granted `UPDATE` on `agent_runs`, other than that table's owner. If the app
+  role is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT
+  PRIVILEGES` step in Operations, grant it the same on the table as soon as the migration has run. Until then a run's
+  repository clone outcome is not recorded.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0426_run_moves` grants `SELECT, INSERT, UPDATE` on
+  `run_moves`, `SELECT, INSERT` on `run_placements`, and `SELECT, INSERT, DELETE` on `run_sandbox_specs`, to every role
+  that was granted `DELETE` on the attach leases table (run_attach_leases), other than that table's owner. If the app
+  role is not one of those roles or a member of one, grant it the same on each table as soon as the migration has run.
+  The `ALTER DEFAULT PRIVILEGES` step in Operations does not cover these three tables: the migration takes every other
+  privilege on them away from every role but their owner. Until the app role is granted `DELETE` on
+  `run_sandbox_specs`, a terminal run's sealed spec is not deleted; its proxy config still is.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT` on `windows_licence_leases`, and
+  `SELECT, INSERT, UPDATE, DELETE` on `windows_licence_pools`, `windows_licence_holders` and `windows_images`, to every role that
+  was granted `DELETE` on `run_attach_leases`, other than that table's owner. If the app role is not one of those roles or a
+  member of one, grant it the same on each table as soon as the migration has run: the `ALTER DEFAULT PRIVILEGES` step in
+  Operations no longer covers the leases, since the migration takes back every other grant on them. Seats are taken and
+  freed only by the migrations' triggers, which run as the table owner.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on
+  `run_mcp_sandboxes` to every role that was granted `UPDATE` on `agent_runs`, other than that table's owner. If the app
+  role is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT
+  PRIVILEGES` step in Operations, grant it the same on the table as soon as the migration has run. Until then a run with
+  an MCP server that starts from a command does not start.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): this release's migrations grant `SELECT, INSERT, UPDATE, DELETE` on
+  `runner_walls` to every role that was granted `UPDATE` on `runners`, other than that table's owner. If the app role is
+  not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step
+  in Operations, grant it the same on the table as soon as the migration has run. Until then saving or reading a
+  runner's walls fails.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0432_run_retention_receipts` grants `SELECT, INSERT, UPDATE` on `run_retention_receipts` to every role that was granted `UPDATE` on the runs table, other than its owner. If the app role is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same on the table as soon as the migration has run. Until then the run-history retention sweep deletes no runs, because each batch it deletes records its count in that table.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0433_drive_reclaim_unknown_holders` grants `SELECT` on `drive_reclaim_unknown_holders` to every role that was granted `UPDATE` on the user drives table, other than its owner. If the app role is not one of those roles or a member of one, grant it the same on the table as soon as the migration has run: the `ALTER DEFAULT PRIVILEGES` step in Operations does not cover it, since the migration takes back every other grant on it. Until then every drive reclaim is refused.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0444_pending_identity_revokes` grants `SELECT, INSERT, UPDATE, DELETE` on `pending_identity_revokes` to every role that was granted `DELETE` on `run_attach_leases`, other than its owner. If the app role is not one of those roles or a member of one, grant it the same on the table as soon as the migration has run: the `ALTER DEFAULT PRIVILEGES` step in Operations does not cover it, since the migration takes back every other grant on it. Until then every assistant start is refused.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0443_runner_session_holders` grants `SELECT, INSERT, UPDATE, DELETE` on
+  `runner_session_holders`, `runner_peer_replicas` and `run_output_repair_audits` to every role that was granted `UPDATE`
+  on `runner_inventories`, other than that table's owner. If the app role is not one of those roles or a member of one,
+  and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same on the
+  three tables as soon as the migration has run.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0442_run_pause_revoke` grants `SELECT, INSERT, UPDATE` on `run_pause_revokes`, `run_pause_revoked_jtis` and `run_pause_owed_events` to every role that was granted `UPDATE` on the runs table, other than its owner. If the app role is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same on the three tables as soon as the migration has run. Until then the stopped-pause credential checks, which read and write these tables, fail with a permission error.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0441_retired_governance_units` grants `SELECT, INSERT` on `retired_governance_units` to every role that was granted `DELETE` on the governance profiles table, other than its owner. If the app role is not one of those roles or a member of one, and does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same on the table as soon as the migration has run. Until then no governance profile can be created or deleted.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0445_governance_unit_egress_candidates` grants `SELECT, INSERT, UPDATE, DELETE` on `governance_unit_egress_candidates` to every role that was granted `UPDATE` on `governance_units`, other than that table's owner. If the app role is not one of those roles or a member of one, grant it the same on the table as soon as the migration has run. Until then no candidate allowlist can be set, cleared or read, and no run starts.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0449_egress_list_sources` grants `SELECT, INSERT, UPDATE, DELETE` on
+  `egress_list_credentials`, `egress_list_sources` and `egress_list_bindings` to every role that was granted `UPDATE` on
+  `governance_units`, other than that table's owner. If the app role is not one of those roles or a member of one, and
+  does not pick up new tables through the `ALTER DEFAULT PRIVILEGES` step in Operations, grant it the same as soon as the
+  migration has run. Until then the `/governance/list-sources` routes fail, `GET /governance` answers 500, a warning is
+  logged each minute, and the `wardyn_egress_list_sources_failing` gauge is absent.
+- Migration `0450_egress_list_source_writes` lets a held change record the `put` operation, so a list source write that needs approval can be proposed. It also makes the database refuse a write that would change a field a list source keeps unless the list makes it, so a replica of an older release, during a rolling upgrade or after a rollback, cannot change that field: its edit fails. It adds no table and needs no grant, on a split-role install too.
+- Going back to a release without list sources means restoring the pre-upgrade dump, as for any forward-only migration; first retire or revoke each Azure DevOps list token while this release still serves. A replica of an older release still running during the upgrade, or one booted on the migrated database with `WARDYN_ALLOW_UNKNOWN_MIGRATIONS=true`, cannot unbind a field, and the database keeps a bound field read-only to it, so remove every binding before such a boot ([docs/operations/egress-list-sources.md](docs/operations/egress-list-sources.md#rolling-back)).
 - Set the runner chart's `labels` only after the control plane runs this release: an older one refuses the registration.
 - Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0451_runner_labels` grants `SELECT, INSERT, UPDATE, DELETE` on
   `runner_labels` to every role that was granted `UPDATE` on `runners`, other than that table's owner. If the app role is
