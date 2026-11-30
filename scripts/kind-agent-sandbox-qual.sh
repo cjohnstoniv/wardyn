@@ -15,6 +15,11 @@
 # context and is checked against the cluster it made. Objects are made with `kubectl create` only; an
 # object that already exists refuses the run.
 #
+# Tools. helm, kind and the go build of kind run in containers from images pinned by digest, on the one docker
+# daemon at /run/wardyn-docker.sock (this script sets DOCKER_HOST to it, whatever the caller had): nothing runs
+# from ~/.local/bin. JSON is read with /usr/bin/python3 (standard library only), not jq. `go` is still the one on
+# PATH: the caller first puts the directory of its go shim first on PATH.
+#
 # Exit codes: 0 PASS (outcome A); 1 FAIL or ABORTED-MEMORY; 2 refusal or setup error; 3 KATA-UNAVAILABLE
 # (outcome B: the Kata VM does not boot here; the CC2 pass is kept); 75 memory or load not available, nothing
 # was made; 77 not opted in.
@@ -52,9 +57,23 @@ export KUBECONFIG="${ADMIN_KC}" KUBECACHEDIR="${STATE}/kubecache"
 export DOCKER_CONFIG="${STATE}/docker-config"
 export HELM_CONFIG_HOME="${STATE}/helm/config" HELM_CACHE_HOME="${STATE}/helm/cache" HELM_DATA_HOME="${STATE}/helm/data"
 export HELM_REGISTRY_CONFIG="${STATE}/helm/registry.json" HELM_REPOSITORY_CONFIG="${STATE}/helm/repositories.yaml"
-mkdir -p "${DOCKER_CONFIG}" "${STATE}/helm" "${STATE}/dl"
+mkdir -p "${DOCKER_CONFIG}" "${STATE}/helm" "${STATE}/dl" "${STATE}/bin" "${STATE}/home" "${STATE}/tmp" "${STATE}/gopath" "${STATE}/gocache"
+# One daemon for everything. kind, the helm container and every docker call below use this socket: the "kind"
+# docker network a helm container joins must be the one kind made. A DOCKER_HOST the caller had is replaced.
+DOCKER_SOCK=/run/wardyn-docker.sock
+export DOCKER_HOST="unix://${DOCKER_SOCK}"
 wardyn_pick_docker_host
 scrub_wardyn # wardyn_pick_docker_host exports WARDYN_DOCKER_SOCK; the passes get exactly the env step 11 names
+
+# The tools that run in containers, pinned by digest. All but CLI_IMAGE must already be on the daemon: this script
+# never pulls them. CLI_IMAGE (a docker CLI for kind to call) is pulled by its digest when it is absent.
+# GO_IMAGE is Go 1.27.3; KIND_VERSION is the kind release the node image in ci.yml was built for.
+HELM_IMAGE="alpine/helm:3.17.2@sha256:b80eb190fca14707e94a5090235a3f1bf2f206f26761f2890d16a1e570386236"
+GO_IMAGE="golang@sha256:fa3d596898d9f126af7c01d14ee7597bab3f39cccf392ef36b69fe77cd681f18"
+CLI_IMAGE="docker:28.5.2-cli@sha256:625d9431a9f54c5a2bc90f24f0e1c3d55b1349fd857dd85035f98c2c9acbdd4d"
+KIND_VERSION="v0.23.0"
+UIDGID="$(id -u):$(id -g)" SOCK_GID="$(stat -c %g "${DOCKER_SOCK}" 2>/dev/null || echo 0)"
+HELM_KC="${STATE}/helm.kubeconfig"
 
 MIN_GB="${QUAL_MIN_AVAILABLE_GB:-14}" MAX_LOAD1="${QUAL_MAX_LOAD1:-100}" ABORT_GB="${QUAL_ABORT_AVAILABLE_GB:-6}"
 MEMINFO="${QUAL_MEMINFO:-/proc/meminfo}" LOADAVG="${QUAL_LOADAVG:-/proc/loadavg}"
@@ -88,7 +107,7 @@ teardown() {
     printf 'qual: to delete it by hand: kind delete cluster --name %s --kubeconfig %s\n' "${NAME}" "${ADMIN_KC}" >&2
     return 1
   fi
-  kind delete cluster --name "${NAME}" --kubeconfig "${ADMIN_KC}" || return 1
+  "${KIND_CMD[@]}" delete cluster --name "${NAME}" --kubeconfig "${ADMIN_KC}" || return 1
   if [[ -n "$(docker ps -aq --filter "label=io.x-k8s.kind.cluster=${NAME}")" ]]; then
     echo "qual: teardown: a container labelled for ${NAME} remains after kind delete" >&2
     return 1
@@ -112,6 +131,120 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
+# ── JSON, with python's standard library only (replaces jq) ──────────────────
+# json-lib-begin
+PYJ=/usr/bin/python3
+PYJ_LIB='import sys, json
+def vals():
+    s = sys.stdin.buffer.read().decode("utf-8", "replace")
+    dec, i, n = json.JSONDecoder(), 0, len(s)
+    while True:
+        while i < n and s[i] in " \t\r\n":
+            i += 1
+        if i >= n:
+            return
+        v, i = dec.raw_decode(s, i)
+        yield v
+def g(d, *ks):
+    for k in ks:
+        if d is None:
+            return None
+        if isinstance(d, dict) and isinstance(k, str):
+            d = d.get(k)
+        elif isinstance(d, list) and isinstance(k, int):
+            d = d[k] if -len(d) <= k < len(d) else None
+        else:
+            raise TypeError("cannot index")
+    return d
+def pretty(v):
+    return json.dumps(v, indent=2, ensure_ascii=False).replace("\x7f", "\\u007f")
+def raw(v):
+    return v if isinstance(v, str) else pretty(v)
+def cell(v):
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, str):
+        return v.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r")
+    return json.dumps(v)
+def out(s):
+    sys.stdout.buffer.write((s + "\n").encode("utf-8", "replace"))
+'
+pyj() { "${PYJ}" -I -c "${PYJ_LIB}"$'\n'"$1" "${@:2}"; }
+# Each takes its JSON on stdin, and prints what the jq program named beside it printed.
+j_client_version() { pyj 'for d in vals(): out(raw(g(d, "clientVersion", "gitVersion")))'; } # jq -r .clientVersion.gitVersion
+j_ca() { pyj 'for d in vals(): out(raw(g(d, "clusters", 0, "cluster", "certificate-authority-data")))'; } # jq -r '.clusters[0].cluster["certificate-authority-data"]'
+j_server() { pyj 'for d in vals(): out(raw(g(d, "clusters", 0, "cluster", "server")))'; } # jq -r .clusters[0].cluster.server
+j_username() { pyj 'for d in vals(): out(raw(g(d, "status", "userInfo", "username")))'; } # jq -r .status.userInfo.username
+j_status_id() { pyj 'for d in vals(): out(raw(g(d, "status", "id")))'; } # jq -r .status.id
+# j_rows list-or-one | items: one tab-separated row per object: kind, namespace ("-" when none), name, uid.
+j_rows() {
+  pyj 'mode = sys.argv[1]
+for d in vals():
+    rows = d["items"] if mode == "items" or g(d, "kind") == "List" else [d]
+    for r in rows:
+        ns = g(r, "metadata", "namespace")
+        out("\t".join([cell(g(r, "kind")), cell("-" if ns is None or ns is False else ns), cell(g(r, "metadata", "name")), cell(g(r, "metadata", "uid"))]))' "$1"
+}
+# j_suite_kubeconfig <token>: the kubeconfig on stdin, its one user replaced by a token user, pretty-printed.
+j_suite_kubeconfig() {
+  pyj 'for d in vals():
+    d["users"] = [{"name": "wardynd", "user": {"token": sys.argv[1]}}]
+    d["contexts"][0].setdefault("context", {})["user"] = "wardynd"
+    out(pretty(d))' "$1"
+}
+j_kata_events() { # the messages of the Kata proof pod's failure events
+  pyj 'for d in vals():
+    for e in d["items"]:
+        if g(e, "involvedObject", "name") == "qual-kata-proof" and g(e, "reason") in ("FailedCreatePodSandBox", "Failed"):
+            out(raw(g(e, "message")))'
+}
+j_nodes() { # name, nodeInfo, labels and taints of every node
+  pyj 'for d in vals():
+    for n in d["items"]:
+        out(pretty({"name": g(n, "metadata", "name"), "nodeInfo": g(n, "status", "nodeInfo"), "labels": g(n, "metadata", "labels"), "taints": g(n, "spec", "taints")}))'
+}
+j_valid() { pyj 'for d in vals(): pass'; } # jq -c . (the exit code only)
+j_passed() { # the package and test of each "pass" event of a go test -json stream
+  pyj 'for d in vals():
+    if g(d, "Action") == "pass" and g(d, "Test") is not None:
+        out("\t".join([cell(g(d, "Package")), cell(g(d, "Test"))]))'
+}
+j_output() { pyj 'for d in vals():
+    if g(d, "Output") is not None:
+        out(raw(g(d, "Output")))'; } # jq -r 'select(.Output != null) | .Output'
+# json-lib-end
+
+# ── containers: helm, and kind with the go build of it ──────────────────────
+# helm_run <none|render|kind|egress> <helm args...>: helm in its own container, never from PATH. The network is the call's:
+#   none    a call that reads nothing outside the state directory (version): no network;
+#   render  the same, with the worktree mounted read-only, to render the chart (template);
+#   kind    a call to the cluster: the "kind" docker network only, with a kubeconfig whose server is the control
+#           plane's name on that network (HELM_KC);
+#   egress  the one pull of the kata-deploy chart: the default bridge network, and the download directory writable.
+# The state directory is mounted read-only with <state>/helm (where the five HELM_* paths are) writable.
+helm_run() {
+  local net=$1; shift
+  local a=(--rm --pull=never --read-only --tmpfs /tmp --user "${UIDGID}" -e HOME=/tmp
+    -e "HELM_CONFIG_HOME=${HELM_CONFIG_HOME}" -e "HELM_CACHE_HOME=${HELM_CACHE_HOME}" -e "HELM_DATA_HOME=${HELM_DATA_HOME}"
+    -e "HELM_REGISTRY_CONFIG=${HELM_REGISTRY_CONFIG}" -e "HELM_REPOSITORY_CONFIG=${HELM_REPOSITORY_CONFIG}"
+    -v "${STATE}:${STATE}:ro" -v "${STATE}/helm:${STATE}/helm")
+  case "${net}" in
+  none) a+=(--network none -w "${STATE}") ;;
+  render) a+=(--network none -v "${ROOT}:${ROOT}:ro" -w "${ROOT}") ;;
+  kind) a+=(--network kind -w "${STATE}") ;;
+  egress) a+=(--network bridge -v "${STATE}/dl:${STATE}/dl" -w "${STATE}") ;;
+  *) echo "qual: helm_run: unknown network '${net}'" >&2; return 2 ;;
+  esac
+  docker -H "unix://${DOCKER_SOCK}" run "${a[@]}" "${HELM_IMAGE}" "$@"
+}
+# KIND_CMD: the kind CLI (built into <state>/bin below) in a container with a docker CLI, the daemon's socket mounted
+# and no network. It writes the kubeconfig into the state directory, which is mounted at its own path.
+KIND_CMD=(docker -H "unix://${DOCKER_SOCK}" run --rm --pull=never --network none --read-only --user "${UIDGID}" --group-add "${SOCK_GID}"
+  -e "HOME=${STATE}/home" -e "TMPDIR=${STATE}/tmp" -e DOCKER_HOST=unix:///var/run/docker.sock -e "DOCKER_CONFIG=${DOCKER_CONFIG}"
+  -v "${DOCKER_SOCK}:/var/run/docker.sock" -v "${STATE}:${STATE}" -w "${STATE}" --entrypoint "${STATE}/bin/kind" "${CLI_IMAGE}")
+
 # ── 2. resources ─────────────────────────────────────────────────────────────
 avail_kb() { awk '/^MemAvailable:/{print $2}' "${MEMINFO}"; }
 check_resources() {
@@ -128,20 +261,33 @@ check_resources() {
 check_resources
 
 # ── 3. host ──────────────────────────────────────────────────────────────────
-for need in docker kind kubectl helm git jq curl go make; do command -v "${need}" >/dev/null 2>&1 || refuse "${need} is not on PATH"; done
+for need in docker kubectl git curl go make; do command -v "${need}" >/dev/null 2>&1 || refuse "${need} is not on PATH"; done
+[[ -x "${PYJ}" ]] || refuse "${PYJ} is not there (it reads the JSON)"
 for d in ${QUAL_DEVICES:-/dev/kvm /dev/vhost-vsock /dev/vhost-net}; do [[ -c "${d}" ]] || refuse "${d} is not a character device"; done
 [[ "$(docker info -f '{{.Name}}')" == "$(uname -n)" ]] || refuse "the docker daemon is in another VM (its name is not $(uname -n)): it cannot pass /dev/kvm through"
+# helm and the go image must be on the daemon already, and are never pulled; kind's docker CLI image is pulled by digest.
+for img in "${HELM_IMAGE}" "${GO_IMAGE}"; do
+  docker image inspect "${img}" >/dev/null 2>&1 || refuse "the image ${img} is not on the docker daemon at ${DOCKER_HOST}; this script never pulls it (load it first)"
+done
+docker image inspect "${CLI_IMAGE}" >/dev/null 2>&1 || docker pull -q "${CLI_IMAGE}" >/dev/null || refuse "the image ${CLI_IMAGE} is not on the docker daemon at ${DOCKER_HOST} and cannot be pulled"
 ver_ge() { [[ "$(printf '%s\n%s\n' "${1#v}" "${2#v}" | sort -V | head -n1)" == "${2#v}" ]]; }
 SHA="$(git rev-parse HEAD)"; SHA12="${SHA:0:12}"
 NAME="wardyn-sandbox-qual-${SHA:0:8}"
 [[ "${NAME}" =~ ^wardyn-sandbox-qual-[0-9a-f]{8}$ ]] || refuse "the cluster name ${NAME} is not wardyn-sandbox-qual-<8 hex>"
 # kubectl is asked for its client version only, and still carries the kubeconfig and context flags.
-KIND_V="$(kind version | awk '{print $2}')"
-KUBECTL_V="$(kubectl --kubeconfig "${ADMIN_KC}" --context "kind-${NAME}" version --client -o json | jq -r .clientVersion.gitVersion)"
+# kind is built once, from its pinned release, in a container with the one network call of the build (the module
+# download); the kind CLI then runs in KIND_CMD, with no network. Nothing here builds or runs a kind on PATH.
+docker -H "unix://${DOCKER_SOCK}" run --rm --pull=never --read-only --network bridge --user "${UIDGID}" -v "${STATE}:${STATE}" -w "${STATE}" \
+  -e "HOME=${STATE}/home" -e "TMPDIR=${STATE}/tmp" -e "GOPATH=${STATE}/gopath" -e "GOCACHE=${STATE}/gocache" -e "GOBIN=${STATE}/bin" \
+  -e CGO_ENABLED=0 -e GOTOOLCHAIN=local -e GOFLAGS=-modcacherw "${GO_IMAGE}" go install "sigs.k8s.io/kind@${KIND_VERSION}" >"${STATE}/kind-build.log" 2>&1 \
+  || { tail -n 15 "${STATE}/kind-build.log" >&2; refuse "cannot build kind ${KIND_VERSION}"; }
+[[ -x "${STATE}/bin/kind" ]] || refuse "the kind build left no ${STATE}/bin/kind"
+KIND_V="$("${KIND_CMD[@]}" version | awk '{print $2}')"
+KUBECTL_V="$(kubectl --kubeconfig "${ADMIN_KC}" --context "kind-${NAME}" version --client -o json | j_client_version)"
 # No cluster is reached by this helm call, nor by `helm pull` and `helm template` below: they read no kubeconfig.
-HELM_V="$(helm version --template '{{.Version}}')"
+HELM_V="$(helm_run none version --template '{{.Version}}')"
 DOCKER_V="$(docker version -f '{{.Server.Version}}')"
-ver_ge "${KIND_V}" v0.23.0 || refuse "kind ${KIND_V} is older than v0.23.0"
+[[ "${KIND_V}" == "${KIND_VERSION}" ]] || refuse "the kind built is ${KIND_V}, not ${KIND_VERSION}"
 ver_ge "${KUBECTL_V}" v1.30 || refuse "kubectl ${KUBECTL_V} is older than v1.30"
 ver_ge "${HELM_V}" v3.8 || refuse "helm ${HELM_V} is older than v3.8 (OCI charts)"
 nested=""
@@ -155,7 +301,7 @@ TREE="$(git rev-parse 'HEAD^{tree}')"
 # An error from kind or docker is not "none": the check would pass over a cluster it could not see.
 # It runs here and again just before the create, since the host is shared and the run is long.
 no_leftover() {
-  clusters="$(kind get clusters 2>"${STATE}/kind-get.err")" || refuse "kind get clusters failed: $(head -n2 "${STATE}/kind-get.err")"
+  clusters="$("${KIND_CMD[@]}" get clusters 2>"${STATE}/kind-get.err")" || refuse "kind get clusters failed: $(head -n2 "${STATE}/kind-get.err")"
   leftover="$(docker ps -aq --filter "label=io.x-k8s.kind.cluster=${NAME}")" || refuse "docker ps failed while looking for an earlier ${NAME}"
   if grep -qxF "${NAME}" <<<"${clusters}" || [[ -n "${leftover}" ]]; then
     printf 'qual: REFUSED: a cluster or container named %s exists from an earlier run; this run never reuses or deletes it.\nqual: delete it by hand: kind delete cluster --name %s --kubeconfig %s\n' \
@@ -231,7 +377,7 @@ CHART_VALUES=(--set auth.adminToken.secretRef.name=wardyn-auth --set secrets.age
   --set "${RUNS_NS_SET}" --set "${AS_ENABLED_SET}" --set "${KEEP_ENABLED_SET}")
 # Rendered here, before anything is built or created, so a render the chart refuses costs nothing.
 # MUST MATCH ci.yml conformance-k8s-agent-sandbox, step "Install the chart's agent-sandbox admission policies".
-policies="$(helm template wardyn deploy/helm/wardyn -n wardyn "${CHART_VALUES[@]}" --set serviceAccount.name=wardynd \
+policies="$(helm_run render template wardyn deploy/helm/wardyn -n wardyn "${CHART_VALUES[@]}" --set serviceAccount.name=wardynd \
   --show-only templates/agent-sandbox-policy.yaml --show-only templates/agent-sandbox-keep-policy.yaml)" || refuse "helm template of the policies failed"
 grep -qF "system:serviceaccount:wardyn:wardynd" <<<"${policies}" || refuse "the rendered policies do not name wardyn/wardynd"
 grep -qF "system:serviceaccount:agent-sandbox-system:agent-sandbox-controller" <<<"${policies}" || refuse "the rendered policies do not name the controller"
@@ -320,7 +466,7 @@ K() {
   [[ -e "${STATE}/guard.ok" ]] || guard || return 97
   kubectl --kubeconfig "${ADMIN_KC}" --context "kind-${NAME}" "$@"
 }
-H() { helm --kubeconfig "${ADMIN_KC}" --kube-context "kind-${NAME}" "$@"; }
+H() { helm_run kind --kubeconfig "${HELM_KC}" --kube-context "kind-${NAME}" "$@"; }
 # create_obj <what> <kubectl create args...>: create-only, and each created object goes into created.tsv.
 create_obj() {
   local what=$1 out err="${STATE}/create.err"; shift
@@ -330,7 +476,7 @@ create_obj() {
     fi
     refuse "${what}: kubectl create failed: $(head -n3 "${err}")"
   fi
-  jq -r '(if .kind == "List" then .items[] else . end) | [.kind, (.metadata.namespace // "-"), .metadata.name, .metadata.uid] | @tsv' <<<"${out}" >>"${BUNDLE}/created.tsv"
+  j_rows list-or-one <<<"${out}" >>"${BUNDLE}/created.tsv"
 }
 step_row() { printf 'Step\t-\t%s\t%s\n' "$1" "$2" >>"${BUNDLE}/created.tsv"; }
 wait_until() { # <seconds> <description> <cmd...>
@@ -364,12 +510,16 @@ say "creating ${NAME}"
 # by name: until the create returns, the ledger is "whatever carries the label", which step 4 found empty.
 no_leftover
 created=1 ledger_pending=1
-run_logged kind-create kind create cluster --name "${NAME}" --config "${STATE}/kind.yaml" --kubeconfig "${ADMIN_KC}" --wait 180s
+run_logged kind-create "${KIND_CMD[@]}" create cluster --name "${NAME}" --image "${NODE_IMAGE}" --config "${STATE}/kind.yaml" --kubeconfig "${ADMIN_KC}" --wait 180s
 LEDGER_IDS="$(docker ps -aq --no-trunc --filter "label=io.x-k8s.kind.cluster=${NAME}" | sort)" || refuse "docker ps failed after the create"
 ledger_pending=0
 [[ -n "${LEDGER_IDS}" ]] || refuse "no container carries the label of ${NAME}; teardown will refuse to delete it"
 while read -r id; do printf 'KindNode\t-\t%s\t%s\n' "${NAME}" "${id}" >>"${BUNDLE}/created.tsv"; done <<<"${LEDGER_IDS}"
 guard || refuse "the context guard failed"
+# helm runs in a container on the "kind" network: the same cluster's own kubeconfig, its server the control plane's name there.
+"${KIND_CMD[@]}" get kubeconfig --internal --name "${NAME}" >"${HELM_KC}" || refuse "cannot read the internal kubeconfig of ${NAME}"
+chmod 600 "${HELM_KC}"
+grep -qE "^[[:space:]]+server: https://${NAME}-control-plane:6443\$" "${HELM_KC}" || refuse "the internal kubeconfig's server is not https://${NAME}-control-plane:6443"
 
 # ── 8. create-only installs ──────────────────────────────────────────────────
 say "Calico"
@@ -421,12 +571,12 @@ nodeSelector:
 snapshotter:
   setup: []
 YAML
-pulled="$(helm pull "${KATA_CHART}" --version "${KATA_VERSION}" --destination "${STATE}/dl")" || refuse "cannot pull the kata-deploy chart"
+pulled="$(helm_run egress pull "${KATA_CHART}" --version "${KATA_VERSION}" --destination "${STATE}/dl")" || refuse "cannot pull the kata-deploy chart"
 [[ "$(sed -n 's/^Digest: //p' <<<"${pulled}")" == "${KATA_DIGEST}" ]] || refuse "the kata-deploy chart ${KATA_VERSION} is not the pinned digest ${KATA_DIGEST}: ${pulled}"
 H install kata-deploy "${STATE}/dl/kata-deploy-${KATA_VERSION}.tgz" -n kube-system -f "${STATE}/kata-values.yaml" || refuse "helm install of kata-deploy failed"
 step_row "kata-deploy-${KATA_VERSION}" "${KATA_DIGEST}"
 manifest="$(H get manifest kata-deploy -n kube-system)" || refuse "cannot read the kata-deploy manifest"
-K get -f - -o json <<<"${manifest}" | jq -r '.items[] | [.kind, (.metadata.namespace // "-"), .metadata.name, .metadata.uid] | @tsv' >>"${BUNDLE}/created.tsv"
+K get -f - -o json <<<"${manifest}" | j_rows items >>"${BUNDLE}/created.tsv"
 kata_labelled() { [[ "$(K get node "${NAME}-worker2" -o 'jsonpath={.metadata.labels.katacontainers\.io/kata-runtime}')" == true ]]; }
 wait_until 900 "kata-deploy" kata_labelled || refuse "${NAME}-worker2 never got katacontainers.io/kata-runtime=true"
 K taint node "${NAME}-worker2" isolated=true:NoSchedule || refuse "cannot taint ${NAME}-worker2"
@@ -491,23 +641,23 @@ create_obj "serviceaccount wardynd" serviceaccount wardynd -n wardyn
 create_obj "clusterrolebinding wardyn-conformance-wardynd" clusterrolebinding wardyn-conformance-wardynd --clusterrole=cluster-admin --serviceaccount=wardyn:wardynd
 token="$(K -n wardyn create token wardynd --duration=2h)" || refuse "cannot make the wardynd token"
 base="$(K config view --raw --minify --flatten -o json)" || refuse "cannot read the cluster's connection"
-jq --arg t "${token}" '.users = [{name: "wardynd", user: {token: $t}}] | .contexts[0].context.user = "wardynd"' <<<"${base}" >"${SUITE_KC}" && chmod 600 "${SUITE_KC}"
-jq -r '.clusters[0].cluster["certificate-authority-data"]' <<<"${base}" | base64 -d >"${STATE}/ca.pem"
-server="$(jq -r '.clusters[0].cluster.server' <<<"${base}")"
+j_suite_kubeconfig "${token}" <<<"${base}" >"${SUITE_KC}" && chmod 600 "${SUITE_KC}"
+j_ca <<<"${base}" | base64 -d >"${STATE}/ca.pem"
+server="$(j_server <<<"${base}")"
 who="$(curl -fsS --cacert "${STATE}/ca.pem" -H "Authorization: Bearer ${token}" -H 'Content-Type: application/json' -X POST \
-  "${server}/apis/authentication.k8s.io/v1/selfsubjectreviews" -d '{"apiVersion":"authentication.k8s.io/v1","kind":"SelfSubjectReview"}' | jq -r .status.userInfo.username)"
+  "${server}/apis/authentication.k8s.io/v1/selfsubjectreviews" -d '{"apiVersion":"authentication.k8s.io/v1","kind":"SelfSubjectReview"}' | j_username)"
 [[ "${who}" == system:serviceaccount:wardyn:wardynd ]] || refuse "the suite would run as '${who}'"
 
 # ── 10 (second half). load the images; every node must hold the id docker has ─
 say "loading the images"
-kind load docker-image "${IMAGES[@]}" --name "${NAME}" || refuse "kind load failed"
+"${KIND_CMD[@]}" load docker-image "${IMAGES[@]}" --name "${NAME}" || refuse "kind load failed"
 # The format the release evidence check reads: header "image<TAB>id<TAB><node>...", then one row per image,
 # "<repo>:qual-<sha12><TAB><docker id><TAB><crictl id on each node, in header order>".
 { printf 'image\tid'; for n in "${NODES[@]}"; do printf '\t%s' "${n}"; done; echo; } >"${BUNDLE}/images.tsv"
 for i in "${IMAGES[@]}"; do
   printf '%s\t%s' "${i}" "${IMG_ID[$i]}" >>"${BUNDLE}/images.tsv"
   for n in "${NODES[@]}"; do
-    cid="$(docker exec "${n}" crictl inspecti -o json "${i}" | jq -r .status.id)"
+    cid="$(docker exec "${n}" crictl inspecti -o json "${i}" | j_status_id)"
     printf '\t%s' "${cid}" >>"${BUNDLE}/images.tsv"
     [[ "${cid}" == "${IMG_ID[$i]}" ]] || { docker info -f '{{.DriverStatus}}' >&2; refuse "${n} holds ${i} as ${cid}, docker has ${IMG_ID[$i]}"; }
   done
@@ -546,8 +696,8 @@ else
   K -n default describe pod qual-kata-proof >"${BUNDLE}/kata-proof-describe.txt" 2>&1
   K -n kube-system logs daemonset/kata-deploy --tail=300 >"${BUNDLE}/kata-deploy.log" 2>&1
   # The Kata proof pod's own events (not the namespace's) show a VM, hypervisor or KVM failure: the VM does not boot here.
-  if jq -r '.items[] | select(.involvedObject.name == "qual-kata-proof" and (.reason == "FailedCreatePodSandBox" or .reason == "Failed")) | .message' "${BUNDLE}/kata-proof-events.json" 2>/dev/null \
-    | grep -qiE 'qemu|hypervisor|vsock|kvm|boot|shim|vm '; then
+  kata_msgs="$(j_kata_events <"${BUNDLE}/kata-proof-events.json" 2>/dev/null)"
+  if grep -qiE 'qemu|hypervisor|vsock|kvm|boot|shim|vm ' <<<"${kata_msgs}"; then
     outcome_b=1; say "outcome B: the Kata VM did not boot; the CC2 pass is kept and CC3 is skipped"
   else
     refuse "the Kata proof pod did not start, and its events do not show a VM boot failure (see ${BUNDLE}/kata-proof-events.json)"
@@ -558,14 +708,14 @@ fi
 {
   for n in "${NODES[@]}"; do echo "node: ${n}"; done
   echo '--- kubectl version'; K version -o json
-  echo '--- nodes'; K get nodes -o json | jq '.items[] | {name: .metadata.name, nodeInfo: .status.nodeInfo, labels: .metadata.labels, taints: .spec.taints}'
+  echo '--- nodes'; K get nodes -o json | j_nodes
   echo '--- runtimeclasses'; K get runtimeclass wardyn-qual-gvisor wardyn-qual-kata -o yaml
   echo '--- kata-deploy'; echo "chart=${KATA_CHART} version=${KATA_VERSION} digest=${KATA_DIGEST}"
   echo '--- controller'; K -n agent-sandbox-system get deployment agent-sandbox-controller -o 'jsonpath={.spec.template.spec.containers[0].image}'; echo
 } >"${BUNDLE}/cluster.txt" 2>>"${ERRLOG}"
 # The versions/ files are stdout only (kubectl prints a version-skew warning to stderr, which would otherwise land
 # inside the JSON); stderr goes to ${ERRLOG}. A read that fails fails the run.
-kind version >"${BUNDLE}/versions/kind-version.txt" 2>>"${ERRLOG}" || refuse "kind version failed"
+"${KIND_CMD[@]}" version >"${BUNDLE}/versions/kind-version.txt" 2>>"${ERRLOG}" || refuse "kind version failed"
 K version -o json >"${BUNDLE}/versions/kubectl-version.json" 2>>"${ERRLOG}" || refuse "kubectl version failed"
 docker exec "${NAME}-worker" runsc --version >"${BUNDLE}/versions/runsc-version.txt" 2>>"${ERRLOG}" || refuse "runsc --version failed on ${NAME}-worker"
 H list --all-namespaces -o json >"${BUNDLE}/versions/helm-list.json" 2>>"${ERRLOG}" || refuse "helm list failed"
@@ -574,9 +724,9 @@ docker exec "${NAME}-worker2" /opt/kata/bin/kata-runtime --version >"${BUNDLE}/v
 
 # ── bundle predicates (over the raw files) ────────────────────────────
 add_fail() { local f; for f in "${fails[@]:-}"; do [[ "${f}" != "$1" ]] || return 0; done; fails+=("$1"); }
-json_ok() { [[ -s "$1" ]] && jq -c . "$1" >/dev/null 2>&1; }
-passed_of() { jq -r 'select(.Action == "pass" and .Test != null) | [.Package, .Test] | @tsv' "$1" 2>/dev/null; }
-evidence_lines() { jq -r 'select(.Output != null) | .Output' "$1" 2>/dev/null | sed -n 's/.*runtime evidence: //p'; }
+json_ok() { [[ -s "$1" ]] && j_valid <"$1" >/dev/null 2>&1; }
+passed_of() { j_passed <"$1" 2>/dev/null; }
+evidence_lines() { j_output <"$1" 2>/dev/null | sed -n 's/.*runtime evidence: //p'; }
 ev() { tr ' ' '\n' <<<"$2" | sed -n "s/^$1=//p" | head -n1; }
 
 verify_pass() { # <CLASS> <runtimeclass> <class label>

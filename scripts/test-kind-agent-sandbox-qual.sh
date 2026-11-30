@@ -3,8 +3,11 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # scripts/test-kind-agent-sandbox-qual.sh: drives scripts/kind-agent-sandbox-qual.sh with fake docker, kind,
-# kubectl, helm, make, go and curl on PATH, in a scratch git repo and a scratch HOME. No daemon, cluster or
-# network is used. Each case asserts an exit code, the fakes' log and (where the script writes one) RESULT.
+# kubectl, make, go and curl on PATH, in a scratch git repo and a scratch HOME. helm, kind and the go build of kind
+# run in containers, so the fake docker answers `run` for their images and logs each as a helm or kind call. No
+# daemon, cluster or network is used, and no jq: the JSON is made and read with python. A kind, helm or jq run
+# from PATH is a VIOLATION in the log. Each case asserts an exit code, the fakes' log and (where the script writes
+# one) RESULT.
 set -euo pipefail
 
 # Throwaway repos get no background git: a commit can leave detached auto-maintenance writing under .git
@@ -24,6 +27,11 @@ mkdir -p "${HOME_T}/.kube"
 echo "apiVersion: v1 # another context" >"${HOME_T}/.kube/config"
 HOME_SUM="$(sha256sum "${HOME_T}/.kube/config")"
 
+# py_json_server <file>: .serverVersion.gitVersion of a JSON file, or nothing (python in place of jq).
+py_json_server() { /usr/bin/python3 -I -c 'import sys, json
+v = json.load(open(sys.argv[1])).get("serverVersion", {}).get("gitVersion")
+if v: print(v)' "$1"; }
+
 # ── the fakes: one script, linked under each tool's name ─────────────────────
 BIN="${T}/bin"; mkdir -p "${BIN}"
 cat >"${BIN}/fake" <<'FAKE'
@@ -35,57 +43,27 @@ case "${tool}" in sha512sum | sha256sum)
   for a in "$@"; do [[ "${a}" == -c ]] && { cat >/dev/null; if scen sha-bad; then echo "fake: FAILED" >&2; exit 1; fi; echo "fake: OK"; exit 0; }; done
   exec "/usr/bin/${tool}" "$@" ;;
 esac
-printf '%s\t%s\tKC=%s\tHCH=%s\tHCA=%s\tHDA=%s\tHRC=%s\tHRP=%s\tPROXY=%s\tAGENT=%s\tNS=%s\tCLASS=%s\tSBX=%s\tRC=%s\tISO=%s\tGOFLAGS=%s\n' \
-  "${tool}" "$*" "${KUBECONFIG-}" "${HELM_CONFIG_HOME-}" "${HELM_CACHE_HOME-}" "${HELM_DATA_HOME-}" "${HELM_REGISTRY_CONFIG-}" "${HELM_REPOSITORY_CONFIG-}" \
-  "${WARDYN_PROXY_IMAGE-}" "${WARDYN_TEST_K8S_AGENT_IMAGE-}" "${WARDYN_K8S_NAMESPACE-}" "${WARDYN_TEST_REQUIRE_CLASS-}" "${WARDYN_TEST_K8S_AGENT_SANDBOX-}" "${WARDYN_TEST_K8S_RUNTIMECLASS-}" "${WARDYN_TEST_K8S_ISOLATED_NODE-}" "${GOFLAGS-}" >>"${D}/log"
+# logline <tool> <args...>: one tab-separated line; field 17 is DOCKER_HOST, 18 and 19 the network and volumes of a container call.
+LOG_TAIL=""
+logline() {
+  local t=$1; shift
+  printf '%s\t%s\tKC=%s\tHCH=%s\tHCA=%s\tHDA=%s\tHRC=%s\tHRP=%s\tPROXY=%s\tAGENT=%s\tNS=%s\tCLASS=%s\tSBX=%s\tRC=%s\tISO=%s\tGOFLAGS=%s\tDH=%s%s\n' \
+    "${t}" "$*" "${KUBECONFIG-}" "${HELM_CONFIG_HOME-}" "${HELM_CACHE_HOME-}" "${HELM_DATA_HOME-}" "${HELM_REGISTRY_CONFIG-}" "${HELM_REPOSITORY_CONFIG-}" \
+    "${WARDYN_PROXY_IMAGE-}" "${WARDYN_TEST_K8S_AGENT_IMAGE-}" "${WARDYN_K8S_NAMESPACE-}" "${WARDYN_TEST_REQUIRE_CLASS-}" "${WARDYN_TEST_K8S_AGENT_SANDBOX-}" "${WARDYN_TEST_K8S_RUNTIMECLASS-}" "${WARDYN_TEST_K8S_ISOLATED_NODE-}" "${GOFLAGS-}" "${DOCKER_HOST-}" "${LOG_TAIL}" >>"${D}/log"
+}
+logline "${tool}" "$@"
+py() { local c=$1; shift; /usr/bin/python3 -I -c "${c}" "$@"; }
 imgid() { printf 'sha256:%s\n' "$(printf '%s' "$1" | /usr/bin/sha256sum | cut -c1-64)"; }
 ids() { printf '%064d\n' 1 2; if scen ids-differ && (($(cat "${D}/psq") >= 2)); then printf 'deadbeef%056d\n' 0; else printf '%064d\n' 3; fi; }
-pass_event() { jq -nc --arg p "$1" --arg t "$2" '{Action: "pass", Package: $p, Test: $t}'; }
+pass_event() { py 'import sys, json; print(json.dumps({"Action": "pass", "Package": sys.argv[1], "Test": sys.argv[2]}, separators=(",", ":")))' "$1" "$2"; }
 CONF=github.com/cjohnstoniv/wardyn/test/conformance MOVE=github.com/cjohnstoniv/wardyn/internal/runner/k8s
-items() { jq -Rn '[inputs | split("\t") | {kind: .[0], metadata: {name: .[1], uid: ("uid-" + .[1])}}] | {kind: "List", items: .}'; }
-case "${tool}" in
-docker)
-  case "$1" in
-  info) case "$*" in *Name*) if scen daemon-elsewhere; then echo other-vm; else uname -n; fi ;; *) echo '[[driver-type io.containerd.snapshotter.v1]]' ;; esac ;;
-  version) echo 27.0.0 ;;
-  ps) case " $* " in
-      *" --no-trunc "*) n=$(($(cat "${D}/psq" 2>/dev/null || echo 0) + 1)); echo "${n}" >"${D}/psq"; ids ;;
-      *) ;; # the leftover check and the check after kind delete: no container
-      esac ;;
-  port) echo 127.0.0.1:34567 ;;
-  build) if scen cc-build-fails && [[ "$*" == *claude-code* ]]; then echo "docker: build failed" >&2; exit 1; fi ;;
-  image) imgid "${@: -1}" ;;
-  exec) shift; while [[ "$1" == -* ]]; do shift; done; shift
-    case "$1 ${2-}" in
-    "crictl inspecti") jq -nc --arg id "$(imgid "${@: -1}")" '{status: {id: $id}}' ;;
-    containerd*) if scen containerd-3; then echo "containerd github.com/containerd/containerd v3.0.0 abc"; else echo "containerd github.com/containerd/containerd v1.7.13 abc"; fi ;;
-    runsc*) echo "runsc version release-20260601.0" ;;
-    /opt/kata/bin/kata-runtime*) if scen kata-version-fails; then echo "exec: no such file" >&2; exit 1; fi; echo "kata-runtime : 3.32.0" ;;
-    sh*) cat >/dev/null ;;
-    esac ;;
-  esac ;;
-kind)
-  case "$1" in
-  version) echo "kind v0.23.0 go1.21.10 linux/amd64" ;;
-  get) if scen leftover-late; then n=$(($(cat "${D}/getn" 2>/dev/null || echo 0) + 1)); echo "${n}" >"${D}/getn"; if ((n >= 2)); then echo "${FAKE_NAME}"; exit 0; fi; fi
-    if scen kind-get-error; then echo "kind: cannot reach docker" >&2; exit 1; fi
-    if scen kind-has-name; then echo "${FAKE_NAME}"; else echo "No kind clusters found." >&2; fi ;;
-  create) if scen kind-create-fails; then echo "kind: node did not become ready" >&2; exit 1; fi
-    if scen kind-create-hang; then : >"${D}/marker"; sleep 30; fi
-    while [[ "$1" != --kubeconfig ]]; do shift; done; echo "apiVersion: v1" >"$2" ;;
-  esac ;;
-curl)
-  out="" url=""
-  while (($#)); do case "$1" in -o) out="$2"; shift ;; https://*) url="$1" ;; esac; shift; done
-  case "${url}" in
-  */sandbox.yaml) printf 'kind: Deployment\n        image: registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.9\n' >"${out}" ;;
-  */selfsubjectreviews) echo '{"status":{"userInfo":{"username":"system:serviceaccount:wardyn:wardynd"}}}' ;;
-  *) [[ -z "${out}" ]] || echo fake >"${out}" ;;
-  esac ;;
-helm)
+items() { py 'import sys, json
+rows = [l.rstrip("\n").split("\t") for l in sys.stdin if l.strip()]
+print(json.dumps({"kind": "List", "items": [{"kind": r[0], "metadata": {"name": r[1], "uid": "uid-" + r[1]}} for r in rows]}))'; }
+do_helm() {
   while [[ "${1-}" == --kubeconfig || "${1-}" == --kube-context ]]; do shift 2; done
   case "$1" in
-  version) echo v3.14.0 ;;
+  version) echo v3.17.2 ;;
   pull) while [[ "$1" != --destination ]]; do shift; done; : >"$2/kata-deploy-3.32.0.tgz"; printf 'Pulled: x\nDigest: %s\n' "${FAKE_KATA_DIGEST}" ;;
   get) printf 'kind: DaemonSet\nmetadata:\n  name: kata-deploy\n' ;;
   list) echo '[]' ;;
@@ -106,6 +84,87 @@ helm)
       printf -- '---\nkind: ValidatingAdmissionPolicyBinding\nmetadata:\n  name: wardyn-%s\n' "${p}"
     done
     ;;
+  esac
+}
+do_kind() {
+  case "$1" in
+  version) echo "kind v0.23.0 go1.27.3 linux/amd64" ;;
+  get) if [[ "$2" == kubeconfig ]]; then
+      server="https://${FAKE_NAME}-control-plane:6443"; ! scen kc-wrong-server || server="https://127.0.0.1:34567"
+      printf 'apiVersion: v1\nclusters:\n- cluster:\n    certificate-authority-data: ZmFrZQ==\n    server: %s\n  name: kind-%s\ncontexts:\n- context:\n    cluster: kind-%s\n    user: kind-%s\n  name: kind-%s\n' "${server}" "${FAKE_NAME}" "${FAKE_NAME}" "${FAKE_NAME}" "${FAKE_NAME}"
+      return 0
+    fi
+    if scen leftover-late; then n=$(($(cat "${D}/getn" 2>/dev/null || echo 0) + 1)); echo "${n}" >"${D}/getn"; if ((n >= 2)); then echo "${FAKE_NAME}"; exit 0; fi; fi
+    if scen kind-get-error; then echo "kind: cannot reach docker" >&2; exit 1; fi
+    if scen kind-has-name; then echo "${FAKE_NAME}"; else echo "No kind clusters found." >&2; fi ;;
+  create) if scen kind-create-fails; then echo "kind: node did not become ready" >&2; exit 1; fi
+    if scen kind-create-hang; then : >"${D}/marker"; sleep 30; fi
+    while [[ "$1" != --kubeconfig ]]; do shift; done; echo "apiVersion: v1" >"$2" ;;
+  esac
+}
+case "${tool}" in
+kind | helm | jq) echo "VIOLATION: ${tool} was run from PATH: $*" >>"${D}/log"; echo "fake ${tool}: violation" >&2; exit 99 ;;
+docker)
+  [[ "$1" != -H ]] || shift 2
+  case "$1" in
+  info) case "$*" in *Name*) if scen daemon-elsewhere; then echo other-vm; else uname -n; fi ;; *) echo '[[driver-type io.containerd.snapshotter.v1]]' ;; esac ;;
+  version) echo 27.0.0 ;;
+  ps) case " $* " in
+      *" --no-trunc "*) n=$(($(cat "${D}/psq" 2>/dev/null || echo 0) + 1)); echo "${n}" >"${D}/psq"; ids ;;
+      *) ;; # the leftover check and the check after kind delete: no container
+      esac ;;
+  port) echo 127.0.0.1:34567 ;;
+  build) if scen cc-build-fails && [[ "$*" == *claude-code* ]]; then echo "docker: build failed" >&2; exit 1; fi ;;
+  pull) if scen cli-pull-fails; then echo "docker: pull failed" >&2; exit 1; fi; : >"${D}/pulled" ;;
+  image) # the pinned tool images: absent on request, and the docker CLI image only until it is pulled
+    case "${@: -1}" in
+    alpine/helm*) ! scen no-helm-image || exit 1 ;;
+    golang@*) ! scen no-go-image || exit 1 ;;
+    docker:*) if scen cli-image-absent && [[ ! -e "${D}/pulled" ]]; then exit 1; fi ;;
+    esac
+    imgid "${@: -1}" ;;
+  run) shift
+    args=("$@") net="" ent="" img="" vols=() i=0 menv=()
+    while ((i < ${#args[@]})); do
+      a="${args[i]}"
+      case "${a}" in
+      --network) net="${args[i + 1]}"; i=$((i + 2)) ;;
+      --entrypoint) ent="${args[i + 1]}"; i=$((i + 2)) ;;
+      -e) menv+=("${args[i + 1]}"); i=$((i + 2)) ;;
+      -v) vols+=("${args[i + 1]}"); i=$((i + 2)) ;;
+      -w | --user | --group-add | --tmpfs | --name) i=$((i + 2)) ;;
+      -*) i=$((i + 1)) ;;
+      *) img="${a}"; i=$((i + 1)); break ;;
+      esac
+    done
+    rest=("${args[@]:i}")
+    for e in ${menv[@]+"${menv[@]}"}; do export "${e?}"; done
+    LOG_TAIL="$(printf '\tNET=%s\tVOL=%s' "${net}" "${vols[*]-}")"
+    case "${img}" in
+    alpine/helm:3.17.2@sha256:*) logline helm "${rest[@]}"; do_helm "${rest[@]}" ;;
+    golang@sha256:*) # the build of kind: a file at GOBIN
+      if scen kind-build-fails; then echo "go: module download failed" >&2; exit 1; fi
+      : >"${GOBIN}/kind"; chmod +x "${GOBIN}/kind" ;;
+    docker:*-cli@sha256:*) [[ "${ent}" == */bin/kind ]] || { echo "VIOLATION: the docker CLI image run without the kind entrypoint: ${args[*]}" >>"${D}/log"; exit 99; }
+      logline kind "${rest[@]}"; do_kind "${rest[@]}" ;;
+    *) echo "VIOLATION: docker run of an image no fake answers: ${img}" >>"${D}/log"; exit 99 ;;
+    esac ;;
+  exec) shift; while [[ "$1" == -* ]]; do shift; done; shift
+    case "$1 ${2-}" in
+    "crictl inspecti") py 'import sys, json; print(json.dumps({"status": {"id": sys.argv[1]}}))' "$(imgid "${@: -1}")" ;;
+    containerd*) if scen containerd-3; then echo "containerd github.com/containerd/containerd v3.0.0 abc"; else echo "containerd github.com/containerd/containerd v1.7.13 abc"; fi ;;
+    runsc*) echo "runsc version release-20260601.0" ;;
+    /opt/kata/bin/kata-runtime*) if scen kata-version-fails; then echo "exec: no such file" >&2; exit 1; fi; echo "kata-runtime : 3.32.0" ;;
+    sh*) cat >/dev/null ;;
+    esac ;;
+  esac ;;
+curl)
+  out="" url=""
+  while (($#)); do case "$1" in -o) out="$2"; shift ;; https://*) url="$1" ;; esac; shift; done
+  case "${url}" in
+  */sandbox.yaml) printf 'kind: Deployment\n        image: registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.9\n' >"${out}" ;;
+  */selfsubjectreviews) echo '{"status":{"userInfo":{"username":"system:serviceaccount:wardyn:wardynd"}}}' ;;
+  *) [[ -z "${out}" ]] || echo fake >"${out}" ;;
   esac ;;
 kubectl)
   if [[ "$1" != --kubeconfig || "$(basename "$2")" != admin.kubeconfig || "$3" != --context || "$4" != "kind-${FAKE_NAME}" ]]; then
@@ -136,7 +195,8 @@ kubectl)
     *) printf 'ClusterRoleBinding\twardyn-conformance-wardynd\n' | items ;;
     esac ;;
   "get -f - -o json") cat >/dev/null; printf 'DaemonSet\tkata-deploy\n' | items ;;
-  "get nodes -o json") printf '%s\n' "${FAKE_NAME}-control-plane" "${FAKE_NAME}-worker" "${FAKE_NAME}-worker2" | jq -Rn '{items: [inputs | {metadata: {name: ., labels: {}}, spec: {taints: []}, status: {nodeInfo: {kernelVersion: "6.6.87-node"}}}]}' ;;
+  "get nodes -o json") printf '%s\n' "${FAKE_NAME}-control-plane" "${FAKE_NAME}-worker" "${FAKE_NAME}-worker2" | py 'import sys, json
+print(json.dumps({"items": [{"metadata": {"name": l.strip(), "labels": {}}, "spec": {"taints": []}, "status": {"nodeInfo": {"kernelVersion": "6.6.87-node"}}} for l in sys.stdin if l.strip()]}))' ;;
   *kernelVersion*) echo 6.6.87-node ;;
   *kata-runtime*) echo true ;;
   *observedGeneration*) echo 1 ;;
@@ -145,7 +205,8 @@ kubectl)
   *"get pod qual-kata-proof"*) if scen kata-boot-fail || scen kata-events-other-pod; then echo Pending; else echo Succeeded; fi ;;
   *"get pod"*) echo Succeeded ;;
   *"get events"*) who=qual-kata-proof; ! scen kata-events-other-pod || who=some-other-pod
-    jq -nc --arg w "${who}" '{items: [{involvedObject: {name: $w}, reason: "FailedCreatePodSandBox", message: "Failed to create pod sandbox: failed to create shim task: qemu-system-x86_64: failed to boot the VM: could not access /dev/kvm"}]}' ;;
+    py 'import sys, json
+print(json.dumps({"items": [{"involvedObject": {"name": sys.argv[1]}, "reason": "FailedCreatePodSandBox", "message": "Failed to create pod sandbox: failed to create shim task: qemu-system-x86_64: failed to boot the VM: could not access /dev/kvm"}]}))' "${who}" ;;
   *"get runtimeclass"*) echo "kind: RuntimeClass" ;;
   *"logs qual-gvisor-proof"*) echo "[    0.000000] Starting gVisor..." ;;
   *"logs qual-kata-proof"*) echo "6.12.0-kata" ;;
@@ -166,7 +227,8 @@ make)
         { [[ "${t}" == TestFakeB ]] && scen sentinel-not-pass; } || pass_event "${CONF}" "${t}"
       done
       [[ "${class}" != CC3 ]] || pass_event "${CONF}" TestConformanceK8sIsolatedPool
-      jq -nc --arg o "    x_test.go:1: runtime evidence: ${line}"$'\n' '{Action: "output", Package: "github.com/cjohnstoniv/wardyn/test/conformance", Test: "TestAgentSandboxRuntimeIsReal", Output: $o}'
+      py 'import sys, json
+print(json.dumps({"Action": "output", "Package": "github.com/cjohnstoniv/wardyn/test/conformance", "Test": "TestAgentSandboxRuntimeIsReal", "Output": sys.argv[1]}, separators=(",", ":")))' "    x_test.go:1: runtime evidence: ${line}"$'\n'
     } >"${out}"
     if scen stray-file; then echo x >stray.txt; fi
     if scen commit; then git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m moved; fi
@@ -190,7 +252,7 @@ esac
 exit 0
 FAKE
 chmod +x "${BIN}/fake"
-for t in docker kind kubectl helm make go curl sha512sum sha256sum; do ln -s fake "${BIN}/${t}"; done
+for t in docker kubectl make go curl sha512sum sha256sum kind helm jq; do ln -s fake "${BIN}/${t}"; done
 
 # ── the scratch repo: the script, its lib, the real workflows (one move step added), a fake class check ──
 TPL="${T}/tpl"
@@ -237,12 +299,13 @@ run_case() { # <dir name> <scenarios>  (EXTRA, MEM_KB, LOAD1, OPTIN are read, th
   local optin=()
   [[ "${OPTIN}" != 1 ]] || optin=(WARDYN_TEST_AGENT_SANDBOX_QUAL=1)
   RC=0
-  (cd "${c}/repo" && env HOME="${HOME_T}" TMPDIR="${c}/tmp" PATH="${BIN}:${PATH}" FAKE_DIR="${c}" FAKE_SCEN="${scen}" FAKE_NAME="${NAME}" FAKE_SHA12="${SHA12}" \
+  (cd "${c}/repo" && env HOME="${HOME_T}" TMPDIR="${c}/tmp" PATH="${BIN}:/usr/local/bin:/usr/bin:/bin" FAKE_DIR="${c}" FAKE_SCEN="${scen}" FAKE_NAME="${NAME}" FAKE_SHA12="${SHA12}" \
     FAKE_CONTROLLER_IMAGE="${CONTROLLER_IMAGE}" FAKE_KATA_DIGEST="${KATA_DIGEST}" QUAL_EVIDENCE_DIR="${c}/evidence" \
     QUAL_MEMINFO="${c}/meminfo" QUAL_LOADAVG="${c}/loadavg" QUAL_DEVICES="/dev/null /dev/zero /dev/full" \
     QUAL_POLL_SECS=1 QUAL_POD_WAIT=2 QUAL_WATCH_SECS=1 DOCKER_HOST=unix:///nonexistent-qual.sock \
     ${optin[@]+"${optin[@]}"} ${EXTRA[@]+"${EXTRA[@]}"} bash scripts/kind-agent-sandbox-qual.sh >"${c}/out" 2>"${c}/err") || RC=$?
   MEM_KB=20971520 LOAD1=0.50 OPTIN=1 PRE_EVIDENCE=0 EXTRA=()
+  ! grep -q '^VIOLATION' "${c}/log" || fail "$1: a fake logged a violation: $(grep -m1 '^VIOLATION' "${c}/log")"
 }
 want_rc() { [[ "${RC}" == "$1" ]] || { echo "--- out" >&2; tail -n 15 "${c}/out" >&2; echo "--- err" >&2; tail -n 15 "${c}/err" >&2; fail "$2: exit ${RC}, wanted $1"; }; }
 tool_lines() { awk -F'\t' -v t="$1" '$1 == t' "${c}/log"; }
@@ -411,7 +474,7 @@ bg_signal() { # <dir> <scenarios> [signal]: starts the script, waits for the fak
   c="${T}/$1"; local scen="$2" sig="${3:-TERM}" pid i
   rm -rf "${c}"; mkdir -p "${c}/tmp"; cp -a "${TPL}" "${c}/repo"; : >"${c}/log"
   printf 'MemAvailable: 20971520 kB\n' >"${c}/meminfo"; printf '0.50 0.40 0.30 1/100 123\n' >"${c}/loadavg"
-  (cd "${c}/repo" && exec env HOME="${HOME_T}" TMPDIR="${c}/tmp" PATH="${BIN}:${PATH}" FAKE_DIR="${c}" FAKE_SCEN="${scen}" FAKE_NAME="${NAME}" FAKE_SHA12="${SHA12}" \
+  (cd "${c}/repo" && exec env HOME="${HOME_T}" TMPDIR="${c}/tmp" PATH="${BIN}:/usr/local/bin:/usr/bin:/bin" FAKE_DIR="${c}" FAKE_SCEN="${scen}" FAKE_NAME="${NAME}" FAKE_SHA12="${SHA12}" \
     FAKE_CONTROLLER_IMAGE="${CONTROLLER_IMAGE}" FAKE_KATA_DIGEST="${KATA_DIGEST}" QUAL_EVIDENCE_DIR="${c}/evidence" \
     QUAL_MEMINFO="${c}/meminfo" QUAL_LOADAVG="${c}/loadavg" QUAL_DEVICES="/dev/null /dev/zero /dev/full" QUAL_KILL_GRACE=3 \
     QUAL_POLL_SECS=1 QUAL_POD_WAIT=2 QUAL_WATCH_SECS=1 DOCKER_HOST=unix:///nonexistent-qual.sock WARDYN_TEST_AGENT_SANDBOX_QUAL=1 \
@@ -557,7 +620,7 @@ bundle_formats() { # <bundle> <sha> <tree>
   done
   f="${b}/versions"
   got="$(awk 'NR == 1 { print $2 }' "${f}/kind-version.txt" 2>/dev/null)"; [[ -n "${got}" ]] || m "versions/kind-version.txt has no kind version"
-  got="$(jq -r '.serverVersion.gitVersion // empty' "${f}/kubectl-version.json" 2>/dev/null)"; [[ -n "${got}" ]] || m "versions/kubectl-version.json is not JSON with a server version"
+  got="$(py_json_server "${f}/kubectl-version.json" 2>/dev/null)"; [[ -n "${got}" ]] || m "versions/kubectl-version.json is not JSON with a server version"
   got="$(grep -oE 'release-[0-9]{8}' "${f}/runsc-version.txt" 2>/dev/null | head -n 1)"; [[ -n "${got}" ]] || m "versions/runsc-version.txt has no release-YYYYMMDD"
   got="$(grep -E '^kata-runtime' "${f}/kata-runtime-version.txt" 2>/dev/null | head -n 1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)"; [[ -n "${got}" ]] || m "versions/kata-runtime-version.txt has no kata-runtime version"
   return "${miss}"
@@ -579,5 +642,176 @@ mut; awk 'NR == 2' "${T}/mut/images.tsv" >>"${T}/mut/images.tsv"
 mut; { echo "WARNING: version difference"; cat "${T}/mut/versions/kubectl-version.json"; } >"${T}/mut/kv" && mv "${T}/mut/kv" "${T}/mut/versions/kubectl-version.json"
 ! bundle_formats "${T}/mut" "${SHA}" "${TREE_T}" >/dev/null || fail "format: a stderr warning inside kubectl-version.json was accepted"
 passed formats "the bundle satisfies the release evidence readers, and each of the old shapes is a miss"
+
+# ── the tools run in containers: helm, kind, the go build of kind, and python for the JSON ──
+SOCK=unix:///run/wardyn-docker.sock
+HELM_IMG="alpine/helm:3.17.2@sha256:b80eb190fca14707e94a5090235a3f1bf2f206f26761f2890d16a1e570386236"
+GO_IMG="golang@sha256:fa3d596898d9f126af7c01d14ee7597bab3f39cccf392ef36b69fe77cd681f18"
+CLI_IMG="docker:28.5.2-cli@sha256:625d9431a9f54c5a2bc90f24f0e1c3d55b1349fd857dd85035f98c2c9acbdd4d"
+
+# (ha) each helm call has the network its kind of work needs: none for a local render, the kind network for the
+# cluster, and the default bridge only for the one pull of the chart
+run_case ha ""
+want_rc 0 "(ha)"
+state="$(state_of)"; repo="${c}/repo"
+helm_col() { awk -F'\t' -v re="$1" -v col="$2" '$1 == "helm" && $2 ~ re { print $col }' "${c}/log"; }
+[[ "$(helm_col '^version ' 18)" == NET=none ]] || fail "(ha): helm version is not on --network none"
+[[ "$(helm_col '^template ' 18)" == NET=none ]] || fail "(ha): helm template is not on --network none"
+[[ "$(helm_col '^pull ' 18)" == NET=bridge ]] || fail "(ha): helm pull is not the one call on the default bridge"
+[[ "$(helm_col ' (install|get|list) ' 18 | sort -u)" == NET=kind && "$(helm_col ' (install|get|list) ' 18 | wc -l)" -ge 3 ]] || fail "(ha): install, get and list are not all on the kind network"
+[[ -z "$(awk -F'\t' '$1 == "helm" && $18 !~ /^NET=(none|kind|bridge)$/' "${c}/log")" ]] || fail "(ha): a helm call has no network"
+[[ -z "$(awk -F'\t' '$1 == "helm" && $18 == "NET=bridge" && $2 !~ /^pull /' "${c}/log")" ]] || fail "(ha): a helm call other than pull has egress"
+[[ "$(helm_col '^pull ' 2)" == *"--version 3.32.0 "* ]] || fail "(ha): the pull is not pinned to the kata version"
+grep -qF "${repo}:${repo}:ro" <<<"$(helm_col '^template ' 19)" || fail "(ha): the worktree is not mounted read-only for helm template"
+[[ -z "$(awk -F'\t' -v r="${repo}" '$1 == "helm" && $2 !~ /^template / && index($19, r)' "${c}/log")" ]] || fail "(ha): the worktree is mounted into a call that does not render the chart"
+grep -qF "${state}/dl:${state}/dl" <<<"$(helm_col '^pull ' 19)" || fail "(ha): the pull has no writable download directory"
+[[ -z "$(awk -F'\t' '$1 == "helm" && $2 !~ /^pull / && index($19, "/dl:")' "${c}/log")" ]] || fail "(ha): a call other than pull can write the download directory"
+[[ -z "$(awk -F'\t' -v s="${state}:${state}:ro" '$1 == "helm" && index($19, s) == 0' "${c}/log")" ]] || fail "(ha): the state directory is not mounted read-only into every helm call"
+[[ -z "$(awk -F'\t' -v k="--kubeconfig ${state}/helm.kubeconfig " '$1 == "helm" && $18 == "NET=kind" && index($2, k) != 1' "${c}/log")" ]] || fail "(ha): a call to the cluster does not carry the run's internal kubeconfig"
+[[ -z "$(awk -F'\t' '$1 == "helm" && $18 != "NET=kind" && $2 ~ /--kubeconfig/' "${c}/log")" ]] || fail "(ha): a local call carries a kubeconfig"
+# every docker run of helm: the daemon pinned, the image pinned by digest and never pulled
+[[ "$(awk -F'\t' -v i="${HELM_IMG}" '$1 == "docker" && index($2, i) && $2 ~ / run / { n++ } END { print n + 0 }' "${c}/log")" -ge 6 ]] || fail "(ha): too few docker runs of the pinned helm image"
+[[ -z "$(awk -F'\t' -v i="${HELM_IMG}" -v s="-H ${SOCK} run " '$1 == "docker" && index($2, i) && $2 ~ / run / && (index($2, s) != 1 || index($2, "--pull=never") == 0)' "${c}/log")" ]] || fail "(ha): a helm container is not run on the pinned daemon with --pull=never"
+passed ha "helm: version and template on no network, install/get/list on the kind network only, the one pull on the bridge, all from the pinned image"
+
+# (hb) a tool image that is not on the daemon refuses before anything is made, and is never pulled
+for sc in no-helm-image no-go-image; do
+  run_case "hb-${sc}" "${sc}"
+  want_rc 2 "(hb ${sc})"
+  grep -q 'is not on the docker daemon at .*never pulls it' "${c}/err" || fail "(hb ${sc}): the refusal does not say the image is absent: $(head -n3 "${c}/err")"
+  [[ -z "$(awk -F'\t' '($1 == "docker" && ($2 ~ /(^| )run / || $2 ~ /^(-H [^ ]+ )?pull/)) || $1 == "kind" || $1 == "helm"' "${c}/log")" ]] || fail "(hb ${sc}): a container ran or an image was pulled"
+done
+passed hb "an absent helm or go image: rc 2, the message says it is never pulled, no container runs"
+
+# (hc) the docker CLI image kind needs is pulled by digest when absent; a failed pull refuses
+run_case hc1 "cli-image-absent"
+want_rc 0 "(hc1)"
+[[ "$(awk -F'\t' -v i="${CLI_IMG}" '$1 == "docker" && $2 ~ /^pull / && index($2, i)' "${c}/log" | wc -l)" == 1 ]] || fail "(hc1): the CLI image was not pulled once, by its digest"
+run_case hc2 "cli-image-absent cli-pull-fails"
+want_rc 2 "(hc2)"; want_no_log '^kind$' "(hc2)"
+passed hc "an absent kind CLI image is pulled by digest; a failed pull refuses"
+
+# (hd) the one daemon: whatever DOCKER_HOST the caller had, every docker, kind and helm call carries the pinned one
+run_case hd ""
+want_rc 0 "(hd)"
+[[ -z "$(awk -F'\t' '($1 == "docker" || $1 == "helm") && $17 != "DH=unix:///run/wardyn-docker.sock"' "${c}/log")" ]] || fail "(hd): a docker or helm call did not carry DOCKER_HOST=${SOCK}"
+# kind runs inside a container whose only daemon is that socket, mounted at the default path (checked in (he))
+[[ -z "$(awk -F'\t' '$1 == "kind" && $17 != "DH=unix:///var/run/docker.sock"' "${c}/log")" ]] || fail "(hd): a kind call does not reach the daemon through the mounted socket"
+[[ "$(awk -F'\t' '$1 == "kind"' "${c}/log" | wc -l)" -ge 5 ]] || fail "(hd): too few kind calls were logged"
+passed hd "DOCKER_HOST is the wardyn socket for every docker and helm call, over the caller's nonexistent one; kind reaches only that socket"
+
+# (he) kind: built once in the go image (the only egress of the build), then run from a docker CLI image with no network
+state="$(state_of)"
+build="$(awk -F'\t' -v i="${GO_IMG}" '$1 == "docker" && index($2, i) && $2 ~ / run /' "${c}/log")"
+[[ "$(wc -l <<<"${build}")" == 1 ]] || fail "(he): the go image did not run exactly once"
+for want in "--network bridge" "--pull=never" "--read-only" "-v ${state}:${state} " "GOBIN=${state}/bin" "CGO_ENABLED=0" "go install sigs.k8s.io/kind@v0.23.0"; do
+  [[ "${build}" == *"${want}"* ]] || fail "(he): the kind build lacks '${want}': ${build}"
+done
+[[ "$(grep -o ' -v ' <<<"${build}" | wc -l)" == 1 ]] || fail "(he): the kind build mounts more than the state directory"
+kruns="$(awk -F'\t' -v i="${CLI_IMG}" '$1 == "docker" && index($2, i) && $2 ~ / run /' "${c}/log")"
+[[ "$(wc -l <<<"${kruns}")" -ge 6 ]] || fail "(he): too few runs of the kind CLI image"
+while IFS= read -r l; do
+  for want in "--network none" "--pull=never" "-v /run/wardyn-docker.sock:/var/run/docker.sock" "--entrypoint ${state}/bin/kind" "-v ${state}:${state} "; do
+    [[ "${l}" == *"${want}"* ]] || fail "(he): a kind run lacks '${want}': ${l}"
+  done
+done <<<"${kruns}"
+grep -qE -- "--image kindest/node:v1.30.0@sha256:[0-9a-f]{64} --config ${state}/kind.yaml --kubeconfig ${state}/admin.kubeconfig " <<<"$(awk -F'\t' '$1 == "kind" && $2 ~ /^create cluster /' "${c}/log")" || fail "(he): kind create does not pass the pinned node image and the run's own kubeconfig"
+[[ "$(awk -F'\t' '$1 == "kind" && $2 ~ /^get kubeconfig --internal --name /' "${c}/log" | wc -l)" == 1 ]] || fail "(he): the internal kubeconfig was not read once"
+[[ "$(awk -F'\t' '$1 == "kind" && $2 ~ /^version/' "${c}/log" | wc -l)" -ge 2 ]] || fail "(he): kind version was not read before and after"
+run_case he2 "kc-wrong-server"
+want_rc 2 "(he2)"; grep -q "internal kubeconfig's server is not" "${c}/err" || fail "(he2): the refusal does not name the kubeconfig server"
+run_case he3 "kind-build-fails"
+want_rc 2 "(he3)"; grep -q 'cannot build kind v0.23.0' "${c}/err" || fail "(he3): the refusal does not name the build"
+[[ -z "$(awk -F'\t' '$1 == "kind" || ($1 == "docker" && $2 ~ /^build/)' "${c}/log")" ]] || fail "(he3): a step ran after the failed kind build"
+passed he "kind: pinned go image and release, one mount, egress for the build only; every kind call in the CLI image, no network, the pinned node image"
+
+# (hf) the JSON the script reads: each former jq program's fixture through its python form, against the output
+# jq gave (recorded here as literals, not produced by running jq)
+eval "$(sed -n '/^# json-lib-begin$/,/^# json-lib-end$/p' "${ROOT}/scripts/kind-agent-sandbox-qual.sh")"
+same() { # <what> <want> <input> <function and args...>: stdout, newlines included, is exactly <want>
+  local what=$1 want=$2 in=$3 got; shift 3
+  got="$(printf '%s' "${in}" | "$@"; printf x)"
+  [[ "${got}" == "${want}x" ]] || { printf 'want: %q\ngot:  %q\n' "${want}" "${got%x}" >&2; fail "(hf) ${what}"; }
+}
+same "clientVersion" $'v1.30.1\n' '{"clientVersion":{"major":"1","gitVersion":"v1.30.1"}}' j_client_version
+same "clientVersion missing" $'null\n' '{}' j_client_version
+same "ca" $'ZmFrZQ==\n' '{"clusters":[{"name":"c","cluster":{"server":"https://127.0.0.1:34567","certificate-authority-data":"ZmFrZQ=="}}]}' j_ca
+same "server" $'https://127.0.0.1:34567\n' '{"clusters":[{"name":"c","cluster":{"server":"https://127.0.0.1:34567","certificate-authority-data":"ZmFrZQ=="}}]}' j_server
+same "username" $'system:serviceaccount:wardyn:wardynd\n' '{"status":{"userInfo":{"username":"system:serviceaccount:wardyn:wardynd","groups":["a"]}}}' j_username
+same "status id" $'sha256:0a1b\n' '{"status":{"id":"sha256:0a1b","size":5}}' j_status_id
+rows_in='{"kind":"List","items":[{"kind":"Namespace","metadata":{"name":"wardyn","uid":"u1"}},{"kind":"Role","metadata":{"namespace":"kube-system","name":"a\tb\\c","uid":"u2"}},{"kind":"ConfigMap","metadata":{"namespace":false,"name":"nouid"}}]}'
+same "rows of a list" $'Namespace\t-\twardyn\tu1\nRole\tkube-system\ta\\tb\\\\c\tu2\nConfigMap\t-\tnouid\t\n' "${rows_in}" j_rows list-or-one
+same "rows of one object" $'Namespace\t-\tn\tu\n' '{"kind":"Namespace","metadata":{"name":"n","uid":"u"}}' j_rows list-or-one
+same "rows of items" $'DaemonSet\tkube-system\tkata-deploy\tu9\n' '{"kind":"List","items":[{"kind":"DaemonSet","metadata":{"namespace":"kube-system","name":"kata-deploy","uid":"u9"}}]}' j_rows items
+kc_in='{"apiVersion":"v1","kind":"Config","clusters":[{"name":"c","cluster":{"server":"https://127.0.0.1:34567","certificate-authority-data":"ZmFrZQ=="}}],"users":[{"name":"admin","user":{"client-key-data":"x"}}],"contexts":[{"name":"x","context":{"cluster":"c","user":"admin"}}],"current-context":"x"}'
+kc_want='{
+  "apiVersion": "v1",
+  "kind": "Config",
+  "clusters": [
+    {
+      "name": "c",
+      "cluster": {
+        "server": "https://127.0.0.1:34567",
+        "certificate-authority-data": "ZmFrZQ=="
+      }
+    }
+  ],
+  "users": [
+    {
+      "name": "wardynd",
+      "user": {
+        "token": "tok"
+      }
+    }
+  ],
+  "contexts": [
+    {
+      "name": "x",
+      "context": {
+        "cluster": "c",
+        "user": "wardynd"
+      }
+    }
+  ],
+  "current-context": "x"
+}'
+same "suite kubeconfig" "${kc_want}"$'\n' "${kc_in}" j_suite_kubeconfig tok
+ev_in='{"items":[{"involvedObject":{"name":"other"},"reason":"Failed","message":"not this pod"},{"involvedObject":{"name":"qual-kata-proof"},"reason":"Pulled","message":"not a failure"},{"involvedObject":{"name":"qual-kata-proof"},"reason":"Failed","message":"boot failed: qemu"},{"involvedObject":{"name":"qual-kata-proof"},"reason":"FailedCreatePodSandBox"}]}'
+same "kata events" $'boot failed: qemu\nnull\n' "${ev_in}" j_kata_events
+nodes_in='{"items":[{"metadata":{"name":"n1","labels":{"a":"b"}},"spec":{"taints":[{"key":"k","effect":"NoSchedule"}]},"status":{"nodeInfo":{"kernelVersion":"6.6"}}},{"metadata":{"name":"n2"},"spec":{},"status":{}}]}'
+nodes_want='{
+  "name": "n1",
+  "nodeInfo": {
+    "kernelVersion": "6.6"
+  },
+  "labels": {
+    "a": "b"
+  },
+  "taints": [
+    {
+      "key": "k",
+      "effect": "NoSchedule"
+    }
+  ]
+}
+{
+  "name": "n2",
+  "nodeInfo": null,
+  "labels": null,
+  "taints": null
+}'
+same "nodes" "${nodes_want}"$'\n' "${nodes_in}" j_nodes
+stream_in=$'{"Action":"run","Package":"p","Test":"T0"}\n{"Action":"pass","Package":"p","Test":"T1"}\n{"Action":"pass","Package":"p"}\n{"Action":"fail","Package":"p","Test":"T2"}\n{"Action":"pass","Package":"p","Test":"T3"}'
+same "passed events" $'p\tT1\np\tT3\n' "${stream_in}" j_passed
+out_in=$'{"Action":"output","Output":"a: runtime evidence: x=1\\n"}\n{"Action":"run"}\n{"Action":"output","Output":"caf\\u00e9\\tb"}'
+same "output lines" $'a: runtime evidence: x=1\n\ncaf\xc3\xa9\tb\n' "${out_in}" j_output
+same "valid stream" "" $'{"a":1}\n{"b":2}\n' j_valid
+same "empty is valid" "" "" j_valid
+[[ -z "$(printf '{"a":' | j_valid 2>/dev/null && echo accepted)" ]] || fail "(hf) an unterminated value was accepted"
+[[ -z "$(printf '{"a":1} x' | j_valid 2>/dev/null && echo accepted)" ]] || fail "(hf) trailing text was accepted"
+code="$(grep -vE '^[[:space:]]*#' "${ROOT}/scripts/kind-agent-sandbox-qual.sh" | sed -E 's/[[:space:]]#[[:space:]].*$//')"
+[[ "$(grep -cw jq <<<"${code}")" == 0 ]] || fail "(hf) the script still names jq"
+[[ "$(grep -cE '(^|[;&|(]|\$\()[[:space:]]*(kind|helm)[[:space:]]' <<<"${code}")" == 0 ]] || fail "(hf) the script runs kind or helm bare: $(grep -E '(^|[;&|(]|\$\()[[:space:]]*(kind|helm)[[:space:]]' <<<"${code}" | head -n1)"
+passed hf "each jq program replaced by its python form gives the recorded jq output, newlines included; no jq, bare kind or bare helm is left"
 
 echo "test-kind-agent-sandbox-qual: all cases passed"
