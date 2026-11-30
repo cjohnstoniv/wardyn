@@ -488,6 +488,7 @@ helm install wardyn oci://ghcr.io/cjohnstoniv/charts/wardyn --version "$WARDYN_V
 - One rule is conditional, and it is the only one switched twice: `persistentvolumeclaims` get+create, rendered only with `drives.enabled`, plus `delete` only with `drives.reclaim.enabled` — see [User drives](#user-drives-drivesenabled) below.
 - A run's `disk_mib` cap needs **no new verb**: `ephemeral-storage` is a field on the pod spec the runner already creates, and eviction is read back through the `pods: get` the Role already has.
 - `watch` on `pods` only wakes the pod waits (a start, a stop, a task's exit, the canary); each wait still decides on a `get` or `list`. A Role you write yourself under `k8s.rbac.create=false` may leave it out: the waits then poll as before and wardynd logs one warning per runs namespace.
+- With `WARDYN_START_AFTER_READBACK=on`, a run with extra containers needs `pods: patch` for wardynd in the runs namespace and Kubernetes 1.30 or later; without either, such runs are refused at create. The chart adds the verb when the setting is `on`, or unreadable (a `valueFrom` or `$(VAR)`). With `k8s.rbac.create=false`, add it yourself.
 
 - **Two releases on one cluster is supported.**
   - The namespaced objects are named from the release, and the two cluster-scoped ones additionally carry the release namespace — `<namespace>-<fullname>-k8s-runtimeclasses`, so `helm install wardyn -n team-a` renders `team-a-wardyn-k8s-runtimeclasses`.
