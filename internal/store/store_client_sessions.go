@@ -29,7 +29,7 @@ var _ FenceSessionReader = PG{}
 
 // FenceSessions is DBClientSessions with each backend's pid and start time, ordered by label and pid, without this
 // process's own sessions: those whose label is exactly this connection's wardynd server label, which ends in a
-// per-process suffix (cmd/wardynd/db_label.go:32-41), so no other process carries it. A build whose version was
+// per-process suffix (replicaID, cmd/wardynd/db_label.go), so no other process carries it. A build whose version was
 // not bumped past the floor therefore never refuses itself; its peers still do. It sees only the connections that
 // exist when it runs, and a label is only what the client chose.
 func (s PG) FenceSessions(ctx context.Context) ([]FenceSession, error) {

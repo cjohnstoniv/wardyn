@@ -29,7 +29,7 @@ import (
 // is a veto of that statement, never proof of it.
 
 // drivePlaceFloor is the first release whose run path reads drive_runner_places and enforces a place
-// (run_drive_places.go). Every session is compared with it through releaseAtLeast (assistant_token_peers.go:83), never
+// (run_drive_places.go). Every session is compared with it through releaseAtLeast (assistant_token_peers.go), never
 // with this replica's own version, so replicas of two later releases judge every session alike. It names the release
 // whose candidate turns the feature on.
 const drivePlaceFloor = "0.11.0-rc.9"
@@ -45,7 +45,7 @@ type placeSuspect struct {
 	Incompatible bool   `json:"incompatible"`
 }
 
-// placeSuspectOf classifies one session by assistantStalePeer's rules (assistant_token_peers.go:55-78) against
+// placeSuspectOf classifies one session by assistantStalePeer's rules (assistant_token_peers.go) against
 // drivePlaceFloor. A server label at or above the floor, a subcommand's label and another role's client are not
 // suspects.
 func placeSuspectOf(c store.FenceSession) (placeSuspect, bool) {
