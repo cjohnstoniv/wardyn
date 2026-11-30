@@ -22,7 +22,7 @@ import (
 )
 
 // strandGateRunner answers every status and agent probe with st (or err), counts the probes, runs onProbe with each
-// probe's number before it answers, and records every sandbox stop, failing each with stopErr.
+// probe's number before it reads its answer, and records every sandbox stop, failing each with stopErr.
 type strandGateRunner struct {
 	*fakeRunner
 	mu      sync.Mutex
@@ -37,12 +37,14 @@ type strandGateRunner struct {
 func (r *strandGateRunner) answer() (runner.Status, error) {
 	r.mu.Lock()
 	r.probes++
-	n, hook, st, err := r.probes, r.onProbe, r.st, r.err
+	n, hook := r.probes, r.onProbe
 	r.mu.Unlock()
 	if hook != nil {
-		hook(n)
+		hook(n) // it may change this probe's answer
 	}
-	return st, err
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.st, r.err
 }
 
 func (r *strandGateRunner) Status(context.Context, string) (runner.Status, error) { return r.answer() }
@@ -611,6 +613,28 @@ func TestGatedStrand_S17StartLeftByAFailedWrite(t *testing.T) {
 	})
 }
 
+// TestGatedStrand_SweepFallbackProbeSample: an interactive server STARTING run (empty exec id) whose rule probe
+// fails transiently, and whose sweep probe then answers released and exited 0, is ended by the held-start rule from
+// that sample: FAILED from STARTING, never COMPLETED by the exit path, and no watcher.
+func TestGatedStrand_SweepFallbackProbeSample(t *testing.T) {
+	zero := 0
+	run := strandGateRun(true, "")
+	srv, rn, fake, h := strandGateFixture(t, run, runner.Status{State: types.RunStopped, ExitCode: &zero, GateState: "released"})
+	rn.set(func(r *strandGateRunner) {
+		r.err = errors.New("injected transient probe failure")
+		r.onProbe = func(n int) {
+			if n == 2 {
+				rn.set(func(r *strandGateRunner) { r.err = nil })
+			}
+		}
+	})
+	strandGateSweep(t, srv, fake)
+	if p, _ := rn.seen(); p != 2 {
+		t.Fatalf("probes %d, want the failed rule probe and the sweep's own", p)
+	}
+	strandGateEnded(t, h, rn, fake, run)
+}
+
 // strandGateWatch starts a watcher on run and returns a channel closed when it stops.
 func strandGateWatch(t *testing.T, srv *Server, run types.AgentRun) <-chan struct{} {
 	t.Helper()
@@ -684,6 +708,160 @@ func TestGatedStrand_WatcherRule(t *testing.T) {
 	})
 }
 
+// TestGatedStrand_EndGatedStartOutcomes pins endGatedStart's decision under the run's lock, row by row.
+func TestGatedStrand_EndGatedStartOutcomes(t *testing.T) {
+	cases := []struct {
+		name  string
+		prep  func(t *testing.T, srv *Server, fake *strandGateStore) func()
+		want  gatedEnd
+		state types.RunState
+	}{
+		{name: "lock busy", want: gatedEndBusy, state: types.RunStarting,
+			prep: func(t *testing.T, srv *Server, fake *strandGateStore) func() {
+				_, unlock, ok := srv.tryLockRunOp(context.Background(), fake.seen().run.ID)
+				if !ok {
+					t.Fatal("take the run's lock")
+				}
+				return unlock
+			}},
+		{name: "read error", want: gatedEndBusy, state: types.RunStarting,
+			prep: func(_ *testing.T, _ *Server, fake *strandGateStore) func() {
+				fake.set(func(s *strandGateStore) { s.readErr = errors.New("injected read failure") })
+				return func() {}
+			}},
+		{name: "write lost", want: gatedEndBusy, state: types.RunRunning,
+			prep: func(_ *testing.T, _ *Server, fake *strandGateStore) func() {
+				fake.set(func(s *strandGateStore) {
+					s.beforeCAS = func() { fake.set(func(s *strandGateStore) { s.move(types.RunStarting, types.RunRunning) }) }
+				})
+				return func() {}
+			}},
+		{name: "ref changed", want: gatedEndObsolete, state: types.RunStarting,
+			prep: func(_ *testing.T, _ *Server, fake *strandGateStore) func() {
+				fake.set(func(s *strandGateStore) { s.run.SandboxRef = "wardyn-agent-other" })
+				return func() {}
+			}},
+		{name: "exec id changed, RUNNING", want: gatedEndObsolete, state: types.RunRunning,
+			prep: func(_ *testing.T, _ *Server, fake *strandGateStore) func() {
+				fake.set(func(s *strandGateStore) { s.run.AgentExecID, s.run.State = "exec-2", types.RunRunning })
+				return func() {}
+			}},
+		{name: "KILLED", want: gatedEndObsolete, state: types.RunKilled,
+			prep: func(_ *testing.T, _ *Server, fake *strandGateStore) func() {
+				fake.set(func(s *strandGateStore) { s.run.State = types.RunKilled })
+				return func() {}
+			}},
+		{name: "RUNNING, same ref and exec id", want: gatedEndRunning, state: types.RunRunning,
+			prep: func(_ *testing.T, _ *Server, fake *strandGateStore) func() {
+				fake.set(func(s *strandGateStore) { s.run.State = types.RunRunning })
+				return func() {}
+			}},
+		{name: "all hold", want: gatedEndEnded, state: types.RunFailed,
+			prep: func(*testing.T, *Server, *strandGateStore) func() { return func() {} }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			run := strandGateRun(true, "")
+			srv, rn, fake, _ := strandGateFixture(t, run, runner.Status{State: types.RunStarting, GateState: "held"})
+			release := tc.prep(t, srv, fake)
+			got := srv.endGatedStart(context.Background(), run.ID, run.SandboxRef, run.AgentExecID)
+			release()
+			_, stops := rn.seen()
+			if got != tc.want || fake.seen().run.State != tc.state || (len(stops) != 0) != (tc.want == gatedEndEnded) {
+				t.Fatalf("outcome %d, state %s, stops %v; want %d, %s", got, fake.seen().run.State, stops, tc.want, tc.state)
+			}
+		})
+	}
+}
+
+// TestGatedStrand_WatcherUndecidedNeverFinalizes: a released pod may already read terminal. While the held start is
+// undecided (its lock held, or its read failing) the watcher handles nothing else and probes again; once it can
+// decide, the run ends FAILED by the held-start rule, never COMPLETED by the exit path. A watcher whose run no longer
+// holds the ref or exec id it read stops with nothing done, terminal status or not. A current RUNNING run whose pod
+// reads terminal is ended by the exit path as any run.
+func TestGatedStrand_WatcherUndecidedNeverFinalizes(t *testing.T) {
+	zero := 0
+	exited := runner.Status{State: types.RunStopped, ExitCode: &zero, GateState: "released"}
+	t.Run("lock busy, then free", func(t *testing.T) {
+		run := strandGateRun(true, "")
+		srv, rn, fake, h := strandGateFixture(t, run, exited)
+		_, unlock, ok := srv.tryLockRunOp(context.Background(), run.ID)
+		if !ok {
+			t.Fatal("take the run's lock")
+		}
+		var once sync.Once
+		rn.set(func(r *strandGateRunner) {
+			r.onProbe = func(n int) {
+				if n == 3 {
+					if seen := fake.seen(); seen.reads != 0 || seen.run.State != types.RunStarting {
+						t.Errorf("reads %d, state %s while the lock was busy; want 0, STARTING", seen.reads, seen.run.State)
+					}
+					once.Do(unlock)
+				}
+			}
+		})
+		select {
+		case <-strandGateWatch(t, srv, run):
+		case <-time.After(5 * time.Second):
+			once.Do(unlock)
+			t.Fatal("the watcher never ended the held start once its lock was free")
+		}
+		strandGateEnded(t, h, rn, fake, run)
+	})
+	t.Run("read error, then retried", func(t *testing.T) {
+		run := strandGateRun(true, "")
+		srv, rn, fake, h := strandGateFixture(t, run, exited)
+		fake.set(func(s *strandGateStore) { s.readErr = errors.New("injected read failure") })
+		select {
+		case <-strandGateWatch(t, srv, run):
+		case <-time.After(5 * time.Second):
+			t.Fatal("the watcher never ended the held start after a failed read")
+		}
+		strandGateEnded(t, h, rn, fake, run)
+		if p, _ := rn.seen(); p < 2 {
+			t.Errorf("probes %d, want the failed tick and a later one", p)
+		}
+	})
+	for _, tc := range []struct {
+		name string
+		row  func(r *types.AgentRun)
+	}{
+		{"stale ref", func(r *types.AgentRun) { r.SandboxRef = "wardyn-agent-other" }},
+		{"stale exec id", func(r *types.AgentRun) { r.AgentExecID, r.State = "exec-2", types.RunRunning }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := strandGateRun(true, "")
+			srv, rn, fake, h := strandGateFixture(t, run, exited)
+			fake.set(func(s *strandGateStore) { tc.row(&s.run) })
+			want := fake.seen().run.State
+			select {
+			case <-strandGateWatch(t, srv, run):
+			case <-time.After(5 * time.Second):
+				t.Fatal("an obsolete watcher kept watching")
+			}
+			seen := fake.seen()
+			if _, stops := rn.seen(); seen.run.State != want || seen.cas != 0 || seen.hint != "" || len(stops) != 0 || strandGateRevoked(h, run.ID) {
+				t.Fatalf("state %s, guarded writes %d, hint %q, stops %v; want the watcher stopped with nothing done", seen.run.State, seen.cas, seen.hint, stops)
+			}
+		})
+	}
+	t.Run("matching RUNNING run exits", func(t *testing.T) {
+		run := strandGateRun(true, "")
+		run.State = types.RunRunning
+		srv, rn, fake, h := strandGateFixture(t, run, exited)
+		select {
+		case <-strandGateWatch(t, srv, run):
+		case <-time.After(5 * time.Second):
+			t.Fatal("the watcher never ended a RUNNING run whose pod exited")
+		}
+		seen := fake.seen()
+		_, stops := rn.seen()
+		if seen.run.State != types.RunCompleted || seen.cas != 0 || seen.hint != "" || len(stops) != 1 || !strandGateRevoked(h, run.ID) {
+			t.Fatalf("state %s, guarded writes %d, hint %q, stops %v; want COMPLETED by the exit path", seen.run.State, seen.cas, seen.hint, stops)
+		}
+	})
+}
+
 // TestGatedStrand_SweepPredicateRows pins sandbox_sweep.go's widened probe predicate on a terminal run with a ref,
 // row by row. A stop is stopTerminalSandbox and then the revoke; the folder record row is forgotten only on the
 // not-running path with no gate state.
@@ -748,20 +926,32 @@ func TestGatedStrand_SweepPredicateRows(t *testing.T) {
 		srv := testServer(t, cfg)
 		key := teardownRowKey{srv, run.ID, sandboxSweepAction}
 		t.Cleanup(func() { folderRecordRowsWritten.Delete(key) })
-		if _, err := srv.SweepTerminalSandboxes(context.Background()); err != nil {
-			t.Fatalf("sweep: %v", err)
-		}
-		_, stops := rn.seen()
-		rn.mu.Lock()
-		proxied := slices.Clone(rn.proxied)
-		rn.mu.Unlock()
-		_, held := folderRecordRowsWritten.Load(key)
-		if len(stops) != 0 || len(proxied) != 1 || !held || !strandGateRevoked(h, run.ID) {
-			t.Fatalf("StopSandbox %v, StopProxy %v, entry held %v, revoked %v; want the sandbox kept, its proxy stopped, the row held, the revoke",
-				stops, proxied, held, strandGateRevoked(h, run.ID))
-		}
-		if n := strandGateRows(h, run.ID, sandboxSweepAction, "failure", "folder_record_error"); n != 1 {
-			t.Errorf("%d folder_record_error rows, want 1", n)
+		// Two passes while the record stays unreadable: the entry stays, the row is written once across both, and each
+		// pass stops the proxy alone and revokes.
+		for pass := 1; pass <= 2; pass++ {
+			if _, err := srv.SweepTerminalSandboxes(context.Background()); err != nil {
+				t.Fatalf("pass %d: sweep: %v", pass, err)
+			}
+			_, stops := rn.seen()
+			rn.mu.Lock()
+			proxied := slices.Clone(rn.proxied)
+			rn.mu.Unlock()
+			h.broker.mu.Lock()
+			revokes := 0
+			for _, id := range h.broker.revoked {
+				if id == run.ID {
+					revokes++
+				}
+			}
+			h.broker.mu.Unlock()
+			_, held := folderRecordRowsWritten.Load(key)
+			if len(stops) != 0 || len(proxied) != pass || !held || revokes != pass {
+				t.Fatalf("pass %d: StopSandbox %v, StopProxy %v, entry held %v, revokes %d; want the sandbox kept, its proxy stopped and a revoke each pass, the row held",
+					pass, stops, proxied, held, revokes)
+			}
+			if n := strandGateRows(h, run.ID, sandboxSweepAction, "failure", "folder_record_error"); n != 1 {
+				t.Fatalf("pass %d: %d folder_record_error rows, want 1 across the passes", pass, n)
+			}
 		}
 	})
 }

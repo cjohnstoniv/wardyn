@@ -665,6 +665,9 @@ func (s *Server) sweepRunWatchers(ctx context.Context) error {
 			continue
 		}
 		st, serr := s.probeAgent(ctx, run.SandboxRef, run.AgentExecID)
+		if serr == nil && s.endGatedSample(ctx, run, st, &finalized) { // a held start first seen on this probe
+			continue
+		}
 		if errors.Is(serr, runner.ErrRunnerOffline) && onRunner(run.SandboxRef) {
 			// The session to the run's runner ended after the claim. Attach no watcher: the claim's
 			// lease goes stale, and a later sweep, on whichever replica then holds it, adopts it.
@@ -899,8 +902,11 @@ func (s *Server) reconcileWatch(ctx context.Context, runID uuid.UUID, ref, agent
 				backoff = baseInterval
 				tick.Reset(baseInterval)
 			}
-			if s.watchedGatedStartEnded(ctx, runID, ref, agentExecID, st, &gateChecked) {
+			switch s.watchGatedStart(ctx, runID, ref, agentExecID, st, &gateChecked) {
+			case gatedWatchStop:
 				return
+			case gatedWatchRetry:
+				continue // a held start still undecided: no other handling of st until it is
 			}
 			if isTerminalRunState(st.State) {
 				run, gerr := s.cfg.Store.GetRun(ctx, runID)
