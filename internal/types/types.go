@@ -607,11 +607,11 @@ type ApprovalRequest struct {
 	// holds that rule. Both are stored with the decision and empty when no rule governed it.
 	DecisionBasis    string     `json:"decision_basis,omitempty"`
 	DecisionRuleUnit *uuid.UUID `json:"decision_rule_unit,omitempty"`
-	// PolicyGeneration is the policy generation of the run's proxy that raised this approval. Zero on a kind no
-	// proxy policy judges, on an approval an MCP server's proxy raised, and on one raised before the stamp existed.
+	// PolicyGeneration is the policy generation of the run's proxy that raised this approval. A run stamp has it;
+	// an MCP stamp (PolicyMCPServer set) omits it, and an exempt or unstamped row has none of the three fields.
 	PolicyGeneration int `json:"policy_generation,omitempty"`
-	// PolicyDigest is the sha256 of the policy the approval was raised under: the run's policy digest, or the
-	// MCP server's sandbox digest. It is evidence beside the generation and is empty where that is zero.
+	// PolicyDigest is the sha256 of the policy the approval was raised under: on a run stamp the run's policy
+	// digest, when one was recorded; on an MCP stamp the server's sandbox digest, always set beside its key.
 	PolicyDigest string `json:"policy_digest,omitempty"`
 	// PolicyMCPServer is the key of the MCP server whose proxy raised this approval, empty for the run's own proxy.
 	PolicyMCPServer string `json:"policy_mcp_server,omitempty"`

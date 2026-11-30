@@ -69,9 +69,10 @@ export interface ApprovalRequest {
   decided_at?: string;
   decided_by?: string;
   minted_jti?: string;
-  // The policy the approval was raised under (internal/types/types.go ApprovalRequest). policy_generation and
-  // policy_digest name the run's proxy policy; policy_mcp_server is set instead for an MCP server's. All three
-  // are absent on a kind no proxy policy judges. policy_changed is true on a PENDING row whose policy has changed.
+  // The policy the approval was raised under (internal/types/types.go ApprovalRequest). A run stamp has
+  // policy_generation, plus policy_digest when one was recorded; an MCP stamp has policy_mcp_server and
+  // policy_digest, with no generation. An exempt or unstamped row has none of the three. policy_changed is
+  // true on a PENDING row whose policy has changed.
   policy_generation?: number;
   policy_digest?: string;
   policy_mcp_server?: string;
