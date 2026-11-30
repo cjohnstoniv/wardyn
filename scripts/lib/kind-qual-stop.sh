@@ -11,8 +11,8 @@
 # Budgets (every docker call here runs under `timeout --kill-after=2`, so a stalled daemon cannot hold the run):
 # - kill_tracked's first docker kill (before any of this) has its own allowance, QUAL_KILL_DOCKER_WAIT (10 s).
 # - runner_stop has one wall-clock retry budget, QUAL_STOP_WAIT (30 s), from its start. Each call gets the time left, at least
-#   1 s, plus the 2 s kill-after. Once the budget is spent a call in flight can still run 1 + 2 s, so the worst case is about
-#   QUAL_STOP_WAIT + 1 + 2 s past the start.
+#   1 s, plus the 2 s kill-after. That floor is per call: once a kill has spent the budget, each call left in that pass (the
+#   inspect and the version probe) can still run its own 1 + 2 s, so there is no single bound of QUAL_STOP_WAIT + 3 s.
 # - teardown has one wall-clock budget for all of its daemon calls (docker ps, kind delete, the leftover check),
 #   QUAL_TEARDOWN_WAIT (120 s), each call under the same `timeout --kill-after=2`. A call that times out, or a daemon already
 #   known unresponsive (the stop just timed out or `docker version` failed), skips the rest of teardown: the state is kept
