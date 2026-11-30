@@ -14,6 +14,7 @@
 - A line starting with `#` is a comment, and blank lines are skipped. A leading byte order mark is dropped.
 - Entries are lower-cased and sorted. Reordering lines makes no new revision; changing a reason does.
 - An empty list is a failure, never "allow nothing" or "deny nothing".
+- An allowed list holds at most 256 entries and a denied list at most 1024. A file with more fails as `too_many_entries`, naming the cap and the line where it was passed. On a refresh the last good list stays in force.
 
 ```text
 # Package mirrors for the build units

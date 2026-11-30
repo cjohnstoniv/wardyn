@@ -37,6 +37,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Changed
 
 - On the server's Kubernetes cluster with the per-run Service on, a run with extra containers now creates its agent pod or Sandbox only once the run's endpoint names its proxy and the proxy is ready, so the extra containers no longer start before their proxy. A run without extra containers still starts its agent pod or Sandbox beside its proxy.
+- A list source's file with more entries than the cap (256 for an allowed list, 1024 for a denied one) now fails as `too_many_entries`, naming the cap and the line where it was passed, instead of `parse_invalid` at that line. On a refresh the last good list stays in force. Both caps are now in the list-source guide.
 
 ### Before you upgrade
 
