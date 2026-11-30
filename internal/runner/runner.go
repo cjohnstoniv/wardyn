@@ -726,16 +726,19 @@ type GateRelease struct {
 // this call was refused with a definite answer, or none was sent. Any other error means the outcome is
 // unknown (no record of the pod here, a second release, an answer that did not arrive), and the caller
 // treats the pod as possibly released. On any error after it finds the pod, ReleaseGate tears the
-// sandbox down first, on a bound of its own (30 s) that the caller's cancellation does not cut, so it
-// returns within its context's deadline plus that bound.
+// sandbox down first, on a bound of its own (30 s) that the caller's cancellation does not cut. An
+// uncertain patch can also spend up to 5 s on one follow-up read of the pod, on a bound of its own,
+// before that teardown. So an error returns within its context's deadline plus up to 5 s plus 30 s.
 //
 // AwaitGatedStart waits for a released pod's containers to run and reports where it runs, or answers
 // ErrGateGone when no pod released under rel is held here, when another pod holds its name, or when a
 // teardown of it has begun in this process. In the process that created the pod, the pod's name and UID
-// stay recorded until a teardown there completes or AwaitGatedStart reports the start; until then
-// every teardown there, overlapping ones and retries included, deletes it by name under that UID,
-// deletes no other agent pod of the run, and keeps the run's NetworkPolicies until it, and every pod
-// with the run's label, is gone.
+// stay recorded until a teardown there completes or AwaitGatedStart reports the start. Until then, in
+// server mode, every teardown there, overlapping ones and retries included, deletes the pod by name
+// under that UID, deletes no other agent pod of the run, and keeps the run's NetworkPolicies until it,
+// and every pod with the run's label, is gone. In runner mode a teardown reaches each pod by name and
+// refuses one without the run's labels; it keeps the policies until both pods are proven stopped, but
+// it does not promise to leave another agent pod alone.
 type GateReleaser interface {
 	ReleaseGate(ctx context.Context, rel GateRelease) error
 	AwaitGatedStart(ctx context.Context, rel GateRelease, onWaiting func(detail string)) (*SandboxWhere, error)
