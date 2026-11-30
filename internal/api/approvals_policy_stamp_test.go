@@ -234,8 +234,8 @@ type policyStampPollRow struct {
 	heldBy string
 }
 
-// policyStampSandboxStore is a store whose answers are the run's MCP sandbox rows and a live run: the /internal
-// liveness gate reads the run before any door.
+// policyStampSandboxStore is a store whose answers are the run's MCP sandbox rows, a live run and a token lineage no
+// stopped pause cut: the /internal liveness gate reads the run, and the epoch gate the lineage, before any door.
 type policyStampSandboxStore struct {
 	store.PG
 	rows []store.RunMCPSandbox
@@ -243,6 +243,10 @@ type policyStampSandboxStore struct {
 
 func (s policyStampSandboxStore) GetRun(_ context.Context, id uuid.UUID) (types.AgentRun, error) {
 	return types.AgentRun{ID: id, State: types.RunRunning}, nil
+}
+
+func (s policyStampSandboxStore) RunTokenLineage(context.Context, uuid.UUID) (bound bool, jti, prev string, err error) {
+	return false, "", "", nil
 }
 
 func (s policyStampSandboxStore) ListRunMCPSandboxes(context.Context, uuid.UUID) ([]store.RunMCPSandbox, error) {

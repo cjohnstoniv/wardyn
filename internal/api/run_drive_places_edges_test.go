@@ -17,15 +17,18 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/authz"
+	"github.com/cjohnstoniv/wardyn/internal/hostcapacity"
 	"github.com/cjohnstoniv/wardyn/internal/placement"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
+	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -356,6 +359,190 @@ func TestKeptDrive_WaitingRunStartsOnlyOnItsRunner(t *testing.T) {
 				t.Errorf("the run was created on executor(s) %v, want none", calls)
 			}
 		})
+	}
+}
+
+// A waiting run whose kept drive's runner left the pool ends even when an earlier refusal than the drive's own would
+// answer its placement: the runner was the pool's last member, so the pool offers no target at all, or the launch asks
+// for the local kind and only a remote-hosted executor is left. It ends before anything is minted or created.
+func TestKeptDrive_WithdrawnRunnerEndsTheWaitingRun(t *testing.T) {
+	for _, tc := range []struct {
+		name, extra string
+		lastMember  bool
+	}{
+		{name: "the runner was the pool's last member", lastMember: true},
+		{name: "the launch asks for the local kind", extra: `"placement":"local"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := keNew(t, 1)
+			if tc.lastMember {
+				if w := e.admin(http.MethodDelete, "/api/v1/runner-pools/"+e.cpool.ID.String()+"/remote-runners/alpha", ""); w.Code != http.StatusNoContent {
+					t.Fatalf("remove the executor from the pool = %d %s", w.Code, w.Body)
+				}
+			}
+			occupant := e.occupy(e.cpool)
+			w := e.call(e.person, http.MethodPost, "/api/v1/runs", e.keBody(e.cpool, tc.extra))
+			var queued queuedLaunchAnswer
+			if err := json.Unmarshal(w.Body.Bytes(), &queued); err != nil || w.Code != http.StatusCreated || queued.State != types.RunQueued {
+				t.Fatalf("launch into the full pool = %d %.300s; want 201 QUEUED", w.Code, w.Body.String())
+			}
+			sandboxes := e.keSandboxes()
+			if w := e.admin(http.MethodDelete, orgRunnerPath(e.cpool.ID, e.cluster), ""); w.Code != http.StatusNoContent {
+				t.Fatalf("remove the runner from the pool = %d %s", w.Code, w.Body)
+			}
+			e.free(occupant)
+			e.eventually("the waiting run to fail", func() bool { return e.run(queued.ID).State == types.RunFailed })
+			if r := e.run(queued.ID); r.SPIFFEID != "" || r.RunnerID != nil {
+				t.Errorf("the run is %s %q on runner %v minted=%v; want FAILED with no runner and nothing minted", r.State, r.StatusDetail, r.RunnerID, r.SPIFFEID != "")
+			}
+			if n := e.keSandboxes(); n != sandboxes {
+				t.Errorf("%d sandbox(es) asked, want %d", n, sandboxes)
+			}
+			if calls := e.runner.executorCalls(); len(calls) != 0 {
+				t.Errorf("the run was created on executor(s) %v, want none", calls)
+			}
+		})
+	}
+}
+
+// A waiting run whose kept drive's runner left the pool is still held by the host's capacity as any run is: while the
+// host is full it keeps its place, and only once the host has room is it promoted and ended, with nothing minted. The
+// guard is installed once, before the launch, and only its memory sample changes while the server runs.
+func TestKeptDrive_WithdrawnRunnerStillWaitsForTheHost(t *testing.T) {
+	e := keNew(t, 1)
+	const floorMiB = 1 << 20
+	availMiB := &atomic.Int64{}
+	availMiB.Store(2 * floorMiB)
+	e.srv.cfg.HostCapacity = hostcapacity.New(hostcapacity.Limits{MinAvailableMiB: floorMiB}, func() (int, float64, error) {
+		return int(availMiB.Load()), 0, nil
+	})
+	occupant := e.occupy(e.cpool)
+	w := e.call(e.person, http.MethodPost, "/api/v1/runs", e.keBody(e.cpool, ""))
+	var queued queuedLaunchAnswer
+	if err := json.Unmarshal(w.Body.Bytes(), &queued); err != nil || w.Code != http.StatusCreated || queued.State != types.RunQueued {
+		t.Fatalf("launch into the full pool = %d %.300s; want 201 QUEUED", w.Code, w.Body.String())
+	}
+	if w := e.admin(http.MethodDelete, orgRunnerPath(e.cpool.ID, e.cluster), ""); w.Code != http.StatusNoContent {
+		t.Fatalf("remove the runner from the pool = %d %s", w.Code, w.Body)
+	}
+	availMiB.Store(100)
+	e.free(occupant)
+	e.sweep()
+	if r := e.run(queued.ID); r.State != types.RunQueued {
+		t.Fatalf("a promotion while the host is full moved the withdrawn run to %s %q; want it QUEUED", r.State, r.StatusDetail)
+	}
+	availMiB.Store(2 * floorMiB)
+	e.sweep()
+	e.eventually("the waiting run to fail", func() bool { return e.run(queued.ID).State == types.RunFailed })
+	if r := e.run(queued.ID); r.SPIFFEID != "" {
+		t.Errorf("the withdrawn run was minted for: %s %q", r.State, r.StatusDetail)
+	}
+}
+
+// keWithdrawStore answers the runner and pool member reads keptRunnerWithdrawn makes, and fails every read of the
+// runner switch.
+type keWithdrawStore struct {
+	store.PG
+	runner     types.Runner
+	runnerErr  error
+	members    []types.RunnerPoolMember
+	membersErr error
+}
+
+func (s keWithdrawStore) GetRunner(context.Context, uuid.UUID) (types.Runner, error) {
+	return s.runner, s.runnerErr
+}
+
+func (s keWithdrawStore) ListRunnerPoolMembers(context.Context, uuid.UUID) ([]types.RunnerPoolMember, error) {
+	return s.members, s.membersErr
+}
+
+func (s keWithdrawStore) GetSiteConfig(context.Context) (types.SiteConfig, error) {
+	return types.SiteConfig{}, errors.New("site config unreadable")
+}
+
+// A waiting run is taken as withdrawn from its kept drive's runner only when the pool's member rows, read now, no
+// longer list that organisation runner. A runner still listed waits as any other run, whatever its namespace and
+// although the runner switch cannot be read; a person's runner, a runner that is gone and a launch with no such drive
+// are not judged; a read that fails keeps the run's place.
+func TestKeptDrive_WithdrawnOnlyByTheMemberRows(t *testing.T) {
+	kept, other := uuid.New(), uuid.New()
+	org := types.Runner{ID: kept, OwnerKind: types.RunnerOwnerOrg}
+	member := func(id uuid.UUID, ns string) types.RunnerPoolMember {
+		return types.RunnerPoolMember{Kind: types.RunnerKindSelfHosted, RunnerID: &id, RunsNamespace: ns}
+	}
+	executor := types.RunnerPoolMember{Kind: types.RunnerKindRemoteHosted, RemoteRunnerID: "alpha"}
+	launch := queuedLaunch{Drives: true, DriveRunner: &kept}
+	for _, tc := range []struct {
+		name    string
+		st      keWithdrawStore
+		launch  queuedLaunch
+		gone    bool
+		wantErr bool
+	}{
+		{name: "still a member, the runner switch unreadable", st: keWithdrawStore{runner: org, members: []types.RunnerPoolMember{member(kept, keNS), executor}}, launch: launch},
+		{name: "still a member in another namespace", st: keWithdrawStore{runner: org, members: []types.RunnerPoolMember{member(kept, "wardyn-runs")}}, launch: launch},
+		{name: "no longer a member, an executor and another runner left", st: keWithdrawStore{runner: org, members: []types.RunnerPoolMember{member(other, keNS), executor}}, launch: launch, gone: true},
+		{name: "no longer a member, no member left", st: keWithdrawStore{runner: org}, launch: launch, gone: true},
+		{name: "the member rows cannot be read", st: keWithdrawStore{runner: org, membersErr: errors.New("database down")}, launch: launch, wantErr: true},
+		{name: "the runner cannot be read", st: keWithdrawStore{runnerErr: errors.New("database down")}, launch: launch, wantErr: true},
+		{name: "the runner is gone", st: keWithdrawStore{runnerErr: store.ErrNotFound}, launch: launch},
+		{name: "a person's runner", st: keWithdrawStore{runner: types.Runner{ID: kept, OwnerKind: types.RunnerOwnerPerson}}, launch: launch},
+		{name: "a launch with no drive", st: keWithdrawStore{runner: org}, launch: queuedLaunch{DriveRunner: &kept}},
+		{name: "a launch whose folders are bound to a runner", st: keWithdrawStore{runner: org}, launch: queuedLaunch{Drives: true, DriveRunner: &kept, MountRunner: &other}},
+	} {
+		s := &Server{cfg: Config{Store: tc.st}}
+		gone, err := s.keptRunnerWithdrawn(context.Background(), uuid.New(), tc.launch)
+		if gone != tc.gone || (err != nil) != tc.wantErr {
+			t.Errorf("%s: withdrawn = %v, %v; want %v, error %v", tc.name, gone, err, tc.gone, tc.wantErr)
+		}
+	}
+}
+
+// keCountedReads is keWithdrawStore counting its runner and member reads.
+type keCountedReads struct {
+	keWithdrawStore
+	runnerReads, memberReads *atomic.Int64
+}
+
+func (s keCountedReads) GetRunner(ctx context.Context, id uuid.UUID) (types.Runner, error) {
+	s.runnerReads.Add(1)
+	return s.keWithdrawStore.GetRunner(ctx, id)
+}
+
+func (s keCountedReads) ListRunnerPoolMembers(ctx context.Context, id uuid.UUID) ([]types.RunnerPoolMember, error) {
+	s.memberReads.Add(1)
+	return s.keWithdrawStore.ListRunnerPoolMembers(ctx, id)
+}
+
+// Within one judging the withdrawal check reads each runner once and each pool's members once, whatever the number of
+// waiting runs that name them; outside a judging every check reads again.
+func TestKeptDrive_WithdrawnReadsOncePerJudging(t *testing.T) {
+	kept, second := uuid.New(), uuid.New()
+	st := keCountedReads{keWithdrawStore: keWithdrawStore{runner: types.Runner{ID: kept, OwnerKind: types.RunnerOwnerOrg}},
+		runnerReads: &atomic.Int64{}, memberReads: &atomic.Int64{}}
+	s := &Server{cfg: Config{Store: st}}
+	poolA, poolB := uuid.New(), uuid.New()
+	check := func(ctx context.Context, pool, rid uuid.UUID) {
+		t.Helper()
+		if _, err := s.keptRunnerWithdrawn(ctx, pool, queuedLaunch{Drives: true, DriveRunner: &rid}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	judging := withQueueJudging(context.Background())
+	for range 3 {
+		check(judging, poolA, kept)
+	}
+	check(judging, poolA, second)
+	check(judging, poolB, kept)
+	if r, m := st.runnerReads.Load(), st.memberReads.Load(); r != 2 || m != 2 {
+		t.Errorf("one judging read runners %d and member lists %d times, want 2 and 2 (one per runner, one per pool)", r, m)
+	}
+	for range 3 {
+		check(context.Background(), poolA, kept)
+	}
+	if r, m := st.runnerReads.Load(), st.memberReads.Load(); r != 5 || m != 5 {
+		t.Errorf("outside a judging the reads are %d and %d, want 5 and 5 (every check reads)", r, m)
 	}
 }
 
