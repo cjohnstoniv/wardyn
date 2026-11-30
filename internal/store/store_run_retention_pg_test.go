@@ -83,7 +83,7 @@ func TestDeleteExpiredRunsCascadesPG(t *testing.T) {
 	endRun(t, pool, recent.ID, types.RunCompleted, 10)
 
 	approvalID, callID := uuid.New(), uuid.New()
-	retentionExec(t, pool, `INSERT INTO approvals (id, run_id, kind, requested_scope) VALUES ($1, $2, 'egress_domain', '{}')`, approvalID, old.ID)
+	retentionExec(t, pool, `INSERT INTO approvals (id, run_id, kind, requested_scope, policy_generation) VALUES ($1, $2, 'egress_domain', '{}', 1)`, approvalID, old.ID)
 	retentionExec(t, pool, `INSERT INTO run_model_usage (call_id, run_id, at, vendor, host, state) VALUES ($1, $2, now(), 'anthropic', 'api.anthropic.com', 'ok')`, callID, old.ID)
 
 	var createdAt, endedAt time.Time
@@ -147,7 +147,7 @@ func TestDeleteExpiredRunsKeepsLiveAndHeldPG(t *testing.T) {
 
 	pushRun := ended(types.RunCompleted)
 	pushApproval := uuid.New()
-	retentionExec(t, pool, `INSERT INTO approvals (id, run_id, kind, requested_scope) VALUES ($1, $2, 'push_content', '{}')`, pushApproval, pushRun.ID)
+	retentionExec(t, pool, `INSERT INTO approvals (id, run_id, kind, requested_scope, policy_generation) VALUES ($1, $2, 'push_content', '{}', 1)`, pushApproval, pushRun.ID)
 	retentionExec(t, pool, `INSERT INTO push_content_paths (approval_id, paths, truncated) VALUES ($1, '{README.md}', false)`, pushApproval)
 
 	// Each mcp_call_sends arm on its own run: one send names the run but rides a live run's approval; the other
@@ -156,7 +156,7 @@ func TestDeleteExpiredRunsKeepsLiveAndHeldPG(t *testing.T) {
 	mcpSend := func(approvalRun, sendRun uuid.UUID) {
 		t.Helper()
 		approval := uuid.New()
-		retentionExec(t, pool, `INSERT INTO approvals (id, run_id, kind, requested_scope) VALUES ($1, $2, 'tool_call', '{}')`, approval, approvalRun)
+		retentionExec(t, pool, `INSERT INTO approvals (id, run_id, kind, requested_scope, policy_generation) VALUES ($1, $2, 'tool_call', '{}', 1)`, approval, approvalRun)
 		retentionExec(t, pool, `INSERT INTO mcp_call_sends (owner, operation_scope, operation_key, approval_id, run_id, call_sha256, sent_at)
 			VALUES ('owner', 'scope', $1, $2, $3, 'sha', now())`, uuid.NewString(), approval, sendRun)
 	}

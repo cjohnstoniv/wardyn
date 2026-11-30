@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -50,7 +51,7 @@ func TestPG_DecideApproval_SingleTransition(t *testing.T) {
 		State:          types.ApprovalPending,
 		RequestedAt:    time.Now().UTC(),
 	}
-	if _, err := store.NewPG(pool).CreateApproval(ctx, ap); err != nil {
+	if _, err := store.NewPG(pool).CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, ap.RunID), ap); err != nil {
 		t.Fatalf("create approval: %v", err)
 	}
 

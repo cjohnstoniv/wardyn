@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -159,7 +160,7 @@ func TestPG_ResolveReauthApproval_RefusesAnotherKind(t *testing.T) {
 	ctx := context.Background()
 	st := store.NewPG(pool)
 	runID := seedReauthRun(t, st)
-	created, err := st.CreateApproval(ctx, types.ApprovalRequest{
+	created, err := st.CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, runID), types.ApprovalRequest{
 		ID: uuid.New(), RunID: runID, Kind: types.ApprovalEgressDomain, State: types.ApprovalPending, RequestedAt: time.Now().UTC(),
 		RequestedScope: json.RawMessage(`{"host":"example.com"}`),
 	})

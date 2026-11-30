@@ -6,6 +6,7 @@ package store_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -65,6 +66,14 @@ func TestPG_ApprovalRejoinStampsOnlyTheRunsPendingRow(t *testing.T) {
 		if _, ok, err := pg.StampApprovalRejoin(c.ctx, first.ID, c.run, c.kind); err != nil || ok {
 			t.Errorf("%s: stamped = %v, %v; want not stamped", name, ok, err)
 		}
+	}
+	// No token for the run is a different predicate: the caller cannot be attributed to any run, so the rejoin
+	// is refused as unknown and the row keeps the stamp it had.
+	if _, ok, err := pg.StampApprovalRejoin(ctx, first.ID, runID, types.ApprovalEgressDomain); !errors.Is(err, types.ErrApprovalPolicyUnknown) || ok {
+		t.Errorf("no token: stamped = %v, %v; want not stamped and ErrApprovalPolicyUnknown", ok, err)
+	}
+	if after, err := pg.GetApproval(ctx, first.ID); err != nil || after.LastRejoinedAt == nil || !after.LastRejoinedAt.Equal(*second.LastRejoinedAt) {
+		t.Errorf("after the no-token rejoin: %+v, %v; want last_rejoined_at unchanged at %v", after, err, second.LastRejoinedAt)
 	}
 	if _, err := pg.DecideApproval(ctx, first.ID, types.ApprovalDecision{State: types.ApprovalApproved, DecidedBy: "u"}); err != nil {
 		t.Fatalf("decide: %v", err)
