@@ -446,7 +446,7 @@ func narrowTakenAway(full, model *proxy.Config) []string {
 func (ne *narrowEdit) write(ctx, sctx context.Context, policy types.RunPolicySpec, next []byte, rd narrowSnapshot) (reviveResult, *reviveError) {
 	s := ne.s
 	// The marker is never a token id: it only lets the reconcile recognise this write, and no stamp matches it.
-	marker := "edit-" + uuid.NewString()
+	marker := types.InPlaceEditMarkerPrefix + uuid.NewString()
 	gen, err := s.advanceRunPolicyGeneration(sctx, ne.run, policy, "", renewedTokens{}, marker, rd.expected, next)
 	if errors.Is(err, store.ErrRunPolicyMoved) {
 		return reviveResult{}, egressEditSuperseded(false)
