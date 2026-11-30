@@ -16,6 +16,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -25,6 +26,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -150,7 +152,8 @@ type hxlRig struct {
 	host            string // the destination the lane's policy names
 	conns           func() int
 	send            func(ctx context.Context, r hxlReq) hxlRes
-	post, get, warm string // the exact POST's path, the exact GET's and an ordinary GET's
+	post, get, warm string  // the exact POST's path, the exact GET's and an ordinary GET's
+	log             *hxlLog // the decision rows of a lane reached over a connection, whose client may see its end
 	ctx             context.Context
 	wg              sync.WaitGroup
 }
@@ -191,6 +194,39 @@ func (c *hxlCall) stillHeld() bool {
 	case <-time.After(150 * time.Millisecond):
 		return true
 	}
+}
+
+// hxlLog is a proxy's decision rows as the sink mirrors them, readable while the proxy still writes.
+type hxlLog struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *hxlLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *hxlLog) has(s string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Contains(l.b.String(), s)
+}
+
+// hxlWatch points p's decision mirror at a log the test can read.
+func hxlWatch(p *Proxy) *hxlLog {
+	l := &hxlLog{}
+	p.sink.outMu.Lock()
+	p.sink.out = l
+	p.sink.outMu.Unlock()
+	return l
+}
+
+// hxlIsReset reports a transport error of a connection that was made and then ended by the peer: a reset, a broken
+// pipe or an end of stream. A dial or TLS failure is none of these.
+func hxlIsReset(err error) bool {
+	return errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 // hxlNewProxy is a proxy for o with a control plane that approves every raise. Its cleanup waits for every exact
@@ -279,7 +315,7 @@ func hxlPlain(t *testing.T) *hxlRig {
 	// Keep-alives stay on: a client that sends "Connection: close" has the proxy close the upstream connection too,
 	// and the warm one would never be left idle.
 	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(pu)}, Timeout: 30 * time.Second}
-	return hxlFinish(t, &hxlRig{name: "plain", p: p, cp: cp, up: up, host: hrHost, post: hxPath, get: hxPath, warm: hxlWarm,
+	return hxlFinish(t, &hxlRig{name: "plain", p: p, cp: cp, up: up, host: hrHost, log: hxlWatch(p), post: hxPath, get: hxPath, warm: hxlWarm,
 		conns: func() int { return int(d.n.Load()) },
 		send: func(ctx context.Context, r hxlReq) hxlRes {
 			req, err := hxlClientReq(ctx, r, "http://"+hrHost+r.path)
@@ -292,7 +328,7 @@ func hxlPlain(t *testing.T) *hxlRig {
 
 // hxlMITMProxy is a proxy that terminates TLS for hrHost, dialing through dial, and the function that sends r
 // through a CONNECT tunnel to it (serveAdmittedMITMRequest forwards on roundTripUpstream).
-func hxlMITMProxy(t *testing.T, dial func(context.Context, string, string) (net.Conn, error)) (*Proxy, *hcCP, func(context.Context, hxlReq) hxlRes) {
+func hxlMITMProxy(t *testing.T, dial func(context.Context, string, string) (net.Conn, error)) (*Proxy, *hcCP, *hxlLog, func(context.Context, hxlReq) hxlRes) {
 	t.Helper()
 	certPEM, keyPEM := genTestCA(t)
 	ca, err := newCertAuthority(certPEM, keyPEM)
@@ -307,7 +343,7 @@ func hxlMITMProxy(t *testing.T, dial func(context.Context, string, string) (net.
 	t.Cleanup(srv.Close)
 	pool := x509.NewCertPool()
 	pool.AppendCertsFromPEM(certPEM)
-	return p, cp, func(ctx context.Context, r hxlReq) hxlRes {
+	return p, cp, hxlWatch(p), func(ctx context.Context, r hxlReq) hxlRes {
 		conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", strings.TrimPrefix(srv.URL, "http://"))
 		if err != nil {
 			return hxlRes{err: err}
@@ -340,8 +376,8 @@ func hxlMITMProxy(t *testing.T, dial func(context.Context, string, string) (net.
 func hxlMITM(t *testing.T) *hxlRig {
 	up := newHXLUp(t, true)
 	d := &hxsDialer{addr: up.addr()}
-	p, cp, send := hxlMITMProxy(t, d.dial)
-	return hxlFinish(t, &hxlRig{name: "mitm", p: p, cp: cp, up: up, host: hrHost, post: hxPath, get: hxPath, warm: hxlWarm,
+	p, cp, log, send := hxlMITMProxy(t, d.dial)
+	return hxlFinish(t, &hxlRig{name: "mitm", p: p, cp: cp, up: up, host: hrHost, log: log, post: hxPath, get: hxPath, warm: hxlWarm,
 		conns: func() int { return int(d.n.Load()) }, send: send})
 }
 
@@ -423,11 +459,11 @@ func (o hxlOrg) RoundTrip(r *http.Request) (*http.Response, error) {
 	return o.next.RoundTrip(r)
 }
 
-// hxlEngineOn is a via_org engine that dials through d and asks cp, serving hrHost with its exact rule.
-func hxlEngineOn(t *testing.T, cp *hcCP, up *hxlUp, d *hxsDialer) *ViaOrgEngine {
+// hxlEngineOn is a via_org engine for run that dials through d and asks cp, serving hrHost with its exact rule.
+func hxlEngineOn(t *testing.T, run uuid.UUID, cp *hcCP, up *hxlUp, d *hxsDialer) *ViaOrgEngine {
 	t.Helper()
 	cfg := &Config{
-		RunID: uuid.New(), ControlPlaneURL: cp.srv.URL, RunToken: "RUNTOK", DecisionBufferSize: defaultBufferSize,
+		RunID: run, ControlPlaneURL: cp.srv.URL, RunToken: "RUNTOK", DecisionBufferSize: defaultBufferSize,
 		Policy:       types.RunPolicySpec{AllowedDomains: []string{hrHost}, HostRules: hxRules(types.HostRuleApproveEach)},
 		MITMHosts:    []string{hrHost},
 		TrustedCAPEM: string(up.caPEM),
@@ -464,7 +500,7 @@ func hxlEngine(t *testing.T) *hxlRig {
 	up := newHXLUp(t, true)
 	d := &hxsDialer{addr: up.addr()}
 	cp := hxlCPOnly(t)
-	e := hxlEngineOn(t, cp, up, d)
+	e := hxlEngineOn(t, uuid.New(), cp, up, d)
 	return hxlFinish(t, &hxlRig{name: "via_org engine", p: e.srv.proxy, cp: cp, up: up, host: hrHost, post: hxPath, get: hxPath, warm: hxlWarm,
 		conns: func() int { return int(d.n.Load()) }, send: hxlEngineSend(e)})
 }
@@ -533,15 +569,23 @@ func hxlWantNotAnswered(t *testing.T, label string, res hxlRes) {
 	}
 }
 
-// hxlWantRefusedBy fails unless the client was refused with a row from ruleSource. A client that wrote its whole body
-// to a connection the proxy had already answered and closed may get the reset instead, which tolerateReset allows.
-func hxlWantRefusedBy(t *testing.T, label string, res hxlRes, ruleSource string, tolerateReset bool) {
+// hxlWantRefusedBy fails unless the client was refused with a row from ruleSource: a 403 carrying it. A client that
+// wrote its body to a connection the proxy had already answered and closed may get the connection's end instead; that
+// is accepted only from a lane with a decision log (log), only as a reset, a broken pipe or an end of stream, and only
+// once the log holds the refusal's row.
+func hxlWantRefusedBy(t *testing.T, label string, res hxlRes, ruleSource string, log *hxlLog) {
 	t.Helper()
-	if tolerateReset && res.err != nil {
+	row := `"rule_source":"` + ruleSource + `"`
+	if res.err != nil {
+		if log == nil || !hxlIsReset(res.err) {
+			t.Errorf("%s: err %v; want a 403 from %s", label, res.err, ruleSource)
+			return
+		}
+		hcWait(t, label+": the refusal's decision row", func() bool { return log.has(row) })
 		return
 	}
-	if res.err != nil || res.status != http.StatusForbidden || !strings.Contains(res.body, `"rule_source":"`+ruleSource+`"`) {
-		t.Errorf("%s: status %d, body %q, err %v; want 403 from %s", label, res.status, res.body, res.err, ruleSource)
+	if res.status != http.StatusForbidden || !strings.Contains(res.body, row) {
+		t.Errorf("%s: status %d, body %q; want 403 from %s", label, res.status, res.body, ruleSource)
 	}
 }
 
@@ -614,6 +658,14 @@ func hxlChunkedToLength(t *testing.T, g *hxlRig) {
 
 func slicesEqual(a, b []string) bool { return strings.Join(a, "\x00") == strings.Join(b, "\x00") }
 
+// hxlTolerated is log when a client may see the connection's end in place of the answer, else nil.
+func hxlTolerated(ok bool, log *hxlLog) *hxlLog {
+	if ok {
+		return log
+	}
+	return nil
+}
+
 // hxlOverCap: a body of 1 MiB is held and sent; one byte more is refused before anyone is asked, and nothing
 // reaches the upstream, whether the length is declared or the body is chunked.
 func hxlOverCap(t *testing.T, g *hxlRig) {
@@ -623,7 +675,7 @@ func hxlOverCap(t *testing.T, g *hxlRig) {
 	over := hxlJSON(types.MaxHostExactBytes+1, "o")
 	for _, chunked := range []bool{true, false} {
 		res := g.send(g.ctx, hxlReq{method: http.MethodPost, path: g.post, body: over, chunked: chunked})
-		hxlWantRefusedBy(t, fmt.Sprintf("a body over the cap, chunked=%v", chunked), res, ruleSourceHostRuleExactRefused, !chunked)
+		hxlWantRefusedBy(t, fmt.Sprintf("a body over the cap, chunked=%v", chunked), res, ruleSourceHostRuleExactRefused, hxlTolerated(!chunked, g.log))
 		g.slotsBack(t)
 	}
 	if rows, raises := g.asked(); rows != 1 || raises != 1 || len(g.up.received()) != 1 {
@@ -679,7 +731,7 @@ func hxlDeniedWhileHeld(t *testing.T, g *hxlRig) {
 	hxlRowsAre(t, g.cp, 1)
 	g.p.policy.live.set([]string{g.host})
 	hxlDecideRow(g.cp, 0, types.ApprovalApproved)
-	hxlWantRefusedBy(t, "a request whose host was denied while it waited", c.result(t), "policy:denied", false)
+	hxlWantRefusedBy(t, "a request whose host was denied while it waited", c.result(t), "policy:denied", nil)
 	g.slotsBack(t)
 	if got := g.up.received(); len(got) != 0 || g.conns() != 0 {
 		t.Errorf("upstream received %+v on %d connection(s); want none", got, g.conns())
@@ -693,7 +745,7 @@ func TestHostExactLanesHTTP2OnTheMITMLane(t *testing.T) {
 	var copies atomic.Int32
 	cfg := &tls.Config{Certificates: []tls.Certificate{selfSignedCert(t)}, NextProtos: []string{"h2"}}
 	d := &hxsDialer{addr: startTLSPeer(t, cfg, hxsH2Reset(&copies))}
-	p, cp, send := hxlMITMProxy(t, d.dial)
+	p, cp, _, send := hxlMITMProxy(t, d.dial)
 	for _, r := range []hxlReq{{method: http.MethodGet, path: hxPath}, {method: http.MethodPost, path: hxPath, body: hxlJSON(64, "h")}} {
 		copies.Store(0)
 		d.n.Store(0)
@@ -735,7 +787,8 @@ func TestHostExactLanesTwoEngines(t *testing.T) {
 	cp.newState = types.ApprovalPending
 	cp.mu.Unlock()
 	hostCallSecond = time.Second
-	ea, eb := hxlEngineOn(t, cp, up, d), hxlEngineOn(t, cp, up, d)
+	run := uuid.New() // both engines serve the one run, as two replicas would
+	ea, eb := hxlEngineOn(t, run, cp, up, d), hxlEngineOn(t, run, cp, up, d)
 	var wg sync.WaitGroup
 	t.Cleanup(wg.Wait)
 	req := hxlReq{method: http.MethodPost, path: hxPath, body: hxlJSON(64, "two")}
@@ -768,15 +821,42 @@ func TestHostExactLanesTwoEngines(t *testing.T) {
 	}
 	_, before, _ := cp.counts()
 	retry := hxlStart(t.Context(), &wg, sendB, req)
-	hcWait(t, "the retry to ask again", func() bool { _, raises, _ := cp.counts(); return raises > before })
-	if rows, _, _ := cp.counts(); rows != 2 || !retry.stillHeld() || !b.stillHeld() || len(up.received()) != 1 {
-		t.Errorf("%d rows; retry and first held: %v %v; upstream received %d; want 2, held and one", rows, retry.stillHeld(), b.stillHeld(), len(up.received()))
+	hcWait(t, "the retry's raise", func() bool { _, raises, _ := cp.counts(); return raises > before })
+	cp.mu.Lock()
+	post, rowB := cp.bodies[before], cp.rows[1].id
+	cp.mu.Unlock()
+	var raised struct {
+		RequestedScope types.HostCallScope `json:"requested_scope"`
+		RejoinID       *uuid.UUID          `json:"rejoin_id"`
+	}
+	if err := json.Unmarshal(post, &raised); err != nil {
+		t.Fatalf("the retry's raise %s: %v", post, err)
+	}
+	if raised.RequestedScope.Exact == nil || raised.RequestedScope.Exact.Instance != pb.exactInstance ||
+		raised.RequestedScope.CallSHA256 != scopes[1].CallSHA256 || raised.RejoinID == nil || *raised.RejoinID != rowB {
+		t.Errorf("the retry's raise was %s; want engine B's instance and key, rejoining B's pending row %s", post, rowB)
+	}
+	if rows, _, _ := cp.counts(); rows != 2 || len(up.received()) != 1 {
+		t.Errorf("%d rows, upstream received %d; want B's pending row rejoined (2 rows) and one copy", rows, len(up.received()))
 	}
 
+	// One yes is spent by one of B's two waiters. The other asks again, on a pending row of its own.
 	hxlDecideRow(cp, 1, types.ApprovalApproved)
 	i, res := hxlOneOf(t, b, retry)
 	hxlWantEcho(t, "the other engine's request", res, req.body, 2)
-	if other := []*hxlCall{b, retry}[1-i]; !other.stillHeld() || len(up.received()) != 2 {
-		t.Errorf("one yes sent %d copies and the other request is held: %v; want 2 and held", len(up.received()), other.stillHeld())
+	other := []*hxlCall{b, retry}[1-i]
+	hxlRowsAre(t, cp, 3)
+	scopes = cp.hxScopes()
+	cp.mu.Lock()
+	third := cp.rows[2].state
+	cp.mu.Unlock()
+	if scopes[2].Exact.Instance != pb.exactInstance || scopes[2].CallSHA256 != scopes[1].CallSHA256 || third != types.ApprovalPending || len(up.received()) != 2 {
+		t.Errorf("third row %+v is %s, upstream received %d; want B's key, pending, and two copies", scopes[2], third, len(up.received()))
+	}
+	hxlDecideRow(cp, 2, types.ApprovalDenied)
+	hxlWantRefusedBy(t, "the waiter that lost the yes", other.result(t), ruleSourceHostRuleApprovalDenied, nil)
+	hcWait(t, "engine B's slots given back", func() bool { return len(pb.exactSlots) == 0 })
+	if got := up.received(); len(got) != 2 {
+		t.Errorf("upstream received %d copies, want 2: one for each engine's yes", len(got))
 	}
 }
