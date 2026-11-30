@@ -296,9 +296,10 @@ func (s *Server) handleStageListCredential(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusCreated, listCredViewOf(c))
 }
 
-// errListCredNoToken is a mask read whose secret was read but holds no token. The mask pass counts it as a failed
-// read, so a version whose secret stays unusable is recorded once per run, not at every pass.
-var errListCredNoToken = errors.New("api: the list source credential's secret holds no token")
+// errListCredNoToken is a mask read whose secret was read but holds no token, or one too short to mask, as a stage
+// refuses (maskableServiceSecret). The mask pass counts it as a failed read, so a version whose secret stays
+// unusable is recorded once per run, not at every pass.
+var errListCredNoToken = errors.New("api: the list source credential's secret holds no token it can mask")
 
 // listCredErrClass names a failed list credential step's cause (a stage, a mask read, a delete) by its kind only. A secret store's error can carry its
 // upstream's own text, which may echo the value the write carried, so that text is never logged.
@@ -474,11 +475,15 @@ func (s *Server) listCredMasked(name string) bool {
 
 // evictListCredMask retires a version's mask. Its values stay masked until the registry's own sweep drops them
 // after RunSecretGrace. A failed evict is retried by the reconcile. It holds listCreds.mu across the registry call,
-// as registerListCredMask does, so a registration and an eviction of one name never interleave.
+// as registerListCredMask does, so a registration and an eviction of one name never interleave. A name retired here
+// before keeps that first retirement's time, so a second pass that retires it again never moves its grace later.
 func (s *Server) evictListCredMask(name string) {
 	s.listCreds.mu.Lock()
 	defer s.listCreds.mu.Unlock()
 	now := s.cfg.Now()
+	if at, ok := s.listCreds.evicted[name]; ok && at.Before(now) {
+		now = at
+	}
 	if err := s.cfg.MaskRegistry.EvictGlobal("", name, now); err != nil {
 		slog.Warn("wardynd: could not retire a list source credential's mask", slog.Any("err", err))
 		return
@@ -670,9 +675,9 @@ func (s *Server) remaskListCred(ctx context.Context, sec secretstore.Store, c ty
 	// stays down is not recorded by every replica at every pass. Reads a caller asks for (a source write's or an
 	// approval's fetch) are recorded by the audited store each time. One pass at a time reads a name here, so two
 	// overlapping passes never both record the same failure or recovery.
-	failedBefore, claimed := s.listCreds.claimRead(c.SecretName)
+	failedBefore, masked, claimed := s.listCreds.claimRead(c.SecretName)
 	if !claimed {
-		return false
+		return masked
 	}
 	defer s.listCreds.releaseRead(c.SecretName)
 	sctx, row := secretstore.SiteAudited(ctx)
@@ -682,7 +687,7 @@ func (s *Server) remaskListCred(ctx context.Context, sec secretstore.Store, c ty
 		return false
 	}
 	var blob listCredBlob
-	if err == nil && (json.Unmarshal(raw, &blob) != nil || blob.Token == "") {
+	if err == nil && (json.Unmarshal(raw, &blob) != nil || !maskableServiceSecret(blob.Token)) {
 		err = errListCredNoToken
 	}
 	s.listCreds.noteRead(c.SecretName, err)
@@ -692,7 +697,7 @@ func (s *Server) remaskListCred(ctx context.Context, sec secretstore.Store, c ty
 			outcome = "failure"
 		}
 		data := withStoreRow(map[string]any{"purpose": string(secretstore.PurposeEgressListMask), "owner": ""}, row)
-		s.recordAudit(ctx, s.auditEvent(nil, types.ActorSystem, "wardynd", "secret.read", c.SecretName, outcome, mustJSON(data)))
+		s.recordAudit(ctx, s.auditEvent(nil, types.ActorSystem, "wardynd", "secret.read", secretstore.AuditText(c.SecretName), outcome, mustJSON(data)))
 	}
 	if err != nil {
 		slog.WarnContext(ctx, "api: a list source credential could not be read to mask it; retried next sweep", slog.String("class", listCredErrClass(err)))
@@ -779,18 +784,22 @@ type listCredRuntime struct {
 }
 
 // claimRead claims the mask read of name for one pass and reports whether the last one failed. claimed is false
-// while another pass holds the claim; releaseRead ends it.
-func (r *listCredRuntime) claimRead(name string) (failedBefore, claimed bool) {
+// while another pass holds the claim, and once the name is masked here, with masked true: a pass that saw the name
+// unmasked may reach it after another pass read and masked it. releaseRead ends a claim.
+func (r *listCredRuntime) claimRead(name string) (failedBefore, masked, claimed bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.masked[name] {
+		return false, true, false
+	}
 	if r.reading[name] {
-		return false, false
+		return false, false, false
 	}
 	if r.reading == nil {
 		r.reading = map[string]bool{}
 	}
 	r.reading[name] = true
-	return r.readFailed[name], true
+	return r.readFailed[name], false, true
 }
 
 func (r *listCredRuntime) releaseRead(name string) {

@@ -240,7 +240,7 @@ func (s *Server) fetchADOBody(ctx context.Context, name string, b listSourceBody
 		return nil, fence, listCredReadErr(err)
 	}
 	var blob listCredBlob
-	if json.Unmarshal(raw, &blob) != nil || blob.Token == "" {
+	if json.Unmarshal(raw, &blob) != nil || !maskableServiceSecret(blob.Token) {
 		return nil, fence, &egresslist.Error{Class: egresslist.ClassCredentialMissing}
 	}
 	if !s.listCredMasked(c.SecretName) {

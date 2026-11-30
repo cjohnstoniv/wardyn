@@ -647,3 +647,109 @@ func TestListSourceCredMaskOfAVersionGoneUnseenIsRetired(t *testing.T) {
 		t.Fatal("the active token is not masked")
 	}
 }
+
+// A pass that found a version unmasked can reach its read after another pass read it, recorded the recovery and
+// masked it. Its claim then finds the name masked and reads nothing, so the recovery is one secret.read row.
+func TestListSourceCredLateClaimAfterAnotherPassMaskedReadsNothing(t *testing.T) {
+	e := newLSADOEnv(t, false)
+	ctx := context.Background()
+	id := e.stage(e.alice, lsTokenA)
+	name := listCredSecretPrefix + id.String()
+	e.putSource(id, lsUnit(e.unit.ID))
+	fail := true
+	rec := &lsReadAudit{reads: map[string]int{}}
+	srv := e.otherServer(func(c *Config) {
+		c.MaskRegistry = secretmask.NewRegistry()
+		c.Audit = rec
+		c.Secrets = secretstore.Audited(lsFailGetSecrets{memSecrets: e.mem, fail: &fail}, rec)
+	})
+	if err := srv.MaskListSourceCredentials(ctx); err != nil {
+		t.Fatal(err)
+	}
+	late := e.cred(id) // what the late pass read while the name was unmasked
+	fail = false
+	if err := srv.MaskListSourceCredentials(ctx); err != nil { // the other pass reads, records and masks
+		t.Fatal(err)
+	}
+	if !srv.remaskListCred(ctx, srv.cfg.Secrets.For(""), late) {
+		t.Fatal("the late pass reports a name another pass masked as not masked")
+	}
+	if f, s := rec.count("failure of "+name), rec.count("success of "+name); f != 1 || s != 1 {
+		t.Fatalf("a late claim after the recovery: %d failure and %d success rows in all, want 1 and 1", f, s)
+	}
+}
+
+// A stored token too short to mask is a failed mask read, as a stage refuses it: it writes a failure row, the
+// name is not noted masked, and the pass that finds a usable token again masks that token.
+func TestListSourceCredUnmaskableStoredTokenIsAFailedRead(t *testing.T) {
+	e := newLSADOEnv(t, false)
+	ctx := context.Background()
+	id := e.stage(e.alice, lsTokenA)
+	name := listCredSecretPrefix + id.String()
+	good, err := e.mem.Get(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.mem.Put(ctx, name, []byte(`{"v":1,"token":"short"}`)); err != nil {
+		t.Fatal(err)
+	}
+	rec := &lsReadAudit{reads: map[string]int{}}
+	reg := secretmask.NewRegistry()
+	restarted := e.otherServer(func(c *Config) {
+		c.MaskRegistry = reg
+		c.Audit = rec
+		c.Secrets = secretstore.Audited(e.mem, rec)
+	})
+	if err := restarted.MaskListSourceCredentials(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if f, s := rec.count("failure of "+name), rec.count("success of "+name); f != 1 || s != 0 {
+		t.Fatalf("a pass over a token too short to mask wrote %d failure and %d success rows, want 1 and 0", f, s)
+	}
+	if restarted.listCredMasked(name) {
+		t.Fatal("a token too short to mask is noted masked")
+	}
+	if err := e.mem.Put(ctx, name, good); err != nil {
+		t.Fatal(err)
+	}
+	if err := restarted.MaskListSourceCredentials(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s := rec.count("success of " + name); s != 1 {
+		t.Fatalf("the pass that found a usable token wrote %d success rows, want 1", s)
+	}
+	if strings.Contains(string(reg.JSONVariantMasker(uuid.Nil).Mask([]byte("x "+lsTokenA+" y"))), lsTokenA) {
+		t.Fatal("the repaired token is not masked")
+	}
+}
+
+// A version's stored name is the row's own text. The mask pass's secret.read row names it with its non-printing
+// characters replaced, as every other secret.read row does (secretstore.AuditText).
+func TestListSourceCredMaskReadTargetIsAuditText(t *testing.T) {
+	e := newLSADOEnv(t, false)
+	ctx := context.Background()
+	e.putSource(e.stage(e.alice, lsTokenA), lsUnit(e.unit.ID))
+	id := uuid.New()
+	name := listCredSecretPrefix + "ctl\x1b[31m" + id.String()
+	if _, err := store.InsertEgressListCredentialQ(ctx, e.pool, types.EgressListCredential{
+		ID: id, SourceName: "corp-allow", ProviderRow: ownPATRowID, Base: adoOwnPATAPIBase + "/contoso", Project: "proj",
+		Repository: "app", Ref: "main", Path: "allow.txt", SecretName: name,
+		ExpiresOn: time.Now().UTC().AddDate(0, 1, 0).Truncate(24 * time.Hour), CreatedBy: "seed", PutDeadline: time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.mem.m[name] = []byte(`{"v":1,"token":"` + lsTokenB + `"}`)
+	rec := &lsReadAudit{reads: map[string]int{}}
+	restarted := e.otherServer(func(c *Config) {
+		c.MaskRegistry = secretmask.NewRegistry()
+		c.Audit = rec
+		c.Secrets = secretstore.Audited(e.mem, rec)
+	})
+	if err := restarted.MaskListSourceCredentials(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := rec.count("success of " + secretstore.AuditText(name)); n != 1 || rec.count("success of "+name) != 0 {
+		t.Fatalf("the mask read's row targets %q %d times and the raw name %d times; want the filtered name once",
+			secretstore.AuditText(name), n, rec.count("success of "+name))
+	}
+}
