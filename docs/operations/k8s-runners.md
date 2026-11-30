@@ -226,7 +226,7 @@ To drain a runner before maintenance:
 
 1. Upgrade the control plane first. A control plane older than this release does not read drains.
 2. Drain the runner: `wardyn runner drain <runner> --reason <text>`. It prints how many runs are in use on it.
-3. Wait for 0 in use, or upgrade within the proxy deadline. In use counts runs placed but not yet started; they still start on the runner. A run survives only if runnerd is READY again before its proxy's last renew plus 60 minutes (see [Self-lapse](#self-lapse-and-outages)).
+3. Wait for 0 in use, or upgrade within the proxy deadline. The drain waits for any launch placing a run there, so once it returns, In use counts every run that will start on the runner. A run survives only if runnerd is READY again before its proxy's last renew plus 60 minutes (see [Self-lapse](#self-lapse-and-outages)).
 4. Upgrade or restart runnerd, check Online, then `wardyn runner undrain <runner>`. A run lost meanwhile is contained and stays lost with reason `outage`; there is no revive on Kubernetes.
 
 - The state volume holds the runner's identity. If it is lost, mint a new token, use a fresh volume and revoke the old runner. There is no re-key.

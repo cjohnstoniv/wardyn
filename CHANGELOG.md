@@ -23,9 +23,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - An administrator can drain a registered runner before maintenance (`wardyn runner drain <runner> --reason <text>`,
   `PUT /api/v1/runners/{id}/drain`) and undrain it afterwards (`wardyn runner undrain <runner>`, `DELETE` on the same
   path). A drained runner stays in its pools but takes no new run: a new run that could go only there, a run pinned to
-  it and a lost run's revive on it are refused with `runner_draining`, and a queued run waits for another runner. A
-  moved run goes to another of the destination's runners, and a move onto the drained runner itself is refused
-  (`move_destination_refused`, layer `runner_draining`). Its running runs go on, with attach, exec and SSH. The runner lists and a runner's detail show the drain (`drain`).
+  it and a lost run's revive on it are refused with `runner_draining`, and a queued run waits for another runner. Its
+  running runs go on, with attach, exec and SSH. The drain waits for any launch that is placing a run on the runner,
+  so once it returns, In use counts every run that will start there. The runner lists and a runner's detail show
+  the drain (`drain`).
   Migration `0452_runner_drains` adds the `runner_drains` table, one row for each drained runner.
 
 ### Changed

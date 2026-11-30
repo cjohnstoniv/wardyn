@@ -20,6 +20,7 @@ var insertRefusals = []error{
 	errOrgRevoked,                   // createRun's revoked-laptop gate, before the store
 	store.ErrRunCapReached,          // the deployment's cap, counted in the insert's transaction
 	store.ErrRunnerAtCapacity,       // the runner's limits, under its row lock in the insert's transaction
+	store.ErrRunnerDraining,         // the runner's drain, read under its row lock in the insert's transaction
 	store.ErrRunnerPoolStale,        // the pool fence, a check constraint on the insert
 	store.ErrPortalRevoked,          // the portal fence, a check constraint on the insert
 	store.ErrRunCreateKeySuperseded, // the Idempotency-Key bind, in the insert's transaction

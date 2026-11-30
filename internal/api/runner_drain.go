@@ -100,10 +100,8 @@ func (s *Server) handlePutRunnerDrain(w http.ResponseWriter, r *http.Request) {
 		writeErrorReason(w, http.StatusConflict, reasonRunnerDrainInvalid, "claim the runner first: only a claimed runner takes runs")
 		return
 	}
-	running, ok := s.runnerRunning(w, r, id)
-	if !ok {
-		return
-	}
+	// DrainRunner waits for any reservation on the runner that holds its row lock, so the count read after it
+	// includes every run placed there before the drain.
 	_, set, err := ds.DrainRunner(r.Context(), id, types.RunnerDrain{CreatedBy: principalFromRequest(r), CreatedAt: s.cfg.Now().UTC(), Reason: reason})
 	if errors.Is(err, store.ErrNotFound) {
 		writeErrorReason(w, http.StatusConflict, reasonRunnerDrainInvalid, "claim the runner first: only a claimed runner takes runs")
@@ -114,8 +112,17 @@ func (s *Server) handlePutRunnerDrain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if set {
+		// The drain is set, so its row is written even when the count cannot be read (no running then).
+		running, ok := s.runnerRunning(w, r, id)
+		fields := map[string]any{"reason": reason}
+		if ok {
+			fields["running"] = running
+		}
 		s.recordAudit(r.Context(), s.auditEvent(nil, actorTypeFromRequest(r), principalFromRequest(r), placement.ActionRunnerDrain, id.String(), "success",
-			mustJSON(map[string]any{"reason": reason, "running": running})))
+			mustJSON(fields)))
+		if !ok {
+			return
+		}
 	}
 	s.answerRunnerDrain(w, r, row)
 }

@@ -4,6 +4,7 @@
 package store_test
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -56,5 +57,143 @@ func TestRunnerDrains_RevokeLeavesTheRowInert_PG(t *testing.T) {
 	}
 	if _, _, err := st.DrainRunner(ctx, unclaimed.ID, first); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("DrainRunner on an unclaimed runner = %v, want ErrNotFound", err)
+	}
+}
+
+// A drain and a reservation of a new sandbox on the same runner serialize on the runner's row lock, whichever
+// commits first, with a pause between the candidate read (the drain read as none) and the reservation.
+func TestPG_DrainSerializesWithReservations(t *testing.T) {
+	t.Run("drain commits first", func(t *testing.T) {
+		ctx := context.Background()
+		pg := store.NewPG(runsPGPoolIsolated(t))
+		p := cappedPool(t, pg, 10)
+		id := claimedRunnerOf(t, pg, "alice")
+		if got, err := pg.RunnerDrains(ctx, []uuid.UUID{id}); err != nil || len(got) != 0 {
+			t.Fatalf("the candidate read = %v, %v; want no drain", got, err)
+		}
+		queued, err := pg.CreateQueuedRun(ctx, poolRun(p, types.RunQueued, "alice"), store.RunQueueEntry{QueuedAt: time.Now().UTC(), DeadlineAt: time.Now().UTC().Add(time.Hour)}, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, set, err := pg.DrainRunner(ctx, id, types.RunnerDrain{CreatedBy: "admin", CreatedAt: time.Now().UTC(), Reason: "upgrade"}); err != nil || !set {
+			t.Fatalf("DrainRunner = %v, %v", set, err)
+		}
+		r := poolRun(p, types.RunPending, "alice")
+		r.RunnerID = &id
+		if _, err := pg.CreateRun(ctx, r); !errors.Is(err, store.ErrRunnerDraining) {
+			t.Fatalf("a create on the runner after the drain = %v, want ErrRunnerDraining", err)
+		}
+		onlyThere := func(context.Context, types.RunnerPool, store.RunQueueEntry) (store.QueueVerdict, error) {
+			return store.QueueVerdict{Admit: true, Runners: []uuid.UUID{id}}, nil
+		}
+		if got, _, err := pg.PromoteRunQueue(ctx, pass(p), onlyThere); err != nil || len(got) != 0 {
+			t.Fatalf("a promotion onto the drained runner = %d, %v; want none", len(got), err)
+		}
+		if st := runState(t, pg, queued.ID).State; st != types.RunQueued {
+			t.Fatalf("the queued run is %s, want it still waiting", st)
+		}
+		if used, err := pg.RunnerUsage(ctx, []uuid.UUID{id}, nil, uuid.Nil); err != nil || used[id.String()].Runs != 0 {
+			t.Fatalf("in use = %v, %v; want 0", used, err)
+		}
+	})
+	t.Run("reservation commits first", func(t *testing.T) {
+		pool := runsPGPoolIsolated(t)
+		pg := store.NewPG(pool)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		p := cappedPool(t, pg, 10)
+		id := claimedRunnerOf(t, pg, "alice")
+		// The locker stands in for a reservation that read the runner undrained and holds its row lock.
+		locker, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = locker.Rollback(context.WithoutCancel(ctx)) }()
+		if _, err := locker.Exec(ctx, `SELECT 1 FROM runners WHERE id = $1 FOR NO KEY UPDATE`, id); err != nil {
+			t.Fatal(err)
+		}
+		waitLockWaiters := func(n int) {
+			t.Helper()
+			for {
+				if _, err := locker.Exec(ctx, `SELECT pg_stat_clear_snapshot()`); err != nil {
+					t.Fatal(err)
+				}
+				var waiting int
+				if err := locker.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+				if waiting >= n {
+					return
+				}
+				select {
+				case <-ctx.Done():
+					t.Fatalf("%d sessions never waited on the runner's lock", n)
+				case <-time.After(time.Millisecond):
+				}
+			}
+		}
+		r := poolRun(p, types.RunPending, "alice")
+		r.RunnerID = &id
+		created := make(chan error, 1)
+		go func() { _, err := pg.CreateRun(ctx, r); created <- err }()
+		waitLockWaiters(1)
+		drained := make(chan error, 1)
+		go func() {
+			_, _, err := pg.DrainRunner(ctx, id, types.RunnerDrain{CreatedBy: "admin", CreatedAt: time.Now().UTC(), Reason: "upgrade"})
+			drained <- err
+		}()
+		waitLockWaiters(2)
+		select {
+		case err := <-drained:
+			t.Fatalf("DrainRunner returned %v while a reservation held the runner's lock", err)
+		default:
+		}
+		if err := locker.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-created; err != nil {
+			t.Fatalf("the reservation that locked first = %v, want it admitted", err)
+		}
+		if err := <-drained; err != nil {
+			t.Fatal(err)
+		}
+		if used, err := pg.RunnerUsage(ctx, []uuid.UUID{id}, nil, uuid.Nil); err != nil || used[id.String()].Runs != 1 {
+			t.Fatalf("in use after the drain returned = %v, %v; want 1", used, err)
+		}
+	})
+}
+
+// A promoted run starts on the runner its promotion bound it to though that runner was drained since; a drained
+// fallback is a new sandbox and is passed over.
+func TestPG_PromotedRunStartsOnItsDrainedRunner(t *testing.T) {
+	ctx := context.Background()
+	pg := store.NewPG(runsPGPoolIsolated(t))
+	p := cappedPool(t, pg, 10)
+	held, other := claimedRunnerOf(t, pg, "alice"), claimedRunnerOf(t, pg, "alice")
+	if _, err := pg.CreateQueuedRun(ctx, poolRun(p, types.RunQueued, "alice"), store.RunQueueEntry{QueuedAt: time.Now().UTC(), DeadlineAt: time.Now().UTC().Add(time.Hour)}, 0); err != nil {
+		t.Fatal(err)
+	}
+	onHeld := func(context.Context, types.RunnerPool, store.RunQueueEntry) (store.QueueVerdict, error) {
+		return store.QueueVerdict{Admit: true, Runners: []uuid.UUID{held}}, nil
+	}
+	got, _, err := pg.PromoteRunQueue(ctx, pass(p), onHeld)
+	if err != nil || len(got) != 1 || got[0].Run.RunnerID == nil || *got[0].Run.RunnerID != held {
+		t.Fatalf("promoted %+v, %v; want one run bound to %s", got, err, held)
+	}
+	for _, rid := range []uuid.UUID{held, other} {
+		if _, _, err := pg.DrainRunner(ctx, rid, types.RunnerDrain{CreatedBy: "admin", CreatedAt: time.Now().UTC(), Reason: "upgrade"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := func(runner uuid.UUID, fallbacks ...uuid.UUID) (types.AgentRun, bool, error) {
+		return pg.StartQueuedRun(ctx, got[0].Run.ID, store.QueueStart{RunnerID: &runner, RunnerFallbacks: fallbacks,
+			Placement: types.PlacementLocal, ConfinementClass: types.CC2})
+	}
+	if _, _, err := start(other); !errors.Is(err, store.ErrRunnerDraining) {
+		t.Fatalf("a start onto another drained runner alone = %v, want ErrRunnerDraining", err)
+	}
+	started, ok, err := start(other, held)
+	if err != nil || !ok || started.RunnerID == nil || *started.RunnerID != held {
+		t.Fatalf("a start offered its own runner too = %v %v on %v, want it on %s", ok, err, started.RunnerID, held)
 	}
 }

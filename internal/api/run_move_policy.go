@@ -496,7 +496,9 @@ func (s *Server) judgeMoveDestination(ctx context.Context, run types.AgentRun, r
 		return moveDestPlan{}, refuseMoveAt(reasonMoveDestinationRefused, layer, msg), nil
 	}
 	// A drained runner takes no new sandbox, a moved run's included; like placement, the drain is judged first. The
-	// judgement runs again before commit, so a drain set while the run is moving fails the move there.
+	// judgement runs again before commit, which narrows the window for a drain set while the run is moving but
+	// does not close it: the commit takes no runner row lock (DrainRunner's), so a drain that lands between the
+	// last judgement and the commit does not stop the move. Re-check this when moving a run can be switched on.
 	if d.RunnerID != nil {
 		drains, err := s.runnerDrainsOf(ctx, []uuid.UUID{*d.RunnerID})
 		if err != nil {

@@ -576,6 +576,9 @@ func (s *Server) queueLaunch(st *queuedStart, req createRunRequest, ceiling gove
 	case errors.Is(err, store.ErrRunnerAtCapacity):
 		// Every runner the run could start on filled between the promotion and this start.
 		return &queueEnd{token: string(placement.ReasonRunnerAtCapacity), hint: runnerpool.RunnerAtCapacityMsg(f.place.pool.Name)}
+	case errors.Is(err, store.ErrRunnerDraining):
+		// Every runner the run could start on but the one it was promoted to was drained, and that one is gone.
+		return &queueEnd{token: string(placement.ReasonRunnerDraining), hint: "Every runner this run could start on in " + f.place.pool.Name + " was drained for maintenance before it started."}
 	case errors.Is(err, store.ErrRunTasksErased):
 		// The owner's run_tasks erasure marked the run after its promotion and this start holds the erased
 		// task: it ends with the reason that erasure gives the runs it cancels (eraseRunTasks).
