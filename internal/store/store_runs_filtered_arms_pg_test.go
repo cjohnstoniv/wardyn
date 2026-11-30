@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -82,13 +83,13 @@ func TestPG_ListRunsFiltered_AttentionCandidatesKeepEveryRunThatCanNeedAttention
 	stampEnded(t, ctx, pool, leaseEnded.ID, types.RunRunning, nil, timePtr(time.Now().UTC()), types.LostEnded)
 	waiting := persistRun(t, ctx, pool, newFilterRun(owner, types.RunWaiting))
 	pending := persistRun(t, ctx, pool, newFilterRun(owner, types.RunRunning))
-	if _, err := pg.CreateApproval(ctx, newApproval(pending.ID, time.Now().UTC())); err != nil {
+	if _, err := pg.CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, pending.ID), newApproval(pending.ID, time.Now().UTC())); err != nil {
 		t.Fatalf("pending approval: %v", err)
 	}
 	decided := persistRun(t, ctx, pool, newFilterRun(owner, types.RunRunning))
 	done := newApproval(decided.ID, time.Now().UTC())
 	done.State = types.ApprovalApproved
-	if _, err := pg.CreateApproval(ctx, done); err != nil {
+	if _, err := pg.CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, done.RunID), done); err != nil {
 		t.Fatalf("approved approval: %v", err)
 	}
 

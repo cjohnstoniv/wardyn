@@ -140,8 +140,8 @@ func TestPG_EndRunCredentialLeases_ReapprovalAsked(t *testing.T) {
 	other := srRun(t, pool, time.Minute, "")
 	insert := func(runID uuid.UUID, scope string) uuid.UUID {
 		id := uuid.New()
-		srExec(t, pool, `INSERT INTO approvals (id, run_id, kind, requested_scope, state, decided_by, reason, decision_scope)
-			VALUES ($1, $2, 'credential', '{}'::jsonb, 'APPROVED', 'bob@example.com', 'ok for the run', $3)`, id, runID, scope)
+		srExec(t, pool, `INSERT INTO approvals (id, run_id, kind, requested_scope, state, decided_by, reason, decision_scope, policy_generation)
+			VALUES ($1, $2, 'credential', '{}'::jsonb, 'APPROVED', 'bob@example.com', 'ok for the run', $3, 1)`, id, runID, scope)
 		return id
 	}
 	lease := insert(run.ID, string(types.ScopeRun))

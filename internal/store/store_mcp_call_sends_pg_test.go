@@ -11,14 +11,16 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // sendRunWithApprovals creates a run of owner with n tool_call approvals, each with a scope of its own so
 // the pending index never folds two.
-func sendRunWithApprovals(t *testing.T, st store.PG, owner string, n int) (uuid.UUID, []uuid.UUID) {
+func sendRunWithApprovals(t *testing.T, pool *pgxpool.Pool, st store.PG, owner string, n int) (uuid.UUID, []uuid.UUID) {
 	t.Helper()
 	ctx := context.Background()
 	run := newRun(types.RunPending)
@@ -28,7 +30,7 @@ func sendRunWithApprovals(t *testing.T, st store.PG, owner string, n int) (uuid.
 	}
 	ids := make([]uuid.UUID, n)
 	for i := range ids {
-		ap, err := st.CreateApproval(ctx, types.ApprovalRequest{ID: uuid.New(), RunID: run.ID, Kind: types.ApprovalToolCall,
+		ap, err := st.CreateApproval(approvaltest.RaiseCtx(ctx, t, pool, run.ID), types.ApprovalRequest{ID: uuid.New(), RunID: run.ID, Kind: types.ApprovalToolCall,
 			State: types.ApprovalPending, RequestedAt: time.Now().UTC(), RequestedScope: json.RawMessage(`{"tool":"t-` + uuid.NewString() + `"}`)})
 		if err != nil {
 			t.Fatalf("create approval: %v", err)
@@ -46,8 +48,8 @@ func TestPG_MCPCallSends_OneRecordPerKey(t *testing.T) {
 	st := store.NewPG(pool)
 	ctx := context.Background()
 	owner := "sends-" + uuid.NewString()
-	runID, aps := sendRunWithApprovals(t, st, owner, 3)
-	otherRun, _ := sendRunWithApprovals(t, st, owner, 0)
+	runID, aps := sendRunWithApprovals(t, pool, st, owner, 3)
+	otherRun, _ := sendRunWithApprovals(t, pool, st, owner, 0)
 	rec := store.MCPCallSend{Owner: owner, OperationScope: "corr:job-7", OperationKey: "step-1", ApprovalID: aps[0], RunID: runID, CallSHA256: "aaa"}
 	first, made, err := st.RecordMCPCallSend(ctx, rec)
 	if err != nil || !made || first.ApprovalID != aps[0] || first.SentAt.IsZero() || first.AnsweredAt != nil {
@@ -104,7 +106,7 @@ func TestPG_MCPCallSends_AnswerFor24Hours(t *testing.T) {
 	}
 	st.DBNow = func() (time.Time, error) { return at, nil }
 	owner := "window-" + uuid.NewString()
-	runID, aps := sendRunWithApprovals(t, st, owner, 2)
+	runID, aps := sendRunWithApprovals(t, pool, st, owner, 2)
 	rec := store.MCPCallSend{Owner: owner, OperationScope: "corr:job-7", OperationKey: "step-1", ApprovalID: aps[0], RunID: runID, CallSHA256: "aaa"}
 	sent := at
 	if first, made, err := st.RecordMCPCallSend(ctx, rec); err != nil || !made || !first.SentAt.Equal(sent) {
@@ -159,8 +161,8 @@ func TestPG_MCPCallSends_ErasureLeavesNoCorrelationID(t *testing.T) {
 	owner, other := "erase-sends-"+uuid.NewString(), "keep-sends-"+uuid.NewString()
 	corrID := "payroll-" + uuid.NewString()
 	scope, key := "corr:"+corrID, "refund-for-a-named-person"
-	runID, aps := sendRunWithApprovals(t, st, owner, 3)
-	otherRun, otherAps := sendRunWithApprovals(t, st, other, 1)
+	runID, aps := sendRunWithApprovals(t, pool, st, owner, 3)
+	otherRun, otherAps := sendRunWithApprovals(t, pool, st, other, 1)
 	if _, err := pool.Exec(ctx, `UPDATE agent_runs SET correlation_id = $2 WHERE id = $1`, runID, corrID); err != nil {
 		t.Fatal(err)
 	}

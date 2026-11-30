@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -253,20 +254,21 @@ func TestMCPSandboxApprovalCapApartFromRun(t *testing.T) {
 	r := newRun(types.RunRunning)
 	persistRun(t, ctx, pool, r)
 	pg := store.NewPG(pool)
+	raised := approvaltest.RaiseCtx(ctx, t, pool, r.ID)
 	hold := func(host, key string) types.ApprovalRequest {
 		return pendingApproval(r.ID, types.ApprovalEgressDomain, `{"host":"`+host+`","mcp_sandbox":"`+key+`"}`)
 	}
-	files := store.WithMCPSandboxAdmissionCap(ctx, 1, "files")
+	files := store.WithMCPSandboxAdmissionCap(raised, 1, "files")
 	if _, err := pg.CreateApproval(files, hold("a.test", "files")); err != nil {
 		t.Fatalf("the server's first hold: %v", err)
 	}
 	if _, err := pg.CreateApproval(files, hold("b.test", "files")); !errors.Is(err, store.ErrApprovalMCPSandboxCap) {
 		t.Fatalf("the server past its cap = %v, want %v", err, store.ErrApprovalMCPSandboxCap)
 	}
-	if _, err := pg.CreateApproval(store.WithMCPSandboxAdmissionCap(ctx, 1, "other"), hold("a.test", "other")); err != nil {
+	if _, err := pg.CreateApproval(store.WithMCPSandboxAdmissionCap(raised, 1, "other"), hold("a.test", "other")); err != nil {
 		t.Fatalf("another server's first hold: %v", err)
 	}
-	run := store.WithAdmissionCap(ctx, 1)
+	run := store.WithAdmissionCap(raised, 1)
 	if _, err := pg.CreateApproval(run, pendingApproval(r.ID, types.ApprovalEgressDomain, `{"host":"a.test"}`)); err != nil {
 		t.Fatalf("the agent's first raise, with two servers' holds on the run: %v", err)
 	}

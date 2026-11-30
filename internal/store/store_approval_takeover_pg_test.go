@@ -14,6 +14,7 @@ import (
 
 	"github.com/cjohnstoniv/wardyn/internal/approval"
 	"github.com/cjohnstoniv/wardyn/internal/store"
+	"github.com/cjohnstoniv/wardyn/internal/testutil/approvaltest"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -90,7 +91,7 @@ func TestPG_TakeoverTakesHandsBackAndRefusesTheRest(t *testing.T) {
 	if err != nil || read.TakeoverHolder != "priya" || read.HandedBackAt == nil {
 		t.Fatalf("read back: %+v, %v", read, err)
 	}
-	tool, err := approval.RequestApproval(ctx, st, types.ApprovalRequest{RunID: runID, Kind: types.ApprovalToolCall,
+	tool, err := approval.RequestApproval(approvaltest.RaiseCtx(ctx, t, pool, runID), st, types.ApprovalRequest{RunID: runID, Kind: types.ApprovalToolCall,
 		RequestedScope: json.RawMessage(`{"tool":"Bash","cmd":"ls"}`)})
 	if err != nil {
 		t.Fatalf("raise tool_call: %v", err)
