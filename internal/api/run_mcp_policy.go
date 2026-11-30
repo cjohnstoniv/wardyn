@@ -140,10 +140,11 @@ func (s *Server) mcpOwnPolicy(ctx context.Context, b mcpPolicyBase, authored typ
 // reassertCeilingDenies' union; the server's own secrets are withheld against the ceiling's where dispatch
 // assembles them), the deny list
 // spelled and ordered as the seal's meet spells it, every host rule with effect hold made deny (copied from
-// the run, appended by the clamp from its ceiling, or carried in by a layer through the seal), then one
+// the run, appended by the clamp from its ceiling, or carried in by a layer through the seal; approve_each is
+// rewritten the same way, its exact request being unaskable here), then one
 // types.AppendHostRuleSets over the result, so two sets the rewrite made equal collapse into one. Run again
-// on its own output it changes nothing, digest included. A hold would make the MCP proxy raise a host rule
-// approval, which its token may not raise, so it is denied outright instead. It answers how many hold rules
+// on its own output it changes nothing, digest included. A hold or approve_each would make the MCP proxy raise a host rule
+// approval, which its token may not raise, so it is denied outright instead. It answers how many such rules
 // it rewrote.
 func mcpPolicyFinish(spec *types.RunPolicySpec, layers []sealLayer, deny []string) int {
 	sealPolicy(spec, layers)
@@ -153,7 +154,7 @@ func mcpPolicyFinish(spec *types.RunPolicySpec, layers []sealLayer, deny []strin
 	n := 0
 	for i := range spec.HostRules {
 		for j := range spec.HostRules[i].Rules {
-			if r := &spec.HostRules[i].Rules[j]; r.Effect == types.HostRuleHold {
+			if r := &spec.HostRules[i].Rules[j]; r.Effect == types.HostRuleHold || r.Effect == types.HostRuleApproveEach {
 				r.Effect = types.HostRuleDeny
 				n++
 			}

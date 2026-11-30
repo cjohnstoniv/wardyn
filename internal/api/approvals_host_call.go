@@ -32,7 +32,34 @@ func isHostCallRow(ap types.ApprovalRequest) bool {
 // hostCallScopeKeys are the keys of types.HostCallScope a raise may write. Each must appear at most once,
 // spelled exactly so, and no other key may appear: accepts_once is the control plane's to write
 // (hostCallAcceptingOnce), from the raise's own field beside requested_scope.
-var hostCallScopeKeys = []string{"host", "method", "path", "call_sha256", "hold_seconds"}
+var hostCallScopeKeys = []string{"host", "method", "path", "call_sha256", "hold_seconds", "exact"}
+
+// hostExactKeys are the eleven keys of types.HostExactCall: an exact hold writes every one, none omitted.
+var hostExactKeys = []string{"scheme", "port", "instance", "query_sha256", "query_bytes", "media_type",
+	"content_type_sha256", "content_type_bytes", "content_encoding", "body_sha256", "body_bytes"}
+
+// hostExactKeysExact reports whether raw is an object whose keys are exactly hostExactKeys, each spelled
+// so and named once.
+func hostExactKeysExact(raw json.RawMessage) bool {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return false
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		tok, err := dec.Token()
+		k, isKey := tok.(string)
+		if err != nil || !isKey || seen[k] || !slices.Contains(hostExactKeys, k) {
+			return false
+		}
+		seen[k] = true
+		var skip json.RawMessage
+		if dec.Decode(&skip) != nil {
+			return false
+		}
+	}
+	return len(seen) == len(hostExactKeys)
+}
 
 // hostCallKeysPresent reports whether scope is an object with a top-level key that folds to host, one
 // that folds to call_sha256 and one that folds to method or path, read from the keys alone, as
@@ -63,7 +90,8 @@ func hostCallKeysPresent(scope json.RawMessage) bool {
 }
 
 // hostCallScopeKeysExact reports whether scope's top-level keys are each one of hostCallScopeKeys,
-// spelled exactly so and named at most once.
+// spelled exactly so and named at most once; an exact key's value must itself carry exactly the eleven
+// hostExactKeys.
 func hostCallScopeKeysExact(scope json.RawMessage) bool {
 	dec := json.NewDecoder(bytes.NewReader(scope))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
@@ -77,8 +105,8 @@ func hostCallScopeKeysExact(scope json.RawMessage) bool {
 			return false
 		}
 		seen[k] = true
-		var skip json.RawMessage
-		if dec.Decode(&skip) != nil {
+		var val json.RawMessage
+		if dec.Decode(&val) != nil || (k == "exact" && !hostExactKeysExact(val)) {
 			return false
 		}
 	}
@@ -131,11 +159,22 @@ func hostCallAcceptsOnce(ap types.ApprovalRequest) bool {
 // bodyless decision on it is left to the deciders cap: once under a rule whose max_scope is below run, as for
 // an egress_domain request (capScopeToRule), else run (decide). On any other row a bodyless decision stores
 // "run" here, before the cap, so a rule whose max_scope is below run refuses it (decision_scope_above_rule):
-// its proxy would read "once" as the run. Any other scope is refused. isHost reports whether the row is one;
+// its proxy would read "once" as the run. An exact row (approve_each) takes no decision_scope or "once", and
+// stores once. Any other scope is refused. isHost reports whether the row is one;
 // ok=false means the refusal is written.
 func hostCallDecisionRule(w http.ResponseWriter, ap types.ApprovalRequest, scope types.ApprovalScope) (types.ApprovalScope, bool, bool) {
 	if !isHostCallRow(ap) {
 		return scope, false, true
+	}
+	var sc types.HostCallScope
+	if json.Unmarshal(ap.RequestedScope, &sc) == nil && sc.Exact != nil {
+		// An exact row is approved once, by its own bytes, never for the run (decision 7).
+		if scope == "" || scope == types.ScopeOnce {
+			return types.ScopeOnce, true, true
+		}
+		writeErrorReason(w, http.StatusBadRequest, reasonDecisionScopeInvalidForKind,
+			`A request approved by its exact bytes is approved once: send no decision_scope, or "once"`)
+		return scope, true, false
 	}
 	once := hostCallAcceptsOnce(ap)
 	switch {
