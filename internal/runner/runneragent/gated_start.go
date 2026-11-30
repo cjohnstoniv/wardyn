@@ -41,8 +41,9 @@ func (d *Dispatcher) refuseGatedCreate(ctx context.Context, method string, spec 
 // gate serves release_gate and await_gated_start. The ref must be this runner's and one it holds, and the
 // substrate must be a runner.GateReleaser. Neither verb is a journaled mutation: the record of a release is
 // the held pod's own annotation. A substrate's ErrGateNotReleased (release) and ErrGateGone (await) are
-// answered as refusals, which the organisation reads back as those errors; any other error is answered
-// as an error, which the organisation reads as an unknown outcome.
+// answered under their own codes, which the organisation reads back as those errors and only then. Every
+// other answer, a ref or journal refusal, a missing GateReleaser and any substrate error included, is a
+// refusal or a plain error, which the organisation reads as an unknown outcome.
 func (d *Dispatcher) gate(ctx context.Context, peer *runnerwire.Peer, id uint32, method string, args json.RawMessage) (any, error) {
 	var rel runner.GateRelease
 	if err := runnerwire.Unmarshal(args, &rel); err != nil {
@@ -62,9 +63,9 @@ func (d *Dispatcher) gate(ctx context.Context, peer *runnerwire.Peer, id uint32,
 	rel.Ref = ref
 	if method == runnerwire.MethodReleaseGate {
 		if err := releaser.ReleaseGate(ctx, rel); errors.Is(err, runner.ErrGateNotReleased) {
-			return nil, runnerwire.Refuse("%v", err)
+			return nil, &runnerwire.Error{Code: runnerwire.CodeGateNotReleased, Message: err.Error()}
 		} else if err != nil {
-			return nil, err
+			return nil, uncertified(err)
 		}
 		return nil, nil
 	}
@@ -73,10 +74,19 @@ func (d *Dispatcher) gate(ctx context.Context, peer *runnerwire.Peer, id uint32,
 		_ = peer.Event(ctx, runnerwire.Event{Kind: runnerwire.EventWaiting, Call: id, Data: data})
 	})
 	if errors.Is(err, runner.ErrGateGone) {
-		return nil, runnerwire.Refuse("%v", err)
+		return nil, &runnerwire.Error{Code: runnerwire.CodeGateGone, Message: err.Error()}
 	}
 	if err != nil {
-		return nil, err
+		return nil, uncertified(err)
 	}
 	return runnerwire.AwaitGatedStartResult{Where: where}, nil
+}
+
+// uncertified is err for the wire when it is not the verb's certified outcome. A gate sentinel it still
+// carries (the other verb's, say) must not pick a gate code, so it leaves as an internal error.
+func uncertified(err error) error {
+	if errors.Is(err, runner.ErrGateNotReleased) || errors.Is(err, runner.ErrGateGone) {
+		return &runnerwire.Error{Code: runnerwire.CodeInternal, Message: err.Error()}
+	}
+	return err
 }

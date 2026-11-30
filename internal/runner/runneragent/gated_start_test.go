@@ -229,21 +229,33 @@ func TestGatedReleaseVerbsCheckTheRefAndTheSubstrate(t *testing.T) {
 	}
 }
 
-// ErrGateNotReleased (release) and ErrGateGone (await) cross the wire as refusals; any other error is a
-// plain error, which the organisation reads as an unknown outcome.
+func gatedCode(err error) runnerwire.Code {
+	var re *runnerwire.Error
+	if errors.As(err, &re) {
+		return re.Code
+	}
+	return ""
+}
+
+// Only a substrate's own ErrGateNotReleased (release) and ErrGateGone (await) leave under their dedicated
+// codes. Everything else, a substrate error of any other kind and the other verb's sentinel included, is not
+// a certified outcome: it leaves as an ordinary error, or as an internal one when it still carries a gate
+// sentinel, so that no gate code is picked from it by the wire.
 func TestGatedSubstrateErrorsMapToTheWire(t *testing.T) {
 	plainErr := errors.New("the patch's answer did not arrive")
 	cases := []struct {
-		name    string
-		method  string
-		err     error
-		refused bool
+		name   string
+		method string
+		err    error
+		code   runnerwire.Code // "" for an error that is not a *runnerwire.Error at all
 	}{
-		{"release not released", runnerwire.MethodReleaseGate, runner.ErrGateNotReleased, true},
-		{"release wrapped not released", runnerwire.MethodReleaseGate, errors.Join(errors.New("patch refused"), runner.ErrGateNotReleased), true},
-		{"release other error", runnerwire.MethodReleaseGate, plainErr, false},
-		{"await gone", runnerwire.MethodAwaitGatedStart, runner.ErrGateGone, true},
-		{"await other error", runnerwire.MethodAwaitGatedStart, plainErr, false},
+		{"release not released", runnerwire.MethodReleaseGate, runner.ErrGateNotReleased, runnerwire.CodeGateNotReleased},
+		{"release wrapped not released", runnerwire.MethodReleaseGate, errors.Join(errors.New("patch refused"), runner.ErrGateNotReleased), runnerwire.CodeGateNotReleased},
+		{"release other error", runnerwire.MethodReleaseGate, plainErr, ""},
+		{"release gone is not certified for a release", runnerwire.MethodReleaseGate, runner.ErrGateGone, runnerwire.CodeInternal},
+		{"await gone", runnerwire.MethodAwaitGatedStart, runner.ErrGateGone, runnerwire.CodeGateGone},
+		{"await other error", runnerwire.MethodAwaitGatedStart, plainErr, ""},
+		{"await not released is not certified for an await", runnerwire.MethodAwaitGatedStart, runner.ErrGateNotReleased, runnerwire.CodeInternal},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -251,13 +263,38 @@ func TestGatedSubstrateErrorsMapToTheWire(t *testing.T) {
 			sub.releaseErr, sub.awaitErr = c.err, c.err
 			h := newGatedHarness(t, sub)
 			_, err := h.call(t, c.method, h.release("fake-ref"))
-			if err == nil || gatedRefused(err) != c.refused {
-				t.Fatalf("%s = %v; refused=%v want %v", c.method, err, gatedRefused(err), c.refused)
+			if err == nil || gatedCode(err) != c.code {
+				t.Fatalf("%s = %v with code %q; want code %q", c.method, err, gatedCode(err), c.code)
 			}
-			if !c.refused && !errors.Is(err, c.err) {
+			if c.code == "" && !errors.Is(err, c.err) { // a plain error keeps its identity
 				t.Fatalf("a plain error lost its identity: %v", err)
 			}
+			// What the organisation reads from the wire form of the answer.
+			wire := runnerwire.ErrorFor(err).Err()
+			if got := errors.Is(wire, runner.ErrGateNotReleased); got != (c.code == runnerwire.CodeGateNotReleased) {
+				t.Fatalf("org reads ErrGateNotReleased = %v for code %q", got, c.code)
+			}
+			if got := errors.Is(wire, runner.ErrGateGone); got != (c.code == runnerwire.CodeGateGone) {
+				t.Fatalf("org reads ErrGateGone = %v for code %q", got, c.code)
+			}
 		})
+	}
+}
+
+// A refusal the runner makes without asking the substrate about the pod is a generic refusal on both
+// verbs: an unowned ref, a journal record that is not there, and a substrate that cannot release.
+func TestGatedGenericRefusalsKeepTheRefusedCode(t *testing.T) {
+	for _, method := range []string{runnerwire.MethodReleaseGate, runnerwire.MethodAwaitGatedStart} {
+		sub := newGatedSub(true)
+		h := newGatedHarness(t, sub)
+		_, unowned := h.call(t, method, h.release("not-held"))
+		h2 := newGatedHarness(t, gatedNoRelease{newGatedSub(true)})
+		_, noReleaser := h2.call(t, method, h2.release("fake-ref"))
+		for name, err := range map[string]error{"unowned ref": unowned, "no GateReleaser": noReleaser} {
+			if gatedCode(err) != runnerwire.CodeRefused {
+				t.Errorf("%s, %s = %v with code %q; want %q", method, name, err, gatedCode(err), runnerwire.CodeRefused)
+			}
+		}
 	}
 }
 

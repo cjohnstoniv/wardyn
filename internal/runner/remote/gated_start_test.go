@@ -165,8 +165,10 @@ func TestGatedReleaseVerbsRefuseAForeignRef(t *testing.T) {
 	}
 }
 
-// Only the runner's own refusal says the release did not apply. A plain error, an offline answer and
-// the caller's deadline all leave the outcome unknown, so none of them is ErrGateNotReleased.
+// Only the runner's gate_not_released answer, which its substrate certified, says the release did not
+// apply. A generic refusal (what an older runner answers too), the other verb's code, a plain error, an
+// offline answer and the caller's deadline all leave the outcome unknown, so none of them is
+// ErrGateNotReleased.
 func TestGatedReleaseErrorsKeepWhatIsKnown(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -174,7 +176,10 @@ func TestGatedReleaseErrorsKeepWhatIsKnown(t *testing.T) {
 		wait       time.Duration // the caller's deadline; zero for the test's own
 		notRelease bool
 	}{
-		{"the runner refused", runnerwire.Refuse("not a pod this runner holds"), 0, true},
+		{"the substrate certified it", &runnerwire.Error{Code: runnerwire.CodeGateNotReleased, Message: "the gate was removed"}, 0, true},
+		{"a generic refusal", runnerwire.Refuse("not a pod this runner holds"), 0, false},
+		{"a refusal of the call layer", runnerwire.Refuse("runner connection has too many pending calls; reconnect to clear abandoned calls"), 0, false},
+		{"the await's code", &runnerwire.Error{Code: runnerwire.CodeGateGone, Message: "gone"}, 0, false},
 		{"a failure on the runner", errors.New("the patch's answer did not arrive"), 0, false},
 		{"the runner's offline answer", runner.ErrRunnerOffline, 0, false},
 		{"the caller's deadline", nil, 50 * time.Millisecond, false},
@@ -223,10 +228,11 @@ func TestGatedReleaseAnswersNilWhenTheRunnerApplied(t *testing.T) {
 }
 
 // AwaitGatedStart reports where the runner says the containers run and hands each waiting detail to the
-// caller in order; the runner's refusal is ErrGateGone and any other error is not.
-func TestGatedAwaitReportsWhereAndMapsRefusal(t *testing.T) {
+// caller in order. Only the runner's gate_gone answer is ErrGateGone; a generic refusal and any other
+// error are not.
+func TestGatedAwaitReportsWhereAndMapsOnlyItsOwnCode(t *testing.T) {
 	var calls gatedCalls
-	answers := make(chan error, 3)
+	answers := make(chan error, 5)
 	org := gatedOrg(t, rid, gatedCaps(true, nil), &calls, func(ctx context.Context, rp *runnerwire.Peer, call uint32, method string, _ json.RawMessage) (any, error) {
 		if err := <-answers; err != nil {
 			return nil, err
@@ -248,13 +254,21 @@ func TestGatedAwaitReportsWhereAndMapsRefusal(t *testing.T) {
 	if len(details) != 2 || details[0] != "waiting for the proxy" || details[1] != "waiting for the agent" {
 		t.Fatalf("waiting details = %v", details)
 	}
-	answers <- runnerwire.Refuse("no released pod is held under this reference")
-	if _, err := org.AwaitGatedStart(ctxT(t), gatedRelease(), nil); !errors.Is(err, runner.ErrGateGone) {
-		t.Fatalf("a refused await = %v; want ErrGateGone", err)
-	}
-	answers <- errors.New("the pod never became ready")
-	if _, err := org.AwaitGatedStart(ctxT(t), gatedRelease(), nil); err == nil || errors.Is(err, runner.ErrGateGone) {
-		t.Fatalf("a failed await = %v; want an error that is not ErrGateGone", err)
+	for name, c := range map[string]struct {
+		answer error
+		gone   bool
+	}{
+		"the substrate's gate_gone":   {&runnerwire.Error{Code: runnerwire.CodeGateGone, Message: "no released pod"}, true},
+		"a generic refusal":           {runnerwire.Refuse("this runner cannot release a held sandbox"), false},
+		"a refusal of the call layer": {runnerwire.Refuse("runner connection has too many pending calls; reconnect to clear abandoned calls"), false},
+		"the release's code":          {&runnerwire.Error{Code: runnerwire.CodeGateNotReleased, Message: "x"}, false},
+		"a failure on the runner":     {errors.New("the pod never became ready"), false},
+	} {
+		answers <- c.answer
+		_, err := org.AwaitGatedStart(ctxT(t), gatedRelease(), nil)
+		if err == nil || errors.Is(err, runner.ErrGateGone) != c.gone || errors.Is(err, runner.ErrGateNotReleased) {
+			t.Fatalf("%s: await = %v; ErrGateGone=%v want %v, and never ErrGateNotReleased", name, err, errors.Is(err, runner.ErrGateGone), c.gone)
+		}
 	}
 	for _, c := range calls.all() {
 		if c.method != runnerwire.MethodAwaitGatedStart {
