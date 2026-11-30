@@ -180,6 +180,10 @@ spec:
             - name: WARDYN_RUNNER_LINUX_VM
               value: "1"
             {{- end }}
+            {{- if .Values.drives.enabled }}
+            - name: WARDYN_RUNNERD_DRIVES
+              value: "1"
+            {{- end }}
           ports:
             - name: relay
               containerPort: {{ .Values.relay.targetPort }}

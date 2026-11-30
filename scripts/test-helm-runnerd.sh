@@ -137,6 +137,20 @@ cluster="$(docs "$out" 'select(.kind == "ClusterRole") | .rules')"
   || die "the release-namespace Role is not exactly secrets create/get/delete/deletecollection"
 ok "RBAC parity: server Role less its per-run Service rules + pods: patch; server ClusterRole with readNodes; own-namespace secrets only"
 
+# drives.enabled: one rule, persistentvolumeclaims get, just before pods: patch; nothing else moves. Off, neither
+# the rule nor the env renders.
+grep -q persistentvolumeclaims <<<"$out" && die "the default render grants persistentvolumeclaims"
+grep -q WARDYN_RUNNERD_DRIVES <<<"$out" && die "WARDYN_RUNNERD_DRIVES is set by default"
+drv="$(render --set drives.enabled=true)"
+drv_role="$(docs "$drv" 'select(.kind == "Role" and .metadata.name == "r-wardyn-runnerd-runs") | .rules')"
+[ "$(yq -o=json -I=0 '.[:-2]' <<<"$drv_role")" = "$server_role" ] \
+  || die "with drives.enabled the runs-namespace Role is not the control-plane Role plus two rules: $drv_role"
+[ "$(yq -o=json -I=0 '.[-2]' <<<"$drv_role")" = '{"apiGroups":[""],"resources":["persistentvolumeclaims"],"verbs":["get"]}' ] \
+  || die "drives.enabled does not add exactly persistentvolumeclaims: get: $drv_role"
+[ "$(val "$drv" 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "WARDYN_RUNNERD_DRIVES") | .value')" = "1" ] \
+  || die "drives.enabled did not reach serve as WARDYN_RUNNERD_DRIVES=1"
+ok "drives.enabled adds exactly persistentvolumeclaims: get to each runs Role and WARDYN_RUNNERD_DRIVES=1 to serve"
+
 # Several runs namespaces: every one gets the same Role, a RoleBinding to runnerd's ServiceAccount and a
 # --runs-namespace flag (the default first), and the ingress rule names all of them in one In list.
 multi="$(render --set extraRunsNamespaces[0]=wardyn-runs-b --set extraRunsNamespaces[1]=wardyn-runs-c)"

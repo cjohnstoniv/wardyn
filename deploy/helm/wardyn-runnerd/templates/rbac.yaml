@@ -2,7 +2,7 @@
 runnerd's RBAC. scripts/test-helm-runnerd.sh holds both halves to the control-plane chart's
 (deploy/helm/wardyn/templates/rbac.yaml): each runs-namespace Role is that chart's k8s-runner Role, rule
 for rule, less its `services` and `endpointslices` rules (runner mode makes no per-run Service, and this
-chart renders no admission policy to bound them), plus the one `pods: patch` rule below; the ClusterRole
+chart renders no admission policy to bound them), plus the one `pods: patch` rule below, and with drives.enabled one persistentvolumeclaims: get rule just before it; the ClusterRole
 is that chart's ClusterRole with k8s.readNodes on. Change a verb there and here together, or the test fails.
 
 Order: Helm creates ClusterRole, ClusterRoleBinding, Role and RoleBinding before any Deployment, on install
@@ -48,6 +48,13 @@ rules:
   - apiGroups: [""]
     resources: ["resourcequotas"]
     verbs: ["list"]
+{{- if $.Values.drives.enabled }}
+  # drives.enabled: runs here mount a claim an administrator keeps on this runner. get only: runnerd checks the
+  # claim's identity and never creates, lists or deletes one.
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get"]
+{{- end }}
   # The one addition over the control-plane Role: removing the wardyn.dev/stop-proof finalizer. Namespaced;
   # it also lets runnerd change a running pod's container image (threat model R14).
   - apiGroups: [""]

@@ -33,6 +33,7 @@ func TestChartSetsOnlyWhatRunnerdReads(t *testing.T) {
 		"--set", "k8s.sandbox.nodeSelector.pool=runs",
 		"--set", "k8s.runtimeClasses.CC2=runsc",
 		"--set", "k8s.linuxVM=true",
+		"--set", "drives.enabled=true",
 		"--set", "trustedCA.configMap=corp-ca",
 		"--set", "labels.cluster=eu-1", "--set", "labels.rack=7", "--set", "labels.gpu=true",
 		"--set", "limits.maxRuns=2", "--set", "limits.totalCPU=4", "--set", "limits.totalMemory=8", "--set", "limits.totalDisk=50",
