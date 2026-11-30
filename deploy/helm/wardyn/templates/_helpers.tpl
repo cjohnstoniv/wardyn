@@ -326,3 +326,24 @@ writes on (wardyn.serviceWrites), and k8s.admissionPolicies.create, which follow
 {{- if kindIs "bool" $ap.create }}{{ $create = $ap.create }}{{ end -}}
 {{- if and .Values.k8s.enabled (include "wardyn.serviceWrites" .) $create }}true{{ end -}}
 {{- end -}}
+
+{{/*
+wardyn.startAfterReadback is "true" when runs start only after the proxy has confirmed the run's policy
+(WARDYN_START_AFTER_READBACK) and so may need `pods: patch` to release a held pod: an env or extraEnv entry that is
+exactly `on`, or that the chart cannot read: a valueFrom, or a value holding a $(VAR) reference, which the kubelet
+expands at pod start. wardynd takes only `on` and `off`, so nothing else counts. The last extraEnv entry wins, as in
+the pod.
+*/}}
+{{- define "wardyn.startAfterReadback" -}}
+{{- $name := "WARDYN_START_AFTER_READBACK" -}}
+{{- $v := "" -}}
+{{- $env := .Values.env | default dict -}}
+{{- if hasKey $env $name }}{{ $v = get $env $name | toString }}{{ end -}}
+{{- range .Values.extraEnv | default list -}}
+{{- if eq (.name | default "" | toString) $name -}}
+{{- if .valueFrom }}{{ $v = "<valueFrom>" }}{{ else }}{{ $v = .value | default "" | toString }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- if contains "$(" $v }}{{ $v = "<valueFrom>" }}{{ end -}}
+{{- if or (eq $v "on") (eq $v "<valueFrom>") }}true{{ end -}}
+{{- end -}}

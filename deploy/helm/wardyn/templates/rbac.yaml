@@ -13,6 +13,9 @@ canary,driver}.go. In particular:
     operator-written one under k8s.rbac.create=false) is not an error: the waits poll as before and
     wardynd logs one warning per namespace. Like list, the verb is namespace-wide: RBAC does not
     enforce a label selector.
+  - pods: patch, only when the agent-sandbox backend is on or WARDYN_START_AFTER_READBACK is on (or the chart
+    cannot read it): with the readback on, a run with extra containers is created held and released with one patch
+    once the proxy confirms the run's policy. Without the verb such a run is refused at create.
   - ephemeral-storage: NO new verbs. A run's disk cap is a FIELD on the pod this
     substrate already creates (naming.go's resourceRequirements), and the
     kubelet's eviction verdict comes back through pods: get (lifecycle.go's
@@ -241,7 +244,8 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: ["pods"]
-    verbs: ["create", "get", "list", "watch", "delete", "deletecollection"{{ if $agentSandbox.enabled }}, "patch"{{ end }}]
+    # patch: see the verb rationale at the top (agent-sandbox, or WARDYN_START_AFTER_READBACK on or unreadable).
+    verbs: ["create", "get", "list", "watch", "delete", "deletecollection"{{ if or $agentSandbox.enabled (include "wardyn.startAfterReadback" . | eq "true") }}, "patch"{{ end }}]
 {{- if $agentSandbox.enabled }}
   # Experimental agent-sandbox backend (#3863): the dynamic client creates, reads and removes the Sandbox that
   # owns the agent pod (pods: patch above releases the pod's scheduling gate once read-back passes). No watch,

@@ -35,6 +35,8 @@
 #   - a k8s.admissionPolicies.create or k8s.runService.enabled that is not a boolean or null (a string) is refused;
 #   - the backend's pod policies keep their own 1.30 refusal when the run Service policies do not render, and with
 #     both families off a 1.29 render carries no admission object.
+#   - pods patch also renders with WARDYN_START_AFTER_READBACK exactly `on` in env or extraEnv (the last extraEnv entry
+#     wins), or unreadable (a valueFrom, or a $(VAR) reference); `off`, unset, empty and any other spelling render none;
 # `make helm-lint` runs it. Needs helm and yq (mikefarah v4).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -492,3 +494,32 @@ grep -A4 'not (include "wardyn.runServicePolicies" .)' "$CHART/templates/NOTES.t
 grep -A9 'not (include "wardyn.runServicePolicies" .)' "$CHART/templates/NOTES.txt" | grep 'give all four objects names other than the chart' >/dev/null \
   || die "NOTES no longer tell an existing release to give the platform team's policies their own names"
 ok "NOTES: the platform team applies equivalent policies under its own names when the chart does not render them"
+
+# extraEnv[0] is the all-on file's own OIDC entry, so these cases use index 1.
+# WARDYN_START_AFTER_READBACK: pods patch renders only for `on` or a value the chart cannot read.
+podsverbs() { y "$role | .rules[] | select(.resources[0] == \"pods\" and (.apiGroups[0] == \"\")) | .verbs | join(\",\")" "$1" | head -1; }
+readback() { # <label> <want: patch|none> <helm args...>
+  local label="$1" want="$2" got
+  shift 2
+  render -f "$ALLON" "$@" >"$TMP/rb.out" || die "readback $label: refused, want a render"
+  got=none; [[ "$(podsverbs "$TMP/rb.out")" == *,patch ]] && got=patch
+  [[ "$got" == "$want" ]] || die "readback $label: pods patch is $got, want $want"
+}
+readback "unset" none
+readback "env on" patch --set-string env.WARDYN_START_AFTER_READBACK=on
+readback "env off" none --set-string env.WARDYN_START_AFTER_READBACK=off
+readback "env empty" none --set-string env.WARDYN_START_AFTER_READBACK=
+readback "env true" none --set-string env.WARDYN_START_AFTER_READBACK=true
+readback "env 1" none --set-string env.WARDYN_START_AFTER_READBACK=1
+readback "env yes" none --set-string env.WARDYN_START_AFTER_READBACK=yes
+readback "env ON" none --set-string env.WARDYN_START_AFTER_READBACK=ON
+readback "env padded" none --set-string 'env.WARDYN_START_AFTER_READBACK= on '
+readback "extraEnv on" patch --set 'extraEnv[1].name=WARDYN_START_AFTER_READBACK' --set-string 'extraEnv[1].value=on'
+readback "extraEnv off" none --set 'extraEnv[1].name=WARDYN_START_AFTER_READBACK' --set-string 'extraEnv[1].value=off'
+readback "extraEnv valueFrom" patch --set 'extraEnv[1].name=WARDYN_START_AFTER_READBACK' --set 'extraEnv[1].valueFrom.configMapKeyRef.name=c' --set 'extraEnv[1].valueFrom.configMapKeyRef.key=k'
+readback 'extraEnv $(VAR) reference' patch --set 'extraEnv[1].name=WARDYN_START_AFTER_READBACK' --set-string 'extraEnv[1].value=$(MODE)'
+readback "extraEnv last wins, on then off" none --set-string env.WARDYN_START_AFTER_READBACK=on --set 'extraEnv[1].name=WARDYN_START_AFTER_READBACK' --set-string 'extraEnv[1].value=off'
+readback "extraEnv last wins, off then on" patch --set-string env.WARDYN_START_AFTER_READBACK=off --set 'extraEnv[1].name=WARDYN_START_AFTER_READBACK' --set-string 'extraEnv[1].value=on'
+readback "another name" none --set 'extraEnv[1].name=WARDYN_OTHER' --set-string 'extraEnv[1].value=on'
+readback "agent-sandbox on, readback off" patch --set k8s.agentSandbox.enabled=true --set-string env.WARDYN_START_AFTER_READBACK=off
+ok "WARDYN_START_AFTER_READBACK: pods patch for exactly on or an unreadable value, in env or extraEnv (last wins); none otherwise"
