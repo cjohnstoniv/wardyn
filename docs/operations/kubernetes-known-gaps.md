@@ -26,6 +26,7 @@
 | `replicas` stays 1 unless `ha.enabled` is set | Partial | HA is supported on Kubernetes only. | See [High availability](../OPERATIONS.md#high-availability) for what the replicas share, what stays per replica (caps multiply by the replica count) and the residual risks. With registered runners set `WARDYN_PEER_URL`, or keep one replica: [what a second replica still hits](high-availability.md). |
 | NetworkPolicy inside an isolated pool | Not proven | The canary runs on the general nodes, not on a Kata pool. | Check egress from a CC3 run on the pool yourself. |
 | A Service address an MCP relay cannot use | Refused | A server's sandbox is not created when the cluster gives its Services a loopback, link-local, multicast or unspecified ClusterIP. | The relay refuses those addresses. The Services stay until the run ends. |
+| Managed drives (`k8s_pvc`) on an organisation runner | Refused | A runner mounts only a claim an administrator created and kept on it ([Drives kept on this runner](k8s-runners.md#drives-kept-on-this-runner)). | A managed claim needs `create` in the runs namespace, which runnerd's Role does not hold. |
 
 - In place of a revive, a run whose proxy is out of date is stopped and a new run started ([run lifetime](run-lifetime.md)).
 

@@ -67,8 +67,9 @@ Do this in every cluster. Details: [RBAC order](k8s-runners.md#rbac-order).
 | Limit | What holds |
 |---|---|
 | Drives | A run with drives follows the placement rules below. |
-| Drive types | A `host_path` drive bound to one runner and a Mac disk drive mount on a registered runner. A PVC or Docker volume drive does not mount on one. |
-| Organisation cluster runners | They are registered runners, so they take no run with drives that are not bound to them. PVC drives on them come in 0.11.0-rc.9. A team that needs a shared drive runs in the control plane's cluster. |
+| Drive types | A `host_path` drive bound to one runner and a Mac disk drive mount on a registered runner. A pre-provisioned claim (`k8s_pvc_static`) kept on an organisation cluster runner mounts there alone. Any other PVC or Docker volume drive does not. |
+| Organisation cluster runners | They are registered runners, so they take no run with drives not bound or kept on them. With `features.org_runner_drives` on, a kept drive mounts there, in the runs namespace its place names ([Drives kept on this runner](k8s-runners.md#drives-kept-on-this-runner)). |
+| Managed PVC drives | A team that needs a managed PVC drive (`k8s_pvc`) runs in the control plane's cluster. |
 | Runner drain | `wardyn runner drain` stops new runs on a runner and leaves its running runs alone: [the maintenance steps](k8s-runners.md#upgrade). |
 | Runner labels | Runners and pools have no labels, so a pool cannot be chosen or required by one. Runner labels come in 0.11.0-rc.9. |
 | Kata | Not proven. Check egress from a CC3 run on a Kata pool yourself ([known gaps](kubernetes-known-gaps.md)). The chart README lists shared (ReadWriteMany) drives under Kata as unknown: [Kubernetes runner substrate](../../deploy/helm/wardyn/README.md#kubernetes-runner-substrate-k8senabled). |
