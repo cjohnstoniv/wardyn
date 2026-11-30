@@ -41,6 +41,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   - While any restriction names a user type other than a person's own, a person whose group snapshot is stale or truncated is refused (`403` `groups_snapshot_stale`), at launch and when reviving their own run. Under audit this was only an `unresolvable` alert row. The person refreshes their groups by signing in again or minting a new API token.
 - Before upgrading, read the `approval.authority.alert` and `governance.restriction.alert` rows: each names an approval or a person this changes. Coming from 0.10.x, these rows don't exist yet: start 0.11 with `WARDYN_IDENTITY_NARROWING=audit`, read the rows, then unset it.
 - To keep the audit-only behaviour, set `WARDYN_IDENTITY_NARROWING=audit` explicitly.
+- Kubernetes below 1.30: an install with `k8s.runService.enabled=false` that turns on `WARDYN_MCP_OWN_SANDBOX` in `env` or `extraEnv` now renders the two Service admission policies, so the chart refuses to render. Upgrade the cluster first, or set `k8s.admissionPolicies.create=false` and apply equivalent policies yourself.
 
 ### Corrections to earlier notes
 

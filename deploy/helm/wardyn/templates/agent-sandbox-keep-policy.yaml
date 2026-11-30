@@ -13,7 +13,7 @@ Helm deletes these names when it stops rendering them.
 */ -}}
 {{- if include "wardyn.runServicePolicies" . }}
 {{- if or (semverCompare "<1.30-0" .Capabilities.KubeVersion.Version) (not (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1")) }}
-{{- fail "wardyn: k8s.enabled needs Kubernetes 1.30 or later serving admissionregistration.k8s.io/v1: the chart renders two admission policies that hold wardynd's per-run Service writes and deletes to a run's own selector-less ClusterIP Service, and without them its Service grant would be unbounded. Upgrade the cluster first. An offline render (helm template) passes --kube-version and --api-versions admissionregistration.k8s.io/v1." }}
+{{- fail "wardyn: k8s.enabled needs Kubernetes 1.30 or later serving admissionregistration.k8s.io/v1: the chart renders two admission policies that hold wardynd's Service writes and deletes to its own selector-less ClusterIP Services, for each run (k8s.runService.enabled) and for MCP servers in their own sandbox (k8s.mcpOwnSandbox.enabled, or WARDYN_MCP_OWN_SANDBOX in env or extraEnv), and without them its Service grant would be unbounded. Upgrade the cluster first, or set k8s.admissionPolicies.create=false and apply equivalent policies yourself. An offline render (helm template) passes --kube-version and --api-versions admissionregistration.k8s.io/v1." }}
 {{- end }}
 {{- $wardynUser := printf "system:serviceaccount:%s:%s" .Release.Namespace (include "wardyn.serviceAccountName" .) }}
 apiVersion: admissionregistration.k8s.io/v1
