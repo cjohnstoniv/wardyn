@@ -197,6 +197,9 @@ var destructiveCallCensus = map[destructiveSite]destructiveRow{
 	{"internal/api/run_policy_generation.go", "Server.reviveLostHoldRestore", "endRunMCPSandboxes"}: {1, guardMCPOnly},
 	{"internal/api/run_proxy_readback.go", "Server.loseUnconfirmedRun", "endRunMCPSandboxes"}:       {1, guardMCPOnly},
 	{"internal/api/run_revive_after_claim.go", "Server.containUnwrittenLoss", "endRunMCPSandboxes"}: {1, guardMCPOnly},
+	// A stopped pause, and its settle, end the run's MCP servers on a bound of their own after the sandbox's end.
+	{"internal/api/run_pause_stop.go", "Server.pauseStop", "endRunMCPSandboxes"}:     {1, guardMCPOnly},
+	{"internal/api/run_pause_stop.go", "Server.settleStopped", "endRunMCPSandboxes"}: {1, guardMCPOnly},
 }
 
 // releaseHeldSeed's stop of a held run whose task could not be released, in dispatchRun once the readback

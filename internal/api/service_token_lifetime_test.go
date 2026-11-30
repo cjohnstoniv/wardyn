@@ -102,7 +102,7 @@ func TestInboundTokenMint_ServiceCapDoesNotApply(t *testing.T) {
 		t.Fatalf("expires_at = %v, created_at = %v; want an hour, the personal cap", created.ExpiresAt, created.CreatedAt)
 	}
 	var data map[string]any
-	if err := json.Unmarshal(lastAuditEvent(t, h.audit.events, "token.create").Data, &data); err != nil {
+	if err := json.Unmarshal(lastAuditEvent(t, h.audit.snapshot(), "token.create").Data, &data); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := data["ttl_clamped_from_seconds"].(float64); got != 7200 {

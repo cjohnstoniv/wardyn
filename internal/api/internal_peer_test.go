@@ -484,17 +484,22 @@ func TestInternalMTLS_NonRunIDRefused(t *testing.T) {
 	}
 }
 
-// The bearer runs first: in internalAuth, the token's verification, the liveness gate and the relay binding
-// each come before the certificate check; that check is called once in this package, from internalAuth, so
-// every group that mounts internalAuth gets it.
+// The bearer runs first: in internalAuth and in the MCP server door (mcpSandboxAuth), the token's verification,
+// the liveness gate and the relay binding each come before the certificate check; that check is called once in
+// each door and nowhere else in this package, so every group that mounts internalAuth gets it.
 func TestInternalAuth_PeerCheckAfterBearer(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	fset := token.NewFileSet()
+	// The gates each door must call before the certificate check, by door.
+	doors := map[string][]string{
+		"internalAuth":   {"verifyRunToken", "refuseTerminalRun", "refuseRelayBinding"},
+		"mcpSandboxAuth": {"verifyRunTokenFor", "refuseTerminalRun", "refuseRelayBinding"},
+	}
 	var calls []string
-	pos := map[string]token.Pos{}
+	pos := map[string]map[string]token.Pos{}
 	mounts := 0
 	for _, name := range files {
 		if strings.HasSuffix(name, "_test.go") {
@@ -509,7 +514,8 @@ func TestInternalAuth_PeerCheckAfterBearer(t *testing.T) {
 			if !ok || fd.Body == nil {
 				continue
 			}
-			inAuth := fd.Recv != nil && fd.Name.Name == "internalAuth"
+			_, inDoor := doors[fd.Name.Name]
+			inDoor = inDoor && fd.Recv != nil
 			ast.Inspect(fd.Body, func(n ast.Node) bool {
 				sel, ok := n.(*ast.SelectorExpr)
 				if !ok {
@@ -522,21 +528,37 @@ func TestInternalAuth_PeerCheckAfterBearer(t *testing.T) {
 				case "refuseUnverifiedPeer":
 					calls = append(calls, fmt.Sprintf("%s:%s", fset.Position(sel.Pos()), fd.Name.Name))
 					fallthrough
-				case "verifyRunToken", "refuseTerminalRun", "refuseRelayBinding":
-					if inAuth {
-						pos[sel.Sel.Name] = sel.Pos()
+				case "verifyRunToken", "verifyRunTokenFor", "refuseTerminalRun", "refuseRelayBinding":
+					if inDoor {
+						if pos[fd.Name.Name] == nil {
+							pos[fd.Name.Name] = map[string]token.Pos{}
+						}
+						if _, seen := pos[fd.Name.Name][sel.Sel.Name]; !seen {
+							pos[fd.Name.Name][sel.Sel.Name] = sel.Pos()
+						}
 					}
 				}
 				return true
 			})
 		}
 	}
-	if len(calls) != 1 || !strings.HasSuffix(calls[0], ":internalAuth") {
-		t.Fatalf("refuseUnverifiedPeer is used at %v, want exactly once, inside internalAuth", calls)
+	byDoor := map[string]int{}
+	for _, c := range calls {
+		fn := c[strings.LastIndex(c, ":")+1:]
+		if _, ok := doors[fn]; !ok {
+			t.Errorf("refuseUnverifiedPeer is used at %s, outside internalAuth and mcpSandboxAuth", c)
+		}
+		byDoor[fn]++
 	}
-	for _, before := range []string{"verifyRunToken", "refuseTerminalRun", "refuseRelayBinding"} {
-		if pos[before] == token.NoPos || pos[before] >= pos["refuseUnverifiedPeer"] {
-			t.Errorf("%s does not come before refuseUnverifiedPeer in internalAuth", before)
+	for door, gates := range doors {
+		if byDoor[door] != 1 {
+			t.Errorf("refuseUnverifiedPeer is used %d times in %s, want exactly once (all uses: %v)", byDoor[door], door, calls)
+			continue
+		}
+		for _, before := range gates {
+			if p := pos[door][before]; p == token.NoPos || p >= pos[door]["refuseUnverifiedPeer"] {
+				t.Errorf("%s does not come before refuseUnverifiedPeer in %s", before, door)
+			}
 		}
 	}
 	if mounts < 2 {
