@@ -14,9 +14,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cjohnstoniv/wardyn/internal/approval"
+	"github.com/cjohnstoniv/wardyn/internal/audit"
+	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -188,8 +191,9 @@ func assertSentAsCommitted(t *testing.T, pool *pgxpool.Pool, got []types.AuditEv
 	}
 }
 
-// TestPG_EndPolicyStaleEscalation_RefusalsWriteAndEmitNothing: a gate refusal and an audit-row failure leave the row
-// open, write no cancel row and send nothing to the SIEM.
+// TestPG_EndPolicyStaleEscalation_RefusalsWriteAndEmitNothing: a gate refusal and an event that fails before the
+// database leave the row open, write no cancel row and send nothing to the SIEM. The failure inside audit_append is
+// TestPG_EndPolicyStaleEscalation_AuditAppendFailureRollsBack.
 func TestPG_EndPolicyStaleEscalation_RefusalsWriteAndEmitNothing(t *testing.T) {
 	pool := runsPGPool(t)
 	for name, c := range map[string]struct {
@@ -201,7 +205,7 @@ func TestPG_EndPolicyStaleEscalation_RefusalsWriteAndEmitNothing(t *testing.T) {
 			ctx: func(*escRun) context.Context { return context.Background() },
 			ev:  approval.PolicyCancelEvent, is: types.ErrApprovalPolicyUnknown,
 		},
-		"audit insert error": {
+		"an event that cannot be serialised": {
 			ctx: func(r *escRun) context.Context { return r.ctx },
 			ev: func(ap types.ApprovalRequest) types.AuditEvent {
 				ev := approval.PolicyCancelEvent(ap)
@@ -336,6 +340,128 @@ func TestPG_SpendApprovalOnce_ValueTable(t *testing.T) {
 		}
 		if got := apRead(t, ctx, r.pg, ap.ID); got.MintedJTI != "" {
 			t.Fatalf("a refused spend wrote minted_jti %q", got.MintedJTI)
+		}
+	})
+}
+
+// TestPG_EndPolicyStaleEscalation_AuditAppendFailureRollsBack: a valid event that audit_append itself refuses, here by
+// the bounded wait on a chain lock another session holds (SQLSTATE 55P03), rolls the end back: the row is still
+// APPROVED, no approval.cancel row exists and the SIEM got nothing. In its own database, as the probe leaves the
+// chain lock held.
+func TestPG_EndPolicyStaleEscalation_AuditAppendFailureRollsBack(t *testing.T) {
+	pool, dsn := lockProbeDB(t)
+	restore := db.AuditChainLockTimeout
+	db.AuditChainLockTimeout = 400 * time.Millisecond
+	t.Cleanup(func() { db.AuditChainLockTimeout = restore })
+
+	r, ap := escCase{scope: types.ScopeRun, stale: true}.seed(t, pool)
+	sink := &captureSink{}
+	pg := r.pg
+	pg.SIEM = sink
+	ev := approval.PolicyCancelEvent(ap)
+	if b, err := json.Marshal(ev); err != nil || len(b) == 0 {
+		t.Fatalf("the event must serialise: %v", err)
+	}
+	release := holdChainLock(t, dsn)
+	defer release()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	ended, err := pg.EndPolicyStaleEscalation(audit.WithPolicyToken(ctx, r.runID, "T1"), ap.ID, r.runID, ev)
+	var pgErr *pgconn.PgError
+	if ended || !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+		t.Fatalf("EndPolicyStaleEscalation = (%v, %v / %q), want (false, lock_not_available 55P03 from the append)", ended, err, sqlStateOf(err))
+	}
+	release()
+	if after := apRead(t, context.Background(), pg, ap.ID); after.State != types.ApprovalApproved || after.DecidedBy == "system" {
+		t.Fatalf("the row is %s decided by %q after a failed append, want APPROVED and untouched", after.State, after.DecidedBy)
+	}
+	if n := r.cancelRows(t, ap.ID); n != 0 || len(sink.take()) != 0 {
+		t.Fatalf("a failed append left %d cancel rows or emitted", n)
+	}
+}
+
+// TestPG_RunApprovalsUnderPolicy: the rows and the policy come from one read. An approval ended before an abandon of
+// generation 2 reads CANCELLED under the restored generation 1, so nothing reads as a standing APPROVED row; a read
+// that meets an abandon in flight waits for it and returns the stamp it leaves, with rows that agree; and a raiser the
+// store cannot name gets ErrApprovalPolicyUnknown and no rows.
+func TestPG_RunApprovalsUnderPolicy(t *testing.T) {
+	pool := runsPGPool(t)
+	ctx := context.Background()
+	find := func(rows []types.ApprovalRequest, id uuid.UUID) types.ApprovalRequest {
+		t.Helper()
+		for _, ap := range rows {
+			if ap.ID == id {
+				return ap
+			}
+		}
+		t.Fatalf("approval %s is not in the %d rows read", id, len(rows))
+		return types.ApprovalRequest{}
+	}
+
+	t.Run("end before abandon", func(t *testing.T) {
+		r, ap := escCase{scope: types.ScopeRun, stale: true}.seed(t, pool)
+		rows, stamp, err := r.pg.RunApprovalsUnderPolicy(r.ctx, r.runID)
+		if got := find(rows, ap.ID); err != nil || stamp.Generation != 2 || got.State != types.ApprovalApproved || got.PolicyGeneration != 1 {
+			t.Fatalf("under generation 2: (%+v, %v) row %s gen %d, want stamp generation 2 and the generation-1 row APPROVED", stamp, err, got.State, got.PolicyGeneration)
+		}
+		if ended, err := r.pg.EndPolicyStaleEscalation(r.ctx, ap.ID, r.runID, approval.PolicyCancelEvent(ap)); err != nil || !ended {
+			t.Fatalf("the end = (%v, %v), want (true, nil)", ended, err)
+		}
+		if err := r.pg.AbandonRunPolicyGeneration(ctx, r.runID, 2, nil); err != nil {
+			t.Fatalf("abandon: %v", err)
+		}
+		rows, stamp, err = r.pg.RunApprovalsUnderPolicy(r.ctx, r.runID)
+		if got := find(rows, ap.ID); err != nil || stamp.Generation != 1 || got.State != types.ApprovalCancelled {
+			t.Fatalf("after the abandon: (%+v, %v) row %s, want stamp generation 1 and the ended row CANCELLED", stamp, err, got.State)
+		}
+	})
+
+	t.Run("an abandon in flight", func(t *testing.T) {
+		r, ap := escCase{scope: types.ScopeRun, stale: true}.seed(t, pool)
+		st, _, err := r.pg.RunPolicyState(ctx, r.runID)
+		if err != nil {
+			t.Fatalf("read the run's state: %v", err)
+		}
+		abandoned := st.Abandon(2)
+		out, _ := json.Marshal(abandoned.Generations)
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM agent_runs WHERE id = $1 FOR UPDATE`, r.runID); err != nil {
+			t.Fatalf("lock the run row: %v", err)
+		}
+		var (
+			rows  []types.ApprovalRequest
+			stamp types.ApprovalPolicyStamp
+			rerr  error
+		)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			rows, stamp, rerr = r.pg.RunApprovalsUnderPolicy(r.ctx, r.runID)
+		}()
+		apAwaitBlocked(t, ctx, tx, done, "the read")
+		if _, err := tx.Exec(ctx, `UPDATE agent_runs SET policy_digest = $2, policy_generations = $3 WHERE id = $1`,
+			r.runID, abandoned.Digest, out); err != nil {
+			t.Fatalf("abandon generation 2: %v", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit the abandon: %v", err)
+		}
+		<-done
+		if got := find(rows, ap.ID); rerr != nil || stamp.Generation != 1 || got.PolicyGeneration != stamp.Generation {
+			t.Fatalf("the read after the abandon: (%+v, %v) row generation %d, want the stamp and the row to agree on generation 1", stamp, rerr, got.PolicyGeneration)
+		}
+	})
+
+	t.Run("an unnamed raiser", func(t *testing.T) {
+		r, _ := escCase{scope: types.ScopeRun}.seed(t, pool)
+		rows, _, err := r.pg.RunApprovalsUnderPolicy(ctx, r.runID)
+		if !errors.Is(err, types.ErrApprovalPolicyUnknown) || len(rows) != 0 {
+			t.Fatalf("with no run token: (%d rows, %v), want ErrApprovalPolicyUnknown and no rows", len(rows), err)
 		}
 	})
 }

@@ -176,13 +176,10 @@ func (s *Server) answerADOCapability(w http.ResponseWriter, r *http.Request, cla
 	// driftFrom has proved the row exists, is live and carries Entra.
 	row, _ := gitProviderRowByID(sc, sn.ProviderRowID)
 	ceiling := effectiveADOCeiling(row.Entra, vcsCap)
-	rows, err := s.runApprovals(r.Context(), claims.RunID, "")
+	rows, cur, refused, err := s.adoApprovals(r.Context(), claims.RunID)
 	if err != nil {
-		return adoCapabilityGrant{}, !fail(http.StatusServiceUnavailable, reasonApprovalsUnreadable, adoCapApprovalsUnreadable, nil)
-	}
-	cur, err := s.adoCurrent(r.Context(), claims.RunID, rows)
-	if err != nil {
-		return adoCapabilityGrant{}, !fail(http.StatusServiceUnavailable, reasonApprovalPolicyUnknown, approvalPolicyUnknownBody, nil)
+		status, reason, body := adoApprovalsFailure(err)
+		return adoCapabilityGrant{}, !fail(status, reason, body, nil)
 	}
 	g := adoCapabilityGrant{capability: c, standing: withinADOCap(adoStanding(sn, ceiling, rows, cur), vcsCap)}
 	if adoscope.Has(g.standing, c) {
@@ -200,6 +197,10 @@ func (s *Server) answerADOCapability(w http.ResponseWriter, r *http.Request, cla
 		return adoCapabilityGrant{}, !fail(http.StatusForbidden, reasonCapabilityAboveCeiling,
 			fmt.Sprintf(adoCapAboveCeilingRefusal, adoscope.Label(c)), map[string]any{"capability": c})
 	}
+	// A gate that cannot name this caller's policy joins and raises nothing: whatever needs an approval answers 503.
+	if refused {
+		return adoCapabilityGrant{}, !fail(http.StatusServiceUnavailable, reasonApprovalPolicyUnknown, approvalPolicyUnknownBody, nil)
+	}
 	if raw := q.Get("approval"); raw != "" {
 		ap, ok := adoNamedApproval(rows, raw, grantID, c)
 		if !ok {
@@ -208,8 +209,12 @@ func (s *Server) answerADOCapability(w http.ResponseWriter, r *http.Request, cla
 		}
 		switch ap.State {
 		case types.ApprovalPending:
-			writeJSON(w, http.StatusLocked, reauthPendingResponse{State: adoCapabilityPendingState, ApprovalID: ap.ID})
-			return adoCapabilityGrant{}, false
+			// Only a request raised under the policy in force, by this caller's own subject, is waited on; any
+			// other asks again below.
+			if cur(ap) {
+				writeJSON(w, http.StatusLocked, reauthPendingResponse{State: adoCapabilityPendingState, ApprovalID: ap.ID})
+				return adoCapabilityGrant{}, false
+			}
 		case types.ApprovalDenied:
 			return adoCapabilityGrant{}, !fail(http.StatusForbidden, reasonCapabilityDenied, adoCapDeniedRefusal,
 				map[string]any{"capability": c, "approval_id": ap.ID})
@@ -341,6 +346,10 @@ func (s *Server) raiseADOCapability(w http.ResponseWriter, r *http.Request, clai
 	created, err := s.cfg.Approvals.Request(ctx, types.ApprovalRequest{
 		ID: raisedID, RunID: claims.RunID, GrantID: &grantID, Kind: types.ApprovalToolCall, RequestedScope: raw,
 	})
+	if errors.Is(err, types.ErrApprovalPolicyUnknown) {
+		fail(http.StatusServiceUnavailable, reasonApprovalPolicyUnknown, approvalPolicyUnknownBody, nil)
+		return
+	}
 	if err != nil {
 		fail(http.StatusServiceUnavailable, reasonRaiseFailed, adoCapRaiseFailedBody, map[string]any{"capability": c})
 		return
@@ -507,22 +516,37 @@ type runPolicyStateReader interface {
 // error, or the row was no longer open to end. The resolve answers approval_policy_unknown and honours nothing.
 var errADOStaleNotEnded = errors.New("api: a stale Azure DevOps approval could not be ended")
 
-// adoCurrent is the policy test an Azure DevOps escalation passes to be honoured, as standing or as a once
-// spend, and the end of those that fail it. The raise gate (approvalPolicyGate) names the policy the caller
-// enforces now; a row must carry that stamp for that subject (approval_policy_current's rule, read from the
-// gate's stamp). Without the gate, or when it cannot name the caller's policy, no approval counts (only the
-// dispatch capabilities stand) and nothing is ended. Otherwise each of the caller's own APPROVED `run`
-// escalations, and each unspent `once` one, that is not current is ended before the test is returned: its
-// approval.cancel row carries the run token's policy stamp, is masked and sealed, and commits with the end.
-func (s *Server) adoCurrent(ctx context.Context, runID uuid.UUID, rows []types.ApprovalRequest) (func(types.ApprovalRequest) bool, error) {
+// adoPolicyReader is the store seam that reads a run's approvals together with the policy its raiser enforces, in
+// one transaction under the subject's lock (store.PG.RunApprovalsUnderPolicy). Optional, like approvalOnceSpender.
+type adoPolicyReader interface {
+	RunApprovalsUnderPolicy(ctx context.Context, runID uuid.UUID) ([]types.ApprovalRequest, types.ApprovalPolicyStamp, error)
+}
+
+// adoApprovals is the run's approvals and the policy test an Azure DevOps escalation passes to be honoured, as
+// standing or as a once spend, with the end of those that fail it. The rows and the policy the caller enforces now
+// come from one read (adoPolicyReader), so a row read as APPROVED is judged against a policy that cannot move
+// under it; a row must carry that stamp for that subject (approval_policy_current's rule). Each of the caller's
+// own APPROVED `run` escalations, and each unspent `once` one, that is not current is ended before the test is
+// returned: its approval.cancel row carries the run token's policy stamp, is masked and sealed, and commits
+// with the end.
+//
+// With no approval policy gate at all, or a store that cannot read under it, no approval counts: only the
+// dispatch capabilities stand, and nothing is ended. refused is a present gate that cannot name the caller's
+// policy: the same, and the caller must answer approval_policy_unknown for anything that needs an approval
+// (rows is nil then). err is errADOStaleNotEnded, or the rows' read error.
+func (s *Server) adoApprovals(ctx context.Context, runID uuid.UUID) (rows []types.ApprovalRequest, cur func(types.ApprovalRequest) bool, refused bool, err error) {
 	none := func(types.ApprovalRequest) bool { return false }
-	gate, can := s.cfg.Approvals.(approvalPolicyGate)
-	if !can {
-		return none, nil
+	reader, canRead := s.cfg.Store.(adoPolicyReader)
+	if _, hasGate := s.cfg.Approvals.(approvalPolicyGate); !hasGate || !canRead {
+		rows, err = s.runApprovals(ctx, runID, "")
+		return rows, none, false, err
 	}
-	stamp, err := gate.ApprovalPolicyStamp(ctx, runID, types.ApprovalToolCall)
+	rows, stamp, err := reader.RunApprovalsUnderPolicy(ctx, runID)
+	if errors.Is(err, types.ErrApprovalPolicyUnknown) {
+		return nil, none, true, nil
+	}
 	if err != nil {
-		return none, nil
+		return nil, none, false, err
 	}
 	var st types.RunPolicyState // the zero state when unread, as PolicyStampRecorder records on a lookup error
 	read := false
@@ -532,7 +556,7 @@ func (s *Server) adoCurrent(ctx context.Context, runID uuid.UUID, rows []types.A
 		}
 		ender, ok := s.cfg.Store.(policyStaleEscalationEnder)
 		if !ok || s.cfg.RunnerAuditPrepare == nil {
-			return none, errADOStaleNotEnded
+			return nil, none, false, errADOStaleNotEnded
 		}
 		if !read {
 			if gs, ok := s.cfg.Store.(runPolicyStateReader); ok {
@@ -546,13 +570,22 @@ func (s *Server) adoCurrent(ctx context.Context, runID uuid.UUID, rows []types.A
 		ev.Data = audit.StampPolicy(ev.Data, audit.PolicyStampFor(ctx, runID, st)) // the Recorder chain's rule, before masking and sealing
 		ev, err = s.cfg.RunnerAuditPrepare(ctx, ev)
 		if err != nil {
-			return none, errADOStaleNotEnded
+			return nil, none, false, errADOStaleNotEnded
 		}
 		if ended, eerr := ender.EndPolicyStaleEscalation(ctx, ap.ID, runID, ev); eerr != nil || !ended {
-			return none, errADOStaleNotEnded
+			return nil, none, false, errADOStaleNotEnded
 		}
 	}
-	return func(ap types.ApprovalRequest) bool { return stampCurrent(ap, stamp) }, nil
+	return rows, func(ap types.ApprovalRequest) bool { return stampCurrent(ap, stamp) }, false, nil
+}
+
+// adoApprovalsFailure is the answer to an adoApprovals error: a stale approval that could not be ended is
+// approval_policy_unknown; any other error is an unreadable approval list.
+func adoApprovalsFailure(err error) (int, string, string) {
+	if errors.Is(err, errADOStaleNotEnded) {
+		return http.StatusServiceUnavailable, reasonApprovalPolicyUnknown, approvalPolicyUnknownBody
+	}
+	return http.StatusServiceUnavailable, reasonApprovalsUnreadable, adoCapApprovalsUnreadable
 }
 
 // adoStaleOpen reports whether ap is an escalation the caller (stamp) raised that still authorises something, a
@@ -707,11 +740,12 @@ func (s *Server) spendADOOnce(w http.ResponseWriter, r *http.Request, claims *id
 		return false
 	}
 	// Another request spent it first, or it is no longer current: this one is a new attempt.
-	rows, rerr := s.runApprovals(ctx, claims.RunID, "")
+	rows, _, refused, rerr := s.adoApprovals(ctx, claims.RunID)
 	if rerr != nil {
-		return fail(http.StatusServiceUnavailable, reasonApprovalsUnreadable, adoCapApprovalsUnreadable, nil)
+		status, reason, body := adoApprovalsFailure(rerr)
+		return fail(status, reason, body, nil)
 	}
-	if _, cerr := s.adoCurrent(ctx, claims.RunID, rows); cerr != nil {
+	if refused {
 		return fail(http.StatusServiceUnavailable, reasonApprovalPolicyUnknown, approvalPolicyUnknownBody, nil)
 	}
 	s.raiseADOCapability(w, r, claims, snapshot, grantID, capAsk.capability, rows, fail)

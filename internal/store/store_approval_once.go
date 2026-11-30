@@ -99,3 +99,31 @@ func (s PG) EndPolicyStaleEscalation(ctx context.Context, id, runID uuid.UUID, e
 	}
 	return true, nil
 }
+
+// RunApprovalsUnderPolicy reads runID's tool_call and credential_reauth approvals together with the policy the raiser
+// in ctx enforces, in one transaction that holds the subject's share lock (raiseStampTx) to its end. An abandon of a
+// generation, which takes that row exclusively, cannot land between the stamp and the rows, so a row read as
+// APPROVED is judged against a policy that stays the one in force for the whole read; an end that committed before
+// the read shows as CANCELLED. The raiser the store cannot tie to the policy in force gets
+// types.ErrApprovalPolicyUnknown and no rows. Newest first, like ListApprovalsKeysetByRun.
+//
+// Not part of the Store interface (see SpendApprovalOnce): the api package type-asserts for it.
+func (s PG) RunApprovalsUnderPolicy(ctx context.Context, runID uuid.UUID) ([]types.ApprovalRequest, types.ApprovalPolicyStamp, error) {
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return nil, types.ApprovalPolicyStamp{}, fmt.Errorf("store: begin run approvals tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	stamp, err := raiseStampTx(ctx, tx, runID, types.ApprovalToolCall)
+	if err != nil {
+		return nil, types.ApprovalPolicyStamp{}, err
+	}
+	rows, err := collect(ctx, tx, "list", "run approvals under policy", `
+		SELECT `+approvalCols+`
+		FROM approvals WHERE run_id = $1 AND kind = ANY($2) ORDER BY requested_at DESC, id DESC`,
+		[]any{runID, []string{string(types.ApprovalToolCall), string(types.ApprovalCredentialReauth)}}, scanApproval)
+	if err != nil {
+		return nil, types.ApprovalPolicyStamp{}, err
+	}
+	return rows, stamp, nil
+}
