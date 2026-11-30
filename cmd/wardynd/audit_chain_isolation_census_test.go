@@ -98,6 +98,11 @@ var declaredNonAuditTx = map[string]string{
 	"internal/store/store_assistant_sessions.go:PG.ReadAssistantEvents": "reads one assistant session row and its events " +
 		"from one READ ONLY repeatable-read snapshot, so the state, the letters and the page of events describe one " +
 		"instant. Postgres refuses any write in it, audit_events included, so there is no head for it to chain onto stale",
+	"internal/store/store_approval_policy.go:PG.decideApprovalTx": "opens its transaction with BeginTx pinned to READ " +
+		"COMMITTED; the site this entry declares is the savepoint it opens inside that transaction with tx.Begin, which " +
+		"is no new transaction and takes the enclosing one's isolation level. What runs in it is the decide UPDATE of " +
+		"approvals, and the only trigger on that table (the approval policy fence) takes a row lock and raises an " +
+		"error; no statement in it inserts into audit_events, so the savepoint writes no chain-linked row",
 	"internal/db/db.go:applyMigration": "runs one migration's DDL and records it in schema_migrations; it never inserts " +
 		"into audit_events, and migration DDL is not chain-linked",
 	"internal/db/advisory_lock_keyed.go:AdvisoryLockKeyed": "exists ONLY to scope SET LOCAL lock_timeout around the " +
