@@ -744,6 +744,12 @@ type GateReleaser interface {
 	AwaitGatedStart(ctx context.Context, rel GateRelease, onWaiting func(detail string)) (*SandboxWhere, error)
 }
 
+// ErrGateHoldLost is carried beside ErrGateNotReleased by a release that sent no patch because the held pod
+// was no longer held when it was read: its gate or hold annotation gone, or the pod bound, past Pending,
+// scheduled, or with a container running or ended. The release did not apply, but the containers may have
+// started before Wardyn checked it. It has no wire code: across a runner it reads as ErrGateNotReleased alone.
+var ErrGateHoldLost = errors.New("the held sandbox was no longer held, so the containers may have started before Wardyn checked it")
+
 // Freezer is an OPTIONAL Runner capability: pause and resume the AGENT
 // container in place. FreezeSandbox pauses the agent process — memory, disk
 // and any established TCP connection keep their state — and the daemon

@@ -13,8 +13,24 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// gatedStartInterrupted is the reason a sweep records for a held start whose dispatcher is gone.
-const gatedStartInterrupted = "Reconciled: the run's start was interrupted while its sandbox was held for the policy readback (dispatcher lost)"
+// The reason a sweep records for a held start whose dispatcher is gone, by the gate state its probe read:
+// held, released, or another state, which names neither.
+const (
+	gatedStartInterruptedHeld     = "Reconciled: the run's start was interrupted while its sandbox was held for the policy readback (dispatcher lost)"
+	gatedStartInterruptedReleased = "Reconciled: the run's start was interrupted after its sandbox was released from the policy readback hold (dispatcher lost)"
+	gatedStartInterruptedOther    = "Reconciled: the run's start, created held for the policy readback, was interrupted (dispatcher lost)"
+)
+
+// gatedStartInterrupted is the reason for a held start whose probe read gateState.
+func gatedStartInterrupted(gateState string) string {
+	switch gateState {
+	case "held":
+		return gatedStartInterruptedHeld
+	case "released":
+		return gatedStartInterruptedReleased
+	}
+	return gatedStartInterruptedOther
+}
 
 // gatedEnd is what endGatedStart decided under the run's lock.
 type gatedEnd int
@@ -60,7 +76,7 @@ func (s *Server) endGatedSample(ctx context.Context, run types.AgentRun, st runn
 	if run.State != types.RunStarting || run.SandboxRef == "" || st.GateState == "" {
 		return false
 	}
-	if s.endGatedStart(ctx, run.ID, run.SandboxRef, run.AgentExecID) == gatedEndEnded {
+	if s.endGatedStart(ctx, run.ID, run.SandboxRef, run.AgentExecID, st.GateState) == gatedEndEnded {
 		*finalized++
 	}
 	return true
@@ -76,7 +92,7 @@ func (s *Server) watchGatedStart(ctx context.Context, runID uuid.UUID, ref, exec
 	if st.GateState == "" || *checked {
 		return gatedWatchOn
 	}
-	switch s.endGatedStart(ctx, runID, ref, execID) {
+	switch s.endGatedStart(ctx, runID, ref, execID, st.GateState) {
 	case gatedEndRunning:
 		*checked = true
 		return gatedWatchOn
@@ -91,8 +107,9 @@ func (s *Server) watchGatedStart(ctx context.Context, runID uuid.UUID, ref, exec
 // while the row still holds the ref and exec id the sweep read; the shared terminal tail then revokes the
 // run's credentials and stops its sandbox. A run whose dispatcher won RUNNING first is gatedEndRunning; a lock
 // it cannot take now, a read that fails, or a write that fails or loses is gatedEndBusy, and the next pass
-// reads again; a run in any other state, or holding another ref or exec id, is gatedEndObsolete.
-func (s *Server) endGatedStart(ctx context.Context, runID uuid.UUID, ref, execID string) gatedEnd {
+// reads again; a run in any other state, or holding another ref or exec id, is gatedEndObsolete. gateState is
+// the gate state the probe read, which the hint and the row's reason name.
+func (s *Server) endGatedStart(ctx context.Context, runID uuid.UUID, ref, execID, gateState string) gatedEnd {
 	lctx, unlock, ok, _ := s.tryHoldRunEnd(ctx, runID, endHoldSweep)
 	if !ok {
 		return gatedEndBusy
@@ -116,13 +133,14 @@ func (s *Server) endGatedStart(ctx context.Context, runID uuid.UUID, ref, execID
 		return gatedEndBusy
 	}
 	// The failure hint and the tail, as reconcileFinalizeWith writes them for a FAILED end.
+	reason := gatedStartInterrupted(gateState)
 	if setter, ok := s.cfg.Store.(runFailureHintSetter); ok {
-		if herr := setter.SetRunFailureHint(lctx, runID, gatedStartInterrupted); herr != nil {
+		if herr := setter.SetRunFailureHint(lctx, runID, reason); herr != nil {
 			slog.WarnContext(lctx, "wardynd: could not persist a held start's failure hint",
 				slog.String("run_id", runID.String()), slog.Any("err", herr))
 		}
 	}
 	s.finalizeRunTail(lctx, runID, ref, "run.reconcile", "success",
-		map[string]any{"to": string(types.RunFailed), "reason": gatedStartInterrupted})
+		map[string]any{"to": string(types.RunFailed), "reason": reason})
 	return gatedEndEnded
 }

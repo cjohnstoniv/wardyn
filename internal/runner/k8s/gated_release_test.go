@@ -10,6 +10,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -125,75 +128,83 @@ func (r *gateRelRig) onGet(n int, f func() error) {
 // the main container's wait, one for each extra's, then the handoff's own.
 func (r *gateRelRig) handoffRead() int { return 2 + len(r.e.extras) }
 
+// gateMayHaveStarted is the sentence a release that found the hold gone carries.
+const gateMayHaveStarted = "the containers may have started before Wardyn checked it"
+
 // gateRelNotReleased reports whether err is ErrGateNotReleased.
 func gateRelNotReleased(err error) bool { return errors.Is(err, runner.ErrGateNotReleased) }
 
 // TestGateReleasable_ValueList is P5: each wrong field alone ends the release with ErrGateNotReleased,
-// sends no patch, and tears the sandbox down once through its entry.
+// sends no patch, and tears the sandbox down once through its entry. A field that shows the hold gone
+// (lost) also carries ErrGateHoldLost and says the containers may have started; the others do not.
 func TestGateReleasable_ValueList(t *testing.T) {
 	past := func(r *gateRelRig) time.Time {
 		return time.Now().Add(-(r.d.cfg.StartTimeout + r.d.cfg.CapacityWait + gateHoldSlack + time.Minute))
 	}
 	for _, tc := range []struct {
 		name, field string
+		lost        bool // the pod no longer shows its hold: ErrGateHoldLost beside ErrGateNotReleased
 		before      func(r *gateRelRig)
 	}{
-		{"another pod holds the name", "metadata.uid", func(r *gateRelRig) { gateReplaceAgentPod(r.t, r.cs, r.sb.Ref, true) }},
-		{"being deleted", "metadata.deletionTimestamp", func(r *gateRelRig) {
+		{"another pod holds the name", "metadata.uid", false, func(r *gateRelRig) { gateReplaceAgentPod(r.t, r.cs, r.sb.Ref, true) }},
+		{"being deleted", "metadata.deletionTimestamp", false, func(r *gateRelRig) {
 			r.change(func(p *corev1.Pod) { now := metav1.Now(); p.DeletionTimestamp = &now })
 		}},
-		{"gate removed by another writer", "spec.schedulingGates", func(r *gateRelRig) { r.change(func(p *corev1.Pod) { p.Spec.SchedulingGates = nil }) }},
-		{"a foreign gate added", "spec.schedulingGates", func(r *gateRelRig) {
+		{"gate removed by another writer", "spec.schedulingGates", true, func(r *gateRelRig) { r.change(func(p *corev1.Pod) { p.Spec.SchedulingGates = nil }) }},
+		{"a foreign gate added", "spec.schedulingGates", false, func(r *gateRelRig) {
 			r.change(func(p *corev1.Pod) {
 				p.Spec.SchedulingGates = append(p.Spec.SchedulingGates, corev1.PodSchedulingGate{Name: "other.example/gate"})
 			})
 		}},
-		{"annotation no longer held", "metadata.annotations", func(r *gateRelRig) {
+		{"annotation no longer held", "metadata.annotations", true, func(r *gateRelRig) {
 			r.change(func(p *corev1.Pod) { p.Annotations[gateAnnotation] = gateReleasedPrefix + "3" })
 		}},
-		{"bound to a node", "spec.nodeName", func(r *gateRelRig) { r.change(func(p *corev1.Pod) { p.Spec.NodeName = "node-1" }) }},
-		{"phase past Pending", "status.phase", func(r *gateRelRig) { r.change(func(p *corev1.Pod) { p.Status.Phase = corev1.PodRunning }) }},
-		{"phase unset", "status.phase", func(r *gateRelRig) { r.change(func(p *corev1.Pod) { p.Status.Phase = "" }) }},
-		{"PodScheduled true", "status.conditions", func(r *gateRelRig) {
+		{"bound to a node", "spec.nodeName", true, func(r *gateRelRig) { r.change(func(p *corev1.Pod) { p.Spec.NodeName = "node-1" }) }},
+		{"phase past Pending", "status.phase", true, func(r *gateRelRig) { r.change(func(p *corev1.Pod) { p.Status.Phase = corev1.PodRunning }) }},
+		{"phase unset", "status.phase", true, func(r *gateRelRig) { r.change(func(p *corev1.Pod) { p.Status.Phase = "" }) }},
+		{"PodScheduled true", "status.conditions", true, func(r *gateRelRig) {
 			r.change(func(p *corev1.Pod) {
 				p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionTrue}}
 			})
 		}},
-		{"a container running", "status.containerStatuses", func(r *gateRelRig) {
+		{"a container running", "status.containerStatuses", true, func(r *gateRelRig) {
 			r.change(func(p *corev1.Pod) {
 				p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: mainContainerName, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}}
 			})
 		}},
-		{"a container terminated", "status.containerStatuses", func(r *gateRelRig) {
+		{"a container terminated", "status.containerStatuses", true, func(r *gateRelRig) {
 			r.change(func(p *corev1.Pod) {
 				p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: mainContainerName, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{}}}}
 			})
 		}},
-		{"an init container running", "status.containerStatuses", func(r *gateRelRig) {
+		{"an init container running", "status.containerStatuses", true, func(r *gateRelRig) {
 			r.change(func(p *corev1.Pod) {
 				p.Status.InitContainerStatuses = []corev1.ContainerStatus{{Name: "init", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}}
 			})
 		}},
-		{"the run's labels gone", "metadata.labels", func(r *gateRelRig) {
+		{"being deleted after it bound", "spec.nodeName", true, func(r *gateRelRig) {
+			r.change(func(p *corev1.Pod) { now := metav1.Now(); p.DeletionTimestamp, p.Spec.NodeName = &now, "node-1" })
+		}},
+		{"the run's labels gone", "metadata.labels", false, func(r *gateRelRig) {
 			r.change(func(p *corev1.Pod) { p.Labels = map[string]string{"app": "relabelled"} })
 		}},
-		{"an image changed during the hold", "spec.containers", func(r *gateRelRig) {
+		{"an image changed during the hold", "spec.containers", false, func(r *gateRelRig) {
 			r.change(func(p *corev1.Pod) { p.Spec.Containers[0].Image = "registry.example/swapped:1" })
 		}},
-		{"a container added", "spec.containers", func(r *gateRelRig) {
+		{"a container added", "spec.containers", false, func(r *gateRelRig) {
 			r.change(func(p *corev1.Pod) {
 				p.Spec.Containers = append(p.Spec.Containers, corev1.Container{Name: "late", Image: "registry.example/late:1"})
 			})
 		}},
-		{"an init container added", "spec.initContainers", func(r *gateRelRig) {
+		{"an init container added", "spec.initContainers", false, func(r *gateRelRig) {
 			r.change(func(p *corev1.Pod) {
 				p.Spec.InitContainers = append(p.Spec.InitContainers, corev1.Container{Name: "late-init", Image: "registry.example/init:1"})
 			})
 		}},
-		{"past the bound", "the hold's time bound", func(r *gateRelRig) {
+		{"past the bound", "the hold's time bound", false, func(r *gateRelRig) {
 			r.change(func(p *corev1.Pod) { p.CreationTimestamp = metav1.NewTime(past(r)) })
 		}},
-		{"no creation time", "the hold's time bound", func(r *gateRelRig) { r.change(func(p *corev1.Pod) { p.CreationTimestamp = metav1.Time{} }) }},
+		{"no creation time", "the hold's time bound", false, func(r *gateRelRig) { r.change(func(p *corev1.Pod) { p.CreationTimestamp = metav1.Time{} }) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newGateRelRig(t)
@@ -202,6 +213,9 @@ func TestGateReleasable_ValueList(t *testing.T) {
 			err := r.d.ReleaseGate(context.Background(), r.rel)
 			if !gateRelNotReleased(err) || !strings.Contains(err.Error(), tc.field) {
 				t.Errorf("ReleaseGate = %v, want ErrGateNotReleased naming %s", err, tc.field)
+			}
+			if lost := errors.Is(err, runner.ErrGateHoldLost); lost != tc.lost || lost != strings.Contains(fmt.Sprint(err), gateMayHaveStarted) {
+				t.Errorf("ReleaseGate = %v: hold lost %v, want %v, with %q exactly when lost", err, lost, tc.lost, gateMayHaveStarted)
 			}
 			if n := r.patches(); n != 0 {
 				t.Errorf("%d patches sent, want none", n)
@@ -1178,4 +1192,88 @@ func TestReleaseGate_OverdueDeadlineBoundsCleanup(t *testing.T) {
 			}
 		})
 	}
+}
+
+// runnerHeldCreate is a held create on a runner of a run with no extra containers, against a stand-in proxy,
+// its agent pod then stored as an API server stores one: Pending, with a creation time and a resourceVersion.
+func runnerHeldCreate(t *testing.T) (*runnerHarness, runner.GateRelease) {
+	t.Helper()
+	gateShortTeardownWait(t)
+	px := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(px.Close)
+	h := newRunnerHarness(t)
+	h.d.cfg.ProxyImage = "registry.example/wardyn-proxy:pinned"
+	h.d.cfg.Sink = &fakeSink{h: h}
+	h.d.cfg.ControlPlaneRelay = func(*url.URL) (string, error) { return "10.96.0.40", nil }
+	installProbedProxyReactor(h, px.Listener.Addr().String(), nil)
+	installGateFake(h.cs)
+	h.d.gatedStart = true
+	spec := testSandboxSpec()
+	spec.RunID, spec.GateAgent = h.runID, true
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	sb, err := h.d.CreateSandbox(ctx, spec)
+	if err != nil || sb.GateUID == "" {
+		t.Fatalf("held CreateSandbox on a runner = %+v, %v; want a held sandbox", sb, err)
+	}
+	changeAgentPod(t, h.cs, sb.Ref, func(p *corev1.Pod) {
+		p.Status.Phase, p.ResourceVersion, p.CreationTimestamp = corev1.PodPending, "100", metav1.Now()
+	})
+	return h, runner.GateRelease{Ref: sb.Ref, PodUID: sb.GateUID, PolicyGeneration: gateRelGeneration}
+}
+
+// hasBracket reports whether reads of the pod named name go through its node-evidence bracket.
+func hasBracket(d *Driver, name string) bool {
+	_, ok := d.brackets.Load(name)
+	return ok
+}
+
+// TestHeldBracket_RunnerLifetime: on a runner, the held agent pod's node-evidence bracket outlives the held
+// create, so the release and the wait read the pod through it while it binds. The start's handoff, a refused
+// release and a teardown each end it.
+func TestHeldBracket_RunnerLifetime(t *testing.T) {
+	t.Run("through the release to the handoff", func(t *testing.T) {
+		h, rel := runnerHeldCreate(t)
+		if !hasBracket(h.d, rel.Ref) {
+			t.Fatal("no bracket for the held agent pod once the create returned")
+		}
+		if hasBracket(h.d, proxyPodName(h.runID)) {
+			t.Error("the proxy pod's bracket outlived the create")
+		}
+		if err := h.d.ReleaseGate(context.Background(), rel); err != nil {
+			t.Fatalf("ReleaseGate = %v, want nil", err)
+		}
+		if !hasBracket(h.d, rel.Ref) {
+			t.Fatal("the release ended the bracket before the pod could bind")
+		}
+		changeAgentPod(t, h.cs, rel.Ref, func(p *corev1.Pod) {
+			p.Status.Phase = corev1.PodRunning
+			p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: mainContainerName, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}}
+		})
+		if _, err := h.d.AwaitGatedStart(context.Background(), rel, nil); err != nil {
+			t.Fatalf("AwaitGatedStart = %v, want a start", err)
+		}
+		if hasBracket(h.d, rel.Ref) || gateEntry(h.d, h.runID) != nil {
+			t.Error("the handoff left the bracket or the entry")
+		}
+	})
+
+	t.Run("a refused release", func(t *testing.T) {
+		h, rel := runnerHeldCreate(t)
+		changeAgentPod(t, h.cs, rel.Ref, func(p *corev1.Pod) { p.Labels = map[string]string{"app": "relabelled"} })
+		if err := h.d.ReleaseGate(context.Background(), rel); !gateRelNotReleased(err) {
+			t.Fatalf("ReleaseGate = %v, want ErrGateNotReleased", err)
+		}
+		if hasBracket(h.d, rel.Ref) {
+			t.Error("the refused release's teardown left the bracket")
+		}
+	})
+
+	t.Run("a teardown during the hold", func(t *testing.T) {
+		h, rel := runnerHeldCreate(t)
+		_ = h.d.KillSandbox(context.Background(), rel.Ref) // the bracket ends whatever the teardown answers
+		if hasBracket(h.d, rel.Ref) {
+			t.Error("the teardown left the bracket")
+		}
+	})
 }

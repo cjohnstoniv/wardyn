@@ -213,7 +213,14 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 	proxyOnly := d.noNetworkProxyOnly(spec, ns)
 	d.noteNamespace(spec.RunID, ns)
 	defer d.brackets.Delete(proxyPodName(spec.RunID))
-	defer d.brackets.Delete(agentPodName(spec.RunID))
+	// A held agent pod binds only after its release, so a held sandbox returned keeps the agent's bracket:
+	// AwaitGatedStart or the held pod's teardown (heldPod.completed) ends it.
+	keepAgentBracket := false
+	defer func() {
+		if !keepAgentBracket {
+			d.brackets.Delete(agentPodName(spec.RunID))
+		}
+	}()
 	// The drives come LAST in preflight since it's the only step that
 	// writes; their PVCs outlive the run on purpose and carry no
 	// wardyn.run-id label, so rollback can never delete the person's storage.
@@ -476,6 +483,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 		}
 	}
 	if spec.GateAgent {
+		keepAgentBracket = true
 		return d.heldSandbox(spec, held, enforced, runtimeHandler, proxy.ConfigSHA256(proxyJSON), proxyIP, proxyOnly)
 	}
 

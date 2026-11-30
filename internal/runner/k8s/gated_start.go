@@ -84,9 +84,14 @@ func (e *heldPod) createdPod() *corev1.Pod {
 	return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: e.ns, Name: e.name, UID: k8stypes.UID(e.uid)}}
 }
 
-// completed removes the entry once a teardown that used it returned nil. Nil-safe for a run with no entry.
+// completed removes the entry once a teardown that used it returned nil, and ends the held pod's
+// node-evidence bracket (runner mode) after any teardown that used it. Nil-safe for a run with no entry.
 func (e *heldPod) completed(d *Driver, runID uuid.UUID, err error) error {
-	if e != nil && err == nil {
+	if e == nil {
+		return err
+	}
+	d.brackets.Delete(e.name)
+	if err == nil {
 		d.gates.CompareAndDelete(runID, e)
 	}
 	return err

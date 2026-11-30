@@ -162,7 +162,8 @@ func (s *Server) releaseGatedStart(ctx, createCtx context.Context, run types.Age
 // verified held, FAILED from STARTING is written first, inside the lock on a bound of its own, so it is
 // serialized with every writer that supersedes the start, and the lock is released after it. A hold that was
 // lost or ended is released first, then FAILED from STARTING is written on ctx. Then the run.create failure
-// row with what the pod did (gate), the stop, and, after a write that did not win, FAILED from STARTING once
+// row with what the pod did (gate; not_held only in server mode, since a runner's answer carries no
+// ErrGateHoldLost), the stop, and, after a write that did not win, FAILED from STARTING once
 // more: a run another writer ended loses again with no effects, and one whose first write errored is tried
 // again. Always false.
 func (s *Server) failGatedRelease(ctx, lctx context.Context, unlock func(), lost bool, run types.AgentRun, sb *runner.Sandbox, err error, step string) bool {
@@ -170,6 +171,8 @@ func (s *Server) failGatedRelease(ctx, lctx context.Context, unlock func(), lost
 	switch {
 	case err == nil || step == auditStepAwaitGate:
 		gate = "released" // the runner confirmed the release
+	case errors.Is(err, runner.ErrGateNotReleased) && errors.Is(err, runner.ErrGateHoldLost):
+		gate = "not_held" // no release applied, but the pod was no longer held: the containers may have started
 	case errors.Is(err, runner.ErrGateNotReleased):
 		gate = "not_released"
 	}
