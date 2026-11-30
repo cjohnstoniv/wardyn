@@ -228,7 +228,7 @@ func TestPolicyStampPoll(t *testing.T) {
 			wantCode: 200, wantState: types.ApprovalPending},
 		{name: "fails the gate, PENDING", kind: types.ApprovalEgressDomain, state: types.ApprovalPending, gen: 1, digest: "d1", gateErr: unknown,
 			wantCode: 503, wantStampCalls: 1},
-		{name: "fails the gate, APPROVED (N2)", kind: types.ApprovalEgressDomain, state: types.ApprovalApproved, gen: 1, digest: "d1", gateErr: unknown,
+		{name: "fails the gate, APPROVED", kind: types.ApprovalEgressDomain, state: types.ApprovalApproved, gen: 1, digest: "d1", gateErr: unknown,
 			wantCode: 503, wantStampCalls: 1},
 		{name: "the gate's other errors are 500", kind: types.ApprovalEgressDomain, state: types.ApprovalPending, gateErr: errors.New("database down"),
 			wantCode: 500, wantStampCalls: 1},
@@ -613,7 +613,7 @@ func TestPG_PolicyStampRefusedDecideAuditRows(t *testing.T) {
 	}
 }
 
-// TestPG_PolicyStampOldProxyAfterRevive is P3's handler half over Postgres, and the N1 case. After a confirmed revive the
+// TestPG_PolicyStampOldProxyAfterRevive is P3's handler half over Postgres, and the outgoing proxy joining the new proxy's row. After a confirmed revive the
 // outgoing proxy is refused on every route (503, nothing touched), and the new proxy's poll of a row raised under the
 // old generation closes it.
 func TestPG_PolicyStampOldProxyAfterRevive(t *testing.T) {
@@ -625,7 +625,7 @@ func TestPG_PolicyStampOldProxyAfterRevive(t *testing.T) {
 	newRun := e.revive(run)
 
 	e.wantReason(e.poll(run.tok, pending.ID), http.StatusServiceUnavailable, "approval_policy_unknown")
-	e.wantReason(e.poll(run.tok, decided.ID), http.StatusServiceUnavailable, "approval_policy_unknown") // N2: an APPROVED row too
+	e.wantReason(e.poll(run.tok, decided.ID), http.StatusServiceUnavailable, "approval_policy_unknown") // an APPROVED row too
 	rejoin := strings.TrimSuffix(ruleRowsRaise(ruleRowsHost), "}") + `,"rejoin_id":"` + pending.ID.String() + `"}`
 	e.wantReason(e.post(run.tok, rejoin), http.StatusServiceUnavailable, "approval_policy_unknown")
 	if got := e.row(pending.ID); got.State != types.ApprovalPending || got.LastRejoinedAt != nil {
@@ -728,7 +728,7 @@ func TestPG_PolicyStampInPlaceEditAfterReviveStaysDecidable(t *testing.T) {
 	}
 }
 
-// TestPG_PolicyStampExemptKindLandsAfterRevive is N3: a file_download raised before a revive and decided after it lands, as
+// TestPG_PolicyStampExemptKindLandsAfterRevive: a file_download raised before a revive and decided after it lands, as
 // does a takeover request's decline. Neither kind carries a stamp.
 func TestPG_PolicyStampExemptKindLandsAfterRevive(t *testing.T) {
 	e := newPolicyStampEnv(t)
