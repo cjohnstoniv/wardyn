@@ -335,11 +335,20 @@ func (tx *fakeTx) QueryRow(_ context.Context, sql string, args ...any) Row {
 		return stringRow{v: r.startState}
 
 	case strings.Contains(sql, "FROM run_mcp_sandboxes") && strings.Contains(sql, "ANY(grant_ids)"):
-		// mcpOwnsGrantSQL: args[0]=runID, args[1]=server key, args[2]=grant id
+		// mcpHoldsGrantSQL: args[0]=runID, args[1]=server key ('' for any server), args[2]=grant id
 		tx.db.stmts = append(tx.db.stmts, "mcp-grants")
-		for _, r := range tx.db.mcpRows(args[1].(string)) {
-			if slices.Contains(r.grants, args[2].(uuid.UUID)) {
-				return boolRow{v: true}
+		keys := []string{args[1].(string)}
+		if keys[0] == "" {
+			keys = keys[:0]
+			for k := range tx.db.mcp {
+				keys = append(keys, k)
+			}
+		}
+		for _, k := range keys {
+			for _, r := range tx.db.mcpRows(k) {
+				if slices.Contains(r.grants, args[2].(uuid.UUID)) {
+					return boolRow{v: true}
+				}
 			}
 		}
 		return boolRow{v: false}
@@ -1732,6 +1741,7 @@ func TestEnsureApproval_LegacyPendingRow(t *testing.T) {
 		{name: "the run's proxy", ctx: gateCtx, want: "pending", wantStamp: types.ApprovalPolicyStamp{Generation: 1, Digest: "d1"}, wantClosed: true},
 		{name: "the owning MCP server", ctx: mcpCtx("files"), owns: true, want: "pending",
 			wantStamp: types.ApprovalPolicyStamp{Digest: "mcp-d1", MCPServer: "files"}, wantClosed: true},
+		{name: "the run's proxy, the grant held by a sandbox", ctx: gateCtx, owns: true, want: "unknown"},
 		{name: "an MCP server the grant is not assigned to", ctx: mcpCtx("files"), want: "unknown"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -1829,6 +1839,80 @@ func TestEnsureApproval_StaleConflictingWinner(t *testing.T) {
 		_, err := b.MintForGrant(gateCtx(runID), callerFor(runID), gid)
 		if got, _ := resultOf(t, err); got != "denied" || len(db.approvals) != 1 {
 			t.Fatalf("result = %s (%v), %d rows; want denied and no new row", got, err, len(db.approvals))
+		}
+	})
+}
+
+// TestEnsureApproval_CurrentPendingRowOfAnotherSubject: a PENDING row that is current for its own subject is
+// returned only to that subject. Another subject's raiser (the run's proxy, or another MCP server) gets no id,
+// whether it reads the row or loses the insert to it. A terminal row keeps its denial for every raiser.
+func TestEnsureApproval_CurrentPendingRowOfAnotherSubject(t *testing.T) {
+	stamped := func(a *fakeApproval, mcp string) {
+		a.policyGen, a.policyDigest, a.policyMCP = 0, "mcp-d1", mcp // the fake's sandbox digest: current
+	}
+	for _, c := range []struct {
+		name string
+		ctx  func(runID uuid.UUID) context.Context
+		row  func(a *fakeApproval) // the existing row's stamp; nil: the run's proxy's, current
+		want string
+	}{
+		{name: "the run's proxy meets its own row", ctx: gateCtx, want: "pending"},
+		{name: "an MCP server meets its own row", ctx: mcpCtx("files"), row: func(a *fakeApproval) { stamped(a, "files") }, want: "pending"},
+		{name: "an MCP server meets the run proxy's row", ctx: mcpCtx("files"), want: "unknown"},
+		{name: "the run's proxy meets an MCP server's row", ctx: gateCtx, row: func(a *fakeApproval) { stamped(a, "files") }, want: "unknown"},
+		{name: "an MCP server meets another server's row", ctx: mcpCtx("files"), row: func(a *fakeApproval) { stamped(a, "other") }, want: "unknown"},
+	} {
+		row := func(a *fakeApproval) {
+			if c.row != nil {
+				c.row(a)
+			}
+		}
+		t.Run("read: "+c.name, func(t *testing.T) {
+			b, db, au, _ := newTestBroker(t)
+			runID := uuid.New()
+			gid, spec := fakeGatedGrant(t, db, runID)
+			existing := seedApproval(db, runID, gid, spec.Scope, types.ApprovalPending)
+			row(db.approvals[existing])
+			_, err := b.MintForGrant(c.ctx(runID), callerFor(runID), gid)
+			got, pend := resultOf(t, err)
+			if got != c.want || (c.want == "pending") != (pend.ApprovalID == existing) {
+				t.Fatalf("result = %s, id %s (the row's %s), want %s", got, pend.ApprovalID, existing, c.want)
+			}
+			if len(db.approvals) != 1 || len(au.byAction("approval.cancel")) != 0 || db.approvals[existing].state != types.ApprovalPending {
+				t.Fatalf("the row or its neighbours changed: %d rows, %d cancel rows", len(db.approvals), len(au.byAction("approval.cancel")))
+			}
+		})
+		t.Run("insert conflict: "+c.name, func(t *testing.T) {
+			b, db, au, _ := newTestBroker(t)
+			runID := uuid.New()
+			gid, spec := fakeGatedGrant(t, db, runID)
+			winner := uuid.New()
+			db.beforeInsert = func() {
+				db.nextSeq++
+				a := &fakeApproval{id: winner, runID: runID, grantID: gid, kind: "credential", scope: spec.Scope,
+					state: types.ApprovalPending, seq: db.nextSeq, policyGen: 1, policyDigest: "d1"}
+				row(a)
+				db.approvals[winner] = a
+			}
+			_, err := b.MintForGrant(c.ctx(runID), callerFor(runID), gid)
+			got, pend := resultOf(t, err)
+			if got != c.want || (c.want == "pending") != (pend.ApprovalID == winner) {
+				t.Fatalf("result = %s, id %s (the winner's %s), want %s", got, pend.ApprovalID, winner, c.want)
+			}
+			if len(db.approvals) != 1 || len(au.byAction("approval.cancel")) != 0 {
+				t.Fatalf("%d rows, %d cancel rows; want the winner alone, untouched", len(db.approvals), len(au.byAction("approval.cancel")))
+			}
+		})
+	}
+	t.Run("a denial is kept for another subject", func(t *testing.T) {
+		b, db, _, _ := newTestBroker(t)
+		runID := uuid.New()
+		gid, spec := fakeGatedGrant(t, db, runID)
+		denied := seedApproval(db, runID, gid, spec.Scope, types.ApprovalDenied)
+		db.approvals[denied].policyGen, db.approvals[denied].policyDigest, db.approvals[denied].policyMCP = 0, "mcp-d1", "other"
+		_, err := b.MintForGrant(mcpCtx("files")(runID), callerFor(runID), gid)
+		if got, _ := resultOf(t, err); got != "denied" {
+			t.Fatalf("result = %s (%v), want denied", got, err)
 		}
 	})
 }

@@ -70,9 +70,10 @@ const closeStaleCredentialApproval = `UPDATE approvals SET state = 'CANCELLED', 
 	 WHERE id = $1 AND state = 'PENDING' AND policy_mcp_server = $2
 	   AND NOT approval_policy_current(run_id, kind, policy_generation, policy_digest, policy_mcp_server)`
 
-// mcpOwnsGrantSQL asks whether the MCP server's sandbox rows hold the grant: the sandbox's stored grant ids are
-// the trusted assignment of a grant to a server ($1 run, $2 server key, $3 grant).
-const mcpOwnsGrantSQL = `SELECT EXISTS (SELECT 1 FROM run_mcp_sandboxes WHERE run_id = $1 AND server_key = $2 AND $3::uuid = ANY(grant_ids))`
+// mcpHoldsGrantSQL asks whether a sandbox of the run holds the grant: the sandboxes' stored grant ids are the
+// trusted assignment of a grant to a server ($1 run, $2 server key or the empty string for any server of the run, $3 grant).
+const mcpHoldsGrantSQL = `SELECT EXISTS (SELECT 1 FROM run_mcp_sandboxes
+	 WHERE run_id = $1 AND ($2::text = '' OR server_key = $2) AND $3::uuid = ANY(grant_ids))`
 
 // maxRaiseAttempts bounds ensureApproval's re-read loop. A raise normally needs three passes (read, close, raise).
 const maxRaiseAttempts = 6
@@ -100,23 +101,24 @@ func readLiveCredentialApproval(ctx context.Context, tx Tx, grantID, runID uuid.
 }
 
 // closeStaleCredential closes a PENDING row raised under an earlier policy, when the raiser may. A row of the
-// raiser's own subject is the raiser's to close. A wholly unstamped row has no subject of its own, so an MCP
-// raiser may close it only when the sandbox's stored grant ids assign the grant to its server. Any other row
-// belongs to another subject: the raiser cannot name it, so nothing is closed and nothing is returned
-// (types.ErrApprovalPolicyUnknown). closedNow is false when another writer moved the row first; the caller
-// re-reads it.
+// raiser's own subject is the raiser's to close. A wholly unstamped row has no subject of its own, so the
+// sandboxes' stored grant ids decide whose it is: an MCP raiser may close it only when its own server holds the
+// grant, and the run's proxy only when no sandbox of the run does (a grant a sandbox holds is that sandbox's).
+// Any other row belongs to another subject: the raiser cannot name it, so nothing is closed and nothing is
+// returned (types.ErrApprovalPolicyUnknown). closedNow is false when another writer moved the row first; the
+// caller re-reads it.
 func closeStaleCredential(ctx context.Context, tx Tx, live liveApproval, stamp types.ApprovalPolicyStamp, grantID, runID uuid.UUID) (closedNow bool, err error) {
-	if live.mcp != stamp.MCPServer {
-		if !live.unstamped || stamp.MCPServer == "" {
+	switch {
+	case live.unstamped:
+		var held bool
+		if err := tx.QueryRow(ctx, mcpHoldsGrantSQL, runID, stamp.MCPServer, grantID).Scan(&held); err != nil {
+			return false, fmt.Errorf("broker: read the MCP sandboxes' grants: %w", err)
+		}
+		if held != (stamp.MCPServer != "") { // an MCP raiser needs its server to hold it; the run's proxy needs none to
 			return false, types.ErrApprovalPolicyUnknown
 		}
-		var owns bool
-		if err := tx.QueryRow(ctx, mcpOwnsGrantSQL, runID, stamp.MCPServer, grantID).Scan(&owns); err != nil {
-			return false, fmt.Errorf("broker: read the MCP server's grants: %w", err)
-		}
-		if !owns {
-			return false, types.ErrApprovalPolicyUnknown
-		}
+	case live.mcp != stamp.MCPServer:
+		return false, types.ErrApprovalPolicyUnknown
 	}
 	n, err := tx.Exec(ctx, closeStaleCredentialApproval, live.ap.ID, live.mcp)
 	if err != nil {
@@ -172,6 +174,9 @@ func (b *Broker) ensureApproval(ctx context.Context, grantID, runID uuid.UUID, s
 			return types.ApprovalRequest{}, fmt.Errorf("broker: select approval: %w", err)
 		}
 		switch {
+		case found && live.ap.State == types.ApprovalPending && live.current && live.mcp != stamp.MCPServer:
+			// Current, but another subject's hold: its id is not this raiser's to hold or poll.
+			return types.ApprovalRequest{}, types.ErrApprovalPolicyUnknown
 		case found && (live.ap.State != types.ApprovalPending || live.current):
 			if len(closed) == 0 && len(afterCommit) == 0 {
 				committed = true // read-only; nothing to commit but keep tx tidy
