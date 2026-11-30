@@ -1841,50 +1841,67 @@ func TestDecide_HostCallAuditNamesTheExactRequest(t *testing.T) {
 }
 
 // A decision the store refuses for a changed policy writes the failure row and the cancel row, and returns the error.
+// The raised server key comes from the row's own stamp: a legacy labelled MCP hold never recorded one.
 func TestDecide_PolicyChangedWritesFailureAndCancelRows(t *testing.T) {
 	scope := json.RawMessage(`{"host":"api.github.com"}`)
-	for _, mcp := range []string{"", "srvA"} {
-		st := &fakeStore{}
-		runID := uuid.New()
-		stamp := types.ApprovalPolicyStamp{Generation: 1, Digest: "d1"}
-		if mcp != "" {
-			stamp = types.ApprovalPolicyStamp{Digest: "m1", MCPServer: mcp}
-		}
-		row := pendingRow(st, runID, scope, stamp)
-		closed := row
-		closed.State = types.ApprovalCancelled
-		refusal := &types.ApprovalPolicyChangedError{RaisedGeneration: stamp.Generation, RaisedDigest: stamp.Digest, MCPServer: mcp, CurrentDigest: "now"}
-		if mcp == "" {
-			refusal.CurrentGeneration = 2
-		}
-		dec := &decideRefuser{fakeStore: st, row: closed, err: refusal}
-		_, err := approval.Decide(context.Background(), dec, row.ID, types.ActorHuman, types.ApprovalDecision{State: types.ApprovalApproved, DecidedBy: "alice"})
-		var got *types.ApprovalPolicyChangedError
-		if !errors.Is(err, types.ErrApprovalPolicyChanged) || !errors.As(err, &got) || got != refusal {
-			t.Fatalf("err = %v, want the refusal", err)
-		}
-		if len(st.audit) != 2 || st.audit[0].Action != "approval.decide" || st.audit[0].Outcome != "failure" || st.audit[1].Action != "approval.cancel" {
-			t.Fatalf("audit rows = %+v, want a decide failure then a cancel", st.audit)
-		}
-		var data map[string]any
-		_ = json.Unmarshal(st.audit[0].Data, &data)
-		for k, want := range map[string]any{
-			"approval_id": row.ID.String(), "decision": "APPROVED", "error": "approval_policy_changed",
-			"raised_policy_generation": float64(stamp.Generation), "raised_policy_digest": stamp.Digest,
-			"current_policy_generation": float64(refusal.CurrentGeneration), "current_policy_digest": "now",
-		} {
-			if data[k] != want {
-				t.Errorf("mcp=%q: failure data[%q] = %v, want %v", mcp, k, data[k], want)
+	cases := []struct {
+		name       string
+		stamp      types.ApprovalPolicyStamp // the row's stamp
+		mcp        string                    // the refusal's subject
+		wantRaised bool                      // raised_policy_mcp_server present
+		wantCur    string                    // current_policy_mcp_server, "" for absent
+	}{
+		{"run", types.ApprovalPolicyStamp{Generation: 1, Digest: "d1"}, "", false, ""},
+		{"stamped mcp", types.ApprovalPolicyStamp{Digest: "m1", MCPServer: "srvA"}, "srvA", true, "srvA"},
+		{"legacy labelled mcp hold", types.ApprovalPolicyStamp{}, "files", false, "files"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &fakeStore{}
+			row := pendingRow(st, uuid.New(), scope, tc.stamp)
+			closed := row
+			closed.State = types.ApprovalCancelled
+			refusal := &types.ApprovalPolicyChangedError{
+				RaisedGeneration: tc.stamp.Generation, RaisedDigest: tc.stamp.Digest, MCPServer: tc.mcp, CurrentDigest: "now",
 			}
-		}
-		_, hasRaisedSrv := data["raised_policy_mcp_server"]
-		_, hasCurSrv := data["current_policy_mcp_server"]
-		if hasRaisedSrv != (mcp != "") || hasCurSrv != (mcp != "") || (mcp != "" && data["current_policy_mcp_server"] != mcp) {
-			t.Errorf("mcp=%q: server keys in %v", mcp, data)
-		}
-		if st.audit[0].Actor != "alice" || st.audit[0].ActorType != types.ActorHuman || st.audit[1].Target != row.ID.String() {
-			t.Errorf("rows = %+v", st.audit)
-		}
+			if tc.mcp == "" {
+				refusal.CurrentGeneration = 2
+			}
+			dec := &decideRefuser{fakeStore: st, row: closed, err: refusal}
+			_, err := approval.Decide(context.Background(), dec, row.ID, types.ActorHuman, types.ApprovalDecision{State: types.ApprovalApproved, DecidedBy: "alice"})
+			var got *types.ApprovalPolicyChangedError
+			if !errors.Is(err, types.ErrApprovalPolicyChanged) || !errors.As(err, &got) || got != refusal {
+				t.Fatalf("err = %v, want the refusal", err)
+			}
+			if len(st.audit) != 2 || st.audit[0].Action != "approval.decide" || st.audit[0].Outcome != "failure" || st.audit[1].Action != "approval.cancel" {
+				t.Fatalf("audit rows = %+v, want a decide failure then exactly one cancel", st.audit)
+			}
+			var data map[string]any
+			_ = json.Unmarshal(st.audit[0].Data, &data)
+			for k, want := range map[string]any{
+				"approval_id": row.ID.String(), "decision": "APPROVED", "error": "approval_policy_changed",
+				"raised_policy_generation": float64(tc.stamp.Generation), "raised_policy_digest": tc.stamp.Digest,
+				"current_policy_generation": float64(refusal.CurrentGeneration), "current_policy_digest": "now",
+			} {
+				if data[k] != want {
+					t.Errorf("failure data[%q] = %v, want %v", k, data[k], want)
+				}
+			}
+			raised, hasRaised := data["raised_policy_mcp_server"]
+			cur, hasCur := data["current_policy_mcp_server"]
+			if hasRaised != tc.wantRaised || (hasRaised && raised != tc.stamp.MCPServer) {
+				t.Errorf("raised_policy_mcp_server = %v (present %v), want present %v", raised, hasRaised, tc.wantRaised)
+			}
+			if hasCur != (tc.wantCur != "") || (hasCur && cur != tc.wantCur) {
+				t.Errorf("current_policy_mcp_server = %v (present %v), want %q", cur, hasCur, tc.wantCur)
+			}
+			if st.audit[0].Actor != "alice" || st.audit[0].ActorType != types.ActorHuman || st.audit[1].Target != row.ID.String() {
+				t.Errorf("rows = %+v", st.audit)
+			}
+			if n := len(cancelRows(st)); n != 1 {
+				t.Errorf("cancel rows = %d, want 1", n)
+			}
+		})
 	}
 }
 

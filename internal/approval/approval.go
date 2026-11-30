@@ -391,8 +391,13 @@ func recordPolicyDecideFailure(ctx context.Context, st Store, id uuid.UUID, deci
 		"current_policy_generation": changed.CurrentGeneration,
 		"current_policy_digest":     changed.CurrentDigest,
 	}
-	if changed.MCPServer != "" { // an MCP row names its server, and the digests are that sandbox's own
-		data["raised_policy_mcp_server"], data["current_policy_mcp_server"] = changed.MCPServer, changed.MCPServer
+	// A stamped MCP row recorded its server; a legacy labelled hold never did, so no raised key is invented for
+	// it. The current digest is the sandbox's own, so the current server is named whenever the error names one.
+	if closed.PolicyMCPServer != "" {
+		data["raised_policy_mcp_server"] = closed.PolicyMCPServer
+	}
+	if changed.MCPServer != "" {
+		data["current_policy_mcp_server"] = changed.MCPServer
 	}
 	auditData, _ := json.Marshal(data)
 	ev := types.AuditEvent{
