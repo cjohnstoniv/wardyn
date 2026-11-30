@@ -98,7 +98,7 @@ func TestMint_SIEMEmitSurvivesCallerHangupAfterCommit(t *testing.T) {
 	gid := seedGrant(db, runID, spec)
 	seedApproval(db, runID, gid, spec.Scope, types.ApprovalApproved)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(gateCtx(runID))
 	defer cancel()
 	db.onCommit = cancel
 
@@ -121,11 +121,11 @@ func TestMint_MCPServerMintRowsNameTheServer(t *testing.T) {
 			b, db, au, _ := newTestBroker(t)
 			sink := &recordingSink{}
 			b.WithSIEM(sink)
-			ctx := context.Background()
+			runID := uuid.New()
+			ctx := gateCtx(runID)
 			if key != "" {
 				ctx = audit.WithMCPSandbox(ctx, key)
 			}
-			runID := uuid.New()
 			spec := githubGrantSpec(t, true)
 			gid := seedGrant(db, runID, spec)
 			seedApproval(db, runID, gid, spec.Scope, types.ApprovalApproved)
