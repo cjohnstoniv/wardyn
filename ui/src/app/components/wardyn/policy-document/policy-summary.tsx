@@ -22,7 +22,7 @@ import { asFirstUseMode } from "../../../lib/types";
 import type { ConfinementClass, HostRuleSet, RunPolicyHostMarks, RunPolicySpec, ToolRule } from "../../../lib/types";
 import type { PolicyPreviewPending } from "../../../lib/types/policy-preview";
 import { hostRuleLines } from "../../screens/new-run-flow/review/host-rules-lines";
-import { HOST_RULES, IP_LITERALS, POLICY_TAB, SUMMARY } from "../../screens/run-detail/policy-tab-copy";
+import { CAPTION_LABEL, HOST_RULES, IP_LITERALS, POLICY_TAB, SUMMARY } from "../../screens/run-detail/policy-tab-copy";
 import { HiddenChip } from "./hidden-chip";
 import { pushesLines, toolRulesTail } from "./policy-facts";
 import { WALL_PRESETS } from "../copy/wall-presets";
@@ -69,20 +69,19 @@ type Value = {
   /** A chip pushed to the right edge of the value's line (a host's Inspected / Tunnel only). */
   end?: ChipSpec;
 };
-type Row = { label: string; raw?: boolean; values: Value[] };
+type Row = { label: string; raw?: boolean; values: Value[]; /** The spec fields the row is built from: where a field's source caption lands. */ fields?: string[] };
 type Meaning = { chip?: ChipSpec; text: string };
 type Group = { heading: string; intro?: string; rows: Row[]; items?: string[]; ado?: string[]; meanings?: Meaning[] };
 
 /**
- * What the run page adds to the summary for a wall preset: a chip on each row whose spec fields the preset decided
- * (the policy view's provenance, layer wall_preset), and whether pushes cannot be stopped on this install.
+ * What the run page adds to the summary: for each spec field whose last recorded layer has a source phrase (the
+ * runner's walls, a wall preset, an agent's rules) one caption, "<field label>: changed by <source>.", under the group
+ * holding the field's last row; and whether pushes cannot be stopped on this install. Provenance records the last layer
+ * to change a whole field, not which value it changed, so no value carries a source.
  */
 export interface PolicyPresetNotes {
-  chip?: { label: string; fields: ReadonlySet<string> };
-  /** The same chip for the runner's walls (provenance layer runner_walls), after the preset's. */
-  runnerWallsChip?: { label: string; fields: ReadonlySet<string> };
-  /** The same chip for each agent whose rules decided fields (provenance layer agent_rules), after the preset's. */
-  agentRulesChips?: { label: string; fields: ReadonlySet<string> }[];
+  /** Field (a provenance key) to the phrase naming its source, e.g. "this runner's walls". */
+  sources?: ReadonlyMap<string, string>;
   pushesUnstoppable?: boolean;
 }
 
@@ -134,7 +133,9 @@ const wallLayerLabel = (l: LocalFolderWallLayer): string =>
       : WHY_CARD.RUN_POLICY;
 
 // The local_folders walls, one line per wall. A wall's chips name the layer that set it, and are drawn where the
-// layer changes from the line before: walls one layer set share its chips, and two layers each show theirs.
+// layer changes from the line before: walls one layer set share its chips, and two layers each show theirs. Unlike a
+// provenance source (one per field, so a caption under the group), the server records this layer per wall
+// (sync.wall_layers), so a chip on its own wall says what it means.
 function localFolderLines(w: Bag, layers: Record<string, LocalFolderWallLayer> | undefined): Value[] {
   const out: Value[] = [];
   let shown: string | undefined;
@@ -269,14 +270,14 @@ function summarize(
     return out;
   };
   const groups: Group[] = [];
-  const add = (heading: string, rows: Row[]) => rows.length > 0 && groups.push({ heading, rows });
-  // A row built from spec fields the wall preset or the runner's walls decided carries their chip on its first value.
-  const row = (label: string, values: Value[], ...fields: string[]): Row => {
-    const hit = [...(notes?.chip ? [notes.chip] : []), ...(notes?.runnerWallsChip ? [notes.runnerWallsChip] : []), ...(notes?.agentRulesChips ?? [])].filter((c) => fields.some((f) => c.fields.has(f)));
-    if (hit.length === 0 || values.length === 0) return { label, values };
-    const first: Value = { ...values[0], chips: [...(values[0].chips ?? []), ...hit.map((c): { label: string; tone: "info" } => ({ label: c.label, tone: "info" }))] };
-    return { label, values: [first, ...values.slice(1)] };
+  const add = (heading: string, rows: Row[]) => {
+    if (rows.length === 0) return false;
+    for (const r of rows) for (const f of r.fields ?? []) drives.set(f, heading);
+    return groups.push({ heading, rows });
   };
+  // A row names the spec fields it is built from, so a field's source caption lands in the group of its last row.
+  const row = (label: string, values: Value[], ...fields: string[]): Row => ({ label, values, fields });
+  const drives = new Map<string, string>();
   const entries = (items: string[], field: string): Value[] => [
     ...items.map((h) => mono(h, { mark: marks?.of(field, h) })),
     ...(marks?.removed(field) ?? []).filter((h) => !items.includes(h)).map((h) => mono(h, { mark: "removed" })),
@@ -388,9 +389,9 @@ function summarize(
     );
   }
   const holds = take("max_holds", asNumber);
-  if (holds) network.push(row(D.HOLDS_AT_ONCE, [text(String(holds))]));
+  if (holds) network.push(row(D.HOLDS_AT_ONCE, [text(String(holds))], "max_holds"));
   const methods = take("allowed_methods", asStrings);
-  if (methods) network.push(row(SUMMARY.requestTypes, [text(methods.length > 0 ? methods.join(", ") : SUMMARY.allMethods)]));
+  if (methods) network.push(row(SUMMARY.requestTypes, [text(methods.length > 0 ? methods.join(", ") : SUMMARY.allMethods)], "allowed_methods"));
   const inspection = take("llm_inspection", asBag);
   if (inspection) {
     const on = typeof inspection.mode === "string" && inspection.mode !== "" && inspection.mode !== "off";
@@ -402,6 +403,7 @@ function summarize(
         leftTo
           ? [text(SUMMARY.onExcept(leftTo)), text(SUMMARY.leftTo(leftTo, inspection.detect_secrets === true), { note: true })]
           : [text(on ? SUMMARY.on : SUMMARY.off)],
+        "llm_inspection",
       ),
     );
   }
@@ -423,6 +425,7 @@ function summarize(
   // The real one-line summary; capabilities it does not know are still listed.
   if (ado && ado.length > 0) {
     groups.push(adoAccessSummary(ado).parts.length > 0 ? { heading: SUMMARY.ado, rows: [], ado } : { heading: SUMMARY.ado, rows: [], items: ado });
+    drives.set("azure_devops_capabilities", SUMMARY.ado);
   }
 
   const files: Row[] = [];
@@ -442,6 +445,7 @@ function summarize(
             mark: marks?.of("workspace_mounts", target),
           });
         }),
+        "workspace_mounts",
       ),
     );
   }
@@ -461,6 +465,7 @@ function summarize(
             mark: marks?.of("workspace_repos", ref ? `${repo}@${ref}` : repo),
           });
         }),
+        "workspace_repos",
       ),
     );
   }
@@ -484,9 +489,9 @@ function summarize(
   const maxFile = asNumber(push?.max_file_size_mib);
   const holdFor = asNumber(push?.hold_seconds);
   const inspect = asNumber(push?.max_inspect_pack_mib);
-  if (maxFile) tools.push(row(SUMMARY.pushMaxFile, [text(SUMMARY.mibValue(maxFile))]));
-  if (holdFor) tools.push(row(SUMMARY.pushHoldFor, [text(SUMMARY.secondsValue(holdFor))]));
-  if (inspect) tools.push(row(SUMMARY.pushInspectPack, [text(SUMMARY.mibValue(inspect))]));
+  if (maxFile) tools.push(row(SUMMARY.pushMaxFile, [text(SUMMARY.mibValue(maxFile))], "push_rules"));
+  if (holdFor) tools.push(row(SUMMARY.pushHoldFor, [text(SUMMARY.secondsValue(holdFor))], "push_rules"));
+  if (inspect) tools.push(row(SUMMARY.pushInspectPack, [text(SUMMARY.mibValue(inspect))], "push_rules"));
   const anyBranch = take("git_push_any_branch", asBool);
   // Every push refused, or no write access, outranks where a push could go.
   // The server says when pushes cannot be stopped on this install (broker off, no code_write): that outranks both.
@@ -505,6 +510,7 @@ function summarize(
           const name = String(a.name ?? "");
           return mono(POLICY_UI_APPS.value(name, Number(a.port), asString(a.path) ?? "/"), { mark: marks?.of("ui_apps", name) });
         }),
+        "ui_apps",
       ),
     ]);
   }
@@ -515,24 +521,33 @@ function summarize(
   const memory = asNumber(res.memory_mib);
   const pids = asNumber(res.pids_limit);
   const disk = asNumber(res.disk_mib);
-  if (cpu) limits.push(row(SUMMARY.cpu, [text(cpuText(cpu))]));
-  if (memory) limits.push(row(SUMMARY.memory, [text(mibText(memory))]));
-  if (pids) limits.push(row(SUMMARY.processes, [text(String(pids))]));
-  if (disk) limits.push(row(SUMMARY.disk, [text(mibText(disk))]));
+  // The seal records the whole `resources` field; the change list names each size, so a record may too.
+  if (cpu) limits.push(row(SUMMARY.cpu, [text(cpuText(cpu))], "resources", "resources.cpu_millis"));
+  if (memory) limits.push(row(SUMMARY.memory, [text(mibText(memory))], "resources", "resources.memory_mib"));
+  if (pids) limits.push(row(SUMMARY.processes, [text(String(pids))], "resources", "resources.pids_limit"));
+  if (disk) limits.push(row(SUMMARY.disk, [text(mibText(disk))], "resources", "resources.disk_mib"));
   const stop = take("auto_stop_after_sec", asNumber);
-  if (stop && stop > 0) limits.push(row(SUMMARY.idle, [text(D.STOPS_AFTER(Math.max(1, Math.round(stop / 60))))]));
+  if (stop && stop > 0) limits.push(row(SUMMARY.idle, [text(D.STOPS_AFTER(Math.max(1, Math.round(stop / 60))))], "auto_stop_after_sec"));
   add(SUMMARY.limits, limits);
 
   add(
     D.OTHER_SETTINGS,
     Object.keys(raw)
       .filter((k) => !known.has(k))
-      .map((k) => ({ label: k, raw: true, values: [mono(JSON.stringify(raw[k]))] })),
+      .map((k): Row => ({ label: k, raw: true, values: [mono(JSON.stringify(raw[k]))], fields: [k] })),
   );
 
   // Launch-only checks are one titled list, never shown as an enforced result.
   if (pending && pending.length > 0) {
     groups.push({ heading: D.CHECKED_AT_LAUNCH, intro: D.PENDING, rows: [], items: pending.map((k) => PENDING_NAME[k] ?? k) });
+  }
+  // One caption per field whose last layer has a source phrase, under the group holding the field's last row, after
+  // the group's own meanings, in the order of CAPTION_LABEL (the spec's field order). A field with no row gets none.
+  const order = Object.keys(CAPTION_LABEL);
+  const rank = (f: string) => (order.includes(f) ? order.indexOf(f) : order.length);
+  for (const [field, source] of [...(notes?.sources ?? [])].sort((x, y) => rank(x[0]) - rank(y[0]))) {
+    const group = groups.find((g) => g.heading === drives.get(field));
+    if (group) group.meanings = [...(group.meanings ?? []), { text: SUMMARY.changedBy(CAPTION_LABEL[field] ?? field, source) }];
   }
   return groups;
 }

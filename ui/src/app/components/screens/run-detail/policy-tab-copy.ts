@@ -9,6 +9,10 @@
 // instead of drifting. S-36, S-39, S-42 (labels), S-43, S-44 (idle value) and
 // S-46 are REUSED from the console's existing sources and are not repeated here.
 import type { RunPolicyCause } from "../../../lib/types";
+import { POLICY_DOCUMENT as D } from "../../wardyn/copy/policy-document";
+import { PUSH } from "../../wardyn/copy/push";
+import { RUN_COMPUTER_FOLDER } from "../../wardyn/copy/runners";
+import { POLICY_UI_APPS } from "../../wardyn/copy/ui-apps";
 
 export const POLICY_TAB = {
   // S-1
@@ -224,6 +228,12 @@ export const SUMMARY = {
   pushHoldFor: "Hold waits",
   pushInspectPack: "Largest push inspected",
   anyBranch: "Any branch",
+  // Captions under a group: what changed a setting, said once per setting (the source is recorded per setting, not per value).
+  changedBy: (label: string, source: string) => `${label}: changed by ${source}.`,
+  allowAllEgress: "Allow-all egress",
+  holdTime: "Hold time for any other host",
+  resources: "Resources",
+  githubAccess: "GitHub access",
   ownBranch: "Only this run's own branch",
   // S-44
   cpu: "CPU",
@@ -245,6 +255,47 @@ export const SUMMARY = {
   // S-47
   none: "None",
 } as const;
+
+// The label a caption under a Summary group gives each field whose source it names ("<label>: changed by <source>."):
+// every top-level field of types.RunPolicySpec, in the Go struct's order (the order captions stack in), plus the nested
+// resources keys the change list uses. A caption names a whole field, so the labels differ field by field: one a row
+// label already names reuses it, a field that has no row of its own of that name has its own word, and a field the
+// Summary shows only under "Other settings" keeps its raw key, as that section does. Pinned against the Go struct by
+// policy-summary.captions.test.tsx.
+export const CAPTION_LABEL: Record<string, string> = {
+  allowed_domains: SUMMARY.allowedHosts,
+  denied_domains: SUMMARY.blockedHosts,
+  allow_all_egress: SUMMARY.allowAllEgress,
+  refuse_ip_literals: IP_LITERALS.label,
+  first_use_approval: SUMMARY.otherHost,
+  first_use_hold_seconds: SUMMARY.holdTime,
+  max_holds: D.HOLDS_AT_ONCE,
+  allowed_methods: SUMMARY.requestTypes,
+  host_rules: HOST_RULES.label,
+  min_confinement_class: SUMMARY.minimum,
+  eligible_grants: SUMMARY.credentials,
+  auto_stop_after_sec: SUMMARY.idle,
+  workspace_mounts: SUMMARY.folders,
+  workspace_repos: SUMMARY.repos,
+  llm_inspection: SUMMARY.traffic,
+  ui_apps: POLICY_UI_APPS.label,
+  resources: SUMMARY.resources,
+  "resources.cpu_millis": SUMMARY.cpu,
+  "resources.memory_mib": SUMMARY.memory,
+  "resources.pids_limit": SUMMARY.processes,
+  "resources.disk_mib": SUMMARY.disk,
+  tool_rules: SUMMARY.toolRules,
+  git_push_any_branch: SUMMARY.anyBranch,
+  push_rules: PUSH.RAIL_TITLE,
+  azure_devops_capabilities: SUMMARY.ado,
+  github_capabilities: SUMMARY.githubAccess,
+  harness_inner_walls: "harness_inner_walls",
+  desktop: "desktop",
+  outage: "outage",
+  recording: "recording",
+  data_out: "data_out",
+  local_folders: RUN_COMPUTER_FOLDER.TITLE,
+};
 
 // S-48
 export const IDENTITY_POLICY_VIEW = "View";

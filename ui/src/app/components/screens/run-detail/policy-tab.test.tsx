@@ -804,7 +804,7 @@ describe("PolicyTab: a wall preset's changes sit under their own heading", () =>
   });
 });
 
-describe("PolicyTab: P-63 chips, P-62b and the group label", () => {
+describe("PolicyTab: P-63, P-62b and the group label", () => {
   const withPreset = (wall_preset: RunDetail["wall_preset"]) => ({ ...RUN, wall_preset }) as RunDetail;
   const sealed = { id: "sealed", name: "Sealed", scope: "builtin" as const, version: 1 };
   const policy = (over: Partial<RunPolicyView> = {}) =>
@@ -814,52 +814,6 @@ describe("PolicyTab: P-63 chips, P-62b and the group label", () => {
       wall_preset: { ...sealed, narrowed: ["allowed_domains", "push_rules"] },
       ...over,
     });
-
-  it("puts Wall preset: {name} on the rows the preset decided", async () => {
-    show(policy(), { run: withPreset(sealed) });
-    await ready();
-    const chips = screen.getAllByText("Wall preset: Sealed").filter((e) => e.closest("[data-testid=policy-summary]"));
-    expect(chips).toHaveLength(2);
-  });
-
-  it("puts Agent rules: {harness} on the rows an agent's rules decided, one chip per agent", async () => {
-    const rules = policy({
-      provenance: { allowed_domains: { layer: "agent_rules", name: "claude-code" }, push_rules: { layer: "agent_rules", name: "codex-cli" }, first_use_approval: { layer: "deployment" } },
-      wall_preset: undefined,
-    });
-    show(rules);
-    await ready();
-    const inSummary = (label: string) => screen.getAllByText(label).filter((e) => e.closest("[data-testid=policy-summary]"));
-    expect(inSummary("Agent rules: claude-code")).toHaveLength(1);
-    expect(inSummary("Agent rules: codex-cli")).toHaveLength(1);
-  });
-
-  it("names the agent by its display name when the shell's setup status has it", async () => {
-    shell.harnesses = [{ id: "claude-code", display: "Claude Code" }];
-    try {
-      show(policy({ provenance: { allowed_domains: { layer: "agent_rules", name: "claude-code" } }, wall_preset: undefined }));
-      await ready();
-      expect(screen.getAllByText("Agent rules: Claude Code").some((e) => e.closest("[data-testid=policy-summary]"))).toBe(true);
-    } finally {
-      shell.harnesses = null;
-    }
-  });
-
-  it("keeps the wall preset's chip beside an agent's on a row both decided", async () => {
-    const both = policy({ provenance: { allowed_domains: { layer: "wall_preset" }, push_rules: { layer: "agent_rules", name: "claude-code" } } });
-    show(both, { run: withPreset(sealed) });
-    await ready();
-    const inSummary = (label: string) => screen.getAllByText(label).filter((e) => e.closest("[data-testid=policy-summary]"));
-    expect(inSummary("Wall preset: Sealed").length).toBeGreaterThan(0);
-    expect(inSummary("Agent rules: claude-code").length).toBeGreaterThan(0);
-  });
-
-  it("draws no chip for a personal preset a non-owner reads, which carries its scope alone", async () => {
-    show(policy({ wall_preset: { scope: "person" } }), { run: withPreset({ scope: "person" }) });
-    await ready();
-    expect(screen.queryByText(/^Wall preset: /, { selector: "[data-testid=policy-summary] *" })).toBeNull();
-  });
-
   it("reads Pushes can't be stopped on this install from the policy view's pushes_unstoppable", async () => {
     show(policy({ pushes_unstoppable: true, spec: { allowed_domains: ["a.example.com"], git_push_any_branch: false, github_capabilities: ["code_read"] } as never }), { run: withPreset(sealed) });
     await ready();
