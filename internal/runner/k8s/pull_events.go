@@ -83,24 +83,25 @@ func containerCreating(pod *corev1.Pod, container string) bool {
 }
 
 // pullingFromEvents decides "pulling" from a pod's Events, and says so only when
-// the kubelet has reported Pulling for THIS pod's container, or for an init
-// container of the same image, and has reported nothing else for either since.
-// Any later kubelet event on one (Pulled, Failed, BackOff, Created, Started…)
-// means the pull is over, so the answer is "".
+// the kubelet's latest Event for THIS pod's container, or for an init container
+// of the same image, is Pulling. Any later kubelet event on one of them (Pulled,
+// Failed, BackOff, Created, Started…) means the pull is over, so the answer is "".
 //
 // Events are written by anything holding `events: create` in the namespace, so
 // nothing an Event says reaches the reader: the image ref comes from the pod's
 // own spec, and the Event only chooses between two strings Wardyn wrote. An
 // Event for a same-named earlier pod (a different UID) is not this pod's.
 //
-// The list is assumed time-ordered — the apiserver's default List order for
-// Events is creation/key order, and the kubelet writes Pulling before any
-// later reason for the same container — so the last matching reason seen here
-// wins. If that ever went the other way, the failure direction is safe: a
-// pull reported out of order would either drop back to "" one tick early (the
-// pod's own status still says ContainerCreating, so the step just re-lights
-// on the next read) or, at worst, fail to light "Pulling" at all — never
-// claim a pull that already finished.
+// The list order is not trusted. All matching Events, from the agent container
+// and from every init container of the same image, are reduced to the one that
+// occurred last, and the answer is "pulling" only when that Event is a Pulling.
+// So an init container's earlier Pulled or Started cannot mask the agent
+// container's later Pulling, and an earlier Pulling cannot outlast a later
+// Event. Its time is the newest it carries (see eventTime). When two
+// Events carry the same time (most are whole seconds), the non-Pulling one wins:
+// the answer drops to "" rather than claim a pull that may already be over. An
+// Event with no time at all counts as older than any Event with one; Events
+// with none are ordered by their place in the list, the later one winning.
 func pullingFromEvents(pod *corev1.Pod, container string, evs []corev1.Event) string {
 	image := ""
 	for _, c := range pod.Spec.Containers {
@@ -120,8 +121,9 @@ func pullingFromEvents(pod *corev1.Pod, container string, evs []corev1.Event) st
 			fieldPaths = append(fieldPaths, "spec.initContainers{"+c.Name+"}")
 		}
 	}
-	pulling := false
-	for _, e := range evs {
+	var last pullEvent
+	seen := false
+	for i, e := range evs {
 		o := e.InvolvedObject
 		if o.Kind != "Pod" || o.Name != pod.Name || o.UID != pod.UID || !slices.Contains(fieldPaths, o.FieldPath) {
 			continue
@@ -129,13 +131,55 @@ func pullingFromEvents(pod *corev1.Pod, container string, evs []corev1.Event) st
 		if e.Source.Component != "kubelet" && e.ReportingController != "kubelet" {
 			continue
 		}
-		if e.Reason != "Pulling" {
-			return ""
+		pe := pullEvent{at: eventTime(e), idx: i, pulling: e.Reason == "Pulling"}
+		if !seen || pe.supersedes(last) {
+			last, seen = pe, true
 		}
-		pulling = true
 	}
-	if !pulling {
+	if !seen || !last.pulling {
 		return ""
 	}
 	return "image: Pulling: " + image
+}
+
+// pullEvent is what pullingFromEvents keeps of one kubelet Event.
+type pullEvent struct {
+	at      time.Time
+	idx     int // place in the list; orders only Events that carry no time
+	pulling bool
+}
+
+// supersedes reports whether e occurred after o. An Event with no time is older
+// than any with one; two with none go by list position; on equal times the
+// non-Pulling Event wins, never Pulling.
+func (e pullEvent) supersedes(o pullEvent) bool {
+	switch {
+	case e.at.IsZero() && o.at.IsZero():
+		return e.idx > o.idx
+	case e.at.IsZero():
+		return false
+	case o.at.IsZero():
+		return true
+	case e.at.Equal(o.at):
+		return !e.pulling && o.pulling
+	default:
+		return e.at.After(o.at)
+	}
+}
+
+// eventTime is when an Event last occurred: series.lastObservedTime for an
+// events.k8s.io series, else lastTimestamp (the core/v1 writers bump it on every
+// repeat), else eventTime (the first occurrence), else firstTimestamp. Zero if
+// the Event has none.
+func eventTime(e corev1.Event) time.Time {
+	switch {
+	case e.Series != nil && !e.Series.LastObservedTime.IsZero():
+		return e.Series.LastObservedTime.Time
+	case !e.LastTimestamp.IsZero():
+		return e.LastTimestamp.Time
+	case !e.EventTime.IsZero():
+		return e.EventTime.Time
+	default:
+		return e.FirstTimestamp.Time
+	}
 }
