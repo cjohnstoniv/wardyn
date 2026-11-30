@@ -361,7 +361,7 @@ helm install wardyn oci://ghcr.io/cjohnstoniv/charts/wardyn --version "$WARDYN_V
 - `k8s.enabled`: turns on the wiring below.
   - Renders two `ValidatingAdmissionPolicy` objects with bindings, `<release>-wardyn-keep-service` and `-keep-endpoints`, for the runs namespace. They hold wardynd's creates, updates and deletes to a run's own ClusterIP Service, named for the run, with no selector and no external IPs, and to EndpointSlices labelled for such a Service.
     - They need Kubernetes 1.30+ serving `admissionregistration.k8s.io/v1` and fail closed; the chart refuses to render otherwise. They select wardynd's ServiceAccount only.
-    - They render only with `k8s.runService.enabled` and `k8s.admissionPolicies.create`, below.
+    - They render only with `k8s.admissionPolicies.create` and either `k8s.runService.enabled` or `k8s.mcpOwnSandbox.enabled`, below.
   - **Requires `serviceAccount.automount=true`** — the chart refuses to render otherwise (the substrate drives the API server directly via client-go, which needs the pod's own projected ServiceAccount token;
     - `automount=false` is the chart's own default, since a non-k8s wardynd calls no API server at all).
   - The substrate advertises only `[CC1]` until a RuntimeClass is pinned,
@@ -374,15 +374,19 @@ helm install wardyn oci://ghcr.io/cjohnstoniv/charts/wardyn --version "$WARDYN_V
     - you are then responsible for granting `serviceAccount.name` the exact verbs documented below.
 - `k8s.runService.enabled`: give each run its own Service and EndpointSlice (`WARDYN_K8S_RUN_SERVICE`).
   - Default `true`: the agent pod starts beside its proxy and reaches it at the Service's address.
-  - Set `false` to start the agent pod once its proxy pod is Ready, reaching that pod's IP, as in 0.11.0-rc.3. The runner Role then has no `services` or `endpointslices` rule and the chart renders no run Service admission policy, so an install with `k8s.rbac.create=false` whose GitOps project may not create cluster-scoped objects needs neither. `watch` on `pods` stays optional.
+  - Set `false` to start the agent pod once its proxy pod is Ready, reaching that pod's IP, as in 0.11.0-rc.3. With `k8s.mcpOwnSandbox.enabled` off too, the Role has no `services` or `endpointslices` rule and the chart renders no run Service admission policy. An install with `k8s.rbac.create=false` that may not create cluster-scoped objects then needs neither. `watch` on `pods` stays optional.
     - With `k8s.agentSandbox.enabled` off too, the chart renders no admission policy of either kind.
     - `k8s.agentSandbox.keep.enabled` needs it on; wardynd refuses to boot otherwise.
     - On an install whose runs already have a Service, end those runs and let their cleanup finish before you turn it off and remove the verbs (CHANGELOG, Before you upgrade).
+- `k8s.mcpOwnSandbox.enabled`: run MCP servers that start from a command, each in a sandbox of its own (`WARDYN_MCP_OWN_SANDBOX`).
+  - Default `false`, as in wardynd. The organisation's Local MCP servers setting must be on too.
+  - Each such server and its proxy get a Service and an EndpointSlice, whatever `k8s.runService.enabled` says. While this is on, the Role keeps its `services` and `endpointslices` rules and the chart renders both run Service policies.
+  - Off, the chart writes no `WARDYN_MCP_OWN_SANDBOX`. An env or extraEnv entry of that name that is on, or uses `valueFrom`, counts as on.
 - `k8s.admissionPolicies.create`: render the two run Service admission policies and their bindings.
   - Unset (the default), it follows `k8s.rbac.create`. Set `false` when a platform team applies equivalent policies itself. Set `true` to render them with `k8s.rbac.create=false`; a 0.11.0-rc.4 install with `k8s.rbac.create=false` sets it before upgrading, or it loses the policies it has.
   - On an existing release, the platform team's policies and bindings take names other than the chart's: the upgrade to `false` deletes the chart's four objects, and an object of the same name with them. The chart's own names suit only a fresh install.
     - Each binding's `policyName` names its own policy, with the chart's namespace selector and wardynd ServiceAccount match. Confirm both bindings enforce `Deny` before that upgrade.
-  - With the Service on and no policies rendered, the install notes name the policies the platform team must apply.
+  - With the run Service or MCP servers in their own sandbox on and no policies rendered, the install notes name the policies the platform team must apply.
 - `k8s.runsNamespace`: namespace every sandbox (Secret/NetworkPolicies/pods) is created in.
   - **Required with `k8s.enabled=true`** — the chart refuses to render an empty value or the release namespace's own name (the Role and every run would land in the CONTROL-PLANE namespace);
     - `k8s.allowRunsInReleaseNamespace=true` is the explicit opt-out for a laptop demo.
@@ -475,7 +479,7 @@ helm install wardyn oci://ghcr.io/cjohnstoniv/charts/wardyn --version "$WARDYN_V
 - `pods/exec` get+create — the exec subresource's websocket transport issues GET, SPDY issues POST, and the driver tries websocket first; `pods/log` get, which streams an exec run's output into its tail for `GET /runs/{id}/output`;
 - secrets create/delete/deletecollection and networkpolicies create/list/delete/deletecollection — deliberately **no** `get`, `list` or `watch` on `secrets`:
 - every one of those returns the object's body, RBAC cannot scope a list by label, and wardynd never reads a Secret back.
-- `services` create/get/delete and `endpointslices` create/get/update/deletecollection: each run's own Service, no list or watch, and only with `k8s.runService.enabled`;
+- `services` create/get/delete and `endpointslices` create/get/update/deletecollection: each run's own Service and each MCP server's own Services, no list or watch, and only with `k8s.runService.enabled` or `k8s.mcpOwnSandbox.enabled`;
 - `list` on `networkpolicies` alone is what the orphan sweep needs to reach a run whose pods are both gone, and it is asked for best-effort — a Role without it degrades the sweep rather than killing it;
 - `events` list only, so an image pull reads as "Downloading the image" rather than ContainerCreating — a Role without it keeps the old wording and nothing else changes;
 - `pods` list in the `metrics.k8s.io` group, one namespaced PodMetrics read per sweep tick, so idle auto-stop counts CPU work inside a sandbox —

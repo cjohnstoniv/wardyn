@@ -1166,6 +1166,14 @@ $ is the root here too.
             # (off: the agent starts after its proxy is Ready and pins the proxy pod's IP).
             - name: WARDYN_K8S_RUN_SERVICE
               value: {{ ternary "on" "off" (eq (include "wardyn.runService" .) "true") | quote }}
+            {{- $mcp := .Values.k8s.mcpOwnSandbox | default dict }}
+            {{- if and (include "wardyn.mcpOwnSandbox" .) (kindIs "bool" $mcp.enabled) $mcp.enabled }}
+            # MCP servers that start from a command, each in a sandbox of its own (k8s.mcpOwnSandbox.enabled). Written
+            # only when on, so with the value off an env or extraEnv entry of this name still decides; rbac.yaml grants
+            # the Service verbs either way (wardyn.serviceWrites).
+            - name: WARDYN_MCP_OWN_SANDBOX
+              value: "true"
+            {{- end }}
             {{- if .Values.k8s.readNodes }}
             # The node-size advisory (internal/runner/k8s/fit_nodes.go); rbac.yaml grants the matching nodes list.
             - name: WARDYN_K8S_READ_NODES

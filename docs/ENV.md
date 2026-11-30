@@ -220,7 +220,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_K8S_CONTROL_PLANE_POD_LABELS` | `k=v,k=v` | (unset) | wardynd's pod labels for that peer. The chart sets its selector labels and `app.kubernetes.io/component=control-plane`. Set both or neither. |
 | `WARDYN_K8S_SPIFFE_CSI_DRIVER` | string | (unset) | experimental, for spire (`-tags k8s`, server mode): the CSI driver each proxy pod mounts read-only at `/spiffe-workload-api`. Set with the account below or not at all; `wardyn-runnerd` refuses either. |
 | `WARDYN_K8S_SPIFFE_PROXY_SERVICE_ACCOUNT` | string | (unset) | the service account every proxy pod runs as when the CSI driver is set; the agent pod stays on `default`. Under spire it must equal the `k8s:sa:` selector. |
-| `WARDYN_K8S_RUN_SERVICE` | bool | on | each server run gets its own Service and EndpointSlice, so its agent starts beside its proxy (`-tags k8s`). Off: the agent starts once its proxy is Ready, the Role needs no Service verbs, keep refuses to boot. Chart: `k8s.runService.enabled`. [Details](#wardyn_k8s_run_service) |
+| `WARDYN_K8S_RUN_SERVICE` | bool | on | each server run gets its own Service and EndpointSlice, so its agent starts beside its proxy (`-tags k8s`). Off: the agent starts once its proxy is Ready, keep refuses to boot. Chart: `k8s.runService.enabled`. [Details](#wardyn_k8s_run_service) |
 | `WARDYN_K8S_AGENT_SANDBOX` | bool | off | experimental: the `k8s` substrate makes each run's agent pod through an agent-sandbox `Sandbox` (`-tags k8s`); server mode only, refused under `wardyn-runnerd`. Chart: `k8s.agentSandbox.enabled`. [Details](#wardyn_k8s_agent_sandbox) |
 | `WARDYN_K8S_AGENT_SANDBOX_KEEP` | bool | off | experimental: on the agent-sandbox backend, keeps an ended interactive `claude-code` or `codex-cli` run whose work folder is a kept drive, for revive (`-tags k8s`). Needs `WARDYN_K8S_AGENT_SANDBOX`. Chart: `k8s.agentSandbox.keep.enabled`. [Details](#wardyn_k8s_agent_sandbox_keep) |
 | `WARDYN_K8S_AGENT_SANDBOX_TEMPLATE` | string | empty | experimental: a `SandboxTemplate` in each runs namespace whose `sandbox-template.wardyn.dev/` annotations the agent pod takes; needs `WARDYN_K8S_AGENT_SANDBOX`. Chart: `k8s.agentSandbox.template`. [Details](#wardyn_k8s_agent_sandbox_template) |
@@ -353,7 +353,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_KUBECTL_CLI` | bool | off | Opt in to the kubectl component kind: a registered cluster's namespaces, reached through the proxy. Off, a kubectl row is refused as an unknown `cli.kind`. A garbage value exits 2 at boot. [Details](#wardyn_kubectl_cli) |
 | `WARDYN_COMPONENT_ENV_RESERVE_EDITORS` | bool | off | reserves `EDITOR`, `VISUAL`, `PAGER`, `GIT_EDITOR`, `GIT_PAGER` and `GIT_SEQUENCE_EDITOR`: no component may set them. A stored component that does is refused at its next save or attach |
 | `WARDYN_ALLOW_USER_ENV_SECRET` | bool | (unset) | let MEMBERS hold `env_secret` and `file_secret` grants. Default-unset DROPS a member's `env_secret` or `file_secret` grant even when the operator's ceiling lists the exact pairing (`dropAdminOnlyEnvSecretGrants`, `inline_policy_bounds.go`). [Details](#wardyn_allow_user_env_secret) |
-| `WARDYN_MCP_OWN_SANDBOX` | bool | off | MCP servers that start from a command (`transport: stdio`), each in a sandbox of its own, never the agent's. The organisation's Local MCP servers setting must be on too. [Details](#wardyn_mcp_own_sandbox) |
+| `WARDYN_MCP_OWN_SANDBOX` | bool | off | MCP servers that start from a command (`transport: stdio`), each in a sandbox of its own, never the agent's. The organisation's Local MCP servers setting must be on too. Chart: `k8s.mcpOwnSandbox.enabled`. [Details](#wardyn_mcp_own_sandbox) |
 | `WARDYN_MCP_LOCAL_SERVERS` | bool | (removed) | No longer read. Set, it logs one warning at boot and changes nothing. [Details](#wardyn_mcp_local_servers) |
 | `WARDYN_MACOS_VMS` | bool | off | Lets a run ask for a macOS virtual machine (`machine_kind: macos_vm`) on a registered, company-managed Mac. Off: create refuses the kind with `400` `machine_kind_unknown`. A Mac also needs its own opt-in. [Details](#wardyn_macos_vms) |
 | `WARDYN_SUPPORT_SESSIONS` | bool | off | Lets a super admin ask to help inside a person's running run, and its owner accept for 15, 30 or 60 minutes. Off: a request or accept is refused with `409` `support_disabled`, and open help sessions close. [Details](#wardyn_support_sessions) |
@@ -941,7 +941,8 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 
 - On by default (`-tags k8s`). Server only: a runner makes no Service either way.
 - On, each run on the server's cluster gets its own ClusterIP Service with no selector and an EndpointSlice Wardyn writes. The agent pod is made right after the proxy pod and pins the Service's address. The runs Role needs `create`, `get`, `delete` on `services` and `create`, `get`, `update`, `deletecollection` on `endpointslices.discovery.k8s.io`.
-- Off, as in 0.11.0-rc.3: the agent pod is made once its proxy pod is Ready and pins that pod's IP. No run makes, reads or deletes a Service or EndpointSlice, so the Role needs none of those verbs and no Service or EndpointSlice admission policy is needed. The agent-sandbox backend's pod policies are separate.
+- Off, as in 0.11.0-rc.3: the agent pod is made once its proxy pod is Ready and pins that pod's IP. No run makes, reads or deletes its own Service or EndpointSlice. The agent-sandbox backend's pod policies are separate.
+- With [`WARDYN_MCP_OWN_SANDBOX`](#wardyn_mcp_own_sandbox) on, MCP servers in their own sandbox still get a Service and an EndpointSlice. The Role keeps those verbs and both admission policies stay. With both off, none of them is needed.
 - Turning it off leaves behind the Service and EndpointSlice of any run that still has them. Let those runs end, and their cleanup finish, first. `WARDYN_K8S_AGENT_SANDBOX_KEEP` refuses to boot with it off.
 
 ### `WARDYN_K8S_AGENT_SANDBOX_TEMPLATE`
@@ -1764,6 +1765,8 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - A run is refused with `mcp_own_sandbox_unsupported` on a macOS VM, on a Linux VM, on a person's own runner, or on a runner that cannot start such a sandbox.
 - A run may have at most four such servers (`mcp_sandbox_limit`).
 - On Docker, such a server needs Docker Engine 28.0.0 or later. On an older engine the run fails with `mcp_sandbox_host_reachable`, also with `WARDYN_ALLOW_HOST_REACHABLE_RUN_NETWORK` set.
+- On the server's Kubernetes cluster, such a server and its proxy each get a Service and an EndpointSlice, whatever [`WARDYN_K8S_RUN_SERVICE`](#wardyn_k8s_run_service) says. The runs Role needs the per-run Service's verbs.
+- The chart sets it with `k8s.mcpOwnSandbox.enabled`. With that, or an env entry of this name, on, it keeps those verbs and both Service admission policies.
 - Such a server's hosts are not added to the agent's allowlist.
 - A rebooted run's revive is refused while the switch or the setting is off, and for a run whose server ran inside the agent's sandbox before this release.
 - `GET /setup/status` publishes it as `features.mcp_own_sandbox`, and `features.local_mcp_servers` when the setting is on as well.

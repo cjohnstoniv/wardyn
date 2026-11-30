@@ -257,13 +257,16 @@ rules:
     verbs: ["get"]
 {{- end }}
 {{- end }}
-{{- if include "wardyn.runService" . }}
-  # Each run's Service, with no selector, and the one EndpointSlice Wardyn writes for it: the agent reaches its proxy at
-  # the Service's address, so its pod starts beside the proxy rather than after it. Exactly runAddressAccess
+{{- if include "wardyn.serviceWrites" . }}
+  # Services with no selector, and the one EndpointSlice Wardyn writes for each, in two cases. With
+  # k8s.runService.enabled, each run gets one: the agent reaches its proxy at the Service's address, so its pod starts
+  # beside the proxy rather than after it. With MCP servers in their own sandbox (k8s.mcpOwnSandbox.enabled, or
+  # WARDYN_MCP_OWN_SANDBOX in env or extraEnv), each such server and its proxy get one, whatever the run Service
+  # setting (internal/runner/k8s/mcp_sandbox_objects.go). Exactly runAddressAccess
   # (internal/runner/k8s/agentsandbox_keep.go; R-02c). No list or watch; no other discovery resource. The
-  # <fullname>-keep-service and -keep-endpoints admission policies hold what wardynd writes or deletes to a run's own
-  # ClusterIP Service and its EndpointSlices; with k8s.admissionPolicies.create=false, the platform team's equivalents
-  # under their own names must hold them instead. Only with k8s.runService.enabled.
+  # <fullname>-keep-service and -keep-endpoints admission policies hold what wardynd writes or deletes to its own
+  # ClusterIP Services and their EndpointSlices; with k8s.admissionPolicies.create=false, the platform team's equivalents
+  # under their own names must hold them instead. Only when either case is on (wardyn.serviceWrites).
   - apiGroups: [""]
     resources: ["services"]
     verbs: ["create", "get", "delete"]

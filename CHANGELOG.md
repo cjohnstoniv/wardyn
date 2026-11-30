@@ -36,6 +36,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - A new unit's allowed-hosts section shows the title "Allowed hosts" until the unit has a name, with no trailing separator.
 - On Kubernetes, the "Downloading the image" step now lights while a run's image is pulled for a setup step that runs before the agent: the staging of a delivered secret, or the browser lockdown's image check that this release adds. Before, a run with a delivered secret read "Setting up the container" for the whole download.
 - When an approve is refused because walls block the host, the run page's live approvals strip now keeps Approve off for that request, and Deny on, until you leave the run page, whether the refusal came on the strip or on the run's Approvals tab. Before, Approve stayed on until the list marked the host, for good when the list did not mark it, and again after a switch of tabs. Approvals and a run's Approvals tab now do the same for a refusal by the Wardyn boundary, a unit's restriction or an organisation's rules for an agent, and a run's Approvals tab also for a refusal made on the strip.
+- Helm: with `k8s.runService.enabled=false`, the chart no longer drops the runs Role's `services` and `endpointslices` verbs and the two Service admission policies while MCP servers run in their own sandbox. Each such server and its proxy get a Service and an EndpointSlice whatever the run Service setting, so on the chart's own Role those servers failed. The new value `k8s.mcpOwnSandbox.enabled` (default `false`) sets `WARDYN_MCP_OWN_SANDBOX`; with it on, or with that name on in `env` or `extraEnv`, the chart keeps the verbs and renders both policies.
 
 ### Documentation
 
@@ -60,6 +61,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Corrections to earlier notes
 
 - Correction to the 0.11.0-rc.7 notes on high availability: they said replica clocks must agree to within 30 seconds. The limit is 10 seconds: a peer token expires 20 seconds ahead on the sender's clock, and the receiver refuses one more than 30 seconds ahead on its own.
+
+- Correction to the 0.11.0-rc.5 notes on `k8s.runService.enabled`. With it off, the runs Role still needs the `services` and `endpointslices` verbs, and the two Service admission policies are still needed, while `WARDYN_MCP_OWN_SANDBOX` is on: each MCP server in its own sandbox gets a Service and an EndpointSlice. Only with both off does an install need none of them. The chart now follows both.
 
 ## [0.11.0-rc.7] — 2026-11-29
 

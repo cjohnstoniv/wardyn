@@ -279,8 +279,40 @@ default true; a release whose values predate the key keeps it on).
 {{- end -}}
 
 {{/*
-wardyn.runServicePolicies is "true" when the chart renders the run Service admission policies: k8s.enabled, the run
-Service on, and k8s.admissionPolicies.create, which follows k8s.rbac.create unless set.
+wardyn.mcpOwnSandbox is "true" when MCP servers that start from a command may run, each in a sandbox of its own
+(WARDYN_MCP_OWN_SANDBOX): k8s.mcpOwnSandbox.enabled, default false as in wardynd, or an env or extraEnv entry of that
+name that is on or that the chart cannot read (valueFrom). The last extraEnv entry wins, as in the pod.
+*/}}
+{{- define "wardyn.mcpOwnSandbox" -}}
+{{- $m := .Values.k8s.mcpOwnSandbox | default dict -}}
+{{- if and (hasKey $m "enabled") (not (kindIs "invalid" $m.enabled)) (not (kindIs "bool" $m.enabled)) -}}
+{{- fail (printf "wardyn: k8s.mcpOwnSandbox.enabled must be true or false, got %v (%s). Write it unquoted, and use --set, not --set-string." $m.enabled (kindOf $m.enabled)) -}}
+{{- end -}}
+{{- $name := "WARDYN_MCP_OWN_SANDBOX" -}}
+{{- $v := "" -}}
+{{- $env := .Values.env | default dict -}}
+{{- if hasKey $env $name }}{{ $v = get $env $name | toString }}{{ end -}}
+{{- range .Values.extraEnv | default list -}}
+{{- if eq (.name | default "" | toString) $name -}}
+{{- if .valueFrom }}{{ $v = "<valueFrom>" }}{{ else }}{{ $v = .value | default "" | toString }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- if or (and (kindIs "bool" $m.enabled) $m.enabled) (has ($v | trim | lower) (list "1" "true" "yes" "on" "<valuefrom>")) }}true{{ end -}}
+{{- end -}}
+
+{{/*
+wardyn.serviceWrites is "true" when wardynd writes Services and their EndpointSlices in the runs namespace: each run's
+own Service (wardyn.runService), or the Services of MCP servers in their own sandbox (wardyn.mcpOwnSandbox), which
+wardynd makes whatever the run Service setting. The Role's services and endpointslices rules and the two admission
+policies that hold them follow it.
+*/}}
+{{- define "wardyn.serviceWrites" -}}
+{{- if or (include "wardyn.runService" .) (include "wardyn.mcpOwnSandbox" .) }}true{{ end -}}
+{{- end -}}
+
+{{/*
+wardyn.runServicePolicies is "true" when the chart renders the run Service admission policies: k8s.enabled, Service
+writes on (wardyn.serviceWrites), and k8s.admissionPolicies.create, which follows k8s.rbac.create unless set.
 */}}
 {{- define "wardyn.runServicePolicies" -}}
 {{- $rbac := .Values.k8s.rbac | default dict -}}
@@ -290,5 +322,5 @@ Service on, and k8s.admissionPolicies.create, which follows k8s.rbac.create unle
 {{- fail (printf "wardyn: k8s.admissionPolicies.create must be true or false, got %v (%s). Write it unquoted, and use --set, not --set-string." $ap.create (kindOf $ap.create)) -}}
 {{- end -}}
 {{- if kindIs "bool" $ap.create }}{{ $create = $ap.create }}{{ end -}}
-{{- if and .Values.k8s.enabled (include "wardyn.runService" .) $create }}true{{ end -}}
+{{- if and .Values.k8s.enabled (include "wardyn.serviceWrites" .) $create }}true{{ end -}}
 {{- end -}}
