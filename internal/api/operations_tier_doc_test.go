@@ -325,6 +325,7 @@ var docTierRows = []struct{ route, token string }{
 	{"GET /api/v1/runners/{id}/walls", "`GET /runners/{id}/walls`"},
 	{"PUT /api/v1/runners/{id}/walls", "`PUT /runners/{id}/walls`"},
 	{"DELETE /api/v1/runners/{id}/walls", "`DELETE /runners/{id}/walls`"},
+	{"PUT /api/v1/runners/{id}/labels", "`PUT /runners/{id}/labels`"},
 	{"POST /api/v1/runs/{id}/node-record", "`POST /runs/{id}/node-record`"},
 	{"PUT /api/v1/runners/{id}", "`PUT /runners/{id}`"},
 	{"GET /api/v1/runners", "`GET /runners` and `GET /runners/{id}`"},
