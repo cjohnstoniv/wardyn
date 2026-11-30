@@ -137,6 +137,8 @@ func dpNewFixture(t *testing.T, switchOn bool) *dpFixture {
 
 func (f *dpFixture) put(t *testing.T, drive, body string) *httptest.ResponseRecorder {
 	t.Helper()
+	gaWarm(t, f.srv)
+	body = strings.Replace(body, "{", `{"old_servers_stopped":true,`, 1)
 	return driveCall(t, f.srv.handlePutDrivePlace, http.MethodPut, "/api/v1/drives/"+drive+"/place", body, map[string]string{"id": drive})
 }
 
