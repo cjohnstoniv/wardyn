@@ -454,7 +454,7 @@ func TestKeptDrive_PreflightMatchesCreate(t *testing.T) {
 	}{
 		{"mixed with an unkept drive", kdBody(k.pool, "", kept, plain), driveOrgRunnersOnlyMsg("Plain"), false},
 		{"a membership in another namespace", kdBody(otherNS, "", kept), drivePlacedNamespaceMsg("Kept Claim", kdNS), false},
-		{"a run pinned to another runner", kdBody(mine, `"runner_id":"`+laptop.String()+`"`, kept), drivePlacedNotInPoolMsg("Mine"), false},
+		{"a run pinned to another runner", kdBody(mine, `"placement":"local","runner_id":"`+laptop.String()+`"`, kept), drivePlacedNotInPoolMsg("Mine"), false},
 		{"an unpooled run", runBody(`"drives":[{"drive_id":"` + kept.ID.String() + `"}]`), "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1207,10 +1207,11 @@ func kdPlainDrive(e *placementEnv, name string) types.UserDrive {
 	return d
 }
 
-// kdAllocate allocates d to the person.
+// kdAllocate allocates d to the person, beside the drives already allocated: the replacing writer would take the
+// person's earlier allocation away.
 func kdAllocate(e *placementEnv, d types.UserDrive) {
 	e.t.Helper()
-	if _, err := e.pg.UpsertUserDriveGrant(context.Background(), *grantFixture(d.ID, func(g *types.UserDriveGrant) { g.Subject = e.personP }), false); err != nil {
+	if _, err := e.pg.AddUserDriveGrant(context.Background(), *grantFixture(d.ID, func(g *types.UserDriveGrant) { g.Subject = e.personP }), false); err != nil {
 		e.t.Fatalf("allocate %q: %v", d.Name, err)
 	}
 }

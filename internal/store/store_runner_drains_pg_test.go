@@ -38,7 +38,7 @@ func TestRunnerDrains_RevokeLeavesTheRowInert_PG(t *testing.T) {
 	if got, err := st.RunnerDrains(ctx, []uuid.UUID{id, uuid.New()}); err != nil || len(got) != 1 || !sameDrain(got[id], first) {
 		t.Fatalf("RunnerDrains = %v, %v; want the one drain", got, err)
 	}
-	if _, err := st.RevokeRunner(ctx, id, time.Now(), "alice", "gone"); err != nil {
+	if _, err := st.RevokeRunner(ctx, id, time.Now(), "alice", ""); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := st.RunnerDrains(ctx, []uuid.UUID{id}); err != nil || !sameDrain(got[id], first) {

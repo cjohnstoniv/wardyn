@@ -312,12 +312,11 @@ mkdir -p "${TPL}/scripts/lib" "${TPL}/.github/workflows"
 cp "${ROOT}/scripts/kind-agent-sandbox-qual.sh" "${TPL}/scripts/"
 cp "${ROOT}/scripts/lib/common.sh" "${ROOT}/scripts/lib/kind-qual-stop.sh" "${TPL}/scripts/lib/"
 cp "${ROOT}/.github/workflows/nightly.yml" "${TPL}/.github/workflows/"
-anchor='      - name: Controller log and runs-namespace events (on failure)'
-[[ "$(grep -cxF "${anchor}" "${ROOT}/.github/workflows/ci.yml")" == 1 ]] || fail "ci.yml has not exactly one '${anchor}' step to put the stand-in move step before"
-awk -v a="${anchor}" '$0 == a {
-  print "      - name: The move cases (stand-in for the step the hosted job runs)"
-  print "        run: mkdir -p test/reports/go/conformance-k8s-move && go test -tags k8s -json -timeout 37m -run '"'"'^(TestMoveState_K8sExportImport|TestMoveImport_WritesOnlyBeneathRoots|TestMoveImport_ProxyPolicyDenyAllUntilRevive)$'"'"' ./internal/runner/k8s/ > test/reports/go/conformance-k8s-move/test-output.json" }
-  { print }' "${ROOT}/.github/workflows/ci.yml" >"${TPL}/.github/workflows/ci.yml"
+# The hosted job runs the move cases itself, so the real ci.yml carries the one move step the script reads.
+move_re="go test -tags k8s -json -timeout ([0-9hms]+) -run '\\^\\(TestMoveState_K8sExportImport"
+[[ "$(grep -cE "${move_re}" "${ROOT}/.github/workflows/ci.yml")" == 1 ]] || fail "ci.yml has not exactly one move step"
+want_move="$(grep -oE "${move_re}" "${ROOT}/.github/workflows/ci.yml" | sed -E 's/.*-timeout ([0-9hms]+) .*/\1/')"
+cp "${ROOT}/.github/workflows/ci.yml" "${TPL}/.github/workflows/"
 cat >"${TPL}/scripts/agent-sandbox-class-check.sh" <<'CHK'
 #!/usr/bin/env bash
 if [[ "${1:-}" == --sentinels ]]; then
@@ -385,7 +384,7 @@ pin() { sed -n "s/^$1=//p" "${c}/evidence/pins.txt"; }
 [[ "$(pin calico_url)" == "$(grep -oE 'https://raw\.githubusercontent\.com/projectcalico/calico/v[0-9.]+/manifests/calico\.yaml' <<<"${ci_block}" | head -n1)" ]] || fail "pins: calico: got [$(pin calico_url)]"
 [[ "$(pin runsc_release)" == "$(sed -nE 's/^ +RUNSC_RELEASE: +"([0-9]+)"$/\1/p' "${ROOT}/.github/workflows/nightly.yml" | head -n1)" ]] || fail "pins: runsc release"
 [[ "$(pin runsc_sha512)" == "$(sed -nE 's/^ +RUNSC_SHA512: +([0-9a-f]{128})$/\1/p' "${ROOT}/.github/workflows/nightly.yml" | head -n1)" ]] || fail "pins: runsc sha512"
-[[ "$(pin suite_timeout)" =~ ^[0-9]+m$ && "$(pin move_timeout)" == 37m ]] || fail "pins: timeouts"
+[[ "$(pin suite_timeout)" =~ ^[0-9]+m$ && "$(pin move_timeout)" == "${want_move}" ]] || fail "pins: timeouts"
 passed pins "the pin readers print what ci.yml and nightly.yml hold"
 
 # (a) opt-in unset

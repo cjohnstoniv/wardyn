@@ -845,7 +845,7 @@ func TestGatedRelease_P12ReleaseCountsOnlyConfirmedAndFenced(t *testing.T) {
 		awaits int
 	}{
 		"refused":                   {set: func(g *gateRig) { g.rn.releaseErr = fmt.Errorf("%w: pod gone", runner.ErrGateNotReleased) }, gate: "not_released", inLock: true, sent: 1},
-		"refused, hold lost":        {set: func(g *gateRig) { g.rn.releaseErr = gateHoldLostErr }, gate: "not_held", inLock: true, sent: 1},
+		"refused, hold lost":        {set: func(g *gateRig) { g.rn.releaseErr = errGateHoldLost }, gate: "not_held", inLock: true, sent: 1},
 		"other error":               {set: func(g *gateRig) { g.rn.releaseErr = errors.New("connection reset") }, gate: "unknown", inLock: true, sent: 1},
 		"lock dropped, error":       {set: func(g *gateRig) { g.rn.beforeRelease, g.rn.releaseErr = g.locks.drop, errors.New("connection reset") }, gate: "unknown", sent: 1},
 		"lock dropped, confirmed":   {set: func(g *gateRig) { g.rn.beforeRelease = g.locks.drop }, gate: "released", sent: 1},
@@ -897,8 +897,8 @@ func TestGatedRelease_AbortHintPerReason(t *testing.T) {
 	}
 }
 
-// gateHoldLostErr is the k8s driver's refusal of a release whose held pod no longer showed its hold.
-var gateHoldLostErr = fmt.Errorf("k8s: release gate: %w: %w (spec.nodeName)", runner.ErrGateNotReleased, runner.ErrGateHoldLost)
+// errGateHoldLost is the k8s driver's refusal of a release whose held pod no longer showed its hold.
+var errGateHoldLost = fmt.Errorf("k8s: release gate: %w: %w (spec.nodeName)", runner.ErrGateNotReleased, runner.ErrGateHoldLost)
 
 // A refused release whose pod no longer showed its hold records gate not_held, and the run's hint says the
 // containers may have started before Wardyn checked it. A refusal with the hold intact keeps not_released and
@@ -909,7 +909,7 @@ func TestGatedRelease_HoldLostRecordsNotHeld(t *testing.T) {
 		gate    string
 		started bool
 	}{
-		"hold lost":           {err: gateHoldLostErr, gate: "not_held", started: true},
+		"hold lost":           {err: errGateHoldLost, gate: "not_held", started: true},
 		"hold intact":         {err: fmt.Errorf("k8s: release gate: %w: the held pod is not as it was created (metadata.labels)", runner.ErrGateNotReleased), gate: "not_released"},
 		"hold lost, no class": {err: fmt.Errorf("release: %w", runner.ErrGateHoldLost), gate: "unknown", started: true},
 	} {

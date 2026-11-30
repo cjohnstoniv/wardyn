@@ -6,6 +6,7 @@ package remote
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
@@ -26,7 +27,9 @@ func (s *Substrate) ReleaseGate(ctx context.Context, rel runner.GateRelease) err
 }
 
 // AwaitGatedStart waits on the runner for the released pod's containers and reports where they run.
-// Only the runner's gate_gone answer is runner.ErrGateGone; every other error is returned as it is.
+// Only the runner's gate_gone answer is runner.ErrGateGone; every other error is returned as it is, except that the
+// release's gate_not_released code, which this verb's runner never sends, is read as an internal failure so it can
+// never pass for a release that did not apply.
 func (s *Substrate) AwaitGatedStart(ctx context.Context, rel runner.GateRelease, onWaiting func(detail string)) (*runner.SandboxWhere, error) {
 	if err := s.own(rel.Ref); err != nil {
 		return nil, err
@@ -38,6 +41,10 @@ func (s *Substrate) AwaitGatedStart(ctx context.Context, rel runner.GateRelease,
 			onWaiting(w.Detail)
 		}
 	}))
+	var we *runnerwire.Error
+	if errors.As(err, &we) && we.Code == runnerwire.CodeGateNotReleased {
+		return nil, &runnerwire.Error{Code: runnerwire.CodeInternal, Message: err.Error()}
+	}
 	if err != nil {
 		return nil, err
 	}
