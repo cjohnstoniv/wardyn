@@ -9,16 +9,20 @@ package api
 // makes it available.
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/authz"
 	"github.com/cjohnstoniv/wardyn/internal/placement"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -88,23 +92,89 @@ func kjWantMount(t *testing.T, r *kjRig) {
 	}
 }
 
-// Place, preflight, create and remove, through the routes with the switch turned on through PUT /site-config.
+// kjAnswer is what a create answers: the status, the reason and sentence of a refusal, and where an admitted run went.
+type kjAnswer struct {
+	code      int
+	reason    string
+	msg       string
+	runner    *uuid.UUID
+	placement types.Placement
+}
+
+// ask posts the claim's run request as the person.
+func (r *kjRig) ask() kjAnswer {
+	r.t.Helper()
+	w := r.call(r.person, http.MethodPost, kdCreate, r.body())
+	a := kjAnswer{code: w.Code, reason: wireReason(r.t, w), msg: wireError(r.t, w)}
+	if w.Code == http.StatusCreated {
+		run := decodeJSON[types.AgentRun](r.t, w)
+		a.runner, a.placement = run.RunnerID, run.Placement
+	}
+	return a
+}
+
+// kjSpecOf waits for the create of run id on the deployment's runner and answers its spec. Only that run's own spec
+// counts: another run's create is not it.
+func kjSpecOf(r *kjRig, id uuid.UUID) runner.SandboxSpec {
+	r.t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		r.runner.fakeRunner.mu.Lock()
+		spec := r.runner.fakeRunner.lastSpec
+		r.runner.fakeRunner.mu.Unlock()
+		if spec.RunID == id {
+			return spec
+		}
+	}
+	r.t.Fatalf("the sandbox of run %s was never created", id)
+	return runner.SandboxSpec{}
+}
+
+// kjWantSpecMount fails unless spec mounts the claim on the kept runner in kdNS, in the namespace the sandbox runs in.
+func kjWantSpecMount(t *testing.T, r *kjRig, spec runner.SandboxSpec) {
+	t.Helper()
+	if len(spec.Drives) != 1 || spec.Drives[0].RunnerID == nil || *spec.Drives[0].RunnerID != r.rk || spec.Drives[0].Namespace != kdNS || spec.Namespace != kdNS {
+		t.Errorf("run %s mounts %+v in namespace %q, want the claim on the kept runner %s in %s", spec.RunID, spec.Drives, spec.Namespace, r.rk, kdNS)
+	}
+}
+
+// Place, preflight, create and remove, through the routes with the switch turned on through PUT /site-config. The
+// answer to the same request with no place is taken first, and the answer after the DELETE must be exactly it.
 func TestKeptDrive_PlaceThenRun(t *testing.T) {
 	r := kjNewRig(t, 0)
 	r.switchTo(true)
-	r.mustPut()
+	if members, err := r.pg.ListRunnerPoolMembers(context.Background(), r.cluster.ID); err != nil || len(members) != 1 {
+		t.Fatalf("the pool has %d member(s) (%v), want the one runner", len(members), err)
+	}
+	creates := r.runner.creates()
+	base := r.ask()
+	if base.code >= http.StatusInternalServerError {
+		t.Fatalf("the unplaced baseline answered %d %s %q, want a settled answer", base.code, base.reason, base.msg)
+	}
+	if base.runner != nil && *base.runner == r.rk {
+		t.Fatalf("the unplaced baseline went to the kept runner %s, want a drive with no place to be the base's", r.rk)
+	}
+	afterBase := r.runner.creates()
+	if base.code != http.StatusCreated && afterBase != creates {
+		t.Fatalf("the refused baseline reached a runner: %d create(s), want %d", afterBase, creates)
+	}
 
-	if w := r.call(r.person, http.MethodPost, kdPreview, r.body()); w.Code != http.StatusOK {
+	r.mustPut()
+	w := r.call(r.person, http.MethodPost, kdPreview, r.body())
+	if w.Code != http.StatusOK {
 		t.Fatalf("preflight = %d %s, want it green", w.Code, w.Body)
+	}
+	pre := decodeJSON[preflightResponse](t, w)
+	if pre.RunnerPool == nil || pre.RunnerPool.ID != r.cluster.ID {
+		t.Errorf("preflight resolved pool %+v, want %s", pre.RunnerPool, r.cluster.ID)
+	}
+	if len(pre.Attachments) != 1 || pre.Attachments[0].Kind != "drive" || pre.Attachments[0].DriveID != r.drive.ID.String() {
+		t.Errorf("preflight attachments %+v, want the one drive %s", pre.Attachments, r.drive.ID)
 	}
 	run, code, refused := r.launchStored(r.body())
 	if code != http.StatusCreated || run.RunnerID == nil || *run.RunnerID != r.rk || run.Placement != types.PlacementLocal {
 		t.Fatalf("create = %d %s, run on %v (%s), want the kept runner %s", code, refused, run.RunnerID, run.Placement, r.rk)
 	}
-	spec := r.dispatchedSpec(run.ID)
-	if len(spec.Drives) != 1 || spec.Drives[0].RunnerID == nil || *spec.Drives[0].RunnerID != r.rk || spec.Drives[0].Namespace != kdNS || spec.Namespace != kdNS {
-		t.Errorf("dispatched drives %+v in namespace %q, want the claim on the kept runner in %s", spec.Drives, spec.Namespace, kdNS)
-	}
+	kjWantSpecMount(t, r, kjSpecOf(r, run.ID))
 	if remote := kdRemoteCreates(r.placementEnv); remote != 0 {
 		t.Errorf("the remote executor was asked to create %d time(s), want never", remote)
 	}
@@ -112,16 +182,12 @@ func TestKeptDrive_PlaceThenRun(t *testing.T) {
 	if w := r.del(); w.Code != http.StatusNoContent {
 		t.Fatalf("DELETE place = %d %s, want 204", w.Code, w.Body)
 	}
-	creates := r.runner.creates()
-	again, code, msg := r.launchStored(r.body())
-	if code == http.StatusCreated && again.RunnerID != nil && *again.RunnerID == r.rk {
-		t.Errorf("a create with the place removed went to the kept runner again, want the base's answer")
+	before := r.runner.creates()
+	if after := r.ask(); !reflect.DeepEqual(after, base) {
+		t.Errorf("after DELETE the request answers %+v, want the unplaced baseline %+v", after, base)
 	}
-	if strings.Contains(msg, "kept on an organisation runner") {
-		t.Errorf("a create with the place removed answered %d %q, want the base's answer for a drive with no place", code, msg)
-	}
-	if code != http.StatusCreated && r.runner.creates() != creates {
-		t.Errorf("the refused create reached a runner: %d create(s), want %d", r.runner.creates(), creates)
+	if base.code != http.StatusCreated && r.runner.creates() != before {
+		t.Errorf("the refused create reached a runner: %d create(s), want %d", r.runner.creates(), before)
 	}
 }
 
@@ -161,7 +227,7 @@ func TestKeptDrive_SwitchOffHoldsThePlace(t *testing.T) {
 
 // A drained runner takes nothing, so a kept drive on it mounts nowhere until it is undrained: a create and a preflight
 // answer runner_draining and reach no runner, a run queued before the drain waits and starts nowhere else, and after
-// the undrain the kept runner takes the next create.
+// the undrain the queued run, then the next create, go to the kept runner.
 func TestKeptDrive_DrainedRunnerTakesNothing(t *testing.T) {
 	r := kjNewRig(t, 2)
 	r.switchTo(true)
@@ -174,11 +240,12 @@ func TestKeptDrive_DrainedRunnerTakesNothing(t *testing.T) {
 		t.Fatalf("a launch into a full pool = %d %s, want it queued", w.Code, w.Body)
 	}
 
+	// Every create is counted from here, so the drain, the freed places and the sweep are all inside the count.
+	creates := r.runner.creates()
 	r.drainRunnerAs(nil, r.rk, "node pool upgrade")
 	r.free(o1)
 	r.free(o2)
 	r.sweep()
-	creates := r.runner.creates()
 
 	want := placement.ReasonRunnerDraining
 	for _, door := range []string{kdCreate, kdPreview} {
@@ -188,13 +255,16 @@ func TestKeptDrive_DrainedRunnerTakesNothing(t *testing.T) {
 		}
 	}
 	if n := r.runner.creates(); n != creates {
-		t.Errorf("the drained runner's refusals reached a runner: %d create(s), want %d", n, creates)
+		t.Errorf("%d create(s) on a runner since before the drain, want %d: the drained runner's refusals, the freed places and the sweep reach none", n, creates)
 	}
 	if remote := kdRemoteCreates(r.placementEnv); remote != 0 {
 		t.Errorf("a remote executor was asked to create %d time(s), want never", remote)
 	}
 	if got := r.run(queued.ID); got.State != types.RunQueued || r.queueRows(queued.ID) != 1 {
 		t.Errorf("the run queued before the drain is %s with %d queue row(s) after a sweep, want it waiting", got.State, r.queueRows(queued.ID))
+	}
+	if n := r.runner.creates(); n != creates {
+		t.Errorf("%d create(s) on a runner after the queued-state check, want %d", n, creates)
 	}
 	if n := r.count(`SELECT count(*) FROM agent_runs WHERE created_by = $1`, r.personP); n != 1 {
 		t.Errorf("%d run(s) of the person, want only the queued one", n)
@@ -204,13 +274,15 @@ func TestKeptDrive_DrainedRunnerTakesNothing(t *testing.T) {
 		t.Fatalf("undrain = %d %s, want 200", w.Code, w.Body)
 	}
 	r.sweep()
+	// The queued run's own sandbox, before any next run exists.
 	if got := r.waitStarted(queued.ID); got.RunnerID == nil || *got.RunnerID != r.rk {
 		t.Errorf("the queued run started on %v after the undrain, want the kept runner %s", got.RunnerID, r.rk)
 	}
+	kjWantSpecMount(t, r, kjSpecOf(r, queued.ID))
+
 	next, code, refused := r.launchStored(r.body())
 	if code != http.StatusCreated || next.RunnerID == nil || *next.RunnerID != r.rk {
 		t.Fatalf("create after the undrain = %d %s, run on %v, want the kept runner %s", code, refused, next.RunnerID, r.rk)
 	}
-	r.eventually("both runs to be created on the kept runner", func() bool { return r.runner.creates() >= creates+2 })
-	kjWantMount(t, r)
+	kjWantSpecMount(t, r, kjSpecOf(r, next.ID))
 }
