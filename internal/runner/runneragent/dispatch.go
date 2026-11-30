@@ -127,8 +127,10 @@ func (d *Dispatcher) Call(ctx context.Context, peer *runnerwire.Peer, id uint32,
 		return nil, runner.ErrRunnerOffline
 	}
 	switch method {
-	case runnerwire.MethodCreateSandbox, runnerwire.MethodCreateVM:
+	case runnerwire.MethodCreateSandbox, runnerwire.MethodCreateVM, runnerwire.MethodCreateGated:
 		return d.create(ctx, peer, id, method, args)
+	case runnerwire.MethodReleaseGate, runnerwire.MethodAwaitGatedStart:
+		return d.gate(ctx, peer, id, method, args)
 	case runnerwire.MethodExecutionResult:
 		return d.executionResult(ctx, args)
 	case runnerwire.MethodAttach, runnerwire.MethodDialDesktop, runnerwire.MethodExecStream, runnerwire.MethodResize, runnerwire.MethodExecWait, runnerwire.MethodRecoverOutput, runnerwire.MethodOutputAck, runnerwire.MethodExecClose,
@@ -293,6 +295,9 @@ func (d *Dispatcher) create(ctx context.Context, peer *runnerwire.Peer, id uint3
 		return nil, runnerwire.Refuse("this runner does not offer macOS VM sandboxes")
 	case kind == types.MachineWindowsVM && !d.cfg.WindowsVM:
 		return nil, runnerwire.Refuse("this runner does not offer Windows VM sandboxes")
+	}
+	if err := d.refuseGatedCreate(ctx, method, a.Spec); err != nil {
+		return nil, err
 	}
 	if err := d.cfg.BeforeCreate(ctx, a.Spec); err != nil {
 		return nil, err
