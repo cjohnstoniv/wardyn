@@ -547,3 +547,81 @@ func TestReadFileStopsReadingAnOversizedAnswer(t *testing.T) {
 		t.Fatalf("the server wrote %d of %d bytes (write failed: %v); want the read stopped early", written.Load(), total, writeFailed.Load())
 	}
 }
+
+// capServer is a stand-in api.github.com whose answer to step (the installation lookup, the token request or the
+// repository read) answer writes; every other call gets a small ordinary answer.
+func capServer(t *testing.T, step string, answer func(w http.ResponseWriter)) *githubMinter {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method != http.MethodDelete && strings.HasSuffix(r.URL.Path, step):
+			if step == "/access_tokens" {
+				w.WriteHeader(http.StatusCreated)
+			}
+			answer(w)
+		case r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/installation/token"):
+			w.WriteHeader(http.StatusNoContent)
+		case strings.HasSuffix(r.URL.Path, "/installation"):
+			_, _ = w.Write([]byte(`{"id": 42}`))
+		case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"token":"ghs_cap","expires_at":"` + testutil.FutureRFC3339(24) + `"}`))
+		case strings.HasSuffix(r.URL.Path, "/repos/acme/widgets"):
+			_, _ = w.Write([]byte(`{"name":"widgets","default_branch":"trunk"}`))
+		case strings.Contains(r.URL.Path, "/contents/"):
+			_, _ = w.Write([]byte(`{"type":"file","name":"egress.txt","path":"lists/egress.txt","size":10,"encoding":"base64","content":"YS5leGFtcGxlCg=="}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return newMinterAgainst(t, srv.URL+"/")
+}
+
+// Every answer the App client and the token client read is capped at githubMaxAnswerBytes, not only the contents
+// answer: a server streaming far more on the installation lookup, the token request or the repository read fails
+// the read, and its writes fail long before it has sent it all. An answer of exactly the cap is still read.
+func TestGitHubAnswersAreCapped(t *testing.T) {
+	head := `{"id":42,"name":"widgets","default_branch":"trunk","token":"ghs_cap","expires_at":"` + testutil.FutureRFC3339(24) + `","pad":"`
+	for _, step := range []string{"/installation", "/access_tokens", "/repos/acme/widgets"} {
+		t.Run(step+" oversized", func(t *testing.T) {
+			const total = 8 * githubMaxAnswerBytes
+			var written atomic.Int64
+			var writeFailed atomic.Bool
+			done := make(chan struct{})
+			m := capServer(t, step, func(w http.ResponseWriter) {
+				defer close(done)
+				_, _ = w.Write([]byte(head))
+				chunk := []byte(strings.Repeat("A", 32<<10))
+				for written.Load() < total {
+					if _, err := w.Write(chunk); err != nil {
+						writeFailed.Store(true)
+						return
+					}
+					written.Add(int64(len(chunk)))
+				}
+				_, _ = w.Write([]byte(`"}`))
+			})
+			got, err := m.ReadFile(context.Background(), "acme/widgets", "", "lists/egress.txt", 50)
+			if !errors.Is(err, errGitHubAnswerTooLarge) || got.Text != "" {
+				t.Fatalf("an oversized %s answer = %+v, %v; want errGitHubAnswerTooLarge and no text", step, got, err)
+			}
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the server was still writing 10s after the read ended")
+			}
+			if !writeFailed.Load() || written.Load() >= total/2 {
+				t.Fatalf("the server wrote %d of %d bytes (write failed: %v); want the read stopped early", written.Load(), total, writeFailed.Load())
+			}
+		})
+		t.Run(step+" at the cap", func(t *testing.T) {
+			body := head + strings.Repeat("A", githubMaxAnswerBytes-len(head)-len(`"}`)) + `"}`
+			m := capServer(t, step, func(w http.ResponseWriter) { _, _ = w.Write([]byte(body)) })
+			got, err := m.ReadFile(context.Background(), "acme/widgets", "", "lists/egress.txt", 50)
+			if err != nil || got.Text != "a.example\n" {
+				t.Fatalf("a %s answer of exactly %d bytes = %+v, %v; want the file", step, len(body), got, err)
+			}
+		})
+	}
+}

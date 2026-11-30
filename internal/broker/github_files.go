@@ -116,7 +116,8 @@ func (m *githubMinter) ReadRootFiles(ctx context.Context, repo string, names []s
 // with TooLarge and no text, and so does an answer longer than such a file's could be, read no further.
 //
 // It mints its own token as ReadRootFiles does: one repository, contents:read and nothing else, handed back
-// once the read is done. The token never leaves this function, and its client follows no redirect.
+// once the read is done. The token never leaves this function, and its client follows a redirect only within the
+// scheme and host of the API (sameHostRedirect).
 //
 // githubReadFileTimeout, or ctx's deadline when that is sooner, bounds the whole call, the hand-back included.
 // The mint and the reads end a fifth of the way short of that bound, and the hand-back has the rest, so it is

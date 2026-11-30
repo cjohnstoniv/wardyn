@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -78,14 +79,22 @@ type httpsProxyFixture struct {
 	mu      sync.Mutex
 	targets []string
 	snis    []string
+	// proxyAuth is each CONNECT's Proxy-Authorization; originAuth is each origin request's.
+	proxyAuth  []string
+	originAuth []string
 }
 
-func newHTTPSProxyFixture(t *testing.T, originName string) *httpsProxyFixture {
+// newHTTPSProxyFixture is an https proxy whose certificate names proxyCertName, reached as localhost with
+// userinfo (empty, or "user:password@") in its URL, in front of an origin whose certificate names originName.
+func newHTTPSProxyFixture(t *testing.T, originName, proxyCertName, userinfo string) *httpsProxyFixture {
 	t.Helper()
 	ca := newTestCA(t)
 	f := &httpsProxyFixture{}
 	originCert := ca.leaf(t, originName)
-	origin := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	origin := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.originAuth = append(f.originAuth, r.Header.Get("Proxy-Authorization"))
+		f.mu.Unlock()
 		_, _ = io.WriteString(w, "a.example\n")
 	}))
 	origin.TLS = &tls.Config{
@@ -107,6 +116,7 @@ func newHTTPSProxyFixture(t *testing.T, originName string) *httpsProxyFixture {
 		}
 		f.mu.Lock()
 		f.targets = append(f.targets, r.Host)
+		f.proxyAuth = append(f.proxyAuth, r.Header.Get("Proxy-Authorization"))
 		f.mu.Unlock()
 		up, err := net.Dial("tcp", origin.Listener.Addr().String())
 		if err != nil {
@@ -124,12 +134,12 @@ func newHTTPSProxyFixture(t *testing.T, originName string) *httpsProxyFixture {
 		_, _ = io.Copy(conn, up)
 		_ = conn.Close()
 	}))
-	proxy.TLS = &tls.Config{Certificates: []tls.Certificate{ca.leaf(t, "localhost")}}
+	proxy.TLS = &tls.Config{Certificates: []tls.Certificate{ca.leaf(t, proxyCertName)}}
 	proxy.StartTLS()
 	t.Cleanup(proxy.Close)
 
 	_, port, _ := net.SplitHostPort(proxy.Listener.Addr().String())
-	pu, _ := url.Parse("https://localhost:" + port)
+	pu, _ := url.Parse("https://" + userinfo + "localhost:" + port)
 	f.opts = FetchOptions{
 		Base: &http.Transport{Proxy: http.ProxyURL(pu), TLSClientConfig: &tls.Config{RootCAs: ca.pool}},
 		lookup: func(context.Context, string) ([]net.IP, error) {
@@ -152,7 +162,7 @@ func (f *httpsProxyFixture) seen() (targets, snis []string) {
 // (c2c) Through an https proxy, the proxy's handshake is verified against the proxy's own name and the
 // origin's against the list name, sent as SNI, while the CONNECT still names the checked address.
 func TestGuardedFetchThroughHTTPSProxyKeepsEachHopsName(t *testing.T) {
-	f := newHTTPSProxyFixture(t, listHost)
+	f := newHTTPSProxyFixture(t, listHost, "localhost", "")
 	body, err := FetchHTTPS(context.Background(), listURL, f.opts)
 	if err != nil || string(body) != "a.example\n" {
 		t.Fatalf("through the https proxy: %q, %v", body, err)
@@ -170,10 +180,50 @@ func TestGuardedFetchThroughHTTPSProxyKeepsEachHopsName(t *testing.T) {
 // (c2d) Through an https proxy, an origin whose certificate does not name the list host still fails TLS, after
 // the proxy's own handshake and the CONNECT succeeded.
 func TestGuardedFetchThroughHTTPSProxyRefusesWrongOriginName(t *testing.T) {
-	f := newHTTPSProxyFixture(t, "other.example")
+	f := newHTTPSProxyFixture(t, "other.example", "localhost", "")
 	_, err := FetchHTTPS(context.Background(), listURL, f.opts)
 	wantClass(t, err, ClassFetchTLS)
 	if targets, _ := f.seen(); len(targets) != 1 {
 		t.Errorf("CONNECT targets %q; want one, so the failure is the origin's handshake", targets)
+	}
+}
+
+// (c2e) An https proxy whose certificate names the list host instead of its own name fails TLS at the proxy's
+// own handshake: the proxy is verified against the host its URL names, so it never gets a CONNECT.
+func TestGuardedFetchThroughHTTPSProxyRefusesProxyCertForListHost(t *testing.T) {
+	f := newHTTPSProxyFixture(t, listHost, listHost, "")
+	body, err := FetchHTTPS(context.Background(), listURL, f.opts)
+	wantClass(t, err, ClassFetchTLS)
+	if targets, _ := f.seen(); len(targets) != 0 || len(body) != 0 {
+		t.Errorf("body %q, CONNECT targets %q; want neither, the proxy's certificate refused first", body, targets)
+	}
+}
+
+// (c2f) The proxy URL's credentials go only to the verified proxy, as Proxy-Authorization on the CONNECT, and
+// never reach the origin; a proxy whose certificate does not name it never gets them.
+func TestGuardedFetchThroughHTTPSProxySendsCredentialsOnlyToTheProxy(t *testing.T) {
+	const auth = "Basic dTpwLXNlY3JldA==" // u:p-secret
+	f := newHTTPSProxyFixture(t, listHost, "localhost", "u:p-secret@")
+	body, err := FetchHTTPS(context.Background(), listURL, f.opts)
+	if err != nil || string(body) != "a.example\n" {
+		t.Errorf("through the https proxy with credentials: %q, %v", body, err)
+	}
+	f.mu.Lock()
+	proxyAuth, originAuth := slices.Clone(f.proxyAuth), slices.Clone(f.originAuth)
+	f.mu.Unlock()
+	if !slices.Equal(proxyAuth, []string{auth}) {
+		t.Errorf("CONNECT Proxy-Authorization %q; want only %q", proxyAuth, auth)
+	}
+	if !slices.Equal(originAuth, []string{""}) {
+		t.Errorf("origin Proxy-Authorization %q; want one request without it", originAuth)
+	}
+
+	wrong := newHTTPSProxyFixture(t, listHost, listHost, "u:p-secret@")
+	_, err = FetchHTTPS(context.Background(), listURL, wrong.opts)
+	wantClass(t, err, ClassFetchTLS)
+	wrong.mu.Lock()
+	defer wrong.mu.Unlock()
+	if len(wrong.proxyAuth) != 0 || len(wrong.originAuth) != 0 {
+		t.Errorf("an unverified proxy got Proxy-Authorization %q, the origin %q; want neither", wrong.proxyAuth, wrong.originAuth)
 	}
 }
