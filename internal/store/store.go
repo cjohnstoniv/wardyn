@@ -778,17 +778,22 @@ func (s PG) CreateApproval(ctx context.Context, a types.ApprovalRequest) (types.
 	if err != nil {
 		return types.ApprovalRequest{}, err
 	}
+	// The store names the policy the raiser enforces, under the subject's lock; a caller's stamp is never kept.
+	stamp, err := raiseStampTx(ctx, tx, a.RunID, a.Kind)
+	if err != nil {
+		return types.ApprovalRequest{}, err
+	}
 	// A zero RequestedAt (pgx sends Go's zero time as 0001-01-01, never NULL) means the database's
 	// clock, so the raise and its rejoin stamp share one; an explicit time is stored as given.
 	// INSERT omits decision_scope/decision_expires_at: their SQL DEFAULTs already
 	// mean "no decision"; RETURNING names them so the caller sees those defaults.
 	const q = `
 		INSERT INTO approvals (` + approvalInsertCols + `)
-		VALUES ($1,$2,$3,$4,$5,$6,COALESCE(NULLIF($7::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),$8,$9,$10,$11)
+		VALUES ($1,$2,$3,$4,$5,$6,COALESCE(NULLIF($7::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),$8,$9,$10,$11,$12,$13,$14)
 		RETURNING ` + approvalCols
 	out, err := scanApproval(tx.QueryRow(ctx, q,
 		a.ID, a.RunID, a.GrantID, string(a.Kind), scopeJSON, string(a.State), a.RequestedAt,
-		a.DecidedAt, a.DecidedBy, a.MintedJTI, a.Reason,
+		a.DecidedAt, a.DecidedBy, a.MintedJTI, a.Reason, stamp.Generation, stamp.Digest, stamp.MCPServer,
 	))
 	if err != nil {
 		// A partial unique index rejecting the insert means a concurrent raise
@@ -862,7 +867,8 @@ func (s PG) CountMCPSandboxApprovals(ctx context.Context, runID uuid.UUID, key s
 // Returns ErrAlreadyDecided if the approval is not PENDING (fail-closed), via a
 // single UPDATE with WHERE state='PENDING' to prevent TOCTOU races. SET is kept
 // separate from RETURNING: updating only RETURNING would echo an un-updated row
-// back as a green result over a silent no-op.
+// back as a green result over a silent no-op. The transaction, under the subject's policy
+// lock, is decideApprovalTx (store_approval_policy.go).
 func (s PG) DecideApproval(ctx context.Context, id uuid.UUID, decision types.ApprovalDecision) (types.ApprovalRequest, error) {
 	// The boot-heal newer-action guard compares this with a DB-stamped revert.
 	// Freeze the decision before the UPDATE can wait on its row lock.
@@ -871,41 +877,32 @@ func (s PG) DecideApproval(ctx context.Context, id uuid.UUID, decision types.App
 	if err != nil {
 		return types.ApprovalRequest{}, err
 	}
-	const q = `
+	var ruleUnit *uuid.UUID
+	if decision.Rule != nil {
+		ruleUnit = &decision.Rule.Unit
+	}
+	return s.decideApprovalTx(ctx, id, []any{
+		string(decision.State), anchor.Translate(decidedAt), decision.DecidedBy, decision.Reason,
+		string(decision.Scope), decision.ExpiresAt, id, decision.Basis, ruleUnit,
+	})
+}
+
+// decideApprovalSQL is DecideApproval's UPDATE. A person's decision on a PENDING row past its expiry is refused like a
+// decided one; only the system actor (the sweeper's EXPIRED, the run-end cascade's CANCELLED) still lands there.
+const decideApprovalSQL = `
 		UPDATE approvals
 		SET state=$1, decided_at=$2, decided_by=$3, reason=$4, decision_scope=$5, decision_expires_at=$6,
 		    decision_basis=NULLIF($8, ''), decision_rule_unit=$9
 		WHERE id=$7 AND state='PENDING'
 		  AND (($1 IN ('EXPIRED', 'CANCELLED') AND $3 = 'system') OR COALESCE(` + approvalExpiresAtSQL + ` > $2, true))
 		RETURNING ` + approvalCols
-	var ruleUnit *uuid.UUID
-	if decision.Rule != nil {
-		ruleUnit = &decision.Rule.Unit
-	}
-	a, err := scanApproval(s.Pool.QueryRow(ctx, q,
-		string(decision.State), anchor.Translate(decidedAt), decision.DecidedBy, decision.Reason,
-		string(decision.Scope), decision.ExpiresAt, id, decision.Basis, ruleUnit,
-	))
-	if errors.Is(err, ErrNotFound) {
-		// Distinguish "not PENDING or past its expires_at" from "doesn't exist" by checking existence.
-		// A person's decision on a PENDING row past its expiry is refused like a decided one; only the system actor (the sweeper's EXPIRED, the run-end cascade's CANCELLED) still lands there.
-		var exists bool
-		if qerr := s.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM approvals WHERE id=$1)`, id).Scan(&exists); qerr != nil {
-			return types.ApprovalRequest{}, fmt.Errorf("store: decide approval existence check: %w", qerr)
-		}
-		if exists {
-			return types.ApprovalRequest{}, ErrAlreadyDecided
-		}
-		return types.ApprovalRequest{}, ErrNotFound
-	}
-	return a, err
-}
 
 // approvalInsertCols / approvalCols are THE approvals column lists, in
 // scanApproval's order. Same shape as agent_runs: the read list adds the
 // columns a raise does not set (see CreateApproval).
-const approvalInsertCols = `id, run_id, grant_id, kind, requested_scope, state, requested_at, decided_at, decided_by, minted_jti, reason`
-const approvalCols = approvalInsertCols + `, decision_scope, decision_expires_at, ` + approvalExpiresAtSQL + `, last_rejoined_at, takeover_holder, handed_back_at, COALESCE(decision_basis, ''), decision_rule_unit`
+const approvalInsertCols = `id, run_id, grant_id, kind, requested_scope, state, requested_at, decided_at, decided_by, minted_jti, reason, policy_generation, policy_digest, policy_mcp_server`
+const approvalCols = approvalInsertCols + `, decision_scope, decision_expires_at, ` + approvalExpiresAtSQL + `, last_rejoined_at, takeover_holder, handed_back_at, COALESCE(decision_basis, ''), decision_rule_unit, ` +
+	`approval_policy_current(approvals.run_id, approvals.kind, approvals.policy_generation, approvals.policy_digest, approvals.policy_mcp_server)`
 
 // approvalExpiresAtSQL computes a request's expiry from its run's CURRENT end
 // and wait: min(requested_at + wait_budget_sec, ends_at); NULL when the run has
@@ -922,10 +919,12 @@ func scanApproval(row pgx.Row) (types.ApprovalRequest, error) {
 	var a types.ApprovalRequest
 	var kind, state, decisionScope string
 	var scopeRaw []byte
+	var current bool
 	err := row.Scan(
 		&a.ID, &a.RunID, &a.GrantID, &kind, &scopeRaw, &state, &a.RequestedAt,
-		&a.DecidedAt, &a.DecidedBy, &a.MintedJTI, &a.Reason, &decisionScope, &a.DecisionExpiresAt, &a.ExpiresAt,
-		&a.LastRejoinedAt, &a.TakeoverHolder, &a.HandedBackAt, &a.DecisionBasis, &a.DecisionRuleUnit,
+		&a.DecidedAt, &a.DecidedBy, &a.MintedJTI, &a.Reason, &a.PolicyGeneration, &a.PolicyDigest, &a.PolicyMCPServer,
+		&decisionScope, &a.DecisionExpiresAt, &a.ExpiresAt,
+		&a.LastRejoinedAt, &a.TakeoverHolder, &a.HandedBackAt, &a.DecisionBasis, &a.DecisionRuleUnit, &current,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return types.ApprovalRequest{}, ErrNotFound
@@ -937,6 +936,7 @@ func scanApproval(row pgx.Row) (types.ApprovalRequest, error) {
 	a.State = types.ApprovalState(state)
 	a.RequestedScope = json.RawMessage(scopeRaw)
 	a.DecisionScope = types.ApprovalScope(decisionScope)
+	a.PolicyChanged = a.State == types.ApprovalPending && !current
 	return a, nil
 }
 
