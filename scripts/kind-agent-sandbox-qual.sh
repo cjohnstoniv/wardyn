@@ -88,18 +88,43 @@ keep_state=0 created=0 ledger_pending=0 outcome_b=0 built_tags=() fails=() NODES
 
 # ── 15. teardown, from the trap, only when this process made the cluster ─────
 # kill_tracked: stop the process group of the step now running (recorded by `tracked`): TERM, a grace period, KILL.
+# Then ask the daemon to kill the step's container (by the id it wrote): a killed docker client leaves it running.
 kill_tracked() {
   local pg t=0
-  [[ -s "${STATE}/pgid" ]] || return 0
-  pg="$(cat "${STATE}/pgid")"
-  # A recorded value that is not a number above 1 is never signalled: kill -- -0 and -1 reach far more than this step.
-  [[ "${pg}" =~ ^[0-9]+$ ]] && ((pg > 1)) || { echo "qual: the recorded process group '${pg}' is not a pid above 1; killing nothing" >&2; return 0; }
-  kill -TERM -- "-${pg}" 2>/dev/null
-  while kill -0 -- "-${pg}" 2>/dev/null && ((t < ${QUAL_KILL_GRACE:-5})); do sleep 1; t=$((t + 1)); done
-  kill -KILL -- "-${pg}" 2>/dev/null
-  # A killed docker client leaves its container running: kill the step's own container, by the id it wrote.
+  if [[ -s "${STATE}/pgid" ]]; then
+    pg="$(cat "${STATE}/pgid")"
+    # A recorded value that is not a number above 1 is never signalled: kill -- -0 and -1 reach far more than this step.
+    if [[ "${pg}" =~ ^[0-9]+$ ]] && ((pg > 1)); then
+      kill -TERM -- "-${pg}" 2>/dev/null
+      while kill -0 -- "-${pg}" 2>/dev/null && ((t < ${QUAL_KILL_GRACE:-5})); do sleep 1; t=$((t + 1)); done
+      kill -KILL -- "-${pg}" 2>/dev/null
+    else
+      echo "qual: the recorded process group '${pg}' is not a pid above 1; killing nothing" >&2
+    fi
+  fi
   [[ ! -s "${STATE}/run.cid" ]] || docker kill "$(cat "${STATE}/run.cid")" >/dev/null 2>&1 || true
   return 0
+}
+# runner_stop: the step's container is stopped on the daemon, whatever became of its docker client and its process group
+# (which `tracked` forgets when the client exits, and the memory watchdog may be killed before it gets to the container).
+# docker kill, repeated, until `docker inspect` says the container is gone or not running, for QUAL_STOP_WAIT seconds
+# (30). Only then is the recorded id discarded. A container that cannot be shown stopped sets RUNNER_UNSTOPPED to its id.
+RUNNER_UNSTOPPED=""
+runner_stop() {
+  local cid out rc t=0 wait_s="${QUAL_STOP_WAIT:-30}"
+  [[ -s "${STATE}/run.cid" ]] || return 0
+  cid="$(cat "${STATE}/run.cid")"
+  while :; do
+    docker kill "${cid}" >/dev/null 2>&1 || true
+    out="$(docker inspect -f '{{.State.Running}}' "${cid}" 2>&1)"; rc=$?
+    if ((rc != 0)) && grep -qi 'no such' <<<"${out}"; then rm -f "${STATE}/run.cid"; return 0; fi
+    if ((rc == 0)) && [[ "${out}" != true ]]; then rm -f "${STATE}/run.cid"; return 0; fi
+    ((t < wait_s)) || break
+    sleep 1; t=$((t + 1))
+  done
+  RUNNER_UNSTOPPED="${cid}"
+  echo "qual: the runner container ${cid} could not be shown stopped after ${wait_s} s (docker inspect said: ${out:0:200})" >&2
+  return 1
 }
 teardown() {
   local now
@@ -110,7 +135,9 @@ teardown() {
   if [[ "${now}" != "${LEDGER_IDS}" ]]; then
     printf 'qual: teardown REFUSED: the containers now labelled for %s are [%s], the ledger has [%s]; deleting nothing\n' \
       "${NAME}" "$(tr '\n' ' ' <<<"${now}")" "$(tr '\n' ' ' <<<"${LEDGER_IDS}")" >&2
-    printf 'qual: to delete it by hand: DOCKER_HOST=%s docker rm -f $(docker ps -aq --filter label=io.x-k8s.kind.cluster=%s)\n' "${DOCKER_HOST}" "${NAME}" >&2
+    # Deleting is left to the operator once the two lists are reconciled: nothing here selects containers by label.
+    printf 'qual: to inspect them: docker -H unix://%s inspect %s\n' "${DOCKER_SOCK}" "$(tr '\n' ' ' <<<"${now}"$'\n'"${LEDGER_IDS}" | tr -s ' ' '\n' | sort -u | tr '\n' ' ')" >&2
+    printf 'qual: delete nothing until their identities match what this run made\n' >&2
     return 1
   fi
   kind_run delete cluster --name "${NAME}" --kubeconfig "${ADMIN_KC}" || return 1
@@ -126,6 +153,15 @@ on_exit() {
   [[ -z "${WATCH_PID}" ]] || kill "${WATCH_PID}" 2>/dev/null
   kill_tracked
   local keep=0
+  # Independent of the process group and of the watchdog: the container of the last step is stopped, and seen stopped, before the
+  # cluster is torn down. If that cannot be shown, the run is not a clean one, whatever RESULT said.
+  if ! runner_stop; then
+    keep=1; [[ "${rc}" != 0 ]] || rc=1
+    if [[ -d "${BUNDLE:-}" ]]; then
+      printf 'qual: the runner container %s could not be shown stopped\n' "${RUNNER_UNSTOPPED}" >>"${ERRLOG:-/dev/null}"
+      printf 'FAIL the runner container %s could not be shown stopped (RESULT was: %s)\n' "${RUNNER_UNSTOPPED}" "$(cat "${BUNDLE}/RESULT" 2>/dev/null)" >"${BUNDLE}/RESULT"
+    fi
+  fi
   if [[ "${created}" == 1 ]]; then teardown || { keep=1; [[ "${rc}" != 0 ]] || rc=1; }; fi
   # Only the three tags this run built, and only those.
   if ((${#built_tags[@]})); then docker rmi "${built_tags[@]}" >/dev/null 2>&1 || true; fi
@@ -345,8 +381,9 @@ no_leftover() {
   clusters="$(kind_run get clusters 2>"${STATE}/kind-get.err")" || refuse "kind get clusters failed: $(head -n2 "${STATE}/kind-get.err")"
   leftover="$(docker ps -aq --filter "label=io.x-k8s.kind.cluster=${NAME}")" || refuse "docker ps failed while looking for an earlier ${NAME}"
   if grep -qxF "${NAME}" <<<"${clusters}" || [[ -n "${leftover}" ]]; then
-    printf 'qual: REFUSED: a cluster or container named %s exists from an earlier run; this run never reuses or deletes it.\nqual: delete it by hand: DOCKER_HOST=%s docker rm -f $(docker ps -aq --filter label=io.x-k8s.kind.cluster=%s)\n' \
-      "${NAME}" "${DOCKER_HOST}" "${NAME}" >&2
+    # It may be somebody else's, so only a look at it is offered, on the daemon this script uses.
+    printf 'qual: REFUSED: a cluster or container named %s exists from an earlier run; this run never reuses or deletes it.\nqual: to look at it: docker -H unix://%s ps -a --filter label=io.x-k8s.kind.cluster=%s\n' \
+      "${NAME}" "${DOCKER_SOCK}" "${NAME}" >&2
     keep_state=1; exit 2
   fi
 }
@@ -461,6 +498,8 @@ tracked() {
   fi
   wait "$!"; TRACK_RC=$?
   rm -f "${STATE}/pgid"
+  # A client that exited 0 has seen its container exit; any other end leaves the container's fate to runner_stop.
+  ((TRACK_RC != 0)) || rm -f "${STATE}/run.cid"
   abort_if
   return "${TRACK_RC}"
 }

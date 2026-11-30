@@ -53,6 +53,14 @@ logline() {
 }
 logline "${tool}" "$@"
 py() { local c=$1; shift; /usr/bin/python3 -I -c "${c}" "$@"; }
+# daemon_job: with daemon-job, the container this run's client started goes on living on the "daemon" (its own session, so a
+# killed client leaves it); docker kill <cid> ends it unless kill-fails, docker inspect reads whether it is still alive.
+daemon_job() {
+  scen daemon-job || return 0
+  setsid bash -c 'echo "$$" >"$1"; exec sleep 40' _ "${D}/job.$(cat "${cidf}")" >/dev/null 2>&1 </dev/null &
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -s "${D}/job.$(cat "${cidf}")" ]] && break; sleep 0.1; done
+}
+job_alive() { local pid st; pid="$(cat "${D}/job.$1" 2>/dev/null)"; [[ -n "${pid}" ]] || return 1; st="$(awk '{print $3}' "/proc/${pid}/stat" 2>/dev/null)"; [[ -n "${st}" && "${st}" != Z ]]; }
 imgid() { printf 'sha256:%s\n' "$(printf '%s' "$1" | /usr/bin/sha256sum | cut -c1-64)"; }
 ids() { printf '%064d\n' 1 2; if scen ids-differ && (($(cat "${D}/psq") >= 2)); then printf 'deadbeef%056d\n' 0; else printf '%064d\n' 3; fi; }
 pass_event() { py 'import sys, json; print(json.dumps({"Action": "pass", "Package": sys.argv[1], "Test": sys.argv[2]}, separators=(",", ":")))' "$1" "$2"; }
@@ -108,7 +116,7 @@ do_kind() {
     if scen kind-has-name; then echo "${FAKE_NAME}"; else echo "No kind clusters found." >&2; fi ;;
   create) if scen kind-create-fails; then echo "kind: node did not become ready" >&2; exit 1; fi
     for a in "$@"; do [[ "${prev-}" != --config ]] || cp "${a}" "${D}/kind.yaml.seen"; prev="${a}"; done
-    if scen kind-create-hang; then cp "${cidf}" "${D}/marker.cid"; : >"${D}/marker"; sleep 30; fi
+    if scen kind-create-hang; then daemon_job; cp "${cidf}" "${D}/marker.cid"; : >"${D}/marker"; sleep 30; fi
     while [[ "$1" != --kubeconfig ]]; do shift; done; echo "apiVersion: v1" >"$2" ;;
   esac
 }
@@ -135,8 +143,8 @@ print(json.dumps({"Action": "output", "Package": "github.com/cjohnstoniv/wardyn/
     printf 'wardyn/extra:qual-%s\t%s' "${FAKE_SHA12}" "$(imgid extra)" >>"${QUAL_EVIDENCE_DIR}/images.tsv"
     for _ in 1 2 3; do printf '\t%s' "$(imgid extra)" >>"${QUAL_EVIDENCE_DIR}/images.tsv"; done; echo >>"${QUAL_EVIDENCE_DIR}/images.tsv"
   fi
-  if scen sleep-pass; then echo "$$" >"${D}/marker.pid"; cp "${cidf}" "${D}/marker.cid"; : >"${D}/marker"; sleep 30; fi
-  if scen mem-drop; then printf 'MemAvailable: 3145728 kB\n' >"${QUAL_MEMINFO}"; sleep 30; fi
+  if scen sleep-pass; then daemon_job; echo "$$" >"${D}/marker.pid"; cp "${cidf}" "${D}/marker.cid"; : >"${D}/marker"; sleep 30; fi
+  if scen mem-drop; then daemon_job; printf 'MemAvailable: 3145728 kB\n' >"${QUAL_MEMINFO}"; sleep 30; fi
 }
 do_go() { # a command of the go runner container
   if [[ "$1" == bash ]]; then do_suite; return; fi
@@ -146,7 +154,7 @@ do_go() { # a command of the go runner container
     if scen kind-build-fails; then echo "go: module download failed" >&2; exit 1; fi
     : >"${GOBIN}/kind"; chmod +x "${GOBIN}/kind" ;;
   *" build "*) while [[ "$1" != -o ]]; do shift; done; echo fake >"$2" ;; # wardyn-rec
-  *' -run ^$ '*) if scen mem-drop-compile; then printf 'MemAvailable: 3145728 kB\n' >"${QUAL_MEMINFO}"; sleep 30; fi ;;
+  *' -run ^$ '*) if scen mem-drop-compile; then daemon_job; printf 'MemAvailable: 3145728 kB\n' >"${QUAL_MEMINFO}"; sleep 30; fi ;;
   *TestMoveState_K8sExportImport*) for t in TestMoveState_K8sExportImport TestMoveImport_WritesOnlyBeneathRoots TestMoveImport_ProxyPolicyDenyAllUntilRevive; do pass_event "${MOVE}" "${t}"; done ;;
   *TestConformanceK8sKata*) if scen kata-json-missing; then rm -f "${QUAL_EVIDENCE_DIR}/CC3/kata/test-output.json"; else pass_event "${CONF}" TestConformanceK8sKata; fi ;;
   esac
@@ -167,7 +175,12 @@ docker)
       esac ;;
   port) echo 127.0.0.1:34567 ;;
   build) if scen cc-build-fails && [[ "$*" == *claude-code* ]]; then echo "docker: build failed" >&2; exit 1; fi ;;
-  kill) echo "$2" >>"${D}/killed" ;;
+  kill) echo "$2" >>"${D}/killed"
+    if ! scen kill-fails && [[ -s "${D}/job.$2" ]]; then kill "$(cat "${D}/job.$2")" 2>/dev/null; sleep 0.2; fi ;;
+  inspect) # docker inspect -f {{.State.Running}} <cid>: a container the "daemon" does not hold is "No such"
+    cid="${@: -1}"
+    if [[ ! -e "${D}/job.${cid}" ]]; then echo "Error response from daemon: No such container: ${cid}" >&2; exit 1; fi
+    if job_alive "${cid}"; then echo true; else echo false; printf 'STOPPED\t%s\n' "${cid}" >>"${D}/log"; fi ;;
   pull) if scen cli-pull-fails; then echo "docker: pull failed" >&2; exit 1; fi; : >"${D}/pulled" ;;
   image) # the pinned tool images: absent on request, and the docker CLI image only until it is pulled
     case "${@: -1}" in
@@ -420,6 +433,13 @@ run_case h "ids-differ"
 [[ -z "$(awk -F'\t' '$1 == "kind" && $2 ~ /^delete/' "${c}/log")" ]] || fail "(h): kind delete was called"
 grep -q 'deadbeef' "${c}/err" || fail "(h): the message does not name the id"
 passed h "a different id at teardown: no kind delete, rc ${RC}, the id named"
+# (h2) that refusal's hint: the daemon pinned literally, the ids to inspect, and nothing that deletes (never a delete by label)
+grep -qF 'docker -H unix:///run/wardyn-docker.sock inspect ' "${c}/err" || fail "(h2): the hint does not inspect on the pinned daemon: $(tail -n3 "${c}/err")"
+hint="$(grep -F 'to inspect them:' "${c}/err")"
+[[ "${hint}" == *deadbeef* && "${hint}" == *"$(printf '%064d' 3)"* ]] || fail "(h2): the hint does not list the container ids: ${hint}"
+! grep -E 'rm -f|docker rm|--filter label|ps -aq' <<<"${hint}" || fail "(h2): the hint offers a delete or a selection by label: ${hint}"
+! grep -qE 'rm -f' "${c}/err" || fail "(h2): the output offers a delete: $(grep -E 'rm -f' "${c}/err")"
+passed h2 "a ledger mismatch: the hint names the pinned daemon and the ids to inspect, and no delete by label"
 
 # (i) the Kata VM does not boot
 run_case i "kata-boot-fail"
@@ -479,21 +499,59 @@ run_case n3 ""
 want_rc 1 "(n3)"; want_result "FAIL sentinel list unreadable" "(n3)"
 passed n "a listed name that did not pass names it; a failing or empty --sentinels is FAIL sentinel list unreadable"
 
-# (o) the memory watchdog stops the running pass
+# job_stopped <label>: the fake daemon's job of this case (one container, made by the client that was killed) was docker-killed
+# by its own id, was read as stopped by docker inspect, and is not alive; no other id was killed. Leaves the job's id in JOBCID.
+JOBCID=""
+job_stopped() {
+  local jf n pid
+  jf=("${c}"/job.*); [[ ${#jf[@]} == 1 && -s "${jf[0]}" ]] || fail "$1: the fake daemon did not hold exactly one job"
+  JOBCID="${jf[0]##*/job.}"; pid="$(cat "${jf[0]}")"
+  [[ -s "${c}/killed" && -z "$(grep -vxF "${JOBCID}" "${c}/killed")" ]] || fail "$1: the ids docker-killed are not only the job's ${JOBCID}: $(cat "${c}/killed" 2>/dev/null)"
+  [[ -n "$(awk -F'\t' -v id="${JOBCID}" '$1 == "STOPPED" && $2 == id' "${c}/log")" ]] || fail "$1: docker inspect never read the job ${JOBCID} as stopped"
+  [[ ! -d "/proc/${pid}" || "$(awk '{print $3}' "/proc/${pid}/stat" 2>/dev/null)" == Z ]] || fail "$1: the job ${JOBCID} (pid ${pid}) is still alive after the run"
+}
+# stopped_before_delete <label>: the stop was seen before the cluster was torn down
+stopped_before_delete() {
+  local at del
+  at="$(awk -F'\t' -v id="${JOBCID}" '$1 == "STOPPED" && $2 == id {print NR; exit}' "${c}/log")"
+  del="$(awk -F'\t' '$1 == "kind" && $2 ~ /^delete cluster/ {print NR; exit}' "${c}/log")"
+  [[ -n "${at}" && -n "${del}" ]] && ((at < del)) || fail "$1: the job was not seen stopped (log line '${at}') before kind delete (line '${del}')"
+}
+
+# (o) the memory watchdog stops the running pass; the pass's container lives on the daemon after its client is killed, and is
+# stopped there (killed by id, read as stopped) before the cluster is torn down
 started=${SECONDS}
-run_case o "mem-drop"
+run_case o "mem-drop daemon-job"
 ((SECONDS - started < 25)) || fail "(o): the run took $((SECONDS - started)) s: the watchdog did not kill the pass (the fake pass sleeps 30 s)"
 want_rc 1 "(o)"; want_result ABORTED-MEMORY "(o)"
 [[ -n "$(awk -F'\t' '$1 == "kind" && $2 ~ /^delete cluster/' "${c}/log")" ]] || fail "(o): the cluster was not torn down after the abort"
-passed o "available memory below the abort floor: the pass is killed, ABORTED-MEMORY, rc 1, teardown ran"
+job_stopped "(o)"; stopped_before_delete "(o)"
+passed o "available memory below the abort floor: the pass is killed, its daemon-side container is stopped by id and seen stopped before teardown, ABORTED-MEMORY, rc 1"
 
 # (o2) the watchdog covers the compile too: no later step starts
 started=${SECONDS}
-run_case o2 "mem-drop-compile"
+run_case o2 "mem-drop-compile daemon-job"
 ((SECONDS - started < 25)) || fail "(o2): the run took $((SECONDS - started)) s: the watchdog did not kill the compile"
 want_rc 1 "(o2)"; want_result ABORTED-MEMORY "(o2)"
+job_stopped "(o2)"
 [[ -z "$(awk -F'\t' '($1 == "kind" && $2 ~ /^(create|delete)/) || ($1 == "go" && $2 ~ /^(bash|go build)/) || ($1 == "docker" && $2 ~ /^build/)' "${c}/log")" ]] || fail "(o2): a step after the abort started"
-passed o2 "memory below the floor during the compile: the compile is killed, ABORTED-MEMORY, and no cluster is made"
+passed o2 "memory below the floor during the compile: the compile is killed, its container stopped by id and seen stopped, ABORTED-MEMORY, and no cluster is made"
+
+# (o3) a container that cannot be shown stopped is never a clean abort: RESULT is a FAIL naming it, rc 1, the state kept
+started=${SECONDS}
+EXTRA=(QUAL_STOP_WAIT=2)
+run_case o3 "mem-drop daemon-job kill-fails"
+want_rc 1 "(o3)"
+jf=("${c}"/job.*); [[ ${#jf[@]} == 1 && -s "${jf[0]}" ]] || fail "(o3): the fake daemon did not hold exactly one job"
+JOBCID="${jf[0]##*/job.}"; jpid="$(cat "${jf[0]}")"
+[[ -d "/proc/${jpid}" ]] && kill "${jpid}" 2>/dev/null # the fake's job was refused its kill; the case ends it
+[[ "$(head -c4 "${c}/evidence/RESULT")" == FAIL ]] || fail "(o3): RESULT is '$(cat "${c}/evidence/RESULT")', not a FAIL"
+grep -qF "${JOBCID}" "${c}/evidence/RESULT" && grep -q 'could not be shown stopped' "${c}/evidence/RESULT" || fail "(o3): RESULT does not name the container: $(cat "${c}/evidence/RESULT")"
+! grep -qx ABORTED-MEMORY "${c}/evidence/RESULT" || fail "(o3): a clean ABORTED-MEMORY with a live container"
+grep -qF "${JOBCID}" "${c}/err" || fail "(o3): stderr does not name the container"
+grep -qF "${JOBCID}" "${c}/evidence/"*.err* 2>/dev/null || grep -rqF "${JOBCID}" "${c}/evidence" || fail "(o3): the evidence bundle does not name the container"
+[[ "$(grep -cxF "${JOBCID}" "${c}/killed")" -ge 2 ]] || fail "(o3): the stop was not retried within its wait"
+passed o3 "a container that survives docker kill: RESULT is FAIL naming its id (not ABORTED-MEMORY), rc 1, stderr and the bundle name it"
 
 # (p) a signal kills the running pass, then tears down; (p2) the same during the cluster create
 bg_signal() { # <dir> <scenarios> [signal]: starts the script, waits for the fake's marker, signals it, waits for exit
@@ -864,13 +922,12 @@ want_rc 2 "(hl)"; grep -q 'cannot read the group of /nonexistent/qual-sock' "${c
 [[ -z "$(awk -F'\t' '$1 == "kind" || ($1 == "docker" && $2 ~ / run /)' "${c}/log")" ]] || fail "(hl): a container ran with no group read"
 passed hl "an unreadable socket group refuses, with no container started"
 
-# (hm) the hand-delete hint names the daemon and the labelled containers, not a kind on PATH
+# (hm) a pre-existing cluster: the hint is one look on the pinned daemon, never a delete, never a kind on PATH
 run_case hm "kind-has-name"
 want_rc 2 "(hm)"
-grep -q 'docker rm -f \$(docker ps -aq --filter label=io.x-k8s.kind.cluster=' "${c}/err" || fail "(hm): the hint is not the docker form: $(tail -n2 "${c}/err")"
-! grep -q 'kind delete' "${c}/err" || fail "(hm): the hint still tells a person to run kind"
-grep -q 'DOCKER_HOST=unix:///run/wardyn-docker.sock' "${c}/err" || fail "(hm): the hint does not name the daemon"
-passed hm "the manual cleanup hint is docker rm -f of the cluster's labelled containers on the wardyn socket"
+grep -qF 'docker -H unix:///run/wardyn-docker.sock ps -a --filter label=io.x-k8s.kind.cluster=' "${c}/err" || fail "(hm): the hint is not a look on the pinned daemon: $(tail -n2 "${c}/err")"
+! grep -qE 'rm -f|docker rm|kind delete' "${c}/err" || fail "(hm): the hint offers a delete: $(grep -E 'rm -f|docker rm|kind delete' "${c}/err")"
+passed hm "a pre-existing cluster: the cleanup hint is a docker -H look on the pinned daemon and offers no delete"
 
 # (hf) the JSON the script reads: each former jq program's fixture through its python form, against the output
 # jq gave (recorded here as literals, not produced by running jq)
@@ -891,63 +948,13 @@ same "rows of a list" $'Namespace\t-\twardyn\tu1\nRole\tkube-system\ta\\tb\\\\c\
 same "rows of one object" $'Namespace\t-\tn\tu\n' '{"kind":"Namespace","metadata":{"name":"n","uid":"u"}}' j_rows list-or-one
 same "rows of items" $'DaemonSet\tkube-system\tkata-deploy\tu9\n' '{"kind":"List","items":[{"kind":"DaemonSet","metadata":{"namespace":"kube-system","name":"kata-deploy","uid":"u9"}}]}' j_rows items
 kc_in='{"apiVersion":"v1","kind":"Config","clusters":[{"name":"c","cluster":{"server":"https://127.0.0.1:34567","certificate-authority-data":"ZmFrZQ=="}}],"users":[{"name":"admin","user":{"client-key-data":"x"}}],"contexts":[{"name":"x","context":{"cluster":"c","user":"admin"}}],"current-context":"x"}'
-kc_want='{
-  "apiVersion": "v1",
-  "kind": "Config",
-  "clusters": [
-    {
-      "name": "c",
-      "cluster": {
-        "server": "https://127.0.0.1:34567",
-        "certificate-authority-data": "ZmFrZQ=="
-      }
-    }
-  ],
-  "users": [
-    {
-      "name": "wardynd",
-      "user": {
-        "token": "tok"
-      }
-    }
-  ],
-  "contexts": [
-    {
-      "name": "x",
-      "context": {
-        "cluster": "c",
-        "user": "wardynd"
-      }
-    }
-  ],
-  "current-context": "x"
-}'
+kc_want=$'{\n  "apiVersion": "v1",\n  "kind": "Config",\n  "clusters": [\n    {\n      "name": "c",\n      "cluster": {\n        "server": "https://127.0.0.1:34567",\n        "certificate-authority-data": "ZmFrZQ=="\n      }\n    }\n  ],\n  "users": [\n    {\n      "name": "wardynd",\n      "user": {\n        "token": "tok"\n      }\n    }\n  ],\n  "contexts": [\n    {\n      "name": "x",\n      "context": {\n        "cluster": "c",\n        "user": "wardynd"\n      }\n    }\n  ],\n  "current-context": "x"\n}'
 same "suite kubeconfig" "${kc_want}"$'\n' "${kc_in}" j_suite_kubeconfig tok
 same "suite kubeconfig, server replaced" "${kc_want/https:\/\/127.0.0.1:34567/https://kind-control-plane:6443}"$'\n' "${kc_in}" j_suite_kubeconfig tok https://kind-control-plane:6443
 ev_in='{"items":[{"involvedObject":{"name":"other"},"reason":"Failed","message":"not this pod"},{"involvedObject":{"name":"qual-kata-proof"},"reason":"Pulled","message":"not a failure"},{"involvedObject":{"name":"qual-kata-proof"},"reason":"Failed","message":"boot failed: qemu"},{"involvedObject":{"name":"qual-kata-proof"},"reason":"FailedCreatePodSandBox"}]}'
 same "kata events" $'boot failed: qemu\nnull\n' "${ev_in}" j_kata_events
 nodes_in='{"items":[{"metadata":{"name":"n1","labels":{"a":"b"}},"spec":{"taints":[{"key":"k","effect":"NoSchedule"}]},"status":{"nodeInfo":{"kernelVersion":"6.6"}}},{"metadata":{"name":"n2"},"spec":{},"status":{}}]}'
-nodes_want='{
-  "name": "n1",
-  "nodeInfo": {
-    "kernelVersion": "6.6"
-  },
-  "labels": {
-    "a": "b"
-  },
-  "taints": [
-    {
-      "key": "k",
-      "effect": "NoSchedule"
-    }
-  ]
-}
-{
-  "name": "n2",
-  "nodeInfo": null,
-  "labels": null,
-  "taints": null
-}'
+nodes_want=$'{\n  "name": "n1",\n  "nodeInfo": {\n    "kernelVersion": "6.6"\n  },\n  "labels": {\n    "a": "b"\n  },\n  "taints": [\n    {\n      "key": "k",\n      "effect": "NoSchedule"\n    }\n  ]\n}\n{\n  "name": "n2",\n  "nodeInfo": null,\n  "labels": null,\n  "taints": null\n}'
 same "nodes" "${nodes_want}"$'\n' "${nodes_in}" j_nodes
 stream_in=$'{"Action":"run","Package":"p","Test":"T0"}\n{"Action":"pass","Package":"p","Test":"T1"}\n{"Action":"pass","Package":"p"}\n{"Action":"fail","Package":"p","Test":"T2"}\n{"Action":"pass","Package":"p","Test":"T3"}'
 same "passed events" $'p\tT1\np\tT3\n' "${stream_in}" j_passed
