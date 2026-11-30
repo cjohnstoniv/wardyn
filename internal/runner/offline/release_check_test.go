@@ -21,28 +21,37 @@ import (
 	"github.com/google/uuid"
 )
 
-// releasingSub is the manager's substrate as a runner.GateReleaser that counts the release verbs it gets.
+// releasingSub is the manager's substrate as a runner.GateReleaser that counts the release verbs it gets
+// and runs during, when set, inside each one before it answers success.
 type releasingSub struct {
 	*localSub
 	released, awaited int
+	during            func()
 }
 
 func (s *releasingSub) ReleaseGate(context.Context, runner.GateRelease) error {
 	s.released++
+	if s.during != nil {
+		s.during()
+	}
 	return nil
 }
 
 func (s *releasingSub) AwaitGatedStart(context.Context, runner.GateRelease, func(string)) (*runner.SandboxWhere, error) {
 	s.awaited++
+	if s.during != nil {
+		s.during()
+	}
 	return &runner.SandboxWhere{Node: "node-a"}, nil
 }
 
-// releaseLatches are the run states refusesExecution refuses, each set on a live run, with the word its
-// refusal names.
-var releaseLatches = []struct {
+// releaseLatch is a run state refusesExecution refuses, set on a live run, with the words its refusal names.
+type releaseLatch struct {
 	name, why string
 	set       func(m *Manager, id uuid.UUID, elapsed *time.Duration)
-}{
+}
+
+var releaseLatches = []releaseLatch{
 	{"contained by the org", "organisation contained", editRun(func(r *localRun) { r.Containment = &types.RunnerMutationFailure{} })},
 	{"contained by a local operator", "local operator", editRun(func(r *localRun) { r.LocalContain = &runnerwire.LocalContain{Scope: "run"} })},
 	{"offline", "offline", func(m *Manager, _ uuid.UUID, _ *time.Duration) { m.mu.Lock(); m.online = false; m.mu.Unlock() }},
@@ -62,12 +71,24 @@ func editRun(edit func(*localRun)) func(*Manager, uuid.UUID, *time.Duration) {
 	}
 }
 
-// releaseFixture is a live run under a manager and a dispatcher wired as runnerRuntimeWith wires them, over
-// a substrate that can release a held agent.
-func releaseFixture(t *testing.T) (*Manager, *releasingSub, *runneragent.Dispatcher, *runnerwire.Peer, uuid.UUID, string, *time.Duration) {
+// releaseRig is a live, saved run under a manager and a dispatcher wired as runnerRuntimeWith wires them,
+// over a substrate that can release a held agent.
+type releaseRig struct {
+	m       *Manager
+	sub     *releasingSub
+	d       *runneragent.Dispatcher
+	peer    *runnerwire.Peer
+	id      uuid.UUID
+	ref     string
+	elapsed *time.Duration
+	org     time.Time
+}
+
+func newReleaseRig(t *testing.T) *releaseRig {
 	t.Helper()
 	m, sub, elapsed, org := managerFixture(t)
 	id := createLocal(t, m, org)
+	saveIfDirty(t, m)
 	rs := &releasingSub{localSub: sub}
 	runnerID := uuid.NewString()
 	d, err := runneragent.New(runneragent.Config{
@@ -83,54 +104,73 @@ func releaseFixture(t *testing.T) (*Manager, *releasingSub, *runneragent.Dispatc
 	t.Cleanup(func() { b.Close() })
 	peer := runnerwire.NewPeer(a, runnerwire.PeerConfig{})
 	t.Cleanup(peer.Close)
-	return m, rs, d, peer, id, placement.RunnerRefPrefix(runnerID) + id.String(), elapsed
+	return &releaseRig{m: m, sub: rs, d: d, peer: peer, id: id, ref: placement.RunnerRefPrefix(runnerID) + id.String(), elapsed: elapsed, org: org}
 }
 
-func callGate(t *testing.T, d *runneragent.Dispatcher, peer *runnerwire.Peer, method, ref string) error {
+func saveIfDirty(t *testing.T, m *Manager) {
 	t.Helper()
-	data, err := runnerwire.Marshal(runner.GateRelease{Ref: ref, PodUID: "uid-1", PolicyGeneration: 1})
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.ensureDurable(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (rig *releaseRig) call(t *testing.T, method string) error {
+	t.Helper()
+	data, err := runnerwire.Marshal(runner.GateRelease{Ref: rig.ref, PodUID: "uid-1", PolicyGeneration: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = d.Call(t.Context(), peer, 1, method, data)
+	_, err = rig.d.Call(t.Context(), rig.peer, 1, method, data)
 	return err
 }
 
-func stateBytes(t *testing.T, m *Manager) []byte {
+func (rig *releaseRig) stateBytes(t *testing.T) []byte {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(m.dir, "offline", "state.json"))
+	b, err := os.ReadFile(filepath.Join(rig.m.dir, "offline", "state.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return b
 }
 
+func (rig *releaseRig) dirty() bool {
+	rig.m.mu.Lock()
+	defer rig.m.mu.Unlock()
+	return rig.m.dirty
+}
+
+// refusedNaming fails the test unless err is a plain refusal whose message holds every one of words.
+func refusedNaming(t *testing.T, what string, err error, words ...string) {
+	t.Helper()
+	var we *runnerwire.Error
+	if !errors.As(err, &we) || we.Code != runnerwire.CodeRefused {
+		t.Fatalf("%s = %v; want a plain refusal", what, err)
+	}
+	for _, w := range words {
+		if !strings.Contains(we.Message, w) {
+			t.Fatalf("%s = %v; want it to name %q", what, err, w)
+		}
+	}
+}
+
+var gateVerbs = []string{runnerwire.MethodReleaseGate, runnerwire.MethodAwaitGatedStart}
+
 // A held agent is neither released nor awaited on a run the runner would give no execution: each latch is
 // a plain refusal that names it, the substrate gets no call, and nothing is recorded.
 func TestReleaseRefusedOnEveryExecutionLatch(t *testing.T) {
 	for _, latch := range releaseLatches {
-		for _, method := range []string{runnerwire.MethodReleaseGate, runnerwire.MethodAwaitGatedStart} {
+		for _, method := range gateVerbs {
 			t.Run(latch.name+" "+method, func(t *testing.T) {
-				m, rs, d, peer, id, ref, elapsed := releaseFixture(t)
-				latch.set(m, id, elapsed)
-				m.mu.Lock()
-				if m.dirty {
-					if err := m.save(); err != nil {
-						m.mu.Unlock()
-						t.Fatal(err)
-					}
+				rig := newReleaseRig(t)
+				latch.set(rig.m, rig.id, rig.elapsed)
+				before := rig.stateBytes(t)
+				refusedNaming(t, method+" on a run "+latch.name, rig.call(t, method), latch.why)
+				if rig.sub.released+rig.sub.awaited != 0 {
+					t.Fatalf("the substrate saw %d releases and %d awaits; want none", rig.sub.released, rig.sub.awaited)
 				}
-				m.mu.Unlock()
-				before := stateBytes(t, m)
-				err := callGate(t, d, peer, method, ref)
-				var we *runnerwire.Error
-				if !errors.As(err, &we) || we.Code != runnerwire.CodeRefused || !strings.Contains(we.Message, latch.why) {
-					t.Fatalf("%s on a run %s = %v; want a plain refusal naming %q", method, latch.name, err, latch.why)
-				}
-				if rs.released+rs.awaited != 0 {
-					t.Fatalf("the substrate saw %d releases and %d awaits; want none", rs.released, rs.awaited)
-				}
-				if m.dirty || !bytes.Equal(before, stateBytes(t, m)) {
+				if rig.dirty() || !bytes.Equal(before, rig.stateBytes(t)) {
 					t.Fatal("the release check recorded something")
 				}
 			})
@@ -138,16 +178,69 @@ func TestReleaseRefusedOnEveryExecutionLatch(t *testing.T) {
 	}
 }
 
-// With no latch set, both verbs reach the substrate once.
+// With no latch set, both verbs reach the substrate once and answer success.
 func TestReleaseAdmittedOnALiveRun(t *testing.T) {
-	for _, method := range []string{runnerwire.MethodReleaseGate, runnerwire.MethodAwaitGatedStart} {
+	for _, method := range gateVerbs {
 		t.Run(method, func(t *testing.T) {
-			_, rs, d, peer, _, ref, _ := releaseFixture(t)
-			if err := callGate(t, d, peer, method, ref); err != nil {
+			rig := newReleaseRig(t)
+			if err := rig.call(t, method); err != nil {
 				t.Fatalf("%s on a live run = %v", method, err)
 			}
-			if rs.released+rs.awaited != 1 {
-				t.Fatalf("the substrate saw %d releases and %d awaits; want one call", rs.released, rs.awaited)
+			if rig.sub.released+rig.sub.awaited != 1 {
+				t.Fatalf("the substrate saw %d releases and %d awaits; want one call", rig.sub.released, rig.sub.awaited)
+			}
+		})
+	}
+}
+
+// A latch that lands while the substrate call runs turns its success into a refusal that says the release
+// may already have applied, never into the success.
+func TestReleaseRefusedWhenALatchLandsDuringTheCall(t *testing.T) {
+	for _, latch := range []releaseLatch{releaseLatches[0], releaseLatches[1], releaseLatches[6]} {
+		for _, method := range gateVerbs {
+			t.Run(latch.name+" "+method, func(t *testing.T) {
+				rig := newReleaseRig(t)
+				rig.sub.during = func() { latch.set(rig.m, rig.id, rig.elapsed) }
+				refusedNaming(t, method+" with the run "+latch.name+" during the call", rig.call(t, method), "while "+method+" ran", "may already be released", latch.why)
+				if rig.sub.released+rig.sub.awaited != 1 {
+					t.Fatalf("the substrate saw %d releases and %d awaits; want one call", rig.sub.released, rig.sub.awaited)
+				}
+			})
+		}
+	}
+}
+
+// A lease the runner holds in memory but failed to save refuses both verbs, with no substrate call and no
+// write; once the next save succeeds, the release is admitted.
+func TestReleaseRefusedWhileTheRunnersStateIsUnsaved(t *testing.T) {
+	for _, method := range gateVerbs {
+		t.Run(method, func(t *testing.T) {
+			rig := newReleaseRig(t)
+			// A non-empty state.tmp directory makes every save fail at its first step, whoever runs the test.
+			blocker := filepath.Join(rig.m.dir, "offline", "state.tmp")
+			if err := os.MkdirAll(filepath.Join(blocker, "keep"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			lease := runnerwire.Lease{RunID: rig.id, TokenRenewedAt: rig.org, EndsAt: rig.org.Add(3 * time.Hour)}
+			if err := rig.m.Lease(t.Context(), lease); err == nil {
+				t.Fatal("the lease saved through a blocked state file")
+			}
+			if !rig.dirty() {
+				t.Fatal("a failed save left the state marked saved")
+			}
+			refusedNaming(t, method+" with the state unsaved", rig.call(t, method), "not yet saved")
+			if rig.sub.released+rig.sub.awaited != 0 || !rig.dirty() {
+				t.Fatalf("the substrate saw %d calls, dirty %v; want none and the save still pending", rig.sub.released+rig.sub.awaited, rig.dirty())
+			}
+			if err := os.RemoveAll(blocker); err != nil {
+				t.Fatal(err)
+			}
+			saveIfDirty(t, rig.m)
+			if err := rig.call(t, method); err != nil {
+				t.Fatalf("%s after the save = %v", method, err)
+			}
+			if rig.sub.released+rig.sub.awaited != 1 {
+				t.Fatalf("the substrate saw %d calls after the save; want one", rig.sub.released+rig.sub.awaited)
 			}
 		})
 	}
@@ -156,10 +249,7 @@ func TestReleaseAdmittedOnALiveRun(t *testing.T) {
 // CheckRelease refuses exactly when refusesExecution does, the two latches the dispatcher rows cannot reach
 // (a failed creation, a containment-only identity) included.
 func TestCheckReleaseMatchesRefusesExecution(t *testing.T) {
-	rows := append([]struct {
-		name, why string
-		set       func(m *Manager, id uuid.UUID, elapsed *time.Duration)
-	}{
+	rows := append([]releaseLatch{
 		{"none", "", func(*Manager, uuid.UUID, *time.Duration) {}},
 		{"failed creation", "creation failed", editRun(func(r *localRun) { r.FailedCreation = true })},
 		{"containment only", "containment only", editRun(func(r *localRun) { r.ContainmentOnly = true })},
@@ -168,6 +258,7 @@ func TestCheckReleaseMatchesRefusesExecution(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			m, _, elapsed, org := managerFixture(t)
 			id := createLocal(t, m, org)
+			saveIfDirty(t, m)
 			row.set(m, id, elapsed)
 			err := m.CheckRelease(t.Context(), id.String())
 			m.mu.Lock()

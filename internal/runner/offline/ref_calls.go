@@ -173,13 +173,17 @@ func (m *Manager) CheckSelftest(ctx context.Context, ref string, generation uuid
 }
 
 // CheckRelease is runneragent.Config.CheckRelease: it admits a release_gate or await_gated_start on ref
-// only while the run could be given an execution (refusesExecution), and otherwise refuses, naming why. It
-// records nothing: the record of a release is the held pod's own annotation.
+// only while the runner's state is saved and the run could be given an execution (refusesExecution), and
+// otherwise refuses, naming why. It records nothing, not even the pending save BeforeRefCall would retry:
+// the record of a release is the held pod's own annotation.
 func (m *Manager) CheckRelease(ctx context.Context, ref string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if m.dirty {
+		return runnerwire.Refuse("the runner's state is not yet saved; a held agent is released only once it is")
 	}
 	id, r, ok := m.findRef(ref)
 	if !ok {

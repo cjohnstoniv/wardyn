@@ -58,7 +58,8 @@ func (d *Dispatcher) gate(ctx context.Context, peer *runnerwire.Peer, id uint32,
 		return nil, err
 	}
 	// A run the runner would give no execution (offline, revoked, contained, quarantined, failing, lease
-	// past) starts no held agent either, and is not awaited as started.
+	// past) starts no held agent either, and is not awaited as started. recheckRelease asks again after a
+	// successful substrate call.
 	if d.cfg.CheckRelease != nil {
 		if err := d.cfg.CheckRelease(ctx, ref); err != nil {
 			return nil, err
@@ -75,7 +76,7 @@ func (d *Dispatcher) gate(ctx context.Context, peer *runnerwire.Peer, id uint32,
 		} else if err != nil {
 			return nil, uncertified(err)
 		}
-		return nil, nil
+		return nil, d.recheckRelease(ctx, method, ref)
 	}
 	where, err := releaser.AwaitGatedStart(ctx, rel, func(detail string) {
 		data, _ := runnerwire.Marshal(runnerwire.Waiting{Detail: detail})
@@ -87,7 +88,29 @@ func (d *Dispatcher) gate(ctx context.Context, peer *runnerwire.Peer, id uint32,
 	if err != nil {
 		return nil, uncertified(err)
 	}
+	if err := d.recheckRelease(ctx, method, ref); err != nil {
+		return nil, err
+	}
 	return runnerwire.AwaitGatedStartResult{Where: where}, nil
+}
+
+// recheckRelease asks CheckRelease again once the substrate has answered a gate verb with success: a run
+// contained, quarantined, revoked, failing or lapsed while the call ran is answered with a refusal, never
+// the success. The release may already have applied, so the refusal says so.
+func (d *Dispatcher) recheckRelease(ctx context.Context, method, ref string) error {
+	if d.cfg.CheckRelease == nil {
+		return nil
+	}
+	err := d.cfg.CheckRelease(ctx, ref)
+	if err == nil {
+		return nil
+	}
+	why := err.Error()
+	var we *runnerwire.Error
+	if errors.As(err, &we) && we.Message != "" {
+		why = we.Message
+	}
+	return runnerwire.Refuse("the run became refused while %s ran, and its held agent may already be released: %s", method, why)
 }
 
 // uncertified is err for the wire when it is not the verb's certified outcome. A gate sentinel it still
