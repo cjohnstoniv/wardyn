@@ -124,6 +124,7 @@
 | `egress.orgCIDRs`, `egress.extra`, `egress.hardDenyCIDRs` | The organisation egress rule, extra raw egress rules, and extra CIDRs every proxy denies |
 | `k8s.*` | Sandbox placement: `sandbox.nodeSelector`, `tolerations`, `affinity`, `priorityClassName`, labels, `runtimeClasses.CC2` and `CC3`, `imagePullSecret` |
 | `k8s.linuxVM` | `true` offers Linux VM sandboxes as pods under `runtimeClasses.CC3`, which must name a microVM runtime such as Kata: see [Linux VM sandboxes](linux-vm-sandboxes.md#on-a-kubernetes-runner) |
+| `drives.enabled` | `true` lets runs mount a drive an administrator keeps on this runner: see [Drives kept on this runner](#drives-kept-on-this-runner) |
 | `rbac.create` | `false` when a platform team applies the RBAC itself: see [RBAC order](#rbac-order) |
 | `workloads.namespaces` | Namespaces whose `WardynWorkload` resources runnerd watches (`WARDYN_RUNNERD_WORKLOAD_NAMESPACES`). Each gets a Role for `wardynworkloads` and `wardynworkloads/status`, which is patch-only. The CRD is applied by hand on an upgrade: see [the WardynWorkload resource](workloads.md#kubernetes-the-wardynworkload-resource) |
 
@@ -213,6 +214,38 @@
 - Boot is also refused while a live run is recorded in a namespace the runner no longer lists, since runnerd could not stop its pods. List the namespace again until those runs end.
 - The pool's use policy decides who may use each namespace. With second-human governance on, removing the runner from a pool that carries a use policy is held for a super admin: see [Governance writes](governance-writes.md).
 - `runner_pool.runner.attach` and the run's placement record carry `runs_namespace`.
+
+## Drives kept on this runner
+
+- An administrator can keep a drive on this runner: a claim you create (`k8s_pvc_static`) in one of its runs namespaces. Runs that attach the drive then go to this runner, in that namespace, and nowhere else. runnerd never creates, lists or deletes a claim.
+- It is off by default in two places: `features.org_runner_drives.enabled` in the site config, and `drives.enabled` in this chart.
+
+1. Create the claim in the runs namespace under the name Wardyn derives. `POST /api/v1/drives/preview` prints a person's or a team folder's name, and a portal allocation's response gives its `object_name`. Use `ReadOnlyMany` or `ReadWriteMany` when runs on several nodes mount it.
+2. Set `drives.enabled=true` and run `helm upgrade`. Each runs-namespace Role gains `persistentvolumeclaims: get`, and runnerd's boot access review requires it.
+3. Add the runner to the pool with the namespace named, even when it is the runner's default: `wardyn runner pool add <pool> <runner> --runs-namespace <namespace>`. A membership that leaves the namespace out cannot hold a place.
+4. Keep the drive there (super admin). There is no CLI command for it yet:
+   - `PUT /api/v1/drives/{id}/place` with `{"runner_id": "<runner id>", "runs_namespace": "<namespace>"}` answers `200` with the place: `{"drive_id": "…", "runner_id": "…", "runs_namespace": "…", "placed_at": "…"}`.
+   - `DELETE /api/v1/drives/{id}/place` removes it and answers `204`.
+   - `GET /api/v1/drives/places` answers `{"places": [ … ]}`, one place as above for each kept drive.
+
+| Rule | Result |
+|---|---|
+| Only an organisation `k8s_pvc_static` drive with no second place, on a claimed organisation cluster runner | Otherwise `422 drive_place_refused` |
+| A runner that reports it does not mount drives in that namespace | `422 drive_place_refused`. An offline runner is checked when a run starts |
+| A run with the drive goes to this runner, in that namespace | A pool without it, a membership in another namespace, or a run that also attaches a drive kept elsewhere is refused `drive_not_in_pool` |
+| The site config switch is off | `PUT` answers `403 org_runner_drives_off`. Stored places still hold: a new run with a kept drive is refused `drive_not_in_pool`, and the drive mounts nowhere new until the switch is on again or its place is removed. `DELETE` and `GET` still work |
+| The runner is revoked, or stops listing the namespace | The place stays, and runs with the drive are refused. Move it with `PUT`, or remove it |
+| A backend change or a second place on a kept drive | `422 drive_place_refused`, also when the edit races a `PUT`. Remove the place first |
+| Deleting the drive | Removes its place, under `drive.delete` |
+
+- Allocations, the read-only rule and portal folders are unchanged: the place decides where a drive mounts, not who mounts it. A place has no read-only setting and no claim name of its own: the allocation sets the mode, and Wardyn derives the name.
+- A place names a claim, not data. Moving it with `PUT` points every allocation of the drive at the claim in the new place, with whatever that claim already holds; nothing is copied.
+- Deleting or moving a place, or turning the switch off, does not stop a retry or revive of a run admitted before: that run keeps the mount it was admitted with, on its runner. Stop the run to end it.
+- Place writes are a super admin's, recorded by `drive.place.write` and `drive.place.delete`. They are not held for a second person. `run.drive.mount` records each mount with the claim as `object`.
+- Wardyn decides which runs ask for a claim. It does not separate pods that share a namespace. A pod can mount only a claim in its own namespace, so each cluster's runs namespace is the boundary.
+- Inside that namespace, a pod that any runner serving the namespace creates can mount any claim there, with or without `drives.enabled`: Kubernetes checks no permission on a claim a pod names (R18).
+- Give teams that must not read each other's drives their own runs namespace in each cluster, and keep only drive claims in a runs namespace. Never register two runners that serve such teams on one namespace of one cluster. runnerd itself mounts only claims named `wardyn-drive-…` or `wardyn-portal-…`.
+- Linux VM sandboxes refuse drives. PVC drives under Kata are untested: a cluster that advertises a Kata runtime class is not a tested combination.
 
 ## Upgrade
 
@@ -362,6 +395,7 @@ A separate run, `scripts/test-kind-kata-place.sh` (`WARDYN_TEST_K8S=1`), taints 
 | Hard deny in proxy config | `svc`, the cluster domain, the relay ClusterIP and the apiserver are in the proxy's `hard_deny` |
 | Retained-policy probe | A pod held for deletion, and one whose finalizer was stripped, make 0 connections through the retained policy on kind's Calico |
 | Node name reuse | A pod GC mark and a reused name are recorded on the tick, and `StopProxy` is refused |
+| Drives kept on the runner | A kept read-only claim mounts read-only and a write fails; a drive in another namespace and a managed drive are refused before any pod; a pod mounts a named claim without claim access |
 
 The bind and delete cases are the release gate for the unbound-pod arm.
 
@@ -388,5 +422,6 @@ The run did not cover:
 | R14 | The ServiceAccount lists every Node and patches pods in its runs namespace |
 | R16 | Reusing a Node name for another machine while a run's pods remain is unsupported |
 | R17 | A proxy pod given an address still fenced for an earlier run is replaced up to twice; the run fails only if every try gets one. Until that stop is confirmed, the cluster may hand the address out again. |
+| R18 | Any claim in a runs namespace can be mounted by a pod created in that namespace, by any runner that serves it; runnerd's own runs mount only Wardyn-named claims |
 
 - All residuals, with the rejected alternatives: [the design note](../design/0.9/k8s-runnerd.md#residuals).

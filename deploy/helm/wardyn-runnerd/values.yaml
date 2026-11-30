@@ -114,6 +114,12 @@ k8s:
   # must name a microVM runtime such as Kata; runnerd offers none when that class does not resolve.
   linuxVM: false
 
+# true lets runs on this runner mount a drive an administrator keeps on it: a pre-provisioned PersistentVolumeClaim
+# (k8s_pvc_static) in one of its runs namespaces. Adds persistentvolumeclaims get to each runs-namespace Role and
+# WARDYN_RUNNERD_DRIVES=1 to serve. runnerd never creates, lists or deletes a claim.
+drives:
+  enabled: false
+
 # false: a platform team applies the ClusterRole, ClusterRoleBinding and every Role and RoleBinding itself,
 # before the image starts (see NOTES).
 rbac:

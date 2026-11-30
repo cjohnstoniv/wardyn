@@ -535,6 +535,51 @@ POOL
   if want inproc && [ "${K6_SKIP_INPROC:-}" != 1 ]; then
     log "[$VERSION] in-process cases (TestK6, under runnerd's token)"
     suite inproc '^TestK6$'
+    # Drives kept on this runner: upgrade runnerd's release with drives.enabled (its Role gains persistentvolumeclaims
+    # get), still at 0 replicas, then seed a static volume on the pin worker and a read-only claim in the runs
+    # namespace, named as a portal's claim is (wardyn-portal-<32 hex>-p-<20 hex>). TestK6Drives drives the Driver
+    # in process under the same token, as TestK6 does. It rides this leg, so it adds no nightly leg.
+    log "[$VERSION] drive cases (TestK6Drives, drives.enabled on)"
+    if helm upgrade "$RELEASE" deploy/helm/wardyn-runnerd -n "$OWN_NS" --reuse-values --set drives.enabled=true >/dev/null; then
+      # The upgrade may bring runnerd back: hold it at 0 and wait, as above.
+      kubectl -n "$OWN_NS" scale "deployment/$DEPLOY" --replicas=0 >/dev/null
+      kubectl -n "$OWN_NS" wait --for=delete pod -l "app.kubernetes.io/instance=$RELEASE" --timeout=120s >/dev/null 2>&1 || true
+      DRIVE_CLAIM="wardyn-portal-$(openssl rand -hex 16)-p-$(openssl rand -hex 10)"
+      DRIVE_PV="k6-drive-$(openssl rand -hex 4)"
+      DRIVE_SEED="seeded-by-k6-$(openssl rand -hex 4)"
+      docker exec "$PIN" sh -c "mkdir -p /var/k6-drive && echo '$DRIVE_SEED' >/var/k6-drive/seed.txt && chmod -R a+rX /var/k6-drive"
+      kubectl apply -f - >/dev/null <<DRIVE
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: $DRIVE_PV}
+spec:
+  capacity: {storage: 1Gi}
+  accessModes: [ReadOnlyMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: k6-static
+  hostPath: {path: /var/k6-drive, type: Directory}
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions: [{key: kubernetes.io/hostname, operator: In, values: [$PIN]}]
+  claimRef: {namespace: $RUNS_NS, name: $DRIVE_CLAIM}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: $DRIVE_CLAIM, namespace: $RUNS_NS}
+spec:
+  accessModes: [ReadOnlyMany]
+  storageClassName: k6-static
+  volumeName: $DRIVE_PV
+  resources: {requests: {storage: 1Gi}}
+DRIVE
+      printf 'K6_DRIVE_CLAIM=%s\nK6_DRIVE_SEED_FILE=seed.txt\nK6_DRIVE_SEED=%s\n' "$DRIVE_CLAIM" "$DRIVE_SEED" >>"$WORK/env-$VERSION.list"
+      suite drives '^TestK6Drives$'
+    else
+      echo "k6: helm upgrade with drives.enabled failed" >&2
+      case_line drives-upgrade FAIL "helm upgrade --set drives.enabled=true failed"
+      rc=1
+    fi
   fi
 
   if [ "${K6_KEEP:-}" = 1 ]; then break; fi
