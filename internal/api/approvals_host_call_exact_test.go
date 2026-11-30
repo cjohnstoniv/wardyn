@@ -65,6 +65,10 @@ func TestHostCallExactScopeRaise(t *testing.T) {
 		}),
 		"missing inner key":     exactScopeMap(t, func(_, ex map[string]any) { delete(ex, "body_bytes") }),
 		"unknown inner key":     exactScopeMap(t, func(_, ex map[string]any) { ex["extra"] = 1 }),
+		"null count member":     exactScopeMap(t, func(_, ex map[string]any) { ex["body_bytes"] = nil }),
+		"null text member":      exactScopeMap(t, func(_, ex map[string]any) { ex["content_encoding"] = nil }),
+		"null port":             exactScopeMap(t, func(_, ex map[string]any) { ex["port"] = nil }),
+		"missing digest":        exactScopeMap(t, func(top, _ map[string]any) { delete(top, "call_sha256") }),
 		"another body":          exactScopeMap(t, func(_, ex map[string]any) { ex["body_bytes"] = 3 }),
 		"null exact":            exactScopeMap(t, func(top, _ map[string]any) { top["exact"] = nil }),
 		"exact not an object":   exactScopeMap(t, func(top, _ map[string]any) { top["exact"] = "x" }),
@@ -145,5 +149,15 @@ func TestMCPPolicyFinishDeniesApproveEach(t *testing.T) {
 	got := hostRuleEffects(spec.HostRules)
 	if got["x.test"] != types.HostRuleDeny || got["y.test"] != types.HostRuleDeny || got["z.test"] != types.HostRuleAllow {
 		t.Errorf("effects %v, want x and y deny, z allow", got)
+	}
+}
+
+// An unrelated MCP tool scope is not routed to the host call check by the exact marker's rule.
+func TestHostCallExactRoutingLeavesMCPScopesAlone(t *testing.T) {
+	h := newHarness(t)
+	w := do(t, h.srv, http.MethodPost, "/api/v1/internal/approvals", h.mintRunToken(t, uuid.New()),
+		`{"kind":"tool_call","requested_scope":`+string(mcpCallScopeJSON(t, "jira", "delete_issue", `{"id":1}`))+`}`)
+	if w.Code != http.StatusCreated || len(h.approvals.requested) != 1 {
+		t.Fatalf("status %d body %s, %d rows; want 201 and one row", w.Code, w.Body.String(), len(h.approvals.requested))
 	}
 }

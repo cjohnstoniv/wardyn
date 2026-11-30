@@ -53,8 +53,9 @@ func hostExactKeysExact(raw json.RawMessage) bool {
 			return false
 		}
 		seen[k] = true
-		var skip json.RawMessage
-		if dec.Decode(&skip) != nil {
+		// A null would decode to 0 or "" without error, so no member may be one.
+		var val json.RawMessage
+		if dec.Decode(&val) != nil || bytes.Equal(bytes.TrimSpace(val), []byte("null")) {
 			return false
 		}
 	}
@@ -65,13 +66,15 @@ func hostExactKeysExact(raw json.RawMessage) bool {
 // that folds to call_sha256 and one that folds to method or path, read from the keys alone, as
 // kubeCallKeyPresent reads its own: they pick the strict host call path. A host alone is an egress_domain
 // scope, and passes on; a host and a hash with neither method nor path goes to
-// the MCP call check, whose exact-key walk refuses the stray host (mcpCallScopeKeysExact).
+// the MCP call check, whose exact-key walk refuses the stray host (mcpCallScopeKeysExact). A host with an
+// exact key also picks it, hash or not, so an approve_each raise missing its digest is refused and audited,
+// not stored as an ordinary row.
 func hostCallKeysPresent(scope json.RawMessage) bool {
 	dec := json.NewDecoder(bytes.NewReader(scope))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
 		return false
 	}
-	var host, hash, call bool
+	var host, hash, call, exact bool
 	for dec.More() {
 		tok, err := dec.Token()
 		k, isKey := tok.(string)
@@ -81,12 +84,13 @@ func hostCallKeysPresent(scope json.RawMessage) bool {
 		host = host || strings.EqualFold(k, "host")
 		hash = hash || strings.EqualFold(k, "call_sha256")
 		call = call || strings.EqualFold(k, "method") || strings.EqualFold(k, "path")
+		exact = exact || strings.EqualFold(k, "exact")
 		var skip json.RawMessage
 		if dec.Decode(&skip) != nil {
 			return false
 		}
 	}
-	return host && hash && call
+	return host && ((hash && call) || exact)
 }
 
 // hostCallScopeKeysExact reports whether scope's top-level keys are each one of hostCallScopeKeys,
