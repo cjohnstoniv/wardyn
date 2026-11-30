@@ -3,8 +3,9 @@
 
 -- A drive kept on an organisation runner: an administrator's pre-provisioned claim (k8s_pvc_static) in one runs
 -- namespace of one organisation Kubernetes runner. A run that attaches the drive goes to that runner, in that
--- namespace, or is refused. The API keeps one row per drive; the key leaves room for a list. Nothing reads the table
--- while features.org_runner_drives is off. No column names a person.
+-- namespace, or is refused. The API keeps one row per drive; the key leaves room for a list. Whatever
+-- features.org_runner_drives says, every run that attaches a drive reads the table, and each wardynd reads it every
+-- 10 seconds, so the application role needs the grant below from the upgrade on. No column names a person.
 CREATE TABLE IF NOT EXISTS drive_runner_places (
     drive_id        UUID        NOT NULL REFERENCES user_drives(id) ON DELETE CASCADE,
     runner_id       UUID        NOT NULL REFERENCES runners(id),
