@@ -10,8 +10,8 @@ import (
 	"github.com/google/uuid"
 )
 
-// runnerPlacedDriveCaps is what runner id last reported about drives kept on it, read through runnerCapsWithin
-// (runner_inventory.go:151), which asks the replica holding the runner's session within ctx: whether it mounts them
+// runnerPlacedDriveCaps is what runner id last reported about drives kept on it, read through runnerCapsWithin,
+// which asks the replica holding the runner's session within ctx: whether it mounts them
 // (runnerwire.Caps.Drives) and its runs namespaces. known is false when nothing this process can reach reports it.
 func (s *Server) runnerPlacedDriveCaps(ctx context.Context, id uuid.UUID) (drives bool, namespaces []string, known bool) {
 	caps, ok := s.runnerCapsWithin(ctx, id)
