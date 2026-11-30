@@ -407,19 +407,18 @@ func dropStamps(st *listState, srcID uuid.UUID, pairs []types.EgressListBinding)
 
 var systemListActor = listActor{actorType: types.ActorSystem, principal: "system"}
 
-// planListPut plans a source write from a read of the state: the source row, the binding change (WU3.11) and the
-// materialize of every added and kept pair.
+// planListPut plans a source write from a read of the state: the source row, stamped fetched at fetchedAt (when the
+// list was fetched, not planned), the binding change (WU3.11) and the materialize of every added and kept pair.
 func (s *Server) planListPut(ctx context.Context, st listState, name string, b listSourceBody, list egresslist.List,
-	fence *listFence, a listActor, held bool) (*listPlan, error) {
+	fetchedAt time.Time, fence *listFence, a listActor, held bool) (*listPlan, error) {
 	if err := checkListBindings(st, name, b); err != nil {
 		return nil, err
 	}
 	cur, exists := st.source(name)
-	now := s.cfg.Now().UTC()
 	src := types.EgressListSource{
 		ID: cur.ID, Name: name, Kind: b.Kind, Knob: b.Knob, URL: b.URL, Repo: b.Repo, ProviderRow: b.ProviderRow,
 		Ref: b.Ref, Path: b.Path, RefreshIntervalS: b.RefreshIntervalS, Revision: list.Revision,
-		Entries: listEntries(list), FetchedAt: now, LastAttemptAt: now, Bindings: listBindings(b),
+		Entries: listEntries(list), FetchedAt: fetchedAt, LastAttemptAt: fetchedAt, Bindings: listBindings(b),
 	}
 	if !exists {
 		src.ID = uuid.New()
@@ -484,7 +483,8 @@ func listLocation(b listSourceBody) string {
 
 // answerListError writes a plan or commit failure: a refusal as it is, a target refusal as 422
 // list_source_fetch_failed with class target_refused, an audit preparation as 503 audit_unavailable, the third moved
-// attempt as 409 governance_change_stale, and a refused lock as writeLockRefused answers it.
+// attempt and a superseded write (errListSuperseded) as 409 governance_change_stale, and a refused lock as
+// writeLockRefused answers it.
 func answerListError(w http.ResponseWriter, r *http.Request, what string, err error) {
 	var refusal *unitWriteError
 	var target *targetRefused
@@ -504,6 +504,9 @@ func answerListError(w http.ResponseWriter, r *http.Request, what string, err er
 	case errors.Is(err, errListMoved):
 		writeErrorReason(w, http.StatusConflict, reasonGovernanceChangeStale,
 			"the governance state kept changing while this write was checked; nothing was written. Retry it")
+	case errors.Is(err, errListSuperseded):
+		writeErrorReason(w, http.StatusConflict, reasonGovernanceChangeStale,
+			"the list source was refreshed or written while this write fetched its file; nothing was written. Retry it, which fetches the file again")
 	case errors.As(err, &lockErr):
 		writeLockRefused(w, r, lockErr.err)
 	case errors.Is(err, store.ErrNotFound):
@@ -536,9 +539,11 @@ func (s *Server) handlePutListSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	// Every refusal the state decides comes before the fetch, so a refused write sends nothing: the version rule (a
-	// version that is not staged for this source and its destination, or is not its active one), then the bindings.
-	// The plan and the hold judge both again on the state they read after the fetch.
+	// The version rule (a version that is not staged for this source and its destination, or is not its active one)
+	// and the bindings are refused before the fetch, so a write they refuse sends nothing; the plan and the hold judge
+	// both again on the state they read after it. A proposal that finds a change already pending is refused after the
+	// fetch, by the store's insert. The source read here is what the plan and the commit check the write against
+	// (listWriteSuperseded).
 	st, err := s.readListState(ctx, name)
 	if err != nil {
 		writeServerError(w, r, "read list sources", err)
@@ -548,6 +553,7 @@ func (s *Server) handlePutListSource(w http.ResponseWriter, r *http.Request) {
 		answerListError(w, r, "write list source", err)
 		return
 	}
+	pre, _ := st.source(name)
 	list, fence, err := s.fetchList(ctx, name, body)
 	if err != nil {
 		var fe *egresslist.Error
@@ -558,6 +564,7 @@ func (s *Server) handlePutListSource(w http.ResponseWriter, r *http.Request) {
 		writeServerError(w, r, "fetch list source", err)
 		return
 	}
+	fetchedAt := s.cfg.Now().UTC()
 	if mode == govQueue {
 		s.holdListSource(w, r, name, &body)
 		return
@@ -568,10 +575,18 @@ func (s *Server) handlePutListSource(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
-		cur, _ := st.source(name)
+		cur, exists := st.source(name)
+		if listWriteSuperseded(pre, cur, exists, &body) {
+			return nil, errListSuperseded
+		}
 		was = cur.Revision
-		return s.planListPut(ctx, st, name, body, list, fence, requestListActor(r), false)
-	}, nil)
+		return s.planListPut(ctx, st, name, body, list, fetchedAt, fence, requestListActor(r), false)
+	}, func(cur types.EgressListSource, exists bool) error {
+		if listWriteSuperseded(pre, cur, exists, &body) {
+			return errListSuperseded
+		}
+		return nil
+	})
 	if err != nil {
 		answerListError(w, r, "write list source", err)
 		return

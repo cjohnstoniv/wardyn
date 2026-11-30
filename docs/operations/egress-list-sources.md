@@ -53,6 +53,8 @@ To move the source to another location, stage a token for the new location and n
 - An Azure DevOps clone URL often starts `https://org@dev.azure.com/`. Drop the `org@` user part from `repo`: a repository URL with a user name is refused.
 - For `https` and `azure_devops` sources, a private address is reached only through the site's internal hosts list. That includes an Azure DevOps Server on a private network. A `github` source's API host is checked only against the boundary's denied hosts.
 - The boundary's denied hosts are never contacted.
+- A write or an approval fetches the file before it commits. If a refresh or another write of the same file commits in between, even a failed or unchanged one, nothing is written, and a retry fetches the file again.
+- That write answers `409` `governance_change_stale`. That approval answers `409` `list_source_fetch_failed` naming `source_changed`, and the change stays pending until it is approved again. A write that moves the source to another file or kind is not refused this way.
 
 ## Binding rules
 

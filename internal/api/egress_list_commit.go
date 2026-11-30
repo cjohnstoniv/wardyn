@@ -18,6 +18,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -40,6 +41,11 @@ var errListMoved = errors.New("api: the governance state changed while a list so
 
 // errListAudit marks an audit preparation that failed, so the write answers 503 audit_unavailable.
 var errListAudit = errors.New("api: a list source audit row could not be prepared")
+
+// errListSuperseded is a direct source write that found the source refreshed or written since it read it before its
+// fetch (listWriteSuperseded). Nothing was written, and it is not planned again: its list may be the older one. A
+// retry fetches the file again.
+var errListSuperseded = errors.New("api: the list source was refreshed or written after this write fetched its list")
 
 // listState is what a plan is built from, read on one transaction.
 type listState struct {
@@ -154,6 +160,7 @@ type listPlan struct {
 	del      bool
 	content  *listContent // a good refresh's content
 	failure  string       // a failed refresh's class
+	at       time.Time    // a refresh's fetch time, its fetched_at and last_attempt_at
 	units    []types.GovernanceUnit
 	boundary *types.BoundaryWrite
 	stamps   []listStampWrite
@@ -483,9 +490,26 @@ func diffBindings(old, next []types.EgressListBinding) (removed []types.EgressLi
 	return removed
 }
 
+// sameListUpstream reports whether b reads the file src reads: the same kind, url, repo, provider row, ref and path.
+// The knob, the interval, the bindings and the credential version are not the upstream.
+func sameListUpstream(src types.EgressListSource, b listSourceBody) bool {
+	return src.Kind == b.Kind && src.URL == b.URL && src.Repo == b.Repo && src.ProviderRow == b.ProviderRow &&
+		src.Ref == b.Ref && src.Path == b.Path
+}
+
+// listWriteSuperseded reports whether a write of b could put an older list back. pre is the source as the write read
+// it before its fetch (zero for none); cur is the source as a plan read it or the commit locked it. It is true when
+// cur still reads the write's upstream and its last attempt or its revision moved since pre: a refresh, or another
+// write, committed after the fetch began (a refresh moves neither the generation nor the definition). A delete (b
+// nil) and a write that moves the source to another upstream are never superseded.
+func listWriteSuperseded(pre, cur types.EgressListSource, exists bool, b *listSourceBody) bool {
+	return b != nil && exists && sameListUpstream(cur, *b) &&
+		(!cur.LastAttemptAt.Equal(pre.LastAttemptAt) || cur.Revision != pre.Revision)
+}
+
 // commitListPlan is the transaction of a plan. check, when set, judges the source row as locked (a held apply's
-// base hash and fence); a source whose existence or generation moved, or a state that hashes differently, is
-// errListMoved.
+// base hash and fence, a direct write's listWriteSuperseded, a refresh's attempt); a source whose existence or
+// generation moved, or a state that hashes differently, is errListMoved.
 func (s *Server) commitListPlan(ctx context.Context, q store.Querier, p *listPlan, by string,
 	check func(cur types.EgressListSource, exists bool) error) error {
 	if err := store.LockGovernanceGraph(ctx, q); err != nil {
@@ -586,11 +610,11 @@ func (s *Server) writeListPlan(ctx context.Context, q store.Querier, p *listPlan
 			return err
 		}
 	case p.content != nil:
-		if err := store.SetEgressListContentQ(ctx, q, p.sourceID, p.content.revision, p.content.entries, s.cfg.Now().UTC()); err != nil {
+		if err := store.SetEgressListContentQ(ctx, q, p.sourceID, p.content.revision, p.content.entries, p.at); err != nil {
 			return err
 		}
 	case p.failure != "":
-		if err := store.RecordEgressListFailureQ(ctx, q, p.sourceID, p.failure, s.cfg.Now().UTC()); err != nil {
+		if err := store.RecordEgressListFailureQ(ctx, q, p.sourceID, p.failure, p.at); err != nil {
 			return err
 		}
 	}
