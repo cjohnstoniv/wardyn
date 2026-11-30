@@ -26,9 +26,6 @@ import (
 )
 
 const (
-	// listCredSecretPrefix starts every credential version's secret name; the generic secrets API refuses it
-	// (reservedSecret).
-	listCredSecretPrefix = "wardyn-egress-list-cred-"
 	// listCredStagedMaxAge is how long a staged version no pending change names is kept before the sweep retires it.
 	listCredStagedMaxAge = time.Hour
 	// listCredMaxDays bounds a version's expires_on, as Azure DevOps bounds a token's lifetime to a year.

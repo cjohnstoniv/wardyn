@@ -76,7 +76,7 @@ func TestListSourceCredRetiredMaskRetriedAfterFailedRead(t *testing.T) {
 	if err := restarted.MaskListSourceCredentials(ctx); err != nil {
 		t.Fatal(err)
 	}
-	name := listCredSecretPrefix + a.String()
+	name := types.EgressListCredentialSecretName(a)
 	if masked(lsTokenA) {
 		t.Fatal("A is masked although its read failed")
 	}
@@ -146,7 +146,7 @@ func TestListSourceCredMaskReadFailureRecordedOnce(t *testing.T) {
 	e := newLSADOEnv(t, false)
 	ctx := context.Background()
 	id := e.stage(e.alice, lsTokenA)
-	name := listCredSecretPrefix + id.String()
+	name := types.EgressListCredentialSecretName(id)
 	e.putSource(id, lsUnit(e.unit.ID))
 	fail := true
 	rec := &lsReadAudit{reads: map[string]int{}}
@@ -186,7 +186,7 @@ func TestListSourceCredNoTokenSecretRecordedOnce(t *testing.T) {
 	e := newLSADOEnv(t, false)
 	ctx := context.Background()
 	id := e.stage(e.alice, lsTokenA)
-	name := listCredSecretPrefix + id.String()
+	name := types.EgressListCredentialSecretName(id)
 	good, err := e.mem.Get(ctx, name)
 	if err != nil {
 		t.Fatal(err)
@@ -280,7 +280,7 @@ func TestListSourceCredRotationOnAReplicaThatNeverHeldTheOldToken(t *testing.T) 
 	if w := doSSO(t, other, http.MethodPut, lsPath+"/credential", e.alice, `{"credential_id":"`+b.String()+`"}`); w.Code != http.StatusOK {
 		t.Fatalf("activate on the other replica = %d %s", w.Code, w.Body)
 	}
-	name := listCredSecretPrefix + a.String()
+	name := types.EgressListCredentialSecretName(a)
 	if other.listCreds.evictedName(name) {
 		t.Fatal("the old token's mask is recorded as retired on a replica that never loaded it")
 	}
@@ -488,7 +488,7 @@ func TestListSourceCredLateFetchMaskEndsWithTheEviction(t *testing.T) {
 	ctx := context.Background()
 	a := e.stage(e.alice, lsTokenA)
 	src := e.putSource(a, lsUnit(e.unit.ID))
-	name := listCredSecretPrefix + a.String()
+	name := types.EgressListCredentialSecretName(a)
 	gate := &lsGetGate{name: name, entered: make(chan struct{}), release: make(chan struct{})}
 	reg := secretmask.NewRegistry()
 	other := e.otherServer(func(c *Config) {
@@ -560,7 +560,7 @@ func TestListSourceCredOverlappingMaskPassesRecordOnce(t *testing.T) {
 	e := newLSADOEnv(t, false)
 	ctx := context.Background()
 	id := e.stage(e.alice, lsTokenA)
-	name := listCredSecretPrefix + id.String()
+	name := types.EgressListCredentialSecretName(id)
 	e.putSource(id, lsUnit(e.unit.ID))
 	fail := true
 	rec := &lsReadAudit{reads: map[string]int{}}
@@ -608,7 +608,7 @@ func TestListSourceCredMaskOfAVersionGoneUnseenIsRetired(t *testing.T) {
 	ctx := context.Background()
 	a := e.stage(e.alice, lsTokenA)
 	e.putSource(a, lsUnit(e.unit.ID))
-	name := listCredSecretPrefix + a.String()
+	name := types.EgressListCredentialSecretName(a)
 	reg := secretmask.NewRegistry()
 	other := e.otherServer(func(c *Config) { c.MaskRegistry = reg })
 	if err := other.MaskListSourceCredentials(ctx); err != nil {
@@ -654,7 +654,7 @@ func TestListSourceCredLateClaimAfterAnotherPassMaskedReadsNothing(t *testing.T)
 	e := newLSADOEnv(t, false)
 	ctx := context.Background()
 	id := e.stage(e.alice, lsTokenA)
-	name := listCredSecretPrefix + id.String()
+	name := types.EgressListCredentialSecretName(id)
 	e.putSource(id, lsUnit(e.unit.ID))
 	fail := true
 	rec := &lsReadAudit{reads: map[string]int{}}
@@ -686,7 +686,7 @@ func TestListSourceCredLateClaimAfterAnotherPassRetiredReadsNothing(t *testing.T
 	e := newLSADOEnv(t, false)
 	ctx := context.Background()
 	a := e.stage(e.alice, lsTokenA)
-	name := listCredSecretPrefix + a.String()
+	name := types.EgressListCredentialSecretName(a)
 	e.putSource(a, lsUnit(e.unit.ID))
 	if w := e.activate(e.stage(e.alice, lsTokenB)); w.Code != http.StatusOK {
 		t.Fatalf("activate = %d %s", w.Code, w.Body)
@@ -725,7 +725,7 @@ func TestListSourceCredUnmaskableStoredTokenIsAFailedRead(t *testing.T) {
 	e := newLSADOEnv(t, false)
 	ctx := context.Background()
 	id := e.stage(e.alice, lsTokenA)
-	name := listCredSecretPrefix + id.String()
+	name := types.EgressListCredentialSecretName(id)
 	good, err := e.mem.Get(ctx, name)
 	if err != nil {
 		t.Fatal(err)
@@ -770,12 +770,13 @@ func TestListSourceCredMaskReadTargetIsAuditText(t *testing.T) {
 	ctx := context.Background()
 	e.putSource(e.stage(e.alice, lsTokenA), lsUnit(e.unit.ID))
 	id := uuid.New()
-	name := listCredSecretPrefix + "ctl\x1b[31m" + id.String()
-	if _, err := store.InsertEgressListCredentialQ(ctx, e.pool, types.EgressListCredential{
-		ID: id, SourceName: "corp-allow", ProviderRow: ownPATRowID, Base: adoOwnPATAPIBase + "/contoso", Project: "proj",
-		Repository: "app", Ref: "main", Path: "allow.txt", SecretName: name,
-		ExpiresOn: time.Now().UTC().AddDate(0, 1, 0).Truncate(24 * time.Hour), CreatedBy: "seed", PutDeadline: time.Now().Add(time.Hour),
-	}); err != nil {
+	name := "wardyn-harness-egresslist-ctl\x1b[31m" + id.String() + "-oauth"
+	// Planted with its own name: InsertEgressListCredentialQ composes every name from the id.
+	if _, err := e.pool.Exec(ctx, `INSERT INTO egress_list_credentials (id, source_name, provider_row, base, project,
+		repository, ref, path, secret_name, expires_on, state, created_by, put_deadline)
+		VALUES ($1, 'corp-allow', $2, $3, 'proj', 'app', 'main', 'allow.txt', $4, $5, 'writing', 'seed', $6)`,
+		id, ownPATRowID, adoOwnPATAPIBase+"/contoso", name, time.Now().UTC().AddDate(0, 1, 0).Truncate(24*time.Hour),
+		time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	e.mem.m[name] = []byte(`{"v":1,"token":"` + lsTokenB + `"}`)
@@ -832,7 +833,7 @@ func TestListSourceCredStagedDuringAPassKeepsItsMask(t *testing.T) {
 	if staged == uuid.Nil {
 		t.Fatal("the stage did not run between the pass's read and the rest of the pass")
 	}
-	name := listCredSecretPrefix + staged.String()
+	name := types.EgressListCredentialSecretName(staged)
 	if !e.srv.listCredMasked(name) || e.srv.listCreds.evictedName(name) {
 		t.Fatalf("a version staged during a pass: masked %v, retired %v; want its mask current", e.srv.listCredMasked(name), e.srv.listCreds.evictedName(name))
 	}
@@ -857,7 +858,7 @@ func TestListSourceCredPassDuringAStageKeepsItsMask(t *testing.T) {
 	if passes == 0 {
 		t.Fatal("no pass ran inside the stage")
 	}
-	name := listCredSecretPrefix + id.String()
+	name := types.EgressListCredentialSecretName(id)
 	if !e.srv.listCredMasked(name) || e.srv.listCreds.evictedName(name) {
 		t.Fatalf("a version staged while passes ran: masked %v, retired %v; want its mask current", e.srv.listCredMasked(name), e.srv.listCreds.evictedName(name))
 	}

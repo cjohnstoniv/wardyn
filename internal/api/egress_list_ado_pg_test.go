@@ -307,7 +307,7 @@ func TestListSourceADOReads(t *testing.T) {
 	if _, class := resolveListADO(sc, ownPATRowID, "https://dev.azure.com/fabrikam/proj/_git/app"); class != egresslist.ClassADORefused {
 		t.Errorf("a repository the row does not serve = %q, want ado_refused", class)
 	}
-	if !reservedSecret(listCredSecretPrefix+uuid.NewString()) || !sinkReservedSecret(listCredSecretPrefix+uuid.NewString()) {
+	if n := types.EgressListCredentialSecretName(uuid.New()); !reservedSecret(n) || !sinkReservedSecret(n) {
 		t.Error("a credential version's secret name is not reserved")
 	}
 }

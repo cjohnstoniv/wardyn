@@ -441,7 +441,7 @@ func unmarshalListStamps(raw []byte) (types.ListStamps, error) {
 }
 
 // InsertEgressListCredentialQ stores a new credential version in state writing. A nil ID is generated, the secret
-// name is wardyn-egress-list-cred-<id>, and created_at is the database's. It returns the row as stored.
+// name is types.EgressListCredentialSecretName(id), and created_at is the database's. It returns the row as stored.
 func InsertEgressListCredentialQ(ctx context.Context, q Querier, c types.EgressListCredential) (types.EgressListCredential, error) {
 	if c.ID == uuid.Nil {
 		c.ID = uuid.New()
@@ -452,7 +452,7 @@ func InsertEgressListCredentialQ(ctx context.Context, q Querier, c types.EgressL
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'writing', $11, $12)
 		RETURNING `+egressListCredentialCols,
 		c.ID, c.SourceName, c.ProviderRow, c.Base, c.Project, c.Repository, c.Ref, c.Path,
-		"wardyn-egress-list-cred-"+c.ID.String(), c.ExpiresOn, c.CreatedBy, c.PutDeadline))
+		types.EgressListCredentialSecretName(c.ID), c.ExpiresOn, c.CreatedBy, c.PutDeadline))
 	if err != nil {
 		return types.EgressListCredential{}, fmt.Errorf("store: insert egress list credential: %w", err)
 	}

@@ -107,7 +107,7 @@ func TestMintSSHKey_FailsClosed(t *testing.T) {
 	secrets.m["bedrock-api-key"] = []byte("bedrock-bearer-token-value")
 	const cliSignIn = cliSecretPrefix + "6f0c1d2e-0000-4000-8000-0000000c0a05-sso"
 	secrets.m[cliSignIn] = []byte(`{"access_token":"planted","refresh_token":"planted"}`)
-	const listCred = listCredSecretPrefix + "3c9b1f0e-0000-4000-8000-0000000e1c01"
+	listCred := types.EgressListCredentialSecretName(uuid.MustParse("3c9b1f0e-0000-4000-8000-0000000e1c01"))
 	secrets.m[listCred] = []byte(`{"token":"planted-list-token"}`)
 
 	cases := []struct {

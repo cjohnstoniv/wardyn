@@ -97,6 +97,14 @@ type EgressListCredential struct {
 	PutDeadline     time.Time  `json:"put_deadline"`
 }
 
+// EgressListCredentialSecretName is the operator-namespace store name of credential version id. It matches the
+// wardyn-harness-*-oauth pattern, which the generic secrets API and secret sinks of this and earlier releases refuse,
+// so a replica of an earlier release, beside this one or after a rollback, cannot list, read, replace, remove or hand
+// it out either.
+func EgressListCredentialSecretName(id uuid.UUID) string {
+	return "wardyn-harness-egresslist-" + id.String() + "-oauth"
+}
+
 // ListStamp records which source and revision a target's bound knob holds.
 type ListStamp struct {
 	SourceID uuid.UUID `json:"source_id"`

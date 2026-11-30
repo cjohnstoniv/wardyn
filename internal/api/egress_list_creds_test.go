@@ -22,7 +22,7 @@ func TestListCredSecondEvictionKeepsTheFirstCutoff(t *testing.T) {
 	t0 := time.Now()
 	now := t0
 	s := &Server{cfg: Config{MaskRegistry: reg, Now: func() time.Time { return now }}}
-	const name, token = listCredSecretPrefix + "first-cutoff", "listsrc-cutoff-token-cccc-0003"
+	name, token := types.EgressListCredentialSecretName(uuid.New()), "listsrc-cutoff-token-cccc-0003"
 	masked := func() bool {
 		return !bytes.Contains(reg.JSONVariantMasker(uuid.Nil).Mask([]byte(token)), []byte(token))
 	}
@@ -52,7 +52,7 @@ func TestListCredLateClaimAfterAnotherPassRetiredReadsNothing(t *testing.T) {
 	now := time.Now()
 	rec := &lsReadAudit{reads: map[string]int{}}
 	s := &Server{cfg: Config{MaskRegistry: secretmask.NewRegistry(), Audit: rec, Now: func() time.Time { return now }}}
-	const name = listCredSecretPrefix + "late-retired"
+	name := types.EgressListCredentialSecretName(uuid.New())
 	sec := &memSecrets{m: map[string][]byte{name: []byte(`{"v":1,"token":"listsrc-retired-token-rrrr-0006"}`)}}
 	retiredAt := now.Add(-time.Minute)
 	c := types.EgressListCredential{ID: uuid.New(), SecretName: name, State: types.ListCredentialRetired, RetiredAt: &retiredAt}

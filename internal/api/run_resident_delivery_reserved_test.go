@@ -37,7 +37,7 @@ func (g recordedGets) For(owner string) secretstore.Store {
 // a local operator-owned run on a runner.
 func residentReservedFixture(t *testing.T) (s *Server, run types.AgentRun, listCred string, reads *[]string) {
 	t.Helper()
-	listCred = listCredSecretPrefix + "x"
+	listCred = types.EgressListCredentialSecretName(uuid.New())
 	mem := &memSecrets{}
 	for _, n := range []string{listCred, "op-key"} {
 		if err := mem.Put(t.Context(), n, []byte("the stored value of "+n)); err != nil {
