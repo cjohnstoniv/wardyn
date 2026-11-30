@@ -204,6 +204,15 @@ func ReconcilePolicyStale(ctx context.Context, st Store, ap types.ApprovalReques
 // recordPolicyCancel writes the one approval.cancel row of a row the store closed as policy_changed, in
 // CancelForRun's shape. Log-loud on a failed write, like the other FSM rows.
 func recordPolicyCancel(ctx context.Context, st Store, closed types.ApprovalRequest) {
+	ev := PolicyCancelEvent(closed)
+	if err := st.Record(ctx, ev); err != nil {
+		audit.LogWriteFailure(ctx, ev, err)
+	}
+}
+
+// PolicyCancelEvent is the approval.cancel row of one approval closed as policy_changed, in CancelForRun's shape:
+// the target is the approval's id. A caller that ends a row itself writes it with the end.
+func PolicyCancelEvent(closed types.ApprovalRequest) types.AuditEvent {
 	data, _ := json.Marshal(map[string]any{
 		"approval_id": closed.ID,
 		"run_id":      closed.RunID,
@@ -211,7 +220,7 @@ func recordPolicyCancel(ctx context.Context, st Store, closed types.ApprovalRequ
 		"count":       1,
 		"by_kind":     map[string]int{TallyKey(closed): 1},
 	})
-	ev := types.AuditEvent{
+	return types.AuditEvent{
 		ID:        uuid.New(),
 		Time:      time.Now().UTC(),
 		RunID:     &closed.RunID,
@@ -221,9 +230,6 @@ func recordPolicyCancel(ctx context.Context, st Store, closed types.ApprovalRequ
 		Target:    closed.ID.String(),
 		Outcome:   "success",
 		Data:      json.RawMessage(data),
-	}
-	if err := st.Record(ctx, ev); err != nil {
-		audit.LogWriteFailure(ctx, ev, err)
 	}
 }
 

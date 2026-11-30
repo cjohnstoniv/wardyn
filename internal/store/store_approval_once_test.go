@@ -16,7 +16,7 @@ import (
 // leave the approval looking unspent, so a `once` approval could be spent again.
 // The zero PG has no pool, so reaching the UPDATE would panic.
 func TestSpendApprovalOnce_EmptyJTIRefusedBeforeSQL(t *testing.T) {
-	spent, err := store.PG{}.SpendApprovalOnce(context.Background(), uuid.New(), "")
+	spent, err := store.PG{}.SpendApprovalOnce(context.Background(), uuid.New(), uuid.New(), "")
 	if err == nil || spent {
 		t.Fatalf("SpendApprovalOnce(empty jti) = (%v, %v), want (false, error)", spent, err)
 	}

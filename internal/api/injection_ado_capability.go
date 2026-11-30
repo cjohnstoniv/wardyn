@@ -36,6 +36,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -47,6 +48,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/adoscope"
+	"github.com/cjohnstoniv/wardyn/internal/approval"
+	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/identity"
 	"github.com/cjohnstoniv/wardyn/internal/secretstore"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -177,7 +180,11 @@ func (s *Server) answerADOCapability(w http.ResponseWriter, r *http.Request, cla
 	if err != nil {
 		return adoCapabilityGrant{}, !fail(http.StatusServiceUnavailable, reasonApprovalsUnreadable, adoCapApprovalsUnreadable, nil)
 	}
-	g := adoCapabilityGrant{capability: c, standing: withinADOCap(adoStanding(sn, ceiling, rows), vcsCap)}
+	cur, err := s.adoCurrent(r.Context(), claims.RunID, rows)
+	if err != nil {
+		return adoCapabilityGrant{}, !fail(http.StatusServiceUnavailable, reasonApprovalPolicyUnknown, approvalPolicyUnknownBody, nil)
+	}
+	g := adoCapabilityGrant{capability: c, standing: withinADOCap(adoStanding(sn, ceiling, rows, cur), vcsCap)}
 	if adoscope.Has(g.standing, c) {
 		return g, true
 	}
@@ -207,11 +214,11 @@ func (s *Server) answerADOCapability(w http.ResponseWriter, r *http.Request, cla
 			return adoCapabilityGrant{}, !fail(http.StatusForbidden, reasonCapabilityDenied, adoCapDeniedRefusal,
 				map[string]any{"capability": c, "approval_id": ap.ID})
 		case types.ApprovalApproved:
-			if ap.DecisionScope == types.ScopeOnce && ap.MintedJTI == "" {
+			if ap.DecisionScope == types.ScopeOnce && ap.MintedJTI == "" && cur(ap) {
 				g.once = &ap
 				return g, true
 			}
-			// Spent: this is a new attempt, and it asks again below.
+			// Spent, or raised under a policy no longer in force: this is a new attempt, and it asks again below.
 		default:
 			return adoCapabilityGrant{}, !fail(http.StatusForbidden, reasonCapabilityClosed, adoCapClosedRefusal,
 				map[string]any{"capability": c, "approval_id": ap.ID})
@@ -231,7 +238,7 @@ func (s *Server) answerADOCapability(w http.ResponseWriter, r *http.Request, cla
 	// the proxy's re-resolve spends it.
 	for _, ap := range rows {
 		if got, ok := adoEscalationScope(ap); ok && got == want && ap.State == types.ApprovalApproved &&
-			ap.DecisionScope == types.ScopeOnce && ap.MintedJTI == "" {
+			ap.DecisionScope == types.ScopeOnce && ap.MintedJTI == "" && cur(ap) {
 			writeJSON(w, http.StatusLocked, reauthPendingResponse{State: adoCapabilityPendingState, ApprovalID: ap.ID})
 			return adoCapabilityGrant{}, false
 		}
@@ -255,14 +262,17 @@ func adoScopeFor(sn adoEntraScopeSnapshot, grantID uuid.UUID, c adoscope.Capabil
 
 // adoStanding is the run's standing capability set: the dispatch grant, plus
 // every capability a person approved "for this run" on this provider row and
-// organisation — held to the live ceiling at each control-plane ask. The proxy
-// caches a run-scoped widening for the run, so narrowing the row stops the
-// next ask, not a capability that proxy has already widened to.
-func adoStanding(sn adoEntraScopeSnapshot, ceiling []adoscope.Capability, rows []types.ApprovalRequest) []adoscope.Capability {
+// organisation — held to the live ceiling at each control-plane ask, and to the
+// policy in force (current): a capability approved under an earlier policy has
+// ended. The proxy caches a run-scoped widening for the run, so narrowing the
+// row stops the next ask, not a capability that proxy has already widened to.
+func adoStanding(sn adoEntraScopeSnapshot, ceiling []adoscope.Capability, rows []types.ApprovalRequest,
+	current func(types.ApprovalRequest) bool,
+) []adoscope.Capability {
 	out := slices.Clone(sn.Capabilities)
 	for _, ap := range rows {
 		sc, ok := adoEscalationScope(ap)
-		if !ok || ap.State != types.ApprovalApproved || ap.DecisionScope != types.ScopeRun ||
+		if !ok || ap.State != types.ApprovalApproved || ap.DecisionScope != types.ScopeRun || !current(ap) ||
 			sc.ProviderID != sn.ProviderRowID || sc.Org != sn.Organisation {
 			continue
 		}
@@ -477,7 +487,91 @@ func (s *Server) reconcileADOReauth(ctx context.Context, ap types.ApprovalReques
 // once (store.PG.SpendApprovalOnce). Optional, like reauthResolver; a store
 // without it honours no `once` approval at all.
 type approvalOnceSpender interface {
-	SpendApprovalOnce(ctx context.Context, id uuid.UUID, jti string) (bool, error)
+	SpendApprovalOnce(ctx context.Context, id, runID uuid.UUID, jti string) (bool, error)
+}
+
+// policyStaleEscalationEnder is the store seam that ends one Azure DevOps escalation raised under a policy no
+// longer in force, with its audit row, in one transaction (store.PG.EndPolicyStaleEscalation). Optional, like
+// approvalOnceSpender.
+type policyStaleEscalationEnder interface {
+	EndPolicyStaleEscalation(ctx context.Context, id, runID uuid.UUID, ev types.AuditEvent) (bool, error)
+}
+
+// runPolicyStateReader is the one method of store.RunPolicyGenerations the stale end reads, so a store that keeps
+// the run's policy state need not carry the generation writers.
+type runPolicyStateReader interface {
+	RunPolicyState(ctx context.Context, id uuid.UUID) (st types.RunPolicyState, found bool, err error)
+}
+
+// errADOStaleNotEnded is a stale escalation the resolve could not end: no seam, no audit preparation, a store
+// error, or the row was no longer open to end. The resolve answers approval_policy_unknown and honours nothing.
+var errADOStaleNotEnded = errors.New("api: a stale Azure DevOps approval could not be ended")
+
+// adoCurrent is the policy test an Azure DevOps escalation passes to be honoured, as standing or as a once
+// spend, and the end of those that fail it. The raise gate (approvalPolicyGate) names the policy the caller
+// enforces now; a row must carry that stamp for that subject (approval_policy_current's rule, read from the
+// gate's stamp). Without the gate, or when it cannot name the caller's policy, no approval counts (only the
+// dispatch capabilities stand) and nothing is ended. Otherwise each of the caller's own APPROVED `run`
+// escalations, and each unspent `once` one, that is not current is ended before the test is returned: its
+// approval.cancel row carries the run token's policy stamp, is masked and sealed, and commits with the end.
+func (s *Server) adoCurrent(ctx context.Context, runID uuid.UUID, rows []types.ApprovalRequest) (func(types.ApprovalRequest) bool, error) {
+	none := func(types.ApprovalRequest) bool { return false }
+	gate, can := s.cfg.Approvals.(approvalPolicyGate)
+	if !can {
+		return none, nil
+	}
+	stamp, err := gate.ApprovalPolicyStamp(ctx, runID, types.ApprovalToolCall)
+	if err != nil {
+		return none, nil
+	}
+	var st types.RunPolicyState // the zero state when unread, as PolicyStampRecorder records on a lookup error
+	read := false
+	for _, ap := range rows {
+		if !adoStaleOpen(ap, stamp) {
+			continue
+		}
+		ender, ok := s.cfg.Store.(policyStaleEscalationEnder)
+		if !ok || s.cfg.RunnerAuditPrepare == nil {
+			return none, errADOStaleNotEnded
+		}
+		if !read {
+			if gs, ok := s.cfg.Store.(runPolicyStateReader); ok {
+				if got, _, rerr := gs.RunPolicyState(ctx, runID); rerr == nil {
+					st = got
+				}
+			}
+			read = true
+		}
+		ev := s.stampAuditEvent(ctx, approval.PolicyCancelEvent(ap))
+		ev.Data = audit.StampPolicy(ev.Data, audit.PolicyStampFor(ctx, runID, st)) // the Recorder chain's rule, before masking and sealing
+		ev, err = s.cfg.RunnerAuditPrepare(ctx, ev)
+		if err != nil {
+			return none, errADOStaleNotEnded
+		}
+		if ended, eerr := ender.EndPolicyStaleEscalation(ctx, ap.ID, runID, ev); eerr != nil || !ended {
+			return none, errADOStaleNotEnded
+		}
+	}
+	return func(ap types.ApprovalRequest) bool { return stampCurrent(ap, stamp) }, nil
+}
+
+// adoStaleOpen reports whether ap is an escalation the caller (stamp) raised that still authorises something, a
+// `run` capability or an unspent `once`, under a policy that is no longer in force.
+func adoStaleOpen(ap types.ApprovalRequest, stamp types.ApprovalPolicyStamp) bool {
+	if _, ok := adoEscalationScope(ap); !ok || ap.State != types.ApprovalApproved || ap.PolicyMCPServer != stamp.MCPServer {
+		return false
+	}
+	open := ap.DecisionScope == types.ScopeRun || (ap.DecisionScope == types.ScopeOnce && ap.MintedJTI == "")
+	return open && !stampCurrent(ap, stamp)
+}
+
+// stampCurrent is approval_policy_current for a row met by a raiser the gate stamped: an MCP server's row by its
+// key and sealed digest, the run's proxy's by the current generation (the digest is evidence, not compared).
+func stampCurrent(ap types.ApprovalRequest, stamp types.ApprovalPolicyStamp) bool {
+	if stamp.MCPServer != "" {
+		return ap.PolicyMCPServer == stamp.MCPServer && ap.PolicyDigest == stamp.Digest
+	}
+	return ap.PolicyMCPServer == "" && ap.PolicyGeneration == stamp.Generation
 }
 
 // adoEscalationWithinCeiling reports whether the escalation's capability is
@@ -602,17 +696,23 @@ func (s *Server) spendADOOnce(w http.ResponseWriter, r *http.Request, claims *id
 	if !ok {
 		return fail(http.StatusServiceUnavailable, reasonOnceUnspendable, adoCapUnspendableBody, nil)
 	}
-	spent, serr := spender.SpendApprovalOnce(ctx, capAsk.once.ID, jti)
+	spent, serr := spender.SpendApprovalOnce(ctx, capAsk.once.ID, claims.RunID, jti)
+	if errors.Is(serr, types.ErrApprovalPolicyUnknown) {
+		return fail(http.StatusServiceUnavailable, reasonApprovalPolicyUnknown, approvalPolicyUnknownBody, nil)
+	}
 	if serr != nil {
 		return fail(http.StatusServiceUnavailable, reasonOnceUnspendable, adoCapUnspendableBody, nil)
 	}
 	if spent {
 		return false
 	}
-	// Another request spent it first: this one is a new attempt.
+	// Another request spent it first, or it is no longer current: this one is a new attempt.
 	rows, rerr := s.runApprovals(ctx, claims.RunID, "")
 	if rerr != nil {
 		return fail(http.StatusServiceUnavailable, reasonApprovalsUnreadable, adoCapApprovalsUnreadable, nil)
+	}
+	if _, cerr := s.adoCurrent(ctx, claims.RunID, rows); cerr != nil {
+		return fail(http.StatusServiceUnavailable, reasonApprovalPolicyUnknown, approvalPolicyUnknownBody, nil)
 	}
 	s.raiseADOCapability(w, r, claims, snapshot, grantID, capAsk.capability, rows, fail)
 	return true
