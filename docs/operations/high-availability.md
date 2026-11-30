@@ -14,13 +14,32 @@
 | B2 | A kill, end or stop_proxy served by a replica that does not hold the runner's session is queued for the runner. | Shortened in rc.8. The replica that holds the session now ends it when another queues an action, so the runner reconnects and reads the action at once. A lost notice costs the old wait, until the runner next reconnects. | The kill still revokes the run's credentials at once. Until the runner reads the action, the agent keeps the egress it has cached. |
 | B3 | High availability needs the control plane's own runner to be Kubernetes, even when every run goes to organisation runners. | By design. The Docker driver keeps per-process maps, and boot refuses `WARDYN_HA` with any other runner. | Use `k8s.enabled`. |
 | B4 | A registered runner's completion watcher is claimed only by the replica holding the runner's session. Any replica may still end a task run whose agent never started, or an interrupted macOS VM preparation. | Closed in 0.10.1 ([`store_watcher.go`](../../internal/store/store_watcher.go) `ClaimStaleRunWatchers`). | Nothing to do. B1 still applies. |
-| B5 | Per-replica caps multiply by the replica count: SSH and UI connections, rate limits, the attach-session cap, `via_org` bytes and runner-stream handshakes. | By design, documented. | Size each cap times the replicas: [What stays per replica](../OPERATIONS.md#what-stays-per-replica). |
+| B5 | Per-replica caps multiply by the replica count: SSH and UI connections, rate limits, the attach-session cap, `via_org` bytes, runner-stream handshakes and exact request slots. | By design, documented. [Exact request slots](#exact-request-slots-b5) say how a run's waiting requests can use up its share. | Size each cap times the replicas: [What stays per replica](../OPERATIONS.md#what-stays-per-replica). |
 | B6 | The audit spool is on the pod's `emptyDir`. A node failure loses what that pod had spooled and not yet drained. | Residual, documented. | Keep audit in Postgres. The spool is only the fallback for a failed write. |
-| B7 | Upgrades use `Recreate`. Every replica stops before the new ones start. | By design: an upgrade is not zero-downtime. A mixed-version window is tracked in #3467. | Plan an upgrade as downtime. If replicas of two versions do run together, finish the rollout before reviving a run: a 0.9.8 replica can undo the revive's token cut. |
+| B7 | Upgrades use `Recreate`. Every replica stops before the new ones start. | By design: an upgrade is not zero-downtime. A mixed-version window is tracked in #3467. [Mixed versions and rollback](#mixed-versions-and-rollback-b7) gives the approval consequences. | Plan an upgrade as downtime. If replicas of two versions do run together, finish the rollout before reviving a run: a 0.9.8 replica can undo the revive's token cut. |
 | B8 | Run event ids count per replica, so a `Last-Event-ID` does not resume a stream on another replica. | Documented in [`internal/api/run_events.go`](../../internal/api/run_events.go), and closed as a docs fix in #2793. | Do not resume a stream across replicas. |
 | B9 | On a Postgres failover, advisory locks can overlap briefly, and a credential refresh in flight can be lost. | Residual, documented. | The person signs in again: [Residual risks](../OPERATIONS.md#residual-risks). |
 | B10 | Two small states are per replica: the live-revive rate bound and the Azure DevOps Entra access cache. | Minor, tracked in #3661 and #3663. | Nothing to do: each is a per-replica bound or cache. |
 | B11 | `wardyn-runnerd` is one replica, held by its state lock. | By design. Runner redundancy is a second runner in the pool. | [Organisation runners in a Kubernetes cluster](k8s-runners.md). |
+
+## Exact request slots (B5)
+
+- A request held by `effect: approve_each` takes one exact slot from before its body is read until it is sent or gives up.
+- An organisation relay engine has 4 slots. A wardynd replica has 16, shared by every run's engine on it.
+- So one run's waiting requests can hold its engine's whole share. A fifth run asking while four runs hold 4 each is refused busy until one is decided or times out.
+- That fails closed: the request is not sent. The caps are per replica, so size them times the replicas.
+
+## Mixed versions and rollback (B7)
+
+- This applies when you override `Recreate` and replicas of two versions run together. The events run in this order.
+- First, an older replica takes a raise from the outgoing proxy and searches the run's pending approvals for a match. It does not check the stamp.
+- If it finds an existing pending approval stamped for the current policy, it hands that row to the outgoing proxy. If it finds none, it inserts a new row with no stamp. A non-exempt row with no stamp can never be decided.
+- Second, a person decides the reused row. This release's server accepts it, since the row is current.
+- Third, the older replica's poll returns that answer to the outgoing proxy. For the length of the rollout, that proxy can spend an approval while it still enforces the previous policy.
+- An older replica's rejoin and poll close nothing.
+- An older replica's own decision on an approval raised under an earlier policy is rejected by the database (`WA001`). The approval stays pending and no `approval.cancel` row is written.
+- The break-glass switch `WARDYN_ALLOW_UNKNOWN_MIGRATIONS=true` boots an older binary on the new schema. After a break-glass downgrade, a non-exempt approval the old binary newly inserts can never be decided; the three exempt kinds are unaffected, and rows from before the downgrade keep their stamps.
+- The exempt kinds are `credential_reauth`, `human_takeover` and `file_download`. The supported rollback is to restore the pre-upgrade dump.
 
 ## What B1 routes
 
