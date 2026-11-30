@@ -4,9 +4,15 @@
 package broker
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	gh "github.com/google/go-github/v88/github"
@@ -107,7 +113,7 @@ func (m *githubMinter) ReadRootFiles(ctx context.Context, repo string, names []s
 // ReadFile reads the one file at path in repo ("owner/name"), at ref, or at the default branch when ref is
 // empty. Only an entry of type file at exactly that path counts: a directory, a symlink or a submodule is
 // refused with ErrGitHubRefused, as is a path GitHub does not have. A file of more than maxBytes comes back
-// with TooLarge and no text.
+// with TooLarge and no text, and so does an answer longer than such a file's could be, read no further.
 //
 // It mints its own token as ReadRootFiles does: one repository, contents:read and nothing else, handed back
 // once the read is done. The token never leaves this function, and its client follows no redirect.
@@ -146,9 +152,12 @@ func (m *githubMinter) ReadFile(ctx context.Context, repo, ref, path string, max
 		}
 		ref = r.GetDefaultBranch()
 	}
-	one, _, _, err := c.Repositories.GetContents(ctx, owner, rnames[0], path, &gh.RepositoryContentGetOptions{Ref: ref})
+	one, err := readContents(ctx, c, owner, rnames[0], path, ref, maxBytes)
+	if errors.Is(err, errGitHubTooLarge) {
+		return File{Name: path, Branch: ref, TooLarge: true}, nil
+	}
 	if err != nil {
-		return File{}, githubRefusal(err)
+		return File{}, err
 	}
 	// GitHub answers a symlink to a file with the target's content and the target's path.
 	if one == nil || one.GetType() != "file" || one.GetPath() != path {
@@ -169,4 +178,51 @@ func (m *githubMinter) ReadFile(ctx context.Context, repo, ref, path string, max
 		f.Text = text
 	}
 	return f, nil
+}
+
+// errGitHubTooLarge is a contents answer longer than readContents allows.
+var errGitHubTooLarge = errors.New("broker: github answer is larger than the file cap allows")
+
+// readContents is GetContents for one path at ref, reading at most what the answer for a file of maxBytes can
+// take: the file base64 encoded with GitHub's line breaks, the path and ref in each of its links, and 16 KiB for
+// the rest. A longer answer stops the read with errGitHubTooLarge. A directory's answer comes back as nil.
+func readContents(ctx context.Context, c *gh.Client, owner, repo, path, ref string, maxBytes int) (*gh.RepositoryContent, error) {
+	u := fmt.Sprintf("repos/%v/%v/contents/%v", owner, repo, (&url.URL{Path: strings.TrimSuffix(path, "/")}).String())
+	if ref != "" {
+		u += "?" + url.Values{"ref": {ref}}.Encode()
+	}
+	req, err := c.NewRequest(ctx, "GET", u, nil)
+	if err != nil {
+		return nil, err
+	}
+	enc := base64.StdEncoding.EncodedLen(maxBytes)
+	body := &cappedBuffer{limit: enc + enc/30 + 16*(len(path)+len(ref)) + 16<<10}
+	if _, err := c.Do(req, body); err != nil {
+		if errors.Is(err, errGitHubTooLarge) {
+			return nil, err
+		}
+		return nil, githubRefusal(err)
+	}
+	var one *gh.RepositoryContent
+	if err := json.Unmarshal(body.buf.Bytes(), &one); err != nil {
+		var dir []json.RawMessage
+		if json.Unmarshal(body.buf.Bytes(), &dir) == nil {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("broker: decode the answer for %s: %w", path, err)
+	}
+	return one, nil
+}
+
+// cappedBuffer holds at most limit bytes and fails the write that would pass them.
+type cappedBuffer struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	if b.buf.Len()+len(p) > b.limit {
+		return 0, errGitHubTooLarge
+	}
+	return b.buf.Write(p)
 }
