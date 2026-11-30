@@ -110,21 +110,46 @@ func gatedHoldName(ns string, runID uuid.UUID) *heldPod {
 }
 
 // teardownRunnerKeepingName is a runner's rollback of a held start that made no agent pod (an entry with
-// no UID, gatedHoldName). With no pod at the agent's name it is teardownRunner. A pod there is not this
-// start's, so it is never read for deletion: only the proxy is contained, and the Secret and the
-// NetworkPolicies are kept while that pod exists.
+// no UID, gatedHoldName). It is teardownRunner without the agent's containment: no pod at the agent's
+// name is ever adopted or deleted, whenever it is seen. The proxy this start made is contained as
+// teardownRunner contains it, first, so a read that fails after it still leaves the proxy contained. A
+// pod at the agent's name, or any pod with the run's and this runner's labels, keeps the Secret and the
+// NetworkPolicies, and the rollback answers an error.
 func (d *Driver) teardownRunnerKeepingName(ctx context.Context, runID uuid.UUID, e *heldPod, grace *int64) error {
-	_, err := d.clientset.CoreV1().Pods(e.ns).Get(ctx, e.name, metav1.GetOptions{})
-	switch {
-	case isNotFound(err):
-		return d.teardownRunner(ctx, runID, grace)
-	case err != nil:
+	const held = "k8s: teardown of run %s held, NetworkPolicies kept: %w"
+	bound := teardownWaitFor(grace)
+	done, perr := d.containPod(ctx, runID, componentProxy, proxyPodName(runID), grace, bound, true)
+	if !done {
+		if _, err := d.mutate(runID, func(ev *runEvidence) (bool, error) {
+			changed := !ev.Hold
+			ev.Hold = true
+			return changed, nil
+		}); err != nil {
+			return err
+		}
+		if perr == nil {
+			return fmt.Errorf(held, runID, errTerminationUnknown)
+		}
+		return stillStopping(ctx, fmt.Errorf(held, runID, perr))
+	}
+	switch _, err := d.clientset.CoreV1().Pods(e.ns).Get(ctx, e.name, metav1.GetOptions{}); {
+	case err == nil:
+		return fmt.Errorf(held, runID, fmt.Errorf("pod %s is not this start's, and is kept", e.name))
+	case !isNotFound(err):
 		return fmt.Errorf("k8s: teardown: read the pod at the agent's name: %w", err)
 	}
-	if _, err := d.containPod(ctx, runID, componentProxy, proxyPodName(runID), grace, teardownWaitFor(grace), true); err != nil {
-		return fmt.Errorf("k8s: teardown: %w", err)
+	listOpts := metav1.ListOptions{LabelSelector: labelRun + "=" + runID.String() + "," + runner.LabelRunnerID + "=" + d.cfg.RunnerID}
+	if err := d.waitPodsGone(ctx, e.ns, listOpts, bound); err != nil {
+		return fmt.Errorf("k8s: teardown: waiting for pods to go before dropping NetworkPolicies: %w", err)
 	}
-	return fmt.Errorf("k8s: teardown of run %s held, NetworkPolicies kept: pod %s is not this start's, and is kept", runID, e.name)
+	if err := d.clientset.CoreV1().Secrets(e.ns).DeleteCollection(ctx, metav1.DeleteOptions{}, listOpts); err != nil && !isNotFound(err) {
+		return fmt.Errorf("k8s: teardown: delete secrets: %w", err)
+	}
+	if err := d.clientset.NetworkingV1().NetworkPolicies(e.ns).DeleteCollection(ctx, metav1.DeleteOptions{}, listOpts); err != nil && !isNotFound(err) {
+		return fmt.Errorf("k8s: teardown: delete network policies: %w", err)
+	}
+	d.runNamespaces.Delete(runID)
+	return nil
 }
 
 // heldCreate is the create's state a held agent pod's entry records: CreateSandbox's locals.
