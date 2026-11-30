@@ -74,8 +74,9 @@ func runListCredMasker(ctx context.Context, srv egressListRefresher, interval ti
 }
 
 // startEgressListRefresher runs the refresher on the elected sweeper leader, like the other leader sweeps, and the
-// credential mask pass on every replica. The first mask pass runs before it returns, so a restarted replica holds
-// every live version's mask before boot goes on to serve. A second leader for a moment writes nothing twice: each
+// credential mask pass on every replica. The first mask pass runs before it returns, so boot goes on to serve only
+// after one attempt to mask every live version; a version that pass could not read is masked by a later pass that
+// reads it. A second leader for a moment writes nothing twice: each
 // commit takes the source's locks and re-reads it under them.
 func startEgressListRefresher(ctx context.Context, leader *db.SweeperLeader, srv egressListRefresher, ticks *sweephealth.Tracker) {
 	maskListCreds(ctx, srv)

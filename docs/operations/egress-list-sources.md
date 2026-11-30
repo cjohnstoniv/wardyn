@@ -51,7 +51,7 @@ To move the source to another location, stage a token for the new location and n
 - For `https` and `azure_devops` sources behind an upstream proxy, the daemon host must still resolve the list host itself, or the fetch fails as `fetch_failed`.
 - For those two kinds, Wardyn sends the proxy's CONNECT to a checked IP address and verifies TLS against the list host name. The proxy must accept CONNECT to an IP address. One that refuses fails the fetch as `fetch_proxy_refused`. `github` sources use the GitHub App's own client.
 - An Azure DevOps clone URL often starts `https://org@dev.azure.com/`. Drop the `org@` user part from `repo`: a repository URL with a user name is refused.
-- A private address is reached only through the site's internal hosts list. That includes an Azure DevOps Server on a private network.
+- For `https` and `azure_devops` sources, a private address is reached only through the site's internal hosts list. That includes an Azure DevOps Server on a private network. A `github` source's API host is checked only against the boundary's denied hosts.
 - The boundary's denied hosts are never contacted.
 
 ## Binding rules
@@ -59,6 +59,8 @@ To move the source to another location, stage a token for the new location and n
 - Only the security tier writes, binds or deletes a source.
 - A source keeps one knob. A knob is kept by at most one source. The Default unit takes no source.
 - A running run keeps the policy it started with; the next run gets the new list.
+- A revive or an admin restart re-applies the run owner's current denies. It never widens the run, and it can refuse it.
+- Binding a source to the boundary changes only that field; the boundary keeps its mode. In the default `no_limits` mode the field is a draft that binds no run. With `allow_all_egress: true`, the boundary refuses an `allowed_domains` list, and a `denied_domains` list leaves every other host open. To enforce a list, set the boundary to `hard_limits`.
 - Deleting a source leaves the last content in place, unbound, and retires every token stored for it.
 
 ## When a refresh fails
