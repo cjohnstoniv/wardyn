@@ -16,7 +16,9 @@
 #     fingerprint, then runnerd dialling the org's hub outbound; it serves two runs namespaces;
 #   - enrols a second, personal runner (a person's token, a second chart release) for the trust
 #     placement case;
-#   - runs TestK6Org (test/k6) against that org and the live runnerd, then scales runnerd down and
+#   - runs TestK6Org and TestK6OrgDrives (test/k6) against that org and the live runnerd (the drives case
+#     keeps a static claim on the runner and runs an older published wardynd beside the org's, see
+#     gk_stage_drives), then scales runnerd down and
 #     runs TestK6, which drives the same runner identity's Driver in process under runnerd's own
 #     ServiceAccount token, never cluster-admin;
 #   - deletes the cluster, and every image it built, on any exit (trap).
@@ -329,6 +331,10 @@ egress:
           port: 8080
 EOF
 
+# The org suite keeps a drive on the runner (TestK6OrgDrives): its chart release mounts drives, as
+# drives.enabled sets it.
+if want org; then printf 'drives:\n  enabled: true\n' >>"$WORK/values.yaml"; fi
+
 SUMMARY="$WORK/summary.tsv"
 : >"$SUMMARY"
 rc=0
@@ -350,6 +356,130 @@ deploy_dex() {
   DEX_PORT="$(kubectl -n "$ORG_NS" get svc k6-dex -o jsonpath='{.spec.ports[0].nodePort}')"
 }
 
+
+# gk_old_release FLOOR prints the newest wardynd release published below FLOOR (a MAJOR.MINOR.PATCH with an
+# optional -rc.N, which sorts before the release itself), read anonymously from the registry's tag list. A
+# release below the floor has no drive_runner_places table and reads no place.
+gk_old_release() {
+  local floor=$1 token url link tags="" i
+  token="$(curl -fsS --max-time 30 "https://ghcr.io/token?scope=repository:cjohnstoniv/wardynd:pull&service=ghcr.io" | jq -r '.token // empty')" || return 1
+  [ -n "$token" ] || return 1
+  url="https://ghcr.io/v2/cjohnstoniv/wardynd/tags/list?n=1000"
+  for i in $(seq 1 50); do
+    curl -fsS --max-time 30 -D "$WORK/gk-tags.hdr" -o "$WORK/gk-tags.json" -H "Authorization: Bearer $token" "$url" || return 1
+    tags+="$(jq -r '.tags[]?' "$WORK/gk-tags.json")"$'\n'
+    link="$(tr -d '\r' <"$WORK/gk-tags.hdr" | sed -n 's/^[Ll]ink: <\([^>]*\)>; *rel="next".*/\1/p' | head -1)"
+    case "$link" in
+      "") break ;;
+      /*) url="https://ghcr.io$link" ;;
+      *) url="$link" ;;
+    esac
+  done
+  printf '%s' "$tags" | jq -Rrs --arg floor "$floor" '
+    def gkkey: capture("^(?<a>[0-9]+)\\.(?<b>[0-9]+)\\.(?<c>[0-9]+)(?:-rc\\.(?<r>[0-9]+))?$")
+      | [(.a | tonumber), (.b | tonumber), (.c | tonumber), (if .r then (.r | tonumber) else 1000000 end)];
+    ($floor | gkkey) as $f
+    | [split("\n")[] | select(length > 0) | . as $t | gkkey as $k | select($k < $f) | {t: $t, k: $k}]
+    | (max_by(.k) | .t) // empty'
+}
+
+# gk_stage_old starts the older wardynd beside the org's, in the org's namespace, against the org's database:
+# a copy of the org's Deployment with its own labels and Service, the newest published image below the floor
+# of internal/api/drive_place_fence.go, and WARDYN_HA (the org holds the single-instance lock) and the
+# unknown-migration break-glass (the org migrated the database past this release, so it cannot migrate it first).
+# It leaves GK_OLD_ERR set, and the older Deployment possibly half up, when it cannot.
+gk_stage_old() {
+  local floor ver img port
+  floor="$(sed -n 's/^const drivePlaceFloor = "\(.*\)"$/\1/p' internal/api/drive_place_fence.go)"
+  [ -n "$floor" ] || { GK_OLD_ERR="drivePlaceFloor is not in internal/api/drive_place_fence.go"; return 0; }
+  ver="$(gk_old_release "$floor")" || ver=""
+  [ -n "$ver" ] || { GK_OLD_ERR="no published wardynd release below $floor could be listed from ghcr.io anonymously"; return 0; }
+  img="ghcr.io/cjohnstoniv/wardynd:$ver"
+  if ! docker exec "$CLUSTER-control-plane" crictl pull "$img" >"$WORK/gk-pull.log" 2>&1; then
+    tail -5 "$WORK/gk-pull.log" >&2
+    GK_OLD_ERR="the kind node could not pull $img anonymously"
+    return 0
+  fi
+  kubectl -n "$ORG_NS" get deployment "$ORG_FULL" -o json | jq --arg img "$img" --arg name "$GK_OLD" '
+    .metadata.namespace as $ns
+    | .metadata = {name: $name, namespace: $ns}
+    | .spec.replicas = 1
+    | .spec.selector = {matchLabels: {app: $name}}
+    | .spec.template.metadata = {labels: {app: $name}}
+    | .spec.template.spec.containers[0].image = $img
+    | .spec.template.spec.containers[0].imagePullPolicy = "IfNotPresent"
+    | .spec.template.spec.containers[0].env += [{name: "WARDYN_HA", value: "true"}, {name: "WARDYN_ALLOW_UNKNOWN_MIGRATIONS", value: "true"}]
+    | del(.status)' | kubectl apply -f - >/dev/null || { GK_OLD_ERR="applying the older Deployment failed"; return 0; }
+  kubectl -n "$ORG_NS" get svc "$ORG_FULL" -o json | jq --arg name "$GK_OLD" '
+    .metadata.namespace as $ns
+    | .metadata = {name: $name, namespace: $ns}
+    | .spec = {type: "NodePort", selector: {app: $name}, ports: (.spec.ports | map(del(.nodePort)))}' \
+    | kubectl apply -f - >/dev/null || { GK_OLD_ERR="applying the older Service failed"; return 0; }
+  if ! kubectl -n "$ORG_NS" rollout status "deployment/$GK_OLD" --timeout=240s >/dev/null; then
+    kubectl -n "$ORG_NS" describe pods -l "app=$GK_OLD" | tail -30 || true
+    kubectl -n "$ORG_NS" logs "deployment/$GK_OLD" --tail=40 || true
+    GK_OLD_ERR="the older wardynd $ver did not become ready beside the org's"
+    return 0
+  fi
+  port="$(kubectl -n "$ORG_NS" get svc "$GK_OLD" -o jsonpath='{.spec.ports[?(@.name=="http")].nodePort}')"
+  printf 'K6_OLD_VERSION=%s\nK6_OLD_ADDR=%s:%s\nK6_OLD_DEPLOY=%s\n' "$ver" "$CP_IP" "$port" "$GK_OLD" >>"$WORK/env-$VERSION.list"
+}
+
+# gk_stage_drives readies TestK6OrgDrives: the org keeps one administrator drive on a static claim, allocated to the
+# security operator the suite runs as, and the claim is seeded in the runs namespace under the name POST /drives/preview
+# prints. The seed file is the one the member's run reads. A step that fails sets GK_DRIVE_ERR, which the case reports.
+gk_stage_drives() {
+  local code claim seed pv
+  code="$(api "$ADMIN_TOKEN" POST /api/v1/drives '{"name":"k6-kept","backend":"k8s_pvc_static","home_template":"hash"}')"
+  [ "$code" = 201 ] || { GK_DRIVE_ERR="creating the drive answered $code $(head -c 300 "$WORK/resp.json")"; return 0; }
+  GK_DRIVE_ID="$(jq -r '.id // empty' "$WORK/resp.json")"
+  code="$(api "$ADMIN_TOKEN" POST /api/v1/drives/grants "{\"subject_type\":\"user\",\"subject\":\"k6-security\",\"drive_id\":\"$GK_DRIVE_ID\"}")"
+  case "$code" in 200 | 201) ;; *) GK_DRIVE_ERR="allocating the drive answered $code $(head -c 300 "$WORK/resp.json")"; return 0 ;; esac
+  code="$(api "$ADMIN_TOKEN" POST /api/v1/drives/preview '{"user_subjects":["k6-security","k6-security@k6.wardyn.invalid"]}')"
+  claim="$(jq -r '.object_name // empty' "$WORK/resp.json")"
+  { [ "$code" = 200 ] && [ -n "$claim" ]; } || { GK_DRIVE_ERR="the drive preview answered $code $(head -c 300 "$WORK/resp.json")"; return 0; }
+  seed="seeded-by-k6-$(openssl rand -hex 4)"
+  pv="k6-orgdrive-$(openssl rand -hex 4)"
+  docker exec "$PIN" sh -c "mkdir -p /var/k6-orgdrive && echo '$seed' >/var/k6-orgdrive/seed.txt && chmod -R a+rX /var/k6-orgdrive" \
+    || { GK_DRIVE_ERR="seeding /var/k6-orgdrive on $PIN failed"; return 0; }
+  kubectl apply -f - >/dev/null <<DRIVE || { GK_DRIVE_ERR="seeding the claim $claim failed"; return 0; }
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: $pv}
+spec:
+  capacity: {storage: 1Gi}
+  accessModes: [ReadOnlyMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: k6-static
+  hostPath: {path: /var/k6-orgdrive, type: Directory}
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions: [{key: kubernetes.io/hostname, operator: In, values: [$PIN]}]
+  claimRef: {namespace: $RUNS_NS, name: $claim}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: $claim, namespace: $RUNS_NS}
+spec:
+  accessModes: [ReadOnlyMany]
+  storageClassName: k6-static
+  volumeName: $pv
+  resources: {requests: {storage: 1Gi}}
+DRIVE
+  printf 'K6_ORGDRIVE_ID=%s\nK6_ORGDRIVE_CLAIM=%s\nK6_ORGDRIVE_SEED=%s\nK6_ORGDRIVE_SEED_FILE=seed.txt\n' "$GK_DRIVE_ID" "$claim" "$seed" >>"$WORK/env-$VERSION.list"
+  # The older wardynd is staged only when the run includes the drives case; a failure there is that case's, not this one's.
+  gk_stage_old
+}
+
+# gk_stage runs both and hands their errors to the case through the env file (one line each).
+gk_stage() {
+  GK_DRIVE_ERR="" GK_OLD_ERR=""
+  gk_stage_drives
+  printf 'K6_ORGDRIVE_ERR=%s\nK6_OLD_ERR=%s\n' "$(tr -d '\n' <<<"$GK_DRIVE_ERR")" "$(tr -d '\n' <<<"$GK_OLD_ERR")" >>"$WORK/env-$VERSION.list"
+}
+
+GK_OLD=k6-old-wardynd
 
 for image in $NODE_IMAGES; do
   VERSION="${image##*:}"
@@ -499,8 +629,10 @@ EOF
     if [ -n "${K6_KEEP_LOGS:-}" ]; then cp "$WORK/test-$1-$VERSION.log" "$K6_KEEP_LOGS/" || true; fi
   }
   if want org && [ "$hub" = PASS ]; then
-    log "[$VERSION] org cases (TestK6Org, against the org and the live runnerd)"
-    suite org "${K6_ORG_RUN:-^TestK6Org\$}"
+    # A run narrowed to TestK6Org alone (K6_ORG_RUN, development only) skips the staging and its older wardynd.
+    case "${K6_ORG_RUN:-drives}" in *rives*) gk_stage ;; esac
+    log "[$VERSION] org cases (TestK6Org and TestK6OrgDrives, against the org and the live runnerd)"
+    suite org "${K6_ORG_RUN:-^TestK6Org(Drives)?\$}"
   fi
   if want workload && [ "$hub" = PASS ]; then
     log "[$VERSION] workload case (TestK6Workload, Dex sign-ins against the org and the live runnerd)"
