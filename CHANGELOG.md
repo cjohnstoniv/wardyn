@@ -14,7 +14,11 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Security
 
 - With `WARDYN_INTERNAL_MTLS` on, the proxy of an MCP server that starts from a command was served on its five control-plane routes, its credential lookups and token renewal among them, without the run's certificate. That proxy now presents the run's own X.509-SVID, from a second SPIRE entry per run that is created and deleted with the first, and its requests are held to that certificate in the same order and with the same refusals as the agent's proxy's. A pinned earlier proxy image refuses that config, so the server does not start until the proxy image is this release's.
-- A pause that stops the agent left the run's MCP servers that start from a command running, with their secrets, their egress and a token that still resolved their credentials. The pause now ends each server's sandbox and proxy before its credential revoke. While it holds, the servers' tokens are refused (`run_token_prior_epoch`) on every route but the decision report, and a Restart starts nothing. Resume starts each server again under a fresh token, and the token from before the pause is not served again.
+- A pause that stops the agent left the run's MCP servers that start from a command running, with their secrets, their egress and a token that still resolved their credentials. The pause now ends each server's sandbox and proxy before its credential revoke. The pause also revokes the servers' tokens, which fail on every route once the revoke lands; until then they are refused (`run_token_prior_epoch`) on every route but the decision report. A Restart starts nothing while the pause holds. Resume starts each server again under a fresh token, and the token from before the pause is not served again.
+
+### Before you upgrade
+
+- `WARDYN_SPIRE_SELECTORS` now takes only the four run-entry selectors. A hand-set value with any other k8s selector, which earlier releases accepted, refuses boot; remove the extra selectors before you upgrade.
 
 ## [0.11.0-rc.7] — 2026-11-29
 

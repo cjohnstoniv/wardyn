@@ -78,7 +78,7 @@
 | Bound | Value |
 | --- | --- |
 | wardynd's boot wait for its SVID, the trust bundle and the entry list | at most 10 s |
-| A run's X.509-SVID (`x509_svid_ttl` on its entry) | 10 minutes |
+| A run's X.509-SVID (`x509_svid_ttl` on its entries) | 10 minutes |
 | A run token | 1 hour |
 | A run's lapse after its last token | 65 minutes |
 

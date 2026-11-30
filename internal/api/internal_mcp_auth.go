@@ -274,7 +274,7 @@ func (s *Server) handleMCPSandboxInjection(w http.ResponseWriter, r *http.Reques
 // handleInternalMCPTokenRenew renews an MCP proxy's token: it mints the MCP audience again under the run's
 // SPIFFE ID and moves the row to it, keeping the old jti until the old token's expiry, so posts the proxy
 // queued under it still land. It refuses as the run token's renewal does (a run that is over, kept or
-// containment pending) and refuses a row that stopped or moved on. It never stamps the agent's token lineage.
+// containment pending), a run paused with its agent stopped, and a row that stopped or moved on. It never stamps the agent's token lineage.
 func (s *Server) handleInternalMCPTokenRenew(w http.ResponseWriter, r *http.Request) {
 	claims, err := claimsFromContext(r)
 	row, inRow := mcpSandboxRowFrom(r.Context())

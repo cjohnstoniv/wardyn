@@ -23,7 +23,7 @@ const (
 	envProxySA       = "WARDYN_K8S_SPIFFE_PROXY_SERVICE_ACCOUNT"
 )
 
-// runIDPlaceholder is replaced by the run's id in every selector of a run's entry.
+// runIDPlaceholder is replaced by the run's id in every selector of a run's two entries.
 const runIDPlaceholder = "{run_id}"
 
 // The selectors every run entry must carry, each exactly once: the runs namespace, the proxy's own

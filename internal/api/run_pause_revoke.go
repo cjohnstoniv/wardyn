@@ -82,11 +82,12 @@ func (s *Server) revokeAtPause(ctx context.Context, runID uuid.UUID, gen int64) 
 	if err := s.cutAndRevokeLineage(ctx, es, runID, gen, &rc); err != nil {
 		errs = append(errs, err)
 	}
-	if err := s.revokeMCPTokensAtPause(ctx, runID); err != nil {
-		errs = append(errs, err)
-	}
 	if err := pauseLockHeld(ctx); err != nil { // the hold is lost: nothing more is written for this generation
 		return rc, errors.Join(append(errs, err)...)
+	}
+	// Under the hold, so a pass that lost it never revokes the fresh tokens a later Resume gave the servers.
+	if err := s.revokeMCPTokensAtPause(ctx, runID); err != nil {
+		errs = append(errs, err)
 	}
 	if _, err := heldWrite(ctx, func(ctx context.Context) ([]uuid.UUID, error) { return es.EndRunCredentialLeases(ctx, runID, gen) }); err != nil {
 		errs = append(errs, err)

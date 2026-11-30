@@ -78,8 +78,8 @@ func TestPauseStopEndsMCPServers(t *testing.T) {
 
 // TestRevokeAtPause_RevokesMCPTokens: a stopped pause revokes the current and the previous token of each of the
 // run's MCP servers beside the agent's lineage, so a Restart after Resume cannot serve a token from before the pause
-// as its row's previous one, and a server whose kill did not land cannot renew. A failed revoke is returned, so the
-// receipt stays incomplete and the next call retries it.
+// as its row's previous one, and a server whose kill did not land cannot renew. A failed MCP token revoke alone is
+// returned, and the receipt stays unrecorded, so the next call retries it.
 func TestRevokeAtPause_RevokesMCPTokens(t *testing.T) {
 	f := newRevokeFixture(t)
 	rows, _ := f.withMCPServer()
@@ -98,7 +98,7 @@ func TestRevokeAtPause_RevokesMCPTokens(t *testing.T) {
 
 	g := newRevokeFixture(t)
 	g.withMCPServer()
-	g.idp.setRevokeErr(errors.New("provider down"))
+	g.idp.failJTI, g.idp.failErr = "jti-files", errors.New("provider down") // the lineage's own revokes succeed
 	lctx, unlock, err := g.srv.lockRunOp(context.Background(), g.run.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -106,7 +106,11 @@ func TestRevokeAtPause_RevokesMCPTokens(t *testing.T) {
 	defer unlock()
 	at := microNow()
 	g.ss.setRow(&at, types.PauseStopped, true)
-	if _, err := g.srv.revokeAtPause(lctx, g.run.ID, pauseGen(types.AgentRun{PausedAt: &at})); err == nil || !strings.Contains(err.Error(), "revoke MCP server files token jti-files") {
+	gen := pauseGen(types.AgentRun{PausedAt: &at})
+	if _, err := g.srv.revokeAtPause(lctx, g.run.ID, gen); err == nil || !strings.Contains(err.Error(), "revoke MCP server files token jti-files") {
 		t.Fatalf("revokeAtPause with the provider down = %v, want the MCP token's revoke failure returned", err)
+	}
+	if _, complete, err := g.ep.PauseRevokeFor(context.Background(), g.run.ID, gen); err != nil || complete {
+		t.Fatalf("receipt after the failed revoke: complete %v, err %v; want it left unrecorded so the next call retries", complete, err)
 	}
 }

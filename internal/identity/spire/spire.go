@@ -32,7 +32,7 @@ const (
 	// server's entry list.
 	spireBootWait = 10 * time.Second
 	// entryX509SVIDTTL is a run entry's X.509-SVID lifetime: how long a killed run's certificate can
-	// outlive its entry, since certificates are not revoked.
+	// outlive its entries, since certificates are not revoked.
 	entryX509SVIDTTL = 10 * time.Minute
 	// maxSPIFFEIDLength caps a run's SPIFFE ID, as embedded does.
 	maxSPIFFEIDLength = 2048
