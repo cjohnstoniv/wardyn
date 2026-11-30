@@ -87,4 +87,5 @@ To roll back:
 
 1. While this release still serves, retire each Azure DevOps token version and wait out its grace, or revoke the token in Azure DevOps (see the credential section above).
 2. Restore the pre-upgrade dump, then run the older release. This is the supported way.
-3. Only to keep the migrated database instead (break-glass): first remove every binding while this release still serves. Write each source with no bindings, or delete it; each field keeps its last list and becomes editable by hand. Check that `GET /api/v1/governance/list-sources` shows no bindings, then boot the older release with `WARDYN_ALLOW_UNKNOWN_MIGRATIONS=true`.
+3. Only to keep the migrated database instead (break-glass): first remove every binding while this release still serves. Delete each source, or write it with no bindings. A write fetches the list again, so write an Azure DevOps source this way only before step 1 retires its token. Either way each field keeps its last list and becomes editable by hand.
+4. Check that `GET /api/v1/governance/list-sources` shows no bindings, then boot the older release with `WARDYN_ALLOW_UNKNOWN_MIGRATIONS=true`.
