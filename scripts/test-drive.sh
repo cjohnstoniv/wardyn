@@ -218,6 +218,30 @@ print(sum(1 for e in json.load(sys.stdin) if ${pred}))
 " 2>/dev/null || echo 0
 }
 
+# wait_policy_enforced RUN_ID: a run goes RUNNING before its proxy's report confirms the start, and an
+# approval cannot be raised until it does. Wait up to 30 s for the run.policy.enforced audit row.
+wait_policy_enforced() {
+  local rid="$1" start now left n out code
+  start="$(date +%s)"
+  while :; do
+    now="$(date +%s)"; left=$((30 - (now - start)))
+    [[ "${left}" -le 0 ]] && break
+    out="$(hc --max-time "${left}" -H "${ADMIN_HDR}" "${WARDYN_URL}/api/v1/audit?run_id=${rid}&action=run.policy.enforced&limit=1" -w '\n%{http_code}' 2>/dev/null || true)"
+    code="${out##*$'\n'}"
+    n=0
+    if [[ "${code}" == "200" ]]; then
+      n="$(printf '%s' "${out%$'\n'*}" \
+      | python3 -c 'import sys,json;d=json.load(sys.stdin);print(sum(1 for e in d if isinstance(e,dict) and e.get("action")=="run.policy.enforced") if isinstance(d,list) else 0)' 2>/dev/null || echo 0)"
+    fi
+    [[ "${n}" -ge 1 ]] && return 0
+    now="$(date +%s)"; left=$((30 - (now - start)))
+    [[ "${left}" -le 0 ]] && break
+    sleep $(( left < 1 ? left : 1 ))
+  done
+  bad "the run's proxy start did not confirm within 30 s"
+  return 1
+}
+
 # ── preflight ─────────────────────────────────────────────────────────────────
 command -v docker     >/dev/null 2>&1 || die "docker not found"
 command -v python3    >/dev/null 2>&1 || die "python3 not found (used for JSON parsing)"
@@ -457,6 +481,7 @@ if run_section 4; then
 
   if [[ -n "${S4_RUN_ID}" ]]; then
     S4_CTR="wardyn-agent-${S4_RUN_ID}"
+    wait_policy_enforced "${S4_RUN_ID}" || true
     S4_DOMAIN="td-s4-$(date +%s).example.com"
     note "section 4: probing domain ${S4_DOMAIN} (will trigger first-use approval)"
 
