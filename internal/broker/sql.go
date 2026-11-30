@@ -100,24 +100,29 @@ func readLiveCredentialApproval(ctx context.Context, tx Tx, grantID, runID uuid.
 	return live, err == nil, err
 }
 
+// checkGrantSubject proves that the raiser is the grant's subject: the MCP server whose sandbox rows hold the
+// grant (run_mcp_sandboxes.grant_ids, fixed when the sandbox row is inserted, before dispatch), or the run's
+// proxy when no sandbox of the run holds it. Any other raiser gets types.ErrApprovalPolicyUnknown. It runs
+// before every positive answer and every raise: no row, no mint and no single-use burn for the wrong subject.
+func checkGrantSubject(ctx context.Context, tx Tx, stamp types.ApprovalPolicyStamp, grantID, runID uuid.UUID) error {
+	var held bool
+	if err := tx.QueryRow(ctx, mcpHoldsGrantSQL, runID, stamp.MCPServer, grantID).Scan(&held); err != nil {
+		return fmt.Errorf("broker: read the MCP sandboxes' grants: %w", err)
+	}
+	if held != (stamp.MCPServer != "") { // an MCP raiser needs its server to hold it; the run's proxy needs none to
+		return types.ErrApprovalPolicyUnknown
+	}
+	return nil
+}
+
 // closeStaleCredential closes a PENDING row raised under an earlier policy, when the raiser may. A row of the
-// raiser's own subject is the raiser's to close. A wholly unstamped row has no subject of its own, so the
-// sandboxes' stored grant ids decide whose it is: an MCP raiser may close it only when its own server holds the
-// grant, and the run's proxy only when no sandbox of the run does (a grant a sandbox holds is that sandbox's).
-// Any other row belongs to another subject: the raiser cannot name it, so nothing is closed and nothing is
-// returned (types.ErrApprovalPolicyUnknown). closedNow is false when another writer moved the row first; the
-// caller re-reads it.
-func closeStaleCredential(ctx context.Context, tx Tx, live liveApproval, stamp types.ApprovalPolicyStamp, grantID, runID uuid.UUID) (closedNow bool, err error) {
-	switch {
-	case live.unstamped:
-		var held bool
-		if err := tx.QueryRow(ctx, mcpHoldsGrantSQL, runID, stamp.MCPServer, grantID).Scan(&held); err != nil {
-			return false, fmt.Errorf("broker: read the MCP sandboxes' grants: %w", err)
-		}
-		if held != (stamp.MCPServer != "") { // an MCP raiser needs its server to hold it; the run's proxy needs none to
-			return false, types.ErrApprovalPolicyUnknown
-		}
-	case live.mcp != stamp.MCPServer:
+// raiser's own subject is the raiser's to close, and so is a wholly unstamped row, which has no subject of its
+// own: the caller has proved the raiser is the grant's subject (checkGrantSubject). Any other row belongs to
+// another subject: the raiser cannot name it, so nothing is closed and nothing is returned
+// (types.ErrApprovalPolicyUnknown). closedNow is false when another writer moved the row first; the caller
+// re-reads it.
+func closeStaleCredential(ctx context.Context, tx Tx, live liveApproval, stamp types.ApprovalPolicyStamp) (closedNow bool, err error) {
+	if !live.unstamped && live.mcp != stamp.MCPServer {
 		return false, types.ErrApprovalPolicyUnknown
 	}
 	n, err := tx.Exec(ctx, closeStaleCredentialApproval, live.ap.ID, live.mcp)
@@ -138,8 +143,11 @@ func closeStaleCredential(ctx context.Context, tx Tx, live liveApproval, stamp t
 // A PENDING row raised under an earlier policy is closed and raised again under the policy now in force. The
 // read takes no row lock, so the close is a compare-and-set and every change of the row is judged again: after a
 // close that changed nothing, after a close that did (an older denial may now be the newest row), and after the
-// insert (a concurrent winner may hold the grant's one PENDING slot). A row that is terminal, or still PENDING
-// and current, is returned as it stands; a stale PENDING row the raiser may not close is never returned.
+// insert (a concurrent winner may hold the grant's one PENDING slot). A DENIED or CANCELLED row is returned as
+// it stands to every raiser. Before any other answer, and before any raise, the raiser must be the grant's
+// subject (checkGrantSubject). An APPROVED row, or a PENDING one current for the raiser's own subject, is then
+// returned as it stands, even after a generation change; a stale PENDING row the raiser may not close is never
+// returned.
 //
 // Lock order: the run's notification budget lock, then the subject's rows (the
 // gate), then approvals. A raiser the gate cannot name gets
@@ -168,34 +176,47 @@ func (b *Broker) ensureApproval(ctx context.Context, grantID, runID uuid.UUID, s
 
 	var closed []types.ApprovalRequest // rows this call closed: one approval.cancel row each, after commit
 	var afterCommit []func(context.Context)
+	subjectProved := false
+	finish := func(ap types.ApprovalRequest) (types.ApprovalRequest, error) {
+		if len(closed) == 0 && len(afterCommit) == 0 {
+			committed = true // read-only; nothing to commit but keep tx tidy
+			_ = tx.Commit(ctx)
+			return ap, nil
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return types.ApprovalRequest{}, fmt.Errorf("broker: commit approval: %w", err)
+		}
+		committed = true
+		for _, f := range afterCommit {
+			f(ctx)
+		}
+		for _, c := range closed {
+			b.auditPolicyCancel(ctx, c)
+		}
+		return ap, nil
+	}
 	for range maxRaiseAttempts {
 		live, found, err := readLiveCredentialApproval(ctx, tx, grantID, runID)
 		if err != nil {
 			return types.ApprovalRequest{}, fmt.Errorf("broker: select approval: %w", err)
+		}
+		if found && (live.ap.State == types.ApprovalDenied || live.ap.State == types.ApprovalCancelled) {
+			return finish(live.ap) // a refusal is decisive for every raiser
+		}
+		if !subjectProved {
+			if err := checkGrantSubject(ctx, tx, stamp, grantID, runID); err != nil {
+				return types.ApprovalRequest{}, err
+			}
+			subjectProved = true
 		}
 		switch {
 		case found && live.ap.State == types.ApprovalPending && live.current && live.mcp != stamp.MCPServer:
 			// Current, but another subject's hold: its id is not this raiser's to hold or poll.
 			return types.ApprovalRequest{}, types.ErrApprovalPolicyUnknown
 		case found && (live.ap.State != types.ApprovalPending || live.current):
-			if len(closed) == 0 && len(afterCommit) == 0 {
-				committed = true // read-only; nothing to commit but keep tx tidy
-				_ = tx.Commit(ctx)
-				return live.ap, nil
-			}
-			if err := tx.Commit(ctx); err != nil {
-				return types.ApprovalRequest{}, fmt.Errorf("broker: commit approval: %w", err)
-			}
-			committed = true
-			for _, f := range afterCommit {
-				f(ctx)
-			}
-			for _, c := range closed {
-				b.auditPolicyCancel(ctx, c)
-			}
-			return live.ap, nil
+			return finish(live.ap)
 		case found:
-			closedNow, err := closeStaleCredential(ctx, tx, live, stamp, grantID, runID)
+			closedNow, err := closeStaleCredential(ctx, tx, live, stamp)
 			if err != nil {
 				return types.ApprovalRequest{}, err
 			}

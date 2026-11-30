@@ -129,11 +129,14 @@ func TestMint_MCPServerMintRowsNameTheServer(t *testing.T) {
 			spec := githubGrantSpec(t, true)
 			gid := seedGrant(db, runID, spec)
 			seedApproval(db, runID, gid, spec.Scope, types.ApprovalApproved)
+			refused := seedGrant(db, runID, spec)
+			if key != "" { // the server's sandbox row holds both grants
+				db.mcp[key] = []fakeMCPRow{{state: "ready", digest: "mcp-d1", jti: fakeRunJTI, grants: []uuid.UUID{gid, refused}}}
+			}
 			if _, err := b.MintForGrant(ctx, callerFor(runID), gid); err != nil {
 				t.Fatalf("MintForGrant: %v", err)
 			}
 			// A second grant whose approval widened its scope is refused through the recorder.
-			refused := seedGrant(db, runID, spec)
 			widened, _ := json.Marshal(githubScope{Repos: []string{"acme/widgets", "acme/secrets"}, Permissions: map[string]string{"contents": "write"}})
 			seedApproval(db, runID, refused, widened, types.ApprovalApproved)
 			if _, err := b.MintForGrant(ctx, callerFor(runID), refused); !errors.Is(err, ErrScopeMismatch) {
