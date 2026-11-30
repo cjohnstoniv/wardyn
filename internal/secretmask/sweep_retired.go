@@ -23,16 +23,33 @@ func (r *Registry) dropRetiredLocked(cutoff time.Time) [][]byte {
 	return gone
 }
 
-// notCurrentLocked counts the values in gone that no credential holds current: a dropped retired entry whose value
-// is current again lets nothing go. The caller holds r.mu.
-func (r *Registry) notCurrentLocked(gone [][]byte) int {
+// unmaskedLocked counts the distinct values in gone that nothing masks any more: no current credential, no retired
+// entry still inside its grace and no committed row holds them. A dropped retired entry whose value another entry
+// still holds lets nothing go. The caller holds r.mu, after the sweep dropped what it drops.
+func (r *Registry) unmaskedLocked(gone [][]byte) int {
 	n := 0
+	counted := map[string]bool{}
 	for _, v := range gone {
-		if !r.currentLocked(v) {
-			n++
+		if counted[string(v)] || r.currentLocked(v) || r.retiredLocked(v) || r.rowLocked(v) {
+			continue
 		}
+		counted[string(v)] = true
+		n++
 	}
 	return n
+}
+
+func (r *Registry) retiredLocked(v []byte) bool {
+	return slices.ContainsFunc(r.retired, func(rv retiredValue) bool { return string(rv.value) == string(v) })
+}
+
+func (r *Registry) rowLocked(v []byte) bool {
+	for _, row := range r.rows {
+		if string(row.value) == string(v) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Registry) currentLocked(v []byte) bool {

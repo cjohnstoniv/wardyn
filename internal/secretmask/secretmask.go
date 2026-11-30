@@ -354,10 +354,13 @@ func (r *Registry) RetireOwnerGlobals(ctx context.Context, owner string, now tim
 	return nil
 }
 
-// SweepGlobals drops the values retired before cutoff, and the current values
-// whose expiry (AddGlobalUntil) is before cutoff, and reports how many it
-// dropped. The production caller is api.Server.SweepRunSecrets, with the same
-// grace a finished run's corpus gets.
+// SweepGlobals drops the values retired before cutoff, the current values
+// whose expiry (AddGlobalUntil) is before cutoff, and the committed rows whose
+// retirement or expiry is before cutoff. It reports one for each expired
+// current value and each dropped row, plus one for each distinct retired value
+// it dropped that no current, retired or row entry still masks. The production
+// caller is api.Server.SweepRunSecrets, with the same grace a finished run's
+// corpus gets, and it does not read the count.
 func (r *Registry) SweepGlobals(cutoff time.Time) int {
 	if r == nil {
 		return 0
@@ -376,7 +379,6 @@ func (r *Registry) SweepGlobals(cutoff time.Time) int {
 			r.current[k] = vs
 		}
 	}
-	dropped += r.notCurrentLocked(gone)
 	for id, row := range r.rows {
 		at := row.retiredAt
 		if at.IsZero() {
@@ -387,6 +389,7 @@ func (r *Registry) SweepGlobals(cutoff time.Time) int {
 			dropped++
 		}
 	}
+	dropped += r.unmaskedLocked(gone)
 	r.reflattenLocked()
 	return dropped
 }
