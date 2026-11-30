@@ -31,28 +31,35 @@ const HOST = "stamp-e2e.example.test";
 const suffix = randomUUID().slice(0, 8);
 const hex = (seed: string): string => createHash("sha256").update(seed).digest("hex");
 
-// The run the seeded rows belong to, forced into RUNNING: a card draws no buttons once its run has ended.
+// The run the seeded rows belong to: the fixture scripts/e2e-backend.sh seeds as RUNNING (task "e2e fixture 2", the
+// third row of its state map). Its state is read, never written, so no other spec's fixture is moved. A card draws no
+// buttons once its run has ended, so a run that is not RUNNING fails here with its state rather than mid-test.
 function runningRunId(): string {
-  const id = sql("SELECT id FROM agent_runs ORDER BY created_at LIMIT 1");
-  if (!id) throw new Error("no seeded runs found; is the backend up and seeded?");
-  sql(`UPDATE agent_runs SET state = 'RUNNING' WHERE id = '${id}'`);
+  const row = sql("SELECT id || '|' || state FROM agent_runs WHERE task = 'e2e fixture 2'");
+  const [id, state] = row.split("|");
+  if (!id) throw new Error("fixture run 'e2e fixture 2' not found; is the backend seeded by scripts/e2e-backend.sh?");
+  if (state !== "RUNNING") throw new Error(`fixture run 'e2e fixture 2' is ${state}, expected RUNNING`);
   return id;
 }
 
-// Go's types.HostExactKey: the SHA-256 of the length-prefixed tag, host, method, path and the eleven exact values.
-function exactKey(host: string, method: string, path: string, e: HostExactCall): string {
-  const h = createHash("sha256");
-  for (const part of [
-    "wardyn.host-call.exact.v1", host, method, path,
-    e.scheme, String(e.port), e.instance, e.query_sha256, String(e.query_bytes), e.media_type,
-    e.content_type_sha256, String(e.content_type_bytes), e.content_encoding, e.body_sha256, String(e.body_bytes),
-  ]) {
-    h.update(`${Buffer.byteLength(part)}:`);
-    h.update(part);
-    h.update("\n");
-  }
-  return h.digest("hex");
-}
+// A known answer from Go's types.HostExactKey(HOST, "POST", EXACT_PATH, exact), computed once with a throwaway program
+// against internal/types: the console never recomputes it, so a fixed vector keeps this file from carrying a second
+// implementation of the key.
+const EXACT_PATH = "/v1/exact";
+const EXACT_KEY = "059a0d22f73203e8eca5248fc03fc777168d0d7282ad86be9b52e04d11df9583";
+const EXACT: HostExactCall = {
+  scheme: "https",
+  port: 443,
+  instance: "0123456789abcdef0123456789abcdef",
+  query_sha256: "1".repeat(64),
+  query_bytes: 18,
+  media_type: "application/json",
+  content_type_sha256: "2".repeat(64),
+  content_type_bytes: 16,
+  content_encoding: "",
+  body_sha256: "3".repeat(64),
+  body_bytes: 512,
+};
 
 const seeded: string[] = [];
 
@@ -118,26 +125,14 @@ test("a row raised under a policy no longer in force wears the banner, has its b
 });
 
 test("an exact host row shows its origin and fingerprints, and Approve posts decision_scope once", async ({ page }) => {
-  const path = `/v1/exact-${suffix}`;
+  const path = EXACT_PATH;
+  const exact = EXACT;
   const digest = hex(`current-${suffix}`);
-  const exact: HostExactCall = {
-    scheme: "https",
-    port: 443,
-    instance: hex(`instance-${suffix}`).slice(0, 32),
-    query_sha256: hex(`query-${suffix}`),
-    query_bytes: 18,
-    media_type: "application/json",
-    content_type_sha256: hex(`content-type-${suffix}`),
-    content_type_bytes: 16,
-    content_encoding: "",
-    body_sha256: hex(`body-${suffix}`),
-    body_bytes: 512,
-  };
   const id = seedHostRow({
     path,
     generation: 1,
     digest,
-    scope: { host: HOST, method: "POST", path, call_sha256: exactKey(HOST, "POST", path, exact), hold_seconds: 90, exact },
+    scope: { host: HOST, method: "POST", path, call_sha256: EXACT_KEY, hold_seconds: 90, exact },
   });
 
   // Stub the decide route: this pins the request body the console sends.
@@ -148,7 +143,10 @@ test("an exact host row shows its origin and fingerprints, and Approve posts dec
   });
 
   await gotoConsole(page);
-  expect((await listed(page, id))?.policy_changed ?? false).toBe(false);
+  const row = await listed(page, id);
+  expect(row, "the seeded row is in the pending list").toBeTruthy();
+  expect(row?.decidable).toBe(true);
+  expect(row?.policy_changed ?? false).toBe(false);
   await navTo(page, "Approvals");
   const card = page.getByTestId("host-call-card").filter({ hasText: path });
   await expect(card).toBeVisible();
@@ -250,8 +248,15 @@ test("the rule editor offers Approve each, and a saved rule shows it after a rel
     await expect(saved.getByRole("button", { name: REQUEST_RULES.HOLD, exact: true })).toHaveAttribute("aria-pressed", "false");
     await expect(edit.getByText(REQUEST_RULES.APPROVE_EACH_HINT)).toBeVisible();
   } finally {
-    const made = await orgComponent(request, COMPONENT);
-    if (made) await request.delete(`/api/v1/components/${made.id}`, { headers: admin });
-    await setSwitch(request, switchWasOn);
+    // The switch goes back whatever the cleanup does; a refused delete fails the test after that.
+    try {
+      const made = await orgComponent(request, COMPONENT);
+      if (made) {
+        const del = await request.delete(`/api/v1/components/${made.id}`, { headers: admin });
+        expect(del.ok(), `delete component: ${del.status()} ${await del.text()}`).toBe(true);
+      }
+    } finally {
+      await setSwitch(request, switchWasOn);
+    }
   }
 });
