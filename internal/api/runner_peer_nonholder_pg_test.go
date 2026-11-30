@@ -1029,7 +1029,9 @@ func holdOutput(t *testing.T, rp *runnerProcess) {
 			}
 			ref := "fake-" + spec.RunID.String()
 			settled := func() bool {
-				_, ok, err := rp.streams.OutputSettled(rp.ctx, spec.RunID, ref)
+				// Not rp.ctx: it ends with t.Context(), which is cancelled before any cleanup runs, so every
+				// read would answer that error at once and the wait would end before the drain's last save.
+				_, ok, err := rp.streams.OutputSettled(context.Background(), spec.RunID, ref)
 				return ok || err != nil // an error is a buffer that is gone or stopped: it writes no more
 			}
 			deadline := time.Now().Add(5 * time.Second)

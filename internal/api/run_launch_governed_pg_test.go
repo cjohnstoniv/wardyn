@@ -40,7 +40,8 @@ func (e *queueEnv) tokenQueuedLaunch(tok string, p types.RunnerPool) queuedLaunc
 // TestPG_LaunchRecordsWhetherItWasGoverned: POST /runs records launch_governed false for the admin token and for an
 // SSO admin's own API token while admin runs are not governed, and true for a member, read back from the row.
 func TestPG_LaunchRecordsWhetherItWasGoverned(t *testing.T) {
-	e := newGovEnv(t)
+	// An image carries Claude Code, so the run-mode launches pass the installed-harness check.
+	e := newGovEnv(t, func(c *Config) { c.AgentImages = composeAgentImages })
 	body := endBody("background", "")
 	superTok, _ := mintToken(t, e.srv, e.super, "ci-admin")
 	governedWant(t, "admin token", createdRunOf(t, e.pg, e.admin(http.MethodPost, "/api/v1/runs", body)).LaunchGoverned, false)
