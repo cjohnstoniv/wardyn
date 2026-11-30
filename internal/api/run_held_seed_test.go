@@ -248,6 +248,25 @@ func TestStartAfterReadback_ExtraContainersHeldNotRefused(t *testing.T) {
 	}
 }
 
+// gateOnlyRunner is a fakeRunner whose substrate holds its agent pod until the readback but runs no extra containers,
+// so the extras-support condition is the only one that fails.
+type gateOnlyRunner struct{ *fakeRunner }
+
+func (g gateOnlyRunner) Capabilities(ctx context.Context) (runner.Capabilities, error) {
+	c, err := g.fakeRunner.Capabilities(ctx)
+	c.GatedStart = true
+	return c, err
+}
+
+// unreadableHoldingRunner reports every capability a holding runner does, with an error beside them, so the read
+// error is the only condition that fails.
+type unreadableHoldingRunner struct{ holdingRunner }
+
+func (u unreadableHoldingRunner) Capabilities(ctx context.Context) (runner.Capabilities, error) {
+	c, _ := u.holdingRunner.Capabilities(ctx)
+	return c, errors.New("caps down")
+}
+
 // With extras under the hold, each way the placement cannot keep it refuses before any create; every condition
 // holding passes, and with the hold off nothing changes.
 func TestStartAfterReadback_ExtraContainersHoldConditions(t *testing.T) {
@@ -262,8 +281,8 @@ func TestStartAfterReadback_ExtraContainersHoldConditions(t *testing.T) {
 		{name: "all hold", on: true, gate: true, runner: func(f *fakeRunner) runner.Runner { return holdingRunner{f} }},
 		{name: "no GateAgent", on: true, runner: func(f *fakeRunner) runner.Runner { return holdingRunner{f} }, refuse: true},
 		{name: "capabilities unreadable", on: true, gate: true, refuse: true,
-			runner: func(*fakeRunner) runner.Runner { return &fakeRunner{capsErr: errors.New("caps down")} }},
-		{name: "no extras support", on: true, gate: true, runner: func(f *fakeRunner) runner.Runner { return f }, refuse: true},
+			runner: func(f *fakeRunner) runner.Runner { return unreadableHoldingRunner{holdingRunner{f}} }},
+		{name: "no extras support", on: true, gate: true, runner: func(f *fakeRunner) runner.Runner { return gateOnlyRunner{f} }, refuse: true},
 		{name: "no gated start", on: true, gate: true, runner: func(f *fakeRunner) runner.Runner { return extrasRunner{f} }, refuse: true},
 		{name: "readback off, no GateAgent", runner: func(f *fakeRunner) runner.Runner { return extrasRunner{f} }},
 	} {
