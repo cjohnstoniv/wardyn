@@ -825,27 +825,10 @@ func (s *Server) handleInternalGetApproval(w http.ResponseWriter, r *http.Reques
 // force is closed under the raiser's own gate. On false it has answered. A service without the optional methods
 // answers as before.
 func (s *Server) pollPolicyStamp(w http.ResponseWriter, r *http.Request, runID uuid.UUID, ap types.ApprovalRequest) (types.ApprovalRequest, bool) {
-	gate, can := s.cfg.Approvals.(approvalPolicyGate)
-	if !can || types.PolicyExemptKind(ap.Kind) {
+	if _, can := s.cfg.Approvals.(approvalPolicyGate); !can || types.PolicyExemptKind(ap.Kind) {
 		return ap, true
 	}
-	stamp, err := gate.ApprovalPolicyStamp(r.Context(), runID, ap.Kind)
-	if errors.Is(err, types.ErrApprovalPolicyUnknown) {
-		writeErrorReason(w, http.StatusServiceUnavailable, reasonApprovalPolicyUnknown, approvalPolicyUnknownBody)
-		return ap, false
-	}
-	if err != nil {
-		writeServerError(w, r, "read the approval's policy", err)
-		return ap, false
-	}
-	own, err := s.approvalSubjectIs(r.Context(), ap, stamp.MCPServer)
-	if err != nil {
-		writeServerError(w, r, "read the approval's policy subject", err)
-		return ap, false
-	}
-	// Before anything is closed or serialised: only the row's own subject sees it.
-	if !own {
-		writeErrorReason(w, http.StatusNotFound, reasonApprovalNotFound, "approval not found")
+	if !s.approvalPolicyServable(w, r, runID, ap) {
 		return ap, false
 	}
 	rec, can := s.cfg.Approvals.(approvalPolicyReconciler)
@@ -960,12 +943,21 @@ func (s *Server) handleInternalExpireApproval(w http.ResponseWriter, r *http.Req
 		writeErrorReason(w, http.StatusNotFound, reasonApprovalNotFound, "approval not found")
 		return
 	}
+	// The poll's gate and subject steps, before the row moves and again before its state is answered: a caller
+	// the poll would not serve, such as a proxy outgoing after a revive, gets the poll's answer and no state, and
+	// a PENDING row is left to the sweep.
+	if !s.approvalPolicyServable(w, r, claims.RunID, ap) {
+		return
+	}
 	if err := s.cfg.Approvals.ExpireOne(r.Context(), id, claims.SPIFFEID, "client_withdrawn"); err != nil && !errors.Is(err, types.ErrApprovalAlreadyDecided) {
 		writeServerError(w, r, "expire approval", err)
 		return
 	}
 	if ap, err = s.cfg.Approvals.Get(r.Context(), id); err != nil {
 		writeServerError(w, r, "get approval", err)
+		return
+	}
+	if !s.approvalPolicyServable(w, r, claims.RunID, ap) {
 		return
 	}
 	writeJSON(w, http.StatusOK, sandboxApprovalView(ap))
