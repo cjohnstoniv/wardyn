@@ -166,6 +166,11 @@ func TestMintWithApproval_AlreadyMintedHintNamesTheCLI(t *testing.T) {
 // gives for a credential approval the system cancelled for a changed policy (internal/api
 // TestSandboxApprovalView_PolicyClosed pins the same bytes).
 const (
+	replacementA = "11111111-1111-4111-8111-111111111111"
+	replacementB = "22222222-2222-4222-8222-222222222222"
+)
+
+const (
 	policyClosedApprovalID = "5e2f0c9a-6b1d-4a83-9c47-0d1e2f3a4b5c"
 	policyClosedPoll       = `{"id":"` + policyClosedApprovalID + `","kind":"credential","state":"CANCELLED","policy_closed":true}`
 )
@@ -216,14 +221,14 @@ func pollState(id, state string) http.HandlerFunc {
 func TestMintWithApproval_FollowsAReplacement(t *testing.T) {
 	t.Parallel()
 	srv, mints := scriptedMintProxy(t,
-		[]func(http.ResponseWriter){pendingOn("ap-first"), pendingOn("ap-second"), tokenAnswer("pat-after-replacement")},
-		map[string]http.HandlerFunc{"ap-first": pollState("ap-first", "APPROVED"), "ap-second": pollState("ap-second", "APPROVED")})
+		[]func(http.ResponseWriter){pendingOn(replacementA), pendingOn(replacementB), tokenAnswer("pat-after-replacement")},
+		map[string]http.HandlerFunc{replacementA: pollState(replacementA, "APPROVED"), replacementB: pollState(replacementB, "APPROVED")})
 	var stderr bytes.Buffer
 	tok, user, err := mintWithApproval(context.Background(), srv.Client(), srv.URL, "grant", 30*time.Second, &stderr)
 	if err != nil || tok != "pat-after-replacement" || user != "u" {
 		t.Fatalf("mintWithApproval = (%q, %q, %v), want the token minted under the replacement", tok, user, err)
 	}
-	want := "wardyn-git-helper: approval ap-first was closed because the policy changed; waiting on ap-second\n"
+	want := "wardyn-git-helper: approval " + replacementA + " was closed because the policy changed; waiting on " + replacementB + "\n"
 	if !strings.Contains(stderr.String(), want) || mints() != 3 {
 		t.Fatalf("stderr %q, %d mints; want the line %q and 3 mints", stderr.String(), mints(), want)
 	}
@@ -249,11 +254,11 @@ func TestMintWithApproval_PolicyClosedCancelIsMintedAgain(t *testing.T) {
 	t.Run("the replacement is followed", func(t *testing.T) {
 		t.Parallel()
 		srv, _ := scriptedMintProxy(t,
-			[]func(http.ResponseWriter){pendingOn(policyClosedApprovalID), pendingOn("ap-second"), tokenAnswer("pat-second")},
-			map[string]http.HandlerFunc{policyClosedApprovalID: closedPoll, "ap-second": pollState("ap-second", "APPROVED")})
+			[]func(http.ResponseWriter){pendingOn(policyClosedApprovalID), pendingOn(replacementB), tokenAnswer("pat-second")},
+			map[string]http.HandlerFunc{policyClosedApprovalID: closedPoll, replacementB: pollState(replacementB, "APPROVED")})
 		var stderr bytes.Buffer
 		tok, _, err := mintWithApproval(context.Background(), srv.Client(), srv.URL, "grant", 30*time.Second, &stderr)
-		if err != nil || tok != "pat-second" || !strings.Contains(stderr.String(), "waiting on ap-second") {
+		if err != nil || tok != "pat-second" || !strings.Contains(stderr.String(), "waiting on "+replacementB) {
 			t.Fatalf("mintWithApproval = (%q, %v), stderr %q; want the replacement followed to a token", tok, err, stderr.String())
 		}
 	})
@@ -276,16 +281,71 @@ func TestMintWithApproval_PolicyClosedCancelIsMintedAgain(t *testing.T) {
 func TestMintWithApproval_ReplacementKeepsTheOriginalDeadline(t *testing.T) {
 	t.Parallel()
 	hang := func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
-	srv, _ := scriptedMintProxy(t, []func(http.ResponseWriter){pendingOn("ap-first"), pendingOn("ap-second")},
-		map[string]http.HandlerFunc{"ap-first": pollState("ap-first", "APPROVED"), "ap-second": hang})
+	srv, _ := scriptedMintProxy(t, []func(http.ResponseWriter){pendingOn(replacementA), pendingOn(replacementB)},
+		map[string]http.HandlerFunc{replacementA: pollState(replacementA, "APPROVED"), replacementB: hang})
 	const budget = 5 * time.Second // the first poll comes at pollInterval, the replacement's poll hangs
 	start := time.Now()
 	_, _, err := mintWithApproval(context.Background(), srv.Client(), srv.URL, "grant", budget, io.Discard)
 	elapsed := time.Since(start)
-	if err == nil || !strings.Contains(err.Error(), "timed out waiting for approval ap-second") {
+	if err == nil || !strings.Contains(err.Error(), "timed out waiting for approval "+replacementB) {
 		t.Fatalf("err = %v, want the timeout naming the replacement", err)
 	}
 	if elapsed < budget-500*time.Millisecond || elapsed > budget+2*time.Second {
 		t.Fatalf("waited %s, want about the original %s", elapsed, budget)
+	}
+}
+
+// TestMintWithApproval_NoReplacementWithoutARealPendingAnswer: a re-mint 409 is a replacement only when it is the real
+// pending answer (code pending, no denial) naming a valid, nonzero approval id other than the current one. Every
+// other shape keeps today's terminal error, on both paths: after an APPROVED poll, and after a CANCELLED poll
+// flagged policy_closed. Nothing is followed, and only one re-mint is made.
+func TestMintWithApproval_NoReplacementWithoutARealPendingAnswer(t *testing.T) {
+	const zero = "00000000-0000-0000-0000-000000000000"
+	closedPoll := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(policyClosedPoll))
+	}
+	for _, c := range []struct {
+		name string
+		body pendingResponse
+	}{
+		{"pending and denied", pendingResponse{Code: mintConflictPending, ApprovalID: replacementB, Denied: true, Reason: "no"}},
+		{"an unknown code", pendingResponse{Code: "something_else", ApprovalID: replacementB}},
+		{"no code", pendingResponse{ApprovalID: replacementB}},
+		{"the zero id", pendingResponse{Code: mintConflictPending, ApprovalID: zero}},
+		{"the same id", pendingResponse{Code: mintConflictPending, ApprovalID: "CURRENT"}},
+		{"an id that is not a uuid", pendingResponse{Code: mintConflictPending, ApprovalID: "ap-second"}},
+		{"no id", pendingResponse{Code: mintConflictPending}},
+	} {
+		for _, path := range []string{"approved", "policy closed"} {
+			t.Run(c.name+"/"+path, func(t *testing.T) {
+				t.Parallel()
+				current, poll, want := replacementA, pollState(replacementA, "APPROVED"), "re-mint after approval returned no token"
+				if path == "policy closed" {
+					current, poll, want = policyClosedApprovalID, closedPoll, "was cancelled: the run ended before anyone decided it"
+				}
+				body := c.body
+				if body.ApprovalID == "CURRENT" {
+					body.ApprovalID = current
+				}
+				polls := map[string]http.HandlerFunc{current: poll}
+				if body.ApprovalID != "" && body.ApprovalID != current {
+					polls[body.ApprovalID] = pollState(body.ApprovalID, "APPROVED") // were it followed, it would mint
+				}
+				srv, mints := scriptedMintProxy(t,
+					[]func(http.ResponseWriter){
+						pendingOn(current),
+						func(w http.ResponseWriter) { writeJSON(w, http.StatusConflict, body) },
+					}, polls)
+				var stderr bytes.Buffer
+				tok, _, err := mintWithApproval(context.Background(), srv.Client(), srv.URL, "grant", 30*time.Second, &stderr)
+				if tok != "" || err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("mintWithApproval = (%q, %v), want no token and %q", tok, err, want)
+				}
+				if mints() != 2 || strings.Contains(stderr.String(), "waiting on") {
+					t.Fatalf("%d mints, stderr %q; want 2 mints and nothing followed", mints(), stderr.String())
+				}
+			})
+		}
 	}
 }

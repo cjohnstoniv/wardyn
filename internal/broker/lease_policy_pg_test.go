@@ -4,13 +4,17 @@
 package broker
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/db"
 	"github.com/cjohnstoniv/wardyn/internal/testutil"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -145,42 +149,55 @@ func TestPG_Lease_PolicyChangeBetweenSnapshotAndCommit(t *testing.T) {
 	}
 }
 
+// ownBroker moves the fixture's broker onto a pool of its own whose backends carry application_name tag, so a
+// probe can tell this fixture's mint from any other session of the database.
+func (f *gateFixture) ownBroker(tag string) {
+	f.t.Helper()
+	cfg := f.pool.Config().Copy()
+	cfg.MaxConns = 2
+	cfg.ConnConfig.RuntimeParams["application_name"] = tag
+	pool, err := pgxpool.NewWithConfig(f.ctx, cfg)
+	if err != nil {
+		f.t.Fatalf("open the mint's own pool: %v", err)
+	}
+	f.t.Cleanup(pool.Close)
+	f.b = New(NewPgxStore(pool), f.b.secrets, f.au, nil, f.gh)
+}
+
 // TestPG_Lease_EditWaitsForTheMint (order 2): the mint holds its subject's share lock while it waits for the audit
 // chain. An edit that starts then waits for the run row, so the mint commits first, and the next raise closes the
-// lease.
+// lease. Each wait is read from Postgres for this test's own sessions: the mint is the backend tagged with the
+// test's application_name, the chain lock is held by a session of the test's, and the edit runs on a session of its
+// own whose blocker must be that mint.
 func TestPG_Lease_EditWaitsForTheMint(t *testing.T) {
 	f, gid := newLeasePG(t)
 	lease := f.lease(gid, stampRun, types.ScopeRun, true)
+	tag := "lease-mint-" + uuid.NewString()
+	f.ownBroker(tag)
 	proxy := f.proxy()
 
-	blocker := testutil.PGConn(t, f.pool)
-	btx, err := blocker.Begin(f.ctx)
-	if err != nil {
-		t.Fatalf("begin the chain-lock holder: %v", err)
-	}
-	defer btx.Rollback(f.ctx) //nolint:errcheck // committed below on the happy path
-	if _, err := btx.Exec(f.ctx, `SELECT pg_advisory_xact_lock($1)`, db.AuditChainLockKey); err != nil {
-		t.Fatalf("take the chain lock: %v", err)
-	}
+	holder := f.hold()
+	holder.exec(`SELECT pg_advisory_xact_lock($1)`, db.AuditChainLockKey)
 
 	minted := make(chan error, 1)
 	go func() { _, err := f.b.MintForGrant(proxy, callerFor(f.runID), gid); minted <- err }()
-	waitFor(t, f, minted, `SELECT count(*) FROM pg_locks
-		WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1
-		  AND classid::bigint = $1::bigint >> 32 AND objid::bigint = $1::bigint & 4294967295
-		  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`, db.AuditChainLockKey)
+	waitFor(t, f, minted, `SELECT count(*) FROM pg_stat_activity
+		WHERE datname = current_database() AND application_name = $1 AND $2 = ANY(pg_blocking_pids(pid))`, tag, holder.pid)
 
+	editConn := testutil.PGConn(t, f.pool)
+	var editPid int
+	if err := editConn.QueryRow(f.ctx, `SELECT pg_backend_pid()`).Scan(&editPid); err != nil {
+		t.Fatalf("read the edit's pid: %v", err)
+	}
 	edited := make(chan error, 1)
 	go func() {
-		_, err := f.pool.Exec(f.ctx, editSQL, f.runID, editGens(f.jti, false))
+		_, err := editConn.Exec(f.ctx, editSQL, f.runID, editGens(f.jti, false))
 		edited <- err
 	}()
 	waitFor(t, f, edited, `SELECT count(*) FROM pg_stat_activity
-		WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE 'UPDATE agent_runs SET policy_generations%'`)
+		WHERE datname = current_database() AND application_name = $1 AND pid = ANY(pg_blocking_pids($2))`, tag, editPid)
 
-	if err := btx.Commit(f.ctx); err != nil {
-		t.Fatalf("release the chain lock: %v", err)
-	}
+	holder.end(`COMMIT`)
 	if err := <-minted; err != nil {
 		t.Fatalf("the mint = %v, want it to commit before the edit", err)
 	}
@@ -218,6 +235,56 @@ func waitFor(t *testing.T, f *gateFixture, done <-chan error, query string, args
 			t.Fatalf("the writer finished without waiting (err = %v)", err)
 		case <-time.After(20 * time.Millisecond):
 		}
+	}
+}
+
+// TestPG_Lease_CancelRowIsSentAsStored: the SIEM copy of a close, for the run's proxy token, is the stored row field
+// by field: data (the policy stamp and the run's workload, no owner), actor, target, outcome and both chain hashes.
+// A lease close and a stale PENDING close both.
+func TestPG_Lease_CancelRowIsSentAsStored(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pending=%t", pending), func(t *testing.T) {
+			f, gid := newLeasePG(t)
+			sink := &recordingSink{}
+			f.b.WithSIEM(sink)
+			var old uuid.UUID
+			if pending {
+				old = f.row(gid, rowSpec{state: types.ApprovalPending, stamp: stampRun})
+			} else {
+				old = f.lease(gid, stampRun, types.ScopeRun, true)
+			}
+			f.edit(false)
+			ctx := audit.WithRunIdentity(f.proxy(), "alice", "", "wl-pg")
+			if kind, _ := f.outcome(ctx, gid); kind != "pending" {
+				t.Fatalf("MintForGrant = %s, want pending", kind)
+			}
+			if r := f.rowByID(gid, old); r.State != types.ApprovalCancelled {
+				t.Fatalf("the old row = %+v, want CANCELLED", r)
+			}
+			var d, actorType, actor, target, outcome, prev, row string
+			if err := f.pool.QueryRow(f.ctx, `SELECT data::text, actor_type, actor, target, outcome, COALESCE(prev_hash, ''), COALESCE(row_hash, '')
+				FROM audit_events WHERE run_id = $1 AND action = 'approval.cancel'`, f.runID).Scan(&d, &actorType, &actor, &target, &outcome, &prev, &row); err != nil {
+				t.Fatalf("read the stored cancel row: %v", err)
+			}
+			sent, _ := sink.snapshot()
+			if len(sent) != 1 {
+				t.Fatalf("SIEM events = %d, want 1", len(sent))
+			}
+			o := sent[0]
+			if string(o.ActorType) != actorType || o.Actor != actor || o.Target != target || o.Outcome != outcome {
+				t.Fatalf("sent %+v, stored (%s, %s, %s, %s); want the same", o, actorType, actor, target, outcome)
+			}
+			if prev == "" || row == "" || o.PrevHash != prev || o.RowHash != row {
+				t.Fatalf("hashes stored (%q, %q), sent (%q, %q); want both set and equal", prev, row, o.PrevHash, o.RowHash)
+			}
+			var sd, od map[string]any
+			if err := json.Unmarshal([]byte(d), &sd); err != nil || json.Unmarshal(o.Data, &od) != nil || !reflect.DeepEqual(sd, od) {
+				t.Fatalf("stored data %s, sent data %s; want them equal", d, o.Data)
+			}
+			if sd[audit.PolicyDigestDatum] == nil || sd[audit.RunWorkloadKey] != "wl-pg" || sd[audit.RunOwnerKey] != nil {
+				t.Fatalf("data %s, want the policy stamp and the workload, and no owner", d)
+			}
+		})
 	}
 }
 

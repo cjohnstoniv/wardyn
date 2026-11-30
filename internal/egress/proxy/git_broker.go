@@ -649,19 +649,19 @@ func (p *Proxy) waitForGitApproval(ctx context.Context, grantID, approvalID uuid
 	}
 }
 
-// replacementApprovalID is the approval a 409 mint answer names when it is still open (code pending, not a denial)
-// and is not cur: the replacement of an approval that ended for a changed policy. nil for any other 409, which
-// keeps today's terminal answer, including a 409 that names cur again.
+// replacementApprovalID is the replacement a 409 mint answer names: the real pending answer (code pending, no
+// denial) with a valid, nonzero approval_id other than cur, read from approval_id alone. nil for any other 409.
 func replacementApprovalID(body []byte, cur uuid.UUID) *uuid.UUID {
 	var m struct {
-		Code   string `json:"code"`
-		Denied bool   `json:"denied"`
+		Code       string `json:"code"`
+		Denied     bool   `json:"denied"`
+		ApprovalID string `json:"approval_id"`
 	}
 	if json.Unmarshal(body, &m) != nil || m.Code != types.MintConflictPending || m.Denied {
 		return nil
 	}
-	if id := extractApprovalID(body); id != nil && *id != cur {
-		return id
+	if id, err := uuid.Parse(m.ApprovalID); err == nil && id != uuid.Nil && id != cur {
+		return &id
 	}
 	return nil
 }

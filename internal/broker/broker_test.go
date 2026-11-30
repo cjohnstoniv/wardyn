@@ -163,6 +163,8 @@ type auditRow struct {
 	// marker off it, so the fake stores what the statement actually bound
 	// rather than a re-derived guess.
 	data string
+	// prevHash and rowHash are the chain hashes the fake's audit_append hands back.
+	prevHash, rowHash string
 }
 
 // auditEvents returns the in-tx audit rows of one action as events, in the order they were written.
@@ -173,7 +175,7 @@ func (db *fakeDB) auditEvents(action string) []types.AuditEvent {
 	for _, r := range db.auditRows {
 		if r.action == action {
 			out = append(out, types.AuditEvent{Action: r.action, Actor: r.actor, ActorType: r.actorType, Outcome: r.outcome,
-				Target: r.target, RunID: r.runID, Data: json.RawMessage(r.data)})
+				Target: r.target, RunID: r.runID, Data: json.RawMessage(r.data), PrevHash: r.prevHash, RowHash: r.rowHash})
 		}
 	}
 	return out
@@ -492,7 +494,13 @@ func (tx *fakeTx) QueryRow(_ context.Context, sql string, args ...any) Row {
 		runID, _ := args[2].(*uuid.UUID)
 		n := len(tx.db.auditRows)
 		tx.undo = append(tx.undo, func() { tx.db.auditRows = tx.db.auditRows[:n] })
+		prev := "genesis"
+		if n > 0 {
+			prev = tx.db.auditRows[n-1].rowHash
+		}
 		tx.db.auditRows = append(tx.db.auditRows, auditRow{
+			prevHash:  prev,
+			rowHash:   fmt.Sprintf("row-hash-%d", n+1),
 			runID:     runID,
 			actorType: types.ActorType(args[3].(string)),
 			actor:     args[4].(string),
@@ -502,7 +510,8 @@ func (tx *fakeTx) QueryRow(_ context.Context, sql string, args ...any) Row {
 			preCommit: !tx.committed,
 			data:      string(args[9].([]byte)),
 		})
-		return seqRow{seq: int64(len(tx.db.auditRows))}
+		last := tx.db.auditRows[len(tx.db.auditRows)-1]
+		return appendRow{seq: int64(len(tx.db.auditRows)), prev: last.prevHash, row: last.rowHash}
 	}
 	return errRow{errors.New("fakeTx: unhandled query: " + sql)}
 }
@@ -591,10 +600,16 @@ type errRow struct{ err error }
 
 func (r errRow) Scan(...any) error { return r.err }
 
-type seqRow struct{ seq int64 }
+// appendRow answers audit_append's seq, prev_hash and row_hash.
+type appendRow struct {
+	seq       int64
+	prev, row string
+}
 
-func (r seqRow) Scan(dest ...any) error {
+func (r appendRow) Scan(dest ...any) error {
 	*dest[0].(*int64) = r.seq
+	*dest[1].(*string) = r.prev
+	*dest[2].(*string) = r.row
 	return nil
 }
 

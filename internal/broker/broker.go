@@ -884,14 +884,22 @@ func mintEvent(caller *identity.Claims, grantID, approvalID uuid.UUID, jti strin
 // late in the mint tx as possible, so the chain lock is always acquired AFTER this tx's
 // grant/approval row locks and can never invert a lock order with a concurrent mint.
 func insertAuditEventTx(ctx context.Context, tx Querier, ev types.AuditEvent) error {
+	_, err := insertStoredAuditEventTx(ctx, tx, ev)
+	return err
+}
+
+// insertStoredAuditEventTx is insertAuditEventTx answering the event as stored: the policy stamp in its data and the
+// two chain hashes the database computed, so a caller that fans the row out after the commit sends exactly the
+// stored fields.
+func insertStoredAuditEventTx(ctx context.Context, tx Querier, ev types.AuditEvent) (types.AuditEvent, error) {
 	stamped, err := stampPolicyDigestTx(ctx, tx, ev)
 	if err != nil {
-		return err
+		return types.AuditEvent{}, err
 	}
 	ev.Data = stamped
 	dataJSON, err := json.Marshal(ev.Data)
 	if err != nil {
-		return fmt.Errorf("broker: marshal mint audit data: %w", err)
+		return types.AuditEvent{}, fmt.Errorf("broker: marshal mint audit data: %w", err)
 	}
 	// Same bound as store.InsertAuditEvent, and it matters MORE here: this insert
 	// shares the mint transaction, so an unbounded wait holds a half-finished
@@ -899,18 +907,18 @@ func insertAuditEventTx(ctx context.Context, tx Querier, ev types.AuditEvent) er
 	// mint rather than spooling, which is the fail-closed direction - no
 	// credential is issued that could not be audited. See db.AuditChainLockTimeout.
 	if _, err := tx.Exec(ctx, db.AuditChainLockTimeoutSQL()); err != nil {
-		return fmt.Errorf("broker: bound audit chain lock wait: %w", err)
+		return types.AuditEvent{}, fmt.Errorf("broker: bound audit chain lock wait: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, db.AuditChainLockKey); err != nil {
-		return fmt.Errorf("broker: lock audit chain (waited up to %s): %w", db.AuditChainLockTimeout, err)
+		return types.AuditEvent{}, fmt.Errorf("broker: lock audit chain (waited up to %s): %w", db.AuditChainLockTimeout, err)
 	}
-	const q = `SELECT seq FROM audit_append($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`
+	const q = `SELECT seq, COALESCE(prev_hash, ''), COALESCE(row_hash, '') FROM audit_append($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`
 	var seq int64
 	if err := tx.QueryRow(ctx, q,
 		ev.ID, ev.Time, ev.RunID, string(ev.ActorType), ev.Actor, ev.Action,
 		ev.Target, ev.Outcome, ev.SourceIP, dataJSON,
-	).Scan(&seq); err != nil {
-		return fmt.Errorf("broker: insert mint audit: %w", err)
+	).Scan(&seq, &ev.PrevHash, &ev.RowHash); err != nil {
+		return types.AuditEvent{}, fmt.Errorf("broker: insert mint audit: %w", err)
 	}
-	return nil
+	return ev, nil
 }

@@ -259,15 +259,22 @@ func (b *Broker) ensureApproval(ctx context.Context, grantID, runID uuid.UUID, s
 }
 
 // insertPolicyCancels writes the approval.cancel row of each closed credential approval on tx, so a row that cannot
-// be written rolls the close back with it. It answers the events, for emitSIEM after the commit.
+// be written rolls the close back with it. It answers the events as stored (policy stamp and chain hashes), for
+// emitSIEM after the commit.
 func insertPolicyCancels(ctx context.Context, tx Tx, closed []types.ApprovalRequest) ([]types.AuditEvent, error) {
 	events := make([]types.AuditEvent, 0, len(closed))
 	for _, c := range closed {
 		ev := policyCancelEvent(ctx, c)
-		if err := insertAuditEventTx(ctx, tx, ev); err != nil {
+		// Only the workload, as on a mint row: this row goes into the chain on the broker's own transaction, which
+		// has no sealer, so the run's owner and sponsor are not written here.
+		if id, ok := audit.RunIdentityFrom(ctx); ok {
+			ev.Data = audit.StampRunIdentity(ev.Data, audit.RunIdentity{Workload: id.Workload})
+		}
+		stored, err := insertStoredAuditEventTx(ctx, tx, ev)
+		if err != nil {
 			return nil, err
 		}
-		events = append(events, ev)
+		events = append(events, stored)
 	}
 	return events, nil
 }

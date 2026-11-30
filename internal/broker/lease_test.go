@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -510,6 +511,61 @@ func TestLease_MCPServerOwnLease(t *testing.T) {
 				if st := stampOf(t, db, gid); st.MCPServer != "files" || st.Digest != "mcp-d2" {
 					t.Fatalf("the replacement's stamp = %+v, want the server's new digest", st)
 				}
+			}
+		})
+	}
+}
+
+// decodedData reads an audit event's data object.
+func decodedData(t *testing.T, raw json.RawMessage) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("decode audit data %s: %v", raw, err)
+	}
+	return m
+}
+
+// TestLease_CancelRowIsSentAsStored: the SIEM copy of a close is the stored row, field by field: its data (with the
+// run's workload and no owner, which would need a sealer), its actor, target and outcome, and the two chain
+// hashes the database computed. A lease close and a stale PENDING close both.
+func TestLease_CancelRowIsSentAsStored(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		state types.ApprovalState
+		scope types.ApprovalScope
+	}{
+		{name: "a lease close", state: types.ApprovalApproved, scope: types.ScopeRun},
+		{name: "a stale PENDING close", state: types.ApprovalPending},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b, db, _, runID, gid := leaseFixture(t, types.ScopeRun)
+			sink := &recordingSink{}
+			b.WithSIEM(sink)
+			lease := seededLease(t, db)
+			lease.state, lease.decScope = c.state, c.scope
+			db.runs[runID] = editedRun()
+			ctx := audit.WithRunIdentity(gateCtx(runID), "alice", "", "wl-1")
+			if _, err := b.MintForGrant(ctx, callerFor(runID), gid); leaseOutcome(err) != "pending" {
+				t.Fatalf("MintForGrant = %v, want pending", err)
+			}
+			stored, sent := db.auditEvents("approval.cancel"), func() []types.AuditEvent { e, _ := sink.snapshot(); return e }()
+			if len(stored) != 1 || len(sent) != 1 {
+				t.Fatalf("%d stored rows, %d sent; want 1 and 1", len(stored), len(sent))
+			}
+			s, o := stored[0], sent[0]
+			if s.Action != o.Action || s.Actor != o.Actor || s.ActorType != o.ActorType || s.Target != o.Target || s.Outcome != o.Outcome {
+				t.Fatalf("stored %+v, sent %+v; want the same actor, action, target and outcome", s, o)
+			}
+			if s.PrevHash == "" || s.RowHash == "" || s.PrevHash != o.PrevHash || s.RowHash != o.RowHash {
+				t.Fatalf("hashes stored (%q, %q), sent (%q, %q); want both set and equal", s.PrevHash, s.RowHash, o.PrevHash, o.RowHash)
+			}
+			sd, od := decodedData(t, s.Data), decodedData(t, o.Data)
+			if !reflect.DeepEqual(sd, od) {
+				t.Fatalf("stored data %v, sent data %v; want them equal", sd, od)
+			}
+			if sd["run_workload"] != "wl-1" || sd["run_owner"] != nil {
+				t.Fatalf("data %v, want the workload and no owner", sd)
 			}
 		})
 	}

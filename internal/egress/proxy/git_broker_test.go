@@ -1037,20 +1037,40 @@ func TestGitApproval_FollowsReplacementAfterApproved(t *testing.T) {
 }
 
 // TestGitApproval_ReplacementStaysPendingEndsAtTheOriginalDeadline: following a replacement never restarts the
-// clock. A replacement nobody decides ends the wait at the original budget, not a budget later.
+// clock. The replacement is followed just before the original deadline, and a replacement nobody decides ends the wait
+// at that deadline: a reset would end it a whole budget later.
 func TestGitApproval_ReplacementStaysPendingEndsAtTheOriginalDeadline(t *testing.T) {
 	first, second := uuid.New(), uuid.New()
+	const budget = 600 * time.Millisecond
 	up := newScriptedApprovalUpstream(t,
 		[]scriptedMint{pendingConflict(second)},
-		map[uuid.UUID][]string{first: {pollBody(first, "APPROVED")}, second: {pollBody(second, "PENDING")}})
-	const budget = 300 * time.Millisecond
+		map[uuid.UUID][]string{first: {pollBody(first, "PENDING")}, second: {pollBody(second, "PENDING")}})
+	// The first approval turns APPROVED only at 80% of the budget, so the 409 and the follow come late.
+	go func() {
+		time.Sleep(budget * 8 / 10)
+		up.mu.Lock()
+		up.polls[first] = []string{pollBody(first, "APPROVED")}
+		up.mu.Unlock()
+	}()
 	_, elapsed, err := waitScripted(t, up, budget, first)
 	if err == nil || !strings.Contains(err.Error(), "timed out after") || !strings.Contains(err.Error(), second.String()) {
 		t.Fatalf("wait = %v, want a timeout naming the replacement %s", err, second)
 	}
-	if elapsed < budget-50*time.Millisecond || elapsed > budget+250*time.Millisecond {
-		t.Fatalf("waited %s, want about the original %s and not a second budget", elapsed, budget)
+	if _, polls := up.calls(); !slicesContains(polls, second) {
+		t.Fatalf("polls %v never reached the replacement; the test did not follow it", polls)
 	}
+	if elapsed < budget-60*time.Millisecond || elapsed > budget+200*time.Millisecond {
+		t.Fatalf("waited %s, want the original %s, not that plus a second budget", elapsed, budget)
+	}
+}
+
+func slicesContains(ids []uuid.UUID, id uuid.UUID) bool {
+	for _, x := range ids {
+		if x == id {
+			return true
+		}
+	}
+	return false
 }
 
 // TestGitApproval_OtherConflictsKeepToday: a 409 that names the same approval, names none, is a denial, or is not
@@ -1063,6 +1083,10 @@ func TestGitApproval_OtherConflictsKeepToday(t *testing.T) {
 		{"a denial with another id", `{"code":"denied","approval_id":"` + other.String() + `","denied":true,"reason":"no"}`},
 		{"already minted", `{"code":"already_minted","error":"credential already minted (single-use)"}`},
 		{"a body without the code", `{"approval_id":"` + other.String() + `"}`},
+		{"pending and denied", `{"code":"pending","denied":true,"approval_id":"` + other.String() + `"}`},
+		{"a generic id only", `{"code":"pending","id":"` + other.String() + `"}`},
+		{"the zero id", `{"code":"pending","approval_id":"00000000-0000-0000-0000-000000000000"}`},
+		{"an id that is not a uuid", `{"code":"pending","approval_id":"not-a-uuid"}`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			up := newScriptedApprovalUpstream(t, []scriptedMint{{http.StatusConflict, c.body}},
