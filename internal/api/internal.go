@@ -573,8 +573,8 @@ type internalApprovalRequest struct {
 
 // The two answers of the approval policy stamp (the design's UI text, read by proxies and the console).
 const (
-	approvalPolicyChangedBody = "The run's policy changed after this request was raised, so it can no longer be decided. Wardyn closed it; the next attempt asks again."
-	approvalPolicyUnknownBody = "This proxy has not confirmed it enforces the run's current policy, so no approval was raised. Send the request again in a moment."
+	approvalPolicyChangedBody = "Wardyn closed this request because it could not verify a current policy match. A later attempt needs a new approval."
+	approvalPolicyUnknownBody = "Wardyn could not verify this proxy's policy for the request. No approval was raised. Retry in a moment."
 )
 
 // approvalPolicyGate is the optional ApprovalService method that names the policy the caller in ctx enforces for a
@@ -829,7 +829,13 @@ func (s *Server) pollPolicyStamp(w http.ResponseWriter, r *http.Request, runID u
 		writeServerError(w, r, "read the approval's policy", err)
 		return ap, false
 	}
-	if (ap.PolicyGeneration >= 1 || ap.PolicyDigest != "") && ap.PolicyMCPServer != stamp.MCPServer {
+	subject, err := s.approvalPolicySubject(r.Context(), ap)
+	if err != nil {
+		writeServerError(w, r, "read the approval's policy subject", err)
+		return ap, false
+	}
+	// Before anything is closed or serialised: only the row's own subject sees it.
+	if subject != stamp.MCPServer {
 		writeErrorReason(w, http.StatusNotFound, reasonApprovalNotFound, "approval not found")
 		return ap, false
 	}
@@ -847,6 +853,28 @@ func (s *Server) pollPolicyStamp(w http.ResponseWriter, r *http.Request, runID u
 		return ap, false
 	}
 	return closed, true
+}
+
+// approvalPolicySubject is the MCP server a bound approval belongs to, "" for the run's proxy. A stamped row's subject
+// is its stamp's key. A wholly unstamped row, raised before stamps, takes its key from its mcp_sandbox label, or, for a
+// credential row, from the server whose sandbox holds its grant.
+func (s *Server) approvalPolicySubject(ctx context.Context, ap types.ApprovalRequest) (string, error) {
+	if ap.PolicyGeneration >= 1 || ap.PolicyDigest != "" || ap.PolicyMCPServer != "" {
+		return ap.PolicyMCPServer, nil
+	}
+	if key := mcpSandboxKeyOf(ap); key != "" || ap.GrantID == nil {
+		return key, nil
+	}
+	rows, err := s.mcpSandboxRowsOf(ctx, ap.RunID)
+	if err != nil {
+		return "", err
+	}
+	for _, row := range rows {
+		if slices.Contains(row.GrantIDs, *ap.GrantID) {
+			return row.ServerKey, nil
+		}
+	}
+	return "", nil
 }
 
 // sandboxApproval is the approval as the sandbox reads it: only what the sidecar and

@@ -25,8 +25,8 @@ import (
 
 // The two sentences the console and the proxies read, pinned by their bytes (the design's UI text).
 const (
-	policyStampChangedText = "The run's policy changed after this request was raised, so it can no longer be decided. Wardyn closed it; the next attempt asks again."
-	policyStampUnknownText = "This proxy has not confirmed it enforces the run's current policy, so no approval was raised. Send the request again in a moment."
+	policyStampChangedText = "Wardyn closed this request because it could not verify a current policy match. A later attempt needs a new approval."
+	policyStampUnknownText = "Wardyn could not verify this proxy's policy for the request. No approval was raised. Retry in a moment."
 )
 
 // policyStampApprovals is the fake approval service with the optional policy methods the handlers type-assert.
@@ -217,6 +217,19 @@ type policyStampPollRow struct {
 	wantCode                   int
 	wantState                  types.ApprovalState
 	wantStampCalls, wantCloses int32
+	// grant gives the row a grant; heldBy is the MCP server whose sandbox holds it ("" for a grant no sandbox holds).
+	grant  bool
+	heldBy string
+}
+
+// policyStampSandboxStore is a store whose only answer is the run's MCP sandbox rows.
+type policyStampSandboxStore struct {
+	store.PG
+	rows []store.RunMCPSandbox
+}
+
+func (s policyStampSandboxStore) ListRunMCPSandboxes(context.Context, uuid.UUID) ([]store.RunMCPSandbox, error) {
+	return s.rows, nil
 }
 
 // TestPolicyStampPoll is P3's handler half, row for row.
@@ -238,8 +251,18 @@ func TestPolicyStampPoll(t *testing.T) {
 			callerStamp: run1, wantCode: 404, wantStampCalls: 1},
 		{name: "an MCP row, polled by another server's proxy", kind: types.ApprovalEgressDomain, state: types.ApprovalPending, digest: "m1", mcp: "files",
 			callerStamp: types.ApprovalPolicyStamp{Digest: "m2", MCPServer: "other"}, wantCode: 404, wantStampCalls: 1},
-		{name: "an unstamped row keeps only the label check", kind: types.ApprovalEgressDomain, state: types.ApprovalPending,
-			callerStamp: types.ApprovalPolicyStamp{Digest: "m1", MCPServer: "files"}, wantCode: 200, wantState: types.ApprovalPending, wantStampCalls: 1},
+		{name: "an unstamped run row, polled by an MCP proxy", kind: types.ApprovalEgressDomain, state: types.ApprovalPending, changed: true,
+			callerStamp: types.ApprovalPolicyStamp{Digest: "m1", MCPServer: "files"}, wantCode: 404, wantStampCalls: 1},
+		{name: "an unstamped run row, polled by the run's proxy, is closed", kind: types.ApprovalEgressDomain, state: types.ApprovalPending, changed: true,
+			callerStamp: run1, reconcileTo: types.ApprovalCancelled, wantCode: 200, wantState: types.ApprovalCancelled, wantStampCalls: 1, wantCloses: 1},
+		{name: "a legacy credential row of an MCP-held grant, polled by the run's proxy: not found, nothing closed", kind: types.ApprovalCredential,
+			state: types.ApprovalPending, changed: true, grant: true, heldBy: "files", callerStamp: run1, wantCode: 404, wantStampCalls: 1},
+		{name: "a legacy credential row of an MCP-held grant, polled by that server's proxy, is closed", kind: types.ApprovalCredential,
+			state: types.ApprovalPending, changed: true, grant: true, heldBy: "files", callerStamp: types.ApprovalPolicyStamp{Digest: "m1", MCPServer: "files"},
+			reconcileTo: types.ApprovalCancelled, wantCode: 200, wantState: types.ApprovalCancelled, wantStampCalls: 1, wantCloses: 1},
+		{name: "a legacy credential row of a grant no sandbox holds, polled by the run's proxy, is closed", kind: types.ApprovalCredential,
+			state: types.ApprovalPending, changed: true, grant: true, callerStamp: run1, reconcileTo: types.ApprovalCancelled, wantCode: 200,
+			wantState: types.ApprovalCancelled, wantStampCalls: 1, wantCloses: 1},
 		{name: "its own PENDING row, current", kind: types.ApprovalEgressDomain, state: types.ApprovalPending, gen: 2, digest: "d2",
 			callerStamp: run1, wantCode: 200, wantState: types.ApprovalPending, wantStampCalls: 1},
 		{name: "its own PENDING row, stale: closed", kind: types.ApprovalEgressDomain, state: types.ApprovalPending, gen: 1, digest: "d1", changed: true,
@@ -258,9 +281,19 @@ func TestPolicyStampPoll(t *testing.T) {
 			runID := uuid.New()
 			tok := h.mintRunToken(t, runID)
 			id := uuid.New()
-			h.approvals.byID[id] = types.ApprovalRequest{ID: id, RunID: runID, Kind: tc.kind, State: tc.state,
+			row := types.ApprovalRequest{ID: id, RunID: runID, Kind: tc.kind, State: tc.state,
 				RequestedScope: json.RawMessage(policyStampEgressScope), RequestedAt: time.Now().UTC(),
 				PolicyGeneration: tc.gen, PolicyDigest: tc.digest, PolicyMCPServer: tc.mcp, PolicyChanged: tc.changed}
+			if tc.grant {
+				grantID := uuid.New()
+				row.GrantID = &grantID
+				held := []store.RunMCPSandbox{{RunID: runID, ServerKey: "other", GrantIDs: []uuid.UUID{uuid.New()}}}
+				if tc.heldBy != "" {
+					held = append(held, store.RunMCPSandbox{RunID: runID, ServerKey: tc.heldBy, GrantIDs: []uuid.UUID{grantID}})
+				}
+				h.srv.cfg.Store = policyStampSandboxStore{rows: held}
+			}
+			h.approvals.byID[id] = row
 			svc.stamp = func(context.Context, uuid.UUID, types.ApprovalKind) (types.ApprovalPolicyStamp, error) {
 				return tc.callerStamp, tc.gateErr
 			}
@@ -386,6 +419,53 @@ func TestPolicyStampDecidable(t *testing.T) {
 	}
 }
 
+// TestPolicyStampDryRunOnAStaleRow: a dry run over a row already known to be policy-stale answers the refusal's own 409
+// and records no would_approve, because enforcing the same rule would meet the fence. A current row is a would-approve as
+// before. The draft's dry run (report) writes no row either way, and no dry run closes the row.
+func TestPolicyStampDryRunOnAStaleRow(t *testing.T) {
+	t.Setenv(envApprovalRules, approvalRulesDryRun)
+	for _, tc := range []struct {
+		name          string
+		stale, report bool
+		wantCode      int
+		wantReason    string
+		wantRows      int // approval.policy.would_approve rows after the call, the raise's own dry run included
+	}{
+		{"live dry run, current row", false, false, http.StatusOK, "status_200", 2},
+		{"live dry run, stale row", true, false, http.StatusConflict, "approval_policy_changed", 1},
+		{"draft dry run, stale row", true, true, http.StatusConflict, "approval_policy_changed", 1},
+		{"draft dry run, current row", false, true, http.StatusOK, "status_200", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRuleFix(t)
+			_, created := f.raise(types.ApprovalEgressDomain, ruleEgressScope)
+			if n := len(f.rows("approval.policy.would_approve")); n != 1 {
+				t.Fatalf("the raise's own dry run wrote %d would_approve rows, want 1", n)
+			}
+			f.aps.mu.Lock()
+			ap := f.aps.byID[created.ID]
+			ap.PolicyChanged = tc.stale
+			f.aps.byID[created.ID] = ap
+			f.aps.mu.Unlock()
+			rule := f.st.rules[0]
+			m, ok, err := f.srv.matchApprovalRule(context.Background(), rule, ap, f.run)
+			if err != nil || !ok {
+				t.Fatalf("the rule does not match the row: %v %v", ok, err)
+			}
+			code, reason := f.srv.policyDecide(created.ID, &policyDecider{rule: rule, m: m, dryRun: true, report: tc.report})
+			if code != tc.wantCode || reason != tc.wantReason {
+				t.Fatalf("dry run answered %d %q; want %d %q", code, reason, tc.wantCode, tc.wantReason)
+			}
+			if n := len(f.rows("approval.policy.would_approve")); n != tc.wantRows {
+				t.Errorf("would_approve rows = %d, want %d", n, tc.wantRows)
+			}
+			if s := f.state(created.ID); s != types.ApprovalPending || f.aps.decides != 0 || len(f.rows("approval.cancel")) != 0 || len(f.rows("approval.decide")) != 0 {
+				t.Errorf("a dry run changed the row: state %s, %d decides, %d cancel rows, %d decide rows; want none", s, f.aps.decides, len(f.rows("approval.cancel")), len(f.rows("approval.decide")))
+			}
+		})
+	}
+}
+
 // policyStampEnv is the rule-rows deployment over Postgres with the optional policy methods on its approval service:
 // the real store gate, the real decide, and the handlers under test.
 type policyStampEnv struct{ *ruleRowsEnv }
@@ -401,6 +481,14 @@ func (a policyStampPGService) Rejoin(ctx context.Context, id, runID uuid.UUID, k
 func (a policyStampPGService) ReconcilePolicyStale(ctx context.Context, ap types.ApprovalRequest) (types.ApprovalRequest, error) {
 	closed, _, err := a.PG.ReconcilePolicyStale(ctx, ap.ID, ap.RunID, ap.Kind)
 	return closed, err
+}
+
+func (a policyStampPGService) TakeOver(ctx context.Context, id uuid.UUID, holder string) (types.ApprovalRequest, string, error) {
+	return a.PG.TakeOverApproval(ctx, id, holder)
+}
+
+func (a policyStampPGService) HandBack(ctx context.Context, id uuid.UUID, holder string, at time.Time) (types.ApprovalRequest, error) {
+	return a.PG.HandBackApproval(ctx, id, holder, at)
 }
 
 func newPolicyStampEnv(t *testing.T) *policyStampEnv {
@@ -523,93 +611,213 @@ func (e *policyStampEnv) wantReason(w *httptest.ResponseRecorder, code int, reas
 	}
 }
 
-// auditCount counts the audit rows of action and outcome the run's service recorded so far.
-func (e *policyStampEnv) auditCount(action, outcome string) int {
-	n := 0
-	for _, ev := range e.audits(action) {
-		if outcome == "" || ev.Outcome == outcome {
-			n++
-		}
-	}
-	return n
+// policyStampDecider is one way a decision reaches a row: a person, the admin token, or an enforce-mode approval
+// rule through the real policy decision entry, which carries no run claims.
+type policyStampDecider struct {
+	name string
+	rule bool
+	call func(e *policyStampEnv, id uuid.UUID) *httptest.ResponseRecorder
 }
 
-// TestPG_PolicyStampStaleDecideClosesTheRow is P1 end to end and P8's handler half for a person and the admin token: a
-// row raised under generation 1, a revive to 2, then a decision: 409 approval_policy_changed and the row CANCELLED as
-// policy_changed. The decide handler returns at the refusal, so nothing past it (an `always` write-back, the
-// approval's counters) runs.
-func TestPG_PolicyStampStaleDecideClosesTheRow(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		fire func(e *policyStampEnv, id uuid.UUID) *httptest.ResponseRecorder
-	}{
-		{"a person approves", func(e *policyStampEnv, id uuid.UUID) *httptest.ResponseRecorder {
-			return e.call(e.alice, http.MethodPost, "/api/v1/approvals/"+id.String()+"/approve", "")
-		}},
-		{"a person denies", func(e *policyStampEnv, id uuid.UUID) *httptest.ResponseRecorder {
-			return e.call(e.alice, http.MethodPost, "/api/v1/approvals/"+id.String()+"/deny", "")
-		}},
-		{"the admin token approves", func(e *policyStampEnv, id uuid.UUID) *httptest.ResponseRecorder {
-			return do(e.t, e.srv, http.MethodPost, "/api/v1/approvals/"+id.String()+"/approve", adminToken, "")
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			e := newPolicyStampEnv(t)
-			run := e.newPolicyRun()
-			raised := e.raise(run.ruleRowsRun, ruleRowsHost)
-			if got := e.row(raised.ID); got.PolicyGeneration != 1 {
-				t.Fatalf("raised under generation %d, want 1 (stamp assigned-unconfirmed is %v)", got.PolicyGeneration, types.StampAssignedUnconfirmed)
+func policyStampDeciders() []policyStampDecider {
+	verb := func(who, v string) policyStampDecider {
+		return policyStampDecider{name: who + " " + v, call: func(e *policyStampEnv, id uuid.UUID) *httptest.ResponseRecorder {
+			path := "/api/v1/approvals/" + id.String() + "/" + v
+			if who == "the admin token" {
+				return do(e.t, e.srv, http.MethodPost, path, adminToken, "")
 			}
-			e.revive(run)
-			e.wantReason(tc.fire(e, raised.ID), http.StatusConflict, "approval_policy_changed")
-			got := e.row(raised.ID)
-			if got.State != types.ApprovalCancelled || got.Reason != "policy_changed" || got.DecidedBy != "system" {
-				t.Fatalf("row after the refusal: state %s, reason %q, by %q; want CANCELLED, policy_changed, system", got.State, got.Reason, got.DecidedBy)
-			}
-		})
+			return e.call(e.alice, http.MethodPost, path, "")
+		}}
 	}
+	return []policyStampDecider{verb("a person", "approve"), verb("a person", "deny"), verb("the admin token", "approve"),
+		{name: "an approval rule", rule: true}}
 }
 
-// TestPG_PolicyStampStaleMCPDecideClosesTheRow is P8's MCP half: a hold raised by a server's proxy under its sandbox's
-// digest, the digest moved, then a person's deny: 409 and CANCELLED.
-func TestPG_PolicyStampStaleMCPDecideClosesTheRow(t *testing.T) {
-	e := newPolicyStampEnv(t)
+// staleRow is a PENDING egress hold that has gone stale: the run proxy's, raised under generation 1 before a confirmed
+// revive, or an MCP server's, raised under its sandbox's digest before the digest moved.
+func (e *policyStampEnv) staleRow(mcp bool) (uuid.UUID, policyStampRun) {
+	e.t.Helper()
 	run := e.newPolicyRun()
-	ctx := context.Background()
-	id := uuid.New()
-	if _, err := e.pg.CreateApproval(mcpRaiseCtx(ctx, t, e.pool, run.id, "files"), types.ApprovalRequest{ID: id, RunID: run.id, Kind: types.ApprovalEgressDomain,
-		RequestedScope: json.RawMessage(`{"host":"a.test","mcp_sandbox":"files"}`), State: types.ApprovalPending, RequestedAt: time.Now().UTC()}); err != nil {
-		t.Fatalf("raise the MCP hold: %v", err)
+	if !mcp {
+		id := e.raise(run.ruleRowsRun, ruleRowsHost).ID
+		e.revive(run)
+		return id, run
+	}
+	ctx, id := context.Background(), uuid.New()
+	if _, err := e.pg.CreateApproval(mcpRaiseCtx(ctx, e.t, e.pool, run.id, "files"), types.ApprovalRequest{ID: id, RunID: run.id, Kind: types.ApprovalEgressDomain,
+		RequestedScope: json.RawMessage(`{"host":"` + ruleRowsHost + `","mcp_sandbox":"files"}`), State: types.ApprovalPending, RequestedAt: time.Now().UTC()}); err != nil {
+		e.t.Fatalf("raise the MCP hold: %v", err)
 	}
 	if _, err := e.pool.Exec(ctx, `UPDATE run_mcp_sandboxes SET policy_digest = 'sha256:moved' WHERE run_id = $1 AND server_key = 'files'`, run.id); err != nil {
-		t.Fatal(err)
+		e.t.Fatal(err)
 	}
-	e.wantReason(e.call(e.alice, http.MethodPost, "/api/v1/approvals/"+id.String()+"/deny", ""), http.StatusConflict, "approval_policy_changed")
-	if got := e.row(id); got.State != types.ApprovalCancelled || got.Reason != "policy_changed" {
-		t.Fatalf("MCP row after the refusal: %s %q; want CANCELLED policy_changed", got.State, got.Reason)
+	return id, run
+}
+
+// fire sends d's decision on row id of run and answers the status and wire reason. A rule is written for the run's
+// repository after the row was raised, and its match is the one the matcher gives; an MCP server's hold never matches
+// a rule, so the decision entry is asked with a match shaped as the run's row, and its own re-check answers.
+func (e *policyStampEnv) fire(d policyStampDecider, id uuid.UUID, run policyStampRun) (code int, reason string, rule types.ApprovalRule) {
+	e.t.Helper()
+	if !d.rule {
+		w := d.call(e, id)
+		return w.Code, policyStampReason(e.t, w), rule
+	}
+	ctx := context.Background()
+	rule = e.putRule(run.ruleRowsRun)
+	got, err := e.pg.GetRun(ctx, run.id)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	m, ok, err := e.srv.matchApprovalRule(ctx, rule, e.row(id), got)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if !ok {
+		m = types.ApprovalPolicyMatch{RuleID: rule.ID, RuleName: rule.Name, RuleVersion: rule.Version, Matched: map[string]string{"host": ruleRowsHost, "repo": run.repo}}
+	}
+	code, reason = e.srv.policyDecide(id, &policyDecider{rule: rule, m: m})
+	return code, reason, rule
+}
+
+// auditFor is the rows of action and outcome that name approval id.
+func (e *policyStampEnv) auditFor(action, outcome string, id uuid.UUID) []types.AuditEvent {
+	var out []types.AuditEvent
+	for _, ev := range e.audits(action) {
+		if (outcome == "" || ev.Outcome == outcome) && (ev.Target == id.String() || strings.Contains(string(ev.Data), id.String())) {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+// TestPG_PolicyStampEveryDeciderIsRefusedOnAStaleRow is P1 end to end and P8's handler half: a stale run-proxy hold and
+// a stale MCP hold, each decided by a person, the admin token and an enforce-mode rule with no run claims. A decision
+// that reaches the fence answers 409 approval_policy_changed and the row ends CANCELLED as policy_changed. A rule never
+// matches an MCP server's hold, so for that row it is refused before the fence (403) and the row stays PENDING.
+func TestPG_PolicyStampEveryDeciderIsRefusedOnAStaleRow(t *testing.T) {
+	e := newPolicyStampEnv(t)
+	for _, mcp := range []bool{false, true} {
+		for _, d := range policyStampDeciders() {
+			name := d.name + ", run row"
+			if mcp {
+				name = d.name + ", MCP row"
+			}
+			t.Run(name, func(t *testing.T) {
+				e.t = t
+				id, run := e.staleRow(mcp)
+				code, reason, _ := e.fire(d, id, run)
+				got := e.row(id)
+				if d.rule && mcp {
+					if code != http.StatusForbidden || reason != reasonApprovalRuleNotApplicable || got.State != types.ApprovalPending {
+						t.Fatalf("rule on an MCP hold: %d %q, row %s; want 403 %s and PENDING", code, reason, got.State, reasonApprovalRuleNotApplicable)
+					}
+					return
+				}
+				if code != http.StatusConflict || reason != "approval_policy_changed" {
+					t.Fatalf("answered %d %q; want 409 approval_policy_changed", code, reason)
+				}
+				if got.State != types.ApprovalCancelled || got.Reason != "policy_changed" || got.DecidedBy != "system" {
+					t.Fatalf("row after the refusal: %s %q by %q; want CANCELLED, policy_changed, system", got.State, got.Reason, got.DecidedBy)
+				}
+			})
+		}
 	}
 }
 
-// TestPG_PolicyStampRefusedDecideAuditRows: a refused decision leaves exactly one approval.cancel row and one
-// approval.decide failure row, and a decision that lands leaves a success row only. The rows are the approval FSM's,
-// so this test is red until the FSM's stale-decide change is in the tree.
-func TestPG_PolicyStampRefusedDecideAuditRows(t *testing.T) {
+// TestPG_PolicyStampCurrentRuleDecides is the control: the same rule on a current row decides it, as policy:<rule id>.
+func TestPG_PolicyStampCurrentRuleDecides(t *testing.T) {
 	e := newPolicyStampEnv(t)
 	run := e.newPolicyRun()
-	stale := e.raise(run.ruleRowsRun, ruleRowsHost)
-	current := e.raise(run.ruleRowsRun, ruleRowsOther)
-	cancels, failures, successes := e.auditCount("approval.cancel", ""), e.auditCount("approval.decide", "failure"), e.auditCount("approval.decide", "success")
-	e.decide(current.ID, "approve", "") // lands: nothing has moved yet
-	if got := e.auditCount("approval.decide", "success"); got != successes+1 || e.auditCount("approval.cancel", "") != cancels {
-		t.Fatalf("a decision that lands: %d success rows (was %d), %d cancel rows (was %d); want one more success and no cancel", got, successes, e.auditCount("approval.cancel", ""), cancels)
+	id := e.raise(run.ruleRowsRun, ruleRowsHost).ID
+	code, reason, rule := e.fire(policyStampDecider{rule: true}, id, run)
+	got := e.row(id)
+	if code != http.StatusOK || got.State != types.ApprovalApproved || got.DecidedBy != "policy:"+rule.ID.String() {
+		t.Fatalf("rule on a current row: %d %q, row %s by %q; want 200 and APPROVED by the rule", code, reason, got.State, got.DecidedBy)
 	}
-	e.revive(run)
-	e.wantReason(e.call(e.alice, http.MethodPost, "/api/v1/approvals/"+stale.ID.String()+"/approve", ""), http.StatusConflict, "approval_policy_changed")
-	if got := e.auditCount("approval.cancel", ""); got != cancels+1 {
-		t.Errorf("cancel rows = %d, want %d: one for the refused row", got, cancels+1)
+}
+
+// TestPG_PolicyStampRefusalAuditEvidence: every refusal above leaves exactly one approval.cancel row and one
+// approval.decide failure row naming that approval, the failure row carrying the decider and the policy the decision met,
+// and no success row. The rows are the approval FSM's, so this test is red until its stale-decide change is in the tree.
+func TestPG_PolicyStampRefusalAuditEvidence(t *testing.T) {
+	e := newPolicyStampEnv(t)
+	for _, mcp := range []bool{false, true} {
+		for _, d := range policyStampDeciders() {
+			if d.rule && mcp {
+				continue // refused before the fence: no close and no failure row
+			}
+			name := d.name + ", run row"
+			if mcp {
+				name = d.name + ", MCP row"
+			}
+			t.Run(name, func(t *testing.T) {
+				e.t = t
+				id, run := e.staleRow(mcp)
+				_, _, rule := e.fire(d, id, run)
+				cancels, failures := e.auditFor("approval.cancel", "", id), e.auditFor("approval.decide", "failure", id)
+				if len(cancels) != 1 || len(failures) != 1 || len(e.auditFor("approval.decide", "success", id)) != 0 {
+					t.Fatalf("rows for the refused approval: %d cancel, %d decide failure; want exactly one each and no success", len(cancels), len(failures))
+				}
+				fail := failures[0]
+				if d.rule && (fail.Actor != "policy:"+rule.ID.String() || fail.ActorType != types.ActorSystem) {
+					t.Errorf("failure row by %s %q; want system policy:%s", fail.ActorType, fail.Actor, rule.ID)
+				}
+				if !d.rule && (fail.Actor == "" || strings.HasPrefix(fail.Actor, "policy:")) {
+					t.Errorf("failure row actor %q; want the person or the admin token", fail.Actor)
+				}
+				subject := `"current_policy_generation":2`
+				if mcp {
+					subject = `"current_policy_mcp_server":"files"`
+				}
+				if data := string(fail.Data); !strings.Contains(data, `"error":"approval_policy_changed"`) || !strings.Contains(data, subject) {
+					t.Errorf("failure row data %s; want the refusal and %s", data, subject)
+				}
+			})
+		}
 	}
-	if got := e.auditCount("approval.decide", "failure"); got != failures+1 {
-		t.Errorf("decide failure rows = %d, want %d: one for the refused row", got, failures+1)
+}
+
+// policyStampWorkspaceRun is a run of the service identity that references one workspace, as an `always` decision needs.
+func (e *policyStampEnv) newWorkspaceRun() (policyStampRun, uuid.UUID) {
+	e.t.Helper()
+	ctx, now := context.Background(), time.Now().UTC()
+	ws, err := e.pg.CreateWorkspace(ctx, types.Workspace{ID: uuid.New(), Name: "ws-stamp-" + uuid.NewString()[:8], OwnedBy: ruleRowsSponsor, Status: types.WorkspaceScanned,
+		Sources: []types.WorkspaceSource{{Type: types.WorkspaceSourceTypeEphemeral, Target: "/home/agent/work"}}, CreatedAt: now, UpdatedAt: now})
+	if err != nil {
+		e.t.Fatalf("seed the workspace: %v", err)
+	}
+	run := e.newPolicyRun()
+	if _, err := e.pool.Exec(ctx, `UPDATE agent_runs SET workspace_ids = $2::uuid[] WHERE id = $1`, run.id, []string{ws.ID.String()}); err != nil {
+		e.t.Fatalf("link the run to its workspace: %v", err)
+	}
+	return run, ws.ID
+}
+
+// TestPG_PolicyStampAlwaysWritesNothingOnAStaleRow: decision_scope always on a stale row answers 409 and leaves the
+// workspace's approved_egress as it was. The control, an always approval of a current row of the same run, reaches the
+// same gate and does write the host, so the unchanged list is the refusal's doing.
+func TestPG_PolicyStampAlwaysWritesNothingOnAStaleRow(t *testing.T) {
+	e := newPolicyStampEnv(t)
+	run, wsID := e.newWorkspaceRun()
+	stale := e.raise(run.ruleRowsRun, ruleRowsHost).ID
+	newRun := e.revive(run)
+	current := e.raise(newRun.ruleRowsRun, ruleRowsOther).ID
+	approved := func() []string {
+		ws, err := e.pg.GetWorkspace(context.Background(), wsID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ws.ApprovedEgress
+	}
+	const always = `{"decision_scope":"always"}`
+	e.wantReason(e.call(e.alice, http.MethodPost, "/api/v1/approvals/"+stale.String()+"/approve", always), http.StatusConflict, "approval_policy_changed")
+	if got := approved(); len(got) != 0 {
+		t.Fatalf("approved_egress after the refused always = %v, want unchanged (empty)", got)
+	}
+	e.wantReason(e.call(e.alice, http.MethodPost, "/api/v1/approvals/"+current.String()+"/approve", always), http.StatusOK, "")
+	if got := approved(); len(got) != 1 || got[0] != ruleRowsOther {
+		t.Fatalf("approved_egress after the control = %v, want [%s]", got, ruleRowsOther)
 	}
 }
 
@@ -728,30 +936,65 @@ func TestPG_PolicyStampInPlaceEditAfterReviveStaysDecidable(t *testing.T) {
 	}
 }
 
-// TestPG_PolicyStampExemptKindLandsAfterRevive: a file_download raised before a revive and decided after it lands, as
-// does a takeover request's decline. Neither kind carries a stamp.
-func TestPG_PolicyStampExemptKindLandsAfterRevive(t *testing.T) {
+// TestPG_PolicyStampFileDownloadLandsAfterRevive: a file_download raised before a revive and decided after it lands. It
+// carries no stamp.
+func TestPG_PolicyStampFileDownloadLandsAfterRevive(t *testing.T) {
 	e := newPolicyStampEnv(t)
 	run := e.newPolicyRun()
 	ctx := context.Background()
 	svc := policyStampPGService{pgApprovalService{PG: e.pg, rec: e.cfg.Audit}}
-	raise := func(kind types.ApprovalKind, scope string) uuid.UUID {
-		ap, err := svc.Request(ctx, types.ApprovalRequest{ID: uuid.New(), RunID: run.id, Kind: kind, RequestedScope: json.RawMessage(scope)})
+	ap, err := svc.Request(ctx, types.ApprovalRequest{ID: uuid.New(), RunID: run.id, Kind: types.ApprovalFileDownload, RequestedScope: json.RawMessage(`{"path":"/workspace/out.txt"}`)})
+	if err != nil {
+		t.Fatalf("raise the file_download: %v", err)
+	}
+	e.revive(run)
+	if _, err := svc.Decide(ctx, ap.ID, types.ActorHuman, types.ApprovalDecision{State: types.ApprovalApproved, DecidedBy: ruleRowsSponsor}); err != nil {
+		t.Fatalf("decide the file_download after the revive: %v", err)
+	}
+	if got := e.row(ap.ID).State; got != types.ApprovalApproved {
+		t.Fatalf("file_download state = %s, want APPROVED", got)
+	}
+}
+
+// TestPG_PolicyStampTakeoverRoutesAcrossAPolicyChange: two takeover requests on a run's own owner's run, raised before a
+// revive. The take-over route accepts the first and the decline route declines the second, each answering and storing
+// its own state: neither carries a stamp, so the changed policy refuses neither.
+func TestPG_PolicyStampTakeoverRoutesAcrossAPolicyChange(t *testing.T) {
+	e := newPolicyStampEnv(t)
+	ctx, now := context.Background(), time.Now().UTC()
+	id := uuid.New()
+	if _, err := e.pg.CreateRun(ctx, types.AgentRun{ID: id, CreatedAt: now, UpdatedAt: now, CreatedBy: takeoverOwnerSub, Agent: "claude-code", ConfinementClass: types.CC2,
+		State: types.RunRunning, SandboxRef: "sbx-1", SPIFFEID: "spiffe://wardyn.local/agent-run/" + id.String(), RunnerTarget: "docker"}); err != nil {
+		t.Fatalf("create the run: %v", err)
+	}
+	run := policyStampRun{ruleRowsRun: ruleRowsRun{id: id}}
+	run.tok, run.jti = e.mint(id)
+	svc := policyStampPGService{pgApprovalService{PG: e.pg, rec: e.cfg.Audit}}
+	raise := func() uuid.UUID {
+		ap, err := svc.Request(ctx, types.ApprovalRequest{ID: uuid.New(), RunID: id, Kind: types.ApprovalHumanTakeover, RequestedScope: json.RawMessage(`{"reason":"the sign-in sends a code to a phone"}`)})
 		if err != nil {
-			t.Fatalf("raise %s: %v", kind, err)
+			t.Fatalf("raise the takeover request: %v", err)
 		}
 		return ap.ID
 	}
-	download := raise(types.ApprovalFileDownload, `{"path":"/workspace/out.txt"}`)
-	takeover := raise(types.ApprovalHumanTakeover, `{"reason":"look at this"}`)
+	accept, decline := raise(), raise()
 	e.revive(run)
-	if _, err := svc.Decide(ctx, download, types.ActorHuman, types.ApprovalDecision{State: types.ApprovalApproved, DecidedBy: ruleRowsSponsor}); err != nil {
-		t.Fatalf("decide the file_download after the revive: %v", err)
+
+	owner := ssoSession(t, takeoverOwnerSub, "owner@corp.example", oidc.RoleUser)
+	call := func(verb string, id uuid.UUID) *httptest.ResponseRecorder {
+		return doSSO(t, e.srv, http.MethodPost, "/api/v1/approvals/"+id.String()+"/"+verb, owner, "")
 	}
-	if _, err := svc.Decide(ctx, takeover, types.ActorHuman, types.ApprovalDecision{State: types.ApprovalDenied, DecidedBy: ruleRowsSponsor, Reason: "declined"}); err != nil {
-		t.Fatalf("decline the takeover after the revive: %v", err)
+	var got types.ApprovalRequest
+	if w := call("take-over", accept); w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.State != types.ApprovalApproved || got.TakeoverHolder == "" {
+		t.Fatalf("take-over: %d %s; want 200 APPROVED with a holder", w.Code, w.Body.String())
 	}
-	if e.row(download).State != types.ApprovalApproved || e.row(takeover).State != types.ApprovalDenied {
-		t.Fatalf("states = %s, %s; want APPROVED, DENIED", e.row(download).State, e.row(takeover).State)
+	if row := e.row(accept); row.State != types.ApprovalApproved || row.TakeoverHolder != got.TakeoverHolder {
+		t.Fatalf("stored takeover: %s held by %q; want APPROVED held by %q", row.State, row.TakeoverHolder, got.TakeoverHolder)
+	}
+	if w := call("decline", decline); w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.State != types.ApprovalDenied {
+		t.Fatalf("decline: %d %s; want 200 DENIED", w.Code, w.Body.String())
+	}
+	if row := e.row(decline); row.State != types.ApprovalDenied {
+		t.Fatalf("stored decline: %s, want DENIED", row.State)
 	}
 }

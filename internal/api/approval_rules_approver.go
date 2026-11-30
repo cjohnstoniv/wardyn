@@ -243,6 +243,12 @@ func (s *Server) policyDryRunStop(w http.ResponseWriter, r *http.Request, ap typ
 		writeErrorReason(w, http.StatusConflict, reasonApprovalAlreadyDecided, "approval already decided")
 		return true
 	}
+	// A row already known to be policy-stale would meet the store's fence and be refused when the rule enforces, so
+	// it is not a would-approve. This answers the refusal's reason and closes nothing: a dry run writes no row.
+	if ap.PolicyChanged {
+		writeErrorReason(w, http.StatusConflict, reasonApprovalPolicyChanged, approvalPolicyChangedBody)
+		return true
+	}
 	s.recordAudit(r.Context(), s.auditEvent(&ap.RunID, types.ActorSystem, policyActor(d), "approval.policy.would_approve", ap.ID.String(), "success",
 		mustJSON(map[string]any{"approval_id": ap.ID, "kind": ap.Kind, "decision_scope": scope, "policy": d.m})))
 	writeJSON(w, http.StatusOK, map[string]bool{"would_approve": true})
