@@ -53,6 +53,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 - `WARDYN_SPIRE_SELECTORS` now takes only the four run-entry selectors. A hand-set value with any other k8s selector, which earlier releases accepted, refuses boot; remove the extra selectors before you upgrade.
 - Kubernetes below 1.30: an install with `k8s.runService.enabled=false` that turns on `WARDYN_MCP_OWN_SANDBOX` in `env` or `extraEnv` now renders the two Service admission policies, so the chart refuses to render. Upgrade the cluster first, or set `k8s.admissionPolicies.create=false` and apply equivalent policies yourself.
 
+- Create no `assistant` API token until every wardynd replica runs 0.11.0-rc.7 or later. A replica of an earlier release does not know the kind and accepts such a token with its owner's ordinary API permissions. For the same reason, revoke every `assistant` token before rolling any replica back to an earlier release.
+
 ### Known issues
 
 - A registered runner cannot be drained in this release. Until draining comes in 0.11.1, remove the runner from its pools before maintenance, as the Many clusters page describes.
@@ -61,6 +63,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Corrections to earlier notes
 
+- Missing from the 0.11.0-rc.7 notes: 0.11.0-rc.7 carries every fix in 0.10.6, which 0.11.0-rc.6 did not include, among them the boundary and deciders write race and `WARDYN_CLI_SIGN_IN_REQUIRE_CODE`. A database that has run 0.10.6 can upgrade to 0.11.0-rc.7 or later, but not to 0.11.0-rc.6.
+- Missing from the 0.11.0-rc.7 notes: the Walls screen opens on the organisation view; the CLI sign-in can require the code the terminal prints to be typed into the browser (`WARDYN_CLI_SIGN_IN_REQUIRE_CODE`, off by default); a forwarded output stream's refusal is passed on as a refusal; and runner start retries for up to two seconds while a containment probe holds the runner's lifecycle lock, instead of failing at once.
+- Correction to the 0.11.0-rc.7 notes on declines: declining an `approve_each` MCP call or a held kubectl write makes the current run proxy refuse identical retries. For a held host-rule request, **Deny once** lets the same proxy ask again on the next identical request, and **Deny for this run** makes it refuse identical retries. In all three cases, a replacement proxy for the same run, for example after a revive, asks again.
+- Correction to the 0.11.0-rc.7 notes: the assistant settings and the super admin's purpose switches shipped in 0.11.0-rc.1. An `assistant` token can also call `GET /api/v1/me/assistant`; every other route outside the tools answers `assistant_scope`. Not every `egress.allow` row carries the candidate list's revision and verdict: the upstream proxy's start-up row has neither.
 - Correction to the 0.11.0-rc.7 notes on high availability: they said replica clocks must agree to within 30 seconds. The limit is 10 seconds: a peer token expires 20 seconds ahead on the sender's clock, and the receiver refuses one more than 30 seconds ahead on its own.
 
 - Correction to the 0.11.0-rc.5 notes on `k8s.runService.enabled`. With it off, the runs Role still needs the `services` and `endpointslices` verbs, and the two Service admission policies are still needed, while `WARDYN_MCP_OWN_SANDBOX` is on: each MCP server in its own sandbox gets a Service and an EndpointSlice. Only with both off does an install need none of them. The chart now follows both.
