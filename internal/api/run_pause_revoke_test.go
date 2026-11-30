@@ -520,8 +520,8 @@ func TestRevokeAtPause_NilBrokerCompletes(t *testing.T) {
 
 // TestRevokeAtPause_BrokerWithoutEpochRevokeFailsClosed: a non-nil broker without the epoch revoke is a failed
 // revoke, never a skipped one. The lineage is cut and the receipt stays incomplete; Resume answers 503
-// run_pause_revoke_failed with no start and no proxy replace; and settle keeps the record owed, so the stop is not
-// confirmed and Resume refuses for that too.
+// run_pause_revoke_failed with no start and no proxy replace; and settle keeps the record owed, so Resume keeps
+// refusing with the same answer until the revoke completes.
 func TestRevokeAtPause_BrokerWithoutEpochRevokeFailsClosed(t *testing.T) {
 	f := newStopFixture(t)
 	f.srv.cfg.Broker = &fakeBroker{}
@@ -575,8 +575,8 @@ func TestRevokeAtPause_BrokerWithoutEpochRevokeFailsClosed(t *testing.T) {
 	if r, complete, _ := g.ss.epoch().PauseRevokeFor(context.Background(), g.run.ID, pauseGen(types.AgentRun{PausedAt: &at})); !r.Cut || complete {
 		t.Fatalf("settle's receipt %+v complete %v; want the lineage cut and the receipt incomplete", r, complete)
 	}
-	if w := g.post(t, "resume", ""); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), reasonRunResumeStopUnconfirmed) {
-		t.Fatalf("resume after the failed settle = %d %s; want 409 %s", w.Code, w.Body.String(), reasonRunResumeStopUnconfirmed)
+	if w := g.post(t, "resume", ""); w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), reasonRunPauseRevokeFailed) {
+		t.Fatalf("resume after the failed settle = %d %s; want 503 %s", w.Code, w.Body.String(), reasonRunPauseRevokeFailed)
 	}
 	if len(g.sr.starts()) != 0 || len(g.rr.replaced) != 0 {
 		t.Fatalf("starts %v replaced %d; want none", g.sr.starts(), len(g.rr.replaced))
