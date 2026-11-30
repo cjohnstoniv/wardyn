@@ -5,12 +5,14 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/secretmask"
+	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
 // Two absence passes can both retire one name. The second keeps the first retirement's time, so a registration
@@ -41,5 +43,28 @@ func TestListCredSecondEvictionKeepsTheFirstCutoff(t *testing.T) {
 	reg.SweepGlobals(t0.Add(time.Minute + 30*time.Second)) // the first retirement's grace has ended
 	if masked() {
 		t.Fatal("the value outlived the first retirement's grace: a later retirement moved its cutoff")
+	}
+}
+
+// Two passes can both find a retired version unmasked inside its grace. One reads it, records the read and retires
+// its mask before the other claims it; the late claim then reads nothing, so the read is one secret.read row.
+func TestListCredLateClaimAfterAnotherPassRetiredReadsNothing(t *testing.T) {
+	now := time.Now()
+	rec := &lsReadAudit{reads: map[string]int{}}
+	s := &Server{cfg: Config{MaskRegistry: secretmask.NewRegistry(), Audit: rec, Now: func() time.Time { return now }}}
+	const name = listCredSecretPrefix + "late-retired"
+	sec := &memSecrets{m: map[string][]byte{name: []byte(`{"v":1,"token":"listsrc-retired-token-rrrr-0006"}`)}}
+	retiredAt := now.Add(-time.Minute)
+	c := types.EgressListCredential{ID: uuid.New(), SecretName: name, State: types.ListCredentialRetired, RetiredAt: &retiredAt}
+	ctx := context.Background()
+	if !s.remaskListCred(ctx, sec, c) { // the first pass reads and masks it,
+		t.Fatal("the first pass did not mask the retired version")
+	}
+	s.evictListCredMask(name) // then retires its mask
+	if s.remaskListCred(ctx, sec, c) {
+		t.Fatal("the late pass reports a name another pass retired as masked")
+	}
+	if n := rec.count("success of " + name); n != 1 {
+		t.Fatalf("a late claim after another pass retired the name: %d success rows, want 1", n)
 	}
 }

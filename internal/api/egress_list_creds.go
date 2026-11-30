@@ -194,6 +194,8 @@ func (s *Server) handleStageListCredential(w http.ResponseWriter, r *http.Reques
 	// The token is masked before its first use, the verification read. A stage that ends before a version row could
 	// name it (a refused verification, a refused preparation) drops the mask at once; one whose row write failed
 	// retires it, held through the grace, since that row may still have been written.
+	// The name is new for every version: the mask pass treats a name whose mask this process retired as retired for
+	// good and never reads it again (claimRead), which is safe only while no name is reused.
 	id := uuid.New()
 	secretName := listCredSecretPrefix + id.String()
 	gen := s.serviceGrantMaskGeneration(ctx)
@@ -775,7 +777,9 @@ func (s *Server) RefreshListSources(ctx context.Context) (int, error) {
 type listCredRuntime struct {
 	mu     sync.Mutex
 	masked map[string]bool
-	// evicted is the versions whose mask this process retired, and when.
+	// evicted is the versions whose mask this process retired, and when. An entry stays for the life of the process;
+	// only a retirement that could not be repeated (registerListCredMask) drops it, and that notes the name masked
+	// under the same lock, so claimRead refuses the name throughout.
 	evicted map[string]time.Time
 	// readFailed is the versions whose last mask read failed, whose next failure is not recorded again.
 	readFailed map[string]bool
@@ -785,14 +789,17 @@ type listCredRuntime struct {
 
 // claimRead claims the mask read of name for one pass and reports whether the last one failed. claimed is false
 // while another pass holds the claim, and once the name is masked here, with masked true: a pass that saw the name
-// unmasked may reach it after another pass read and masked it. releaseRead ends a claim.
+// unmasked may reach it after another pass read and masked it. It is false too, with masked false, once this process
+// retired the name's mask: a pass that saw a retired version unmasked may reach it after another pass read it,
+// recorded the read and retired it, and a version never leaves retirement, so no later read is owed. A name is never
+// reused (each version's is new at staging), so this never refuses a new version. releaseRead ends a claim.
 func (r *listCredRuntime) claimRead(name string) (failedBefore, masked, claimed bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.masked[name] {
 		return false, true, false
 	}
-	if r.reading[name] {
+	if _, retired := r.evicted[name]; retired || r.reading[name] {
 		return false, false, false
 	}
 	if r.reading == nil {
