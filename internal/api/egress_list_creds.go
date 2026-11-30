@@ -323,6 +323,19 @@ func listCredErrClass(err error) string {
 	}
 }
 
+// listCredReadErr is a failed read of a list credential's secret as a fetch returns it: its class, never the store's
+// text, which can quote the value read, so neither an answer nor a log line carries it. The class's own sentinel
+// stays matchable (errors.Is) for a caller that answers a timeout or an unavailable store as such.
+func listCredReadErr(err error) error {
+	class := listCredErrClass(err)
+	for _, sentinel := range []error{context.DeadlineExceeded, context.Canceled, secretstore.ErrUnavailable} {
+		if errors.Is(err, sentinel) {
+			return fmt.Errorf("the list source credential could not be read (%s): %w", class, sentinel)
+		}
+	}
+	return errors.New("the list source credential could not be read (" + class + ")")
+}
+
 // retireWritingCred retires a version still writing, with its prepared row.
 func (s *Server) retireWritingCred(ctx context.Context, c types.EgressListCredential, row *types.AuditEvent) error {
 	ctx = context.WithoutCancel(ctx)
@@ -460,20 +473,49 @@ func (s *Server) listCredMasked(name string) bool {
 }
 
 // evictListCredMask retires a version's mask. Its values stay masked until the registry's own sweep drops them
-// after RunSecretGrace. A failed evict is retried by the reconcile.
+// after RunSecretGrace. A failed evict is retried by the reconcile. It holds listCreds.mu across the registry call,
+// as registerListCredMask does, so a registration and an eviction of one name never interleave.
 func (s *Server) evictListCredMask(name string) {
-	if err := s.cfg.MaskRegistry.EvictGlobal("", name, s.cfg.Now()); err != nil {
+	s.listCreds.mu.Lock()
+	defer s.listCreds.mu.Unlock()
+	now := s.cfg.Now()
+	if err := s.cfg.MaskRegistry.EvictGlobal("", name, now); err != nil {
 		slog.Warn("wardynd: could not retire a list source credential's mask", slog.Any("err", err))
 		return
 	}
-	s.listCreds.mu.Lock()
-	defer s.listCreds.mu.Unlock()
 	delete(s.listCreds.masked, name)
 	delete(s.listCreds.readFailed, name)
 	if s.listCreds.evicted == nil {
-		s.listCreds.evicted = map[string]bool{}
+		s.listCreds.evicted = map[string]time.Time{}
 	}
-	s.listCreds.evicted[name] = true
+	s.listCreds.evicted[name] = now
+}
+
+// registerListCredMask masks a version's token here and notes it masked. Only a read that saw the version live
+// registers it, so a name whose mask this process already retired was read before that retirement: its
+// registration is retired again at the eviction's own time, so it ends with that eviction's grace instead of
+// staying current for good while every later pass skips the evicted name. A failed retirement leaves the name
+// masked and not evicted, so the next pass retires it.
+func (s *Server) registerListCredMask(gen int64, name, token string) error {
+	s.listCreds.mu.Lock()
+	defer s.listCreds.mu.Unlock()
+	if err := s.cfg.MaskRegistry.AddGlobal(gen, "", name, s.cfg.Now(), listCredMaskValues(token)...); err != nil {
+		return err
+	}
+	if s.listCreds.masked == nil {
+		s.listCreds.masked = map[string]bool{}
+	}
+	at, evicted := s.listCreds.evicted[name]
+	if !evicted {
+		s.listCreds.masked[name] = true
+		return nil
+	}
+	if err := s.cfg.MaskRegistry.EvictGlobal("", name, at); err != nil {
+		slog.Warn("wardynd: could not retire a list source credential's mask", slog.Any("err", err))
+		delete(s.listCreds.evicted, name)
+		s.listCreds.masked[name] = true
+	}
+	return nil
 }
 
 // reconcileListSourceCredentials is the version sweep and the mask reconcile. Its membership is the version table.
@@ -557,7 +599,8 @@ func (s *Server) listCredPass(ctx context.Context, sweep bool) error {
 func (r *listCredRuntime) evictedName(name string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.evicted[name]
+	_, ok := r.evicted[name]
+	return ok
 }
 
 // sweepRetireCred retires one version as the system actor, with its row prepared before the transaction. retired is
@@ -596,13 +639,20 @@ func (s *Server) remaskListCred(ctx context.Context, sec secretstore.Store, c ty
 	// that holds no token among them) once on each replica, so a store that stays down is not recorded by every
 	// replica at every pass. Reads a caller asks for (a source write's or an approval's fetch) are recorded each time.
 	failedBefore := s.listCreds.readFailedBefore(c.SecretName)
-	rctx := secretstore.WithPurpose(ctx, secretstore.PurposeEgressListMask)
-	var row *secretstore.Row
+	var (
+		raw []byte
+		err error
+		row *secretstore.Row
+	)
 	if failedBefore {
-		rctx, row = secretstore.SiteAudited(ctx)
-		*row = secretstore.Row{Name: c.SecretName} // the version's name even when the store fails before it notes the row
+		// Each read's context is marked once, where it is made, so the read-audit guard sees each mark.
+		sctx, sited := secretstore.SiteAudited(ctx)
+		*sited = secretstore.Row{Name: c.SecretName} // the version's name even when the store fails before it notes the row
+		row = sited
+		raw, err = sec.Get(sctx, c.SecretName)
+	} else {
+		raw, err = sec.Get(secretstore.WithPurpose(ctx, secretstore.PurposeEgressListMask), c.SecretName)
 	}
-	raw, err := sec.Get(rctx, c.SecretName)
 	if errors.Is(err, secretstore.ErrNotFound) {
 		return false
 	}
@@ -618,11 +668,10 @@ func (s *Server) remaskListCred(ctx context.Context, sec secretstore.Store, c ty
 		slog.WarnContext(ctx, "api: a list source credential could not be read to mask it; retried next sweep", slog.String("class", listCredErrClass(err)))
 		return false
 	}
-	if err := s.cfg.MaskRegistry.AddGlobal(gen, "", c.SecretName, s.cfg.Now(), listCredMaskValues(blob.Token)...); err != nil {
+	if err := s.registerListCredMask(gen, c.SecretName, blob.Token); err != nil {
 		slog.WarnContext(ctx, "api: a list source credential could not be masked; retried next sweep", slog.String("class", listCredErrClass(err)))
 		return false
 	}
-	s.noteListCredMasked(c.SecretName)
 	return true
 }
 
@@ -689,9 +738,10 @@ func (s *Server) RefreshListSources(ctx context.Context) (int, error) {
 
 // listCredRuntime is this process's note of the version secrets it has masked and retired.
 type listCredRuntime struct {
-	mu      sync.Mutex
-	masked  map[string]bool
-	evicted map[string]bool
+	mu     sync.Mutex
+	masked map[string]bool
+	// evicted is the versions whose mask this process retired, and when.
+	evicted map[string]time.Time
 	// readFailed is the versions whose last mask read failed, whose next failure is not recorded again.
 	readFailed map[string]bool
 }

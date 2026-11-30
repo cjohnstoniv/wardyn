@@ -13,7 +13,9 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -408,5 +410,128 @@ func TestListSourceCredSweepRetireRechecksPendingChanges(t *testing.T) {
 	}
 	if got := e.cred(held).State; got != types.ListCredentialStaged {
 		t.Fatalf("a version a pending change names, missed by the sweep's read, is %q after the sweep; want staged", got)
+	}
+}
+
+// A source write's fetch and a scheduled refresh whose read of the token fails answer and log the failure's class,
+// never the store's text, which here carries the token.
+func TestListSourceCredFetchReadErrorNotEchoed(t *testing.T) {
+	var logs lockedBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	e := newLSADOEnv(t, false)
+	a := e.stage(e.alice, lsTokenA)
+	src := e.putSource(a, lsUnit(e.unit.ID))
+	srv := e.otherServer(func(c *Config) { c.Secrets = secretstore.Audited(lsEchoReadSecrets{memSecrets: e.mem}, e.reads) })
+	w := doSSO(t, srv, http.MethodPut, lsPath, e.alice, lsADOBody(a, lsUnit(e.unit.ID)))
+	if w.Code == http.StatusOK {
+		t.Fatalf("a source write whose token cannot be read = 200 %s", w.Body)
+	}
+	if strings.Contains(w.Body.String(), lsTokenA) {
+		t.Errorf("the answer carries the token: %s", w.Body)
+	}
+	// The scheduled refresh's error is what the daemon's refresher logs each tick.
+	ctx := context.Background()
+	if _, err := e.pool.Exec(ctx, `UPDATE egress_list_sources SET last_attempt_at = now() - interval '48 hours' WHERE name = $1`, src.Name); err != nil {
+		t.Fatal(err)
+	}
+	_, err := srv.RefreshListSources(ctx)
+	if err == nil {
+		t.Fatal("a refresh whose token cannot be read returned no error")
+	}
+	slog.WarnContext(ctx, "wardynd: list source refresh pass error", slog.Any("err", err))
+	if strings.Contains(err.Error(), lsTokenA) {
+		t.Errorf("the refresh's error carries the token: %v", err)
+	}
+	if !errors.Is(err, secretstore.ErrUnavailable) {
+		t.Errorf("the refresh's error lost its class: %v", err)
+	}
+	out := logs.String()
+	if !strings.Contains(out, "list source refresh pass error") || !strings.Contains(out, "(unavailable)") {
+		t.Errorf("the refresh's error is not logged with its class:\n%s", out)
+	}
+	if strings.Contains(out, lsTokenA) {
+		t.Errorf("a log line carries the token:\n%s", out)
+	}
+}
+
+// lsGateGetSecrets holds the first Get of one name until release closes, after closing entered.
+type lsGateGetSecrets struct {
+	*memSecrets
+	gate *lsGetGate
+}
+
+type lsGetGate struct {
+	name             string
+	taken            atomic.Bool
+	entered, release chan struct{}
+}
+
+func (s lsGateGetSecrets) For(owner string) secretstore.Store {
+	return lsGateGetSecrets{memSecrets: s.memSecrets.For(owner).(*memSecrets), gate: s.gate}
+}
+
+func (s lsGateGetSecrets) Get(ctx context.Context, name string) ([]byte, error) {
+	if name == s.gate.name && s.gate.taken.CompareAndSwap(false, true) {
+		close(s.gate.entered)
+		<-s.gate.release
+	}
+	return s.memSecrets.Get(ctx, name)
+}
+
+// A fetch that read a version while it was live registers its mask only after a mask pass here retired that
+// version and retired its mask. The late registration ends with that retirement's grace; it does not stay current
+// while every later pass skips the name as already retired.
+func TestListSourceCredLateFetchMaskEndsWithTheEviction(t *testing.T) {
+	e := newLSADOEnv(t, false)
+	ctx := context.Background()
+	a := e.stage(e.alice, lsTokenA)
+	src := e.putSource(a, lsUnit(e.unit.ID))
+	name := listCredSecretPrefix + a.String()
+	gate := &lsGetGate{name: name, entered: make(chan struct{}), release: make(chan struct{})}
+	reg := secretmask.NewRegistry()
+	other := e.otherServer(func(c *Config) {
+		c.MaskRegistry = reg
+		c.Secrets = secretstore.Audited(lsGateGetSecrets{memSecrets: e.mem, gate: gate}, e.reads)
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = other.refreshListSource(ctx, src) // its outcome is not under test; only the mask it leaves
+	}()
+	<-gate.entered
+	if w := e.activate(e.stage(e.alice, lsTokenB)); w.Code != http.StatusOK {
+		close(gate.release)
+		<-done
+		t.Fatalf("activate = %d %s", w.Code, w.Body)
+	}
+	if err := other.MaskListSourceCredentials(ctx); err != nil {
+		close(gate.release)
+		<-done
+		t.Fatal(err)
+	}
+	if !other.listCreds.evictedName(name) {
+		close(gate.release)
+		<-done
+		t.Fatal("the pass did not retire the retired version's mask")
+	}
+	close(gate.release)
+	<-done
+	masked := func(v string) bool {
+		return !strings.Contains(string(reg.JSONVariantMasker(uuid.Nil).Mask([]byte("x "+v+" y"))), v)
+	}
+	if !masked(lsTokenA) {
+		t.Fatal("the retired token is not masked inside its grace")
+	}
+	if err := other.MaskListSourceCredentials(ctx); err != nil {
+		t.Fatal(err)
+	}
+	reg.SweepGlobals(other.cfg.Now().Add(time.Hour))
+	if masked(lsTokenA) {
+		t.Fatal("the late fetch's registration outlived the eviction: the retired token is still masked past its grace")
+	}
+	if !masked(lsTokenB) {
+		t.Fatal("the active token is not masked")
 	}
 }

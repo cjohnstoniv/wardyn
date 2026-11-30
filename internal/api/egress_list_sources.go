@@ -590,7 +590,11 @@ func (s *Server) holdListSource(w http.ResponseWriter, r *http.Request, name str
 	if exists {
 		def := listDefinition(cur)
 		def.CredentialID = nil // the base hash leaves the version out (listDefinitionHash)
-		before, base = def, def
+		base = def
+		// The before-image is stored with the change and shown to whoever reads it, so it carries the location as a
+		// read shows it: a URL stored before writes refused credentials keeps them only in the hash above.
+		def.URL, def.Repo = redactedListURL(def.URL), redactedListURL(def.Repo)
+		before = def
 	}
 	op := "delete"
 	if body != nil {

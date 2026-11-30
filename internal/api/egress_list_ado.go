@@ -237,7 +237,7 @@ func (s *Server) fetchADOBody(ctx context.Context, name string, b listSourceBody
 		if errors.Is(err, secretstore.ErrNotFound) {
 			return nil, fence, &egresslist.Error{Class: egresslist.ClassCredentialMissing}
 		}
-		return nil, fence, err
+		return nil, fence, listCredReadErr(err)
 	}
 	var blob listCredBlob
 	if json.Unmarshal(raw, &blob) != nil || blob.Token == "" {
@@ -245,10 +245,9 @@ func (s *Server) fetchADOBody(ctx context.Context, name string, b listSourceBody
 	}
 	if !s.listCredMasked(c.SecretName) {
 		// A version staged on another replica is masked here before this replica holds its value in a request.
-		if err := s.cfg.MaskRegistry.AddGlobal(s.serviceGrantMaskGeneration(ctx), "", c.SecretName, s.cfg.Now(), listCredMaskValues(blob.Token)...); err != nil {
+		if err := s.registerListCredMask(s.serviceGrantMaskGeneration(ctx), c.SecretName, blob.Token); err != nil {
 			return nil, fence, err
 		}
-		s.noteListCredMasked(c.SecretName)
 	}
 	body, err := s.adoListRead(ctx, fp, b.Ref, b.Path, blob.Token)
 	return body, fence, err

@@ -477,3 +477,30 @@ func TestListSourceSealedOnOneConnection(t *testing.T) {
 		})
 	}
 }
+
+// A held update of a source stored before writes refused credentials in its URL stores and returns a before-image
+// with neither the URL's user name and password nor its query, as a read of the source shows it.
+func TestListSourceHeldUpdateBeforeImageRedactsStoredURL(t *testing.T) {
+	e := newLSEnv(t, false)
+	if w := e.call(e.alice, http.MethodPut, lsPath, lsBody("allowed_domains", lsUnit(e.unit.ID))); w.Code != http.StatusOK {
+		t.Fatalf("put = %d %s", w.Code, w.Body)
+	}
+	const legacy = "https://u:p-secret@lists.example.com/x?y=q-secret"
+	if _, err := e.pool.Exec(context.Background(), `UPDATE egress_list_sources SET url = $1 WHERE name = 'corp-allow'`, legacy); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envGovernanceSecondHuman, "true")
+	ch := e.pending(e.call(e.alice, http.MethodPut, lsPath, lsBody("allowed_domains", lsUnit(e.unit.ID))))
+	var stored []byte
+	if err := e.pool.QueryRow(context.Background(), `SELECT diff FROM governance_changes WHERE id = $1`, ch.ID).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	for what, diff := range map[string]string{"returned": string(ch.Diff), "stored": string(stored)} {
+		if strings.Contains(diff, "p-secret") || strings.Contains(diff, "q-secret") || strings.Contains(diff, "u:p") {
+			t.Errorf("the %s change carries the stored URL's credentials or query: %s", what, diff)
+		}
+		if !strings.Contains(diff, "https://lists.example.com/x") {
+			t.Errorf("the %s change's before-image does not show the redacted location: %s", what, diff)
+		}
+	}
+}
