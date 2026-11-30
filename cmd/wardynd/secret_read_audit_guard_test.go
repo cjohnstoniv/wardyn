@@ -3,13 +3,16 @@
 
 package main
 
-// Every stored-secret read is audited exactly once (credential-storage design,
-// fail-closed rule 23): either the secretstore.Audited decorator records it,
-// with the purpose its caller put in the context (secretstore.WithPurpose), or
-// the call site records its own richer secret.read and marks the context
-// secretstore.SiteAudited so the decorator stays silent. A Get with neither
-// mark would be recorded with no purpose; a SiteAudited mark on a site that
-// records nothing would be a read with no record at all.
+// Every stored-secret read writes one secret.read row (credential-storage design,
+// fail-closed rule 23), except the background list-credential mask pass: that
+// pass records the first failed read of a run of failures on each replica, then
+// the next success, and its repeated failures in between are not recorded.
+// Either the secretstore.Audited decorator records a read, with the purpose its
+// caller put in the context (secretstore.WithPurpose), or the call site records
+// its own richer secret.read and marks the context secretstore.SiteAudited so
+// the decorator stays silent. A Get with neither mark would be recorded with no
+// purpose; a SiteAudited mark on a site that records nothing would be a read
+// with no record at all, which only the mask pass's repeated failures are.
 //
 // This guard makes that mechanical, with the type checker rather than by name:
 // it finds every call of Get on a secret store (any value whose type implements
