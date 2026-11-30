@@ -114,6 +114,11 @@ func (s *Server) prepareListApproval(w http.ResponseWriter, r *http.Request, hea
 		}
 		body.CredentialID = &c.ID
 	}
+	// A binding the plan would refuse (checkListBindings) is refused here, with the plan's answer, so it fetches nothing.
+	if err := checkListBindings(st, held.Name, body); err != nil {
+		s.answerFailedDecision(w, r, head, true, bypass, actorType, principal, err)
+		return nil, false
+	}
 	run.change.Body = &body
 	if run.list, run.fence, err = s.fetchList(r.Context(), held.Name, body); err != nil {
 		var fe *egresslist.Error
