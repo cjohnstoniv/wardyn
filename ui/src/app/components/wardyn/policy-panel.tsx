@@ -269,6 +269,8 @@ export interface PolicyPanelProps {
   /** Fields a list source keeps, each with the list's name: Save discards an edit to them, so Insert is held and
    *  a template leaves them out. */
   keptFields?: Readonly<Record<string, string>>;
+  /** The spec Save will send for the one typed: the preview and the grade read it, so they never describe a list Save will discard. */
+  asSaved?: (spec: RunPolicySpec) => RunPolicySpec;
   /** Each of the person's Azure DevOps organisations' ceilings, when there are several (#2146): a capability only
    *  some allow stays open and is hinted with the ones that refuse it. */
   adoOrgCeilings?: readonly OrgCeiling[];
@@ -308,6 +310,7 @@ export function PolicyPanel({
   adoCeiling,
   ceiling,
   keptFields,
+  asSaved,
   adoOrgCeilings,
   modelProviders,
   serverError,
@@ -321,7 +324,8 @@ export function PolicyPanel({
   const parsed = React.useMemo(() => parseSpec(value, fmt), [value, fmt]);
   // A structured edit the parser refused: said beside the controls, source untouched.
   const [refused, setRefused] = React.useState<PolicySourceError | null>(null);
-  const egress = parsed.ok ? egressSummary(parsed.spec) : null;
+  const saved = parsed.ok ? (asSaved ? asSaved(parsed.spec) : parsed.spec) : null;
+  const egress = saved ? egressSummary(saved) : null;
   const mode: PolicyMode = policyMode?.mode ?? "custom";
   const specId = `policy-spec-${instance}`;
   const fields = (Object.keys(FIELD_HELP) as (keyof RunPolicySpec)[]).filter(
@@ -439,12 +443,12 @@ export function PolicyPanel({
               {parsed.ok && <RecordingSection spec={parsed.spec} onSpecChange={onSpecChange} ceiling={ceiling} />}
               {parsed.ok && <DataOutSection spec={parsed.spec} onSpecChange={onSpecChange} ceiling={ceiling} />}
 
-              {/* The safety meter grades the DOCUMENT as typed (debounced, advisory),
+              {/* The safety meter grades the DOCUMENT as Save will send it (debounced, advisory),
                   distinct from the run instance's Preflight of the RESOLVED run — so
                   on the run instance the meter's title says the difference. A parse
                   failure passes null, which dims it. */}
               <SafetyMeter
-                spec={parsed.ok ? parsed.spec : null}
+                spec={saved}
                 interactive={interactive}
                 note={instance === "run" ? "Preflight grades the resolved run" : undefined}
               />
