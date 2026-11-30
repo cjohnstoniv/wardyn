@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"io"
 	"maps"
 	"slices"
@@ -227,6 +228,70 @@ func TestStartAfterReadback_ExtraContainersNeverCreated(t *testing.T) {
 		t.Errorf("a proxy start was recorded (%s): the refusal must come first", p.State)
 	}
 	d.wantCreateFailure(t, "extra_containers_before_readback")
+}
+
+// On: a run whose spec asks for the hold, on a placement that can keep extras and the held agent pod, is not
+// refused, and nothing is failed or recorded.
+func TestStartAfterReadback_ExtraContainersHeldNotRefused(t *testing.T) {
+	d, _ := newHeldSeedGate(t, 0)
+	d.srv.cfg.Runner = holdingRunner{d.rn.fakeRunner}
+	spec := runner.SandboxSpec{GateAgent: true, Containers: []runner.ExtraContainer{{Name: "kernel", Image: kernelImage}}}
+	called := false
+	if d.srv.startAfterReadbackRefused(context.Background(), d.run, spec, func() { called = true }) {
+		t.Fatal("a run whose sandbox can hold its extras was refused")
+	}
+	if called {
+		t.Error("done was called")
+	}
+	if ev := findAudit(d.audit.snapshot(), d.run.ID, "run.create", "failure"); ev != nil {
+		t.Errorf("unexpected run.create failure row: %v", ev)
+	}
+}
+
+// With extras under the hold, each way the placement cannot keep it refuses before any create; every condition
+// holding passes, and with the hold off nothing changes.
+func TestStartAfterReadback_ExtraContainersHoldConditions(t *testing.T) {
+	extras := []runner.ExtraContainer{{Name: "kernel", Image: kernelImage}}
+	for _, tc := range []struct {
+		name   string
+		on     bool
+		gate   bool
+		runner func(*fakeRunner) runner.Runner
+		refuse bool
+	}{
+		{name: "all hold", on: true, gate: true, runner: func(f *fakeRunner) runner.Runner { return holdingRunner{f} }},
+		{name: "no GateAgent", on: true, runner: func(f *fakeRunner) runner.Runner { return holdingRunner{f} }, refuse: true},
+		{name: "capabilities unreadable", on: true, gate: true, refuse: true,
+			runner: func(*fakeRunner) runner.Runner { return &fakeRunner{capsErr: errors.New("caps down")} }},
+		{name: "no extras support", on: true, gate: true, runner: func(f *fakeRunner) runner.Runner { return f }, refuse: true},
+		{name: "no gated start", on: true, gate: true, runner: func(f *fakeRunner) runner.Runner { return extrasRunner{f} }, refuse: true},
+		{name: "readback off, no GateAgent", runner: func(f *fakeRunner) runner.Runner { return extrasRunner{f} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, _ := newHeldSeedGate(t, 0)
+			d.srv.cfg.StartAfterReadback = tc.on
+			d.srv.cfg.Runner = tc.runner(d.rn.fakeRunner)
+			spec := runner.SandboxSpec{GateAgent: tc.gate, Containers: extras}
+			called := false
+			if got := d.srv.startAfterReadbackRefused(context.Background(), d.run, spec, func() { called = true }); got != tc.refuse {
+				t.Fatalf("refused = %v, want %v", got, tc.refuse)
+			}
+			d.rn.fakeRunner.mu.Lock()
+			creates := d.rn.fakeRunner.createCalls
+			d.rn.fakeRunner.mu.Unlock()
+			if creates != 0 {
+				t.Errorf("creates = %d, want 0", creates)
+			}
+			if called != tc.refuse {
+				t.Errorf("done called = %v, want %v", called, tc.refuse)
+			}
+			if tc.refuse {
+				d.wantCreateFailure(t, "extra_containers_before_readback")
+			} else if ev := findAudit(d.audit.snapshot(), d.run.ID, "run.create", "failure"); ev != nil {
+				t.Errorf("unexpected run.create failure row: %v", ev)
+			}
+		})
+	}
 }
 
 // Off: the same run is created with its extra container.

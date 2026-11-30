@@ -29,9 +29,10 @@ import (
 // --idle's workspace prep for an interactive run). An interactive run's boot seed starts the agent from
 // that process, so with the hold on an interactive container run's task is held in the sandbox until the
 // release after the readback (run_held_seed.go), and an interactive VM run with a task is refused. A run with
-// extra containers is refused too, at create (stepContainersReadback) and again here before any create: an
+// extra containers is held the same way where the placement can hold its agent pod (Capabilities.GatedStart): an
 // extra's command or its image's entrypoint starts with the pod, with the work folder and the run's drives
-// mounted, and nothing holds it until the readback.
+// mounted. Where it cannot, the run is refused at create (containersPlacementRefusal) and again here before any
+// create.
 
 // startReadbackPoll is how often a held dispatch reads its start, and startReadbackWait bounds the hold
 // past the start's own deadline. Variables so a test can shorten them.
@@ -46,12 +47,13 @@ const envInteractiveSeed = "WARDYN_INTERACTIVE_SEED"
 // startAfterReadbackSeedHint fails an interactive VM run whose task would start its agent as the machine boots.
 const startAfterReadbackSeedHint = "This deployment starts an agent only after the run's proxy confirms its policy (WARDYN_START_AFTER_READBACK=on), and an interactive VM run's task starts its agent as the machine boots, before that. Start the interactive run without a task, or ask an admin to turn the setting off"
 
-// startAfterReadbackExtrasHint fails a run with extra containers that reaches dispatch while the hold is on: one
-// created before the setting was turned on, or queued since.
-const startAfterReadbackExtrasHint = "This deployment starts an agent only after the run's proxy confirms its policy (WARDYN_START_AFTER_READBACK=on), and a run's extra containers start with its sandbox, before that. Start the run without extra containers, or ask an admin to turn the setting off"
+// startAfterReadbackExtrasHint fails a run with extra containers that reaches dispatch while the hold is on and
+// whose sandbox cannot hold them until the readback: one created before the setting was turned on, or queued since.
+const startAfterReadbackExtrasHint = "This deployment starts an agent only after the run's proxy confirms its policy (WARDYN_START_AFTER_READBACK=on), and this run's sandbox cannot hold its extra containers until then " +
+	"(it needs the agent pod held, a Kubernetes 1.30 or later cluster with pods: patch for wardynd, and a runner from this release or later). Start the run without extra containers, or ask an admin to turn the setting off"
 
-// startAfterReadbackRefused runs before any create while the hold is on. A run with extra containers is failed:
-// nothing holds their commands until the readback. A container run's boot seed is moved to envHeldSeed, which a
+// startAfterReadbackRefused runs before any create while the hold is on. A run with extra containers its sandbox cannot hold is failed:
+// its sandbox cannot hold their commands until the readback. A container run's boot seed is moved to envHeldSeed, which a
 // current agent image holds until releaseHeldSeed (run_held_seed.go). spec.Env is the map dispatchRun's own spec
 // holds, so the move is seen there too. A VM run whose sandbox would start its agent at boot is failed: true is a
 // run already failed, and done is called first, as on every create failure.
@@ -59,7 +61,7 @@ func (s *Server) startAfterReadbackRefused(ctx context.Context, run types.AgentR
 	if !s.cfg.StartAfterReadback {
 		return false
 	}
-	if len(spec.Containers) > 0 {
+	if len(spec.Containers) > 0 && !s.gatedStartReady(ctx, run, spec) {
 		s.refuseBeforeReadback(ctx, run, done, startAfterReadbackExtrasHint, "extra_containers_before_readback")
 		return true
 	}
@@ -73,6 +75,16 @@ func (s *Server) startAfterReadbackRefused(ctx context.Context, run types.AgentR
 	}
 	s.refuseBeforeReadback(ctx, run, done, startAfterReadbackSeedHint, "boot_seed_before_readback")
 	return true
+}
+
+// gatedStartReady reports whether run's sandbox will hold its agent pod until the readback: the spec asks
+// for the hold, and the run's placement can keep it (extras and a gated start alike).
+func (s *Server) gatedStartReady(ctx context.Context, run types.AgentRun, spec runner.SandboxSpec) bool {
+	if !spec.GateAgent {
+		return false
+	}
+	caps, err := s.runCapabilities(ctx, run)
+	return err == nil && caps.ExtraContainers && caps.GatedStart
 }
 
 // refuseBeforeReadback fails a run that would start something before its readback, with no sandbox created.

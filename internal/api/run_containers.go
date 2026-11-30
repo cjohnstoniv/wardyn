@@ -186,8 +186,9 @@ func (s *Server) stepContainersPlacement(f *runFold, _ *foldRecorder) bool {
 }
 
 // containersPlacementRefusal is placement_capability, field containers, when wardynd's own substrate, or any
-// runner the run could land on, does not offer Capabilities.ExtraContainers. It reads the placement as
-// placementCapabilityRefusalFor does. A request with none passes.
+// runner the run could land on, does not offer Capabilities.ExtraContainers. Where the deployment starts an agent
+// only after the readback, it is request_field_unavailable when the placement offers no Capabilities.GatedStart.
+// It reads the placement as placementCapabilityRefusalFor does. A request with none passes.
 func (s *Server) containersPlacementRefusal(ctx context.Context, req createRunRequest, place runPlacement) *runRefusal {
 	if len(req.Containers) == 0 {
 		return nil
@@ -214,6 +215,10 @@ func (s *Server) containersPlacementRefusal(ctx context.Context, req createRunRe
 		case !pc.ExtraContainers:
 			return placementRunRefusal(&placement.Refusal{Reason: placement.ReasonPlacementCapability, Field: "containers"},
 				fmt.Sprintf(extraContainersUnsupportedMsg, pc.Driver))
+		case s.cfg.StartAfterReadback && !pc.GatedStart:
+			ref := runError(http.StatusUnprocessableEntity, reasonRequestFieldUnavailable, fmt.Sprintf(extraContainersBeforeReadbackMsg, pc.Driver))
+			ref.body.Field = "containers"
+			return ref
 		}
 	}
 	return nil
@@ -241,20 +246,9 @@ func (s *Server) stepContainersRecording(f *runFold, _ *foldRecorder) bool {
 	return !ref.write(s, f.w, f.r)
 }
 
-// extraContainersBeforeReadbackMsg is the request_field_unavailable sentence for extras while the hold is on.
-const extraContainersBeforeReadbackMsg = "Extra containers are not available while this deployment starts an agent only after the run's proxy confirms its policy (WARDYN_START_AFTER_READBACK=on): an extra container starts with the sandbox, before that. Start the run without extra containers, or ask an admin to turn the setting off."
-
-// stepContainersReadback refuses extras while WARDYN_START_AFTER_READBACK is on (run_start_after_readback.go): an
-// extra's command, or its image's own entrypoint, starts with the pod, with the work folder and the run's drives
-// mounted, and nothing holds it until the proxy confirms the run's policy. Dispatch refuses them again.
-func (s *Server) stepContainersReadback(f *runFold, _ *foldRecorder) bool {
-	if !s.cfg.StartAfterReadback || len(f.req.Containers) == 0 {
-		return true
-	}
-	ref := runError(http.StatusUnprocessableEntity, reasonRequestFieldUnavailable, extraContainersBeforeReadbackMsg)
-	ref.body.Field = "containers"
-	return !ref.write(s, f.w, f.r)
-}
+// extraContainersBeforeReadbackMsg is the request_field_unavailable sentence for a placement that cannot hold extras until the readback.
+const extraContainersBeforeReadbackMsg = "Extra containers are not available on this run's sandbox (%s) while this deployment starts an agent only after the run's proxy confirms its policy (WARDYN_START_AFTER_READBACK=on): it cannot hold them until then. " +
+	"Holding them needs Kubernetes 1.30 or later, pods: patch for wardynd in the runs namespace, the standard pod backend rather than agent-sandbox, and a runner from this release or later."
 
 // stampRunContainers writes the extras on a run.create datum, and marks the row image_admission_exempt when an
 // operator's or the break-glass admin's run carries any, as markImageAdmissionExempt marks a member image: each
