@@ -90,6 +90,16 @@ got="$(keep "$tmp/pseudo.err" <<<"k8s.io/utils,Unknown,Apache-2.0")"
 err_for k8s.io/utils v0.0.0-20260101000000-aaaaaaaaaaaa > "$tmp/pseudo2.err"
 got="$(keep "$tmp/pseudo2.err" <<<"k8s.io/utils,Unknown,Apache-2.0")"
 [ "$got" = "k8s.io/utils,Unknown,Apache-2.0" ] || { echo "FAIL: a URL was kept for another pseudo-version commit; got: $got"; exit 1; }
+err_for k8s.io/utils v0.4.1-0.20251102033043-be93311217bd > "$tmp/pseudo3.err"
+got="$(keep "$tmp/pseudo3.err" <<<"k8s.io/utils,Unknown,Apache-2.0")"
+[ "$got" = "k8s.io/utils,https://github.com/kubernetes/utils/blob/be93311217bd/LICENSE,Apache-2.0" ] || { echo "FAIL: a dotted pseudo-version's committed URL was not kept; got: $got"; exit 1; }
+err_for k8s.io/utils v0.1.0-rc-be93311217bd > "$tmp/pseudo4.err"
+got="$(keep "$tmp/pseudo4.err" <<<"k8s.io/utils,Unknown,Apache-2.0")"
+[ "$got" = "k8s.io/utils,Unknown,Apache-2.0" ] || { echo "FAIL: a release tag ending in a commit-shaped part was taken for a pseudo-version; got: $got"; exit 1; }
+printf '| `k8s.io/vend` | MIT | https://github.com/x/vend/blob/aaaaaaaaaaaa/vendor/be93311217bd/LICENSE |\n' >> "$tmp/committed.md"
+err_for k8s.io/vend v0.0.0-20251102033043-be93311217bd > "$tmp/pseudo5.err"
+got="$(keep "$tmp/pseudo5.err" <<<"k8s.io/vend,Unknown,MIT")"
+[ "$got" = "k8s.io/vend,Unknown,MIT" ] || { echo "FAIL: a pseudo-version commit matched a path folder, not the URL revision; got: $got"; exit 1; }
 # The darwin dedupe keys an Unknown URL by module: a darwin-only module survives next to a first-pass Unknown.
 mkdir "$tmp/d1"
 printf '%s\n' "gopkg.in/inf.v0,Unknown,BSD-3-Clause" > "$tmp/d1/go.csv"

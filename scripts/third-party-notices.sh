@@ -46,6 +46,9 @@ notices_keep_url() {
   awk -F, -v OFS=, -v committed="$1" -v errf="$2" '
     BEGIN {
       pfx = "Error discovering license URL: getting file URL in library "
+      pseudo = "[-.]"; for (i = 0; i < 14; i++) pseudo = pseudo "[0-9]"
+      pseudo = pseudo "-"; for (i = 0; i < 12; i++) pseudo = pseudo "[0-9a-f]"
+      pseudo = pseudo "$"
       while ((getline line < errf) > 0) if (index(line, pfx)) errs[++ne] = line
       while ((getline line < committed) > 0) {
         n = split(line, f, "|")
@@ -60,9 +63,11 @@ notices_keep_url() {
         # Keep the URL only for the version that failed: a bumped module must still show as drift.
         v = ""
         if (match(errs[i], /ModuleInfo\(ctx, "[^"]*", "[^"]*"\)/)) { split(substr(errs[i], RSTART, RLENGTH), q, "\""); v = q[4] }
-        # A pseudo-version (v0.0.0-<date>-<12-hex commit>) appears in the URL as its commit only.
-        np = split(v, vp, "-"); if (np >= 3 && length(vp[np]) == 12 && vp[np] ~ /^[0-9a-f]+$/) v = vp[np]
-        if (v == "" || !index(url[$1], "/" v "/")) continue
+        # A pseudo-version (its base, then "-" or ".", a 14-digit time, "-" and a 12-hex commit) appears in a
+        # GitHub URL only as that commit, in the revision place after /blob/; any other version as itself.
+        need = "/" v "/"
+        if (v ~ pseudo) need = "/blob/" substr(v, length(v) - 11) "/"
+        if (v == "" || !index(url[$1], need)) continue
         print "WARNING: notices: could not check the licence URL of " $1 " (go-licenses could not reach it); keeping the committed URL." > "/dev/stderr"
         $2 = url[$1]
         break
