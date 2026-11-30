@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -154,9 +155,17 @@ func TestPG_ListCredentialProposalAndRetireOverlap(t *testing.T) {
 		}
 	}
 
+	// The held transactions below sit on a pool of their own: this goroutine then polls through pool
+	// (WARDYN_TEST_POOL_GUARD).
+	holdPool, err := pgxpool.New(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holdPool.Close()
+
 	// The retirement is uncommitted when the proposal runs.
 	gone := cred(types.ListCredentialStaged)
-	rtx, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	rtx, err := holdPool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +205,7 @@ func TestPG_ListCredentialProposalAndRetireOverlap(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE governance_changes SET state = 'expired', decided_at = now() WHERE id = $1`, heldChange.ID); err != nil {
 		t.Fatal(err)
 	}
-	ptx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	ptx, err := holdPool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		t.Fatal(err)
 	}
