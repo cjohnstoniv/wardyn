@@ -732,3 +732,44 @@ func TestHeldTeardown_RunnerDriftKeepsEntryAndPolicies(t *testing.T) {
 		t.Error("the entry was removed, or not marked ending, by a teardown that failed")
 	}
 }
+
+// TestCreateSandbox_RunnerHeldConflictKeepsTheName: on a runner, a held start refused because a pod with
+// this run's and this runner's labels already holds the agent's name, at the dry run or at the real
+// create, never deletes that pod; the NetworkPolicies are kept while it exists.
+func TestCreateSandbox_RunnerHeldConflictKeepsTheName(t *testing.T) {
+	for _, tc := range []string{"dry run conflicts", "real create conflicts"} {
+		t.Run(tc, func(t *testing.T) {
+			gateShortTeardownWait(t)
+			h, spec := runnerCreateHarness(t)
+			h.agentPod(t) // this run's and this runner's labels, under the agent's name, UID uid-agent-1
+			g := installGateFake(h.cs)
+			h.d.gatedStart = true
+			spec.GateAgent = true
+			name := agentPodName(spec.RunID)
+			if tc == "dry run conflicts" {
+				g.set(func(g *gateFake) { g.dryRunErr = apierrors.NewAlreadyExists(podsGVR.GroupResource(), name) })
+			}
+			h.cs.ClearActions()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if _, err := h.d.CreateSandbox(ctx, spec); err == nil {
+				t.Fatal("CreateSandbox = nil, want the conflict")
+			}
+			if got := gatePodUID(t, h.cs, name); got != "uid-agent-1" {
+				t.Errorf("pod under the agent's name has UID %q, want the one already there kept", got)
+			}
+			for _, a := range h.cs.Actions() {
+				if a.GetVerb() == "delete" && a.GetResource().Resource == "pods" && a.(clienttesting.DeleteAction).GetName() == name {
+					t.Error("the rollback sent a delete for the pod at the agent's name")
+				}
+			}
+			noPoliciesDropped(t, h)
+			if n, err := h.cs.NetworkingV1().NetworkPolicies(testNamespace).List(context.Background(), metav1.ListOptions{}); err != nil || len(n.Items) == 0 {
+				t.Errorf("NetworkPolicies after the rollback: %v, %v; want them kept", n, err)
+			}
+			if gateEntry(h.d, spec.RunID) != nil {
+				t.Error("an entry was stored for a pod this attempt did not create")
+			}
+		})
+	}
+}

@@ -240,7 +240,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 		return runner.Sandbox{}, err
 	}
 	if spec.GateAgent { // a held start rolls back only its own objects, keeping whatever holds the agent's name
-		fail = d.gatedFail(spec.RunID, gatedHoldName(ns, spec.RunID))
+		fail = d.gatedFail(ctx, spec.RunID, gatedHoldName(ns, spec.RunID))
 	}
 
 	// (2) BOTH NetworkPolicies, before any pod AND before the Secret.
@@ -463,7 +463,7 @@ func (d *Driver) CreateSandbox(ctx context.Context, spec runner.SandboxSpec) (ru
 		if held, err = d.createHeldAgent(ctx, hc, fail); err != nil {
 			return runner.Sandbox{}, err // createHeldAgent cleaned up
 		}
-		fail = d.gatedFail(spec.RunID, held)
+		fail = d.gatedFail(ctx, spec.RunID, held)
 	} else if _, err := d.createPod(ctx, spec.RunID, componentAgent, agentPod); err != nil {
 		return fail(fmt.Errorf("k8s: create agent pod: %w", err))
 	}
