@@ -406,9 +406,16 @@ func TestKeptDrive_WithdrawnRunnerEndsTheWaitingRun(t *testing.T) {
 }
 
 // A waiting run whose kept drive's runner left the pool is still held by the host's capacity as any run is: while the
-// host is full it keeps its place, and only once the host has room is it promoted and ended, with nothing minted.
+// host is full it keeps its place, and only once the host has room is it promoted and ended, with nothing minted. The
+// guard is installed once, before the launch, and only its memory sample changes while the server runs.
 func TestKeptDrive_WithdrawnRunnerStillWaitsForTheHost(t *testing.T) {
 	e := keNew(t, 1)
+	const floorMiB = 1 << 20
+	availMiB := &atomic.Int64{}
+	availMiB.Store(2 * floorMiB)
+	e.srv.cfg.HostCapacity = hostcapacity.New(hostcapacity.Limits{MinAvailableMiB: floorMiB}, func() (int, float64, error) {
+		return int(availMiB.Load()), 0, nil
+	})
 	occupant := e.occupy(e.cpool)
 	w := e.call(e.person, http.MethodPost, "/api/v1/runs", e.keBody(e.cpool, ""))
 	var queued queuedLaunchAnswer
@@ -418,13 +425,13 @@ func TestKeptDrive_WithdrawnRunnerStillWaitsForTheHost(t *testing.T) {
 	if w := e.admin(http.MethodDelete, orgRunnerPath(e.cpool.ID, e.cluster), ""); w.Code != http.StatusNoContent {
 		t.Fatalf("remove the runner from the pool = %d %s", w.Code, w.Body)
 	}
-	e.srv.cfg.HostCapacity = hostcapacity.New(hostcapacity.Limits{MinAvailableMiB: 1 << 20}, func() (int, float64, error) { return 100, 0, nil })
+	availMiB.Store(100)
 	e.free(occupant)
 	e.sweep()
 	if r := e.run(queued.ID); r.State != types.RunQueued {
 		t.Fatalf("a promotion while the host is full moved the withdrawn run to %s %q; want it QUEUED", r.State, r.StatusDetail)
 	}
-	e.srv.cfg.HostCapacity = nil
+	availMiB.Store(2 * floorMiB)
 	e.sweep()
 	e.eventually("the waiting run to fail", func() bool { return e.run(queued.ID).State == types.RunFailed })
 	if r := e.run(queued.ID); r.SPIFFEID != "" {

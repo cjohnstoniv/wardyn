@@ -141,10 +141,10 @@ func TestPG_KeptDriveWaitingRunsCostAPassOneReadingOfTheirRunner(t *testing.T) {
 	p := e.cappedPool("Shared", 2*queueMaxPerOwner)
 	e.addExecutors(p.ID, "beta")
 	kept := e.orgRunner()
+	e.online[kept] = false // before the runner joins the pool, so no pass reads the map while it is written
 	if w := e.admin(http.MethodPut, orgRunnerPath(p.ID, kept), `{"runs_namespace":"`+keNS+`"}`); w.Code != http.StatusCreated {
 		t.Fatalf("add the runner to the pool = %d %s", w.Code, w.Body)
 	}
-	e.online[kept] = false
 	p = e.reread(p)
 	occupyRemote(e.placementEnv, p, "alpha")
 	first := e.run(e.queuedLaunch(e.person, p, `,"confinement_class":"CC2"`).ID)
