@@ -673,29 +673,8 @@ func (s *Server) buildGovernanceUnit(createdBy string, super bool, id uuid.UUID,
 			keep.overlay, keep.setsHostPath = &held, sets
 		}
 		p.ParentID, p.Overlay, p.OverlayLimits = base, overlay, limits
-	} else {
-		out, held, sets, kerr := keepMounts("ceiling.workspace_mounts", req.Ceiling.WorkspaceMounts, s.storedCeilingMounts(all, id), super)
-		if kerr != nil {
-			return p, nil, keep, kerr
-		}
-		req.Ceiling.WorkspaceMounts = out
-		keep.ceiling, keep.setsHostPath = held, sets
-		// A standalone row's ceiling is judged in full here, an empty one included (decode skips it).
-		if err := validateAuthoredPolicySpecHolding(req.Ceiling, s.storedCeilingGrants(all, id)); err != nil {
-			return p, nil, keep, writeRefusal(http.StatusBadRequest, specRefusalReason(err, reasonGovernanceUnitRequestInvalid), "invalid ceiling: %v", err)
-		}
-		// The structural bound (governance_grantbound.go). A profile may narrow the
-		// deployment's credential eligibility; it may never mint eligibility the
-		// deployer never provisioned. Refused at write, and re-checked at resolve
-		// time because Config.DefaultPolicy is env-borne and a redeploy that drops
-		// a pairing must not leave old profiles serving it.
-		if err := governanceGrantsWithinCeiling(req.Ceiling.EligibleGrants, s.cfg.DefaultPolicy.EligibleGrants); err != nil {
-			return p, nil, keep, writeRefusal(http.StatusBadRequest, reasonGovernanceCeilingInvalid, "invalid ceiling: %v", err)
-		}
-		if err := ceilingDuplicatePairing(req.Ceiling.EligibleGrants); err != nil {
-			return p, nil, keep, writeRefusal(http.StatusBadRequest, reasonGovernanceCeilingInvalid, "invalid ceiling: %v", err)
-		}
-		p.Ceiling, p.Limits = req.Ceiling, req.Limits
+	} else if err := s.buildStandaloneUnit(&p, &keep, req, all, id, super); err != nil {
+		return p, nil, keep, err
 	}
 	// The reason rule on the unit's own allowlist, against the stored row (internal/egressreason).
 	cur := unitsByID(all)[id]
@@ -707,6 +686,35 @@ func (s *Server) buildGovernanceUnit(createdBy string, super bool, id uuid.UUID,
 	}
 	p, res, err = s.checkLockedGraphWrite(p, all, b, limit)
 	return p, res, keep, err
+}
+
+// buildStandaloneUnit is buildGovernanceUnit's standalone row: the ceiling's mounts kept, the ceiling judged in
+// full, and the ceiling and limits set on p. keep holds what the mount guard decided.
+func (s *Server) buildStandaloneUnit(p *types.GovernanceUnit, keep *mountKeep, req governanceUnitRequest, all []types.GovernanceUnit,
+	id uuid.UUID, super bool) error {
+	out, held, sets, err := keepMounts("ceiling.workspace_mounts", req.Ceiling.WorkspaceMounts, s.storedCeilingMounts(all, id), super)
+	if err != nil {
+		return err
+	}
+	req.Ceiling.WorkspaceMounts = out
+	keep.ceiling, keep.setsHostPath = held, sets
+	// A standalone row's ceiling is judged in full here, an empty one included (decode skips it).
+	if err := validateAuthoredPolicySpecHolding(req.Ceiling, s.storedCeilingGrants(all, id)); err != nil {
+		return writeRefusal(http.StatusBadRequest, specRefusalReason(err, reasonGovernanceUnitRequestInvalid), "invalid ceiling: %v", err)
+	}
+	// The structural bound (governance_grantbound.go). A profile may narrow the
+	// deployment's credential eligibility; it may never mint eligibility the
+	// deployer never provisioned. Refused at write, and re-checked at resolve
+	// time because Config.DefaultPolicy is env-borne and a redeploy that drops
+	// a pairing must not leave old profiles serving it.
+	if err := governanceGrantsWithinCeiling(req.Ceiling.EligibleGrants, s.cfg.DefaultPolicy.EligibleGrants); err != nil {
+		return writeRefusal(http.StatusBadRequest, reasonGovernanceCeilingInvalid, "invalid ceiling: %v", err)
+	}
+	if err := ceilingDuplicatePairing(req.Ceiling.EligibleGrants); err != nil {
+		return writeRefusal(http.StatusBadRequest, reasonGovernanceCeilingInvalid, "invalid ceiling: %v", err)
+	}
+	p.Ceiling, p.Limits = req.Ceiling, req.Limits
+	return nil
 }
 
 // emptyOverlayMountSource refuses the first overlay workspace mount with an empty host path.

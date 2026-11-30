@@ -27,7 +27,7 @@ type uiSpecSite struct {
 // no longer calls a validator reaching validateUIApps, fails the guard, so a new or moved site is classified.
 var uiSpecSites = map[string]uiSpecSite{
 	"decodePolicyRequest":         {ruledBy: []string{"handleCreatePolicy", "handleUpdatePolicy"}},
-	"buildGovernanceUnit":         {ruledBy: []string{"writeGovernanceUnit"}},
+	"buildStandaloneUnit":         {ruledBy: []string{"writeGovernanceUnit"}},
 	"checkOverlay":                {ruledBy: []string{"writeGovernanceUnit"}},
 	"finishGovernanceUnitRequest": {ruledBy: []string{"writeGovernanceUnit"}},
 	"handlePutPreset":             {ruledBy: []string{"validatePresetRequest"}},

@@ -71,49 +71,9 @@ func (s *Server) normalizeListSourceBody(b listSourceBody) (listSourceBody, erro
 	if b.Knob != string(egresslist.KnobAllowed) && b.Knob != string(egresslist.KnobDenied) {
 		return invalid(`knob: use "allowed_domains" or "denied_domains"`)
 	}
-	switch b.Kind {
-	case types.EgressListKindHTTPS:
-		if b.Repo != "" || b.ProviderRow != "" || b.Ref != "" || b.Path != "" {
-			return invalid("an https source takes url only")
-		}
-		u, err := egresslist.ValidateURL(b.URL)
-		if err != nil {
-			return invalid("url: an https URL with a host and no userinfo, query or fragment")
-		}
-		b.URL = u.String()
-	case types.EgressListKindGitHub:
-		if b.URL != "" || b.ProviderRow != "" {
-			return invalid("a github source takes repo, ref and path only")
-		}
-		if !githubRepoRE.MatchString(b.Repo) {
-			return invalid(`repo: "owner/name"`)
-		}
-		if !listFilePathOK(b.Path) || (b.Ref != "" && !listRefOK(b.Ref)) {
-			return invalid("path or ref: a file path in the repository and an optional branch, tag or commit")
-		}
-		if _, ok := s.cfg.GitHubBranches.(listFileReader); !ok {
-			return invalid(egresslist.ClassGitHubNotConfigured)
-		}
-	case types.EgressListKindAzureDevOps:
-		if b.URL != "" {
-			return invalid("an azure_devops source takes provider_row, repo, ref, path and credential_id")
-		}
-		if b.ProviderRow == "" || !controlCharFree(b.ProviderRow) || !strings.HasPrefix(b.Repo, "https://") || !controlCharFree(b.Repo) {
-			return invalid("provider_row and repo: the Azure DevOps provider row and the repository's https URL")
-		}
-		// The URL is shown and audited as it is written, so a name, password, token or query in it is refused,
-		// and the refusal never repeats the URL.
-		if _, err := egresslist.ValidateURL(b.Repo); err != nil {
-			return invalid("repo: the repository's https URL with no user name, password, query or fragment")
-		}
-		if !listFilePathOK(b.Path) || (b.Ref != "" && !listRefOK(b.Ref)) {
-			return invalid("path or ref: a file path in the repository and an optional branch")
-		}
-		if b.CredentialID == nil {
-			return invalid("credential_id: an azure_devops source names the credential version it reads with")
-		}
-	default:
-		return invalid(`kind: use "https", "github" or "azure_devops"`)
+	b, msg := s.listLocationRefusal(b)
+	if msg != "" {
+		return invalid(msg)
 	}
 	if b.CredentialID != nil && b.Kind != types.EgressListKindAzureDevOps {
 		return invalid("credential_id: only an azure_devops source takes one")
@@ -141,6 +101,56 @@ func (s *Server) normalizeListSourceBody(b listSourceBody) (listSourceBody, erro
 		b.Bindings = []types.ListTarget{}
 	}
 	return b, nil
+}
+
+// listLocationRefusal checks a body's kind and location, in normalizeListSourceBody's order, and returns the body
+// with an https URL in its normal form, or the refusal's message.
+func (s *Server) listLocationRefusal(b listSourceBody) (listSourceBody, string) {
+	switch b.Kind {
+	case types.EgressListKindHTTPS:
+		if b.Repo != "" || b.ProviderRow != "" || b.Ref != "" || b.Path != "" {
+			return b, "an https source takes url only"
+		}
+		u, err := egresslist.ValidateURL(b.URL)
+		if err != nil {
+			return b, "url: an https URL with a host and no userinfo, query or fragment"
+		}
+		b.URL = u.String()
+	case types.EgressListKindGitHub:
+		if b.URL != "" || b.ProviderRow != "" {
+			return b, "a github source takes repo, ref and path only"
+		}
+		if !githubRepoRE.MatchString(b.Repo) {
+			return b, `repo: "owner/name"`
+		}
+		if !listFilePathOK(b.Path) || (b.Ref != "" && !listRefOK(b.Ref)) {
+			return b, "path or ref: a file path in the repository and an optional branch, tag or commit"
+		}
+		if _, ok := s.cfg.GitHubBranches.(listFileReader); !ok {
+			return b, egresslist.ClassGitHubNotConfigured
+		}
+	case types.EgressListKindAzureDevOps:
+		if b.URL != "" {
+			return b, "an azure_devops source takes provider_row, repo, ref, path and credential_id"
+		}
+		if b.ProviderRow == "" || !controlCharFree(b.ProviderRow) || !strings.HasPrefix(b.Repo, "https://") || !controlCharFree(b.Repo) {
+			return b, "provider_row and repo: the Azure DevOps provider row and the repository's https URL"
+		}
+		// The URL is shown and audited as it is written, so a name, password, token or query in it is refused,
+		// and the refusal never repeats the URL.
+		if _, err := egresslist.ValidateURL(b.Repo); err != nil {
+			return b, "repo: the repository's https URL with no user name, password, query or fragment"
+		}
+		if !listFilePathOK(b.Path) || (b.Ref != "" && !listRefOK(b.Ref)) {
+			return b, "path or ref: a file path in the repository and an optional branch"
+		}
+		if b.CredentialID == nil {
+			return b, "credential_id: an azure_devops source names the credential version it reads with"
+		}
+	default:
+		return b, `kind: use "https", "github" or "azure_devops"`
+	}
+	return b, ""
 }
 
 func listFilePathOK(p string) bool {
