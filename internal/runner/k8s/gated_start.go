@@ -109,6 +109,24 @@ func gatedHoldName(ns string, runID uuid.UUID) *heldPod {
 	return &heldPod{ns: ns, name: agentPodName(runID)}
 }
 
+// teardownRunnerKeepingName is a runner's rollback of a held start that made no agent pod (an entry with
+// no UID, gatedHoldName). With no pod at the agent's name it is teardownRunner. A pod there is not this
+// start's, so it is never read for deletion: only the proxy is contained, and the Secret and the
+// NetworkPolicies are kept while that pod exists.
+func (d *Driver) teardownRunnerKeepingName(ctx context.Context, runID uuid.UUID, e *heldPod, grace *int64) error {
+	_, err := d.clientset.CoreV1().Pods(e.ns).Get(ctx, e.name, metav1.GetOptions{})
+	switch {
+	case isNotFound(err):
+		return d.teardownRunner(ctx, runID, grace)
+	case err != nil:
+		return fmt.Errorf("k8s: teardown: read the pod at the agent's name: %w", err)
+	}
+	if _, err := d.containPod(ctx, runID, componentProxy, proxyPodName(runID), grace, teardownWaitFor(grace), true); err != nil {
+		return fmt.Errorf("k8s: teardown: %w", err)
+	}
+	return fmt.Errorf("k8s: teardown of run %s held, NetworkPolicies kept: pod %s is not this start's, and is kept", runID, e.name)
+}
+
 // heldCreate is the create's state a held agent pod's entry records: CreateSandbox's locals.
 type heldCreate struct {
 	clock            *startClock
@@ -212,7 +230,7 @@ func (d *Driver) createHeldAgent(ctx context.Context, hc heldCreate, fail func(e
 	e := newHeldPod(hc, created)
 	d.gates.Store(hc.spec.RunID, e)
 	if err := gateHeldAt(created, true); err != nil {
-		_, err = d.gatedFail(hc.spec.RunID, e)(err)
+		_, err = d.gatedFail(ctx, hc.spec.RunID, e)(err)
 		return nil, err
 	}
 	return e, nil
@@ -230,15 +248,15 @@ func (d *Driver) ambiguousHeldCreate(ctx context.Context, hc heldCreate, createE
 	}
 	e := newHeldPod(hc, got)
 	d.gates.Store(hc.spec.RunID, e)
-	_, err = d.gatedFail(hc.spec.RunID, e)(createErr)
+	_, err = d.gatedFail(ctx, hc.spec.RunID, e)(createErr)
 	return err
 }
 
-// gatedFail is the create's failure closure once the held pod's entry exists: failGated, logged as the
-// create's own rollback is.
-func (d *Driver) gatedFail(runID uuid.UUID, e *heldPod) func(error) (runner.Sandbox, error) {
+// gatedFail is a held start's failure closure: failGated, logged as the create's own rollback is. ctx is
+// the create's; failGated keeps its values and drops its cancellation, under gateFailTimeout.
+func (d *Driver) gatedFail(ctx context.Context, runID uuid.UUID, e *heldPod) func(error) (runner.Sandbox, error) {
 	return func(err error) (runner.Sandbox, error) {
-		if terr := d.failGated(context.Background(), runID, e); terr != nil {
+		if terr := d.failGated(ctx, runID, e); terr != nil {
 			slog.Error("wardynd: k8s substrate: CreateSandbox rollback failed to fully tear down a partially-created sandbox",
 				slog.String("run_id", runID.String()), slog.String("create_err", err.Error()), slog.String("teardown_err", terr.Error()))
 		}

@@ -384,6 +384,9 @@ func (d *Driver) teardownRunHeld(ctx context.Context, runID uuid.UUID, drifted *
 		podOpts.FieldSelector = "metadata.name!=" + held.name
 	}
 	if d.runnerMode() {
+		if held != nil && held.uid == "" { // a held start that made no agent pod keeps whatever holds the name
+			return d.teardownRunnerKeepingName(ctx, runID, held, gracePeriodSeconds)
+		}
 		// Runner mode: completion evidence per pod in the one order, NetworkPolicies held until
 		// both pods are proven stopped (design K1 §3.1, stop_proxy.go).
 		return held.completed(d, runID, d.teardownRunner(ctx, runID, gracePeriodSeconds))
