@@ -83,7 +83,8 @@ export function stripCarries(a: ApprovalRequest): boolean {
 }
 import { Chip, SectionLabel } from "./primitives";
 import { useSecurityOperator, usePrincipal } from "./operator-context";
-import { APPROVAL_ASKED } from "./copy/approvals";
+import { APPROVAL_ASKED, APPROVAL_POLICY } from "./copy/approvals";
+import { isApprovalPolicyChanged, PolicyChangedBanner, PolicyGate, PolicyStampLine, policyStale } from "./policy-changed-banner";
 import { useAgentName } from "./use-agent-name";
 import { attentionRank } from "./run-state-glyph";
 import {
@@ -417,11 +418,15 @@ export function LiveApprovals({
   // The server's per-row `decidable` (egress_host grant applied) leads; role+kind is only the guess for an
   // unstamped row. A 403 capability_egress_host still turns that row off, for a grant withdrawn since the list.
   const canDecide = (a: ApprovalRequest) => (a.decidable ?? canDecideApproval(securityOperator, a.kind, a)) && !adminOnly.has(a.id);
+  // The server sends decidable=false on a row whose policy changed, whoever the viewer is, so on such a row the flag says
+  // nothing about the viewer's role. The card is drawn as for anyone who could decide it, its controls inert under the
+  // banner, and says nothing about roles; only a refusal this strip has seen (adminOnly) turns the controls off.
+  const canDecideCard = (a: ApprovalRequest) => (policyStale(a) ? !adminOnly.has(a.id) : canDecide(a));
   // Checked at the moment of sending: the newest answer's row, the refusal map and the outstanding decisions, not the last render.
   const actableNow = (id: string, approve: boolean): boolean => {
     const r = latestRows.current.find((x) => x.id === id);
     if (!r || refusedAt.current.has(id) || inFlight.current.has(id) || (approve && (r.walls_block || wallsRefusedIds.current.has(id) || wallsHeld?.has(id)))) return false;
-    return r.decidable ?? canDecideApproval(securityOperator, r.kind, r);
+    return !policyStale(r) && (r.decidable ?? canDecideApproval(securityOperator, r.kind, r));
   };
   // scope is undefined for the bare Approve, which sends no scope and leaves the choice to the server.
   const decide = async (a: ApprovalRequest, approve: boolean, scope?: ApprovalScope, until?: string) => {
@@ -447,11 +452,14 @@ export function LiveApprovals({
       toast.success(approve ? APPROVALS.TOAST_APPROVED : APPROVALS.TOAST_DENIED);
     } catch (e) {
       noteRefusal(a.id, e);
-      toast.error(approve ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED, {
-        description: getErrorMessage(e),
-      });
-      // Someone else decided it first: the row is stale, so the list is read at once, with the row busy until it answers.
-      if (isAlreadyDecided(e)) await refresh();
+      if (isApprovalPolicyChanged(e)) toast.error(APPROVAL_POLICY.TOAST_CHANGED);
+      else
+        toast.error(approve ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED, {
+          description: getErrorMessage(e),
+        });
+      // Someone else decided it first, or the server closed it for a changed policy: the row is stale, so the list is
+      // read at once, with the row busy until it answers.
+      if (isAlreadyDecided(e) || isApprovalPolicyChanged(e)) await refresh();
     } finally {
       inFlight.current.delete(a.id);
       setBusyRows(new Set(inFlight.current));
@@ -471,8 +479,9 @@ export function LiveApprovals({
       await refresh();
       toast.success(approve ? APPROVALS.TOAST_APPROVED : APPROVALS.TOAST_DENIED);
     } catch (e) {
-      toast.error(approve ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED, { description: getErrorMessage(e) });
-      if (isAlreadyDecided(e)) await refresh();
+      if (isApprovalPolicyChanged(e)) toast.error(APPROVAL_POLICY.TOAST_CHANGED);
+      else toast.error(approve ? APPROVALS.TOAST_APPROVE_FAILED : APPROVALS.TOAST_DENY_FAILED, { description: getErrorMessage(e) });
+      if (isAlreadyDecided(e) || isApprovalPolicyChanged(e)) await refresh();
     } finally {
       setBusy(null);
       setBusyAction(null);
@@ -615,7 +624,7 @@ export function LiveApprovals({
             // decide it — with or without a `run` object in hand. Without
             // this, a run's own owner read "requires the admin role" on a row
             // their own card lets them decide, on the very same strip.
-            (a) => a.kind !== "credential_reauth" && !canDecide(a) && !isAdoCapabilityRequest(a),
+            (a) => a.kind !== "credential_reauth" && !policyStale(a) && !canDecide(a) && !isAdoCapabilityRequest(a),
           ) && (
           <span className="ml-auto text-meta font-normal normal-case text-muted-foreground">
             {SECURITY_ONLY_REASON}
@@ -638,8 +647,8 @@ export function LiveApprovals({
         // approvals.tsx's ApprovalCard.
         if ((isAdoCapabilityRequest(a) || isAdoConsentRequest(a)) && a.state === "PENDING") {
           return (
+            <PolicyGate key={a.id} item={a}>
             <AdoCapabilityCard
-              key={a.id}
               item={a}
               securityOperator={securityOperator}
               viewerPrincipal={principal}
@@ -654,6 +663,7 @@ export function LiveApprovals({
               onApprove={(opts: [DecisionOptions]) => decideAdo(a, true, opts)}
               onDeny={(opts: [DecisionOptions]) => decideAdo(a, false, opts)}
             />
+            </PolicyGate>
           );
         }
         // #181 — a held push gets its own card too, the same reason the ADO
@@ -662,8 +672,8 @@ export function LiveApprovals({
         // own `PushCardRun` (state, and interactive when it has one) — structurally assignable as-is.
         if (isPushContentRequest(a) && a.state === "PENDING") {
           return (
+            <PolicyGate key={a.id} item={a}>
             <PushContentCard
-              key={a.id}
               item={a}
               securityOperator={securityOperator}
               run={run}
@@ -671,20 +681,22 @@ export function LiveApprovals({
               onApprove={() => decidePush(a, true)}
               onDeny={() => decidePush(a, false)}
             />
+            </PolicyGate>
           );
         }
         // One MCP call: its own card, which shows the exact arguments (the strip's plain row has no room for them).
         if (isMCPCallRequest(a) && a.state === "PENDING") {
           return (
+            <PolicyGate key={a.id} item={a}>
             <McpCallCard
-              key={a.id}
               item={a}
-              canDecide={canDecide(a)}
+              canDecide={canDecideCard(a)}
               run={run}
               busy={busy === a.id ? busyAction : null}
               onApprove={() => decidePush(a, true)}
               onDeny={() => decidePush(a, false)}
             />
+            </PolicyGate>
           );
         }
         // One held request to a rule-held host: its own card, which shows the whole host, method and path and says the
@@ -694,7 +706,7 @@ export function LiveApprovals({
             <HostCallCard
               key={a.id}
               item={a}
-              canDecide={canDecide(a)}
+              canDecide={canDecideCard(a)}
               run={run}
               busy={busy === a.id ? busyAction : null}
               onApprove={(scope) => decideAdo(a, true, scope ? [{ scope }] : [])}
@@ -717,8 +729,10 @@ export function LiveApprovals({
         }
         // One state per verb for the bare button and its caret, so a menu never offers what its button refuses.
         const walled = !!a.walls_block || wallsRefused.has(a.id) || !!wallsHeld?.has(a.id);
-        const approveOff = !canDecide(a) || walled || busyRows.has(a.id);
-        const denyOff = !canDecide(a) || busyRows.has(a.id);
+        // A row whose policy changed cannot be decided: the banner says so and both verbs go off.
+        const stale = policyStale(a);
+        const approveOff = !canDecide(a) || stale || walled || busyRows.has(a.id);
+        const denyOff = !canDecide(a) || stale || busyRows.has(a.id);
         return (
           <div
             key={a.id}
@@ -827,6 +841,8 @@ export function LiveApprovals({
               />
             )}
             </div>
+            <PolicyStampLine item={a} className="basis-full pl-[22px]" />
+            <PolicyChangedBanner item={a} className="basis-full" />
             {banner && (
               <div className="basis-full pl-[22px]" data-testid={`live-approval-banner-${a.id}`}>
                 <div className="text-meta text-foreground">{banner.what}</div>

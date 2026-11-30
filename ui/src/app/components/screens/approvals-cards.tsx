@@ -50,7 +50,8 @@ import type { PolicyRef } from "../../lib/api/health";
 import { WHY_CARD } from "../../lib/why-card-copy";
 import { wallPresetApprovalSentence } from "./run-detail/wall-preset-run-lines";
 import { APPROVAL, APPROVAL_BANNER_LABEL, SECURITY_ONLY_REASON, approvalScopeBadge } from "../wardyn/copy";
-import { APPROVAL_ASKED, APPROVAL_ESCALATION } from "../wardyn/copy/approvals";
+import { APPROVAL_ASKED, APPROVAL_ESCALATION, APPROVAL_POLICY } from "../wardyn/copy/approvals";
+import { PolicyChangedBanner, PolicyGate, PolicyStampLine, policyStale } from "../wardyn/policy-changed-banner";
 import { DECIDERS_INBOX } from "../wardyn/copy/deciders-inbox";
 import { DecidedByLine, RequestedByRow, SecondPersonLine, basisSentence } from "../wardyn/decider-lines";
 import { useAgentName } from "../wardyn/use-agent-name";
@@ -203,6 +204,8 @@ export function ApprovalCard({
   // the owner out is not the owner's to decide, unless the viewer is the security tier.
   const ownerLeftOut = !waiting && !securityOperator && !item.requested_by && !!item.deciders && !item.deciders.includes("owner");
   const canDecide = waiting ? !runEnded : kindDecidable && !hostUngranted && !runEnded && !ownerLeftOut;
+  // A row whose policy changed cannot be decided by anyone: the banner says so and the buttons stay drawn, off.
+  const stale = policyStale(item);
   // T4-c: the requester's own walls deny this host, so no approver can admit it: Approve is off before the click,
   // Deny stays, and the sentence and Why card say whose walls they are. Drawn once the run read has settled, since
   // the owner is the run's creator and "Your walls" would otherwise flash on an approver who is not the owner.
@@ -269,6 +272,7 @@ export function ApprovalCard({
     return (
       <div className="space-y-2">
         {runRow}
+        <PolicyGate item={item}>
         <AdoCapabilityCard
           item={item}
           securityOperator={securityOperator}
@@ -288,6 +292,7 @@ export function ApprovalCard({
             setAdoBusy(null);
           }}
         />
+        </PolicyGate>
       </div>
     );
   }
@@ -323,6 +328,7 @@ export function ApprovalCard({
     return (
       <div className="space-y-2">
         {runRow}
+        <PolicyGate item={item}>
         <McpCallCard
           item={item}
           canDecide={waiting ? !runEnded : kindDecidable && !runEnded}
@@ -339,6 +345,7 @@ export function ApprovalCard({
             setPushBusy(null);
           }}
         />
+        </PolicyGate>
       </div>
     );
   }
@@ -373,6 +380,7 @@ export function ApprovalCard({
     return (
       <div className="space-y-2">
         {runRow}
+        <PolicyGate item={item}>
         <KubeCallCard
           item={item}
           canDecide={waiting ? !runEnded : kindDecidable && !runEnded}
@@ -389,6 +397,7 @@ export function ApprovalCard({
             setPushBusy(null);
           }}
         />
+        </PolicyGate>
       </div>
     );
   }
@@ -422,6 +431,7 @@ export function ApprovalCard({
     return (
       <div className="space-y-2">
         {runRow}
+        <PolicyGate item={item}>
         <PushContentCard
           item={item}
           securityOperator={securityOperator}
@@ -439,6 +449,7 @@ export function ApprovalCard({
             setPushBusy(null);
           }}
         />
+        </PolicyGate>
       </div>
     );
   }
@@ -484,6 +495,8 @@ export function ApprovalCard({
       <DecidedByLine item={item} />
       <SecondPersonLine item={item} />
       {mcpSandbox && <p className="mt-2 text-sm text-muted-foreground">{MCP_ROW.source(mcpSandbox)}</p>}
+      <PolicyStampLine item={item} className="mt-1" />
+      <PolicyChangedBanner item={item} className="mt-3" />
       {asker && (
         <p className="mt-2 flex items-center gap-2 text-sm">
           <Bot className="size-3.5 shrink-0 text-info" aria-hidden="true" />
@@ -554,10 +567,10 @@ export function ApprovalCard({
           ) : null
         ) : (
           <>
-            <Button size="sm" variant="info" onClick={() => onAct("approve")} disabled={!canDecide || wallsBlocked}>
+            <Button size="sm" variant="info" onClick={() => onAct("approve")} disabled={!canDecide || stale || wallsBlocked}>
               <Check className="size-4" /> Approve
             </Button>
-            <Button variant="outline" size="sm" onClick={() => onAct("deny")} disabled={!canDecide}>
+            <Button variant="outline" size="sm" onClick={() => onAct("deny")} disabled={!canDecide || stale}>
               <X className="size-4" /> Deny
             </Button>
             {/* ui-member-cluster review finding: this fallback is reached
@@ -670,8 +683,11 @@ export function DecidedRow({
           none of them did: nothing was approved, nothing was denied, and the
           run ended first. Full width (basis-full) so it reads as a sentence
           under the row rather than a fourth column. */}
+      <PolicyStampLine item={item} className="basis-full" />
       {item.state === "CANCELLED" && (
-        <p className="basis-full text-xs text-muted-foreground">{APPROVAL.cancelledBody(item.reason)}</p>
+        <p className="basis-full text-xs text-muted-foreground">
+          {item.reason === "policy_changed" ? APPROVAL_POLICY.CLOSED : APPROVAL.cancelledBody(item.reason)}
+        </p>
       )}
       {/* How the decision was made, under the row like the sentences above and below it. */}
       {basis && <p className="basis-full text-xs text-muted-foreground">{basis}</p>}
