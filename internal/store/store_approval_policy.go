@@ -81,7 +81,7 @@ func policyStampOf(ctx context.Context, q Querier, runID uuid.UUID, kind types.A
 	if !st.EnforcesCurrent(jti, state, anyStart) {
 		return types.ApprovalPolicyStamp{}, types.ErrApprovalPolicyUnknown
 	}
-	return types.ApprovalPolicyStamp{Generation: gen, Digest: st.Digest}, nil
+	return types.ApprovalPolicyStamp{Generation: gen, Digest: st.Stamp(false, "").Digest}, nil
 }
 
 // mcpPolicyStamp is the MCP arm: every sandbox row of key is ready with one sealed digest, and the presenting
@@ -138,14 +138,25 @@ func runPolicyState(ctx context.Context, q Querier, runID uuid.UUID, lock string
 	return st, true, nil
 }
 
-// closePolicyStaleTx closes approval id as policy_changed when it is PENDING, its subject is mcp's ("" for the
-// run's proxy) and its stamp is no longer current. It takes no lock and names no caller: its caller already
+// approvalPolicySubjectSQL is an approval row's policy subject: its stamp's MCP server key, "" for the run's proxy.
+// A row with no stamp at all, raised before stamps, that is an MCP server's egress hold takes the key from its
+// mcp_sandbox label, which only the server's own request writes. A stamped row's key is never overridden.
+const approvalPolicySubjectSQL = `(CASE WHEN policy_generation = 0 AND policy_digest = '' AND policy_mcp_server = '' AND ` +
+	mcpSandboxApprovalSQL + ` THEN requested_scope ->> 'mcp_sandbox' ELSE policy_mcp_server END)`
+
+// mcpCurrentDigestSQL is an MCP server's sealed digest as a refusal reports it: set only when every sandbox row of
+// the key agrees, empty when they disagree or there is none.
+const mcpCurrentDigestSQL = `SELECT CASE WHEN count(DISTINCT policy_digest) = 1 THEN min(policy_digest) ELSE '' END
+	FROM run_mcp_sandboxes WHERE run_id = $1 AND server_key = $2`
+
+// closePolicyStaleTx closes approval id as policy_changed when it is PENDING, its subject
+// (approvalPolicySubjectSQL) is mcp's ("" for the run's proxy) and its stamp is no longer current. It takes no lock and names no caller: its caller already
 // holds the subject's lock. A row an abandon made current again, committed first, stays open. ok is false
 // when nothing was closed.
 func closePolicyStaleTx(ctx context.Context, tx pgx.Tx, id uuid.UUID, mcp string) (types.ApprovalRequest, bool, error) {
 	const q = `
 		UPDATE approvals SET state='CANCELLED', decided_at=now(), decided_by='system', reason='policy_changed'
-		WHERE id=$1 AND state='PENDING' AND policy_mcp_server=$2
+		WHERE id=$1 AND state='PENDING' AND ` + approvalPolicySubjectSQL + ` = $2
 		  AND NOT approval_policy_current(run_id, kind, policy_generation, policy_digest, policy_mcp_server)
 		RETURNING ` + approvalCols
 	ap, err := scanApproval(tx.QueryRow(ctx, q, id, mcp))
@@ -169,8 +180,9 @@ func (s PG) decideApprovalTx(ctx context.Context, id uuid.UUID, args []any) (typ
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var runID uuid.UUID
-	var kind, mcp string
-	err = tx.QueryRow(ctx, `SELECT run_id, kind, policy_mcp_server FROM approvals WHERE id = $1`, id).Scan(&runID, &kind, &mcp)
+	var kind, mcp, stampMCP string
+	err = tx.QueryRow(ctx, `SELECT run_id, kind, `+approvalPolicySubjectSQL+`, policy_mcp_server FROM approvals WHERE id = $1`,
+		id).Scan(&runID, &kind, &mcp, &stampMCP)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return types.ApprovalRequest{}, ErrNotFound
 	}
@@ -178,7 +190,7 @@ func (s PG) decideApprovalTx(ctx context.Context, id uuid.UUID, args []any) (typ
 		return types.ApprovalRequest{}, fmt.Errorf("store: read approval subject: %w", err)
 	}
 	if !types.PolicyExemptKind(types.ApprovalKind(kind)) {
-		if err := lockApprovalSubject(ctx, tx, runID, mcp); err != nil {
+		if err := lockApprovalSubject(ctx, tx, runID, mcp, stampMCP == ""); err != nil {
 			return types.ApprovalRequest{}, err
 		}
 	}
@@ -217,21 +229,25 @@ func (s PG) decideApprovalTx(ctx context.Context, id uuid.UUID, args []any) (typ
 }
 
 // lockApprovalSubject takes the share lock of a bound approval's subject: the run row for the run's proxy, the
-// server's sandbox rows for an MCP server. It is the lock migration 0455's fence takes, taken first.
-func lockApprovalSubject(ctx context.Context, tx pgx.Tx, runID uuid.UUID, mcp string) error {
-	var err error
-	if mcp == "" {
-		_, err = tx.Exec(ctx, `SELECT 1 FROM agent_runs WHERE id = $1 FOR SHARE`, runID)
-	} else {
-		_, err = tx.Exec(ctx, `SELECT 1 FROM run_mcp_sandboxes WHERE run_id = $1 AND server_key = $2 FOR SHARE`, runID, mcp)
+// server's sandbox rows for an MCP server. It is the lock migration 0455's fence takes, taken first. runRow is
+// whether the fence locks the run row, as it does for every row whose stamp names no MCP server: an unstamped MCP
+// egress hold then takes the run row before the server's rows, so the fence's own lock comes before the approval's.
+func lockApprovalSubject(ctx context.Context, tx pgx.Tx, runID uuid.UUID, mcp string, runRow bool) error {
+	if runRow {
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM agent_runs WHERE id = $1 FOR SHARE`, runID); err != nil {
+			return fmt.Errorf("store: lock the approval's policy subject: %w", err)
+		}
 	}
-	if err != nil {
-		return fmt.Errorf("store: lock the approval's policy subject: %w", err)
+	if mcp != "" {
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM run_mcp_sandboxes WHERE run_id = $1 AND server_key = $2 FOR SHARE`, runID, mcp); err != nil {
+			return fmt.Errorf("store: lock the approval's policy subject: %w", err)
+		}
 	}
 	return nil
 }
 
-// refusePolicyStaleTx is a refused decision's close, under the subject lock decideApprovalTx took: the row
+// refusePolicyStaleTx is a refused decision's close, under the subject lock decideApprovalTx took, on mcp, the row's
+// subject (approvalPolicySubjectSQL): the row
 // closed as policy_changed, with the policy in force now beside the one it was raised under. Nothing to close
 // (a concurrent writer moved it first) is ErrAlreadyDecided.
 func refusePolicyStaleTx(ctx context.Context, tx pgx.Tx, id, runID uuid.UUID, mcp string) (types.ApprovalRequest, error) {
@@ -246,9 +262,7 @@ func refusePolicyStaleTx(ctx context.Context, tx pgx.Tx, id, runID uuid.UUID, mc
 		RaisedGeneration: closed.PolicyGeneration, RaisedDigest: closed.PolicyDigest, MCPServer: mcp,
 	}
 	if mcp != "" {
-		err = tx.QueryRow(ctx, `SELECT COALESCE((SELECT policy_digest FROM run_mcp_sandboxes
-			WHERE run_id = $1 AND server_key = $2 ORDER BY ordinal LIMIT 1), '')`, runID, mcp).Scan(&refusal.CurrentDigest)
-		if err != nil {
+		if err = tx.QueryRow(ctx, mcpCurrentDigestSQL, runID, mcp).Scan(&refusal.CurrentDigest); err != nil {
 			return types.ApprovalRequest{}, fmt.Errorf("store: read the MCP server's policy: %w", err)
 		}
 	} else {
@@ -257,7 +271,7 @@ func refusePolicyStaleTx(ctx context.Context, tx pgx.Tx, id, runID uuid.UUID, mc
 			return types.ApprovalRequest{}, rerr
 		}
 		if found {
-			refusal.CurrentGeneration, refusal.CurrentDigest = st.CurrentGeneration(), st.Digest
+			refusal.CurrentGeneration, refusal.CurrentDigest = st.CurrentGeneration(), st.Stamp(false, "").Digest
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {

@@ -21,9 +21,10 @@ import (
 // so a rejoin never reaches another run's row or one already decided.
 //
 // The raiser in ctx passes the policy gate first, under its lock, and its error is returned
-// (types.ErrApprovalPolicyUnknown). A bound row is joined only when it is the raiser's own subject's and its
-// stamp is the raiser's. A row of that subject raised under an earlier policy is closed as policy_changed and
-// returned, not joined, with a *types.ApprovalPolicyChangedError.
+// (types.ErrApprovalPolicyUnknown). A bound row is joined only when it is the raiser's own subject's (its
+// stamp's key, or an unstamped MCP egress hold's server label) and its stamp is the raiser's. A row of that
+// subject raised under an earlier policy is closed as policy_changed and returned, not joined, with a
+// *types.ApprovalPolicyChangedError.
 func (s PG) StampApprovalRejoin(ctx context.Context, id, runID uuid.UUID, kind types.ApprovalKind) (types.ApprovalRequest, bool, error) {
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -34,8 +35,9 @@ func (s PG) StampApprovalRejoin(ctx context.Context, id, runID uuid.UUID, kind t
 	if err != nil {
 		return types.ApprovalRequest{}, false, err
 	}
-	row, err := scanApproval(tx.QueryRow(ctx, `SELECT `+approvalCols+` FROM approvals
-		WHERE id = $1 AND run_id = $2 AND kind = $3 AND state = 'PENDING' FOR UPDATE`, id, runID, string(kind)))
+	var subject string
+	row, err := scanApproval(rowWithTail{tx.QueryRow(ctx, `SELECT `+approvalCols+`, `+approvalPolicySubjectSQL+` FROM approvals
+		WHERE id = $1 AND run_id = $2 AND kind = $3 AND state = 'PENDING' FOR UPDATE`, id, runID, string(kind)), &subject})
 	if errors.Is(err, ErrNotFound) {
 		return types.ApprovalRequest{}, false, nil
 	}
@@ -43,9 +45,8 @@ func (s PG) StampApprovalRejoin(ctx context.Context, id, runID uuid.UUID, kind t
 		return types.ApprovalRequest{}, false, err
 	}
 	if !types.PolicyExemptKind(kind) {
-		stamped := row.PolicyGeneration >= 1 || row.PolicyDigest != ""
-		if stamped && row.PolicyMCPServer != stamp.MCPServer {
-			return types.ApprovalRequest{}, false, nil // another subject's row
+		if subject != stamp.MCPServer {
+			return types.ApprovalRequest{}, false, nil // another subject's row: a stamp's key, or an unstamped hold's label
 		}
 		if row.PolicyChanged {
 			return rejoinClosesStale(ctx, tx, row, stamp)
@@ -81,6 +82,6 @@ func rejoinClosesStale(ctx context.Context, tx pgx.Tx, row types.ApprovalRequest
 	}
 	return closed, false, &types.ApprovalPolicyChangedError{
 		RaisedGeneration: closed.PolicyGeneration, CurrentGeneration: stamp.Generation,
-		RaisedDigest: closed.PolicyDigest, CurrentDigest: stamp.Digest, MCPServer: closed.PolicyMCPServer,
+		RaisedDigest: closed.PolicyDigest, CurrentDigest: stamp.Digest, MCPServer: stamp.MCPServer,
 	}
 }
