@@ -268,7 +268,7 @@ func hxlRecorded(rec *httptest.ResponseRecorder) hxlRes {
 	return hxlRes{status: rec.Code, body: rec.Body.String()}
 }
 
-// hxlPlain is the plain lane: a client that names the proxy as its HTTP proxy (plain_lane.go:236 sends on :167).
+// hxlPlain is the plain lane: a client that names the proxy as its HTTP proxy (handlePlain sends on roundTripUpstream).
 func hxlPlain(t *testing.T) *hxlRig {
 	up := newHXLUp(t, false)
 	d := &hxsDialer{addr: up.addr()}
@@ -291,7 +291,7 @@ func hxlPlain(t *testing.T) *hxlRig {
 }
 
 // hxlMITMProxy is a proxy that terminates TLS for hrHost, dialing through dial, and the function that sends r
-// through a CONNECT tunnel to it (mitm.go:647 sends on roundTripUpstream).
+// through a CONNECT tunnel to it (serveAdmittedMITMRequest forwards on roundTripUpstream).
 func hxlMITMProxy(t *testing.T, dial func(context.Context, string, string) (net.Conn, error)) (*Proxy, *hcCP, func(context.Context, hxlReq) hxlRes) {
 	t.Helper()
 	certPEM, keyPEM := genTestCA(t)
@@ -345,7 +345,7 @@ func hxlMITM(t *testing.T) *hxlRig {
 		conns: func() int { return int(d.n.Load()) }, send: send})
 }
 
-// hxlKube is the kubectl API door: it sends on its own transport (pat_api.go:229), and an exact request on exactRT,
+// hxlKube is the kubectl API door: it sends on its own transport (sendAPIDoor), and an exact request on exactRT,
 // the copy of it that trusts the cluster CA alone.
 func hxlKube(t *testing.T) *hxlRig {
 	up := newHXLUp(t, true)
@@ -383,7 +383,7 @@ func hxlKube(t *testing.T) *hxlRig {
 		}})
 }
 
-// hxlBroker is a brokered route: the git_pat broker's send to the forge (pat_broker.go:295). The forge and the
+// hxlBroker is a brokered route: the git_pat broker's send to the forge (forwardBrokeredGit). The forge and the
 // control plane's mint share the upstream, and only the forge's connections count.
 func hxlBroker(t *testing.T) *hxlRig {
 	up := newHXLUp(t, true)
@@ -459,7 +459,7 @@ func hxlCPOnly(t *testing.T) *hcCP {
 	return cp
 }
 
-// hxlEngine is the via_org engine's ServeInjected (proxy/via_org.go:336), its decisions in the organisation's control plane.
+// hxlEngine is the via_org engine's ServeInjected (ServeInjected), its decisions in the organisation's control plane.
 func hxlEngine(t *testing.T) *hxlRig {
 	up := newHXLUp(t, true)
 	d := &hxsDialer{addr: up.addr()}
