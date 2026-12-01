@@ -80,7 +80,8 @@
 | Host and token | `base_url`'s own scheme, host, port and per-person token. A prefix is a path only. |
 | How many | At most 8 |
 | Each prefix | Starts with `/`, one trailing slash trimmed. Only ASCII letters, digits and `-._~$&+,=:@/`; no empty, `.` or `..` segment. `base_url`'s path follows the same rules |
-| Refused | A duplicate, a prefix inside another, a prefix that overlaps `base_url`'s path, any prefix when `base_url` has no path, `gateway_identity` on the same provider, and a harness `path` whose `base_url` + `path` breaks those rules |
+| Refused | A duplicate, a prefix inside another, a prefix that overlaps `base_url`'s path, any prefix when `base_url` has no path, and `gateway_identity` on the same provider |
+| Harness `path` | With prefixes, refused when the brokered call would send a `;`, an empty or dot segment, or an escaped `/`, `\` or `%` |
 | Refusal | `400` with reason `model_provider_path_prefix_invalid` and field `path_prefixes`, or `harnesses.<harness>.path` for a harness path |
 | Private gateway | A direct call passes the run's ordinary egress checks, not the brokered route's gateway check, so a gateway on an RFC 1918 address needs its own `internal_hosts` entry |
 | On a change | Every person's stored credential for the provider is removed, as for a `base_url` change. A running run's credential stops at its next refresh, even after a key is saved again |
