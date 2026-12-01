@@ -433,6 +433,12 @@ func TestErrorText(t *testing.T) {
 	if got := (&Error{Class: ClassParseInvalid, Line: 7}).Error(); got != "parse_invalid (line 7)" {
 		t.Errorf("parse error = %q", got)
 	}
+	if got := (&Error{Class: ClassTooManyEntries, Line: 1025, Limit: 1024}).Error(); got != "too_many_entries (limit 1024, line 1025)" {
+		t.Errorf("entry cap error = %q", got)
+	}
+	if got := (&Error{Class: ClassEmptyList}).Error(); got != "empty_list" {
+		t.Errorf("empty list error = %q", got)
+	}
 	if got := ClassOf(errors.New("anything")); got != ClassFetchFailed {
 		t.Errorf("ClassOf(plain) = %q", got)
 	}

@@ -14,6 +14,9 @@
 - A line starting with `#` is a comment, and blank lines are skipped. A leading byte order mark is dropped.
 - Entries are lower-cased and sorted. Reordering lines makes no new revision; changing a reason does.
 - An empty list is a failure, never "allow nothing" or "deny nothing".
+- An allowed list holds at most 256 entries and a denied list at most 1024. One entry more fails as `too_many_entries`.
+- A write or an approval names that cap and line in its answer. A refresh records only the class and keeps the last good list.
+- Earlier checks come first: a file over 256 KiB is `fetch_too_large`, and a NUL or invalid UTF-8 is `parse_invalid`.
 
 ```text
 # Package mirrors for the build units

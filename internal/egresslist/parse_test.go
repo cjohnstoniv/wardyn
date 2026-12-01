@@ -69,7 +69,9 @@ func TestParseRefusals(t *testing.T) {
 	wantParseFailure(t, "a.example\n", Knob("tool_rules"), ClassParseInvalid, 0)
 }
 
-// The caps: 256 allowed and 1024 denied entries are accepted, one more is refused at the line that passes the cap.
+// The caps: 256 allowed and 1024 denied entries are accepted, one more is too_many_entries at the line that passes
+// the cap, naming the cap. Comments and blank lines after the last allowed entry are not entries, and a malformed
+// line after the cap does not hide the cap.
 func TestParseCaps(t *testing.T) {
 	list := func(n int) string {
 		var b strings.Builder
@@ -78,14 +80,28 @@ func TestParseCaps(t *testing.T) {
 		}
 		return b.String()
 	}
+	wantCap := func(body string, knob Knob, limit, line int) {
+		t.Helper()
+		_, err := Parse([]byte(body), knob, nil)
+		e, ok := err.(*Error)
+		if !ok || e.Class != ClassTooManyEntries || e.Limit != limit || e.Line != line {
+			t.Errorf("Parse(%.20q) = %v, want %s limit %d at line %d", body, err, ClassTooManyEntries, limit, line)
+		}
+	}
 	if _, err := Parse([]byte(list(256)), KnobAllowed, nil); err != nil {
 		t.Errorf("256 allowed: %v", err)
 	}
-	wantParseFailure(t, list(257), KnobAllowed, ClassParseInvalid, 257)
+	wantCap(list(257), KnobAllowed, 256, 257)
 	if _, err := Parse([]byte(list(1024)), KnobDenied, nil); err != nil {
 		t.Errorf("1024 denied: %v", err)
 	}
-	wantParseFailure(t, list(1025), KnobDenied, ClassParseInvalid, 1025)
+	wantCap(list(1025), KnobDenied, 1024, 1025)
+	if _, err := Parse([]byte(list(256)+"# done\n\n   \n"), KnobAllowed, nil); err != nil {
+		t.Errorf("256 allowed then comments and blanks: %v", err)
+	}
+	wantCap(list(256)+"# done\n\nh256.example\n", KnobAllowed, 256, 259)
+	wantCap(list(256)+"not a host at all\n", KnobAllowed, 256, 257)
+	wantCap(list(256)+"h0.example\n", KnobAllowed, 256, 257)
 }
 
 // No entries is empty_list, comments alone included.
