@@ -64,7 +64,7 @@ Because the control plane answers each time the proxy asks, it can also renew or
   - OpenAI: `$WARDYN_PROXY_URL/wardyn/llm/openai/v1` when the provider's gateway has no path prefix, and `$WARDYN_PROXY_URL/wardyn/llm/openai` when the gateway already supplies its own prefix, so the path is not doubled.
 - Whether a direct HTTPS call to the gateway host is credentialed depends on whether the proxy terminates TLS for that host and on the run's egress policy, so do not rely on it.
 - The key the SDK sends stays the placeholder `wardyn-proxy-injected`. Never put a real key in the image or the run's env.
-- It is set in every run that has a model lane: a run's own harness, a command run that carries harnesses, a custom image.
+- It is set in every run that has a model lane: a run's own harness, a command run that carries harnesses, a custom image. A plain command run with no harness has no model lane, so an app-only run needs a harness and a model provider on the run to get it.
   - With several harnesses it holds the first lane that has a configured provider on a brokered route. A lane with no provider counts only when no lane has one, and then the route answers with the proxy's explanation.
   - It is unset in a run with no model lane, and in a run whose lanes are all on a subscription, Bedrock or Azure provider, which have no brokered route.
 - Wardyn does not also set `ANTHROPIC_BASE_URL` on a key lane's run for an app: a harness run reads that name from its image, and setting it could change that run's behaviour. Pass the variable to the SDK yourself.

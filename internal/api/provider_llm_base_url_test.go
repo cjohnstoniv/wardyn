@@ -75,7 +75,7 @@ func testLane(kind types.ModelProviderKind) providerLane {
 // so a live secondary's route is kept; with no route at all the variable is unset.
 func TestLLMBaseURL_NonBrokeredPrimary(t *testing.T) {
 	const proxy = "http://p:3128"
-	for _, kind := range []types.ModelProviderKind{types.ModelProviderBedrockBearer, types.ModelProviderAnthropicSubscription} {
+	for _, kind := range []types.ModelProviderKind{types.ModelProviderBedrockBearer, types.ModelProviderAnthropicSubscription, types.ModelProviderAzureFoundry} {
 		var c llmBaseChoice
 		c.note(testLane(kind), "claude-code", proxy)
 		env := map[string]string{}
