@@ -17,8 +17,9 @@ import (
 
 // PeopleNamedBy reads both directory sources, through the real sign-in and SCIM writes: a sign-in-only person, a
 // pre-created person who never signed in, one who is both, principals that differ only in case, and never a service
-// principal. An identity's email is confirmed only when a login recorded it; one SCIM recorded first is matched but
-// unconfirmed, and a pre-created address counts, unconfirmed, only for a person who has never signed in.
+// principal. An identity's email is confirmed only when a login recorded it, including one SCIM recorded first; one
+// only SCIM recorded is matched but unconfirmed, and a pre-created address counts, unconfirmed, only for a person
+// who has never signed in.
 func TestPG_PeopleNamedBy_BothSourcesCaseAndEmails(t *testing.T) {
 	pool := runsPGPoolIsolated(t)
 	st := store.NewPG(pool)
@@ -65,10 +66,28 @@ func TestPG_PeopleNamedBy_BothSourcesCaseAndEmails(t *testing.T) {
 	login("later", iss, "", t2)
 	// (b) SCIM names a new primary email after the sign-in: email_lower becomes an address SCIM recorded first.
 	scim(login("scimmed", iss, "old@corp.example", t1), store.IdentityUpdate{PrimaryEmail: "new@corp.example"}, t2)
+	// SCIM provisions the person before their first sign-in; the sign-in carrying the same address confirms it.
+	provision := func(issuer, objectID, email string) {
+		t.Helper()
+		if _, _, err := st.CreateScimIdentity(ctx, issuer, "", objectID, store.IdentityUpdate{PrimaryEmail: email}, t1); err != nil {
+			t.Fatalf("provision %s: %v", objectID, err)
+		}
+	}
+	provision(iss, "oid-first", "first@corp.example")
+	if _, err := st.UpsertLoginIdentity(ctx, store.LoginIdentity{Principal: "scimfirst", Issuer: iss, ObjectID: "oid-first", Email: "first@corp.example"}, t2); err != nil {
+		t.Fatal(err)
+	}
+	// One person, two identity rows with one address: confirmed on one issuer (a sign-in carried it), only
+	// provisioned on the other (that sign-in carried none). The answer is one entry, confirmed.
+	login("dual", iss, "dual@corp.example", t1)
+	provision("https://other.example", "oid-dual", "dual@corp.example")
+	if _, err := st.UpsertLoginIdentity(ctx, store.LoginIdentity{Principal: "dual", Issuer: "https://other.example", ObjectID: "oid-dual"}, t2); err != nil {
+		t.Fatal(err)
+	}
 
 	got, err := st.PeopleNamedBy(ctx, []string{"00usignin", "sam@corp.example", "pre@corp.example", "both", "both-admin@corp.example",
 		"both@corp.example", "quiet@corp.example", "quiet-typed@corp.example", "later@corp.example", "old@corp.example",
-		"new@corp.example", "service:ci", "nobody"})
+		"new@corp.example", "first@corp.example", "dual@corp.example", "service:ci", "nobody"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,9 +95,11 @@ func TestPG_PeopleNamedBy_BothSourcesCaseAndEmails(t *testing.T) {
 		{Principal: "00uSignIn"}, {Principal: "00uSignIn", Email: "sam@corp.example", Confirmed: true},
 		{Principal: "00usignin"},
 		{Principal: "both"}, {Principal: "both", Email: "both@corp.example", Confirmed: true},
+		{Principal: "dual", Email: "dual@corp.example", Confirmed: true},
 		{Principal: "later", Email: "later@corp.example", Confirmed: true},
 		{Principal: "pre-only", Email: "Pre@Corp.example"},
 		{Principal: "quiet", Email: "quiet@corp.example"},
+		{Principal: "scimfirst", Email: "first@corp.example", Confirmed: true},
 		{Principal: "scimmed", Email: "new@corp.example"},
 	}
 	if !slices.Equal(got, want) {

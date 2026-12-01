@@ -21,10 +21,10 @@ type SubjectMatch struct {
 	// Email is the address the row matched by, "" when it matched by principal.
 	Email string
 	// Confirmed reports that a sign-in carried Email: it is the identity's email_lower and a login recorded it
-	// (principal_identity_aliases source 'login'), so a session of theirs is compared against it
-	// (capabilitySubjects). Unconfirmed is an address only the directory vouches for: an email_lower SCIM recorded
-	// first (an alias keeps the source of whoever recorded it first), or a pre-created people.email of a person
-	// who has never signed in. A pre-created people.email of a person who has signed in is not read: their sign-in
+	// (principal_identity_aliases source 'login'; a login marks an address SCIM recorded first as its own), so a
+	// session of theirs is compared against it (capabilitySubjects). Unconfirmed is an address only the directory
+	// vouches for so far: an email_lower SCIM recorded that no sign-in has carried yet, or a pre-created
+	// people.email of a person who has never signed in. A pre-created people.email of a person who has signed in is not read: their sign-in
 	// email is the one a session carries. A portal person's display_email is never a grant subject and is not read.
 	Confirmed bool
 }

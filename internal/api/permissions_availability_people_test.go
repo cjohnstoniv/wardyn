@@ -105,14 +105,15 @@ func TestAvailabilityWarnings_UserRowsAgainstPeople(t *testing.T) {
 		{GrantID: oneConfirmed.ID, Subject: "ray@example.com", Kind: availabilityWarnUnverifiedEmail},
 	})
 	// Email trusted: a person's own sign-in id and email count once; one person's sign-in id that is another's
-	// email grants both, and says so although a sign-in id matched. An address no sign-in confirmed grants no
-	// one: alone it is email_unconfirmed, and beside a confirmed one it does not make a second person.
+	// email grants both, and says so although a sign-in id matched. An address no sign-in confirmed is still a
+	// record that may match: alone it is email_unconfirmed, and beside another person's confirmed one it makes two.
 	check(t, userGrantWarnings(allowed, availabilityPeople, true), []availabilityWarning{
 		{GrantID: byName.ID, Subject: "dana", Kind: availabilityWarnUnknown},
 		{GrantID: shared.ID, Subject: "team@example.com", Kind: availabilityWarnSeveral},
 		{GrantID: caseTwins.ID, Subject: "00ucase", Kind: availabilityWarnSeveral},
 		{GrantID: overlap.ID, Subject: "pat@example.com", Kind: availabilityWarnSeveral},
 		{GrantID: directoryOnly.ID, Subject: "kim@example.com", Kind: availabilityWarnEmailUnconfirmed},
+		{GrantID: oneConfirmed.ID, Subject: "ray@example.com", Kind: availabilityWarnSeveral},
 	})
 	// No identities at all: every person row is unknown, rather than no warning.
 	check(t, userGrantWarnings([]types.CapabilityGrant{byName}, nil, true), []availabilityWarning{

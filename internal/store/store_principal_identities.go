@@ -149,7 +149,7 @@ func upsertLoginIdentityTx(ctx context.Context, tx pgx.Tx, in LoginIdentity, now
 		if _, err = tx.Exec(ctx, `
 			INSERT INTO principal_identity_aliases (identity_id, kind, value_lower, source, first_seen, last_seen)
 			VALUES ($1, 'email', $2, 'login', $3, $3)
-			ON CONFLICT (identity_id, kind, value_lower) DO UPDATE SET last_seen = EXCLUDED.last_seen`, id, email, now); err != nil {
+			ON CONFLICT (identity_id, kind, value_lower) DO UPDATE SET last_seen = EXCLUDED.last_seen, source = 'login'`, id, email, now); err != nil {
 			return PrincipalIdentity{}, fmt.Errorf("store: record email alias: %w", err)
 		}
 	}
