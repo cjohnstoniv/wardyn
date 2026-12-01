@@ -148,7 +148,8 @@ jobs:
     name: go (unit)
     if: startsWith(github.ref, 'refs/heads/lane/') && !inputs.sandbox_qual
     runs-on: ubuntu-26.04
-    timeout-minutes: 55
+    # 120, as ci.yml's go legs: the same suite took up to 55.2 minutes there (lane runs so far: 37.4).
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -329,7 +330,8 @@ jobs:
     permissions:
       contents: read
       packages: read
-    timeout-minutes: 45
+    # 90: twice the race shard's longest successful run, 44.2 minutes; one ran out at 45 on 2026-12-01.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
