@@ -365,3 +365,45 @@ func TestBrokeredRoute_PathPrefixesWithAHarnessPath(t *testing.T) {
 		t.Errorf("code %d reached=%v path %q Authorization %q, want 200 at /inference/anthropic/v1/messages with the person's credential", rec.Code, gw.reached, gw.path, got)
 	}
 }
+
+// The same brokered route with the provider's own model list: the list is keyed by the gateway's scheme, host and port
+// as dispatch keys it (providerModelKey) (not by p.allowedModels), a listed model keeps the prefix rule's credential and path, and
+// an unlisted one is refused by the provider's list with the gateway never reached.
+func TestBrokeredRoute_PathPrefixesWithAProviderModelList(t *testing.T) {
+	for _, tc := range []struct {
+		name, model string
+		wantCode    int
+		wantReached bool
+	}{
+		{"a listed model", "corp-model-5", http.StatusOK, true},
+		{"an unlisted model", "corp-model-9", http.StatusForbidden, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gw := captureUpstream(t, true, `{"ok":true}`)
+			inj := prefixRuleInjector()
+			inj.byHost[prefixGateway].rule.Port = 443 // base_url's port
+			p, _ := gatewayProxy(t, "https://"+prefixGateway+"/inference/anthropic", fakeResolver{m: map[string][]net.IP{prefixGateway: ips("10.40.1.5")}}, upstreamAddr(gw.srv), inj)
+			p.providerModels = compileProviderModels(map[string][]string{"https://" + prefixGateway + ":443": {"corp-model-5"}})
+			req := mustLocalReq(t, http.MethodPost, llmAnthropicPrefix+"v1/messages", strings.NewReader(`{"model":"`+tc.model+`","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}`))
+			req.Header.Set("Authorization", "Bearer SANDBOX")
+			rec := httptest.NewRecorder()
+			p.ServeHTTP(rec, req)
+			if rec.Code != tc.wantCode || gw.reached != tc.wantReached {
+				t.Fatalf("code %d reached=%v, want %d reached=%v: %s", rec.Code, gw.reached, tc.wantCode, tc.wantReached, rec.Body.String())
+			}
+			if !tc.wantReached {
+				if !strings.Contains(rec.Body.String(), ruleSourceProviderModels) {
+					t.Errorf("body %q, want the %s refusal", rec.Body.String(), ruleSourceProviderModels)
+				}
+				return
+			}
+			got := ""
+			if gw.header != nil {
+				got = gw.header.Get("Authorization")
+			}
+			if gw.path != "/inference/anthropic/v1/messages" || got != "Bearer person-token" {
+				t.Errorf("path %q Authorization %q, want /inference/anthropic/v1/messages with the person's credential", gw.path, got)
+			}
+		})
+	}
+}

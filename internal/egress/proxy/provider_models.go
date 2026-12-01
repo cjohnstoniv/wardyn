@@ -101,7 +101,8 @@ func (p *Proxy) modelGatesRefused(w http.ResponseWriter, r *http.Request, host s
 	}
 	l := p.providerModelLimit(host, port)
 	if l == nil {
-		// The provider's key is injected by host, whatever the port, so another port of a host with a list
+		// The provider's key is injected by host, whatever the port (unless the provider lists path_prefixes, which
+		// binds it to base_url's port over TLS), so another port of a host with a list
 		// would get the key with no list held: it is refused. An opaque tunnel there gets no key, and is left alone.
 		if p.providerHostListed(host) {
 			return release, p.refuseModelLimit(w, r, host, port, http.StatusForbidden, ruleSourceProviderModels, reasonEgressDenied, providerOtherPortRefusal)

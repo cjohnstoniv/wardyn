@@ -91,7 +91,10 @@ A provider can list the models it serves (`models`, Settings → Model providers
 - Claude Code's tier models (`ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`) are all set to the pick, so its background calls ask for a listed model. The small tier takes `fast_model` instead when it is set.
 - The proxy allows the whole list on the provider's host and port, not only the pick, so an app that calls several listed models keeps working.
 - A run keeps the list it started with, through revive and restart: a later change to the list reaches new runs only.
-- It holds every lane a model call can leave by: the brokered route, the plain lane, a terminated tunnel and a `via_org` route. The provider's key goes to its host on any port, so those lanes refuse a port of that host the list is not for.
+- A remote runner needs the `provider_models` proxy setting for a run with a list; an older one is refused the run with `runner_proxy_setting_unsupported`. This does not apply to `local_model`, whose list narrows its allowlist.
+- It holds every lane a model call can leave by: the brokered route, the plain lane, a terminated tunnel and a `via_org` route.
+- The provider's key goes to its host on any port, unless the provider lists `path_prefixes`, which binds the key to `base_url`'s port over TLS. So those lanes refuse a port of that host the list is not for.
+- The model gate may refuse a call before the credential is added. On a call that passes, the path scope (`path_prefixes`, when the provider lists any) governs whether the credential is attached.
 - The run's governed `allowed_models` list is checked first, so a call passes only a model both lists hold. On `local_model` the list narrows the server's allowlist instead.
 - The proxy reads the model as the `allowed_models` gate does: from the JSON body of the Anthropic Messages and OpenAI chat, completions and responses routes. A path that names a deployment or engine (`deployments/{name}` or `engines/{name}`, in any case) must name a listed model too.
 - It fails closed the same way. These are refused: a body with no readable `model`; an encoded or over-limit body; a batch or upload; any other request on that address that is not a read.
@@ -121,7 +124,7 @@ A provider can list the models it serves (`models`, Settings → Model providers
 - Prefixes add no host: the provider already adds its gateway host to the run's allowlist. Wardyn terminates TLS on that host, with the run's own CA, so a direct HTTPS call can carry the credential.
 - A remote runner needs the `injection_path_prefixes` proxy setting; an older one is refused the run with `runner_proxy_setting_unsupported`.
 - The brokered `/wardyn/llm/*` route still goes to `base_url`. A prefix is for direct calls, so it has no brokered form.
-- A direct request is inspected like any request to a model host, and with an `allowed_models` list a route that names no checkable model is refused.
+- A direct request is inspected like any request to a model host. With an `allowed_models` list or the provider's own `models` list, a route that names no checkable model is refused.
 
 ## What Wardyn checks, and what the gateway does
 

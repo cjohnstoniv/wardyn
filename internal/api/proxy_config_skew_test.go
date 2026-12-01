@@ -131,6 +131,9 @@ func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 	prefixed := base
 	prefixed.Injection = []runner.InjectionGrant{{GrantID: uuid.New(), Rule: egress.InjectionRule{Host: "gw.corp.example", SecretName: "k",
 		PathPrefixes: []string{"/inference", "/deployments"}, Port: 443}}}
+	// Only a run with a provider that lists models carries the key.
+	providerModels := base
+	providerModels.ProviderModels = map[string][]string{"https://gw.corp.example": {"corp-model-5"}}
 
 	for _, tc := range []struct {
 		name string
@@ -159,6 +162,7 @@ func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 		{"a unit's candidate allowlist", candidateOn, "egress_candidate"},
 		{"a credential rule with no path prefixes", ruleOnly, ""},
 		{"a credential rule narrowed to path prefixes", prefixed, "injection.path_prefixes"},
+		{"a provider's model list", providerModels, "provider_models"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw, err := runner.BuildProxyConfig(uuid.New(), tc.pc, runner.ProxyListenPort)
