@@ -74,9 +74,10 @@ scrub_wardyn # wardyn_pick_docker_host exports WARDYN_DOCKER_SOCK; the passes ge
 
 # The tools that run in containers, pinned by digest. All but CLI_IMAGE must already be on the daemon: this script
 # never pulls them. CLI_IMAGE (a docker CLI for kind to call) is pulled by its digest when it is absent.
-# GO_IMAGE is Go 1.27.3; KIND_VERSION is the kind release the node image in ci.yml was built for.
+# GO_IMAGE is golang:1.27.3 (Debian trixie; it must carry bash, which scripts/test-report.sh needs, and git, which a go build
+# stamps from; the Alpine image of the same Go version has neither); KIND_VERSION is the kind release the node image in ci.yml was built for.
 HELM_IMAGE="alpine/helm:3.17.2@sha256:b80eb190fca14707e94a5090235a3f1bf2f206f26761f2890d16a1e570386236"
-GO_IMAGE="golang@sha256:fa3d596898d9f126af7c01d14ee7597bab3f39cccf392ef36b69fe77cd681f18"
+GO_IMAGE="golang@sha256:e519d3b0a5b285e5aa53ab9eef02bc6bbb9cb04608389b743a136a9ce75f0d1e"
 CLI_IMAGE="docker:28.5.2-cli@sha256:625d9431a9f54c5a2bc90f24f0e1c3d55b1349fd857dd85035f98c2c9acbdd4d"
 KIND_VERSION="v0.23.0"
 UIDGID="$(id -u):$(id -g)"
@@ -710,11 +711,16 @@ create_obj "clusterrolebinding wardyn-conformance-wardynd" clusterrolebinding wa
 # 108m at most, and the move step, 48m) must fit in a token, so each pass makes its own: a slow CC2 pass cannot leave CC3 with
 # a token that expired. 4 hours covers one pass and the Kata case with margin.
 mint_suite_kc() {
-  local token base server who
+  local token base server who cp_ip
   token="$(K -n wardyn create token wardynd --duration=4h)" || refuse "cannot make the wardynd token"
   base="$(K config view --raw --minify --flatten -o json)" || refuse "cannot read the cluster's connection"
-  # The suite runs in the go runner on the kind network, so its kubeconfig's server is the control plane's name there.
-  j_suite_kubeconfig "${token}" "https://${NAME}-control-plane:6443" <<<"${base}" >"${SUITE_KC}" && chmod 600 "${SUITE_KC}"
+  # The suite runs in the go runner on the kind network, so its kubeconfig's server is the control plane there. It is the node's
+  # InternalIP, not its name: the driver's egress canary dials the kubeconfig's host:port from a pod, and a node's container name
+  # is not one a pod resolves (ci.yml, "Repoint KUBECONFIG at the node's internal IP", does the same). The apiserver's certificate
+  # names the node's IP.
+  cp_ip="$(K get node "${NAME}-control-plane" -o 'jsonpath={.status.addresses[?(@.type=="InternalIP")].address}')" || refuse "cannot read the control plane's InternalIP"
+  [[ "${cp_ip}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || refuse "the control plane's InternalIP '${cp_ip}' is not an IPv4 address"
+  j_suite_kubeconfig "${token}" "https://${cp_ip}:6443" <<<"${base}" >"${SUITE_KC}" && chmod 600 "${SUITE_KC}"
   j_ca <<<"${base}" | base64 -d >"${STATE}/ca.pem"
   server="$(j_server <<<"${base}")"
   who="$(curl -fsS --cacert "${STATE}/ca.pem" -H "Authorization: Bearer ${token}" -H 'Content-Type: application/json' -X POST \
