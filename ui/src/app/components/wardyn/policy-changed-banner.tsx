@@ -28,6 +28,8 @@ type Stamped = Pick<
 
 /** The server's 409 for a decision on a row raised under a policy no longer in force; it has closed the row. */
 export const isApprovalPolicyChanged = (e: unknown): boolean => e instanceof HttpError && e.reason === "approval_policy_changed";
+/** The refusals of a Close on a run that has ended (approvals.go refuseIfRunEnded). */
+const RUN_ENDED_REASONS = new Set(["approval_run_ended", "approval_run_past_lifetime"]);
 /** A Close answered for a row that matches the current policy again: it stayed pending and can be decided. */
 const isApprovalPolicyCurrent = (e: unknown): boolean => e instanceof HttpError && e.reason === "approval_policy_current";
 
@@ -79,16 +81,18 @@ export function PolicyStampLine({ item, className = "" }: { item: Stamped; class
 }
 
 /**
- * Closes a stale row with a deny that carries close_stale: the server closes it as policy_changed only while it is
- * still stale, and never denies it. "current" is a row that matches the current policy again (an undone edit), left
- * pending for a decision; "gone" is a row someone else decided or closed first.
+ * Closes a stale row on its own route: the server closes it as policy_changed only while it is still stale, and
+ * never denies it. "current" is a row that matches the current policy again (an undone edit), left pending for a
+ * decision; "gone" is a row someone else decided or closed first; "unavailable" is a server without the route (a
+ * route 404 or 405 with no reason, as during an upgrade), which leaves the row alone. It never falls back to a deny.
  */
-export async function closeStaleApproval(id: string): Promise<"closed" | "gone" | "current"> {
+export async function closeStaleApproval(id: string): Promise<"closed" | "gone" | "current" | "unavailable"> {
   try {
     await approvalsApi.closeStale(id, C.CLOSE_REASON);
   } catch (e) {
     if (isAlreadyDecided(e)) return "gone";
     if (isApprovalPolicyCurrent(e)) return "current";
+    if (e instanceof HttpError && (e.status === 404 || e.status === 405) && !e.reason) return "unavailable";
     throw e;
   }
   return "closed";
@@ -101,11 +105,17 @@ function StaleClose({ id, onClosed }: { id: string; onClosed: (id: string) => vo
     setBusy(true);
     try {
       const outcome = await closeStaleApproval(id);
+      if (outcome === "unavailable") {
+        toast.info(C.CLOSE_UNAVAILABLE);
+        return;
+      }
       if (outcome === "closed") toast.success(C.TOAST_CLOSED);
       if (outcome === "current") toast.info(C.NOW_CURRENT);
       await onClosed(id);
     } catch (e) {
       toast.error(C.CLOSE_FAILED, { description: getErrorMessage(e) });
+      // A run that ended has cancelled its requests: read the list again so the row shows that.
+      if (e instanceof HttpError && RUN_ENDED_REASONS.has(e.reason)) await onClosed(id);
     } finally {
       setBusy(false);
     }

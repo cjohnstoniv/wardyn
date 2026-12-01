@@ -83,7 +83,8 @@ func TestPG_ClosePolicyStaleForRun(t *testing.T) {
 	apEditInPlace(t, ctx, pool, runID)
 	current := apMustCreate(t, raise, pg, runID, types.ApprovalEgressDomain, "current.example.com")
 
-	n, err := approval.ClosePolicyStaleForRun(ctx, st, runID, 2)
+	n, recorded, err := approval.ClosePolicyStaleForRun(ctx, st, runID, 2)
+	<-recorded // the approval.cancel rows are written in the background
 	if err != nil || n != 3 {
 		t.Fatalf("close = %d, %v; want the stale, the unstamped run and the unheld credential rows", n, err)
 	}
@@ -102,7 +103,7 @@ func TestPG_ClosePolicyStaleForRun(t *testing.T) {
 			t.Errorf("%s: %s with %d cancel rows; want PENDING and none", name, got.State, st.cancelsOf(id))
 		}
 	}
-	if n, err := approval.ClosePolicyStaleForRun(ctx, st, runID, 2); err != nil || n != 0 {
+	if n, _, err := approval.ClosePolicyStaleForRun(ctx, st, runID, 2); err != nil || n != 0 {
 		t.Errorf("asked again: %d, %v; want nothing more", n, err)
 	}
 	if len(st.events) != 3 {
@@ -121,10 +122,10 @@ func TestPG_ClosePolicyStaleForRunWaitsForTheEnforcedGeneration(t *testing.T) {
 
 	pending := apRun(t, ctx, pool, apGens("1", "2:T2"), "T2", "1:enforced", "2:pending")
 	held := apInsertRow(t, ctx, pool, pending, types.ApprovalEgressDomain, string(scope), 1, "d1", "")
-	if n, err := approval.ClosePolicyStaleForRun(ctx, st, pending, 2); err != nil || n != 0 {
+	if n, _, err := approval.ClosePolicyStaleForRun(ctx, st, pending, 2); err != nil || n != 0 {
 		t.Errorf("start pending: %d, %v; want nothing closed", n, err)
 	}
-	if n, err := approval.ClosePolicyStaleForRun(ctx, st, pending, 1); err != nil || n != 0 {
+	if n, _, err := approval.ClosePolicyStaleForRun(ctx, st, pending, 1); err != nil || n != 0 {
 		t.Errorf("generation 1 is not current: %d, %v; want nothing closed", n, err)
 	}
 	if got := apRead(t, ctx, pg, held); got.State != types.ApprovalPending {

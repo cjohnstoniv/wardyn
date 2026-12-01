@@ -74,11 +74,12 @@ var auditStrictRoutes = map[string]bool{
 	"PUT /api/v1/governance/units/{id}/egress-candidate":    true,
 	"DELETE /api/v1/governance/units/{id}/egress-candidate": true,
 
-	"POST /api/v1/approvals/{id}/approve":   true,
-	"POST /api/v1/approvals/{id}/deny":      true,
-	"POST /api/v1/approvals/{id}/take-over": true,
-	"POST /api/v1/approvals/{id}/hand-back": true,
-	"POST /api/v1/approvals/{id}/decline":   true,
+	"POST /api/v1/approvals/{id}/approve":     true,
+	"POST /api/v1/approvals/{id}/deny":        true,
+	"POST /api/v1/approvals/{id}/close-stale": true,
+	"POST /api/v1/approvals/{id}/take-over":   true,
+	"POST /api/v1/approvals/{id}/hand-back":   true,
+	"POST /api/v1/approvals/{id}/decline":     true,
 
 	"POST /api/v1/permissions/grants":               true,
 	"DELETE /api/v1/permissions/grants/{id}":        true,

@@ -922,5 +922,5 @@ const (
 const (
 	reasonApprovalPolicyChanged = "approval_policy_changed" // a decision on an approval raised under a policy that is no longer in force
 	reasonApprovalPolicyUnknown = "approval_policy_unknown" // the raiser's policy could not be named, so nothing was raised, joined, polled or minted
-	reasonApprovalPolicyCurrent = "approval_policy_current" // a close_stale deny found the approval current again, so it stayed pending
+	reasonApprovalPolicyCurrent = "approval_policy_current" // a close-stale found the approval current again, so it stayed pending
 )

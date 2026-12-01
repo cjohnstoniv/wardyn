@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -40,7 +41,8 @@ func TestClosePolicyStaleForRun(t *testing.T) {
 	}
 	rows := []types.ApprovalRequest{closedRow(types.ApprovalEgressDomain), closedRow(types.ApprovalToolCall)}
 	st := &runCloserStore{fakeStore: &fakeStore{}, closed: rows}
-	n, err := approval.ClosePolicyStaleForRun(ctx, st, runID, 2)
+	n, recorded, err := approval.ClosePolicyStaleForRun(ctx, st, runID, 2)
+	<-recorded
 	if err != nil || n != 2 || st.runID != runID || st.gen != 2 {
 		t.Fatalf("close = %d, %v (asked run %s gen %d); want 2 for run %s gen 2", n, err, st.runID, st.gen, runID)
 	}
@@ -60,12 +62,12 @@ func TestClosePolicyStaleForRun(t *testing.T) {
 	}
 
 	failing := &runCloserStore{fakeStore: &fakeStore{}, closed: rows, err: errors.New("boom")}
-	if n, err := approval.ClosePolicyStaleForRun(ctx, failing, runID, 2); err == nil || n != 0 || len(failing.audit) != 0 {
+	if n, recorded, err := approval.ClosePolicyStaleForRun(ctx, failing, runID, 2); err == nil || n != 0 || len(failing.audit) != 0 || !isClosed(recorded) {
 		t.Errorf("a store error: %d, %v, %d audit rows; want the error and nothing written", n, err, len(failing.audit))
 	}
 
 	plain := &fakeStore{}
-	if n, err := approval.ClosePolicyStaleForRun(ctx, plain, runID, 2); err != nil || n != 0 || len(plain.audit) != 0 {
+	if n, recorded, err := approval.ClosePolicyStaleForRun(ctx, plain, runID, 2); err != nil || n != 0 || len(plain.audit) != 0 || !isClosed(recorded) {
 		t.Errorf("a store without the method: %d, %v, %d audit rows; want nothing", n, err, len(plain.audit))
 	}
 }
@@ -101,5 +103,68 @@ func TestCloseStale(t *testing.T) {
 	plain := &fakeStore{}
 	if _, err := approval.CloseStale(ctx, plain, row.ID); !errors.Is(err, types.ErrApprovalPolicyCurrent) || len(plain.audit) != 0 {
 		t.Errorf("a store without the method: %v, %d audit rows; want ErrApprovalPolicyCurrent and none", err, len(plain.audit))
+	}
+}
+
+// isClosed reports whether ch is already closed.
+func isClosed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
+// blockingRecorder is a runCloserStore whose Record waits for release, as a slow audit sink does.
+type blockingRecorder struct {
+	*runCloserStore
+	release chan struct{}
+}
+
+func (b *blockingRecorder) Record(ctx context.Context, ev types.AuditEvent) error {
+	<-b.release
+	return b.runCloserStore.Record(ctx, ev)
+}
+
+// ClosePolicyStaleForRun returns once the store close is done, whatever the audit write costs: a caller whose context
+// is already cancelled is not held by a recorder that blocks, and every approval.cancel row is still written once the
+// recorder answers.
+func TestClosePolicyStaleForRunDoesNotWaitOnTheAuditWrite(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	runID := uuid.New()
+	rows := []types.ApprovalRequest{
+		{ID: uuid.New(), RunID: runID, Kind: types.ApprovalEgressDomain, State: types.ApprovalCancelled, DecidedBy: "system", Reason: "policy_changed"},
+		{ID: uuid.New(), RunID: runID, Kind: types.ApprovalToolCall, State: types.ApprovalCancelled, DecidedBy: "system", Reason: "policy_changed"},
+	}
+	st := &blockingRecorder{runCloserStore: &runCloserStore{fakeStore: &fakeStore{}, closed: rows}, release: make(chan struct{})}
+	returned := make(chan struct{})
+	var recorded <-chan struct{}
+	go func() {
+		defer close(returned)
+		var n int
+		var err error
+		n, recorded, err = approval.ClosePolicyStaleForRun(ctx, st, runID, 2)
+		if err != nil || n != 2 {
+			t.Errorf("close = %d, %v; want 2", n, err)
+		}
+	}()
+	select {
+	case <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the close waited on the blocked audit write")
+	}
+	if isClosed(recorded) || len(st.audit) != 0 {
+		t.Fatalf("the rows were written before the recorder answered")
+	}
+	close(st.release)
+	select {
+	case <-recorded:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the audit write never finished")
+	}
+	if len(st.audit) != len(rows) {
+		t.Fatalf("audit rows = %d, want %d despite the cancelled context", len(st.audit), len(rows))
 	}
 }

@@ -1154,10 +1154,11 @@ var routeMatrix = map[string]classifiedRoute{
 	// (an owner may reclaim their own run's PTY, and the act is audited as
 	// session.takeover) — NOT classMember, which would let anyone displace
 	// anyone.
-	"POST /api/v1/runs/{id}/attach/takeover": {class: classOwner, entity: entityRun, ownerTier: tierEntry},
-	"POST /api/v1/approvals/{id}/approve":    {class: classOwner, entity: entityApproval, ownerTier: tierSecurity},
-	"POST /api/v1/approvals/{id}/deny":       {class: classOwner, entity: entityApproval, ownerTier: tierSecurity},
-	"GET /api/v1/approvals/{id}/paths":       {class: classOwner, entity: entityApproval, ownerTier: tierSecurity},
+	"POST /api/v1/runs/{id}/attach/takeover":  {class: classOwner, entity: entityRun, ownerTier: tierEntry},
+	"POST /api/v1/approvals/{id}/approve":     {class: classOwner, entity: entityApproval, ownerTier: tierSecurity},
+	"POST /api/v1/approvals/{id}/deny":        {class: classOwner, entity: entityApproval, ownerTier: tierSecurity},
+	"POST /api/v1/approvals/{id}/close-stale": {class: classOwner, entity: entityApproval, ownerTier: tierSecurity},
+	"GET /api/v1/approvals/{id}/paths":        {class: classOwner, entity: entityApproval, ownerTier: tierSecurity},
 	// #2963: answering a "Needs you" request is interactive entry to its run (admitRunEntry).
 	"POST /api/v1/approvals/{id}/take-over": {class: classOwner, entity: entityApproval, ownerTier: tierEntry},
 	"POST /api/v1/approvals/{id}/hand-back": {class: classOwner, entity: entityApproval, ownerTier: tierEntry},

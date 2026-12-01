@@ -203,6 +203,9 @@ func (s *Server) requireSecondHuman(w http.ResponseWriter, r *http.Request, id u
 // unchanged: an approval rule is refused, the admin token is the audited break-glass, local mode answers 503,
 // and a run that cannot be read fails closed.
 func (s *Server) requireSecondHumanUnder(w http.ResponseWriter, r *http.Request, id uuid.UUID, ap types.ApprovalRequest, run types.AgentRun, haveAP, haveRun bool, dv deciderVerdict) (string, bool) {
+	if isCloseStale(r) { // a close decides nothing, so no four-eyes rule governs it and no break-glass is spent on it
+		return "", true
+	}
 	if !envEnabled(envEgressSecondHuman) && !envEnabled(envCapabilitySecondHuman) && !dv.secondHuman() && !(haveAP && ap.Kind == types.ApprovalFileDownload) {
 		return "", true
 	}

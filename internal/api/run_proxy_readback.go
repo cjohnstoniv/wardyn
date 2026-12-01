@@ -209,14 +209,12 @@ func (s *Server) proxyStartAnswered(ctx context.Context, runID uuid.UUID, rec pr
 }
 
 // closeApprovalsUnderEarlierPolicy closes the run's PENDING approvals raised under an earlier policy of its proxy once
-// generation gen is enforced, the point after which no abandon can make them current again. Each closed row gets its
-// approval.cancel row, as a refused decision's close writes, and the proxy still holding one reads the close at its
-// next poll. It answers how many rows it closed. It runs after the start's own commit, best effort, on a child of ctx:
-// it never outlives the caller's end, so an edit that answers here (narrowEdit.deliver's answer window) or a revive's
-// claimed window still closes by its own bound, and it opens no window of its own for the edit's deadline census. A
-// close cut short, or one that fails, leaves the rows pending, as before, to close on a decision, a poll, or the
-// console's Close. It resumes no paused run: an answer runs under the edit's or revive's run lock, so the report's
-// handler resumes one (approvalClosed) and the pause sweep covers a close made on an answer.
+// generation gen is enforced, after which no abandon can make them current again, and answers how many it closed.
+// Their approval.cancel rows are written in the background (approval.ClosePolicyStaleForRun). It runs after the
+// start's commit, best effort, on a child of ctx, so it never outlives the caller: an edit's answer window or a
+// revive's claimed window still ends by its own bound, and no window of its own enters the edit's deadline census. A
+// close cut short leaves the rows pending, as before. It resumes no paused run, since an answer runs under the edit's
+// or revive's run lock: the report's handler does (approvalClosed), and the pause sweep covers a close on an answer.
 func (s *Server) closeApprovalsUnderEarlierPolicy(ctx context.Context, runID uuid.UUID, gen int) int {
 	closer, ok := s.cfg.Approvals.(approvalPolicyRunCloser)
 	if !ok || gen <= 0 {
@@ -874,16 +872,30 @@ func (s *Server) handleInternalProxyLoaded(w http.ResponseWriter, r *http.Reques
 	if ch.Start.State == types.ProxyStartPending {
 		status = http.StatusAccepted
 	}
-	writeJSON(w, status, map[string]any{"state": ch.Start.State})
-	if ch.Settled == types.ProxyStartEnforced {
-		// After the pause flag and the answer, flushed first, so neither the flag nor the 2xx that ends the proxy's
-		// report retries waits on the close; it runs on the request's context, which ends with this handler.
-		// No lock is held here, so a run paused on a closed request is resumed as a decision's close resumes it.
-		_ = http.NewResponseController(w).Flush()
-		if s.closeApprovalsUnderEarlierPolicy(ctx, claims.RunID, ch.Start.Generation) > 0 {
-			s.approvalClosed(ctx, claims.RunID)
-		}
+	if ch.Start.State != types.ProxyStartEnforced {
+		writeJSON(w, status, map[string]any{"state": ch.Start.State})
+		return
 	}
+	// The active start is enforced, on this report or on an earlier one whose pause flag failed to write: the close
+	// is idempotent, so every successful report of an enforced start asks for it. It runs after the flag and after
+	// the whole answer is sent (writeCompleteJSON), so neither waits on it, on the request's context. No lock is held
+	// here, so a run paused on a closed request is resumed as a decision's close resumes it.
+	writeCompleteJSON(w, status, map[string]any{"state": ch.Start.State})
+	if s.closeApprovalsUnderEarlierPolicy(ctx, claims.RunID, ch.Start.Generation) > 0 {
+		s.approvalClosed(ctx, claims.RunID)
+	}
+}
+
+// writeCompleteJSON is writeJSON with a Content-Length, flushed: the client reads the whole answer, and sees it end,
+// while the handler goes on with work the answer does not wait for.
+func writeCompleteJSON(w http.ResponseWriter, status int, v any) {
+	body, _ := json.Marshal(v)
+	body = append(body, '\n')
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
+	_ = http.NewResponseController(w).Flush()
 }
 
 func isSHA256Hex(v string) bool {

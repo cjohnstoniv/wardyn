@@ -371,6 +371,7 @@ export const APPROVAL_POLICY = {
   CLOSE_REASON: "Closed from the console: no longer valid under the current policy",
   TOAST_CLOSED: "Request closed. A later attempt needs a new approval.",
   CLOSE_FAILED: "Couldn't close this request",
+  CLOSE_UNAVAILABLE: "This server can't close requests yet. The request is unchanged. Try again after the upgrade finishes.",
   NOW_CURRENT: "This request matches the current policy again, so it was not closed. Approve or deny it instead.",
 } as const;
 

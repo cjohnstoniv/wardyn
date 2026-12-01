@@ -207,22 +207,47 @@ type RunPolicyCloser interface {
 	ClosePolicyStaleForRun(ctx context.Context, runID uuid.UUID, gen int) ([]types.ApprovalRequest, error)
 }
 
+// policyCancelRecordBudget bounds the background write of a run close's approval.cancel rows (ClosePolicyStaleForRun).
+const policyCancelRecordBudget = 30 * time.Second
+
 // ClosePolicyStaleForRun is the close when a run's policy generation gen takes effect: the store closes every PENDING
-// row of runID that the run's current proxy would close at its next poll, and each closed row gets its one
+// row of runID that the run's current proxy would close at its next poll, on ctx, and each closed row gets its one
 // approval.cancel row, as a refused decision's close does. It returns how many it closed.
-func ClosePolicyStaleForRun(ctx context.Context, st Store, runID uuid.UUID, gen int) (int, error) {
+//
+// The rows are written in the background, never on ctx: the caller may hold a run lock under an edit's deadline, and
+// each row's sink work can take seconds. They go as one audit batch (audit.RecordBatch), so the store appends or
+// spools every row before any sink runs, under one budget of policyCancelRecordBudget detached from ctx's end.
+// recorded closes when the write is done.
+func ClosePolicyStaleForRun(ctx context.Context, st Store, runID uuid.UUID, gen int) (n int, recorded <-chan struct{}, err error) {
+	done := make(chan struct{})
 	pc, can := st.(RunPolicyCloser)
 	if !can {
-		return 0, nil
+		close(done)
+		return 0, done, nil
 	}
 	closed, err := pc.ClosePolicyStaleForRun(ctx, runID, gen)
-	if err != nil {
-		return 0, fmt.Errorf("approval: close a run's approvals raised under an earlier policy: %w", err)
+	if err != nil || len(closed) == 0 {
+		close(done)
+		if err != nil {
+			return 0, done, fmt.Errorf("approval: close a run's approvals raised under an earlier policy: %w", err)
+		}
+		return 0, done, nil
 	}
-	for _, row := range closed {
-		recordPolicyCancel(ctx, st, row)
+	evs := make([]types.AuditEvent, len(closed))
+	for i, row := range closed {
+		evs[i] = PolicyCancelEvent(row)
 	}
-	return len(closed), nil
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), policyCancelRecordBudget)
+	go func() {
+		defer close(done)
+		defer cancel()
+		if err := audit.RecordBatch(rctx, st, evs); err != nil {
+			for _, ev := range evs {
+				audit.LogWriteFailure(rctx, ev, err)
+			}
+		}
+	}()
+	return len(closed), done, nil
 }
 
 // StaleCloser is the optional store method behind CloseStale.

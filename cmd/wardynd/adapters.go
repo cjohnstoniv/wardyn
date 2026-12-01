@@ -147,6 +147,12 @@ func (a approvalStore) Record(ctx context.Context, ev types.AuditEvent) error {
 	return a.rec.Record(ctx, ev)
 }
 
+// RecordBatch hands a batch to the recorder in one call, so a run close's approval.cancel rows are all stored before
+// any sink runs (approval.ClosePolicyStaleForRun).
+func (a approvalStore) RecordBatch(ctx context.Context, evs []types.AuditEvent) error {
+	return audit.RecordBatch(ctx, a.rec, evs)
+}
+
 var _ approval.Store = approvalStore{}
 
 // approvalService implements api.ApprovalService over the approval FSM package.
@@ -172,7 +178,8 @@ func (s *approvalService) ReconcilePolicyStale(ctx context.Context, ap types.App
 	return approval.ReconcilePolicyStale(ctx, s.st, ap)
 }
 func (s *approvalService) ClosePolicyStaleForRun(ctx context.Context, runID uuid.UUID, gen int) (int, error) {
-	return approval.ClosePolicyStaleForRun(ctx, s.st, runID, gen)
+	n, _, err := approval.ClosePolicyStaleForRun(ctx, s.st, runID, gen) // its audit rows are written in the background
+	return n, err
 }
 func (s *approvalService) CloseStale(ctx context.Context, id uuid.UUID) (types.ApprovalRequest, error) {
 	return approval.CloseStale(ctx, s.st, id)

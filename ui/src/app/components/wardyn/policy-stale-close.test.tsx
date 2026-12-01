@@ -3,9 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// Close on a request whose policy changed: it sends a deny that carries close_stale, which the server answers by closing
-// the row only while it is still stale, and has the caller read its list and count again. A row current again (409
-// approval_policy_current) is read again with no closed toast. It never denies. Approve and Deny stay off.
+// Close on a request whose policy changed: it posts the close-stale route, which the server answers by closing the row
+// only while it is still stale, and has the caller read its list and count again. A row current again (409
+// approval_policy_current) is read again with no closed toast. A server without the route leaves the row alone. It
+// never denies. Approve and Deny stay off.
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -115,6 +116,28 @@ describe("Close on a stale request", () => {
     expect(toastError).not.toHaveBeenCalled();
     expect(toastInfo).toHaveBeenCalledWith(P.NOW_CURRENT);
     expect(denyMock).not.toHaveBeenCalled();
+  });
+
+  it("a server without the close route leaves the row alone and never falls back to a deny", async () => {
+    closeStaleMock.mockRejectedValue(new HttpError(404, "404 page not found", ""));
+    const onStaleClosed = vi.fn();
+    showCard(stale(), onStaleClosed);
+    await userEvent.click(await screen.findByRole("button", { name: P.CLOSE }));
+    await vi.waitFor(() => expect(toastInfo).toHaveBeenCalledWith(P.CLOSE_UNAVAILABLE));
+    expect(onStaleClosed).not.toHaveBeenCalled();
+    expect(denyMock).not.toHaveBeenCalled();
+    expect(toastSuccess).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: P.CLOSE })).toBeEnabled();
+  });
+
+  it("a run that ended refuses the close with a toast and the list is read again", async () => {
+    closeStaleMock.mockRejectedValue(new HttpError(409, "The run has ended.", "approval_run_ended"));
+    const onStaleClosed = vi.fn();
+    showCard(stale(), onStaleClosed);
+    await userEvent.click(await screen.findByRole("button", { name: P.CLOSE }));
+    await vi.waitFor(() => expect(onStaleClosed).toHaveBeenCalledWith("a1"));
+    expect(toastError).toHaveBeenCalledWith(P.CLOSE_FAILED, expect.anything());
+    expect(toastSuccess).not.toHaveBeenCalled();
   });
 
   it("a request someone else decided first is read again without a closed toast", async () => {

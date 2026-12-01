@@ -162,13 +162,14 @@ function goJSONTags(src: string, structName: string): string[] {
 describe("source parity — internal/api decisionRequest vs the body this module builds", () => {
   const approvalsGo = readFileSync(join(repoRoot(), "internal/api/approvals.go"), "utf8");
 
-  it("every json tag on the Go decision body is a key approve() or closeStale() can send", async () => {
+  it("every json tag on the Go decision body is a key approve() can send; closeStale() posts its own route", async () => {
     const goTags = goJSONTags(approvalsGo, "decisionRequest");
-    expect(goTags.length).toBe(4); // stale-regex guard: reason, the two decision_*, close_stale
+    expect(goTags.length).toBe(3); // stale-regex guard: reason + the two decision_*
     await approvals.approve("ap_1", "r", { scope: "until", until: UNTIL });
     await approvals.closeStale("ap_1", "r");
-    expect(sentPath(1)).toContain("/approvals/ap_1/deny");
-    expect(sentBody(1)).toEqual({ reason: "r", close_stale: true });
+    expect(sentPath(1)).toContain("/approvals/ap_1/close-stale");
+    expect(sentPath(1)).not.toContain("/deny");
+    expect(sentBody(1)).toEqual({ reason: "r" });
     const wireKeys = new Set([...Object.keys(sentBody()), ...Object.keys(sentBody(1))]);
     const missing = goTags.filter((t) => !wireKeys.has(t));
     expect(

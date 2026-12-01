@@ -37,10 +37,6 @@ type decisionRequest struct {
 	// shell callers) puts nothing on the wire and Normalize() keeps `run`.
 	Scope     types.ApprovalScope `json:"decision_scope,omitempty"`
 	ExpiresAt *time.Time          `json:"decision_expires_at,omitempty"`
-	// CloseStale, on a deny only, closes an approval still raised under an earlier policy instead of denying it,
-	// as a refused decision closes it (CANCELLED, policy_changed). One current again stays PENDING and answers 409
-	// approval_policy_current, so the console's Close never denies a request a person can still decide.
-	CloseStale bool `json:"close_stale,omitempty"`
 }
 
 // maxDecisionUntil bounds an `until`-scoped grant. A decision that outlives
@@ -384,7 +380,8 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, approve bool) {
 	if !ok {
 		return
 	}
-	body, ok := decodeDecisionFor(w, r, approve)
+	closing := isCloseStale(r) // POST .../close-stale: every rule a deny runs, then a close, never a decision
+	body, ok := decodeDecisionFor(w, r, closing)
 	if !ok {
 		return
 	}
@@ -569,16 +566,11 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, approve bool) {
 	}
 	decidedByType, decidedBy := actorFromRequest(r)
 
-	// approve -> State is the translation this line performs because
-	// ApprovalDecision.State is the single source of truth DecideApproval
-	// persists (no separate bool to keep in sync).
-	state := types.ApprovalDenied
-	if approve {
-		state = types.ApprovalApproved
-	}
-	// A deny's close_stale runs every rule above as a deny does, then closes instead of deciding (decideOrClose).
-	result, err := s.decideOrClose(r.Context(), id, body.CloseStale, decidedByType, types.ApprovalDecision{
-		State:              state,
+	// approve -> State (decisionState) is the translation this line performs because ApprovalDecision.State is the
+	// single source of truth DecideApproval persists (no separate bool to keep in sync). A close decides nothing
+	// (decideOrClose).
+	result, err := s.decideOrClose(r.Context(), id, closing, decidedByType, types.ApprovalDecision{
+		State:              decisionState(approve),
 		DecidedBy:          decidedBy,
 		Reason:             body.Reason,
 		Scope:              scope,
@@ -606,6 +598,10 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, approve bool) {
 		// only ever name an egress_domain approval that exists.
 		s.recordBypassFailure(r, id, ap, haveAP, bypassSwitch, decideErrorClass(err))
 		writeDecideError(w, r, err)
+		return
+	}
+	if closing { // a close is no decision: none of a decision's echoes below runs, and it spent no break-glass
+		writeJSON(w, http.StatusOK, result)
 		return
 	}
 	// The decision is counted in decideOrClose (approvalResolved), at the one service call both handlers funnel

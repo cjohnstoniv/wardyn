@@ -19,7 +19,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { APIRequestContext, Page } from "@playwright/test";
 import { test, expect, ADMIN_TOKEN, consoleAPI, gotoConsole, navTo, navToRoute, sql } from "./fixtures";
-import { APPROVAL_HOST_EXACT as EX, APPROVAL_MCP_CALL, APPROVAL_POLICY } from "../src/app/components/wardyn/copy/approvals";
+import { APPROVAL_HOST_EXACT as EX, APPROVAL_MCP_CALL, APPROVAL_POLICY, APPROVALS_TAB } from "../src/app/components/wardyn/copy/approvals";
+import { RUNS_ROW_WORD } from "../src/app/components/wardyn/copy/runs-landing";
 import { HOST_CALL_CARD } from "../src/app/components/wardyn/copy/files-review";
 import { COMPONENTS_ADMIN } from "../src/app/components/wardyn/copy/components-admin";
 import { REQUEST_RULES } from "../src/app/components/screens/components/request-rules-field";
@@ -150,8 +151,10 @@ test("Close on the run's Approvals tab ends a stale row and it leaves the pendin
   const tab = page.getByRole("tab", { name: /Approvals/ });
   await expect(tab).toHaveText(tabCount(before));
   await tab.click();
-  // The pending row is keyed by its host and its banner, which only a PENDING row wears, not by the Close button.
-  const pendingRow = page.locator("div").filter({ hasText: host }).filter({ has: page.getByTestId("policy-changed-banner") });
+  // The pending row is keyed by its host inside the tab's Waiting section, not by the Close button and not by History,
+  // which lists the row once it is closed. The section goes when nothing is left waiting.
+  const waitingSection = page.locator(`section[aria-label="${APPROVALS_TAB.WAITING}"], section[aria-label="${RUNS_ROW_WORD.WAITING_FOR_ADMIN}"]`);
+  const pendingRow = waitingSection.locator("div").filter({ hasText: host });
   await expect(pendingRow.first()).toBeVisible();
   const card = page.locator("div").filter({ hasText: host }).filter({ has: page.getByTestId("policy-stale-close") }).last();
   await expect(card.getByTestId("policy-changed-banner")).toHaveText(APPROVAL_POLICY.BANNER);

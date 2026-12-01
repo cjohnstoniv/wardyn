@@ -30,19 +30,19 @@ func (c *closeStaleApprovals) CloseStale(_ context.Context, id uuid.UUID) (types
 	return c.closed, nil
 }
 
-// TestDenyCloseStale: a deny's close_stale closes through CloseStale and never decides; a row current again answers
-// 409 approval_policy_current; a service without CloseStale answers the same and decides nothing; an approve that sends
-// close_stale is refused before any close.
-func TestDenyCloseStale(t *testing.T) {
+// TestCloseStaleRoute: POST .../close-stale closes through CloseStale and never decides; a row current again answers
+// 409 approval_policy_current; a service without CloseStale answers the same and decides nothing; a decision_scope on
+// it is refused before any close; and a deny stays a deny, never a close.
+func TestCloseStaleRoute(t *testing.T) {
 	h := newHarness(t)
 	runID := uuid.New()
 	st := &dispatchTestStore{run: types.AgentRun{ID: runID, CreatedBy: "t@example.com"}, state: types.RunRunning}
 	fa := newFakeApprovals()
-	fa.decideErr = errors.New("a close_stale must not decide") // a Decide here answers 500
+	fa.decideErr = errors.New("a close must not decide") // a Decide here answers 500
 	apID := seedPendingApproval(t, fa, runID)
 	closed := types.ApprovalRequest{ID: apID, RunID: runID, Kind: types.ApprovalEgressDomain, State: types.ApprovalCancelled,
 		DecidedBy: "system", Reason: "policy_changed"}
-	const body = `{"reason":"closed","close_stale":true}`
+	const body = `{"reason":"closed"}`
 	path := "/api/v1/approvals/" + apID.String() + "/"
 	server := func(svc ApprovalService) *Server {
 		cfg := baseTestConfig(h, st)
@@ -52,23 +52,28 @@ func TestDenyCloseStale(t *testing.T) {
 	}
 
 	closer := &closeStaleApprovals{fakeApprovals: fa, closed: closed}
-	if w := do(t, server(closer), http.MethodPost, path+"deny", adminToken, body); w.Code != http.StatusOK || closer.calls != 1 {
+	if w := do(t, server(closer), http.MethodPost, path+"close-stale", adminToken, body); w.Code != http.StatusOK || closer.calls != 1 {
 		t.Fatalf("still stale: %d %s (%d closes); want 200 and one close", w.Code, w.Body.String(), closer.calls)
 	}
 
 	current := &closeStaleApprovals{fakeApprovals: fa, err: types.ErrApprovalPolicyCurrent}
-	if w := do(t, server(current), http.MethodPost, path+"deny", adminToken, body); w.Code != http.StatusConflict ||
+	if w := do(t, server(current), http.MethodPost, path+"close-stale", adminToken, body); w.Code != http.StatusConflict ||
 		policyStampReason(t, w) != reasonApprovalPolicyCurrent {
 		t.Errorf("current again: %d %s; want 409 %s", w.Code, w.Body.String(), reasonApprovalPolicyCurrent)
 	}
 
-	if w := do(t, server(fa), http.MethodPost, path+"deny", adminToken, body); w.Code != http.StatusConflict ||
+	if w := do(t, server(fa), http.MethodPost, path+"close-stale", adminToken, body); w.Code != http.StatusConflict ||
 		policyStampReason(t, w) != reasonApprovalPolicyCurrent {
 		t.Errorf("no CloseStale: %d %s; want 409 %s", w.Code, w.Body.String(), reasonApprovalPolicyCurrent)
 	}
 
-	refused := &closeStaleApprovals{fakeApprovals: fa, closed: closed}
-	if w := do(t, server(refused), http.MethodPost, path+"approve", adminToken, body); w.Code != http.StatusBadRequest || refused.calls != 0 {
-		t.Errorf("approve with close_stale: %d %s (%d closes); want 400 and no close", w.Code, w.Body.String(), refused.calls)
+	scoped := &closeStaleApprovals{fakeApprovals: fa, closed: closed}
+	if w := do(t, server(scoped), http.MethodPost, path+"close-stale", adminToken, `{"reason":"r","decision_scope":"once"}`); w.Code != http.StatusBadRequest || scoped.calls != 0 {
+		t.Errorf("close with a scope: %d %s (%d closes); want 400 and no close", w.Code, w.Body.String(), scoped.calls)
+	}
+
+	deny := &closeStaleApprovals{fakeApprovals: fa, closed: closed}
+	if w := do(t, server(deny), http.MethodPost, path+"deny", adminToken, `{"reason":"r","close_stale":true}`); w.Code != http.StatusInternalServerError || deny.calls != 0 {
+		t.Errorf("a deny naming close_stale: %d %s (%d closes); want the deny (its Decide here answers 500) and no close", w.Code, w.Body.String(), deny.calls)
 	}
 }
