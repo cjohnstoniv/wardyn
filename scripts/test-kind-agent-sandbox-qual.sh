@@ -281,6 +281,7 @@ kubectl)
     *"create serviceaccount"*) printf 'ServiceAccount\twardynd\n' | items ;;
     *) printf 'ClusterRoleBinding\twardyn-conformance-wardynd\n' | items ;;
     esac ;;
+  *"get node "*InternalIP*) echo 172.18.0.2 ;;
   "get -f - -o json") cat >/dev/null; printf 'DaemonSet\tkata-deploy\n' | items ;;
   "get nodes -o json") printf '%s\n' "${FAKE_NAME}-control-plane" "${FAKE_NAME}-worker" "${FAKE_NAME}-worker2" | py 'import sys, json
 print(json.dumps({"items": [{"metadata": {"name": l.strip(), "labels": {}}, "spec": {"taints": []}, "status": {"nodeInfo": {"kernelVersion": "6.6.87-node"}}} for l in sys.stdin if l.strip()]}))' ;;
@@ -376,7 +377,8 @@ passed baseline "a clean fake run gives PASS and the whole bundle"
 # the suite's token is made again for each pass (the first check, then CC2 and CC3), each bounded to four hours
 [[ "$(awk -F'\t' '$1 == "kubectl" && $2 ~ /create token wardynd --duration=4h/' "${c}/log" | wc -l)" == 3 ]] || fail "baseline: the wardynd token was not made once at the start and once per pass, 4h each"
 [[ -z "$(awk -F'\t' '$1 == "kubectl" && $2 ~ /create token/ && $2 !~ /--duration=4h/' "${c}/log")" ]] || fail "baseline: a token was made with another lifetime"
-passed baseline-token "the suite's token is minted at the start and again before each of the two passes, 4h each"
+[[ "$(awk -F'\t' '$1 == "kubectl" && $2 ~ /get node [^ ]*-control-plane -o jsonpath=.*InternalIP/' "${c}/log" | wc -l)" == 3 ]] || fail "baseline: the control plane's InternalIP was not read for each suite kubeconfig (the canary dials its server from a pod)"
+passed baseline-token "the suite's token is minted at the start and again before each of the two passes, 4h each, with the server the control plane's InternalIP"
 
 # the pin readers hold what is at the head's ci.yml and nightly.yml
 ci_block="$(sed -n '/^  conformance-k8s-agent-sandbox:/,/^  compose:/p' "${ROOT}/.github/workflows/ci.yml")"
@@ -712,7 +714,7 @@ passed formats "the bundle satisfies the release evidence readers, and each of t
 # ── the tools run in containers: helm, go, kind, and python for the JSON ──
 SOCK=unix:///run/wardyn-docker.sock
 HELM_IMG="alpine/helm:3.17.2@sha256:b80eb190fca14707e94a5090235a3f1bf2f206f26761f2890d16a1e570386236"
-GO_IMG="golang@sha256:fa3d596898d9f126af7c01d14ee7597bab3f39cccf392ef36b69fe77cd681f18"
+GO_IMG="golang@sha256:e519d3b0a5b285e5aa53ab9eef02bc6bbb9cb04608389b743a136a9ce75f0d1e"
 CLI_IMG="docker:28.5.2-cli@sha256:625d9431a9f54c5a2bc90f24f0e1c3d55b1349fd857dd85035f98c2c9acbdd4d"
 UG="$(id -u):$(id -g)"
 
