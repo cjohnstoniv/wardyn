@@ -12,37 +12,29 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// Only a refusal that names openid answers id_token_missing: invalid_scope with openid in its description. A bare
-// invalid_scope, one about offline_access, and any other code that merely mentions OpenID keep exchange_failed;
-// consent and interaction keep their own codes.
+// invalid_scope answers scope_refused whatever its description says: one naming openid, one listing openid among
+// the supported scopes, one naming another scope and one echoing the whole request all read the same, since a
+// description is never parsed. consent and interaction keep their own codes; every other code, one mentioning
+// OpenID included, keeps exchange_failed.
 func TestEndpointOIDCOpenID_AuthorityErrorReason(t *testing.T) {
-	on := oidcRow().OIDC
-	off := noIDTokenRow(oidcRow()).OIDC
 	for _, tc := range []struct {
-		name       string
-		o          *types.ProviderOIDC
-		code, desc string
-		want       string
+		name, code, desc, want string
 	}{
-		{"invalid_scope naming openid", on, "invalid_scope", "The requested scope 'openid' is not allowed for this client", reasonEndpointOIDCIDTokenMissing},
-		{"invalid_scope listing openid", on, "invalid_scope", "scopes openid offline_access are not granted", reasonEndpointOIDCIDTokenMissing},
-		{"a bare invalid_scope", on, "invalid_scope", "", adoCaptureExchangeFailed},
-		{"invalid_scope naming offline_access", on, "invalid_scope", "The requested scope 'offline_access' is not allowed", adoCaptureExchangeFailed},
-		{"invalid_scope naming an OpenID service", on, "invalid_scope", "OpenID Connect provider refused api.read; see https://openid.net/specs", adoCaptureExchangeFailed},
-		{"invalid_client mentioning openid", on, "invalid_client", "client not registered for openid", adoCaptureExchangeFailed},
-		{"invalid_grant mentioning openid", on, "invalid_grant", "code issued for scope openid has expired", adoCaptureExchangeFailed},
-		{"invalid_scope naming openid on a row that asks for none", off, "invalid_scope", "scope openid is invalid", adoCaptureExchangeFailed},
-		{"consent keeps its code", on, entraOAuthConsentRequired, "openid", string(ADOEntraFailureConsentRequired)},
-		{"interaction keeps its code", on, entraOAuthInteractionRequired, "openid", string(ADOEntraFailureInteractionRequired)},
+		{"invalid_scope naming openid", "invalid_scope", "The requested scope 'openid' is not allowed for this client", reasonEndpointOIDCScopeRefused},
+		{"invalid_scope listing openid as supported", "invalid_scope", "Scope api.write is not allowed; supported scopes include openid", reasonEndpointOIDCScopeRefused},
+		{"invalid_scope echoing the whole request", "invalid_scope", "Requested scopes 'openid offline_access api.write' include one that is not allowed: api.write", reasonEndpointOIDCScopeRefused},
+		{"a bare invalid_scope", "invalid_scope", "", reasonEndpointOIDCScopeRefused},
+		{"invalid_scope carrying the consent code keeps consent", "invalid_scope", "AADSTS65001 consent is needed", string(ADOEntraFailureConsentRequired)},
+		{"invalid_client mentioning openid", "invalid_client", "client not registered for openid", adoCaptureExchangeFailed},
+		{"invalid_grant mentioning openid", "invalid_grant", "code issued for scope openid has expired", adoCaptureExchangeFailed},
+		{"consent keeps its code", entraOAuthConsentRequired, "openid", string(ADOEntraFailureConsentRequired)},
+		{"interaction keeps its code", entraOAuthInteractionRequired, "openid", string(ADOEntraFailureInteractionRequired)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := endpointOIDCAuthorityErrorReason(tc.o, tc.code, tc.desc); got != tc.want {
+			if got := endpointOIDCAuthorityErrorReason(tc.code, tc.desc); got != tc.want {
 				t.Errorf("reason = %q, want %q", got, tc.want)
 			}
 		})
-	}
-	if endpointOIDCOpenIDRefused(nil, oauthInvalidScope, "openid") {
-		t.Error("no sign-in block read as an openid refusal")
 	}
 }
 
@@ -83,18 +75,18 @@ func TestEndpointOIDCOpenID_RefusalsEndToEnd(t *testing.T) {
 			return w.Result()
 		}
 	}
-	openid := "AADSTS70011 the scope openid is not valid for " + marker
-	offline := "AADSTS70011 the scope offline_access is not valid for " + marker
+	supported := "AADSTS70011 scope api.write is not allowed; supported scopes include openid; " + marker
+	echoed := "AADSTS70011 requested scopes 'openid offline_access api.write' are not all allowed; " + marker
 	client := "OpenID client unknown: " + marker
 	for _, tc := range []struct {
 		name, binding, want string
 		run                 func(t *testing.T, f *oidcFlow) *http.Response
 	}{
-		{"redirect: invalid_scope naming openid", "", reasonEndpointOIDCIDTokenMissing, redirect("invalid_scope", openid)},
-		{"redirect: invalid_scope naming offline_access", "", adoCaptureExchangeFailed, redirect("invalid_scope", offline)},
+		{"redirect: invalid_scope listing openid as supported", "", reasonEndpointOIDCScopeRefused, redirect("invalid_scope", supported)},
+		{"redirect: invalid_scope echoing the whole request", "", reasonEndpointOIDCScopeRefused, redirect("invalid_scope", echoed)},
 		{"redirect: invalid_client mentioning OpenID", "", adoCaptureExchangeFailed, redirect("invalid_client", client)},
-		{"token endpoint: invalid_scope naming openid", "", reasonEndpointOIDCIDTokenMissing, tokenEndpoint("invalid_scope", openid)},
-		{"token endpoint: invalid_scope naming offline_access", "", adoCaptureExchangeFailed, tokenEndpoint("invalid_scope", offline)},
+		{"token endpoint: invalid_scope listing openid as supported", "", reasonEndpointOIDCScopeRefused, tokenEndpoint("invalid_scope", supported)},
+		{"token endpoint: invalid_scope echoing the whole request", "", reasonEndpointOIDCScopeRefused, tokenEndpoint("invalid_scope", echoed)},
 		{"token endpoint: invalid_client mentioning OpenID", "", adoCaptureExchangeFailed, tokenEndpoint("invalid_client", client)},
 		{"a successful response with no identity token, console binding", "", reasonEndpointOIDCIDTokenMissing, func(t *testing.T, f *oidcFlow) *http.Response {
 			f.fake.SetOmitIDToken(true)
@@ -130,16 +122,16 @@ func TestEndpointOIDCOpenID_RefusalsEndToEnd(t *testing.T) {
 	}
 }
 
-// A row with require_id_token false asks for no openid, so the authority's invalid_scope is about another scope and
-// keeps exchange_failed.
-func TestEndpointOIDCOpenID_ARowThatAsksForNoOpenIDKeepsExchangeFailed(t *testing.T) {
+// A row with require_id_token false asks for no openid; an invalid_scope there is about another scope, and still
+// answers scope_refused.
+func TestEndpointOIDCOpenID_ARowThatAsksForNoOpenIDStillSaysScopeRefused(t *testing.T) {
 	f := newOIDCFlow(t, types.OIDCBindingNone)
 	off := noIDTokenRow(f.row)
 	f.site.set(func(b *types.ModelProviders) { b.Providers[0] = off })
 	f.row = off
 	at := f.begin(t, oidcPersonSub)
 	q := url.Values{"state": at.q["state"], "error": {"invalid_scope"}}
-	if w := f.callback(oidcPersonSub, q, at.cookies); w.Header().Get("Location") != f.errorRedirect(adoCaptureExchangeFailed) {
-		t.Fatalf("Location %q; want exchange_failed", w.Header().Get("Location"))
+	if w := f.callback(oidcPersonSub, q, at.cookies); w.Header().Get("Location") != f.errorRedirect(reasonEndpointOIDCScopeRefused) {
+		t.Fatalf("Location %q; want scope_refused", w.Header().Get("Location"))
 	}
 }

@@ -95,8 +95,9 @@ describe("the switch", () => {
     expect(screen.queryByText(O.BIND_OFF)).not.toBeInTheDocument();
   });
 
-  it("the sign-in failure for a missing identity token names this switch", () => {
+  it("the sign-in failures for a missing identity token and a refused scope name this switch", () => {
     expect(OIDC_SIGN_IN.FAIL.id_token_missing("Corp SSO")).toContain(`"${O.ID_TOKEN.replace(" (openid)", "")}"`);
+    expect(OIDC_SIGN_IN.FAIL.scope_refused("Corp SSO")).toContain(`"${O.ID_TOKEN.replace(" (openid)", "")}"`);
   });
 
   it("a stored false opens off", () => {

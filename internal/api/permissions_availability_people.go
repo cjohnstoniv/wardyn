@@ -28,7 +28,8 @@ const (
 	// email, so the allow grants nothing (unverifiedEmailAllow).
 	availabilityWarnUnverifiedEmail = "unverified_email"
 	// availabilityWarnSeveral: the subject names more than one known person: two principals that differ only in
-	// case, or an email (that sign-in vouches for) more than one person has. It grants all of them.
+	// case, an email (that sign-in vouches for) more than one person has, or one person's principal that is
+	// another's email. It grants all of them.
 	availabilityWarnSeveral = "several_people"
 )
 
@@ -40,7 +41,8 @@ type availabilityWarning struct {
 }
 
 // availabilityUserWarnings flags the user rows in allowed against the people the deployment knows, through the
-// same identity sources GET /people lists (store.PeopleSubjectStore), in one lookup for the listed subjects.
+// same identity sources GET /people lists (store.PeopleSubjectStore), in one call for the listed subjects (the
+// store batches a long list, so every row is checked).
 // Only a deployment with OIDC sign-in keeps those identities, so any other warns about nothing. The warnings
 // are advice: a lookup that fails is logged and the availability read still answers.
 func (s *Server) availabilityUserWarnings(ctx context.Context, allowed []types.CapabilityGrant) []availabilityWarning {
@@ -71,8 +73,10 @@ func userRowToCheck(g types.CapabilityGrant, sub string) bool {
 }
 
 // userGrantWarnings compares each user row's subject as capabilitySubjects does, through
-// types.CanonicalUserSubject: a principal always matches; an email matches only when emailMatches (sign-in
-// vouches for email, or the operator lets unverified email grant).
+// types.CanonicalUserSubject. The people a row grants are the distinct principals it names: by sign-in id always,
+// and by email only when emailMatches (sign-in vouches for email, or the operator lets unverified email grant).
+// One person is fine, however many ways they match; more than one is several_people, even when one of them
+// matched by sign-in id. None is unverified_email when an email untrusted for access matched, else unknown_person.
 func userGrantWarnings(allowed []types.CapabilityGrant, matches []store.SubjectMatch, emailMatches bool) []availabilityWarning {
 	var out []availabilityWarning
 	for _, g := range allowed {
@@ -80,26 +84,25 @@ func userGrantWarnings(allowed []types.CapabilityGrant, matches []store.SubjectM
 		if !userRowToCheck(g, sub) {
 			continue
 		}
-		var byPrincipal, byEmail []string
+		var granted []string
+		untrustedEmail := false
 		for _, m := range matches {
-			switch {
-			case m.Email == "" && types.CanonicalUserSubject(m.Principal) == sub && !slices.Contains(byPrincipal, m.Principal):
-				byPrincipal = append(byPrincipal, m.Principal)
-			case m.Email != "" && types.CanonicalUserSubject(m.Email) == sub && !slices.Contains(byEmail, m.Principal):
-				byEmail = append(byEmail, m.Principal)
+			byPrincipal := m.Email == "" && types.CanonicalUserSubject(m.Principal) == sub
+			byEmail := m.Email != "" && types.CanonicalUserSubject(m.Email) == sub
+			untrustedEmail = untrustedEmail || (byEmail && !emailMatches)
+			if (byPrincipal || (byEmail && emailMatches)) && !slices.Contains(granted, m.Principal) {
+				granted = append(granted, m.Principal)
 			}
 		}
 		kind := ""
 		switch {
-		case len(byPrincipal) == 1:
-		case len(byPrincipal) > 1:
+		case len(granted) > 1:
 			kind = availabilityWarnSeveral
-		case len(byEmail) == 0:
-			kind = availabilityWarnUnknown
-		case !emailMatches:
+		case len(granted) == 1:
+		case untrustedEmail:
 			kind = availabilityWarnUnverifiedEmail
-		case len(byEmail) > 1:
-			kind = availabilityWarnSeveral
+		default:
+			kind = availabilityWarnUnknown
 		}
 		if kind != "" {
 			out = append(out, availabilityWarning{GrantID: g.ID, Subject: g.Subject, Kind: kind})

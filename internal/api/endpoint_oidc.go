@@ -764,7 +764,7 @@ func (s *Server) handleEndpointOIDCCallback(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if code := r.URL.Query().Get("error"); code != "" {
-		fail(endpointOIDCAuthorityErrorReason(row.OIDC, code, r.URL.Query().Get("error_description")))
+		fail(endpointOIDCAuthorityErrorReason(code, r.URL.Query().Get("error_description")))
 		return
 	}
 	code := r.URL.Query().Get("code")

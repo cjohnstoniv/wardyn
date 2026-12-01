@@ -308,8 +308,8 @@ func (s *Server) redeemEntraCode(ctx context.Context, cfg ADOEntraConfig, ec ent
 	})
 	if err != nil {
 		reason := adoCaptureErrorCode(err)
-		if ec.oidc != nil && reason == adoCaptureExchangeFailed && endpointOIDCOpenIDRefused(ec.oidc.row.OIDC, resp.Error, resp.ErrorDescription) {
-			reason = reasonEndpointOIDCIDTokenMissing
+		if ec.oidc != nil {
+			reason = endpointOIDCScopeReason(reason, resp.Error)
 		}
 		slog.WarnContext(ctx, "wardynd: the "+ec.label()+" sign-in code exchange failed",
 			slog.String("row", ec.rowUID), slog.String("reason", reason), slog.Any("err", err))

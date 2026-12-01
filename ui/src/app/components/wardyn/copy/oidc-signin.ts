@@ -42,9 +42,12 @@ export const OIDC_SIGN_IN = {
       `That account at ${name} isn't the one you use in Wardyn. Sign in with your own account.`,
     unusable_grant: (name: string) =>
       `${name} didn't give Wardyn a sign-in it can renew, so it can't keep you signed in. Ask your admin to allow offline access for the Wardyn client.`,
-    // id_token_missing: the provider asks for openid and the sign-in service gave no identity token or refused the scope.
+    // id_token_missing: the provider asks for openid and the sign-in service answered without an identity token.
     id_token_missing: (name: string) =>
       `${name} didn't give Wardyn an identity token. If its sign-in client can't request openid, ask your admin to turn off "Request an identity token" on this provider.`,
+    // scope_refused: the sign-in service refused one of the requested scopes (invalid_scope); which one is not known.
+    scope_refused: (name: string) =>
+      `${name} refused one of the scopes Wardyn asked for. If its sign-in client can't request openid, ask your admin to turn off "Request an identity token" on this provider; otherwise ask them to check the scopes it asks for.`,
     store_error: () => "Wardyn couldn't save your sign-in. Try again.",
     unreachable: (name: string) => `Wardyn couldn't reach ${name}. Try again in a moment.`,
   },
@@ -98,6 +101,8 @@ export function oidcFailureKind(reason: string): OidcFailure {
       return "identity_binding";
     case "id_token_missing":
       return "id_token_missing";
+    case "scope_refused":
+      return "scope_refused";
     case "store_error":
       return "store_error";
     case "unusable_grant":
