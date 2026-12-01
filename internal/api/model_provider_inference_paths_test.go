@@ -161,3 +161,40 @@ func TestMissingProxySetting_InferencePaths(t *testing.T) {
 		t.Errorf("no declared route: missing %q", got)
 	}
 }
+
+// A Claude subscription that routes through its own gateway declares routes like a key lane does: dispatch hands
+// them to the run's proxy under the gateway's scheme, host and port, the generated config loads, and a runner
+// that does not carry the setting is refused for it. A subscription on the vendor host declares none.
+func TestDispatch_SubscriptionInferencePathsReachProxyConfig(t *testing.T) {
+	p := subProvider("sub-gw")
+	p.BaseURL = "https://llm.corp.example:8443/anthropic"
+	p.InferencePaths = []types.ProviderInferencePath{declaredRoute("/anthropic/deployments/{deployment}/infer")}
+	h, st, _ := subHarness(t, p)
+	plan, ok := dispatchSub(h, st, &types.RunPolicySpec{}, map[string]string{}, nil)
+	if !ok {
+		t.Fatal("dispatch refused the run")
+	}
+	key := "https://llm.corp.example:8443"
+	if got := plan.inferencePaths[key]; len(plan.inferencePaths) != 1 || !slices.Equal(got, p.InferencePaths) {
+		t.Fatalf("inference paths = %v, want %v under %s", plan.inferencePaths, p.InferencePaths, key)
+	}
+	pc := runner.ProxyConfig{RunToken: "tok", ControlPlaneURL: "http://127.0.0.1:8080", LLMUpstreams: plan.llmUpstreams,
+		LLMChannelHosts: plan.channelHosts, InferencePaths: plan.inferencePaths}
+	raw, err := runner.BuildProxyConfig(st.run.ID, pc, runner.ProxyListenPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := proxy.LoadConfigBytes(raw); err != nil {
+		t.Fatalf("the dispatched config does not load: %v", err)
+	}
+	if got := missingProxySetting(pc, runnerwire.Caps{MoveState: true}); got != runnerwire.ProxySettingInferencePaths {
+		t.Errorf("an old runner: missing %q, want inference_paths", got)
+	}
+
+	vendor := subProvider("sub-vendor")
+	h, st, _ = subHarness(t, vendor)
+	plan, ok = dispatchSub(h, st, &types.RunPolicySpec{}, map[string]string{}, nil)
+	if !ok || plan.inferencePaths != nil {
+		t.Fatalf("a subscription on the vendor host: ok=%v paths=%v, want none", ok, plan.inferencePaths)
+	}
+}

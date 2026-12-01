@@ -409,6 +409,11 @@ func (s *Server) resolveProviderLane(ctx context.Context, run types.AgentRun, p 
 		if lane.chosen != nil && !s.takeProviderGatewayRoute(ctx, lr, &prov, lane.chosen.provider, llm) {
 			return nil, nil, injections, providerDispatch{}, false
 		}
+		if lane.chosen != nil && lane.chosen.provider.Kind == types.ModelProviderAnthropicSubscription {
+			// A subscription's gateway is dialled like a key lane's, so its declared routes are metered too.
+			// Nothing else of the key arm applies: no credential grant, model list or header.
+			prov.addSubscriptionInferencePaths(lane.chosen.provider)
+		}
 		if lane.chosen == nil || !providerKeyKind(lane.chosen.provider.Kind) {
 			continue
 		}
