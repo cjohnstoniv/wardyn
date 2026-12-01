@@ -65,6 +65,7 @@
 
 - Each run's page shows input, output and cache-read tokens per model; `GET /api/v1/runs/{id}/model-usage` adds cache-write and reasoning. All come from the provider, never estimated. They are readable by the run's owner and admins, for a finished run too.
 - Counts are the provider's. Anthropic and Bedrock input excludes cache tokens; OpenAI input includes cached tokens. Read each model's line by its `vendor`; the totals add the fields as reported.
+- A call reported `unknown_shape` keeps its path only as an OpenTelemetry `url.template`. The brokered route's prefix, public model-API words (`deployments`, `chat`, `infer`) and versions (`v1`) are kept; every other segment is `{id}`, with no query string. Token counts, batches and files are not recorded.
 - It is on by default. `WARDYN_MODEL_USAGE=off` stops it ([ENV.md](../ENV.md)). A remote or hybrid laptop runner needs it set on the runner too; until then wardynd drops and does not count that runner's records.
 
 | Not counted | Shown as |
@@ -73,6 +74,7 @@
 | A Chat Completions stream without `stream_options.include_usage` (Wardyn does not rewrite the request) | uncounted, `stream_without_usage` |
 | A stream cut before its final usage | partial, `stream_cut` |
 | An answer whose `usage` is missing, for example from a gateway that omits it | uncounted, `no_usage` |
+| A brokered model call (the `/wardyn/llm/*` route or an Azure Foundry gate) to a path no parser reads, such as a gateway's own inference route | uncounted, `unknown_shape`, with its route in `uncounted_url_templates` (at most 20 per model line, the rest under `other`) |
 | A body over 8 MiB, one that does not parse, or a coding Wardyn cannot decode | uncounted, `body_oversize`, `parse_error`, `undecodable` |
 | The meter itself failing | uncounted, `meter_error` |
 | The calls of a model line whose counts add up past 9,223,372,036,854,775,807, or would take a total of the view past it | uncounted, `count_out_of_range`, in the line and the totals |

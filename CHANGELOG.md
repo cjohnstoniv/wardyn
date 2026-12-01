@@ -11,6 +11,18 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- A model call on the brokered route to a path Wardyn does not parse, such as a gateway's own inference route, is now recorded as an uncounted call (reason `unknown_shape`) with its route template instead of not at all.
+
+### Defaults changed by this upgrade
+
+- Model calls Wardyn cannot parse are now recorded: a call on the brokered route or through an Azure Foundry gate to a path no parser reads is shown as not counted (`unknown_shape`) with its route template, so `uncounted_calls` can rise where it read 0, each such call stores one more usage row, and on a runner whose audit spool is full such a call can be refused. Reaches every deployment with model usage on (the default). No setting restores only the old coverage; `WARDYN_MODEL_USAGE=off` stops these rows and every token count.
+
+### Before you upgrade
+
+- Runs whose apps call model routes Wardyn does not parse now show those calls as not counted (`unknown_shape`), so `uncounted_calls` can rise after the upgrade where it read 0. Migration 0458 adds a column; rolling back leaves it in place and an older server ignores it.
+
 ## [0.11.0] — 2026-12-02
 
 Organisation scale, and credentials kept out of the sandbox. Runs can carry extra containers beside the agent, run on

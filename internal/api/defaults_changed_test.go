@@ -91,6 +91,7 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 			on:  upgradeEstate{AWSCLISigV4Lane: true},
 			off: upgradeEstate{AWSSSOProxyInject: true, Site: sso},
 		},
+		"model_usage_unknown_shape": {on: upgradeEstate{ModelUsageOn: true}, off: upgradeEstate{}},
 	}
 	for _, d := range defaultChanges {
 		f, ok := fixtures[d.Name]
@@ -224,7 +225,8 @@ func (f *upgradeFake) UpgradeOrigin(_ context.Context, current string) (store.Up
 // upgradeRows runs the two rows through upgradeChecks, as handleSetupStatus does.
 func upgradeRows(t *testing.T, f *upgradeFake) map[string]SetupCheck {
 	t.Helper()
-	s := &Server{cfg: Config{Store: f}}
+	// model usage off: its default change applies to every estate and would add an entry to every count here.
+	s := &Server{cfg: Config{Store: f, ModelUsageOff: true}}
 	out := map[string]SetupCheck{}
 	for _, chk := range s.upgradeChecks(context.Background(), f.siteCfg) {
 		out[chk.ID] = chk
@@ -336,7 +338,7 @@ func TestSetupStatus_ShowsTheUpgradeRows(t *testing.T) {
 		origin:     store.UpgradeOrigin{Recorded: true, Previous: "0.9.2"},
 	}
 	ids := func() []string {
-		return setupCheckIds(t, New(Config{AdminToken: adminToken, Store: upgradeStatusFake{f}}))
+		return setupCheckIds(t, New(Config{AdminToken: adminToken, Store: upgradeStatusFake{f}, ModelUsageOff: true}))
 	}
 	if got := ids(); !slices.Contains(got, "self_host_runner_grant") || !slices.Contains(got, "defaults_changed") {
 		t.Fatalf("setup status ids = %v, want self_host_runner_grant and defaults_changed", got)

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
+	"github.com/cjohnstoniv/wardyn/internal/modelusage"
 	"github.com/cjohnstoniv/wardyn/internal/runnerspool"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -23,8 +24,9 @@ import (
 type ModelUsageStore interface {
 	// InsertModelUsage keeps one row per call id and reports whether this call stored it: a retried
 	// POST or a replayed spool finds the id taken and stores nothing. evidence is "" for a row the
-	// proxy posted itself, or the run's evidence source for a row a runner replayed.
-	InsertModelUsage(ctx context.Context, runID uuid.UUID, u egress.ModelUsage, at time.Time, evidence string) (bool, error)
+	// proxy posted itself, or the run's evidence source for a row a runner replayed. requestPath is the row's
+	// request path; only an unknown_shape row keeps it, and only as a url.template.
+	InsertModelUsage(ctx context.Context, runID uuid.UUID, u egress.ModelUsage, requestPath string, at time.Time, evidence string) (bool, error)
 	// RunModelUsage sums a run's usage rows by vendor, host and model.
 	RunModelUsage(ctx context.Context, runID uuid.UUID) (ModelUsageSummary, error)
 	// RunOpaqueTunnels counts a run's tunnels to a model host that could not be opened, whose calls are not
@@ -47,7 +49,13 @@ type ModelUsageGroup struct {
 	UncountedCalls      int64
 	PartialCalls        int64
 	UncountedReasons    map[string]int64
+	// UncountedURLTemplates is the url.template of the group's unknown_shape calls and how many each had: the
+	// MaxUncountedURLTemplates most called, the rest summed under "other" with any row stored without one.
+	UncountedURLTemplates map[string]int64
 }
+
+// MaxUncountedURLTemplates bounds the templates RunModelUsage returns per model line; the rest are "other".
+const MaxUncountedURLTemplates = 20
 
 // UncountedReasonOutOfRange is the uncounted reason of the calls of a group whose token counts add up past an
 // int64: no exact figure exists to show, so the calls are shown as not counted instead of a cut or wrapped one.
@@ -61,7 +69,8 @@ func (g ModelUsageGroup) Uncounted() ModelUsageGroup {
 	if n := g.Calls - g.UncountedCalls; n > 0 {
 		reasons[UncountedReasonOutOfRange] += n
 	}
-	return ModelUsageGroup{Vendor: g.Vendor, Host: g.Host, Model: g.Model, Calls: g.Calls, UncountedCalls: g.Calls, UncountedReasons: reasons}
+	return ModelUsageGroup{Vendor: g.Vendor, Host: g.Host, Model: g.Model, Calls: g.Calls, UncountedCalls: g.Calls, UncountedReasons: reasons,
+		UncountedURLTemplates: maps.Clone(g.UncountedURLTemplates)}
 }
 
 // usageSumsSQL is a group's five token sums over the rows aliased u, then whether any of them is past bigint.
@@ -83,8 +92,8 @@ type ModelUsageSummary struct {
 
 const insertModelUsageSQL = `INSERT INTO run_model_usage
 	(call_id, run_id, at, vendor, host, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-	 reasoning_tokens, state, reason, evidence_source)
-	VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+	 reasoning_tokens, state, reason, evidence_source, url_template)
+	VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
 	ON CONFLICT (call_id) DO NOTHING`
 
 // ValidModelUsage is the stored shape's floor: a call id to key on, a state the parser's closed set
@@ -101,13 +110,23 @@ func ValidModelUsage(u egress.ModelUsage) bool {
 	return u.CallID != uuid.Nil && u.Input >= 0 && u.Output >= 0 && u.CacheRead >= 0 && u.CacheWrite >= 0 && u.Reasoning >= 0
 }
 
+// usageURLTemplate is the url_template a row stores: the request path as a url.template for an unknown_shape row,
+// "" for every other. The control plane templates every row it stores, so a row from an older or a forged proxy
+// keeps no raw path.
+func usageURLTemplate(u egress.ModelUsage, requestPath string) string {
+	if u.Reason != string(modelusage.ReasonUnknownShape) {
+		return ""
+	}
+	return modelusage.URLTemplate(requestPath)
+}
+
 // insertModelUsageTx stores u inside tx (a runner's replay) and reports whether it was new.
-func insertModelUsageTx(ctx context.Context, tx pgx.Tx, runID uuid.UUID, u egress.ModelUsage, at time.Time, evidence types.RunEvidenceSource) (bool, error) {
+func insertModelUsageTx(ctx context.Context, tx pgx.Tx, runID uuid.UUID, u egress.ModelUsage, requestPath string, at time.Time, evidence types.RunEvidenceSource) (bool, error) {
 	if !ValidModelUsage(u) {
 		return false, ErrRunnerSpoolRefused
 	}
 	tag, err := tx.Exec(ctx, insertModelUsageSQL, u.CallID, runID, at, u.Vendor, u.Host, u.Model, u.Input, u.Output,
-		u.CacheRead, u.CacheWrite, u.Reasoning, u.State, u.Reason, string(evidence))
+		u.CacheRead, u.CacheWrite, u.Reasoning, u.State, u.Reason, string(evidence), usageURLTemplate(u, requestPath))
 	if err != nil {
 		return false, fmt.Errorf("store: insert model usage: %w", err)
 	}
@@ -133,25 +152,53 @@ func runnerRowEvents(ctx context.Context, tx pgx.Tx, runnerID, runID uuid.UUID, 
 			return nil, false, err
 		}
 	}
-	stored, err := insertModelUsageTx(ctx, tx, runID, *u, at, types.RunEvidenceRunnerAsserted)
+	stored, err := insertModelUsageTx(ctx, tx, runID, *u, r.Decision.Request.Path, at, types.RunEvidenceRunnerAsserted)
 	return nil, stored, err
 }
 
-func (s PG) InsertModelUsage(ctx context.Context, runID uuid.UUID, u egress.ModelUsage, at time.Time, evidence string) (bool, error) {
+func (s PG) InsertModelUsage(ctx context.Context, runID uuid.UUID, u egress.ModelUsage, requestPath string, at time.Time, evidence string) (bool, error) {
 	if !ValidModelUsage(u) {
 		return false, fmt.Errorf("store: model usage record is not valid")
 	}
 	tag, err := s.Pool.Exec(ctx, insertModelUsageSQL, u.CallID, runID, at, u.Vendor, u.Host, u.Model, u.Input, u.Output,
-		u.CacheRead, u.CacheWrite, u.Reasoning, u.State, u.Reason, evidence)
+		u.CacheRead, u.CacheWrite, u.Reasoning, u.State, u.Reason, evidence, usageURLTemplate(u, requestPath))
 	if err != nil {
 		return false, fmt.Errorf("store: insert model usage: %w", err)
 	}
 	return tag.RowsAffected() == 1, nil
 }
 
+// modelUsageBetweenReads runs inside RunModelUsage's snapshot, between its reasons and templates reads; a no-op
+// outside a test that inserts a row there.
+var modelUsageBetweenReads = func() {}
+
+// unknownShapeTemplatesSQL is one statement's per-line url templates: the top $2 non-empty templates (count
+// descending, ties by template ascending) and the rest, with any row stored without a template, as "other".
+// Its sums are exactly the statement's own unknown_shape count; nothing is subtracted afterwards.
+const unknownShapeTemplatesSQL = `WITH t AS (
+		SELECT vendor, host, model, url_template, count(*) AS n
+		FROM run_model_usage WHERE run_id=$1 AND state='uncounted' AND reason='unknown_shape'
+		GROUP BY vendor, host, model, url_template),
+	r AS (
+		SELECT t.*, row_number() OVER (PARTITION BY vendor, host, model, (url_template = '')
+		                               ORDER BY n DESC, url_template ASC) AS rk
+		FROM t)
+	SELECT vendor, host, model,
+	       CASE WHEN url_template <> '' AND rk <= $2 THEN url_template ELSE 'other' END AS k,
+	       sum(n)::bigint
+	FROM r GROUP BY vendor, host, model, k
+	ORDER BY vendor, host, model, k`
+
+// RunModelUsage reads the groups, the uncounted reasons and the unknown_shape templates in one read-only
+// repeatable-read snapshot, so a call stored between the reads is in none of them.
 func (s PG) RunModelUsage(ctx context.Context, runID uuid.UUID) (ModelUsageSummary, error) {
 	var out ModelUsageSummary
-	rows, err := s.Pool.Query(ctx, `SELECT u.vendor, u.host, u.model, `+usageSumsSQL+`,
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return out, fmt.Errorf("store: begin model usage read: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // read-only: nothing to undo
+	rows, err := tx.Query(ctx, `SELECT u.vendor, u.host, u.model, `+usageSumsSQL+`,
 			count(*), count(*) FILTER (WHERE u.state='uncounted'), count(*) FILTER (WHERE u.state='partial'), max(u.at)
 		FROM run_model_usage u WHERE u.run_id=$1 GROUP BY u.vendor, u.host, u.model ORDER BY u.vendor, u.host, u.model`, runID)
 	if err != nil {
@@ -178,31 +225,53 @@ func (s PG) RunModelUsage(ctx context.Context, runID uuid.UUID) (ModelUsageSumma
 	if err := rows.Err(); err != nil {
 		return out, fmt.Errorf("store: read model usage: %w", err)
 	}
-	reasons, err := s.Pool.Query(ctx, `SELECT vendor, host, model, reason, count(*)
-		FROM run_model_usage WHERE run_id=$1 AND state='uncounted' GROUP BY vendor, host, model, reason`, runID)
-	if err != nil {
+	if err := foldGroupCounts(ctx, tx, &out, `SELECT vendor, host, model, reason, count(*)
+		FROM run_model_usage WHERE run_id=$1 AND state='uncounted' GROUP BY vendor, host, model, reason`,
+		func(g *ModelUsageGroup, key string, n int64) {
+			if g.UncountedReasons == nil {
+				g.UncountedReasons = map[string]int64{}
+			}
+			g.UncountedReasons[key] += n
+		}, runID); err != nil {
 		return out, fmt.Errorf("store: read model usage reasons: %w", err)
 	}
-	defer reasons.Close()
-	for reasons.Next() {
-		var vendor, host, model, reason string
+	modelUsageBetweenReads()
+	if err := foldGroupCounts(ctx, tx, &out, unknownShapeTemplatesSQL,
+		func(g *ModelUsageGroup, key string, n int64) {
+			if g.UncountedURLTemplates == nil {
+				g.UncountedURLTemplates = map[string]int64{}
+			}
+			g.UncountedURLTemplates[key] += n
+		}, runID, MaxUncountedURLTemplates); err != nil {
+		return out, fmt.Errorf("store: read model usage url templates: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return out, fmt.Errorf("store: end model usage read: %w", err)
+	}
+	return out, nil
+}
+
+// foldGroupCounts runs a query of (vendor, host, model, key, n) rows and hands each to fold on the group of
+// out it names, as the query returned it.
+func foldGroupCounts(ctx context.Context, tx pgx.Tx, out *ModelUsageSummary, query string, fold func(g *ModelUsageGroup, key string, n int64), args ...any) error {
+	rows, err := tx.Query(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var vendor, host, model, key string
 		var n int64
-		if err := reasons.Scan(&vendor, &host, &model, &reason, &n); err != nil {
-			return out, fmt.Errorf("store: scan model usage reasons: %w", err)
+		if err := rows.Scan(&vendor, &host, &model, &key, &n); err != nil {
+			return err
 		}
 		for i := range out.Groups {
 			if g := &out.Groups[i]; g.Vendor == vendor && g.Host == host && g.Model == model {
-				if g.UncountedReasons == nil {
-					g.UncountedReasons = map[string]int64{}
-				}
-				g.UncountedReasons[reason] += n
+				fold(g, key, n)
 			}
 		}
 	}
-	if err := reasons.Err(); err != nil {
-		return out, fmt.Errorf("store: read model usage reasons: %w", err)
-	}
-	return out, nil
+	return rows.Err()
 }
 
 func (s PG) RunOpaqueTunnels(ctx context.Context, runID uuid.UUID) (int64, error) {

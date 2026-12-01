@@ -34,7 +34,7 @@ func TestPG_ModelUsageDuplicateCallIsStoredOnce(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			ok, err := st.InsertModelUsage(ctx, run.ID, u, time.Now(), "")
+			ok, err := st.InsertModelUsage(ctx, run.ID, u, "", time.Now(), "")
 			if err != nil {
 				t.Error(err)
 			}
@@ -75,7 +75,7 @@ func TestPG_ModelUsageSumAtTheInt64Edge(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, u := range []egress.ModelUsage{usageCall("api.anthropic.com", "claude-x", tc.first, 1), usageCall("api.anthropic.com", "claude-x", 1, 1)} {
-			if _, err := st.InsertModelUsage(ctx, run.ID, u, time.Now(), ""); err != nil {
+			if _, err := st.InsertModelUsage(ctx, run.ID, u, "", time.Now(), ""); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -110,11 +110,11 @@ func TestPG_ModelUsageSumsByModelAndKeepsStatesApart(t *testing.T) {
 	e := egress.ModelUsage{CallID: uuid.New(), Vendor: "openai", Host: "api.openai.com", Model: "gpt-x", State: "uncounted", Reason: "stream_without_usage"}
 	foreign := usageCall("api.anthropic.com", "claude-x", 1000, 1000)
 	for _, u := range []egress.ModelUsage{a1, a2, b, c, d, e} {
-		if _, err := st.InsertModelUsage(ctx, run.ID, u, time.Now(), ""); err != nil {
+		if _, err := st.InsertModelUsage(ctx, run.ID, u, "", time.Now(), ""); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := st.InsertModelUsage(ctx, other.ID, foreign, time.Now(), ""); err != nil {
+	if _, err := st.InsertModelUsage(ctx, other.ID, foreign, "", time.Now(), ""); err != nil {
 		t.Fatal(err)
 	}
 	sum, err := st.RunModelUsage(ctx, run.ID)
@@ -143,12 +143,12 @@ func TestPG_ModelUsageSumsByModelAndKeepsStatesApart(t *testing.T) {
 func TestPG_ModelUsageRefusesAnInvalidRecord(t *testing.T) {
 	_, st, _, run, _ := spoolPGFixture(t)
 	bad := usageCall("api.anthropic.com", "m", -1, 0)
-	if _, err := st.InsertModelUsage(context.Background(), run.ID, bad, time.Now(), ""); err == nil {
+	if _, err := st.InsertModelUsage(context.Background(), run.ID, bad, "", time.Now(), ""); err == nil {
 		t.Fatal("a negative count was stored")
 	}
 	bad = usageCall("api.anthropic.com", "m", 1, 1)
 	bad.State = "guessed"
-	if _, err := st.InsertModelUsage(context.Background(), run.ID, bad, time.Now(), ""); err == nil {
+	if _, err := st.InsertModelUsage(context.Background(), run.ID, bad, "", time.Now(), ""); err == nil {
 		t.Fatal("a state outside the closed set was stored")
 	}
 }
@@ -180,7 +180,7 @@ func TestPG_RunnerSpoolUsageRowStoresUsageAndNoAudit(t *testing.T) {
 	if first, err := st.IngestRunnerDecision(ctx, rn.ID, row, prepareSpoolTest); err != nil || first {
 		t.Fatalf("a second replay of the row: %v %v", first, err)
 	}
-	if ok, err := st.InsertModelUsage(ctx, run.ID, u, time.Now(), ""); err != nil || ok {
+	if ok, err := st.InsertModelUsage(ctx, run.ID, u, "", time.Now(), ""); err != nil || ok {
 		t.Fatalf("the same call id posted directly after the replay: %v %v", ok, err)
 	}
 	sum, err := st.RunModelUsage(ctx, run.ID)

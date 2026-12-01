@@ -53,7 +53,7 @@ func TestLocalSpoolAdmitsMoreThan32OrdinaryRequestsInFlight(t *testing.T) {
 	p := &Proxy{sink: s}
 	for i := range 64 {
 		w := httptest.NewRecorder()
-		if admitted, _ := p.admitSpoolHTTP(w, httptest.NewRequest("GET", "http://allowed.test/x", nil), ""); admitted == nil {
+		if admitted, _ := p.admitSpoolHTTP(w, httptest.NewRequest("GET", "http://allowed.test/x", nil), "", 0); admitted == nil {
 			t.Fatalf("request %d of 64 in flight refused: %d", i+1, w.Code)
 		}
 	}
@@ -145,7 +145,7 @@ func TestQueryScannedDecisionsPersistNearCapacity(t *testing.T) {
 	const asked = 24
 	var tickets []uuid.UUID
 	for range asked {
-		if admitted, _ := p.admitSpoolHTTP(httptest.NewRecorder(), r.Clone(ctx), ""); admitted != nil {
+		if admitted, _ := p.admitSpoolHTTP(httptest.NewRecorder(), r.Clone(ctx), "", 0); admitted != nil {
 			tickets = append(tickets, spoolTicket(admitted.Context()))
 		}
 	}
@@ -188,7 +188,7 @@ func TestLocalSpoolReservationsBoundConcurrentForwarding(t *testing.T) {
 			defer wg.Done()
 			w := httptest.NewRecorder()
 			r := httptest.NewRequest("GET", "http://allowed.test/"+maxReservationPath, nil)
-			admitted, release := p.admitSpoolHTTP(w, r, "")
+			admitted, release := p.admitSpoolHTTP(w, r, "", 0)
 			mu.Lock()
 			defer mu.Unlock()
 			if admitted != nil {
@@ -234,7 +234,7 @@ func TestLocalSpoolReservationsBoundConcurrentForwarding(t *testing.T) {
 		t.Fatalf("history rows%d admitted%d", rows, len(tickets))
 	}
 	w := httptest.NewRecorder()
-	r, release := p.admitSpoolHTTP(w, httptest.NewRequest("GET", "http://allowed.test/again", nil), "")
+	r, release := p.admitSpoolHTTP(w, httptest.NewRequest("GET", "http://allowed.test/again", nil), "", 0)
 	if r == nil {
 		t.Fatal("drain did not reopen admission")
 	}
@@ -266,7 +266,7 @@ func TestLocalSpoolCountsOnlyAFullSpoolsRefusal(t *testing.T) {
 	cancel()
 	for name, c := range map[string]context.Context{"deadline": expired, "cancel": cancelled} {
 		w := httptest.NewRecorder()
-		if admitted, _ := p.admitSpoolHTTP(w, httptest.NewRequest("GET", "http://allowed.test/", nil).WithContext(c), ""); admitted != nil || w.Code != 503 {
+		if admitted, _ := p.admitSpoolHTTP(w, httptest.NewRequest("GET", "http://allowed.test/", nil).WithContext(c), "", 0); admitted != nil || w.Code != 503 {
 			t.Fatalf("%s: admitted %v, status %d, want a 503 refusal", name, admitted != nil, w.Code)
 		}
 		if d := drops(); d != 0 {
@@ -274,7 +274,7 @@ func TestLocalSpoolCountsOnlyAFullSpoolsRefusal(t *testing.T) {
 		}
 	}
 	w := httptest.NewRecorder()
-	r, release := p.admitSpoolHTTP(w, httptest.NewRequest("GET", "http://allowed.test/next", nil), "")
+	r, release := p.admitSpoolHTTP(w, httptest.NewRequest("GET", "http://allowed.test/next", nil), "", 0)
 	if r == nil {
 		t.Fatalf("a timed-out or cancelled admission closed admission: status %d", w.Code)
 	}
@@ -286,7 +286,7 @@ func TestLocalSpoolCountsOnlyAFullSpoolsRefusal(t *testing.T) {
 	w = httptest.NewRecorder()
 	short, cancelShort := context.WithTimeout(ctx, 200*time.Millisecond)
 	defer cancelShort()
-	if admitted, _ := p.admitSpoolHTTP(w, httptest.NewRequest("GET", "http://allowed.test/", nil).WithContext(short), ""); admitted != nil || w.Code != 503 {
+	if admitted, _ := p.admitSpoolHTTP(w, httptest.NewRequest("GET", "http://allowed.test/", nil).WithContext(short), "", 0); admitted != nil || w.Code != 503 {
 		t.Fatalf("full spool: admitted %v, status %d, want a 503 refusal", admitted != nil, w.Code)
 	}
 	if d := drops(); d != 1 {

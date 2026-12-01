@@ -43,7 +43,7 @@ func linkTestSink(t *testing.T) (*decisionSink, *Proxy, string, uuid.UUID) {
 // serveOne admits r and, when admitted, records its allowed decision as a served request does.
 func serveOne(p *Proxy, id uuid.UUID, r *http.Request) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
-	admitted, release := p.admitSpoolHTTP(w, r, "")
+	admitted, release := p.admitSpoolHTTP(w, r, "", 0)
 	if admitted != nil {
 		p.sink.emit(egress.DecisionLog{Request: egress.Request{RunID: id, Host: "allowed.test", Method: r.Method, Time: time.Now(), AuditReservation: spoolTicket(admitted.Context())}, Decision: egress.Allow, RuleSource: "policy:allowed"})
 		release()
@@ -188,7 +188,7 @@ func TestLocalSpoolSustainedOutageFailsClosedWhenFull(t *testing.T) {
 func TestLocalSpoolSlowLockDoesNotLatch(t *testing.T) {
 	s, p, dir, id := linkTestSink(t)
 	w := httptest.NewRecorder()
-	admitted, release := p.admitSpoolHTTP(w, httptest.NewRequest("GET", "http://allowed.test/a", nil), "")
+	admitted, release := p.admitSpoolHTTP(w, httptest.NewRequest("GET", "http://allowed.test/a", nil), "", 0)
 	if admitted == nil {
 		t.Fatalf("status %d", w.Code)
 	}
@@ -222,7 +222,7 @@ func TestLocalSpoolLatchesOnlyALostServedRecord(t *testing.T) {
 		t.Fatalf("an unserved record's failure closed admission: status %d", w.Code)
 	}
 	w := httptest.NewRecorder()
-	admitted, release := p.admitSpoolHTTP(w, httptest.NewRequest("GET", "http://allowed.test/lost", nil), "")
+	admitted, release := p.admitSpoolHTTP(w, httptest.NewRequest("GET", "http://allowed.test/lost", nil), "", 0)
 	if admitted == nil {
 		t.Fatalf("status %d", w.Code)
 	}
@@ -251,7 +251,7 @@ func TestSpoolRefusalShapeIsRetryable(t *testing.T) {
 			if tc.mitm != "" {
 				r = shortReq(t, "https://"+tc.mitm+"/v1/messages", 150*time.Millisecond)
 			}
-			if admitted, _ := p.admitSpoolHTTP(w, r, tc.mitm); admitted != nil {
+			if admitted, _ := p.admitSpoolHTTP(w, r, tc.mitm, 0); admitted != nil {
 				t.Fatalf("%s: admitted into a full spool", tc.name)
 			}
 			ra, err := strconv.Atoi(w.Header().Get("Retry-After"))
@@ -293,7 +293,7 @@ func TestSpoolRefusalShapeIsRetryable(t *testing.T) {
 func TestLocalSpoolServedFollowUpRecordLands(t *testing.T) {
 	s, p, _, id := linkTestSink(t)
 	w := httptest.NewRecorder()
-	admitted, release := p.admitSpoolHTTP(w, httptest.NewRequest("POST", "http://allowed.test/push", nil), "")
+	admitted, release := p.admitSpoolHTTP(w, httptest.NewRequest("POST", "http://allowed.test/push", nil), "", 0)
 	if admitted == nil {
 		t.Fatalf("status %d", w.Code)
 	}
@@ -352,7 +352,7 @@ func TestLocalSpoolPermanentRefusalHasNoRetryHint(t *testing.T) {
 func TestLocalSpoolAdmissionBoundedBehindASlowDecision(t *testing.T) {
 	s, p, dir, id := linkTestSink(t)
 	w := httptest.NewRecorder()
-	admitted, release := p.admitSpoolHTTP(w, httptest.NewRequest("GET", "http://allowed.test/a", nil), "")
+	admitted, release := p.admitSpoolHTTP(w, httptest.NewRequest("GET", "http://allowed.test/a", nil), "", 0)
 	if admitted == nil {
 		t.Fatalf("status %d", w.Code)
 	}
@@ -374,7 +374,7 @@ func TestLocalSpoolAdmissionBoundedBehindASlowDecision(t *testing.T) {
 	time.Sleep(200 * time.Millisecond) // the decision now holds the sink and waits on the spool lock
 	start := time.Now()
 	w = httptest.NewRecorder()
-	if r, _ := p.admitSpoolHTTP(w, httptest.NewRequest("GET", "http://allowed.test/b", nil), ""); r != nil {
+	if r, _ := p.admitSpoolHTTP(w, httptest.NewRequest("GET", "http://allowed.test/b", nil), "", 0); r != nil {
 		t.Fatal("admitted while the spool lock is held")
 	}
 	if took := time.Since(start); took > spoolAdmitTimeout+time.Second || w.Code != http.StatusServiceUnavailable || w.Header().Get("X-Should-Retry") != "true" {

@@ -28,7 +28,7 @@ func TestLocalSpoolAppendsAnAdmittedRecordWithoutTheSinkLock(t *testing.T) {
 	}
 	defer s.close(ctx)
 	p := &Proxy{sink: s}
-	admitted, release := p.admitSpoolHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "http://allowed.test/x", nil), "")
+	admitted, release := p.admitSpoolHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "http://allowed.test/x", nil), "", 0)
 	if admitted == nil {
 		t.Fatal("request refused")
 	}
