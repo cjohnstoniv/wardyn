@@ -157,8 +157,9 @@ type providerGrantSnapshot struct {
 	// resolve refuses when the live row's digest differs, so an edit of the endpoint or its authority
 	// never carries a run's sign-in to the new address. Empty on every other grant.
 	AddressDigest string `json:"address_digest,omitempty"`
-	// ScopeDigest is providerKeyScopeDigest of a row that lists path_prefixes, as it stood at dispatch: the key
-	// arm refuses the grant when the live row's differs (providerKeyScopeHolds). Empty on every other grant.
+	// ScopeDigest is providerKeyScopeDigest of a row that lists path_prefixes or extra headers, as it stood at
+	// dispatch: the key arm refuses the grant when the live row's differs (providerKeyScopeHolds). Empty on every
+	// other grant.
 	ScopeDigest string `json:"scope_digest,omitempty"`
 	// ServiceGrantDigest is serviceGrantDigest of a row whose service grant lists the run's owner, a service
 	// identity, as it stood at dispatch. The resolve refuses when the live grant's digest differs. Empty on every

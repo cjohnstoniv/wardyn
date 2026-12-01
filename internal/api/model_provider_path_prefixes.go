@@ -79,16 +79,16 @@ func providerOriginPort(p types.ModelProvider) int {
 	return n
 }
 
-// providerKeyScopeHolds reports whether a key grant's path scope still matches the live row. The proxy keeps
-// the scope dispatch wrote into the run's injection rule for the whole run, while a person's key can be saved
-// again after an edit purged it, so a resolve must not hand a new key to an old scope. A grant authored with
-// path_prefixes carries the row's providerKeyScopeDigest from dispatch (providerKeyGrantScope), and holds only
-// while the live row's is the same: a prefix removed or added, base_url's scheme, host, port or path moved, or
-// an extra header edited (a gateway may route on one, and the run's proxy keeps the headers dispatch sent),
-// refuses it. Nothing else moves it, so a harness added or a model changed leaves a running run's credential
-// as it is; which edits purge the stored keys is providerAddressChanged's, unchanged.
-// A grant authored without one (every grant before path_prefixes, and every row without them) holds only
-// while the live row still lists none, which is the behaviour it always had.
+// providerKeyScopeHolds reports whether a key grant's scope still matches the live row. The proxy keeps the
+// rule and the extra headers dispatch gave the run for the whole run, while a person's key can be saved again
+// after an edit purged it, so a resolve must not hand a new key to an old scope. A grant authored on a row
+// with path_prefixes or extra headers carries the row's providerKeyScopeDigest from dispatch
+// (providerKeyGrantScope), and holds only while the live row's is the same: a prefix removed or added,
+// base_url's scheme, host, port or path moved, or an extra header added, edited or removed (a gateway may
+// route on one) refuses it. Nothing else moves it, so a harness added or a model changed leaves a running
+// run's credential as it is; which edits purge the stored keys is providerAddressChanged's, unchanged.
+// A grant authored without one (a row with neither, and every grant dispatched before this check) holds only
+// while the live row lists no prefix, the rule such grants always had, so an upgrade stops no running run.
 func providerKeyScopeHolds(rec providerGrantSnapshot, p types.ModelProvider) bool {
 	if rec.ScopeDigest == "" {
 		return len(p.PathPrefixes) == 0
@@ -96,12 +96,12 @@ func providerKeyScopeHolds(rec providerGrantSnapshot, p types.ModelProvider) boo
 	return rec.ScopeDigest == providerKeyScopeDigest(p)
 }
 
-// providerKeyScopeDigest digests where a key grant with path_prefixes sends the credential: base_url (its
-// scheme, host, port and path), the prefixes, sorted, and the extra headers in providerAddressChanged's form
-// (extraHeadersAddress), which the run's proxy sends beside it and a gateway may route on. "" for a row with
-// no prefix.
+// providerKeyScopeDigest digests where a key grant sends the credential on a row with path_prefixes or
+// extra headers: base_url (its scheme, host, port and path), the prefixes, sorted, and the extra headers in
+// providerAddressChanged's form (extraHeadersAddress), which the run's proxy sends beside it and a gateway
+// may route on. "" for a row with neither.
 func providerKeyScopeDigest(p types.ModelProvider) string {
-	if len(p.PathPrefixes) == 0 {
+	if len(p.PathPrefixes) == 0 && len(p.ExtraHeaders) == 0 {
 		return ""
 	}
 	sum := sha256.Sum256(mustJSON([]string{p.BaseURL, pathPrefixesAddress(p), extraHeadersAddress(p)}))

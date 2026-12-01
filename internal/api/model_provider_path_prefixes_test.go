@@ -185,6 +185,10 @@ func TestPathPrefixes_KeyGrantScopeIsBoundAcrossAKeySave(t *testing.T) {
 		p.Auth = &types.ProviderAuth{Header: "api-key", Format: "%s"}
 		return p
 	}
+	withHeader := func(p types.ModelProvider, team string) types.ModelProvider {
+		p.ExtraHeaders = []types.ProviderHeader{{Name: "X-Team", Value: team}}
+		return p
+	}
 	const newKey = "sk-alice-saved-again-key"
 	for _, tc := range []struct {
 		name       string
@@ -229,6 +233,18 @@ func TestPathPrefixes_KeyGrantScopeIsBoundAcrossAKeySave(t *testing.T) {
 		}(), http.StatusForbidden, []string{"/inference", "/deployments"}},
 		{"a grant from before prefixes, with prefixes now set", row(), row("/deployments"), http.StatusForbidden, nil},
 		{"no prefixes then or now", row(), row(), http.StatusOK, nil},
+		// A row without prefixes but with an extra header is bound the same way: the header may route.
+		{"no prefixes, a header edited", withHeader(row(), "platform"), withHeader(row(), "research"), http.StatusForbidden, nil},
+		{"no prefixes, a header, a second harness added", withHeader(row(), "platform"), func() types.ModelProvider {
+			p := withHeader(row(), "platform")
+			p.Harnesses = append(p.Harnesses, types.ProviderHarness{Harness: stepRunAgent, Path: "/anthropic"})
+			return p
+		}(), http.StatusOK, nil},
+		{"no prefixes, a header, this harness's model changed", withHeader(row(), "platform"), func() types.ModelProvider {
+			p := withHeader(row(), "platform")
+			p.Harnesses[0].Model = "gpt-5.1-codex"
+			return p
+		}(), http.StatusOK, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := &bearerGuardStore{
@@ -302,6 +318,20 @@ func TestPathPrefixes_KeyScopeHolds(t *testing.T) {
 	}
 	if providerKeyScopeHolds(providerGrantSnapshot{ScopeDigest: providerKeyScopeDigest(p)}, prefixRow()) {
 		t.Error("a scoped grant held after every prefix was removed")
+	}
+	// A row with extra headers and no prefix is stamped too; a grant dispatched before the stamp keeps its rule.
+	h := prefixRow()
+	h.ExtraHeaders = []types.ProviderHeader{{Name: "X-Team", Value: "platform"}}
+	if providerKeyScopeDigest(h) == "" || providerKeyScopeDigest(prefixRow()) != "" {
+		t.Errorf("digest with headers %q, with neither %q: want one only for the first", providerKeyScopeDigest(h), providerKeyScopeDigest(prefixRow()))
+	}
+	if !providerKeyScopeHolds(providerGrantSnapshot{}, h) {
+		t.Error("a grant dispatched before the stamp was refused on a row with headers and no prefix: an upgrade must stop no running run")
+	}
+	edited := h
+	edited.ExtraHeaders = []types.ProviderHeader{{Name: "X-Team", Value: "research"}}
+	if providerKeyScopeHolds(providerGrantSnapshot{ScopeDigest: providerKeyScopeDigest(h)}, edited) {
+		t.Error("a grant held after the extra header it was dispatched with was edited")
 	}
 }
 
