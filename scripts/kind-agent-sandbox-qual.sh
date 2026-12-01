@@ -648,6 +648,18 @@ K get -f - -o json <<<"${manifest}" | j_rows items >>"${BUNDLE}/created.tsv"
 kata_labelled() { [[ "$(K get node "${NAME}-worker2" -o 'jsonpath={.metadata.labels.katacontainers\.io/kata-runtime}')" == true ]]; }
 wait_until 900 "kata-deploy" kata_labelled || refuse "${NAME}-worker2 never got katacontainers.io/kata-runtime=true"
 K taint node "${NAME}-worker2" isolated=true:NoSchedule || refuse "cannot taint ${NAME}-worker2"
+# kata-qemu backs guest memory with a shared file in /dev/shm (virtio-fs needs share=on: Kata 3.32's virtcontainers/qemu.go,
+# setupFileBackedMem), and a kind node's /dev/shm is docker's default 64 MiB tmpfs. A 512 MiB guest then faults once it has
+# touched more than that (KVM_RUN: Bad address), its agent never answers, and the shim gives up with "timed out connecting to
+# vsock". The size is a cap, not a reservation: it bounds what the Kata VMs on this node can hold. kata-node.txt records it.
+KATA_SHM=4g
+{ echo '--- /dev/shm before'; docker exec "${NAME}-worker2" df -k /dev/shm; } >"${BUNDLE}/kata-node.txt" 2>&1
+docker exec "${NAME}-worker2" mount -o "remount,size=${KATA_SHM}" /dev/shm || refuse "cannot resize /dev/shm on ${NAME}-worker2 to ${KATA_SHM}"
+{
+  echo "--- /dev/shm after remount,size=${KATA_SHM}"; docker exec "${NAME}-worker2" df -k /dev/shm
+  echo '--- pid 1'; docker exec "${NAME}-worker2" grep -E '^(Seccomp|NoNewPrivs|CapEff):' /proc/1/status
+  echo '--- devices'; docker exec "${NAME}-worker2" ls -l /dev/kvm /dev/vhost-vsock /dev/vhost-net
+} >>"${BUNDLE}/kata-node.txt" 2>&1
 
 create_obj "RuntimeClass wardyn-qual-gvisor" -f - <<YAML
 apiVersion: node.k8s.io/v1
@@ -760,6 +772,20 @@ spec:
 YAML
 }
 pod_done() { local ph; ph="$(K -n default get pod "$1" -o 'jsonpath={.status.phase}')"; [[ "${ph}" == Succeeded || "${ph}" == Failed ]]; }
+# kata_diag: what the Kata worker and this host show when the Kata proof pod does not start, for kata-diag.txt. Each read is
+# bounded in time and output, and its failure is recorded, never acted on. The runtime logs qemu's stderr at error level.
+KATA_CONF=/opt/kata/share/defaults/kata-containers/runtimes/qemu/configuration-qemu.toml
+kdx() { echo "--- $*"; timeout --kill-after=5 120 docker exec "${NAME}-worker2" "$@" 2>&1 | tail -n 300; }
+kata_diag() {
+  kdx df -k /dev/shm
+  kdx /opt/kata/bin/kata-runtime --config "${KATA_CONF}" check --verbose --no-network-checks
+  kdx /opt/kata/bin/kata-runtime --config "${KATA_CONF}" env
+  kdx sh -c "cat ${KATA_CONF%/*}/config.d/*.toml"
+  kdx journalctl --no-pager -o short-precise -t kata -n 300
+  kdx journalctl --no-pager -o short-precise -u containerd -n 300
+  kdx sh -c 'grep -H . /proc/sys/net/vsock/* 2>&1; ls -l /run/vc/vm 2>&1'
+  echo '--- host'; lsmod 2>&1 | grep -E '^(vhost|vsock|vmw_vsock|kvm)'; grep -H . /proc/sys/net/vsock/* 2>&1; ls -l /dev/kvm /dev/vhost-vsock /dev/vhost-net 2>&1
+}
 say "gVisor proof"
 proof_pod qual-gvisor-proof wardyn-qual-gvisor dmesg
 wait_until "${POD_WAIT}" gvisor-proof pod_done qual-gvisor-proof || refuse "the gVisor proof pod did not finish; see ${BUNDLE}/gvisor-proof.log"
@@ -776,6 +802,7 @@ else
   K -n default get events -o json >"${BUNDLE}/kata-proof-events.json" 2>&1
   K -n default describe pod qual-kata-proof >"${BUNDLE}/kata-proof-describe.txt" 2>&1
   K -n kube-system logs daemonset/kata-deploy --tail=300 >"${BUNDLE}/kata-deploy.log" 2>&1
+  kata_diag >"${BUNDLE}/kata-diag.txt" 2>&1
   # The Kata proof pod's own events (not the namespace's) show a VM, hypervisor or KVM failure: the VM does not boot here.
   kata_msgs="$(j_kata_events <"${BUNDLE}/kata-proof-events.json" 2>/dev/null)"
   if grep -qiE 'qemu|hypervisor|vsock|kvm|boot|shim|vm ' <<<"${kata_msgs}"; then
