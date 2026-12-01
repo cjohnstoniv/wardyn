@@ -377,6 +377,7 @@ func (s *Server) resolveProviderLane(ctx context.Context, run types.AgentRun, p 
 	}
 	var prov providerDispatch
 	var lanePairs []types.RunHarness
+	var llmBase llmBaseChoice
 	if lanes[0].chosen == nil {
 		prov.detail = mpNoProviderDetail
 		if slices.ContainsFunc(lanes, func(l providerLane) bool { return l.chosen != nil }) {
@@ -389,6 +390,7 @@ func (s *Server) resolveProviderLane(ctx context.Context, run types.AgentRun, p 
 		}
 		lr := laneRun(run, pairs[i])
 		llm := s.applyProviderEnv(ctx, lr, lane, policy, sandboxEnv, proxyURL)
+		llmBase.note(lane, lr.Agent, proxyURL)
 		if err := llm.bedrock.maskErr; err != nil {
 			slog.WarnContext(ctx, "wardynd: the AWS SSO credential could not be recorded for masking", slog.String("run", run.ID.String()), slog.Any("err", err))
 			s.refuseProviderDispatch(ctx, lr, lane.chosen.provider.Kind, providerDenial{msg: fmt.Sprintf(mpBRMaskFailed, lane.chosen.provider.ID)}, nil)
@@ -421,6 +423,7 @@ func (s *Server) resolveProviderLane(ctx context.Context, run types.AgentRun, p 
 		}
 		prov.addExtraHeaders(lane.key)
 	}
+	llmBase.apply(sandboxEnv)
 	return llms, lanePairs, injections, prov, true
 }
 
@@ -682,7 +685,6 @@ func (s *Server) applyProviderEnv(ctx context.Context, run types.AgentRun, lane 
 	switch run.Agent {
 	case "claude-code":
 		sandboxEnv[envAnthropicAPIKey] = "wardyn-proxy-injected"
-		setLLMBaseURL(sandboxEnv, proxyURL+"/wardyn/llm/anthropic")
 		if model := lane.key.model; model != "" {
 			sandboxEnv[envAnthropicModel] = model
 			// Claude Code names a model per tier; on a local model every one is
@@ -704,9 +706,8 @@ func (s *Server) applyProviderEnv(ctx context.Context, run types.AgentRun, lane 
 		// pinned codex is supported.
 		sandboxEnv[envCodexBaseURL] = codexBaseURL(proxyURL, lane.key.upstream)
 		sandboxEnv[envCodexAPIKey] = "wardyn-proxy-injected"
-		sandboxEnv[envOpenAIBaseURL] = proxyURL + "/wardyn/llm/openai"
+		sandboxEnv[envOpenAIBaseURL] = brokeredRoute(proxyURL, "openai")
 		sandboxEnv[envOpenAIAPIKey] = "wardyn-proxy-injected"
-		setLLMBaseURL(sandboxEnv, sandboxEnv[envCodexBaseURL])
 		if lane.chosen != nil {
 			switch lane.chosen.provider.Kind {
 			case types.ModelProviderLocalModel:
@@ -729,7 +730,7 @@ func (s *Server) applyProviderEnv(ctx context.Context, run types.AgentRun, lane 
 // empty path both need the `/v1` here, and a gateway that carries a prefix
 // must not get a second one.
 func codexBaseURL(proxyURL, gateway string) string {
-	base := proxyURL + "/wardyn/llm/openai"
+	base := brokeredRoute(proxyURL, "openai")
 	if u, err := url.Parse(gateway); gateway != "" && err == nil && strings.TrimSuffix(u.Path, "/") != "" {
 		return base
 	}

@@ -52,12 +52,77 @@ func TestLLMBaseURL_CommandWorkloadWithoutModelLane(t *testing.T) {
 	}
 }
 
-// setLLMBaseURL keeps the first lane's route.
-func TestLLMBaseURL_FirstLaneKept(t *testing.T) {
+// An unserved primary does not mask a live secondary: the secondary's route is
+// the only usable one, so the variable holds it.
+func TestLLMBaseURL_UnservedPrimaryLiveSecondary(t *testing.T) {
+	h, st, _, b, _ := twoKeyLanes(t)
+	st.run.ModelProviderID = ""
+	rows := harnessRows{{Harness: "claude-code", Starts: true}, {Harness: laneSecondHarness, ModelProviderID: b.ID}}
+	_, env, _, ok := dispatchLanes(t, h, st, rows, &types.RunPolicySpec{}, nil)
+	if !ok {
+		t.Fatal("dispatch refused the run")
+	}
+	if got, want := env[envLLMBaseURL], "http://wardyn-proxy:3128/wardyn/llm/openai/v1"; got != want {
+		t.Errorf("WARDYN_LLM_BASE_URL = %q, want %q", got, want)
+	}
+}
+
+func testLane(kind types.ModelProviderKind) providerLane {
+	return providerLane{chosen: &chosenProvider{provider: types.ModelProvider{Kind: kind}}}
+}
+
+// A primary with no brokered route (Bedrock, subscription) contributes nothing,
+// so a live secondary's route is kept; with no route at all the variable is unset.
+func TestLLMBaseURL_NonBrokeredPrimary(t *testing.T) {
+	const proxy = "http://p:3128"
+	for _, kind := range []types.ModelProviderKind{types.ModelProviderBedrockBearer, types.ModelProviderAnthropicSubscription} {
+		var c llmBaseChoice
+		c.note(testLane(kind), "claude-code", proxy)
+		env := map[string]string{}
+		c.apply(env)
+		if v, set := env[envLLMBaseURL]; set {
+			t.Errorf("%s lane alone set WARDYN_LLM_BASE_URL = %q", kind, v)
+		}
+		c.note(testLane(types.ModelProviderOpenAIAPIKey), "codex-cli", proxy)
+		c.apply(env)
+		if got, want := env[envLLMBaseURL], proxy+"/wardyn/llm/openai/v1"; got != want {
+			t.Errorf("%s primary with a live secondary: WARDYN_LLM_BASE_URL = %q, want %q", kind, got, want)
+		}
+	}
+}
+
+// With every lane unserved, the first one's route stands; a configured lane
+// beats an unserved one whatever the order.
+func TestLLMBaseURL_UnservedFallbackAndOrder(t *testing.T) {
+	var c llmBaseChoice
+	c.note(providerLane{}, "claude-code", "http://p:3128")
 	env := map[string]string{}
-	setLLMBaseURL(env, "http://p/wardyn/llm/anthropic")
-	setLLMBaseURL(env, "http://p/wardyn/llm/openai/v1")
-	if env[envLLMBaseURL] != "http://p/wardyn/llm/anthropic" {
-		t.Errorf("WARDYN_LLM_BASE_URL = %q, want the first lane's", env[envLLMBaseURL])
+	c.apply(env)
+	if got, want := env[envLLMBaseURL], "http://p:3128/wardyn/llm/anthropic"; got != want {
+		t.Errorf("all unserved: WARDYN_LLM_BASE_URL = %q, want %q", got, want)
+	}
+	c.note(testLane(types.ModelProviderOpenAIAPIKey), "codex-cli", "http://p:3128")
+	c.note(testLane(types.ModelProviderAnthropicAPIKey), "claude-code", "http://p:3128")
+	c.apply(env)
+	if got, want := env[envLLMBaseURL], "http://p:3128/wardyn/llm/openai/v1"; got != want {
+		t.Errorf("first configured lane: WARDYN_LLM_BASE_URL = %q, want %q", got, want)
+	}
+}
+
+// A proxy URL that ends in a slash must not make a //wardyn/ route the proxy
+// does not match: both families, and the codex base that shares the join.
+func TestLLMBaseURL_SlashTerminatedProxyURL(t *testing.T) {
+	const proxy = "http://p:3128/"
+	for agent, want := range map[string]string{"claude-code": "http://p:3128/wardyn/llm/anthropic", "codex-cli": "http://p:3128/wardyn/llm/openai/v1"} {
+		var c llmBaseChoice
+		c.note(testLane(types.ModelProviderAnthropicAPIKey), agent, proxy)
+		env := map[string]string{}
+		c.apply(env)
+		if env[envLLMBaseURL] != want {
+			t.Errorf("%s: WARDYN_LLM_BASE_URL = %q, want %q", agent, env[envLLMBaseURL], want)
+		}
+	}
+	if got, want := codexBaseURL(proxy, "https://gw.example/openai"), "http://p:3128/wardyn/llm/openai"; got != want {
+		t.Errorf("codexBaseURL with an upstream prefix = %q, want %q", got, want)
 	}
 }
