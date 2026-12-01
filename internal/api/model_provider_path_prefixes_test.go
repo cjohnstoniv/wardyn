@@ -143,7 +143,7 @@ func TestPathPrefixes_GrantScopeAndRule(t *testing.T) {
 			t.Errorf("a provider with no prefixes put %s in its scope", k)
 		}
 	}
-	for _, bad := range []string{`"port":443`, `"port":70000,"path_prefixes":["/a"]`} {
+	for _, bad := range []string{`"port":443`, `"port":70000,"path_prefixes":["/a"]`, `"path_prefixes":["/a"]`, `"port":0,"path_prefixes":["/a"]`} {
 		if _, err := injectionRuleFromScope([]byte(`{"host":"h.test","secret_name":"k",` + bad + `}`)); err == nil || !strings.Contains(err.Error(), "port") {
 			t.Errorf("scope %s decoded: %v", bad, err)
 		}

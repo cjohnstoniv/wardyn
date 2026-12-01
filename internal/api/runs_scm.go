@@ -486,8 +486,8 @@ func injectionRuleFromScope(scope json.RawMessage) (egress.InjectionRule, error)
 			return egress.InjectionRule{}, fmt.Errorf("api_key scope path_prefixes entry %q %s", p, why)
 		}
 	}
-	if sc.Port != 0 && (len(sc.PathPrefixes) == 0 || sc.Port < 1 || sc.Port > 65535) {
-		return egress.InjectionRule{}, fmt.Errorf("api_key scope port %d needs path_prefixes and a port from 1 to 65535", sc.Port)
+	if (sc.Port != 0 || len(sc.PathPrefixes) > 0) && (len(sc.PathPrefixes) == 0 || sc.Port < 1 || sc.Port > 65535) {
+		return egress.InjectionRule{}, fmt.Errorf("api_key scope port %d: path_prefixes and a port from 1 to 65535 go together", sc.Port)
 	}
 	if sc.Header == "" {
 		sc.Header = "Authorization"

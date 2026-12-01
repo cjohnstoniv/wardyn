@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
@@ -40,6 +41,11 @@ func ProviderPathPrefixRefusal(p ModelProvider) error {
 	u, err := url.Parse(p.BaseURL)
 	if err != nil {
 		return fmt.Errorf("path_prefixes: base_url does not parse")
+	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return fmt.Errorf("path_prefixes: base_url's port %q is not from 1 to 65535, and the credential is bound to it", port)
+		}
 	}
 	base := strings.TrimSuffix(u.Path, "/")
 	if base != "" && egress.PathPrefixRefusal(base) != "" {

@@ -9,7 +9,7 @@ import (
 )
 
 func TestPathPrefixRefusal(t *testing.T) {
-	for _, ok := range []string{"/deployments", "/a/b-c_d.e~f", "/v1/x"} {
+	for _, ok := range []string{"/deployments", "/a/b-c_d.e~f", "/v1/x", "/a:b@c,d+e=f$g&h"} {
 		if why := PathPrefixRefusal(ok); why != "" {
 			t.Errorf("PathPrefixRefusal(%q) = %q, want accepted", ok, why)
 		}
@@ -17,6 +17,7 @@ func TestPathPrefixRefusal(t *testing.T) {
 	for _, bad := range []string{
 		"", "/", "deployments", "https://gw.test/deployments", "//gw.test/deployments", "/deployments/",
 		"/a//b", "/a/./b", "/a/../b", "/..", "/a/%2e%2e/b", "/a%2Fb", "/a?x=1", "/a#f", `/a\b`, "/a b", "/a\tb", "/a\x7f", "/a;x=1", "/a/b;v",
+		"/déployments", "/a!b", "/a'b", "/a(b)", "/a*b", "/a[b]",
 	} {
 		if PathPrefixRefusal(bad) == "" {
 			t.Errorf("PathPrefixRefusal(%q) accepted it", bad)

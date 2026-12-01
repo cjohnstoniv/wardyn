@@ -20,8 +20,8 @@ func (c *Config) validateInjectionPathPrefixes() error {
 				return fmt.Errorf("config: injection rule for %q: path_prefixes[%d] %q %s", inj.Host, i, p, why)
 			}
 		}
-		if inj.Port != 0 && (len(inj.PathPrefixes) == 0 || inj.Port < 1 || inj.Port > 65535) {
-			return fmt.Errorf("config: injection rule for %q: port %d needs path_prefixes and a port from 1 to 65535", inj.Host, inj.Port)
+		if (inj.Port != 0 || len(inj.PathPrefixes) > 0) && (len(inj.PathPrefixes) == 0 || inj.Port < 1 || inj.Port > 65535) {
+			return fmt.Errorf("config: injection rule for %q: port %d: path_prefixes and a port from 1 to 65535 go together", inj.Host, inj.Port)
 		}
 	}
 	return nil

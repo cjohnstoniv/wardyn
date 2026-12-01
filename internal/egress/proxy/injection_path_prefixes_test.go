@@ -6,6 +6,7 @@ package proxy
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -32,8 +33,8 @@ func prefixRuleInjector() *injector {
 	}}}
 }
 
-// A direct call through a terminated tunnel to the gateway carries the person's credential under
-// base_url's path or a prefix, on whole segments, and nowhere else on the host. A request outside is
+// A direct call through a terminated tunnel to the gateway, re-originated over TLS, carries the person's
+// credential under base_url's path or a prefix, on whole segments, and nowhere else on the host. A request outside is
 // still forwarded, with the sandbox's own credential header stripped and none put in its place.
 func TestMITMInjection_PathPrefixes(t *testing.T) {
 	for _, tc := range []struct {
@@ -62,23 +63,28 @@ func TestMITMInjection_PathPrefixes(t *testing.T) {
 		// An escaped unreserved byte has one meaning, so it is matched decoded, as host rules match it.
 		{"/deploy%6Dents/app", "Bearer person-token"},
 		{"/deployments/a%20b", "Bearer person-token"},
+		{"/deployments/a~b%7Ec", "Bearer person-token"},
+		// A "%" left after one more decode is a delimiter to a gateway that decodes twice.
+		{"/deployments%252F..%252Fadmin", ""},
+		{"/deployments/app%255C..%255Cadmin", ""},
+		{"/deployments/%252E%252E/admin", ""},
+		{"/deployments/a%2525b", ""},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			var got string
-			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				got = r.Header.Get("Authorization")
 				_, _ = w.Write([]byte(`{}`))
 			}))
 			defer origin.Close()
-			p, _ := newLocalRouteProxy(t, "http://cp.invalid", "RUNTOK", upstreamAddr(origin), prefixRuleInjector(), nil)
+			p, _ := newLocalRouteProxy(t, "http://cp.invalid", "RUNTOK", upstreamAddr(origin), prefixRuleInjector(), testInsecureTLSConfig)
 			p.mitmHosts = map[string]bool{prefixGateway: true}
-			p.mitmPorts = map[string]int{prefixGateway: 8090}
-			p.mitmPlaintext = map[string]bool{plaintextKey(prefixGateway, 8090): true}
+			p.mitmPorts = map[string]int{prefixGateway: prefixPort}
 
 			req := httptest.NewRequest(http.MethodPost, "https://"+prefixGateway+":8090"+tc.path, strings.NewReader(`{}`))
 			req.Header.Set("Authorization", "Bearer the-sandboxs-own")
 			rec := httptest.NewRecorder()
-			p.serveMITMRequest(rec, req, prefixGateway, 8090)
+			p.serveMITMRequest(rec, req, prefixGateway, prefixPort)
 
 			if got != tc.want {
 				t.Errorf("the origin saw Authorization %q, want %q", got, tc.want)
@@ -87,6 +93,28 @@ func TestMITMInjection_PathPrefixes(t *testing.T) {
 				t.Error("the sandbox's own header reached the origin: the strip must run whatever the path")
 			}
 		})
+	}
+}
+
+// The same tunnel re-originated in cleartext (an upstream the proxy reaches over plain HTTP) carries no
+// credential on any path: TLS is judged on the proxy's own leg to the upstream, not the sandbox's.
+func TestMITMInjection_PathPrefixesNeverToACleartextUpstream(t *testing.T) {
+	var got string
+	reached := false
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got, reached = r.Header.Get("Authorization"), true
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer origin.Close()
+	p, _ := newLocalRouteProxy(t, "http://cp.invalid", "RUNTOK", upstreamAddr(origin), prefixRuleInjector(), nil)
+	p.mitmHosts = map[string]bool{prefixGateway: true}
+	p.mitmPorts = map[string]int{prefixGateway: prefixPort}
+	p.mitmPlaintext = map[string]bool{plaintextKey(prefixGateway, prefixPort): true}
+	req := httptest.NewRequest(http.MethodPost, "https://"+prefixGateway+":8090/deployments/app", strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer the-sandboxs-own")
+	p.serveMITMRequest(httptest.NewRecorder(), req, prefixGateway, prefixPort)
+	if !reached || got != "" {
+		t.Errorf("cleartext origin reached=%v saw Authorization %q, want it reached with none", reached, got)
 	}
 }
 
@@ -160,13 +188,13 @@ func TestConfigRefusesAMalformedInjectionPathPrefix(t *testing.T) {
 			t.Errorf("path_prefixes %q loaded without error", bad)
 		}
 	}
-	for _, r := range []egress.InjectionRule{{Host: prefixGateway, Port: 443}, {Host: prefixGateway, PathPrefixes: []string{"/a"}, Port: 70000}} {
+	for _, r := range []egress.InjectionRule{{Host: prefixGateway, Port: 443}, {Host: prefixGateway, PathPrefixes: []string{"/a"}, Port: 70000}, {Host: prefixGateway, PathPrefixes: []string{"/a"}}} {
 		c := Config{Injection: []InjectionConfig{{InjectionRule: r}}}
 		if err := c.validateInjectionPathPrefixes(); err == nil {
 			t.Errorf("rule %+v loaded without error", r)
 		}
 	}
-	ok := Config{Injection: []InjectionConfig{{InjectionRule: egress.InjectionRule{Host: prefixGateway, PathPrefixes: []string{"/inference", "/deployments"}}}}}
+	ok := Config{Injection: []InjectionConfig{{InjectionRule: egress.InjectionRule{Host: prefixGateway, PathPrefixes: []string{"/inference", "/deployments"}, Port: prefixPort}}}}
 	if err := ok.validateInjectionPathPrefixes(); err != nil {
 		t.Errorf("clean prefixes refused: %v", err)
 	}
@@ -192,12 +220,69 @@ func TestLoadConfigBytes_InjectionPathPrefixes(t *testing.T) {
 	}{
 		{[]string{"/a/../b"}, 0, "path_prefixes[0]"},
 		{[]string{"/a;v=1"}, 0, "path_prefixes[0]"},
-		{nil, 443, "port 443 needs path_prefixes"},
+		{nil, 443, "port 443: path_prefixes and a port"},
 		{[]string{"/a"}, 70000, "port 70000"},
+		{[]string{"/a"}, 0, "port 0: path_prefixes and a port"},
 	} {
 		r := egress.InjectionRule{Host: prefixGateway, SecretName: "k", PathPrefixes: c.prefixes, Port: c.port}
 		if _, err := load(r); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("rule %+v: load error %v, want one naming %q", r, err, c.want)
 		}
+	}
+}
+
+// originAllows over every input it reads: whether the rule has prefixes, the proxy's leg to the upstream,
+// the request port against the rule's, and the wire path's form.
+func TestOriginAllowsValueTable(t *testing.T) {
+	prefixed := egress.InjectionRule{Host: prefixGateway, PathPrefixes: []string{"/inference", "/deployments"}, Port: 443}
+	unbound := egress.InjectionRule{Host: prefixGateway, PathPrefixes: []string{"/deployments"}} // refused at load; never carries it
+	plain := egress.InjectionRule{Host: prefixGateway}
+	for _, c := range []struct {
+		name string
+		rule egress.InjectionRule
+		port int
+		tls  bool
+		path string
+		want bool
+	}{
+		{"prefixed, tls, its port, under a prefix", prefixed, 443, true, "/deployments/app", true},
+		{"prefixed, tls, its port, base_url's path", prefixed, 443, true, "/inference/v1/messages", true},
+		{"prefixed, tls, its port, an unreserved escape", prefixed, 443, true, "/deploy%6Dents/app", true},
+		{"prefixed, tls, its port, an escaped space", prefixed, 443, true, "/deployments/a%20b", true},
+		{"prefixed, tls, its port, outside every prefix", prefixed, 443, true, "/admin", false},
+		{"prefixed, tls, its port, a sibling name", prefixed, 443, true, "/deploymentsX", false},
+		{"prefixed, tls, another port", prefixed, 8443, true, "/deployments/app", false},
+		{"prefixed, cleartext, its port", prefixed, 443, false, "/deployments/app", false},
+		{"prefixed, encoded slash", prefixed, 443, true, "/deployments%2F..%2Fadmin", false},
+		{"prefixed, encoded backslash", prefixed, 443, true, "/deployments/a%5Cb", false},
+		{"prefixed, encoded dots", prefixed, 443, true, "/deployments/%2e%2e/admin", false},
+		{"prefixed, a parameter", prefixed, 443, true, "/deployments;v=1/app", false},
+		{"prefixed, an empty segment", prefixed, 443, true, "/deployments//app", false},
+		{"prefixed, double-encoded slash", prefixed, 443, true, "/deployments%252Fadmin", false},
+		{"prefixed, double-encoded backslash", prefixed, 443, true, "/deployments/a%255Cb", false},
+		{"prefixed, double-encoded dots", prefixed, 443, true, "/deployments/%252e%252e/admin", false},
+		{"prefixes with no port", unbound, 443, true, "/deployments/app", false},
+		{"no prefixes, any port, cleartext, any spelling", plain, 9000, false, "/x%2F;y", true},
+	} {
+		if got := originAllows(c.rule, c.port, c.tls, c.path); got != c.want {
+			t.Errorf("%s: originAllows = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// Every byte a prefix may hold is spelled the same once a lane escapes the path and the proxy normalises
+// it, so an accepted prefix always matches its own path; a refused one (non-ASCII here) would not.
+func TestAcceptedPrefixSurvivesTheDataPlaneSpelling(t *testing.T) {
+	for _, pre := range []string{"/deployments", "/a/b-c_d.e~f", "/a:b@c,d+e=f$g&h"} {
+		if why := egress.PathPrefixRefusal(pre); why != "" {
+			t.Fatalf("%q refused: %s", pre, why)
+		}
+		wire := (&url.URL{Path: pre + "/x"}).EscapedPath()
+		if !originAllows(egress.InjectionRule{Host: prefixGateway, PathPrefixes: []string{pre}, Port: 443}, 443, true, wire) {
+			t.Errorf("prefix %q does not match its own path spelled %q", pre, wire)
+		}
+	}
+	if egress.PathPrefixRefusal("/déployments") == "" {
+		t.Error("a non-ASCII prefix was accepted, though the proxy compares it percent-escaped")
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"path"
 	"slices"
 	"strings"
-	"unicode"
 )
 
 // PathPrefixRefusal is why p cannot be an injection rule's path prefix, or "" when it can: a clean
@@ -19,8 +18,8 @@ func PathPrefixRefusal(p string) string {
 	switch {
 	case !strings.HasPrefix(p, "/") || p == "/":
 		return `must be a path below "/", starting with "/"`
-	case strings.ContainsAny(p, `%?#\;`) || strings.ContainsFunc(p, func(c rune) bool { return unicode.IsSpace(c) || unicode.IsControl(c) }):
-		return `must be a plain path: no scheme, host, query, fragment, percent escape, ";", backslash or space`
+	case strings.ContainsFunc(p, func(c rune) bool { return !pathPrefixByte(c) }):
+		return `must be a plain path: ASCII letters, digits and - . _ ~ $ & + , = : @ / only; no scheme, host, query, fragment, percent escape, ";", backslash, space or other text`
 	case path.Clean(p) != p:
 		return `must be a clean path: no trailing slash, empty segment, "." or ".."`
 	}
@@ -39,6 +38,14 @@ func UnderPathPrefix(reqPath, prefix string) bool {
 	}
 	prefix = strings.TrimSuffix(prefix, "/")
 	return prefix == "" || reqPath == prefix || strings.HasPrefix(reqPath, prefix+"/")
+}
+
+// pathPrefixByte reports whether c may appear in a path prefix: the bytes Go's URL escaping leaves as they
+// are in a path, and types.NormalizeRequestPath too, so a prefix is spelled exactly as the proxy compares it
+// on every lane (the brokered one re-escapes its path).
+// Any other text (non-ASCII included) reaches the proxy percent-escaped and could never match.
+func pathPrefixByte(c rune) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("-._~$&+,=:@/", c)
 }
 
 // dotSegment reports whether seg is "." or "..", with any ";" parameter ignored (proxy isDotSegment).

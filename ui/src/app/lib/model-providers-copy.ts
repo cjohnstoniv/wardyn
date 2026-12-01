@@ -69,7 +69,7 @@ export const PROVIDER_EDITOR = {
   PREFIXES_HINT:
     "Paths on the base URL's own host that get each person's same token, for an app calling a second API there directly through the run's proxy. The harness still uses the base URL.",
   PREFIXES_CAP: "At most 8 paths.",
-  PREFIX_NOT_PATH: "Start with / and give a path below it: no scheme, host, query, fragment, percent escape, semicolon, backslash or space.",
+  PREFIX_NOT_PATH: "Start with / and give a path below it, in ASCII letters, digits and - . _ ~ $ & + , = : @ / only.",
   PREFIX_NOT_CLEAN: "Use a clean path: no empty segment, . or ..",
   PREFIX_DUPLICATE: "This path is already listed, or one listed path is inside the other.",
   PREFIX_IN_BASE: "This path is inside the base URL's path, or holds it: the base URL already covers it.",

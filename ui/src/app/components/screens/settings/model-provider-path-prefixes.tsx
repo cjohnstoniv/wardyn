@@ -30,7 +30,8 @@ function basePath(baseUrl: string): string | null {
 export function prefixProblem(rows: string[], i: number, baseUrl: string): string | null {
   if (rows[i].trim() === "") return null;
   const p = normPrefix(rows[i]);
-  if (!p.startsWith("/") || /[%?#\\\s;]/.test(p)) return PROVIDER_EDITOR.PREFIX_NOT_PATH;
+  // The server's egress.PathPrefixRefusal byte set: ASCII letters, digits and - . _ ~ $ & + , = : @ / only.
+  if (!p.startsWith("/") || /[^A-Za-z0-9._~$&+,=:@/-]/.test(p)) return PROVIDER_EDITOR.PREFIX_NOT_PATH;
   if (p.split("/").slice(1).some((s) => s === "" || s === "." || s === "..")) return PROVIDER_EDITOR.PREFIX_NOT_CLEAN;
   const base = basePath(baseUrl);
   if (base === "") return PROVIDER_EDITOR.PREFIX_BASE_ROOT;

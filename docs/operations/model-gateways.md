@@ -78,14 +78,14 @@
 | Where | A `custom_endpoint` provider only. None by default. |
 | Host and token | `base_url`'s own scheme, host, port and per-person token. A prefix is a path only. |
 | How many | At most 8 |
-| Each prefix | Starts with `/`; one trailing slash is trimmed, as on `base_url`. No scheme, host, query, fragment, percent escape, `;`, backslash, space, empty segment, `.` or `..`. `base_url`'s own path follows the same rules and has no percent escape |
+| Each prefix | Starts with `/`, one trailing slash trimmed. Only ASCII letters, digits and `-._~$&+,=:@/`; no empty, `.` or `..` segment. `base_url`'s path follows the same rules |
 | Refused | A duplicate, a prefix inside another, a prefix that overlaps `base_url`'s path, any prefix when `base_url` has no path, and `gateway_identity` on the same provider |
 | Refusal | `400` with reason `model_provider_path_prefix_invalid` and field `path_prefixes` |
 | Private gateway | A direct call passes the run's ordinary egress checks, not the brokered route's gateway check, so a gateway on an RFC 1918 address needs its own `internal_hosts` entry |
 | On a change | Every person's stored credential for the provider is removed, as for a `base_url` change. A running run's credential stops at its next refresh, even after a key is saved again |
 
 - The proxy adds the credential only over TLS to `base_url`'s port, to a path that is `base_url`'s path or a prefix, or under one, on whole segments: `/deployments` covers `/deployments/x`, never `/deploymentsX`.
-- A path with a `.`, `..` or empty segment, a `;`, a backslash, or an escaped `/` or `\` gets none. An escaped letter, digit or `-._~` is read decoded.
+- A path with a `.`, `..` or empty segment, a `;`, a backslash, an escaped `/` or `\`, or a double escape such as `%252F` gets none. An escaped letter, digit or `-._~` is read decoded.
 - Other paths, ports and cleartext requests get no credential, and are otherwise handled by the run's policy, model checks and TLS rules. On every path to `base_url`'s port over HTTPS the sandbox's own credential header is dropped, so a sandbox can no longer send a token of its own there.
 - Prefixes add no host: the provider already adds its gateway host to the run's allowlist. Wardyn terminates TLS on that host, with the run's own CA, so a direct HTTPS call can carry the credential.
 - A remote runner needs the `injection_path_prefixes` proxy setting; an older one is refused the run with `runner_proxy_setting_unsupported`.

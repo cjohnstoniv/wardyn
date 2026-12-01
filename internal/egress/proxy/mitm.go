@@ -789,7 +789,9 @@ func (p *Proxy) serveAdmittedMITMRequest(w http.ResponseWriter, r *http.Request,
 	if ok {
 		ownedHeader = hdr.name
 	}
-	if injectHdr != nil && !p.inject.allowsInjection(host, port, true, r.Method, r.URL.Path, r.URL.EscapedPath(), r.URL.RawQuery) {
+	// TLS is the proxy's own leg to the upstream, the one forwardInspectedLLM dials: not the sandbox's.
+	upScheme, _ := p.upstreamSchemeFor(host, port)
+	if injectHdr != nil && !p.inject.allowsInjection(host, port, upScheme == "https", r.Method, r.URL.Path, r.URL.EscapedPath(), r.URL.RawQuery) {
 		injectHdr = nil
 	}
 	// Forwards over the pinned transport; DialContext dials the vetted target from

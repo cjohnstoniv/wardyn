@@ -69,6 +69,7 @@ func TestProviderPathPrefixRefusalRefuses(t *testing.T) {
 		{"base path with an unreserved escape", prefixProvider("https://gw.test/infer%65nce", "/deployments"), "without percent escapes"},
 		{"base path with a parameter", prefixProvider("https://gw.test/inference;v=1", "/deployments"), "cannot anchor"},
 		{"parameter", prefixProvider("https://gw.test/inference", "/deployments;v=1"), "plain path"},
+		{"base port zero", prefixProvider("https://gw.test:0/inference", "/deployments"), "port \"0\""},
 	} {
 		err := ProviderPathPrefixRefusal(c.p)
 		if err == nil || !strings.Contains(err.Error(), c.want) {

@@ -75,7 +75,7 @@ describe("prefixProblem", () => {
     expect(at([""])).toBeNull();
   });
   it("refuses what is not a plain path", () => {
-    for (const p of ["deployments", "https://gw.example/deployments", "/a?x=1", "/a#f", "/a%2e%2e", "/a\\b", "/a b", "/a;v=1", "/", " / "]) {
+    for (const p of ["deployments", "https://gw.example/deployments", "/a?x=1", "/a#f", "/a%2e%2e", "/a\\b", "/a b", "/a;v=1", "/", " / ", "/déployments", "/a!b", "/a(b)"]) {
       expect(at([p])).toBe(E.PREFIX_NOT_PATH);
     }
   });
