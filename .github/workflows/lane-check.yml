@@ -148,7 +148,7 @@ jobs:
     name: go (unit)
     if: startsWith(github.ref, 'refs/heads/lane/') && !inputs.sandbox_qual
     runs-on: ubuntu-26.04
-    # 120, as ci.yml's go legs: the same suite took up to 55.2 minutes there (lane runs so far: 37.4).
+    # 120, the cap of ci.yml's go matrix (its longest leg, go (k8s), took 55.2 minutes; its unit leg 54.3; lane runs so far 37.4).
     timeout-minutes: 120
     strategy:
       fail-fast: false
