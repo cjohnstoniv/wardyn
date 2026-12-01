@@ -21,19 +21,19 @@ import (
 // page for one, reads as "no such provider" even to the person it was meant for. Nothing is rewritten and the
 // matcher is not widened: the warning names the row, and the admin adds the right person and removes the row.
 const (
-	// availabilityWarnUnknown: the subject is no known person's principal or matchable email. It may be someone
-	// who has not signed in yet; otherwise the row matches no one.
+	// availabilityWarnUnknown: the subject matches no current People record's principal or stored email. It may be
+	// someone who has not signed in yet, or an address an existing session still carries after the record changed.
 	availabilityWarnUnknown = "unknown_person"
 	// availabilityWarnUnverifiedEmail: the subject is only a known person's email, and sign-in does not vouch for
 	// email, so the allow grants nothing (unverifiedEmailAllow).
 	availabilityWarnUnverifiedEmail = "unverified_email"
 	// availabilityWarnSeveral: the subject names more than one known person: two principals that differ only in
 	// case, an email (that sign-in vouches for) more than one person has, or one person's principal that is
-	// another's email. It grants all of them.
+	// another's email. The records say nothing of who holds a session now, so it says records, not access.
 	availabilityWarnSeveral = "several_people"
 	// availabilityWarnEmailUnconfirmed: the subject is only an email the directory holds for someone (an address
-	// SCIM recorded, a pre-created person's who has never signed in) and no sign-in of theirs has recorded it, so
-	// no session may carry it yet. Advice, like the others: it may match once they sign in with it.
+	// SCIM recorded, a pre-created person's who has never signed in) that no login-source record backs. A login may
+	// still have carried it (an alias keeps the source that recorded it first), so it says Wardyn can't confirm it.
 	availabilityWarnEmailUnconfirmed = "email_unconfirmed"
 )
 

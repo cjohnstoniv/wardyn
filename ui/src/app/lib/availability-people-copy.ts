@@ -16,12 +16,12 @@ export const AVAILABILITY_PEOPLE = {
   DRAFT_ADDED: "Added here. Nothing is saved until you save the form.",
   WARN: {
     unknown_person: (subject: string) =>
-      `No one in Wardyn has the sign-in id or email ${subject}, so this entry matches no one unless they haven't signed in yet.`,
+      `${subject}: Wardyn couldn't match this to a current People record. An existing session may still use this address.`,
     unverified_email: (subject: string) =>
       `${subject} is an email address, and this deployment doesn't trust sign-in emails for access, so this entry matches no one.`,
     email_unconfirmed: (subject: string) =>
-      `${subject} matches a directory address; no sign-in has confirmed this person uses it.`,
-    several_people: (subject: string) => `${subject} matches more than one person in Wardyn, and gives all of them access.`,
+      `${subject} is a directory address. Wardyn can't confirm from its records that a sign-in uses it.`,
+    several_people: (subject: string) => `${subject} matches more than one current People record.`,
   },
   FIND: "Find the person",
 } as const;
