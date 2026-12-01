@@ -1,0 +1,80 @@
+// Copyright 2025 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package api
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/cjohnstoniv/wardyn/internal/types"
+)
+
+// A custom_endpoint provider can list path_prefixes: more paths on base_url's own scheme, host and port
+// that get the same person's credential, for a gateway serving a second API family under one token. The
+// rules are types.ProviderPathPrefixRefusal's; a refusal carries its own reason so a client can tell it
+// from the rest of the block's checks. The prefixes add no host: the run's allowlist already holds
+// base_url's host for the provider's grant (resolveProviderLane's unionAllowedDomains).
+
+// providerReasonError is a write refusal from validateModelProviders that names its own reason in place
+// of site_config_invalid.
+type providerReasonError struct {
+	reason string
+	err    error
+}
+
+func (e providerReasonError) Error() string { return e.err.Error() }
+func (e providerReasonError) Unwrap() error { return e.err }
+
+// providerRefusalReason is the reason a validateModelProviders error names, or fallback.
+func providerRefusalReason(err error, fallback string) string {
+	var re providerReasonError
+	if errors.As(err, &re) {
+		return re.reason
+	}
+	return fallback
+}
+
+// normalizeProviderPathPrefixes trims each prefix the way base_url is trimmed; none is nil, as absent.
+func normalizeProviderPathPrefixes(mp *types.ModelProvider) {
+	for i := range mp.PathPrefixes {
+		mp.PathPrefixes[i] = types.NormalizeProviderPathPrefix(mp.PathPrefixes[i])
+	}
+	if len(mp.PathPrefixes) == 0 {
+		mp.PathPrefixes = nil
+	}
+}
+
+// validateProviderPathPrefixes refuses path_prefixes that break a rule, with
+// model_provider_path_prefix_invalid and the field it names.
+func validateProviderPathPrefixes(mp types.ModelProvider) error {
+	if err := types.ProviderPathPrefixRefusal(mp); err != nil {
+		return providerReasonError{reason: reasonModelProviderPathPrefixInvalid,
+			err: atField("path_prefixes", fmt.Errorf("model_providers: %q: %w", mp.ID, err))}
+	}
+	return nil
+}
+
+// pathPrefixesAddress is a provider's path_prefixes as one string, in their order, for the address rule:
+// a prefix changes where each person's credential is sent. "" with none.
+func pathPrefixesAddress(p types.ModelProvider) string {
+	return strings.Join(p.PathPrefixes, "\n")
+}
+
+// addPathPrefixMITM records the gateway of lane l when its provider lists path_prefixes, for
+// ProxyConfig.MITMHosts: a direct call to a prefix is HTTPS to that host, which the proxy can add the
+// credential to only inside a connection it terminates. The injection rule's path_prefixes
+// (providerKeyGrantScope) keep the credential to base_url's path and the prefixes there; every other
+// path on the host is forwarded without it. Every other lane adds nothing.
+func (d *providerDispatch) addPathPrefixMITM(l providerKeyLane) {
+	if l.provider.Kind != types.ModelProviderCustomEndpoint || len(l.provider.PathPrefixes) == 0 {
+		return
+	}
+	// Spelled as the grant's host is (gatewayHost), so a laptop plan keeps it beside its injection; once per
+	// host, though two harnesses share the provider.
+	if hp := gatewayHostPort(l.provider.BaseURL); hp != "" && !slices.Contains(d.prefixMITMHosts, hp) {
+		d.prefixMITMHosts = append(d.prefixMITMHosts, hp)
+	}
+}

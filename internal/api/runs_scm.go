@@ -452,6 +452,9 @@ func injectionRuleFromScope(scope json.RawMessage) (egress.InjectionRule, error)
 		// PinRoutes is the method-and-path set form of the pin (the Azure
 		// route gate's rule); see egress.InjectionRule.PinRoutes.
 		PinRoutes []egress.PinRoute `json:"pin_routes"`
+		// PathPrefixes narrows the credential to these paths on Host (a model provider's
+		// base_url path and its path_prefixes); see egress.InjectionRule.PathPrefixes.
+		PathPrefixes []string `json:"path_prefixes"`
 		// Placeholder marks the grant dispatch authors for an env or file
 		// secret's placeholder (authorSecretPlaceholder); carried to the rule.
 		// validateEligibleGrantMode refuses it in any authored policy.
@@ -475,6 +478,12 @@ func injectionRuleFromScope(scope json.RawMessage) (egress.InjectionRule, error)
 			return egress.InjectionRule{}, fmt.Errorf("api_key scope pin_routes entry %q %q needs an upper-case method and an absolute path", rt.Method, rt.Path)
 		}
 	}
+	// The proxy refuses the same prefixes at load (validateInjectionPathPrefixes): refused here, at the grant.
+	for _, p := range sc.PathPrefixes {
+		if why := egress.PathPrefixRefusal(p); why != "" {
+			return egress.InjectionRule{}, fmt.Errorf("api_key scope path_prefixes entry %q %s", p, why)
+		}
+	}
 	if sc.Header == "" {
 		sc.Header = "Authorization"
 	}
@@ -484,7 +493,7 @@ func injectionRuleFromScope(scope json.RawMessage) (egress.InjectionRule, error)
 	return egress.InjectionRule{
 		Host: sc.Host, Header: sc.Header, SecretName: sc.SecretName, Format: sc.Format,
 		RequireTLS: sc.RequireTLS, PinPath: sc.PinPath, PinQuery: sc.PinQuery, PinRoutes: sc.PinRoutes,
-		Placeholder: sc.Placeholder,
+		PathPrefixes: sc.PathPrefixes, Placeholder: sc.Placeholder,
 	}, nil
 }
 

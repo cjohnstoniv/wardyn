@@ -14,6 +14,7 @@
 3. Add the gateway host to the policy's `allowed_domains`, exactly as [Internal model gateway](../OPERATIONS.md#internal-model-gateway) says.
 4. Add a `custom_endpoint` provider whose `base_url` is the gateway. Each person's key is stored as for any provider. Wardyn sends it in the `auth` header and format you set (`Authorization` and `Bearer %s` by default) and drops the sandbox's own value.
 5. Put any header the gateway routes on in the provider's `extra_headers` (below).
+6. For a second API family on the same host under the same token, list its paths in `path_prefixes` (below).
 
 ## Codex CLI on a Responses-style endpoint
 
@@ -67,6 +68,26 @@
 - The `model_provider.write` audit row lists the header names by provider, never a value ([audit actions](../AUDIT-ACTIONS.md)).
 - Two harnesses of one run share a gateway host only through the same provider. Otherwise the run is refused, so give each harness's provider its own hostname.
 - On a gateway host the proxy drops every `x-portkey-*` header the sandbox sends, except the header the stored credential owns.
+
+## More paths on the same host
+
+`path_prefixes` gives an app's own SDK, calling the gateway directly through the run's proxy, the same person's credential as the harness, with no second provider or sign-in. Example: `base_url` `https://gw.corp.example/inference`, `path_prefixes` `["/deployments"]`.
+
+| Rule | Value |
+|---|---|
+| Where | A `custom_endpoint` provider only. None by default. |
+| Host and token | `base_url`'s own scheme, host, port and per-person token. A prefix is a path only. |
+| How many | At most 8 |
+| Each prefix | Starts with `/`; one trailing slash is trimmed, as on `base_url`. No scheme, host, query, fragment, percent escape, backslash, space, empty segment, `.` or `..` |
+| Refused | A duplicate, a prefix inside another, a prefix that overlaps `base_url`'s path, any prefix when `base_url` has no path, and `gateway_identity` on the same provider |
+| Refusal | `400` with reason `model_provider_path_prefix_invalid` and field `path_prefixes` |
+| On a change | Every person's stored credential for the provider is removed, as for a `base_url` change |
+
+- The proxy adds the credential to a request on that host whose path is `base_url`'s path or a prefix, or under one, on whole segments: `/deployments` covers `/deployments/x`, never `/deploymentsX`. A path with a `.` or `..` segment or a backslash gets none.
+- Any other path on the host is forwarded with no credential. On every path the sandbox's own credential header is dropped, so a sandbox can no longer send a token of its own to that host.
+- Prefixes add no host: the provider already adds its gateway host to the run's allowlist. Wardyn terminates TLS on that host, with the run's own CA, so a direct HTTPS call can carry the credential.
+- The brokered `/wardyn/llm/*` route still goes to `base_url`. A prefix is for direct calls, so it has no brokered form.
+- A direct request is inspected like any request to a model host, and with an `allowed_models` list a route that names no checkable model is refused.
 
 ## What Wardyn checks, and what the gateway does
 

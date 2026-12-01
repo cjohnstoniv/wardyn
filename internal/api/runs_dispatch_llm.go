@@ -482,7 +482,7 @@ func (s *Server) resolveLLMInjections(ctx context.Context, run types.AgentRun, p
 	mitmForInspect := llmInspectMITMEnabled(policy)
 	var mitmCACertPEM, mitmCAKeyPEM string
 	if subscription || mitmForInspect || limited || artifactInject || llm.injectBedrockBearer || llm.injectBedrockSSO || adoInject ||
-		slices.ContainsFunc(llms, llmTransport.azureInject) || p.PATAPI || len(p.Components.MITMHosts) > 0 ||
+		slices.ContainsFunc(llms, llmTransport.azureInject) || p.PATAPI || len(p.Components.MITMHosts)+len(prov.prefixMITMHosts) > 0 ||
 		p.Components.GitHubAPI != nil || p.Components.AWSCLI != nil || p.Components.AzureCLI != nil || s.placeholdersWanted(run, *policy) ||
 		hostRulesNeedCA(policy) {
 		if mitmCACertPEM, mitmCAKeyPEM, ok = s.provisionDispatchMITMCA(ctx, run, sandboxEnv); !ok {
@@ -561,7 +561,7 @@ func (s *Server) resolveLLMInjections(ctx context.Context, run types.AgentRun, p
 	return dispatchLLMPlan{
 		llm: llm, injections: injections,
 		mitmCACertPEM: mitmCACertPEM, mitmCAKeyPEM: mitmCAKeyPEM,
-		bedrockMITMHosts:     append(bedrockMITMHosts, hostRuleMITMHosts(policy)...),
+		bedrockMITMHosts:     slices.Concat(bedrockMITMHosts, hostRuleMITMHosts(policy), prov.prefixMITMHosts),
 		azure:                azure,
 		channelHosts:         providerSubscriptionChannelHosts(llms, azure.channelHosts),
 		azureCLI:             azureCLI,

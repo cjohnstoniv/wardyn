@@ -119,6 +119,8 @@ export interface ProviderDraft {
   azureRoute: AzureRoute;
   // custom_endpoint only: extra_headers, the non-secret headers a gateway routes on.
   headers: HeaderDraft[];
+  // custom_endpoint only: path_prefixes, one row each as typed.
+  prefixes: string[];
   harnesses: Record<string, HarnessDraft>;
 }
 
@@ -218,6 +220,7 @@ export function newDraft(kind: EditorKind, harnesses: HarnessRow[]): ProviderDra
     azureEndpoint: "",
     azureRoute: AZURE_DEFAULT_ROUTE,
     headers: [],
+    prefixes: [],
     harnesses: Object.fromEntries(
       // Azure Foundry starts on its default route, so only the harness that route serves is ticked.
       harnesses.map((h) => [h.id, { ticked: isAzure(kind) ? AZURE_HARNESS_ROUTE[h.id] === AZURE_DEFAULT_ROUTE : !incompatibleReason(kind, h.id), model: "", path: "" }]),
@@ -264,6 +267,7 @@ export function draftFrom(p: ModelProvider, harnesses: HarnessRow[]): ProviderDr
     azureEndpoint: p.azure?.endpoint ?? "",
     azureRoute: p.azure?.route ?? AZURE_DEFAULT_ROUTE,
     headers: (p.extra_headers ?? []).map((h) => ({ name: h.name, value: h.value })),
+    prefixes: p.path_prefixes ?? [],
     harnesses: rows,
   };
 }
@@ -299,6 +303,8 @@ export function providerFrom(draft: ProviderDraft, base: ModelProvider | null, t
   const name = draft.name.trim();
   // Trimmed as the server trims them; the UI-only placeholder never goes. None, or any other kind, is no key.
   const headers = endpoint ? draft.headers.map((h) => ({ name: h.name.trim(), value: h.value.trim() })) : [];
+  // Normalised as the server normalises them; an empty row is dropped. None, or any other kind, is no key.
+  const prefixes = endpoint ? draft.prefixes.map(normPrefix).filter(Boolean) : [];
   const harnesses: ProviderHarness[] = Object.entries(draft.harnesses)
     .filter(([, h]) => h.ticked)
     .map(([id, h]) => ({
@@ -363,11 +369,14 @@ export function providerFrom(draft: ProviderDraft, base: ModelProvider | null, t
     // azure_foundry's address is azure.endpoint: no base_url, auth or bedrock goes with it (the server refuses them).
     azure: azure ? { ...base?.azure, endpoint: draft.azureEndpoint.trim() || undefined, route: draft.azureRoute } : undefined,
     extra_headers: headers.length > 0 ? headers : undefined,
+    path_prefixes: prefixes.length > 0 ? prefixes : undefined,
     harnesses,
   };
 }
 
 const normURL = (u?: string) => (u ?? "").trim().replace(/\/$/, "");
+// The server's NormalizeProviderPathPrefix: spaces and one trailing slash trimmed.
+export const normPrefix = (p: string) => p.trim().replace(/\/$/, "");
 const header = (p: ModelProvider) =>
   isEndpoint(p.kind) || (isLocal(p.kind) && p.auth) ? p.auth?.header?.trim() || "Authorization" : "";
 
@@ -437,10 +446,14 @@ const extraHeadersAddress = (p: ModelProvider): string =>
     .map((h) => `${h.name}:${h.value}\n`)
     .join("");
 
+// The server's pathPrefixesAddress: the prefixes in their order, after the server's normalising. None is "".
+const pathPrefixesAddress = (p: ModelProvider): string => (p.path_prefixes ?? []).map(normPrefix).join("\n");
+
 export function addressChanged(a: ModelProvider, b: ModelProvider): boolean {
   if (
     a.kind !== b.kind ||
     extraHeadersAddress(a) !== extraHeadersAddress(b) ||
+    pathPrefixesAddress(a) !== pathPrefixesAddress(b) ||
     oidcAddress(a) !== oidcAddress(b) ||
     normURL(a.base_url) !== normURL(b.base_url) ||
     header(a) !== header(b) ||
@@ -479,6 +492,7 @@ export function refusedField(message: string | null): RefusedField | null {
   // so only what follows it is read. A refusal without that opening is read whole.
   const rest = message.replace(/^.*?model_providers: "[a-z0-9._-]*": /s, "");
   if (rest.includes("model must be one of local.models")) return null; // a harness's, see refusedHarness
+  if (rest.startsWith("path_prefixes")) return null; // the path rows', marked by the server's own field, never base_url
   // The audience's refusals, matched at their fixed opening: the duplicate one quotes what the admin typed.
   if (/^(gateway_identity[.:] ?audience|moved to a new address, so gateway_identity\.audience)/.test(rest)) return "gateway_audience";
   if (rest.includes("azure.endpoint")) return "azure_endpoint";

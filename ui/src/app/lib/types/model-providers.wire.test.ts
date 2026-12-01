@@ -73,6 +73,11 @@ describe("local_model wire", () => {
     expect(goJSONTags(goType, "ModelProvider")).toContain("extra_headers");
   });
 
+  it("the provider carries path_prefixes in both mirrors", () => {
+    expect(tsKeys(read("ui/src/app/lib/types/site.ts"), "ModelProvider")).toContain("path_prefixes");
+    expect(goJSONTags(goType, "ModelProvider")).toContain("path_prefixes");
+  });
+
   it("the setup status row carries uid, sign_in and identity_binding as the server writes them", () => {
     const ts = read("ui/src/app/lib/types/setup.ts");
     const goSetup = read("internal/api/model_providers_api.go");

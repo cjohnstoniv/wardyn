@@ -442,6 +442,10 @@ export interface ModelProvider {
   // routes on a header (Portkey's x-portkey-provider). Absent is none. Changing them removes everyone's stored
   // credential, as changing base_url does.
   extra_headers?: ProviderHeader[];
+  // custom_endpoint only: more paths on base_url's own host that get the same person's credential, for direct
+  // calls through the run proxy (a gateway serving /deployments beside /inference). Absent is none; at most 8.
+  // Changing them removes everyone's stored credential, as changing base_url does.
+  path_prefixes?: string[];
   // bedrock_sso / bedrock_bearer only.
   bedrock?: BedrockSettings;
   // azure_foundry only: the data-plane endpoint and the one route it serves.

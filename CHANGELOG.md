@@ -13,6 +13,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [0.11.0-rc.10] — 2026-12-01
 
+### Added
+
+- A `custom_endpoint` model provider can list `path_prefixes`, up to 8 more paths on `base_url`'s own host, such as `/deployments` beside `/inference`. A direct call through the run's proxy to one of them gets the same person's token as `base_url`, with no second provider or sign-in. The prefixes share `base_url`'s scheme, host, port and token. They add no host to the allowlist, and the brokered `/wardyn/llm/*` route still goes to `base_url`. Wardyn terminates TLS on that host so a direct HTTPS call can carry the token, and drops the sandbox's own token there on every path. A bad list is refused with `model_provider_path_prefix_invalid`, and a change removes every person's stored credential, as a `base_url` change does. Settings › Model providers edits the list ([model gateways](docs/operations/model-gateways.md#more-paths-on-the-same-host)).
+
 ### Before you upgrade
 
 - `WARDYN_CLI_SIGN_IN_REQUIRE_CODE` is now on by default. Approving a CLI sign-in now needs the code `wardyn login` prints in the terminal typed on the approve page, which no longer shows it. An approve without the right code answers `400` `cli_sign_in_invalid_request`. Set `WARDYN_CLI_SIGN_IN_REQUIRE_CODE=false` to show the code on the page and approve without typing it.

@@ -90,6 +90,7 @@ injection.format
 injection.grant_id
 injection.header
 injection.host
+injection.path_prefixes
 injection.pin_path
 injection.pin_query
 injection.pin_routes

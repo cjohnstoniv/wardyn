@@ -123,7 +123,7 @@ func (s *Server) handlePutModelProviders(w http.ResponseWriter, r *http.Request)
 	}
 	warnings, err := validateModelProviders(block, s.providerWriteEnv(internalHosts))
 	if err != nil {
-		writeErrorReasonField(w, http.StatusBadRequest, reasonSiteConfigInvalid, "invalid model providers: "+err.Error(), refusalField(err))
+		writeErrorReasonField(w, http.StatusBadRequest, providerRefusalReason(err, reasonSiteConfigInvalid), "invalid model providers: "+err.Error(), refusalField(err))
 		return
 	}
 	imageOK := s.claudeSignInImageOK(ctx, block)
@@ -312,7 +312,8 @@ func modelProviderAuditData(before, after types.ModelProviders) map[string]any {
 // person's credential is sent, differs between two versions of one provider.
 func providerAddressChanged(a, b types.ModelProvider) bool {
 	if a.BaseURL != b.BaseURL || bedrockAddress(a) != bedrockAddress(b) || authHeader(a.Auth) != authHeader(b.Auth) ||
-		azureAddress(a) != azureAddress(b) || oidcAddress(a) != oidcAddress(b) || extraHeadersAddress(a) != extraHeadersAddress(b) {
+		azureAddress(a) != azureAddress(b) || oidcAddress(a) != oidcAddress(b) || extraHeadersAddress(a) != extraHeadersAddress(b) ||
+		pathPrefixesAddress(a) != pathPrefixesAddress(b) {
 		return true
 	}
 	for _, ha := range a.Harnesses {
@@ -345,6 +346,9 @@ func providerAddressDigest(p types.ModelProvider) string {
 	}
 	if len(p.ExtraHeaders) > 0 { // likewise: only a row with headers appends
 		parts = append(parts, extraHeadersAddress(p))
+	}
+	if len(p.PathPrefixes) > 0 { // likewise: only a row with path prefixes appends
+		parts = append(parts, pathPrefixesAddress(p))
 	}
 	sum := sha256.Sum256(mustJSON(parts))
 	return hex.EncodeToString(sum[:])
