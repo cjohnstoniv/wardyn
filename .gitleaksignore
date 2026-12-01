@@ -188,3 +188,9 @@ da41fe4070c69541c0210cae1145a0c869448586:internal/api/provider_service_grant_rev
 
 # SHA-256 known-answer vector of types.HostExactKey in the policy-stamp e2e, not a secret
 23ac4f05682b92cd531c5910ceb62b50f3282bf0:ui/e2e/approvals-policy-stamp.spec.ts:generic-api-key:49
+
+# Export redaction tests: the known-answer key of the Collector hmac-sha256 match, a made-up 32-byte test value
+# that protects nothing. Later commits build it with strings.Repeat instead of writing it out.
+599a9841aacc8c0bb8217a5e6ad5ba967a379128:cmd/wardynd/audit_sink_redaction_test.go:generic-api-key:15
+599a9841aacc8c0bb8217a5e6ad5ba967a379128:internal/store/audit_sink_redact_pg_test.go:generic-api-key:37
+599a9841aacc8c0bb8217a5e6ad5ba967a379128:internal/audit/sinks/redact_test.go:generic-api-key:33

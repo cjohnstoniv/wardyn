@@ -29,10 +29,12 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-const (
-	testSecret = "0123456789abcdef0123456789abcdef"
+const testRunID = "11111111-1111-1111-1111-111111111111"
+
+var (
+	// testSecret is the 32-byte key of the Collector known-answer test, built so no key-shaped literal sits in the source.
+	testSecret = strings.Repeat("0123456789abcdef", 2)
 	testKeyDoc = `"redact_key":{"id":"k1","secret":"` + testSecret + `"}`
-	testRunID  = "11111111-1111-1111-1111-111111111111"
 )
 
 func testKey() *RedactKey { return &RedactKey{ID: "k1", Secret: testSecret} }

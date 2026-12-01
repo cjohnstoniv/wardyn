@@ -12,7 +12,8 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-const redactionSecret = "0123456789abcdef0123456789abcdef"
+// Built, not written out, so no key-shaped literal sits in the source.
+var redactionSecret = strings.Repeat("0123456789abcdef", 2)
 
 func redactionSinks(t *testing.T) string {
 	t.Helper()
