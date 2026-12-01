@@ -373,6 +373,10 @@ for f in head.txt host.txt cluster.txt images.tsv created.tsv pins.txt CC2/suite
   [[ -s "${c}/evidence/${f}" ]] || fail "baseline: ${c}/evidence/${f} is missing or empty"
 done
 passed baseline "a clean fake run gives PASS and the whole bundle"
+# the suite's token is made again for each pass (the first check, then CC2 and CC3), each bounded to four hours
+[[ "$(awk -F'\t' '$1 == "kubectl" && $2 ~ /create token wardynd --duration=4h/' "${c}/log" | wc -l)" == 3 ]] || fail "baseline: the wardynd token was not made once at the start and once per pass, 4h each"
+[[ -z "$(awk -F'\t' '$1 == "kubectl" && $2 ~ /create token/ && $2 !~ /--duration=4h/' "${c}/log")" ]] || fail "baseline: a token was made with another lifetime"
+passed baseline-token "the suite's token is minted at the start and again before each of the two passes, 4h each"
 
 # the pin readers hold what is at the head's ci.yml and nightly.yml
 ci_block="$(sed -n '/^  conformance-k8s-agent-sandbox:/,/^  compose:/p' "${ROOT}/.github/workflows/ci.yml")"
@@ -460,6 +464,23 @@ want_rc 3 "(i)"; want_result KATA-UNAVAILABLE "(i)"
 [[ -z "$(awk -F'\t' '$1 == "go" && $2 ~ /^bash scripts\/test-report.sh conformance-k8s/ && $12 != "CLASS=CC2"' "${c}/log")" ]] || fail "(i): the suite ran at another class than CC2"
 [[ -z "$(awk -F'\t' '$1 == "go" && $2 ~ /TestConformanceK8sKata/' "${c}/log")" ]] || fail "(i): the Kata case ran"
 passed i "the Kata VM does not boot: rc 3, KATA-UNAVAILABLE, the suite ran once at CC2 and never at CC3"
+
+# (i2) outcome B and the teardown refuses (a different container id): never a success, rc 1, RESULT a FAIL naming outcome B
+run_case i2 "kata-boot-fail ids-differ"
+want_rc 1 "(i2)"; result_has "RESULT was: KATA-UNAVAILABLE" "(i2)"
+passed i2 "outcome B and a teardown that refuses: rc 1, RESULT FAIL (RESULT was: KATA-UNAVAILABLE), not rc 3"
+# (i3) outcome B and kind delete fails (its client is lost): rc 1, RESULT FAIL
+EXTRA=(QUAL_TEARDOWN_WAIT=20)
+run_case i3 "kata-boot-fail daemon-job delete-detached"
+for f in "${c}"/job.*; do [[ ! -s "${f}" ]] || kill "$(cat "${f}")" 2>/dev/null || true; done
+want_rc 1 "(i3)"; result_has "RESULT was: KATA-UNAVAILABLE" "(i3)"
+passed i3 "outcome B and a failed kind delete: rc 1, RESULT FAIL, not rc 3"
+# (i4) outcome B, kind delete fails and its container cannot be shown stopped: rc 1, RESULT a FAIL naming the container
+EXTRA=(QUAL_STOP_WAIT=2 QUAL_TEARDOWN_WAIT=20)
+run_case i4 "kata-boot-fail daemon-job delete-detached kill-fails"
+for f in "${c}"/job.*; do [[ ! -s "${f}" ]] || kill "$(cat "${f}")" 2>/dev/null || true; done
+want_rc 1 "(i4)"; result_has "could not be shown stopped" "(i4)"
+passed i4 "outcome B and an unstoppable container: rc 1, RESULT FAIL naming it, not rc 3"
 
 # (j) the image env, whatever the caller exported
 EXTRA=(WARDYN_PROXY_IMAGE=evil/proxy:x WARDYN_TEST_K8S_AGENT_IMAGE=evil/agent:x WARDYN_K8S_NAMESPACE=evil WARDYN_TEST_K8S_ISOLATED_NODE=evil-node)
@@ -929,5 +950,30 @@ code="$(grep -hvE '^[[:space:]]*#' "${ROOT}/scripts/kind-agent-sandbox-qual.sh" 
 [[ "$(grep -cw jq <<<"${code}")" == 0 ]] || fail "(hf) the script still names jq"
 [[ "$(grep -cE '(^|[;&|(]|\$\()[[:space:]]*(kind|helm)[[:space:]]' <<<"${code}")" == 0 ]] || fail "(hf) the script runs kind or helm bare: $(grep -E '(^|[;&|(]|\$\()[[:space:]]*(kind|helm)[[:space:]]' <<<"${code}" | head -n1)"
 passed hf "each jq program replaced by its python form gives the recorded jq output, newlines included; no jq, bare kind or bare helm is left"
+
+# (hv) the hosted job's verdict: only (exit 0, RESULT PASS) and (exit 3, RESULT KATA-UNAVAILABLE) pass
+# shellcheck source=scripts/lib/kind-qual-result.sh
+. "${ROOT}/scripts/lib/kind-qual-result.sh"
+vd="${T}/verdict"; mkdir -p "${vd}"
+verdict_is() { # <want 0|1> <exit code> <RESULT text, or MISSING> <label>
+  local want="$1" rcv="$2" res="$3" label="$4" got=0
+  rm -rf "${vd:?}"/*; if [[ "${res}" != MISSING ]]; then printf '%s\n' "${res}" >"${vd}/RESULT"; fi
+  qual_verdict "${rcv}" "${vd}" >/dev/null || got=1
+  [[ "${got}" == "${want}" ]] || fail "(hv) ${label}: verdict ${got}, wanted ${want}"
+}
+verdict_is 0 0 PASS "exit 0 and PASS"
+verdict_is 0 3 KATA-UNAVAILABLE "exit 3 and KATA-UNAVAILABLE"
+verdict_is 1 0 KATA-UNAVAILABLE "exit 0 with a Kata RESULT"
+verdict_is 1 3 PASS "exit 3 with a PASS RESULT"
+verdict_is 1 3 "FAIL the teardown did not complete (RESULT was: KATA-UNAVAILABLE)" "exit 3 after a cleanup failure"
+verdict_is 1 0 "FAIL the runner containers x could not be shown stopped (RESULT was: PASS)" "exit 0 after a cleanup failure"
+verdict_is 1 3 MISSING "exit 3 and no RESULT"
+verdict_is 1 0 MISSING "exit 0 and no RESULT"
+verdict_is 1 1 PASS "exit 1 with PASS"
+verdict_is 1 2 KATA-UNAVAILABLE "exit 2 with a Kata RESULT"
+verdict_is 1 75 PASS "exit 75"
+verdict_is 1 "" PASS "no exit code recorded"
+[[ -n "$(qual_verdict 0 "${T}/no-such-dir" 2>&1 | grep '^FAIL')" ]] && ! qual_verdict 0 "${T}/no-such-dir" >/dev/null || fail "(hv) a missing evidence directory passed"
+passed hv "the verdict passes only exit 0 with PASS and exit 3 with KATA-UNAVAILABLE; a mismatch, a cleanup FAIL, a missing RESULT or directory and any other code fail"
 
 echo "test-kind-agent-sandbox-qual: all cases passed"

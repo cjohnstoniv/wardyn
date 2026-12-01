@@ -86,6 +86,14 @@ report_unstopped() {
   fi
   REPORTED+=" ${new}"
 }
+# mark_failed <why>: a run whose RESULT says PASS or KATA-UNAVAILABLE had a cleanup that did not finish, so RESULT becomes a FAIL
+# (any other RESULT, a FAIL or ABORTED-MEMORY already, stays).
+mark_failed() {
+  local r
+  [[ -d "${BUNDLE:-}" ]] || return 0
+  r="$(cat "${BUNDLE}/RESULT" 2>/dev/null)"
+  case "${r}" in PASS | KATA-UNAVAILABLE) printf 'FAIL %s (RESULT was: %s)\n' "$1" "${r}" >"${BUNDLE}/RESULT" ;; esac
+}
 # td_call: a daemon call of teardown, under the teardown budget; after the first timeout (or once the budget is spent) none runs.
 td_call() {
   local rem=$((TD_DEADLINE - SECONDS)) rc
