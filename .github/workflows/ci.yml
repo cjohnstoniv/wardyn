@@ -256,9 +256,10 @@ jobs:
     needs: changes
     if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
-    # 80, was 55 (40 before that): all three legs ran out at 55 on a 0.11.0-rc.10 train run, where the
-    # prebuild alone took 20 to 25 minutes and green runs the days before took 40 to 53.
-    timeout-minutes: 80
+    # 110: twice the longest successful leg, 53.9 minutes (go (k8s), over the last 60 completed runs,
+    # measured 2026-12-01 with docs/REPO-CI.md's recipe). All three legs ran out at 55 on a 0.11.0-rc.10
+    # train run whose internal/api prebuild alone took 20 to 25 minutes.
+    timeout-minutes: 110
     strategy:
       fail-fast: false
       matrix:

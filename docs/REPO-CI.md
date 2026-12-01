@@ -36,7 +36,7 @@ The agent script defaults to `/tmp/wardyn`; deployment behavior is unchanged.
 | Check | Runs | Median | Max | Timeout |
 |---|---|---|---|---|
 | `changes` | – | pending | pending | 10 |
-| `go` (unit, docker, k8s matrix) | – | pending | pending | 40 |
+| `go` (unit, docker, k8s matrix) | 80 | 35.0 to 41.1 | 53.9 | 110 |
 | `go-lint` (check `go (lint)`) | – | pending | pending | 40 |
 | `stop-early-go-lint` | – | pending | pending | 10 |
 | `stop-early-compose` | – | pending | pending | 10 |
