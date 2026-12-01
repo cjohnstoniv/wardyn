@@ -286,6 +286,11 @@ func (s *Server) readSharedOutput(w http.ResponseWriter, r *http.Request, run ty
 	case ch.Recovered && run.State.IsTerminal():
 		return false // a recovery's chunks are never a terminal run's output: the pending row answers
 	}
+	// Door 5 for chunks: another replica masked them, but only this read can prove the corpus whole now, in any
+	// state, since no local tail says whether they are sealed. Only the stored final row is served without it.
+	if s.refuseUncovered(w, r, id, "runs.output") {
+		return true
+	}
 	s.writeRunOutput(w, r, id, runOutputResponse{
 		Output: string(ch.Bytes), Truncated: ch.Truncated, Source: "stdout", MaskScope: s.liveMaskScope(false),
 	})

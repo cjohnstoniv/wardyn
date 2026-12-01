@@ -11,6 +11,15 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- A client following `GET /runs/{id}/events` could wait for ever on a link that stopped delivering. The SDK now reconnects a stream with no event or keepalive for 45 s, and the server opens the stream at once and tells proxies not to buffer it.
+
+### Before you upgrade
+
+- None. Defaults changed: None.
+- Split-role installs (`WARDYN_PG_MIGRATE_DSN` set): migration `0459_run_output_offsets` grants `SELECT, INSERT, UPDATE` on `run_output_captures`. It grants them to every role that was granted UPDATE on the agent_runs table, other than its owner. Without them a run's output keeps no offsets and its stream ends incomplete.
+
 ## [0.11.0] — 2026-12-02
 
 Organisation scale, and credentials kept out of the sandbox. Runs can carry extra containers beside the agent, run on

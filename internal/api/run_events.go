@@ -319,12 +319,16 @@ func (s *Server) handleRunEvents(w http.ResponseWriter, r *http.Request) {
 		writeErrorReason(w, refusal.status, refusal.reason, refusal.msg) // with a refusal's headers, not the stream's
 		return
 	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("X-Accel-Buffering", "no")
 	rc := http.NewResponseController(w)
 	deadline := rc.SetWriteDeadline
 	if cut != nil {
 		deadline = cut.SetWriteDeadline // refused once the stream is cut or ended: the batch stops
+	}
+	if err := deadline(time.Now().Add(cmp.Or(s.runEvents.write, runEventsWrite))); err != nil && cut != nil {
+		return
+	}
+	if err := openEventStream(w, rc); err != nil {
+		return
 	}
 	daemon := ctx
 	if s.cfg.BaseCtx != nil {
@@ -367,7 +371,7 @@ func (s *Server) handleRunEvents(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			// An issuer portal's stream is checked beside it, by its cut's watch (runEventsIssuerCut).
-			if cut == nil && (s.sessionRevokedSince(r, principal, openedAt) || s.delegationEndedSince(r)) {
+			if s.eventsReaderGone(r, cut, principal, openedAt) {
 				return
 			}
 			if cur, err := s.cfg.Store.GetRun(ctx, id); err == nil {
@@ -381,6 +385,12 @@ func (s *Server) handleRunEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+// eventsReaderGone reports whether a non-issuer stream's reader lost access since openedAt. An issuer portal's
+// stream (cut != nil) is checked beside it, by its cut's watch.
+func (s *Server) eventsReaderGone(r *http.Request, cut *streamCut, principal string, openedAt time.Time) bool {
+	return cut == nil && (s.sessionRevokedSince(r, principal, openedAt) || s.delegationEndedSince(r))
 }
 
 // sessionRevokedSince reports whether the caller's session was revoked after
@@ -437,12 +447,18 @@ func (s *Server) delegationEndedSince(r *http.Request) bool {
 
 type runEventsOpeningKey struct{}
 
-// runEventsOpeningStart starts the event stream's opening bound before its bearer is read: on the stream's own
-// route it returns ctx bounded by issuerAdmitBound and the bound's end, which the admitted request carries
+// issuerBoundedStreams are the stream routes whose opening reads share one bound from the bearer read on.
+var issuerBoundedStreams = map[string]bool{
+	"GET /api/v1/runs/{id}/events":        true,
+	"GET /api/v1/runs/{id}/output/stream": true,
+}
+
+// runEventsOpeningStart starts the event stream's opening bound before its bearer is read: on a stream route
+// (issuerBoundedStreams) it returns ctx bounded by issuerAdmitBound and the bound's end, which the admitted request carries
 // (withRunEventsOpening) so the opening's later reads share the one deadline. Any other route gets ctx back,
 // unbounded, and a zero end.
 func runEventsOpeningStart(r *http.Request) (context.Context, time.Time, context.CancelFunc) {
-	if rctx := chi.RouteContext(r.Context()); rctx == nil || r.Method+" "+rctx.RoutePattern() != "GET /api/v1/runs/{id}/events" {
+	if rctx := chi.RouteContext(r.Context()); rctx == nil || !issuerBoundedStreams[r.Method+" "+rctx.RoutePattern()] {
 		return r.Context(), time.Time{}, func() {}
 	}
 	end := time.Now().Add(issuerAdmitBound())

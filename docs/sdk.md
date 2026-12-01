@@ -251,6 +251,9 @@ log or secret content:
 - The server sends a `: keepalive` comment every
   15s, ends the stream at the next keepalive once the caller's session is revoked,
   and closes a held stream after 5 minutes so the reconnect re-authenticates.
+- The SDK cuts a connection that delivers no event and no keepalive for 45 s and reconnects with the last event it
+  accepted. After three connections in a row that end with neither, `RunEvents` returns a `*StreamStalledError`
+  (it wraps `ErrStreamStalled` and carries the last cursor), which usually means a proxy is buffering the stream.
 - The feed is kept in wardynd's memory: resume works within the daemon's
   lifetime.
 - After a restart a live run's stream carries only what happens next,
