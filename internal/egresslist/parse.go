@@ -42,8 +42,9 @@ type List struct {
 // appear once. An allowed list holds at most types.MaxAllowedDomainsPerSpec entries, and an entry that
 // egressreason.NeedsReason under patterns must carry a reason (reason_required). A denied list holds at most
 // MaxDeniedListEntries entries; its reasons are kept here but not stored on a target. The first line holding
-// an entry past the cap is too_many_entries at that line, with the cap, checked before that line is read, so a
-// malformed line after the cap does not hide it; a comment or blank line past the cap is not an entry. No entries is
+// an entry past the cap is too_many_entries at that line, with the cap: once the line's encoding is checked, the
+// count comes before its entry, duplicate and reason checks, so a malformed entry after the cap does not hide it;
+// a comment or blank line past the cap is not an entry. No entries is
 // empty_list. A leading UTF-8 byte order mark, which some editors write, is dropped.
 func Parse(body []byte, knob Knob, patterns []string) (List, error) {
 	body = bytes.TrimPrefix(body, []byte("\xef\xbb\xbf"))
