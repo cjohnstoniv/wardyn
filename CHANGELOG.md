@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- [What a kernel sensor can see](docs/CONFINEMENT.md#what-a-kernel-sensor-can-see): for each barrier and VM kind, what a host eBPF agent sees, whether the sandbox has a sensor of its own, and which `kernel.sensor.bypass` row the run records.
+
 ## [0.11.0] — 2026-12-02
 
 Organisation scale, and credentials kept out of the sandbox. Runs can carry extra containers beside the agent, run on
