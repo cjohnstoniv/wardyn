@@ -45,6 +45,10 @@ func (c *Config) refuseHostKeyCollisions() error {
 		k, _, ok := localModelURLKey(raw)
 		return k, ok
 	}, localModelRef) // a key is a URL: named by its host alone
+	collide("provider_models", "host and port", slices.Collect(maps.Keys(c.ProviderModels)), func(raw string) (string, bool) {
+		k, _, ok := localModelURLKey(raw)
+		return k, ok
+	}, localModelRef)
 	for j, rt := range c.ViaOrgRoutes {
 		for i, o := range c.ViaOrgRoutes[:j] {
 			if hostKey(o.Host) == hostKey(rt.Host) && o.GrantID != rt.GrantID {

@@ -390,6 +390,10 @@ type AgentRun struct {
 	// counts the creator's active runs under a lock on the creator and refuses at the limit, so two starts at once
 	// cannot both pass. Never stored or on the wire; 0 is no limit.
 	ConcurrentRunLimit int `json:"-"`
+
+	// Model is the model the run picked from its provider's list (ModelProvider.Models) for its own agent, frozen
+	// at create (migration 0456); empty when it picked none and the harness's model applies.
+	Model string `json:"model,omitempty"`
 }
 
 // GrantKind enumerates broker-mintable credential kinds.

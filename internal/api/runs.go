@@ -520,6 +520,7 @@ func newRunRow(ctx context.Context, in runRowInput) types.AgentRun {
 		// instead (AgentRun.ModelProviderID's own doc explains why).
 		// provider.ID is "" when mpChoice.chosen is false.
 		ModelProviderID: f.mpChoice.provider.ID,
+		Model:           strings.TrimSpace(req.Model), // stepModelPick held it to the provider's list
 		UserType:        runCreatorUserType(ctx),
 		Preset:          req.Preset,
 		PresetVersion:   req.PresetVersion,

@@ -13,6 +13,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [0.11.0-rc.10] — 2026-12-01
 
+### Added
+
+- A model provider can list the models it serves (`models`, with an optional context window each) on the `anthropic_api_key`, `openai_api_key`, `custom_endpoint` and `local_model` kinds. Each harness's `model` must then be on the list and stays the default. A person picks one model per run from the list in the console or with `model` in `POST /runs`; a model the provider does not list is refused `422` `model_not_listed`, and the run keeps the pick through a queued start, revive and restart. The run's proxy refuses a model call to that provider naming any model not on the list, or naming none it can read (`brokered:provider-models`). A provider with no list is unchanged. Migration `0456_agent_runs_model` adds the run's `model` column. See [Models a provider lists](docs/operations/model-gateways.md#models-a-provider-lists).
+
 ### Before you upgrade
 
 - `WARDYN_CLI_SIGN_IN_REQUIRE_CODE` is now on by default. Approving a CLI sign-in now needs the code `wardyn login` prints in the terminal typed on the approve page, which no longer shows it. An approve without the right code answers `400` `cli_sign_in_invalid_request`. Set `WARDYN_CLI_SIGN_IN_REQUIRE_CODE=false` to show the code on the page and approve without typing it.

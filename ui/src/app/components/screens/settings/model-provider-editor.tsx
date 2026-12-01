@@ -63,6 +63,8 @@ import { ModelChips } from "./model-chips";
 import { LaptopRunnersSwitch } from "./model-provider-laptop";
 import { GatewayInspection } from "./model-provider-gateway-inspection";
 import { ExtraHeaders } from "./model-provider-extra-headers";
+import { ProviderModels } from "./model-provider-models";
+import { modelListProblems } from "./model-provider-models-draft";
 import { GatewayPresets } from "./model-provider-gateway-presets";
 import { AzureFields, SavedWarning } from "./model-provider-azure";
 import { HarnessBlock } from "./model-provider-harness";
@@ -383,7 +385,7 @@ export function ModelProviderEditor({
                   {PROVIDER_EDITOR.DONE}
                 </Button>
               ) : (
-                <Button type="submit" disabled={busy || reloading || audience.pending}>
+                <Button type="submit" disabled={busy || reloading || audience.pending || modelListProblems(draft, harnesses).length > 0}>
                   {showSpinner && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
                   {PROVIDER_EDITOR.SAVE}
                 </Button>
@@ -801,6 +803,8 @@ function ProviderFields({
         addressCleared={addressCleared}
         invalid={badField === "gateway_audience"}
       />
+
+      <ProviderModels draft={draft} harnesses={harnesses} onChange={(modelRows) => set({ modelRows })} />
 
       <fieldset className="space-y-2">
         <legend className="text-sm font-medium">{PROVIDER_EDITOR.USE_WITH}</legend>

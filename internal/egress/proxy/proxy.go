@@ -606,7 +606,7 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// With allowed_models set, a model host is never an opaque tunnel: the gate cannot see into it.
-		if p.refuseOpaqueModelTunnel(w, r, host, port) {
+		if p.refuseOpaqueModelTunnel(w, r, host, port) || p.refuseOpaqueProviderTunnel(w, r, host, port) {
 			return
 		}
 		// Opaque tunnel: mark its allow row whatever the scanner does; llm.scan.bypass only when inspection was expected.

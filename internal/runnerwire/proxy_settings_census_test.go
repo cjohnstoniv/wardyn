@@ -74,6 +74,8 @@ var proxySettingOfField = map[string]string{
 	"Outage": ProxySettingOutage,
 	// Dropped, the run's proxy labels no allowed request and the unit's candidate counts miss the run.
 	"EgressCandidate": ProxySettingEgressCandidate,
+	// Dropped, the run's proxy forwards a model call naming any model to a provider that lists its models.
+	"ProviderModels": ProxySettingProviderModels,
 }
 
 // proxyNestedSettings maps each setting that gates a field inside a top-level one to that field.

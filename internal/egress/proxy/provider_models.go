@@ -1,0 +1,110 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package proxy
+
+// The provider_models gate: with Config.ProviderModels naming a model provider's address, a model call
+// to that address names one of the models the provider lists, exactly, or is refused. It is the
+// allowed_models gate (allowed_models.go) with the provider's list in place of the run's, scoped to the
+// provider's host and port, and it reads the request the same way and fails closed the same way: a body
+// it cannot read whole, parse, or find a string "model" in is refused, as is a request on that address
+// that is not a read and names no model (a batch, an upload). It runs after the run's allowed_models
+// gate, so a call passes only a model both lists hold. An address the map does not name is not touched.
+
+import (
+	"fmt"
+	"net/http"
+	"net/url"
+
+	"github.com/cjohnstoniv/wardyn/internal/egress"
+)
+
+// ruleSourceProviderModels marks every refusal this gate makes; the row's cause says which rule.
+const ruleSourceProviderModels = "brokered:provider-models"
+
+// providerModelNotListed is the sentence of a refused model the provider does not list.
+const providerModelNotListed = "model %q is not one of the models this run's model provider lists"
+
+// compileProviderModels keys each provider's list by its address's host and port, the pair the brokered
+// route dials (llmUpstream), as compileLocalModels does. An entry that does not parse is dropped
+// (Config.validateProviderModels refuses it at load).
+func compileProviderModels(in map[string][]string) map[string]*modelLimit {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]*modelLimit, len(in))
+	for raw, models := range in {
+		key, _, ok := localModelURLKey(raw)
+		if !ok {
+			continue
+		}
+		l := &modelLimit{models: make(map[string]bool, len(models)), source: ruleSourceProviderModels, notListed: providerModelNotListed}
+		for _, m := range models {
+			l.models[m] = true
+		}
+		out[key] = l
+	}
+	return out
+}
+
+// validateProviderModels refuses an entry whose key is not an http(s) URL with a host, one whose list is
+// empty (the control plane sends no entry for a provider with no list), or a list with an entry the
+// allowed_models list would refuse. A key is named by its host alone, as a local model's is.
+func (c *Config) validateProviderModels() error {
+	for raw, models := range c.ProviderModels {
+		u, err := url.Parse(raw)
+		ref := localModelRef(raw)
+		switch {
+		case err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "":
+			return fmt.Errorf("config: provider_models[%s]: want an http:// or https:// address", ref)
+		case len(models) == 0:
+			return fmt.Errorf("config: provider_models[%s]: must list at least one model", ref)
+		}
+		list := models
+		if err := (&Config{AllowedModels: &list}).validateAllowedModels(); err != nil {
+			return fmt.Errorf("config: provider_models[%s]: %w", ref, err)
+		}
+	}
+	return nil
+}
+
+// providerModelLimit is the list of the provider at host:port, or nil when the run has none there.
+func (p *Proxy) providerModelLimit(host string, port int) *modelLimit {
+	return p.providerModels[localModelKey(host, port)]
+}
+
+// modelGatesRefused runs the run's allowed_models gate and then this one, and returns the release of
+// the body's retained-budget charge the first one took. True means a gate refused (and answered).
+func (p *Proxy) modelGatesRefused(w http.ResponseWriter, r *http.Request, host string, port int, rest string) (func(), bool) {
+	release, refused := p.allowedModelRefused(w, r, host, port, rest)
+	if refused {
+		return release, true
+	}
+	l := p.providerModelLimit(host, port)
+	if l == nil {
+		return release, false
+	}
+	// A body the first gate read is held charged (holdChargedBody), so this one reads nothing again, and
+	// a body it reads is charged to this request until the returned release.
+	second, refused := p.modelLimitRefused(w, r, host, port, rest, l)
+	return func() { second(); release() }, refused
+}
+
+// refuseOpaqueProviderTunnel refuses a CONNECT to a provider's address that the proxy would pass as an
+// opaque tunnel, which this gate could not see into, as refuseOpaqueModelTunnel does for the run's list.
+func (p *Proxy) refuseOpaqueProviderTunnel(w http.ResponseWriter, r *http.Request, host string, port int) bool {
+	if p.providerModelLimit(host, port) == nil {
+		return false
+	}
+	if p.sink != nil {
+		log := decisionLog(p.reqOf(r, host, port), egress.Deny, ruleSourceProviderModels)
+		log.Cause = opaqueModelTunnelRefusal
+		p.sink.emit(log)
+	}
+	setEgressRefusalHeadersWithReason(w, egressRefusalDenied, host, ruleSourceProviderModels)
+	w.Header().Set(egressHeaderDetail, opaqueModelTunnelRefusal)
+	w.Header().Set(egressHeaderWardynReason, reasonEgressDenied)
+	writeJSONStatus(w, http.StatusForbidden, "application/json", map[string]any{"wardyn": map[string]string{
+		"reason": reasonEgressDenied, "host": host, "rule_source": ruleSourceProviderModels, "detail": opaqueModelTunnelRefusal}})
+	return true
+}

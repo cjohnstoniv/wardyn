@@ -88,6 +88,11 @@ export interface CreateRunInput {
    * (pkg/client.CreateRunRequest.WallPreset). Chosen at each launch: never in a template.
    */
   wall_preset?: string;
+  /**
+   * The model the run's own agent uses on its chosen provider, from the provider's list
+   * (pkg/client.CreateRunRequest.Model). Absent is the agent's default.
+   */
+  model?: string;
 }
 
 /** types.RunLocalFolder as a request names it. `direction`: "both" brings the sandbox's changes back when the run ends. */

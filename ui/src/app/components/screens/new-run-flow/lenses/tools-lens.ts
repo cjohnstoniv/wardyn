@@ -81,8 +81,13 @@ function leftOutBy(walls: PersonalWallsSpec | undefined, access: AccessFacts | u
 
 export function setModelProvider(intent: RunIntent, toolId: string, provider: string): RunIntent {
   const tools = (intent.tools ?? []).map((t) => (t.id === toolId ? { ...t, model_provider: provider } : t));
-  return withKeys(intent, { tools });
+  // A model pick was made from the old provider's list.
+  const moved = startsWithRun(intent, toolId) && (intent.tools ?? []).find((t) => t.id === toolId)?.model_provider !== provider;
+  return withKeys(intent, { tools, ...(moved && { model: undefined }) });
 }
+
+/** The model the run's own agent uses on its provider: from the provider's list, or "" for the agent's default. */
+export const setModel = (intent: RunIntent, model: string): RunIntent => withKeys(intent, { model: model || undefined });
 
 /** Nothing here blocks locally: the server's setup items become Review blockers. */
 export const toolsIssues: StepValidator = () => [];

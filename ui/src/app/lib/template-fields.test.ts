@@ -87,6 +87,7 @@ describe("template field registry", () => {
       "macos_base",
       "max_wait_sec",
       "mode_contract",
+      "model",
       "policy_overlay",
       "preset",
       "preset_version",

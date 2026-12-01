@@ -287,6 +287,9 @@ const (
 	// labels no allowed request, and the unit's Walls counts miss the run unseen, so such a runner is refused a run
 	// whose unit has one.
 	ProxySettingEgressCandidate = "egress_candidate"
+	// ProxySettingProviderModels is provider_models, the models each of the run's providers lists. Dropped, the
+	// run's proxy would forward a model call naming any model, so such a runner is refused a run that has one.
+	ProxySettingProviderModels = "provider_models"
 )
 
 // ProxySettingLocalModelRelay is no proxy.Config field: a Docker runner names it when it relays a
@@ -314,6 +317,7 @@ var ProxySettings = []string{
 	ProxySettingForgeHosts, ProxySettingAllowedModels, ProxySettingAWSSigV4Gateways, ProxySettingMCPApproveEach,
 	ProxySettingMCPSendOnce, ProxySettingLLMHeaders, ProxySettingNoNetwork, ProxySettingRefuseIPLiterals,
 	ProxySettingHostRules, ProxySettingPushHoldRemovals, ProxySettingOutage, ProxySettingEgressCandidate,
+	ProxySettingProviderModels,
 }
 
 // ProxySettingsSet names each of ProxySettings that pc sets, in that order; none for an unset config.
@@ -330,7 +334,8 @@ func ProxySettingsSet(pc runner.ProxyConfig) []string {
 		len(pc.Policy.HostRules) != 0,
 		pc.PushHoldRemovals,
 		pc.Outage != nil,
-		pc.EgressCandidate != nil} {
+		pc.EgressCandidate != nil,
+		len(pc.ProviderModels) != 0} {
 		if on {
 			out = append(out, ProxySettings[i])
 		}

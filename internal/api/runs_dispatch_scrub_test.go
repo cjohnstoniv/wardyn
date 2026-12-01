@@ -257,7 +257,7 @@ var (
 		"MITMCAKeyPEM", "MITMHosts", "MITMLLM", "GitPushWithheld", "TrustedCAPEM", "InternalHosts", "UpstreamProxyNoProxy",
 		"LLMUpstreams", "LLMChannelHosts", "LLMUnavailableDetail", "Unattended", "ScrubResponses", "CanonicalPushRepos",
 		"PushHoldRemovals", "Attribution", "PushRuleSets", "PushRuleBase", "HarnessToolRules", "MCPBindings", "VM", "PortRule",
-		"EgressCandidate", "ForgeHosts", "LocalModels", "ModelLimit", "MCPApproveEach", "ActivityIgnoreHosts", "NoNetwork", "Outage"}
+		"EgressCandidate", "ForgeHosts", "LocalModels", "ModelLimit", "ProviderModels", "MCPApproveEach", "ActivityIgnoreHosts", "NoNetwork", "Outage"}
 )
 
 // Every field of runner.ProxyConfig is classified, so a new one cannot be left out of proxyMayHoldCredential unnoticed:

@@ -188,6 +188,9 @@ func (c *Config) configHosts() []configHost {
 		urlHost(fmt.Sprintf("local_models[%s]", localModelRef(raw)), raw, true)
 	}
 	keys("bedrock_routes", slices.Collect(maps.Keys(c.BedrockRoutes)), false)
+	for _, raw := range slices.Sorted(maps.Keys(c.ProviderModels)) {
+		urlHost(fmt.Sprintf("provider_models[%s]", localModelRef(raw)), raw, true)
+	}
 	for i, rt := range c.GatewayIdentity {
 		add(fmt.Sprintf("gateway_identity[%d].host", i), rt.Host, rt.Host, false)
 	}

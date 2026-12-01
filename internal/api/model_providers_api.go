@@ -400,6 +400,11 @@ type SetupModelProvider struct {
 	// sign-in is their access state (SetupProviderAccess), not a property of the row.
 	SignIn          string `json:"sign_in,omitempty"`
 	IdentityBinding string `json:"identity_binding,omitempty"`
+
+	// Models are the models the provider lists, which a run may pick from; DefaultModels each harness's
+	// default model on it, the one a run that picks none uses. Both absent when the provider lists none.
+	Models        []types.ProviderModel `json:"models,omitempty"`
+	DefaultModels map[string]string     `json:"default_models,omitempty"`
 }
 
 // setupModelProviders is SetupStatus.ModelProviders: nil (absent) with no block,
@@ -431,6 +436,7 @@ func (s *Server) setupModelProviders(ctx context.Context, sc types.SiteConfig) [
 				row.DefaultFor = append(row.DefaultFor, h.Harness)
 			}
 		}
+		row.Models, row.DefaultModels = setupProviderModels(p, row.Harnesses)
 		if len(row.Harnesses) > 0 {
 			out = append(out, row)
 		}

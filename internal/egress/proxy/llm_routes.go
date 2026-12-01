@@ -159,8 +159,9 @@ func (p *Proxy) proxyLLMRequest(w http.ResponseWriter, r *http.Request, host str
 			return
 		}
 	} else {
-		// A hosted provider's model is judged against the run's allowed_models (allowed_models.go).
-		release, refused := p.allowedModelRefused(w, r, host, port, rest)
+		// A hosted provider's model is judged against the run's allowed_models (allowed_models.go), then
+		// against its provider's model list (provider_models.go).
+		release, refused := p.modelGatesRefused(w, r, host, port, rest)
 		defer release()
 		if refused {
 			return

@@ -172,6 +172,8 @@ var templateRequestRules = []TemplateFieldRule{
 	carriedField("model_provider", partCreds, templateOmitBaseline, templateEmptySame,
 		"The run uses the model provider the person's defaults give.").
 		in(templateSectionHarness, "harness"),
+	excludedField("model", templateExcludeLaunch,
+		"A model is picked from the provider's list at each launch, and that list can change."),
 	excludedField("run_in", templateExcludeLaunch,
 		"The unit a run runs in is one of the launching person's own, chosen at each launch; a template's runs run in the home unit of whoever uses it."),
 	carriedField("drive", partDrives, templateOmitOptional, templateEmptyValue,
