@@ -52,7 +52,7 @@
 
 ## The agent-sandbox backend
 
-- The optional agent-sandbox backend is experimental and off by default. It has its own limits: server mode only, no pause in place or `linux_vm`, revive only with keep on, and a trusted controller with cluster-wide pod rights.
+- The optional agent-sandbox backend is off by default. It has its own limits: server mode only, no pause in place or `linux_vm`, revive only with keep on, and a trusted controller with cluster-wide pod rights.
 - Warm pools work on both backends: [Kubernetes: warm pools](kubernetes-warm-pools.md).
 - Details: [Kubernetes: the agent-sandbox backend](kubernetes-agent-sandbox.md).
 

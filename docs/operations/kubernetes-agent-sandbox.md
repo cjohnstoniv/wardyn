@@ -1,14 +1,14 @@
 > Part of the [Operations](../OPERATIONS.md) split (task pages under `docs/operations/`).
 
-# Kubernetes: the agent-sandbox backend (experimental)
+# Kubernetes: the agent-sandbox backend
 
 - An optional way to make each run's agent pod: a [kubernetes-sigs/agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox) controller creates it from a `Sandbox` object, not Wardyn directly.
-- Off by default. Experimental. Server mode only.
+- Off by default. Server mode only. Keep and the platform template are still experimental.
 - Turning it on trusts that controller with every run's pod. Read [what it widens](#what-turning-it-on-widens) first.
 
 ## What is claimed
 
-- Experimental, off by default. Tested in CI on kind, Kubernetes v1.30.0 (kind v0.23.0, node image pinned by digest), Calico, with agent-sandbox v1.0.9 by digest, whose API is `v1beta1` (beta). Server mode only.
+- Off by default. Tested in CI on kind, Kubernetes v1.30.0 (kind v0.23.0, node image pinned by digest), Calico, with agent-sandbox v1.0.9 by digest, whose API is `v1beta1` (beta). Server mode only.
 - The CI job `conformance-k8s-agent-sandbox` runs twice, at CC1 (runc) and at CC2 (gVisor, a RuntimeClass whose handler is `runsc`), on train pull requests, pull requests into a release branch, and pushes to main only. It is not a required check. Its cluster is its own: this page says nothing about the Kubernetes version of Wardyn's plain `conformance-k8s` job.
 - The job checks:
   - the plain conformance suite plus the backend's own cases, with the backend on. The job fails unless each backend case it names passes, the keep and warm-pool cases among them;
@@ -20,7 +20,7 @@
 - The suite itself runs as the wardynd ServiceAccount, which is bound to cluster-admin. So the chart's Role is not proven end to end.
 - Not tested:
   - a controller rewriting a pod for real (fake clients only);
-  - CC3 under a real Kata runtime (see [What remains](#what-remains-before-this-is-no-longer-experimental));
+  - CC3 under a real Kata runtime (see [Still experimental](#still-experimental));
   - any other controller version.
 
 ## How a run is made
@@ -79,10 +79,10 @@
 > [!IMPORTANT]
 > Boot cannot see which controller release runs. The CRDs carry no release label, and the controller's Deployment is in a namespace Wardyn holds no rights in. Another release that serves the same `v1beta1` schema boots with no warning. The table above is what is supported, not the boot check.
 
-## What remains before this is no longer experimental
+## Still experimental
 
-- A run of this backend's suite at CC2 and CC3 at the release's commit, on a disposable kind cluster on a host with KVM, with gVisor and Kata Containers installed. CI has no node with KVM. If Kata cannot boot a guest there, the backend stays experimental.
-- Keep and the platform template are separate switches, and each stays experimental after the backend itself:
+- CC3 (Kata) is not yet qualified with this backend.
+- Keep and the platform template are separate switches, and each stays experimental:
   - keep, until its signed-in walk runs green every night and gates releases;
   - the platform template, until CI installs its CRD and runs its cases on a real API server.
 

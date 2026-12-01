@@ -1547,7 +1547,7 @@ jobs:
             ~/.cache/golangci-lint
           key: go-conformance-k8s-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ github.run_id }}
 
-  # ── conformance-k8s-agent-sandbox: the experimental agent-sandbox backend on kind ──
+  # ── conformance-k8s-agent-sandbox: the agent-sandbox backend on kind ──
   # The same suite as conformance-k8s (same kind, Calico and PSS-restricted namespace), with
   # WARDYN_TEST_K8S_AGENT_SANDBOX=1: an agents.x-k8s.io Sandbox makes each run's agent pod, held by
   # Wardyn's scheduling gate until the read-back passes. On top of the suite it runs the backend's own
@@ -1572,7 +1572,7 @@ jobs:
   # three move cases of internal/runner/k8s run against the real controller, one go test of their own.
   #
   # Train pull requests, release-candidate pull requests and pushes to main only: two more runners for up to 164
-  # minutes each, on the runs that merge a wave. Not a required check and not in `gates` (the backend is experimental),
+  # minutes each, on the runs that merge a wave. Not a required check and not in `gates` (the backend is off by default),
   # but a red here is the run's red: the train pull request shows it as its own check, and the run's
   # conclusion is failure, which green-by-tree.sh refuses as release evidence for that tree.
   conformance-k8s-agent-sandbox:

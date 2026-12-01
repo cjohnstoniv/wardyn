@@ -107,7 +107,7 @@ type Config struct {
 	// under k8s.readNodes) so preflight and create can warn when no node a run may be placed on is large
 	// enough. Off by default: nodes are cluster-scoped and a shared-cluster tenant may not be granted them.
 	ReadNodes bool
-	// AgentSandbox is WARDYN_K8S_AGENT_SANDBOX (experimental, server mode only): an
+	// AgentSandbox is WARDYN_K8S_AGENT_SANDBOX (off by default, server mode only): an
 	// agents.x-k8s.io/v1beta1 Sandbox makes the agent pod, held by a scheduling gate until Wardyn has
 	// read it back (agentsandbox.go). Off builds no dynamic client and takes none of its branches.
 	AgentSandbox bool

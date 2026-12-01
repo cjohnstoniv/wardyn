@@ -1,5 +1,5 @@
 {{- /*
-Experimental agent-sandbox backend (#3863). Rendered ONLY when k8s.agentSandbox.enabled and k8s.enabled are
+The agent-sandbox backend (#3863). Rendered ONLY when k8s.agentSandbox.enabled and k8s.enabled are
 both on; the default render has no admissionregistration object at all.
 
 The agent pod's scheduling gate (wardyn.dev/verify) keeps it unscheduled until wardynd has read the pod back

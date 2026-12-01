@@ -2,7 +2,7 @@
 # Copyright 2025 The Wardyn Authors
 # SPDX-License-Identifier: Apache-2.0
 #
-# test-helm-agent-sandbox.sh — the experimental agent-sandbox backend's switch (k8s.agentSandbox.enabled, #3863)
+# test-helm-agent-sandbox.sh — the agent-sandbox backend's switch (k8s.agentSandbox.enabled, #3863)
 # must be OFF by default and cost nothing off. Asserts on rendered output, not on the templates' text:
 #   - off (key absent, null, false, the 0.8.5 reuse-values file) renders the same bytes as one another, with no
 #     agents.x-k8s.io rule, no pods patch, no CRD, no WARDYN_K8S_AGENT_SANDBOX and no admissionregistration object but

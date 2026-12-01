@@ -32,7 +32,7 @@ import (
 	"k8s.io/client-go/rest"
 )
 
-// The optional agent-sandbox backend (Config.AgentSandbox, experimental, server mode only). The agent
+// The optional agent-sandbox backend (Config.AgentSandbox, off by default, server mode only). The agent
 // pod is made by a bare agents.x-k8s.io/v1beta1 Sandbox; the proxy pod, Secret and NetworkPolicies
 // stay Wardyn's. The pod template carries a scheduling gate, and Wardyn removes it only after reading
 // the admitted pod back and finding the pod it asked for. The gate holds unless the controller or an

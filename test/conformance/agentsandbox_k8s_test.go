@@ -5,7 +5,7 @@
 
 package conformance_test
 
-// agentsandbox_k8s_test.go holds the experimental agent-sandbox backend's own cases. They run only under
+// agentsandbox_k8s_test.go holds the agent-sandbox backend's own cases. They run only under
 // WARDYN_TEST_K8S=1 and WARDYN_TEST_K8S_AGENT_SANDBOX=1 (ci.yml's conformance-k8s-agent-sandbox job), on a
 // cluster with agent-sandbox installed and the chart's two admission policies applied. The same switch
 // makes every k8s suite in this package build its substrate with the backend (k8sSuiteConfig), so

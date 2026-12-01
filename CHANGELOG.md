@@ -69,6 +69,17 @@ Each entry names the candidate that first shipped it; its notes have the detail.
   presigned URLs, are then refused, and such runs are refused on runners older than 0.10. For the old behaviour, set
   `WARDYN_AWS_SIGV4_AT_PROXY=off`.
 
+### Changed
+
+- The agent-sandbox backend (`k8s.agentSandbox.enabled`, `WARDYN_K8S_AGENT_SANDBOX`) is no longer experimental. It is
+  supported with agent-sandbox `v1.0.9` only; tested at CC1 and CC2 in CI. CC3 stays experimental, as everywhere in
+  Wardyn; keep and the platform template stay experimental too.
+
+### Known issues
+
+- Kata (CC3) with the agent-sandbox backend is not qualified in 0.11.0, and stays experimental. The planned Kata run
+  moves to 0.11.1.
+
 ## [0.11.0-rc.10] — 2026-12-01
 
 ### Added

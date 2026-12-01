@@ -460,7 +460,7 @@ A run gets what every layer allows. The run's policy record names the layer that
 
 ### B13a — Agent-sandbox controller vs. run
 
-- **[0.10, experimental]** With `k8s.agentSandbox.enabled`, a controller outside Wardyn creates each run's agent pod from a `Sandbox` ([setup and limits](../docs/operations/kubernetes-agent-sandbox.md)). Off by default; off renders no RBAC, policy or env for it.
+- **[0.10, off by default]** With `k8s.agentSandbox.enabled`, a controller outside Wardyn creates each run's agent pod from a `Sandbox` ([setup and limits](../docs/operations/kubernetes-agent-sandbox.md)). Off by default; off renders no RBAC, policy or env for it.
 - A scheduling gate (`wardyn.dev/verify`) holds the pod. Wardynd reads it back and removes the gate only if it matches what Wardyn asked for.
 - The gate holds unless the controller or an admission hook removes it. Two admission policies now cover the create and the gate removal, only as far as the controller's identity and wardynd's are configured right.
 - A pod read back without its gate is refused and torn down with "may have started", never "nothing ran".

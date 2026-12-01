@@ -111,7 +111,7 @@ Cluster-scoped (ClusterRole+ClusterRoleBinding): RuntimeClass lookups
 (Classes(), resolveRuntimeClassName()).
 */}}
 {{/*
-The experimental agent-sandbox backend (#3863), off by default. `| default dict` makes an absent key (an old
+The agent-sandbox backend (#3863), off by default. `| default dict` makes an absent key (an old
 --reuse-values map) or an explicit null read as OFF, the only direction this default may fail in. It runs on
 the k8s substrate only, and only over an enforced NetworkPolicy: the guards below read the effective env the
 way deployment.yaml renders it (.Values.env, then extraEnv, which wins), so extraEnv cannot slip past them.
@@ -247,7 +247,7 @@ rules:
     # patch: see the verb rationale at the top (agent-sandbox, or WARDYN_START_AFTER_READBACK on or unreadable).
     verbs: ["create", "get", "list", "watch", "delete", "deletecollection"{{ if or $agentSandbox.enabled (include "wardyn.startAfterReadback" . | eq "true") }}, "patch"{{ end }}]
 {{- if $agentSandbox.enabled }}
-  # Experimental agent-sandbox backend (#3863): the dynamic client creates, reads and removes the Sandbox that
+  # The agent-sandbox backend (#3863): the dynamic client creates, reads and removes the Sandbox that
   # owns the agent pod (pods: patch above releases the pod's scheduling gate once read-back passes). No watch,
   # no update, no deletecollection, no other agents.x-k8s.io resource. The chart installs no CRD.
   - apiGroups: ["agents.x-k8s.io"]

@@ -90,6 +90,6 @@ Its limits:
 - A test link's text is the test or case name, and its file holds the assertions. A page link names the rule the cell rests on.
 - Docker cases run in the `conformance` job, and its `CC2` leg in the nightly gVisor job. Kubernetes cases run in `conformance-k8s`, agent-sandbox cases in `conformance-k8s-agent-sandbox` at `CC1` and `CC2`, and Linux VM cases in `vm`.
 - No check that needs a real macOS guest has run in CI ([Not yet tested on a real Mac](operations/macos-vm-troubleshooting.md#not-yet-tested-on-a-real-mac)). So no macOS VM cell says Holds, and each links the page that states the rule.
-- Kubernetes with agent-sandbox is an experimental backend, off by default and for server mode only ([The agent-sandbox backend](operations/kubernetes-agent-sandbox.md)).
+- Kubernetes with agent-sandbox is an optional backend, off by default and for server mode only ([The agent-sandbox backend](operations/kubernetes-agent-sandbox.md)).
 - A Linux VM is a QEMU guest on a registered runner, a Docker runner unless the cell says otherwise. A macOS VM is a preview on a Mac's runner.
 - Terms the control plane keeps for every runtime, such as a run's lease and its extension, are on [Run lifetime](operations/run-lifetime.md).

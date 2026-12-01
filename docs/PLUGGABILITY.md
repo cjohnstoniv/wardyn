@@ -157,9 +157,9 @@
 - It sits at the physical-sandbox layer. It takes its isolation from a RuntimeClass (gVisor, Kata).
   - A sandbox template can carry a NetworkPolicy with coarse egress rules (by default, public Internet only).
   - It has no per-domain egress decisions, and no credential, approval or audit controls.
-- Wardyn's `k8s` substrate creates its own pods by default. An experimental switch (`k8s.agentSandbox.enabled`, off by default) makes the agent pod through a bare `Sandbox` instead.
+- Wardyn's `k8s` substrate creates its own pods by default. A switch (`k8s.agentSandbox.enabled`, off by default) makes the agent pod through a bare `Sandbox` instead.
   - Wardyn keeps its own NetworkPolicies, proxy pod and managed files, and holds the pod behind a scheduling gate until it has read it back.
-  - Server mode only, no pause in place, and none of the upstream claims or warm pools. Tested with agent-sandbox v1.0.9 only.
+  - Server mode only, no pause in place, and none of the upstream claims or warm pools. Supported with agent-sandbox v1.0.9 only; tested at CC1 and CC2 in CI.
   - Experimental: with `k8s.agentSandbox.keep.enabled`, an ended interactive `claude-code` or `codex-cli` run whose work folder is a kept drive is kept and can be revived ([keep and revive](operations/kubernetes-agent-sandbox.md#keep-and-revive)).
   - Experimental: `k8s.agentSandbox.template` names a platform-owned `SandboxTemplate`. Wardyn takes only its annotations under one prefix and refuses any other field, placement included, until the boot canary covers template placement. The extensions controller stays uninstalled.
   - It trusts the controller with every run's pod. See [Kubernetes: the agent-sandbox backend](operations/kubernetes-agent-sandbox.md).
@@ -216,7 +216,7 @@
 - `k8s` substrate ([`internal/runner/k8s`](../internal/runner/k8s), `-tags k8s`, `WARDYN_RUNNER=k8s`) — pods instead of containers, L1/NetworkPolicy-backed (not L0/structural: the boot-time egress canary refuses to construct unless the cluster's CNI actually enforces `NetworkPolicy`),
   - CC1-only until `WARDYN_CONFINEMENT_MAP`/the Helm chart's `k8s.runtimeClasses` pins CC2/CC3 to a registered RuntimeClass;
 - OCI runtime pins via `WARDYN_CONFINEMENT_MAP` (kata-qemu, kata-clh, gVisor, sysbox);
-- an experimental agent-sandbox switch inside the `k8s` substrate (off by default; [setup and limits](operations/kubernetes-agent-sandbox.md));
+- an agent-sandbox switch inside the `k8s` substrate (off by default; [setup and limits](operations/kubernetes-agent-sandbox.md));
 - non-OCI VMM (SmolVM/Firecracker) via a new `Substrate` impl.
 
 ### Sandbox / confinement: conformance
@@ -231,7 +231,7 @@
 - shipped (registry + `init()` self-registration — the `docker` impl registers under `-tags docker`, the `k8s` impl under `-tags k8s`; runtime-pluggable + substrate sub-interface).
 - The `k8s` substrate is registered and conformance-green on kind+Calico, but is NOT the shipped out-of-box default (that stays `docker`) and is not at parity with it —
 - no BYOI/devcontainer builds, no `local_dir` mounts, a ground-truth sensor only when you turn it on and run your own Tetragon ([Kubernetes ground truth](operations/kubernetes-ground-truth.md); [`docs/operations/kubernetes-known-gaps.md`](operations/kubernetes-known-gaps.md)'s "Kubernetes: known gaps").
-- The agent-sandbox switch is experimental and covered by its own CI job; it is not part of the shipped default.
+- The agent-sandbox switch is covered by its own CI job; it is not part of the shipped default.
 - Non-OCI VMM impl planned.
 
 ### Secret store: registered alternates

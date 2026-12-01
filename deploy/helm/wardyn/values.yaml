@@ -744,7 +744,7 @@ k8s:
   # wardynd measure the cluster at boot (the nodes' allocatable CPU, memory and ephemeral storage) and propose
   # the cluster runner's limits; without either it sets none (deploy/kind/quickstart.sh turns it on for that).
   readNodes: false
-  # EXPERIMENTAL (#3863). Create each run's agent pod through a kubernetes-sigs/agent-sandbox `Sandbox`
+  # Create each run's agent pod through a kubernetes-sigs/agent-sandbox `Sandbox`
   # object instead of directly (WARDYN_K8S_AGENT_SANDBOX). Off by default, and off renders exactly what the
   # chart rendered before this key existed: no extra RBAC, no extra policy, no extra env. On adds a
   # `pods: patch` verb and `create/get/list/delete` on `sandboxes.agents.x-k8s.io` to the runner Role, and a
