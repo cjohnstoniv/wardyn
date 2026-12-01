@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -780,12 +779,8 @@ func (i *injector) allowsInjection(host string, port int, tls bool, method, path
 // originAllows binds a rule with path_prefixes to its provider's origin and to one spelling of the path.
 // The credential rides only when the proxy's own leg to the upstream is TLS (a provider's base_url is always
 // https), only to the rule's port (a rule with prefixes and no port never carries it), and only for a request
-// whose wire path is in types.NormalizeRequestPath's normal form, which host rules match too, and whose
-// normal form lies under a prefix. That form refuses what a gateway could read as another path: an encoded
-// "/" or "\", a dot segment encoded or not, a ";" path parameter, an empty segment, a control byte. A "%"
-// left after one more decode is a double encoding (%252F, %255C, %252E), which a gateway that decodes again
-// reads as a delimiter, so it is refused as the git_pat API doors refuse it (patAPISplit). Any other rule is
-// unchanged: it carries no prefix or port.
+// whose wire path types.CredentialPathAllowed passes, the check a provider write holds each harness's
+// brokered path to as well. Any other rule is unchanged: it carries no prefix or port.
 func originAllows(r egress.InjectionRule, port int, tls bool, wirePath string) bool {
 	if len(r.PathPrefixes) == 0 {
 		return r.Port == 0 || port == r.Port
@@ -793,14 +788,7 @@ func originAllows(r egress.InjectionRule, port int, tls bool, wirePath string) b
 	if !tls || r.Port == 0 || port != r.Port {
 		return false
 	}
-	n, err := types.NormalizeRequestPath(wirePath)
-	if err != nil {
-		return false
-	}
-	if once, err := url.PathUnescape(n); err != nil || strings.Contains(once, "%") {
-		return false
-	}
-	return slices.ContainsFunc(r.PathPrefixes, func(pre string) bool { return egress.UnderPathPrefix(n, pre) })
+	return types.CredentialPathAllowed(wirePath, r.PathPrefixes)
 }
 
 // applyCredential puts a rule's credential on an upstream request.

@@ -95,3 +95,33 @@ func TestCredentialPathPrefixes(t *testing.T) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 }
+
+// With prefixes, each harness path is held to the brokered path the proxy builds from it; without, none is.
+func TestBrokeredHarnessPathRefusal(t *testing.T) {
+	with := prefixProvider("https://gw.test/inference", "/deployments")
+	for path, ok := range map[string]bool{
+		"": true, "/": true, "/v1": true, "/v1/": true, "/tenant/v1": true, "/a-b_c.d~e": true,
+		"/tenant;version=1": false, "/tenant//v1": false, "/tenant/./v1": false, "/tenant/../v1": false,
+		"/tenant%41": false, "/a%2Fb": false, "/a%3Bb": false, "/café": false, "/a b": false, "/a!b": false,
+	} {
+		if err := BrokeredHarnessPathRefusal(with, path); (err == nil) != ok {
+			t.Errorf("path %q with prefixes: refusal %v, want accepted=%v", path, err, ok)
+		}
+		if err := BrokeredHarnessPathRefusal(prefixProvider("https://gw.test/inference"), path); err != nil {
+			t.Errorf("path %q without prefixes: refused (%v), want no check", path, err)
+		}
+	}
+}
+
+// The brokered path the write accepts carries the credential on the data plane's check, for a call path too.
+func TestCredentialPathAllowed(t *testing.T) {
+	pre := []string{"/inference", "/deployments"}
+	for wire, ok := range map[string]bool{
+		"/inference/v1/": true, "/inference/v1/messages": true, "/deployments/x": true, "/inferencex/v1": false,
+		"/inference/a;b": false, "/inference//v1": false, "/inference/a%2Fb": false, "/inference/a%2541b": false,
+	} {
+		if got := CredentialPathAllowed(wire, pre); got != ok {
+			t.Errorf("CredentialPathAllowed(%q) = %v, want %v", wire, got, ok)
+		}
+	}
+}

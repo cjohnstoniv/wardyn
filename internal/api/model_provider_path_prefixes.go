@@ -51,12 +51,19 @@ func normalizeProviderPathPrefixes(mp *types.ModelProvider) {
 	}
 }
 
-// validateProviderPathPrefixes refuses path_prefixes that break a rule, with
-// model_provider_path_prefix_invalid and the field it names.
+// validateProviderPathPrefixes refuses path_prefixes that break a rule, and on a row that lists them a
+// harness path whose brokered path could never carry the credential (types.BrokeredHarnessPathRefusal),
+// with model_provider_path_prefix_invalid and the field each names.
 func validateProviderPathPrefixes(mp types.ModelProvider) error {
 	if err := types.ProviderPathPrefixRefusal(mp); err != nil {
 		return providerReasonError{reason: reasonModelProviderPathPrefixInvalid,
 			err: atField("path_prefixes", fmt.Errorf("model_providers: %q: %w", mp.ID, err))}
+	}
+	for _, h := range mp.Harnesses {
+		if err := types.BrokeredHarnessPathRefusal(mp, h.Path); err != nil {
+			return providerReasonError{reason: reasonModelProviderPathPrefixInvalid,
+				err: atField("harnesses."+h.Harness+".path", fmt.Errorf("model_providers: %q: harness %q: %w", mp.ID, h.Harness, err))}
+		}
 	}
 	return nil
 }

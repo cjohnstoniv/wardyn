@@ -79,6 +79,62 @@ func TestPathPrefixes_WriteDoor(t *testing.T) {
 	}
 }
 
+// On a row that lists path_prefixes, the brokered route sends a harness's calls to base_url's path + the
+// harness path, so both doors hold that path to the check the run's proxy makes before it adds the
+// credential: one that check refuses would withhold it from every call. A row without prefixes is as before.
+func TestPathPrefixes_WriteDoorsHoldTheBrokeredPath(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		path     string
+		prefixes []string
+		code     int
+	}{
+		{"a path parameter, with prefixes", "/tenant;version=1", []string{"/deployments"}, http.StatusBadRequest},
+		{"an empty segment, with prefixes", "/tenant//v1", []string{"/deployments"}, http.StatusBadRequest},
+		{"an escape, with prefixes", "/tenant%41", []string{"/deployments"}, http.StatusBadRequest},
+		{"a plain path, with prefixes", "/tenant/v1", []string{"/deployments"}, http.StatusOK},
+		{"a path parameter, no prefixes", "/tenant;version=1", nil, http.StatusOK},
+		{"an empty segment, no prefixes", "/tenant//v1", nil, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := prefixRow(tc.prefixes...)
+			p.Harnesses[1].Path = tc.path // codex-cli
+			for _, door := range []struct {
+				url  string
+				body any
+			}{
+				{"/api/v1/model-providers", providerBlock(p)},
+				{"/api/v1/site-config", types.SiteConfig{ModelProviders: providerBlock(p)}},
+			} {
+				if tc.code == http.StatusOK && door.url == "/api/v1/site-config" {
+					continue // the site-config door's own accept path is not this check's
+				}
+				fake := &fakeSiteConfigStore{}
+				srv, _ := newSiteConfigHarness(t, fake)
+				raw, _ := json.Marshal(door.body)
+				w := do(t, srv, http.MethodPut, door.url, adminToken, string(raw))
+				if w.Code != tc.code {
+					t.Fatalf("PUT %s = %d %s, want %d", door.url, w.Code, w.Body, tc.code)
+				}
+				if tc.code == http.StatusOK {
+					if fake.putSeen == nil || fake.putSeen.ModelProviders.Providers[0].Harnesses[1].Path != tc.path {
+						t.Errorf("PUT %s did not store the harness path %q", door.url, tc.path)
+					}
+					continue
+				}
+				var body errorBody
+				if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+					t.Fatal(err)
+				}
+				if body.Reason != reasonModelProviderPathPrefixInvalid || body.Field != "harnesses.codex-cli.path" || fake.putSeen != nil {
+					t.Errorf("PUT %s: reason=%q field=%q stored=%v, want %s on harnesses.codex-cli.path and nothing stored",
+						door.url, body.Reason, body.Field, fake.putSeen != nil, reasonModelProviderPathPrefixInvalid)
+				}
+			}
+		})
+	}
+}
+
 // PUT /site-config runs the same check and names the same reason and field.
 func TestPathPrefixes_SiteConfigDoorNamesTheReason(t *testing.T) {
 	fake := &fakeSiteConfigStore{}
