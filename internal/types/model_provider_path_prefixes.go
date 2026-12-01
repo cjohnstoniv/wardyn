@@ -82,6 +82,53 @@ func pathsOverlap(a, b string) bool {
 	return egress.UnderPathPrefix(a, b) || egress.UnderPathPrefix(b, a)
 }
 
+// CredentialPathAllowed reports whether wirePath, a request's escaped path, may carry a credential narrowed
+// to prefixes: it is in NormalizeRequestPath's normal form, which host rules match too, and that form lies
+// under a prefix. The form refuses what a gateway could read as another path: an encoded "/" or "\", a dot
+// segment encoded or not, a ";" path parameter, an empty segment, a control byte. A "%" left after one more
+// decode is a double encoding (%252F, %255C, %252E), which a gateway that decodes again reads as a
+// delimiter, so it is refused as the git_pat API doors refuse it. The run's proxy applies it on every leg
+// (proxy originAllows); a provider write applies it to each harness's brokered path
+// (BrokeredHarnessPathRefusal), so a row is never stored that withholds its credential on every call.
+func CredentialPathAllowed(wirePath string, prefixes []string) bool {
+	n, err := NormalizeRequestPath(wirePath)
+	if err != nil {
+		return false
+	}
+	if once, err := url.PathUnescape(n); err != nil || strings.Contains(once, "%") {
+		return false
+	}
+	return slices.ContainsFunc(prefixes, func(pre string) bool { return egress.UnderPathPrefix(n, pre) })
+}
+
+// BrokeredHarnessPathRefusal is why a harness path cannot be stored on a provider that lists path_prefixes,
+// or nil. The brokered route sends a harness's calls to base_url + path, read as the run's proxy reads it
+// (its llmUpstreams entry: the decoded path, one trailing slash trimmed) and joined to the call's own path
+// as proxy joinLLMPath joins them. That path must be spelled without escapes and pass egress.PathPrefixRefusal,
+// as base_url's own path does, and the joined wire path must pass CredentialPathAllowed: a ";", an escape,
+// an empty or dot segment there would withhold the credential from every call. Nil with no prefixes.
+func BrokeredHarnessPathRefusal(p ModelProvider, harnessPath string) error {
+	if len(p.PathPrefixes) == 0 {
+		return nil
+	}
+	u, err := url.Parse(p.BaseURL + harnessPath)
+	if err != nil {
+		return fmt.Errorf("base_url + path %q does not parse", harnessPath)
+	}
+	prefix := strings.TrimSuffix(u.Path, "/")
+	if u.RawPath != "" || strings.TrimSuffix(u.EscapedPath(), "/") != prefix {
+		return fmt.Errorf("path %q: with path_prefixes the brokered path must be spelled without percent escapes", harnessPath)
+	}
+	if why := egress.PathPrefixRefusal(prefix); why != "" {
+		return fmt.Errorf("path %q: with path_prefixes the brokered path %q %s", harnessPath, prefix, why)
+	}
+	wire := (&url.URL{Path: "/" + strings.TrimPrefix(prefix, "/") + "/"}).EscapedPath() // joinLLMPath(prefix, "")
+	if !CredentialPathAllowed(wire, CredentialPathPrefixes(p)) {
+		return fmt.Errorf("path %q: the brokered path %q would never carry the credential", harnessPath, prefix)
+	}
+	return nil
+}
+
 // CredentialPathPrefixes is the paths a provider's credential rule is narrowed to: base_url's path and
 // its path_prefixes. Nil when it lists no prefix, which leaves the rule as it was: every path on the host.
 func CredentialPathPrefixes(p ModelProvider) []string {
