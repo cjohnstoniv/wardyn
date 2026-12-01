@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runner/remote"
@@ -59,6 +60,10 @@ var proxySettingCases = map[string]func(*runner.ProxyConfig){
 	},
 	runnerwire.ProxySettingLLMHeaders: func(pc *runner.ProxyConfig) {
 		pc.LLMHeaders = map[string]map[string]string{"gw.corp.example": {"X-Team": "platform"}}
+	},
+	runnerwire.ProxySettingInjectionPathPrefixes: func(pc *runner.ProxyConfig) {
+		pc.Injection = []runner.InjectionGrant{{GrantID: uuid.New(), Rule: egress.InjectionRule{Host: "gw.corp.example", SecretName: "k",
+			PathPrefixes: []string{"/inference", "/deployments"}}}}
 	},
 	runnerwire.ProxySettingAWSSigV4Gateways: func(pc *runner.ProxyConfig) {
 		pc.AWSSigV4 = &proxy.AWSSigV4Config{Gateways: []proxy.AWSSigV4Gateway{{Host: "ai-gw.corp.example", Port: 443,

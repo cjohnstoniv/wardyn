@@ -282,7 +282,12 @@ func ProxyConfigOf(runID uuid.UUID, pc ProxyConfig, port int) proxy.Config {
 // setting gates (runnerwire.ProxySettingsSet, LocalModelRelayNeeded). A revive reads its runner's caps against it,
 // as a create reads them against the spec, so the two checks cannot differ. Fields no setting gates are left zero.
 func ProxySettingsOf(c proxy.Config) ProxyConfig {
+	var inj []InjectionGrant
+	for _, ic := range c.Injection { // for injection_path_prefixes
+		inj = append(inj, InjectionGrant{GrantID: ic.GrantID, Rule: ic.InjectionRule})
+	}
 	return ProxyConfig{
+		Injection:          inj,
 		Policy:             c.Policy,
 		AWSSigV4:           c.AWSSigV4,
 		ScrubResponses:     c.ScrubResponses,

@@ -51,7 +51,7 @@ test.describe("Settings — path prefixes on a custom endpoint", () => {
 
     await dialog.getByRole("button", { name: PROVIDER_EDITOR.SAVE, exact: true }).click();
     await expect.poll(() => puts.length).toBe(1);
-    expect(puts[0].providers![0].path_prefixes).toEqual(["/deployments"]);
+    expect(puts[0].providers![0].path_prefixes).toEqual(["/deployments/"]); // sent as typed, trimmed: the server normalises
   });
 
   test("an Anthropic API key provider shows no path rows", async ({ page }) => {

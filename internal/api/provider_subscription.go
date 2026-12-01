@@ -155,7 +155,8 @@ type providerGrantSnapshot struct {
 	Harness string `json:"harness,omitempty"`
 	// AddressDigest is providerAddressDigest of a row that signs people in, as it stood at dispatch: the
 	// resolve refuses when the live row's digest differs, so an edit of the endpoint or its authority
-	// never carries a run's sign-in to the new address. Empty on every other grant.
+	// never carries a run's sign-in to the new address. Also set on a key grant whose row lists path_prefixes
+	// (providerKeyScopeHolds). Empty on every other grant.
 	AddressDigest string `json:"address_digest,omitempty"`
 	// ServiceGrantDigest is serviceGrantDigest of a row whose service grant lists the run's owner, a service
 	// identity, as it stood at dispatch. The resolve refuses when the live grant's digest differs. Empty on every

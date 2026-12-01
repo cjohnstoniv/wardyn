@@ -303,8 +303,9 @@ export function providerFrom(draft: ProviderDraft, base: ModelProvider | null, t
   const name = draft.name.trim();
   // Trimmed as the server trims them; the UI-only placeholder never goes. None, or any other kind, is no key.
   const headers = endpoint ? draft.headers.map((h) => ({ name: h.name.trim(), value: h.value.trim() })) : [];
-  // Normalised as the server normalises them; an empty row is dropped. None, or any other kind, is no key.
-  const prefixes = endpoint ? draft.prefixes.map(normPrefix).filter(Boolean) : [];
+  // Sent as typed, trimmed: the server normalises and refuses ("/" included). Only a blank row is dropped.
+  // None, or any other kind, is no key.
+  const prefixes = endpoint ? draft.prefixes.map((p) => p.trim()).filter((p) => p !== "") : [];
   const harnesses: ProviderHarness[] = Object.entries(draft.harnesses)
     .filter(([, h]) => h.ticked)
     .map(([id, h]) => ({
@@ -446,8 +447,12 @@ const extraHeadersAddress = (p: ModelProvider): string =>
     .map((h) => `${h.name}:${h.value}\n`)
     .join("");
 
-// The server's pathPrefixesAddress: the prefixes in their order, after the server's normalising. None is "".
-const pathPrefixesAddress = (p: ModelProvider): string => (p.path_prefixes ?? []).map(normPrefix).join("\n");
+// The server's pathPrefixesAddress: the prefixes, after the server's normalising, sorted. None is "".
+const pathPrefixesAddress = (p: ModelProvider): string =>
+  (p.path_prefixes ?? [])
+    .map(normPrefix)
+    .sort()
+    .join("\n");
 
 export function addressChanged(a: ModelProvider, b: ModelProvider): boolean {
   if (

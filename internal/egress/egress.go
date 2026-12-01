@@ -301,6 +301,10 @@ type InjectionRule struct {
 	// Every other request to Host is forwarded without it. Empty = every path.
 	// A model provider's grant sets it to its base_url path and its path_prefixes.
 	PathPrefixes []string `json:"path_prefixes,omitempty"`
+	// Port, set only beside PathPrefixes, is the one port the credential rides to: a provider's
+	// base_url port. A rule with PathPrefixes also rides only a TLS leg, and only a request whose wire
+	// path is in one normal form (proxy originAllows). 0 = every port the host is reached on.
+	Port int `json:"port,omitempty"`
 	// Placeholder, when set, makes this a placeholder rule: the sandbox holds
 	// these bytes in place of the secret (an env or file secret's value) and
 	// the proxy swaps them for the secret wherever they appear in a request

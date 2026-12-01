@@ -455,6 +455,8 @@ func injectionRuleFromScope(scope json.RawMessage) (egress.InjectionRule, error)
 		// PathPrefixes narrows the credential to these paths on Host (a model provider's
 		// base_url path and its path_prefixes); see egress.InjectionRule.PathPrefixes.
 		PathPrefixes []string `json:"path_prefixes"`
+		// Port is the base_url port a rule with PathPrefixes is bound to; see egress.InjectionRule.Port.
+		Port int `json:"port"`
 		// Placeholder marks the grant dispatch authors for an env or file
 		// secret's placeholder (authorSecretPlaceholder); carried to the rule.
 		// validateEligibleGrantMode refuses it in any authored policy.
@@ -484,6 +486,9 @@ func injectionRuleFromScope(scope json.RawMessage) (egress.InjectionRule, error)
 			return egress.InjectionRule{}, fmt.Errorf("api_key scope path_prefixes entry %q %s", p, why)
 		}
 	}
+	if sc.Port != 0 && (len(sc.PathPrefixes) == 0 || sc.Port < 1 || sc.Port > 65535) {
+		return egress.InjectionRule{}, fmt.Errorf("api_key scope port %d needs path_prefixes and a port from 1 to 65535", sc.Port)
+	}
 	if sc.Header == "" {
 		sc.Header = "Authorization"
 	}
@@ -493,7 +498,7 @@ func injectionRuleFromScope(scope json.RawMessage) (egress.InjectionRule, error)
 	return egress.InjectionRule{
 		Host: sc.Host, Header: sc.Header, SecretName: sc.SecretName, Format: sc.Format,
 		RequireTLS: sc.RequireTLS, PinPath: sc.PinPath, PinQuery: sc.PinQuery, PinRoutes: sc.PinRoutes,
-		PathPrefixes: sc.PathPrefixes, Placeholder: sc.Placeholder,
+		PathPrefixes: sc.PathPrefixes, Port: sc.Port, Placeholder: sc.Placeholder,
 	}, nil
 }
 

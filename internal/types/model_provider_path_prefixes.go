@@ -23,7 +23,7 @@ func NormalizeProviderPathPrefix(p string) string {
 // ProviderPathPrefixRefusal is why a provider's path_prefixes cannot be stored, or nil. Each prefix is
 // a path only (egress.PathPrefixRefusal), already normalised, listed once, and overlaps neither another
 // prefix nor base_url's own path: a prefix inside another, or inside base_url's path, adds nothing, and
-// base_url at the host's root already covers every path. Only a custom_endpoint lists any.
+// base_url at the host's root would narrow nothing. Only a custom_endpoint lists any.
 func ProviderPathPrefixRefusal(p ModelProvider) error {
 	if len(p.PathPrefixes) == 0 {
 		return nil
@@ -45,16 +45,18 @@ func ProviderPathPrefixRefusal(p ModelProvider) error {
 	if base != "" && egress.PathPrefixRefusal(base) != "" {
 		return fmt.Errorf("path_prefixes: base_url's path %q cannot anchor them: it %s", base, egress.PathPrefixRefusal(base))
 	}
+	// The decoded path is checked above; its spelling must be the same bytes, so the path the proxy matches
+	// is the one base_url was typed with (an escape such as %2F decodes to a different path).
+	if u.RawPath != "" || strings.TrimSuffix(u.EscapedPath(), "/") != base {
+		return fmt.Errorf("path_prefixes: base_url's path %q cannot anchor them: it must be spelled without percent escapes", u.EscapedPath())
+	}
 	for i, pre := range p.PathPrefixes {
 		if why := egress.PathPrefixRefusal(pre); why != "" {
 			return fmt.Errorf("path_prefixes[%d] %q %s", i, pre, why)
 		}
-		if NormalizeProviderPathPrefix(pre) != pre {
-			return fmt.Errorf("path_prefixes[%d] %q is not normalised", i, pre)
-		}
 		if pathsOverlap(pre, base) {
 			if base == "" {
-				return fmt.Errorf("path_prefixes[%d] %q: base_url has no path, so it already covers every path on its host; give base_url the API's own path to list others", i, pre)
+				return fmt.Errorf("path_prefixes[%d] %q: base_url has no path, so the brokered route already reaches every path on its host; give base_url the API's own path to list others", i, pre)
 			}
 			return fmt.Errorf("path_prefixes[%d] %q overlaps base_url's path %q", i, pre, base)
 		}

@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -287,6 +288,10 @@ const (
 	// labels no allowed request, and the unit's Walls counts miss the run unseen, so such a runner is refused a run
 	// whose unit has one.
 	ProxySettingEgressCandidate = "egress_candidate"
+	// ProxySettingInjectionPathPrefixes is injection[].path_prefixes, a field inside injection: a runner that
+	// predates it decodes the rule without it, and its proxy then adds the credential on every path of a host
+	// it terminates TLS for, so such a runner is refused a run whose rule narrows its credential to paths.
+	ProxySettingInjectionPathPrefixes = "injection_path_prefixes"
 )
 
 // ProxySettingLocalModelRelay is no proxy.Config field: a Docker runner names it when it relays a
@@ -314,6 +319,7 @@ var ProxySettings = []string{
 	ProxySettingForgeHosts, ProxySettingAllowedModels, ProxySettingAWSSigV4Gateways, ProxySettingMCPApproveEach,
 	ProxySettingMCPSendOnce, ProxySettingLLMHeaders, ProxySettingNoNetwork, ProxySettingRefuseIPLiterals,
 	ProxySettingHostRules, ProxySettingPushHoldRemovals, ProxySettingOutage, ProxySettingEgressCandidate,
+	ProxySettingInjectionPathPrefixes,
 }
 
 // ProxySettingsSet names each of ProxySettings that pc sets, in that order; none for an unset config.
@@ -330,7 +336,8 @@ func ProxySettingsSet(pc runner.ProxyConfig) []string {
 		len(pc.Policy.HostRules) != 0,
 		pc.PushHoldRemovals,
 		pc.Outage != nil,
-		pc.EgressCandidate != nil} {
+		pc.EgressCandidate != nil,
+		slices.ContainsFunc(pc.Injection, func(g runner.InjectionGrant) bool { return len(g.Rule.PathPrefixes) != 0 })} {
 		if on {
 			out = append(out, ProxySettings[i])
 		}

@@ -4,12 +4,18 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
+	"github.com/cjohnstoniv/wardyn/internal/broker"
+	"github.com/cjohnstoniv/wardyn/internal/egress"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -40,6 +46,9 @@ func TestPathPrefixes_WriteDoor(t *testing.T) {
 		{"overlaps base_url", []string{"/inference/v2"}, http.StatusBadRequest, reasonModelProviderPathPrefixInvalid},
 		{"a duplicate", []string{"/deployments", "/deployments/"}, http.StatusBadRequest, reasonModelProviderPathPrefixInvalid},
 		{"past the cap", []string{"/a", "/b", "/c", "/d", "/e", "/f", "/g", "/h", "/i"}, http.StatusBadRequest, reasonModelProviderPathPrefixInvalid},
+		{"the root", []string{"/"}, http.StatusBadRequest, reasonModelProviderPathPrefixInvalid},
+		{"repeated trailing slashes", []string{"/deployments//"}, http.StatusBadRequest, reasonModelProviderPathPrefixInvalid},
+		{"a path parameter", []string{"/deployments;v=1"}, http.StatusBadRequest, reasonModelProviderPathPrefixInvalid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := &fakeSiteConfigStore{}
@@ -70,14 +79,19 @@ func TestPathPrefixes_WriteDoor(t *testing.T) {
 	}
 }
 
-// PUT /site-config runs the same check and names the same reason.
+// PUT /site-config runs the same check and names the same reason and field.
 func TestPathPrefixes_SiteConfigDoorNamesTheReason(t *testing.T) {
 	fake := &fakeSiteConfigStore{}
 	srv, _ := newSiteConfigHarness(t, fake)
 	raw, _ := json.Marshal(types.SiteConfig{ModelProviders: providerBlock(prefixRow("/inference"))})
 	w := do(t, srv, http.MethodPut, "/api/v1/site-config", adminToken, string(raw))
-	if w.Code != http.StatusBadRequest || reasonOf(t, w) != reasonModelProviderPathPrefixInvalid {
-		t.Fatalf("PUT /site-config = %d %s, want 400 %s", w.Code, w.Body, reasonModelProviderPathPrefixInvalid)
+	var body errorBody
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != http.StatusBadRequest || body.Reason != reasonModelProviderPathPrefixInvalid || body.Field != "path_prefixes" ||
+		!strings.Contains(body.Error, "overlaps base_url's path") {
+		t.Fatalf("PUT /site-config = %d %s, want 400 %s on field path_prefixes", w.Code, w.Body, reasonModelProviderPathPrefixInvalid)
 	}
 }
 
@@ -99,6 +113,10 @@ func TestPathPrefixes_AreAPartOfTheAddress(t *testing.T) {
 	if providerAddressChanged(base, prefixRow("/deployments")) {
 		t.Error("the same prefixes changed the address")
 	}
+	two, swapped := prefixRow("/deployments", "/batch"), prefixRow("/batch", "/deployments")
+	if providerAddressChanged(two, swapped) || providerAddressDigest(two) != providerAddressDigest(swapped) {
+		t.Error("the same prefixes in another order changed the address, purging every sign-in")
+	}
 }
 
 // The grant names base_url's path and the prefixes; a provider with none authors the scope it always has.
@@ -110,11 +128,25 @@ func TestPathPrefixes_GrantScopeAndRule(t *testing.T) {
 	}
 	raw, _ := json.Marshal(scope)
 	rule, err := injectionRuleFromScope(raw)
-	if err != nil || !slices.Equal(rule.PathPrefixes, []string{"/inference", "/deployments"}) || rule.Host != "gateway.corp.example" {
+	if err != nil || !slices.Equal(rule.PathPrefixes, []string{"/inference", "/deployments"}) || rule.Host != "gateway.corp.example" || rule.Port != 443 {
 		t.Fatalf("rule = %+v, %v", rule, err)
 	}
-	if _, has := providerKeyGrantScope(run, headerLane(t, prefixRow(), "codex-cli"))["path_prefixes"]; has {
-		t.Error("a provider with no prefixes put path_prefixes in its scope")
+	custom := prefixRow("/deployments")
+	custom.BaseURL = "https://gateway.corp.example:8443/inference"
+	raw, _ = json.Marshal(providerKeyGrantScope(run, headerLane(t, custom, "codex-cli")))
+	if rule, err := injectionRuleFromScope(raw); err != nil || rule.Port != 8443 {
+		t.Errorf("custom port rule = %+v, %v; want port 8443", rule, err)
+	}
+	plain := providerKeyGrantScope(run, headerLane(t, prefixRow(), "codex-cli"))
+	for _, k := range []string{"path_prefixes", "port"} {
+		if _, has := plain[k]; has {
+			t.Errorf("a provider with no prefixes put %s in its scope", k)
+		}
+	}
+	for _, bad := range []string{`"port":443`, `"port":70000,"path_prefixes":["/a"]`} {
+		if _, err := injectionRuleFromScope([]byte(`{"host":"h.test","secret_name":"k",` + bad + `}`)); err == nil || !strings.Contains(err.Error(), "port") {
+			t.Errorf("scope %s decoded: %v", bad, err)
+		}
 	}
 	for _, bad := range []string{"/a/../b", "deployments", "/a%2Fb"} {
 		if _, err := injectionRuleFromScope([]byte(`{"host":"h.test","secret_name":"k","path_prefixes":["` + bad + `"]}`)); err == nil || !strings.Contains(err.Error(), "path_prefixes") {
@@ -139,5 +171,144 @@ func TestPathPrefixes_DispatchTerminatesTheGatewayTunnel(t *testing.T) {
 	n.addPathPrefixMITM(headerLane(t, key, "codex-cli"))
 	if n.prefixMITMHosts != nil {
 		t.Errorf("prefixMITMHosts = %v, want none", n.prefixMITMHosts)
+	}
+}
+
+// A key grant keeps the path scope dispatch wrote into the run's rule, so a person's key saved again after
+// an edit purged it must not resolve into an old scope. Each case dispatches, edits the row, replaces the
+// owner's stored key, and resolves the grant once more.
+func TestPathPrefixes_KeyGrantScopeIsBoundAcrossAKeySave(t *testing.T) {
+	row := func(prefixes ...string) types.ModelProvider {
+		p := mpKeyProvider("corp", "uid-e", types.ModelProviderCustomEndpoint, types.ProviderHarness{Harness: "codex-cli", Path: "/v1", Model: "gpt-5-codex"})
+		p.BaseURL, p.PathPrefixes = "https://llm.corp.example/inference", prefixes
+		p.Auth = &types.ProviderAuth{Header: "api-key", Format: "%s"}
+		return p
+	}
+	const newKey = "sk-alice-saved-again-key"
+	for _, tc := range []struct {
+		name       string
+		then, now  types.ModelProvider
+		want       int
+		wantPrefix []string // the rule dispatch wrote
+	}{
+		{"no change", row("/deployments"), row("/deployments"), http.StatusOK, []string{"/inference", "/deployments"}},
+		{"a prefix removed", row("/deployments", "/batch"), row("/deployments"), http.StatusForbidden, []string{"/inference", "/deployments", "/batch"}},
+		{"a prefix added", row("/deployments"), row("/deployments", "/batch"), http.StatusForbidden, []string{"/inference", "/deployments"}},
+		{"base_url's path moved", row("/deployments"), func() types.ModelProvider {
+			p := row("/deployments")
+			p.BaseURL = "https://llm.corp.example/v2"
+			return p
+		}(), http.StatusForbidden, []string{"/inference", "/deployments"}},
+		{"a grant from before prefixes, with prefixes now set", row(), row("/deployments"), http.StatusForbidden, nil},
+		{"no prefixes then or now", row(), row(), http.StatusOK, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &bearerGuardStore{
+				run:  types.AgentRun{ID: uuid.New(), Agent: "codex-cli", CreatedBy: mpOwner, ModelProviderID: tc.then.ID},
+				site: types.SiteConfig{ModelProviders: providerBlock(tc.then)},
+			}
+			h, sec := bearerGuardHarness(t, st)
+			name := providerSecretName(tc.then.UID, providerKeyPart)
+			if err := sec.For(mpOwner).Put(context.Background(), name, []byte(mpOwnerKey)); err != nil {
+				t.Fatal(err)
+			}
+			policy := types.RunPolicySpec{}
+			plan, _, grants, ok := mpDispatch(t, h, st, &policy, nil)
+			if !ok || len(grants) != 1 {
+				t.Fatalf("dispatch ok=%v grants=%d, want one authored grant", ok, len(grants))
+			}
+			rule, err := injectionRuleFromScope(grants[0].Spec.Scope)
+			if err != nil || !slices.Equal(rule.PathPrefixes, tc.wantPrefix) {
+				t.Fatalf("rule path_prefixes = %v (%v), want %v", rule.PathPrefixes, err, tc.wantPrefix)
+			}
+			if gw := "llm.corp.example:443"; (len(tc.then.PathPrefixes) > 0) != (slices.Contains(plan.bedrockMITMHosts, gw) && plan.mitmCACertPEM != "") {
+				t.Errorf("MITM hosts %v, CA set %v: want %s terminated exactly when the row lists prefixes", plan.bedrockMITMHosts, plan.mitmCACertPEM != "", gw)
+			}
+			h.broker.minted = broker.Minted{Kind: types.GrantAPIKey, JTI: "j1", Injection: &rule}
+
+			st.site.ModelProviders = providerBlock(tc.now)
+			if err := sec.For(mpOwner).Put(context.Background(), name, []byte(newKey)); err != nil { // the owner saves a key again
+				t.Fatal(err)
+			}
+			rr := do(t, h.srv, http.MethodGet, "/api/v1/internal/injection/"+grants[0].ID.String(), h.mintRunToken(t, st.run.ID), "")
+			if rr.Code != tc.want {
+				t.Fatalf("resolve = %d %s, want %d", rr.Code, rr.Body.String(), tc.want)
+			}
+			if tc.want != http.StatusOK {
+				if !strings.Contains(rr.Body.String(), "provider_changed") || strings.Contains(rr.Body.String(), newKey) {
+					t.Errorf("body %s, want provider_changed and no key", rr.Body.String())
+				}
+				return
+			}
+			var got injectionResponse
+			if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil || got.Value != newKey {
+				t.Errorf("resolved %+v (%v), want the key saved again", got, err)
+			}
+		})
+	}
+}
+
+func TestPathPrefixes_KeyScopeHolds(t *testing.T) {
+	p := prefixRow("/deployments")
+	if !providerKeyScopeHolds(providerGrantSnapshot{AddressDigest: providerAddressDigest(p)}, p) {
+		t.Error("an unchanged row refused its own grant")
+	}
+	if providerKeyScopeHolds(providerGrantSnapshot{}, p) {
+		t.Error("a grant with no digest held on a row that lists prefixes")
+	}
+	if !providerKeyScopeHolds(providerGrantSnapshot{}, prefixRow()) {
+		t.Error("a grant with no digest refused on a row with no prefixes: legacy grants must keep working")
+	}
+	if providerKeyScopeHolds(providerGrantSnapshot{AddressDigest: providerAddressDigest(p)}, prefixRow()) {
+		t.Error("a scoped grant held after every prefix was removed")
+	}
+}
+
+// Through the whole dispatch to the runner: a provider with prefixes gives the run's proxy its gateway as
+// a terminated host, the run's own CA and a credential rule narrowed to base_url's path and the prefixes
+// on base_url's port. The same provider with none gets neither the host nor a CA, so each term above is
+// the prefixes' own.
+func TestPathPrefixes_DispatchReachesTheRunnerSpec(t *testing.T) {
+	launch := func(t *testing.T, p types.ModelProvider) runner.SandboxSpec {
+		t.Helper()
+		h := newHarness(t)
+		ws := types.Workspace{ID: uuid.New(), Status: types.WorkspaceScanned}
+		fake := newRecordLLMModeStore(ws)
+		fake.sc = types.SiteConfig{ModelProviders: providerBlock(p)}
+		fr := &fakeRunner{}
+		cfg := baseTestConfig(h, fake)
+		cfg.Runner, cfg.Broker = fr, h.broker
+		sec := &memSecrets{m: map[string][]byte{}}
+		_ = sec.For(mpOwner).Put(context.Background(), providerSecretName(p.UID, providerKeyPart), []byte(mpOwnerKey))
+		cfg.Secrets = sec
+		if _, _, err := New(cfg).launchRecordRun(context.Background(), mpOwner, ws, "build", "build", false); err != nil {
+			t.Fatalf("launchRecordRun: %v", err)
+		}
+		return fr.lastSpec
+	}
+	const gw = "gateway.corp.example:443"
+	rule := func(spec runner.SandboxSpec) (egress.InjectionRule, bool) {
+		for _, g := range spec.ProxyConfig.Injection {
+			if g.Rule.SecretName == providerSecretName("uid-prefixes", providerKeyPart) {
+				return g.Rule, true
+			}
+		}
+		return egress.InjectionRule{}, false
+	}
+
+	spec := launch(t, prefixRow("/deployments"))
+	if !slices.Contains(spec.ProxyConfig.MITMHosts, gw) || spec.ProxyConfig.MITMCACertPEM == "" || spec.ProxyConfig.MITMCAKeyPEM == "" {
+		t.Errorf("MITM hosts %v, CA set %v: want %s terminated with the run's own CA", spec.ProxyConfig.MITMHosts, spec.ProxyConfig.MITMCACertPEM != "", gw)
+	}
+	if r, ok := rule(spec); !ok || !slices.Equal(r.PathPrefixes, []string{"/inference", "/deployments"}) || r.Port != 443 || r.Host != "gateway.corp.example" {
+		t.Errorf("credential rule = %+v (found %v), want base_url's path and the prefix on port 443", r, ok)
+	}
+
+	plain := launch(t, prefixRow())
+	if slices.Contains(plain.ProxyConfig.MITMHosts, gw) || plain.ProxyConfig.MITMCACertPEM != "" {
+		t.Errorf("no prefixes: MITM hosts %v, CA set %v; want neither", plain.ProxyConfig.MITMHosts, plain.ProxyConfig.MITMCACertPEM != "")
+	}
+	if r, ok := rule(plain); !ok || r.PathPrefixes != nil || r.Port != 0 {
+		t.Errorf("no prefixes: credential rule = %+v (found %v), want the rule as before", r, ok)
 	}
 }

@@ -24,12 +24,13 @@ function basePath(baseUrl: string): string | null {
   }
 }
 
-// What is wrong with row i, in the server's order (types.ProviderPathPrefixRefusal), or null. An empty row
-// says nothing: Save drops it. The server's answer is still the one that counts.
+// What is wrong with row i as typed, in the server's order (types.ProviderPathPrefixRefusal), or null. A blank
+// row says nothing: Save drops it. "/" is not blank: it is refused, never saved as no restriction. The server's
+// answer is still the one that counts.
 export function prefixProblem(rows: string[], i: number, baseUrl: string): string | null {
+  if (rows[i].trim() === "") return null;
   const p = normPrefix(rows[i]);
-  if (p === "") return null;
-  if (!p.startsWith("/") || /[%?#\\\s]/.test(p)) return PROVIDER_EDITOR.PREFIX_NOT_PATH;
+  if (!p.startsWith("/") || /[%?#\\\s;]/.test(p)) return PROVIDER_EDITOR.PREFIX_NOT_PATH;
   if (p.split("/").slice(1).some((s) => s === "" || s === "." || s === "..")) return PROVIDER_EDITOR.PREFIX_NOT_CLEAN;
   const base = basePath(baseUrl);
   if (base === "") return PROVIDER_EDITOR.PREFIX_BASE_ROOT;

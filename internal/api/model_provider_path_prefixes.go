@@ -6,7 +6,9 @@ package api
 import (
 	"errors"
 	"fmt"
+	"net"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -57,10 +59,36 @@ func validateProviderPathPrefixes(mp types.ModelProvider) error {
 	return nil
 }
 
-// pathPrefixesAddress is a provider's path_prefixes as one string, in their order, for the address rule:
-// a prefix changes where each person's credential is sent. "" with none.
+// pathPrefixesAddress is a provider's path_prefixes as one string, sorted, for the address rule: a prefix
+// changes where each person's credential is sent, and their order changes nothing. "" with none.
 func pathPrefixesAddress(p types.ModelProvider) string {
-	return strings.Join(p.PathPrefixes, "\n")
+	return strings.Join(slices.Sorted(slices.Values(p.PathPrefixes)), "\n")
+}
+
+// providerOriginPort is base_url's effective port, the one port a rule with path_prefixes is bound to
+// (egress.InjectionRule.Port): the same host:port the run's proxy terminates TLS for (addPathPrefixMITM).
+// 0 for a base_url with none, which the write path never stores.
+func providerOriginPort(p types.ModelProvider) int {
+	_, port, err := net.SplitHostPort(gatewayHostPort(p.BaseURL))
+	if err != nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(port)
+	return n
+}
+
+// providerKeyScopeHolds reports whether a key grant's path scope still matches the live row. The proxy keeps
+// the scope dispatch wrote into the run's injection rule for the whole run, while a person's key can be saved
+// again after an edit purged it, so a resolve must not hand a new key to an old scope. A grant authored with
+// path_prefixes carries the row's providerAddressDigest from dispatch (providerKeyGrantScope), and holds only
+// while the live row's digest is the same: a prefix removed or added, or base_url's path moved, refuses it.
+// A grant authored without any (every grant before path_prefixes, and every row without them) holds only
+// while the live row still lists none, which is the behaviour it always had.
+func providerKeyScopeHolds(rec providerGrantSnapshot, p types.ModelProvider) bool {
+	if rec.AddressDigest == "" {
+		return len(p.PathPrefixes) == 0
+	}
+	return rec.AddressDigest == providerAddressDigest(p)
 }
 
 // addPathPrefixMITM records the gateway of lane l when its provider lists path_prefixes, for

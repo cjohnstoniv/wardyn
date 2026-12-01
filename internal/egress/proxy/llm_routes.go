@@ -225,7 +225,9 @@ func (p *Proxy) proxyLLMRequest(w http.ResponseWriter, r *http.Request, host str
 	// A rule that pins its credential to a method-and-path set withholds it from every other request
 	// on this route too (the strip still runs: ownedHeader is hdr.name either way).
 	inject, owned := &hdr, hdr.name
-	if !p.inject.allowsInjection(host, r.Method, "/"+rest, r.URL.RawQuery) {
+	// The path judged is the one forwardInspectedLLM sends: rest, re-escaped.
+	scheme, _ := p.upstreamSchemeFor(host, port)
+	if !p.inject.allowsInjection(host, port, scheme == "https", r.Method, "/"+rest, (&url.URL{Path: "/" + rest}).EscapedPath(), r.URL.RawQuery) {
 		inject = nil
 	}
 	if !ok { // a local model with no auth: the sandbox's own credential headers are still stripped

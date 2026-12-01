@@ -636,7 +636,7 @@ func (s *Server) handlePutSiteConfig(w http.ResponseWriter, r *http.Request) {
 	normalizeSiteConfigTopology(&cfg)
 	providerWarnings, err := s.validateSiteConfigBody(cfg)
 	if err != nil {
-		writeErrorReason(w, http.StatusBadRequest, providerRefusalReason(err, reasonSiteConfigInvalid), "invalid site config: "+err.Error())
+		writeErrorReasonField(w, http.StatusBadRequest, providerRefusalReason(err, reasonSiteConfigInvalid), "invalid site config: "+err.Error(), refusalField(err))
 		return
 	}
 	// The logo file (#1215) is read and checked BEFORE anything is written, so a

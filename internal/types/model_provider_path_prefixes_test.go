@@ -63,8 +63,12 @@ func TestProviderPathPrefixRefusalRefuses(t *testing.T) {
 		{"same as base", prefixProvider("https://gw.test/inference", "/inference"), "overlaps base_url's path"},
 		{"under base", prefixProvider("https://gw.test/inference", "/inference/v2"), "overlaps base_url's path"},
 		{"above base", prefixProvider("https://gw.test/api/inference", "/api"), "overlaps base_url's path"},
-		{"base at root", prefixProvider("https://gw.test", "/deployments"), "already covers every path"},
+		{"base at root", prefixProvider("https://gw.test", "/deployments"), "already reaches every path"},
 		{"base path with an escape", prefixProvider("https://gw.test/a%20b", "/deployments"), "cannot anchor"},
+		{"base path with an encoded slash", prefixProvider("https://gw.test/api%2Finference", "/deployments"), "without percent escapes"},
+		{"base path with an unreserved escape", prefixProvider("https://gw.test/infer%65nce", "/deployments"), "without percent escapes"},
+		{"base path with a parameter", prefixProvider("https://gw.test/inference;v=1", "/deployments"), "cannot anchor"},
+		{"parameter", prefixProvider("https://gw.test/inference", "/deployments;v=1"), "plain path"},
 	} {
 		err := ProviderPathPrefixRefusal(c.p)
 		if err == nil || !strings.Contains(err.Error(), c.want) {

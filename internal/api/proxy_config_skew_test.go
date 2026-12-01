@@ -125,6 +125,12 @@ func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 	// Only a run whose unit has a candidate allowlist carries the key.
 	candidateOn := base
 	candidateOn.EgressCandidate = &proxy.EgressCandidateConfig{Revision: egress.ListRevision([]string{"a.example"}), AllowedDomains: []string{"a.example"}}
+	// Only a provider with path_prefixes narrows its credential rule; any other rule writes neither key.
+	ruleOnly := base
+	ruleOnly.Injection = []runner.InjectionGrant{{GrantID: uuid.New(), Rule: egress.InjectionRule{Host: "gw.corp.example", SecretName: "k"}}}
+	prefixed := base
+	prefixed.Injection = []runner.InjectionGrant{{GrantID: uuid.New(), Rule: egress.InjectionRule{Host: "gw.corp.example", SecretName: "k",
+		PathPrefixes: []string{"/inference", "/deployments"}, Port: 443}}}
 
 	for _, tc := range []struct {
 		name string
@@ -151,6 +157,8 @@ func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 		{"port rule dry run", portRuleDryRun, "port_rule"},
 		{"a desktop VM run", vmRun, "vm"},
 		{"a unit's candidate allowlist", candidateOn, "egress_candidate"},
+		{"a credential rule with no path prefixes", ruleOnly, ""},
+		{"a credential rule narrowed to path prefixes", prefixed, "injection.path_prefixes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw, err := runner.BuildProxyConfig(uuid.New(), tc.pc, runner.ProxyListenPort)

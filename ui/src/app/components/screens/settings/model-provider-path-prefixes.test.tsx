@@ -75,12 +75,12 @@ describe("prefixProblem", () => {
     expect(at([""])).toBeNull();
   });
   it("refuses what is not a plain path", () => {
-    for (const p of ["deployments", "https://gw.example/deployments", "/a?x=1", "/a#f", "/a%2e%2e", "/a\\b", "/a b"]) {
+    for (const p of ["deployments", "https://gw.example/deployments", "/a?x=1", "/a#f", "/a%2e%2e", "/a\\b", "/a b", "/a;v=1", "/", " / "]) {
       expect(at([p])).toBe(E.PREFIX_NOT_PATH);
     }
   });
   it("refuses an empty, . or .. segment", () => {
-    for (const p of ["//other/x", "/a/../b", "/./a", "/a//b"]) expect(at([p])).toBe(E.PREFIX_NOT_CLEAN);
+    for (const p of ["//other/x", "/a/../b", "/./a", "/a//b", "/deployments//", "//"]) expect(at([p])).toBe(E.PREFIX_NOT_CLEAN);
   });
   it("refuses a path that overlaps the base URL's path, and every path when the base URL has none", () => {
     expect(at(["/inference"])).toBe(E.PREFIX_IN_BASE);
@@ -106,11 +106,28 @@ describe("path prefixes: the record a save writes and the address rule", () => {
   });
   const HARNESSES = [{ id: "codex-cli", display: "Codex CLI" }];
 
-  it("round-trips the list, normalised, with empty rows dropped and no key when none is left", () => {
+  it("sends each row as typed, trimmed, with blank rows dropped and no key when none is left", () => {
     const d = draftFrom(stored(["/deployments"]), HARNESSES);
     expect(d.prefixes).toEqual(["/deployments"]);
-    expect(providerFrom({ ...d, prefixes: [" /deployments/ ", "", "/batch"] }, stored(), []).path_prefixes).toEqual(["/deployments", "/batch"]);
+    expect(providerFrom({ ...d, prefixes: [" /deployments/ ", "", "  ", "/batch"] }, stored(), []).path_prefixes).toEqual(["/deployments/", "/batch"]);
     expect("path_prefixes" in JSON.parse(JSON.stringify(providerFrom({ ...d, prefixes: [""] }, stored(["/x"]), [])))).toBe(false);
+  });
+
+  it("editing the last prefix to the root, or to repeated trailing slashes, is refused and sent, never saved as no list", async () => {
+    const user = userEvent.setup();
+    render(<Harness start={["/deployments"]} />);
+    const row = screen.getByRole("textbox", { name: "Path 1" });
+    for (const [typed, problem] of [
+      ["/", E.PREFIX_NOT_PATH],
+      ["/deployments//", E.PREFIX_NOT_CLEAN],
+    ] as const) {
+      await user.clear(row);
+      setField(row, typed);
+      expect(row).toHaveAttribute("aria-invalid", "true");
+      expect(row).toHaveAccessibleDescription(problem);
+      const sent = providerFrom({ ...draftFrom(stored(["/deployments"]), HARNESSES), prefixes: rows() }, stored(["/deployments"]), []);
+      expect(sent.path_prefixes).toEqual([typed]);
+    }
   });
 
   it("a refusal about the path rows never outlines Base URL, though it names base_url's path", () => {
@@ -123,5 +140,6 @@ describe("path prefixes: the record a save writes and the address rule", () => {
     expect(addressChanged(stored(["/deployments"]), stored())).toBe(true);
     expect(addressChanged(stored(["/deployments"]), stored(["/deployments/"]))).toBe(false);
     expect(addressChanged(stored(), stored([]))).toBe(false);
+    expect(addressChanged(stored(["/deployments", "/batch"]), stored(["/batch", "/deployments"]))).toBe(false);
   });
 });

@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/egress"
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -88,6 +89,8 @@ var proxyNestedSettings = map[string]string{
 	ProxySettingRefuseIPLiterals: "Policy",
 	// Dropped, an older proxy forwards what the rules deny, with no row.
 	ProxySettingHostRules: "Policy",
+	// Dropped, an older proxy adds the credential on every path of a host it terminates TLS for.
+	ProxySettingInjectionPathPrefixes: "Injection",
 }
 
 // proxyFieldExemptions maps each post-v0.9.8 field left ungated to why a runner
@@ -269,6 +272,8 @@ func TestProxySettingsSurviveTheStoredConfig(t *testing.T) {
 	hostRules := reflect.ValueOf(&rules.Policy).Elem().FieldByName("HostRules")
 	hostRules.Set(nonZero(hostRules.Type()))
 	fixtures[ProxySettingHostRules] = rules
+	fixtures[ProxySettingInjectionPathPrefixes] = runner.ProxyConfig{Injection: []runner.InjectionGrant{{GrantID: uuid.New(),
+		Rule: egress.InjectionRule{Host: "gw.corp.example", SecretName: "k", PathPrefixes: []string{"/inference", "/deployments"}}}}}
 	fixtures[ProxySettingLocalModelRelay] = runner.ProxyConfig{LocalModels: map[string]types.LocalModelSettings{
 		"http://host.docker.internal:11434": {Models: []string{"m"}, AllowOnLaptopRunners: true},
 	}}

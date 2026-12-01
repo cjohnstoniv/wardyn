@@ -69,11 +69,11 @@ export const PROVIDER_EDITOR = {
   PREFIXES_HINT:
     "Paths on the base URL's own host that get each person's same token, for an app calling a second API there directly through the run's proxy. The harness still uses the base URL.",
   PREFIXES_CAP: "At most 8 paths.",
-  PREFIX_NOT_PATH: "Start with / and give only a path: no scheme, host, query, fragment, percent escape, backslash or space.",
+  PREFIX_NOT_PATH: "Start with / and give a path below it: no scheme, host, query, fragment, percent escape, semicolon, backslash or space.",
   PREFIX_NOT_CLEAN: "Use a clean path: no empty segment, . or ..",
   PREFIX_DUPLICATE: "This path is already listed, or one listed path is inside the other.",
   PREFIX_IN_BASE: "This path is inside the base URL's path, or holds it: the base URL already covers it.",
-  PREFIX_BASE_ROOT: "The base URL has no path, so it already covers every path on its host. Give it the API's own path to list others.",
+  PREFIX_BASE_ROOT: "The base URL has no path, so the brokered route already reaches every path on its host. Give it the API's own path to list others.",
   PORTKEY_SLUG_PLACEHOLDER: "@<slug>",
   PORTKEY_SLUG_HINT: "Your Portkey provider's slug, starting with @.",
   OPENROUTER_MODEL_PLACEHOLDER: "openai/…",
