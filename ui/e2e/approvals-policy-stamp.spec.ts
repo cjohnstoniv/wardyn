@@ -8,6 +8,8 @@
 //   (a) a PENDING row raised under a policy that is no longer in force: the list says policy_changed and not
 //       decidable, the card wears the banner and its buttons are off, and a decide through the API answers 409
 //       approval_policy_changed and closes the row.
+//   (a2) the same kind of stale row on the run's own Approvals tab: Close sends the deny, the server's 409 closes it with
+//       one approval.cancel row, and the request leaves the tab and the pending list its count is read from.
 //   (b) an exact host row on the current policy (generation 1): the card shows the origin and the fingerprints, never
 //       the query or body text, and Approve posts decision_scope "once". The decide route is stubbed in the browser, so
 //       this pins what the console sends, not what the server does with it.
@@ -122,6 +124,37 @@ test("a row raised under a policy no longer in force wears the banner, has its b
   expect(decide.status, decide.text).toBe(409);
   expect(JSON.parse(decide.text)).toMatchObject({ reason: "approval_policy_changed", error: APPROVAL_POLICY.TOAST_CHANGED });
   expect(sql(`SELECT state FROM approvals WHERE id = '${id}'`)).toBe("CANCELLED");
+});
+
+test("Close on the run's Approvals tab ends a stale row and it leaves the pending list", async ({ page }) => {
+  const host = `close-${suffix}.example.test`;
+  const runId = runningRunId();
+  const id = randomUUID();
+  // An egress hold under generation 7, never the seeded run's current one: stale from the start. An egress row is one
+  // any viewer of the run may decide, so its card offers Close.
+  sql(
+    `INSERT INTO approvals (id, run_id, kind, requested_scope, state, requested_at, policy_generation, policy_digest)
+     VALUES ('${id}', '${runId}', 'egress_domain', '{"host":"${host}","mode":"wait_for_review"}'::jsonb, 'PENDING', now(), 7, '${hex(`close-${suffix}`)}')`,
+  );
+  seeded.push(id);
+
+  await gotoConsole(page);
+  expect((await listed(page, id))?.policy_changed).toBe(true);
+  await navToRoute(page, `/runs/${runId}`);
+  await page.getByRole("tab", { name: /Approvals/ }).click();
+  const card = page.locator("div").filter({ hasText: host }).filter({ has: page.getByTestId("policy-stale-close") }).last();
+  await expect(card.getByTestId("policy-changed-banner")).toHaveText(APPROVAL_POLICY.BANNER);
+  await expect(card.getByRole("button", { name: /^Approve$/ })).toBeDisabled();
+  await expect(card.getByRole("button", { name: /^Deny$/ })).toBeDisabled();
+  await expect(card).toContainText(APPROVAL_POLICY.CLOSE_HINT);
+
+  await card.getByRole("button", { name: APPROVAL_POLICY.CLOSE }).click();
+  await expect(card).toHaveCount(0);
+  expect(sql(`SELECT state || '|' || decided_by || '|' || reason FROM approvals WHERE id = '${id}'`)).toBe("CANCELLED|system|policy_changed");
+  await expect
+    .poll(() => sql(`SELECT count(*) FROM audit_events WHERE action = 'approval.cancel' AND target = '${id}'`))
+    .toBe("1");
+  expect(await listed(page, id)).toBeUndefined();
 });
 
 test("an exact host row shows its origin and fingerprints, and Approve posts decision_scope once", async ({ page }) => {

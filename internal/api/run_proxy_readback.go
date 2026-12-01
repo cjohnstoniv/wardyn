@@ -199,12 +199,31 @@ func (s *Server) proxyStartAnswered(ctx context.Context, runID uuid.UUID, rec pr
 		s.auditReadback(ctx, runID, "run.policy.unconfirmed", "success", rec.gen, map[string]any{"reason": store.ProxyStartLegacy})
 	case types.ProxyStartEnforced:
 		s.auditReadback(ctx, runID, "run.policy.enforced", "success", rec.gen, map[string]any{"config_sha256": ch.Start.ExpectedSHA256})
+		s.closeApprovalsUnderEarlierPolicy(ctx, runID, rec.gen)
 	case types.ProxyStartFailed:
 		return false, ch.Reason, &ch
 	default:
 		s.watchProxyStart(runID, rec.gen)
 	}
 	return true, "", nil
+}
+
+// closeApprovalsUnderEarlierPolicy closes the run's PENDING approvals raised under an earlier policy of its proxy once
+// generation gen is enforced, the point after which no abandon can make them current again. Each closed row gets its
+// approval.cancel row, as a refused decision's close writes, and the proxy still holding one reads the close at its
+// next poll. It runs detached and bounded, after the start's own commit; a failed close leaves the rows pending, as
+// before, to close on a decision or a poll.
+func (s *Server) closeApprovalsUnderEarlierPolicy(ctx context.Context, runID uuid.UUID, gen int) {
+	closer, ok := s.cfg.Approvals.(approvalPolicyRunCloser)
+	if !ok || gen <= 0 {
+		return
+	}
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), heldStoreCallBound)
+	defer cancel()
+	if _, err := closer.ClosePolicyStaleForRun(cctx, runID, gen); err != nil {
+		slog.WarnContext(cctx, "wardynd: closing approvals raised under an earlier policy failed",
+			slog.String("run_id", runID.String()), slog.Int("generation", gen), slog.Any("err", err))
+	}
 }
 
 // recoverProxyAnswer is the outcome of an answer whose write returned an error, read back from the
@@ -833,6 +852,7 @@ func (s *Server) handleInternalProxyLoaded(w http.ResponseWriter, r *http.Reques
 	case types.ProxyStartEnforced:
 		data["config_sha256"] = body.ConfigSHA256
 		s.auditReadback(ctx, claims.RunID, "run.policy.enforced", "success", ch.Start.Generation, data)
+		s.closeApprovalsUnderEarlierPolicy(ctx, claims.RunID, ch.Start.Generation)
 	case types.ProxyStartFailed:
 		ctx := context.WithoutCancel(ctx)
 		s.auditReadbackFailure(ctx, ch, s.containProxyStart(ctx, claims.RunID, ch.Start.Generation))

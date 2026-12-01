@@ -77,6 +77,7 @@ export function ApprovalCard({
   refused = false,
   presetBlocked = false,
   waiting = false,
+  onStaleClosed,
 }: {
   item: ApprovalRequest;
   /** On the Waiting on you tab: the server listed this row because the caller may decide it now. */
@@ -103,6 +104,9 @@ export function ApprovalCard({
   // The server refused this viewer's decision with capability_egress_host: the caps read cannot see it
   // (the run page passes none), so the refusal itself turns the buttons off.
   refused?: boolean;
+  // A row whose policy changed gets a Close for a viewer who could have decided it; this reads the caller's list and
+  // count again once it is closed.
+  onStaleClosed?: (id: string) => void | Promise<void>;
 }) {
   const scope = item.requested_scope ?? {};
   const KindIcon = KIND_ICON[item.kind] ?? ShieldCheck;
@@ -206,6 +210,8 @@ export function ApprovalCard({
   const canDecide = waiting ? !runEnded : kindDecidable && !hostUngranted && !runEnded && !ownerLeftOut;
   // A row whose policy changed cannot be decided by anyone: the banner says so and the buttons stay drawn, off.
   const stale = policyStale(item);
+  // Approve and Deny stay off on a stale row; Close ends it with a deny the server answers by closing it (409).
+  const closeStale = stale && canDecide ? onStaleClosed : undefined;
   // T4-c: the requester's own walls deny this host, so no approver can admit it: Approve is off before the click,
   // Deny stays, and the sentence and Why card say whose walls they are. Drawn once the run read has settled, since
   // the owner is the run's creator and "Your walls" would otherwise flash on an approver who is not the owner.
@@ -272,7 +278,7 @@ export function ApprovalCard({
     return (
       <div className="space-y-2">
         {runRow}
-        <PolicyGate item={item}>
+        <PolicyGate item={item} onClosed={closeStale}>
         <AdoCapabilityCard
           item={item}
           securityOperator={securityOperator}
@@ -328,7 +334,7 @@ export function ApprovalCard({
     return (
       <div className="space-y-2">
         {runRow}
-        <PolicyGate item={item}>
+        <PolicyGate item={item} onClosed={closeStale}>
         <McpCallCard
           item={item}
           canDecide={waiting ? !runEnded : kindDecidable && !runEnded}
@@ -380,7 +386,7 @@ export function ApprovalCard({
     return (
       <div className="space-y-2">
         {runRow}
-        <PolicyGate item={item}>
+        <PolicyGate item={item} onClosed={closeStale}>
         <KubeCallCard
           item={item}
           canDecide={waiting ? !runEnded : kindDecidable && !runEnded}
@@ -411,6 +417,7 @@ export function ApprovalCard({
           canDecide={waiting ? !runEnded : kindDecidable && !runEnded}
           run={run}
           busy={pushBusy}
+          onStaleClosed={stale && (waiting ? !runEnded : kindDecidable && !runEnded) ? onStaleClosed : undefined}
           onApprove={async (scope) => {
             setPushBusy("approve");
             if (scope) await onAdoDecide(item.id, true, [{ scope }]);
@@ -431,7 +438,7 @@ export function ApprovalCard({
     return (
       <div className="space-y-2">
         {runRow}
-        <PolicyGate item={item}>
+        <PolicyGate item={item} onClosed={closeStale}>
         <PushContentCard
           item={item}
           securityOperator={securityOperator}
@@ -496,7 +503,7 @@ export function ApprovalCard({
       <SecondPersonLine item={item} />
       {mcpSandbox && <p className="mt-2 text-sm text-muted-foreground">{MCP_ROW.source(mcpSandbox)}</p>}
       <PolicyStampLine item={item} className="mt-1" />
-      <PolicyChangedBanner item={item} className="mt-3" />
+      <PolicyChangedBanner item={item} className="mt-3" onClosed={closeStale} />
       {asker && (
         <p className="mt-2 flex items-center gap-2 text-sm">
           <Bot className="size-3.5 shrink-0 text-info" aria-hidden="true" />

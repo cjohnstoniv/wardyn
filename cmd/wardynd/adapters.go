@@ -171,6 +171,9 @@ func (s *approvalService) ApprovalPolicyStamp(ctx context.Context, runID uuid.UU
 func (s *approvalService) ReconcilePolicyStale(ctx context.Context, ap types.ApprovalRequest) (types.ApprovalRequest, error) {
 	return approval.ReconcilePolicyStale(ctx, s.st, ap)
 }
+func (s *approvalService) ClosePolicyStaleForRun(ctx context.Context, runID uuid.UUID, gen int) (int, error) {
+	return approval.ClosePolicyStaleForRun(ctx, s.st, runID, gen)
+}
 func (s *approvalService) Get(ctx context.Context, id uuid.UUID) (types.ApprovalRequest, error) {
 	return s.st.GetApproval(ctx, id)
 }

@@ -591,6 +591,12 @@ type approvalPolicyReconciler interface {
 	ReconcilePolicyStale(ctx context.Context, ap types.ApprovalRequest) (types.ApprovalRequest, error)
 }
 
+// approvalPolicyRunCloser is the optional ApprovalService method that closes a run's PENDING rows raised under an
+// earlier policy of its proxy once generation gen has taken effect, writing each one's approval.cancel row.
+type approvalPolicyRunCloser interface {
+	ClosePolicyStaleForRun(ctx context.Context, runID uuid.UUID, gen int) (int, error)
+}
+
 // approvalRejoiner is the optional ApprovalService method behind a raise's rejoin_id.
 type approvalRejoiner interface {
 	Rejoin(ctx context.Context, id, runID uuid.UUID, kind types.ApprovalKind) (types.ApprovalRequest, bool, error)

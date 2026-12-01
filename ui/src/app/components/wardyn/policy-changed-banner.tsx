@@ -9,8 +9,12 @@
 // stamp and never change, so they show neither the line nor the banner.
 import * as React from "react";
 import { CircleAlert } from "lucide-react";
+import { toast } from "sonner";
 import type { ApprovalKind, ApprovalRequest } from "../../lib/types";
-import { HttpError } from "../../lib/api/core";
+import { HttpError, isAlreadyDecided } from "../../lib/api/core";
+import { approvals as approvalsApi } from "../../lib/api/approvals";
+import { getErrorMessage } from "../../lib/format";
+import { Button } from "../ui/button";
 import { APPROVAL_POLICY as C } from "./copy/approvals";
 import { CopyButton } from "./copy-button";
 
@@ -72,18 +76,62 @@ export function PolicyStampLine({ item, className = "" }: { item: Stamped; class
   );
 }
 
-/** The banner on a row whose policy changed. It follows the row's state, not the viewer's role. */
-export function PolicyChangedBanner({ item, className = "" }: { item: Stamped; className?: string }) {
+/**
+ * Closes a stale row with the existing decide (deny). The server answers 409 approval_policy_changed and closes it as
+ * policy_changed, which is the close asked for. "gone" is a row someone else decided or closed first.
+ */
+export async function closeStaleApproval(id: string): Promise<"closed" | "gone"> {
+  try {
+    await approvalsApi.deny(id, C.CLOSE_REASON);
+  } catch (e) {
+    if (isAlreadyDecided(e)) return "gone";
+    if (!isApprovalPolicyChanged(e)) throw e;
+  }
+  return "closed";
+}
+
+/** The banner's Close: closeStaleApproval, then onClosed so the caller reads its list and count again. */
+function StaleClose({ id, onClosed }: { id: string; onClosed: (id: string) => void | Promise<void> }) {
+  const [busy, setBusy] = React.useState(false);
+  const close = async () => {
+    setBusy(true);
+    try {
+      if ((await closeStaleApproval(id)) === "closed") toast.success(C.TOAST_CLOSED);
+      await onClosed(id);
+    } catch (e) {
+      toast.error(C.CLOSE_FAILED, { description: getErrorMessage(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2" data-testid="policy-stale-close">
+      <Button size="sm" variant="outline" onClick={() => void close()} disabled={busy}>
+        {C.CLOSE}
+      </Button>
+      <span className="text-xs text-muted-foreground">{C.CLOSE_HINT}</span>
+    </div>
+  );
+}
+
+/**
+ * The banner on a row whose policy changed. It follows the row's state, not the viewer's role. onClosed, passed only
+ * for a viewer who could decide the row, adds a Close under it that ends the row and then reads the caller's list again.
+ */
+export function PolicyChangedBanner({ item, className = "", onClosed }: { item: Stamped & { id?: string }; className?: string; onClosed?: (id: string) => void | Promise<void> }) {
   if (!policyStale(item)) return null;
   return (
-    <div
-      role="status"
-      data-testid="policy-changed-banner"
-      className={`flex items-start gap-2.5 rounded-lg border border-warning/25 bg-warning-subtle px-3 py-2.5 text-body leading-relaxed text-foreground ${className}`}
-    >
-      <CircleAlert className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
-      <p>{C.BANNER}</p>
-    </div>
+    <>
+      <div
+        role="status"
+        data-testid="policy-changed-banner"
+        className={`flex items-start gap-2.5 rounded-lg border border-warning/25 bg-warning-subtle px-3 py-2.5 text-body leading-relaxed text-foreground ${className}`}
+      >
+        <CircleAlert className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
+        <p>{C.BANNER}</p>
+      </div>
+      {onClosed && item.id && <StaleClose id={item.id} onClosed={onClosed} />}
+    </>
   );
 }
 
@@ -91,11 +139,11 @@ export function PolicyChangedBanner({ item, className = "" }: { item: Stamped; c
  * Wraps a card that has no policy state of its own: the stamp line and the banner above it, and the card's buttons
  * off while the row's policy has changed (a disabled fieldset turns off every control inside it).
  */
-export function PolicyGate({ item, children }: { item: Stamped; children: React.ReactNode }) {
+export function PolicyGate({ item, children, onClosed }: { item: Stamped & { id?: string }; children: React.ReactNode; onClosed?: (id: string) => void | Promise<void> }) {
   return (
     <>
       <PolicyStampLine item={item} />
-      <PolicyChangedBanner item={item} />
+      <PolicyChangedBanner item={item} onClosed={onClosed} />
       <fieldset disabled={policyStale(item)} className="min-w-0">
         {children}
       </fieldset>

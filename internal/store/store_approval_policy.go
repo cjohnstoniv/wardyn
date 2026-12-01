@@ -353,3 +353,68 @@ func (s PG) ReconcilePolicyStale(ctx context.Context, id, runID uuid.UUID, kind 
 	}
 	return closed, true, nil
 }
+
+// closeRunPolicyStaleSQL closes every PENDING row of run $1 that the run's own current proxy would close at its next
+// poll (ReconcilePolicyStale with no MCP server key): its subject is the run's proxy, and its stamp is not the policy
+// in force. Exempt kinds are always current, so they never match. A wholly unstamped credential row is the run's
+// proxy's only when no sandbox of the run holds its grant (credentialRaiserOwns), and an unstamped MCP egress hold is
+// its server's (approvalPolicySubjectSQL), so neither of those is the run's to close.
+const closeRunPolicyStaleSQL = `
+	UPDATE approvals SET state='CANCELLED', decided_at=now(), decided_by='system', reason='policy_changed'
+	WHERE run_id=$1 AND state='PENDING' AND ` + approvalPolicySubjectSQL + ` = ''
+	  AND NOT approval_policy_current(run_id, kind, policy_generation, policy_digest, policy_mcp_server)
+	  AND NOT (kind = 'credential' AND grant_id IS NOT NULL AND policy_generation = 0 AND policy_digest = ''
+	           AND policy_mcp_server = '' AND EXISTS (SELECT 1 FROM run_mcp_sandboxes m
+	           WHERE m.run_id = approvals.run_id AND approvals.grant_id = ANY(m.grant_ids)))
+	RETURNING ` + approvalCols
+
+// ClosePolicyStaleForRun closes runID's PENDING rows raised under an earlier policy of the run's proxy, once its
+// generation gen can no longer be undone: gen is the run's current generation and its proxy start is enforced. An
+// abandon only ever undoes a generation whose new proxy never confirmed it, so a row an abandon would make current
+// again is never closed here. Under the run row's share lock, as the poll's close, each row goes CANCELLED by the
+// system as policy_changed. Nothing is closed (and nil returned) while gen is not current or not enforced. The caller
+// writes each closed row's approval.cancel row, as the decide path does.
+//
+// Not part of the Store interface: the approval package type-asserts for it.
+func (s PG) ClosePolicyStaleForRun(ctx context.Context, runID uuid.UUID, gen int) ([]types.ApprovalRequest, error) {
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return nil, fmt.Errorf("store: begin run policy close tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	st, found, err := runPolicyState(ctx, tx, runID, policyStampForShare)
+	if err != nil || !found || st.CurrentGeneration() != gen {
+		return nil, err
+	}
+	// The start row is read without a lock, as policyStampOf reads it: ReportProxyStart locks the start row and
+	// then the run row.
+	var enforced bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run_proxy_starts WHERE run_id = $1 AND generation = $2
+		AND state = $3)`, runID, gen, string(types.ProxyStartEnforced)).Scan(&enforced); err != nil {
+		return nil, fmt.Errorf("store: read the run's proxy start: %w", err)
+	}
+	if !enforced {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, closeRunPolicyStaleSQL, runID)
+	if err != nil {
+		return nil, fmt.Errorf("store: close the run's approvals raised under an earlier policy: %w", err)
+	}
+	var closed []types.ApprovalRequest
+	for rows.Next() {
+		ap, err := scanApproval(rows)
+		if err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("store: close the run's approvals raised under an earlier policy: %w", err)
+		}
+		closed = append(closed, ap)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: close the run's approvals raised under an earlier policy: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("store: commit the run's policy close: %w", err)
+	}
+	return closed, nil
+}

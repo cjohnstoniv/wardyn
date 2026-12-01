@@ -532,7 +532,7 @@
 # docs/AUDIT-ACTIONS.md=78371 share=8 # 78371 measured at the rc.6 join merge of the output ownership and repair audit fixes (ours 78326, theirs 76531).
 # docs/AUDIT-ACTIONS.md=78558 share=8 # 78558 measured at the merge of the rc.6 join into the 0.11 pause credential lane (ours 77844, theirs 78326); older measurements are in Git history
 # docs/AUDIT-ACTIONS.md=78603 share=8 # 78603 measured at the rc.6 join merge of the pause credential boundary lane (ours 78371, theirs 78558).
-docs/AUDIT-ACTIONS.md=81526 share=8 # 81526 measured at the rc.9 train merge of the G9 docs lane residuals (ours 81512, theirs 81505); older measurements are in Git history.
+docs/AUDIT-ACTIONS.md=81558 share=8 # 81558 measured (+32: the policy_changed approval.cancel row names the close when a run's proxy confirms a new policy generation, and the console's Close); earlier: 81526 measured at the rc.9 train merge of the G9 docs lane residuals (ours 81512, theirs 81505); older measurements are in Git history.
 # docs/AUDIT-ACTIONS.md 50827 = ours 50175 + theirs 50556 - base 49904 at the 0.10 merge of main (W4a) into the W4b train.
 # docs/AUDIT-ACTIONS.md 39938 adds 1 (0.9 H7): the `placement_component_self_defined` reason in the authz.denied vocabulary.
 # 0.9 H10 r1: docs/AUDIT-ACTIONS.md 40113 adds 65 over 40048 for the token-revoke join, the off semantics and the pending connect/disconnect rows.

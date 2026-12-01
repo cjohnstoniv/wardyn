@@ -201,6 +201,30 @@ func ReconcilePolicyStale(ctx context.Context, st Store, ap types.ApprovalReques
 	return row, nil
 }
 
+// RunPolicyCloser is the optional store method behind ClosePolicyStaleForRun. A store without it closes nothing when a
+// run's policy generation takes effect.
+type RunPolicyCloser interface {
+	ClosePolicyStaleForRun(ctx context.Context, runID uuid.UUID, gen int) ([]types.ApprovalRequest, error)
+}
+
+// ClosePolicyStaleForRun is the close when a run's policy generation gen takes effect: the store closes every PENDING
+// row of runID that the run's current proxy would close at its next poll, and each closed row gets its one
+// approval.cancel row, as a refused decision's close does. It returns how many it closed.
+func ClosePolicyStaleForRun(ctx context.Context, st Store, runID uuid.UUID, gen int) (int, error) {
+	pc, can := st.(RunPolicyCloser)
+	if !can {
+		return 0, nil
+	}
+	closed, err := pc.ClosePolicyStaleForRun(ctx, runID, gen)
+	if err != nil {
+		return 0, fmt.Errorf("approval: close a run's approvals raised under an earlier policy: %w", err)
+	}
+	for _, row := range closed {
+		recordPolicyCancel(ctx, st, row)
+	}
+	return len(closed), nil
+}
+
 // recordPolicyCancel writes the one approval.cancel row of a row the store closed as policy_changed, in
 // CancelForRun's shape. Log-loud on a failed write, like the other FSM rows.
 func recordPolicyCancel(ctx context.Context, st Store, closed types.ApprovalRequest) {
