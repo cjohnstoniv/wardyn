@@ -473,8 +473,6 @@ func TestDefaultsChangedRow_SecretPlaceholderSwitches(t *testing.T) {
 // The relayed-prefix entry reaches a deployment only where the UI gateway is on: a listen address, a session key of at least
 // 32 bytes and a store, as uiGatewayEnabled reads them.
 func TestDefaultsChangedRow_UIForwardedPrefixFollowsTheGateway(t *testing.T) {
-	// enforce, the default since 0.11.0-rc.8, would add its own entry since rc.10.
-	t.Setenv(envIdentityNarrowing, identityNarrowingAudit)
 	key := make([]byte, 32)
 	for _, c := range []struct {
 		name string

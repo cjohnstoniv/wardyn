@@ -825,12 +825,12 @@ func (s *Server) uiAuditCtx(ctx context.Context, sess uiSession) context.Context
 	return ctx
 }
 
-// uiCallerHeaders is uiRewrite's X-Wardyn-* work: no client-sent X-Wardyn-* header reaches any app, so on
+// uiCallerHeaders is uiRewrite's X-Wardyn-* work: no client-sent X-Wardyn-* header (or X_Wardyn_* spelling) reaches any app, so on
 // an inbound app the ones the relay sets are the only ones there are. X-Wardyn-Caller is the caller's
 // principal, X-Wardyn-Caller-Email their email when the credential carries one.
 func uiCallerHeaders(h http.Header, sess uiSession) {
 	for k := range h {
-		if strings.HasPrefix(http.CanonicalHeaderKey(k), "X-Wardyn-") {
+		if strings.HasPrefix(uiHeaderName(k), "X-Wardyn-") {
 			delete(h, k)
 		}
 	}

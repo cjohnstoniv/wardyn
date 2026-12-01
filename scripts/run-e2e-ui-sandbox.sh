@@ -679,7 +679,7 @@ else
   fail "token path: caller headers at the app: $(grep -i 'x-wardyn' "${TMPDIR}/tok.body" | tr '\n' '|')"
 fi
 if ! grep -qiE 'spoofed-admin|spoofed-prefix|x-wardyn-admin|^authorization:' "${TMPDIR}/tok.body" && ! grep -q "${CALLER_INBOUND}" "${TMPDIR}/tok.body"; then
-  pass "token path: a client-sent X-Wardyn-* header and the bearer did not reach the app"
+  pass "token path: a client-sent X-Wardyn-* header, a spoofed X-Forwarded-Prefix and the bearer did not reach the app"
 else
   fail "token path: the app saw something it must not:
 $(cat "${TMPDIR}/tok.body")"

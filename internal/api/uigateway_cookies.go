@@ -139,8 +139,11 @@ func (w uiInterimWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter 
 // app's access log is still a ticket in a log). Every other cookie is the
 // operator's policy (UICookiePolicy; the default forwards it).
 func uiStripInbound(out *http.Request, policy UICookiePolicy) {
-	out.Header.Del("Authorization")
-	out.Header.Del("Proxy-Authorization")
+	for k := range out.Header {
+		if n := uiHeaderName(k); n == "Authorization" || n == "Proxy-Authorization" {
+			delete(out.Header, k)
+		}
+	}
 	uiStripIngressHeaders(out.Header)
 	// Filtered off the RAW header, never rebuilt from out.Cookies(): net/http's
 	// parser silently DROPS any cookie whose value is not RFC-6265-valid (a
@@ -185,18 +188,20 @@ var (
 		"X-Goog-Iap-Jwt-Assertion"}
 )
 
+// uiHeaderName is a header name as an app server that treats '_' and '-' alike reads it, so a strip keyed on it
+// also removes a client's X_Forwarded_For or X_Wardyn_Caller.
+func uiHeaderName(k string) string { return http.CanonicalHeaderKey(strings.ReplaceAll(k, "_", "-")) }
+
 // uiStripIngressHeaders removes the caller's address and the front proxy's sign-in headers from a
 // request bound for sandbox-authored code: they are the operator's, and an inbound app learns its
-// caller from uiCallerHeaders, which runs after this. A front proxy that names the caller under a
+// caller from uiCallerHeaders, which runs after this. A name is matched with '_' read as '-', so
+// X_Forwarded_For goes the same as X-Forwarded-For. A front proxy that names the caller under a
 // header not listed here passes it on to the app.
 func uiStripIngressHeaders(h http.Header) {
 	for k := range h {
-		ck := http.CanonicalHeaderKey(k)
-		if slices.ContainsFunc(uiIngressHeaderPrefixes, func(p string) bool { return strings.HasPrefix(ck, p) }) {
+		n := uiHeaderName(k)
+		if slices.ContainsFunc(uiIngressHeaderPrefixes, func(p string) bool { return strings.HasPrefix(n, p) }) || slices.Contains(uiIngressHeaders, n) {
 			delete(h, k)
 		}
-	}
-	for _, name := range uiIngressHeaders {
-		h.Del(name)
 	}
 }

@@ -159,6 +159,42 @@ func TestUIGateway_RelaySendsTheAppItsPrefix(t *testing.T) {
 	}
 }
 
+// TestUIGateway_RelayDropsUnderscoreSpellings: X_Forwarded_Prefix and X_Wardyn_Caller, the names an app server
+// that reads '_' as '-' takes for the gateway's own, never reach the app, in path mode, host mode and plain; the
+// app gets exactly the gateway's prefix. REVERT PROOF: with uiHeaderName replaced by http.CanonicalHeaderKey,
+// both underscore headers reach the app.
+func TestUIGateway_RelayDropsUnderscoreSpellings(t *testing.T) {
+	modes := append([]uiGatewayMode{{name: "plain"}}, uiGatewayModes...)
+	for _, mode := range modes {
+		t.Run(mode.name, func(t *testing.T) {
+			seen := make(chan http.Header, 1)
+			h := newUIHarness(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				seen <- r.Header.Clone()
+				_, _ = io.WriteString(w, "ok")
+			}))
+			h.relayInWith(mode, "", func(r *http.Request) {
+				r.Header["X_Forwarded_Prefix"] = []string{"/evil3"}
+				r.Header["X_Wardyn_Caller"] = []string{"spoof"}
+			})
+			got := <-seen
+			want := mode.basePath + uiRelayPrefix(h.run.ID, "code")
+			if mode.originTemplate != "" {
+				want = uiRelayPrefix(h.run.ID, "code")
+			}
+			if v := got.Values("X-Forwarded-Prefix"); !slices.Equal(v, []string{want}) {
+				t.Fatalf("X-Forwarded-Prefix at the app = %q, want exactly %q", v, want)
+			}
+			for k, vs := range got {
+				for _, v := range vs {
+					if strings.Contains(v, "evil3") || strings.Contains(v, "spoof") {
+						t.Fatalf("a client value reached the app under %q: %q", k, v)
+					}
+				}
+			}
+		})
+	}
+}
+
 // TestUIGateway_OutboundSetCookieRules: the app's Set-Cookie headers, several
 // per response, each decided on its own. A Domain attribute in any case,
 // spacing or value is dropped (an app confined to its own origin never needs

@@ -667,7 +667,7 @@ no UI launcher in this image: /usr/local/bin/wardyn-ui-vscode not found
 - A root-absolute URL (`/static/app.js`, `/socket.io/`) leaves the prefix. That request reaches no app, and the session cookie, scoped to the prefix, is not sent. The page loads blank or unstyled.
 - Host mode does not change this: a run's own origin still serves its apps under `/r/<run-id>/<app>/`.
 - Every relayed request carries `X-Forwarded-Prefix`: the path the browser used up to the app's root, such as `/r/<run-id>/web`. In path mode it starts with `WARDYN_BASE_PATH` when that is set.
-  - The gateway sets it. A value the browser or a front proxy sends is removed first.
+  - The gateway sets it. A value the browser or a front proxy sends is removed first, including one written with underscores for hyphens (`X_Forwarded_Prefix`).
 - A root-absolute app needs a prefix-aware base path. Either have the app read `X-Forwarded-Prefix` (many web frameworks do when told to trust their proxy), or start it with its base path set to `/r/$WARDYN_RUN_ID/<app>`.
   - That start-time form does not know `WARDYN_BASE_PATH`, so in path mode under a base path put that in front too.
 - `Host` stays `localhost:<port>`, so build root-relative URLs from the prefix, not absolute URLs from the host.
@@ -819,6 +819,7 @@ no UI launcher in this image: /usr/local/bin/wardyn-ui-vscode not found
     of its own under that site.
   - Every `X-Forwarded-*` header, `Forwarded`, `X-Real-IP` and the caller-address and
     sign-in headers common ingresses add are removed (`uiStripIngressHeaders`): the sandbox has no business learning the operator's IP.
+    - A name is matched with `_` read as `-`, so an underscore spelling such as `X_Forwarded_For` is removed too.
     - None is re-added except `X-Forwarded-Prefix`, which the relay sets to the app's own prefix ([Apps that write root-absolute URLs](#apps-that-write-root-absolute-urls)).
   - A front proxy that names the caller under any other header passes it to the app,
     so do not send such a header to the relay.
