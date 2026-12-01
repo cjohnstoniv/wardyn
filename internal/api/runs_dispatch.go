@@ -541,7 +541,6 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 			// policy has review paths, the one thing it changes: an older
 			// proxy refuses the key, and must not refuse every task run.
 			Unattended:         runUnattended(p, policy),
-			ScrubResponses:     s.cfg.ScrubProxyResponses,
 			CanonicalPushRepos: s.cfg.CanonicalPushRepos,
 			PushHoldRemovals:   pushHoldRemovalsFor(s.cfg.PushHoldRemovals, policy, p.PushRuleSets),
 			PushRuleSets:       p.PushRuleSets,
@@ -586,6 +585,8 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 			"wardyn.agent": run.Agent,
 		},
 	}
+	// After the config is whole: an older runner refuses the scrub key, and must not refuse a run with nothing to scrub.
+	spec.ProxyConfig.ScrubResponses = scrubResponsesFor(s.cfg.ScrubProxyResponses, spec.ProxyConfig, grantRows)
 
 	// Authorization envelope — the append-only answer to "what was this agent
 	// actually allowed to do?". The run row cannot answer it: agent_runs.policy_id

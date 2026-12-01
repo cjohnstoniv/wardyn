@@ -113,7 +113,7 @@ func (h *mcpRelayInbound) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	emit(egress.Allow, ruleSourceRelayMCP, "")
-	sw, done := h.scrubbed(w)
+	sw, done := h.scrubbed(w, resp)
 	defer done()
 	flushRelay(sw, resp)
 }
@@ -121,12 +121,12 @@ func (h *mcpRelayInbound) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // scrubbed wraps w with a masking writer over the sandbox's own secrets: the
 // relay scrub list and every credential this proxy registered, each also as
 // it appears inside a JSON string, since an MCP answer is JSON. Always on.
-func (h *mcpRelayInbound) scrubbed(w http.ResponseWriter) (http.ResponseWriter, func()) {
+func (h *mcpRelayInbound) scrubbed(w http.ResponseWriter, resp *http.Response) (http.ResponseWriter, func()) {
 	secrets := append(append([][]byte(nil), h.corpus...), procRegistry.Masker(h.p.maskKey).Secrets()...)
 	m := secretmask.NewMasker(secretmask.JSONEscapedVariants(secrets))
 	if len(m.Secrets()) == 0 {
 		return w, func() {}
 	}
-	s := &scrubbedWriter{ResponseWriter: w, m: m, mw: secretmask.NewMaskingWriter(w, m)}
+	s := &scrubbedWriter{ResponseWriter: w, m: m, mw: secretmask.NewMaskingWriter(w, m), head: answersHead(resp)}
 	return s, func() { _ = s.mw.Close() }
 }

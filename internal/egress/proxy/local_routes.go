@@ -711,7 +711,7 @@ func approvalIDAlways(_ int, body []byte) *uuid.UUID { return extractApprovalID(
 // not when a buffer fills. The streaming sibling of passThrough, which writes
 // an already-captured body.
 func (p *Proxy) relay(w http.ResponseWriter, resp *http.Response) {
-	w, done := p.scrubbed(w)
+	w, done := p.scrubbed(w, resp)
 	defer done()
 	flushRelay(w, resp)
 }

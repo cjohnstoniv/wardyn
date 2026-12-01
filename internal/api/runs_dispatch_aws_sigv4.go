@@ -24,10 +24,27 @@ import (
 // redeem it. A lane with a host the proxy cannot re-sign (a wildcard, a private endpoint, a
 // test endpoint) stays on the path it had.
 
-// ResolveAWSSigV4AtProxy reads WARDYN_AWS_SIGV4_AT_PROXY: off, false or 0 turns re-signing off,
-// and anything else, unset included, leaves it on.
+// ResolveAWSSigV4AtProxy reads WARDYN_AWS_SIGV4_AT_PROXY as the bool switches read theirs: off, false, 0 or no
+// turns re-signing off, on, true, 1 or yes turns it on (trimmed, any case), and anything else, unset included,
+// takes the default, on. Boot warns of a value it does not know (AWSSigV4AtProxyKnown).
 func ResolveAWSSigV4AtProxy(raw string) bool {
-	return resolveAWSSSOProxyInject(raw, AWSSigV4AtProxyFlagDefault == "on")
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "off", "false", "0", "no":
+		return false
+	case "on", "true", "1", "yes":
+		return true
+	}
+	return AWSSigV4AtProxyFlagDefault == "on"
+}
+
+// AWSSigV4AtProxyKnown is whether ResolveAWSSigV4AtProxy reads raw as written rather than taking the default
+// for a value it does not know. Empty is known: it is the default.
+func AWSSigV4AtProxyKnown(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "off", "false", "0", "no", "on", "true", "1", "yes":
+		return true
+	}
+	return false
 }
 
 // AWSSigV4AtProxyFlagDefault is the default the boot flag advertises, and what an unrecognised value takes.

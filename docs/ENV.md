@@ -318,7 +318,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 | `WARDYN_GIT_PAT_BROKER` | string | `on` | Never-resident `git_pat` lane: `on` (default since 0.7) mints a non-GitHub forge's PAT proxy-side, so the credential never enters the sandbox; only the literal `off` disables it (flag `-git-pat-broker`). [Details](#wardyn_git_pat_broker) |
 | `WARDYN_GIT_PAT_BROKER_OFF_REFUSED` | bool | `true` | 0.10.0: while `WARDYN_GIT_PAT_BROKER` is `off`, refuse a PAT in the sandbox on operators' runs too; a member's run is refused it either way (flag `-git-pat-broker-off-refused`). [Details](#wardyn_git_pat_broker) |
 | `WARDYN_MULTI_AGENT_TASKS` | bool | `false` | 0.10.0: a background agent task may run several agents in one sandbox, each on its own `tools[].task`. Off, such a request is `422` `multi_agent_tasks_off`. Needs a 0.10.0 harnesses image ([sdk.md](sdk.md#several-agents-in-one-background-run); flag `-multi-agent-tasks`) |
-| `WARDYN_PROXY_RESPONSE_SCRUB` | bool | `true` | 0.10.0 switch: each run's proxy replaces a credential it added with `<secret-hidden>` when a response echoes it, in headers and body on intercepted and brokered routes (flag `-proxy-response-scrub`). On a stream, an event's last bytes can arrive with the next |
+| `WARDYN_PROXY_RESPONSE_SCRUB` | bool | `true` | 0.10.0 switch: a run's proxy, not an MCP server sandbox's, replaces a credential it added with `<secret-hidden>` when a response echoes it; a body then arrives chunked, without Content-Length (flag `-proxy-response-scrub`). [Limits](CREDENTIALS.md#residuals) |
 | `WARDYN_PUSH_HOLD_REMOVALS` | bool | `true` | A GitHub or Azure DevOps push that removes a `require_review_paths` file from a branch it updates is held like one that changes it, or refused on an unattended run unless `hold_unattended` is `hold` (flag `-push-hold-removals`). `false` stops it; see POLICIES.md |
 | `WARDYN_PUSH_HOLD_CANONICAL_REPOS` | bool | `false` | 0.10.0 switch: a held `git_pat` push to github.com names its repository lowercased and without `.git`, so one admin decision covers every spelling (flag `-push-hold-canonical-repos`). Other forges keep the spelling git sent |
 | `WARDYN_ENV_SECRET_PLACEHOLDERS` | bool | `true` | 0.10.0 switch: an `env_secret` grant whose scope names a `host` gets a placeholder in its variable, which the run's proxy fills in the `Authorization` header to that host. [POLICIES.md](POLICIES.md#env_secret) has the limits (flag `-env-secret-placeholders`) |
@@ -2043,14 +2043,14 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 
 ### `WARDYN_AWS_SIGV4_AT_PROXY`
 
-- On by default since 0.11.0 (flag `-aws-sigv4-at-proxy`; `api.ResolveAWSSigV4AtProxy`). `off`, `false` or `0` turns it off; any other value is on. Off, both AWS sign-in lanes dispatch exactly what they did before it existed.
+- On by default since 0.11.0 (flag `-aws-sigv4-at-proxy`; `api.ResolveAWSSigV4AtProxy`). `off`, `false`, `0` or `no` turns it off; any other value is on, and boot warns of one it does not know. Off, both AWS sign-in lanes dispatch exactly what they did before it existed.
 - `on`: a `bedrock_sso` provider's lane, or an AWS CLI component's, gets a `~/.aws` profile whose `credential_process` prints a placeholder key pair. It has no SSO token cache and no route to the IAM Identity Center hosts.
 - The proxy terminates the lane's AWS hosts on port 443, checks each request and signs it again with role credentials it gets from the portal's `GetRoleCredentials` with the run's captured session. The session and the role's credentials never enter the sandbox of a lane the proxy re-signs.
 - It builds on the proxy-side session (`WARDYN_AWS_SSO_PROXY_INJECT`) and does nothing while `WARDYN_AWS_SSO_ENDPOINT_OVERRIDE` is set.
 - A lane is re-signed only when every one of its hosts is an exact AWS service host the proxy can sign for: `<service>.<region>.amazonaws.com`, a global `<service>.amazonaws.com`, or an S3 bucket host. Bedrock's runtime and control hosts qualify.
 - So does a Bedrock PrivateLink endpoint by the name AWS generates for it, `vpce-<id>[-<suffix>].<service>.<region>.vpce.amazonaws.com`, for `bedrock`, `bedrock-runtime`, `bedrock-agent` and `bedrock-agent-runtime` in a commercial Region (not GovCloud). It is signed for its own host and that Region.
 - Not re-signed, so the whole lane keeps its old path and the role credentials stay in the sandbox. That is a wildcard host, a port other than 443, a dual-stack host, another service's PrivateLink host or your own endpoint service's (`vpce-svc-…`), S3 Control, GovCloud IAM, and hosts outside `amazonaws.com`.
-- While it is on, operator setup (`/setup/status`, `aws_sigv4_fallback:<provider>`) warns when new runs using an AWS sign-in model provider's current settings would keep role credentials in the sandbox, and names the host or setting responsible.
+- While it is on, operator setup (`/setup/status`, `aws_sigv4_fallback:<provider>`) warns when new runs using a `bedrock_sso` model provider's current settings would keep role credentials in the sandbox, and names the host or setting responsible. An AWS CLI component's lane gets no warning.
 - Each run records what dispatch chose: `aws_signing` on `run.bedrock.configure` and `run.aws_cli.configure`, with the reason and host when it is `sandbox` ([AUDIT-ACTIONS.md](AUDIT-ACTIONS.md)).
 - On a re-signed host, the proxy refuses (`403`, reason in `X-Wardyn-Reason`, decision row `brokered:aws-sigv4:refused`) and never forwards:
   - a request not signed with the placeholder key, or not signed at all (`aws_sigv4_not_placeholder`), and a presigned URL (`aws_sigv4_presigned`);
@@ -2067,7 +2067,7 @@ grep -rhoE '"WARDYN_[A-Z0-9_]+"' --include='*.go' --exclude='*_test.go' . \
 - The role credentials live as long as the permission set's session duration, and the proxy renews them five minutes before they expire.
 - On a runner registered to the organisation, a person's own included, that runner's proxy re-signs the lane with the run owner's own AWS sign-in (`credential_source: per_user`, the only kind a model provider has).
 - A shared AWS session is refused there (`placement_credential`).
-- A runner whose `wardyn-runnerd` is older than 0.10 cannot re-sign, so its runs are refused, and operator setup names it (`aws_sigv4_refused:<runner>`).
+- A runner whose `wardyn-runnerd` is older than 0.10 cannot re-sign, so a re-signed lane's runs on it are refused. Operator setup names it (`aws_sigv4_refused:<runner>`) only when a `bedrock_sso` provider's lane is re-signed and the runner is claimed, connected to the replica that answers and listed by the runner store.
 - Role credentials the proxy has already redeemed keep signing until whichever comes first:
   - 5 minutes before they expire, at most the permission set's session duration (set it to `PT1H`);
   - about 1h5m after the runner loses its link.

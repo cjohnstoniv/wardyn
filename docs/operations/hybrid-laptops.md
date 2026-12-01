@@ -115,12 +115,12 @@ The switch is only as strong as the mark: review marked runners against your MDM
 ### bedrock_sso on a laptop runner
 
 - A `bedrock_sso` model provider works on your own runner with AWS SSO proxy-inject on (`WARDYN_AWS_SSO_PROXY_INJECT`, the default).
-- The sandbox gets a placeholder `~/.aws`; the proxy injects your own AWS session at the run's `portal.sso` host, relayed to your runner as your own credential.
+- On a lane the proxy does not re-sign, the sandbox gets a placeholder `~/.aws`; the proxy injects your own AWS session at the run's `portal.sso` host, relayed to your runner as your own credential.
 - Only a `credential_source: per_user` session qualifies. A shared AWS session is refused (`placement_credential`).
 - With proxy-inject off the sandbox would hold your real SSO token cache. A local `bedrock_sso` run is then refused at Review, preflight and create (`placement_credential`, naming `SandboxSpec.SecretEnv[WARDYN_AWS_SSO_CONFIG_B64]`), before Launch.
 - With proxy-inject on, `WARDYN_AWS_SSO_CONFIG_B64` is plain container env. `docker inspect` and a k8s pod spec show the SSO start URL, region, account id and role name, but no token or client secret.
-- With `WARDYN_AWS_SIGV4_AT_PROXY` off, the short-lived role credentials the SDK mints from it are still resident in the sandbox, because SigV4 signs in-process.
-- With `WARDYN_AWS_SIGV4_AT_PROXY` on (on by default), the run's proxy on your runner re-signs instead, and the sandbox holds a placeholder key pair ([ENV.md](../ENV.md#wardyn_aws_sigv4_at_proxy)).
+- On that lane the short-lived role credentials the SDK mints from it are still resident in the sandbox, because SigV4 signs in-process. A lane is not re-signed with `WARDYN_AWS_SIGV4_AT_PROXY` off, with `WARDYN_AWS_SSO_ENDPOINT_OVERRIDE` set, or with one AWS host the proxy cannot sign for.
+- With `WARDYN_AWS_SIGV4_AT_PROXY` on (on by default) and every AWS host of the lane one the proxy can sign for, the run's proxy on your runner re-signs instead. The sandbox then holds a placeholder key pair and has no route to the `portal.sso` host ([ENV.md](../ENV.md#wardyn_aws_sigv4_at_proxy)).
 - Role credentials the proxy has already redeemed keep signing until whichever comes first:
   - 5 minutes before they expire, at most the permission set's session duration (set it to `PT1H`);
   - about 1h5m after the runner loses its link.

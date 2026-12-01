@@ -12,7 +12,8 @@ import (
 // scrubbedWriter is a relayed response with every credential this proxy holds
 // replaced, in its header values and its body, by the masking placeholder: a
 // destination that echoes a request header then returns the placeholder, not
-// the value the proxy added. Masking changes lengths, so Content-Length goes.
+// the value the proxy added. Masking changes lengths, so Content-Length goes
+// from an answer with a body; an answer to HEAD, and a 1xx, 204 or 304, keeps it.
 // ponytail: exact bytes only, as output masking; a compressed body passes as is.
 type scrubbedWriter struct {
 	http.ResponseWriter
@@ -20,12 +21,20 @@ type scrubbedWriter struct {
 	mw *secretmask.MaskingWriter
 	// cutHeaders is a gateway identity route's answer: see maskValuesCut.
 	cutHeaders bool
+	// head is an answer to a HEAD request (answersHead): it has no body, so its
+	// Content-Length is the size of the resource and stays.
+	head bool
+}
+
+// answersHead is whether resp answers a HEAD request.
+func answersHead(resp *http.Response) bool {
+	return resp != nil && resp.Request != nil && resp.Request.Method == http.MethodHead
 }
 
 // scrubbed wraps w when Config.ScrubResponses is set; done flushes what the
 // masking writer holds back, and runs when the relay ends. The masking set is
 // read now, after the outbound request registered its credential.
-func (p *Proxy) scrubbed(w http.ResponseWriter) (out http.ResponseWriter, done func()) {
+func (p *Proxy) scrubbed(w http.ResponseWriter, resp *http.Response) (out http.ResponseWriter, done func()) {
 	if !p.scrubResponses {
 		return w, func() {}
 	}
@@ -33,7 +42,7 @@ func (p *Proxy) scrubbed(w http.ResponseWriter) (out http.ResponseWriter, done f
 	if len(m.Secrets()) == 0 {
 		return w, func() {}
 	}
-	s := &scrubbedWriter{ResponseWriter: w, m: m, mw: secretmask.NewMaskingWriter(w, m)}
+	s := &scrubbedWriter{ResponseWriter: w, m: m, mw: secretmask.NewMaskingWriter(w, m), head: answersHead(resp)}
 	return s, func() { _ = s.mw.Close() }
 }
 
@@ -48,7 +57,9 @@ func (s *scrubbedWriter) WriteHeader(code int) {
 			vs[i] = string(s.m.Mask([]byte(v)))
 		}
 	}
-	h.Del("Content-Length")
+	if !s.head && code >= http.StatusOK && code != http.StatusNoContent && code != http.StatusNotModified {
+		h.Del("Content-Length")
+	}
 	s.ResponseWriter.WriteHeader(code)
 }
 

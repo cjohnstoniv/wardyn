@@ -89,12 +89,14 @@ What Wardyn does for a delivered value:
   - On Kubernetes a `file_secret` or component file is deleted after its first read; a tool that needs it twice must copy it ([`internal/runner/k8s/agent_secrets.go#wipeAfterReadScript`](../internal/runner/k8s/agent_secrets.go)).
 - A `file_secret` grant on a runner that cannot deliver a file fails the run ([`internal/api/runs_dispatch_files.go#Server.fileSecretRunnerDelivers`](../internal/api/runs_dispatch_files.go)).
 - On Kubernetes, a delivered file beside a shared drive is refused ([`internal/runner/k8s/managed_files.go#errAgentSecretBesideShare`](../internal/runner/k8s/managed_files.go)).
-- With `WARDYN_ENV_SECRET_PLACEHOLDERS` or `WARDYN_FILE_SECRET_PLACEHOLDERS` on, a grant whose scope names a `host` puts a placeholder in the sandbox instead of the value. Both are on by default since 0.11.0.
+- With `WARDYN_ENV_SECRET_PLACEHOLDERS` or `WARDYN_FILE_SECRET_PLACEHOLDERS` on, a grant whose scope names a `host` puts a placeholder in the sandbox instead of the value, when it meets the limits below. Both are on by default since 0.11.0.
   - One trailing line break is dropped. A value with a line break inside goes in as it is, audited as a `run.secret_placeholder.resolve` failure.
+  - So does a value whose host is not an exact allowlist entry or already carries another credential, or whose injection grant or rule failed. The row's `cause` names which ([AUDIT-ACTIONS.md](AUDIT-ACTIONS.md)).
   - The proxy replaces the placeholder with the value in the `Authorization` header of requests to that host ([`internal/api/runs_dispatch_placeholders.go#Server.authorSecretPlaceholder`](../internal/api/runs_dispatch_placeholders.go)).
-  - A program that uses the value any other way, such as signing locally, fails.
+  - It replaces the placeholder's exact bytes only where they already appear in that header, and adds the value to no request without them. A placeholder in Basic auth's base64, another header, the URL or the body passes unchanged ([`internal/egress/proxy/inject.go#fillPlaceholder`](../internal/egress/proxy/inject.go)).
+  - A program that uses a placeholder grant's value any other way, such as signing locally, fails.
   - With `WARDYN_PROXY_RESPONSE_SCRUB` off, a host that echoes the request header back returns the value to the sandbox. The exception is a model gateway route carrying the identity token, which is always scrubbed ([`internal/egress/proxy/gateway_identity.go#Proxy.relayGatewayRoute`](../internal/egress/proxy/gateway_identity.go)).
-  - `WARDYN_RUNNER_SECRET_PLACEHOLDERS`, also on by default, does the same for a `runner_resident` grant: the runner gets the placeholder, and the organisation's egress fills it ([`internal/api/runs_dispatch_placeholders.go#Server.placeResidentEnvSecrets`](../internal/api/runs_dispatch_placeholders.go)).
+  - `WARDYN_RUNNER_SECRET_PLACEHOLDERS`, a separate switch also on by default, does the same for a `runner_resident` grant, whatever the other two say: the runner gets the placeholder, and the organisation's egress fills it ([`internal/api/runs_dispatch_placeholders.go#Server.placeResidentEnvSecrets`](../internal/api/runs_dispatch_placeholders.go)).
 - It skips a grant it cannot honour, and leaves the variable or file absent; it does not set a blank ([`internal/api/runs_dispatch_files.go#Server.resolveFileSecretGrants`](../internal/api/runs_dispatch_files.go)).
 
 What it does not do:
@@ -190,6 +192,9 @@ One mode places a Git credential inside the sandbox:
   - The value is on the run's masking record, so an echo printed to a masked output is replaced there.
 - What does not bound it by default: masking does not remove the bytes from the response the workload receives.
 - With `WARDYN_PROXY_RESPONSE_SCRUB` on (on by default since 0.11.0), the proxy replaces a value it added with `<secret-hidden>` in the response's headers and body before the workload receives it ([`internal/egress/proxy/scrub.go#Proxy.scrubbed`](../internal/egress/proxy/scrub.go)). It matches exact bytes, as masking does, so a compressed or re-encoded echo still passes. A model gateway route carrying the identity token is scrubbed whatever this setting says.
+  - It covers intercepted and brokered routes on a run's proxy, not an MCP server sandbox's proxy. On a stream, an event's last bytes can arrive with the next.
+  - A scrubbed answer with a body arrives chunked, without `Content-Length`. An answer to `HEAD`, a `204` and a `304` keep it.
+  - Only a run whose proxy may hold a credential carries the setting, which is most runs, since a model credential counts. A runner older than 0.10 refuses such a run ([`internal/api/runs_dispatch_scrub.go#scrubResponsesFor`](../internal/api/runs_dispatch_scrub.go)).
 
 > [!WARNING]
 > **Masking matches exact bytes, and some paths are not masked.** The full statement is [Output masking, and the paths it does not cover](../threatmodel/THREAT-MODEL.md#41-output-masking-and-the-paths-it-does-not-cover).

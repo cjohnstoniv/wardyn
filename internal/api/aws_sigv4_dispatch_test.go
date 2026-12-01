@@ -117,9 +117,15 @@ func TestAWSSigV4Hosts(t *testing.T) {
 }
 
 func TestResolveAWSSigV4AtProxy(t *testing.T) {
-	for raw, want := range map[string]bool{"": true, "off": false, " OFF ": false, "false": false, "0": false, "nonsense": true, "on": true, " ON ": true, "true": true, "1": true} {
+	for raw, want := range map[string]bool{"": true, "off": false, " OFF ": false, "false": false, "0": false, "no": false, " No ": false,
+		"nonsense": true, "on": true, " ON ": true, "true": true, "1": true, "yes": true} {
 		if got := ResolveAWSSigV4AtProxy(raw); got != want {
 			t.Errorf("ResolveAWSSigV4AtProxy(%q) = %v, want %v", raw, got, want)
+		}
+	}
+	for raw, want := range map[string]bool{"": true, " Off ": true, "no": true, "YES": true, "1": true, "nonsense": false, "of": false, "disabled": false} {
+		if got := AWSSigV4AtProxyKnown(raw); got != want {
+			t.Errorf("AWSSigV4AtProxyKnown(%q) = %v, want %v", raw, got, want)
 		}
 	}
 	if AWSSigV4AtProxyFlagDefault != "on" || !ResolveAWSSigV4AtProxy(AWSSigV4AtProxyFlagDefault) {

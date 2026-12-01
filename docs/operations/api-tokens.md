@@ -193,8 +193,11 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/jso
 Off unless the operator sets `WARDYN_CLI_SIGN_IN=true`; it needs SSO. The CLI half: `wardyn login`, `whoami`, `logout`;
 a new login ends the last.
 
-- **Sign-in.** The CLI asks for a sign-in and opens the console. The person checks the computer name, the code and the
-  address on the approve page, which also shows the lifetimes that apply, and presses Approve or Deny. Approving needs
+- **Sign-in.** The CLI asks for a sign-in and opens the console. The person checks the computer name and the address on
+  the approve page, which also shows the lifetimes that apply, types the code the CLI printed, and presses Approve or
+  Deny. With `WARDYN_CLI_SIGN_IN_REQUIRE_CODE=false` the page shows the code to check instead of asking for it. A CLI
+  from 0.10.5 or earlier, or 0.11.0-rc.6 or earlier, prints "Check that the page shows this code": type that code
+  in. Approving needs
   what minting an API token needs: admin mode, the `api_token` feature, a browser session (never a token).
 - **What the CLI keeps.** A session secret and a device key, in the keychain or in a file only its owner can read.
   They DO live on the laptop; the server keeps a hash. Requests use a 1-hour access token the CLI renews with them.
