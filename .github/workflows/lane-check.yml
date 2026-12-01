@@ -479,6 +479,25 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
           df -h /
+      # ubuntu-26.04's Docker 29 uses the containerd image store, where `docker image inspect .Id` is the image's manifest
+      # digest. The script compares that id with the config digest crictl reports on each kind node (images.tsv, the
+      # evidence contract), and the two differ under that store, so it refuses at "loading the images". The classic image
+      # store reports the config digest in both places. This is before the mirror prime, the pulls and the builds, since
+      # switching stores hides images pulled under the other one. daemon.json is merged, not replaced (python3, not jq).
+      - name: Switch dockerd to the classic image store
+        run: |
+          set -euo pipefail
+          conf=/etc/docker/daemon.json
+          sudo test -s "$conf" || echo '{}' | sudo tee "$conf" >/dev/null
+          sudo python3 -I -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d.setdefault("features",{})["containerd-snapshotter"]=False; json.dump(d,open(p,"w"),indent=2)' "$conf"
+          sudo cat "$conf"
+          sudo systemctl restart docker
+          status="$(docker info -f '{{.DriverStatus}}')"
+          echo "DriverStatus: ${status}"
+          if grep -q 'io.containerd.snapshotter' <<<"${status}"; then
+            echo "::error title=sandbox-qual::dockerd still uses the containerd image store" >&2
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Serve Docker Hub base-image pins from the GHCR copy (docs/REPO-CI.md)
         uses: ./.github/actions/base-image-mirror
@@ -522,6 +541,7 @@ jobs:
           docker pull -q "${node}"
       - name: Show the runner's memory and load
         run: |
+          docker info -f 'image store driver status: {{.DriverStatus}}'
           free -m
           nproc
           cat /proc/loadavg
