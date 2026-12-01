@@ -529,15 +529,6 @@ func TestUsageMeter_DefaultConfigLoadsOnThePreviousProxy(t *testing.T) {
 	if err := decodePrevious(off); err == nil || !strings.Contains(err.Error(), "disable_model_usage") {
 		t.Fatalf("the previous proxy must refuse the opt-out key, got %v", err)
 	}
-	for _, name := range []string{"v0.9.3.txt"} {
-		b, err := os.ReadFile(configKeysDir + name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if slicesContainsLine(string(b), "disable_model_usage") {
-			t.Errorf("%s lists disable_model_usage, but that release predates it", name)
-		}
-	}
 }
 
 // oldRunnerRowHashOK decodes a spool row with the record shape of the runner release before usage rows

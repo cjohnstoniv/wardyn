@@ -25,12 +25,13 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// previousProxyTag is the last release. Operators pin the proxy image apart
-// from wardynd (WARDYN_PROXY_IMAGE, k8s.proxyImage), so the config this tree
-// writes meets that release's proxy, whose strict decoder refuses any key it
-// does not know. Its key set was generated at the tag by
-// internal/egress/proxy's configKeyPaths; bump both at each release.
-const previousProxyTag = "v0.9.3"
+// previousProxyTag is the last final release a pinned proxy may still run.
+// Operators pin the proxy image apart from wardynd (WARDYN_PROXY_IMAGE,
+// k8s.proxyImage), so the config this tree writes meets that release's proxy,
+// whose strict decoder refuses any key it does not know. Its key set was
+// generated at the tag by internal/egress/proxy's configKeyPaths; bump both at
+// each release.
+const previousProxyTag = "v0.10.6"
 
 // refusedByPreviousProxy returns the first key in a proxy config that the
 // previous release's decoder refuses, or "" if that proxy loads it. It walks
@@ -89,8 +90,9 @@ func refusedByPreviousProxy(t *testing.T, raw []byte) string {
 // the previous proxy lacks is refused there naming the key (want), the
 // fail-closed half: dispatch hands the policy to the proxy whole, so an older
 // proxy stops the run instead of enforcing it without, say, its push rules.
-// Every key below reached v0.9.3 except the port rule and the VM flag, which
-// load only while absent; add a case beside each key a release adds.
+// Every key below reached v0.10.6 except the candidate allowlist, the path
+// prefixes and the model list, which load only while absent; add a case beside
+// each key a release adds.
 func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 	base := runner.ProxyConfig{RunToken: "tok", ControlPlaneURL: "https://wardynd:8443", ControlPlaneCAPEM: "ca"}
 	pushRules := base
@@ -149,16 +151,16 @@ func TestPreviousProxyRefusesWhatItCannotHonour(t *testing.T) {
 		{"azure devops capabilities chosen by the policy", adoCaps, ""},
 		{"github capabilities chosen by the policy", ghCaps, ""},
 		{"aws sigv4 re-signing off", sigv4Off, ""},
-		{"aws sigv4 re-signing on", sigv4On, "aws_sigv4"},
-		// Only a run whose policy chooses inner walls carries the key, and the previous proxy refuses it.
-		{"harness inner walls chosen by the policy", innerWalls, "policy.harness_inner_walls"},
+		{"aws sigv4 re-signing on", sigv4On, ""},
+		// Only a run whose policy chooses inner walls carries the key, which the previous proxy knows.
+		{"harness inner walls chosen by the policy", innerWalls, ""},
 		// Likewise desktop rules: only a policy that sets one carries the key.
-		{"desktop rules chosen by the policy", desktop, "policy.desktop"},
+		{"desktop rules chosen by the policy", desktop, ""},
 		// wardynd sends the port rule's "off" as no key (cmd/wardynd egressPortRule).
 		{"port rule off, sent as no key", base, ""},
-		{"port rule on", portRuleOn, "port_rule"},
-		{"port rule dry run", portRuleDryRun, "port_rule"},
-		{"a desktop VM run", vmRun, "vm"},
+		{"port rule on", portRuleOn, ""},
+		{"port rule dry run", portRuleDryRun, ""},
+		{"a desktop VM run", vmRun, ""},
 		{"a unit's candidate allowlist", candidateOn, "egress_candidate"},
 		{"a credential rule with no path prefixes", ruleOnly, ""},
 		{"a credential rule narrowed to path prefixes", prefixed, "injection.path_prefixes"},
