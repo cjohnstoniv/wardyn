@@ -18,7 +18,7 @@ permissions:
 
 # The qualification has its own group, so a go and Postgres dispatch and a qualification dispatch on one lane never cancel each other.
 concurrency:
-  group: lane-check-${{ github.ref }}${{ inputs.sandbox_qual && '-sandbox-qual' || '' }}
+  group: lane-check-${{ inputs.sandbox_qual && 'sandbox-qual-' || '' }}${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -460,8 +460,8 @@ jobs:
   # the lane checks above: only `-f sandbox_qual=true` runs it. Its exit codes: 0 PASS, 3 KATA-UNAVAILABLE (the Kata VM
   # does not boot here; the CC2 pass is kept), anything else is a failure. The run step records the code and the last step
   # turns it into the job's result (scripts/lib/kind-qual-result.sh: only exit 0 with RESULT PASS and exit 3 with RESULT
-  # KATA-UNAVAILABLE, both read from the evidence bundle, are a success), so the evidence uploads whatever happened. A job
-  # that is cancelled or timed out is not a success: the run step then records no exit code and the last step fails.
+  # KATA-UNAVAILABLE, both read from the evidence bundle, are a success). The upload and the script's EXIT trap are best
+  # effort: a cancel can kill the process tree first. A job that is cancelled or timed out is never a success.
   sandbox-qual:
     name: sandbox-qual
     if: startsWith(github.ref, 'refs/heads/lane/') && inputs.sandbox_qual
@@ -470,8 +470,9 @@ jobs:
     runs-on: ubuntu-26.04
     # About 20 minutes of setup (images, kind, the controller, runsc, Kata), then two passes. Each pass is the suite
     # (CONFORMANCE_K8S_TIMEOUT=108m in ci.yml) and the move step (48m), 156 minutes at the worst; two of them and the
-    # setup are 332 minutes, under a hosted job's 360. The bound only bites on a hang. The qualification step has its own
-    # bound, 330 minutes, so the evidence upload and the verdict keep 20 minutes of the job's 350.
+    # setup are about 332 minutes, under a hosted job's 360; setup and the CC3 Kata test have no bound of their own. Two
+    # clocks apply: the qualification step's 330 minutes and the job's 350, which also counts the setup steps, so the
+    # time left for the upload and the verdict may be short or none.
     timeout-minutes: 350
     steps:
       - name: Free disk for the images and the kind nodes
@@ -528,7 +529,8 @@ jobs:
       # memory") and a watchdog that aborts the run below 6 GB, both sized for the shared box it normally runs on. This runner has 16 GB in all,
       # so a fresh one shows about 14 GB available (not measured here): the start floor drops to 11 GB, which still
       # refuses (exit 75, nothing made) a runner that is already short, and the abort floor to 2 GB, so the watchdog
-      # ends the run cleanly with ABORTED-MEMORY and its evidence before the kernel's OOM killer ends the job.
+      # tries to end the run with ABORTED-MEMORY and its evidence first; it samples periodically, so the kernel's OOM
+      # killer can still act before it.
       - name: Run the agent-sandbox qualification
         id: qual
         timeout-minutes: 330
