@@ -52,6 +52,42 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 			on:  upgradeEstate{ClaimedPersonal: 1},
 			off: upgradeEstate{ClaimedPersonal: 1, RecordingStoreOn: true},
 		},
+		"k8s_run_service": {
+			on:  upgradeEstate{K8sRunService: true},
+			off: upgradeEstate{},
+		},
+		"push_hold_removals": {
+			on:  upgradeEstate{PushHoldRemovals: true},
+			off: upgradeEstate{},
+		},
+		"identity_narrowing_enforced": {
+			on:  upgradeEstate{IdentityNarrowingEnforced: true},
+			off: upgradeEstate{},
+		},
+		"cli_sign_in_require_code": {
+			on:  upgradeEstate{CLISignIn: true, CLISignInRequireCode: true},
+			off: upgradeEstate{CLISignIn: true},
+		},
+		"secret_placeholders": {
+			on:  upgradeEstate{FileSecretPlaceholders: true},
+			off: upgradeEstate{},
+		},
+		"runner_secret_placeholders": {
+			on:  upgradeEstate{RunnerSecretPlaceholders: true, ClaimedPersonal: 1},
+			off: upgradeEstate{ClaimedPersonal: 1},
+		},
+		"proxy_response_scrub": {
+			on:  upgradeEstate{ScrubProxyResponses: true},
+			off: upgradeEstate{},
+		},
+		"git_pat_broker_off_refused": {
+			on:  upgradeEstate{GitPATBrokerOff: true, RefuseGitPATBrokerOff: true},
+			off: upgradeEstate{GitPATBrokerOff: true},
+		},
+		"aws_sigv4_at_proxy": {
+			on:  upgradeEstate{AWSSigV4AtProxy: true, AWSSSOProxyInject: true, AWSCLIComponent: true},
+			off: upgradeEstate{AWSSSOProxyInject: true, AWSCLIComponent: true},
+		},
 	}
 	for _, d := range defaultChanges {
 		f, ok := fixtures[d.Name]
@@ -184,6 +220,8 @@ func upgradeRows(t *testing.T, f *upgradeFake) map[string]SetupCheck {
 // The defaults row lists what applies here since the release this deployment ran before, and goes away
 // when the operator sets the old behaviour back or the record says there is nothing to compare with.
 func TestDefaultsChangedRow_FollowsTheConfiguration(t *testing.T) {
+	// enforce, the default since 0.11.0-rc.8, would add its own entry to every count below.
+	t.Setenv(envIdentityNarrowing, identityNarrowingAudit)
 	f := &upgradeFake{
 		runners:    []types.Runner{{State: types.RunnerClaimed}, {State: types.RunnerRevoked}},
 		restricted: map[string]map[string]bool{},
@@ -275,6 +313,8 @@ func (f upgradeStatusFake) GetCredentialDeliveryPolicy(context.Context) (types.C
 // Both rows reach an operator's GET /setup/status, which `wardyn setup status` and the console's setup
 // review print, and leave it when the configuration no longer calls for them.
 func TestSetupStatus_ShowsTheUpgradeRows(t *testing.T) {
+	// Under enforce, the default, its entry applies with no claimed runner and the row would stay.
+	t.Setenv(envIdentityNarrowing, identityNarrowingAudit)
 	f := &upgradeFake{
 		runners:    []types.Runner{{State: types.RunnerClaimed}},
 		restricted: map[string]map[string]bool{capFeature: {featureSelfHostRunner: true}},

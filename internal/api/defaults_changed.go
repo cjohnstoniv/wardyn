@@ -7,10 +7,12 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/cjohnstoniv/wardyn/internal/cliutil"
 	"github.com/cjohnstoniv/wardyn/internal/store"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 	"github.com/cjohnstoniv/wardyn/internal/version"
@@ -41,6 +43,19 @@ type upgradeEstate struct {
 	// deny for everyone names custom_component or `*`, and `feature` is not enforced unless an allow
 	// for everyone covers it.
 	CustomComponentOpen bool
+	// K8sRunService: the server's own Kubernetes executor gives each run a Service (WARDYN_K8S_RUN_SERVICE).
+	K8sRunService bool
+	// IdentityNarrowingEnforced: WARDYN_IDENTITY_NARROWING is enforce.
+	IdentityNarrowingEnforced bool
+	// CLISignIn: CLI sign-in is served (cliStore); CLISignInRequireCode is WARDYN_CLI_SIGN_IN_REQUIRE_CODE.
+	CLISignIn, CLISignInRequireCode                                         bool
+	PushHoldRemovals, ScrubProxyResponses                                   bool
+	EnvSecretPlaceholders, FileSecretPlaceholders, RunnerSecretPlaceholders bool
+	GitPATBrokerOff, RefuseGitPATBrokerOff                                  bool
+	AWSSigV4AtProxy, AWSSSOEndpointOverride                                 bool
+	// AWSCLIComponent: an organisation component row runs the AWS CLI (cli.kind aws). It is read only
+	// while the proxy would re-sign AWS requests, the one entry that asks.
+	AWSCLIComponent bool
 }
 
 // defaultChange is one registry entry.
@@ -120,6 +135,84 @@ var defaultChanges = []defaultChange{
 		Old: "Turn the organisation's recording store on (WARDYN_RECORDING_STORE pg or fs); the runner's own --recording-store stays its ceiling.",
 		Applies: func(e upgradeEstate) bool {
 			return e.ClaimedPersonal > 0 && !e.RecordingStoreOn
+		},
+	},
+	{
+		Release: "0.11.0-rc.4", Name: "k8s_run_service",
+		Changed: "Each run on the server's Kubernetes cluster gets its own Service: its agent reaches its proxy through a ClusterIP Service and EndpointSlice, " +
+			"the chart renders two admission policies that need Kubernetes 1.30 or later, and each run takes one Service address and counts against a services quota.",
+		Old: "Set k8s.runService.enabled=false (WARDYN_K8S_RUN_SERVICE=off).",
+		Applies: func(e upgradeEstate) bool {
+			return e.K8sRunService
+		},
+	},
+	{
+		Release: "0.11.0-rc.7", Name: "push_hold_removals",
+		Changed: "A push that removes a file matching require_review_paths is held, or refused on an unattended run; runs with review paths need runners at 0.10.4 or later.",
+		Old:     "Set WARDYN_PUSH_HOLD_REMOVALS=false.",
+		Applies: func(e upgradeEstate) bool {
+			return e.PushHoldRemovals
+		},
+	},
+	{
+		Release: "0.11.0-rc.8", Name: "identity_narrowing_enforced",
+		Changed: "Identity narrowing is enforced: a unit or group decider needs the host's egress_host grant to approve an egress host request, " +
+			"and restrictions on every user type a sign-in matches apply.",
+		Old: "Set WARDYN_IDENTITY_NARROWING=audit to record only; start with audit to read what enforce changes first.",
+		Applies: func(e upgradeEstate) bool {
+			return e.IdentityNarrowingEnforced
+		},
+	},
+	{
+		Release: "0.11.0-rc.10", Name: "cli_sign_in_require_code",
+		Changed: "A CLI sign-in needs its code typed: the approve page no longer shows the code wardyn login prints, so the person types it there.",
+		Old:     "Set WARDYN_CLI_SIGN_IN_REQUIRE_CODE=false.",
+		Applies: func(e upgradeEstate) bool {
+			return e.CLISignIn && e.CLISignInRequireCode
+		},
+	},
+	{
+		Release: "0.11.0-rc.10", Name: "secret_placeholders",
+		Changed: "An env_secret or file_secret grant whose scope names a host reaches the sandbox as a placeholder, which the proxy fills only in the " +
+			"Authorization header of a request to that host.",
+		Old: "Set WARDYN_ENV_SECRET_PLACEHOLDERS=false or WARDYN_FILE_SECRET_PLACEHOLDERS=false.",
+		Applies: func(e upgradeEstate) bool {
+			return e.EnvSecretPlaceholders || e.FileSecretPlaceholders
+		},
+	},
+	{
+		Release: "0.11.0-rc.10", Name: "runner_secret_placeholders",
+		Changed: "A runner_resident env_secret or file_secret grant whose scope names a host reaches a person's own runner as a placeholder, " +
+			"and its requests to that host leave from the organisation's network.",
+		Old: "Set WARDYN_RUNNER_SECRET_PLACEHOLDERS=false.",
+		Applies: func(e upgradeEstate) bool {
+			return e.RunnerSecretPlaceholders && e.ClaimedPersonal > 0
+		},
+	},
+	{
+		Release: "0.11.0-rc.10", Name: "proxy_response_scrub",
+		Changed: "The run's proxy hides a credential an upstream response echoes, as <secret-hidden>; a runner older than 0.10 is refused most new runs until it is upgraded.",
+		Old:     "Set WARDYN_PROXY_RESPONSE_SCRUB=false, for new dispatches.",
+		Applies: func(e upgradeEstate) bool {
+			return e.ScrubProxyResponses
+		},
+	},
+	{
+		Release: "0.11.0-rc.10", Name: "git_pat_broker_off_refused",
+		Changed: "While WARDYN_GIT_PAT_BROKER is off, an operator's run whose git_pat would sit in the sandbox is refused, as a member's run already was.",
+		Old:     "Set WARDYN_GIT_PAT_BROKER_OFF_REFUSED=false.",
+		Applies: func(e upgradeEstate) bool {
+			return e.GitPATBrokerOff && e.RefuseGitPATBrokerOff
+		},
+	},
+	{
+		Release: "0.11.0-rc.10", Name: "aws_sigv4_at_proxy",
+		Changed: "AWS requests are signed again at the proxy: a bedrock_sso lane or an AWS CLI component's lane gets a placeholder key pair when the proxy " +
+			"can sign for all its AWS hosts, some requests such as presigned URLs are then refused, and such runs are refused on runners older than 0.10.",
+		Old: "Set WARDYN_AWS_SIGV4_AT_PROXY=off.",
+		Applies: func(e upgradeEstate) bool {
+			return e.AWSSigV4AtProxy && e.AWSSSOProxyInject && !e.AWSSSOEndpointOverride &&
+				(hasEnabledProvider(e.Site, types.ModelProviderBedrockSSO) || e.AWSCLIComponent)
 		},
 	},
 }
@@ -261,7 +354,20 @@ func parseRelease(v string) ([4]int, bool) {
 // upgradeEstate reads the configuration the registry and the self_host_runner_grant row ask about.
 // Any read that fails leaves both rows out (false): nothing is guessed.
 func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgradeEstate, bool) {
-	e := upgradeEstate{Site: site, RecordingStoreOn: s.cfg.RecordingStore != nil, RunMaxAge: s.cfg.RunMaxAge, AWSSSOProxyInject: s.cfg.AWSSSOProxyInject}
+	e := upgradeEstate{Site: site, RecordingStoreOn: s.cfg.RecordingStore != nil, RunMaxAge: s.cfg.RunMaxAge, AWSSSOProxyInject: s.cfg.AWSSSOProxyInject,
+		IdentityNarrowingEnforced: identityNarrowingEnforced(),
+		CLISignIn:                 s.cliStore() != nil, CLISignInRequireCode: s.cfg.CLISignIn.RequireCode,
+		PushHoldRemovals: s.cfg.PushHoldRemovals, ScrubProxyResponses: s.cfg.ScrubProxyResponses,
+		EnvSecretPlaceholders: s.cfg.EnvSecretPlaceholders, FileSecretPlaceholders: s.cfg.FileSecretPlaceholders,
+		RunnerSecretPlaceholders: s.cfg.RunnerSecretPlaceholders,
+		GitPATBrokerOff:          s.cfg.DisableGitPATBroker, RefuseGitPATBrokerOff: s.cfg.RefuseGitPATBrokerOff,
+		AWSSigV4AtProxy: s.cfg.AWSSigV4AtProxy, AWSSSOEndpointOverride: s.cfg.AWSSSOEndpointOverride != "",
+	}
+	// The k8s driver reads WARDYN_K8S_RUN_SERVICE when it registers, and boot exits on a value that is
+	// not a boolean; it is read here only where that driver is this server's executor.
+	if slices.Contains(s.configuredExecutors(), "k8s") {
+		e.K8sRunService = cliutil.EnvBool("WARDYN_K8S_RUN_SERVICE", true)
+	}
 	fail := func(what string, err error) (upgradeEstate, bool) {
 		slog.WarnContext(ctx, "wardynd: setup status: "+what, slog.Any("err", err))
 		return upgradeEstate{}, false
@@ -316,6 +422,15 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 		}
 	}
 	e.CustomComponentOpen = !componentDenied && (!enf[capFeature] || componentAllowed)
+	if cs, ok := s.cfg.Store.(store.ComponentStore); ok && e.AWSSigV4AtProxy && e.AWSSSOProxyInject && !e.AWSSSOEndpointOverride {
+		rows, err := cs.ListComponents(ctx, "")
+		if err != nil {
+			return fail("list organisation components", err)
+		}
+		e.AWSCLIComponent = slices.ContainsFunc(rows, func(c types.Component) bool {
+			return c.Definition.CLI != nil && c.Definition.CLI.Kind == types.CLIKindAWS
+		})
+	}
 	return e, true
 }
 
