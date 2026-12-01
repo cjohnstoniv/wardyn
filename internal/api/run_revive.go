@@ -597,6 +597,7 @@ func (s *Server) reviveSourceConfig(ctx context.Context, rv runner.ProxyReviver,
 	if rerr := s.reviveMCPBindings(ctx, run, cfg); rerr != nil {
 		return nil, nil, rerr
 	}
+	s.raiseRevivedScrub(run, cfg, grants) // before the runner check below, which refuses a raised scrub on an old runner
 	return cfg, old, s.reviveProxySettingRunnerRefusal(run, cfg)
 }
 

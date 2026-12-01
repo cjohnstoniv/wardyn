@@ -4,14 +4,18 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runner/remote"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
@@ -87,27 +91,107 @@ func TestScrubResponsesFor(t *testing.T) {
 	}
 }
 
-// A revive turns the scrub on, with the switch on, where the run's runner carries it (a move's destination, an
-// upgraded runner) or the run is on organisation infrastructure; an old runner, or one unknown here, replays the
-// stored bit. With the switch off a revive turns nothing on.
-func TestReviveScrubs(t *testing.T) {
+// A revive whose stored config has the scrub off gets dispatch's rule, then the runner check the revive runs before
+// its claim: a credential in the config, or a grant row the config does not show, turns the scrub on and an old runner
+// refuses the revive for it; a runner whose caps are unknown here gets the scrub; a truly grantless run on an old runner
+// stays without it and starts. A stored scrub is never cleared, and the switch off turns none on.
+func TestRaiseRevivedScrub(t *testing.T) {
 	s, old, capable := scrubServer(t)
 	unknown := uuid.New()
+	grant := []types.CredentialGrant{{ID: uuid.New()}}
+	injected := proxy.Config{Injection: []proxy.InjectionConfig{{GrantID: uuid.New()}}}
 	for _, tc := range []struct {
-		name   string
-		on     bool
-		runner *uuid.UUID
-		want   bool
+		name    string
+		on      bool
+		runner  *uuid.UUID
+		cfg     proxy.Config
+		grants  []types.CredentialGrant
+		want    bool
+		refused bool
 	}{
-		{"organisation infrastructure", true, nil, true},
-		{"a capable runner", true, &capable, true},
-		{"an old runner", true, &old, false},
-		{"a runner unknown here", true, &unknown, false},
-		{"switch off", false, &capable, false},
+		{"old runner, a credential in the config", true, &old, injected, nil, true, true},
+		{"old runner, a grant row only", true, &old, proxy.Config{}, grant, true, true},
+		{"caps unknown here", true, &unknown, proxy.Config{}, nil, true, false},
+		{"old runner, no credential", true, &old, proxy.Config{}, nil, false, false},
+		{"capable runner, no credential", true, &capable, proxy.Config{}, nil, true, false},
+		{"organisation infrastructure", true, nil, proxy.Config{}, nil, true, false},
+		{"switch off, old runner, a credential", false, &old, injected, grant, false, false},
+		{"switch off, a stored scrub", false, &capable, proxy.Config{ScrubResponses: true}, nil, true, false},
 	} {
 		s.cfg.ScrubProxyResponses = tc.on
-		if got := s.reviveScrubs(types.AgentRun{RunnerID: tc.runner}); got != tc.want {
-			t.Errorf("%s: reviveScrubs = %v, want %v", tc.name, got, tc.want)
+		run := types.AgentRun{ID: uuid.New(), RunnerID: tc.runner}
+		cfg := tc.cfg
+		cfg.RunID = run.ID
+		s.raiseRevivedScrub(run, &cfg, tc.grants)
+		if cfg.ScrubResponses != tc.want {
+			t.Errorf("%s: ScrubResponses = %v, want %v", tc.name, cfg.ScrubResponses, tc.want)
+		}
+		rerr := s.reviveProxySettingRunnerRefusal(run, &cfg)
+		switch {
+		case tc.refused && (rerr == nil || rerr.reason != reasonRunnerProxySetting || !strings.Contains(rerr.msg, runnerwire.ProxySettingScrubResponses)):
+			t.Errorf("%s: runner check = %+v, want a %s refusal naming %s", tc.name, rerr, reasonRunnerProxySetting, runnerwire.ProxySettingScrubResponses)
+		case !tc.refused && rerr != nil:
+			t.Errorf("%s: runner check refused: %+v", tc.name, rerr)
+		}
+	}
+}
+
+// Dispatch stores the decision with the run's proxy config: with the switch on, a run on a runner whose caps are not
+// known here keeps the scrub; with it off, none is stored.
+func TestDispatchStoresTheScrub(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		srv, ls, _, run := localDispatchFixture(t, types.PlacementLocal)
+		runnerID := uuid.New()
+		run.RunnerID = &runnerID
+		ls.dispatchTestStore.run, ls.dispatchTestStore.state = run, types.RunPending
+		srv.cfg.Store = siteConfigDispatchStore{localDispatchStore: ls, sc: &types.SiteConfig{}}
+		srv.cfg.ControlPlaneURL = "http://127.0.0.1:9"
+		srv.cfg.ScrubProxyResponses = on
+		ctx := context.Background()
+		srv.dispatchRun(ctx, run, ceilingForDispatch(governanceCeiling{}, adoEntraUngraded(), bedrockCredUngraded()), dispatchParams{
+			RunToken: "run-token", Image: "busybox:latest", Interactive: true,
+			Policy: types.RunPolicySpec{AllowedDomains: []string{"example.com"}, MinConfinementClass: types.CC1},
+		})
+		raw, err := srv.loadRunProxyConfig(ctx, run.ID)
+		if err != nil {
+			t.Fatalf("switch %v: the run's proxy config was not stored: %v (%q)", on, err, ls.dispatchTestStore.FailureHint())
+		}
+		cfg, err := proxy.LoadConfigBytes(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.ScrubResponses != on {
+			t.Errorf("switch %v: stored scrub_responses = %v", on, cfg.ScrubResponses)
+		}
+	}
+}
+
+// A revive of a run stored without the scrub applies dispatch's rule before the replacement: the fixture's run holds
+// credentials on the organisation's infrastructure, so with the switch on its new proxy scrubs.
+func TestReviveRaisesAStoredScrub(t *testing.T) {
+	f := newReviveFixture(t)
+	f.srv.cfg.ScrubProxyResponses = true
+	if code := f.revive(t); code != http.StatusOK {
+		t.Fatalf("revive: code %d, want 200", code)
+	}
+	if !f.newConfig(t).ScrubResponses {
+		t.Error("the revived proxy does not scrub")
+	}
+}
+
+// A revive reads the stored config through localStoredSpec, so every credential field survives the trip a dispatch's
+// config takes into storage and back.
+func TestRevivedConfigKeepsEveryCredentialField(t *testing.T) {
+	ct := reflect.TypeFor[runner.ProxyConfig]()
+	for _, name := range proxyCredentialFields {
+		f, ok := ct.FieldByName(name)
+		if !ok {
+			continue // TestProxyMayHoldCredentialClassifiesEveryField names it
+		}
+		var pc runner.ProxyConfig
+		reflect.ValueOf(&pc).Elem().FieldByIndex(f.Index).Set(setValueOf(t, f.Type))
+		if !proxyMayHoldCredential(localStoredSpec(runner.ProxyConfigOf(uuid.New(), pc, runner.ProxyListenPort)).ProxyConfig) {
+			t.Errorf("runner.ProxyConfig.%s does not survive into a revived config", name)
 		}
 	}
 }

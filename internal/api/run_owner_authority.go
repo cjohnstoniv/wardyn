@@ -609,14 +609,12 @@ func integrationHoldsSecret(in types.Integration, secret string) bool {
 // operator added since is not lifted for a run that never had it. The
 // brokered-LLM 404 detail (LLMUnavailableDetail) keeps its rendered text:
 // recomputing it needs the dispatch-time LLM plan, and it changes only what
-// that 404 says, not what the sandbox may reach. The response scrub only
-// turns on (reviveScrubs); a stored scrub is never cleared.
+// that 404 says, not what the sandbox may reach.
 func (s *Server) refreshDeploymentConfig(ctx context.Context, run types.AgentRun, cfg *proxy.Config) error {
 	sc, err := s.siteConfigForDispatch(ctx)
 	if err != nil {
 		return fmt.Errorf("read site config: %w", err)
 	}
-	cfg.ScrubResponses = cfg.ScrubResponses || s.reviveScrubs(run)
 	if !remotePlacement(run.Placement) {
 		return s.refreshLocalDeploymentConfig(ctx, run, sc, cfg)
 	}

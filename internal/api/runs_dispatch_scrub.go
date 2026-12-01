@@ -6,6 +6,7 @@ package api
 import (
 	"slices"
 
+	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/runnerwire"
 	"github.com/cjohnstoniv/wardyn/internal/types"
@@ -19,7 +20,7 @@ import (
 // agent mints on demand), and so does every credential field (proxyMayHoldCredential). Such a run starts on that
 // runner unscrubbed; one with a credential is refused there, as for any setting a runner lacks. Organisation
 // infrastructure and a runner that advertises the setting always scrub, which covers a runner's own upstream proxy
-// login and an upstream a revive re-resolves.
+// login and an upstream a revive re-resolves. A revive applies the same rule (raiseRevivedScrub).
 func (s *Server) scrubResponsesFor(run types.AgentRun, pc runner.ProxyConfig, grants []types.CredentialGrant) bool {
 	return s.cfg.ScrubProxyResponses && (len(grants) != 0 || proxyMayHoldCredential(pc) || !s.runnerLacksScrub(run))
 }
@@ -35,20 +36,13 @@ func (s *Server) runnerLacksScrub(run types.AgentRun) bool {
 	return ok && !slices.Contains(c.ProxySettings, runnerwire.ProxySettingScrubResponses)
 }
 
-// reviveScrubs is whether a revive, a move's included, turns the scrub on for a run whose stored config has it off:
-// the switch is on now and the run's runner, as this replica knows it, carries the setting, or the run is on the
-// organisation's infrastructure. That covers a move, whose destination runner is 0.11 or later, and a runner upgraded
-// since dispatch. A runner that lacks the setting, or whose caps are unknown here, replays the stored bit, so the
-// revive is never refused for it.
-func (s *Server) reviveScrubs(run types.AgentRun) bool {
-	if !s.cfg.ScrubProxyResponses {
-		return false
-	}
-	if run.RunnerID == nil {
-		return true
-	}
-	c, ok := s.runnerLastCaps(*run.RunnerID)
-	return ok && slices.Contains(c.ProxySettings, runnerwire.ProxySettingScrubResponses)
+// raiseRevivedScrub applies dispatch's rule (scrubResponsesFor) to a revive, a move's included, on today's switch,
+// the run's grant rows, its whole stored config and its runner now. A stored scrub is never cleared, and with the
+// switch off none is turned on. A stored off is also what a run with a credential has when it was dispatched with the
+// switch off, or before 0.11.0, so such a run gets the scrub here, and on a runner older than 0.10 the runner check
+// that follows refuses the revive (reviveProxySettingRunnerRefusal) until the runner is upgraded.
+func (s *Server) raiseRevivedScrub(run types.AgentRun, cfg *proxy.Config, grants []types.CredentialGrant) {
+	cfg.ScrubResponses = cfg.ScrubResponses || s.scrubResponsesFor(run, localStoredSpec(*cfg).ProxyConfig, grants)
 }
 
 // proxyMayHoldCredential is whether pc gives the proxy a credential the organisation knows of, one the scrub
