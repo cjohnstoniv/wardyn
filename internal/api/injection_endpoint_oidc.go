@@ -88,8 +88,8 @@ func providerKeyGrantScope(run types.AgentRun, lane providerKeyLane) map[string]
 		scope["path_prefixes"] = prefixes
 		scope["port"] = providerOriginPort(lane.provider)
 	}
-	// The key arm binds a grant on a row with path_prefixes or extra headers to where it was written to send
-	// the credential (providerKeyScopeHolds); "" on any other row.
+	// The key arm binds every custom_endpoint grant to where it was written to send the credential
+	// (providerKeyScopeHolds); "" for any other kind.
 	snap.ScopeDigest = providerKeyScopeDigest(lane.provider)
 	if lane.provider.OIDC != nil {
 		snap.AddressDigest = providerAddressDigest(lane.provider)

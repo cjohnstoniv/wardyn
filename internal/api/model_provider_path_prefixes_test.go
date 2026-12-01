@@ -190,6 +190,65 @@ func TestPathPrefixes_KeyGrantScopeIsBoundAcrossAKeySave(t *testing.T) {
 		return p
 	}
 	const newKey = "sk-alice-saved-again-key"
+	check := func(t *testing.T, then, now types.ModelProvider, want int, wantPrefix []string, legacy bool) {
+		st := &bearerGuardStore{
+			run:  types.AgentRun{ID: uuid.New(), Agent: "codex-cli", CreatedBy: mpOwner, ModelProviderID: then.ID},
+			site: types.SiteConfig{ModelProviders: providerBlock(then)},
+		}
+		h, sec := bearerGuardHarness(t, st)
+		name := providerSecretName(then.UID, providerKeyPart)
+		if err := sec.For(mpOwner).Put(context.Background(), name, []byte(mpOwnerKey)); err != nil {
+			t.Fatal(err)
+		}
+		policy := types.RunPolicySpec{}
+		plan, _, grants, ok := mpDispatch(t, h, st, &policy, nil)
+		if !ok || len(grants) != 1 {
+			t.Fatalf("dispatch ok=%v grants=%d, want one authored grant", ok, len(grants))
+		}
+		rule, err := injectionRuleFromScope(grants[0].Spec.Scope)
+		if err != nil || !slices.Equal(rule.PathPrefixes, wantPrefix) {
+			t.Fatalf("rule path_prefixes = %v (%v), want %v", rule.PathPrefixes, err, wantPrefix)
+		}
+		if gw := "llm.corp.example:443"; (len(then.PathPrefixes) > 0) != (slices.Contains(plan.bedrockMITMHosts, gw) && plan.mitmCACertPEM != "") {
+			t.Errorf("MITM hosts %v, CA set %v: want %s terminated exactly when the row lists prefixes", plan.bedrockMITMHosts, plan.mitmCACertPEM != "", gw)
+		}
+		h.broker.minted = broker.Minted{Kind: types.GrantAPIKey, JTI: "j1", Injection: &rule}
+		if legacy { // the grant as a release before the stamp stored it: no scope_digest key at all
+			stripScopeDigest(t, &st.grants[len(st.grants)-1])
+		}
+
+		st.site.ModelProviders = providerBlock(now)
+		if err := sec.For(mpOwner).Put(context.Background(), name, []byte(newKey)); err != nil { // the owner saves a key again
+			t.Fatal(err)
+		}
+		rr := do(t, h.srv, http.MethodGet, "/api/v1/internal/injection/"+grants[0].ID.String(), h.mintRunToken(t, st.run.ID), "")
+		if rr.Code != want {
+			t.Fatalf("resolve = %d %s, want %d", rr.Code, rr.Body.String(), want)
+		}
+		if want != http.StatusOK {
+			if !strings.Contains(rr.Body.String(), "provider_changed") || strings.Contains(rr.Body.String(), newKey) {
+				t.Errorf("body %s, want provider_changed and no key", rr.Body.String())
+			}
+			// A run dispatched after the edit is authored for the row as it now stands, and resolves.
+			_, _, fresh, ok := mpDispatch(t, h, st, &policy, nil)
+			if !ok || len(fresh) != 1 {
+				t.Fatalf("redispatch ok=%v grants=%d, want one authored grant", ok, len(fresh))
+			}
+			freshRule, err := injectionRuleFromScope(fresh[0].Spec.Scope)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.broker.minted = broker.Minted{Kind: types.GrantAPIKey, JTI: "j2", Injection: &freshRule}
+			if rr := do(t, h.srv, http.MethodGet, "/api/v1/internal/injection/"+fresh[0].ID.String(), h.mintRunToken(t, st.run.ID), ""); rr.Code != http.StatusOK {
+				t.Errorf("a grant dispatched after the edit = %d %s, want 200", rr.Code, rr.Body.String())
+			}
+			return
+		}
+		var got injectionResponse
+		if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil || got.Value != newKey {
+			t.Errorf("resolved %+v (%v), want the key saved again", got, err)
+		}
+	}
 	for _, tc := range []struct {
 		name       string
 		then, now  types.ModelProvider
@@ -231,8 +290,11 @@ func TestPathPrefixes_KeyGrantScopeIsBoundAcrossAKeySave(t *testing.T) {
 			p.ExtraHeaders = []types.ProviderHeader{{Name: "X-Team", Value: "research"}}
 			return p
 		}(), http.StatusForbidden, []string{"/inference", "/deployments"}},
-		{"a grant from before prefixes, with prefixes now set", row(), row("/deployments"), http.StatusForbidden, nil},
+		{"no prefixes then, prefixes now set", row(), row("/deployments"), http.StatusForbidden, nil},
 		{"no prefixes then or now", row(), row(), http.StatusOK, nil},
+		// A row with neither is stamped too, so the first header and the removal of the last one move it.
+		{"no prefixes, the first header added", row(), withHeader(row(), "platform"), http.StatusForbidden, nil},
+		{"no prefixes, the last header removed", withHeader(row(), "platform"), row(), http.StatusForbidden, nil},
 		// A row without prefixes but with an extra header is bound the same way: the header may route.
 		{"no prefixes, a header edited", withHeader(row(), "platform"), withHeader(row(), "research"), http.StatusForbidden, nil},
 		{"no prefixes, a header, a second harness added", withHeader(row(), "platform"), func() types.ModelProvider {
@@ -246,63 +308,36 @@ func TestPathPrefixes_KeyGrantScopeIsBoundAcrossAKeySave(t *testing.T) {
 			return p
 		}(), http.StatusOK, nil},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			st := &bearerGuardStore{
-				run:  types.AgentRun{ID: uuid.New(), Agent: "codex-cli", CreatedBy: mpOwner, ModelProviderID: tc.then.ID},
-				site: types.SiteConfig{ModelProviders: providerBlock(tc.then)},
-			}
-			h, sec := bearerGuardHarness(t, st)
-			name := providerSecretName(tc.then.UID, providerKeyPart)
-			if err := sec.For(mpOwner).Put(context.Background(), name, []byte(mpOwnerKey)); err != nil {
-				t.Fatal(err)
-			}
-			policy := types.RunPolicySpec{}
-			plan, _, grants, ok := mpDispatch(t, h, st, &policy, nil)
-			if !ok || len(grants) != 1 {
-				t.Fatalf("dispatch ok=%v grants=%d, want one authored grant", ok, len(grants))
-			}
-			rule, err := injectionRuleFromScope(grants[0].Spec.Scope)
-			if err != nil || !slices.Equal(rule.PathPrefixes, tc.wantPrefix) {
-				t.Fatalf("rule path_prefixes = %v (%v), want %v", rule.PathPrefixes, err, tc.wantPrefix)
-			}
-			if gw := "llm.corp.example:443"; (len(tc.then.PathPrefixes) > 0) != (slices.Contains(plan.bedrockMITMHosts, gw) && plan.mitmCACertPEM != "") {
-				t.Errorf("MITM hosts %v, CA set %v: want %s terminated exactly when the row lists prefixes", plan.bedrockMITMHosts, plan.mitmCACertPEM != "", gw)
-			}
-			h.broker.minted = broker.Minted{Kind: types.GrantAPIKey, JTI: "j1", Injection: &rule}
-
-			st.site.ModelProviders = providerBlock(tc.now)
-			if err := sec.For(mpOwner).Put(context.Background(), name, []byte(newKey)); err != nil { // the owner saves a key again
-				t.Fatal(err)
-			}
-			rr := do(t, h.srv, http.MethodGet, "/api/v1/internal/injection/"+grants[0].ID.String(), h.mintRunToken(t, st.run.ID), "")
-			if rr.Code != tc.want {
-				t.Fatalf("resolve = %d %s, want %d", rr.Code, rr.Body.String(), tc.want)
-			}
-			if tc.want != http.StatusOK {
-				if !strings.Contains(rr.Body.String(), "provider_changed") || strings.Contains(rr.Body.String(), newKey) {
-					t.Errorf("body %s, want provider_changed and no key", rr.Body.String())
-				}
-				// A run dispatched after the edit is authored for the row as it now stands, and resolves.
-				_, _, fresh, ok := mpDispatch(t, h, st, &policy, nil)
-				if !ok || len(fresh) != 1 {
-					t.Fatalf("redispatch ok=%v grants=%d, want one authored grant", ok, len(fresh))
-				}
-				freshRule, err := injectionRuleFromScope(fresh[0].Spec.Scope)
-				if err != nil {
-					t.Fatal(err)
-				}
-				h.broker.minted = broker.Minted{Kind: types.GrantAPIKey, JTI: "j2", Injection: &freshRule}
-				if rr := do(t, h.srv, http.MethodGet, "/api/v1/internal/injection/"+fresh[0].ID.String(), h.mintRunToken(t, st.run.ID), ""); rr.Code != http.StatusOK {
-					t.Errorf("a grant dispatched after the edit = %d %s, want 200", rr.Code, rr.Body.String())
-				}
-				return
-			}
-			var got injectionResponse
-			if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil || got.Value != newKey {
-				t.Errorf("resolved %+v (%v), want the key saved again", got, err)
-			}
-		})
+		t.Run(tc.name, func(t *testing.T) { check(t, tc.then, tc.now, tc.want, tc.wantPrefix, false) })
 	}
+	// A grant stored before this release keeps its credential on a row with no prefix, across a header edit
+	// too (the documented exception), and is refused once the row lists a prefix.
+	t.Run("a grant from before this release, a header edited", func(t *testing.T) {
+		check(t, withHeader(row(), "platform"), withHeader(row(), "research"), http.StatusOK, nil, true)
+	})
+	t.Run("a grant from before this release, no change", func(t *testing.T) {
+		check(t, withHeader(row(), "platform"), withHeader(row(), "platform"), http.StatusOK, nil, true)
+	})
+	t.Run("a grant from before this release, prefixes added", func(t *testing.T) {
+		check(t, withHeader(row(), "platform"), withHeader(row("/deployments"), "platform"), http.StatusForbidden, nil, true)
+	})
+}
+
+// stripScopeDigest rewrites a stored grant's snapshot without its scope_digest key, as a release before the
+// stamp wrote it.
+func stripScopeDigest(t *testing.T, g *types.CredentialGrant) {
+	t.Helper()
+	var sc map[string]json.RawMessage
+	var snap map[string]json.RawMessage
+	if err := json.Unmarshal(g.Spec.Scope, &sc); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(sc["snapshot"], &snap); err != nil || snap["scope_digest"] == nil {
+		t.Fatalf("snapshot %s (%v): want a stamped scope_digest to strip", sc["snapshot"], err)
+	}
+	delete(snap, "scope_digest")
+	sc["snapshot"] = mustJSON(snap)
+	g.Spec.Scope = mustJSON(sc)
 }
 
 func TestPathPrefixes_KeyScopeHolds(t *testing.T) {
@@ -319,14 +354,21 @@ func TestPathPrefixes_KeyScopeHolds(t *testing.T) {
 	if providerKeyScopeHolds(providerGrantSnapshot{ScopeDigest: providerKeyScopeDigest(p)}, prefixRow()) {
 		t.Error("a scoped grant held after every prefix was removed")
 	}
-	// A row with extra headers and no prefix is stamped too; a grant dispatched before the stamp keeps its rule.
+	// Every custom_endpoint row is stamped, a row with neither prefixes nor headers included, and its digest
+	// differs from the same row with a header; another kind is not stamped.
 	h := prefixRow()
 	h.ExtraHeaders = []types.ProviderHeader{{Name: "X-Team", Value: "platform"}}
-	if providerKeyScopeDigest(h) == "" || providerKeyScopeDigest(prefixRow()) != "" {
-		t.Errorf("digest with headers %q, with neither %q: want one only for the first", providerKeyScopeDigest(h), providerKeyScopeDigest(prefixRow()))
+	bare := providerKeyScopeDigest(prefixRow())
+	if bare == "" || providerKeyScopeDigest(h) == "" || bare == providerKeyScopeDigest(h) {
+		t.Errorf("digest with neither %q, with a header %q: want two different non-empty ones", bare, providerKeyScopeDigest(h))
 	}
-	if !providerKeyScopeHolds(providerGrantSnapshot{}, h) {
-		t.Error("a grant dispatched before the stamp was refused on a row with headers and no prefix: an upgrade must stop no running run")
+	if providerKeyScopeHolds(providerGrantSnapshot{ScopeDigest: bare}, h) || providerKeyScopeHolds(providerGrantSnapshot{ScopeDigest: providerKeyScopeDigest(h)}, prefixRow()) {
+		t.Error("a grant held across the first header added or the last one removed")
+	}
+	other := prefixRow()
+	other.Kind = types.ModelProviderOpenAIAPIKey
+	if d := providerKeyScopeDigest(other); d != "" {
+		t.Errorf("an %s row digested %q, want none", other.Kind, d)
 	}
 	edited := h
 	edited.ExtraHeaders = []types.ProviderHeader{{Name: "X-Team", Value: "research"}}
