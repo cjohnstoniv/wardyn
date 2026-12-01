@@ -26,10 +26,10 @@ vi.mock("../../../../wardyn/model-access-context", () => ({
 
 const LISTED: SetupModelProvider = {
   id: "anthropic-key", name: "Anthropic API key", kind: "api_key", harnesses: ["claude-code"], host: "api.anthropic.com",
-  models: [{ id: "sonnet-x", context_window: 200000 }, { id: "haiku-x" }], default_models: { "claude-code": "sonnet-x" },
+  models: [{ id: "big-x", context_window: 200000 }, { id: "small-x" }], default_models: { "claude-code": "big-x" },
 };
 const PLAIN: SetupModelProvider = { id: "plain-key", name: "Plain key", kind: "api_key", harnesses: ["claude-code"], host: "api.example" };
-const OTHER: SetupModelProvider = { ...LISTED, id: "other-key", name: "Other key", models: [{ id: "opus-y" }], default_models: { "claude-code": "opus-y" } };
+const OTHER: SetupModelProvider = { ...LISTED, id: "other-key", name: "Other key", models: [{ id: "huge-y" }], default_models: { "claude-code": "huge-y" } };
 const STARTS: RunIntent = { tools: [{ id: "claude-code", kind: "harness", model_provider: "anthropic-key" }], startup: { kind: "harness", tool: "claude-code" } };
 
 function Seed({ intent, children }: { intent: RunIntent; children: React.ReactNode }) {
@@ -70,9 +70,9 @@ describe("the model pick", () => {
     show();
     const options = Array.from(pick()!.querySelectorAll("option")).map((o) => [o.value, o.textContent]);
     expect(options).toEqual([
-      ["", T.PICK_DEFAULT("sonnet-x")],
-      ["sonnet-x", `sonnet-x · ${T.PICK_WINDOW(200000)}`],
-      ["haiku-x", "haiku-x"],
+      ["", T.PICK_DEFAULT("big-x")],
+      ["big-x", `big-x · ${T.PICK_WINDOW(200000)}`],
+      ["small-x", "small-x"],
     ]);
     expect(pick()).toHaveValue("");
   });
@@ -85,8 +85,8 @@ describe("the model pick", () => {
   it("sends the pick as the request's top-level model, and the default again as none", async () => {
     const user = userEvent.setup();
     show();
-    await user.selectOptions(pick()!, "haiku-x");
-    expect(body().model).toBe("haiku-x");
+    await user.selectOptions(pick()!, "small-x");
+    expect(body().model).toBe("small-x");
     await user.selectOptions(pick()!, "");
     expect(body()).not.toHaveProperty("model");
   });
@@ -94,11 +94,11 @@ describe("the model pick", () => {
   it("clears the pick when the provider changes", async () => {
     const user = userEvent.setup();
     show();
-    await user.selectOptions(pick()!, "haiku-x");
+    await user.selectOptions(pick()!, "small-x");
     await user.selectOptions(screen.getByRole("combobox", { name: "Model provider" }), "other-key");
     expect(body()).not.toHaveProperty("model");
     expect(pick()).toHaveValue("");
-    expect(screen.getByRole("option", { name: "opus-y" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "huge-y" })).toBeInTheDocument();
   });
 
   it("drops a pick the provider's list does not hold", () => {
@@ -107,8 +107,8 @@ describe("the model pick", () => {
   });
 
   it("keeps a pick the list holds", () => {
-    show({ ...STARTS, model: "haiku-x" });
-    expect(pick()).toHaveValue("haiku-x");
-    expect(body().model).toBe("haiku-x");
+    show({ ...STARTS, model: "small-x" });
+    expect(pick()).toHaveValue("small-x");
+    expect(body().model).toBe("small-x");
   });
 });

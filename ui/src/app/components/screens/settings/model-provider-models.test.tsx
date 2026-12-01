@@ -29,8 +29,8 @@ const HARNESSES = [
 const ANTHROPIC: ModelProvider = { id: "anthropic-api-key", uid: "u-2", name: "Anthropic API key", kind: "anthropic_api_key", harnesses: [{ harness: "claude-code" }] };
 const LISTED: ModelProvider = {
   ...ANTHROPIC,
-  harnesses: [{ harness: "claude-code", model: "sonnet-x" }],
-  models: [{ id: "sonnet-x", context_window: 200000 }, { id: "haiku-x" }],
+  harnesses: [{ harness: "claude-code", model: "big-x" }],
+  models: [{ id: "big-x", context_window: 200000 }, { id: "small-x" }],
 };
 const LOCAL: ModelProvider = {
   id: "ollama",
@@ -101,13 +101,13 @@ describe("the models editor", () => {
   it("adds rows with an id and a context window and writes them", async () => {
     const user = open(ANTHROPIC);
     await user.click(screen.getByRole("button", { name: T.ADD }));
-    setField(screen.getByRole("textbox", { name: T.ID_LABEL(1) }), " sonnet-x ");
+    setField(screen.getByRole("textbox", { name: T.ID_LABEL(1) }), " big-x ");
     setField(screen.getByRole("textbox", { name: T.WINDOW_LABEL(1) }), "200000");
     await user.click(screen.getByRole("button", { name: T.ADD }));
-    setField(screen.getByRole("textbox", { name: T.ID_LABEL(2) }), "haiku-x");
+    setField(screen.getByRole("textbox", { name: T.ID_LABEL(2) }), "small-x");
     await save(user);
     await waitFor(() => expect(putMock).toHaveBeenCalled());
-    expect(saved().models).toEqual([{ id: "sonnet-x", context_window: 200000 }, { id: "haiku-x" }]);
+    expect(saved().models).toEqual([{ id: "big-x", context_window: 200000 }, { id: "small-x" }]);
   });
 
   it("saves a provider with no list without a models key", async () => {
@@ -122,14 +122,14 @@ describe("the models editor", () => {
     await user.click(screen.getByRole("button", { name: T.REMOVE(2) }));
     await save(user);
     await waitFor(() => expect(putMock).toHaveBeenCalled());
-    expect(saved().models).toEqual([{ id: "sonnet-x", context_window: 200000 }]);
+    expect(saved().models).toEqual([{ id: "big-x", context_window: 200000 }]);
   });
 
   it("refuses a repeated id, with a sentence, and holds Save", async () => {
     const user = open(LISTED);
     await user.click(screen.getByRole("button", { name: T.ADD }));
-    setField(screen.getByRole("textbox", { name: T.ID_LABEL(3) }), "haiku-x");
-    expect(screen.getByText(T.DUPLICATE("haiku-x"))).toBeInTheDocument();
+    setField(screen.getByRole("textbox", { name: T.ID_LABEL(3) }), "small-x");
+    expect(screen.getByText(T.DUPLICATE("small-x"))).toBeInTheDocument();
     expect(screen.getByRole("button", { name: E.SAVE })).toBeDisabled();
   });
 
@@ -150,11 +150,11 @@ describe("the models editor", () => {
   });
 
   it("holds Save while an agent's model is not on the list", async () => {
-    const user = open({ ...LISTED, harnesses: [{ harness: "claude-code", model: "opus-x" }] });
-    expect(screen.getByText(T.AGENT_OFF_LIST("Claude Code", "opus-x"))).toBeInTheDocument();
+    const user = open({ ...LISTED, harnesses: [{ harness: "claude-code", model: "huge-x" }] });
+    expect(screen.getByText(T.AGENT_OFF_LIST("Claude Code", "huge-x"))).toBeInTheDocument();
     expect(screen.getByRole("button", { name: E.SAVE })).toBeDisabled();
     await user.click(screen.getByRole("button", { name: T.ADD }));
-    setField(screen.getByRole("textbox", { name: T.ID_LABEL(3) }), "opus-x");
+    setField(screen.getByRole("textbox", { name: T.ID_LABEL(3) }), "huge-x");
     expect(screen.getByRole("button", { name: E.SAVE })).toBeEnabled();
   });
 

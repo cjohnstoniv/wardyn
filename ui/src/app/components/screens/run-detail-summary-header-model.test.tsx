@@ -46,8 +46,8 @@ describe("SummaryHeader — the run's model pick", () => {
   }
 
   it("names the model the person picked, and shows none for a run that took the default", () => {
-    withRun({ ...run, model_provider_id: gateway.id, model: "haiku-x" });
-    expect(screen.getByText(PROVIDER_MODELS.RUN_MODEL("haiku-x"))).toBeInTheDocument();
+    withRun({ ...run, model_provider_id: gateway.id, model: "small-x" });
+    expect(screen.getByText(PROVIDER_MODELS.RUN_MODEL("small-x"))).toBeInTheDocument();
     cleanup();
     withRun({ ...run, model_provider_id: gateway.id });
     expect(screen.queryByText(/^Model · /)).toBeNull();
