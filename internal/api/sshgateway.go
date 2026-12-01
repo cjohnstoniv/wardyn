@@ -75,64 +75,141 @@ func setSSHKeepaliveEvery(d time.Duration) (prev time.Duration) {
 	return time.Duration(sshKeepaliveNS.Swap(int64(d)))
 }
 
-// sshProbeConn closes conn when its client stops answering. A global "keepalive@openssh.com" request
-// wants a reply, and any reply (OpenSSH answers an unknown request with failure) proves the peer is
-// there; an error, or no answer within one interval, ends the connection, which ends every channel and
-// frees the attach slots they hold. It returns when ctx ends.
+// sshSilentIntervals is how many keepalive intervals a connection may go with no validated progress from its client
+// before the gateway closes it (OpenSSH's ClientAliveCountMax default).
+const sshSilentIntervals = 3
+
+// sshUnansweredNS is how many keepalive intervals one keepalive may stay unanswered before the gateway closes the
+// connection, whatever else moves: the hard bound behind sshSilentIntervals. An atomic only so a test can change it.
+var sshUnansweredNS = func() *atomic.Int64 {
+	var v atomic.Int64
+	v.Store(10)
+	return &v
+}()
+
+// sshLiveness is one connection's last validated progress from its client, on the monotonic clock: every mark comes
+// from a message x/crypto/ssh has already decoded and authenticated, never from raw transport bytes, so bytes that
+// never complete a message prove nothing. Progress is a keepalive answer, a global request, channel data read from the
+// client, or a channel write that completed (a write needs window, which only the client's decoded window updates and
+// its channel-open confirmation grant).
+type sshLiveness struct {
+	base time.Time
+	last atomic.Int64 // time.Since(base) at the last mark
+}
+
+func newSSHLiveness() *sshLiveness { return &sshLiveness{base: time.Now()} }
+
+func (l *sshLiveness) now() time.Duration { return time.Since(l.base) }
+func (l *sshLiveness) mark()              { l.last.Store(int64(l.now())) }
+func (l *sshLiveness) quiet() time.Duration {
+	return l.now() - time.Duration(l.last.Load())
+}
+
+// sshLiveNewChannel hands its accepted channel to sshLiveChannel, so every gateway channel marks progress.
+type sshLiveNewChannel struct {
+	ssh.NewChannel
+	live *sshLiveness
+}
+
+func (n sshLiveNewChannel) Accept() (ssh.Channel, <-chan *ssh.Request, error) {
+	ch, reqs, err := n.NewChannel.Accept()
+	if err != nil {
+		return nil, nil, err
+	}
+	return sshLiveChannel{Channel: ch, live: n.live}, reqs, nil
+}
+
+// sshLiveChannel marks progress on a read that returned the client's data and on a write that completed.
+type sshLiveChannel struct {
+	ssh.Channel
+	live *sshLiveness
+}
+
+func (c sshLiveChannel) Read(p []byte) (int, error) {
+	n, err := c.Channel.Read(p)
+	if n > 0 {
+		c.live.mark()
+	}
+	return n, err
+}
+
+func (c sshLiveChannel) Write(p []byte) (int, error) {
+	n, err := c.Channel.Write(p)
+	if n > 0 {
+		c.live.mark()
+	}
+	return n, err
+}
+
+// sshProbeConn closes conn when its client stops making progress: when nothing validated (sshLiveness) has come for
+// sshSilentIntervals keepalive intervals, or when one keepalive has gone unanswered for sshUnansweredNS intervals,
+// whatever else moved. A "keepalive@openssh.com" request goes out every interval, at most one at a time, so an idle
+// client has something to answer and each hop sees traffic both ways. It returns why it closed conn for liveness
+// ("silent" or "unanswered") and after how long, or "" when ctx ended or a recheck closed it. The recheck runs on every
+// tick whatever the traffic.
 //
 // recheck, when set, runs first on every tick and returns why the connection may no longer stand ("" if
 // it may) and whether that is a read that failed: an idle connection opens no channel, so without it a deleted
 // key or a revoked session would keep the connection, and its slots, until the client left. A reason that is a
 // failed store read does not close it at once: the connection rides the site's session budget
 // (session_budget.go), then closes; a key that is gone closes it at the next tick.
-func sshProbeConn(ctx context.Context, conn ssh.Conn, b *sessionBudget, recheck func() (reason string, unread bool)) {
+func sshProbeConn(ctx context.Context, conn ssh.Conn, b *sessionBudget, recheck func() (reason string, unread bool), live *sshLiveness) (string, time.Duration) {
 	every := sshKeepaliveEvery()
+	if live == nil {
+		live = newSSHLiveness()
+	}
 	tick := time.NewTicker(every)
 	defer tick.Stop()
 	defer b.leave()
+	var asking atomic.Bool
+	var askedAt time.Duration // live.now() when the outstanding request went out; written before asking is set
 	for {
 		retry := b.retryC()
 		select {
 		case <-ctx.Done():
-			return
+			return "", 0
 		case <-tick.C:
 		case <-retry:
 			// A retry asks the recheck alone: the tick's probe keeps its own clock.
 			reason, unread := recheck()
 			if ctx.Err() != nil {
-				return // the connection ended on its own meanwhile
+				return "", 0 // the connection ended on its own meanwhile
 			}
 			if sshProbeEnds(conn, b, reason, unread) {
-				return
+				return "", 0
 			}
 			continue
 		}
 		if recheck != nil {
 			reason, unread := recheck()
 			if ctx.Err() != nil {
-				return // the connection ended on its own meanwhile
+				return "", 0 // the connection ended on its own meanwhile
 			}
 			if sshProbeEnds(conn, b, reason, unread) {
-				return
+				return "", 0
 			}
 		}
-		answered := make(chan error, 1)
+		if q := live.quiet(); q >= sshSilentIntervals*every {
+			_ = conn.Close()
+			return "silent", q
+		}
+		if asking.Load() {
+			if w := live.now() - askedAt; w >= time.Duration(sshUnansweredNS.Load())*every {
+				_ = conn.Close()
+				return "unanswered", w
+			}
+			continue
+		}
+		askedAt = live.now()
+		asking.Store(true)
 		sshGo(func() {
-			_, _, err := conn.SendRequest("keepalive@openssh.com", true, nil)
-			answered <- err
-		})
-		select {
-		case <-ctx.Done():
-			return
-		case err := <-answered:
-			if err != nil {
+			defer asking.Store(false)
+			if _, _, err := conn.SendRequest("keepalive@openssh.com", true, nil); err != nil {
 				_ = conn.Close()
 				return
 			}
-		case <-time.After(every):
-			_ = conn.Close()
-			return
-		}
+			live.mark()
+		})
 	}
 }
 
@@ -630,11 +707,19 @@ func (s *Server) handleSSHConn(ctx context.Context, nc net.Conn, cfg *ssh.Server
 	// of the connection, not the pre-auth bound above.
 	_ = nc.SetDeadline(time.Time{})
 
+	live := newSSHLiveness()
 	// No global requests are served. This is also how "-R" (remote/reverse
 	// port forwarding, the "tcpip-forward" global request) is refused:
 	// DiscardRequests replies false to every request that wants a reply,
 	// which is exactly a `ssh -R` client's "request denied by peer" path.
-	go ssh.DiscardRequests(globalReqs)
+	go func() {
+		for req := range globalReqs {
+			live.mark()
+			if req.WantReply {
+				_ = req.Reply(false, nil)
+			}
+		}
+	}()
 
 	runID, err := uuid.Parse(sconn.Permissions.Extensions["run_id"])
 	if err != nil {
@@ -652,13 +737,19 @@ func (s *Server) handleSSHConn(ctx context.Context, nc net.Conn, cfg *ssh.Server
 	dataOut := s.sshDataOut(connCtx, runID)
 	b := s.newSessionBudget(connCtx, sessionWatchID{Run: runID, Actor: types.ActorHuman, Principal: principal, Surface: sessionSurfaceSSH})
 	sshGo(func() {
-		sshProbeConn(connCtx, sconn, b, func() (string, bool) {
+		why, after := sshProbeConn(connCtx, sconn, b, func() (string, bool) {
 			reason := s.sshCurrentAuth(connCtx, sconn.Permissions)
 			return reason, sshRecheckUnread(sconn.Permissions, reason)
-		})
+		}, live)
+		if why != "" {
+			slog.Info("ssh gateway: closing a connection whose client stopped making progress",
+				slog.String("why", why), slog.String("run_id", runID.String()), slog.String("principal", principal),
+				slog.Duration("after", after.Round(time.Second)))
+		}
 	})
 
 	for newCh := range chans {
+		newCh = sshLiveNewChannel{NewChannel: newCh, live: live}
 		if newCh.ChannelType() == "session" || newCh.ChannelType() == "direct-tcpip" {
 			if reason := s.sshCurrentAuth(connCtx, sconn.Permissions); reason != "" {
 				s.recordAudit(connCtx, s.auditEvent(&runID, types.ActorHuman, principal, "ssh.channel.reject",
