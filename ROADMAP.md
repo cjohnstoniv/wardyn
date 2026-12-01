@@ -48,6 +48,7 @@
 | **v0.11.0-rc.7** | rc.7: the v0.10.6 fixes, a dry run of a unit's candidate egress allowlist, written reasons for broad allowlist entries, assistant drafts with their own token kind, and the browser lockdown on Kubernetes. | **Shipped (pre-alpha)** — `v0.11.0-rc.7`, 2026-11-29 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.11.0-rc.8** | rc.8: allow and deny lists kept from a file, identity narrowing enforced by default, a stable AI gateway token format, the runner chart on OCI, and MCP proxies under internal mTLS. | **Shipped (pre-alpha)** — `v0.11.0-rc.8`, 2026-11-30 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.11.0-rc.9** | rc.9: extra containers held until the proxy confirms the run's policy, runner labels, runner drains and drives kept on organisation Kubernetes runners. | **Shipped (pre-alpha)** — `v0.11.0-rc.9`, 2026-11-30 (see [CHANGELOG.md](CHANGELOG.md)) |
+| **v0.11.0-rc.10** | rc.10: security defaults turned on for 0.11.0, and a hosted qualification job for the agent-sandbox runtime. | **Shipped (pre-alpha)** — `v0.11.0-rc.10`, 2026-12-01 (see [CHANGELOG.md](CHANGELOG.md)) |
 
 ## Planned
 

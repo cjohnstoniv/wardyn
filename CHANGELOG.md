@@ -11,6 +11,8 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+## [0.11.0-rc.10] — 2026-12-01
+
 ### Before you upgrade
 
 - `WARDYN_CLI_SIGN_IN_REQUIRE_CODE` is now on by default. Approving a CLI sign-in now needs the code `wardyn login` prints in the terminal typed on the approve page, which no longer shows it. An approve without the right code answers `400` `cli_sign_in_invalid_request`. Set `WARDYN_CLI_SIGN_IN_REQUIRE_CODE=false` to show the code on the page and approve without typing it.
@@ -29,6 +31,17 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
   - On a re-signed host the proxy now refuses some requests the sandbox could send before, among them a request not signed with the placeholder key, a presigned URL, a chunk-signed upload (for the AWS CLI set `payload_signing_enabled = false`), an event-stream request body such as Bedrock's bidirectional stream, any STS action but `GetCallerIdentity` and any IAM action but a read. Streamed responses, such as `InvokeModelWithResponseStream`, are still re-signed and relayed. [ENV.md](docs/ENV.md#wardyn_aws_sigv4_at_proxy) lists every refusal.
   - A runner whose `wardyn-runnerd` is older than 0.10 cannot re-sign, so a re-signed lane's runs on it are refused. Upgrade those runners first. Operator setup names such a runner (`aws_sigv4_refused:<runner>`) only when a `bedrock_sso` provider's lane is re-signed and the runner is claimed, connected to the replica that answers and listed by the runner store; it does not name one for an AWS CLI component.
   - Set `WARDYN_AWS_SIGV4_AT_PROXY=off` to keep the role credentials in the sandbox as before. Earlier releases read `on`, `true` and `1` as on and every other value, unset included, as off. This release reads `off`, `false`, `0` and `no` as off and every other value, unset included, as on, and warns at boot of a value other than these, `on`, `true`, `1` and `yes`.
+
+### Known issues
+
+- Re-signing AWS requests at the proxy on a person's own runner is now on by default (`WARDYN_AWS_SIGV4_AT_PROXY`) and has not been verified end to end on a person's runner ([CREDENTIALS.md](docs/CREDENTIALS.md)).
+
+### Corrections to the 0.11.0-rc.9 notes
+
+- Correction to the 0.11.0-rc.9 notes on list tokens: the Known issue there still holds. With more than one replica, each replica masks a list token staged on another at its next mask pass that reads the token. A pass that cannot read the token retries at the next pass, which runs every minute. List tokens never enter runs or runners. Masking on every replica at once is planned for 0.11.1.
+- Correction to the 0.11.0-rc.9 notes on the Kubernetes agent-sandbox runtime (`k8s.agentSandbox.enabled`): the refusal described there, `422` `request_field_unavailable` (field `containers`) with `WARDYN_START_AFTER_READBACK=on`, applies to a run with extra containers placed there.
+- Correction to the 0.11.0-rc.9 notes on approvals pending at the upgrade: an approval raised through an older replica that keeps serving after the migration is unstamped too, and cannot be approved or denied. Stop every older replica before the new one starts.
+- Correction to the 0.11.0-rc.9 notes on `approve_each`: a control plane or proxy from before 0.11.0-rc.9 refuses a policy that holds an `approve_each` rule, so upgrade both before you write one.
 
 ## [0.11.0-rc.9] — 2026-11-30
 
