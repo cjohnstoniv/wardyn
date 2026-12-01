@@ -300,7 +300,8 @@ type bootFlags struct {
 	requireOpSetEgress *bool
 	gitPATBroker       *string
 	// gitPATBrokerOffRefused extends the member-run refusal of a resident PAT
-	// (broker off) to operators' runs: the staged retirement of `off`.
+	// (broker off) to operators' runs: the staged retirement of `off` (on by
+	// default since 0.11.0).
 	gitPATBrokerOffRefused *bool
 	// multiAgentTasks lets a background agent task run several agents side by side
 	// (off by default in 0.10.0).
@@ -309,7 +310,7 @@ type bootFlags struct {
 	// branch it updates, on GitHub and Azure DevOps (on by default).
 	pushHoldRemovals *bool
 	// proxyResponseScrub has every run's proxy replace a value it injected when a
-	// relayed response echoes it back (off by default in 0.10.0).
+	// relayed response echoes it back (on by default since 0.11.0).
 	proxyResponseScrub *bool
 	// pushHoldCanonicalRepos keys a held git_pat push to github.com on one
 	// spelling of its repository (off by default in 0.10.0).
@@ -318,11 +319,11 @@ type bootFlags struct {
 	// default; only "on" enables it, so any other value is off).
 	attachLocal *string
 	// envSecretPlaceholders / fileSecretPlaceholders keep a host-bound env or
-	// file secret's value at the proxy (off by default in 0.10.0).
+	// file secret's value at the proxy (on by default since 0.11.0).
 	envSecretPlaceholders  *bool
 	fileSecretPlaceholders *bool
 	// runnerSecretPlaceholders keeps a runner_resident env or file secret's
-	// value at the organisation (off by default in 0.10.0).
+	// value at the organisation (on by default since 0.11.0).
 	runnerSecretPlaceholders *bool
 
 	// awsSSOEndpointOverride / allowTestEndpoints are the TEST hatch that makes
@@ -337,8 +338,8 @@ type bootFlags struct {
 	// into the sandbox) is retired and refused by refuseAWSSSOProxyInjectOff. A
 	// STRING, not a bool flag, so an unrecognised value still takes the default.
 	awsSSOProxyInject *string
-	// awsSigV4AtProxy is AWS re-signing at the proxy, off by default
-	// (api.ResolveAWSSigV4AtProxy): only on, true or 1 turns it on.
+	// awsSigV4AtProxy is AWS re-signing at the proxy, on by default since 0.11.0
+	// (api.ResolveAWSSigV4AtProxy): only off, false or 0 turns it off.
 	awsSigV4AtProxy    *string
 	allowTestEndpoints *bool
 	// ssoRefresh is the AWS SSO renewal tuning, validated at boot.
@@ -678,19 +679,19 @@ func parseBootFlags() *bootFlags {
 		// convenience of auto-adding what a scan finds, opts out here.
 		requireOpSetEgress:       flagBool("require-operator-set-egress", "WARDYN_REQUIRE_OPERATOR_SET_EGRESS", true, "require a workspace egress requirement's provenance to be operator_set before it is auto-added at launch; a scan_seeded egress host is skipped instead"),
 		gitPATBroker:             flagEnv("git-pat-broker", "WARDYN_GIT_PAT_BROKER", "on", `never-resident git_pat lane: "on" mints a non-GitHub forge's PAT proxy-side so it never enters the sandbox; "off" mints it into the sandbox process instead, for a forge that misbehaves under the broker's rewrite`),
-		envSecretPlaceholders:    flagBool("env-secret-placeholders", "WARDYN_ENV_SECRET_PLACEHOLDERS", false, "an env_secret grant whose scope names a host gets a placeholder in the sandbox, which the run's proxy replaces with the value on requests to that host (default false)"),
-		fileSecretPlaceholders:   flagBool("file-secret-placeholders", "WARDYN_FILE_SECRET_PLACEHOLDERS", false, "a file_secret grant whose scope names a host gets a placeholder file in the sandbox, which the run's proxy replaces with the value on requests to that host (default false)"),
-		runnerSecretPlaceholders: flagBool("runner-secret-placeholders", "WARDYN_RUNNER_SECRET_PLACEHOLDERS", false, "a runner_resident env_secret or file_secret grant whose scope names a host gets a placeholder on the runner, which the organisation's egress replaces with the value on requests to that host (default false)"),
+		envSecretPlaceholders:    flagBool("env-secret-placeholders", "WARDYN_ENV_SECRET_PLACEHOLDERS", true, "an env_secret grant whose scope names a host gets a placeholder in the sandbox, which the run's proxy replaces with the value on requests to that host (default true)"),
+		fileSecretPlaceholders:   flagBool("file-secret-placeholders", "WARDYN_FILE_SECRET_PLACEHOLDERS", true, "a file_secret grant whose scope names a host gets a placeholder file in the sandbox, which the run's proxy replaces with the value on requests to that host (default true)"),
+		runnerSecretPlaceholders: flagBool("runner-secret-placeholders", "WARDYN_RUNNER_SECRET_PLACEHOLDERS", true, "a runner_resident env_secret or file_secret grant whose scope names a host gets a placeholder on the runner, which the organisation's egress replaces with the value on requests to that host (default true)"),
 		attachLocal:              flagEnv("attach-local", "WARDYN_ATTACH_LOCAL", "on", `"on" (the default): a person's CLI on their own runner's computer attaches to their run there, the terminal staying on that computer while the organisation keeps the admission, the writer lease, the recording and the audit; "off" (or any other value) keeps every attach on the relay`),
 		pushHoldCanonicalRepos:   flagBool("push-hold-canonical-repos", "WARDYN_PUSH_HOLD_CANONICAL_REPOS", false, "have each run's egress proxy name a held git_pat push to github.com by its repository lowercased and without .git, so one admin decision covers every spelling; off names the path as git spelled it"),
-		proxyResponseScrub:       flagBool("proxy-response-scrub", "WARDYN_PROXY_RESPONSE_SCRUB", false, "have each run's egress proxy replace a credential it added when an upstream response echoes it back to the sandbox (default false)"),
+		proxyResponseScrub:       flagBool("proxy-response-scrub", "WARDYN_PROXY_RESPONSE_SCRUB", true, "have each run's egress proxy replace a credential it added when an upstream response echoes it back to the sandbox (default true)"),
 		pushHoldRemovals:         flagBool("push-hold-removals", "WARDYN_PUSH_HOLD_REMOVALS", true, "have each run's egress proxy hold a GitHub or Azure DevOps push that removes a require_review_paths file from a branch it updates, as it holds one that changes it (default true)"),
-		gitPATBrokerOffRefused:   flagBool("git-pat-broker-off-refused", "WARDYN_GIT_PAT_BROKER_OFF_REFUSED", false, "while WARDYN_GIT_PAT_BROKER is off, refuse a run that would hold a resident PAT on operators' runs too; a member's run is refused it either way (default false)"),
+		gitPATBrokerOffRefused:   flagBool("git-pat-broker-off-refused", "WARDYN_GIT_PAT_BROKER_OFF_REFUSED", true, "while WARDYN_GIT_PAT_BROKER is off, refuse a run that would hold a resident PAT on operators' runs too; a member's run is refused it either way (default true)"),
 		multiAgentTasks:          flagBool("multi-agent-tasks", "WARDYN_MULTI_AGENT_TASKS", false, "let a background agent task run several agents side by side in one sandbox, each on its own tools[].task: every agent's rules are met (strictest wins), the run ends when the last agent exits and fails if any failed; off refuses a request that gives an agent its own task"),
 
 		awsSSOEndpointOverride: flagEnv("aws-sso-endpoint-override", "WARDYN_AWS_SSO_ENDPOINT_OVERRIDE", "", "TEST ONLY: re-point both AWS IAM Identity Center services (sso-oidc and the sso portal) at this base URL, so an AWS SSO walk can run with no real AWS tenant. Requires -allow-test-endpoints; warns at every boot. Empty (default) uses the real AWS endpoints"),
 		awsSSOProxyInject:      flagEnv("aws-sso-proxy-inject", "WARDYN_AWS_SSO_PROXY_INJECT", api.AWSSSOProxyInjectFlagDefault(), `"on": inject a captured AWS SSO session proxy-side, leaving only a placeholder in the sandbox. "off" was removed in 0.10.0 and refuses boot; an unrecognised value takes the default`),
-		awsSigV4AtProxy:        flagEnv("aws-sigv4-at-proxy", "WARDYN_AWS_SIGV4_AT_PROXY", api.AWSSigV4AtProxyFlagDefault, `"on" or "off": on, an AWS sign-in lane's sandbox holds a placeholder key pair and the proxy re-signs each AWS request with role credentials the sandbox never holds; a lane with a host the proxy cannot re-sign stays as it was. Applies to new dispatches only; anything but on is off`),
+		awsSigV4AtProxy:        flagEnv("aws-sigv4-at-proxy", "WARDYN_AWS_SIGV4_AT_PROXY", api.AWSSigV4AtProxyFlagDefault, `"on" or "off": on, an AWS sign-in lane's sandbox holds a placeholder key pair and the proxy re-signs each AWS request with role credentials the sandbox never holds; a lane with a host the proxy cannot re-sign stays as it was. Applies to new dispatches only; anything but off, false or 0 is on`),
 		ssoRefresh:             registerAWSSSORefreshFlags(),
 		allowTestEndpoints:     flagBool("allow-test-endpoints", "WARDYN_ALLOW_TEST_ENDPOINTS", false, "acknowledge this is a TEST deployment; unlocks -aws-sso-endpoint-override and a model provider's unencrypted http:// bedrock.base_url, both refused otherwise. Never set on a deployment holding a real credential (default false)"),
 		// harnessLoginCPUMillis/harnessLoginMemoryMiB (#1100): see api.Config.HarnessLoginCPUMillis/HarnessLoginMemoryMiB.

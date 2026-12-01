@@ -15,7 +15,7 @@ import (
 )
 
 // WARDYN_CLI_SIGN_IN_REQUIRE_CODE: approving a CLI sign-in needs the code the terminal shows, typed on the
-// approve page, which then does not show it. Off by default.
+// approve page, which then does not show it. On by default since 0.11.0.
 //
 // Guarded by WARDYN_TEST_PG (throwawayBarePGPool): skipped cleanly when unset, must PASS when set.
 

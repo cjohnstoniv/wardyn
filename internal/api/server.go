@@ -396,7 +396,7 @@ type Config struct {
 	// downgrade. See runs_dispatch_sso_inject.go for the default and docs/ENV.md
 	// for the operator-facing contract.
 	AWSSSOProxyInject bool
-	// AWSSigV4AtProxy is WARDYN_AWS_SIGV4_AT_PROXY (ResolveAWSSigV4AtProxy, default off): when
+	// AWSSigV4AtProxy is WARDYN_AWS_SIGV4_AT_PROXY (ResolveAWSSigV4AtProxy, default on since 0.11.0): when
 	// true, an AWS sign-in lane whose hosts the proxy can all re-sign dispatches a placeholder
 	// key pair and the proxy re-signs its requests with role credentials the sandbox never
 	// holds (runs_dispatch_aws_sigv4.go). Read at dispatch; a running sandbox keeps its lane.
@@ -623,13 +623,13 @@ type Config struct {
 	// stored without it that has review paths.
 	PushHoldRemovals bool
 	// EnvSecretPlaceholders / FileSecretPlaceholders (WARDYN_ENV_SECRET_PLACEHOLDERS,
-	// WARDYN_FILE_SECRET_PLACEHOLDERS; off by default in 0.10.0): an env_secret
+	// WARDYN_FILE_SECRET_PLACEHOLDERS; on by default since 0.11.0): an env_secret
 	// or file_secret grant whose scope names a host gets a placeholder in the
 	// sandbox, which the run's proxy fills on requests to that host
 	// (runs_dispatch_placeholders.go). Off = the value in the sandbox, as before.
 	EnvSecretPlaceholders  bool
 	FileSecretPlaceholders bool
-	// RunnerSecretPlaceholders (WARDYN_RUNNER_SECRET_PLACEHOLDERS; off by default in 0.10.0): a
+	// RunnerSecretPlaceholders (WARDYN_RUNNER_SECRET_PLACEHOLDERS; on by default since 0.11.0): a
 	// local run's runner_resident env_secret or file_secret grant keeps its value at the organisation;
 	// the runner gets a placeholder and a via_org route, filled by its egress (placeResidentSecrets).
 	RunnerSecretPlaceholders bool

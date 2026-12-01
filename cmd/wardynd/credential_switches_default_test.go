@@ -11,31 +11,31 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/api"
 )
 
-// credentialSwitches are the credential protections that ship off by default: each variable, the value
-// that turns it on, how wardynd reads the parsed flag, and the api.Config line main.go sets from it.
+// credentialSwitches are the credential protections that ship on by default since 0.11.0: each variable,
+// the value that turns it off, how wardynd reads the parsed flag, and the api.Config line main.go sets from it.
 var credentialSwitches = []struct {
-	env, on string
-	read    func(f *bootFlags) bool
-	main    string // a regexp over main.go
+	env, off string
+	read     func(f *bootFlags) bool
+	main     string // a regexp over main.go
 }{
-	{"WARDYN_ENV_SECRET_PLACEHOLDERS", "true", func(f *bootFlags) bool { return *f.envSecretPlaceholders },
+	{"WARDYN_ENV_SECRET_PLACEHOLDERS", "false", func(f *bootFlags) bool { return *f.envSecretPlaceholders },
 		`(?m)^\s*EnvSecretPlaceholders:\s+\*f\.envSecretPlaceholders,$`},
-	{"WARDYN_FILE_SECRET_PLACEHOLDERS", "true", func(f *bootFlags) bool { return *f.fileSecretPlaceholders },
+	{"WARDYN_FILE_SECRET_PLACEHOLDERS", "false", func(f *bootFlags) bool { return *f.fileSecretPlaceholders },
 		`(?m)^\s*FileSecretPlaceholders:\s+\*f\.fileSecretPlaceholders,$`},
-	{"WARDYN_RUNNER_SECRET_PLACEHOLDERS", "true", func(f *bootFlags) bool { return *f.runnerSecretPlaceholders },
+	{"WARDYN_RUNNER_SECRET_PLACEHOLDERS", "false", func(f *bootFlags) bool { return *f.runnerSecretPlaceholders },
 		`(?m)^\s*RunnerSecretPlaceholders:\s+\*f\.runnerSecretPlaceholders,$`},
-	{"WARDYN_PROXY_RESPONSE_SCRUB", "true", func(f *bootFlags) bool { return *f.proxyResponseScrub },
+	{"WARDYN_PROXY_RESPONSE_SCRUB", "false", func(f *bootFlags) bool { return *f.proxyResponseScrub },
 		`(?m)^\s*ScrubProxyResponses:\s+\*f\.proxyResponseScrub,$`},
-	{"WARDYN_GIT_PAT_BROKER_OFF_REFUSED", "true", func(f *bootFlags) bool { return *f.gitPATBrokerOffRefused },
+	{"WARDYN_GIT_PAT_BROKER_OFF_REFUSED", "false", func(f *bootFlags) bool { return *f.gitPATBrokerOffRefused },
 		`(?m)^\s*RefuseGitPATBrokerOff:\s+\*f\.gitPATBrokerOffRefused,$`},
-	{"WARDYN_AWS_SIGV4_AT_PROXY", "on", func(f *bootFlags) bool { return api.ResolveAWSSigV4AtProxy(*f.awsSigV4AtProxy) },
+	{"WARDYN_AWS_SIGV4_AT_PROXY", "off", func(f *bootFlags) bool { return api.ResolveAWSSigV4AtProxy(*f.awsSigV4AtProxy) },
 		`(?m)^\s*AWSSigV4AtProxy:\s+api\.ResolveAWSSigV4AtProxy\(\*f\.awsSigV4AtProxy\),$`},
 }
 
-// TestCredentialSwitchesDefaultOff pins each credential switch off when its variable is unset, empty or
-// set to an off spelling, and on when set to its on spelling. Turning one on by default fails the
+// TestCredentialSwitchesDefaultOn pins each credential switch on when its variable is unset, empty or
+// set to an on spelling, and off when set to its off spelling. Turning one off by default fails the
 // "unset" and "empty" cases of that switch only.
-func TestCredentialSwitchesDefaultOff(t *testing.T) {
+func TestCredentialSwitchesDefaultOn(t *testing.T) {
 	oldArgs := os.Args
 	t.Cleanup(func() { os.Args = oldArgs })
 	for _, sw := range credentialSwitches {
@@ -44,10 +44,10 @@ func TestCredentialSwitchesDefaultOff(t *testing.T) {
 			env  *string // nil: unset
 			want bool
 		}{
-			{"unset", nil, false},
-			{"empty", new(string), false},
-			{"off", ptr("false"), false},
-			{"on", ptr(sw.on), true},
+			{"unset", nil, true},
+			{"empty", new(string), true},
+			{"on", ptr("true"), true},
+			{"off", ptr(sw.off), false},
 		} {
 			t.Run(sw.env+"/"+c.name, func(t *testing.T) {
 				for _, other := range credentialSwitches {

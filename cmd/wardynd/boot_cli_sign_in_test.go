@@ -93,19 +93,24 @@ func TestCLISignInWarnsWithoutSSO(t *testing.T) {
 	}
 }
 
-// Approving a CLI sign-in needs the typed code only when WARDYN_CLI_SIGN_IN_REQUIRE_CODE is true: off by default,
-// and on when the variable says so.
-func TestCLISignInFlags_RequireCodeOffByDefault(t *testing.T) {
+// Approving a CLI sign-in needs the typed code unless WARDYN_CLI_SIGN_IN_REQUIRE_CODE is false: on by default
+// since 0.11.0, also when the variable is empty, and off when the variable says so.
+func TestCLISignInFlags_RequireCodeOnByDefault(t *testing.T) {
 	prev := flag.CommandLine
 	t.Cleanup(func() { flag.CommandLine = prev })
 	resetFlags(t)
 	ensureUnset(t, "WARDYN_CLI_SIGN_IN_REQUIRE_CODE")
-	if cfg := registerCLISignInFlags().config(""); cfg.RequireCode {
-		t.Fatalf("config with the variable unset = %+v, want RequireCode false", cfg)
+	if cfg := registerCLISignInFlags().config(""); !cfg.RequireCode {
+		t.Fatalf("config with the variable unset = %+v, want RequireCode true", cfg)
 	}
 	resetFlags(t)
-	t.Setenv("WARDYN_CLI_SIGN_IN_REQUIRE_CODE", "true")
+	t.Setenv("WARDYN_CLI_SIGN_IN_REQUIRE_CODE", "")
 	if cfg := registerCLISignInFlags().config(""); !cfg.RequireCode {
-		t.Fatalf("config with WARDYN_CLI_SIGN_IN_REQUIRE_CODE=true = %+v, want RequireCode true", cfg)
+		t.Fatalf("config with the variable empty = %+v, want RequireCode true", cfg)
+	}
+	resetFlags(t)
+	t.Setenv("WARDYN_CLI_SIGN_IN_REQUIRE_CODE", "false")
+	if cfg := registerCLISignInFlags().config(""); cfg.RequireCode {
+		t.Fatalf("config with WARDYN_CLI_SIGN_IN_REQUIRE_CODE=false = %+v, want RequireCode false", cfg)
 	}
 }

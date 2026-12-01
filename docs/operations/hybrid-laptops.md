@@ -36,7 +36,7 @@
 > [!NOTE]
 > A runner holds four classes as `runner_resident` in its OS keystore: `env_secret`, `file_secret`, `ssh_key` and `git_pat_helper`. Its proxy holds a fifth, `ado_minted_pat`, in memory only; it is not put in the sandbox. Others are refused as `runner_resident`.
 >
-> With `WARDYN_RUNNER_SECRET_PLACEHOLDERS` on (off by default), a host-bound `env_secret` or `file_secret` is not held when it meets the placeholder limits (see [POLICIES.md](../POLICIES.md)); otherwise it is held as before. When it is not held, the runner gets a placeholder, which the organisation fills (`via_org`).
+> With `WARDYN_RUNNER_SECRET_PLACEHOLDERS` on (on by default), a host-bound `env_secret` or `file_secret` is not held when it meets the placeholder limits (see [POLICIES.md](../POLICIES.md)); otherwise it is held as before. When it is not held, the runner gets a placeholder, which the organisation fills (`via_org`).
 >
 > A refusal is `runner_posture_unmet` when the run's confinement floor or the runner's posture misses the class's requirement, otherwise `placement_credential`. Whoever controls the laptop as root can read a value while the runner holds it, so erasure is best-effort and never promised.
 
@@ -120,7 +120,7 @@ The switch is only as strong as the mark: review marked runners against your MDM
 - With proxy-inject off the sandbox would hold your real SSO token cache. A local `bedrock_sso` run is then refused at Review, preflight and create (`placement_credential`, naming `SandboxSpec.SecretEnv[WARDYN_AWS_SSO_CONFIG_B64]`), before Launch.
 - With proxy-inject on, `WARDYN_AWS_SSO_CONFIG_B64` is plain container env. `docker inspect` and a k8s pod spec show the SSO start URL, region, account id and role name, but no token or client secret.
 - With `WARDYN_AWS_SIGV4_AT_PROXY` off, the short-lived role credentials the SDK mints from it are still resident in the sandbox, because SigV4 signs in-process.
-- With `WARDYN_AWS_SIGV4_AT_PROXY` on (off by default), the run's proxy on your runner re-signs instead, and the sandbox holds a placeholder key pair ([ENV.md](../ENV.md#wardyn_aws_sigv4_at_proxy)).
+- With `WARDYN_AWS_SIGV4_AT_PROXY` on (on by default), the run's proxy on your runner re-signs instead, and the sandbox holds a placeholder key pair ([ENV.md](../ENV.md#wardyn_aws_sigv4_at_proxy)).
 - Role credentials the proxy has already redeemed keep signing until whichever comes first:
   - 5 minutes before they expire, at most the permission set's session duration (set it to `PT1H`);
   - about 1h5m after the runner loses its link.
