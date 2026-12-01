@@ -269,8 +269,8 @@ Scope: reachable from `./cmd/...` under the production build tags `docker,k8s`, 
 | `react-remove-scroll` | 2.7.2 | MIT |
 | `react-remove-scroll-bar` | 2.3.8 | MIT |
 | `react-resizable` | 3.2.0 | MIT |
-| `react-router` | 7.18.4 | MIT |
-| `react-router-dom` | 7.18.4 | MIT |
+| `react-router` | 7.18.5 | MIT |
+| `react-router-dom` | 7.18.5 | MIT |
 | `react-style-singleton` | 2.2.3 | MIT |
 | `react-use-measure` | 2.1.7 | MIT |
 | `resize-observer-polyfill` | 1.5.1 | MIT |
