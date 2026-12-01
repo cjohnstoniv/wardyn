@@ -593,9 +593,9 @@ func (p *Proxy) serveMITMRequest(w http.ResponseWriter, r *http.Request, host st
 				return
 			}
 		}
-		// The run's allowed_models judges a via_org request to a model host too: the organisation
-		// forwards it on, and nothing after this branch would see it.
-		releaseModels, modelRefused := p.allowedModelRefused(w, r, host, port, strings.TrimPrefix(r.URL.Path, "/"))
+		// The run's allowed_models, and its provider's model list, judge a via_org request to a model host
+		// too: the organisation forwards it on, and nothing after this branch would see it.
+		releaseModels, modelRefused := p.modelGatesRefused(w, r, host, port, strings.TrimPrefix(r.URL.Path, "/"))
 		defer releaseModels()
 		if modelRefused {
 			return
@@ -622,11 +622,12 @@ func (p *Proxy) serveMITMRequest(w http.ResponseWriter, r *http.Request, host st
 	if p.gatewayOffRouteRefusedInTunnel(w, r, host, port) {
 		return
 	}
-	// The run's allowed_models judges a model host's request before any door, gate or scan sees it.
-	// A method the policy refuses is left to serveAdmittedMITMRequest, which keeps its policy:method row.
+	// The run's allowed_models, and its provider's model list, judge a model host's request before any
+	// door, gate or scan sees it. A method the policy refuses is left to serveAdmittedMITMRequest, which
+	// keeps its policy:method row.
 	releaseModels, modelRefused := noopRelease, false
 	if p.evaluator.MethodAllowed(r.Method) {
-		releaseModels, modelRefused = p.allowedModelRefused(w, r, host, port, strings.TrimPrefix(r.URL.Path, "/"))
+		releaseModels, modelRefused = p.modelGatesRefused(w, r, host, port, strings.TrimPrefix(r.URL.Path, "/"))
 	}
 	defer releaseModels()
 	if modelRefused {

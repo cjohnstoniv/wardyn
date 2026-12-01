@@ -137,14 +137,12 @@ func (p *Proxy) serveViaOrg(w http.ResponseWriter, r *http.Request, route ViaOrg
 		return
 	}
 	if r.Method != http.MethodConnect {
-		// The run's allowed_models judges a plain via_org request to a model host as serveMITMRequest
-		// judges a terminated one: the organisation forwards it on, and nothing after this would see it.
-		defaultPort := 443
-		if r.URL != nil && r.URL.Scheme == "http" {
-			defaultPort = 80
-		}
-		host, port := splitHostPort(authority, defaultPort)
-		releaseModels, modelRefused := p.allowedModelRefused(w, r, host, port, strings.TrimPrefix(r.URL.Path, "/"))
+		// The run's allowed_models, and its provider's model list, judge a plain via_org request to a model
+		// host as serveMITMRequest judges a terminated one: the organisation forwards it on, and nothing
+		// after this would see it. The organisation dials the host on 443 alone (viaOrgAuthorityIs), so
+		// the request is judged as one to that port, whatever its scheme.
+		host, _ := splitHostPort(authority, 443)
+		releaseModels, modelRefused := p.modelGatesRefused(w, r, host, 443, strings.TrimPrefix(r.URL.Path, "/"))
 		defer releaseModels()
 		if modelRefused {
 			return

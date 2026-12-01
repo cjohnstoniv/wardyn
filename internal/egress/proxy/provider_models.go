@@ -22,8 +22,12 @@ import (
 // ruleSourceProviderModels marks every refusal this gate makes; the row's cause says which rule.
 const ruleSourceProviderModels = "brokered:provider-models"
 
-// providerModelNotListed is the sentence of a refused model the provider does not list.
-const providerModelNotListed = "model %q is not one of the models this run's model provider lists"
+// providerModelNotListed is the sentence of a refused model the provider does not list, and providerModelsList
+// the list's name in the gate's other sentences.
+const (
+	providerModelNotListed = "model %q is not one of the models this run's model provider lists"
+	providerModelsList     = "this run's model provider's models"
+)
 
 // compileProviderModels keys each provider's list by its address's host and port, the pair the brokered
 // route dials (llmUpstream), as compileLocalModels does. An entry that does not parse is dropped
@@ -38,7 +42,8 @@ func compileProviderModels(in map[string][]string) map[string]*modelLimit {
 		if !ok {
 			continue
 		}
-		l := &modelLimit{models: make(map[string]bool, len(models)), source: ruleSourceProviderModels, notListed: providerModelNotListed}
+		l := &modelLimit{models: make(map[string]bool, len(models)), source: ruleSourceProviderModels, notListed: providerModelNotListed,
+			list: providerModelsList, pathModels: true}
 		for _, m := range models {
 			l.models[m] = true
 		}
@@ -48,8 +53,8 @@ func compileProviderModels(in map[string][]string) map[string]*modelLimit {
 }
 
 // validateProviderModels refuses an entry whose key is not an http(s) URL with a host, one whose list is
-// empty (the control plane sends no entry for a provider with no list), or a list with an entry the
-// allowed_models list would refuse. A key is named by its host alone, as a local model's is.
+// empty (the control plane sends no entry for a provider with no list), or a list with an empty, padded
+// or repeated entry (validModelList). A key is named by its host alone, as a local model's is.
 func (c *Config) validateProviderModels() error {
 	for raw, models := range c.ProviderModels {
 		u, err := url.Parse(raw)
@@ -60,9 +65,8 @@ func (c *Config) validateProviderModels() error {
 		case len(models) == 0:
 			return fmt.Errorf("config: provider_models[%s]: must list at least one model", ref)
 		}
-		list := models
-		if err := (&Config{AllowedModels: &list}).validateAllowedModels(); err != nil {
-			return fmt.Errorf("config: provider_models[%s]: %w", ref, err)
+		if err := validModelList("provider_models["+ref+"]", models); err != nil {
+			return err
 		}
 	}
 	return nil

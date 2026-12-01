@@ -10,6 +10,7 @@ import { PROVIDER_EDITOR } from "../../../lib/model-providers-copy";
 import { Checkbox } from "../../ui/checkbox";
 import { Input } from "../../ui/input";
 import { Field } from "../../wardyn/form-primitives";
+import { modelListKind } from "./model-provider-models-draft";
 import {
   incompatibleReason,
   isBedrock,
@@ -47,8 +48,10 @@ export function HarnessBlock({
   // Model is required on a Bedrock provider (mp400ModelNeed) — E3's colfoot:
   // "Model is required for Bedrock, so that harness's settings are open until
   // it is filled" (QB-2), the same rule already applied to an endpoint's Path.
-  const needsModel = bedrock && row.ticked && !row.model.trim();
+  // So is a harness's default once the provider lists its models (modelListProblems): the row opens on it.
   const local = isLocal(draft.kind);
+  const listed = modelListKind(draft.kind) && !local && draft.modelRows.some((r) => r.id.trim());
+  const needsModel = (bedrock || listed) && row.ticked && !row.model.trim();
   // A local model's Model is a pick from the list, so it is always shown.
   const [open, setOpen] = React.useState(needsPath || needsModel || local);
   React.useEffect(() => {

@@ -67,6 +67,8 @@ type providerDenial struct {
 	// notListed is the one that answers 403 service_grant_not_listed.
 	serviceGrant bool
 	notListed    bool
+	// modelNotListed marks the refusal of a stored model pick the provider no longer lists (model_not_listed).
+	modelNotListed bool
 }
 
 // connectDenial is the one constructor of a credential refusal: its remedy is
@@ -563,6 +565,11 @@ func (s *Server) providerLaneForRun(ctx context.Context, run types.AgentRun, sit
 	case !p.Serves(run.Agent):
 		return providerLane{}, p.Kind, notServing
 	}
+	// The pick was checked at create against the provider then; this is the provider the env and the proxy's
+	// list are built from, which may list other models now.
+	if msg := modelPickRefusal(run.Model, p, true); msg != "" {
+		return providerLane{}, p.Kind, providerDenial{msg: msg, modelNotListed: true}
+	}
 	p = p.WithModelPick(run.Agent, run.Model) // the run's pick is its agent's model, in every arm's env (provider_models.go)
 	lane := providerLane{chosen: &chosenProvider{provider: p, owner: runIdentitySubject(ctx, run.CreatedBy)}}
 	if providerKeyKind(p.Kind) {
@@ -604,6 +611,9 @@ func (s *Server) refuseProviderDispatch(ctx context.Context, run types.AgentRun,
 	}
 	if d.credential {
 		data["reason"] = llmRefusalAuditReason
+	}
+	if d.modelNotListed {
+		data["reason"] = reasonModelNotListed
 	}
 	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create",
 		run.ID.String(), "failure", mustJSON(data)))
@@ -691,9 +701,11 @@ func (s *Server) applyProviderEnv(ctx context.Context, run types.AgentRun, lane 
 		sandboxEnv[envAnthropicAPIKey] = "wardyn-proxy-injected"
 		if model := lane.key.model; model != "" {
 			sandboxEnv[envAnthropicModel] = model
-			// Claude Code names a model per tier; on a local model every one is
-			// the allowlisted model, so no background call asks for another.
-			if lane.chosen != nil && lane.chosen.provider.Kind == types.ModelProviderLocalModel {
+			// Claude Code names a model per tier; on a local model, or a provider that
+			// lists its models, every one is the run's model, so no background call
+			// asks for a model the proxy would refuse (fast_model, below, is the
+			// haiku tier's when set: it is on the list by validation).
+			if lane.chosen != nil && (lane.chosen.provider.Kind == types.ModelProviderLocalModel || len(lane.chosen.provider.Models) > 0) {
 				for _, k := range []string{envDefaultOpusModel, envDefaultSonnetModel, envDefaultHaikuModel} {
 					sandboxEnv[k] = model
 				}

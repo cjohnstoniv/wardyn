@@ -6,7 +6,9 @@ package api
 import (
 	"cmp"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -94,9 +96,23 @@ func (s *Server) stepModelPick(f *runFold, _ *foldRecorder) bool {
 }
 
 // providerModelKey is the address the run's proxy keys a key lane's model list by: the lane's upstream,
-// or the vendor's own host when the provider sends to it.
+// or the vendor's own host when the provider sends to it, cut to its scheme, host and port. The proxy
+// holds one list per host and port, so two harnesses of one provider on two paths of its host write one
+// entry, not two the proxy would refuse as naming one address; a host on two ports stays two.
 func providerModelKey(l providerKeyLane) string {
-	return cmp.Or(l.upstream, "https://"+l.vendorHost)
+	raw := cmp.Or(l.upstream, "https://"+l.vendorHost)
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		return raw // the proxy's loader refuses it, as it would the lane's upstream
+	}
+	port := u.Port()
+	if port == "" {
+		port = "443"
+		if u.Scheme == "http" {
+			port = "80"
+		}
+	}
+	return u.Scheme + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), port)
 }
 
 // addProviderModels records a key lane's model list for the run's proxy: a local model's allowlist

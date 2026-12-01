@@ -25,10 +25,14 @@ export const PROVIDER_MODELS = {
   BAD_WINDOW: (id: string) => `The context window for "${id}" must be a whole number of tokens from 1 to ${MODEL_LIST_LIMITS.window.toLocaleString("en-US")}.`,
   NOT_SERVED: (id: string) => `"${id}" is not one of the model names this server offers. Add it to "Models runs may use" first.`,
   AGENT_OFF_LIST: (agent: string, model: string) => `${agent} is set to "${model}", which is not on this list. Add it here, or change that agent's model.`,
+  AGENT_NO_MODEL: (agent: string) => `${agent} has no model set. With a list, each agent needs its default model from the list: set that agent's model.`,
+  FAST_OFF_LIST: (agent: string, model: string) => `${agent} keeps the fast model "${model}", which is not on this list. Add it here.`,
   // The launch form's pick.
   PICK_LABEL: "Model",
   PICK_DEFAULT: (model?: string) => (model ? `Default (${model})` : "Default"),
   PICK_WINDOW: (tokens: number) => `${tokens.toLocaleString("en-US")} tokens of context`,
+  // An audit row of the proxy refusing a model the provider does not list.
+  AUDIT_REFUSED: "Refused: not on the provider's model list",
   // The run's header chip.
   RUN_MODEL: (model: string) => `Model · ${model}`,
 } as const;

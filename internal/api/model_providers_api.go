@@ -247,11 +247,13 @@ func stillDefaultRefusal(roster *types.AgentProviders, block *types.ModelProvide
 // changed (the change that, once people hold credentials for a provider,
 // invalidates every one of them), and which changed kind — and so got a fresh
 // UID (assignModelProviderUIDs), leaving every credential given for the old
-// kind to no provider. Never a base URL or a start URL: the audit log is read by
+// kind to no provider, and how many models each provider lists and whose list
+// changed. Never a base URL or a start URL: the audit log is read by
 // more people than the providers page is.
 func modelProviderAuditData(before, after types.ModelProviders) map[string]any {
 	ids, kinds, pairs, disabled, pins, changed := []string{}, []string{}, []string{}, []string{}, []string{}, []string{}
-	rekinded, identity, unbound, grants := []string{}, []string{}, []string{}, []string{}
+	rekinded, identity, unbound, grants, modelsChanged := []string{}, []string{}, []string{}, []string{}, []string{}
+	models := map[string]int{}
 	prior, priorByID := map[string]types.ModelProvider{}, map[string]types.ModelProvider{}
 	for _, p := range before.Providers {
 		prior[p.UID], priorByID[p.ID] = p, p
@@ -285,8 +287,14 @@ func modelProviderAuditData(before, after types.ModelProviders) map[string]any {
 		if old, ok := priorByID[p.ID]; ok && old.Kind != p.Kind {
 			rekinded = append(rekinded, p.ID)
 		}
+		if len(p.Models) > 0 {
+			models[p.ID] = len(p.Models)
+		}
+		if old, ok := prior[p.UID]; ok && !slices.Equal(old.Models, p.Models) {
+			modelsChanged = append(modelsChanged, p.ID)
+		}
 	}
-	for _, l := range [][]string{ids, kinds, pairs, disabled, pins, changed, rekinded, identity, unbound, grants} {
+	for _, l := range [][]string{ids, kinds, pairs, disabled, pins, changed, rekinded, identity, unbound, grants, modelsChanged} {
 		slices.Sort(l)
 	}
 	data := map[string]any{
@@ -304,6 +312,12 @@ func modelProviderAuditData(before, after types.ModelProviders) map[string]any {
 	}
 	if len(grants) > 0 { // absent unless a provider carries a service grant
 		data["service_grant"] = grants
+	}
+	if len(models) > 0 { // how many models each listing provider lists; absent when none lists any
+		data["models"] = models
+	}
+	if len(modelsChanged) > 0 { // the providers whose list this write changed; absent when none did
+		data["models_changed"] = modelsChanged
 	}
 	return data
 }

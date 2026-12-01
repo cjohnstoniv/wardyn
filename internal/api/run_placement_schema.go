@@ -77,7 +77,7 @@ var localDispatchFields = map[reflect.Type][]string{
 	reflect.TypeFor[types.IntegrationSecret]():    strings.Fields("Role SecretName Delivery"),
 	reflect.TypeFor[types.LocalFolderWallLayer](): strings.Fields("Layer Name Locked"),
 	reflect.TypeFor[types.MemberDrivePolicy]():    strings.Fields("Enabled KeepMainDrive MaxPerPerson SizeMiB StorageClass TeamDrives"),
-	reflect.TypeFor[types.ModelProvider]():        strings.Fields("ID UID Name Kind Disabled BaseURL Auth Bedrock Azure Local GatewayIdentity Harnesses OIDC ExtraHeaders"),
+	reflect.TypeFor[types.ModelProvider]():        strings.Fields("ID UID Name Kind Disabled BaseURL Auth Bedrock Azure Local GatewayIdentity Harnesses OIDC ExtraHeaders Models"),
 	reflect.TypeFor[types.ProviderOIDC]():         strings.Fields("Issuer AuthorizeURL TokenURL ClientID ClientSecretRef Scopes IdentityBinding RequireIDToken ServiceGrant"), // ClientSecretRef names an operator secret, never its value
 	reflect.TypeFor[types.ProviderServiceGrant](): strings.Fields("GrantType TokenURL ClientID Scope Audience ClientAuth ServiceIdentities"),                                  // the client secret is never part of it
 	reflect.TypeFor[types.SiteImages]():           strings.Fields("RequireDigest Admission"),
@@ -90,6 +90,7 @@ var localDispatchFields = map[reflect.Type][]string{
 	reflect.TypeFor[types.ProviderAuth]():         strings.Fields("Header Format"),
 	reflect.TypeFor[types.ProviderHeader]():       strings.Fields("Name Value"), // non-secret by validation (proxy.ReservedExtraHeader, ExtraHeaderValueRefusal): a secret-shaped value is refused
 	reflect.TypeFor[types.ProviderHarness]():      strings.Fields("Harness Model FastModel Path AuthHeader AuthFormat"),
+	reflect.TypeFor[types.ProviderModel]():        strings.Fields("ID ContextWindow"), // a model id and its context window, no credential
 	reflect.TypeFor[types.RunHarness]():           strings.Fields("Harness ModelProviderID Starts Task"),
 	// RunnerSettings: RequireManagedDevice is a bool refusing personal-trust runners. MDMDevice* are a public CA bundle and a CRL URL:
 	// no credential, and not sent to runners. MachineKindDenials are trust class and kind pairs: no credential, judged by the server

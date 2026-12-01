@@ -280,6 +280,12 @@ describe("RuleSourceChip", () => {
     expect(screen.getByText("batch requests cannot be checked against this run's allowed models")).toBeInTheDocument();
   });
 
+  // The provider's list: its own label, and no policy remedy, since the run's policy did not set the list.
+  it("names the provider model list's refusals, with no policy remedy", () => {
+    expect(ruleSourceLabel("brokered:provider-models")).toEqual({ label: "Refused: not on the provider's model list", tone: "danger" });
+    expect(isAttributedRefusal(event({ action: "egress.deny", data: { rule_source: "brokered:provider-models" } }))).toBe(false);
+  });
+
   it("offers Request access beside a refusal of the gate, and not beside an allowed route", () => {
     expect(isAttributedRefusal(event({ action: "egress.deny", data: { rule_source: "brokered:allowed-models" } }))).toBe(true);
     expect(isAttributedRefusal(event({ action: "egress.allow", data: { rule_source: "brokered:allowed-models" } }))).toBe(false);

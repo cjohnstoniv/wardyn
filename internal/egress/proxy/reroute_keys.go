@@ -57,11 +57,12 @@ func rerouteKeysIn(body []byte) (found []string, ok bool) {
 	return found, true
 }
 
-// rerouteGateRefused is the allowed models gate's check, run after the body's model was read and
-// listed: with the list set, a body carrying a rerouting key is refused, as one whose model could
-// not be read is. The gate read the body (bodyModel), so it is held charged; release returns
-// that charge. It returns true when it answered.
-func (p *Proxy) rerouteGateRefused(w http.ResponseWriter, r *http.Request, host string, port int, release func()) bool {
+// rerouteGateRefused is a model list gate's check, run after the body's model was read and listed:
+// with the list set, a body carrying a rerouting key is refused, as one whose model could not be
+// read is. The gate read the body (bodyModel), so it is held charged; release returns that charge.
+// source and list are the rule source and name of the list that holds the request (the run's
+// allowed_models or its provider's list), which the refusal names. It returns true when it answered.
+func (p *Proxy) rerouteGateRefused(w http.ResponseWriter, r *http.Request, host string, port int, release func(), source, list string) bool {
 	body, _ := r.Context().Value(chargedBodyKey{}).([]byte)
 	found, ok := rerouteKeysIn(body)
 	if ok && len(found) == 0 {
@@ -70,9 +71,9 @@ func (p *Proxy) rerouteGateRefused(w http.ResponseWriter, r *http.Request, host 
 	release()
 	cause := "the request body could not be read for rerouting keys"
 	if ok {
-		cause = "the request body carries rerouting keys (" + strings.Join(found, ", ") + ") that could pick a model off this run's allowed models list"
+		cause = "the request body carries rerouting keys (" + strings.Join(found, ", ") + ") that could pick a model off " + list + " list"
 	}
-	return p.refuseAllowedModel(w, r, host, port, http.StatusForbidden, reasonEgressDenied, cause)
+	return p.refuseModelLimit(w, r, host, port, http.StatusForbidden, source, reasonEgressDenied, cause)
 }
 
 // rerouteRoute reports whether the request is a body-bearing call to a route that carries a model,

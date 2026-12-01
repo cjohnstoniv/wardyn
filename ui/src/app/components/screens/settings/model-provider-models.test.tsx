@@ -32,6 +32,8 @@ const LISTED: ModelProvider = {
   harnesses: [{ harness: "claude-code", model: "big-x" }],
   models: [{ id: "big-x", context_window: 200000 }, { id: "small-x" }],
 };
+// An agent's default must be on a list, so a list built from none starts from an agent that names one.
+const WITH_DEFAULT: ModelProvider = { ...ANTHROPIC, harnesses: [{ harness: "claude-code", model: "big-x" }] };
 const LOCAL: ModelProvider = {
   id: "ollama",
   uid: "u-5",
@@ -99,7 +101,7 @@ describe("the models editor", () => {
   });
 
   it("adds rows with an id and a context window and writes them", async () => {
-    const user = open(ANTHROPIC);
+    const user = open(WITH_DEFAULT);
     await user.click(screen.getByRole("button", { name: T.ADD }));
     setField(screen.getByRole("textbox", { name: T.ID_LABEL(1) }), " big-x ");
     setField(screen.getByRole("textbox", { name: T.WINDOW_LABEL(1) }), "200000");
@@ -134,7 +136,7 @@ describe("the models editor", () => {
   });
 
   it("refuses a bad id and a bad context window", async () => {
-    const user = open(ANTHROPIC);
+    const user = open({ ...ANTHROPIC, harnesses: [{ harness: "claude-code", model: "ok-model" }] });
     await user.click(screen.getByRole("button", { name: T.ADD }));
     setField(screen.getByRole("textbox", { name: T.ID_LABEL(1) }), "has space");
     expect(screen.getByText(T.BAD_ID("has space"))).toBeInTheDocument();
@@ -155,6 +157,30 @@ describe("the models editor", () => {
     expect(screen.getByRole("button", { name: E.SAVE })).toBeDisabled();
     await user.click(screen.getByRole("button", { name: T.ADD }));
     setField(screen.getByRole("textbox", { name: T.ID_LABEL(3) }), "huge-x");
+    expect(screen.getByRole("button", { name: E.SAVE })).toBeEnabled();
+  });
+
+  it("holds Save while a ticked agent has no model, until that agent's model is set from the list", () => {
+    open({ ...LISTED, harnesses: [{ harness: "claude-code" }] });
+    expect(screen.getByText(T.AGENT_NO_MODEL("Claude Code"))).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: E.SAVE })).toBeDisabled();
+    setField(document.getElementById("mp-h-claude-code-model") as HTMLInputElement, "big-x");
+    expect(screen.queryByText(T.AGENT_NO_MODEL("Claude Code"))).toBeNull();
+    expect(screen.getByRole("button", { name: E.SAVE })).toBeEnabled();
+  });
+
+  it("holds Save while a fast model the agent keeps is not on the list, until it is added", async () => {
+    const endpoint: ModelProvider = {
+      id: "gw", uid: "u-9", name: "Gateway", kind: "custom_endpoint", base_url: "https://gw.corp.example",
+      harnesses: [{ harness: "claude-code", model: "big-x", path: "/v1", fast_model: "tiny-x" }],
+      models: [{ id: "big-x" }],
+    };
+    const user = open(endpoint);
+    expect(screen.getByText(T.FAST_OFF_LIST("Claude Code", "tiny-x"))).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: E.SAVE })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: T.ADD }));
+    setField(screen.getByRole("textbox", { name: T.ID_LABEL(2) }), "tiny-x");
+    expect(screen.queryByText(T.FAST_OFF_LIST("Claude Code", "tiny-x"))).toBeNull();
     expect(screen.getByRole("button", { name: E.SAVE })).toBeEnabled();
   });
 

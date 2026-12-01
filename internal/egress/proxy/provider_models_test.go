@@ -224,3 +224,18 @@ func TestProviderModels_ConfigLoads(t *testing.T) {
 		t.Fatalf("provider_models did not load: %+v %v", c, err)
 	}
 }
+
+// A listed model with a rerouting key in the body is refused under the provider's list, not under an
+// allowed_models list the run does not have.
+func TestProviderModels_RerouteKeyRefusalNamesTheProviderList(t *testing.T) {
+	p, up, buf := providerGateProxy(t, []string{"big-1"}, nil)
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, mustLocalReq(t, http.MethodPost, llmAnthropicPrefix+"messages", strings.NewReader(`{"model":"big-1","models":["zz"],"messages":[]}`)))
+	if rec.Code != http.StatusForbidden || up.reached {
+		t.Fatalf("status = %d reached = %v, want the rerouting body refused", rec.Code, up.reached)
+	}
+	d := lastDecision(t, buf)
+	if d.RuleSource != ruleSourceProviderModels || !strings.Contains(d.Cause, "off this run's model provider's models list") {
+		t.Fatalf("decision = %+v, want a %s row naming the provider's list", d, ruleSourceProviderModels)
+	}
+}

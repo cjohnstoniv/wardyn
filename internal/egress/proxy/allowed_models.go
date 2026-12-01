@@ -53,13 +53,20 @@ var (
 	bedrockBatchPaths    = map[string]bool{"/async-invoke": true, "/model-invocation-job": true}
 )
 
+// The sentences a refusal carries, each ending in the list it could not be checked against: allowedModelsList
+// for the run's allowed_models, a provider's own (provider_models.go) for its list.
 const (
-	// batchRefusal is the sentence a refused batch request carries.
-	batchRefusal = "batch requests cannot be checked against this run's allowed models"
-	// uncheckedRouteRefusal is the sentence a refused route with no model to check carries.
-	uncheckedRouteRefusal = "this request to a model host cannot be checked against this run's allowed models"
-	// unsafePathRefusal is the sentence a refused path with a dot, empty or unreadable segment carries.
-	unsafePathRefusal = "the request path has a dot, empty or unreadable segment, so it cannot be checked against this run's allowed models"
+	allowedModelsList = "this run's allowed models"
+	// batchRefusalFor is the start of the sentence a refused batch request carries.
+	batchRefusalFor = "batch requests cannot be checked against "
+	// uncheckedRouteRefusalFor is the start of the sentence a refused route with no model to check carries.
+	uncheckedRouteRefusalFor = "this request to a model host cannot be checked against "
+	// unsafePathRefusalFor is the start of the sentence a refused path with a dot, empty or unreadable segment carries.
+	unsafePathRefusalFor = "the request path has a dot, empty or unreadable segment, so it cannot be checked against "
+	// The allowed_models gate's own three.
+	batchRefusal          = batchRefusalFor + allowedModelsList
+	uncheckedRouteRefusal = uncheckedRouteRefusalFor + allowedModelsList
+	unsafePathRefusal     = unsafePathRefusalFor + allowedModelsList
 	// modelUnreadable is the sentence a refused request whose model cannot be found carries.
 	modelUnreadable = "the request's model could not be read"
 )
@@ -80,17 +87,34 @@ type modelLimit struct {
 	models map[string]bool
 	// bedrockRoutes is Config.BedrockRoutes keyed by hostKey: a Bedrock gateway's host -> its base path.
 	bedrockRoutes map[string]string
-	// source is the rule source a refusal's row carries, and notListed the sentence for a model not on
-	// the list (%q is the model). Zero is this gate's own (allowed_models); provider_models.go sets its own.
-	source, notListed string
+	// source is the rule source a refusal's row carries, notListed the sentence for a model not on the
+	// list (%q is the model), and list the list's name in the other sentences. Zero is this gate's own
+	// (allowed_models); provider_models.go sets its own.
+	source, notListed, list string
+	// pathModels holds a model named in the path (deployments/{model}, engines/{model}) to the list too.
+	// Set for a provider's list (provider_models.go).
+	pathModels bool
 }
 
-// refusal is l's rule source and not-listed sentence, the allowed_models gate's when l sets none.
-func (l *modelLimit) refusal() (source, notListed string) {
+// refusal is l's rule source, not-listed sentence and list name, the allowed_models gate's when l sets none.
+func (l *modelLimit) refusal() (source, notListed, list string) {
 	if l.source == "" {
-		return ruleSourceAllowedModels, "model %q is not on this run's allowed models list"
+		return ruleSourceAllowedModels, "model %q is not on this run's allowed models list", allowedModelsList
 	}
-	return l.source, l.notListed
+	return l.source, l.notListed, l.list
+}
+
+// pathModelSegments are the models a hosted request's path names: the segment after each deployments or
+// engines segment, the older OpenAI and Azure forms a suffix route match lets through ahead of the route.
+func pathModelSegments(cleaned string) []string {
+	segs := strings.Split(strings.TrimPrefix(cleaned, "/"), "/")
+	var out []string
+	for i := 0; i+1 < len(segs); i++ {
+		if segs[i] == "deployments" || segs[i] == "engines" {
+			out = append(out, segs[i+1])
+		}
+	}
+	return out
 }
 
 // compileAllowedModels is the limit the gate tests against: nil (the limit is off) for an unset
@@ -157,15 +181,20 @@ func (c *Config) validateAllowedModels() error {
 	if c.AllowedModels == nil {
 		return nil
 	}
+	return validModelList("allowed_models", *c.AllowedModels)
+}
+
+// validModelList refuses an empty, padded or repeated entry of the model list field names.
+func validModelList(field string, list []string) error {
 	seen := map[string]bool{}
-	for i, m := range *c.AllowedModels {
+	for i, m := range list {
 		switch {
 		case m == "":
-			return fmt.Errorf("config: allowed_models[%d]: must not be empty", i)
+			return fmt.Errorf("config: %s[%d]: must not be empty", field, i)
 		case strings.TrimSpace(m) != m:
-			return fmt.Errorf("config: allowed_models[%d]: %q has leading or trailing space", i, m)
+			return fmt.Errorf("config: %s[%d]: %q has leading or trailing space", field, i, m)
 		case seen[m]:
-			return fmt.Errorf("config: allowed_models[%d]: %q is listed twice", i, m)
+			return fmt.Errorf("config: %s[%d]: %q is listed twice", field, i, m)
 		}
 		seen[m] = true
 	}
@@ -340,9 +369,9 @@ func (p *Proxy) allowedModelRefused(w http.ResponseWriter, r *http.Request, host
 }
 
 // modelLimitRefused is the gate for limit l, which is set: allowedModelRefused's with the run's list, and
-// providerModelRefused's with the list of the provider at host:port.
+// modelGatesRefused's with the list of the provider at host:port.
 func (p *Proxy) modelLimitRefused(w http.ResponseWriter, r *http.Request, host string, port int, rest string, l *modelLimit) (func(), bool) {
-	source, notListed := l.refusal()
+	source, notListed, list := l.refusal()
 	refuse := func(status int, reason, cause string) bool {
 		return p.refuseModelLimit(w, r, host, port, status, source, reason, cause)
 	}
@@ -354,14 +383,14 @@ func (p *Proxy) modelLimitRefused(w http.ResponseWriter, r *http.Request, host s
 	}
 	cleaned, ok := cleanModelPath(raw, bedrock)
 	if !ok {
-		return noopRelease, refuse(http.StatusBadRequest, reasonUnsupportedPath, unsafePathRefusal)
+		return noopRelease, refuse(http.StatusBadRequest, reasonUnsupportedPath, unsafePathRefusalFor+list)
 	}
 	if routed { // a Bedrock gateway: its Bedrock API is under the base path, and nothing else on it is read
 		if cleaned, ok = underBase(cleaned, base); !ok {
 			if bodiless(r.Method) {
 				return noopRelease, false
 			}
-			return noopRelease, refuse(http.StatusForbidden, reasonEgressDenied, uncheckedRouteRefusal)
+			return noopRelease, refuse(http.StatusForbidden, reasonEgressDenied, uncheckedRouteRefusalFor+list)
 		}
 	}
 	check, model := checkPass, ""
@@ -375,9 +404,9 @@ func (p *Proxy) modelLimitRefused(w http.ResponseWriter, r *http.Request, host s
 	case checkPass:
 		return noopRelease, false
 	case checkBatch:
-		return noopRelease, refuse(http.StatusForbidden, reasonEgressDenied, batchRefusal)
+		return noopRelease, refuse(http.StatusForbidden, reasonEgressDenied, batchRefusalFor+list)
 	case checkUnchecked:
-		return noopRelease, refuse(http.StatusForbidden, reasonEgressDenied, uncheckedRouteRefusal)
+		return noopRelease, refuse(http.StatusForbidden, reasonEgressDenied, uncheckedRouteRefusalFor+list)
 	case checkBodyModel:
 		var err error
 		model, ok, release, err = p.bodyModel(r)
@@ -397,9 +426,18 @@ func (p *Proxy) modelLimitRefused(w http.ResponseWriter, r *http.Request, host s
 		release()
 		return noopRelease, refuse(http.StatusForbidden, reasonEgressDenied, fmt.Sprintf(notListed, shownModel(model)))
 	}
+	// A listed body model is not enough where the path names a model of its own: that one is held to the list too.
+	if check == checkBodyModel && l.pathModels && !bedrock {
+		for _, m := range pathModelSegments(cleaned) {
+			if !l.models[m] {
+				release()
+				return noopRelease, refuse(http.StatusForbidden, reasonEgressDenied, fmt.Sprintf(notListed, shownModel(m)))
+			}
+		}
+	}
 	// A listed model is not enough: a rerouting key in the body can send the call to another
 	// (reroute_keys.go). The bytes bodyModel read are held, so this reads nothing again.
-	if check == checkBodyModel && p.rerouteGateRefused(w, r, host, port, release) {
+	if check == checkBodyModel && p.rerouteGateRefused(w, r, host, port, release, source, list) {
 		return noopRelease, true
 	}
 	return release, false
@@ -411,11 +449,6 @@ func shownModel(m string) string {
 		return m[:maxModelNameShown] + "..."
 	}
 	return m
-}
-
-// refuseAllowedModel is refuseModelLimit under this gate's own rule source.
-func (p *Proxy) refuseAllowedModel(w http.ResponseWriter, r *http.Request, host string, port int, status int, reason, cause string) bool {
-	return p.refuseModelLimit(w, r, host, port, status, ruleSourceAllowedModels, reason, cause)
 }
 
 // refuseModelLimit records the refusal under source (the cause says which rule) and answers in the

@@ -108,6 +108,23 @@ export function hostBadge(host: Pick<AccessHost, "verdict">, answered: boolean):
  * The harness that starts with the run, as the server reads it (startsHarness): an interactive harness
  * startup's tool, or a background agent task's agent. No startup, or a command one, starts none.
  */
+/**
+ * Who a model pick belongs to: the harness the run starts with and the provider its tool names. Undefined when the run
+ * starts with no harness it lists, where no picker shows, so a pick there would be sent unseen.
+ */
+export function modelPickOwner(intent: RunIntent): string | undefined {
+  const harness = intent.startup?.kind === "harness" ? intent.startup.tool : intent.workload?.kind === "agent_task" ? intent.workload.agent : undefined;
+  const tool = harness ? (intent.tools ?? []).find((t) => t.kind === "harness" && t.id === harness) : undefined;
+  return tool ? `${tool.id}\u0000${tool.model_provider ?? ""}` : undefined;
+}
+
+/** next without its model pick when the pick's owner is not the one it had in prev (modelPickOwner). */
+export function keepModelPick(prev: RunIntent, next: RunIntent): RunIntent {
+  if (next.model === undefined) return next;
+  const owner = modelPickOwner(next);
+  return owner !== undefined && owner === modelPickOwner(prev) ? next : withKeys(next, { model: undefined });
+}
+
 export const startsWithRun = (intent: RunIntent, harness: string): boolean =>
   intent.startup?.kind === "harness"
     ? intent.startup.tool === harness

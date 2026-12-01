@@ -4,6 +4,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress/proxy"
+	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -133,25 +135,30 @@ func TestProviderModelsWriteValidation(t *testing.T) {
 	}
 }
 
-// TestModelPickDispatch: the run's pick is its agent's model in the harness env, the small model alias
-// stays, and the run's proxy is handed the provider's whole list for the provider's address. A provider
-// with no list hands the proxy nothing.
+// TestModelPickDispatch: the run's pick is its agent's model in the harness env, and with a list every
+// Claude Code tier alias is that model, the haiku tier fast_model's when set, so no background call asks
+// for a model the proxy refuses. The run's proxy is handed the provider's whole list for the provider's
+// host and port. A provider with no list hands the proxy nothing and pins no tier.
 func TestModelPickDispatch(t *testing.T) {
-	endpoint := func(models []types.ProviderModel) types.ModelProvider {
+	endpoint := func(fast string, models []types.ProviderModel) types.ModelProvider {
 		p := mpKeyProvider("corp-gw", "uid-gw", types.ModelProviderCustomEndpoint,
-			types.ProviderHarness{Harness: "claude-code", Path: "/inference", Model: "big-1", FastModel: "small-1"})
+			types.ProviderHarness{Harness: "claude-code", Path: "/inference", Model: "big-1", FastModel: fast})
 		p.BaseURL, p.Models = "https://gw.corp.example", models
 		return p
 	}
 	listed := []types.ProviderModel{{ID: "big-1"}, {ID: "small-1"}, {ID: "other-1"}}
+	all := []string{"big-1", "small-1", "other-1"}
 	for _, tc := range []struct {
-		name, pick, wantModel string
-		p                     types.ModelProvider
-		wantList              []string
+		name, pick, key        string
+		p                      types.ModelProvider
+		model, top, mid, small string
+		wantList               []string
 	}{
-		{"a pick", "other-1", "other-1", endpoint(listed), []string{"big-1", "small-1", "other-1"}},
-		{"no pick", "", "big-1", endpoint(listed), []string{"big-1", "small-1", "other-1"}},
-		{"no list", "", "big-1", endpoint(nil), nil},
+		{"a pick", "other-1", "https://gw.corp.example:443", endpoint("small-1", listed), "other-1", "other-1", "other-1", "small-1", all},
+		{"no pick", "", "https://gw.corp.example:443", endpoint("small-1", listed), "big-1", "big-1", "big-1", "small-1", all},
+		{"no fast model", "other-1", "https://gw.corp.example:443", endpoint("", listed), "other-1", "other-1", "other-1", "other-1", all},
+		{"an API key provider", "small-1", "https://api.anthropic.com:443", listedKeyProvider(), "small-1", "small-1", "small-1", "small-1", []string{"big-1", "small-1"}},
+		{"no list", "", "https://gw.corp.example:443", endpoint("small-1", nil), "big-1", "", "", "small-1", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := &bearerGuardStore{
@@ -164,13 +171,12 @@ func TestModelPickDispatch(t *testing.T) {
 			if !ok {
 				t.Fatal("dispatch refused the run")
 			}
-			if env["ANTHROPIC_MODEL"] != tc.wantModel || env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] != "small-1" {
-				t.Errorf("ANTHROPIC_MODEL = %q, ANTHROPIC_DEFAULT_HAIKU_MODEL = %q, want %q and small-1",
-					env["ANTHROPIC_MODEL"], env["ANTHROPIC_DEFAULT_HAIKU_MODEL"], tc.wantModel)
+			got := []string{env["ANTHROPIC_MODEL"], env["ANTHROPIC_DEFAULT_OPUS_MODEL"], env["ANTHROPIC_DEFAULT_SONNET_MODEL"], env["ANTHROPIC_DEFAULT_HAIKU_MODEL"]}
+			if want := []string{tc.model, tc.top, tc.mid, tc.small}; !slices.Equal(got, want) {
+				t.Errorf("model and the three tier models = %q, want %q", got, want)
 			}
-			got := plan.providerModels["https://gw.corp.example/inference"]
-			if !slices.Equal(got, tc.wantList) || (tc.wantList == nil && plan.providerModels != nil) {
-				t.Errorf("provider models = %v, want %v under the provider's address", plan.providerModels, tc.wantList)
+			if !slices.Equal(plan.providerModels[tc.key], tc.wantList) || (tc.wantList == nil && plan.providerModels != nil) {
+				t.Errorf("provider models = %v, want %v under %s", plan.providerModels, tc.wantList, tc.key)
 			}
 		})
 	}
@@ -206,5 +212,131 @@ func TestSetupProviderModels(t *testing.T) {
 	}
 	if models, defaults := setupProviderModels(keyProvider("plain", "claude-code"), []string{"claude-code"}); models != nil || defaults != nil {
 		t.Errorf("no list: models = %v defaults = %v", models, defaults)
+	}
+}
+
+// TestModelPickDispatchRechecksTheList: dispatch checks the run's stored pick against the provider it
+// builds the env and the proxy's list from, so a pick the provider stopped listing after create is
+// refused model_not_listed before any credential is authored. A run that made no pick is not.
+func TestModelPickDispatchRechecksTheList(t *testing.T) {
+	endpoint := func(models []types.ProviderModel) types.ModelProvider {
+		p := mpKeyProvider("corp-gw", "uid-gw", types.ModelProviderCustomEndpoint,
+			types.ProviderHarness{Harness: "claude-code", Path: "/inference", Model: "big-1"})
+		p.BaseURL, p.Models = "https://gw.corp.example", models
+		return p
+	}
+	for _, tc := range []struct {
+		name, pick string
+		models     []types.ProviderModel
+		ok         bool
+	}{
+		{"still listed", "other-1", []types.ProviderModel{{ID: "big-1"}, {ID: "other-1"}}, true},
+		{"the whole list removed", "other-1", nil, false},
+		{"its id removed", "other-1", []types.ProviderModel{{ID: "big-1"}}, false},
+		{"no pick, list removed", "", nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := endpoint(tc.models)
+			st := &bearerGuardStore{
+				run:  types.AgentRun{ID: uuid.New(), Agent: "claude-code", CreatedBy: mpOwner, ModelProviderID: p.ID, Model: tc.pick},
+				site: types.SiteConfig{ModelProviders: providerBlock(p)},
+			}
+			h := mpHarness(t, st, p)
+			rows := harnessRows{{Harness: "claude-code", ModelProviderID: p.ID, Starts: true}}
+			_, env, grants, ok := dispatchLanes(t, h, st, rows, &types.RunPolicySpec{}, nil)
+			if ok != tc.ok {
+				t.Fatalf("dispatch ok = %v, want %v", ok, tc.ok)
+			}
+			if tc.ok {
+				if want := cmp.Or(tc.pick, "big-1"); env["ANTHROPIC_MODEL"] != want {
+					t.Errorf("ANTHROPIC_MODEL = %q, want %q", env["ANTHROPIC_MODEL"], want)
+				}
+				return
+			}
+			if len(grants) != 0 {
+				t.Errorf("a refused pick authored %d grant(s)", len(grants))
+			}
+			if rows := auditDatums(h, "run.create"); !strings.Contains(rows, reasonModelNotListed) || !strings.Contains(rows, `\"other-1\"`) {
+				t.Errorf("the refusal's run.create row does not name the reason and the pick: %s", rows)
+			}
+		})
+	}
+}
+
+// TestProviderModelsTwoHarnessPathsLoad: one provider serving two harnesses on two paths of its host
+// hands the proxy one list for that host and port, and the config dispatch builds loads.
+func TestProviderModelsTwoHarnessPathsLoad(t *testing.T) {
+	p := types.ModelProvider{ID: "gw", UID: "uid-gw", Kind: types.ModelProviderCustomEndpoint, BaseURL: "https://gw.corp.example",
+		Harnesses: []types.ProviderHarness{{Harness: "claude-code", Path: "/anthropic", Model: "big-1"}, {Harness: laneSecondHarness, Path: "/openai", Model: "gpt-1"}},
+		Models:    []types.ProviderModel{{ID: "big-1"}, {ID: "gpt-1"}}}
+	st := &bearerGuardStore{
+		run:  types.AgentRun{ID: uuid.New(), Agent: "claude-code", CreatedBy: mpOwner, ModelProviderID: p.ID},
+		site: types.SiteConfig{ModelProviders: providerBlock(p)},
+	}
+	h, sec := bearerGuardHarness(t, st)
+	if err := sec.For(mpOwner).Put(context.Background(), providerSecretName(p.UID, providerKeyPart), []byte(mpOwnerKey)); err != nil {
+		t.Fatal(err)
+	}
+	rows := harnessRows{{Harness: "claude-code", ModelProviderID: p.ID, Starts: true}, {Harness: laneSecondHarness, ModelProviderID: p.ID}}
+	plan, _, _, ok := dispatchLanes(t, h, st, rows, &types.RunPolicySpec{}, nil)
+	if !ok {
+		t.Fatal("dispatch refused the run")
+	}
+	want := map[string][]string{"https://gw.corp.example:443": {"big-1", "gpt-1"}}
+	if len(plan.providerModels) != 1 || !slices.Equal(plan.providerModels["https://gw.corp.example:443"], want["https://gw.corp.example:443"]) {
+		t.Fatalf("provider models = %v, want %v", plan.providerModels, want)
+	}
+	raw, err := runner.BuildProxyConfig(st.run.ID, runner.ProxyConfig{RunToken: "tok", ControlPlaneURL: "http://127.0.0.1:8080",
+		LLMUpstreams: plan.llmUpstreams, ProviderModels: plan.providerModels}, runner.ProxyListenPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := proxy.LoadConfigBytes(raw); err != nil {
+		t.Fatalf("the dispatched config does not load: %v", err)
+	}
+}
+
+// TestProviderModelKey: one entry per scheme, host and port; a path never splits it, a port does.
+func TestProviderModelKey(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://GW.corp.example/anthropic": "https://gw.corp.example:443",
+		"https://gw.corp.example:443/x":     "https://gw.corp.example:443",
+		"https://gw.corp.example:8443/x":    "https://gw.corp.example:8443",
+		"http://10.0.0.5:11434/v1":          "http://10.0.0.5:11434",
+		"http://[fd00::1]/v1":               "http://[fd00::1]:80",
+	} {
+		if got := providerModelKey(providerKeyLane{upstream: in}); got != want {
+			t.Errorf("%s: key = %q, want %q", in, got, want)
+		}
+	}
+	if got := providerModelKey(providerKeyLane{vendorHost: "api.anthropic.com"}); got != "https://api.anthropic.com:443" {
+		t.Errorf("vendor host: key = %q", got)
+	}
+}
+
+// TestProviderModelsAuditFacets: model_provider.write says how many models each provider lists and whose
+// list the write changed, and says nothing of either when no provider lists any.
+func TestProviderModelsAuditFacets(t *testing.T) {
+	plain := keyProvider("corp", "claude-code")
+	plain.UID = "uid-corp"
+	none := modelProviderAuditData(types.ModelProviders{}, types.ModelProviders{Providers: []types.ModelProvider{plain}})
+	if _, named := none["models"]; named {
+		t.Error("a write with no list names models")
+	}
+	if _, named := none["models_changed"]; named {
+		t.Error("a write with no list names models_changed")
+	}
+	data := modelProviderAuditData(types.ModelProviders{Providers: []types.ModelProvider{plain}},
+		types.ModelProviders{Providers: []types.ModelProvider{listedKeyProvider()}})
+	if got, _ := data["models"].(map[string]int); got["corp"] != 2 || len(got) != 1 {
+		t.Errorf("models = %#v, want {corp: 2}", data["models"])
+	}
+	if got, _ := data["models_changed"].([]string); !slices.Equal(got, []string{"corp"}) {
+		t.Errorf("models_changed = %#v, want [corp]", data["models_changed"])
+	}
+	same := modelProviderAuditData(types.ModelProviders{Providers: []types.ModelProvider{listedKeyProvider()}},
+		types.ModelProviders{Providers: []types.ModelProvider{listedKeyProvider()}})
+	if _, named := same["models_changed"]; named {
+		t.Error("an unchanged list is named as changed")
 	}
 }

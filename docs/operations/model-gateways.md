@@ -83,13 +83,18 @@ A provider can list the models it serves (`models`, Settings → Model providers
 
 - A person picks with the run-create body's `model`, or the console's Model picker under the harness's provider. It is the model of the run's own agent.
 - A model the provider does not list, or any pick on a provider with no list, is refused `422` `model_not_listed`.
-- The run keeps the pick (`model` on the run): a queued start checks it again, and revive and restart keep it.
-- The harness gets the pick where it gets `model`: `ANTHROPIC_MODEL` for Claude Code, `WARDYN_CODEX_MODEL` for the Codex CLI. `fast_model` still sets the small-model alias.
-- The proxy allows the whole list on the provider's address, not only the pick. The harness's small model and an app that calls several listed models keep working.
+- The run keeps the pick (`model` on the run), and revive and restart keep it.
+- The run's start checks the pick against the provider again. A pick the provider stopped listing is refused `model_not_listed`, and the run fails before any credential is made.
+- The harness gets the pick where it gets `model`: `ANTHROPIC_MODEL` for Claude Code, `WARDYN_CODEX_MODEL` for the Codex CLI.
+- Claude Code's tier models (`ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`) are all set to the pick, so its background calls ask for a listed model. The small tier takes `fast_model` instead when it is set.
+- The proxy allows the whole list on the provider's host and port, not only the pick, so an app that calls several listed models keeps working.
+- A run keeps the list it started with, through revive and restart: a later change to the list reaches new runs only.
+- It holds every lane a model call can leave by: the brokered route, the plain lane, a terminated tunnel and a `via_org` route.
 - The run's governed `allowed_models` list is checked first, so a call passes only a model both lists hold. On `local_model` the list narrows the server's allowlist instead.
 - The proxy reads the model as the `allowed_models` gate does: from the JSON body of the Anthropic Messages and OpenAI chat, completions and responses routes.
 - It fails closed the same way. These are refused: a body with no readable `model`; an encoded or over-limit body; a batch or upload; any other request on that address that is not a read.
 - A refusal is a `403` or `400` in the route's provider error shape, with a `brokered:provider-models` decision row.
+- A body the proxy has no room to hold at that moment is a `502` with a `brokered:llm` row instead, as under `allowed_models`.
 - The context window is shown to people only. The Claude Code and Codex CLI images read no context-window setting from Wardyn.
 
 ## What Wardyn checks, and what the gateway does

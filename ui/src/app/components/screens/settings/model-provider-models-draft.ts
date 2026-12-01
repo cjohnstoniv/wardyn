@@ -58,12 +58,17 @@ export function modelListProblems(d: ProviderDraft, harnesses: HarnessRow[]): st
     seen.add(id);
     if (r.window.trim() && !windowOk(r.window.trim())) out.push(PROVIDER_MODELS.BAD_WINDOW(id || String(i + 1)));
   });
-  // A local model's agent asks for the first server model when none is set (providerFrom).
+  // Each ticked agent's default must be on the list, and so must a fast model it keeps from the stored row (the editor
+  // shows none for these kinds; providerFrom sends it on). A local model's agent asks for the first server model when
+  // none is set (providerFrom).
   for (const [agent, h] of Object.entries(d.harnesses)) {
+    if (!h.ticked) continue;
+    const shown = harnesses.find((x) => x.id === agent)?.display ?? agent;
     const model = h.model.trim() || (d.kind === "local_model" ? (d.models[0] ?? "") : "");
-    if (h.ticked && model && !listed.has(model)) {
-      out.push(PROVIDER_MODELS.AGENT_OFF_LIST(harnesses.find((x) => x.id === agent)?.display ?? agent, model));
-    }
+    if (!model) out.push(PROVIDER_MODELS.AGENT_NO_MODEL(shown));
+    else if (!listed.has(model)) out.push(PROVIDER_MODELS.AGENT_OFF_LIST(shown, model));
+    const fast = h.fastModel?.trim();
+    if (fast && !listed.has(fast)) out.push(PROVIDER_MODELS.FAST_OFF_LIST(shown, fast));
   }
   return out;
 }
