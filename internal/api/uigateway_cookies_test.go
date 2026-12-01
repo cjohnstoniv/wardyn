@@ -13,6 +13,7 @@ import (
 	"net/textproto"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/cjohnstoniv/wardyn/internal/auth/oidc"
@@ -34,6 +35,12 @@ var uiGatewayModes = []uiGatewayMode{
 // and base, then relays one request carrying extraCookies (raw, after the
 // relay's own session cookie) and returns the response.
 func (h *uiHarness) relayIn(mode uiGatewayMode, extraCookies string) *httptest.ResponseRecorder {
+	h.t.Helper()
+	return h.relayInWith(mode, extraCookies, nil)
+}
+
+// relayInWith is relayIn, with mutate (when set) run on the relayed request before it is sent.
+func (h *uiHarness) relayInWith(mode uiGatewayMode, extraCookies string, mutate func(*http.Request)) *httptest.ResponseRecorder {
 	h.t.Helper()
 	h.srv.cfg.BasePath, h.srv.cfg.UIOriginTemplate = mode.basePath, mode.originTemplate
 	gw := h.srv.UIGatewayHandler()
@@ -66,6 +73,9 @@ func (h *uiHarness) relayIn(mode uiGatewayMode, extraCookies string) *httptest.R
 	req.AddCookie(sess)
 	if extraCookies != "" {
 		req.Header.Set("Cookie", req.Header.Get("Cookie")+"; "+extraCookies)
+	}
+	if mutate != nil {
+		mutate(req)
 	}
 	rec := httptest.NewRecorder()
 	gw.ServeHTTP(rec, req)
@@ -111,6 +121,41 @@ func TestUIGateway_InboundCookiePolicy(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestUIGateway_RelaySendsTheAppItsPrefix: every relayed request carries X-Forwarded-Prefix, the path the browser
+// used up to the app's root, in path mode (behind the base path), in host mode and with neither. The gateway sets it
+// after the inbound strip, so a value the browser or a front proxy sent, in any spelling, never reaches the app.
+func TestUIGateway_RelaySendsTheAppItsPrefix(t *testing.T) {
+	modes := append([]uiGatewayMode{{name: "plain"}}, uiGatewayModes...)
+	for _, mode := range modes {
+		t.Run(mode.name, func(t *testing.T) {
+			seen := make(chan http.Header, 1)
+			h := newUIHarness(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				seen <- r.Header.Clone()
+				_, _ = io.WriteString(w, "ok")
+			}))
+			h.relayInWith(mode, "", func(r *http.Request) {
+				r.Header.Set("X-Forwarded-Prefix", "/evil")
+				r.Header["x-forwarded-prefix"] = []string{"/evil2"}
+			})
+			got := <-seen
+			want := mode.basePath + uiRelayPrefix(h.run.ID, "code")
+			if mode.originTemplate != "" {
+				want = uiRelayPrefix(h.run.ID, "code")
+			}
+			if v := got.Values("X-Forwarded-Prefix"); !slices.Equal(v, []string{want}) {
+				t.Fatalf("X-Forwarded-Prefix at the app = %q, want exactly %q", v, want)
+			}
+			for k, vs := range got {
+				for _, v := range vs {
+					if strings.Contains(v, "evil") {
+						t.Fatalf("a client value reached the app under %q: %q", k, v)
+					}
+				}
+			}
+		})
 	}
 }
 

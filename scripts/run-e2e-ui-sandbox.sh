@@ -25,6 +25,7 @@
 #     no wardyn_* cookie, no Authorization and no ?ticket reaches the app; a
 #     non-wardyn cookie does; the app's own Set-Cookie: wardyn_* is dropped on
 #     the way out while its ordinary cookie survives
+#   - the app gets X-Forwarded-Prefix from the gateway, never the client's
 #   - the exec baseline: one relayed socat exec is POOLED, not one per request
 #     (20 requests must not leave 20 execs), and the pool's idle reap actually
 #     ends them
@@ -413,6 +414,7 @@ ECHO_SESS="$(sed -n 's/.*[Ss]et-[Cc]ookie: *wardyn_ui_sess=\([^;]*\).*/\1/p' "${
 code=$(curl -sS -m 60 -o "${TMPDIR}/echo.txt" -D "${TMPDIR}/echo.h" -w '%{http_code}' \
   -H "Cookie: wardyn_ui_sess=${ECHO_SESS}; wardyn_admin_token=MUST-NOT-LEAK; app_cookie=keepme" \
   -H "Authorization: Bearer MUST-NOT-LEAK" \
+  -H "X-Forwarded-Prefix: /MUST-NOT-LEAK" \
   "${UIBASE}/r/${RUN_ID}/echo/probe?ticket=MUST-NOT-LEAK&keep=yes")
 if [[ "${code}" == "200" ]] && grep -q "ECHO-END" "${TMPDIR}/echo.txt"; then
   if ! grep -qi "MUST-NOT-LEAK" "${TMPDIR}/echo.txt" \
@@ -423,6 +425,11 @@ if [[ "${code}" == "200" ]] && grep -q "ECHO-END" "${TMPDIR}/echo.txt"; then
   else
     fail "inbound strip: the app saw something it must not:
 $(cat "${TMPDIR}/echo.txt")"
+  fi
+  if grep -qix "x-forwarded-prefix: /r/${RUN_ID}/echo" "${TMPDIR}/echo.txt"; then
+    pass "prefix: the app got X-Forwarded-Prefix /r/<run>/echo from the gateway, and not the client's value"
+  else
+    fail "prefix: X-Forwarded-Prefix at the app: $(grep -i 'x-forwarded-prefix' "${TMPDIR}/echo.txt" | tr '\n' '|')"
   fi
   if ! grep -qi "set-cookie:.*wardyn_" "${TMPDIR}/echo.h" && grep -qi "set-cookie:.*app_ok=1" "${TMPDIR}/echo.h"; then
     pass "outbound strip: the app's Set-Cookie: wardyn_ui_sess was dropped, its ordinary cookie kept"
@@ -655,7 +662,7 @@ refill() { sleep 2; }
 code="000"
 for _ in $(seq 1 12); do
   code=$(hreq "${RUN_BG_ID}" "${TMPDIR}/tok" -H "Authorization: Bearer ${CALLER_INBOUND}" \
-    -H "X-Wardyn-Caller: spoofed-admin" -H "X-Wardyn-Admin: yes" "$(iurl "${RUN_BG_ID}" api "probe?secret=querysecret")")
+    -H "X-Wardyn-Caller: spoofed-admin" -H "X-Wardyn-Admin: yes" -H "X-Forwarded-Prefix: /spoofed-prefix" "$(iurl "${RUN_BG_ID}" api "probe?secret=querysecret")")
   [[ "${code}" == "200" ]] && grep -q "ECHO-END" "${TMPDIR}/tok.body" && break
   sleep 5
 done
@@ -671,11 +678,16 @@ if [[ "$(grep -ic '^x-wardyn-caller:' "${TMPDIR}/tok.body")" == "1" ]] \
 else
   fail "token path: caller headers at the app: $(grep -i 'x-wardyn' "${TMPDIR}/tok.body" | tr '\n' '|')"
 fi
-if ! grep -qiE 'spoofed-admin|x-wardyn-admin|^authorization:' "${TMPDIR}/tok.body" && ! grep -q "${CALLER_INBOUND}" "${TMPDIR}/tok.body"; then
+if ! grep -qiE 'spoofed-admin|spoofed-prefix|x-wardyn-admin|^authorization:' "${TMPDIR}/tok.body" && ! grep -q "${CALLER_INBOUND}" "${TMPDIR}/tok.body"; then
   pass "token path: a client-sent X-Wardyn-* header and the bearer did not reach the app"
 else
   fail "token path: the app saw something it must not:
 $(cat "${TMPDIR}/tok.body")"
+fi
+if grep -qix "x-forwarded-prefix: /r/${RUN_BG_ID}/api" "${TMPDIR}/tok.body"; then
+  pass "token path: X-Forwarded-Prefix reached the app, set by the gateway (host mode)"
+else
+  fail "token path: X-Forwarded-Prefix at the app: $(grep -i 'x-forwarded-prefix' "${TMPDIR}/tok.body" | tr '\n' '|')"
 fi
 
 refill

@@ -5,6 +5,7 @@ package api
 
 import (
 	"net/http"
+	"slices"
 	"testing"
 )
 
@@ -39,5 +40,26 @@ func TestUIGateway_IngressHeadersNeverReachTheSandbox(t *testing.T) {
 	}
 	if got.Get("X-App-Trace") != "kept" {
 		t.Errorf("an app's own header was lost: %v", got)
+	}
+}
+
+// An inbound token's call gets the same X-Forwarded-Prefix as a browser's: the gateway's value for the app, with the
+// caller's own removed, and the caller header still set. REVERT PROOF: without the Set the header is absent; set
+// before uiStripInbound it is deleted.
+func TestUIGateway_InboundCallGetsThePrefix(t *testing.T) {
+	h, seen := inboundHarness(t, "user:bob")
+	rec := h.call("wdn_bob", func(r *http.Request) {
+		r.Header.Set("X-Forwarded-Prefix", "/spoof")
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("call = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	got := <-seen
+	want := []string{h.srv.uiBasePath() + uiRelayPrefix(h.run.ID, "code")}
+	if v := got.Values("X-Forwarded-Prefix"); !slices.Equal(v, want) {
+		t.Errorf("X-Forwarded-Prefix at the app = %q, want %q", v, want)
+	}
+	if got.Get("X-Wardyn-Caller") != "bob" {
+		t.Errorf("X-Wardyn-Caller = %q, want bob", got.Get("X-Wardyn-Caller"))
 	}
 }

@@ -91,6 +91,10 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 			on:  upgradeEstate{AWSCLISigV4Lane: true},
 			off: upgradeEstate{AWSSSOProxyInject: true, Site: sso},
 		},
+		"ui_forwarded_prefix": {
+			on:  upgradeEstate{UIGatewayOn: true},
+			off: upgradeEstate{},
+		},
 	}
 	for _, d := range defaultChanges {
 		f, ok := fixtures[d.Name]
@@ -462,6 +466,30 @@ func TestDefaultsChangedRow_SecretPlaceholderSwitches(t *testing.T) {
 			if rowShows(detail, n) {
 				t.Errorf("%s: row %q, want no %s", c.name, detail, n)
 			}
+		}
+	}
+}
+
+// The relayed-prefix entry reaches a deployment only where the UI gateway is on: a listen address, a session key of at least
+// 32 bytes and a store, as uiGatewayEnabled reads them.
+func TestDefaultsChangedRow_UIForwardedPrefixFollowsTheGateway(t *testing.T) {
+	// enforce, the default since 0.11.0-rc.8, would add its own entry since rc.10.
+	t.Setenv(envIdentityNarrowing, identityNarrowingAudit)
+	key := make([]byte, 32)
+	for _, c := range []struct {
+		name string
+		cfg  Config
+		want bool
+	}{
+		{"gateway on", Config{UIListenAddr: ":8081", UISessionKey: key}, true},
+		{"no listen address", Config{UISessionKey: key}, false},
+		{"session key too short", Config{UIListenAddr: ":8081", UISessionKey: key[:31]}, false},
+		{"gateway unset", Config{}, false},
+	} {
+		f := &upgradeFake{restricted: map[string]map[string]bool{}, origin: store.UpgradeOrigin{Recorded: true, Previous: "0.11.0-rc.10"}}
+		c.cfg.Store = f
+		if got := rowShows(rowDetail(t, c.cfg, types.SiteConfig{}), "ui_forwarded_prefix"); got != c.want {
+			t.Errorf("%s: ui_forwarded_prefix shown = %v, want %v", c.name, got, c.want)
 		}
 	}
 }
