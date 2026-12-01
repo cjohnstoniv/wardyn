@@ -571,8 +571,6 @@ func refuseRemovedEnv(environ []string) error {
 	return fmt.Errorf("refusing to start: %s: removed in 0.9 and no longer read, so the setting would be silently lost — rename it before starting", strings.Join(left, ", "))
 }
 
-// refuseAWSSSOProxyInjectOff refuses the retired WARDYN_AWS_SSO_PROXY_INJECT=off, which wrote the AWS
-// sign-in token into the sandbox. A value the resolver reads as the default still boots.
 // warnUnknownAWSSigV4AtProxy warns when WARDYN_AWS_SIGV4_AT_PROXY holds a value api.ResolveAWSSigV4AtProxy does
 // not know, which it reads as on: a mistyped off must not pass unseen.
 func warnUnknownAWSSigV4AtProxy(raw *string) {
@@ -582,6 +580,8 @@ func warnUnknownAWSSigV4AtProxy(raw *string) {
 	}
 }
 
+// refuseAWSSSOProxyInjectOff refuses the retired WARDYN_AWS_SSO_PROXY_INJECT=off, which wrote the AWS
+// sign-in token into the sandbox. A value the resolver reads as the default still boots.
 func refuseAWSSSOProxyInjectOff(raw *string) error {
 	if raw == nil || api.ResolveAWSSSOProxyInject(*raw) {
 		return nil

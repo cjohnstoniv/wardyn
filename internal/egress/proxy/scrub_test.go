@@ -105,8 +105,9 @@ func TestScrubResponsesStreamsFramesPastALongSecret(t *testing.T) {
 	}
 }
 
-// A scrubbed answer with no body keeps its Content-Length: a HEAD answer's names the resource's size (an S3
-// HeadObject on a re-signed lane), and a 204 or 304 has nothing to mask. An answer with a body loses it.
+// A scrubbed answer keeps the upstream's Content-Length only without a body to mask: an answer to HEAD names the
+// resource's size (an S3 HeadObject on a re-signed lane), and so does a 304. A 1xx or 204 may not carry one (RFC
+// 9110 section 8.6), HEAD or not, and an answer with a body loses it.
 func TestScrubResponsesKeepsContentLengthWithoutABody(t *testing.T) {
 	value := "Bearer scrub-" + uuid.NewString()
 	registerHeaderCredentialFor(uuid.Nil, value)
@@ -135,15 +136,27 @@ func TestScrubResponsesKeepsContentLengthWithoutABody(t *testing.T) {
 	}
 	m := procRegistry.Masker(uuid.Nil)
 	for _, tc := range []struct {
+		head bool
 		code int
 		keep bool
-	}{{http.StatusNoContent, true}, {http.StatusNotModified, true}, {http.StatusOK, false}} {
+	}{
+		{false, http.StatusContinue, false}, {true, http.StatusEarlyHints, false},
+		{false, http.StatusNoContent, false}, {true, http.StatusNoContent, false},
+		{true, http.StatusOK, true}, {true, http.StatusNotModified, true}, {false, http.StatusNotModified, true},
+		{false, http.StatusOK, false}, {false, http.StatusNotFound, false},
+	} {
+		if got := keepsContentLength(tc.head, tc.code); got != tc.keep {
+			t.Errorf("head=%v %d: keepsContentLength = %v, want %v", tc.head, tc.code, got, tc.keep)
+		}
+		if tc.code < http.StatusOK {
+			continue // a recorder does not keep a 1xx's header; the rule above is what the writer applies
+		}
 		rec := httptest.NewRecorder()
 		rec.Header().Set("Content-Length", "5")
-		s := &scrubbedWriter{ResponseWriter: rec, m: m, mw: secretmask.NewMaskingWriter(rec, m)}
+		s := &scrubbedWriter{ResponseWriter: rec, m: m, mw: secretmask.NewMaskingWriter(rec, m), head: tc.head}
 		s.WriteHeader(tc.code)
 		if got := rec.Header().Get("Content-Length") != ""; got != tc.keep {
-			t.Errorf("%d: Content-Length kept = %v, want %v", tc.code, got, tc.keep)
+			t.Errorf("head=%v %d: Content-Length kept = %v, want %v", tc.head, tc.code, got, tc.keep)
 		}
 	}
 }

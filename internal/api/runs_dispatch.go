@@ -585,8 +585,9 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 			"wardyn.agent": run.Agent,
 		},
 	}
-	// After the config is whole: an older runner refuses the scrub key, and must not refuse a run with nothing to scrub.
-	spec.ProxyConfig.ScrubResponses = scrubResponsesFor(s.cfg.ScrubProxyResponses, spec.ProxyConfig, grantRows)
+	// After the config is whole, and stored with it so a revive replays it: a runner too old for the scrub refuses
+	// a run that carries it, and must not refuse one with nothing to scrub (scrubResponsesFor).
+	spec.ProxyConfig.ScrubResponses = s.scrubResponsesFor(run, spec.ProxyConfig, grantRows)
 
 	// Authorization envelope — the append-only answer to "what was this agent
 	// actually allowed to do?". The run row cannot answer it: agent_runs.policy_id

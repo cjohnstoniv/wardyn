@@ -193,8 +193,11 @@ One mode places a Git credential inside the sandbox:
 - What does not bound it by default: masking does not remove the bytes from the response the workload receives.
 - With `WARDYN_PROXY_RESPONSE_SCRUB` on (on by default since 0.11.0), the proxy replaces a value it added with `<secret-hidden>` in the response's headers and body before the workload receives it ([`internal/egress/proxy/scrub.go#Proxy.scrubbed`](../internal/egress/proxy/scrub.go)). It matches exact bytes, as masking does, so a compressed or re-encoded echo still passes. A model gateway route carrying the identity token is scrubbed whatever this setting says.
   - It covers intercepted and brokered routes on a run's proxy, not an MCP server sandbox's proxy. On a stream, an event's last bytes can arrive with the next.
-  - A scrubbed answer with a body arrives chunked, without `Content-Length`. An answer to `HEAD`, a `204` and a `304` keep it.
-  - Only a run whose proxy may hold a credential carries the setting, which is most runs, since a model credential counts. A runner older than 0.10 refuses such a run ([`internal/api/runs_dispatch_scrub.go#scrubResponsesFor`](../internal/api/runs_dispatch_scrub.go)).
+  - A scrubbed answer keeps its headers masked. A `1xx` or `204`, `HEAD` included, drops the upstream's `Content-Length`; an answer to `HEAD` and a `304` may keep it as the representation's length; any other answer drops it.
+  - A runner older than 0.10 cannot scrub. It refuses a run with a credential the organisation knows of, which is most runs since a model credential counts, and operator setup names it (`scrub_refused:<runner>`). Other runs start there unscrubbed when the dispatching replica knows its caps, so that runner's own upstream proxy login is not scrubbed: upgrade it ([`internal/api/runs_dispatch_scrub.go#Server.scrubResponsesFor`](../internal/api/runs_dispatch_scrub.go)).
+  - Until upgraded, such a runner refuses a revive of a run stored with the scrub, or of a run with a credential while the switch is on ([`internal/api/runs_dispatch_scrub.go#Server.raiseRevivedScrub`](../internal/api/runs_dispatch_scrub.go)).
+  - A restart counts as a revive. A live egress edit that falls back to a revive keeps the run's stored setting, so a narrowing is never refused for it.
+  - With the switch off, new dispatches carry no scrub, and a revive leaves a run stored without it as it is.
 
 > [!WARNING]
 > **Masking matches exact bytes, and some paths are not masked.** The full statement is [Output masking, and the paths it does not cover](../threatmodel/THREAT-MODEL.md#41-output-masking-and-the-paths-it-does-not-cover).

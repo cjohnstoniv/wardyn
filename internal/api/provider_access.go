@@ -150,9 +150,10 @@ func (s *Server) awsSigV4RefusedRunnerChecks(ctx context.Context, sc types.SiteC
 }
 
 // scrubRefusedRunnerChecks warn, with WARDYN_PROXY_RESPONSE_SCRUB on, of each claimed runner connected to this
-// replica whose caps do not name scrub_responses: the remote substrate refuses there every run whose proxy may
-// hold a credential (scrubResponsesFor), which is most runs, since a model credential counts. One row per
-// runner, advisory and operator-only, as awsSigV4RefusedRunnerChecks.
+// replica whose caps do not name scrub_responses: the remote substrate refuses there every run whose proxy holds a
+// credential the organisation knows of, which is most runs, since a model credential counts, and starts the rest
+// without the scrub (scrubResponsesFor). One row per runner, advisory and operator-only, as
+// awsSigV4RefusedRunnerChecks.
 func (s *Server) scrubRefusedRunnerChecks(ctx context.Context) []SetupCheck {
 	if !s.cfg.ScrubProxyResponses {
 		return nil
@@ -161,9 +162,10 @@ func (s *Server) scrubRefusedRunnerChecks(ctx context.Context) []SetupCheck {
 	for _, r := range s.connectedRunnersWithout(ctx, runnerwire.ProxySettingScrubResponses) {
 		name := cmp.Or(r.Name, r.ID.String())
 		checks = append(checks, SetupCheck{ID: "scrub_refused:" + r.ID.String(), Label: "Response scrub: " + name, Status: "warn",
-			Detail: "Runs with a credential, which is most runs since a model credential counts, are REFUSED on " + name +
-				" while WARDYN_PROXY_RESPONSE_SCRUB is on: its wardyn-runnerd is too old to scrub responses at its proxy.",
-			Fix: "Upgrade wardyn-runnerd on that computer to 0.10 or later, or set WARDYN_PROXY_RESPONSE_SCRUB=false."})
+			Detail: "Runs with a credential the organisation adds, which is most runs since a model credential counts, are REFUSED on " + name +
+				" while WARDYN_PROXY_RESPONSE_SCRUB is on: its wardyn-runnerd is too old to scrub responses at its proxy. Other runs start there unscrubbed.",
+			Fix: "Upgrade wardyn-runnerd on that computer to 0.10 or later. Setting WARDYN_PROXY_RESPONSE_SCRUB=false helps only new runs and" +
+				" revives of runs stored without the scrub; a run already stored with it is still refused there until the upgrade."})
 	}
 	return checks
 }
