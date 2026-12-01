@@ -599,6 +599,7 @@ That has two consequences:
 | Organization | `security_admin` (High risk) | Change who can do what across the whole organisation — permissions, groups, directory identities |
 
 - To stop an agent approving pull requests, leave `pr_vote` out of the provider's ceiling or default profile and name `pr_create` in place of `pr`; inside the ceiling a vote is held for the person.
+- `identity_read` also covers the identity picker's search (`POST /<org>/_apis/IdentityPicker/Identities`), which Azure DevOps clients use to find a person by name, for example to add them to a pull request. Only that exact request is a read: a project-level path, anything after `Identities`, a read of the picker, or any other method is handled as before and is refused.
 
 - **Discovery needs no capability of its own.**
 - Azure DevOps' API discovery — the `OPTIONS` location call its SDKs and CLI make first, `connectionData` and `resourceAreas` — returns route templates, not organisation data, and is allowed to any run holding at least one capability.

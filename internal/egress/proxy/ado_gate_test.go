@@ -489,3 +489,35 @@ func TestADOHold_RESTOutOfBranchMoveIsAuditedOnlyWhenApprovedAndForwarded(t *tes
 		t.Errorf("denied move is audited as %s: %s", ruleSourceGitNSOff, log)
 	}
 }
+
+// The identity picker's search reads, and only that exact request does: write capabilities do not imply it, and the
+// picker's most-recently-used writes stay refused. The fake has no picker route, so the status is not asserted.
+func TestADOGate_IdentityPickerSearchIsARead(t *testing.T) {
+	const target = "/acme/_apis/IdentityPicker/Identities?api-version=7.1-preview.1"
+	const body = `{"query":"ada","identityTypes":["user"],"operationScopes":["ims","source"]}`
+	h := newADOHarness(t, adoscope.CapIdentityRead)
+	rec := h.do(t, http.MethodPost, target, body, nil)
+	if log := h.log(); strings.Contains(log, ruleSourceADODenied) || !strings.Contains(log, `"`+ruleSourceADO+`"`) {
+		t.Errorf("identity search under identity_read was not forwarded: %s", log)
+	}
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("status = %d, want the fake's 404 for a route it does not serve. body=%s", rec.Code, rec.Body.String())
+	}
+	writes := newADOHarness(t, adoscope.CapCodeRead, adoscope.CapCodeWrite, adoscope.CapPRVote)
+	writes.mustRefuse(t, writes.do(t, http.MethodPost, target, body, nil), "this run was not granted it")
+	all := newADOHarness(t, adoscope.GrantableCapabilities()...)
+	all.mustRefuse(t, all.do(t, http.MethodPost, "/acme/_apis/IdentityPicker/Identities/abc/mru/common", `{}`, nil), "")
+}
+
+// Under identity_read alone the picker's other reads keep the base verdict: refused, with discovery still free.
+func TestADOGate_IdentityPickerReadBaselineUnchanged(t *testing.T) {
+	for _, target := range []string{"/acme/_apis/IdentityPicker/Identities", "/acme/_apis/IdentityPicker/Identities/abc/mru/common"} {
+		h := newADOHarness(t, adoscope.CapIdentityRead)
+		h.mustRefuse(t, h.do(t, http.MethodGet, target, "", nil), "No run is granted this")
+	}
+	h := newADOHarness(t, adoscope.CapIdentityRead)
+	h.do(t, http.MethodOptions, "/acme/_apis/IdentityPicker", "", nil)
+	if log := h.log(); strings.Contains(log, ruleSourceADODenied) || !strings.Contains(log, `"`+ruleSourceADO+`"`) {
+		t.Errorf("OPTIONS discovery under identity_read was refused: %s", log)
+	}
+}
