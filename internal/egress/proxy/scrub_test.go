@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cjohnstoniv/wardyn/internal/secretmask"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -101,5 +102,48 @@ func TestScrubResponsesStreamsFramesPastALongSecret(t *testing.T) {
 	<-done
 	if strings.Contains(w.Body.String(), "t0k3n") {
 		t.Fatalf("the value reached the client: %q", w.Body.String())
+	}
+}
+
+// A scrubbed answer with no body keeps its Content-Length: a HEAD answer's names the resource's size (an S3
+// HeadObject on a re-signed lane), and a 204 or 304 has nothing to mask. An answer with a body loses it.
+func TestScrubResponsesKeepsContentLengthWithoutABody(t *testing.T) {
+	value := "Bearer scrub-" + uuid.NewString()
+	registerHeaderCredentialFor(uuid.Nil, value)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "1048576")
+		if r.Method == http.MethodHead {
+			return
+		}
+		w.Header().Set("Content-Length", "5")
+		_, _ = w.Write([]byte("hello"))
+	}))
+	t.Cleanup(up.Close)
+	p, _ := newTestProxy(t, types.RunPolicySpec{AllowedDomains: []string{"api.test"}}, upstreamAddr(up), nil, staticInj(map[string]injectedHeader{
+		"api.test": {name: "Authorization", value: value},
+	}))
+	p.scrubResponses = true
+	head := httptest.NewRecorder()
+	p.ServeHTTP(head, mustProxyReq(t, http.MethodHead, "http://api.test/obj"))
+	if got := head.Header().Get("Content-Length"); got != "1048576" {
+		t.Errorf("HEAD: Content-Length %q, want 1048576", got)
+	}
+	get := httptest.NewRecorder()
+	p.ServeHTTP(get, mustProxyReq(t, http.MethodGet, "http://api.test/obj"))
+	if got := get.Header().Get("Content-Length"); got != "" || get.Body.String() != "hello" {
+		t.Errorf("GET: Content-Length %q, body %q; want no length and the body", got, get.Body.String())
+	}
+	m := procRegistry.Masker(uuid.Nil)
+	for _, tc := range []struct {
+		code int
+		keep bool
+	}{{http.StatusNoContent, true}, {http.StatusNotModified, true}, {http.StatusOK, false}} {
+		rec := httptest.NewRecorder()
+		rec.Header().Set("Content-Length", "5")
+		s := &scrubbedWriter{ResponseWriter: rec, m: m, mw: secretmask.NewMaskingWriter(rec, m)}
+		s.WriteHeader(tc.code)
+		if got := rec.Header().Get("Content-Length") != ""; got != tc.keep {
+			t.Errorf("%d: Content-Length kept = %v, want %v", tc.code, got, tc.keep)
+		}
 	}
 }

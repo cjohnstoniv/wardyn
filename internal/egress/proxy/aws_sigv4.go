@@ -31,7 +31,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 )
 
-// AWS SigV4 re-signing at the proxy (WARDYN_AWS_SIGV4_AT_PROXY, off by default).
+// AWS SigV4 re-signing at the proxy (WARDYN_AWS_SIGV4_AT_PROXY, on by default since 0.11.0).
 //
 // With it on, the sandbox's AWS clients hold a placeholder key pair and sign with it as they
 // always do. The proxy terminates TLS for the run's AWS service hosts, checks each request is

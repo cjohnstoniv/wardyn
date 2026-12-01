@@ -450,6 +450,7 @@ func validateBootPosture(f *bootFlags, posture tlsPosture) error {
 	if err := refuseAWSSSOProxyInjectOff(f.awsSSOProxyInject); err != nil {
 		return err
 	}
+	warnUnknownAWSSigV4AtProxy(f.awsSigV4AtProxy)
 	if *f.preflightRatePerMin < 0 {
 		return fmt.Errorf("refusing to start: WARDYN_PREFLIGHT_RATE_PER_MIN is %d; want 0 (off) or a positive number", *f.preflightRatePerMin)
 	}
@@ -572,6 +573,15 @@ func refuseRemovedEnv(environ []string) error {
 
 // refuseAWSSSOProxyInjectOff refuses the retired WARDYN_AWS_SSO_PROXY_INJECT=off, which wrote the AWS
 // sign-in token into the sandbox. A value the resolver reads as the default still boots.
+// warnUnknownAWSSigV4AtProxy warns when WARDYN_AWS_SIGV4_AT_PROXY holds a value api.ResolveAWSSigV4AtProxy does
+// not know, which it reads as on: a mistyped off must not pass unseen.
+func warnUnknownAWSSigV4AtProxy(raw *string) {
+	if raw != nil && !api.AWSSigV4AtProxyKnown(*raw) {
+		slog.Warn("wardynd: WARDYN_AWS_SIGV4_AT_PROXY=" + strings.TrimSpace(*raw) + " is not on, true, 1, yes, off, false, 0 or no, so it is read as on: " +
+			"AWS requests are signed at the proxy. Set it to off to turn that off.")
+	}
+}
+
 func refuseAWSSSOProxyInjectOff(raw *string) error {
 	if raw == nil || api.ResolveAWSSSOProxyInject(*raw) {
 		return nil

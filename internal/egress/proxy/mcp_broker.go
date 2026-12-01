@@ -672,7 +672,7 @@ func (x *mcpExchange) credential(w http.ResponseWriter) (injectedHeader, bool) {
 // relayStreaming is relay, flushing each chunk: a streamable HTTP server may
 // answer with an event stream the harness reads as it arrives.
 func (p *Proxy) relayStreaming(w http.ResponseWriter, resp *http.Response) {
-	w, done := p.scrubbed(w)
+	w, done := p.scrubbed(w, resp)
 	defer done()
 	flushRelay(w, resp)
 }

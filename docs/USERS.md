@@ -364,9 +364,9 @@ resolves your drive the same way, in a dry run too:
   - For a Claude subscription, a typed key/token, or a Bedrock API key, the
     credential injected is yours, proxy-side, and never resident in the
     sandbox.
-  - A Bedrock SSO sign-in is the exception. Unless your admin turned on
-    `WARDYN_AWS_SIGV4_AT_PROXY`, the in-sandbox AWS SDK derives short-lived role
-    credentials that stay in the sandbox for the run
+  - A Bedrock SSO sign-in is the exception. Unless the proxy re-signs the
+    run's AWS hosts (`WARDYN_AWS_SIGV4_AT_PROXY`, on by default), the in-sandbox
+    AWS SDK derives short-lived role credentials that stay in the sandbox for the run
     ([how a credential reaches a run](CREDENTIALS.md#a-cloud-credential-made-inside)).
     Your SSO access token stays at the proxy.
 

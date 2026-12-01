@@ -424,7 +424,7 @@ func (p *Proxy) relayGatewayRoute(w http.ResponseWriter, r *http.Request, host s
 	// shared set does not keep it.
 	values := slices.Clone(procRegistry.Masker(p.maskKey).Secrets())
 	m := secretmask.NewMasker(append(values, gatewayMaskValues(sentToken)...))
-	out := &scrubbedWriter{ResponseWriter: w, m: m, mw: secretmask.NewMaskingWriter(w, m), cutHeaders: true}
+	out := &scrubbedWriter{ResponseWriter: w, m: m, mw: secretmask.NewMaskingWriter(w, m), cutHeaders: true, head: answersHead(resp)}
 	defer func() { _ = out.mw.CloseCutFrom(gatewayCutFloor) }()
 	flushRelay(out, resp)
 }

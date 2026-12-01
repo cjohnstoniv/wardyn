@@ -311,7 +311,7 @@
 | `git_pat_narrowing_ssh_conflict` | the same policy holds an `ssh_key` for the same forge (`github.com` and `ssh.github.com` are one forge): SSH is a second push path the broker cannot see. Also refused when the policy is written |
 | `git_pat_narrowing_unsupported_host` | the host is served by a lane that does not read the axes. That is an Azure DevOps host, one the run's Azure DevOps gate covers, or the host of a forge the run is GitHub-brokered for |
 | `git_pat_api_forge_disabled` | the grant sets `api` for `bitbucket_server` and `WARDYN_GIT_PAT_API_BITBUCKET_SERVER` is off. Also refused (`400`) when the policy or a governance profile is written |
-| `git_pat_broker_off_resident` | 0.10.0: `WARDYN_GIT_PAT_BROKER` is `off`, so the PAT would be minted into the sandbox, and the run is not an operator's (or `WARDYN_GIT_PAT_BROKER_OFF_REFUSED` is set). Narrowed or not; a `runner_resident` grant and a host another lane serves are not refused |
+| `git_pat_broker_off_resident` | 0.10.0: `WARDYN_GIT_PAT_BROKER` is `off`, so the PAT would be minted into the sandbox, and the run is not an operator's (or `WARDYN_GIT_PAT_BROKER_OFF_REFUSED` is on). Narrowed or not; a `runner_resident` grant and a host another lane serves are not refused |
 | `push_deny_all_resident_pat` | the run's `push_rules` set `deny_all` and `WARDYN_GIT_PAT_BROKER` is `off`, so a `git_pat` (`runner_resident` included) would sit in the sandbox, unseen by any broker. Refused at Review, dispatch and revive, operator's runs too; not when withheld because its forge is GitHub-brokered |
 | `push_deny_all_ssh_key` | the run's `push_rules` set `deny_all` and it holds an `ssh_key`, a push path the broker cannot see. An `ssh_key` withheld because its forge is GitHub-brokered is not refused |
 
@@ -1260,12 +1260,12 @@ What `approve_each` does not cover or costs:
 ### `env_secret`
 
 - `name` and `secret_name` are required.
-- The optional `host` names the one bare host the value is sent to. It is read only when the operator turns on `WARDYN_ENV_SECRET_PLACEHOLDERS` (off by default in 0.10.0):
+- The optional `host` names the one bare host the value is sent to. It is read only while `WARDYN_ENV_SECRET_PLACEHOLDERS` is on (on by default since 0.11.0):
   - the variable then holds a placeholder (`wardyn-placeholder:<id>`), and the run's proxy intercepts `host` and replaces the placeholder with the value in the request's `Authorization` header;
   - the value goes into the sandbox as before when `host` is not an exact `allowed_domains` entry, already carries another credential, or the value spans lines (`run.secret_placeholder.resolve` says which);
   - only `Authorization` is filled: a placeholder in another header, inside Basic auth's base64, a URL or a body reaches `host` unchanged, and a plain-HTTP request to `host` is refused.
-  - Without `WARDYN_PROXY_RESPONSE_SCRUB`, a host that echoes the request header back returns the value to the sandbox.
-- On a runner, `WARDYN_RUNNER_SECRET_PLACEHOLDERS` (off by default in 0.10.0) does the same for a `runner_resident` grant with a `host`:
+  - With `WARDYN_PROXY_RESPONSE_SCRUB` off, a host that echoes the request header back returns the value to the sandbox.
+- On a runner, `WARDYN_RUNNER_SECRET_PLACEHOLDERS` (on by default since 0.11.0) does the same for a `runner_resident` grant with a `host`:
   - the runner gets the placeholder and a `via_org` route instead of the value, and the organisation's egress fills it, so requests to `host` leave from the organisation's network;
   - the same limits apply, and a grant that misses them is delivered `runner_resident` as before.
 - Puts the stored secret's **value** into the sandbox environment under `name`, resolved at dispatch —
