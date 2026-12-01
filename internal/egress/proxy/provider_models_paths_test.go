@@ -135,13 +135,15 @@ func TestModelGateCallSites(t *testing.T) {
 	want := map[string]map[string]int{
 		"allowedModelRefused": {"provider_models.go": 1},
 		"modelLimitRefused":   {"allowed_models.go": 1, "provider_models.go": 1},
+		// The model host's opaque branch, and openTunnel itself: every opaque tunnel passes the second.
+		"refuseOpaqueProviderTunnel": {"proxy.go": 2},
 	}
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := map[string]map[string]int{"allowedModelRefused": {}, "modelLimitRefused": {}}
-	call := regexp.MustCompile(`\.(allowedModelRefused|modelLimitRefused)\(`)
+	got := map[string]map[string]int{"allowedModelRefused": {}, "modelLimitRefused": {}, "refuseOpaqueProviderTunnel": {}}
+	call := regexp.MustCompile(`\.(allowedModelRefused|modelLimitRefused|refuseOpaqueProviderTunnel)\(`)
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
 			continue
@@ -165,6 +167,16 @@ func TestModelGateCallSites(t *testing.T) {
 				t.Errorf("%s: %d call(s) of %s, want %d", f, got[fn][f], fn, n)
 			}
 		}
+	}
+	// openTunnel refuses a listed address before it dials anything.
+	src, err := os.ReadFile("proxy.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(src)[strings.Index(string(src), "func (p *Proxy) openTunnel("):]
+	if first := strings.Index(body, "\n}\n"); !strings.Contains(body[:first], "p.refuseOpaqueProviderTunnel(w, r, host, port)") ||
+		strings.Index(body, "refuseOpaqueProviderTunnel") > strings.Index(body, "takeTunnelSlot") {
+		t.Error("openTunnel no longer refuses a provider's listed address before it takes a slot and dials")
 	}
 }
 
@@ -301,5 +313,40 @@ func TestProviderModels_SentencesNameTheProviderList(t *testing.T) {
 	err := (&Config{ProviderModels: map[string][]string{"https://gw.corp.example": {"a", "a"}}}).validateProviderModels()
 	if err == nil || strings.Count(err.Error(), "config:") != 1 || strings.Contains(err.Error(), "allowed_models") {
 		t.Errorf("err = %v, want one config: prefix and no allowed_models", err)
+	}
+}
+
+// The shared opaque-tunnel boundary holds a provider's list whatever the host check knows: with only the
+// list set (no model upstream, no model host), a CONNECT to the listed host and port is refused, and the
+// same host on another port is not touched by the list.
+func TestProviderModels_OpaqueTunnelBoundary(t *testing.T) {
+	const gw = "gw.corp.example"
+	newP := func(buf *bytes.Buffer) *Proxy {
+		p := newProxy(Options{
+			RunID:    uuid.New(),
+			Policy:   CompilePolicy(types.RunPolicySpec{AllowedDomains: []string{gw}}),
+			Sink:     &decisionSink{out: buf, ch: make(chan queuedDecision, 64)},
+			Resolver: publicResolver{},
+		})
+		p.providerModels = compileProviderModels(map[string][]string{"https://" + gw + ":443": {"big-1"}})
+		return p
+	}
+	if newP(&bytes.Buffer{}).isLLMHost(gw) {
+		t.Fatal("the fixture's host reads as a model host; this test is about one that does not")
+	}
+	buf := &bytes.Buffer{}
+	rec := httptest.NewRecorder()
+	newP(buf).handleConnect(rec, httptest.NewRequest(http.MethodConnect, gw+":443", nil))
+	if rec.Code != http.StatusForbidden || rec.Header().Get(egressHeaderReason) != ruleSourceProviderModels {
+		t.Fatalf("listed port: status = %d reason = %q body = %q, want the tunnel refused", rec.Code, rec.Header().Get(egressHeaderReason), rec.Body.String())
+	}
+	if d := lastDecision(t, buf); d.RuleSource != ruleSourceProviderModels {
+		t.Fatalf("listed port: decision = %+v, want a %s row", d, ruleSourceProviderModels)
+	}
+	buf = &bytes.Buffer{}
+	rec = httptest.NewRecorder()
+	newP(buf).handleConnect(rec, httptest.NewRequest(http.MethodConnect, gw+":8443", nil))
+	if rec.Header().Get(egressHeaderReason) == ruleSourceProviderModels || strings.Contains(buf.String(), ruleSourceProviderModels) {
+		t.Fatalf("another port: status = %d reason = %q, want the list to leave it alone", rec.Code, rec.Header().Get(egressHeaderReason))
 	}
 }

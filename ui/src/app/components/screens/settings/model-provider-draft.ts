@@ -312,6 +312,8 @@ export function providerFrom(draft: ProviderDraft, base: ModelProvider | null, t
       // A local model's agent asks for one of the listed models; the first when none was picked.
       model: h.model.trim() || (local ? draft.models[0] : undefined),
       path: endpoint ? h.path.trim() : undefined,
+      // An endpoint's Claude Code row edits its fast model, so clearing it removes it.
+      ...(endpoint && id === AZURE_FAST_HARNESS && { fast_model: h.fastModel?.trim() || undefined }),
       // The fast deployment is the Messages harness's only, on its own route; any other kind keeps what is stored.
       ...(azure && { fast_model: id === AZURE_FAST_HARNESS && draft.azureRoute === "anthropic" ? h.fastModel?.trim() || undefined : undefined }),
     }));

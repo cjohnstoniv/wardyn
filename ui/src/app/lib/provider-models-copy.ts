@@ -26,7 +26,7 @@ export const PROVIDER_MODELS = {
   NOT_SERVED: (id: string) => `"${id}" is not one of the model names this server offers. Add it to "Models runs may use" first.`,
   AGENT_OFF_LIST: (agent: string, model: string) => `${agent} is set to "${model}", which is not on this list. Add it here, or change that agent's model.`,
   AGENT_NO_MODEL: (agent: string) => `${agent} has no model set. With a list, each agent needs its default model from the list: set that agent's model.`,
-  FAST_OFF_LIST: (agent: string, model: string) => `${agent} keeps the fast model "${model}", which is not on this list. Add it here.`,
+  FAST_OFF_LIST: (agent: string, model: string) => `${agent} keeps the fast model "${model}", which is not on this list. Add it here, or change or clear its fast model.`,
   // The launch form's pick.
   PICK_LABEL: "Model",
   PICK_DEFAULT: (model?: string) => (model ? `Default (${model})` : "Default"),

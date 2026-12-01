@@ -184,6 +184,29 @@ describe("the models editor", () => {
     expect(screen.getByRole("button", { name: E.SAVE })).toBeEnabled();
   });
 
+  it.each([
+    ["cleared", "", undefined],
+    ["replaced", "big-x", "big-x"],
+  ])("saves a narrower list once the fast model it dropped is %s", async (_how, typed, wire) => {
+    const endpoint: ModelProvider = {
+      id: "gw", uid: "u-9", name: "Gateway", kind: "custom_endpoint", base_url: "https://gw.corp.example",
+      harnesses: [{ harness: "claude-code", model: "big-x", path: "/v1", fast_model: "tiny-x" }],
+      models: [{ id: "big-x" }, { id: "tiny-x" }],
+    };
+    const user = open(endpoint);
+    await user.click(screen.getByRole("button", { name: T.REMOVE(2) }));
+    expect(screen.getByText(T.FAST_OFF_LIST("Claude Code", "tiny-x"))).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: E.SAVE })).toBeDisabled();
+    const fastField = screen.getByRole("textbox", { name: E.FAST_MODEL });
+    expect(fastField).toHaveValue("tiny-x");
+    setField(fastField, typed);
+    expect(screen.queryByText(/keeps the fast model/)).toBeNull();
+    await save(user);
+    await waitFor(() => expect(putMock).toHaveBeenCalled());
+    expect(saved().models).toEqual([{ id: "big-x" }]);
+    expect(saved().harnesses?.[0]).toEqual({ harness: "claude-code", model: "big-x", path: "/v1", fast_model: wire });
+  });
+
   it("on a local model server each id must be a model name the server offers", async () => {
     const user = open(LOCAL);
     await user.click(screen.getByRole("button", { name: T.ADD }));

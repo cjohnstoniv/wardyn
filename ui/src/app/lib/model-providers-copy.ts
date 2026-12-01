@@ -83,6 +83,8 @@ export const PROVIDER_EDITOR = {
   PATH: "Path",
   PATH_HINT_CLAUDE: "Where your endpoint serves the Anthropic Messages API for Claude Code, e.g. /anthropic.",
   PATH_HINT_CODEX: "Where your endpoint serves the OpenAI Responses API for Codex CLI, e.g. /v1.",
+  FAST_MODEL: "Fast model (optional)",
+  FAST_MODEL_HINT: "A second model for quick background requests. Leave empty to use the one above.",
   CANCEL: "Cancel",
   SAVE: "Save provider",
   REMOVE: "Remove",
