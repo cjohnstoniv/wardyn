@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -22,7 +23,7 @@ type closeStaleApprovals struct {
 	calls  int
 }
 
-func (c *closeStaleApprovals) CloseStale(_ context.Context, id uuid.UUID) (types.ApprovalRequest, error) {
+func (c *closeStaleApprovals) CloseStale(_ context.Context, id uuid.UUID, _ types.ActorType, _ string) (types.ApprovalRequest, error) {
 	c.calls++
 	if c.err != nil {
 		return types.ApprovalRequest{}, c.err
@@ -67,10 +68,37 @@ func TestCloseStaleRoute(t *testing.T) {
 		t.Errorf("no CloseStale: %d %s; want 409 %s", w.Code, w.Body.String(), reasonApprovalPolicyCurrent)
 	}
 
-	scoped := &closeStaleApprovals{fakeApprovals: fa, closed: closed}
-	if w := do(t, server(scoped), http.MethodPost, path+"close-stale", adminToken, `{"reason":"r","decision_scope":"once"}`); w.Code != http.StatusBadRequest || scoped.calls != 0 {
-		t.Errorf("close with a scope: %d %s (%d closes); want 400 and no close", w.Code, w.Body.String(), scoped.calls)
+	for name, b := range map[string]string{
+		"a scope":    `{"reason":"r","decision_scope":"once"}`,
+		"a deadline": `{"reason":"r","decision_expires_at":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `"}`,
+	} {
+		scoped := &closeStaleApprovals{fakeApprovals: fa, closed: closed}
+		if w := do(t, server(scoped), http.MethodPost, path+"close-stale", adminToken, b); w.Code != http.StatusBadRequest || scoped.calls != 0 {
+			t.Errorf("close with %s: %d %s (%d closes); want 400 and no close", name, w.Code, w.Body.String(), scoped.calls)
+		}
 	}
+
+	// Under the four-eyes rule the admin token's close is the break-glass a deny's is, and leaves its row.
+	t.Setenv(envEgressSecondHuman, "1")
+	audit := &syncAudit{}
+	cfg := baseTestConfig(h, st)
+	glass := &closeStaleApprovals{fakeApprovals: fa, closed: closed}
+	cfg.Approvals, cfg.Audit = glass, audit
+	if w := do(t, New(cfg), http.MethodPost, path+"close-stale", adminToken, body); w.Code != http.StatusOK || glass.calls != 1 {
+		t.Fatalf("admin-token close under four-eyes: %d %s (%d closes); want 200 and one close", w.Code, w.Body.String(), glass.calls)
+	}
+	bypass := 0
+	audit.mu.Lock()
+	for _, ev := range audit.events {
+		if ev.Action == "approval.second_human.bypass" && ev.Outcome == "success" {
+			bypass++
+		}
+	}
+	audit.mu.Unlock()
+	if bypass != 1 {
+		t.Errorf("bypass rows = %d, want 1", bypass)
+	}
+	t.Setenv(envEgressSecondHuman, "")
 
 	deny := &closeStaleApprovals{fakeApprovals: fa, closed: closed}
 	if w := do(t, server(deny), http.MethodPost, path+"deny", adminToken, `{"reason":"r","close_stale":true}`); w.Code != http.StatusInternalServerError || deny.calls != 0 {

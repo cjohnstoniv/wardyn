@@ -53,7 +53,10 @@ func TestSecondHuman_OffByDefault(t *testing.T) {
 // BOTH verbs — a self-DENY is not a safe direction to leave open, since a deny
 // is how an operator closes an approval they would rather nobody saw.
 func TestSecondHuman_RefusesTheRunsCreator(t *testing.T) {
-	for _, verb := range []string{"approve", "deny"} {
+	// close-stale too: a row stale under a pending start comes back if the change is abandoned, so the author ending
+	// it would end a review they could not deny. The fake has no CloseStale, so a close the gate let through would
+	// answer 409, not 403.
+	for _, verb := range []string{"approve", "deny", "close-stale"} {
 		t.Run(verb, func(t *testing.T) {
 			t.Setenv(envEgressSecondHuman, "1")
 			f := newScopeFixture(t)

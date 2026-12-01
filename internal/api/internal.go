@@ -592,9 +592,10 @@ type approvalPolicyReconciler interface {
 }
 
 // approvalPolicyRunCloser is the optional ApprovalService method that closes a run's PENDING rows raised under an
-// earlier policy of its proxy once generation gen has taken effect, writing each one's approval.cancel row.
+// earlier policy of its proxy once generation gen has taken effect. recorded closes once their approval.cancel rows,
+// written in the background, are done.
 type approvalPolicyRunCloser interface {
-	ClosePolicyStaleForRun(ctx context.Context, runID uuid.UUID, gen int) (int, error)
+	ClosePolicyStaleForRun(ctx context.Context, runID uuid.UUID, gen int) (n int, recorded <-chan struct{}, err error)
 }
 
 // approvalRejoiner is the optional ApprovalService method behind a raise's rejoin_id.

@@ -566,10 +566,13 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, approve bool) {
 	}
 	decidedByType, decidedBy := actorFromRequest(r)
 
+	if closing { // a close is no decision: it closes or answers here, and none of a decision's steps below runs
+		s.closeStaleDecision(w, r, id, ap, haveAP, bypassSwitch)
+		return
+	}
 	// approve -> State (decisionState) is the translation this line performs because ApprovalDecision.State is the
-	// single source of truth DecideApproval persists (no separate bool to keep in sync). A close decides nothing
-	// (decideOrClose).
-	result, err := s.decideOrClose(r.Context(), id, closing, decidedByType, types.ApprovalDecision{
+	// single source of truth DecideApproval persists (no separate bool to keep in sync).
+	result, err := s.cfg.Approvals.Decide(r.Context(), id, decidedByType, types.ApprovalDecision{
 		State:              decisionState(approve),
 		DecidedBy:          decidedBy,
 		Reason:             body.Reason,
@@ -600,13 +603,13 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, approve bool) {
 		writeDecideError(w, r, err)
 		return
 	}
-	if closing { // a close is no decision: none of a decision's echoes below runs, and it spent no break-glass
-		writeJSON(w, http.StatusOK, result)
-		return
-	}
-	// The decision is counted in decideOrClose (approvalResolved), at the one service call both handlers funnel
-	// through — never in handleApprove/handleDeny, which would each need their own increment. A close counts no
-	// decision. A takeover request's decline decides through Approvals.Decide too, and ends in the same approvalResolved.
+	// Counted HERE, at the one service call both handlers (and every non-human
+	// decision path) funnel through — never in handleApprove/handleDeny, which
+	// would each need their own increment. The counter cannot live in
+	// approval.Decide itself: internal/api imports internal/approval, so the
+	// dependency only runs this way. A takeover request's decline decides through
+	// Approvals.Decide too, and ends in the same approvalResolved.
+	s.approvalResolved(r.Context(), approve, result.RunID)
 	// The four-eyes break-glass on a decision that WAS made — the success half
 	// of the pair, the failure half being the emit on Decide's error path
 	// above. Recorded HERE and not inside the gate that detected it, so this

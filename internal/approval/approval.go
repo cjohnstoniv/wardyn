@@ -215,9 +215,11 @@ const policyCancelRecordBudget = 30 * time.Second
 // approval.cancel row, as a refused decision's close does. It returns how many it closed.
 //
 // The rows are written in the background, never on ctx: the caller may hold a run lock under an edit's deadline, and
-// each row's sink work can take seconds. They go as one audit batch (audit.RecordBatch), so the store appends or
-// spools every row before any sink runs, under one budget of policyCancelRecordBudget detached from ctx's end.
-// recorded closes when the write is done.
+// each row's sink work can take seconds. They go as one audit batch (audit.RecordBatch) under its own batch outcome,
+// so the sinks' emits wait until the store or the spool has answered for every row, and a slow sink cannot spend
+// the budget the spool's fallback needs. policyCancelRecordBudget bounds that store-or-spool write only, detached from
+// ctx's end; the sinks then run detached, and a process that exits first loses what was not yet written, so the
+// return promises no row is durable. recorded closes when the write and the sinks are done.
 func ClosePolicyStaleForRun(ctx context.Context, st Store, runID uuid.UUID, gen int) (n int, recorded <-chan struct{}, err error) {
 	done := make(chan struct{})
 	pc, can := st.(RunPolicyCloser)
@@ -237,15 +239,18 @@ func ClosePolicyStaleForRun(ctx context.Context, st Store, runID uuid.UUID, gen 
 	for i, row := range closed {
 		evs[i] = PolicyCancelEvent(row)
 	}
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), policyCancelRecordBudget)
+	octx, out := audit.WithBatchOutcome(context.WithoutCancel(ctx))
+	rctx, cancel := context.WithTimeout(octx, policyCancelRecordBudget)
 	go func() {
 		defer close(done)
-		defer cancel()
-		if err := audit.RecordBatch(rctx, st, evs); err != nil {
+		err := audit.RecordBatch(rctx, st, evs)
+		cancel()
+		if err != nil {
 			for _, ev := range evs {
-				audit.LogWriteFailure(rctx, ev, err)
+				audit.LogWriteFailure(octx, ev, err)
 			}
 		}
+		out.Release(octx, true) // the held sink emits, after the store or spool answered; this is the only attempt
 	}()
 	return len(closed), done, nil
 }
@@ -256,10 +261,11 @@ type StaleCloser interface {
 }
 
 // CloseStale is a person's Close on approval id, raised under a policy that is no longer in force: the store
-// closes it as a refused decision would, never deciding it, and the close gets its one approval.cancel row. An
-// approval current again answers types.ErrApprovalPolicyCurrent and stays PENDING; one already decided answers
+// closes it as a refused decision would, never deciding it, and the close gets its one approval.cancel row. The row
+// keeps the system actor, since nobody decided, and names who closed it in closed_by (byType and by). An approval
+// current again answers types.ErrApprovalPolicyCurrent and stays PENDING; one already decided answers
 // ErrAlreadyDecided. A store without the method answers types.ErrApprovalPolicyCurrent, closing nothing.
-func CloseStale(ctx context.Context, st Store, id uuid.UUID) (types.ApprovalRequest, error) {
+func CloseStale(ctx context.Context, st Store, id uuid.UUID, byType types.ActorType, by string) (types.ApprovalRequest, error) {
 	sc, can := st.(StaleCloser)
 	if !can {
 		return types.ApprovalRequest{}, types.ErrApprovalPolicyCurrent
@@ -268,7 +274,15 @@ func CloseStale(ctx context.Context, st Store, id uuid.UUID) (types.ApprovalRequ
 	if err != nil {
 		return types.ApprovalRequest{}, fmt.Errorf("approval: close a stale approval: %w", err)
 	}
-	recordPolicyCancel(ctx, st, closed)
+	ev := PolicyCancelEvent(closed)
+	var data map[string]any
+	if json.Unmarshal(ev.Data, &data) == nil {
+		data["closed_by"] = map[string]string{"type": string(byType), "id": by}
+		ev.Data, _ = json.Marshal(data)
+	}
+	if err := st.Record(ctx, ev); err != nil {
+		audit.LogWriteFailure(ctx, ev, err)
+	}
 	return closed, nil
 }
 

@@ -30,11 +30,13 @@ type runCloseRecorder struct {
 	count int
 }
 
-func (r *runCloseRecorder) ClosePolicyStaleForRun(_ context.Context, runID uuid.UUID, gen int) (int, error) {
+func (r *runCloseRecorder) ClosePolicyStaleForRun(_ context.Context, runID uuid.UUID, gen int) (int, <-chan struct{}, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.runs, r.gens = append(r.runs, runID), append(r.gens, gen)
-	return r.count, nil
+	done := make(chan struct{})
+	close(done)
+	return r.count, done, nil
 }
 
 func (r *runCloseRecorder) calls() ([]uuid.UUID, []int) {
@@ -170,14 +172,20 @@ func (r orderedRecorder) WriteHeader(code int) {
 	r.ResponseRecorder.WriteHeader(code)
 }
 
-// orderedCloseRecorder is a runCloseRecorder that notes its close in the order.
+// orderedCloseRecorder is a runCloseRecorder that notes its close in the order, and whether the answer it watches
+// was complete (a Content-Length) and flushed when the close began.
 type orderedCloseRecorder struct {
 	*runCloseRecorder
-	order *reportOrder
+	order  *reportOrder
+	answer *httptest.ResponseRecorder
 }
 
-func (r orderedCloseRecorder) ClosePolicyStaleForRun(ctx context.Context, runID uuid.UUID, gen int) (int, error) {
-	r.order.add("close")
+func (r orderedCloseRecorder) ClosePolicyStaleForRun(ctx context.Context, runID uuid.UUID, gen int) (int, <-chan struct{}, error) {
+	step := "close"
+	if r.answer != nil && (r.answer.Header().Get("Content-Length") == "" || !r.answer.Flushed) {
+		step = "close before a complete, flushed answer"
+	}
+	r.order.add(step)
 	return r.runCloseRecorder.ClosePolicyStaleForRun(ctx, runID, gen)
 }
 
@@ -189,7 +197,8 @@ func TestReadback_RepeatedReportClosesAfterAPauseFlagFailure(t *testing.T) {
 	order := &reportOrder{}
 	f.srv.cfg.Store = &pausesFailOnceStore{readbackStore: f.rb, order: order}
 	rec := &runCloseRecorder{ApprovalService: f.srv.cfg.Approvals, count: 1}
-	f.srv.cfg.Approvals = orderedCloseRecorder{runCloseRecorder: rec, order: order}
+	closer := &orderedCloseRecorder{runCloseRecorder: rec, order: order}
+	f.srv.cfg.Approvals = closer
 	ctx := context.Background()
 	const gen = 2
 	if _, err := f.rb.BeginProxyStart(ctx, f.run.ID, gen, "jti-gen2", store.ProxyStartExpected, true); err != nil {
@@ -213,6 +222,7 @@ func TestReadback_RepeatedReportClosesAfterAPauseFlagFailure(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/proxy/loaded", strings.NewReader(string(body)))
 	req = req.WithContext(contextWithClaims(req.Context(), &identity.Claims{RunID: f.run.ID, JTI: "jti-gen2"}))
 	w := orderedRecorder{ResponseRecorder: httptest.NewRecorder(), order: order}
+	closer.answer = w.ResponseRecorder
 	f.srv.handleInternalProxyLoaded(w, req)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"enforced"`) {
 		t.Fatalf("repeated report: %d %s, want 200 enforced", w.Code, w.Body.String())

@@ -177,12 +177,11 @@ func (s *approvalService) ApprovalPolicyStamp(ctx context.Context, runID uuid.UU
 func (s *approvalService) ReconcilePolicyStale(ctx context.Context, ap types.ApprovalRequest) (types.ApprovalRequest, error) {
 	return approval.ReconcilePolicyStale(ctx, s.st, ap)
 }
-func (s *approvalService) ClosePolicyStaleForRun(ctx context.Context, runID uuid.UUID, gen int) (int, error) {
-	n, _, err := approval.ClosePolicyStaleForRun(ctx, s.st, runID, gen) // its audit rows are written in the background
-	return n, err
+func (s *approvalService) ClosePolicyStaleForRun(ctx context.Context, runID uuid.UUID, gen int) (int, <-chan struct{}, error) {
+	return approval.ClosePolicyStaleForRun(ctx, s.st, runID, gen)
 }
-func (s *approvalService) CloseStale(ctx context.Context, id uuid.UUID) (types.ApprovalRequest, error) {
-	return approval.CloseStale(ctx, s.st, id)
+func (s *approvalService) CloseStale(ctx context.Context, id uuid.UUID, byType types.ActorType, by string) (types.ApprovalRequest, error) {
+	return approval.CloseStale(ctx, s.st, id, byType, by)
 }
 func (s *approvalService) Get(ctx context.Context, id uuid.UUID) (types.ApprovalRequest, error) {
 	return s.st.GetApproval(ctx, id)

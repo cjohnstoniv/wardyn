@@ -18,14 +18,14 @@ const approvalPolicyCurrentBody = "Wardyn did not close this request because it 
 // approvalStaleCloser is the optional ApprovalService method behind POST /approvals/{id}/close-stale: it closes an
 // approval still raised under an earlier policy, never deciding it (approval.CloseStale).
 type approvalStaleCloser interface {
-	CloseStale(ctx context.Context, id uuid.UUID) (types.ApprovalRequest, error)
+	CloseStale(ctx context.Context, id uuid.UUID, byType types.ActorType, by string) (types.ApprovalRequest, error)
 }
 
 type closeStaleKey struct{}
 
 // handleCloseStaleApproval is the console's Close on an approval raised under a policy no longer in force. It runs
-// every rule a deny runs (decide) except the four-eyes rule, which governs decisions and so spends no break-glass
-// here (requireSecondHumanUnder), then closes the approval only while it is still stale: CANCELLED by the system,
+// every rule a deny runs (decide), the four-eyes rule included, since a row stale under a pending start can come back
+// if the change is abandoned, then closes the approval only while it is still stale: CANCELLED by the system,
 // reason policy_changed, one approval.cancel row. One current again stays PENDING and answers 409
 // approval_policy_current. It is its own route, never a field on the deny, so a server that does not have it answers
 // 404 and decides nothing.
@@ -58,26 +58,30 @@ func decodeDecisionFor(w http.ResponseWriter, r *http.Request, closing bool) (de
 	return body, ok
 }
 
-// decideOrClose is decide's one-way step. A decision goes to Approvals.Decide and is counted (approvalResolved).
-// A close goes to CloseStale instead (approval.CloseStale) and never decides: one current again answers
-// types.ErrApprovalPolicyCurrent (409 approval_policy_current), and so does a service without the method. A close
-// counts no decision; a paused run's resume check runs for both.
-func (s *Server) decideOrClose(ctx context.Context, id uuid.UUID, closing bool, decidedByType types.ActorType,
-	decision types.ApprovalDecision) (types.ApprovalRequest, error) {
-	if !closing {
-		result, err := s.cfg.Approvals.Decide(ctx, id, decidedByType, decision)
-		if err == nil {
-			s.approvalResolved(ctx, decision.State == types.ApprovalApproved, result.RunID)
-		}
-		return result, err
+// closeStaleDecision is a close's one-way step, after every rule a deny runs: CloseStale closes the approval only
+// while it is still stale (approval.CloseStale: CANCELLED by the system, reason policy_changed, one approval.cancel
+// row naming who closed it) and never decides it. One current again answers types.ErrApprovalPolicyCurrent (409
+// approval_policy_current), and so does a service without the method. A close counts no decision and has none of a
+// decision's echoes; a paused run's resume check runs, and the admin token's four-eyes break-glass leaves its row
+// as a deny's does, on success or failure.
+func (s *Server) closeStaleDecision(w http.ResponseWriter, r *http.Request, id uuid.UUID, ap types.ApprovalRequest, haveAP bool, bypassSwitch string) {
+	byType, by := actorFromRequest(r)
+	err := types.ErrApprovalPolicyCurrent
+	var result types.ApprovalRequest
+	if closer, ok := s.cfg.Approvals.(approvalStaleCloser); ok {
+		result, err = closer.CloseStale(r.Context(), id, byType, by)
 	}
-	closer, ok := s.cfg.Approvals.(approvalStaleCloser)
-	if !ok {
-		return types.ApprovalRequest{}, types.ErrApprovalPolicyCurrent
+	if err != nil {
+		s.recordBypassFailure(r, id, ap, haveAP, bypassSwitch, decideErrorClass(err))
+		writeDecideError(w, r, err)
+		return
 	}
-	result, err := closer.CloseStale(ctx, id)
-	if err == nil {
-		s.approvalClosed(ctx, result.RunID)
+	s.approvalClosed(r.Context(), result.RunID)
+	if bypassSwitch != "" {
+		s.recordAudit(r.Context(), s.auditEvent(&result.RunID, byType, by,
+			"approval.second_human.bypass", id.String(), "success", mustJSON(map[string]any{
+				"reason": "admin_token_break_glass", "switch": bypassSwitch,
+			})))
 	}
-	return result, err
+	writeJSON(w, http.StatusOK, result)
 }

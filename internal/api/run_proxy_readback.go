@@ -222,7 +222,10 @@ func (s *Server) closeApprovalsUnderEarlierPolicy(ctx context.Context, runID uui
 	}
 	cctx, cancel := context.WithTimeout(ctx, heldStoreCallBound)
 	defer cancel()
-	n, err := closer.ClosePolicyStaleForRun(cctx, runID, gen)
+	n, recorded, err := closer.ClosePolicyStaleForRun(cctx, runID, gen)
+	if recorded != nil {
+		s.goBackground(func() { <-recorded }) // the background audit write, inside the shutdown wait
+	}
 	if err != nil {
 		slog.WarnContext(cctx, "wardynd: closing approvals raised under an earlier policy failed",
 			slog.String("run_id", runID.String()), slog.Int("generation", gen), slog.Any("err", err))
@@ -876,10 +879,8 @@ func (s *Server) handleInternalProxyLoaded(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, status, map[string]any{"state": ch.Start.State})
 		return
 	}
-	// The active start is enforced, on this report or on an earlier one whose pause flag failed to write: the close
-	// is idempotent, so every successful report of an enforced start asks for it. It runs after the flag and after
-	// the whole answer is sent (writeCompleteJSON), so neither waits on it, on the request's context. No lock is held
-	// here, so a run paused on a closed request is resumed as a decision's close resumes it.
+	// Enforced on this report or an earlier one whose flag failed to write: the idempotent close runs on every such
+	// report, after the flag and the whole answer (writeCompleteJSON), on the request's context, with no lock held.
 	writeCompleteJSON(w, status, map[string]any{"state": ch.Start.State})
 	if s.closeApprovalsUnderEarlierPolicy(ctx, claims.RunID, ch.Start.Generation) > 0 {
 		s.approvalClosed(ctx, claims.RunID)

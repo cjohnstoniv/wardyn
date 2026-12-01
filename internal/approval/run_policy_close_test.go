@@ -7,12 +7,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/approval"
+	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
@@ -90,18 +92,24 @@ func TestCloseStale(t *testing.T) {
 	row := types.ApprovalRequest{ID: uuid.New(), RunID: uuid.New(), Kind: types.ApprovalEgressDomain, State: types.ApprovalCancelled,
 		DecidedBy: "system", Reason: "policy_changed", PolicyGeneration: 1, PolicyDigest: "d1"}
 	st := &staleCloserStore{fakeStore: &fakeStore{}, closed: row}
-	if got, err := approval.CloseStale(ctx, st, row.ID); err != nil || got.ID != row.ID {
+	if got, err := approval.CloseStale(ctx, st, row.ID, types.ActorHuman, "owner@example.com"); err != nil || got.ID != row.ID {
 		t.Fatalf("close = %+v, %v; want the closed row", got, err)
 	}
-	if len(st.audit) != 1 || st.audit[0].Action != "approval.cancel" || st.audit[0].Target != row.ID.String() {
-		t.Fatalf("audit = %+v; want one approval.cancel on the row", st.audit)
+	if len(st.audit) != 1 || st.audit[0].Action != "approval.cancel" || st.audit[0].Target != row.ID.String() || st.audit[0].ActorType != types.ActorSystem {
+		t.Fatalf("audit = %+v; want one approval.cancel on the row, by the system", st.audit)
+	}
+	var data struct {
+		ClosedBy map[string]string `json:"closed_by"`
+	}
+	if err := json.Unmarshal(st.audit[0].Data, &data); err != nil || data.ClosedBy["type"] != string(types.ActorHuman) || data.ClosedBy["id"] != "owner@example.com" {
+		t.Errorf("closed_by = %v, %v; want the person who closed it", data.ClosedBy, err)
 	}
 	current := &staleCloserStore{fakeStore: &fakeStore{}, err: types.ErrApprovalPolicyCurrent}
-	if _, err := approval.CloseStale(ctx, current, row.ID); !errors.Is(err, types.ErrApprovalPolicyCurrent) || len(current.audit) != 0 {
+	if _, err := approval.CloseStale(ctx, current, row.ID, types.ActorHuman, "owner@example.com"); !errors.Is(err, types.ErrApprovalPolicyCurrent) || len(current.audit) != 0 {
 		t.Errorf("current again: %v, %d audit rows; want ErrApprovalPolicyCurrent and none", err, len(current.audit))
 	}
 	plain := &fakeStore{}
-	if _, err := approval.CloseStale(ctx, plain, row.ID); !errors.Is(err, types.ErrApprovalPolicyCurrent) || len(plain.audit) != 0 {
+	if _, err := approval.CloseStale(ctx, plain, row.ID, types.ActorHuman, "owner@example.com"); !errors.Is(err, types.ErrApprovalPolicyCurrent) || len(plain.audit) != 0 {
 		t.Errorf("a store without the method: %v, %d audit rows; want ErrApprovalPolicyCurrent and none", err, len(plain.audit))
 	}
 }
@@ -166,5 +174,63 @@ func TestClosePolicyStaleForRunDoesNotWaitOnTheAuditWrite(t *testing.T) {
 	}
 	if len(st.audit) != len(rows) {
 		t.Fatalf("audit rows = %d, want %d despite the cancelled context", len(st.audit), len(rows))
+	}
+}
+
+// deferringStore is a runCloserStore that batches as the daemon's audit chain does when its primary insert fails: each
+// row's sink emit is handed to audit.DeferEmit, then the spool keeps the row. The sink waits for sinkGate.
+type deferringStore struct {
+	*runCloserStore
+	sinkGate chan struct{}
+	mu       sync.Mutex
+	order    []string
+}
+
+func (d *deferringStore) note(step string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.order = append(d.order, step)
+}
+
+func (d *deferringStore) steps() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]string(nil), d.order...)
+}
+
+func (d *deferringStore) RecordBatch(ctx context.Context, evs []types.AuditEvent) error {
+	for range evs {
+		audit.DeferEmit(ctx, func(context.Context) { <-d.sinkGate; d.note("sink") })
+	}
+	for _, ev := range evs {
+		d.note("spool")
+		audit.NoteBatch(ctx, ev.ID, audit.BatchSpooled)
+	}
+	return nil
+}
+
+// With the primary insert failed and a sink delayed, the spool keeps every row first; the sinks run only after it.
+func TestClosePolicyStaleForRunSpoolsBeforeTheSinks(t *testing.T) {
+	runID := uuid.New()
+	rows := []types.ApprovalRequest{
+		{ID: uuid.New(), RunID: runID, Kind: types.ApprovalEgressDomain, State: types.ApprovalCancelled, DecidedBy: "system", Reason: "policy_changed"},
+		{ID: uuid.New(), RunID: runID, Kind: types.ApprovalToolCall, State: types.ApprovalCancelled, DecidedBy: "system", Reason: "policy_changed"},
+	}
+	st := &deferringStore{runCloserStore: &runCloserStore{fakeStore: &fakeStore{}, closed: rows}, sinkGate: make(chan struct{})}
+	_, recorded, err := approval.ClosePolicyStaleForRun(context.Background(), st, runID, 2)
+	if err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for len(st.steps()) < len(rows) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := st.steps(); len(got) != len(rows) || got[0] != "spool" || got[1] != "spool" {
+		t.Fatalf("steps while the sink is held = %v; want both rows spooled and no sink yet", got)
+	}
+	close(st.sinkGate)
+	<-recorded
+	if got := st.steps(); len(got) != 2*len(rows) || got[2] != "sink" || got[3] != "sink" {
+		t.Fatalf("steps = %v; want the two spools, then the two sinks", got)
 	}
 }
