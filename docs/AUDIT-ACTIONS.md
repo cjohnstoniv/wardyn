@@ -21,6 +21,7 @@ Every row in the append-only audit log ([`internal/types/types.go`](../internal/
 | [Workspace and agent providers](#workspace-and-agent-providers) | Providers |
 | [System/reaper sources (no HTTP caller)](#systemreaper-sources-no-http-caller) | Retention sweeps |
 | [Sealed fields](#sealed-fields) | Withheld fields |
+| [Redacted exports](#redacted-exports) | Fields an audit sink can drop or hash |
 
 ## Reading this page
 
@@ -1264,6 +1265,7 @@ The organisation side of hybrid enrolment ([PLAN.md](design/0.8/PLAN.md), "Hybri
 | `audit.checkpoint.create` | wardynd signed a checkpoint over the chained audit rows written since the previous one, at most 10,000 rows, with the boot key `wardyn-audit-receipt-key`. SUCCESS only; actor `system` (`wardynd`), `target` `audit_checkpoints`. Each sink receives the whole signed statement. None is written while nothing new was logged, or once the chain is broken (signing stops until restart). The row's id is derived from the signed statement, so any replica can tell the announcement of the newest checkpoint from other rows | `seq_lo`, `seq_hi`, `rows`, `head_hash`, `digest`, `seq_digest`, `kid`, `public_key`, `statement`, `signature` | [`internal/auditsign/checkpointer.go#Signer.recordCheckpoint`](../internal/auditsign/checkpointer.go) | internal | — |
 | `audit.receipt.create` | A security operator fetched a signed receipt (`GET /api/v1/audit/receipt`) that audit events are in the log unaltered. `target` is the event id for one event, `events:<n>` for several, or `run:<id>` for a run; the row carries no run id of its own, so it is not part of the run's trail. Written after the receipt is assembled, on success; a refusal writes no row, except `audit_receipt_proof_unavailable` (a signed checkpoint holding an event no longer matches the stored rows), written with outcome `failure` | `events` (receipted; on a failure, asked for), `run_id` (a run's receipt, else empty), `checkpoints` (in the receipt), `redacted` (events served without host detail), `reason` (a failure only) | [`internal/api/audit_receipt.go#Server.handleAuditReceipt`](../internal/api/audit_receipt.go) | **stable** | — |
 | `audit.intent.record` | Strict audit (`WARDYN_AUDIT_STRICT`): a covered change's intent, written straight to the store before its handler runs; when it cannot be written the change is refused `503 audit_unavailable`. Always **success**, and it says a change was asked for, not that it happened. `target` is the resolved path. The caller chose `path`, each `params` value and `request_id`, so each is cut to 512 bytes, as a target is. `body_sha256` is absent on `POST /governance/list-sources/{name}/credentials`, whose body is a token | `body_sha256`, `method`, `params`, `path`, `request_id`, `route` | [`internal/api/audit_strict.go#Server.recordStrictIntent`](../internal/api/audit_strict.go); documented [`docs/OPERATIONS.md#the-audit-log-cant-quietly-rot`](OPERATIONS.md#the-audit-log-cant-quietly-rot) | internal | — |
+| `audit.sink_redaction.set` | A serving wardynd replica started with one or more audit sinks: the export redaction each sink on this replica applies from now on (`redact` in `WARDYN_AUDIT_SINKS`). It describes this replica only; other replicas report their own. Actor `system` / `wardynd`, `target` `audit_sinks`. The key's secret is never recorded | `sinks`, `key_id` | [`cmd/wardynd/audit_sink_redaction.go#recordSinkRedaction`](../cmd/wardynd/audit_sink_redaction.go) | internal | — |
 
 ## Service identities
 
@@ -1516,6 +1518,32 @@ These are emitted by background sweepers, not request handlers — `ActorType` i
 
 - `GET /audit` also serves a unit admin the unit, membership, unit-admin, deciders, envelope, elevation and image-request rows that name one of their units; the export and `governance.change.*` rows are not served ([unit admins](operations/unit-admins.md#the-unit-view-of-audit-rows)).
 - Data keys served: `unit_id`, `from_unit_id`, `parent_id`, `units`, `subject_type`, `subject`, `priority`, `home`, `unit_scope`, `changed`, `added`, `removed`, `duration`, `expires_at`, `expired_at`, `change_id`, `withdrawn`, `image` and `grant_id`. The view is `Server.unitAuditRows` in [`internal/api/audit_unit_governance_view.go`](../internal/api/audit_unit_governance_view.go).
+
+## Redacted exports
+
+- An audit sink's `redact` block ([ENV.md](ENV.md#export-redaction-redact)) drops or hashes the fields below in that sink's copy only. The stored row, the chain and the other sinks are unchanged.
+- A class matches a data key at any depth in `data`, through objects and arrays, `before` and `after` images included, plus the columns listed.
+- The lists are closed. `TestRedactClassCensus_*` ([`internal/audit/sinks/redact_classes_census_test.go`](../internal/audit/sinks/redact_classes_census_test.go)) fails on a documented field or target that looks like a person or a host and no class names.
+- `redacted_fields` on a sink row means the same as on an API row: the concrete paths changed.
+
+| Class | Columns | Data keys (exact) | Data keys (suffix) |
+|---|---|---|---|
+| path | none | `path`, `paths`, `paths_digest`, `deny_paths` | none |
+| requester | `actor` when `actor_type` is `human` or `service`; `target` for an action in `requesterTargetActions` | `run_owner`, `sponsor`, `owner`, `principal`, `email`, `sub`, `subject`, `subjects`, `idp_subject`, `secret_owner`, `workspace_owner`, `row_owner`, `requested_by`, `by`, `previous_holder`, `helper`, `person`, `people`, `member`, `members`, `approver`, `delegate`, `user`, `users` | `_by`, `_owner`, `_sponsor`, `_holder`, `_subject` |
+| tool_arguments | none | `argv`, `command`, `arguments`, `extra`, `args`, `tool_input`, `command_sha256`, `call_sha256` | none |
+| hostname | `target` for an action in `hostTargetActions` | `host`, `hosts`, `domain`, `domains`, `endpoint`, `endpoint_override`, and `name` on `run.dns.query` only | `_host`, `_hosts`, `_domain`, `_domains`, `_url`, `_urls` |
+| client_address | `source_ip` | `address`, `client_addr` | `_address`, `_addr` |
+
+- `requesterTargetActions` is the person-target actions the audit seal covers, plus every action whose target may be a person or embeds one:
+  - `ssh_key.delete`, `principal_key.destroyed`, `person.create`, `person.suspend`, `person.reactivate`, `person.purge`, `person.erasure` and `credential.erase`;
+  - `key_domain.assignment.set` and `key_domain.assignment.delete`;
+  - `harness.credential.capture` and `cli.signin.capture`;
+  - `workload.apply`, `workload.launch`, `workload.launch_refused`, `workload.replace`, `workload.restart`, `workload.delete` and `workload.policy_pin.set`.
+- It is a superset of the seal list on purpose: sealing exempts erasure records so an erasure stays readable, and export redaction has no such reason.
+- `hostTargetActions` is `egress.allow`, `egress.deny`, `egress.hold`, `run.dns.query`, and every action starting with `llm.scan.`.
+- `subject` is also a group name or `all` on grant rows. It is hashed there too.
+- The unkeyed digests `command_sha256`, `call_sha256` and `paths_digest` sit in their content's class: a bare SHA-256 of a short input is guessable.
+- An `agent` actor (a SPIFFE id) and a `system` actor (`wardynd`, `policy:<rule_id>`) are not people and are left alone.
 
 ## Notes on completeness
 

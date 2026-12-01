@@ -11,6 +11,19 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- **Export redaction per audit sink.** Each `syslog`, `webhook` (best-effort and acknowledged), `file` and `otlp` block takes `redact` with `drop` and `hash` lists of field classes (`path`, `requester`, `tool_arguments`, `hostname`, `client_address`) or fields.
+  - `hash` is HMAC-SHA256 under a new top-level `redact_key`.
+  - The database copy and the hash chain are unchanged, and JSON sink rows say which fields changed.
+  - `wardyn_audit_sink_redaction_config` shows each replica's rules, and `audit.sink_redaction.set` records them at each replica start.
+
+### Before you upgrade
+
+- Nothing to do when you add no `redact` block.
+- To restrict a destination that already receives rows, follow "Rollout, rotation and rollback" in [`docs/ENV.md`](docs/ENV.md#rollout-rotation-and-rollback).
+- To roll back to an earlier release, remove the whole sink block of every restricted destination (or pause its ingest) before any older replica starts. Removing only `redact` sends that destination clear rows.
+
 ## [0.11.0] — 2026-12-02
 
 Organisation scale, and credentials kept out of the sandbox. Runs can carry extra containers beside the agent, run on

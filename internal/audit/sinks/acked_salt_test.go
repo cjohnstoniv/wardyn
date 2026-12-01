@@ -17,7 +17,7 @@ import (
 func TestAckedSink_EncodesNoHashSalt(t *testing.T) {
 	rows := []types.FederatedAuditEvent{{AuditEvent: types.AuditEvent{ID: uuid.New(), Action: "run.create", Outcome: "success",
 		ActorType: types.ActorSystem, RowHash: strings.Repeat("a", 64), PrevHash: strings.Repeat("b", 64)}, Seq: 1}}
-	b, err := encodeAckedBatch(rows)
+	b, err := encodeAckedBatch(rows, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

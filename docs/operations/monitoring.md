@@ -22,6 +22,7 @@
 | `wardyn_audit_outcome_refused_total` | Audit events refused before the store because their `outcome` was not `success`, `failure` or `denied`, each also logged at error level with its action. Non-zero is a code defect: report the logged action. |
 | `wardyn_lock_holds_over_limit_total` | Counter, per replica. Holds of a run's lock past their 10-minute limit, each counted once and logged at WARN with the functions that took it. The watchdog never frees the lock or cancels the holder's work. |
 | `wardyn_audit_sink_drops_total{sink}` | Events an off-box SIEM sink dropped (buffer overflow or retry exhaustion). Counts sink loss only: a row can reach a sink whether or not Postgres took it. For rows Postgres did not take, see the spool gauges above. |
+| `wardyn_audit_sink_redaction_config{sink,digest}` | Gauge, always `1`, one series per audit sink on this replica. `digest` names the sink's `redact` rules and key id, or `none`. `count by (sink, digest)` across replicas shows whether every replica runs the same rules. See [Export redaction](../ENV.md#export-redaction-redact). |
 | `wardyn_otlp_metrics_push_failures_total` | OTLP metrics pushes that did not reach the collector: an encode error, a transport error or a non-2xx reply. Present only with an `otlp_metrics` block; per replica. See [OpenTelemetry metrics](#opentelemetry-metrics). |
 | `wardyn_audit_checkpoint_lag_rows` | Gauge. Audit rows appended since the last signed checkpoint, as of this replica's last signer tick. Process-local: only the replica that signs a tick updates it, so read it from every replica. Staying high means signing stopped or fell behind. |
 | `wardyn_audit_checkpoint_last_timestamp_seconds` | Gauge, Unix seconds this replica last wrote a signed checkpoint; 0 if it never did. Process-local. |
@@ -88,6 +89,19 @@
   - A correlation id that is a valid W3C `traceparent` puts the span in the caller's trace, under the caller's span. Valid means `00-<32 hex>-<16 hex>-<2 hex>`, lowercase, with a trace id and parent id that are not all zeros.
   - Any other correlation id gives a trace id derived from it. A run with none uses its run id. A row with no run has no span.
   - Spans use the logs' batching, retries and drop counter, counted per span. A row's ids are fixed by the row, so a retry sends the same ones.
+- With a Collector in front of the `otlp` sink, redact there with the `redaction` processor and leave the sink's `redact` unset. With no Collector in front, use the sink's `redact` block.
+
+```yaml
+processors:
+  redaction/wardyn:
+    allow_all_keys: true
+    blocked_key_patterns: ["^wardyn\\.actor$", "^wardyn\\.target$"]
+    hash_function: hmac-sha256
+    hmac_key: ${env:WARDYN_REDACT_KEY}
+    summary: info
+```
+
+- The Collector sees `wardyn.target` on every log record, so it hashes run and person targets too. Spans carry no actor or target.
 - The sink exports no metrics. The separate `otlp_metrics` block does; see [OpenTelemetry metrics](#opentelemetry-metrics).
 
 ## OpenTelemetry metrics
