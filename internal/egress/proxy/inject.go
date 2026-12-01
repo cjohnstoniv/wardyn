@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -685,8 +686,9 @@ func (i *injector) apply(req *http.Request, host string, port int) {
 	if err != nil || !ok {
 		return
 	}
+	tls := strings.EqualFold(req.URL.Scheme, "https")
 	if h.placeholder != "" {
-		if i.allowsInjection(host, req.Method, req.URL.Path, req.URL.RawQuery) {
+		if i.allowsInjection(host, port, tls, req.Method, req.URL.Path, req.URL.EscapedPath(), req.URL.RawQuery) {
 			fillPlaceholder(req.Header, h)
 		}
 		return
@@ -695,7 +697,7 @@ func (i *injector) apply(req *http.Request, host string, port int) {
 	// MITM lane makes, or the pin is bypassable by skipping TLS. A placeholder replacement (above)
 	// deliberately keeps the scheme and the other headers.
 	stripSandboxCredentials(req.Header, h.name)
-	if !i.allowsInjection(host, req.Method, req.URL.Path, req.URL.RawQuery) {
+	if !i.allowsInjection(host, port, tls, req.Method, req.URL.Path, req.URL.EscapedPath(), req.URL.RawQuery) {
 		return
 	}
 	req.Header.Set(h.name, h.value)
@@ -758,8 +760,10 @@ func resolveInjectionQuery(ctx context.Context, base, token string, grantID uuid
 }
 
 // allowsInjection reports whether host's rule lets THIS request carry the credential; true for an
-// unknown host and every unpinned rule, so every lane but captured-AWS-SSO is unchanged.
-func (i *injector) allowsInjection(host, method, path, rawQuery string) bool {
+// unknown host and every unpinned rule, so every lane but captured-AWS-SSO is unchanged. port is the
+// destination port, tls whether the proxy runs the leg to it, path the decoded path and wirePath the
+// escaped path the lane forwards (originAllows).
+func (i *injector) allowsInjection(host string, port int, tls bool, method, path, wirePath, rawQuery string) bool {
 	if i == nil {
 		return true
 	}
@@ -770,7 +774,33 @@ func (i *injector) allowsInjection(host, method, path, rawQuery string) bool {
 	if !ok {
 		return true
 	}
-	return e.rule.AllowsInjection(method, path, rawQuery)
+	return e.rule.AllowsInjection(method, path, rawQuery) && originAllows(e.rule, port, tls, wirePath)
+}
+
+// originAllows binds a rule with path_prefixes to its provider's origin and to one spelling of the path.
+// The credential rides only when the proxy's own leg to the upstream is TLS (a provider's base_url is always
+// https), only to the rule's port (a rule with prefixes and no port never carries it), and only for a request
+// whose wire path is in types.NormalizeRequestPath's normal form, which host rules match too, and whose
+// normal form lies under a prefix. That form refuses what a gateway could read as another path: an encoded
+// "/" or "\", a dot segment encoded or not, a ";" path parameter, an empty segment, a control byte. A "%"
+// left after one more decode is a double encoding (%252F, %255C, %252E), which a gateway that decodes again
+// reads as a delimiter, so it is refused as the git_pat API doors refuse it (patAPISplit). Any other rule is
+// unchanged: it carries no prefix or port.
+func originAllows(r egress.InjectionRule, port int, tls bool, wirePath string) bool {
+	if len(r.PathPrefixes) == 0 {
+		return r.Port == 0 || port == r.Port
+	}
+	if !tls || r.Port == 0 || port != r.Port {
+		return false
+	}
+	n, err := types.NormalizeRequestPath(wirePath)
+	if err != nil {
+		return false
+	}
+	if once, err := url.PathUnescape(n); err != nil || strings.Contains(once, "%") {
+		return false
+	}
+	return slices.ContainsFunc(r.PathPrefixes, func(pre string) bool { return egress.UnderPathPrefix(n, pre) })
 }
 
 // applyCredential puts a rule's credential on an upstream request.

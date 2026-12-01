@@ -195,6 +195,7 @@ func normalizeModelProviders(p *types.ModelProviders) *types.ModelProviders {
 		}
 		normalizeProviderOIDC(mp.OIDC)
 		normalizeProviderHeaders(mp)
+		normalizeProviderPathPrefixes(mp)
 		if mp.Kind == types.ModelProviderCustomEndpoint {
 			if mp.Auth == nil {
 				mp.Auth = &types.ProviderAuth{}
@@ -290,6 +291,7 @@ func validateModelProviders(p *types.ModelProviders, env providerWriteEnv) ([]st
 		for _, check := range []func(types.ModelProvider) error{
 			validateProviderAddress, validateProviderAuth, validateProviderLocal, validateProviderHarnesses, validateProviderGatewayIdentity, validateProviderHeaders,
 			validateProviderModels,
+			validateProviderPathPrefixes,
 		} {
 			if err := check(mp); err != nil {
 				return nil, err

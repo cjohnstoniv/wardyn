@@ -861,6 +861,9 @@ func (c *Config) validateTerminatedGates() error {
 	if err := c.validateKubeAPI(); err != nil {
 		return err
 	}
+	if err := c.validateInjectionPathPrefixes(); err != nil {
+		return err
+	}
 	return c.validateAzureGates()
 }
 

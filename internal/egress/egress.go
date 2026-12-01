@@ -296,6 +296,15 @@ type InjectionRule struct {
 	// is not looked at). Unlike PinPath it admits methods other than GET.
 	// When PinPath is also set, a request must satisfy both.
 	PinRoutes []PinRoute `json:"pin_routes,omitempty"`
+	// PathPrefixes, when set, narrows this rule's credential to requests whose
+	// path is one of these prefixes or under one, on whole segments (path_prefix.go).
+	// Every other request to Host is forwarded without it. Empty = every path.
+	// A model provider's grant sets it to its base_url path and its path_prefixes.
+	PathPrefixes []string `json:"path_prefixes,omitempty"`
+	// Port, set only beside PathPrefixes, is the one port the credential rides to: a provider's
+	// base_url port. A rule with PathPrefixes also rides only a TLS leg, and only a request whose wire
+	// path is in one normal form (proxy originAllows). 0 = every port the host is reached on.
+	Port int `json:"port,omitempty"`
 	// Placeholder, when set, makes this a placeholder rule: the sandbox holds
 	// these bytes in place of the secret (an env or file secret's value) and
 	// the proxy swaps them for the secret wherever they appear in a request
@@ -328,6 +337,9 @@ func (r InjectionRule) Pinned() bool { return r.PinPath != "" || len(r.PinRoutes
 // alone — the pin narrows WHICH account and role the session may be spent
 // on, not what else a caller may ask for.
 func (r InjectionRule) AllowsInjection(method, path, rawQuery string) bool {
+	if len(r.PathPrefixes) > 0 && !slices.ContainsFunc(r.PathPrefixes, func(pre string) bool { return UnderPathPrefix(path, pre) }) {
+		return false
+	}
 	if !r.Pinned() {
 		return true
 	}

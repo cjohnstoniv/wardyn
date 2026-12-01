@@ -3900,7 +3900,7 @@ Naming these is the point of the walk, not a caveat on it:
 - Policy (`allowed_domains`) plus the unconditional private-IP guard apply unchanged.
 - So a private-address gateway named by hostname stays unreachable that way without its own `SiteConfig.InternalHosts` declaration.
 - Prefer a hostname gateway: one configured by IP literal must be listed by that literal in `allowed_domains`, and an exact literal-IP allowlist entry is honoured before the private-IP guard (`Policy.AllowsLiteralIP`).
-- The gateway box then becomes reachable from the sandbox on every port over a plain CONNECT (no credential rides that path; injection happens only on the brokered route).
+- The gateway box then becomes reachable from the sandbox on every port over a plain CONNECT (no credential rides that path; injection happens only on the brokered route and [`path_prefixes`](operations/model-gateways.md#more-paths-on-the-same-host)).
 
 > [!IMPORTANT]
 > The operator MUST add the gateway host (exact) to the policy's `allowed_domains` — the credential grant the proxy injects still needs an exact egress-allowlist entry, exactly as the public host does.

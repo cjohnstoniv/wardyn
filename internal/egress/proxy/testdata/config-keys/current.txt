@@ -90,12 +90,14 @@ injection.format
 injection.grant_id
 injection.header
 injection.host
+injection.path_prefixes
 injection.pin_path
 injection.pin_query
 injection.pin_routes
 injection.pin_routes.method
 injection.pin_routes.path
 injection.placeholder
+injection.port
 injection.require_tls
 injection.secret_name
 internal_hosts

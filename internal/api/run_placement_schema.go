@@ -18,7 +18,7 @@ import (
 // Nil/empty child carriers are inspected too. A new provider, grant, config or
 // control field therefore needs an explicit classification before local use.
 var localDispatchFields = map[reflect.Type][]string{
-	reflect.TypeFor[providerGrantSnapshot](): strings.Fields("ProviderUID OwnerSubject Harness AddressDigest ServiceGrantDigest"),
+	reflect.TypeFor[providerGrantSnapshot](): strings.Fields("ProviderUID OwnerSubject Harness AddressDigest ScopeDigest ServiceGrantDigest"),
 	reflect.TypeFor[azureGrantSnapshot]():    strings.Fields("ProviderUID OwnerSubject Audience"),
 	reflect.TypeFor[awsSSOScopeSnapshot]():   strings.Fields("OwnerSubject CredentialSource Mechanism SSOAccountID SSORoleName Region ProviderUID ComponentID SSOStartURL"),
 	reflect.TypeFor[adoEntraScopeSnapshot](): strings.Fields("ProviderRowID Organisation OwnerSubject CredentialSource TenantID ClientID TokenMode Capabilities"),
@@ -77,7 +77,7 @@ var localDispatchFields = map[reflect.Type][]string{
 	reflect.TypeFor[types.IntegrationSecret]():    strings.Fields("Role SecretName Delivery"),
 	reflect.TypeFor[types.LocalFolderWallLayer](): strings.Fields("Layer Name Locked"),
 	reflect.TypeFor[types.MemberDrivePolicy]():    strings.Fields("Enabled KeepMainDrive MaxPerPerson SizeMiB StorageClass TeamDrives"),
-	reflect.TypeFor[types.ModelProvider]():        strings.Fields("ID UID Name Kind Disabled BaseURL Auth Bedrock Azure Local GatewayIdentity Harnesses OIDC ExtraHeaders Models"),
+	reflect.TypeFor[types.ModelProvider]():        strings.Fields("ID UID Name Kind Disabled BaseURL Auth Bedrock Azure Local GatewayIdentity Harnesses OIDC ExtraHeaders Models PathPrefixes"),
 	reflect.TypeFor[types.ProviderOIDC]():         strings.Fields("Issuer AuthorizeURL TokenURL ClientID ClientSecretRef Scopes IdentityBinding RequireIDToken ServiceGrant"), // ClientSecretRef names an operator secret, never its value
 	reflect.TypeFor[types.ProviderServiceGrant](): strings.Fields("GrantType TokenURL ClientID Scope Audience ClientAuth ServiceIdentities"),                                  // the client secret is never part of it
 	reflect.TypeFor[types.SiteImages]():           strings.Fields("RequireDigest Admission"),

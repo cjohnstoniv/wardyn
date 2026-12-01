@@ -262,6 +262,9 @@ type providerDispatch struct {
 	extraHeaders map[string]map[string]string
 	// providerModels is ProxyConfig.ProviderModels: {lane address → the models its provider lists} (provider_models.go).
 	providerModels map[string][]string
+	// prefixMITMHosts is the "host:port" of each gateway whose provider lists path_prefixes, for
+	// ProxyConfig.MITMHosts (addPathPrefixMITM).
+	prefixMITMHosts []string
 }
 
 // addLocalModel records a local_model lane's upstream, allowlist and bounds for
@@ -427,6 +430,7 @@ func (s *Server) resolveProviderLane(ctx context.Context, run types.AgentRun, p 
 			prov.upstreams[lane.key.vendorHost] = lane.key.upstream
 		}
 		prov.addExtraHeaders(lane.key)
+		prov.addPathPrefixMITM(lane.key)
 	}
 	llmBase.apply(sandboxEnv)
 	return llms, lanePairs, injections, prov, true

@@ -165,7 +165,7 @@ func (a *certAuthority) leafFor(host string) (*tls.Certificate, error) {
 // isMITMHost reports whether host is an upstream the proxy will TLS-MITM.
 //
 // TRUST BOUNDARY (read before widening): TLS-MITM lets the proxy read plaintext and swap the
-// credential header. Permitted for exactly six reasons:
+// credential header. Permitted for exactly seven reasons:
 //  1. built-in LLM hosts (Anthropic/OpenAI) — subscription-OAuth / content-inspection. Bedrock is
 //     excluded: its client-side SigV4 auth would be invalidated by terminate-and-reforward.
 //  2. operator-configured corp artifact hosts (p.mitmHosts, compiled at dispatch from site-config
@@ -187,6 +187,9 @@ func (a *certAuthority) leafFor(host string) (*tls.Certificate, error) {
 //     reason does not apply.
 //  6. a governed model list is set: each model gateway host the run's providers reach is authored at
 //     DISPATCH as "host:port", so the allowed_models gate reads its requests (allowed_models.go).
+//  7. a custom_endpoint model provider lists path_prefixes: its gateway is authored at DISPATCH as
+//     base_url's "host:port", admin-set, paired with the person's credential rule narrowed to
+//     base_url's path and the prefixes on that port (originAllows), so a direct call can carry it.
 //
 // #2/#3's surface is bounded on every axis: admin-authored only (never sandbox/agent/request); exact
 // hostname, never wildcard/suffix; exact port when the entry names one (mitmPorts), so a non-443
@@ -788,7 +791,9 @@ func (p *Proxy) serveAdmittedMITMRequest(w http.ResponseWriter, r *http.Request,
 	if ok {
 		ownedHeader = hdr.name
 	}
-	if injectHdr != nil && !p.inject.allowsInjection(host, r.Method, r.URL.Path, r.URL.RawQuery) {
+	// TLS is the proxy's own leg to the upstream, the one forwardInspectedLLM dials: not the sandbox's.
+	upScheme, _ := p.upstreamSchemeFor(host, port)
+	if injectHdr != nil && !p.inject.allowsInjection(host, port, upScheme == "https", r.Method, r.URL.Path, r.URL.EscapedPath(), r.URL.RawQuery) {
 		injectHdr = nil
 	}
 	// Forwards over the pinned transport; DialContext dials the vetted target from

@@ -140,6 +140,9 @@ const (
 	reasonModelProviderNoBlockConfigured = "model_provider_no_block_configured" // model_provider was named but this deployment has no model providers
 )
 
+// PUT /model-providers and PUT /site-config: a provider's path_prefixes break a rule (model_provider_path_prefixes.go).
+const reasonModelProviderPathPrefixInvalid = "model_provider_path_prefix_invalid"
+
 // POST /internal/* (internal.go, internal_live_run.go): the sidecar/proxy
 // surface, not the member-facing API.
 const (

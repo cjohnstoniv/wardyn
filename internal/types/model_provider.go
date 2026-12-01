@@ -138,6 +138,12 @@ type ModelProvider struct {
 	// Portkey's x-portkey-provider. The name and value rules refuse anything that could carry a credential or
 	// change the request's framing; a change removes every person's stored credential, as a base_url change does.
 	ExtraHeaders []ProviderHeader `json:"extra_headers,omitempty"`
+	// PathPrefixes are more paths on base_url's own scheme, host and port that get the same person's
+	// credential as base_url's path (custom_endpoint only; none by default): for a gateway that serves a
+	// second API family under the same token, such as /deployments beside /inference. They are for direct
+	// calls through the run proxy; the brokered route still goes to base_url. ProviderPathPrefixRefusal holds
+	// the rules; a change removes every person's stored credential, as a base_url change does.
+	PathPrefixes []string `json:"path_prefixes,omitempty"`
 	// GatewayIdentity turns on a signed token, naming the person, the run and the runner, on each model call
 	// to this provider's gateway. Absent is off, and off changes nothing a run sends.
 	GatewayIdentity *ModelProviderGatewayIdentity `json:"gateway_identity,omitempty"`
