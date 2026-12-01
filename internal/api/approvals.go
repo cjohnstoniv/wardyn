@@ -37,6 +37,10 @@ type decisionRequest struct {
 	// shell callers) puts nothing on the wire and Normalize() keeps `run`.
 	Scope     types.ApprovalScope `json:"decision_scope,omitempty"`
 	ExpiresAt *time.Time          `json:"decision_expires_at,omitempty"`
+	// CloseStale, on a deny only, closes an approval still raised under an earlier policy instead of denying it,
+	// as a refused decision closes it (CANCELLED, policy_changed). One current again stays PENDING and answers 409
+	// approval_policy_current, so the console's Close never denies a request a person can still decide.
+	CloseStale bool `json:"close_stale,omitempty"`
 }
 
 // maxDecisionUntil bounds an `until`-scoped grant. A decision that outlives
@@ -304,6 +308,8 @@ func writeDecideError(w http.ResponseWriter, r *http.Request, err error) {
 		writeErrorReason(w, http.StatusConflict, reasonApprovalAlreadyDecided, "approval already decided")
 	case errors.Is(err, types.ErrApprovalPolicyChanged):
 		writeErrorReason(w, http.StatusConflict, reasonApprovalPolicyChanged, approvalPolicyChangedBody)
+	case errors.Is(err, types.ErrApprovalPolicyCurrent):
+		writeErrorReason(w, http.StatusConflict, reasonApprovalPolicyCurrent, approvalPolicyCurrentBody)
 	case errors.Is(err, store.ErrNotFound):
 		writeErrorReason(w, http.StatusNotFound, reasonApprovalNotFound, "approval not found")
 	default:
@@ -378,7 +384,7 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, approve bool) {
 	if !ok {
 		return
 	}
-	body, ok := decodeDecisionRequest(w, r)
+	body, ok := decodeDecisionFor(w, r, approve)
 	if !ok {
 		return
 	}
@@ -570,7 +576,8 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, approve bool) {
 	if approve {
 		state = types.ApprovalApproved
 	}
-	result, err := s.cfg.Approvals.Decide(r.Context(), id, decidedByType, types.ApprovalDecision{
+	// A deny's close_stale runs every rule above as a deny does, then closes instead of deciding (decideOrClose).
+	result, err := s.decideOrClose(r.Context(), id, body.CloseStale, decidedByType, types.ApprovalDecision{
 		State:              state,
 		DecidedBy:          decidedBy,
 		Reason:             body.Reason,
@@ -601,13 +608,9 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, approve bool) {
 		writeDecideError(w, r, err)
 		return
 	}
-	// Counted HERE, at the one service call both handlers (and every non-human
-	// decision path) funnel through — never in handleApprove/handleDeny, which
-	// would each need their own increment. The counter cannot live in
-	// approval.Decide itself: internal/api imports internal/approval, so the
-	// dependency only runs this way. A takeover request's decline decides through
-	// Approvals.Decide too, and ends in the same approvalResolved.
-	s.approvalResolved(r.Context(), approve, result.RunID)
+	// The decision is counted in decideOrClose (approvalResolved), at the one service call both handlers funnel
+	// through — never in handleApprove/handleDeny, which would each need their own increment. A close counts no
+	// decision. A takeover request's decline decides through Approvals.Decide too, and ends in the same approvalResolved.
 	// The four-eyes break-glass on a decision that WAS made — the success half
 	// of the pair, the failure half being the emit on Decide's error path
 	// above. Recorded HERE and not inside the gate that detected it, so this

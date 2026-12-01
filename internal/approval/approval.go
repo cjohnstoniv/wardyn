@@ -225,6 +225,28 @@ func ClosePolicyStaleForRun(ctx context.Context, st Store, runID uuid.UUID, gen 
 	return len(closed), nil
 }
 
+// StaleCloser is the optional store method behind CloseStale.
+type StaleCloser interface {
+	CloseApprovalPolicyStale(ctx context.Context, id uuid.UUID) (types.ApprovalRequest, error)
+}
+
+// CloseStale is a person's Close on approval id, raised under a policy that is no longer in force: the store
+// closes it as a refused decision would, never deciding it, and the close gets its one approval.cancel row. An
+// approval current again answers types.ErrApprovalPolicyCurrent and stays PENDING; one already decided answers
+// ErrAlreadyDecided. A store without the method answers types.ErrApprovalPolicyCurrent, closing nothing.
+func CloseStale(ctx context.Context, st Store, id uuid.UUID) (types.ApprovalRequest, error) {
+	sc, can := st.(StaleCloser)
+	if !can {
+		return types.ApprovalRequest{}, types.ErrApprovalPolicyCurrent
+	}
+	closed, err := sc.CloseApprovalPolicyStale(ctx, id)
+	if err != nil {
+		return types.ApprovalRequest{}, fmt.Errorf("approval: close a stale approval: %w", err)
+	}
+	recordPolicyCancel(ctx, st, closed)
+	return closed, nil
+}
+
 // recordPolicyCancel writes the one approval.cancel row of a row the store closed as policy_changed, in
 // CancelForRun's shape. Log-loud on a failed write, like the other FSM rows.
 func recordPolicyCancel(ctx context.Context, st Store, closed types.ApprovalRequest) {

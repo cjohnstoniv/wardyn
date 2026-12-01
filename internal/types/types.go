@@ -537,6 +537,9 @@ var (
 	// ErrApprovalPolicyChanged: the approval was raised under a policy that is no longer in force, so it is
 	// refused a decision. ApprovalPolicyChangedError carries the two policies and matches this with errors.Is.
 	ErrApprovalPolicyChanged = errors.New("approval raised under an earlier policy")
+	// ErrApprovalPolicyCurrent: a close asked for an approval whose policy changed found it current again (an
+	// undone revive or edit restored that policy), so it stays PENDING and can be decided.
+	ErrApprovalPolicyCurrent = errors.New("approval policy is current again")
 	// ErrApprovalPolicyUnknown: the raiser's policy cannot be named from the request, so nothing is raised.
 	ErrApprovalPolicyUnknown = errors.New("approval raiser's policy is unknown")
 )

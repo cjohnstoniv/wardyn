@@ -371,6 +371,7 @@ export const APPROVAL_POLICY = {
   CLOSE_REASON: "Closed from the console: no longer valid under the current policy",
   TOAST_CLOSED: "Request closed. A later attempt needs a new approval.",
   CLOSE_FAILED: "Couldn't close this request",
+  NOW_CURRENT: "This request matches the current policy again, so it was not closed. Approve or deny it instead.",
 } as const;
 
 // An exact request hold's card (wardyn/host-call-card.tsx, effect approve_each): the origin, the proxy instance and the

@@ -140,8 +140,19 @@ test("Close on the run's Approvals tab ends a stale row and it leaves the pendin
 
   await gotoConsole(page);
   expect((await listed(page, id))?.policy_changed).toBe(true);
+  const runPending = await consoleAPI(page, "GET", `/api/v1/approvals?state=PENDING&run_id=${runId}`);
+  expect(runPending.status, runPending.text).toBe(200);
+  const before = (JSON.parse(runPending.text) as ListedApproval[]).length;
+  expect(before, "the stale row is one of the run's pending rows").toBeGreaterThanOrEqual(1);
+  // The tab's count is the run's pending rows; at zero the count is gone and the tab reads "Approvals" alone.
+  const tabCount = (n: number) => (n > 0 ? new RegExp(`^\\s*Approvals\\s*${n}\\s*$`) : /^\s*Approvals\s*$/);
   await navToRoute(page, `/runs/${runId}`);
-  await page.getByRole("tab", { name: /Approvals/ }).click();
+  const tab = page.getByRole("tab", { name: /Approvals/ });
+  await expect(tab).toHaveText(tabCount(before));
+  await tab.click();
+  // The pending row is keyed by its host and its banner, which only a PENDING row wears, not by the Close button.
+  const pendingRow = page.locator("div").filter({ hasText: host }).filter({ has: page.getByTestId("policy-changed-banner") });
+  await expect(pendingRow.first()).toBeVisible();
   const card = page.locator("div").filter({ hasText: host }).filter({ has: page.getByTestId("policy-stale-close") }).last();
   await expect(card.getByTestId("policy-changed-banner")).toHaveText(APPROVAL_POLICY.BANNER);
   await expect(card.getByRole("button", { name: /^Approve$/ })).toBeDisabled();
@@ -149,7 +160,8 @@ test("Close on the run's Approvals tab ends a stale row and it leaves the pendin
   await expect(card).toContainText(APPROVAL_POLICY.CLOSE_HINT);
 
   await card.getByRole("button", { name: APPROVAL_POLICY.CLOSE }).click();
-  await expect(card).toHaveCount(0);
+  await expect(pendingRow).toHaveCount(0);
+  await expect(tab).toHaveText(tabCount(before - 1));
   expect(sql(`SELECT state || '|' || decided_by || '|' || reason FROM approvals WHERE id = '${id}'`)).toBe("CANCELLED|system|policy_changed");
   await expect
     .poll(() => sql(`SELECT count(*) FROM audit_events WHERE action = 'approval.cancel' AND target = '${id}'`))

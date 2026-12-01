@@ -174,6 +174,9 @@ func (s *approvalService) ReconcilePolicyStale(ctx context.Context, ap types.App
 func (s *approvalService) ClosePolicyStaleForRun(ctx context.Context, runID uuid.UUID, gen int) (int, error) {
 	return approval.ClosePolicyStaleForRun(ctx, s.st, runID, gen)
 }
+func (s *approvalService) CloseStale(ctx context.Context, id uuid.UUID) (types.ApprovalRequest, error) {
+	return approval.CloseStale(ctx, s.st, id)
+}
 func (s *approvalService) Get(ctx context.Context, id uuid.UUID) (types.ApprovalRequest, error) {
 	return s.st.GetApproval(ctx, id)
 }

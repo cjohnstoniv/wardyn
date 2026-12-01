@@ -28,6 +28,8 @@ type Stamped = Pick<
 
 /** The server's 409 for a decision on a row raised under a policy no longer in force; it has closed the row. */
 export const isApprovalPolicyChanged = (e: unknown): boolean => e instanceof HttpError && e.reason === "approval_policy_changed";
+/** A Close answered for a row that matches the current policy again: it stayed pending and can be decided. */
+const isApprovalPolicyCurrent = (e: unknown): boolean => e instanceof HttpError && e.reason === "approval_policy_current";
 
 /** True on a PENDING, non-exempt row whose policy changed: it cannot be decided, whoever the viewer is. */
 export const policyStale = (item: Stamped): boolean => item.policy_changed === true && item.state === "PENDING" && !EXEMPT_KINDS.has(item.kind);
@@ -77,15 +79,17 @@ export function PolicyStampLine({ item, className = "" }: { item: Stamped; class
 }
 
 /**
- * Closes a stale row with the existing decide (deny). The server answers 409 approval_policy_changed and closes it as
- * policy_changed, which is the close asked for. "gone" is a row someone else decided or closed first.
+ * Closes a stale row with a deny that carries close_stale: the server closes it as policy_changed only while it is
+ * still stale, and never denies it. "current" is a row that matches the current policy again (an undone edit), left
+ * pending for a decision; "gone" is a row someone else decided or closed first.
  */
-export async function closeStaleApproval(id: string): Promise<"closed" | "gone"> {
+export async function closeStaleApproval(id: string): Promise<"closed" | "gone" | "current"> {
   try {
-    await approvalsApi.deny(id, C.CLOSE_REASON);
+    await approvalsApi.closeStale(id, C.CLOSE_REASON);
   } catch (e) {
     if (isAlreadyDecided(e)) return "gone";
-    if (!isApprovalPolicyChanged(e)) throw e;
+    if (isApprovalPolicyCurrent(e)) return "current";
+    throw e;
   }
   return "closed";
 }
@@ -96,7 +100,9 @@ function StaleClose({ id, onClosed }: { id: string; onClosed: (id: string) => vo
   const close = async () => {
     setBusy(true);
     try {
-      if ((await closeStaleApproval(id)) === "closed") toast.success(C.TOAST_CLOSED);
+      const outcome = await closeStaleApproval(id);
+      if (outcome === "closed") toast.success(C.TOAST_CLOSED);
+      if (outcome === "current") toast.info(C.NOW_CURRENT);
       await onClosed(id);
     } catch (e) {
       toast.error(C.CLOSE_FAILED, { description: getErrorMessage(e) });

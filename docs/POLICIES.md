@@ -952,7 +952,8 @@ A policy-bound approval records the assigned run generation or sealed MCP policy
 - Wardyn then closes the approval as `CANCELLED` with reason `policy_changed` and writes an `approval.cancel` row when the audit store takes it. The agent's next attempt asks again.
 - The database rejects the same decision from any writer, a wardynd from before this release included, with SQLSTATE `WA001`. An older writer's rejected update closes nothing and writes no `approval.cancel` row: the approval stays pending.
 - **A stale approval still shows as pending.** `GET /approvals` sets `policy_changed` on it, and the console turns Approve and Deny off.
-- The console offers Close on it instead, to a person who could have decided it. Close sends a deny, which the server refuses as above and so closes the approval.
+- The console offers Close on it instead, to a person who could have decided it. Close sends a deny with `close_stale: true`, which closes the approval as above only while it is still stale, and never denies it.
+- An approval that is current again by then, because a revive or edit was undone, stays pending and the deny answers `409` with reason `approval_policy_current`. The console reads the list again and the approval shows its Approve and Deny buttons.
 - This release's server closes it when an authorised person decides it.
 - It also closes it when a current proxy for the same run or MCP server, acting for the same subject, polls, rejoins or retries a credential for it and passes the policy check below.
 - **A run's new policy closes its stale approvals.** When the run's proxy confirms the generation a revive or an in-place egress edit started, the server closes every pending approval of that run that the run's proxy raised under an earlier policy.

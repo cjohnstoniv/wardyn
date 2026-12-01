@@ -3,8 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// Close on a request whose policy changed: it sends the existing deny, takes the server's 409 approval_policy_changed
-// as the close it asked for, and has the caller read its list and count again. Approve and Deny stay off.
+// Close on a request whose policy changed: it sends a deny that carries close_stale, which the server answers by closing
+// the row only while it is still stale, and has the caller read its list and count again. A row current again (409
+// approval_policy_current) is read again with no closed toast. It never denies. Approve and Deny stay off.
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -19,17 +20,21 @@ import { ApprovalCard } from "../screens/approvals-cards";
 
 const listApprovalsMock = vi.fn((..._a: unknown[]): Promise<ApprovalRequest[]> => Promise.resolve([]));
 const denyMock = vi.fn((..._a: unknown[]): Promise<unknown> => Promise.resolve({}));
+const closeStaleMock = vi.fn((..._a: unknown[]): Promise<unknown> => Promise.resolve({}));
 const toastError = vi.fn();
 const toastSuccess = vi.fn();
+const toastInfo = vi.fn();
 vi.mock("../../lib/api/approvals", () => ({
   approvals: {
     listApprovals: (...a: unknown[]) => listApprovalsMock(...a),
     approve: vi.fn(),
     deny: (...a: unknown[]) => denyMock(...a),
+    closeStale: (...a: unknown[]) => closeStaleMock(...a),
   },
 }));
+let runState: RunDetail["state"] = "RUNNING";
 vi.mock("../../lib/api/runs", () => ({
-  runs: { getRun: async () => ({ id: "r1", agent: "codex", repo: "acme/web-app", title: "Login test fix", state: "RUNNING", confinement_class: "CC1" }) satisfies Partial<RunDetail> },
+  runs: { getRun: async () => ({ id: "r1", agent: "codex", repo: "acme/web-app", title: "Login test fix", state: runState, confinement_class: "CC1" }) satisfies Partial<RunDetail> },
 }));
 vi.mock("../../lib/api/permissions", () => ({
   permissions: {
@@ -38,7 +43,7 @@ vi.mock("../../lib/api/permissions", () => ({
   },
 }));
 vi.mock("sonner", () => ({
-  toast: { error: (...a: unknown[]) => toastError(...a), success: (...a: unknown[]) => toastSuccess(...a), info: vi.fn() },
+  toast: { error: (...a: unknown[]) => toastError(...a), success: (...a: unknown[]) => toastSuccess(...a), info: (...a: unknown[]) => toastInfo(...a) },
 }));
 
 import { OperatorProvider } from "./operator-context";
@@ -61,7 +66,7 @@ const exactStale = () =>
       },
     },
   });
-const policyChanged = () => new HttpError(409, "The run's policy changed.", "approval_policy_changed");
+const policyCurrent = () => new HttpError(409, "It matches the current policy again.", "approval_policy_current");
 const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
 
 const showCard = (item: ApprovalRequest, onStaleClosed?: (id: string) => void | Promise<void>) =>
@@ -74,15 +79,18 @@ const showCard = (item: ApprovalRequest, onStaleClosed?: (id: string) => void | 
   );
 
 beforeEach(() => {
+  runState = "RUNNING";
   listApprovalsMock.mockReset();
   denyMock.mockReset();
+  closeStaleMock.mockReset();
+  closeStaleMock.mockResolvedValue({});
   toastError.mockReset();
   toastSuccess.mockReset();
+  toastInfo.mockReset();
 });
 
 describe("Close on a stale request", () => {
-  it("sends the deny, takes the 409 as closed, and asks the caller to read its list again; Approve and Deny stay off", async () => {
-    denyMock.mockRejectedValue(policyChanged());
+  it("sends the close, never a plain deny, and asks the caller to read its list again; Approve and Deny stay off", async () => {
     const onStaleClosed = vi.fn();
     showCard(stale(), onStaleClosed);
     await screen.findByText("Login test fix");
@@ -91,21 +99,26 @@ describe("Close on a stale request", () => {
     expect(screen.getByRole("button", { name: /^deny$/i })).toBeDisabled();
     await userEvent.click(screen.getByRole("button", { name: P.CLOSE }));
     await vi.waitFor(() => expect(onStaleClosed).toHaveBeenCalledWith("a1"));
-    expect(denyMock).toHaveBeenCalledWith("a1", P.CLOSE_REASON);
+    expect(closeStaleMock).toHaveBeenCalledWith("a1", P.CLOSE_REASON);
+    expect(denyMock).not.toHaveBeenCalled();
     expect(toastSuccess).toHaveBeenCalledWith(P.TOAST_CLOSED);
     expect(toastError).not.toHaveBeenCalled();
   });
 
-  it("a deny that lands is a close too", async () => {
+  it("a request current again is read again with no closed toast, so its buttons come back", async () => {
+    closeStaleMock.mockRejectedValue(policyCurrent());
     const onStaleClosed = vi.fn();
     showCard(stale(), onStaleClosed);
     await userEvent.click(await screen.findByRole("button", { name: P.CLOSE }));
     await vi.waitFor(() => expect(onStaleClosed).toHaveBeenCalledWith("a1"));
-    expect(toastSuccess).toHaveBeenCalledWith(P.TOAST_CLOSED);
+    expect(toastSuccess).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+    expect(toastInfo).toHaveBeenCalledWith(P.NOW_CURRENT);
+    expect(denyMock).not.toHaveBeenCalled();
   });
 
   it("a request someone else decided first is read again without a closed toast", async () => {
-    denyMock.mockRejectedValue(new HttpError(409, "already decided", "approval_already_decided"));
+    closeStaleMock.mockRejectedValue(new HttpError(409, "already decided", "approval_already_decided"));
     const onStaleClosed = vi.fn();
     showCard(stale(), onStaleClosed);
     await userEvent.click(await screen.findByRole("button", { name: P.CLOSE }));
@@ -115,7 +128,7 @@ describe("Close on a stale request", () => {
   });
 
   it("any other failure toasts and reads nothing", async () => {
-    denyMock.mockRejectedValue(new HttpError(500, "boom", "internal"));
+    closeStaleMock.mockRejectedValue(new HttpError(500, "boom", "internal"));
     const onStaleClosed = vi.fn();
     showCard(stale(), onStaleClosed);
     await userEvent.click(await screen.findByRole("button", { name: P.CLOSE }));
@@ -125,7 +138,6 @@ describe("Close on a stale request", () => {
   });
 
   it("an exact host request offers Close too", async () => {
-    denyMock.mockRejectedValue(policyChanged());
     const onStaleClosed = vi.fn();
     showCard(exactStale(), onStaleClosed);
     const card = await screen.findByTestId("host-call-card");
@@ -145,14 +157,41 @@ describe("Close on a stale request", () => {
     expect(screen.queryByRole("button", { name: P.CLOSE })).toBeNull();
   });
 
-  it("on the Approvals screen, a 409 close reads the list again and the request leaves it", async () => {
+  it("is absent for a viewer who cannot decide the row: its unit's deciders leave the owner out, or its run ended", async () => {
+    // A member viewer, not the security tier (the default identity), whose own run's unit rule names other deciders.
+    const { unmount } = render(
+      <OperatorProvider operator={false} securityOperator={false} principal="owner@acme.example">
+        <MemoryRouter>
+          <ModelAccessProvider status={{ harnesses: SCENARIO_HARNESSES.full } as SetupStatus} onRefresh={() => {}}>
+            <ApprovalCard item={stale({ deciders: ["unit_admins"] })} caps={null} onAct={() => {}} onAdoDecide={async () => {}} onPushDecide={async () => {}} onStaleClosed={vi.fn()} />
+          </ModelAccessProvider>
+        </MemoryRouter>
+      </OperatorProvider>,
+    );
+    await screen.findByText("Login test fix");
+    expect(screen.getByTestId("policy-changed-banner")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: P.CLOSE })).toBeNull();
+    unmount();
+    runState = "COMPLETED";
+    const ended = showCard(stale(), vi.fn());
+    await screen.findByText("Login test fix");
+    await flush();
+    expect(screen.queryByRole("button", { name: P.CLOSE })).toBeNull();
+    ended.unmount();
+    showCard(exactStale(), vi.fn());
+    await screen.findByTestId("host-call-card");
+    await flush();
+    expect(screen.queryByRole("button", { name: P.CLOSE })).toBeNull();
+    expect(closeStaleMock).not.toHaveBeenCalled();
+  });
+
+  it("on the Approvals screen, a close reads the list again and the request leaves it", async () => {
     let n = 0;
     listApprovalsMock.mockImplementation(async (state: unknown) => {
       if (state !== "PENDING") return [];
       n += 1;
       return n === 1 ? [stale()] : [];
     });
-    denyMock.mockRejectedValue(policyChanged());
     render(
       <OperatorProvider operator={false} securityOperator principal="admin@acme.example">
         <MemoryRouter initialEntries={["/approvals"]}>
@@ -164,7 +203,8 @@ describe("Close on a stale request", () => {
     );
     await userEvent.click(await screen.findByRole("button", { name: P.CLOSE }));
     await flush();
-    expect(denyMock).toHaveBeenCalledTimes(1);
+    expect(closeStaleMock).toHaveBeenCalledTimes(1);
+    expect(denyMock).not.toHaveBeenCalled();
     expect(n).toBeGreaterThan(1);
     await vi.waitFor(() => expect(screen.queryByRole("button", { name: P.CLOSE })).toBeNull());
     expect(toastError).not.toHaveBeenCalled();

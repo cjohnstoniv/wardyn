@@ -199,7 +199,7 @@ func (s *Server) proxyStartAnswered(ctx context.Context, runID uuid.UUID, rec pr
 		s.auditReadback(ctx, runID, "run.policy.unconfirmed", "success", rec.gen, map[string]any{"reason": store.ProxyStartLegacy})
 	case types.ProxyStartEnforced:
 		s.auditReadback(ctx, runID, "run.policy.enforced", "success", rec.gen, map[string]any{"config_sha256": ch.Start.ExpectedSHA256})
-		s.closeApprovalsUnderEarlierPolicy(ctx, runID, rec.gen)
+		_ = s.closeApprovalsUnderEarlierPolicy(ctx, runID, rec.gen)
 	case types.ProxyStartFailed:
 		return false, ch.Reason, &ch
 	default:
@@ -211,19 +211,25 @@ func (s *Server) proxyStartAnswered(ctx context.Context, runID uuid.UUID, rec pr
 // closeApprovalsUnderEarlierPolicy closes the run's PENDING approvals raised under an earlier policy of its proxy once
 // generation gen is enforced, the point after which no abandon can make them current again. Each closed row gets its
 // approval.cancel row, as a refused decision's close writes, and the proxy still holding one reads the close at its
-// next poll. It runs detached and bounded, after the start's own commit; a failed close leaves the rows pending, as
-// before, to close on a decision or a poll.
-func (s *Server) closeApprovalsUnderEarlierPolicy(ctx context.Context, runID uuid.UUID, gen int) {
+// next poll. It answers how many rows it closed. It runs after the start's own commit, best effort, on a child of ctx:
+// it never outlives the caller's end, so an edit that answers here (narrowEdit.deliver's answer window) or a revive's
+// claimed window still closes by its own bound, and it opens no window of its own for the edit's deadline census. A
+// close cut short, or one that fails, leaves the rows pending, as before, to close on a decision, a poll, or the
+// console's Close. It resumes no paused run: an answer runs under the edit's or revive's run lock, so the report's
+// handler resumes one (approvalClosed) and the pause sweep covers a close made on an answer.
+func (s *Server) closeApprovalsUnderEarlierPolicy(ctx context.Context, runID uuid.UUID, gen int) int {
 	closer, ok := s.cfg.Approvals.(approvalPolicyRunCloser)
 	if !ok || gen <= 0 {
-		return
+		return 0
 	}
-	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), heldStoreCallBound)
+	cctx, cancel := context.WithTimeout(ctx, heldStoreCallBound)
 	defer cancel()
-	if _, err := closer.ClosePolicyStaleForRun(cctx, runID, gen); err != nil {
+	n, err := closer.ClosePolicyStaleForRun(cctx, runID, gen)
+	if err != nil {
 		slog.WarnContext(cctx, "wardynd: closing approvals raised under an earlier policy failed",
 			slog.String("run_id", runID.String()), slog.Int("generation", gen), slog.Any("err", err))
 	}
+	return n
 }
 
 // recoverProxyAnswer is the outcome of an answer whose write returned an error, read back from the
@@ -852,7 +858,6 @@ func (s *Server) handleInternalProxyLoaded(w http.ResponseWriter, r *http.Reques
 	case types.ProxyStartEnforced:
 		data["config_sha256"] = body.ConfigSHA256
 		s.auditReadback(ctx, claims.RunID, "run.policy.enforced", "success", ch.Start.Generation, data)
-		s.closeApprovalsUnderEarlierPolicy(ctx, claims.RunID, ch.Start.Generation)
 	case types.ProxyStartFailed:
 		ctx := context.WithoutCancel(ctx)
 		s.auditReadbackFailure(ctx, ch, s.containProxyStart(ctx, claims.RunID, ch.Start.Generation))
@@ -870,6 +875,15 @@ func (s *Server) handleInternalProxyLoaded(w http.ResponseWriter, r *http.Reques
 		status = http.StatusAccepted
 	}
 	writeJSON(w, status, map[string]any{"state": ch.Start.State})
+	if ch.Settled == types.ProxyStartEnforced {
+		// After the pause flag and the answer, flushed first, so neither the flag nor the 2xx that ends the proxy's
+		// report retries waits on the close; it runs on the request's context, which ends with this handler.
+		// No lock is held here, so a run paused on a closed request is resumed as a decision's close resumes it.
+		_ = http.NewResponseController(w).Flush()
+		if s.closeApprovalsUnderEarlierPolicy(ctx, claims.RunID, ch.Start.Generation) > 0 {
+			s.approvalClosed(ctx, claims.RunID)
+		}
+	}
 }
 
 func isSHA256Hex(v string) bool {

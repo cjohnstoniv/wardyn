@@ -69,3 +69,37 @@ func TestClosePolicyStaleForRun(t *testing.T) {
 		t.Errorf("a store without the method: %d, %v, %d audit rows; want nothing", n, err, len(plain.audit))
 	}
 }
+
+// staleCloserStore answers CloseApprovalPolicyStale with closed, or err.
+type staleCloserStore struct {
+	*fakeStore
+	closed types.ApprovalRequest
+	err    error
+}
+
+func (s *staleCloserStore) CloseApprovalPolicyStale(context.Context, uuid.UUID) (types.ApprovalRequest, error) {
+	return s.closed, s.err
+}
+
+// CloseStale: a row the store closed gets one approval.cancel row; a row current again answers
+// ErrApprovalPolicyCurrent and writes none; a store without the method closes nothing and answers the same.
+func TestCloseStale(t *testing.T) {
+	ctx := context.Background()
+	row := types.ApprovalRequest{ID: uuid.New(), RunID: uuid.New(), Kind: types.ApprovalEgressDomain, State: types.ApprovalCancelled,
+		DecidedBy: "system", Reason: "policy_changed", PolicyGeneration: 1, PolicyDigest: "d1"}
+	st := &staleCloserStore{fakeStore: &fakeStore{}, closed: row}
+	if got, err := approval.CloseStale(ctx, st, row.ID); err != nil || got.ID != row.ID {
+		t.Fatalf("close = %+v, %v; want the closed row", got, err)
+	}
+	if len(st.audit) != 1 || st.audit[0].Action != "approval.cancel" || st.audit[0].Target != row.ID.String() {
+		t.Fatalf("audit = %+v; want one approval.cancel on the row", st.audit)
+	}
+	current := &staleCloserStore{fakeStore: &fakeStore{}, err: types.ErrApprovalPolicyCurrent}
+	if _, err := approval.CloseStale(ctx, current, row.ID); !errors.Is(err, types.ErrApprovalPolicyCurrent) || len(current.audit) != 0 {
+		t.Errorf("current again: %v, %d audit rows; want ErrApprovalPolicyCurrent and none", err, len(current.audit))
+	}
+	plain := &fakeStore{}
+	if _, err := approval.CloseStale(ctx, plain, row.ID); !errors.Is(err, types.ErrApprovalPolicyCurrent) || len(plain.audit) != 0 {
+		t.Errorf("a store without the method: %v, %d audit rows; want ErrApprovalPolicyCurrent and none", err, len(plain.audit))
+	}
+}

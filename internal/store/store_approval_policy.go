@@ -309,6 +309,54 @@ func refusePolicyStaleTx(ctx context.Context, tx pgx.Tx, id, runID uuid.UUID, mc
 	return closed, refusal
 }
 
+// CloseApprovalPolicyStale is the console's Close on one approval: the decide path's subject lock
+// (lockApprovalSubject), then the same close a refused decision makes (closePolicyStaleTx), with no decision.
+// An approval still raised under an earlier policy is closed as policy_changed and returned. One that is
+// PENDING and current again (an undone revive or edit) stays PENDING and answers types.ErrApprovalPolicyCurrent;
+// one no longer PENDING answers ErrAlreadyDecided; a missing one ErrNotFound. It never denies.
+//
+// Not part of the Store interface: the approval package type-asserts for it.
+func (s PG) CloseApprovalPolicyStale(ctx context.Context, id uuid.UUID) (types.ApprovalRequest, error) {
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return types.ApprovalRequest{}, fmt.Errorf("store: begin approval close tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var runID uuid.UUID
+	var kind, mcp, stampMCP string
+	err = tx.QueryRow(ctx, `SELECT run_id, kind, `+approvalPolicySubjectSQL+`, policy_mcp_server FROM approvals WHERE id = $1`,
+		id).Scan(&runID, &kind, &mcp, &stampMCP)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return types.ApprovalRequest{}, ErrNotFound
+	}
+	if err != nil {
+		return types.ApprovalRequest{}, fmt.Errorf("store: read approval subject: %w", err)
+	}
+	if !types.PolicyExemptKind(types.ApprovalKind(kind)) {
+		if err := lockApprovalSubject(ctx, tx, runID, mcp, stampMCP == ""); err != nil {
+			return types.ApprovalRequest{}, err
+		}
+	}
+	closed, ok, err := closePolicyStaleTx(ctx, tx, id, mcp)
+	if err != nil {
+		return types.ApprovalRequest{}, err
+	}
+	if !ok {
+		var state string
+		if err := tx.QueryRow(ctx, `SELECT state FROM approvals WHERE id = $1`, id).Scan(&state); err != nil {
+			return types.ApprovalRequest{}, fmt.Errorf("store: read approval state: %w", err)
+		}
+		if state == string(types.ApprovalPending) {
+			return types.ApprovalRequest{}, types.ErrApprovalPolicyCurrent
+		}
+		return types.ApprovalRequest{}, ErrAlreadyDecided
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return types.ApprovalRequest{}, fmt.Errorf("store: commit an approval's policy close: %w", err)
+	}
+	return closed, nil
+}
+
 // ReconcilePolicyStale is the poll's close: the raiser's gate under its lock (its error is returned, so a
 // raiser that fails it answers 503), the row FOR UPDATE, then the close. Only a row of the raiser's own
 // subject can close. true means it closed the row, which is returned; false returns the row as read under the
@@ -396,22 +444,10 @@ func (s PG) ClosePolicyStaleForRun(ctx context.Context, runID uuid.UUID, gen int
 	if !enforced {
 		return nil, nil
 	}
-	rows, err := tx.Query(ctx, closeRunPolicyStaleSQL, runID)
+	closed, err := collect(ctx, tx, "close", "the run's approvals raised under an earlier policy", closeRunPolicyStaleSQL,
+		[]any{runID}, scanApproval)
 	if err != nil {
-		return nil, fmt.Errorf("store: close the run's approvals raised under an earlier policy: %w", err)
-	}
-	var closed []types.ApprovalRequest
-	for rows.Next() {
-		ap, err := scanApproval(rows)
-		if err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("store: close the run's approvals raised under an earlier policy: %w", err)
-		}
-		closed = append(closed, ap)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: close the run's approvals raised under an earlier policy: %w", err)
+		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("store: commit the run's policy close: %w", err)
