@@ -209,6 +209,7 @@ Host wardyn-<run-id>
     - Its per-run controls are a `data_out` rule other than `allowed` and `deny_interactive`, which each refuse it, and `deny_task_mode_exec`, which refuses it on a background-only run. Unlike SSH exec, it takes a background-only run, though that run has no SSH access.
     - Like SSH exec, its output is neither masked nor recorded.
 - `wardyn run forward <run-id> [<local-port>:]<sandbox-port>...` is `ssh -L` to the sandbox's loopback ([section 4](#4--l-port-forwarding)), bound to `127.0.0.1` here. With the gateway off it goes through the organisation when the operator has turned on `WARDYN_ATTACH_FORWARD` ([sdk.md](sdk.md#forwarding-a-port-through-the-organisation)), and stops with one line otherwise.
+  - On the gateway path it reconnects when a forward that was up ends (`--reconnect=false` runs ssh once); see [Long forwards](operations/ssh-443-only.md#long-forwards).
 - `wardyn run editor <run-id>` writes the run's `Host` block to `~/.wardyn/ssh_config`, asks before adding `Include ~/.wardyn/ssh_config` at the top of `~/.ssh/config`, then opens VS Code Remote-SSH. Keep that `Include` outside any `Host` or `Match` block, or ssh will not find the run's host.
   - `--dir` picks the sandbox folder (default `/home/agent/work`).
   - The setting in [VS Code Remote-SSH](#5-vs-code-remote-ssh) is required.
@@ -355,6 +356,8 @@ ssh -L 8080:127.0.0.1:3000 <run-id>@<advertise-host> -p <port>
 - Bind `127.0.0.1` (or `0.0.0.0`) for anything you want
   to reach over `-L`.
 - With the gateway off and `WARDYN_ATTACH_FORWARD` on, `wardyn run forward` reaches the same relay through the organisation, one attach ticket per connection. It keeps the gateway's bounds, so a service identity's run takes no forward, its sponsor included.
+- Each connection through a forward is one SSH channel, counted with terminals and commands against `WARDYN_SSH_MAX_SESSIONS_PER_RUN` (8 by default). A browser on a forwarded app holds several; past the limit its new connections are reset and each refusal writes an `ssh.channel.reject` row.
+- For forwards that last hours, and through a TLS listener on 443, see [Long forwards](operations/ssh-443-only.md#long-forwards).
 
 ## 5. VS Code Remote-SSH
 
@@ -477,11 +480,12 @@ ssh <host> 'mkdir -p ~/.mutagen && ln -sfn ~/.mutagen .mutagen'
 ## Bounds
 
 - **Keepalive.** The gateway sends each established connection a `keepalive@openssh.com` request every 30 seconds.
-  - It closes the connection when no answer comes within the next 30, so a dead peer is dropped within 30 to 60 seconds and frees its run's attach slot.
+  - It closes the connection after 90 seconds (three intervals) with no SSH message from the client, or when one keepalive has gone unanswered for 5 minutes. A dead peer is dropped within 90 to 120 seconds and frees its run's attach slot.
+  - Any message counts: data, window updates, the client's own keepalives and its answers. Bytes that never complete a message do not. A connection busy sending toward a slow link is not closed while the answer waits behind that data.
   - A failure reply counts as an answer; OpenSSH, PuTTY, paramiko and `wardyn sync` all give one.
-  - A client suspended or asleep for more than 30 seconds can lose its session, where TCP alone would have kept it for minutes.
-  - The same check re-reads each connection's key, so a deleted key or revoked session closes its idle connections too.
-  - The close writes no audit row.
+  - A client suspended or asleep for more than 90 seconds can lose its session, where TCP alone would have kept it for minutes.
+  - The same check re-reads each connection's key every 30 seconds whatever the traffic, so a deleted key or revoked session closes its connections too.
+  - The close writes no audit row. wardynd logs `ssh gateway: closing a connection whose client stopped making progress`, with the reason, the run, the person and the time.
 - **Connections.** At most 64 connections handshake at once (each within 15 seconds), at most 16 of them from one source address, and, counted apart, 256 authenticated ones stay open.
   - `WARDYN_SSH_MAX_HANDSHAKES` sets the handshake total, `WARDYN_SSH_MAX_HANDSHAKES_PER_SOURCE` the per-source bound and `WARDYN_SSH_MAX_CONNECTIONS` the authenticated one. Each authenticated connection holds memory and its channels' execs for its life, so raise `WARDYN_SSH_MAX_CONNECTIONS` only as far as the replica's memory allows. Behind a NAT, raise the per-source one.
   - Each handshake is a key exchange before any key is checked, so raising the total raises what an unauthenticated flood costs. A handshake total at or below the per-source bound lets one address hold every slot, and one at or below 8 lets refused connections hold them all for their 5 seconds.

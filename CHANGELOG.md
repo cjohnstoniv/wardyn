@@ -11,6 +11,18 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Changed
+
+- `wardyn run forward` reconnects on the gateway path, except on Windows. ssh reports when it has signed in and bound every local port, through a `wardyn run forward-ready` LocalCommand. Once that report has come and ssh has kept running 10 seconds, the forward is up. When it ends, the command starts ssh again after 1 second, backing off to 15, and each restart must report within 30 seconds. It stops with an error when the run ends, when the server refuses, or after 2 minutes with no forward up. Each attempt on the ticket path takes a new ticket. ssh now runs with `ServerAliveInterval=15` and `ServerAliveCountMax=4`. Ctrl-C exits 0, as the organisation path already did. `--reconnect=false` runs ssh once, as before.
+
+### Fixed
+
+- SSH gateway: a connection is closed for liveness only after 90 seconds with no SSH message from its client, or when one keepalive has gone unanswered for 5 minutes. Before, one keepalive answer later than 30 seconds closed it. On a forward sending toward a slow link, through a TLS listener on 443 especially, that answer could wait behind the forward's data until the whole connection was reset. A dead peer is now dropped within 90 to 120 seconds, not 30 to 60, and wardynd logs each such close. [Long forwards](docs/operations/ssh-443-only.md#long-forwards) says what else on the path to check.
+
+### Before you upgrade
+
+- A script that waits for `wardyn run forward` to exit when its connection drops now waits through reconnects. Pass `--reconnect=false` for the old behaviour.
+
 ## [0.11.0] — 2026-12-02
 
 Organisation scale, and credentials kept out of the sandbox. Runs can carry extra containers beside the agent, run on

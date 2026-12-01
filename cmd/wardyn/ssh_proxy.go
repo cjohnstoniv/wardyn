@@ -195,7 +195,7 @@ func ticketMintError(verb string, err error) error {
 // runTicketSSH is the ticket path of `run ssh`, `exec` and `forward`: pin the gateway's host key, build the
 // ProxyCommand, mint, then run ssh(1) with the ticket in its environment only. front goes before the connection
 // options, tail after the target.
-func runTicketSSH(ctx context.Context, c *sdk.Client, gw sshGateway, verb, runID string, q url.Values, front, tail []string) error {
+func runTicketSSH(ctx context.Context, c *sdk.Client, gw sshGateway, verb, runID string, q url.Values, front, tail []string, env ...string) error {
 	runID = uuid.MustParse(runID).String() // resolveSSHAccess or runSSH checked it
 	if err := refreshGatewayHostKey(verb, c.BaseURL, gw); err != nil {
 		return err
@@ -209,7 +209,7 @@ func runTicketSSH(ctx context.Context, c *sdk.Client, gw sshGateway, verb, runID
 		return err
 	}
 	args := append(append(append([]string{}, front...), conn...), tail...)
-	return runSSHBinaryEnv(ctx, args, []string{sshTicketEnv + "=" + tok})
+	return runSSHBinaryEnv(ctx, args, append([]string{sshTicketEnv + "=" + tok}, env...))
 }
 
 // ticketExecArgs is `run exec`'s ticket-path argv around the connection options: no terminal, and each word quoted

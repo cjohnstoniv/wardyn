@@ -1,0 +1,640 @@
+// Copyright 2026 The Wardyn Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	sdk "github.com/cjohnstoniv/wardyn/pkg/client"
+)
+
+// shrinkForwardTiming sets the reconnect timing small for one test. forwardNotifyTimeout stays as it is: the
+// readiness listener reads it on its own goroutines, which may outlive the loop.
+func shrinkForwardTiming(t *testing.T) {
+	t.Helper()
+	prev := [...]time.Duration{forwardSettle, forwardStartup, forwardBackoffMin, forwardBackoffMax, forwardGiveUp}
+	forwardSettle, forwardStartup = 30*time.Millisecond, 150*time.Millisecond
+	forwardBackoffMin, forwardBackoffMax = 5*time.Millisecond, 10*time.Millisecond
+	forwardGiveUp = 400 * time.Millisecond
+	t.Cleanup(func() {
+		forwardSettle, forwardStartup, forwardBackoffMin, forwardBackoffMax, forwardGiveUp = prev[0], prev[1], prev[2], prev[3], prev[4]
+	})
+}
+
+// runReadServer answers GET /api/v1/runs/{id} with h, or with a running run when h is nil, and counts the reads.
+func runReadServer(t *testing.T, h http.HandlerFunc) (*httptest.Server, *sdk.Client, *atomic.Int32) {
+	t.Helper()
+	var reads atomic.Int32
+	if h == nil {
+		h = runStateHandler("RUNNING")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/runs/"+testRunID {
+			http.Error(w, "unexpected", http.StatusTeapot)
+			return
+		}
+		reads.Add(1)
+		h(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &sdk.Client{BaseURL: srv.URL}, &reads
+}
+
+func runStateHandler(state string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"id":%q,"state":%q}`, testRunID, state)
+	}
+}
+
+// exit255 is ssh's exit when its connection ends.
+func exit255() error { return &exitError{code: 255, err: errors.New("ssh: exit status 255")} }
+
+// readyToken is the token in a readyEnv entry, "" when there is none.
+func readyToken(env string) string {
+	_, tok, _ := strings.Cut(env, "/")
+	return tok
+}
+
+// readyValue is a readyEnv entry's value, as `run forward-ready` reads it from its environment.
+func readyValue(env string) string { return strings.TrimPrefix(env, forwardReadyEnv+"=") }
+
+// upThenEnd is an attempt that reports ready the way ssh's LocalCommand does, keeps running for d, and ends with
+// ssh's 255.
+func upThenEnd(ctx context.Context, env string, d time.Duration) error {
+	forwardNotify(readyValue(env))
+	select {
+	case <-ctx.Done():
+	case <-time.After(d):
+	}
+	return exit255()
+}
+
+// attempts records each attempt: its readyEnv, when it started and ended, and whether its ctx was cancelled.
+type attempts struct {
+	mu   sync.Mutex
+	list []attemptRec
+}
+
+type attemptRec struct {
+	env        string
+	start, end time.Time
+	cancelled  bool
+}
+
+// run records one attempt around fn; n is the attempt's number from 1.
+func (a *attempts) run(ctx context.Context, env string, fn func(ctx context.Context, env string, n int) error) error {
+	a.mu.Lock()
+	a.list = append(a.list, attemptRec{env: env, start: time.Now()})
+	n := len(a.list)
+	a.mu.Unlock()
+	err := fn(ctx, env, n)
+	a.mu.Lock()
+	a.list[n-1].end, a.list[n-1].cancelled = time.Now(), ctx.Err() != nil
+	a.mu.Unlock()
+	return err
+}
+
+func (a *attempts) get() []attemptRec {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]attemptRec(nil), a.list...)
+}
+
+// loop runs forwardLoop with reconnect on, recording attempts. A loop that never stops ends at 10s with a nil
+// return, which fails the test instead of hanging it.
+func (a *attempts) loop(ctx context.Context, c *sdk.Client, stderr *bytes.Buffer, fn func(ctx context.Context, env string, n int) error) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return forwardLoop(ctx, c, testRunID, true, stderr, func(ctx context.Context, env string) error { return a.run(ctx, env, fn) })
+}
+
+// wantGaveUp checks a give-up return within forwardGiveUp+50ms of the first attempt's end.
+func wantGaveUp(t *testing.T, err error, firstEnd, returned time.Time) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), "no forward has been up for") {
+		t.Fatalf("err = %v, want the give-up error", err)
+	}
+	if took := returned.Sub(firstEnd); took > forwardGiveUp+50*time.Millisecond {
+		t.Errorf("returned %s after the forward ended, want within %s", took, forwardGiveUp+50*time.Millisecond)
+	}
+}
+
+func TestForwardLoop_ReconnectsAfterAForwardThatWasUp(t *testing.T) {
+	shrinkForwardTiming(t)
+	_, c, _ := runReadServer(t, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var a attempts
+	var stderr bytes.Buffer
+	err := a.loop(ctx, c, &stderr, func(ctx context.Context, env string, n int) error {
+		if n <= 2 {
+			return upThenEnd(ctx, env, 60*time.Millisecond)
+		}
+		cancel()
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("err = %v, want nil after Ctrl-C", err)
+	}
+	got := a.get()
+	if len(got) < 3 {
+		t.Fatalf("attempts = %d, want 3 or more", len(got))
+	}
+	seen := map[string]bool{}
+	for i, r := range got {
+		tok := readyToken(r.env)
+		if !strings.HasPrefix(r.env, forwardReadyEnv+"=127.0.0.1:") || len(tok) != 32 || seen[tok] {
+			t.Errorf("attempt %d: readyEnv %q, want a fresh 128-bit token on 127.0.0.1", i+1, r.env)
+		}
+		seen[tok] = true
+	}
+	if !strings.Contains(stderr.String(), "reconnecting in") {
+		t.Errorf("stderr = %q, want the reconnecting line", stderr.String())
+	}
+}
+
+func TestForwardLoop_FirstAttemptNeverUpReturnsItsResult(t *testing.T) {
+	shrinkForwardTiming(t)
+	for _, want := range []error{nil, exit255()} {
+		_, c, reads := runReadServer(t, nil)
+		var a attempts
+		var stderr bytes.Buffer
+		err := a.loop(context.Background(), c, &stderr, func(context.Context, string, int) error {
+			time.Sleep(time.Millisecond)
+			return want
+		})
+		if err != want || len(a.get()) != 1 || reads.Load() != 0 {
+			t.Errorf("want %v: got %v, attempts %d, run reads %d; want its own result, 1 attempt, no read", want, err, len(a.get()), reads.Load())
+		}
+	}
+}
+
+func TestForwardLoop_FirstAttemptHasNoStartBound(t *testing.T) {
+	shrinkForwardTiming(t)
+	_, c, _ := runReadServer(t, nil)
+	var a attempts
+	var stderr bytes.Buffer
+	want := exit255()
+	err := a.loop(context.Background(), c, &stderr, func(ctx context.Context, _ string, _ int) error {
+		select {
+		case <-ctx.Done():
+		case <-time.After(3 * forwardStartup):
+		}
+		return want
+	})
+	got := a.get()
+	if err != want || len(got) != 1 || got[0].cancelled {
+		t.Errorf("err = %v, attempts %d, cancelled %v; want its own result, 1 attempt, never cancelled", err, len(got), len(got) > 0 && got[0].cancelled)
+	}
+}
+
+// blockedStarts: attempt 1 is up and ends; every later attempt blocks until its ctx is cancelled, never reports,
+// and returns nil.
+func blockedStarts(ctx context.Context, env string, n int) error {
+	if n == 1 {
+		return upThenEnd(ctx, env, 60*time.Millisecond)
+	}
+	<-ctx.Done()
+	return nil
+}
+
+func TestForwardLoop_LongFailedSetupDoesNotResetTheBudget(t *testing.T) {
+	shrinkForwardTiming(t)
+	_, c, _ := runReadServer(t, nil)
+	var a attempts
+	var stderr bytes.Buffer
+	err := a.loop(context.Background(), c, &stderr, blockedStarts)
+	returned := time.Now()
+	got := a.get()
+	if len(got) < 2 {
+		t.Fatalf("attempts = %d, want later attempts", len(got))
+	}
+	wantGaveUp(t, err, got[0].end, returned)
+	full := 0
+	for i, r := range got[1:] {
+		took := r.end.Sub(r.start)
+		if !r.cancelled || took > forwardStartup+50*time.Millisecond {
+			t.Errorf("attempt %d: cancelled %v after %s, want cancelled by the %s start bound", i+2, r.cancelled, took, forwardStartup)
+		}
+		if took >= forwardStartup-10*time.Millisecond {
+			full++
+		}
+	}
+	if full == 0 {
+		t.Errorf("no later attempt ran to the %s start bound: %+v", forwardStartup, got)
+	}
+}
+
+func TestForwardLoop_CancelWhileStarting(t *testing.T) {
+	shrinkForwardTiming(t)
+	_, c, _ := runReadServer(t, nil)
+	t.Run("start", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var a attempts
+		var stderr bytes.Buffer
+		var cancelledAt atomic.Int64
+		err := a.loop(ctx, c, &stderr, func(ctx context.Context, env string, n int) error {
+			if n == 1 {
+				return upThenEnd(ctx, env, 60*time.Millisecond)
+			}
+			time.AfterFunc(20*time.Millisecond, func() { cancelledAt.Store(time.Now().UnixNano()); cancel() })
+			<-ctx.Done()
+			return nil
+		})
+		returned := time.Now()
+		got := a.get()
+		if err != nil || len(got) != 2 || !got[1].cancelled {
+			t.Fatalf("err = %v, attempts %d; want nil and attempt 2 cancelled", err, len(got))
+		}
+		if took := returned.Sub(time.Unix(0, cancelledAt.Load())); took > 50*time.Millisecond {
+			t.Errorf("returned %s after Ctrl-C, want within 50ms", took)
+		}
+	})
+	t.Run("backoff", func(t *testing.T) {
+		forwardBackoffMin = 300 * time.Millisecond
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var a attempts
+		var stderr bytes.Buffer
+		var cancelledAt atomic.Int64
+		err := a.loop(ctx, c, &stderr, func(ctx context.Context, env string, _ int) error {
+			err := upThenEnd(ctx, env, 60*time.Millisecond)
+			time.AfterFunc(20*time.Millisecond, func() { cancelledAt.Store(time.Now().UnixNano()); cancel() })
+			return err
+		})
+		returned := time.Now()
+		if err != nil || len(a.get()) != 1 {
+			t.Fatalf("err = %v, attempts %d; want nil and no second attempt", err, len(a.get()))
+		}
+		if !strings.Contains(stderr.String(), "reconnecting in") {
+			t.Fatalf("stderr = %q, want the cancel to land in the backoff", stderr.String())
+		}
+		if took := returned.Sub(time.Unix(0, cancelledAt.Load())); took > 50*time.Millisecond {
+			t.Errorf("returned %s after Ctrl-C, want within 50ms", took)
+		}
+	})
+}
+
+func TestForwardLoop_StopsWhenTheRunEnds(t *testing.T) {
+	shrinkForwardTiming(t)
+	_, c, _ := runReadServer(t, runStateHandler("COMPLETED"))
+	var a attempts
+	var stderr bytes.Buffer
+	err := a.loop(context.Background(), c, &stderr, func(ctx context.Context, env string, _ int) error {
+		return upThenEnd(ctx, env, 60*time.Millisecond)
+	})
+	if err == nil || !strings.Contains(err.Error(), "the run is COMPLETED; stopping") || len(a.get()) != 1 {
+		t.Errorf("err = %v, attempts %d; want the run-ended stop after 1 attempt", err, len(a.get()))
+	}
+}
+
+func TestForwardLoop_StopsOnARefusal(t *testing.T) {
+	shrinkForwardTiming(t)
+	t.Run("run read 403", func(t *testing.T) {
+		_, c, _ := runReadServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"Not allowed.","reason":"forbidden"}`))
+		})
+		var a attempts
+		var stderr bytes.Buffer
+		err := a.loop(context.Background(), c, &stderr, func(ctx context.Context, env string, _ int) error {
+			return upThenEnd(ctx, env, 60*time.Millisecond)
+		})
+		var ae *sdk.APIError
+		if !errors.As(err, &ae) || ae.Status != http.StatusForbidden || len(a.get()) != 1 {
+			t.Errorf("err = %v, attempts %d; want the 403 wrapped after 1 attempt", err, len(a.get()))
+		}
+	})
+	t.Run("attempt 401", func(t *testing.T) {
+		_, c, _ := runReadServer(t, nil)
+		var a attempts
+		var stderr bytes.Buffer
+		err := a.loop(context.Background(), c, &stderr, func(ctx context.Context, env string, n int) error {
+			if n == 1 {
+				return upThenEnd(ctx, env, 60*time.Millisecond)
+			}
+			return &sdk.APIError{Status: http.StatusUnauthorized, Body: "{}"}
+		})
+		var ae *sdk.APIError
+		if !errors.As(err, &ae) || ae.Status != http.StatusUnauthorized || len(a.get()) != 2 {
+			t.Errorf("err = %v, attempts %d; want the 401 and no third attempt", err, len(a.get()))
+		}
+	})
+	t.Run("run read transport error", func(t *testing.T) {
+		srv, c, _ := runReadServer(t, nil)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var a attempts
+		var stderr bytes.Buffer
+		err := a.loop(ctx, c, &stderr, func(ctx context.Context, env string, n int) error {
+			if n == 1 {
+				err := upThenEnd(ctx, env, 60*time.Millisecond)
+				srv.Close()
+				return err
+			}
+			cancel()
+			return nil
+		})
+		if err != nil || len(a.get()) != 2 {
+			t.Errorf("err = %v, attempts %d; want another attempt after a failed run read", err, len(a.get()))
+		}
+	})
+}
+
+// lastEnv is the last value env gives key, as a process reads it.
+func lastEnv(env []string, key string) string {
+	v := ""
+	for _, e := range env {
+		if k, val, ok := strings.Cut(e, "="); ok && k == key {
+			v = val
+		}
+	}
+	return v
+}
+
+func TestRunForward_TicketPathReportsAndMintsPerAttempt(t *testing.T) {
+	shrinkForwardTiming(t)
+	homeWithKey(t, false)
+	hk := newTestHostKey(t)
+	f := newTicketFixture(t, ticketHealthz(hk, true, ""))
+	// The fixture has no run read; put one in front of it.
+	target, err := url.Parse(f.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/runs/"+testRunID, runStateHandler("RUNNING"))
+	mux.Handle("/", httputil.NewSingleHostReverseProxy(target))
+	front := httptest.NewServer(mux)
+	t.Cleanup(front.Close)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var argvs [][]string
+	var tickets, readies []string
+	prev := runSSHChild
+	runSSHChild = func(c *exec.Cmd) error {
+		argvs = append(argvs, c.Args)
+		tickets = append(tickets, lastEnv(c.Env, sshTicketEnv))
+		ready := lastEnv(c.Env, forwardReadyEnv)
+		readies = append(readies, ready)
+		forwardNotify(ready)
+		time.Sleep(3 * forwardSettle)
+		if len(argvs) == 2 {
+			cancel()
+		}
+		return exit255()
+	}
+	t.Cleanup(func() { runSSHChild = prev })
+	t.Setenv(sshTicketEnv, "")
+
+	cmd := runForwardCmd(func() *sdk.Client { return &sdk.Client{BaseURL: front.URL, Token: "bearer-x"} })
+	var out, errOut bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&errOut)
+	cmd.SetContext(ctx)
+	cmd.SetArgs([]string{testRunID, "8080:3000"})
+	cmd.SilenceUsage = true
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("err = %v, want nil after Ctrl-C; stderr %q", err, errOut.String())
+	}
+	if len(argvs) != 2 || f.mints.Load() != 2 {
+		t.Fatalf("ssh runs %d, mints %d; want 2 and 2", len(argvs), f.mints.Load())
+	}
+	eq(t, tickets, []string{"tkt-1", "tkt-2"})
+	tok1, tok2 := readyToken(readies[0]), readyToken(readies[1])
+	if len(tok1) != 32 || len(tok2) != 32 || tok1 == tok2 {
+		t.Errorf("ready entries %q, want two different tokens", readies)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLine := "LocalCommand=" + strings.ReplaceAll(shellQuote(exe)+" run forward-ready", "%", "%%")
+	for i, argv := range argvs {
+		joined := "\x00" + strings.Join(argv, "\x00") + "\x00"
+		if !strings.Contains(joined, "\x00PermitLocalCommand=yes\x00") || !strings.Contains(joined, "\x00"+wantLine+"\x00") {
+			t.Errorf("attempt %d argv %q, want PermitLocalCommand=yes and %q", i+1, argv, wantLine)
+		}
+		for _, secret := range []string{"tkt-1", "tkt-2", tok1, tok2} {
+			if strings.Contains(joined, secret) {
+				t.Errorf("attempt %d argv %q holds %q", i+1, argv, secret)
+			}
+		}
+	}
+	if !strings.Contains(errOut.String(), "reconnecting in") {
+		t.Errorf("stderr = %q, want the reconnecting line", errOut.String())
+	}
+}
+
+func TestForwardReadyOpts(t *testing.T) {
+	opts, ok := forwardReadyOpts("linux", "/opt/war dyn%x/wardyn")
+	if !ok {
+		t.Fatal("ok = false for a plain path")
+	}
+	eq(t, opts, []string{"-o", "PermitLocalCommand=yes", "-o", "LocalCommand='/opt/war dyn%%x/wardyn' run forward-ready"})
+	for _, bad := range []string{"/opt/a'b/wardyn", `/opt/a"b/wardyn`, `/opt/a\b/wardyn`, "/opt/a\nb/wardyn", ""} {
+		if opts, ok := forwardReadyOpts("linux", bad); ok || opts != nil {
+			t.Errorf("path %q: ok %v, opts %q; want no readiness", bad, ok, opts)
+		}
+	}
+	if _, ok := forwardReadyOpts("windows", `C:\w\wardyn.exe`); ok {
+		t.Error("windows: ok = true, want false")
+	}
+	if _, ok := forwardReadyOpts("darwin", "/usr/local/bin/wardyn"); !ok {
+		t.Error("darwin: ok = false, want true")
+	}
+}
+
+// stillOpen reports whether ch stays open for 100ms.
+func stillOpen(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return false
+	case <-time.After(100 * time.Millisecond):
+		return true
+	}
+}
+
+func TestForwardReadinessTakesOnlyThisAttemptsToken(t *testing.T) {
+	rd, err := newForwardReadiness()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rd.Close()
+	env1, _ := rd.arm()
+	env2, ch2 := rd.arm()
+	forwardNotify(readyValue(env1))
+	if !stillOpen(ch2) {
+		t.Fatal("an earlier attempt's token closed this attempt's channel")
+	}
+	forwardNotify(readyValue(env2))
+	select {
+	case <-ch2:
+	case <-time.After(2 * time.Second):
+		t.Fatal("this attempt's token did not close its channel")
+	}
+	env3, ch3 := rd.arm()
+	addr, tok, _ := strings.Cut(readyValue(env3), "/")
+	wrong := strings.Repeat("0", len(tok))
+	if wrong == tok {
+		wrong = strings.Repeat("1", len(tok))
+	}
+	forwardNotify(addr + "/" + wrong)
+	if !stillOpen(ch3) {
+		t.Fatal("a wrong token of the right length closed the channel")
+	}
+	for _, v := range []string{"10.0.0.1:9/abc", "garbage", "127.0.0.1:9/", "localhost:9/abc"} {
+		start := time.Now()
+		forwardNotify(v)
+		if took := time.Since(start); took > 20*time.Millisecond {
+			t.Errorf("forwardNotify(%q) took %s, want an at-once return without dialling", v, took)
+		}
+	}
+
+	t.Setenv(forwardReadyEnv, "")
+	_ = os.Unsetenv(forwardReadyEnv)
+	cmd := forwardReadyCmd()
+	var out, errOut bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&errOut)
+	cmd.SetArgs([]string{})
+	if err := cmd.Execute(); err != nil || out.Len() != 0 || errOut.Len() != 0 {
+		t.Errorf("forward-ready with nothing set: err %v, stdout %q, stderr %q; want nil and silence", err, out.String(), errOut.String())
+	}
+}
+
+func TestForwardLoop_CompetingListenerAndAStalledStartAreBounded(t *testing.T) {
+	shrinkForwardTiming(t)
+	// Another program holds a local port for the whole test: ssh's own bind would fail, so it never reports.
+	held, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	_, c, _ := runReadServer(t, nil)
+	for _, tc := range []struct {
+		name    string
+		startup time.Duration
+	}{{"startup 150ms", 150 * time.Millisecond}, {"startup past the whole outage", 5 * time.Second}} {
+		t.Run(tc.name, func(t *testing.T) {
+			forwardStartup = tc.startup
+			var a attempts
+			var stderr bytes.Buffer
+			err := a.loop(context.Background(), c, &stderr, blockedStarts)
+			returned := time.Now()
+			got := a.get()
+			if len(got) < 2 {
+				t.Fatalf("attempts = %d, want later attempts", len(got))
+			}
+			wantGaveUp(t, err, got[0].end, returned)
+			for i, r := range got[1:] {
+				if !r.cancelled {
+					t.Errorf("attempt %d was not cancelled", i+2)
+				}
+			}
+			if tc.startup > forwardGiveUp && len(got) != 2 {
+				t.Errorf("attempts = %d, want one later attempt cancelled at the deadline", len(got))
+			}
+		})
+	}
+}
+
+func TestForwardLoop_ReadyButShortLivedIsNotUp(t *testing.T) {
+	shrinkForwardTiming(t)
+	_, c, _ := runReadServer(t, nil)
+	var a attempts
+	var stderr bytes.Buffer
+	err := a.loop(context.Background(), c, &stderr, func(ctx context.Context, env string, n int) error {
+		if n == 1 {
+			return upThenEnd(ctx, env, 60*time.Millisecond)
+		}
+		return upThenEnd(ctx, env, 5*time.Millisecond)
+	})
+	returned := time.Now()
+	got := a.get()
+	if len(got) < 2 {
+		t.Fatalf("attempts = %d, want later attempts", len(got))
+	}
+	wantGaveUp(t, err, got[0].end, returned)
+
+	// A first attempt that reports and ends before the settle returns its own result.
+	var b attempts
+	want := exit255()
+	err = b.loop(context.Background(), c, &stderr, func(_ context.Context, env string, _ int) error {
+		forwardNotify(readyValue(env))
+		time.Sleep(5 * time.Millisecond)
+		return want
+	})
+	if err != want || len(b.get()) != 1 {
+		t.Errorf("err = %v, attempts %d; want its own result after 1 attempt", err, len(b.get()))
+	}
+}
+
+func TestForwardLoop_StatusReadAndBackoffEndAtTheDeadline(t *testing.T) {
+	shrinkForwardTiming(t)
+	forwardGiveUp = 100 * time.Millisecond
+	forwardBackoffMin, forwardBackoffMax = time.Second, 2*time.Second
+	for _, tc := range []struct {
+		name string
+		h    http.HandlerFunc
+	}{
+		{"slow run read", func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(2 * time.Second):
+			}
+			runStateHandler("RUNNING")(w, r)
+		}},
+		{"backoff", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, c, _ := runReadServer(t, tc.h)
+			var a attempts
+			var stderr bytes.Buffer
+			err := a.loop(context.Background(), c, &stderr, func(ctx context.Context, env string, _ int) error {
+				return upThenEnd(ctx, env, 60*time.Millisecond)
+			})
+			returned := time.Now()
+			got := a.get()
+			if len(got) != 1 {
+				t.Fatalf("attempts = %d, want 1 (the budget ends before a second)", len(got))
+			}
+			wantGaveUp(t, err, got[0].end, returned)
+		})
+	}
+}
+
+func TestForwardLoop_ReconnectFalseRunsOnce(t *testing.T) {
+	_, c, reads := runReadServer(t, nil)
+	var envs []string
+	want := exit255()
+	var stderr bytes.Buffer
+	err := forwardLoop(context.Background(), c, testRunID, false, &stderr, func(_ context.Context, env string) error {
+		envs = append(envs, env)
+		return want
+	})
+	if err != want || len(envs) != 1 || envs[0] != "" || reads.Load() != 0 {
+		t.Errorf("err = %v, attempts %q, run reads %d; want its result, one attempt with no ready entry, no read", err, envs, reads.Load())
+	}
+}

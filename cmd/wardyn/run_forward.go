@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,7 +32,7 @@ import (
 // off and the operator's WARDYN_ATTACH_FORWARD on, over the organisation. It
 // reaches nothing the gateway's -L does not already allow (docs/SSH.md, section 4).
 func runForwardCmd(client clientFn) *cobra.Command {
-	var advertisedProxy, forceKey bool
+	var advertisedProxy, forceKey, reconnect bool
 	cmd := &cobra.Command{
 		Use:   "forward <run-id> [<local-port>:]<sandbox-port>...",
 		Short: "Forward local ports to a running sandbox over the SSH gateway, or the organisation",
@@ -56,6 +57,18 @@ forwards only the sandbox ports named here (at most 16), and ssh reaches the run
 through 'wardyn run ssh-proxy' over the HTTPS API. The ticket is never on the
 command line, in a URL or in a file, and an advertised ProxyCommand is not run.
 --key uses your registered key instead.
+
+On the gateway path, ssh tells this command when it has signed in and bound
+every local port: it runs 'wardyn run forward-ready' as its LocalCommand. The
+forward is up once that report has come and ssh has kept running 10 seconds.
+When a forward that was up ends, the command starts ssh again after 1 second,
+then 2, 4 and up to 15; each restart must report within 30 seconds. It stops on
+Ctrl-C, and stops with an error when the run ends, when the server refuses, or
+when no forward has been up for 2 minutes. Connections open through the forward
+when it drops are lost. On the ticket path each attempt takes a new ticket. A
+key that needs a passphrase asks again on each restart; load it into your agent
+instead. --reconnect=false runs ssh once, and so does Windows. ssh runs with
+ServerAliveInterval=15 and ServerAliveCountMax=4.
 `,
 		Args: cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -80,27 +93,45 @@ command line, in a URL or in a file, and an advertised ProxyCommand is not run.
 			if err != nil {
 				return err
 			}
+			readyOpts, canReady := thisForwardReadyOpts()
+			if reconnect && !canReady {
+				if cmd.Flags().Changed("reconnect") {
+					fmt.Fprintln(cmd.ErrOrStderr(), "forward: reconnect is not available here (Windows, or this program's path holds a quote or a backslash); running ssh once")
+				}
+				reconnect = false
+			}
 			if acc.ticket {
 				ports, err := ticketPorts(pairs)
 				if err != nil {
 					return err
 				}
-				front := []string{"-N", "-o", "ExitOnForwardFailure=yes"}
+				front := append([]string{"-N", "-o", "ExitOnForwardFailure=yes"}, forwardKeepalive...)
 				for _, f := range forwards {
 					front = append(front, "-L", f)
 					fmt.Fprintf(cmd.ErrOrStderr(), "forwarding %s (Ctrl-C to stop)\n", f)
 				}
 				q := url.Values{"purpose": {sshTicketPurposes["forward"]}, "ports": {ports}}
-				return runTicketSSH(cmd.Context(), c, acc.gw, "forward", args[0], q, front, nil)
+				return forwardLoop(cmd.Context(), c, args[0], reconnect, cmd.ErrOrStderr(), func(ctx context.Context, readyEnv string) error {
+					if readyEnv == "" {
+						return runTicketSSH(ctx, c, acc.gw, "forward", args[0], q, front, nil)
+					}
+					return runTicketSSH(ctx, c, acc.gw, "forward", args[0], q, append(slices.Clip(front), readyOpts...), nil, readyEnv)
+				})
 			}
 			for _, f := range forwards {
 				fmt.Fprintf(cmd.ErrOrStderr(), "forwarding %s (Ctrl-C to stop)\n", f)
 			}
-			return runSSHBinary(cmd.Context(), forwardSSHArgs(acc, args[0], forwards))
+			return forwardLoop(cmd.Context(), c, args[0], reconnect, cmd.ErrOrStderr(), func(ctx context.Context, readyEnv string) error {
+				if readyEnv == "" {
+					return runSSHBinary(ctx, forwardSSHArgs(acc, args[0], forwards))
+				}
+				return runSSHBinaryEnv(ctx, append(slices.Clip(readyOpts), forwardSSHArgs(acc, args[0], forwards)...), []string{readyEnv})
+			})
 		},
 	}
 	cmd.Flags().BoolVar(&advertisedProxy, "advertised-proxy", false, "connect through the ProxyCommand this deployment advertises (it runs on this computer)")
 	cmd.Flags().BoolVar(&forceKey, "key", false, "connect with your registered SSH key even when the deployment offers SSH tickets")
+	cmd.Flags().BoolVar(&reconnect, "reconnect", true, "start ssh again when a forward that was up ends (gateway path, not on Windows; --reconnect=false runs it once)")
 	return cmd
 }
 
@@ -131,7 +162,7 @@ func formatForward(local, remote int) string {
 
 // forwardSSHArgs is ssh(1)'s argv for forward.
 func forwardSSHArgs(acc sshAccess, runID string, forwards []string) []string {
-	a := []string{"-N", "-o", "ExitOnForwardFailure=yes"}
+	a := append([]string{"-N", "-o", "ExitOnForwardFailure=yes"}, forwardKeepalive...)
 	for _, f := range forwards {
 		a = append(a, "-L", f)
 	}
