@@ -63,6 +63,18 @@ ARG TARGETARCH
 # parent README track it separately. Replacing this module does not fix it.
 ARG SHELL_QUOTE_VERSION=1.11.0
 ARG SHELL_QUOTE_SHA256=028be526afacb2bf5c6c008a95d5435b5d205135f68bb48afd0bb947610393f1
+# cross-spawn inside code-server, replaced the same way. code-server 4.141.1
+# bundles cross-spawn 7.0.6 in node_modules (CVE-2026-137199, CRITICAL, a
+# command injection on Windows when spawning batch files; fixed in 7.1.0).
+# 7.1.0 is plain JavaScript with no install script and the same dependency
+# ranges as 7.0.6 (which, path-key, shebang-command), which code-server's own
+# node_modules already holds, so the registry tarball unpacked in place of the
+# bundled copy is the whole install. Its sha256 was computed from the registry
+# tarball on 2026-12-01 (its sha512 matched the registry's integrity). The
+# lines refuse any bundled version other than 7.0.6, and a bundled copy with
+# its own node_modules, so a changed bundle is re-inspected first.
+ARG CROSS_SPAWN_VERSION=7.1.0
+ARG CROSS_SPAWN_SHA256=45f2ecc5c1000c8043132b2b69fede0148a67d90ff07ce3eac8da7c74c2d3aa2
 RUN set -eu; \
 	case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
 		amd64) plat=amd64; sum=45fd3cfbff9fd0c36fe37105859b0f4f7a0544341ca4e322657f5b3caeca1cbe;; \
@@ -88,7 +100,20 @@ RUN set -eu; \
 	tar -xzf /tmp/shell-quote.tgz -C "$sq" --strip-components=1 --no-same-owner; \
 	rm -f /tmp/shell-quote.tgz; \
 	grep -q "\"version\": \"${SHELL_QUOTE_VERSION}\"" "$sq/package.json"; \
-	echo "replaced shell-quote 1.10.0 with ${SHELL_QUOTE_VERSION} in code-server, checksum-verified"
+	echo "replaced shell-quote 1.10.0 with ${SHELL_QUOTE_VERSION} in code-server, checksum-verified"; \
+	cs=/usr/local/lib/code-server/node_modules/cross-spawn; \
+	grep -q '"version": "7.0.6"' "$cs/package.json" || { \
+		echo "code-server ${CODE_SERVER_VERSION} does not bundle cross-spawn 7.0.6 at $cs: review the cross-spawn replacement" >&2; exit 1; }; \
+	[ ! -e "$cs/node_modules" ] || { echo "the bundled cross-spawn carries its own node_modules: review the cross-spawn replacement" >&2; exit 1; }; \
+	printf '%s' "$CROSS_SPAWN_SHA256" | grep -zExq '[0123456789abcdefABCDEF]{64}'; \
+	curl -fsSL "https://registry.npmjs.org/cross-spawn/-/cross-spawn-${CROSS_SPAWN_VERSION}.tgz" -o /tmp/cross-spawn.tgz; \
+	echo "${CROSS_SPAWN_SHA256}  /tmp/cross-spawn.tgz" | sha256sum --strict -c -; \
+	rm -rf "$cs"; \
+	mkdir -m 0755 "$cs"; \
+	tar -xzf /tmp/cross-spawn.tgz -C "$cs" --strip-components=1 --no-same-owner; \
+	rm -f /tmp/cross-spawn.tgz; \
+	grep -q "\"version\": \"${CROSS_SPAWN_VERSION}\"" "$cs/package.json"; \
+	echo "replaced cross-spawn 7.0.6 with ${CROSS_SPAWN_VERSION} in code-server, checksum-verified"
 
 # The launcher convention (deploy/images/README.md, docs/POLICIES.md
 # `ui_apps[].name`): an app declared `"name": "vscode"` is started by exec'ing
