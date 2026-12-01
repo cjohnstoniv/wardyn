@@ -353,6 +353,21 @@ func TestProviderModels_OtherPortRefused(t *testing.T) {
 			}
 		}
 	})
+	// A host that only begins like a listed one is another host: its ports are not the listed host's.
+	t.Run("host sharing a prefix", func(t *testing.T) {
+		const body = `{"model":"other-1","messages":[]}`
+		up := captureUpstream(t, false, `{"ok":true}`)
+		p, _ := newTestProxy(t, types.RunPolicySpec{AllowedDomains: []string{"gw.corp"}}, upstreamAddr(up.srv), nil, nil)
+		p.providerModels = compileProviderModels(map[string][]string{"https://gw.corp.example": {"big-1"}})
+		req := mustProxyReq(t, http.MethodPost, "http://gw.corp:8443/v1/messages")
+		req.Body = io.NopCloser(strings.NewReader(body))
+		req.ContentLength = int64(len(body))
+		rec := httptest.NewRecorder()
+		p.servePlain(rec, req)
+		if rec.Code != http.StatusOK || !up.reached {
+			t.Fatalf("status = %d reached = %v body = %q, want gw.corp untouched by gw.corp.example's list", rec.Code, up.reached, rec.Body.String())
+		}
+	})
 	t.Run("terminated tunnel", func(t *testing.T) {
 		buf := &bytes.Buffer{}
 		p := newProxy(Options{RunID: uuid.New(), Policy: CompilePolicy(types.RunPolicySpec{}), Resolver: publicResolver{},
