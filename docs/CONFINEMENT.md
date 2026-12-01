@@ -74,7 +74,7 @@ Whatever the barrier, the run still records these:
 - Every egress decision at the run's proxy.
 - The DNS queries the sandbox asks (`run.dns.query`), within the limits in [DNS queries](operations/kubernetes-ground-truth.md#dns-queries).
 - Each brokered credential mint and each human approval.
-- On a Linux VM, what the network relay refuses, and the names it answers (`via` `vm_relay`).
+- On a Linux VM on a Docker runner, what the network relay refuses, and the names it answers (`via` `vm_relay`). A Linux VM on Kubernetes keeps the pod's own network and proxy, so it records what any container run does.
 
 > [!NOTE]
 > On a Linux host the run's proxy is a container on the default runtime at every barrier, so a host eBPF agent sees the proxy's outbound connections. It does not see which process in the sandbox asked for them.
