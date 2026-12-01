@@ -791,6 +791,7 @@ export interface SiteFeatureSwitches {
   preview_urls?: PreviewURLsFeature;
   component_request_rules?: ComponentRequestRulesFeature;
   org_runner_drives?: OrgRunnerDrivesFeature;
+  run_inputs?: RunInputsFeature;
 }
 
 /** Go: types.OrgSitesFeature (features.org_sites). Sites that group runner pools and drives. */
@@ -857,6 +858,12 @@ export interface ComponentRequestRulesFeature {
 
 /** Go: types.OrgRunnerDrivesFeature (features.org_runner_drives). Drives kept on an organisation Kubernetes runner. */
 export interface OrgRunnerDrivesFeature {
+  /** Absent reads off; only true turns it on. */
+  enabled?: boolean;
+}
+
+/** Go: types.RunInputsFeature (features.run_inputs). Inputs to a run by reference. */
+export interface RunInputsFeature {
   /** Absent reads off; only true turns it on. */
   enabled?: boolean;
 }

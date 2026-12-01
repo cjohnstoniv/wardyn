@@ -973,3 +973,19 @@ const (
 )
 
 const reasonGPUUnknown = "gpu_unknown" // 400: gpu is not "nvidia" or "render"
+
+// Inputs to a run by reference (run_inputs.go): POST /run-inputs, DELETE /run-inputs/{id} and the create's inputs.
+const (
+	reasonRunInputsOff        = "run_inputs_off"                   // 403 on an upload, 422 on a create or preflight naming inputs: features.run_inputs is off
+	reasonRunInputsDelegated  = "run_inputs_delegated"             // 403: a portal's delegated token cannot give a run inputs
+	reasonRunInputsUnavail    = "run_inputs_unavailable"           // 501: this store keeps no run inputs
+	reasonRunInputEmpty       = "run_input_empty"                  // 400: the upload has no bytes
+	reasonRunInputNameInvalid = "run_input_name_invalid"           // 400: the name is not 1 to 128 of letters, digits, dot, dash and underscore
+	reasonRunInputQuota       = "run_input_quota"                  // 429: the caller already holds the most unbound inputs, in number or bytes
+	reasonRunInputNotFound    = "run_input_not_found"              // 404: no such unbound input of the caller's, or no such input of the run
+	reasonRunInputInvalid     = "run_input_invalid"                // 422: more than 4 inputs, a repeated id, or over 16 MiB in all
+	reasonRunInputUnsupported = "run_input_unsupported"            // 422: inputs reach a background run's task in a container sandbox on this server only
+	reasonRunInputsSubstrate  = "run_inputs_substrate_unsupported" // 422: this server runs sandboxes on Kubernetes, which cannot stage run inputs yet
+	reasonRunInputUnavailable = "run_input_unavailable"            // 422: an input is not the caller's, is already used by a run, or has expired
+	reasonRunInputNameDup     = "run_input_name_duplicate"         // 422: two named inputs share a name
+)

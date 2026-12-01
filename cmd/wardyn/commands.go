@@ -211,6 +211,9 @@ func runCmd(client clientFn) *cobra.Command {
 			if err := sched.apply(&body, wait); err != nil {
 				return err
 			}
+			if err := applyInputs(cmd, client, &body, dryRun); err != nil {
+				return err
+			}
 			if wait && body.Experience == sdk.ExperienceInteractive {
 				return fmt.Errorf("--wait and --experience interactive are mutually exclusive (an interactive run never finishes on its own)")
 			}
@@ -294,6 +297,7 @@ func runCmd(client clientFn) *cobra.Command {
 		"With --wait and no --max-wait the request carries --timeout minus 60s for a --timeout of 2m or more, and half of --timeout for a shorter one, so a run that waits too long should end queue_timeout (exit 1) before --timeout (exit 124); that is the limit asked of the server, not a guarantee")
 	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Minute, "give up waiting after this long (with --wait; exit 124). Bounds the requests too. Ending the wait does not end the run: a created run stays queued or keeps running (check it with 'wardyn run get', end it with 'wardyn run kill'). Must be positive")
 	sched.register(cmd)
+	addInputFlag(cmd)
 	cmd.Flags().BoolVar(&createJSON, "json", false, "emit the created run (or the --dry-run checklist) as JSON (progress goes to stderr)")
 
 	cmd.AddCommand(runListCmd(client), runGetCmd(client), runKillCmd(client), runPauseCmd(client), runResumeCmd(client),

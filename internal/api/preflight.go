@@ -344,14 +344,12 @@ func (s *Server) handlePreflightRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The create's window grant, after the fold as at create: refused as the create would be, stored by none.
-	if s.macWindowRecordPending(w, r, uuid.Nil, req.DesktopWindow, "", "", false) {
+	if s.macWindowRecordPending(w, r, uuid.Nil, req.DesktopWindow, "", "", false) ||
+		s.runInputsRefusal(r.Context(), req, types.AgentRun{CreatedBy: principalFromRequest(r), ConfinementClass: f.enforced}, f.place).write(s, w, r) {
 		return
 	}
 	spec, enforced, mpChoice, modelCred, autonomy := f.spec, f.enforced, f.mpChoice, f.modelCred, f.autonomy
-	clampWarnings := f.policyWarns
-	if mpChoice.renewAtLaunch {
-		clampWarnings = append(clampWarnings, fmt.Sprintf(mpBRRenewAtLaunch, mpChoice.provider.ID))
-	}
+	clampWarnings := mpChoice.withRenewWarning(f.policyWarns)
 	// After renewAtLaunch: Review's warning order, so it stays at the door.
 	if f.adoNarrowed != "" {
 		clampWarnings = append(clampWarnings, f.adoNarrowed)
@@ -508,4 +506,12 @@ type credentialSetupWriter struct {
 type preflightCredentialRefusal struct {
 	errorBody
 	SetupItems []SetupItem `json:"setup_items,omitempty"`
+}
+
+// withRenewWarning is warns with the note of an expired but renewable session added, when the check did not renew it.
+func (c runProviderChoice) withRenewWarning(warns []string) []string {
+	if c.renewAtLaunch {
+		warns = append(warns, fmt.Sprintf(mpBRRenewAtLaunch, c.provider.ID))
+	}
+	return warns
 }

@@ -31,6 +31,7 @@ const (
 	featurePreviewURLs           siteFeatureKey = "preview_urls"
 	featureComponentRequestRules siteFeatureKey = "component_request_rules"
 	featureOrgRunnerDrives       siteFeatureKey = "org_runner_drives"
+	featureRunInputs             siteFeatureKey = "run_inputs"
 )
 
 // siteFeatureRow is one key: its Go field in types.SiteFeatureSwitches and the feature as a refusal names it.
@@ -50,6 +51,7 @@ var siteFeatureRows = []siteFeatureRow{
 	{featurePreviewURLs, "PreviewURLs", "preview URLs"},
 	{featureComponentRequestRules, "ComponentRequestRules", "request rules on custom components"},
 	{featureOrgRunnerDrives, "OrgRunnerDrives", "keeping a drive on an organisation runner"},
+	{featureRunInputs, "RunInputs", "inputs to a run by reference"},
 }
 
 // siteFeatureHook is what a feature registers for its key.

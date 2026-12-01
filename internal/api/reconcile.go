@@ -119,6 +119,7 @@ func (s *Server) ReconcileOnBoot(ctx context.Context) error {
 	s.startReuseImageReclaim() // reuse_image_reclaim.go: a pass now, then every reuseImageReclaimInterval
 	if s.watcherBaseCtx() != nil {
 		s.goBackground(func() { s.runCPHeartbeat(s.watcherBaseCtx()) })
+		s.goBackground(func() { s.runInputSweeper(s.watcherBaseCtx()) }) // run_inputs_internal.go
 	} // every replica beats, runner or not (cp_heartbeat.go)
 	if s.cfg.Runner == nil {
 		return buildErr

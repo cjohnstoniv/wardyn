@@ -178,6 +178,10 @@ func (s *Server) refuseCreatedRun(w http.ResponseWriter, r *http.Request, runID 
 		writePortalRevoked(w)
 		return
 	}
+	if errors.Is(err, store.ErrRunInputUnavailable) {
+		writeRunInputUnavailable(w)
+		return
+	}
 	if refusal := insertRoomRefusal(err, pool); refusal != nil {
 		refusal.write(s, w, r)
 		return
@@ -236,6 +240,9 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	placed := types.AgentRun{ID: runID}
 	// A window at start is opened under the grant this create leaves (macWindowRecordPending), judged again at the open.
 	if f.place.apply(&placed, enforced).write(s, w, r) || s.macWindowRecordPending(w, r, runID, req.DesktopWindow, createdByType, createdBy, true) {
+		return
+	}
+	if s.runInputsRefusal(ctx, req, types.AgentRun{CreatedBy: createdBy, ConfinementClass: enforced}, f.place).write(s, w, r) {
 		return
 	}
 	intent := launchIntentFor(asked)
@@ -494,6 +501,7 @@ func newRunRow(ctx context.Context, in runRowInput) types.AgentRun {
 		ConfinementClass: in.enforced,
 		RunnerTarget:     in.runnerTarget,
 		Interactive:      req.Interactive,
+		InputIDs:         req.Inputs,
 		MachineKind:      types.MachineKind(req.MachineKind).Normalize(),
 		GPU:              types.GPUKind(req.GPU),
 		Image:            f.windowsRef,          // a Windows VM run's registered ref, which its insert takes a seat by; "" otherwise
@@ -714,6 +722,9 @@ func createRunAuditData(req createRunRequest, policyID *uuid.UUID, enforced type
 	}
 	if service, _ := frozenRunService(req.Service); service != nil {
 		data["service"] = service // the spec the run keeps, defaults filled
+	}
+	if len(req.Inputs) > 0 {
+		data["inputs"] = req.Inputs // ids only: never a name, a digest or a byte
 	}
 	if req.Shape != "" {
 		// The New Run choice the run was set up from. The run row keeps it too,

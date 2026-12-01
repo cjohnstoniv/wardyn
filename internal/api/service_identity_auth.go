@@ -86,6 +86,8 @@ var serviceAllowed = map[string]bool{
 	"GET /api/v1/workspaces":                         true,
 	"POST /api/v1/runs":                              true,
 	"POST /api/v1/runs/preflight":                    true,
+	"POST /api/v1/run-inputs":                        true,
+	"DELETE /api/v1/run-inputs/{id}":                 true,
 	"GET /api/v1/runs":                               true,
 	"GET /api/v1/runs/{id}":                          true,
 	"GET /api/v1/runs/{id}/events":                   true,

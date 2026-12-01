@@ -177,6 +177,7 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 		brokeredPATIDs = patGrantIDsOf(grantRows)
 	}
 	droppedSSH, _ := applyDispatchModeEnv(sandboxEnv, run, p)
+	s.applyRunInputsEnv(ctx, sandboxEnv, run)
 	s.auditBrokeredGrantDrop(ctx, run.ID, "ssh_key", "run.ssh.drop", droppedSSH,
 		"this run is brokered for a repo on this forge, so the git-broker route is its only route to it BY NAME "+
 			"(confineGitBrokerEgress denies the forge and its SSH endpoint). Withholding the key is load-bearing, not "+
