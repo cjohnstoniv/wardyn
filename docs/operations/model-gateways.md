@@ -85,7 +85,7 @@
 | On a change | Every person's stored credential for the provider is removed, as for a `base_url` change. A running run's credential stops at its next refresh, even after a key is saved again |
 
 - The proxy adds the credential only over TLS to `base_url`'s port, to a path that is `base_url`'s path or a prefix, or under one, on whole segments: `/deployments` covers `/deployments/x`, never `/deploymentsX`.
-- A path with a `.`, `..` or empty segment, a `;`, a backslash, an escaped `/` or `\`, or a double escape such as `%252F` gets none. An escaped letter, digit or `-._~` is read decoded.
+- A path with a `.`, `..` or empty segment, a `;`, a backslash, or an escaped `/`, `\` or `%` gets none. An escaped letter, digit or `-._~` is read decoded. This holds for the harness's own brokered calls too: one whose path has `//`, `;` or `%25` is forwarded without the credential.
 - Other paths, ports and cleartext requests get no credential, and are otherwise handled by the run's policy, model checks and TLS rules. On every path to `base_url`'s port over HTTPS the sandbox's own credential header is dropped, so a sandbox can no longer send a token of its own there.
 - Prefixes add no host: the provider already adds its gateway host to the run's allowlist. Wardyn terminates TLS on that host, with the run's own CA, so a direct HTTPS call can carry the credential.
 - A remote runner needs the `injection_path_prefixes` proxy setting; an older one is refused the run with `runner_proxy_setting_unsupported`.

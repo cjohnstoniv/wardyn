@@ -87,8 +87,8 @@ func providerKeyGrantScope(run types.AgentRun, lane providerKeyLane) map[string]
 	if prefixes := types.CredentialPathPrefixes(lane.provider); prefixes != nil { // absent with none, so every other scope is unchanged
 		scope["path_prefixes"] = prefixes
 		scope["port"] = providerOriginPort(lane.provider)
-		// The key arm binds a scoped grant to the row's address, prefixes included (providerKeyScopeHolds).
-		snap.AddressDigest = providerAddressDigest(lane.provider)
+		// The key arm binds a scoped grant to the scope written here (providerKeyScopeHolds).
+		snap.ScopeDigest = providerKeyScopeDigest(lane.provider)
 	}
 	if lane.provider.OIDC != nil {
 		snap.AddressDigest = providerAddressDigest(lane.provider)

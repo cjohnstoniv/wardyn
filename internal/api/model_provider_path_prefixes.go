@@ -4,6 +4,8 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -80,15 +82,28 @@ func providerOriginPort(p types.ModelProvider) int {
 // providerKeyScopeHolds reports whether a key grant's path scope still matches the live row. The proxy keeps
 // the scope dispatch wrote into the run's injection rule for the whole run, while a person's key can be saved
 // again after an edit purged it, so a resolve must not hand a new key to an old scope. A grant authored with
-// path_prefixes carries the row's providerAddressDigest from dispatch (providerKeyGrantScope), and holds only
-// while the live row's digest is the same: a prefix removed or added, or base_url's path moved, refuses it.
-// A grant authored without any (every grant before path_prefixes, and every row without them) holds only
+// path_prefixes carries the row's providerKeyScopeDigest from dispatch (providerKeyGrantScope), and holds only
+// while the live row's is the same: a prefix removed or added, or base_url's scheme, host, port or path moved,
+// refuses it. Nothing else the rule does not carry moves it, so a harness added or a model changed leaves a
+// running run's credential as it is; which edits purge the stored keys is providerAddressChanged's, unchanged.
+// A grant authored without one (every grant before path_prefixes, and every row without them) holds only
 // while the live row still lists none, which is the behaviour it always had.
 func providerKeyScopeHolds(rec providerGrantSnapshot, p types.ModelProvider) bool {
-	if rec.AddressDigest == "" {
+	if rec.ScopeDigest == "" {
 		return len(p.PathPrefixes) == 0
 	}
-	return rec.AddressDigest == providerAddressDigest(p)
+	return rec.ScopeDigest == providerKeyScopeDigest(p)
+}
+
+// providerKeyScopeDigest digests the scope a key grant with path_prefixes is written for: base_url (its
+// scheme, host, port and path) and the prefixes, sorted, the rule's host, port and path_prefixes. "" for a
+// row with none.
+func providerKeyScopeDigest(p types.ModelProvider) string {
+	if len(p.PathPrefixes) == 0 {
+		return ""
+	}
+	sum := sha256.Sum256(mustJSON([]string{p.BaseURL, pathPrefixesAddress(p)}))
+	return hex.EncodeToString(sum[:])
 }
 
 // addPathPrefixMITM records the gateway of lane l when its provider lists path_prefixes, for

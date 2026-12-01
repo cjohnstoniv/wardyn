@@ -4,6 +4,7 @@
 package proxy
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -129,6 +130,8 @@ func TestInjectorApply_PathPrefixes(t *testing.T) {
 		{"https", prefixGateway, "/admin", ""},
 		{"https", prefixGateway, "/deployments%2F..%2Fadmin", ""},
 		{"https", prefixGateway, "/deployments;v=1", ""},
+		{"https", prefixGateway, "/deployments%252F..%252Fadmin", ""},
+		{"https", prefixGateway, "/deployments/a%255Cb", ""},
 		{"http", prefixGateway, "/deployments/app", ""},
 		{"https", "other.prefix.test", "/deployments/app", "Bearer the-sandboxs-own"}, // no rule: not this rule's host, untouched
 	} {
@@ -284,5 +287,56 @@ func TestAcceptedPrefixSurvivesTheDataPlaneSpelling(t *testing.T) {
 	}
 	if egress.PathPrefixRefusal("/déployments") == "" {
 		t.Error("a non-ASCII prefix was accepted, though the proxy compares it percent-escaped")
+	}
+}
+
+// The brokered /wardyn/llm route, end to end through ServeHTTP: it judges the path it forwards (base_url's
+// path joined to the rest, re-escaped) on its own leg to the gateway, against the rule's port. Every call
+// reaches the gateway; only the credential is withheld.
+func TestBrokeredRoute_PathPrefixes(t *testing.T) {
+	const token = "Bearer person-token"
+	for _, c := range []struct {
+		name      string
+		tlsUp     bool // the gateway serves TLS; false is a cleartext upstream
+		base      string
+		rulePort  int
+		path      string
+		wantToken bool
+	}{
+		{"under base_url's path", true, "https://" + prefixGateway + "/inference", 443, "v1/messages", true},
+		{"an escaped space", true, "https://" + prefixGateway + "/inference", 443, "v1/a%20b", true},
+		// The route decodes once and forwards that path re-escaped, so the gateway reads the same /a/b judged.
+		{"an escaped slash, forwarded decoded", true, "https://" + prefixGateway + "/inference", 443, "v1/a%2Fb", true},
+		{"a double-escaped slash", true, "https://" + prefixGateway + "/inference", 443, "v1/a%252Fb", false},
+		{"double-escaped dots", true, "https://" + prefixGateway + "/inference", 443, "v1/%252e%252e/admin", false},
+		{"a double-escaped backslash", true, "https://" + prefixGateway + "/inference", 443, "v1/a%255Cb", false},
+		{"an escaped percent", true, "https://" + prefixGateway + "/inference", 443, "v1/a%2525b", false},
+		{"a parameter", true, "https://" + prefixGateway + "/inference", 443, "v1/messages;x=1", false},
+		{"an escaped semicolon", true, "https://" + prefixGateway + "/inference", 443, "v1/a%3Bb", false},
+		{"a cleartext upstream", false, "https://" + prefixGateway + "/inference", 443, "v1/messages", false},
+		{"a gateway port the rule does not name", true, "https://" + prefixGateway + ":8443/inference", 443, "v1/messages", false},
+		{"the rule's own custom port", true, "https://" + prefixGateway + ":8443/inference", 8443, "v1/messages", true},
+		{"a rule with prefixes and no port", true, "https://" + prefixGateway + "/inference", 0, "v1/messages", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			gw := captureUpstream(t, c.tlsUp, `{"ok":true}`)
+			inj := prefixRuleInjector()
+			inj.byHost[prefixGateway].rule.Port = c.rulePort
+			p, _ := gatewayProxy(t, c.base, fakeResolver{m: map[string][]net.IP{prefixGateway: ips("10.40.1.5")}}, upstreamAddr(gw.srv), inj)
+			if !c.tlsUp {
+				p.mitmPlaintext = map[string]bool{plaintextKey(prefixGateway, 443): true}
+			}
+			req := mustLocalReq(t, http.MethodPost, llmAnthropicPrefix+c.path, strings.NewReader(`{"hi":1}`))
+			req.Header.Set("Authorization", "Bearer SANDBOX")
+			rec := httptest.NewRecorder()
+			p.ServeHTTP(rec, req)
+			got := ""
+			if gw.header != nil {
+				got = gw.header.Get("Authorization")
+			}
+			if !gw.reached || got == "Bearer SANDBOX" || (got == token) != c.wantToken {
+				t.Errorf("code %d reached=%v Authorization %q, want the call forwarded with the credential %v", rec.Code, gw.reached, got, c.wantToken)
+			}
+		})
 	}
 }

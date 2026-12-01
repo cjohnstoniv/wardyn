@@ -148,8 +148,9 @@ func TestPathPrefixes_GrantScopeAndRule(t *testing.T) {
 			t.Errorf("scope %s decoded: %v", bad, err)
 		}
 	}
-	for _, bad := range []string{"/a/../b", "deployments", "/a%2Fb"} {
-		if _, err := injectionRuleFromScope([]byte(`{"host":"h.test","secret_name":"k","path_prefixes":["` + bad + `"]}`)); err == nil || !strings.Contains(err.Error(), "path_prefixes") {
+	for _, bad := range []string{"/a/../b", "deployments", "/a%2Fb", "/a;v=1", "/déployments"} {
+		// A valid port, so only the prefix refusal itself can refuse these.
+		if _, err := injectionRuleFromScope([]byte(`{"host":"h.test","secret_name":"k","port":443,"path_prefixes":["` + bad + `"]}`)); err == nil || !strings.Contains(err.Error(), "path_prefixes entry") {
 			t.Errorf("path_prefixes %q decoded: %v", bad, err)
 		}
 	}
@@ -199,6 +200,33 @@ func TestPathPrefixes_KeyGrantScopeIsBoundAcrossAKeySave(t *testing.T) {
 			p.BaseURL = "https://llm.corp.example/v2"
 			return p
 		}(), http.StatusForbidden, []string{"/inference", "/deployments"}},
+		{"base_url's port moved", row("/deployments"), func() types.ModelProvider {
+			p := row("/deployments")
+			p.BaseURL = "https://llm.corp.example:8443/inference"
+			return p
+		}(), http.StatusForbidden, []string{"/inference", "/deployments"}},
+		// What the rule does not carry leaves a running run's credential as it is.
+		{"a second harness added", row("/deployments"), func() types.ModelProvider {
+			p := row("/deployments")
+			p.Harnesses = append(p.Harnesses, types.ProviderHarness{Harness: stepRunAgent, Path: "/anthropic"})
+			return p
+		}(), http.StatusOK, []string{"/inference", "/deployments"}},
+		{"this harness's model changed", row("/deployments"), func() types.ModelProvider {
+			p := row("/deployments")
+			p.Harnesses[0].Model = "gpt-5.1-codex"
+			return p
+		}(), http.StatusOK, []string{"/inference", "/deployments"}},
+		// An extra header edit purges the stored keys (providerAddressChanged); once a key is saved again it
+		// resolves, as on a row without prefixes, since the rule's host, port and paths are the same.
+		{"an extra header edited", func() types.ModelProvider {
+			p := row("/deployments")
+			p.ExtraHeaders = []types.ProviderHeader{{Name: "X-Team", Value: "platform"}}
+			return p
+		}(), func() types.ModelProvider {
+			p := row("/deployments")
+			p.ExtraHeaders = []types.ProviderHeader{{Name: "X-Team", Value: "research"}}
+			return p
+		}(), http.StatusOK, []string{"/inference", "/deployments"}},
 		{"a grant from before prefixes, with prefixes now set", row(), row("/deployments"), http.StatusForbidden, nil},
 		{"no prefixes then or now", row(), row(), http.StatusOK, nil},
 	} {
@@ -250,7 +278,7 @@ func TestPathPrefixes_KeyGrantScopeIsBoundAcrossAKeySave(t *testing.T) {
 
 func TestPathPrefixes_KeyScopeHolds(t *testing.T) {
 	p := prefixRow("/deployments")
-	if !providerKeyScopeHolds(providerGrantSnapshot{AddressDigest: providerAddressDigest(p)}, p) {
+	if !providerKeyScopeHolds(providerGrantSnapshot{ScopeDigest: providerKeyScopeDigest(p)}, p) {
 		t.Error("an unchanged row refused its own grant")
 	}
 	if providerKeyScopeHolds(providerGrantSnapshot{}, p) {
@@ -259,7 +287,7 @@ func TestPathPrefixes_KeyScopeHolds(t *testing.T) {
 	if !providerKeyScopeHolds(providerGrantSnapshot{}, prefixRow()) {
 		t.Error("a grant with no digest refused on a row with no prefixes: legacy grants must keep working")
 	}
-	if providerKeyScopeHolds(providerGrantSnapshot{AddressDigest: providerAddressDigest(p)}, prefixRow()) {
+	if providerKeyScopeHolds(providerGrantSnapshot{ScopeDigest: providerKeyScopeDigest(p)}, prefixRow()) {
 		t.Error("a scoped grant held after every prefix was removed")
 	}
 }
