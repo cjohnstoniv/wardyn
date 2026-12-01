@@ -96,13 +96,16 @@ func TestCredentialPathPrefixes(t *testing.T) {
 	}
 }
 
-// With prefixes, each harness path is held to the brokered path the proxy builds from it; without, none is.
+// With prefixes, each harness path is held to the credential path check, on the wire path the proxy builds
+// from it and on its own spelling; without, none is.
 func TestBrokeredHarnessPathRefusal(t *testing.T) {
 	with := prefixProvider("https://gw.test/inference", "/deployments")
 	for path, ok := range map[string]bool{
-		"": true, "/": true, "/v1": true, "/v1/": true, "/tenant/v1": true, "/a-b_c.d~e": true,
-		"/tenant;version=1": false, "/tenant//v1": false, "/tenant/./v1": false, "/tenant/../v1": false,
-		"/tenant%41": false, "/a%2Fb": false, "/a%3Bb": false, "/café": false, "/a b": false, "/a!b": false,
+		"": true, "/": true, "/v1": true, "/v1/": true, "/tenant/v1": true, "/a-b_c.d~e": true, "/a!b": true,
+		// An escape that only spells the byte it stands for is sent decoded (%41) or re-escaped (non-ASCII).
+		"/tenant%41": true, "/caf\u00e9": true, "/caf%C3%A9": true,
+		"/tenant;version=1": false, "/tenant//v1": false, "/tenant/./v1": false, "/tenant/../v1": false, "/tenant/%2e%2e/v1": false,
+		"/a%2Fb": false, "/a%5Cb": false, "/a%3Bb": false, "/a%2541b": false, "/a%252Fb": false,
 	} {
 		if err := BrokeredHarnessPathRefusal(with, path); (err == nil) != ok {
 			t.Errorf("path %q with prefixes: refusal %v, want accepted=%v", path, err, ok)

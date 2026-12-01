@@ -102,11 +102,13 @@ func CredentialPathAllowed(wirePath string, prefixes []string) bool {
 }
 
 // BrokeredHarnessPathRefusal is why a harness path cannot be stored on a provider that lists path_prefixes,
-// or nil. The brokered route sends a harness's calls to base_url + path, read as the run's proxy reads it
-// (its llmUpstreams entry: the decoded path, one trailing slash trimmed) and joined to the call's own path
-// as proxy joinLLMPath joins them. That path must be spelled without escapes and pass egress.PathPrefixRefusal,
-// as base_url's own path does, and the joined wire path must pass CredentialPathAllowed: a ";", an escape,
-// an empty or dot segment there would withhold the credential from every call. Nil with no prefixes.
+// or nil. The path is a suffix below base_url, not a prefix, so it is judged only by CredentialPathAllowed,
+// the check the run's proxy makes before it adds the credential. The brokered route sends a harness's calls
+// to the decoded path of base_url + path, one trailing slash trimmed (the proxy's llmUpstreams entry), joined
+// to the call's own path as proxy joinLLMPath joins them and re-escaped: that wire path, with a sample call
+// path, must pass, so a ";", an empty or dot segment, or an escape left on the wire refuses it. The path as
+// typed must pass too, so an escaped "/", "\" or ";" that decoding would turn into another path is refused,
+// while an escape that only spells the same byte (%41, a non-ASCII byte) is not. Nil with no prefixes.
 func BrokeredHarnessPathRefusal(p ModelProvider, harnessPath string) error {
 	if len(p.PathPrefixes) == 0 {
 		return nil
@@ -115,16 +117,12 @@ func BrokeredHarnessPathRefusal(p ModelProvider, harnessPath string) error {
 	if err != nil {
 		return fmt.Errorf("base_url + path %q does not parse", harnessPath)
 	}
+	scope := CredentialPathPrefixes(p)
 	prefix := strings.TrimSuffix(u.Path, "/")
-	if u.RawPath != "" || strings.TrimSuffix(u.EscapedPath(), "/") != prefix {
-		return fmt.Errorf("path %q: with path_prefixes the brokered path must be spelled without percent escapes", harnessPath)
-	}
-	if why := egress.PathPrefixRefusal(prefix); why != "" {
-		return fmt.Errorf("path %q: with path_prefixes the brokered path %q %s", harnessPath, prefix, why)
-	}
-	wire := (&url.URL{Path: "/" + strings.TrimPrefix(prefix, "/") + "/"}).EscapedPath() // joinLLMPath(prefix, "")
-	if !CredentialPathAllowed(wire, CredentialPathPrefixes(p)) {
-		return fmt.Errorf("path %q: the brokered path %q would never carry the credential", harnessPath, prefix)
+	wire := (&url.URL{Path: "/" + strings.TrimPrefix(prefix, "/") + "/v1"}).EscapedPath() // joinLLMPath(prefix, "v1")
+	typed := strings.TrimSuffix(u.EscapedPath(), "/") + "/v1"
+	if !CredentialPathAllowed(wire, scope) || !CredentialPathAllowed(typed, scope) {
+		return fmt.Errorf("path %q: the brokered path %q would never carry the credential: no \";\", empty or dot segment, or escaped \"/\", \"\\\", \";\" or \"%%\"", harnessPath, wire)
 	}
 	return nil
 }

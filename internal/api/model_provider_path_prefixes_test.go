@@ -91,8 +91,12 @@ func TestPathPrefixes_WriteDoorsHoldTheBrokeredPath(t *testing.T) {
 	}{
 		{"a path parameter, with prefixes", "/tenant;version=1", []string{"/deployments"}, http.StatusBadRequest},
 		{"an empty segment, with prefixes", "/tenant//v1", []string{"/deployments"}, http.StatusBadRequest},
-		{"an escape, with prefixes", "/tenant%41", []string{"/deployments"}, http.StatusBadRequest},
+		{"an escaped slash, with prefixes", "/a%2Fb", []string{"/deployments"}, http.StatusBadRequest},
 		{"a plain path, with prefixes", "/tenant/v1", []string{"/deployments"}, http.StatusOK},
+		// An escape that only spells its own byte is stored as typed; the proxy sends it decoded or re-escaped
+		// (proxy TestBrokeredRoute_PathPrefixesWithAHarnessPath pins the path it reaches).
+		{"an escaped letter, with prefixes", "/tenant%41", []string{"/deployments"}, http.StatusOK},
+		{"a non-ASCII name, with prefixes", "/caf\u00e9", []string{"/deployments"}, http.StatusOK},
 		{"a path parameter, no prefixes", "/tenant;version=1", nil, http.StatusOK},
 		{"an empty segment, no prefixes", "/tenant//v1", nil, http.StatusOK},
 	} {

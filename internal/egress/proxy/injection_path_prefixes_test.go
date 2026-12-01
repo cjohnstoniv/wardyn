@@ -344,25 +344,34 @@ func TestBrokeredRoute_PathPrefixes(t *testing.T) {
 	}
 }
 
-// A prefixed custom endpoint whose harness path the write accepts (base_url /inference + path /anthropic):
-// an ordinary listed model call on the brokered route, the app's base URL form, reaches the gateway at that
-// path with the person's credential, and the sandbox's own is gone.
+// A prefixed custom endpoint whose harness path the write accepts (base_url /inference + the harness path):
+// an ordinary listed model call on the brokered route, the app's base URL form, reaches the gateway at the
+// path the proxy builds, with the person's credential, and the sandbox's own is gone. An escape that only
+// spells its own byte is sent decoded (%41) or re-escaped (a non-ASCII name), and still carries it.
 func TestBrokeredRoute_PathPrefixesWithAHarnessPath(t *testing.T) {
-	gw := captureUpstream(t, true, `{"ok":true}`)
-	inj := prefixRuleInjector()
-	inj.byHost[prefixGateway].rule.Port = 443 // base_url's port
-	p, _ := gatewayProxy(t, "https://"+prefixGateway+"/inference/anthropic", fakeResolver{m: map[string][]net.IP{prefixGateway: ips("10.40.1.5")}}, upstreamAddr(gw.srv), inj)
-	p.allowedModels = modelSet([]string{"corp-model-5"})
-	req := mustLocalReq(t, http.MethodPost, llmAnthropicPrefix+"v1/messages", strings.NewReader(`{"model":"corp-model-5","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}`))
-	req.Header.Set("Authorization", "Bearer SANDBOX")
-	rec := httptest.NewRecorder()
-	p.ServeHTTP(rec, req)
-	got := ""
-	if gw.header != nil {
-		got = gw.header.Get("Authorization")
-	}
-	if rec.Code != http.StatusOK || !gw.reached || gw.path != "/inference/anthropic/v1/messages" || got != "Bearer person-token" {
-		t.Errorf("code %d reached=%v path %q Authorization %q, want 200 at /inference/anthropic/v1/messages with the person's credential", rec.Code, gw.reached, gw.path, got)
+	for harnessPath, wantPath := range map[string]string{
+		"/anthropic": "/inference/anthropic/v1/messages",
+		"/tenant%41": "/inference/tenantA/v1/messages",
+		"/caf\u00e9": "/inference/caf\u00e9/v1/messages",
+	} {
+		t.Run(harnessPath, func(t *testing.T) {
+			gw := captureUpstream(t, true, `{"ok":true}`)
+			inj := prefixRuleInjector()
+			inj.byHost[prefixGateway].rule.Port = 443 // base_url's port
+			p, _ := gatewayProxy(t, "https://"+prefixGateway+"/inference"+harnessPath, fakeResolver{m: map[string][]net.IP{prefixGateway: ips("10.40.1.5")}}, upstreamAddr(gw.srv), inj)
+			p.allowedModels = modelSet([]string{"corp-model-5"})
+			req := mustLocalReq(t, http.MethodPost, llmAnthropicPrefix+"v1/messages", strings.NewReader(`{"model":"corp-model-5","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}`))
+			req.Header.Set("Authorization", "Bearer SANDBOX")
+			rec := httptest.NewRecorder()
+			p.ServeHTTP(rec, req)
+			got := ""
+			if gw.header != nil {
+				got = gw.header.Get("Authorization")
+			}
+			if rec.Code != http.StatusOK || !gw.reached || gw.path != wantPath || got != "Bearer person-token" {
+				t.Errorf("code %d reached=%v path %q Authorization %q, want 200 at %s with the person's credential", rec.Code, gw.reached, gw.path, got, wantPath)
+			}
+		})
 	}
 }
 
