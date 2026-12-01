@@ -594,8 +594,9 @@ func (p *Proxy) serveMITMRequest(w http.ResponseWriter, r *http.Request, host st
 			}
 		}
 		// The run's allowed_models, and its provider's model list, judge a via_org request to a model host
-		// too: the organisation forwards it on, and nothing after this branch would see it.
-		releaseModels, modelRefused := p.modelGatesRefused(w, r, host, port, strings.TrimPrefix(r.URL.Path, "/"))
+		// too: the organisation forwards it on, and nothing after this branch would see it. The organisation
+		// dials the host on 443 alone (viaOrgAuthorityIs), so it is judged as one to that port, as via_org.go's is.
+		releaseModels, modelRefused := p.modelGatesRefused(w, r, host, 443, strings.TrimPrefix(r.URL.Path, "/"))
 		defer releaseModels()
 		if modelRefused {
 			return

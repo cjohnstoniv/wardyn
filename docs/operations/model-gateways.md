@@ -89,9 +89,9 @@ A provider can list the models it serves (`models`, Settings → Model providers
 - Claude Code's tier models (`ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`) are all set to the pick, so its background calls ask for a listed model. The small tier takes `fast_model` instead when it is set.
 - The proxy allows the whole list on the provider's host and port, not only the pick, so an app that calls several listed models keeps working.
 - A run keeps the list it started with, through revive and restart: a later change to the list reaches new runs only.
-- It holds every lane a model call can leave by: the brokered route, the plain lane, a terminated tunnel and a `via_org` route.
+- It holds every lane a model call can leave by: the brokered route, the plain lane, a terminated tunnel and a `via_org` route. The provider's key goes to its host on any port, so those lanes refuse a port of that host the list is not for.
 - The run's governed `allowed_models` list is checked first, so a call passes only a model both lists hold. On `local_model` the list narrows the server's allowlist instead.
-- The proxy reads the model as the `allowed_models` gate does: from the JSON body of the Anthropic Messages and OpenAI chat, completions and responses routes.
+- The proxy reads the model as the `allowed_models` gate does: from the JSON body of the Anthropic Messages and OpenAI chat, completions and responses routes. A path that names a deployment or engine (`deployments/{name}` or `engines/{name}`, in any case) must name a listed model too.
 - It fails closed the same way. These are refused: a body with no readable `model`; an encoded or over-limit body; a batch or upload; any other request on that address that is not a read.
 - A refusal is a `403` or `400` in the route's provider error shape, with a `brokered:provider-models` decision row.
 - A body the proxy has no room to hold at that moment is a `502` with a `brokered:llm` row instead, as under `allowed_models`.

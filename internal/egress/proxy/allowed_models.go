@@ -105,12 +105,12 @@ func (l *modelLimit) refusal() (source, notListed, list string) {
 }
 
 // pathModelSegments are the models a hosted request's path names: the segment after each deployments or
-// engines segment, the older OpenAI and Azure forms a suffix route match lets through ahead of the route.
+// engines segment, in any case, the older OpenAI and Azure forms a suffix route match lets through ahead of the route.
 func pathModelSegments(cleaned string) []string {
 	segs := strings.Split(strings.TrimPrefix(cleaned, "/"), "/")
 	var out []string
 	for i := 0; i+1 < len(segs); i++ {
-		if segs[i] == "deployments" || segs[i] == "engines" {
+		if strings.EqualFold(segs[i], "deployments") || strings.EqualFold(segs[i], "engines") {
 			out = append(out, segs[i+1])
 		}
 	}

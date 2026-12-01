@@ -274,6 +274,10 @@ func TestProviderModels_PathModelHeld(t *testing.T) {
 		{"deployment not listed", llmOpenAIPrefix + "deployments/unlisted-9/chat/completions", http.StatusForbidden},
 		{"engine listed", llmOpenAIPrefix + "engines/big-1/completions", http.StatusOK},
 		{"engine not listed", llmOpenAIPrefix + "engines/unlisted-9/completions", http.StatusForbidden},
+		{"deployment not listed, capitalised", llmOpenAIPrefix + "Deployments/unlisted-9/chat/completions", http.StatusForbidden},
+		{"deployment not listed, upper case", llmOpenAIPrefix + "DEPLOYMENTS/unlisted-9/chat/completions", http.StatusForbidden},
+		{"engine not listed, capitalised", llmOpenAIPrefix + "Engines/unlisted-9/completions", http.StatusForbidden},
+		{"engine not listed, upper case", llmOpenAIPrefix + "ENGINES/unlisted-9/completions", http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, up, buf := providerGateProxy(t, []string{"big-1"}, nil)
@@ -292,6 +296,98 @@ func TestProviderModels_PathModelHeld(t *testing.T) {
 				t.Fatalf("reached = %v decision = %+v, want a %s refusal naming the path's model", up.reached, d, ruleSourceProviderModels)
 			}
 		})
+	}
+}
+
+// The plain lane holds a path's model to the list too, in any case.
+func TestProviderModels_PathModelHeldPlainLane(t *testing.T) {
+	spec := types.RunPolicySpec{AllowedDomains: []string{openaiHost}}
+	for _, tc := range []struct {
+		path   string
+		status int
+	}{
+		{"/v1/deployments/big-1/chat/completions", http.StatusOK},
+		{"/v1/deployments/unlisted-9/chat/completions", http.StatusForbidden},
+		{"/v1/Deployments/unlisted-9/chat/completions", http.StatusForbidden},
+		{"/v1/DEPLOYMENTS/unlisted-9/chat/completions", http.StatusForbidden},
+		{"/v1/Engines/unlisted-9/completions", http.StatusForbidden},
+		{"/v1/ENGINES/unlisted-9/completions", http.StatusForbidden},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			up := captureUpstream(t, false, `{"ok":true}`)
+			p, _ := newTestProxy(t, spec, upstreamAddr(up.srv), nil, nil)
+			p.providerModels = compileProviderModels(map[string][]string{"http://" + openaiHost: {"big-1"}})
+			const body = `{"model":"big-1"}`
+			req := mustProxyReq(t, http.MethodPost, "http://"+openaiHost+tc.path)
+			req.Body = io.NopCloser(strings.NewReader(body))
+			req.ContentLength = int64(len(body))
+			rec := httptest.NewRecorder()
+			p.servePlain(rec, req)
+			if rec.Code != tc.status {
+				t.Fatalf("status = %d, want %d (%q)", rec.Code, tc.status, rec.Body.String())
+			}
+			if tc.status != http.StatusOK && (up.reached || !strings.Contains(rec.Body.String(), `\"unlisted-9\"`)) {
+				t.Fatalf("reached = %v body = %q, want a refusal naming the path's model", up.reached, rec.Body.String())
+			}
+		})
+	}
+}
+
+// The provider's key is injected by host, whatever the port, so a forwarding lane refuses another port of a
+// host whose list is for one port, even for a listed model: that port has no list to hold the call to.
+func TestProviderModels_OtherPortRefused(t *testing.T) {
+	const listed = `{"model":"big-1","messages":[]}`
+	t.Run("plain lane", func(t *testing.T) {
+		for _, body := range []string{listed, `{"model":"other-1","messages":[]}`} {
+			up := captureUpstream(t, false, `{"ok":true}`)
+			p, _ := newTestProxy(t, types.RunPolicySpec{AllowedDomains: []string{anthropicHost}}, upstreamAddr(up.srv), nil, nil)
+			p.providerModels = compileProviderModels(map[string][]string{"https://" + anthropicHost: {"big-1"}})
+			req := mustProxyReq(t, http.MethodPost, "https://"+anthropicHost+":8443/v1/messages")
+			req.Body = io.NopCloser(strings.NewReader(body))
+			req.ContentLength = int64(len(body))
+			rec := httptest.NewRecorder()
+			p.servePlain(rec, req)
+			if rec.Code != http.StatusForbidden || up.reached || !strings.Contains(rec.Body.String(), ruleSourceProviderModels) ||
+				!strings.Contains(rec.Body.String(), "this port of the model provider") {
+				t.Fatalf("%s: status = %d reached = %v body = %q, want the other port refused", body, rec.Code, up.reached, rec.Body.String())
+			}
+		}
+	})
+	t.Run("terminated tunnel", func(t *testing.T) {
+		buf := &bytes.Buffer{}
+		p := newProxy(Options{RunID: uuid.New(), Policy: CompilePolicy(types.RunPolicySpec{}), Resolver: publicResolver{},
+			Sink: &decisionSink{out: buf, ch: make(chan queuedDecision, 64)},
+			Dial: func(context.Context, string, string) (net.Conn, error) {
+				return nil, errors.New("no network in this test")
+			}})
+		withProviderList(p, nil)
+		rec := httptest.NewRecorder()
+		p.serveMITMRequest(rec, httptest.NewRequest(http.MethodPost, "https://"+anthropicHost+":8443/v1/messages", strings.NewReader(listed)), anthropicHost, 8443)
+		if d := lastDecision(t, buf); rec.Code != http.StatusForbidden || d.RuleSource != ruleSourceProviderModels || d.Cause != providerOtherPortRefusal {
+			t.Fatalf("status = %d decision = %+v, want the other port refused under %s", rec.Code, d, ruleSourceProviderModels)
+		}
+	})
+}
+
+// A terminated via_org request is judged as one to port 443, whatever port the tunnel was opened on: the
+// organisation dials 443 alone, so the list keyed by the https address holds it.
+func TestProviderModels_ViaOrgTerminatedJudgedOn443(t *testing.T) {
+	for _, tc := range []struct {
+		body      string
+		forwarded bool
+	}{
+		{`{"model":"big-1","messages":[]}`, true},
+		{`{"model":"other-1","messages":[]}`, false},
+	} {
+		p := newProxy(Options{RunID: uuid.New(), Policy: CompilePolicy(types.RunPolicySpec{}),
+			ViaOrgRoutes: []ViaOrgRoute{{GrantID: uuid.New(), Host: anthropicHost}}})
+		withProviderList(p, nil)
+		rec := httptest.NewRecorder()
+		p.serveMITMRequest(rec, httptest.NewRequest(http.MethodPost, "https://"+anthropicHost+":8443/v1/messages", strings.NewReader(tc.body)), anthropicHost, 8443)
+		handed := rec.Code == http.StatusBadGateway && strings.Contains(rec.Body.String(), "control plane url not configured")
+		if handed != tc.forwarded || (!tc.forwarded && !strings.Contains(rec.Body.String(), `\"other-1\"`)) {
+			t.Fatalf("%s: status = %d body = %q, want forwarded = %v", tc.body, rec.Code, rec.Body.String(), tc.forwarded)
+		}
 	}
 }
 
@@ -317,8 +413,9 @@ func TestProviderModels_SentencesNameTheProviderList(t *testing.T) {
 }
 
 // The shared opaque-tunnel boundary holds a provider's list whatever the host check knows: with only the
-// list set (no model upstream, no model host), a CONNECT to the listed host and port is refused, and the
-// same host on another port is not touched by the list.
+// list set (no model upstream, no model host), a CONNECT to the listed host and port is refused. An opaque
+// tunnel to another port of that host is this boundary's to leave to the policy only because it carries
+// no provider key (that is injected on the forwarding lanes, which refuse that port: TestProviderModels_OtherPortRefused).
 func TestProviderModels_OpaqueTunnelBoundary(t *testing.T) {
 	const gw = "gw.corp.example"
 	newP := func(buf *bytes.Buffer) *Proxy {
@@ -347,6 +444,6 @@ func TestProviderModels_OpaqueTunnelBoundary(t *testing.T) {
 	rec = httptest.NewRecorder()
 	newP(buf).handleConnect(rec, httptest.NewRequest(http.MethodConnect, gw+":8443", nil))
 	if rec.Header().Get(egressHeaderReason) == ruleSourceProviderModels || strings.Contains(buf.String(), ruleSourceProviderModels) {
-		t.Fatalf("another port: status = %d reason = %q, want the list to leave it alone", rec.Code, rec.Header().Get(egressHeaderReason))
+		t.Fatalf("another port: status = %d reason = %q, want the opaque boundary to leave it to the policy", rec.Code, rec.Header().Get(egressHeaderReason))
 	}
 }

@@ -9,12 +9,14 @@ package proxy
 // provider's host and port, and it reads the request the same way and fails closed the same way: a body
 // it cannot read whole, parse, or find a string "model" in is refused, as is a request on that address
 // that is not a read and names no model (a batch, an upload). It runs after the run's allowed_models
-// gate, so a call passes only a model both lists hold. An address the map does not name is not touched.
+// gate, so a call passes only a model both lists hold. Another port of a listed host is refused on the
+// forwarding lanes (modelGatesRefused); a host the map does not name is not touched.
 
 import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
 )
@@ -27,6 +29,8 @@ const ruleSourceProviderModels = "brokered:provider-models"
 const (
 	providerModelNotListed = "model %q is not one of the models this run's model provider lists"
 	providerModelsList     = "this run's model provider's models"
+	// providerOtherPortRefusal is the sentence of a request to a port of the provider's host its list is not for.
+	providerOtherPortRefusal = "this port of the model provider's host has no model list, so the request cannot be checked against " + providerModelsList
 )
 
 // compileProviderModels keys each provider's list by its address's host and port, the pair the brokered
@@ -77,6 +81,17 @@ func (p *Proxy) providerModelLimit(host string, port int) *modelLimit {
 	return p.providerModels[localModelKey(host, port)]
 }
 
+// providerHostListed is whether the provider at host lists its models on any port.
+func (p *Proxy) providerHostListed(host string) bool {
+	prefix := hostKey(host) + "\x00"
+	for key := range p.providerModels {
+		if strings.HasPrefix(key, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // modelGatesRefused runs the run's allowed_models gate and then this one, and returns the release of
 // the body's retained-budget charge the first one took. True means a gate refused (and answered).
 func (p *Proxy) modelGatesRefused(w http.ResponseWriter, r *http.Request, host string, port int, rest string) (func(), bool) {
@@ -86,6 +101,11 @@ func (p *Proxy) modelGatesRefused(w http.ResponseWriter, r *http.Request, host s
 	}
 	l := p.providerModelLimit(host, port)
 	if l == nil {
+		// The provider's key is injected by host, whatever the port, so another port of a host with a list
+		// would get the key with no list held: it is refused. An opaque tunnel there gets no key, and is left alone.
+		if p.providerHostListed(host) {
+			return release, p.refuseModelLimit(w, r, host, port, http.StatusForbidden, ruleSourceProviderModels, reasonEgressDenied, providerOtherPortRefusal)
+		}
 		return release, false
 	}
 	// A body the first gate read is held charged (holdChargedBody), so this one reads nothing again, and
