@@ -117,10 +117,11 @@ on_exit() {
   # not shown stopped is already in unstopped.cids, so run.cid is released. The failure is recorded (RESULT, the bundle, stderr)
   # before any other daemon call, since teardown's calls may stall; a later unconfirmed id is appended to it, never replacing it.
   runner_stop || rm -f "${STATE}/run.cid"
-  if [[ -s "${STATE}/unstopped.cids" ]]; then keep=1; [[ "${rc}" != 0 ]] || rc=1; report_unstopped; fi
-  if [[ "${created}" == 1 ]]; then teardown || { keep=1; [[ "${rc}" != 0 ]] || rc=1; }; fi
+  # A cleanup that did not finish overrides a would-be success (0 PASS, 3 KATA-UNAVAILABLE) with a failure; every other code stays.
+  if [[ -s "${STATE}/unstopped.cids" ]]; then keep=1; [[ "${rc}" != 0 && "${rc}" != 3 ]] || rc=1; report_unstopped; fi
+  if [[ "${created}" == 1 ]]; then teardown || { keep=1; [[ "${rc}" != 0 && "${rc}" != 3 ]] || rc=1; mark_failed "the teardown did not complete"; }; fi
   runner_stop || rm -f "${STATE}/run.cid" # the client of teardown's own kind call, if it did not exit 0
-  if [[ -s "${STATE}/unstopped.cids" ]]; then keep=1; [[ "${rc}" != 0 ]] || rc=1; report_unstopped; fi
+  if [[ -s "${STATE}/unstopped.cids" ]]; then keep=1; [[ "${rc}" != 0 && "${rc}" != 3 ]] || rc=1; report_unstopped; fi
   # Only the three tags this run built, and only those; not while the daemon is known to be stalled.
   if ((${#built_tags[@]})) && [[ "${DAEMON_DOWN}" != 1 && "${TD_STALLED}" != 1 ]]; then timeout --kill-after=2 30 docker rmi "${built_tags[@]}" >/dev/null 2>&1 || true; fi
   [[ "${keep}" == 1 || "${keep_state}" == 1 ]] || rm -rf "${STATE}"
@@ -705,15 +706,22 @@ done < <(tail -n +2 "${BUNDLE}/created.tsv")
 create_obj "namespace wardyn" namespace wardyn
 create_obj "serviceaccount wardynd" serviceaccount wardynd -n wardyn
 create_obj "clusterrolebinding wardyn-conformance-wardynd" clusterrolebinding wardyn-conformance-wardynd --clusterrole=cluster-admin --serviceaccount=wardyn:wardynd
-token="$(K -n wardyn create token wardynd --duration=2h)" || refuse "cannot make the wardynd token"
-base="$(K config view --raw --minify --flatten -o json)" || refuse "cannot read the cluster's connection"
-# The suite runs in the go runner on the kind network, so its kubeconfig's server is the control plane's name there.
-j_suite_kubeconfig "${token}" "https://${NAME}-control-plane:6443" <<<"${base}" >"${SUITE_KC}" && chmod 600 "${SUITE_KC}"
-j_ca <<<"${base}" | base64 -d >"${STATE}/ca.pem"
-server="$(j_server <<<"${base}")"
-who="$(curl -fsS --cacert "${STATE}/ca.pem" -H "Authorization: Bearer ${token}" -H 'Content-Type: application/json' -X POST \
-  "${server}/apis/authentication.k8s.io/v1/selfsubjectreviews" -d '{"apiVersion":"authentication.k8s.io/v1","kind":"SelfSubjectReview"}' | j_username)"
-[[ "${who}" == system:serviceaccount:wardyn:wardynd ]] || refuse "the suite would run as '${who}'"
+# mint_suite_kc: a fresh wardynd token and the suite's kubeconfig made from it, checked to be that account. One pass (the suite,
+# 108m at most, and the move step, 48m) must fit in a token, so each pass makes its own: a slow CC2 pass cannot leave CC3 with
+# a token that expired. 4 hours covers one pass and the Kata case with margin.
+mint_suite_kc() {
+  local token base server who
+  token="$(K -n wardyn create token wardynd --duration=4h)" || refuse "cannot make the wardynd token"
+  base="$(K config view --raw --minify --flatten -o json)" || refuse "cannot read the cluster's connection"
+  # The suite runs in the go runner on the kind network, so its kubeconfig's server is the control plane's name there.
+  j_suite_kubeconfig "${token}" "https://${NAME}-control-plane:6443" <<<"${base}" >"${SUITE_KC}" && chmod 600 "${SUITE_KC}"
+  j_ca <<<"${base}" | base64 -d >"${STATE}/ca.pem"
+  server="$(j_server <<<"${base}")"
+  who="$(curl -fsS --cacert "${STATE}/ca.pem" -H "Authorization: Bearer ${token}" -H 'Content-Type: application/json' -X POST \
+    "${server}/apis/authentication.k8s.io/v1/selfsubjectreviews" -d '{"apiVersion":"authentication.k8s.io/v1","kind":"SelfSubjectReview"}' | j_username)"
+  [[ "${who}" == system:serviceaccount:wardyn:wardynd ]] || refuse "the suite would run as '${who}'"
+}
+mint_suite_kc
 
 # ── 10 (second half). load the images; every node must hold the id docker has ─
 say "loading the images"
@@ -852,6 +860,7 @@ pass_base() { # <CLASS> <runtimeclass>: the env of all three invocations, one wo
 do_pass() { # <CLASS> <runtimeclass>
   local class=$1 rcname=$2 dir="${BUNDLE}/$1" base
   mkdir -p "${dir}/suite" "${dir}/move"
+  mint_suite_kc # this pass's own token, so a long earlier pass cannot have used up its lifetime
   rm -f "${STATE}/guard.ok"; guard || refuse "the context guard failed before ${class}"
   mapfile -t base < <(pass_base "${class}" "${rcname}")
   # The go runner's mounts for a pass beyond the worktree: where test-report.sh writes, and the suite's own kubeconfig (read-only).

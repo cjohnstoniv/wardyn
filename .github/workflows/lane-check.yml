@@ -16,8 +16,9 @@ on:
 permissions:
   contents: read
 
+# The qualification has its own group, so a go and Postgres dispatch and a qualification dispatch on one lane never cancel each other.
 concurrency:
-  group: lane-check-${{ github.ref }}
+  group: lane-check-${{ github.ref }}${{ inputs.sandbox_qual && '-sandbox-qual' || '' }}
   cancel-in-progress: true
 
 env:
@@ -458,7 +459,9 @@ jobs:
   # conformance suite and the three move cases at CC2 and again at CC3, and writes one evidence bundle. It is not part of
   # the lane checks above: only `-f sandbox_qual=true` runs it. Its exit codes: 0 PASS, 3 KATA-UNAVAILABLE (the Kata VM
   # does not boot here; the CC2 pass is kept), anything else is a failure. The run step records the code and the last step
-  # turns it into the job's result, so the evidence uploads whatever happened.
+  # turns it into the job's result (scripts/lib/kind-qual-result.sh: only exit 0 with RESULT PASS and exit 3 with RESULT
+  # KATA-UNAVAILABLE, both read from the evidence bundle, are a success), so the evidence uploads whatever happened. A job
+  # that is cancelled or timed out is not a success: the run step then records no exit code and the last step fails.
   sandbox-qual:
     name: sandbox-qual
     if: startsWith(github.ref, 'refs/heads/lane/') && inputs.sandbox_qual
@@ -467,7 +470,8 @@ jobs:
     runs-on: ubuntu-26.04
     # About 20 minutes of setup (images, kind, the controller, runsc, Kata), then two passes. Each pass is the suite
     # (CONFORMANCE_K8S_TIMEOUT=108m in ci.yml) and the move step (48m), 156 minutes at the worst; two of them and the
-    # setup are 332 minutes, under a hosted job's 360. The bound only bites on a hang.
+    # setup are 332 minutes, under a hosted job's 360. The bound only bites on a hang. The qualification step has its own
+    # bound, 330 minutes, so the evidence upload and the verdict keep 20 minutes of the job's 350.
     timeout-minutes: 350
     steps:
       - name: Free disk for the images and the kind nodes
@@ -527,6 +531,7 @@ jobs:
       # ends the run cleanly with ABORTED-MEMORY and its evidence before the kernel's OOM killer ends the job.
       - name: Run the agent-sandbox qualification
         id: qual
+        timeout-minutes: 330
         env:
           WARDYN_TEST_AGENT_SANDBOX_QUAL: "1"
           QUAL_MIN_AVAILABLE_GB: "11"
@@ -543,18 +548,24 @@ jobs:
         with:
           name: sandbox-qual-evidence
           path: ${{ runner.temp }}/sandbox-qual-evidence
-          if-no-files-found: warn
-      # 0 passes; 3 passes with a notice; anything else, and no recorded code (a cancel or a timeout), fails.
+          if-no-files-found: error
+      # Success is exactly (exit 0, RESULT PASS) or (exit 3, RESULT KATA-UNAVAILABLE), the RESULT read from the evidence
+      # bundle. A missing RESULT, a missing bundle, a RESULT that does not match the code, any other code and no recorded
+      # code (a cancel or a timeout) fail.
       - name: Turn the script's exit code into the job's result
         if: always()
         env:
           QUAL_RC: ${{ steps.qual.outputs.rc }}
           EVIDENCE: ${{ runner.temp }}/sandbox-qual-evidence
         run: |
-          result="$(cat "${EVIDENCE}/RESULT" 2>/dev/null || echo none)"
-          echo "sandbox-qual: exit '${QUAL_RC}', RESULT ${result}" | tee -a "$GITHUB_STEP_SUMMARY"
-          case "${QUAL_RC}" in
-            0) ;;
-            3) echo "::notice title=sandbox-qual::KATA-UNAVAILABLE: CC2 kept" ;;
-            *) echo "::error title=sandbox-qual::the qualification did not pass (exit '${QUAL_RC:-none}', RESULT ${result})"; exit 1 ;;
-          esac
+          . scripts/lib/kind-qual-result.sh
+          verdict=0
+          line="$(qual_verdict "${QUAL_RC}" "${EVIDENCE}")" || verdict=1
+          echo "sandbox-qual: ${line}" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "${verdict}" != 0 ]; then
+            echo "::error title=sandbox-qual::the qualification did not pass: ${line}"
+            exit 1
+          fi
+          if [ "${line}" = KATA-UNAVAILABLE ]; then
+            echo "::notice title=sandbox-qual::KATA-UNAVAILABLE: CC2 kept"
+          fi
