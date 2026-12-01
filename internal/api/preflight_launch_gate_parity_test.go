@@ -162,6 +162,7 @@ var wantRunFoldSteps = []pinnedStep{
 	{"stepWindowsPlacement", foldCreate | foldPreflight | foldPreview},
 	{"stepMainDrive", foldCreate | foldPreflight | foldPreview},
 	{"stepModelProvider", foldCreate | foldPreflight | foldPreview},
+	{"stepModelPick", foldCreate | foldPreflight | foldPreview},
 	{"stepDenyLists", foldCreate | foldPreflight | foldPreview},
 	{"stepAWSCLIProfile", foldCreate | foldPreflight | foldPreview},
 	{"stepAllowedModelsChecked", foldCreate | foldPreflight | foldPreview},

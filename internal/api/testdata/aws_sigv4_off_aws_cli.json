@@ -32,6 +32,7 @@
       ".aws/config": "[sso-session wardyn]\nsso_start_url = https://acme.awsapps.com/start\nsso_region = eu-west-1\nsso_registration_scopes = sso:account:access\n\n[profile wardyn]\nsso_session = wardyn\nsso_account_id = 123456789012\nsso_role_name = ReadOnly\noutput = json\nregion = eu-west-2\n",
       ".aws/sso/cache/ed312478287f89a712b8130e60a9eadc09b4215f.json": "{\"accessToken\":\"wardyn-proxy-injected\",\"expiresAt\":\"\u003ctime\u003e\",\"region\":\"eu-west-1\",\"startUrl\":\"https://acme.awsapps.com/start\"}"
     },
+    "WARDYN_LLM_BASE_URL": "http://wardyn-proxy:3128/wardyn/llm/anthropic",
     "WARDYN_MITM_CA_PEM": "\u003cpem\u003e",
     "WARDYN_PROXY_URL": "http://wardyn-proxy:3128",
     "WARDYN_RUN_ID": "\u003cuuid\u003e",

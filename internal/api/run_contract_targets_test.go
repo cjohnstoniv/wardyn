@@ -5,6 +5,7 @@ package api
 
 import (
 	"fmt"
+	"math"
 	"math/rand"
 	"strings"
 	"testing"
@@ -255,9 +256,21 @@ func TestRunRefShape(t *testing.T) {
 // shared-carrier lists allow, nested targets carried by 32 workspaces each,
 // every set distinct and sharing one carrier, placed deepest first so each
 // encloses all placed before it. The 1 MiB request body bounds the chain near
-// 1,000 targets; at that depth the check must stay well under a second.
+// 1,000 targets.
+//
+// On this chain targetOverlapRefusal interns the carriers and splits each path,
+// which is linear in the input, then walks each path through the tree and, at the
+// target's own node, merges its 32 carriers with those of every target already
+// placed below it (none is disjoint, since all share one carrier): depth² cheap
+// steps. A pairwise scan of the list instead compares every two targets' paths and
+// carrier lists. The bound is relative to that linear part, timed on the same
+// chain just before each check, so a busy runner slows both sides alike: a
+// wall-clock bound alone failed at 5.3 s and 5.7 s on hosted CI for a check that
+// takes under 0.25 s with the race detector. Measured outside CI, the check takes
+// about 3 to 4 times the linear part and a pairwise scan about 75 to 120 times; the
+// bound is 25. The absolute ceiling is only a backstop.
 func TestTargetOverlapSharedChainIsBounded(t *testing.T) {
-	const depth = 1000
+	const depth, maxRatio = 1000, 25.0
 	var targets []runTarget
 	for d := depth; d > 0; d-- {
 		set := make([]string, 0, 32)
@@ -267,18 +280,33 @@ func TestTargetOverlapSharedChainIsBounded(t *testing.T) {
 		set = append(set, "common")
 		targets = append(targets, shared(set[0], set, "acme/web", "/home/agent"+strings.Repeat("/c", d)))
 	}
-	// The best of three runs: one run's wall time also counts the package's parallel tests on a busy runner
-	// (a 5.3 s run on hosted CI where the check alone takes under 0.25 s with the race detector).
-	elapsed := time.Hour
+	linear := func() (n int) {
+		sets := carrierSets(targets)
+		for i, tg := range targets {
+			n += len(strings.Split(strings.TrimPrefix(tg.target, "/"), "/")) + len(sets[i].ids)
+		}
+		return n
+	}
+	// The best of three rounds, each timing the linear part and then the check back to back.
+	ratio, best := math.Inf(1), time.Hour
 	for range 3 {
 		start := time.Now()
+		if linear() == 0 {
+			t.Fatal("the chain is empty")
+		}
+		base := max(time.Since(start), time.Microsecond)
+		start = time.Now()
 		if got := targetOverlapRefusal(targets); got != nil {
 			t.Fatalf("refused: %+v", got.body)
 		}
-		elapsed = min(elapsed, time.Since(start))
+		took := time.Since(start)
+		ratio, best = min(ratio, float64(took)/float64(base)), min(best, took)
 	}
-	t.Logf("a chain of %d shared targets took %v at best", depth, elapsed)
-	if elapsed > raceSlowdown*time.Second {
-		t.Fatalf("a chain of %d shared targets took %v", depth, elapsed)
+	t.Logf("a chain of %d shared targets took %v at best, %.1f times its linear part", depth, best, ratio)
+	if ratio > maxRatio {
+		t.Errorf("a chain of %d shared targets took %.1f times its linear part, want at most %.0f", depth, ratio, maxRatio)
+	}
+	if best > 30*raceSlowdown*time.Second {
+		t.Errorf("a chain of %d shared targets took %v", depth, best)
 	}
 }

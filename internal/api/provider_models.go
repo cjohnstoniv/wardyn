@@ -31,8 +31,8 @@ import (
 // modelPickMsg is the refusal of a pick its provider does not list; %[1]s is the model, %[2]s the provider.
 const modelPickMsg = "Model %[1]q is not one of the models %[2]s lists. Pick one of its models, or leave the model unset for the default."
 
-// modelPickNoListMsg is the refusal of a pick on a provider with no list; %s is the provider.
-const modelPickNoListMsg = "Model provider %s lists no models to pick from, so this run can't name a model. Leave the model unset."
+// modelPickNoListMsg is the refusal of a pick on a provider with no list; %[1]s is the model, %[2]s the provider.
+const modelPickNoListMsg = "Model %[1]q can't be used: model provider %[2]s lists no models to pick from, so this run can't name a model. Leave the model unset."
 
 // modelPickNoProviderMsg is the refusal of a pick on a run no provider serves.
 const modelPickNoProviderMsg = "This run names a model but uses no model provider, so there is no list to pick it from. Leave the model unset."
@@ -65,7 +65,7 @@ func modelPickRefusal(pick string, p types.ModelProvider, chosen bool) string {
 	case !chosen:
 		return modelPickNoProviderMsg
 	case len(p.Models) == 0:
-		return fmt.Sprintf(modelPickNoListMsg, cmp.Or(p.Name, p.ID))
+		return fmt.Sprintf(modelPickNoListMsg, shownModelPick(pick), cmp.Or(p.Name, p.ID))
 	case !p.ListsModel(pick):
 		return fmt.Sprintf(modelPickMsg, shownModelPick(pick), cmp.Or(p.Name, p.ID))
 	}
@@ -85,8 +85,13 @@ func shownModelPick(m string) string {
 // preview leaves an unpinned provider choice open, and so says nothing about a pick it cannot judge.
 func (s *Server) stepModelPick(f *runFold, _ *foldRecorder) bool {
 	pick := strings.TrimSpace(f.req.Model)
-	if pick == "" || (f.mode == foldPreview && !f.mpChoice.chosen) {
+	if pick == "" {
 		return true
+	}
+	if f.mode == foldPreview {
+		if !f.mpChoice.chosen {
+			return true
+		}
 	}
 	if msg := modelPickRefusal(pick, f.mpChoice.provider, f.mpChoice.chosen); msg != "" {
 		writeErrorReason(f.w, http.StatusUnprocessableEntity, reasonModelNotListed, msg)

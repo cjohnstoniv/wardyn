@@ -307,11 +307,11 @@ func TestEndpointOIDCNoIDToken_ACallbackWithNoIDTokenStoresTheTokensUnderThePers
 		t.Errorf("stored scopes %v, want %v (the set asked for, no openid)", blob.Scopes, want)
 	}
 
-	// The default mode, same authority behaviour: no id_token is a refusal and nothing is stored.
+	// The default mode, same authority behaviour: no id_token is the id_token_missing refusal and nothing is stored.
 	g := newOIDCFlow(t, types.OIDCBindingNone)
 	g.tokenEdit.Store(&drop)
-	if _, w := g.capture(t, oidcPersonSub); w.Header().Get("Location") != g.errorRedirect(reasonADOCallbackIdentityBinding) {
-		t.Errorf("default mode, no id_token: Location %q, want the identity-binding refusal", w.Header().Get("Location"))
+	if _, w := g.capture(t, oidcPersonSub); w.Header().Get("Location") != g.errorRedirect(reasonEndpointOIDCIDTokenMissing) {
+		t.Errorf("default mode, no id_token: Location %q, want the id_token_missing refusal", w.Header().Get("Location"))
 	}
 	if _, found := g.stored(t, oidcPersonSub); found {
 		t.Error("default mode stored a sign-in with no identity token")

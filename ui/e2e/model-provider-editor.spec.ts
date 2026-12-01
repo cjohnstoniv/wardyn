@@ -23,7 +23,7 @@ async function addEndpoint(page: import("@playwright/test").Page, baseURL: strin
   await dialog.getByRole("button", { name: "Your own endpoint" }).click();
   await dialog.getByLabel("Name").fill("Corp gateway");
   await dialog.getByLabel("Base URL").fill(baseURL);
-  const paths = dialog.getByLabel("Path");
+  const paths = dialog.getByLabel("Path", { exact: true });
   await paths.nth(0).fill("/anthropic");
   await paths.nth(1).fill("/v1");
   await dialog.getByRole("button", { name: PROVIDER_EDITOR.SAVE, exact: true }).click();
@@ -111,8 +111,8 @@ test.describe("Settings — the provider editor", () => {
     await dialog.getByRole("button", { name: "Your own endpoint" }).click();
     await dialog.getByLabel("Name").fill("Corp gateway");
     await dialog.getByLabel("Base URL").fill("https://gateway.corp.example");
-    await dialog.getByLabel("Path").nth(0).fill("/anthropic");
-    await dialog.getByLabel("Path").nth(1).fill("/v1");
+    await dialog.getByLabel("Path", { exact: true }).nth(0).fill("/anthropic");
+    await dialog.getByLabel("Path", { exact: true }).nth(1).fill("/v1");
     await dialog.getByRole("radio", { name: new RegExp(`^${O.SIGN_IN}`) }).click();
     await dialog.getByLabel(new RegExp(`^${O.ISSUER}`)).fill("https://sso.corp.example");
     await dialog.getByLabel(new RegExp(`^${O.CLIENT_ID}`)).fill("wardyn-llm");
