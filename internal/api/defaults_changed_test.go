@@ -108,6 +108,18 @@ func TestDefaultChanges_PredicatesReadTheEstate(t *testing.T) {
 			t.Errorf("%s: entry incomplete or before the registry's window: %+v", d.Name, d)
 		}
 	}
+	// Each switch alone is not enough: the code is asked only where CLI sign-in is available, and the
+	// git PAT refusal only where the broker is off.
+	for name, e := range map[string]upgradeEstate{
+		"cli_sign_in_require_code":   {CLISignInRequireCode: true},
+		"git_pat_broker_off_refused": {RefuseGitPATBrokerOff: true},
+	} {
+		for _, d := range defaultChanges {
+			if d.Name == name && d.Applies(e) {
+				t.Errorf("%s: applies without its prerequisite: %+v", name, e)
+			}
+		}
+	}
 }
 
 func TestDefaultChanges_ReleaseWindow(t *testing.T) {
