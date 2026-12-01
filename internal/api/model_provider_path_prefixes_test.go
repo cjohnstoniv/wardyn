@@ -216,8 +216,8 @@ func TestPathPrefixes_KeyGrantScopeIsBoundAcrossAKeySave(t *testing.T) {
 			p.Harnesses[0].Model = "gpt-5.1-codex"
 			return p
 		}(), http.StatusOK, []string{"/inference", "/deployments"}},
-		// An extra header edit purges the stored keys (providerAddressChanged); once a key is saved again it
-		// resolves, as on a row without prefixes, since the rule's host, port and paths are the same.
+		// A gateway may route on an extra header, and the run's proxy keeps sending the old one: the old grant
+		// stays refused after the edit and a key saved again, and only a new dispatch's grant resolves.
 		{"an extra header edited", func() types.ModelProvider {
 			p := row("/deployments")
 			p.ExtraHeaders = []types.ProviderHeader{{Name: "X-Team", Value: "platform"}}
@@ -226,7 +226,7 @@ func TestPathPrefixes_KeyGrantScopeIsBoundAcrossAKeySave(t *testing.T) {
 			p := row("/deployments")
 			p.ExtraHeaders = []types.ProviderHeader{{Name: "X-Team", Value: "research"}}
 			return p
-		}(), http.StatusOK, []string{"/inference", "/deployments"}},
+		}(), http.StatusForbidden, []string{"/inference", "/deployments"}},
 		{"a grant from before prefixes, with prefixes now set", row(), row("/deployments"), http.StatusForbidden, nil},
 		{"no prefixes then or now", row(), row(), http.StatusOK, nil},
 	} {
@@ -265,6 +265,19 @@ func TestPathPrefixes_KeyGrantScopeIsBoundAcrossAKeySave(t *testing.T) {
 			if tc.want != http.StatusOK {
 				if !strings.Contains(rr.Body.String(), "provider_changed") || strings.Contains(rr.Body.String(), newKey) {
 					t.Errorf("body %s, want provider_changed and no key", rr.Body.String())
+				}
+				// A run dispatched after the edit is authored for the row as it now stands, and resolves.
+				_, _, fresh, ok := mpDispatch(t, h, st, &policy, nil)
+				if !ok || len(fresh) != 1 {
+					t.Fatalf("redispatch ok=%v grants=%d, want one authored grant", ok, len(fresh))
+				}
+				freshRule, err := injectionRuleFromScope(fresh[0].Spec.Scope)
+				if err != nil {
+					t.Fatal(err)
+				}
+				h.broker.minted = broker.Minted{Kind: types.GrantAPIKey, JTI: "j2", Injection: &freshRule}
+				if rr := do(t, h.srv, http.MethodGet, "/api/v1/internal/injection/"+fresh[0].ID.String(), h.mintRunToken(t, st.run.ID), ""); rr.Code != http.StatusOK {
+					t.Errorf("a grant dispatched after the edit = %d %s, want 200", rr.Code, rr.Body.String())
 				}
 				return
 			}

@@ -83,9 +83,10 @@ func providerOriginPort(p types.ModelProvider) int {
 // the scope dispatch wrote into the run's injection rule for the whole run, while a person's key can be saved
 // again after an edit purged it, so a resolve must not hand a new key to an old scope. A grant authored with
 // path_prefixes carries the row's providerKeyScopeDigest from dispatch (providerKeyGrantScope), and holds only
-// while the live row's is the same: a prefix removed or added, or base_url's scheme, host, port or path moved,
-// refuses it. Nothing else the rule does not carry moves it, so a harness added or a model changed leaves a
-// running run's credential as it is; which edits purge the stored keys is providerAddressChanged's, unchanged.
+// while the live row's is the same: a prefix removed or added, base_url's scheme, host, port or path moved, or
+// an extra header edited (a gateway may route on one, and the run's proxy keeps the headers dispatch sent),
+// refuses it. Nothing else moves it, so a harness added or a model changed leaves a running run's credential
+// as it is; which edits purge the stored keys is providerAddressChanged's, unchanged.
 // A grant authored without one (every grant before path_prefixes, and every row without them) holds only
 // while the live row still lists none, which is the behaviour it always had.
 func providerKeyScopeHolds(rec providerGrantSnapshot, p types.ModelProvider) bool {
@@ -95,14 +96,15 @@ func providerKeyScopeHolds(rec providerGrantSnapshot, p types.ModelProvider) boo
 	return rec.ScopeDigest == providerKeyScopeDigest(p)
 }
 
-// providerKeyScopeDigest digests the scope a key grant with path_prefixes is written for: base_url (its
-// scheme, host, port and path) and the prefixes, sorted, the rule's host, port and path_prefixes. "" for a
-// row with none.
+// providerKeyScopeDigest digests where a key grant with path_prefixes sends the credential: base_url (its
+// scheme, host, port and path), the prefixes, sorted, and the extra headers in providerAddressChanged's form
+// (extraHeadersAddress), which the run's proxy sends beside it and a gateway may route on. "" for a row with
+// no prefix.
 func providerKeyScopeDigest(p types.ModelProvider) string {
 	if len(p.PathPrefixes) == 0 {
 		return ""
 	}
-	sum := sha256.Sum256(mustJSON([]string{p.BaseURL, pathPrefixesAddress(p)}))
+	sum := sha256.Sum256(mustJSON([]string{p.BaseURL, pathPrefixesAddress(p), extraHeadersAddress(p)}))
 	return hex.EncodeToString(sum[:])
 }
 

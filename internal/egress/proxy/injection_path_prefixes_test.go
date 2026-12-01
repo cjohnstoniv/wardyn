@@ -311,6 +311,9 @@ func TestBrokeredRoute_PathPrefixes(t *testing.T) {
 		{"double-escaped dots", true, "https://" + prefixGateway + "/inference", 443, "v1/%252e%252e/admin", false},
 		{"a double-escaped backslash", true, "https://" + prefixGateway + "/inference", 443, "v1/a%255Cb", false},
 		{"an escaped percent", true, "https://" + prefixGateway + "/inference", 443, "v1/a%2525b", false},
+		// Decoded once, this is "a%41b", which the route re-escapes before judging: judged decoded instead, it
+		// would read as "aAb" and carry the credential to a gateway that sees "%41".
+		{"an escaped percent before hex digits", true, "https://" + prefixGateway + "/inference", 443, "v1/a%2541b", false},
 		{"a parameter", true, "https://" + prefixGateway + "/inference", 443, "v1/messages;x=1", false},
 		{"an escaped semicolon", true, "https://" + prefixGateway + "/inference", 443, "v1/a%3Bb", false},
 		{"a cleartext upstream", false, "https://" + prefixGateway + "/inference", 443, "v1/messages", false},
