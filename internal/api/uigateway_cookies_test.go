@@ -159,11 +159,11 @@ func TestUIGateway_RelaySendsTheAppItsPrefix(t *testing.T) {
 	}
 }
 
-// TestUIGateway_RelayDropsUnderscoreSpellings: X_Forwarded_Prefix and X_Wardyn_Caller, the names an app server
-// that reads '_' as '-' takes for the gateway's own, never reach the app, in path mode, host mode and plain; the
-// app gets exactly the gateway's prefix. REVERT PROOF: with uiHeaderName replaced by http.CanonicalHeaderKey,
-// both underscore headers reach the app.
-func TestUIGateway_RelayDropsUnderscoreSpellings(t *testing.T) {
+// TestUIGateway_RelayDropsPunctuationSpellings: X_Forwarded_Prefix, X.Wardyn.Caller and the like, the names an app
+// server that folds punctuation takes for the gateway's own, never reach the app, in path mode, host mode and plain;
+// the app gets exactly the gateway's prefix. REVERT PROOF: with the fold replaced by http.CanonicalHeaderKey,
+// those headers reach the app.
+func TestUIGateway_RelayDropsPunctuationSpellings(t *testing.T) {
 	modes := append([]uiGatewayMode{{name: "plain"}}, uiGatewayModes...)
 	for _, mode := range modes {
 		t.Run(mode.name, func(t *testing.T) {
@@ -173,8 +173,12 @@ func TestUIGateway_RelayDropsUnderscoreSpellings(t *testing.T) {
 				_, _ = io.WriteString(w, "ok")
 			}))
 			h.relayInWith(mode, "", func(r *http.Request) {
-				r.Header["X_Forwarded_Prefix"] = []string{"/evil3"}
-				r.Header["X_Wardyn_Caller"] = []string{"spoof"}
+				for _, k := range []string{"X_Forwarded_Prefix", "X.Forwarded.Prefix", "X~Forwarded~Prefix", "X+Forwarded+Prefix"} {
+					r.Header[k] = []string{"/evil3"}
+				}
+				for _, k := range []string{"X_Wardyn_Caller", "X.Wardyn.Caller", "X~Wardyn~Caller", "X+Wardyn+Caller"} {
+					r.Header[k] = []string{"spoof"}
+				}
 			})
 			got := <-seen
 			want := mode.basePath + uiRelayPrefix(h.run.ID, "code")

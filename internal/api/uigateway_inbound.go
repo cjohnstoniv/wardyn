@@ -39,6 +39,7 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/audit"
 	"github.com/cjohnstoniv/wardyn/internal/authz"
 	"github.com/cjohnstoniv/wardyn/internal/db"
+	"github.com/cjohnstoniv/wardyn/internal/headerfold"
 	"github.com/cjohnstoniv/wardyn/internal/placement"
 	"github.com/cjohnstoniv/wardyn/internal/runner"
 	"github.com/cjohnstoniv/wardyn/internal/store"
@@ -825,12 +826,15 @@ func (s *Server) uiAuditCtx(ctx context.Context, sess uiSession) context.Context
 	return ctx
 }
 
-// uiCallerHeaders is uiRewrite's X-Wardyn-* work: no client-sent X-Wardyn-* header (or X_Wardyn_* spelling) reaches any app, so on
-// an inbound app the ones the relay sets are the only ones there are. X-Wardyn-Caller is the caller's
-// principal, X-Wardyn-Caller-Email their email when the credential carries one.
+// uiWardynFold is the X-Wardyn- name prefix as uiCallerHeaders compares it.
+var uiWardynFold = headerfold.Fold("X-Wardyn-")
+
+// uiCallerHeaders is uiRewrite's X-Wardyn-* work: no client-sent X-Wardyn-* header, in any punctuation or
+// case, reaches any app, so on an inbound app the ones the relay sets are the only ones there are.
+// X-Wardyn-Caller is the caller's principal, X-Wardyn-Caller-Email their email when the credential carries one.
 func uiCallerHeaders(h http.Header, sess uiSession) {
 	for k := range h {
-		if strings.HasPrefix(uiHeaderName(k), "X-Wardyn-") {
+		if strings.HasPrefix(headerfold.Fold(k), uiWardynFold) {
 			delete(h, k)
 		}
 	}

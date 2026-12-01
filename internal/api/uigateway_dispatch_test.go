@@ -91,9 +91,9 @@ func (r *closeHeldRunner) ExecStream(ctx context.Context, ref string, spec runne
 }
 
 // An issuer portal's request goes out on the single-use proxy, which shares the relay's rewrite: the app gets the
-// gateway's X-Forwarded-Prefix and none of a client's underscore spellings. REVERT PROOF: with uiHeaderName
-// replaced by http.CanonicalHeaderKey, X_Forwarded_Prefix and X_Wardyn_Caller reach the app.
-func TestUIRelayIssuerPortal_DropsUnderscoreSpellings(t *testing.T) {
+// gateway's X-Forwarded-Prefix and none of a client's punctuation spellings. REVERT PROOF: with the fold
+// replaced by http.CanonicalHeaderKey, X_Forwarded_Prefix, X.Wardyn.Caller and the like reach the app.
+func TestUIRelayIssuerPortal_DropsPunctuationSpellings(t *testing.T) {
 	seen := make(chan http.Header, 2)
 	rig := newIssuerUIRig(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen <- r.Header.Clone()
@@ -112,8 +112,12 @@ func TestUIRelayIssuerPortal_DropsUnderscoreSpellings(t *testing.T) {
 		}})
 		req := httptest.NewRequest(http.MethodGet, uiRelayPrefix(rig.run.ID, "code")+"/", nil).WithContext(ctx)
 		req.AddCookie(c)
-		req.Header["X_Forwarded_Prefix"] = []string{"/evil3"}
-		req.Header["X_Wardyn_Caller"] = []string{"spoof"}
+		for _, k := range []string{"X_Forwarded_Prefix", "X.Forwarded.Prefix", "X~Forwarded~Prefix", "X+Forwarded+Prefix"} {
+			req.Header[k] = []string{"/evil3"}
+		}
+		for _, k := range []string{"X_Wardyn_Caller", "X.Wardyn.Caller", "X~Wardyn~Caller", "X+Wardyn+Caller"} {
+			req.Header[k] = []string{"spoof"}
+		}
 		rec := httptest.NewRecorder()
 		rig.gateway.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {

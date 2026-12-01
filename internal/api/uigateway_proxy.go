@@ -85,7 +85,7 @@ func (s *Server) uiRewrite(pr *httputil.ProxyRequest) {
 	pr.Out.Header.Set("X-Forwarded-Prefix", s.uiBasePath()+prefix)
 	uiCallerHeaders(pr.Out.Header, sess)
 	if sess.desktopApp() {
-		pr.Out.Header.Del("Sec-WebSocket-Extensions") // compression would hide the RFB stream (uiFilterUpgrade)
+		uiDeleteNamed(pr.Out.Header, "Sec-WebSocket-Extensions") // compression would hide the RFB stream (uiFilterUpgrade)
 		pr.Out = desktopConnTrace(pr.Out)
 	}
 }

@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/cjohnstoniv/wardyn/internal/headerfold"
 )
 
 // The browser's address and the sign-in a front proxy vouched for stay with the operator: no
@@ -66,41 +68,63 @@ func TestUIGateway_InboundCallGetsThePrefix(t *testing.T) {
 	}
 }
 
-// A name written with underscores for hyphens is the same header to an app server that reads '_' as '-', so
-// the strips match it too: every spelling below is gone after the inbound strip and the caller strip, while an
-// app's own X_App_Header and X-App-Header stay. REVERT PROOF: with uiHeaderName replaced by
-// http.CanonicalHeaderKey, each underscore spelling here survives.
-func TestUIStripInbound_UnderscoreSpellings(t *testing.T) {
-	spoofed := []string{"X_Forwarded_Prefix", "x_forwarded_for", "X_Real_Ip", "X_Auth_Request_User", "X_Wardyn_Caller",
-		"x_wardyn_caller_email", "Proxy_Authorization", "X-Forwarded_For", "X-Wardyn_Caller", "Authorization", "authorization"}
+// A name written with other punctuation for its hyphens is the same header to an app server that folds it, so the
+// strips compare names ignoring punctuation and case: every spelling below is gone after the inbound strip and
+// the caller strip, while an app's own X.App.Header, X_App_Header and X-App-Header stay. REVERT PROOF: with the
+// fold replaced by http.CanonicalHeaderKey, each spelling here but Authorization survives.
+func TestUIStripInbound_PunctuationSpellings(t *testing.T) {
+	spoofed := []string{"X_Forwarded_Prefix", "X.Forwarded.Prefix", "X~Forwarded~Prefix", "X+Forwarded+Prefix", "x_forwarded_for",
+		"X_Real_Ip", "X.Real.Ip", "X_Auth_Request_User", "X_Wardyn_Caller", "X.Wardyn.Caller", "X~Wardyn~Caller", "X+Wardyn+Caller",
+		"x_wardyn_caller_email", "Proxy_Authorization", "Proxy.Authorization", "X-Forwarded_For", "X-Wardyn.Caller", "Authorization", "authorization"}
+	kept := []string{"X.App.Header", "X_App_Header", "X-App-Header"}
 	out := &http.Request{URL: &url.URL{Path: "/"}, Header: http.Header{}}
 	for _, k := range spoofed {
 		out.Header[k] = []string{"203.0.113.42 spoof"}
 	}
-	out.Header["X_App_Header"] = []string{"kept"}
-	out.Header["X-App-Header"] = []string{"kept"}
+	for _, k := range kept {
+		out.Header[k] = []string{"kept"}
+	}
 	uiStripInbound(out, UICookiePolicy{})
 	uiCallerHeaders(out.Header, uiSession{})
 	for k, vs := range out.Header {
-		if k != "X_App_Header" && k != "X-App-Header" {
+		if !slices.Contains(kept, k) {
 			t.Errorf("%q survived the strips: %q", k, vs)
 		}
 	}
-	for _, k := range []string{"X_App_Header", "X-App-Header"} {
+	for _, k := range kept {
 		if !slices.Equal(out.Header[k], []string{"kept"}) {
 			t.Errorf("an app's own %q was lost: %v", k, out.Header)
 		}
 	}
 }
 
-// An inbound token's call with underscore spellings of the caller and prefix headers: the app sees the relay's
-// X-Wardyn-Caller and X-Forwarded-Prefix only, and no value the client chose. REVERT PROOF: with uiHeaderName
-// replaced by http.CanonicalHeaderKey, X_Wardyn_Caller and X_Forwarded_Prefix reach the app.
-func TestUIGateway_InboundCallDropsUnderscoreSpellings(t *testing.T) {
+// The desktop's extension strip folds the name too: no spelling of Sec-WebSocket-Extensions reaches the desktop, and
+// a neighbouring header stays. REVERT PROOF: with h.Del("Sec-WebSocket-Extensions") in its place, the three
+// other spellings survive.
+func TestUIDeleteNamed_ExtensionSpellings(t *testing.T) {
+	h := http.Header{}
+	for _, k := range []string{"Sec-WebSocket-Extensions", "Sec_WebSocket_Extensions", "Sec.WebSocket.Extensions", "sec~websocket~extensions"} {
+		h[k] = []string{"permessage-deflate"}
+	}
+	h["Sec-WebSocket-Protocol"] = []string{"binary"}
+	uiDeleteNamed(h, "Sec-WebSocket-Extensions")
+	if len(h) != 1 || !slices.Equal(h["Sec-WebSocket-Protocol"], []string{"binary"}) {
+		t.Errorf("headers after the strip = %v, want only Sec-WebSocket-Protocol", h)
+	}
+}
+
+// An inbound token's call with other spellings of the caller and prefix headers: the app sees the relay's
+// X-Wardyn-Caller and X-Forwarded-Prefix only, and no value the client chose. REVERT PROOF: with the fold
+// replaced by http.CanonicalHeaderKey, each spelling of X-Wardyn-Caller and X-Forwarded-Prefix reaches the app.
+func TestUIGateway_InboundCallDropsPunctuationSpellings(t *testing.T) {
 	h, seen := inboundHarness(t, "user:bob")
 	rec := h.call("wdn_bob", func(r *http.Request) {
-		r.Header["X_Wardyn_Caller"] = []string{"admin"}
-		r.Header["X_Forwarded_Prefix"] = []string{"/spoof2"}
+		for _, k := range []string{"X_Wardyn_Caller", "X.Wardyn.Caller", "X~Wardyn~Caller", "X+Wardyn+Caller", "X-Wardyn.Caller"} {
+			r.Header[k] = []string{"admin"}
+		}
+		for _, k := range []string{"X_Forwarded_Prefix", "X.Forwarded.Prefix", "X~Forwarded~Prefix", "X+Forwarded+Prefix"} {
+			r.Header[k] = []string{"/spoof2"}
+		}
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("call = %d %s, want 200", rec.Code, rec.Body.String())
@@ -114,8 +138,8 @@ func TestUIGateway_InboundCallDropsUnderscoreSpellings(t *testing.T) {
 		t.Errorf("X-Forwarded-Prefix = %q, want exactly %q", v, want)
 	}
 	for k, vs := range got {
-		if uiHeaderName(k) == "X-Wardyn-Caller" && k != "X-Wardyn-Caller" {
-			t.Errorf("a second caller header reached the app: %q = %q", k, vs)
+		if f := headerfold.Fold(k); (f == "xwardyncaller" && k != "X-Wardyn-Caller") || (f == "xforwardedprefix" && k != "X-Forwarded-Prefix") {
+			t.Errorf("a second %s header reached the app: %q = %q", f, k, vs)
 		}
 		for _, v := range vs {
 			if strings.Contains(v, "admin") || strings.Contains(v, "spoof2") {

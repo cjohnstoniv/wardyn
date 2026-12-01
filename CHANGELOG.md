@@ -25,7 +25,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ### Fixed
 
-- UI apps: the relay now also removes an inbound header written with underscores for hyphens (`X_Forwarded_For`, `X_Wardyn_Caller`), the same as its hyphen spelling.
+- UI apps: the relay now compares inbound header names ignoring punctuation and case, so `X_Forwarded_For`, `X.Wardyn.Caller` and the like are removed the same as their hyphen spelling.
 
 ### Before you upgrade
 
