@@ -86,5 +86,5 @@ export interface AvailabilityView {
   covered_by?: { prefix: string; who: { subject_type: CapabilitySubjectType; subject: string } }[];
   // The `user` rows in allowed_by that no known person can match, or that match more than one (an OIDC
   // deployment only).
-  warnings?: { grant_id: string; subject: string; kind: "unknown_person" | "unverified_email" | "several_people" }[];
+  warnings?: { grant_id: string; subject: string; kind: "unknown_person" | "unverified_email" | "email_unconfirmed" | "several_people" }[];
 }

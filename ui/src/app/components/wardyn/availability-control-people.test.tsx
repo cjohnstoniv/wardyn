@@ -172,6 +172,7 @@ describe("the server's warnings", () => {
   it.each([
     ["unverified_email", "dana@example.com"],
     ["several_people", "team@example.com"],
+    ["email_unconfirmed", "kim@example.com"],
   ] as const)("a %s entry reads as its sentence", async (kind, subject) => {
     getAvailabilityMock.mockResolvedValue(listed([grant("g1", subject)], [{ grant_id: "g1", subject, kind }]));
     render(<AvailabilityControl kind={KIND} value={ID} />);

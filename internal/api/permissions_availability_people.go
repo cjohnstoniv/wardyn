@@ -31,6 +31,10 @@ const (
 	// case, an email (that sign-in vouches for) more than one person has, or one person's principal that is
 	// another's email. It grants all of them.
 	availabilityWarnSeveral = "several_people"
+	// availabilityWarnEmailUnconfirmed: the subject is only an email the directory holds for someone (an address
+	// SCIM recorded, a pre-created person's who has never signed in) and no sign-in of theirs has recorded it, so
+	// no session may carry it yet. Advice, like the others: it may match once they sign in with it.
+	availabilityWarnEmailUnconfirmed = "email_unconfirmed"
 )
 
 // availabilityWarning is one flagged AllowedBy row, named by its id and subject.
@@ -74,9 +78,11 @@ func userRowToCheck(g types.CapabilityGrant, sub string) bool {
 
 // userGrantWarnings compares each user row's subject as capabilitySubjects does, through
 // types.CanonicalUserSubject. The people a row grants are the distinct principals it names: by sign-in id always,
-// and by email only when emailMatches (sign-in vouches for email, or the operator lets unverified email grant).
-// One person is fine, however many ways they match; more than one is several_people, even when one of them
-// matched by sign-in id. None is unverified_email when an email untrusted for access matched, else unknown_person.
+// and by email only when a sign-in recorded the email (Confirmed) and emailMatches (sign-in
+// vouches for email, or the operator lets unverified email grant). One person is fine, however many ways they
+// match; more than one is several_people, even when one of them matched by sign-in id. None is unverified_email
+// when any email matched but email is untrusted for access (it would grant nothing even if confirmed), then
+// email_unconfirmed when only a directory email matched, else unknown_person.
 func userGrantWarnings(allowed []types.CapabilityGrant, matches []store.SubjectMatch, emailMatches bool) []availabilityWarning {
 	var out []availabilityWarning
 	for _, g := range allowed {
@@ -85,12 +91,12 @@ func userGrantWarnings(allowed []types.CapabilityGrant, matches []store.SubjectM
 			continue
 		}
 		var granted []string
-		untrustedEmail := false
+		anyEmail := false
 		for _, m := range matches {
 			byPrincipal := m.Email == "" && types.CanonicalUserSubject(m.Principal) == sub
 			byEmail := m.Email != "" && types.CanonicalUserSubject(m.Email) == sub
-			untrustedEmail = untrustedEmail || (byEmail && !emailMatches)
-			if (byPrincipal || (byEmail && emailMatches)) && !slices.Contains(granted, m.Principal) {
+			anyEmail = anyEmail || byEmail
+			if (byPrincipal || (byEmail && m.Confirmed && emailMatches)) && !slices.Contains(granted, m.Principal) {
 				granted = append(granted, m.Principal)
 			}
 		}
@@ -99,8 +105,10 @@ func userGrantWarnings(allowed []types.CapabilityGrant, matches []store.SubjectM
 		case len(granted) > 1:
 			kind = availabilityWarnSeveral
 		case len(granted) == 1:
-		case untrustedEmail:
+		case anyEmail && !emailMatches:
 			kind = availabilityWarnUnverifiedEmail
+		case anyEmail:
+			kind = availabilityWarnEmailUnconfirmed
 		default:
 			kind = availabilityWarnUnknown
 		}

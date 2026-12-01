@@ -50,17 +50,21 @@ func (s *availabilityPeopleStore) PeopleNamedBy(_ context.Context, subjects []st
 
 var _ store.PeopleSubjectStore = (*availabilityPeopleStore)(nil)
 
-// The identities, as PeopleNamedBy answers them: a sign-in-only person (no people row), a pre-created one, a pair
-// whose principals differ only in case, an email two people signed in with, and a person whose sign-in id is an
-// email address another person signed in with.
+// The identities, as PeopleNamedBy answers them: a sign-in-only person (no people row), a pair whose principals
+// differ only in case, an email two people signed in with, a person whose sign-in id is an email address another
+// person signed in with, an address only the directory holds (SCIM wrote it, or a pre-created person's), and an
+// address one person signed in with that the directory also holds for another.
 var availabilityPeople = []store.SubjectMatch{
-	{Principal: "00u1a2b3c4"}, {Principal: "00u1a2b3c4", Email: "dana@example.com"},
-	{Principal: "00u9z8y7x6"}, {Principal: "00u9z8y7x6", Email: "lee@example.com"},
+	{Principal: "00u1a2b3c4"}, {Principal: "00u1a2b3c4", Email: "dana@example.com", Confirmed: true},
+	{Principal: "00u9z8y7x6"}, {Principal: "00u9z8y7x6", Email: "lee@example.com", Confirmed: true},
 	{Principal: "00uCase"}, {Principal: "00ucase"},
-	{Principal: "00u5shared"}, {Principal: "00u5shared", Email: "team@example.com"},
-	{Principal: "00u6shared"}, {Principal: "00u6shared", Email: "team@example.com"},
+	{Principal: "00u5shared"}, {Principal: "00u5shared", Email: "team@example.com", Confirmed: true},
+	{Principal: "00u6shared"}, {Principal: "00u6shared", Email: "team@example.com", Confirmed: true},
 	{Principal: "pat@example.com"},
-	{Principal: "00u7pat"}, {Principal: "00u7pat", Email: "pat@example.com"},
+	{Principal: "00u7pat"}, {Principal: "00u7pat", Email: "pat@example.com", Confirmed: true},
+	{Principal: "00u8kim"}, {Principal: "00u8kim", Email: "kim@example.com"},
+	{Principal: "00u9ray"}, {Principal: "00u9ray", Email: "ray@example.com", Confirmed: true},
+	{Principal: "pre-ray", Email: "ray@example.com"},
 }
 
 // A user row is checked as capabilitySubjects matches it: a principal (in any case) is fine; a name off the People
@@ -75,7 +79,9 @@ func TestAvailabilityWarnings_UserRowsAgainstPeople(t *testing.T) {
 	overlap := grant(types.CapabilitySubjectUser, "pat@example.com", capModelProvider, "corp", types.CapabilityAllow)
 	service := grant(types.CapabilitySubjectUser, types.ServicePrincipalPrefix+"ci", capModelProvider, "corp", types.CapabilityAllow)
 	typ := grant(types.CapabilitySubjectUserType, "developer", capModelProvider, "corp", types.CapabilityAllow)
-	allowed := []types.CapabilityGrant{byPrincipal, byName, byEmail, shared, caseTwins, ownEmail, overlap, service, typ}
+	directoryOnly := grant(types.CapabilitySubjectUser, "kim@example.com", capModelProvider, "corp", types.CapabilityAllow)
+	oneConfirmed := grant(types.CapabilitySubjectUser, "ray@example.com", capModelProvider, "corp", types.CapabilityAllow)
+	allowed := []types.CapabilityGrant{byPrincipal, byName, byEmail, shared, caseTwins, ownEmail, overlap, directoryOnly, oneConfirmed, service, typ}
 
 	check := func(t *testing.T, got, want []availabilityWarning) {
 		t.Helper()
@@ -95,14 +101,18 @@ func TestAvailabilityWarnings_UserRowsAgainstPeople(t *testing.T) {
 		{GrantID: shared.ID, Subject: "team@example.com", Kind: availabilityWarnUnverifiedEmail},
 		{GrantID: caseTwins.ID, Subject: "00ucase", Kind: availabilityWarnSeveral},
 		{GrantID: ownEmail.ID, Subject: "dana@example.com", Kind: availabilityWarnUnverifiedEmail},
+		{GrantID: directoryOnly.ID, Subject: "kim@example.com", Kind: availabilityWarnUnverifiedEmail},
+		{GrantID: oneConfirmed.ID, Subject: "ray@example.com", Kind: availabilityWarnUnverifiedEmail},
 	})
 	// Email trusted: a person's own sign-in id and email count once; one person's sign-in id that is another's
-	// email grants both, and says so although a sign-in id matched.
+	// email grants both, and says so although a sign-in id matched. An address no sign-in confirmed grants no
+	// one: alone it is email_unconfirmed, and beside a confirmed one it does not make a second person.
 	check(t, userGrantWarnings(allowed, availabilityPeople, true), []availabilityWarning{
 		{GrantID: byName.ID, Subject: "dana", Kind: availabilityWarnUnknown},
 		{GrantID: shared.ID, Subject: "team@example.com", Kind: availabilityWarnSeveral},
 		{GrantID: caseTwins.ID, Subject: "00ucase", Kind: availabilityWarnSeveral},
 		{GrantID: overlap.ID, Subject: "pat@example.com", Kind: availabilityWarnSeveral},
+		{GrantID: directoryOnly.ID, Subject: "kim@example.com", Kind: availabilityWarnEmailUnconfirmed},
 	})
 	// No identities at all: every person row is unknown, rather than no warning.
 	check(t, userGrantWarnings([]types.CapabilityGrant{byName}, nil, true), []availabilityWarning{

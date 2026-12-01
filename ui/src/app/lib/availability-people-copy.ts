@@ -19,6 +19,8 @@ export const AVAILABILITY_PEOPLE = {
       `No one in Wardyn has the sign-in id or email ${subject}, so this entry matches no one unless they haven't signed in yet.`,
     unverified_email: (subject: string) =>
       `${subject} is an email address, and this deployment doesn't trust sign-in emails for access, so this entry matches no one.`,
+    email_unconfirmed: (subject: string) =>
+      `${subject} matches a directory address; no sign-in has confirmed this person uses it.`,
     several_people: (subject: string) => `${subject} matches more than one person in Wardyn, and gives all of them access.`,
   },
   FIND: "Find the person",
