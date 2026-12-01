@@ -850,7 +850,10 @@ jobs:
     permissions:
       contents: read
       packages: read
-    timeout-minutes: 20
+    # 40, not 20: the docker-tagged internal/api test compile alone took 10 minutes
+    # of a green 12-minute run, and two candidate nightlies on 2026-12-01 ran out of
+    # 20 minutes before the test binary started.
+    timeout-minutes: 40
     services:
       postgres:
         image: ghcr.io/cjohnstoniv/base-images:library-postgres-17-a426e44bac0b@sha256:a426e44bac0b759c95894d68e1a0ac03ecc20b619f498a91aae373bf06d8508d
