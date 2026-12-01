@@ -17,8 +17,8 @@ Organisation scale, and credentials kept out of the sandbox. Runs can carry extr
 a schedule, pause, use a GPU, and keep MCP servers in a sandbox of their own. A Windows VM desktop is new, off by
 default and not yet tried with a real Windows image on a real host. Organisations get sites, team drives, runner
 drains, allow and deny lists kept from a file, inbound federation, browser lockdown, and walls on local folders and
-runners. Host-scoped secrets reach the sandbox as placeholders, echoed credentials are scrubbed, and Bedrock and AWS
-CLI requests are signed again at the proxy.
+runners. Host-scoped secrets that meet the placeholder limits reach the sandbox as placeholders, echoed credentials are
+scrubbed, and Bedrock and AWS CLI requests are signed again at the proxy.
 
 This is the first final release of the 0.11 line, after 10 release candidates. Upgrading from 0.10.x, read the
 candidates' sections below, newest first: they list every change in detail, and each "Before you upgrade" step applies
@@ -49,10 +49,11 @@ Each entry names the candidate that first shipped it; its notes have the detail.
   the person types it there. For the old behaviour, set `WARDYN_CLI_SIGN_IN_REQUIRE_CODE=false`.
 - **Host-scoped secrets reach the sandbox as placeholders** (rc.10). An `env_secret` or `file_secret` grant whose
   scope names a `host` gets a placeholder, which the proxy fills only in the `Authorization` header of a request to
-  that host. For the old behaviour, set `WARDYN_ENV_SECRET_PLACEHOLDERS=false` or
+  that host. A grant that misses a limit gets the value as before; the rc.10 notes list the limits. For the old behaviour, set `WARDYN_ENV_SECRET_PLACEHOLDERS=false` or
   `WARDYN_FILE_SECRET_PLACEHOLDERS=false`.
-- **Host-scoped secrets reach a person's own runner as placeholders** (rc.10). Such a `runner_resident` grant's
-  requests to its host leave from the organisation's network. For the old behaviour, set
+- **Host-scoped secrets reach a person's own runner as placeholders** (rc.10). When such a `runner_resident` grant
+  meets the same limits, its requests to its host leave from the organisation's network; one that misses a limit is
+  delivered to the runner as before. For the old behaviour, set
   `WARDYN_RUNNER_SECRET_PLACEHOLDERS=false`.
 - **The run's proxy hides a credential an upstream response echoes** (rc.10), as `<secret-hidden>`. A runner older
   than 0.10 is refused most new runs until it is upgraded. For the old behaviour on new dispatches, set

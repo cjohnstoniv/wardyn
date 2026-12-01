@@ -49,7 +49,7 @@
 | **v0.11.0-rc.8** | rc.8: allow and deny lists kept from a file, identity narrowing enforced by default, a stable AI gateway token format, the runner chart on OCI, and MCP proxies under internal mTLS. | **Shipped (pre-alpha)** — `v0.11.0-rc.8`, 2026-11-30 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.11.0-rc.9** | rc.9: extra containers held until the proxy confirms the run's policy, runner labels, runner drains and drives kept on organisation Kubernetes runners. | **Shipped (pre-alpha)** — `v0.11.0-rc.9`, 2026-11-30 (see [CHANGELOG.md](CHANGELOG.md)) |
 | **v0.11.0-rc.10** | rc.10: security defaults turned on for 0.11.0, and a hosted qualification job for the agent-sandbox runtime. | **Shipped (pre-alpha)** — `v0.11.0-rc.10`, 2026-12-01 (see [CHANGELOG.md](CHANGELOG.md)) |
-| **v0.11.0** | Organisation scale: extra containers, scheduled runs, GPU runs, MCP servers in their own sandbox, sites, team drives and runner drains. Host-scoped secrets become placeholders, echoed credentials are scrubbed, and AWS requests are signed at the proxy. | **Shipped (pre-alpha)** — `v0.11.0`, 2026-12-02 (see [CHANGELOG.md](CHANGELOG.md)) |
+| **v0.11.0** | Organisation scale: extra containers, scheduled runs, GPU runs, MCP servers in their own sandbox, sites, team drives and runner drains. Host-scoped secrets that meet its limits become placeholders, echoed credentials are scrubbed, and AWS requests are signed at the proxy. | **Shipped (pre-alpha)** — `v0.11.0`, 2026-12-02 (see [CHANGELOG.md](CHANGELOG.md)) |
 
 ## Planned
 

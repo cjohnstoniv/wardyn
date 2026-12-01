@@ -174,7 +174,7 @@ var defaultChanges = []defaultChange{
 	{
 		Release: "0.11.0-rc.10", Name: "secret_placeholders",
 		Changed: "An env_secret or file_secret grant whose scope names a host reaches the sandbox as a placeholder, which the proxy fills only in the " +
-			"Authorization header of a request to that host.",
+			"Authorization header of a request to that host. A grant that misses a placeholder limit gets the value as before.",
 		Old: "Set WARDYN_ENV_SECRET_PLACEHOLDERS=false or WARDYN_FILE_SECRET_PLACEHOLDERS=false.",
 		Applies: func(e upgradeEstate) bool {
 			return e.EnvSecretPlaceholders || e.FileSecretPlaceholders
@@ -183,7 +183,7 @@ var defaultChanges = []defaultChange{
 	{
 		Release: "0.11.0-rc.10", Name: "runner_secret_placeholders",
 		Changed: "A runner_resident env_secret or file_secret grant whose scope names a host reaches a person's own runner as a placeholder, " +
-			"and its requests to that host leave from the organisation's network.",
+			"and its requests to that host leave from the organisation's network. A grant that misses a placeholder limit is delivered to the runner as before.",
 		Old: "Set WARDYN_RUNNER_SECRET_PLACEHOLDERS=false.",
 		Applies: func(e upgradeEstate) bool {
 			return e.RunnerSecretPlaceholders && e.ClaimedPersonal > 0
