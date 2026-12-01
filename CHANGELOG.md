@@ -13,6 +13,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [0.11.0-rc.10] — 2026-12-01
 
+### Added
+
+- `WARDYN_LLM_BASE_URL`: every run with a model lane gets the brokered model route as a variable, whatever its workload (a harness, a command, a custom image). An app that brings its own model SDK points its base URL at it, with the placeholder key, and the proxy adds the credential there; a direct call to the gateway host gets none. It holds `<proxy>/wardyn/llm/anthropic` on an Anthropic key or endpoint lane and `<proxy>/wardyn/llm/openai/v1` on an OpenAI one, and is unset on a run with no model lane or on a subscription, Bedrock or Azure lane. No `ANTHROPIC_BASE_URL` is set for an app. See [CREDENTIALS.md](docs/CREDENTIALS.md#bring-your-own-app-not-a-harness).
+
 ### Before you upgrade
 
 - `WARDYN_CLI_SIGN_IN_REQUIRE_CODE` is now on by default. Approving a CLI sign-in now needs the code `wardyn login` prints in the terminal typed on the approve page, which no longer shows it. An approve without the right code answers `400` `cli_sign_in_invalid_request`. Set `WARDYN_CLI_SIGN_IN_REQUIRE_CODE=false` to show the code on the page and approve without typing it.

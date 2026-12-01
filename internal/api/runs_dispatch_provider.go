@@ -682,6 +682,7 @@ func (s *Server) applyProviderEnv(ctx context.Context, run types.AgentRun, lane 
 	switch run.Agent {
 	case "claude-code":
 		sandboxEnv[envAnthropicAPIKey] = "wardyn-proxy-injected"
+		setLLMBaseURL(sandboxEnv, proxyURL+"/wardyn/llm/anthropic")
 		if model := lane.key.model; model != "" {
 			sandboxEnv[envAnthropicModel] = model
 			// Claude Code names a model per tier; on a local model every one is
@@ -705,6 +706,7 @@ func (s *Server) applyProviderEnv(ctx context.Context, run types.AgentRun, lane 
 		sandboxEnv[envCodexAPIKey] = "wardyn-proxy-injected"
 		sandboxEnv[envOpenAIBaseURL] = proxyURL + "/wardyn/llm/openai"
 		sandboxEnv[envOpenAIAPIKey] = "wardyn-proxy-injected"
+		setLLMBaseURL(sandboxEnv, sandboxEnv[envCodexBaseURL])
 		if lane.chosen != nil {
 			switch lane.chosen.provider.Kind {
 			case types.ModelProviderLocalModel:

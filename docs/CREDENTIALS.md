@@ -55,6 +55,30 @@ Because the control plane answers each time the proxy asks, it can also renew or
 - A definitive refusal, such as a key removed from the store, stops the header at the proxy's next ask. A removed key can therefore still be added for up to `5m` after the removal, or `10m` for a provider key, whose lease is `15m` ([`internal/api/injection_provider_key.go#providerKeyRecheck`](../internal/api/injection_provider_key.go)); after a refusal, nothing is added past its lease.
 - While the control plane does not answer (a `503` or a transport error), the proxy keeps adding the last good value for up to `15m` past the lease ([`internal/egress/proxy/inject.go#injEntry.lastGood`](../internal/egress/proxy/inject.go)), never past the credential's own expiry. Stored keys, component secrets and model keys state none. `WARDYN_PROXY_STALE_CREDENTIAL_MAX` shortens the `15m` ([ENV.md](ENV.md)).
 
+### Bring your own app, not a harness
+
+- An app that carries its own model SDK, in a custom image or a command run, has no harness to point it at the proxy. Wardyn points it for you through one variable, `WARDYN_LLM_BASE_URL`.
+- The variable holds the run's brokered model route. Point the SDK's base URL at it:
+  - a run on an Anthropic key or endpoint provider: `$WARDYN_PROXY_URL/wardyn/llm/anthropic`;
+  - a run on an OpenAI key or endpoint provider: `$WARDYN_PROXY_URL/wardyn/llm/openai/v1`.
+- The proxy adds the provider's credential on that route. A direct HTTPS call to the gateway host, or to the vendor host, gets none from the provider: it goes out as the app sent it, with the placeholder key. Use the brokered route.
+- The key the SDK sends stays the placeholder `wardyn-proxy-injected`. Never put a real key in the image or the run's env.
+- It is set in every run that has a model lane: a run's own harness, a command run that carries harnesses, a custom image.
+  - With several harnesses it holds the first one's route, the run's own agent's.
+  - It is unset in a run with no model lane, and in a run on a subscription, Bedrock or Azure provider, which have no brokered route.
+- Wardyn does not also set `ANTHROPIC_BASE_URL` on a key lane's run for an app: a harness run reads that name from its image, and setting it could change that run's behaviour. Pass the variable to the SDK yourself.
+
+```python
+import os
+import anthropic, openai
+
+ant = anthropic.Anthropic(base_url=os.environ["WARDYN_LLM_BASE_URL"], api_key="wardyn-proxy-injected")
+gpt = openai.OpenAI(base_url=os.environ["WARDYN_LLM_BASE_URL"], api_key="wardyn-proxy-injected")
+```
+
+- Or leave the constructor alone and set the SDK's own name from it before it starts: `ANTHROPIC_BASE_URL=$WARDYN_LLM_BASE_URL` or `OPENAI_BASE_URL=$WARDYN_LLM_BASE_URL`.
+- Use the one that matches the run's provider; the run's other family has no route.
+
 ### A value the program reads itself
 
 - Examples: a command-line tool that reads `$TOKEN`, or a tool that opens a credentials file.
