@@ -265,6 +265,9 @@ type ProxyConfig struct {
 	// ProviderModels is proxy.Config.ProviderModels: a key lane's address -> the models its provider lists.
 	// Omitted when empty, so a payload without any is byte for byte what an older runner was sent.
 	ProviderModels map[string][]string `json:"provider_models,omitempty"`
+	// InferencePaths is proxy.Config.InferencePaths: a key lane's address -> the model routes its provider
+	// declares. Omitted when empty, so a payload without any is byte for byte what an older runner was sent.
+	InferencePaths map[string][]types.ProviderInferencePath `json:"inference_paths,omitempty"`
 	// VM is proxy.Config.VM. Dispatch leaves it false: the Docker driver adds the
 	// key itself for a desktop VM, whose proxy's only client is the wardyn-vmnet
 	// relay it starts.

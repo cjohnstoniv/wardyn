@@ -305,6 +305,11 @@ type Config struct {
 	// Control-plane-authored; omitempty because an older proxy refuses a key it does not know. Empty
 	// (the default) => no provider list, byte-identical to before.
 	ProviderModels map[string][]string `json:"provider_models,omitempty"`
+	// InferencePaths maps a model provider's address (an LLMUpstreams value) to the model routes its provider
+	// declares (inference_paths.go): a POST to that host and port whose path matches one is metered in its shape.
+	// Control-plane-authored; omitempty because an older proxy refuses a key it does not know. Empty (the default)
+	// => metering is byte-identical to before.
+	InferencePaths map[string][]types.ProviderInferencePath `json:"inference_paths,omitempty"`
 	// GatewayIdentity lists the routes that carry the run's signed identity
 	// (gateway_identity.go). Control-plane-authored, same trust boundary as
 	// LLMUpstreams; it holds no token and no key. Empty (the default) => off,
@@ -773,7 +778,7 @@ func (c *Config) applyDefaultsAndValidate() error {
 	if err := c.validateLocalModels(); err != nil {
 		return err
 	}
-	return cmp.Or(c.validateAllowedModels(), c.validateBedrockRoutes(), c.validateChannelHosts(), c.validateLLMHeaders(), c.validateProviderModels())
+	return cmp.Or(c.validateAllowedModels(), c.validateBedrockRoutes(), c.validateChannelHosts(), c.validateLLMHeaders(), c.validateProviderModels(), c.validateInferencePaths())
 }
 
 // validateInternalHostCIDRs parse-checks each internal host's CIDRs and that each lies inside

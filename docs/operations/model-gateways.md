@@ -127,6 +127,24 @@ A provider can list the models it serves (`models`, Settings → Model providers
 - The brokered `/wardyn/llm/*` route still goes to `base_url`. A prefix is for direct calls, so it has no brokered form.
 - A direct request is inspected like any request to a model host. With an `allowed_models` list or the provider's own `models` list, a route that names no checkable model is refused.
 
+## Inference paths a provider declares
+
+`inference_paths` lets the run's meter count a gateway's own model routes, such as an inference route an app's SDK calls instead of `/v1/messages`. Example: `base_url` `https://gw.corp.example/inference`, `inference_paths` `[{"path": "/inference/deployments/{deployment}/infer", "shape": "anthropic_messages"}]`.
+
+| Rule | Value |
+|---|---|
+| Where | Any provider with a `base_url`. None by default |
+| Path | On `base_url`'s host, the full path the gateway serves. A segment `{name}` (a-z and `_`) matches any one segment; the last segment is a literal. Otherwise the `path_prefixes` rules |
+| Shape | The usage dialect of its answers: `anthropic_messages`, `openai_chat`, `openai_responses` (also Azure OpenAI's) or `ollama` |
+| How many | At most 16; two paths that can match the same path are refused |
+| Refusal | `400` with reason `model_provider_inference_path_invalid` and field `inference_paths` |
+| On a change | Nothing else changes: no credential is removed, and no route, check or allowlist entry is added |
+
+- A matching POST is counted from its answer like any model call, on the brokered `/wardyn/llm/*` route and on direct calls through the run's proxy.
+- A declared path wins over the built-in parsers on that host and port. The same path on another host or port is untouched.
+- Without a declared path, a brokered call to an unparsed path is still recorded as uncounted, `unknown_shape` ([monitoring](monitoring.md#model-token-usage)).
+- A remote runner needs the `inference_paths` proxy setting; an older one is refused the run with `runner_proxy_setting_unsupported`.
+
 ## What Wardyn checks, and what the gateway does
 
 | Check | Where it runs |

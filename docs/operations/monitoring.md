@@ -65,7 +65,7 @@
 
 - Each run's page shows input, output and cache-read tokens per model; `GET /api/v1/runs/{id}/model-usage` adds cache-write and reasoning. All come from the provider, never estimated. They are readable by the run's owner and admins, for a finished run too.
 - Counts are the provider's. Anthropic and Bedrock input excludes cache tokens; OpenAI input includes cached tokens. Read each model's line by its `vendor`; the totals add the fields as reported.
-- A call reported `unknown_shape` keeps its path only as an OpenTelemetry `url.template`. The brokered route's prefix, public model-API words (`deployments`, `chat`, `infer`) and versions (`v1`) are kept; every other segment is `{id}`, with no query string. Token counts, batches and files are not recorded.
+- A call reported `unknown_shape` keeps its path only as an OpenTelemetry `url.template`. The brokered route's prefix, public model-API words (`deployments`, `chat`, `infer`) and versions (`v1`) are kept; every other segment is `{id}`, with no query string. Token counts, batches and files are not recorded. A route a provider declares (`inference_paths`, [gateways](model-gateways.md#inference-paths-a-provider-declares)) is counted, not `unknown_shape`.
 - It is on by default. `WARDYN_MODEL_USAGE=off` stops it ([ENV.md](../ENV.md)). A remote or hybrid laptop runner needs it set on the runner too; until then wardynd drops and does not count that runner's records.
 
 | Not counted | Shown as |

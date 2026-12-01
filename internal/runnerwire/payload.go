@@ -295,6 +295,9 @@ const (
 	// predates it decodes the rule without it, and its proxy then adds the credential on every path of a host
 	// it terminates TLS for, so such a runner is refused a run whose rule narrows its credential to paths.
 	ProxySettingInjectionPathPrefixes = "injection_path_prefixes"
+	// ProxySettingInferencePaths is inference_paths, the model routes each of the run's providers declares.
+	// Dropped, the run's proxy would not meter the declared routes, so such a runner is refused a run that has one.
+	ProxySettingInferencePaths = "inference_paths"
 )
 
 // ProxySettingLocalModelRelay is no proxy.Config field: a Docker runner names it when it relays a
@@ -324,6 +327,7 @@ var ProxySettings = []string{
 	ProxySettingHostRules, ProxySettingPushHoldRemovals, ProxySettingOutage, ProxySettingEgressCandidate,
 	ProxySettingProviderModels,
 	ProxySettingInjectionPathPrefixes,
+	ProxySettingInferencePaths,
 }
 
 // ProxySettingsSet names each of ProxySettings that pc sets, in that order; none for an unset config.
@@ -342,7 +346,8 @@ func ProxySettingsSet(pc runner.ProxyConfig) []string {
 		pc.Outage != nil,
 		pc.EgressCandidate != nil,
 		len(pc.ProviderModels) != 0,
-		slices.ContainsFunc(pc.Injection, func(g runner.InjectionGrant) bool { return len(g.Rule.PathPrefixes) != 0 })} {
+		slices.ContainsFunc(pc.Injection, func(g runner.InjectionGrant) bool { return len(g.Rule.PathPrefixes) != 0 }),
+		len(pc.InferencePaths) != 0} {
 		if on {
 			out = append(out, ProxySettings[i])
 		}

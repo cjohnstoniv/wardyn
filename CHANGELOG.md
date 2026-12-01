@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Added
+
+- A model provider with a `base_url` can list `inference_paths`, its gateway's own model routes and the usage dialect each answers in (`anthropic_messages`, `openai_chat`, `openai_responses`, `ollama`), so the run's meter counts calls to them. A remote runner needs the `inference_paths` proxy setting.
+
 ### Fixed
 
 - A model call on the brokered route to a path Wardyn does not parse, such as a gateway's own inference route, is now recorded as an uncounted call (reason `unknown_shape`) with its route template instead of not at all.
@@ -22,6 +26,7 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 ### Before you upgrade
 
 - Runs whose apps call model routes Wardyn does not parse now show those calls as not counted (`unknown_shape`), so `uncounted_calls` can rise after the upgrade where it read 0. Migration 0458 adds a column; rolling back leaves it in place and an older server ignores it.
+- A run whose provider declares `inference_paths` needs a runner that carries the `inference_paths` proxy setting; an older runner is refused that run with `runner_proxy_setting_unsupported`. A runner of this release carries it.
 
 ## [0.11.0] — 2026-12-02
 

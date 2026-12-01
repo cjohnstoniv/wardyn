@@ -529,6 +529,8 @@ func (s *Server) dispatchRun(ctx context.Context, run types.AgentRun, ceiling di
 			LocalModels: plan.localModels,
 			// What each key lane's provider lists, when it lists models; nil, so no key is written, otherwise.
 			ProviderModels: plan.providerModels,
+			// The model routes each key lane's provider declares; nil, so no key is written, otherwise.
+			InferencePaths: plan.inferencePaths,
 			// The governed allowed-models list every hosted model request is held to; nil, so no key is
 			// written, when no limit binds the run. Never an empty list.
 			ModelLimit: plan.modelLimit,
