@@ -248,7 +248,7 @@ func (s *Server) reviveRunProxy(ctx context.Context, run types.AgentRun, actorTy
 	if rerr != nil {
 		return reviveResult{}, rerr
 	}
-	cfg, source, rerr := s.reviveSourceConfig(ctx, rv, run, actorType, actor)
+	cfg, source, rerr := s.reviveSourceConfig(ctx, rv, run, actorType, actor, keepsStoredScrub(edits))
 	if rerr != nil {
 		return reviveResult{}, rerr
 	}
@@ -557,7 +557,9 @@ func (s *Server) reviveRecoverContainment(ctx context.Context, run types.AgentRu
 // run's substrate says it can replace a proxy at all. source is that stored
 // config exactly as read, before any change, which a revive that leaves the
 // old proxy untouched stores back (abandonRunPolicyGeneration).
-func (s *Server) reviveSourceConfig(ctx context.Context, rv runner.ProxyReviver, run types.AgentRun, actorType types.ActorType, actor string) (*proxy.Config, []byte, *reviveError) {
+func (s *Server) reviveSourceConfig(ctx context.Context, rv runner.ProxyReviver, run types.AgentRun, actorType types.ActorType, actor string,
+	keepScrub bool,
+) (*proxy.Config, []byte, *reviveError) {
 	if err := rv.CanReplaceProxy(ctx, run.SandboxRef); err != nil {
 		if errors.Is(err, runner.ErrReviveUnsupported) {
 			return nil, nil, reviveUnsupported()
@@ -597,7 +599,9 @@ func (s *Server) reviveSourceConfig(ctx context.Context, rv runner.ProxyReviver,
 	if rerr := s.reviveMCPBindings(ctx, run, cfg); rerr != nil {
 		return nil, nil, rerr
 	}
-	s.raiseRevivedScrub(run, cfg, grants) // before the runner check below, which refuses a raised scrub on an old runner
+	if !keepScrub { // an egress edit's fallback revive keeps the stored setting (liveEgressEdit.keepStoredScrub)
+		s.raiseRevivedScrub(run, cfg, grants) // before the runner check below, which refuses a raised scrub on an old runner
+	}
 	return cfg, old, s.reviveProxySettingRunnerRefusal(run, cfg)
 }
 

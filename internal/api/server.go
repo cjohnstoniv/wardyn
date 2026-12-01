@@ -613,7 +613,7 @@ type Config struct {
 	// may run several agents, each on its tools[].task. Off, that is refused multi_agent_tasks_off.
 	MultiAgentTasks bool
 	// ScrubProxyResponses (WARDYN_PROXY_RESPONSE_SCRUB) stamps proxy.Config.ScrubResponses on every new dispatch but one on a runner too
-	// old for it whose run holds no credential the organisation knows of (scrubResponsesFor); a revive only turns it on (reviveScrubs).
+	// old for it whose run holds no credential the organisation knows of (scrubResponsesFor); a revive applies the same rule and never clears it (raiseRevivedScrub).
 	ScrubProxyResponses bool
 	// CanonicalPushRepos (WARDYN_PUSH_HOLD_CANONICAL_REPOS; off by default in
 	// 0.10.0) stamps proxy.Config.CanonicalPushRepos on every new dispatch.

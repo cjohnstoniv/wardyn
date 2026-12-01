@@ -179,6 +179,57 @@ func TestReviveRaisesAStoredScrub(t *testing.T) {
 	}
 }
 
+// On a runner too old for the scrub, connected here, a revive of the fixture's credentialed run stored without the
+// scrub raises it and is refused by the runner check before the claim, with nothing replaced; an egress edit's
+// fallback revive (keepScrub) keeps the stored setting and goes on.
+func TestReviveSourceConfigScrubOnAnOldRunner(t *testing.T) {
+	f := newReviveFixture(t)
+	f.srv.cfg.ScrubProxyResponses = true
+	old := uuid.New()
+	data, err := json.Marshal(runnerwire.Caps{Version: "test", ProxySettings: slices.DeleteFunc(slices.Clone(runnerwire.ProxySettings),
+		func(n string) bool { return n == runnerwire.ProxySettingScrubResponses })})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub := remote.New(old.String(), &capsTransport{online: true}, remote.Options{})
+	sub.HandleEvent(runnerwire.Event{Kind: runnerwire.EventCaps, Data: data})
+	f.srv.runnerStreams.subs = map[uuid.UUID]runnerEndpoint{old: {sub: sub, link: &remote.Link{}}}
+	run := f.run
+	run.RunnerID = &old
+	_, _, rerr := f.srv.reviveSourceConfig(context.Background(), f.rr, run, types.ActorHuman, "admin", false)
+	if rerr == nil || rerr.status != http.StatusConflict || rerr.reason != reasonRunnerProxySetting ||
+		!strings.Contains(rerr.msg, runnerwire.ProxySettingScrubResponses) {
+		t.Fatalf("revive = %+v, want a 409 %s naming %s", rerr, reasonRunnerProxySetting, runnerwire.ProxySettingScrubResponses)
+	}
+	if len(f.rr.replaced) != 0 {
+		t.Fatal("a refused revive replaced the proxy")
+	}
+	cfg, _, rerr := f.srv.reviveSourceConfig(context.Background(), f.rr, run, types.ActorHuman, "admin", true)
+	if rerr != nil || cfg.ScrubResponses {
+		t.Fatalf("fallback revive = %+v, scrub %v; want it admitted with the stored setting", rerr, cfg != nil && cfg.ScrubResponses)
+	}
+}
+
+// An egress edit that falls back to a revive keeps the run's stored setting, so the fixture's run stored without the
+// scrub is narrowed without it although the switch is on.
+func TestEgressEditFallbackKeepsTheStoredScrub(t *testing.T) {
+	f := newNarrowFixture(t)
+	f.srv.cfg.ScrubProxyResponses = true
+	f.nr.notOffered = true
+	f.confirmEachReplace(t)
+	f.edit(t, `{"deny_hosts":["evil.example"]}`, http.StatusOK, "")
+	if len(f.rr.replaced) != 1 {
+		t.Fatalf("ReplaceProxy calls = %d, want 1", len(f.rr.replaced))
+	}
+	cfg, err := proxy.LoadConfigBytes(f.rr.replaced[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ScrubResponses {
+		t.Error("the edit's fallback revive turned the scrub on")
+	}
+}
+
 // A revive reads the stored config through localStoredSpec, so every credential field survives the trip a dispatch's
 // config takes into storage and back.
 func TestRevivedConfigKeepsEveryCredentialField(t *testing.T) {
@@ -290,7 +341,8 @@ func TestScrubRefusedRunnerChecks(t *testing.T) {
 	want := SetupCheck{ID: "scrub_refused:" + old.String(), Label: "Response scrub: old-mac", Status: "warn",
 		Detail: "Runs with a credential the organisation adds, which is most runs since a model credential counts, are REFUSED on old-mac" +
 			" while WARDYN_PROXY_RESPONSE_SCRUB is on: its wardyn-runnerd is too old to scrub responses at its proxy. Other runs start there unscrubbed.",
-		Fix: "Upgrade wardyn-runnerd on that computer to 0.10 or later, or set WARDYN_PROXY_RESPONSE_SCRUB=false."}
+		Fix: "Upgrade wardyn-runnerd on that computer to 0.10 or later. Setting WARDYN_PROXY_RESPONSE_SCRUB=false helps only new runs and" +
+			" revives of runs stored without the scrub; a run already stored with it is still refused there until the upgrade."}
 	if got := s.scrubRefusedRunnerChecks(capsCtx); len(got) != 1 || got[0] != want {
 		t.Fatalf("checks = %+v, want only %+v", got, want)
 	}

@@ -164,7 +164,8 @@ func (s *Server) scrubRefusedRunnerChecks(ctx context.Context) []SetupCheck {
 		checks = append(checks, SetupCheck{ID: "scrub_refused:" + r.ID.String(), Label: "Response scrub: " + name, Status: "warn",
 			Detail: "Runs with a credential the organisation adds, which is most runs since a model credential counts, are REFUSED on " + name +
 				" while WARDYN_PROXY_RESPONSE_SCRUB is on: its wardyn-runnerd is too old to scrub responses at its proxy. Other runs start there unscrubbed.",
-			Fix: "Upgrade wardyn-runnerd on that computer to 0.10 or later, or set WARDYN_PROXY_RESPONSE_SCRUB=false."})
+			Fix: "Upgrade wardyn-runnerd on that computer to 0.10 or later. Setting WARDYN_PROXY_RESPONSE_SCRUB=false helps only new runs and" +
+				" revives of runs stored without the scrub; a run already stored with it is still refused there until the upgrade."})
 	}
 	return checks
 }

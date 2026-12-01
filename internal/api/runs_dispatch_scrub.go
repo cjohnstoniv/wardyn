@@ -40,9 +40,16 @@ func (s *Server) runnerLacksScrub(run types.AgentRun) bool {
 // the run's grant rows, its whole stored config and its runner now. A stored scrub is never cleared, and with the
 // switch off none is turned on. A stored off is also what a run with a credential has when it was dispatched with the
 // switch off, or before 0.11.0, so such a run gets the scrub here, and on a runner older than 0.10 the runner check
-// that follows refuses the revive (reviveProxySettingRunnerRefusal) until the runner is upgraded.
+// that follows refuses the revive (reviveProxySettingRunnerRefusal) until the runner is upgraded. A restart is a
+// revive; an egress edit's fallback revive is not raised (keepsStoredScrub).
 func (s *Server) raiseRevivedScrub(run types.AgentRun, cfg *proxy.Config, grants []types.CredentialGrant) {
 	cfg.ScrubResponses = cfg.ScrubResponses || s.scrubResponsesFor(run, localStoredSpec(*cfg).ProxyConfig, grants)
+}
+
+// keepsStoredScrub is whether a revive is an egress edit's fallback, which keeps the run's stored scrub setting
+// (liveEgressEdit.keepStoredScrub). A move's edits never set it, so a move applies raiseRevivedScrub.
+func keepsStoredScrub(edits []liveEgressEdit) bool {
+	return slices.ContainsFunc(edits, func(e liveEgressEdit) bool { return e.keepStoredScrub })
 }
 
 // proxyMayHoldCredential is whether pc gives the proxy a credential the organisation knows of, one the scrub
