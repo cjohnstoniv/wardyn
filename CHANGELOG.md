@@ -13,6 +13,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [0.11.0-rc.10] — 2026-12-01
 
+### Fixed
+
+- A stale approval whose held request had timed out no longer stays pending until the run ends. When a run's proxy confirms the policy a live egress edit or a revive started, Wardyn closes each pending approval of that run raised under an earlier policy. Each closes as a decision on it would: `CANCELLED`, reason `policy_changed`, one `approval.cancel` row. The console also offers Close on a stale approval, which closes it only while it is still stale and never denies it ([POLICIES.md](docs/POLICIES.md#an-approval-is-bound-to-the-policy-it-was-raised-under)).
+
 ### Before you upgrade
 
 - `WARDYN_CLI_SIGN_IN_REQUIRE_CODE` is now on by default. Approving a CLI sign-in now needs the code `wardyn login` prints in the terminal typed on the approve page, which no longer shows it. An approve without the right code answers `400` `cli_sign_in_invalid_request`. Set `WARDYN_CLI_SIGN_IN_REQUIRE_CODE=false` to show the code on the page and approve without typing it.

@@ -92,6 +92,7 @@ export function HostCallCard({
   busy,
   onApprove,
   onDeny,
+  onStaleClosed,
 }: {
   item: ApprovalRequest & { requested_scope: HostCallScope };
   /** The viewer may decide this row (the same verdict the kubectl card takes). */
@@ -101,6 +102,8 @@ export function HostCallCard({
   /** "run" or "once" on a row whose proxy accepts once; no scope on any other row. */
   onApprove: (scope?: "run" | "once") => void;
   onDeny: () => void;
+  /** Set for a viewer who may decide a row whose policy changed: its Close, then the caller's list read again. */
+  onStaleClosed?: (id: string) => void | Promise<void>;
 }) {
   const scope = item.requested_scope;
   const exact = scope.exact;
@@ -138,7 +141,7 @@ export function HostCallCard({
         {exact ? <Chip tone="info">{EX.BADGE}</Chip> : <Chip tone="neutral">{capped ? APPROVAL_SCOPE_LABEL.once : APPROVAL_SCOPE_LABEL.run}</Chip>}
       </div>
       <PolicyStampLine item={item} className="mt-1" />
-      <PolicyChangedBanner item={item} className="mt-3" />
+      <PolicyChangedBanner item={item} className="mt-3" onClosed={onStaleClosed} />
       <DecidedByLine item={item} />
       <SecondPersonLine item={item} />
 

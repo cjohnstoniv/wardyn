@@ -824,8 +824,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
     );
   };
   // data-focus-row: when a decision removes the card whose button opened the dialog, focus moves to the next card.
-  // A disabled fieldset turns off every button in the card, whatever its kind, while a decision for it is out. It
-  // carries no margin class: one would beat the gap the list's space-y gives its rows.
+  // A disabled fieldset turns off every button in the card, whatever its kind, while a decision for it is out. It carries no margin class: one would beat the gap the list's space-y gives its rows.
   const approvalCard = (a: ApprovalRequest, waiting: boolean) => (
     <fieldset key={a.id} data-focus-row disabled={deciding.has(a.id)} className="min-w-0 border-0 p-0">
       <ApprovalCard
@@ -843,6 +842,7 @@ export function ApprovalsScreen({ onChanged }: { onChanged?: () => void }) {
         onPushDecide={decidePushDirect}
         onDecline={declineTakeover}
         refused={refused.has(a.id)}
+        onStaleClosed={(id) => { onChanged?.(); return readAfterDecision(id); }}
       />
     </fieldset>
   );

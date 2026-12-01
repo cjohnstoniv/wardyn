@@ -663,8 +663,9 @@ func TestPolicyDeciderIsNeverTheAdminToken(t *testing.T) {
 }
 
 // TestApprovalsDecideHasOneCaller: Approvals.Decide is called only in decide() and in handleDeclineTakeover (a
-// takeover request is declined under the takeover entry rule), and decide() only by the approve and deny handlers
-// and the approval-rule approver. The test keeps its name.
+// takeover request is declined under the takeover entry rule), and decide() only by the approve and deny handlers,
+// the approval-rule approver, and the close-stale handler, which runs a deny's rules and then closes instead of
+// deciding (closeStaleDecision never calls Approvals.Decide). The test keeps its name.
 func TestApprovalsDecideHasOneCaller(t *testing.T) {
 	entries, err := os.ReadDir(".")
 	if err != nil {
@@ -709,7 +710,7 @@ func TestApprovalsDecideHasOneCaller(t *testing.T) {
 	if len(fsmCallers) != 2 || fsmCallers["decide"] != 1 || fsmCallers["handleDeclineTakeover"] != 1 {
 		t.Fatalf("Approvals.Decide callers = %v, want decide and handleDeclineTakeover only", fsmCallers)
 	}
-	want := map[string]int{"handleApproveApproval": 1, "handleDenyApproval": 1, "policyDecide": 1}
+	want := map[string]int{"handleApproveApproval": 1, "handleDenyApproval": 1, "policyDecide": 1, "handleCloseStaleApproval": 1}
 	if len(decideCallers) != len(want) {
 		t.Fatalf("decide callers = %v, want %v", decideCallers, want)
 	}

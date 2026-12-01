@@ -304,6 +304,8 @@ func writeDecideError(w http.ResponseWriter, r *http.Request, err error) {
 		writeErrorReason(w, http.StatusConflict, reasonApprovalAlreadyDecided, "approval already decided")
 	case errors.Is(err, types.ErrApprovalPolicyChanged):
 		writeErrorReason(w, http.StatusConflict, reasonApprovalPolicyChanged, approvalPolicyChangedBody)
+	case errors.Is(err, types.ErrApprovalPolicyCurrent):
+		writeErrorReason(w, http.StatusConflict, reasonApprovalPolicyCurrent, approvalPolicyCurrentBody)
 	case errors.Is(err, store.ErrNotFound):
 		writeErrorReason(w, http.StatusNotFound, reasonApprovalNotFound, "approval not found")
 	default:
@@ -378,7 +380,8 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, approve bool) {
 	if !ok {
 		return
 	}
-	body, ok := decodeDecisionRequest(w, r)
+	closing := isCloseStale(r) // POST .../close-stale: every rule a deny runs, then a close, never a decision
+	body, ok := decodeDecisionFor(w, r, closing)
 	if !ok {
 		return
 	}
@@ -563,15 +566,14 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, approve bool) {
 	}
 	decidedByType, decidedBy := actorFromRequest(r)
 
-	// approve -> State is the translation this line performs because
-	// ApprovalDecision.State is the single source of truth DecideApproval
-	// persists (no separate bool to keep in sync).
-	state := types.ApprovalDenied
-	if approve {
-		state = types.ApprovalApproved
+	if closing { // a close is no decision: it closes or answers here, and none of a decision's steps below runs
+		s.closeStaleDecision(w, r, id, ap, haveAP, bypassSwitch)
+		return
 	}
+	// approve -> State (decisionState) is the translation this line performs because ApprovalDecision.State is the
+	// single source of truth DecideApproval persists (no separate bool to keep in sync).
 	result, err := s.cfg.Approvals.Decide(r.Context(), id, decidedByType, types.ApprovalDecision{
-		State:              state,
+		State:              decisionState(approve),
 		DecidedBy:          decidedBy,
 		Reason:             body.Reason,
 		Scope:              scope,

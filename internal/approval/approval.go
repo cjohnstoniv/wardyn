@@ -201,6 +201,88 @@ func ReconcilePolicyStale(ctx context.Context, st Store, ap types.ApprovalReques
 	return row, nil
 }
 
+// RunPolicyCloser is the optional store method behind ClosePolicyStaleForRun. A store without it closes nothing when a
+// run's policy generation takes effect.
+type RunPolicyCloser interface {
+	ClosePolicyStaleForRun(ctx context.Context, runID uuid.UUID, gen int) ([]types.ApprovalRequest, error)
+}
+
+// policyCancelRecordBudget bounds the background write of a run close's approval.cancel rows (ClosePolicyStaleForRun).
+const policyCancelRecordBudget = 30 * time.Second
+
+// ClosePolicyStaleForRun is the close when a run's policy generation gen takes effect: the store closes every PENDING
+// row of runID that the run's current proxy would close at its next poll, on ctx, and each closed row gets its one
+// approval.cancel row, as a refused decision's close does. It returns how many it closed.
+//
+// The rows are written in the background, never on ctx: the caller may hold a run lock under an edit's deadline, and
+// each row's sink work can take seconds. They go as one audit batch (audit.RecordBatch) under its own batch outcome,
+// so the sinks' emits wait until the store or the spool has answered for every row, and a slow sink cannot spend
+// the budget the spool's fallback needs. policyCancelRecordBudget bounds that store-or-spool write only, detached from
+// ctx's end; the sinks then run detached, and a process that exits first loses what was not yet written, so the
+// return promises no row is durable. recorded closes when the write and the sinks are done.
+func ClosePolicyStaleForRun(ctx context.Context, st Store, runID uuid.UUID, gen int) (n int, recorded <-chan struct{}, err error) {
+	done := make(chan struct{})
+	pc, can := st.(RunPolicyCloser)
+	if !can {
+		close(done)
+		return 0, done, nil
+	}
+	closed, err := pc.ClosePolicyStaleForRun(ctx, runID, gen)
+	if err != nil || len(closed) == 0 {
+		close(done)
+		if err != nil {
+			return 0, done, fmt.Errorf("approval: close a run's approvals raised under an earlier policy: %w", err)
+		}
+		return 0, done, nil
+	}
+	evs := make([]types.AuditEvent, len(closed))
+	for i, row := range closed {
+		evs[i] = PolicyCancelEvent(row)
+	}
+	octx, out := audit.WithBatchOutcome(context.WithoutCancel(ctx))
+	rctx, cancel := context.WithTimeout(octx, policyCancelRecordBudget)
+	go func() {
+		defer close(done)
+		err := audit.RecordBatch(rctx, st, evs)
+		cancel()
+		if err != nil {
+			for _, ev := range evs {
+				audit.LogWriteFailure(octx, ev, err)
+			}
+		}
+		out.Release(octx, true) // the held sink emits, after the store or spool answered; this is the only attempt
+	}()
+	return len(closed), done, nil
+}
+
+// StaleCloser is the optional store method behind CloseStale.
+type StaleCloser interface {
+	CloseApprovalPolicyStale(ctx context.Context, id uuid.UUID) (types.ApprovalRequest, error)
+}
+
+// CloseStale is a person's Close on approval id, raised under a policy that is no longer in force: the store
+// closes it as a refused decision would, never deciding it, and the close gets its one approval.cancel row. The row's
+// actor is the closer (byType and by), written as any person's row is, so a full seal and an erasure cover it; it
+// stays a cancel with reason policy_changed, not a decision. An approval
+// current again answers types.ErrApprovalPolicyCurrent and stays PENDING; one already decided answers
+// ErrAlreadyDecided. A store without the method answers types.ErrApprovalPolicyCurrent, closing nothing.
+func CloseStale(ctx context.Context, st Store, id uuid.UUID, byType types.ActorType, by string) (types.ApprovalRequest, error) {
+	sc, can := st.(StaleCloser)
+	if !can {
+		return types.ApprovalRequest{}, types.ErrApprovalPolicyCurrent
+	}
+	closed, err := sc.CloseApprovalPolicyStale(ctx, id)
+	if err != nil {
+		return types.ApprovalRequest{}, fmt.Errorf("approval: close a stale approval: %w", err)
+	}
+	ev := PolicyCancelEvent(closed)
+	ev.ActorType, ev.Actor = byType, by
+	if err := st.Record(ctx, ev); err != nil {
+		audit.LogWriteFailure(ctx, ev, err)
+	}
+	return closed, nil
+}
+
 // recordPolicyCancel writes the one approval.cancel row of a row the store closed as policy_changed, in
 // CancelForRun's shape. Log-loud on a failed write, like the other FSM rows.
 func recordPolicyCancel(ctx context.Context, st Store, closed types.ApprovalRequest) {

@@ -467,6 +467,7 @@ function RunDetailPage({ id }: { id: string }) {
               onTakeOver={() => setTab("overview")}
               onDecline={declineTakeover}
               refused={refused}
+              onStaleClosed={() => load(false)}
             />
           </TabsContent>
 

@@ -366,6 +366,13 @@ export const APPROVAL_POLICY = {
   TOAST_CHANGED: "Wardyn closed this request because it could not verify a current policy match. A later attempt needs a new approval.",
   CLOSED: "Closed because Wardyn could not verify a current policy match. Nobody approved or denied this request.",
   ENDED: "Wardyn ended this earlier approval because it could not verify a current policy match. A later attempt needs a new approval.",
+  CLOSE: "Close",
+  CLOSE_HINT: "This request is no longer valid under the current policy. Close it to take it off the list.",
+  CLOSE_REASON: "Closed from the console: no longer valid under the current policy",
+  TOAST_CLOSED: "Request closed. A later attempt needs a new approval.",
+  CLOSE_FAILED: "Couldn't close this request",
+  CLOSE_UNAVAILABLE: "This server can't close requests yet. The request is unchanged. Try again after the upgrade finishes.",
+  NOW_CURRENT: "This request matches the current policy again, so it was not closed. Approve or deny it instead.",
 } as const;
 
 // An exact request hold's card (wardyn/host-call-card.tsx, effect approve_each): the origin, the proxy instance and the

@@ -290,6 +290,9 @@ func (s *Server) routes() chi.Router {
 			r.Get("/approvals/{id}/paths", s.handleGetPushPathList)
 			r.Post("/approvals/{id}/approve", s.handleApproveApproval)
 			r.Post("/approvals/{id}/deny", s.handleDenyApproval)
+			// Close on an approval raised under a policy no longer in force: the deny's checks, then a close that
+			// never decides (approvals_close_stale.go). Its own route, so a server without it answers 404, not a deny.
+			r.Post("/approvals/{id}/close-stale", s.handleCloseStaleApproval)
 			// "Needs you": a human_takeover request's three verbs, under the attach entry rule
 			// (approvals_takeover.go), never approve/deny.
 			r.Post("/approvals/{id}/take-over", s.handleTakeOverApproval)

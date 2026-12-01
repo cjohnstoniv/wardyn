@@ -199,12 +199,38 @@ func (s *Server) proxyStartAnswered(ctx context.Context, runID uuid.UUID, rec pr
 		s.auditReadback(ctx, runID, "run.policy.unconfirmed", "success", rec.gen, map[string]any{"reason": store.ProxyStartLegacy})
 	case types.ProxyStartEnforced:
 		s.auditReadback(ctx, runID, "run.policy.enforced", "success", rec.gen, map[string]any{"config_sha256": ch.Start.ExpectedSHA256})
+		_ = s.closeApprovalsUnderEarlierPolicy(ctx, runID, rec.gen)
 	case types.ProxyStartFailed:
 		return false, ch.Reason, &ch
 	default:
 		s.watchProxyStart(runID, rec.gen)
 	}
 	return true, "", nil
+}
+
+// closeApprovalsUnderEarlierPolicy closes the run's PENDING approvals raised under an earlier policy of its proxy once
+// generation gen is enforced, after which no abandon can make them current again, and answers how many it closed.
+// Their approval.cancel rows are written in the background (approval.ClosePolicyStaleForRun). It runs after the
+// start's commit, best effort, on a child of ctx, so it never outlives the caller: an edit's answer window or a
+// revive's claimed window still ends by its own bound, and no window of its own enters the edit's deadline census. A
+// close cut short leaves the rows pending, as before. It resumes no paused run, since an answer runs under the edit's
+// or revive's run lock: the report's handler does (approvalClosed), and the pause sweep covers a close on an answer.
+func (s *Server) closeApprovalsUnderEarlierPolicy(ctx context.Context, runID uuid.UUID, gen int) int {
+	closer, ok := s.cfg.Approvals.(approvalPolicyRunCloser)
+	if !ok || gen <= 0 {
+		return 0
+	}
+	cctx, cancel := context.WithTimeout(ctx, heldStoreCallBound)
+	defer cancel()
+	n, recorded, err := closer.ClosePolicyStaleForRun(cctx, runID, gen)
+	if recorded != nil {
+		s.goBackground(func() { <-recorded }) // the background audit write, inside the shutdown wait
+	}
+	if err != nil {
+		slog.WarnContext(cctx, "wardynd: closing approvals raised under an earlier policy failed",
+			slog.String("run_id", runID.String()), slog.Int("generation", gen), slog.Any("err", err))
+	}
+	return n
 }
 
 // recoverProxyAnswer is the outcome of an answer whose write returned an error, read back from the
@@ -849,7 +875,28 @@ func (s *Server) handleInternalProxyLoaded(w http.ResponseWriter, r *http.Reques
 	if ch.Start.State == types.ProxyStartPending {
 		status = http.StatusAccepted
 	}
-	writeJSON(w, status, map[string]any{"state": ch.Start.State})
+	if ch.Start.State != types.ProxyStartEnforced {
+		writeJSON(w, status, map[string]any{"state": ch.Start.State})
+		return
+	}
+	// Enforced on this report or an earlier one whose flag failed to write: the idempotent close runs on every such
+	// report, after the flag and the whole answer (writeCompleteJSON), on the request's context, with no lock held.
+	writeCompleteJSON(w, status, map[string]any{"state": ch.Start.State})
+	if s.closeApprovalsUnderEarlierPolicy(ctx, claims.RunID, ch.Start.Generation) > 0 {
+		s.approvalClosed(ctx, claims.RunID)
+	}
+}
+
+// writeCompleteJSON is writeJSON with a Content-Length, flushed: the client reads the whole answer, and sees it end,
+// while the handler goes on with work the answer does not wait for.
+func writeCompleteJSON(w http.ResponseWriter, status int, v any) {
+	body, _ := json.Marshal(v)
+	body = append(body, '\n')
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
+	_ = http.NewResponseController(w).Flush()
 }
 
 func isSHA256Hex(v string) bool {

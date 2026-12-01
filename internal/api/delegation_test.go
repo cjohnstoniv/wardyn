@@ -197,6 +197,7 @@ func TestDelegation_AllowListRouteWalk(t *testing.T) {
 		"POST /api/v1/me/ssh-keys":                false,
 		"POST /api/v1/approvals/{id}/approve":     false,
 		"POST /api/v1/approvals/{id}/deny":        false,
+		"POST /api/v1/approvals/{id}/close-stale": false,
 		"POST /api/v1/admin/delegates":            false,
 		"GET /api/v1/admin/delegates":             false,
 		"DELETE /api/v1/admin/delegates/{id}":     false,
