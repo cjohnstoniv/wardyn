@@ -17,53 +17,56 @@ Organisation scale, and credentials kept out of the sandbox. Runs can carry extr
 a schedule, pause, use a GPU, and keep MCP servers in a sandbox of their own. A Windows VM desktop is new, off by
 default and not yet tried with a real Windows image on a real host. Organisations get sites, team drives, runner
 drains, allow and deny lists kept from a file, inbound federation, browser lockdown, and walls on local folders and
-runners. Host-scoped secrets that meet the placeholder limits reach the sandbox as placeholders, echoed credentials are
-scrubbed, and Bedrock and AWS CLI requests are signed again at the proxy.
+runners. Host-scoped secrets that meet the placeholder limits reach the sandbox as placeholders. The run's proxy masks
+the exact bytes of credentials it holds when a response echoes them, and re-signs eligible Bedrock and AWS CLI lanes.
 
 This is the first final release of the 0.11 line, after 10 release candidates. Upgrading from 0.10.x, read the
 candidates' sections below, newest first: they list every change in detail, and each "Before you upgrade" step applies
-to you. The features new in 0.11 stay off until an admin turns them on under `features` in site config; the defaults
-below change without that. There is no rolling upgrade across this release: stop every older replica before the first
-new one starts. Upgrade the runners with the server, and a pinned proxy image before it. `WARDYN_MCP_LOCAL_SERVERS` is
-removed, so end any run with an MCP server that starts from a command first. On a large audit history, plan a
-maintenance window for migration `0435`, as the 0.11.0-rc.6 notes describe. The 0.11.0-rc.9 notes' "Split-role
-installs" bullets name the grant for every table the 0.11 migrations add. The Known issues in the 0.11.0-rc.10 notes
-still hold, and so does the list-token issue its corrections restate.
+to you. A 0.11 feature with a switch under `features` in site config stays off until an admin turns it on; each
+candidate's notes say how to turn on its features and what each needs first. The defaults below change without that.
+There is no rolling upgrade across this release: stop every older replica before the first new one starts. Upgrade the
+runners with the server, and a pinned proxy image before it. `WARDYN_MCP_LOCAL_SERVERS` is removed, so end any run
+with an MCP server that starts from a command first. On a large audit history, plan a maintenance window for migration
+`0435`, as the 0.11.0-rc.6 notes describe. The 0.11.0-rc.9 notes' "Split-role installs" bullets name the grant for
+every table the 0.11 migrations add. The Known issues in the 0.11.0-rc.10 notes still hold, and so does the list-token
+issue its corrections restate.
 
 ### Defaults changed by this upgrade
 
 Each entry names the candidate that first shipped it; its notes have the detail.
 
 - **Each run on the server's Kubernetes cluster gets its own Service** (rc.4). Its agent reaches its proxy through a
-  ClusterIP Service and EndpointSlice, and the chart renders two admission policies that need Kubernetes 1.30 or
-  later. Each run takes one Service address and counts against a `services` quota. For the old path, set
-  `k8s.runService.enabled=false` (`WARDYN_K8S_RUN_SERVICE=off`).
+  ClusterIP Service and EndpointSlice. Each run takes one Service address and counts against a `services` quota. When
+  the chart manages its two admission policies (`k8s.admissionPolicies.create`), it renders them, which needs
+  Kubernetes 1.30 or later. For the old path, set `k8s.runService.enabled=false` (`WARDYN_K8S_RUN_SERVICE=off`).
 - **A push that removes a review path is held** (rc.7). With `WARDYN_PUSH_HOLD_REMOVALS` on, a push that removes a
-  file matching `require_review_paths` is held, or refused on an unattended run. Runs with review paths need runners
-  at 0.10.4 or later. For the old behaviour, set `WARDYN_PUSH_HOLD_REMOVALS=false`.
+  file matching `require_review_paths` is held. An unattended run's push is refused instead, unless its policy sets
+  `push_rules.hold_unattended` to `hold`. Runs with review paths need runners at 0.10.4 or later. For the old
+  behaviour, set `WARDYN_PUSH_HOLD_REMOVALS=false`.
 - **Identity narrowing is enforced** (rc.8). Under `WARDYN_IDENTITY_NARROWING=enforce`, a unit or group decider needs
   the host's `egress_host` grant to approve an egress host request, and restrictions on every user type a sign-in
-  matches apply. To read what this changes first, start with `audit`; to keep recording only, set
-  `WARDYN_IDENTITY_NARROWING=audit`.
+  matches apply. While a restriction names a user type other than a person's own, a stale or truncated group snapshot
+  refuses their launch or revive (`groups_snapshot_stale`) until they sign in again or mint a new API token. To read
+  what this changes first, start with `audit`; to keep recording only, set `WARDYN_IDENTITY_NARROWING=audit`.
 - **A CLI sign-in needs its code typed** (rc.10). The approve page no longer shows the code `wardyn login` prints, so
   the person types it there. For the old behaviour, set `WARDYN_CLI_SIGN_IN_REQUIRE_CODE=false`.
 - **Host-scoped secrets reach the sandbox as placeholders** (rc.10). An `env_secret` or `file_secret` grant whose
   scope names a `host` gets a placeholder, which the proxy fills only in the `Authorization` header of a request to
   that host. A grant that misses a limit gets the value as before; the rc.10 notes list the limits. For the old behaviour, set `WARDYN_ENV_SECRET_PLACEHOLDERS=false` or
   `WARDYN_FILE_SECRET_PLACEHOLDERS=false`.
-- **Host-scoped secrets reach a person's own runner as placeholders** (rc.10). When such a `runner_resident` grant
-  meets the same limits, its requests to its host leave from the organisation's network; one that misses a limit is
-  delivered to the runner as before. For the old behaviour, set
-  `WARDYN_RUNNER_SECRET_PLACEHOLDERS=false`.
-- **The run's proxy hides a credential an upstream response echoes** (rc.10), as `<secret-hidden>`. A runner older
-  than 0.10 is refused most new runs until it is upgraded. For the old behaviour on new dispatches, set
-  `WARDYN_PROXY_RESPONSE_SCRUB=false`.
+- **Host-scoped secrets reach a self-hosted runner as placeholders** (rc.10), on a person's runner or an
+  organisation's registered runner alike. When such a `runner_resident` grant meets the same limits, its requests to
+  its host leave from the organisation's network; one that misses a limit is delivered to the runner as before. For
+  the old behaviour, set `WARDYN_RUNNER_SECRET_PLACEHOLDERS=false`.
+- **The run's proxy hides the exact bytes of a credential it holds when an upstream response echoes them** (rc.10), as
+  `<secret-hidden>`. A compressed or re-encoded echo still passes. A runner older than 0.10 is refused most new runs
+  until it is upgraded. For the old behaviour on new dispatches, set `WARDYN_PROXY_RESPONSE_SCRUB=false`.
 - **An operator's run whose `git_pat` would sit in the sandbox is refused while the broker is off** (rc.10), as a
   member's run already was. It reaches deployments with `WARDYN_GIT_PAT_BROKER=off`. For the old behaviour, set
   `WARDYN_GIT_PAT_BROKER_OFF_REFUSED=false`.
-- **AWS requests are signed again at the proxy** (rc.10). A `bedrock_sso` lane or an AWS CLI component's lane gets a
-  placeholder key pair when the proxy can sign for all its AWS hosts. Some requests, such as presigned URLs, are then
-  refused, and such runs are refused on runners older than 0.10. For the old behaviour, set
+- **Eligible Bedrock and AWS CLI lanes are re-signed at the proxy** (rc.10). A `bedrock_sso` lane or an AWS CLI
+  component's lane gets a placeholder key pair when the proxy can sign for all its AWS hosts. Some requests, such as
+  presigned URLs, are then refused, and such runs are refused on runners older than 0.10. For the old behaviour, set
   `WARDYN_AWS_SIGV4_AT_PROXY=off`.
 
 ## [0.11.0-rc.10] — 2026-12-01
