@@ -26,11 +26,11 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
-	"strings"
 
 	"github.com/google/uuid"
 
 	"github.com/cjohnstoniv/wardyn/internal/egress"
+	"github.com/cjohnstoniv/wardyn/internal/headerfold"
 )
 
 const (
@@ -226,9 +226,9 @@ func (x *mcpExchange) mcpCallHeaders(w http.ResponseWriter, h http.Header, body 
 			return false
 		}
 		h.Del(hv.header)
-		// A name that folds to it ("_" for "-", any case) reads as it to some servers: never sent.
+		// A name that compares equal to it ignoring punctuation and case reads as it to some servers: never sent.
 		for k := range h {
-			if strings.EqualFold(strings.ReplaceAll(k, "_", "-"), hv.header) {
+			if headerfold.Fold(k) == headerfold.Fold(hv.header) {
 				delete(h, k)
 			}
 		}

@@ -11,6 +11,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [Unreleased]
 
+### Fixed
+
+- Egress: the proxy now also removes a sandbox's credential header or gateway routing header whose name differs from the listed one only in punctuation or case (`X_Api_Key`, `x.portkey.config`), the same as its hyphen spelling. Names are compared ignoring punctuation and case.
+
 ## [0.11.0] — 2026-12-02
 
 Organisation scale, and credentials kept out of the sandbox. Runs can carry extra containers beside the agent, run on
