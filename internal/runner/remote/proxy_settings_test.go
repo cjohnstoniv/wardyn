@@ -60,6 +60,9 @@ var proxySettingCases = map[string]func(*runner.ProxyConfig){
 	runnerwire.ProxySettingLLMHeaders: func(pc *runner.ProxyConfig) {
 		pc.LLMHeaders = map[string]map[string]string{"gw.corp.example": {"X-Team": "platform"}}
 	},
+	runnerwire.ProxySettingProviderModels: func(pc *runner.ProxyConfig) {
+		pc.ProviderModels = map[string][]string{"https://gw.corp.example/inference": {"model-a"}}
+	},
 	runnerwire.ProxySettingAWSSigV4Gateways: func(pc *runner.ProxyConfig) {
 		pc.AWSSigV4 = &proxy.AWSSigV4Config{Gateways: []proxy.AWSSigV4Gateway{{Host: "ai-gw.corp.example", Port: 443,
 			SigningHost: "bedrock-runtime.us-east-1.amazonaws.com"}}}

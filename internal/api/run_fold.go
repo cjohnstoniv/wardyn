@@ -241,6 +241,7 @@ var runFoldSteps = []runFoldStep{
 	{(*Server).stepWindowsPlacement, foldAll},
 	{(*Server).stepMainDrive, foldAll},
 	{(*Server).stepModelProvider, foldAll},
+	{(*Server).stepModelPick, foldAll},
 	{(*Server).stepDenyLists, foldAll},
 	{(*Server).stepAWSCLIProfile, foldAll},
 	{(*Server).stepAllowedModelsChecked, foldAll},

@@ -299,6 +299,12 @@ type Config struct {
 	// AllowedModels. Control-plane-authored; omitempty because an older proxy refuses a key it does
 	// not know.
 	BedrockRoutes map[string]string `json:"bedrock_routes,omitempty"`
+	// ProviderModels maps a model provider's address (an LLMUpstreams value, or a vendor's https://host
+	// when the provider sends to it) to the models that provider lists: a model call to that host and
+	// port names one of them exactly or is refused (provider_models.go), after the AllowedModels gate.
+	// Control-plane-authored; omitempty because an older proxy refuses a key it does not know. Empty
+	// (the default) => no provider list, byte-identical to before.
+	ProviderModels map[string][]string `json:"provider_models,omitempty"`
 	// GatewayIdentity lists the routes that carry the run's signed identity
 	// (gateway_identity.go). Control-plane-authored, same trust boundary as
 	// LLMUpstreams; it holds no token and no key. Empty (the default) => off,
@@ -767,7 +773,7 @@ func (c *Config) applyDefaultsAndValidate() error {
 	if err := c.validateLocalModels(); err != nil {
 		return err
 	}
-	return cmp.Or(c.validateAllowedModels(), c.validateBedrockRoutes(), c.validateChannelHosts(), c.validateLLMHeaders())
+	return cmp.Or(c.validateAllowedModels(), c.validateBedrockRoutes(), c.validateChannelHosts(), c.validateLLMHeaders(), c.validateProviderModels())
 }
 
 // validateInternalHostCIDRs parse-checks each internal host's CIDRs and that each lies inside

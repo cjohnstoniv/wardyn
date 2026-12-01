@@ -262,6 +262,9 @@ type ProxyConfig struct {
 	// LLMHeaders is proxy.Config.LLMHeaders: gateway host -> the non-secret headers set on its requests.
 	// Omitted when empty, so a payload without any is byte for byte what an older runner was sent.
 	LLMHeaders map[string]map[string]string `json:"llm_headers,omitempty"`
+	// ProviderModels is proxy.Config.ProviderModels: a key lane's address -> the models its provider lists.
+	// Omitted when empty, so a payload without any is byte for byte what an older runner was sent.
+	ProviderModels map[string][]string `json:"provider_models,omitempty"`
 	// VM is proxy.Config.VM. Dispatch leaves it false: the Docker driver adds the
 	// key itself for a desktop VM, whose proxy's only client is the wardyn-vmnet
 	// relay it starts.

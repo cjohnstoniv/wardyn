@@ -27,6 +27,7 @@ import { EffectChoice } from "./effect-choice";
 import { addToolRule, personalRules, removeToolRule, setDefaultEffect, mcpComponentIndex, setMcpHarnesses, type McpComponentRef } from "./harness-edits";
 import { useLocalMcpMode } from "./local-mcp";
 import { McpToggles } from "./mcp-toggles";
+import { ModelPick } from "./model-pick";
 import { defaultChoices, reasonText } from "./tool-facts";
 import { ToolRules } from "./tool-rules";
 import { StepSection } from "../../../../wardyn/step-section";
@@ -103,6 +104,7 @@ function ProviderPicker({ fact, access, harnessSet, intent, status, onSignedIn }
         {providers.map((p) => <option key={p.id} value={p.id}>{p.name ?? p.id}</option>)}
       </select>
       <p id={`${id}-help`} className="text-sm text-muted-foreground">{selected ? delivery : asked ? NR_TOOLS.PROVIDER_REQUIRED : null}</p>
+      {startsWithRun(intent, fact.harness) && <ModelPick harness={fact.harness} provider={current} intent={intent} />}
       {selected && (signedOut || stored) && (
         <Button
           type="button"

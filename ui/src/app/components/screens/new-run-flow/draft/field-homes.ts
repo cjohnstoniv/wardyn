@@ -42,7 +42,7 @@ export const FIELD_HOME: Record<string, FieldHome> = {
   ...homes("document", "ends_after_sec no_end image allowed_image devcontainer_repo devcontainer_ref placement runner_id containers " +
     "policy_id preset preset_version agent task repo workspace_id interactive task_mode interactive_start seed_auto_tools " +
     "tool_approvals integration_id model_provider"),
-  ...homes("excluded", "title description correlation_id mode_contract max_wait_sec start_at start_time_zone policy_overlay local_folder keep_work_folder machine machine_kind gpu macos_base windows_image desktop_window wall_preset"),
+  ...homes("excluded", "title description correlation_id mode_contract max_wait_sec start_at start_time_zone policy_overlay local_folder keep_work_folder machine machine_kind gpu macos_base windows_image desktop_window wall_preset model"),
   ...homes("review", policy(POLICY_REVIEW)),
   ...homes("document", policy(POLICY_DOCUMENT)),
 };
@@ -63,7 +63,7 @@ export const REVIEW_GROUP_OF_FIELD: Record<string, ReviewGroupId> = {
   ...groups("where", "machine machine_kind gpu macos_base windows_image desktop_window run_in runner_pool_id confinement_class placement runner_id image allowed_image devcontainer_repo devcontainer_ref " +
     policy("min_confinement_class")),
   ...groups("work", "workspaces drive drives start_folder no_repositories_or_drives keep_work_folder repo workspace_id " + policy("workspace_mounts workspace_repos")),
-  ...groups("tools", "tools startup components model_provider integration_id seed_auto_tools tool_approvals wall_preset " + policy("desktop")),
+  ...groups("tools", "tools startup components model_provider model integration_id seed_auto_tools tool_approvals wall_preset " + policy("desktop")),
   ...groups("access", "overrides policy_id inline_policy " + policy(`${POLICY_REVIEW} llm_inspection recording data_out outage local_folders refuse_ip_literals`)),
   ...groups("limits", "resources ends_after_sec no_end " + policy("resources auto_stop_after_sec")),
 };

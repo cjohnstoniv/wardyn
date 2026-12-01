@@ -68,6 +68,35 @@
 - Two harnesses of one run share a gateway host only through the same provider. Otherwise the run is refused, so give each harness's provider its own hostname.
 - On a gateway host the proxy drops every `x-portkey-*` header the sandbox sends, except the header the stored credential owns.
 
+## Models a provider lists
+
+A provider can list the models it serves (`models`, Settings → Model providers → Models people can pick). People pick one per run from the list, and the run's proxy refuses every other model name.
+
+| Rule | Value |
+|---|---|
+| Where | `anthropic_api_key`, `openai_api_key`, `custom_endpoint` and `local_model`; other kinds refuse the list |
+| Entry | `{id, context_window?}`: an id as the provider names it (letters, digits and `._:/@+[]-`, 1 to 256 characters, no repeats), and an optional context window in tokens, 1 to 10,000,000 |
+| How many | At most 64 |
+| Harness defaults | With a list, each harness's `model` is required and must be on it, and so must `fast_model` when set. `model` stays the default a run gets when it picks none |
+| `local_model` | Each id must also be on `local.models`, and the same name rules apply (no `/`, no cloud tag) |
+| No list | Runs use each harness's `model`, and the proxy does not check model names, as before |
+
+- A person picks with the run-create body's `model`, or the console's Model picker under the harness's provider. It is the model of the run's own agent.
+- A model the provider does not list, or any pick on a provider with no list, is refused `422` `model_not_listed`.
+- The run keeps the pick (`model` on the run), and revive and restart keep it.
+- The run's start checks the pick against the provider again. A pick the provider stopped listing is refused `model_not_listed`, and the run fails before any credential is made.
+- The harness gets the pick where it gets `model`: `ANTHROPIC_MODEL` for Claude Code, `WARDYN_CODEX_MODEL` for the Codex CLI.
+- Claude Code's tier models (`ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`) are all set to the pick, so its background calls ask for a listed model. The small tier takes `fast_model` instead when it is set.
+- The proxy allows the whole list on the provider's host and port, not only the pick, so an app that calls several listed models keeps working.
+- A run keeps the list it started with, through revive and restart: a later change to the list reaches new runs only.
+- It holds every lane a model call can leave by: the brokered route, the plain lane, a terminated tunnel and a `via_org` route. The provider's key goes to its host on any port, so those lanes refuse a port of that host the list is not for.
+- The run's governed `allowed_models` list is checked first, so a call passes only a model both lists hold. On `local_model` the list narrows the server's allowlist instead.
+- The proxy reads the model as the `allowed_models` gate does: from the JSON body of the Anthropic Messages and OpenAI chat, completions and responses routes. A path that names a deployment or engine (`deployments/{name}` or `engines/{name}`, in any case) must name a listed model too.
+- It fails closed the same way. These are refused: a body with no readable `model`; an encoded or over-limit body; a batch or upload; any other request on that address that is not a read.
+- A refusal is a `403` or `400` in the route's provider error shape, with a `brokered:provider-models` decision row.
+- A body the proxy has no room to hold at that moment is a `502` with a `brokered:llm` row instead, as under `allowed_models`.
+- The context window is shown to people only. The Claude Code and Codex CLI images read no context-window setting from Wardyn.
+
 ## What Wardyn checks, and what the gateway does
 
 | Check | Where it runs |

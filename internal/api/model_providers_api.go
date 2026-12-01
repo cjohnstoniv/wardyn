@@ -247,11 +247,13 @@ func stillDefaultRefusal(roster *types.AgentProviders, block *types.ModelProvide
 // changed (the change that, once people hold credentials for a provider,
 // invalidates every one of them), and which changed kind — and so got a fresh
 // UID (assignModelProviderUIDs), leaving every credential given for the old
-// kind to no provider. Never a base URL or a start URL: the audit log is read by
+// kind to no provider, and how many models each provider lists and whose list
+// changed. Never a base URL or a start URL: the audit log is read by
 // more people than the providers page is.
 func modelProviderAuditData(before, after types.ModelProviders) map[string]any {
 	ids, kinds, pairs, disabled, pins, changed := []string{}, []string{}, []string{}, []string{}, []string{}, []string{}
-	rekinded, identity, unbound, grants := []string{}, []string{}, []string{}, []string{}
+	rekinded, identity, unbound, grants, modelsChanged := []string{}, []string{}, []string{}, []string{}, []string{}
+	models := map[string]int{}
 	prior, priorByID := map[string]types.ModelProvider{}, map[string]types.ModelProvider{}
 	for _, p := range before.Providers {
 		prior[p.UID], priorByID[p.ID] = p, p
@@ -285,8 +287,14 @@ func modelProviderAuditData(before, after types.ModelProviders) map[string]any {
 		if old, ok := priorByID[p.ID]; ok && old.Kind != p.Kind {
 			rekinded = append(rekinded, p.ID)
 		}
+		if len(p.Models) > 0 {
+			models[p.ID] = len(p.Models)
+		}
+		if old, ok := prior[p.UID]; ok && !slices.Equal(old.Models, p.Models) {
+			modelsChanged = append(modelsChanged, p.ID)
+		}
 	}
-	for _, l := range [][]string{ids, kinds, pairs, disabled, pins, changed, rekinded, identity, unbound, grants} {
+	for _, l := range [][]string{ids, kinds, pairs, disabled, pins, changed, rekinded, identity, unbound, grants, modelsChanged} {
 		slices.Sort(l)
 	}
 	data := map[string]any{
@@ -304,6 +312,12 @@ func modelProviderAuditData(before, after types.ModelProviders) map[string]any {
 	}
 	if len(grants) > 0 { // absent unless a provider carries a service grant
 		data["service_grant"] = grants
+	}
+	if len(models) > 0 { // how many models each listing provider lists; absent when none lists any
+		data["models"] = models
+	}
+	if len(modelsChanged) > 0 { // the providers whose list this write changed; absent when none did
+		data["models_changed"] = modelsChanged
 	}
 	return data
 }
@@ -400,6 +414,11 @@ type SetupModelProvider struct {
 	// sign-in is their access state (SetupProviderAccess), not a property of the row.
 	SignIn          string `json:"sign_in,omitempty"`
 	IdentityBinding string `json:"identity_binding,omitempty"`
+
+	// Models are the models the provider lists, which a run may pick from; DefaultModels each harness's
+	// default model on it, the one a run that picks none uses. Both absent when the provider lists none.
+	Models        []types.ProviderModel `json:"models,omitempty"`
+	DefaultModels map[string]string     `json:"default_models,omitempty"`
 }
 
 // setupModelProviders is SetupStatus.ModelProviders: nil (absent) with no block,
@@ -431,6 +450,7 @@ func (s *Server) setupModelProviders(ctx context.Context, sc types.SiteConfig) [
 				row.DefaultFor = append(row.DefaultFor, h.Harness)
 			}
 		}
+		row.Models, row.DefaultModels = setupProviderModels(p, row.Harnesses)
 		if len(row.Harnesses) > 0 {
 			out = append(out, row)
 		}

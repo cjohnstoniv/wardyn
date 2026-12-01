@@ -807,6 +807,11 @@
       "keyed_by": "harness"
     },
     {
+      "name": "model",
+      "excluded": "launch",
+      "why": "A model is picked from the provider's list at each launch, and that list can change."
+    },
+    {
       "name": "run_in",
       "excluded": "launch",
       "why": "The unit a run runs in is one of the launching person's own, chosen at each launch; a template's runs run in the home unit of whoever uses it."

@@ -265,6 +265,10 @@ export interface SetupModelProvider {
   sign_in?: "oidc" | (string & {});
   // With sign_in: "console" or "none". "none" is the "not bound to your sign-in" row.
   identity_binding?: "console" | "none" | (string & {});
+  // The models a run may pick on this provider; absent when the provider lists none.
+  models?: { id: string; context_window?: number }[];
+  // Each agent's default model on this provider (agent id -> model); present only with `models`.
+  default_models?: Record<string, string>;
 }
 
 // One provider's connection state for THIS PRINCIPAL (internal/api.

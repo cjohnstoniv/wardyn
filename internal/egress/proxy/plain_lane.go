@@ -98,8 +98,8 @@ func (p *Proxy) handlePlain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The run's allowed_models judges a model host's request on this lane as on the others.
-	releaseModels, modelRefused := p.allowedModelRefused(w, r, host, port, strings.TrimPrefix(r.URL.Path, "/"))
+	// The run's allowed_models, and its provider's model list, judge a model host's request on this lane as on the others.
+	releaseModels, modelRefused := p.modelGatesRefused(w, r, host, port, strings.TrimPrefix(r.URL.Path, "/"))
 	defer releaseModels()
 	if modelRefused {
 		return

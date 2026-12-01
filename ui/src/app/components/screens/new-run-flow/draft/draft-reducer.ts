@@ -6,6 +6,7 @@
 import type { StartChoice } from "../../../../lib/schedule";
 import { isVMKind } from "../../../../lib/types/machine-kind";
 import { giveBackText, textLeft } from "../lenses/harness-lens";
+import { keepModelPick } from "../lenses/tools-lens";
 import { withKeys } from "../lenses/lens-keys";
 import { emptyGuided, initialDraft, type DocBuffer, type GuidedFacts, type NewRunDraft, type NewRunOrigin, type RunIntent } from "./run-intent";
 
@@ -39,7 +40,8 @@ export function draftReducer(draft: NewRunDraft, action: DraftAction): NewRunDra
       };
     }
     case "edit": {
-      const intent = action.apply(draft.intent);
+      // A model pick is the starting harness's on its provider: a change of either drops it (keepModelPick).
+      const intent = keepModelPick(draft.intent, action.apply(draft.intent));
       // Text held for an agent task is that task's: another shape takes none of it.
       const guided = draft.guided.heldText && intent.shape !== draft.intent.shape ? { ...draft.guided, heldText: undefined } : draft.guided;
       return { ...draft, intent, guided, revision: draft.revision + 1 };
@@ -50,7 +52,8 @@ export function draftReducer(draft: NewRunDraft, action: DraftAction): NewRunDra
       return { ...draft, doc: action.doc };
     case "commitDoc":
       return {
-        ...draft, intent: action.intent, doc: undefined, revision: draft.revision + 1,
+        // A document's pick stands only beside a harness it starts with, where the picker shows it.
+        ...draft, intent: keepModelPick(action.intent, action.intent), doc: undefined, revision: draft.revision + 1,
         origin: draft.origin.kind === "scratch" ? { kind: "import" } : draft.origin,
         // A document the person commits holds the figures they chose, so leaving macOS takes none of them back, and
         // its agent text is the run as written, so no held text is given back over it.

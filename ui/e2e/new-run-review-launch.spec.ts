@@ -84,11 +84,11 @@ async function stub(page: Page, checks: Checks, withBedrock = false): Promise<{ 
 }
 
 /** Start, then the document path to Review with a complete draft. */
-async function openReview(page: Page) {
+async function openReview(page: Page, document = DOCUMENT) {
   await gotoConsole(page);
   await navToRoute(page, "/runs/new");
   await press(page, NR_START.DOC_YAML);
-  await page.getByRole("textbox", { name: NR_DOCUMENT.EDITOR_ARIA("YAML") }).fill(DOCUMENT);
+  await page.getByRole("textbox", { name: NR_DOCUMENT.EDITOR_ARIA("YAML") }).fill(document);
   await press(page, NR_DOCUMENT.CONTINUE_REVIEW);
   await expect(page.getByRole("heading", { name: NR_REVIEW.TITLE })).toBeVisible();
 }
@@ -230,6 +230,17 @@ test.describe("New Run, Launch: the Name dialog and the Launched screen", () => 
 
     await page.getByRole("link", { name: NR_LAUNCH.VIEW_RUN }).click();
     await expect(page).toHaveURL(new RegExp(`/runs/${RUN_ID}`));
+  });
+
+  test("a model named in the run document is carried to the create as the top-level model", async ({ page }) => {
+    const seen = await stub(page, { preflight: CLEAR });
+    await openReview(page, `${DOCUMENT}  model: small-x\n`);
+    await openNameDialog(page);
+    const dialog = nameDialog(page);
+    await dialog.getByLabel(NR_LAUNCH.TITLE_LABEL).fill("picked model");
+    await dialog.getByRole("button", { name: NR_LAUNCH.LAUNCH, exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`\\?launched=${RUN_ID}$`));
+    expect(JSON.parse(seen.created[0])).toMatchObject({ model: "small-x" });
   });
 
   test("a queued run with under an hour left names the time it gives up, not 'In 1 hour' (FR-0101)", async ({ page }) => {

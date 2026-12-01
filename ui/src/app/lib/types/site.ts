@@ -448,8 +448,17 @@ export interface ModelProvider {
   azure?: AzureSettings;
   // local_model only: the model allowlist and the caps on each request.
   local?: LocalModelSettings;
+  // anthropic_api_key, openai_api_key, custom_endpoint and local_model only: the models a run may pick on this
+  // provider. Absent is no list (the harness default is the only model). Shown and stored; never sent to the agent.
+  models?: ProviderModel[];
   // The agents this provider may serve, with the settings for each.
   harnesses?: ProviderHarness[];
+}
+
+// One listed model: its id as the provider names it, and the context window in tokens when the admin knows it.
+export interface ProviderModel {
+  id: string;
+  context_window?: number;
 }
 
 // Go's types.LocalModelSettings (internal/types/model_provider.go). A zero
@@ -468,6 +477,9 @@ export interface LocalModelSettings {
 // maxLocalKeepAlive (internal/api/model_providers.go).
 export const LOCAL_MODEL_DEFAULTS = { max_context: 32768, max_output: 32768, keep_alive_seconds: 1800 } as const;
 export const LOCAL_MODEL_LIMITS = { models: 64, bound: 1048576, keep_alive_seconds: 86400 } as const;
+
+// The server's rules for a provider's list of models (`ModelProvider.models`): entries, id length and context window.
+export const MODEL_LIST_LIMITS = { models: 64, id: 256, window: 10000000 } as const;
 
 export interface ProviderAuth {
   header?: string;

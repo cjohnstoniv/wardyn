@@ -143,6 +143,12 @@ type ModelProvider struct {
 	GatewayIdentity *ModelProviderGatewayIdentity `json:"gateway_identity,omitempty"`
 	// Harnesses are the harnesses this provider serves, with per-pairing settings.
 	Harnesses []ProviderHarness `json:"harnesses,omitempty"`
+
+	// Models are the models this provider serves (provider_models.go). Absent is no list: a run uses each
+	// harness's model and its proxy does not check model names, as before. Set, each harness's model is
+	// one of them and its default, a run may pick another, and the run's proxy refuses a model call
+	// naming any model not listed.
+	Models []ProviderModel `json:"models,omitempty"`
 }
 
 // ProviderHeader is one extra header of a custom_endpoint provider.

@@ -153,6 +153,12 @@ func TestPG_CreateGetRun_RoundTrip(t *testing.T) {
 	r.AutoStopAfterSec = 900           // the effective idle cap persists on the run row
 	r.AgentExecID = "agent-exec-01"    // the exec id persists for restart-safe liveness
 	r.ModelProviderID = "corp-gateway" // the run's model-provider choice (#527) persists on the row
+	// The model picked from the provider's list (0456), with its insert neighbours set, so a value bound to the
+	// wrong column shows: gpu before it, the reserved columns and the insert-only columns after it.
+	r.Model, r.GPU = "big-1", types.GPUNvidia
+	r.Reserved.CPUMillis, r.Reserved.MemoryMiB, r.Reserved.DiskMiB = 1500, 2048, 4096
+	governed := true
+	r.LaunchGoverned = &governed
 	created := persistRun(t, ctx, pool, r)
 
 	// CreateRun returns the hydrated row.
@@ -198,6 +204,16 @@ func TestPG_CreateGetRun_RoundTrip(t *testing.T) {
 	}
 	if got.ModelProviderID != "corp-gateway" {
 		t.Errorf("model_provider_id = %q, want %q (run's model-provider choice, #527)", got.ModelProviderID, "corp-gateway")
+	}
+	if got.Model != "big-1" || got.GPU != types.GPUNvidia || got.LaunchGoverned == nil || !*got.LaunchGoverned {
+		t.Errorf("model = %q, gpu = %q, launch_governed = %v, want big-1, nvidia and true", got.Model, got.GPU, got.LaunchGoverned)
+	}
+	var cpu, mem, disk int64
+	if err := pool.QueryRow(ctx, `SELECT reserved_cpu_millis, reserved_memory_mib, reserved_disk_mib FROM agent_runs WHERE id = $1`, r.ID).Scan(&cpu, &mem, &disk); err != nil {
+		t.Fatalf("read reserved: %v", err)
+	}
+	if cpu != 1500 || mem != 2048 || disk != 4096 {
+		t.Errorf("reserved = %d/%d/%d, want 1500/2048/4096", cpu, mem, disk)
 	}
 	// SetRunAgentExecID scoped-writes the column post-create (the real path: the
 	// exec id is only known after Exec runs).

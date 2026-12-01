@@ -263,6 +263,8 @@ type Proxy struct {
 	localModels map[string]*localModel
 	// allowedModels is Config.AllowedModels and BedrockRoutes compiled (allowed_models.go). Nil == off.
 	allowedModels *modelLimit
+	// providerModels is Config.ProviderModels compiled, keyed by localModelKey (provider_models.go); nil when none.
+	providerModels map[string]*modelLimit
 	// gatewayRoutes is Options.GatewayIdentity, gatewayHolders each route's token (gateway_identity.go)
 	// and gatewayCert the run's client certificate (gateway_client_cert.go). Empty and nil == off.
 	gatewayRoutes  []GatewayIdentityRoute

@@ -605,8 +605,10 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 			p.mitmConnect(w, r, host, port, log, resumed)
 			return
 		}
-		// With allowed_models set, a model host is never an opaque tunnel: the gate cannot see into it.
-		if p.refuseOpaqueModelTunnel(w, r, host, port) {
+		// With allowed_models set, a model host is never an opaque tunnel: the gate cannot see into it. The
+		// provider's list is refused here too, before the row is marked a model tunnel, and again at openTunnel
+		// for an address the host check does not know.
+		if p.refuseOpaqueModelTunnel(w, r, host, port) || p.refuseOpaqueProviderTunnel(w, r, host, port) {
 			return
 		}
 		// Opaque tunnel: mark its allow row whatever the scanner does; llm.scan.bypass only when inspection was expected.
@@ -623,6 +625,11 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 // agent's listener; the sign-in lane passes none). relayed is a relay flow
 // resumed from its ask (decideConnect), never the stage header alone.
 func (p *Proxy) openTunnel(w http.ResponseWriter, r *http.Request, host string, port int, target string, log *egress.DecisionLog, count func(net.Conn) net.Conn, relayed bool) {
+	// A provider's listed address is never an opaque tunnel, whether or not the host reads as a model host:
+	// its list could not be held inside one (refuseOpaqueProviderTunnel).
+	if p.refuseOpaqueProviderTunnel(w, r, host, port) {
+		return
+	}
 	hj, ok := w.(http.Hijacker)
 	if !ok {
 		http.Error(w, "hijacking unsupported", http.StatusInternalServerError)

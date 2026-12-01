@@ -215,6 +215,7 @@ func normalizeModelProviders(p *types.ModelProviders) *types.ModelProviders {
 				mp.Local.Models[j] = strings.TrimSpace(mp.Local.Models[j])
 			}
 		}
+		normalizeProviderModels(mp)
 		for j := range mp.Harnesses {
 			h := &mp.Harnesses[j]
 			h.Harness, h.Model, h.Path = strings.TrimSpace(h.Harness), strings.TrimSpace(h.Model), strings.TrimSpace(h.Path)
@@ -288,6 +289,7 @@ func validateModelProviders(p *types.ModelProviders, env providerWriteEnv) ([]st
 		}
 		for _, check := range []func(types.ModelProvider) error{
 			validateProviderAddress, validateProviderAuth, validateProviderLocal, validateProviderHarnesses, validateProviderGatewayIdentity, validateProviderHeaders,
+			validateProviderModels,
 		} {
 			if err := check(mp); err != nil {
 				return nil, err

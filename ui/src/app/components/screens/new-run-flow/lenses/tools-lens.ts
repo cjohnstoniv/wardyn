@@ -81,8 +81,13 @@ function leftOutBy(walls: PersonalWallsSpec | undefined, access: AccessFacts | u
 
 export function setModelProvider(intent: RunIntent, toolId: string, provider: string): RunIntent {
   const tools = (intent.tools ?? []).map((t) => (t.id === toolId ? { ...t, model_provider: provider } : t));
-  return withKeys(intent, { tools });
+  // A model pick was made from the old provider's list.
+  const moved = startsWithRun(intent, toolId) && (intent.tools ?? []).find((t) => t.id === toolId)?.model_provider !== provider;
+  return withKeys(intent, { tools, ...(moved && { model: undefined }) });
 }
+
+/** The model the run's own agent uses on its provider: from the provider's list, or "" for the agent's default. */
+export const setModel = (intent: RunIntent, model: string): RunIntent => withKeys(intent, { model: model || undefined });
 
 /** Nothing here blocks locally: the server's setup items become Review blockers. */
 export const toolsIssues: StepValidator = () => [];
@@ -103,6 +108,23 @@ export function hostBadge(host: Pick<AccessHost, "verdict">, answered: boolean):
  * The harness that starts with the run, as the server reads it (startsHarness): an interactive harness
  * startup's tool, or a background agent task's agent. No startup, or a command one, starts none.
  */
+/**
+ * Who a model pick belongs to: the harness the run starts with and the provider its tool names. Undefined when the run
+ * starts with no harness it lists, where no picker shows, so a pick there would be sent unseen.
+ */
+export function modelPickOwner(intent: RunIntent): string | undefined {
+  const harness = intent.startup?.kind === "harness" ? intent.startup.tool : intent.workload?.kind === "agent_task" ? intent.workload.agent : undefined;
+  const tool = harness ? (intent.tools ?? []).find((t) => t.kind === "harness" && t.id === harness) : undefined;
+  return tool ? `${tool.id}\u0000${tool.model_provider ?? ""}` : undefined;
+}
+
+/** next without its model pick when the pick's owner is not the one it had in prev (modelPickOwner). */
+export function keepModelPick(prev: RunIntent, next: RunIntent): RunIntent {
+  if (next.model === undefined) return next;
+  const owner = modelPickOwner(next);
+  return owner !== undefined && owner === modelPickOwner(prev) ? next : withKeys(next, { model: undefined });
+}
+
 export const startsWithRun = (intent: RunIntent, harness: string): boolean =>
   intent.startup?.kind === "harness"
     ? intent.startup.tool === harness

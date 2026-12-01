@@ -67,6 +67,8 @@ type providerDenial struct {
 	// notListed is the one that answers 403 service_grant_not_listed.
 	serviceGrant bool
 	notListed    bool
+	// modelNotListed marks the refusal of a stored model pick the provider no longer lists (model_not_listed).
+	modelNotListed bool
 }
 
 // connectDenial is the one constructor of a credential refusal: its remedy is
@@ -258,6 +260,8 @@ type providerDispatch struct {
 	gatewayRoutes []proxy.GatewayIdentityRoute
 	// extraHeaders is ProxyConfig.LLMHeaders: {gateway host → the non-secret headers its provider sets}.
 	extraHeaders map[string]map[string]string
+	// providerModels is ProxyConfig.ProviderModels: {lane address → the models its provider lists} (provider_models.go).
+	providerModels map[string][]string
 }
 
 // addLocalModel records a local_model lane's upstream, allowlist and bounds for
@@ -415,6 +419,7 @@ func (s *Server) resolveProviderLane(ctx context.Context, run types.AgentRun, p 
 			unionAllowedDomains(policy, []string{lane.key.host})
 		}
 		prov.addLocalModel(lane.key)
+		prov.addProviderModels(lane.key)
 		if lane.key.upstream != "" {
 			if prov.upstreams == nil {
 				prov.upstreams = map[string]string{}
@@ -538,6 +543,9 @@ func providerLanePairs(run types.AgentRun, harnesses []types.RunHarness) []types
 // h's provider as its choice. Every per-provider check, env arm, grant and audit
 // row of that lane reads it, so each names its own harness and provider.
 func laneRun(run types.AgentRun, h types.RunHarness) types.AgentRun {
+	if h.Harness != run.Agent || h.ModelProviderID != run.ModelProviderID {
+		run.Model = "" // the run's model pick is its own agent's alone
+	}
 	run.Agent, run.ModelProviderID = h.Harness, h.ModelProviderID
 	return run
 }
@@ -560,6 +568,12 @@ func (s *Server) providerLaneForRun(ctx context.Context, run types.AgentRun, sit
 	case !p.Serves(run.Agent):
 		return providerLane{}, p.Kind, notServing
 	}
+	// The pick was checked at create against the provider then; this is the provider the env and the proxy's
+	// list are built from, which may list other models now.
+	if msg := modelPickRefusal(run.Model, p, true); msg != "" {
+		return providerLane{}, p.Kind, providerDenial{msg: msg, modelNotListed: true}
+	}
+	p = p.WithModelPick(run.Agent, run.Model) // the run's pick is its agent's model, in every arm's env (provider_models.go)
 	lane := providerLane{chosen: &chosenProvider{provider: p, owner: runIdentitySubject(ctx, run.CreatedBy)}}
 	if providerKeyKind(p.Kind) {
 		var ok bool
@@ -600,6 +614,9 @@ func (s *Server) refuseProviderDispatch(ctx context.Context, run types.AgentRun,
 	}
 	if d.credential {
 		data["reason"] = llmRefusalAuditReason
+	}
+	if d.modelNotListed {
+		data["reason"] = reasonModelNotListed
 	}
 	s.recordAudit(ctx, s.auditEvent(&run.ID, types.ActorSystem, "wardynd", "run.create",
 		run.ID.String(), "failure", mustJSON(data)))
@@ -687,9 +704,11 @@ func (s *Server) applyProviderEnv(ctx context.Context, run types.AgentRun, lane 
 		sandboxEnv[envAnthropicAPIKey] = "wardyn-proxy-injected"
 		if model := lane.key.model; model != "" {
 			sandboxEnv[envAnthropicModel] = model
-			// Claude Code names a model per tier; on a local model every one is
-			// the allowlisted model, so no background call asks for another.
-			if lane.chosen != nil && lane.chosen.provider.Kind == types.ModelProviderLocalModel {
+			// Claude Code names a model per tier; on a local model, or a provider that
+			// lists its models, every one is the run's model, so no background call
+			// asks for a model the proxy would refuse (fast_model, below, is the
+			// haiku tier's when set: it is on the list by validation).
+			if lane.chosen != nil && (lane.chosen.provider.Kind == types.ModelProviderLocalModel || len(lane.chosen.provider.Models) > 0) {
 				for _, k := range []string{envDefaultOpusModel, envDefaultSonnetModel, envDefaultHaikuModel} {
 					sandboxEnv[k] = model
 				}

@@ -391,6 +391,8 @@ export interface AgentRun {
   // block serving no provider for the agent, or a run created before this
   // field existed.
   model_provider_id?: string;
+  // The model the person picked from the provider's list for this run's agent; absent when none was picked.
+  model?: string;
   // AgentRun.Preset / PresetVersion (migration 0087, #1143): the launch
   // preset this run was expanded from, and which version. Absent for a run
   // sent as an explicit spec.

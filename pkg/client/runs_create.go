@@ -165,6 +165,10 @@ type CreateRunRequest struct {
 	// deployment with no model providers, or on a run that calls no model, it
 	// is refused rather than ignored.
 	ModelProvider string `json:"model_provider,omitempty"`
+	// Model picks the model this run's agent uses from its model provider's list (the provider's models).
+	// Empty uses the harness's model on the provider. A model the provider does not list, or any model on a
+	// provider with no list, is refused 422 model_not_listed. The run keeps it (AgentRun.Model).
+	Model string `json:"model,omitempty"`
 	// RunIn names the unit this run runs in: one of the caller's units, by id or exact name. Empty runs
 	// in the caller's home unit. A unit that is not one of theirs, or no unit at all, is refused 403
 	// unit_not_a_context.

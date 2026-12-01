@@ -13,6 +13,7 @@ import { LOCAL_MODEL_EDITOR } from "../../../lib/local-model-copy";
 import { MODEL_PROVIDERS, PROVIDER_EDITOR } from "../../../lib/model-providers-copy";
 import type { AzureSettings, ModelProvider, ModelProviderKind, ProviderHarness } from "../../../lib/types/site";
 import { agentCapabilityFor } from "../providers/agents-tab";
+import { modelRowsFrom, withModels, type ModelRowDraft } from "./model-provider-models-draft";
 
 // The seven kinds the editor draws, in the kind step's order (mp-packet-B.html
 // "Case (a) first", M9's one added row, and the Azure Foundry row after it): Claude subscription, Amazon
@@ -122,6 +123,8 @@ export interface ProviderDraft {
   azureRoute: AzureRoute;
   // custom_endpoint only: extra_headers, the non-secret headers a gateway routes on.
   headers: HeaderDraft[];
+  // anthropic_api_key, openai_api_key, custom_endpoint and local_model: the models a run may pick (models).
+  modelRows: ModelRowDraft[];
   harnesses: Record<string, HarnessDraft>;
 }
 
@@ -222,6 +225,7 @@ export function newDraft(kind: EditorKind, harnesses: HarnessRow[]): ProviderDra
     azureEndpoint: "",
     azureRoute: AZURE_DEFAULT_ROUTE,
     headers: [],
+    modelRows: [],
     harnesses: Object.fromEntries(
       // Azure Foundry starts on its default route, so only the harness that route serves is ticked.
       harnesses.map((h) => [h.id, { ticked: isAzure(kind) ? AZURE_HARNESS_ROUTE[h.id] === AZURE_DEFAULT_ROUTE : !incompatibleReason(kind, h.id), model: "", path: "" }]),
@@ -269,6 +273,7 @@ export function draftFrom(p: ModelProvider, harnesses: HarnessRow[]): ProviderDr
     azureEndpoint: p.azure?.endpoint ?? "",
     azureRoute: p.azure?.route ?? AZURE_DEFAULT_ROUTE,
     headers: (p.extra_headers ?? []).map((h) => ({ name: h.name, value: h.value })),
+    modelRows: modelRowsFrom(p.models),
     harnesses: rows,
   };
 }
@@ -312,10 +317,12 @@ export function providerFrom(draft: ProviderDraft, base: ModelProvider | null, t
       // A local model's agent asks for one of the listed models; the first when none was picked.
       model: h.model.trim() || (local ? draft.models[0] : undefined),
       path: endpoint ? h.path.trim() : undefined,
+      // An endpoint's Claude Code row edits its fast model, so clearing it removes it.
+      ...(endpoint && id === AZURE_FAST_HARNESS && { fast_model: h.fastModel?.trim() || undefined }),
       // The fast deployment is the Messages harness's only, on its own route; any other kind keeps what is stored.
       ...(azure && { fast_model: id === AZURE_FAST_HARNESS && draft.azureRoute === "anthropic" ? h.fastModel?.trim() || undefined : undefined }),
     }));
-  return {
+  return withModels({
     ...base,
     id: base?.id ?? providerIdFrom(name || MODEL_PROVIDERS.KIND[draft.kind], taken),
     name,
@@ -371,7 +378,7 @@ export function providerFrom(draft: ProviderDraft, base: ModelProvider | null, t
     azure: azure ? { ...base?.azure, endpoint: draft.azureEndpoint.trim() || undefined, route: draft.azureRoute } : undefined,
     extra_headers: headers.length > 0 ? headers : undefined,
     harnesses,
-  };
+  }, draft);
 }
 
 const normURL = (u?: string) => (u ?? "").trim().replace(/\/$/, "");
