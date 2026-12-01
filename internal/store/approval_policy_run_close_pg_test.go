@@ -163,6 +163,9 @@ func TestPG_CloseApprovalPolicyStale(t *testing.T) {
 		if c := st.cancelsOf(row.ID); c != 1 {
 			t.Errorf("approval.cancel rows = %d, want 1", c)
 		}
+		if ev := st.events; len(ev) == 1 && (ev[0].ActorType != types.ActorHuman || ev[0].Actor != "owner@example.com") {
+			t.Errorf("approval.cancel actor = %s/%s; want the person who closed it", ev[0].ActorType, ev[0].Actor)
+		}
 		if _, err := approval.CloseStale(ctx, st, row.ID, types.ActorHuman, "owner@example.com"); !errors.Is(err, store.ErrAlreadyDecided) {
 			t.Errorf("second close: %v; want ErrAlreadyDecided", err)
 		}

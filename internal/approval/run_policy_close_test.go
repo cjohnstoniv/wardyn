@@ -95,14 +95,13 @@ func TestCloseStale(t *testing.T) {
 	if got, err := approval.CloseStale(ctx, st, row.ID, types.ActorHuman, "owner@example.com"); err != nil || got.ID != row.ID {
 		t.Fatalf("close = %+v, %v; want the closed row", got, err)
 	}
-	if len(st.audit) != 1 || st.audit[0].Action != "approval.cancel" || st.audit[0].Target != row.ID.String() || st.audit[0].ActorType != types.ActorSystem {
-		t.Fatalf("audit = %+v; want one approval.cancel on the row, by the system", st.audit)
+	if len(st.audit) != 1 || st.audit[0].Action != "approval.cancel" || st.audit[0].Target != row.ID.String() ||
+		st.audit[0].ActorType != types.ActorHuman || st.audit[0].Actor != "owner@example.com" {
+		t.Fatalf("audit = %+v; want one approval.cancel on the row, by the person who closed it", st.audit)
 	}
-	var data struct {
-		ClosedBy map[string]string `json:"closed_by"`
-	}
-	if err := json.Unmarshal(st.audit[0].Data, &data); err != nil || data.ClosedBy["type"] != string(types.ActorHuman) || data.ClosedBy["id"] != "owner@example.com" {
-		t.Errorf("closed_by = %v, %v; want the person who closed it", data.ClosedBy, err)
+	var data map[string]any
+	if err := json.Unmarshal(st.audit[0].Data, &data); err != nil || data["reason"] != "policy_changed" || data["closed_by"] != nil {
+		t.Errorf("data = %v, %v; want reason policy_changed and the person only in the actor column", data, err)
 	}
 	current := &staleCloserStore{fakeStore: &fakeStore{}, err: types.ErrApprovalPolicyCurrent}
 	if _, err := approval.CloseStale(ctx, current, row.ID, types.ActorHuman, "owner@example.com"); !errors.Is(err, types.ErrApprovalPolicyCurrent) || len(current.audit) != 0 {

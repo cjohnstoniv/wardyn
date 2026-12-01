@@ -261,8 +261,9 @@ type StaleCloser interface {
 }
 
 // CloseStale is a person's Close on approval id, raised under a policy that is no longer in force: the store
-// closes it as a refused decision would, never deciding it, and the close gets its one approval.cancel row. The row
-// keeps the system actor, since nobody decided, and names who closed it in closed_by (byType and by). An approval
+// closes it as a refused decision would, never deciding it, and the close gets its one approval.cancel row. The row's
+// actor is the closer (byType and by), written as any person's row is, so a full seal and an erasure cover it; it
+// stays a cancel with reason policy_changed, not a decision. An approval
 // current again answers types.ErrApprovalPolicyCurrent and stays PENDING; one already decided answers
 // ErrAlreadyDecided. A store without the method answers types.ErrApprovalPolicyCurrent, closing nothing.
 func CloseStale(ctx context.Context, st Store, id uuid.UUID, byType types.ActorType, by string) (types.ApprovalRequest, error) {
@@ -275,11 +276,7 @@ func CloseStale(ctx context.Context, st Store, id uuid.UUID, byType types.ActorT
 		return types.ApprovalRequest{}, fmt.Errorf("approval: close a stale approval: %w", err)
 	}
 	ev := PolicyCancelEvent(closed)
-	var data map[string]any
-	if json.Unmarshal(ev.Data, &data) == nil {
-		data["closed_by"] = map[string]string{"type": string(byType), "id": by}
-		ev.Data, _ = json.Marshal(data)
-	}
+	ev.ActorType, ev.Actor = byType, by
 	if err := st.Record(ctx, ev); err != nil {
 		audit.LogWriteFailure(ctx, ev, err)
 	}
