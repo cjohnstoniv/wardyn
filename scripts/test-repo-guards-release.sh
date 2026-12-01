@@ -338,8 +338,9 @@ if [ -f "$LC" ]; then
             lc_pair "$ci" "$lane" lint go-lint "[$lc_save]"
             lc_pair "$ci" "$lane" unit go "[$lc_docs,$lc_save]"
             lc_pair "$ci" "$lane" pg test-pg-shard "[$lc_save]"
-            [ "$(yq -r '.jobs[].if' "$lane" | sort -u)" = "startsWith(github.ref, 'refs/heads/lane/')" ] \
-                || echo "every lane-check job's if must be exactly startsWith(github.ref, 'refs/heads/lane/')"
+            # The lane jobs skip when sandbox_qual is true; the one sandbox-qual job runs only then.
+            [ "$(yq -r '.jobs[].if' "$lane" | sort -u)" = "$(printf '%s\n' "startsWith(github.ref, 'refs/heads/lane/') && !inputs.sandbox_qual" "startsWith(github.ref, 'refs/heads/lane/') && inputs.sandbox_qual" | sort -u)" ] \
+                || echo "every lane-check job's if must be startsWith(github.ref, 'refs/heads/lane/') && !inputs.sandbox_qual, and sandbox-qual's the same with inputs.sandbox_qual"
             [ "$(yq -o=json -I0 '.on | keys' "$lane")" = '["workflow_dispatch"]' ] \
                 || echo "lane-check's on: must hold workflow_dispatch only"
             ! yq -r '.jobs[].steps[].uses // ""' "$lane" | grep -q '^actions/cache/save@' \
