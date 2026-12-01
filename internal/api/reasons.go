@@ -544,6 +544,7 @@ const (
 
 	// /api/v1/permissions (capability grants + availability).
 	reasonCapabilityGrantInvalid          = "capability_grant_invalid"           // the grant fails validation
+	reasonCapabilityGrantDenyHeld         = "capability_grant_deny_held"         // keep_deny: a deny holds the grant's key, so the allow was not written
 	reasonCapabilityKindUnknown           = "capability_kind_unknown"            // the enforcement body names an unknown capability kind
 	reasonCapabilityEnforcementStale      = "capability_enforcement_stale"       // If-Match does not match the current enforcement ETag
 	reasonAvailabilityKindNotRestrictable = "availability_kind_not_restrictable" // this capability kind cannot be restricted to a list

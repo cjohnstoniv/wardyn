@@ -3,14 +3,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// "Available to" lines about a person entry: what the adder saved when it resolved an email to a sign-in id, and
-// the server's warnings about an entry no one can match (GET /permissions/availability `warnings`). Kept apart from
-// availability-copy.ts, whose strings are frozen by the canon. Pure TS.
+// "Available to" lines about a person entry: the People search under the User adder, what Add will save, a
+// creation form's draft add, and the server's warnings about an entry no one can match (GET
+// /permissions/availability `warnings`). Kept apart from availability-copy.ts, whose strings are frozen by the
+// canon. Pure TS.
 export const AVAILABILITY_PEOPLE = {
-  SAVED_AS: (principal: string, typed: string) => `Saved as ${principal}, the sign-in id of ${typed}. Runs match people by sign-in id.`,
-  WARN_UNKNOWN: (subject: string) =>
-    `No one in People has the sign-in id or email ${subject}, so this entry matches no one. Remove it and add the person by email or sign-in id, unless they haven't signed in yet.`,
-  WARN_UNVERIFIED_EMAIL: (subject: string) =>
-    `${subject} is an email address, and this deployment doesn't trust sign-in emails for access, so this entry matches no one.`,
-  FIX: (principal: string) => `Use sign-in id ${principal} instead`,
+  PEOPLE_LABEL: "People in Wardyn matching what you typed",
+  PERSON_OPTION: (email: string, principal: string) => (email ? `${email} · sign-in id ${principal}` : `Sign-in id ${principal}`),
+  PICKED: (email: string, principal: string) =>
+    `Add gives access to ${email || principal}, sign-in id ${principal}. Runs match people by sign-in id.`,
+  TYPED: "Pick a person above, or Add saves exactly what you typed.",
+  DRAFT_ADDED: "Added here. Nothing is saved until you save the form.",
+  WARN: {
+    unknown_person: (subject: string) =>
+      `No one in Wardyn has the sign-in id or email ${subject}, so this entry matches no one unless they haven't signed in yet.`,
+    unverified_email: (subject: string) =>
+      `${subject} is an email address, and this deployment doesn't trust sign-in emails for access, so this entry matches no one.`,
+    several_people: (subject: string) => `${subject} matches more than one person in Wardyn, and gives all of them access.`,
+  },
+  FIND: "Find the person",
 } as const;

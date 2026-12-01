@@ -188,6 +188,9 @@ type grantWriteRequest struct {
 	Capability  string                      `json:"capability"`
 	Value       string                      `json:"value"`
 	Effect      types.CapabilityEffect      `json:"effect"`
+	// KeepDeny refuses an allow whose key a deny holds (409 capability_grant_deny_held) instead of flipping it:
+	// "Available to" sends it, because its list does not show denies (permissions_keep_deny.go).
+	KeepDeny bool `json:"keep_deny,omitempty"`
 }
 
 // controlCharFree reports whether s has no control characters or DEL. Applied
@@ -467,14 +470,15 @@ func (s *Server) handleUpsertCapabilityGrant(w http.ResponseWriter, r *http.Requ
 	// A fresh candidate id: UpsertCapabilityGrant returns the EXISTING row's id
 	// on a natural-key conflict, never this one — comparing the two is how the
 	// handler tells created from updated without a separate existence read.
+	keepDeny := req.KeepDeny && g.Effect == types.CapabilityAllow
 	if mode == govQueue {
-		s.holdGrantUpsert(w, r, g)
+		s.holdGrantUpsert(w, r, g, keepDeny)
 		return
 	}
 	g.ID = uuid.New()
 	g.CreatedBy = principalFromRequest(r)
-	saved, err := s.cfg.Store.UpsertCapabilityGrant(r.Context(), g)
-	if unknownUserTypeIf(w, err) {
+	saved, err := s.upsertGrantKeepingDeny(r.Context(), g, keepDeny)
+	if unknownUserTypeIf(w, err) || denyHeldIf(w, err) {
 		return
 	}
 	if err != nil {

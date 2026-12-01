@@ -202,6 +202,7 @@ describe("AvailabilityControl — states.html", () => {
       capability: KIND,
       value: ID,
       effect: "allow",
+      keep_deny: true,
     }, "");
     expect(calls).toEqual(["grant", "only"]);
     await waitFor(() => expect(screen.queryByTestId("availability-pending")).toBeNull());
@@ -244,7 +245,7 @@ describe("AvailabilityControl — states.html", () => {
 
     await userEvent.click(await screen.findByRole("button", { name: AVAILABILITY.REMOVE_ARIA("Portfolio manager") }));
 
-    await waitFor(() => expect(deleteGrantMock).toHaveBeenCalledWith("g2"));
+    await waitFor(() => expect(deleteGrantMock).toHaveBeenCalledWith("g2", ""));
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     await waitFor(() =>
       expect(screen.getByRole("button", { name: AVAILABILITY.REMOVE_ARIA("Developer") })).toBeDisabled(),

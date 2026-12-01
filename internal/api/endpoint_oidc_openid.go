@@ -4,7 +4,7 @@
 package api
 
 import (
-	"strings"
+	"regexp"
 
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
@@ -17,15 +17,19 @@ const endpointOIDCNoIDTokenRefusal = "The authority returned no identity token, 
 // oauthInvalidScope is the OAuth error an authority answers when it will not grant a scope it was asked for.
 const oauthInvalidScope = "invalid_scope"
 
+// openIDScopeWord is the scope openid named on its own in a description: lowercase, as OAuth scopes are
+// case-sensitive, and not part of a longer word, host or URL ("OpenID Connect", "openid.net" and
+// "openid-configuration" are not it).
+var openIDScopeWord = regexp.MustCompile(`(^|[^A-Za-z0-9_./:-])openid($|[^A-Za-z0-9_./:-])`)
+
 // endpointOIDCOpenIDRefused reports whether an authority's OAuth error, on the redirect back or at the token
-// endpoint, reads as a refusal of the openid scope for a row that asks for it: invalid_scope, or any error whose
-// description names openid. A row with require_id_token false asks for no openid, so it is never this. The
-// description is only read here, never echoed: it can carry what the authority was sent.
+// endpoint, is a refusal of the openid scope for a row that asks for it: invalid_scope, and a description that
+// names openid. A bare invalid_scope can be about offline_access or the row's own scopes, and no other error
+// code is a scope refusal, so both stay exchange_failed. A row with require_id_token false asks for no openid.
+// The description is read here to classify only: it never reaches the redirect or the audit row, and a log line
+// gets at most the AADSTS number in it (aadstsSuffix).
 func endpointOIDCOpenIDRefused(o *types.ProviderOIDC, code, desc string) bool {
-	if o == nil || !o.IDTokenRequired() || code == "" {
-		return false
-	}
-	return code == oauthInvalidScope || strings.Contains(strings.ToLower(desc), entraOpenIDScope)
+	return o != nil && o.IDTokenRequired() && code == oauthInvalidScope && openIDScopeWord.MatchString(desc)
 }
 
 // endpointOIDCAuthorityErrorReason is the callback code for an authority's OAuth error on a custom endpoint row:

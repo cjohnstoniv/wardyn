@@ -333,11 +333,11 @@ func TestPG_PeopleDirectory_PagingAndFilters(t *testing.T) {
 	if got := filtered(store.PeopleDirectoryFilter{Query: "sub-0"}); len(got) != 7 {
 		t.Errorf("q=sub-0 = %v, want the 7 subs", got)
 	}
-	if got := filtered(store.PeopleDirectoryFilter{Query: "SUB-0"}); len(got) != 0 {
-		t.Errorf("q=SUB-0 = %v, want none: a principal prefix is case-sensitive", got)
+	if got := filtered(store.PeopleDirectoryFilter{Query: "SUB-0"}); len(got) != 7 {
+		t.Errorf("q=SUB-0 = %v, want the 7 subs: a principal prefix ignores case, as a grant subject does", got)
 	}
 	if got := filtered(store.PeopleDirectoryFilter{Query: "USER3@"}); !slices.Equal(got, []string{"sub-03"}) {
-		t.Errorf("q=USER3@ = %v, want sub-03: an email prefix is not", got)
+		t.Errorf("q=USER3@ = %v, want sub-03: an email prefix ignores case too", got)
 	}
 	if got := filtered(store.PeopleDirectoryFilter{Query: "50%"}); len(got) != 0 {
 		t.Errorf("q=50%% = %v, want none: the prefix is literal, not a pattern", got)
