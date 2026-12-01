@@ -256,10 +256,10 @@ jobs:
     needs: changes
     if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
-    # 110: twice the longest successful leg, 53.9 minutes (go (k8s), over the last 60 completed runs,
-    # measured 2026-12-01 with docs/REPO-CI.md's recipe). All three legs ran out at 55 on a 0.11.0-rc.10
-    # train run whose internal/api prebuild alone took 20 to 25 minutes.
-    timeout-minutes: 110
+    # 120: at least twice the longest successful leg, 55.2 minutes (go (k8s) on run 46699631720, the
+    # 0.11.0-rc.10 candidate). The 60 completed runs before it, measured 2026-12-01 with docs/REPO-CI.md's
+    # recipe, peaked at 54.3. All three legs ran out at 55 on an earlier rc.10 train run.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
