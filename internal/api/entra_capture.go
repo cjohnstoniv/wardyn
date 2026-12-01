@@ -308,6 +308,9 @@ func (s *Server) redeemEntraCode(ctx context.Context, cfg ADOEntraConfig, ec ent
 	})
 	if err != nil {
 		reason := adoCaptureErrorCode(err)
+		if ec.oidc != nil && reason == adoCaptureExchangeFailed && endpointOIDCOpenIDRefused(ec.oidc.row.OIDC, resp.Error, resp.ErrorDescription) {
+			reason = reasonEndpointOIDCIDTokenMissing
+		}
 		slog.WarnContext(ctx, "wardynd: the "+ec.label()+" sign-in code exchange failed",
 			slog.String("row", ec.rowUID), slog.String("reason", reason), slog.Any("err", err))
 		return entraCodeGrant{}, reason
@@ -326,6 +329,11 @@ func (s *Server) redeemEntraCode(ctx context.Context, cfg ADOEntraConfig, ec ent
 		// compares the issuer before the person.
 		if ec.oidc != nil && reason == endpointOIDCWrongIssuerRefusal {
 			return entraCodeGrant{}, reasonEndpointOIDCIssuerMismatch
+		}
+		// Nor is a missing identity token another person: the authority issued none, and the admin's fix is
+		// require_id_token false when the client cannot ask for openid.
+		if ec.oidc != nil && reason == endpointOIDCNoIDTokenRefusal {
+			return entraCodeGrant{}, reasonEndpointOIDCIDTokenMissing
 		}
 		return entraCodeGrant{}, reasonADOCallbackIdentityBinding
 	}

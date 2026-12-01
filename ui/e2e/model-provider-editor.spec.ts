@@ -92,6 +92,49 @@ test.describe("Settings — the provider editor", () => {
     await expect(dialog.getByLabel("Base URL")).toHaveValue("http://gateway.corp.example");
     await expect(page.getByText("Provider saved.")).toHaveCount(0);
   });
+
+  test("sign-in with no identity token: the switch says matching must go too, and the save sends require_id_token false", async ({
+    page,
+  }) => {
+    const O = PROVIDER_EDITOR.OIDC;
+    const puts: { providers: Array<Record<string, unknown>> }[] = [];
+    await page.route("**/api/v1/model-providers", async (route) => {
+      const req = route.request();
+      if (req.method() === "PUT") puts.push(req.postDataJSON());
+      await route.fulfill({ status: 200, headers: { ETag: '"e2"' }, json: req.method() === "PUT" ? puts[0] : { connected_people: {} } });
+    });
+    await gotoConsole(page);
+    await navToRoute(page, "/admin/settings");
+    await expandCard(page, "Model providers");
+    await page.getByRole("button", { name: "Add model provider" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("button", { name: "Your own endpoint" }).click();
+    await dialog.getByLabel("Name").fill("Corp gateway");
+    await dialog.getByLabel("Base URL").fill("https://gateway.corp.example");
+    await dialog.getByLabel("Path").nth(0).fill("/anthropic");
+    await dialog.getByLabel("Path").nth(1).fill("/v1");
+    await dialog.getByRole("radio", { name: new RegExp(`^${O.SIGN_IN}`) }).click();
+    await dialog.getByLabel(new RegExp(`^${O.ISSUER}`)).fill("https://sso.corp.example");
+    await dialog.getByLabel(new RegExp(`^${O.CLIENT_ID}`)).fill("wardyn-llm");
+    await dialog.getByPlaceholder(O.SCOPES_PLACEHOLDER).fill("llm.invoke");
+    await dialog.getByPlaceholder(O.SCOPES_PLACEHOLDER).press("Enter");
+    const idToken = dialog.getByRole("switch", { name: O.ID_TOKEN });
+    await expect(idToken).toHaveAttribute("aria-checked", "true");
+    await idToken.click();
+    await expect(dialog.getByText(O.ID_TOKEN_NEEDS_UNBOUND)).toBeVisible();
+    await dialog.getByRole("switch", { name: O.BIND }).click();
+    await expect(dialog.getByText(O.ID_TOKEN_NEEDS_UNBOUND)).toHaveCount(0);
+    await dialog.getByRole("button", { name: PROVIDER_EDITOR.SAVE, exact: true }).click();
+    await expect(page.getByText("Provider saved.")).toBeVisible();
+    expect(puts).toHaveLength(1);
+    expect(puts[0].providers[0].oidc).toEqual({
+      issuer: "https://sso.corp.example",
+      client_id: "wardyn-llm",
+      scopes: ["llm.invoke"],
+      identity_binding: "none",
+      require_id_token: false,
+    });
+  });
 });
 
 // #538 (MP-19b): the two kinds #537 didn't build. Same stubbing shape as

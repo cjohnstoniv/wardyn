@@ -29,6 +29,7 @@ import { getExpectedPrincipal, PendingChangeError } from "../../lib/api/core";
 import { permissions as api } from "../../lib/api/permissions";
 import { getErrorMessage } from "../../lib/format";
 import { AVAILABILITY } from "../../lib/availability-copy";
+import { AVAILABILITY_PEOPLE } from "../../lib/availability-people-copy";
 import { useDeferredBusy } from "../../lib/use-deferred-busy";
 import { SubmittedNote } from "../screens/governance/submitted-note";
 import { SUBJECT_LABEL } from "../screens/permissions";
@@ -40,6 +41,7 @@ import { Input } from "../ui/input";
 import { RadioGroup, RadioGroupItem } from "../ui/radio-group";
 import { Field } from "./form-primitives";
 import { Chip } from "./primitives";
+import { resolveUserSubject } from "./availability-user-subject";
 
 // The three audiences a resource's "Only…" list can name. Here the resource IS
 // the audience picker, so all three are offered, each a plain typed value: a
@@ -189,6 +191,17 @@ function Control({ kind, value, ...family }: AvailabilityControlProps) {
         pendingOnly={pendingOnly && !view.restricted}
         audiences={grants}
         coveredBy={view.covered_by}
+        warnings={view.warnings}
+        // Replace a row no one can match with the principal the server named: the new row first, so the list is
+        // never empty while Only these is on; a held write (202) leaves the old row where it is.
+        onFix={(w) =>
+          void run("add", async () => {
+            const person = getExpectedPrincipal();
+            await api.upsertGrant({ subject_type: "user", subject: w.principal!, capability: kind, value, effect: "allow" }, person);
+            await api.deleteGrant(w.grant_id);
+            await load();
+          })
+        }
         typeName={typeName}
         busy={busy}
         choiceError={choiceError}
@@ -319,6 +332,8 @@ function AvailabilityFields({
   pendingOnly,
   audiences,
   coveredBy,
+  warnings,
+  onFix,
   typeName,
   busy,
   choiceError,
@@ -336,6 +351,8 @@ function AvailabilityFields({
   pendingOnly?: boolean;
   audiences: Audience[];
   coveredBy?: AvailabilityView["covered_by"];
+  warnings?: AvailabilityView["warnings"];
+  onFix?: (w: NonNullable<AvailabilityView["warnings"]>[number]) => void;
   typeName: (id: string) => string;
   busy: "choice" | "add" | "remove" | null;
   choiceError?: string | null;
@@ -359,9 +376,17 @@ function AvailabilityFields({
   const lastLocked = restricted && audiences.length === 1;
   const lockedReason = adminsOnly ? AVAILABILITY.LAST_AUDIENCE_LOCKED_IMAGE : AVAILABILITY.LAST_AUDIENCE_LOCKED;
 
+  // What the adder saved in place of what was typed, when a person's email resolved to their sign-in id.
+  const [savedAs, setSavedAs] = React.useState<{ principal: string; typed: string } | null>(null);
   const add = async () => {
-    const subject = audience.trim();
-    if (subject && (await onAdd(audienceType, subject))) setAudience("");
+    const typed = audience.trim();
+    if (!typed) return;
+    setSavedAs(null);
+    const subject = audienceType === "user" ? await resolveUserSubject(typed) : typed;
+    if (await onAdd(audienceType, subject)) {
+      setAudience("");
+      if (subject !== typed) setSavedAs({ principal: subject, typed });
+    }
   };
 
   return (
@@ -446,6 +471,23 @@ function AvailabilityFields({
             </div>
           )}
           {lastLocked && <p className="text-meta text-muted-foreground">{lockedReason}</p>}
+          {warnings?.map((w) => (
+            <div key={w.grant_id} className="flex flex-wrap items-center gap-2" data-testid="availability-warning">
+              <p className="text-xs leading-snug text-warning">
+                {w.kind === "unverified_email" ? AVAILABILITY_PEOPLE.WARN_UNVERIFIED_EMAIL(w.subject) : AVAILABILITY_PEOPLE.WARN_UNKNOWN(w.subject)}
+              </p>
+              {w.principal && onFix && (
+                <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => onFix(w)}>
+                  {AVAILABILITY_PEOPLE.FIX(w.principal)}
+                </Button>
+              )}
+            </div>
+          ))}
+          {savedAs && (
+            <p role="status" className="text-meta text-muted-foreground">
+              {AVAILABILITY_PEOPLE.SAVED_AS(savedAs.principal, savedAs.typed)}
+            </p>
+          )}
 
           <div className="flex flex-wrap items-center gap-2">
             <Segmented

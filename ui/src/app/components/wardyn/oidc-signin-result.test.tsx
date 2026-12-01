@@ -40,6 +40,7 @@ it.each([
   ["row_changed", T.FAIL.row_changed(T.BANNER_FAIL_NAME)],
   ["identity_binding", T.FAIL.identity_binding(T.BANNER_FAIL_NAME)],
   ["identity_issuer_mismatch", T.FAIL.issuer_mismatch(T.BANNER_FAIL_NAME)],
+  ["id_token_missing", T.FAIL.id_token_missing(T.BANNER_FAIL_NAME)],
   ["store_error", "Wardyn couldn't save your sign-in. Try again."],
   ["unusable_grant", T.FAIL.unusable_grant(T.BANNER_FAIL_NAME)],
   ["exchange_failed", T.FAIL.unreachable(T.BANNER_FAIL_NAME)],

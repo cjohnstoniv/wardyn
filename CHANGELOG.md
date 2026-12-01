@@ -13,6 +13,11 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [0.11.0-rc.10] — 2026-12-01
 
+### Fixed
+
+- A sign-in provider whose client cannot ask for `openid` can now be set up in the console: the provider form's sign-in service has a "Request an identity token (openid)" switch (`oidc.require_id_token`), on by default, which needs "Match the person to their console sign-in" off when turned off. A sign-in on a provider that asks for an identity token and gets none, or whose authority refuses `openid`, now fails with `id_token_missing` instead of `exchange_failed`, and the console tells the person to ask their admin to turn the switch off ([Endpoint sign-in](docs/operations/endpoint-sign-in.md)).
+- "Available to → Only these → User" now saves the person's sign-in id, the value a run is matched on. A typed email that is exactly one person's in People is saved as that person's sign-in id. On a deployment with OIDC sign-in, the availability read warns about a person entry that no known person can match, such as a name copied off the People page, and offers to replace an email entry with its owner's sign-in id. Existing entries are not rewritten and grant matching is unchanged.
+
 ### Before you upgrade
 
 - `WARDYN_CLI_SIGN_IN_REQUIRE_CODE` is now on by default. Approving a CLI sign-in now needs the code `wardyn login` prints in the terminal typed on the approve page, which no longer shows it. An approve without the right code answers `400` `cli_sign_in_invalid_request`. Set `WARDYN_CLI_SIGN_IN_REQUIRE_CODE=false` to show the code on the page and approve without typing it.

@@ -37,6 +37,8 @@ type availabilityView struct {
 	// honours them with no catalog row, so a person reading "Admins only" here
 	// needs to see them; they are changed on Permissions, not from this control.
 	CoveredBy []availabilityCover `json:"covered_by"`
+	// Warnings names the user rows in AllowedBy that no known person can match (permissions_availability_people.go).
+	Warnings []availabilityWarning `json:"warnings,omitempty"`
 }
 
 // availabilityCover is one prefix allow row that covers an availability value.
@@ -127,6 +129,7 @@ func (s *Server) availabilityOf(r *http.Request, kind, value string) (availabili
 	if kind == capImage {
 		v.CoveredBy = coveringPrefixes(prefixes, nonPrefix, denies, value, v.Restricted, imageSiblingIn(restricted[capImage], value))
 	}
+	v.Warnings = s.availabilityUserWarnings(r.Context(), v.AllowedBy)
 	return v, nil
 }
 

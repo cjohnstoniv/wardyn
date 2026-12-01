@@ -5,7 +5,7 @@
 
 // "How people connect" on your own endpoint, and the sign-in service it opens: the editor's OIDC half. The choice
 // is two cards, the chosen one drawn with an accent border and the word Selected. The fields are the stored
-// block's (issuer, client, secret, scopes, binding); authorize_url and token_url are not shown, and a save carries
+// block's (issuer, client, secret, scopes, binding, require_id_token); authorize_url and token_url are not shown, and a save carries
 // them through (providerFrom). The server's refusals are shown by the editor as sent; the field one names is
 // outlined here.
 import * as React from "react";
@@ -33,7 +33,8 @@ export type OIDCRefusedField =
   | "oidc.client_id"
   | "oidc.client_secret_ref"
   | "oidc.scopes"
-  | "oidc.identity_binding";
+  | "oidc.identity_binding"
+  | "oidc.require_id_token";
 
 const SCOPE_COPY: ChipCopy = {
   none: T.SCOPES_NONE,
@@ -42,6 +43,8 @@ const SCOPE_COPY: ChipCopy = {
   hint: T.SCOPES_HINT,
   remove: T.SCOPE_REMOVE,
 };
+// With require_id_token off, openid is not added.
+const SCOPE_COPY_NO_OPENID: ChipCopy = { ...SCOPE_COPY, hint: T.SCOPES_HINT_NO_OPENID };
 
 // The address a provider registers on the client: this console's origin, its base path and the callback's route.
 export const oidcCallbackURL = () => `${window.location.origin}${apiURL("/auth/provider-oidc/callback")}`;
@@ -155,6 +158,7 @@ export function OidcFields({
   const missing = !!secret && stored !== null && !stored.includes(secret);
   const callback = oidcCallbackURL();
   const bindId = React.useId();
+  const idTokenId = React.useId();
 
   return (
     <>
@@ -212,7 +216,7 @@ export function OidcFields({
           onChange={(oidcScopes) => set({ oidcScopes })}
           isBad={() => false}
           invalid={refusedAt === "oidc.scopes"}
-          copy={SCOPE_COPY}
+          copy={draft.oidcIdToken ? SCOPE_COPY : SCOPE_COPY_NO_OPENID}
           commas={false}
         />
       </Field>
@@ -234,9 +238,24 @@ export function OidcFields({
         ) : (
           <p id={bindId} className="flex items-start gap-1.5 text-xs leading-snug text-warning">
             <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-            {T.BIND_OFF}
+            {draft.oidcIdToken ? T.BIND_OFF : T.BIND_OFF_NO_ID_TOKEN}
           </p>
         )}
+      </div>
+      <div className="space-y-2" data-invalid={bad("oidc.require_id_token")}>
+        <div className="flex items-center gap-2.5">
+          <Switch checked={draft.oidcIdToken} onChange={(oidcIdToken) => set({ oidcIdToken })} label={T.ID_TOKEN} describedBy={idTokenId} />
+          <span className="text-body">{T.ID_TOKEN}</span>
+        </div>
+        <div id={idTokenId} className="space-y-1">
+          <p className="text-xs leading-snug text-muted-foreground">{draft.oidcIdToken ? T.ID_TOKEN_ON : T.ID_TOKEN_OFF}</p>
+          {!draft.oidcIdToken && draft.oidcBound && (
+            <p role="alert" className="flex items-start gap-1.5 text-xs leading-snug text-danger">
+              <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+              {T.ID_TOKEN_NEEDS_UNBOUND}
+            </p>
+          )}
+        </div>
       </div>
     </>
   );

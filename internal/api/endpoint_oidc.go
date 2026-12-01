@@ -429,7 +429,7 @@ func scrubSecrets(msg string, secrets ...string) string {
 // (an accepted algorithm and a key id), iss, aud and exp, then the nonce. A non-empty reason is a refusal.
 func (s *Server) verifyEndpointOIDCIDToken(ctx context.Context, b *endpointOIDCBinding, raw, nonce string) (*gooidc.IDToken, string) {
 	if raw == "" {
-		return nil, "the authority returned no identity token, so this sign-in could not be bound to your session"
+		return nil, endpointOIDCNoIDTokenRefusal
 	}
 	if reason := endpointOIDCHeaderRefusal(raw); reason != "" {
 		return nil, reason
@@ -764,7 +764,7 @@ func (s *Server) handleEndpointOIDCCallback(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if code := r.URL.Query().Get("error"); code != "" {
-		fail(adoCaptureErrorCode(classifyADOEntraError(code, r.URL.Query().Get("error_description"))))
+		fail(endpointOIDCAuthorityErrorReason(row.OIDC, code, r.URL.Query().Get("error_description")))
 		return
 	}
 	code := r.URL.Query().Get("code")

@@ -53,7 +53,8 @@ Some identity services never grant `openid` to a client, so no identity token is
 - Renewal works as it does for any other sign-in.
 - Turning `require_id_token` on or off is an address change: it deletes every person's stored sign-in for the row, and a sign-in that was started or stored under the other setting is refused. Leaving it out is the same as `true`, and a row that never set it keeps its sign-ins.
 - The capture audit row records `id_token: not_required` for such a row, whether or not a token came back ([Audit actions](../AUDIT-ACTIONS.md)).
-- In this release the field is set through the site-config API or a file sent with `wardyn site-config set`. The console editor keeps a value set that way when an unrelated change is saved, and shows no control for it.
+- In the console it is the "Request an identity token (openid)" switch under the provider's sign-in service, on by default. Turning it off needs "Match the person to their console sign-in" off as well; the editor says so, and a save with both is refused. The site-config API and `wardyn site-config set` set the same field.
+- When a row asks for an identity token and the authority returns none or refuses `openid`, the sign-in fails with `id_token_missing`, not `exchange_failed`. The console tells the person to ask their admin to turn the switch off.
 
 ## How a person signs in
 
@@ -68,6 +69,7 @@ Some identity services never grant `openid` to a client, so no identity token is
 | `consent_required` | The authority has not consented to this client for these scopes. An admin of the authority grants them |
 | `interaction_required` | The authority wants the person to do something more. Sign in again |
 | `exchange_failed` | The authority could not be reached or refused the code. Try again, then ask the admin to check the issuer and client |
+| `id_token_missing` | The provider asks for an identity token and the authority returned none, or refused the `openid` scope. If the client cannot ask for `openid`, the admin turns off "Request an identity token" ([When the authority does not grant `openid`](#when-the-authority-does-not-grant-openid)) |
 | `store_error` | Wardyn could not store the sign-in. Try again |
 
 - A disconnect deletes the stored sign-in. If discovery lists a revocation address, Wardyn also asks the authority to revoke the token, once, and ignores a failure.

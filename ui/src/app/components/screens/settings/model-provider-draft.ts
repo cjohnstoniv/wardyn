@@ -114,6 +114,9 @@ export interface ProviderDraft {
   oidcScopes: string[];
   // "Match the person to their console sign-in": on is identity_binding "console", off is "none".
   oidcBound: boolean;
+  // "Request an identity token (openid)": off is require_id_token false, which the server allows only with
+  // identity_binding "none". On keeps whatever the stored block had (absent or true).
+  oidcIdToken: boolean;
   // azure_foundry only: azure.endpoint and azure.route.
   azureEndpoint: string;
   azureRoute: AzureRoute;
@@ -215,6 +218,7 @@ export function newDraft(kind: EditorKind, harnesses: HarnessRow[]): ProviderDra
     oidcSecret: "",
     oidcScopes: [],
     oidcBound: true,
+    oidcIdToken: true,
     azureEndpoint: "",
     azureRoute: AZURE_DEFAULT_ROUTE,
     headers: [],
@@ -261,6 +265,7 @@ export function draftFrom(p: ModelProvider, harnesses: HarnessRow[]): ProviderDr
     oidcSecret: p.oidc?.client_secret_ref ?? "",
     oidcScopes: p.oidc?.scopes ?? [],
     oidcBound: p.oidc?.identity_binding !== "none",
+    oidcIdToken: p.oidc?.require_id_token !== false,
     azureEndpoint: p.azure?.endpoint ?? "",
     azureRoute: p.azure?.route ?? AZURE_DEFAULT_ROUTE,
     headers: (p.extra_headers ?? []).map((h) => ({ name: h.name, value: h.value })),
@@ -331,6 +336,8 @@ export function providerFrom(draft: ProviderDraft, base: ModelProvider | null, t
             client_secret_ref: draft.oidcSecret || undefined,
             scopes: draft.oidcScopes,
             identity_binding: draft.oidcBound ? undefined : "none",
+            // On writes nothing new (absent is true; a stored true rides along), so turning it back on is no change.
+            require_id_token: draft.oidcIdToken ? base?.oidc?.require_id_token || undefined : false,
           }
         : undefined,
     auth:
@@ -396,7 +403,7 @@ export function laptopBaseUrlRefused(draft: ProviderDraft): boolean {
 }
 
 // The server's oidcAddress (internal/api/endpoint_oidc.go): "" for a provider with no sign-in block, else the
-// authority, the client, the scopes and the binding. Compared as the server compares them: nothing trimmed, the
+// authority, the client, the scopes and the binding, and a marker only when require_id_token is false. Compared as the server compares them: nothing trimmed, the
 // scopes sorted but never de-duplicated (a repeat is a change), and an absent binding read as "console".
 const oidcAddress = (p: ModelProvider): string =>
   p.oidc
@@ -407,6 +414,7 @@ const oidcAddress = (p: ModelProvider): string =>
         p.oidc.client_id,
         [...(p.oidc.scopes ?? [])].sort(),
         p.oidc.identity_binding || "console",
+        ...(p.oidc.require_id_token === false ? ["id_token:not_required"] : []),
       ])
     : "";
 

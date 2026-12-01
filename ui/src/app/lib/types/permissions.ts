@@ -81,4 +81,7 @@ export interface AvailabilityView {
   allowed_by: CapabilityGrant[];
   // Images only, read-only: the registry-prefix allow rows that cover this value.
   covered_by?: { prefix: string; who: { subject_type: CapabilitySubjectType; subject: string } }[];
+  // The `user` rows in allowed_by that no known person can match (an OIDC deployment only). principal is the one
+  // person whose email the subject is, when exactly one is: the subject a run would match.
+  warnings?: { grant_id: string; subject: string; kind: "unknown_person" | "unverified_email"; principal?: string }[];
 }
