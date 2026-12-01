@@ -27,9 +27,12 @@ import (
 type upgradeEstate struct {
 	Site types.SiteConfig
 	// ClaimedPersonal counts claimed self-hosted runners a person owns. An organisation's runners
-	// (0.9.3, owner_kind org) are left out of every entry and of the grant row: they did not exist
-	// before 0.9.3, so no earlier default reached them, and nobody but an admin registers one.
+	// (0.9.3, owner_kind org) are left out of the entries before 0.11.0 and of the grant row: they did
+	// not exist before 0.9.3, so no earlier default reached them, and nobody but an admin registers one.
 	ClaimedPersonal int
+	// ClaimedRunners counts claimed self-hosted runners of either owner kind, a person's or the
+	// organisation's: both take local placement, which is what the 0.11.0 runner placeholders reach.
+	ClaimedRunners int
 	// OrgRecording is the organisation's runner-pool default recording setting; "" is preferred.
 	OrgRecording types.RecordingRequirement
 	// RecordingStoreOn: the server keeps recordings (WARDYN_RECORDING_STORE is not off).
@@ -52,10 +55,10 @@ type upgradeEstate struct {
 	PushHoldRemovals, ScrubProxyResponses                                   bool
 	EnvSecretPlaceholders, FileSecretPlaceholders, RunnerSecretPlaceholders bool
 	GitPATBrokerOff, RefuseGitPATBrokerOff                                  bool
-	AWSSigV4AtProxy, AWSSSOEndpointOverride                                 bool
-	// AWSCLIComponent: an organisation component row runs the AWS CLI (cli.kind aws). It is read only
-	// while the proxy would re-sign AWS requests, the one entry that asks.
-	AWSCLIComponent bool
+	// BedrockSigV4Lane: an enabled bedrock_sso provider whose lane dispatch would re-sign at the proxy.
+	// AWSCLISigV4Lane: the same for an organisation component row that runs the AWS CLI. Both are
+	// judged by dispatch's own awsSigV4Lane, so a lane that keeps its old path counts for neither.
+	BedrockSigV4Lane, AWSCLISigV4Lane bool
 }
 
 // defaultChange is one registry entry.
@@ -140,7 +143,8 @@ var defaultChanges = []defaultChange{
 	{
 		Release: "0.11.0-rc.4", Name: "k8s_run_service",
 		Changed: "Each run on the server's Kubernetes cluster gets its own Service: its agent reaches its proxy through a ClusterIP Service and EndpointSlice, " +
-			"the chart renders two admission policies that need Kubernetes 1.30 or later, and each run takes one Service address and counts against a services quota.",
+			"and each run takes one Service address and counts against a services quota. When the chart manages its two admission policies " +
+			"(k8s.admissionPolicies.create), it renders them, which needs Kubernetes 1.30 or later.",
 		Old: "Set k8s.runService.enabled=false (WARDYN_K8S_RUN_SERVICE=off).",
 		Applies: func(e upgradeEstate) bool {
 			return e.K8sRunService
@@ -148,8 +152,9 @@ var defaultChanges = []defaultChange{
 	},
 	{
 		Release: "0.11.0-rc.7", Name: "push_hold_removals",
-		Changed: "A push that removes a file matching require_review_paths is held, or refused on an unattended run; runs with review paths need runners at 0.10.4 or later.",
-		Old:     "Set WARDYN_PUSH_HOLD_REMOVALS=false.",
+		Changed: "A push that removes a file matching require_review_paths is held. An unattended run's push is refused instead, " +
+			"unless its policy sets push_rules.hold_unattended to hold. Runs with review paths need runners at 0.10.4 or later.",
+		Old: "Set WARDYN_PUSH_HOLD_REMOVALS=false.",
 		Applies: func(e upgradeEstate) bool {
 			return e.PushHoldRemovals
 		},
@@ -157,7 +162,8 @@ var defaultChanges = []defaultChange{
 	{
 		Release: "0.11.0-rc.8", Name: "identity_narrowing_enforced",
 		Changed: "Identity narrowing is enforced: a unit or group decider needs the host's egress_host grant to approve an egress host request, " +
-			"and restrictions on every user type a sign-in matches apply.",
+			"and restrictions on every user type a sign-in matches apply. While a restriction names a user type other than a person's own, " +
+			"a stale or truncated group snapshot refuses their launch or revive (groups_snapshot_stale) until they sign in again or mint a new API token.",
 		Old: "Set WARDYN_IDENTITY_NARROWING=audit to record only; start with audit to read what enforce changes first.",
 		Applies: func(e upgradeEstate) bool {
 			return e.IdentityNarrowingEnforced
@@ -182,17 +188,18 @@ var defaultChanges = []defaultChange{
 	},
 	{
 		Release: "0.11.0-rc.10", Name: "runner_secret_placeholders",
-		Changed: "A runner_resident env_secret or file_secret grant whose scope names a host reaches a person's own runner as a placeholder, " +
-			"and its requests to that host leave from the organisation's network. A grant that misses a placeholder limit is delivered to the runner as before.",
+		Changed: "A runner_resident env_secret or file_secret grant whose scope names a host reaches a self-hosted runner, a person's or the organisation's, " +
+			"as a placeholder, and its requests to that host leave from the organisation's network. A grant that misses a placeholder limit is delivered to the runner as before.",
 		Old: "Set WARDYN_RUNNER_SECRET_PLACEHOLDERS=false.",
 		Applies: func(e upgradeEstate) bool {
-			return e.RunnerSecretPlaceholders && e.ClaimedPersonal > 0
+			return e.RunnerSecretPlaceholders && e.ClaimedRunners > 0
 		},
 	},
 	{
 		Release: "0.11.0-rc.10", Name: "proxy_response_scrub",
-		Changed: "The run's proxy hides a credential an upstream response echoes, as <secret-hidden>; a runner older than 0.10 is refused most new runs until it is upgraded.",
-		Old:     "Set WARDYN_PROXY_RESPONSE_SCRUB=false, for new dispatches.",
+		Changed: "The run's proxy hides the exact bytes of a credential it holds when an upstream response echoes them, as <secret-hidden>; " +
+			"a runner older than 0.10 is refused most new runs until it is upgraded.",
+		Old: "Set WARDYN_PROXY_RESPONSE_SCRUB=false, for new dispatches.",
 		Applies: func(e upgradeEstate) bool {
 			return e.ScrubProxyResponses
 		},
@@ -207,12 +214,11 @@ var defaultChanges = []defaultChange{
 	},
 	{
 		Release: "0.11.0-rc.10", Name: "aws_sigv4_at_proxy",
-		Changed: "AWS requests are signed again at the proxy: a bedrock_sso lane or an AWS CLI component's lane gets a placeholder key pair when the proxy " +
-			"can sign for all its AWS hosts, some requests such as presigned URLs are then refused, and such runs are refused on runners older than 0.10.",
+		Changed: "Eligible Bedrock and AWS CLI lanes are re-signed at the proxy: a bedrock_sso lane or an AWS CLI component's lane gets a placeholder key pair " +
+			"when the proxy can sign for all its AWS hosts. Some requests, such as presigned URLs, are then refused, and such runs are refused on runners older than 0.10.",
 		Old: "Set WARDYN_AWS_SIGV4_AT_PROXY=off.",
 		Applies: func(e upgradeEstate) bool {
-			return e.AWSSigV4AtProxy && e.AWSSSOProxyInject && !e.AWSSSOEndpointOverride &&
-				(hasEnabledProvider(e.Site, types.ModelProviderBedrockSSO) || e.AWSCLIComponent)
+			return e.BedrockSigV4Lane || e.AWSCLISigV4Lane
 		},
 	},
 }
@@ -361,7 +367,6 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 		EnvSecretPlaceholders: s.cfg.EnvSecretPlaceholders, FileSecretPlaceholders: s.cfg.FileSecretPlaceholders,
 		RunnerSecretPlaceholders: s.cfg.RunnerSecretPlaceholders,
 		GitPATBrokerOff:          s.cfg.DisableGitPATBroker, RefuseGitPATBrokerOff: s.cfg.RefuseGitPATBrokerOff,
-		AWSSigV4AtProxy: s.cfg.AWSSigV4AtProxy, AWSSSOEndpointOverride: s.cfg.AWSSSOEndpointOverride != "",
 	}
 	// The k8s driver reads WARDYN_K8S_RUN_SERVICE when it registers, and boot exits on a value that is
 	// not a boolean; it is read here only where that driver is this server's executor.
@@ -378,7 +383,11 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 			return fail("list runners", err)
 		}
 		for _, r := range runners {
-			if r.State == types.RunnerClaimed && r.OwnerKind != types.RunnerOwnerOrg {
+			if r.State != types.RunnerClaimed {
+				continue
+			}
+			e.ClaimedRunners++
+			if r.OwnerKind != types.RunnerOwnerOrg {
 				e.ClaimedPersonal++
 			}
 		}
@@ -422,16 +431,42 @@ func (s *Server) upgradeEstate(ctx context.Context, site types.SiteConfig) (upgr
 		}
 	}
 	e.CustomComponentOpen = !componentDenied && (!enf[capFeature] || componentAllowed)
-	if cs, ok := s.cfg.Store.(store.ComponentStore); ok && e.AWSSigV4AtProxy && e.AWSSSOProxyInject && !e.AWSSSOEndpointOverride {
-		rows, err := cs.ListComponents(ctx, "")
-		if err != nil {
-			return fail("list organisation components", err)
-		}
-		e.AWSCLIComponent = slices.ContainsFunc(rows, func(c types.Component) bool {
-			return c.Definition.CLI != nil && c.Definition.CLI.Kind == types.CLIKindAWS
-		})
+	if e.BedrockSigV4Lane, e.AWSCLISigV4Lane, err = s.awsSigV4Lanes(ctx, site); err != nil {
+		return fail("list organisation components", err)
 	}
 	return e, true
+}
+
+// awsSigV4Lanes reports whether an enabled bedrock_sso provider, and an organisation AWS CLI row,
+// has a lane dispatch would re-sign at the proxy. Each is judged by dispatch's awsSigV4Lane on the
+// hosts dispatch would hand it. With no host it stops at the first shared switch that is off, else at
+// no_aws_host: only then are the lanes worth judging and the component rows worth reading.
+func (s *Server) awsSigV4Lanes(ctx context.Context, site types.SiteConfig) (bedrock, cli bool, err error) {
+	if _, why := s.awsSigV4Lane(nil); why.Code != awsSigV4WhyNoAWSHost {
+		return false, false, nil
+	}
+	signs := func(hosts []string) bool { _, why := s.awsSigV4Lane(hosts); return why.Code == "" }
+	if site.ModelProviders != nil {
+		bedrock = slices.ContainsFunc(site.ModelProviders.Providers, func(p types.ModelProvider) bool {
+			return p.Kind == types.ModelProviderBedrockSSO && !p.Disabled && signs(gatewaySignedHosts(providerBedrockHosts(p), bedrockSSOGatewayOf(p)))
+		})
+	}
+	cs, ok := s.cfg.Store.(store.ComponentStore)
+	if !ok {
+		return bedrock, false, nil
+	}
+	rows, err := cs.ListComponents(ctx, "")
+	if err != nil {
+		return false, false, err
+	}
+	// The row as a run would attach it: awsCLI keeps an organisation row that runs the AWS CLI, with
+	// the hosts dispatch re-signs on.
+	cli = slices.ContainsFunc(rows, func(c types.Component) bool {
+		snap := types.RunComponent{ComponentID: &c.ID, Owner: c.Owner, SelfDefined: c.Owner != "", Definition: c.Definition}
+		row := runComponents{attached: []attachedComponent{{snapshot: snap}}}.awsCLI()
+		return row != nil && signs(row.Hosts)
+	})
+	return bedrock, cli, nil
 }
 
 // upgradeChecks is the self_host_runner_grant and defaults_changed rows, in that order, for an operator.
