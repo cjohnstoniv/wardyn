@@ -37,8 +37,9 @@ const PeopleDirectoryActiveSessionWindow = 24 * time.Hour
 
 // PeopleDirectoryFilter narrows and pages ListPeopleDirectory.
 type PeopleDirectoryFilter struct {
-	// Query keeps people whose principal starts with it (case-sensitive) or whose email starts
-	// with it (case-insensitive). Empty keeps everyone.
+	// Query keeps people whose principal or email starts with it, case-insensitively: a capability
+	// subject matches a principal regardless of ASCII case (types.CanonicalUserSubject), so a person
+	// picker finds one however it is typed. Empty keeps everyone.
 	Query string
 	// State is "active" (not deactivated), "deactivated", or "" for both.
 	State string
@@ -136,7 +137,7 @@ SELECT dir.principal, dir.email, dir.entra, dir.pre_created, dir.first_sign_in_a
   LEFT JOIN portal_issuers pi ON dir.portal_issuer <> '' AND pi.issuer = dir.portal_issuer
   LEFT JOIN key_domain_login_groups g ON g.principal = dir.principal
  WHERE NOT starts_with(lower(dir.principal), 'service:')
-   AND ($1 = '' OR starts_with(dir.principal, $1) OR starts_with(lower(dir.email), lower($1)))
+   AND ($1 = '' OR starts_with(lower(dir.principal), lower($1)) OR starts_with(lower(dir.email), lower($1)))
    AND ($2 = '' OR ($2 = 'active' AND dir.deactivated_at IS NULL) OR ($2 = 'deactivated' AND dir.deactivated_at IS NOT NULL))
    AND ($3 = '' OR dir.principal COLLATE "C" > $3 COLLATE "C")
  ORDER BY dir.principal COLLATE "C"

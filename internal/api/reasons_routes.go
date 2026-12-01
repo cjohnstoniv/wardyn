@@ -486,6 +486,13 @@ const (
 	// (the token is another person's), the person cannot fix it: their admin pointed the provider at the wrong
 	// authority.
 	reasonEndpointOIDCIssuerMismatch = "identity_issuer_mismatch"
+	// reasonEndpointOIDCIDTokenMissing is an endpoint sign-in on a row that asks for an identity token (openid)
+	// whose authority answered the token request successfully but with none. The admin turns require_id_token off
+	// when the client cannot ask for openid.
+	reasonEndpointOIDCIDTokenMissing = "id_token_missing"
+	// reasonEndpointOIDCScopeRefused is an endpoint sign-in the authority refused with invalid_scope: one of the
+	// requested scopes (openid, offline_access or the row's own) was not granted. Which one is not known.
+	reasonEndpointOIDCScopeRefused = "scope_refused"
 )
 
 // The sign-in door and callback of a custom endpoint that signs people in (endpoint_oidc.go), and the paste

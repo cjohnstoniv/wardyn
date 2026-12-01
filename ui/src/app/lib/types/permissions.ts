@@ -68,6 +68,9 @@ export interface CapabilityGrantInput {
   capability: string;
   value: string;
   effect: CapabilityEffect;
+  // Refuse an allow whose key a deny holds (409 capability_grant_deny_held) rather than flip it: "Available to"
+  // sends it, since its list shows no denies.
+  keep_deny?: boolean;
 }
 
 // GET/PUT /permissions/availability/{kind}/{value} — one resource's
@@ -81,4 +84,7 @@ export interface AvailabilityView {
   allowed_by: CapabilityGrant[];
   // Images only, read-only: the registry-prefix allow rows that cover this value.
   covered_by?: { prefix: string; who: { subject_type: CapabilitySubjectType; subject: string } }[];
+  // The `user` rows in allowed_by that no known person can match, or that match more than one (an OIDC
+  // deployment only).
+  warnings?: { grant_id: string; subject: string; kind: "unknown_person" | "unverified_email" | "email_unconfirmed" | "several_people" }[];
 }

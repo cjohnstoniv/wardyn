@@ -446,19 +446,19 @@ func TestEndpointOIDC_CallbackRefusesAChangedRowAndAnAuthorityError(t *testing.T
 
 func TestEndpointOIDC_IdentityTokenRefusalsEndToEnd(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		edit func(*entrafake.Server)
+		name, want string
+		edit       func(*entrafake.Server)
 	}{
-		{"a wrong issuer", func(s *entrafake.Server) { s.SetIssuerClaim("https://other-authority.example") }},
-		{"a wrong audience", func(s *entrafake.Server) { s.SetAudienceClaim("another-client") }},
-		{"no identity token", func(s *entrafake.Server) { s.SetOmitIDToken(true) }},
+		{"a wrong issuer", reasonADOCallbackIdentityBinding, func(s *entrafake.Server) { s.SetIssuerClaim("https://other-authority.example") }},
+		{"a wrong audience", reasonADOCallbackIdentityBinding, func(s *entrafake.Server) { s.SetAudienceClaim("another-client") }},
+		{"no identity token", reasonEndpointOIDCIDTokenMissing, func(s *entrafake.Server) { s.SetOmitIDToken(true) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newOIDCFlow(t, "")
 			tc.edit(f.fake)
 			_, w := f.capture(t, oidcPersonSub)
-			if w.Code != http.StatusFound || w.Header().Get("Location") != f.errorRedirect(reasonADOCallbackIdentityBinding) {
-				t.Fatalf("status %d Location %q; want the identity-binding refusal", w.Code, w.Header().Get("Location"))
+			if w.Code != http.StatusFound || w.Header().Get("Location") != f.errorRedirect(tc.want) {
+				t.Fatalf("status %d Location %q; want the %s refusal", w.Code, w.Header().Get("Location"), tc.want)
 			}
 			if _, found := f.stored(t, oidcPersonSub); found {
 				t.Fatal("stored a sign-in whose identity token was refused")

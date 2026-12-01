@@ -113,8 +113,9 @@ export const permissions = {
   // DELETE /api/v1/permissions/grants/{id} -> 204. A 404 is tolerated as
   // "already gone" (same shape as ssh-keys.deleteKey): the row is absent
   // either way, which is what the caller asked for.
-  async deleteGrant(id: string): Promise<void> {
-    const res = await wfetch(`/permissions/grants/${encodeURIComponent(id)}`, { method: "DELETE" });
+  // person, when given, is who started the remove, checked like a POST's (asPerson).
+  async deleteGrant(id: string, person?: string): Promise<void> {
+    const res = await wfetch(`/permissions/grants/${encodeURIComponent(id)}`, { method: "DELETE", ...(person !== undefined && { asPerson: person }) });
     await throwIfPending(res);
     if (!res.ok && res.status !== 404) {
       throw new HttpError(res.status, await errText(res));

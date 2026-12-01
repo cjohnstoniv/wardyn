@@ -202,10 +202,10 @@ the ADMIN pre-authorized.
 | Route | Does |
 |---|---|
 | `GET /permissions` | the whole grant table plus every enforcement switch, one call |
-| `POST /permissions/grants` | upsert one grant on its natural key (`201` new, `200` updated) |
+| `POST /permissions/grants` | upsert one grant on its natural key (`201` new, `200` updated). With `keep_deny`, an allow whose key a deny holds is refused `409` `capability_grant_deny_held` instead of replacing it |
 | `DELETE /permissions/grants/{id}` | remove one grant |
 | `PUT /permissions/enforcement` | replace the whole switch map — an omitted kind means *off* |
-| `GET /permissions/availability/{kind}/{value}` | one resource's "Available to": `restricted`, and `allowed_by`, the allow rows naming it |
+| `GET /permissions/availability/{kind}/{value}` | one resource's "Available to": `restricted`, `allowed_by`, the allow rows naming it, and `warnings`, the person rows that match no one or several people |
 | `PUT /permissions/availability/{kind}/{value}` | `{"restricted": true}` turns on "Only…" for one resource, `false` turns it back to Everyone |
 | `GET /permissions/explain?subject_type=&subject=&kinds=` | the Explain grid, one named subject's state for every kind; see [`GET /permissions/explain`](#get-permissionsexplain) |
 | `GET /access` | the merged role-mapping table (chart + console rows, with collision/shadow provenance) plus the same before/after/changes posture the write guards below evaluate |
@@ -228,6 +228,7 @@ the ADMIN pre-authorized.
 - On `image`, the one widening kind, the restriction also switches that one image on for the people listed while the kind stays off for every other image.
 - Turning "Only…" on with no allow row naming the value is refused `400`, since the resource would then be available to nobody.
 - A policy created with `POST /policies?restricted=true`, or a model provider added with `PUT /model-providers?restricted=true`, is restricted before it is written, so it is never available to everyone, not even for a moment. Until its list is written through `POST /permissions/grants`, only admins may use it. If the restriction cannot be written, nothing is created; if the create fails after it, the restriction is lifted once the resource is confirmed absent. The console does this whenever "Only these" is chosen on a new policy or provider. An organisation `component` always starts restricted.
+- A person (`user`) row matches a sign-in id or email, never a display name. With OIDC sign-in, `warnings` names (`grant_id`, `subject`) each person row that misfits People: `unknown_person` (no current People record matches; an existing session may still use the address), `unverified_email` (an email sign-in does not vouch for, so it grants nothing), `email_unconfirmed` (a directory address, such as a SCIM or pre-created one, that Wardyn's records cannot confirm a sign-in uses) or `several_people` (more than one current People record matches). Rows are never rewritten. The console's User adder saves the person picked from People by sign-in id, or the typed text as is, and sends `keep_deny`.
 - `egress_host` and `secret` values can't be restricted (`400`).
 - The value is the rest of the path, so an image ref's slashes need no escaping.
 

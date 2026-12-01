@@ -154,6 +154,18 @@ export const PROVIDER_EDITOR = {
     BIND_ON: "A person can connect only the account that is theirs in Wardyn. The issuer above must be the service people sign in to Wardyn with.",
     BIND_OFF:
       "Wardyn won't check that the account a person signs in with is theirs. It records the issuer and account id of each connection, so you can see which account was connected. This is no stricter than people pasting a token.",
+    // With no identity token there is no issuer or account id to record.
+    BIND_OFF_NO_ID_TOKEN:
+      "Wardyn won't check that the account a person signs in with is theirs, and with no identity token it records no issuer or account id either. This is no stricter than people pasting a token.",
+    ID_TOKEN: "Request an identity token (openid)",
+    ID_TOKEN_ON:
+      "Wardyn asks for openid and checks the identity token that comes back. Turn this off if your sign-in service won't give this client openid.",
+    ID_TOKEN_OFF:
+      "Wardyn won't ask for openid or check an identity token. Nothing about the account is compared: each sign-in is kept under the Wardyn person who made it.",
+    // The server refuses require_id_token false with the console binding (oidc.require_id_token).
+    ID_TOKEN_NEEDS_UNBOUND:
+      "Turn off \"Match the person to their console sign-in\" too. Matching needs the identity token, so Save is refused while it is on.",
+    SCOPES_HINT_NO_OPENID: "offline_access is always added, and openid is not. Add at least one scope your endpoint needs.",
     CONFIRM_TITLE: (name: string) => `Change how ${name} signs people in?`,
     CONFIRM_BODY: (n: number) =>
       `The sign-ins ${n} people made were for the old issuer, client, scopes or account matching, so they are deleted. Everyone who connected signs in again.`,

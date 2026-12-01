@@ -816,7 +816,7 @@ func doTokenRequest(ctx context.Context, rt http.RoundTripper, ta tokenAuthority
 func classifyADOEntraError(code, desc string) error {
 	switch {
 	case code == entraOAuthConsentRequired || strings.Contains(desc, entraConsentRequiredCode):
-		return fmt.Errorf("%w: %s (%s)", ErrADOEntraConsentRequired, code, entraConsentRequiredCode)
+		return fmt.Errorf("%w: %s (%s)", ErrADOEntraConsentRequired, oauthCodeForLog(code), entraConsentRequiredCode)
 	case code == entraOAuthInteractionRequired || code == entraOAuthLoginRequired:
 		return fmt.Errorf("%w: %s%s", ErrADOEntraInteractionRequired, code, aadstsSuffix(desc))
 	case code == "invalid_grant":
@@ -827,8 +827,20 @@ func classifyADOEntraError(code, desc string) error {
 	// stored sign-in survives, as Entra's invalid_client does elsewhere in
 	// this tree (the Key Vault client).
 	default:
-		return fmt.Errorf("%w: the authority refused with %s", ErrADOEntraUnavailable, code)
+		return fmt.Errorf("%w: the authority refused with %s", ErrADOEntraUnavailable, oauthCodeForLog(code))
 	}
+}
+
+// oauthCodePattern is an OAuth error code's shape (RFC 6749 names them in lowercase and underscores).
+var oauthCodePattern = regexp.MustCompile(`^[a-z_]{1,64}$`)
+
+// oauthCodeForLog is code as the error, and so the log, carries it: an authority's own text in that field is
+// replaced, so nothing but a code-shaped word from the authority reaches a log line.
+func oauthCodeForLog(code string) string {
+	if oauthCodePattern.MatchString(code) {
+		return code
+	}
+	return "an unrecognised error code"
 }
 
 // aadstsPattern is the AADSTS number Entra puts in an error description. The OAuth code alone says
