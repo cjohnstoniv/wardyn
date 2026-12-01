@@ -13,6 +13,10 @@ This file holds `[Unreleased]` and the newest released minor line. Older release
 
 ## [0.11.0-rc.10] — 2026-12-01
 
+### Added
+
+- `WARDYN_LLM_BASE_URL`: every run with a model lane gets the brokered model route as a variable, whatever its workload (a harness, a command, a custom image). An app that brings its own model SDK uses the value unchanged as its base URL, with the placeholder key, and the proxy adds the credential there. It holds the base of one model family, the first lane that has a provider: `<proxy>/wardyn/llm/anthropic` on an Anthropic lane, and `<proxy>/wardyn/llm/openai/v1` (or `.../openai` when the gateway supplies its own path prefix) on an OpenAI lane. It is unset on a run with no model lane or with only subscription, Bedrock or Azure lanes. No `ANTHROPIC_BASE_URL` is set for an app. A proxy URL that ends in a slash no longer gives `//wardyn/` routes, `WARDYN_CODEX_BASE_URL` and `OPENAI_BASE_URL` included. See [CREDENTIALS.md](docs/CREDENTIALS.md#bring-your-own-app-not-a-harness).
+
 ### Fixed
 
 - A stale approval whose held request had timed out no longer stays pending until the run ends. When a run's proxy confirms the policy a live egress edit or a revive started, Wardyn closes each pending approval of that run raised under an earlier policy. Each closes as a decision on it would: `CANCELLED`, reason `policy_changed`, one `approval.cancel` row. The console also offers Close on a stale approval, which closes it only while it is still stale and never denies it ([POLICIES.md](docs/POLICIES.md#an-approval-is-bound-to-the-policy-it-was-raised-under)).

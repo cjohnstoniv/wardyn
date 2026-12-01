@@ -65,18 +65,21 @@ func joinKinds() []joinKind {
 			Harnesses: []types.ProviderHarness{{Harness: "claude-code", Model: "m-ak"}}},
 			agent: "claude-code", store: putKey, credState: mpRunNoKey,
 			grantHost: "api.anthropic.com", grantName: providerSecretName("uid-ak", providerKeyPart),
-			env:   map[string]string{"ANTHROPIC_API_KEY": joinPlaceholder, "ANTHROPIC_MODEL": "m-ak"},
+			env: map[string]string{"ANTHROPIC_API_KEY": joinPlaceholder, "ANTHROPIC_MODEL": "m-ak",
+				"WARDYN_LLM_BASE_URL": joinProxyURL + "/wardyn/llm/anthropic"},
 			noEnv: []string{"ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "WARDYN_CLAUDE_MANAGED_B64"}},
 		{p: types.ModelProvider{ID: "openai-key", UID: "uid-ok", Kind: types.ModelProviderOpenAIAPIKey,
 			Harnesses: []types.ProviderHarness{{Harness: "codex-cli"}}},
 			agent: "codex-cli", store: putKey, credState: mpRunNoKey,
 			grantHost: "api.openai.com", grantName: providerSecretName("uid-ok", providerKeyPart),
 			env: map[string]string{"OPENAI_API_KEY": joinPlaceholder, "OPENAI_BASE_URL": joinProxyURL + "/wardyn/llm/openai",
-				"CODEX_API_KEY": joinPlaceholder, "WARDYN_CODEX_BASE_URL": joinProxyURL + "/wardyn/llm/openai/v1"},
+				"CODEX_API_KEY": joinPlaceholder, "WARDYN_CODEX_BASE_URL": joinProxyURL + "/wardyn/llm/openai/v1",
+				"WARDYN_LLM_BASE_URL": joinProxyURL + "/wardyn/llm/openai/v1"},
 			noEnv: []string{"ANTHROPIC_API_KEY"}},
 		{p: endpoint, agent: "claude-code", store: putKey, credState: mpRunNoToken,
 			grantHost: "gw.corp.example", grantName: providerSecretName("uid-gw", providerKeyPart),
-			env:   map[string]string{"ANTHROPIC_API_KEY": joinPlaceholder, "ANTHROPIC_MODEL": "m-gw"},
+			env: map[string]string{"ANTHROPIC_API_KEY": joinPlaceholder, "ANTHROPIC_MODEL": "m-gw",
+				"WARDYN_LLM_BASE_URL": joinProxyURL + "/wardyn/llm/anthropic"},
 			noEnv: []string{"ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK"}},
 		{p: sub, agent: "claude-code", credState: mpSubNotSignedIn,
 			store: func(st secretstore.Store, p types.ModelProvider) error {
@@ -85,13 +88,13 @@ func joinKinds() []joinKind {
 			grantHost: "api.anthropic.com", grantName: providerSecretName("uid-sub", providerOAuthPart),
 			env: map[string]string{"ANTHROPIC_BASE_URL": "https://api.anthropic.com", "CLAUDE_CONFIG_DIR": "/home/agent/.claude-run",
 				"WARDYN_CLAUDE_MANAGED_B64": joinAnyValue, "ANTHROPIC_MODEL": "claude-opus-4-1"},
-			noEnv: []string{"ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK"}},
+			noEnv: []string{"ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "WARDYN_LLM_BASE_URL"}},
 		{p: sso, agent: "claude-code", credState: mpBRNotSignedIn,
 			store: func(st secretstore.Store, p types.ModelProvider) error {
 				return st.Put(context.Background(), providerSecretName(p.UID, providerSSOPart), brBlob(brOwnerToken, "123456789012", "BedrockUser", later))
 			},
 			grantHost: "portal.sso.us-west-2.amazonaws.com", grantName: types.AWSSSOAccessTokenSecret,
-			env: bedrockEnv, noEnv: []string{"ANTHROPIC_API_KEY", "AWS_BEARER_TOKEN_BEDROCK", "WARDYN_CLAUDE_MANAGED_B64"}},
+			env: bedrockEnv, noEnv: []string{"ANTHROPIC_API_KEY", "AWS_BEARER_TOKEN_BEDROCK", "WARDYN_CLAUDE_MANAGED_B64", "WARDYN_LLM_BASE_URL"}},
 		{p: bearer, agent: "claude-code", store: putKey, credState: mpRunNoKey,
 			grantHost: "vpce-1.bedrock-runtime.us-west-2.vpce.amazonaws.com", grantName: providerSecretName("uid-bearer", providerKeyPart),
 			env: func() map[string]string {
@@ -101,7 +104,7 @@ func joinKinds() []joinKind {
 				}
 				return e
 			}(),
-			noEnv: []string{"ANTHROPIC_API_KEY", "WARDYN_CLAUDE_MANAGED_B64"}},
+			noEnv: []string{"ANTHROPIC_API_KEY", "WARDYN_CLAUDE_MANAGED_B64", "WARDYN_LLM_BASE_URL"}},
 	}
 }
 
@@ -340,9 +343,10 @@ func assertJoinNoProvider(t *testing.T, k joinKind, st *subStore, plan dispatchL
 		t.Errorf("detail %q upstreams %v provider %v, want the no-provider detail and nothing else", plan.llmUnavailableDetail, plan.llmUpstreams, plan.llm.provider)
 	}
 	placeholder := map[string]map[string]string{
-		"claude-code": {"ANTHROPIC_API_KEY": joinPlaceholder},
+		"claude-code": {"ANTHROPIC_API_KEY": joinPlaceholder, "WARDYN_LLM_BASE_URL": joinProxyURL + "/wardyn/llm/anthropic"},
 		"codex-cli": {"OPENAI_API_KEY": joinPlaceholder, "OPENAI_BASE_URL": joinProxyURL + "/wardyn/llm/openai",
-			"CODEX_API_KEY": joinPlaceholder, "WARDYN_CODEX_BASE_URL": joinProxyURL + "/wardyn/llm/openai/v1"},
+			"CODEX_API_KEY": joinPlaceholder, "WARDYN_CODEX_BASE_URL": joinProxyURL + "/wardyn/llm/openai/v1",
+			"WARDYN_LLM_BASE_URL": joinProxyURL + "/wardyn/llm/openai/v1"},
 	}[k.agent]
 	assertJoinEnv(t, env, placeholder, []string{"CLAUDE_CODE_USE_BEDROCK", "WARDYN_CLAUDE_MANAGED_B64", "AWS_BEARER_TOKEN_BEDROCK", "ANTHROPIC_BASE_URL"})
 }
