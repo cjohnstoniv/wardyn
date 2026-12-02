@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cjohnstoniv/wardyn/internal/cliutil"
 	sdk "github.com/cjohnstoniv/wardyn/pkg/client"
 )
 
@@ -425,11 +426,12 @@ func TestRunForward_TicketPathReportsAndMintsPerAttempt(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var argvs [][]string
-	var tickets, readies []string
+	var tickets, readies, envErrs []string
 	prev := runSSHChild
 	runSSHChild = func(c *exec.Cmd) error {
 		argvs = append(argvs, c.Args)
 		tickets = append(tickets, lastEnv(c.Env, sshTicketEnv))
+		envErrs = append(envErrs, ticketThenReadyEnv(c.Env, len(argvs)))
 		ready := lastEnv(c.Env, forwardReadyEnv)
 		readies = append(readies, ready)
 		forwardNotify(ready)
@@ -456,6 +458,14 @@ func TestRunForward_TicketPathReportsAndMintsPerAttempt(t *testing.T) {
 		t.Fatalf("ssh runs %d, mints %d; want 2 and 2", len(argvs), f.mints.Load())
 	}
 	eq(t, tickets, []string{"tkt-1", "tkt-2"})
+	for i, e := range envErrs {
+		if e != "" {
+			t.Errorf("attempt %d: %s", i+1, e)
+		}
+	}
+	if v := os.Getenv(sshTicketEnv); v != "" {
+		t.Errorf("this process's %s = %q after the runs; want it never set", sshTicketEnv, v)
+	}
 	tok1, tok2 := readyToken(readies[0]), readyToken(readies[1])
 	if len(tok1) != 32 || len(tok2) != 32 || tok1 == tok2 {
 		t.Errorf("ready entries %q, want two different tokens", readies)
@@ -483,6 +493,28 @@ func TestRunForward_TicketPathReportsAndMintsPerAttempt(t *testing.T) {
 	if !strings.Contains(errOut.String(), "reconnecting in") {
 		t.Errorf("stderr = %q, want the reconnecting line", errOut.String())
 	}
+}
+
+// ticketThenReadyEnv says what is wrong with a reconnecting ticket-path child's environment, or "": the scrubbed
+// environment, then the attempt's ticket once, then the readiness entry last, and the ticket never in this process.
+func ticketThenReadyEnv(env []string, attempt int) string {
+	if v := os.Getenv(sshTicketEnv); v != "" {
+		return fmt.Sprintf("this process's %s = %q at the child's start; want it never set", sshTicketEnv, v)
+	}
+	n := 0
+	for _, kv := range env {
+		if strings.HasPrefix(kv, sshTicketEnv+"=") {
+			n++
+		}
+	}
+	want := fmt.Sprintf("%s=tkt-%d", sshTicketEnv, attempt)
+	if n != 1 || len(env) < 2 || env[len(env)-2] != want || !strings.HasPrefix(env[len(env)-1], forwardReadyEnv+"=") {
+		return fmt.Sprintf("child env holds the ticket %d times and ends %q; want %q once, then the %s entry last", n, env[max(0, len(env)-2):], want, forwardReadyEnv)
+	}
+	if !slices.Equal(env[:len(env)-2], cliutil.ScrubChildEnv(os.Environ())) {
+		return "the entries before the ticket are not the scrubbed environment"
+	}
+	return ""
 }
 
 func TestForwardReadyOpts(t *testing.T) {
@@ -908,4 +940,48 @@ func TestForwardAttemptJudgesReportsOnInstants(t *testing.T) {
 			t.Errorf("up %v, err %v; want an attempt whose settle reaches the give-up never counted up", up, err)
 		}
 	})
+}
+
+// A report that arrived before the start deadline counts, even when the start timer is readable beside it. Go's
+// select picks between two readable channels at random, so a revert to judging the start timer alone fails each
+// round with even odds; 64 rounds make that a failure in all but 2^-64 of runs. The settle timer's send closes
+// settled, so the attempt ends only after forwardAttempt has counted it up.
+func TestForwardAttemptCountsAReportWaitingBesideTheStartTimer(t *testing.T) {
+	prev := forwardTimer
+	t.Cleanup(func() { forwardTimer = prev })
+	for round := range 64 {
+		made := 0
+		settled, quit := make(chan struct{}), make(chan struct{})
+		forwardTimer = func(time.Duration) (<-chan time.Time, func() bool) {
+			made++
+			if made == 1 { // the start timer, readable at once
+				c := make(chan time.Time, 1)
+				c <- time.Now()
+				return c, func() bool { return true }
+			}
+			c := make(chan time.Time) // the settle timer
+			go func() {
+				select {
+				case c <- time.Now():
+					close(settled)
+				case <-quit:
+				}
+			}()
+			return c, func() bool { return true }
+		}
+		startBy := time.Now().Add(time.Second)
+		ready := make(chan time.Time, 1)
+		ready <- startBy.Add(-time.Millisecond)
+		up, err := forwardAttempt(context.Background(), startBy, time.Time{}, ready, func(ctx context.Context) error {
+			select {
+			case <-settled:
+			case <-ctx.Done():
+			}
+			return nil
+		})
+		close(quit)
+		if !up || err != nil {
+			t.Fatalf("round %d: up %v, err %v; want a report before the start deadline counted up", round, up, err)
+		}
+	}
 }

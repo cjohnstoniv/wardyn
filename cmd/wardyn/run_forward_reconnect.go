@@ -237,7 +237,8 @@ var forwardTimer = func(d time.Duration) (<-chan time.Time, func() bool) {
 // cancelled and returns errForwardNotUp, however long the attempt itself would block. With a non-zero stopAt, an
 // attempt not yet up by then is cancelled the same way, report or not: a report whose settle would end at or after
 // stopAt can never count, so a late report does not stretch the give-up deadline. judgeForwardReport decides on
-// instants, so a report that waited behind an expired timer is judged by when it arrived.
+// instants, and a report already waiting when a deadline fires is judged first, so a report that waited behind an
+// expired timer is judged by when it arrived.
 func forwardAttempt(ctx context.Context, startBy, stopAt time.Time, ready <-chan time.Time, attempt func(context.Context) error) (bool, error) {
 	actx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -260,26 +261,46 @@ func forwardAttempt(ctx context.Context, startBy, stopAt time.Time, ready <-chan
 		stopC = c
 	}
 	up := false
+	stopSettle := func() bool { return false }
+	defer func() { stopSettle() }()
+	// report judges a report that arrived at readyAt; false means the attempt is not up.
+	report := func(readyAt time.Time) bool {
+		ready, startC = nil, nil
+		switch judgeForwardReport(readyAt, startBy, stopAt, forwardSettle) {
+		case forwardReportLate:
+			return false
+		case forwardReportSettles:
+			settleC, stopSettle = forwardTimer(time.Until(readyAt.Add(forwardSettle)))
+		} // forwardReportPastGiveUp: no settle; stopC ends it
+		return true
+	}
+	// pending judges a report already waiting when a deadline fires, whichever channel select read first.
+	pending := func() bool {
+		select {
+		case readyAt := <-ready:
+			return report(readyAt) && settleC != nil
+		default:
+			return false
+		}
+	}
 	for {
 		select {
 		case err := <-done:
 			return up, err
 		case readyAt := <-ready:
-			ready, startC = nil, nil
-			switch judgeForwardReport(readyAt, startBy, stopAt, forwardSettle) {
-			case forwardReportLate:
+			if !report(readyAt) {
 				return notUp()
-			case forwardReportSettles:
-				c, stop := forwardTimer(time.Until(readyAt.Add(forwardSettle)))
-				defer stop()
-				settleC = c
-			} // forwardReportPastGiveUp: no settle; stopC ends it
+			}
 		case <-settleC:
 			up, settleC, stopC = true, nil, nil
 		case <-startC:
-			return notUp()
+			if !pending() {
+				return notUp()
+			}
 		case <-stopC:
-			return notUp()
+			if !pending() {
+				return notUp()
+			}
 		}
 	}
 }

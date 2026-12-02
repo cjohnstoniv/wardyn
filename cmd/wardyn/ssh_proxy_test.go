@@ -187,7 +187,7 @@ type verbCase struct {
 
 var ticketVerbs = []verbCase{
 	{"exec", runExecCmd, []string{testRunID, "--", "echo", "hi there"}},
-	{"forward", runForwardCmd, []string{testRunID, "8080:3000", "5000"}},
+	{"forward", runForwardCmd, []string{testRunID, "8080:3000", "5000", "--reconnect=false"}}, // one ssh run: run_forward_reconnect_test.go covers reconnect
 	{"ssh", sshCmd, []string{testRunID}},
 	{"editor", sshProxyCmd, []string{testRunID, "--for", "editor"}},
 }
@@ -341,7 +341,7 @@ func TestTicketPath_SSHArgvAndTheMint(t *testing.T) {
 		mint        string
 	}{
 		{ticketVerbs[0], []string{"-T"}, []string{"--", "echo 'hi there'"}, "purpose=ssh-exec"},
-		{ticketVerbs[1], []string{"-N", "-o", "ExitOnForwardFailure=yes", "-L", "127.0.0.1:8080:127.0.0.1:3000", "-L", "127.0.0.1:5000:127.0.0.1:5000"}, nil, "ports=3000%2C5000&purpose=ssh-forward"},
+		{ticketVerbs[1], []string{"-N", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4", "-L", "127.0.0.1:8080:127.0.0.1:3000", "-L", "127.0.0.1:5000:127.0.0.1:5000"}, nil, "ports=3000%2C5000&purpose=ssh-forward"},
 		{ticketVerbs[2], nil, nil, "purpose=ssh-shell"},
 	} {
 		t.Run(tc.verb, func(t *testing.T) {
@@ -878,7 +878,7 @@ func TestRunForward_TicketCoversAtMost16Ports(t *testing.T) {
 		t.Fatalf("17 ports: error = %v, mints %d, ssh runs %d; want the refusal before any mint", err, f.mints.Load(), len(*got))
 	}
 	// Sixteen sandbox ports, one forwarded twice, fit: each port is named once.
-	args = append(args[:17], "9000:3001")
+	args = append(args[:17], "9000:3001", "--reconnect=false")
 	if _, _, err := runTicketCmd(t, runForwardCmd, f.url, "bearer-x", strings.NewReader(""), args...); err != nil {
 		t.Fatal(err)
 	}
