@@ -1415,7 +1415,7 @@ func (fakeAuthzSessionRevocations) RevokeAll(context.Context) error         { re
 // row for claude-code. The attended macOS window's site switch is on, so the
 // owner of a run reaches POST /runs/{id}/desktop/window's handler; the switch
 // is off by default, and TestAuthzMatrixMacWindowSiteSwitch pins that answer. Preview URLs are on, up to org, so
-// the owner of a run reaches the preview routes' own rows (the key is available in this release).
+// the owner of a run reaches the preview routes' own rows (the key is available in this release). Run inputs are on, so POST /run-inputs reaches its own answer for every role (off, it is 403 run_inputs_off).
 func authzMatrixSiteConfig() types.SiteConfig {
 	on := true
 	return types.SiteConfig{
@@ -1426,6 +1426,7 @@ func authzMatrixSiteConfig() types.SiteConfig {
 		FeatureSwitches: &types.SiteFeatureSwitches{
 			PreviewURLs: &types.PreviewURLsFeature{Enabled: &on, MaxVisibility: "org"},
 			LocalWindow: &types.LocalWindowFeature{Enabled: &on},
+			RunInputs:   &types.RunInputsFeature{Enabled: &on},
 		},
 	}
 }
