@@ -133,6 +133,7 @@ func (s *Server) ReconcileOnBoot(ctx context.Context) error {
 	s.goBackground(func() { s.runWatcherSweeper(s.watcherBaseCtx(), watcherSweepInterval) })
 	s.startRunEndLoops()
 	s.startWorkloadStatusSweeper() // custom-resource workloads' statuses, on their own faster cadence
+	s.startServicePrewrappedReaper()
 	// sweepOrphanedSandboxes runs LAST: finalizeUndispatchedRuns above has by now
 	// flipped every ref-empty abandoned run terminal, so those runs' leaked
 	// containers are visible to the label sweep as "row terminal, containers still
