@@ -79,6 +79,8 @@ var proxySettingOfField = map[string]string{
 	"ProviderModels": ProxySettingProviderModels,
 	// Dropped, the run's proxy has no run-inputs route and the task starts without its inputs.
 	"RunInputs": ProxySettingRunInputs,
+	// Dropped, the run's calls get no trace context and no span id: the run's trace misses them unseen.
+	"Trace": ProxySettingTrace,
 }
 
 // proxyNestedSettings maps each setting that gates a field inside a top-level one to that field.
@@ -310,5 +312,15 @@ func TestProxySettingsSurviveTheStoredConfig(t *testing.T) {
 				t.Errorf("the stored config reads back %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+func TestProxySettingsSet_Trace(t *testing.T) {
+	traced := runner.ProxyConfig{Trace: &proxy.TraceConfig{TraceID: "0af7651916cd43dd8448eb211c80319c"}}
+	if got := ProxySettingsSet(traced); !slices.Equal(got, []string{ProxySettingTrace}) {
+		t.Errorf("a traced config names %v, want [trace]", got)
+	}
+	if got := ProxySettingsSet(runner.ProxyConfig{}); len(got) != 0 {
+		t.Errorf("an unset config names %v, want none", got)
 	}
 }

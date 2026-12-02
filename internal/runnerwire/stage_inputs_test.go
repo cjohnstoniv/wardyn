@@ -49,8 +49,8 @@ func TestProxySettingsSet_RunInputs(t *testing.T) {
 	if got := ProxySettingsSet(runner.ProxyConfig{RunInputs: true}); !slices.Equal(got, []string{ProxySettingRunInputs}) {
 		t.Fatalf("a run with inputs names %v, want [%s]", got, ProxySettingRunInputs)
 	}
-	if last := ProxySettings[len(ProxySettings)-1]; last != ProxySettingRunInputs {
-		t.Errorf("run_inputs is not the last setting: %s", last)
+	if !slices.Contains(ProxySettings, ProxySettingRunInputs) {
+		t.Errorf("run_inputs is not in ProxySettings: %v", ProxySettings)
 	}
 	if ProxySettingRunInputs != "run_inputs" {
 		t.Errorf("the setting's name is %q", ProxySettingRunInputs)
