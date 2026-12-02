@@ -27,9 +27,6 @@ It refuses a run that `GET /runs/{id}/output` refuses, with the same answer, and
 retry: 1000
 : open
 
-event: gap
-data: {"from":0,"to":1800,"reason":"trimmed"}
-
 id: 3:1834
 event: output
 data: {"offset":1800,"text":"Cloning org/repo...\n"}
@@ -41,7 +38,7 @@ event: end
 data: {"state":"COMPLETED","cursor":"3:2400","complete":false}
 ```
 
-This end follows a gap, so `complete` is false: the stream did not deliver bytes `[0,1800)`.
+This connection opened after the front of the kept tail was trimmed, so its first line starts at offset 1800 with no `gap`, and `complete` is false: the stream did not deliver bytes `[0,1800)`.
 
 - An `output` event is one line, with `text` including its `\n`. `offset` is the line's first byte within its capture, and `id` is the cursor just past it.
 - `text` is JSON, so `\r` and invalid UTF-8 (sent as U+FFFD) cannot break the framing. Resume from `id`, never by counting `text`.

@@ -18,25 +18,36 @@ import (
 	"github.com/cjohnstoniv/wardyn/internal/types"
 )
 
-// A reader that opens after the tail's front was trimmed is told so: a gap from the capture's start to the first
-// byte kept, then the lines from there.
-func TestRunOutputStream_TrimmedGap(t *testing.T) {
-	m := newMemStream(t, types.RunRunning, func(c *Config) { c.RunOutputTailBytes = 16 })
+// A reader that opens with no cursor after the tail's front was trimmed is sent no gap: its first line simply starts
+// at the first byte kept, and the end is not complete, because the stream did not deliver the bytes before it.
+func TestRunOutputStream_TrimmedFrontSendsNoGap(t *testing.T) {
+	m := newMemStream(t, types.RunRunning, func(c *Config) { c.RunOutputTailBytes, c.RunOutputPersistOff = 16, true })
 	ts := m.serve(t)
 	line := strings.Repeat("a", 10) + "\n"
-	m.write(line, line, line, line) // 44 bytes through a ring that keeps 16
+	m.write(line, line, line, line) // 44 bytes through a ring that keeps 16: the front kept is offset 28
 	c := m.open(t, shortCtx(t, 10*time.Second), ts, "")
-	f := mustNext(t, c)
-	var gap struct {
-		From, To int64
-		Reason   string
+	frames := []outFrame{mustNext(t, c), mustNext(t, c)}
+	if ok, err := m.srv.casRunState(t.Context(), m.id, types.RunRunning, types.RunCompleted); !ok || err != nil {
+		t.Fatalf("end the run: %v %v", ok, err)
 	}
-	if f.event != "gap" || json.Unmarshal([]byte(f.data), &gap) != nil || gap.Reason != "trimmed" || gap.From != 0 || gap.To <= 0 || gap.To >= 44 {
-		t.Fatalf("first event = %+v (%+v), want a trimmed gap from 0 to where the kept bytes begin", f, gap)
+	m.srv.finishRunOutput(t.Context(), m.id)
+	frames = append(frames, c.drain()...)
+	for _, f := range frames {
+		if f.event == "gap" {
+			t.Fatalf("frames = %+v, want no gap for a trimmed front", frames)
+		}
 	}
-	next := mustNext(t, c)
-	if d := next.line(t); d.Offset != gap.To {
-		t.Fatalf("after the gap = %+v id %q, want the line the gap ends at (%d)", d, next.id, gap.To)
+	if len(frames) != 3 {
+		t.Fatalf("frames = %+v, want two lines and an end", frames)
+	}
+	if d := frames[0].line(t); d.Offset != 28 || d.Text != "aaaa\n" {
+		t.Fatalf("first line = %+v, want the kept front at offset 28", d)
+	}
+	if d := frames[1].line(t); d.Offset != 33 || d.Text != line {
+		t.Fatalf("second line = %+v, want the next line at offset 33", d)
+	}
+	if end := frames[2].end(t); end.Complete || !strings.HasSuffix(end.Cursor, ":44") {
+		t.Fatalf("end = %+v, want complete false at offset 44: bytes [0,28) were never delivered", end)
 	}
 }
 
