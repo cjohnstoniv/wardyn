@@ -6,6 +6,7 @@
 package vm
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -160,13 +161,14 @@ func TestLinuxVMGuestSensor(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(state) })
 
-	start := func(t *testing.T, image string) (*docker.Driver, runner.Sandbox, uuid.UUID, func() []recordedCall) {
+	// start boots a VM and answers how long CreateSandbox took. sensor false sends no guest-sensor keys: the baseline.
+	start := func(t *testing.T, image string, sensor bool) (*docker.Driver, runner.Sandbox, uuid.UUID, func() []recordedCall, time.Duration) {
 		t.Helper()
 		d, err := docker.New(docker.Config{ProxyImage: image})
 		if err != nil {
 			t.Fatal(err)
 		}
-		vc, err := d.ProbeVM(ctx, docker.VMConfig{StateDir: state, QEMUImage: qemuImage, CPUModel: "Haswell-v4"})
+		vc, err := d.ProbeVM(ctx, docker.VMConfig{StateDir: state, QEMUImage: qemuImage, CPUModel: cmp.Or(os.Getenv("WARDYN_TEST_VM_CPU_MODEL"), "Haswell-v4")})
 		if err != nil {
 			t.Fatalf("probe: %v", err)
 		}
@@ -175,20 +177,23 @@ func TestLinuxVMGuestSensor(t *testing.T) {
 		}
 		spec := runner.SandboxSpec{RunID: uuid.New(), Image: guestImage, MachineKind: types.MachineLinuxVM, ConfinementClass: types.CC1,
 			Env: map[string]string{"WARDYN_PROXY_URL": "http://wardyn-proxy:3128"},
-			ProxyConfig: runner.ProxyConfig{RunToken: "tok", ControlPlaneURL: "http://127.0.0.1:8080", GuestSensorToken: secret43(), GuestSensorProxyKey: secret43(),
+			ProxyConfig: runner.ProxyConfig{RunToken: "tok", ControlPlaneURL: "http://127.0.0.1:8080", GuestSensorToken: sensorSecret(sensor), GuestSensorProxyKey: sensorSecret(sensor),
 				Policy: types.RunPolicySpec{FirstUseApproval: types.FirstUseAlwaysDeny, MinConfinementClass: types.CC1}},
 			Resources: runner.Resources{CPUMillis: 2000, MemoryMiB: 2048}}
 		calls := startFakeControlPlane(t, cli, spec.RunID)
 		cctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		defer cancel()
+		began := time.Now()
 		sb, err := d.CreateSandbox(cctx, spec)
+		booted := time.Since(began)
 		if err != nil {
 			t.Fatalf("create: %v", err)
 		}
 		t.Cleanup(func() { _ = d.KillSandbox(context.Background(), sb.Ref) })
-		return d, sb, spec.RunID, calls
+		return d, sb, spec.RunID, calls, booted
 	}
-	d, sb, runID, calls := start(t, proxyImage)
+	d, sb, runID, calls, booted := start(t, proxyImage, true)
+	up := time.Now()
 
 	t.Run("StartsReadyBeforeAgent", func(t *testing.T) {
 		if sb.GuestSensor != runner.GuestSensorReady {
@@ -197,6 +202,22 @@ func TestLinuxVMGuestSensor(t *testing.T) {
 		if !hasCall(calls(), "/api/v1/internal/guest-sensor", `"probe":true`) {
 			t.Fatal("the forward with probe true had not arrived when CreateSandbox returned")
 		}
+	})
+	// The cost is a matched pair: this VM and a second one booted from the same image with no sensor key, each read
+	// MemAvailable 30 s after its CreateSandbox returned. The figures go to the hosted run's log, not to a doc here.
+	t.Run("CostLogged", func(t *testing.T) {
+		memAvailable := func(d *docker.Driver, ref string) string {
+			_, out := run(t, d, ref, "grep MemAvailable /proc/meminfo")
+			return strings.TrimSpace(out)
+		}
+		time.Sleep(time.Until(up.Add(30 * time.Second)))
+		withSensor := memAvailable(d, sb.Ref)
+		dBase, sbBase, _, _, bootedBase := start(t, proxyImage, false)
+		baseUp := time.Now()
+		time.Sleep(time.Until(baseUp.Add(30 * time.Second)))
+		without := memAvailable(dBase, sbBase.Ref)
+		t.Logf("cost: CreateSandbox took %s with the sensor, %s without; MemAvailable 30 s after start: %s with, %s without",
+			booted.Round(time.Second), bootedBase.Round(time.Second), withSensor, without)
 	})
 	t.Run("ExecReachesControlPlane", func(t *testing.T) {
 		nonce := "wardyn-nonce-" + strings.ReplaceAll(uuid.NewString(), "-", "")
@@ -280,7 +301,7 @@ done`
 			t.Fatalf("build the unlabelled proxy image: %v\n%s", err, out)
 		}
 		t.Cleanup(func() { _ = exec.Command("docker", "rmi", "-f", img).Run() })
-		d2, sb2, _, calls2 := start(t, img)
+		d2, sb2, _, calls2, _ := start(t, img, true)
 		if sb2.GuestSensor != runner.GuestSensorUnsupported {
 			t.Fatalf("Sandbox.GuestSensor = %q, want unsupported", sb2.GuestSensor)
 		}
@@ -293,8 +314,12 @@ done`
 			}
 		}
 	})
-	t.Run("CostLogged", func(t *testing.T) {
-		_, out := run(t, d, sb.Ref, "grep MemAvailable /proc/meminfo")
-		t.Logf("MemAvailable 30 s or more after start: %s", strings.TrimSpace(out))
-	})
+}
+
+// sensorSecret is a fresh guest-sensor secret, or none for the baseline VM that runs without the sensor.
+func sensorSecret(on bool) string {
+	if !on {
+		return ""
+	}
+	return secret43()
 }
