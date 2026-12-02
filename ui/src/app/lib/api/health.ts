@@ -171,6 +171,7 @@ export interface ServiceReach {
   routes: string[];
   presets: ServiceReachPreset[];
   workspaces: ServiceReachWorkspace[];
+  prewrapped_prefix?: string;
 }
 
 export interface ServiceReachPreset {

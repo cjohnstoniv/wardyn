@@ -116,13 +116,14 @@ func serviceIdentityGetCmd(client clientFn) *cobra.Command {
 }
 
 func serviceIdentityUpdateCmd(client clientFn) *cobra.Command {
-	var description, sponsor string
+	var description, sponsor, prewrappedPrefix string
 	var suspend, resume, sponsorCap, asJSON bool
 	cmd := &cobra.Command{
-		Use: "update <name>", Short: "Change a service identity's description, sponsor, suspended state or sponsor cap",
-		Long: `Change what you name: --description, --sponsor, --sponsor-cap, and --suspend or --resume.
+		Use: "update <name>", Short: "Change a service identity's description, sponsor, suspended state, sponsor cap or prewrapped image prefix",
+		Long: `Change what you name: --description, --sponsor, --sponsor-cap, --prewrapped-prefix, and --suspend or --resume.
 Changing the sponsor revokes every token of the identity.
-With change review on (WARDYN_GOVERNANCE_SECOND_HUMAN), turning the sponsor cap off normally takes effect after all required approvals.`,
+With change review on (WARDYN_GOVERNANCE_SECOND_HUMAN), turning the sponsor cap off normally takes effect after all required approvals.
+With change review on, setting a prewrapped image prefix takes effect after all required approvals. Removing one on its own is immediate; sent together with --sponsor or --sponsor-cap=false, it waits for their approval.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if suspend && resume {
@@ -139,11 +140,14 @@ With change review on (WARDYN_GOVERNANCE_SECOND_HUMAN), turning the sponsor cap 
 			if flags.Changed("sponsor-cap") {
 				req.SponsorCap = &sponsorCap
 			}
+			if flags.Changed("prewrapped-prefix") {
+				req.PrewrappedPrefix = &prewrappedPrefix
+			}
 			if suspend || resume {
 				req.Suspended = &suspend
 			}
-			if req.Description == nil && req.Sponsor == nil && req.Suspended == nil && req.SponsorCap == nil {
-				return fmt.Errorf("name what to change: --description, --sponsor, --sponsor-cap, --suspend or --resume")
+			if req.Description == nil && req.Sponsor == nil && req.Suspended == nil && req.SponsorCap == nil && req.PrewrappedPrefix == nil {
+				return fmt.Errorf("name what to change: --description, --sponsor, --sponsor-cap, --prewrapped-prefix, --suspend or --resume")
 			}
 			si, err := client().UpdateServiceIdentity(cmd.Context(), args[0], req)
 			if err != nil {
@@ -155,6 +159,7 @@ With change review on (WARDYN_GOVERNANCE_SECOND_HUMAN), turning the sponsor cap 
 	cmd.Flags().StringVar(&description, "description", "", "what it is for, at most 200 characters")
 	cmd.Flags().StringVar(&sponsor, "sponsor", "", "the new sponsor; revokes every token of the identity")
 	cmd.Flags().BoolVar(&sponsorCap, "sponsor-cap", false, "true caps its reach by its sponsor's; false normally needs review when change review is on")
+	cmd.Flags().StringVar(&prewrappedPrefix, "prewrapped-prefix", "", "the one registry prefix, \"<host>/<path>/*\", it may register prewrapped images under; \"\" removes it; setting one normally needs approval when change review is on")
 	cmd.Flags().BoolVar(&suspend, "suspend", false, "refuse its tokens until resumed")
 	cmd.Flags().BoolVar(&resume, "resume", false, "accept its tokens again")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit raw JSON")

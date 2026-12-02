@@ -141,6 +141,7 @@ export interface BaseImageEntry {
   steps?: string[];
   // A prewrapped row's check on the cluster (internal/types.BaseImageCheck); absent on every other kind.
   check?: BaseImageCheck;
+  registered_by?: string;
   created_at: string;
   updated_at: string;
 }

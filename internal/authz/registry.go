@@ -66,6 +66,13 @@ const (
 	// ReasonServiceScope: a service identity's token asked for a route outside
 	// its fixed allow-list (#1508).
 	ReasonServiceScope Reason = "service_scope"
+	// ReasonServiceImagePrefix: a service identity's POST /base-images named no prewrapped image under the one registry
+	// prefix the security tier gave it, or it has none, or its grant changed during the call. Audited with the rule
+	// that refused it (data.refusal), never the image.
+	ReasonServiceImagePrefix Reason = "service_image_prefix"
+	// ReasonServiceImageChecksBusy: a service identity already has the most prewrapped image checks that may be
+	// running. 409, audited; retry once one settles.
+	ReasonServiceImageChecksBusy Reason = "service_image_checks_busy"
 	// ReasonAssistantScope: an assistant token asked for a route outside its
 	// allow-list (the tool list, one tool call and the person's availability).
 	ReasonAssistantScope Reason = "assistant_scope"
@@ -205,6 +212,8 @@ var refusals = map[Reason]Refusal{
 	ReasonUserViewPreview:                {Effect: EffectConflict, Audit: true},
 	ReasonDelegationScope:                {Effect: EffectDeny, Audit: true},
 	ReasonServiceScope:                   {Effect: EffectDeny, Audit: true},
+	ReasonServiceImagePrefix:             {Effect: EffectDeny, Audit: true},
+	ReasonServiceImageChecksBusy:         {Effect: EffectConflict, Audit: true},
 	ReasonAssistantScope:                 {Effect: EffectDeny, Audit: true},
 	ReasonEventStreamCap:                 {Effect: EffectUnprocessable},
 	ReasonMaskStateUnavailable:           {Effect: EffectUnavailable, Audit: true},

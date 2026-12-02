@@ -329,6 +329,9 @@ func TestServiceIdentity_AllowListRouteWalk(t *testing.T) {
 			if scoped {
 				t.Errorf("%s is on the allow-list and answered service_scope", key)
 			}
+			if key == "POST /api/v1/base-images" && (w.Code != http.StatusForbidden || respReason(w) != "service_image_prefix") {
+				t.Errorf("%s with no prefix answered %d %s, want 403 service_image_prefix", key, w.Code, strings.TrimSpace(w.Body.String()))
+			}
 		} else if !scoped {
 			t.Errorf("%s is off the allow-list and answered %d %s, want 403 service_scope", key, w.Code, strings.TrimSpace(w.Body.String()))
 		}
@@ -347,7 +350,7 @@ func TestServiceIdentity_AllowListRouteWalk(t *testing.T) {
 	wantAllowed = append(wantAllowed, "DELETE /api/v1/workloads/{name}", "GET /api/v1/workloads", "GET /api/v1/workloads/{name}",
 		"POST /api/v1/workloads/{name}/restart", "POST /api/v1/workloads/{name}/preview", "PUT /api/v1/workloads/{name}", "POST /api/v1/templates/import",
 		"PUT /api/v1/workloads/{name}/policy-pin", "DELETE /api/v1/workloads/{name}/policy-pin",
-		"POST /api/v1/run-inputs", "DELETE /api/v1/run-inputs/{id}")
+		"POST /api/v1/run-inputs", "DELETE /api/v1/run-inputs/{id}", "POST /api/v1/base-images")
 	slices.Sort(wantAllowed)
 	if got := slices.Sorted(maps.Keys(serviceAllowed)); !slices.Equal(got, wantAllowed) {
 		t.Errorf("the service allow-list = %v, want exactly %v", got, wantAllowed)

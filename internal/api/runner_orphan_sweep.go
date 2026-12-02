@@ -55,13 +55,30 @@ func (s *Server) sweepRunnerOrphansOnReady(ctx context.Context, runnerID uuid.UU
 // sweepRunnerOrphansOnce is one pass of the READY sweep. It reports whether the pass failed, the
 // sweep call or a run read, and so is worth another.
 func (s *Server) sweepRunnerOrphansOnce(ctx context.Context, runnerID uuid.UUID, sub SandboxOrphanSweeper, attempt int) bool {
-	// The sweep call, the run-op lock waits and the cuts share one bound, as the cadence sweep's do; the run
-	// reads and the log lines run on ctx.
+	// The sweep call, the run-op lock waits, the cuts and the reserved-attempt read share one bound, as the cadence
+	// sweep's do; the run reads and the log lines run on ctx.
 	sctx, cancel := context.WithTimeout(ctx, orphanSweepBound)
 	defer cancel()
 	sweepEnd, _ := sctx.Deadline()
 	var loadErr error
+	// An image check's attempt id labels its objects where a run's id would, and a service check's work row
+	// reserves it until its own reaper releases the row: the reserved attempts are read once, on the first
+	// question, under the pass's bound and after the runner listed its candidates, so a check registered by then
+	// is already in the ledger. A failed read is the pass's outcome too: every candidate stays and the one error
+	// fails the pass, so the retry reads again.
+	var reserved map[uuid.UUID]bool
+	var reservedErr error
+	var reservedRead bool
 	isOrphan := func(runID uuid.UUID) bool {
+		if !reservedRead {
+			reservedRead = true
+			if reserved, reservedErr = s.cfg.Store.LiveImageCheckAttempts(sctx); reservedErr != nil {
+				loadErr = errors.Join(loadErr, reservedErr)
+			}
+		}
+		if reservedErr != nil || reserved[runID] {
+			return false
+		}
 		run, err := s.cfg.Store.GetRun(ctx, runID)
 		if errors.Is(err, store.ErrNotFound) {
 			return true

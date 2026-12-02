@@ -49,6 +49,22 @@ func (p *prewrapRunner) CheckPrewrappedImage(_ context.Context, attempt uuid.UUI
 	return p.verdicts
 }
 
+// The fenced checker's methods, so a service identity's registration is served: namespace checks, a keep-policy
+// check that waits on the gate as CheckPrewrappedImage does, and a containment and a reap that always answer nil.
+func (p *prewrapRunner) PrewrappedCheckNamespace() string { return "checks" }
+
+func (p *prewrapRunner) CheckPrewrappedImageKeepingPolicy(ctx context.Context, attempt uuid.UUID, ref string) []runner.ImageArchVerdict {
+	return p.CheckPrewrappedImage(ctx, attempt, ref)
+}
+
+func (p *prewrapRunner) ContainPrewrappedImageCheck(context.Context, uuid.UUID, string) error {
+	return nil
+}
+
+func (p *prewrapRunner) ReapPrewrappedImageCheck(context.Context, uuid.UUID, string) error {
+	return nil
+}
+
 func (p *prewrapRunner) checks() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
